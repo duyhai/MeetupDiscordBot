@@ -188,7 +188,7 @@ export const ANNOUNCE_NOTICES: Record<
   },
   'not-yours': {
     ok: false,
-    text: 'You can only announce your own upcoming events.',
+    text: "You can only announce events you're hosting.",
   },
   'rsvps-closed': {
     ok: false,
@@ -255,7 +255,7 @@ export const ANNOUNCE_NOTICES: Record<
   },
   'already-recreated': {
     ok: false,
-    text: 'That event was already recreated once. The copy is in your upcoming events.',
+    text: "That event was already recreated once. The copy is under Events you're hosting.",
   },
   'no-source': {
     ok: false,
@@ -575,9 +575,10 @@ export function recreateOffer(
       'A recreation of it is under way or needs checking; ask an organizer ' +
       'before trying anything else.';
   } else if (reason === 'already-recreated') {
-    why = 'It was already recreated once; the copy is in your upcoming events.';
+    why =
+      "It was already recreated once; the copy is under Events you're hosting.";
   } else {
-    why = 'It is not one of your upcoming events.';
+    why = "It is not an upcoming event you're hosting.";
   }
   return html`<div class="note attn recreate-offer">
     <p>${TOO_LATE_LEAD} ${why}</p>

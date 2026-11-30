@@ -95,6 +95,10 @@ describe('host home', () => {
     expect(res.text).toContain('aria-current="page">Home');
     // Type, and each half of Date, keep to one line on desktop; Event is the
     // column that wraps.
+    expect(res.text).toContain("<h2>Events you're hosting</h2>");
+    expect(res.text).toContain('Events where Meetup lists you as a host.');
+    expect(res.text).not.toContain("You're not hosting any upcoming events");
+    expect(res.text).not.toContain('Your upcoming events');
     expect(res.text).toContain('<table class="stack upcoming">');
     expect(res.text).toContain('<td class="type" data-label="Type">');
     expect(res.text).toContain('<td class="event" data-label="Event">');
@@ -117,7 +121,36 @@ describe('host home', () => {
     const res = await req.get('/host').set('Cookie', sid);
     expect(res.text).toContain('not linked to Discord');
     expect(res.text).toContain('Community Host');
-    expect(res.text).toContain('You have no upcoming events');
+    expect(res.text).toContain("You're not hosting any upcoming events.");
+  });
+
+  it('a host with no events of their own is told the list is hosted events only, with no empty table', async () => {
+    // The group has events; this host is listed on none of them.
+    const fetchGroupEvents = vi.fn(async (filter: { hostId?: string }) => {
+      return filter.hostId
+        ? []
+        : [ev('2', '2026-11-04T19:00:00-08:00', 'Group dinner')];
+    });
+    const req = await pagesApp(fetchGroupEvents);
+    const sid = await signInWithDiscord(req);
+    const res = await req.get('/host').set('Cookie', sid);
+    expect(res.status).toBe(200);
+    expect(res.text).toContain("<h2>Events you're hosting</h2>");
+    expect(res.text).toMatch(
+      /You're not hosting any upcoming events\.\s+Events you've RSVP'd\s+to\s+aren't listed here\./,
+    );
+    expect(res.text).not.toContain('Events where Meetup lists you as a host.');
+    expect(res.text).not.toContain('<table class="stack upcoming">');
+    expect(res.text).not.toContain('Group dinner</a>');
+    // The way to get an event here: one "Host an event" in the greeting card,
+    // one in this card.
+    expect(res.text.match(/>Host an event</g)).toHaveLength(2);
+    // The rest of Home is as it was.
+    expect(res.text).toContain('Hi, <bdi>');
+    expect(res.text).toContain('Your Wrapped');
+    expect(res.text).toContain('<h2>Picking a day</h2>');
+    expect(res.text).toContain('Open the calendar');
+    expect(res.text).toContain('My hosting history');
   });
 
   it('names an Organizer and Leadership, never "Guest Host" for them', async () => {
@@ -158,7 +191,7 @@ describe('host home', () => {
     const res = await req.get('/host').set('Cookie', sid);
     expect(res.status).toBe(503);
     expect(res.text).toContain('cannot be loaded from Meetup');
-    expect(res.text).not.toContain('Your upcoming events');
+    expect(res.text).not.toContain("Events you're hosting");
   });
 });
 
@@ -183,7 +216,7 @@ describe('member home', () => {
     expect(res.text).toContain('linked to Discord');
     // A Meetup sign-in may refresh roles and badges, as a host may.
     expect(res.text).toContain('Refresh roles and badges');
-    expect(res.text).not.toContain('Your upcoming events');
+    expect(res.text).not.toContain("Events you're hosting");
     expect(res.text).not.toContain('Host an event');
     expect(res.text).not.toContain('Picking a day');
     expect(res.text).not.toContain('Guest Host');
