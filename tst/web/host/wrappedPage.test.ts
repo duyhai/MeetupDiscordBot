@@ -337,8 +337,20 @@ async function harness({
     groupId: GROUP,
     now: () => new Date(clock.now),
     deadlineMs,
-    ...(queue ? { queue: async () => store } : {}),
-    ...(postgres ? { entries: async () => entries } : {}),
+    // Both are required of the production wiring; a rejecting one is the
+    // no-DATABASE_URL case (Redis alone, no queue).
+    queue: async () => {
+      if (!queue) {
+        throw new Error('no DATABASE_URL');
+      }
+      return store;
+    },
+    entries: async () => {
+      if (!postgres) {
+        throw new Error('no DATABASE_URL');
+      }
+      return entries;
+    },
   };
   const { deps: hostDeps, cache } = makeHostDeps({
     ...(resolve ? { resolve: vi.fn().mockResolvedValue(resolve) } : {}),
@@ -1043,6 +1055,8 @@ describe('the queue for throttled requests', () => {
     expect(strip(shown.text)).toMatch(/quiet year/i);
     expect(h.deps.memberToken).not.toHaveBeenCalled();
     expect(h.wrappedCache.values.has(wrappedCacheKey(USER, 2025))).toBe(false);
+    // Read, not built: the hourly slot is still free.
+    expect(h.deps.limiter.isLimited(USER)).toBe(false);
 
     const built = await h.req.get('/host/wrapped?year=2026').set('Cookie', sid);
     expect(built.status).toBe(200);
@@ -1052,6 +1066,63 @@ describe('the queue for throttled requests', () => {
     expect(h.wrappedCache.ttls.get(wrappedCacheKey(USER, 2026))).toBe(
       24 * 60 * 60,
     );
+  });
+
+  it('a throttled member still gets a past year stored in Postgres: no notice, no build, nothing queued', async () => {
+    const h = await harness({ postgres: true, queue: true });
+    await h.entries.put(
+      USER,
+      2025,
+      { ...quiet, stats: { ...quiet.stats, year: 2025 } },
+      NOW,
+    );
+    h.deps.limiter.take(USER);
+    const wait = h.deps.limiter.retryAfterSec(USER);
+    const sid = await signInWithDiscord(h.req);
+
+    const res = await h.req.get('/host/wrapped?year=2025').set('Cookie', sid);
+
+    expect(res.status).toBe(200);
+    expect(strip(res.text)).toMatch(/quiet year/i);
+    expect(res.text).not.toContain('less than an hour ago');
+    expect(res.text).not.toContain('Queued');
+    expect(h.deps.memberToken).not.toHaveBeenCalled();
+    expect(h.meetup.getSelfPastRsvpEvents).not.toHaveBeenCalled();
+    expect(await h.store.queueLength()).toBe(0);
+    expect(h.deps.limiter.retryAfterSec(USER)).toBe(wait);
+  });
+
+  it('this year, once its one-day Redis copy has expired, is read from Postgres (no build, slot free) and warmed again', async () => {
+    const h = await harness({ postgres: true, queue: true });
+    await h.entries.put(USER, 2026, cached, NOW);
+    const sid = await signInWithDiscord(h.req);
+
+    const res = await h.req.get('/host/wrapped?year=2026').set('Cookie', sid);
+
+    expect(res.status).toBe(200);
+    expect(strip(res.text)).toContain('Attended in 2026</dt> <dd>12</dd>');
+    expect(h.deps.memberToken).not.toHaveBeenCalled();
+    expect(h.deps.limiter.isLimited(USER)).toBe(false);
+    expect(h.wrappedCache.ttls.get(wrappedCacheKey(USER, 2026))).toBe(
+      24 * 60 * 60,
+    );
+    // Nothing new was written to Postgres either: the seeded row only.
+    expect(h.entries.puts).toHaveLength(1);
+  });
+
+  it('a throttled member with no copy in either tier is queued and told so', async () => {
+    const h = await harness({ postgres: true, queue: true });
+    await h.entries.put(USER, 2026, cached, NOW);
+    h.deps.limiter.take(USER);
+    const sid = await signInWithDiscord(h.req);
+
+    const res = await h.req.get('/host/wrapped?year=2024').set('Cookie', sid);
+
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('less than an hour ago');
+    expect(strip(res.text)).toContain('Queued — it&#39;ll be ready by about');
+    expect((await h.store.position(USER))?.row.year).toBe(2024);
+    expect(h.deps.memberToken).not.toHaveBeenCalled();
   });
 });
 

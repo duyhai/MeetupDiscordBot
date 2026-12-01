@@ -1,10 +1,17 @@
-import { describe, expect, it, afterEach } from 'vitest';
+import { describe, expect, it, afterEach, vi } from 'vitest';
 
 import express from 'express';
-import { hostRouterFromEnv } from '../../../src/web/host/hostDeps.js';
+import { PostgresWrappedBackfillRepository } from '../../../src/lib/repositories/postgresWrappedBackfillRepository.js';
+import { PostgresWrappedEntryRepository } from '../../../src/lib/repositories/postgresWrappedEntryRepository.js';
+import { wrappedBuildLimiter } from '../../../src/lib/wrapped/cache.js';
+import {
+  hostRouterFromEnv,
+  wrappedPageDeps,
+} from '../../../src/web/host/hostDeps.js';
 import { clientFor, closeServers, listen } from '../../setup/loopbackServer.js';
 
 afterEach(closeServers);
+afterEach(() => vi.restoreAllMocks());
 
 async function mount(env: Record<string, string | undefined>) {
   const app = express();
@@ -42,5 +49,27 @@ describe('hostRouterFromEnv', () => {
     expect(location.searchParams.get('redirect_uri')).toMatch(
       /\/host\/auth\/discord\/callback$/,
     );
+  });
+});
+
+// The page's own tests pass these stores in by hand, so only this holds the
+// production wiring to them: left out, every past year (Postgres only) was
+// built live on each visit and spent the member's hourly slot.
+describe('wrappedPageDeps (the production wiring of /host/wrapped)', () => {
+  it("reads the durable Wrapped store and the backfill queue, with the Discord command's hourly slot", async () => {
+    const entries = {} as PostgresWrappedEntryRepository;
+    const queue = {} as PostgresWrappedBackfillRepository;
+    vi.spyOn(PostgresWrappedEntryRepository, 'instance').mockResolvedValue(
+      entries,
+    );
+    vi.spyOn(PostgresWrappedBackfillRepository, 'instance').mockResolvedValue(
+      queue,
+    );
+
+    const deps = wrappedPageDeps();
+
+    expect(await deps.entries()).toBe(entries);
+    expect(await deps.queue()).toBe(queue);
+    expect(deps.limiter).toBe(wrappedBuildLimiter);
   });
 });
