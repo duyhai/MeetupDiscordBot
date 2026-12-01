@@ -134,10 +134,18 @@ export interface WrappedPageDeps {
   now?: () => Date;
   /** Tests only. */
   deadlineMs?: number;
-  /** The backfill queue; left out, a throttled request is only told to wait. */
-  queue?: () => Promise<WrappedBackfillStore>;
-  /** The durable Wrapped store; left out or rejecting, Redis alone. */
-  entries?: () => Promise<WrappedEntryStore>;
+  /**
+   * The backfill queue. Required, so the production wiring cannot leave it
+   * out; rejecting (no DATABASE_URL), a throttled request is only told to
+   * wait.
+   */
+  queue: () => Promise<WrappedBackfillStore>;
+  /**
+   * The durable Wrapped store (wrapped_entries): every past year lives only
+   * there. Required for the same reason; rejecting (no DATABASE_URL), Redis
+   * alone.
+   */
+  entries: () => Promise<WrappedEntryStore>;
   /**
    * The group snapshot: a member it can serve is built from it, with no
    * Meetup token. Left out or rejecting, the token path. A stored entry's
@@ -895,9 +903,6 @@ export function registerWrappedPage(
   /** Both tiers; a Postgres that cannot be reached leaves the Redis tier alone. */
   async function tiersFor(): Promise<WrappedTiers> {
     const cache = await deps.cache();
-    if (!deps.entries) {
-      return { cache };
-    }
     try {
       return { cache, entries: await deps.entries() };
     } catch (error) {
@@ -911,7 +916,7 @@ export function registerWrappedPage(
   /**
    * Throttled with nothing stored for `year`: queue it (or say which year is
    * already queued) instead of a build that would only be refused. Undefined
-   * when there is no queue, it failed, or a copy exists after all.
+   * when the queue cannot be reached or a copy exists after all.
    */
   async function queueOnThrottle(
     discordUserId: string,
@@ -919,9 +924,6 @@ export function registerWrappedPage(
     year: number,
     tiers: WrappedTiers,
   ): Promise<SafeHtml | undefined> {
-    if (!deps.queue) {
-      return undefined;
-    }
     try {
       const outcome = await queueForLater(
         await deps.queue(),
@@ -952,16 +954,13 @@ export function registerWrappedPage(
   /**
    * The queued state, from the queue itself: the hourly-limit line and when
    * the backfill will have built it. Undefined when the member has no row
-   * (built or dropped since), or there is no queue.
+   * (built or dropped since), or the queue cannot be reached.
    */
   async function queuedNotice(
     discordUserId: string,
     cache: KeyValueCache,
     year: number,
   ): Promise<SafeHtml | undefined> {
-    if (!deps.queue) {
-      return undefined;
-    }
     try {
       const store = await deps.queue();
       const queued = await store.position(discordUserId);
@@ -996,9 +995,6 @@ export function registerWrappedPage(
     discordUserId: string,
     year: number,
   ): Promise<void> {
-    if (!deps.queue) {
-      return;
-    }
     try {
       await (await deps.queue()).complete(discordUserId, year);
     } catch {

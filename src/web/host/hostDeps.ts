@@ -7,6 +7,8 @@ import {
   storedTokenSelfCount,
 } from '../../lib/snapshot/wrapped.js';
 import { PostgresSnapshotRepository } from '../../lib/repositories/postgresSnapshotRepository.js';
+import { PostgresWrappedBackfillRepository } from '../../lib/repositories/postgresWrappedBackfillRepository.js';
+import { PostgresWrappedEntryRepository } from '../../lib/repositories/postgresWrappedEntryRepository.js';
 
 import { exchangeMeetupCode } from '../../lib/client/oauth/providers.js';
 import { resolveHost } from '../../lib/hosts/eligibility.js';
@@ -40,7 +42,7 @@ import { hostLayout } from './hostLayout.js';
 import { registerHostPages } from './hostPages.js';
 import { createHostRouter } from './hostRouter.js';
 import { registerCreatePages } from './createPage.js';
-import { registerWrappedPage } from './wrappedPage.js';
+import { WrappedPageDeps, registerWrappedPage } from './wrappedPage.js';
 import { registerLeaderboardPage } from './leaderboardPage.js';
 import { PostgresPromotedHostRepository } from '../../lib/repositories/postgresPromotedHostRepository.js';
 import { PostgresLeaderboardRepository } from '../../lib/repositories/postgresLeaderboardRepository.js';
@@ -104,6 +106,49 @@ function notConfiguredRouter(): express.Router {
       );
   });
   return router;
+}
+
+/**
+ * The website Wrapped page's production wiring, shared with /wrapped in
+ * Discord (defaultWrappedDeps): its cache, slot and lease, the durable store
+ * and the queue; the member's own token from the bot's store; the organizer
+ * credential as the RSVP fallback. Exported so a test can hold it to that.
+ */
+export function wrappedPageDeps(): WrappedPageDeps {
+  return {
+    cache: ApplicationCache,
+    memberToken: async (discordUserId) =>
+      (await getUsableMeetupTokens(await ApplicationCache(), discordUserId))
+        ?.accessToken,
+    meetupClient: (accessToken) => new GqlMeetupClient(accessToken),
+    organizerRsvps: (meetupId) =>
+      withOrganizerMeetup(discordClient, (organizer) =>
+        organizer.getMemberRsvpEvents(meetupId, Configuration.meetup.groupId, {
+          rsvpStatus: ['YES', 'ATTENDED'],
+          eventStatus: ['PAST'],
+        }),
+      ),
+    findByMeetupId: async (meetupId) =>
+      (await ApplicationMemberRepository()).findByMeetupId(meetupId),
+    isPresent: (discordUserId) =>
+      isServerMember(() => discordClient, discordUserId),
+    displayName: (discordUserId) =>
+      displayName(() => discordClient, discordUserId),
+    displayNames: (discordUserIds) =>
+      displayNames(() => discordClient, discordUserIds),
+    liveDisplayNames: (discordUserIds) =>
+      cachedDisplayNames(() => discordClient, discordUserIds),
+    limiter: wrappedBuildLimiter,
+    alert: alertVia(() => discordClient),
+    groupId: Configuration.meetup.groupId,
+    snapshot: async () =>
+      snapshotWrapped(await PostgresSnapshotRepository.instance()),
+    selfPastCount: storedTokenSelfCount,
+    // Every past year lives only in wrapped_entries: without this store the
+    // page builds each one live and spends the member's hourly slot on it.
+    entries: () => PostgresWrappedEntryRepository.instance(),
+    queue: () => PostgresWrappedBackfillRepository.instance(),
+  };
 }
 
 /** Shares DASHBOARD_SESSION_SECRET with the staff dashboard (separate MAC domains). */
@@ -221,39 +266,7 @@ export function hostRouterFromEnv(
             ),
         },
       });
-      // The Discord command's cache, slot and lease; the member's own token
-      // from the bot's store; the organizer credential as the RSVP fallback.
-      registerWrappedPage(router, {
-        cache: ApplicationCache,
-        memberToken: async (discordUserId) =>
-          (await getUsableMeetupTokens(await ApplicationCache(), discordUserId))
-            ?.accessToken,
-        meetupClient: (accessToken) => new GqlMeetupClient(accessToken),
-        organizerRsvps: (meetupId) =>
-          withOrganizerMeetup(discordClient, (organizer) =>
-            organizer.getMemberRsvpEvents(
-              meetupId,
-              Configuration.meetup.groupId,
-              { rsvpStatus: ['YES', 'ATTENDED'], eventStatus: ['PAST'] },
-            ),
-          ),
-        findByMeetupId: async (meetupId) =>
-          (await ApplicationMemberRepository()).findByMeetupId(meetupId),
-        isPresent: (discordUserId) =>
-          isServerMember(() => discordClient, discordUserId),
-        displayName: (discordUserId) =>
-          displayName(() => discordClient, discordUserId),
-        displayNames: (discordUserIds) =>
-          displayNames(() => discordClient, discordUserIds),
-        liveDisplayNames: (discordUserIds) =>
-          cachedDisplayNames(() => discordClient, discordUserIds),
-        limiter: wrappedBuildLimiter,
-        alert: alertVia(() => discordClient),
-        groupId: Configuration.meetup.groupId,
-        snapshot: async () =>
-          snapshotWrapped(await PostgresSnapshotRepository.instance()),
-        selfPastCount: storedTokenSelfCount,
-      });
+      registerWrappedPage(router, wrappedPageDeps());
     },
   });
 }

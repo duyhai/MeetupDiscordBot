@@ -136,6 +136,10 @@ function commandInteraction() {
         alert: vi.fn().mockResolvedValue(true),
         groupId: GROUP,
         now: () => NOW,
+        // Redis only, as without DATABASE_URL: this file is about the shared
+        // Redis tier (the Postgres tier is wrappedPageWiring.test.ts).
+        queue: () => Promise.reject(new Error('no DATABASE_URL')),
+        entries: () => Promise.reject(new Error('no DATABASE_URL')),
       };
       const sessions = new FakeCache();
       const { deps: hostDeps } = makeHostDeps({
