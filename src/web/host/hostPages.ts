@@ -325,36 +325,46 @@ function homeBody(
     </div>
     ${requestsCard(requests)}
     <div class="card">
-      <h2>Your upcoming events</h2>
+      <h2>Events you're hosting</h2>
       ${announceNotice(extra.announceResult)}
       ${
-        announcements && upcoming.length > 0
-          ? html`<p class="muted">
-                Announce sends Meetup's announcement email about your event to
-                the group. It goes out once per event. ${ALREADY_ON_MEETUP_NOTE}
-                A request made 10–4 Mon–Fri waits until 4 pm; the time is shown
-                by the event, and you can cancel it until then.
-              </p>
-              ${announceGuidelines()}`
-          : ''
-      }
-      ${
         upcoming.length === 0
-          ? html`<p class="muted">You have no upcoming events on Meetup.</p>`
-          : html`<table class="stack upcoming">
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Event</th>
-                  <th>Type</th>
-                  <th>Status</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${rows}
-              </tbody>
-            </table>`
+          ? html`<p class="muted">
+                You're not hosting any upcoming events. Events you've RSVP'd to
+                aren't listed here.
+              </p>
+              <div class="actions">
+                <a class="button ghost" href="${pageLink(CREATE_PAGE)}"
+                  >Host an event</a
+                >
+              </div>`
+          : html`<p class="muted">Events where Meetup lists you as a host.</p>
+              ${
+                announcements
+                  ? html`<p class="muted">
+                        Announce sends Meetup's announcement email about your
+                        event to the group. It goes out once per event.
+                        ${ALREADY_ON_MEETUP_NOTE} A request made 10–4 Mon–Fri
+                        waits until 4 pm; the time is shown by the event, and
+                        you can cancel it until then.
+                      </p>
+                      ${announceGuidelines()}`
+                  : ''
+              }
+              <table class="stack upcoming">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Event</th>
+                    <th>Type</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${rows}
+                </tbody>
+              </table>`
       }
     </div>
     <div class="card">

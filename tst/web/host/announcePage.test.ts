@@ -213,7 +213,11 @@ function announceApp(
   };
 }
 
-async function setup(options: Parameters<typeof announceApp>[0] = {}) {
+async function setup(
+  options: Parameters<typeof announceApp>[0] = {},
+  // The host's own upcoming events; the default is MINE and SOON.
+  own?: HostEvent[],
+) {
   const a = announceApp(options);
   const { deps } = makeHostDeps({
     pages: (router) =>
@@ -221,10 +225,10 @@ async function setup(options: Parameters<typeof announceApp>[0] = {}) {
         events: {
           fetchGroupEvents: vi.fn(async (filter: { hostId?: string }) => {
             return filter.hostId
-              ? [
+              ? (own ?? [
                   ev(MINE),
                   ev(SOON, MEETUP_SELF.id, '2026-11-04T19:00:00-08:00'),
-                ]
+                ])
               : [ev(MINE), ev(THEIRS, '999')];
           }),
           now: () => a.now,
@@ -425,8 +429,21 @@ describe('Announce on the host home', () => {
   it('a store outage on the home page still shows the page and the button', async () => {
     const { home } = await setup({ readFails: true });
     const text = await home();
-    expect(text).toContain('Your upcoming events');
+    expect(text).toContain("Events you're hosting");
     expect(text).toContain(`href="/host/events/${MINE}/announce"`);
+  });
+
+  it('a host with no events of their own gets no Announce explanation or guidelines', async () => {
+    const { home } = await setup({}, []);
+    const text = await home();
+    expect(text).toContain("You're not hosting any upcoming events.");
+    expect(text).not.toContain('Announce sends');
+    expect(text).not.toContain('Announcing: the guidelines');
+    expect(text).not.toContain('/announce"');
+    // With events, both are there.
+    const withEvents = await (await setup()).home();
+    expect(withEvents).toContain('Announce sends');
+    expect(withEvents).toContain('Announcing: the guidelines');
   });
 
   it('an unknown ?announce= code shows nothing', async () => {
