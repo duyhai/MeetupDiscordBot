@@ -240,7 +240,7 @@ describe('tables on narrow screens', () => {
   it.each([
     ['/dashboard/trends', 4],
     // Three chart data tables and the two yearly tables.
-    ['/dashboard/retention', 5],
+    ['/dashboard/retention', 8],
   ])('%s keeps its wide data tables in scroll boxes', async (path, count) => {
     const { get } = await setup();
     const scrolling = tables((await get(path)).text).filter((t) => t.scroll);

@@ -227,8 +227,9 @@ describe('localUrl', () => {
     }
   });
 
-  it('localUrl takes the fixed fragments, #acted and #y plus four digits', () => {
+  it('localUrl takes the fixed fragments, #acted, #by-year and #y plus four digits', () => {
     for (const ok of [
+      '/dashboard/retention?months=24&band=5#by-year',
       '/dashboard/no-shows/2026-09?row=4#acted',
       '/dashboard/no-shows/2026-09?page=2&row=4#acted',
       '/host/history?before=2024#y2023',

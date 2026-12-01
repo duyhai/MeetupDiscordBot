@@ -898,10 +898,11 @@ export function staticRaw(strings: TemplateStringsArray): SafeHtml {
 }
 
 // The fragments allowed are the literal #acted (the workspace card a
-// redirect returns to) and #y plus four digits (a year on the history
+// redirect returns to), the literal #by-year (the Retention page's
+// calendar-year table) and #y plus four digits (a year on the history
 // timeline): fixed shapes, so no text from data ever reaches a fragment.
 const LOCAL_PATH =
-  /^\/(?:dashboard|host)(\/[A-Za-z0-9._~%-]+)*\/?(\?[A-Za-z0-9._~%&=+-]*)?(#acted|#y[0-9]{4})?$/;
+  /^\/(?:dashboard|host)(\/[A-Za-z0-9._~%-]+)*\/?(\?[A-Za-z0-9._~%&=+-]*)?(#acted|#by-year|#y[0-9]{4})?$/;
 
 function fourDigitYear(year: number): string {
   if (!Number.isInteger(year) || year < 1000 || year > 9999) {

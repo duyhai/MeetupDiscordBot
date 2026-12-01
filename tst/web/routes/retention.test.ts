@@ -79,7 +79,10 @@ const LADDER = 'Share who came to another event, by events attended';
 const BY_MONTH = 'Second and third event within 90 days, by first-event month';
 const ACTIVE = 'Members attending each month, new and returning';
 const STEPS = 'The first steps, by first-event year';
-const YEARLY = 'Yearly cohorts';
+const DORMANT = 'Members going dormant and coming back, by month';
+const LIFETIME = 'Events attended so far, by first-event year';
+const BY_YEAR = 'Activity in each calendar year, by first-event year';
+const HOSTS = 'Hosts, by first-event year';
 
 describe('retention page', () => {
   it('shows when the snapshot was updated and what "attended" means', async () => {
@@ -180,11 +183,20 @@ describe('retention page', () => {
     const headings = [
       ...res.text.matchAll(/<h2 class="chart-title">([^<]*)<\/h2>/g),
     ].map((m) => m[1]);
-    expect(headings).toEqual([LADDER, STEPS, BY_MONTH, ACTIVE, YEARLY]);
-    for (const title of [LADDER, BY_MONTH, ACTIVE]) {
+    expect(headings).toEqual([
+      LADDER,
+      STEPS,
+      BY_MONTH,
+      ACTIVE,
+      DORMANT,
+      LIFETIME,
+      BY_YEAR,
+      HOSTS,
+    ]);
+    for (const title of [LADDER, BY_MONTH, ACTIVE, DORMANT]) {
       expect(res.text).toContain(`aria-label="${title}"`);
     }
-    expect(res.text.match(/<svg\s+class="chart"/g)).toHaveLength(3);
+    expect(res.text.match(/<svg\s+class="chart"/g)).toHaveLength(4);
     expect(res.text).not.toMatch(/style\s*=/i);
     expect(res.text).not.toMatch(/<script(?![^>]*nonce=)/);
   });
@@ -212,13 +224,43 @@ describe('retention page', () => {
         'the group. Returning: they had attended before. The latest month is still filling in.',
     );
     expect(text).toContain(
-      'Each row is the members whose first event was in that year.',
+      'Went dormant: the member attended an event and then nothing for 90 days. They are ' +
+        'counted in the month the 90th day fell in. Came back: the member attended an event ' +
+        'after more than 90 days without one, counted in the month of that event. Dormant means ' +
+        '90 days with no attended event, not that they left the group. Someone who attended ' +
+        'once and never again went dormant once; a member can go dormant and come back more ' +
+        'than once, and each time counts. The chart stops at September 2026: the current month ' +
+        'is left out because members whose 90th day is still ahead are not in it yet.',
     );
     expect(text).toContain(
-      '“1 year later” is the share who attended at least one event in the next calendar year, ' +
-        'and so on. A year that is not over, and the own numbers of a year whose first-timers ' +
-        'have not all had 90 days, are marked “so far”.',
+      'Each row is the members whose first event was in that year, split by how many events ' +
+        'they have attended in total, up to now. The four columns add up to the row’s members. ' +
+        'Earlier years have had more time to attend more, so an early year and a recent one are ' +
+        'not like for like. The numbers of a year whose first-timers have not all had 90 days ' +
+        'are marked “so far”.',
     );
+    expect(text).toContain(
+      'Each row is the members whose first event was in that year. Each cell is how many of ' +
+        'them attended at least one event in the calendar year that many years after, and the ' +
+        'share of the row’s members. Pick how many events above: “None” and “1 or more” add up ' +
+        'to the row’s members; “5 or more” and “20 or more” are part of “1 or more”. Everyone ' +
+        'attended at least once in their first-event year, so the “Same year” column is shown ' +
+        'only for “5 or more” and “20 or more”; that year is short for members who started late ' +
+        'in it. A year that is not over is marked “so far”.',
+    );
+    expect(text).toContain(
+      'Each row is the members whose first event was in that year. “Ever hosted” is how many ' +
+        'of them have hosted or co-hosted at least one event, and the share of the row’s ' +
+        'members. Hosted events are counted as on the host leaderboard: cancelled events and ' +
+        'Open Houses do not count. The next four columns split those hosts by how many events ' +
+        'they have hosted, and add up to “Ever hosted”. “Months to first hosted event” is the ' +
+        'median time from a member’s first attended event to the first one they hosted (0 for ' +
+        'someone who hosted before they attended), shown for 5 hosts or more. Recent years ' +
+        'have had less time: fewer of their members have hosted yet, and those who have are ' +
+        'the quick ones, so both numbers will rise. Organizers and leadership are included: ' +
+        'this data does not know roles.',
+    );
+    expect(text).not.toMatch(/without ever attending/);
   });
 
   it('the ladder: of members with N events, the share with one more, as percentages', async () => {
@@ -373,15 +415,181 @@ describe('retention page', () => {
     ]);
   });
 
-  it('the yearly cohort triangle: finished years plain, the current year so far, later years blank', async () => {
+  it('going dormant and coming back: the months of the range up to the last finished one', async () => {
+    const view = retentionView();
+    const { get } = await setup(
+      retentionView({
+        dormancy: view.dormancy.filter((d) => d.month !== '2025-12'),
+      }),
+    );
+    const rows = dataTable((await get(PAGE)).text, DORMANT);
+    // November 2024 to September 2026: October, the snapshot's month, and
+    // the later months in the data are not shown.
+    expect(rows).toHaveLength(23);
+    expect(rows[0]).toEqual(['2024-11', '80', '20']);
+    expect(rows[22]).toEqual(['2026-09', '80', '20']);
+    expect(rows.find((r) => r[0] === '2025-12')).toEqual(['2025-12', '0', '0']);
+    const all = dataTable((await get(`${PAGE}?months=all`)).text, DORMANT);
+    expect([all[0][0], all[all.length - 1][0]]).toEqual(['2023-01', '2026-09']);
+  });
+
+  it('events attended so far: four bands with counts and shares that add up to the members', async () => {
     const { get } = await setup();
-    expect(sectionTable((await get(PAGE)).text, YEARLY)).toEqual([
-      ['2023', '1,200', '30%', '42%', '40%', '40%', '40% so far', '', ''],
-      ['2024', '1,200', '30%', '42%', '40%', '40% so far', '', '', ''],
-      ['2025', '1,200', '30%', '42%', '40% so far', '', '', '', ''],
-      // The newest year's own numbers are still filling too.
-      ['2026', '1,000 so far', '30% so far', '42% so far', '', '', '', '', ''],
+    const rows = sectionTable((await get(PAGE)).text, LIFETIME);
+    expect(rows).toEqual([
+      ['2023', '1,200', '360 (30%)', '336 (28%)', '384 (32%)', '120 (10%)'],
+      ['2024', '1,200', '360 (30%)', '336 (28%)', '384 (32%)', '120 (10%)'],
+      ['2025', '1,200', '360 (30%)', '336 (28%)', '384 (32%)', '120 (10%)'],
+      // The newest year's own numbers are still filling.
+      [
+        '2026',
+        '1,000 so far',
+        '300 (30%) so far',
+        '280 (28%) so far',
+        '320 (32%) so far',
+        '100 (10%) so far',
+      ],
     ]);
+    rows.forEach((row) => {
+      const total = row
+        .slice(2)
+        .reduce((sum, cell) => sum + Number(cell.split(' ')[0]), 0);
+      expect(total).toBe(Number(row[1].split(' ')[0].replace(',', '')));
+    });
+  });
+
+  describe('activity in each calendar year', () => {
+    const table = async (query = '') => {
+      const { get } = await setup();
+      const res = await get(`${PAGE}${query}`);
+      const start = res.text.indexOf(`<h2 class="chart-title">${BY_YEAR}</h2>`);
+      const head = /<thead>([\s\S]*?)<\/thead>/.exec(res.text.slice(start));
+      return {
+        res,
+        head: [...(head?.[1] ?? '').matchAll(/<th>([^<]*)<\/th>/g)].map(
+          (m) => m[1],
+        ),
+        rows: sectionTable(res.text, BY_YEAR),
+      };
+    };
+
+    it('1 or more by default: the years after the first, the current year so far, later years blank', async () => {
+      const { head, rows } = await table();
+      expect(head).toEqual([
+        'First event in',
+        'Members',
+        '1 year later',
+        '2 years later',
+        '3 years later',
+      ]);
+      expect(rows).toEqual([
+        ['2023', '1,200', '480 (40%)', '480 (40%)', '480 (40%) so far'],
+        ['2024', '1,200', '480 (40%)', '480 (40%) so far', ''],
+        ['2025', '1,200', '480 (40%) so far', '', ''],
+        ['2026', '1,000 so far', '', '', ''],
+      ]);
+    });
+
+    it('none is the rest of the cohort', async () => {
+      const { head, rows } = await table('?band=none');
+      expect(head).not.toContain('Same year');
+      expect(rows[0]).toEqual([
+        '2023',
+        '1,200',
+        '720 (60%)',
+        '720 (60%)',
+        '720 (60%) so far',
+      ]);
+      expect(words((await table('?band=none')).res.text)).toContain(
+        'Each cell is how many of them attended no event in the calendar year',
+      );
+    });
+
+    it('5 or more and 20 or more also show the first-event year', async () => {
+      const five = await table('?band=5');
+      expect(five.head.slice(2)).toEqual([
+        'Same year',
+        '1 year later',
+        '2 years later',
+        '3 years later',
+      ]);
+      expect(five.rows[0]).toEqual([
+        '2023',
+        '1,200',
+        '240 (20%)',
+        '240 (20%)',
+        '240 (20%)',
+        '240 (20%) so far',
+      ]);
+      expect(five.rows[3]).toEqual([
+        '2026',
+        '1,000 so far',
+        '240 (24%) so far',
+        '',
+        '',
+        '',
+      ]);
+      const twenty = await table('?band=20');
+      expect(twenty.rows[1]).toEqual([
+        '2024',
+        '1,200',
+        '60 (5%)',
+        '60 (5%)',
+        '60 (5%) so far',
+        '',
+      ]);
+      expect(words(twenty.res.text)).toContain(
+        'attended 20 or more events in the calendar year',
+      );
+    });
+
+    it('the picker keeps the range, returns to the table, and anything else is 1 or more', async () => {
+      const { res } = await table('?months=12&band=5');
+      const nav =
+        /<nav class="pager choices" aria-label="Events attended that year">([\s\S]*?)<\/nav>/.exec(
+          res.text,
+        )?.[1];
+      expect(words(nav ?? '')).toBe('None 1 or more 5 or more 20 or more');
+      expect(nav).toContain('<strong>5 or more</strong>');
+      expect(nav).toContain(
+        'href="/dashboard/retention?months=12&amp;band=none#by-year"',
+      );
+      expect(nav).toContain('href="/dashboard/retention?months=12#by-year"');
+      expect(res.text).toContain('id="by-year"');
+      // The range picker keeps the band.
+      expect(res.text).toContain(
+        'href="/dashboard/retention?months=all&amp;band=5"',
+      );
+      const junk = await table('?band=7');
+      expect(junk.rows).toEqual((await table()).rows);
+      const twice = await table('?band=5&band=20');
+      expect(twice.rows).toEqual((await table()).rows);
+    });
+  });
+
+  describe('hosts by first-event year', () => {
+    it('hosts with their share, the bands that add up to them, and the median only with five hosts', async () => {
+      const { get } = await setup();
+      expect(sectionTable((await get(PAGE)).text, HOSTS)).toEqual([
+        ['2023', '1,200', '60 (5%)', '20', '20', '15', '5', '7.0'],
+        ['2024', '1,200', '60 (5%)', '20', '20', '15', '5', '7.0'],
+        ['2025', '1,200', '60 (5%)', '20', '20', '15', '5', '7.0'],
+        ['2026', '1,000 so far', '4 (0%)', '3', '1', '0', '0', '–'],
+      ]);
+    });
+
+    it('says how many hosts are in no row only when there are some', async () => {
+      const text = async (hostsOutside: number) => {
+        const { get } = await setup(retentionView({ hostsOutside }));
+        return words((await get(PAGE)).text);
+      };
+      expect(await text(1)).toContain(
+        'this data does not know roles. 1 member has hosted an event without ever attending one and is in no row.',
+      );
+      expect(await text(12)).toContain(
+        '12 members have hosted an event without ever attending one and are in no row.',
+      );
+    });
   });
 
   describe('range picker', () => {
@@ -431,9 +639,11 @@ describe('retention page', () => {
       expect(dataTable(year.text, LADDER)[0]).toEqual(['1', '70%']);
       expect(dataTable(all.text, LADDER)[0]).toEqual(['1', '54%']);
       expect(tiles(year.text)).toEqual(tiles(all.text));
-      expect(sectionTable(year.text, YEARLY)).toEqual(
-        sectionTable(all.text, YEARLY),
-      );
+      for (const title of [LIFETIME, BY_YEAR, HOSTS]) {
+        expect(sectionTable(year.text, title)).toEqual(
+          sectionTable(all.text, title),
+        );
+      }
     });
   });
 
@@ -450,7 +660,13 @@ describe('retention page', () => {
 
   it('a snapshot with nobody attending yet: dashes and no charts, never NaN', async () => {
     const { get } = await setup(
-      retentionView({ cohorts: [], months: [], years: [] }),
+      retentionView({
+        cohorts: [],
+        months: [],
+        years: [],
+        dormancy: [],
+        hosts: [],
+      }),
     );
     const res = await get(PAGE);
     expect(res.status).toBe(200);
@@ -460,7 +676,7 @@ describe('retention page', () => {
 
   it('never says RSVP, and shows no member id', async () => {
     const { get } = await setup();
-    for (const path of [PAGE, `${PAGE}?months=all`]) {
+    for (const path of [PAGE, `${PAGE}?months=all`, `${PAGE}?band=20`]) {
       // eslint-disable-next-line no-await-in-loop
       const res = await get(path);
       expect(res.text).not.toMatch(/RSVP/i);

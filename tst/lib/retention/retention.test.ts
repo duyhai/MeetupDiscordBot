@@ -6,7 +6,9 @@ import {
   RetentionAggregates,
   addMonths,
   createRetentionLoader,
+  dormancyMonths,
   headlines,
+  hostRows,
   isMatured,
   ladder,
   lastMatured,
@@ -32,6 +34,7 @@ const cohort = (
   reached5: 3,
   reached6: 2,
   reached7: 1,
+  reached20: 1,
   laterThird90: 3,
   laterTwo90: 1,
   ...over,
@@ -41,7 +44,17 @@ const view = (
   asOf: string,
   cohorts: CohortMonth[],
   years: RetentionAggregates['years'] = [],
-) => ({ asOf, cohorts, months: [], years });
+  over: Partial<RetentionAggregates> = {},
+) => ({
+  asOf,
+  cohorts,
+  months: [],
+  years,
+  dormancy: [],
+  hosts: [],
+  hostsOutside: 0,
+  ...over,
+});
 
 describe('months', () => {
   it('addMonths crosses years both ways', () => {
@@ -214,22 +227,34 @@ describe('yearRows', () => {
         cohort('2026-08'),
       ],
       [
-        { cohort: 2023, year: 2023, members: 120 },
-        { cohort: 2023, year: 2024, members: 60 },
-        { cohort: 2023, year: 2026, members: 30 },
-        { cohort: 2025, year: 2026, members: 4 },
+        { cohort: 2023, year: 2023, members: 120, five: 40, twenty: 6 },
+        { cohort: 2023, year: 2024, members: 60, five: 30, twenty: 5 },
+        { cohort: 2023, year: 2026, members: 30, five: 9, twenty: 0 },
+        { cohort: 2025, year: 2025, members: 10, five: 2, twenty: 0 },
+        // Junk: more members than the cohort, bands larger than the one
+        // before. Each is cut to fit.
+        { cohort: 2025, year: 2026, members: 14, five: 12, twenty: 13 },
       ],
     ),
   );
 
-  it('one row per first-event year, oldest first, with the lifetime shares', () => {
+  it('one row per first-event year, oldest first, with the lifetime bands', () => {
     expect(rows.map((r) => [r.year, r.members])).toEqual([
       [2023, 120],
       [2025, 10],
       [2026, 10],
     ]);
-    expect(rows[0].oneOnly).toEqual({ count: 36, of: 120 });
-    expect(rows[0].fiveOrMore).toEqual({ count: 36, of: 120 });
+    // Per month of 10: 7 reached a second event, 3 a fifth, 1 a twentieth.
+    expect(rows[0].lifetime).toEqual({
+      one: 36,
+      twoToFour: 48,
+      fiveToNineteen: 24,
+      twentyPlus: 12,
+    });
+    rows.forEach((r) => {
+      const { one, twoToFour, fiveToNineteen, twentyPlus } = r.lifetime;
+      expect(one + twoToFour + fiveToNineteen + twentyPlus).toBe(r.members);
+    });
     expect(rows[0].steps).toEqual([
       { count: 84, of: 120 },
       { count: 60, of: 84 },
@@ -237,22 +262,36 @@ describe('yearRows', () => {
     ]);
   });
 
-  it('following years are final, so far (the as-of year) or still to come', () => {
-    expect(rows[0].following.map((f) => [f.state, f.rate.count])).toEqual([
-      ['final', 60],
+  it('each calendar year from the first-event year to the as-of year, which is so far', () => {
+    expect(rows[0].calendar).toEqual([
+      { year: 2023, state: 'final', none: 0, active: 120, five: 40, twenty: 6 },
+      { year: 2024, state: 'final', none: 60, active: 60, five: 30, twenty: 5 },
       // Nobody from 2023 attended in 2025: a real zero, not a gap.
-      ['final', 0],
-      ['so-far', 30],
-      ['future', 0],
-      ['future', 0],
+      { year: 2025, state: 'final', none: 120, active: 0, five: 0, twenty: 0 },
+      { year: 2026, state: 'so-far', none: 90, active: 30, five: 9, twenty: 0 },
     ]);
-    expect(rows[1].following.map((f) => f.state)).toEqual([
-      'so-far',
-      'future',
-      'future',
-      'future',
-      'future',
+    expect(rows[2].calendar.map((c) => [c.year, c.state])).toEqual([
+      [2026, 'so-far'],
     ]);
+  });
+
+  it('none and active add up to the cohort, and each band is inside the one before', () => {
+    rows.forEach((r) =>
+      r.calendar.forEach((c) => {
+        expect(c.none + c.active).toBe(r.members);
+        expect(c.five).toBeLessThanOrEqual(c.active);
+        expect(c.twenty).toBeLessThanOrEqual(c.five);
+      }),
+    );
+    // The junk row: 14 of 10 members, 12 with five, 13 with twenty.
+    expect(rows[1].calendar[1]).toEqual({
+      year: 2026,
+      state: 'so-far',
+      none: 0,
+      active: 10,
+      five: 10,
+      twenty: 10,
+    });
   });
 
   it('a year is still filling until its December has had 90 days', () => {
@@ -261,6 +300,102 @@ describe('yearRows', () => {
     expect(early[0].filling).toBe(true);
     const later = yearRows(view('2026-04-01', [cohort('2025-05')]));
     expect(later[0].filling).toBe(false);
+  });
+});
+
+describe('dormancyMonths', () => {
+  const dormancy = [
+    { month: '2026-06', dormant: 5, returned: 1 },
+    { month: '2026-08', dormant: 7, returned: 2 },
+    { month: '2026-09', dormant: 9, returned: 3 },
+    // The as-of month, and months not begun: last events whose 90th day is
+    // still ahead.
+    { month: '2026-10', dormant: 40, returned: 4 },
+    { month: '2026-12', dormant: 60, returned: 0 },
+  ];
+
+  it('every month from the first to the last finished one, zero where there was none', () => {
+    expect(
+      dormancyMonths(view('2026-10-05', [], [], { dormancy }), '2026-05'),
+    ).toEqual({
+      months: ['2026-05', '2026-06', '2026-07', '2026-08', '2026-09'],
+      dormant: [0, 5, 0, 7, 9],
+      returned: [0, 1, 0, 2, 3],
+    });
+  });
+
+  it('the as-of month is left out even on its last day, and is in from the first of the next', () => {
+    const on = (asOf: string) =>
+      dormancyMonths(view(asOf, [], [], { dormancy }), '2026-09').months;
+    expect(on('2026-10-31')).toEqual(['2026-09']);
+    expect(on('2026-11-01')).toEqual(['2026-09', '2026-10']);
+    // Nothing is finished yet.
+    expect(on('2026-09-30')).toEqual([]);
+  });
+});
+
+describe('hostRows', () => {
+  const host = (cohort: number, hosts: number, medianDays: number | null) => ({
+    cohort,
+    hosts,
+    hosted1: hosts - 3,
+    hosted2to4: 2,
+    hosted5to19: 1,
+    hosted20: 0,
+    medianDays,
+  });
+  const rows = hostRows(
+    view(
+      '2026-10-05',
+      [
+        cohort('2023-03'),
+        cohort('2024-03'),
+        cohort('2025-03'),
+        cohort('2026-08'),
+      ],
+      [],
+      { hosts: [host(2023, 5, 213.0625), host(2024, 4, 30), host(2026, 6, 0)] },
+    ),
+  );
+
+  it('one row per first-event year, with the hosts as a share of the cohort', () => {
+    expect(rows.map((r) => [r.year, r.hosts, r.filling])).toEqual([
+      [2023, { count: 5, of: 10 }, false],
+      [2024, { count: 4, of: 10 }, false],
+      // A year with members and no host is a row of zeros.
+      [2025, { count: 0, of: 10 }, false],
+      [2026, { count: 6, of: 10 }, true],
+    ]);
+    expect(rows[0].hosted).toEqual({
+      one: 2,
+      twoToFour: 2,
+      fiveToNineteen: 1,
+      twentyPlus: 0,
+    });
+    expect(rows[2].hosted).toEqual({
+      one: 0,
+      twoToFour: 0,
+      fiveToNineteen: 0,
+      twentyPlus: 0,
+    });
+  });
+
+  it('the median is in months to one decimal, and only with five hosts or more', () => {
+    expect(rows.map((r) => r.medianMonths)).toEqual([
+      7,
+      undefined,
+      undefined,
+      0,
+    ]);
+    const one = (medianDays: number | null) =>
+      hostRows(
+        view('2026-10-05', [cohort('2023-03')], [], {
+          hosts: [host(2023, 5, medianDays)],
+        }),
+      )[0].medianMonths;
+    expect(one(100)).toBe(3.3);
+    expect(one(null)).toBeUndefined();
+    expect(one(Number.NaN)).toBeUndefined();
   });
 });
 
@@ -331,6 +466,9 @@ describe('createRetentionLoader', () => {
       cohorts: [cohort('2026-01')],
       months: [],
       years: [],
+      dormancy: [],
+      hosts: [],
+      hostsOutside: 0,
     }));
     const loader = createRetentionLoader({
       store: async () => ({ aggregates }),
@@ -423,7 +561,14 @@ describe('createRetentionLoader', () => {
     await new Promise((resolve) => {
       setImmediate(resolve);
     });
-    release({ cohorts: [cohort('2026-02')], months: [], years: [] });
+    release({
+      cohorts: [cohort('2026-02')],
+      months: [],
+      years: [],
+      dormancy: [],
+      hosts: [],
+      hostsOutside: 0,
+    });
     const [a, b] = await Promise.all([building, late]);
     expect(aggregates).toHaveBeenCalledTimes(1);
     expect(b).toBe(a);
