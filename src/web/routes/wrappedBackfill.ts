@@ -532,8 +532,8 @@ export function registerWrappedBackfillRoute(
     (by) => deps.wrappedBackfill.runNow(by),
     (outcome) => outcome,
     (userId) => ({
-      title: 'Wrapped backfill requested',
-      description: `<@${userId}> asked for a Wrapped backfill run from the staff dashboard.`,
+      title: 'Wrapped daily refresh requested',
+      description: `<@${userId}> asked for a Wrapped daily refresh run from the staff dashboard.`,
     }),
     'Wrapped backfill Run now',
   );

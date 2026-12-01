@@ -260,7 +260,7 @@ describe('POST /dashboard/wrapped/backfill/run', () => {
     expect(home.text).toContain(BACKFILL_NOTICES.requested);
     expect(audit).toHaveBeenCalledWith(
       expect.objectContaining({
-        title: 'Wrapped backfill requested',
+        title: 'Wrapped daily refresh requested',
         description: expect.stringContaining(`<@${USER.id}>`),
       }),
     );
@@ -276,7 +276,7 @@ describe('POST /dashboard/wrapped/backfill/run', () => {
       '/dashboard/settings?backfill=already-running',
     );
     expect(audit).not.toHaveBeenCalledWith(
-      expect.objectContaining({ title: 'Wrapped backfill requested' }),
+      expect.objectContaining({ title: 'Wrapped daily refresh requested' }),
     );
   });
 
