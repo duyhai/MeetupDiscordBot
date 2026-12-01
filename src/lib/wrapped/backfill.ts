@@ -1268,17 +1268,32 @@ export async function runBackfillTick(
       const took = finished.finishedAt
         ? finished.finishedAt.getTime() - finished.startedAt.getTime()
         : 0;
-      try {
-        await deps.alert({
-          title: 'Wrapped backfill finished',
-          description:
-            `${finished.membersTotal} members: built ${finished.built}, ` +
-            `skipped ${finished.skipped} fresh, failed ${finished.failed} ` +
-            `(retried next run); ${finished.requests} Meetup client calls. ` +
-            `Took ${seconds(took)} s.`,
-        });
-      } catch (error) {
-        log.error(`Wrapped backfill summary alert failed: ${errorName(error)}`);
+      // The job runs every day, so a clean run is not news: its numbers go
+      // to the process log and the staff card. Only a run that left members
+      // unbuilt is posted.
+      const numbers =
+        `${finished.membersTotal} members: built ${finished.built}, ` +
+        `skipped ${finished.skipped} fresh, failed ${finished.failed}; ` +
+        `${finished.requests} Meetup client calls. Took ${seconds(took)} s.`;
+      log.info(`Wrapped daily refresh finished: ${numbers}`);
+      if (finished.failed > 0) {
+        try {
+          await deps.alert({
+            title: 'Wrapped daily refresh finished with failures',
+            description:
+              "The daily refresh of members' Wrapped could not rebuild " +
+              `${finished.failed} of ${finished.membersTotal} members. ` +
+              'They are retried on the next run, about ' +
+              `${RUN_INTERVAL_MS / 3_600_000} hours from now. ` +
+              `For the rest: ${finished.built} Wrapped years rebuilt, ` +
+              `${finished.skipped} already up to date. ` +
+              'Each run is listed on the staff dashboard under Settings.',
+          });
+        } catch (error) {
+          log.error(
+            `Wrapped backfill summary alert failed: ${errorName(error)}`,
+          );
+        }
       }
     }
     return ran(true);

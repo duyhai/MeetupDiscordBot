@@ -1260,17 +1260,40 @@ describe('runBackfillTick', () => {
     expect(h.cache.values.has(RUN_NOW_KEY)).toBe(false);
   });
 
-  it('finishes the run with one plain summary alert', async () => {
+  it('a clean run posts no alert; its numbers go to the process log', async () => {
     const h = await harness();
 
-    await runBackfillTick(h.deps);
+    const outcome = await runBackfillTick(h.deps);
 
+    expect(outcome).toMatchObject({ finishedRun: true, failed: 0 });
+    expect(h.alert).not.toHaveBeenCalled();
+    const line = h.log.info.mock.calls
+      .map((call) => String(call[0]))
+      .find((text) => text.startsWith('Wrapped daily refresh finished'));
+    expect(line).toContain('3 members');
+    expect(line).toContain('built 17');
+    expect(line).toContain('failed 0');
+  });
+
+  it('a run with failed members posts one plain alert that says they are retried', async () => {
+    const h = await harness({
+      memberFailure: {
+        discordUserId: members[0].discordUserId,
+        error: new Error('boom'),
+      },
+    });
+
+    const outcome = await runBackfillTick(h.deps);
+
+    expect(outcome).toMatchObject({ finishedRun: true, failed: 1 });
     expect(h.alert).toHaveBeenCalledTimes(1);
     const entry = h.alert.mock.calls[0][0] as LogEntry;
-    expect(entry.title).toBe('Wrapped backfill finished');
-    expect(entry.description).toContain('3 members');
-    expect(entry.description).toContain('built 17');
+    expect(entry.title).toBe('Wrapped daily refresh finished with failures');
+    expect(entry.description).toContain('1 of 3 members');
+    expect(entry.description).toContain('retried on the next run');
+    expect(entry.description).not.toMatch(/backfill/i);
     expect(entry.description).not.toMatch(/<@/);
+    expect(JSON.stringify(entry)).not.toMatch(/boom/);
   });
 });
 

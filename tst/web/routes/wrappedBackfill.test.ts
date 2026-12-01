@@ -98,12 +98,13 @@ const render = async (
 describe('Settings Wrapped backfill card', () => {
   it('with no run yet, says so and offers Run now to leadership', async () => {
     const out = await render(control());
-    expect(out).toContain('<h2>Wrapped backfill</h2>');
+    expect(out).toContain('<h2>Wrapped daily refresh</h2>');
+    expect(out).toContain('Runs about once a day');
     expect(out).toContain('No run yet.');
     expect(out).toContain('Queue: 0');
     expect(out).toContain('Stored Wrapped entries: 0');
     expect(out).toContain('Next tick: the job is not running');
-    expect(out).toContain('Next sweep: as soon as the job runs');
+    expect(out).toContain('Next run: as soon as the job runs');
     expect(out).toContain(`action="${WRAPPED_BACKFILL_PATH}"`);
     expect(out).toContain('name="_csrf" value="tok"');
     expect(out).toContain('>Run now</button>');
@@ -122,14 +123,16 @@ describe('Settings Wrapped backfill card', () => {
         }),
       }),
     );
-    expect(out).toContain('Last run finished Dec 9, 2026 1:30 PM Pacific');
+    expect(out).toContain(
+      'Last run finished Dec 9, 2026 1:30 PM Pacific and took 1 h 30 min:',
+    );
     expect(out).toContain('240 members: built 600, skipped 300, failed 2');
     expect(out).toContain('1830 Meetup client calls');
     expect(out).toContain('Queue: 3');
     expect(out).toContain('Stored Wrapped entries: 1234');
     expect(out).toContain('Next tick: 12:05 PM Pacific');
     // 20 hours after the last finish: Dec 10, 2026 9:30 AM Pacific.
-    expect(out).toContain('Next sweep: Dec 10, 2026 9:30 AM Pacific');
+    expect(out).toContain('Next run: Dec 10, 2026 9:30 AM Pacific');
     expect(out).toContain('Run now');
   });
 
@@ -148,7 +151,7 @@ describe('Settings Wrapped backfill card', () => {
     expect(out).toContain('Running: 96 of 240 members');
     expect(out).toContain('built 150, skipped 130, failed 1');
     expect(out).toContain('410 Meetup client calls so far');
-    expect(out).toContain('Next sweep: running now');
+    expect(out).toContain('Next run: running now');
     expect(out).toContain('started Dec 10, 2026 11:00 AM Pacific');
     expect(out).not.toContain('Run now');
   });
@@ -373,7 +376,7 @@ describe('Settings Wrapped backfill card: the group snapshot line', () => {
         },
       }),
     );
-    expect(out).toContain('<h2>Wrapped backfill</h2>');
+    expect(out).toContain('<h2>Wrapped daily refresh</h2>');
     expect(out).toContain('Group snapshot: status unavailable.');
     expect(out).not.toContain('down');
   });
@@ -427,7 +430,7 @@ describe('POST /dashboard/wrapped/snapshot/run (Refresh snapshot now)', () => {
       .get('/dashboard/settings?backfill=snapshot-not-leadership')
       .set('Cookie', cookie);
     expect(home.text).toContain('can refresh the group snapshot');
-    expect(home.text).not.toContain('run the Wrapped backfill');
+    expect(home.text).not.toContain('run the Wrapped daily refresh');
     isLeadership.mockRejectedValue(new Error('gateway down'));
     expect((await pressRefresh(req, cookie)).headers.location).toBe(
       '/dashboard/settings?backfill=snapshot-unavailable',
@@ -542,7 +545,7 @@ describe('Settings Wrapped backfill card: the last failed tick', () => {
       }),
     );
     expect(out).toContain(
-      'Last tick failed (TypeError) at Dec 10, 2026 11:55 AM Pacific; the backfill retries every 5 minutes.',
+      'Last tick failed (TypeError) at Dec 10, 2026 11:55 AM Pacific; the refresh retries every 5 minutes.',
     );
   });
 });
