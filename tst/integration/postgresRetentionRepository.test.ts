@@ -1,6 +1,7 @@
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
+import { countsAsHosted } from '../../src/lib/helpers/countedEvents.js';
 import { ensureDashboardSchema } from '../../src/lib/repositories/dashboardPool.js';
 import { PostgresRetentionRepository } from '../../src/lib/repositories/postgresRetentionRepository.js';
 import { PostgresSnapshotRepository } from '../../src/lib/repositories/postgresSnapshotRepository.js';
@@ -37,6 +38,8 @@ interface Fixture {
   title?: string;
   status?: SnapshotEvent['status'];
   deleted?: boolean;
+  /** Host ids, as listed (a repeat is kept). */
+  hosts?: string[];
 }
 
 (POSTGRES_AVAILABLE ? describe : describe.skip)(
@@ -78,7 +81,7 @@ interface Fixture {
           dateTime: f.at,
           eventUrl: null,
           status: f.status ?? 'PAST',
-          hostIds: [],
+          hostIds: f.hosts ?? [],
           yesCount: null,
           waitlistCount: null,
         })),
@@ -119,6 +122,9 @@ interface Fixture {
         cohorts: [],
         months: [],
         years: [],
+        dormancy: [],
+        hosts: [],
+        hostsOutside: 0,
       });
     });
 
@@ -143,8 +149,8 @@ interface Fixture {
         ['2025-02', 1, 1],
       ]);
       expect(years).toEqual([
-        { cohort: 2024, year: 2024, members: 1 },
-        { cohort: 2025, year: 2025, members: 2 },
+        { cohort: 2024, year: 2024, members: 1, five: 0, twenty: 0 },
+        { cohort: 2025, year: 2025, members: 2, five: 0, twenty: 0 },
       ]);
     });
 
@@ -280,6 +286,7 @@ interface Fixture {
         reached6: 2,
         // Members, not attendances: 10 and 11 reached a sixth, only 10 a seventh.
         reached7: 1,
+        reached20: 0,
         laterThird90: 0,
         laterTwo90: 0,
       });
@@ -426,7 +433,9 @@ interface Fixture {
         second90: 1,
         reached3: 0,
       });
-      expect(years).toEqual([{ cohort: 2025, year: 2025, members: 1 }]);
+      expect(years).toEqual([
+        { cohort: 2025, year: 2025, members: 1, five: 0, twenty: 0 },
+      ]);
     });
 
     it('members per month are distinct, and new only in their first month', async () => {
@@ -443,9 +452,227 @@ interface Fixture {
         { month: '2026-01', active: 1, firstTimers: 0 },
       ]);
       expect(years).toEqual([
-        { cohort: 2025, year: 2025, members: 3 },
-        { cohort: 2025, year: 2026, members: 1 },
+        { cohort: 2025, year: 2025, members: 3, five: 0, twenty: 0 },
+        { cohort: 2025, year: 2026, members: 1, five: 0, twenty: 0 },
       ]);
+    });
+
+    it('events per calendar year: 5 or more and 20 or more, by the Pacific year', async () => {
+      await seed([
+        // 12 attends all twenty, 10 and 11 the first four.
+        ...Array.from({ length: 20 }, (_unused, i) => ({
+          id: String(i + 1),
+          at: at('2025-02-01', i),
+          yes: ['12', ...(i < 4 ? ['10', '11'] : [])],
+        })),
+        // 10's fifth: 11 pm Pacific on December 31, 2025 (January 1 UTC).
+        { id: '30', at: new Date('2026-01-01T07:00:00Z'), yes: ['10'] },
+        // 11's fifth: half past midnight Pacific on January 1, 2026.
+        { id: '31', at: new Date('2026-01-01T08:30:00Z'), yes: ['11'] },
+      ]);
+      const { cohorts, years } = await repo.aggregates();
+      expect(years).toEqual([
+        { cohort: 2025, year: 2025, members: 3, five: 2, twenty: 1 },
+        { cohort: 2025, year: 2026, members: 1, five: 0, twenty: 0 },
+      ]);
+      // Ever: all three reached a fifth event, only 12 a twentieth.
+      expect(cohort(cohorts, '2025-02')).toMatchObject({
+        members: 3,
+        reached5: 3,
+        reached20: 1,
+      });
+    });
+
+    describe('dormancy', () => {
+      it('dormant on the 90th day with nothing attended since; back at the next event; each time counts', async () => {
+        const first = '2025-01-10';
+        await seed([
+          { id: '1', at: at(first), yes: ['71', '72', '73', '74'] },
+          // 71: back on day 90, the last day in: never dormant in between.
+          // Their last event, so dormant 90 days on: July 9.
+          { id: '2', at: at(first, 90), yes: ['71'] },
+          // 72: back on day 91: dormant on day 90 (April 10), back April 11,
+          // then dormant again on July 10.
+          { id: '3', at: at(first, 91), yes: ['72'] },
+          // 73: one event only: dormant April 10.
+          // 74: dormant April 10, back July 29, dormant October 27, back
+          // February 14, 2026, dormant May 15, 2026.
+          { id: '4', at: at(first, 200), yes: ['74'] },
+          { id: '5', at: at(first, 400), yes: ['74'] },
+          // Two events on the same day are not a gap.
+          {
+            id: '6',
+            at: new Date(at(first, 400).getTime() + 3_600_000),
+            yes: ['74'],
+          },
+        ]);
+        const { dormancy } = await repo.aggregates();
+        expect(dormancy).toEqual([
+          { month: '2025-04', dormant: 3, returned: 1 },
+          { month: '2025-07', dormant: 2, returned: 1 },
+          { month: '2025-10', dormant: 1, returned: 0 },
+          { month: '2026-02', dormant: 0, returned: 1 },
+          { month: '2026-05', dormant: 1, returned: 0 },
+        ]);
+      });
+
+      it('the 90th day is counted from the Pacific day of the event', async () => {
+        await seed([
+          // 11:30 pm PST on January 30 (January 31 UTC): day 90 is April 30.
+          { id: '1', at: new Date('2025-01-31T07:30:00Z'), yes: ['71'] },
+          // 12:30 am PST on January 31: day 90 is May 1.
+          { id: '2', at: new Date('2025-01-31T08:30:00Z'), yes: ['72'] },
+        ]);
+        const { dormancy } = await repo.aggregates();
+        expect(dormancy).toEqual([
+          { month: '2025-04', dormant: 1, returned: 0 },
+          { month: '2025-05', dormant: 1, returned: 0 },
+        ]);
+      });
+
+      it('only attended events count: a waitlist or a cancelled event in between does not break a gap', async () => {
+        const first = '2025-01-10';
+        await seed([
+          { id: '1', at: at(first), yes: ['71'] },
+          { id: '2', at: at(first, 30), waitlist: ['71'] },
+          { id: '3', at: at(first, 60), yes: ['71'], title: 'Cancelled: hike' },
+          { id: '4', at: at(first, 120), yes: ['71'] },
+        ]);
+        const { dormancy } = await repo.aggregates();
+        expect(dormancy).toEqual([
+          { month: '2025-04', dormant: 1, returned: 0 },
+          { month: '2025-05', dormant: 0, returned: 1 },
+          // Day 120 is May 10; its 90th day is August 8.
+          { month: '2025-08', dormant: 1, returned: 0 },
+        ]);
+      });
+    });
+
+    describe('hosts', () => {
+      it('counts hosted events by the leaderboard rule, title by title', async () => {
+        const titles = [
+          'Hike',
+          '[Open House] Board games',
+          'Games night (Open House)',
+          '[ open   house ] Crafts',
+          'Theodor Jacobsen Observatory Open House',
+          'Cancelled: hike',
+          'CANCELED picnic',
+          'Open House] typo',
+          'Dinner (open house',
+          '(OPEN HOUSE) Coffee',
+        ];
+        await seed(
+          titles.flatMap((title, i) => [
+            // Host i's first attended event is in year 2001 + i.
+            {
+              id: String(3000 + i),
+              at: at(`${2001 + i}-06-01`),
+              yes: [String(900 + i)],
+            },
+            {
+              id: String(4000 + i),
+              at: at('2025-06-01', i),
+              title,
+              hosts: [String(900 + i)],
+            },
+          ]),
+        );
+        const { hosts } = await repo.aggregates();
+        const counted = titles
+          .map((title, i) => ({ title, cohort: 2001 + i }))
+          .filter((t) => countsAsHosted({ title: t.title, status: 'PAST' }));
+        // Both kinds are in the list, or the comparison proves nothing.
+        expect(counted.length).toBeGreaterThan(2);
+        expect(counted.length).toBeLessThan(titles.length - 2);
+        expect(hosts.map((h) => h.cohort)).toEqual(
+          counted.map((t) => t.cohort),
+        );
+      });
+
+      it('only live past events count as hosted', async () => {
+        await seed([
+          { id: '1', at: at('2025-03-01'), yes: ['71', '72', '73', '74'] },
+          { id: '2', at: at('2025-03-02'), hosts: ['71'] },
+          { id: '3', at: at('2025-03-03'), hosts: ['72'], status: 'CANCELLED' },
+          { id: '4', at: at('2025-03-04'), hosts: ['73'], status: 'ACTIVE' },
+          { id: '5', at: at('2025-03-05'), hosts: ['74'], deleted: true },
+        ]);
+        const { hosts, hostsOutside } = await repo.aggregates();
+        expect(hosts).toEqual([
+          {
+            cohort: 2025,
+            hosts: 1,
+            hosted1: 1,
+            hosted2to4: 0,
+            hosted5to19: 0,
+            hosted20: 0,
+            medianDays: 1,
+          },
+        ]);
+        expect(hostsOutside).toBe(0);
+      });
+
+      it('bands by events hosted, co-hosts included, and the median days to the first one', async () => {
+        const first = '2025-03-01';
+        // Twenty events on days 100 to 119. 820 hosts them all; 819 the
+        // last 19, 805 the last 5, 804 the last 4, 802 the last 2, 801 the last.
+        const last = (n: number, id: string, i: number): string[] => {
+          return i >= 20 - n ? [id] : [];
+        };
+        await seed([
+          {
+            id: '1000',
+            at: at(first),
+            yes: ['801', '802', '804', '805', '819', '820', '830', '831'],
+          },
+          ...Array.from({ length: 20 }, (_unused, i) => ({
+            id: String(2000 + i),
+            at: at(first, 100 + i),
+            hosts: [
+              '820',
+              ...last(19, '819', i),
+              ...last(5, '805', i),
+              ...last(4, '804', i),
+              ...last(2, '802', i),
+              // Listed twice on the one event: hosted once.
+              ...last(1, '801', i),
+              ...last(1, '801', i),
+            ],
+          })),
+          // Hosted 30 days before their first attended event: 0 days.
+          { id: '1001', at: at(first, -30), hosts: ['830'] },
+          // A 2024 member who first hosted in 2025 is a 2024 host.
+          { id: '1002', at: at('2024-05-01'), yes: ['840'] },
+          { id: '1003', at: at('2024-05-01', 400), hosts: ['840'] },
+          // Hosted and never attended: in no cohort.
+          { id: '1004', at: at(first, 5), hosts: ['850'] },
+        ]);
+        const { hosts, hostsOutside } = await repo.aggregates();
+        expect(hosts).toEqual([
+          {
+            cohort: 2024,
+            hosts: 1,
+            hosted1: 1,
+            hosted2to4: 0,
+            hosted5to19: 0,
+            hosted20: 0,
+            medianDays: 400,
+          },
+          {
+            cohort: 2025,
+            // 831 attended and did not host.
+            hosts: 7,
+            hosted1: 2,
+            hosted2to4: 2,
+            hosted5to19: 2,
+            hosted20: 1,
+            // Days to first hosted: 0, 100, 101, 115, 116, 118, 119.
+            medianDays: 115,
+          },
+        ]);
+        expect(hostsOutside).toBe(1);
+      });
     });
 
     it('through the loader: a month that has not had its 90 days is not in the headline', async () => {

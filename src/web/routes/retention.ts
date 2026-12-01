@@ -12,8 +12,10 @@ import {
 } from '../../lib/reports/dashboardPaths.js';
 import { monthLabel, parsePeriodKey } from '../../lib/reports/period.js';
 import {
-  FOLLOWING_YEARS,
+  CalendarYear,
+  DORMANT_DAYS,
   FOLLOW_UP_MIN_GROUP,
+  HOST_MEDIAN_MIN,
   HeadlineTile,
   NINETY_DAYS,
   WINDOW_MONTHS,
@@ -21,7 +23,9 @@ import {
   RetentionData,
   RetentionView,
   addMonths,
+  dormancyMonths,
   headlines,
+  hostRows,
   isMatured,
   ladder,
   lastMatured,
@@ -32,7 +36,7 @@ import {
   yearRows,
 } from '../../lib/retention/retention.js';
 import { chart } from '../charts.js';
-import { SafeHtml, html, pageLink } from '../html.js';
+import { SafeHtml, SafeUrl, html, localUrl, pageLink } from '../html.js';
 import { dashboardPage, load, pacificDateTime } from '../pageKit.js';
 
 const WHAT = 'Retention';
@@ -58,15 +62,68 @@ function parseRange(value: unknown): RangeChoice {
   return RANGE_CHOICES.find((r) => r === value) ?? DEFAULT_RANGE;
 }
 
-function rangeNav(current: RangeChoice): SafeHtml {
-  const path = dashboardPath(DASHBOARD_PATHS.retention);
+/**
+ * Which members the calendar-year table counts: those who attended that
+ * many events in the year. 'none' and '1' together are the whole cohort;
+ * '5' and '20' are part of '1'.
+ */
+const BAND_CHOICES = ['none', '1', '5', '20'] as const;
+type BandChoice = (typeof BAND_CHOICES)[number];
+const DEFAULT_BAND: BandChoice = '1';
+const BAND_LABELS: Record<BandChoice, string> = {
+  none: 'None',
+  '1': '1 or more',
+  '5': '5 or more',
+  '20': '20 or more',
+};
+const BAND_WORDS: Record<BandChoice, string> = {
+  none: 'no event',
+  '1': 'at least one event',
+  '5': '5 or more events',
+  '20': '20 or more events',
+};
+const BAND_COUNT: Record<BandChoice, (y: CalendarYear) => number> = {
+  none: (y) => y.none,
+  '1': (y) => y.active,
+  '5': (y) => y.five,
+  '20': (y) => y.twenty,
+};
+
+/** `?band=` when it is exactly one of the fixed choices, else 1 or more. */
+function parseBand(value: unknown): BandChoice {
+  return BAND_CHOICES.find((b) => b === value) ?? DEFAULT_BAND;
+}
+
+/** The page's address with both choices; the default band is left out. */
+function retentionLink(range: RangeChoice, band: BandChoice): SafeUrl {
+  return pageLink(dashboardPath(DASHBOARD_PATHS.retention), {
+    months: range,
+    band: band === DEFAULT_BAND ? undefined : band,
+  });
+}
+
+function rangeNav(current: RangeChoice, band: BandChoice): SafeHtml {
   return html`<nav class="pager choices" aria-label="First events in">
     ${RANGE_CHOICES.map((months) => {
       const label = RANGE_LABELS[months];
       if (months === current) {
         return html`<strong>${label}</strong>`;
       }
-      return html`<a href="${pageLink(path, { months })}">${label}</a>`;
+      return html`<a href="${retentionLink(months, band)}">${label}</a>`;
+    })}
+  </nav>`;
+}
+
+function bandNav(range: RangeChoice, current: BandChoice): SafeHtml {
+  return html`<nav class="pager choices" aria-label="Events attended that year">
+    ${BAND_CHOICES.map((band) => {
+      const label = BAND_LABELS[band];
+      if (band === current) {
+        return html`<strong>${label}</strong>`;
+      }
+      // Back to the table, not the top of the page.
+      const link = localUrl(`${retentionLink(range, band).href}#by-year`);
+      return html`<a href="${link}">${label}</a>`;
     })}
   </nav>`;
 }
@@ -90,6 +147,11 @@ function shareOf(rate: Rate): string {
   return rate.of > 0
     ? `${share(rate)} (${whole(rate.count)} of ${whole(rate.of)})`
     : '–';
+}
+
+/** '181 (42%)': a count with its share of `of`; the count alone with nobody to count. */
+function countShare(n: number, of: number): string {
+  return of > 0 ? `${whole(n)} (${share({ count: n, of })})` : whole(n);
 }
 
 /** 'July 2025 to June 2026', or the one month. */
@@ -167,7 +229,19 @@ function followUpNote(f: ReturnType<typeof thirdEventFollowUp>): SafeHtml | '' {
   </p>`;
 }
 
-function body(view: RetentionView, range: RangeChoice): SafeHtml {
+/** 'Same year', '1 year later', '2 years later'. */
+function offsetLabel(offset: number): string {
+  if (offset === 0) {
+    return 'Same year';
+  }
+  return `${offset} ${offset === 1 ? 'year' : 'years'} later`;
+}
+
+function body(
+  view: RetentionView,
+  range: RangeChoice,
+  band: BandChoice,
+): SafeHtml {
   const asOfMonth = view.asOf.slice(0, 7);
   const earliest = view.cohorts[0]?.month ?? asOfMonth;
   const months = RANGES[range];
@@ -199,6 +273,20 @@ function body(view: RetentionView, range: RangeChoice): SafeHtml {
     months === undefined ? (view.months[0]?.month ?? asOfMonth) : first;
   const activityMonths = monthsBetween(activityFirst, asOfMonth);
 
+  // Dormancy: the same months, without the as-of month (not complete).
+  const dormancy = dormancyMonths(view, activityFirst);
+  const dormancyLast = addMonths(asOfMonth, -1);
+
+  // The calendar-year table. In the first-event year everyone attended at
+  // least once by definition, so that column is only for 5+ and 20+.
+  const firstOffset = band === '5' || band === '20' ? 0 : 1;
+  const longest = Math.max(0, ...years.map((y) => y.calendar.length));
+  const offsets = Array.from(
+    { length: Math.max(0, longest - firstOffset) },
+    (_unused, i) => i + firstOffset,
+  );
+  const hosts = hostRows(view);
+
   return html`<div class="card">
     <h1>Retention</h1>
     <p class="muted">
@@ -224,7 +312,7 @@ function body(view: RetentionView, range: RangeChoice): SafeHtml {
       “Still coming a year on” is the share who attended an event roughly 9 to
       12 months after their first (days 271 to 365).
     </p>
-    ${rangeNav(range)}
+    ${rangeNav(range, band)}
     <p class="muted">
       The charts below count members whose first event was in the chosen period.
     </p>
@@ -346,20 +434,41 @@ function body(view: RetentionView, range: RangeChoice): SafeHtml {
       </p>`,
     )}
     ${section(
-      'Yearly cohorts',
+      'Members going dormant and coming back, by month',
+      chart({
+        title: 'Members going dormant and coming back, by month',
+        kind: 'bar',
+        categories: dormancy.months,
+        series: [
+          { label: 'Went dormant', values: dormancy.dormant },
+          { label: 'Came back', values: dormancy.returned },
+        ],
+      }),
+      html`<p class="muted chart-note">
+        Went dormant: the member attended an event and then nothing for
+        ${DORMANT_DAYS} days. They are counted in the month the
+        ${DORMANT_DAYS}th day fell in. Came back: the member attended an event
+        after more than ${DORMANT_DAYS} days without one, counted in the month
+        of that event. Dormant means ${DORMANT_DAYS} days with no attended
+        event, not that they left the group. Someone who attended once and never
+        again went dormant once; a member can go dormant and come back more than
+        once, and each time counts. The chart stops at
+        ${monthName(dormancyLast)}: the current month is left out because
+        members whose ${DORMANT_DAYS}th day is still ahead are not in it yet.
+      </p>`,
+    )}
+    ${section(
+      'Events attended so far, by first-event year',
       html`<div class="table-scroll">
         <table>
           <thead>
             <tr>
               <th>First event in</th>
               <th>Members</th>
-              <th>One event only</th>
-              <th>Five or more</th>
-              ${Array.from(
-                { length: FOLLOWING_YEARS },
-                (_unused, i) =>
-                  html`<th>${i + 1} ${i === 0 ? 'year' : 'years'} later</th>`,
-              )}
+              <th>1 event</th>
+              <th>2 to 4</th>
+              <th>5 to 19</th>
+              <th>20 or more</th>
             </tr>
           </thead>
           <tbody>
@@ -368,28 +477,137 @@ function body(view: RetentionView, range: RangeChoice): SafeHtml {
                 html`<tr>
                   <td>${y.year}</td>
                   <td>${whole(y.members)}${y.filling ? soFar : ''}</td>
-                  <td>${share(y.oneOnly)}${y.filling ? soFar : ''}</td>
-                  <td>${share(y.fiveOrMore)}${y.filling ? soFar : ''}</td>
-                  ${y.following.map((f) => {
-                    if (f.state === 'future') {
-                      return html`<td></td>`;
-                    }
-                    return html`<td>
-                      ${share(f.rate)}${f.state === 'so-far' ? soFar : ''}
-                    </td>`;
-                  })}
+                  ${[
+                    y.lifetime.one,
+                    y.lifetime.twoToFour,
+                    y.lifetime.fiveToNineteen,
+                    y.lifetime.twentyPlus,
+                  ].map(
+                    (n) =>
+                      html`<td>
+                        ${countShare(n, y.members)}${y.filling ? soFar : ''}
+                      </td>`,
+                  )}
                 </tr>`,
             )}
           </tbody>
         </table>
       </div>`,
       html`<p class="muted chart-note">
-        Each row is the members whose first event was in that year. “One event
-        only” and “Five or more” count every event they have attended since. “1
-        year later” is the share who attended at least one event in the next
-        calendar year, and so on. A year that is not over, and the own numbers
-        of a year whose first-timers have not all had 90 days, are marked “so
-        far”.
+        Each row is the members whose first event was in that year, split by how
+        many events they have attended in total, up to now. The four columns add
+        up to the row’s members. Earlier years have had more time to attend
+        more, so an early year and a recent one are not like for like. The
+        numbers of a year whose first-timers have not all had 90 days are marked
+        “so far”.
+      </p>`,
+    )}
+    ${section(
+      'Activity in each calendar year, by first-event year',
+      html`<span id="by-year"></span>${bandNav(range, band)}
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>First event in</th>
+                <th>Members</th>
+                ${offsets.map((o) => html`<th>${offsetLabel(o)}</th>`)}
+              </tr>
+            </thead>
+            <tbody>
+              ${years.map(
+                (y) =>
+                  html`<tr>
+                    <td>${y.year}</td>
+                    <td>${whole(y.members)}${y.filling ? soFar : ''}</td>
+                    ${offsets.map((o) => {
+                      const cell = y.calendar[o];
+                      if (cell === undefined) {
+                        return html`<td></td>`;
+                      }
+                      return html`<td>
+                        ${countShare(BAND_COUNT[band](cell), y.members)}${
+                          cell.state === 'so-far' ? soFar : ''
+                        }
+                      </td>`;
+                    })}
+                  </tr>`,
+              )}
+            </tbody>
+          </table>
+        </div>`,
+      html`<p class="muted chart-note">
+        Each row is the members whose first event was in that year. Each cell is
+        how many of them attended ${BAND_WORDS[band]} in the calendar year that
+        many years after, and the share of the row’s members. Pick how many
+        events above: “None” and “1 or more” add up to the row’s members; “5 or
+        more” and “20 or more” are part of “1 or more”. Everyone attended at
+        least once in their first-event year, so the “Same year” column is shown
+        only for “5 or more” and “20 or more”; that year is short for members
+        who started late in it. A year that is not over is marked “so far”.
+      </p>`,
+    )}
+    ${section(
+      'Hosts, by first-event year',
+      html`<div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>First event in</th>
+              <th>Members</th>
+              <th>Ever hosted</th>
+              <th>Hosted 1</th>
+              <th>2 to 4</th>
+              <th>5 to 19</th>
+              <th>20 or more</th>
+              <th>Months to first hosted event</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${hosts.map(
+              (h) =>
+                html`<tr>
+                  <td>${h.year}</td>
+                  <td>${whole(h.members)}${h.filling ? soFar : ''}</td>
+                  <td>${countShare(h.hosts.count, h.hosts.of)}</td>
+                  <td>${whole(h.hosted.one)}</td>
+                  <td>${whole(h.hosted.twoToFour)}</td>
+                  <td>${whole(h.hosted.fiveToNineteen)}</td>
+                  <td>${whole(h.hosted.twentyPlus)}</td>
+                  <td>
+                    ${
+                      h.medianMonths === undefined
+                        ? '–'
+                        : h.medianMonths.toFixed(1)
+                    }
+                  </td>
+                </tr>`,
+            )}
+          </tbody>
+        </table>
+      </div>`,
+      html`<p class="muted chart-note">
+        Each row is the members whose first event was in that year. “Ever
+        hosted” is how many of them have hosted or co-hosted at least one event,
+        and the share of the row’s members. Hosted events are counted as on the
+        host leaderboard: cancelled events and Open Houses do not count. The
+        next four columns split those hosts by how many events they have hosted,
+        and add up to “Ever hosted”. “Months to first hosted event” is the
+        median time from a member’s first attended event to the first one they
+        hosted (0 for someone who hosted before they attended), shown for
+        ${HOST_MEDIAN_MIN} hosts or more. Recent years have had less time: fewer
+        of their members have hosted yet, and those who have are the quick ones,
+        so both numbers will rise. Organizers and leadership are included: this
+        data does not know
+        roles.${
+          view.hostsOutside > 0
+            ? ` ${whole(view.hostsOutside)} ${
+                view.hostsOutside === 1
+                  ? 'member has hosted an event without ever attending one and is'
+                  : 'members have hosted an event without ever attending one and are'
+              } in no row.`
+            : ''
+        }
       </p>`,
     )}
   </div>`;
@@ -401,6 +619,7 @@ export function registerRetentionRoutes(
 ): void {
   router.get(DASHBOARD_PATHS.retention, (async (req, res) => {
     const range = parseRange(req.query.months);
+    const band = parseBand(req.query.band);
     const loaded = await load(res, WHAT, () => deps.retention());
     if (!loaded.ok) {
       return;
@@ -419,6 +638,6 @@ export function registerRetentionRoutes(
       });
       return;
     }
-    dashboardPage(res, { title: 'Retention', body: body(data, range) });
+    dashboardPage(res, { title: 'Retention', body: body(data, range, band) });
   }) as RequestHandler);
 }

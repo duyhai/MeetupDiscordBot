@@ -15,6 +15,14 @@
  * - Matured: a first-event month counts toward an N-day rate only once its
  *   last day is more than N days before the as-of day, so every member in
  *   it has had the full N days.
+ * - Dormant: a member goes dormant on the 90th day after an attended event
+ *   when they attended nothing in those 90 days, and comes back at their
+ *   next attended event, if there is one. Each time counts. Only months
+ *   that are over as of the as-of day are shown: every dormancy dated in
+ *   them has had its full 90 days.
+ * - Hosted: the host leaderboard's counted hosted event (countsAsHosted;
+ *   co-hosts count). A host's cohort is still the year of their first
+ *   ATTENDED event.
  *
  * The SQL (PostgresRetentionRepository) returns at most a few hundred
  * aggregate rows; this module only adds those up, and caches the result per
@@ -41,6 +49,8 @@ export interface CohortMonth {
   reached5: number;
   reached6: number;
   reached7: number;
+  /** Of them: attended at least 20 events (ever). */
+  reached20: number;
   /**
    * Of them: attended an event 91 to 270 days after the first, for members
    * whose third event came within 90 days of the first, and for members who
@@ -63,13 +73,44 @@ export interface ActivityMonth {
 export interface YearCell {
   cohort: number;
   year: number;
+  /** Attended at least one event that year. */
   members: number;
+  /** Of them: attended at least 5 / at least 20 events that year. */
+  five: number;
+  twenty: number;
+}
+
+/** One month with a dormancy or a return. Counts of members. */
+export interface DormancyMonth {
+  month: string;
+  /** The 90th day after an event of theirs, with nothing attended since it, fell in this month. */
+  dormant: number;
+  /** Attended this month for the first time in more than 90 days. */
+  returned: number;
+}
+
+/** The hosts among the members first seen in `cohort` (a year). */
+export interface HostCohort {
+  cohort: number;
+  /** Members with at least one counted hosted event. */
+  hosts: number;
+  /** Of them, by counted hosted events: exactly 1, 2 to 4, 5 to 19, 20 or more. */
+  hosted1: number;
+  hosted2to4: number;
+  hosted5to19: number;
+  hosted20: number;
+  /** Median days from first attended to first hosted event (0 when hosted first). */
+  medianDays: number | null;
 }
 
 export interface RetentionAggregates {
   cohorts: CohortMonth[];
   months: ActivityMonth[];
   years: YearCell[];
+  dormancy: DormancyMonth[];
+  hosts: HostCohort[];
+  /** Members with a counted hosted event and no attended event: in no cohort. */
+  hostsOutside: number;
 }
 
 export interface RetentionView extends RetentionAggregates {
@@ -160,6 +201,7 @@ const FIELDS: readonly (keyof CohortSums)[] = [
   'reached5',
   'reached6',
   'reached7',
+  'reached20',
   'laterThird90',
   'laterTwo90',
 ];
@@ -275,32 +317,53 @@ export function ladder(sums: CohortSums): LadderStep[] {
   ];
 }
 
-/** How a following-year cell stands: complete, still in progress, or not begun. */
-export type YearState = 'final' | 'so-far' | 'future';
+/** How a calendar-year cell stands: complete, or the as-of year still in progress. */
+export type YearState = 'final' | 'so-far';
+
+/**
+ * Exclusive bands of an event count: exactly 1, 2 to 4, 5 to 19, 20 or
+ * more. They add up to the members counted.
+ */
+export interface Bands {
+  one: number;
+  twoToFour: number;
+  fiveToNineteen: number;
+  twentyPlus: number;
+}
+
+/** What a cohort did in one calendar year. Counts of its members. */
+export interface CalendarYear {
+  year: number;
+  state: YearState;
+  /** Attended nothing / at least one event that year: together the cohort. */
+  none: number;
+  active: number;
+  /** Of `active`: attended at least 5 / at least 20 events that year. */
+  five: number;
+  twenty: number;
+}
 
 export interface YearRow {
   year: number;
   members: number;
   /** The year's first-event months have not all had 90 days yet. */
   filling: boolean;
-  oneOnly: Rate;
-  fiveOrMore: Rate;
+  /** By events attended ever. */
+  lifetime: Bands;
   /** First to second, second to third, third to fourth event. */
   steps: [Rate, Rate, Rate];
-  /** Active 1, 2, … FOLLOWING_YEARS calendar years later. */
-  following: { state: YearState; rate: Rate }[];
+  /** The first-event year, then every calendar year to the as-of year. */
+  calendar: CalendarYear[];
 }
-
-export const FOLLOWING_YEARS = 5;
 
 /** One row per first-event year, oldest first. */
 export function yearRows(
   view: RetentionAggregates & { asOf: string },
 ): YearRow[] {
   const asOfYear = Number(view.asOf.slice(0, 4));
-  const cells = new Map<string, number>();
+  const cells = new Map<string, YearCell>();
   view.years.forEach((cell) => {
-    cells.set(`${cell.cohort}:${cell.year}`, count(cell.members));
+    cells.set(`${cell.cohort}:${cell.year}`, cell);
   });
   const years = [
     ...new Set(view.cohorts.map((c) => Number(c.month.slice(0, 4)))),
@@ -310,30 +373,111 @@ export function yearRows(
   return years.map((year) => {
     const sums = sumCohorts(view.cohorts, `${year}-01`, `${year}-12`);
     const of = sums.members;
+    const reached20 = Math.min(sums.reached20, sums.reached5);
+    const calendar: CalendarYear[] = [];
+    // The cap is a backstop, as monthsBetween's.
+    for (let y = year; y <= asOfYear && calendar.length < 100; y += 1) {
+      const cell = cells.get(`${year}:${y}`);
+      // Each band is inside the one before, whatever the rows say.
+      const active = Math.min(of, count(cell?.members));
+      const five = Math.min(active, count(cell?.five));
+      calendar.push({
+        year: y,
+        state: y === asOfYear ? 'so-far' : 'final',
+        none: of - active,
+        active,
+        five,
+        twenty: Math.min(five, count(cell?.twenty)),
+      });
+    }
     return {
       year,
       members: of,
       filling: !isMatured(`${year}-12`, view.asOf, NINETY_DAYS),
-      oneOnly: { count: Math.max(0, of - sums.reached2), of },
-      fiveOrMore: { count: sums.reached5, of },
+      lifetime: {
+        one: Math.max(0, of - sums.reached2),
+        twoToFour: Math.max(0, sums.reached2 - sums.reached5),
+        fiveToNineteen: Math.max(0, sums.reached5 - reached20),
+        twentyPlus: reached20,
+      },
       steps: [
         { count: sums.reached2, of },
         { count: sums.reached3, of: sums.reached2 },
         { count: sums.reached4, of: sums.reached3 },
       ],
-      following: Array.from({ length: FOLLOWING_YEARS }, (_unused, i) => {
-        const target = year + i + 1;
-        let state: YearState = 'final';
-        if (target > asOfYear) {
-          state = 'future';
-        } else if (target === asOfYear) {
-          state = 'so-far';
-        }
-        return {
-          state,
-          rate: { count: cells.get(`${year}:${target}`) ?? 0, of },
-        };
-      }),
+      calendar,
+    };
+  });
+}
+
+/** Days with no attended event after which a member is dormant. */
+export const DORMANT_DAYS = 90;
+
+/**
+ * Members who went dormant and who came back, for every month from `first`
+ * to the last month that is over as of the as-of day (zero where there was
+ * none). The as-of month is left out: a dormancy dated later in it has not
+ * had its 90 days, so the month's count is not complete. Every dormancy in
+ * an earlier month has: its date is before the as-of day.
+ */
+export function dormancyMonths(
+  view: RetentionAggregates & { asOf: string },
+  first: string,
+): { months: string[]; dormant: number[]; returned: number[] } {
+  const rows = new Map(view.dormancy.map((d) => [d.month, d]));
+  const months = monthsBetween(first, addMonths(view.asOf.slice(0, 7), -1));
+  return {
+    months,
+    dormant: months.map((m) => count(rows.get(m)?.dormant)),
+    returned: months.map((m) => count(rows.get(m)?.returned)),
+  };
+}
+
+/** A median time to host is not shown for fewer hosts than this. */
+export const HOST_MEDIAN_MIN = 5;
+const DAYS_PER_MONTH = 365.25 / 12;
+
+export interface HostRow {
+  year: number;
+  members: number;
+  filling: boolean;
+  /** Members of the cohort who ever hosted a counted event. */
+  hosts: Rate;
+  /** The hosts by counted hosted events; adds up to `hosts.count`. */
+  hosted: Bands;
+  /**
+   * Median months from first attended to first hosted event, to one
+   * decimal; undefined with fewer than HOST_MEDIAN_MIN hosts.
+   */
+  medianMonths: number | undefined;
+}
+
+/** One row per first-event year, oldest first: the hosts among its members. */
+export function hostRows(
+  view: RetentionAggregates & { asOf: string },
+): HostRow[] {
+  const byCohort = new Map(view.hosts.map((h) => [h.cohort, h]));
+  return yearRows(view).map(({ year, members, filling }) => {
+    const row = byCohort.get(year);
+    const hosts = Math.min(members, count(row?.hosts));
+    const days = Number(row?.medianDays);
+    return {
+      year,
+      members,
+      filling,
+      hosts: { count: hosts, of: members },
+      hosted: {
+        one: count(row?.hosted1),
+        twoToFour: count(row?.hosted2to4),
+        fiveToNineteen: count(row?.hosted5to19),
+        twentyPlus: count(row?.hosted20),
+      },
+      medianMonths:
+        hosts >= HOST_MEDIAN_MIN &&
+        row?.medianDays != null &&
+        Number.isFinite(days)
+          ? Math.round((Math.max(0, days) / DAYS_PER_MONTH) * 10) / 10
+          : undefined,
     };
   });
 }

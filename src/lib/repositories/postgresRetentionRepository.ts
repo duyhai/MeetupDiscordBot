@@ -3,6 +3,8 @@ import pg from 'pg';
 import type {
   ActivityMonth,
   CohortMonth,
+  DormancyMonth,
+  HostCohort,
   RetentionAggregates,
   YearCell,
 } from '../retention/retention.js';
@@ -24,22 +26,45 @@ const ATTENDED = `r.status IN ('YES', 'ATTENDED')
      AND e.title !~* 'cancell?ed'`;
 
 /**
+ * The counted hosted event rule, as the host leaderboard's
+ * (PostgresLeaderboardRepository.hostedEvents, then countsAsHosted in
+ * src/lib/helpers/countedEvents.ts): a live PAST event that is not
+ * cancelled (the title regex above) and not an Open House (OPEN_HOUSE_TAG's
+ * regex, in Postgres's syntax). The integration test holds this to
+ * countsAsHosted over a list of titles.
+ */
+const HOSTED = `e.status = 'PAST' AND e.deleted_at IS NULL
+     AND e.title !~* 'cancell?ed'
+     AND e.title !~* '[\\[(]\\s*open\\s+house\\s*[\\])]'`;
+
+/** A member goes dormant after this many days with no attended event. */
+const DORMANT_DAYS = 90;
+
+/**
  * One statement. `att` is every attended (member, event) with the event's
  * Pacific day, its place in the member's own order (rn) and the member's
  * first day: one hash join of the two tables and one sort by member. It is
  * MATERIALIZED so it is built once. Everything after it is a hash
  * aggregate small enough for the default work_mem: `members` is one row per
- * member, `member_months` one per member and month they attended. Rows
+ * member, `member_months` one per member and month they attended (with
+ * how many events), `member_years` the same per calendar year. Rows
  * out: one per first-event month, one per month with attendance, one per
- * (first-event year, active year). No member id leaves the database, and
- * the statement takes no parameter: what counts as matured is decided from
- * these rows by src/lib/retention/retention.ts.
+ * (first-event year, active year), one per month with a dormancy or a
+ * return, one per first-event year with a host. `hosted` is one pass over
+ * the events (a few thousand) for each member's counted hosted events. No
+ * member id leaves the database, and the statement takes no parameter: what
+ * counts as matured is decided from these rows by
+ * src/lib/retention/retention.ts. That is why `dormancy` has rows for
+ * months that are not over (a last event's 90th day may be in the future):
+ * the maths drops them.
  */
 const AGGREGATES = `
 WITH att AS MATERIALIZED (
   SELECT r.member_id,
          d.day,
          row_number() OVER w AS rn,
+         lag(d.day) OVER w AS prev_day,
+         lead(d.day) OVER w AS next_day,
          first_value(d.day) OVER w AS first_day
     FROM meetup_event_rsvps r
     JOIN meetup_events e USING (event_id)
@@ -71,6 +96,7 @@ cohorts AS (
          count(*) FILTER (WHERE total >= 5)::int AS "reached5",
          count(*) FILTER (WHERE total >= 6)::int AS "reached6",
          count(*) FILTER (WHERE total >= 7)::int AS "reached7",
+         count(*) FILTER (WHERE total >= 20)::int AS "reached20",
          -- Attended on days 91 to 270 after the first event, among members
          -- who came back within 90 days: those whose third event was within
          -- 90 days too, and those who stopped at two in that time (a NULL
@@ -84,10 +110,12 @@ cohorts AS (
    GROUP BY 1
 ),
 member_months AS (
-  SELECT DISTINCT member_id,
+  SELECT member_id,
          date_trunc('month', day::timestamp)::date AS month,
-         date_trunc('month', first_day::timestamp)::date AS first_month
+         date_trunc('month', first_day::timestamp)::date AS first_month,
+         count(*) AS events
     FROM att
+   GROUP BY 1, 2, 3
 ),
 months AS (
   SELECT to_char(month, 'YYYY-MM') AS month,
@@ -96,17 +124,72 @@ months AS (
     FROM member_months
    GROUP BY member_months.month
 ),
+member_years AS (
+  SELECT member_id,
+         extract(year FROM first_month)::int AS cohort,
+         extract(year FROM month)::int AS year,
+         sum(events) AS events
+    FROM member_months
+   GROUP BY 1, 2, 3
+),
 years AS (
-  SELECT cohort, year, count(*)::int AS members
-    FROM (SELECT DISTINCT member_id,
-                 extract(year FROM first_month)::int AS cohort,
-                 extract(year FROM month)::int AS year
-            FROM member_months) member_years
+  SELECT cohort, year,
+         count(*)::int AS members,
+         count(*) FILTER (WHERE events >= 5)::int AS five,
+         count(*) FILTER (WHERE events >= 20)::int AS twenty
+    FROM member_years
    GROUP BY 1, 2
+),
+-- A dormancy: an attended event with nothing attended in the ${DORMANT_DAYS} days
+-- after it (the member's last event included), dated on the ${DORMANT_DAYS}th day.
+-- A return: an attended event more than ${DORMANT_DAYS} days after the one before.
+-- A member has at most one of each in a month (they are over ${DORMANT_DAYS} days
+-- apart), so the rows count members.
+dormancy AS (
+  SELECT to_char(day, 'YYYY-MM') AS month,
+         sum(dormant)::int AS dormant,
+         sum(returned)::int AS returned
+    FROM (SELECT day + ${DORMANT_DAYS} AS day, 1 AS dormant, 0 AS returned
+            FROM att
+           WHERE next_day IS NULL OR next_day - day > ${DORMANT_DAYS}
+           UNION ALL
+          SELECT day, 0, 1
+            FROM att
+           WHERE day - prev_day > ${DORMANT_DAYS}) changes
+   GROUP BY 1
+),
+hosted AS (
+  SELECT h.member_id,
+         count(*) AS events,
+         min((e.date_time AT TIME ZONE 'America/Los_Angeles')::date) AS first_day
+    FROM meetup_events e
+   CROSS JOIN LATERAL (SELECT DISTINCT unnest(e.host_ids) AS member_id) h
+   WHERE ${HOSTED}
+   GROUP BY h.member_id
+),
+-- Hosts by the year of their first ATTENDED event. A first hosted event
+-- before the first attended one is 0 days.
+hosts AS (
+  SELECT extract(year FROM m.first_day)::int AS cohort,
+         count(*)::int AS hosts,
+         count(*) FILTER (WHERE h.events = 1)::int AS "hosted1",
+         count(*) FILTER (WHERE h.events BETWEEN 2 AND 4)::int AS "hosted2to4",
+         count(*) FILTER (WHERE h.events BETWEEN 5 AND 19)::int AS "hosted5to19",
+         count(*) FILTER (WHERE h.events >= 20)::int AS "hosted20",
+         percentile_cont(0.5) WITHIN GROUP
+           (ORDER BY greatest(h.first_day - m.first_day, 0))::float8 AS "medianDays"
+    FROM members m
+    JOIN hosted h USING (member_id)
+   GROUP BY 1
 )
 SELECT (SELECT coalesce(json_agg(c ORDER BY c.month), '[]'::json) FROM cohorts c) AS cohorts,
        (SELECT coalesce(json_agg(m ORDER BY m.month), '[]'::json) FROM months m) AS months,
-       (SELECT coalesce(json_agg(y ORDER BY y.cohort, y.year), '[]'::json) FROM years y) AS years`;
+       (SELECT coalesce(json_agg(y ORDER BY y.cohort, y.year), '[]'::json) FROM years y) AS years,
+       (SELECT coalesce(json_agg(d ORDER BY d.month), '[]'::json) FROM dormancy d) AS dormancy,
+       (SELECT coalesce(json_agg(h ORDER BY h.cohort), '[]'::json) FROM hosts h) AS hosts,
+       (SELECT count(*)::int FROM hosted h
+         WHERE NOT EXISTS (SELECT 1 FROM members m WHERE m.member_id = h.member_id))
+         AS "hostsOutside"`;
 
 export class PostgresRetentionRepository implements RetentionStore {
   private static singleton: Promise<PostgresRetentionRepository> | undefined;
@@ -133,8 +216,18 @@ export class PostgresRetentionRepository implements RetentionStore {
       cohorts: CohortMonth[];
       months: ActivityMonth[];
       years: YearCell[];
+      dormancy: DormancyMonth[];
+      hosts: HostCohort[];
+      hostsOutside: number;
     }>(AGGREGATES);
     const row = result.rows[0];
-    return { cohorts: row.cohorts, months: row.months, years: row.years };
+    return {
+      cohorts: row.cohorts,
+      months: row.months,
+      years: row.years,
+      dormancy: row.dormancy,
+      hosts: row.hosts,
+      hostsOutside: row.hostsOutside,
+    };
   }
 }

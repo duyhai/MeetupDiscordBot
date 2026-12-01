@@ -1126,6 +1126,7 @@ export function cohortMonth(
     reached5: 42,
     reached6: 38,
     reached7: 35,
+    reached20: 10,
     laterThird90: 30,
     laterTwo90: 6,
     ...over,
@@ -1135,7 +1136,9 @@ export function cohortMonth(
 /**
  * A snapshot finished on 2026-10-05 Pacific (PAGE_NOW): 100 first-timers
  * every month from January 2023, the same rates each month. June 2026 is
- * the latest month whose members have all had 90 days.
+ * the latest month whose members have all had 90 days. Every month 80
+ * members go dormant and 20 come back; 60 members of each finished year
+ * have hosted.
  */
 export function retentionView(
   over: Partial<RetentionView> = {},
@@ -1159,8 +1162,28 @@ export function retentionView(
           cohort,
           year,
           members: year === cohort ? (cohort === 2026 ? 1000 : 1200) : 480,
+          five: 240,
+          twenty: 60,
         })),
     ),
+    // Through December 2026: the months after September are not over yet
+    // (or not begun) and must never be shown.
+    dormancy: [...months, '2026-11', '2026-12'].map((month) => ({
+      month,
+      dormant: 80,
+      returned: 20,
+    })),
+    hosts: [2023, 2024, 2025, 2026].map((cohort) => ({
+      cohort,
+      hosts: cohort === 2026 ? 4 : 60,
+      hosted1: cohort === 2026 ? 3 : 20,
+      hosted2to4: cohort === 2026 ? 1 : 20,
+      hosted5to19: cohort === 2026 ? 0 : 15,
+      hosted20: cohort === 2026 ? 0 : 5,
+      // 7.0 months; 2026's four hosts are too few for a median to show.
+      medianDays: cohort === 2026 ? 12 : 213,
+    })),
+    hostsOutside: 0,
     ...over,
   };
 }
