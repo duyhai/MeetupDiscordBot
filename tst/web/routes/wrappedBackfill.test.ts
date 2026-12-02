@@ -100,6 +100,7 @@ describe('Settings Wrapped backfill card', () => {
     const out = await render(control());
     expect(out).toContain('<h2>Wrapped daily refresh</h2>');
     expect(out).toContain('Runs about once a day');
+    expect(out).toContain('no run has finished in 26 hours');
     expect(out).toContain('No run yet.');
     expect(out).toContain('Queue: 0');
     expect(out).toContain('Stored Wrapped entries: 0');

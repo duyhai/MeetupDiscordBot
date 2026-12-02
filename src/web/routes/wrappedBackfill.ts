@@ -23,6 +23,7 @@ import { BackfillRun } from '../../lib/repositories/postgresWrappedBackfillRepos
 import {
   BackfillLastError,
   RUN_INTERVAL_MS,
+  STALE_RUN_AFTER_MS,
 } from '../../lib/wrapped/backfill.js';
 import { tz } from '../../util/timezone.js';
 import { FIRST_WRAPPED_YEAR } from '../../lib/wrapped/cache.js';
@@ -312,8 +313,10 @@ export async function wrappedBackfillCard(
     <p class="muted">
       Runs about once a day and keeps each linked member's Wrapped up to date
       from the daily group snapshot. It is not catching up on a backlog. It
-      posts in the alerts channel only when a member's Wrapped could not be
-      rebuilt; those members are retried on the next run.
+      posts in the alerts channel only when something is wrong: a member's
+      Wrapped could not be rebuilt (retried on the next run), the job hit an
+      error, or no run has finished in ${String(STALE_RUN_AFTER_MS / 3_600_000)}
+      hours.
     </p>
     ${backfillNotice(view.backfillNotice)} ${last} ${running}
     ${

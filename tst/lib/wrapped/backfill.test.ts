@@ -19,6 +19,8 @@ import {
   RUN_INTERVAL_MS,
   LAST_ERROR_KEY,
   RUN_NOW_KEY,
+  STALE_RUN_AFTER_MS,
+  alertStaleRunOnce,
   SNAPSHOT_MEMBERS_PER_TICK,
   TICK_CALL_BUDGET,
   forceKey,
@@ -923,7 +925,7 @@ describe('runBackfillTick', () => {
     expect(await h.store.openRun()).toBeUndefined();
     expect(h.alert).toHaveBeenCalledTimes(1);
     expect((h.alert.mock.calls[0][0] as LogEntry).title).toBe(
-      'Wrapped backfill is failing',
+      'Wrapped daily refresh is failing',
     );
     // The sweep: the token-path member builds; the organizer-path member
     // ends the tick with the cursor before them, and no second alert today.
@@ -1297,7 +1299,130 @@ describe('runBackfillTick', () => {
   });
 });
 
+describe('alertStaleRunOnce', () => {
+  /** A run that finished `ago` ms before the harness clock. */
+  async function finishedAgo(h: Harness, ago: number): Promise<void> {
+    const at = h.clock.now;
+    h.clock.now = at - ago;
+    const run = await h.store.startRun('job', 0);
+    await h.store.finishRun(run?.id ?? 0);
+    h.clock.now = at;
+  }
+
+  it('says nothing while the last run is recent', async () => {
+    const h = await harness();
+    await finishedAgo(h, STALE_RUN_AFTER_MS - 60_000);
+
+    await alertStaleRunOnce(h.deps, h.log as never);
+
+    expect(h.alert).not.toHaveBeenCalled();
+  });
+
+  it('says nothing before any run has finished', async () => {
+    const h = await harness();
+
+    await alertStaleRunOnce(h.deps, h.log as never);
+
+    expect(h.alert).not.toHaveBeenCalled();
+  });
+
+  it('posts one plain alert a UTC day once the last run is too old', async () => {
+    const h = await harness();
+    await finishedAgo(h, STALE_RUN_AFTER_MS + 60 * 60_000);
+
+    await alertStaleRunOnce(h.deps, h.log as never);
+    await alertStaleRunOnce(h.deps, h.log as never);
+
+    expect(h.alert).toHaveBeenCalledTimes(1);
+    const entry = h.alert.mock.calls[0][0] as LogEntry;
+    expect(entry.title).toBe('Wrapped daily refresh has not finished a run');
+    expect(entry.description).toContain('27 hours ago');
+    expect(entry.description).toContain('No run is in progress');
+    expect(entry.description).not.toMatch(/backfill/i);
+    expect(entry.description).not.toMatch(/<@/);
+
+    // The next UTC day, still stale: once more.
+    h.clock.now += 24 * 60 * 60_000;
+    await alertStaleRunOnce(h.deps, h.log as never);
+    expect(h.alert).toHaveBeenCalledTimes(2);
+  });
+
+  it('says how far an open run has got', async () => {
+    const h = await harness();
+    await finishedAgo(h, STALE_RUN_AFTER_MS + 60_000);
+    await h.store.startRun('job', 3);
+
+    await alertStaleRunOnce(h.deps, h.log as never);
+
+    expect((h.alert.mock.calls[0][0] as LogEntry).description).toContain(
+      'has done 0 of 3 members',
+    );
+  });
+
+  it('leaves it to the failing alert while ticks are erroring', async () => {
+    const h = await harness();
+    await finishedAgo(h, STALE_RUN_AFTER_MS + 60_000);
+    await h.cache.set(
+      LAST_ERROR_KEY,
+      JSON.stringify({ at: NOW.toISOString(), error: 'Error' }),
+      60,
+    );
+
+    await alertStaleRunOnce(h.deps, h.log as never);
+
+    expect(h.alert).not.toHaveBeenCalled();
+  });
+
+  it('asks again later when the post did not go out', async () => {
+    const h = await harness();
+    await finishedAgo(h, STALE_RUN_AFTER_MS + 60_000);
+    h.alert.mockResolvedValueOnce(false);
+
+    await alertStaleRunOnce(h.deps, h.log as never);
+    await alertStaleRunOnce(h.deps, h.log as never);
+
+    expect(h.alert).toHaveBeenCalledTimes(2);
+  });
+
+  it('never rejects: a store failure is logged by class only', async () => {
+    const h = await harness();
+    h.deps.store = async () => {
+      throw new Error('connection refused to secret-host');
+    };
+
+    await expect(
+      alertStaleRunOnce(h.deps, h.log as never),
+    ).resolves.toBeUndefined();
+
+    expect(h.alert).not.toHaveBeenCalled();
+    expect(JSON.stringify(h.log.error.mock.calls)).not.toContain('secret-host');
+  });
+});
+
 describe('startWrappedBackfillScheduler', () => {
+  it('checks for a stale last run after every tick, a skipped one included', async () => {
+    const h = await harness();
+    const at = h.clock.now;
+    h.clock.now = at - STALE_RUN_AFTER_MS - 60_000;
+    const run = await h.store.startRun('job', 0);
+    await h.store.finishRun(run?.id ?? 0);
+    h.clock.now = at;
+    startWrappedBackfillScheduler({} as never, async () => h.deps, {
+      env: { DATABASE_URL: 'postgres://x' },
+      setIntervalFn: (() => 0) as never,
+      log: h.log as never,
+      runTick: async () => ({ kind: 'skipped', reason: 'guard' }),
+    });
+    await new Promise((r) => {
+      setTimeout(r, 10);
+    });
+
+    expect(h.alert).toHaveBeenCalledTimes(1);
+    expect((h.alert.mock.calls[0][0] as LogEntry).title).toBe(
+      'Wrapped daily refresh has not finished a run',
+    );
+  });
+
   it('ticks now and every 5 minutes, records the next tick, and skips while a tick runs', async () => {
     let resolveTick: (() => void) | undefined;
     const cache = new FakeCache();
@@ -1375,9 +1500,10 @@ describe('startWrappedBackfillScheduler', () => {
     });
     expect(alert).toHaveBeenCalledTimes(1);
     const entry = alert.mock.calls[0][0];
-    expect(entry.title).toBe('Wrapped backfill is failing');
+    expect(entry.title).toBe('Wrapped daily refresh is failing');
     expect(entry.description).toContain('Error');
     expect(entry.description).not.toContain('secret-host');
+    expect(entry.description).not.toMatch(/backfill/i);
   });
 
   it('is off without DATABASE_URL', () => {
@@ -1643,7 +1769,7 @@ describe('snapshot-first sweep (#156 follow-up)', () => {
     expect((await h.store.openRun())?.cursor).toBeUndefined();
     // Not silent: the once-a-day alert and the card's last error.
     expect(h.alert).toHaveBeenCalledWith(
-      expect.objectContaining({ title: 'Wrapped backfill is failing' }),
+      expect.objectContaining({ title: 'Wrapped daily refresh is failing' }),
     );
     expect(
       JSON.parse((await h.cache.get(LAST_ERROR_KEY)) ?? '{}'),
