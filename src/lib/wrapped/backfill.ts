@@ -158,6 +158,13 @@ export const MEMO_MAX_EVENTS = 3000;
 const NEXT_TICK_TTL_SEC = 60 * 60;
 const FAILING_ALERT_TTL_SEC = 26 * 60 * 60;
 const failingAlertKey = (day: string) => `wrapped-backfill-alerted-${day}`;
+/**
+ * A finished run older than this is posted as stale: the 20-hour gap, a run
+ * of about an hour, the report job's window and a few failed starts all fit
+ * inside it.
+ */
+export const STALE_RUN_AFTER_MS = 26 * 60 * 60_000;
+const staleAlertKey = (day: string) => `wrapped-backfill-stale-alerted-${day}`;
 
 const HISTORY_FILTER: MemberRsvpFilter = {
   rsvpStatus: ['YES', 'ATTENDED'],
@@ -771,7 +778,7 @@ async function recordLastError(
     .catch(() => undefined);
 }
 
-/** "Wrapped backfill is failing", once per UTC day, by error class only. */
+/** "Wrapped daily refresh is failing", once per UTC day, by error class only. */
 async function alertFailingOnce(
   deps: Pick<BackfillDeps, 'now' | 'alert'>,
   cache: KeyValueCache,
@@ -782,10 +789,10 @@ async function alertFailingOnce(
     const key = failingAlertKey(utcDay(deps.now()));
     if (await cache.exclusive_set(key, '1', FAILING_ALERT_TTL_SEC)) {
       const posted = await deps.alert({
-        title: 'Wrapped backfill is failing',
+        title: 'Wrapped daily refresh is failing',
         description:
-          `The Wrapped backfill tick failed: ${errorName(error)}. ` +
-          'It retries every 5 minutes; details are in the process log. This alert repeats at most once a day.',
+          `The Wrapped daily refresh hit an error and stopped: ${errorName(error)}. ` +
+          'It tries again every 5 minutes; details are in the process log. This alert repeats at most once a day.',
       });
       if (!posted) {
         await cache.remove(key).catch(() => undefined);
@@ -795,6 +802,59 @@ async function alertFailingOnce(
     log.error(
       `Wrapped backfill failure alert failed: ${errorName(alertError)}`,
     );
+  }
+}
+
+/**
+ * "Wrapped daily refresh has not finished a run", once per UTC day: the
+ * check for a job that is quietly not running (every tick skipped, a run
+ * that never completes). Called after each tick, whatever its outcome.
+ * Silent before the first run ever finishes, and while ticks are erroring
+ * (alertFailingOnce has that). Never rejects.
+ */
+export async function alertStaleRunOnce(
+  deps: Pick<BackfillDeps, 'now' | 'alert' | 'cache' | 'store'>,
+  log: SchedulerLog,
+): Promise<void> {
+  try {
+    const now = deps.now();
+    const store = await deps.store();
+    const last = (await store.lastFinishedRun())?.finishedAt;
+    if (!last || now.getTime() - last.getTime() < STALE_RUN_AFTER_MS) {
+      return;
+    }
+    const cache = await deps.cache();
+    const day = utcDay(now);
+    if (
+      (await cache.get(LAST_ERROR_KEY)) !== undefined ||
+      (await cache.get(failingAlertKey(day))) !== undefined
+    ) {
+      return;
+    }
+    const key = staleAlertKey(day);
+    if (!(await cache.exclusive_set(key, '1', FAILING_ALERT_TTL_SEC))) {
+      return;
+    }
+    const open = await store.openRun();
+    const hours = Math.floor((now.getTime() - last.getTime()) / 3_600_000);
+    const posted = await deps.alert({
+      title: 'Wrapped daily refresh has not finished a run',
+      description:
+        `The last Wrapped daily refresh finished ${hours} hours ago ` +
+        `(${tz(dayjs(last)).format('MMM D, h:mm A')} Pacific); it normally ` +
+        'finishes one about once a day. ' +
+        (open
+          ? `A run is open and has done ${open.membersDone} of ${open.membersTotal} members. `
+          : 'No run is in progress. ') +
+        "Members' Wrapped is not being brought up to date until a run finishes. " +
+        'The staff dashboard shows the job under Settings; details are in the process log. ' +
+        'This alert repeats at most once a day.',
+    });
+    if (!posted) {
+      await cache.remove(key).catch(() => undefined);
+    }
+  } catch (error) {
+    log.error(`Wrapped backfill stale-run check failed: ${errorName(error)}`);
   }
 }
 
@@ -1268,17 +1328,32 @@ export async function runBackfillTick(
       const took = finished.finishedAt
         ? finished.finishedAt.getTime() - finished.startedAt.getTime()
         : 0;
-      try {
-        await deps.alert({
-          title: 'Wrapped backfill finished',
-          description:
-            `${finished.membersTotal} members: built ${finished.built}, ` +
-            `skipped ${finished.skipped} fresh, failed ${finished.failed} ` +
-            `(retried next run); ${finished.requests} Meetup client calls. ` +
-            `Took ${seconds(took)} s.`,
-        });
-      } catch (error) {
-        log.error(`Wrapped backfill summary alert failed: ${errorName(error)}`);
+      // The job runs every day, so a clean run is not news: its numbers go
+      // to the process log and the staff card. Only a run that left members
+      // unbuilt is posted.
+      const numbers =
+        `${finished.membersTotal} members: built ${finished.built}, ` +
+        `skipped ${finished.skipped} fresh, failed ${finished.failed}; ` +
+        `${finished.requests} Meetup client calls. Took ${seconds(took)} s.`;
+      log.info(`Wrapped daily refresh finished: ${numbers}`);
+      if (finished.failed > 0) {
+        try {
+          await deps.alert({
+            title: 'Wrapped daily refresh finished with failures',
+            description:
+              "The daily refresh of members' Wrapped could not rebuild " +
+              `${finished.failed} of ${finished.membersTotal} members. ` +
+              'They are retried on the next run, about ' +
+              `${RUN_INTERVAL_MS / 3_600_000} hours from now. ` +
+              `For the rest: ${finished.built} Wrapped years rebuilt, ` +
+              `${finished.skipped} already up to date. ` +
+              'Each run is listed on the staff dashboard under Settings.',
+          });
+        } catch (error) {
+          log.error(
+            `Wrapped backfill summary alert failed: ${errorName(error)}`,
+          );
+        }
       }
     }
     return ran(true);
@@ -1296,6 +1371,7 @@ export async function runBackfillTick(
 /**
  * Never rejects. A failing tick (pg, Redis, the schema) is logged in full to
  * the process log and, once per UTC day, alerted by error class only.
+ * Every tick, whatever its outcome, is followed by the stale-run check.
  */
 async function runTickSafely(
   makeDeps: () => Promise<BackfillDeps>,
@@ -1334,6 +1410,10 @@ async function runTickSafely(
         `Wrapped backfill failure alert failed: ${errorName(alertError)}`,
       );
     }
+  }
+  if (deps) {
+    // After the tick, so a run it just finished counts.
+    await alertStaleRunOnce(deps, log);
   }
 }
 

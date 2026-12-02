@@ -1,5 +1,6 @@
 /**
- * The staff dashboard's "Wrapped backfill" card (last run, the open run's
+ * The staff dashboard's "Wrapped daily refresh" card (the job in
+ * lib/wrapped/backfill.ts: last run, the open run's
  * progress, the queue, the next tick) and its leadership-only actions: Run
  * now, which asks the next tick to start a run, and Refresh a member's
  * Wrapped, which queues one member's year to be rebuilt from the latest
@@ -22,6 +23,7 @@ import { BackfillRun } from '../../lib/repositories/postgresWrappedBackfillRepos
 import {
   BackfillLastError,
   RUN_INTERVAL_MS,
+  STALE_RUN_AFTER_MS,
 } from '../../lib/wrapped/backfill.js';
 import { tz } from '../../util/timezone.js';
 import { FIRST_WRAPPED_YEAR } from '../../lib/wrapped/cache.js';
@@ -111,8 +113,8 @@ export type BackfillNoticeCode =
 /** Fixed text per code. Nothing from the request, the store or Discord is ever shown. */
 export const BACKFILL_NOTICES = {
   requested:
-    'The Wrapped backfill will start on its next tick (within 5 minutes).',
-  'already-running': 'A Wrapped backfill run is already in progress.',
+    'The Wrapped daily refresh will start on its next tick (within 5 minutes).',
+  'already-running': 'A Wrapped daily refresh run is already in progress.',
   'already-requested': 'Run now was already pressed; the next tick starts it.',
   'snapshot-requested':
     'The group snapshot will refresh on its next tick (within 5 minutes).',
@@ -126,10 +128,10 @@ export const BACKFILL_NOTICES = {
   'snapshot-error':
     'The snapshot refresh could not be requested. Please try again later.',
   'not-leadership':
-    'Only the 1.5 Leadership Team can run the Wrapped backfill.',
+    'Only the 1.5 Leadership Team can run the Wrapped daily refresh.',
   unavailable:
     'Discord could not be reached to check your role. Nothing was requested; try again in a minute.',
-  error: 'The backfill could not be requested. Please try again later.',
+  error: 'The refresh could not be requested. Please try again later.',
   'rebuild-queued':
     "Queued: the member's Wrapped is rebuilt from the latest group data on the next tick (within 5 minutes).",
   'rebuild-already-queued':
@@ -246,6 +248,21 @@ async function snapshotLine(
 const counts = (run: BackfillRun) =>
   `built ${run.built}, skipped ${run.skipped}, failed ${run.failed}`;
 
+/** How long a run took, to the minute: "45 s", "58 min", "1 h 30 min". */
+function duration(from: Date, to: Date): string {
+  const totalSeconds = Math.max(
+    0,
+    Math.round((to.getTime() - from.getTime()) / 1000),
+  );
+  if (totalSeconds < 60) {
+    return `${totalSeconds} s`;
+  }
+  const minutes = Math.round(totalSeconds / 60);
+  return minutes < 60
+    ? `${minutes} min`
+    : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
 /** The card's body from a status; the card wrapper and the deadline are home.ts's. */
 export async function wrappedBackfillCard(
   deps: Pick<DashboardPageDeps, 'wrappedBackfill'>,
@@ -255,7 +272,8 @@ export async function wrappedBackfillCard(
   const { lastRun, openRun } = status;
   const last = lastRun?.finishedAt
     ? html`<p>
-        Last run finished ${pacificDateTime(lastRun.finishedAt)} Pacific:
+        Last run finished ${pacificDateTime(lastRun.finishedAt)} Pacific and
+        took ${duration(lastRun.startedAt, lastRun.finishedAt)}:
         ${String(lastRun.membersTotal)} members: ${counts(lastRun)};
         ${String(lastRun.requests)} Meetup client calls.
       </p>`
@@ -268,11 +286,11 @@ export async function wrappedBackfillCard(
         ${String(openRun.requests)} Meetup client calls so far.
       </p>`
     : '';
-  let nextSweep = 'as soon as the job runs';
+  let nextRun = 'as soon as the job runs';
   if (openRun) {
-    nextSweep = 'running now';
+    nextRun = 'running now';
   } else if (lastRun?.finishedAt) {
-    nextSweep = `${pacificDateTime(new Date(lastRun.finishedAt.getTime() + RUN_INTERVAL_MS))} Pacific`;
+    nextRun = `${pacificDateTime(new Date(lastRun.finishedAt.getTime() + RUN_INTERVAL_MS))} Pacific`;
   }
   const nextTick = status.nextTickAt
     ? `${pacificTime(status.nextTickAt)} Pacific`
@@ -281,7 +299,7 @@ export async function wrappedBackfillCard(
       Queue: ${String(status.queueLength)} · Stored Wrapped entries:
       ${String(status.entries)}
     </p>
-    <p class="muted">Next tick: ${nextTick} · Next sweep: ${nextSweep}</p>`;
+    <p class="muted">Next tick: ${nextTick} · Next run: ${nextRun}</p>`;
   const form =
     !openRun && view.csrfToken !== undefined
       ? html`<form method="post" action="${localUrl(WRAPPED_BACKFILL_PATH)}">
@@ -291,14 +309,22 @@ export async function wrappedBackfillCard(
         </form>`
       : '';
   return html`<div class="card">
-    <h2>Wrapped backfill</h2>
+    <h2>Wrapped daily refresh</h2>
+    <p class="muted">
+      Runs about once a day and keeps each linked member's Wrapped up to date
+      from the daily group snapshot. It is not catching up on a backlog. It
+      posts in the alerts channel only when something is wrong: a member's
+      Wrapped could not be rebuilt (retried on the next run), the job hit an
+      error, or no run has finished in ${String(STALE_RUN_AFTER_MS / 3_600_000)}
+      hours.
+    </p>
     ${backfillNotice(view.backfillNotice)} ${last} ${running}
     ${
       status.lastError
         ? html`<p class="note attn">
             Last tick failed (${status.lastError.error}) at
             ${pacificDateTime(new Date(status.lastError.at))} Pacific; the
-            backfill retries every 5 minutes.
+            refresh retries every 5 minutes.
           </p>`
         : ''
     }
@@ -309,7 +335,7 @@ export async function wrappedBackfillCard(
 
 /**
  * Refresh a member's Wrapped: a pop-up (the UI kit's confirmModal) asking
- * for the member and the year. Queued for the backfill, so it never spends
+ * for the member and the year. Queued for the refresh job, so it never spends
  * the member's hourly slot and is paced like every other build.
  */
 function rebuildModal(csrfToken: string | undefined): SafeHtml | '' {
@@ -326,9 +352,9 @@ function rebuildModal(csrfToken: string | undefined): SafeHtml | '' {
       title: "Refresh a member's Wrapped",
       tip: html`Rebuilds the member's year from the latest group data (the daily
       group snapshot, or Meetup directly for a member the snapshot does not
-      hold) on the next backfill tick (within 5 minutes), even when the stored
-      copy is fresh, and replaces it. Members can no longer rebuild their own.
-      1.5 Leadership Team only.`,
+      hold) on the next tick (within 5 minutes), even when the stored copy is
+      fresh, and replaces it. Members can no longer rebuild their own. 1.5
+      Leadership Team only.`,
       action: localUrl(WRAPPED_REBUILD_PATH),
       fields: html`<input type="hidden" name="_csrf" value="${csrfToken}" />
         <label class="field"
@@ -509,8 +535,8 @@ export function registerWrappedBackfillRoute(
     (by) => deps.wrappedBackfill.runNow(by),
     (outcome) => outcome,
     (userId) => ({
-      title: 'Wrapped backfill requested',
-      description: `<@${userId}> asked for a Wrapped backfill run from the staff dashboard.`,
+      title: 'Wrapped daily refresh requested',
+      description: `<@${userId}> asked for a Wrapped daily refresh run from the staff dashboard.`,
     }),
     'Wrapped backfill Run now',
   );
