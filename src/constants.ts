@@ -191,6 +191,14 @@ export const generateOAuthUrl = (
 export const NO_SHOW_POLICY_URL =
   'https://15genasian.notion.site/1b1176bcb5de453687cd7aa5c0cd239b';
 export const NO_SHOW_APPEAL_URL = 'https://forms.gle/tPiPYQ2DpAVZPL1T9';
+// Public Notion pages the guest-host event template links to (the targets of
+// the group's old bit.ly/15genasians-* links, resolved 2026-12-15).
+export const COMMUNITY_WIKI_URL =
+  'https://15genasian.notion.site/1-5-Community-Wiki-e9fc71cb71324c00a4115f595d16b7a9';
+export const COMMUNITY_RULES_URL =
+  'https://15genasian.notion.site/Community-Rules-b2ae9756fac6452480473b4736c559fd';
+export const GUEST_HOST_GUIDE_URL =
+  'https://15genasian.notion.site/Guide-to-Hosting-00727b5297f94894bbf9f6f5142872d3';
 
 /**
  * Public short links on the bot's own domain (GET only, no query passed on).
@@ -200,6 +208,10 @@ export const NO_SHOW_APPEAL_URL = 'https://forms.gle/tPiPYQ2DpAVZPL1T9';
 export const SHORT_LINKS: Readonly<Record<string, string>> = {
   '/noshow': NO_SHOW_POLICY_URL,
   '/appeal': NO_SHOW_APPEAL_URL,
+  '/wiki': COMMUNITY_WIKI_URL,
+  '/rules': COMMUNITY_RULES_URL,
+  // Not '/host': that is the host area (HOST_BASE).
+  '/guest-host': GUEST_HOST_GUIDE_URL,
 };
 /** What the no-show messages link to: the full https:// address, so Meetup keeps the "1.". */
 export const NO_SHOW_POLICY_LINK = `${PUBLIC_APP_ORIGIN}/noshow`;

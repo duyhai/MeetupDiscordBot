@@ -1,3 +1,4 @@
+import { PUBLIC_APP_ORIGIN } from '../constants.js';
 import { CreateEventInput } from '../lib/client/meetup/types.js';
 
 /**
@@ -7,6 +8,9 @@ import { CreateEventInput } from '../lib/client/meetup/types.js';
  * from the guest-host events created since (16 of 32 carried it unchanged);
  * hosts rewrite the top of every event, so the template's original opening
  * could not be recovered and EVENT DETAILS is a placeholder for the host.
+ * Its links are the bot's own short links on the full https:// origin:
+ * Meetup flags the group's bit.ly links as spam, and its linkifier drops the
+ * "1." of a bare 1.5genasians.org.
  * The approve handler prepends the request's "💡 Host Tip" line when there
  * is one.
  */
@@ -17,14 +21,14 @@ export const GUEST_HOST_EVENT_DESCRIPTION = [
   '',
   '**EVENT RULES**',
   '',
-  '* Read our Community Rules: [https://bit.ly/15genasians-rules](https://bit.ly/15genasians-rules)',
+  `* Read our Community Rules: [${PUBLIC_APP_ORIGIN}/rules](${PUBLIC_APP_ORIGIN}/rules)`,
   '* **Cancellations within 48 hours will be marked as a No Show. Two no shows will result in a suspension from the group.** ' +
-    'For more details on our Attendance & No-Show Policy go to [https://bit.ly/15genasians-noshow](https://bit.ly/15genasians-noshow)',
+    `For more details on our Attendance & No-Show Policy go to [${PUBLIC_APP_ORIGIN}/noshow](${PUBLIC_APP_ORIGIN}/noshow)`,
   '',
   '**LEARN MORE ABOUT 1.5 GEN ASIANS**',
   '',
-  '* Find out more: [https://bit.ly/15genasians-wiki](https://bit.ly/15genasians-wiki)',
-  '* Learn how to become a Guest Host: [https://bit.ly/15genasians-host](https://bit.ly/15genasians-host)',
+  `* Find out more: [${PUBLIC_APP_ORIGIN}/wiki](${PUBLIC_APP_ORIGIN}/wiki)`,
+  `* Learn how to become a Guest Host: [${PUBLIC_APP_ORIGIN}/guest-host](${PUBLIC_APP_ORIGIN}/guest-host)`,
   '* Join the Discord: [http://discord.gg/15genasian](http://discord.gg/15genasian)',
 ].join('\n');
 
