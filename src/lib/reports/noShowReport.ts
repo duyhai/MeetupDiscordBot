@@ -164,9 +164,10 @@ export async function buildNoShowReport(
     },
     attendance,
     cases,
-    cleared: result.cleared.map(({ member, lastSuspendedDay }) => ({
+    cleared: result.cleared.map(({ member, lastSuspendedDay, events }) => ({
       member: toMemberRef(member),
       ...(lastSuspendedDay !== undefined && { lastSuspendedDay }),
+      events: (events ?? []).map(toEventRef),
     })),
     departed: result.departed.map(toMemberRef),
   };
@@ -189,9 +190,11 @@ export function toNoShowCases(payload: NoShowPayload): NoShowCases {
         recommendedDays: c.recommendedDays,
       }),
     })),
-    cleared: payload.cleared.map(({ member, lastSuspendedDay }) => ({
+    cleared: payload.cleared.map(({ member, lastSuspendedDay, events }) => ({
       member,
       lastSuspendedDay,
+      // An older snapshot has none; the report then shows the member line only.
+      ...(events !== undefined && { events }),
     })),
     departed: payload.departed,
   };

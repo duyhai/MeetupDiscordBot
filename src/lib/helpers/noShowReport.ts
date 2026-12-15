@@ -206,10 +206,19 @@ export interface NoShowCase {
   actNow?: boolean;
 }
 
-/** A member with month no-shows but none that count any more. */
+/**
+ * A member with month no-shows but none that count any more: they were
+ * suspended after them, or (with no `lastSuspendedDay`) they are more than
+ * 12 months old.
+ */
 export interface ClearedMember {
   member: MemberRef;
   lastSuspendedDay?: string;
+  /**
+   * The month's no-shows, oldest first. Missing from snapshots stored
+   * before it was kept.
+   */
+  events?: EventSummary[];
 }
 
 export interface NoShowCases {
@@ -254,6 +263,7 @@ export function buildNoShowCases({
       result.cleared.push({
         member,
         lastSuspendedDay: history.lastSuspendedDay,
+        events: oldestFirst(monthEvents),
       });
       continue;
     }
@@ -270,6 +280,13 @@ export function buildNoShowCases({
     });
   }
   return result;
+}
+
+/** One copy of each event, oldest first. */
+function oldestFirst(events: EventSummary[]): EventSummary[] {
+  return [...new Map(events.map((event) => [event.id, event])).values()].sort(
+    (a, b) => dayjs(a.dateTime).valueOf() - dayjs(b.dateTime).valueOf(),
+  );
 }
 
 function readableDay(day: string): string {
@@ -346,6 +363,38 @@ function formatCase(noShowCase: NoShowCase): string {
   return lines.join('\n');
 }
 
+/** Shared with the dashboard's month page, so the two read the same. */
+export const CLEARED_HEADING = 'Already suspended for these no-shows';
+export const CLEARED_EXPLAINER =
+  "These members were suspended after these no-shows, so the no-shows can't " +
+  'count toward another suspension. Nothing to do for them this month.';
+
+/**
+ * Why a cleared member's no-shows don't count: "suspended <day>", else
+ * "these no-shows are more than 12 months old".
+ */
+export function clearedReason(lastSuspendedDay: string | undefined): string {
+  return lastSuspendedDay
+    ? `suspended ${lastSuspendedDay}`
+    : 'these no-shows are more than 12 months old';
+}
+
+/** The member line, then the month's no-shows as the cases list them. */
+function formatCleared({
+  member,
+  lastSuspendedDay,
+  events = [],
+}: ClearedMember): string {
+  const head = `${linkStr(member.name, member.memberUrl)} ID: ${
+    member.id
+  } · ${clearedReason(lastSuspendedDay)}`;
+  if (events.length === 0) {
+    return head;
+  }
+  const lead = lastSuspendedDay ? `${head} for:` : `${head}:`;
+  return [lead, ...events.map((event) => formatEventLine(event))].join('\n');
+}
+
 const PAYMENT_LEGEND =
   '💵 marks an upcoming RSVP whose event appears to cost money (a fee on ' +
   'Meetup, or payment mentioned in the description). It does not mean the ' +
@@ -368,17 +417,8 @@ export function formatNoShowReport(
   ];
   if (cleared.length) {
     sections.push(
-      `__No action needed — this month's no-shows no longer count: ${cleared.length}__`,
-      cleared
-        .map(
-          ({ member, lastSuspendedDay }) =>
-            `${linkStr(member.name, member.memberUrl)} ID: ${member.id} — ${
-              lastSuspendedDay
-                ? `suspended ${lastSuspendedDay}`
-                : 'older than 12 months'
-            }`,
-        )
-        .join('\n'),
+      `__${CLEARED_HEADING}: ${cleared.length}__\n${CLEARED_EXPLAINER}`,
+      cleared.map(formatCleared).join('\n'),
     );
   }
   if (departed.length) {

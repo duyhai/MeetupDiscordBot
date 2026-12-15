@@ -838,7 +838,7 @@ function within<T>(promise: Promise<T>, ms: number): Promise<T> {
             builtAt: new Date('2026-10-01T08:00:00.000Z'),
             asOf: '2026-10-01T07:00:00.000Z',
             noShowCase: noShowCase('111', 'warning'),
-            cleared: false,
+            cleared: null,
             departed: false,
           },
         ]);
@@ -862,11 +862,23 @@ function within<T>(promise: Promise<T>, ms: number): Promise<T> {
         ).toEqual(['2026-09', '2026-08']);
       });
 
-      it('matches cleared and departed members, flagged', async () => {
+      it("matches cleared and departed members, with the member's own cleared entry", async () => {
+        const mahjong = {
+          id: '777',
+          title: 'Late-night mahjong',
+          eventUrl: 'https://www.meetup.com/1-5genasians/events/777/',
+          dateTime: '2026-07-06T05:30:00.000Z',
+        };
+        const entry = {
+          member: member('333'),
+          lastSuspendedDay: '2026-07-14',
+          events: [mahjong],
+        };
         await repo.save(
           noShowWrite('2026-07', {
             cleared: [
-              { member: member('333'), lastSuspendedDay: '2026-01-05' },
+              { member: member('555'), lastSuspendedDay: '2026-07-01' },
+              entry,
             ],
             departed: [member('444')],
           }),
@@ -875,15 +887,21 @@ function within<T>(promise: Promise<T>, ms: number): Promise<T> {
           expect.objectContaining({
             period: { year: 2026, month: 7 },
             noShowCase: null,
-            cleared: true,
+            cleared: entry,
             departed: false,
+          }),
+        ]);
+        // An entry stored before events were kept comes back as stored.
+        expect(await repo.listMemberNoShowMonths('555')).toEqual([
+          expect.objectContaining({
+            cleared: { member: member('555'), lastSuspendedDay: '2026-07-01' },
           }),
         ]);
         expect(await repo.listMemberNoShowMonths('444')).toEqual([
           expect.objectContaining({
             period: { year: 2026, month: 7 },
             noShowCase: null,
-            cleared: false,
+            cleared: null,
             departed: true,
           }),
         ]);

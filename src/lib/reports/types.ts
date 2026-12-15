@@ -90,6 +90,15 @@ export interface NoShowCasePayload {
   hostedPastEvent: boolean;
 }
 
+/** A member whose month no-shows no longer count (see ClearedMember). */
+export interface NoShowClearedPayload {
+  member: MemberRef;
+  /** Their most recent suspension; absent when the no-shows are more than 12 months old. */
+  lastSuspendedDay?: string;
+  /** The month's no-shows, oldest first. Absent from snapshots built before it was stored. */
+  events?: EventRef[];
+}
+
 export interface NoShowPayload {
   version: 1;
   reportType: 'no_show';
@@ -98,7 +107,7 @@ export interface NoShowPayload {
   summary: NoShowSummary;
   attendance: AttendanceEvidence;
   cases: NoShowCasePayload[];
-  cleared: { member: MemberRef; lastSuspendedDay?: string }[];
+  cleared: NoShowClearedPayload[];
   departed: MemberRef[];
 }
 

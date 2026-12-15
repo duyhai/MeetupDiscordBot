@@ -181,7 +181,8 @@ describe('/meetup_run_noshow_report goldens', () => {
     expect(text.data).toContain('suspended 2026-09-20');
     // Max was suspended 2026-10-02, after the report month but before today:
     // the command counts every suspension up to now, so he is cleared.
-    expect(text.data).toContain('ID: 217 — suspended 2026-10-02');
+    expect(text.data).toContain('ID: 217 · suspended 2026-10-02 for:');
+    expect(text.data).toContain('__Already suspended for these no-shows: 2__');
     expect(text.data).not.toMatch(/\*\*\[Max Ortiz\]/);
     expect(text.data).toContain(
       'no upcoming RSVPs in the group — suspend at any time',
@@ -196,7 +197,7 @@ describe('/meetup_run_noshow_report goldens', () => {
     expect(logEntry().fields).toEqual([
       { name: 'Warnings', value: '1', inline: true },
       { name: 'Suspension candidates', value: '3', inline: true },
-      { name: 'No action needed', value: '2', inline: true },
+      { name: 'Already suspended', value: '2', inline: true },
       { name: 'No longer in the group', value: '1', inline: true },
     ]);
     await expect(transcript(recorder)).toMatchFileSnapshot(

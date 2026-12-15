@@ -205,6 +205,17 @@ describe('buildNoShowCases', () => {
     ]);
   });
 
+  it("keeps a cleared member's month no-shows, once each and oldest first", () => {
+    const [a, b] = [sept(5), sept(12)];
+    const result = build({
+      monthNoShows: [b, a, b],
+      memberNoShows: [a, b],
+      records: [suspension('1', '2026-09-20')],
+    });
+
+    expect(result.cleared[0].events?.map((e) => e.id)).toEqual([a.id, b.id]);
+  });
+
   it('warns, not suspends, for one no-show after a suspension', () => {
     const [old, fresh] = [sept(1), sept(25)];
     const result = build({
@@ -518,8 +529,38 @@ describe('formatNoShowReport', () => {
       ],
       departed: [member('4', 'Dan')],
     });
-    expect(text).toMatch(/No action needed[\s\S]*Cara[\s\S]*2026-09-20/);
+    expect(text).toMatch(
+      /Already suspended for these no-shows: 1[\s\S]*Cara[\s\S]*2026-09-20/,
+    );
     expect(text).toMatch(/No longer in the group[\s\S]*Dan/);
+  });
+
+  it("explains the cleared section and lists each member's no-shows like the cases do", () => {
+    const mahjong = event('2026-09-06T05:30:00Z', 'Late-night mahjong');
+    const text = report([], {
+      cleared: [
+        {
+          member: member('3', 'Cara'),
+          lastSuspendedDay: '2026-09-20',
+          events: [mahjong],
+        },
+        { member: member('5', 'Eve'), events: [mahjong] },
+        { member: member('6', 'Fay'), lastSuspendedDay: '2026-09-20' },
+      ],
+    });
+    expect(text).toContain(
+      "These members were suspended after these no-shows, so the no-shows can't " +
+        'count toward another suspension. Nothing to do for them this month.',
+    );
+    expect(text).toMatch(
+      /ID: 3 · suspended 2026-09-20 for:\n    \[Late-night mahjong\]/,
+    );
+    expect(text).toMatch(
+      /ID: 5 · these no-shows are more than 12 months old:\n    \[Late-night mahjong\]/,
+    );
+    // A snapshot built before the events were stored: the member line only.
+    expect(text).toMatch(/ID: 6 · suspended 2026-09-20$/m);
+    expect(text).not.toContain('No action needed');
   });
 });
 

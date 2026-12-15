@@ -90,10 +90,24 @@ const memberMonth = (
   builtAt: new Date('2026-10-01T15:00:00Z'),
   asOf: '2026-10-01T07:00:00.000Z',
   noShowCase: null,
-  cleared: false,
+  cleared: null,
   departed: false,
   ...overrides,
 });
+
+/** A cleared entry as stored before its no-shows were kept. */
+const OLD_CLEARED = {
+  member: { id: '123456', name: 'Pat', memberUrl: '' },
+  lastSuspendedDay: '2026-08-01',
+};
+
+/** The no-show that led to a suspension, as a cleared entry now stores it. */
+const MAHJONG = {
+  id: '777',
+  title: 'Late-night mahjong',
+  eventUrl: 'https://www.meetup.com/1-5genasians/events/777/',
+  dateTime: '2026-09-06T05:30:00.000Z',
+};
 
 describe('no-show history month page', () => {
   it('shows cases, cleared and departed members', async () => {
@@ -108,12 +122,13 @@ describe('no-show history month page', () => {
     expect(text).toContain('Counted since 2026-03-02 (last suspension)');
     expect(text).toContain('60 days');
     expect(text).toContain('Has hosted');
-    expect(text).toContain('Cleared One');
-    expect(text).toContain('suspended 2026-08-01');
+    // The fixture's cleared entry predates stored events: it still renders.
+    expect(text).toContain('Cleared One · History · suspended 2026-08-01');
     expect(text).not.toContain('last suspended');
-    expect(text).toContain(
-      "No action needed — this month's no-shows no longer count",
-    );
+    expect(text).toContain('Already suspended for these no-shows');
+    expect(text).toContain('1 already suspended');
+    expect(text).not.toContain('No action needed');
+    expect(text).not.toContain('cleared');
     expect(text).toContain('Gone One');
     expect(res.text).toContain(
       'href="/dashboard/no-show-history/members/2001"',
@@ -215,8 +230,48 @@ describe('no-show history month page', () => {
     });
     const { get } = await setup([seedRow('no_show', SEPT, payload)]);
     const text = words((await get(MONTH)).text);
-    expect(text).toMatch(/Aged Out History older than 12 months/);
-    expect(text).toMatch(/Was Suspended History suspended 2026-08-01/);
+    expect(text).toMatch(
+      /Aged Out · History · these no-shows are more than 12 months old/,
+    );
+    expect(text).toMatch(/Was Suspended · History · suspended 2026-08-01/);
+  });
+
+  it('explains the cleared section and lists the no-shows each member was suspended for', async () => {
+    const payload = noShowPayload({
+      cleared: [
+        {
+          member: { id: '6002', name: 'Was Suspended', memberUrl: '' },
+          lastSuspendedDay: '2026-09-14',
+          events: [{ ...MAHJONG, id: '776', title: 'Karaoke' }, MAHJONG],
+        },
+        {
+          member: { id: '6001', name: 'Aged Out', memberUrl: '' },
+          events: [MAHJONG],
+        },
+      ],
+    });
+    const { get } = await setup([seedRow('no_show', SEPT, payload)]);
+    const res = await get(MONTH);
+    // words() spaces out each tag, so put the commas back against the dates.
+    const text = words(res.text).replaceAll(' ,', ',').replaceAll('&#39;', "'");
+    expect(text).toContain(
+      "These members were suspended after these no-shows, so the no-shows can't " +
+        'count toward another suspension. Nothing to do for them this month.',
+    );
+    expect(text).toContain(
+      'Was Suspended · History · suspended 2026-09-14 for: Karaoke (Sep 5, 2026), Late-night mahjong (Sep 5, 2026)',
+    );
+    expect(text).toContain(
+      'Aged Out · History · these no-shows are more than 12 months old: Late-night mahjong (Sep 5, 2026)',
+    );
+    expect(res.text).toContain(
+      'href="https://www.meetup.com/1-5genasians/events/777/"',
+    );
+    const section =
+      /Already suspended for these no-shows<\/h2>([\s\S]*?)<\/div>/.exec(
+        res.text,
+      )?.[1] ?? '';
+    expect(section).not.toContain('—');
   });
 
   it('caps cleared and departed lists at 50 with a remainder count', async () => {
@@ -331,6 +386,14 @@ describe('no-show history month page', () => {
       { ...good, cases: [{ ...good.cases[0], counted: [null] }] },
       { ...good, cases: [{ ...good.cases[0], since: null }] },
       { ...good, cleared: [{ member: null }] },
+      { ...good, cleared: [{ ...good.cleared[0], events: 'x' }] },
+      { ...good, cleared: [{ ...good.cleared[0], events: [null] }] },
+      {
+        ...good,
+        cleared: [
+          { ...good.cleared[0], events: [{ ...MAHJONG, dateTime: 42 }] },
+        ],
+      },
       { ...good, cleared: {} },
       { ...good, departed: [null] },
       { ...good, departed: 'x' },
@@ -419,6 +482,8 @@ describe('no-show history months list', () => {
     expect(res.text).toContain('href="/dashboard/no-show-history/2026-09"');
     expect(res.text).toContain('href="/dashboard/no-show-history/2026-08"');
     expect(res.text).toMatch(/<td[^>]*>\s*9\s*<\/td>/);
+    expect(res.text).toContain('<th>Already suspended</th>');
+    expect(res.text).not.toContain('<th>Cleared</th>');
     expect(res.text).not.toContain('<b>');
     expect(res.text).not.toContain('&lt;b&gt;');
     expect(res.text).not.toContain('No no-shows recorded');
@@ -486,7 +551,7 @@ describe('no-show history member page', () => {
           member: { id: '123456', name: 'Pat <i>', memberUrl: '' },
         }),
       }),
-      memberMonth({ year: 2026, month: 7 }, { cleared: true }),
+      memberMonth({ year: 2026, month: 7 }, { cleared: OLD_CLEARED }),
     ]);
     const res = await get(MEMBER);
     expect(res.status).toBe(200);
@@ -494,7 +559,10 @@ describe('no-show history member page', () => {
     expect(res.text).toContain('href="/dashboard/no-show-history/2026-07"');
     const text = words(res.text);
     expect(text).toContain('Warning');
-    expect(text).toContain('No action needed — no-shows no longer count');
+    expect(text).toContain(
+      'Already suspended on 2026-08-01 for these no-shows',
+    );
+    expect(text).not.toContain('No action needed');
     expect(text).toContain('As of Oct 1, 2026 12:00 AM');
     expect(res.text).toContain('<bdi>Pat &lt;i&gt;</bdi>');
     expect(res.text).toContain('href="https://www.meetup.com/members/123456/"');
@@ -506,9 +574,9 @@ describe('no-show history member page', () => {
 
   it('a stored month before the group began is listed unlinked, not a 500', async () => {
     const { get } = await setup(undefined, [
-      memberMonth(SEPT, { cleared: true }),
-      memberMonth({ year: 2013, month: 3 }, { cleared: true }),
-      memberMonth({ year: 2013, month: 2 }, { cleared: true }),
+      memberMonth(SEPT, { cleared: OLD_CLEARED }),
+      memberMonth({ year: 2013, month: 3 }, { cleared: OLD_CLEARED }),
+      memberMonth({ year: 2013, month: 2 }, { cleared: OLD_CLEARED }),
     ]);
     const res = await get(MEMBER);
     expect(res.status).toBe(200);
@@ -517,6 +585,43 @@ describe('no-show history member page', () => {
     expect(res.text).not.toContain('2013-02');
     expect(res.text).toMatch(/<td[^>]*>\s*February 2013\s*<\/td>/);
     expect(res.text).not.toMatch(/<a[^>]*>\s*February 2013/);
+  });
+
+  it("lists the no-shows a cleared month's suspension was for", async () => {
+    const { get } = await setup(undefined, [
+      memberMonth(SEPT, {
+        cleared: {
+          member: { id: '123456', name: 'Pat', memberUrl: '' },
+          lastSuspendedDay: '2026-09-14',
+          events: [MAHJONG],
+        },
+      }),
+      memberMonth({ year: 2026, month: 7 }, { cleared: OLD_CLEARED }),
+      memberMonth(
+        { year: 2025, month: 1 },
+        {
+          cleared: { member: OLD_CLEARED.member, events: [MAHJONG] },
+        },
+      ),
+    ]);
+    const res = await get(MEMBER);
+    expect(res.status).toBe(200);
+    const text = words(res.text);
+    // Named from the cleared entry: no month here has a case.
+    expect(text).toContain('No-show history — Pat');
+    expect(text).toContain(
+      'Already suspended on 2026-09-14 for these no-shows: Late-night mahjong Sep 5, 2026',
+    );
+    expect(res.text).toContain(
+      'href="https://www.meetup.com/1-5genasians/events/777/"',
+    );
+    // July's entry predates stored events: the status alone, no list.
+    expect(text).toMatch(
+      /Already suspended on 2026-08-01 for these no-shows As of/,
+    );
+    expect(text).toContain(
+      'More than 12 months old: Late-night mahjong Sep 5, 2026',
+    );
   });
 
   it('names the member by id when no case carries a name, and says when nothing mentions them', async () => {
@@ -785,7 +890,7 @@ describe('no-show history member page: workspace outcomes', () => {
   const months = () => [
     memberMonth(OCT),
     memberMonth(SEPT, { noShowCase: noShowCase(0) }),
-    memberMonth(JULY, { cleared: true }),
+    memberMonth(JULY, { cleared: OLD_CLEARED }),
   ];
   /** The member table's row for one month. */
   const rowFor = (body: string, key: string) =>

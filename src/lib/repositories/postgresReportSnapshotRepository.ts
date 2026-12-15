@@ -10,6 +10,7 @@ import {
   AttendanceEvidence,
   HallOfFamePayload,
   NoShowCasePayload,
+  NoShowClearedPayload,
   NoShowPayload,
   ReportType,
 } from '../reports/types.js';
@@ -61,7 +62,8 @@ export interface MemberNoShowMonth {
   asOf: string;
   /** The member's case that month, or null when they were only cleared or departed. */
   noShowCase: NoShowCasePayload | null;
-  cleared: boolean;
+  /** The member's cleared entry that month (with its no-shows, if stored), or null. */
+  cleared: NoShowClearedPayload | null;
   departed: boolean;
 }
 
@@ -79,7 +81,7 @@ const META_COLUMNS = `id, report_type, to_char(period, 'YYYY-MM') AS period_key,
 /**
  * Months whose current no-show snapshot mentions member $1 as a case ($2),
  * cleared ($3) or departed ($4), newest first; $5 limit, $6 offset. Only the
- * member's own case leaves the database. report_type and superseded_by are
+ * member's own case or cleared entry leaves the database. report_type and superseded_by are
  * literals, not parameters, so the partial GIN index
  * (report_snapshots_noshow_payload_idx) can apply; `payload @>` is on the
  * column itself, which that index serves.
@@ -87,8 +89,8 @@ const META_COLUMNS = `id, report_type, to_char(period, 'YYYY-MM') AS period_key,
 export const MEMBER_MONTHS_SQL = `SELECT to_char(period, 'YYYY-MM') AS period_key, built_at, payload->>'asOf' AS as_of,
     (SELECT c FROM jsonb_array_elements(payload->'cases') c
       WHERE c->'member'->>'id' = $1 LIMIT 1) AS no_show_case,
-    EXISTS (SELECT 1 FROM jsonb_array_elements(payload->'cleared') c
-             WHERE c->'member'->>'id' = $1) AS cleared,
+    (SELECT c FROM jsonb_array_elements(payload->'cleared') c
+      WHERE c->'member'->>'id' = $1 LIMIT 1) AS cleared,
     EXISTS (SELECT 1 FROM jsonb_array_elements(payload->'departed') d
              WHERE d->>'id' = $1) AS departed
   FROM report_snapshots
@@ -101,7 +103,7 @@ interface MemberMonthRow {
   built_at: Date;
   as_of: string;
   no_show_case: unknown;
-  cleared: boolean;
+  cleared: unknown;
   departed: boolean;
 }
 
@@ -344,8 +346,8 @@ export class PostgresReportSnapshotRepository {
 
   /**
    * Months whose current no-show snapshot mentions the member (as a case,
-   * cleared or departed), newest first. Only the member's own case leaves the
-   * database, never the whole payload.
+   * cleared or departed), newest first. Only the member's own case or cleared
+   * entry leaves the database, never the whole payload.
    */
   async listMemberNoShowMonths(
     memberId: string,
@@ -376,7 +378,7 @@ export class PostgresReportSnapshotRepository {
       builtAt: row.built_at,
       asOf: row.as_of,
       noShowCase: (row.no_show_case ?? null) as NoShowCasePayload | null,
-      cleared: row.cleared,
+      cleared: (row.cleared ?? null) as NoShowClearedPayload | null,
       departed: row.departed,
     }));
   }

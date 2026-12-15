@@ -226,7 +226,7 @@ export class MeetupNoShowReportCommands {
               inline: true,
             },
             {
-              name: 'No action needed',
+              name: 'Already suspended',
               value: String(result.cleared.length),
               inline: true,
             },

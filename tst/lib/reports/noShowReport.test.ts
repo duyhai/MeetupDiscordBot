@@ -426,7 +426,7 @@ describe('payload shape', () => {
     expect(JSON.parse(JSON.stringify(payload))).toStrictEqual(payload);
   });
 
-  it('leaves lastSuspendedDay out for a member cleared by age', async () => {
+  it('leaves lastSuspendedDay out for a member cleared by age, and keeps the no-show', async () => {
     // An old month run today: its no-shows are past the 12-month window.
     const old = event('a10', '2025-08-10T19:00:00-07:00');
     const data = monthData({ a10: ['1'] }, [old]);
@@ -439,8 +439,21 @@ describe('payload shape', () => {
       options([]).options,
     );
 
-    expect(payload.cleared).toEqual([{ member: toMemberRefOf('1') }]);
-    expect(Object.keys(payload.cleared[0])).toEqual(['member']);
+    // The stored event carries no description or fee.
+    expect(payload.cleared).toEqual([
+      {
+        member: toMemberRefOf('1'),
+        events: [
+          {
+            id: 'a10',
+            title: 'Event a10',
+            eventUrl: 'https://www.meetup.com/g/events/a10/',
+            dateTime: '2025-08-10T19:00:00-07:00',
+          },
+        ],
+      },
+    ]);
+    expect(Object.keys(payload.cleared[0])).toEqual(['member', 'events']);
     expect(JSON.parse(JSON.stringify(payload))).toStrictEqual(payload);
   });
 
@@ -485,6 +498,36 @@ describe('payload shape', () => {
     // suspension candidates only.
     expect(restored.cases.map((c) => Object.keys(c).sort())).toEqual(
       direct.cases.map((c) => Object.keys(c).sort()),
+    );
+    expect(restored.cleared.length).toBeGreaterThan(0);
+    expect(restored.cleared.map((c) => c.events?.length)).toEqual(
+      direct.cleared.map((c) => c.events?.length),
+    );
+  });
+
+  it('toNoShowCases reads a cleared entry stored before its events were kept', () => {
+    const restored = toNoShowCases({
+      version: 1,
+      reportType: 'no_show',
+      period: '2026-09',
+      asOf: ASOF.toISOString(),
+      summary: {
+        noShows: 1,
+        members: 1,
+        warnings: 0,
+        suspensionCandidates: 0,
+        cleared: 1,
+        departed: 0,
+      },
+      attendance: { pastEventsWithRsvps: 1, eventsWithNoShow: 1, noShows: 1 },
+      cases: [],
+      cleared: [{ member: toMemberRefOf('1'), lastSuspendedDay: '2026-09-20' }],
+      departed: [],
+    });
+
+    expect(Object.keys(restored.cleared[0])).not.toContain('events');
+    expect(formatNoShowReport('x', restored)).toMatch(
+      /ID: 1 · suspended 2026-09-20$/m,
     );
   });
 });
