@@ -1,3 +1,4 @@
+import { ButtonStyle } from 'discord.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -9,6 +10,7 @@ import {
   postRequest,
   requestButtons,
   requestIdFrom,
+  requestLinkUrl,
   requestPostContent,
 } from '../../../src/lib/hosts/requestPost.js';
 import { EventRequest } from '../../../src/lib/repositories/postgresEventRequestRepository.js';
@@ -16,7 +18,6 @@ import { GUEST_HOST_EVENT_DESCRIPTION } from '../../../src/templates/createEvent
 import { eventRequestRow } from '../../web/routes/pageFakes.js';
 
 const ORIGIN = 'https://meetup-discord-bot.herokuapp.com';
-const LINKS = { origin: ORIGIN };
 const DISCORD = '123456789012345678';
 const LEADER = '223456789012345678';
 
@@ -28,7 +29,7 @@ const pending = eventRequestRow({
 
 describe('requestPostContent', () => {
   it('keeps the request post format, with the defaults and the links', () => {
-    const text = requestPostContent(pending, 3, LINKS);
+    const text = requestPostContent(pending, 3);
     expect(text).toContain(
       `❗<@${DISCORD}> is requesting the creation of a new Meetup event.❗`,
     );
@@ -39,8 +40,11 @@ describe('requestPostContent', () => {
     expect(text).toContain(
       '**Starts**: 7:00 PM for 2 h · standard description and RSVP limits (12, 1 guest)',
     );
-    expect(text).toContain(`<${ORIGIN}/host/requests/17>`);
-    expect(text).toContain(`<${ORIGIN}/dashboard/hosts/requests>`);
+    expect(text).toContain('**Request**: #17\n');
+    // The addresses are on the Dashboard button, not in the channel's text.
+    expect(text).not.toMatch(/https?:\/\//);
+    expect(text).not.toContain('/host/requests');
+    expect(text).not.toContain('/dashboard');
     expect(text).toContain('💡 **Host Tip**: Start small 💡');
     expect(text.endsWith('Organizers, please approve or deny below:')).toBe(
       true,
@@ -51,14 +55,13 @@ describe('requestPostContent', () => {
     const text = requestPostContent(
       eventRequestRow({ discordUserId: null, hostName: '*Hana*' }),
       0,
-      LINKS,
     );
     expect(text).not.toContain('<@');
     expect(text).toContain('\\*Hana\\* is requesting');
   });
 
   it('omits the hosted count line when it is unknown', () => {
-    const text = requestPostContent(pending, undefined, LINKS);
+    const text = requestPostContent(pending, undefined);
     expect(text).not.toContain('Number of hosted events');
   });
 
@@ -66,7 +69,6 @@ describe('requestPostContent', () => {
     const text = requestPostContent(
       eventRequestRow({ description: 'My own text', rsvpLimit: 20 }),
       1,
-      LINKS,
     );
     expect(text).toContain("host's own description");
     expect(text).toContain('RSVP limits (20, 1 guest)');
@@ -77,7 +79,6 @@ describe('requestPostContent', () => {
     const text = requestPostContent(
       eventRequestRow({ title: '**bold** [x](https://evil)' }),
       1,
-      LINKS,
     );
     expect(text).toContain('\\*\\*bold\\*\\*');
     expect(text).toContain('\\[x](https://evil)');
@@ -86,7 +87,7 @@ describe('requestPostContent', () => {
 
 describe('requestPostContent with an outcome', () => {
   it('drops the approve-or-deny line when the outcome is attached', () => {
-    const text = requestPostContent(pending, 3, LINKS, { decided: true });
+    const text = requestPostContent(pending, 3, { decided: true });
     expect(text).not.toContain('Organizers, please approve or deny below:');
     expect(text).toContain('**Event Title**: Board game night');
   });
@@ -103,17 +104,50 @@ describe('buttons', () => {
     expect(requestIdFrom('request-approve:17; drop')).toBeUndefined();
   });
 
-  it('can render disabled', () => {
-    const row = requestButtons('17', true).toJSON();
-    expect(row.components).toHaveLength(2);
+  it('adds a Dashboard link button to the request address', () => {
+    const row = requestButtons('17', false, ORIGIN).toJSON();
+    expect(row.components).toHaveLength(3);
+    const link = row.components[2] as {
+      style: number;
+      url?: string;
+      custom_id?: string;
+      label?: string;
+      disabled?: boolean;
+    };
+    expect(link.style).toBe(ButtonStyle.Link);
+    expect(link.label).toBe('Dashboard');
+    expect(link.url).toBe(`${ORIGIN}/requests/17`);
+    // A link button sends no interaction: it has no custom id.
+    expect(link.custom_id).toBeUndefined();
+    expect(link.disabled).toBeFalsy();
     expect(
-      row.components.every((c) => (c as { disabled?: boolean }).disabled),
-    ).toBe(true);
-    expect(
-      requestButtons('17', false)
-        .toJSON()
-        .components.map((c) => (c as { custom_id: string }).custom_id),
+      row.components
+        .slice(0, 2)
+        .map((c) => (c as { custom_id: string }).custom_id),
     ).toEqual(['request-approve:17', 'request-deny:17']);
+  });
+
+  it('disables Approve and Deny on a decided post and keeps the link live', () => {
+    const row = requestButtons('17', true, ORIGIN).toJSON();
+    const disabled = row.components.map(
+      (c) => (c as { disabled?: boolean }).disabled ?? false,
+    );
+    expect(disabled).toEqual([true, true, false]);
+    expect((row.components[2] as { url?: string }).url).toBe(
+      `${ORIGIN}/requests/17`,
+    );
+  });
+
+  it('builds the link only from a request id', () => {
+    expect(requestLinkUrl(ORIGIN, '17')).toBe(`${ORIGIN}/requests/17`);
+    expect(() => requestLinkUrl(ORIGIN, '17/../x')).toThrow();
+    expect(() => requestLinkUrl(ORIGIN, '0')).toThrow();
+    expect(() => requestButtons('//evil.example', false, ORIGIN)).toThrow();
+  });
+
+  it('the button handlers ignore the link button (it has no custom id)', () => {
+    expect(requestIdFrom(`${ORIGIN}/requests/17`)).toBeUndefined();
+    expect(requestIdFrom('')).toBeUndefined();
   });
 });
 
@@ -224,10 +258,12 @@ const sender = (fn?: () => Promise<typeof SENT>) =>
   vi.fn<(payload: SendPayload) => Promise<typeof SENT>>(
     fn ?? (async () => SENT),
   );
+/** Approve and Deny disabled, and the Dashboard link still live. */
 const disabledAll = (payload: SendPayload | undefined) =>
   payload?.components[0]
     .toJSON()
-    .components.every((c) => (c as { disabled?: boolean }).disabled);
+    .components.map((c) => (c as { disabled?: boolean }).disabled ?? false)
+    .join() === 'true,true,false';
 
 function postDeps(over: { count?: () => Promise<number> } = {}) {
   const setDiscordPost = vi.fn(async () => eventRequestRow());
@@ -400,10 +436,13 @@ describe('mirrorDecision', () => {
     discordPost: { channelId: '8'.repeat(18), messageId: '9'.repeat(18) },
   });
 
-  it('appends the outcome and disables the buttons', async () => {
+  it('appends the outcome, disables Approve and Deny, and keeps the link', async () => {
     const { client, edit, channels, messages } = fakeClient();
     const alert = vi.fn().mockResolvedValue(true);
-    await mirrorDecision({ getClient: () => client, alert }, decided);
+    await mirrorDecision(
+      { getClient: () => client, alert, origin: ORIGIN },
+      decided,
+    );
     expect(channels.fetch).toHaveBeenCalledWith('8'.repeat(18));
     expect(messages.fetch).toHaveBeenCalledWith('9'.repeat(18));
     const payload = edit.mock.calls[0]?.[0] as {
@@ -414,8 +453,8 @@ describe('mirrorDecision', () => {
     expect(payload.content.startsWith('original\n')).toBe(true);
     expect(payload.content).toContain('❌ Request denied by');
     expect(
-      payload.components[0].toJSON().components.every((c) => c.disabled),
-    ).toBe(true);
+      payload.components[0].toJSON().components.map((c) => c.disabled ?? false),
+    ).toEqual([true, true, false]);
     expect(payload.allowedMentions).toEqual({ parse: [] });
     expect(alert).not.toHaveBeenCalled();
   });
@@ -424,7 +463,10 @@ describe('mirrorDecision', () => {
     const { client } = fakeClient({ fetchError: new Error('Unknown Message') });
     const alert = vi.fn().mockResolvedValue(true);
     await expect(
-      mirrorDecision({ getClient: () => client, alert }, decided),
+      mirrorDecision(
+        { getClient: () => client, alert, origin: ORIGIN },
+        decided,
+      ),
     ).resolves.toBeUndefined();
     expect(JSON.stringify(alert.mock.calls[0][0])).toContain(
       'Could not update the Discord post for request #1',
@@ -435,11 +477,14 @@ describe('mirrorDecision', () => {
     const { client, channels } = fakeClient();
     const alert = vi.fn().mockResolvedValue(true);
     await mirrorDecision(
-      { getClient: () => client, alert },
+      { getClient: () => client, alert, origin: ORIGIN },
       eventRequestRow({ status: 'denied', discordPost: null }),
     );
     expect(channels.fetch).not.toHaveBeenCalled();
-    await mirrorDecision({ getClient: () => undefined, alert }, decided);
+    await mirrorDecision(
+      { getClient: () => undefined, alert, origin: ORIGIN },
+      decided,
+    );
     expect(alert).toHaveBeenCalledTimes(1);
   });
 
@@ -453,7 +498,7 @@ describe('mirrorDecision', () => {
       },
     });
     await mirrorDecision(
-      { getClient: () => client, alert: vi.fn() },
+      { getClient: () => client, alert: vi.fn(), origin: ORIGIN },
       eventRequestRow({
         status: 'published',
         meetupMemberId: '4242',
@@ -472,7 +517,7 @@ describe('mirrorDecision', () => {
       message: { content: failedPost, edit: vi.fn(async () => undefined) },
     });
     await mirrorDecision(
-      { getClient: () => published.client, alert: vi.fn() },
+      { getClient: () => published.client, alert: vi.fn(), origin: ORIGIN },
       eventRequestRow({
         status: 'published',
         decidedBy: LEADER,
@@ -490,7 +535,7 @@ describe('mirrorDecision', () => {
       message: { content: failedPost, edit: vi.fn() },
     });
     await mirrorDecision(
-      { getClient: () => again.client, alert: vi.fn() },
+      { getClient: () => again.client, alert: vi.fn(), origin: ORIGIN },
       eventRequestRow({
         status: 'failed',
         failure: 'x',
@@ -511,7 +556,10 @@ describe('mirrorDecision', () => {
         edit: vi.fn(),
       },
     });
-    await mirrorDecision({ getClient: () => client, alert: vi.fn() }, decided);
+    await mirrorDecision(
+      { getClient: () => client, alert: vi.fn(), origin: ORIGIN },
+      decided,
+    );
     expect(edit).not.toHaveBeenCalled();
   });
 });

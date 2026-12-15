@@ -140,7 +140,10 @@ export function productionRequestPostDeps(
     alert: alertVia(getClient),
     origin: dashboardOrigin(),
     mirror: (request) =>
-      mirrorDecision({ getClient, alert: alertVia(getClient) }, request),
+      mirrorDecision(
+        { getClient, alert: alertVia(getClient), origin: dashboardOrigin() },
+        request,
+      ),
   };
 }
 
@@ -524,7 +527,8 @@ export function productionDecisionDeps(
     store: () => PostgresEventRequestRepository.instance(),
     publishRequest: productionPublisher(getClient),
     findExistingEvent: productionPublishDeps(getClient).findExisting,
-    mirror: (request) => mirrorDecision({ getClient, alert }, request),
+    mirror: (request) =>
+      mirrorDecision({ getClient, alert, origin: dashboardOrigin() }, request),
     refusals: new FixedWindowLimiter(1, REFUSAL_AUDIT_WINDOW_MS),
   };
   return decisionDeps;
@@ -549,6 +553,9 @@ export function productionDiscordRequestDeps(
     alert: alertVia(getClient),
     origin: dashboardOrigin(),
     mirror: (request) =>
-      mirrorDecision({ getClient, alert: alertVia(getClient) }, request),
+      mirrorDecision(
+        { getClient, alert: alertVia(getClient), origin: dashboardOrigin() },
+        request,
+      ),
   };
 }

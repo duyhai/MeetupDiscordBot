@@ -229,6 +229,9 @@ export function hostRouterFromEnv(
       forget: async (owner) =>
         forgetMeetupTokens(await ApplicationCache(), owner),
     },
+    requestHost: async (id) =>
+      (await (await PostgresEventRequestRepository.instance()).get(id))
+        ?.meetupMemberId,
     pages: (router) => {
       registerHostPages(router, {
         events,

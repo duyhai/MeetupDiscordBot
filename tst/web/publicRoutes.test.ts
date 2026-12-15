@@ -159,6 +159,40 @@ describe('root', () => {
   });
 });
 
+describe("a request post's Dashboard button", () => {
+  it("/requests/<id> hands on to the staff dashboard's hop, reading no cookie", async () => {
+    const res = await http
+      .get('/requests/17')
+      .set('Host', MAIN_HOST)
+      .set('Cookie', 'dash_sid=x; host_sid=y');
+    expect(res.status).toBe(302);
+    expect(res.headers.location).toBe('/dashboard/request-link/17');
+    expect(res.headers['set-cookie']).toBeUndefined();
+  });
+
+  it('passes no query on', async () => {
+    const res = await http
+      .get('/requests/17?next=https://evil.example')
+      .set('Host', MAIN_HOST);
+    expect(res.headers.location).toBe('/dashboard/request-link/17');
+  });
+
+  it('anything but a request id is the 404', async () => {
+    for (const path of [
+      '/requests/0',
+      '/requests/abc',
+      '/requests/17x',
+      '/requests/%2F%2Fevil.example',
+      '/requests/1234567890123456789',
+      '/requests',
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- one path at a time
+      const res = await http.get(path).set('Host', MAIN_HOST);
+      expect(res.status, path).toBe(404);
+    }
+  });
+});
+
 describe('the herokuapp address', () => {
   it('302s GET to the same path and query on 1.5genasians.org', async () => {
     const paths = [

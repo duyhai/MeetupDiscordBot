@@ -9,6 +9,12 @@ import express, {
 import { generateCodeVerifier, generateState } from 'arctic';
 import { DiscordAPIError, RESTJSONErrorCodes } from 'discord.js';
 import { Logger } from 'tslog';
+import { REQUEST_ID_ONLY } from '../../lib/hosts/requestPost.js';
+import {
+  REQUEST_LINK_PATH,
+  hostRequestTarget,
+  queueRequestTarget,
+} from '../requestLink.js';
 
 import { GUEST_HOST_BLACKLIST } from '../../constants.js';
 import { KeyValueCache } from '../../lib/cache/base.js';
@@ -54,6 +60,7 @@ import {
   hostErrorPage,
   hostLayout,
   hostLoginPage,
+  requestChooserPage,
   hostLogoutUnconfirmedPage,
 } from './hostLayout.js';
 import {
@@ -203,6 +210,12 @@ export interface HostRouterDeps {
   actionLimiter?: FixedWindowLimiter; // default 30 per minute per host
   /** Caps "sign-in refused" audit posts; default 1 per hour per person. */
   refusedAuditLimiter?: FixedWindowLimiter;
+  /**
+   * The Meetup id of a request's host, for the request post's Dashboard
+   * button; undefined when there is no such request. Rejects when Postgres
+   * cannot answer. Without it every visitor gets the chooser.
+   */
+  requestHost?: (id: string) => Promise<string | undefined>;
   /**
    * The host pages. Mounted AFTER the session gate and AFTER the
    * unsafe-method guard (rate limit, Origin, Sec-Fetch-Site, CSRF).
@@ -1162,6 +1175,42 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       return;
     }
     send(res, 200, hostLoginPage(locals(res).nonce));
+  }) as RequestHandler);
+
+  // A request post's Dashboard button, step 3 (src/web/requestLink.ts):
+  // the request's own host goes to its page; anyone else, an unknown id,
+  // or a lookup that fails gets the same chooser, so no one learns whether
+  // a request exists. A member-role session is not let through: its gate
+  // would refuse the host page.
+  router.get(REQUEST_LINK_PATH, (async (req, res) => {
+    const id = req.params.id;
+    if (typeof id !== 'string' || !REQUEST_ID_ONLY.test(id)) {
+      fail(res, 404);
+      return;
+    }
+    let own = false;
+    try {
+      const { session } = await readSession(req);
+      if (session && session.role !== 'member' && deps.requestHost) {
+        own = (await deps.requestHost(id)) === session.userId;
+      }
+    } catch (error: unknown) {
+      logger.warn(
+        `Request link lookup failed: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+    }
+    if (own) {
+      res.redirect(302, hostRequestTarget(id));
+      return;
+    }
+    send(
+      res,
+      200,
+      requestChooserPage(locals(res).nonce, id, {
+        host: hostRequestTarget(id),
+        leadership: queueRequestTarget(id),
+      }),
+    );
   }) as RequestHandler);
 
   router.get('/auth/discord/start', limit(loginLimiter, byIp), (_req, res) => {

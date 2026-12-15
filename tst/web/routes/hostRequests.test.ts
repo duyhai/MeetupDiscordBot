@@ -154,6 +154,10 @@ describe('host request queue', () => {
     expect(res.text).toContain(`action="${QUEUE}/1/deny"`);
     expect(res.text).toContain('name="version" value="1"');
     expect(res.text).toContain('aria-current="page">Requests');
+    // The Dashboard button's #request-<id> lands on the card.
+    expect(res.text).toContain(
+      '<span class="req-target" id="request-1"></span>',
+    );
   });
 
   it('Approve and Deny each open a pop-up; no checklist, nothing inline', async () => {

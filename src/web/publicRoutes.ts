@@ -7,6 +7,8 @@ import {
   SHORT_LINKS,
 } from '../constants.js';
 import { HOST_BASE } from './host/hostSession.js';
+import { dashboardRequestHop } from './requestLink.js';
+import { REQUEST_ID_ONLY } from '../lib/hosts/requestPost.js';
 
 /**
  * Paths the herokuapp address keeps serving itself: the OAuth callbacks
@@ -67,7 +69,8 @@ export function legacyHostRedirect(
 /**
  * Public, no session: the short links (to their fixed targets, with no
  * query passed on) and the root, which sends visitors to the host and member
- * sign-in front door.
+ * sign-in front door, and a request post's Dashboard button (any other
+ * /requests/... falls through to the 404).
  */
 export function publicRoutes(): express.Router {
   const router = express.Router({ caseSensitive: true, strict: false });
@@ -78,6 +81,14 @@ export function publicRoutes(): express.Router {
   }
   router.get('/', (_req, res) => {
     res.redirect(302, HOST_BASE);
+  });
+  router.get('/requests/:id', (req, res, next) => {
+    const id = req.params.id;
+    if (!REQUEST_ID_ONLY.test(id)) {
+      next();
+      return;
+    }
+    res.redirect(302, dashboardRequestHop(id));
   });
   return router;
 }

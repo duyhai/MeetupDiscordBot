@@ -432,6 +432,7 @@ export function dashboardPageDeps(): DashboardPageDeps {
         {
           getClient: () => discordClient,
           alert: alertVia(() => discordClient),
+          origin: dashboardOrigin(),
         },
         request,
       ),
