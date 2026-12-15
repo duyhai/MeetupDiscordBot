@@ -175,6 +175,19 @@ describe('links and plain text', () => {
       expect(text).not.toContain('bit.ly');
     }
   });
+  it('no line ends in a space, with or without the fee', () => {
+    for (const text of allMessages()) {
+      for (const line of text.split('\n')) {
+        expect(line, line).toBe(line.trimEnd());
+      }
+    }
+    expect(susp({ hostWaiver: true })).toContain(
+      'you can reapply to join on Meetup.\nOur Attendance',
+    );
+    expect(recorded({ hostWaiver: true })).toContain(
+      'you can reapply to join on Meetup.\nOur Attendance',
+    );
+  });
   it('no punctuation touches a URL: whitespace before, line end or space after', () => {
     for (const text of allMessages()) {
       const urls = [...text.matchAll(/https?:\/\/\S+/g)];

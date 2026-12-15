@@ -1,5 +1,5 @@
 import express from 'express';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import app from '../../src/app.js';
 import {
@@ -33,6 +33,35 @@ describe('origins', () => {
     expect(PUBLIC_APP_ORIGIN).toBe('https://1.5genasians.org');
     expect(LEGACY_APP_ORIGIN).toBe('https://meetup-discord-bot.herokuapp.com');
     expect(APP_ORIGINS).toEqual([PUBLIC_APP_ORIGIN, LEGACY_APP_ORIGIN]);
+  });
+});
+
+describe('origins on a rollback', () => {
+  it('PUBLIC_APP_ORIGIN set back to herokuapp keeps 1.5genasians.org accepted', async () => {
+    vi.resetModules();
+    vi.stubEnv('PUBLIC_APP_ORIGIN', 'https://meetup-discord-bot.herokuapp.com');
+    try {
+      const rolled = await import('../../src/constants.js');
+      const { allowedRedirectTarget } =
+        await import('../../src/util/redirectTarget.js');
+      expect(rolled.PUBLIC_APP_ORIGIN).toBe(
+        'https://meetup-discord-bot.herokuapp.com',
+      );
+      expect([...rolled.APP_ORIGINS].sort()).toEqual(
+        [
+          'https://1.5genasians.org',
+          'https://meetup-discord-bot.herokuapp.com',
+        ].sort(),
+      );
+      expect(
+        allowedRedirectTarget(
+          'https://1.5genasians.org/connect/meetup/callback',
+        ),
+      ).toBeDefined();
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
   });
 });
 
@@ -136,6 +165,26 @@ describe('the herokuapp address', () => {
     expect(res.headers.location ?? '').not.toBe(
       `https://${MAIN_HOST}/dashboard`,
     );
+  });
+});
+
+describe('legacyHostRedirect, absolute-form request line', () => {
+  it('falls back to the root instead of gluing a host onto the origin', () => {
+    const handler = legacyHostRedirect(LEGACY_APP_ORIGIN, PUBLIC_APP_ORIGIN);
+    const redirect = vi.fn();
+    const next = vi.fn();
+    handler(
+      {
+        method: 'GET',
+        headers: { host: LEGACY_HOST },
+        path: '/',
+        originalUrl: 'https://evil.example/x',
+      } as never,
+      { redirect } as never,
+      next,
+    );
+    expect(next).not.toHaveBeenCalled();
+    expect(redirect).toHaveBeenCalledWith(302, `${PUBLIC_APP_ORIGIN}/`);
   });
 });
 

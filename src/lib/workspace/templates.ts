@@ -136,9 +136,11 @@ export function suspensionMessage(input: {
       (e) => `- ${neutralizeMentions(e.title)}, ${pacificDay(e.dateTime)}`,
     ),
     '',
-    `Under our Attendance & No-Show Policy, you are being suspended from the group for ` +
+    (
+      `Under our Attendance & No-Show Policy, you are being suspended from the group for ` +
       `${days} days. Your current RSVPs will be removed. After ${endDate}, you can reapply to join on Meetup. ` +
-      `${fee}`.trimEnd(),
+      fee
+    ).trimEnd(),
     ...linkLines('Thank you for understanding.'),
     SIGNATURE,
   ].join('\n');
@@ -164,9 +166,11 @@ export function recordedSuspensionMessage(input: {
     days: input.durationDays,
   });
   return [
-    `Hello ${greeting(input.memberName)}, because of your no-shows, under our Attendance & No-Show Policy, ` +
+    (
+      `Hello ${greeting(input.memberName)}, because of your no-shows, under our Attendance & No-Show Policy, ` +
       `you are being suspended from the group for ${days} days. Your current RSVPs will ` +
-      `be removed. After ${endDate}, you can reapply to join on Meetup. ${fee}`.trimEnd(),
+      `be removed. After ${endDate}, you can reapply to join on Meetup. ${fee}`
+    ).trimEnd(),
     ...linkLines('Thank you for understanding.'),
     SIGNATURE,
   ].join('\n');

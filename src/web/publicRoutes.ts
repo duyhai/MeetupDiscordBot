@@ -57,7 +57,10 @@ export function legacyHostRedirect(
       next();
       return;
     }
-    res.redirect(302, `${mainOrigin}${req.originalUrl}`);
+    // An absolute-form request line (GET https://x/ HTTP/1.1) has no leading
+    // '/': send it to the root rather than glue a host onto the origin.
+    const path = req.originalUrl.startsWith('/') ? req.originalUrl : '/';
+    res.redirect(302, `${mainOrigin}${path}`);
   };
 }
 

@@ -142,9 +142,18 @@ export const MEETUP_REDIRECT_ORIGIN = httpsOriginOr(
   LEGACY_APP_ORIGIN,
 );
 
-/** Every origin the deployed app answers on: POSTs and the trampoline accept each. */
+/**
+ * Every origin the deployed app answers on: POSTs and the trampoline accept
+ * each. 1.5genasians.org and the herokuapp address are always in, whatever
+ * PUBLIC_APP_ORIGIN says, so a rollback keeps both working.
+ */
 export const APP_ORIGINS: readonly string[] = [
-  ...new Set([PUBLIC_APP_ORIGIN, LEGACY_APP_ORIGIN, MEETUP_REDIRECT_ORIGIN]),
+  ...new Set([
+    PUBLIC_APP_ORIGIN,
+    DEFAULT_PUBLIC_APP_ORIGIN,
+    LEGACY_APP_ORIGIN,
+    MEETUP_REDIRECT_ORIGIN,
+  ]),
 ];
 
 export const BASE_DISCORD_BOT_URL = process.env.TS_NODE_DEBUG
