@@ -15,35 +15,32 @@ import { Period } from '../../../src/lib/reports/period.js';
 describe('dashboardPaths', () => {
   it('monthPageUrls builds exact URLs from PUBLIC_APP_ORIGIN and the month key', () => {
     expect(monthPageUrls({ year: 2026, month: 9 })).toEqual({
-      hallOfFame:
-        'https://meetup-discord-bot.herokuapp.com/dashboard/hall-of-fame/2026-09',
+      hallOfFame: 'https://1.5genasians.org/dashboard/hall-of-fame/2026-09',
       noShowHistory:
-        'https://meetup-discord-bot.herokuapp.com/dashboard/no-show-history/2026-09',
-      workspace:
-        'https://meetup-discord-bot.herokuapp.com/dashboard/no-shows/2026-09',
+        'https://1.5genasians.org/dashboard/no-show-history/2026-09',
+      workspace: 'https://1.5genasians.org/dashboard/no-shows/2026-09',
     });
   });
 
   it('monthPageUrls adds the workspace from 2026-09 on', () => {
     expect(monthPageUrls({ year: 2026, month: 9 }).workspace).toBe(
-      'https://meetup-discord-bot.herokuapp.com/dashboard/no-shows/2026-09',
+      'https://1.5genasians.org/dashboard/no-shows/2026-09',
     );
     expect(monthPageUrls({ year: 2027, month: 1 }).workspace).toBe(
-      'https://meetup-discord-bot.herokuapp.com/dashboard/no-shows/2027-01',
+      'https://1.5genasians.org/dashboard/no-shows/2027-01',
     );
     const august = monthPageUrls({ year: 2026, month: 8 });
     expect(august).toEqual({
-      hallOfFame:
-        'https://meetup-discord-bot.herokuapp.com/dashboard/hall-of-fame/2026-08',
+      hallOfFame: 'https://1.5genasians.org/dashboard/hall-of-fame/2026-08',
       noShowHistory:
-        'https://meetup-discord-bot.herokuapp.com/dashboard/no-show-history/2026-08',
+        'https://1.5genasians.org/dashboard/no-show-history/2026-08',
     });
     expect(Object.keys(august)).not.toContain('workspace');
   });
 
   it('pads January', () => {
     expect(monthPageUrls({ year: 2027, month: 1 }).hallOfFame).toBe(
-      'https://meetup-discord-bot.herokuapp.com/dashboard/hall-of-fame/2027-01',
+      'https://1.5genasians.org/dashboard/hall-of-fame/2027-01',
     );
     expect(
       monthPath(DASHBOARD_PATHS.noShowHistoryMonth, { year: 2027, month: 1 }),
@@ -78,10 +75,9 @@ describe('dashboardPaths', () => {
     );
     expect(new MonthBeforeGroupError()).toBeInstanceOf(RangeError);
     expect(monthPageUrls({ year: 2013, month: 3 })).toEqual({
-      hallOfFame:
-        'https://meetup-discord-bot.herokuapp.com/dashboard/hall-of-fame/2013-03',
+      hallOfFame: 'https://1.5genasians.org/dashboard/hall-of-fame/2013-03',
       noShowHistory:
-        'https://meetup-discord-bot.herokuapp.com/dashboard/no-show-history/2013-03',
+        'https://1.5genasians.org/dashboard/no-show-history/2013-03',
     });
     expect(monthPath(DASHBOARD_PATHS.refresh, { year: 2013, month: 3 })).toBe(
       '/dashboard/reports/2013-03/refresh',

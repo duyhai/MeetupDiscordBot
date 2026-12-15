@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  NO_SHOW_APPEAL_LINK,
   NO_SHOW_APPEAL_URL,
+  NO_SHOW_POLICY_LINK,
   NO_SHOW_POLICY_URL,
 } from '../../../src/constants.js';
 import {
@@ -47,6 +49,10 @@ describe('constants', () => {
     );
     expect(NO_SHOW_APPEAL_URL).toBe('https://forms.gle/tPiPYQ2DpAVZPL1T9');
   });
+  it('messages link to the short links on 1.5genasians.org, written in full', () => {
+    expect(NO_SHOW_POLICY_LINK).toBe('https://1.5genasians.org/noshow');
+    expect(NO_SHOW_APPEAL_LINK).toBe('https://1.5genasians.org/appeal');
+  });
 });
 
 describe('fee and days', () => {
@@ -72,7 +78,7 @@ describe('fee and days', () => {
       expect(text).not.toContain('donate');
     }
     expect(warn({ hostWaiver: true })).toContain(
-      'results in a 30-day suspension from the group. Our Attendance',
+      'results in a 30-day suspension from the group.\nOur Attendance',
     );
   });
 });
@@ -113,8 +119,8 @@ describe('recordedSuspensionMessage (a suspended card: the record defines it)', 
     expect(text).toContain('suspended from the group for 30 days');
     expect(text).toContain('After October 19, 2026, you can reapply');
     expect(text).toContain('$20 admin fee');
-    expect(text).toContain(NO_SHOW_POLICY_URL);
-    expect(text).toContain(NO_SHOW_APPEAL_URL);
+    expect(text).toContain(NO_SHOW_POLICY_LINK);
+    expect(text).toContain(NO_SHOW_APPEAL_LINK);
     expect(text.endsWith('1.5 Gen Asians Organizers')).toBe(true);
   });
   it('lists no events: it never reads the rebuilt report', () => {
@@ -152,10 +158,48 @@ describe('recordedSuspensionMessage (a suspended card: the record defines it)', 
 });
 
 describe('links and plain text', () => {
-  it('links use NO_SHOW_POLICY_URL and NO_SHOW_APPEAL_URL', () => {
-    for (const text of [warn(), susp()]) {
-      expect(text).toContain(NO_SHOW_POLICY_URL);
-      expect(text).toContain(NO_SHOW_APPEAL_URL);
+  const allMessages = () => [
+    warn(),
+    warn({ hostWaiver: true }),
+    susp(),
+    susp({ hostWaiver: true }),
+    recorded(),
+    recorded({ hostWaiver: true }),
+  ];
+  it('links use the 1.5genasians.org short links, never bit.ly or the long targets', () => {
+    for (const text of allMessages()) {
+      expect(text).toContain(NO_SHOW_POLICY_LINK);
+      expect(text).toContain(NO_SHOW_APPEAL_LINK);
+      expect(text).not.toContain(NO_SHOW_POLICY_URL);
+      expect(text).not.toContain(NO_SHOW_APPEAL_URL);
+      expect(text).not.toContain('bit.ly');
+    }
+  });
+  it('no line ends in a space, with or without the fee', () => {
+    for (const text of allMessages()) {
+      for (const line of text.split('\n')) {
+        expect(line, line).toBe(line.trimEnd());
+      }
+    }
+    expect(susp({ hostWaiver: true })).toContain(
+      'you can reapply to join on Meetup.\nOur Attendance',
+    );
+    expect(recorded({ hostWaiver: true })).toContain(
+      'you can reapply to join on Meetup.\nOur Attendance',
+    );
+  });
+  it('no punctuation touches a URL: whitespace before, line end or space after', () => {
+    for (const text of allMessages()) {
+      const urls = [...text.matchAll(/https?:\/\/\S+/g)];
+      expect(urls.map((m) => m[0]).sort()).toEqual(
+        [NO_SHOW_APPEAL_LINK, NO_SHOW_POLICY_LINK].sort(),
+      );
+      for (const m of urls) {
+        const before = text[m.index - 1];
+        const after = text[m.index + m[0].length];
+        expect(before, text).toBe(' ');
+        expect(after === undefined || /\s/.test(after), text).toBe(true);
+      }
     }
   });
   it('text is plain (escaped only when rendered)', () => {
@@ -222,9 +266,10 @@ describe('verbatim', () => {
         "Hello Ana, our records show you RSVP'd to Board Games Night on September 3, 2026 but were marked as a no-show. " +
           'Cancellations within 48 hours also count as no-shows, so please update your RSVP at least 2 days ahead if your plans change. ' +
           'This is a friendly warning: a second no-show results in a 30-day suspension from the group and a $10 admin fee to rejoin, ' +
-          'which you can donate to any Asian charity of your choice (or pay to 1.5 Gen Asians). ' +
-          'Our Attendance & No-Show Policy: https://15genasian.notion.site/1b1176bcb5de453687cd7aa5c0cd239b. ' +
-          'If you think this was a mistake, you can appeal here: https://forms.gle/tPiPYQ2DpAVZPL1T9. Thank you!',
+          'which you can donate to any Asian charity of your choice (or pay to 1.5 Gen Asians).',
+        'Our Attendance & No-Show Policy: https://1.5genasians.org/noshow',
+        'If you think this was a mistake, you can appeal here: https://1.5genasians.org/appeal',
+        'Thank you!',
         '1.5 Gen Asians Organizers',
       ].join('\n'),
     );
@@ -236,11 +281,13 @@ describe('verbatim', () => {
         '- Board Games Night, September 3, 2026',
         '- Hike, September 20, 2026',
         '',
-        'Under our Attendance & No-Show Policy (https://15genasian.notion.site/1b1176bcb5de453687cd7aa5c0cd239b), ' +
+        'Under our Attendance & No-Show Policy, ' +
           'you are being suspended from the group for 30 days. Your current RSVPs will be removed. ' +
           'After October 30, 2026, you can reapply to join on Meetup. ' +
-          'Rejoining requires a $10 admin fee, which you can donate to any Asian charity of your choice (or pay to 1.5 Gen Asians). ' +
-          'If you think this was a mistake, you can appeal here: https://forms.gle/tPiPYQ2DpAVZPL1T9. Thank you for understanding.',
+          'Rejoining requires a $10 admin fee, which you can donate to any Asian charity of your choice (or pay to 1.5 Gen Asians).',
+        'Our Attendance & No-Show Policy: https://1.5genasians.org/noshow',
+        'If you think this was a mistake, you can appeal here: https://1.5genasians.org/appeal',
+        'Thank you for understanding.',
         '1.5 Gen Asians Organizers',
       ].join('\n'),
     );

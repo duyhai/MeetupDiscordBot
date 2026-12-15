@@ -347,9 +347,7 @@ describe('recordBan', () => {
     expect(Object.keys(entry)).not.toContain('content');
     expect(entry.description).toContain(`<@${LEAD}>`);
     expect(entry.description).toContain(`\n${BANNED_TAB_URL}`);
-    expect(BANNED_TAB_URL).toBe(
-      'https://meetup-discord-bot.herokuapp.com/dashboard/bans',
-    );
+    expect(BANNED_TAB_URL).toBe('https://1.5genasians.org/dashboard/bans');
     const text = JSON.stringify(entry);
     expect(text).not.toContain('Ann');
     expect(text).not.toContain('@everyone');

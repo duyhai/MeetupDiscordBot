@@ -10,7 +10,10 @@ import {
 } from 'vitest';
 
 import app, { appErrorHandler } from '../../src/app.js';
-import { PUBLIC_APP_ORIGIN } from '../../src/constants.js';
+import {
+  BASE_DISCORD_BOT_URL,
+  PUBLIC_APP_ORIGIN,
+} from '../../src/constants.js';
 import {
   claimOAuthState,
   createOAuthState,
@@ -201,8 +204,25 @@ describe('cookie-free OAuth chain', () => {
     expect(res.status).toBe(400);
   });
 
-  it('never shows the default Express 404 for a stale or mistyped URL', async () => {
+  it('the root sends visitors to the host sign-in front door', async () => {
     const res = await http.get('/');
+    expect(res.status).toBe(302);
+    expect(res.headers.location).toBe('/host');
+  });
+
+  it('a host- state that came back through the herokuapp address is forwarded to the main origin', async () => {
+    const state = `host-${'b'.repeat(43)}`;
+    const res = await http
+      .get(`/connect/meetup/callback?state=${state}&code=mcode`)
+      .set('Host', 'meetup-discord-bot.herokuapp.com');
+    expect(res.status).toBe(302);
+    expect(res.headers.location).toBe(
+      `${PUBLIC_APP_ORIGIN}/host/auth/meetup/complete?state=${state}&code=mcode`,
+    );
+  });
+
+  it('never shows the default Express 404 for a stale or mistyped URL', async () => {
+    const res = await http.get('/no-such-page');
     expect(res.status).toBe(404);
     expect(res.text).toContain('discord://-/channels/');
     expect(res.text).not.toContain('<pre>');
@@ -222,8 +242,10 @@ describe('Meetup callback: organizer login renewal', () => {
     );
 
     expect(res.status).toBe(302);
-    const location = new URL(res.headers.location, 'https://base.invalid');
-    expect(location.origin).toBe('https://base.invalid');
+    // Absolute, on the main origin: the dashboard session cookie lives there
+    // even when Meetup came back through the herokuapp address.
+    const location = new URL(res.headers.location);
+    expect(location.origin).toBe(new URL(BASE_DISCORD_BOT_URL).origin);
     expect(location.pathname).toBe('/dashboard/organizer-login/complete');
     expect([...location.searchParams.entries()]).toEqual([
       ['state', state],
@@ -250,10 +272,10 @@ describe('Meetup callback: organizer login renewal', () => {
     );
 
     expect(withCode.headers.location).toBe(
-      `/dashboard/organizer-login/complete?state=${state}&code=only-code`,
+      `${BASE_DISCORD_BOT_URL}/dashboard/organizer-login/complete?state=${state}&code=only-code`,
     );
     expect(repeated.headers.location).toBe(
-      `/dashboard/organizer-login/complete?state=${state}`,
+      `${BASE_DISCORD_BOT_URL}/dashboard/organizer-login/complete?state=${state}`,
     );
   });
 
@@ -288,7 +310,7 @@ describe('Meetup callback: host dashboard sign-in', () => {
 
     expect(res.status).toBe(302);
     expect(res.headers.location).toBe(
-      `/host/auth/meetup/complete?state=${state}&code=mcode`,
+      `${BASE_DISCORD_BOT_URL}/host/auth/meetup/complete?state=${state}&code=mcode`,
     );
     expect(get).not.toHaveBeenCalled();
     expect(exchange.isDone()).toBe(false);

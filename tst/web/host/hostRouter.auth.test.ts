@@ -238,6 +238,33 @@ describe('host sign-in', () => {
     ).toBe(false);
   });
 
+  it('a POST from either app origin is accepted; a third origin is refused', async () => {
+    const MAIN = 'https://1.5genasians.org';
+    const statusFor = async (origin: string) => {
+      const { req, cache } = await makeHostApp({
+        origin: MAIN,
+        allowedOrigins: [ORIGIN],
+      });
+      const sid = await signInWithDiscord(req);
+      const session = JSON.parse(
+        [...cache.values.entries()].find(([k]) =>
+          k.startsWith('host-session-'),
+        )?.[1] ?? '{}',
+      ) as { csrfToken: string };
+      return (
+        await req
+          .post('/host/logout')
+          .set('Cookie', sid)
+          .set('Origin', origin)
+          .type('form')
+          .send({ _csrf: session.csrfToken })
+      ).status;
+    };
+    expect(await statusFor(MAIN)).toBe(303);
+    expect(await statusFor(ORIGIN)).toBe(303);
+    expect(await statusFor('https://5genasians.org')).toBe(403);
+  });
+
   it('a cross-origin POST is refused even with the token', async () => {
     const { req, cache } = await makeHostApp();
     const sid = await signInWithDiscord(req);

@@ -10,6 +10,7 @@ import { PostgresSnapshotRepository } from '../../lib/repositories/postgresSnaps
 import { PostgresWrappedBackfillRepository } from '../../lib/repositories/postgresWrappedBackfillRepository.js';
 import { PostgresWrappedEntryRepository } from '../../lib/repositories/postgresWrappedEntryRepository.js';
 
+import { APP_ORIGINS } from '../../constants.js';
 import { exchangeMeetupCode } from '../../lib/client/oauth/providers.js';
 import { resolveHost } from '../../lib/hosts/eligibility.js';
 import { organizerGroupEvents } from '../../lib/hosts/hostEvents.js';
@@ -193,6 +194,7 @@ export function hostRouterFromEnv(
     },
     sessionSecret: secret,
     origin: dashboardOrigin(),
+    allowedOrigins: APP_ORIGINS,
     requireHttps: dashboardOrigin().startsWith('https://'),
     audit: auditActivity,
     alert: alertVia(() => discordClient),

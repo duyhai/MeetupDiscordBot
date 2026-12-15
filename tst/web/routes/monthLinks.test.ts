@@ -74,9 +74,9 @@ const urls = Object.values(monthPageUrls(SEPT)).filter(
 describe('build alert month links', () => {
   it('links exactly the three month pages', () => {
     expect(urls).toEqual([
-      'https://meetup-discord-bot.herokuapp.com/dashboard/hall-of-fame/2026-09',
-      'https://meetup-discord-bot.herokuapp.com/dashboard/no-show-history/2026-09',
-      'https://meetup-discord-bot.herokuapp.com/dashboard/no-shows/2026-09',
+      'https://1.5genasians.org/dashboard/hall-of-fame/2026-09',
+      'https://1.5genasians.org/dashboard/no-show-history/2026-09',
+      'https://1.5genasians.org/dashboard/no-shows/2026-09',
     ]);
   });
 

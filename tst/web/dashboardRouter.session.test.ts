@@ -1246,6 +1246,30 @@ describe('dashboard CSRF and logout', () => {
     ).toBe(403);
   });
 
+  it('accepts a POST from each allowed origin (1.5genasians.org and herokuapp) and refuses others', async () => {
+    const MAIN = 'https://1.5genasians.org';
+    const statusFor = async (origin: string) => {
+      const { req } = await makeApp({ origin: MAIN, allowedOrigins: [ORIGIN] });
+      const cookie = await signIn(req);
+      const token = csrfFrom(
+        (await req.get('/dashboard').set('Cookie', cookie)).text,
+      );
+      return (
+        await req
+          .post('/dashboard/logout')
+          .set('Cookie', cookie)
+          .set('Origin', origin)
+          .type('form')
+          .send({ _csrf: token })
+      ).status;
+    };
+    expect(await statusFor(MAIN)).toBe(303);
+    expect(await statusFor(ORIGIN)).toBe(303);
+    expect(await statusFor('https://5genasians.org')).toBe(403);
+    expect(await statusFor('https://1.5genasians.org.evil.example')).toBe(403);
+    expect(await statusFor(`${MAIN}/`)).toBe(403);
+  });
+
   it('rejects a POST with the wrong token or a foreign Origin', async () => {
     const { req } = await makeApp();
     const cookie = await signIn(req);

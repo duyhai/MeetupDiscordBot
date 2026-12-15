@@ -1,3 +1,5 @@
+import { httpsOriginOr } from './util/appOrigin.js';
+
 export const SERVER_ROLES = {
   bots: '931394368949067796',
   guest_host: '912473798085836821',
@@ -114,18 +116,58 @@ export const ELEVATED_MEETUP_AUTH_SCOPES: MeetupScope[] = [
   'event_management',
 ];
 
-// The deployed bot's public origin. The /redirect trampoline always lives
-// here, even for the local dev bot: Meetup does not accept localhost redirect
-// URIs, so dev OAuth bounces through production back to localhost.
-export const PUBLIC_APP_ORIGIN = 'https://meetup-discord-bot.herokuapp.com';
+/** The Heroku address the bot was served at before 1.5genasians.org. */
+export const LEGACY_APP_ORIGIN = 'https://meetup-discord-bot.herokuapp.com';
+/** The main public address. "1." is part of the host: always write it with https://. */
+export const DEFAULT_PUBLIC_APP_ORIGIN = 'https://1.5genasians.org';
+
+// The deployed bot's main public origin: links in Discord, the Discord OAuth
+// callbacks and the POST Origin check. Set PUBLIC_APP_ORIGIN to roll back to
+// the herokuapp address without a deploy.
+export const PUBLIC_APP_ORIGIN = httpsOriginOr(
+  process.env.PUBLIC_APP_ORIGIN,
+  DEFAULT_PUBLIC_APP_ORIGIN,
+);
+
+// Where Meetup sends members back: the /redirect trampoline and the callback
+// it wraps. Meetup has this redirect URI registered and it must not change
+// unless the Meetup client is changed with it, so it stays on the herokuapp
+// address (exempt from the move to PUBLIC_APP_ORIGIN) until
+// MEETUP_REDIRECT_ORIGIN says otherwise. The trampoline always lives on a
+// deployed origin, even for the local dev bot: Meetup does not accept
+// localhost redirect URIs, so dev OAuth bounces through production back to
+// localhost.
+export const MEETUP_REDIRECT_ORIGIN = httpsOriginOr(
+  process.env.MEETUP_REDIRECT_ORIGIN,
+  LEGACY_APP_ORIGIN,
+);
+
+/**
+ * Every origin the deployed app answers on: POSTs and the trampoline accept
+ * each. 1.5genasians.org and the herokuapp address are always in, whatever
+ * PUBLIC_APP_ORIGIN says, so a rollback keeps both working.
+ */
+export const APP_ORIGINS: readonly string[] = [
+  ...new Set([
+    PUBLIC_APP_ORIGIN,
+    DEFAULT_PUBLIC_APP_ORIGIN,
+    LEGACY_APP_ORIGIN,
+    MEETUP_REDIRECT_ORIGIN,
+  ]),
+];
 
 export const BASE_DISCORD_BOT_URL = process.env.TS_NODE_DEBUG
   ? `http://localhost:${process.env.PORT || 5000}`
   : PUBLIC_APP_ORIGIN;
 
+/** The origin /connect/meetup/callback is registered on: localhost for the dev bot. */
+export const MEETUP_CALLBACK_BASE_URL = process.env.TS_NODE_DEBUG
+  ? BASE_DISCORD_BOT_URL
+  : MEETUP_REDIRECT_ORIGIN;
+
 export const debugRedirect = (url: string) => {
   const encodedUrl = Buffer.from(url).toString('base64');
-  return `${PUBLIC_APP_ORIGIN}/redirect/${encodedUrl}`;
+  return `${MEETUP_REDIRECT_ORIGIN}/redirect/${encodedUrl}`;
 };
 
 export const generateOAuthUrl = (
@@ -149,3 +191,16 @@ export const generateOAuthUrl = (
 export const NO_SHOW_POLICY_URL =
   'https://15genasian.notion.site/1b1176bcb5de453687cd7aa5c0cd239b';
 export const NO_SHOW_APPEAL_URL = 'https://forms.gle/tPiPYQ2DpAVZPL1T9';
+
+/**
+ * Public short links on the bot's own domain (GET only, no query passed on).
+ * Messages use these instead of a link shortener: Meetup flags the group's
+ * bit.ly links as spam.
+ */
+export const SHORT_LINKS: Readonly<Record<string, string>> = {
+  '/noshow': NO_SHOW_POLICY_URL,
+  '/appeal': NO_SHOW_APPEAL_URL,
+};
+/** What the no-show messages link to: the full https:// address, so Meetup keeps the "1.". */
+export const NO_SHOW_POLICY_LINK = `${PUBLIC_APP_ORIGIN}/noshow`;
+export const NO_SHOW_APPEAL_LINK = `${PUBLIC_APP_ORIGIN}/appeal`;

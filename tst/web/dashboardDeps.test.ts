@@ -131,13 +131,13 @@ describe('dashboardRouterFromEnv', () => {
   });
 
   it('redirects plain HTTP to HTTPS when the origin is HTTPS', async () => {
-    expect(dashboardOrigin()).toBe('https://meetup-discord-bot.herokuapp.com');
+    expect(dashboardOrigin()).toBe('https://1.5genasians.org');
     const res = await (
       await appWith({ DASHBOARD_SESSION_SECRET: 'k'.repeat(48) })
     ).get('/dashboard/login');
     expect(res.status).toBe(308);
     expect(res.headers.location).toBe(
-      'https://meetup-discord-bot.herokuapp.com/dashboard/login',
+      'https://1.5genasians.org/dashboard/login',
     );
   });
 });

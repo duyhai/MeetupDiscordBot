@@ -2,8 +2,8 @@ import { OAuth2Client } from 'arctic';
 
 import Configuration from '../../../configuration.js';
 import {
-  BASE_DISCORD_BOT_URL,
   BASIC_MEETUP_AUTH_SCOPES,
+  MEETUP_CALLBACK_BASE_URL,
   debugRedirect,
 } from '../../../constants.js';
 import { boundedFetch } from '../../../util/boundedFetch.js';
@@ -56,10 +56,11 @@ function accessTokenFrom(raw: APIAccessTokenResponse): string {
 }
 
 // Registered with the providers; must be byte-identical in the authorize URL
-// and the token exchange. debugRedirect keeps local dev working through the
+// and the token exchange, and unchanged from what Meetup has registered
+// (MEETUP_CALLBACK_BASE_URL stays on the herokuapp address by default). debugRedirect keeps local dev working through the
 // production /redirect trampoline.
 export const meetupRedirectUri = () =>
-  debugRedirect(`${BASE_DISCORD_BOT_URL}/connect/meetup/callback`);
+  debugRedirect(`${MEETUP_CALLBACK_BASE_URL}/connect/meetup/callback`);
 
 export function buildMeetupAuthUrl(state: string): string {
   const client = new OAuth2Client(

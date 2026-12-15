@@ -5,6 +5,7 @@ import {
   MeetupTokenResponseError,
   buildMeetupAuthUrl,
   exchangeMeetupCode,
+  meetupRedirectUri,
 } from '../../../../src/lib/client/oauth/providers.js';
 
 afterEach(() => {
@@ -20,6 +21,27 @@ describe('authorize URL construction', () => {
     expect(url.searchParams.get('state')).toBe('state-abc');
     expect(url.searchParams.get('scope')).toBe('basic');
   });
+});
+
+describe('meetupRedirectUri', () => {
+  // Registered with Meetup: the move to 1.5genasians.org must not change it
+  // (MEETUP_REDIRECT_ORIGIN unset keeps it on the herokuapp address).
+  it.skipIf(Boolean(process.env.TS_NODE_DEBUG))(
+    'is byte-identical to the URI registered before the domain move',
+    () => {
+      const callback =
+        'https://meetup-discord-bot.herokuapp.com/connect/meetup/callback';
+      expect(meetupRedirectUri()).toBe(
+        `https://meetup-discord-bot.herokuapp.com/redirect/${Buffer.from(callback).toString('base64')}`,
+      );
+      expect(meetupRedirectUri()).toBe(
+        'https://meetup-discord-bot.herokuapp.com/redirect/aHR0cHM6Ly9tZWV0dXAtZGlzY29yZC1ib3QuaGVyb2t1YXBwLmNvbS9jb25uZWN0L21lZXR1cC9jYWxsYmFjaw==',
+      );
+      expect(
+        new URL(buildMeetupAuthUrl('s')).searchParams.get('redirect_uri'),
+      ).toBe(meetupRedirectUri());
+    },
+  );
 });
 
 describe('exchangeMeetupCode', () => {

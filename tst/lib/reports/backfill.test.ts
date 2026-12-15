@@ -555,7 +555,7 @@ describe('circuit breaker', () => {
     h.fetchMonthReports.mockRejectedValue(new OrganizerTokenUnavailableError());
     const result = await h.run();
     expect(result.failed[0].reason).toBe(
-      'No usable Meetup organizer login; it may need renewing at https://meetup-discord-bot.herokuapp.com/dashboard/organizer-login.',
+      'No usable Meetup organizer login; it may need renewing at https://1.5genasians.org/dashboard/organizer-login.',
     );
     expect(h.finalText()).not.toContain('organizer login alert');
   });

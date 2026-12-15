@@ -86,8 +86,13 @@ export interface DashboardDeps {
   checkAccess: AccessCheck;
   oauth: DashboardOAuth;
   sessionSecret: string;
-  /** e.g. https://meetup-discord-bot.herokuapp.com — the only Origin a POST may carry. */
+  /** e.g. https://1.5genasians.org — where plain HTTP is sent, and an Origin a POST may carry. */
   origin: string;
+  /**
+   * Other Origins a POST may carry: the app's other public addresses (the
+   * herokuapp one), so a form loaded there still submits.
+   */
+  allowedOrigins?: readonly string[];
   audit: (entry: LogEntry) => Promise<unknown>;
   now?: () => number;
   /**
@@ -314,6 +319,7 @@ export const BAN_PHOTO_BODY_LIMIT = '220kb';
 
 export function createDashboardRouter(deps: DashboardDeps): express.Router {
   const now = deps.now ?? Date.now;
+  const postOrigins = new Set([deps.origin, ...(deps.allowedOrigins ?? [])]);
   const loginLimiter = deps.loginLimiter ?? new FixedWindowLimiter(10, 60_000);
   const actionLimiter =
     deps.actionLimiter ?? new FixedWindowLimiter(30, 60_000);
@@ -736,7 +742,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
         : req.headers['x-csrf-token'];
     if (
       req.headers['sec-fetch-site'] === 'cross-site' ||
-      (origin !== undefined && origin !== deps.origin) ||
+      (origin !== undefined && !postOrigins.has(origin)) ||
       typeof token !== 'string' ||
       !safeEqual(token, session.csrfToken)
     ) {
