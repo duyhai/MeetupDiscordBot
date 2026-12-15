@@ -41,7 +41,14 @@ import {
   createEventTemplate,
 } from '../../templates/createEventTemplate.js';
 import { dashboardLocals } from '../dashboardRouter.js';
-import { SafeHtml, html, localUrl, memberText, safeHref } from '../html.js';
+import {
+  SafeHtml,
+  html,
+  localUrl,
+  memberText,
+  requestCardTarget,
+  safeHref,
+} from '../html.js';
 import { discordUserLink, memberHistoryLink, memberLink } from '../links.js';
 import { dashboardPage, load, notFound } from '../pageKit.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
@@ -449,6 +456,7 @@ function requestCard(
   const meetup = safeHref(r.eventUrl ?? '');
   const tip = TIP_LINE.exec(r.description)?.[1];
   return html`<div class="card">
+    ${requestCardTarget(r.id)}
     <h3>${memberText(r.title)}</h3>
     <p>${statusBadge(r)} ${tierBadge(r)}</p>
     ${hostDetails(r, context.hosted, context.asked)}

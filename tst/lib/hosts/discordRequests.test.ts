@@ -217,10 +217,15 @@ describe('/meetup_request_event → the shared request row', () => {
       allowedMentions: unknown;
     };
     expect(payload.content).toContain('**Event Title**: Board game night');
-    expect(payload.content).toContain(`<${ORIGIN}/host/requests/1>`);
+    expect(payload.content).toContain('**Request**: #1');
+    // No raw addresses in the channel: the Dashboard button carries one.
+    expect(payload.content).not.toMatch(/https?:\/\//);
     expect(
       payload.components[0].toJSON().components.map((c) => c.custom_id),
-    ).toEqual(['request-approve:1', 'request-deny:1']);
+    ).toEqual(['request-approve:1', 'request-deny:1', undefined]);
+    expect(
+      (payload.components[0].toJSON().components[2] as { url?: string }).url,
+    ).toBe(`${ORIGIN}/requests/1`);
     expect(payload.allowedMentions).toEqual({ parse: [] });
     expect(row.discordPost).toEqual({
       channelId: SENT.channelId,
@@ -370,9 +375,10 @@ describe('/meetup_request_event → the shared request row', () => {
       components: { toJSON: () => { components: { disabled?: boolean }[] } }[];
     };
     expect(payload.content).toContain('✅ Published by dee.');
+    // Approve and Deny disabled; the Dashboard link stays live.
     expect(
-      payload.components[0].toJSON().components.every((c) => c.disabled),
-    ).toBe(true);
+      payload.components[0].toJSON().components.map((c) => c.disabled ?? false),
+    ).toEqual([true, true, false]);
   });
 });
 

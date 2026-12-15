@@ -902,7 +902,22 @@ export function staticRaw(strings: TemplateStringsArray): SafeHtml {
 // calendar-year table) and #y plus four digits (a year on the history
 // timeline): fixed shapes, so no text from data ever reaches a fragment.
 const LOCAL_PATH =
-  /^\/(?:dashboard|host)(\/[A-Za-z0-9._~%-]+)*\/?(\?[A-Za-z0-9._~%&=+-]*)?(#acted|#by-year|#y[0-9]{4})?$/;
+  /^\/(?:dashboard|host)(\/[A-Za-z0-9._~%-]+)*\/?(\?[A-Za-z0-9._~%&=+-]*)?(#acted|#by-year|#y[0-9]{4}|#request-[1-9][0-9]{0,17})?$/;
+
+/** A request id, the event_requests key: as REQUEST_ID in requestPost.ts. */
+const REQUEST_ID_SHAPE = /^[1-9][0-9]{0,17}$/;
+
+/**
+ * The host-request queue card's jump target (the Dashboard button's
+ * #request-<id>): an empty span with id request- plus a request id, minted
+ * here as yearTarget is, since html never interpolates an id.
+ */
+export function requestCardTarget(id: string): SafeHtml {
+  if (!REQUEST_ID_SHAPE.test(id)) {
+    throw new RangeError('not a request id');
+  }
+  return mintHtml(`<span class="req-target" id="request-${id}"></span>`);
+}
 
 function fourDigitYear(year: number): string {
   if (!Number.isInteger(year) || year < 1000 || year > 9999) {

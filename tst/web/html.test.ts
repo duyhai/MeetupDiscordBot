@@ -18,6 +18,7 @@ import {
   staticRaw,
   yearAnchor,
   yearTarget,
+  requestCardTarget,
 } from '../../src/web/html.js';
 
 /** safeHref's result as text, for comparisons. */
@@ -946,6 +947,21 @@ describe('timeline anchors and Meetup photos', () => {
     for (const bad of [999, 10000, 2026.5, Number.NaN, -2026]) {
       expect(() => yearAnchor(bad)).toThrow(RangeError);
       expect(() => yearTarget(bad)).toThrow(RangeError);
+    }
+  });
+
+  it('requestCardTarget takes a request id only, and localUrl takes its anchor', () => {
+    expect(String(requestCardTarget('17'))).toBe(
+      '<span class="req-target" id="request-17"></span>',
+    );
+    for (const bad of ['0', 'abc', '17"', '1234567890123456789', '']) {
+      expect(() => requestCardTarget(bad)).toThrow(RangeError);
+    }
+    expect(localUrl('/dashboard/hosts/requests#request-17').href).toBe(
+      '/dashboard/hosts/requests#request-17',
+    );
+    for (const bad of ['#request-0', '#request-x', '#request-17"']) {
+      expect(() => localUrl(`/dashboard/hosts/requests${bad}`)).toThrow();
     }
   });
 

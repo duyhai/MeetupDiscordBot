@@ -188,3 +188,28 @@ export function hostErrorPage(
     </div>`,
   });
 }
+
+/**
+ * A request post's Dashboard button, for a browser signed in neither as
+ * staff nor as the request's host: the request number and two ways on,
+ * each of which handles its own sign-in. Nothing about the request itself:
+ * the page is the same for an id that does not exist.
+ */
+export function requestChooserPage(
+  nonce: string,
+  id: string,
+  targets: { host: string; leadership: string },
+): string {
+  return hostLayout({
+    title: `Request #${id}`,
+    nonce,
+    body: html`<div class="card">
+      <h1>Request #${id}</h1>
+      <p>Sign in to see this event request.</p>
+      <div class="actions">
+        <a class="button" href="${localUrl(targets.host)}">I'm the host</a>
+        <a class="button" href="${localUrl(targets.leadership)}">Leadership</a>
+      </div>
+    </div>`,
+  });
+}

@@ -36,6 +36,12 @@ import { FixedWindowLimiter } from './rateLimit.js';
 import { CacheTimeoutError } from './timedCache.js';
 import { AccessCheck } from './roleGate.js';
 import {
+  REQUEST_LINK_PATH,
+  hostRequestHop,
+  queueRequestTarget,
+} from './requestLink.js';
+import { REQUEST_ID_ONLY } from '../lib/hosts/requestPost.js';
+import {
   DashboardSession,
   ROLE_RECHECK_MS,
   SESSION_COOKIE,
@@ -53,6 +59,8 @@ export const PUBLIC_ROUTE_PATHS: readonly string[] = [
   '/login',
   '/auth/start',
   '/auth/callback',
+  // A request post's Dashboard button: reads the session, never the request.
+  REQUEST_LINK_PATH,
 ];
 const OAUTH_COOKIE_PATH = '/dashboard/auth';
 const SESSION_COOKIE_PATH = DASHBOARD_BASE;
@@ -481,6 +489,28 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       return;
     }
     send(res, 200, loginPage(locals(res).nonce));
+  }) as RequestHandler);
+
+  // A request post's Dashboard button, step 2 (src/web/requestLink.ts): a
+  // staff session goes to the queue (whose gate re-checks the role as on
+  // any visit), anything else on to the host site's hop. Nothing here reads
+  // the request, so the answer is the same whether or not the id exists.
+  // A session that cannot be read (Redis down) is treated as none.
+  router.get(REQUEST_LINK_PATH, (async (req, res) => {
+    const id = req.params.id;
+    if (typeof id !== 'string' || !REQUEST_ID_ONLY.test(id)) {
+      fail(res, 404);
+      return;
+    }
+    let staff = false;
+    try {
+      staff = (await readSession(req)).session !== undefined;
+    } catch (error: unknown) {
+      logger.warn(
+        `Request link session read failed: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+    }
+    res.redirect(302, staff ? queueRequestTarget(id) : hostRequestHop(id));
   }) as RequestHandler);
 
   // Sign-in state lives in a signed cookie, not Redis: nothing a signed-out

@@ -19,6 +19,8 @@ import { LogEntry, alertText } from '../helpers/discordLogger.js';
 const logger = new Logger({ name: 'requestPost' });
 
 const REQUEST_ID = '([1-9][0-9]{0,17})';
+/** A whole string that is a request id. */
+export const REQUEST_ID_ONLY = new RegExp(`^${REQUEST_ID}$`);
 export const APPROVE_ID = (id: string) => `request-approve:${id}`;
 export const DENY_ID = (id: string) => `request-deny:${id}`;
 export const APPROVE_ID_PATTERN = new RegExp(`^request-approve:${REQUEST_ID}$`);
@@ -31,10 +33,16 @@ export function requestIdFrom(customId: string): string | undefined {
   return match?.[1];
 }
 
-/** The Approve and Deny buttons of a request's post. */
+/**
+ * The Approve and Deny buttons of a request's post, and the Dashboard link
+ * button. Disabled applies to Approve and Deny only: the link stays live on
+ * a decided post. A link button sends no interaction (it has a URL and no
+ * custom id), so the button handlers never see it.
+ */
 export function requestButtons(
   id: string,
   disabled: boolean,
+  origin: string,
 ): ActionRowBuilder<MessageActionRowComponentBuilder> {
   const approve = new ButtonBuilder()
     .setLabel('Approve')
@@ -48,20 +56,31 @@ export function requestButtons(
     .setStyle(ButtonStyle.Danger)
     .setCustomId(DENY_ID(id))
     .setDisabled(disabled);
+  const dashboard = new ButtonBuilder()
+    .setLabel('Dashboard')
+    .setStyle(ButtonStyle.Link)
+    .setURL(requestLinkUrl(origin, id));
   return new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
     approve,
     deny,
+    dashboard,
   );
-}
-
-export interface PostLinks {
-  /** The site's origin, for the request's pages. */
-  origin: string;
 }
 
 /** The host's page for a request. */
 export const hostRequestUrl = (origin: string, id: string) =>
   `${origin}/host/requests/${id}`;
+/**
+ * The post's Dashboard button: one public address that sends staff to the
+ * queue and the host to their request (src/web/publicRoutes.ts). Only an id
+ * matching REQUEST_ID goes in; anything else throws.
+ */
+export function requestLinkUrl(origin: string, id: string): string {
+  if (!REQUEST_ID_ONLY.test(id)) {
+    throw new Error('requestLinkUrl: not a request id');
+  }
+  return `${origin}/requests/${id}`;
+}
 /** The leadership queue. */
 export const queueUrl = (origin: string) =>
   `${origin}${DASHBOARD_BASE}/hosts/requests`;
@@ -117,13 +136,13 @@ function settingsLabel(request: EventRequest): string {
 
 /**
  * The public request post: today's format (requester, Meetup id, hosted
- * count, date, title, tip) plus what the defaults are and where the
- * request lives on the website. `hostedCount` undefined omits its line.
+ * count, date, title, tip) plus what the defaults are and the request
+ * number. No address: the Dashboard button carries it, so the channel sees
+ * no raw links. `hostedCount` undefined omits its line.
  */
 export function requestPostContent(
   request: EventRequest,
   hostedCount: number | undefined,
-  links: PostLinks,
   options: { decided?: boolean } = {},
 ): string {
   const [day, time] = request.startLocal.split('T');
@@ -137,7 +156,7 @@ export function requestPostContent(
     `**Event Date**: ${day}`,
     `**Event Title**: ${alertText(request.title)}`,
     `**Starts**: ${dayjs(`2000-01-01T${time}`).format('h:mm A')} for ${durationLabel(request.duration)} · ${settingsLabel(request)}`,
-    `**Request**: #${request.id} · <${hostRequestUrl(links.origin, request.id)}> (the host) · <${queueUrl(links.origin)}> (leadership)`,
+    `**Request**: #${request.id}`,
     ``,
     ...(tip === undefined ? [] : [`💡 **Host Tip**: ${tip} 💡`]),
     `Please reach out to us if you have any questions while setting up your event.`,
@@ -270,19 +289,15 @@ export async function postRequest(
   const outcome = decisionLine(request);
   const decided = outcome !== undefined;
   const content =
-    requestPostContent(
-      request,
-      hostedCount,
-      { origin: deps.origin },
-      { decided },
-    ) + (decided ? `\n${outcome}` : '');
+    requestPostContent(request, hostedCount, { decided }) +
+    (decided ? `\n${outcome}` : '');
   const alert = (title: string, description: string) =>
     deps.alert({ title, description }).catch(() => undefined);
   let sent: { id: string; channelId: string };
   try {
     sent = await target.send({
       content,
-      components: [requestButtons(request.id, decided)],
+      components: [requestButtons(request.id, decided, deps.origin)],
       allowedMentions: { parse: [] },
     });
   } catch (error: unknown) {
@@ -328,11 +343,13 @@ export async function postRequest(
 export interface MirrorDeps {
   getClient: () => Client | undefined;
   alert: (entry: LogEntry) => Promise<unknown>;
+  /** The site's origin, for the Dashboard button. */
+  origin: string;
 }
 
 /**
  * Shows a decision on the request's Discord post: the outcome line is
- * appended and both buttons disabled. Nothing to do without a post. Any
+ * appended and Approve and Deny disabled (the Dashboard link stays live). Nothing to do without a post. Any
  * failure (bot offline, message deleted, no access) is logged and alerted;
  * the decision itself is already recorded and never rolled back.
  */
@@ -376,7 +393,7 @@ export async function mirrorDecision(
     }
     await message.edit({
       content: `${message.content}\n${line}`,
-      components: [requestButtons(request.id, true)],
+      components: [requestButtons(request.id, true, deps.origin)],
       allowedMentions: { parse: [] },
     });
   } catch (error: unknown) {
