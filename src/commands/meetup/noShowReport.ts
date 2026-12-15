@@ -16,7 +16,7 @@ import {
   actByDate,
   formatNoShowReport,
   formatSuspensionCsv,
-  splitCleared,
+  noShowLogFields,
   upcomingEvents,
 } from '../../lib/helpers/noShowReport.js';
 import { PostgresSuspensionRepository } from '../../lib/repositories/postgresSuspensionRepository.js';
@@ -211,37 +211,10 @@ export class MeetupNoShowReportCommands {
         );
 
         await sendReport(interaction, year, month, result);
-        const count = (classification: 'warning' | 'suspension') =>
-          String(
-            result.cases.filter((c) => c.classification === classification)
-              .length,
-          );
         await logModerationAction(interaction, {
           title: 'No Show report run',
           description: `${interaction.user.toString()} ran the ${year}-${month} report.`,
-          fields: [
-            { name: 'Warnings', value: count('warning'), inline: true },
-            {
-              name: 'Suspension candidates',
-              value: count('suspension'),
-              inline: true,
-            },
-            {
-              name: 'Already suspended',
-              value: String(splitCleared(result.cleared).suspended.length),
-              inline: true,
-            },
-            {
-              name: 'Too old to count',
-              value: String(splitCleared(result.cleared).tooOld.length),
-              inline: true,
-            },
-            {
-              name: 'No longer in the group',
-              value: String(result.departed.length),
-              inline: true,
-            },
-          ],
+          fields: noShowLogFields(result),
         });
       });
     });

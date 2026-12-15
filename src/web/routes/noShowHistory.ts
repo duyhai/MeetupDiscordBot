@@ -439,7 +439,7 @@ export function registerNoShowHistoryRoutes(
                   <td data-label="Already suspended">
                     ${clearedCounts(
                       // Older snapshots have no split: all count as suspended.
-                      count(s.cleared) - count(s.clearedTooOld),
+                      Math.max(0, count(s.cleared) - count(s.clearedTooOld)),
                       count(s.clearedTooOld),
                     )}
                   </td>

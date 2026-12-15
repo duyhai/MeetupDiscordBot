@@ -13,6 +13,7 @@ import {
   countableNoShows,
   formatNoShowReport,
   formatSuspensionCsv,
+  noShowLogFields,
   paymentNote,
   recommendedSuspensionDays,
   suspensionHistory,
@@ -577,6 +578,50 @@ describe('formatNoShowReport', () => {
       cleared: [{ member: member('3'), lastSuspendedDay: '2026-09-20' }],
     });
     expect(text).not.toContain('More than 12 months old');
+  });
+});
+
+describe('noShowLogFields', () => {
+  const names = (fields: { name: string; value: string }[]) =>
+    fields.map((f) => `${f.name}: ${f.value}`);
+
+  it('counts the two cleared groups apart, with "Too old to count" when there are any', () => {
+    expect(
+      names(
+        noShowLogFields({
+          cases: [warningCase, suspensionCase],
+          cleared: [
+            { member: member('3'), lastSuspendedDay: '2026-09-20' },
+            { member: member('4') },
+            { member: member('5') },
+          ],
+          departed: [member('6')],
+        }),
+      ),
+    ).toEqual([
+      'Warnings: 1',
+      'Suspension candidates: 1',
+      'Already suspended: 1',
+      'Too old to count: 2',
+      'No longer in the group: 1',
+    ]);
+  });
+
+  it('leaves "Too old to count" out when it would be 0', () => {
+    expect(
+      names(
+        noShowLogFields({
+          cases: [],
+          cleared: [{ member: member('3'), lastSuspendedDay: '2026-09-20' }],
+          departed: [],
+        }),
+      ),
+    ).toEqual([
+      'Warnings: 0',
+      'Suspension candidates: 0',
+      'Already suspended: 1',
+      'No longer in the group: 0',
+    ]);
   });
 });
 

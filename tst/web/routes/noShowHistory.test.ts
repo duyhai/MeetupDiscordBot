@@ -523,6 +523,16 @@ describe('no-show history months list', () => {
     expect(text).toContain('3 already suspended · 2 too old to count');
   });
 
+  it('never shows a negative already-suspended count for an inconsistent summary', async () => {
+    const { get } = await setup([
+      seedRow('no_show', SEPT, null, {
+        summary: { noShows: 9, cleared: 1, clearedTooOld: 3 },
+      }),
+    ]);
+    const text = words((await get(LIST)).text);
+    expect(text).toContain('0 already suspended · 3 too old to count');
+  });
+
   it('a stored month before the group began is listed unlinked, not a 500', async () => {
     const { get } = await setup([
       seedRow('no_show', SEPT, null, { summary: { noShows: 9 } }),

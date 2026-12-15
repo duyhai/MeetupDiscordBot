@@ -406,6 +406,36 @@ function formatCleared({
   return [head, ...events.map((event) => formatEventLine(event))].join('\n');
 }
 
+/**
+ * The moderation log's counts for a report run. "Too old to count" only when
+ * there are any, as on the dashboard and in the report.
+ */
+export function noShowLogFields({
+  cases,
+  cleared,
+  departed,
+}: NoShowCases): { name: string; value: string; inline: boolean }[] {
+  const { suspended, tooOld } = splitCleared(cleared);
+  const field = (name: string, value: number) => ({
+    name,
+    value: String(value),
+    inline: true,
+  });
+  return [
+    field(
+      'Warnings',
+      cases.filter((c) => c.classification === 'warning').length,
+    ),
+    field(
+      'Suspension candidates',
+      cases.filter((c) => c.classification === 'suspension').length,
+    ),
+    field('Already suspended', suspended.length),
+    ...(tooOld.length > 0 ? [field('Too old to count', tooOld.length)] : []),
+    field('No longer in the group', departed.length),
+  ];
+}
+
 const PAYMENT_LEGEND =
   '💵 marks an upcoming RSVP whose event appears to cost money (a fee on ' +
   'Meetup, or payment mentioned in the description). It does not mean the ' +
