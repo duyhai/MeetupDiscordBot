@@ -81,8 +81,8 @@ const META_COLUMNS = `id, report_type, to_char(period, 'YYYY-MM') AS period_key,
 /**
  * Months whose current no-show snapshot mentions member $1 as a case ($2),
  * cleared ($3) or departed ($4), newest first; $5 limit, $6 offset. Only the
- * member's own case or cleared entry leaves the database. report_type and superseded_by are
- * literals, not parameters, so the partial GIN index
+ * member's own case or cleared entry leaves the database. report_type and
+ * superseded_by are literals, not parameters, so the partial GIN index
  * (report_snapshots_noshow_payload_idx) can apply; `payload @>` is on the
  * column itself, which that index serves.
  */

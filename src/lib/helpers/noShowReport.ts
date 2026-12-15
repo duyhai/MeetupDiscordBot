@@ -368,31 +368,42 @@ export const CLEARED_HEADING = 'Already suspended for these no-shows';
 export const CLEARED_EXPLAINER =
   "These members were suspended after these no-shows, so the no-shows can't " +
   'count toward another suspension. Nothing to do for them this month.';
+export const TOO_OLD_HEADING = 'More than 12 months old';
+export const TOO_OLD_EXPLAINER =
+  'These no-shows are too old to count toward a suspension. Nothing to do ' +
+  'for them this month.';
 
 /**
- * Why a cleared member's no-shows don't count: "suspended <day>", else
- * "these no-shows are more than 12 months old".
+ * Cleared members in two groups, so each heading is true of every row:
+ * those suspended after the no-shows (with a `lastSuspendedDay`), and those
+ * whose no-shows are only too old.
  */
-export function clearedReason(lastSuspendedDay: string | undefined): string {
-  return lastSuspendedDay
-    ? `suspended ${lastSuspendedDay}`
-    : 'these no-shows are more than 12 months old';
+export function splitCleared<T extends { lastSuspendedDay?: unknown }>(
+  cleared: T[],
+): { suspended: T[]; tooOld: T[] } {
+  // A string check, not truthiness: the dashboard reads stored payloads.
+  const suspended = (c: T) =>
+    typeof c.lastSuspendedDay === 'string' && c.lastSuspendedDay !== '';
+  return {
+    suspended: cleared.filter(suspended),
+    tooOld: cleared.filter((c) => !suspended(c)),
+  };
 }
 
-/** The member line, then the month's no-shows as the cases list them. */
+/**
+ * The member line ("· suspended <day> for:" in the suspended group), then
+ * the month's no-shows as the cases list them.
+ */
 function formatCleared({
   member,
   lastSuspendedDay,
   events = [],
 }: ClearedMember): string {
-  const head = `${linkStr(member.name, member.memberUrl)} ID: ${
-    member.id
-  } · ${clearedReason(lastSuspendedDay)}`;
-  if (events.length === 0) {
-    return head;
-  }
-  const lead = lastSuspendedDay ? `${head} for:` : `${head}:`;
-  return [lead, ...events.map((event) => formatEventLine(event))].join('\n');
+  const name = `${linkStr(member.name, member.memberUrl)} ID: ${member.id}`;
+  const head = lastSuspendedDay
+    ? `${name} · suspended ${lastSuspendedDay}${events.length ? ' for:' : ''}`
+    : name;
+  return [head, ...events.map((event) => formatEventLine(event))].join('\n');
 }
 
 const PAYMENT_LEGEND =
@@ -415,11 +426,17 @@ export function formatNoShowReport(
     `__Suspension candidates (2+ no-shows): ${suspensions.length}__`,
     ...(suspensions.length ? [suspensions.map(formatCase).join('\n')] : []),
   ];
-  if (cleared.length) {
-    sections.push(
-      `__${CLEARED_HEADING}: ${cleared.length}__\n${CLEARED_EXPLAINER}`,
-      cleared.map(formatCleared).join('\n'),
-    );
+  const { suspended, tooOld } = splitCleared(cleared);
+  for (const [group, heading, explainer] of [
+    [suspended, CLEARED_HEADING, CLEARED_EXPLAINER],
+    [tooOld, TOO_OLD_HEADING, TOO_OLD_EXPLAINER],
+  ] as const) {
+    if (group.length) {
+      sections.push(
+        `__${heading}: ${group.length}__\n${explainer}`,
+        group.map(formatCleared).join('\n'),
+      );
+    }
   }
   if (departed.length) {
     sections.push(

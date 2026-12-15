@@ -16,6 +16,7 @@ import {
   actByDate,
   formatNoShowReport,
   formatSuspensionCsv,
+  splitCleared,
   upcomingEvents,
 } from '../../lib/helpers/noShowReport.js';
 import { PostgresSuspensionRepository } from '../../lib/repositories/postgresSuspensionRepository.js';
@@ -227,7 +228,12 @@ export class MeetupNoShowReportCommands {
             },
             {
               name: 'Already suspended',
-              value: String(result.cleared.length),
+              value: String(splitCleared(result.cleared).suspended.length),
+              inline: true,
+            },
+            {
+              name: 'Too old to count',
+              value: String(splitCleared(result.cleared).tooOld.length),
               inline: true,
             },
             {

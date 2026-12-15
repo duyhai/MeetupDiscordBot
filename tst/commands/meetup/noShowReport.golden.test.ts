@@ -198,6 +198,7 @@ describe('/meetup_run_noshow_report goldens', () => {
       { name: 'Warnings', value: '1', inline: true },
       { name: 'Suspension candidates', value: '3', inline: true },
       { name: 'Already suspended', value: '2', inline: true },
+      { name: 'Too old to count', value: '0', inline: true },
       { name: 'No longer in the group', value: '1', inline: true },
     ]);
     await expect(transcript(recorder)).toMatchFileSnapshot(

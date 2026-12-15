@@ -370,6 +370,7 @@ describe('buildNoShowReport', () => {
       warnings: 0,
       suspensionCandidates: 0,
       cleared: 0,
+      clearedTooOld: 0,
       departed: 0,
     });
     expect(payload.cases).toEqual([]);
@@ -419,6 +420,7 @@ describe('payload shape', () => {
       warnings: 1,
       suspensionCandidates: 1,
       cleared: 1,
+      clearedTooOld: 0,
       departed: 1,
     });
     expect(payload.period).toBe('2026-09');
@@ -454,6 +456,7 @@ describe('payload shape', () => {
       },
     ]);
     expect(Object.keys(payload.cleared[0])).toEqual(['member', 'events']);
+    expect(payload.summary).toMatchObject({ cleared: 1, clearedTooOld: 1 });
     expect(JSON.parse(JSON.stringify(payload))).toStrictEqual(payload);
   });
 

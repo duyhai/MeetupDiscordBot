@@ -95,6 +95,10 @@ const memberMonth = (
   ...overrides,
 });
 
+const TOO_OLD_LINE =
+  'These no-shows are too old to count toward a suspension. ' +
+  'Nothing to do for them this month.';
+
 /** A cleared entry as stored before its no-shows were kept. */
 const OLD_CLEARED = {
   member: { id: '123456', name: 'Pat', memberUrl: '' },
@@ -230,10 +234,25 @@ describe('no-show history month page', () => {
     });
     const { get } = await setup([seedRow('no_show', SEPT, payload)]);
     const text = words((await get(MONTH)).text);
-    expect(text).toMatch(
-      /Aged Out · History · these no-shows are more than 12 months old/,
+    // Each in its own group, so neither heading is false of a row under it.
+    const suspended = text.indexOf('Already suspended for these no-shows');
+    const tooOld = text.indexOf('More than 12 months old');
+    const departed = text.indexOf('Left the group');
+    expect(text.slice(suspended, tooOld)).toContain(
+      'Was Suspended · History · suspended 2026-08-01',
     );
-    expect(text).toMatch(/Was Suspended · History · suspended 2026-08-01/);
+    expect(text.slice(suspended, tooOld)).not.toContain('Aged Out');
+    expect(text.slice(tooOld, departed)).toBe(
+      `More than 12 months old ${TOO_OLD_LINE} Aged Out · History `,
+    );
+    expect(text).toContain('1 already suspended · 1 too old to count ·');
+  });
+
+  it('leaves out the too-old group and its count when nobody is in it', async () => {
+    const { get } = await setup();
+    const text = words((await get(MONTH)).text);
+    expect(text).not.toContain('More than 12 months old');
+    expect(text).not.toContain('too old to count');
   });
 
   it('explains the cleared section and lists the no-shows each member was suspended for', async () => {
@@ -262,7 +281,8 @@ describe('no-show history month page', () => {
       'Was Suspended · History · suspended 2026-09-14 for: Karaoke (Sep 5, 2026), Late-night mahjong (Sep 5, 2026)',
     );
     expect(text).toContain(
-      'Aged Out · History · these no-shows are more than 12 months old: Late-night mahjong (Sep 5, 2026)',
+      `More than 12 months old ${TOO_OLD_LINE} ` +
+        'Aged Out · History · Late-night mahjong (Sep 5, 2026)',
     );
     expect(res.text).toContain(
       'href="https://www.meetup.com/1-5genasians/events/777/"',
@@ -272,6 +292,7 @@ describe('no-show history month page', () => {
         res.text,
       )?.[1] ?? '';
     expect(section).not.toContain('—');
+    expect(section).not.toContain('Aged Out');
   });
 
   it('caps cleared and departed lists at 50 with a remainder count', async () => {
@@ -483,10 +504,23 @@ describe('no-show history months list', () => {
     expect(res.text).toContain('href="/dashboard/no-show-history/2026-08"');
     expect(res.text).toMatch(/<td[^>]*>\s*9\s*<\/td>/);
     expect(res.text).toContain('<th>Already suspended</th>');
+    // An older summary has no split: all its cleared count as suspended.
+    expect(words(res.text)).toContain('1 already suspended');
+    expect(words(res.text)).not.toContain('too old');
     expect(res.text).not.toContain('<th>Cleared</th>');
     expect(res.text).not.toContain('<b>');
     expect(res.text).not.toContain('&lt;b&gt;');
     expect(res.text).not.toContain('No no-shows recorded');
+  });
+
+  it('splits the cleared count into already suspended and too old', async () => {
+    const { get } = await setup([
+      seedRow('no_show', SEPT, null, {
+        summary: { noShows: 9, cleared: 5, clearedTooOld: 2 },
+      }),
+    ]);
+    const text = words((await get(LIST)).text);
+    expect(text).toContain('3 already suspended · 2 too old to count');
   });
 
   it('a stored month before the group began is listed unlinked, not a 500', async () => {

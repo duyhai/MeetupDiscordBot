@@ -103,6 +103,11 @@ member_id,member_name,duration_days,suspended_at,notes
       "inline": true
     },
     {
+      "name": "Too old to count",
+      "value": "0",
+      "inline": true
+    },
+    {
       "name": "No longer in the group",
       "value": "1",
       "inline": true

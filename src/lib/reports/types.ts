@@ -72,7 +72,13 @@ export interface NoShowSummary {
   members: number;
   warnings: number;
   suspensionCandidates: number;
+  /** Every cleared member: both groups below. */
   cleared: number;
+  /**
+   * Of those, the ones whose no-shows are only more than 12 months old (no
+   * suspension after them). Absent from snapshots built before it was stored.
+   */
+  clearedTooOld?: number;
   departed: number;
 }
 

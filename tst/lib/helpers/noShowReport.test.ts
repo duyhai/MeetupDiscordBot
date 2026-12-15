@@ -555,12 +555,28 @@ describe('formatNoShowReport', () => {
     expect(text).toMatch(
       /ID: 3 · suspended 2026-09-20 for:\n    \[Late-night mahjong\]/,
     );
-    expect(text).toMatch(
-      /ID: 5 · these no-shows are more than 12 months old:\n    \[Late-night mahjong\]/,
+    // Too old, not suspended: its own group, so the heading above stays true.
+    const tooOld = text.indexOf('__More than 12 months old: 1__');
+    expect(text).toContain('__Already suspended for these no-shows: 2__');
+    expect(tooOld).toBeGreaterThan(text.indexOf('ID: 6'));
+    expect(text.slice(tooOld)).toMatch(
+      new RegExp(
+        '^__More than 12 months old: 1__\\n' +
+          'These no-shows are too old to count toward a suspension\\. ' +
+          'Nothing to do for them this month\\.\\n\\n' +
+          '\\[Eve\\][^\\n]*ID: 5\\n {4}\\[Late-night mahjong\\]',
+      ),
     );
     // A snapshot built before the events were stored: the member line only.
     expect(text).toMatch(/ID: 6 · suspended 2026-09-20$/m);
     expect(text).not.toContain('No action needed');
+  });
+
+  it('leaves out the too-old group when nobody is in it', () => {
+    const text = report([], {
+      cleared: [{ member: member('3'), lastSuspendedDay: '2026-09-20' }],
+    });
+    expect(text).not.toContain('More than 12 months old');
   });
 });
 
