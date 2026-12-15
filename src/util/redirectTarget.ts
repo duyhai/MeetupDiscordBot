@@ -1,10 +1,11 @@
-import { PUBLIC_APP_ORIGIN } from '../constants.js';
+import { APP_ORIGINS } from '../constants.js';
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1']);
 
 /**
  * Where the /redirect trampoline may send someone (GitHub #109): back to this
- * app's own public origin -- production's Meetup callback passes through here
+ * app's own public origins (1.5genasians.org and the herokuapp address) --
+ * production's Meetup callback passes through here
  * -- or to a local dev bot on plain-HTTP loopback. Anything else would make
  * the bot's domain an open redirect, on the same origin as the staff login.
  *
@@ -23,7 +24,7 @@ export function allowedRedirectTarget(raw: string): URL | undefined {
   if (url.username || url.password) {
     return undefined;
   }
-  if (url.protocol === 'https:' && url.origin === PUBLIC_APP_ORIGIN) {
+  if (url.protocol === 'https:' && APP_ORIGINS.includes(url.origin)) {
     return url;
   }
   // Allowed in prod on purpose: dev OAuth bounces back to localhost, so a crafted link only hits a visitor's own localhost.

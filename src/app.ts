@@ -23,6 +23,11 @@ import {
   HOST_MEETUP_COMPLETE_PATH,
   isHostState,
 } from './web/host/meetupSignIn.js';
+import {
+  legacyHostRedirect,
+  meetupCallbackForwardBase,
+  publicRoutes,
+} from './web/publicRoutes.js';
 
 const logger = new Logger({ name: 'MeetupBot' });
 
@@ -30,6 +35,9 @@ const app = express();
 // Heroku's router is one hop: req.ip is the client, for the dashboard rate
 // limits. A number, never `true`, which would trust a spoofed X-Forwarded-For.
 app.set('trust proxy', 1);
+// Before every route: the herokuapp address moves to 1.5genasians.org,
+// except the OAuth callbacks and the trampoline.
+app.use(legacyHostRedirect());
 
 const strings = {
   expiredState:
@@ -110,7 +118,9 @@ export const meetupConnectHandler: RequestHandler = (async (req, res) => {
 }) as RequestHandler;
 
 /**
- * Sends the browser on to a fixed path with only the three parameters
+ * Sends the browser on to a fixed path on the main origin (where the
+ * sign-in's cookies live, even when Meetup came back through the herokuapp
+ * address) with only the three parameters
  * Meetup's callback carries, each copied only when it is a single string:
  * no other request input reaches the Location.
  */
@@ -127,7 +137,10 @@ function forwardMeetupCallback(
       forward.set(name, value);
     }
   }
-  return res.redirect(302, `${path}?${forward.toString()}`);
+  return res.redirect(
+    302,
+    `${meetupCallbackForwardBase()}${path}?${forward.toString()}`,
+  );
 }
 
 export const meetupConnectCallbackHandler: RequestHandler = (async (
@@ -208,6 +221,7 @@ app.get('/redirect/:url', (req, res) => {
   return res.redirect(307, target.toString());
 });
 
+app.use(publicRoutes());
 app.use(DASHBOARD_BASE, dashboardRouterFromEnv());
 app.use(HOST_BASE, hostRouterFromEnv());
 

@@ -1008,9 +1008,9 @@ describe('report-ready', () => {
         description: [
           'No-shows: 2 warnings, 3 suspension candidates.',
           'Hall of Fame: 4 events, 3 hosts (1 new).',
-          'No-show workspace: https://meetup-discord-bot.herokuapp.com/dashboard/no-shows/2026-09',
-          'Hall of Fame page: https://meetup-discord-bot.herokuapp.com/dashboard/hall-of-fame/2026-09',
-          'No-show history page: https://meetup-discord-bot.herokuapp.com/dashboard/no-show-history/2026-09',
+          'No-show workspace: https://1.5genasians.org/dashboard/no-shows/2026-09',
+          'Hall of Fame page: https://1.5genasians.org/dashboard/hall-of-fame/2026-09',
+          'No-show history page: https://1.5genasians.org/dashboard/no-show-history/2026-09',
         ].join('\n'),
       },
     ]);
@@ -1686,11 +1686,11 @@ describe('fake store sanity', () => {
 describe('month page links', () => {
   // Literal strings, never recomputed from the helper under test.
   const HOF_LINK =
-    'Hall of Fame page: https://meetup-discord-bot.herokuapp.com/dashboard/hall-of-fame/2026-09';
+    'Hall of Fame page: https://1.5genasians.org/dashboard/hall-of-fame/2026-09';
   const NO_SHOW_LINK =
-    'No-show history page: https://meetup-discord-bot.herokuapp.com/dashboard/no-show-history/2026-09';
+    'No-show history page: https://1.5genasians.org/dashboard/no-show-history/2026-09';
   const WORKSPACE_LINK =
-    'No-show workspace: https://meetup-discord-bot.herokuapp.com/dashboard/no-shows/2026-09';
+    'No-show workspace: https://1.5genasians.org/dashboard/no-shows/2026-09';
   const linkLines = (description: string) =>
     description.split('\n').filter((line) => line.includes('https://'));
   const outcome = (period: Period) => ({
@@ -1847,8 +1847,8 @@ describe('month page links', () => {
   it('build summaries and failures link the workspace for workspace months only', async () => {
     const AUG: Period = { year: 2026, month: 8 };
     const AUG_LINKS = [
-      'Hall of Fame page: https://meetup-discord-bot.herokuapp.com/dashboard/hall-of-fame/2026-08',
-      'No-show history page: https://meetup-discord-bot.herokuapp.com/dashboard/no-show-history/2026-08',
+      'Hall of Fame page: https://1.5genasians.org/dashboard/hall-of-fame/2026-08',
+      'No-show history page: https://1.5genasians.org/dashboard/no-show-history/2026-08',
     ];
     expect(linkLines(buildSummaryEntry(outcome(SEPT)).description)).toEqual([
       WORKSPACE_LINK,
@@ -1888,8 +1888,8 @@ describe('month page links', () => {
         buildSummaryEntry(outcome({ year: 2013, month: 3 })).description,
       ),
     ).toEqual([
-      'Hall of Fame page: https://meetup-discord-bot.herokuapp.com/dashboard/hall-of-fame/2013-03',
-      'No-show history page: https://meetup-discord-bot.herokuapp.com/dashboard/no-show-history/2013-03',
+      'Hall of Fame page: https://1.5genasians.org/dashboard/hall-of-fame/2013-03',
+      'No-show history page: https://1.5genasians.org/dashboard/no-show-history/2013-03',
     ]);
   });
 

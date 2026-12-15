@@ -35,8 +35,7 @@ import {
 const SEPT: Period = { year: 2026, month: 9 };
 const ACTOR = '123456789012345678';
 const NOW = new Date('2026-10-05T16:15:00Z');
-const PAGE =
-  'https://meetup-discord-bot.herokuapp.com/dashboard/no-shows/2026-09';
+const PAGE = 'https://1.5genasians.org/dashboard/no-shows/2026-09';
 
 type Ok = Extract<ActionOutcome, { ok: true }>;
 

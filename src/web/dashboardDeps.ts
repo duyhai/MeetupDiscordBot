@@ -3,7 +3,11 @@ import { Client } from 'discord.js';
 import express from 'express';
 import { Logger } from 'tslog';
 
-import { BASE_DISCORD_BOT_URL, SERVER_ROLES } from '../constants.js';
+import {
+  APP_ORIGINS,
+  BASE_DISCORD_BOT_URL,
+  SERVER_ROLES,
+} from '../constants.js';
 import {
   LogEntry,
   logActivity,
@@ -136,8 +140,8 @@ export function setDashboardClient(client: Client | undefined) {
 }
 
 /**
- * The only Origin a dashboard POST may carry. URL#origin never has a trailing
- * slash or path, matching what browsers send; a trailing slash here would make
+ * The main Origin a dashboard POST may carry (APP_ORIGINS adds the others).
+ * URL#origin never has a trailing slash or path, matching what browsers send; a trailing slash here would make
  * every POST fail closed.
  */
 export function dashboardOrigin(baseUrl: string = BASE_DISCORD_BOT_URL) {
@@ -573,6 +577,7 @@ export function dashboardRouterFromEnv(
     },
     sessionSecret: secret,
     origin: dashboardOrigin(),
+    allowedOrigins: APP_ORIGINS,
     requireHttps: dashboardOrigin().startsWith('https://'),
     audit: auditActivity,
     // Mounted by the router behind the session gate and the unsafe-method

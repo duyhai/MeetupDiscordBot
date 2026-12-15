@@ -1,5 +1,5 @@
 import dayjs from 'dayjs';
-import { NO_SHOW_APPEAL_URL, NO_SHOW_POLICY_URL } from '../../constants.js';
+import { NO_SHOW_APPEAL_LINK, NO_SHOW_POLICY_LINK } from '../../constants.js';
 import { tz } from '../../util/timezone.js';
 import { neutralizeMentions } from '../helpers/neutralizeMentions.js';
 import { recommendedSuspensionDays } from '../helpers/noShowReport.js';
@@ -45,6 +45,18 @@ function checkPrior(prior: number): void {
 const calendarDay = (day: string): string =>
   dayjs.utc(`${day}T00:00:00Z`).format('MMMM D, YYYY');
 
+/**
+ * The policy and appeal links, each on its own line with a space before it
+ * and nothing after it: Meetup's linkifier takes a touching '.', ',' or ')'
+ * into the URL (or cuts it short), which broke these links before. Full
+ * https:// addresses, so the "1." of 1.5genasians.org is kept.
+ */
+const linkLines = (closing: string): string[] => [
+  `Our Attendance & No-Show Policy: ${NO_SHOW_POLICY_LINK}`,
+  `If you think this was a mistake, you can appeal here: ${NO_SHOW_APPEAL_LINK}`,
+  closing,
+];
+
 const greeting = (memberName: string): string =>
   neutralizeMentions(firstName(memberName));
 
@@ -64,8 +76,8 @@ export function warningMessage(input: {
     `Hello ${greeting(input.memberName)}, our records show you RSVP'd to ${neutralizeMentions(input.event.title)} on ` +
       `${pacificDay(input.event.dateTime)} but were marked as a no-show. Cancellations within 48 hours also count ` +
       'as no-shows, so please update your RSVP at least 2 days ahead if your plans change. This is a friendly ' +
-      `warning: a second no-show results in ${penalty} Our Attendance & No-Show Policy: ${NO_SHOW_POLICY_URL}. ` +
-      `If you think this was a mistake, you can appeal here: ${NO_SHOW_APPEAL_URL}. Thank you!`,
+      `warning: a second no-show results in ${penalty}`,
+    ...linkLines('Thank you!'),
     SIGNATURE,
   ].join('\n');
 }
@@ -124,9 +136,10 @@ export function suspensionMessage(input: {
       (e) => `- ${neutralizeMentions(e.title)}, ${pacificDay(e.dateTime)}`,
     ),
     '',
-    `Under our Attendance & No-Show Policy (${NO_SHOW_POLICY_URL}), you are being suspended from the group for ` +
+    `Under our Attendance & No-Show Policy, you are being suspended from the group for ` +
       `${days} days. Your current RSVPs will be removed. After ${endDate}, you can reapply to join on Meetup. ` +
-      `${fee}If you think this was a mistake, you can appeal here: ${NO_SHOW_APPEAL_URL}. Thank you for understanding.`,
+      `${fee}`.trimEnd(),
+    ...linkLines('Thank you for understanding.'),
     SIGNATURE,
   ].join('\n');
 }
@@ -151,10 +164,10 @@ export function recordedSuspensionMessage(input: {
     days: input.durationDays,
   });
   return [
-    `Hello ${greeting(input.memberName)}, because of your no-shows, under our Attendance & No-Show Policy ` +
-      `(${NO_SHOW_POLICY_URL}), you are being suspended from the group for ${days} days. Your current RSVPs will ` +
-      `be removed. After ${endDate}, you can reapply to join on Meetup. ${fee}If you think this was a mistake, ` +
-      `you can appeal here: ${NO_SHOW_APPEAL_URL}. Thank you for understanding.`,
+    `Hello ${greeting(input.memberName)}, because of your no-shows, under our Attendance & No-Show Policy, ` +
+      `you are being suspended from the group for ${days} days. Your current RSVPs will ` +
+      `be removed. After ${endDate}, you can reapply to join on Meetup. ${fee}`.trimEnd(),
+    ...linkLines('Thank you for understanding.'),
     SIGNATURE,
   ].join('\n');
 }

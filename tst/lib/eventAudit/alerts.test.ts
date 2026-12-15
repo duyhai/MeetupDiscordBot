@@ -13,8 +13,7 @@ import { alertText } from '../../../src/lib/helpers/discordLogger.js';
 import { eventHistoryPath } from '../../../src/lib/reports/dashboardPaths.js';
 
 const URL_1 = 'https://www.meetup.com/g/events/311000001/';
-const HISTORY =
-  'https://meetup-discord-bot.herokuapp.com/dashboard/events/311000001';
+const HISTORY = 'https://1.5genasians.org/dashboard/events/311000001';
 
 const change = (overrides: Partial<EventChange> = {}): EventChange => ({
   id: 7,
@@ -127,7 +126,7 @@ describe('the other entries', () => {
     const entry = summaryAlertEntry(14);
     expect(entry.title).toBe('Event changes: 14 in one pass');
     expect(entry.description).toContain(
-      'https://meetup-discord-bot.herokuapp.com/dashboard/events',
+      'https://1.5genasians.org/dashboard/events',
     );
   });
 

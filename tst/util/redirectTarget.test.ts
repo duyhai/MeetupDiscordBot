@@ -14,6 +14,23 @@ describe('allowedRedirectTarget', () => {
     ).toBe(`${PUBLIC_APP_ORIGIN}/x`);
   });
 
+  it('allows both app origins: 1.5genasians.org and the herokuapp address', () => {
+    for (const target of [
+      'https://1.5genasians.org/connect/meetup/callback',
+      'https://meetup-discord-bot.herokuapp.com/connect/meetup/callback',
+    ]) {
+      expect(allowedRedirectTarget(target)?.toString()).toBe(target);
+    }
+    for (const target of [
+      'https://5genasians.org/',
+      'https://2.5genasians.org/',
+      'http://1.5genasians.org/',
+      'https://1.5genasians.org.evil.example/',
+    ]) {
+      expect(allowedRedirectTarget(target), target).toBeUndefined();
+    }
+  });
+
   it('allows plain-HTTP loopback on any port', () => {
     [
       'http://localhost:5000/connect/meetup/callback',

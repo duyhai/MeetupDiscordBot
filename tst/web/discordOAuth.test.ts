@@ -8,6 +8,7 @@ import {
   dashboardRedirectUri,
   exchangeDashboardCode,
   fetchDiscordIdentity,
+  hostRedirectUri,
 } from '../../src/web/discordOAuth.js';
 
 afterEach(() => nock.cleanAll());
@@ -25,7 +26,10 @@ describe('dashboard Discord OAuth', () => {
     'is the URI registered in the Discord portal',
     () => {
       expect(dashboardRedirectUri()).toBe(
-        'https://meetup-discord-bot.herokuapp.com/dashboard/auth/callback',
+        'https://1.5genasians.org/dashboard/auth/callback',
+      );
+      expect(hostRedirectUri()).toBe(
+        'https://1.5genasians.org/host/auth/discord/callback',
       );
     },
   );

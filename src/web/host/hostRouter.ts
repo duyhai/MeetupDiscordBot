@@ -142,8 +142,10 @@ export interface HostRouterDeps {
   discord: DashboardOAuth;
   meetup: HostMeetupOAuth;
   sessionSecret: string;
-  /** The only Origin a POST may carry. */
+  /** Where plain HTTP is sent, and an Origin a POST may carry. */
   origin: string;
+  /** Other Origins a POST may carry (the herokuapp address). */
+  allowedOrigins?: readonly string[];
   requireHttps?: boolean;
   audit: (entry: LogEntry) => Promise<unknown>;
   /** #meetup-bot-alerts, plain (no mentions); falls back to `audit`. */
@@ -270,6 +272,7 @@ function who(identity: HostIdentity): string {
 
 export function createHostRouter(deps: HostRouterDeps): express.Router {
   const now = deps.now ?? Date.now;
+  const postOrigins = new Set([deps.origin, ...(deps.allowedOrigins ?? [])]);
   const loginLimiter = deps.loginLimiter ?? new FixedWindowLimiter(10, 60_000);
   const actionLimiter =
     deps.actionLimiter ?? new FixedWindowLimiter(30, 60_000);
@@ -1374,7 +1377,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
         : req.headers['x-csrf-token'];
     if (
       req.headers['sec-fetch-site'] === 'cross-site' ||
-      (origin !== undefined && origin !== deps.origin) ||
+      (origin !== undefined && !postOrigins.has(origin)) ||
       typeof token !== 'string' ||
       !safeEqual(token, session.csrfToken)
     ) {
