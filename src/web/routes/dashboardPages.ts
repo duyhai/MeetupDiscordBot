@@ -8,6 +8,10 @@ import type {
   BanResultCode,
 } from '../../lib/bans/service.js';
 import { LogEntry } from '../../lib/helpers/discordLogger.js';
+import type {
+  recordSuspensionFromForm,
+  reviewSuspension,
+} from '../../lib/suspensions/add.js';
 import type { editSuspensionDate } from '../../lib/suspensions/dateEdit.js';
 import { RebuildResult } from '../../lib/reports/buildJob.js';
 import { Period } from '../../lib/reports/period.js';
@@ -79,11 +83,21 @@ export type SuspensionPageReader = Pick<
   | 'listDateEdits'
 >;
 
-/** Leadership's date fix on a suspension record (editSuspensionDate). May reject; the route answers 'error'. */
+/**
+ * Leadership's suspension writes: the date fix (editSuspensionDate) and Add
+ * suspension's two steps (reviewSuspension, which writes nothing, and
+ * recordSuspensionFromForm). Each may reject; the route answers 'error'.
+ */
 export interface SuspensionActions {
   editDate(
     input: Parameters<typeof editSuspensionDate>[1],
   ): ReturnType<typeof editSuspensionDate>;
+  review(
+    input: Parameters<typeof reviewSuspension>[1],
+  ): ReturnType<typeof reviewSuspension>;
+  add(
+    input: Parameters<typeof recordSuspensionFromForm>[1],
+  ): ReturnType<typeof recordSuspensionFromForm>;
 }
 
 /**

@@ -19,7 +19,9 @@ export function utcDateOnly(date: Date | dayjs.Dayjs): string {
  * calendar arithmetic -- adding days in local time can drift across a
  * daylight-saving change.
  */
-export function lastSuspendedDay(record: SuspensionRecord): string {
+export function lastSuspendedDay(
+  record: Pick<SuspensionRecord, 'suspendedAt' | 'durationDays'>,
+): string {
   return dayjs
     .utc(record.suspendedAt)
     .add(record.durationDays - 1, 'day')

@@ -1188,6 +1188,15 @@ export function retentionView(
   };
 }
 
+/** Edit date and Add suspension, each answering its success. */
+export function fakeSuspensionActions(): DashboardPageDeps['suspensionActions'] {
+  return {
+    editDate: vi.fn(async () => ({ code: 'date-changed' as const })),
+    review: vi.fn(async () => ({ code: 'invalid' as const })),
+    add: vi.fn(async () => ({ code: 'recorded' as const, recordId: 1 })),
+  };
+}
+
 export function fakePageDeps(
   overrides: Partial<DashboardPageDeps> = {},
 ): DashboardPageDeps {
@@ -1227,9 +1236,7 @@ export function fakePageDeps(
     workspace: async () => fakeWorkspace(),
     workspaceActions: fakeWorkspaceActions(),
     banActions: fakeBanActions(),
-    suspensionActions: {
-      editDate: vi.fn(async () => ({ code: 'date-changed' as const })),
-    },
+    suspensionActions: fakeSuspensionActions(),
     upcoming: vi.fn(
       async (_memberIds: string[]): Promise<Map<string, UpcomingEntry>> =>
         new Map(),

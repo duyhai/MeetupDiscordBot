@@ -8,6 +8,7 @@ import {
   DashboardPageDeps,
   registerAllProtectedRoutes,
 } from '../../../src/web/routes/dashboardPages.js';
+import type { SuspensionReview } from '../../../src/lib/suspensions/add.js';
 import type { DateEditCode } from '../../../src/lib/suspensions/dateEdit.js';
 import { isDateEditResult } from '../../../src/web/routes/suspensions.js';
 import { ORIGIN, closeServers, makeApp, signIn } from '../dashboardHarness.js';
@@ -15,6 +16,7 @@ import {
   PAGE_NOW,
   fakeOrganizerDeps,
   fakePageDeps,
+  fakeSuspensionActions,
   fakeSuspensions,
   suspensionRow,
 } from './pageFakes.js';
@@ -465,7 +467,7 @@ describe('Edit date (Hai, 2026-11-17)', () => {
           pages: fakePageDeps({
             suspensions: async () => reader,
             isLeadership,
-            suspensionActions: { editDate },
+            suspensionActions: { ...fakeSuspensionActions(), editDate },
             staffNames: async () => ({ [LEAD]: 'Hai' }),
           }),
         }),
@@ -625,5 +627,328 @@ describe('Edit date (Hai, 2026-11-17)', () => {
     const junk = await get(`${PAGE}?result=%3Cb%3Ex`);
     expect(junk.text).not.toContain('<b>x');
     expect(junk.text).not.toContain('class="note attn"');
+  });
+});
+
+describe('Add suspension', () => {
+  const ADD = '/dashboard/suspensions/add';
+  const FORM = {
+    memberId: '424242',
+    durationDays: '30',
+    suspendedOn: '2026-09-28',
+    notes: 'Shared a private event link',
+  };
+  const REVIEW: SuspensionReview = {
+    memberId: '424242',
+    memberName: 'Ann <b>',
+    durationDays: 30,
+    suspendedOn: '2026-09-28',
+    suspendedAt: new Date('2026-09-28T00:00:00Z'),
+    notes: 'Shared a <i>private</i> event link',
+    lastDay: '2026-10-27',
+    priorCount: 0,
+    expectedDays: 30,
+    banned: false,
+  };
+
+  async function addSetup(
+    leader: boolean | Error,
+    actions: Partial<DashboardPageDeps['suspensionActions']> = {},
+  ) {
+    const suspensionActions = { ...fakeSuspensionActions(), ...actions };
+    const isLeadership = vi.fn(async () => {
+      if (leader instanceof Error) {
+        throw leader;
+      }
+      return leader;
+    });
+    const { req } = await makeApp({
+      now: () => PAGE_NOW.getTime(),
+      protectedRoutes: (r) =>
+        registerAllProtectedRoutes(r, {
+          organizer: fakeOrganizerDeps(),
+          pages: fakePageDeps({
+            suspensions: async () => fakeSuspensions({ active: [] }),
+            isLeadership,
+            suspensionActions,
+          }),
+        }),
+    });
+    const cookie = await signIn(req);
+    const home = await req.get('/dashboard').set('Cookie', cookie);
+    const token = /name="_csrf" value="([^"]+)"/.exec(home.text)?.[1] ?? '';
+    const get = (path: string) => req.get(path).set('Cookie', cookie);
+    const post = (
+      path: string,
+      body: Record<string, string>,
+      headers: Record<string, string> = { Origin: ORIGIN },
+    ) =>
+      req
+        .post(path)
+        .set('Cookie', cookie)
+        .set(headers)
+        .type('form')
+        .send({ _csrf: token, ...body });
+    const raw = (path: string, body: string) =>
+      req
+        .post(path)
+        .set('Cookie', cookie)
+        .set('Origin', ORIGIN)
+        .type('form')
+        .send(`_csrf=${encodeURIComponent(token)}&${body}`);
+    return { get, post, raw, suspensionActions, isLeadership };
+  }
+
+  const addForm = (body: string) =>
+    /<form\s+class="ban-add"[\s\S]*?<\/form>/.exec(body)?.[0] ?? '';
+
+  it('Leadership gets the form above the tabs, dated Pacific today', async () => {
+    const { get } = await addSetup(true);
+    const res = await get(PAGE);
+    const form = addForm(res.text);
+    expect(res.text).toContain('Add a suspension');
+    expect(form).toContain('action="/dashboard/suspensions/add"');
+    for (const name of ['memberId', 'durationDays', 'suspendedOn', 'notes']) {
+      expect(form).toContain(`name="${name}"`);
+    }
+    // PAGE_NOW in Pacific.
+    expect(form).toMatch(/name="suspendedOn"[^>]*max="2026-10-05"/);
+    expect(form).toMatch(/name="suspendedOn"[^>]*value="2026-10-05"/);
+    expect(form).toMatch(/<textarea[^>]*maxlength="500"[^>]*required/);
+    expect(res.text.indexOf('Add a suspension')).toBeLessThan(
+      res.text.indexOf('aria-label="Suspension records"'),
+    );
+  });
+
+  it('a Moderator sees no form', async () => {
+    const { get } = await addSetup(false);
+    const res = await get(PAGE);
+    expect(addForm(res.text)).toBe('');
+    expect(res.text).not.toContain('Add a suspension');
+  });
+
+  it('POST: a Moderator or an unreachable Discord is refused before any lookup or write', async () => {
+    for (const [leader, code] of [
+      [false, 'not-leadership'],
+      [new Error('discord down'), 'leadership-unavailable'],
+    ] as const) {
+      // eslint-disable-next-line no-await-in-loop -- one app at a time
+      const { post, suspensionActions } = await addSetup(leader);
+      for (const path of [ADD, PAGE]) {
+        // eslint-disable-next-line no-await-in-loop
+        const res = await post(path, FORM);
+        expect(res.status).toBe(303);
+        expect(res.headers.location).toBe(
+          `/dashboard/suspensions?added=${code}`,
+        );
+      }
+      expect(suspensionActions.review).not.toHaveBeenCalled();
+      expect(suspensionActions.add).not.toHaveBeenCalled();
+    }
+  });
+
+  it('POST: a bad CSRF token, a foreign Origin or a cross-site fetch is refused', async () => {
+    const { post, suspensionActions, isLeadership } = await addSetup(true);
+    for (const path of [ADD, PAGE]) {
+      // eslint-disable-next-line no-await-in-loop
+      const badToken = await post(path, { ...FORM, _csrf: 'nope' });
+      expect(badToken.status).toBe(403);
+      // eslint-disable-next-line no-await-in-loop
+      const foreign = await post(path, FORM, {
+        Origin: 'https://evil.example',
+      });
+      expect(foreign.status).toBe(403);
+      // eslint-disable-next-line no-await-in-loop
+      const crossSite = await post(path, FORM, {
+        Origin: ORIGIN,
+        'Sec-Fetch-Site': 'cross-site',
+      });
+      expect(crossSite.status).toBe(403);
+    }
+    expect(isLeadership).not.toHaveBeenCalled();
+    expect(suspensionActions.review).not.toHaveBeenCalled();
+    expect(suspensionActions.add).not.toHaveBeenCalled();
+  });
+
+  it('review: shows Meetup’s name escaped, the dates and a confirm form carrying the fields', async () => {
+    const review = vi.fn(async () => ({
+      code: 'review' as const,
+      review: REVIEW,
+    }));
+    const { post } = await addSetup(true, { review });
+    const res = await post(ADD, { ...FORM, actor: '999999999999999999' });
+    expect(res.status).toBe(200);
+    expect(review).toHaveBeenCalledWith({
+      // The signed-in user, never the form's actor field.
+      actor: '123456789012345678',
+      leadershipConfirmed: true,
+      ...FORM,
+    });
+    const text = words(res.text);
+    expect(text).toContain('Check this suspension');
+    expect(text).toContain('Nothing has been recorded yet.');
+    expect(res.text).toContain('Ann &lt;b&gt;');
+    expect(res.text).not.toContain('Ann <b>');
+    expect(res.text).not.toContain('<i>private</i>');
+    expect(text).toContain('2026-09-28 through 2026-10-27 (30 days)');
+    expect(text).toContain(
+      '0 earlier live suspensions, so the policy length is 30 days.',
+    );
+    const confirm =
+      /<form[^>]*action="\/dashboard\/suspensions"[^>]*>[\s\S]*?<\/form>/.exec(
+        res.text,
+      )?.[0] ?? '';
+    expect(confirm).toContain('name="memberId" value="424242"');
+    expect(confirm).toMatch(/name="durationDays"\s+value="30"/);
+    expect(confirm).toContain('name="suspendedOn" value="2026-09-28"');
+    expect(confirm).toContain('Record suspension');
+  });
+
+  it('review: not a current member, an off-policy length, a conflict or a ban', async () => {
+    const cases: [Partial<SuspensionReview>, string, boolean][] = [
+      [
+        { memberName: undefined },
+        'Meetup does not list member 424242 as a current member of the group.',
+        true,
+      ],
+      [
+        { durationDays: 90 },
+        '90 days is not the policy length. It will be recorded as typed and flagged in the moderation log.',
+        true,
+      ],
+      [
+        {
+          conflict: {
+            id: 9,
+            from: '2026-09-20',
+            through: '2026-10-19',
+            covers: true,
+          },
+        },
+        'This member already has suspension #9, 2026-09-20 through 2026-10-19, which covers 2026-09-28.',
+        false,
+      ],
+      [
+        {
+          conflict: {
+            id: 9,
+            from: '2026-10-01',
+            through: '2026-10-30',
+            covers: false,
+          },
+        },
+        'These days would overlap suspension #9, 2026-10-01 through 2026-10-30.',
+        false,
+      ],
+      [{ banned: true }, 'This member has an active ban', false],
+    ];
+    for (const [patch, sentence, canRecord] of cases) {
+      const review = vi.fn(async () => ({
+        code: 'review' as const,
+        review: { ...REVIEW, ...patch },
+      }));
+      // eslint-disable-next-line no-await-in-loop
+      const { post } = await addSetup(true, { review });
+      // eslint-disable-next-line no-await-in-loop
+      const res = await post(ADD, FORM);
+      expect(words(res.text)).toContain(sentence);
+      expect(res.text.includes('Record suspension</button>'), sentence).toBe(
+        canRecord,
+      );
+    }
+  });
+
+  it('review: a refused form comes back filled in with its notice', async () => {
+    const review = vi.fn(async () => ({ code: 'notes-required' as const }));
+    const { post } = await addSetup(true, { review });
+    const res = await post(ADD, { ...FORM, memberId: '42"><b>x', notes: '' });
+    expect(res.status).toBe(422);
+    expect(words(res.text)).toContain(
+      'Write the reason in Notes, then try again. Nothing was recorded.',
+    );
+    const form = addForm(res.text);
+    expect(form).toContain('value="42&quot;&gt;&lt;b&gt;x"');
+    expect(form).toMatch(/name="suspendedOn"[^>]*value="2026-09-28"/);
+    expect(res.text).not.toContain('"><b>x');
+  });
+
+  it('review: Meetup unavailable is a 503 with nothing recorded', async () => {
+    const review = vi.fn(async () => ({ code: 'lookup-unavailable' as const }));
+    const { post, suspensionActions } = await addSetup(true, { review });
+    const res = await post(ADD, FORM);
+    expect(res.status).toBe(503);
+    expect(words(res.text)).toContain(
+      'Meetup could not be reached to check who that member id is, so nothing was recorded.',
+    );
+    expect(suspensionActions.add).not.toHaveBeenCalled();
+  });
+
+  it('review: Change something brings the form back filled in, with no lookup', async () => {
+    const { post, suspensionActions } = await addSetup(true);
+    const res = await post(ADD, { ...FORM, edit: '1' });
+    expect(res.status).toBe(200);
+    expect(suspensionActions.review).not.toHaveBeenCalled();
+    expect(addForm(res.text)).toContain('value="424242"');
+    expect(res.text).toContain('Shared a private event link</textarea');
+  });
+
+  it('a repeated field is refused as invalid, before any lookup or write', async () => {
+    const { suspensionActions, raw } = await addSetup(true);
+    for (const path of [ADD, PAGE]) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await raw(path, 'memberId=1&memberId=2&durationDays=30');
+      expect(res.status).toBe(303);
+      expect(res.headers.location).toBe('/dashboard/suspensions?added=invalid');
+    }
+    expect(suspensionActions.review).not.toHaveBeenCalled();
+    expect(suspensionActions.add).not.toHaveBeenCalled();
+  });
+
+  it('record: the session user records, then back to the records with the result', async () => {
+    const add = vi.fn(async () => ({
+      code: 'recorded' as const,
+      recordId: 77,
+    }));
+    const { post, get } = await addSetup(true, { add });
+    const res = await post(PAGE, { ...FORM, actor: '999999999999999999' });
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe(
+      '/dashboard/suspensions?added=recorded&record=77',
+    );
+    expect(add).toHaveBeenCalledWith({
+      actor: '123456789012345678',
+      leadershipConfirmed: true,
+      ...FORM,
+    });
+    const page = await get(String(res.headers.location));
+    expect(words(page.text)).toContain('#77: Suspension recorded');
+  });
+
+  it('record: a refusal is its fixed notice; junk codes and record numbers show nothing', async () => {
+    const add = vi.fn(async () => ({ code: 'already-suspended' as const }));
+    const { post, get } = await addSetup(true, { add });
+    const res = await post(PAGE, FORM);
+    expect(res.headers.location).toBe(
+      '/dashboard/suspensions?added=already-suspended',
+    );
+    expect(words((await get(String(res.headers.location))).text)).toContain(
+      'This member already has a live suspension covering that date. Nothing was recorded.',
+    );
+    const junk = await get(`${PAGE}?added=%3Cb%3Ex&record=%3Cb%3E`);
+    expect(junk.text).not.toContain('<b>');
+    expect(junk.text).not.toContain('class="note attn"');
+    const badId = await get(`${PAGE}?added=recorded&record=1e3`);
+    expect(words(badId.text)).toContain('Suspension recorded');
+    expect(badId.text).not.toContain('#1e3');
+  });
+
+  it('record: a failing or hung service answers error, never a 500', async () => {
+    const add = vi.fn(async () => {
+      throw new Error('pg down');
+    });
+    const { post } = await addSetup(true, { add });
+    const res = await post(PAGE, FORM);
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe('/dashboard/suspensions?added=error');
   });
 });

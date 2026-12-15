@@ -105,7 +105,7 @@ function suspensionTerms(input: {
     suspendedAt: start,
     durationDays: input.days,
   };
-  const endDate = calendarDay(lastSuspendedDay(span as SuspensionRecord));
+  const endDate = calendarDay(lastSuspendedDay(span));
   const fee = input.hostWaiver
     ? ''
     : `Rejoining requires a $${feeDollars(input.priorSuspensions)} admin fee, which you can donate to any Asian ` +

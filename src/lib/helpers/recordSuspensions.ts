@@ -3,7 +3,11 @@
  * Discord handler so the rules are testable: which rows are recorded, which
  * are skipped, and which are recorded but flagged for a moderator to check.
  */
-import { SuspensionRepository } from '../repositories/types.js';
+import {
+  InsertManyOptions,
+  SuspensionRecord,
+  SuspensionRepository,
+} from '../repositories/types.js';
 import { recommendedSuspensionDays } from './noShowReport.js';
 import { ParsedSuspensionRow } from './suspensionCsv.js';
 import { utcDateOnly } from './suspensionList.js';
@@ -13,7 +17,8 @@ export type RecorderRepository = Pick<
   'countSuspensionsBefore' | 'insertMany' | 'listByMemberId'
 >;
 
-export type RecordedSuspension = ParsedSuspensionRow;
+/** A recorded row, with the id the insert gave it. */
+export type RecordedSuspension = ParsedSuspensionRow & { id: number };
 
 export interface SkippedSuspension {
   memberId: string;
@@ -60,6 +65,16 @@ export interface RecordOutcome {
    * under the member lock, so a ban recorded meanwhile is seen.
    */
   banned: FlaggedMember[];
+  /**
+   * Not recorded: a live record of the member already covers one of its
+   * days. Only with `refuseOverlapping` (the dashboard's Add suspension);
+   * the CSV import never sets it.
+   */
+  overlapping: (FlaggedMember & {
+    suspendedAt: Date;
+    durationDays: number;
+    existing: SuspensionRecord;
+  })[];
 }
 
 const rowKey = (memberId: string, suspendedAt: Date) =>
@@ -77,6 +92,7 @@ export async function recordCsvRows(
   repo: RecorderRepository,
   rows: ParsedSuspensionRow[],
   knownMembers: Map<string, string>,
+  options: InsertManyOptions = {},
 ): Promise<RecordOutcome> {
   const outcome: RecordOutcome = {
     recorded: [],
@@ -84,14 +100,27 @@ export async function recordCsvRows(
     notInGroup: [],
     durationMismatches: [],
     banned: [],
+    overlapping: [],
   };
   const withNames = rows.map((row) => ({
     ...row,
     memberName: row.memberName ?? knownMembers.get(row.memberId) ?? null,
   }));
 
-  const { inserted, banned } = await repo.insertMany(withNames);
+  const { inserted, banned, overlapping } = await repo.insertMany(
+    withNames,
+    options,
+  );
   const bannedIds = new Set(banned);
+  // Each refusal accounts for exactly one row, as each insert does.
+  const unclaimedOverlaps = new Map<string, SuspensionRecord[]>();
+  for (const { record, existing } of overlapping ?? []) {
+    const key = rowKey(record.memberId, record.suspendedAt);
+    unclaimedOverlaps.set(key, [
+      ...(unclaimedOverlaps.get(key) ?? []),
+      existing,
+    ]);
+  }
   // Each inserted key accounts for exactly one row, so a row repeated within
   // the file is reported as a duplicate rather than recorded twice.
   const unclaimed = new Map(
@@ -114,6 +143,18 @@ export async function recordCsvRows(
       continue;
     }
     const key = rowKey(row.memberId, row.suspendedAt);
+    const overlap = unclaimedOverlaps.get(key)?.shift();
+    if (overlap !== undefined) {
+      outcome.overlapping.push({
+        memberId: row.memberId,
+        memberName: row.memberName,
+        rowNumber: row.rowNumber,
+        suspendedAt: row.suspendedAt,
+        durationDays: row.durationDays,
+        existing: overlap,
+      });
+      continue;
+    }
     const insertedId = unclaimed.get(key);
     if (insertedId === undefined) {
       outcome.duplicates.push({
@@ -132,7 +173,7 @@ export async function recordCsvRows(
       id: insertedId,
       durationDays: row.durationDays,
     });
-    outcome.recorded.push(row);
+    outcome.recorded.push({ ...row, id: insertedId });
     if (!knownMembers.has(row.memberId)) {
       outcome.notInGroup.push({
         memberId: row.memberId,
@@ -147,7 +188,12 @@ export async function recordCsvRows(
     );
     const expectedDays = recommendedSuspensionDays(priorCount);
     if (row.durationDays !== expectedDays) {
-      outcome.durationMismatches.push({ ...row, expectedDays, priorCount });
+      outcome.durationMismatches.push({
+        ...row,
+        id: insertedId,
+        expectedDays,
+        priorCount,
+      });
     }
   }
   // Look up what each duplicate collided with, so a row whose duration
@@ -222,8 +268,14 @@ export function formatRecordSummary(outcome: RecordOutcome): {
   content: string;
   body: string;
 } {
-  const { recorded, duplicates, notInGroup, durationMismatches, banned } =
-    outcome;
+  const {
+    recorded,
+    duplicates,
+    notInGroup,
+    durationMismatches,
+    banned,
+    overlapping,
+  } = outcome;
   const differing = duplicates.filter(differsFromFile).length;
   const repeats = duplicates.filter((d) => d.repeatsRow !== undefined).length;
   const counts = [
@@ -237,6 +289,9 @@ export function formatRecordSummary(outcome: RecordOutcome): {
         } to check`
       : '',
     banned.length ? `${banned.length} refused: member is banned` : '',
+    overlapping.length
+      ? `${overlapping.length} refused: overlaps a live suspension`
+      : '',
   ].filter(Boolean);
   const result = `Recorded ${recorded.length} suspension(s)${
     counts.length ? ` (${counts.join(', ')})` : ''
@@ -297,6 +352,20 @@ export function formatRecordSummary(outcome: RecordOutcome): {
       `Refused — the member has an active ban (${banned.length}):`,
       ...banned.map(
         (b) => `- member ${b.memberId} is banned${rowSuffix(b.rowNumber)}`,
+      ),
+    );
+  }
+  if (overlapping.length) {
+    sections.push(
+      '',
+      `Refused — overlaps a live suspension of the same member (${overlapping.length}):`,
+      ...overlapping.map(
+        (o) =>
+          `- ${o.memberId}: ${utcDateOnly(o.suspendedAt)} overlaps #${
+            o.existing.id
+          } (${utcDateOnly(o.existing.suspendedAt)}, ${
+            o.existing.durationDays
+          } days)${rowSuffix(o.rowNumber)}`,
       ),
     );
   }
