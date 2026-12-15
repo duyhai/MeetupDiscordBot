@@ -516,9 +516,9 @@ table.tl-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip
 @media (max-width:1023.98px){table.tl-table{margin-top:var(--s2)}}
 p.tl-more,p.tl-newer{margin:var(--s3) 0}
 :root[data-palette="quiet"] h3.tl-year-head,:root[data-palette="quiet"] h4.tl-month-head{background:var(--bg)}
-dl.verify-summary{display:grid;grid-template-columns:max-content 1fr;gap:var(--s1) var(--s4);margin:var(--s3) 0}
-dl.verify-summary dt{font-weight:600;color:var(--muted)}
-dl.verify-summary dd{margin:0;overflow-wrap:anywhere}
+dl.verify-summary,dl.facts{display:grid;grid-template-columns:max-content 1fr;gap:var(--s1) var(--s4);margin:var(--s3) 0}
+dl.verify-summary dt,dl.facts dt{font-weight:600;color:var(--muted)}
+dl.verify-summary dd,dl.facts dd{margin:0;overflow-wrap:anywhere}
 table.cal-grid{table-layout:fixed;width:100%;min-width:560px}
 table.cal-grid th{text-align:center}
 td.cal{vertical-align:top;height:76px;padding:var(--s1) var(--s2);font-size:var(--t-sm);white-space:normal;

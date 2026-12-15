@@ -31,6 +31,11 @@ import {
   uploadBanPhoto,
 } from '../lib/bans/service.js';
 import { PostgresSuspensionRepository } from '../lib/repositories/postgresSuspensionRepository.js';
+import {
+  AddSuspensionDeps,
+  recordSuspensionFromForm,
+  reviewSuspension,
+} from '../lib/suspensions/add.js';
 import { editSuspensionDate } from '../lib/suspensions/dateEdit.js';
 import { PostgresPromotedHostRepository } from '../lib/repositories/postgresPromotedHostRepository.js';
 import { PostgresEventAuditRepository } from '../lib/repositories/postgresEventAuditRepository.js';
@@ -244,12 +249,7 @@ function banActions(
     isLeadership,
     // A blank Name on Add ban: the member's name from the group roster
     // (current members only; someone already removed stays blank).
-    meetupMemberName: async (memberId) =>
-      (
-        await withOrganizerMeetup(discordClient, (meetup) =>
-          meetup.getGroupMembersByIds([memberId]),
-        )
-      ).find((m) => String(m.id) === memberId)?.name,
+    meetupMemberName,
   };
   return {
     record: (input) => recordBan(deps, input),
@@ -258,6 +258,27 @@ function banActions(
     uploadPhoto: (input) => uploadBanPhoto(deps, input),
   };
 }
+
+/**
+ * The current group member's Meetup name (undefined when Meetup does not
+ * list them), on the organizer credential as Add ban's name fill. Rejects
+ * when Meetup cannot answer, and Add suspension then records nothing.
+ */
+const meetupMemberName = async (memberId: string) =>
+  (
+    await withOrganizerMeetup(discordClient, (meetup) =>
+      meetup.getGroupMembersByIds([memberId]),
+    )
+  ).find((m) => String(m.id) === memberId)?.name;
+
+/** Add suspension's production deps: the CSV command's repository and the moderation log. */
+const addSuspensionDeps: AddSuspensionDeps = {
+  now: () => new Date(),
+  repository: () => PostgresSuspensionRepository.instance(),
+  bans: () => PostgresBanRepository.instance(),
+  moderationLog: workspaceModerationLog,
+  meetupMemberName,
+};
 
 /**
  * The queue cards' hosted counts: the Discord post's organizer read
@@ -361,6 +382,8 @@ export function dashboardPageDeps(): DashboardPageDeps {
           },
           input,
         ),
+      review: (input) => reviewSuspension(addSuspensionDeps, input),
+      add: (input) => recordSuspensionFromForm(addSuspensionDeps, input),
     },
     bans: () => PostgresBanRepository.instance(),
     identity: () => PostgresIdentityRepository.instance(),

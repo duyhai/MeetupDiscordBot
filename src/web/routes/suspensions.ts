@@ -1,4 +1,4 @@
-import express, { RequestHandler } from 'express';
+import express, { RequestHandler, Response } from 'express';
 import { Logger } from 'tslog';
 
 import { pacificToday, utcDateOnly } from '../../lib/helpers/suspensionList.js';
@@ -12,6 +12,12 @@ import {
   SuspensionPageRow,
   SuspensionState,
 } from '../../lib/repositories/postgresSuspensionRepository.js';
+import {
+  AddSuspensionCode,
+  SUSPENSION_DAYS_MAX,
+  SUSPENSION_NOTES_MAX,
+  SuspensionReview,
+} from '../../lib/suspensions/add.js';
 import {
   DateEditCode,
   FIRST_SUSPENSION_DAY,
@@ -31,6 +37,7 @@ import {
   unavailable,
 } from '../pageKit.js';
 import { PAGE_SIZE, pageNav, parsePage } from '../paging.js';
+import { collapsible } from '../ui/collapsible.js';
 import { confirmModal } from '../ui/modal.js';
 import { bannedTabPath } from './bannedTab.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
@@ -341,6 +348,297 @@ function editDateForm(
   });
 }
 
+/**
+ * Fixed text per Add suspension result (`?added=`, apart from Edit date's
+ * `?result=`). Nothing from the request is echoed but the record number.
+ */
+export const ADD_SUSPENSION_MESSAGES = {
+  recorded:
+    'Suspension recorded and posted to the moderation log. It counts and is listed exactly as one recorded from the CSV.',
+  invalid:
+    'That request could not be understood. Reload the page and try again.',
+  'bad-member-id':
+    'The member id must be the Meetup member number (1 to 20 digits, the number in their Meetup profile link). Nothing was recorded.',
+  'bad-duration': `The length must be a whole number of days from 1 to ${SUSPENSION_DAYS_MAX}. Nothing was recorded.`,
+  'bad-date': `The date must be a real date from ${FIRST_SUSPENSION_DAY} through today. Nothing was recorded.`,
+  'notes-required':
+    'Write the reason in Notes, then try again. Nothing was recorded.',
+  'notes-too-long': `The notes are too long (up to ${SUSPENSION_NOTES_MAX} characters). Nothing was recorded.`,
+  'already-suspended':
+    'This member already has a live suspension covering that date. Nothing was recorded.',
+  overlaps:
+    'Those days overlap a later live suspension of this member. Nothing was recorded.',
+  banned:
+    'This member has an active ban, so no suspension is recorded. If the ban ' +
+    'was a mistake, lift it on the Banned page first. Nothing was recorded.',
+  'lookup-unavailable':
+    'Meetup could not be reached to check who that member id is, so nothing was recorded. Try again in a minute.',
+  error: 'That did not save. Please try again in a minute.',
+  'not-leadership':
+    'Only the 1.5 Leadership Team can record a suspension. Nothing was recorded.',
+  'leadership-unavailable':
+    'Discord could not be reached to check your role. Nothing was recorded; try again in a minute.',
+} as const satisfies Record<
+  AddSuspensionCode | 'error' | 'not-leadership' | 'leadership-unavailable',
+  string
+>;
+
+export type AddSuspensionResult = keyof typeof ADD_SUSPENSION_MESSAGES;
+
+export const isAddSuspensionResult = (
+  code: unknown,
+): code is AddSuspensionResult =>
+  typeof code === 'string' && Object.hasOwn(ADD_SUSPENSION_MESSAGES, code);
+
+/** `?added=` (and, for `recorded`, `?record=` as a record number) as a notice. */
+function addNotice(code: unknown, record: unknown): SafeHtml | '' {
+  if (!isAddSuspensionResult(code)) {
+    return '';
+  }
+  if (code !== 'recorded') {
+    return html`<p class="note attn">${ADD_SUSPENSION_MESSAGES[code]}</p>`;
+  }
+  const id = parseRowId(typeof record === 'string' ? record : undefined);
+  return html`<p class="note info">
+    ${id === undefined ? '' : `#${id}: `}${ADD_SUSPENSION_MESSAGES.recorded}
+  </p>`;
+}
+
+/** '/dashboard/suspensions?added=…[&record=…]'. */
+function addResultPath(code: AddSuspensionResult, recordId?: number): string {
+  const query = new URLSearchParams({ added: code });
+  if (recordId !== undefined && Number.isSafeInteger(recordId)) {
+    query.set('record', String(recordId));
+  }
+  return `${dashboardPath(DASHBOARD_PATHS.suspensions)}?${query.toString()}`;
+}
+
+/** The form's four fields as typed (each a string, or blank). */
+interface AddFormValues {
+  memberId: string;
+  durationDays: string;
+  suspendedOn: string;
+  notes: string;
+}
+
+const ADD_FIELDS = [
+  'memberId',
+  'durationDays',
+  'suspendedOn',
+  'notes',
+] as const;
+
+/** The posted fields as strings; undefined when one came more than once. */
+function addFormValues(
+  body: Record<string, unknown> | undefined,
+): AddFormValues | undefined {
+  if (ADD_FIELDS.some((name) => Array.isArray(body?.[name]))) {
+    return undefined;
+  }
+  const field = (name: (typeof ADD_FIELDS)[number]) => {
+    const value = body?.[name];
+    return typeof value === 'string' ? value : '';
+  };
+  return {
+    memberId: field('memberId'),
+    durationDays: field('durationDays'),
+    suspendedOn: field('suspendedOn'),
+    notes: field('notes'),
+  };
+}
+
+const ADD_TIP =
+  'For a suspension that is not on a no-show workspace card: another rule ' +
+  'broken, a correction, or a ban that should have been a suspension (lift ' +
+  'the ban on the Banned page first). The next page shows who Meetup says ' +
+  'the id is before anything is recorded.';
+
+/** The Add suspension fields, prefilled when the form comes back. */
+function addFormFields(
+  csrf: string,
+  today: string,
+  values: AddFormValues | undefined,
+): SafeHtml {
+  return html`<form
+    class="ban-add"
+    method="post"
+    action="${localUrl(dashboardPath(DASHBOARD_PATHS.suspensionAdd))}"
+  >
+    <input type="hidden" name="_csrf" value="${csrf}" />
+    <p class="muted">${ADD_TIP}</p>
+    <label class="field"
+      >Meetup member id
+      <input
+        name="memberId"
+        inputmode="numeric"
+        pattern="[1-9][0-9]{0,19}"
+        autocomplete="off"
+        value="${values?.memberId ?? ''}"
+        required
+    /></label>
+    <label class="field"
+      >Length in days (the policy is 30 × 2 for each earlier suspension; the
+      next page shows it)
+      <input
+        type="number"
+        name="durationDays"
+        min="1"
+        max="${SUSPENSION_DAYS_MAX}"
+        step="1"
+        value="${values?.durationDays ?? ''}"
+        required
+    /></label>
+    <label class="field"
+      >Suspended on (today unless changed)
+      <input
+        type="date"
+        name="suspendedOn"
+        min="${FIRST_SUSPENSION_DAY}"
+        max="${today}"
+        value="${values?.suspendedOn || today}"
+        required
+    /></label>
+    <label class="field"
+      >Notes (the reason; required)
+      <textarea
+        name="notes"
+        rows="3"
+        maxlength="${SUSPENSION_NOTES_MAX}"
+        required
+      >
+${values?.notes ?? ''}</textarea>
+    </label>
+    <button type="submit">Check the member</button>
+  </form>`;
+}
+
+/** The hidden copy of the checked fields the confirm and edit forms carry. */
+function hiddenFields(csrf: string, r: SuspensionReview): SafeHtml {
+  return html`<input type="hidden" name="_csrf" value="${csrf}" />
+    <input type="hidden" name="memberId" value="${r.memberId}" />
+    <input
+      type="hidden"
+      name="durationDays"
+      value="${String(r.durationDays)}"
+    />
+    <input type="hidden" name="suspendedOn" value="${r.suspendedOn}" />
+    <input type="hidden" name="notes" value="${r.notes}" />`;
+}
+
+/** Why the review cannot be recorded, or undefined when it can. */
+function reviewRefusal(r: SuspensionReview): SafeHtml | undefined {
+  if (r.banned) {
+    return html`<p class="note attn">${ADD_SUSPENSION_MESSAGES.banned}</p>`;
+  }
+  if (r.conflict) {
+    const c = r.conflict;
+    return c.covers
+      ? html`<p class="note attn">
+          This member already has suspension #${c.id}, ${c.from} through
+          ${c.through}, which covers ${r.suspendedOn}. Nothing can be recorded
+          over it; void it first if it is wrong.
+        </p>`
+      : html`<p class="note attn">
+          These days would overlap suspension #${c.id}, ${c.from} through
+          ${c.through}. Shorten the length or change the date.
+        </p>`;
+  }
+  return undefined;
+}
+
+/** The review card: who Meetup says the id is, the dates and the policy check. */
+function reviewBody(r: SuspensionReview, csrf: string): SafeHtml {
+  const refusal = reviewRefusal(r);
+  const editForm = html`<form
+    method="post"
+    action="${localUrl(dashboardPath(DASHBOARD_PATHS.suspensionAdd))}"
+  >
+    ${hiddenFields(csrf, r)}
+    <input type="hidden" name="edit" value="1" />
+    <button type="submit" class="ghost">Change something</button>
+  </form>`;
+  return html`<div class="card">
+    <h1>Check this suspension</h1>
+    <p class="muted">Nothing has been recorded yet.</p>
+    <dl class="facts">
+      <dt>Member</dt>
+      <dd>
+        ${
+          r.memberName === undefined
+            ? html`${memberLink({ id: r.memberId, name: `Member ${r.memberId}` })}
+                <p class="note attn">
+                  Meetup does not list member ${r.memberId} as a current member
+                  of the group. Have they left, or is the id mistyped? It can
+                  still be recorded (as the CSV import does), and the moderation
+                  log will flag it.
+                </p>`
+            : html`${memberLink({ id: r.memberId, name: r.memberName })}
+              (${r.memberId})`
+        }
+      </dd>
+      <dt>Suspended</dt>
+      <dd>${r.suspendedOn} through ${r.lastDay} (${r.durationDays} days)</dd>
+      <dt>Policy</dt>
+      <dd>
+        ${r.priorCount} earlier live suspension${r.priorCount === 1 ? '' : 's'},
+        so the policy length is ${r.expectedDays} days.
+        ${
+          r.expectedDays === r.durationDays
+            ? ''
+            : html`<p class="note attn">
+                ${r.durationDays} days is not the policy length. It will be
+                recorded as typed and flagged in the moderation log.
+              </p>`
+        }
+      </dd>
+      <dt>Notes</dt>
+      <dd>${memberText(r.notes)}</dd>
+    </dl>
+    ${
+      refusal ??
+      html`<form
+        method="post"
+        action="${localUrl(dashboardPath(DASHBOARD_PATHS.suspensions))}"
+      >
+        ${hiddenFields(csrf, r)}
+        <button type="submit">Record suspension</button>
+      </form>`
+    }
+    ${editForm}
+    <p>
+      <a href="${localUrl(dashboardPath(DASHBOARD_PATHS.suspensions))}"
+        >Cancel</a
+      >
+    </p>
+  </div>`;
+}
+
+/** The Add suspension page on its own: the form again, with a notice. */
+function addFormPage(
+  res: Response,
+  view: {
+    today: string;
+    values: AddFormValues | undefined;
+    notice: SafeHtml | '';
+    status: number;
+  },
+): void {
+  dashboardPage(res, {
+    title: 'Add a suspension',
+    status: view.status,
+    body: html`<div class="card">
+      <h1>Add a suspension</h1>
+      ${view.notice}
+      ${addFormFields(dashboardLocals(res).session.csrfToken, view.today, view.values)}
+      <p>
+        <a href="${localUrl(dashboardPath(DASHBOARD_PATHS.suspensions))}"
+          >Cancel</a
+        >
+      </p>
+    </div>`,
+  });
+}
+
 type SuspensionRouteDeps = Pick<
   DashboardPageDeps,
   'now' | 'suspensions' | 'isLeadership' | 'staffNames' | 'suspensionActions'
@@ -348,6 +646,13 @@ type SuspensionRouteDeps = Pick<
 
 /** How long Edit date's service call may run before the route answers 'error'. */
 export const DATE_EDIT_DEADLINE_MS = 20_000;
+
+/**
+ * How long each Add suspension step may run before the route answers
+ * 'error' (its Meetup read is bounded at 5 s inside). A call still running
+ * is left to finish or fail: its transaction commits or rolls back whole.
+ */
+export const ADD_SUSPENSION_DEADLINE_MS = 20_000;
 
 export function registerSuspensionRoutes(
   router: express.Router,
@@ -426,7 +731,17 @@ export function registerSuspensionRoutes(
       title: 'Suspension records',
       body: html`<div class="card">
         <h1>Suspension records</h1>
-        ${dateEditNotice(req.query.result)} ${tabs(state, counts)}
+        ${dateEditNotice(req.query.result)}
+        ${addNotice(req.query.added, req.query.record)}
+        ${
+          leader
+            ? collapsible({
+                summary: 'Add a suspension',
+                body: addFormFields(csrf, today, undefined),
+              })
+            : ''
+        }
+        ${tabs(state, counts)}
         ${
           state === 'active'
             ? html`<p class="muted">
@@ -453,6 +768,121 @@ export function registerSuspensionRoutes(
         })}
       </div>`,
     });
+  }) as RequestHandler);
+
+  /**
+   * The live 1.5 Leadership Team check every Add suspension POST starts
+   * with. True when the request may go on; otherwise it has answered.
+   */
+  async function leaderOrBack(res: Response): Promise<boolean> {
+    const { session } = dashboardLocals(res);
+    const answer = await leadershipOf(deps.isLeadership, session.userId);
+    if (answer === 'leader') {
+      return true;
+    }
+    res.redirect(
+      303,
+      addResultPath(
+        answer === 'not-leader' ? 'not-leadership' : 'leadership-unavailable',
+      ),
+    );
+    return false;
+  }
+
+  /** A service call under ADD_SUSPENSION_DEADLINE_MS; a throw or timeout is undefined (logged by class only). */
+  async function call<T>(fn: () => Promise<T>): Promise<T | undefined> {
+    try {
+      return await withDeadline(ADD_SUSPENSION_DEADLINE_MS, fn);
+    } catch (error: unknown) {
+      logger.warn(
+        `Dashboard add suspension failed: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+      return undefined;
+    }
+  }
+
+  // POST /dashboard/suspensions/add: step one, the review. Writes nothing;
+  // a refused form comes back filled in, with its notice. CSRF, Origin,
+  // Sec-Fetch-Site and the per-user rate limit are the router's
+  // unsafe-method guard.
+  router.post(DASHBOARD_PATHS.suspensionAdd, (async (req, res) => {
+    if (!(await leaderOrBack(res))) {
+      return;
+    }
+    const body = req.body as Record<string, unknown> | undefined;
+    const values = addFormValues(body);
+    if (values === undefined || Array.isArray(body?.edit)) {
+      res.redirect(303, addResultPath('invalid'));
+      return;
+    }
+    const today = pacificToday(deps.now());
+    if (body?.edit === '1') {
+      addFormPage(res, { today, values, notice: '', status: 200 });
+      return;
+    }
+    const { session } = dashboardLocals(res);
+    const result = await call(() =>
+      deps.suspensionActions.review({
+        // Always the session's user, never a form field.
+        actor: session.userId,
+        leadershipConfirmed: true,
+        ...values,
+      }),
+    );
+    if (result === undefined) {
+      addFormPage(res, {
+        today,
+        values,
+        notice: html`<p class="note attn">${ADD_SUSPENSION_MESSAGES.error}</p>`,
+        status: 503,
+      });
+      return;
+    }
+    if (!('review' in result)) {
+      addFormPage(res, {
+        today,
+        values,
+        notice: html`<p class="note attn">
+          ${ADD_SUSPENSION_MESSAGES[result.code]}
+        </p>`,
+        status: result.code === 'lookup-unavailable' ? 503 : 422,
+      });
+      return;
+    }
+    dashboardPage(res, {
+      title: 'Check this suspension',
+      body: reviewBody(result.review, session.csrfToken),
+    });
+  }) as RequestHandler);
+
+  // POST /dashboard/suspensions: step two, record it (the same checks
+  // again, then recordCsvRows under the member lock), then back to the
+  // records with the result.
+  router.post(DASHBOARD_PATHS.suspensions, (async (req, res) => {
+    if (!(await leaderOrBack(res))) {
+      return;
+    }
+    const values = addFormValues(
+      req.body as Record<string, unknown> | undefined,
+    );
+    if (values === undefined) {
+      res.redirect(303, addResultPath('invalid'));
+      return;
+    }
+    const { session } = dashboardLocals(res);
+    const result = await call(() =>
+      deps.suspensionActions.add({
+        actor: session.userId,
+        leadershipConfirmed: true,
+        ...values,
+      }),
+    );
+    res.redirect(
+      303,
+      result === undefined
+        ? addResultPath('error')
+        : addResultPath(result.code, result.recordId),
+    );
   }) as RequestHandler);
 
   // POST /dashboard/suspensions/:id/date: Leadership's date fix. CSRF,

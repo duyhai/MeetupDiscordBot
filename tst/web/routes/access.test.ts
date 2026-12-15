@@ -104,6 +104,10 @@ const EXPECTED_UNSAFE_ALLOWED: Record<string, number> = {
   'POST /bans/:id/lift': 303,
   // A fake Leadership check says no: refused, back to the records.
   'POST /suspensions/:id/date': 303,
+  // Add suspension: refused or recorded, back to the records; the review of
+  // an empty form comes back refused (the fake answers 'invalid').
+  'POST /suspensions': 303,
+  'POST /suspensions/add': 422,
   'POST /bans/:id/photo': 303,
   // A fake Leadership check says no: refused, back to the queue.
   'POST /hosts/requests/:id/:action': 303,

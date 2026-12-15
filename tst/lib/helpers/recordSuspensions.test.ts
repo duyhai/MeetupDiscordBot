@@ -288,6 +288,7 @@ describe('recordCsvRows', () => {
 
 describe('formatRecordSummary', () => {
   const alice = {
+    id: 1,
     memberId: '100',
     memberName: 'Alice',
     suspendedAt: sept1,
@@ -300,7 +301,7 @@ describe('formatRecordSummary', () => {
     const summary = formatRecordSummary({
       recorded: [
         alice,
-        { ...alice, memberId: '999', memberName: null, rowNumber: 7 },
+        { ...alice, id: 2, memberId: '999', memberName: null, rowNumber: 7 },
       ],
       duplicates: [
         {
@@ -314,6 +315,7 @@ describe('formatRecordSummary', () => {
       notInGroup: [{ memberId: '999', memberName: null, rowNumber: 7 }],
       durationMismatches: [{ ...alice, expectedDays: 60, priorCount: 1 }],
       banned: [],
+      overlapping: [],
     });
 
     expect(summary.content).toBe(
@@ -336,6 +338,7 @@ describe('formatRecordSummary', () => {
       notInGroup: [],
       durationMismatches: [],
       banned: [],
+      overlapping: [],
     });
 
     expect(summary.body).toContain('2026-09-01');

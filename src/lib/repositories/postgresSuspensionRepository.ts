@@ -11,6 +11,7 @@ import {
   inDashboardTransaction,
 } from './dashboardPool.js';
 import {
+  InsertManyOptions,
   InsertManyResult,
   SuspensionInsert,
   SuspensionRecord,
@@ -179,6 +180,19 @@ export const BANS_TABLE_PRESENT_SQL = `SELECT to_regclass('member_bans') IS NOT 
 /** The batch's members with an active (unlifted) ban; a lifted ban does not block. */
 export const ACTIVE_BANNED_SQL = `SELECT DISTINCT member_id FROM member_bans
   WHERE lifted_at IS NULL AND member_id = ANY($1::text[]) ORDER BY member_id`;
+
+/**
+ * The member's earliest live record sharing a day with $2 (UTC midnight)
+ * for $3 days: never two live suspensions over the same day.
+ */
+export const OVERLAPPING_SQL = `SELECT * FROM suspension_records s
+  WHERE s.member_id = $1 AND s.voided_at IS NULL
+    AND (s.suspended_at AT TIME ZONE 'UTC')::date
+        <= ($2::timestamptz AT TIME ZONE 'UTC')::date + $3::int - 1
+    AND (s.suspended_at AT TIME ZONE 'UTC')::date + s.duration_days - 1
+        >= ($2::timestamptz AT TIME ZONE 'UTC')::date
+  ORDER BY s.suspended_at, s.id
+  LIMIT 1`;
 
 /** A pool or a checked-out client: the SQL below runs the same on either. */
 export type Queryable = Pick<pg.PoolClient, 'query'>;
@@ -463,7 +477,10 @@ export class PostgresSuspensionRepository implements SuspensionRepository {
    * ban committed while this waited is seen; a banned member's rows are
    * refused and the rest of the batch is inserted (Hai, 2026-10-22).
    */
-  async insertMany(records: SuspensionInsert[]): Promise<InsertManyResult> {
+  async insertMany(
+    records: SuspensionInsert[],
+    options: InsertManyOptions = {},
+  ): Promise<InsertManyResult> {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
@@ -494,9 +511,23 @@ export class PostgresSuspensionRepository implements SuspensionRepository {
           : [];
       const refused = new Set(banned);
       const inserted: SuspensionRecord[] = [];
+      const overlapping: NonNullable<InsertManyResult['overlapping']> = [];
       for (const record of records) {
         if (refused.has(record.memberId)) {
           continue;
+        }
+        if (options.refuseOverlapping === true) {
+          // Under the member lock, so a record committed meanwhile is seen.
+          // eslint-disable-next-line no-await-in-loop
+          const hit = await client.query<SuspensionRow>(OVERLAPPING_SQL, [
+            record.memberId,
+            record.suspendedAt,
+            record.durationDays,
+          ]);
+          if (hit.rows[0]) {
+            overlapping.push({ record, existing: toRecord(hit.rows[0]) });
+            continue;
+          }
         }
         // eslint-disable-next-line no-await-in-loop
         const row = await insertSuspensionInTx(client, record);
@@ -505,7 +536,9 @@ export class PostgresSuspensionRepository implements SuspensionRepository {
         }
       }
       await client.query('COMMIT');
-      return { inserted, banned };
+      return options.refuseOverlapping === true
+        ? { inserted, banned, overlapping }
+        : { inserted, banned };
     } catch (error) {
       await client.query('ROLLBACK');
       throw error;

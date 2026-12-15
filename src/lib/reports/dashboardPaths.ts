@@ -23,6 +23,7 @@ export const DASHBOARD_PATHS = {
   noShowHistoryMember: '/no-show-history/members/:memberId',
   suspensions: '/suspensions',
   suspensionDate: '/suspensions/:id/date',
+  suspensionAdd: '/suspensions/add',
   bans: '/bans',
   banImport: '/bans/import',
   banLift: '/bans/:id/lift',

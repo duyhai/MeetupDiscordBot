@@ -69,6 +69,21 @@ export interface InsertManyResult {
   inserted: SuspensionRecord[];
   /** Distinct member ids with an active (unlifted) ban: refused, not inserted. */
   banned: string[];
+  /**
+   * With `refuseOverlapping`: the records not inserted because a live record
+   * of the same member already covers one of their days, each with the
+   * earliest such record. Absent otherwise.
+   */
+  overlapping?: { record: SuspensionInsert; existing: SuspensionRecord }[];
+}
+
+export interface InsertManyOptions {
+  /**
+   * Refuse a record whose days overlap a live record of the same member
+   * (checked under the member lock, as the workspace's record and the date
+   * edit do). The CSV import leaves it off and keeps its own rules.
+   */
+  refuseOverlapping?: boolean;
 }
 
 export interface SuspensionRepository {
@@ -85,7 +100,10 @@ export interface SuspensionRepository {
    * inserted (duplicates are silently skipped) and the distinct member ids
    * with an active ban, none of whose rows were inserted.
    */
-  insertMany(records: SuspensionInsert[]): Promise<InsertManyResult>;
+  insertMany(
+    records: SuspensionInsert[],
+    options?: InsertManyOptions,
+  ): Promise<InsertManyResult>;
   /**
    * How many suspensions the member had strictly before `before` -- the
    * "prior suspensions" that double the next penalty. Deliberately takes a
