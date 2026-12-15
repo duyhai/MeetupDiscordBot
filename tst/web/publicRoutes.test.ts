@@ -4,6 +4,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import app from '../../src/app.js';
 import {
   APP_ORIGINS,
+  COMMUNITY_RULES_URL,
+  COMMUNITY_WIKI_URL,
+  GUEST_HOST_GUIDE_URL,
   LEGACY_APP_ORIGIN,
   NO_SHOW_APPEAL_URL,
   NO_SHOW_POLICY_URL,
@@ -75,6 +78,53 @@ describe('short links', () => {
     expect(appeal.headers.location).toBe(NO_SHOW_APPEAL_URL);
   });
 
+  it('/wiki, /rules and /guest-host 302 to their Notion pages', async () => {
+    const targets: Record<string, string> = {
+      '/wiki': COMMUNITY_WIKI_URL,
+      '/rules': COMMUNITY_RULES_URL,
+      '/guest-host': GUEST_HOST_GUIDE_URL,
+    };
+    expect(COMMUNITY_WIKI_URL).toBe(
+      'https://15genasian.notion.site/1-5-Community-Wiki-e9fc71cb71324c00a4115f595d16b7a9',
+    );
+    expect(COMMUNITY_RULES_URL).toBe(
+      'https://15genasian.notion.site/Community-Rules-b2ae9756fac6452480473b4736c559fd',
+    );
+    expect(GUEST_HOST_GUIDE_URL).toBe(
+      'https://15genasian.notion.site/Guide-to-Hosting-00727b5297f94894bbf9f6f5142872d3',
+    );
+    const entries = Object.entries(targets);
+    const responses = await Promise.all(
+      entries.map(([path]) => http.get(path).set('Host', MAIN_HOST)),
+    );
+    responses.forEach((res, i) => {
+      const [path, target] = entries[i];
+      expect(res.status, path).toBe(302);
+      expect(res.headers.location, path).toBe(target);
+    });
+  });
+
+  it('/wiki, /rules and /guest-host pass no query on', async () => {
+    const paths = ['/wiki', '/rules', '/guest-host'];
+    const responses = await Promise.all(
+      paths.map((path) =>
+        http
+          .get(`${path}?next=https://evil.example&utm=x`)
+          .set('Host', MAIN_HOST),
+      ),
+    );
+    responses.forEach((res, i) => {
+      expect(res.status, paths[i]).toBe(302);
+      expect(res.headers.location, paths[i]).not.toContain('?');
+      expect(res.headers.location, paths[i]).not.toContain('evil');
+    });
+  });
+
+  it('/host is still the host area, not the hosting guide', async () => {
+    const res = await http.get('/host').set('Host', MAIN_HOST);
+    expect(res.headers.location ?? '').not.toBe(GUEST_HOST_GUIDE_URL);
+  });
+
   it('pass no query on and set no cookie', async () => {
     const res = await http
       .get('/noshow?next=https://evil.example&utm=x')
@@ -90,7 +140,8 @@ describe('short links', () => {
     );
     expect((await http.get('/NoShow')).status).toBe(404);
     expect((await http.post('/noshow')).status).toBe(404);
-    expect((await http.get('/rules')).status).toBe(404);
+    expect((await http.get('/Rules')).status).toBe(404);
+    expect((await http.get('/faq')).status).toBe(404);
   });
 });
 
