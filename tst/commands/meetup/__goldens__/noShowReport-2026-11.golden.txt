@@ -71,7 +71,7 @@ member_id,member_name,duration_days,suspended_at,notes
       "inline": true
     },
     {
-      "name": "No action needed",
+      "name": "Already suspended",
       "value": "0",
       "inline": true
     },

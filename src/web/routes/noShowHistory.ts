@@ -7,6 +7,13 @@ import {
   memberHistoryPath,
   monthPath,
 } from '../../lib/reports/dashboardPaths.js';
+import {
+  CLEARED_EXPLAINER,
+  CLEARED_HEADING,
+  TOO_OLD_EXPLAINER,
+  TOO_OLD_HEADING,
+  splitCleared,
+} from '../../lib/helpers/noShowReport.js';
 import { noShowsMissing } from '../../lib/reports/meetupMonth.js';
 import {
   Period,
@@ -20,6 +27,7 @@ import {
   EventRef,
   MemberRef,
   NoShowCasePayload,
+  NoShowClearedPayload,
   NoShowPayload,
 } from '../../lib/reports/types.js';
 import { MemberNoShowMonth } from '../../lib/repositories/postgresReportSnapshotRepository.js';
@@ -79,7 +87,11 @@ const isCase = (c: unknown): boolean =>
   isArrayOf(c.counted, isCountedEvent) &&
   isSince(c.since);
 
-const isCleared = (c: unknown): boolean => isObject(c) && isObject(c.member);
+/** `events` is optional: snapshots built before it was stored have none. */
+const isCleared = (c: unknown): boolean =>
+  isObject(c) &&
+  isObject(c.member) &&
+  (c.events === undefined || isArrayOf(c.events, isCountedEvent));
 
 /**
  * A stored payload this page can render; anything else is the 503 page,
@@ -270,14 +282,50 @@ function shortList<T>(
     ${more > 0 ? html`<p class="muted">and ${more} more</p>` : ''}`;
 }
 
-/** The command's wording: the suspension day, else "older than 12 months". */
-const clearedRow = (c: NoShowPayload['cleared'][number]): SafeHtml => {
+/** No-shows on one line, each as the cases list them: "<event> (<date>), ...". */
+function inlineEvents(events: EventRef[]): SafeHtml {
+  return html`${events.map(
+    (e, i) =>
+      html`${i > 0 ? ', ' : ''}${eventLink(e)}
+        <span class="muted">(${pacificDate(e.dateTime)})</span>`,
+  )}`;
+}
+
+/**
+ * The cleared entry's no-shows: none for a snapshot built before they were
+ * stored. The History page reads the entry unchecked, so an event without a
+ * string date is dropped rather than shown with a wrong one.
+ */
+function clearedEvents(c: Pick<NoShowClearedPayload, 'events'>): EventRef[] {
+  return Array.isArray(c.events) ? c.events.filter(isCountedEvent) : [];
+}
+
+/**
+ * The command's wording: "<name> · History · suspended <day> for: <events>"
+ * in the suspended group, "<name> · History · <events>" in the too-old one.
+ */
+const clearedRow = (c: NoShowClearedPayload): SafeHtml => {
   const day = asText(c.lastSuspendedDay);
-  return html`${memberCell(c.member)}
-    <span class="muted"
-      >${day ? `suspended ${day}` : 'older than 12 months'}</span
-    >`;
+  const history = memberHistoryLink(c.member.id);
+  const events = clearedEvents(c);
+  const list = events.length > 0 ? inlineEvents(events) : '';
+  return html`${memberLink(c.member)}${
+    history ? html` · <a href="${history}">History</a>` : ''
+  }${
+    day
+      ? html` · suspended ${day}${events.length > 0 ? ' for: ' : ''}${list}`
+      : events.length > 0
+        ? html` · ${list}`
+        : ''
+  }`;
 };
+
+/** "N already suspended", plus " · N too old to count" when there are any. */
+function clearedCounts(suspended: number, tooOld: number): string {
+  return `${suspended} already suspended${
+    tooOld > 0 ? ` · ${tooOld} too old to count` : ''
+  }`;
+}
 
 const departedRow = (m: MemberRef): SafeHtml => memberCell(m);
 
@@ -286,19 +334,34 @@ function evidence(value: unknown): AttendanceEvidence | undefined {
   return isObject(value) ? (value as unknown as AttendanceEvidence) : undefined;
 }
 
+/**
+ * A cleared month's status: "Already suspended on <day> for these no-shows"
+ * (or "More than 12 months old"), then the month's no-shows when stored.
+ */
+function clearedStatus(cleared: Partial<NoShowClearedPayload>): SafeHtml {
+  const day = asText(cleared.lastSuspendedDay);
+  const events = clearedEvents(cleared);
+  const label = day
+    ? `Already suspended on ${day} for these no-shows`
+    : 'More than 12 months old';
+  return events.length > 0
+    ? html`${label}: ${countedList(events)}`
+    : html`${label}`;
+}
+
 /** One month's status for one member, from their own row. */
-function memberStatus(row: MemberNoShowMonth): string {
-  const labels: string[] = [];
+function memberStatus(row: MemberNoShowMonth): SafeHtml {
+  const labels: SafeHtml[] = [];
   if (isObject(row.noShowCase)) {
-    labels.push(classificationLabel(row.noShowCase));
+    labels.push(html`${classificationLabel(row.noShowCase)}`);
   }
-  if (row.cleared) {
-    labels.push('No action needed — no-shows no longer count');
+  if (isObject(row.cleared)) {
+    labels.push(clearedStatus(row.cleared));
   }
   if (row.departed) {
-    labels.push('Left the group');
+    labels.push(html`Left the group`);
   }
-  return labels.join('; ');
+  return html`${labels.map((label, i) => html`${i > 0 ? '; ' : ''}${label}`)}`;
 }
 
 function memberCounted(row: MemberNoShowMonth): EventRef[] {
@@ -350,7 +413,7 @@ export function registerNoShowHistoryRoutes(
                 <th>Members</th>
                 <th>Warnings</th>
                 <th>Suspension candidates</th>
-                <th>Cleared</th>
+                <th>Already suspended</th>
                 <th>Left the group</th>
                 <th>Note</th>
               </tr>
@@ -373,7 +436,13 @@ export function registerNoShowHistoryRoutes(
                   <td data-label="Suspension candidates">
                     ${count(s.suspensionCandidates)}
                   </td>
-                  <td data-label="Cleared">${count(s.cleared)}</td>
+                  <td data-label="Already suspended">
+                    ${clearedCounts(
+                      // Older snapshots have no split: all count as suspended.
+                      Math.max(0, count(s.cleared) - count(s.clearedTooOld)),
+                      count(s.clearedTooOld),
+                    )}
+                  </td>
                   <td data-label="Left the group">${count(s.departed)}</td>
                   <td data-label="Note">
                     ${missing ? 'No no-shows recorded' : ''}
@@ -424,7 +493,11 @@ export function registerNoShowHistoryRoutes(
     const caseName = rows.find(
       (r) => isObject(r.noShowCase) && isObject(r.noShowCase.member),
     )?.noShowCase?.member.name;
-    const name = asText(caseName) || `Member ${memberId}`;
+    const clearedName = rows.find(
+      (r) => isObject(r.cleared) && isObject(r.cleared.member),
+    )?.cleared?.member.name;
+    const name =
+      asText(caseName) || asText(clearedName) || `Member ${memberId}`;
     const path = memberHistoryPath(memberId);
     if (path === undefined) {
       notFound(res);
@@ -542,6 +615,8 @@ export function registerNoShowHistoryRoutes(
       string,
       unknown
     >;
+    // From the entries, not the summary: older snapshots store no split.
+    const cleared = splitCleared(payload.cleared);
     dashboardPage(res, {
       title: `No-show history ${label}`,
       body: html`<div class="card">
@@ -555,7 +630,8 @@ export function registerNoShowHistoryRoutes(
           <p>
             ${count(s.noShows)} no-show RSVPs · ${count(s.members)} members ·
             ${count(s.warnings)} warnings · ${count(s.suspensionCandidates)}
-            suspension candidates · ${count(s.cleared)} cleared ·
+            suspension candidates ·
+            ${clearedCounts(cleared.suspended.length, cleared.tooOld.length)} ·
             ${count(s.departed)} left the group
           </p>
           ${refresh}
@@ -565,9 +641,19 @@ export function registerNoShowHistoryRoutes(
           ${casesTable(payload, period, page, pageCases, outcomes)}
         </div>
         <div class="card">
-          <h2>No action needed — this month's no-shows no longer count</h2>
-          ${shortList(payload.cleared, clearedRow, 'Nobody was cleared.')}
+          <h2>${CLEARED_HEADING}</h2>
+          <p>${CLEARED_EXPLAINER}</p>
+          ${shortList(cleared.suspended, clearedRow, 'Nobody this month.')}
         </div>
+        ${
+          cleared.tooOld.length > 0
+            ? html`<div class="card">
+                <h2>${TOO_OLD_HEADING}</h2>
+                <p>${TOO_OLD_EXPLAINER}</p>
+                ${shortList(cleared.tooOld, clearedRow, '')}
+              </div>`
+            : ''
+        }
         <div class="card">
           <h2>Left the group</h2>
           ${shortList(payload.departed, departedRow, 'Nobody left the group.')}

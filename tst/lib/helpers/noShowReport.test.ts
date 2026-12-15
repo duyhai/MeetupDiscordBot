@@ -13,6 +13,7 @@ import {
   countableNoShows,
   formatNoShowReport,
   formatSuspensionCsv,
+  noShowLogFields,
   paymentNote,
   recommendedSuspensionDays,
   suspensionHistory,
@@ -203,6 +204,17 @@ describe('buildNoShowCases', () => {
     expect(result.cleared).toEqual([
       expect.objectContaining({ lastSuspendedDay: '2026-09-20' }),
     ]);
+  });
+
+  it("keeps a cleared member's month no-shows, once each and oldest first", () => {
+    const [a, b] = [sept(5), sept(12)];
+    const result = build({
+      monthNoShows: [b, a, b],
+      memberNoShows: [a, b],
+      records: [suspension('1', '2026-09-20')],
+    });
+
+    expect(result.cleared[0].events?.map((e) => e.id)).toEqual([a.id, b.id]);
   });
 
   it('warns, not suspends, for one no-show after a suspension', () => {
@@ -518,8 +530,98 @@ describe('formatNoShowReport', () => {
       ],
       departed: [member('4', 'Dan')],
     });
-    expect(text).toMatch(/No action needed[\s\S]*Cara[\s\S]*2026-09-20/);
+    expect(text).toMatch(
+      /Already suspended for these no-shows: 1[\s\S]*Cara[\s\S]*2026-09-20/,
+    );
     expect(text).toMatch(/No longer in the group[\s\S]*Dan/);
+  });
+
+  it("explains the cleared section and lists each member's no-shows like the cases do", () => {
+    const mahjong = event('2026-09-06T05:30:00Z', 'Late-night mahjong');
+    const text = report([], {
+      cleared: [
+        {
+          member: member('3', 'Cara'),
+          lastSuspendedDay: '2026-09-20',
+          events: [mahjong],
+        },
+        { member: member('5', 'Eve'), events: [mahjong] },
+        { member: member('6', 'Fay'), lastSuspendedDay: '2026-09-20' },
+      ],
+    });
+    expect(text).toContain(
+      "These members were suspended after these no-shows, so the no-shows can't " +
+        'count toward another suspension. Nothing to do for them this month.',
+    );
+    expect(text).toMatch(
+      /ID: 3 · suspended 2026-09-20 for:\n    \[Late-night mahjong\]/,
+    );
+    // Too old, not suspended: its own group, so the heading above stays true.
+    const tooOld = text.indexOf('__More than 12 months old: 1__');
+    expect(text).toContain('__Already suspended for these no-shows: 2__');
+    expect(tooOld).toBeGreaterThan(text.indexOf('ID: 6'));
+    expect(text.slice(tooOld)).toMatch(
+      new RegExp(
+        '^__More than 12 months old: 1__\\n' +
+          'These no-shows are too old to count toward a suspension\\. ' +
+          'Nothing to do for them this month\\.\\n\\n' +
+          '\\[Eve\\][^\\n]*ID: 5\\n {4}\\[Late-night mahjong\\]',
+      ),
+    );
+    // A snapshot built before the events were stored: the member line only.
+    expect(text).toMatch(/ID: 6 · suspended 2026-09-20$/m);
+    expect(text).not.toContain('No action needed');
+  });
+
+  it('leaves out the too-old group when nobody is in it', () => {
+    const text = report([], {
+      cleared: [{ member: member('3'), lastSuspendedDay: '2026-09-20' }],
+    });
+    expect(text).not.toContain('More than 12 months old');
+  });
+});
+
+describe('noShowLogFields', () => {
+  const names = (fields: { name: string; value: string }[]) =>
+    fields.map((f) => `${f.name}: ${f.value}`);
+
+  it('counts the two cleared groups apart, with "Too old to count" when there are any', () => {
+    expect(
+      names(
+        noShowLogFields({
+          cases: [warningCase, suspensionCase],
+          cleared: [
+            { member: member('3'), lastSuspendedDay: '2026-09-20' },
+            { member: member('4') },
+            { member: member('5') },
+          ],
+          departed: [member('6')],
+        }),
+      ),
+    ).toEqual([
+      'Warnings: 1',
+      'Suspension candidates: 1',
+      'Already suspended: 1',
+      'Too old to count: 2',
+      'No longer in the group: 1',
+    ]);
+  });
+
+  it('leaves "Too old to count" out when it would be 0', () => {
+    expect(
+      names(
+        noShowLogFields({
+          cases: [],
+          cleared: [{ member: member('3'), lastSuspendedDay: '2026-09-20' }],
+          departed: [],
+        }),
+      ),
+    ).toEqual([
+      'Warnings: 0',
+      'Suspension candidates: 0',
+      'Already suspended: 1',
+      'No longer in the group: 0',
+    ]);
   });
 });
 

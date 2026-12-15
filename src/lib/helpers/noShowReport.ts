@@ -206,10 +206,19 @@ export interface NoShowCase {
   actNow?: boolean;
 }
 
-/** A member with month no-shows but none that count any more. */
+/**
+ * A member with month no-shows but none that count any more: they were
+ * suspended after them, or (with no `lastSuspendedDay`) they are more than
+ * 12 months old.
+ */
 export interface ClearedMember {
   member: MemberRef;
   lastSuspendedDay?: string;
+  /**
+   * The month's no-shows, oldest first. Missing from snapshots stored
+   * before it was kept.
+   */
+  events?: EventSummary[];
 }
 
 export interface NoShowCases {
@@ -254,6 +263,7 @@ export function buildNoShowCases({
       result.cleared.push({
         member,
         lastSuspendedDay: history.lastSuspendedDay,
+        events: oldestFirst(monthEvents),
       });
       continue;
     }
@@ -270,6 +280,13 @@ export function buildNoShowCases({
     });
   }
   return result;
+}
+
+/** One copy of each event, oldest first. */
+function oldestFirst(events: EventSummary[]): EventSummary[] {
+  return [...new Map(events.map((event) => [event.id, event])).values()].sort(
+    (a, b) => dayjs(a.dateTime).valueOf() - dayjs(b.dateTime).valueOf(),
+  );
 }
 
 function readableDay(day: string): string {
@@ -346,6 +363,79 @@ function formatCase(noShowCase: NoShowCase): string {
   return lines.join('\n');
 }
 
+/** Shared with the dashboard's month page, so the two read the same. */
+export const CLEARED_HEADING = 'Already suspended for these no-shows';
+export const CLEARED_EXPLAINER =
+  "These members were suspended after these no-shows, so the no-shows can't " +
+  'count toward another suspension. Nothing to do for them this month.';
+export const TOO_OLD_HEADING = 'More than 12 months old';
+export const TOO_OLD_EXPLAINER =
+  'These no-shows are too old to count toward a suspension. Nothing to do ' +
+  'for them this month.';
+
+/**
+ * Cleared members in two groups, so each heading is true of every row:
+ * those suspended after the no-shows (with a `lastSuspendedDay`), and those
+ * whose no-shows are only too old.
+ */
+export function splitCleared<T extends { lastSuspendedDay?: unknown }>(
+  cleared: T[],
+): { suspended: T[]; tooOld: T[] } {
+  // A string check, not truthiness: the dashboard reads stored payloads.
+  const suspended = (c: T) =>
+    typeof c.lastSuspendedDay === 'string' && c.lastSuspendedDay !== '';
+  return {
+    suspended: cleared.filter(suspended),
+    tooOld: cleared.filter((c) => !suspended(c)),
+  };
+}
+
+/**
+ * The member line ("· suspended <day> for:" in the suspended group), then
+ * the month's no-shows as the cases list them.
+ */
+function formatCleared({
+  member,
+  lastSuspendedDay,
+  events = [],
+}: ClearedMember): string {
+  const name = `${linkStr(member.name, member.memberUrl)} ID: ${member.id}`;
+  const head = lastSuspendedDay
+    ? `${name} · suspended ${lastSuspendedDay}${events.length ? ' for:' : ''}`
+    : name;
+  return [head, ...events.map((event) => formatEventLine(event))].join('\n');
+}
+
+/**
+ * The moderation log's counts for a report run. "Too old to count" only when
+ * there are any, as on the dashboard and in the report.
+ */
+export function noShowLogFields({
+  cases,
+  cleared,
+  departed,
+}: NoShowCases): { name: string; value: string; inline: boolean }[] {
+  const { suspended, tooOld } = splitCleared(cleared);
+  const field = (name: string, value: number) => ({
+    name,
+    value: String(value),
+    inline: true,
+  });
+  return [
+    field(
+      'Warnings',
+      cases.filter((c) => c.classification === 'warning').length,
+    ),
+    field(
+      'Suspension candidates',
+      cases.filter((c) => c.classification === 'suspension').length,
+    ),
+    field('Already suspended', suspended.length),
+    ...(tooOld.length > 0 ? [field('Too old to count', tooOld.length)] : []),
+    field('No longer in the group', departed.length),
+  ];
+}
+
 const PAYMENT_LEGEND =
   '💵 marks an upcoming RSVP whose event appears to cost money (a fee on ' +
   'Meetup, or payment mentioned in the description). It does not mean the ' +
@@ -366,20 +456,17 @@ export function formatNoShowReport(
     `__Suspension candidates (2+ no-shows): ${suspensions.length}__`,
     ...(suspensions.length ? [suspensions.map(formatCase).join('\n')] : []),
   ];
-  if (cleared.length) {
-    sections.push(
-      `__No action needed — this month's no-shows no longer count: ${cleared.length}__`,
-      cleared
-        .map(
-          ({ member, lastSuspendedDay }) =>
-            `${linkStr(member.name, member.memberUrl)} ID: ${member.id} — ${
-              lastSuspendedDay
-                ? `suspended ${lastSuspendedDay}`
-                : 'older than 12 months'
-            }`,
-        )
-        .join('\n'),
-    );
+  const { suspended, tooOld } = splitCleared(cleared);
+  for (const [group, heading, explainer] of [
+    [suspended, CLEARED_HEADING, CLEARED_EXPLAINER],
+    [tooOld, TOO_OLD_HEADING, TOO_OLD_EXPLAINER],
+  ] as const) {
+    if (group.length) {
+      sections.push(
+        `__${heading}: ${group.length}__\n${explainer}`,
+        group.map(formatCleared).join('\n'),
+      );
+    }
   }
   if (departed.length) {
     sections.push(

@@ -48,7 +48,7 @@ function buildRouter(opts: { outcomesFail?: boolean } = {}) {
       builtAt: new Date('2026-10-01T15:00:00Z'),
       asOf: '2026-10-01T07:00:00.000Z',
       noShowCase: noShowCase(0),
-      cleared: false,
+      cleared: null,
       departed: false,
     },
     // Before the workspace: an empty outcome cell, still labelled.
@@ -57,7 +57,7 @@ function buildRouter(opts: { outcomesFail?: boolean } = {}) {
       builtAt: new Date('2026-09-01T15:00:00Z'),
       asOf: '2026-09-01T07:00:00.000Z',
       noShowCase: noShowCase(0),
-      cleared: false,
+      cleared: null,
       departed: false,
     },
   ];
