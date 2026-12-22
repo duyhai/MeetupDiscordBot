@@ -18,7 +18,14 @@ import {
 } from '../../lib/hostingPath/quiz.js';
 import type { PostgresHostingPathRepository } from '../../lib/repositories/postgresHostingPathRepository.js';
 import { withDeadline } from '../../util/deadline.js';
-import { SafeHtml, html, localUrl, quizRadio } from '../html.js';
+import {
+  SafeHtml,
+  html,
+  localUrl,
+  quizAnchor,
+  quizRadio,
+  quizTarget,
+} from '../html.js';
 import { hostPage } from './hostPageKit.js';
 import { hostLocals } from './hostRouter.js';
 import { HOST_BASE, HostSession } from './hostSession.js';
@@ -50,6 +57,7 @@ interface PathStatus {
   attended: number | undefined;
   quizPassed: boolean | undefined;
   isHost: boolean;
+  isLeader: boolean;
 }
 
 const EVENTS_UNAVAILABLE =
@@ -73,20 +81,25 @@ async function orUndefined<T>(
   }
 }
 
-const attendedOf = (deps: PathPageDeps, session: HostSession) =>
-  orUndefined(deps, 'attendance', async () => deps.attended(session.userId));
+const isLeader = (session: HostSession) =>
+  session.staffRoles?.includes('leadership') === true;
 
 async function statusOf(
   deps: PathPageDeps,
   session: HostSession,
 ): Promise<PathStatus> {
   const [attended, quizPassed] = await Promise.all([
-    attendedOf(deps, session),
+    orUndefined(deps, 'attendance', async () => deps.attended(session.userId)),
     orUndefined(deps, 'quiz', async () =>
       (await deps.quiz()).hasPassed(session.userId),
     ),
   ]);
-  return { attended, quizPassed, isHost: session.role === 'host' };
+  return {
+    attended,
+    quizPassed,
+    isHost: session.role === 'host',
+    isLeader: isLeader(session),
+  };
 }
 
 /** The step to mark; undefined when a failed read leaves it unknown. */
@@ -125,6 +138,9 @@ const NOW = html`<span class="badge info"
 >`;
 const LATER = html`<span class="badge neutral">Later</span>`;
 const SOON = html`<span class="badge neutral">Coming soon</span>`;
+const NEXT_SOON = html`<span class="badge info"
+  ><span aria-hidden="true">→ </span>Next: coming soon</span
+>`;
 const NOT_NEEDED = html`<span class="badge neutral">Not needed</span>`;
 const UNKNOWN = html`<span class="badge attn">Not available</span>`;
 
@@ -154,7 +170,7 @@ function stepBadge(
   }
   // Until events can be opened to co-hosts.
   if (step === 'cohost') {
-    return SOON;
+    return step === current ? NEXT_SOON : SOON;
   }
   return step === current ? NOW : LATER;
 }
@@ -186,11 +202,21 @@ const guideLink = () =>
   html`<a class="button ghost" href="${localUrl(GUIDE_PAGE)}"
     >Read the guide</a
   >`;
+/** Take the quiz; or, for a leader who passed, read it again to check the wording. */
 function quizLink(status: PathStatus): SafeHtml | '' {
-  return canTakeQuiz(status)
-    ? html`<a class="button" href="${localUrl(QUIZ_PAGE)}">Take the quiz</a>`
+  if (canTakeQuiz(status)) {
+    return html`<a class="button" href="${localUrl(QUIZ_PAGE)}"
+      >Take the quiz</a
+    >`;
+  }
+  return status.quizPassed && status.isLeader
+    ? html`<a class="button ghost" href="${localUrl(QUIZ_PAGE)}"
+        >Read the quiz questions</a
+      >`
     : '';
 }
+
+const lowCount = () => html`<p>Number looks too low? Tell an Organizer.</p>`;
 
 /** Home's card for a member in the audience; nothing for anyone else. */
 export async function pathCard(
@@ -232,6 +258,11 @@ function pathBody(status: PathStatus, justPassed: boolean): SafeHtml {
       We count past events you said you were going to on Meetup. The number
       updates once a day.
     </p>
+    ${
+      status.attended !== undefined && status.attended < EVENTS_NEEDED
+        ? lowCount()
+        : ''
+    }
     <div class="actions">
       ${
         status.isHost
@@ -260,7 +291,9 @@ function guideNext(status: PathStatus): SafeHtml {
   } else if (status.attended >= EVENTS_NEEDED) {
     text = QUIZ_UNAVAILABLE;
   }
-  return html`<p class="note">${text}</p>`;
+  const link = quizLink(status);
+  return html`<p class="note">${text}</p>
+    ${link === '' ? '' : html`<div class="actions">${link}</div>`}`;
 }
 
 const backToPath = () =>
@@ -317,19 +350,20 @@ function questionField(
 ): SafeHtml {
   const chosen = chosenAnswer(question, answers[question.id]);
   // In the legend, so a screen reader hears the reason with the question.
-  return html`<fieldset class="quiz">
-    <legend>
-      ${index + 1}. ${question.text}
-      ${error === undefined ? '' : html`<span class="field-error">${error}</span>`}
-    </legend>
-    ${question.answers.map(
-      (answer, i) =>
-        html`<label class="check"
-          >${quizRadio(index + 1, i, i === chosen)}
-          <span>${answer}</span></label
-        >`,
-    )}
-  </fieldset>`;
+  return html`${quizTarget(index + 1)}
+    <fieldset class="quiz">
+      <legend>
+        ${index + 1}. ${question.text}
+        ${error === undefined ? '' : html`<span class="field-error">${error}</span>`}
+      </legend>
+      ${question.answers.map(
+        (answer, i) =>
+          html`<label class="check"
+            >${quizRadio(index + 1, i, i === chosen)}
+            <span>${answer}</span></label
+          >`,
+      )}
+    </fieldset>`;
 }
 
 /** `notice` and `errors` (by question id) after a try; neither before one. */
@@ -356,27 +390,40 @@ function quizBody(
   </div>`;
 }
 
+const STILL_PASSED =
+  'You passed the quiz. It never expires, and another try does not change that.';
+
 function failedTry(
   csrf: string,
   answers: Answers,
   { wrong, missing }: { wrong: string[]; missing: string[] },
+  alreadyPassed: boolean,
 ): SafeHtml {
-  const unanswered = QUIZ_QUESTIONS.filter((q) => missing.includes(q.id));
   const right = QUIZ_QUESTIONS.length - wrong.length - missing.length;
-  const notice = html`<div class="note attn">
-    <p>
-      Not yet: ${right} of ${QUIZ_QUESTIONS.length} right. Your answers are
-      still here. Fix the ones marked below and try again.
-    </p>
-    ${
-      unanswered.length === 0
-        ? ''
-        : html`<p>Not answered:</p>
-            <ul>
-              ${unanswered.map((q) => html`<li>${q.text}</li>`)}
-            </ul>`
+  const toFix = QUIZ_QUESTIONS.flatMap((q, i) => {
+    const unanswered = missing.includes(q.id);
+    return unanswered || wrong.includes(q.id)
+      ? [
+          html`<li>
+            <a href="${quizAnchor(i + 1)}">${i + 1}. ${q.text}</a>
+            ${unanswered ? '(not answered)' : ''}
+          </li>`,
+        ]
+      : [];
+  });
+  const notice = html`${
+      alreadyPassed ? html`<p class="note info">${STILL_PASSED}</p>` : ''
     }
-  </div>`;
+    <div class="note attn">
+      <p>
+        ${alreadyPassed ? 'This try' : 'Not passed yet'}: ${right} of
+        ${QUIZ_QUESTIONS.length} right. Your answers are still here. Fix these
+        and try again:
+      </p>
+      <ul>
+        ${toFix}
+      </ul>
+    </div>`;
   const errors = Object.fromEntries(
     QUIZ_QUESTIONS.flatMap((q) => {
       if (wrong.includes(q.id)) {
@@ -389,7 +436,12 @@ function failedTry(
 }
 
 /** The quiz page without the quiz, and why. */
-function noQuiz(res: Response, status: number, text: string) {
+function noQuiz(
+  res: Response,
+  status: number,
+  text: string,
+  more: SafeHtml | '' = '',
+) {
   hostPage(res, {
     title: 'Host quiz',
     current: 'path',
@@ -397,6 +449,7 @@ function noQuiz(res: Response, status: number, text: string) {
     body: html`<div class="card">
       <h1>Host quiz</h1>
       <p>${text}</p>
+      ${more}
       <div class="actions">${guideLink()}</div>
       ${backToPath()}
     </div>`,
@@ -416,7 +469,7 @@ export function registerPathPages(
     // Never rejects: a flag that cannot be read hides the feature.
     res.locals.showPath = await deps.features.enabled('hosting-path', {
       meetupMemberId: session.userId,
-      leadership: session.staffRoles?.includes('leadership') === true,
+      leadership: isLeader(session),
     });
     next();
   }) as RequestHandler);
@@ -448,12 +501,22 @@ export function registerPathPages(
   router.get('/path/quiz', inAudience, (async (_req, res) => {
     const { session } = hostLocals(res);
     const { attended, quizPassed } = await statusOf(deps, session);
-    if (quizPassed) {
+    if (quizPassed && isLeader(session)) {
+      hostPage(res, {
+        title: 'Host quiz',
+        current: 'path',
+        body: quizBody(
+          session.csrfToken,
+          {},
+          html`<p class="note info">${STILL_PASSED}</p>`,
+        ),
+      });
+    } else if (quizPassed) {
       noQuiz(res, 200, 'You already passed the quiz. It never expires.');
     } else if (attended === undefined) {
       noQuiz(res, 503, EVENTS_UNAVAILABLE);
     } else if (attended < EVENTS_NEEDED) {
-      noQuiz(res, 200, QUIZ_OPENS);
+      noQuiz(res, 200, QUIZ_OPENS, lowCount());
     } else if (quizPassed === undefined) {
       noQuiz(res, 503, QUIZ_UNAVAILABLE);
     } else {
@@ -469,23 +532,23 @@ export function registerPathPages(
   // guard. The bar is checked again here: the form is not the permission.
   router.post('/path/quiz', inAudience, (async (req, res) => {
     const { session } = hostLocals(res);
-    const attended = await attendedOf(deps, session);
+    const { attended, quizPassed } = await statusOf(deps, session);
     if (attended === undefined) {
       noQuiz(res, 503, `${EVENTS_UNAVAILABLE} Nothing was saved.`);
       return;
     }
     if (attended < EVENTS_NEEDED) {
-      noQuiz(res, 403, `${QUIZ_OPENS} Nothing was saved.`);
+      noQuiz(res, 403, `${QUIZ_OPENS} Nothing was saved.`, lowCount());
       return;
     }
     const answers = answersIn(req.body);
     const grade = gradeQuiz(answers);
     if (!grade.passed) {
       hostPage(res, {
-        title: 'Host quiz',
+        title: quizPassed ? 'Host quiz' : 'Not passed yet: Host quiz',
         current: 'path',
         status: 422,
-        body: failedTry(session.csrfToken, answers, grade),
+        body: failedTry(session.csrfToken, answers, grade, quizPassed === true),
       });
       return;
     }

@@ -962,6 +962,23 @@ export function quizRadio(
   );
 }
 
+function quizNumber(question: number): number {
+  if (!Number.isInteger(question) || question < 0 || question >= 100) {
+    throw new RangeError('not a quiz question number');
+  }
+  return question;
+}
+
+/** An in-page link to a quiz question (quizTarget). */
+export function quizAnchor(question: number): SafeUrl {
+  return mintUrl(`#q${quizNumber(question)}`);
+}
+
+/** The element quizAnchor jumps to, minted here as yearTarget is. */
+export function quizTarget(question: number): SafeHtml {
+  return mintHtml(`<span id="q${quizNumber(question)}"></span>`);
+}
+
 /** A '.' or '..' segment, literal or percent-encoded (browsers decode %2e). */
 const DOT_SEGMENT = /\/(?:\.|%2e){1,2}(?=\/|\?|$)/i;
 

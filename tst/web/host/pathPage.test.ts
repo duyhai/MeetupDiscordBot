@@ -211,14 +211,52 @@ describe('the steps', () => {
     const { get } = await setup({ attended: 3, passed: true });
     const { text } = await get('/path');
     expect(currentStep(text)).toContain('Co-host an event');
-    expect(currentStep(text)).toContain('Coming soon');
+    expect(currentStep(text)).toContain('Next: coming soon');
     expect(text).not.toContain('href="/host/path/quiz"');
+  });
+
+  it('co-hosting says only "Coming soon" while it is not the current step', async () => {
+    const { text } = await (await setup({ attended: 3 })).get('/path');
+    expect(text).toContain('Coming soon');
+    expect(text).not.toContain('Next: coming soon');
   });
 
   it('the current step has aria-current="step", and only that one', async () => {
     const { text } = await (await setup({ attended: 3 })).get('/path');
     expect(text.match(/aria-current="step"/g)).toHaveLength(1);
     expect(text.match(/<li/g)).toHaveLength(5);
+  });
+});
+
+const LOW_COUNT = 'Number looks too low? Tell an Organizer.';
+
+describe('a count that looks too low', () => {
+  it.each([0, 2])('%i events: the path says who to tell', async (attended) => {
+    const { get } = await setup({ attended });
+    expect(squash((await get('/path')).text)).toContain(LOW_COUNT);
+  });
+
+  it('so does the quiz, when it is refused for too few events', async () => {
+    const { get, post } = await setup({ attended: 2 });
+    expect(squash((await get('/path/quiz')).text)).toContain(LOW_COUNT);
+    const refused = await post(RIGHT);
+    expect(refused.status).toBe(403);
+    expect(squash(refused.text)).toContain(LOW_COUNT);
+  });
+
+  it.each([
+    ['3 events', 3],
+    ['attendance unavailable', down],
+  ])('%s: neither page says it', async (_name, attended) => {
+    const { get, post } = await setup({ attended });
+    const pages = [
+      await get('/path'),
+      await get('/path/quiz'),
+      await post({ ...RIGHT, q1: wrongFor(0) }),
+    ];
+    for (const { text } of pages) {
+      expect(text).not.toContain('too low');
+    }
   });
 });
 
@@ -370,6 +408,42 @@ describe('the quiz page', () => {
     expect(text).not.toContain('<input type="radio"');
   });
 
+  it('a leader who passed can still read the questions, and it says they passed', async () => {
+    const { get } = await setup({
+      who: hostWith(['leadership']),
+      attended: 3,
+      passed: true,
+    });
+    const { status, text } = await get('/path/quiz');
+    expect(status).toBe(200);
+    expect(squash(text)).toContain('You passed the quiz.');
+    expect(text.match(/<input type="radio"/g)).toHaveLength(24);
+    // Still nothing about which answers are correct.
+    expect(checked(text)).toEqual([]);
+    for (const q of QUIZ_QUESTIONS) {
+      expect(squash(text)).not.toContain(escaped(q.why));
+    }
+    for (const path of ['/path', '/path/guide']) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const page = squash((await get(path)).text);
+      expect(page, path).toContain('Read the quiz questions');
+      expect(page, path).not.toContain('Take the quiz');
+    }
+  });
+
+  it('a member or another staff role who passed gets no link to the questions', async () => {
+    for (const who of [MEMBER, hostWith(['moderator'])]) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const { get } = await setup({ who, attended: 3, passed: true });
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const quiz = await get('/path/quiz');
+      expect(quiz.text).not.toContain('<input type="radio"');
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const path = await get('/path');
+      expect(path.text).not.toContain('Read the quiz questions');
+    }
+  });
+
   it.each([
     ['attendance', { attended: down }, 'check your events right now'],
     [
@@ -419,6 +493,38 @@ describe('answering the quiz', () => {
         ([name, value]) => `${name}=${value}`,
       ),
     );
+  });
+
+  it('a failed try: the title starts with "Not passed yet", and the summary links to each question to fix', async () => {
+    const { post } = await setup({ attended: 3 });
+    const { q5: _q5, ...rest } = RIGHT;
+    const { text } = await post({ ...rest, q3: wrongFor(2) });
+    expect(text).toMatch(/<title>Not passed yet/);
+    const summary = [
+      ...text.matchAll(/<a href="#(q\d)"\s*>([\s\S]*?)<\/a\s*>/g),
+    ].map((m) => [m[1], squash(m[2]).trim()]);
+    expect(summary).toEqual([
+      ['q3', escaped(`3. ${QUIZ_QUESTIONS[2].text}`)],
+      ['q5', escaped(`5. ${QUIZ_QUESTIONS[4].text}`)],
+    ]);
+    // Each link has exactly one place to land.
+    for (const id of ['q3', 'q5']) {
+      expect(text.split(` id="${id}"`)).toHaveLength(2);
+    }
+  });
+
+  it('a wrong try after passing saves nothing, and says the pass still counts', async () => {
+    const { post, recordPass } = await setup({
+      who: hostWith(['leadership']),
+      attended: 3,
+      passed: true,
+    });
+    const res = await post({ ...RIGHT, q3: wrongFor(2) });
+    expect(res.status).toBe(422);
+    expect(recordPass).not.toHaveBeenCalled();
+    expect(squash(res.text)).toContain('You passed the quiz.');
+    expect(res.text).not.toContain('Not passed yet');
+    expect(squash(res.text)).toContain(escaped(QUIZ_QUESTIONS[2].why));
   });
 
   it('an unanswered question is named', async () => {
