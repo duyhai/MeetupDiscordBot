@@ -11,6 +11,7 @@ import {
   GUIDE_SECTIONS,
   QUIZ_QUESTIONS,
   QUIZ_VERSION,
+  rightTip,
 } from '../../../src/lib/hostingPath/quiz.js';
 import { registerHostPages } from '../../../src/web/host/hostPages.js';
 import {
@@ -260,6 +261,23 @@ describe('a count that looks too low', () => {
   });
 });
 
+describe('a host with a low count', () => {
+  it('is not told to report it: they do not need the events', async () => {
+    const { get, post } = await setup({
+      who: hostWith(['leadership']),
+      attended: 2,
+    });
+    const pages = [
+      await get('/path'),
+      await get('/path/quiz'),
+      await post(RIGHT),
+    ];
+    for (const { text } of pages) {
+      expect(text).not.toContain('too low');
+    }
+  });
+});
+
 describe('when something cannot be read', () => {
   it.each([
     ['fails', down],
@@ -327,6 +345,32 @@ const RIGHT = Object.fromEntries(
   QUIZ_QUESTIONS.map((q, i) => [`q${i + 1}`, String(q.correct)]),
 );
 const wrongFor = (i: number) => String((QUIZ_QUESTIONS[i].correct + 1) % 3);
+const messageOf = (i: number, value: string) =>
+  escaped(QUIZ_QUESTIONS[i].answers[Number(value)].message);
+/** Fails when the page has any message, other than those expected, as text. */
+const expectMessages = (page: string, expected: string[]) => {
+  const all = QUIZ_QUESTIONS.flatMap((q) =>
+    q.answers.map((a) => escaped(a.message)),
+  );
+  const text = squash(page);
+  expect(all.filter((message) => text.includes(message)).sort()).toEqual(
+    [...expected].sort(),
+  );
+  // Nor a right-answer tip in any other form.
+  QUIZ_QUESTIONS.forEach((q) => {
+    const right = escaped(q.answers[q.correct].message);
+    expect(text.includes(escaped(rightTip(q))), q.id).toBe(
+      expected.includes(right),
+    );
+  });
+};
+/** Each question's message in its legend, as [class, text]. */
+const legendMessages = (page: string) =>
+  [...page.matchAll(/<legend>([\s\S]*?)<\/legend>/g)].map((legend) => {
+    const [, tone, text] =
+      /<span class="([^"]+)"\s*>([\s\S]*?)<\/span\s*>/.exec(legend[1]) ?? [];
+    return [tone, squash(text).trim()];
+  });
 /** The checked answers, as "q1=2". */
 const checked = (text: string) =>
   [...text.matchAll(/name="(q\d)" value="(\d)" checked/g)].map(
@@ -371,7 +415,7 @@ describe('the quiz page', () => {
     for (const q of QUIZ_QUESTIONS) {
       expect(squash(text)).toContain(escaped(q.text));
       for (const answer of q.answers) {
-        expect(squash(text)).toContain(escaped(answer));
+        expect(squash(text)).toContain(escaped(answer.text));
       }
     }
     expect(checked(text)).toEqual([]);
@@ -379,9 +423,8 @@ describe('the quiz page', () => {
 
   it('the page never contains which answer is correct before a try', async () => {
     const { text } = await (await setup({ attended: 3 })).get('/path/quiz');
-    for (const q of QUIZ_QUESTIONS) {
-      expect(squash(text)).not.toContain(escaped(q.why));
-    }
+    expectMessages(text, []);
+    expect(text).not.toMatch(/Not quite|Right\.|class="field-/);
     expect(text).not.toMatch(/correct/i);
     // Every answer's markup is the same but for its number and words.
     const shapes = [...text.matchAll(/<input type="radio"[^>]*>/g)].map((m) =>
@@ -420,9 +463,7 @@ describe('the quiz page', () => {
     expect(text.match(/<input type="radio"/g)).toHaveLength(24);
     // Still nothing about which answers are correct.
     expect(checked(text)).toEqual([]);
-    for (const q of QUIZ_QUESTIONS) {
-      expect(squash(text)).not.toContain(escaped(q.why));
-    }
+    expectMessages(text, []);
     for (const path of ['/path', '/path/guide']) {
       // eslint-disable-next-line no-await-in-loop -- in order
       const page = squash((await get(path)).text);
@@ -478,22 +519,116 @@ describe('answering the quiz', () => {
     expect((await not.get('/path?passed=1')).text).not.toContain(message);
   });
 
+  it('the page after passing lists the eight tips, each with its topic', async () => {
+    const { get } = await setup({ attended: 3, passed: true });
+    const text = squash((await get('/path?passed=1')).text);
+    expect(text).toContain('<h2>Worth remembering</h2>');
+    const items = [...text.matchAll(/<li> ?<strong>.*?<\/li>/g)].map((m) =>
+      squash(m[0].replace(/<[^>]+>/g, '')).trim(),
+    );
+    expect(items).toHaveLength(8);
+    for (const q of QUIZ_QUESTIONS) {
+      expect(items).toContain(`${escaped(q.topic)}: ${escaped(rightTip(q))}`);
+    }
+    expect(text).not.toContain('Right. ');
+  });
+
+  it.each([
+    ['an ordinary visit', '/path', true],
+    ['?passed=1 typed by someone who has not passed', '/path?passed=1', false],
+    ['?passed=1 when the result is unavailable', '/path?passed=1', down],
+  ])('%s: no tips', async (_name, path, passed) => {
+    const { get } = await setup({ attended: 3, passed });
+    const { text } = await get(path);
+    expect(text).not.toContain('Worth remembering');
+    expectMessages(text, []);
+  });
+
   it('one wrong: nothing saved, the reason shows, other answers stay selected', async () => {
     const { post, recordPass } = await setup({ attended: 3 });
     const res = await post({ ...RIGHT, q3: wrongFor(2) });
     expect(res.status).toBe(422);
     expect(recordPass).not.toHaveBeenCalled();
-    const text = squash(res.text);
-    expect(text).toContain(escaped(QUIZ_QUESTIONS[2].why));
-    QUIZ_QUESTIONS.filter((_, i) => i !== 2).forEach((q) => {
-      expect(text).not.toContain(escaped(q.why));
-    });
+    expectMessages(
+      res.text,
+      QUIZ_QUESTIONS.map((q, i) =>
+        messageOf(i, i === 2 ? wrongFor(2) : String(q.correct)),
+      ),
+    );
     expect(checked(res.text)).toEqual(
       Object.entries({ ...RIGHT, q3: wrongFor(2) }).map(
         ([name, value]) => `${name}=${value}`,
       ),
     );
   });
+
+  it.each([1, 2])(
+    'every wrong answer gets its own message (wrong answer %i), in the legend, styled as an error',
+    async (offset) => {
+      const { post } = await setup({ attended: 3 });
+      const answers = QUIZ_QUESTIONS.map((q) =>
+        String((q.correct + offset) % 3),
+      );
+      const { text } = await post(
+        Object.fromEntries(answers.map((value, i) => [`q${i + 1}`, value])),
+      );
+      const expected = answers.map((value, i) => messageOf(i, value));
+      expectMessages(text, expected);
+      expect(legendMessages(text)).toEqual(
+        expected.map((message) => ['field-error', message]),
+      );
+    },
+  );
+
+  it('right answers get a tip styled as success; an unanswered one gives nothing away', async () => {
+    const { post } = await setup({ attended: 3 });
+    const { q5: _q5, ...rest } = RIGHT;
+    const { text } = await post({ ...rest, q3: wrongFor(2) });
+    expect(legendMessages(text)).toEqual(
+      QUIZ_QUESTIONS.map((q, i) => {
+        if (i === 4) {
+          return ['field-error', 'Choose an answer.'];
+        }
+        return i === 2
+          ? ['field-error', messageOf(2, wrongFor(2))]
+          : ['field-ok', messageOf(i, String(q.correct))];
+      }),
+    );
+    expect(squash(text)).not.toContain(escaped(rightTip(QUIZ_QUESTIONS[4])));
+    expect(squash(text)).not.toContain(escaped(rightTip(QUIZ_QUESTIONS[2])));
+  });
+
+  it('the quiz result unavailable: a failed try does not say "Not passed yet"', async () => {
+    const { post } = await setup({ attended: 3, passed: down });
+    const res = await post({ ...RIGHT, q3: wrongFor(2) });
+    expect(res.status).toBe(422);
+    expect(res.text).not.toContain('Not passed yet');
+    expect(res.text).toMatch(/<title>This try: Host quiz/);
+    expect(squash(res.text)).toContain('This try: 7 of 8 right.');
+    expect(res.text).not.toContain('You passed the quiz');
+  });
+
+  it.each([
+    ['a member', MEMBER],
+    ['another staff role', hostWith(['moderator'])],
+  ])(
+    '%s who already passed and sends wrong answers is told so, without the questions',
+    async (_name, who) => {
+      const { post, recordPass } = await setup({
+        who,
+        attended: 3,
+        passed: true,
+      });
+      const res = await post({ ...RIGHT, q3: wrongFor(2) });
+      expect(res.status).toBe(200);
+      expect(squash(res.text)).toContain(
+        'You already passed the quiz. It never expires.',
+      );
+      expect(res.text).not.toContain('<input type="radio"');
+      expectMessages(res.text, []);
+      expect(recordPass).not.toHaveBeenCalled();
+    },
+  );
 
   it('a failed try: the title starts with "Not passed yet", and the summary links to each question to fix', async () => {
     const { post } = await setup({ attended: 3 });
@@ -524,7 +659,7 @@ describe('answering the quiz', () => {
     expect(recordPass).not.toHaveBeenCalled();
     expect(squash(res.text)).toContain('You passed the quiz.');
     expect(res.text).not.toContain('Not passed yet');
-    expect(squash(res.text)).toContain(escaped(QUIZ_QUESTIONS[2].why));
+    expect(squash(res.text)).toContain(messageOf(2, wrongFor(2)));
   });
 
   it('an unanswered question is named', async () => {
@@ -538,7 +673,9 @@ describe('answering the quiz', () => {
       squash(res.text).split(escaped(QUIZ_QUESTIONS[4].text)),
     ).toHaveLength(3);
     expect(res.text).toContain('Choose an answer');
-    expect(squash(res.text)).not.toContain(escaped(QUIZ_QUESTIONS[4].why));
+    expect(squash(res.text)).not.toContain(
+      escaped(rightTip(QUIZ_QUESTIONS[4])),
+    );
   });
 
   it('an answer that does not exist is unanswered, and is not echoed', async () => {
