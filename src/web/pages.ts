@@ -909,7 +909,7 @@ export function layout({
 }): string {
   const account = user
     ? html`<div class="account">
-        <span>Signed in as ${memberText(user.username)}</span>
+        <span>Signed in as <strong>${memberText(user.username)}</strong></span>
         ${staffBadges(user.staffRoles)}
         <a class="button ghost" href="${localUrl(HOST_BASE)}">Host dashboard</a>
         <form method="post" action="/dashboard/logout">

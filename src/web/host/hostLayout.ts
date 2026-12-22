@@ -91,7 +91,7 @@ export function hostLayout({
 }): string {
   const account = user
     ? html`<div class="account">
-        <span>Signed in as ${memberText(user.username)}</span>
+        <span>Signed in as <strong>${memberText(user.username)}</strong></span>
         ${hostBadges(user)} ${leadershipLink(user.staffRoles)}
         <form method="post" action="/host/logout">
           <input type="hidden" name="_csrf" value="${user.csrfToken}" />
