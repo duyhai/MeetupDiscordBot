@@ -50,7 +50,7 @@ type FeatureRegistry = Readonly<Record<FeatureKey, FeatureInfo>>;
 
 /** Room for a whole profile address. */
 const MEMBER_FIELD_MAX = 300;
-const NOT_BUILT = 'Not built yet: changing this has no effect.';
+const NOT_BUILT = "Not built yet: it can't be switched on.";
 const PAGE_PATH = dashboardPath(DASHBOARD_PATHS.features);
 const TESTERS_PATH = dashboardPath(DASHBOARD_PATHS.featureTesters);
 const flagPath = (key: FeatureKey) =>
@@ -180,12 +180,28 @@ function stageForm(flag: StoredFlag, csrf: string): SafeHtml {
   </form>`;
 }
 
+/** The one change a feature that is not built takes: back to Off, after a rollback. */
+function offForm(flag: StoredFlag, csrf: string): SafeHtml {
+  return html`<form method="post" action="${localUrl(flagPath(flag.key))}">
+    <input type="hidden" name="_csrf" value="${csrf}" />
+    <input type="hidden" name="version" value="${flag.version}" />
+    <input type="hidden" name="stage" value="off" />
+    <button type="submit">Set to Off</button>
+  </form>`;
+}
+
 function featureCard(
   flag: StoredFlag,
   info: FeatureInfo,
   names: Record<string, string>,
   csrf: string | undefined,
 ): SafeHtml {
+  let form: SafeHtml | '' = '';
+  if (csrf !== undefined && info.built) {
+    form = stageForm(flag, csrf);
+  } else if (csrf !== undefined && flag.stage !== 'off') {
+    form = offForm(flag, csrf);
+  }
   return html`<div class="card">
     <h2>${info.name}</h2>
     <p>${info.description}</p>
@@ -198,8 +214,7 @@ function featureCard(
           : 'Never changed.'
       }
     </p>
-    ${info.built ? '' : html`<p class="note">${NOT_BUILT}</p>`}
-    ${csrf === undefined || !info.built ? '' : stageForm(flag, csrf)}
+    ${info.built ? '' : html`<p class="note">${NOT_BUILT}</p>`} ${form}
   </div>`;
 }
 
@@ -543,12 +558,13 @@ export function registerFeatureRoutes(
     if (await refusedPost(res)) {
       return;
     }
-    if (!registry[key].built) {
+    const { session } = dashboardLocals(res);
+    const stage = field(req.body, 'stage');
+    // Off is always allowed, so a rollback cannot leave a stage stuck.
+    if (!registry[key].built && stage !== 'off') {
       back(res, 'not-built');
       return;
     }
-    const { session } = dashboardLocals(res);
-    const stage = field(req.body, 'stage');
     const versionText = field(req.body, 'version');
     if (
       !isStage(stage) ||
