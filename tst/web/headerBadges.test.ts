@@ -3,9 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { SERVER_ROLES } from '../../src/constants.js';
 import { HostResolution, StaffRole } from '../../src/lib/hosts/eligibility.js';
+import { hostLayout } from '../../src/web/host/hostLayout.js';
 import { hostPage } from '../../src/web/host/hostPageKit.js';
 import { html } from '../../src/web/html.js';
-import { errorPage, loginPage } from '../../src/web/pages.js';
+import { errorPage, layout, loginPage } from '../../src/web/pages.js';
 import { dashboardRoleChecks } from '../../src/web/roleGate.js';
 import { ROLE_RECHECK_MS } from '../../src/web/session.js';
 import { USER, closeServers, makeApp, signIn } from './dashboardHarness.js';
@@ -43,6 +44,25 @@ function editSessions(
     }
   }
 }
+
+describe('the signed-in name', () => {
+  it.each([
+    ['staff', layout],
+    ['host', hostLayout],
+  ])('%s header: the name alone is bold, and escaped', (_site, render) => {
+    const header = headerOf(
+      render({
+        title: 'T',
+        nonce: 'n',
+        user: { username: 'Robin <i>Example</i>', csrfToken: 'c' },
+        body: html`<p>x</p>`,
+      }),
+    );
+    expect(header).toMatch(
+      /<span\s*>Signed in as\s+<strong\s*><bdi>Robin &lt;i&gt;Example&lt;\/i&gt;<\/bdi><\/strong\s*><\/span\s*>/,
+    );
+  });
+});
 
 describe('host header badges', () => {
   const pages = (router: express.Router) => {
