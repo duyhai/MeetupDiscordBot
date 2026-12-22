@@ -4,8 +4,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { GUILD_ID, SERVER_ROLES } from '../../src/constants.js';
 import {
   DashboardUnavailableError,
-  discordAccessCheck,
+  dashboardRoleChecks,
   discordRoleCheck,
+  discordRoleIds,
   hasDashboardRole,
 } from '../../src/web/roleGate.js';
 
@@ -25,6 +26,10 @@ const clientReturning = (fetchMember: ReturnType<typeof vi.fn>) => {
   });
   return { client: { guilds: { fetch: guildsFetch } }, guildsFetch };
 };
+
+/** The access check as production wires it. */
+const discordAccessCheck = (getClient: Parameters<typeof discordRoleIds>[0]) =>
+  dashboardRoleChecks(discordRoleIds(getClient)).checkAccess;
 
 const unknownMember = () =>
   new DiscordAPIError(
@@ -54,7 +59,7 @@ describe('hasDashboardRole', () => {
   });
 });
 
-describe('discordAccessCheck', () => {
+describe('the dashboard access check', () => {
   it('fetches the member fresh from the configured guild', async () => {
     const fetchMember = vi
       .fn()

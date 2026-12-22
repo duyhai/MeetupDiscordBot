@@ -1,17 +1,9 @@
 import { SERVER_ROLES } from '../../constants.js';
-import type {
-  HostResolveDeps,
-  StaffRole,
-} from '../../lib/hosts/eligibility.js';
+import type { HostResolveDeps } from '../../lib/hosts/eligibility.js';
+import { staffRolesIn } from '../roleBadges.js';
 
 /** How long one live role read answers the same member again. */
 export const ROLE_READ_REUSE_MS = 5_000;
-
-/** The badge's staff roles, highest first. */
-const STAFF_BADGE_ROLES: [StaffRole, string][] = [
-  ['leadership', SERVER_ROLES.leadership],
-  ['organizer', SERVER_ROLES.organizer],
-];
 
 /**
  * A member's role ids, read once and reused for `reuseMs`: one resolve asks
@@ -55,11 +47,7 @@ export function hostRoleChecks(
   return {
     hasGuestHostRole: async (discordUserId) =>
       (await rolesOf(discordUserId)).includes(SERVER_ROLES.guest_host),
-    staffRoles: async (discordUserId) => {
-      const roles = await rolesOf(discordUserId);
-      return STAFF_BADGE_ROLES.filter(([, id]) => roles.includes(id)).map(
-        ([role]) => role,
-      );
-    },
+    staffRoles: async (discordUserId) =>
+      staffRolesIn(await rolesOf(discordUserId)),
   };
 }

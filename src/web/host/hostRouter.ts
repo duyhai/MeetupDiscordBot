@@ -259,8 +259,9 @@ function fail(res: Response, status: HostErrorStatus, message?: string) {
 function roleOf(
   resolution: Exclude<HostResolution, { kind: 'refused' }>,
 ): Pick<HostSession, 'tier' | 'role' | 'staffRoles'> {
-  // Always set, so a re-check that finds no staff role clears an old badge.
-  const staffRoles = resolution.staffRoles ?? [];
+  // Always set, undefined included, so a re-check replaces the old badges:
+  // with none when they hold none, or with "unknown" when the read failed.
+  const { staffRoles } = resolution;
   return resolution.kind === 'host'
     ? { tier: resolution.tier, role: 'host', staffRoles }
     : { tier: 'regular', role: 'member', staffRoles };
@@ -824,6 +825,9 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
         ],
       });
     }
+    // What the pages below show: the session, with the re-check's roles once
+    // there are any.
+    let shown = session;
     /**
      * Verify, as the member, exactly as the Discord button does: with the
      * Meetup token kept from their sign-in when there is a usable one, else
@@ -843,7 +847,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
           200,
           verifyResultPage(
             locals(res).nonce,
-            session,
+            shown,
             {
               kind: 'not-in-server',
               maxServers:
@@ -859,7 +863,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       const refreshing = session.discordUserId !== null;
       const stored = await storedMeetupToken(identity.id, meetupId);
       if (stored) {
-        await runAndShow(res, session, identity.id, stored, join, refreshing);
+        await runAndShow(res, shown, identity.id, stored, join, refreshing);
         return;
       }
       const state = newHostState();
@@ -888,18 +892,15 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       await refused(meetupId, sid, after.reason);
       return;
     }
-    const kept = await (
-      await sessions()
-    ).markRoleChecked(sid, session, {
-      discordUserId: identity.id,
-      ...roleOf(after),
-    });
+    const patch = { discordUserId: identity.id, ...roleOf(after) };
+    const kept = await (await sessions()).markRoleChecked(sid, session, patch);
     if (!kept) {
       // Past its lifetime: the link is saved, the session is over.
       res.append('Set-Cookie', clearCookie(HOST_SESSION_COOKIE, HOST_BASE));
       res.redirect(302, '/host/login');
       return;
     }
+    shown = { ...session, ...patch };
     await onToVerify();
   }
 

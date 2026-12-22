@@ -105,7 +105,11 @@ import {
 import { organizerLoginDeps } from './organizerLoginDeps.js';
 import { cachedHostedCounts } from './hostedCounts.js';
 import { layout } from './pages.js';
-import { discordAccessCheck, discordRoleCheck } from './roleGate.js';
+import {
+  dashboardRoleChecks,
+  discordRoleCheck,
+  discordRoleIds,
+} from './roleGate.js';
 import {
   BanActions,
   DashboardPageDeps,
@@ -599,7 +603,7 @@ export function dashboardRouterFromEnv(
   const pageDeps = dashboardPageDeps();
   return createDashboardRouter({
     cache: dashboardCache,
-    checkAccess: discordAccessCheck(() => discordClient),
+    ...dashboardRoleChecks(discordRoleIds(() => discordClient)),
     oauth: {
       buildLoginUrl: buildDashboardLoginUrl,
       exchangeCode: exchangeDashboardCode,

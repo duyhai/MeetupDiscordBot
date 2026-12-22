@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 
 import { KeyValueCache } from '../lib/cache/base.js';
+import type { StaffRole } from '../lib/hosts/eligibility.js';
 
 export const SESSION_COOKIE = 'dash_sid';
 /**
@@ -68,6 +69,16 @@ export interface DashboardSession {
   /** Epoch ms. SESSION_MAX_SEC from here is the hard end, never extended. */
   createdAt: number;
   roleCheckedAt: number;
+}
+
+/** The staff dashboard's session: what its header badges show, besides. */
+export interface StaffSession extends DashboardSession {
+  /**
+   * The member's staff roles at the last role check, for the badges alone:
+   * access is always the live check. Absent when unknown (the read failed,
+   * or a session from before the badges).
+   */
+  staffRoles?: StaffRole[];
 }
 
 const randomToken = () => crypto.randomBytes(32).toString('base64url');

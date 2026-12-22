@@ -1,7 +1,8 @@
-import type { StaffRole } from '../../lib/hosts/eligibility.js';
+import type { HostTier, StaffRole } from '../../lib/hosts/eligibility.js';
 import { DASHBOARD_BASE } from '../../lib/reports/dashboardPaths.js';
 import { SafeHtml, SafeUrl, html, localUrl, memberText } from '../html.js';
 import { STYLE } from '../pages.js';
+import { hostBadges } from '../roleBadges.js';
 import { THEME_SCRIPT, themeToggle as themeToggleMarkup } from '../theme.js';
 import { CALENDAR_VIEW_SCRIPT } from './hostScripts.js';
 import { HOST_BASE, HostRole } from './hostSession.js';
@@ -57,8 +58,9 @@ function leadershipLink(staffRoles: readonly StaffRole[] = []): SafeHtml {
  * The host site's page shell: the staff dashboard's stylesheet and
  * structure (skip link, header, tab bar, main), its own brand, nav and
  * sign-out path. Kept apart from the staff `layout` so neither site's page
- * nav or sign-out can point at the other. The one deliberate link across is
- * the header's Leadership dashboard button (leadershipLink).
+ * nav or sign-out can point at the other. The deliberate links across are
+ * the two header buttons: Leadership dashboard here (leadershipLink), Host
+ * dashboard on the staff side.
  */
 export function hostLayout({
   title,
@@ -76,7 +78,8 @@ export function hostLayout({
     username: string;
     csrfToken: string;
     role?: HostRole;
-    /** Decides the Leadership dashboard button; absent on older sessions. */
+    tier?: HostTier;
+    /** The badges and the Leadership dashboard button; absent when unknown. */
     staffRoles?: readonly StaffRole[];
   };
   current?: HostNavKey;
@@ -89,7 +92,7 @@ export function hostLayout({
   const account = user
     ? html`<div class="account">
         <span>Signed in as ${memberText(user.username)}</span>
-        ${leadershipLink(user.staffRoles)}
+        ${hostBadges(user)} ${leadershipLink(user.staffRoles)}
         <form method="post" action="/host/logout">
           <input type="hidden" name="_csrf" value="${user.csrfToken}" />
           <button type="submit" class="ghost">Sign out</button>

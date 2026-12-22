@@ -61,7 +61,7 @@ describe('host role', () => {
 
   it('a session saved before staff roles existed still reads, and the re-check adds them', async () => {
     let now = 0;
-    const resolve = vi.fn().mockResolvedValue(HOST);
+    const resolve = vi.fn().mockResolvedValue({ ...HOST, staffRoles: [] });
     const { req, cache } = await makeHostApp({
       now: () => now,
       pages: echoStaff,
@@ -86,7 +86,7 @@ describe('host role', () => {
       'staff=organizer',
     );
     // A role removed since is cleared at the next re-check.
-    resolve.mockResolvedValue(HOST);
+    resolve.mockResolvedValue({ ...HOST, staffRoles: [] });
     now = 2 * TEN_MIN;
     expect((await req.get('/host/staff').set('Cookie', sid)).text).toBe(
       'staff=',
