@@ -68,18 +68,25 @@ const noScript = (text: string) => {
 
 describe('host home', () => {
   it('lists the host’s upcoming events and quiet days, escaped', async () => {
-    const req = await pagesApp(async (filter) => {
-      if (filter.hostId) {
-        return [
-          ev('1', '2026-11-10T19:00:00-08:00', HOSTILE),
-          {
-            ...ev('3', '2026-11-12T19:00:00-08:00', '[Open House] Pickleball'),
-            counted: false,
-          },
-        ];
-      }
-      return [ev('2', '2026-11-04T19:00:00-08:00', 'Group dinner')];
-    });
+    const req = await pagesApp(
+      async (filter) => {
+        if (filter.hostId) {
+          return [
+            ev('1', '2026-11-10T19:00:00-08:00', HOSTILE),
+            {
+              ...ev(
+                '3',
+                '2026-11-12T19:00:00-08:00',
+                '[Open House] Pickleball',
+              ),
+              counted: false,
+            },
+          ];
+        }
+        return [ev('2', '2026-11-04T19:00:00-08:00', 'Group dinner')];
+      },
+      { resolve: vi.fn().mockResolvedValue({ ...HOST, staffRoles: [] }) },
+    );
     const sid = await signInWithDiscord(req);
     const res = await req.get('/host').set('Cookie', sid);
     expect(res.status).toBe(200);
@@ -115,6 +122,7 @@ describe('host home', () => {
         ...HOST,
         discordUserId: undefined,
         tier: 'promoted',
+        staffRoles: [],
       }),
     });
     const sid = await signInWithMeetup(req);
@@ -153,7 +161,7 @@ describe('host home', () => {
     expect(res.text).toContain('My hosting history');
   });
 
-  it('names an Organizer and Leadership, never "Guest Host" for them', async () => {
+  it('names their roles once, in the header and not again on the page', async () => {
     const req = await pagesApp(async () => [], {
       resolve: vi.fn().mockResolvedValue({
         ...HOST,
@@ -162,17 +170,15 @@ describe('host home', () => {
     });
     const sid = await signInWithDiscord(req);
     const res = await req.get('/host').set('Cookie', sid);
-    expect(res.text).toContain('<span class="badge ok">Leadership</span>');
-    expect(res.text).toContain('<span class="badge ok">Organizer</span>');
-    expect(res.text).not.toContain('Guest Host</span>');
-  });
-
-  it('a regular host without a staff role reads as Guest Host', async () => {
-    const req = await pagesApp(async () => []);
-    const sid = await signInWithDiscord(req);
-    const res = await req.get('/host').set('Cookie', sid);
-    expect(res.text).toContain('<span class="badge neutral">Guest Host</span>');
-    expect(res.text).not.toContain('>Organizer</span>');
+    expect(res.text.match(/<span class="badge ok">Leadership</g)).toHaveLength(
+      1,
+    );
+    expect(res.text.match(/<span class="badge ok">Organizer</g)).toHaveLength(
+      1,
+    );
+    expect(res.text.indexOf('>Organizer</span>')).toBeLessThan(
+      res.text.indexOf('</header>'),
+    );
   });
 
   it('offers a host their Wrapped', async () => {

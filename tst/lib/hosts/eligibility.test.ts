@@ -55,12 +55,21 @@ describe('resolveHost staff roles (the badge)', () => {
     expect(result).not.toHaveProperty('staffRoles');
   });
 
-  it('is not asked without a Discord link', async () => {
+  it('holding none is an empty list, not an unread one', async () => {
+    const staffRoles = vi.fn().mockResolvedValue([]);
+    await expect(
+      resolveHost(deps({ staffRoles }), { discordUserId: DISCORD }),
+    ).resolves.toMatchObject({ kind: 'member', staffRoles: [] });
+  });
+
+  it('is not asked without a Discord link: they hold none', async () => {
     const staffRoles = vi.fn();
-    await resolveHost(
-      deps({ pastHostedCount: vi.fn().mockResolvedValue(3), staffRoles }),
-      { meetupMemberId: MEETUP },
-    );
+    await expect(
+      resolveHost(
+        deps({ pastHostedCount: vi.fn().mockResolvedValue(3), staffRoles }),
+        { meetupMemberId: MEETUP },
+      ),
+    ).resolves.toMatchObject({ kind: 'host', staffRoles: [] });
     expect(staffRoles).not.toHaveBeenCalled();
   });
 });
@@ -92,6 +101,7 @@ describe('resolveHost', () => {
       meetupMemberId: MEETUP,
       tier: 'regular',
       hostedCount: 3,
+      staffRoles: [],
     });
     expect(d.hasGuestHostRole).not.toHaveBeenCalled();
   });

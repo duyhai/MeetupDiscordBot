@@ -95,29 +95,6 @@ const HOME_REQUESTS_SHOWN = 10;
 const QUIET_DAYS_SHOWN = 5;
 const QUIET_WINDOW_DAYS = 14;
 
-/**
- * Who they are here, as pills: Leadership and Organizer when they hold
- * those Discord roles, Community Host when promoted; otherwise Guest Host.
- */
-function tierBadge(session: HostSession): SafeHtml {
-  const staff = session.staffRoles ?? [];
-  const badges: SafeHtml[] = [];
-  if (staff.includes('leadership')) {
-    badges.push(html`<span class="badge ok">Leadership</span>`);
-  }
-  if (staff.includes('organizer')) {
-    badges.push(html`<span class="badge ok">Organizer</span>`);
-  }
-  if (session.tier === 'promoted') {
-    badges.push(html`<span class="badge ok">Community Host</span>`);
-  }
-  if (badges.length === 0) {
-    badges.push(html`<span class="badge neutral">Guest Host</span>`);
-  }
-  const [first, ...rest] = badges;
-  return html`${first}${rest.map((badge) => html` ${badge}`)}`;
-}
-
 /** The event on Meetup: the Meetup mark and the words. */
 function meetupButton(event: HostEvent): SafeHtml {
   const href = safeHref(event.eventUrl);
@@ -314,7 +291,6 @@ function homeBody(
   );
   return html`<div class="card">
       <h1>Hi, ${memberText(session.username)}</h1>
-      <p>${tierBadge(session)}</p>
       ${notice} ${linkNudge}
       <div class="actions">
         <a class="button" href="${pageLink(CREATE_PAGE)}">Host an event</a>

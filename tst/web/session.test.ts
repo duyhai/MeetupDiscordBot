@@ -8,6 +8,7 @@ import {
   SESSION_MAX_SEC,
   SessionStore,
   SessionStoreOptions,
+  StaffSession,
   VALID_AFTER_TTL_SEC,
   validAfterKey,
   safeEqual,
@@ -178,6 +179,31 @@ describe('SessionStore', () => {
     await expect(cache.get([...cache.values.keys()][0])).resolves.toBe(
       undefined,
     );
+  });
+
+  it('patchUnchecked saves the patch without moving the re-check, the expiry or a deleted session', async () => {
+    let now = 0;
+    const cache = new FakeCache();
+    const store = new SessionStore<StaffSession>(cache, () => now);
+    const { sid, session } = await store.create({
+      userId: '123456789012345678',
+      username: 'Mod',
+      staffRoles: ['moderator'],
+    });
+    now = 60 * 60 * 1000;
+    expect(
+      await store.patchUnchecked(sid, session, { staffRoles: undefined }),
+    ).toBe(true);
+    const { staffRoles, ...rest } = session;
+    expect(staffRoles).toEqual(['moderator']);
+    expect(await store.get(sid)).toEqual(rest);
+    expect([...cache.ttls.values()]).toEqual([SESSION_IDLE_SEC - 60 * 60]);
+    now = SESSION_IDLE_SEC * 1000;
+    expect(await store.patchUnchecked(sid, session, {})).toBe(false);
+    now = 0;
+    await store.destroy(sid);
+    expect(await store.patchUnchecked(sid, session, {})).toBe(false);
+    expect(cache.values.size).toBe(0);
   });
 
   it('a role-check write after the cap returns false even if the delete fails', async () => {

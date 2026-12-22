@@ -5,8 +5,8 @@ import {
 
 export type HostTier = 'regular' | 'promoted';
 
-/** Staff roles the host dashboard names on its badge (a label, never a gate). */
-export type StaffRole = 'leadership' | 'organizer';
+/** Staff roles the header badges name (a label, never a gate). */
+export type StaffRole = 'leadership' | 'moderator' | 'organizer';
 
 /**
  * Everything resolveHost reads. Each lookup throws when its source cannot be
@@ -23,8 +23,8 @@ export interface HostResolveDeps {
   isPromoted: (meetupId: string) => Promise<boolean>;
   /**
    * The member's staff roles, asked of Discord live; only for the badge, so
-   * a failure here reads as none instead of refusing the sign-in. Left out,
-   * none.
+   * a failure here leaves them unknown instead of refusing the sign-in.
+   * Left out, unknown.
    */
   staffRoles?: (discordId: string) => Promise<StaffRole[]>;
 }
@@ -37,6 +37,7 @@ export type HostResolution =
       tier: HostTier;
       /** Undefined when the Guest Host role decided and the count was not read. */
       hostedCount?: number;
+      /** Empty when they hold none; left out when that could not be read. */
       staffRoles?: StaffRole[];
     }
   /**
@@ -99,42 +100,45 @@ export async function resolveHost(
       if (discordUserId === undefined) {
         return { kind: 'refused', reason: 'not-linked' };
       }
-      const staff = await staffRolesOf(deps, discordUserId);
       return {
         kind: 'member',
         meetupMemberId,
         discordUserId,
-        ...(staff.length > 0 ? { staffRoles: staff } : {}),
+        ...(await staffRolesOf(deps, discordUserId)),
       };
     }
   }
   const tier: HostTier = (await deps.isPromoted(meetupMemberId))
     ? 'promoted'
     : 'regular';
-  const staff =
-    discordUserId === undefined ? [] : await staffRolesOf(deps, discordUserId);
   return {
     kind: 'host',
     meetupMemberId,
     ...(discordUserId !== undefined ? { discordUserId } : {}),
     tier,
     ...(hostedCount !== undefined ? { hostedCount } : {}),
-    ...(staff.length > 0 ? { staffRoles: staff } : {}),
+    ...(await staffRolesOf(deps, discordUserId)),
   };
 }
 
-/** The badge's roles: none when the lookup is missing or fails. */
+/**
+ * The badge's roles: none without a Discord link, and left out (unknown, not
+ * none) when the lookup is missing or fails.
+ */
 async function staffRolesOf(
   deps: HostResolveDeps,
-  discordUserId: string,
-): Promise<StaffRole[]> {
+  discordUserId: string | undefined,
+): Promise<{ staffRoles?: StaffRole[] }> {
+  if (discordUserId === undefined) {
+    return { staffRoles: [] };
+  }
   if (!deps.staffRoles) {
-    return [];
+    return {};
   }
   try {
-    return await deps.staffRoles(discordUserId);
+    return { staffRoles: await deps.staffRoles(discordUserId) };
   } catch {
-    return [];
+    return {};
   }
 }
 

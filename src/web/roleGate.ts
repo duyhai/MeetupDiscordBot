@@ -1,6 +1,8 @@
 import { Client, DiscordAPIError, RESTJSONErrorCodes } from 'discord.js';
 
 import { GUILD_ID, SERVER_ROLES } from '../constants.js';
+import type { StaffRole } from '../lib/hosts/eligibility.js';
+import { staffRolesIn } from './roleBadges.js';
 
 /**
  * Who may use the staff dashboard: Moderators and the 1.5 Leadership Team.
@@ -68,12 +70,36 @@ export function discordRoleIds(
   return (discordUserId) => freshRoleIds(getClient, discordUserId);
 }
 
-/** Holds a dashboard role, checked live (see freshRoleIds). */
-export function discordAccessCheck(
-  getClient: () => Client | undefined,
-): AccessCheck {
-  return async (discordUserId) =>
-    hasDashboardRole(await freshRoleIds(getClient, discordUserId));
+/**
+ * The dashboard's access check and its header's badge roles, from one role
+ * read. checkAccess always reads afresh and decides alone; staffRoles, asked
+ * right after it passes, uses up what that read found (and reads for itself
+ * when there is nothing left to use).
+ */
+export function dashboardRoleChecks(
+  fetchRoles: (discordUserId: string) => Promise<string[]>,
+): {
+  checkAccess: AccessCheck;
+  staffRoles: (discordUserId: string) => Promise<StaffRole[]>;
+} {
+  const justRead = new Map<string, string[]>();
+  return {
+    checkAccess: async (discordUserId) => {
+      const roles = await fetchRoles(discordUserId);
+      const allowed = hasDashboardRole(roles);
+      if (allowed) {
+        justRead.set(discordUserId, roles);
+      } else {
+        justRead.delete(discordUserId);
+      }
+      return allowed;
+    },
+    staffRoles: async (discordUserId) => {
+      const roles = justRead.get(discordUserId);
+      justRead.delete(discordUserId);
+      return staffRolesIn(roles ?? (await fetchRoles(discordUserId)));
+    },
+  };
 }
 
 /**

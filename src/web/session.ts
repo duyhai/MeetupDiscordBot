@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 
 import { KeyValueCache } from '../lib/cache/base.js';
+import type { StaffRole } from '../lib/hosts/eligibility.js';
 
 export const SESSION_COOKIE = 'dash_sid';
 /**
@@ -68,6 +69,16 @@ export interface DashboardSession {
   /** Epoch ms. SESSION_MAX_SEC from here is the hard end, never extended. */
   createdAt: number;
   roleCheckedAt: number;
+}
+
+/** The staff dashboard's session: what its header badges show, besides. */
+export interface StaffSession extends DashboardSession {
+  /**
+   * The member's staff roles at the last role check, for the badges alone:
+   * access is always the live check. Absent when unknown (the read failed,
+   * or a session from before the badges).
+   */
+  staffRoles?: StaffRole[];
 }
 
 const randomToken = () => crypto.randomBytes(32).toString('base64url');
@@ -236,6 +247,35 @@ export class SessionStore<S extends DashboardSession = DashboardSession> {
       this.destroy(sid).catch(() => undefined);
       return false;
     }
+    return this.rewrite(sid, session, patch, at, ttlSec);
+  }
+
+  /**
+   * Saves `patch` with no role check behind it: the next re-check stays due
+   * when it was, and the key expires when it would have. Like
+   * markRoleChecked, never brings back a deleted session.
+   */
+  async patchUnchecked(
+    sid: string,
+    session: S,
+    patch: Partial<Omit<S, keyof DashboardSession>>,
+  ): Promise<boolean> {
+    // roleCheckedAt is when the key's TTL was last set.
+    const { createdAt, roleCheckedAt } = session;
+    const elapsedSec = Math.floor((this.now() - roleCheckedAt) / 1000);
+    const ttlSec = sessionKeyTtlSec(createdAt, roleCheckedAt) - elapsedSec;
+    return ttlSec > 0
+      ? this.rewrite(sid, session, patch, roleCheckedAt, ttlSec)
+      : false;
+  }
+
+  private rewrite(
+    sid: string,
+    session: S,
+    patch: Partial<Omit<S, keyof DashboardSession>>,
+    roleCheckedAt: number,
+    ttlSec: number,
+  ): Promise<boolean> {
     return this.cache.set_existing(
       this.key(sid),
       // The identity, CSRF token and absolute lifetime are re-applied after
@@ -247,7 +287,7 @@ export class SessionStore<S extends DashboardSession = DashboardSession> {
         username: session.username,
         csrfToken: session.csrfToken,
         createdAt: session.createdAt,
-        roleCheckedAt: at,
+        roleCheckedAt,
       }),
       ttlSec,
     );

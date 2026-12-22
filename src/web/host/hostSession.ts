@@ -1,4 +1,5 @@
 import type { HostTier, StaffRole } from '../../lib/hosts/eligibility.js';
+import { isStaffRoleList } from '../roleBadges.js';
 import { DashboardSession, SessionStoreOptions } from '../session.js';
 
 export const HOST_BASE = '/host';
@@ -24,8 +25,10 @@ export interface HostSession extends DashboardSession {
   role: HostRole;
   via: 'discord' | 'meetup';
   /**
-   * Leadership and Organizer, from Discord at sign-in and each re-check:
-   * the header badge names them. Absent when none (and on older sessions).
+   * Leadership, Moderator and Organizer, from Discord at sign-in and each
+   * re-check: the header badges name them, and nothing is decided by them.
+   * Empty when none; absent when unknown (the read failed, or an older
+   * session).
    */
   staffRoles?: StaffRole[];
 }
@@ -35,9 +38,7 @@ export type HostRole = 'host' | 'member';
 const DISCORD_ID = /^[0-9]{17,20}$/;
 
 const isStaffRoles = (v: unknown): boolean =>
-  v === undefined ||
-  (Array.isArray(v) &&
-    v.every((role) => role === 'leadership' || role === 'organizer'));
+  v === undefined || isStaffRoleList(v);
 
 export const HOST_SESSION_OPTIONS: SessionStoreOptions<HostSession> =
   Object.freeze({

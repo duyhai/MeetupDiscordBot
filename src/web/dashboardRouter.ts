@@ -14,6 +14,7 @@ import {
   DASHBOARD_BASE,
   DASHBOARD_PATHS,
 } from '../lib/reports/dashboardPaths.js';
+import type { StaffRole } from '../lib/hosts/eligibility.js';
 import { LogEntry } from '../lib/helpers/discordLogger.js';
 import {
   clearCookie,
@@ -34,6 +35,7 @@ import {
 import type { OrganizerCredentialStatus } from './routes/organizerLogin.js';
 import { FixedWindowLimiter } from './rateLimit.js';
 import { CacheTimeoutError } from './timedCache.js';
+import { isStaffRoleList } from './roleBadges.js';
 import { AccessCheck } from './roleGate.js';
 import {
   REQUEST_LINK_PATH,
@@ -42,7 +44,7 @@ import {
 } from './requestLink.js';
 import { REQUEST_ID_ONLY } from '../lib/hosts/requestPost.js';
 import {
-  DashboardSession,
+  StaffSession,
   ROLE_RECHECK_MS,
   SESSION_COOKIE,
   SESSION_MAX_SEC,
@@ -92,6 +94,12 @@ export interface DashboardDeps {
   /** Sessions only: nothing writes here before a member has authenticated. */
   cache: () => Promise<KeyValueCache>;
   checkAccess: AccessCheck;
+  /**
+   * The member's staff roles for the header badges, asked right after
+   * checkAccess passes (see dashboardRoleChecks). Never decides anything: a
+   * failure, or leaving it out, only means no badges.
+   */
+  staffRoles?: (discordUserId: string) => Promise<StaffRole[]>;
   oauth: DashboardOAuth;
   sessionSecret: string;
   /** e.g. https://1.5genasians.org — where plain HTTP is sent, and an Origin a POST may carry. */
@@ -149,7 +157,7 @@ export interface HomeReportsView {
 
 interface Locals {
   nonce: string;
-  session?: DashboardSession;
+  session?: StaffSession;
   sid?: string;
 }
 
@@ -184,7 +192,7 @@ async function organizerStatus(
  * somehow ran without a session fails closed instead of acting as nobody.
  */
 export function dashboardLocals(res: Response): {
-  session: DashboardSession;
+  session: StaffSession;
   sid: string;
   nonce: string;
 } {
@@ -333,7 +341,8 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
     deps.actionLimiter ?? new FixedWindowLimiter(30, 60_000);
   const refusedAuditLimiter =
     deps.refusedAuditLimiter ?? new FixedWindowLimiter(1, 60 * 60 * 1000);
-  const sessions = async () => new SessionStore(await deps.cache(), now);
+  const sessions = async () =>
+    new SessionStore<StaffSession>(await deps.cache(), now);
   const byIp = (req: Request) => req.ip ?? 'unknown';
 
   // Audit posts are fire-and-forget: a slow or failing Discord post must
@@ -344,6 +353,20 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       .catch((error: unknown) =>
         logger.warn(`Dashboard audit post failed: ${String(error)}`),
       );
+  };
+
+  /** The badges' roles, or undefined (no badges) when they cannot be read. */
+  const badgeRoles = async (
+    userId: string,
+  ): Promise<StaffRole[] | undefined> => {
+    try {
+      return await deps.staffRoles?.(userId);
+    } catch (error: unknown) {
+      logger.warn(
+        `Dashboard badge roles read failed: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+      return undefined;
+    }
   };
 
   /**
@@ -385,9 +408,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
    * after it was created. A revoked session is destroyed: it can never come
    * back, so its cookie is ours to clear.
    */
-  async function liveSession(
-    sid: string,
-  ): Promise<DashboardSession | undefined> {
+  async function liveSession(sid: string): Promise<StaffSession | undefined> {
     const store = await sessions();
     const session = await store.get(sid);
     if (!session) {
@@ -398,7 +419,11 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       await store.destroy(sid);
       return undefined;
     }
-    return session;
+    // Labels only, so a stored value that is not a list of known roles is
+    // dropped (no badges) rather than ending the session.
+    return isStaffRoleList(session.staffRoles)
+      ? session
+      : { ...session, staffRoles: undefined };
   }
 
   /**
@@ -412,7 +437,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
   async function readSession(
     req: Request,
   ): Promise<
-    | { sid: string; session: DashboardSession; stale?: undefined }
+    | { sid: string; session: StaffSession; stale?: undefined }
     | { sid?: undefined; session?: undefined; stale: boolean }
   > {
     let stale = false;
@@ -585,6 +610,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
     ).create({
       userId: identity.id,
       username: identity.username,
+      staffRoles: await badgeRoles(identity.id),
     });
     // The browser keeps the cookie, across restarts, until the absolute
     // cap; the Redis key's TTL enforces the 7-day idle limit.
@@ -612,16 +638,15 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
    * happen once, inside the shared check. Cleared when it settles, so the
    * next stale request checks again.
    */
-  const roleChecks = new Map<
-    string,
-    Promise<'allowed' | 'denied' | 'unreachable'>
-  >();
+  type RoleOutcome =
+    { allowed: true; staffRoles?: StaffRole[] } | 'denied' | 'unreachable';
+  const roleChecks = new Map<string, Promise<RoleOutcome>>();
   const recheckRole = (userId: string) => {
     const inFlight = roleChecks.get(userId);
     if (inFlight !== undefined) {
       return inFlight;
     }
-    const check = (async (): Promise<'allowed' | 'denied' | 'unreachable'> => {
+    const check = (async (): Promise<RoleOutcome> => {
       let allowed: boolean;
       try {
         allowed = await deps.checkAccess(userId);
@@ -632,7 +657,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
         return 'unreachable';
       }
       if (allowed) {
-        return 'allowed';
+        return { allowed: true, staffRoles: await badgeRoles(userId) };
       }
       checkedDespiteFailedWrite.delete(userId);
       // Every browser this member signed in from, not just this one. A
@@ -683,6 +708,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       signedOut(stale);
       return;
     }
+    let current = session;
     // readSession has already read expiry and revocation from Redis.
     if (
       now() - session.roleCheckedAt >= ROLE_RECHECK_MS &&
@@ -712,6 +738,8 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
         fail(res, 403);
         return;
       }
+      const { staffRoles } = outcome;
+      current = { ...session, staffRoles };
       // Also slides the 7-day idle window. The role check just passed, so
       // a failed write is no reason to refuse this request: the session
       // keeps its current expiry, and since roleCheckedAt was not written
@@ -719,7 +747,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       // FAILED_WRITE_RECHECK_MS per member, until a write succeeds.
       let kept = true;
       try {
-        kept = await store.markRoleChecked(sid, session);
+        kept = await store.markRoleChecked(sid, session, { staffRoles });
         checkedDespiteFailedWrite.delete(session.userId);
       } catch (error: unknown) {
         rememberCheckDespiteFailedWrite(session.userId);
@@ -733,7 +761,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
         return;
       }
     }
-    locals(res).session = session;
+    locals(res).session = current;
     locals(res).sid = sid;
     next();
   };

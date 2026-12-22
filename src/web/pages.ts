@@ -1,19 +1,24 @@
 // src/web/pages.ts
 import dayjs from 'dayjs';
 
+import type { StaffRole } from '../lib/hosts/eligibility.js';
 import {
   DASHBOARD_BASE,
   DASHBOARD_PATHS,
   dashboardPath,
 } from '../lib/reports/dashboardPaths.js';
 import { tz } from '../util/timezone.js';
+import { HOST_BASE } from './host/hostSession.js';
 import { SafeHtml, html, localUrl, memberText, staticRaw } from './html.js';
+import { staffBadges } from './roleBadges.js';
 import { THEME_SCRIPT, themeToggle } from './theme.js';
 import { KIT_SCRIPT, accordionNav, linkButton } from './ui/index.js';
 
 export interface PageUser {
   username: string;
   csrfToken: string;
+  /** The header badges; absent when unknown. */
+  staffRoles?: readonly StaffRole[];
 }
 
 /**
@@ -144,6 +149,7 @@ gap:var(--s2) var(--s4);justify-content:space-between;align-items:center}
 header.site .brand{font-size:var(--t-lg);font-weight:700}
 header.site .account{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s3);align-items:center;color:var(--muted);
 font-size:var(--t-sm)}
+header.site .roles{display:flex;flex-wrap:wrap;gap:var(--s1)}
 header.site form{margin:0}
 .theme-toggle{display:inline-flex;border:1px solid var(--line);border-radius:var(--radius-pill);padding:2px;gap:2px}
 .theme-toggle[hidden]{display:none}
@@ -904,6 +910,8 @@ export function layout({
   const account = user
     ? html`<div class="account">
         <span>Signed in as ${memberText(user.username)}</span>
+        ${staffBadges(user.staffRoles)}
+        <a class="button ghost" href="${localUrl(HOST_BASE)}">Host dashboard</a>
         <form method="post" action="/dashboard/logout">
           <input type="hidden" name="_csrf" value="${user.csrfToken}" />
           <button type="submit" class="ghost">Sign out</button>
