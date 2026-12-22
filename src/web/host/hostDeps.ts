@@ -43,6 +43,10 @@ import { hostLayout } from './hostLayout.js';
 import { registerHostPages } from './hostPages.js';
 import { createHostRouter } from './hostRouter.js';
 import { registerCreatePages } from './createPage.js';
+import { PathPageDeps, pathCard, registerPathPages } from './pathPage.js';
+import { productionFeatures } from '../../lib/features/service.js';
+import { attendedCount } from '../../lib/hostingPath/progress.js';
+import { PostgresHostingPathRepository } from '../../lib/repositories/postgresHostingPathRepository.js';
 import { WrappedPageDeps, registerWrappedPage } from './wrappedPage.js';
 import { registerLeaderboardPage } from './leaderboardPage.js';
 import { PostgresPromotedHostRepository } from '../../lib/repositories/postgresPromotedHostRepository.js';
@@ -152,6 +156,16 @@ export function wrappedPageDeps(): WrappedPageDeps {
   };
 }
 
+/** The hosting path's production wiring: the shared flags, the snapshot, the quiz table. */
+export function pathPageDeps(): PathPageDeps {
+  return {
+    features: productionFeatures(),
+    attended: async (meetupId) =>
+      attendedCount(await PostgresSnapshotRepository.instance(), meetupId),
+    quiz: () => PostgresHostingPathRepository.instance(),
+  };
+}
+
 /** Shares DASHBOARD_SESSION_SECRET with the staff dashboard (separate MAC domains). */
 export function hostRouterFromEnv(
   env: Record<string, string | undefined> = process.env,
@@ -233,7 +247,11 @@ export function hostRouterFromEnv(
       (await (await PostgresEventRequestRepository.instance()).get(id))
         ?.meetupMemberId,
     pages: (router) => {
+      const path = pathPageDeps();
+      // First: it decides whether every page after it shows the nav item.
+      registerPathPages(router, path);
       registerHostPages(router, {
+        pathCard: (res) => pathCard(path, res),
         events,
         requests: () => PostgresEventRequestRepository.instance(),
         announce: productionAnnouncer(() => discordClient, events),

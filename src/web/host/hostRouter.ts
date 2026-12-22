@@ -116,13 +116,16 @@ export type HostLinkResult = (typeof HOST_LINK_RESULTS)[number];
 
 /**
  * Inside the gate, what a member (linked, never hosted) may reach: home,
- * Wrapped, the Verify refresh the home page offers (a Meetup sign-in's
+ * Wrapped, the hosting path (404 without its flag), the Verify refresh the home page offers (a Meetup sign-in's
  * "Refresh roles and badges": /link/discord re-resolves them, and
  * /verify/finish is its retry), and sign-out. Every other path is a
  * host's and answers 403.
  */
 export const MEMBER_PATHS: readonly string[] = [
   '/',
+  '/path',
+  '/path/guide',
+  '/path/quiz',
   '/wrapped',
   '/link/discord',
   '/verify/finish',
@@ -227,6 +230,8 @@ interface Locals {
   nonce: string;
   session?: HostSession;
   sid?: string;
+  /** Set by registerPathPages: this person is in the hosting path's audience. */
+  showPath?: boolean;
 }
 
 const locals = (res: Response) => res.locals as Locals;
@@ -236,12 +241,13 @@ export function hostLocals(res: Response): {
   session: HostSession;
   sid: string;
   nonce: string;
+  showPath: boolean;
 } {
-  const { session, sid, nonce } = locals(res);
+  const { session, sid, nonce, showPath = false } = locals(res);
   if (!session || !sid) {
     throw new Error('hostLocals read outside the host session gate');
   }
-  return { session, sid, nonce };
+  return { session, sid, nonce, showPath };
 }
 
 function send(res: Response, status: number, body: string) {
