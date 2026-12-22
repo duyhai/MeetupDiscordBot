@@ -4,6 +4,7 @@ import {
   GUIDE_SECTIONS,
   QUIZ_QUESTIONS,
   gradeQuiz,
+  rightTip,
 } from '../../../src/lib/hostingPath/quiz.js';
 
 const right = () =>
@@ -24,12 +25,12 @@ describe('the guide and its questions', () => {
     }
   });
 
-  it('every question has 3 different answers, a valid correct one and a why from its own section', () => {
-    for (const { points, questions } of GUIDE_SECTIONS) {
+  it('every question has 3 different answers, a valid correct one and a topic', () => {
+    for (const { questions } of GUIDE_SECTIONS) {
       for (const q of questions) {
-        expect(new Set(q.answers).size, q.id).toBe(3);
+        expect(new Set(q.answers.map((a) => a.text)).size, q.id).toBe(3);
         expect(q.answers[q.correct], q.id).toBeTruthy();
-        expect(points, q.id).toContain(q.why);
+        expect(q.topic, q.id).toBeTruthy();
       }
     }
   });
@@ -56,7 +57,10 @@ describe('the guide and its questions', () => {
   it('the wrong answers keep their approved wording', () => {
     expect(
       QUIZ_QUESTIONS.map((q) =>
-        q.answers.filter((_, i) => i !== q.correct).sort(),
+        q.answers
+          .filter((_, i) => i !== q.correct)
+          .map((a) => a.text)
+          .sort(),
       ),
     ).toEqual([
       ['Raise the limit by one', 'Tell them to just show up'],
@@ -75,7 +79,9 @@ describe('the guide and its questions', () => {
 
   // The approved wording: question, then the correct answer.
   it('the approved correct answers are the ones marked correct', () => {
-    expect(QUIZ_QUESTIONS.map((q) => [q.text, q.answers[q.correct]])).toEqual([
+    expect(
+      QUIZ_QUESTIONS.map((q) => [q.text, q.answers[q.correct].text]),
+    ).toEqual([
       [
         'Your event is full and a friend asks you to raise the limit for them. What do you do?',
         'Point them to the waitlist',
@@ -103,6 +109,37 @@ describe('the guide and its questions', () => {
         'Add CANCELED to the title, post a comment, then cancel without deleting',
       ],
     ]);
+  });
+
+  it('every message says whether its answer is right, and none is used twice', () => {
+    for (const q of QUIZ_QUESTIONS) {
+      q.answers.forEach(({ message }, i) => {
+        expect(message, q.id).toMatch(
+          i === q.correct ? /^Right\. [A-Z]/ : /^Not quite\. [A-Z]/,
+        );
+      });
+    }
+    const all = QUIZ_QUESTIONS.flatMap((q) => q.answers.map((a) => a.message));
+    expect(new Set(all).size).toBe(24);
+  });
+
+  it('messages sit with the answer they are about', () => {
+    const messageFor = (text: string) =>
+      QUIZ_QUESTIONS.flatMap((q) => [...q.answers]).find((a) => a.text === text)
+        ?.message;
+    expect(messageFor('Tell them to just show up')).toContain(
+      'may be removed from the group',
+    );
+    expect(messageFor('The day before')).toContain('too late');
+    expect(messageFor('At least three months')).toContain('that long');
+    expect(messageFor('The leadership team')).toContain('leadership team');
+    expect(messageFor('Delete the event')).toContain('If you delete it');
+  });
+
+  it('rightTip is the correct answer\'s message without "Right. "', () => {
+    expect(rightTip(QUIZ_QUESTIONS[0])).toBe(
+      "Waitlists move fast, especially close to the event, so it's worth joining.",
+    );
   });
 });
 

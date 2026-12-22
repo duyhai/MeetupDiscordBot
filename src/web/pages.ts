@@ -584,7 +584,8 @@ table.stack tr.offer-row td::before{content:none}
 .badge.wrap{white-space:normal;text-align:left;border-radius:var(--radius-ctl)}
 .recreate-offer form{margin:var(--s2) 0 0}
 .wrap-anywhere{overflow-wrap:anywhere}
-.field-error{display:block;margin-top:var(--s1);color:var(--attn-ink);font-size:var(--t-sm);font-weight:600}
+.field-error,.field-ok{display:block;margin-top:var(--s1);color:var(--attn-ink);font-size:var(--t-sm);font-weight:600}
+.field-ok{color:var(--ok-ink)}
 td.cal.past,.swatch.past{color:var(--muted);background:var(--bg)}
 /* Past days (and their swatch) are faintly hatched: a flat --bg is too close to 1 event's --surface in dark mode. */
 td.cal.past,.swatch.past{background:repeating-linear-gradient(135deg,var(--bg) 0 6px,var(--raised) 6px 8px)}
