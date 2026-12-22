@@ -8,11 +8,13 @@ import { PostgresHostingPathRepository } from '../../../src/lib/repositories/pos
 import { PostgresSnapshotRepository } from '../../../src/lib/repositories/postgresSnapshotRepository.js';
 import { wrappedBuildLimiter } from '../../../src/lib/wrapped/cache.js';
 import {
+  hostPagesFromEnv,
   hostRouterFromEnv,
   pathPageDeps,
   wrappedPageDeps,
 } from '../../../src/web/host/hostDeps.js';
 import { clientFor, closeServers, listen } from '../../setup/loopbackServer.js';
+import { DISCORD_USER, makeHostApp, signInWithDiscord } from './hostHarness.js';
 
 afterEach(closeServers);
 afterEach(() => vi.restoreAllMocks());
@@ -100,5 +102,40 @@ describe('pathPageDeps (the production wiring of /host/path)', () => {
 
     snapshot.mockRejectedValue(new Error('db down'));
     await expect(deps.attended('4242')).rejects.toThrow('db down');
+  });
+});
+
+// The pages' own tests register them by hand, so only this holds production
+// to the order and the card: the path first, and Home given its card.
+describe('hostPagesFromEnv (the pages production registers)', () => {
+  it('a member in the audience gets the menu item and card on Home, and the path page', async () => {
+    vi.spyOn(productionFeatures(), 'enabled').mockResolvedValue(true);
+    vi.spyOn(PostgresHostingPathRepository, 'instance').mockResolvedValue({
+      hasPassed: async () => false,
+    } as unknown as PostgresHostingPathRepository);
+    vi.spyOn(PostgresSnapshotRepository, 'instance').mockResolvedValue({
+      isReady: async () => true,
+      memberEvents: async () => [{ title: 'Hike' }, { title: 'Picnic' }],
+    } as unknown as PostgresSnapshotRepository);
+    const { req } = await makeHostApp({
+      resolve: vi.fn().mockResolvedValue({
+        kind: 'member',
+        meetupMemberId: '4242',
+        discordUserId: DISCORD_USER.id,
+        staffRoles: [],
+      }),
+      pages: hostPagesFromEnv({}),
+    });
+    const sid = await signInWithDiscord(req);
+
+    const home = await req.get('/host').set('Cookie', sid);
+    expect(home.status).toBe(200);
+    expect(home.text).toContain('<a href="/host/path">Hosting path</a>');
+    expect(home.text).toContain('<h2>Your path to hosting</h2>');
+    expect(home.text).toContain('2 of 3');
+
+    const path = await req.get('/host/path').set('Cookie', sid);
+    expect(path.status).toBe(200);
+    expect(path.text).toContain('<h1>Your path to hosting</h1>');
   });
 });
