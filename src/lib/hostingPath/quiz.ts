@@ -95,19 +95,19 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
       {
         id: 'how-far-ahead',
         text: 'How far ahead should you suggest an event?',
-        answers: ['At least a week', 'The day before', 'At least three months'],
-        correct: 0,
+        answers: ['The day before', 'At least three months', 'At least a week'],
+        correct: 2,
         why: A_WEEK,
       },
       {
         id: 'first-event',
         text: 'What makes a good first event?',
         answers: [
-          'A big event with prepaid tickets',
           'Something small that you know well',
+          'A big event with prepaid tickets',
           'A weekend trip',
         ],
-        correct: 1,
+        correct: 0,
         why: START_SMALL,
       },
     ],
@@ -127,10 +127,10 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
         text: 'Someone new is standing alone. What do you do?',
         answers: [
           'Wait for them to join in',
-          'Message them after the event',
           'Go say hi and bring them into a conversation',
+          'Message them after the event',
         ],
-        correct: 2,
+        correct: 1,
         why: SAY_HI,
       },
       {
@@ -160,8 +160,8 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
       {
         id: 'who-pays',
         text: 'You paid for tickets upfront and people back out. Who covers the loss?',
-        answers: ['The group', 'You do, as the host', 'The leadership team'],
-        correct: 1,
+        answers: ['The group', 'The leadership team', 'You do, as the host'],
+        correct: 2,
         why: YOUR_LOSS,
       },
       {
@@ -169,10 +169,10 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
         text: 'You have to cancel. What do you do on Meetup?',
         answers: [
           'Delete the event',
-          "Leave it up and don't go",
           'Add CANCELED to the title, post a comment, then cancel without deleting',
+          "Leave it up and don't go",
         ],
-        correct: 2,
+        correct: 1,
         why: HOW_TO_CANCEL,
       },
     ],

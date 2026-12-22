@@ -42,11 +42,38 @@ describe('the guide and its questions', () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
-  it('the correct answer is not always in the same place', () => {
-    expect(new Set(QUIZ_QUESTIONS.map((q) => q.correct)).size).toBe(3);
+  it('the correct answers use every place, in no repeating pattern', () => {
+    const places = QUIZ_QUESTIONS.map((q) => q.correct);
+    expect(new Set(places).size).toBe(3);
+    for (let period = 1; period <= places.length / 2; period += 1) {
+      const repeats = places
+        .slice(period)
+        .every((place, i) => place === places[i]);
+      expect(repeats, `repeats every ${period}`).toBe(false);
+    }
   });
 
-  // The wording Hai approved: question, then the correct answer.
+  it('the wrong answers keep their approved wording', () => {
+    expect(
+      QUIZ_QUESTIONS.map((q) =>
+        q.answers.filter((_, i) => i !== q.correct).sort(),
+      ),
+    ).toEqual([
+      ['Raise the limit by one', 'Tell them to just show up'],
+      [
+        'Ignore it unless it happens twice',
+        'Keep it to yourself so nobody is embarrassed',
+      ],
+      ['At least three months', 'The day before'],
+      ['A big event with prepaid tickets', 'A weekend trip'],
+      ['Message them after the event', 'Wait for them to join in'],
+      ['Asking them to help you', 'Introducing them to new people'],
+      ['The group', 'The leadership team'],
+      ['Delete the event', "Leave it up and don't go"],
+    ]);
+  });
+
+  // The approved wording: question, then the correct answer.
   it('the approved correct answers are the ones marked correct', () => {
     expect(QUIZ_QUESTIONS.map((q) => [q.text, q.answers[q.correct]])).toEqual([
       [
