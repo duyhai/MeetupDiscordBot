@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import express, { RequestHandler, Response } from 'express';
 import { Logger } from 'tslog';
 
@@ -8,6 +10,7 @@ import {
   dashboardPath,
 } from '../../lib/reports/dashboardPaths.js';
 import {
+  SuspensionComment,
   SuspensionDateEdit,
   SuspensionPageRow,
   SuspensionState,
@@ -18,6 +21,11 @@ import {
   SUSPENSION_NOTES_MAX,
   SuspensionReview,
 } from '../../lib/suspensions/add.js';
+import {
+  CommentCode,
+  SUSPENSION_COMMENT_MAX,
+  isSubmissionKey,
+} from '../../lib/suspensions/comment.js';
 import {
   DateEditCode,
   FIRST_SUSPENSION_DAY,
@@ -66,6 +74,14 @@ export function suspensionDatePath(id: number): string {
     throw new RangeError('suspensionDatePath needs a record id');
   }
   return `${DASHBOARD_BASE}${DASHBOARD_PATHS.suspensionDate.replace(':id', String(id))}`;
+}
+
+/** '/dashboard/suspensions/12/comments': suspensionDatePath's rule. Throws RangeError. */
+export function suspensionCommentsPath(id: number): string {
+  if (!Number.isSafeInteger(id) || id < 1 || id > 2 ** 31 - 1) {
+    throw new RangeError('suspensionCommentsPath needs a record id');
+  }
+  return `${DASHBOARD_BASE}${DASHBOARD_PATHS.suspensionComments.replace(':id', String(id))}`;
 }
 
 /** Fixed text per Edit date result. Nothing from the request is echoed. */
@@ -191,12 +207,40 @@ function editLine(
   </li>`;
 }
 
+/** A record's comments, oldest first, or that they could not be read. */
+function commentList(
+  comments: SuspensionComment[] | 'unavailable',
+  names: Readonly<Record<string, string>>,
+): SafeHtml | '' {
+  if (comments === 'unavailable') {
+    return html`<p class="muted">Comments could not be loaded.</p>`;
+  }
+  if (comments.length === 0) {
+    return '';
+  }
+  return html`<ul class="rec-comments" aria-label="Comments">
+    ${comments.map(
+      (c) =>
+        html`<li>
+          <div class="rec-comment-text">${memberText(c.body)}</div>
+          <span class="muted"
+            >${staffLink(c.authorId, names)}, ${pacificDate(c.createdAt)}</span
+          >
+        </li>`,
+    )}
+  </ul>`;
+}
+
 interface RowView {
   voided: boolean;
   names: Readonly<Record<string, string>>;
   edits: ReadonlyMap<number, SuspensionDateEdit[]>;
   /** The Edit date pop-up's form, or undefined (not Leadership, or voided). */
   editForm: ((row: SuspensionPageRow) => SafeHtml) | undefined;
+  /** By record id; undefined when they could not be read. */
+  comments: ReadonlyMap<number, SuspensionComment[]> | undefined;
+  /** The Add a comment pop-up's form, or undefined (not Leadership). */
+  commentForm: ((row: SuspensionPageRow) => SafeHtml) | undefined;
 }
 
 function recordRow(row: SuspensionPageRow, view: RowView): SafeHtml {
@@ -229,6 +273,15 @@ function recordRow(row: SuspensionPageRow, view: RowView): SafeHtml {
     <td data-label="Length" class="rec-short">${row.durationDays} days</td>
     <td data-label="Notes" class="rec-text">
       ${row.notes ? memberText(row.notes) : ''}
+      ${commentList(
+        view.comments ? (view.comments.get(row.id) ?? []) : 'unavailable',
+        names,
+      )}
+      ${
+        view.commentForm
+          ? html`<div class="rec-actions">${view.commentForm(row)}</div>`
+          : ''
+      }
     </td>
     ${
       voided
@@ -345,6 +398,132 @@ function editDateForm(
       /></label>`,
     confirmLabel: 'Change the date',
     tone: 'primary',
+  });
+}
+
+/** Fixed text per Add a comment result (`?comment=`). Nothing from the request is echoed. */
+export const COMMENT_MESSAGES = {
+  saved: 'Comment saved.',
+  blank: 'Write something in the comment first. Nothing was saved.',
+  'too-long': `The comment is too long (up to ${SUSPENSION_COMMENT_MAX} characters). Nothing was saved.`,
+  'not-found': 'That suspension no longer exists. Nothing was saved.',
+  invalid:
+    'That request could not be understood. Reload the page and try again.',
+  error:
+    'That may not have saved. Try again in a minute: sending the same comment from this page never saves it twice.',
+  'not-leadership':
+    'Only the 1.5 Leadership Team can comment on a suspension. Nothing was saved.',
+  'leadership-unavailable':
+    'Discord could not be reached to check your role. Nothing was saved; try again in a minute.',
+} as const satisfies Record<
+  CommentCode | 'error' | 'not-leadership' | 'leadership-unavailable',
+  string
+>;
+
+export type CommentResult = keyof typeof COMMENT_MESSAGES;
+
+export const isCommentResult = (code: unknown): code is CommentResult =>
+  typeof code === 'string' && Object.hasOwn(COMMENT_MESSAGES, code);
+
+/** `?comment=` (and, for `saved`, `?record=` as a record number) as a notice. */
+function commentNotice(code: unknown, record: unknown): SafeHtml | '' {
+  if (!isCommentResult(code)) {
+    return '';
+  }
+  if (code !== 'saved') {
+    return html`<p class="note attn">${COMMENT_MESSAGES[code]}</p>`;
+  }
+  const id = parseRowId(record);
+  return html`<p class="note info">
+    ${id === undefined ? COMMENT_MESSAGES.saved : `Comment saved on suspension #${id}.`}
+  </p>`;
+}
+
+/** Where a comment form was opened from, and what it carries back. */
+interface CommentOrigin {
+  id: number;
+  state: SuspensionState;
+  page: number;
+  /** One per rendered page: the same text sent twice with it is stored once. */
+  key: string;
+}
+
+const COMMENT_TIP =
+  'A note for staff, shown under this record with your name and the date. ' +
+  'It does not change the suspension, and nothing is sent to the member or ' +
+  'to Meetup. A comment cannot be edited or deleted afterwards.';
+
+/** The comment form's fields, prefilled when the form comes back. */
+function commentFields(
+  origin: CommentOrigin,
+  csrf: string,
+  value = '',
+): SafeHtml {
+  return html`<input type="hidden" name="_csrf" value="${csrf}" />
+    <input type="hidden" name="key" value="${origin.key}" />
+    <input type="hidden" name="state" value="${origin.state}" />
+    <input type="hidden" name="page" value="${String(origin.page)}" />
+    <label class="field"
+      >Comment (up to ${SUSPENSION_COMMENT_MAX} characters)
+      <textarea
+        name="comment"
+        rows="4"
+        maxlength="${SUSPENSION_COMMENT_MAX}"
+        required
+      >
+${value}</textarea>
+    </label>`;
+}
+
+/** The Add a comment pop-up: Leadership only (display; the POST asks Discord live). */
+function commentForm(origin: CommentOrigin, csrf: string): SafeHtml {
+  return confirmModal({
+    trigger: { label: 'Add a comment', tone: 'ghost' },
+    title: `Comment on suspension #${origin.id}`,
+    tip: COMMENT_TIP,
+    action: localUrl(suspensionCommentsPath(origin.id)),
+    fields: commentFields(origin, csrf),
+    confirmLabel: 'Save comment',
+    tone: 'primary',
+  });
+}
+
+/** The records page a comment came from: '/dashboard/suspensions?state=past&page=2'. */
+function commentOriginUrl(
+  origin: CommentOrigin,
+  extra: Record<string, string> = {},
+): string {
+  const query = new URLSearchParams({
+    state: origin.state,
+    page: String(origin.page),
+    ...extra,
+  });
+  return `${dashboardPath(DASHBOARD_PATHS.suspensions)}?${query.toString()}`;
+}
+
+/** The comment form on its own, text and key kept, after a failure worth retrying. */
+function commentRetryPage(
+  res: Response,
+  origin: CommentOrigin,
+  view: { code: CommentResult; value: string; status: number },
+): void {
+  dashboardPage(res, {
+    title: 'Add a comment',
+    status: view.status,
+    body: html`<div class="card">
+      <h1>Comment on suspension #${origin.id}</h1>
+      <p class="note attn">${COMMENT_MESSAGES[view.code]}</p>
+      <form
+        class="ban-add"
+        method="post"
+        action="${localUrl(suspensionCommentsPath(origin.id))}"
+      >
+        <p class="muted">${COMMENT_TIP}</p>
+        ${commentFields(origin, dashboardLocals(res).session.csrfToken, view.value)}
+        <button type="submit">Save comment</button>
+      </form>
+      <p><a href="${localUrl(commentOriginUrl(origin))}">Cancel</a></p>
+    </div>`,
   });
 }
 
@@ -654,12 +833,15 @@ export const DATE_EDIT_DEADLINE_MS = 20_000;
  */
 export const ADD_SUSPENSION_DEADLINE_MS = 20_000;
 
+/** How long saving a comment may run before the route answers 'error'. */
+export const COMMENT_DEADLINE_MS = 20_000;
+
 export function registerSuspensionRoutes(
   router: express.Router,
   deps: SuspensionRouteDeps,
 ): void {
   // As the workspace month page: a cached live answer (up to 60 s) decides
-  // only whether rows offer Edit date. The POST asks Discord live.
+  // only whether rows offer Edit date and Add a comment. The POSTs ask Discord live.
   const displayLeadership = new LeadershipDisplayCache(() =>
     deps.now().getTime(),
   );
@@ -685,14 +867,11 @@ export function registerSuspensionRoutes(
     const today = pacificToday(deps.now());
     const { session } = dashboardLocals(res);
     // leadershipOf never rejects.
-    const leadership =
-      state === 'voided'
-        ? Promise.resolve(false)
-        : displayLeadership
-            .get(session.userId, () =>
-              leadershipOf(deps.isLeadership, session.userId),
-            )
-            .then((answer) => answer === 'leader');
+    const leadership = displayLeadership
+      .get(session.userId, () =>
+        leadershipOf(deps.isLeadership, session.userId),
+      )
+      .then((answer) => answer === 'leader');
     const loaded = await load(res, WHAT, async () => {
       const reader = await deps.suspensions();
       const [counts, rows] = await Promise.all([
@@ -716,25 +895,39 @@ export function registerSuspensionRoutes(
       unavailable(res, WHAT);
       return;
     }
-    // Optional: a failing read only hides the "was …" lines.
-    const edits = await loadOptional('Suspension date edits', async () =>
-      (await deps.suspensions()).listDateEdits(rows.map((r) => r.id)),
-    );
+    // Both optional: a failing read only hides the "was …" lines, or puts a
+    // short message where the comments go.
+    const ids = rows.map((r) => r.id);
+    const [edits, comments] = await Promise.all([
+      loadOptional('Suspension date edits', async () =>
+        (await deps.suspensions()).listDateEdits(ids),
+      ),
+      loadOptional('Suspension comments', async () =>
+        (await deps.suspensions()).listComments(ids),
+      ),
+    ]);
     const editMap = edits.ok ? edits.value : new Map<number, never[]>();
     const staffNames = await loadStaffNames(deps.staffNames, [
       ...rows.map((r) => r.voidedBy),
       ...[...editMap.values()].flat().map((e) => e.editedBy),
+      ...(comments.ok ? [...comments.value.values()].flat() : []).map(
+        (c) => c.authorId,
+      ),
     ]);
     const leader = await leadership;
+    // Adding and dating are for live records; comments are for every tab.
+    const canEdit = leader && state !== 'voided';
     const csrf = session.csrfToken;
+    const key = randomUUID();
     dashboardPage(res, {
       title: 'Suspension records',
       body: html`<div class="card">
         <h1>Suspension records</h1>
         ${dateEditNotice(req.query.result)}
         ${addNotice(req.query.added, req.query.record)}
+        ${commentNotice(req.query.comment, req.query.record)}
         ${
-          leader
+          canEdit
             ? collapsible({
                 summary: 'Add a suspension',
                 body: addFormFields(csrf, today, undefined),
@@ -762,8 +955,12 @@ export function registerSuspensionRoutes(
           voided: state === 'voided',
           names: staffNames,
           edits: editMap,
-          editForm: leader
+          editForm: canEdit
             ? (row) => editDateForm(row, state, csrf, today)
+            : undefined,
+          comments: comments.ok ? comments.value : undefined,
+          commentForm: leader
+            ? (row) => commentForm({ id: row.id, state, page, key }, csrf)
             : undefined,
         })}
       </div>`,
@@ -929,6 +1126,73 @@ export function registerSuspensionRoutes(
         `Dashboard suspension date edit failed: ${error instanceof Error ? error.name : 'Error'}`,
       );
       back('error');
+    }
+  }) as RequestHandler);
+
+  // POST /dashboard/suspensions/:id/comments: Leadership's comment on a
+  // record, live or voided. The guards are Edit date's: the router's
+  // unsafe-method guard, then a live Leadership check. A failure worth
+  // retrying brings the form back with its text and key; everything else
+  // returns to the tab and page it came from.
+  router.post(DASHBOARD_PATHS.suspensionComments, (async (req, res) => {
+    const id = parseRowId(req.params.id);
+    if (id === undefined) {
+      notFound(res);
+      return;
+    }
+    const body = req.body as Record<string, unknown> | undefined;
+    const from = {
+      id,
+      state: parseState(body?.state),
+      page: parsePage(body?.page),
+    };
+    const back = (code: CommentResult) =>
+      res.redirect(
+        303,
+        commentOriginUrl(
+          { ...from, key: '' },
+          { comment: code, ...(code === 'saved' && { record: String(id) }) },
+        ),
+      );
+    const key = body?.key;
+    const comment = body?.comment;
+    const { session } = dashboardLocals(res);
+    const answer = await leadershipOf(deps.isLeadership, session.userId);
+    if (answer === 'not-leader') {
+      back('not-leadership');
+      return;
+    }
+    if (!isSubmissionKey(key) || typeof comment !== 'string') {
+      back('invalid');
+      return;
+    }
+    const retry = (code: CommentResult, status: number) =>
+      commentRetryPage(res, { ...from, key }, { code, value: comment, status });
+    if (answer !== 'leader') {
+      retry('leadership-unavailable', 503);
+      return;
+    }
+    try {
+      const { code } = await withDeadline(COMMENT_DEADLINE_MS, () =>
+        deps.suspensionActions.comment({
+          // Always the session's user, never a form field.
+          actor: session.userId,
+          leadershipConfirmed: true,
+          id,
+          comment,
+          submissionKey: key,
+        }),
+      );
+      if (code === 'too-long') {
+        retry(code, 422);
+        return;
+      }
+      back(code);
+    } catch (error: unknown) {
+      logger.warn(
+        `Dashboard suspension comment failed: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+      retry('error', 503);
     }
   }) as RequestHandler);
 }

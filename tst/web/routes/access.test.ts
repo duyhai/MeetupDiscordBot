@@ -104,6 +104,7 @@ const EXPECTED_UNSAFE_ALLOWED: Record<string, number> = {
   'POST /bans/:id/lift': 303,
   // A fake Leadership check says no: refused, back to the records.
   'POST /suspensions/:id/date': 303,
+  'POST /suspensions/:id/comments': 303,
   // Add suspension: refused or recorded, back to the records; the review of
   // an empty form comes back refused (the fake answers 'invalid').
   'POST /suspensions': 303,
@@ -185,6 +186,7 @@ describe('access matrix', () => {
     expect(labels).not.toContain('GET /link-progress');
     expect(labels).toContain('GET /bans');
     expect(labels).toContain('POST /suspensions/:id/date');
+    expect(labels).toContain('POST /suspensions/:id/comments');
     expect(labels).toContain('GET /trends');
     expect(labels).toContain('GET /retention');
     expect(labels).toContain('GET /no-shows');

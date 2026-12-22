@@ -33,6 +33,7 @@ import {
   IdentityChangeListItem,
 } from '../../../src/lib/repositories/postgresIdentityRepository.js';
 import {
+  SuspensionComment,
   SuspensionDateEdit,
   SuspensionPageRow,
   SuspensionRecordState,
@@ -403,6 +404,7 @@ export function fakeSuspensions(
   records: SuspensionRecordState[] = [],
   dateEdits: SuspensionDateEdit[] = [],
   undated = 0,
+  comments: SuspensionComment[] = [],
 ) {
   const tab = (state: SuspensionState) => rows[state] ?? [];
   return {
@@ -411,6 +413,15 @@ export function fakeSuspensions(
         const out = new Map<number, SuspensionDateEdit[]>();
         for (const e of dateEdits.filter((d) => ids.includes(d.recordId))) {
           out.set(e.recordId, [...(out.get(e.recordId) ?? []), e]);
+        }
+        return out;
+      },
+    ),
+    listComments: vi.fn(
+      async (ids: number[]): Promise<Map<number, SuspensionComment[]>> => {
+        const out = new Map<number, SuspensionComment[]>();
+        for (const c of comments.filter((x) => ids.includes(x.recordId))) {
+          out.set(c.recordId, [...(out.get(c.recordId) ?? []), c]);
         }
         return out;
       },
@@ -1188,12 +1199,13 @@ export function retentionView(
   };
 }
 
-/** Edit date and Add suspension, each answering its success. */
+/** Edit date, Add suspension and Add a comment, each answering its success. */
 export function fakeSuspensionActions(): DashboardPageDeps['suspensionActions'] {
   return {
     editDate: vi.fn(async () => ({ code: 'date-changed' as const })),
     review: vi.fn(async () => ({ code: 'invalid' as const })),
     add: vi.fn(async () => ({ code: 'recorded' as const, recordId: 1 })),
+    comment: vi.fn(async () => ({ code: 'saved' as const })),
   };
 }
 

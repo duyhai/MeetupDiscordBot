@@ -2287,6 +2287,7 @@ describe('workspace GETs', () => {
       'countUndated',
       'listByIds',
       'listByMemberIds',
+      'listComments',
       'listDateEdits',
       'listPage',
     ]);

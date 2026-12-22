@@ -114,6 +114,23 @@ BEGIN
     CREATE INDEX IF NOT EXISTS suspension_date_edits_record_id_idx
       ON suspension_date_edits (record_id);
   END IF;
+  IF to_regclass(quote_ident(current_schema()) || '.suspension_comments') IS NULL THEN
+    CREATE TABLE IF NOT EXISTS suspension_comments (
+      id             SERIAL PRIMARY KEY,
+      record_id      INTEGER NOT NULL REFERENCES suspension_records (id),
+      body           TEXT NOT NULL,
+      author_id      TEXT NOT NULL,
+      submission_key UUID NOT NULL,
+      created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+  END IF;
+  -- One form's text is stored once, however often it is sent. The text is
+  -- part of the key, so going back and writing something else is a second
+  -- comment, not a lost one. record_id leads: this index also serves reads.
+  IF to_regclass(quote_ident(current_schema()) || '.suspension_comments_submission_idx') IS NULL THEN
+    CREATE UNIQUE INDEX IF NOT EXISTS suspension_comments_submission_idx
+      ON suspension_comments (record_id, author_id, submission_key, md5(body));
+  END IF;
 END
 $do$;
 `;
@@ -226,6 +243,19 @@ export interface SuspensionDateEdit {
   editedBy: string;
   editedAt: Date;
 }
+
+/** One staff comment on a record: apart from `notes`, the reason it was recorded with. */
+export interface SuspensionComment {
+  id: number;
+  recordId: number;
+  body: string;
+  /** Discord user id. */
+  authorId: string;
+  createdAt: Date;
+}
+
+/** addComment's answer: `duplicate` is a form already stored, sent again. */
+export type AddCommentOutcome = 'added' | 'duplicate' | 'not-found';
 
 /** editDate's answer. */
 export type EditDateOutcome =
@@ -876,6 +906,91 @@ export class PostgresSuspensionRepository implements SuspensionRepository {
     return out;
   }
 
+  /**
+   * Adds a comment to a record, live or voided; the record's own row is not
+   * written. The same submission (record, author, key and text) is stored
+   * once: concurrent copies wait on the unique index, and the later ones
+   * answer `duplicate`.
+   */
+  async addComment(input: {
+    recordId: number;
+    body: string;
+    authorId: string;
+    submissionKey: string;
+  }): Promise<AddCommentOutcome> {
+    const { recordId, body, authorId, submissionKey } = input;
+    if (
+      !Number.isSafeInteger(recordId) ||
+      recordId < 1 ||
+      recordId > MAX_RECORD_ID
+    ) {
+      return 'not-found';
+    }
+    return inDashboardTransaction(
+      this.pool,
+      'suspension comment',
+      async (client) => {
+        const found = await client.query(
+          'SELECT 1 FROM suspension_records WHERE id = $1',
+          [recordId],
+        );
+        if (!found.rowCount) {
+          return 'not-found';
+        }
+        const added = await client.query(
+          `INSERT INTO suspension_comments (record_id, body, author_id, submission_key)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (record_id, author_id, submission_key, md5(body)) DO NOTHING
+           RETURNING id`,
+          [recordId, body, authorId, submissionKey],
+        );
+        return added.rowCount ? 'added' : 'duplicate';
+      },
+    );
+  }
+
+  /**
+   * The comments on these records, oldest first, keyed by record id, in one
+   * query. Ids outside 1..2^31-1 are dropped; at most 50.
+   */
+  async listComments(ids: number[]): Promise<Map<number, SuspensionComment[]>> {
+    const usable = [...new Set(ids)].filter(
+      (id) => Number.isSafeInteger(id) && id >= 1 && id <= MAX_RECORD_ID,
+    );
+    if (usable.length > MAX_IDS) {
+      throw new RangeError(`listComments takes at most ${MAX_IDS} ids`);
+    }
+    const out = new Map<number, SuspensionComment[]>();
+    if (usable.length === 0) {
+      return out;
+    }
+    const result = await this.pool.query<{
+      id: number;
+      record_id: number;
+      body: string;
+      author_id: string;
+      created_at: Date;
+    }>(
+      `SELECT id, record_id, body, author_id, created_at
+         FROM suspension_comments
+        WHERE record_id = ANY($1::int[])
+        ORDER BY created_at, id`,
+      [usable],
+    );
+    for (const r of result.rows) {
+      const list = out.get(r.record_id) ?? [];
+      list.push({
+        id: r.id,
+        recordId: r.record_id,
+        body: r.body,
+        authorId: r.author_id,
+        createdAt: r.created_at,
+      });
+      out.set(r.record_id, list);
+    }
+    return out;
+  }
+
   /** Rows per dashboard tab, with listPage's split for the same `today`. */
   async countByState(today: string): Promise<Record<SuspensionState, number>> {
     if (typeof today !== 'string' || !DAY.test(today)) {
@@ -964,6 +1079,7 @@ export class PostgresSuspensionRepository implements SuspensionRepository {
 
   /** Test-only cleanup, mirroring the member repository's test hooks. */
   async deleteAllForTest(): Promise<void> {
+    await this.pool.query('DELETE FROM suspension_comments');
     await this.pool.query('DELETE FROM suspension_date_edits');
     await this.pool.query('DELETE FROM suspension_records');
   }

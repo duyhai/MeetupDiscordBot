@@ -12,6 +12,7 @@ import type {
   recordSuspensionFromForm,
   reviewSuspension,
 } from '../../lib/suspensions/add.js';
+import type { addSuspensionComment } from '../../lib/suspensions/comment.js';
 import type { editSuspensionDate } from '../../lib/suspensions/dateEdit.js';
 import { RebuildResult } from '../../lib/reports/buildJob.js';
 import { Period } from '../../lib/reports/period.js';
@@ -81,12 +82,13 @@ export type SuspensionPageReader = Pick<
   | 'listByMemberIds'
   | 'listByIds'
   | 'listDateEdits'
+  | 'listComments'
 >;
 
 /**
- * Leadership's suspension writes: the date fix (editSuspensionDate) and Add
+ * Leadership's suspension writes: the date fix (editSuspensionDate), Add
  * suspension's two steps (reviewSuspension, which writes nothing, and
- * recordSuspensionFromForm). Each may reject; the route answers 'error'.
+ * recordSuspensionFromForm) and Add a comment (addSuspensionComment). Each may reject; the route answers 'error'.
  */
 export interface SuspensionActions {
   editDate(
@@ -98,6 +100,9 @@ export interface SuspensionActions {
   add(
     input: Parameters<typeof recordSuspensionFromForm>[1],
   ): ReturnType<typeof recordSuspensionFromForm>;
+  comment(
+    input: Parameters<typeof addSuspensionComment>[1],
+  ): ReturnType<typeof addSuspensionComment>;
 }
 
 /**

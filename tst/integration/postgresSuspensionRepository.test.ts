@@ -554,6 +554,131 @@ if (!POSTGRES_AVAILABLE) {
       });
     });
 
+    describe('comments', () => {
+      const LEAD = '223456789012345678';
+      const OTHER = '323456789012345678';
+      const KEY = '11111111-1111-4111-8111-111111111111';
+      const KEY2 = '22222222-2222-4222-8222-222222222222';
+      const pool = () => (repo as unknown as { pool: pg.Pool }).pool;
+      const rowOf = async (id: number) =>
+        (
+          await pool().query('SELECT * FROM suspension_records WHERE id = $1', [
+            id,
+          ])
+        ).rows[0] as unknown;
+
+      it('keeps text, author and time, oldest first, per record, in one query', async () => {
+        const a = await repo.insert({ ...record, notes: 'the reason' });
+        const b = await repo.insert({ ...record, memberId: 'm2' });
+        const before = await rowOf(a.id);
+        const add = (
+          recordId: number,
+          body: string,
+          authorId: string,
+          submissionKey: string,
+        ) => repo.addComment({ recordId, body, authorId, submissionKey });
+        const text = 'Asked to rejoin.\n<b>Said sorry</b> 🙏';
+        expect(await add(a.id, text, LEAD, KEY)).toBe('added');
+        expect(await add(b.id, 'on b', LEAD, KEY)).toBe('added');
+        expect(await add(a.id, 'second', OTHER, KEY2)).toBe('added');
+        const query = vi.spyOn(pool(), 'query');
+        const lists = await repo.listComments([a.id, b.id, a.id, 0, 1.5]);
+        expect(query).toHaveBeenCalledTimes(1);
+        query.mockRestore();
+        expect(
+          lists.get(a.id)?.map((c) => [c.recordId, c.body, c.authorId]),
+        ).toEqual([
+          [a.id, text, LEAD],
+          [a.id, 'second', OTHER],
+        ]);
+        expect(lists.get(a.id)?.[0].createdAt).toBeInstanceOf(Date);
+        expect(lists.get(b.id)?.map((c) => c.body)).toEqual(['on b']);
+        // A record only: the suspension's own row is untouched.
+        expect(await rowOf(a.id)).toEqual(before);
+      });
+
+      it('orders by time, not by id', async () => {
+        const a = await repo.insert(record);
+        await pool().query(
+          `INSERT INTO suspension_comments (record_id, body, author_id, submission_key, created_at)
+           VALUES ($1, 'later', 'x', $2, '2026-10-02'), ($1, 'earlier', 'x', $2, '2026-10-01')`,
+          [a.id, KEY],
+        );
+        expect(
+          (await repo.listComments([a.id])).get(a.id)?.map((c) => c.body),
+        ).toEqual(['earlier', 'later']);
+      });
+
+      it('the same form sent several times at once is stored once', async () => {
+        const a = await repo.insert(record);
+        const input = {
+          recordId: a.id,
+          body: 'once',
+          authorId: LEAD,
+          submissionKey: KEY,
+        };
+        const outcomes = await Promise.all(
+          Array.from({ length: 4 }, () => repo.addComment(input)),
+        );
+        expect(outcomes.sort()).toEqual([
+          'added',
+          'duplicate',
+          'duplicate',
+          'duplicate',
+        ]);
+        // Other text from the same page, or the same text from a new page,
+        // is another comment.
+        expect(await repo.addComment({ ...input, body: 'twice' })).toBe(
+          'added',
+        );
+        expect(await repo.addComment({ ...input, submissionKey: KEY2 })).toBe(
+          'added',
+        );
+        expect((await repo.listComments([a.id])).get(a.id)).toHaveLength(3);
+      });
+
+      it('takes a voided record, refuses an unknown one, and keeps comments through a void', async () => {
+        const a = await repo.insert(record);
+        const input = { body: 'x', authorId: LEAD, submissionKey: KEY };
+        await repo.addComment({ ...input, recordId: a.id });
+        await repo.void(a.id, LEAD, 'wrong member');
+        expect(
+          await repo.addComment({ ...input, recordId: a.id, body: 'after' }),
+        ).toBe('added');
+        expect((await repo.listComments([a.id])).get(a.id)).toHaveLength(2);
+        for (const recordId of [a.id + 1000, 0, 2 ** 31]) {
+          // eslint-disable-next-line no-await-in-loop -- in order
+          expect(await repo.addComment({ ...input, recordId })).toBe(
+            'not-found',
+          );
+        }
+      });
+
+      it('no ids runs no query; more than 50 are refused', async () => {
+        expect((await repo.listComments([])).size).toBe(0);
+        await expect(
+          repo.listComments(Array.from({ length: 51 }, (_, i) => i + 1)),
+        ).rejects.toThrow(RangeError);
+      });
+
+      it('a boot adds the table to a database without it, and later boots keep what is there', async () => {
+        const a = await repo.insert(record);
+        await pool().query('DROP TABLE suspension_comments');
+        await ensureSuspensionSchema(pool());
+        await repo.addComment({
+          recordId: a.id,
+          body: 'kept',
+          authorId: LEAD,
+          submissionKey: KEY,
+        });
+        await ensureSuspensionSchema(pool());
+        expect(
+          (await repo.listComments([a.id])).get(a.id)?.map((c) => c.body),
+        ).toEqual(['kept']);
+        expect(await repo.listByMemberId('m1')).toHaveLength(1);
+      });
+    });
+
     describe('void', () => {
       it('returns the voided record with who voided it and why', async () => {
         const inserted = await repo.insert(record);
