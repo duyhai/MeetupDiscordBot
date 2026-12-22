@@ -1,15 +1,21 @@
 /** Stored with each pass. Raise it when the questions change; old passes keep counting. */
 export const QUIZ_VERSION = 1;
 
+export interface QuizAnswer {
+  text: string;
+  /** Shown after a failed try, to someone who chose this answer. */
+  message: string;
+}
+
 export interface QuizQuestion {
   /** The form field's name. */
   id: string;
+  /** Names the question's tip in the list shown after passing. */
+  topic: string;
   text: string;
-  answers: readonly string[];
+  answers: readonly QuizAnswer[];
   /** The index of the correct one in `answers`. Never sent to the page. */
   correct: number;
-  /** Shown under a wrong answer: the guide point that answers it. */
-  why: string;
 }
 
 export interface GuideSection {
@@ -18,27 +24,6 @@ export interface GuideSection {
   points: readonly string[];
   questions: readonly [QuizQuestion, QuizQuestion];
 }
-
-// The points that answer a question, each used twice: in its section's list
-// and as the question's `why`.
-const WAITLIST =
-  'If your event is full, point people to the waitlist. ' +
-  "Don't raise the limit because someone asks, and don't let people join who are not on the RSVP list.";
-const UNCOMFORTABLE =
-  'If someone is making others uncomfortable, try to calm things down if you feel safe doing it, then tell the Organizers.';
-const A_WEEK = 'Suggest an event at least a week before it happens.';
-const START_SMALL =
-  'Start small. For your first event, pick something small that you know well, or go to a restaurant. ' +
-  'Avoid big events and prepaid tickets.';
-const SAY_HI =
-  'Look out for new people who are shy or standing alone. Go say hi and bring them into a conversation.';
-const NO_CLIQUE =
-  "Don't spend the whole time with the people you already know. Make time for everyone.";
-const YOUR_LOSS =
-  'The host covers any loss. If you pay upfront and people back out, the group and the leadership team will not pay you back.';
-const HOW_TO_CANCEL =
-  'If you have to cancel, add CANCELED to the title, post a comment, then cancel the event on Meetup without deleting it. ' +
-  "If you delete it, people can't see your updates.";
 
 /**
  * The host guide in short, from the wiki's Guide to Hosting
@@ -51,33 +36,60 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
     title: 'What hosts do',
     points: [
       'Be on time, be yourself, and try to include everyone who came.',
-      WAITLIST,
-      UNCOMFORTABLE,
+      'If your event is full, point people to the waitlist. ' +
+        "Don't raise the limit because someone asks, and don't let people join who are not on the RSVP list.",
+      'If someone is making others uncomfortable, try to calm things down if you feel safe doing it, then tell the Organizers.',
       "Don't post events to sell something or to make money for yourself.",
       'Ask people to rate the event on Meetup, and let the Organizers know how it went.',
     ],
     questions: [
       {
         id: 'full-event',
+        topic: 'Full event',
         text: 'Your event is full and a friend asks you to raise the limit for them. What do you do?',
         answers: [
-          'Raise the limit by one',
-          'Point them to the waitlist',
-          'Tell them to just show up',
+          {
+            text: 'Raise the limit by one',
+            message:
+              "Not quite. The limit helps you plan, and raising it for a friend isn't fair to people already waiting. " +
+              'Point them to the waitlist.',
+          },
+          {
+            text: 'Point them to the waitlist',
+            message:
+              "Right. Waitlists move fast, especially close to the event, so it's worth joining.",
+          },
+          {
+            text: 'Tell them to just show up',
+            message:
+              'Not quite. Anyone who comes without being on the Going list may be removed from the group right away. ' +
+              'Point them to the waitlist.',
+          },
         ],
         correct: 1,
-        why: WAITLIST,
       },
       {
         id: 'uncomfortable',
+        topic: 'Someone making others uncomfortable',
         text: 'Someone at your event is making others uncomfortable. What do you do?',
         answers: [
-          'Ignore it unless it happens twice',
-          'Keep it to yourself so nobody is embarrassed',
-          'Calm things down if you feel safe, then tell the Organizers',
+          {
+            text: 'Ignore it unless it happens twice',
+            message:
+              "Not quite. Don't wait for a second time. Calm things down if you feel safe, then tell the Organizers.",
+          },
+          {
+            text: 'Keep it to yourself so nobody is embarrassed',
+            message:
+              'Not quite. The Organizers can only help if they know. Calm things down if you feel safe, then tell them.',
+          },
+          {
+            text: 'Calm things down if you feel safe, then tell the Organizers',
+            message:
+              "Right. Telling the Organizers means you don't have to handle it alone.",
+          },
         ],
         correct: 2,
-        why: UNCOMFORTABLE,
       },
     ],
   },
@@ -85,8 +97,9 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
     id: 'planning',
     title: 'Planning',
     points: [
-      A_WEEK,
-      START_SMALL,
+      'Suggest an event at least a week before it happens.',
+      'Start small. For your first event, pick something small that you know well, or go to a restaurant. ' +
+        'Avoid big events and prepaid tickets.',
       'Plan ahead. Make reservations, call the place, and have a backup for bad weather.',
       'Avoid last-minute changes. If something goes wrong, make a new plan quickly and tell everyone who is coming.',
       'If people from outside our group will be there, say so in the event description.',
@@ -94,21 +107,49 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
     questions: [
       {
         id: 'how-far-ahead',
+        topic: 'Suggesting an event a week ahead',
         text: 'How far ahead should you suggest an event?',
-        answers: ['The day before', 'At least three months', 'At least a week'],
+        answers: [
+          {
+            text: 'The day before',
+            message:
+              "Not quite. That's too late for people to plan. Suggest it at least a week before.",
+          },
+          {
+            text: 'At least three months',
+            message:
+              "Not quite. You don't need that long. At least a week before is enough.",
+          },
+          {
+            text: 'At least a week',
+            message:
+              'Right. That gives people time to plan, and gives you time to make reservations.',
+          },
+        ],
         correct: 2,
-        why: A_WEEK,
       },
       {
         id: 'first-event',
+        topic: 'First event',
         text: 'What makes a good first event?',
         answers: [
-          'Something small that you know well',
-          'A big event with prepaid tickets',
-          'A weekend trip',
+          {
+            text: 'Something small that you know well',
+            message:
+              'Right. A restaurant is an easy first choice. Save big events and prepaid tickets for later.',
+          },
+          {
+            text: 'A big event with prepaid tickets',
+            message:
+              'Not quite. If people back out, you cover the loss. Start with something small that you know well.',
+          },
+          {
+            text: 'A weekend trip',
+            message:
+              'Not quite. A trip is a lot to plan the first time. Start with something small that you know well.',
+          },
         ],
         correct: 0,
-        why: START_SMALL,
       },
     ],
   },
@@ -116,33 +157,57 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
     id: 'welcoming',
     title: 'Welcoming people',
     points: [
-      SAY_HI,
+      'Look out for new people who are shy or standing alone. Go say hi and bring them into a conversation.',
       'Ask new people about themselves, and introduce them to others who like the same things.',
-      NO_CLIQUE,
+      "Don't spend the whole time with the people you already know. Make time for everyone.",
       'If many people are new, plan introductions and an icebreaker. Bring name tags if you can.',
     ],
     questions: [
       {
         id: 'standing-alone',
+        topic: 'Someone new standing alone',
         text: 'Someone new is standing alone. What do you do?',
         answers: [
-          'Wait for them to join in',
-          'Go say hi and bring them into a conversation',
-          'Message them after the event',
+          {
+            text: 'Wait for them to join in',
+            message:
+              'Not quite. They may be shy. Go say hi and bring them into a conversation.',
+          },
+          {
+            text: 'Go say hi and bring them into a conversation',
+            message:
+              'Right. Ask about them, then introduce them to others who like the same things.',
+          },
+          {
+            text: 'Message them after the event',
+            message:
+              "Not quite. By then the event is over. Go say hi while you're both there.",
+          },
         ],
         correct: 1,
-        why: SAY_HI,
       },
       {
         id: 'close-friends',
+        topic: 'Close friends at your event',
         text: 'Half the people there are your close friends. What should you avoid?',
         answers: [
-          'Spending the whole time with them',
-          'Introducing them to new people',
-          'Asking them to help you',
+          {
+            text: 'Spending the whole time with them',
+            message:
+              'Right. Your friends can help too. Ask them to welcome new people.',
+          },
+          {
+            text: 'Introducing them to new people',
+            message:
+              "Not quite. That's a good thing to do. Avoid spending the whole time with them.",
+          },
+          {
+            text: 'Asking them to help you',
+            message:
+              'Not quite. Asking for help is fine. Avoid spending the whole time with them.',
+          },
         ],
         correct: 0,
-        why: NO_CLIQUE,
       },
     ],
   },
@@ -150,30 +215,60 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
     id: 'money',
     title: 'Money, cancellations and problems',
     points: [
-      YOUR_LOSS,
+      'The host covers any loss. If you pay upfront and people back out, the group and the leadership team will not pay you back.',
       'If you can, ask people to buy their own tickets.',
       'Put the cost at the top of the description, and set a cutoff date for cancellations.',
       'Try not to cancel. See if another host can take over, and if not, cancel as early as you can.',
-      HOW_TO_CANCEL,
+      'If you have to cancel, add CANCELED to the title, post a comment, then cancel the event on Meetup without deleting it. ' +
+        "If you delete it, people can't see your updates.",
     ],
     questions: [
       {
         id: 'who-pays',
+        topic: 'Money',
         text: 'You paid for tickets upfront and people back out. Who covers the loss?',
-        answers: ['The group', 'The leadership team', 'You do, as the host'],
+        answers: [
+          {
+            text: 'The group',
+            message:
+              "Not quite. The group won't pay you back. The host covers any loss, so ask people to buy their own tickets if you can.",
+          },
+          {
+            text: 'The leadership team',
+            message:
+              "Not quite. The leadership team won't pay you back. " +
+              'The host covers any loss, so ask people to buy their own tickets if you can.',
+          },
+          {
+            text: 'You do, as the host',
+            message:
+              'Right. If you can, ask people to buy their own tickets, and set a cutoff date for cancellations.',
+          },
+        ],
         correct: 2,
-        why: YOUR_LOSS,
       },
       {
         id: 'cancelling',
+        topic: 'Canceling',
         text: 'You have to cancel. What do you do on Meetup?',
         answers: [
-          'Delete the event',
-          'Add CANCELED to the title, post a comment, then cancel without deleting',
-          "Leave it up and don't go",
+          {
+            text: 'Delete the event',
+            message:
+              "Not quite. If you delete it, people can't see your updates. Add CANCELED to the title, post a comment, then cancel it.",
+          },
+          {
+            text: 'Add CANCELED to the title, post a comment, then cancel without deleting',
+            message:
+              'Right. Before you cancel, see if another host can take over. If not, cancel as early as you can.',
+          },
+          {
+            text: "Leave it up and don't go",
+            message:
+              'Not quite. People would still show up. Add CANCELED to the title, post a comment, then cancel it.',
+          },
         ],
         correct: 1,
-        why: HOW_TO_CANCEL,
       },
     ],
   },
@@ -182,6 +277,10 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
 export const QUIZ_QUESTIONS: readonly QuizQuestion[] = GUIDE_SECTIONS.flatMap(
   (section) => section.questions,
 );
+
+/** The correct answer's message without its "Right. ", to read on its own. */
+export const rightTip = ({ answers, correct }: QuizQuestion): string =>
+  answers[correct].message.replace(/^Right\. /, '');
 
 /** The chosen answer's index, or undefined when it is not one of the answers. */
 export function chosenAnswer(

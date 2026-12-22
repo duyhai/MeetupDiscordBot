@@ -15,6 +15,7 @@ import {
   QuizQuestion,
   chosenAnswer,
   gradeQuiz,
+  rightTip,
 } from '../../lib/hostingPath/quiz.js';
 import type { PostgresHostingPathRepository } from '../../lib/repositories/postgresHostingPathRepository.js';
 import { withDeadline } from '../../util/deadline.js';
@@ -216,7 +217,10 @@ function quizLink(status: PathStatus): SafeHtml | '' {
     : '';
 }
 
-const lowCount = () => html`<p>Number looks too low? Tell an Organizer.</p>`;
+/** Who to tell about a low count; nothing for hosts, who don't need the events. */
+function lowCount(isHost: boolean): SafeHtml | '' {
+  return isHost ? '' : html`<p>Number looks too low? Tell an Organizer.</p>`;
+}
 
 /** Home's card for a member in the audience; nothing for anyone else. */
 export async function pathCard(
@@ -237,6 +241,20 @@ export async function pathCard(
     </div>
   </div>`;
 }
+
+/** Right after passing: every right answer's tip. */
+const worthRemembering = () =>
+  html`<div class="card">
+    <h2>Worth remembering</h2>
+    <ul>
+      ${QUIZ_QUESTIONS.map(
+        (question) =>
+          html`<li>
+            <strong>${question.topic}:</strong> ${rightTip(question)}
+          </li>`,
+      )}
+    </ul>
+  </div>`;
 
 function pathBody(status: PathStatus, justPassed: boolean): SafeHtml {
   return html`<div class="card">
@@ -260,7 +278,7 @@ function pathBody(status: PathStatus, justPassed: boolean): SafeHtml {
     </p>
     ${
       status.attended !== undefined && status.attended < EVENTS_NEEDED
-        ? lowCount()
+        ? lowCount(status.isHost)
         : ''
     }
     <div class="actions">
@@ -346,32 +364,29 @@ function questionField(
   question: QuizQuestion,
   index: number,
   answers: Answers,
-  error: string | undefined,
+  message: SafeHtml | '',
 ): SafeHtml {
   const chosen = chosenAnswer(question, answers[question.id]);
-  // In the legend, so a screen reader hears the reason with the question.
+  // In the legend, so a screen reader hears the message with the question.
   return html`${quizTarget(index + 1)}
     <fieldset class="quiz">
-      <legend>
-        ${index + 1}. ${question.text}
-        ${error === undefined ? '' : html`<span class="field-error">${error}</span>`}
-      </legend>
+      <legend>${index + 1}. ${question.text} ${message}</legend>
       ${question.answers.map(
         (answer, i) =>
           html`<label class="check"
             >${quizRadio(index + 1, i, i === chosen)}
-            <span>${answer}</span></label
+            <span>${answer.text}</span></label
           >`,
       )}
     </fieldset>`;
 }
 
-/** `notice` and `errors` (by question id) after a try; neither before one. */
+/** `notice` and `messages` (by question id) after a try; neither before one. */
 function quizBody(
   csrf: string,
   answers: Answers = {},
   notice: SafeHtml | '' = '',
-  errors: Record<string, string> = {},
+  messages: Record<string, SafeHtml> = {},
 ): SafeHtml {
   return html`<div class="card">
     <h1>Host quiz</h1>
@@ -383,21 +398,35 @@ function quizBody(
     ${notice}
     <form method="post" action="${localUrl(QUIZ_PAGE)}">
       <input type="hidden" name="_csrf" value="${csrf}" />
-      ${QUIZ_QUESTIONS.map((q, i) => questionField(q, i, answers, errors[q.id]))}
+      ${QUIZ_QUESTIONS.map((q, i) => questionField(q, i, answers, messages[q.id] ?? ''))}
       <button type="submit">Check my answers</button>
     </form>
     ${backToPath()}
   </div>`;
 }
 
+const ALREADY_PASSED = 'You already passed the quiz. It never expires.';
 const STILL_PASSED =
   'You passed the quiz. It never expires, and another try does not change that.';
 
+/** Under a question after a failed try: about the answer they chose, never another. */
+function answerMessage(question: QuizQuestion, answers: Answers): SafeHtml {
+  const chosen = chosenAnswer(question, answers[question.id]);
+  if (chosen === undefined) {
+    return html`<span class="field-error">Choose an answer.</span>`;
+  }
+  const { message } = question.answers[chosen];
+  return chosen === question.correct
+    ? html`<span class="field-ok">${message}</span>`
+    : html`<span class="field-error">${message}</span>`;
+}
+
+/** `quizPassed` as in PathStatus: undefined is "could not be read". */
 function failedTry(
   csrf: string,
   answers: Answers,
   { wrong, missing }: { wrong: string[]; missing: string[] },
-  alreadyPassed: boolean,
+  quizPassed: boolean | undefined,
 ): SafeHtml {
   const right = QUIZ_QUESTIONS.length - wrong.length - missing.length;
   const toFix = QUIZ_QUESTIONS.flatMap((q, i) => {
@@ -412,11 +441,11 @@ function failedTry(
       : [];
   });
   const notice = html`${
-      alreadyPassed ? html`<p class="note info">${STILL_PASSED}</p>` : ''
+      quizPassed ? html`<p class="note info">${STILL_PASSED}</p>` : ''
     }
     <div class="note attn">
       <p>
-        ${alreadyPassed ? 'This try' : 'Not passed yet'}: ${right} of
+        ${quizPassed === false ? 'Not passed yet' : 'This try'}: ${right} of
         ${QUIZ_QUESTIONS.length} right. Your answers are still here. Fix these
         and try again:
       </p>
@@ -424,15 +453,10 @@ function failedTry(
         ${toFix}
       </ul>
     </div>`;
-  const errors = Object.fromEntries(
-    QUIZ_QUESTIONS.flatMap((q) => {
-      if (wrong.includes(q.id)) {
-        return [[q.id, `Not quite. ${q.why}`]];
-      }
-      return missing.includes(q.id) ? [[q.id, 'Choose an answer.']] : [];
-    }),
+  const messages = Object.fromEntries(
+    QUIZ_QUESTIONS.map((q) => [q.id, answerMessage(q, answers)]),
   );
-  return quizBody(csrf, answers, notice, errors);
+  return quizBody(csrf, answers, notice, messages);
 }
 
 /** The quiz page without the quiz, and why. */
@@ -485,7 +509,8 @@ export function registerPathPages(
     hostPage(res, {
       title: 'Hosting path',
       current: 'path',
-      body: pathBody(status, justPassed),
+      body: html`${pathBody(status, justPassed)}
+      ${justPassed ? worthRemembering() : ''}`,
     });
   }) as RequestHandler);
 
@@ -500,7 +525,7 @@ export function registerPathPages(
 
   router.get('/path/quiz', inAudience, (async (_req, res) => {
     const { session } = hostLocals(res);
-    const { attended, quizPassed } = await statusOf(deps, session);
+    const { attended, quizPassed, isHost } = await statusOf(deps, session);
     if (quizPassed && isLeader(session)) {
       hostPage(res, {
         title: 'Host quiz',
@@ -512,11 +537,11 @@ export function registerPathPages(
         ),
       });
     } else if (quizPassed) {
-      noQuiz(res, 200, 'You already passed the quiz. It never expires.');
+      noQuiz(res, 200, ALREADY_PASSED);
     } else if (attended === undefined) {
       noQuiz(res, 503, EVENTS_UNAVAILABLE);
     } else if (attended < EVENTS_NEEDED) {
-      noQuiz(res, 200, QUIZ_OPENS, lowCount());
+      noQuiz(res, 200, QUIZ_OPENS, lowCount(isHost));
     } else if (quizPassed === undefined) {
       noQuiz(res, 503, QUIZ_UNAVAILABLE);
     } else {
@@ -532,23 +557,27 @@ export function registerPathPages(
   // guard. The bar is checked again here: the form is not the permission.
   router.post('/path/quiz', inAudience, (async (req, res) => {
     const { session } = hostLocals(res);
-    const { attended, quizPassed } = await statusOf(deps, session);
+    const { attended, quizPassed, isHost } = await statusOf(deps, session);
     if (attended === undefined) {
       noQuiz(res, 503, `${EVENTS_UNAVAILABLE} Nothing was saved.`);
       return;
     }
     if (attended < EVENTS_NEEDED) {
-      noQuiz(res, 403, `${QUIZ_OPENS} Nothing was saved.`, lowCount());
+      noQuiz(res, 403, `${QUIZ_OPENS} Nothing was saved.`, lowCount(isHost));
       return;
     }
     const answers = answersIn(req.body);
     const grade = gradeQuiz(answers);
+    if (!grade.passed && quizPassed && !isLeader(session)) {
+      noQuiz(res, 200, ALREADY_PASSED);
+      return;
+    }
     if (!grade.passed) {
       hostPage(res, {
-        title: quizPassed ? 'Host quiz' : 'Not passed yet: Host quiz',
+        title: `${quizPassed === false ? 'Not passed yet' : 'This try'}: Host quiz`,
         current: 'path',
         status: 422,
-        body: failedTry(session.csrfToken, answers, grade, quizPassed === true),
+        body: failedTry(session.csrfToken, answers, grade, quizPassed),
       });
       return;
     }
