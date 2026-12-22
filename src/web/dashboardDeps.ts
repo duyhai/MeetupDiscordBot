@@ -39,6 +39,8 @@ import {
 import { addSuspensionComment } from '../lib/suspensions/comment.js';
 import { editSuspensionDate } from '../lib/suspensions/dateEdit.js';
 import { PostgresPromotedHostRepository } from '../lib/repositories/postgresPromotedHostRepository.js';
+import { PostgresFeatureFlagRepository } from '../lib/repositories/postgresFeatureFlagRepository.js';
+import { productionFeatures } from '../lib/features/service.js';
 import { PostgresEventAuditRepository } from '../lib/repositories/postgresEventAuditRepository.js';
 import {
   defaultEventAuditDeps,
@@ -441,6 +443,8 @@ export function dashboardPageDeps(): DashboardPageDeps {
     findExistingEvent: productionPublishDeps(() => discordClient).findExisting,
     hostedCounts: queueHostedCounts,
     promotedHosts: () => PostgresPromotedHostRepository.instance(),
+    featureFlags: () => PostgresFeatureFlagRepository.instance(),
+    features: productionFeatures(),
     ...promotionReads(() => discordClient),
     revokeHostSessions,
     hostAlert: alertVia(() => discordClient),

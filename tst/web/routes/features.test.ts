@@ -1,0 +1,415 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  BetaTester,
+  StoredFlag,
+} from '../../../src/lib/repositories/postgresFeatureFlagRepository.js';
+import { registerAllProtectedRoutes } from '../../../src/web/routes/dashboardPages.js';
+import { FEATURE_RESULT_MESSAGES } from '../../../src/web/routes/features.js';
+import {
+  ORIGIN,
+  USER,
+  closeServers,
+  makeApp,
+  signIn,
+} from '../dashboardHarness.js';
+import {
+  PAGE_NOW,
+  fakeFeatureFlags,
+  fakeOrganizerDeps,
+  fakePageDeps,
+} from './pageFakes.js';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  return closeServers();
+});
+
+const PAGE = '/dashboard/features';
+const FLAG = `${PAGE}/hosting-path`;
+const TESTERS = `${PAGE}/testers`;
+const OTHER = '323456789012345678';
+
+const tester = (id: string): BetaTester => ({
+  meetupMemberId: id,
+  addedBy: OTHER,
+  addedAt: new Date('2026-08-01T19:00:00Z'),
+});
+
+async function setup(
+  options: {
+    leader?: boolean | Error;
+    flag?: Partial<StoredFlag>;
+    testers?: BetaTester[];
+    names?: Record<string, string>;
+  } = {},
+) {
+  const store = fakeFeatureFlags(options.flag, options.testers);
+  const isLeadership = vi.fn(async (_id: string) => {
+    if (options.leader instanceof Error) {
+      throw options.leader;
+    }
+    return options.leader ?? true;
+  });
+  const audit = vi.fn().mockResolvedValue(true);
+  const forget = vi.fn();
+  const { req } = await makeApp({
+    now: () => PAGE_NOW.getTime(),
+    protectedRoutes: (r) =>
+      registerAllProtectedRoutes(r, {
+        organizer: fakeOrganizerDeps(),
+        pages: fakePageDeps({
+          isLeadership,
+          audit,
+          featureFlags: async () => store,
+          features: { forget },
+          staffNames: async () => options.names ?? {},
+        }),
+      }),
+  });
+  const cookie = await signIn(req);
+  const home = await req.get('/dashboard').set('Cookie', cookie);
+  const token = /name="_csrf" value="([^"]+)"/.exec(home.text)?.[1] ?? '';
+  const get = async (path = PAGE) => req.get(path).set('Cookie', cookie);
+  const post = async (body: Record<string, string>, path = FLAG) =>
+    req
+      .post(path)
+      .set('Cookie', cookie)
+      .set('Origin', ORIGIN)
+      .type('form')
+      .send({ _csrf: token, ...body });
+  return { store, isLeadership, audit, forget, get, post };
+}
+
+const squash = (text: string) => text.replace(/\s+/g, ' ');
+const resultOf = (res: { headers: Record<string, unknown> }) =>
+  new URL(String(res.headers.location), 'http://x').searchParams.get('result');
+
+describe('Features page', () => {
+  it('shows each feature with its stage', async () => {
+    const never = await (await setup()).get();
+    expect(never.status).toBe(200);
+    expect(never.text).toContain('Hosting path');
+    expect(never.text).toContain(
+      'Members see their path to hosting, the guide and the quiz.',
+    );
+    expect(never.text).toMatch(/<span class="badge neutral">Off<\/span>/);
+    expect(never.text).toContain('Never changed');
+
+    const { get } = await setup({
+      flag: {
+        stage: 'percent',
+        percent: 25,
+        version: 3,
+        changedBy: OTHER,
+        changedAt: new Date('2026-08-02T03:00:00Z'),
+      },
+      names: { [OTHER]: 'Lee <b>' },
+    });
+    const { text } = await get();
+    expect(text).toMatch(/Some members \(25%\)<\/span>/);
+    // Pacific: Aug 1, though it is Aug 2 in UTC.
+    expect(text).toContain('Aug 1, 2026');
+    expect(text).toContain('Lee &lt;b&gt;');
+    expect(text).toContain('name="version" value="3"');
+    expect(text).toContain('value="25"');
+    for (const label of [
+      'Off',
+      'Leadership',
+      'Beta testers',
+      'Some members',
+      'Everyone',
+    ]) {
+      expect(text).toMatch(
+        new RegExp(`<option[^>]*>\\s*${label}\\s*</option>`),
+      );
+    }
+    expect(text).toMatch(/<option value="percent" selected>/);
+  });
+
+  it('lists the beta testers with a Meetup link and who added them', async () => {
+    const { get } = await setup({ testers: [tester('4242')] });
+    const { text } = await get();
+    expect(text).toContain('https://www.meetup.com/members/4242/');
+    expect(text).toContain(`https://discord.com/users/${OTHER}`);
+    expect(text).toContain('Aug 1, 2026');
+    const empty = await (await setup()).get();
+    expect(empty.text).toContain('No one is on the list yet.');
+  });
+
+  it('a store that cannot be read is a 503, never "Off"', async () => {
+    const { get, store } = await setup();
+    store.get.mockRejectedValue(new Error('db down'));
+    const res = await get();
+    expect(res.status).toBe(503);
+    expect(res.text).not.toContain('>Off<');
+  });
+
+  it('only fixed text comes from ?result=', async () => {
+    const { get } = await setup();
+    expect((await get(`${PAGE}?result=changed`)).text).toContain(
+      FEATURE_RESULT_MESSAGES.changed,
+    );
+    const odd = await get(`${PAGE}?result=toString`);
+    expect(odd.status).toBe(200);
+    expect(odd.text).not.toContain('native code');
+  });
+});
+
+describe('changing a stage', () => {
+  it('leadership can change the stage, and the change is audited', async () => {
+    const { post, store, audit, forget, isLeadership } = await setup();
+    isLeadership.mockClear();
+    const res = await post({ stage: 'leadership', percent: '', version: '0' });
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe(`${PAGE}?result=changed`);
+    // Live, on the POST itself.
+    expect(isLeadership).toHaveBeenCalledWith(USER.id);
+    expect(store.set).toHaveBeenCalledWith(
+      'hosting-path',
+      { stage: 'leadership', percent: 0 },
+      0,
+      USER.id,
+    );
+    expect(forget).toHaveBeenCalled();
+    expect(audit).toHaveBeenCalledWith({
+      title: 'Feature stage changed',
+      fields: [
+        { name: 'Feature', value: 'Hosting path', inline: true },
+        { name: 'From', value: 'Off', inline: true },
+        { name: 'To', value: 'Leadership', inline: true },
+        { name: 'By', value: `<@${USER.id}>`, inline: true },
+      ],
+    });
+  });
+
+  it('Some members keeps the percentage, and the audit names it', async () => {
+    const { post, store, audit } = await setup();
+    await post({ stage: 'percent', percent: '25', version: '0' });
+    expect(store.set.mock.calls[0][1]).toEqual({
+      stage: 'percent',
+      percent: 25,
+    });
+    expect(JSON.stringify(audit.mock.calls)).toContain('Some members (25%)');
+  });
+
+  it('a moderator sees no form and a POST is refused', async () => {
+    const { get, post, store, audit } = await setup({
+      leader: false,
+      testers: [tester('4242')],
+    });
+    const page = await get();
+    expect(page.status).toBe(200);
+    expect(page.text).toContain('Hosting path');
+    expect(page.text).toContain('/members/4242/');
+    expect(page.text).not.toContain(`action="${PAGE}`);
+    expect(page.text).toContain('Only the 1.5 Leadership Team can change');
+    const res = await post({ stage: 'on', version: '0', confirm: '1' });
+    expect(resultOf(res)).toBe('not-leadership');
+    await post({ change: 'add', memberId: '777' }, TESTERS);
+    await post({ change: 'remove', memberId: '4242' }, TESTERS);
+    expect(store.set).not.toHaveBeenCalled();
+    expect(store.addTester).not.toHaveBeenCalled();
+    expect(store.removeTester).not.toHaveBeenCalled();
+    // Refusals are noted once a minute, not once a click.
+    expect(audit).toHaveBeenCalledTimes(1);
+    expect(audit.mock.calls[0][0]).toMatchObject({
+      title: 'Feature change refused',
+    });
+  });
+
+  it('Discord unreachable: refused, nothing saved', async () => {
+    const { get, post, store } = await setup({ leader: new Error('down') });
+    expect((await get()).text).not.toContain(`action="${PAGE}`);
+    const res = await post({ stage: 'leadership', version: '0' });
+    expect(resultOf(res)).toBe('leadership-unavailable');
+    expect(
+      resultOf(await post({ change: 'add', memberId: '777' }, TESTERS)),
+    ).toBe('leadership-unavailable');
+    expect(store.set).not.toHaveBeenCalled();
+    expect(store.addTester).not.toHaveBeenCalled();
+  });
+
+  it('a missing CSRF token is refused', async () => {
+    const { post, store } = await setup();
+    const res = await post({ _csrf: '', stage: 'leadership', version: '0' });
+    expect(res.status).toBe(403);
+    expect(
+      (await post({ _csrf: '', change: 'add', memberId: '777' }, TESTERS))
+        .status,
+    ).toBe(403);
+    expect(store.set).not.toHaveBeenCalled();
+    expect(store.addTester).not.toHaveBeenCalled();
+  });
+
+  it('an unknown key is 404', async () => {
+    const { get, post, store } = await setup();
+    const body = { stage: 'leadership', version: '0' };
+    expect((await post(body, `${PAGE}/nope`)).status).toBe(404);
+    expect((await post(body, `${PAGE}/toString`)).status).toBe(404);
+    expect((await get(FLAG)).status).toBe(404);
+    expect(store.set).not.toHaveBeenCalled();
+  });
+
+  it('percent outside 1-99 is refused at Some members', async () => {
+    const { post, store } = await setup();
+    for (const percent of ['', '0', '100', '-5', '2.5', 'abc', '1e1']) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const res = await post({ stage: 'percent', percent, version: '0' });
+      expect(resultOf(res), percent).toBe('percent-invalid');
+    }
+    expect(store.set).not.toHaveBeenCalled();
+  });
+
+  it('an unknown stage or version is refused', async () => {
+    const { post, store } = await setup();
+    expect(resultOf(await post({ stage: 'all', version: '0' }))).toBe(
+      'invalid',
+    );
+    expect(resultOf(await post({ stage: 'beta', version: '-1' }))).toBe(
+      'invalid',
+    );
+    expect(resultOf(await post({ stage: 'beta' }))).toBe('invalid');
+    expect(store.set).not.toHaveBeenCalled();
+  });
+
+  it('a stale version says it was changed by someone else and shows the current stage', async () => {
+    const { post, audit, forget } = await setup({
+      flag: {
+        stage: 'beta',
+        version: 2,
+        changedBy: OTHER,
+        changedAt: PAGE_NOW,
+      },
+    });
+    const res = await post({ stage: 'leadership', version: '1' });
+    expect(res.status).toBe(409);
+    const text = squash(res.text);
+    expect(text).toContain(
+      'Hosting path was changed by someone else while you had this page open',
+    );
+    expect(text).toContain('It is now Beta testers.');
+    // The form is ready to try again from what is stored now.
+    expect(text).toContain('name="version" value="2"');
+    expect(audit).not.toHaveBeenCalled();
+    // The other change may have come from another process.
+    expect(forget).toHaveBeenCalled();
+  });
+
+  it('a second click on your own change does not blame someone else', async () => {
+    const { post } = await setup();
+    await post({ stage: 'leadership', version: '0' });
+    const res = await post({ stage: 'leadership', version: '0' });
+    expect(res.status).toBe(409);
+    expect(res.text).not.toContain('someone else');
+    expect(squash(res.text)).toContain('You already changed Hosting path');
+  });
+
+  it('moving to Everyone asks for confirmation', async () => {
+    const { post, store, audit } = await setup({
+      flag: { stage: 'beta', version: 2, changedBy: OTHER },
+    });
+    const ask = await post({ stage: 'on', version: '2' });
+    expect(ask.status).toBe(200);
+    expect(ask.text).toContain('Show Hosting path to everyone?');
+    expect(ask.text).toContain('name="confirm" value="1"');
+    expect(ask.text).toContain('name="version" value="2"');
+    expect(ask.text).toContain(`action="${FLAG}"`);
+    expect(store.set).not.toHaveBeenCalled();
+    expect(audit).not.toHaveBeenCalled();
+    const done = await post({ stage: 'on', version: '2', confirm: '1' });
+    expect(resultOf(done)).toBe('changed');
+    await expect(store.get('hosting-path')).resolves.toMatchObject({
+      stage: 'on',
+      version: 3,
+    });
+  });
+
+  it('a stale move to Everyone is told so before the confirm step', async () => {
+    const { post } = await setup({
+      flag: { stage: 'beta', version: 2, changedBy: OTHER },
+    });
+    const res = await post({ stage: 'on', version: '1' });
+    expect(res.status).toBe(409);
+    expect(res.text).toContain('someone else');
+  });
+
+  it('a change made between the confirm step and the click is not overwritten', async () => {
+    const { post, store } = await setup({
+      flag: { stage: 'beta', version: 2, changedBy: OTHER },
+    });
+    await post({ stage: 'on', version: '2' });
+    await store.set('hosting-path', { stage: 'off', percent: 0 }, 2, OTHER);
+    const res = await post({ stage: 'on', version: '2', confirm: '1' });
+    expect(res.status).toBe(409);
+    expect(squash(res.text)).toContain('It is now Off.');
+    await expect(store.get('hosting-path')).resolves.toMatchObject({
+      stage: 'off',
+    });
+  });
+
+  it('the same stage again is "nothing to change"', async () => {
+    const { post, audit } = await setup();
+    expect(resultOf(await post({ stage: 'off', version: '0' }))).toBe(
+      'unchanged',
+    );
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it('a failed save says so, and drops the kept flag in case it landed', async () => {
+    const { post, store, audit, forget } = await setup();
+    store.set.mockRejectedValueOnce(new Error('db down'));
+    const res = await post({ stage: 'leadership', version: '0' });
+    expect(resultOf(res)).toBe('error');
+    expect(audit).not.toHaveBeenCalled();
+    expect(forget).toHaveBeenCalled();
+  });
+});
+
+describe('the beta list', () => {
+  it('adding a tester needs a numeric Meetup id', async () => {
+    const { post, store } = await setup();
+    for (const memberId of ['', 'abc', '0', '12a', '1'.repeat(21)]) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const res = await post({ change: 'add', memberId }, TESTERS);
+      expect(resultOf(res), memberId).toBe('member-id-invalid');
+    }
+    expect(store.addTester).not.toHaveBeenCalled();
+  });
+
+  it('adds and removes a tester at /features/testers, audited', async () => {
+    const { post, store, audit, forget } = await setup();
+    const add = await post({ change: 'add', memberId: ' 4242 ' }, TESTERS);
+    expect(resultOf(add)).toBe('tester-added');
+    expect(store.addTester).toHaveBeenCalledWith('4242', USER.id);
+    expect(audit).toHaveBeenLastCalledWith({
+      title: 'Beta tester added',
+      fields: [
+        { name: 'Meetup member', value: '4242', inline: true },
+        { name: 'By', value: `<@${USER.id}>`, inline: true },
+      ],
+    });
+    const remove = await post({ change: 'remove', memberId: '4242' }, TESTERS);
+    expect(resultOf(remove)).toBe('tester-removed');
+    expect(audit.mock.calls.at(-1)?.[0]).toMatchObject({
+      title: 'Beta tester removed',
+    });
+    expect(store.list).toEqual([]);
+    expect(forget).toHaveBeenCalledTimes(2);
+    expect(store.set).not.toHaveBeenCalled();
+  });
+
+  it('adding twice or removing someone absent says so, unaudited', async () => {
+    const { post, audit } = await setup({ testers: [tester('4242')] });
+    expect(
+      resultOf(await post({ change: 'add', memberId: '4242' }, TESTERS)),
+    ).toBe('already-tester');
+    expect(
+      resultOf(await post({ change: 'remove', memberId: '777' }, TESTERS)),
+    ).toBe('not-tester');
+    expect(
+      resultOf(await post({ change: 'swap', memberId: '777' }, TESTERS)),
+    ).toBe('invalid');
+    expect(audit).not.toHaveBeenCalled();
+  });
+});

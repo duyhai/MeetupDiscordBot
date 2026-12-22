@@ -78,6 +78,7 @@ const SAMPLE_PARAMS: Record<string, string> = {
   rowId: '1',
   action: 'approve',
   eventId: '311000001',
+  key: 'hosting-path',
 };
 
 /** Statuses other than 200 that a signed-in, allowed GET is expected to answer. */
@@ -114,6 +115,9 @@ const EXPECTED_UNSAFE_ALLOWED: Record<string, number> = {
   'POST /hosts/requests/:id/:action': 303,
   // A fake Leadership check says no: refused, back to the member's page.
   'POST /hosts/promotion/:memberId': 303,
+  // An empty form is 'invalid', back to the Features page.
+  'POST /features/testers': 303,
+  'POST /features/:key': 303,
   // A fake Leadership check says no: refused, back to the home page.
   'POST /wrapped/backfill/run': 303,
   // A fake Leadership check says no: refused, back to the home page.
@@ -187,6 +191,9 @@ describe('access matrix', () => {
     expect(labels).toContain('GET /bans');
     expect(labels).toContain('POST /suspensions/:id/date');
     expect(labels).toContain('POST /suspensions/:id/comments');
+    expect(labels).toContain('GET /features');
+    expect(labels).toContain('POST /features/:key');
+    expect(labels).toContain('POST /features/testers');
     expect(labels).toContain('GET /trends');
     expect(labels).toContain('GET /retention');
     expect(labels).toContain('GET /no-shows');

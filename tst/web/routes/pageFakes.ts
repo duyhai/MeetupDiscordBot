@@ -1,5 +1,11 @@
 import crypto from 'crypto';
 import { vi } from 'vitest';
+import type { FeatureKey, FlagState } from '../../../src/lib/features/flags.js';
+import type {
+  BetaTester,
+  FlagChange,
+  StoredFlag,
+} from '../../../src/lib/repositories/postgresFeatureFlagRepository.js';
 
 import { ChecklistKey } from '../../../src/lib/hosts/reviewChecklist.js';
 
@@ -908,6 +914,65 @@ export function fakePromotedHosts(rows: PromotedHost[] = []) {
   };
 }
 
+/** The feature flags and beta list in memory, with Postgres's compare-and-set. */
+export function fakeFeatureFlags(
+  first?: Partial<StoredFlag>,
+  testers: BetaTester[] = [],
+) {
+  let flag: StoredFlag = {
+    key: 'hosting-path',
+    stage: 'off',
+    percent: 0,
+    version: 0,
+    changedBy: null,
+    changedAt: null,
+    ...first,
+  };
+  return {
+    list: testers,
+    get: vi.fn(async (_key: FeatureKey) => flag),
+    set: vi.fn(
+      async (
+        key: FeatureKey,
+        next: FlagState,
+        seenVersion: number,
+        actor: string,
+      ): Promise<FlagChange> => {
+        if (flag.version !== seenVersion) {
+          return { code: 'stale' };
+        }
+        if (flag.stage === next.stage && flag.percent === next.percent) {
+          return { code: 'unchanged' };
+        }
+        flag = {
+          key,
+          ...next,
+          version: seenVersion + 1,
+          changedBy: actor,
+          changedAt: PAGE_NOW,
+        };
+        return { code: 'changed', flag };
+      },
+    ),
+    testers: vi.fn(async () => [...testers]),
+    addTester: vi.fn(async (id: string, actor: string) => {
+      if (testers.some((t) => t.meetupMemberId === id)) {
+        return false;
+      }
+      testers.push({ meetupMemberId: id, addedBy: actor, addedAt: PAGE_NOW });
+      return true;
+    }),
+    removeTester: vi.fn(async (id: string, _actor: string) => {
+      const at = testers.findIndex((t) => t.meetupMemberId === id);
+      if (at < 0) {
+        return false;
+      }
+      testers.splice(at, 1);
+      return true;
+    }),
+  };
+}
+
 /** The queue's store over fixed rows; deny and resolve change a row at its version, as Postgres does. */
 export function fakeEventRequests(rows: EventRequest[] = [eventRequestRow()]) {
   return {
@@ -1264,6 +1329,8 @@ export function fakePageDeps(
       request: eventRequestRow({ status: 'published' }),
     })),
     promotedHosts: async () => fakePromotedHosts(),
+    featureFlags: async () => fakeFeatureFlags(),
+    features: { forget: vi.fn() },
     promotionCandidates: vi.fn(async () => ({
       candidates: [],
       seen: new Map(),

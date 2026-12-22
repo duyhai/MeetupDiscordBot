@@ -748,7 +748,8 @@ export type NavKey =
   | 'trends'
   | 'retention'
   | 'settings'
-  | 'sessions';
+  | 'sessions'
+  | 'features';
 
 interface NavPage {
   key: NavKey;
@@ -837,6 +838,7 @@ const NAV: readonly (NavPage | { group: string; pages: readonly NavPage[] })[] =
       pages: [
         page('settings', dashboardPath(DASHBOARD_PATHS.settings), 'General'),
         page('sessions', dashboardPath(DASHBOARD_PATHS.sessions), 'Sessions'),
+        page('features', dashboardPath(DASHBOARD_PATHS.features), 'Features'),
       ],
     },
   ];

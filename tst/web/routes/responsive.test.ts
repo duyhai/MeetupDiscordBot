@@ -13,6 +13,7 @@ import { closeServers, listen, makeDeps, signIn } from '../dashboardHarness.js';
 import {
   PAGE_NOW,
   SEPT,
+  fakeFeatureFlags,
   fakeIdentity,
   fakeOrganizerDeps,
   fakePageDeps,
@@ -107,6 +108,14 @@ function buildRouter(opts: { outcomesFail?: boolean } = {}) {
               }),
             ]),
           workspace: async () => workspace,
+          featureFlags: async () =>
+            fakeFeatureFlags({}, [
+              {
+                meetupMemberId: '4242',
+                addedBy: '123456789012345678',
+                addedAt: PAGE_NOW,
+              },
+            ]),
         }),
       }),
   });
@@ -149,6 +158,7 @@ const TABLE_PAGES = [
   '/dashboard/events/311000001',
   '/dashboard/trends',
   '/dashboard/retention',
+  '/dashboard/features',
 ];
 
 const SAMPLE_PARAMS: Record<string, string> = {

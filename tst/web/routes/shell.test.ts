@@ -175,10 +175,11 @@ describe('page shell', () => {
       ['/dashboard/retention', 'Retention'],
       ['/dashboard/settings', 'General'],
       ['/dashboard/sessions', 'Sessions'],
+      ['/dashboard/features', 'Features'],
     ]);
   });
 
-  it('the grouped nav reaches the twelve pages it had before, plus Settings, Banned and Retention, minus Link progress', async () => {
+  it('the grouped nav reaches its earlier pages, plus Settings, Banned, Retention and Features, minus Link progress', async () => {
     const { get } = await setup();
     const nav = siteNav((await get('/dashboard/sessions')).text);
     const paths = [...nav.matchAll(/<a href="([^"]+)"/g)].map((m) => m[1]);
@@ -196,7 +197,7 @@ describe('page shell', () => {
       '/dashboard/trends',
       '/dashboard/sessions',
     ];
-    expect(paths).toHaveLength(14);
+    expect(paths).toHaveLength(15);
     // Link progress was removed (Hai, 2026-11-17); Banned is its own page.
     expect([...paths].sort()).toEqual(
       [
@@ -205,6 +206,8 @@ describe('page shell', () => {
         '/dashboard/bans',
         // Retention joined Analytics on 2026-11-23.
         '/dashboard/retention',
+        // Features joined Settings on 2026-12-22.
+        '/dashboard/features',
       ].sort(),
     );
     // Each one answers.
@@ -236,7 +239,7 @@ describe('page shell', () => {
         ['Requests', 'Promotion', 'Hall of Fame', 'Event changes'],
       ],
       ['Analytics', ['Trends', 'Retention']],
-      ['Settings', ['General', 'Sessions']],
+      ['Settings', ['General', 'Sessions', 'Features']],
     ]);
     // Home is a plain link before the first group.
     expect(nav.indexOf('>Home</a>')).toBeLessThan(nav.indexOf('<details'));
@@ -266,6 +269,8 @@ describe('page shell', () => {
     ['/dashboard/sessions', 'Sessions'],
     ['/dashboard/sessions?done=done', 'Sessions'],
     ['/dashboard/settings', 'General'],
+    ['/dashboard/features', 'Features'],
+    ['/dashboard/features?result=changed', 'Features'],
   ])('%s marks only "%s" as the current page', async (path, label) => {
     const { get } = await setup();
     const res = await get(path);
