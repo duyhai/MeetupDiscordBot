@@ -654,6 +654,7 @@ describe('Verify on Discord: joining the server and running Verify', () => {
       tokens?: Record<string, { accessToken: string }>;
       rows?: MemberRecord[];
     } = {},
+    overrides: Partial<HostRouterDeps> = {},
   ) {
     const kept = new Map(Object.entries(options.tokens ?? {}));
     function keyOf(owner: string | { meetup: string }): string {
@@ -714,6 +715,7 @@ describe('Verify on Discord: joining the server and running Verify', () => {
         runVerify,
         discordVerifyUrl,
         ...(meetupTokens ? { meetupTokens } : {}),
+        ...overrides,
       },
     });
     return {
@@ -808,6 +810,91 @@ describe('Verify on Discord: joining the server and running Verify', () => {
     const refused = await link(app.req, app.sid, app.session().csrfToken);
     expect(refused.back.text).toContain('Linked, not in our server yet');
     expectLeaderHeader(refused.back.text);
+  });
+
+  describe('when the re-check right after linking fails', () => {
+    /** An unlinked sign-in (known to hold no role) whose post-link resolve fails. */
+    async function linkThenFail(
+      tier: 'regular' | 'promoted',
+      options: Parameters<typeof verifySetup>[0],
+    ) {
+      let clock = 1_000_000;
+      const app = await verifySetup(options, { now: () => clock });
+      const unlinked = { ...UNLINKED, tier, staffRoles: [] };
+      app.resolve.mockResolvedValue(unlinked);
+      const sid = await signInWithMeetup(app.req);
+      const home = async () =>
+        (await app.req.get('/host').set('Cookie', sid)).text;
+      const csrf = csrfOnPage(await home());
+      clock += ROLE_RECHECK_MS / 2;
+      app.resolve
+        .mockResolvedValueOnce(unlinked)
+        .mockRejectedValueOnce(new Error('discord down'));
+      const { back } = await link(app.req, sid, csrf);
+      expect(app.store.linkUnlessLinkedElsewhere).toHaveBeenCalledOnce();
+      const advance = (ms: number) => {
+        clock += ms;
+      };
+      return { ...app, sid, back, home, advance };
+    }
+    const headerBadges = (text: string) =>
+      [
+        ...text
+          .slice(0, text.indexOf('</header>'))
+          .matchAll(/<span class="badge [a-z]+">([^<]+)</g),
+      ].map(([, label]) => label);
+
+    it('no page guesses Guest Host, and the check due in 5 minutes fills the roles in', async () => {
+      const app = await linkThenFail('regular', {
+        join: new Error('missing access'),
+      });
+      expect(app.back.text).toContain('Linked, not in our server yet');
+      expect(headerBadges(app.back.text)).toEqual([]);
+      expect(headerBadges(await app.home())).toEqual([]);
+      app.resolve.mockResolvedValue({ ...LINKED, staffRoles: ['leadership'] });
+      app.advance(ROLE_RECHECK_MS / 2);
+      expect(headerBadges(await app.home())).toEqual([
+        'Leadership',
+        'Community Host',
+      ]);
+    });
+
+    it('the page back from Meetup agrees, and a promoted host keeps Community Host', async () => {
+      const app = await linkThenFail('promoted', {});
+      const state = locationOf(app.back).searchParams.get('state') ?? '';
+      const cookie = setCookie(app.back, 'host_oauth_meetup') ?? '';
+      const page = await app.req
+        .get(`/host/auth/meetup/complete?state=${state}&code=m`)
+        .set('Cookie', `${app.sid}; ${cookie}`);
+      expect(page.text).toContain('You are verified');
+      expect(headerBadges(page.text)).toEqual(['Community Host']);
+      expect(headerBadges(await app.home())).toEqual(['Community Host']);
+    });
+
+    it('a refresh by someone already linked keeps the roles it knew', async () => {
+      const app = await verifySetup(
+        { rows: [member({})] },
+        { isServerMember: async () => false },
+      );
+      app.resolve.mockResolvedValue({ ...LINKED, staffRoles: ['leadership'] });
+      const sid = await signInWithMeetup(app.req);
+      const home = await app.req.get('/host').set('Cookie', sid);
+      const failed = new Error('discord down');
+      const { back } = await link(
+        app.req,
+        sid,
+        csrfOnPage(home.text),
+        undefined,
+        async () => {
+          app.resolve
+            .mockResolvedValueOnce({ ...LINKED, staffRoles: ['leadership'] })
+            .mockRejectedValueOnce(failed);
+        },
+      );
+      expect(locationOf(back).pathname).toBe('/oauth2/authorize');
+      const after = await app.req.get('/host').set('Cookie', sid);
+      expectLeaderHeader(after.text);
+    });
   });
 
   it('a Verify that runs at once after linking shows them too', async () => {

@@ -1,5 +1,5 @@
 import type { HostTier, StaffRole } from '../../lib/hosts/eligibility.js';
-import { isStaffRole } from '../roleBadges.js';
+import { isStaffRoleList } from '../roleBadges.js';
 import { DashboardSession, SessionStoreOptions } from '../session.js';
 
 export const HOST_BASE = '/host';
@@ -38,7 +38,7 @@ export type HostRole = 'host' | 'member';
 const DISCORD_ID = /^[0-9]{17,20}$/;
 
 const isStaffRoles = (v: unknown): boolean =>
-  v === undefined || (Array.isArray(v) && v.every(isStaffRole));
+  v === undefined || isStaffRoleList(v);
 
 export const HOST_SESSION_OPTIONS: SessionStoreOptions<HostSession> =
   Object.freeze({

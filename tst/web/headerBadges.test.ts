@@ -96,12 +96,29 @@ describe('host header badges', () => {
     expect(page).not.toContain('Leadership dashboard');
   });
 
+  it.each<[string, HostResolution, string[]]>([
+    ['no badge for a host', HOST, []],
+    ['no badge for a member', MEMBER, []],
+    // Promotion is a row in our database, not a Discord role.
+    ['Community Host alone for a promoted host', PROMOTED, ['Community Host']],
+  ])('Discord roles that could not be read: %s', async (_who, r, expected) => {
+    expect(badgesOf(await home(r))).toEqual(expected);
+  });
+
   it.each([
-    ['a host', HOST],
-    ['a promoted host', PROMOTED],
-    ['a member', MEMBER],
-  ])('roles that could not be read show no badge for %s', async (_who, r) => {
-    expect(badgesOf(await home(r))).toEqual([]);
+    ['not an array', 'leadership'],
+    ['an unknown role', ['leadership', 'admin']],
+    ['not role names', [1]],
+    ['null', null],
+  ])('refuses a stored session whose staffRoles are %s', async (_what, bad) => {
+    const { req, cache } = await makeHostApp({ pages });
+    const sid = await signInWithDiscord(req);
+    editSessions(cache, (session) => {
+      session.staffRoles = bad;
+    });
+    const res = await req.get('/host').set('Cookie', sid);
+    expect(res.status).toBe(302);
+    expect(res.headers.location).toBe('/host/login');
   });
 
   it('a session without roles works with no badge; a re-check adds them, and a failed read drops them again', async () => {
@@ -202,6 +219,24 @@ describe('staff header', () => {
     expect(badgesOf(await page())).toEqual(['Leadership']);
   });
 
+  it.each([
+    ['a string', 'leadership'],
+    ['an object', { leadership: true }],
+    ['a number', 7],
+    ['null', null],
+    ['an unknown role', ['moderator', 'admin']],
+  ])(
+    'stored badge roles that are %s are ignored, signing no one out',
+    async (_what, bad) => {
+      const { page, cache } = await staffApp([SERVER_ROLES.moderator]);
+      editSessions(cache, (session) => {
+        session.staffRoles = bad;
+      });
+      // page() expects a 200.
+      expect(badgesOf(await page())).toEqual([]);
+    },
+  );
+
   it('badge roles that cannot be read show no badge and refuse no one', async () => {
     let clock = 0;
     const staffRoles = vi
@@ -247,6 +282,15 @@ describe('staff header', () => {
 });
 
 describe('dashboardRoleChecks', () => {
+  it('a role removed between two access checks is refused at the second', async () => {
+    const fetchRoles = vi.fn().mockResolvedValue([SERVER_ROLES.moderator]);
+    const { checkAccess } = dashboardRoleChecks(fetchRoles);
+    expect(await checkAccess(USER.id)).toBe(true);
+    // No badge read in between: what the first check kept is still there.
+    fetchRoles.mockResolvedValue([]);
+    expect(await checkAccess(USER.id)).toBe(false);
+  });
+
   it('every access check reads Discord afresh; the badge reuses that read once', async () => {
     const fetchRoles = vi
       .fn()

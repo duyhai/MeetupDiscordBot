@@ -877,7 +877,8 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     };
     // Re-checked through the new link (a Discord role can change the tier,
     // a blacklisted Discord account ends it). An outage leaves the session
-    // as it was: the gate's next re-check reads the link by Meetup id.
+    // as it was, but for roles it can no longer claim to know: the gate's
+    // next re-check reads the link by Meetup id.
     let after: HostResolution;
     try {
       after = await deps.resolve({ meetupMemberId: meetupId });
@@ -885,6 +886,21 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       logger.warn(
         `Host check after linking failed: ${error instanceof Error ? error.name : 'Error'}`,
       );
+      if (session.discordUserId === null) {
+        // Signed in unlinked, so the session says "no Discord roles". With a
+        // Discord account that is unknown until the re-check, still due when
+        // it was.
+        shown = { ...session, staffRoles: undefined };
+        try {
+          await (
+            await sessions()
+          ).patchUnchecked(sid, session, { staffRoles: undefined });
+        } catch (writeError: unknown) {
+          logger.warn(
+            `Host session write after linking failed: ${writeError instanceof Error ? writeError.name : 'Error'}`,
+          );
+        }
+      }
       await onToVerify();
       return;
     }

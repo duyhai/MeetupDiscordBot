@@ -4,7 +4,7 @@ import { SafeHtml, html } from './html.js';
 
 /**
  * The role badges in both sites' headers. Labels only: no access decision
- * reads them, and roles that could not be read show no badge at all.
+ * reads them, and Discord roles that could not be read are never guessed.
  */
 
 /** The Discord roles a badge names, in the order the badges read. */
@@ -18,8 +18,10 @@ const STAFF_ROLES: readonly { role: StaffRole; id: string; label: string }[] = [
 export const staffRolesIn = (roleIds: readonly string[]): StaffRole[] =>
   STAFF_ROLES.filter(({ id }) => roleIds.includes(id)).map(({ role }) => role);
 
-export const isStaffRole = (value: unknown): value is StaffRole =>
-  STAFF_ROLES.some(({ role }) => role === value);
+/** A stored value that is a list of known staff roles, and nothing else. */
+export const isStaffRoleList = (value: unknown): value is StaffRole[] =>
+  Array.isArray(value) &&
+  value.every((item) => STAFF_ROLES.some(({ role }) => role === item));
 
 const okBadge = (label: string) => html`<span class="badge ok">${label}</span>`;
 const neutralBadge = (label: string) =>
@@ -44,22 +46,20 @@ export function staffBadges(
 /**
  * The host site's: the Discord roles, then Community Host when promoted;
  * with none of those, Guest Host, or Member for someone who never hosted.
- * Without staffRoles (an older session, or a read that failed) there is no
- * badge: "none of those" is then unknown, so any label would be a guess.
+ * Without staffRoles (an older session, or a read that failed) only
+ * Community Host can show: it comes from our database, while the Discord
+ * roles, and so "none of those", are unknown.
  */
 export function hostBadges(user: {
   role?: 'host' | 'member';
   tier?: HostTier;
   staffRoles?: readonly StaffRole[];
 }): SafeHtml | '' {
-  if (!user.staffRoles) {
-    return '';
-  }
-  const badges = staffLabels(user.staffRoles);
+  const badges = staffLabels(user.staffRoles ?? []);
   if (user.tier === 'promoted') {
     badges.push(okBadge('Community Host'));
   }
-  if (badges.length === 0) {
+  if (badges.length === 0 && user.staffRoles) {
     badges.push(neutralBadge(user.role === 'member' ? 'Member' : 'Guest Host'));
   }
   return group(badges);

@@ -35,6 +35,7 @@ import {
 import type { OrganizerCredentialStatus } from './routes/organizerLogin.js';
 import { FixedWindowLimiter } from './rateLimit.js';
 import { CacheTimeoutError } from './timedCache.js';
+import { isStaffRoleList } from './roleBadges.js';
 import { AccessCheck } from './roleGate.js';
 import {
   REQUEST_LINK_PATH,
@@ -418,7 +419,11 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       await store.destroy(sid);
       return undefined;
     }
-    return session;
+    // Labels only, so a stored value that is not a list of known roles is
+    // dropped (no badges) rather than ending the session.
+    return isStaffRoleList(session.staffRoles)
+      ? session
+      : { ...session, staffRoles: undefined };
   }
 
   /**
