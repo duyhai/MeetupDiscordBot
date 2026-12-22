@@ -16,6 +16,10 @@ import {
   registerLeaderboardPage,
   shortList,
 } from '../../../src/web/host/leaderboardPage.js';
+import {
+  leaderboardMin,
+  leaderboardYear,
+} from '../../../src/web/host/leaderboardYear.js';
 import { clientFor, listen } from '../../setup/loopbackServer.js';
 import {
   DISCORD_USER,
@@ -827,6 +831,203 @@ describe('host leaderboard', () => {
     expect(res.text).toContain(
       'Missing host names appear after the next daily update from Meetup.',
     );
+  });
+});
+
+describe('leaderboard by year', () => {
+  // Years apart: 1 since 2024, 2 and 4242 new in 2025, 3 new in 2026.
+  const YEARS = [
+    ev('2024-12-31', ['1']),
+    ev('2025-01-01', ['1', '2']),
+    ev('2025-05-01', ['2'], 'Hike (cancelled)'),
+    ev('2025-05-02', ['3'], '[Open House] Drop in'),
+    ev('2025-06-01', ['1', '4242']),
+    ev('2025-12-31', ['1', '4242']),
+    ev('2026-03-04', ['3', '1']),
+    ev('2026-04-05', ['4242']),
+  ];
+  const get = async (
+    query: string,
+    events: LeaderboardEvent[] = YEARS,
+    overrides: Partial<LeaderboardDeps> = {},
+  ) => {
+    const { req, sid } = await app(fakeStore(events, NAMES), overrides);
+    const res = await req
+      .get(`/host/leaderboard?view=year${query}`)
+      .set('Cookie', sid);
+    expect(res.status).toBe(200);
+    return res.text;
+  };
+  const plain = (text: string) =>
+    text.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ');
+  const cell = (text: string, label: string) =>
+    [
+      ...text.matchAll(
+        new RegExp(`data-label="${label}">([\\s\\S]*?)</td>`, 'g'),
+      ),
+    ].map((m) => plain(m[1]).trim());
+
+  it('reads only whole years in range and whole minimums from 1 to 999', () => {
+    expect(leaderboardYear('2025', '2024', '2026')).toBe('2025');
+    expect(leaderboardYear('2024', '2024', '2026')).toBe('2024');
+    [
+      '2023',
+      '2027',
+      '25',
+      '2025 ',
+      '-2025',
+      '2025x',
+      ['2025'],
+      undefined,
+    ].forEach((bad) =>
+      expect(leaderboardYear(bad, '2024', '2026')).toBe('2026'),
+    );
+    expect(leaderboardMin('1')).toBe(1);
+    expect(leaderboardMin('999')).toBe(999);
+    expect(leaderboardMin('010')).toBe(10);
+    ['0', '000', '1000', '-5', '1.5', '1e2', '', 'x', ['5'], undefined].forEach(
+      (bad) => expect(leaderboardMin(bad)).toBe(1),
+    );
+  });
+
+  it('shows the current year by default: counts, first hosted dates and who is new', async () => {
+    const text = await get('');
+    expect(text).toContain('<strong aria-current="page">By year</strong>');
+    expect(plain(text)).toContain('3 hosts with at least 1 event in 2026.');
+    expect(cell(text, 'Place')).toEqual(['1', '1', '1']);
+    expect(cell(text, 'Host')).toEqual(['Ann You', 'Bea', 'Cy New host']);
+    expect(cell(text, 'Events')).toEqual(['1', '1', '1']);
+    expect(cell(text, 'First hosted')).toEqual([
+      'Jun 1, 2025',
+      'Dec 31, 2024',
+      'Mar 4, 2026',
+    ]);
+    expect(text).toMatch(/<tr class="you-row">[\s\S]*?<bdi>Ann<\/bdi>/);
+    expect(plain(text)).toContain(
+      'New host means their first counted event was in 2026.',
+    );
+  });
+
+  it('a past year counts its own days only, and marks who was new then', async () => {
+    const text = await get('&year=2025');
+    expect(cell(text, 'Place')).toEqual(['1', '2', '3']);
+    expect(cell(text, 'Events')).toEqual(['3', '2', '1']);
+    const hosts = cell(text, 'Host');
+    expect(hosts[0]).toBe('Bea');
+    expect(hosts[1]).toBe('Ann You New host');
+    expect(hosts[2]).toContain('New host');
+    // The hostile name is escaped.
+    expect(text).not.toContain('<script>alert');
+    expect(text).toContain('&lt;script&gt;');
+  });
+
+  it('?min= narrows the list, and the count says so, singular and empty too', async () => {
+    const two = await get('&year=2025&min=2');
+    expect(plain(two)).toContain('2 hosts with at least 2 events in 2025.');
+    const three = await get('&year=2025&min=3');
+    expect(plain(three)).toContain('1 host with at least 3 events in 2025.');
+    expect(cell(three, 'Host')).toEqual(['Bea']);
+    const none = await get('&year=2025&min=4');
+    expect(plain(none)).toContain('No hosts with at least 4 events in 2025.');
+    expect(none).not.toContain('<table');
+  });
+
+  it('?new=1 lists first-time hosts, newest first, without places', async () => {
+    const text = await get('&year=2025&new=1');
+    expect(plain(text)).toContain(
+      '2 first-time hosts with at least 1 event in 2025.',
+    );
+    expect(cell(text, 'First hosted')).toEqual(['Jun 1, 2025', 'Jan 1, 2025']);
+    expect(text).not.toContain('<th>Place</th>');
+    expect(cell(text, 'Place')).toEqual([]);
+    const one = await get('&year=2025&new=1&min=2');
+    expect(plain(one)).toContain(
+      '1 first-time host with at least 2 events in 2025.',
+    );
+    const none = await get('&year=2025&new=1&min=3');
+    expect(plain(none)).toContain(
+      'No first-time hosts with at least 3 events in 2025.',
+    );
+    // Only "1" turns it on.
+    expect(await get('&year=2025&new=yes')).toContain('<th>Place</th>');
+  });
+
+  it('every link and the form keep the other choices', async () => {
+    const text = await get('&year=2025&min=2&new=1');
+    const href = (q: string) =>
+      `href="/host/leaderboard?view=year&amp;${q.replace(/&/g, '&amp;')}"`;
+    // Year.
+    expect(text).toContain(href('year=2024&min=2&new=1'));
+    expect(text).toContain(href('year=2026&min=2&new=1'));
+    // Minimum; 1 is the default and left out.
+    expect(text).toContain(href('year=2025&new=1'));
+    [5, 10, 20, 50, 100].forEach((n) =>
+      expect(text).toContain(href(`year=2025&min=${n}&new=1`)),
+    );
+    // Off again.
+    expect(text).toContain(href('year=2025&min=2'));
+    const form = /<form[\s\S]*?<\/form>/.exec(
+      text.slice(text.indexOf('aria-label="Minimum events"')),
+    )?.[0];
+    expect(form).toContain('method="get"');
+    expect(form).toMatch(/name="view" value="year"/);
+    expect(form).toMatch(/name="year" value="2025"/);
+    expect(form).toMatch(/name="new" value="1"/);
+    expect(form).toMatch(/name="min"[\s\S]*value="2"/);
+    // And on, from the full list.
+    const all = await get('&year=2025&min=2');
+    expect(all).toContain(href('year=2025&min=2&new=1'));
+    expect(all).not.toContain('name="new"');
+  });
+
+  it('stops at the first hosted year and the current one', async () => {
+    const first = await get('&year=2024');
+    expect(first).not.toContain('year=2023');
+    expect(first).toContain('(no earlier events)');
+    const last = await get('');
+    expect(last).not.toContain('year=2027');
+    expect(last).toContain('(not yet)');
+  });
+
+  it('bad values fall back and are never echoed', async () => {
+    const text = await get(
+      '&year=%3Cx%3E&min=%22%3E%3Cx%3E&new[a]=1&year=2025',
+    );
+    expect(plain(text)).toContain('3 hosts with at least 1 event in 2026.');
+    expect(text).not.toContain('<x>');
+    expect(text).not.toContain('&lt;x&gt;');
+  });
+
+  it('the year turns at Pacific midnight, and a new year with no events says so', async () => {
+    const before = await get('', YEARS, {
+      now: () => new Date('2027-01-01T07:59:00Z'),
+    });
+    expect(plain(before)).toContain('in 2026.');
+    const after = await get('', YEARS, {
+      now: () => new Date('2027-01-01T08:00:00Z'),
+    });
+    expect(plain(after)).toContain('No hosted events in 2027 yet.');
+    expect(after).toContain('year=2026');
+    expect(after).not.toContain('<table');
+    const never = await get('', []);
+    expect(plain(never)).toContain('No hosted events in 2026 yet.');
+  });
+
+  it('lists every matching host, with no cut-off', async () => {
+    const many = Array.from({ length: 60 }, (_, i) =>
+      ev('2026-02-03', [String(500 + i)]),
+    );
+    expect(rowsOf(await get('', many))).toHaveLength(60);
+  });
+
+  it('the Hall of fame shows each host’s first hosted date under the name', async () => {
+    const { req, sid } = await app(fakeStore(YEARS, NAMES));
+    const res = await req.get('/host/leaderboard?view=all').set('Cookie', sid);
+    expect(cell(res.text, 'Host').slice(0, 2)).toEqual([
+      'Bea First hosted Dec 31, 2024',
+      'Ann You First hosted Jun 1, 2025',
+    ]);
+    expect(res.text).toContain('href="/host/leaderboard?view=year"');
   });
 });
 

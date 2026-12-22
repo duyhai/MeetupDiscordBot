@@ -154,6 +154,16 @@ describe('createLeaderboardLoader', () => {
     expect(third.awarded.has('2026-10')).toBe(true);
   });
 
+  it('has each host’s first hosted day', async () => {
+    const view = await loader(store(OCT).s).load();
+    expect(view.firstHosted).toEqual(
+      new Map([
+        ['1', '2026-10-02'],
+        ['2', '2026-10-04'],
+      ]),
+    );
+  });
+
   it('ends streaks at the snapshot day, not the wall clock', async () => {
     const days = ['2026-11-10', '2026-11-11', '2026-11-12'];
     const { s } = store(days.map((d) => ev(d, ['1'])));

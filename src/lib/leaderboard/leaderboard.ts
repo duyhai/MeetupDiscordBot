@@ -22,6 +22,7 @@ import {
   countedEvents,
   countsByMonth,
   eventsByHost,
+  firstHostedDays,
   firstMonthOf,
   medalsFor,
   monthsToAward,
@@ -69,6 +70,8 @@ export interface LeaderboardView {
   awardFailed: boolean;
   /** Each host's counted events. */
   byHost: Map<string, LeaderboardEvent[]>;
+  /** Each host's first counted day ever, YYYY-MM-DD Pacific. */
+  firstHosted: Map<string, string>;
   /** Events per host, per Pacific month. */
   byMonth: Map<string, Map<string, number>>;
   /** Each host's streaks, as of `streakDay`. */
@@ -193,6 +196,7 @@ export function createLeaderboardLoader(deps: LeaderboardDeps): {
     ]);
     const events = countedEvents(all);
     const byHost = eventsByHost(events);
+    const firstHosted = firstHostedDays(byHost);
     const byMonth = countsByMonth(events);
     const firstMonth = firstMonthOf(events);
     // Streaks end at the snapshot's day: a stale snapshot never shows
@@ -219,6 +223,7 @@ export function createLeaderboardLoader(deps: LeaderboardDeps): {
       medalsUnavailable,
       awardFailed: failedRecently(deps.now().getTime()),
       byHost,
+      firstHosted,
       byMonth,
       streaks,
       firstMonth,

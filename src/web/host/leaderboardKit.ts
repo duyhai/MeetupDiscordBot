@@ -1,17 +1,25 @@
 /**
  * Pieces shared by the Leaderboard and host profile pages: medal and streak
- * badges (each emoji with its words for screen readers), the "updated" line
- * and paths.
+ * badges (each emoji with its words for screen readers), host names, the
+ * view switch, the "updated" line and paths.
  */
 import dayjs from 'dayjs';
 
+import type { LeaderboardView } from '../../lib/leaderboard/leaderboard.js';
 import {
   HostStreaks,
   Medal,
   MedalPlace,
 } from '../../lib/leaderboard/standings.js';
 import { tz } from '../../util/timezone.js';
-import { SafeHtml, SafeUrl, html, localUrl } from '../html.js';
+import {
+  SafeHtml,
+  SafeUrl,
+  html,
+  localUrl,
+  memberText,
+  pageLink,
+} from '../html.js';
 import { HOST_BASE } from './hostSession.js';
 
 export const LEADERBOARD_PATH = `${HOST_BASE}/leaderboard`;
@@ -32,6 +40,29 @@ export const plural = (n: number, one: string, many = `${one}s`) =>
 
 export const monthName = (month: string) =>
   dayjs(`${month}-01`).format('MMMM YYYY');
+
+/** A YYYY-MM-DD Pacific day, as the award boards write dates. */
+export const firstHostedDate = (day: string) =>
+  dayjs(day).format('MMM D, YYYY');
+
+/** The three views; `month` is where "This month" goes. */
+export function viewNav(
+  view: 'month' | 'all' | 'year',
+  month: string,
+): SafeHtml {
+  const part = (key: typeof view, label: string, href: SafeUrl) => {
+    return view === key
+      ? html`<strong aria-current="page">${label}</strong>`
+      : html`<a href="${href}">${label}</a>`;
+  };
+  return html`<nav class="pager choices" aria-label="Leaderboard view">
+    ${part('month', 'This month', pageLink(LEADERBOARD_PATH, { month }))}${part(
+      'all',
+      'Hall of fame',
+      pageLink(LEADERBOARD_PATH, { view: 'all' }),
+    )}${part('year', 'By year', pageLink(LEADERBOARD_PATH, { view: 'year' }))}
+  </nav>`;
+}
 
 /** An emoji with its words for screen readers and on hover. */
 export function emoji(icon: string, label: string): SafeHtml {
@@ -128,6 +159,25 @@ export function profileUrl(memberId: string): SafeUrl | undefined {
   return /^[0-9]{1,20}$/.test(memberId)
     ? localUrl(`${HOST_BASE}/hosts/${memberId}`)
     : undefined;
+}
+
+/** A host's name, linked to their profile, with the viewer marked. */
+export function nameCell(
+  data: LeaderboardView,
+  memberId: string,
+  selfId: string,
+): SafeHtml {
+  const name = data.names.get(memberId);
+  const text = name
+    ? memberText(name)
+    : html`<span class="muted">Unnamed host</span>`;
+  // Only a host with counted events has a profile page; a medalist whose
+  // events were all cancelled since would link to a 404.
+  const href = data.byHost.has(memberId) ? profileUrl(memberId) : undefined;
+  const shown = href ? html`<a href="${href}">${text}</a>` : text;
+  return memberId === selfId
+    ? html`<strong>${shown}</strong> <span class="badge info">You</span>`
+    : shown;
 }
 
 /**
