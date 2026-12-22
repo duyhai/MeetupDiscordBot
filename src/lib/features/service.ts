@@ -64,12 +64,16 @@ export function featureService(
       try {
         return await withDeadline(deadlineMs, async () => {
           const flag = await flagOf(key);
-          const asksList = flag.stage === 'beta' || flag.stage === 'percent';
-          const betaTester =
-            asksList && !who.leadership
-              ? await (await store()).isTester(who.meetupMemberId)
-              : false;
-          return isInAudience(key, flag, { ...who, betaTester });
+          if (isInAudience(key, flag, { ...who, betaTester: false })) {
+            return true;
+          }
+          // The list is asked only when it decides, so someone already in
+          // does not lose the feature when that read fails.
+          return (
+            !who.leadership &&
+            (flag.stage === 'beta' || flag.stage === 'percent') &&
+            (await (await store()).isTester(who.meetupMemberId))
+          );
         });
       } catch (error: unknown) {
         logger.warn(

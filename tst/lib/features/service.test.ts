@@ -107,6 +107,14 @@ describe('feature service', () => {
     await expect(asked('percent', leader)).resolves.toBe(0);
   });
 
+  // Member 4242 is in bucket 66.
+  it('a member inside the percentage keeps the feature when the beta list fails', async () => {
+    const { service, isTester } = setup(flag('percent', 67));
+    isTester.mockRejectedValue(new Error('db down'));
+    await expect(service.enabled(KEY, member)).resolves.toBe(true);
+    expect(isTester).not.toHaveBeenCalled();
+  });
+
   it('forget makes the next call read again', async () => {
     const { service, get } = setup(flag('on'));
     await service.enabled(KEY, member);
