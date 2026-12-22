@@ -43,6 +43,10 @@ import { hostLayout } from './hostLayout.js';
 import { registerHostPages } from './hostPages.js';
 import { createHostRouter } from './hostRouter.js';
 import { registerCreatePages } from './createPage.js';
+import { PathPageDeps, pathCard, registerPathPages } from './pathPage.js';
+import { productionFeatures } from '../../lib/features/service.js';
+import { attendedCount } from '../../lib/hostingPath/progress.js';
+import { PostgresHostingPathRepository } from '../../lib/repositories/postgresHostingPathRepository.js';
 import { WrappedPageDeps, registerWrappedPage } from './wrappedPage.js';
 import { registerLeaderboardPage } from './leaderboardPage.js';
 import { PostgresPromotedHostRepository } from '../../lib/repositories/postgresPromotedHostRepository.js';
@@ -152,17 +156,23 @@ export function wrappedPageDeps(): WrappedPageDeps {
   };
 }
 
-/** Shares DASHBOARD_SESSION_SECRET with the staff dashboard (separate MAC domains). */
-export function hostRouterFromEnv(
-  env: Record<string, string | undefined> = process.env,
-): express.Router {
-  const reason = dashboardDisabledReason(env);
-  const secret = env.DASHBOARD_SESSION_SECRET;
-  if (reason || !secret) {
-    logger.warn(`Host dashboard disabled: ${reason}`);
-    return notConfiguredRouter();
-  }
-  const resolveDeps = hostResolveDeps(() => discordClient);
+/** The hosting path's production wiring: the shared flags, the snapshot, the quiz table. */
+export function pathPageDeps(): PathPageDeps {
+  return {
+    features: productionFeatures(),
+    attended: async (meetupId) =>
+      attendedCount(await PostgresSnapshotRepository.instance(), meetupId),
+    quiz: () => PostgresHostingPathRepository.instance(),
+  };
+}
+
+/**
+ * Every page behind the sign-in, as production registers them. Exported so a
+ * test can hold it to the order and to Home's hosting path card.
+ */
+export function hostPagesFromEnv(
+  env: Record<string, string | undefined>,
+): (router: express.Router) => void {
   const publish = productionPublisher(() => discordClient);
   const channelId = requestsChannelId(env);
   const postToDiscord =
@@ -177,6 +187,62 @@ export function hostRouterFromEnv(
     fetchGroupEvents: organizerGroupEvents(() => discordClient),
     now: () => new Date(),
   };
+  return (router) => {
+    const path = pathPageDeps();
+    // First: it decides whether every page after it shows the nav item.
+    registerPathPages(router, path);
+    registerHostPages(router, {
+      pathCard: (res) => pathCard(path, res),
+      events,
+      requests: () => PostgresEventRequestRepository.instance(),
+      announce: productionAnnouncer(() => discordClient, events),
+    });
+    registerCreatePages(
+      router,
+      {
+        now: () => new Date(),
+        requests: () => PostgresEventRequestRepository.instance(),
+        copySource: async (eventId) =>
+          (await withOrganizerMeetup(discordClient, (meetup) =>
+            meetup.getEventForCopy(eventId),
+          )) ?? undefined,
+        publish: (id, version, actor) =>
+          publish(id, version, actor, ['pending']),
+        alert: alertVia(() => discordClient),
+        tip: getRandomTip,
+        ...(postToDiscord === undefined ? {} : { postToDiscord }),
+      },
+      dashboardOrigin(),
+    );
+    // Snapshot only: no Meetup call on this page.
+    registerLeaderboardPage(router, {
+      store: () => PostgresLeaderboardRepository.instance(),
+      snapshot: () => PostgresSnapshotRepository.instance(),
+      now: () => new Date(),
+      profiles: {
+        hostedEvents: async (meetupId) =>
+          (await PostgresSnapshotRepository.instance()).profileEvents(meetupId),
+        isPromoted: async (meetupId) =>
+          (await PostgresPromotedHostRepository.instance()).isPromoted(
+            meetupId,
+          ),
+      },
+    });
+    registerWrappedPage(router, wrappedPageDeps());
+  };
+}
+
+/** Shares DASHBOARD_SESSION_SECRET with the staff dashboard (separate MAC domains). */
+export function hostRouterFromEnv(
+  env: Record<string, string | undefined> = process.env,
+): express.Router {
+  const reason = dashboardDisabledReason(env);
+  const secret = env.DASHBOARD_SESSION_SECRET;
+  if (reason || !secret) {
+    logger.warn(`Host dashboard disabled: ${reason}`);
+    return notConfiguredRouter();
+  }
+  const resolveDeps = hostResolveDeps(() => discordClient);
   return createHostRouter({
     cache: hostCache,
     resolve: (who) => resolveHost(resolveDeps, who),
@@ -232,46 +298,6 @@ export function hostRouterFromEnv(
     requestHost: async (id) =>
       (await (await PostgresEventRequestRepository.instance()).get(id))
         ?.meetupMemberId,
-    pages: (router) => {
-      registerHostPages(router, {
-        events,
-        requests: () => PostgresEventRequestRepository.instance(),
-        announce: productionAnnouncer(() => discordClient, events),
-      });
-      registerCreatePages(
-        router,
-        {
-          now: () => new Date(),
-          requests: () => PostgresEventRequestRepository.instance(),
-          copySource: async (eventId) =>
-            (await withOrganizerMeetup(discordClient, (meetup) =>
-              meetup.getEventForCopy(eventId),
-            )) ?? undefined,
-          publish: (id, version, actor) =>
-            publish(id, version, actor, ['pending']),
-          alert: alertVia(() => discordClient),
-          tip: getRandomTip,
-          ...(postToDiscord === undefined ? {} : { postToDiscord }),
-        },
-        dashboardOrigin(),
-      );
-      // Snapshot only: no Meetup call on this page.
-      registerLeaderboardPage(router, {
-        store: () => PostgresLeaderboardRepository.instance(),
-        snapshot: () => PostgresSnapshotRepository.instance(),
-        now: () => new Date(),
-        profiles: {
-          hostedEvents: async (meetupId) =>
-            (await PostgresSnapshotRepository.instance()).profileEvents(
-              meetupId,
-            ),
-          isPromoted: async (meetupId) =>
-            (await PostgresPromotedHostRepository.instance()).isPromoted(
-              meetupId,
-            ),
-        },
-      });
-      registerWrappedPage(router, wrappedPageDeps());
-    },
+    pages: hostPagesFromEnv(env),
   });
 }

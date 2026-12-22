@@ -10,6 +10,12 @@ import { HOST_BASE, HostRole } from './hostSession.js';
 /** The host site's pages, in order. Links and labels are fixed. */
 const HOST_NAV_ITEMS = [
   { key: 'home', path: HOST_BASE, label: 'Home', member: true },
+  {
+    key: 'path',
+    path: `${HOST_BASE}/path`,
+    label: 'Hosting path',
+    member: true,
+  },
   { key: 'calendar', path: `${HOST_BASE}/calendar`, label: 'Calendar' },
   { key: 'history', path: `${HOST_BASE}/history`, label: 'My history' },
   {
@@ -27,10 +33,21 @@ const HOST_NAV_ITEMS = [
 
 export type HostNavKey = (typeof HOST_NAV_ITEMS)[number]['key'];
 
-/** A member (never hosted) sees only the pages they may reach. */
-function hostNav(current: HostNavKey | undefined, role: HostRole): SafeHtml {
-  // prettier-ignore
-  const links = HOST_NAV_ITEMS.filter((item) => role === 'host' || ('member' in item && item.member)).map((item) => {
+/**
+ * A member (never hosted) sees only the pages they may reach, and Hosting
+ * path shows only to the people its flag includes.
+ */
+function hostNav(
+  current: HostNavKey | undefined,
+  role: HostRole,
+  showPath: boolean,
+): SafeHtml {
+  const shown = HOST_NAV_ITEMS.filter(
+    (item) =>
+      (role === 'host' || ('member' in item && item.member)) &&
+      (item.key !== 'path' || showPath),
+  );
+  const links = shown.map((item) => {
     const href = localUrl(item.path);
     return item.key === current
       ? html`<a href="${href}" aria-current="page">${item.label}</a>`
@@ -67,6 +84,7 @@ export function hostLayout({
   nonce,
   user,
   current,
+  showPath = false,
   body,
   script,
   assets,
@@ -83,6 +101,8 @@ export function hostLayout({
     staffRoles?: readonly StaffRole[];
   };
   current?: HostNavKey;
+  /** The Hosting path nav item. */
+  showPath?: boolean;
   body: SafeHtml;
   /** staticRaw constants, each its own script: the page's progressive enhancement. */
   script?: SafeHtml | readonly SafeHtml[];
@@ -99,7 +119,7 @@ export function hostLayout({
         </form>
       </div>`
     : '';
-  const nav = user ? hostNav(current, user.role ?? 'host') : '';
+  const nav = user ? hostNav(current, user.role ?? 'host', showPath) : '';
   const themeToggle = themeToggleMarkup();
   const pageScripts: readonly SafeHtml[] =
     script === undefined ? [] : Array.isArray(script) ? script : [script];
@@ -126,7 +146,7 @@ ${sheetTags}
 </head>
 <body>
 <a class="skip" href="#main">Skip to main content</a>
-<header class="site"><div class="bar"><strong class="brand">1.5 Gen Asians host dashboard</strong>${themeToggle}${account}</div></header>
+<header class="site"><div class="bar"><strong class="brand">1.5 Gen Asians</strong>${themeToggle}${account}</div></header>
 ${nav}
 <main id="main" tabindex="-1">${body}</main>
 ${assetScripts}${scriptTag}

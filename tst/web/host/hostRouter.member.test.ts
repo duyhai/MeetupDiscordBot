@@ -5,6 +5,7 @@ import { HostResolution } from '../../../src/lib/hosts/eligibility.js';
 import { registerCreatePages } from '../../../src/web/host/createPage.js';
 import { hostLayout } from '../../../src/web/host/hostLayout.js';
 import { registerHostPages } from '../../../src/web/host/hostPages.js';
+import { registerPathPages } from '../../../src/web/host/pathPage.js';
 import { registerWrappedPage } from '../../../src/web/host/wrappedPage.js';
 import { MEMBER_PATHS } from '../../../src/web/host/hostRouter.js';
 import { HostSession } from '../../../src/web/host/hostSession.js';
@@ -119,6 +120,9 @@ describe('a linked member who is not a host', () => {
     });
     expect(MEMBER_PATHS).toEqual([
       '/',
+      '/path',
+      '/path/guide',
+      '/path/quiz',
       '/wrapped',
       '/link/discord',
       '/verify/finish',
@@ -227,6 +231,7 @@ describe('the member gate against the real route table', () => {
       resolve: vi.fn().mockResolvedValue(MEMBER),
       pages: (router) => {
         table = router;
+        registerPathPages(router, never as never);
         registerHostPages(router, {
           events: { fetchGroupEvents: vi.fn(), now: () => new Date() },
           requests: async () => never as never,
@@ -256,6 +261,9 @@ describe('the member gate against the real route table', () => {
         'GET /events/:eventId/announce',
         'GET /events/:eventId/recreate',
         'GET /history',
+        'GET /path',
+        'GET /path/guide',
+        'GET /path/quiz',
         'GET /requests/:id',
         'GET /wrapped',
         'POST /create',
@@ -264,6 +272,7 @@ describe('the member gate against the real route table', () => {
         'POST /events/:eventId/recreate',
         'POST /link/discord',
         'POST /logout',
+        'POST /path/quiz',
         'POST /verify/finish',
       ].sort(),
     );
@@ -285,6 +294,11 @@ describe('the member gate against the real route table', () => {
     expect(statuses).toEqual(statuses.map((s) => s.replace(/\d+$/, '403')));
     expect(statuses).toHaveLength(10);
   });
+});
+
+it('the brand is the group, not the host dashboard', () => {
+  const page = hostLayout({ title: 'T', nonce: 'n', body: html`<p>x</p>` });
+  expect(page).toContain('<strong class="brand">1.5 Gen Asians</strong>');
 });
 
 describe('a host', () => {

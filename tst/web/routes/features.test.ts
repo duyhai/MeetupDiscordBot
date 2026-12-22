@@ -26,11 +26,11 @@ afterEach(() => {
   return closeServers();
 });
 
-// A built feature: the real hosting-path cannot be changed until it is built.
 const KEY = 'test-feature' as FeatureKey;
 const REGISTRY = {
   [KEY]: { name: 'Test feature', description: 'Only in tests.', built: true },
 };
+const NOT_BUILT = { [KEY]: { ...REGISTRY[KEY], built: false } };
 const PAGE = '/dashboard/features';
 const FLAG = `${PAGE}/${KEY}`;
 const TESTERS = `${PAGE}/testers`;
@@ -48,8 +48,8 @@ async function setup(
     flag?: Partial<StoredFlag>;
     testers?: BetaTester[];
     names?: Record<string, string>;
-    /** The real registry instead of the built test feature. */
-    realRegistry?: boolean;
+    /** NOT_BUILT, or undefined for the real one; REGISTRY by default. */
+    registry?: typeof REGISTRY | undefined;
   } = {},
 ) {
   const store = fakeFeatureFlags(options.flag, options.testers);
@@ -71,7 +71,7 @@ async function setup(
           audit,
           featureFlags: async () => store,
           features: { forget },
-          featureRegistry: options.realRegistry ? undefined : REGISTRY,
+          featureRegistry: 'registry' in options ? options.registry : REGISTRY,
           staffNames: async () => options.names ?? {},
         }),
       }),
@@ -459,14 +459,22 @@ describe('a typed percentage without Some members', () => {
 });
 
 describe('a feature that is not built', () => {
-  it('says so, offers no stage form, and still lets leadership edit the beta list', async () => {
-    const { get, post, store } = await setup({ realRegistry: true });
+  const ON = {
+    stage: 'percent',
+    percent: 25,
+    version: 3,
+    changedBy: OTHER,
+    changedAt: new Date('2026-08-02T03:00:00Z'),
+  } as const;
+
+  it('says so, offers no form at Off, and still lets leadership edit the beta list', async () => {
+    const { get, post, store } = await setup({ registry: NOT_BUILT });
     const { text } = await get();
-    expect(text).toContain('Hosting path');
+    expect(text).toContain('Test feature');
     expect(squash(text)).toContain(
-      'Not built yet: changing this has no effect.',
+      "Not built yet: it can't be switched on.".replace("'", '&#39;'),
     );
-    expect(text).not.toContain(`action="${PAGE}/hosting-path"`);
+    expect(text).not.toContain(`action="${FLAG}"`);
     expect(text).toContain(`action="${TESTERS}"`);
     expect(
       resultOf(await post({ change: 'add', memberId: '4242' }, TESTERS)),
@@ -474,17 +482,79 @@ describe('a feature that is not built', () => {
     expect(store.addTester).toHaveBeenCalledTimes(1);
   });
 
-  it('the server refuses every stage, confirmed or not', async () => {
-    const { post, store, audit } = await setup({ realRegistry: true });
-    for (const stage of ['off', 'leadership', 'beta', 'percent', 'on']) {
+  it('the server refuses every stage but Off, confirmed or not', async () => {
+    const { post, store, audit } = await setup({
+      registry: NOT_BUILT,
+      flag: ON,
+    });
+    for (const stage of ['leadership', 'beta', 'percent', 'on', 'x', '']) {
       // eslint-disable-next-line no-await-in-loop -- in order
-      const res = await post(
-        { stage, percent: '25', version: '0', confirm: '1' },
-        `${PAGE}/hosting-path`,
-      );
+      const res = await post({
+        stage,
+        percent: '30',
+        version: '3',
+        confirm: '1',
+      });
       expect(resultOf(res), stage).toBe('not-built');
     }
     expect(store.set).not.toHaveBeenCalled();
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it('left at another stage, it offers only Off, and Off is saved and audited', async () => {
+    const { get, post, store, audit, forget } = await setup({
+      registry: NOT_BUILT,
+      flag: ON,
+    });
+    const { text } = await get();
+    expect(text).toContain(`action="${FLAG}"`);
+    expect(text).toMatch(/type="hidden" name="stage" value="off"/);
+    expect(text).toMatch(/type="hidden" name="version" value="3"/);
+    expect(text).toContain('>Set to Off</button>');
+    expect(text).not.toContain('<select name="stage"');
+
+    expect(resultOf(await post({ stage: 'off', version: '3' }))).toBe(
+      'changed',
+    );
+    expect(store.set).toHaveBeenCalledWith(
+      KEY,
+      { stage: 'off', percent: 0 },
+      3,
+      USER.id,
+    );
+    expect(audit).toHaveBeenCalledTimes(1);
+    expect(audit.mock.calls[0][0]).toMatchObject({
+      title: 'Feature stage changed',
+    });
+    expect(forget).toHaveBeenCalled();
+    expect((await get()).text).not.toContain(`action="${FLAG}"`);
+  });
+
+  it('Off keeps the live Leadership check: a moderator sees no form and is refused', async () => {
+    const { get, post, store } = await setup({
+      registry: NOT_BUILT,
+      flag: ON,
+      leader: false,
+    });
+    expect((await get()).text).not.toContain(`action="${FLAG}"`);
+    expect(resultOf(await post({ stage: 'off', version: '3' }))).toBe(
+      'not-leadership',
+    );
+    expect(store.set).not.toHaveBeenCalled();
+  });
+
+  it('Off keeps the CSRF check', async () => {
+    const { post, store } = await setup({ registry: NOT_BUILT, flag: ON });
+    const res = await post({ stage: 'off', version: '3', _csrf: 'nope' });
+    expect(res.status).toBe(403);
+    expect(store.set).not.toHaveBeenCalled();
+  });
+
+  it('Off on an old version says it was changed by someone else', async () => {
+    const { post, audit } = await setup({ registry: NOT_BUILT, flag: ON });
+    const res = await post({ stage: 'off', version: '2' });
+    expect(res.status).toBe(409);
+    expect(squash(res.text)).toContain('was changed by someone else');
     expect(audit).not.toHaveBeenCalled();
   });
 
@@ -493,6 +563,13 @@ describe('a feature that is not built', () => {
     expect(text).toContain(`action="${FLAG}"`);
     expect(text).not.toContain('Not built yet');
   });
+});
+
+it('the hosting path is on the page and can be changed', async () => {
+  const { get } = await setup({ registry: undefined });
+  const { text } = await get();
+  expect(text).toContain('Hosting path');
+  expect(text).toContain(`action="${PAGE}/hosting-path"`);
 });
 
 describe('the activity log failing', () => {

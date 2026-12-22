@@ -40,7 +40,7 @@ export function hostPage(
     mapTiles?: boolean;
   },
 ) {
-  const { session, nonce } = hostLocals(res);
+  const { session, nonce, showPath } = hostLocals(res);
   if (page.mapTiles) {
     res.set('Content-Security-Policy', mapContentSecurityPolicy(nonce));
   }
@@ -52,6 +52,7 @@ export function hostPage(
         title: page.title,
         nonce,
         user: session,
+        showPath,
         current: page.current,
         body: page.body,
         script: page.script,

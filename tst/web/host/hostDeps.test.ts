@@ -3,12 +3,18 @@ import { describe, expect, it, afterEach, vi } from 'vitest';
 import express from 'express';
 import { PostgresWrappedBackfillRepository } from '../../../src/lib/repositories/postgresWrappedBackfillRepository.js';
 import { PostgresWrappedEntryRepository } from '../../../src/lib/repositories/postgresWrappedEntryRepository.js';
+import { productionFeatures } from '../../../src/lib/features/service.js';
+import { PostgresHostingPathRepository } from '../../../src/lib/repositories/postgresHostingPathRepository.js';
+import { PostgresSnapshotRepository } from '../../../src/lib/repositories/postgresSnapshotRepository.js';
 import { wrappedBuildLimiter } from '../../../src/lib/wrapped/cache.js';
 import {
+  hostPagesFromEnv,
   hostRouterFromEnv,
+  pathPageDeps,
   wrappedPageDeps,
 } from '../../../src/web/host/hostDeps.js';
 import { clientFor, closeServers, listen } from '../../setup/loopbackServer.js';
+import { DISCORD_USER, makeHostApp, signInWithDiscord } from './hostHarness.js';
 
 afterEach(closeServers);
 afterEach(() => vi.restoreAllMocks());
@@ -71,5 +77,65 @@ describe('wrappedPageDeps (the production wiring of /host/wrapped)', () => {
     expect(await deps.entries()).toBe(entries);
     expect(await deps.queue()).toBe(queue);
     expect(deps.limiter).toBe(wrappedBuildLimiter);
+  });
+});
+
+describe('pathPageDeps (the production wiring of /host/path)', () => {
+  it('reads the shared flags, the snapshot and the quiz table', async () => {
+    const quiz = {} as PostgresHostingPathRepository;
+    vi.spyOn(PostgresHostingPathRepository, 'instance').mockResolvedValue(quiz);
+    const snapshot = vi.spyOn(PostgresSnapshotRepository, 'instance');
+    snapshot.mockResolvedValue({
+      isReady: async () => true,
+      memberEvents: async () => [
+        { title: 'Hike' },
+        { title: 'CANCELED: Hike' },
+      ],
+    } as unknown as PostgresSnapshotRepository);
+
+    const deps = pathPageDeps();
+
+    // The one service the Features page tells to forget.
+    expect(deps.features).toBe(productionFeatures());
+    expect(await deps.quiz()).toBe(quiz);
+    expect(await deps.attended('4242')).toBe(1);
+
+    snapshot.mockRejectedValue(new Error('db down'));
+    await expect(deps.attended('4242')).rejects.toThrow('db down');
+  });
+});
+
+// The pages' own tests register them by hand, so only this holds production
+// to the order and the card: the path first, and Home given its card.
+describe('hostPagesFromEnv (the pages production registers)', () => {
+  it('a member in the audience gets the menu item and card on Home, and the path page', async () => {
+    vi.spyOn(productionFeatures(), 'enabled').mockResolvedValue(true);
+    vi.spyOn(PostgresHostingPathRepository, 'instance').mockResolvedValue({
+      hasPassed: async () => false,
+    } as unknown as PostgresHostingPathRepository);
+    vi.spyOn(PostgresSnapshotRepository, 'instance').mockResolvedValue({
+      isReady: async () => true,
+      memberEvents: async () => [{ title: 'Hike' }, { title: 'Picnic' }],
+    } as unknown as PostgresSnapshotRepository);
+    const { req } = await makeHostApp({
+      resolve: vi.fn().mockResolvedValue({
+        kind: 'member',
+        meetupMemberId: '4242',
+        discordUserId: DISCORD_USER.id,
+        staffRoles: [],
+      }),
+      pages: hostPagesFromEnv({}),
+    });
+    const sid = await signInWithDiscord(req);
+
+    const home = await req.get('/host').set('Cookie', sid);
+    expect(home.status).toBe(200);
+    expect(home.text).toContain('<a href="/host/path">Hosting path</a>');
+    expect(home.text).toContain('<h2>Your path to hosting</h2>');
+    expect(home.text).toContain('2 of 3');
+
+    const path = await req.get('/host/path').set('Cookie', sid);
+    expect(path.status).toBe(200);
+    expect(path.text).toContain('<h1>Your path to hosting</h1>');
   });
 });

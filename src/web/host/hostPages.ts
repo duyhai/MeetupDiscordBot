@@ -1,5 +1,5 @@
 import dayjs from 'dayjs';
-import express, { RequestHandler } from 'express';
+import express, { RequestHandler, Response } from 'express';
 import { Logger } from 'tslog';
 
 import {
@@ -79,6 +79,8 @@ export interface HostPageDeps {
   requests?: () => Promise<Pick<HostRequestStore, 'listForMember'>>;
   /** The Announce button and its route; without it, no button. */
   announce?: AnnounceRouteDeps;
+  /** A member's hosting path card; '' when the feature is hidden from them. */
+  pathCard?: (res: Response) => Promise<SafeHtml | ''>;
 }
 
 export const HOST_PATHS = {
@@ -371,13 +373,14 @@ function homeBody(
 
 /**
  * A member who has never hosted (Wrapped addendum): one card, their Wrapped
- * and their link status. No host features, no Meetup read. A member is
+ * and their link status, then their hosting path when they can see it. No host features, no Meetup read. A member is
  * linked by definition, so the only Verify offer is the refresh, and only
  * for a Meetup sign-in (the same rule as a host's).
  */
 function memberBody(
   session: HostSession,
   linkResult: HostLinkResult | undefined,
+  path: SafeHtml | '',
 ): SafeHtml {
   const refresh =
     session.via === 'meetup'
@@ -393,17 +396,18 @@ function memberBody(
         </div>`
       : html`<p class="muted">Your Meetup account is linked to Discord.</p>`;
   return html`<div class="card">
-    <h1>Hi, ${memberText(session.username)}</h1>
-    ${linkResult ? linkNotice(linkResult) : ''}
-    <p>
-      Your 1.5 Gen Wrapped is your year with the group: your first event, events
-      this year, top activities, busiest month and who you went with.
-    </p>
-    <div class="actions">
-      <a class="button" href="${pageLink(WRAPPED_PAGE)}">Your Wrapped</a>
+      <h1>Hi, ${memberText(session.username)}</h1>
+      ${linkResult ? linkNotice(linkResult) : ''}
+      <p>
+        Your 1.5 Gen Wrapped is your year with the group: your first event,
+        events this year, top activities, busiest month and who you went with.
+      </p>
+      <div class="actions">
+        <a class="button" href="${pageLink(WRAPPED_PAGE)}">Your Wrapped</a>
+      </div>
+      ${refresh}
     </div>
-    ${refresh}
-  </div>`;
+    ${path}`;
 }
 
 /** The title link and any holiday badges the title names. */
@@ -1387,7 +1391,11 @@ export function registerHostPages(
       hostPage(res, {
         title: 'Home',
         current: 'home',
-        body: memberBody(session, linkResultOf(req.query.link)),
+        body: memberBody(
+          session,
+          linkResultOf(req.query.link),
+          (await deps.pathCard?.(res)) ?? '',
+        ),
       });
       return;
     }

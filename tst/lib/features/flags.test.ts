@@ -56,9 +56,8 @@ describe('feature flag audience', () => {
     expect(nobody).toEqual([]);
   });
 
-  // PR 2 builds the path and flips this with it.
-  it('the hosting path is marked not built', () => {
-    expect(FEATURES['hosting-path'].built).toBe(false);
+  it('the hosting path is built, so its stage can be changed', () => {
+    expect(FEATURES['hosting-path'].built).toBe(true);
   });
 
   it('a percentage left on another stage lets nobody in', () => {
