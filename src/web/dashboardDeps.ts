@@ -36,6 +36,7 @@ import {
   recordSuspensionFromForm,
   reviewSuspension,
 } from '../lib/suspensions/add.js';
+import { addSuspensionComment } from '../lib/suspensions/comment.js';
 import { editSuspensionDate } from '../lib/suspensions/dateEdit.js';
 import { PostgresPromotedHostRepository } from '../lib/repositories/postgresPromotedHostRepository.js';
 import { PostgresEventAuditRepository } from '../lib/repositories/postgresEventAuditRepository.js';
@@ -384,6 +385,11 @@ export function dashboardPageDeps(): DashboardPageDeps {
         ),
       review: (input) => reviewSuspension(addSuspensionDeps, input),
       add: (input) => recordSuspensionFromForm(addSuspensionDeps, input),
+      comment: (input) =>
+        addSuspensionComment(
+          { repository: () => PostgresSuspensionRepository.instance() },
+          input,
+        ),
     },
     bans: () => PostgresBanRepository.instance(),
     identity: () => PostgresIdentityRepository.instance(),

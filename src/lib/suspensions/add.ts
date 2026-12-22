@@ -110,10 +110,11 @@ const MEMBER_ID = /^[1-9][0-9]{0,19}$/;
 /** As the CSV's duration_days: digits only (not Number(): "1e1" is not 10). */
 const WHOLE_NUMBER = /^[0-9]{1,6}$/;
 
-const codePoints = (text: string): number => [...text].length;
+/** Length as a person counts it: an emoji's surrogate pair is one. */
+export const codePoints = (text: string): number => [...text].length;
 
 /** A text field: a string trimmed with CRLF as LF; anything else (or a NUL) undefined. */
-function formText(value: unknown): string | undefined {
+export function formText(value: unknown): string | undefined {
   if (value === undefined || value === null) return '';
   if (typeof value !== 'string' || value.includes('\u0000')) return undefined;
   return value.replace(/\r\n/g, '\n').trim();

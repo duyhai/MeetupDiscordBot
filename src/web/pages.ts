@@ -237,6 +237,10 @@ table.records th.rec-text{min-width:7rem}table.records th.rec-member{min-width:6
 table.records .rec-actions{margin-top:var(--s2)}
 .nowrap{white-space:nowrap}
 ul.rec-edits{margin:var(--s1) 0;font-size:var(--t-sm)}
+/* Staff comments under a record's notes: one per block, its line breaks kept, long words broken. */
+ul.rec-comments{list-style:none;margin:var(--s2) 0 0;padding:0;font-size:var(--t-sm)}
+ul.rec-comments>li{margin:0 0 var(--s2);padding-left:var(--s2);border-left:2px solid var(--line);overflow-wrap:anywhere}
+.rec-comment-text bdi{white-space:pre-wrap}
 /* Host event tables (Date / Event / Type / ...). With columns (640px up), Date and Type break only
 between words, never mid-word. On desktop (1024px up, the page at its full width) the Type label keeps
 to one line and the date and time stack on two. In the upcoming-events table Status is a fixed 9rem
