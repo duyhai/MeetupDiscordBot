@@ -1,3 +1,5 @@
+import type { StaffRole } from '../../lib/hosts/eligibility.js';
+import { DASHBOARD_BASE } from '../../lib/reports/dashboardPaths.js';
 import { SafeHtml, SafeUrl, html, localUrl, memberText } from '../html.js';
 import { STYLE } from '../pages.js';
 import { THEME_SCRIPT, themeToggle as themeToggleMarkup } from '../theme.js';
@@ -39,10 +41,24 @@ function hostNav(current: HostNavKey | undefined, role: HostRole): SafeHtml {
 }
 
 /**
+ * The way to the staff dashboard, for a session that carries the leadership
+ * role. A convenience, never a permission: the dashboard has its own session,
+ * sign-in and live role check, and a stale role here opens nothing.
+ */
+function leadershipLink(staffRoles: readonly StaffRole[] = []): SafeHtml {
+  return staffRoles.includes('leadership')
+    ? html`<a class="button ghost" href="${localUrl(DASHBOARD_BASE)}"
+        >Leadership dashboard</a
+      >`
+    : html``;
+}
+
+/**
  * The host site's page shell: the staff dashboard's stylesheet and
  * structure (skip link, header, tab bar, main), its own brand, nav and
- * sign-out path. Kept apart from the staff `layout` so neither site's nav or
- * sign-out can point at the other.
+ * sign-out path. Kept apart from the staff `layout` so neither site's page
+ * nav or sign-out can point at the other. The one deliberate link across is
+ * the header's Leadership dashboard button (leadershipLink).
  */
 export function hostLayout({
   title,
@@ -56,7 +72,13 @@ export function hostLayout({
   title: string;
   nonce: string;
   /** No role (an error page's user, or a test) reads as a host. */
-  user?: { username: string; csrfToken: string; role?: HostRole };
+  user?: {
+    username: string;
+    csrfToken: string;
+    role?: HostRole;
+    /** Decides the Leadership dashboard button; absent on older sessions. */
+    staffRoles?: readonly StaffRole[];
+  };
   current?: HostNavKey;
   body: SafeHtml;
   /** staticRaw constants, each its own script: the page's progressive enhancement. */
@@ -67,6 +89,7 @@ export function hostLayout({
   const account = user
     ? html`<div class="account">
         <span>Signed in as ${memberText(user.username)}</span>
+        ${leadershipLink(user.staffRoles)}
         <form method="post" action="/host/logout">
           <input type="hidden" name="_csrf" value="${user.csrfToken}" />
           <button type="submit" class="ghost">Sign out</button>
