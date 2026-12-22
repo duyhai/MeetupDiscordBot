@@ -930,7 +930,7 @@ export function fakeFeatureFlags(
   };
   return {
     list: testers,
-    get: vi.fn(async (_key: FeatureKey) => flag),
+    get: vi.fn(async (key: FeatureKey) => ({ ...flag, key })),
     set: vi.fn(
       async (
         key: FeatureKey,

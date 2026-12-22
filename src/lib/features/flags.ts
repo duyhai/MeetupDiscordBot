@@ -1,5 +1,16 @@
 import crypto from 'crypto';
 
+export interface FeatureInfo {
+  name: string;
+  description: string;
+  /**
+   * false until its code is in: the Features page then says so and refuses
+   * stage changes, so a deploy never shows a half-finished feature because
+   * its flag was already on. The PR that builds the feature sets it to true.
+   */
+  built: boolean;
+}
+
 /**
  * Every feature that can be shown to some people before others. A key is
  * also the last part of its address (/dashboard/features/:key), so it may
@@ -9,8 +20,9 @@ export const FEATURES = {
   'hosting-path': {
     name: 'Hosting path',
     description: 'Members see their path to hosting, the guide and the quiz.',
+    built: false,
   },
-} as const;
+} as const satisfies Record<string, FeatureInfo>;
 export type FeatureKey = keyof typeof FEATURES;
 
 /** In order: each stage includes everyone in the ones before it. */

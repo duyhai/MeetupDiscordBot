@@ -6,9 +6,9 @@ that are not Hai's are marked _my call_. Builds on
 
 ## Why
 
-The group lives on members volunteering to host. Fewer newcomers do: 4.0% of
-people who first attended in 2026 hosted that same year, against 5.5% for 2025
-and 6.9% for 2024. Members say it isn't clear how to start, and with this many
+The group lives on members volunteering to host. Fewer newcomers do: the share of
+people who host in the same year they first attend has fallen for two years
+running. Members say it isn't clear how to start, and with this many
 good hosts they assume they aren't needed. The wiki describes a path, but leaves
 people to find a host and ask.
 
@@ -23,7 +23,8 @@ Your path to hosting
   5. Request your own event
 ```
 
-Success: more newcomers host in the calendar year they join, back above 6.9%.
+Success: more newcomers host in the calendar year they join, back above where the
+share was before it started to fall.
 
 ## Goals
 
@@ -37,7 +38,7 @@ Success: more newcomers host in the calendar year they join, back above 6.9%.
 
 - The shared events page and Discord event requests. They are the next project.
 - Private messaging. Volunteer requests have a comment thread instead.
-- Messaging the 546 active members who already qualify. That can follow launch.
+- Messaging the active members who already qualify. That can follow launch.
 - Changing who approves events, or the Community Host (promoted) tier. Community
   Hosts still publish without the queue, as today.
 - The Leadership dashboard button on the host site. It is a separate, smaller PR.
@@ -95,7 +96,7 @@ Success: more newcomers host in the calendar year they join, back above 6.9%.
 **Opening an event.** The create form asks "Open to a co-host?", yes preselected
 (Hai), with a number of spots, 1 by default. Any host of an upcoming event can open
 or close it, or change the spots, from their home page. Spots plus current hosts may
-not pass 5 _(Hai believes this is Meetup's limit; four 2026 events list six, so the
+not pass 5 _(Hai believes this is Meetup's limit; a few events list more, so the
 number is a constant)_. The Discord command does not ask, so its events start closed,
 and its reply links to the site _(my call)_.
 
@@ -164,7 +165,7 @@ volunteer and leadership (Hai). Plain text, 1,000 characters, no edit or delete.
 - No linked Discord, or messages turned off: the site's home page shows the same
   items, so nothing depends on a message arriving.
 - One daily post in a Discord channel lists newly opened events, and nothing on days without
-  any. Channel: #cohost-finder (`1128387740447297647`), Hai's pick. No pings.
+  any. Channel: #cohost-finder, Hai's pick. No pings.
 
 ## For leadership
 

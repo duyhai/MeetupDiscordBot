@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { FeatureKey } from '../../../src/lib/features/flags.js';
 import {
   BetaTester,
   StoredFlag,
@@ -25,8 +26,13 @@ afterEach(() => {
   return closeServers();
 });
 
+// A built feature: the real hosting-path cannot be changed until it is built.
+const KEY = 'test-feature' as FeatureKey;
+const REGISTRY = {
+  [KEY]: { name: 'Test feature', description: 'Only in tests.', built: true },
+};
 const PAGE = '/dashboard/features';
-const FLAG = `${PAGE}/hosting-path`;
+const FLAG = `${PAGE}/${KEY}`;
 const TESTERS = `${PAGE}/testers`;
 const OTHER = '323456789012345678';
 
@@ -42,6 +48,8 @@ async function setup(
     flag?: Partial<StoredFlag>;
     testers?: BetaTester[];
     names?: Record<string, string>;
+    /** The real registry instead of the built test feature. */
+    realRegistry?: boolean;
   } = {},
 ) {
   const store = fakeFeatureFlags(options.flag, options.testers);
@@ -63,6 +71,7 @@ async function setup(
           audit,
           featureFlags: async () => store,
           features: { forget },
+          featureRegistry: options.realRegistry ? undefined : REGISTRY,
           staffNames: async () => options.names ?? {},
         }),
       }),
@@ -89,10 +98,8 @@ describe('Features page', () => {
   it('shows each feature with its stage', async () => {
     const never = await (await setup()).get();
     expect(never.status).toBe(200);
-    expect(never.text).toContain('Hosting path');
-    expect(never.text).toContain(
-      'Members see their path to hosting, the guide and the quiz.',
-    );
+    expect(never.text).toContain('Test feature');
+    expect(never.text).toContain('Only in tests.');
     expect(never.text).toMatch(/<span class="badge neutral">Off<\/span>/);
     expect(never.text).toContain('Never changed');
 
@@ -166,16 +173,17 @@ describe('changing a stage', () => {
     // Live, on the POST itself.
     expect(isLeadership).toHaveBeenCalledWith(USER.id);
     expect(store.set).toHaveBeenCalledWith(
-      'hosting-path',
+      KEY,
       { stage: 'leadership', percent: 0 },
       0,
       USER.id,
     );
+    expect(audit).toHaveBeenCalledTimes(1);
     expect(forget).toHaveBeenCalled();
     expect(audit).toHaveBeenCalledWith({
       title: 'Feature stage changed',
       fields: [
-        { name: 'Feature', value: 'Hosting path', inline: true },
+        { name: 'Feature', value: 'Test feature', inline: true },
         { name: 'From', value: 'Off', inline: true },
         { name: 'To', value: 'Leadership', inline: true },
         { name: 'By', value: `<@${USER.id}>`, inline: true },
@@ -200,7 +208,7 @@ describe('changing a stage', () => {
     });
     const page = await get();
     expect(page.status).toBe(200);
-    expect(page.text).toContain('Hosting path');
+    expect(page.text).toContain('Test feature');
     expect(page.text).toContain('/members/4242/');
     expect(page.text).not.toContain(`action="${PAGE}`);
     expect(page.text).toContain('Only the 1.5 Leadership Team can change');
@@ -286,7 +294,7 @@ describe('changing a stage', () => {
     expect(res.status).toBe(409);
     const text = squash(res.text);
     expect(text).toContain(
-      'Hosting path was changed by someone else while you had this page open',
+      'Test feature was changed by someone else while you had this page open',
     );
     expect(text).toContain('It is now Beta testers.');
     // The form is ready to try again from what is stored now.
@@ -296,13 +304,49 @@ describe('changing a stage', () => {
     expect(forget).toHaveBeenCalled();
   });
 
-  it('a second click on your own change does not blame someone else', async () => {
-    const { post } = await setup();
+  it('a second click on a saved change says it is already saved', async () => {
+    const { post, store, audit } = await setup();
     await post({ stage: 'leadership', version: '0' });
     const res = await post({ stage: 'leadership', version: '0' });
-    expect(res.status).toBe(409);
+    expect(res.status).toBe(200);
+    expect(squash(res.text)).toContain(
+      'Already saved. Test feature is now Leadership.',
+    );
+    expect(res.text).not.toContain('not saved');
     expect(res.text).not.toContain('someone else');
-    expect(squash(res.text)).toContain('You already changed Hosting path');
+    expect(audit).toHaveBeenCalledTimes(1);
+    await expect(store.get(KEY)).resolves.toMatchObject({ version: 1 });
+  });
+
+  it('a second click on "Show it to everyone" says it is already saved', async () => {
+    const { post } = await setup();
+    const body = { stage: 'on', version: '0', confirm: '1' };
+    await post(body);
+    expect(squash((await post(body)).text)).toContain(
+      'Already saved. Test feature is now Everyone.',
+    );
+  });
+
+  it('someone else making the same change is also "already saved"', async () => {
+    const { post } = await setup({
+      flag: { stage: 'beta', version: 2, changedBy: OTHER },
+    });
+    const res = await post({ stage: 'beta', version: '1' });
+    expect(squash(res.text)).toContain(
+      'Already saved. Test feature is now Beta testers.',
+    );
+    expect(res.text).not.toContain('not saved');
+  });
+
+  it('a different percentage is not "already saved"', async () => {
+    const { post } = await setup();
+    await post({ stage: 'percent', percent: '25', version: '0' });
+    const res = await post({ stage: 'percent', percent: '30', version: '0' });
+    expect(res.status).toBe(409);
+    const text = squash(res.text);
+    expect(text).toContain('You already changed Test feature');
+    expect(text).toContain('This change was not saved.');
+    expect(text).toContain('It is now Some members (25%).');
   });
 
   it('moving to Everyone asks for confirmation', async () => {
@@ -311,7 +355,8 @@ describe('changing a stage', () => {
     });
     const ask = await post({ stage: 'on', version: '2' });
     expect(ask.status).toBe(200);
-    expect(ask.text).toContain('Show Hosting path to everyone?');
+    expect(ask.text).toContain('Show Test feature to everyone?');
+    expect(squash(ask.text)).toContain('You can change it back');
     expect(ask.text).toContain('name="confirm" value="1"');
     expect(ask.text).toContain('name="version" value="2"');
     expect(ask.text).toContain(`action="${FLAG}"`);
@@ -319,7 +364,7 @@ describe('changing a stage', () => {
     expect(audit).not.toHaveBeenCalled();
     const done = await post({ stage: 'on', version: '2', confirm: '1' });
     expect(resultOf(done)).toBe('changed');
-    await expect(store.get('hosting-path')).resolves.toMatchObject({
+    await expect(store.get(KEY)).resolves.toMatchObject({
       stage: 'on',
       version: 3,
     });
@@ -339,11 +384,11 @@ describe('changing a stage', () => {
       flag: { stage: 'beta', version: 2, changedBy: OTHER },
     });
     await post({ stage: 'on', version: '2' });
-    await store.set('hosting-path', { stage: 'off', percent: 0 }, 2, OTHER);
+    await store.set(KEY, { stage: 'off', percent: 0 }, 2, OTHER);
     const res = await post({ stage: 'on', version: '2', confirm: '1' });
     expect(res.status).toBe(409);
     expect(squash(res.text)).toContain('It is now Off.');
-    await expect(store.get('hosting-path')).resolves.toMatchObject({
+    await expect(store.get(KEY)).resolves.toMatchObject({
       stage: 'off',
     });
   });
@@ -366,6 +411,112 @@ describe('changing a stage', () => {
   });
 });
 
+describe('a typed percentage without Some members', () => {
+  it.each(['off', 'leadership', 'beta', 'on'])(
+    'at %s: says to choose Some members and changes nothing',
+    async (stage) => {
+      const { post, store, audit } = await setup({
+        flag: { stage: 'beta', version: 2, changedBy: OTHER },
+      });
+      const res = await post({ stage, percent: '25', version: '2' });
+      expect(resultOf(res)).toBe('percent-needs-stage');
+      expect(store.set).not.toHaveBeenCalled();
+      expect(audit).not.toHaveBeenCalled();
+      expect(FEATURE_RESULT_MESSAGES['percent-needs-stage']).toContain(
+        'To use a percentage, choose Some members.',
+      );
+    },
+  );
+
+  it('the percentage the form filled in itself does not count', async () => {
+    const flag = {
+      stage: 'percent',
+      percent: 25,
+      version: 3,
+      changedBy: OTHER,
+    } as const;
+    const kept = await setup({ flag });
+    expect(
+      resultOf(
+        await kept.post({ stage: 'leadership', percent: '25', version: '3' }),
+      ),
+    ).toBe('changed');
+    const everyone = await setup({ flag });
+    const ask = await everyone.post({
+      stage: 'on',
+      percent: '25',
+      version: '3',
+    });
+    expect(ask.text).toContain('Show Test feature to everyone?');
+    // Typed over: that is a percentage they meant to use.
+    const typed = await setup({ flag });
+    expect(
+      resultOf(
+        await typed.post({ stage: 'leadership', percent: '40', version: '3' }),
+      ),
+    ).toBe('percent-needs-stage');
+  });
+});
+
+describe('a feature that is not built', () => {
+  it('says so, offers no stage form, and still lets leadership edit the beta list', async () => {
+    const { get, post, store } = await setup({ realRegistry: true });
+    const { text } = await get();
+    expect(text).toContain('Hosting path');
+    expect(squash(text)).toContain(
+      'Not built yet: changing this has no effect.',
+    );
+    expect(text).not.toContain(`action="${PAGE}/hosting-path"`);
+    expect(text).toContain(`action="${TESTERS}"`);
+    expect(
+      resultOf(await post({ change: 'add', memberId: '4242' }, TESTERS)),
+    ).toBe('tester-added');
+    expect(store.addTester).toHaveBeenCalledTimes(1);
+  });
+
+  it('the server refuses every stage, confirmed or not', async () => {
+    const { post, store, audit } = await setup({ realRegistry: true });
+    for (const stage of ['off', 'leadership', 'beta', 'percent', 'on']) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const res = await post(
+        { stage, percent: '25', version: '0', confirm: '1' },
+        `${PAGE}/hosting-path`,
+      );
+      expect(resultOf(res), stage).toBe('not-built');
+    }
+    expect(store.set).not.toHaveBeenCalled();
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it('a built feature has the form and no note', async () => {
+    const { text } = await (await setup()).get();
+    expect(text).toContain(`action="${FLAG}"`);
+    expect(text).not.toContain('Not built yet');
+  });
+});
+
+describe('the activity log failing', () => {
+  it.each([
+    ['rejects', () => Promise.reject(new Error('discord down'))],
+    [
+      'throws',
+      () => {
+        throw new Error('discord down');
+      },
+    ],
+  ])('a log that %s does not turn a save into an error', async (_n, fail) => {
+    const { post, audit } = await setup();
+    audit.mockImplementation(fail);
+    expect(resultOf(await post({ stage: 'beta', version: '0' }))).toBe(
+      'changed',
+    );
+    expect(
+      resultOf(await post({ change: 'add', memberId: '4242' }, TESTERS)),
+    ).toBe('tester-added');
+    expect(audit).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('the beta list', () => {
   it('adding a tester needs a numeric Meetup id', async () => {
     const { post, store } = await setup();
@@ -374,6 +525,40 @@ describe('the beta list', () => {
       const res = await post({ change: 'add', memberId }, TESTERS);
       expect(resultOf(res), memberId).toBe('member-id-invalid');
     }
+    expect(store.addTester).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'https://www.meetup.com/members/4242/',
+    'meetup.com/members/4242',
+    ' https://www.meetup.com/some-group/members/4242/profile/?x=1 ',
+  ])('takes the number from a profile address: %s', async (memberId) => {
+    const { get, post, store } = await setup();
+    expect(resultOf(await post({ change: 'add', memberId }, TESTERS))).toBe(
+      'tester-added',
+    );
+    expect(store.addTester).toHaveBeenCalledWith('4242', USER.id);
+    // The field must not cut an address short.
+    const length = /name="memberId"[^>]*maxlength="(\d+)"/.exec(
+      (await get()).text,
+    )?.[1];
+    expect(Number(length)).toBeGreaterThanOrEqual(200);
+  });
+
+  it.each([
+    'https://example.com/members/4242/',
+    'https://example.com/meetup.com/members/4242/',
+    'https://meetup.com.example.com/members/4242/',
+    'https://notmeetup.com/members/4242/',
+    'https://www.meetup.com@example.com/members/4242/',
+    'https://www.meetup.com/some-group/events/4242/',
+    'https://www.meetup.com/members/',
+    'https://www.meetup.com/members/0/',
+  ])('refuses any other address: %s', async (memberId) => {
+    const { post, store } = await setup();
+    expect(resultOf(await post({ change: 'add', memberId }, TESTERS))).toBe(
+      'member-id-invalid',
+    );
     expect(store.addTester).not.toHaveBeenCalled();
   });
 

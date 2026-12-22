@@ -46,6 +46,21 @@ describe('feature flag audience', () => {
     expect(inAt(10).length).toBeLessThan(260);
   });
 
+  it('the percentage is a strict boundary: bucket 66 is out at 66, in at 67', () => {
+    expect(bucketOf('hosting-path', '4242')).toBe(66);
+    expect(sees(at('percent', 66), member)).toBe(false);
+    expect(sees(at('percent', 67), member)).toBe(true);
+    const nobody = Array.from({ length: 2000 }, (_, i) => String(i + 1)).filter(
+      (id) => sees(at('percent', 0), { ...member, meetupMemberId: id }),
+    );
+    expect(nobody).toEqual([]);
+  });
+
+  // PR 2 builds the path and flips this with it.
+  it('the hosting path is marked not built', () => {
+    expect(FEATURES['hosting-path'].built).toBe(false);
+  });
+
   it('a percentage left on another stage lets nobody in', () => {
     expect(sees(at('off', 100), leader)).toBe(false);
     expect(sees(at('beta', 100), member)).toBe(false);

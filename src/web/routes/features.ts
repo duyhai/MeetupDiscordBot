@@ -4,11 +4,14 @@ import { Logger } from 'tslog';
 import {
   FEATURES,
   FLAG_STAGES,
+  FeatureInfo,
   FeatureKey,
   FlagStage,
   FlagState,
 } from '../../lib/features/flags.js';
+import { parseMeetupMemberId } from '../../lib/helpers/whereHaveWeMet.js';
 import type { FeatureService } from '../../lib/features/service.js';
+import type { LogEntry } from '../../lib/helpers/discordLogger.js';
 import {
   DASHBOARD_BASE,
   DASHBOARD_PATHS,
@@ -43,7 +46,11 @@ const SEEN_VERSION = /^(0|[1-9][0-9]{0,8})$/;
 /** 1-99: nobody is Beta testers, all members is Everyone. */
 const PERCENT = /^[1-9][0-9]?$/;
 
-const FEATURE_KEYS = Object.keys(FEATURES) as FeatureKey[];
+type FeatureRegistry = Readonly<Record<FeatureKey, FeatureInfo>>;
+
+/** Room for a whole profile address. */
+const MEMBER_FIELD_MAX = 300;
+const NOT_BUILT = 'Not built yet: changing this has no effect.';
 const PAGE_PATH = dashboardPath(DASHBOARD_PATHS.features);
 const TESTERS_PATH = dashboardPath(DASHBOARD_PATHS.featureTesters);
 const flagPath = (key: FeatureKey) =>
@@ -82,6 +89,8 @@ export interface FeatureDeps {
   >;
   /** The service both sites read; a change drops what it keeps. */
   features: Pick<FeatureService, 'forget'>;
+  /** FEATURES unless a test needs a feature of its own. */
+  featureRegistry?: FeatureRegistry;
 }
 
 /** Every code a POST can send back in `?result=`. Fixed text only. */
@@ -94,8 +103,11 @@ export const FEATURE_RESULT_MESSAGES = {
   'not-tester': 'They are not on the beta list, so there is nothing to remove.',
   'percent-invalid':
     'Some members needs a percentage from 1 to 99. Nothing was changed.',
+  'percent-needs-stage':
+    'To use a percentage, choose Some members. Nothing was changed.',
+  'not-built': `${NOT_BUILT} Nothing was changed.`,
   'member-id-invalid':
-    'Enter a Meetup member id: the number in their profile address. Nothing was changed.',
+    'Enter a Meetup member number, or the address of their profile on meetup.com (meetup.com/members/…). Nothing was changed.',
   invalid: 'That could not be understood. Reload the page and try again.',
   'not-leadership':
     'Only the 1.5 Leadership Team can change features. Nothing was changed.',
@@ -170,13 +182,13 @@ function stageForm(flag: StoredFlag, csrf: string): SafeHtml {
 
 function featureCard(
   flag: StoredFlag,
+  info: FeatureInfo,
   names: Record<string, string>,
   csrf: string | undefined,
 ): SafeHtml {
-  const { name, description } = FEATURES[flag.key];
   return html`<div class="card">
-    <h2>${name}</h2>
-    <p>${description}</p>
+    <h2>${info.name}</h2>
+    <p>${info.description}</p>
     <p>
       <span class="${STAGE_TONES[flag.stage]}">${stageText(flag)}</span>
       ${
@@ -186,7 +198,8 @@ function featureCard(
           : 'Never changed.'
       }
     </p>
-    ${csrf === undefined ? '' : stageForm(flag, csrf)}
+    ${info.built ? '' : html`<p class="note">${NOT_BUILT}</p>`}
+    ${csrf === undefined || !info.built ? '' : stageForm(flag, csrf)}
   </div>`;
 }
 
@@ -219,7 +232,7 @@ function testersTable(
             ${
               csrf === undefined
                 ? ''
-                : html`<td data-label="Remove">
+                : html`<td class="no-label" data-label="Remove">
                     <form method="post" action="${localUrl(TESTERS_PATH)}">
                       <input type="hidden" name="_csrf" value="${csrf}" />
                       <input type="hidden" name="change" value="remove" />
@@ -253,12 +266,11 @@ function addTesterForm(csrf: string): SafeHtml {
     <input type="hidden" name="_csrf" value="${csrf}" />
     <input type="hidden" name="change" value="add" />
     <label class="field"
-      >Meetup member id (the number in their profile address)
+      >Meetup member number or profile address
       <input
         name="memberId"
-        inputmode="numeric"
         autocomplete="off"
-        maxlength="20"
+        maxlength="${MEMBER_FIELD_MAX}"
         required
       />
     </label>
@@ -266,13 +278,16 @@ function addTesterForm(csrf: string): SafeHtml {
   </form>`;
 }
 
-function confirmEveryone(flag: StoredFlag, csrf: string): SafeHtml {
-  const { name } = FEATURES[flag.key];
+function confirmEveryone(
+  flag: StoredFlag,
+  name: string,
+  csrf: string,
+): SafeHtml {
   return html`<div class="card">
     <h1>Show ${name} to everyone?</h1>
     <p>
       It is now ${stageText(flag)}. Everyone signed in will see it within 30
-      seconds. You can turn it down again on the Features page.
+      seconds. You can change it back on the Features page.
     </p>
     <div class="actions">
       <form method="post" action="${localUrl(flagPath(flag.key))}">
@@ -303,9 +318,12 @@ export function registerFeatureRoutes(
     | 'audit'
     | 'featureFlags'
     | 'features'
+    | 'featureRegistry'
     | 'staffNames'
   >,
 ): void {
+  const registry: FeatureRegistry = deps.featureRegistry ?? FEATURES;
+  const featureKeys = Object.keys(registry) as FeatureKey[];
   const refusalPosts = new FixedWindowLimiter(
     1,
     WORKSPACE_REFUSAL_POST_WINDOW_MS,
@@ -315,20 +333,32 @@ export function registerFeatureRoutes(
   const back = (res: Response, code: FeatureResultCode) =>
     res.redirect(303, `${PAGE_PATH}?result=${code}`);
 
+  /**
+   * One activity log post for a change that is saved. Called as soon as the
+   * write resolves, so one that lands after the request's deadline is logged
+   * too; a log that fails never makes a saved change an error.
+   */
+  function saved(entry: LogEntry): void {
+    deps.features.forget();
+    Promise.resolve()
+      .then(() => deps.audit(entry))
+      .catch(() => undefined);
+  }
+
   /** The whole page from what is stored now (never the service's kept flags). */
   async function featuresPage(
     res: Response,
     leadership: LeadershipAnswer,
-    options: {
+    answer: (flags: StoredFlag[]) => {
       status?: number;
-      notice: (flags: StoredFlag[]) => SafeHtml | '';
+      notice: SafeHtml | '';
     },
   ): Promise<void> {
     const { session } = dashboardLocals(res);
     const loaded = await load(res, 'features', async () => {
       const store = await deps.featureFlags();
       const [flags, testers] = await Promise.all([
-        Promise.all(FEATURE_KEYS.map((key) => store.get(key))),
+        Promise.all(featureKeys.map((key) => store.get(key))),
         store.testers(),
       ]);
       return { flags, testers };
@@ -337,6 +367,7 @@ export function registerFeatureRoutes(
       return;
     }
     const { flags, testers } = loaded.value;
+    const { status, notice } = answer(flags);
     const names = await loadStaffNames(deps.staffNames, [
       ...flags.map((f) => f.changedBy),
       ...testers.map((t) => t.addedBy),
@@ -344,7 +375,7 @@ export function registerFeatureRoutes(
     const csrf = leadership === 'leader' ? session.csrfToken : undefined;
     dashboardPage(res, {
       title: 'Features',
-      status: options.status,
+      status,
       body: html`<div class="card">
           <h1>Features</h1>
           <p>
@@ -363,9 +394,11 @@ export function registerFeatureRoutes(
                   }
                 </p>`
           }
-          ${options.notice(flags)}
+          ${notice}
         </div>
-        ${flags.map((flag) => featureCard(flag, names, csrf))}
+        ${flags.map((flag) =>
+          featureCard(flag, registry[flag.key], names, csrf),
+        )}
         <div class="card">
           <h2>Beta testers (${testers.length})</h2>
           <p class="muted">
@@ -403,25 +436,41 @@ export function registerFeatureRoutes(
     return true;
   }
 
-  /** Someone changed the flag after this page was opened: what it is now. */
-  function stale(res: Response, key: FeatureKey): Promise<void> {
+  /**
+   * The flag changed after this page was opened. Usually another leader; a
+   * second click on the same button finds its own change already there.
+   */
+  function stale(
+    res: Response,
+    key: FeatureKey,
+    asked: FlagState,
+  ): Promise<void> {
     const { session } = dashboardLocals(res);
-    const { name } = FEATURES[key];
-    return featuresPage(res, 'leader', {
-      status: 409,
-      notice: (flags) => {
-        const flag = flags.find((f) => f.key === key);
-        if (flag === undefined) {
-          return '';
-        }
-        const what =
-          flag.changedBy === session.userId
-            ? `You already changed ${name} after opening this page.`
-            : `${name} was changed by someone else while you had this page open.`;
-        return html`<p class="note attn">
-          ${what} This change was not saved. It is now ${stageText(flag)}.
-        </p>`;
-      },
+    const { name } = registry[key];
+    return featuresPage(res, 'leader', (flags) => {
+      const flag = flags.find((f) => f.key === key);
+      if (flag === undefined) {
+        return { status: 409, notice: '' };
+      }
+      const now = stageText(flag);
+      if (flag.stage === asked.stage && flag.percent === asked.percent) {
+        return {
+          status: 200,
+          notice: html`<p class="note info">
+            Already saved. ${name} is now ${now}.
+          </p>`,
+        };
+      }
+      const what =
+        flag.changedBy === session.userId
+          ? `You already changed ${name} after opening this page.`
+          : `${name} was changed by someone else while you had this page open.`;
+      return {
+        status: 409,
+        notice: html`<p class="note attn">
+          ${what} This change was not saved. It is now ${now}.
+        </p>`,
+      };
     });
   }
 
@@ -430,7 +479,7 @@ export function registerFeatureRoutes(
     await featuresPage(
       res,
       await leadershipOf(deps.isLeadership, session.userId),
-      { notice: () => resultNotice(req.query.result) },
+      () => ({ notice: resultNotice(req.query.result) }),
     );
   }) as RequestHandler);
 
@@ -445,8 +494,8 @@ export function registerFeatureRoutes(
       back(res, 'invalid');
       return;
     }
-    const memberId = (field(req.body, 'memberId') ?? '').trim();
-    if (!MEETUP_ID.test(memberId)) {
+    const memberId = parseMeetupMemberId(field(req.body, 'memberId') ?? '');
+    if (memberId === undefined || !MEETUP_ID.test(memberId)) {
       back(res, 'member-id-invalid');
       return;
     }
@@ -454,42 +503,48 @@ export function registerFeatureRoutes(
     try {
       changed = await withDeadline(WORKSPACE_REQUEST_DEADLINE_MS, async () => {
         const store = await deps.featureFlags();
-        return change === 'add'
-          ? store.addTester(memberId, session.userId)
-          : store.removeTester(memberId, session.userId);
+        const done =
+          change === 'add'
+            ? await store.addTester(memberId, session.userId)
+            : await store.removeTester(memberId, session.userId);
+        if (done) {
+          saved({
+            title:
+              change === 'add' ? 'Beta tester added' : 'Beta tester removed',
+            fields: [
+              { name: 'Meetup member', value: memberId, inline: true },
+              { name: 'By', value: `<@${session.userId}>`, inline: true },
+            ],
+          });
+        }
+        return done;
       });
     } catch (error: unknown) {
       logger.warn(
         `Beta tester change failed: ${error instanceof Error ? error.name : 'Error'}`,
       );
+      deps.features.forget();
       back(res, 'error');
       return;
-    } finally {
-      deps.features.forget();
     }
-    if (!changed) {
-      back(res, change === 'add' ? 'already-tester' : 'not-tester');
-      return;
+    if (change === 'add') {
+      back(res, changed ? 'tester-added' : 'already-tester');
+    } else {
+      back(res, changed ? 'tester-removed' : 'not-tester');
     }
-    deps
-      .audit({
-        title: change === 'add' ? 'Beta tester added' : 'Beta tester removed',
-        fields: [
-          { name: 'Meetup member', value: memberId, inline: true },
-          { name: 'By', value: `<@${session.userId}>`, inline: true },
-        ],
-      })
-      .catch(() => undefined);
-    back(res, change === 'add' ? 'tester-added' : 'tester-removed');
   }) as RequestHandler);
 
   router.post(DASHBOARD_PATHS.featureFlag, (async (req, res) => {
-    const key = FEATURE_KEYS.find((k) => k === req.params.key);
+    const key = featureKeys.find((k) => k === req.params.key);
     if (key === undefined) {
       notFound(res);
       return;
     }
     if (await refusedPost(res)) {
+      return;
+    }
+    if (!registry[key].built) {
+      back(res, 'not-built');
       return;
     }
     const { session } = dashboardLocals(res);
@@ -513,34 +568,56 @@ export function registerFeatureRoutes(
       stage,
       percent: stage === 'percent' ? Number(percentText) : 0,
     };
+    const flagKey: FeatureKey = key;
     const seenVersion = Number(versionText);
     const confirmed = field(req.body, 'confirm') === '1';
-    let before: StoredFlag;
-    let result: FlagChange | { code: 'confirm' };
+
+    /** One request's work: `before` is what the change replaced. */
+    async function change(): Promise<{
+      before: StoredFlag;
+      code: FlagChange['code'] | 'confirm' | 'percent-needs-stage';
+    }> {
+      const store = await deps.featureFlags();
+      const before = await store.get(flagKey);
+      if (before.version === seenVersion && stage !== 'percent') {
+        // What the form filled in by itself is not something they typed.
+        const prefilled =
+          before.stage === 'percent' ? String(before.percent) : '';
+        if (percentText !== '' && percentText !== prefilled) {
+          return { before, code: 'percent-needs-stage' };
+        }
+        if (stage === 'on' && before.stage !== 'on' && !confirmed) {
+          return { before, code: 'confirm' };
+        }
+      }
+      const { code } = await store.set(
+        flagKey,
+        next,
+        seenVersion,
+        session.userId,
+      );
+      if (code === 'changed') {
+        saved({
+          title: 'Feature stage changed',
+          fields: [
+            { name: 'Feature', value: registry[flagKey].name, inline: true },
+            { name: 'From', value: stageText(before), inline: true },
+            { name: 'To', value: stageText(next), inline: true },
+            { name: 'By', value: `<@${session.userId}>`, inline: true },
+          ],
+        });
+      }
+      return { before, code };
+    }
+
+    let result: Awaited<ReturnType<typeof change>>;
     try {
-      ({ before, result } = await withDeadline(
-        WORKSPACE_REQUEST_DEADLINE_MS,
-        async () => {
-          const store = await deps.featureFlags();
-          const current = await store.get(key);
-          const asks =
-            stage === 'on' &&
-            !confirmed &&
-            current.version === seenVersion &&
-            current.stage !== 'on';
-          return {
-            before: current,
-            result: asks
-              ? ({ code: 'confirm' } as const)
-              : await store.set(key, next, seenVersion, session.userId),
-          };
-        },
-      ));
+      result = await withDeadline(WORKSPACE_REQUEST_DEADLINE_MS, change);
     } catch (error: unknown) {
       logger.warn(
         `Feature change failed: ${error instanceof Error ? error.name : 'Error'}`,
       );
-      // It may have landed before the deadline.
+      // The write may have landed even though its answer did not.
       deps.features.forget();
       back(res, 'error');
       return;
@@ -548,32 +625,20 @@ export function registerFeatureRoutes(
     if (result.code === 'confirm') {
       dashboardPage(res, {
         title: 'Show to everyone?',
-        body: confirmEveryone(before, session.csrfToken),
+        body: confirmEveryone(
+          result.before,
+          registry[key].name,
+          session.csrfToken,
+        ),
       });
       return;
     }
-    // After a stale answer too: the other change may be another process's.
-    deps.features.forget();
     if (result.code === 'stale') {
-      await stale(res, key);
+      // The other change may be another process's.
+      deps.features.forget();
+      await stale(res, key, next);
       return;
     }
-    if (result.code === 'unchanged') {
-      back(res, 'unchanged');
-      return;
-    }
-    // `before` is what was replaced: the set would be stale otherwise.
-    deps
-      .audit({
-        title: 'Feature stage changed',
-        fields: [
-          { name: 'Feature', value: FEATURES[key].name, inline: true },
-          { name: 'From', value: stageText(before), inline: true },
-          { name: 'To', value: stageText(next), inline: true },
-          { name: 'By', value: `<@${session.userId}>`, inline: true },
-        ],
-      })
-      .catch(() => undefined);
-    back(res, 'changed');
+    back(res, result.code);
   }) as RequestHandler);
 }
