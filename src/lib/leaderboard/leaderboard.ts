@@ -22,6 +22,7 @@ import {
   countedEvents,
   countsByMonth,
   eventsByHost,
+  firstHostedDays,
   firstMonthOf,
   medalsFor,
   monthsToAward,
@@ -69,6 +70,8 @@ export interface LeaderboardView {
   awardFailed: boolean;
   /** Each host's counted events. */
   byHost: Map<string, LeaderboardEvent[]>;
+  /** Each host's first counted day ever, YYYY-MM-DD Pacific. */
+  firstHosted: Map<string, string>;
   /** Events per host, per Pacific month. */
   byMonth: Map<string, Map<string, number>>;
   /** Each host's streaks, as of `streakDay`. */
@@ -193,6 +196,7 @@ export function createLeaderboardLoader(deps: LeaderboardDeps): {
     ]);
     const events = countedEvents(all);
     const byHost = eventsByHost(events);
+    const firstHosted = firstHostedDays(byHost);
     const byMonth = countsByMonth(events);
     const firstMonth = firstMonthOf(events);
     // Streaks end at the snapshot's day: a stale snapshot never shows
@@ -219,6 +223,7 @@ export function createLeaderboardLoader(deps: LeaderboardDeps): {
       medalsUnavailable,
       awardFailed: failedRecently(deps.now().getTime()),
       byHost,
+      firstHosted,
       byMonth,
       streaks,
       firstMonth,
@@ -308,4 +313,25 @@ export function createLeaderboardLoader(deps: LeaderboardDeps): {
       return { ...view, today: pacificDayOf(nowDate) };
     },
   };
+}
+
+/**
+ * The same loader for a page that only reads (the staff Top hosts page): it
+ * never awards medals. An award needs a complete listing, so it is told
+ * there is none; the host Leaderboard's loader does the awarding.
+ */
+export function createReadOnlyLeaderboardLoader(
+  deps: LeaderboardDeps,
+): ReturnType<typeof createLeaderboardLoader> {
+  return createLeaderboardLoader({
+    ...deps,
+    snapshot: async () => {
+      const snapshot = await deps.snapshot();
+      return {
+        hasFinishedFull: () => snapshot.hasFinishedFull(),
+        lastFinishedRun: () => snapshot.lastFinishedRun(),
+        lastCompleteListing: async () => undefined,
+      };
+    },
+  });
 }

@@ -158,6 +158,9 @@ const TABLE_PAGES = [
   '/dashboard/events/311000001',
   '/dashboard/trends',
   '/dashboard/retention',
+  '/dashboard/top-hosts',
+  '/dashboard/top-hosts?new=1',
+  '/dashboard/top-hosts?year=all',
   '/dashboard/features',
 ];
 

@@ -17,6 +17,7 @@ import type { editSuspensionDate } from '../../lib/suspensions/dateEdit.js';
 import { RebuildResult } from '../../lib/reports/buildJob.js';
 import { Period } from '../../lib/reports/period.js';
 import type { RetentionData } from '../../lib/retention/retention.js';
+import type { LeaderboardData } from '../../lib/leaderboard/leaderboard.js';
 import { PostgresBanRepository } from '../../lib/repositories/postgresBanRepository.js';
 import { PostgresIdentityRepository } from '../../lib/repositories/postgresIdentityRepository.js';
 import { PostgresMemberRepository } from '../../lib/repositories/postgresMemberRepository.js';
@@ -51,6 +52,7 @@ import { registerRefreshRoute } from './refresh.js';
 import { registerRetentionRoutes } from './retention.js';
 import { registerSessionRoutes } from './sessions.js';
 import { registerSuspensionRoutes } from './suspensions.js';
+import { registerTopHostsRoutes } from './topHosts.js';
 import { registerTrendsRoutes } from './trends.js';
 import { registerWorkspaceRoutes } from './workspace.js';
 import { registerWorkspaceActionRoutes } from './workspaceActions.js';
@@ -218,6 +220,12 @@ export interface DashboardPageDeps
    * snapshot run). `ready: false` before the first full snapshot.
    */
   retention: () => Promise<RetentionData>;
+  /**
+   * The host leaderboard's data for the Top hosts page
+   * (createReadOnlyLeaderboardLoader). `ready: false` before the first full
+   * snapshot.
+   */
+  leaderboard: () => Promise<LeaderboardData>;
   /** The Wrapped backfill card and its Run now action. */
   wrappedBackfill: WrappedBackfillControl;
   /**
@@ -247,6 +255,7 @@ export function registerDashboardPages(
   registerIdentityRoutes(router, deps);
   registerTrendsRoutes(router, deps);
   registerRetentionRoutes(router, deps);
+  registerTopHostsRoutes(router, deps);
   registerHostRequestRoutes(router, deps);
   registerHostPromotionRoutes(router, deps);
   registerWrappedBackfillRoute(router, deps);

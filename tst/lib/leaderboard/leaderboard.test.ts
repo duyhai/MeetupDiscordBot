@@ -4,6 +4,7 @@ import {
   LeaderboardDeps,
   LeaderboardView,
   createLeaderboardLoader,
+  createReadOnlyLeaderboardLoader,
   streaksFor,
 } from '../../../src/lib/leaderboard/leaderboard.js';
 import {
@@ -152,6 +153,34 @@ describe('createLeaderboardLoader', () => {
     expect(award).toHaveBeenCalledTimes(2);
     expect(third.awardFailed).toBe(false);
     expect(third.awarded.has('2026-10')).toBe(true);
+  });
+
+  it('has each host’s first hosted day', async () => {
+    const view = await loader(store(OCT).s).load();
+    expect(view.firstHosted).toEqual(
+      new Map([
+        ['1', '2026-10-02'],
+        ['2', '2026-10-04'],
+      ]),
+    );
+  });
+
+  it('the read-only loader never awards medals, and still caches', async () => {
+    const { s, award, hostedEvents } = store(OCT);
+    const listedAt = new Date('2026-11-17T08:00:00Z');
+    const l = createReadOnlyLeaderboardLoader({
+      store: async () => s,
+      snapshot: async () => ({
+        hasFinishedFull: async () => true,
+        lastFinishedRun: async () => run(listedAt),
+        lastCompleteListing: async () => listedAt,
+      }),
+      now: () => new Date('2026-11-17T18:00:00Z'),
+    });
+    expect((await l.load()).ready).toBe(true);
+    await l.load();
+    expect(award).not.toHaveBeenCalled();
+    expect(hostedEvents).toHaveBeenCalledTimes(1);
   });
 
   it('ends streaks at the snapshot day, not the wall clock', async () => {

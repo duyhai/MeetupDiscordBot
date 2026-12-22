@@ -112,6 +112,15 @@ export function eventsByHost(
   return byHost;
 }
 
+/** Each host's earliest counted day (YYYY-MM-DD, Pacific), from eventsByHost. */
+export function firstHostedDays(
+  byHost: Map<string, LeaderboardEvent[]>,
+): Map<string, string> {
+  return new Map(
+    [...byHost].map(([id, events]) => [id, events.map((e) => e.day).sort()[0]]),
+  );
+}
+
 /** Events hosted per host, per Pacific month: one pass. */
 export function countsByMonth(
   events: LeaderboardEvent[],

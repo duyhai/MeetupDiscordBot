@@ -289,6 +289,22 @@ describe('host leaderboard', () => {
     ]);
   });
 
+  it('has two views only: ?view=year is the month page, with no first hosted dates anywhere', async () => {
+    const { req, sid } = await app(fakeStore(EVENTS, NAMES));
+    const get = async (query: string) =>
+      (await req.get(`/host/leaderboard${query}`).set('Cookie', sid)).text;
+    const plain = (text: string) =>
+      text.replace(/nonce="[^"]*"/g, '').replace(/value="[^"]*"/g, '');
+    const month = await get('');
+    const year = await get('?view=year&year=2026&min=2&new=1');
+    expect(plain(year)).toBe(plain(month));
+    for (const text of [month, await get('?view=all')]) {
+      expect(text).not.toContain('By year');
+      expect(text).not.toContain('First hosted');
+      expect(text).not.toContain('New host');
+    }
+  });
+
   it('an out-of-range month falls back to this month', () => {
     expect(leaderboardMonth('2026-12', '2026-01', '2026-11')).toBe('2026-11');
     expect(leaderboardMonth('2025-12', '2026-01', '2026-11')).toBe('2026-11');
