@@ -443,6 +443,7 @@ table.stack td::before{content:attr(data-label);float:left;width:calc(66.667% - 
 padding-right:var(--s3);box-sizing:content-box;font-size:var(--t-sm);font-weight:600;color:var(--muted)}
 table.stack td.rank{display:none}
 table.stack td.buttons{padding-left:0}
+table.stack td.no-label::before{content:none}
 .actions.row{gap:var(--s1)}
 .actions.row>.button:not(.icon-only){gap:var(--s1);padding-left:var(--s2);padding-right:var(--s2)}
 table.stack td.buttons::before{float:none;display:block;width:auto;margin:0 0 var(--s1);padding:0}
@@ -554,6 +555,7 @@ table.cal-js details.cal-pop[open]>.cal-panel{position:fixed;z-index:20;margin:0
 .cal-date{font-weight:600;font-style:italic}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 form.request-form label.field{margin:0 0 var(--s3)}
+table+form.request-form{margin-top:var(--s5)}
 form.request-form label.field input,form.request-form label.field select{display:block;width:100%;max-width:24rem;margin-top:var(--s1)}
 form.request-form details.more-options{margin:0 0 var(--s3);padding-bottom:var(--s1);
   border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
@@ -748,7 +750,8 @@ export type NavKey =
   | 'trends'
   | 'retention'
   | 'settings'
-  | 'sessions';
+  | 'sessions'
+  | 'features';
 
 interface NavPage {
   key: NavKey;
@@ -837,6 +840,7 @@ const NAV: readonly (NavPage | { group: string; pages: readonly NavPage[] })[] =
       pages: [
         page('settings', dashboardPath(DASHBOARD_PATHS.settings), 'General'),
         page('sessions', dashboardPath(DASHBOARD_PATHS.sessions), 'Sessions'),
+        page('features', dashboardPath(DASHBOARD_PATHS.features), 'Features'),
       ],
     },
   ];

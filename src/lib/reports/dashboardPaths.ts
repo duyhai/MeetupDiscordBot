@@ -52,6 +52,9 @@ export const DASHBOARD_PATHS = {
   eventHistory: '/events/:eventId',
   eventSnapshot: '/events/snapshot',
   settings: '/settings',
+  features: '/features',
+  featureTesters: '/features/testers',
+  featureFlag: '/features/:key',
 } as const;
 
 export type DashboardPathTemplate =

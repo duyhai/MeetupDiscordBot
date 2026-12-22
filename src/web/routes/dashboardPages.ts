@@ -38,6 +38,7 @@ import {
 } from './organizerLogin.js';
 import { registerBanRoutes } from './bans.js';
 import { EventChangesDeps, registerEventChangeRoutes } from './eventChanges.js';
+import { FeatureDeps, registerFeatureRoutes } from './features.js';
 import { registerHallOfFameRoutes } from './hallOfFame.js';
 import {
   HostPromotionDeps,
@@ -182,7 +183,7 @@ export type PageRebuildResult =
 
 /** What the read-only pages need. Each getter may reject (no DATABASE_URL, pool down): pages answer 503. */
 export interface DashboardPageDeps
-  extends HostRequestDeps, HostPromotionDeps, EventChangesDeps {
+  extends HostRequestDeps, HostPromotionDeps, EventChangesDeps, FeatureDeps {
   now: () => Date;
   /** The same cache and clock as the router's own session store. */
   sessionStore: () => Promise<SessionStore>;
@@ -250,6 +251,7 @@ export function registerDashboardPages(
   registerHostPromotionRoutes(router, deps);
   registerWrappedBackfillRoute(router, deps);
   registerEventChangeRoutes(router, deps);
+  registerFeatureRoutes(router, deps);
 }
 
 /** Production's whole protectedRoutes hook, so the access matrix tests exactly what ships. */
