@@ -7,10 +7,10 @@ import {
   firstHostedDays,
 } from '../../../src/lib/leaderboard/standings.js';
 import {
-  YearFilter,
-  countsInYear,
-  yearRows,
-} from '../../../src/lib/leaderboard/yearRows.js';
+  ALL_TIME,
+  TopHostsFilter,
+  topHosts,
+} from '../../../src/lib/leaderboard/topHosts.js';
 
 let seq = 0;
 /** An event on a Pacific day (the store computes the day in SQL). */
@@ -25,12 +25,13 @@ const ev = (
 
 const rowsFor = (
   events: LeaderboardEvent[],
-  filter: Partial<YearFilter> = {},
+  filter: Partial<TopHostsFilter> = {},
   names: Record<string, string> = {},
 ) =>
-  yearRows(
+  topHosts(
     {
       names: new Map(Object.entries(names)),
+      byHost: eventsByHost(events),
       byMonth: countsByMonth(events),
       firstHosted: firstHostedDays(eventsByHost(events)),
     },
@@ -57,7 +58,7 @@ describe('firstHostedDays', () => {
   });
 });
 
-describe('yearRows', () => {
+describe('topHosts', () => {
   it('counts January 1 to December 31 only', () => {
     const events = [
       ev('2024-12-31', ['1']),
@@ -74,9 +75,7 @@ describe('yearRows', () => {
         isNew: false,
       },
     ]);
-    expect(countsInYear(countsByMonth(events), '2024')).toEqual(
-      new Map([['1', 1]]),
-    );
+    expect(rowsFor(events, { year: '2024' })[0].events).toBe(1);
   });
 
   it('gives every co-host the event once, and leaves out cancelled and Open House events', () => {
@@ -146,5 +145,23 @@ describe('yearRows', () => {
       rowsFor(events, { min, newOnly: true }, names).map((r) => r.memberId);
     expect(ids(1)).toEqual(['d', 'b', 'c', 'a']);
     expect(ids(2)).toEqual(['c', 'a']);
+  });
+
+  it('all time counts every counted event, with nobody new and first-time hosts ignored', () => {
+    const events = [
+      ev('2024-06-01', ['1']),
+      ev('2025-06-01', ['1', '2']),
+      ev('2025-06-02', ['2'], 'Hike (cancelled)'),
+      ev('2026-06-01', ['2', '3']),
+    ];
+    const rows = rowsFor(events, { year: ALL_TIME, newOnly: true });
+    expect(
+      rows.map((r) => [r.place, r.memberId, r.events, r.firstHosted, r.isNew]),
+    ).toEqual([
+      [1, '1', 2, '2024-06-01', false],
+      [1, '2', 2, '2025-06-01', false],
+      [3, '3', 1, '2026-06-01', false],
+    ]);
+    expect(rowsFor(events, { year: ALL_TIME, min: 2 })).toHaveLength(2);
   });
 });

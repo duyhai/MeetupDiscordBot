@@ -757,6 +757,7 @@ export type NavKey =
   | 'identity'
   | 'trends'
   | 'retention'
+  | 'topHosts'
   | 'settings'
   | 'sessions'
   | 'features';
@@ -841,6 +842,7 @@ const NAV: readonly (NavPage | { group: string; pages: readonly NavPage[] })[] =
           dashboardPath(DASHBOARD_PATHS.retention),
           'Retention',
         ),
+        page('topHosts', dashboardPath(DASHBOARD_PATHS.topHosts), 'Top hosts'),
       ],
     },
     {

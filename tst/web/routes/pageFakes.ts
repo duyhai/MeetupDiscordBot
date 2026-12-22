@@ -1,5 +1,10 @@
 import crypto from 'crypto';
 import { vi } from 'vitest';
+import {
+  LeaderboardData,
+  createReadOnlyLeaderboardLoader,
+} from '../../../src/lib/leaderboard/leaderboard.js';
+import type { LeaderboardEvent } from '../../../src/lib/leaderboard/standings.js';
 import type { FeatureKey, FlagState } from '../../../src/lib/features/flags.js';
 import type {
   BetaTester,
@@ -1209,6 +1214,45 @@ export function cohortMonth(
   };
 }
 
+/** The real read-only leaderboard loader over made-up events, updated just now. */
+export function leaderboardOf(
+  events: LeaderboardEvent[],
+  names: Record<string, string> = {},
+  now: () => Date = () => PAGE_NOW,
+): () => Promise<LeaderboardData> {
+  const loader = createReadOnlyLeaderboardLoader({
+    store: async () => ({
+      hostedEvents: async () => events,
+      hostNames: async () => new Map(Object.entries(names)),
+      medals: async () => [],
+      awardedMonths: async () => new Set<string>(),
+      award: async () => {
+        throw new Error('a dashboard page never awards medals');
+      },
+    }),
+    snapshot: async () => ({
+      hasFinishedFull: async () => true,
+      lastFinishedRun: async () => ({
+        id: 1,
+        trigger: 'job',
+        kind: 'incremental',
+        startedAt: now(),
+        finishedAt: now(),
+        listedAt: now(),
+        eventsListed: 1,
+        eventsFetched: 1,
+        rsvpsStored: 1,
+        failed: 0,
+        requests: 1,
+        lastError: undefined,
+      }),
+      lastCompleteListing: async () => now(),
+    }),
+    now,
+  });
+  return () => loader.load();
+}
+
 /**
  * A snapshot finished on 2026-10-05 Pacific (PAGE_NOW): 100 first-timers
  * every month from January 2023, the same rates each month. June 2026 is
@@ -1351,6 +1395,20 @@ export function fakePageDeps(
     revokeHostSessions: vi.fn(async () => undefined),
     hostAlert: vi.fn().mockResolvedValue(true),
     retention: vi.fn(async () => retentionView()),
+    leaderboard: vi.fn(
+      leaderboardOf(
+        [
+          {
+            id: '1',
+            title: 'Board games',
+            status: 'PAST',
+            hostIds: ['123456'],
+            day: '2026-08-01',
+          },
+        ],
+        { '123456': 'A Host' },
+      ),
+    ),
     // The same fake Leadership check says no, so runNow is never reached there.
     wrappedBackfill: {
       status: vi.fn(async () => ({

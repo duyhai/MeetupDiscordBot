@@ -314,3 +314,24 @@ export function createLeaderboardLoader(deps: LeaderboardDeps): {
     },
   };
 }
+
+/**
+ * The same loader for a page that only reads (the staff Top hosts page): it
+ * never awards medals. An award needs a complete listing, so it is told
+ * there is none; the host Leaderboard's loader does the awarding.
+ */
+export function createReadOnlyLeaderboardLoader(
+  deps: LeaderboardDeps,
+): ReturnType<typeof createLeaderboardLoader> {
+  return createLeaderboardLoader({
+    ...deps,
+    snapshot: async () => {
+      const snapshot = await deps.snapshot();
+      return {
+        hasFinishedFull: () => snapshot.hasFinishedFull(),
+        lastFinishedRun: () => snapshot.lastFinishedRun(),
+        lastCompleteListing: async () => undefined,
+      };
+    },
+  });
+}

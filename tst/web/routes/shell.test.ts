@@ -173,13 +173,14 @@ describe('page shell', () => {
       ['/dashboard/events', 'Event changes'],
       ['/dashboard/trends', 'Trends'],
       ['/dashboard/retention', 'Retention'],
+      ['/dashboard/top-hosts', 'Top hosts'],
       ['/dashboard/settings', 'General'],
       ['/dashboard/sessions', 'Sessions'],
       ['/dashboard/features', 'Features'],
     ]);
   });
 
-  it('the grouped nav reaches its earlier pages, plus Settings, Banned, Retention and Features, minus Link progress', async () => {
+  it('the grouped nav reaches its earlier pages, plus the later ones, minus Link progress', async () => {
     const { get } = await setup();
     const nav = siteNav((await get('/dashboard/sessions')).text);
     const paths = [...nav.matchAll(/<a href="([^"]+)"/g)].map((m) => m[1]);
@@ -197,7 +198,7 @@ describe('page shell', () => {
       '/dashboard/trends',
       '/dashboard/sessions',
     ];
-    expect(paths).toHaveLength(15);
+    expect(paths).toHaveLength(16);
     // Link progress was removed (Hai, 2026-11-17); Banned is its own page.
     expect([...paths].sort()).toEqual(
       [
@@ -206,6 +207,8 @@ describe('page shell', () => {
         '/dashboard/bans',
         // Retention joined Analytics on 2026-11-23.
         '/dashboard/retention',
+        // Top hosts joined Analytics on 2026-12-22.
+        '/dashboard/top-hosts',
         // Features joined Settings on 2026-12-22.
         '/dashboard/features',
       ].sort(),
@@ -238,7 +241,7 @@ describe('page shell', () => {
         'Hosts &amp; events',
         ['Requests', 'Promotion', 'Hall of Fame', 'Event changes'],
       ],
-      ['Analytics', ['Trends', 'Retention']],
+      ['Analytics', ['Trends', 'Retention', 'Top hosts']],
       ['Settings', ['General', 'Sessions', 'Features']],
     ]);
     // Home is a plain link before the first group.
@@ -266,6 +269,8 @@ describe('page shell', () => {
     ['/dashboard/trends', 'Trends'],
     ['/dashboard/retention', 'Retention'],
     ['/dashboard/retention?months=all', 'Retention'],
+    ['/dashboard/top-hosts', 'Top hosts'],
+    ['/dashboard/top-hosts?year=all&min=5', 'Top hosts'],
     ['/dashboard/sessions', 'Sessions'],
     ['/dashboard/sessions?done=done', 'Sessions'],
     ['/dashboard/settings', 'General'],

@@ -33,6 +33,7 @@ export const DASHBOARD_PATHS = {
   identityThumb: '/identity/changes/:id/thumb/:side',
   trends: '/trends',
   retention: '/retention',
+  topHosts: '/top-hosts',
   refresh: '/reports/:period/refresh',
   sessions: '/sessions',
   revokeSessions: '/sessions/revoke',

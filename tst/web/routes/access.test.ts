@@ -196,6 +196,7 @@ describe('access matrix', () => {
     expect(labels).toContain('POST /features/testers');
     expect(labels).toContain('GET /trends');
     expect(labels).toContain('GET /retention');
+    expect(labels).toContain('GET /top-hosts');
     expect(labels).toContain('GET /no-shows');
     expect(labels).toContain('GET /no-shows/:period');
     expect(labels).toContain('GET /no-shows/:period/rows/:rowId/suspend');

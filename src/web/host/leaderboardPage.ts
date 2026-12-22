@@ -1,7 +1,6 @@
 /**
- * /host/leaderboard: this month's hosting standings with medals, the
- * all-time Hall of fame, and a year's hosts (leaderboardYear.ts), all from
- * the group snapshot (no Meetup call).
+ * /host/leaderboard: this month's hosting standings with medals, and the
+ * all-time Hall of fame, both from the group snapshot (no Meetup call).
  * Hosts only. Rules: src/lib/leaderboard/standings.ts.
  */
 import dayjs from 'dayjs';
@@ -16,7 +15,7 @@ import {
   streaksFor,
 } from '../../lib/leaderboard/leaderboard.js';
 import { Medal, Standing, rank } from '../../lib/leaderboard/standings.js';
-import { SafeHtml, html, pageLink } from '../html.js';
+import { SafeHtml, html, memberText, pageLink } from '../html.js';
 import { hostPage } from './hostPageKit.js';
 import { hostLocals } from './hostRouter.js';
 import { HostProfileDeps, registerHostProfile } from './hostProfilePage.js';
@@ -33,23 +32,16 @@ import { AWARD_MAX_ROWS } from '../../lib/leaderboard/awards.js';
 import {
   LEADERBOARD_PATH,
   bestStreaks,
-  firstHostedDate,
   medalBadge,
   medalTally,
   monthName,
-  nameCell,
   namesNote,
   plural,
+  profileUrl,
   streakBadges,
   streakNote,
   updatedLine,
-  viewNav,
 } from './leaderboardKit.js';
-import {
-  leaderboardMin,
-  leaderboardYear,
-  yearBody,
-} from './leaderboardYear.js';
 
 const logger = new Logger({ name: 'hostDashboard' });
 
@@ -67,6 +59,22 @@ export function leaderboardMonth(
     query <= current
     ? query
     : current;
+}
+
+function viewNav(view: 'month' | 'all', month: string): SafeHtml {
+  const monthPart =
+    view === 'month'
+      ? html`<strong aria-current="page">This month</strong>`
+      : html`<a href="${pageLink(LEADERBOARD_PATH, { month })}">This month</a>`;
+  const allPart =
+    view === 'all'
+      ? html`<strong aria-current="page">Hall of fame</strong>`
+      : html`<a href="${pageLink(LEADERBOARD_PATH, { view: 'all' })}"
+          >Hall of fame</a
+        >`;
+  return html`<nav class="pager choices" aria-label="Leaderboard view">
+    ${monthPart}${allPart}
+  </nav>`;
 }
 
 function monthNav(month: string, first: string, current: string): SafeHtml {
@@ -100,6 +108,20 @@ function medalsNote(data: Ready): SafeHtml | '' {
         Medals cannot be loaded right now; the standings are complete.
       </p>`
     : '';
+}
+
+function nameCell(data: Ready, memberId: string, selfId: string): SafeHtml {
+  const name = data.names.get(memberId);
+  const text = name
+    ? memberText(name)
+    : html`<span class="muted">Unnamed host</span>`;
+  // Only a host with counted events has a profile page; a medalist whose
+  // events were all cancelled since would link to a 404.
+  const href = data.byHost.has(memberId) ? profileUrl(memberId) : undefined;
+  const shown = href ? html`<a href="${href}">${text}</a>` : text;
+  return memberId === selfId
+    ? html`<strong>${shown}</strong> <span class="badge info">You</span>`
+    : shown;
 }
 
 export { monthRows } from '../../lib/leaderboard/monthRows.js';
@@ -493,10 +515,6 @@ export function lifetimeTable(
     const cells = html`<td data-label="Place">${s.place}</td>
       <td class="event" data-label="Host">
         ${nameCell(data, s.memberId, selfId)}
-        <span class="muted award-detail"
-          >First hosted
-          ${firstHostedDate(data.firstHosted.get(s.memberId) ?? '')}</span
-        >
       </td>
       <td data-label="Events">${s.events}</td>
       <td data-label="Medals">
@@ -653,20 +671,6 @@ export function registerLeaderboardPage(
         current: 'leaderboard',
         body: hallOfFameBody(data, session.userId, req.query.hosts === 'all'),
         ...MAP_PAGE,
-      });
-      return;
-    }
-    if (req.query.view === 'year') {
-      const firstYear = first.slice(0, 4);
-      const filter = {
-        year: leaderboardYear(req.query.year, firstYear, current.slice(0, 4)),
-        min: leaderboardMin(req.query.min),
-        newOnly: req.query.new === '1',
-      };
-      hostPage(res, {
-        title: 'Hosts by year',
-        current: 'leaderboard',
-        body: yearBody(data, filter, firstYear, session.userId),
       });
       return;
     }
