@@ -3,9 +3,13 @@ import { describe, expect, it, afterEach, vi } from 'vitest';
 import express from 'express';
 import { PostgresWrappedBackfillRepository } from '../../../src/lib/repositories/postgresWrappedBackfillRepository.js';
 import { PostgresWrappedEntryRepository } from '../../../src/lib/repositories/postgresWrappedEntryRepository.js';
+import { productionFeatures } from '../../../src/lib/features/service.js';
+import { PostgresHostingPathRepository } from '../../../src/lib/repositories/postgresHostingPathRepository.js';
+import { PostgresSnapshotRepository } from '../../../src/lib/repositories/postgresSnapshotRepository.js';
 import { wrappedBuildLimiter } from '../../../src/lib/wrapped/cache.js';
 import {
   hostRouterFromEnv,
+  pathPageDeps,
   wrappedPageDeps,
 } from '../../../src/web/host/hostDeps.js';
 import { clientFor, closeServers, listen } from '../../setup/loopbackServer.js';
@@ -71,5 +75,30 @@ describe('wrappedPageDeps (the production wiring of /host/wrapped)', () => {
     expect(await deps.entries()).toBe(entries);
     expect(await deps.queue()).toBe(queue);
     expect(deps.limiter).toBe(wrappedBuildLimiter);
+  });
+});
+
+describe('pathPageDeps (the production wiring of /host/path)', () => {
+  it('reads the shared flags, the snapshot and the quiz table', async () => {
+    const quiz = {} as PostgresHostingPathRepository;
+    vi.spyOn(PostgresHostingPathRepository, 'instance').mockResolvedValue(quiz);
+    const snapshot = vi.spyOn(PostgresSnapshotRepository, 'instance');
+    snapshot.mockResolvedValue({
+      isReady: async () => true,
+      memberEvents: async () => [
+        { title: 'Hike' },
+        { title: 'CANCELED: Hike' },
+      ],
+    } as unknown as PostgresSnapshotRepository);
+
+    const deps = pathPageDeps();
+
+    // The one service the Features page tells to forget.
+    expect(deps.features).toBe(productionFeatures());
+    expect(await deps.quiz()).toBe(quiz);
+    expect(await deps.attended('4242')).toBe(1);
+
+    snapshot.mockRejectedValue(new Error('db down'));
+    await expect(deps.attended('4242')).rejects.toThrow('db down');
   });
 });

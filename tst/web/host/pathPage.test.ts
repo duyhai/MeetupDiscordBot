@@ -6,6 +6,12 @@ import type {
   HostResolution,
   StaffRole,
 } from '../../../src/lib/hosts/eligibility.js';
+import { GUEST_HOST_GUIDE_URL, SHORT_LINKS } from '../../../src/constants.js';
+import {
+  GUIDE_SECTIONS,
+  QUIZ_QUESTIONS,
+  QUIZ_VERSION,
+} from '../../../src/lib/hostingPath/quiz.js';
 import { registerHostPages } from '../../../src/web/host/hostPages.js';
 import {
   PathPageDeps,
@@ -15,6 +21,7 @@ import {
 import { registerWrappedPage } from '../../../src/web/host/wrappedPage.js';
 import {
   DISCORD_USER,
+  ORIGIN,
   closeServers,
   makeHostApp,
   signInWithDiscord,
@@ -88,7 +95,18 @@ async function setup(
   });
   const sid = await signInWithDiscord(req);
   const get = (path: string) => req.get(`/host${path}`).set('Cookie', sid);
-  return { req, cache, sid, get, enabled, recordPass, attendedRead };
+  const raw = [...cache.values.entries()].find(([key]) =>
+    key.startsWith('host-session-'),
+  )?.[1];
+  const { csrfToken } = JSON.parse(raw ?? '{}') as { csrfToken: string };
+  const post = (body: Record<string, string>) =>
+    req
+      .post('/host/path/quiz')
+      .set('Cookie', sid)
+      .set('Origin', ORIGIN)
+      .type('form')
+      .send({ _csrf: csrfToken, ...body });
+  return { get, post, enabled, recordPass, attendedRead };
 }
 
 describe('who sees the path', () => {
@@ -212,7 +230,7 @@ describe('when something cannot be read', () => {
     'attendance %s: says so, shows no number and no quiz link',
     async (_name, attended) => {
       const { get } = await setup({ attended });
-      for (const path of ['', '/path']) {
+      for (const path of ['', '/path', '/path/guide']) {
         // eslint-disable-next-line no-await-in-loop -- in order
         const { status, text } = await get(path);
         expect(status, path).toBe(200);
@@ -262,4 +280,216 @@ describe('when something cannot be read', () => {
       expect((await get('/path')).status).toBe(404);
     },
   );
+});
+
+/** As the page escapes text. */
+const escaped = (text: string) =>
+  text.replaceAll("'", '&#39;').replaceAll('"', '&quot;');
+const RIGHT = Object.fromEntries(
+  QUIZ_QUESTIONS.map((q, i) => [`q${i + 1}`, String(q.correct)]),
+);
+const wrongFor = (i: number) => String((QUIZ_QUESTIONS[i].correct + 1) % 3);
+/** The checked answers, as "q1=2". */
+const checked = (text: string) =>
+  [...text.matchAll(/name="(q\d)" value="(\d)" checked/g)].map(
+    (m) => `${m[1]}=${m[2]}`,
+  );
+
+describe('the guide', () => {
+  it.each([0, 3])(
+    'anyone in the audience can read the guide (%i events)',
+    async (attended) => {
+      const { status, text } = await (
+        await setup({ attended })
+      ).get('/path/guide');
+      expect(status).toBe(200);
+      for (const { title, points } of GUIDE_SECTIONS) {
+        expect(text).toContain(`<h2>${title}</h2>`);
+        for (const point of points) {
+          expect(squash(text)).toContain(escaped(point));
+        }
+      }
+      // The short link the app sends on to the wiki.
+      expect(text).toContain('href="/guest-host"');
+      expect(SHORT_LINKS['/guest-host']).toBe(GUEST_HOST_GUIDE_URL);
+      expect(text.includes('href="/host/path/quiz"')).toBe(attended === 3);
+    },
+  );
+
+  it('under 3 events it says when the quiz opens', async () => {
+    const { text } = await (await setup({ attended: 2 })).get('/path/guide');
+    expect(squash(text)).toContain('The quiz opens after 3 events.');
+  });
+});
+
+describe('the quiz page', () => {
+  it('has every question and answer, none chosen', async () => {
+    const { status, text } = await (
+      await setup({ attended: 3 })
+    ).get('/path/quiz');
+    expect(status).toBe(200);
+    expect(text.match(/<fieldset/g)).toHaveLength(8);
+    expect(text.match(/<input type="radio"/g)).toHaveLength(24);
+    for (const q of QUIZ_QUESTIONS) {
+      expect(squash(text)).toContain(escaped(q.text));
+      for (const answer of q.answers) {
+        expect(squash(text)).toContain(escaped(answer));
+      }
+    }
+    expect(checked(text)).toEqual([]);
+  });
+
+  it('the page never contains which answer is correct before a try', async () => {
+    const { text } = await (await setup({ attended: 3 })).get('/path/quiz');
+    for (const q of QUIZ_QUESTIONS) {
+      expect(squash(text)).not.toContain(escaped(q.why));
+    }
+    expect(text).not.toMatch(/correct/i);
+    // Every answer's markup is the same but for its number and words.
+    const shapes = [...text.matchAll(/<input type="radio"[^>]*>/g)].map((m) =>
+      m[0].replace(/\d/g, 'N'),
+    );
+    expect(new Set(shapes).size).toBe(1);
+  });
+
+  it('2 events: no form, and it says how many are needed', async () => {
+    const { status, text } = await (
+      await setup({ attended: 2 })
+    ).get('/path/quiz');
+    expect(status).toBe(200);
+    expect(text).not.toContain('<input type="radio"');
+    expect(squash(text)).toContain('The quiz opens after 3 events.');
+  });
+
+  it('someone who already passed sees that, not the quiz', async () => {
+    const { status, text } = await (
+      await setup({ attended: 3, passed: true })
+    ).get('/path/quiz');
+    expect(status).toBe(200);
+    expect(text).toContain('You already passed the quiz');
+    expect(text).not.toContain('<input type="radio"');
+  });
+
+  it.each([
+    ['attendance', { attended: down }, 'check your events right now'],
+    [
+      'the quiz result',
+      { attended: 3, passed: down },
+      'check your quiz result',
+    ],
+  ])('%s unavailable: says so, no form', async (_name, options, message) => {
+    const { status, text } = await (await setup(options)).get('/path/quiz');
+    expect(status).toBe(503);
+    expect(squash(text)).toContain(message);
+    expect(text).not.toContain('<input type="radio"');
+  });
+});
+
+describe('answering the quiz', () => {
+  it('all correct saves the pass and redirects', async () => {
+    const { post, recordPass } = await setup({ attended: 3 });
+    const res = await post(RIGHT);
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe('/host/path?passed=1');
+    expect(recordPass).toHaveBeenCalledTimes(1);
+    expect(recordPass).toHaveBeenCalledWith('4242', QUIZ_VERSION);
+  });
+
+  it('the path then says so, but only to someone who did pass', async () => {
+    const message = 'You passed! Next, co-host an event.';
+    const passed = await setup({ attended: 3, passed: true });
+    expect((await passed.get('/path?passed=1')).text).toContain(message);
+    expect((await passed.get('/path')).text).not.toContain(message);
+    const not = await setup({ attended: 3 });
+    expect((await not.get('/path?passed=1')).text).not.toContain(message);
+  });
+
+  it('one wrong: nothing saved, the reason shows, other answers stay selected', async () => {
+    const { post, recordPass } = await setup({ attended: 3 });
+    const res = await post({ ...RIGHT, q3: wrongFor(2) });
+    expect(res.status).toBe(422);
+    expect(recordPass).not.toHaveBeenCalled();
+    const text = squash(res.text);
+    expect(text).toContain(escaped(QUIZ_QUESTIONS[2].why));
+    QUIZ_QUESTIONS.filter((_, i) => i !== 2).forEach((q) => {
+      expect(text).not.toContain(escaped(q.why));
+    });
+    expect(checked(res.text)).toEqual(
+      Object.entries({ ...RIGHT, q3: wrongFor(2) }).map(
+        ([name, value]) => `${name}=${value}`,
+      ),
+    );
+  });
+
+  it('an unanswered question is named', async () => {
+    const { post, recordPass } = await setup({ attended: 3 });
+    const { q5: _q5, ...rest } = RIGHT;
+    const res = await post(rest);
+    expect(res.status).toBe(422);
+    expect(recordPass).not.toHaveBeenCalled();
+    // Once in the note at the top, once as the question itself.
+    expect(
+      squash(res.text).split(escaped(QUIZ_QUESTIONS[4].text)),
+    ).toHaveLength(3);
+    expect(res.text).toContain('Choose an answer');
+    expect(squash(res.text)).not.toContain(escaped(QUIZ_QUESTIONS[4].why));
+  });
+
+  it('an answer that does not exist is unanswered, and is not echoed', async () => {
+    const { post, recordPass } = await setup({ attended: 3 });
+    const res = await post({ ...RIGHT, q1: '"><script>x</script>' });
+    expect(res.status).toBe(422);
+    expect(res.text).not.toContain('<script>x');
+    expect(res.text).toContain('Choose an answer');
+    expect(recordPass).not.toHaveBeenCalled();
+  });
+
+  it('2 events: POST refused and nothing saved', async () => {
+    const { post, recordPass } = await setup({ attended: 2 });
+    const res = await post(RIGHT);
+    expect(res.status).toBe(403);
+    expect(squash(res.text)).toContain('The quiz opens after 3 events.');
+    expect(recordPass).not.toHaveBeenCalled();
+  });
+
+  it('a host with 2 events is refused too', async () => {
+    const { post, recordPass } = await setup({ attended: 2, who: hostWith() });
+    expect((await post(RIGHT)).status).toBe(403);
+    expect(recordPass).not.toHaveBeenCalled();
+  });
+
+  it('flag off: POST is 404 and nothing saved', async () => {
+    const { post, recordPass } = await setup({
+      attended: 3,
+      enabled: async () => false,
+    });
+    expect((await post(RIGHT)).status).toBe(404);
+    expect(recordPass).not.toHaveBeenCalled();
+  });
+
+  it('attendance unavailable: POST refused, not treated as 0', async () => {
+    const { post, recordPass } = await setup({ attended: down });
+    const res = await post(RIGHT);
+    expect(res.status).toBe(503);
+    expect(squash(res.text)).toContain('check your events right now');
+    expect(res.text).not.toContain('The quiz opens after');
+    expect(recordPass).not.toHaveBeenCalled();
+  });
+
+  it('a missing CSRF token is refused', async () => {
+    const { post, recordPass } = await setup({ attended: 3 });
+    expect((await post({ ...RIGHT, _csrf: '' })).status).toBe(403);
+    expect(recordPass).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['fails', down],
+    ['hangs', hangs],
+  ])('the save %s: says to try again, answers kept', async (_n, recordPass) => {
+    const { post } = await setup({ attended: 3, recordPass });
+    const res = await post(RIGHT);
+    expect(res.status).toBe(503);
+    expect(squash(res.text)).toContain('Try again in a minute');
+    expect(checked(res.text)).toHaveLength(8);
+  });
 });

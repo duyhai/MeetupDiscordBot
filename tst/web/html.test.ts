@@ -17,6 +17,7 @@ import {
   staticHtml,
   staticRaw,
   yearAnchor,
+  quizRadio,
   yearTarget,
   requestCardTarget,
 } from '../../src/web/html.js';
@@ -947,6 +948,19 @@ describe('timeline anchors and Meetup photos', () => {
     for (const bad of [999, 10000, 2026.5, Number.NaN, -2026]) {
       expect(() => yearAnchor(bad)).toThrow(RangeError);
       expect(() => yearTarget(bad)).toThrow(RangeError);
+    }
+  });
+
+  it('quizRadio takes small whole numbers only', () => {
+    expect(String(quizRadio(1, 0, false))).toBe(
+      '<input type="radio" name="q1" value="0" required>',
+    );
+    expect(String(quizRadio(12, 2, true))).toBe(
+      '<input type="radio" name="q12" value="2" checked required>',
+    );
+    for (const bad of [-1, 1.5, 100, Number.NaN, '1" x="' as never]) {
+      expect(() => quizRadio(bad, 0, false)).toThrow(RangeError);
+      expect(() => quizRadio(1, bad, false)).toThrow(RangeError);
     }
   });
 

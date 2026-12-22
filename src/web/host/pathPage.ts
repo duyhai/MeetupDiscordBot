@@ -8,9 +8,17 @@ import {
   PathStep,
   pathProgress,
 } from '../../lib/hostingPath/progress.js';
+import {
+  GUIDE_SECTIONS,
+  QUIZ_QUESTIONS,
+  QUIZ_VERSION,
+  QuizQuestion,
+  chosenAnswer,
+  gradeQuiz,
+} from '../../lib/hostingPath/quiz.js';
 import type { PostgresHostingPathRepository } from '../../lib/repositories/postgresHostingPathRepository.js';
 import { withDeadline } from '../../util/deadline.js';
-import { SafeHtml, html, localUrl } from '../html.js';
+import { SafeHtml, html, localUrl, quizRadio } from '../html.js';
 import { hostPage } from './hostPageKit.js';
 import { hostLocals } from './hostRouter.js';
 import { HOST_BASE, HostSession } from './hostSession.js';
@@ -204,13 +212,18 @@ export async function pathCard(
   </div>`;
 }
 
-function pathBody(status: PathStatus): SafeHtml {
+function pathBody(status: PathStatus, justPassed: boolean): SafeHtml {
   return html`<div class="card">
     <h1>Your path to hosting</h1>
+    ${
+      justPassed
+        ? html`<p class="note info">You passed! Next, co-host an event.</p>`
+        : ''
+    }
     <p>
       ${
         status.isHost
-          ? 'You already host events with us, so you can skip the steps before the last one. This is what new hosts see.'
+          ? "You already host events with us, so you don't need these steps. New hosts start here."
           : 'New hosts are always welcome. Take it one step at a time.'
       }
     </p>
@@ -230,6 +243,164 @@ function pathBody(status: PathStatus): SafeHtml {
       ${quizLink(status)} ${guideLink()}
     </div>
   </div>`;
+}
+
+const QUIZ_OPENS = `The quiz opens after ${EVENTS_NEEDED} events.`;
+
+/** Under the guide: the quiz, when it opens, or why it is not offered. */
+function guideNext(status: PathStatus): SafeHtml {
+  if (canTakeQuiz(status)) {
+    return html`<div class="actions">${quizLink(status)}</div>`;
+  }
+  let text = `${QUIZ_OPENS} You can read this any time.`;
+  if (status.quizPassed) {
+    text = 'You passed the quiz.';
+  } else if (status.attended === undefined) {
+    text = EVENTS_UNAVAILABLE;
+  } else if (status.attended >= EVENTS_NEEDED) {
+    text = QUIZ_UNAVAILABLE;
+  }
+  return html`<p class="note">${text}</p>`;
+}
+
+const backToPath = () =>
+  html`<p><a href="${localUrl(PATH_PAGE)}">Back to your path</a></p>`;
+
+/** /guest-host is our short link to the wiki's guide, GUEST_HOST_GUIDE_URL. */
+function guideBody(status: PathStatus): SafeHtml {
+  return html`<div class="card">
+      <h1>How to host</h1>
+      <p>The short version, in four parts. The quiz asks about these.</p>
+      <p>
+        <a href="/guest-host" rel="noopener noreferrer" target="_blank"
+          >Read the full guide on our wiki</a
+        >
+      </p>
+      ${canTakeQuiz(status) ? guideNext(status) : ''}
+    </div>
+    ${GUIDE_SECTIONS.map(
+      ({ title, points }) =>
+        html`<div class="card">
+          <h2>${title}</h2>
+          <ul>
+            ${points.map((point) => html`<li>${point}</li>`)}
+          </ul>
+        </div>`,
+    )}
+    <div class="card">
+      <h2>Next</h2>
+      ${guideNext(status)} ${backToPath()}
+    </div>`;
+}
+
+/** The form field of the question at `index`: q1, q2 and so on. */
+const fieldOf = (index: number) => `q${index + 1}`;
+
+type Answers = Record<string, string | undefined>;
+
+/** Answers by question id; a missing or repeated field is undefined. */
+function answersIn(body: unknown): Answers {
+  const fields = (body ?? {}) as Record<string, unknown>;
+  return Object.fromEntries(
+    QUIZ_QUESTIONS.map((question, i) => {
+      const value = fields[fieldOf(i)];
+      return [question.id, typeof value === 'string' ? value : undefined];
+    }),
+  );
+}
+
+function questionField(
+  question: QuizQuestion,
+  index: number,
+  answers: Answers,
+  error: string | undefined,
+): SafeHtml {
+  const chosen = chosenAnswer(question, answers[question.id]);
+  // In the legend, so a screen reader hears the reason with the question.
+  return html`<fieldset class="quiz">
+    <legend>
+      ${index + 1}. ${question.text}
+      ${error === undefined ? '' : html`<span class="field-error">${error}</span>`}
+    </legend>
+    ${question.answers.map(
+      (answer, i) =>
+        html`<label class="check"
+          >${quizRadio(index + 1, i, i === chosen)}
+          <span>${answer}</span></label
+        >`,
+    )}
+  </fieldset>`;
+}
+
+/** `notice` and `errors` (by question id) after a try; neither before one. */
+function quizBody(
+  csrf: string,
+  answers: Answers = {},
+  notice: SafeHtml | '' = '',
+  errors: Record<string, string> = {},
+): SafeHtml {
+  return html`<div class="card">
+    <h1>Host quiz</h1>
+    <p>
+      ${QUIZ_QUESTIONS.length} questions, and you need them all right. Try as
+      many times as you like. The answers are in the
+      <a href="${localUrl(GUIDE_PAGE)}">guide</a>.
+    </p>
+    ${notice}
+    <form method="post" action="${localUrl(QUIZ_PAGE)}">
+      <input type="hidden" name="_csrf" value="${csrf}" />
+      ${QUIZ_QUESTIONS.map((q, i) => questionField(q, i, answers, errors[q.id]))}
+      <button type="submit">Check my answers</button>
+    </form>
+    ${backToPath()}
+  </div>`;
+}
+
+function failedTry(
+  csrf: string,
+  answers: Answers,
+  { wrong, missing }: { wrong: string[]; missing: string[] },
+): SafeHtml {
+  const unanswered = QUIZ_QUESTIONS.filter((q) => missing.includes(q.id));
+  const right = QUIZ_QUESTIONS.length - wrong.length - missing.length;
+  const notice = html`<div class="note attn">
+    <p>
+      Not yet: ${right} of ${QUIZ_QUESTIONS.length} right. Your answers are
+      still here. Fix the ones marked below and try again.
+    </p>
+    ${
+      unanswered.length === 0
+        ? ''
+        : html`<p>Not answered:</p>
+            <ul>
+              ${unanswered.map((q) => html`<li>${q.text}</li>`)}
+            </ul>`
+    }
+  </div>`;
+  const errors = Object.fromEntries(
+    QUIZ_QUESTIONS.flatMap((q) => {
+      if (wrong.includes(q.id)) {
+        return [[q.id, `Not quite. ${q.why}`]];
+      }
+      return missing.includes(q.id) ? [[q.id, 'Choose an answer.']] : [];
+    }),
+  );
+  return quizBody(csrf, answers, notice, errors);
+}
+
+/** The quiz page without the quiz, and why. */
+function noQuiz(res: Response, status: number, text: string) {
+  hostPage(res, {
+    title: 'Host quiz',
+    current: 'path',
+    status,
+    body: html`<div class="card">
+      <h1>Host quiz</h1>
+      <p>${text}</p>
+      <div class="actions">${guideLink()}</div>
+      ${backToPath()}
+    </div>`,
+  });
 }
 
 /**
@@ -255,12 +426,93 @@ export function registerPathPages(
     next(hostLocals(res).showPath ? undefined : 'route');
   };
 
-  router.get('/path', inAudience, (async (_req, res) => {
+  router.get('/path', inAudience, (async (req, res) => {
     const status = await statusOf(deps, hostLocals(res).session);
+    const justPassed = req.query.passed === '1' && status.quizPassed === true;
     hostPage(res, {
       title: 'Hosting path',
       current: 'path',
-      body: pathBody(status),
+      body: pathBody(status, justPassed),
     });
+  }) as RequestHandler);
+
+  router.get('/path/guide', inAudience, (async (_req, res) => {
+    const status = await statusOf(deps, hostLocals(res).session);
+    hostPage(res, {
+      title: 'How to host',
+      current: 'path',
+      body: guideBody(status),
+    });
+  }) as RequestHandler);
+
+  router.get('/path/quiz', inAudience, (async (_req, res) => {
+    const { session } = hostLocals(res);
+    const { attended, quizPassed } = await statusOf(deps, session);
+    if (quizPassed) {
+      noQuiz(res, 200, 'You already passed the quiz. It never expires.');
+    } else if (attended === undefined) {
+      noQuiz(res, 503, EVENTS_UNAVAILABLE);
+    } else if (attended < EVENTS_NEEDED) {
+      noQuiz(res, 200, QUIZ_OPENS);
+    } else if (quizPassed === undefined) {
+      noQuiz(res, 503, QUIZ_UNAVAILABLE);
+    } else {
+      hostPage(res, {
+        title: 'Host quiz',
+        current: 'path',
+        body: quizBody(session.csrfToken),
+      });
+    }
+  }) as RequestHandler);
+
+  // CSRF, Origin and the action rate limit are the router's unsafe-method
+  // guard. The bar is checked again here: the form is not the permission.
+  router.post('/path/quiz', inAudience, (async (req, res) => {
+    const { session } = hostLocals(res);
+    const attended = await attendedOf(deps, session);
+    if (attended === undefined) {
+      noQuiz(res, 503, `${EVENTS_UNAVAILABLE} Nothing was saved.`);
+      return;
+    }
+    if (attended < EVENTS_NEEDED) {
+      noQuiz(res, 403, `${QUIZ_OPENS} Nothing was saved.`);
+      return;
+    }
+    const answers = answersIn(req.body);
+    const grade = gradeQuiz(answers);
+    if (!grade.passed) {
+      hostPage(res, {
+        title: 'Host quiz',
+        current: 'path',
+        status: 422,
+        body: failedTry(session.csrfToken, answers, grade),
+      });
+      return;
+    }
+    try {
+      // One that lands after the deadline is harmless: saving is idempotent.
+      await withDeadline(deps.deadlineMs ?? READ_DEADLINE_MS, async () =>
+        (await deps.quiz()).recordPass(session.userId, QUIZ_VERSION),
+      );
+    } catch (error: unknown) {
+      logger.warn(
+        `Hosting quiz pass not saved: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+      hostPage(res, {
+        title: 'Host quiz',
+        current: 'path',
+        status: 503,
+        body: quizBody(
+          session.csrfToken,
+          answers,
+          html`<p class="note attn">
+            All your answers are right, but we could not save that. Try again in
+            a minute.
+          </p>`,
+        ),
+      });
+      return;
+    }
+    res.redirect(303, `${PATH_PAGE}?passed=1`);
   }) as RequestHandler);
 }

@@ -941,6 +941,27 @@ export function yearTarget(year: number): SafeHtml {
     `<span class="tl-target" id="y${fourDigitYear(year)}"></span>`,
   );
 }
+
+/**
+ * One answer of a quiz question: a radio button in the group `q<question>`.
+ * html never interpolates a name (see DATA_ATTRS), so this fixed shape is
+ * minted here from checked integers instead.
+ */
+export function quizRadio(
+  question: number,
+  answer: number,
+  checked: boolean,
+): SafeHtml {
+  if (
+    ![question, answer].every((n) => Number.isInteger(n) && n >= 0 && n < 100)
+  ) {
+    throw new RangeError('not a quiz question or answer number');
+  }
+  return mintHtml(
+    `<input type="radio" name="q${question}" value="${answer}"${checked ? ' checked' : ''} required>`,
+  );
+}
+
 /** A '.' or '..' segment, literal or percent-encoded (browsers decode %2e). */
 const DOT_SEGMENT = /\/(?:\.|%2e){1,2}(?=\/|\?|$)/i;
 

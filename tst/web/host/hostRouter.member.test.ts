@@ -262,6 +262,8 @@ describe('the member gate against the real route table', () => {
         'GET /events/:eventId/recreate',
         'GET /history',
         'GET /path',
+        'GET /path/guide',
+        'GET /path/quiz',
         'GET /requests/:id',
         'GET /wrapped',
         'POST /create',
@@ -270,6 +272,7 @@ describe('the member gate against the real route table', () => {
         'POST /events/:eventId/recreate',
         'POST /link/discord',
         'POST /logout',
+        'POST /path/quiz',
         'POST /verify/finish',
       ].sort(),
     );
