@@ -136,6 +136,12 @@ export interface HostRequestDeps {
    * without it.
    */
   viewerMeetupId?: (discordUserId: string) => Promise<string | undefined>;
+  /**
+   * Whether hosting-path is on for leadership. Never rejects: a flag that
+   * cannot be read is off. Asked before anything else where it is given;
+   * absent in tests without it.
+   */
+  hostingPathOn?: () => Promise<boolean>;
 }
 
 type QueueAction = DecisionAction;
@@ -739,6 +745,7 @@ export function registerHostRequestRoutes(
     | 'newHosts'
     | 'feedback'
     | 'viewerMeetupId'
+    | 'hostingPathOn'
   >,
 ): void {
   const refusalPosts = new FixedWindowLimiter(1, REFUSAL_AUDIT_WINDOW_MS, () =>
@@ -1039,7 +1046,13 @@ export function registerHostRequestRoutes(
         303,
         `${fromNewHosts ? dashboardPath(DASHBOARD_PATHS.newHosts) : queuePath()}?result=${code}`,
       );
-    // Live, and first: for anyone else nothing below is read.
+    // The flag before the role: switched off, this is not found for
+    // everyone, and nothing else is asked.
+    if (deps.hostingPathOn && !(await deps.hostingPathOn())) {
+      notFound(res);
+      return;
+    }
+    // Live, and before any read: for anyone else nothing below is read.
     const leadership = await leadershipOf(deps.isLeadership, session.userId);
     if (leadership !== 'leader') {
       back(

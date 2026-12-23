@@ -17,6 +17,7 @@ type Store = Pick<
   | 'get'
   | 'answer'
   | 'about'
+  | 'answeredSince'
   | 'askAgain'
   | 'progressOf'
   | 'notesFor'
@@ -124,6 +125,16 @@ export function memoryFeedbackStore(
       a.version += 1;
       return 'saved';
     },
+    answeredSince: async (since) =>
+      rows
+        .filter(
+          (a) =>
+            a.answeredAt !== null && a.answeredAt.getTime() > since.getTime(),
+        )
+        .sort(
+          (x, y) =>
+            (y.answeredAt?.getTime() ?? 0) - (x.answeredAt?.getTime() ?? 0),
+        ),
     about: async (memberIds) =>
       rows
         .filter((a) => memberIds.includes(a.aboutId))

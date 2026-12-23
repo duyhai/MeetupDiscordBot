@@ -429,6 +429,20 @@ export class PostgresFeedbackRepository {
   }
 
   /**
+   * The answers given after `since`, latest first. For leadership's count
+   * on staff Home; the caller checks who is looking.
+   */
+  async answeredSince(since: Date): Promise<FeedbackAsk[]> {
+    const { rows } = await this.pool.query<Row>(
+      `SELECT ${COLUMNS} FROM cohost_feedback
+        WHERE answer IS NOT NULL AND answered_at > $1
+        ORDER BY answered_at DESC, id`,
+      [since],
+    );
+    return rows.map(toAsk);
+  }
+
+  /**
    * Told and reminded are cleared, so the next tick tells them again, and
    * it stays open at least ASK_AGAIN_OPEN_DAYS more. At most ASK_AGAIN_MAX
    * times an ask ('limit' after that), once in ASK_AGAIN_EVERY_MS.

@@ -197,6 +197,7 @@ describe('top hosts page', () => {
     expect(cells(text, 'Events')).toEqual(['5', '3', '1', '1']);
     expect(cells(text, 'First hosted')[0]).toBe('Dec 31, 2024');
     expect(text).not.toMatch(/New host(?!s)/);
+    expect(text).not.toContain('class="badge info">New host<');
     expect(words(text)).not.toMatch(/first-time/i);
     expect(text).not.toContain('new=1');
     expect(text).not.toContain('name="new"');

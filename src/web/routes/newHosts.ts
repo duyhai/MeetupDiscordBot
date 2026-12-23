@@ -8,10 +8,11 @@ import express, { RequestHandler, Response } from 'express';
 import { Logger } from 'tslog';
 
 import { countsAsHosted } from '../../lib/helpers/countedEvents.js';
-import type {
-  HostRecord,
-  HostedWith,
-  NewHosts,
+import {
+  NEW_HOST_UNTIL_HOSTED,
+  type HostRecord,
+  type HostedWith,
+  type NewHosts,
 } from '../../lib/hostingPath/newHost.js';
 import {
   DASHBOARD_PATHS,
@@ -42,6 +43,13 @@ export interface NewHostsDeps {
    * Rejects when it cannot be read. Absent in tests without it.
    */
   recentEvents?: (since: Date) => Promise<HostedWith[]>;
+  /**
+   * Every answer given after a date, for staff Home's count. Rejects when
+   * Postgres cannot answer. Absent in tests without it.
+   */
+  newAnswers?: (since: Date) => Promise<FeedbackAsk[]>;
+  /** Names by Meetup id, for staff Home's row. Rejects when unreadable. */
+  memberNames?: () => Promise<Map<string, string>>;
 }
 
 export interface NewHostRow {
@@ -116,14 +124,13 @@ export type NewHostsRead =
 
 /**
  * The New hosts and what was asked about them, without the viewer. Only
- * for a viewer already known to be in leadership. Never rejects.
+ * for a viewer already known to be in leadership, with the feature on, and
+ * with a Meetup id of their own (without one they could not be left out).
+ * Never rejects.
  */
 export async function readNewHosts(
-  deps: Pick<
-    DashboardPageDeps,
-    'recentEvents' | 'newHosts' | 'feedback' | 'viewerMeetupId'
-  >,
-  viewerId: string,
+  deps: Pick<DashboardPageDeps, 'recentEvents' | 'newHosts' | 'feedback'>,
+  viewerMeetupId: string,
   now: Date,
 ): Promise<NewHostsRead> {
   if (!deps.recentEvents || !deps.newHosts || !deps.feedback) {
@@ -132,11 +139,10 @@ export async function readNewHosts(
   let rows: NewHostRow[];
   let found: NewHosts | undefined;
   try {
-    // Nothing about the viewer themselves is read.
-    const viewerMeetupId = await deps.viewerMeetupId?.(viewerId);
     const events = (
       await deps.recentEvents(new Date(now.getTime() - NEW_HOSTS_DAYS * DAY_MS))
     ).filter((event) => countsAsHosted(event) && event.hostIds.length > 1);
+    // Nothing about the viewer themselves is read.
     const ids = [...new Set(events.flatMap((event) => event.hostIds))].filter(
       (id) => id !== viewerMeetupId,
     );
@@ -144,6 +150,7 @@ export async function readNewHosts(
     if (found === undefined) {
       return { kind: 'off' };
     }
+    // And they are never listed, whatever came back.
     rows = newHostRows(events, found.records, []).filter(
       (row) => row.memberId !== viewerMeetupId,
     );
@@ -174,6 +181,23 @@ export async function readNewHosts(
     return { kind: 'ok', found, feedbackRead: false, rows };
   }
 }
+
+/** The `?result=` codes the Ask buttons on this page can come back with. */
+function pageNotice(code: unknown): SafeHtml | '' {
+  return typeof code === 'string' &&
+    (code.startsWith('feedback-') ||
+      code === 'not-leadership' ||
+      code === 'leadership-unavailable' ||
+      code === 'invalid')
+    ? resultNotice(code)
+    : '';
+}
+
+const NO_RECORDS: NewHosts = {
+  records: new Map(),
+  names: new Map(),
+  asOf: new Date(0),
+};
 
 const FILTERS = ['not-yet', 'no-answer'] as const;
 type Filter = (typeof FILTERS)[number];
@@ -307,18 +331,50 @@ export function registerNewHostRoutes(
     | 'newHosts'
     | 'feedback'
     | 'viewerMeetupId'
+    | 'hostingPathOn'
   >,
 ): void {
   router.get(DASHBOARD_PATHS.newHosts, (async (req, res) => {
     const { session } = dashboardLocals(res);
-    // Live, and first: for anyone else nothing below is read. A check that
-    // fails counts as not leadership.
+    // The flag before the role: switched off, the page is not found for
+    // everyone, and nothing else is asked.
+    if (!deps.hostingPathOn || !(await deps.hostingPathOn())) {
+      notFound(res);
+      return;
+    }
+    // Live, and before any read: for anyone else nothing below is read. A
+    // check that fails counts as not leadership.
     if ((await leadershipOf(deps.isLeadership, session.userId)) !== 'leader') {
       denied(res);
       return;
     }
     const now = deps.now();
-    const read = await readNewHosts(deps, session.userId, now);
+    let viewerMeetupId: string | undefined;
+    let read: NewHostsRead;
+    try {
+      viewerMeetupId = await deps.viewerMeetupId?.(session.userId);
+      read = { kind: 'ok', rows: [], found: NO_RECORDS, feedbackRead: true };
+    } catch (error: unknown) {
+      logger.warn(
+        `Viewer Meetup id read failed: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+      read = { kind: 'unavailable' };
+    }
+    if (read.kind === 'ok') {
+      // Without their own Meetup id the viewer could not be left out of
+      // the list, so there is no list, and nothing about anyone is read.
+      if (viewerMeetupId === undefined) {
+        dashboardPage(res, {
+          title: 'New hosts',
+          body: html`<div class="card">
+            <h1>New hosts</h1>
+            <p class="note">Link your Meetup account to see this page.</p>
+          </div>`,
+        });
+        return;
+      }
+      read = await readNewHosts(deps, viewerMeetupId, now);
+    }
     if (read.kind === 'off') {
       notFound(res);
       return;
@@ -365,8 +421,7 @@ export function registerNewHostRoutes(
     let list: SafeHtml;
     if (read.rows.length === 0) {
       list = html`<p class="muted">
-        Nobody has co-hosted in the last ${NEW_HOSTS_DAYS} days without hosting
-        on their own.
+        No New host has co-hosted in the last ${NEW_HOSTS_DAYS} days.
       </p>`;
     } else if (listed.length === 0) {
       list = html`<p class="muted">Nobody here right now.</p>`;
@@ -380,10 +435,11 @@ export function registerNewHostRoutes(
       body: html`<div class="nh-top">
           <h1>New hosts</h1>
           <p class="muted">
-            People who have co-hosted but not hosted on their own
+            People who have co-hosted fewer than ${NEW_HOST_UNTIL_HOSTED}
+            events, and none on their own
           </p>
         </div>
-        ${resultNotice((req.query as Record<string, unknown>).result)}
+        ${pageNotice((req.query as Record<string, unknown>).result)}
         ${filterChips(read, selected)}
         <div class="card">
           <h2>What their co-hosts said</h2>

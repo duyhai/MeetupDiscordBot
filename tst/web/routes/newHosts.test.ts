@@ -55,6 +55,8 @@ const ANN = '3131';
 const DEE = '5151';
 const FAY = '6161';
 const HOA = '7171';
+/** The leader looking at the page. */
+const LEE = '1010';
 const NAMES = new Map([
   [BEN, 'Sample Ben'],
   [GIL, 'Sample Gil'],
@@ -162,8 +164,13 @@ async function setup(
     newHosts?: 'off' | Error;
     feedback?: Partial<FeedbackAsk>[] | Error;
     rows?: EventRequest[] | Error;
-    viewerMeetupId?: string | Error;
+    /** The viewer's own Meetup id; null: none linked. */
+    viewerMeetupId?: string | null | Error;
     names?: Map<string, string>;
+    /** false: hosting-path is Off. */
+    flag?: boolean;
+    /** Records the reader hands back whoever was asked for. */
+    alwaysRecords?: string[];
   } = {},
 ) {
   const all =
@@ -191,7 +198,7 @@ async function setup(
         return undefined;
       }
       return {
-        records: recordsOf(all, ids),
+        records: recordsOf(all, [...ids, ...(options.alwaysRecords ?? [])]),
         names: options.names ?? NAMES,
         asOf: ago(1),
       };
@@ -224,8 +231,12 @@ async function setup(
     if (options.viewerMeetupId instanceof Error) {
       throw options.viewerMeetupId;
     }
-    return options.viewerMeetupId;
+    if (options.viewerMeetupId === null) {
+      return undefined;
+    }
+    return options.viewerMeetupId ?? LEE;
   });
+  const hostingPathOn = vi.fn(async () => options.flag ?? true);
   const { req } = await makeApp({
     now: () => PAGE_NOW.getTime(),
     protectedRoutes: (r) =>
@@ -238,6 +249,7 @@ async function setup(
           newHosts,
           feedback,
           viewerMeetupId,
+          hostingPathOn,
         }),
       }),
   });
@@ -259,6 +271,7 @@ async function setup(
     feedback,
     eventRequests,
     viewerMeetupId,
+    hostingPathOn,
     asks: memory.rows,
   };
 }
@@ -328,7 +341,7 @@ describe('the New hosts page', () => {
     const text = textOf(res.text);
     expect(text).toContain('New hosts');
     expect(text).toContain(
-      'People who have co-hosted but not hosted on their own',
+      'People who have co-hosted fewer than 3 events, and none on their own',
     );
     expect(text).toContain('What their co-hosts said');
     // Each person once, by their latest event: Ben (3 days), Cam (6), Gil (10), Ann (100).
@@ -421,7 +434,7 @@ describe('the New hosts page', () => {
     const res = await none.get(PAGE);
     expect(res.status).toBe(200);
     expect(textOf(res.text)).toContain(
-      'Nobody has co-hosted in the last 180 days without hosting on their own.',
+      'No New host has co-hosted in the last 180 days.',
     );
   });
 
@@ -476,8 +489,13 @@ describe('the New hosts page', () => {
     // The filters need the answers: no counts and no lists from a failed read.
     expect(text).toContain('All (4)');
     expect(text).not.toMatch(/Not yet \(|No answer \(/);
-    const filtered = await get(`${PAGE}?show=no-answer`);
-    expect(filtered.text.match(/class="nh-person"/g)).toHaveLength(4);
+    for (const show of ['no-answer', 'not-yet']) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const filtered = await get(`${PAGE}?show=${show}`);
+      expect(filtered.text.match(/class="nh-person"/g)).toHaveLength(4);
+      expect(filtered.text).not.toContain('Nobody here right now.');
+      expect(filtered.text).not.toContain('aria-current="page"><strong>Not');
+    }
   });
 
   it('is a 404 with the flag Off', async () => {
@@ -486,6 +504,101 @@ describe('the New hosts page', () => {
     expect(res.status).toBe(404);
     expect(res.text).not.toMatch(/Sample (Ben|Gil|Cam|Ann)/);
     expect(feedback).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a leader', true],
+    ['a moderator', false],
+    ['someone whose role cannot be checked', new Error('discord down')],
+  ])(
+    'asks the flag first: Off is a 404 for %s, with no other read, even when the reads would fail',
+    async (_who, leader) => {
+      const made = await setup({
+        flag: false,
+        leader,
+        events: new Error('snapshot down'),
+        viewerMeetupId: new Error('db down'),
+      });
+      for (const path of [PAGE, `${PAGE}?show=not-yet`]) {
+        // eslint-disable-next-line no-await-in-loop -- in order
+        const res = await made.get(path);
+        expect(res.status).toBe(404);
+        expect(res.text).not.toContain(DENIED);
+        expect(res.text).not.toContain(UNREADABLE);
+      }
+      const asked = await made.post(ASK, {
+        event: tea.eventId,
+        about: CAM,
+        asked: DEE,
+        from: 'new-hosts',
+      });
+      expect(asked.status).toBe(404);
+      expect(made.hostingPathOn).toHaveBeenCalled();
+      [
+        made.recentEvents,
+        made.newHosts,
+        made.feedback,
+        made.eventRequests,
+        made.viewerMeetupId,
+      ].forEach((read) => expect(read).not.toHaveBeenCalled());
+    },
+  );
+
+  it('shows a leader with no linked Meetup account no list, and reads nothing about anyone', async () => {
+    const made = await setup({ viewerMeetupId: null });
+    for (const path of [PAGE, `${PAGE}?show=no-answer`]) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const res = await made.get(path);
+      expect(res.status).toBe(200);
+      expect(textOf(res.text)).toContain(
+        'Link your Meetup account to see this page.',
+      );
+      expect(res.text).not.toContain('class="nh-person"');
+      expect(res.text).not.toMatch(/Sample (Ben|Gil|Cam|Ann|Dee|Fay|Hoa)/);
+      expect(res.text).not.toMatch(/All \(|co-hosts said/);
+    }
+    [
+      made.recentEvents,
+      made.newHosts,
+      made.feedback,
+      made.eventRequests,
+    ].forEach((read) => expect(read).not.toHaveBeenCalled());
+  });
+
+  it('leaves the viewer out of what it asks the records for', async () => {
+    const { get, newHosts } = await setup({ viewerMeetupId: BEN });
+    await get(PAGE);
+    expect(newHosts).toHaveBeenCalledTimes(1);
+    expect(newHosts.mock.calls[0][0]).not.toContain(BEN);
+    expect(newHosts.mock.calls[0][0]).toContain(GIL);
+  });
+
+  it('leaves the viewer off the list even when a record for them comes back', async () => {
+    const { get, feedback } = await setup({
+      viewerMeetupId: BEN,
+      alwaysRecords: [BEN],
+    });
+    const about = vi.spyOn(await feedback(), 'about');
+    const res = await get(PAGE);
+    expect(res.text.match(/class="nh-person"/g)).toHaveLength(3);
+    expect(personOf(res.text, 'Sample Ben')).toBeUndefined();
+    expect(res.text).not.toContain('Ran check-in alone.');
+    about.mock.calls.forEach(([ids]) => expect(ids).not.toContain(BEN));
+  });
+
+  it('shows a notice only for a code this page can come back with', async () => {
+    const { get } = await setup();
+    const own = await get(`${PAGE}?result=feedback-too-soon`);
+    expect(own.text).toContain('They were already asked today.');
+    const refused = await get(`${PAGE}?result=not-leadership`);
+    expect(refused.text).toContain('class="note attn"');
+    // The queue's own codes say nothing here.
+    for (const code of ['published', 'denied', 'resolved', 'nonsense']) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const other = await get(`${PAGE}?result=${code}`);
+      expect(other.status).toBe(200);
+      expect(other.text).not.toMatch(/class="note (info|attn)"/);
+    }
   });
 
   it('never lists the viewer, or reads what was said about them', async () => {

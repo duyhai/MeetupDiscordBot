@@ -24,10 +24,10 @@ import type { HomeReportsView } from '../dashboardRouter.js';
 import type { EventRequest } from '../../lib/repositories/postgresEventRequestRepository.js';
 import { SafeHtml, html, localUrl, memberText } from '../html.js';
 import { pacificDateTime, zeroNoShowNote } from '../pageKit.js';
+import type { StaffRole } from '../../lib/hosts/eligibility.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
 import { collapsible } from '../ui/index.js';
 import { whenLabel } from './hostRequests.js';
-import { readNewHosts } from './newHosts.js';
 import { leadershipOf } from './workspaceActions.js';
 import { identityChangesTable, isListRow } from './identity.js';
 import { wrappedBackfillCard } from './wrappedBackfill.js';
@@ -243,105 +243,150 @@ function hostRequestsSection(pending: EventRequest[] | undefined): {
 export const NEW_ANSWER_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/** What Home is told about who is looking. */
+export interface HomeViewer {
+  userId: string;
+  /**
+   * The roles kept in their session: only a reason not to ask Discord. The
+   * live check below still decides.
+   */
+  staffRoles?: readonly StaffRole[];
+}
+
+const needsYou = (row: SafeHtml): SafeHtml =>
+  html`<div class="card needs-you">
+    <h2>Needs you</h2>
+    <ul class="needs-list">
+      ${row}
+    </ul>
+  </div>`;
+
+const answersUnread = (): SafeHtml =>
+  needsYou(
+    html`<li class="needs-row">
+      <span class="muted"
+        >New answers about co-hosts can't be read right now.</span
+      >
+    </li>`,
+  );
+
 /**
  * Leadership's "Needs you" card: how many answers about co-hosts came in
  * this week and who they are about, with the way to the New hosts page.
- * Never what was said. '' for anyone else (nothing is read for them), with
- * the feature off, and with no new answer. A failed read says so.
+ * Never what was said, never an answer about the viewer or one they gave.
+ *
+ * '' with the feature off (asked first; nothing else is read then), for
+ * anyone whose session is not leadership (Discord is not asked), for a
+ * leader the live check turns down, for one with no Meetup id of their own,
+ * and with no new answer. Once the viewer is known to be a leader, a failed
+ * or slow read says so. Never rejects.
  */
 async function newAnswersCard(
   deps: Pick<
     DashboardPageDeps,
     | 'now'
     | 'isLeadership'
-    | 'recentEvents'
-    | 'newHosts'
-    | 'feedback'
+    | 'hostingPathOn'
+    | 'newAnswers'
+    | 'memberNames'
     | 'viewerMeetupId'
   >,
-  viewer: { userId: string } | undefined,
+  viewer: HomeViewer | undefined,
+  deadline: Promise<typeof TIMED_OUT>,
 ): Promise<SafeHtml | ''> {
-  if (
-    viewer === undefined ||
-    !deps.recentEvents ||
-    !deps.newHosts ||
-    !deps.feedback
-  ) {
+  const { hostingPathOn, newAnswers } = deps;
+  if (viewer === undefined || !hostingPathOn || !newAnswers) {
     return '';
   }
-  // Live, and first. A check that fails counts as not leadership.
-  if ((await leadershipOf(deps.isLeadership, viewer.userId)) !== 'leader') {
+  try {
+    const leader = await Promise.race([
+      (async () =>
+        (await hostingPathOn()) &&
+        viewer.staffRoles?.includes('leadership') === true &&
+        // Live. A check that fails counts as not leadership.
+        (await leadershipOf(deps.isLeadership, viewer.userId)) === 'leader')(),
+      deadline,
+    ]);
+    if (leader !== true) {
+      return '';
+    }
+  } catch {
     return '';
   }
   const now = deps.now();
-  const read = await readNewHosts(deps, viewer.userId, now);
-  if (read.kind === 'off') {
-    return '';
-  }
-  const card = (row: SafeHtml) =>
-    html`<div class="card needs-you">
-      <h2>Needs you</h2>
-      <ul class="needs-list">
-        ${row}
-      </ul>
-    </div>`;
-  if (read.kind === 'unavailable' || !read.feedbackRead) {
-    return card(
+  const read = (async (): Promise<SafeHtml | ''> => {
+    // Without their own Meetup id their own answers could not be left out.
+    const own = await deps.viewerMeetupId?.(viewer.userId);
+    if (own === undefined) {
+      return '';
+    }
+    const answers = (
+      await newAnswers(new Date(now.getTime() - NEW_ANSWER_DAYS * DAY_MS))
+    ).filter((ask) => ask.aboutId !== own && ask.askedId !== own);
+    if (answers.length === 0) {
+      return '';
+    }
+    const people = [...new Set(answers.map((ask) => ask.aboutId))];
+    // The names are extra: without them the row still counts.
+    let names: Map<string, string> | undefined;
+    try {
+      names = await deps.memberNames?.();
+    } catch {
+      names = undefined;
+    }
+    const SHOWN = 2;
+    const shown = people
+      .map((id) => names?.get(id))
+      .filter((name): name is string => name !== undefined)
+      .slice(0, SHOWN)
+      .map((name) => memberText(name));
+    const more = people.length - shown.length;
+    let who: SafeHtml;
+    if (shown.length === 0) {
+      who = html`This week`;
+    } else if (more === 0) {
+      who = html`${shown.map((name, i) => html`${i === 0 ? '' : ' and '}${name}`)}
+      · this week`;
+    } else {
+      who = html`${shown.map((name, i) => html`${i === 0 ? '' : ', '}${name}`)}
+      and ${more} more · this week`;
+    }
+    return needsYou(
       html`<li class="needs-row">
-        <span class="muted"
-          >New answers about co-hosts can't be read right now.</span
+        <span class="needs-dot" aria-hidden="true"></span>
+        <div class="needs-what">
+          <strong
+            >${
+              answers.length === 1
+                ? '1 new answer about a co-host'
+                : `${answers.length} new answers about co-hosts`
+            }</strong
+          >
+          <span class="muted">${who}</span>
+        </div>
+        <a
+          class="button ghost"
+          href="${localUrl(dashboardPath(DASHBOARD_PATHS.newHosts))}"
+          >Read</a
         >
       </li>`,
     );
+  })();
+  try {
+    const result = await Promise.race([read, deadline]);
+    if (result === TIMED_OUT) {
+      // The read may still fail later: nobody is waiting for it.
+      read.catch(() => undefined);
+      logger.warn('Dashboard home new answers timed out');
+      return answersUnread();
+    }
+    return result;
+  } catch (error: unknown) {
+    logger.warn(
+      `Dashboard home new answers failed: ${error instanceof Error ? error.name : 'Error'}`,
+    );
+    return answersUnread();
   }
-  const since = now.getTime() - NEW_ANSWER_DAYS * DAY_MS;
-  const fresh = read.rows
-    .map((row) => ({
-      memberId: row.memberId,
-      answers: row.asks.filter(
-        (ask) =>
-          ask.answer !== null &&
-          ask.answeredAt !== null &&
-          ask.answeredAt.getTime() > since,
-      ).length,
-    }))
-    .filter((row) => row.answers > 0);
-  const count = fresh.reduce((n, row) => n + row.answers, 0);
-  if (count === 0) {
-    return '';
-  }
-  const names = fresh.map((row) =>
-    memberText(read.found.names.get(row.memberId) ?? 'A member'),
-  );
-  const SHOWN = 2;
-  const more = names.length - SHOWN;
-  const who =
-    names.length <= SHOWN
-      ? html`${names.map((name, i) => html`${i === 0 ? '' : ' and '}${name}`)}`
-      : html`${names
-          .slice(0, SHOWN)
-          .map((name, i) => html`${i === 0 ? '' : ', '}${name}`)}
-        and ${more} more`;
-  return card(
-    html`<li class="needs-row">
-      <span class="needs-dot" aria-hidden="true"></span>
-      <div class="needs-what">
-        <strong
-          >${
-            count === 1
-              ? '1 new answer about a co-host'
-              : `${count} new answers about co-hosts`
-          }</strong
-        >
-        <span class="muted">${who} · this week</span>
-      </div>
-      <a
-        class="button ghost"
-        href="${localUrl(dashboardPath(DASHBOARD_PATHS.newHosts))}"
-        >Read</a
-      >
-    </li>`,
-  );
 }
 
 /** The latest identity changes, inline: at most IDENTITY_SHOWN rows, newest first. */
@@ -435,13 +480,13 @@ export async function renderHomeReports(
     | 'workspace'
     | 'eventRequests'
     | 'isLeadership'
-    | 'recentEvents'
-    | 'newHosts'
-    | 'feedback'
+    | 'hostingPathOn'
+    | 'newAnswers'
+    | 'memberNames'
     | 'viewerMeetupId'
   >,
   /** The signed-in staff member; left out, nothing for leadership is shown. */
-  viewer?: { userId: string },
+  viewer?: HomeViewer,
 ): Promise<SafeHtml> {
   const { deadline, stop } = startDeadline();
   try {
@@ -493,11 +538,7 @@ export async function renderHomeReports(
       deadline,
       () => identityCard(deps),
     );
-    const answersRead: Promise<SafeHtml | '' | undefined> = part(
-      'new answers',
-      deadline,
-      () => newAnswersCard(deps, viewer),
-    );
+    const answersRead = newAnswersCard(deps, viewer, deadline);
     const [workspace, reports, pending, identity, answers] = await Promise.all([
       workspaceRead,
       reportsRead,
@@ -539,7 +580,7 @@ export async function renderHomeReports(
         <h2>Identity changes</h2>
         ${UNAVAILABLE}
       </div>`;
-    return html`${answers ?? ''}${overview}${identityHtml}`;
+    return html`${answers}${overview}${identityHtml}`;
   } catch (error) {
     logger.warn(
       `Dashboard home reports failed: ${error instanceof Error ? error.name : 'Error'}`,

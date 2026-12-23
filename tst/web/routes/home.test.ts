@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { WorkspaceStatus } from '../../../src/lib/workspace/types.js';
-import { isNewHost } from '../../../src/lib/hostingPath/newHost.js';
 import type { FeedbackAsk } from '../../../src/lib/repositories/postgresFeedbackRepository.js';
 import { memoryFeedbackStore } from '../../lib/hostingPath/feedbackFakes.js';
 
@@ -751,36 +750,27 @@ describe('Home page integration', () => {
 describe('new answers about co-hosts, for leadership', () => {
   const DAY = 24 * 60 * 60 * 1000;
   const ago = (days: number) => new Date(PAGE_NOW.getTime() - days * DAY);
-  const VIEWER = { userId: '123456789012345678' };
-  const hosted = (eventId: string, days: number, hostIds: string[]) => ({
-    eventId,
-    title: `Sample night ${eventId}`,
-    dateTime: ago(days).toISOString(),
-    hostIds,
-  });
-  // Ben (4242) and Ann (3131) co-hosted with Dee (5151), who has hosted alone.
-  const events = [
-    hosted('900', 3, ['4242', '5151']),
-    hosted('800', 9, ['3131', '5151']),
-    hosted('700', 30, ['4242', '5151']),
-  ];
-  const all = [...events, hosted('100', 300, ['5151'])];
+  const LEADER = {
+    userId: '123456789012345678',
+    staffRoles: ['leadership' as const],
+  };
   const answer = (
     aboutId: string,
     eventId: string,
-    days: number | null,
+    answeredAt: Date | null,
+    askedId = '5151',
   ): Partial<FeedbackAsk> => ({
     eventId,
     aboutId,
-    askedId: '5151',
+    askedId,
     eventAt: ago(10),
     closesAt: new Date(PAGE_NOW.getTime() + 4 * DAY),
-    ...(days === null
+    ...(answeredAt === null
       ? {}
       : {
           answer: 'not-yet',
           privateNote: 'PRIVATE words',
-          answeredAt: ago(days),
+          answeredAt,
           version: 2,
         }),
   });
@@ -788,9 +778,11 @@ describe('new answers about co-hosts, for leadership', () => {
   function leaderDeps(
     options: {
       leader?: boolean | Error;
-      asks?: Partial<FeedbackAsk>[] | Error;
-      newHosts?: 'off' | Error;
-      viewerMeetupId?: string | Error;
+      asks?: Partial<FeedbackAsk>[] | Error | 'never';
+      flag?: boolean;
+      names?: Error;
+      /** null: none linked. */
+      viewerMeetupId?: string | null | Error;
     } = {},
   ) {
     const isLeadership = vi.fn(async () => {
@@ -799,57 +791,58 @@ describe('new answers about co-hosts, for leadership', () => {
       }
       return options.leader ?? true;
     });
-    const recentEvents = vi.fn(async (since: Date) =>
-      events.filter((e) => new Date(e.dateTime) >= since),
-    );
-    const newHosts = vi.fn(async (ids: string[]) => {
-      if (options.newHosts instanceof Error) {
-        throw options.newHosts;
+    const hostingPathOn = vi.fn(async () => options.flag ?? true);
+    const memberNames = vi.fn(async () => {
+      if (options.names) {
+        throw options.names;
       }
-      if (options.newHosts === 'off') {
-        return undefined;
-      }
-      return {
-        records: new Map(
-          ids.map((id) => {
-            const theirs = all.filter((e) => e.hostIds.includes(id));
-            return [id, { newHost: isNewHost(id, theirs), hosted: theirs }];
-          }),
-        ),
-        names: new Map([
-          ['4242', 'Sample Ben'],
-          ['3131', 'Sample Ann'],
-        ]),
-        asOf: ago(1),
-      };
+      return new Map([
+        ['4242', 'Sample Ben'],
+        ['3131', 'Sample Ann'],
+        ['8181', 'Sample Gil'],
+      ]);
     });
     const memory = memoryFeedbackStore(
       ago(60),
-      options.asks instanceof Error ? [] : (options.asks ?? []),
+      Array.isArray(options.asks) ? options.asks : [],
     );
-    const feedback = vi.fn(async () => {
+    const newAnswers = vi.fn(async (since: Date) => {
       if (options.asks instanceof Error) {
         throw options.asks;
       }
-      return memory.store;
+      if (options.asks === 'never') {
+        return new Promise<never>(() => {});
+      }
+      return memory.store.answeredSince(since);
     });
     const viewerMeetupId = vi.fn(async () => {
       if (options.viewerMeetupId instanceof Error) {
         throw options.viewerMeetupId;
       }
-      return options.viewerMeetupId;
+      return options.viewerMeetupId === null
+        ? undefined
+        : (options.viewerMeetupId ?? '1010');
+    });
+    // Home must not pull hosting history: these fail the test if asked.
+    const recentEvents = vi.fn(async () => {
+      throw new Error('Home read the events');
+    });
+    const newHosts = vi.fn(async () => {
+      throw new Error('Home read the hosting records');
     });
     return {
       isLeadership,
+      hostingPathOn,
+      memberNames,
+      newAnswers,
+      viewerMeetupId,
       recentEvents,
       newHosts,
-      feedback,
-      viewerMeetupId,
     };
   }
   const page = async (
     options: Parameters<typeof leaderDeps>[0] = {},
-    viewer: { userId: string } | undefined = VIEWER,
+    viewer: Parameters<typeof renderHomeReports>[1] = LEADER,
   ) => {
     const extra = leaderDeps(options);
     const out = (await renderHomeReports(deps(extra), viewer)).value
@@ -858,14 +851,23 @@ describe('new answers about co-hosts, for leadership', () => {
     return { out, ...extra };
   };
   const ROW = /new answers? about/;
+  const UNREAD = "New answers about co-hosts can't be read right now.";
+  const reads = (made: ReturnType<typeof leaderDeps>) => [
+    made.isLeadership,
+    made.memberNames,
+    made.newAnswers,
+    made.viewerMeetupId,
+    made.recentEvents,
+    made.newHosts,
+  ];
 
   it('counts the answers from the last 7 days, names who they are about, and links to the page', async () => {
-    const { out } = await page({
+    const { out, recentEvents, newHosts } = await page({
       asks: [
-        answer('4242', '900', 1),
-        answer('3131', '800', 6),
+        answer('4242', '900', ago(1)),
+        answer('3131', '800', ago(6)),
         // Too old, and not answered: neither is new.
-        answer('4242', '700', 8),
+        answer('4242', '700', ago(8)),
         answer('3131', '900', null),
       ],
     });
@@ -879,80 +881,182 @@ describe('new answers about co-hosts, for leadership', () => {
     );
     // Home never carries what was said.
     expect(out).not.toMatch(/PRIVATE|Not yet/);
-    // First on the page.
     expect(out.indexOf('Needs you')).toBeLessThan(
       out.indexOf('This month and last'),
     );
+    // Only the answers: no hosting history for a count.
+    expect(recentEvents).not.toHaveBeenCalled();
+    expect(newHosts).not.toHaveBeenCalled();
+  });
+
+  it('is new for 7 days: counted just inside, not at 7 days exactly, not after', async () => {
+    const week = 7 * DAY;
+    const at = (ms: number) => new Date(PAGE_NOW.getTime() - ms);
+    const inside = await page({ asks: [answer('4242', '900', at(week - 1))] });
+    expect(inside.out).toContain('1 new answer about a co-host');
+    const edge = await page({ asks: [answer('4242', '900', at(week))] });
+    expect(edge.out).not.toMatch(ROW);
+    const after = await page({
+      asks: [answer('4242', '900', at(week + DAY / 2))],
+    });
+    expect(after.out).not.toMatch(ROW);
   });
 
   it('says one answer in the singular, and how many more people', async () => {
-    const one = await page({ asks: [answer('4242', '900', 1)] });
+    const one = await page({ asks: [answer('4242', '900', ago(1))] });
     expect(one.out).toContain('1 new answer about a co-host');
     expect(one.out).toContain('<bdi>Sample Ben</bdi> · this week');
     const same = await page({
-      asks: [answer('4242', '900', 1), answer('4242', '700', 2)],
+      asks: [
+        answer('4242', '900', ago(1)),
+        answer('4242', '700', ago(2), '6161'),
+      ],
     });
     expect(same.out).toContain('2 new answers about co-hosts');
     expect(same.out).toContain('<bdi>Sample Ben</bdi> · this week');
+    const three = await page({
+      asks: [
+        answer('4242', '900', ago(1)),
+        answer('3131', '800', ago(2)),
+        answer('8181', '700', ago(3)),
+      ],
+    });
+    expect(three.out).toContain('3 new answers about co-hosts');
+    expect(three.out).toMatch(/and 1 more · this week/);
+  });
+
+  it('leaves the names out when they cannot be read', async () => {
+    const { out } = await page({
+      asks: [answer('4242', '900', ago(1))],
+      names: new Error('db down'),
+    });
+    expect(out).toContain('1 new answer about a co-host');
+    expect(out).not.toContain('Sample Ben');
+    expect(out).toContain('This week');
   });
 
   it('shows no card with no new answer', async () => {
-    const { out } = await page({ asks: [answer('4242', '700', 8)] });
+    const { out } = await page({ asks: [answer('4242', '700', ago(8))] });
     expect(out).not.toContain('Needs you');
     expect(out).not.toMatch(ROW);
     expect(out).toContain('This month and last');
   });
 
+  it('asks the flag first: Off shows nothing and reads nothing, whoever asks', async () => {
+    const made = await page({
+      flag: false,
+      asks: new Error('db down'),
+      viewerMeetupId: new Error('db down'),
+    });
+    expect(made.out).not.toContain('Needs you');
+    expect(made.out).not.toContain(UNREAD);
+    expect(made.hostingPathOn).toHaveBeenCalled();
+    reads(made).forEach((read) => expect(read).not.toHaveBeenCalled());
+  });
+
+  it('never asks Discord about someone whose session is not leadership', async () => {
+    for (const staffRoles of [['moderator' as const], [], undefined]) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const made = await page(
+        { asks: [answer('4242', '900', ago(1))] },
+        { userId: LEADER.userId, staffRoles },
+      );
+      expect(made.out).not.toContain('Needs you');
+      expect(made.out).not.toMatch(ROW);
+      reads(made).forEach((read) => expect(read).not.toHaveBeenCalled());
+    }
+  });
+
   it.each([
-    ['a moderator', false],
-    ['someone whose role cannot be checked', new Error('discord down')],
-  ])('shows %s nothing, and reads nothing', async (_who, leader) => {
-    const { out, recentEvents, newHosts, feedback, viewerMeetupId } =
-      await page({ leader, asks: [answer('4242', '900', 1)] });
-    expect(out).not.toContain('Needs you');
+    ['is no longer in leadership', false],
+    ['cannot be checked', new Error('discord down')],
+  ])(
+    'checks live: a leadership session that %s sees nothing, and nothing is read',
+    async (_what, leader) => {
+      const made = await page({
+        leader,
+        asks: [answer('4242', '900', ago(1))],
+      });
+      expect(made.out).not.toContain('Needs you');
+      expect(made.out).not.toMatch(ROW);
+      expect(made.out).not.toContain('Sample Ben');
+      expect(made.isLeadership).toHaveBeenCalledTimes(1);
+      [made.newAnswers, made.memberNames, made.viewerMeetupId].forEach((read) =>
+        expect(read).not.toHaveBeenCalled(),
+      );
+    },
+  );
+
+  it('shows nothing without a viewer', async () => {
+    const made = leaderDeps({ asks: [answer('4242', '900', ago(1))] });
+    const out = (await renderHomeReports(deps(made))).value;
     expect(out).not.toMatch(ROW);
-    expect(out).not.toContain('Sample Ben');
-    expect(out).toContain('This month and last');
-    [recentEvents, newHosts, feedback, viewerMeetupId].forEach((read) =>
-      expect(read).not.toHaveBeenCalled(),
-    );
+    reads(made).forEach((read) => expect(read).not.toHaveBeenCalled());
   });
 
-  it('shows nothing without a viewer, or with the flag Off', async () => {
-    const asks = [answer('4242', '900', 1)];
-    const anonymous = await renderHomeReports(deps(leaderDeps({ asks })));
-    expect(anonymous.value).not.toMatch(ROW);
-    const off = await page({ asks, newHosts: 'off' });
-    expect(off.out).not.toMatch(ROW);
-    expect(off.out).not.toContain('Needs you');
-    expect(off.feedback).not.toHaveBeenCalled();
+  it('shows a leader with no linked Meetup account nothing, and reads no answers', async () => {
+    const made = await page({
+      asks: [answer('4242', '900', ago(1))],
+      viewerMeetupId: null,
+    });
+    expect(made.out).not.toContain('Needs you');
+    expect(made.out).not.toMatch(ROW);
+    expect(made.newAnswers).not.toHaveBeenCalled();
   });
 
   it.each([
-    ['the hosting records', { newHosts: new Error('stale') }],
     ['the answers', { asks: new Error('db down') }],
     ["the viewer's own id", { viewerMeetupId: new Error('db down') }],
-  ])("says it can't be read when %s fail, never 0", async (_what, options) => {
-    const { out } = await page(options);
-    expect(out).toContain(
-      "New answers about co-hosts can't be read right now.",
-    );
-    expect(out).not.toMatch(/\d new answer/);
-    expect(out).toContain('This month and last');
+  ] as const)(
+    "says it can't be read when %s fail, never 0",
+    async (_what, options) => {
+      const { out } = await page(options);
+      expect(out).toContain(UNREAD);
+      expect(out).not.toMatch(/\d new answer/);
+      expect(out).toContain('This month and last');
+    },
+  );
+
+  it("says it can't be read when the answers time out, like a failure", async () => {
+    vi.useFakeTimers();
+    try {
+      const made = leaderDeps({ asks: 'never' });
+      let out = '';
+      const pending = renderHomeReports(deps(made), LEADER).then((v) => {
+        out = v.value;
+      });
+      await vi.advanceTimersByTimeAsync(HOME_REPORTS_DEADLINE_MS);
+      await pending;
+      expect(out).toContain('Needs you');
+      expect(out).toContain(UNREAD);
+      expect(out).toContain('This month and last');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it('never counts an answer about the viewer', async () => {
-    const { out } = await page({
-      asks: [answer('4242', '900', 1)],
+  it('never counts an answer about the viewer, or one the viewer gave', async () => {
+    const about = await page({
+      asks: [answer('4242', '900', ago(1))],
       viewerMeetupId: '4242',
     });
-    expect(out).not.toMatch(ROW);
-    expect(out).not.toContain('Sample Ben');
+    expect(about.out).not.toMatch(ROW);
+    expect(about.out).not.toContain('Sample Ben');
+    const gave = await page({
+      asks: [
+        answer('4242', '900', ago(1), '1010'),
+        answer('3131', '800', ago(2)),
+      ],
+    });
+    expect(gave.out).toContain('1 new answer about a co-host');
+    expect(gave.out).toContain('<bdi>Sample Ann</bdi> · this week');
+    expect(gave.out).not.toContain('Sample Ben');
   });
 
-  it('is asked for with the signed-in staff member', async () => {
-    const homeReports = vi.fn(async (_viewer?: { userId: string }) =>
-      renderHomeReports(deps()),
+  it('is asked for with the signed-in staff member and their session roles', async () => {
+    const homeReports = vi.fn(
+      async (_viewer?: Parameters<typeof renderHomeReports>[1]) =>
+        renderHomeReports(deps()),
     );
     const { req } = await makeApp({
       now: () => PAGE_NOW.getTime(),
@@ -961,6 +1065,8 @@ describe('new answers about co-hosts, for leadership', () => {
     const cookie = await signIn(req);
     await req.get('/dashboard/').set('Cookie', cookie);
     expect(homeReports).toHaveBeenCalledTimes(1);
-    expect(homeReports.mock.calls[0][0]?.userId).toMatch(/^\d{17,20}$/);
+    const viewer = homeReports.mock.calls[0][0];
+    expect(viewer?.userId).toMatch(/^\d{17,20}$/);
+    expect(viewer).toHaveProperty('staffRoles');
   });
 });

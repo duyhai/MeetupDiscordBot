@@ -990,6 +990,9 @@ export function emptyNewHostsDeps(now: () => Date = () => PAGE_NOW) {
       asOf: now(),
     }),
     feedback: async () => memoryFeedbackStore(new Date(0)).store,
+    hostingPathOn: async () => true,
+    // A made-up Meetup id of the viewer's own.
+    viewerMeetupId: async () => '1010',
   };
 }
 
