@@ -5,7 +5,7 @@ import {
   PostgresFeatureFlagRepository,
   StoredFlag,
 } from '../repositories/postgresFeatureFlagRepository.js';
-import { FeatureKey, isInAudience } from './flags.js';
+import { FeatureKey, isBuilt, isInAudience } from './flags.js';
 
 const logger = new Logger({ name: 'features' });
 
@@ -61,6 +61,11 @@ export function featureService(
 
   return {
     async enabled(key, who) {
+      // Not built: nobody, at any stored stage, and the store is not asked
+      // (the testers list below must not let anyone in either).
+      if (!isBuilt(key)) {
+        return false;
+      }
       try {
         return await withDeadline(deadlineMs, async () => {
           const flag = await flagOf(key);

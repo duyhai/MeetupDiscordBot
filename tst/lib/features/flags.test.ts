@@ -1,11 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   FEATURES,
+  FLAG_STAGES,
   FlagStage,
   FlagState,
   Viewer,
   bucketOf,
+  isBuilt,
   isInAudience,
 } from '../../../src/lib/features/flags.js';
 
@@ -66,6 +68,58 @@ describe('feature flag audience', () => {
     expect(FEATURES['event-fees'].built).toBe(false);
     const key: string = 'event-fees' satisfies keyof typeof FEATURES;
     expect(key).not.toBe('testers');
+  });
+
+  describe('a feature that is not built is dark by itself', () => {
+    const info = FEATURES['hosting-path'] as { built: boolean };
+    afterEach(() => {
+      info.built = true;
+    });
+
+    it('nobody is in its audience at any stored stage', () => {
+      info.built = false;
+      for (const stage of FLAG_STAGES) {
+        for (const leadership of [true, false]) {
+          for (const betaTester of [true, false]) {
+            expect(
+              isInAudience(
+                'hosting-path',
+                { stage, percent: 100 },
+                { meetupMemberId: '4242', leadership, betaTester },
+              ),
+            ).toBe(false);
+          }
+        }
+      }
+      expect(isBuilt('hosting-path')).toBe(false);
+      // The control: built again, the same stored stage lets people in.
+      info.built = true;
+      expect(
+        isInAudience(
+          'hosting-path',
+          { stage: 'on', percent: 0 },
+          { meetupMemberId: '4242', leadership: false, betaTester: false },
+        ),
+      ).toBe(true);
+    });
+
+    it('event fees, as it stands: On is stored, nobody sees it', () => {
+      expect(isBuilt('event-fees')).toBe(false);
+      expect(
+        isInAudience(
+          'event-fees',
+          { stage: 'on', percent: 100 },
+          { meetupMemberId: '4242', leadership: true, betaTester: true },
+        ),
+      ).toBe(false);
+    });
+
+    it('every other feature is built, so this changes nothing for them', () => {
+      const unbuilt = (
+        Object.keys(FEATURES) as (keyof typeof FEATURES)[]
+      ).filter((key) => !isBuilt(key));
+      expect(unbuilt).toEqual(['event-fees']);
+    });
   });
 
   it('a percentage left on another stage lets nobody in', () => {

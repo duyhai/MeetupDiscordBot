@@ -435,6 +435,20 @@ export interface GetEventForAnnounceResponse {
   } | null;
 }
 
+/** As Meetup sends it: nothing here is trusted until meetupFeeRsvps reads it. */
+export interface GetEventForFeesResponse {
+  event: {
+    id?: unknown;
+    title?: unknown;
+    eventUrl?: unknown;
+    dateTime?: unknown;
+    status?: unknown;
+    group?: { id?: unknown } | null;
+    eventHosts?:
+      ({ member?: { id?: unknown; name?: unknown } | null } | null)[] | null;
+  } | null;
+}
+
 export interface GetEventForHostsResponse {
   event: {
     id: string;
@@ -519,6 +533,20 @@ export interface SnapshotEventNode {
   waitlist?: { totalCount?: unknown } | null;
   eventType?: unknown;
   venue?: { lat?: unknown; lon?: unknown; city?: unknown } | null;
+}
+
+/** As Meetup sends it: nothing here is trusted until meetupFeeRsvps reads it. */
+export interface FeeRsvpNode {
+  status?: unknown;
+  guestsCount?: unknown;
+  member?: { id?: unknown; name?: unknown } | null;
+}
+
+export interface GetEventRsvpsForFeesResponse {
+  event: {
+    id: string;
+    rsvps: PaginatedData<FeeRsvpNode | null>;
+  } | null;
 }
 
 export interface SnapshotRsvpNode {
