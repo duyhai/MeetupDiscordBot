@@ -214,6 +214,40 @@ const codes = (...list: string[]) => {
       });
     });
 
+    it('a fee write that fails after the handle write leaves no handle behind', async () => {
+      // The handles are written first, inside the transaction. Each of
+      // these fails at the fee write that follows.
+      await repo.setFee(fee(), HOST);
+      // 1. Another host's fee: refused after their handles were written.
+      await expect(
+        repo.setFee(fee({ hostMemberId: OTHER_HOST }), OTHER_HOST, {
+          venmo: 'other-host',
+          zelle: 'other@sample.example',
+        }),
+      ).rejects.toThrow(FeeOwnerError);
+      expect(await repo.handlesOf(OTHER_HOST)).toEqual({});
+      expect(
+        (await pool.query('SELECT 1 FROM host_pay_handles')).rowCount,
+      ).toBe(0);
+      // 2. Terms the table refuses (its own check, past the form's).
+      await expect(
+        repo.setFee(fee({ meetupEventId: '312000009', amountCents: 0 }), HOST, {
+          venmo: 'sample-dee',
+        }),
+      ).rejects.toThrow();
+      expect(await repo.handlesOf(HOST)).toEqual({});
+      expect(await repo.feeForEvent('312000009')).toBeUndefined();
+      // 3. A host who already has handles keeps exactly those.
+      await repo.saveHandles(HOST, { paypal: 'sampledee' });
+      await expect(
+        repo.setFee(fee({ meetupEventId: '312000009', amountCents: 0 }), HOST, {
+          venmo: 'sample-dee',
+          paypal: 'changed',
+        }),
+      ).rejects.toThrow();
+      expect(await repo.handlesOf(HOST)).toEqual({ paypal: 'sampledee' });
+    });
+
     it('two hosts saving the first fee for one event at once: one owns it, the other is refused', async () => {
       for (let round = 0; round < 5; round += 1) {
         const meetupEventId = String(312000100 + round);
@@ -379,6 +413,72 @@ const codes = (...list: string[]) => {
         /code/,
       );
       expect(await repo.paymentsOf(made.id)).toHaveLength(1);
+    });
+
+    it('an attendee says they paid, and takes it back, each with a trail row', async () => {
+      const made = await repo.setFee(fee(), HOST);
+      expect(await repo.paymentOf(made.id, ANN)).toBeUndefined();
+      // No row yet: nothing to say.
+      expect(await repo.sayPaid(made.id, ANN, 'venmo')).toBe('none');
+      const opened = await repo.openPayment(made.id, ANN, 1);
+      expect(await repo.unsay(made.id, ANN)).toBe('already');
+      expect(await repo.sayPaid(made.id, ANN, 'venmo')).toBe('said');
+      const said = await repo.paymentOf(made.id, ANN);
+      expect(said).toMatchObject({
+        code: opened.code,
+        state: 'says_paid',
+        method: 'venmo',
+        settledAt: null,
+      });
+      expect(said?.saidAt).toBeInstanceOf(Date);
+      // Twice is once.
+      expect(await repo.sayPaid(made.id, ANN, 'zelle')).toBe('already');
+      expect((await repo.paymentOf(made.id, ANN))?.method).toBe('venmo');
+      expect(await repo.unsay(made.id, ANN)).toBe('unsaid');
+      expect(await repo.paymentOf(made.id, ANN)).toMatchObject({
+        state: 'unpaid',
+        method: null,
+        saidAt: null,
+      });
+      expect((await actions()).slice(1)).toEqual(['open', 'say_paid', 'unsay']);
+      const trail = await repo.auditOf(made.id);
+      expect(trail.find((row) => row.action === 'say_paid')).toMatchObject({
+        actor: ANN,
+        meetupMemberId: ANN,
+        detail: 'venmo',
+      });
+      // Nobody else's row moves.
+      expect(await repo.sayPaid(made.id, BEN, 'venmo')).toBe('none');
+    });
+
+    it("a row the host has settled is not the attendee's to change", async () => {
+      const made = await repo.setFee(fee(), HOST);
+      await repo.openPayment(made.id, ANN, 1);
+      await repo.sayPaid(made.id, ANN, 'venmo');
+      await pool.query(
+        `UPDATE event_fee_payments SET state = 'paid', settled_at = now()
+          WHERE fee_id = $1 AND meetup_member_id = $2`,
+        [made.id, ANN],
+      );
+      expect(await repo.unsay(made.id, ANN)).toBe('settled');
+      expect(await repo.sayPaid(made.id, ANN, 'paypal')).toBe('settled');
+      expect(await repo.paymentOf(made.id, ANN)).toMatchObject({
+        state: 'paid',
+        method: 'venmo',
+      });
+      expect((await actions()).filter((a) => a === 'unsay')).toEqual([]);
+    });
+
+    it('nothing is said on a removed fee, or with a made-up way to pay', async () => {
+      const made = await repo.setFee(fee(), HOST);
+      await repo.openPayment(made.id, ANN, 1);
+      await expect(repo.sayPaid(made.id, ANN, 'cash' as never)).rejects.toThrow(
+        RangeError,
+      );
+      await repo.removeFee(made.id, HOST);
+      expect(await repo.sayPaid(made.id, ANN, 'venmo')).toBe('none');
+      expect(await repo.unsay(made.id, ANN)).toBe('none');
+      expect((await repo.paymentOf(made.id, ANN))?.state).toBe('unpaid');
     });
 
     it('no payment row for a fee that is removed or unknown', async () => {

@@ -62,6 +62,7 @@ import { attendeeLandingPage } from './attendeePage.js';
 import {
   HostErrorStatus,
   NOT_LINKED_MEETUP_MESSAGE,
+  PAY_LINK_REFUSED_MESSAGE,
   NOT_LINKED_MESSAGE,
   hostErrorPage,
   hostLayout,
@@ -78,6 +79,11 @@ import {
   HostSession,
 } from './hostSession.js';
 import { isHostState, newHostState } from './meetupSignIn.js';
+import {
+  PAY_RECHECK_PAGE,
+  recheckTarget,
+  sendBackToPay,
+} from './payRecheck.js';
 import {
   HOST_NEXT_COOKIE,
   NEXT_MAX_AGE_SEC,
@@ -153,13 +159,29 @@ export const MEMBER_PATHS: readonly string[] = [
   '/link/discord',
   '/verify/finish',
   '/logout',
+  // "I've paid" and taking it back, on a pay page (event fees).
+  '/pay/said',
+  '/pay/unsay',
+  // Where the pay page sends a leadership session to have its role
+  // re-checked; it only ever redirects back to a pay page.
+  '/recheck',
 ];
+
+/** PAY_RECHECK_PAGE, as the gate sees it. */
+const RECHECK_PATH = PAY_RECHECK_PAGE.slice(HOST_BASE.length);
+
+/** The pay page's two POSTs, which carry the page's slug in their body. */
+const PAY_ACTION_PATHS: readonly string[] = ['/pay/said', '/pay/unsay'];
+
+/** How long an attendee admission that could not answer is not asked again. */
+export const ADMISSION_BACKOFF_MS = 5_000;
 
 /**
  * Inside the gate, all an attendee (a plain Meetup member who signed in
- * from a pay link) may reach: the landing page and sign-out. Exact matches
- * only. Home redirects to the landing page; every other path is a host's or
- * a member's and answers 403.
+ * from a pay link) may reach: the landing page, sign-out, and the two
+ * buttons of a pay page. Exact matches only. Home redirects to the landing
+ * page; every other path is a host's or a member's and answers 403. The pay
+ * page itself is outside the gate (HostRouterDeps.publicPages).
  */
 export const ATTENDEE_ROUTES: ReadonlyArray<{
   method: 'GET' | 'POST';
@@ -167,6 +189,8 @@ export const ATTENDEE_ROUTES: ReadonlyArray<{
 }> = [
   { method: 'GET', path: '/attendee' },
   { method: 'POST', path: '/logout' },
+  { method: 'POST', path: '/pay/said' },
+  { method: 'POST', path: '/pay/unsay' },
 ];
 /** The same, as paths. A path is theirs by its one method only. */
 export const ATTENDEE_PATHS: readonly string[] = ATTENDEE_ROUTES.map(
@@ -285,6 +309,31 @@ export interface HostRouterDeps {
    * unsafe-method guard (rate limit, Origin, Sec-Fetch-Site, CSRF).
    */
   pages?: (router: express.Router) => void;
+  /**
+   * Pages anyone can open, signed in or not (the pay page). Mounted BEFORE
+   * the session gate: no session is required, none is re-checked, and
+   * hostLocals throws here. GET only; a page that needs a POST puts it in
+   * `pages`, behind the gate and its guard.
+   */
+  publicPages?: (router: express.Router, tools: HostPublicTools) => void;
+}
+
+/** What a public page may ask the router. */
+export interface HostPublicTools {
+  /**
+   * The live session this request carries, if any. Not re-checked against
+   * the 10-minute rule: a public page decides what to show from its own
+   * live reads, never from the session's role alone.
+   */
+  session: (req: Request) => Promise<HostSession | undefined>;
+  /** The CSP nonce of this response. */
+  nonce: (res: Response) => string;
+  /**
+   * Whether the gate re-checked this session's role within its usual ten
+   * minutes. When not, a public page must not act on a role that may have
+   * been taken away since (leadership, for a flag).
+   */
+  roleIsCurrent: (session: HostSession) => boolean;
 }
 
 interface Locals {
@@ -576,15 +625,12 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     if (role === 'host') {
       return next;
     }
-    // There is no pay page yet, so nobody else is sent to a pay address:
-    // a member's gate would refuse it, and an attendee would meet a 404
-    // straight after signing in. Each goes to their own front page. The pay
-    // page's PR (event fees PR B, plan Task B5) sends both on to the pay
-    // address they came from, which is what the owner asked for: "when we
-    // are coming from a payment link, then we should automatically forward
-    // to the payment link after signing in".
+    // The owner's words: "when we are coming from a payment link, then we
+    // should automatically forward to the payment link after signing in".
+    // The pay page is outside the gate and does its own checks, so every
+    // role may be sent there.
     if (isPayPath(next)) {
-      return home;
+      return next;
     }
     const path = next.split('?')[0].slice(HOST_BASE.length) || '/';
     const own = role === 'member' ? MEMBER_PATHS : ATTENDEE_PATHS;
@@ -675,6 +721,17 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
           title: 'Host dashboard sign-in refused',
           description: `${key} tried to sign in to the host dashboard (${resolution.reason}).`,
         });
+      }
+      // From a pay link and not admitted: say what to do about it. The
+      // same words whatever the reason (no RSVP, no such fee, or a check
+      // that could not answer), so nothing about the event is revealed.
+      if (
+        'meetupMemberId' in identity &&
+        next !== undefined &&
+        isPayPath(next)
+      ) {
+        fail(res, 403, PAY_LINK_REFUSED_MESSAGE);
+        return;
       }
       // The same text for blacklisted and not-a-host: a refusal never
       // reveals a blacklist.
@@ -1565,6 +1622,18 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     );
   }) as RequestHandler);
 
+  // ---- Pages for anyone, with or without a session (the pay page). ----
+  if (deps.publicPages) {
+    const open = express.Router({ caseSensitive: true });
+    deps.publicPages(open, {
+      session: async (req) => (await readSession(req)).session,
+      roleIsCurrent: (session) =>
+        now() - session.roleCheckedAt < ROLE_RECHECK_MS,
+      nonce: (res) => locals(res).nonce,
+    });
+    router.use(open);
+  }
+
   // ---- The gate: a live session whose tier check is current. ----
 
   /**
@@ -1575,15 +1644,38 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
    * a refusal changes nothing, and the caller keeps it. The two kinds of
    * check are kept apart, so a host's check is never answered by one that
    * revoked nothing.
+   *
+   * An attendee still refused is asked about again HERE, inside the shared
+   * check, so requests that arrive together for one person and pay address
+   * cost one admission ask between them, not one each. An ask that could
+   * not answer is not repeated for ADMISSION_BACKOFF_MS: during an outage
+   * each request would otherwise wait out the admission's own deadline.
    */
-  const checks = new Map<string, Promise<HostResolution | 'unreachable'>>();
-  const recheck = (memberId: string, attendee: boolean) => {
-    const flight = `${attendee ? 'attendee' : 'host'}:${memberId}`;
+  type Recheck =
+    { resolution: HostResolution; admitted: boolean } | 'unreachable';
+  const checks = new Map<string, Promise<Recheck>>();
+  const admissionDownUntil = new Map<string, number>();
+  const recheck = (
+    memberId: string,
+    attendee: false | { payPath: string | undefined },
+  ) => {
+    const flight = attendee
+      ? `attendee:${memberId}:${attendee.payPath ?? ''}`
+      : `host:${memberId}`;
     const inFlight = checks.get(flight);
     if (inFlight !== undefined) {
       return inFlight;
     }
-    const check = (async (): Promise<HostResolution | 'unreachable'> => {
+    const check = (async (): Promise<Recheck> => {
+      if (attendee) {
+        const until = admissionDownUntil.get(flight);
+        if (until !== undefined) {
+          if (now() < until) {
+            return 'unreachable';
+          }
+          admissionDownUntil.delete(flight);
+        }
+      }
       let resolution: HostResolution;
       try {
         resolution = await deps.resolve({ meetupMemberId: memberId });
@@ -1602,12 +1694,41 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
           description: `Meetup member ${memberId} is no longer eligible for the host dashboard (${resolution.reason}).`,
         });
       }
-      return resolution;
+      if (resolution.kind !== 'refused' || !attendee) {
+        return { resolution, admitted: false };
+      }
+      const { payPath } = attendee;
+      try {
+        const admitted =
+          deps.attendees !== undefined &&
+          payPath !== undefined &&
+          (await deps.attendees(memberId, payPath)) === true;
+        return { resolution, admitted };
+      } catch (error: unknown) {
+        logger.warn(
+          `Attendee admission re-check failed: ${error instanceof Error ? error.name : 'Error'}`,
+        );
+        if (admissionDownUntil.size >= 1000) {
+          admissionDownUntil.clear();
+        }
+        admissionDownUntil.set(flight, now() + ADMISSION_BACKOFF_MS);
+        return 'unreachable';
+      }
     })().finally(() => {
       checks.delete(flight);
     });
     checks.set(flight, check);
     return check;
+  };
+
+  /** The pay page a "said"/"unsay" POST names in its body, if it names one. */
+  const payPageOfPost = (req: Request): string | undefined => {
+    if (req.method !== 'POST' || !PAY_ACTION_PATHS.includes(req.path)) {
+      return undefined;
+    }
+    const { slug } = (req.body ?? {}) as Record<string, unknown>;
+    const path = `${HOST_BASE}/pay/${typeof slug === 'string' ? slug : ''}`;
+    return isPayPath(path) ? path : undefined;
   };
 
   const hostSessionGate = async function hostSessionGate(
@@ -1622,7 +1743,12 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       if (req.method === 'GET' || req.method === 'HEAD') {
         // Remember where they were going, when it is plainly a page of
         // ours; Home needs no remembering.
-        const next = safeReturnPath(req.originalUrl);
+        // The re-check page is never somewhere to come back to: the pay
+        // page it leads to is, or nothing.
+        const next =
+          req.path === RECHECK_PATH
+            ? recheckTarget(req.query)?.path
+            : safeReturnPath(req.originalUrl);
         res.redirect(
           302,
           next === undefined || next === HOST_BASE
@@ -1639,13 +1765,35 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       return;
     }
     let current = session;
-    if (now() - session.roleCheckedAt >= ROLE_RECHECK_MS) {
-      const attendee = session.role === 'attendee';
-      const outcome = await recheck(session.userId, attendee);
-      if (outcome === 'unreachable') {
+    const attendee = session.role === 'attendee';
+    // An attendee signing out is let through without the re-check: the
+    // request can only end this session (the guard still wants its CSRF
+    // token), and during a flag-store or Meetup outage the re-check would
+    // answer 503 and leave them unable to sign out.
+    const signingOut =
+      attendee && req.method === 'POST' && req.path === '/logout';
+    if (!signingOut && now() - session.roleCheckedAt >= ROLE_RECHECK_MS) {
+      const checked = await recheck(
+        session.userId,
+        attendee ? { payPath: session.payPath } : false,
+      );
+      if (checked === 'unreachable') {
+        // On the way through for a pay page: the role cannot be checked,
+        // so back they go, to be answered without it (the guard cookie
+        // keeps the page from sending them here again). Not a 503 for a
+        // page that may well be open to them anyway.
+        const back =
+          !attendee && req.method === 'GET' && req.path === RECHECK_PATH
+            ? recheckTarget(req.query)
+            : undefined;
+        if (back) {
+          sendBackToPay(res, back);
+          return;
+        }
         fail(res, 503);
         return;
       }
+      const outcome = checked.resolution;
       const store = await sessions();
       if (outcome.kind === 'refused' && !attendee) {
         await store.destroy(sid);
@@ -1659,25 +1807,22 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       // cannot answer is an outage, as above. One who has become a member
       // or host is upgraded in place.
       if (outcome.kind === 'refused') {
-        let admitted: boolean;
-        try {
-          admitted =
-            deps.attendees !== undefined &&
-            session.payPath !== undefined &&
-            (await deps.attendees(session.userId, session.payPath)) === true;
-        } catch (error: unknown) {
-          logger.warn(
-            `Attendee admission re-check failed: ${error instanceof Error ? error.name : 'Error'}`,
-          );
-          fail(res, 503);
-          return;
-        }
-        if (!admitted) {
+        if (!checked.admitted) {
           await store.destroy(sid);
           res.append('Set-Cookie', clearCookie(HOST_SESSION_COOKIE, HOST_BASE));
           logger.info(
             `Attendee session ended: Meetup member ${session.userId} is no longer admitted`,
           );
+          // Pressing a button on a pay page (perhaps another event's than
+          // the one they signed in for): back to that page, signed out,
+          // where signing in again asks about THAT event. Nothing is
+          // written and nobody is re-admitted here: this runs before the
+          // CSRF check.
+          const again = payPageOfPost(req);
+          if (again !== undefined) {
+            res.redirect(303, `${again}?again=1`);
+            return;
+          }
           fail(res, 403);
           return;
         }
@@ -1764,12 +1909,6 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     const safe = SAFE_METHODS.has(req.method);
     if (safe && req.path === '/') {
       res.redirect(303, `${HOST_BASE}/attendee`);
-      return;
-    }
-    // The pay page is not built yet (it arrives outside this gate, with
-    // its own checks): until then its address holds nothing, for anyone.
-    if (safe && isPayPath(`${HOST_BASE}${req.path}`)) {
-      fail(res, 404);
       return;
     }
     // Method and path together: sign-out is theirs as a POST and the

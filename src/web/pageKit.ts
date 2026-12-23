@@ -56,7 +56,7 @@ export function dashboardPage(
     script?: 'bans';
   },
 ): void {
-  const { session, nonce } = dashboardLocals(res);
+  const { pageUser, nonce } = dashboardLocals(res);
   // The UI kit's script comes from layout (every signed-in page); the bans
   // photo script does not depend on it.
   // prettier-ignore
@@ -68,7 +68,7 @@ export function dashboardPage(
       layout({
         title: page.title,
         nonce,
-        user: session,
+        user: pageUser,
         // The route decides the current tab, by comparison with the nav's own paths.
         current: navKeyFor(res.req?.originalUrl),
         body: html`${page.body}${bans}`,

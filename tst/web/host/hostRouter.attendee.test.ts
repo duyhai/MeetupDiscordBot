@@ -11,7 +11,9 @@ import { HOST_OAUTH_DOMAIN } from '../../../src/web/host/hostSession.js';
 import { newHostState } from '../../../src/web/host/meetupSignIn.js';
 import { sealOAuthCookie } from '../../../src/web/oauthCookie.js';
 import {
+  ADMISSION_BACKOFF_MS,
   ATTENDEE_PATHS,
+  ATTENDEE_ROUTES,
   HostRouterDeps,
   MEMBER_PATHS,
 } from '../../../src/web/host/hostRouter.js';
@@ -43,6 +45,9 @@ const MEMBER: HostResolution = {
   meetupMemberId: MEETUP_SELF.id,
   discordUserId: DISCORD_USER.id,
 };
+const PAY_REFUSED =
+  'We can&#39;t show you how to pay for this event yet. If you have not RSVP&#39;d ' +
+  'on Meetup, do that first, then open the pay link again.';
 const SIGN_IN = 'Host dashboard sign-in';
 const REFUSED = 'Host dashboard sign-in refused';
 
@@ -145,9 +150,9 @@ describe('admission as an attendee', () => {
         payPath: PAY,
       }),
     ]);
-    // Their own page, not the pay address: there is nothing there yet, and
-    // a 404 straight after signing in reads as a failure.
-    expect(done.headers.location).toBe('/host/attendee');
+    // On to the pay address they came from, as the owner asked.
+    expect(done.status).toBe(302);
+    expect(done.headers.location).toBe(PAY);
   });
 
   it.each([
@@ -179,14 +184,14 @@ describe('admission as an attendee', () => {
     },
   );
 
-  it('the pay address is a 404 for now: there is no pay page yet', async () => {
+  it("the pay page is not the gate's to give: with none mounted, the address is refused like any other", async () => {
+    // The pay page mounts outside the gate (publicPages; payPage.test.ts).
+    // Inside it, a pay address is not on the attendee's list.
     const { req, sid } = await asAttendee();
     const res = await req.get(PAY).set('Cookie', sid);
-    expect(res.status).toBe(404);
-    expect(res.text).toContain('There is nothing at this address.');
+    expect(res.status).toBe(403);
     // An address about money owed: the plain page, never the dumpling.
-    expect(res.text).not.toContain('class="dumpling');
-    expect(res.text).not.toContain('dumpling-top');
+    expect(res.text).not.toContain('dumpling');
   });
 
   it('every dead end under /host/pay or at /host/recheck is the plain page, for a host too', async () => {
@@ -220,6 +225,35 @@ describe('admission as an attendee', () => {
     const posted = await req.post('/host/pay/said').set('Cookie', sid);
     expect(posted.status).toBeGreaterThanOrEqual(400);
     expect(posted.text).not.toContain('dumpling');
+  });
+
+  it('a public page is reached without a session, and is handed the session when there is one', async () => {
+    const seen: Array<string | undefined> = [];
+    const { req, sid } = await asAttendee({
+      publicPages: (router, tools) => {
+        router.get('/pay/:slug', (async (r, res) => {
+          const session = await tools.session(r);
+          seen.push(session?.role);
+          res.type('text').send(`nonce:${tools.nonce(res).length > 10}`);
+        }) as express.RequestHandler);
+      },
+    });
+    const out = await req.get(PAY);
+    expect(out.status).toBe(200);
+    expect(out.text).toBe('nonce:true');
+    expect((await req.get(PAY).set('Cookie', sid)).status).toBe(200);
+    expect((await req.get(PAY).set('Cookie', 'host_sid=forged')).status).toBe(
+      200,
+    );
+    expect(seen).toEqual([undefined, 'attendee', undefined]);
+    // Still behind the HTTPS redirect, headers and preload guard, and it
+    // opens nothing else: the gate is where it was.
+    expect(out.headers['content-security-policy']).toContain(
+      "default-src 'none'",
+    );
+    expect(locationOf(await req.get('/host/calendar')).pathname).toBe(
+      '/host/login',
+    );
   });
 
   it('the same member from the login page is refused as today', async () => {
@@ -296,13 +330,13 @@ describe('admission as an attendee', () => {
     expect(attendees).not.toHaveBeenCalled();
   });
 
-  it('attendees() false refuses, exactly as today', async () => {
+  it('attendees() false refuses, and says what to do about it', async () => {
     const { req, cache, deps } = await attendeeApp({
       attendees: vi.fn().mockResolvedValue(false),
     });
     const { done, sid } = await meetupSignIn(req, PAY);
     expect(done.status).toBe(403);
-    expect(done.text).toContain('not linked to Discord yet');
+    expect(done.text).toContain(PAY_REFUSED);
     expect(sid).toBeUndefined();
     expect(sessionsIn(cache)).toEqual([]);
     expect(deps.audit).toHaveBeenCalledWith(
@@ -316,6 +350,8 @@ describe('admission as an attendee', () => {
     });
     const { done, sid } = await meetupSignIn(req, PAY);
     expect(done.status).toBe(403);
+    // The same words as a plain "no": the reason is not given away.
+    expect(done.text).toContain(PAY_REFUSED);
     expect(sid).toBeUndefined();
     expect(sessionsIn(cache)).toEqual([]);
   });
@@ -324,7 +360,7 @@ describe('admission as an attendee', () => {
     const { req, cache } = await attendeeApp({ attendees: undefined });
     const { done, sid } = await meetupSignIn(req, PAY);
     expect(done.status).toBe(403);
-    expect(done.text).toContain('not linked to Discord yet');
+    expect(done.text).toContain(PAY_REFUSED);
     expect(sid).toBeUndefined();
     expect(sessionsIn(cache)).toEqual([]);
   });
@@ -426,8 +462,19 @@ describe('admission as an attendee', () => {
 });
 
 describe('what an attendee session reaches', () => {
-  it('the list is the landing page and sign-out, exactly', () => {
-    expect(ATTENDEE_PATHS).toEqual(['/attendee', '/logout']);
+  it("the list is the landing page, sign-out and the pay page's two buttons, exactly", () => {
+    expect(ATTENDEE_PATHS).toEqual([
+      '/attendee',
+      '/logout',
+      '/pay/said',
+      '/pay/unsay',
+    ]);
+    expect(ATTENDEE_ROUTES).toEqual([
+      { method: 'GET', path: '/attendee' },
+      { method: 'POST', path: '/logout' },
+      { method: 'POST', path: '/pay/said' },
+      { method: 'POST', path: '/pay/unsay' },
+    ]);
   });
 
   it('Home sends them to the landing page', async () => {
@@ -479,7 +526,7 @@ describe('what an attendee session reaches', () => {
     expect(got).toEqual(paths.map((path) => `${path} → 403`));
   });
 
-  it('their two addresses are theirs by one method each: every other method is refused before any page code', async () => {
+  it('their addresses are theirs by one method each: every other method is refused before any page code', async () => {
     // Page modules add middleware of their own (the hosting path reads a
     // flag for whoever passes): nothing of the kind may run for a method
     // the attendee was never given.
@@ -521,6 +568,11 @@ describe('what an attendee session reaches', () => {
         send('put')('/'),
         send('post')('/pay/k3x9mm'),
         send('delete')('/pay/k3x9mm'),
+        send('get')('/pay/said'),
+        send('put')('/pay/said'),
+        send('delete')('/pay/said'),
+        send('get')('/pay/unsay'),
+        send('patch')('/pay/unsay'),
       ]),
     ).toEqual([
       'get /logout → 403',
@@ -535,6 +587,11 @@ describe('what an attendee session reaches', () => {
       'put / → 403',
       'post /pay/k3x9mm → 403',
       'delete /pay/k3x9mm → 403',
+      'get /pay/said → 403',
+      'put /pay/said → 403',
+      'delete /pay/said → 403',
+      'get /pay/unsay → 403',
+      'patch /pay/unsay → 403',
     ]);
     // The ones that are theirs answer before the pages too.
     expect((await req.get('/host/attendee').set('Cookie', sid)).status).toBe(
@@ -544,7 +601,7 @@ describe('what an attendee session reaches', () => {
       200,
     );
     expect((await req.get('/host').set('Cookie', sid)).status).toBe(303);
-    expect((await req.get(PAY).set('Cookie', sid)).status).toBe(404);
+    expect((await req.get(PAY).set('Cookie', sid)).status).toBe(403);
     expect(reached).not.toHaveBeenCalled();
     // And nothing above signed them out.
     expect(sessionsIn(cache)).toHaveLength(1);
@@ -643,7 +700,14 @@ describe('what an attendee session reaches', () => {
         got.push(`${method} ${path} → ${res.status}`);
       }
     }
-    expect(got).toEqual(got.map((line) => line.replace(/\d+$/, '403')));
+    // Theirs: the pay page's two buttons, as POSTs. Nothing else.
+    const theirs = /^post \/pay\/(said|unsay) /;
+    expect(got).toEqual(
+      got.map((line) =>
+        line.replace(/\d+$/, theirs.test(line) ? '200' : '403'),
+      ),
+    );
+    expect(got.filter((line) => theirs.test(line)).length).toBeGreaterThan(1);
     expect(got).toHaveLength(4 * paths.length);
     // The control: the same requests reach the echo for a host.
     const host = await makeHostApp({ pages: echoPages });
@@ -902,6 +966,71 @@ describe('the 10-minute re-check', () => {
     expect(resolve).not.toHaveBeenCalled();
   });
 
+  it('two people on one pay link, re-checked at the same moment, each get their own answer', async () => {
+    const { req, sid, cache, deps, resolve, attendees, advance } =
+      await clocked();
+    // A second person signs in from the same pay link.
+    const NIA = '5004';
+    (
+      deps.meetup as unknown as { fetchSelf: ReturnType<typeof vi.fn> }
+    ).fetchSelf.mockResolvedValue({ id: NIA, name: 'Nia' });
+    const second = await meetupSignIn(req, PAY);
+    const niaSid = second.sid ?? '';
+    expect(niaSid).not.toBe('');
+    expect(
+      sessionsIn(cache)
+        .map((s) => s.userId)
+        .sort(),
+    ).toEqual([MEETUP_SELF.id, NIA].sort());
+    advance(TEN_MIN);
+    resolve.mockClear();
+    attendees.mockClear();
+    // Both asks are in the air together: neither answers until both have
+    // been made (or, were they wrongly shared, until a moment has passed).
+    let asked = 0;
+    let both: () => void = () => undefined;
+    const bothAsked = new Promise<void>((done) => {
+      both = done;
+    });
+    attendees.mockImplementation(async (memberId: string) => {
+      asked += 1;
+      if (asked === 2) {
+        both();
+      }
+      await Promise.race([
+        bothAsked,
+        new Promise((done) => {
+          setTimeout(done, 200);
+        }),
+      ]);
+      // Ann is still going. Nia changed her RSVP to no.
+      return memberId === MEETUP_SELF.id;
+    });
+    const [ann, nia] = await Promise.all([
+      req
+        .get('/host/attendee')
+        .set('Cookie', sid)
+        .then((res) => res),
+      req
+        .get('/host/attendee')
+        .set('Cookie', niaSid)
+        .then((res) => res),
+    ]);
+    expect(ann.status).toBe(200);
+    expect(nia.status).toBe(403);
+    expect(setCookie(nia, 'host_sid')).toBe('host_sid=');
+    expect(setCookie(ann, 'host_sid')).toBeUndefined();
+    // Two separate asks, one per person, for the one address.
+    expect(attendees.mock.calls.map((call) => call.join(' ')).sort()).toEqual(
+      [`${MEETUP_SELF.id} ${PAY}`, `${NIA} ${PAY}`].sort(),
+    );
+    expect(resolve).toHaveBeenCalledTimes(2);
+    // Only Nia's session ended.
+    expect(sessionsIn(cache)).toEqual([
+      expect.objectContaining({ userId: MEETUP_SELF.id, role: 'attendee' }),
+    ]);
+  });
+
   it('still keeps them to their own pages afterwards', async () => {
     const { req, sid, advance } = await clocked();
     advance(TEN_MIN);
@@ -1021,11 +1150,132 @@ describe('the 10-minute re-check', () => {
     expect(sessionsIn(cache)).toEqual([
       expect.objectContaining({ role: 'attendee', roleCheckedAt: 0 }),
     ]);
-    // Not marked as checked: the next request asks again.
+    // Not marked as checked. For a few seconds the answer is the same
+    // 503 without asking again, so an outage is not hammered...
+    attendees.mockClear();
     attendees.mockResolvedValue(true);
+    expect((await req.get('/host/attendee').set('Cookie', sid)).status).toBe(
+      503,
+    );
+    expect(attendees).not.toHaveBeenCalled();
+    // ...and after that the next request asks again.
+    advance(ADMISSION_BACKOFF_MS);
     expect((await req.get('/host/attendee').set('Cookie', sid)).status).toBe(
       200,
     );
+    expect(attendees).toHaveBeenCalledTimes(1);
+  });
+
+  it('requests that arrive together share one admission ask', async () => {
+    const { req, sid, attendees, resolve, advance } = await clocked();
+    attendees.mockClear();
+    resolve.mockClear();
+    let release: (admitted: boolean) => void = () => undefined;
+    attendees.mockReturnValue(
+      new Promise<boolean>((done) => {
+        release = done;
+      }),
+    );
+    advance(TEN_MIN);
+    // then(): a request is only sent once something waits on it.
+    const all = Array.from({ length: 5 }, () =>
+      req
+        .get('/host/attendee')
+        .set('Cookie', sid)
+        .then((res) => res),
+    );
+    await vi.waitFor(() => expect(attendees).toHaveBeenCalled());
+    // Let the rest reach the gate while the first ask is still out.
+    await new Promise((done) => {
+      setTimeout(done, 50);
+    });
+    release(true);
+    expect((await Promise.all(all)).map((res) => res.status)).toEqual([
+      200, 200, 200, 200, 200,
+    ]);
+    expect(attendees).toHaveBeenCalledTimes(1);
+    expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('during an outage, requests together cost one ask, and none of them ends the session', async () => {
+    const { req, sid, cache, attendees, advance } = await clocked();
+    attendees.mockClear();
+    attendees.mockRejectedValue(new Error('flags down'));
+    advance(TEN_MIN);
+    const statuses = (
+      await Promise.all(
+        Array.from({ length: 5 }, () =>
+          req.get('/host/attendee').set('Cookie', sid),
+        ),
+      )
+    ).map((res) => res.status);
+    expect(statuses).toEqual([503, 503, 503, 503, 503]);
+    expect(attendees).toHaveBeenCalledTimes(1);
+    expect(sessionsIn(cache)).toHaveLength(1);
+  });
+
+  it('an attendee can sign out during an outage: sign-out skips the re-check', async () => {
+    const { req, sid, cache, attendees, resolve, advance } = await clocked();
+    attendees.mockClear();
+    attendees.mockRejectedValue(new Error('flags down'));
+    resolve.mockClear();
+    advance(TEN_MIN);
+    // Any page waits...
+    expect((await req.get('/host/attendee').set('Cookie', sid)).status).toBe(
+      503,
+    );
+    const asks = attendees.mock.calls.length;
+    // ...sign-out without its CSRF token is still refused...
+    const forged = await req
+      .post('/host/logout')
+      .set('Cookie', sid)
+      .set('Origin', ORIGIN)
+      .type('form')
+      .send({});
+    expect(forged.status).toBe(403);
+    expect(sessionsIn(cache)).toHaveLength(1);
+    // ...and with it, it works, and asks nobody.
+    const out = await req
+      .post('/host/logout')
+      .set('Cookie', sid)
+      .set('Origin', ORIGIN)
+      .type('form')
+      .send({ _csrf: csrfOf(cache) });
+    expect(out.status).toBe(303);
+    expect(out.headers.location).toBe('/host/login');
+    expect(sessionsIn(cache)).toEqual([]);
+    expect(attendees.mock.calls.length).toBe(asks);
+    expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('only sign-out skips it, and only for an attendee', async () => {
+    const { req, sid, cache, attendees, advance } = await clocked();
+    attendees.mockRejectedValue(new Error('flags down'));
+    advance(TEN_MIN);
+    for (const path of ['/pay/said', '/pay/unsay']) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await req
+        .post(`/host${path}`)
+        .set('Cookie', sid)
+        .set('Origin', ORIGIN)
+        .type('form')
+        .send({ _csrf: csrfOf(cache) });
+      expect(res.status).toBe(503);
+    }
+    // A host's sign-out is re-checked as it always was.
+    const resolve = vi.fn().mockResolvedValue(HOST);
+    let clock = 0;
+    const host = await makeHostApp({ resolve, now: () => clock });
+    const hostSid = await signInWithMeetup(host.req);
+    resolve.mockRejectedValue(new Error('discord down'));
+    clock += TEN_MIN;
+    const out = await host.req
+      .post('/host/logout')
+      .set('Cookie', hostSid)
+      .set('Origin', ORIGIN)
+      .type('form')
+      .send({ _csrf: csrfOf(host.cache) });
+    expect(out.status).toBe(503);
   });
 
   it('an attendee who became a member or host is upgraded without asking admission', async () => {

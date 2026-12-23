@@ -1059,6 +1059,23 @@ export function meetupPhotoSrc(url: unknown): SafeUrl | undefined {
   return href === undefined ? undefined : mintUrl(href);
 }
 
+const PAY_APP_LINKS = [
+  // payLinks.ts: Venmo's pay form, and a PayPal.Me address with an amount.
+  /^https:\/\/venmo\.com\/\?txn=pay&audience=private&recipients=[A-Za-z0-9_-]{1,40}&amount=[0-9]{1,5}\.[0-9]{2}&note=[A-Za-z0-9.%]{1,40}$/,
+  /^https:\/\/paypal\.me\/[A-Za-z0-9]{1,40}\/[0-9]{1,5}\.[0-9]{2}USD$/,
+];
+
+/**
+ * A link that opens a payment app (lib/fees/payLinks.ts), and nothing else:
+ * the two exact shapes that module builds. Anything different is dropped,
+ * and the pay page shows the handle and amount as text to copy instead.
+ */
+export function payAppHref(url: string | undefined): SafeUrl | undefined {
+  return typeof url === 'string' && PAY_APP_LINKS.some((re) => re.test(url))
+    ? mintUrl(url)
+    : undefined;
+}
+
 /**
  * The only outbound links a dashboard page may render. Event URLs and
  * profile URLs come from Meetup data, so they are checked here rather than
