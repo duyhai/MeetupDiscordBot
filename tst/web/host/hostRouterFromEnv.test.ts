@@ -1,6 +1,7 @@
 import express from 'express';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { productionFeatures } from '../../../src/lib/features/service.js';
 import { registerCreatePages } from '../../../src/web/host/createPage.js';
 import { hostRouterFromEnv } from '../../../src/web/host/hostDeps.js';
 import { createHostRouter } from '../../../src/web/host/hostRouter.js';
@@ -8,6 +9,10 @@ import { createHostRouter } from '../../../src/web/host/hostRouter.js';
 vi.mock('../../../src/web/host/hostRouter.js', async (original) => ({
   ...(await original<object>()),
   createHostRouter: vi.fn(),
+}));
+vi.mock('../../../src/lib/features/service.js', async (original) => ({
+  ...(await original<object>()),
+  productionFeatures: vi.fn(),
 }));
 vi.mock('../../../src/web/host/createPage.js', async (original) => ({
   ...(await original<object>()),
@@ -44,6 +49,28 @@ describe('hostRouterFromEnv gives the router the production pages', () => {
         '/wrapped',
       ]),
     );
+  });
+
+  it("the gate's first-request check is wired, and is off without the flag", async () => {
+    registeredPaths({});
+    const { firstRequest } = vi.mocked(createHostRouter).mock.calls[0][0];
+    expect(firstRequest).toBeTypeOf('function');
+    const enabled = vi.fn().mockResolvedValue(false);
+    vi.mocked(productionFeatures).mockReturnValue({
+      enabled,
+      forget: vi.fn(),
+    });
+    try {
+      expect(
+        await firstRequest?.({ userId: '4242', role: 'member' } as never),
+      ).toBe('off');
+      expect(enabled).toHaveBeenCalledWith('hosting-path', {
+        meetupMemberId: '4242',
+        leadership: false,
+      });
+    } finally {
+      vi.mocked(productionFeatures).mockReset();
+    }
   });
 
   it.each([

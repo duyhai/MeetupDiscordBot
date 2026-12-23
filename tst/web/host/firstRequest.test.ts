@@ -72,6 +72,29 @@ describe('canRequestOwnEvent', () => {
   });
 });
 
+describe('canRequestOwnEvent, with values it should never be given', () => {
+  const ok = { attended: 3, quizPassed: true, feedback: 'done' };
+  it.each([
+    ['no step at all', { ...ok, feedback: undefined }],
+    ['an unknown step', { ...ok, feedback: 'approved' }],
+    ['a step object', { ...ok, feedback: { step: 'done' } }],
+    ['an empty object', {}],
+    ['a count as text', { ...ok, attended: '5' }],
+    ['a count that is not a number', { ...ok, attended: Number.NaN }],
+    ['an endless count', { ...ok, attended: Number.POSITIVE_INFINITY }],
+    ['no count', { ...ok, attended: undefined }],
+    ['a quiz result as text', { ...ok, quizPassed: 'yes' }],
+    ['a quiz result as a number', { ...ok, quizPassed: 1 }],
+    ['no quiz result', { ...ok, quizPassed: undefined }],
+  ])('is closed for %s', (_what, value) => {
+    expect(canRequestOwnEvent(value as never)).toBe(false);
+  });
+
+  it('is open for exactly the good values', () => {
+    expect(canRequestOwnEvent(ok as never)).toBe(true);
+  });
+});
+
 describe('firstRequestAccess', () => {
   const session = { userId: '4242', role: 'member' } as HostSession;
   const never = () => new Promise<never>(() => {});
@@ -160,6 +183,14 @@ describe('firstRequestAccess', () => {
     expect(await firstRequestAccess(reads(over), session)).toBe('closed');
   });
 
+  it.each([
+    ['a count as text', { attended: '5' as never }],
+    ['a quiz result that is not a yes or a no', { passed: 'yes' as never }],
+    ['a step it does not know', { feedback: 'approved' as never }],
+  ])('is closed, never open, for %s', async (_w, over) => {
+    expect(await firstRequestAccess(reads(over), session)).toBe('closed');
+  });
+
   it('is closed when one step says no, whatever could not be read', async () => {
     expect(
       await firstRequestAccess(
@@ -211,7 +242,13 @@ async function gate(
       .set('Origin', ORIGIN)
       .type('form')
       .send({ _csrf: csrfToken, ...body });
-  return { get, post, firstRequest };
+  // With the token and the origin, so the member gate is what answers.
+  const send = (method: 'put' | 'patch' | 'delete', path: string) =>
+    req[method](`/host${path}`)
+      .set('Cookie', sid)
+      .set('Origin', ORIGIN)
+      .set('x-csrf-token', csrfToken);
+  return { get, post, send, firstRequest };
 }
 
 describe('the member gate and a first event request', () => {
@@ -235,6 +272,12 @@ describe('the member gate and a first event request', () => {
       get('/create?copy='),
       post('/create', { copy: '311111111' }),
       post('/create?copy=1'),
+      get('/create?Copy=1'),
+      get('/create?COPY=1'),
+      get('/create?copy[]=1'),
+      get('/create?copy%5B%5D=1'),
+      post('/create', { Copy: '1' }),
+      post('/create', { 'copy[]': '1' }),
       post('/requests/12'),
       get('/requests/12/edit'),
       get('/requests/abc'),
@@ -248,6 +291,16 @@ describe('the member gate and a first event request', () => {
     // Not even asked: these are never theirs.
     expect(firstRequest).not.toHaveBeenCalled();
   });
+
+  it.each(['put', 'patch', 'delete'] as const)(
+    'refuses %s on the form, as before',
+    async (method) => {
+      const { send, firstRequest } = await gate('open');
+      expect((await send(method, '/create')).status).toBe(403);
+      expect((await send(method, '/requests/12')).status).toBe(403);
+      expect(firstRequest).not.toHaveBeenCalled();
+    },
+  );
 
   it.each<[string, Access | Error | undefined, number]>([
     ['a step is not done', 'closed', 403],
@@ -469,6 +522,79 @@ describe('the real request form, for a member past the three steps', () => {
     const own = await get('/requests/1');
     expect(own.status).toBe(200);
     expect(own.text).toContain('Sample board game night');
+  });
+
+  it('ignores a tier, a status or a publish flag sent with the form', async () => {
+    const { post, mem, deps } = await createApp(MEMBER);
+    const res = await post({
+      ...good,
+      tier: 'promoted',
+      publish: '1',
+      status: 'approved',
+      meetupMemberId: '9999',
+      kind: 'copy',
+    });
+    expect(res.status).toBe(303);
+    expect(mem.rows).toHaveLength(1);
+    expect(mem.rows[0]).toMatchObject({
+      meetupMemberId: '4242',
+      tier: 'regular',
+      status: 'pending',
+      kind: 'fresh',
+      sourceEventId: null,
+    });
+    expect(deps.publish).not.toHaveBeenCalled();
+    expect(deps.alert).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a copy for a member in the page itself, were the gate ever to let one through', async () => {
+    const mem = memoryStore();
+    const copySource = vi.fn(async () => ({
+      id: '311111111',
+      eventHosts: [{ member: { id: '4242' } }],
+    }));
+    const deps = {
+      now: () => NOW,
+      requests: async () => mem.store,
+      copySource,
+      publish: vi.fn(),
+      alert: vi.fn(),
+      tip: () => 'Start small',
+    } as unknown as CreatePageDeps;
+    const { req } = await makeHostApp({
+      resolve: vi.fn().mockResolvedValue(MEMBER),
+      firstRequest: async () => 'open',
+      pages: (router) => {
+        // After the gate: as if a copy had slipped past it.
+        router.use((r, _res, next) => {
+          r.url = '/create?copy=311111111';
+          next();
+        });
+        registerCreatePages(router, deps, ORIGIN);
+      },
+    });
+    const sid = await signInWithDiscord(req);
+    const res = await req.get('/host/create').set('Cookie', sid);
+    expect(res.status).toBe(404);
+    // Not even looked up.
+    expect(copySource).not.toHaveBeenCalled();
+  });
+
+  it('tells a member whose second send was dropped where to send a new one', async () => {
+    const { get, post } = await createApp(MEMBER);
+    await post(good);
+    const res = await get('/requests/1?resent=changed');
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('the changes in your second send');
+    expect(res.text.replace(/\s+/g, ' ')).toMatch(
+      /<a href="\/host\/create" ?>send a new request<\/a ?>/,
+    );
+    expect(res.text).not.toContain('from home');
+    const host = await createApp(HOST);
+    await host.post(good);
+    expect((await host.get('/requests/1?resent=changed')).text).toContain(
+      'new request from home',
+    );
   });
 
   it("does not show a request that is someone else's", async () => {

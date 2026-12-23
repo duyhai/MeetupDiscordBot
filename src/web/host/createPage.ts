@@ -413,7 +413,11 @@ export function requestStatusBadge(request: EventRequest): SafeHtml {
 const whenLabel = (startLocal: string) =>
   dayjs(startLocal).format('ddd, MMM D, YYYY [at] h:mm A');
 
-function requestBody(request: EventRequest, resentChanged: boolean): SafeHtml {
+function requestBody(
+  request: EventRequest,
+  resentChanged: boolean,
+  member = false,
+): SafeHtml {
   const meetupHref = safeHref(request.eventUrl ?? '');
   const detail = (() => {
     switch (request.status) {
@@ -452,8 +456,16 @@ function requestBody(request: EventRequest, resentChanged: boolean): SafeHtml {
       resentChanged
         ? html`<p class="note attn">
             That form had already been sent, so the changes in your second send
-            were not saved. This is the request it made. To change it, send a
-            new request from home.
+            were not saved. This is the request it made. To change it,
+            ${
+              // A member's Home has no button for it: they only reach this
+              // page while the form is open to them.
+              member
+                ? html`<a href="${localUrl(CREATE_PATHS.create)}"
+                      >send a new request</a
+                    >.`
+                : 'send a new request from home.'
+            }
           </p>`
         : ''
     }
@@ -563,7 +575,9 @@ export function registerCreatePages(
     copyId: string,
     session: HostSession,
   ): Promise<CopySource | 'not-found'> {
-    if (!EVENT_ID.test(copyId)) {
+    // Copying is a host's. The gate refuses a member first; this is the
+    // page's own word on it, and nothing is looked up for them.
+    if (session.role === 'member' || !EVENT_ID.test(copyId)) {
       return 'not-found';
     }
     const source = await deps.copySource(copyId);
@@ -862,7 +876,11 @@ export function registerCreatePages(
     }
     hostPage(res, {
       title: 'Your request',
-      body: requestBody(request, req.query.resent === 'changed'),
+      body: requestBody(
+        request,
+        req.query.resent === 'changed',
+        session.role === 'member',
+      ),
     });
   }) as RequestHandler);
 }

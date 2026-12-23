@@ -241,7 +241,10 @@ function currentStep(status: PathStatus): PathStep | undefined {
   const { attended, quizPassed, isHost } = status;
   // Unread: the rest stays as it is without the step.
   const feedback = status.feedback?.step ?? 'none';
-  if (isHost || feedback !== 'none') {
+  // A host, or all of steps 1 to 3: on to the feedback step or their own
+  // event. A host asked about someone who still owes step 1 or 2 does not
+  // skip it: the form would refuse them, so that step is the one to do.
+  if (isHost || (feedback !== 'none' && mayRequest(status))) {
     return pathProgress({ attended: 0, quizPassed: false, isHost, feedback })
       .current;
   }
@@ -306,13 +309,16 @@ function stepBadge(
   if (step === 'cohost' && cohosted) {
     return DONE;
   }
-  if (step === 'request' && feedback === 'waiting') {
-    return OPEN;
-  }
+  // Their own event is "Open" or "Now" only when the form would open.
   if (step === 'request') {
-    return isHost || cohosted ? NOW : LATER;
+    if (!mayRequest(status)) {
+      return LATER;
+    }
+    return feedback === 'waiting' ? OPEN : NOW;
   }
-  if (isHost || cohosted) {
+  // A host skipped the early steps. Someone who co-hosted has not: the
+  // form still needs them, so they show as they are.
+  if (isHost) {
     return NOT_NEEDED;
   }
   if (
@@ -377,18 +383,17 @@ function feedbackNote(step: PathStep, status: PathStatus): SafeHtml | '' {
     const title = status.feedback?.eventTitle;
     return html`<br /><span class="step-note"
         >${title === undefined ? '' : html`You co-hosted ${memberText(title)}. `}We
-        asked your host how it went, and leadership will read the answer.
-        <strong>You don't have to wait.</strong> You can plan your own event
-        now.${
+        asked your host how it went, and leadership will read the
+        answer.${
           mayRequest(status)
-            ? html` <a href="${localUrl(CREATE_PAGE)}"
-                >Request your own event</a
-              >`
+            ? html` <strong>You don't have to wait.</strong> You can plan your
+                own event now.
+                <a href="${localUrl(CREATE_PAGE)}">Request your own event</a>`
             : ''
         }</span
       >`;
   }
-  if (step === 'request' && feedback === 'done') {
+  if (step === 'request' && feedback === 'done' && mayRequest(status)) {
     return html`<br /><span class="step-note"
         >Your host has answered. Pick a date and tell us your plan. Leadership
         checks every request.</span

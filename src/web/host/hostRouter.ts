@@ -154,6 +154,9 @@ export const MEMBER_PATHS: readonly string[] = [
   '/logout',
 ];
 
+/** A form or address field that asks for a copy, in any spelling a parser may hand over. */
+const COPY_FIELD = /^copy(\[\])?$/i;
+
 /** Their own request's page: the id as the request store writes it. */
 const OWN_REQUEST = /^\/requests\/[1-9][0-9]{0,17}$/;
 
@@ -167,15 +170,22 @@ function firstRequestRoute(req: express.Request): boolean {
   const method = req.method === 'HEAD' ? 'GET' : req.method;
   if (req.path === '/create') {
     const body = req.body as Record<string, unknown> | undefined;
-    // No copy, wherever it is written.
+    // No copy, wherever and however it is written.
+    const names = [...Object.keys(req.query), ...Object.keys(body ?? {})];
     return (
       (method === 'GET' || method === 'POST') &&
-      req.query.copy === undefined &&
-      body?.copy === undefined
+      !names.some((name) => COPY_FIELD.test(name))
     );
   }
   return method === 'GET' && OWN_REQUEST.test(req.path);
 }
+
+/**
+ * A member may be sent back to the request form or a request's page after
+ * signing in. Only where to land: the gate still decides when they arrive.
+ */
+const firstRequestPath = (path: string): boolean =>
+  path === '/create' || OWN_REQUEST.test(path);
 
 /**
  * Inside the gate, all an attendee (a plain Meetup member who signed in
@@ -616,7 +626,9 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     }
     const path = next.split('?')[0].slice(HOST_BASE.length) || '/';
     const own = role === 'member' ? MEMBER_PATHS : ATTENDEE_PATHS;
-    return own.includes(path) ? next : home;
+    return own.includes(path) || (role === 'member' && firstRequestPath(path))
+      ? next
+      : home;
   }
 
   /** deps.attendees, failing closed: absent, false or an outage is "no". */

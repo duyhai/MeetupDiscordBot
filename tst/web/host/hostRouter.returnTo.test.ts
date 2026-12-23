@@ -431,7 +431,34 @@ describe('where each role may land', () => {
       );
     expect(home.status).toBe(200);
     expect(await landing(CALENDAR)).toBe('/host');
-    expect(await landing('/host/create')).toBe('/host');
+    // Their own request and the form: the gate decides when they arrive.
+    expect(await landing('/host/create')).toBe('/host/create');
+    expect(await landing('/host/create?day=2026-11-20')).toBe(
+      '/host/create?day=2026-11-20',
+    );
+    expect(await landing('/host/requests/12')).toBe('/host/requests/12');
+    expect(await landing('/host/requests/12?resent=changed')).toBe(
+      '/host/requests/12?resent=changed',
+    );
+    // Nothing near them.
+    for (const next of [
+      '/host/requests/abc',
+      '/host/requests/0',
+      '/host/requests/12/edit',
+      '/host/requests/12/../../calendar',
+      '/host/requests',
+      '/host/create/x',
+      '/host/create/../calendar',
+      '/host/created',
+      '/host/requests/12%2F..%2F..%2Fcalendar',
+      '//evil.example/host/create',
+      'https://evil.example/host/requests/12',
+      '/host/create\\evil.example',
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const to = await landing(next);
+      expect(to === '/host' || to === undefined, next).toBe(true);
+    }
     expect(await landing('/host/wrapped/x')).toBe('/host');
     expect(await landing('/host/attendee')).toBe('/host');
   });

@@ -99,6 +99,9 @@ export function pathProgress({
   return { attended, needed: EVENTS_NEEDED, quizPassed, current };
 }
 
+/** The feedback steps that mean a host was asked about them. */
+const COHOSTED: readonly FeedbackStep[] = ['waiting', 'done', 'passed'];
+
 /**
  * Steps 1 to 3 are done: enough events attended, the quiz passed, and a
  * host was asked about them (so they have co-hosted). The feedback step
@@ -115,7 +118,15 @@ export function canRequestOwnEvent({
   quizPassed: boolean;
   feedback: FeedbackStep;
 }): boolean {
-  return attended >= EVENTS_NEEDED && quizPassed && feedback !== 'none';
+  // Only what is known to be good opens it: anything else, a value of the
+  // wrong kind included, is closed.
+  return (
+    typeof attended === 'number' &&
+    Number.isFinite(attended) &&
+    attended >= EVENTS_NEEDED &&
+    quizPassed === true &&
+    COHOSTED.includes(feedback)
+  );
 }
 
 export type AttendanceStore = Pick<SnapshotReader, 'isReady' | 'memberEvents'>;
