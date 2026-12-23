@@ -391,3 +391,34 @@ describe('the menu script, run in a page', () => {
     expect(p.details.open).toBe(false);
   });
 });
+
+describe('the count on Home', () => {
+  const css = STYLE.value;
+  const luminance = (hex: string) => {
+    const [r, g, b] = [1, 3, 5].map((i) => {
+      const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a: string, b: string) => {
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+
+  it('is readable in every theme and style: its two colours always contrast 4.5 or more', () => {
+    expect(css).toMatch(
+      /nav\.site a \.count\{[^}]*background:var\(--attn\);color:var\(--attn-soft\)/,
+    );
+    const pairs = [
+      ...css.matchAll(/--attn:(#[0-9a-f]{6});\s*--attn-soft:(#[0-9a-f]{6})/g),
+    ];
+    // Light and dark for each of the four styles (dark is written twice: chosen, and by system setting).
+    expect(pairs.length).toBeGreaterThanOrEqual(8);
+    pairs.forEach(([, attn, soft]) => {
+      expect(contrast(attn, soft)).toBeGreaterThanOrEqual(4.5);
+    });
+    // Every place either colour is set, it is set with the other.
+    expect(css.match(/--attn:#/g)).toHaveLength(pairs.length);
+  });
+});

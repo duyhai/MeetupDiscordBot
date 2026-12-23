@@ -112,7 +112,10 @@ describe('host home', () => {
     expect(res.text).not.toContain('<table');
     expect(res.text.split('<li class="ev">')).toHaveLength(3);
     expect(res.text).toMatch(
-      /<div class="ev-date">\s*<span class="mo">Nov<\/span>\s*<span class="d">10<\/span>\s*<span class="t">Tue 7 PM<\/span>/,
+      /<div class="ev-date">\s*<span class="mo">Nov<\/span>\s*<span class="d">10<\/span>/,
+    );
+    expect(res.text).toMatch(
+      /<span class="t"\s*><span>Tue<\/span><span>7 PM<\/span><\/span\s*>/,
     );
     // Nothing is waiting: no "Needs you", no count on Home in the menu.
     expect(res.text).not.toContain('class="card needs"');
@@ -229,10 +232,18 @@ describe('host home', () => {
       month: 'Nov',
       day: '10',
     });
-    expect(tileTime('2026-11-10T19:00:00-08:00')).toBe('Tue 7 PM');
-    expect(tileTime('2026-11-10T19:30:00-08:00')).toBe('Tue 7:30 PM');
+    expect(tileTime('2026-11-10T19:00:00-08:00')).toEqual({
+      weekday: 'Tue',
+      time: '7 PM',
+    });
+    // Off the hour the time is longer, so it has a line to itself.
+    expect(tileTime('2026-11-10T11:30:00-08:00').time).toBe('11:30 AM');
+    expect(tileTime('2026-11-10T12:45:00-08:00').time).toBe('12:45 PM');
     // Stored in another zone: still the group's evening, the day before.
-    expect(tileTime('2026-11-11T03:00:00Z')).toBe('Tue 7 PM');
+    expect(tileTime('2026-11-11T03:00:00Z')).toEqual({
+      weekday: 'Tue',
+      time: '7 PM',
+    });
     expect(tileDay('2026-11-11T03:00:00Z').day).toBe('10');
   });
 
@@ -242,6 +253,10 @@ describe('host home', () => {
     const res = await req.get('/host').set('Cookie', sid);
     expect(res.text).toMatch(
       /<details class="ui-collapsible">(?:(?!<\/details>)[\s\S])*Roles and badges/,
+    );
+    // The fold holds the refresh form, not just its title.
+    expect(res.text).toMatch(
+      /Roles and badges(?:(?!<\/details>)[\s\S])*<form[^>]*method="post"(?:(?!<\/details>)[\s\S])*name="_csrf"/,
     );
     expect(res.text.indexOf('Roles and badges')).toBeGreaterThan(
       res.text.indexOf('Plan your next one'),

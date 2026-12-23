@@ -264,12 +264,15 @@ export function homeBody(
   const items = upcoming.map((event) => {
     const strip = extra.cohost?.strip(event) ?? '';
     const tile = tileDay(event.dateTime);
+    const time = tileTime(event.dateTime);
     const sent = announcements?.get(event.id)?.status === 'sent';
     return html`<li class="ev">
       <div class="ev-date">
         <span class="mo">${tile.month}</span>
         <span class="d">${tile.day}</span>
-        <span class="t">${tileTime(event.dateTime)}</span>
+        <span class="t"
+          ><span>${time.weekday}</span><span>${time.time}</span></span
+        >
       </div>
       <div class="ev-main">
         <h3>${eventLink(event)}${excludedBadge(event)}</h3>
@@ -325,37 +328,32 @@ export function homeBody(
         : html`<section class="card needs" aria-labelledby="needs-you">
             <h2 id="needs-you">Needs you</h2>
             <ul>
-              ${needs.map(
-                (need) =>
-                  html`<li>
-                    <div>
-                      <strong
-                        >${memberText(need.memberName)}
-                        ${
-                          need.leaving
-                            ? 'is leaving as a co-host, and the change did not finish'
-                            : 'wants to co-host with you'
-                        }</strong
-                      >
-                      <span class="muted"
-                        >${memberText(need.event.title)} ·
-                        ${dateLabel(need.event.dateTime)}${
-                          need.leaving
-                            ? ''
-                            : ` · ${agoLabel(need.askedAt, now)}`
-                        }</span
-                      >
-                    </div>
-                    <a class="button" href="${need.href}"
-                      >${need.leaving ? 'Finish' : 'Answer'}<span
-                        class="sr-only"
-                      >
-                        ${memberText(need.memberName)} for
-                        ${memberText(need.event.title)}</span
-                      ></a
+              ${needs.map((need) => {
+                const who = memberText(need.memberName);
+                const what = {
+                  request: html`${who} wants to co-host with you`,
+                  adding: html`Adding ${who} as a co-host did not finish`,
+                  leaving: html`${who} is leaving as a co-host, and the change
+                  did not finish`,
+                }[need.kind];
+                const asked = need.kind === 'request';
+                return html`<li>
+                  <div>
+                    <strong>${what}</strong>
+                    <span class="muted"
+                      >${memberText(need.event.title)} ·
+                      ${dateLabel(need.event.dateTime)}${
+                        asked ? ` · ${agoLabel(need.askedAt, now)}` : ''
+                      }</span
                     >
-                  </li>`,
-              )}
+                  </div>
+                  <a class="button" href="${need.href}"
+                    >${asked ? 'Answer' : 'Finish'}<span class="sr-only">
+                      ${who} for ${memberText(need.event.title)}</span
+                    ></a
+                  >
+                </li>`;
+              })}
             </ul>
           </section>`
     }

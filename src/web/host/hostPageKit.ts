@@ -85,10 +85,13 @@ export function unavailable(res: Response, error: unknown) {
 }
 
 export const dayLabel = (day: string) => dayjs(day).format('ddd, MMM D');
-/** The date tile's time: "10 AM", or "10:30 AM" off the hour. */
+/** The date tile's weekday and time, on a line each: "10 AM", or "10:30 AM" off the hour. */
 export const tileTime = (dateTime: string) => {
   const at = tz(dayjs(dateTime));
-  return at.format(at.minute() === 0 ? 'ddd h A' : 'ddd h:mm A');
+  return {
+    weekday: at.format('ddd'),
+    time: at.format(at.minute() === 0 ? 'h A' : 'h:mm A'),
+  };
 };
 export const tileDay = (dateTime: string) => {
   const at = tz(dayjs(dateTime));

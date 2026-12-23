@@ -288,6 +288,36 @@ describe('"Needs you" at the top of Home', () => {
     expect(page).toMatch(/request\?id=8"\s*>Finish</);
   });
 
+  it.each([
+    ['needs a hand', { status: 'needs_hand' as const }],
+    [
+      'was claimed long ago',
+      { status: 'accepting' as const, updatedAt: LONG_AGO },
+    ],
+  ])(
+    'a request already said yes to that %s is a change to finish, not a new request',
+    async (_what, over) => {
+      const { greeting, page } = await home({ requests: [ben(over)] });
+      expect(greeting).toContain('1 thing needs you');
+      expect(greeting).toContain(
+        'Adding Sample Ben as a co-host did not finish',
+      );
+      expect(greeting).not.toContain('wants to co-host with you');
+      expect(greeting).not.toContain('is leaving');
+      expect(greeting).not.toContain('asked');
+      expect(page).toMatch(/request\?id=8"\s*>Finish</);
+      expect(page).not.toMatch(/request\?id=8"\s*>Answer</);
+    },
+  );
+
+  it('a removal that got stuck is a leaving, not an adding', async () => {
+    const { greeting } = await home({
+      requests: [ben({ status: 'removing', updatedAt: LONG_AGO })],
+    });
+    expect(greeting).toContain('Sample Ben is leaving as a co-host');
+    expect(greeting).not.toContain('Adding');
+  });
+
   it('escapes the name and the event', async () => {
     const { page } = await home({
       events: [mine({ title: '<i>Dinner</i>' })],
@@ -312,4 +342,52 @@ it('the viewer’s own requests stay in their card', async () => {
   });
   expect(page).toContain('<h2>Your co-host requests</h2>');
   expect(strips).toEqual([]);
+});
+
+describe('the spots fold under an event', () => {
+  const fold = (page: string) =>
+    /<details class="spots-edit"[\s\S]*?<\/details>/.exec(page)?.[0] ?? '';
+
+  it('says "Open spots" while closed to co-hosts and "Change spots" once open', async () => {
+    const closed = await home({});
+    expect(squash(fold(closed.page))).toContain('Open spots');
+    expect(fold(closed.page)).not.toContain('Change spots');
+    const opened = await home({ openings: open });
+    expect(squash(fold(opened.page))).toContain('Change spots');
+    expect(fold(opened.page)).not.toContain('Open spots');
+  });
+
+  it('is closed until asked for, and the form carries the session token', async () => {
+    const { page } = await home({ openings: open });
+    expect(fold(page)).toMatch(/^<details class="spots-edit">/);
+    const form =
+      /<form\s+class="cohost-spots"[\s\S]*?<\/form>/.exec(page)?.[0] ?? '';
+    expect(form).toMatch(/<input type="hidden" name="_csrf" value="[^"]+" \/>/);
+    expect(form).toContain('name="version"');
+    expect(form).toContain('<select name="spots"');
+    expect(form).toContain('action="/host/events/1/cohosts"');
+  });
+
+  it.each(['stale', 'invalid'])(
+    'is open after "%s", whose notice says to check the setting below',
+    async (code) => {
+      const { get } = await cohostApp({
+        who: HOST_ME,
+        events: [mine()],
+        openings: open,
+      });
+      const page = (await get(`?cohosts=${code}`)).text;
+      expect(fold(page)).toMatch(/^<details class="spots-edit" open>/);
+    },
+  );
+
+  it('stays closed after a save', async () => {
+    const { get } = await cohostApp({
+      who: HOST_ME,
+      events: [mine()],
+      openings: open,
+    });
+    const page = (await get('?cohosts=saved')).text;
+    expect(fold(page)).toMatch(/^<details class="spots-edit">/);
+  });
 });

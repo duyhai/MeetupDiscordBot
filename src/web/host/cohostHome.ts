@@ -53,8 +53,11 @@ export interface CohostNeed {
   href: SafeUrl;
   memberName: string;
   event: HostEvent;
-  /** A step-down or removal that did not finish, not a new request. */
-  leaving: boolean;
+  /**
+   * What is waiting: a new request to answer, or a change someone already
+   * agreed to that did not finish (adding them, or their leaving).
+   */
+  kind: 'request' | 'adding' | 'leaving';
   askedAt: Date;
 }
 
@@ -108,6 +111,8 @@ function spotsForm(
   opening: Opening | undefined,
   requests: CohostRequest[],
   csrfToken: string,
+  /** A notice above asked the host to check the setting: show it. */
+  open: boolean,
 ): SafeHtml {
   const max = maxSpots(event, requests);
   if (max === 0) {
@@ -123,6 +128,19 @@ function spotsForm(
       ? html`<option value="${n}" selected>${label}</option>`
       : html`<option value="${n}">${label}</option>`;
   });
+  const fold = html`<summary>
+      ${spots === 0 ? 'Open spots' : 'Change spots'}<span class="sr-only">
+        for ${event.title}</span
+      >
+    </summary>
+    <div class="spots-fields">
+      <select name="spots" aria-label="Co-host spots for ${event.title}">
+        ${options}
+      </select>
+      <button type="submit" class="ghost">
+        Save<span class="sr-only"> co-host spots for ${event.title}</span>
+      </button>
+    </div>`;
   return html`<form
     class="cohost-spots"
     method="post"
@@ -131,27 +149,25 @@ function spotsForm(
     <input type="hidden" name="_csrf" value="${csrfToken}" />
     <input type="hidden" name="version" value="${opening?.version ?? 0}" />
     <span>${openingState(event, opening, requests)}</span>
-    <details class="spots-edit">
-      <summary>
-        ${spots === 0 ? 'Open spots' : 'Change spots'}<span class="sr-only">
-          for ${event.title}</span
-        >
-      </summary>
-      <div class="spots-fields">
-        <select name="spots" aria-label="Co-host spots for ${event.title}">
-          ${options}
-        </select>
-        <button type="submit" class="ghost">
-          Save<span class="sr-only"> co-host spots for ${event.title}</span>
-        </button>
-      </div>
-    </details>
+    ${
+      open
+        ? html`<details class="spots-edit" open>${fold}</details>`
+        : html`<details class="spots-edit">${fold}</details>`
+    }
   </form>`;
 }
 
 /** On the way out as a co-host, and a host has to finish it. */
 const onTheWayOut = (request: CohostRequest) =>
   isLeaving(request) || request.status === 'removing';
+
+/** Only a pending request is a question; the rest were answered and got stuck. */
+function needKind(request: CohostRequest): CohostNeed['kind'] {
+  if (onTheWayOut(request)) {
+    return 'leaving';
+  }
+  return request.status === 'pending' ? 'request' : 'adding';
+}
 
 /** Who co-hosts through the site, and who is waiting for the hosts. */
 function peopleOf(
@@ -306,13 +322,16 @@ export async function cohostHome(
           with you.
         </p>`
       : '';
+  const code = (query as Record<string, unknown>).cohosts;
+  // These two notices say "check it below": the select must be on show.
+  const check = code === 'stale' || code === 'invalid';
   const needs = waiting
     .map((request): CohostNeed => ({
       href: requestLink(request.id),
       memberName: request.memberName,
       // waiting keeps only requests whose event is in hosting.
       event: hosting.find((e) => e.id === request.eventId),
-      leaving: onTheWayOut(request),
+      kind: needKind(request),
       askedAt: request.createdAt,
     }))
     .sort((a, b) => a.askedAt.getTime() - b.askedAt.getTime());
@@ -328,7 +347,7 @@ export async function cohostHome(
       const opening = data.openings.get(event.id);
       // Too late to change the spots does not mean too late to answer.
       const setting = canOpen(event)
-        ? spotsForm(event, opening, data.requests, session.csrfToken)
+        ? spotsForm(event, opening, data.requests, session.csrfToken, check)
         : '';
       const ofEvent = (r: CohostRequest) => r.eventId === event.id;
       const accepted = data.requests.filter(
