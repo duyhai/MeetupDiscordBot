@@ -8,6 +8,7 @@ import {
 import { readOrUndefined } from '../../lib/hostingPath/readOrUndefined.js';
 import type { HostEvent } from '../../lib/hosts/hostEvents.js';
 import type {
+  CohostAnswer,
   CohostComment,
   CohostRequest,
 } from '../../lib/repositories/postgresCohostRepository.js';
@@ -22,7 +23,8 @@ import {
   whenAndWhere,
 } from './cohostKit.js';
 import { ChangeAction, REQUEST_RESULTS, notEnabled } from './cohostResults.js';
-import { dateLabel, hostPage, timeLabel, unavailable } from './hostPageKit.js';
+import { conversation } from './cohostThread.js';
+import { hostPage, unavailable } from './hostPageKit.js';
 import { hostLocals } from './hostRouter.js';
 import { HOST_BASE } from './hostSession.js';
 
@@ -210,14 +212,21 @@ export function statusOf(
   }
 }
 
-function requestNotice(code: unknown): SafeHtml | '' {
+/** `toForm`: a note was given back, and its form is further down the page. */
+function requestNotice(code: unknown, toForm: boolean): SafeHtml | '' {
   const result =
     typeof code === 'string' ? REQUEST_RESULTS.get(code) : undefined;
-  if (result === undefined) {
-    return '';
+  if (result?.ok) {
+    return html`<p class="note info">${result.text}</p>`;
   }
-  return result.ok
-    ? html`<p class="note info">${result.text}</p>`
+  if (toForm) {
+    return html`<p class="note attn">
+      ${result?.text ?? 'Nothing was sent. Your note is too long.'}
+      <a href="#answer">Go to your answer</a>
+    </p>`;
+  }
+  return result === undefined
+    ? ''
     : html`<p class="note attn">${result.text}</p>`;
 }
 
@@ -266,11 +275,19 @@ function answerForm(
     >
       ${formFields(request, csrfToken)}
       <label class="field"
-        >Note for the volunteer (optional)
-        <textarea name="note" rows="2" maxlength="${COHOST_TEXT_MAX}">
+        >Note to send with your answer (optional)
+        <textarea
+          name="note"
+          rows="2"
+          maxlength="${COHOST_TEXT_MAX}"
+          aria-describedby="answer-note-hint"
+        >
 ${given.note ?? given.keptNote ?? ''}</textarea>
         ${given.note === undefined ? '' : TOO_LONG}
       </label>
+      <p class="muted" id="answer-note-hint">
+        The volunteer will see your name with this note.
+      </p>
       ${
         canAccept
           ? html`<p class="muted">
@@ -412,7 +429,7 @@ function actionFor(
 /** The thread, inside the request's own card. */
 function commentsSection(
   { request, viewer, event }: LoadedRequest,
-  comments: CohostComment[],
+  messages: SafeHtml,
   csrfToken: string,
   refused: string | undefined,
 ): SafeHtml {
@@ -428,22 +445,7 @@ function commentsSection(
       ${event ? memberText(event.title) : 'this event'}. The volunteer, the
       event's hosts and the 1.5 Leadership Team can read these.
     </p>
-    ${comments.map(
-      (c) =>
-        html`<p>
-            <strong>${memberText(c.authorName)}</strong>
-            ${
-              c.authorId === request.meetupMemberId
-                ? html`<span class="badge neutral">Volunteer</span>`
-                : ''
-            }
-            <span class="muted"
-              >${dateLabel(c.createdAt.toISOString())},
-              ${timeLabel(c.createdAt.toISOString())}</span
-            >
-          </p>
-          <p class="desc-text">${memberText(c.body)}</p>`,
-    )}
+    ${messages}
     <form
       class="request-form"
       method="post"
@@ -456,7 +458,7 @@ function commentsSection(
 ${refused ?? ''}</textarea>
         ${refused === undefined ? '' : TOO_LONG}
       </label>
-      <button type="submit">Send</button>
+      <button type="submit">Send comment</button>
     </form>
   </section>`;
 }
@@ -471,8 +473,13 @@ export async function requestPage(
   const { session } = hostLocals(res);
   const { request, viewer, lapsed } = loaded;
   let comments: CohostComment[];
+  let answer: CohostAnswer | undefined;
   try {
-    comments = await (await deps.store()).comments(request.id);
+    const store = await deps.store();
+    [comments, answer] = await Promise.all([
+      store.comments(request.id),
+      request.decisionNote ? store.answer(request.id) : undefined,
+    ]);
   } catch (error: unknown) {
     storeUnavailable(res, error);
     return;
@@ -525,6 +532,8 @@ export async function requestPage(
   }
   const action = actionFor(deps, loaded, session.csrfToken, given);
   const answering = viewer === 'host' && request.status === 'pending';
+  const toForm =
+    answering && action !== '' && (given.note ?? given.keptNote) !== undefined;
   // A failed step-down is the volunteer's to know; a failed accept is the hosts'.
   const failure =
     viewer !== 'volunteer' || request.status === 'accepted'
@@ -542,33 +551,26 @@ export async function requestPage(
               ${isLeaving(request) ? 'is leaving as a co-host' : 'wants to co-host'}`
         }
       </h1>
-      ${requestNotice(result)} ${eventLine(loaded)}
+      ${requestNotice(result, toForm)} ${eventLine(loaded)}
       <p>${status.badge}</p>
       <p>${status.text}</p>
       ${failure ? html`<p class="note attn">${failure}</p>` : ''} ${record}
-      ${
-        request.note
-          ? html`<h2>
-                ${viewer === 'volunteer' ? 'Your note' : 'Note from the volunteer'}
-              </h2>
-              <p class="desc-text">${memberText(request.note)}</p>`
-          : ''
-      }
-      ${
-        request.decisionNote
-          ? html`<h2>Note from the host</h2>
-              <p class="desc-text">${memberText(request.decisionNote)}</p>`
-          : ''
-      }
+      ${commentsSection(
+        loaded,
+        conversation(loaded, comments, answer, session),
+        session.csrfToken,
+        given.comment,
+      )}
       ${
         action === ''
           ? ''
-          : html`<h2>
+          : html`<section class="request-actions" aria-labelledby="answer">
+              <h2 id="answer" tabindex="-1">
                 ${answering ? 'Answer this request' : 'What you can do'}
               </h2>
-              ${action}`
+              ${action}
+            </section>`
       }
-      ${commentsSection(loaded, comments, session.csrfToken, given.comment)}
       <p><a href="${localUrl(HOST_BASE)}">Back to home</a></p>
     </div>`,
   });

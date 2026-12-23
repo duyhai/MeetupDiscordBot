@@ -98,7 +98,10 @@ export function memoryCohostStore(
   const open = new Map(openings.map((o) => [o.eventId, o]));
   const rows = requests.map((r) => ({ ...r }));
   const thread: (CohostComment & { requestId: string })[] = [];
+  /** The last yes or no to each request, as the history has it. */
+  const answers = new Map<string, { by: string; at: Date }>();
   const store = {
+    answer: vi.fn(async (id: string) => answers.get(id)),
     openings: vi.fn(
       async (ids: string[]) =>
         new Map([...open].filter(([id]) => ids.includes(id))),
@@ -148,6 +151,9 @@ export function memoryCohostStore(
         if (row?.status !== from || row.version !== version) {
           return undefined;
         }
+        if (to === 'declined') {
+          answers.set(id, { by: actor, at: NOW });
+        }
         return Object.assign(row, {
           status: to,
           decisionNote: note,
@@ -183,7 +189,7 @@ export function memoryCohostStore(
         id: string,
         version: number,
         to: 'accepting' | 'removing',
-        _actor: string,
+        actor: string,
         stuckBefore: Date,
         leaving: CohostRequest['leaving'] = null,
       ) => {
@@ -208,6 +214,9 @@ export function memoryCohostStore(
           ['accepting', 'removing'].includes(r.status);
         if (rows.some(writing)) {
           return 'busy' as const;
+        }
+        if (to === 'accepting' && row.status === 'pending') {
+          answers.set(id, { by: actor, at: NOW });
         }
         Object.assign(row, {
           status: to,
@@ -255,7 +264,7 @@ export function memoryCohostStore(
     takeBackHostChange: vi.fn(async () => undefined),
     hostChangesAfter: vi.fn(async () => []),
   };
-  return { store, rows, thread, open };
+  return { store, rows, thread, open, answers };
 }
 
 export const READY: Omit<VolunteerFacts, 'isHost'> = {
