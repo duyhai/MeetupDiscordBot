@@ -586,7 +586,11 @@ table.stack tr.offer-row td{padding-left:0}
 table.stack tr.offer-row td::before{content:none}
 .badge.wrap{white-space:normal;text-align:left;border-radius:var(--radius-ctl)}
 .recreate-offer form{margin:var(--s2) 0 0}
-form.cohost-spots{display:flex;flex-wrap:wrap;gap:var(--s2);align-items:center;margin:var(--s2) 0}
+form.cohost-spots{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s2);align-items:center;margin:var(--s2) 0 0}
+form.cohost-spots>span{flex:1 0 100%}
+form.cohost-spots button{gap:0}
+p.cohost-full{margin:var(--s2) 0 0}
+.request-comments{margin:var(--s5) 0 var(--s4)}
 fieldset.review-checklist label.field{margin:var(--s1) 0 var(--s2)}
 .wrap-anywhere{overflow-wrap:anywhere}
 .field-error,.field-ok{display:block;margin-top:var(--s1);color:var(--attn-ink);font-size:var(--t-sm);font-weight:600}

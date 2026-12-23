@@ -378,17 +378,24 @@ function actionFor(
   return status === 'accepting' ? html`${retry} ${remove}` : remove;
 }
 
-function commentsCard(
-  request: CohostRequest,
+/** The thread, inside the request's own card. */
+function commentsSection(
+  { request, viewer, event }: LoadedRequest,
   comments: CohostComment[],
   csrfToken: string,
   refused: string | undefined,
 ): SafeHtml {
-  return html`<div class="card">
-    <h2>Comments</h2>
+  const who =
+    viewer === 'volunteer' ? 'you' : html`${memberText(request.memberName)}`;
+  return html`<section
+    class="request-comments"
+    aria-labelledby="request-comments"
+  >
+    <h2 id="request-comments">Comments on this request</h2>
     <p class="muted">
-      The volunteer, the event's hosts and the 1.5 Leadership Team can read
-      these.
+      Only about ${who} co-hosting
+      ${event ? memberText(event.title) : 'this event'}. The volunteer, the
+      event's hosts and the 1.5 Leadership Team can read these.
     </p>
     ${comments.map(
       (c) =>
@@ -420,7 +427,7 @@ ${refused ?? ''}</textarea>
       </label>
       <button type="submit">Send</button>
     </form>
-  </div>`;
+  </section>`;
 }
 
 export async function requestPage(
@@ -485,6 +492,8 @@ export async function requestPage(
   } else if (given.keptNote !== undefined) {
     code = 409;
   }
+  const action = actionFor(deps, loaded, session.csrfToken, given);
+  const answering = viewer === 'host' && request.status === 'pending';
   // A failed step-down is the volunteer's to know; a failed accept is the hosts'.
   const failure =
     viewer !== 'volunteer' || request.status === 'accepted'
@@ -494,34 +503,41 @@ export async function requestPage(
     title: 'Co-host request',
     status: code,
     body: html`<div class="card">
-        <h1>
-          ${
-            viewer === 'volunteer'
-              ? 'Your co-host request'
-              : html`${memberText(request.memberName)} wants to co-host`
-          }
-        </h1>
-        ${requestNotice(result)} ${eventLine(loaded)}
-        <p>${status.badge}</p>
-        <p>${status.text}</p>
-        ${failure ? html`<p class="note attn">${failure}</p>` : ''} ${record}
+      <h1>
         ${
-          request.note
-            ? html`<h2>
-                  ${viewer === 'volunteer' ? 'Your note' : 'Note from the volunteer'}
-                </h2>
-                <p class="desc-text">${memberText(request.note)}</p>`
-            : ''
+          viewer === 'volunteer'
+            ? 'Your co-host request'
+            : html`${memberText(request.memberName)} wants to co-host`
         }
-        ${
-          request.decisionNote
-            ? html`<h2>Note from the host</h2>
-                <p class="desc-text">${memberText(request.decisionNote)}</p>`
-            : ''
-        }
-        ${actionFor(deps, loaded, session.csrfToken, given)}
-        <p><a href="${localUrl(HOST_BASE)}">Back to home</a></p>
-      </div>
-      ${commentsCard(request, comments, session.csrfToken, given.comment)}`,
+      </h1>
+      ${requestNotice(result)} ${eventLine(loaded)}
+      <p>${status.badge}</p>
+      <p>${status.text}</p>
+      ${failure ? html`<p class="note attn">${failure}</p>` : ''} ${record}
+      ${
+        request.note
+          ? html`<h2>
+                ${viewer === 'volunteer' ? 'Your note' : 'Note from the volunteer'}
+              </h2>
+              <p class="desc-text">${memberText(request.note)}</p>`
+          : ''
+      }
+      ${
+        request.decisionNote
+          ? html`<h2>Note from the host</h2>
+              <p class="desc-text">${memberText(request.decisionNote)}</p>`
+          : ''
+      }
+      ${
+        action === ''
+          ? ''
+          : html`<h2>
+                ${answering ? 'Answer this request' : 'What you can do'}
+              </h2>
+              ${action}`
+      }
+      ${commentsSection(loaded, comments, session.csrfToken, given.comment)}
+      <p><a href="${localUrl(HOST_BASE)}">Back to home</a></p>
+    </div>`,
   });
 }

@@ -33,8 +33,8 @@ import { HOST_BASE } from './hostSession.js';
 export interface CohostHome {
   /** The result of the last change, by the list of events. */
   notice: SafeHtml | '';
-  /** The row under one of their events. */
-  row: (event: HostEvent) => SafeHtml | '';
+  /** The setting of one of their events, for that event's own row. */
+  setting: (event: HostEvent) => SafeHtml | '';
   /** Requests waiting for them, and their own. */
   cards: SafeHtml | '';
 }
@@ -92,7 +92,7 @@ function spotsForm(
 ): SafeHtml {
   const max = maxSpots(event, requests);
   if (max === 0) {
-    return html`<p class="muted">
+    return html`<p class="muted cohost-full">
       This event already has ${event.hosts.length} hosts, so it has no room for
       co-hosts.
     </p>`;
@@ -239,20 +239,16 @@ export async function cohostHome(
   return {
     cards: html`${requestsCard('People who want to co-host with you', waiting, now)}${own}`,
     notice: html`${homeNotice((query as Record<string, unknown>).cohosts)}${settingsNote}`,
-    row: (event) => {
+    setting: (event) => {
       if (data === undefined || !canOpen(event)) {
         return '';
       }
-      return html`<tr class="offer-row">
-        <td colspan="5">
-          ${spotsForm(
-            event,
-            data.openings.get(event.id),
-            data.requests,
-            session.csrfToken,
-          )}
-        </td>
-      </tr>`;
+      return spotsForm(
+        event,
+        data.openings.get(event.id),
+        data.requests,
+        session.csrfToken,
+      );
     },
   };
 }
