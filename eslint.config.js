@@ -6,7 +6,14 @@ import { createTypeScriptImportResolver } from 'eslint-import-resolver-typescrip
 import tseslint from 'typescript-eslint';
 
 export default defineConfig(
-  globalIgnores(['dist/', 'coverage/', 'node_modules/', '**/*.ipynb']),
+  globalIgnores([
+    'dist/',
+    'coverage/',
+    'node_modules/',
+    '**/*.ipynb',
+    // Its own package and install; not part of the app (storybook/README.md).
+    'storybook/',
+  ]),
   {
     files: ['**/*.ts'],
     extends: [

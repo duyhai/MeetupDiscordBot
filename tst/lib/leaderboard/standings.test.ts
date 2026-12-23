@@ -42,26 +42,56 @@ describe('countsByMonth', () => {
     expect(byMonth.get('2026-11')).toEqual(new Map([['1', 1]]));
   });
 
-  it('buckets ten years of a busy group in one quick pass', () => {
-    const events: LeaderboardEvent[] = [];
-    for (let m = 0; m < 120; m += 1) {
-      const month = `${2017 + Math.floor(m / 12)}-${String((m % 12) + 1).padStart(2, '0')}`;
-      for (let i = 0; i < 100; i += 1) {
-        events.push(
-          ev(`${month}-${String((i % 28) + 1).padStart(2, '0')}`, [
-            String(i % 30),
-            String((i + 7) % 30),
-          ]),
-        );
+  it('buckets the events of a busy group in one pass: four times the events, about four times the work', () => {
+    const build = (months: number) => {
+      const events: LeaderboardEvent[] = [];
+      for (let m = 0; m < months; m += 1) {
+        const month = `${2017 + Math.floor(m / 12)}-${String((m % 12) + 1).padStart(2, '0')}`;
+        for (let i = 0; i < 100; i += 1) {
+          events.push(
+            ev(`${month}-${String((i % 28) + 1).padStart(2, '0')}`, [
+              String(i % 30),
+              String((i + 7) % 30),
+            ]),
+          );
+        }
       }
-    }
-    const started = performance.now();
-    const byMonth = countsByMonth(events);
-    const byHost = eventsByHost(events);
-    byHost.forEach((hostEvents) => streaksOf(hostEvents, '2026-12-31'));
-    expect(byMonth.size).toBe(120);
-    // 12,000 events: well under a second even on a slow dyno (measured ~30 ms).
-    expect(performance.now() - started).toBeLessThan(1000);
+      return events;
+    };
+    // Counts every read of an event's own fields. The functions filter
+    // into a copy first, so reads of the list given would miss a rescan of
+    // that copy; a read of an event is seen wherever the event sits. A
+    // count is the same on every machine and run, which milliseconds are
+    // not.
+    const pass = (plain: LeaderboardEvent[]) => {
+      const tally = { reads: 0 };
+      const events = plain.map(
+        (event) =>
+          new Proxy(event, {
+            get(target, key, receiver) {
+              tally.reads += 1;
+              return Reflect.get(target, key, receiver) as unknown;
+            },
+          }),
+      );
+      const byMonth = countsByMonth(events);
+      eventsByHost(events).forEach((hostEvents) =>
+        streaksOf(hostEvents, '2056-12-31'),
+      );
+      return { reads: tally.reads, months: byMonth.size };
+    };
+    // 1,200 and 4,800 events: small enough to finish quickly on a busy
+    // machine, and the ratio is the same at any size.
+    const small = pass(build(12));
+    const large = pass(build(48));
+    expect(small.months).toBe(12);
+    expect(large.months).toBe(48);
+    // One pass reads about 4 times as many fields; a pass that compared
+    // every event with every other would read about 16 times as many.
+    expect(small.reads).toBeGreaterThan(1_200);
+    expect(large.reads / small.reads).toBeLessThan(6);
+    // And never more than a handful of reads per event.
+    expect(large.reads / 4_800).toBeLessThan(40);
   });
 });
 

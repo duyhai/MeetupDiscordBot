@@ -84,10 +84,12 @@ function hostNav(
   homeCount = 0,
 ): SafeHtml {
   // Home knows what waits for the host; other pages do not read it, so only Home shows the count.
+  // A badge has room for two digits: past that it says "99+".
+  const shown = homeCount > 99 ? '99+' : homeCount;
   const count =
     homeCount > 0
       ? html`<span class="count"
-          >${homeCount}<span class="sr-only"> waiting for you</span></span
+          >${shown}<span class="sr-only"> waiting for you</span></span
         >`
       : '';
   const links = shownTo(role, showPath)
@@ -151,6 +153,7 @@ export function hostLayout({
   showPath = false,
   body,
   script,
+  headScript,
   assets,
 }: {
   title: string;
@@ -174,6 +177,11 @@ export function hostLayout({
   body: SafeHtml;
   /** staticRaw constants, each its own script: the page's progressive enhancement. */
   script?: SafeHtml | readonly SafeHtml[];
+  /**
+   * A staticRaw constant run in the head, before the body is drawn and
+   * before any script file loads: for a class the first paint depends on.
+   */
+  headScript?: SafeHtml;
   /** Our own stylesheet and script files (the map library), before `script`. */
   assets?: { stylesheets: SafeUrl[]; scripts: SafeUrl[] };
 }): string {
@@ -218,7 +226,9 @@ export function hostLayout({
 <meta name="robots" content="noindex, nofollow">
 <title>${title} · 1.5 Gen Asians hosts</title>
 <link rel="stylesheet" href="${siteStyleHref()}" nonce="${nonce}">
-<script nonce="${nonce}">${THEME_SCRIPT}</script>
+<script nonce="${nonce}">${THEME_SCRIPT}</script>${
+    headScript ? html`<script nonce="${nonce}">${headScript}</script>` : ''
+  }
 ${sheetTags}
 </head>
 ${user ? html`<body class="has-bar">` : html`<body>`}

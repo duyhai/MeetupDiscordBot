@@ -72,7 +72,13 @@ import {
   TIMELINE_SCRIPT,
 } from './hostScripts.js';
 import { collapsible } from '../ui/collapsible.js';
-import { COPY_ICON, LIST_ICON, MEETUP_MARK, TILES_ICON } from '../ui/icons.js';
+import { FeedbackOnHome, NO_FEEDBACK, feedbackBlock } from './feedbackPages.js';
+import {
+  COPY_ICON,
+  EXTERNAL_ICON,
+  LIST_ICON,
+  TILES_ICON,
+} from '../ui/icons.js';
 import { plural } from './cohostKit.js';
 import { HOST_BASE, HostSession } from './hostSession.js';
 import type { CohostHome } from './cohostPages.js';
@@ -95,10 +101,10 @@ export interface HostPageDeps {
     query: unknown,
   ) => Promise<CohostHome | undefined>;
   /**
-   * What is asked of this person about a co-host, first on Home; '' with
-   * nothing to show. Never rejects.
+   * What is asked of this person about a co-host, in parts: a host's Home
+   * puts the asks in its "Needs you" list. Never rejects.
    */
-  feedback?: (res: Response, query: unknown) => Promise<SafeHtml | ''>;
+  feedback?: (res: Response, query: unknown) => Promise<FeedbackOnHome>;
   /** A member's hosting path card; '' when the feature is hidden from them. */
   pathCard?: (res: Response) => Promise<SafeHtml | ''>;
   /**
@@ -122,10 +128,12 @@ const WRAPPED_PAGE = `${HOST_BASE}/wrapped`;
 const HOME_REQUESTS_SHOWN = 10;
 
 /** How many quiet days the home page suggests. */
+/** Rows of "Needs you" on screen before the rest folds (Hai's call). */
+const NEEDS_SHOWN = 5;
 const QUIET_DAYS_SHOWN = 5;
 const QUIET_WINDOW_DAYS = 14;
 
-/** The event on Meetup: the Meetup mark and the words. */
+/** The event on Meetup: the leaves-this-site icon and the words. */
 function meetupButton(event: HostEvent): SafeHtml {
   const href = safeHref(event.eventUrl);
   return href
@@ -134,12 +142,12 @@ function meetupButton(event: HostEvent): SafeHtml {
         href="${href}"
         rel="noopener noreferrer"
         target="_blank"
-        >${MEETUP_MARK}<span>View on Meetup</span></a
+        >${EXTERNAL_ICON}<span>View on Meetup</span></a
       >`
     : html``;
 }
 
-/** The one action with words: "Take attendance" by the Meetup mark (read as "… on Meetup"). */
+/** "Take attendance", by the leaves-this-site icon (read out as "… on Meetup"). */
 function attendanceButton(event: HostEvent): SafeHtml {
   const url = attendanceUrl(event.eventUrl);
   const href = url ? safeHref(url) : undefined;
@@ -150,7 +158,7 @@ function attendanceButton(event: HostEvent): SafeHtml {
         rel="noopener noreferrer"
         target="_blank"
         title="Take attendance on Meetup"
-        >${MEETUP_MARK}<span>Take attendance</span
+        >${EXTERNAL_ICON}<span>Take attendance</span
         ><span class="sr-only"> on Meetup</span></a
       >`
     : html``;
@@ -240,8 +248,8 @@ export function homeBody(
     tooLate?: { eventId: string; offer: Recreatable | undefined };
     now?: Date;
     cohost?: CohostHome;
-    /** Shown first. */
-    needsYou?: SafeHtml | '';
+    /** Feedback asks, answers still open to change, and a note left for them. */
+    feedback?: FeedbackOnHome;
   } = {},
 ): SafeHtml {
   const { linkResult, announcements } = extra;
@@ -324,66 +332,130 @@ export function homeBody(
     </li>`;
   });
   const season = wrappedSeason(today);
-  // What leadership asks about a co-host comes first, above the greeting.
-  return html`${extra.needsYou ?? ''}
-    <div class="home-head">
+  const feedback = extra.feedback ?? NO_FEEDBACK;
+  // One list for everything that waits on them, co-host requests first.
+  const waiting = needs.length + feedback.rows.length;
+  const cohostRows = needs.map((need) => {
+    const who = memberText(need.memberName);
+    const what = {
+      request: html`${who} wants to co-host with you`,
+      adding: html`Adding ${who} as a co-host did not finish`,
+      leaving: html`${who} is leaving as a co-host, and the change did not
+      finish`,
+    }[need.kind];
+    const asked = need.kind === 'request';
+    const title = memberText(need.event.title);
+    // What the button does, in full, for a screen reader.
+    const rest = {
+      request: html`${who} for ${title}`,
+      adding: html`adding ${who} to ${title}`,
+      leaving: html`taking ${who} off ${title}`,
+    }[need.kind];
+    return html`<li>
+      <div>
+        <strong>${what}</strong>
+        <span class="muted"
+          >${title} ·
+          ${dateLabel(need.event.dateTime)}${
+            asked ? ` · ${agoLabel(need.askedAt, now)}` : ''
+          }</span
+        >
+      </div>
+      <a class="button" href="${need.href}"
+        >${asked ? 'Answer' : 'Finish'}<span class="sr-only"> ${rest}</span></a
+      >
+    </li>`;
+  });
+  // The first few rows show, co-host requests first; the rest fold away
+  // under "Show N more" (a details: it opens with scripting off too). The
+  // count beside the greeting and in the nav stays the whole number.
+  const cohostShown = cohostRows.slice(0, NEEDS_SHOWN);
+  const feedbackShown = feedback.rows.slice(
+    0,
+    NEEDS_SHOWN - cohostShown.length,
+  );
+  const cohostFolded = cohostRows.slice(cohostShown.length);
+  const feedbackFolded = feedback.rows.slice(feedbackShown.length);
+  const folded = cohostFolded.length + feedbackFolded.length;
+  /**
+   * One kind's rows under its heading. The heading always shows, even with
+   * one kind (Hai's call). `continued` is the rest of a list whose heading
+   * is already on screen above the fold: no second heading, a name for a
+   * screen reader.
+   */
+  function group(
+    label: string,
+    rows: SafeHtml[],
+    continued = false,
+  ): SafeHtml | '' {
+    if (rows.length === 0) {
+      return '';
+    }
+    if (continued) {
+      return html`<ul
+        class="needs-list"
+        aria-label="${`More ${label.toLowerCase()}`}"
+      >
+        ${rows}
+      </ul>`;
+    }
+    return html`<h3 class="needs-group">${label}</h3>
+      <ul class="needs-list">
+        ${rows}
+      </ul>`;
+  }
+  return html`<div class="home-head">
       <h1>Hi, ${memberText(session.username)}</h1>
       ${
-        needs.length === 0
+        waiting === 0
           ? ''
           : html`<p class="muted">
-              ${plural(needs.length, 'thing needs you', 'things need you')}
+              ${plural(waiting, 'thing needs you', 'things need you')}
             </p>`
       }
     </div>
-    ${notice}
+    ${feedback.top}${notice}
     ${
       session.via === 'meetup' && session.discordUserId === null
         ? linkNudge
         : ''
     }
     ${
-      needs.length === 0
+      waiting === 0
         ? ''
         : html`<section class="card needs" aria-labelledby="needs-you">
             <h2 id="needs-you">Needs you</h2>
-            <ul>
-              ${needs.map((need) => {
-                const who = memberText(need.memberName);
-                const what = {
-                  request: html`${who} wants to co-host with you`,
-                  adding: html`Adding ${who} as a co-host did not finish`,
-                  leaving: html`${who} is leaving as a co-host, and the change
-                  did not finish`,
-                }[need.kind];
-                const asked = need.kind === 'request';
-                const title = memberText(need.event.title);
-                // What the button does, in full, for a screen reader.
-                const rest = {
-                  request: html`${who} for ${title}`,
-                  adding: html`adding ${who} to ${title}`,
-                  leaving: html`taking ${who} off ${title}`,
-                }[need.kind];
-                return html`<li>
-                  <div>
-                    <strong>${what}</strong>
-                    <span class="muted"
-                      >${memberText(need.event.title)} ·
-                      ${dateLabel(need.event.dateTime)}${
-                        asked ? ` · ${agoLabel(need.askedAt, now)}` : ''
-                      }</span
-                    >
-                  </div>
-                  <a class="button" href="${need.href}"
-                    >${asked ? 'Answer' : 'Finish'}<span class="sr-only">
-                      ${rest}</span
-                    ></a
-                  >
-                </li>`;
-              })}
-            </ul>
+            ${group('Co-host requests', cohostShown)}
+            ${group('Feedback questions', feedbackShown)}
+            ${
+              folded === 0
+                ? ''
+                : html`<details class="needs-more">
+                    <summary>
+                      <span class="when-closed">Show ${folded} more</span>
+                      <span class="when-open">Hide the last ${folded}</span>
+                    </summary>
+                    ${group(
+                      'Co-host requests',
+                      cohostFolded,
+                      cohostShown.length > 0,
+                    )}
+                    ${group(
+                      'Feedback questions',
+                      feedbackFolded,
+                      feedbackShown.length > 0,
+                    )}
+                  </details>`
+            }
+            ${feedback.answered}
           </section>`
     }
+    ${
+      waiting === 0 && feedback.answered.length > 0
+        ? html`<div class="card needs-answered">${feedback.answered}</div>`
+        : ''
+    }
+    ${feedback.noteCard}
     <div class="card">
       <h2 id="hosting" tabindex="-1">Your upcoming events</h2>
       ${announceNotice(extra.announceResult)}${extra.cohost?.notice ?? ''}
@@ -1510,7 +1582,7 @@ export function registerHostPages(
           linkResultOf(req.query.link),
           (await deps.pathCard?.(res)) ?? '',
           await deps.cohost?.(res, [], req.query),
-          (await deps.feedback?.(res, req.query)) ?? '',
+          feedbackBlock((await deps.feedback?.(res, req.query)) ?? NO_FEEDBACK),
         ),
       });
       return;
@@ -1571,10 +1643,12 @@ export function registerHostPages(
       }
     }
     const cohost = await deps.cohost?.(res, upcoming, req.query);
+    const feedback = await deps.feedback?.(res, req.query);
     hostPage(res, {
       title: 'Home',
       current: 'home',
-      homeCount: cohost?.needs.length ?? 0,
+      // Everything in "Needs you": the nav's number and the list agree.
+      homeCount: (cohost?.needs.length ?? 0) + (feedback?.rows.length ?? 0),
       body: homeBody(session, upcoming, calendar, today(), requests, {
         linkResult: linkResultOf(req.query.link),
         announcements,
@@ -1583,7 +1657,7 @@ export function registerHostPages(
         now: deps.events.now(),
         cohost,
         feeLine: await deps.fees?.(res, upcoming),
-        needsYou: (await deps.feedback?.(res, req.query)) ?? '',
+        feedback,
       }),
     });
   }) as RequestHandler);
