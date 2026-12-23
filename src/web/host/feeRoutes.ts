@@ -23,6 +23,7 @@ import { FixedWindowLimiter } from '../rateLimit.js';
 import {
   FEE_PAGE,
   FEE_TELL_PAGE,
+  CANCELLED,
   OWNER_ONLY,
   STARTED,
   feeTemplates,
@@ -118,12 +119,13 @@ function tell(deps: FeeRouteDeps, title: string, description: string): void {
 /**
  * The set-fee pages, for hosts. Each route checks, in this order: the flag
  * (else the normal 404), that the session is a host's, that the event id is
- * one, that the event is this group's, published and not cancelled (else
- * 404; 503 when Meetup cannot say) and that this person is one of its
- * hosts (else 404). The form is never the permission.
+ * one, that the event is this group's and published, or cancelled with a
+ * fee row (else 404; 503 when Meetup cannot say) and that this person is
+ * one of its hosts (else 404). The form is never the permission.
  *
- * The two GETs are also limited per host: they are the only way a host can
- * make the site read Meetup for an event id of their choosing.
+ * Every route but the last reads Meetup for an event id of the host's
+ * choosing (kept 60 seconds per event). The two GETs are limited per host
+ * here; the two POSTs by the router's action limit.
  *
  *   GET  /fee?event=<id>          the set-fee page
  *   POST /fee                     save; 303 to /fee/tell?event=<id>
@@ -207,6 +209,11 @@ export function registerFeeRoutes(
           .refreshEventStart(active.id, rsvps.startsAt)
           .catch(() => undefined);
       }
+      // Cancelled on Meetup with no fee row at all: there is nothing here.
+      if (rsvps.cancelled && stored === undefined) {
+        next('route');
+        return undefined;
+      }
       // Another host's fee, removed or not: theirs alone to bring back.
       const mine =
         stored === undefined || stored.hostMemberId === session.userId;
@@ -254,7 +261,13 @@ export function registerFeeRoutes(
         view: page.view ?? savedView(active, handles),
         fee: mine ? active : undefined,
         hasSavedHandles: Object.keys(handles).length > 0,
-        closed: !mine ? 'not-owner' : started ? 'started' : undefined,
+        closed: rsvps.cancelled
+          ? 'cancelled'
+          : !mine
+            ? 'not-owner'
+            : started
+              ? 'started'
+              : undefined,
         notice: page.notice,
       }),
       script: FEE_PREVIEW_SCRIPT,
@@ -288,6 +301,14 @@ export function registerFeeRoutes(
     const { session, eventId, rsvps, store, active, mine } = loaded;
     if (!mine) {
       refuse(res, 403, `${OWNER_ONLY} Nothing was saved.`);
+      return;
+    }
+    if (rsvps.cancelled) {
+      refuse(
+        res,
+        409,
+        `${CANCELLED} Its fee can no longer be set or changed. Nothing was saved.`,
+      );
       return;
     }
     if (rsvps.startsAt.getTime() <= now().getTime()) {
@@ -390,7 +411,8 @@ export function registerFeeRoutes(
       refuse(res, 403, OWNER_ONLY);
       return;
     }
-    if (!active) {
+    // Nothing to paste for no fee, or for an event that was cancelled.
+    if (!active || rsvps.cancelled) {
       res.redirect(303, pageLink(FEE_PAGE, { event: eventId }).href);
       return;
     }
