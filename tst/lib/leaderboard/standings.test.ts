@@ -58,28 +58,34 @@ describe('countsByMonth', () => {
       }
       return events;
     };
+    // Counts every read of an event out of a list. A count is the same on
+    // every machine and every run, which a number of milliseconds is not.
+    const counted = <T extends object>(list: T[], tally: { reads: number }) =>
+      new Proxy(list, {
+        get(target, key, receiver) {
+          if (typeof key === 'string' && /^\d+$/.test(key)) {
+            tally.reads += 1;
+          }
+          return Reflect.get(target, key, receiver) as unknown;
+        },
+      });
     const pass = (events: LeaderboardEvent[]) => {
-      const started = performance.now();
-      const byMonth = countsByMonth(events);
-      eventsByHost(events).forEach((hostEvents) =>
-        streaksOf(hostEvents, '2056-12-31'),
+      const tally = { reads: 0 };
+      const byMonth = countsByMonth(counted(events, tally));
+      eventsByHost(counted(events, tally)).forEach((hostEvents) =>
+        streaksOf(counted(hostEvents, tally), '2056-12-31'),
       );
-      return { ms: performance.now() - started, months: byMonth.size };
+      return { reads: tally.reads, months: byMonth.size };
     };
-    // The best of seven: slow runs on a busy machine do not count.
-    const best = (events: LeaderboardEvent[]) =>
-      Math.min(...[0, 1, 2, 3, 4, 5, 6].map(() => pass(events).ms));
-    const small = build(120);
-    const large = build(480);
-    // These two also warm the code up, so neither size is timed cold.
-    expect(pass(small).months).toBe(120);
-    expect(pass(large).months).toBe(480);
-    // 12,000 and 48,000 events. One pass costs about 4 times as much; a
-    // pass that compared every event with every other would cost about 16
-    // times. A ratio is the same on a fast machine and a slow one, which a
-    // number of milliseconds is not. The line sits nearer 16 than 4 because
-    // a shared build machine once measured above 8 for the one-pass code.
-    expect(best(large) / best(small)).toBeLessThan(12);
+    // 12,000 and 48,000 events.
+    const small = pass(build(120));
+    const large = pass(build(480));
+    expect(small.months).toBe(120);
+    expect(large.months).toBe(480);
+    // One pass reads about 4 times as many events; a pass that compared
+    // every event with every other would read about 16 times as many.
+    expect(small.reads).toBeGreaterThan(12_000);
+    expect(large.reads / small.reads).toBeLessThan(6);
   });
 });
 
