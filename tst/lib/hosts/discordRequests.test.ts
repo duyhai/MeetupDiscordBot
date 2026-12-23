@@ -10,11 +10,18 @@ import { MAX_PENDING } from '../../../src/lib/hosts/eventRequest.js';
 import {
   DiscordRequestDeps,
   UNLINKED_NUDGE,
+  handleApproveAnywayPress,
   handleApprovePress,
   handleDenySubmit,
   handleRequestCommand,
   showDenyModal,
 } from '../../../src/lib/hosts/discordRequests.js';
+import {
+  APPROVE_ANYWAY_ID,
+  APPROVE_ANYWAY_ID_PATTERN,
+  APPROVE_ID_PATTERN,
+  DENY_ID_PATTERN,
+} from '../../../src/lib/hosts/requestPost.js';
 import { PublishOutcome } from '../../../src/lib/hosts/publishRequest.js';
 import { DecisionOutcome } from '../../../src/lib/hosts/requestDecision.js';
 import {
@@ -120,6 +127,10 @@ function setup(
     resolution?: HostResolution;
     rows?: EventRequest[];
     decide?: (calls: number) => DecisionOutcome;
+    /** The presser is in Leadership; an Error: the check fails. Default: not. */
+    leader?: boolean | Error;
+    /** The New host read; an Error: it cannot be read. Default: not new. */
+    newHost?: 'new' | 'not-new' | 'off' | Error;
   } = {},
 ) {
   const store = memoryStore(options.rows);
@@ -144,7 +155,21 @@ function setup(
       eventUrl: 'https://www.meetup.com/x/events/9/',
     },
   }));
+  const isLeadership = vi.fn(async (_discordUserId: string) => {
+    if (options.leader instanceof Error) {
+      throw options.leader;
+    }
+    return options.leader ?? false;
+  });
+  const newHost = vi.fn(async (_meetupMemberId: string) => {
+    if (options.newHost instanceof Error) {
+      throw options.newHost;
+    }
+    return options.newHost ?? 'not-new';
+  });
   const deps: DiscordRequestDeps = {
+    isLeadership,
+    newHost,
     now: () => NOW,
     meetupIdForDiscord: vi.fn(async () => {
       await Promise.resolve();
@@ -160,7 +185,16 @@ function setup(
     origin: ORIGIN,
     mirror,
   };
-  return { deps, store, decide, alert, publish, mirror };
+  return {
+    deps,
+    store,
+    decide,
+    alert,
+    publish,
+    mirror,
+    isLeadership,
+    newHost,
+  };
 }
 
 type Payload = Record<string, unknown>;
@@ -535,6 +569,250 @@ describe('Approve button', () => {
     const { interaction, followUp } = buttonInteraction('request-approve:17');
     await handleApprovePress(deps, interaction);
     expect(replyText(followUp)).toContain(`${ORIGIN}/dashboard/hosts/requests`);
+  });
+});
+
+describe('Approve on a new host', () => {
+  type Warning = {
+    content: string;
+    ephemeral: boolean;
+    allowedMentions: unknown;
+    components: {
+      toJSON: () => {
+        components: { custom_id?: string; url?: string; label: string }[];
+      };
+    }[];
+  };
+  const NEW =
+    '**This is a new host.** Read what their co-hosts said before you approve.';
+  const UNREAD =
+    "We can't check whether this is a new host right now. Look at the request before you approve.";
+  const press = async (options: Parameters<typeof setup>[0]) => {
+    const made = setup({
+      rows: [eventRequestRow({ id: '17', version: 2 })],
+      ...options,
+    });
+    const { interaction, followUp } = buttonInteraction('request-approve:17');
+    await handleApprovePress(made.deps, interaction);
+    const sent = followUp.mock.calls.map((c) => c[0] as unknown as Warning);
+    return { ...made, followUp, sent };
+  };
+
+  it('gives Approve anyway an id no other request button answers to', () => {
+    const anyway = APPROVE_ANYWAY_ID('17', 2);
+    expect(anyway).toBe('request-approve-anyway:17:2');
+    expect(APPROVE_ANYWAY_ID_PATTERN.test(anyway)).toBe(true);
+    expect(APPROVE_ID_PATTERN.test(anyway)).toBe(false);
+    expect(DENY_ID_PATTERN.test(anyway)).toBe(false);
+    expect(APPROVE_ANYWAY_ID_PATTERN.test('request-approve:17')).toBe(false);
+    expect(APPROVE_ANYWAY_ID_PATTERN.test(`${anyway}0000000000`)).toBe(false);
+  });
+
+  it('warns a leader and decides nothing', async () => {
+    const { decide, sent, newHost, mirror } = await press({
+      leader: true,
+      newHost: 'new',
+    });
+    expect(decide).not.toHaveBeenCalled();
+    expect(mirror).not.toHaveBeenCalled();
+    expect(newHost).toHaveBeenCalledWith('4242');
+    expect(sent).toHaveLength(1);
+    expect(sent[0].content).toBe(NEW);
+    expect(sent[0].ephemeral).toBe(true);
+    expect(sent[0].allowedMentions).toEqual({ parse: [] });
+    expect(sent[0].components[0].toJSON().components).toMatchObject([
+      { label: 'Open the request', url: `${ORIGIN}/requests/17` },
+      { label: 'Approve anyway', custom_id: 'request-approve-anyway:17:2' },
+    ]);
+  });
+
+  it('approves with the version the warning was made for', async () => {
+    const { deps, decide } = setup({
+      rows: [eventRequestRow({ id: '17', version: 2 })],
+      leader: true,
+      newHost: 'new',
+    });
+    const { interaction, followUp } = buttonInteraction(
+      'request-approve-anyway:17:2',
+    );
+    await handleApproveAnywayPress(deps, interaction);
+    expect(decide).toHaveBeenCalledWith({
+      id: '17',
+      version: 2,
+      actor: LEADER,
+      action: 'approve',
+    });
+    expect(replyText(followUp)).toContain('Approved and published');
+    expect(followUp).toHaveBeenCalledTimes(1);
+  });
+
+  it('a request changed since the warning gets the usual stale text', async () => {
+    // The real service compares versions; this one answers as it would.
+    const { deps, decide, mirror, newHost } = setup({
+      rows: [eventRequestRow({ id: '17', version: 3 })],
+      leader: true,
+      newHost: 'new',
+      decide: () => ({ code: 'stale' }),
+    });
+    const { interaction, followUp } = buttonInteraction(
+      'request-approve-anyway:17:2',
+    );
+    await handleApproveAnywayPress(deps, interaction);
+    expect(decide).toHaveBeenCalledWith(
+      expect.objectContaining({ id: '17', version: 2 }),
+    );
+    expect(replyText(followUp)).toBe(
+      'Someone just acted on this request. Nothing was changed.',
+    );
+    expect(mirror).toHaveBeenCalledTimes(1);
+    // No second warning.
+    expect(newHost).not.toHaveBeenCalled();
+  });
+
+  it('Approve anyway still refuses a start that has passed, and a foreign id', async () => {
+    const { deps, decide } = setup({
+      rows: [eventRequestRow({ id: '17', startLocal: '2026-11-01T19:00' })],
+      leader: true,
+    });
+    const { interaction, followUp } = buttonInteraction(
+      'request-approve-anyway:17:1',
+    );
+    await handleApproveAnywayPress(deps, interaction);
+    expect(replyText(followUp)).toContain('start time has passed');
+    await expect(
+      handleApproveAnywayPress(
+        deps,
+        buttonInteraction('request-approve-anyway:17:x').interaction,
+      ),
+    ).rejects.toThrow('This button does not belong to a request.');
+    await expect(
+      handleApproveAnywayPress(
+        deps,
+        buttonInteraction('request-approve-anyway:99:1').interaction,
+      ),
+    ).rejects.toThrow(/no longer exists/);
+    expect(decide).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a moderator', false],
+    ['a Leadership check that fails', new Error('discord down')],
+  ])(
+    'never tells someone outside Leadership that this is a new host: %s',
+    async (_who, leader) => {
+      const { decide, sent, newHost } = await press({
+        leader,
+        newHost: 'new',
+        decide: () => ({ code: 'not-leadership' }),
+      });
+      // Not even read; the shared service refuses them as before.
+      expect(newHost).not.toHaveBeenCalled();
+      expect(decide).toHaveBeenCalledTimes(1);
+      expect(sent).toHaveLength(1);
+      expect(sent[0].content).toContain('Only the 1.5 Leadership Team');
+      expect(JSON.stringify(sent)).not.toMatch(/new host/i);
+      expect(sent[0].components).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ['someone who is not a new host', 'not-new' as const, {}],
+    ['the feature being off', 'off' as const, {}],
+    ['a Community Host', 'new' as const, { tier: 'promoted' as const }],
+  ])('approves at once for %s', async (_what, newHost, row) => {
+    const { decide, sent } = await press({
+      rows: [eventRequestRow({ id: '17', version: 2, ...row })],
+      leader: true,
+      newHost,
+    });
+    expect(decide).toHaveBeenCalledWith({
+      id: '17',
+      version: 2,
+      actor: LEADER,
+      action: 'approve',
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0].content).toContain('Approved and published');
+  });
+
+  it('does not read the record for a Community Host or a request that is not waiting', async () => {
+    const promoted = await press({
+      rows: [eventRequestRow({ id: '17', tier: 'promoted' })],
+      leader: true,
+      newHost: 'new',
+    });
+    expect(promoted.newHost).not.toHaveBeenCalled();
+    const decided = await press({
+      rows: [eventRequestRow({ id: '17', status: 'denied' })],
+      leader: true,
+      newHost: 'new',
+      decide: () => ({ code: 'stale' }),
+    });
+    expect(decided.newHost).not.toHaveBeenCalled();
+    expect(decided.decide).toHaveBeenCalledTimes(1);
+    const passed = await press({
+      rows: [eventRequestRow({ id: '17', startLocal: '2026-11-01T19:00' })],
+      leader: true,
+      newHost: 'new',
+    });
+    expect(passed.newHost).not.toHaveBeenCalled();
+    expect(passed.sent[0].content).toContain('start time has passed');
+  });
+
+  it('warns when the record cannot be read', async () => {
+    const { decide, sent } = await press({
+      leader: true,
+      newHost: new Error('snapshot too old'),
+    });
+    expect(decide).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(1);
+    expect(sent[0].content).toBe(UNREAD);
+    expect(sent[0].ephemeral).toBe(true);
+    expect(sent[0].components[0].toJSON().components).toMatchObject([
+      { url: `${ORIGIN}/requests/17` },
+      { custom_id: 'request-approve-anyway:17:2' },
+    ]);
+  });
+
+  it('leaves Deny as it is', async () => {
+    const { deps, decide, newHost, isLeadership } = setup({
+      rows: [eventRequestRow({ id: '17', version: 3 })],
+      leader: true,
+      newHost: 'new',
+      decide: () => ({
+        code: 'denied',
+        request: eventRequestRow({ status: 'denied' }),
+      }),
+    });
+    const followUp = mockFn(undefined);
+    const interaction = {
+      customId: 'request-deny:17',
+      user: { id: LEADER, username: 'lead', toString: () => `<@${LEADER}>` },
+      fields: { getTextInputValue: () => 'Too soon' },
+      followUp,
+      client: {},
+    } as unknown as ModalSubmitInteraction;
+    await handleDenySubmit(deps, interaction);
+    expect(decide).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'deny', version: 3 }),
+    );
+    expect(replyText(followUp)).toContain('Denied');
+    expect(newHost).not.toHaveBeenCalled();
+    expect(isLeadership).not.toHaveBeenCalled();
+  });
+
+  it('puts nothing about a new host on the public post', async () => {
+    const { deps, newHost } = setup({ leader: true, newHost: 'new' });
+    const { interaction, followUp } = commandInteraction();
+    await handleRequestCommand(deps, interaction, GOOD);
+    const post = followUp.mock.calls[0]?.[0] as unknown as {
+      content: string;
+      components: { toJSON: () => unknown }[];
+    };
+    expect(newHost).not.toHaveBeenCalled();
+    expect(post.content).not.toMatch(/new host/i);
+    const buttons = JSON.stringify(post.components.map((c) => c.toJSON()));
+    expect(buttons).not.toMatch(/new host|anyway/i);
   });
 });
 

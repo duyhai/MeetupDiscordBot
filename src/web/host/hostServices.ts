@@ -35,7 +35,11 @@ import {
   tellAboutFeedback,
 } from '../../lib/hostingPath/cohostMessages.js';
 import type { FeedbackTickDeps } from '../../lib/hostingPath/feedbackTick.js';
-import { freshHostRecords } from '../../lib/hostingPath/newHost.js';
+import {
+  freshHostRecords,
+  newHostCheck,
+  newHostReader,
+} from '../../lib/hostingPath/newHost.js';
 import { productionFeatures } from '../../lib/features/service.js';
 import { PostgresFeedbackRepository } from '../../lib/repositories/postgresFeedbackRepository.js';
 import { PostgresSnapshotRepository } from '../../lib/repositories/postgresSnapshotRepository.js';
@@ -667,6 +671,15 @@ export function productionDiscordRequestDeps(
     pastHostedCount: resolveDeps.pastHostedCount,
     publish: (id, version, actor) => publish(id, version, actor, ['pending']),
     decide: (input) => decideRequest(decisionDeps, input),
+    isLeadership: decisionDeps.isLeadership,
+    // The names are not shown in Discord, so none are read.
+    newHost: newHostCheck(
+      newHostReader({
+        features: productionFeatures(),
+        snapshot: () => PostgresSnapshotRepository.instance(),
+        names: async () => new Map<string, string>(),
+      }),
+    ),
     tip: getRandomTip,
     alert: alertVia(getClient),
     origin: dashboardOrigin(),

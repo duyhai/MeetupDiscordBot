@@ -21,6 +21,7 @@ import { Logger } from 'tslog';
 import { GUEST_HOST_PREFIX } from '../../constants.js';
 import { createEventWithPhotoFallback } from '../../lib/client/meetup/createEventWithPhotoFallback.js';
 import {
+  handleApproveAnywayPress,
   handleApprovePress,
   handleDenySubmit,
   handleRequestCommand,
@@ -28,6 +29,7 @@ import {
 } from '../../lib/hosts/discordRequests.js';
 import { TITLE_MAX } from '../../lib/hosts/eventRequest.js';
 import {
+  APPROVE_ANYWAY_ID_PATTERN,
   APPROVE_ID_PATTERN,
   DENY_ID_PATTERN,
 } from '../../lib/hosts/requestPost.js';
@@ -61,6 +63,17 @@ export class MeetupCreateEventCommands {
   async requestApproveHandler(interaction: ButtonInteraction) {
     await discordCommandWrapper(interaction, () =>
       handleApprovePress(
+        productionDiscordRequestDeps(() => interaction.client),
+        interaction,
+      ),
+    );
+  }
+
+  /** Approve anyway, on the private warning about a new host. */
+  @ButtonComponent({ id: APPROVE_ANYWAY_ID_PATTERN })
+  async requestApproveAnywayHandler(interaction: ButtonInteraction) {
+    await discordCommandWrapper(interaction, () =>
+      handleApproveAnywayPress(
         productionDiscordRequestDeps(() => interaction.client),
         interaction,
       ),

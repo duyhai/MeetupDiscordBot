@@ -1,7 +1,10 @@
 import {
   ActionRowBuilder,
+  ButtonBuilder,
   ButtonInteraction,
+  ButtonStyle,
   CommandInteraction,
+  MessageActionRowComponentBuilder,
   ModalBuilder,
   ModalSubmitInteraction,
   TextInputBuilder,
@@ -34,6 +37,8 @@ import {
   DecisionOutcome,
 } from './requestDecision.js';
 import {
+  APPROVE_ANYWAY_ID,
+  APPROVE_ANYWAY_ID_PATTERN,
   DENY_ID,
   RequestPostDeps,
   hostRequestUrl,
@@ -42,6 +47,7 @@ import {
   publishedAlert,
   queueUrl,
   requestIdFrom,
+  requestLinkUrl,
 } from './requestPost.js';
 
 const logger = new Logger({ name: 'discordRequests' });
@@ -86,6 +92,13 @@ export interface DiscordRequestDeps {
   origin: string;
   /** mirrorDecision: brings a post up to date after a stale press or a pre-pointer decision. */
   mirror: (request: EventRequest) => Promise<unknown>;
+  /** Live. A check that fails counts as not Leadership. */
+  isLeadership: (discordUserId: string) => Promise<boolean>;
+  /**
+   * Whether the host is a new host, for the private warning on Approve.
+   * 'off': the feature is off. Rejects when it cannot be read.
+   */
+  newHost: (meetupMemberId: string) => Promise<'new' | 'not-new' | 'off'>;
 }
 
 export const UNLINKED_NUDGE = (origin: string) =>
@@ -252,13 +265,62 @@ function resultText(origin: string, code: DecisionCode): string {
   return DISCORD_RESULT_MESSAGES(origin)[code] ?? DECISION_MESSAGES[code];
 }
 
+/** The private warnings a leader gets on Approve, before anything is decided. */
+export const NEW_HOST_WARNING =
+  '**This is a new host.** Read what their co-hosts said before you approve.';
+export const NEW_HOST_UNREADABLE =
+  "We can't check whether this is a new host right now. Look at the request before you approve.";
+
+/**
+ * The warning to show instead of approving, or undefined to go on. Only for
+ * a waiting request of a guest host, and only to Leadership: for anyone
+ * else the record is not even read, and the shared service refuses them.
+ */
+async function newHostWarning(
+  deps: DiscordRequestDeps,
+  request: EventRequest,
+  discordUserId: string,
+): Promise<string | undefined> {
+  if (request.status !== 'pending' || request.tier !== 'regular') {
+    return undefined;
+  }
+  let leader: boolean;
+  try {
+    leader = await deps.isLeadership(discordUserId);
+  } catch (error: unknown) {
+    logger.warn(
+      `Leadership check failed: ${error instanceof Error ? error.name : 'Error'}`,
+    );
+    leader = false;
+  }
+  if (!leader) {
+    return undefined;
+  }
+  try {
+    return (await deps.newHost(request.meetupMemberId)) === 'new'
+      ? NEW_HOST_WARNING
+      : undefined;
+  } catch (error: unknown) {
+    logger.warn(
+      `New host read failed: ${error instanceof Error ? error.name : 'Error'}`,
+    );
+    // Never "not a new host": say it could not be checked.
+    return NEW_HOST_UNREADABLE;
+  }
+}
+
 async function decideFromDiscord(
   deps: DiscordRequestDeps,
   interaction: ButtonInteraction | ModalSubmitInteraction,
   action: 'approve' | 'deny',
-  reason?: string,
+  options: {
+    reason?: string;
+    /** Approve anyway: the request and the version its warning was made for. */
+    warned?: { id: string; version: number };
+  } = {},
 ): Promise<void> {
-  const id = requestIdFrom(interaction.customId);
+  const { reason, warned } = options;
+  const id = warned?.id ?? requestIdFrom(interaction.customId);
   if (id === undefined) {
     throw new Error('This button does not belong to a request.');
   }
@@ -275,11 +337,36 @@ async function decideFromDiscord(
     await interaction.followUp({ content: START_PASSED, ephemeral: true });
     return;
   }
+  if (action === 'approve' && warned === undefined) {
+    const warning = await newHostWarning(deps, current, interaction.user.id);
+    if (warning !== undefined) {
+      await interaction.followUp({
+        content: warning,
+        ephemeral: true,
+        allowedMentions: { parse: [] },
+        components: [
+          new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+            new ButtonBuilder()
+              .setLabel('Open the request')
+              .setStyle(ButtonStyle.Link)
+              .setURL(requestLinkUrl(deps.origin, id)),
+            new ButtonBuilder()
+              .setLabel('Approve anyway')
+              .setStyle(ButtonStyle.Success)
+              .setCustomId(APPROVE_ANYWAY_ID(id, current.version)),
+          ),
+        ],
+      });
+      // Nothing was decided, so there is nothing for the activity log.
+      markActivityLogged(interaction);
+      return;
+    }
+  }
   // The version read here is what the compare-and-set checks: a second
   // press after a decision (or the website deciding first) is stale.
   const outcome = await deps.decide({
     id,
-    version: current.version,
+    version: warned?.version ?? current.version,
     actor: interaction.user.id,
     action,
     ...(reason === undefined ? {} : { reason }),
@@ -316,6 +403,25 @@ export function handleApprovePress(
 }
 
 /**
+ * Approve anyway, on the private warning: approves at the version the
+ * warning was made for, with no second warning. Inside discordCommandWrapper.
+ */
+export function handleApproveAnywayPress(
+  deps: DiscordRequestDeps,
+  interaction: ButtonInteraction,
+): Promise<void> {
+  const match = APPROVE_ANYWAY_ID_PATTERN.exec(interaction.customId);
+  if (match === null) {
+    return Promise.reject(
+      new Error('This button does not belong to a request.'),
+    );
+  }
+  return decideFromDiscord(deps, interaction, 'approve', {
+    warned: { id: match[1], version: Number(match[2]) },
+  });
+}
+
+/**
  * The Deny button: the reason modal, shown at once (a modal must be the
  * interaction's first response). Permission is checked on submit.
  */
@@ -348,10 +454,7 @@ export function handleDenySubmit(
   deps: DiscordRequestDeps,
   interaction: ModalSubmitInteraction,
 ): Promise<void> {
-  return decideFromDiscord(
-    deps,
-    interaction,
-    'deny',
-    interaction.fields.getTextInputValue(DENY_REASON_FIELD),
-  );
+  return decideFromDiscord(deps, interaction, 'deny', {
+    reason: interaction.fields.getTextInputValue(DENY_REASON_FIELD),
+  });
 }
