@@ -15,7 +15,6 @@ import {
   QuizQuestion,
   chosenAnswer,
   gradeQuiz,
-  rightTip,
 } from '../../lib/hostingPath/quiz.js';
 import type { PostgresHostingPathRepository } from '../../lib/repositories/postgresHostingPathRepository.js';
 import { withDeadline } from '../../util/deadline.js';
@@ -36,6 +35,7 @@ const logger = new Logger({ name: 'hostDashboard' });
 const PATH_PAGE = `${HOST_BASE}/path`;
 const GUIDE_PAGE = `${PATH_PAGE}/guide`;
 const QUIZ_PAGE = `${PATH_PAGE}/quiz`;
+const RESULTS_PAGE = `${QUIZ_PAGE}/results`;
 const CREATE_PAGE = `${HOST_BASE}/create`;
 
 /** The longest a page waits for attendance, the quiz result or a save. */
@@ -85,15 +85,19 @@ async function orUndefined<T>(
 const isLeader = (session: HostSession) =>
   session.staffRoles?.includes('leadership') === true;
 
+/** Undefined is "could not be read", as in PathStatus. */
+const quizPassedBy = async (deps: PathPageDeps, session: HostSession) =>
+  orUndefined(deps, 'quiz', async () =>
+    (await deps.quiz()).hasPassed(session.userId),
+  );
+
 async function statusOf(
   deps: PathPageDeps,
   session: HostSession,
 ): Promise<PathStatus> {
   const [attended, quizPassed] = await Promise.all([
     orUndefined(deps, 'attendance', async () => deps.attended(session.userId)),
-    orUndefined(deps, 'quiz', async () =>
-      (await deps.quiz()).hasPassed(session.userId),
-    ),
+    quizPassedBy(deps, session),
   ]);
   return {
     attended,
@@ -242,28 +246,14 @@ export async function pathCard(
   </div>`;
 }
 
-/** Right after passing: every right answer's tip. */
-const worthRemembering = () =>
-  html`<div class="card">
-    <h2>Worth remembering</h2>
-    <ul>
-      ${QUIZ_QUESTIONS.map(
-        (question) =>
-          html`<li>
-            <strong>${question.topic}:</strong> ${rightTip(question)}
-          </li>`,
-      )}
-    </ul>
-  </div>`;
+const resultsLink = () =>
+  html`<p>
+    <a href="${localUrl(RESULTS_PAGE)}">See the quiz answers and tips</a>
+  </p>`;
 
-function pathBody(status: PathStatus, justPassed: boolean): SafeHtml {
+function pathBody(status: PathStatus): SafeHtml {
   return html`<div class="card">
     <h1>Your path to hosting</h1>
-    ${
-      justPassed
-        ? html`<p class="note info">You passed! Next, co-host an event.</p>`
-        : ''
-    }
     <p>
       ${
         status.isHost
@@ -291,6 +281,7 @@ function pathBody(status: PathStatus, justPassed: boolean): SafeHtml {
       }
       ${quizLink(status)} ${guideLink()}
     </div>
+    ${status.quizPassed ? resultsLink() : ''}
   </div>`;
 }
 
@@ -459,6 +450,33 @@ function failedTry(
   return quizBody(csrf, answers, notice, messages);
 }
 
+/** For someone who passed, and only them: it has every answer. */
+function resultsBody(justPassed: boolean): SafeHtml {
+  const onward = html`<div class="actions">
+    <a class="button" href="${localUrl(PATH_PAGE)}">Continue to your path</a>
+  </div>`;
+  return html`<div class="card">
+    <h1>Host quiz</h1>
+    <p class="note info">
+      ${
+        justPassed
+          ? `You passed! All ${QUIZ_QUESTIONS.length} right.`
+          : 'You passed the quiz.'
+      }
+    </p>
+    ${onward}
+    ${QUIZ_QUESTIONS.map(({ text, answers, correct }, i) => {
+      const answer = answers[correct];
+      return html`<div class="quiz-result">
+        <h2>${i + 1}. ${text}</h2>
+        <p>Answer: ${answer.text}</p>
+        <p class="field-ok">${answer.message}</p>
+      </div>`;
+    })}
+    ${onward}
+  </div>`;
+}
+
 /** The quiz page without the quiz, and why. */
 function noQuiz(
   res: Response,
@@ -503,14 +521,12 @@ export function registerPathPages(
     next(hostLocals(res).showPath ? undefined : 'route');
   };
 
-  router.get('/path', inAudience, (async (req, res) => {
+  router.get('/path', inAudience, (async (_req, res) => {
     const status = await statusOf(deps, hostLocals(res).session);
-    const justPassed = req.query.passed === '1' && status.quizPassed === true;
     hostPage(res, {
       title: 'Hosting path',
       current: 'path',
-      body: html`${pathBody(status, justPassed)}
-      ${justPassed ? worthRemembering() : ''}`,
+      body: pathBody(status),
     });
   }) as RequestHandler);
 
@@ -537,7 +553,7 @@ export function registerPathPages(
         ),
       });
     } else if (quizPassed) {
-      noQuiz(res, 200, ALREADY_PASSED);
+      noQuiz(res, 200, ALREADY_PASSED, resultsLink());
     } else if (attended === undefined) {
       noQuiz(res, 503, EVENTS_UNAVAILABLE);
     } else if (attended < EVENTS_NEEDED) {
@@ -551,6 +567,25 @@ export function registerPathPages(
         body: quizBody(session.csrfToken),
       });
     }
+  }) as RequestHandler);
+
+  // The saved pass is the permission; ?passed=1 only changes the words.
+  router.get('/path/quiz/results', inAudience, (async (req, res) => {
+    const passed = await quizPassedBy(deps, hostLocals(res).session);
+    if (passed === undefined) {
+      noQuiz(res, 503, QUIZ_UNAVAILABLE);
+      return;
+    }
+    if (!passed) {
+      res.redirect(PATH_PAGE);
+      return;
+    }
+    const justPassed = req.query.passed === '1';
+    hostPage(res, {
+      title: justPassed ? 'You passed: Host quiz' : 'Host quiz results',
+      current: 'path',
+      body: resultsBody(justPassed),
+    });
   }) as RequestHandler);
 
   // CSRF, Origin and the action rate limit are the router's unsafe-method
@@ -569,7 +604,7 @@ export function registerPathPages(
     const answers = answersIn(req.body);
     const grade = gradeQuiz(answers);
     if (!grade.passed && quizPassed && !isLeader(session)) {
-      noQuiz(res, 200, ALREADY_PASSED);
+      noQuiz(res, 200, ALREADY_PASSED, resultsLink());
       return;
     }
     if (!grade.passed) {
@@ -605,6 +640,6 @@ export function registerPathPages(
       });
       return;
     }
-    res.redirect(303, `${PATH_PAGE}?passed=1`);
+    res.redirect(303, `${RESULTS_PAGE}?passed=1`);
   }) as RequestHandler);
 }

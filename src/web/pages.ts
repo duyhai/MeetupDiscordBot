@@ -570,6 +570,9 @@ fieldset.quiz{border:0;border-top:1px solid var(--line);padding:var(--s3) 0 0;ma
 fieldset.quiz legend{font-weight:600;padding:0;float:left;width:100%;margin:0 0 var(--s1)}
 fieldset.quiz label.check{display:flex;gap:var(--s2);align-items:center;min-height:44px;padding:var(--s1) 0;clear:both}
 fieldset.quiz label.check input{flex:none}
+.quiz-result{border-top:1px solid var(--line);padding:var(--s3) 0 0;margin:0 0 var(--s4)}
+.quiz-result h2{font-size:inherit;font-weight:600;margin:0 0 var(--s1)}
+.quiz-result p{margin:var(--s1) 0 0}
 fieldset.review-checklist{border:1px solid var(--line);border-radius:var(--radius-ctl);padding:var(--s2) var(--s3);margin:0 0 var(--s3)}
 fieldset.review-checklist legend{font-size:var(--t-sm);color:var(--muted);padding:0 var(--s1)}
 fieldset.review-checklist label.check{display:flex;gap:var(--s2);align-items:center;min-height:44px}
