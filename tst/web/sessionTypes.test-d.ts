@@ -1,7 +1,7 @@
 import { expectTypeOf, test } from 'vitest';
 
 import { KeyValueCache } from '../../src/lib/cache/base.js';
-import { HostSession } from '../../src/web/host/hostSession.js';
+import { HostRole, HostSession } from '../../src/web/host/hostSession.js';
 import {
   DASHBOARD_SESSION_OPTIONS,
   SessionStore,
@@ -15,4 +15,10 @@ test('a non-staff session store must name its options', () => {
   new SessionStore<HostSession>(cache);
   // @ts-expect-error -- nor take the staff options explicitly
   new SessionStore<HostSession>(cache, Date.now, DASHBOARD_SESSION_OPTIONS);
+});
+
+test('a host session is a host, a member or an attendee, and nothing else', () => {
+  expectTypeOf<'attendee'>().toExtend<HostRole>();
+  expectTypeOf<HostRole>().toEqualTypeOf<'host' | 'member' | 'attendee'>();
+  expectTypeOf<HostSession['role']>().toEqualTypeOf<HostRole>();
 });

@@ -42,6 +42,11 @@ import {
   httpsRedirectTarget,
 } from '../dashboardRouter.js';
 import { html, localUrl, safeHref } from '../html.js';
+import {
+  CLEAR_PRELOADS,
+  clearPreloadsOnPost,
+  refuseOtherPreloads,
+} from '../navPolish.js';
 import { openOAuthCookie, sealOAuthCookie } from '../oauthCookie.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
 import {
@@ -53,6 +58,7 @@ import {
   verifySignedSessionId,
 } from '../session.js';
 import { CacheTimeoutError } from '../timedCache.js';
+import { attendeeLandingPage } from './attendeePage.js';
 import {
   HostErrorStatus,
   NOT_LINKED_MEETUP_MESSAGE,
@@ -72,6 +78,14 @@ import {
   HostSession,
 } from './hostSession.js';
 import { isHostState, newHostState } from './meetupSignIn.js';
+import {
+  HOST_NEXT_COOKIE,
+  NEXT_MAX_AGE_SEC,
+  isPayPath,
+  openNext,
+  safeReturnPath,
+  sealNext,
+} from './returnTo.js';
 import {
   ServerJoinResult,
   VERIFY_MARK,
@@ -139,6 +153,39 @@ export const MEMBER_PATHS: readonly string[] = [
   '/logout',
 ];
 
+/**
+ * Inside the gate, all an attendee (a plain Meetup member who signed in
+ * from a pay link) may reach: the landing page and sign-out. Exact matches
+ * only. Home redirects to the landing page; every other path is a host's or
+ * a member's and answers 403.
+ */
+export const ATTENDEE_ROUTES: ReadonlyArray<{
+  method: 'GET' | 'POST';
+  path: string;
+}> = [
+  { method: 'GET', path: '/attendee' },
+  { method: 'POST', path: '/logout' },
+];
+/** The same, as paths. A path is theirs by its one method only. */
+export const ATTENDEE_PATHS: readonly string[] = ATTENDEE_ROUTES.map(
+  (route) => route.path,
+);
+
+/**
+ * Whether a Meetup member the host dashboard refuses may hold an attendee
+ * session, having signed in from this pay path. The router's whole
+ * knowledge of who may be an attendee: flags, fees and whichever RSVP
+ * source backs them (Meetup today, our own site later) sit behind it.
+ * Asked at sign-in, and again at every 10-minute re-check, so a "no" (the
+ * flag turned off, a name taken off a list) ends the session. Rejecting
+ * means it cannot tell: nobody is admitted at sign-in, and a session
+ * already held waits (503) rather than ends.
+ */
+export type AttendeeAdmission = (
+  meetupMemberId: string,
+  payPath: string,
+) => Promise<boolean>;
+
 export interface HostMeetupOAuth {
   buildAuthUrl(state: string): string;
   /**
@@ -165,6 +212,11 @@ export interface HostRouterDeps {
   allowedOrigins?: readonly string[];
   requireHttps?: boolean;
   audit: (entry: LogEntry) => Promise<unknown>;
+  /**
+   * Attendee sessions for refused Meetup members who sign in from a pay
+   * link. Absent: never, and every refusal is as it always was.
+   */
+  attendees?: AttendeeAdmission;
   /** #meetup-bot-alerts, plain (no mentions); falls back to `audit`. */
   alert?: (entry: LogEntry) => Promise<unknown>;
   /**
@@ -242,6 +294,15 @@ interface Locals {
 }
 
 const locals = (res: Response) => res.locals as Locals;
+
+/**
+ * Ends the session in the browser: the cookie goes, and so does any page the
+ * browser preloaded while it was signed in (navPolish), on a GET as on a POST.
+ */
+function forgetSession(res: Response): void {
+  res.append('Set-Cookie', clearCookie(HOST_SESSION_COOKIE, HOST_BASE));
+  res.set('Clear-Site-Data', CLEAR_PRELOADS);
+}
 
 /** What the gate leaves for a host page; throws outside the gate (fails closed). */
 export function hostLocals(res: Response): {
@@ -449,13 +510,115 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     return { state, verifier: bound.verifier };
   }
 
-  /** Resolves the person, then either refuses or starts a session. */
+  /**
+   * Remembers where this sign-in should end, when the start names a place
+   * safeReturnPath accepts: in its own cookie, sealed with this sign-in's
+   * state. Anything else is dropped without a word.
+   */
+  function rememberNext(req: Request, res: Response, state: string) {
+    const next = safeReturnPath(req.query.next);
+    if (next === undefined) {
+      return;
+    }
+    res.append(
+      'Set-Cookie',
+      serializeCookie(
+        HOST_NEXT_COOKIE,
+        sealNext(next, state, deps.sessionSecret),
+        { path: OAUTH_COOKIE_PATH, maxAgeSec: NEXT_MAX_AGE_SEC },
+      ),
+    );
+  }
+
+  /**
+   * The place the sign-in carrying `state` was started for, or undefined.
+   * Read from the sealed cookie only (never the callback's query), and the
+   * cookie is cleared whatever it held, so it is good for one try.
+   */
+  function takeNext(
+    req: Request,
+    res: Response,
+    state: string,
+  ): string | undefined {
+    const sealed = parseCookies(req.headers.cookie).get(HOST_NEXT_COOKIE);
+    if (sealed === undefined) {
+      return undefined;
+    }
+    res.append('Set-Cookie', clearCookie(HOST_NEXT_COOKIE, OAUTH_COOKIE_PATH));
+    return openNext(sealed, state, deps.sessionSecret);
+  }
+
+  function setSessionCookie(res: Response, sid: string) {
+    res.append(
+      'Set-Cookie',
+      serializeCookie(
+        HOST_SESSION_COOKIE,
+        signSessionId(sid, deps.sessionSecret, HOST_SID_DOMAIN),
+        { path: HOST_BASE, maxAgeSec: SESSION_MAX_SEC },
+      ),
+    );
+  }
+
+  /**
+   * Where a new session goes: the place the sign-in was started for, when
+   * that role can open it, and otherwise its own front page. A member sent
+   * to a host page would meet a 403 straight after signing in.
+   */
+  function landing(role: HostSession['role'], next: string | undefined) {
+    const home = role === 'attendee' ? `${HOST_BASE}/attendee` : HOST_BASE;
+    if (next === undefined) {
+      return home;
+    }
+    if (role === 'host') {
+      return next;
+    }
+    // There is no pay page yet, so nobody else is sent to a pay address:
+    // a member's gate would refuse it, and an attendee would meet a 404
+    // straight after signing in. Each goes to their own front page. The pay
+    // page's PR (event fees PR B, plan Task B5) sends both on to the pay
+    // address they came from, which is what the owner asked for: "when we
+    // are coming from a payment link, then we should automatically forward
+    // to the payment link after signing in".
+    if (isPayPath(next)) {
+      return home;
+    }
+    const path = next.split('?')[0].slice(HOST_BASE.length) || '/';
+    const own = role === 'member' ? MEMBER_PATHS : ATTENDEE_PATHS;
+    return own.includes(path) ? next : home;
+  }
+
+  /** deps.attendees, failing closed: absent, false or an outage is "no". */
+  async function admitsAttendee(
+    meetupMemberId: string,
+    payPath: string,
+  ): Promise<boolean> {
+    if (
+      !deps.attendees ||
+      !HOST_SESSION_OPTIONS.userIdPattern.test(meetupMemberId)
+    ) {
+      return false;
+    }
+    try {
+      return (await deps.attendees(meetupMemberId, payPath)) === true;
+    } catch (error: unknown) {
+      logger.warn(
+        `Attendee admission check failed: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+      return false;
+    }
+  }
+
+  /**
+   * Resolves the person, then either refuses or starts a session. `next` is
+   * the checked place this sign-in was started for, when there was one.
+   */
   async function admit(
     res: Response,
     identity: HostIdentity,
     displayName: string,
     via: HostSession['via'],
     meetupTokens?: Tokens,
+    next?: string,
   ) {
     let resolution: HostResolution;
     try {
@@ -469,7 +632,38 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     }
     if (resolution.kind === 'refused') {
       if ('meetupMemberId' in identity) {
+        // Whatever comes next, the tokens of this sign-in are not kept.
         await forgetSignInTokens(identity.meetupMemberId);
+        // Not a host or member, but they came from a pay link: an attendee
+        // session, when deps.attendees says so. Never from the login page,
+        // never for a Discord identity (an attendee is known by Meetup id),
+        // and for any refusal reason: the blacklist is about hosting.
+        if (
+          next !== undefined &&
+          isPayPath(next) &&
+          (await admitsAttendee(identity.meetupMemberId, next))
+        ) {
+          const { sid } = await (
+            await sessions()
+          ).create({
+            userId: identity.meetupMemberId,
+            username: displayName,
+            discordUserId: null,
+            tier: 'regular',
+            role: 'attendee',
+            staffRoles: [],
+            via: 'meetup',
+            payPath: next,
+          });
+          setSessionCookie(res, sid);
+          // One log line, the id only. No post to the staff audit channel
+          // per attendee: thousands of members would drown it.
+          logger.info(
+            `Attendee sign-in: Meetup member ${identity.meetupMemberId}`,
+          );
+          res.redirect(302, landing('attendee', next));
+          return;
+        }
       }
       const key = who(identity);
       if (refusedAuditLimiter.take(key)) {
@@ -503,14 +697,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       ...roleOf(resolution),
       via,
     });
-    res.append(
-      'Set-Cookie',
-      serializeCookie(
-        HOST_SESSION_COOKIE,
-        signSessionId(sid, deps.sessionSecret, HOST_SID_DOMAIN),
-        { path: HOST_BASE, maxAgeSec: SESSION_MAX_SEC },
-      ),
-    );
+    setSessionCookie(res, sid);
     audit({
       title: 'Host dashboard sign-in',
       description: `${
@@ -536,7 +723,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
         );
       }
     }
-    res.redirect(302, HOST_BASE);
+    res.redirect(302, landing(roleOf(resolution).role, next));
   }
 
   /**
@@ -632,7 +819,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     const refused = async (meetupId: string, sid: string, reason: string) => {
       await endSessions(meetupId, reason);
       await (await sessions()).destroy(sid);
-      res.append('Set-Cookie', clearCookie(HOST_SESSION_COOKIE, HOST_BASE));
+      forgetSession(res);
       fail(res, 403);
     };
     let read: Awaited<ReturnType<typeof readSession>>;
@@ -648,6 +835,12 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     const { sid, session } = read;
     if (!sid || !session) {
       res.redirect(302, '/host/login');
+      return;
+    }
+    // An attendee cannot start a link (their gate refuses the button's
+    // POST); one that arrives here all the same links nothing.
+    if (session.role === 'attendee') {
+      fail(res, 403);
       return;
     }
     // Started by a different session: link nothing, change nothing.
@@ -925,7 +1118,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     const kept = await (await sessions()).markRoleChecked(sid, session, patch);
     if (!kept) {
       // Past its lifetime: the link is saved, the session is over.
-      res.append('Set-Cookie', clearCookie(HOST_SESSION_COOKIE, HOST_BASE));
+      forgetSession(res);
       res.redirect(302, '/host/login');
       return;
     }
@@ -960,6 +1153,11 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     const { sid, session } = read;
     if (!sid || !session) {
       res.redirect(302, '/host/login');
+      return;
+    }
+    // As in linkCallback: Verify is never run for an attendee session.
+    if (session.role === 'attendee') {
+      fail(res, 403);
       return;
     }
     if (!safeEqual(tag, sessionTag(sid)) || !deps.runVerify) {
@@ -1195,6 +1393,8 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     }
     res.redirect(308, httpsRedirectTarget(deps.origin, req.originalUrl));
   });
+  // Before any body parsing, session read or page work.
+  router.use(refuseOtherPreloads, clearPreloadsOnPost);
   router.use(express.urlencoded({ extended: false, limit: '32kb' }));
 
   // ---- Public routes. ----
@@ -1204,14 +1404,22 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       res.redirect(302, HOST_BASE);
       return;
     }
-    send(res, 200, hostLoginPage(locals(res).nonce));
+    send(
+      res,
+      200,
+      hostLoginPage(
+        locals(res).nonce,
+        undefined,
+        safeReturnPath(req.query.next),
+      ),
+    );
   }) as RequestHandler);
 
   // A request post's Dashboard button, step 3 (src/web/requestLink.ts):
   // the request's own host goes to its page; anyone else, an unknown id,
   // or a lookup that fails gets the same chooser, so no one learns whether
-  // a request exists. A member-role session is not let through: its gate
-  // would refuse the host page.
+  // a request exists. Only a host session is let through: a member's or an
+  // attendee's gate would refuse the host page.
   router.get(REQUEST_LINK_PATH, (async (req, res) => {
     const id = req.params.id;
     if (typeof id !== 'string' || !REQUEST_ID_ONLY.test(id)) {
@@ -1221,7 +1429,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     let own = false;
     try {
       const { session } = await readSession(req);
-      if (session && session.role !== 'member' && deps.requestHost) {
+      if (session && session.role === 'host' && deps.requestHost) {
         own = (await deps.requestHost(id)) === session.userId;
       }
     } catch (error: unknown) {
@@ -1243,10 +1451,11 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     );
   }) as RequestHandler);
 
-  router.get('/auth/discord/start', limit(loginLimiter, byIp), (_req, res) => {
+  router.get('/auth/discord/start', limit(loginLimiter, byIp), (req, res) => {
     const state = generateState();
     const verifier = generateCodeVerifier();
     sealedStart(res, HOST_DISCORD_OAUTH_COOKIE, state, verifier);
+    rememberNext(req, res, state);
     res.redirect(302, deps.discord.buildLoginUrl(state, verifier));
   });
 
@@ -1263,11 +1472,12 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       await linkCallback(req, res, bound.state, bound.verifier);
       return;
     }
+    const next = takeNext(req, res, bound.state);
     if (req.query.error || typeof req.query.code !== 'string') {
       send(
         res,
         400,
-        hostLoginPage(locals(res).nonce, 'Sign-in was cancelled.'),
+        hostLoginPage(locals(res).nonce, 'Sign-in was cancelled.', next),
       );
       return;
     }
@@ -1288,12 +1498,15 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       { discordUserId: identity.id },
       identity.username,
       'discord',
+      undefined,
+      next,
     );
   }) as RequestHandler);
 
-  router.get('/auth/meetup/start', limit(loginLimiter, byIp), (_req, res) => {
+  router.get('/auth/meetup/start', limit(loginLimiter, byIp), (req, res) => {
     const state = newHostState();
     sealedStart(res, HOST_MEETUP_OAUTH_COOKIE, state, MEETUP_NO_VERIFIER);
+    rememberNext(req, res, state);
     res.redirect(302, deps.meetup.buildAuthUrl(state));
   });
 
@@ -1316,11 +1529,12 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       fail(res, 400);
       return;
     }
+    const next = takeNext(req, res, bound.state);
     if (req.query.error || typeof req.query.code !== 'string') {
       send(
         res,
         400,
-        hostLoginPage(locals(res).nonce, 'Sign-in was cancelled.'),
+        hostLoginPage(locals(res).nonce, 'Sign-in was cancelled.', next),
       );
       return;
     }
@@ -1337,7 +1551,14 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       fail(res, 502);
       return;
     }
-    await admit(res, { meetupMemberId: self.id }, self.name, 'meetup', tokens);
+    await admit(
+      res,
+      { meetupMemberId: self.id },
+      self.name,
+      'meetup',
+      tokens,
+      next,
+    );
   }) as RequestHandler);
 
   // ---- The gate: a live session whose tier check is current. ----
@@ -1345,11 +1566,16 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
   /**
    * One re-check per host at a time, as the staff gate's recheckRole. Always
    * by Meetup member id, so a Discord link added or removed since sign-in is
-   * picked up. Ineligible: every session of the host is revoked.
+   * picked up. Ineligible: every session of the host is revoked. Not so for
+   * an attendee session (`attendee`): it was admitted while ineligible, so
+   * a refusal changes nothing, and the caller keeps it. The two kinds of
+   * check are kept apart, so a host's check is never answered by one that
+   * revoked nothing.
    */
   const checks = new Map<string, Promise<HostResolution | 'unreachable'>>();
-  const recheck = (memberId: string) => {
-    const inFlight = checks.get(memberId);
+  const recheck = (memberId: string, attendee: boolean) => {
+    const flight = `${attendee ? 'attendee' : 'host'}:${memberId}`;
+    const inFlight = checks.get(flight);
     if (inFlight !== undefined) {
       return inFlight;
     }
@@ -1364,7 +1590,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
         );
         return 'unreachable';
       }
-      if (resolution.kind === 'refused') {
+      if (resolution.kind === 'refused' && !attendee) {
         await (await sessions()).revokeUser(memberId);
         await forgetSignInTokens(memberId);
         audit({
@@ -1374,9 +1600,9 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       }
       return resolution;
     })().finally(() => {
-      checks.delete(memberId);
+      checks.delete(flight);
     });
-    checks.set(memberId, check);
+    checks.set(flight, check);
     return check;
   };
 
@@ -1387,10 +1613,18 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
   ) {
     const signedOut = (clear: boolean) => {
       if (clear) {
-        res.append('Set-Cookie', clearCookie(HOST_SESSION_COOKIE, HOST_BASE));
+        forgetSession(res);
       }
       if (req.method === 'GET' || req.method === 'HEAD') {
-        res.redirect(302, '/host/login');
+        // Remember where they were going, when it is plainly a page of
+        // ours; Home needs no remembering.
+        const next = safeReturnPath(req.originalUrl);
+        res.redirect(
+          302,
+          next === undefined || next === HOST_BASE
+            ? '/host/login'
+            : `/host/login?next=${encodeURIComponent(next)}`,
+        );
       } else {
         fail(res, 403);
       }
@@ -1402,29 +1636,75 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     }
     let current = session;
     if (now() - session.roleCheckedAt >= ROLE_RECHECK_MS) {
-      const outcome = await recheck(session.userId);
+      const attendee = session.role === 'attendee';
+      const outcome = await recheck(session.userId, attendee);
       if (outcome === 'unreachable') {
         fail(res, 503);
         return;
       }
       const store = await sessions();
-      if (outcome.kind === 'refused') {
+      if (outcome.kind === 'refused' && !attendee) {
         await store.destroy(sid);
-        res.append('Set-Cookie', clearCookie(HOST_SESSION_COOKIE, HOST_BASE));
+        forgetSession(res);
         fail(res, 403);
         return;
       }
-      const patch = {
-        ...roleOf(outcome),
-        discordUserId: DISCORD_ID.test(outcome.discordUserId ?? '')
-          ? outcome.discordUserId
-          : null,
-      };
+      // An attendee still refused is asked about again: admitted, they
+      // stay an attendee for ten more minutes; not any more (the flag
+      // turned off, off the list), this session ends. An admission that
+      // cannot answer is an outage, as above. One who has become a member
+      // or host is upgraded in place.
+      if (outcome.kind === 'refused') {
+        let admitted: boolean;
+        try {
+          admitted =
+            deps.attendees !== undefined &&
+            session.payPath !== undefined &&
+            (await deps.attendees(session.userId, session.payPath)) === true;
+        } catch (error: unknown) {
+          logger.warn(
+            `Attendee admission re-check failed: ${error instanceof Error ? error.name : 'Error'}`,
+          );
+          fail(res, 503);
+          return;
+        }
+        if (!admitted) {
+          await store.destroy(sid);
+          res.append('Set-Cookie', clearCookie(HOST_SESSION_COOKIE, HOST_BASE));
+          logger.info(
+            `Attendee session ended: Meetup member ${session.userId} is no longer admitted`,
+          );
+          fail(res, 403);
+          return;
+        }
+      }
+      const patch =
+        outcome.kind === 'refused'
+          ? {}
+          : {
+              // No longer an attendee: the pay address goes with the role.
+              payPath: undefined,
+              ...roleOf(outcome),
+              discordUserId: DISCORD_ID.test(outcome.discordUserId ?? '')
+                ? outcome.discordUserId
+                : null,
+            };
       if (!(await store.markRoleChecked(sid, session, patch))) {
         signedOut(true);
         return;
       }
       current = { ...session, ...patch, roleCheckedAt: now() };
+      if (attendee && outcome.kind !== 'refused') {
+        // The sign-in line an attendee's sign-in did not post.
+        audit({
+          title: 'Host dashboard sign-in',
+          description: `Meetup member ${session.userId}, signed in from a pay link, is now a ${current.role} on the host dashboard.`,
+        });
+        if (SAFE_METHODS.has(req.method) && req.path === '/attendee') {
+          res.redirect(303, HOST_BASE);
+          return;
+        }
+      }
     }
     locals(res).session = current;
     locals(res).sid = sid;
@@ -1466,6 +1746,42 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     next();
   });
 
+  /**
+   * An attendee's area is smaller still, and checked first: Home sends them
+   * to their landing page, and anything not on their own list is refused
+   * before the member gate or any page sees the request.
+   */
+  protectedRouter.use(function hostAttendeeGate(req, res, next) {
+    const { session } = hostLocals(res);
+    if (session.role !== 'attendee') {
+      next();
+      return;
+    }
+    const safe = SAFE_METHODS.has(req.method);
+    if (safe && req.path === '/') {
+      res.redirect(303, `${HOST_BASE}/attendee`);
+      return;
+    }
+    // The pay page is not built yet (it arrives outside this gate, with
+    // its own checks): until then its address holds nothing, for anyone.
+    if (safe && isPayPath(`${HOST_BASE}${req.path}`)) {
+      fail(res, 404);
+      return;
+    }
+    // Method and path together: sign-out is theirs as a POST and the
+    // landing page as a GET, and neither by any other method.
+    const method = req.method === 'HEAD' ? 'GET' : req.method;
+    if (
+      !ATTENDEE_ROUTES.some(
+        (route) => route.method === method && route.path === req.path,
+      )
+    ) {
+      fail(res, 403);
+      return;
+    }
+    next();
+  });
+
   /** A member's area is small: anything else is a host page, refused as today. */
   protectedRouter.use(function hostMemberGate(req, res, next) {
     const { session } = hostLocals(res);
@@ -1479,7 +1795,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
   protectedRouter.post('/logout', (async (_req, res) => {
     // Clear the cookie first, so the browser forgets it even if the store
     // call below fails.
-    res.append('Set-Cookie', clearCookie(HOST_SESSION_COOKIE, HOST_BASE));
+    forgetSession(res);
     try {
       await (await sessions()).destroy(hostLocals(res).sid);
     } catch (error: unknown) {
@@ -1494,6 +1810,19 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     }
     res.redirect(303, '/host/login');
   }) as RequestHandler);
+
+  protectedRouter.get('/attendee', (_req, res) => {
+    const { session, nonce } = hostLocals(res);
+    if (session.role !== 'attendee') {
+      res.redirect(303, HOST_BASE);
+      return;
+    }
+    send(
+      res,
+      200,
+      attendeeLandingPage(nonce, session.username, session.csrfToken),
+    );
+  });
 
   // "Verify on Discord": a POST (CSRF-checked by the guard), then
   // Discord's sign-in, back to the Discord callback with a link. state.

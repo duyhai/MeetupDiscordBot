@@ -23,6 +23,15 @@ export const FEATURES = {
       'Members see the steps to become a host, the guide and the quiz.',
     built: true,
   },
+  'event-fees': {
+    name: 'Event fees',
+    description:
+      'Hosts set a fee for an event; people going see how to pay the host.',
+    // Only sign-in exists so far. The PR that adds the pay page, with its
+    // fee and RSVP checks, sets this to true (and replaces
+    // the testers-only attendeeAdmission in hostDeps.ts).
+    built: false,
+  },
 } as const satisfies Record<string, FeatureInfo>;
 export type FeatureKey = keyof typeof FEATURES;
 
