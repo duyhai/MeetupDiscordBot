@@ -22,6 +22,7 @@ import {
   getEventForAnnounce,
   getEventForAudit,
   getEventForCopy,
+  getEventForHosts,
   getEventRsvps,
   getEventRsvpsForSnapshot,
   getGroupEvents,
@@ -58,6 +59,7 @@ import {
   GetEventForAnnounceResponse,
   GetEventForAuditResponse,
   GetEventForCopyResponse,
+  GetEventForHostsResponse,
   GetEventResponse,
   GetEventRsvpsInput,
   GetEventRsvpsForSnapshotResponse,
@@ -860,6 +862,18 @@ export class GqlMeetupClient {
     logger.info(`Calling getEventForAnnounce for event ${eventId}`);
     const result = await this.client.request<GetEventForAnnounceResponse>(
       getEventForAnnounce,
+      { eventId },
+    );
+    return result.event;
+  }
+
+  /** The event before or after a change to its hosts; null when Meetup has none. Never cached. */
+  public async getEventForHosts(
+    eventId: string,
+  ): Promise<GetEventForHostsResponse['event']> {
+    logger.info(`Calling getEventForHosts for event ${eventId}`);
+    const result = await this.client.request<GetEventForHostsResponse>(
+      getEventForHosts,
       { eventId },
     );
     return result.event;

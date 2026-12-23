@@ -1,17 +1,28 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   hostResolveDeps,
   postRequestToChannel,
   productionDecisionDeps,
+  productionHostChanges,
   recreateCancelEnabled,
   requestsChannelId,
 } from '../../../src/web/host/hostServices.js';
+import { GqlMeetupClient } from '../../../src/lib/client/meetup/gqlClient.js';
 import { eventRequestRow } from '../../web/routes/pageFakes.js';
 
 const organizer = vi.hoisted(() => ({
   getGroupEvents: vi.fn(),
+  getEventForHosts: vi.fn(),
 }));
+const token = vi.hoisted(() => vi.fn());
+vi.mock(
+  '../../../src/lib/helpers/organizerMeetupClient.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    getOrganizerAccessToken: token,
+  }),
+);
 
 // The organizer read: fn runs on a fake client, no token or Redis involved.
 vi.mock(
@@ -154,5 +165,44 @@ describe('recreateCancelEnabled', () => {
     expect(recreateCancelEnabled({ ANNOUNCE_RECREATE_CANCEL: ' 1 ' })).toBe(
       true,
     );
+  });
+});
+
+describe('productionHostChanges', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+  const changes = productionHostChanges(() => undefined);
+
+  it('sends the event id and the full host list, once, and never again after a 401', async () => {
+    token.mockResolvedValue('token');
+    const editEvent = vi
+      .spyOn(GqlMeetupClient.prototype, 'editEvent')
+      .mockRejectedValue(new Error('401'));
+    await expect(changes.write('311111111', ['901', '900'])).rejects.toThrow();
+    expect(editEvent.mock.calls).toEqual([
+      [{ eventId: '311111111', eventHosts: [901, 900] }],
+    ]);
+  });
+
+  it('without the organizer login nothing is sent', async () => {
+    token.mockResolvedValue(undefined);
+    const editEvent = vi.spyOn(GqlMeetupClient.prototype, 'editEvent');
+    await expect(changes.write('311111111', ['901'])).rejects.toThrow();
+    expect(editEvent).not.toHaveBeenCalled();
+  });
+
+  it('reads an event Meetup does not have as undefined', async () => {
+    organizer.getEventForHosts.mockResolvedValue(null);
+    expect(await changes.read('311111111')).toBeUndefined();
+  });
+
+  it('reads COHOST_WRITE_EVENTS on every change', () => {
+    vi.stubEnv('COHOST_WRITE_EVENTS', '');
+    expect(changes.writesAllowed('311111111')).toBe(false);
+    vi.stubEnv('COHOST_WRITE_EVENTS', '311111111');
+    expect(changes.writesAllowed('311111111')).toBe(true);
+    expect(changes.writesAllowed('2')).toBe(false);
   });
 });

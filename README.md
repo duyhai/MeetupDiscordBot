@@ -102,6 +102,18 @@ the other person's attendance:
   instead of one per event, but not yet verified for a requester who isn't an
   organizer, and it doesn't fall back to attendee lists if it fails.
 
+### Co-hosts on Meetup
+
+`COHOST_WRITE_EVENTS` (optional) says which events' hosts the site may change
+on Meetup, when a host accepts or removes a co-host or one steps down:
+
+- unset or empty: none. Accepting says it isn't switched on, and nothing
+  changes. The default.
+- a comma-separated list of Meetup event ids: only those events.
+- `all`: every event.
+
+It is read on every change, so taking it away stops the next one.
+
 ### Identity monitoring
 
 **The schema migrates itself on deploy.** Production already holds the

@@ -25,8 +25,14 @@ const USES_A_SPOT: ReadonlySet<CohostStatus> = new Set<CohostStatus>([
   'removing',
 ]);
 
+/** An event's id and who hosts it, from any read of it. */
+export interface EventHosts {
+  id: string;
+  hosts: { id: string }[];
+}
+
 /** The event's co-hosts taken on here: how many, and how many Meetup lists already. */
-function taken(event: HostEvent, requests: CohostRequest[]) {
+function taken(event: EventHosts, requests: CohostRequest[]) {
   const ids = requests
     .filter((r) => r.eventId === event.id && USES_A_SPOT.has(r.status))
     .map((r) => r.meetupMemberId);
@@ -36,7 +42,7 @@ function taken(event: HostEvent, requests: CohostRequest[]) {
 
 /** Spots nobody has yet, with room for them under MAX_HOSTS. */
 export function spotsLeft(
-  event: HostEvent,
+  event: EventHosts,
   opening: Opening,
   requests: CohostRequest[],
 ): number {

@@ -26,6 +26,11 @@ import {
   recreatable,
   recreateAndAnnounce,
 } from '../../lib/hosts/recreateEvent.js';
+import {
+  ChangeHostsDeps,
+  cohostWritesFromEnv,
+} from '../../lib/hostingPath/changeHosts.js';
+import { hostsInput, toLiveEvent } from '../../lib/hostingPath/liveEvent.js';
 import { HostEventsDeps, hostedEvents } from '../../lib/hosts/hostEvents.js';
 import { PostgresEventAnnouncementRepository } from '../../lib/repositories/postgresEventAnnouncementRepository.js';
 import type { AnnounceRouteDeps } from './announcePage.js';
@@ -375,6 +380,28 @@ function organizerEventDetails(
       };
       return details;
     });
+}
+
+/**
+ * Changing an event's hosts on Meetup, in production. The read may run
+ * twice on a 401; the write is sent once. COHOST_WRITE_EVENTS is read on
+ * every change (cohostWritesFromEnv).
+ */
+export function productionHostChanges(
+  getClient: () => Client | undefined,
+): Pick<ChangeHostsDeps, 'read' | 'write' | 'writesAllowed' | 'alert'> {
+  return {
+    read: (eventId) =>
+      withOrganizerMeetup(getClient(), async (meetup) =>
+        toLiveEvent(await meetup.getEventForHosts(eventId)),
+      ),
+    write: async (eventId, hostIds) => {
+      const input = hostsInput(eventId, hostIds);
+      return (await organizerWriter(getClient)).editEvent(input);
+    },
+    writesAllowed: (eventId) => cohostWritesFromEnv(process.env)(eventId),
+    alert: alertVia(getClient),
+  };
 }
 
 /** The production AnnounceDeps: the table, the host's own list, the organizer credential. */
