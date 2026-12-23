@@ -324,10 +324,15 @@ function feedbackNote(step: PathStep, status: PathStatus): SafeHtml | '' {
   return '';
 }
 
+/** A host was asked about them (and that could be read). */
+function asked(status: PathStatus): boolean {
+  const feedback = status.feedback?.step;
+  return feedback !== undefined && feedback !== 'none';
+}
+
 /** Shown once a host was asked about them. */
 function whoSees(status: PathStatus): SafeHtml | '' {
-  const feedback = status.feedback?.step;
-  return feedback === undefined || feedback === 'none'
+  return !asked(status)
     ? ''
     : html`<details class="path-who">
         <summary>Who sees what your host says?</summary>
@@ -443,7 +448,7 @@ function pathBody(
       <h1>Become a host</h1>
       <p>
         ${
-          status.isHost
+          status.isHost && !asked(status)
             ? "You already host events with us, so you don't need these steps. New hosts start here."
             : 'New hosts are always welcome. Take it one step at a time.'
         }

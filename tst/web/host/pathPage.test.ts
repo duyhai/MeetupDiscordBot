@@ -392,6 +392,33 @@ describe('step 4: your host tells us how it went', () => {
     expect(text).not.toContain('Your host has answered');
   });
 
+  const HOST_INTRO = 'You already host events with us';
+  const INTRO = 'New hosts are always welcome. Take it one step at a time.';
+
+  it.each(['waiting', 'done', 'passed'] as const)(
+    'does not tell a host whose step is %s that they need no steps',
+    async (step) => {
+      const { get } = await setup({
+        who: hostWith(),
+        feedback: async () => ({ step }),
+      });
+      const { text } = await get('/path');
+      expect(text).not.toContain(HOST_INTRO);
+      expect(text).toContain(INTRO);
+    },
+  );
+
+  it('keeps the host intro when nobody was asked, or it cannot be read', async () => {
+    for (const feedback of [undefined, down]) {
+      // eslint-disable-next-line no-await-in-loop -- one page at a time
+      const { get } = await setup({ who: hostWith(), feedback });
+      // eslint-disable-next-line no-await-in-loop -- one page at a time
+      const { text } = await get('/path');
+      expect(text).toContain(HOST_INTRO);
+      expect(text).not.toContain(INTRO);
+    }
+  });
+
   it('looks as today for a host nobody was asked about', async () => {
     const { get } = await setup({ who: hostWith() });
     const { text } = await get('/path');

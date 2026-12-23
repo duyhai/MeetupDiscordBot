@@ -107,7 +107,8 @@ describe('Home', () => {
       'Sample noodle night · one question, only leadership sees it',
     );
     // No name on record: still a row.
-    expect(text).toContain('How did your co-host do as a co-host?');
+    expect(text).toContain('How did your co-host do?');
+    expect(text).not.toContain('your co-host do as a co-host');
     expect(res.text).toContain('href="/host/path/feedback?ask=1"');
     expect(res.text).toContain('href="/host/path/feedback?ask=2"');
     expect(res.text).not.toContain('ask=3');
@@ -162,7 +163,7 @@ describe('Home', () => {
     });
     const text = squash((await get('')).text);
     expect(text).toContain('Needs you');
-    expect(text).toContain('How did your co-host do as a co-host?');
+    expect(text).toContain('How did your co-host do?');
     expect(text).toContain('You answered about Sample Ben .');
   });
 

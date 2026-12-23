@@ -86,11 +86,23 @@ const TOO_LONG = html`<span class="field-error"
 const nameOf = (names: Map<string, string> | undefined, id: string) =>
   names?.get(id) ?? 'your co-host';
 
-/** One open ask on Home. Kept on its own: Home's "Needs you" box takes rows like it. */
-export function feedbackRow(ask: FeedbackAsk, name: string): SafeHtml {
+/**
+ * One open ask on Home. Kept on its own: Home's "Needs you" box takes rows
+ * like it. `name` undefined: the co-host's name is not on record.
+ */
+export function feedbackRow(
+  ask: FeedbackAsk,
+  name: string | undefined,
+): SafeHtml {
   return html`<li class="needs-row">
     <div class="needs-what">
-      <strong>How did ${memberText(name)} do as a co-host?</strong>
+      <strong
+        >${
+          name === undefined
+            ? 'How did your co-host do?'
+            : html`How did ${memberText(name)} do as a co-host?`
+        }</strong
+      >
       <span class="muted"
         >${memberText(ask.eventTitle)} · one question, only leadership sees
         it</span
@@ -192,7 +204,7 @@ export async function feedbackHome(
     <div class="card needs-you">
       <h2>Needs you</h2>
       <ul class="needs-list">
-        ${waiting.map((ask) => feedbackRow(ask, nameOf(names, ask.aboutId)))}
+        ${waiting.map((ask) => feedbackRow(ask, names?.get(ask.aboutId)))}
         ${recent.map((note) => noteRow(note, names?.get(note.askedId)))}
       </ul>
       ${answered}
