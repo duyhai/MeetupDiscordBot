@@ -20,9 +20,46 @@ desktop (1280), light or dark, and the four styles.
   the fixtures in `fixtures/`, and `pageServer.ts` serves the result, and the
   app's real stylesheet, from Storybook's dev server. No markup or CSS is
   copied here, and an edit under `src/` shows on reload.
+- A page that is built inside a route (the quiz, a co-host request) comes
+  from the app's own route: `routes.ts` mounts the real `registerPathPages`
+  and `registerCohostPages` on a small Express app with made-up data behind
+  them and asks it for the page.
 - Theme and style are saved to the same two browser storage keys a
   visitor's choice uses, then the page's own theme script applies them.
 - The page's own scripts run (account menu, theme toggle).
+
+## What is in it
+
+| Story group                         | Page                                 | How it is rendered                |
+| ----------------------------------- | ------------------------------------ | --------------------------------- |
+| Header, account menu and bottom bar | any page's frame                     | `hostLayout`                      |
+| Home                                | a host's Home                        | `homeBody`                        |
+| Leaderboard                         | all-time standings                   | `lifetimeTable`                   |
+| Sign-in                             | sign-in, and the one from a pay link | `hostLoginPage`                   |
+| Hosting path quiz                   | the questions, not open yet, passed  | route `/host/path/quiz`           |
+| Co-host request                     | host's and volunteer's view          | route `/host/path/cohost/request` |
+
+## Links for a design card
+
+One story, without Storybook's own frame, at a width you choose by sizing
+the window:
+
+```
+http://localhost:6006/iframe.html?id=<story id>&viewMode=story&globals=theme:dark;palette:potluck
+```
+
+With the toolbar (phone or desktop, light or dark, the four styles):
+
+```
+http://localhost:6006/?path=/story/<story id>&globals=theme:light;viewport.value:phone
+```
+
+Story ids are in http://localhost:6006/index.json, for example
+`host-home--busy`, `host-co-host-request--host-answers`,
+`host-hosting-path-quiz--questions`.
+
+Run it from a checkout that stays on one branch (its own git worktree), so
+the stories do not vanish when another checkout switches branch.
 
 ## Separate from the app
 
@@ -36,8 +73,8 @@ desktop (1280), light or dark, and the four styles.
 
 - Dev server only: `storybook build` would not include the pages, which are
   rendered on request.
-- Pages are rendered without a request, a session or the content security
-  policy. Anything that needs those (a form post, the sign-in flow, a
+- Pages are rendered without a real session or the content security
+  policy, and nothing is saved: a form posts nowhere. Anything that needs those (a form post, the sign-in flow, a
   nonce check) is not exercised here.
 - Fixtures use made-up names only. This repository is public.
 
@@ -45,5 +82,6 @@ desktop (1280), light or dark, and the four styles.
 
 1. A fixture in `fixtures/` (made-up data).
 2. A function in `render.ts` that calls the page's render function and wraps
-   it in `hostLayout`, plus its name in `PAGES`.
+   it in `hostLayout` (or asks `routes.ts` for the page's own route), plus
+   its name in `PAGES`.
 3. A stories file of about fifteen lines in `stories/`.

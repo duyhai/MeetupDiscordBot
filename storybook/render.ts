@@ -7,7 +7,7 @@
 import { createLeaderboardLoader } from '../src/lib/leaderboard/leaderboard.js';
 import { html } from '../src/web/html.js';
 import { cohostHome } from '../src/web/host/cohostHome.js';
-import { hostLayout } from '../src/web/host/hostLayout.js';
+import { hostLayout, hostLoginPage } from '../src/web/host/hostLayout.js';
 import { homeBody } from '../src/web/host/hostPages.js';
 import { lifetimeTable } from '../src/web/host/leaderboardPage.js';
 import { STYLE } from '../src/web/pages.js';
@@ -19,6 +19,7 @@ import {
   leaderboardEvents,
   leaderboardNames,
 } from './fixtures/leaderboard.js';
+import { routePage } from './routes.js';
 
 /** Any value: the preview sends no content security policy. */
 const nonce = 'storybook';
@@ -198,10 +199,22 @@ async function leaderboard(q: Query): Promise<string> {
   });
 }
 
+/** The sign-in page as it is today; `next` is where the sign-in should end. */
+const signin = (q: Query): string =>
+  hostLoginPage(nonce, q.notice || undefined, q.next || undefined);
+
+const quiz = async (q: Query): Promise<string> => routePage('/path/quiz', q);
+
+const request = async (q: Query): Promise<string> =>
+  routePage(`/path/cohost/request?id=${encodeURIComponent(q.id ?? '1')}`, q);
+
 const PAGES: Record<string, (q: Query) => string | Promise<string>> = {
   home,
   shell,
   leaderboard,
+  signin,
+  quiz,
+  request,
 };
 
 /** Sets the saved theme and style the way a visitor's own choice is stored. */
