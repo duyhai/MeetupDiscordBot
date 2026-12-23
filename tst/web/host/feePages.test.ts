@@ -424,6 +424,14 @@ describe('an event cancelled on Meetup', () => {
     expect(text).toContain('This event was cancelled on Meetup.');
     expect(text).toContain('action="/host/fee/remove"');
     expect(text).toContain('Remove this fee');
+    // Told before the button: removing closes the pay page to payers.
+    const warning =
+      'Sort out refunds before you remove the fee. Once it is removed, ' +
+      'people who are signed out can no longer open the pay page to find their code.';
+    expect(text).toContain(warning);
+    expect(text.indexOf(warning)).toBeLessThan(
+      text.indexOf('action="/host/fee/remove"'),
+    );
     // No form to set or change it.
     expect(text).not.toContain('action="/host/fee"');
     expect(text).not.toContain('name="amount"');
@@ -446,6 +454,7 @@ describe('an event cancelled on Meetup', () => {
     const text = squash(after.text);
     expect(text).toContain('Fee removed.');
     expect(text).toContain('This event was cancelled on Meetup.');
+    expect(text).not.toContain('Sort out refunds');
     expect(text).not.toContain('action="/host/fee/remove"');
     expect(text).not.toContain('action="/host/fee"');
   });

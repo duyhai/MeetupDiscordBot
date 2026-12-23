@@ -345,6 +345,11 @@ export function setFeeBody(input: SetFeePageInput): SafeHtml {
                           are told to ask you about a refund. It can no longer
                           be changed.
                         </p>
+                        <p>
+                          Sort out refunds before you remove the fee. Once it is
+                          removed, people who are signed out can no longer open
+                          the pay page to find their code.
+                        </p>
                         <form
                           method="post"
                           action="${pageLink(`${FEE_PAGE}/remove`)}"
