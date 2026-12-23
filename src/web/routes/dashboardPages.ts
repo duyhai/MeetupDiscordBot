@@ -51,6 +51,7 @@ import { registerNoShowHistoryRoutes } from './noShowHistory.js';
 import { registerRefreshRoute } from './refresh.js';
 import { registerRetentionRoutes } from './retention.js';
 import { registerSessionRoutes } from './sessions.js';
+import { PreviewFiles, registerStorybookRoutes } from './storybook.js';
 import { registerSuspensionRoutes } from './suspensions.js';
 import { registerTopHostsRoutes } from './topHosts.js';
 import { registerTrendsRoutes } from './trends.js';
@@ -191,6 +192,8 @@ export interface DashboardPageDeps
   sessionStore: () => Promise<SessionStore>;
   /** Live Discord check for SERVER_ROLES.leadership. Rejects when Discord cannot answer. */
   isLeadership: AccessCheck;
+  /** The built page previews (Storybook), Leadership only; left out, that address is a 404. */
+  previews?: PreviewFiles;
   /** Activity log; call sites fire and forget. */
   audit: (entry: LogEntry) => Promise<unknown>;
   /** The report snapshot store. */
@@ -261,6 +264,7 @@ export function registerDashboardPages(
   registerWrappedBackfillRoute(router, deps);
   registerEventChangeRoutes(router, deps);
   registerFeatureRoutes(router, deps);
+  registerStorybookRoutes(router, deps);
 }
 
 /** Production's whole protectedRoutes hook, so the access matrix tests exactly what ships. */

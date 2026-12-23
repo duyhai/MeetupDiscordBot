@@ -22,6 +22,25 @@ jobs:
       with:
         cmd: test
 
+  # The deploy builds the page previews but does not stop when that build
+  # fails (the previews are extra), so a broken build is caught here.
+  previews:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v3
+    - uses: actions/setup-node@v3
+      with:
+        node-version: 22
+        cache: 'yarn'
+    - name: Install
+      uses: borales/actions-yarn@v4
+      with:
+        cmd: install
+    - name: Build the page previews
+      run: bash scripts/build-storybook.sh
+    - name: Every story has its page
+      run: test "$(find storybook/storybook-static/page -name '*.html' | wc -l)" -ge 23
+
   integration:
     runs-on: ubuntu-latest
     services:

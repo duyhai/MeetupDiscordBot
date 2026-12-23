@@ -217,23 +217,22 @@ const PAGES: Record<string, (q: Query) => string | Promise<string>> = {
   request,
 };
 
-/** Sets the saved theme and style the way a visitor's own choice is stored. */
-function seed(q: Query): string {
-  const theme = q.theme === 'dark' || q.theme === 'light' ? q.theme : null;
-  const palette = ['paper', 'potluck', 'quiet'].includes(q.palette ?? '')
-    ? q.palette
-    : null;
-  const set = (key: string, value: string | null | undefined) =>
-    value
-      ? `localStorage.setItem('${key}','${value}')`
-      : `localStorage.removeItem('${key}')`;
-  return `<script>try{${set('dashboard-theme', theme)};${set('dashboard-palette', palette)}}catch(e){}</script>`;
-}
+/**
+ * Sets the saved theme and style the way a visitor's own choice is stored,
+ * from the frame's own address (?theme=dark&palette=potluck), before the
+ * page's theme script runs. Read in the browser, not written in here, so one
+ * built file serves every theme and style.
+ */
+const SEED =
+  "<script>try{var q=new URLSearchParams(location.search),t=q.get('theme'),p=q.get('palette');" +
+  "t==='dark'||t==='light'?localStorage.setItem('dashboard-theme',t):localStorage.removeItem('dashboard-theme');" +
+  "['paper','potluck','quiet'].indexOf(p)>=0?localStorage.setItem('dashboard-palette',p):localStorage.removeItem('dashboard-palette')" +
+  '}catch(e){}</script>';
 
 export async function renderPage(name: string, q: Query): Promise<string> {
   const page = PAGES[name];
   if (!page) {
     throw new Error(`no such page: ${name}`);
   }
-  return (await page(q)).replace('<head>', `<head>${seed(q)}`);
+  return (await page(q)).replace('<head>', `<head>${SEED}`);
 }

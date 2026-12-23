@@ -1,8 +1,38 @@
 # Storybook trial
 
 Live previews of real pages with made-up data, for design review. A trial:
-if it is dropped, delete this folder and the `storybook/` line in
-`eslint.config.js`, and nothing else changes.
+if it is dropped, delete this folder, the `storybook/` line in
+`eslint.config.js`, and the hosted copy's parts listed under "On the site".
+
+## On the site
+
+The 1.5 Leadership Team can open a built copy at
+`/dashboard/storybook/` (Settings, "Page previews (Storybook)" in the staff
+menu). Nobody else can: signed out goes to the staff sign-in, and a
+Moderator gets the dashboard's "not found" page.
+
+- `scripts/build-storybook.sh` builds it into `storybook/storybook-static/`
+  (not in git): `storybook build`, then `prerender.ts` writes one file per
+  story with the same `render.ts` the dev server uses, plus a Brotli copy of
+  each text file. Locally: `yarn build:storybook` from the repo root.
+- Heroku runs that script after the app's install (`heroku-postbuild` in the
+  root `package.json`). Storybook's packages are installed for the build and
+  removed again. If the build fails the deploy still goes ahead, and the
+  address answers 404 until a build succeeds; CI's `previews` job runs the
+  same script and does fail.
+- `src/web/routes/storybook.ts` serves the folder: the role is asked of
+  Discord (a yes is reused for 30 seconds), only known file types are sent,
+  and this path has its own content security policy.
+- To take it down: remove `heroku-postbuild` and `build:storybook` from the
+  root `package.json`, the `previews` job in `.github/workflows/node.js.yml`,
+  `scripts/build-storybook.sh`, `src/web/routes/storybook.ts` with its two
+  lines in `dashboardPages.ts` and one in `dashboardDeps.ts`, the link in
+  `src/web/pages.ts`, and `tst/web/routes/storybook.test.ts`.
+
+What differs from the dev server in the built copy: there is no Controls
+panel (a value typed there has no file to show), an edit under `src/` shows
+only after the next deploy, a link inside a previewed page leads to the real
+site, which refuses to load in a frame, and a form does not submit.
 
 ## Run
 
@@ -35,13 +65,15 @@ four styles.
   render functions (`hostLayout`, `homeBody`, `lifetimeTable`) in Node with
   the fixtures in `fixtures/`, and `pageServer.ts` serves the result, and the
   app's real stylesheet, from Storybook's dev server. No markup or CSS is
-  copied here, and an edit under `src/` shows on reload.
+  copied here, and an edit under `src/` shows on reload. (The built copy
+  has the same pages as files, see "On the site".)
 - A page that is built inside a route (the quiz, a co-host request) comes
   from the app's own route: `routes.ts` mounts the real `registerPathPages`
   and `registerCohostPages` on a small Express app with made-up data behind
   them and asks it for the page.
 - Theme and style are saved to the same two browser storage keys a
-  visitor's choice uses, then the page's own theme script applies them.
+  visitor's choice uses, then the page's own theme script applies them. The
+  frame's address carries them (`?theme=dark&palette=potluck`).
 - The page's own scripts run (account menu, theme toggle).
 
 ## What is in it
@@ -82,14 +114,18 @@ the stories do not vanish when another checkout switches branch.
 - Storybook's own packages are in its own `package.json` and
   `package-lock.json`; the root `package.json` and `yarn.lock` do not
   mention Storybook. A root `yarn install` (CI, Heroku) installs none of
-  it. The stories themselves still need the root install, see Run.
+  it; the build script installs it for the build only. The stories
+  themselves still need the root install, see Run.
 - Not in the root `tsconfig.json` and ignored by the root lint. The folder
-  does ship in the Heroku slug, as about 100 KB of text nothing runs.
+  ships in the Heroku slug as about 100 KB of text nothing runs, plus the
+  built copy (about 7.5 MB of files the app only reads and sends).
 
 ## Limits
 
-- Dev server only: `storybook build` would not include the pages, which are
-  rendered on request.
+- `storybook build` alone does not include the pages, which the dev server
+  renders on request: use `scripts/build-storybook.sh`, which adds them.
+- A story's arguments become its page's file name in the built copy
+  (`stories/page.ts`): keep them short, plain values.
 - Pages are rendered without a real session or the content security
   policy, and nothing is saved: a form posts nowhere. Anything that needs those (a form post, the sign-in flow, a
   nonce check) is not exercised here.

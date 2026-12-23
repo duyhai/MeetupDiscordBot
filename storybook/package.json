@@ -2,7 +2,7 @@
   "name": "meetup-bot-storybook",
   "private": true,
   "type": "module",
-  "description": "Design previews of real pages with made-up data. Its own install: nothing here is part of the app, its lockfile, CI or the deploy.",
+  "description": "Design previews of real pages with made-up data. Its own install: nothing here is part of the app or its lockfile. Built at deploy time by scripts/build-storybook.sh.",
   "scripts": {
     "storybook": "storybook dev -p 6006 --exact-port --ci --disable-telemetry"
   },

@@ -1061,7 +1061,8 @@ export type NavKey =
   | 'topHosts'
   | 'settings'
   | 'sessions'
-  | 'features';
+  | 'features'
+  | 'storybook';
 
 interface NavPage {
   key: NavKey;
@@ -1189,8 +1190,24 @@ export function navKeyFor(requestPath: string | undefined): NavKey | undefined {
   )?.key;
 }
 
+/**
+ * The built page previews (routes/storybook.ts), last under Settings and
+ * only for a session whose badges say 1.5 Leadership Team. Showing the link
+ * decides nothing: the route asks Discord itself. `panel=false` opens
+ * Storybook without its empty add-on panel under the page.
+ */
+const PREVIEWS_LINK: NavPage = page(
+  'storybook',
+  `${dashboardPath(DASHBOARD_PATHS.storybook)}/?panel=false`,
+  'Page previews (Storybook)',
+);
+
 /** The accordion nav (ui/nav.ts); the current page's group renders open. */
-function siteNav(current: NavKey | undefined): SafeHtml {
+function siteNav(
+  current: NavKey | undefined,
+  staffRoles: readonly StaffRole[] | undefined,
+): SafeHtml {
+  const leader = staffRoles?.includes('leadership') === true;
   const link = (p: NavPage) => ({
     key: p.key,
     href: localUrl(p.path),
@@ -1201,7 +1218,13 @@ function siteNav(current: NavKey | undefined): SafeHtml {
     current,
     entries: NAV.map((e) => {
       return 'group' in e
-        ? { group: e.group, links: e.pages.map(link) }
+        ? {
+            group: e.group,
+            links: [
+              ...e.pages,
+              ...(leader && e.group === 'Settings' ? [PREVIEWS_LINK] : []),
+            ].map(link),
+          }
         : link(e);
     }),
   });
@@ -1231,7 +1254,7 @@ export function layout({
         csrfToken: user.csrfToken,
       })
     : themeToggle();
-  const nav = user ? siteNav(current) : '';
+  const nav = user ? siteNav(current, user.staffRoles) : '';
   // The UI kit's one script (nav accordion, copy buttons, modals), once on
   // every signed-in page, after the content it wires.
   // prettier-ignore
