@@ -45,10 +45,13 @@ import { discordRoleCheck } from '../roleGate.js';
 import { timedCacheFactory } from '../timedCache.js';
 import { hostLayout } from './hostLayout.js';
 import { registerHostPages } from './hostPages.js';
-import { createHostRouter } from './hostRouter.js';
+import { AttendeeAdmission, createHostRouter } from './hostRouter.js';
 import { registerCreatePages } from './createPage.js';
 import { PathPageDeps, pathCard, registerPathPages } from './pathPage.js';
-import { productionFeatures } from '../../lib/features/service.js';
+import {
+  FeatureService,
+  productionFeatures,
+} from '../../lib/features/service.js';
 import { attendedCount } from '../../lib/hostingPath/progress.js';
 import { PostgresHostingPathRepository } from '../../lib/repositories/postgresHostingPathRepository.js';
 import {
@@ -308,6 +311,21 @@ export function hostPagesFromEnv(
   };
 }
 
+/**
+ * Who may hold an attendee session, for now: the people the event-fees flag
+ * includes, asked as a plain member (leadership never comes from a sign-in
+ * the host dashboard refused). With the flag off it is nobody, and every
+ * sign-in is as it was. The pay page adds its own checks when it is built
+ * (a fee at that address, a live RSVP); a later RSVP source of our own
+ * replaces this function, not the router.
+ */
+export function attendeeAdmission(
+  features: Pick<FeatureService, 'enabled'>,
+): AttendeeAdmission {
+  return (meetupMemberId) =>
+    features.enabled('event-fees', { meetupMemberId, leadership: false });
+}
+
 /** Shares DASHBOARD_SESSION_SECRET with the staff dashboard (separate MAC domains). */
 export function hostRouterFromEnv(
   env: Record<string, string | undefined> = process.env,
@@ -339,6 +357,7 @@ export function hostRouterFromEnv(
     allowedOrigins: APP_ORIGINS,
     requireHttps: dashboardOrigin().startsWith('https://'),
     audit: auditActivity,
+    attendees: attendeeAdmission(productionFeatures()),
     alert: alertVia(() => discordClient),
     // The same store Verify writes and resolveHost reads.
     members: () => ApplicationMemberRepository(),

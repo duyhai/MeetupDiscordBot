@@ -51,7 +51,7 @@ export function staffBadges(
  * roles, and so "none of those", are unknown.
  */
 export function hostBadges(user: {
-  role?: 'host' | 'member';
+  role?: 'host' | 'member' | 'attendee';
   tier?: HostTier;
   staffRoles?: readonly StaffRole[];
 }): SafeHtml | '' {
@@ -59,7 +59,8 @@ export function hostBadges(user: {
   if (user.tier === 'promoted') {
     badges.push(okBadge('Community Host'));
   }
-  if (badges.length === 0 && user.staffRoles) {
+  // An attendee is neither: no badge says what they are not.
+  if (badges.length === 0 && user.staffRoles && user.role !== 'attendee') {
     badges.push(neutralBadge(user.role === 'member' ? 'Member' : 'Guest Host'));
   }
   return group(badges);

@@ -20,7 +20,9 @@ export interface HostSession extends DashboardSession {
   /**
    * A host has every page; a member (linked, never hosted) has home and
    * Wrapped. Sessions written before roles existed carry none and are read
-   * as hosts: only hosts were admitted then.
+   * as hosts: only hosts were admitted then. An attendee (a plain Meetup
+   * member who signed in from a pay link) has the pay pages, a small
+   * landing page and sign-out, and nothing a host or member has.
    */
   role: HostRole;
   via: 'discord' | 'meetup';
@@ -33,7 +35,7 @@ export interface HostSession extends DashboardSession {
   staffRoles?: StaffRole[];
 }
 
-export type HostRole = 'host' | 'member';
+export type HostRole = 'host' | 'member' | 'attendee';
 
 const DISCORD_ID = /^[0-9]{17,20}$/;
 
@@ -53,7 +55,10 @@ export const HOST_SESSION_OPTIONS: SessionStoreOptions<HostSession> =
         (typeof v.discordUserId === 'string' &&
           DISCORD_ID.test(v.discordUserId))) &&
       (v.tier === 'regular' || v.tier === 'promoted') &&
-      (v.role === undefined || v.role === 'host' || v.role === 'member') &&
+      (v.role === undefined ||
+        v.role === 'host' ||
+        v.role === 'member' ||
+        v.role === 'attendee') &&
       isStaffRoles(v.staffRoles) &&
       (v.via === 'discord' || v.via === 'meetup'),
   });
