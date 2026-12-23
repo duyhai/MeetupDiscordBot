@@ -214,11 +214,11 @@ async function cohostStep(
 const cohostNote = ({ open, cohosting = [] }: CohostStep) =>
   html`${cohosting.map(
     ({ title, dateTime, href }) =>
-      html`<span
+      html`<br /><span
           >You're co-hosting <a href="${href}">${memberText(title)}</a> on
           ${dateLabel(dateTime)}.</span
-        ><br />`,
-  )}${openEventsNote(open)}`;
+        >`,
+  )}${cohosting.length > 0 ? html`<br />` : ''}${openEventsNote(open)}`;
 
 /** The five steps, each with its state in words, and what could not be read. */
 function stepList(status: PathStatus, cohost: CohostStep): SafeHtml {
