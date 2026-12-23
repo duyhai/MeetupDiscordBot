@@ -225,10 +225,10 @@ describe('review fixes: focus, clipping, print, you are here', () => {
     );
   });
 
-  it('below 1000px the account button is the initial alone, so the links are never clipped', () => {
+  it('below 1000px, beside the links, the account button is the initial and its caret, so the links are never clipped', () => {
     expect(css).toContain(
-      '@media (max-width:999.98px){header.site .acct>summary{padding:3px}\n' +
-        'header.site .acct>summary::after,header.site .acct .name{display:none}}',
+      '@media (max-width:999.98px){header.site.with-nav .acct>summary{gap:var(--s1);padding:3px var(--s2) 3px 3px}\n' +
+        'header.site.with-nav .acct .name{display:none}}',
     );
   });
 
@@ -389,5 +389,39 @@ describe('the menu script, run in a page', () => {
     Object.defineProperty(show, 'persisted', { value: true });
     p.window.dispatchEvent(show);
     expect(p.details.open).toBe(false);
+  });
+});
+
+describe('header follow-ups', () => {
+  const css = STYLE.value;
+
+  it('only the header with links drops the name, and it keeps the caret that says "menu"', () => {
+    // A header with no links (staff) has the room: nothing hides its name or caret.
+    expect(css).not.toMatch(/header\.site \.acct \.name\{display:none/);
+    expect(css).not.toMatch(/\.acct>summary::after[^{]*\{display:none/);
+    expect(css).toContain('header.site.with-nav .acct .name{display:none}');
+  });
+
+  it('marks the closed button on a menu page with a ring in the text colour, not a tint', () => {
+    expect(css).toContain(
+      '.acct.here>summary{border-color:var(--fg);box-shadow:0 0 0 1px var(--fg)}',
+    );
+  });
+
+  it('shrinks the bar labels under 360px so five fit at 320', () => {
+    expect(css).toContain(
+      '@media (max-width:359.98px){header.site.with-nav nav.site a{font-size:.5625rem;letter-spacing:-.02em;' +
+        'padding-left:0;padding-right:0}}',
+    );
+  });
+
+  it('Potluck keeps the room under the staff links for the second-row band', () => {
+    const base =
+      ':root[data-palette="potluck"] nav.site{border-bottom:0;padding:var(--s2) 0}';
+    const fix =
+      '@media (scripting:enabled){:root[data-palette="potluck"] nav.site{padding-bottom:calc(var(--tap) + 1px + var(--s2))}}';
+    expect(css).toContain(fix);
+    // It has to come after the shorthand it corrects.
+    expect(css.indexOf(fix)).toBeGreaterThan(css.indexOf(base));
   });
 });
