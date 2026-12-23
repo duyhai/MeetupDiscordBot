@@ -392,8 +392,8 @@ function closedBody(view: Extract<PayView, { kind: 'closed' }>): SafeHtml {
   return html`<div class="card">
     ${statusBox(
       'This page no longer shows how to pay',
-      html`It is more than ${HANDLES_SHOWN_DAYS} days since the event. Message
-      your host, ${host}, on Meetup about the fee.`,
+      html`The event was ${HANDLES_SHOWN_DAYS} or more days ago. Message your
+      host, ${host}, on Meetup about the fee.`,
     )}
     ${
       payment

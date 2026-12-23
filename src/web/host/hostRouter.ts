@@ -158,7 +158,8 @@ export const MEMBER_PATHS: readonly string[] = [
   '/pay/said',
   '/pay/unsay',
   // Where the pay page sends a leadership session to have its role
-  // re-checked; it only ever redirects back to a pay page.
+  // re-checked. It redirects back to a pay page, or, when the role check
+  // is down, answers with that pay page in place (payRecheck.ts).
   '/recheck',
 ];
 
@@ -1794,7 +1795,10 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
           req.path === RECHECK_PATH &&
           recheckTarget(req.query)
         ) {
-          locals(res).session = session;
+          // Without its staff roles: nothing on the way to that page (the
+          // hosting path's flag, the header) can count a role nobody
+          // checked. The stored session is not changed.
+          locals(res).session = { ...session, staffRoles: undefined };
           locals(res).sid = sid;
           locals(res).roleUnchecked = true;
           next();

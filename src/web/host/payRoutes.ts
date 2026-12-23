@@ -351,7 +351,7 @@ export function registerPayActions(
       if (view.kind === 'closed') {
         refuse(
           409,
-          `It is more than ${HANDLES_SHOWN_DAYS} days since this event, so this can no longer be changed here. ` +
+          `This event was ${HANDLES_SHOWN_DAYS} or more days ago, so this can no longer be changed here. ` +
             'Message your host about the fee.',
         );
         return;

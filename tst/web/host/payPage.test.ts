@@ -14,10 +14,13 @@ import {
   registerPayActions,
   registerPayPage,
 } from '../../../src/web/host/payRoutes.js';
+import { hostLocals } from '../../../src/web/host/hostRouter.js';
 import { FixedWindowLimiter } from '../../../src/web/rateLimit.js';
 import {
   LoopbackClient,
   LoopbackResponse,
+  clientFor,
+  listen,
 } from '../../setup/loopbackServer.js';
 import {
   EVENT_ID,
@@ -115,6 +118,8 @@ async function setup(
     /** The pay page's own clock ("14 days after the event"). */
     payNow?: () => number;
     pages?: (router: express.Router) => void;
+    /** Behind the gate, ahead of the pay routes. */
+    before?: (router: express.Router) => void;
   } = {},
 ) {
   const fake = fakeFeeStore(
@@ -144,6 +149,7 @@ async function setup(
     attendees: options.attendees ?? (async () => true),
     publicPages: (router, tools) => registerPayPage(router, tools, deps),
     pages: (router) => {
+      options.before?.(router);
       registerPayActions(router, deps);
       options.pages?.(router);
     },
@@ -1234,6 +1240,27 @@ describe('leadership on the public page', () => {
       );
     });
 
+    it('the session goes on without its staff roles, so nothing before the page can count them; the stored one keeps them', async () => {
+      const seen: unknown[] = [];
+      const { get, follow, resolve } = await down({
+        before: (router) => {
+          router.use((_req, res, next) => {
+            const { session, roleUnchecked } = hostLocals(res);
+            seen.push([roleUnchecked, session.staffRoles, session.userId]);
+            next();
+          });
+        },
+      });
+      expect((await get(RECHECK)).status).toBe(404);
+      expect(seen).toEqual([[true, undefined, ME]]);
+      // The outage over: the same session is checked, and still a leader's.
+      resolve.mockResolvedValue(LEADER);
+      const back = await get(RECHECK);
+      expect(back.status).toBe(303);
+      expect(seen[1]).toEqual([false, ['leadership'], ME]);
+      expect((await follow(back)).status).toBe(200);
+    });
+
     it('event fees off for them: the gated page is the 404 it always is', async () => {
       const { get } = await down({ decide: async () => false });
       const res = await get(RECHECK);
@@ -1460,6 +1487,56 @@ describe('leadership on the public page', () => {
   );
 });
 
+describe('no-store on the pay page, from two places', () => {
+  it('the pay page sets it itself, with nothing around it', async () => {
+    const fake = fakeFeeStore({ fees: [sampleFee({ hostMemberId: DEE })] });
+    const bare = express();
+    const router = express.Router();
+    registerPayPage(
+      router,
+      {
+        session: async () => undefined,
+        nonce: () => 'n',
+        roleIsCurrent: () => false,
+      },
+      {
+        fees: async () => fake.store,
+        rsvps: fakeRsvps({ [EVENT_ID]: facts('going') }),
+        features: { decide: async () => true },
+        now: () => NOW.getTime(),
+      },
+    );
+    bare.use('/host', router);
+    const req = clientFor(await listen(bare));
+    for (const [path, status] of [
+      [PAY, 200],
+      ['/host/pay/zzzzzz', 404],
+      ['/host/pay/NOT-A-SLUG', 404],
+    ] as const) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await req.get(path);
+      expect(res.status).toBe(status);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(res.headers['x-robots-tag']).toBe('noindex, nofollow');
+    }
+  });
+
+  it('the host router sets it on every answer, a public page that says nothing about caching included', async () => {
+    const { req } = await makeHostApp({
+      resolve: vi.fn().mockResolvedValue(NOT_LINKED),
+      publicPages: (router) => {
+        router.get('/pay/:slug', (_req, res) => {
+          res.send('plain');
+        });
+      },
+    });
+    const res = await req.get(PAY);
+    expect(res.status).toBe(200);
+    expect(res.text).toBe('plain');
+    expect(res.headers['cache-control']).toBe('no-store');
+  });
+});
+
 describe('14 days after the event (N26)', () => {
   const HOUR = 60 * 60 * 1000;
   const after = (ms: number) => () => EVENT_START.getTime() + ms;
@@ -1503,7 +1580,8 @@ describe('14 days after the event (N26)', () => {
         expect(res.status).toBe(200);
         const text = squash(res.text);
         expect(text).toContain('This page no longer shows how to pay');
-        expect(text).toContain('It is more than 14 days since the event.');
+        expect(text).toContain('The event was 14 or more days ago.');
+        expect(text).not.toContain('more than 14 days');
         expect(text).toMatch(MESSAGE);
         expect(text).not.toMatch(HANDLE);
         expect(text).not.toMatch(CODE);
@@ -1574,7 +1652,7 @@ describe('14 days after the event (N26)', () => {
       await post('said', { slug: SLUG, method: 'venmo' }),
     ]) {
       expect(res.status).toBe(409);
-      expect(res.text).toContain('It is more than 14 days since this event');
+      expect(res.text).toContain('This event was 14 or more days ago');
       expect(res.text).not.toMatch(HANDLE);
     }
     expect(store.unsay).not.toHaveBeenCalled();

@@ -22,8 +22,8 @@ export interface PayViewer {
 
 /**
  * Everything a pay page may show, decided in one place. ONLY the `pay` and
- * `host-preview` kinds have a `handles` key, and only `pay` and `cancelled`
- * (the viewer's own) have a code: the
+ * `host-preview` kinds have a `handles` key, and only `pay`, `cancelled`
+ * and `closed` have a code (the viewer's own, in their payment row): the
  * page is drawn from one of these, so no other state can print where a
  * host is paid. `unavailable` is its own answer: a read that failed is
  * never "not going" and never "no fee".
@@ -203,8 +203,16 @@ export async function payView(
     if (standing.status !== 'going') {
       return { kind: 'not-going', event, amountCents };
     }
+    // Counted from the event's start as Meetup has it NOW, not from the
+    // start saved with the fee: an event moved to a later date keeps its
+    // pay page open for 14 days after the new date. A start that cannot
+    // be read is not "still open": nothing about where to pay is shown.
+    const startMs = rsvps.startsAt.getTime();
+    if (!Number.isFinite(startMs)) {
+      return { kind: 'unavailable' };
+    }
     const now = (deps.now ?? Date.now)();
-    if (now >= rsvps.startsAt.getTime() + HANDLES_SHOWN_DAYS * DAY_MS) {
+    if (now >= startMs + HANDLES_SHOWN_DAYS * DAY_MS) {
       // Long over: no handle is read, and no payment row is made.
       const payment = await deps.fees.paymentOf(fee.id, viewerId);
       return { kind: 'closed', event, payment };

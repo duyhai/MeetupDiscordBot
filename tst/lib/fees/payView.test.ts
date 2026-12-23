@@ -347,6 +347,47 @@ describe('payView', () => {
       expect(own).toMatchObject({ own: true, handles: SAMPLE_HANDLES });
     });
 
+    it('counts from the start Meetup shows now, not the start saved with the fee', async () => {
+      const DAY = 24 * HOUR;
+      const moved = new Date(EVENT_START.getTime() + 7 * DAY);
+      // Moved a week later on Meetup: 15 days after the OLD date is only 8
+      // after the new one, so the page is still open.
+      const later = setup({
+        seed: seed(),
+        rsvps: fakeRsvps({ [EVENT_ID]: eventFacts({ startsAt: moved }) }),
+        now: after(15 * DAY),
+      });
+      expect((await payView(later.deps, SLUG, ANN)).kind).toBe('pay');
+      // Moved a week earlier on Meetup while the fee still has the old
+      // date: 8 days after the saved start is 15 after the real one.
+      const earlier = setup({
+        seed: {
+          ...seed(),
+          fees: [sampleFee({ eventStart: moved })],
+        },
+        now: () => moved.getTime() + 8 * DAY,
+      });
+      const view = await payView(earlier.deps, SLUG, ANN);
+      expect(view.kind).toBe('closed');
+      expect(earlier.store.handlesOf).not.toHaveBeenCalled();
+    });
+
+    it('a start that cannot be read is unavailable: no handles, no row, never "pay"', async () => {
+      for (const now of [after(0), after(30 * 24 * HOUR)]) {
+        const { deps, store } = setup({
+          rsvps: fakeRsvps({
+            [EVENT_ID]: eventFacts({ startsAt: new Date(NaN) }),
+          }),
+          now,
+        });
+        // eslint-disable-next-line no-await-in-loop
+        const view = await payView(deps, SLUG, ANN);
+        expect(view).toEqual({ kind: 'unavailable' });
+        expect(store.handlesOf).not.toHaveBeenCalled();
+        expect(store.openPayment).not.toHaveBeenCalled();
+      }
+    });
+
     it('a store that fails after the cut is unavailable, never "pay"', async () => {
       const { deps, store } = setup({ now: after(15 * 24 * HOUR) });
       store.paymentOf.mockRejectedValue(new Error('postgres down'));

@@ -339,13 +339,30 @@ const feeRsvps = eventRsvpReader((meetupEventId) =>
   ),
 );
 
-/** The pay page and its two buttons, on the same store and RSVP reader. */
+/**
+ * The pay page and its two buttons, on the same store and RSVP reader.
+ * ONE object for the process: the page-view limit is kept per deps object
+ * (payRoutes limiterOf), and the pay page is reachable by two doors, the
+ * public address and /host/recheck, which must share one count.
+ */
+let sharedPayRouteDeps: PayRouteDeps | undefined;
 function payRouteDeps(): PayRouteDeps {
-  return {
+  sharedPayRouteDeps ??= {
     fees: () => PostgresEventFeeRepository.instance(),
     rsvps: feeRsvps,
     features: productionFeatures(),
   };
+  return sharedPayRouteDeps;
+}
+
+/**
+ * The pages production mounts outside the sign-in gate. Exported so a test
+ * can hold them, with hostPagesFromEnv, to one page-view limit.
+ */
+export function hostPublicPagesFromEnv(): NonNullable<
+  Parameters<typeof createHostRouter>[0]['publicPages']
+> {
+  return (router, tools) => registerPayPage(router, tools, payRouteDeps());
 }
 
 function feeRouteDeps(): FeeRouteDeps {
@@ -559,8 +576,7 @@ export function hostRouterFromEnv(
       rsvps: feeRsvps,
       features: productionFeatures(),
     }),
-    publicPages: (router, tools) =>
-      registerPayPage(router, tools, payRouteDeps()),
+    publicPages: hostPublicPagesFromEnv(),
     alert: alertVia(() => discordClient),
     // The same store Verify writes and resolveHost reads.
     members: () => ApplicationMemberRepository(),
