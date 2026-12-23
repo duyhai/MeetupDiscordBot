@@ -45,6 +45,13 @@ export function pageServer(): Plugin {
             res.end(html);
           })
           .catch((error: unknown) => {
+            res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+            // A page name no story uses: say so, without a stack trace.
+            if (/^no such page: /.test((error as Error).message ?? '')) {
+              res.statusCode = 404;
+              res.end((error as Error).message);
+              return;
+            }
             server.ssrFixStacktrace(error as Error);
             res.statusCode = 500;
             res.setHeader('Content-Type', 'text/plain; charset=utf-8');

@@ -1,17 +1,33 @@
 # Storybook trial
 
 Live previews of real pages with made-up data, for design review. A trial:
-if it is dropped, delete this folder, the `storybook/` lines in
-`eslint.config.js` and `.slugignore`, and nothing else changes.
+if it is dropped, delete this folder and the `storybook/` line in
+`eslint.config.js`, and nothing else changes.
 
 ## Run
+
+The stories import the app's own page code from `src/`, so the app's
+packages must be installed first. In a fresh clone, from the repo root:
+
+```bash
+yarn install
+```
+
+Then:
 
 ```bash
 cd storybook && npm install && npm run storybook
 ```
 
-It serves on http://127.0.0.1:6006. The toolbar switches phone (390) or
-desktop (1280), light or dark, and the four styles.
+It serves on http://127.0.0.1:6006, and stops if that port is taken. For a
+second copy (another checkout, another branch), pick another port:
+
+```bash
+cd storybook && npx storybook dev -p 6007 --ci --disable-telemetry
+```
+
+The toolbar switches phone (390) or desktop (1280), light or dark, and the
+four styles.
 
 ## How it works
 
@@ -63,11 +79,12 @@ the stories do not vanish when another checkout switches branch.
 
 ## Separate from the app
 
-- Own `package.json` and `package-lock.json`; the root `package.json` and
-  `yarn.lock` do not mention Storybook. A root `yarn install` (CI, Heroku)
-  installs none of it.
-- Not in the root `tsconfig.json`, ignored by the root lint, and left out of
-  the Heroku slug by `.slugignore`.
+- Storybook's own packages are in its own `package.json` and
+  `package-lock.json`; the root `package.json` and `yarn.lock` do not
+  mention Storybook. A root `yarn install` (CI, Heroku) installs none of
+  it. The stories themselves still need the root install, see Run.
+- Not in the root `tsconfig.json` and ignored by the root lint. The folder
+  does ship in the Heroku slug, as about 100 KB of text nothing runs.
 
 ## Limits
 

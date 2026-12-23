@@ -1,6 +1,6 @@
 import type { StorybookConfig } from '@storybook/html-vite';
 
-import { pageServer } from '../pageServer';
+import { pageServer } from '../pageServer.ts';
 
 const config: StorybookConfig = {
   framework: '@storybook/html-vite',
