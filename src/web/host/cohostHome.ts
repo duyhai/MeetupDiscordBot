@@ -190,14 +190,18 @@ function peopleOf(
           Co-hosts added here:
           ${accepted.map((r, i) => html`${i === 0 ? '' : ', '}${person(r)}`)}
         </p>`
-  }${waiting.map(
-    (request) =>
-      html`<p>
-        ${person(request)}
-        ${onTheWayOut(request) ? 'is leaving as a co-host' : 'wants to co-host'}
-        ${statusOf(request, false, isStuck(request, now)).badge}
-      </p>`,
-  )}`;
+  }${waiting.map((request) => {
+    const kind = needKind(request);
+    // The same words as "Needs you" on top, so the two never disagree.
+    if (kind === 'adding') {
+      return html`<p>Adding ${person(request)} as a co-host did not finish</p>`;
+    }
+    return html`<p>
+      ${person(request)}
+      ${kind === 'leaving' ? 'is leaving as a co-host' : 'wants to co-host'}
+      ${statusOf(request, false, isStuck(request, now)).badge}
+    </p>`;
+  })}`;
 }
 
 /** Their own requests; nothing when there are none. */

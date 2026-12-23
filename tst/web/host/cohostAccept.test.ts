@@ -246,7 +246,8 @@ describe('needs a hand', () => {
     const { get } = await cohostApp(asHost(failed));
     const { text } = await get('');
     expect(text).toContain('/host/path/cohost/request?id=7');
-    expect(squash(text)).toContain('Needs a hand');
+    // Home says what is stuck, on top and under the event, in the same words.
+    expect(squash(text).split('as a co-host did not finish')).toHaveLength(3);
   });
 });
 
@@ -400,9 +401,17 @@ describe('a change that lost its process', () => {
       const stuck = await cohostApp(asHost({ status, updatedAt: STUCK }));
       const home = await stuck.get('');
       expect(home.text).toContain(link);
-      expect(squash(home.text)).toContain('Did not finish');
+      expect(squash(home.text)).toMatch(
+        status === 'accepting'
+          ? /Adding .+ as a co-host did not finish/
+          : /is leaving as a co-host Did not finish/,
+      );
       const page = await stuck.get(PAGE);
       expect(squash(page.text)).toContain('Did not finish');
+      // The page Home's Finish opens is headed the way Home worded it.
+      expect(squash(/<h1>[\s\S]*?<\/h1>/.exec(page.text)?.[0] ?? '')).toContain(
+        status === 'removing' ? 'is leaving as a co-host' : 'wants to co-host',
+      );
       expect(page.text).toContain('action="/host/cohost/remove"');
       await stuck.follow('/cohost/remove', FORM);
       expect(stuck.rows[0].status).toBe('removed');

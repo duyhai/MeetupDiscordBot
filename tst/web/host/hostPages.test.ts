@@ -10,6 +10,7 @@ import {
   wrappedSeason,
 } from '../../../src/web/host/hostPages.js';
 import { tileDay, tileTime } from '../../../src/web/host/hostPageKit.js';
+import { STYLE } from '../../../src/web/pages.js';
 import { clientFor, listen } from '../../setup/loopbackServer.js';
 import { HostResolution } from '../../../src/lib/hosts/eligibility.js';
 import {
@@ -225,6 +226,14 @@ describe('host home', () => {
     expect(wrappedSeason('2027-01-31')).toBe(2026);
     expect(wrappedSeason('2027-02-01')).toBeUndefined();
     expect(wrappedSeason('2026-11-30')).toBeUndefined();
+  });
+
+  it('the date tile stacks weekday over time, with room for "11:30 AM" on a phone', () => {
+    const css = STYLE.value;
+    expect(css).toMatch(/\.ev-date \.t\{display:grid;/);
+    expect(css).toMatch(
+      /@media \(max-width:639\.98px\)\{\.ev-date\{width:4rem\}[^@]*\.ev-date \.t\{padding:0 0 4px;font-size:\.6875rem\}/,
+    );
   });
 
   it("the date tile: month, day, and a short time in the group's zone", () => {

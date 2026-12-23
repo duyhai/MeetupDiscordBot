@@ -549,7 +549,12 @@ export async function requestPage(
           viewer === 'volunteer'
             ? 'Your co-host request'
             : html`${memberText(request.memberName)}
-              ${isLeaving(request) ? 'is leaving as a co-host' : 'wants to co-host'}`
+              ${
+                // A removal under way or stuck is a leaving too, as Home says.
+                isLeaving(request) || request.status === 'removing'
+                  ? 'is leaving as a co-host'
+                  : 'wants to co-host'
+              }`
         }
       </h1>
       ${requestNotice(result, toForm)} ${eventLine(loaded)}

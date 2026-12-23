@@ -701,6 +701,7 @@ border-radius:var(--radius-pill);background:var(--surface);color:var(--fg);text-
 margin:0 0 var(--s4);padding:var(--s3) var(--s4);border-radius:var(--radius);
 background:linear-gradient(90deg,var(--accent-soft),var(--raised))}
 @media (max-width:639.98px){.ev-date{width:4rem}.ev-date .d{font-size:1.375rem}
+.ev-date .t{padding:0 0 4px;font-size:.6875rem}
 .card.needs li>.button{flex:1 0 100%;justify-content:center}}
 .request-comments{margin:var(--s5) 0 var(--s4)}
 .request-actions{margin:var(--s5) 0 var(--s4);padding-top:var(--s4);border-top:1px solid var(--line)}

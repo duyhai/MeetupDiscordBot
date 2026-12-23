@@ -78,27 +78,33 @@ describe('the strip under an event', () => {
   });
 
   it.each([
-    ['needs a hand', { status: 'needs_hand' }, 'wants to co-host Needs a hand'],
+    [
+      'needs a hand',
+      { status: 'needs_hand' },
+      'Adding Sample Ben as a co-host did not finish',
+    ],
     [
       'is stuck',
       { status: 'accepting', updatedAt: LONG_AGO },
-      'wants to co-host Did not finish',
+      'Adding Sample Ben as a co-host did not finish',
     ],
     [
       'could not leave',
       { status: 'needs_hand', leaving: 'stepped_down' },
-      'is leaving as a co-host Did not finish',
+      'Sample Ben is leaving as a co-host Did not finish',
     ],
     [
       'is stuck on the way out',
       { status: 'removing', updatedAt: LONG_AGO },
-      'is leaving as a co-host Did not finish',
+      'Sample Ben is leaving as a co-host Did not finish',
     ],
   ] as [string, Partial<CohostRequest>, string][])(
     'has someone whose request %s',
     async (_what, over, text) => {
       const { strips } = await home({ openings: open, requests: [ben(over)] });
-      expect(strips[0]).toContain(`Sample Ben ${text}`);
+      expect(strips[0]).toContain(text);
+      // A change already agreed to is never worded as a new request.
+      expect(strips[0]).not.toContain('wants to co-host');
     },
   );
 
@@ -307,15 +313,22 @@ describe('"Needs you" at the top of Home', () => {
       expect(greeting).not.toContain('asked');
       expect(page).toMatch(/request\?id=8"\s*>Finish</);
       expect(page).not.toMatch(/request\?id=8"\s*>Answer</);
+      // The button says in full what it finishes.
+      expect(squash(page)).toContain(
+        'Finish adding Sample Ben to Sample dinner',
+      );
     },
   );
 
   it('a removal that got stuck is a leaving, not an adding', async () => {
-    const { greeting } = await home({
+    const { greeting, page } = await home({
       requests: [ben({ status: 'removing', updatedAt: LONG_AGO })],
     });
     expect(greeting).toContain('Sample Ben is leaving as a co-host');
     expect(greeting).not.toContain('Adding');
+    expect(squash(page)).toContain(
+      'Finish taking Sample Ben off Sample dinner',
+    );
   });
 
   it('escapes the name and the event', async () => {

@@ -337,6 +337,13 @@ export function homeBody(
                   did not finish`,
                 }[need.kind];
                 const asked = need.kind === 'request';
+                const title = memberText(need.event.title);
+                // What the button does, in full, for a screen reader.
+                const rest = {
+                  request: html`${who} for ${title}`,
+                  adding: html`adding ${who} to ${title}`,
+                  leaving: html`taking ${who} off ${title}`,
+                }[need.kind];
                 return html`<li>
                   <div>
                     <strong>${what}</strong>
@@ -349,7 +356,7 @@ export function homeBody(
                   </div>
                   <a class="button" href="${need.href}"
                     >${asked ? 'Answer' : 'Finish'}<span class="sr-only">
-                      ${who} for ${memberText(need.event.title)}</span
+                      ${rest}</span
                     ></a
                   >
                 </li>`;
