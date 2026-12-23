@@ -66,18 +66,20 @@ describe('countsByMonth', () => {
       );
       return { ms: performance.now() - started, months: byMonth.size };
     };
-    // The best of three: one slow run on a busy machine does not count.
+    // The best of seven: slow runs on a busy machine do not count.
     const best = (events: LeaderboardEvent[]) =>
-      Math.min(...[0, 1, 2].map(() => pass(events).ms));
+      Math.min(...[0, 1, 2, 3, 4, 5, 6].map(() => pass(events).ms));
     const small = build(120);
     const large = build(480);
+    // These two also warm the code up, so neither size is timed cold.
     expect(pass(small).months).toBe(120);
     expect(pass(large).months).toBe(480);
     // 12,000 and 48,000 events. One pass costs about 4 times as much; a
     // pass that compared every event with every other would cost about 16
     // times. A ratio is the same on a fast machine and a slow one, which a
-    // number of milliseconds is not.
-    expect(best(large) / best(small)).toBeLessThan(8);
+    // number of milliseconds is not. The line sits nearer 16 than 4 because
+    // a shared build machine once measured above 8 for the one-pass code.
+    expect(best(large) / best(small)).toBeLessThan(12);
   });
 });
 
