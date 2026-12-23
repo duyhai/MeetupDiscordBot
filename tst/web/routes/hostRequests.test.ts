@@ -5,10 +5,14 @@ import {
   PUBLISH_FAILURES,
   PublishOutcome,
 } from '../../../src/lib/hosts/publishRequest.js';
+import { NewHosts } from '../../../src/lib/hostingPath/newHost.js';
 import { ChecklistKey } from '../../../src/lib/hosts/reviewChecklist.js';
 import { EventRequest } from '../../../src/lib/repositories/postgresEventRequestRepository.js';
 import { registerAllProtectedRoutes } from '../../../src/web/routes/dashboardPages.js';
-import { HOST_REQUEST_RESULT_MESSAGES } from '../../../src/web/routes/hostRequests.js';
+import {
+  HOST_REQUEST_RESULT_MESSAGES,
+  requestCard,
+} from '../../../src/web/routes/hostRequests.js';
 import {
   Client,
   ORIGIN,
@@ -63,6 +67,8 @@ async function setup(
     clockJumpAfterCheckMs?: number;
     /** The hosted-count reader's answer; absent: no reader. */
     hosted?: Map<string, number> | Error;
+    /** The New host reader's answer; 'off': the feature is off. Absent: no reader. */
+    newHosts?: NewHosts | Error | 'off';
   } = {},
 ) {
   let clock = PAGE_NOW.getTime();
@@ -101,6 +107,12 @@ async function setup(
     }
     return options.hosted ?? new Map<string, number>();
   });
+  const newHosts = vi.fn(async (_ids: string[]) => {
+    if (options.newHosts instanceof Error) {
+      throw options.newHosts;
+    }
+    return options.newHosts === 'off' ? undefined : options.newHosts;
+  });
   const { req } = await makeApp({
     now: () => PAGE_NOW.getTime(),
     protectedRoutes: (r) =>
@@ -115,6 +127,7 @@ async function setup(
           denyCheckDeadlineMs: 30,
           now,
           ...(options.hosted === undefined ? {} : { hostedCounts }),
+          ...(options.newHosts === undefined ? {} : { newHosts }),
         }),
       }),
   });
@@ -135,6 +148,7 @@ async function setup(
     findExistingEvent,
     audit,
     hostedCounts,
+    newHosts,
     get,
     post,
   };
@@ -1026,5 +1040,181 @@ describe('queue actions', () => {
     );
     const odd = await get(`${QUEUE}?result=${encodeURIComponent(HOSTILE)}`);
     expect(odd.text).not.toContain('<script>alert');
+  });
+});
+
+describe('new hosts on the queue', () => {
+  const MARK = '<span class="badge info">New host</span>';
+  const cohosted = (over: { title?: string; hostIds?: string[] } = {}) => ({
+    eventId: '900',
+    title: 'Sample noodle night',
+    // 7 PM on Dec 18 in Pacific time, already the 19th in UTC.
+    dateTime: '2026-12-19T03:00:00.000Z',
+    hostIds: ['4242', '5151'],
+    ...over,
+  });
+  const answer = (
+    hosted: ReturnType<typeof cohosted>[],
+    newHost = true,
+  ): NewHosts => ({
+    records: new Map([['4242', { newHost, hosted }]]),
+    names: new Map([['5151', 'Sample Dee']]),
+    // 4 PM on Dec 22 in Pacific time, already the 23rd in UTC.
+    asOf: new Date('2026-12-23T00:00:00.000Z'),
+  });
+
+  it('marks a new host and lists what they co-hosted, for a leader', async () => {
+    const { get, newHosts } = await setup({
+      newHosts: answer([
+        cohosted(),
+        cohosted({ title: 'Sample hike', hostIds: ['4242', '6161'] }),
+      ]),
+    });
+    const { text } = await get(QUEUE);
+    expect(newHosts).toHaveBeenCalledWith(['4242']);
+    expect(text).toContain(MARK);
+    expect(text).toContain('Events they co-hosted');
+    expect(text).toContain('Only leadership sees this');
+    expect(text).toContain('As of Dec 22, 2026');
+    expect(text).toContain('<bdi>Sample noodle night</bdi>');
+    expect(text).toContain('Dec 18, 2026');
+    expect(text).toContain('href="https://www.meetup.com/members/5151/"');
+    expect(text).toContain('Sample Dee');
+    // No name stored: still a link, so a leader can look them up.
+    expect(text).toContain('href="https://www.meetup.com/members/6161/"');
+    expect(text.indexOf('Sample noodle night')).toBeLessThan(
+      text.indexOf('Sample hike'),
+    );
+  });
+
+  it('escapes the event title and the names', async () => {
+    const { get } = await setup({
+      newHosts: {
+        ...answer([cohosted({ title: HOSTILE })]),
+        names: new Map([['5151', HOSTILE]]),
+      },
+    });
+    const { text } = await get(QUEUE);
+    expect(text).toContain(MARK);
+    expect(text).not.toContain('<script>alert');
+    expect(text).not.toContain('<img src=x>');
+  });
+
+  it('says so for someone who has hosted nothing yet', async () => {
+    const { get } = await setup({ newHosts: answer([]) });
+    const { text } = await get(QUEUE);
+    expect(text).toContain(MARK);
+    expect(text).toContain('No events hosted with us yet.');
+  });
+
+  it('shows nothing new for someone who is not a new host', async () => {
+    const { get } = await setup({ newHosts: answer([cohosted()], false) });
+    const { text } = await get(QUEUE);
+    expect(text).not.toContain('New host');
+    expect(text).not.toContain('Events they co-hosted');
+  });
+
+  it.each([
+    ['a moderator', false],
+    ['a failed Leadership check', new Error('discord down')],
+  ])('reads and shows nothing for %s', async (_who, leader) => {
+    const { get, newHosts } = await setup({
+      leader,
+      newHosts: answer([cohosted()]),
+    });
+    const { text } = await get(QUEUE);
+    expect(text).toContain('Waiting (1)');
+    expect(newHosts).not.toHaveBeenCalled();
+    expect(text).not.toContain('New host');
+    expect(text).not.toContain('Sample noodle night');
+  });
+
+  it('says when the record cannot be read, and still offers Approve', async () => {
+    const { get } = await setup({ newHosts: new Error('snapshot down') });
+    const res = await get(QUEUE);
+    expect(res.status).toBe(200);
+    expect(res.text).toContain("Their hosting record can't be read right now.");
+    expect(res.text).toContain('Approve and publish');
+    expect(res.text).not.toContain(MARK);
+  });
+
+  it('shows nothing with the feature off', async () => {
+    const { get } = await setup({ newHosts: 'off' });
+    const { text } = await get(QUEUE);
+    expect(text).not.toContain('New host');
+    expect(text).not.toContain('hosting record');
+  });
+
+  it('asks only about guest hosts still waiting, on a filtered page too', async () => {
+    const { get, newHosts } = await setup({
+      rows: [
+        eventRequestRow({ id: '1' }),
+        eventRequestRow({ id: '2', tier: 'promoted', meetupMemberId: '77' }),
+        eventRequestRow({ id: '3', status: 'denied', meetupMemberId: '88' }),
+      ],
+      newHosts: answer([cohosted()]),
+    });
+    expect((await get(QUEUE)).text.split(MARK)).toHaveLength(2);
+    expect(newHosts).toHaveBeenCalledWith(['4242']);
+    expect((await get(`${QUEUE}?status=pending`)).text).toContain(MARK);
+    newHosts.mockClear();
+    expect((await get(`${QUEUE}?status=denied`)).text).not.toContain(MARK);
+    expect(newHosts).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['3, the mark goes and the box stays', new Map([['4242', 3]]), false],
+    ['2, the mark stays', new Map([['4242', 2]]), true],
+    ['unavailable, the mark stays', new Error('meetup down'), true],
+  ])('with a live hosted count of %s', async (_what, hosted, marked) => {
+    const { get } = await setup({ hosted, newHosts: answer([cohosted()]) });
+    const { text } = await get(QUEUE);
+    expect(text.includes(MARK)).toBe(marked);
+    expect(text).toContain('Events they co-hosted');
+    expect(text).toContain('As of Dec 22, 2026');
+  });
+
+  it('says the record cannot be read for someone the answer leaves out', async () => {
+    const { get } = await setup({
+      newHosts: { ...answer([]), records: new Map() },
+    });
+    const { text } = await get(QUEUE);
+    expect(text).toContain("Their hosting record can't be read right now.");
+    expect(text).not.toContain(MARK);
+  });
+
+  it.each([
+    ['a record', { newHost: true, hosted: [cohosted()] }],
+    ['an unreadable record', 'unavailable' as const],
+  ])('the card itself shows %s to a leader only', (_what, record) => {
+    const card = (leader: boolean) =>
+      requestCard(eventRequestRow(), leader, 'csrf', PAGE_NOW, {
+        checklist: undefined,
+        hosted: undefined,
+        asked: false,
+        record,
+        names: new Map(),
+        asOf: new Date('2026-12-23T00:00:00.000Z'),
+      }).toString();
+    expect(card(true)).toMatch(/New host|hosting record/);
+    const hidden = card(false);
+    expect(hidden).not.toContain('New host');
+    expect(hidden).not.toContain('Sample noodle night');
+    expect(hidden).not.toContain('hosting record');
+    expect(hidden).not.toContain('As of');
+  });
+
+  it('the card will not show a record it has no date for', () => {
+    const card = requestCard(eventRequestRow(), true, 'csrf', PAGE_NOW, {
+      checklist: undefined,
+      hosted: undefined,
+      asked: false,
+      record: { newHost: true, hosted: [cohosted()] },
+      names: new Map(),
+      asOf: undefined,
+    }).toString();
+    expect(card).toContain("Their hosting record can't be read right now.");
+    expect(card).not.toContain('New host');
+    expect(card).not.toContain('Sample noodle night');
   });
 });
