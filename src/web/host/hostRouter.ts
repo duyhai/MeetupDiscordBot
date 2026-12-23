@@ -79,11 +79,7 @@ import {
   HostSession,
 } from './hostSession.js';
 import { isHostState, newHostState } from './meetupSignIn.js';
-import {
-  PAY_RECHECK_PAGE,
-  recheckTarget,
-  sendBackToPay,
-} from './payRecheck.js';
+import { PAY_RECHECK_PAGE, recheckTarget } from './payRecheck.js';
 import {
   HOST_NEXT_COOKIE,
   NEXT_MAX_AGE_SEC,
@@ -341,6 +337,11 @@ interface Locals {
   sid?: string;
   /** Set by registerPathPages: this person is in the hosting path's audience. */
   showPath?: boolean;
+  /**
+   * Set by the gate for GET PAY_RECHECK_PAGE alone, when the role re-check
+   * could not answer: the session's role is NOT current.
+   */
+  roleUnchecked?: boolean;
 }
 
 const locals = (res: Response) => res.locals as Locals;
@@ -360,12 +361,19 @@ export function hostLocals(res: Response): {
   sid: string;
   nonce: string;
   showPath: boolean;
+  roleUnchecked: boolean;
 } {
-  const { session, sid, nonce, showPath = false } = locals(res);
+  const {
+    session,
+    sid,
+    nonce,
+    showPath = false,
+    roleUnchecked = false,
+  } = locals(res);
   if (!session || !sid) {
     throw new Error('hostLocals read outside the host session gate');
   }
-  return { session, sid, nonce, showPath };
+  return { session, sid, nonce, showPath, roleUnchecked };
 }
 
 function send(res: Response, status: number, body: string) {
@@ -1776,15 +1784,20 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       );
       if (checked === 'unreachable') {
         // On the way through for a pay page: the role cannot be checked,
-        // so back they go, to be answered without it (the guard cookie
-        // keeps the page from sending them here again). Not a 503 for a
-        // page that may well be open to them anyway.
-        const back =
-          !attendee && req.method === 'GET' && req.path === RECHECK_PATH
-            ? recheckTarget(req.query)
-            : undefined;
-        if (back) {
-          sendBackToPay(res, back);
+        // so that one page answers in place without it (payRecheck.ts),
+        // and not with a 503 for a page that may well be open to them
+        // anyway. The session goes through as it is, marked; nothing else
+        // is let past an unchecked role.
+        if (
+          !attendee &&
+          req.method === 'GET' &&
+          req.path === RECHECK_PATH &&
+          recheckTarget(req.query)
+        ) {
+          locals(res).session = session;
+          locals(res).sid = sid;
+          locals(res).roleUnchecked = true;
+          next();
           return;
         }
         fail(res, 503);

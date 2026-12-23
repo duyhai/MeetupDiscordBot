@@ -7,7 +7,11 @@ import express, {
 import { Logger } from 'tslog';
 
 import type { DecidingFeatureService } from '../../lib/features/service.js';
-import { PAY_METHODS, PayMethod } from '../../lib/fees/feeRules.js';
+import {
+  HANDLES_SHOWN_DAYS,
+  PAY_METHODS,
+  PayMethod,
+} from '../../lib/fees/feeRules.js';
 import { isSlug } from '../../lib/fees/payCode.js';
 import {
   PayView,
@@ -54,6 +58,8 @@ export interface PayRouteDeps {
   features: Pick<DecidingFeatureService, 'decide'>;
   /** Page views per person; default 60 a minute. */
   limiter?: FixedWindowLimiter;
+  /** The clock for "14 days after the event"; Date.now when left out. */
+  now?: () => number;
 }
 
 /**
@@ -107,11 +113,152 @@ async function viewFor(
     return { kind: 'unavailable' };
   }
   const view = await payView(
-    { fees: store, rsvps: deps.rsvps, visible: payVisibility(deps.features) },
+    {
+      fees: store,
+      rsvps: deps.rsvps,
+      visible: payVisibility(deps.features),
+      now: deps.now,
+    },
     slug,
     viewer,
   );
   return { ...view, store };
+}
+
+/** One count of page views per set of routes, whichever door is used. */
+const limiters = new WeakMap<PayRouteDeps, FixedWindowLimiter>();
+function limiterOf(deps: PayRouteDeps): FixedWindowLimiter {
+  let limiter = deps.limiter ?? limiters.get(deps);
+  if (!limiter) {
+    limiter = new FixedWindowLimiter(PAY_VIEWS_PER_MINUTE, 60_000);
+    limiters.set(deps, limiter);
+  }
+  return limiter;
+}
+
+interface PayAsk {
+  slug: string;
+  nonce: string;
+  session: HostSession | undefined;
+  /** False: the session's leadership role does not count (see viewerOf). */
+  roleIsCurrent: boolean;
+  /** Whether a stale leadership session may be sent to be re-checked. */
+  mayBounce: boolean;
+  /** The pay page's query: `app` and `again` are read, the rest ignored. */
+  query: Request['query'];
+}
+
+/**
+ * Answers with the pay page for `ask.slug`. Every answer is no-store and
+ * noindex. Referrer-Policy is no-referrer for a visitor with no session; a
+ * signed-in page keeps the site's same-origin (which also sends nothing to
+ * another site) because its forms need a real Origin for the POST guard,
+ * and every link off the site is rel=noreferrer.
+ */
+async function showPayPage(
+  deps: PayRouteDeps,
+  req: Request,
+  res: Response,
+  ask: PayAsk,
+): Promise<void> {
+  const { slug, session, roleIsCurrent } = ask;
+  const page = (
+    status: number,
+    title: string,
+    body: SafeHtml,
+    script?: SafeHtml,
+  ) => {
+    res
+      .status(status)
+      .type('html')
+      .send(hostLayout({ title, nonce: ask.nonce, body, script }));
+  };
+  res.set({
+    'Cache-Control': 'no-store',
+    'X-Robots-Tag': 'noindex, nofollow',
+    'Referrer-Policy': 'no-referrer',
+  });
+  // Before anything can answer early: the mark of the way back is one-shot.
+  const justBack = takeRecheckGuard(req, res);
+  if (
+    !limiterOf(deps).take(
+      session ? `member:${session.userId}` : `ip:${req.ip ?? 'unknown'}`,
+    )
+  ) {
+    res.set('Retry-After', '60');
+    page(
+      429,
+      'Too many requests',
+      html`<div class="card">
+        <h1>Too many requests</h1>
+        <p>Please wait a minute, then open the link again.</p>
+      </div>`,
+    );
+    return;
+  }
+  if (!isSlug(slug)) {
+    page(404, 'Event fee', payNotFoundBody());
+    return;
+  }
+  if (session) {
+    res.set('Referrer-Policy', 'same-origin');
+  }
+  const view = await viewFor(
+    deps,
+    slug,
+    session ? viewerOf(session, roleIsCurrent) : undefined,
+  );
+  // A leadership role the gate has not re-checked in ten minutes does
+  // not count above. When it is the only thing between them and the page
+  // (the answer is "no page", and the flag says yes with the role and no
+  // without it), send them through a page behind the gate, which
+  // re-checks the role and sends them straight back (payRecheck.ts). Not
+  // when they have just come back: then the role could not be re-checked,
+  // and stays uncounted.
+  if (
+    view.kind === 'not-found' &&
+    session &&
+    ask.mayBounce &&
+    !justBack &&
+    !roleIsCurrent &&
+    session.role !== 'attendee' &&
+    session.staffRoles?.includes('leadership') === true
+  ) {
+    const flag = (counted: boolean) =>
+      deps.features.decide('event-fees', viewerOf(session, counted));
+    const roleDecides = await Promise.all([flag(true), flag(false)])
+      .then(([withRole, without]) => withRole && !without)
+      .catch(() => false);
+    if (roleDecides) {
+      res.redirect(302, recheckHref(`${PAY_PAGE}/${slug}`, ask.query));
+      return;
+    }
+  }
+  if (view.kind === 'not-found') {
+    page(404, 'Event fee', payNotFoundBody());
+    return;
+  }
+  const body = payPageBody({
+    slug,
+    view,
+    viewer: session
+      ? {
+          name: session.username,
+          csrfToken: session.csrfToken,
+          hasDashboard: session.role !== 'attendee',
+        }
+      : undefined,
+    app: typeof ask.query.app === 'string' ? ask.query.app : undefined,
+    signedOutAgain: ask.query.again === '1',
+  });
+  page(
+    view.kind === 'unavailable' ? 503 : 200,
+    'Event fee',
+    body,
+    view.kind === 'pay' || view.kind === 'host-preview'
+      ? FEE_COPY_SCRIPT
+      : undefined,
+  );
 }
 
 /**
@@ -120,33 +267,12 @@ async function viewFor(
  * there is one and decides everything from payView, so a signed-out
  * visitor, someone not going and someone on the waitlist get a page with
  * no handle and no code anywhere in it.
- *
- * Every answer is no-store and noindex. Referrer-Policy is no-referrer for
- * a visitor with no session; a signed-in page keeps the site's same-origin
- * (which also sends nothing to another site) because its forms need a real
- * Origin for the POST guard, and every link off the site is rel=noreferrer.
  */
 export function registerPayPage(
   router: express.Router,
   tools: HostPublicTools,
   deps: PayRouteDeps,
 ): void {
-  const limiter =
-    deps.limiter ?? new FixedWindowLimiter(PAY_VIEWS_PER_MINUTE, 60_000);
-
-  function page(
-    res: Response,
-    status: number,
-    title: string,
-    body: SafeHtml,
-    script?: SafeHtml,
-  ) {
-    res
-      .status(status)
-      .type('html')
-      .send(hostLayout({ title, nonce: tools.nonce(res), body, script }));
-  }
-
   router.get('/pay/:slug', (async (
     req: Request,
     res: Response,
@@ -159,94 +285,15 @@ export function registerPayPage(
       next('route');
       return;
     }
-    res.set({
-      'Cache-Control': 'no-store',
-      'X-Robots-Tag': 'noindex, nofollow',
-      'Referrer-Policy': 'no-referrer',
-    });
     const session = await tools.session(req);
-    if (
-      !limiter.take(
-        session ? `member:${session.userId}` : `ip:${req.ip ?? 'unknown'}`,
-      )
-    ) {
-      res.set('Retry-After', '60');
-      page(
-        res,
-        429,
-        'Too many requests',
-        html`<div class="card">
-          <h1>Too many requests</h1>
-          <p>Please wait a minute, then open the link again.</p>
-        </div>`,
-      );
-      return;
-    }
-    if (!isSlug(slug)) {
-      page(res, 404, 'Event fee', payNotFoundBody());
-      return;
-    }
-    if (session) {
-      res.set('Referrer-Policy', 'same-origin');
-    }
-    const roleIsCurrent = session ? tools.roleIsCurrent(session) : false;
-    const justBack = takeRecheckGuard(req, res);
-    const view = await viewFor(
-      deps,
+    await showPayPage(deps, req, res, {
       slug,
-      session ? viewerOf(session, roleIsCurrent) : undefined,
-    );
-    // A leadership role the gate has not re-checked in ten minutes does
-    // not count above. When it is the only thing between them and the page
-    // (the answer is "no page", and the flag says yes with the role and no
-    // without it),
-    // send them through a page behind the gate, which re-checks the role
-    // and sends them straight back (payRecheck.ts). Not when they have just
-    // come back: then the role could not be re-checked, and stays uncounted.
-    if (
-      view.kind === 'not-found' &&
-      session &&
-      !justBack &&
-      !roleIsCurrent &&
-      session.role !== 'attendee' &&
-      session.staffRoles?.includes('leadership') === true
-    ) {
-      const flag = (counted: boolean) =>
-        deps.features.decide('event-fees', viewerOf(session, counted));
-      const roleDecides = await Promise.all([flag(true), flag(false)])
-        .then(([withRole, without]) => withRole && !without)
-        .catch(() => false);
-      if (roleDecides) {
-        res.redirect(302, recheckHref(`${PAY_PAGE}/${slug}`, req.query));
-        return;
-      }
-    }
-    if (view.kind === 'not-found') {
-      page(res, 404, 'Event fee', payNotFoundBody());
-      return;
-    }
-    const body = payPageBody({
-      slug,
-      view,
-      viewer: session
-        ? {
-            name: session.username,
-            csrfToken: session.csrfToken,
-            hasDashboard: session.role !== 'attendee',
-          }
-        : undefined,
-      app: typeof req.query.app === 'string' ? req.query.app : undefined,
-      signedOutAgain: req.query.again === '1',
+      nonce: tools.nonce(res),
+      session,
+      roleIsCurrent: session ? tools.roleIsCurrent(session) : false,
+      mayBounce: true,
+      query: req.query,
     });
-    page(
-      res,
-      view.kind === 'unavailable' ? 503 : 200,
-      'Event fee',
-      body,
-      view.kind === 'pay' || view.kind === 'host-preview'
-        ? FEE_COPY_SCRIPT
-        : undefined,
-    );
   }) as RequestHandler);
 }
 
@@ -301,6 +348,14 @@ export function registerPayActions(
         );
         return;
       }
+      if (view.kind === 'closed') {
+        refuse(
+          409,
+          `It is more than ${HANDLES_SHOWN_DAYS} days since this event, so this can no longer be changed here. ` +
+            'Message your host about the fee.',
+        );
+        return;
+      }
       if (view.kind !== 'pay') {
         refuse(403, 'Only people going to this event can do that.');
         return;
@@ -349,8 +404,22 @@ export function registerPayActions(
       next('route');
       return;
     }
+    const { session, nonce, roleUnchecked } = hostLocals(res);
+    if (roleUnchecked) {
+      // The role check is down. The pay page's own answer, here and now,
+      // with the role uncounted: a redirect back could come round again.
+      await showPayPage(deps, req, res, {
+        slug: target.path.slice(PAY_PAGE.length + 1),
+        nonce,
+        session,
+        roleIsCurrent: false,
+        mayBounce: false,
+        query: target.query,
+      });
+      return;
+    }
     const on = await deps.features
-      .decide('event-fees', viewerOf(hostLocals(res).session, true))
+      .decide('event-fees', viewerOf(session, true))
       // The flag cannot be read: the pay page says so, not this.
       .catch(() => true);
     if (!on) {
