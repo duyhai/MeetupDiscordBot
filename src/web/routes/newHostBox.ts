@@ -8,6 +8,7 @@ import {
 } from '../../lib/reports/dashboardPaths.js';
 import {
   ASK_AGAIN_MAX,
+  ASK_AGAIN_UNTIL_DAYS,
   FeedbackAsk,
 } from '../../lib/repositories/postgresFeedbackRepository.js';
 import { tz } from '../../util/timezone.js';
@@ -168,7 +169,9 @@ export function newHostBox(
           >${who(askedId)} · ${sinceAsked(ask, feedback.now)}</span
         >
         ${
-          ask.askedAgain < ASK_AGAIN_MAX
+          ask.askedAgain < ASK_AGAIN_MAX &&
+          feedback.now.getTime() - ask.eventAt.getTime() <
+            ASK_AGAIN_UNTIL_DAYS * DAY_MS
             ? askButton(event, askedId, 'Ask again')
             : ''
         }

@@ -76,6 +76,8 @@ async function setup(
     newHosts?: NewHosts | Error | 'off';
     /** What was asked about people; an Error: the store is down. Absent: no store. */
     feedback?: Partial<FeedbackAsk>[] | Error;
+    /** The viewer's linked Meetup id; an Error: it cannot be read. Absent: no reader. */
+    viewerMeetupId?: string | Error;
   } = {},
 ) {
   let clock = PAGE_NOW.getTime();
@@ -134,6 +136,12 @@ async function setup(
       return memory.store;
     },
   );
+  const viewerMeetupId = vi.fn(async (_discordUserId: string) => {
+    if (options.viewerMeetupId instanceof Error) {
+      throw options.viewerMeetupId;
+    }
+    return options.viewerMeetupId;
+  });
   const { req } = await makeApp({
     now: () => PAGE_NOW.getTime(),
     protectedRoutes: (r) =>
@@ -150,6 +158,7 @@ async function setup(
           ...(options.hosted === undefined ? {} : { hostedCounts }),
           ...(options.newHosts === undefined ? {} : { newHosts }),
           ...(options.feedback === undefined ? {} : { feedback }),
+          ...(options.viewerMeetupId === undefined ? {} : { viewerMeetupId }),
         }),
       }),
   });
@@ -1420,6 +1429,64 @@ describe('what their co-hosts said', () => {
     expect(text).not.toContain('Sample noodle night');
   });
 
+  it("knows a leader's own request by their Meetup id, with no Discord account saved on it", async () => {
+    const { get, newHosts, feedback } = await setup({
+      rows: [
+        eventRequestRow({ id: '1', discordUserId: null }),
+        eventRequestRow({ id: '2', meetupMemberId: '4343' }),
+      ],
+      newHosts: {
+        ...records(),
+        records: new Map([
+          ['4242', { newHost: true, hosted: [noodle] }],
+          ['4343', { newHost: true, hosted: [] }],
+        ]),
+      },
+      feedback: three,
+      viewerMeetupId: '4242',
+    });
+    const { text } = await get(QUEUE);
+    expect(newHosts).toHaveBeenCalledWith(['4343']);
+    expect(text.split(MARK)).toHaveLength(2);
+    expect(text).not.toContain('Ran check-in alone.');
+    expect(text).not.toContain('Sample noodle night');
+    expect(feedback).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads nothing about anyone when the viewer's Meetup id cannot be read", async () => {
+    const { get, newHosts, feedback } = await setup({
+      newHosts: records(),
+      feedback: three,
+      viewerMeetupId: new Error('postgres down'),
+    });
+    const res = await get(QUEUE);
+    expect(res.status).toBe(200);
+    expect(newHosts).not.toHaveBeenCalled();
+    expect(feedback).not.toHaveBeenCalled();
+    expect(res.text).not.toContain('Ran check-in alone.');
+    // Never "not a New host": the card says it could not check.
+    expect(res.text.replace(/\s+/g, ' ')).toContain(
+      "Their hosting record can't be read right now.",
+    );
+  });
+
+  it('stops offering Ask again once the event is 30 days old', async () => {
+    const at = (days: number) => ({
+      ...noodle,
+      dateTime: ago(days).toISOString(),
+    });
+    const page = async (days: number) => {
+      const { get } = await setup({
+        newHosts: records([at(days)]),
+        feedback: [ask({ askedId: '5151', eventAt: ago(days) })],
+      });
+      return (await get(QUEUE)).text.replace(/\s+/g, ' ');
+    };
+    expect(await page(30)).toContain('No answer yet');
+    expect(await page(30)).not.toContain('>Ask again</button>');
+    expect(await page(30 - 1 / 1440)).toContain('>Ask again</button>');
+  });
+
   it('the card itself shows a leader nothing on their own request', () => {
     const card = requestCard(eventRequestRow(), true, 'csrf', PAGE_NOW, {
       checklist: undefined,
@@ -1611,6 +1678,8 @@ describe('what their co-hosts said', () => {
       const first = await post(ASK, body);
       expect(first.headers.location).toBe(`${QUEUE}?result=feedback-asked`);
       expect(asks[0]).toMatchObject({ toldAt: null, remindedAt: null });
+      // Their message went out; the same day.
+      asks[0].toldAt = PAGE_NOW;
       const second = await post(ASK, body);
       expect(second.headers.location).toBe(`${QUEUE}?result=feedback-too-soon`);
       expect(asks).toHaveLength(1);
@@ -1671,6 +1740,80 @@ describe('what their co-hosts said', () => {
         expect(asks).toHaveLength(added);
       },
     );
+
+    it('a second click on Ask for feedback does not use up an Ask again', async () => {
+      const { post, asks } = await setup({
+        newHosts: records([noodle]),
+        feedback: [],
+      });
+      expect((await post(ASK, body)).headers.location).toBe(
+        `${QUEUE}?result=feedback-asked`,
+      );
+      const second = await post(ASK, body);
+      expect(second.headers.location).toBe(`${QUEUE}?result=feedback-pending`);
+      expect(asks).toHaveLength(1);
+      expect(asks[0].askedAgain).toBe(0);
+      expect(HOST_REQUEST_RESULT_MESSAGES['feedback-pending']).toBe(
+        'They were already asked. Their message has not gone out yet.',
+      );
+    });
+
+    it('Ask again before the last message went out changes nothing', async () => {
+      const { post, asks } = await setup({
+        newHosts: records([noodle]),
+        feedback: [ask({ askedId: '6161', toldAt: null, askedAgain: 1 })],
+      });
+      const res = await post(ASK, body);
+      expect(res.headers.location).toBe(`${QUEUE}?result=feedback-pending`);
+      expect(asks[0].askedAgain).toBe(1);
+    });
+
+    it.each([
+      ['exactly 30 days', 30, 'feedback-over', 0],
+      ['a minute under 30 days', 30 - 1 / 1440, 'feedback-asked', 1],
+    ])(
+      'for an event %s ago, Ask again: %s',
+      async (_what, days, code, again) => {
+        const { post, asks } = await setup({
+          newHosts: records([{ ...noodle, dateTime: ago(days).toISOString() }]),
+          feedback: [ask({ askedId: '6161', eventAt: ago(days) })],
+        });
+        const res = await post(ASK, body);
+        expect(res.headers.location).toBe(`${QUEUE}?result=${code}`);
+        expect(asks[0].askedAgain).toBe(again);
+        expect(HOST_REQUEST_RESULT_MESSAGES['feedback-over']).toBe(
+          'Nobody was asked again. That event was 30 days ago or more.',
+        );
+      },
+    );
+
+    it('refuses a leader asking about themselves, and reads nothing', async () => {
+      const { post, asks, newHosts, feedback } = await setup({
+        newHosts: records([noodle]),
+        feedback: [],
+        viewerMeetupId: '4242',
+      });
+      const res = await post(ASK, body);
+      expect(res.headers.location).toBe(`${QUEUE}?result=feedback-own`);
+      expect(asks).toEqual([]);
+      expect(newHosts).not.toHaveBeenCalled();
+      expect(feedback).not.toHaveBeenCalled();
+      expect(HOST_REQUEST_RESULT_MESSAGES['feedback-own']).toBe(
+        'Nobody was asked. You cannot ask for feedback about yourself.',
+      );
+    });
+
+    it("asks nobody when the viewer's Meetup id cannot be read", async () => {
+      const { post, asks, newHosts } = await setup({
+        newHosts: records([noodle]),
+        feedback: [],
+        viewerMeetupId: new Error('postgres down'),
+      });
+      const res = await post(ASK, body);
+      expect(res.headers.location).toBe(`${QUEUE}?result=feedback-failed`);
+      expect(asks).toEqual([]);
+      expect(newHosts).not.toHaveBeenCalled();
+    });
 
     it('asking everyone on an old event asks again only those already asked', async () => {
       const old = { ...noodle, dateTime: ago(10).toISOString() };

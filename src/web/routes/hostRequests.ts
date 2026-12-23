@@ -62,6 +62,7 @@ import { confirmModal } from '../ui/index.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
 import {
   ASK_AGAIN_OPEN_DAYS,
+  ASK_AGAIN_UNTIL_DAYS,
   FeedbackAsk,
   PostgresFeedbackRepository,
 } from '../../lib/repositories/postgresFeedbackRepository.js';
@@ -128,6 +129,13 @@ export interface HostRequestDeps {
   feedback?: () => Promise<
     Pick<PostgresFeedbackRepository, 'about' | 'add' | 'askAgain'>
   >;
+  /**
+   * The Meetup id linked to the viewer's Discord account, so a leader's own
+   * request is known even when it was saved with no Discord account.
+   * undefined: none linked. Rejects when it cannot be read. Absent in tests
+   * without it.
+   */
+  viewerMeetupId?: (discordUserId: string) => Promise<string | undefined>;
 }
 
 type QueueAction = DecisionAction;
@@ -138,11 +146,16 @@ export const HOST_REQUEST_RESULT_MESSAGES = {
   invalid:
     'That request could not be understood. Reload the page and try again.',
   'feedback-asked': "They'll get a message between 10 AM and 8 PM Pacific.",
+  'feedback-pending':
+    'They were already asked. Their message has not gone out yet.',
   'feedback-too-soon': 'They were already asked today.',
   'feedback-answered': 'They already answered. Nobody was asked again.',
   'feedback-limit': 'They were already asked again twice. Nobody was asked.',
   'feedback-not-new': 'Nobody was asked. They are no longer a New host.',
   'feedback-too-old': `Nobody was asked. That event was ${ASK_WITHIN_DAYS} days ago or more.`,
+  'feedback-over': `Nobody was asked again. That event was ${ASK_AGAIN_UNTIL_DAYS} days ago or more.`,
+  'feedback-own':
+    'Nobody was asked. You cannot ask for feedback about yourself.',
   'feedback-failed':
     "Nobody was asked. The hosting record or the feedback can't be read right now. Try again in a few minutes.",
 } as const;
@@ -606,6 +619,8 @@ type QueueView = {
   asOf: Date | undefined;
   /** By the host's Meetup id; undefined: not read. */
   feedback: Map<string, FeedbackAsk[]> | 'unavailable' | undefined;
+  /** The requests that are the viewer's own, by their Meetup id; absent: not looked up. */
+  own?: Set<string>;
   counts: Map<EventRequestStatus, number> | undefined;
 } & (
   | {
@@ -625,6 +640,7 @@ function queueBody(
   notice: SafeHtml | '',
   viewerDiscordId: string,
 ): SafeHtml {
+  const mine = view.own ?? new Set<string>();
   const leader = leadership === 'leader';
   const card = (r: EventRequest) =>
     requestCard(r, leader, csrf, now, {
@@ -638,7 +654,7 @@ function queueBody(
         view.feedback instanceof Map
           ? (view.feedback.get(r.meetupMemberId) ?? [])
           : view.feedback,
-      own: r.discordUserId === viewerDiscordId,
+      own: r.discordUserId === viewerDiscordId || mine.has(r.id),
     });
   const lists =
     view.kind === 'default'
@@ -722,6 +738,7 @@ export function registerHostRequestRoutes(
     | 'hostedCounts'
     | 'newHosts'
     | 'feedback'
+    | 'viewerMeetupId'
   >,
 ): void {
   const refusalPosts = new FixedWindowLimiter(1, REFUSAL_AUDIT_WINDOW_MS, () =>
@@ -788,22 +805,48 @@ export function registerHostRequestRoutes(
         const newHostsFor = async (
           rows: EventRequest[],
         ): Promise<
-          Pick<QueueView, 'records' | 'names' | 'asOf' | 'feedback'>
+          Pick<QueueView, 'records' | 'names' | 'asOf' | 'feedback' | 'own'>
         > => {
-          const open = rows.filter(
+          const marked = rows.filter(
             (r) =>
               r.tier === 'regular' &&
               r.status !== 'published' &&
-              r.status !== 'denied' &&
-              // Nothing about the viewer themselves is read.
-              r.discordUserId !== session.userId,
+              r.status !== 'denied',
           );
           const none = {
-            records: new Map(),
-            names: new Map(),
+            records: new Map<string, HostRecord | 'unavailable'>(),
+            names: new Map<string, string>(),
             asOf: undefined,
             feedback: undefined,
           };
+          if (
+            !deps.newHosts ||
+            marked.length === 0 ||
+            (await checking) !== 'leader'
+          ) {
+            return none;
+          }
+          // Nothing about the viewer themselves is read: their requests are
+          // known by the Discord account on them, or by their Meetup id.
+          let viewerMeetupId: string | undefined;
+          try {
+            viewerMeetupId = await deps.viewerMeetupId?.(session.userId);
+          } catch (error: unknown) {
+            logger.warn(
+              `Viewer Meetup id read failed: ${error instanceof Error ? error.name : 'Error'}`,
+            );
+            // Which request is theirs is not known: nothing is read at all.
+            return {
+              ...none,
+              records: new Map(marked.map((r) => [r.id, 'unavailable'])),
+            };
+          }
+          const isOwn = (r: EventRequest) =>
+            r.discordUserId === session.userId ||
+            (viewerMeetupId !== undefined &&
+              r.meetupMemberId === viewerMeetupId);
+          const own = new Set(rows.filter(isOwn).map((r) => r.id));
+          const open = marked.filter((r) => !isOwn(r));
           // Leadership and the feature are both settled before this runs.
           const feedbackFor = async (
             ids: string[],
@@ -829,18 +872,15 @@ export function registerHostRequestRoutes(
             }
           };
           const ids = [...new Set(open.map((r) => r.meetupMemberId))];
-          if (
-            !deps.newHosts ||
-            open.length === 0 ||
-            (await checking) !== 'leader'
-          ) {
-            return none;
+          if (open.length === 0) {
+            return { ...none, own };
           }
           try {
             const found = await deps.newHosts(ids);
             return found === undefined
-              ? none
+              ? { ...none, own }
               : {
+                  own,
                   feedback: await feedbackFor(ids),
                   records: new Map(
                     open.map((r) => [
@@ -857,6 +897,7 @@ export function registerHostRequestRoutes(
             );
             return {
               ...none,
+              own,
               records: new Map(open.map((r) => [r.id, 'unavailable'])),
               feedback: await feedbackFor(ids),
             };
@@ -1018,6 +1059,19 @@ export function registerHostRequestRoutes(
       back(res, 'invalid');
       return;
     }
+    // Nobody asks about themselves. Before anything about them is read.
+    try {
+      if ((await deps.viewerMeetupId?.(session.userId)) === aboutId) {
+        back(res, 'feedback-own');
+        return;
+      }
+    } catch (error: unknown) {
+      logger.warn(
+        `Viewer Meetup id read failed: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+      back(res, 'feedback-failed');
+      return;
+    }
     let found: NewHosts | undefined;
     try {
       found = await deps.newHosts([aboutId]);
@@ -1060,7 +1114,20 @@ export function registerHostRequestRoutes(
         (askedId === undefined ? others : [askedId]).map(async (id) => {
           const ask = existing.find((a) => a.askedId === id);
           if (ask !== undefined) {
-            return store.askAgain(ask.id, now);
+            if (ask.answer !== null) {
+              return 'answered' as const;
+            }
+            if (
+              now.getTime() - ask.eventAt.getTime() >=
+              ASK_AGAIN_UNTIL_DAYS * DAY_MS
+            ) {
+              return 'over' as const;
+            }
+            // Their message has not gone out: a second click, or an Ask
+            // again on top of one. It does not use up an Ask again.
+            return ask.toldAt === null
+              ? ('pending' as const)
+              : store.askAgain(ask.id, now);
           }
           // Someone new is asked only where the automatic ask would still
           // ask: about a New host, and an event under ASK_WITHIN_DAYS old.
@@ -1086,10 +1153,12 @@ export function registerHostRequestRoutes(
       // The best news first: one person asked is "asked".
       const order = [
         'asked',
+        'pending',
         'too-soon',
         'limit',
         'not-new',
         'too-old',
+        'over',
         'answered',
       ] as const;
       const outcome = order.find((code) => outcomes.includes(code));

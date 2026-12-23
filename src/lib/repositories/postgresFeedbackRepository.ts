@@ -20,6 +20,8 @@ export const ASK_AGAIN_OPEN_DAYS = 7;
 export const ASK_AGAIN_EVERY_MS = DAY_MS;
 /** How many times leadership can ask one person again about one event. */
 export const ASK_AGAIN_MAX = 2;
+/** Nobody is asked again about an event this many days old or more. */
+export const ASK_AGAIN_UNTIL_DAYS = 30;
 
 export const COMFORTS = ['yes', 'support', 'not-yet', 'absent'] as const;
 /** "Would you be comfortable with them hosting on their own?" */
@@ -88,6 +90,20 @@ CREATE TABLE IF NOT EXISTS cohost_feedback (
   CHECK ((answer IS NULL) = (answered_at IS NULL)),
   CHECK ((shared_note IS NULL) = (shared_at IS NULL))
 );
+-- asked_again came after the table. The catalog read keeps a normal boot
+-- to a read: a bare ADD COLUMN IF NOT EXISTS takes the table lock each time.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema()
+      AND table_name = 'cohost_feedback'
+      AND column_name = 'asked_again'
+  ) THEN
+    ALTER TABLE cohost_feedback
+      ADD COLUMN asked_again INTEGER NOT NULL DEFAULT 0 CHECK (asked_again >= 0);
+  END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS cohost_feedback_asked ON cohost_feedback (asked_member_id, closes_at);
 CREATE INDEX IF NOT EXISTS cohost_feedback_about ON cohost_feedback (about_member_id);
 `;

@@ -521,6 +521,76 @@ describe('the form', () => {
     expect(rows[0]).toMatchObject({ sharedNote: 'SHARED words', version: 2 });
   });
 
+  it.each([
+    [
+      'the note for the co-host',
+      { shared_note: 'OTHER words', confirmed: '1' },
+    ],
+    ['the comment for leadership', { private_note: 'OTHER words' }],
+  ])('does not thank a stale tab when only %s differs', async (_what, over) => {
+    const { post, rows } = await setup({
+      asks: [
+        {
+          version: 2,
+          answer: 'support',
+          privateNote: 'PRIVATE words',
+          sharedNote: 'SHARED words',
+          sharedAt: NOW,
+          answeredAt: NOW,
+        },
+      ],
+    });
+    const sent = await post({
+      version: '1',
+      answer: 'support',
+      private_note: 'PRIVATE words',
+      shared_note: 'SHARED words',
+      ...over,
+    });
+    expect(sent.headers.location).not.toBe('/host?feedback=saved');
+    expect(rows[0]).toMatchObject({
+      privateNote: 'PRIVATE words',
+      sharedNote: 'SHARED words',
+      version: 2,
+    });
+  });
+
+  it('thanks both of two sends that overlap', async () => {
+    // Both loaded the ask before either saved; the second finds it stale.
+    const { post, rows, store } = await setup();
+    const { get } = store;
+    let loads = 0;
+    store.get = async (id) => {
+      loads += 1;
+      const found = await get(id);
+      // The second request's first read is the ask as it was.
+      return loads === 2 && found
+        ? { ...found, version: 1, answer: null, answeredAt: null }
+        : found;
+    };
+    const body = { answer: 'support', private_note: 'PRIVATE words' };
+    await post(body);
+    const second = await post(body);
+    expect(second.headers.location).toBe('/host?feedback=saved');
+    expect(rows[0].version).toBe(2);
+  });
+
+  it.each(['abc', '1.5', '-1', '99999999999999999999', ''])(
+    'ends on the stale notice for a version of "%s"',
+    async (version) => {
+      const { post, rows, store } = await setup();
+      // The database refuses a number it cannot hold: it must not be asked.
+      const answer = vi.spyOn(store, 'answer');
+      const sent = await post({ version, answer: 'yes' });
+      expect(answer).not.toHaveBeenCalled();
+      expect(sent.status).toBe(303);
+      expect(sent.headers.location).toBe(
+        '/host/path/feedback?ask=1&result=stale',
+      );
+      expect(rows[0].answer).toBeNull();
+    },
+  );
+
   it('still refuses a stale tab whose answer differs from the stored one', async () => {
     const { post, rows } = await setup({
       asks: [{ version: 2, answer: 'yes', answeredAt: NOW }],

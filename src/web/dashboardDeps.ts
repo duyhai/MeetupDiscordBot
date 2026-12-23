@@ -461,6 +461,12 @@ export function dashboardPageDeps(): DashboardPageDeps {
         (await PostgresLeaderboardRepository.instance()).hostNames(),
     }),
     feedback: () => PostgresFeedbackRepository.instance(),
+    viewerMeetupId: async (discordUserId) =>
+      (
+        await (
+          await PostgresMemberRepository.instance()
+        ).findByDiscordId(discordUserId)
+      )?.meetupId ?? undefined,
     promotedHosts: () => PostgresPromotedHostRepository.instance(),
     featureFlags: () => PostgresFeatureFlagRepository.instance(),
     features: productionFeatures(),

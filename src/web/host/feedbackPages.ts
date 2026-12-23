@@ -166,6 +166,8 @@ interface FormView {
 }
 
 /** What was posted is what is stored already: a second click on Send. */
+const VERSION = /^[1-9][0-9]{0,8}$/;
+
 const sameAsStored = (ask: FeedbackAsk, draft: Draft) =>
   ask.answer !== null &&
   ask.answer === draft.answer &&
@@ -468,7 +470,9 @@ export function registerFeedbackPages(
       next('route');
       return;
     }
-    const seenVersion = Number(field(body, 'version')) || 0;
+    // Anything that is not a version number is a stale form (0 is never one).
+    const posted = field(body, 'version');
+    const seenVersion = VERSION.test(posted) ? Number(posted) : 0;
     view = { ...view, version: seenVersion };
     const { ask } = view;
     if (ask.closesAt <= deps.now()) {
@@ -490,6 +494,10 @@ export function registerFeedbackPages(
       sameAsStored(ask, draft)
     ) {
       res.redirect(303, pageLink(HOST_BASE, { feedback: 'saved' }).href);
+      return;
+    }
+    if (seenVersion === 0) {
+      res.redirect(303, feedbackLink(ask.id, 'stale').href);
       return;
     }
     // A note where none can be written (they cannot read it, or one was
@@ -529,8 +537,9 @@ export function registerFeedbackPages(
     }
     let outcome: 'saved' | 'stale' | 'closed';
     try {
-      outcome = await withDeadline(deadlineMs, async () =>
-        (await deps.store()).answer(
+      outcome = await withDeadline(deadlineMs, async () => {
+        const store = await deps.store();
+        const result = await store.answer(
           ask.id,
           hostLocals(res).session.userId,
           seenVersion,
@@ -540,8 +549,17 @@ export function registerFeedbackPages(
             sharedNote: draft.sharedNote === '' ? null : draft.sharedNote,
           },
           deps.now(),
-        ),
-      );
+        );
+        if (result !== 'stale') {
+          return result;
+        }
+        // Two sends that overlapped: the other one saved first. The same
+        // answer is saved; only a different one is a stale form.
+        const stored = await store.get(ask.id);
+        return stored !== undefined && sameAsStored(stored, draft)
+          ? 'saved'
+          : 'stale';
+      });
     } catch (error: unknown) {
       unavailable(res, error);
       return;

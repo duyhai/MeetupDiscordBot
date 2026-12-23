@@ -58,6 +58,37 @@ const ask = (over: Partial<NewAsk> = {}): NewAsk => ({
       expect(Date.now() - first.getTime()).toBeLessThan(60 * 60 * 1000);
     });
 
+    it('adds the asked-again count to a table made before it had one', async () => {
+      await pool.query('ALTER TABLE cohost_feedback DROP COLUMN asked_again');
+      await expect(repo.about(['111'])).rejects.toThrow('asked_again');
+      await repo.add([ask()]);
+      await ensureFeedbackSchema(pool);
+      expect(await only()).toMatchObject({ askedId: '5151', askedAgain: 0 });
+      expect(await repo.askAgain((await only()).id, NOW)).toBe('asked');
+      // Running it again changes nothing.
+      await ensureFeedbackSchema(pool);
+      expect((await only()).askedAgain).toBe(1);
+      await expect(
+        pool.query('UPDATE cohost_feedback SET asked_again = -1'),
+      ).rejects.toThrow();
+    });
+
+    it('lists what is not told yet oldest first', async () => {
+      await repo.add([
+        ask({ askedId: '5151' }),
+        ask({ askedId: '6161' }),
+        ask({ askedId: '7171' }),
+      ]);
+      const first = (await repo.untold(NOW))[0];
+      // An update moves the row to the end of the table on disk.
+      await repo.askAgain(first.id, NOW);
+      expect((await repo.untold(NOW)).map((a) => a.askedId)).toEqual([
+        '5151',
+        '6161',
+        '7171',
+      ]);
+    });
+
     it('adds each ask once', async () => {
       expect(await repo.add([ask(), ask({ askedId: '6161' })])).toBe(2);
       expect(await repo.add([ask(), ask({ aboutId: '222' })])).toBe(1);
