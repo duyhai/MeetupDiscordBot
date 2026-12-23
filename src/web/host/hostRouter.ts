@@ -555,11 +555,18 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     if (next === undefined) {
       return home;
     }
-    // A pay address is an attendee's (they were admitted for it) and a
-    // host's (any host page). A member's gate would refuse it, so a member
-    // goes Home until pay pages exist outside the gate.
-    if (role === 'host' || (role === 'attendee' && isPayPath(next))) {
+    if (role === 'host') {
       return next;
+    }
+    // There is no pay page yet, so nobody else is sent to a pay address:
+    // a member's gate would refuse it, and an attendee would meet a 404
+    // straight after signing in. Each goes to their own front page. The pay
+    // page's PR (event fees PR B, plan Task B5) sends both on to the pay
+    // address they came from, which is what the owner asked for: "when we
+    // are coming from a payment link, then we should automatically forward
+    // to the payment link after signing in".
+    if (isPayPath(next)) {
+      return home;
     }
     const path = next.split('?')[0].slice(HOST_BASE.length) || '/';
     const own = role === 'member' ? MEMBER_PATHS : ATTENDEE_PATHS;

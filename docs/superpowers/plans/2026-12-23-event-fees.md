@@ -134,10 +134,11 @@ Rules the code must follow (spec D1-D8):
 - A new gate before `hostMemberGate`: role `attendee` and path `/` redirects 303 to `/host/attendee`; role `attendee` and any path not in `ATTENDEE_PATHS` answers 403.
 - A production `attendees` in `src/web/host/hostDeps.ts`: `features.enabled('event-fees', { meetupMemberId, leadership: false })`. Task B5 widens it to "or the fee's host is in the audience".
 - Changed in the lead's security review of PR A (these override the rules above where they differ):
-  - Admission is clamped by `ATTENDEES_TESTERS_ONLY` in `hostDeps.ts`: only someone on the beta testers list, with the flag at Beta. Never by percentage or at Everyone. It reads the flag store directly and rejects when the store cannot answer. Task B5 replaces the clamp with the fee and visibility checks and removes the constant.
+  - Admission is clamped inside `attendeeAdmission` in `hostDeps.ts` (no constant or switch, so nothing can widen it by accident): only someone on the beta testers list, with the flag at Beta. Never by percentage or at Everyone. It reads the flag store directly and rejects when the store cannot answer. Task B5 replaces the function body with the fee and visibility checks.
   - The re-check asks admission again for an attendee who is still refused, with the pay path kept in the session (`payPath`). "No" destroys that session; an admission that cannot answer is a 503 and the session waits.
   - An attendee's two addresses are theirs by one method each (`ATTENDEE_ROUTES`: `GET /attendee`, `POST /logout`).
-  - A member returning to a pay path goes Home until the pay page exists (Task B5 lets them through).
+  - A member returning to a pay path goes Home, and an attendee to `/host/attendee`, until the pay page exists (Task B5 sends both on to the pay path).
+  - A member or host session carrying a `payPath` is not a session.
   - The login page reached from a pay link says "Sign in with Meetup to see how to pay for this event." and offers Meetup only.
 - `AttendeeAdmission` is the whole of what the router knows about who may be an attendee: no flag, fee or Meetup read appears in `hostRouter.ts`. PR A's implementation is the flag alone (the live RSVP check is Task B5's, on the pay page). A later RSVP source of our own replaces the implementation, not the router.
 
@@ -437,7 +438,7 @@ Only the `pay` and `host-preview` kinds carry `handles`. The page function takes
   - `rate limit`: the 61st GET from one IP inside a minute answers 429.
   - `the refund line and "The group does not hold or handle this money" are on the page`.
 - [ ] **Step 2: Run** `yarn test tst/lib/fees/payView.test.ts tst/web/host/payPage.test.ts`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Set `FEATURES['event-fees'].built` to true and remove `ATTENDEES_TESTERS_ONLY` (both held back in PR A by the lead's security review); `landing()` in `hostRouter.ts` lets a member return to a pay path. `visible` is `features.enabled('event-fees', viewer)` or `features.enabled('event-fees', { meetupMemberId: hostId, leadership: false })`. The production `attendees` (Task A2) becomes: the pay path's slug has a fee, and `visible` for that member and that fee's host.
+- [ ] **Step 3: Implement.** Set `FEATURES['event-fees'].built` to true and replace the testers-only body of `attendeeAdmission` (both held back in PR A by the lead's security review). Requirement, in the owner's words: "when we are coming from a payment link, then we should automatically forward to the payment link after signing in". So `landing()` in `hostRouter.ts` sends an attendee and a member on to the pay path they came from (PR A lands them on `/host/attendee` and Home, because the pay path was a 404), with a test for each. `visible` is `features.enabled('event-fees', viewer)` or `features.enabled('event-fees', { meetupMemberId: hostId, leadership: false })`. The production `attendees` (Task A2) becomes: the pay path's slug has a fee, and `visible` for that member and that fee's host.
 - [ ] **Step 4: Run** `yarn test tst/web/host tst/lib/fees tst/web/publicRoutes.test.ts`. Expected: PASS.
 - [ ] **Step 5: Commit** `Event fees: the pay page`.
 

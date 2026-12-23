@@ -315,17 +315,16 @@ export function hostPagesFromEnv(
 }
 
 /**
- * While this is true, an attendee session is only for people on the beta
- * testers list, with the event-fees flag at Beta. Not by percentage and not
- * at Everyone: until a pay address is checked for a real fee and a live
- * RSVP, the flag alone would hand a session to any Meetup account that
- * asks. The pay page's PR (event fees PR B, plan Task B5) replaces this
- * clamp with those checks and removes the constant.
- */
-export const ATTENDEES_TESTERS_ONLY = true;
-
-/**
- * Who may hold an attendee session, for now: see ATTENDEES_TESTERS_ONLY.
+ * Who may hold an attendee session, for now: only people on the beta
+ * testers list, and only while the event-fees flag is at Beta. Not by
+ * percentage and not at Everyone: until a pay address is checked for a
+ * real fee and a live RSVP, the flag alone would hand a session to any
+ * Meetup account that asks.
+ *
+ * THE CLAMP IS THIS FUNCTION. There is deliberately no switch to turn it
+ * off: the pay page's PR (event fees PR B, plan Task B5) replaces the body
+ * with the fee and visibility checks.
+ *
  * The flag and the list are read fresh each time (a sign-in, or a session's
  * 10-minute re-check), so turning the flag off or taking a name off the
  * list ends that person's attendee session within ten minutes. Rejects when
@@ -344,7 +343,7 @@ export function attendeeAdmission(
     return withDeadline(deadlineMs, async () => {
       const store = await flags();
       const { stage } = await store.get('event-fees');
-      if (ATTENDEES_TESTERS_ONLY && stage !== 'beta') {
+      if (stage !== 'beta') {
         return false;
       }
       return store.isTester(meetupMemberId);

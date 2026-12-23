@@ -436,13 +436,19 @@ describe('where each role may land', () => {
     expect(await landing('/host/attendee')).toBe('/host');
   });
 
-  it('an attendee lands on the pay address they came from', async () => {
+  it('an attendee lands on their own page until the pay page exists', async () => {
     const { req } = await app({
       resolve: vi
         .fn()
         .mockResolvedValue({ kind: 'refused', reason: 'not-linked' }),
       attendees: vi.fn().mockResolvedValue(true),
     });
-    expect((await signIn(req, 'meetup', PAY)).done.headers.location).toBe(PAY);
+    const { done } = await signIn(req, 'meetup', PAY);
+    expect(done.headers.location).toBe('/host/attendee');
+    // And that page is there: no 404 straight after signing in.
+    const page = await req
+      .get('/host/attendee')
+      .set('Cookie', setCookie(done, 'host_sid') ?? '');
+    expect(page.status).toBe(200);
   });
 });

@@ -1,13 +1,7 @@
 import type { HostTier, StaffRole } from '../../lib/hosts/eligibility.js';
 import { DASHBOARD_BASE } from '../../lib/reports/dashboardPaths.js';
 import { ACCOUNT_MENU_SCRIPT, accountMenu } from '../accountMenu.js';
-import {
-  SafeHtml,
-  SafeUrl,
-  html,
-  localUrl,
-  pageLink,
-} from '../html.js';
+import { SafeHtml, SafeUrl, html, localUrl, pageLink } from '../html.js';
 import { hostBadges } from '../roleBadges.js';
 import { siteStyleHref } from '../siteStyle.js';
 import { icon } from '../ui/icons.js';

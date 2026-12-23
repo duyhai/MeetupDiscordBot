@@ -2,10 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { FlagStage } from '../../../src/lib/features/flags.js';
 import { StoredFlag } from '../../../src/lib/repositories/postgresFeatureFlagRepository.js';
-import {
-  ATTENDEES_TESTERS_ONLY,
-  attendeeAdmission,
-} from '../../../src/web/host/hostDeps.js';
+import * as hostDeps from '../../../src/web/host/hostDeps.js';
+import { attendeeAdmission } from '../../../src/web/host/hostDeps.js';
 import {
   MEETUP_SELF,
   closeServers,
@@ -38,8 +36,19 @@ function admissionAt(stage: FlagStage, percent = 0, testers: string[] = []) {
 }
 
 describe('attendee admission', () => {
-  it('is clamped to the testers list until the pay page checks the fee and the RSVP', () => {
-    expect(ATTENDEES_TESTERS_ONLY).toBe(true);
+  it('has no switch that could widen it: the clamp is the function itself', () => {
+    // A constant set to false once meant "testers at every stage, Off
+    // included". The pay page's PR replaces the function instead.
+    expect(Object.keys(hostDeps)).not.toContain('ATTENDEES_TESTERS_ONLY');
+  });
+
+  it('asks the testers list only when the flag is at Beta', async () => {
+    for (const stage of ['off', 'leadership', 'percent', 'on'] as const) {
+      const { admission, isTester } = admissionAt(stage, 100, ['4242']);
+      // eslint-disable-next-line no-await-in-loop
+      expect(await admission('4242', PAY)).toBe(false);
+      expect(isTester).not.toHaveBeenCalled();
+    }
   });
 
   it('reads the event-fees flag and no other', async () => {
@@ -175,7 +184,7 @@ describe('the flag, end to end', () => {
     const { done, sessions } = await signInFromPayLink(
       admissionAt('beta', 0, [MEETUP_SELF.id]).admission,
     );
-    expect(locationOf(done).pathname).toBe(PAY);
+    expect(done.headers.location).toBe('/host/attendee');
     expect(sessions).toHaveLength(1);
   });
 

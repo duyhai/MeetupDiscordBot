@@ -145,9 +145,39 @@ describe('admission as an attendee', () => {
         payPath: PAY,
       }),
     ]);
-    // Back where they started.
-    expect(locationOf(done).pathname).toBe(PAY);
+    // Their own page, not the pay address: there is nothing there yet, and
+    // a 404 straight after signing in reads as a failure.
+    expect(done.headers.location).toBe('/host/attendee');
   });
+
+  it.each([
+    ['host', HOST],
+    ['member', MEMBER],
+  ] as const)(
+    'a stored %s session carrying a pay address is not a session',
+    async (_role, resolution) => {
+      const { req, cache } = await makeHostApp({
+        resolve: vi.fn().mockResolvedValue(resolution),
+        attendees: vi.fn().mockResolvedValue(true),
+        pages: echoPages,
+      });
+      const sid = (await meetupSignIn(req)).sid ?? '';
+      expect((await req.get('/host/wrapped').set('Cookie', sid)).status).toBe(
+        200,
+      );
+      for (const [key, raw] of cache.values) {
+        if (key.startsWith('host-session-')) {
+          cache.values.set(
+            key,
+            JSON.stringify({ ...(JSON.parse(raw) as object), payPath: PAY }),
+          );
+        }
+      }
+      const res = await req.get('/host/wrapped').set('Cookie', sid);
+      expect(res.status).toBe(302);
+      expect(locationOf(res).pathname).toBe('/host/login');
+    },
+  );
 
   it('the pay address is a 404 for now: there is no pay page yet', async () => {
     const { req, sid } = await asAttendee();
