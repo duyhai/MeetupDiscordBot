@@ -2,6 +2,7 @@ import dayjs from 'dayjs';
 import express, { RequestHandler, Response } from 'express';
 import { Logger } from 'tslog';
 
+import type { HostRecord, NewHosts } from '../../lib/hostingPath/newHost.js';
 import { prefixFor } from '../../lib/hosts/eventRequest.js';
 import { TIP_LINE } from '../../lib/hosts/requestPost.js';
 import {
@@ -54,6 +55,7 @@ import { dashboardPage, load, notFound } from '../pageKit.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
 import { confirmModal } from '../ui/index.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
+import { NEW_HOST_BADGE, newHostBox } from './newHostBox.js';
 import { LeadershipAnswer, leadershipOf } from './workspaceActions.js';
 
 const logger = new Logger({ name: 'dashboard' });
@@ -99,6 +101,12 @@ export interface HostRequestDeps {
    * from the map show no count. Never rejects. Absent in tests without it.
    */
   hostedCounts?: (meetupMemberIds: string[]) => Promise<Map<string, number>>;
+  /**
+   * Who is a new host and what they co-hosted, for leadership only.
+   * undefined: the feature is off. Rejects when it cannot be read. Absent in
+   * tests without it.
+   */
+  newHosts?: (meetupMemberIds: string[]) => Promise<NewHosts | undefined>;
 }
 
 type QueueAction = DecisionAction;
@@ -444,6 +452,9 @@ interface CardContext {
   hosted: number | undefined;
   /** Whether the page asked for this host's count (actionable cards only). */
   asked: boolean;
+  /** Their hosting record; undefined: nothing to show (see newHostsFor). */
+  record: HostRecord | 'unavailable' | undefined;
+  names: NewHosts['names'];
 }
 
 function requestCard(
@@ -455,11 +466,24 @@ function requestCard(
 ): SafeHtml {
   const meetup = safeHref(r.eventUrl ?? '');
   const tip = TIP_LINE.exec(r.description)?.[1];
+  const { record } = context;
+  let newHost: SafeHtml | '' = '';
+  if (record === 'unavailable') {
+    newHost = html`<p class="note">
+      Their hosting record can't be read right now.
+    </p>`;
+  } else if (record?.newHost) {
+    newHost = newHostBox(r.meetupMemberId, record, context.names);
+  }
   return html`<div class="card">
     ${requestCardTarget(r.id)}
     <h3>${memberText(r.title)}</h3>
-    <p>${statusBadge(r)} ${tierBadge(r)}</p>
-    ${hostDetails(r, context.hosted, context.asked)}
+    <p>
+      ${statusBadge(r)}
+      ${record !== 'unavailable' && record?.newHost ? NEW_HOST_BADGE : ''}
+      ${tierBadge(r)}
+    </p>
+    ${hostDetails(r, context.hosted, context.asked)} ${newHost}
     <p>
       ${whenLabel(r.startLocal)} ·
       ${r.duration.replace(/^PT/, '').toLowerCase()} ·
@@ -508,6 +532,9 @@ type QueueView = {
   hosted: Map<string, number>;
   /** The requests whose host count was asked for (the actionable ones). */
   asked: Set<string>;
+  /** By request id; 'unavailable' when the records could not be read. */
+  records: Map<string, HostRecord | 'unavailable'>;
+  names: NewHosts['names'];
   counts: Map<EventRequestStatus, number> | undefined;
 } & (
   | {
@@ -532,6 +559,8 @@ function queueBody(
       checklist: view.checklists.get(r.id),
       hosted: view.hosted.get(r.meetupMemberId),
       asked: view.asked.has(r.id),
+      record: view.records.get(r.id),
+      names: view.names,
     });
   const lists =
     view.kind === 'default'
@@ -613,6 +642,7 @@ export function registerHostRequestRoutes(
     | 'denyCheckDeadlineMs'
     | 'mirrorRequest'
     | 'hostedCounts'
+    | 'newHosts'
   >,
 ): void {
   const refusalPosts = new FixedWindowLimiter(1, REFUSAL_AUDIT_WINDOW_MS, () =>
@@ -624,6 +654,9 @@ export function registerHostRequestRoutes(
   router.get(DASHBOARD_PATHS.hostRequests, (async (req, res) => {
     const { session } = dashboardLocals(res);
     const status = statusFilter(req.query.status);
+    // Never rejects. Asked first: what only leadership may see is not even
+    // read for anyone else.
+    const checking = leadershipOf(deps.isLeadership, session.userId);
     const loaded = await load(
       res,
       'host requests',
@@ -672,6 +705,49 @@ export function registerHostRequestRoutes(
             return { hosted: new Map<string, number>(), asked };
           }
         };
+        // The new host marks: for a leader, on open requests of guest hosts.
+        const newHostsFor = async (
+          rows: EventRequest[],
+        ): Promise<Pick<QueueView, 'records' | 'names'>> => {
+          const open = rows.filter(
+            (r) =>
+              r.tier === 'regular' &&
+              r.status !== 'published' &&
+              r.status !== 'denied',
+          );
+          const none = { records: new Map(), names: new Map() };
+          if (
+            !deps.newHosts ||
+            open.length === 0 ||
+            (await checking) !== 'leader'
+          ) {
+            return none;
+          }
+          try {
+            const found = await deps.newHosts([
+              ...new Set(open.map((r) => r.meetupMemberId)),
+            ]);
+            return found === undefined
+              ? none
+              : {
+                  records: new Map(
+                    open.map((r) => [
+                      r.id,
+                      found.records.get(r.meetupMemberId) ?? 'unavailable',
+                    ]),
+                  ),
+                  names: found.names,
+                };
+          } catch (error: unknown) {
+            logger.warn(
+              `New hosts read failed: ${error instanceof Error ? error.name : 'Error'}`,
+            );
+            return {
+              ...none,
+              records: new Map(open.map((r) => [r.id, 'unavailable'])),
+            };
+          }
+        };
         // The checklists are a note on the cards: a failure hides them only.
         const checklistsOf = async (rows: EventRequest[]) => {
           if (!store.reviewChecklists) {
@@ -693,9 +769,10 @@ export function registerHostRequestRoutes(
             FILTERED_LIMIT,
             status === 'published' || status === 'denied' ? 'newest' : 'oldest',
           );
-          const [checklists, hosts] = await Promise.all([
+          const [checklists, hosts, newHosts] = await Promise.all([
             checklistsOf(listed.filter((r) => r.status !== 'pending')),
             hostedOf(listed),
+            newHostsFor(listed),
           ]);
           return {
             kind: 'one',
@@ -703,6 +780,7 @@ export function registerHostRequestRoutes(
             listed,
             checklists,
             ...hosts,
+            ...newHosts,
             counts: await counting,
           };
         }
@@ -711,9 +789,10 @@ export function registerHostRequestRoutes(
           store.listByStatus(['failed', 'publishing']),
           store.listDecided(RECENT_DECIDED),
         ]);
-        const [checklists, hosts] = await Promise.all([
+        const [checklists, hosts, newHosts] = await Promise.all([
           checklistsOf([...attention, ...decided]),
           hostedOf([...pending, ...attention]),
+          newHostsFor([...pending, ...attention]),
         ]);
         return {
           kind: 'default',
@@ -722,6 +801,7 @@ export function registerHostRequestRoutes(
           decided,
           checklists,
           ...hosts,
+          ...newHosts,
           counts: await counting,
         };
       },
@@ -729,7 +809,7 @@ export function registerHostRequestRoutes(
     if (!loaded.ok) {
       return;
     }
-    const leadership = await leadershipOf(deps.isLeadership, session.userId);
+    const leadership = await checking;
     dashboardPage(res, {
       title: 'Host requests',
       body: queueBody(

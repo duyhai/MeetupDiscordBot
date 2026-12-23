@@ -565,6 +565,8 @@ form.request-form details.more-options textarea{max-width:40rem}
 .desc-text{white-space:pre-line;overflow-wrap:anywhere;max-height:24rem;overflow-y:auto;padding:var(--s2) var(--s3);
   background:var(--raised);border-radius:var(--radius-ctl);font-size:var(--t-sm)}
 ul.copy-details{margin:0 0 var(--s2);padding-left:1.2rem;overflow-wrap:anywhere}
+.new-host{background:var(--raised);border-radius:var(--radius);padding:var(--s3) var(--s4);margin:0 0 var(--s3);overflow-wrap:anywhere}
+.new-host p,.new-host ul{margin:0}.new-host ul{padding-left:1.2rem}
 ol.path-steps{padding-left:1.5rem}
 ol.path-steps>li{padding:var(--s1) 0}
 ol.path-steps>li[aria-current]{font-weight:600}

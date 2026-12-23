@@ -1,0 +1,90 @@
+import { withDeadline } from '../../util/deadline.js';
+import type { FeatureService } from '../features/service.js';
+import { countsAsHosted } from '../helpers/countedEvents.js';
+import type {
+  HostedWith,
+  PostgresSnapshotRepository,
+} from '../repositories/postgresSnapshotRepository.js';
+import { READ_DEADLINE_MS, readOrUndefined } from './readOrUndefined.js';
+
+export type { HostedWith } from '../repositories/postgresSnapshotRepository.js';
+
+/** This many hosted events end New host status, even with none hosted alone. */
+export const NEW_HOST_UNTIL_HOSTED = 3;
+
+export interface HostRecord {
+  newHost: boolean;
+  /** Their counted past events, newest first. */
+  hosted: HostedWith[];
+}
+
+/**
+ * Never the only host of a past event, and fewer than NEW_HOST_UNTIL_HOSTED
+ * hosted. `counted` is their own events only. The one place that decides it.
+ */
+export function isNewHost(memberId: string, counted: HostedWith[]): boolean {
+  return (
+    counted.length < NEW_HOST_UNTIL_HOSTED &&
+    !counted.some(({ hostIds }) => hostIds.every((id) => id === memberId))
+  );
+}
+
+/**
+ * A record for every id; someone with no events is a new host. Rejects when
+ * the snapshot cannot answer, including before its first full pull:
+ * everyone would read as new then.
+ */
+export async function hostRecords(
+  store: Pick<PostgresSnapshotRepository, 'isReady' | 'hostedWith'>,
+  memberIds: string[],
+): Promise<Map<string, HostRecord>> {
+  if (!(await store.isReady())) {
+    throw new Error('the event snapshot is not ready');
+  }
+  const counted = (await store.hostedWith(memberIds)).filter(countsAsHosted);
+  return new Map(
+    memberIds.map((id) => {
+      const hosted = counted.filter(({ hostIds }) => hostIds.includes(id));
+      return [id, { newHost: isNewHost(id, hosted), hosted }];
+    }),
+  );
+}
+
+export interface NewHosts {
+  records: Map<string, HostRecord>;
+  /** Host names by Meetup id; one that is not known is left out. */
+  names: Map<string, string>;
+}
+
+/**
+ * For leadership's pages: undefined while the feature is off. Rejects when
+ * the records cannot be read; the names alone are only left out.
+ */
+export function newHostReader(deps: {
+  features: Pick<FeatureService, 'enabled'>;
+  snapshot: () => Promise<
+    Pick<PostgresSnapshotRepository, 'isReady' | 'hostedWith'>
+  >;
+  names: () => Promise<Map<string, string>>;
+  /** Tests only. */
+  deadlineMs?: number;
+}): (memberIds: string[]) => Promise<NewHosts | undefined> {
+  const deadlineMs = deps.deadlineMs ?? READ_DEADLINE_MS;
+  return async (memberIds) => {
+    // Every stage but Off includes leadership, whoever they are on Meetup.
+    const on = await deps.features.enabled('hosting-path', {
+      meetupMemberId: '',
+      leadership: true,
+    });
+    if (!on) {
+      return undefined;
+    }
+    const [records, names] = await Promise.all([
+      withDeadline(deadlineMs, async () =>
+        hostRecords(await deps.snapshot(), memberIds),
+      ),
+      readOrUndefined('host names', deps.names, deadlineMs),
+    ]);
+    return { records, names: names ?? new Map<string, string>() };
+  };
+}

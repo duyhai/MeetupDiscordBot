@@ -592,7 +592,7 @@ it('is a 404 with the flag Off');
 
 ### Task 10: Welcome someone after their first co-hosted event
 
-Starts only when Hai has said when to build it, and leadership has given the text it sends by hand today. Nothing else depends on it.
+Its own small PR, right after the feedback PRs (Hai, 2026-12-23). It starts once leadership has given the text it sends by hand today. Nothing else depends on it.
 
 **Files:**
 
