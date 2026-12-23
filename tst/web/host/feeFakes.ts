@@ -1,6 +1,6 @@
 import { vi } from 'vitest';
 
-import type { Handles } from '../../../src/lib/fees/feeRules.js';
+import type { Handles, PayMethod } from '../../../src/lib/fees/feeRules.js';
 import {
   EventNotFoundError,
   EventRsvpFacts,
@@ -214,6 +214,56 @@ export function fakeFeeStore(
         return { ...row };
       },
     ),
+    paymentOf: vi.fn(async (feeId: string, meetupMemberId: string) => {
+      const row = paymentOf(feeId, meetupMemberId);
+      return row ? { ...row } : undefined;
+    }),
+    sayPaid: vi.fn(
+      async (feeId: string, meetupMemberId: string, method: PayMethod) => {
+        const row = paymentOf(feeId, meetupMemberId);
+        if (!row || fees.get(feeId)?.state !== 'active') {
+          return 'none' as const;
+        }
+        if (row.state === 'says_paid') {
+          return 'already' as const;
+        }
+        if (row.state !== 'unpaid') {
+          return 'settled' as const;
+        }
+        row.state = 'says_paid';
+        row.method = method;
+        row.saidAt = new Date('2026-12-06T20:00:00Z');
+        trail.push({
+          feeId,
+          action: 'say_paid',
+          actor: meetupMemberId,
+          meetupMemberId,
+        });
+        return 'said' as const;
+      },
+    ),
+    unsay: vi.fn(async (feeId: string, meetupMemberId: string) => {
+      const row = paymentOf(feeId, meetupMemberId);
+      if (!row || fees.get(feeId)?.state !== 'active') {
+        return 'none' as const;
+      }
+      if (row.state === 'unpaid') {
+        return 'already' as const;
+      }
+      if (row.state !== 'says_paid') {
+        return 'settled' as const;
+      }
+      row.state = 'unpaid';
+      row.method = null;
+      row.saidAt = null;
+      trail.push({
+        feeId,
+        action: 'unsay',
+        actor: meetupMemberId,
+        meetupMemberId,
+      });
+      return 'unsaid' as const;
+    }),
     paymentsOf: vi.fn(async (feeId: string) =>
       payments.filter((p) => p.feeId === feeId).map((p) => ({ ...p })),
     ),

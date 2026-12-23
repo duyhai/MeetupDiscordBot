@@ -38,6 +38,13 @@ export interface NewAsk {
   closesAt: Date;
 }
 
+/** One answer, without what it said. */
+export interface RecentAnswer {
+  aboutId: string;
+  askedId: string;
+  answeredAt: Date;
+}
+
 export interface FeedbackAsk extends NewAsk {
   id: string;
   toldAt: Date | null;
@@ -426,6 +433,30 @@ export class PostgresFeedbackRepository {
       [memberIds],
     );
     return rows.map(toAsk);
+  }
+
+  /**
+   * Who answered about whom after `since`, latest first: never what was
+   * said, so no note enters the path that only counts. For leadership's
+   * count on staff Home; the caller checks who is looking.
+   */
+  async answeredSince(since: Date): Promise<RecentAnswer[]> {
+    const { rows } = await this.pool.query<{
+      about_member_id: string;
+      asked_member_id: string;
+      answered_at: Date;
+    }>(
+      `SELECT about_member_id, asked_member_id, answered_at
+         FROM cohost_feedback
+        WHERE answered_at > $1
+        ORDER BY answered_at DESC, id`,
+      [since],
+    );
+    return rows.map((row) => ({
+      aboutId: row.about_member_id,
+      askedId: row.asked_member_id,
+      answeredAt: row.answered_at,
+    }));
   }
 
   /**

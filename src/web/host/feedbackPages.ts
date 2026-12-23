@@ -108,7 +108,12 @@ export function feedbackRow(
         it</span
       >
     </div>
-    <a class="button" href="${feedbackLink(ask.id)}">Answer</a>
+    <a class="button" href="${feedbackLink(ask.id)}"
+      >Answer<span class="sr-only">
+        about ${name === undefined ? 'your co-host' : memberText(name)},
+        ${memberText(ask.eventTitle)}</span
+      ></a
+    >
   </li>`;
 }
 
@@ -147,18 +152,46 @@ export function answeredLine(ask: FeedbackAsk, name: string): SafeHtml {
 }
 
 /**
- * What feedback adds to Home, first on the page: a "Needs you" card with a
- * row per ask still to answer, the thanks after one, and a quiet card for
- * a note a host left them. '' with nothing
- * open or the flag Off. A failed read is said, and never breaks Home.
+ * What feedback adds to Home, in parts, so the host's Home can put the open
+ * asks in its one "Needs you" list beside the co-host requests.
  */
-export async function feedbackHome(
+export interface FeedbackOnHome {
+  /** The thanks after an answer, or that the asks can't be read. */
+  top: SafeHtml | '';
+  /** One row per ask still to answer. */
+  rows: SafeHtml[];
+  /** One line per answer that can still be changed. */
+  answered: SafeHtml[];
+  /** A note a host left them: its own quiet card, never a task. */
+  noteCard: SafeHtml | '';
+  /**
+   * Whether the asks were really read (or there are none to read, with the
+   * flag Off). False after a failed read: empty `rows` then says nothing
+   * about what waits.
+   */
+  read: boolean;
+}
+
+/** Nothing from feedback: the flag Off, or a Home that does not wire it. */
+export const NO_FEEDBACK: FeedbackOnHome = Object.freeze({
+  top: '',
+  rows: Object.freeze([]) as unknown as SafeHtml[],
+  answered: Object.freeze([]) as unknown as SafeHtml[],
+  noteCard: '',
+  read: true,
+});
+
+/**
+ * The parts of Home that come from feedback. Empty with nothing open or
+ * the flag Off. A failed read is said, and never breaks Home.
+ */
+export async function feedbackOnHome(
   deps: FeedbackPageDeps,
   res: Response,
   query: unknown,
-): Promise<SafeHtml | ''> {
+): Promise<FeedbackOnHome> {
   if (!(await deps.active())) {
-    return '';
+    return NO_FEEDBACK;
   }
   const thanks =
     (query as Record<string, unknown> | undefined)?.feedback === 'saved'
@@ -182,42 +215,65 @@ export async function feedbackHome(
     logger.warn(
       `Feedback asks read failed: ${error instanceof Error ? error.name : 'Error'}`,
     );
-    return html`${thanks}
-      <p class="note">We can't check for feedback questions right now.</p>`;
+    return {
+      ...NO_FEEDBACK,
+      read: false,
+      top: html`${thanks}
+        <p class="note">We can't check for feedback questions right now.</p>`,
+    };
   }
   const recent = notes.filter(
     (note) =>
       now.getTime() - note.sharedAt.getTime() < NOTE_ON_HOME_DAYS * DAY_MS,
   );
   if (open.length === 0 && recent.length === 0) {
-    return thanks;
+    return { ...NO_FEEDBACK, top: thanks };
   }
-  const waiting = open.filter((ask) => ask.answer === null);
   const names = await readOrUndefined('host names', deps.names, deadlineMs);
-  const answered = open
-    .filter((ask) => ask.answer !== null)
-    .map((ask) => answeredLine(ask, nameOf(names, ask.aboutId)));
-  // A kind note is not a task: its own quiet card, after what needs them.
-  const noteCard =
-    recent.length === 0
-      ? ''
-      : html`<div class="card note-for-you">
-          <ul class="needs-list">
-            ${recent.map((note) => noteRow(note, names?.get(note.askedId)))}
-          </ul>
-        </div>`;
-  if (waiting.length === 0) {
-    return html`${thanks}${
+  return {
+    read: true,
+    top: thanks,
+    rows: open
+      .filter((ask) => ask.answer === null)
+      .map((ask) => feedbackRow(ask, names?.get(ask.aboutId))),
+    answered: open
+      .filter((ask) => ask.answer !== null)
+      .map((ask) => answeredLine(ask, nameOf(names, ask.aboutId))),
+    // A kind note is not a task: its own quiet card, after what needs them.
+    noteCard:
+      recent.length === 0
+        ? ''
+        : html`<div class="card note-for-you">
+            <ul class="needs-list">
+              ${recent.map((note) => noteRow(note, names?.get(note.askedId)))}
+            </ul>
+          </div>`,
+  };
+}
+
+/**
+ * The same parts as one block, first on the page, for a Home with no list
+ * of its own (a member's): a "Needs you" card with a row per ask still to
+ * answer, the thanks after one, and the quiet card for a note.
+ */
+export function feedbackBlock({
+  top,
+  rows,
+  answered,
+  noteCard,
+}: FeedbackOnHome): SafeHtml | '' {
+  if (rows.length === 0) {
+    return html`${top}${
       answered.length === 0
         ? ''
         : html`<div class="card needs-answered">${answered}</div>`
     }${noteCard}`;
   }
-  return html`${thanks}
+  return html`${top}
     <div class="card needs-you">
       <h2>Needs you</h2>
       <ul class="needs-list">
-        ${waiting.map((ask) => feedbackRow(ask, names?.get(ask.aboutId)))}
+        ${rows}
       </ul>
       ${answered}
     </div>
