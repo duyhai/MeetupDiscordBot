@@ -586,11 +586,29 @@ table.stack tr.offer-row td{padding-left:0}
 table.stack tr.offer-row td::before{content:none}
 .badge.wrap{white-space:normal;text-align:left;border-radius:var(--radius-ctl)}
 .recreate-offer form{margin:var(--s2) 0 0}
-form.cohost-spots{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s2);align-items:center;margin:var(--s2) 0 0}
+form.cohost-spots{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s2);align-items:center}
 form.cohost-spots>span{flex:1 0 100%}
 form.cohost-spots button{gap:0}
 table.upcoming+p{margin-top:var(--s3)}
-p.cohost-full{margin:var(--s2) 0 0}
+p.cohost-full{margin:0}
+/* Under an event on Home: the spots, then the people. On a phone it is the end of the event's box. */
+tr.has-strip>td{border-bottom:0}
+.cohost-box{display:grid;grid-template-columns:1fr 1fr;gap:var(--s2) var(--s5);align-items:start;background:var(--raised);
+border-radius:var(--radius-ctl);padding:var(--s3)}
+.cohost-people{grid-column-end:-1}
+.cohost-people p{margin:0 0 var(--s2)}
+.cohost-people p:last-child{margin:0}
+.cohost-box.slim{display:block;padding:var(--s2) var(--s3)}
+.cohost-box.slim form.cohost-spots>span{flex:0 1 auto}
+@media (min-width:640px){tr.cohost-row>td{padding-top:0}}
+@media (max-width:639.98px){table.stack.upcoming tbody tr.has-strip{border-bottom:0;margin-bottom:0;padding-bottom:0;
+border-bottom-left-radius:0;border-bottom-right-radius:0}
+table.stack.upcoming tbody tr.cohost-row{border-top:0;padding-top:0;border-top-left-radius:0;border-top-right-radius:0}
+table.stack tr.cohost-row td{padding-left:0}
+table.stack tr.cohost-row td::before{content:none}
+.cohost-box,.cohost-box.slim{display:block;background:transparent;border-top:1px solid var(--line);border-radius:0;
+padding:var(--s2) 0 0}
+.cohost-box form.cohost-spots+.cohost-people,.cohost-full+.cohost-people{margin-top:var(--s3)}}
 .request-comments{margin:var(--s5) 0 var(--s4)}
 .request-actions{margin:var(--s5) 0 var(--s4);padding-top:var(--s4);border-top:1px solid var(--line)}
 .request-actions>form{margin:0 0 var(--s3)}

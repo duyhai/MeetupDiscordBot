@@ -256,54 +256,54 @@ function homeBody(
     </div>`;
   }
   const notice = linkResult ? linkNotice(linkResult) : '';
-  const rows = upcoming.map(
-    (event) =>
-      html`<tr>
-          <td data-label="Date">
-            <span class="when">${dateLabel(event.dateTime)},</span>
-            <span class="when">${timeLabel(event.dateTime)}</span>
-          </td>
-          <td class="event" data-label="Event">
-            ${eventLink(event)}${excludedBadge(event)}
-          </td>
-          <td class="type" data-label="Type">
-            ${EVENT_TYPE_LABELS[event.type]}
-          </td>
-          <td class="status" data-label="Status">
-            <span class="badge ok">Published</span>
+  const rows = upcoming.map((event) => {
+    const strip = extra.cohost?.strip(event) ?? '';
+    return html`<tr class="${strip === '' ? '' : 'has-strip'}">
+        <td data-label="Date">
+          <span class="when">${dateLabel(event.dateTime)},</span>
+          <span class="when">${timeLabel(event.dateTime)}</span>
+        </td>
+        <td class="event" data-label="Event">
+          ${eventLink(event)}${excludedBadge(event)}
+        </td>
+        <td class="type" data-label="Type">${EVENT_TYPE_LABELS[event.type]}</td>
+        <td class="status" data-label="Status">
+          <span class="badge ok">Published</span>
+          ${
+            announcements ? announceBadge(announcements.get(event.id), now) : ''
+          }
+        </td>
+        <td class="buttons" data-label="Actions">
+          <div class="actions row">
+            ${meetupButton(event)}
             ${
               announcements
-                ? announceBadge(announcements.get(event.id), now)
+                ? announceButton(
+                    event,
+                    announcements.get(event.id),
+                    session.csrfToken,
+                    now,
+                  )
                 : ''
             }
-          </td>
-          <td class="buttons" data-label="Actions">
-            <div class="actions row">
-              ${meetupButton(event)}
-              ${
-                announcements
-                  ? announceButton(
-                      event,
-                      announcements.get(event.id),
-                      session.csrfToken,
-                      now,
-                    )
-                  : ''
-              }
-            </div>
-            ${extra.cohost?.setting(event) ?? ''}
-          </td>
-        </tr>
-        ${
-          extra.tooLate?.eventId === event.id
-            ? html`<tr class="offer-row">
-                <td colspan="5">
-                  ${recreateOffer(event, extra.tooLate.offer)}
-                </td>
-              </tr>`
-            : ''
-        }`,
-  );
+          </div>
+        </td>
+      </tr>
+      ${
+        strip === ''
+          ? ''
+          : html`<tr class="cohost-row">
+              <td colspan="5">${strip}</td>
+            </tr>`
+      }
+      ${
+        extra.tooLate?.eventId === event.id
+          ? html`<tr class="offer-row">
+              <td colspan="5">${recreateOffer(event, extra.tooLate.offer)}</td>
+            </tr>`
+          : ''
+      }`;
+  });
   return html`<div class="card">
       <h1>Hi, ${memberText(session.username)}</h1>
       ${notice} ${linkNudge}
@@ -313,11 +313,11 @@ function homeBody(
           >Your Wrapped</a
         >
       </div>
-      ${extra.cohost?.open ?? ''}
+      ${extra.cohost?.greeting ?? ''}
     </div>
     ${requestsCard(requests)}${extra.cohost?.cards ?? ''}
     <div class="card">
-      <h2>Events you're hosting</h2>
+      <h2 id="hosting" tabindex="-1">Events you're hosting</h2>
       ${announceNotice(extra.announceResult)}${extra.cohost?.notice ?? ''}
       ${
         upcoming.length === 0
