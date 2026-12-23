@@ -262,8 +262,9 @@ function listBody(
       open.length === 0
         ? html`<p>No events need a co-host right now. Check back soon.</p>`
         : html`<p>
-            Co-hosting is the best way to learn. You help an experienced host
-            with one event. The hosts of the event answer your request.
+            These are all our upcoming events that are open to co-hosts, soonest
+            first. Co-hosting is the best way to learn. You help an experienced
+            host with one event. The hosts of the event answer your request.
           </p>`
     }
     ${
@@ -302,7 +303,12 @@ export async function listPage(
   const facts = await deps.facts(session.userId, session.role === 'host');
   const notReady = notReadyYet(facts);
   const page = (body: SafeHtml, status = 200) =>
-    hostPage(res, { title: 'Co-host an event', current: 'path', status, body });
+    hostPage(res, {
+      title: 'Co-host an event',
+      current: 'cohost',
+      status,
+      body,
+    });
   if (notReady) {
     page(
       html`<div class="card">
@@ -389,7 +395,7 @@ export async function volunteer(
     if (block === 'unavailable') {
       hostPage(res, {
         title: 'Unavailable',
-        current: 'path',
+        current: 'cohost',
         status: 503,
         body: html`<div class="card">
           <h1>Unavailable</h1>

@@ -541,6 +541,7 @@ export async function requestPage(
       : null;
   hostPage(res, {
     title: 'Co-host request',
+    current: 'cohost',
     status: code,
     body: html`<div class="card">
       <h1>

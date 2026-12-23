@@ -15,6 +15,14 @@ const HOST_NAV_ITEMS = [
     path: `${HOST_BASE}/path`,
     label: 'Hosting path',
     member: true,
+    audience: true,
+  },
+  {
+    key: 'cohost',
+    path: `${HOST_BASE}/path/cohost`,
+    label: 'Co-host',
+    member: true,
+    audience: true,
   },
   { key: 'calendar', path: `${HOST_BASE}/calendar`, label: 'Calendar' },
   { key: 'history', path: `${HOST_BASE}/history`, label: 'My history' },
@@ -35,7 +43,7 @@ export type HostNavKey = (typeof HOST_NAV_ITEMS)[number]['key'];
 
 /**
  * A member (never hosted) sees only the pages they may reach, and Hosting
- * path shows only to the people its flag includes.
+ * path and Co-host show only to the people the hosting-path flag includes.
  */
 function hostNav(
   current: HostNavKey | undefined,
@@ -45,7 +53,7 @@ function hostNav(
   const shown = HOST_NAV_ITEMS.filter(
     (item) =>
       (role === 'host' || ('member' in item && item.member)) &&
-      (item.key !== 'path' || showPath),
+      (!('audience' in item) || showPath),
   );
   const links = shown.map((item) => {
     const href = localUrl(item.path);
@@ -101,7 +109,7 @@ export function hostLayout({
     staffRoles?: readonly StaffRole[];
   };
   current?: HostNavKey;
-  /** The Hosting path nav item. */
+  /** The Hosting path and Co-host nav items. */
   showPath?: boolean;
   body: SafeHtml;
   /** staticRaw constants, each its own script: the page's progressive enhancement. */
