@@ -61,6 +61,8 @@ import {
   dateLabel,
   dayLabel,
   hostPage,
+  tileDay,
+  tileTime,
   timeLabel,
   unavailable,
 } from './hostPageKit.js';
@@ -69,7 +71,9 @@ import {
   HISTORY_SCRIPT,
   TIMELINE_SCRIPT,
 } from './hostScripts.js';
+import { collapsible } from '../ui/collapsible.js';
 import { COPY_ICON, LIST_ICON, MEETUP_MARK, TILES_ICON } from '../ui/icons.js';
+import { plural } from './cohostKit.js';
 import { HOST_BASE, HostSession } from './hostSession.js';
 import type { CohostHome } from './cohostPages.js';
 
@@ -211,7 +215,7 @@ function linkResultOf(value: unknown): HostLinkResult | undefined {
     : undefined;
 }
 
-function homeBody(
+export function homeBody(
   session: HostSession,
   upcoming: HostEvent[],
   calendar: CalendarDay[],
@@ -263,121 +267,155 @@ function homeBody(
     </div>`;
   }
   const notice = linkResult ? linkNotice(linkResult) : '';
-  const rows = upcoming.map((event) => {
+  const needs = extra.cohost?.needs ?? [];
+  const items = upcoming.map((event) => {
     const strip = extra.cohost?.strip(event) ?? '';
-    return html`<tr class="${strip === '' ? '' : 'has-strip'}">
-        <td data-label="Date">
-          <span class="when">${dateLabel(event.dateTime)},</span>
-          <span class="when">${timeLabel(event.dateTime)}</span>
-        </td>
-        <td class="event" data-label="Event">
-          ${eventLink(event)}${excludedBadge(event)}
-        </td>
-        <td class="type" data-label="Type">${EVENT_TYPE_LABELS[event.type]}</td>
-        <td class="status" data-label="Status">
+    const tile = tileDay(event.dateTime);
+    const time = tileTime(event.dateTime);
+    const sent = announcements?.get(event.id)?.status === 'sent';
+    return html`<li class="ev">
+      <div class="ev-date">
+        <span class="mo">${tile.month}</span>
+        <span class="d">${tile.day}</span>
+        <span class="t"
+          ><span>${time.weekday}</span><span>${time.time}</span></span
+        >
+      </div>
+      <div class="ev-main">
+        <h3>${eventLink(event)}${excludedBadge(event)}</h3>
+        <p class="ev-tags">
           <span class="badge ok">Published</span>
           ${
             announcements ? announceBadge(announcements.get(event.id), now) : ''
           }
-        </td>
-        <td class="buttons" data-label="Actions">
-          <div class="actions row">
-            ${meetupButton(event)}
-            ${
-              announcements
-                ? announceButton(
-                    event,
-                    announcements.get(event.id),
-                    session.csrfToken,
-                    now,
-                  )
-                : ''
-            }
-          </div>
-        </td>
-      </tr>
-      ${
-        strip === ''
-          ? ''
-          : html`<tr class="cohost-row">
-              <td colspan="5">${strip}</td>
-            </tr>`
-      }
-      ${
-        extra.tooLate?.eventId === event.id
-          ? html`<tr class="offer-row">
-              <td colspan="5">${recreateOffer(event, extra.tooLate.offer)}</td>
-            </tr>`
-          : ''
-      }`;
-  });
-  return html`${extra.needsYou ?? ''}
-    <div class="card">
-      <h1>Hi, ${memberText(session.username)}</h1>
-      ${notice} ${linkNudge}
-      <div class="actions">
-        <a class="button" href="${pageLink(CREATE_PAGE)}">Host an event</a>
-        <a class="button ghost" href="${pageLink(WRAPPED_PAGE)}"
-          >Your Wrapped</a
-        >
+          <span class="muted">${EVENT_TYPE_LABELS[event.type]}</span>
+        </p>
+        <div class="actions row">
+          ${
+            announcements && !sent
+              ? announceButton(
+                  event,
+                  announcements.get(event.id),
+                  session.csrfToken,
+                  now,
+                )
+              : ''
+          }
+          ${meetupButton(event)}
+        </div>
+        ${strip}
+        ${
+          extra.tooLate?.eventId === event.id
+            ? recreateOffer(event, extra.tooLate.offer)
+            : ''
+        }
       </div>
-      ${extra.cohost?.greeting ?? ''}
+    </li>`;
+  });
+  const season = wrappedSeason(today);
+  // What leadership asks about a co-host comes first, above the greeting.
+  return html`${extra.needsYou ?? ''}
+    <div class="home-head">
+      <h1>Hi, ${memberText(session.username)}</h1>
+      ${
+        needs.length === 0
+          ? ''
+          : html`<p class="muted">
+              ${plural(needs.length, 'thing needs you', 'things need you')}
+            </p>`
+      }
     </div>
-    ${requestsCard(requests)}${extra.cohost?.cards ?? ''}
+    ${notice}
+    ${
+      session.via === 'meetup' && session.discordUserId === null
+        ? linkNudge
+        : ''
+    }
+    ${
+      needs.length === 0
+        ? ''
+        : html`<section class="card needs" aria-labelledby="needs-you">
+            <h2 id="needs-you">Needs you</h2>
+            <ul>
+              ${needs.map((need) => {
+                const who = memberText(need.memberName);
+                const what = {
+                  request: html`${who} wants to co-host with you`,
+                  adding: html`Adding ${who} as a co-host did not finish`,
+                  leaving: html`${who} is leaving as a co-host, and the change
+                  did not finish`,
+                }[need.kind];
+                const asked = need.kind === 'request';
+                const title = memberText(need.event.title);
+                // What the button does, in full, for a screen reader.
+                const rest = {
+                  request: html`${who} for ${title}`,
+                  adding: html`adding ${who} to ${title}`,
+                  leaving: html`taking ${who} off ${title}`,
+                }[need.kind];
+                return html`<li>
+                  <div>
+                    <strong>${what}</strong>
+                    <span class="muted"
+                      >${memberText(need.event.title)} ·
+                      ${dateLabel(need.event.dateTime)}${
+                        asked ? ` · ${agoLabel(need.askedAt, now)}` : ''
+                      }</span
+                    >
+                  </div>
+                  <a class="button" href="${need.href}"
+                    >${asked ? 'Answer' : 'Finish'}<span class="sr-only">
+                      ${rest}</span
+                    ></a
+                  >
+                </li>`;
+              })}
+            </ul>
+          </section>`
+    }
     <div class="card">
-      <h2 id="hosting" tabindex="-1">Events you're hosting</h2>
+      <h2 id="hosting" tabindex="-1">Your upcoming events</h2>
       ${announceNotice(extra.announceResult)}${extra.cohost?.notice ?? ''}
       ${
         upcoming.length === 0
           ? html`<p class="muted">
-                You're not hosting any upcoming events. Events you've RSVP'd to
-                aren't listed here.
-              </p>
-              <div class="actions">
-                <a class="button ghost" href="${pageLink(CREATE_PAGE)}"
-                  >Host an event</a
-                >
-              </div>`
-          : html`<p class="muted">Events where Meetup lists you as a host.</p>
+              You're not hosting any upcoming events. Events you've RSVP'd to
+              aren't listed here.
+            </p>`
+          : html`<ul class="evlist">
+                ${items}
+              </ul>
               ${
                 announcements
-                  ? html`<p class="muted">
-                        Announce sends Meetup's announcement email about your
-                        event to the group. It goes out once per event.
-                        ${ALREADY_ON_MEETUP_NOTE} A request made 10–4 Mon–Fri
-                        waits until 4 pm; the time is shown by the event, and
-                        you can cancel it until then.
-                      </p>
-                      ${announceGuidelines()}`
+                  ? collapsible({
+                      summary: 'How announcing works',
+                      body: html`<p>
+                          Announce sends Meetup's announcement email about your
+                          event to the group. It goes out once per event.
+                          ${ALREADY_ON_MEETUP_NOTE} A request made 10–4 Mon–Fri
+                          waits until 4 pm; the time is shown by the event, and
+                          you can cancel it until then.
+                        </p>
+                        ${announceGuidelines()}`,
+                    })
                   : ''
-              }
-              <table class="stack upcoming">
-                <thead>
-                  <tr>
-                    <th>Date</th>
-                    <th>Event</th>
-                    <th>Type</th>
-                    <th>Status</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${rows}
-                </tbody>
-              </table>`
+              }`
       }
-      <p class="muted">
-        New events can take up to ${HOST_EVENTS_TTL_MS / 60_000} minutes to show
-        up here.
+      <p class="muted small">
+        ${upcoming.length === 0 ? '' : 'Events where Meetup lists you as a host. '}New
+        events can take up to ${HOST_EVENTS_TTL_MS / 60_000} minutes to show up
+        here.
       </p>
     </div>
     <div class="card">
-      <h2>Picking a day</h2>
+      <h2>Plan your next one</h2>
       ${
         quiet.length === 0
           ? html`<p>Every day in the next two weeks already has an event.</p>`
-          : html`<p>Quiet days in the next two weeks:</p>
-              <ul>
+          : html`<p class="muted">
+                Quiet days in the next two weeks. Pick one to start a request.
+              </p>
+              <ul class="daychips">
                 ${quiet.map(
                   (d) =>
                     html`<li>
@@ -387,14 +425,50 @@ function homeBody(
               </ul>`
       }
       <div class="actions">
-        <a class="button" href="${pageLink(HOST_PATHS.calendar)}"
+        <a class="button" href="${pageLink(CREATE_PAGE)}">Host an event</a>
+        <a class="button ghost" href="${pageLink(HOST_PATHS.calendar)}"
           >Open the calendar</a
         >
-        <a class="button ghost" href="${pageLink(HOST_PATHS.history)}"
-          >My hosting history</a
-        >
       </div>
-    </div>`;
+      ${extra.cohost?.greeting ?? ''}
+    </div>
+    ${requestsCard(requests)}${extra.cohost?.cards ?? ''}
+    ${
+      season === undefined
+        ? ''
+        : html`<p class="wrapped-strip">
+            <strong>Your ${season} Wrapped</strong>
+            <a href="${pageLink(WRAPPED_PAGE, { year: String(season) })}"
+              >See your year<span aria-hidden="true"> →</span></a
+            >
+          </p>`
+    }
+    ${
+      session.via === 'meetup' && session.discordUserId !== null
+        ? collapsible({ summary: 'Roles and badges', body: html`${linkNudge}` })
+        : ''
+    }`;
+}
+
+/** December shows this year's Wrapped on Home, January last year's; no other month. */
+export function wrappedSeason(today: string): number | undefined {
+  const day = dayjs(today);
+  if (day.month() === 11) {
+    return day.year();
+  }
+  return day.month() === 0 ? day.year() - 1 : undefined;
+}
+
+/** "asked today", "asked yesterday", "asked 3 days ago". */
+function agoLabel(then: Date, now: Date): string {
+  const days = Math.max(
+    0,
+    Math.floor((now.getTime() - then.getTime()) / 86_400_000),
+  );
+  if (days === 0) {
+    return 'asked today';
+  }
+  return days === 1 ? 'asked yesterday' : `asked ${days} days ago`;
 }
 
 /**
@@ -1485,16 +1559,18 @@ export function registerHostPages(
         tooLate = { eventId, offer };
       }
     }
+    const cohost = await deps.cohost?.(res, upcoming, req.query);
     hostPage(res, {
       title: 'Home',
       current: 'home',
+      homeCount: cohost?.needs.length ?? 0,
       body: homeBody(session, upcoming, calendar, today(), requests, {
         linkResult: linkResultOf(req.query.link),
         announcements,
         announceResult: req.query.announce,
         tooLate,
         now: deps.events.now(),
-        cohost: await deps.cohost?.(res, upcoming, req.query),
+        cohost,
         needsYou: (await deps.feedback?.(res, req.query)) ?? '',
       }),
     });
