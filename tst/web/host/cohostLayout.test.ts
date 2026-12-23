@@ -24,7 +24,7 @@ const headings = (page: string) =>
 const cards = (page: string) => page.match(/<div class="card">/g)?.length;
 
 describe('the request page is one card', () => {
-  it('for a host: the note, the answer, then the comments', async () => {
+  it('for a host: the answer, then the comments', async () => {
     const { get } = await cohostApp({
       who: HOST_ME,
       events: [mine()],
@@ -34,7 +34,6 @@ describe('the request page is one card', () => {
     expect(cards(text)).toBe(1);
     expect(headings(text)).toEqual([
       '1 Sample Ann wants to co-host',
-      '2 Note from the volunteer',
       '2 Answer this request',
       '2 Comments on this request',
     ]);
@@ -43,7 +42,7 @@ describe('the request page is one card', () => {
     );
   });
 
-  it('for the volunteer: their note, what they can do, then the comments', async () => {
+  it('for the volunteer: what they can do, then the comments', async () => {
     const { get } = await cohostApp({
       who: MEMBER,
       requests: [cohostRequest({ meetupMemberId: ME, note: 'Hello' })],
@@ -52,7 +51,6 @@ describe('the request page is one card', () => {
     expect(cards(text)).toBe(1);
     expect(headings(text)).toEqual([
       '1 Your co-host request',
-      '2 Your note',
       '2 What you can do',
       '2 Comments on this request',
     ]);

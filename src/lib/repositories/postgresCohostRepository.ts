@@ -79,6 +79,12 @@ export interface CohostComment {
   createdAt: Date;
 }
 
+/** A host's yes or no to a request: who and when. */
+export interface CohostAnswer {
+  by: string;
+  at: Date;
+}
+
 /** A change to an event's hosts on Meetup that this site made. */
 export interface SiteHostChange {
   eventId: string;
@@ -793,6 +799,26 @@ export class PostgresCohostRepository {
       [requestId],
     );
     return rows.map(toComment);
+  }
+
+  /**
+   * The answer the decision note belongs to, from the history: the "no", or
+   * the first try to accept since the request last waited. A Retry by someone
+   * else keeps the note, so it is not the answer. undefined without one.
+   */
+  async answer(requestId: string): Promise<CohostAnswer | undefined> {
+    const { rows } = await this.pool.query<{ actor: string; at: Date }>(
+      `SELECT actor, at FROM cohost_request_events
+        WHERE request_id = $1
+          AND (status = 'declined' OR (status = 'accepting' AND id > (
+            SELECT COALESCE(max(id), 0) FROM cohost_request_events
+             WHERE request_id = $1 AND status = 'pending')))
+        ORDER BY status = 'declined' DESC, id LIMIT 1`,
+      [requestId],
+    );
+    return rows[0] === undefined
+      ? undefined
+      : { by: rows[0].actor, at: rows[0].at };
   }
 
   /** Written before the site changes an event's hosts on Meetup; its id. */

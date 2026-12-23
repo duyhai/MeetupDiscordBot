@@ -8,6 +8,7 @@ import {
 import { readOrUndefined } from '../../lib/hostingPath/readOrUndefined.js';
 import type { HostEvent } from '../../lib/hosts/hostEvents.js';
 import type {
+  CohostAnswer,
   CohostComment,
   CohostRequest,
 } from '../../lib/repositories/postgresCohostRepository.js';
@@ -22,7 +23,8 @@ import {
   whenAndWhere,
 } from './cohostKit.js';
 import { ChangeAction, REQUEST_RESULTS, notEnabled } from './cohostResults.js';
-import { dateLabel, hostPage, timeLabel, unavailable } from './hostPageKit.js';
+import { conversation } from './cohostThread.js';
+import { hostPage, unavailable } from './hostPageKit.js';
 import { hostLocals } from './hostRouter.js';
 import { HOST_BASE } from './hostSession.js';
 
@@ -412,7 +414,7 @@ function actionFor(
 /** The thread, inside the request's own card. */
 function commentsSection(
   { request, viewer, event }: LoadedRequest,
-  comments: CohostComment[],
+  messages: SafeHtml,
   csrfToken: string,
   refused: string | undefined,
 ): SafeHtml {
@@ -428,22 +430,7 @@ function commentsSection(
       ${event ? memberText(event.title) : 'this event'}. The volunteer, the
       event's hosts and the 1.5 Leadership Team can read these.
     </p>
-    ${comments.map(
-      (c) =>
-        html`<p>
-            <strong>${memberText(c.authorName)}</strong>
-            ${
-              c.authorId === request.meetupMemberId
-                ? html`<span class="badge neutral">Volunteer</span>`
-                : ''
-            }
-            <span class="muted"
-              >${dateLabel(c.createdAt.toISOString())},
-              ${timeLabel(c.createdAt.toISOString())}</span
-            >
-          </p>
-          <p class="desc-text">${memberText(c.body)}</p>`,
-    )}
+    ${messages}
     <form
       class="request-form"
       method="post"
@@ -471,8 +458,13 @@ export async function requestPage(
   const { session } = hostLocals(res);
   const { request, viewer, lapsed } = loaded;
   let comments: CohostComment[];
+  let answer: CohostAnswer | undefined;
   try {
-    comments = await (await deps.store()).comments(request.id);
+    const store = await deps.store();
+    [comments, answer] = await Promise.all([
+      store.comments(request.id),
+      request.decisionNote ? store.answer(request.id) : undefined,
+    ]);
   } catch (error: unknown) {
     storeUnavailable(res, error);
     return;
@@ -547,20 +539,6 @@ export async function requestPage(
       <p>${status.text}</p>
       ${failure ? html`<p class="note attn">${failure}</p>` : ''} ${record}
       ${
-        request.note
-          ? html`<h2>
-                ${viewer === 'volunteer' ? 'Your note' : 'Note from the volunteer'}
-              </h2>
-              <p class="desc-text">${memberText(request.note)}</p>`
-          : ''
-      }
-      ${
-        request.decisionNote
-          ? html`<h2>Note from the host</h2>
-              <p class="desc-text">${memberText(request.decisionNote)}</p>`
-          : ''
-      }
-      ${
         action === ''
           ? ''
           : html`<h2>
@@ -568,7 +546,12 @@ export async function requestPage(
               </h2>
               ${action}`
       }
-      ${commentsSection(loaded, comments, session.csrfToken, given.comment)}
+      ${commentsSection(
+        loaded,
+        conversation(loaded, comments, answer, session),
+        session.csrfToken,
+        given.comment,
+      )}
       <p><a href="${localUrl(HOST_BASE)}">Back to home</a></p>
     </div>`,
   });

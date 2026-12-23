@@ -29,6 +29,7 @@ export interface CohostPageDeps {
       | 'get'
       | 'close'
       | 'comments'
+      | 'answer'
       | 'addComment'
       | 'claim'
       | 'finish'

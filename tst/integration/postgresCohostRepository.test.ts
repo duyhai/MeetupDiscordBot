@@ -715,6 +715,48 @@ const SAVED = { ...BASELINE, lastChange: '0' };
       expect(await repo.get(mine.id)).toEqual(mine);
     });
 
+    it('knows who answered and when, not who finished it or changed it last', async () => {
+      const other = '900';
+      const mine = await created();
+      expect(await repo.answer(mine.id)).toBeUndefined();
+      // Given back to waiting: that was no answer.
+      const early = await claimed(mine);
+      const again = await repo.finish(early.id, early.version, 'pending', {
+        note: null,
+      });
+      expect(await repo.answer(mine.id)).toBeUndefined();
+      const held = await claimed(again);
+      const hand = await repo.finish(held.id, held.version, 'needs_hand', {
+        failure: 'It broke',
+        note: 'Yes',
+      });
+      const answered = await repo.answer(mine.id);
+      expect(answered).toEqual({ by: HOST, at: held.updatedAt });
+      // Someone else's Retry, and leaving later, do not change the answer.
+      const retried = await repo.claim(
+        hand.id,
+        hand.version,
+        'accepting',
+        other,
+        LONG_AGO,
+      );
+      if (typeof retried === 'string') {
+        throw new Error(retried);
+      }
+      await leave(
+        await repo.finish(retried.id, retried.version, 'accepted', {}),
+        'removed',
+      );
+      expect(await repo.answer(mine.id)).toEqual(answered);
+
+      const theirs = await created({ memberId: BEN });
+      const no = await repo.close(theirs.id, 1, 'declined', other, 'No');
+      expect(await repo.answer(theirs.id)).toEqual({
+        by: other,
+        at: no?.updatedAt,
+      });
+    });
+
     it('keeps comments in order, on their own request', async () => {
       const [a, b] = [await created(), await created({ memberId: BEN })];
       const first = await repo.addComment(a.id, ANN, 'Sample Ann', 'Hi\nthere');
