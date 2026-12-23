@@ -202,9 +202,12 @@ header.site.with-nav nav.site .tabs{flex:1;min-width:0;flex-wrap:nowrap;max-widt
 scrollbar-width:none}
 header.site.with-nav nav.site .ico{display:none}
 /* Up to 1000px, beside the links, the account button is the initial and its caret, so five links always fit.
-   A header with no links (staff) has the room and keeps the name. */
+   A header with no links (staff) has the room and keeps the name down to 480px. */
 @media (max-width:999.98px){header.site.with-nav .acct>summary{gap:var(--s1);padding:3px var(--s2) 3px 3px}
 header.site.with-nav .acct .name{display:none}}
+/* On a phone no header has the room: the name would wrap the button under the group's name. */
+@media (max-width:479.98px){header.site .acct>summary{gap:var(--s1);padding:3px var(--s2) 3px 3px}
+header.site .acct .name{display:none}}
 @media (max-width:899.98px) and (min-width:800px){header.site.with-nav .bar{gap:var(--s2)}
 header.site.with-nav nav.site a{padding:0 var(--s2)}}
 @media (max-width:799.98px){header.site.with-nav .bar{min-height:52px}

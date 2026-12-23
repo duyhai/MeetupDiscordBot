@@ -397,9 +397,18 @@ describe('header follow-ups', () => {
 
   it('only the header with links drops the name, and it keeps the caret that says "menu"', () => {
     // A header with no links (staff) has the room: nothing hides its name or caret.
-    expect(css).not.toMatch(/header\.site \.acct \.name\{display:none/);
+    expect(css).not.toMatch(
+      /@media \(max-width:999\.98px\)\{[^@]*header\.site \.acct \.name\{display:none/,
+    );
     expect(css).not.toMatch(/\.acct>summary::after[^{]*\{display:none/);
     expect(css).toContain('header.site.with-nav .acct .name{display:none}');
+  });
+
+  it('on a phone every header shows the initial and the caret, so the button stays on the row of the group name', () => {
+    expect(css).toContain(
+      '@media (max-width:479.98px){header.site .acct>summary{gap:var(--s1);padding:3px var(--s2) 3px 3px}\n' +
+        'header.site .acct .name{display:none}}',
+    );
   });
 
   it('marks the closed button on a menu page with a ring in the text colour, not a tint', () => {
