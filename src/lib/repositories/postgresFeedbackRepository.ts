@@ -363,7 +363,6 @@ export class PostgresFeedbackRepository {
     return rows[0].saved ? 'saved' : 'stale';
   }
 
-  /** Everything asked about these people. Newest event first. */
   /**
    * How far the asks about one person are, newest event first, for their
    * own page. No answer, note or name leaves this method: only whether
@@ -415,6 +414,7 @@ export class PostgresFeedbackRepository {
     }));
   }
 
+  /** Everything asked about these people. Newest event first. */
   async about(memberIds: string[]): Promise<FeedbackAsk[]> {
     if (memberIds.length === 0) {
       return [];

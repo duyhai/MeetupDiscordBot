@@ -148,7 +148,8 @@ export function answeredLine(ask: FeedbackAsk, name: string): SafeHtml {
 
 /**
  * What feedback adds to Home, first on the page: a "Needs you" card with a
- * row per ask still to answer, and the thanks after one. '' with nothing
+ * row per ask still to answer, the thanks after one, and a quiet card for
+ * a note a host left them. '' with nothing
  * open or the flag Off. A failed read is said, and never breaks Home.
  */
 export async function feedbackHome(
@@ -196,19 +197,31 @@ export async function feedbackHome(
   const answered = open
     .filter((ask) => ask.answer !== null)
     .map((ask) => answeredLine(ask, nameOf(names, ask.aboutId)));
-  if (waiting.length === 0 && recent.length === 0) {
-    return html`${thanks}
-      <div class="card needs-answered">${answered}</div>`;
+  // A kind note is not a task: its own quiet card, after what needs them.
+  const noteCard =
+    recent.length === 0
+      ? ''
+      : html`<div class="card note-for-you">
+          <ul class="needs-list">
+            ${recent.map((note) => noteRow(note, names?.get(note.askedId)))}
+          </ul>
+        </div>`;
+  if (waiting.length === 0) {
+    return html`${thanks}${
+      answered.length === 0
+        ? ''
+        : html`<div class="card needs-answered">${answered}</div>`
+    }${noteCard}`;
   }
   return html`${thanks}
     <div class="card needs-you">
       <h2>Needs you</h2>
       <ul class="needs-list">
         ${waiting.map((ask) => feedbackRow(ask, names?.get(ask.aboutId)))}
-        ${recent.map((note) => noteRow(note, names?.get(note.askedId)))}
       </ul>
       ${answered}
-    </div>`;
+    </div>
+    ${noteCard}`;
 }
 
 interface Draft {
@@ -618,9 +631,15 @@ export function registerFeedbackPages(
           deps.now(),
         );
         if (result === 'saved' && firstNote) {
-          // Fire and forget: the answer is saved whatever Discord does.
-          deps
-            .tellNote(ask.aboutId, { id: ask.eventId, title: ask.eventTitle })
+          // Fire and forget: the answer is saved whatever Discord does,
+          // also when the sender throws before it returns a promise.
+          Promise.resolve()
+            .then(() =>
+              deps.tellNote(ask.aboutId, {
+                id: ask.eventId,
+                title: ask.eventTitle,
+              }),
+            )
             .catch((error: unknown) => {
               logger.warn(
                 `Note message not sent: ${error instanceof Error ? error.name : 'Error'}`,

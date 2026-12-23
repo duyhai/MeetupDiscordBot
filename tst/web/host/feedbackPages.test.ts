@@ -218,7 +218,10 @@ describe('a note left for you, on Home', () => {
     const { get } = await setup({ who, showPath: true, asks: [note()] });
     const res = await get('');
     const text = squash(res.text);
-    expect(text).toContain('Needs you');
+    // A kind note is not a task: its own card, not under "Needs you".
+    expect(text).not.toContain('Needs you');
+    expect(res.text).not.toContain('needs-you');
+    expect(res.text).toContain('class="card note-for-you"');
     expect(text).toContain('Sample Dee left you a note');
     expect(text).toContain('About Sample noodle night');
     expect(res.text).toMatch(
@@ -272,11 +275,26 @@ describe('a note left for you, on Home', () => {
     expect(text).not.toContain('Needs you');
   });
 
-  it('sits with the questions still to answer', async () => {
+  it('sits after the questions still to answer, outside their card', async () => {
     const { get } = await setup({ showPath: true, asks: [{}, note()] });
-    const text = squash((await get('')).text);
+    const { text } = await get('');
     expect(text.match(/Needs you/g)).toHaveLength(1);
-    expect(text).toContain('How did Sample Ben do as a co-host?');
+    const needs = text.indexOf('class="card needs-you"');
+    const own = text.indexOf('class="card note-for-you"');
+    expect(needs).toBeGreaterThan(-1);
+    expect(own).toBeGreaterThan(needs);
+    expect(text.indexOf('do as a co-host?')).toBeLessThan(own);
+    expect(text.indexOf('left you a note')).toBeGreaterThan(own);
+  });
+
+  it('shows with an answer that can still be changed', async () => {
+    const { get } = await setup({
+      showPath: true,
+      asks: [{ answer: 'yes', answeredAt: NOW }, note()],
+    });
+    const text = squash((await get('')).text);
+    expect(text).not.toContain('Needs you');
+    expect(text).toContain('You answered about Sample Ben .');
     expect(text).toContain('Sample Dee left you a note');
   });
 
@@ -343,6 +361,20 @@ describe('telling the co-host about a note', () => {
     expect(sent.headers.location).toContain('result=stale');
     expect(rows[0].sharedNote).toBeNull();
     expect(tellNote).not.toHaveBeenCalled();
+  });
+
+  it('still saves and thanks when the sender throws at once', async () => {
+    const { post, rows } = await setup({
+      deps: {
+        tellNote: () => {
+          throw new Error('not ready');
+        },
+      },
+    });
+    const sent = await post({ ...body, confirmed: '1' });
+    expect(sent.status).toBe(303);
+    expect(sent.headers.location).toBe('/host?feedback=saved');
+    expect(rows[0].sharedNote).toBe('SHARED words');
   });
 
   it('still saves and thanks when the message cannot be sent', async () => {

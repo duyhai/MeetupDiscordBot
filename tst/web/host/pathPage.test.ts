@@ -373,7 +373,7 @@ describe('step 4: your host tells us how it went', () => {
     );
     expect(text).toContain(WHO_SEES);
     expect(squash(text)).toContain(
-      'Only the leadership team. It helps them when they read your first request.',
+      'Only the leadership team, unless your host chooses to leave you a note. What leadership reads helps them with your first request.',
     );
   });
 
@@ -527,6 +527,25 @@ describe('a note from a host', () => {
       'Thanks for greeting &lt;b&gt;everyone&lt;/b&gt; at the door!',
     );
     expect(text).not.toContain('<b>everyone</b>');
+  });
+
+  it("reads only the signed-in person's step and notes, whatever the address says", async () => {
+    const feedback = vi.fn(async (_id: string) => ({ step: 'none' as const }));
+    const notes = vi.fn(async (_id: string) => []);
+    const { get } = await setup({ feedback, notes });
+    for (const path of [
+      '/path?member=999',
+      '/path?memberId=999&about=999&id=999',
+      '?member=999',
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      expect((await get(path)).status, path).toBe(200);
+    }
+    expect(feedback).toHaveBeenCalled();
+    expect(notes).toHaveBeenCalled();
+    [...feedback.mock.calls, ...notes.mock.calls].forEach(([id]) =>
+      expect(id).toBe('4242'),
+    );
   });
 
   it("says nothing when there is no note, and is not on Home's card", async () => {

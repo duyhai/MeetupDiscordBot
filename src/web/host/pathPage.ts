@@ -337,8 +337,8 @@ function whoSees(status: PathStatus): SafeHtml | '' {
     : html`<details class="path-who">
         <summary>Who sees what your host says?</summary>
         <p>
-          Only the leadership team. It helps them when they read your first
-          request.
+          Only the leadership team, unless your host chooses to leave you a
+          note. What leadership reads helps them with your first request.
         </p>
       </details>`;
 }

@@ -2,6 +2,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import {
+  COMFORTS,
   NewAsk,
   PostgresFeedbackRepository,
   ensureFeedbackSchema,
@@ -350,6 +351,39 @@ const ask = (over: Partial<NewAsk> = {}): NewAsk => ({
       ]);
       expect(JSON.stringify(notes)).not.toMatch(/support|PRIVATE/);
       expect(await repo.notesFor('5151')).toEqual([]);
+    });
+
+    it('gives the same notes and the same progress whatever the answer was', async () => {
+      const seen: { notes: unknown[]; progress: unknown[] }[] = [];
+      for (const [i, answer] of COMFORTS.entries()) {
+        const aboutId = `30${i}`;
+        // eslint-disable-next-line no-await-in-loop -- one person at a time
+        await repo.add([ask({ eventId: '900', aboutId })]);
+        // eslint-disable-next-line no-await-in-loop -- one person at a time
+        const [asked] = await repo.about([aboutId]);
+        // eslint-disable-next-line no-await-in-loop -- one person at a time
+        await repo.answer(
+          asked.id,
+          asked.askedId,
+          1,
+          { answer, privateNote: 'PRIVATE words', sharedNote: 'Thanks!' },
+          days(0),
+        );
+        seen.push({
+          // eslint-disable-next-line no-await-in-loop -- one person at a time
+          notes: await repo.notesFor(aboutId),
+          // eslint-disable-next-line no-await-in-loop -- one person at a time
+          progress: await repo.progressOf(aboutId),
+        });
+      }
+      expect(seen).toHaveLength(4);
+      expect(seen[0].notes).toHaveLength(1);
+      expect(seen[0].notes[0]).toMatchObject({ sharedNote: 'Thanks!' });
+      expect(seen[0].progress).toEqual([
+        expect.objectContaining({ answered: true }),
+      ]);
+      // "They didn't come" reads exactly as "Yes" does.
+      seen.forEach((one) => expect(one).toEqual(seen[0]));
     });
 
     it('lists what was asked about people, newest event first', async () => {
