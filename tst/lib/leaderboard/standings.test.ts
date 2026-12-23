@@ -60,8 +60,10 @@ describe('countsByMonth', () => {
     const byHost = eventsByHost(events);
     byHost.forEach((hostEvents) => streaksOf(hostEvents, '2026-12-31'));
     expect(byMonth.size).toBe(120);
-    // 12,000 events: well under a second even on a slow dyno (measured ~30 ms).
-    expect(performance.now() - started).toBeLessThan(1000);
+    // 12,000 events take about 30 ms. The budget is 100 times that: a busy
+    // CI machine has taken 1.25 s, while a pass that grew with the square of
+    // the events would take minutes.
+    expect(performance.now() - started).toBeLessThan(3000);
   });
 });
 

@@ -12,10 +12,13 @@ import { LeaderboardStore } from '../../../src/lib/repositories/postgresLeaderbo
 import { SnapshotRun } from '../../../src/lib/repositories/postgresSnapshotRepository.js';
 import { createHostRouter } from '../../../src/web/host/hostRouter.js';
 import {
+  ALL_HOSTS_PATH,
+  LEADERBOARD_SCRIPT,
   leaderboardMonth,
   registerLeaderboardPage,
   shortList,
 } from '../../../src/web/host/leaderboardPage.js';
+import { STYLE } from '../../../src/web/pages.js';
 import { clientFor, listen } from '../../setup/loopbackServer.js';
 import {
   DISCORD_USER,
@@ -616,6 +619,131 @@ describe('host leaderboard', () => {
       .get('/host/leaderboard?view=all')
       .set('Cookie', named.sid);
     expect(res.text).not.toContain('host names appear after');
+  });
+
+  describe('the "All N hosts" fold and the one-line phone rows', () => {
+    // 20 hosts with 20 down to 1 events; the viewer (4242) is 12th.
+    const twenty = () => {
+      const many: LeaderboardEvent[] = [];
+      for (let h = 0; h < 20; h += 1) {
+        const id = h === 11 ? '4242' : String(100 + h);
+        for (let n = 0; n < 20 - h; n += 1) {
+          many.push(ev(`2026-0${1 + (n % 9)}-1${n % 9}`, [id]));
+        }
+      }
+      return many;
+    };
+
+    it('serves every row alone at the address the script fetches', async () => {
+      const { req, sid } = await app(
+        fakeStore(twenty(), { ...NAMES, '100': HOSTILE }),
+      );
+      const res = await req.get('/host/leaderboard/hosts').set('Cookie', sid);
+      expect(res.status).toBe(200);
+      expect(res.type).toBe('text/html');
+      // The table and nothing else: the script checks this very start.
+      expect(
+        res.text.trim().startsWith('<table class="stack leaderboard">'),
+      ).toBe(true);
+      expect(res.text.trim().endsWith('</table>')).toBe(true);
+      expect(res.text).not.toContain('<html');
+      expect(rowsOf(res.text)).toHaveLength(20);
+      expect(res.text).not.toContain('gap-row');
+      expect(res.text).toContain('class="you-row"');
+      expect(res.text).not.toContain('<script>alert(1)');
+      expect(LEADERBOARD_SCRIPT.value).toContain(
+        `fetch('/host${ALL_HOSTS_PATH}'`,
+      );
+      expect(LEADERBOARD_SCRIPT.value).toContain(
+        `indexOf('<table class="stack leaderboard"')!==0`,
+      );
+    });
+
+    it('is not for the signed-out, and an outage is a plain 503', async () => {
+      const { req, sid } = await app(fakeStore(twenty(), NAMES));
+      const out = await req.get('/host/leaderboard/hosts');
+      expect(out.status).toBe(302);
+      const broken = fakeStore(twenty(), NAMES);
+      broken.hostedEvents = vi.fn().mockRejectedValue(new Error('pg down'));
+      const down = await app(broken);
+      const res = await down.req
+        .get('/host/leaderboard/hosts')
+        .set('Cookie', down.sid);
+      expect(res.status).toBe(503);
+      expect(res.text).toBe('Unavailable');
+      const early = await app(fakeStore(twenty(), NAMES), {
+        snapshot: async () => ({
+          hasFinishedFull: async () => false,
+          lastFinishedRun: async () => undefined,
+          lastCompleteListing: async () => undefined,
+        }),
+      });
+      const notYet = await early.req
+        .get('/host/leaderboard/hosts')
+        .set('Cookie', early.sid);
+      expect(notYet.status).toBe(503);
+      expect(sid).toBeTruthy();
+    });
+
+    it('both views carry the script, and the link it turns into the fold', async () => {
+      const { req, sid } = await app(fakeStore(twenty(), NAMES));
+      const all = await req
+        .get('/host/leaderboard?view=all')
+        .set('Cookie', sid);
+      const month = await req.get('/host/leaderboard').set('Cookie', sid);
+      expect(all.text).toContain(LEADERBOARD_SCRIPT.value);
+      expect(month.text).toContain(LEADERBOARD_SCRIPT.value);
+      // The script finds the link by this ending and the fold's words by
+      // dropping "Show": without scripting the link works as before.
+      expect(all.text).toMatch(/hosts=all"\s*>Show all 20 hosts</);
+      expect(LEADERBOARD_SCRIPT.value).toContain('a[href$="hosts=all"]');
+    });
+
+    it.each(['/host/leaderboard?view=all', '/host/leaderboard?month=2026-10'])(
+      'each row of %s has a button for its details, named for the host',
+      async (path) => {
+        const { req, sid } = await app(
+          fakeStore(EVENTS, { ...NAMES, '1': HOSTILE }),
+        );
+        const res = await req.get(path).set('Cookie', sid);
+        const rows = /<tbody>([\s\S]*?)<\/tbody>/.exec(res.text)?.[1] ?? '';
+        const buttons = rows.match(
+          /<button type="button" class="row-more" aria-expanded="false">/g,
+        );
+        expect(buttons).toHaveLength(rowsOf(res.text).length);
+        expect(rows.replace(/\s+/g, ' ')).toContain(
+          'Medals and streaks for <bdi>Cy</bdi>',
+        );
+        expect(rows).not.toContain('<script>alert(1)');
+        // What a phone folds away: medals and streaks, never the three it shows.
+        expect(rows).toMatch(/<td class="c-detail" data-label="Streaks">/);
+        expect(rows).toMatch(/<td class="c-place" data-label="Place">/);
+        expect(rows).toMatch(/<td class="c-events" data-label="Events">/);
+      },
+    );
+
+    it('the styles: one line only on a phone with scripting; the button hidden elsewhere', () => {
+      const css = STYLE.value;
+      expect(css).toContain(
+        'table.leaderboard .c-more,details.all-hosts.phone-only{display:none}',
+      );
+      const phone =
+        /@media \(max-width:639\.98px\) and \(scripting:enabled\)\{([\s\S]*?)\}\}/.exec(
+          css,
+        )?.[1] ?? '';
+      expect(phone).toContain(
+        'table.leaderboard:not(.award-board) td.c-detail{display:none',
+      );
+      expect(phone).toContain(
+        'table.leaderboard:not(.award-board) tr.open td.c-detail{display:block}',
+      );
+      expect(phone).toContain(
+        'table.leaderboard:not(.award-board) td.c-more{display:block}',
+      );
+      expect(phone).toContain(
+        '.row-more{display:grid;place-items:center;width:var(--tap);height:var(--tap)',
+      );
+    });
   });
 
   it('the Hall of fame table: the short list, a gap row, the viewer marked, and Show all / back', async () => {
