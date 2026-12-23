@@ -1,0 +1,53 @@
+import type { Preview } from '@storybook/html-vite';
+
+const preview: Preview = {
+  parameters: {
+    layout: 'fullscreen',
+    viewport: {
+      options: {
+        phone: {
+          name: 'Phone 390',
+          styles: { width: '390px', height: '844px' },
+          type: 'mobile',
+        },
+        desktop: {
+          name: 'Desktop 1280',
+          styles: { width: '1280px', height: '900px' },
+          type: 'desktop',
+        },
+      },
+    },
+  },
+  globalTypes: {
+    theme: {
+      description: 'Light or dark, as the visitor saved it',
+      toolbar: {
+        title: 'Theme',
+        icon: 'mirror',
+        items: ['light', 'dark'],
+        dynamicTitle: true,
+      },
+    },
+    palette: {
+      description: 'The four styles',
+      toolbar: {
+        title: 'Style',
+        icon: 'paintbrush',
+        items: [
+          { value: 'night', title: 'Night market' },
+          { value: 'paper', title: 'Paper' },
+          { value: 'potluck', title: 'Potluck' },
+          { value: 'quiet', title: 'Quiet' },
+        ],
+        dynamicTitle: true,
+      },
+    },
+  },
+  initialGlobals: {
+    theme: 'light',
+    palette: 'night',
+    viewport: { value: 'desktop', isRotated: false },
+  },
+};
+
+export default preview;
