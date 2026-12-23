@@ -59,7 +59,8 @@ describe('the signed-in name', () => {
       }),
     );
     expect(header).toMatch(
-      /<span\s*>Signed in as\s+<strong\s*><bdi>Robin &lt;i&gt;Example&lt;\/i&gt;<\/bdi><\/strong\s*><\/span\s*>/,
+      // eslint-disable-next-line @stylistic/max-len -- one pattern, one line
+      /<span\s*><span class="sr-only">Signed in as <\/span\s*><strong\s*><bdi>Robin &lt;i&gt;Example&lt;\/i&gt;<\/bdi><\/strong\s*><\/span\s*>/,
     );
   });
 });
@@ -173,7 +174,7 @@ describe('host header badges', () => {
 
 describe('staff header', () => {
   const HOST_BUTTON =
-    /<a\s+class="button ghost"\s+href="\/host"\s*>\s*Host dashboard\s*<\/a\s*>/;
+    /<a\s+class="item"\s+href="\/host"\s*>\s*Host dashboard\s*<\/a\s*>/;
 
   async function staffApp(roleIds: string[]) {
     let clock = 0;

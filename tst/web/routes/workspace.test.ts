@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ACCOUNT_MENU_SCRIPT } from '../../../src/web/accountMenu.js';
 import { THEME_SCRIPT } from '../../../src/web/theme.js';
 
 import { Period } from '../../../src/lib/reports/period.js';
@@ -328,11 +329,12 @@ describe('GET /dashboard/no-shows/:period (month cards)', () => {
     const scripts = [
       ...res.text.matchAll(/<script nonce="[^"]+">([\s\S]*?)<\/script>/g),
     ];
-    // The theme script in <head>, then the page's own.
-    expect(scripts).toHaveLength(2);
+    // The theme script in <head>, then the page's own and the account menu's.
+    expect(scripts).toHaveLength(3);
+    expect(scripts[2][1]).toBe(ACCOUNT_MENU_SCRIPT.value);
     expect(scripts[0][1]).toBe(THEME_SCRIPT.value);
     expect(scripts[1][1]).toBe(KIT_SCRIPT.value);
-    expect(res.raw.match(/<script/g)).toHaveLength(2);
+    expect(res.raw.match(/<script/g)).toHaveLength(3);
     // No message text in any attribute or script.
     expect(res.text).not.toMatch(/data-text=/);
     for (const [, body] of scripts) {

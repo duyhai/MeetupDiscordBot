@@ -99,7 +99,7 @@ describe('host home', () => {
     // Nov 4 has an event, so the first quiet day after today is Nov 5.
     expect(res.text).not.toContain('Wed, Nov 4</li>');
     expect(res.text).toContain('Thu, Nov 5');
-    expect(res.text).toContain('aria-current="page">Home');
+    expect(res.text).toMatch(/aria-current="page"\s*><svg[^]*?<\/svg>Home/);
     // Type, and each half of Date, keep to one line on desktop; Event is the
     // column that wraps.
     expect(res.text).toContain("Events you're hosting</h2>");

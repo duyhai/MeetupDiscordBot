@@ -799,7 +799,7 @@ describe('Verify on Discord: joining the server and running Verify', () => {
   };
   const expectLeaderHeader = (text: string) => {
     const header = text.slice(0, text.indexOf('</header>'));
-    expect(header).toContain('Leadership dashboard');
+    expect(header).toContain('Staff dashboard');
     expect(header).toContain('<span class="badge ok">Leadership</span>');
   };
 

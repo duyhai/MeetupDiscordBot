@@ -1,5 +1,6 @@
 import { Logger } from 'tslog';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ACCOUNT_MENU_SCRIPT } from '../../../src/web/accountMenu.js';
 import { THEME_SCRIPT } from '../../../src/web/theme.js';
 
 import { formatHallOfFamePost } from '../../../src/lib/helpers/hallOfFame.js';
@@ -114,8 +115,11 @@ describe('Hall of Fame month page', () => {
     const scripts = [
       ...res.text.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/g),
     ];
-    // The theme script in <head>, then the page's own; both nonce'd.
-    expect(scripts).toHaveLength(2);
+    // The theme script in <head>, then the page's own and the account
+    // menu's; all nonce'd.
+    expect(scripts).toHaveLength(3);
+    expect(scripts[2][1]).toBe(scripts[0][1]);
+    expect(scripts[2][2]).toBe(ACCOUNT_MENU_SCRIPT.value);
     expect(scripts[0][2]).toBe(THEME_SCRIPT.value);
     expect(scripts[0][1]).toMatch(/^ nonce="[^"]+"$/);
     expect(scripts[1][1]).toMatch(/^ nonce="[^"]+"$/);
