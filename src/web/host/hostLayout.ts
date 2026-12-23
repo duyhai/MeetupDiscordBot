@@ -14,7 +14,7 @@ import { icon } from '../ui/icons.js';
 import { THEME_SCRIPT, themeToggle as themeToggleMarkup } from '../theme.js';
 import { CALENDAR_VIEW_SCRIPT } from './hostScripts.js';
 import { HOST_BASE, HostRole } from './hostSession.js';
-import { safeReturnPath } from './returnTo.js';
+import { isPayPath, safeReturnPath } from './returnTo.js';
 
 /** The host site's pages, in order. Links and labels are fixed. */
 const HOST_NAV_ITEMS = [
@@ -221,8 +221,25 @@ export function hostLoginPage(
   /** Where the sign-in should end; anything safeReturnPath refuses is dropped. */
   next?: string,
 ): string {
+  const safeNext = safeReturnPath(next);
   const start = (provider: 'discord' | 'meetup') =>
-    pageLink(`/host/auth/${provider}/start`, { next: safeReturnPath(next) });
+    pageLink(`/host/auth/${provider}/start`, { next: safeNext });
+  // From a pay link: someone paying for an event, who may never have
+  // hosted and is known by their Meetup account only.
+  if (safeNext !== undefined && isPayPath(safeNext)) {
+    return hostLayout({
+      title: 'Sign in',
+      nonce,
+      body: html`<div class="card">
+        <h1>Sign in</h1>
+        <p>Sign in with Meetup to see how to pay for this event.</p>
+        ${notice ? html`<p class="note">${notice}</p>` : ''}
+        <div class="actions">
+          <a class="button" href="${start('meetup')}">Sign in with Meetup</a>
+        </div>
+      </div>`,
+    });
+  }
   return hostLayout({
     title: 'Sign in',
     nonce,

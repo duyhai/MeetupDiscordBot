@@ -154,14 +154,27 @@ export const MEMBER_PATHS: readonly string[] = [
  * only. Home redirects to the landing page; every other path is a host's or
  * a member's and answers 403.
  */
-export const ATTENDEE_PATHS: readonly string[] = ['/attendee', '/logout'];
+export const ATTENDEE_ROUTES: ReadonlyArray<{
+  method: 'GET' | 'POST';
+  path: string;
+}> = [
+  { method: 'GET', path: '/attendee' },
+  { method: 'POST', path: '/logout' },
+];
+/** The same, as paths. A path is theirs by its one method only. */
+export const ATTENDEE_PATHS: readonly string[] = ATTENDEE_ROUTES.map(
+  (route) => route.path,
+);
 
 /**
  * Whether a Meetup member the host dashboard refuses may hold an attendee
  * session, having signed in from this pay path. The router's whole
  * knowledge of who may be an attendee: flags, fees and whichever RSVP
  * source backs them (Meetup today, our own site later) sit behind it.
- * Asked once, at sign-in. Rejecting is "no".
+ * Asked at sign-in, and again at every 10-minute re-check, so a "no" (the
+ * flag turned off, a name taken off a list) ends the session. Rejecting
+ * means it cannot tell: nobody is admitted at sign-in, and a session
+ * already held waits (503) rather than ends.
  */
 export type AttendeeAdmission = (
   meetupMemberId: string,
@@ -542,7 +555,10 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     if (next === undefined) {
       return home;
     }
-    if (role === 'host' || isPayPath(next)) {
+    // A pay address is an attendee's (they were admitted for it) and a
+    // host's (any host page). A member's gate would refuse it, so a member
+    // goes Home until pay pages exist outside the gate.
+    if (role === 'host' || (role === 'attendee' && isPayPath(next))) {
       return next;
     }
     const path = next.split('?')[0].slice(HOST_BASE.length) || '/';
@@ -616,6 +632,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
             role: 'attendee',
             staffRoles: [],
             via: 'meetup',
+            payPath: next,
           });
           setSessionCookie(res, sid);
           // One log line, the id only. No post to the staff audit channel
@@ -1609,12 +1626,41 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
         fail(res, 403);
         return;
       }
-      // An attendee still refused stays an attendee, checked again in ten
-      // minutes; one who has become a member or host is upgraded in place.
+      // An attendee still refused is asked about again: admitted, they
+      // stay an attendee for ten more minutes; not any more (the flag
+      // turned off, off the list), this session ends. An admission that
+      // cannot answer is an outage, as above. One who has become a member
+      // or host is upgraded in place.
+      if (outcome.kind === 'refused') {
+        let admitted: boolean;
+        try {
+          admitted =
+            deps.attendees !== undefined &&
+            session.payPath !== undefined &&
+            (await deps.attendees(session.userId, session.payPath)) === true;
+        } catch (error: unknown) {
+          logger.warn(
+            `Attendee admission re-check failed: ${error instanceof Error ? error.name : 'Error'}`,
+          );
+          fail(res, 503);
+          return;
+        }
+        if (!admitted) {
+          await store.destroy(sid);
+          res.append('Set-Cookie', clearCookie(HOST_SESSION_COOKIE, HOST_BASE));
+          logger.info(
+            `Attendee session ended: Meetup member ${session.userId} is no longer admitted`,
+          );
+          fail(res, 403);
+          return;
+        }
+      }
       const patch =
         outcome.kind === 'refused'
           ? {}
           : {
+              // No longer an attendee: the pay address goes with the role.
+              payPath: undefined,
               ...roleOf(outcome),
               discordUserId: DISCORD_ID.test(outcome.discordUserId ?? '')
                 ? outcome.discordUserId
@@ -1699,7 +1745,14 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       fail(res, 404);
       return;
     }
-    if (!ATTENDEE_PATHS.includes(req.path)) {
+    // Method and path together: sign-out is theirs as a POST and the
+    // landing page as a GET, and neither by any other method.
+    const method = req.method === 'HEAD' ? 'GET' : req.method;
+    if (
+      !ATTENDEE_ROUTES.some(
+        (route) => route.method === method && route.path === req.path,
+      )
+    ) {
       fail(res, 403);
       return;
     }

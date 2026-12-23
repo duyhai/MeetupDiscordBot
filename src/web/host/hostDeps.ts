@@ -49,9 +49,12 @@ import { AttendeeAdmission, createHostRouter } from './hostRouter.js';
 import { registerCreatePages } from './createPage.js';
 import { PathPageDeps, pathCard, registerPathPages } from './pathPage.js';
 import {
-  FeatureService,
+  FLAG_DEADLINE_MS,
   productionFeatures,
 } from '../../lib/features/service.js';
+import { PostgresFeatureFlagRepository } from '../../lib/repositories/postgresFeatureFlagRepository.js';
+import { withDeadline } from '../../util/deadline.js';
+import { isPayPath } from './returnTo.js';
 import { attendedCount } from '../../lib/hostingPath/progress.js';
 import { PostgresHostingPathRepository } from '../../lib/repositories/postgresHostingPathRepository.js';
 import {
@@ -312,18 +315,41 @@ export function hostPagesFromEnv(
 }
 
 /**
- * Who may hold an attendee session, for now: the people the event-fees flag
- * includes, asked as a plain member (leadership never comes from a sign-in
- * the host dashboard refused). With the flag off it is nobody, and every
- * sign-in is as it was. The pay page adds its own checks when it is built
- * (a fee at that address, a live RSVP); a later RSVP source of our own
- * replaces this function, not the router.
+ * While this is true, an attendee session is only for people on the beta
+ * testers list, with the event-fees flag at Beta. Not by percentage and not
+ * at Everyone: until a pay address is checked for a real fee and a live
+ * RSVP, the flag alone would hand a session to any Meetup account that
+ * asks. The pay page's PR (event fees PR B, plan Task B5) replaces this
+ * clamp with those checks and removes the constant.
+ */
+export const ATTENDEES_TESTERS_ONLY = true;
+
+/**
+ * Who may hold an attendee session, for now: see ATTENDEES_TESTERS_ONLY.
+ * The flag and the list are read fresh each time (a sign-in, or a session's
+ * 10-minute re-check), so turning the flag off or taking a name off the
+ * list ends that person's attendee session within ten minutes. Rejects when
+ * the store cannot answer in time: the router then admits nobody new and
+ * keeps sessions waiting. A later RSVP source of our own replaces this
+ * function, not the router.
  */
 export function attendeeAdmission(
-  features: Pick<FeatureService, 'enabled'>,
+  flags: () => Promise<Pick<PostgresFeatureFlagRepository, 'get' | 'isTester'>>,
+  deadlineMs: number = FLAG_DEADLINE_MS,
 ): AttendeeAdmission {
-  return (meetupMemberId) =>
-    features.enabled('event-fees', { meetupMemberId, leadership: false });
+  return async (meetupMemberId, payPath) => {
+    if (!isPayPath(payPath)) {
+      return false;
+    }
+    return withDeadline(deadlineMs, async () => {
+      const store = await flags();
+      const { stage } = await store.get('event-fees');
+      if (ATTENDEES_TESTERS_ONLY && stage !== 'beta') {
+        return false;
+      }
+      return store.isTester(meetupMemberId);
+    });
+  };
 }
 
 /** Shares DASHBOARD_SESSION_SECRET with the staff dashboard (separate MAC domains). */
@@ -357,7 +383,9 @@ export function hostRouterFromEnv(
     allowedOrigins: APP_ORIGINS,
     requireHttps: dashboardOrigin().startsWith('https://'),
     audit: auditActivity,
-    attendees: attendeeAdmission(productionFeatures()),
+    attendees: attendeeAdmission(() =>
+      PostgresFeatureFlagRepository.instance(),
+    ),
     alert: alertVia(() => discordClient),
     // The same store Verify writes and resolveHost reads.
     members: () => ApplicationMemberRepository(),

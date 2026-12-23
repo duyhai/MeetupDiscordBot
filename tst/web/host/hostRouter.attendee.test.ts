@@ -141,6 +141,8 @@ describe('admission as an attendee', () => {
         discordUserId: null,
         via: 'meetup',
         staffRoles: [],
+        // Kept, so the re-check can ask admission again for the same link.
+        payPath: PAY,
       }),
     ]);
     // Back where they started.
@@ -409,8 +411,142 @@ describe('what an attendee session reaches', () => {
       }),
     );
     expect(got).toEqual(paths.map((path) => `${path} → 403`));
-    // Sign-out is theirs, as a POST; a GET finds nothing, as for a host.
-    expect((await req.get('/host/logout').set('Cookie', sid)).status).toBe(404);
+  });
+
+  it('their two addresses are theirs by one method each: every other method is refused before any page code', async () => {
+    // Page modules add middleware of their own (the hosting path reads a
+    // flag for whoever passes): nothing of the kind may run for a method
+    // the attendee was never given.
+    const reached = vi.fn();
+    const { req, sid, csrf, cache } = await asAttendee({
+      actionLimiter: new FixedWindowLimiter(1000, 60_000),
+      pages: (router) => {
+        router.use((r, _res, next) => {
+          reached(`${r.method} ${r.path}`);
+          next();
+        });
+      },
+    });
+    const send =
+      (method: 'get' | 'post' | 'put' | 'patch' | 'delete') =>
+      async (path: string) => {
+        const call = req[method](`/host${path}`).set('Cookie', sid);
+        const res =
+          method === 'get'
+            ? await call
+            : await call
+                .set('Origin', ORIGIN)
+                .set('X-CSRF-Token', csrf)
+                .type('form')
+                .send({ _csrf: csrf });
+        return `${method} ${path} → ${res.status}`;
+      };
+    expect(
+      await Promise.all([
+        send('get')('/logout'),
+        send('put')('/logout'),
+        send('patch')('/logout'),
+        send('delete')('/logout'),
+        send('post')('/attendee'),
+        send('put')('/attendee'),
+        send('patch')('/attendee'),
+        send('delete')('/attendee'),
+        send('post')('/'),
+        send('put')('/'),
+        send('post')('/pay/k3x9mm'),
+        send('delete')('/pay/k3x9mm'),
+      ]),
+    ).toEqual([
+      'get /logout → 403',
+      'put /logout → 403',
+      'patch /logout → 403',
+      'delete /logout → 403',
+      'post /attendee → 403',
+      'put /attendee → 403',
+      'patch /attendee → 403',
+      'delete /attendee → 403',
+      'post / → 403',
+      'put / → 403',
+      'post /pay/k3x9mm → 403',
+      'delete /pay/k3x9mm → 403',
+    ]);
+    // The ones that are theirs answer before the pages too.
+    expect((await req.get('/host/attendee').set('Cookie', sid)).status).toBe(
+      200,
+    );
+    expect((await req.head('/host/attendee').set('Cookie', sid)).status).toBe(
+      200,
+    );
+    expect((await req.get('/host').set('Cookie', sid)).status).toBe(303);
+    expect((await req.get(PAY).set('Cookie', sid)).status).toBe(404);
+    expect(reached).not.toHaveBeenCalled();
+    // And nothing above signed them out.
+    expect(sessionsIn(cache)).toHaveLength(1);
+  });
+
+  it('a hostile name is shown as text, and cannot reorder the page', async () => {
+    const name = '<script>alert(1)</script>\u202Egnp.exe"><img src=x>';
+    const { req, sid } = await asAttendee({
+      meetup: {
+        buildAuthUrl: (state: string) =>
+          `https://secure.meetup.com/oauth2/authorize?state=${state}`,
+        exchangeCode: vi.fn().mockResolvedValue({
+          accessToken: 'meetup-access',
+          refreshToken: 'meetup-refresh',
+          expiresAt: Date.now() + 60 * 60 * 1000,
+        }),
+        fetchSelf: vi.fn().mockResolvedValue({ id: MEETUP_SELF.id, name }),
+      },
+    });
+    const res = await req.get('/host/attendee').set('Cookie', sid);
+    expect(res.status).toBe(200);
+    expect(res.text).not.toContain('<script>alert');
+    expect(res.text).not.toContain('<img src=x>');
+    expect(res.text).toContain(
+      '<strong><bdi>&lt;script&gt;alert(1)&lt;/script&gt;\u202Egnp.exe&quot;&gt;&lt;img src=x&gt;</bdi></strong>',
+    );
+  });
+
+  it.each(['0', '-1', '042', 'abc', '42; DROP', '4242\n', '9'.repeat(21), ''])(
+    'a Meetup id of the wrong shape (%j) is never admitted, and admission is never asked',
+    async (id) => {
+      const { req, cache, attendees } = await attendeeApp({
+        meetup: {
+          buildAuthUrl: (state: string) =>
+            `https://secure.meetup.com/oauth2/authorize?state=${state}`,
+          exchangeCode: vi.fn().mockResolvedValue({
+            accessToken: 'a',
+            refreshToken: 'r',
+            expiresAt: Date.now() + 60 * 60 * 1000,
+          }),
+          fetchSelf: vi.fn().mockResolvedValue({ id, name: 'Sample' }),
+        },
+      });
+      const { done, sid } = await meetupSignIn(req, PAY);
+      expect(done.status).toBe(403);
+      expect(sid).toBeUndefined();
+      expect(sessionsIn(cache)).toEqual([]);
+      expect(attendees).not.toHaveBeenCalled();
+    },
+  );
+
+  it('a stored attendee session without a real pay address is not a session', async () => {
+    for (const payPath of ['/host/calendar', '//evil.example', 42]) {
+      // eslint-disable-next-line no-await-in-loop
+      const { req, sid, cache } = await asAttendee();
+      for (const [key, raw] of cache.values) {
+        if (key.startsWith('host-session-')) {
+          cache.values.set(
+            key,
+            JSON.stringify({ ...(JSON.parse(raw) as object), payPath }),
+          );
+        }
+      }
+      expect(
+        // eslint-disable-next-line no-await-in-loop
+        (await req.get('/host/attendee').set('Cookie', sid)).status,
+      ).toBe(302);
+    }
   });
 
   it('a refused page reads as the host-only page and echoes nothing', async () => {
@@ -677,15 +813,18 @@ describe('the 10-minute re-check', () => {
       key.startsWith('host-user-valid-after-'),
     );
 
-  it('keeps an attendee who is still not linked', async () => {
-    const { req, sid, cache, resolve, deps, advance, meetupTokens } =
+  it('keeps an attendee who is still not linked and still admitted, asking admission again', async () => {
+    const { req, sid, cache, resolve, deps, advance, attendees } =
       await clocked();
     advance(TEN_MIN);
     resolve.mockClear();
-    meetupTokens.forget.mockClear();
+    attendees.mockClear();
     const res = await req.get('/host/attendee').set('Cookie', sid);
     expect(res.status).toBe(200);
     expect(resolve).toHaveBeenCalledWith({ meetupMemberId: MEETUP_SELF.id });
+    // For the same pay link they signed in from.
+    expect(attendees).toHaveBeenCalledTimes(1);
+    expect(attendees).toHaveBeenCalledWith(MEETUP_SELF.id, PAY);
     expect(revoked(cache)).toEqual([]);
     expect(sessionsIn(cache)).toEqual([
       expect.objectContaining({ role: 'attendee', roleCheckedAt: TEN_MIN }),
@@ -782,12 +921,114 @@ describe('the 10-minute re-check', () => {
     ]);
   });
 
-  it('never asks attendees() again: admission is decided at sign-in', async () => {
-    const { req, sid, attendees, advance } = await clocked();
-    attendees.mockClear();
+  it('ends the session when admission now says no (flag off, or off the testers list)', async () => {
+    const { req, sid, cache, attendees, advance, deps } = await clocked();
+    // Still theirs inside the ten minutes, whatever the flag says.
+    attendees.mockResolvedValue(false);
+    expect((await req.get('/host/attendee').set('Cookie', sid)).status).toBe(
+      200,
+    );
     advance(TEN_MIN);
-    await req.get('/host/attendee').set('Cookie', sid);
+    const res = await req.get('/host/attendee').set('Cookie', sid);
+    expect(res.status).toBe(403);
+    expect(
+      (res.headers['set-cookie'] as unknown as string[]).join('\n'),
+    ).toMatch(/host_sid=; Path=\/host; .*Max-Age=0/);
+    expect(sessionsIn(cache)).toEqual([]);
+    // Gone for good, not just for that request.
+    attendees.mockResolvedValue(true);
+    expect(
+      locationOf(await req.get('/host/attendee').set('Cookie', sid)).pathname,
+    ).toBe('/host/login');
+    // Only this session: nothing is posted, and no one else's is touched.
+    expect(revoked(cache)).toEqual([]);
+    expect(deps.audit).not.toHaveBeenCalled();
+  });
+
+  it('an admission outage keeps the session and answers 503, then checks again', async () => {
+    const { req, sid, cache, attendees, advance } = await clocked();
+    attendees.mockRejectedValue(new Error('flags down'));
+    advance(TEN_MIN);
+    expect((await req.get('/host/attendee').set('Cookie', sid)).status).toBe(
+      503,
+    );
+    expect(sessionsIn(cache)).toEqual([
+      expect.objectContaining({ role: 'attendee', roleCheckedAt: 0 }),
+    ]);
+    // Not marked as checked: the next request asks again.
+    attendees.mockResolvedValue(true);
+    expect((await req.get('/host/attendee').set('Cookie', sid)).status).toBe(
+      200,
+    );
+  });
+
+  it('an attendee who became a member or host is upgraded without asking admission', async () => {
+    const { req, sid, resolve, attendees, advance } = await clocked();
+    resolve.mockResolvedValue(MEMBER);
+    attendees.mockClear();
+    attendees.mockResolvedValue(false);
+    advance(TEN_MIN);
+    expect((await req.get('/host/wrapped').set('Cookie', sid)).status).toBe(
+      200,
+    );
     expect(attendees).not.toHaveBeenCalled();
+  });
+
+  it('a host re-check and an attendee re-check for the same person at the same moment do not share an answer', async () => {
+    // One person, two sessions: an attendee session from last week, and a
+    // host session since. Both come due together and the check now refuses.
+    let now = 0;
+    const resolve = vi.fn().mockResolvedValue(NOT_LINKED);
+    const attendees = vi.fn().mockResolvedValue(true);
+    const { req, cache } = await makeHostApp({
+      now: () => now,
+      resolve,
+      attendees,
+      pages: echoPages,
+    });
+    const attendee = (await meetupSignIn(req, PAY)).sid ?? '';
+    resolve.mockResolvedValue(HOST);
+    const host = (await meetupSignIn(req)).sid ?? '';
+    expect(
+      sessionsIn(cache)
+        .map((s) => s.role)
+        .sort(),
+    ).toEqual(['attendee', 'host']);
+    now = TEN_MIN;
+    let release: (r: HostResolution) => void = () => undefined;
+    resolve.mockReset();
+    resolve.mockImplementation(
+      () =>
+        new Promise<HostResolution>((done) => {
+          const earlier = release;
+          release = (r) => {
+            earlier(r);
+            done(r);
+          };
+        }),
+    );
+    // The attendee's check is in flight first; the host's must not ride it.
+    const asAttendeeNow = req.get('/host/attendee').set('Cookie', attendee);
+    const first = asAttendeeNow.then((r) => r.status);
+    await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
+    const second = req
+      .get('/host')
+      .set('Cookie', host)
+      .then((r) => r.status);
+    await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(2));
+    release(NOT_LINKED);
+    expect(await second).toBe(403);
+    await first;
+    // The host's refusal revoked every session of that person.
+    expect(revoked(cache)).toEqual([`host-user-valid-after-${MEETUP_SELF.id}`]);
+    now += 1;
+    expect(
+      locationOf(await req.get('/host').set('Cookie', host)).pathname,
+    ).toBe('/host/login');
+    expect(
+      locationOf(await req.get('/host/attendee').set('Cookie', attendee))
+        .pathname,
+    ).toBe('/host/login');
   });
 
   it.each([

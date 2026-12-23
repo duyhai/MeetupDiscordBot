@@ -175,6 +175,32 @@ describe('the login page', () => {
     );
   });
 
+  it('from a pay link it speaks to someone paying, and offers Meetup only', async () => {
+    const { req } = await app();
+    const res = await req.get('/host/login?next=%2Fhost%2Fpay%2Fk3x9mm');
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('<h1>Sign in</h1>');
+    expect(res.text).toContain(
+      'Sign in with Meetup to see how to pay for this event.',
+    );
+    expect(res.text).toContain(
+      'href="/host/auth/meetup/start?next=%2Fhost%2Fpay%2Fk3x9mm"',
+    );
+    // An attendee is known by their Meetup account; Discord would refuse them.
+    expect(res.text).not.toContain('/host/auth/discord/start');
+    expect(res.text).not.toContain('Host sign-in');
+    expect(res.text).not.toContain('hosted an event');
+    expect(res.text).not.toContain('Wrapped');
+  });
+
+  it('for any other page it is still the host sign-in', async () => {
+    const { req } = await app();
+    const res = await req.get(`/host/login?next=${CALENDAR_ENCODED}`);
+    expect(res.text).toContain('<h1>Host sign-in</h1>');
+    expect(res.text).toContain('For members who have hosted an event with us');
+    expect(res.text).not.toContain('how to pay');
+  });
+
   it('without a next it is the page it always was', async () => {
     const { req } = await app();
     const res = await req.get('/host/login');
@@ -386,7 +412,7 @@ describe('where each role may land', () => {
     ).toBe('/host/create');
   });
 
-  it('a member lands on a member page or a pay address, and otherwise on Home', async () => {
+  it('a member lands on a member page, and otherwise on Home', async () => {
     const { req } = await app({ resolve: vi.fn().mockResolvedValue(MEMBER) });
     const landing = async (next: string) =>
       (await signIn(req, 'discord', next)).done.headers.location;
@@ -394,8 +420,16 @@ describe('where each role may land', () => {
       '/host/wrapped?year=2026',
     );
     expect(await landing('/host/path/quiz')).toBe('/host/path/quiz');
-    expect(await landing(PAY)).toBe(PAY);
-    // Host pages: Home, not a 403 straight after signing in.
+    // Host pages: Home, not a 403 straight after signing in. A pay address
+    // too, until pay pages exist: the member gate would refuse it.
+    expect(await landing(PAY)).toBe('/host');
+    const home = await req
+      .get('/host')
+      .set(
+        'Cookie',
+        setCookie((await signIn(req, 'discord', PAY)).done, 'host_sid') ?? '',
+      );
+    expect(home.status).toBe(200);
     expect(await landing(CALENDAR)).toBe('/host');
     expect(await landing('/host/create')).toBe('/host');
     expect(await landing('/host/wrapped/x')).toBe('/host');

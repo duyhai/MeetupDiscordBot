@@ -1,6 +1,7 @@
 import type { HostTier, StaffRole } from '../../lib/hosts/eligibility.js';
 import { isStaffRoleList } from '../roleBadges.js';
 import { DashboardSession, SessionStoreOptions } from '../session.js';
+import { isPayPath } from './returnTo.js';
 
 export const HOST_BASE = '/host';
 export const HOST_SESSION_COOKIE = 'host_sid';
@@ -26,6 +27,11 @@ export interface HostSession extends DashboardSession {
    */
   role: HostRole;
   via: 'discord' | 'meetup';
+  /**
+   * An attendee's only: the pay address they signed in from, so the
+   * re-check can ask admission again for the same link.
+   */
+  payPath?: string;
   /**
    * Leadership, Moderator and Organizer, from Discord at sign-in and each
    * re-check: the header badges name them, and nothing is decided by them.
@@ -59,6 +65,10 @@ export const HOST_SESSION_OPTIONS: SessionStoreOptions<HostSession> =
         v.role === 'host' ||
         v.role === 'member' ||
         v.role === 'attendee') &&
+      // An attendee always carries a real pay address; nobody else has one.
+      (v.role === 'attendee'
+        ? typeof v.payPath === 'string' && isPayPath(v.payPath)
+        : v.payPath === undefined) &&
       isStaffRoles(v.staffRoles) &&
       (v.via === 'discord' || v.via === 'meetup'),
   });
