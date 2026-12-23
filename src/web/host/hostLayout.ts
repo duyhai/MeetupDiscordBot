@@ -1,13 +1,20 @@
 import type { HostTier, StaffRole } from '../../lib/hosts/eligibility.js';
 import { DASHBOARD_BASE } from '../../lib/reports/dashboardPaths.js';
 import { ACCOUNT_MENU_SCRIPT, accountMenu } from '../accountMenu.js';
-import { SafeHtml, SafeUrl, html, localUrl } from '../html.js';
+import {
+  SafeHtml,
+  SafeUrl,
+  html,
+  localUrl,
+  pageLink,
+} from '../html.js';
 import { hostBadges } from '../roleBadges.js';
 import { siteStyleHref } from '../siteStyle.js';
 import { icon } from '../ui/icons.js';
 import { THEME_SCRIPT, themeToggle as themeToggleMarkup } from '../theme.js';
 import { CALENDAR_VIEW_SCRIPT } from './hostScripts.js';
 import { HOST_BASE, HostRole } from './hostSession.js';
+import { safeReturnPath } from './returnTo.js';
 
 /** The host site's pages, in order. Links and labels are fixed. */
 const HOST_NAV_ITEMS = [
@@ -211,7 +218,11 @@ ${assetScripts}${scriptTag}
 export function hostLoginPage(
   nonce: string,
   notice?: SafeHtml | string,
+  /** Where the sign-in should end; anything safeReturnPath refuses is dropped. */
+  next?: string,
 ): string {
+  const start = (provider: 'discord' | 'meetup') =>
+    pageLink(`/host/auth/${provider}/start`, { next: safeReturnPath(next) });
   return hostLayout({
     title: 'Sign in',
     nonce,
@@ -223,10 +234,8 @@ export function hostLoginPage(
       </p>
       ${notice ? html`<p class="note">${notice}</p>` : ''}
       <div class="actions">
-        <a class="button" href="/host/auth/discord/start"
-          >Sign in with Discord</a
-        >
-        <a class="button" href="/host/auth/meetup/start">Sign in with Meetup</a>
+        <a class="button" href="${start('discord')}">Sign in with Discord</a>
+        <a class="button" href="${start('meetup')}">Sign in with Meetup</a>
       </div>
     </div>`,
   });

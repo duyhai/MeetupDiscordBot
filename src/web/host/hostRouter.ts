@@ -532,6 +532,24 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     );
   }
 
+  /**
+   * Where a new session goes: the place the sign-in was started for, when
+   * that role can open it, and otherwise its own front page. A member sent
+   * to a host page would meet a 403 straight after signing in.
+   */
+  function landing(role: HostSession['role'], next: string | undefined) {
+    const home = role === 'attendee' ? `${HOST_BASE}/attendee` : HOST_BASE;
+    if (next === undefined) {
+      return home;
+    }
+    if (role === 'host' || isPayPath(next)) {
+      return next;
+    }
+    const path = next.split('?')[0].slice(HOST_BASE.length) || '/';
+    const own = role === 'member' ? MEMBER_PATHS : ATTENDEE_PATHS;
+    return own.includes(path) ? next : home;
+  }
+
   /** deps.attendees, failing closed: absent, false or an outage is "no". */
   async function admitsAttendee(
     meetupMemberId: string,
@@ -605,7 +623,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
           logger.info(
             `Attendee sign-in: Meetup member ${identity.meetupMemberId}`,
           );
-          res.redirect(302, next);
+          res.redirect(302, landing('attendee', next));
           return;
         }
       }
@@ -667,7 +685,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
         );
       }
     }
-    res.redirect(302, HOST_BASE);
+    res.redirect(302, landing(roleOf(resolution).role, next));
   }
 
   /**
@@ -1335,7 +1353,15 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       res.redirect(302, HOST_BASE);
       return;
     }
-    send(res, 200, hostLoginPage(locals(res).nonce));
+    send(
+      res,
+      200,
+      hostLoginPage(
+        locals(res).nonce,
+        undefined,
+        safeReturnPath(req.query.next),
+      ),
+    );
   }) as RequestHandler);
 
   // A request post's Dashboard button, step 3 (src/web/requestLink.ts):
@@ -1400,7 +1426,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       send(
         res,
         400,
-        hostLoginPage(locals(res).nonce, 'Sign-in was cancelled.'),
+        hostLoginPage(locals(res).nonce, 'Sign-in was cancelled.', next),
       );
       return;
     }
@@ -1457,7 +1483,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       send(
         res,
         400,
-        hostLoginPage(locals(res).nonce, 'Sign-in was cancelled.'),
+        hostLoginPage(locals(res).nonce, 'Sign-in was cancelled.', next),
       );
       return;
     }
@@ -1539,7 +1565,15 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
         res.append('Set-Cookie', clearCookie(HOST_SESSION_COOKIE, HOST_BASE));
       }
       if (req.method === 'GET' || req.method === 'HEAD') {
-        res.redirect(302, '/host/login');
+        // Remember where they were going, when it is plainly a page of
+        // ours; Home needs no remembering.
+        const next = safeReturnPath(req.originalUrl);
+        res.redirect(
+          302,
+          next === undefined || next === HOST_BASE
+            ? '/host/login'
+            : `/host/login?next=${encodeURIComponent(next)}`,
+        );
       } else {
         fail(res, 403);
       }
