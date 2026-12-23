@@ -30,7 +30,10 @@ jobs:
     - uses: actions/checkout@v3
     - uses: actions/setup-node@v3
       with:
-        node-version: 22
+        # Not 22 like the tests: the pages are rendered by running the app's
+        # code with tsx, as `yarn start` does, and on Node 22 that cannot
+        # load the app (memory-cache-node's named import). 24 can.
+        node-version: 24
         cache: 'yarn'
     - name: Install
       uses: borales/actions-yarn@v4
