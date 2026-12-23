@@ -1,6 +1,7 @@
 import dayjs from 'dayjs';
 import express, { RequestHandler, Response } from 'express';
 import { Logger } from 'tslog';
+import { dumpling } from '../ui/dumpling.js';
 
 import {
   EVENT_TYPES,
@@ -314,16 +315,34 @@ export function homeBody(
   });
   const season = wrappedSeason(today);
   // What leadership asks about a co-host comes first, above the greeting.
+  // Nothing waiting, from co-hosts or from leadership: say so, in one line.
+  // Only when the requests were read: a failed read is not "nobody".
+  const caughtUp =
+    needs.length === 0 && extra.cohost?.needsRead === true && !extra.needsYou
+      ? html`<div class="card caught-up with-dumpling">
+          ${dumpling('rest', 64)}
+          <div>
+            <h2>All caught up</h2>
+            <p class="muted">
+              Nobody is waiting on you. Requests to co-host with you will show
+              here.
+            </p>
+          </div>
+        </div>`
+      : '';
   return html`${extra.needsYou ?? ''}
-    <div class="home-head">
-      <h1>Hi, ${memberText(session.username)}</h1>
-      ${
-        needs.length === 0
-          ? ''
-          : html`<p class="muted">
-              ${plural(needs.length, 'thing needs you', 'things need you')}
-            </p>`
-      }
+    <div class="home-head with-dumpling tight">
+      ${dumpling('hello', 44)}
+      <div>
+        <h1>Hi, ${memberText(session.username)}</h1>
+        ${
+          needs.length === 0
+            ? ''
+            : html`<p class="muted">
+                ${plural(needs.length, 'thing needs you', 'things need you')}
+              </p>`
+        }
+      </div>
     </div>
     ${notice}
     ${
@@ -331,6 +350,7 @@ export function homeBody(
         ? linkNudge
         : ''
     }
+    ${caughtUp}
     ${
       needs.length === 0
         ? ''
@@ -378,10 +398,13 @@ export function homeBody(
       ${announceNotice(extra.announceResult)}${extra.cohost?.notice ?? ''}
       ${
         upcoming.length === 0
-          ? html`<p class="muted">
-              You're not hosting any upcoming events. Events you've RSVP'd to
-              aren't listed here.
-            </p>`
+          ? html`<div class="with-dumpling">
+              ${dumpling('point', 64)}
+              <p class="muted">
+                You're not hosting any upcoming events. Events you've RSVP'd to
+                aren't listed here.
+              </p>
+            </div>`
           : html`<ul class="evlist">
                 ${items}
               </ul>
@@ -499,7 +522,10 @@ function memberBody(
       : html`<p class="muted">Your Meetup account is linked to Discord.</p>`;
   return html`${needsYou}
     <div class="card">
-      <h1>Hi, ${memberText(session.username)}</h1>
+      <div class="with-dumpling tight">
+        ${dumpling('hello', 44)}
+        <h1>Hi, ${memberText(session.username)}</h1>
+      </div>
       ${linkResult ? linkNotice(linkResult) : ''}
       <p>
         Your 1.5 Gen Wrapped is your year with the group: your first event,

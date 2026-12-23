@@ -144,7 +144,7 @@ describe('the strip under an event', () => {
       requests: [ben()],
     });
     expect(strips).toEqual([]);
-    expect(greeting).not.toContain('co-host with you');
+    expect(greeting).not.toContain('wants to co-host with you');
   });
 
   it('is slim for an event that is not open and has nobody', async () => {
@@ -216,6 +216,39 @@ describe('the strip under an event', () => {
     expect(squash(failed.page)).toContain(
       "Co-host settings can't be loaded right now, or requests to co-host with you.",
     );
+    // A failed read is not "nobody is waiting".
+    expect(failed.page).not.toContain('All caught up');
+    expect(outside.page).not.toContain('All caught up');
+  });
+});
+
+describe('the dumpling on Home', () => {
+  it('waves beside the greeting, small', async () => {
+    const { page } = await home({ requests: [ben()] });
+    expect(page).toMatch(
+      /<div class="home-head with-dumpling tight">\s*<svg\s+class="dumpling small"[\s\S]*?<h1>Hi, /,
+    );
+  });
+
+  it('nobody waiting, and the requests were read: "All caught up", resting', async () => {
+    const { page } = await home({ requests: [] });
+    const box =
+      /<div class="card caught-up with-dumpling">[\s\S]*?<\/div>\s*<\/div>/.exec(
+        page,
+      )?.[0] ?? '';
+    expect(box).toContain('<h2>All caught up</h2>');
+    expect(squash(box)).toContain(
+      'Nobody is waiting on you. Requests to co-host with you will show here.',
+    );
+    expect(box.match(/class="dumpling"/g)).toHaveLength(1);
+    expect(box).toContain('aria-hidden="true"');
+    expect(page).not.toContain('<h2 id="needs-you">');
+  });
+
+  it('someone waiting: the "Needs you" list, and no "All caught up"', async () => {
+    const { page } = await home({ openings: open, requests: [ben()] });
+    expect(page).toContain('<h2 id="needs-you">Needs you</h2>');
+    expect(page).not.toContain('All caught up');
   });
 });
 
@@ -289,7 +322,7 @@ describe('"Needs you" at the top of Home', () => {
     expect(greeting).toContain(
       'Sample Ben is leaving as a co-host, and the change did not finish',
     );
-    expect(greeting).not.toContain('co-host with you');
+    expect(greeting).not.toContain('wants to co-host with you');
     expect(greeting).not.toContain('asked');
     expect(page).toMatch(/request\?id=8"\s*>Finish</);
   });

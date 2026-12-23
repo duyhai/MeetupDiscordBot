@@ -1,3 +1,4 @@
+import { dumpling } from '../ui/dumpling.js';
 import type { HostTier, StaffRole } from '../../lib/hosts/eligibility.js';
 import { DASHBOARD_BASE } from '../../lib/reports/dashboardPaths.js';
 import { ACCOUNT_MENU_SCRIPT, accountMenu } from '../accountMenu.js';
@@ -319,10 +320,21 @@ export function hostErrorPage(
   nonce: string,
   message: string = HOST_ERROR_MESSAGES[status],
 ): string {
+  // Only for a dead end or our own fault, with the usual words. A refusal
+  // (403), a limit (429) or a page with its own message stays plain: it may
+  // be about a suspension or a ban.
+  const usual = message === HOST_ERROR_MESSAGES[status];
+  let friendly: SafeHtml | '' = '';
+  if (usual && status === 404) {
+    friendly = dumpling('lost', 96);
+  } else if (usual && status === 500) {
+    friendly = dumpling('oops', 96);
+  }
   return hostLayout({
     title: 'Error',
     nonce,
-    body: html`<div class="card">
+    body: html`<div class="${friendly ? 'card dumpling-top' : 'card'}">
+      ${friendly}
       <h1>${status === 500 ? 'Something went wrong' : 'Unable to continue'}</h1>
       <p>${message}</p>
       <p><a href="${localUrl('/host/login')}">Back to sign-in</a></p>

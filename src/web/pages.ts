@@ -708,6 +708,29 @@ border-radius:var(--radius-pill);background:var(--attn);color:var(--attn-soft);f
 header.site.with-nav nav.site a .count{position:absolute;top:4px;left:calc(50% + 6px);margin:0}}
 .home-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s1) var(--s3);margin:0 0 var(--s3)}
 .home-head h1,.home-head p{margin:0}
+/* The dumpling: a small drawn character beside a friendly line. Decorative, drawn in the page's own ink. It sits
+   beside the words (never above them on a phone) and keeps its size, so nothing moves. */
+.dumpling{display:block;flex:none;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;color:var(--fg)}
+.dumpling .tint{fill:color-mix(in srgb,currentColor 9%,transparent)}
+.dumpling .blush{fill:var(--accent);stroke:none;opacity:.55}
+.dumpling.small{stroke-width:3.2}
+.with-dumpling{display:flex;align-items:center;gap:var(--s3);margin:0 0 var(--s3)}
+.with-dumpling>.dumpling+*{flex:1;min-width:0}
+.with-dumpling>div>:first-child{margin-top:0}
+.with-dumpling>div>:last-child{margin-bottom:0}
+.with-dumpling.tight{gap:var(--s2)}
+.home-head.with-dumpling{align-items:center;flex-wrap:nowrap}
+.home-head.with-dumpling>div{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s1) var(--s3)}
+.caught-up{margin:0 0 var(--s4)}
+.caught-up h2{margin:0 0 var(--s1);font-size:var(--t-lg)}
+.caught-up p{margin:0}
+.dumpling-top{display:grid;justify-items:center;text-align:center}
+.dumpling-top>.dumpling{margin-bottom:var(--s2)}
+.note .with-dumpling{margin-bottom:var(--s2)}
+.note .dumpling{color:inherit}
+.with-dumpling>p,.with-dumpling>h1{margin:0}
+ol.path-steps>li[aria-current]>.dumpling{display:inline-block;vertical-align:middle;margin-right:var(--s1)}
+@media print{.dumpling{display:none}}
 .card.needs{border-color:var(--accent)}
 .card.needs ul{list-style:none;margin:0;padding:0}
 .card.needs li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s3);padding:var(--s3) 0;

@@ -46,6 +46,11 @@ export interface CohostHome {
   cards: SafeHtml | '';
   /** What waits for this host's answer, oldest first: one row each in "Needs you". */
   needs: CohostNeed[];
+  /**
+   * True only when the requests were read. An empty `needs` without it is
+   * "could not tell", and Home must not say that nobody is waiting.
+   */
+  needsRead?: boolean;
 }
 
 /** One co-host request that waits for this host. */
@@ -342,6 +347,7 @@ export async function cohostHome(
   return {
     greeting: session.role === 'host' ? html`<p>${open}</p>` : '',
     needs: session.role === 'host' ? needs : [],
+    needsRead: data !== undefined,
     cards: own,
     notice: html`${homeNotice((query as Record<string, unknown>).cohosts)}${settingsNote}`,
     strip: (event) => {

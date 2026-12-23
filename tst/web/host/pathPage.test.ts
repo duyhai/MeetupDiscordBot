@@ -270,6 +270,12 @@ describe('the steps', () => {
     const { text } = await (await setup({ attended: 3 })).get('/path');
     expect(text.match(/aria-current="step"/g)).toHaveLength(1);
     expect(text.match(/<li[\s>]/g)).toHaveLength(5);
+    // The small dumpling points at it. It is decoration: aria-current and
+    // the "Now" badge carry the meaning.
+    expect(text.match(/class="dumpling small"/g)).toHaveLength(1);
+    expect(text).toMatch(
+      /<li aria-current="step">\s*<svg\s+class="dumpling small"/,
+    );
   });
 });
 
@@ -659,6 +665,11 @@ describe('answering the quiz', () => {
     const { q5: _q5, ...rest } = RIGHT;
     const { text } = await post({ ...rest, q3: wrongFor(3) });
     expect(text).toMatch(/<title>Not passed yet/);
+    // Encouraging, the pointing dumpling: never the "oops" one.
+    expect(text.match(/class="dumpling"/g)).toHaveLength(1);
+    expect(text).toMatch(
+      /<div class="note attn">\s*<div class="with-dumpling">\s*<svg/,
+    );
     const summary = [
       ...text.matchAll(/<a href="#(q\d)"\s*>([\s\S]*?)<\/a\s*>/g),
     ].map((m) => [m[1], squash(m[2]).trim()]);
@@ -893,6 +904,11 @@ describe('the quiz results', () => {
     const main = /<main[\s\S]*<\/main>/.exec(res.text)?.[0] ?? '';
     expect(main).toContain('You passed!');
     expect(main).not.toMatch(/<(form|input|fieldset|button)|disabled/);
+    // Just passed: the cheering dumpling. A later visit is plain.
+    expect(main.match(/class="dumpling"/g)).toHaveLength(1);
+    const later = await get('/path/quiz/results');
+    expect(later.text).toContain('You passed the quiz.');
+    expect(later.text).not.toContain('class="dumpling');
     expect(res.text).not.toMatch(/http-equiv="refresh"/i);
     expect(res.headers).not.toHaveProperty('refresh');
     const page = squash(res.text);

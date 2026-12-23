@@ -11,6 +11,7 @@
 import dayjs from 'dayjs';
 import express, { RequestHandler, Response } from 'express';
 import { Logger } from 'tslog';
+import { dumpling } from '../ui/dumpling.js';
 
 import { KeyValueCache } from '../../lib/cache/base.js';
 import { LogEntry } from '../../lib/helpers/discordLogger.js';
@@ -596,9 +597,12 @@ export function wrappedBody({
         month: '',
       };
   return html`<div class="card">
-      <h1>
-        🎁 ${memberText(session.username)}'s 1.5 Gen Wrapped ${String(year)}
-      </h1>
+      <div class="with-dumpling">
+        ${dumpling('medal', 110)}
+        <h1>
+          🎁 ${memberText(session.username)}'s 1.5 Gen Wrapped ${String(year)}
+        </h1>
+      </div>
       ${yearNav(years, year)} ${noticeHtml}
       ${current ? '' : html`<p class="note info">${STALE_STATS_NOTICE}</p>`}
       ${

@@ -332,6 +332,9 @@ describe('Home: one card, a collapsible per month (Hai, 2026-11-16)', () => {
     expect(section).toMatch(/^<details class="ui-collapsible">/);
     expect(section).toContain('None waiting');
     expect(section).toContain('No requests are waiting.');
+    // A small resting dumpling beside the line, decoration only.
+    expect(section.match(/class="dumpling small"/g)).toHaveLength(1);
+    expect(section).toContain('aria-hidden="true"');
 
     const hostile = await render({
       eventRequests: async () =>

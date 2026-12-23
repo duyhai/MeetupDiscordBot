@@ -1,5 +1,6 @@
 import express, { RequestHandler, Response } from 'express';
 import { Logger } from 'tslog';
+import { dumpling } from '../ui/dumpling.js';
 
 import type { FeatureService } from '../../lib/features/service.js';
 import {
@@ -238,7 +239,9 @@ function stepList(status: PathStatus, cohost: CohostStep): SafeHtml {
         ${stepBadge(step, status, current)}
         ${step === 'cohost' ? cohostNote(cohost) : ''}`;
         return step === current
-          ? html`<li aria-current="step">${content}</li>`
+          ? html`<li aria-current="step">
+              ${dumpling('point', 36)}${content}
+            </li>`
           : html`<li>${content}</li>`;
       })}
     </ol>
@@ -506,11 +509,14 @@ function failedTry(
       quizPassed ? html`<p class="note info">${STILL_PASSED}</p>` : ''
     }
     <div class="note attn">
-      <p>
-        ${quizPassed === false ? 'Not passed yet' : 'This try'}: ${right} of
-        ${QUIZ_QUESTIONS.length} correct. Your answers are still here. Fix these
-        and try again:
-      </p>
+      <div class="with-dumpling">
+        ${dumpling('point', 64)}
+        <p>
+          ${quizPassed === false ? 'Not passed yet' : 'This try'}: ${right} of
+          ${QUIZ_QUESTIONS.length} correct. Your answers are still here. Fix
+          these and try again:
+        </p>
+      </div>
       <ul>
         ${toFix}
       </ul>
@@ -530,13 +536,16 @@ function resultsBody(justPassed: boolean): SafeHtml {
   </div>`;
   return html`<div class="card">
     <h1>Host quiz</h1>
-    <p class="note info">
-      ${
-        justPassed
-          ? `You passed! All ${QUIZ_QUESTIONS.length} correct.`
-          : 'You passed the quiz.'
-      }
-    </p>
+    ${
+      justPassed
+        ? html`<div class="with-dumpling">
+            ${dumpling('cheer', 88)}
+            <p class="note info">
+              You passed! All ${QUIZ_QUESTIONS.length} correct.
+            </p>
+          </div>`
+        : html`<p class="note info">You passed the quiz.</p>`
+    }
     ${onward}
     ${QUIZ_QUESTIONS.map(({ text, answers, correct, link }, i) => {
       const answer = answers[correct];
