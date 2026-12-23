@@ -3,6 +3,7 @@ import { DASHBOARD_BASE } from '../../lib/reports/dashboardPaths.js';
 import { ACCOUNT_MENU_SCRIPT, accountMenu } from '../accountMenu.js';
 import { SafeHtml, SafeUrl, html, localUrl, pageLink } from '../html.js';
 import { hostBadges } from '../roleBadges.js';
+import { PRELOAD_RULES } from '../navPolish.js';
 import { siteStyleHref } from '../siteStyle.js';
 import { icon } from '../ui/icons.js';
 import { THEME_SCRIPT, themeToggle as themeToggleMarkup } from '../theme.js';
@@ -11,7 +12,7 @@ import { HOST_BASE, HostRole } from './hostSession.js';
 import { isPayPath, safeReturnPath } from './returnTo.js';
 
 /** The host site's pages, in order. Links and labels are fixed. */
-const HOST_NAV_ITEMS = [
+export const HOST_NAV_ITEMS = [
   { key: 'home', path: HOST_BASE, label: 'Home', icon: 'home', member: true },
   {
     key: 'path',
@@ -135,6 +136,7 @@ export function hostLayout({
   nonce,
   user,
   current,
+  mayPreload = false,
   showPath = false,
   body,
   script,
@@ -152,6 +154,8 @@ export function hostLayout({
     staffRoles?: readonly StaffRole[];
   };
   current?: HostNavKey;
+  /** The hover preload rules (navPolish); hostPage decides per request. Off unless asked for. */
+  mayPreload?: boolean;
   /** The Become a host and Co-host nav items. */
   showPath?: boolean;
   body: SafeHtml;
@@ -186,6 +190,10 @@ export function hostLayout({
   const sheetTags = (assets?.stylesheets ?? []).map(
     (href) => html`<link rel="stylesheet" href="${href}" nonce="${nonce}" />`,
   );
+  // Hosts only: a member cannot reach the pages the rules name.
+  const preloads = mayPreload && user !== undefined && role === 'host';
+  // prettier-ignore
+  const preload = preloads ? html`<script type="speculationrules" nonce="${nonce}">${PRELOAD_RULES}</script>` : '';
   // prettier-ignore
   const assetScripts = (assets?.scripts ?? []).map((src) => html`<script nonce="${nonce}" src="${src}"></script>`);
   // prettier-ignore
@@ -204,7 +212,7 @@ ${user ? html`<body class="has-bar">` : html`<body>`}
 <a class="skip" href="#main">Skip to main content</a>
 <header class="${headerClass}"><div class="bar"><strong class="brand">1.5 Gen Asians</strong>${nav}${account}</div></header>
 <main id="main" tabindex="-1">${body}</main>
-${assetScripts}${scriptTag}
+${assetScripts}${scriptTag}${preload}
 </body>
 </html>`.value;
 }

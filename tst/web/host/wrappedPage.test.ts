@@ -555,6 +555,35 @@ describe('GET /host/wrapped', () => {
     expect(h.wrappedCache.values.has(buildingKey(USER, 2026))).toBe(false);
   });
 
+  it('a browser preload is refused before any work: no Meetup call, slot, queue row, cache write or alert', async () => {
+    const h = await harness({ queue: true, postgres: true });
+    const sid = await signInWithDiscord(h.req);
+    const before = new Map(h.wrappedCache.values);
+    const answers = await Promise.all(
+      ['prefetch', 'prefetch;prerender'].map((purpose) =>
+        h.req
+          .get('/host/wrapped?year=2026')
+          .set('Cookie', sid)
+          .set('Sec-Purpose', purpose),
+      ),
+    );
+    answers.forEach((res) => {
+      expect(res.status).toBe(403);
+      expect(res.text).not.toContain('Wrapped');
+    });
+    expect(h.deps.memberToken).not.toHaveBeenCalled();
+    expect(h.deps.meetupClient).not.toHaveBeenCalled();
+    expect(h.deps.organizerRsvps).not.toHaveBeenCalled();
+    expect(h.meetup.getSelfPastRsvpEvents).not.toHaveBeenCalled();
+    expect(h.meetup.getHostedEvents).not.toHaveBeenCalled();
+    expect(h.alert).not.toHaveBeenCalled();
+    expect(h.store.queue.size).toBe(0);
+    expect(h.store.runs).toHaveLength(0);
+    expect(h.wrappedCache.values).toEqual(before);
+    // The hourly slot is untouched: a real visit can still build.
+    expect(h.deps.limiter.take(USER)).toBe(true);
+  });
+
   it("never lets an unlinked attendee's Meetup name or id reach the page or the cache", async () => {
     const h = await harness();
     const sid = await signInWithDiscord(h.req);
