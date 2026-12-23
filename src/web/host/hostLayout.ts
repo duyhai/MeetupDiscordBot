@@ -80,14 +80,24 @@ function hostNav(
   current: HostNavKey | undefined,
   role: HostRole,
   showPath: boolean,
+  homeCount = 0,
 ): SafeHtml {
+  // Home knows what waits for the host; other pages do not read it, so only Home shows the count.
+  const count =
+    homeCount > 0
+      ? html`<span class="count"
+          >${homeCount}<span class="sr-only"> waiting for you</span></span
+        >`
+      : '';
   const links = shownTo(role, showPath)
     .filter((item) => !offNav(item, role))
     .map((item) => {
       const href = localUrl(item.path);
       return item.key === current
         ? html`<a href="${href}" aria-current="page"
-            >${icon(item.icon)}${item.label}</a
+            >${icon(item.icon)}${item.label}${
+              item.key === 'home' ? count : ''
+            }</a
           >`
         : html`<a href="${href}">${icon(item.icon)}${item.label}</a>`;
     });
@@ -127,6 +137,7 @@ export function hostLayout({
   nonce,
   user,
   current,
+  homeCount,
   showPath = false,
   body,
   script,
@@ -144,6 +155,8 @@ export function hostLayout({
     staffRoles?: readonly StaffRole[];
   };
   current?: HostNavKey;
+  /** Things waiting for the host, shown by Home in the menu; Home passes it. */
+  homeCount?: number;
   /** The Become a host and Co-host nav items. */
   showPath?: boolean;
   body: SafeHtml;
@@ -165,7 +178,7 @@ export function hostLayout({
         csrfToken: user.csrfToken,
       })
     : themeToggleMarkup();
-  const nav = user ? hostNav(current, role, showPath) : '';
+  const nav = user ? hostNav(current, role, showPath, homeCount) : '';
   const headerClass = user ? 'site with-nav' : 'site';
   const pageScripts: readonly SafeHtml[] =
     script === undefined ? [] : Array.isArray(script) ? script : [script];

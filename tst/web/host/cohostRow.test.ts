@@ -28,7 +28,7 @@ const ben = (over: Partial<CohostRequest> = {}) =>
 const ann = (over: Partial<CohostRequest> = {}) =>
   cohostRequest({ status: 'accepted', ...over });
 
-/** Home's greeting, and each event's strip in order, as text. */
+/** Home down to the list of events (the greeting and "Needs you"), and each event's strip in order, as text. */
 async function home(
   options: Parameters<typeof cohostApp>[0],
 ): Promise<{ page: string; greeting: string; strips: string[]; raw: string }> {
@@ -38,13 +38,14 @@ async function home(
     ...options,
   });
   const page = (await get('')).text;
-  const strips = [
-    ...page.matchAll(/<tr class="cohost-row">([\s\S]*?)<\/tr>/g),
-  ].map((m) => m[1]);
+  // Each event's box, from its opening tag to the end of the event.
+  const strips = [...page.matchAll(/<li class="ev">([\s\S]*?)<\/li>/g)]
+    .map((m) => /<div class="cohost-box[\s\S]*$/.exec(m[1])?.[0])
+    .filter((box): box is string => box !== undefined);
   return {
     page,
     greeting: squash(
-      /<h1>Hi, [\s\S]*?(?=<div class="card">)/.exec(page)?.[0] ?? '',
+      /<h1>Hi, [\s\S]*?(?=<h2 id="hosting")/.exec(page)?.[0] ?? '',
     ),
     // As it looks: without the words that are only for screen readers.
     strips: strips.map((s) =>
@@ -196,7 +197,7 @@ describe('the strip under an event', () => {
     expect(strips).toHaveLength(1);
     expect(strips[0]).not.toContain('Dee');
     expect(greeting).not.toContain('did not finish');
-    expect(greeting).not.toContain('Your events:');
+    expect(greeting).not.toContain('Needs you');
   });
 
   it('is not there outside the audience, or for data that can’t be read', async () => {
@@ -212,44 +213,92 @@ describe('the strip under an event', () => {
   });
 });
 
-describe('the line in the greeting', () => {
-  it('counts the people waiting, and leads to the events', async () => {
-    const one = await home({ openings: open, requests: [ann(), ben()] });
-    expect(one.page).toContain(
-      '<a href="#hosting">1 person wants to co-host with you</a>',
+describe('"Needs you" at the top of Home', () => {
+  it('has a row for each person waiting, with the event, when they asked and one button', async () => {
+    const one = await home({
+      openings: open,
+      requests: [
+        ann(),
+        ben({ createdAt: new Date(NOW.getTime() - 2 * 86_400_000) }),
+      ],
+    });
+    expect(one.greeting).toContain('1 thing needs you');
+    expect(one.greeting).toContain('Needs you');
+    expect(one.greeting).toContain('Sample Ben wants to co-host with you');
+    expect(one.greeting).toContain('Sample dinner');
+    expect(one.greeting).toContain('asked 2 days ago');
+    // Someone already added is not waiting.
+    expect(one.greeting).not.toContain('Sample Ann');
+    expect(one.page).toMatch(
+      /<a class="button" href="\/host\/path\/cohost\/request\?id=8"\s*>Answer</,
     );
     expect(one.page).toMatch(
-      /<h2 id="hosting" tabindex="-1">\s*Events you're hosting\s*<\/h2>/,
+      /<h2 id="hosting" tabindex="-1">\s*Your upcoming events\s*<\/h2>/,
     );
     const two = await home({ requests: [ann({ status: 'pending' }), ben()] });
-    expect(two.greeting).toContain('2 people want to co-host with you');
+    expect(two.greeting).toContain('2 things need you');
+    expect(two.greeting).toContain('asked today');
   });
 
-  it('counts someone who asked for two events once', async () => {
+  it('is not there, and says nothing, when nobody is waiting', async () => {
+    const { greeting, page } = await home({ openings: open, requests: [ann()] });
+    expect(greeting).not.toContain('Needs you');
+    expect(greeting).not.toContain('need you');
+    expect(page).not.toContain('class="count"');
+  });
+
+  it('puts the number by Home in the menu', async () => {
+    const { page } = await home({ requests: [ben()] });
+    expect(page).toMatch(
+      /aria-current="page"[\s\S]{0,400}?Home<span class="count"\s*>1<span class="sr-only"> waiting for you<\/span><\/span/,
+    );
+  });
+
+  it('has a row for each event someone asked for, oldest first', async () => {
     const { greeting } = await home({
-      events: [mine(), mine({ id: '2' })],
-      requests: [ben(), ben({ id: '9', eventId: '2' })],
+      events: [mine(), mine({ id: '2', title: 'Sample walk' })],
+      requests: [
+        ben(),
+        ben({
+          id: '9',
+          eventId: '2',
+          createdAt: new Date(NOW.getTime() - 86_400_000),
+        }),
+      ],
     });
-    expect(greeting).toContain('1 person wants to co-host with you');
+    expect(greeting).toContain('2 things need you');
+    expect(greeting.indexOf('Sample walk')).toBeLessThan(
+      greeting.indexOf('Sample dinner'),
+    );
+    expect(greeting).toContain('asked yesterday');
   });
 
   it('does not say that someone who is leaving wants to co-host', async () => {
-    const { greeting } = await home({
+    const { greeting, page } = await home({
       requests: [ben({ status: 'needs_hand', leaving: 'removed' })],
     });
-    expect(greeting).toContain('1 co-host change did not finish');
+    expect(greeting).toContain(
+      'Sample Ben is leaving as a co-host, and the change did not finish',
+    );
     expect(greeting).not.toContain('co-host with you');
+    expect(greeting).not.toContain('asked');
+    expect(page).toMatch(/request\?id=8"\s*>Finish</);
   });
 
-  it('tells the two links apart, only when both are there', async () => {
-    const both = await home({ openings: open, requests: [ben()] });
-    expect(both.greeting).toContain(
-      'Your events: 1 person wants to co-host with you',
-    );
-    expect(both.greeting).toContain('All our events: 1 event needs a co-host');
-    const alone = await home({ openings: open });
-    expect(alone.greeting).toContain('1 event needs a co-host');
-    expect(alone.greeting).not.toContain('events:');
+  it('escapes the name and the event', async () => {
+    const { page } = await home({
+      events: [mine({ title: '<i>Dinner</i>' })],
+      requests: [ben({ memberName: '<b>Ben</b>' })],
+    });
+    expect(page).toContain('&lt;b&gt;Ben&lt;/b&gt;');
+    expect(page).not.toContain('<b>Ben</b>');
+    expect(page).not.toContain('<i>Dinner</i>');
+  });
+
+  it('keeps the line about events that need a co-host, under the plan buttons', async () => {
+    const { page } = await home({ openings: open, requests: [ben()] });
+    const plan = squash(/Plan your next one[\s\S]*/.exec(page)?.[0] ?? '');
+    expect(plan).toContain('1 event needs a co-host');
   });
 });
 
