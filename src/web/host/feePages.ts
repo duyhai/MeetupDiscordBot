@@ -412,7 +412,8 @@ export function setFeeBody(input: SetFeePageInput): SafeHtml {
           <div class="card">
             <h2>Where people pay you</h2>
             <p class="muted">
-              Tick the ones you use. Saved to your profile for next time.
+              Tick the ones you use. The ones you tick are saved to your profile
+              for next time.
             </p>
             ${errorText(errors.methods)} ${methodRows}
             <div class="lock">

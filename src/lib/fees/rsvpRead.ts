@@ -4,6 +4,19 @@ export const RSVP_TTL_MS = 60_000;
 const KEPT_EVENTS_MAX = 200;
 const EVENT_ID = /^[0-9]{1,20}$/;
 
+/**
+ * The source answered, and there is no such event for fees: none with that
+ * id, one of another group, or one that is cancelled or still a draft. The
+ * one rejection that is an answer and not an outage, so pages say 404 for
+ * it and 503 for every other.
+ */
+export class EventNotFoundError extends Error {
+  constructor() {
+    super('no such event for fees');
+    this.name = 'EventNotFoundError';
+  }
+}
+
 export type RsvpStanding =
   | { status: 'going'; people: number; guestsKnown: boolean }
   | { status: 'waitlist' }
@@ -93,9 +106,19 @@ export function buildEventRsvps(facts: EventRsvpFacts): EventRsvps {
 /**
  * Fresh from the source, kept 60 seconds per event, so a pay page reloaded
  * or opened by many people at once costs one read. Rejects when the source
- * cannot answer; a rejection is not kept, and an answer past its 60 seconds
- * is never served in its place. A failed read is "we cannot tell", never
- * "not going".
+ * cannot answer; such a rejection is not kept, and an answer past its 60
+ * seconds is never served in its place. A failed read is "we cannot tell",
+ * never "not going".
+ *
+ * "No such event" (EventNotFoundError) is an answer, and is kept for the
+ * same 60 seconds: asking about an id that does not exist costs the source
+ * one read a minute, not one per request.
+ *
+ * At most KEPT_EVENTS_MAX answers are kept. Past that, answers out of date
+ * go first, then "no such event" ones; a live answer is never dropped to
+ * make room, so cycling through ids cannot push a real event out and make
+ * its page read the source again. A read that finds no room is served and
+ * not kept.
  */
 export function eventRsvpReader(
   read: (meetupEventId: string) => Promise<EventRsvps>,
@@ -103,7 +126,10 @@ export function eventRsvpReader(
 ): (meetupEventId: string) => Promise<EventRsvps> {
   const now = options.now ?? Date.now;
   const ttlMs = options.ttlMs ?? RSVP_TTL_MS;
-  const kept = new Map<string, { at: number; value: Promise<EventRsvps> }>();
+  const kept = new Map<
+    string,
+    { at: number; value: Promise<EventRsvps>; missing: boolean }
+  >();
   return async (meetupEventId) => {
     if (typeof meetupEventId !== 'string' || !EVENT_ID.test(meetupEventId)) {
       throw new RangeError('not a Meetup event id');
@@ -112,10 +138,12 @@ export function eventRsvpReader(
     if (hit && now() - hit.at < ttlMs) {
       return hit.value;
     }
-    const entry = { at: now(), value: read(meetupEventId) };
+    const entry = { at: now(), value: read(meetupEventId), missing: false };
     kept.set(meetupEventId, entry);
-    entry.value.catch(() => {
-      if (kept.get(meetupEventId) === entry) {
+    entry.value.catch((error: unknown) => {
+      if (error instanceof EventNotFoundError) {
+        entry.missing = true;
+      } else if (kept.get(meetupEventId) === entry) {
         kept.delete(meetupEventId);
       }
     });
@@ -125,12 +153,19 @@ export function eventRsvpReader(
           kept.delete(key);
         }
       }
-      // Still too many inside one minute: drop the oldest.
-      for (const key of kept.keys()) {
+      // Still too many inside one minute: "no such event" answers go,
+      // oldest first, but never the one just asked for.
+      for (const [key, value] of kept) {
         if (kept.size <= KEPT_EVENTS_MAX) {
           break;
         }
-        kept.delete(key);
+        if (value.missing && value !== entry) {
+          kept.delete(key);
+        }
+      }
+      // Only live answers are left: this one is served and not kept.
+      if (kept.size > KEPT_EVENTS_MAX) {
+        kept.delete(meetupEventId);
       }
     }
     return entry.value;

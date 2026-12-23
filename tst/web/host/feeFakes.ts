@@ -2,6 +2,7 @@ import { vi } from 'vitest';
 
 import type { Handles } from '../../../src/lib/fees/feeRules.js';
 import {
+  EventNotFoundError,
   EventRsvpFacts,
   buildEventRsvps,
 } from '../../../src/lib/fees/rsvpRead.js';
@@ -53,14 +54,14 @@ export const eventFacts = (
   ...over,
 });
 
-/** An RSVP source over fixed facts per event; an unknown event rejects. */
+/** An RSVP source over fixed facts per event; an unknown event is "no such event". */
 export function fakeRsvps(
   events: Record<string, EventRsvpFacts> = { [EVENT_ID]: eventFacts() },
 ) {
   return vi.fn(async (meetupEventId: string) => {
     const facts = events[meetupEventId];
     if (!facts) {
-      throw new Error('no such event');
+      throw new EventNotFoundError();
     }
     return buildEventRsvps(facts);
   });
@@ -113,7 +114,7 @@ export function fakeFeeStore(
       ...(handles.get(hostMemberId) ?? {}),
     })),
     saveHandles: vi.fn(async (hostMemberId: string, next: Handles) => {
-      handles.set(hostMemberId, { ...next });
+      handles.set(hostMemberId, { ...handles.get(hostMemberId), ...next });
     }),
     deleteHandles: vi.fn(async (hostMemberId: string) => {
       if (handles.delete(hostMemberId)) {
@@ -132,11 +133,17 @@ export function fakeFeeStore(
       [...fees.values()].find((fee) => fee.slug === slug),
     ),
     feesForEvents: vi.fn(async (ids: string[]) =>
-      [...fees.values()].filter(
-        (fee) => fee.state === 'active' && ids.includes(fee.meetupEventId),
-      ),
+      [...fees.values()].filter((fee) => ids.includes(fee.meetupEventId)),
     ),
-    setFee: vi.fn(async (input: NewEventFee, actor: string) => {
+    refreshEventStart: vi.fn(async (feeId: string, eventStart: Date) => {
+      const fee = fees.get(feeId);
+      if (!fee || fee.eventStart.getTime() === eventStart.getTime()) {
+        return false;
+      }
+      fee.eventStart = eventStart;
+      return true;
+    }),
+    setFee: vi.fn(async (input: NewEventFee, actor: string, next?: Handles) => {
       const existing = [...fees.values()].find(
         (fee) => fee.meetupEventId === input.meetupEventId,
       );
@@ -157,6 +164,12 @@ export function fakeFeeStore(
         actor,
         meetupMemberId: null,
       });
+      if (next) {
+        handles.set(input.hostMemberId, {
+          ...handles.get(input.hostMemberId),
+          ...next,
+        });
+      }
       return fee;
     }),
     removeFee: vi.fn(async (feeId: string, actor: string) => {

@@ -1,16 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import Configuration from '../../../src/configuration.js';
+import { EventNotFoundError } from '../../../src/lib/fees/rsvpRead.js';
 import { readMeetupEventRsvps } from '../../../src/lib/hosts/meetupFeeRsvps.js';
+
+const GROUP = Configuration.meetup.groupId;
 
 const event = (over: Record<string, unknown> = {}) => ({
   id: '312000001',
   title: 'Sample noodle night',
   eventUrl: 'https://www.meetup.com/sample-group/events/312000001/',
   dateTime: '2026-12-11T18:00:00-08:00',
-  createdTime: null,
-  rsvpState: null,
-  rsvpSettings: null,
-  status: null,
+  status: 'ACTIVE',
+  group: { id: GROUP },
   eventHosts: [{ member: { id: '4242', name: 'Sample Dee' } }],
   ...over,
 });
@@ -33,7 +35,7 @@ const meetupWith = (
   const pages = (Array.isArray(nodes[0]) ? nodes : [nodes]) as unknown[][];
   let at = 0;
   return {
-    getEventForAnnounce: vi.fn().mockResolvedValue(eventValue),
+    getEventForFees: vi.fn().mockResolvedValue(eventValue),
     getEventRsvpsForFees: vi.fn(async () => {
       const current = pages[at];
       at += 1;
@@ -215,5 +217,100 @@ describe('readMeetupEventRsvps', () => {
     expect(await withUrl(null)).toBe(
       'https://www.meetup.com/events/312000001/',
     );
+  });
+
+  describe('which events have fees at all', () => {
+    const going = [
+      { status: 'YES', guestsCount: 0, member: { id: '5001', name: 'Ann' } },
+    ];
+
+    it("an event of another group is no such event, though Meetup's lookup finds it and lists the person as its host", async () => {
+      const meetup = meetupWith(going, event({ group: { id: '999' } }));
+      await expect(
+        readMeetupEventRsvps(meetup, '312000001'),
+      ).rejects.toBeInstanceOf(EventNotFoundError);
+      // Nothing more is read about someone else's event.
+      expect(meetup.getEventRsvpsForFees).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['no group', { group: null }],
+      ['a group without an id', { group: {} }],
+      ['a group id that is not one', { group: { id: { toString: GROUP } } }],
+    ])('%s: no such event', async (_name, over) => {
+      const meetup = meetupWith(going, event(over));
+      await expect(
+        readMeetupEventRsvps(meetup, '312000001'),
+      ).rejects.toBeInstanceOf(EventNotFoundError);
+      expect(meetup.getEventRsvpsForFees).not.toHaveBeenCalled();
+    });
+
+    it('the group is the one asked for, the configured one by default', async () => {
+      const meetup = meetupWith(going, event({ group: { id: '999' } }));
+      expect(
+        (await readMeetupEventRsvps(meetup, '312000001', '999')).going,
+      ).toHaveLength(1);
+      // Meetup may send the id as a number.
+      const numeric = meetupWith(
+        going,
+        event({ group: { id: Number(GROUP) } }),
+      );
+      expect(
+        (await readMeetupEventRsvps(numeric, '312000001')).going,
+      ).toHaveLength(1);
+    });
+
+    it.each([
+      'CANCELLED',
+      'CANCELLED_PERM',
+      'DRAFT',
+      'AUTOSCHED_DRAFT',
+      'AUTOSCHED_CANCELLED',
+      'PENDING',
+      'PROPOSED',
+      'BLOCKED',
+      'SOMETHING_NEW',
+      null,
+      undefined,
+      7,
+    ])('status %j: no such event, and no RSVP is read', async (status) => {
+      const meetup = meetupWith(going, event({ status }));
+      await expect(
+        readMeetupEventRsvps(meetup, '312000001'),
+      ).rejects.toBeInstanceOf(EventNotFoundError);
+      expect(meetup.getEventRsvpsForFees).not.toHaveBeenCalled();
+    });
+
+    it.each(['ACTIVE', 'PAST'])('status %s has fees', async (status) => {
+      const rsvps = await readMeetupEventRsvps(
+        meetupWith(going, event({ status })),
+        '312000001',
+      );
+      expect(rsvps.going).toHaveLength(1);
+    });
+
+    it('Meetup has no event with that id: no such event', async () => {
+      await expect(
+        readMeetupEventRsvps(meetupWith(going, null), '312000001'),
+      ).rejects.toBeInstanceOf(EventNotFoundError);
+    });
+
+    it('Meetup failing is an outage, never "no such event"', async () => {
+      const meetup = meetupWith(going);
+      meetup.getEventForFees.mockRejectedValue(new Error('meetup down'));
+      const failed = await readMeetupEventRsvps(meetup, '312000001').catch(
+        (error: unknown) => error,
+      );
+      expect(failed).toBeInstanceOf(Error);
+      expect(failed).not.toBeInstanceOf(EventNotFoundError);
+      // Nor is a failed RSVP page, for an event that is there.
+      const half = meetupWith(going);
+      half.getEventRsvpsForFees.mockRejectedValue(new Error('meetup down'));
+      const failedLater = await readMeetupEventRsvps(half, '312000001').catch(
+        (error: unknown) => error,
+      );
+      expect(failedLater).not.toBeInstanceOf(EventNotFoundError);
+      expect(failedLater).toBeInstanceOf(Error);
+    });
   });
 });

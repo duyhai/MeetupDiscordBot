@@ -1,10 +1,19 @@
 import { GqlMeetupClient } from '../client/meetup/gqlClient.js';
 import { getPaginatedData } from '../client/meetup/paginationHelper.js';
+import Configuration from '../../configuration.js';
 import {
+  EventNotFoundError,
   EventRsvpFacts,
   EventRsvps,
   buildEventRsvps,
 } from '../fees/rsvpRead.js';
+
+/**
+ * The only states of an event a fee can belong to: published and coming
+ * up, or published and over (people still settle up afterwards). Cancelled,
+ * draft, pending and anything Meetup adds later are "no such event".
+ */
+const FEE_EVENT_STATUSES = ['ACTIVE', 'PAST'];
 
 const MEETUP_ID = /^[1-9][0-9]{0,19}$/;
 const NAME_MAX = 100;
@@ -23,17 +32,34 @@ const TITLE_MAX = 200;
  * turns out to mean something else, this function is the one place to
  * change.
  *
- * Rejects when Meetup has no such event or cannot answer: a failed read is
- * never "nobody is going".
+ * `event(id:)` finds any event on Meetup, not only this group's. So the
+ * event must say it belongs to `groupId`, and be published and not
+ * cancelled; otherwise this rejects with EventNotFoundError, before any
+ * RSVP is read. Being a host of some other group's event gives nobody a
+ * fee page here.
+ *
+ * Any other rejection means Meetup could not answer: a failed read is
+ * never "nobody is going" and never "no such event".
  */
 export async function readMeetupEventRsvps(
-  meetup: Pick<GqlMeetupClient, 'getEventForAnnounce' | 'getEventRsvpsForFees'>,
+  meetup: Pick<GqlMeetupClient, 'getEventForFees' | 'getEventRsvpsForFees'>,
   meetupEventId: string,
+  groupId: string = Configuration.meetup.groupId,
 ): Promise<EventRsvps> {
-  const event = await meetup.getEventForAnnounce(meetupEventId);
-  const startsAt = new Date(event?.dateTime ?? '');
-  if (!event || Number.isNaN(startsAt.getTime())) {
-    throw new Error('Meetup has no such event, or no start time for it');
+  const event = await meetup.getEventForFees(meetupEventId);
+  if (
+    !event ||
+    memberIdOf(event.group?.id) !== groupId ||
+    typeof event.status !== 'string' ||
+    !FEE_EVENT_STATUSES.includes(event.status)
+  ) {
+    throw new EventNotFoundError();
+  }
+  const startsAt = new Date(
+    typeof event.dateTime === 'string' ? event.dateTime : '',
+  );
+  if (Number.isNaN(startsAt.getTime())) {
+    throw new Error('Meetup gave no start time for this event');
   }
   const nodes = await getPaginatedData(async (pagination) => {
     const page = await meetup.getEventRsvpsForFees(meetupEventId, pagination);
@@ -63,7 +89,10 @@ export async function readMeetupEventRsvps(
   }
 
   return buildEventRsvps({
-    title: (event.title ?? '').trim().slice(0, TITLE_MAX) || 'This event',
+    title:
+      (typeof event.title === 'string' ? event.title : '')
+        .trim()
+        .slice(0, TITLE_MAX) || 'This event',
     startsAt,
     eventUrl: meetupUrl(event.eventUrl, meetupEventId),
     hosts: (event.eventHosts ?? []).flatMap((host) => {

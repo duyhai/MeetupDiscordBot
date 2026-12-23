@@ -435,6 +435,20 @@ export interface GetEventForAnnounceResponse {
   } | null;
 }
 
+/** As Meetup sends it: nothing here is trusted until meetupFeeRsvps reads it. */
+export interface GetEventForFeesResponse {
+  event: {
+    id?: unknown;
+    title?: unknown;
+    eventUrl?: unknown;
+    dateTime?: unknown;
+    status?: unknown;
+    group?: { id?: unknown } | null;
+    eventHosts?:
+      ({ member?: { id?: unknown; name?: unknown } | null } | null)[] | null;
+  } | null;
+}
+
 export interface GetEventForHostsResponse {
   event: {
     id: string;

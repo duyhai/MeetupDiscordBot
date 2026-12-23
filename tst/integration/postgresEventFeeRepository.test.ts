@@ -87,9 +87,24 @@ const codes = (...list: string[]) => {
         venmo: 'sample-dee',
         zelle: 'dee@sample.example',
       });
-      // Saving again replaces all four.
-      await repo.saveHandles(HOST, { paypal: 'sampledee' });
-      expect(await repo.handlesOf(HOST)).toEqual({ paypal: 'sampledee' });
+      // Saving again adds or replaces what is given and blanks nothing.
+      await repo.saveHandles(HOST, { paypal: 'sampledee', venmo: 'dee-two' });
+      expect(await repo.handlesOf(HOST)).toEqual({
+        venmo: 'dee-two',
+        paypal: 'sampledee',
+        zelle: 'dee@sample.example',
+      });
+      await repo.saveHandles(HOST, {});
+      expect(await repo.handlesOf(HOST)).toEqual({
+        venmo: 'dee-two',
+        paypal: 'sampledee',
+        zelle: 'dee@sample.example',
+      });
+      // Nothing to save makes no row.
+      await repo.saveHandles(OTHER_HOST, {});
+      expect(
+        (await pool.query('SELECT 1 FROM host_pay_handles')).rowCount,
+      ).toBe(1);
       expect(await repo.handlesOf(OTHER_HOST)).toEqual({});
       await repo.deleteHandles(HOST);
       expect(await repo.handlesOf(HOST)).toEqual({});
@@ -151,6 +166,117 @@ const codes = (...list: string[]) => {
       expect(await repo.feeBySlug("x' OR 1=1")).toBeUndefined();
     });
 
+    it('saving a second fee does not strip a handle the first one shows', async () => {
+      await repo.setFee(fee({ methods: ['venmo', 'zelle'] }), HOST, {
+        venmo: 'sample-dee',
+        zelle: 'dee@sample.example',
+      });
+      // The second event takes PayPal only.
+      await repo.setFee(
+        fee({ meetupEventId: '312000002', methods: ['paypal'] }),
+        HOST,
+        { paypal: 'sampledee' },
+      );
+      expect(await repo.handlesOf(HOST)).toEqual({
+        venmo: 'sample-dee',
+        paypal: 'sampledee',
+        zelle: 'dee@sample.example',
+      });
+    });
+
+    it('a fee and its handles are saved together or not at all', async () => {
+      await repo.saveHandles(HOST, { zelle: 'dee@sample.example' });
+      // A handle the store refuses: the fee is not left behind without it.
+      await expect(
+        repo.setFee(fee(), HOST, { venmo: 'x"><script>' }),
+      ).rejects.toThrow(RangeError);
+      expect(await repo.feeForEvent('312000001')).toBeUndefined();
+      expect(await actions()).toEqual([]);
+      expect(await repo.handlesOf(HOST)).toEqual({
+        zelle: 'dee@sample.example',
+      });
+      // A fee the store refuses: the handles sent with it are not saved.
+      await repo.setFee(fee(), HOST);
+      await expect(
+        repo.setFee(fee({ hostMemberId: OTHER_HOST }), OTHER_HOST, {
+          venmo: 'other-host',
+        }),
+      ).rejects.toThrow(FeeOwnerError);
+      expect(await repo.handlesOf(OTHER_HOST)).toEqual({});
+      // And both together when both are good.
+      await repo.setFee(fee({ amountCents: 2000 }), HOST, {
+        venmo: 'sample-dee',
+      });
+      expect((await repo.feeForEvent('312000001'))?.amountCents).toBe(2000);
+      expect(await repo.handlesOf(HOST)).toEqual({
+        venmo: 'sample-dee',
+        zelle: 'dee@sample.example',
+      });
+    });
+
+    it('two hosts saving the first fee for one event at once: one owns it, the other is refused', async () => {
+      for (let round = 0; round < 5; round += 1) {
+        const meetupEventId = String(312000100 + round);
+        // eslint-disable-next-line no-await-in-loop
+        const results = await Promise.allSettled([
+          repo.setFee(fee({ meetupEventId }), HOST, { venmo: 'sample-dee' }),
+          repo.setFee(
+            fee({ meetupEventId, hostMemberId: OTHER_HOST, amountCents: 900 }),
+            OTHER_HOST,
+            { venmo: 'other-host' },
+          ),
+        ]);
+        const won: unknown[] = [];
+        const lost: unknown[] = [];
+        for (const result of results) {
+          if (result.status === 'fulfilled') {
+            won.push(result.value);
+          } else {
+            lost.push(result.reason);
+          }
+        }
+        expect(won).toHaveLength(1);
+        expect(lost).toHaveLength(1);
+        expect(lost[0]).toBeInstanceOf(FeeOwnerError);
+        // eslint-disable-next-line no-await-in-loop
+        expect(await repo.feeForEvent(meetupEventId)).toEqual(won[0]);
+        // eslint-disable-next-line no-await-in-loop
+        const rows = await pool.query(
+          'SELECT 1 FROM event_fees WHERE meetup_event_id = $1',
+          [meetupEventId],
+        );
+        expect(rows.rowCount).toBe(1);
+      }
+      // One 'set' per event, by whoever won it.
+      expect(await actions()).toEqual(['set', 'set', 'set', 'set', 'set']);
+    });
+
+    it('the same host saving the first fee twice at once makes one fee', async () => {
+      const [a, b] = await Promise.all([
+        repo.setFee(fee(), HOST),
+        repo.setFee(fee({ amountCents: 2000 }), HOST),
+      ]);
+      expect(a.id).toBe(b.id);
+      expect(a.slug).toBe(b.slug);
+      expect((await actions()).sort()).toEqual(['change', 'set']);
+    });
+
+    it('the stored start can follow an event that moved', async () => {
+      const made = await repo.setFee(fee(), HOST);
+      const moved = new Date('2026-12-18T18:00:00Z');
+      expect(await repo.refreshEventStart(made.id, made.eventStart)).toBe(
+        false,
+      );
+      expect(await repo.refreshEventStart(made.id, moved)).toBe(true);
+      expect((await repo.feeForEvent('312000001'))?.eventStart).toEqual(moved);
+      expect(await repo.refreshEventStart('999999', moved)).toBe(false);
+      await expect(
+        repo.refreshEventStart(made.id, new Date('nope')),
+      ).rejects.toThrow(RangeError);
+      // Not a change of terms: nothing is added to the trail.
+      expect(await actions()).toEqual(['set']);
+    });
+
     it('another host cannot take over a fee', async () => {
       const made = await repo.setFee(fee(), HOST);
       await expect(
@@ -181,7 +307,10 @@ const codes = (...list: string[]) => {
       expect(await repo.removeFee(made.id, HOST)).toBe(true);
       expect(await repo.removeFee(made.id, HOST)).toBe(false);
       expect((await repo.feeBySlug(made.slug))?.state).toBe('removed');
-      expect(await repo.feesForEvents(['312000001'])).toEqual([]);
+      // Still listed for its event: the slot stays its host's.
+      expect(await repo.feesForEvents(['312000001'])).toMatchObject([
+        { id: made.id, state: 'removed', hostMemberId: HOST },
+      ]);
       expect(await repo.feesOfHost(HOST)).toEqual([]);
       const again = await repo.setFee(fee(), HOST);
       expect(again).toMatchObject({

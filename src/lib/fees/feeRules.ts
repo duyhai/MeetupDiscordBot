@@ -31,7 +31,11 @@ export interface FeeForm {
   refundLine: RefundLine;
   /** The ways to pay ticked for this event, in PAY_METHODS order. */
   methods: PayMethod[];
-  /** Every well-formed handle typed, ticked or not: saved for next time. */
+  /**
+   * The handle of each ticked method, and of no other. A field whose box
+   * is not ticked is ignored entirely: not checked, not saved, and never a
+   * reason to blank what is stored.
+   */
   handles: Handles;
 }
 
@@ -141,13 +145,12 @@ export function parseFeeForm(body: Record<string, unknown>): FeeFormResult {
   const methods: PayMethod[] = [];
   const handles: Handles = {};
   for (const method of PAY_METHODS) {
-    const handle = normalizeHandle(method, text(body[method]));
-    if (handle !== undefined) {
-      handles[method] = handle;
-    }
     if (body[`${method}_on`] === 'on') {
+      const handle = normalizeHandle(method, text(body[method]));
       methods.push(method);
-      if (handle === undefined) {
+      if (handle !== undefined) {
+        handles[method] = handle;
+      } else {
         errors[method] =
           text(body[method]).trim() === ''
             ? `Add your ${METHOD_NAMES[method]} details, or untick it.`

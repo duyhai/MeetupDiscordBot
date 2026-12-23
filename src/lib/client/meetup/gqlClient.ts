@@ -21,6 +21,7 @@ import {
   getEvent,
   getEventForAnnounce,
   getEventForAudit,
+  getEventForFees,
   getEventForCopy,
   getEventForHosts,
   getEventRsvps,
@@ -62,6 +63,7 @@ import {
   GetEventForAnnounceResponse,
   GetEventForAuditResponse,
   GetEventForCopyResponse,
+  GetEventForFeesResponse,
   GetEventForHostsResponse,
   GetEventResponse,
   GetEventRsvpsInput,
@@ -882,6 +884,18 @@ export class GqlMeetupClient {
     logger.info(`Calling getEventForAnnounce for event ${eventId}`);
     const result = await this.client.request<GetEventForAnnounceResponse>(
       getEventForAnnounce,
+      { eventId },
+    );
+    return result.event;
+  }
+
+  /** An event as fee pages need it; null when Meetup has no such event. Not cached here: the fee RSVP reader keeps it. */
+  public async getEventForFees(
+    eventId: string,
+  ): Promise<GetEventForFeesResponse['event']> {
+    logger.info(`Calling getEventForFees for event ${eventId}`);
+    const result = await this.client.request<GetEventForFeesResponse>(
+      getEventForFees,
       { eventId },
     );
     return result.event;

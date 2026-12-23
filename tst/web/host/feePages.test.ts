@@ -1,11 +1,17 @@
+import express, { Response } from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { HostResolution } from '../../../src/lib/hosts/eligibility.js';
+import { EventNotFoundError } from '../../../src/lib/fees/rsvpRead.js';
+import type { HostEvent } from '../../../src/lib/hosts/hostEvents.js';
 import {
+  FEE_VIEWS_PER_MINUTE,
   FeeRouteDeps,
   feeHomeLine,
   registerFeeRoutes,
 } from '../../../src/web/host/feeRoutes.js';
+import { FixedWindowLimiter } from '../../../src/web/rateLimit.js';
+import { clientFor, listen } from '../../setup/loopbackServer.js';
 import { feeTemplates } from '../../../src/web/host/feePages.js';
 import { registerHostPages } from '../../../src/web/host/hostPages.js';
 import {
@@ -68,6 +74,9 @@ async function setup(
     rsvps?: FeeRouteDeps['rsvps'];
     now?: Date;
     home?: boolean;
+    viewLimiter?: FixedWindowLimiter;
+    /** Who Home's event says hosts it. */
+    homeHosts?: string[];
   } = {},
 ) {
   const fake = fakeFeeStore(options.seed);
@@ -81,6 +90,7 @@ async function setup(
     audit,
     origin: 'https://sample.example',
     now: () => options.now ?? NOW,
+    viewLimiter: options.viewLimiter,
   };
   const { req, cache } = await makeHostApp({
     resolve: vi.fn().mockResolvedValue(options.who ?? HOST),
@@ -97,7 +107,10 @@ async function setup(
                 eventUrl: `https://www.meetup.com/sample-group/events/${EVENT_ID}/`,
                 type: 'social',
                 counted: true,
-                hosts: [{ id: HOST_ID, name: 'Sample Dee' }],
+                hosts: (options.homeHosts ?? [HOST_ID]).map((id) => ({
+                  id,
+                  name: 'Sample Dee',
+                })),
               },
             ],
             now: () => NOW,
@@ -252,6 +265,58 @@ describe('who reaches the fee pages', () => {
     expect(fake.store.deleteHandles).not.toHaveBeenCalled();
   });
 
+  it("an event Meetup does not have, another group's, cancelled or a draft: 404 everywhere, not 503", async () => {
+    const { get, post, store, audit } = await setup({
+      rsvps: vi.fn().mockRejectedValue(new EventNotFoundError()),
+      seed: { fees: [sampleFee()] },
+    });
+    for (const path of PATHS.get) {
+      // eslint-disable-next-line no-await-in-loop
+      expect((await get(path)).status).toBe(404);
+    }
+    expect((await post('/fee', GOOD)).status).toBe(404);
+    expect((await post('/fee/remove', { event: EVENT_ID })).status).toBe(404);
+    expect(store.feeForEvent).not.toHaveBeenCalled();
+    expect(store.setFee).not.toHaveBeenCalled();
+    expect(store.removeFee).not.toHaveBeenCalled();
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it('a host may open 30 fee pages a minute; the 31st is 429 and reads nothing', async () => {
+    const { get, post, rsvps } = await setup();
+    const statuses: number[] = [];
+    for (let i = 0; i < FEE_VIEWS_PER_MINUTE; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await get(
+        i % 2 ? `/fee?event=${EVENT_ID}` : `/fee?event=${400000000 + i}`,
+      );
+      statuses.push(res.status);
+    }
+    expect(new Set(statuses)).toEqual(new Set([200, 404]));
+    const reads = (rsvps as ReturnType<typeof vi.fn>).mock.calls.length;
+    for (const path of PATHS.get) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await get(path);
+      expect(res.status).toBe(429);
+      expect(res.headers['retry-after']).toBe('60');
+    }
+    expect((rsvps as ReturnType<typeof vi.fn>).mock.calls.length).toBe(reads);
+    // Saving is the action limiter's, not this one's.
+    expect((await post('/fee', GOOD)).status).toBe(303);
+  });
+
+  it('the limit is per host, and is not spent by people the pages are hidden from', async () => {
+    const limiter = new FixedWindowLimiter(1, 60_000);
+    const hidden = await setup({ enabled: false, viewLimiter: limiter });
+    expect((await hidden.get(`/fee?event=${EVENT_ID}`)).status).toBe(404);
+    expect(limiter.size).toBe(0);
+    const seen = await setup({ viewLimiter: limiter });
+    expect((await seen.get(`/fee?event=${EVENT_ID}`)).status).toBe(200);
+    expect((await seen.get(`/fee?event=${EVENT_ID}`)).status).toBe(429);
+    // Someone else is not held up by them.
+    expect(limiter.take('4999')).toBe(true);
+  });
+
   it('Meetup unreachable: 503, nothing saved, and no "0 going"', async () => {
     const { get, post, store } = await setup({
       rsvps: vi.fn().mockRejectedValue(new Error('meetup down')),
@@ -274,6 +339,99 @@ describe('who reaches the fee pages', () => {
     expect((await get(`/fee?event=${EVENT_ID}`)).status).toBe(503);
     expect((await post('/fee', GOOD)).status).toBe(503);
     expect(audit).not.toHaveBeenCalled();
+  });
+});
+
+describe('the role check on the fee routes themselves', () => {
+  // The router's member and attendee gates answer 403 before these routes
+  // run (the tests above). This mounts the routes with no gate in front,
+  // so the 403 here can only be the routes' own.
+  async function bare(role: string) {
+    const fake = fakeFeeStore({ fees: [sampleFee()] });
+    const rsvps = fakeRsvps();
+    const app = express();
+    app.use(express.urlencoded({ extended: false }));
+    app.use((_req, res, next) => {
+      res.locals = {
+        nonce: 'n',
+        sid: 's',
+        session: {
+          userId: HOST_ID,
+          username: 'Sample Dee',
+          role,
+          tier: 'regular',
+          staffRoles: [],
+          csrfToken: 't',
+        },
+      };
+      next();
+    });
+    const router = express.Router();
+    registerFeeRoutes(router, {
+      fees: async () => fake.store,
+      rsvps,
+      features: { enabled: async () => true },
+      audit: vi.fn().mockResolvedValue(true),
+      origin: 'https://sample.example',
+      now: () => NOW,
+    });
+    app.use('/host', router);
+    return { req: clientFor(await listen(app)), fake, rsvps };
+  }
+
+  it.each(['member', 'attendee', 'staff', ''])(
+    'a %j session is refused on all five, and nothing is read or written',
+    async (role) => {
+      const { req, fake, rsvps } = await bare(role);
+      for (const path of PATHS.get) {
+        // eslint-disable-next-line no-await-in-loop
+        const res = await req.get(`/host${path}`);
+        expect(res.status).toBe(403);
+        expect(res.text).toContain('Fees are set by the hosts of an event.');
+      }
+      for (const path of PATHS.post) {
+        // eslint-disable-next-line no-await-in-loop
+        const res = await req.post(`/host${path}`).type('form').send(GOOD);
+        expect(res.status).toBe(403);
+      }
+      expect(rsvps).not.toHaveBeenCalled();
+      expect(fake.store.setFee).not.toHaveBeenCalled();
+      expect(fake.store.removeFee).not.toHaveBeenCalled();
+      expect(fake.store.deleteHandles).not.toHaveBeenCalled();
+      expect(fake.store.handlesOf).not.toHaveBeenCalled();
+    },
+  );
+
+  it('the control: a host session on the same bare mount is let in', async () => {
+    const { req } = await bare('host');
+    expect((await req.get(`/host/fee?event=${EVENT_ID}`)).status).toBe(200);
+  });
+});
+
+describe('an event the host moved on Meetup', () => {
+  it('the stored start follows the live one, for the purge', async () => {
+    const moved = new Date('2026-12-19T02:00:00Z');
+    const { get, store, fees } = await setup({
+      seed: { fees: [sampleFee()] },
+      rsvps: fakeRsvps({ [EVENT_ID]: eventFacts({ startsAt: moved }) }),
+    });
+    expect((await get(`/fee?event=${EVENT_ID}`)).status).toBe(200);
+    expect(store.refreshEventStart).toHaveBeenCalledWith('1', moved);
+    expect(fees.get('1')?.eventStart).toEqual(moved);
+  });
+
+  it('not touched when it has not moved, and a failed refresh does not fail the page', async () => {
+    const same = await setup({ seed: { fees: [sampleFee()] } });
+    await same.get(`/fee?event=${EVENT_ID}`);
+    expect(same.store.refreshEventStart).not.toHaveBeenCalled();
+    const failing = await setup({
+      seed: { fees: [sampleFee()] },
+      rsvps: fakeRsvps({
+        [EVENT_ID]: eventFacts({ startsAt: new Date('2026-12-19T02:00:00Z') }),
+      }),
+    });
+    failing.store.refreshEventStart.mockRejectedValue(new Error('down'));
+    expect((await failing.get(`/fee?event=${EVENT_ID}`)).status).toBe(200);
   });
 });
 
@@ -400,7 +558,10 @@ describe('saving a fee', () => {
         eventStart: EVENT_START,
       },
       HOST_ID,
+      // With the fee, in the store's one transaction: only the ticked ones.
+      { venmo: 'sample-dee', paypal: 'sampledee' },
     );
+    expect(store.saveHandles).not.toHaveBeenCalled();
     expect([...fees.values()]).toHaveLength(1);
     expect(handles.get(HOST_ID)).toEqual({
       venmo: 'sample-dee',
@@ -414,6 +575,46 @@ describe('saving a fee', () => {
     expect(entry).toContain(HOST_ID);
     expect(entry).not.toMatch(/sample-?dee/i);
     expect(entry).not.toContain('paypal.me');
+  });
+
+  it('a save that fails saves nothing, says so, and writes no activity line', async () => {
+    const { post, store, audit, fees, handles } = await setup({
+      seed: { handles: { [HOST_ID]: { zelle: 'dee@sample.example' } } },
+    });
+    store.setFee.mockRejectedValueOnce(new Error('postgres down'));
+    const res = await post('/fee', GOOD);
+    expect(res.status).toBe(503);
+    expect(res.text).toContain('Nothing was changed.');
+    expect(fees.size).toBe(0);
+    expect(handles.get(HOST_ID)).toEqual({ zelle: 'dee@sample.example' });
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it('saving one fee leaves the handles of other methods as they were', async () => {
+    // Zelle is what another of this host's fees shows. This form does not
+    // tick it, clears its field and types nonsense into Cash App.
+    const { post, store, handles } = await setup({
+      seed: {
+        handles: {
+          [HOST_ID]: { zelle: 'dee@sample.example', paypal: 'oldname' },
+        },
+      },
+    });
+    const res = await post('/fee', {
+      ...GOOD,
+      zelle: '',
+      cashapp: 'not a cashtag!',
+    });
+    expect(res.status).toBe(303);
+    expect(store.setFee.mock.calls[0][2]).toEqual({
+      venmo: 'sample-dee',
+      paypal: 'sampledee',
+    });
+    expect(handles.get(HOST_ID)).toEqual({
+      zelle: 'dee@sample.example',
+      venmo: 'sample-dee',
+      paypal: 'sampledee',
+    });
   });
 
   it('a change is recorded as a change', async () => {
@@ -481,6 +682,9 @@ describe('saving a fee', () => {
     const tell = await get(`/fee/tell?event=${EVENT_ID}`);
     expect(tell.status).toBe(403);
     expect(tell.text).not.toMatch(/sample-?dee/);
+    // The owner's handles are never loaded for a co-host, on any route:
+    // nor the co-host's own, which have no place on these pages.
+    expect(store.handlesOf).not.toHaveBeenCalled();
     expect(store.setFee).not.toHaveBeenCalled();
     expect(store.saveHandles).not.toHaveBeenCalled();
     expect(store.removeFee).not.toHaveBeenCalled();
@@ -674,6 +878,66 @@ describe('the fee line on Home', () => {
     const home = squash((await get('')).text);
     expect(home).toContain('<strong>$15 fee</strong>');
     expect(home).not.toContain('/host/fee/tell');
+  });
+
+  it('a fee a co-host removed: no offer to add one, since the slot is still theirs', async () => {
+    const { get } = await setup({
+      home: true,
+      homeHosts: [HOST_ID, COHOST_ID],
+      seed: {
+        fees: [sampleFee({ hostMemberId: COHOST_ID, state: 'removed' })],
+      },
+    });
+    const home = (await get('')).text;
+    expect(home).not.toContain('Add a fee');
+    expect(home).not.toContain('/host/fee');
+    expect(home).not.toContain('$15');
+  });
+
+  it('their own removed fee: offered again', async () => {
+    const { get } = await setup({
+      home: true,
+      seed: { fees: [sampleFee({ state: 'removed' })] },
+    });
+    const home = squash((await get('')).text);
+    expect(home).toContain(`href="/host/fee?event=${EVENT_ID}">Add a fee</a>`);
+    expect(home).not.toContain('$15');
+  });
+
+  it('only for an event the event itself lists them as hosting', () => {
+    const session = { userId: HOST_ID, role: 'host', staffRoles: [] };
+    const res = {
+      locals: { session, sid: 's', nonce: 'n' },
+    } as unknown as Response;
+    const event = (hosts: string[]) =>
+      ({
+        id: EVENT_ID,
+        title: 'Sample noodle night',
+        hosts: hosts.map((id) => ({ id, name: 'Sample' })),
+      }) as unknown as HostEvent;
+    const lineFor = async (hosts: string[], seed = [sampleFee()]) => {
+      const fake = fakeFeeStore({ fees: seed });
+      const line = await feeHomeLine(
+        {
+          fees: async () => fake.store,
+          features: { enabled: async () => true },
+        },
+        res,
+        [event(hosts)],
+      );
+      return String(line?.(event(hosts)) ?? 'undefined');
+    };
+    return Promise.all([
+      lineFor([HOST_ID]),
+      lineFor([COHOST_ID]),
+      lineFor([]),
+      lineFor([COHOST_ID], []),
+    ]).then(([mine, theirs, nobody, theirsNoFee]) => {
+      expect(mine).toContain('$15 fee');
+      expect(theirs).toBe('');
+      expect(nobody).toBe('');
+      expect(theirsNoFee).toBe('');
+    });
   });
 
   it('nothing without the flag, and nothing when the store cannot answer', async () => {

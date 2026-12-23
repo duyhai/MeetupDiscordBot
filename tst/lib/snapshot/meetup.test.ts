@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { parse, visit } from 'graphql';
 import {
+  getEventForFees,
   getEventRsvpsForFees,
   getEventRsvpsForSnapshot,
   getGroupEventsForSnapshot,
@@ -286,6 +287,16 @@ describe('snapshot queries', () => {
       expect(String(getEventRsvpsForFees)).toMatch(
         /rsvpStatus: \[YES, WAITLIST\]/,
       );
+    });
+
+    it('the fee event read asks whose event it is and whether it is published', () => {
+      const q = String(getEventForFees);
+      expect(q).toMatch(/group \{\s*id\s*\}/);
+      expect(q).toMatch(/\bstatus\b/);
+      expect(q).toMatch(/\bdateTime\b/);
+      expect(q).toMatch(/eventHosts \{\s*member \{\s*id\s*name\s*\}\s*\}/);
+      // No description, no RSVPs, nothing about anyone but the hosts.
+      expect(q).not.toMatch(/description|rsvps|email/);
     });
 
     it('the walk catches what a path check would miss', () => {

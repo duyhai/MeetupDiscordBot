@@ -124,16 +124,32 @@ describe('parseFeeForm', () => {
     ).toBeDefined();
   });
 
-  it('keeps a good handle of a method that is not ticked, and drops a bad one', () => {
+  it('a field whose box is not ticked is ignored entirely: good or bad, it is neither an error nor saved', () => {
     const result = parseFeeForm({
       ...GOOD,
       paypal: 'paypal.me/sampledee',
       zelle: 'nonsense',
+      cashapp: '<script>',
     });
-    expect('form' in result && result.form).toMatchObject({
-      methods: ['venmo'],
-      handles: { venmo: 'sample-dee', paypal: 'sampledee' },
+    expect('errors' in result).toBe(false);
+    expect('form' in result && result.form.methods).toEqual(['venmo']);
+    // Exactly the ticked method: nothing else is sent to the store, so
+    // nothing else can be overwritten or blanked by this save.
+    expect('form' in result && result.form.handles).toEqual({
+      venmo: 'sample-dee',
     });
+  });
+
+  it('handles has exactly the ticked methods, whatever else is typed', () => {
+    const result = parseFeeForm({
+      ...GOOD,
+      paypal_on: 'on',
+      paypal: 'sampledee',
+      zelle: 'dee@sample.example',
+    });
+    expect('form' in result && Object.keys(result.form.handles)).toEqual(
+      'form' in result ? result.form.methods : [],
+    );
   });
 
   it('lists the ticked methods in a fixed order', () => {

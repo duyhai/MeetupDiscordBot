@@ -426,6 +426,33 @@ export const getEventForAnnounce = gql`
 `;
 
 /**
+ * What fee pages need to know an event by: that it is this group's, that
+ * it is published and not cancelled, when it starts, and who hosts it.
+ * Checked against gql-ext without a token on 2026-12-23 (group { id } and
+ * status validate). See src/lib/hosts/meetupFeeRsvps.ts.
+ */
+export const getEventForFees = gql`
+  query ($eventId: ID!) {
+    event(id: $eventId) {
+      id
+      title
+      eventUrl
+      dateTime
+      status
+      group {
+        id
+      }
+      eventHosts {
+        member {
+          id
+          name
+        }
+      }
+    }
+  }
+`;
+
+/**
  * What changing an event's hosts needs, before and after: every host, and
  * the title and RSVP settings that must not change with them.
  */

@@ -9,7 +9,7 @@ import {
   parseFeeForm,
   payByDate,
 } from '../../lib/fees/feeRules.js';
-import type { EventRsvps } from '../../lib/fees/rsvpRead.js';
+import { EventNotFoundError, EventRsvps } from '../../lib/fees/rsvpRead.js';
 import type { LogEntry } from '../../lib/helpers/discordLogger.js';
 import type { HostEvent } from '../../lib/hosts/hostEvents.js';
 import {
@@ -19,6 +19,7 @@ import {
 } from '../../lib/repositories/postgresEventFeeRepository.js';
 import { tz } from '../../util/timezone.js';
 import { SafeHtml, html, pageLink } from '../html.js';
+import { FixedWindowLimiter } from '../rateLimit.js';
 import {
   FEE_PAGE,
   FEE_TELL_PAGE,
@@ -43,19 +44,28 @@ const EVENT_ID = /^[0-9]{1,20}$/;
 export type FeeStore = Pick<
   PostgresEventFeeRepository,
   | 'handlesOf'
-  | 'saveHandles'
   | 'deleteHandles'
   | 'feeForEvent'
   | 'feesForEvents'
   | 'setFee'
   | 'removeFee'
+  | 'refreshEventStart'
 >;
+
+/** Fee pages one host may open in a minute. Each can cost Meetup reads. */
+export const FEE_VIEWS_PER_MINUTE = 30;
 
 export interface FeeRouteDeps {
   fees: () => Promise<FeeStore>;
-  /** Who hosts the event and who is going. Rejects when it cannot tell. */
+  /**
+   * Who hosts the event and who is going. Rejects with EventNotFoundError
+   * when there is no such event of this group, and with anything else when
+   * it cannot tell.
+   */
   rsvps: (meetupEventId: string) => Promise<EventRsvps>;
   features: Pick<FeatureService, 'enabled'>;
+  /** GET /fee and /fee/tell, per host; default FEE_VIEWS_PER_MINUTE. */
+  viewLimiter?: FixedWindowLimiter;
   /** The activity log in Discord. Never given a handle. */
   audit: (entry: LogEntry) => Promise<unknown>;
   /** Where pay links point: https://<site>, no trailing slash. */
@@ -108,8 +118,12 @@ function tell(deps: FeeRouteDeps, title: string, description: string): void {
 /**
  * The set-fee pages, for hosts. Each route checks, in this order: the flag
  * (else the normal 404), that the session is a host's, that the event id is
- * one, that Meetup can say who hosts the event (else 503) and that this
- * person is one of them (else 404). The form is never the permission.
+ * one, that the event is this group's, published and not cancelled (else
+ * 404; 503 when Meetup cannot say) and that this person is one of its
+ * hosts (else 404). The form is never the permission.
+ *
+ * The two GETs are also limited per host: they are the only way a host can
+ * make the site read Meetup for an event id of their choosing.
  *
  *   GET  /fee?event=<id>          the set-fee page
  *   POST /fee                     save; 303 to /fee/tell?event=<id>
@@ -125,6 +139,22 @@ export function registerFeeRoutes(
   deps: FeeRouteDeps,
 ): void {
   const now = () => (deps.now ?? (() => new Date()))();
+  const viewLimiter =
+    deps.viewLimiter ?? new FixedWindowLimiter(FEE_VIEWS_PER_MINUTE, 60_000);
+
+  /** After hostsInAudience, on the GETs. */
+  const limited: RequestHandler = (_req, res, next) => {
+    if (viewLimiter.take(hostLocals(res).session.userId)) {
+      next();
+      return;
+    }
+    res.set('Retry-After', '60');
+    refuse(
+      res,
+      429,
+      'That is a lot of fee pages in one minute. Please wait a minute, then try again.',
+    );
+  };
 
   /** Outside the audience these addresses do not exist; hosts only inside it. */
   const hostsInAudience: RequestHandler = (async (_req, res, next) => {
@@ -155,7 +185,12 @@ export function registerFeeRoutes(
     try {
       rsvps = await deps.rsvps(eventId);
     } catch (error: unknown) {
-      unavailable(res, error);
+      // No such event of this group is an answer; anything else an outage.
+      if (error instanceof EventNotFoundError) {
+        next('route');
+      } else {
+        unavailable(res, error);
+      }
       return undefined;
     }
     if (!rsvps.hostIds.includes(session.userId)) {
@@ -166,6 +201,12 @@ export function registerFeeRoutes(
       const store = await deps.fees();
       const stored = await store.feeForEvent(eventId);
       const active = stored?.state === 'active' ? stored : undefined;
+      // The host moved the event on Meetup: the purge follows the new day.
+      if (active && active.eventStart.getTime() !== rsvps.startsAt.getTime()) {
+        await store
+          .refreshEventStart(active.id, rsvps.startsAt)
+          .catch(() => undefined);
+      }
       // Another host's fee, removed or not: theirs alone to bring back.
       const mine =
         stored === undefined || stored.hostMemberId === session.userId;
@@ -220,7 +261,7 @@ export function registerFeeRoutes(
     });
   }
 
-  router.get('/fee', hostsInAudience, (async (req, res, next) => {
+  router.get('/fee', hostsInAudience, limited, (async (req, res, next) => {
     const loaded = await load(req.query.event, res, next);
     if (!loaded) {
       return;
@@ -267,7 +308,9 @@ export function registerFeeRoutes(
     const { form } = parsed;
     let fee: EventFee;
     try {
-      // The fee first: if it is refused, the handles are left as they were.
+      // One transaction: the fee and the handles it shows are both saved,
+      // or "Nothing was changed" is true. Only the ticked methods' handles
+      // are sent; every other saved handle stays as it is.
       fee = await store.setFee(
         {
           meetupEventId: eventId,
@@ -280,8 +323,8 @@ export function registerFeeRoutes(
           eventStart: rsvps.startsAt,
         },
         session.userId,
+        form.handles,
       );
-      await store.saveHandles(session.userId, form.handles);
     } catch (error: unknown) {
       if (error instanceof FeeOwnerError) {
         refuse(res, 403, `${OWNER_ONLY} Nothing was saved.`);
@@ -337,7 +380,7 @@ export function registerFeeRoutes(
     );
   }) as RequestHandler);
 
-  router.get('/fee/tell', hostsInAudience, (async (req, res, next) => {
+  router.get('/fee/tell', hostsInAudience, limited, (async (req, res, next) => {
     const loaded = await load(req.query.event, res, next);
     if (!loaded) {
       return;
@@ -422,6 +465,12 @@ export async function feeHomeLine(
       return '';
     }
     const fee = byEvent.get(event.id);
-    return homeFeeLine(event.id, fee, fee?.hostMemberId === session.userId);
+    const mine = fee === undefined || fee.hostMemberId === session.userId;
+    if (fee?.state !== 'active') {
+      // No fee now. Only the host who may set one is offered to: a fee a
+      // co-host removed is still theirs to bring back.
+      return mine ? homeFeeLine(event.id, undefined, true) : '';
+    }
+    return homeFeeLine(event.id, fee, mine);
   };
 }

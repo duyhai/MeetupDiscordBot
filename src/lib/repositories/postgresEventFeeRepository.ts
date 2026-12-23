@@ -330,6 +330,39 @@ export interface EventFeeRepositoryOptions {
 }
 
 /** Fees, handles, payment rows and their trail, on the dashboard pool. */
+/** saveHandles, on the pool or inside a transaction. */
+async function mergeHandles(
+  db: Pick<pg.Pool, 'query'> | Pick<pg.PoolClient, 'query'>,
+  hostMemberId: string,
+  handles: Handles,
+): Promise<void> {
+  memberId(hostMemberId);
+  const values = PAY_METHODS.map((method) => {
+    const handle = handles[method];
+    if (handle === undefined) {
+      return null;
+    }
+    if (normalizeHandle(method, handle) !== handle) {
+      throw new RangeError(`not a stored ${method} handle`);
+    }
+    return handle;
+  });
+  if (values.every((value) => value === null)) {
+    return;
+  }
+  await db.query(
+    `INSERT INTO host_pay_handles AS h (host_member_id, venmo, paypal, zelle, cashapp)
+     VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (host_member_id) DO UPDATE
+       SET venmo = COALESCE(EXCLUDED.venmo, h.venmo),
+           paypal = COALESCE(EXCLUDED.paypal, h.paypal),
+           zelle = COALESCE(EXCLUDED.zelle, h.zelle),
+           cashapp = COALESCE(EXCLUDED.cashapp, h.cashapp),
+           updated_at = now()`,
+    [hostMemberId, ...values],
+  );
+}
+
 export class PostgresEventFeeRepository {
   private static singleton: Promise<PostgresEventFeeRepository> | undefined;
 
@@ -379,28 +412,14 @@ export class PostgresEventFeeRepository {
     return handles;
   }
 
-  /** Replaces all four. Each must already be in its stored form. */
+  /**
+   * Adds or replaces the handles given, and leaves every other one as it
+   * is: a method that is not in `handles` is never blanked, so saving one
+   * fee cannot strip a handle another fee of this host shows. The only way
+   * to remove a handle is deleteHandles. Each must be in its stored form.
+   */
   async saveHandles(hostMemberId: string, handles: Handles): Promise<void> {
-    memberId(hostMemberId);
-    const values = PAY_METHODS.map((method) => {
-      const handle = handles[method];
-      if (handle === undefined) {
-        return null;
-      }
-      if (normalizeHandle(method, handle) !== handle) {
-        throw new RangeError(`not a stored ${method} handle`);
-      }
-      return handle;
-    });
-    await this.pool.query(
-      `INSERT INTO host_pay_handles (host_member_id, venmo, paypal, zelle, cashapp)
-       VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (host_member_id) DO UPDATE
-         SET venmo = EXCLUDED.venmo, paypal = EXCLUDED.paypal,
-             zelle = EXCLUDED.zelle, cashapp = EXCLUDED.cashapp,
-             updated_at = now()`,
-      [hostMemberId, ...values],
-    );
+    await mergeHandles(this.pool, hostMemberId, handles);
   }
 
   /** Recorded once, and only when there was something to delete. */
@@ -427,7 +446,11 @@ export class PostgresEventFeeRepository {
     return rows[0] ? toFee(rows[0]) : undefined;
   }
 
-  /** The active fees among these events, whoever set them. */
+  /**
+   * The fee of each of these events that has one, whoever set it and
+   * removed or not: a removed fee still belongs to its host, so another
+   * host of the event is not offered to add one.
+   */
   async feesForEvents(meetupEventIds: readonly string[]): Promise<EventFee[]> {
     const ids = meetupEventIds.filter(
       (id) => typeof id === 'string' && EVENT_ID.test(id),
@@ -437,7 +460,7 @@ export class PostgresEventFeeRepository {
     }
     const { rows } = await this.pool.query<FeeRow>(
       `SELECT ${FEE_COLUMNS} FROM event_fees
-        WHERE meetup_event_id = ANY($1::TEXT[]) AND state = 'active'
+        WHERE meetup_event_id = ANY($1::TEXT[])
         ORDER BY event_start, id`,
       [ids],
     );
@@ -472,8 +495,16 @@ export class PostgresEventFeeRepository {
    * Creates or changes the event's fee. Throws FeeOwnerError when another
    * host owns it, removed or not. The caller has already checked that
    * `actor` hosts the event; this only keeps one owner per event.
+   *
+   * With `handles`, the host's handles are saved (as saveHandles does) in
+   * the same transaction: the fee and the handles it shows are both stored
+   * or neither is.
    */
-  async setFee(input: NewEventFee, actor: string): Promise<EventFee> {
+  async setFee(
+    input: NewEventFee,
+    actor: string,
+    handles?: Handles,
+  ): Promise<EventFee> {
     memberId(input.hostMemberId);
     memberId(actor);
     if (!EVENT_ID.test(input.meetupEventId)) {
@@ -527,6 +558,9 @@ export class PostgresEventFeeRepository {
            VALUES ($1, $2, $3, $4)`,
           [row.id, action, actor, termsDetail(input).slice(0, DETAIL_MAX)],
         );
+        if (handles !== undefined) {
+          await mergeHandles(client, input.hostMemberId, handles);
+        }
         return toFee(row);
       },
     );
@@ -560,6 +594,25 @@ export class PostgresEventFeeRepository {
       /* eslint-enable no-await-in-loop */
     }
     throw new Error('could not draw a free pay address');
+  }
+
+  /**
+   * Keeps the stored start in step with the event's, which the host can
+   * move on Meetup after setting the fee: the pay-by date is worked out
+   * from the live start, but the 90-day purge reads this column. True when
+   * it changed.
+   */
+  async refreshEventStart(feeId: string, eventStart: Date): Promise<boolean> {
+    rowId(feeId);
+    if (!(eventStart instanceof Date) || Number.isNaN(eventStart.getTime())) {
+      throw new RangeError('not a start time');
+    }
+    const { rowCount } = await this.pool.query(
+      `UPDATE event_fees SET event_start = $2
+        WHERE id = $1 AND event_start IS DISTINCT FROM $2`,
+      [feeId, eventStart],
+    );
+    return rowCount === 1;
   }
 
   /** True when `actor` owned an active fee and it is now removed. */
