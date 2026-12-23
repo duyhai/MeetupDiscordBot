@@ -29,10 +29,12 @@ const hoursAgo = (hours: number) => new Date(NOW.getTime() - hours * 3600_000);
 const storeOf = (
   events: HostedWith[],
   ready = true,
-  updatedAt: Date | undefined = hoursAgo(5),
+  listedAt: Date | undefined = hoursAgo(5),
 ) => ({
   isReady: async () => ready,
-  updatedAt: async () => updatedAt,
+  // A run can finish after a short listing: never what dates the record.
+  updatedAt: async () => hoursAgo(1),
+  lastCompleteListing: async () => listedAt,
   hostedWith: vi.fn(async (_ids: string[]) => events),
 });
 
@@ -139,6 +141,7 @@ describe('newHostReader', () => {
 
   it.each([
     ['just inside 48 hours', 47, true],
+    ['exactly 48 hours old', 48, true],
     ['older than 48 hours', 49, false],
   ])('a snapshot %s', async (_what, hours, readable) => {
     const { read } = setup({
@@ -151,12 +154,12 @@ describe('newHostReader', () => {
     }
   });
 
-  it('rejects when the snapshot has no finished run to date it by', async () => {
+  it('rejects after a short listing, however lately that run finished', async () => {
     await expect(
       setup({
         snapshot: async () => ({
           ...storeOf([together()]),
-          updatedAt: async () => undefined,
+          lastCompleteListing: async () => undefined,
         }),
       }).read(['1']),
     ).rejects.toThrow('too old');

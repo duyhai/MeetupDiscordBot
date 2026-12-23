@@ -60,20 +60,24 @@ export interface NewHosts {
   records: Map<string, HostRecord>;
   /** Host names by Meetup id; one that is not known is left out. */
   names: Map<string, string>;
-  /** When the snapshot behind the records last finished a pull. */
+  /** When the snapshot behind the records last listed every event. */
   asOf: Date;
 }
 
 /**
  * For leadership's pages: undefined while the feature is off, and also when
  * its flag cannot be read (the flag service cannot tell the two apart).
- * Rejects when the records cannot be read, or the snapshot behind them is
- * older than HOST_RECORD_MAX_AGE_MS; the names alone are only left out.
+ * Rejects when the records cannot be read, or the snapshot's latest run
+ * did not list every event, or listed them more than HOST_RECORD_MAX_AGE_MS
+ * ago; the names alone are only left out.
  */
 export function newHostReader(deps: {
   features: Pick<FeatureService, 'enabled'>;
   snapshot: () => Promise<
-    Pick<PostgresSnapshotRepository, 'isReady' | 'hostedWith' | 'updatedAt'>
+    Pick<
+      PostgresSnapshotRepository,
+      'isReady' | 'hostedWith' | 'lastCompleteListing'
+    >
   >;
   names: () => Promise<Map<string, string>>;
   /** Tests only. */
@@ -97,10 +101,12 @@ export function newHostReader(deps: {
         const store = await deps.snapshot();
         const [records, asOf] = await Promise.all([
           hostRecords(store, memberIds),
-          store.updatedAt(),
+          // Not updatedAt(): a run still finishes after a short listing,
+          // and the stored events are then missing some.
+          store.lastCompleteListing(),
         ]);
         if (!asOf || now() - asOf.getTime() > HOST_RECORD_MAX_AGE_MS) {
-          throw new Error('the event snapshot is too old');
+          throw new Error('the event snapshot is too old or incomplete');
         }
         return { records, asOf };
       }),

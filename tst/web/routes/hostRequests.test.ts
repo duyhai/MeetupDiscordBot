@@ -1203,4 +1203,18 @@ describe('new hosts on the queue', () => {
     expect(hidden).not.toContain('hosting record');
     expect(hidden).not.toContain('As of');
   });
+
+  it('the card will not show a record it has no date for', () => {
+    const card = requestCard(eventRequestRow(), true, 'csrf', PAGE_NOW, {
+      checklist: undefined,
+      hosted: undefined,
+      asked: false,
+      record: { newHost: true, hosted: [cohosted()] },
+      names: new Map(),
+      asOf: undefined,
+    }).toString();
+    expect(card).toContain("Their hosting record can't be read right now.");
+    expect(card).not.toContain('New host');
+    expect(card).not.toContain('Sample noodle night');
+  });
 });
