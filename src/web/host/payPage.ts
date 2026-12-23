@@ -1,0 +1,463 @@
+import dayjs from 'dayjs';
+
+import {
+  METHOD_NAMES,
+  PAY_METHODS,
+  PayMethod,
+  dollars,
+  payByDate,
+  shownHandle,
+} from '../../lib/fees/feeRules.js';
+import { noteFor } from '../../lib/fees/payCode.js';
+import { payLink } from '../../lib/fees/payLinks.js';
+import type { EventHeader, PayView } from '../../lib/fees/payView.js';
+import type { EventFee } from '../../lib/repositories/postgresEventFeeRepository.js';
+import { tz } from '../../util/timezone.js';
+import {
+  SafeHtml,
+  html,
+  memberText,
+  pageLink,
+  payAppHref,
+  safeHref,
+} from '../html.js';
+import { FEE_PAGE } from './feePages.js';
+import { dayLabel } from './hostPageKit.js';
+import { HOST_BASE } from './hostSession.js';
+
+export const PAY_PAGE = `${HOST_BASE}/pay`;
+/** In a host's own preview. Never a real attendee's code. */
+const SAMPLE_CODE = 'K7Q2';
+
+export const MONEY_NOTE =
+  'Only members going to this event can see this page. The group does not hold or handle this money.';
+export const RSVP_UNAVAILABLE = "We can't check your RSVP right now";
+
+/** The signed-in person, as the page's foot shows them. */
+export interface PayPageViewer {
+  name: string;
+  csrfToken: string;
+  /** Hosts and members have a dashboard to go back to; an attendee does not. */
+  hasDashboard: boolean;
+}
+
+export interface PayPageInput {
+  slug: string;
+  view: Exclude<PayView, { kind: 'not-found' }>;
+  viewer?: PayPageViewer;
+  /** `?app=`: the way to pay the person picked. */
+  app?: string;
+}
+
+const localDay = (at: Date) => tz(dayjs(at)).format('YYYY-MM-DD');
+/** 'Dee' from 'Sample Dee' would be wrong: the name is shown as Meetup has it. */
+const firstName = (name: string) => name.trim().split(/\s+/)[0] || name;
+
+function meetupLink(event: EventHeader, label: string): SafeHtml | '' {
+  const href = safeHref(event.eventUrl);
+  // noreferrer: Meetup never learns this page's address.
+  return href
+    ? html`<a href="${href}" rel="noopener noreferrer">${label}</a>`
+    : '';
+}
+
+function payHead(event: EventHeader): SafeHtml {
+  const start = tz(dayjs(event.startsAt));
+  const link = meetupLink(event, 'Event on Meetup');
+  return html`<div class="payhead">
+    <div class="pay-date">
+      <b>${start.format('MMM')}</b><i>${start.format('D')}</i
+      ><u>${start.format('ddd h:mm A').replace(':00', '')}</u>
+    </div>
+    <div>
+      <h1>${memberText(event.title)}</h1>
+      <span class="muted"
+        >Hosted by
+        ${memberText(event.hostName)}${link ? html` · ${link}` : ''}</span
+      >
+    </div>
+  </div>`;
+}
+
+function foot(input: PayPageInput, note = true): SafeHtml {
+  const { viewer } = input;
+  return html`${note ? html`<p class="fine">${MONEY_NOTE}</p>` : ''}
+  ${
+    viewer
+      ? html`<form
+          method="post"
+          action="${pageLink(`${HOST_BASE}/logout`)}"
+          class="pay-foot"
+        >
+          <input type="hidden" name="_csrf" value="${viewer.csrfToken}" />
+          <span class="fine">Signed in as ${memberText(viewer.name)}.</span>
+          ${
+            viewer.hasDashboard
+              ? html`<a href="${pageLink(HOST_BASE)}">Host dashboard</a>`
+              : ''
+          }
+          <button type="submit" class="ghost">Sign out</button>
+        </form>`
+      : ''
+  }`;
+}
+
+const perPerson = (amountCents: number) =>
+  html`<div class="amount">
+    <span class="n">${dollars(amountCents)}</span
+    ><span class="to">per person · paid to the host</span>
+  </div>`;
+
+function statusBox(title: string, line: SafeHtml | string): SafeHtml {
+  return html`<div class="pay-status">
+    <div class="txt"><strong>${title}</strong><span>${line}</span></div>
+  </div>`;
+}
+
+function refundText(fee: EventFee, event: EventHeader): SafeHtml {
+  const host = memberText(firstName(event.hostName));
+  const payBy = dayLabel(payByDate(localDay(event.startsAt), fee.payByDays));
+  switch (fee.refundLine) {
+    case 'until-pay-by':
+      return html`${host} refunds you if you cancel before ${payBy}. Refunds
+      come from ${host}, the same way you paid.`;
+    case 'none':
+      return html`${host} does not give refunds if you cancel. If the event is
+      cancelled, ask ${host} directly.`;
+    default:
+      return html`${host} decides refunds case by case. Ask ${host} directly,
+      the same way you paid.`;
+  }
+}
+
+const refundFold = (fee: EventFee, event: EventHeader) =>
+  html`<details class="acc">
+    <summary>If you cancel or the event is cancelled</summary>
+    <div class="in"><p>${refundText(fee, event)}</p></div>
+  </details>`;
+
+/** Hidden until FEE_COPY_SCRIPT finds a clipboard. Ids are literals. */
+function copyFrom(id: 'pay-handle' | 'pay-code' | 'pay-amount'): SafeHtml {
+  // prettier-ignore
+  return html`<button type="button" class="ghost" data-copy-from="${id}" hidden>Copy</button>`;
+}
+
+const METHOD_NOTE: Record<PayMethod, string> = {
+  venmo: 'Venmo notes can be public.',
+  paypal:
+    'PayPal has no note on this link, so paste your code into the note yourself.',
+  zelle: 'No link exists for Zelle. Copy these into your bank app.',
+  cashapp: 'Copy the $cashtag into Cash App.',
+};
+
+/** Where and how to send it, for one way to pay. `code` may be the sample. */
+function details(
+  input: PayPageInput,
+  view: Extract<PayView, { kind: 'pay' | 'host-preview' }>,
+  code: string,
+  totalCents: number,
+): SafeHtml {
+  const { fee, handles, event } = view;
+  const offered = PAY_METHODS.filter((m) => handles[m] !== undefined);
+  if (offered.length === 0) {
+    return html`<p class="note attn">
+      ${memberText(firstName(event.hostName))} has not added a way to pay yet.
+      Check back later, or ask on the event page.
+    </p>`;
+  }
+  const picked = offered.find((m) => m === input.app) ?? offered[0];
+  const handle = handles[picked] ?? '';
+  const note = noteFor(code);
+  const link = payAppHref(payLink(picked, handle, totalCents, note));
+  const pills = offered.map((method) => {
+    const href = pageLink(`${PAY_PAGE}/${fee.slug}`, { app: method });
+    const name = METHOD_NAMES[method];
+    // prettier-ignore
+    return method === picked
+      ? html`<a class="method on" aria-current="true" href="${href}">${name}</a>`
+      : html`<a class="method" href="${href}">${name}</a>`;
+  });
+  const openLabel =
+    picked === 'venmo'
+      ? 'Open Venmo with this filled in'
+      : 'Open PayPal with the amount filled in';
+  return html`<div class="stepn"><i>1</i><b>Pick how you pay</b></div>
+    <div class="methods">${pills}</div>
+    <div class="stepn"><i>2</i><b>Send it, with your code in the note</b></div>
+    <div class="kv">
+      <span class="txt"
+        ><span class="k">${METHOD_NAMES[picked]}</span
+        ><span class="v" id="pay-handle"
+          >${shownHandle(picked, handle)}</span
+        ></span
+      >${copyFrom('pay-handle')}
+    </div>
+    <div class="kv">
+      <span class="txt"
+        ><span class="k">Amount</span
+        ><span class="v" id="pay-amount">${dollars(totalCents)}</span></span
+      >${copyFrom('pay-amount')}
+    </div>
+    <div class="kv code">
+      <span class="txt"
+        ><span class="k">Your code, for the note</span
+        ><span class="v" id="pay-code">${note}</span></span
+      >${copyFrom('pay-code')}
+    </div>
+    ${
+      link
+        ? html`<a class="button big" href="${link}" rel="noopener noreferrer"
+            >${openLabel}</a
+          >`
+        : ''
+    }
+    <p class="fine">
+      The code is how ${memberText(firstName(event.hostName))} knows it was you.
+      Please put nothing else in the note. ${METHOD_NOTE[picked]}
+    </p>`;
+}
+
+function amountLine(
+  view: Extract<PayView, { kind: 'pay' | 'host-preview' }>,
+  totalCents: number,
+  people: number,
+): SafeHtml {
+  const { fee, event } = view;
+  const payBy = dayLabel(payByDate(localDay(event.startsAt), fee.payByDays));
+  const guests = people - 1;
+  const who =
+    guests > 0 ? ` · you + ${guests} ${guests === 1 ? 'guest' : 'guests'}` : '';
+  return html`<div class="amount">
+      <span class="n">${dollars(totalCents)}</span
+      ><span class="to"
+        >to ${memberText(event.hostName)}${who} · by ${payBy}</span
+      >
+    </div>
+    <p class="muted">Covers: ${fee.covers}. You pay the host directly.</p>`;
+}
+
+function payBody(
+  input: PayPageInput,
+  view: Extract<PayView, { kind: 'pay' }>,
+): SafeHtml {
+  const { fee, event, payment } = view;
+  const host = memberText(firstName(event.hostName));
+  const csrf = input.viewer?.csrfToken ?? '';
+  const picked =
+    PAY_METHODS.find((m) => m === input.app && view.handles[m] !== undefined) ??
+    PAY_METHODS.find((m) => view.handles[m] !== undefined);
+  if (payment.state === 'paid' || payment.state === 'refunded') {
+    const on = payment.settledAt
+      ? ` on ${tz(dayjs(payment.settledAt)).format('MMM D')}`
+      : '';
+    return html`<div class="card">
+        ${amountLine(view, view.totalCents, view.people)}
+        ${
+          payment.state === 'paid'
+            ? html`<div class="pay-status ok">
+                <div class="txt">
+                  <strong>Paid. ${host} ticked you off${on}</strong
+                  ><span>Nothing else to do.</span>
+                </div>
+              </div>`
+            : statusBox(
+                `Refunded${on}`,
+                html`${host} marked your payment as refunded.`,
+              )
+        }
+      </div>
+      <details class="acc">
+        <summary>Show the payment details again</summary>
+        <div class="in">
+          ${details(input, view, view.code, view.totalCents)}
+        </div>
+      </details>
+      ${refundFold(fee, event)}`;
+  }
+  const said = payment.state === 'says_paid';
+  const saidOn = payment.saidAt
+    ? ` on ${tz(dayjs(payment.saidAt)).format('MMM D')}`
+    : '';
+  const tell =
+    picked === undefined
+      ? ''
+      : html`<div class="stepn"><i>3</i><b>Tell ${host} you sent it</b></div>
+          <form
+            method="post"
+            action="${pageLink(`${PAY_PAGE}/${said ? 'unsay' : 'said'}`)}"
+            class="pay-status"
+          >
+            <input type="hidden" name="_csrf" value="${csrf}" />
+            <input type="hidden" name="slug" value="${fee.slug}" />
+            <input type="hidden" name="method" value="${picked}" />
+            <div class="txt">
+              <strong
+                >${said ? `You said you paid${saidOn}` : 'Not marked paid yet'}</strong
+              ><span
+                >${
+                  said
+                    ? html`${host} still has to check and tick you off.`
+                    : html`${host} ticks you off after checking.`
+                }</span
+              >
+            </div>
+            <button type="submit" class="ghost">
+              ${said ? 'Undo' : "I've paid"}
+            </button>
+          </form>`;
+  return html`<div class="card">
+      ${amountLine(view, view.totalCents, view.people)}
+      ${
+        view.guestsKnown
+          ? ''
+          : html`<p class="fine">
+              Bringing guests? The fee is per person, so send
+              ${dollars(fee.amountCents)} for each of you.
+            </p>`
+      }
+      ${details(input, view, view.code, view.totalCents)} ${tell}
+    </div>
+    ${refundFold(fee, event)}`;
+}
+
+function previewBody(
+  input: PayPageInput,
+  view: Extract<PayView, { kind: 'host-preview' }>,
+): SafeHtml {
+  const { fee, event } = view;
+  if (!view.own) {
+    return html`<div class="card">
+      ${amountLine(view, fee.amountCents, 1)}
+      ${statusBox(
+        'Your co-host set this fee',
+        html`Hosts do not pay it. People going see where and how to pay
+        ${memberText(event.hostName)} here.`,
+      )}
+    </div>`;
+  }
+  return html`<p class="note info">
+      This is your own event, so this is a preview of what people going see. The
+      code is a sample: each person gets their own.
+      <a href="${pageLink(FEE_PAGE, { event: fee.meetupEventId })}"
+        >Change the fee</a
+      >
+    </p>
+    <div class="card">
+      ${amountLine(view, fee.amountCents, 1)}
+      ${details(input, view, SAMPLE_CODE, fee.amountCents)}
+    </div>
+    ${refundFold(fee, event)}`;
+}
+
+function signedOutBody(
+  input: PayPageInput,
+  view: Extract<PayView, { kind: 'signed-out' }>,
+): SafeHtml {
+  const signIn = pageLink(`${HOST_BASE}/auth/meetup/start`, {
+    next: `${PAY_PAGE}/${input.slug}`,
+  });
+  const rsvp = meetupLink(view.event, 'RSVP on Meetup first');
+  return html`<div class="card">
+      ${perPerson(view.amountCents)}
+      <p class="muted">Covers: ${view.covers}.</p>
+      <div class="lockrow">
+        <span>Where to pay</span><span class="bar"></span><span>hidden</span>
+      </div>
+      <div class="lockrow">
+        <span>Your code</span><span class="bar"></span><span>hidden</span>
+      </div>
+      <div class="signin">
+        <a class="button" href="${signIn}"
+          >Sign in with Meetup to see how to pay</a
+        >
+        <p class="fine">
+          We only check that you RSVP'd. We never post or change anything on
+          your Meetup account.
+        </p>
+      </div>
+    </div>
+    <details class="acc">
+      <summary>Why do I need to sign in?</summary>
+      <div class="in">
+        <p>
+          The host's payment details are private. Only people going to this
+          event can see them, and each person gets their own code so the host
+          knows who paid.
+        </p>
+      </div>
+    </details>
+    <p class="fine">
+      Not going yet? ${rsvp || 'RSVP on Meetup first'}, then come back to this
+      link.
+    </p>`;
+}
+
+/** The body of a pay page, for one PayView. Only `pay` and `host-preview` reach a handle. */
+export function payPageBody(input: PayPageInput): SafeHtml {
+  const { view } = input;
+  let inner: SafeHtml;
+  let note = false;
+  switch (view.kind) {
+    case 'pay':
+      inner = payBody(input, view);
+      note = true;
+      break;
+    case 'host-preview':
+      inner = previewBody(input, view);
+      note = true;
+      break;
+    case 'signed-out':
+      inner = signedOutBody(input, view);
+      break;
+    case 'waitlist':
+      inner = html`<div class="card">
+        ${perPerson(view.amountCents)}
+        ${statusBox(
+          "You're on the waitlist. Don't pay yet",
+          'If a spot opens for you, this page will show where and how to pay.',
+        )}
+      </div>`;
+      break;
+    case 'not-going':
+      inner = html`<div class="card">
+        ${perPerson(view.amountCents)}
+        ${statusBox(
+          "You're not on the list for this event",
+          html`${meetupLink(view.event, 'RSVP on Meetup first') || 'RSVP on Meetup first'},
+          then come back to this link.`,
+        )}
+      </div>`;
+      break;
+    case 'removed':
+      inner = html`<div class="card">
+        ${statusBox(
+          'This event has no fee any more',
+          'If you already paid the host, ask them about it directly.',
+        )}
+      </div>`;
+      break;
+    default:
+      inner = html`<div class="card">
+        ${statusBox(
+          RSVP_UNAVAILABLE,
+          'Nothing is wrong on your side, and nothing was changed. Please try again in a few minutes.',
+        )}
+      </div>`;
+  }
+  const head =
+    view.event === undefined ? html`<h1>Event fee</h1>` : payHead(view.event);
+  return html`<div class="pay">${head}${inner}${foot(input, note)}</div>`;
+}
+
+/** What an address with no fee behind it says. */
+export function payNotFoundBody(): SafeHtml {
+  return html`<div class="pay">
+    <div class="card">
+      <h1>No pay page here</h1>
+      <p>
+        This address does not lead to an event fee. Check the link in the
+        event's description on Meetup.
+      </p>
+    </div>
+  </div>`;
+}

@@ -90,6 +90,23 @@ describe('feature service', () => {
     await expect(service.enabled(KEY, leader)).resolves.toBe(false);
   });
 
+  it('decide gives the same answers, but rejects when it cannot tell', async () => {
+    const { service } = setup(flag('beta'), true);
+    await expect(service.decide(KEY, member)).resolves.toBe(true);
+    const plain = setup(flag('beta'), false);
+    await expect(plain.service.decide(KEY, member)).resolves.toBe(false);
+    const down = featureService(async () => {
+      throw new Error('db down');
+    });
+    await expect(down.decide(KEY, member)).rejects.toThrow();
+    const slow = setup(flag('on'));
+    slow.get.mockReturnValueOnce(new Promise(() => undefined));
+    await expect(slow.service.decide(KEY, member)).rejects.toThrow();
+    const list = setup(flag('beta'), true);
+    list.isTester.mockRejectedValueOnce(new Error('db down'));
+    await expect(list.service.decide(KEY, member)).rejects.toThrow();
+  });
+
   it('a beta list failure means hidden', async () => {
     const { service, isTester } = setup(flag('beta'), true);
     isTester.mockRejectedValueOnce(new Error('db down'));

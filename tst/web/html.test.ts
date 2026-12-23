@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { payLink } from '../../src/lib/fees/payLinks.js';
 import {
   SafeHtml,
   SafeUrl,
@@ -13,6 +14,7 @@ import {
   meetupPhotoSrc,
   memberText,
   pageLink,
+  payAppHref,
   safeHref,
   staticHtml,
   staticRaw,
@@ -122,6 +124,42 @@ describe('safeHref', () => {
       '/dashboard',
       'not a url',
     ].forEach((url) => expect(hrefOf(url)).toBeUndefined());
+  });
+});
+
+describe('payAppHref', () => {
+  it('passes exactly what payLink builds', () => {
+    const venmo = payLink('venmo', 'sample-dee', 1500, '1.5GA K7Q2') ?? '';
+    const paypal = payLink('paypal', 'sampledee', 20000, '1.5GA K7Q2') ?? '';
+    expect(venmo).not.toBe('');
+    expect(paypal).not.toBe('');
+    expect(payAppHref(venmo)?.href).toBe(venmo);
+    expect(payAppHref(paypal)?.href).toBe(paypal);
+    // And in a link, as the pay page writes it.
+    expect(String(html`<a href="${payAppHref(paypal)}">x</a>`)).toBe(
+      '<a href="https://paypal.me/sampledee/200.00USD">x</a>',
+    );
+  });
+
+  it.each([
+    undefined,
+    '',
+    'javascript:alert(1)',
+    'http://venmo.com/?txn=pay&audience=private&recipients=a&amount=1.00&note=x',
+    'https://venmo.com.evil.example/?txn=pay&audience=private&recipients=a&amount=1.00&note=x',
+    'https://venmo.com/?txn=pay&audience=public&recipients=a&amount=1.00&note=x',
+    'https://venmo.com/?txn=charge&audience=private&recipients=a&amount=1.00&note=x',
+    'https://venmo.com/?txn=pay&audience=private&recipients=a&amount=1.00&note=x&next=https://evil.example',
+    'https://venmo.com/?txn=pay&audience=private&recipients=a,b&amount=1.00&note=x',
+    'https://venmo.com/?txn=pay&audience=private&recipients=a&amount=1&note=x',
+    'https://paypal.me/sampledee/15.00EUR',
+    'https://paypal.me/sampledee/15.00USD?x=1',
+    'https://paypal.me/sample/dee/15.00USD',
+    'https://paypal.me@evil.example/a/15.00USD',
+    'https://cash.app/$samplecash',
+    'https://www.meetup.com/x/',
+  ])('drops %j', (url) => {
+    expect(payAppHref(url)).toBeUndefined();
   });
 });
 

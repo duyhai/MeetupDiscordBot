@@ -381,6 +381,72 @@ const codes = (...list: string[]) => {
       expect(await repo.paymentsOf(made.id)).toHaveLength(1);
     });
 
+    it('an attendee says they paid, and takes it back, each with a trail row', async () => {
+      const made = await repo.setFee(fee(), HOST);
+      expect(await repo.paymentOf(made.id, ANN)).toBeUndefined();
+      // No row yet: nothing to say.
+      expect(await repo.sayPaid(made.id, ANN, 'venmo')).toBe('none');
+      const opened = await repo.openPayment(made.id, ANN, 1);
+      expect(await repo.unsay(made.id, ANN)).toBe('already');
+      expect(await repo.sayPaid(made.id, ANN, 'venmo')).toBe('said');
+      const said = await repo.paymentOf(made.id, ANN);
+      expect(said).toMatchObject({
+        code: opened.code,
+        state: 'says_paid',
+        method: 'venmo',
+        settledAt: null,
+      });
+      expect(said?.saidAt).toBeInstanceOf(Date);
+      // Twice is once.
+      expect(await repo.sayPaid(made.id, ANN, 'zelle')).toBe('already');
+      expect((await repo.paymentOf(made.id, ANN))?.method).toBe('venmo');
+      expect(await repo.unsay(made.id, ANN)).toBe('unsaid');
+      expect(await repo.paymentOf(made.id, ANN)).toMatchObject({
+        state: 'unpaid',
+        method: null,
+        saidAt: null,
+      });
+      expect((await actions()).slice(1)).toEqual(['open', 'say_paid', 'unsay']);
+      const trail = await repo.auditOf(made.id);
+      expect(trail.find((row) => row.action === 'say_paid')).toMatchObject({
+        actor: ANN,
+        meetupMemberId: ANN,
+        detail: 'venmo',
+      });
+      // Nobody else's row moves.
+      expect(await repo.sayPaid(made.id, BEN, 'venmo')).toBe('none');
+    });
+
+    it("a row the host has settled is not the attendee's to change", async () => {
+      const made = await repo.setFee(fee(), HOST);
+      await repo.openPayment(made.id, ANN, 1);
+      await repo.sayPaid(made.id, ANN, 'venmo');
+      await pool.query(
+        `UPDATE event_fee_payments SET state = 'paid', settled_at = now()
+          WHERE fee_id = $1 AND meetup_member_id = $2`,
+        [made.id, ANN],
+      );
+      expect(await repo.unsay(made.id, ANN)).toBe('settled');
+      expect(await repo.sayPaid(made.id, ANN, 'paypal')).toBe('settled');
+      expect(await repo.paymentOf(made.id, ANN)).toMatchObject({
+        state: 'paid',
+        method: 'venmo',
+      });
+      expect((await actions()).filter((a) => a === 'unsay')).toEqual([]);
+    });
+
+    it('nothing is said on a removed fee, or with a made-up way to pay', async () => {
+      const made = await repo.setFee(fee(), HOST);
+      await repo.openPayment(made.id, ANN, 1);
+      await expect(repo.sayPaid(made.id, ANN, 'cash' as never)).rejects.toThrow(
+        RangeError,
+      );
+      await repo.removeFee(made.id, HOST);
+      expect(await repo.sayPaid(made.id, ANN, 'venmo')).toBe('none');
+      expect(await repo.unsay(made.id, ANN)).toBe('none');
+      expect((await repo.paymentOf(made.id, ANN))?.state).toBe('unpaid');
+    });
+
     it('no payment row for a fee that is removed or unknown', async () => {
       const made = await repo.setFee(fee(), HOST);
       await repo.removeFee(made.id, HOST);

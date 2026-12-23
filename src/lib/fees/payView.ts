@@ -1,0 +1,170 @@
+import type {
+  EventFee,
+  FeePayment,
+  PostgresEventFeeRepository,
+} from '../repositories/postgresEventFeeRepository.js';
+import { Handles, PAY_METHODS } from './feeRules.js';
+import { isSlug } from './payCode.js';
+import type { EventRsvps } from './rsvpRead.js';
+
+export interface EventHeader {
+  title: string;
+  startsAt: Date;
+  hostName: string;
+  eventUrl: string;
+}
+
+/** Who is looking: a signed-in person, by Meetup member id. */
+export interface PayViewer {
+  meetupMemberId: string;
+  leadership: boolean;
+}
+
+/**
+ * Everything a pay page may show, decided in one place. ONLY the `pay` and
+ * `host-preview` kinds have a `handles` key, and only `pay` has a code: the
+ * page is drawn from one of these, so no other state can print where a
+ * host is paid. `unavailable` is its own answer: a read that failed is
+ * never "not going" and never "no fee".
+ */
+export type PayView =
+  | { kind: 'not-found' }
+  | { kind: 'removed'; event: EventHeader }
+  | {
+      kind: 'signed-out';
+      event: EventHeader;
+      amountCents: number;
+      covers: string;
+      payByDays: number;
+    }
+  | { kind: 'unavailable'; event?: EventHeader }
+  | { kind: 'not-going'; event: EventHeader; amountCents: number }
+  | { kind: 'waitlist'; event: EventHeader; amountCents: number }
+  | {
+      kind: 'host-preview';
+      event: EventHeader;
+      fee: EventFee;
+      /** Their own fee. A co-host sees the terms but no handles. */
+      own: boolean;
+      handles: Handles;
+    }
+  | {
+      kind: 'pay';
+      event: EventHeader;
+      fee: EventFee;
+      handles: Handles;
+      code: string;
+      people: number;
+      /** False: the source could not say how many guests they bring. */
+      guestsKnown: boolean;
+      totalCents: number;
+      payment: FeePayment;
+    };
+
+export interface PayViewDeps {
+  fees: Pick<
+    PostgresEventFeeRepository,
+    'feeBySlug' | 'handlesOf' | 'openPayment'
+  >;
+  /** Live RSVPs. Rejects when it cannot tell. */
+  rsvps: (meetupEventId: string) => Promise<EventRsvps>;
+  /** Whether event fees are on for this viewer or for the fee's host. */
+  visible: (viewer: PayViewer | undefined, hostId: string) => Promise<boolean>;
+}
+
+/** The fee's ticked ways to pay that the host still has details for. */
+function tickedHandles(fee: EventFee, saved: Handles): Handles {
+  const out: Handles = {};
+  for (const method of PAY_METHODS) {
+    const handle = saved[method];
+    if (fee.methods.includes(method) && handle !== undefined) {
+      out[method] = handle;
+    }
+  }
+  return out;
+}
+
+export async function payView(
+  deps: PayViewDeps,
+  slug: string,
+  viewer: PayViewer | undefined,
+): Promise<PayView> {
+  if (!isSlug(slug)) {
+    return { kind: 'not-found' };
+  }
+  let fee: EventFee | undefined;
+  try {
+    fee = await deps.fees.feeBySlug(slug);
+  } catch {
+    return { kind: 'unavailable' };
+  }
+  if (!fee || !(await deps.visible(viewer, fee.hostMemberId))) {
+    return { kind: 'not-found' };
+  }
+  let rsvps: EventRsvps;
+  try {
+    rsvps = await deps.rsvps(fee.meetupEventId);
+  } catch {
+    return { kind: 'unavailable' };
+  }
+  const hostId = fee.hostMemberId;
+  const event: EventHeader = {
+    title: rsvps.title,
+    startsAt: rsvps.startsAt,
+    hostName:
+      rsvps.hosts.find((host) => host.meetupMemberId === hostId)?.name ??
+      'the host',
+    eventUrl: rsvps.eventUrl,
+  };
+  if (fee.state !== 'active') {
+    return { kind: 'removed', event };
+  }
+  const { amountCents } = fee;
+  if (!viewer) {
+    return {
+      kind: 'signed-out',
+      event,
+      amountCents,
+      covers: fee.covers,
+      payByDays: fee.payByDays,
+    };
+  }
+  const viewerId = viewer.meetupMemberId;
+  try {
+    if (viewerId === hostId) {
+      const handles = tickedHandles(fee, await deps.fees.handlesOf(hostId));
+      return { kind: 'host-preview', event, fee, own: true, handles };
+    }
+    if (rsvps.hostIds.includes(viewerId)) {
+      return { kind: 'host-preview', event, fee, own: false, handles: {} };
+    }
+    const standing = rsvps.standingOf(viewerId);
+    if (standing.status === 'waitlist') {
+      return { kind: 'waitlist', event, amountCents };
+    }
+    if (standing.status !== 'going') {
+      return { kind: 'not-going', event, amountCents };
+    }
+    // Going, by a read no older than a minute: only now is anything about
+    // where to pay fetched.
+    const payment = await deps.fees.openPayment(
+      fee.id,
+      viewerId,
+      standing.people,
+    );
+    const handles = tickedHandles(fee, await deps.fees.handlesOf(hostId));
+    return {
+      kind: 'pay',
+      event,
+      fee,
+      handles,
+      code: payment.code,
+      people: payment.people,
+      guestsKnown: standing.guestsKnown,
+      totalCents: payment.amountCents ?? amountCents * payment.people,
+      payment,
+    };
+  } catch {
+    return { kind: 'unavailable', event };
+  }
+}

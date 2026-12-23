@@ -51,6 +51,27 @@ describe('hostRouterFromEnv', () => {
     );
   });
 
+  it('the pay page is mounted outside the sign-in gate, on the fee store', async () => {
+    const feeBySlug = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(PostgresEventFeeRepository, 'instance').mockResolvedValue({
+      feeBySlug,
+    } as unknown as PostgresEventFeeRepository);
+    const req = await mount({ DASHBOARD_SESSION_SECRET: 'k'.repeat(48) });
+    const res = await req
+      .get('/host/pay/k3x9mm')
+      .set('X-Forwarded-Proto', 'https');
+    // The pay page's own answer, not a redirect to the sign-in page.
+    expect(res.status).toBe(404);
+    expect(res.text).toContain('No pay page here');
+    expect(res.headers['referrer-policy']).toBe('no-referrer');
+    expect(feeBySlug).toHaveBeenCalledWith('k3x9mm');
+    // Everything else is still behind the gate.
+    const gated = await req
+      .get('/host/calendar')
+      .set('X-Forwarded-Proto', 'https');
+    expect(gated.status).toBe(302);
+  });
+
   it('with a secret, the login page offers both providers', async () => {
     const req = await mount({ DASHBOARD_SESSION_SECRET: 'k'.repeat(48) });
     const res = await req.get('/host/login').set('X-Forwarded-Proto', 'https');
@@ -254,5 +275,33 @@ describe('hostPagesFromEnv (the pages production registers)', () => {
     enabled.mockResolvedValue(false);
     expect((await post()).status).toBe(404);
     expect(deleteHandles).toHaveBeenCalledTimes(1);
+  });
+
+  it("the pay page's two buttons are registered, on the fee store", async () => {
+    const feeBySlug = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(PostgresEventFeeRepository, 'instance').mockResolvedValue({
+      feeBySlug,
+    } as unknown as PostgresEventFeeRepository);
+    const { req, cache } = await makeHostApp({
+      resolve: vi.fn().mockResolvedValue(HOST),
+      pages: hostPagesFromEnv({}),
+    });
+    const sid = await signInWithDiscord(req);
+    const raw = [...cache.values.entries()].find(([key]) =>
+      key.startsWith('host-session-'),
+    )?.[1];
+    const { csrfToken } = JSON.parse(raw ?? '{}') as { csrfToken: string };
+    for (const path of ['said', 'unsay']) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await req
+        .post(`/host/pay/${path}`)
+        .set('Cookie', sid)
+        .set('Origin', ORIGIN)
+        .type('form')
+        .send({ _csrf: csrfToken, slug: 'k3x9mm', method: 'venmo' });
+      expect(res.status).toBe(404);
+    }
+    expect(feeBySlug).toHaveBeenCalledTimes(2);
+    expect(feeBySlug).toHaveBeenCalledWith('k3x9mm');
   });
 });

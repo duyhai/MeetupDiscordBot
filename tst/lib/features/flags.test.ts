@@ -62,10 +62,9 @@ describe('feature flag audience', () => {
     expect(FEATURES['hosting-path'].built).toBe(true);
   });
 
-  it('event fees is not built yet, so the Features page takes no stage but Off', () => {
-    // Sign-in alone is not a feature anyone can use. The PR that adds the
-    // pay page (and its fee and RSVP checks) sets this to true.
-    expect(FEATURES['event-fees'].built).toBe(false);
+  it('event fees is built, so its stage can be changed', () => {
+    // The pay page exists, with its fee and live RSVP checks.
+    expect(FEATURES['event-fees'].built).toBe(true);
     const key: string = 'event-fees' satisfies keyof typeof FEATURES;
     expect(key).not.toBe('testers');
   });

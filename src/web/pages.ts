@@ -963,6 +963,48 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
   .handle input[type=text],.handle small{grid-column:1/-1}
   .amount .n{font-size:2.2rem}
   .fee-line{background:transparent;border-top:1px solid var(--line);border-radius:0;padding:var(--s2) 0}}
+/* Event fees: the pay page. */
+.pay{max-width:600px;margin:0 auto}
+.payhead{display:flex;gap:var(--s3);align-items:center;margin:0 0 var(--s4)}
+.payhead h1{margin:0;font-size:var(--t-xl);line-height:1.2}
+.payhead .muted{font-size:var(--t-sm)}
+.pay-date{flex:0 0 64px;text-align:center;border:1px solid var(--line);border-radius:12px;overflow:hidden;
+  background:var(--surface)}
+.pay-date b{display:block;background:var(--raised);font-size:12px;letter-spacing:.08em;text-transform:uppercase;
+  padding:2px 0;color:var(--muted)}
+.pay-date i{display:block;font-style:normal;font-size:1.5rem;font-weight:700;line-height:1.3}
+.pay-date u{display:block;text-decoration:none;font-size:12px;color:var(--muted);padding-bottom:4px}
+a.method{text-decoration:none}
+.method.on{background:var(--accent-soft);color:var(--accent-ink);border-color:var(--accent)}
+.kv button{flex:0 0 auto}
+.kv.code{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.button.big{display:flex;width:100%;justify-content:center;box-sizing:border-box;margin-top:var(--s3)}
+.stepn{display:flex;gap:var(--s3);align-items:flex-start;margin:var(--s4) 0 var(--s2)}
+.stepn i{flex:0 0 26px;height:26px;border-radius:50%;background:var(--btn);color:var(--btn-fg);font-style:normal;
+  font-weight:700;font-size:14px;display:flex;align-items:center;justify-content:center}
+.pay-status{display:flex;align-items:center;gap:var(--s3);padding:var(--s3);border-radius:10px;
+  background:var(--raised);margin:var(--s3) 0 0}
+.pay-status.ok{background:var(--ok-soft);color:var(--ok-ink)}
+.pay-status .txt{flex:1;min-width:0}
+.pay-status .txt span{display:block;font-size:var(--t-sm);color:var(--muted)}
+.pay-status.ok .txt span{color:inherit}
+.signin{text-align:center;padding:var(--s4) 0 var(--s2)}
+.signin .button{min-width:240px;justify-content:center}
+.lockrow{display:flex;gap:var(--s3);align-items:center;padding:10px var(--s3);border:1px dashed var(--field);
+  border-radius:10px;margin:0 0 var(--s2);color:var(--muted)}
+.lockrow .bar{flex:1;height:12px;border-radius:6px;background:var(--raised)}
+.pay .acc{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);margin:var(--s3) 0 0}
+.pay .acc>summary{display:flex;align-items:center;justify-content:space-between;gap:var(--s3);padding:var(--s3) var(--s4);
+font-weight:600;cursor:pointer;list-style:none}
+.pay .acc>summary::-webkit-details-marker{display:none}
+.pay .acc>summary::after{content:"";flex:none;width:.4em;height:.4em;border:solid currentColor;border-width:0 2px 2px 0;
+transform:translateY(-2px) rotate(45deg)}
+.pay .acc[open]>summary::after{transform:translateY(1px) rotate(-135deg)}
+.pay .acc>:not(summary){margin-left:var(--s4);margin-right:var(--s4)}
+.pay .acc>:last-child:not(summary){margin-bottom:var(--s4)}
+.pay-foot{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s3);align-items:center;margin:var(--s4) 0 0}
+.pay-foot .fine{margin:0;flex:1 1 auto}
+@media (max-width:639.98px){.pay-date{flex-basis:54px}.signin .button{min-width:0;width:100%}}
 /* A short fade between pages, in browsers that have it and only for people who have not asked for less motion. */
 @media (prefers-reduced-motion:no-preference){@view-transition{navigation:auto}
 ::view-transition-old(root),::view-transition-new(root){animation-duration:.16s}}

@@ -1,9 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { FlagStage } from '../../../src/lib/features/flags.js';
-import { StoredFlag } from '../../../src/lib/repositories/postgresFeatureFlagRepository.js';
 import * as hostDeps from '../../../src/web/host/hostDeps.js';
-import { attendeeAdmission } from '../../../src/web/host/hostDeps.js';
+import {
+  AttendeeAdmissionDeps,
+  attendeeAdmission,
+} from '../../../src/web/host/hostDeps.js';
+import {
+  COHOST_ID,
+  EVENT_ID,
+  HOST_ID,
+  SLUG,
+  eventFacts,
+  fakeRsvps,
+  sampleFee,
+} from './feeFakes.js';
 import {
   MEETUP_SELF,
   closeServers,
@@ -14,105 +24,153 @@ import {
 
 afterEach(closeServers);
 
-const PAY = '/host/pay/k3x9mm';
+const PAY = `/host/pay/${SLUG}`;
+const ANN = '5001';
+const NIA = '5004';
+const STRANGER = '5999';
 
-/** Admission over a stored flag; `testers` is the beta list. */
-function admissionAt(stage: FlagStage, percent = 0, testers: string[] = []) {
-  const stored: StoredFlag = {
-    key: 'event-fees',
-    stage,
-    percent,
-    version: 1,
-    changedBy: null,
-    changedAt: null,
+/** Admission over a fee, a flag audience and an RSVP list. */
+function setup(
+  options: {
+    fee?: ReturnType<typeof sampleFee> | null;
+    /** Member ids event fees are on for. */
+    on?: string[];
+    rsvps?: AttendeeAdmissionDeps['rsvps'];
+  } = {},
+) {
+  const fee = options.fee === undefined ? sampleFee() : options.fee;
+  const feeBySlug = vi.fn(async (slug: string) => {
+    const found = fee && slug === fee.slug;
+    return found ? fee : undefined;
+  });
+  const on = options.on ?? [HOST_ID];
+  const decide = vi.fn(
+    async (
+      _key: string,
+      who: { meetupMemberId: string; leadership: boolean },
+    ) => on.includes(who.meetupMemberId),
+  );
+  const rsvps = options.rsvps ?? fakeRsvps();
+  const deps: AttendeeAdmissionDeps = {
+    fees: async () => ({ feeBySlug }),
+    rsvps,
+    features: { decide },
+    deadlineMs: 20,
+    rsvpDeadlineMs: 20,
   };
-  const get = vi.fn(async () => stored);
-  const isTester = vi.fn(async (id: string) => testers.includes(id));
-  return {
-    get,
-    isTester,
-    admission: attendeeAdmission(async () => ({ get, isTester })),
-  };
+  return { deps, feeBySlug, decide, rsvps, admission: attendeeAdmission(deps) };
 }
 
 describe('attendee admission', () => {
-  it('has no switch that could widen it: the clamp is the function itself', () => {
-    // A constant set to false once meant "testers at every stage, Off
-    // included". The pay page's PR replaces the function instead.
+  it('has no switch that could widen it', () => {
     expect(Object.keys(hostDeps)).not.toContain('ATTENDEES_TESTERS_ONLY');
   });
 
-  it('asks the testers list only when the flag is at Beta', async () => {
-    for (const stage of ['off', 'leadership', 'percent', 'on'] as const) {
-      const { admission, isTester } = admissionAt(stage, 100, ['4242']);
+  it('someone going to an event with a fee, whose host has fees on: admitted', async () => {
+    const { admission, feeBySlug, decide, rsvps } = setup();
+    expect(await admission(ANN, PAY)).toBe(true);
+    expect(feeBySlug).toHaveBeenCalledWith(SLUG);
+    expect(rsvps).toHaveBeenCalledWith(EVENT_ID);
+    // Never as leadership: an attendee is nobody's staff.
+    expect(decide).toHaveBeenCalledWith('event-fees', {
+      meetupMemberId: ANN,
+      leadership: false,
+    });
+    expect(decide).toHaveBeenCalledWith('event-fees', {
+      meetupMemberId: HOST_ID,
+      leadership: false,
+    });
+  });
+
+  it('on the waitlist: admitted (their page says not to pay yet)', async () => {
+    expect(await setup().admission(NIA, PAY)).toBe(true);
+  });
+
+  it('a host of the event that the dashboard refuses: admitted', async () => {
+    expect(await setup().admission(COHOST_ID, PAY)).toBe(true);
+  });
+
+  it("someone who has not RSVP'd: not admitted", async () => {
+    expect(await setup().admission(STRANGER, PAY)).toBe(false);
+  });
+
+  it('an RSVP changed to no since: not admitted any more', async () => {
+    const without = fakeRsvps({
+      [EVENT_ID]: eventFacts({
+        rsvps: eventFacts().rsvps.filter((r) => r.meetupMemberId !== ANN),
+      }),
+    });
+    expect(await setup({ rsvps: without }).admission(ANN, PAY)).toBe(false);
+  });
+
+  it('fees on for the person but not the host: admitted; for neither: not, and Meetup is not asked', async () => {
+    expect(await setup({ on: [ANN] }).admission(ANN, PAY)).toBe(true);
+    const { admission, rsvps } = setup({ on: [] });
+    expect(await admission(ANN, PAY)).toBe(false);
+    expect(rsvps).not.toHaveBeenCalled();
+  });
+
+  it('no fee behind the address, or a removed one: not admitted, and nothing else is asked', async () => {
+    for (const fee of [null, sampleFee({ state: 'removed' })]) {
+      const { admission, decide, rsvps } = setup({ fee });
       // eslint-disable-next-line no-await-in-loop
-      expect(await admission('4242', PAY)).toBe(false);
-      expect(isTester).not.toHaveBeenCalled();
+      expect(await admission(ANN, PAY)).toBe(false);
+      expect(decide).not.toHaveBeenCalled();
+      expect(rsvps).not.toHaveBeenCalled();
     }
   });
-
-  it('reads the event-fees flag and no other', async () => {
-    const { admission, get } = admissionAt('beta', 0, ['4242']);
-    await admission('4242', PAY);
-    expect(get).toHaveBeenCalledWith('event-fees');
-    expect(get).toHaveBeenCalledTimes(1);
-  });
-
-  it('beta: only the testers list', async () => {
-    const { admission } = admissionAt('beta', 0, ['4242']);
-    expect(await admission('4242', PAY)).toBe(true);
-    expect(await admission('4243', PAY)).toBe(false);
-  });
-
-  it.each([
-    ['off', 0],
-    ['off', 100],
-    ['leadership', 100],
-    ['percent', 0],
-    ['percent', 50],
-    ['percent', 100],
-    ['on', 0],
-    ['on', 100],
-  ] as const)(
-    '%s at %i percent admits nobody, on the testers list or not',
-    async (stage, percent) => {
-      const { admission } = admissionAt(stage, percent, ['4242']);
-      expect(await admission('4242', PAY)).toBe(false);
-      expect(await admission('4243', PAY)).toBe(false);
-      // Every member id the percentage could pick.
-      const picked = await Promise.all(
-        Array.from({ length: 200 }, (_, i) => admission(String(i + 1), PAY)),
-      );
-      expect(picked.filter(Boolean)).toEqual([]);
-    },
-  );
 
   it('only a pay address is ever admitted', async () => {
-    const { admission, get } = admissionAt('beta', 0, ['4242']);
-    for (const path of ['/host', '/host/calendar', '/host/pay/K3X9MM', '']) {
+    const { admission, feeBySlug } = setup();
+    for (const path of [
+      '/host',
+      '/host/calendar',
+      '/host/pay/K3X9MM',
+      `/host/pay/${SLUG}/x`,
+      `/host/pay/${SLUG}?x=1`,
+      '',
+    ]) {
       // eslint-disable-next-line no-await-in-loop
-      expect(await admission('4242', path)).toBe(false);
+      expect(await admission(ANN, path)).toBe(false);
     }
-    expect(get).not.toHaveBeenCalled();
+    expect(feeBySlug).not.toHaveBeenCalled();
   });
 
-  it('a flag store that cannot answer rejects: an outage is not a "no"', async () => {
-    const admission = attendeeAdmission(async () => {
-      throw new Error('postgres down');
+  it('Meetup that cannot answer rejects: an outage is not "not going"', async () => {
+    const { admission } = setup({
+      rsvps: vi.fn().mockRejectedValue(new Error('meetup down')),
     });
-    await expect(admission('4242', PAY)).rejects.toThrow();
+    await expect(admission(ANN, PAY)).rejects.toThrow();
   });
 
-  it('a flag store that never answers rejects within the deadline', async () => {
-    const admission = attendeeAdmission(
-      async () => new Promise<never>(() => undefined),
-      20,
-    );
-    await expect(admission('4242', PAY)).rejects.toThrow();
+  it('Meetup that never answers rejects within the deadline', async () => {
+    const { admission } = setup({
+      rsvps: () => new Promise<never>(() => undefined),
+    });
+    await expect(admission(ANN, PAY)).rejects.toThrow();
+  });
+
+  it('a fee store that cannot answer, or never does, rejects', async () => {
+    const down = setup();
+    down.deps.fees = async () => {
+      throw new Error('postgres down');
+    };
+    await expect(attendeeAdmission(down.deps)(ANN, PAY)).rejects.toThrow();
+    const slow = setup();
+    slow.deps.fees = () => new Promise<never>(() => undefined);
+    await expect(attendeeAdmission(slow.deps)(ANN, PAY)).rejects.toThrow();
+  });
+
+  it('a flag that cannot be read rejects: an outage is not "off"', async () => {
+    const { deps } = setup();
+    deps.features = {
+      decide: vi.fn().mockRejectedValue(new Error('postgres down')),
+    };
+    await expect(attendeeAdmission(deps)(ANN, PAY)).rejects.toThrow();
   });
 });
 
-describe('the flag, end to end', () => {
+describe('admission, end to end', () => {
   async function signInFromPayLink(
     attendees: ReturnType<typeof attendeeAdmission>,
   ) {
@@ -143,16 +201,33 @@ describe('the flag, end to end', () => {
     return { done, sessions, audit };
   }
 
-  const refusedAsBefore = ({
+  /** The harness signs in as MEETUP_SELF: put them on the list, or not. */
+  const going = (who: string[]) =>
+    fakeRsvps({
+      [EVENT_ID]: eventFacts({
+        rsvps: who.map((meetupMemberId) => ({
+          meetupMemberId,
+          name: 'Sample Ann',
+          status: 'going' as const,
+          guests: 0,
+        })),
+        hosts: [{ meetupMemberId: '7001', name: 'Sample Dee' }],
+      }),
+    });
+  const fee = sampleFee({ hostMemberId: '7001' });
+
+  const refused = ({
     done,
     sessions,
     audit,
   }: Awaited<ReturnType<typeof signInFromPayLink>>) => {
     expect(done.status).toBe(403);
+    // What to do about it, and nothing about the event or the reason.
     expect(done.text).toContain(
-      'Your Meetup account is not linked to Discord yet. Press Verify (Link Meetup ' +
-        'Account) in our Discord server to link it, then sign in again.',
+      'We can&#39;t show you how to pay for this event yet. If you have not RSVP&#39;d ' +
+        'on Meetup, do that first, then open the pay link again.',
     );
+    expect(done.text).not.toContain('Sample');
     expect(setCookie(done, 'host_sid')).toBeUndefined();
     expect(sessions).toEqual([]);
     expect(audit).toHaveBeenCalledWith({
@@ -161,46 +236,61 @@ describe('the flag, end to end', () => {
     });
   };
 
-  it('flag off: a plain member from a pay link is refused exactly as before', async () => {
-    refusedAsBefore(
-      await signInFromPayLink(
-        admissionAt('off', 0, [MEETUP_SELF.id]).admission,
-      ),
-    );
-  });
-
-  it.each(['percent', 'on'] as const)(
-    'flag at %s: refused exactly as before, tester or not',
-    async (stage) => {
-      refusedAsBefore(
-        await signInFromPayLink(
-          admissionAt(stage, 100, [MEETUP_SELF.id]).admission,
-        ),
-      );
-    },
-  );
-
-  it('flag at Beta: a tester from a pay link gets an attendee session', async () => {
+  it('going, with fees on for the host: an attendee session, sent on to the pay page', async () => {
     const { done, sessions } = await signInFromPayLink(
-      admissionAt('beta', 0, [MEETUP_SELF.id]).admission,
+      setup({ fee, on: ['7001'], rsvps: going([MEETUP_SELF.id]) }).admission,
     );
-    expect(done.headers.location).toBe('/host/attendee');
+    expect(done.status).toBe(302);
+    expect(done.headers.location).toBe(PAY);
     expect(sessions).toHaveLength(1);
   });
 
-  it('flag at Beta: someone not on the testers list is refused', async () => {
-    refusedAsBefore(
-      await signInFromPayLink(admissionAt('beta', 0, ['9999']).admission),
+  it('flag off for both: refused', async () => {
+    refused(
+      await signInFromPayLink(
+        setup({ fee, on: [], rsvps: going([MEETUP_SELF.id]) }).admission,
+      ),
     );
   });
 
-  it('the flag store down at sign-in: refused, nobody is let in by an outage', async () => {
-    refusedAsBefore(
+  it("not RSVP'd: refused", async () => {
+    refused(
       await signInFromPayLink(
-        attendeeAdmission(async () => {
-          throw new Error('postgres down');
-        }),
+        setup({ fee, on: ['7001'], rsvps: going(['9999']) }).admission,
       ),
     );
+  });
+
+  it('no fee at that address: refused', async () => {
+    refused(
+      await signInFromPayLink(
+        setup({ fee: null, on: ['7001'], rsvps: going([MEETUP_SELF.id]) })
+          .admission,
+      ),
+    );
+  });
+
+  it('Meetup down at sign-in: refused, nobody is let in by an outage', async () => {
+    refused(
+      await signInFromPayLink(
+        setup({
+          fee,
+          on: ['7001'],
+          rsvps: vi.fn().mockRejectedValue(new Error('meetup down')),
+        }).admission,
+      ),
+    );
+  });
+
+  it('the fee store down at sign-in: refused', async () => {
+    const { deps } = setup({
+      fee,
+      on: ['7001'],
+      rsvps: going([MEETUP_SELF.id]),
+    });
+    deps.fees = async () => {
+      throw new Error('postgres down');
+    };
+    refused(await signInFromPayLink(attendeeAdmission(deps)));
   });
 });
