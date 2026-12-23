@@ -114,6 +114,7 @@ volunteer's no-shows are not shown to hosts _(my call)_. An unanswered request s
 one reminder after 2 days and closes a day before the event _(my call)_.
 
 **Accepting.**
+
 1. Claim the request so two hosts cannot both act, and take a per-event lock.
 2. Read the event's hosts live. Stop if it is cancelled, started or full.
 3. Send `editEvent` with the complete current host list plus the volunteer. Nothing else.
@@ -139,13 +140,18 @@ volunteer and leadership (Hai). Plain text, 1,000 characters, no edit or delete.
 
 ### 4. Feedback (Hai)
 
-- The day after a member's first hosted event, if it had other hosts, each of
+- The day after each event a **New host** (step 5) co-hosts, each of the other hosts
+  is asked, not only after the first one (changed 2026-12-23). Each of
   them is asked: "Would you be comfortable with them hosting on their own?" Yes, With
   some support, Not yet, or They didn't come, plus a note. "They didn't come" shows on the
   New host card; Meetup's hosted count is not changed _(my call)_. One reminder after 3 days.
 - This follows Meetup's host list, not our requests, so co-hosts added by hand are
   covered. Only events after launch _(my call)_.
 - Only leadership can read it. The form says so.
+- The host can also leave the co-host a note, which the co-host reads on Become a host
+  (Hai, 2026-12-23). It is kept apart from the answer, and nothing on that page hints at
+  the answer.
+- The first answer completes this step. Later ones only add to leadership's record.
 
 ### 5. Request your own event
 
@@ -154,6 +160,11 @@ volunteer and leadership (Hai). Plain text, 1,000 characters, no edit or delete.
   past event and have hosted fewer than 3 _(Hai asked for this on the second event;
   the cut-off of 3 is my call)_. The card shows the events they co-hosted, with whom,
   and the feedback.
+- Only leadership sees the mark and the feedback; moderators do not (Hai, 2026-12-23).
+  Leadership sees every answer, newest first, with who said it, which event and when,
+  under "What their co-hosts said".
+- Approving a New host in Discord first shows that leader a private warning
+  (Hai, 2026-12-23).
 - With no feedback yet, it says so and offers "Ask for feedback", which messages the
   co-hosts. Leadership can still approve; it is a warning, not a block _(my call)_.
 
@@ -188,13 +199,13 @@ for feedback" and commenting.
 A new feature can be shown to a few people first, then to more. Each flag has one stage,
 and each stage includes everyone in the ones before it:
 
-| Stage | Who sees the feature |
-|---|---|
-| Off | Nobody |
-| Leadership | The 1.5 Leadership Team |
-| Beta testers | Leadership and the people on the beta list |
+| Stage        | Who sees the feature                              |
+| ------------ | ------------------------------------------------- |
+| Off          | Nobody                                            |
+| Leadership   | The 1.5 Leadership Team                           |
+| Beta testers | Leadership and the people on the beta list        |
 | Some members | All of those, plus a chosen percentage of members |
-| Everyone | Everyone signed in |
+| Everyone     | Everyone signed in                                |
 
 - Leadership changes stages and the beta list on a "Features" page in the staff dashboard,
   without a deploy. Every change is recorded with who and when, and posted to the
