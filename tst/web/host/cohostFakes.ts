@@ -363,6 +363,8 @@ export async function cohostApp(
     }),
     openEvents: () => openEventCount(deps),
     cohosting: (memberId: string) => upcomingAsCohost(deps, memberId),
+    feedback: async () => ({ step: 'none' as const }),
+    notes: async () => [],
     deadlineMs: 50,
   };
   const { req, cache } = await makeHostApp({
