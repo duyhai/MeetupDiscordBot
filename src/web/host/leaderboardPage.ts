@@ -127,12 +127,13 @@ function nameCell(data: Ready, memberId: string, selfId: string): SafeHtml {
   // events were all cancelled since would link to a 404.
   const href = data.byHost.has(memberId) ? profileUrl(memberId) : undefined;
   const shown = href ? html`<a href="${href}">${text}</a>` : text;
-  // .who is what a phone row cuts short; the badge sits outside it. dir
-  // keeps the start of a right-to-left name when it is cut.
+  // .who holds the name a phone row cuts short (the name's own <bdi> is
+  // what is cut, so a right-to-left name keeps its start); the badge sits
+  // outside it.
   return memberId === selfId
-    ? html`<strong class="who" dir="auto">${shown}</strong>
+    ? html`<strong class="who">${shown}</strong>
         <span class="badge info">You</span>`
-    : html`<span class="who" dir="auto">${shown}</span>`;
+    : html`<span class="who">${shown}</span>`;
 }
 
 /**
@@ -784,6 +785,14 @@ export function allHostsTable(data: Ready, selfId: string): SafeHtml {
 export const ALL_HOSTS_PATH = '/leaderboard/hosts';
 
 /**
+ * Runs in the head, before anything is drawn and before the map library
+ * loads: a phone lays the rows out as one line each from the first paint,
+ * not as cards that jump once the scripts at the end of the page have run.
+ * LEADERBOARD_SCRIPT, which makes those rows open, sets the class again.
+ */
+export const LEADERBOARD_READY_SCRIPT = staticRaw`document.documentElement.classList.add('lb-js');`;
+
+/**
  * Two enhancements. A phone row's button (or a tap on the row, links
  * aside) opens its medals and streaks. The "Show all N hosts" link becomes
  * a fold, "All N hosts", that fetches the rows the first time it opens; if
@@ -881,6 +890,7 @@ export function registerLeaderboardPage(
         title: 'Hall of fame',
         current: 'leaderboard',
         body: hallOfFameBody(data, session.userId, req.query.hosts === 'all'),
+        headScript: LEADERBOARD_READY_SCRIPT,
         ...MAP_PAGE,
         script: [MAP_PAGE.script, LEADERBOARD_SCRIPT],
       });
@@ -895,6 +905,7 @@ export function registerLeaderboardPage(
         first,
         session.userId,
       ),
+      headScript: LEADERBOARD_READY_SCRIPT,
       script: LEADERBOARD_SCRIPT,
     });
   }) as RequestHandler);
