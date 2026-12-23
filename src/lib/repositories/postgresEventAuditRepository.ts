@@ -601,6 +601,19 @@ export class PostgresEventAuditRepository {
     return rows.map(toChange);
   }
 
+  /** When the event was last read before the run that saw this change. */
+  async previousTakenAt(
+    change: Pick<EventChange, 'eventId' | 'runId'>,
+  ): Promise<Date | undefined> {
+    const { rows } = await this.pool.query<{ taken_at: Date }>(
+      `SELECT taken_at FROM event_snapshots
+        WHERE meetup_event_id = $1 AND run_id < $2
+        ORDER BY run_id DESC LIMIT 1`,
+      [change.eventId, change.runId],
+    );
+    return rows[0]?.taken_at;
+  }
+
   async markAlerted(ids: number[], at: Date): Promise<void> {
     if (ids.length === 0) {
       return;

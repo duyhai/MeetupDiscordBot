@@ -181,6 +181,14 @@ export class FakeEventAuditStore implements EventAuditStore {
       .slice(0, limit);
   }
 
+  async previousTakenAt(
+    change: Pick<EventChange, 'eventId' | 'runId'>,
+  ): Promise<Date | undefined> {
+    return this.snapshots
+      .filter((s) => s.eventId === change.eventId && s.runId < change.runId)
+      .sort((a, b) => b.runId - a.runId)[0]?.takenAt;
+  }
+
   async markAlerted(ids: number[], at: Date): Promise<void> {
     for (const c of this.changes) {
       if (ids.includes(c.id) && c.alertedAt === null) {
@@ -267,6 +275,7 @@ export function fakeDeps(
     store: async () => store,
     readMeetup: fakeReader([]).readMeetup,
     alert,
+    siteHostChanges: async () => [],
     newLeaseValue: () => 'lease-1',
     ...overrides,
   };

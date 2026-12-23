@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   ALERT_RATE_LIMIT_SEC,
@@ -397,5 +397,67 @@ describe('runEventAudit', () => {
     });
     await runEventAudit(deps, 'job');
     expect(alerts.map((a) => a.title)).toEqual(['Event cancelled: Dinner']);
+  });
+
+  describe('host changes the site made', () => {
+    const ANN = { id: '6161', name: 'Ann' };
+    const added = {
+      eventId: A.eventId,
+      memberId: ANN.id,
+      action: 'add' as const,
+      at: NOW,
+    };
+
+    async function runWith(
+      hosts: typeof A.hosts,
+      siteHostChanges: () => Promise<(typeof added)[]>,
+    ) {
+      const store = await seeded();
+      const t = fakeDeps({
+        store: async () => store,
+        readMeetup: fakeReader([{ ...A, hosts }, B, C]).readMeetup,
+        siteHostChanges,
+      });
+      await runEventAudit(t.deps, 'job');
+      return { ...t, store };
+    }
+
+    it('are kept in the history, without an alert, once and for all', async () => {
+      const { store, alerts, deps } = await runWith(
+        [...A.hosts, ANN],
+        async () => [added],
+      );
+      expect(store.changes).toMatchObject([
+        { kind: 'host_changed', eventId: A.eventId },
+      ]);
+      expect(alerts).toEqual([]);
+      deps.siteHostChanges = async () => [];
+      await runEventAudit(deps, 'job');
+      expect(alerts).toEqual([]);
+    });
+
+    it('are alerted when someone else changed the hosts too', async () => {
+      const { alerts } = await runWith([...A.hosts, ANN, KEN], async () => [
+        added,
+      ]);
+      expect(alerts).toHaveLength(1);
+    });
+
+    it('are alerted when what the site did cannot be read', async () => {
+      const { alerts } = await runWith([...A.hosts, ANN], async () => {
+        throw new Error('down');
+      });
+      expect(alerts).toHaveLength(1);
+    });
+
+    it('are asked for from just before the last snapshot', async () => {
+      const ask = vi.fn(async () => [added]);
+      const { store } = await runWith([...A.hosts, ANN], ask);
+      const { takenAt } = store.snapshots[0];
+      expect(ask).toHaveBeenCalledWith(
+        [A.eventId],
+        new Date(takenAt.getTime() - 60_000),
+      );
+    });
   });
 });

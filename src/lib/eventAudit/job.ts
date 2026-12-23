@@ -12,6 +12,7 @@ import {
   releaseBuildLease,
 } from '../reports/buildLease.js';
 import { canStartMonthBuild, isQuietHour } from '../reports/buildSchedule.js';
+import { PostgresCohostRepository } from '../repositories/postgresCohostRepository.js';
 import { PostgresEventAuditRepository } from '../repositories/postgresEventAuditRepository.js';
 import { organizerReadMeetup } from './meetup.js';
 import {
@@ -153,6 +154,11 @@ export async function defaultEventAuditDeps(
     store: async () => store,
     readMeetup: organizerReadMeetup(() => client),
     alert: (entry) => logAlert(client, entry),
+    siteHostChanges: async (eventIds, since) =>
+      (await PostgresCohostRepository.instance()).hostChangesSince(
+        eventIds,
+        since,
+      ),
     newLeaseValue: () => crypto.randomUUID(),
   };
 }
