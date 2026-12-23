@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PRELOAD_RULES } from '../../../src/web/navPolish.js';
 import { THEME_SCRIPT } from '../../../src/web/theme.js';
 
 import { Period } from '../../../src/lib/reports/period.js';
@@ -332,7 +333,11 @@ describe('GET /dashboard/no-shows/:period (month cards)', () => {
     expect(scripts).toHaveLength(2);
     expect(scripts[0][1]).toBe(THEME_SCRIPT.value);
     expect(scripts[1][1]).toBe(KIT_SCRIPT.value);
-    expect(res.raw.match(/<script/g)).toHaveLength(2);
+    // Plus the nav's hover-preload data block, which is not code.
+    expect(res.raw.match(/<script/g)).toHaveLength(3);
+    expect(res.raw).toContain(
+      `<script type="speculationrules" nonce="${scripts[0][0].split('"')[1]}">${PRELOAD_RULES.value}</script>`,
+    );
     // No message text in any attribute or script.
     expect(res.text).not.toMatch(/data-text=/);
     for (const [, body] of scripts) {

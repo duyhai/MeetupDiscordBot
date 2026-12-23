@@ -2,6 +2,7 @@ import type { HostTier, StaffRole } from '../../lib/hosts/eligibility.js';
 import { DASHBOARD_BASE } from '../../lib/reports/dashboardPaths.js';
 import { SafeHtml, SafeUrl, html, localUrl, memberText } from '../html.js';
 import { hostBadges } from '../roleBadges.js';
+import { PRELOAD_RULES } from '../navPolish.js';
 import { siteStyleHref } from '../siteStyle.js';
 import { THEME_SCRIPT, themeToggle as themeToggleMarkup } from '../theme.js';
 import { CALENDAR_VIEW_SCRIPT } from './hostScripts.js';
@@ -139,6 +140,8 @@ export function hostLayout({
     (href) => html`<link rel="stylesheet" href="${href}" nonce="${nonce}" />`,
   );
   // prettier-ignore
+  const preload = user ? html`<script type="speculationrules" nonce="${nonce}">${PRELOAD_RULES}</script>` : '';
+  // prettier-ignore
   const assetScripts = (assets?.scripts ?? []).map((src) => html`<script nonce="${nonce}" src="${src}"></script>`);
   // prettier-ignore
   return html`<!doctype html>
@@ -157,7 +160,7 @@ ${sheetTags}
 <header class="site"><div class="bar"><strong class="brand">1.5 Gen Asians</strong>${themeToggle}${account}</div></header>
 ${nav}
 <main id="main" tabindex="-1">${body}</main>
-${assetScripts}${scriptTag}
+${assetScripts}${scriptTag}${preload}
 </body>
 </html>`.value;
 }

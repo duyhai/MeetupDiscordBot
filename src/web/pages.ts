@@ -11,6 +11,7 @@ import { tz } from '../util/timezone.js';
 import { HOST_BASE } from './host/hostSession.js';
 import { SafeHtml, html, localUrl, memberText, staticRaw } from './html.js';
 import { staffBadges } from './roleBadges.js';
+import { PRELOAD_RULES } from './navPolish.js';
 import { siteStyleHref } from './siteStyle.js';
 import { THEME_SCRIPT, themeToggle } from './theme.js';
 import { KIT_SCRIPT, accordionNav, linkButton } from './ui/index.js';
@@ -770,6 +771,9 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
 :root[data-palette="quiet"] .desc-text{background:transparent;border-left:1px solid var(--line)}
 @media (max-width:639.98px){:root[data-palette="quiet"] table.stack tr{background:transparent;border:0;
   border-top:1px solid var(--line);padding:var(--s3) 0}}
+/* A short fade between pages, in browsers that have it and only for people who have not asked for less motion. */
+@media (prefers-reduced-motion:no-preference){@view-transition{navigation:auto}
+::view-transition-old(root),::view-transition-new(root){animation-duration:.16s}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;
 transition:none!important}button:active,.button:active{transform:none}}
 `;
@@ -969,6 +973,8 @@ export function layout({
   // prettier-ignore
   const kit = user ? html`<script nonce="${nonce}">${KIT_SCRIPT}</script>` : '';
   // prettier-ignore
+  const preload = user ? html`<script type="speculationrules" nonce="${nonce}">${PRELOAD_RULES}</script>` : '';
+  // prettier-ignore
   return html`<!doctype html>
 <html lang="en">
 <head>
@@ -984,7 +990,7 @@ export function layout({
 <header class="site"><div class="bar"><strong class="brand">1.5 Gen Asians staff dashboard</strong>${themeToggle()}${account}</div></header>
 ${nav}
 <main id="main" tabindex="-1">${body}</main>
-${kit}
+${kit}${preload}
 </body>
 </html>`.value;
 }
