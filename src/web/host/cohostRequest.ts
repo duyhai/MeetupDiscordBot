@@ -26,7 +26,7 @@ import { ChangeAction, REQUEST_RESULTS, notEnabled } from './cohostResults.js';
 import { conversation } from './cohostThread.js';
 import { hostPage, unavailable } from './hostPageKit.js';
 import { hostLocals } from './hostRouter.js';
-import { HOST_BASE } from './hostSession.js';
+import { HOST_BASE, HostRole } from './hostSession.js';
 
 export type RequestViewer = 'volunteer' | 'host' | 'leader';
 
@@ -38,7 +38,7 @@ export type RequestViewer = 'volunteer' | 'host' | 'leader';
 export function requestViewer(
   request: CohostRequest,
   event: HostEvent | undefined,
-  session: { userId: string; role: 'host' | 'member' },
+  session: { userId: string; role: HostRole },
   leader: boolean,
 ): RequestViewer | undefined {
   if (request.meetupMemberId === session.userId) {

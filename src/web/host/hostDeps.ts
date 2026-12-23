@@ -45,10 +45,16 @@ import { discordRoleCheck } from '../roleGate.js';
 import { timedCacheFactory } from '../timedCache.js';
 import { hostLayout } from './hostLayout.js';
 import { registerHostPages } from './hostPages.js';
-import { createHostRouter } from './hostRouter.js';
+import { AttendeeAdmission, createHostRouter } from './hostRouter.js';
 import { registerCreatePages } from './createPage.js';
 import { PathPageDeps, pathCard, registerPathPages } from './pathPage.js';
-import { productionFeatures } from '../../lib/features/service.js';
+import {
+  FLAG_DEADLINE_MS,
+  productionFeatures,
+} from '../../lib/features/service.js';
+import { PostgresFeatureFlagRepository } from '../../lib/repositories/postgresFeatureFlagRepository.js';
+import { withDeadline } from '../../util/deadline.js';
+import { isPayPath } from './returnTo.js';
 import { attendedCount } from '../../lib/hostingPath/progress.js';
 import { PostgresHostingPathRepository } from '../../lib/repositories/postgresHostingPathRepository.js';
 import {
@@ -308,6 +314,43 @@ export function hostPagesFromEnv(
   };
 }
 
+/**
+ * Who may hold an attendee session, for now: only people on the beta
+ * testers list, and only while the event-fees flag is at Beta. Not by
+ * percentage and not at Everyone: until a pay address is checked for a
+ * real fee and a live RSVP, the flag alone would hand a session to any
+ * Meetup account that asks.
+ *
+ * THE CLAMP IS THIS FUNCTION. There is deliberately no switch to turn it
+ * off: the pay page's PR (event fees PR B, plan Task B5) replaces the body
+ * with the fee and visibility checks.
+ *
+ * The flag and the list are read fresh each time (a sign-in, or a session's
+ * 10-minute re-check), so turning the flag off or taking a name off the
+ * list ends that person's attendee session within ten minutes. Rejects when
+ * the store cannot answer in time: the router then admits nobody new and
+ * keeps sessions waiting. A later RSVP source of our own replaces this
+ * function, not the router.
+ */
+export function attendeeAdmission(
+  flags: () => Promise<Pick<PostgresFeatureFlagRepository, 'get' | 'isTester'>>,
+  deadlineMs: number = FLAG_DEADLINE_MS,
+): AttendeeAdmission {
+  return async (meetupMemberId, payPath) => {
+    if (!isPayPath(payPath)) {
+      return false;
+    }
+    return withDeadline(deadlineMs, async () => {
+      const store = await flags();
+      const { stage } = await store.get('event-fees');
+      if (stage !== 'beta') {
+        return false;
+      }
+      return store.isTester(meetupMemberId);
+    });
+  };
+}
+
 /** Shares DASHBOARD_SESSION_SECRET with the staff dashboard (separate MAC domains). */
 export function hostRouterFromEnv(
   env: Record<string, string | undefined> = process.env,
@@ -339,6 +382,9 @@ export function hostRouterFromEnv(
     allowedOrigins: APP_ORIGINS,
     requireHttps: dashboardOrigin().startsWith('https://'),
     audit: auditActivity,
+    attendees: attendeeAdmission(() =>
+      PostgresFeatureFlagRepository.instance(),
+    ),
     alert: alertVia(() => discordClient),
     // The same store Verify writes and resolveHost reads.
     members: () => ApplicationMemberRepository(),

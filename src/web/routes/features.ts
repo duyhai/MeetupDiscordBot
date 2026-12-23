@@ -46,7 +46,8 @@ const SEEN_VERSION = /^(0|[1-9][0-9]{0,8})$/;
 /** 1-99: nobody is Beta testers, all members is Everyone. */
 const PERCENT = /^[1-9][0-9]?$/;
 
-type FeatureRegistry = Readonly<Record<FeatureKey, FeatureInfo>>;
+/** Partial, so a test can register one feature of its own. */
+type FeatureRegistry = Readonly<Partial<Record<FeatureKey, FeatureInfo>>>;
 
 /** Room for a whole profile address. */
 const MEMBER_FIELD_MAX = 300;
