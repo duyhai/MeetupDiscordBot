@@ -98,12 +98,13 @@ export function medalWords(medals: Medal[]): string {
     : `${counts[1]} gold, ${counts[2]} silver, ${counts[3]} bronze`;
 }
 
+// Each carries its size: without the stylesheet an svg is 300 by 150.
 // prettier-ignore
 const flame = (text: string | number): SafeHtml =>
-  html`<i><svg><use href="#fl"/></svg>${text}</i>`;
+  html`<i><svg width="14" height="14"><use href="#fl"/></svg>${text}</i>`;
 // prettier-ignore
 const gem = (text: string | number): SafeHtml =>
-  html`<i><svg><use href="#gm"/></svg>${text}</i>`;
+  html`<i><svg width="14" height="14"><use href="#gm"/></svg>${text}</i>`;
 
 /**
  * The best streaks as small marks: a flame and the most days in a row, a

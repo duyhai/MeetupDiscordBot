@@ -157,6 +157,10 @@ const EVENTS = [
   ev('2026-11-16', ['4242', '1']),
 ];
 const NAMES = { '1': 'Bea', '2': HOSTILE, '3': 'Cy', '4242': 'Ann' };
+const squash = (text: string) => text.replace(/\s+/g, ' ');
+/** The heading over the best streaks and the running one, as a reader hears it. */
+const TH_STREAKS =
+  '<th colspan="2"> Best streaks<span class="sr-only"> and running now</span> </th>';
 
 describe('host leaderboard', () => {
   it('shows this month so far, with no medals, streaks with text alternatives, and the tab', async () => {
@@ -186,9 +190,11 @@ describe('host leaderboard', () => {
     // The best streaks as marks: the flame (days) first, then the gem
     // (weeks), each a reference to the page's one sprite, and hidden from
     // screen readers, which get the words beside them.
-    const daily = res.text.indexOf('<i><svg><use href="#fl"/></svg>3 days</i>');
+    const daily = res.text.indexOf(
+      '<i><svg width="14" height="14"><use href="#fl"/></svg>3 days</i>',
+    );
     const weekly = res.text.indexOf(
-      '<i><svg><use href="#gm"/></svg>1 week</i>',
+      '<i><svg width="14" height="14"><use href="#gm"/></svg>1 week</i>',
     );
     expect(daily).toBeGreaterThan(0);
     expect(weekly).toBeGreaterThan(daily);
@@ -201,7 +207,7 @@ describe('host leaderboard', () => {
     expect(symbol('fl')).toContain('d="M12 3.5c.5 3.5 4.5 5 4.5 9.5');
     expect(symbol('gm')).toContain('d="M6.5 4.5h11l3.5 5-9 10.5-9-10.5z');
     expect(res.text).toContain(
-      '<td class="c-detail" data-label="Best streaks"><span class="marks" aria-hidden="true">',
+      '<td class="c-detail c-best" data-label="Best streaks"><span class="marks" aria-hidden="true">',
     );
     expect(res.text).not.toContain('💎');
     expect(res.text).not.toContain('🔥');
@@ -212,7 +218,7 @@ describe('host leaderboard', () => {
       '<span class="words">3 days in a row, 1 week in a row</span>',
     );
     expect(flat).toContain(
-      '<td class="c-detail c-now" data-label="Right now">2 weeks, 3 days running</td>',
+      '<td class="c-detail c-now" data-label="Right now">2 weeks, 3 days running<span class="sr-only"> now</span></td>',
     );
     // No possessive: a name may end in s.
     expect(flat).toContain('Hosting page of <bdi>Bea</bdi></a>');
@@ -245,7 +251,8 @@ describe('host leaderboard', () => {
         '';
       // Gold first with its count, then the flame, then the gem.
       expect(line).toContain(
-        '<b class="g">1</b><i><svg><use href="#fl"/></svg>3</i><i><svg><use href="#gm"/></svg>1</i>',
+        '<b class="g">1</b><i><svg width="14" height="14"><use href="#fl"/></svg>3</i>' +
+          '<i><svg width="14" height="14"><use href="#gm"/></svg>1</i>',
       );
       // The same in words, once, in the row's own cells.
       const row = bea.slice(0, bea.indexOf('</tr>'));
@@ -393,7 +400,8 @@ describe('host leaderboard', () => {
         ],
         false,
       );
-      expect(past.said).toContain('Tied with 1 other');
+      // "1 other", whole: never "1 others" or "1 other host" below the lead.
+      expect(past.said).toMatch(/Tied with 1 other(?![a-z ]*host|s)(\W|$)/);
       expect(past.said).not.toContain('to pass');
     });
 
@@ -442,12 +450,15 @@ describe('host leaderboard', () => {
       ]);
       expect(alone.said).toContain('You are 1st of 2 hosts');
       expect(alone.said).toContain('You are in the lead');
+      expect(alone.said).not.toContain('Tied');
       expect(alone.text).not.toContain('<progress');
       const tied = card([
         { memberId: '3', events: 6, place: 1 },
         { memberId: '7', events: 6, place: 1 },
       ]);
       expect(tied.said).toContain('Tied for the lead with 1 other host');
+      // One or the other: sharing the lead is not being in the lead alone.
+      expect(tied.said).not.toContain('You are in the lead');
     });
 
     it('a month that is over says "were", with no bar and nothing to pass', () => {
@@ -470,10 +481,10 @@ describe('host leaderboard', () => {
         await req.get('/host/leaderboard?view=all').set('Cookie', sid)
       ).text;
       // The heading spans the best streaks and the running one.
-      expect(hall).toContain('<th colspan="2">Best streaks</th>');
+      expect(squash(hall)).toContain(TH_STREAKS);
       // Ann (the viewer) hosted three days up to yesterday: still running.
       expect(hall).toContain(
-        '<td class="c-detail c-now" data-label="Right now">2 weeks, 3 days running</td>',
+        '<td class="c-detail c-now" data-label="Right now">2 weeks, 3 days running<span class="sr-only"> now</span></td>',
       );
       // Cy last hosted in October: nothing running. The cell stays for the
       // row's line and a phone's opened row; a computer shows no words.
@@ -490,14 +501,36 @@ describe('host leaderboard', () => {
         '@media (min-width:1024px){table.leaderboard td.c-now{display:table-cell;' +
           'font-size:var(--t-sm);color:var(--muted);white-space:nowrap}',
       );
+      // On a screen, not only on paper: the two rules are one block.
       expect(STYLE.value).toContain(
-        'table.leaderboard td.c-now.none{font-size:0}}',
+        'white-space:nowrap}\ntable.leaderboard td.c-now.none{font-size:0}}\n@media print',
+      );
+      // The reader hears "running now", as the card says, under a heading for both.
+      expect(STYLE.value).toContain(
+        'table.leaderboard td.c-best .marks{flex-wrap:nowrap}',
+      );
+      // One sprite for every flame and gem on the page, each with its own size.
+      expect(hall.match(/class="marks-sprite"/g)).toHaveLength(1);
+      expect(hall.match(/<symbol id="fl"/g)).toHaveLength(1);
+      expect(hall.match(/<symbol id="gm"/g)).toHaveLength(1);
+      const uses =
+        hall.match(/<svg[^>]*><use href="#(fl|gm)"\/><\/svg>/g) ?? [];
+      expect(uses.length).toBeGreaterThan(2);
+      uses.forEach((use) => {
+        expect(use).toContain('<svg width="14" height="14">');
+      });
+      // A phone's opened row, and paper, say the marks in words only.
+      expect(STYLE.value).toContain(
+        '.lb-js table.leaderboard:not(.award-board) td.c-detail .marks{display:none}',
+      );
+      expect(STYLE.value).toContain(
+        '@media print{table.leaderboard td.c-host .l2{display:none!important}\n',
       );
       // A month view has it too.
       const month = (
         await req.get('/host/leaderboard?month=2026-10').set('Cookie', sid)
       ).text;
-      expect(month).toContain('<th colspan="2">Best streaks</th>');
+      expect(squash(month)).toContain(TH_STREAKS);
       expect(month).toMatch(/<td class="c-detail c-now[ "]/);
     });
 
@@ -1128,7 +1161,9 @@ describe('host leaderboard', () => {
         expect(rows).toContain('aria-label="Medals and streaks for Cy"');
         expect(rows).not.toContain('<script>alert(1)');
         // What a phone folds away: medals and streaks, never the three it shows.
-        expect(rows).toMatch(/<td class="c-detail" data-label="Best streaks">/);
+        expect(rows).toMatch(
+          /<td class="c-detail c-best" data-label="Best streaks">/,
+        );
         expect(rows).toMatch(
           /<td class="c-detail c-now" data-label="Right now">/,
         );
@@ -1291,6 +1326,12 @@ describe('host leaderboard', () => {
       '',
       '',
     ]);
+    // A gap row spans every column, the running-streak one included.
+    const gaps = table.match(/<tr class="gap-row[^>]*>\s*<td[^>]*>/g) ?? [];
+    expect(gaps.length).toBeGreaterThan(0);
+    gaps.forEach((gap) => {
+      expect(gap).toContain('<td colspan="6" class="gap-cell">');
+    });
     expect(table).toMatch(
       /<tr class="gap-row desktop-only">[\s\S]*?3 hosts not shown \(places 6 to 8\)/,
     );

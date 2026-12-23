@@ -148,7 +148,7 @@ const MARKS_CELL = {
   Medal: (inner: SafeHtml) =>
     html`<td class="c-detail" data-label="Medal">${inner}</td>`,
   'Best streaks': (inner: SafeHtml) =>
-    html`<td class="c-detail" data-label="Best streaks">${inner}</td>`,
+    html`<td class="c-detail c-best" data-label="Best streaks">${inner}</td>`,
 } as const;
 
 function marksCell(
@@ -208,7 +208,7 @@ function streakCells(
   // prettier-ignore
   const now = running === undefined
     ? html`<td class="c-detail c-now none" data-label="Right now">No streak running</td>`
-    : html`<td class="c-detail c-now" data-label="Right now">${running}</td>`;
+    : html`<td class="c-detail c-now" data-label="Right now">${running}<span class="sr-only"> now</span></td>`;
   return html`${best}${now}${link}`;
 }
 
@@ -428,7 +428,9 @@ function monthBody(
                 ${awarded ? html`<th>Medal</th>` : ''}
                 <th class="c-host">Host</th>
                 <th class="c-events">Events</th>
-                <th colspan="2">Best streaks</th>
+                <th colspan="2">
+                  Best streaks<span class="sr-only"> and running now</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -798,7 +800,9 @@ function lifetimeParts(
         <th class="c-host">Host</th>
         <th class="c-events">Events</th>
         <th>Medals</th>
-        <th colspan="2">Best streaks</th>
+        <th colspan="2">
+          Best streaks<span class="sr-only"> and running now</span>
+        </th>
       </tr>
     </thead>
     <tbody>

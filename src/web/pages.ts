@@ -400,6 +400,13 @@ table.leaderboard .l2,table.leaderboard td.c-now,table.leaderboard td.c-link{dis
 table.leaderboard td.c-now.none{font-size:0}}
 @media print{table.leaderboard td.c-now.none{font-size:0}}
 @media print{table.leaderboard td.c-link{display:none!important}}
+/* Paper opens every phone row, which says the marks in words: the line of marks under the name would say them twice. */
+@media print{table.leaderboard td.c-host .l2{display:none!important}
+table.leaderboard td.c-detail::before{margin-right:.5em!important}}
+/* The flame and the gem stay side by side: a long name takes the wrap, never the pair. */
+table.leaderboard td.c-best .marks{flex-wrap:nowrap}
+/* Nor a heading: squeezed by long names, "Place" and "Events" would break inside the word. */
+@media (min-width:1024px){table.leaderboard:not(.award-board) th{white-space:nowrap}}
 .marks-legend{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s4);margin:var(--s3) 0 var(--s2);font-size:var(--t-sm)}
 .marks-legend>span{display:inline-flex;align-items:center;gap:var(--s1)}
 /* "You are 23rd of 64 hosts", above the table. */
@@ -1020,7 +1027,7 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
 .lb-js table.leaderboard:not(.award-board) td.c-host .l1 .who bdi{overflow:visible;white-space:normal;overflow-wrap:break-word}
 .lb-js table.leaderboard:not(.award-board) td.c-host .l2{display:flex;justify-self:start;gap:var(--s1) var(--s2);font-size:.75rem}
 .lb-js table.leaderboard:not(.award-board) td.c-host .l2>b::before{width:13px;height:13px;font-size:.5rem}
-/* The opened row says the marks in words: the line of them goes. */
+/* The opened row says the marks in words: the line of them goes. On paper every row is opened, so it goes there too. */
 .lb-js table.leaderboard:not(.award-board) tr.open td.c-host .l2{display:none}
 .lb-js table.leaderboard:not(.award-board) td.c-detail .marks{display:none}
 .lb-js table.leaderboard:not(.award-board) td.c-detail .words{display:inline;position:static;width:auto;height:auto;
