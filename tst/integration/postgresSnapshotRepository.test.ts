@@ -394,6 +394,35 @@ const event = (
       expect(await repo.hostedTitles([])).toEqual([]);
     });
 
+    it('hostedWith: past live events with every host once, newest first', async () => {
+      await repo.upsertEvents(
+        [
+          event('711', days(9), { title: 'Older', hostIds: ['1', '2'] }),
+          event('712', days(3), { title: 'Newer', hostIds: ['3', '1', '3'] }),
+          event('713', days(-3), { hostIds: ['1'], status: 'ACTIVE' }),
+          event('714', days(4), { hostIds: ['8'] }),
+          event('715', days(5), { hostIds: ['1'] }),
+        ],
+        NOW,
+      );
+      await repo.markDeleted('715', NOW);
+      expect(await repo.hostedWith(['1', '2'])).toEqual([
+        {
+          eventId: '712',
+          title: 'Newer',
+          dateTime: days(3).toISOString(),
+          hostIds: ['1', '3'],
+        },
+        {
+          eventId: '711',
+          title: 'Older',
+          dateTime: days(9).toISOString(),
+          hostIds: ['1', '2'],
+        },
+      ]);
+      expect(await repo.hostedWith([])).toEqual([]);
+    });
+
     it('flags, reads and clears an undercounted member', async () => {
       expect(await repo.isFlagged('m9')).toBe(false);
       await repo.flagUndercounted('m9', 3, 9);

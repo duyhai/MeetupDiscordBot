@@ -215,6 +215,14 @@ function summary(row: EventRow): EventSummary {
   };
 }
 
+/** A past event with everyone who hosted it, each once. */
+export interface HostedWith {
+  eventId: string;
+  title: string;
+  dateTime: string;
+  hostIds: string[];
+}
+
 export class PostgresSnapshotRepository
   implements SnapshotStore, SnapshotReader
 {
@@ -666,6 +674,32 @@ export class PostgresSnapshotRepository
       [memberIds],
     );
     return result.rows.map((r) => ({ memberId: r.member_id, title: r.title }));
+  }
+
+  /** The live past events any of these hosted, newest first. */
+  async hostedWith(memberIds: string[]): Promise<HostedWith[]> {
+    if (memberIds.length === 0) {
+      return [];
+    }
+    const result = await this.pool.query<{
+      event_id: string;
+      title: string;
+      date_time: Date;
+      host_ids: string[];
+    }>(
+      `SELECT e.event_id, e.title, e.date_time,
+              ARRAY(SELECT DISTINCT unnest(e.host_ids) ORDER BY 1) AS host_ids
+         FROM meetup_events e
+        WHERE e.host_ids && $1::text[] AND ${LIVE_PAST}
+        ORDER BY e.date_time DESC, e.event_id DESC`,
+      [memberIds],
+    );
+    return result.rows.map((row) => ({
+      eventId: row.event_id,
+      title: row.title,
+      dateTime: row.date_time.toISOString(),
+      hostIds: row.host_ids,
+    }));
   }
 
   async attendeesOf(eventIds: string[]): Promise<Record<string, string[]>> {
