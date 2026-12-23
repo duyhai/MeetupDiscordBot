@@ -1374,6 +1374,69 @@ describe('what their co-hosts said', () => {
     expect(flat).not.toContain('name="asked" value="5151"');
   });
 
+  it('offers Ask for feedback only for an event the tick would still ask about', async () => {
+    const week = { ...noodle, dateTime: ago(7).toISOString() };
+    const { get } = await setup({
+      newHosts: records([week]),
+      feedback: [answered({ askedId: '5151' })],
+    });
+    const flat = (await get(QUEUE)).text.replace(/\s+/g, ' ');
+    expect(flat).toContain('Not asked');
+    expect(flat).not.toContain('Ask for feedback');
+    expect(flat).not.toContain('name="asked"');
+  });
+
+  it('stops offering Ask again after two', async () => {
+    const { get } = await setup({
+      newHosts: records([noodle]),
+      feedback: [ask({ askedId: '5151', askedAgain: 2 })],
+    });
+    const flat = (await get(QUEUE)).text.replace(/\s+/g, ' ');
+    expect(flat).toContain('No answer yet');
+    expect(flat).toContain('asked again twice');
+    expect(flat).not.toContain('>Ask again</button>');
+  });
+
+  it('shows a leader nothing about themselves on their own request, and reads nothing', async () => {
+    const { get, newHosts, feedback } = await setup({
+      rows: [
+        eventRequestRow({ id: '1', discordUserId: USER.id }),
+        eventRequestRow({ id: '2', meetupMemberId: '4343' }),
+      ],
+      newHosts: {
+        ...records(),
+        records: new Map([
+          ['4242', { newHost: true, hosted: [noodle] }],
+          ['4343', { newHost: true, hosted: [] }],
+        ]),
+      },
+      feedback: three,
+    });
+    const { text } = await get(QUEUE);
+    expect(newHosts).toHaveBeenCalledWith(['4343']);
+    expect(feedback).toHaveBeenCalledTimes(1);
+    expect(text.split(MARK)).toHaveLength(2);
+    expect(text).not.toContain('Ran check-in alone.');
+    expect(text).not.toContain('Sample noodle night');
+  });
+
+  it('the card itself shows a leader nothing on their own request', () => {
+    const card = requestCard(eventRequestRow(), true, 'csrf', PAGE_NOW, {
+      checklist: undefined,
+      hosted: undefined,
+      asked: false,
+      record: { newHost: true, hosted: [noodle] },
+      names: new Map(),
+      asOf: ago(1),
+      feedback: memoryFeedbackStore(ago(30), [
+        answered({ privateNote: 'SECRET words' }),
+      ]).rows,
+      own: true,
+    }).toString();
+    expect(card).not.toMatch(/SECRET|co-hosts said|New host|noodle/);
+    expect(card).toContain('Approve');
+  });
+
   it('keeps the box, without the mark, once they are no longer a new host', async () => {
     const solo = {
       ...trivia,
@@ -1554,6 +1617,70 @@ describe('what their co-hosts said', () => {
       expect((await get(`${QUEUE}?result=feedback-too-soon`)).text).toContain(
         'They were already asked today.',
       );
+    });
+
+    it('asks again twice at most', async () => {
+      const { post, asks, get } = await setup({
+        newHosts: records([noodle]),
+        feedback: [ask({ askedId: '6161', askedAgain: 2 })],
+      });
+      const res = await post(ASK, body);
+      expect(res.headers.location).toBe(`${QUEUE}?result=feedback-limit`);
+      expect(asks[0].toldAt).not.toBeNull();
+      expect((await get(`${QUEUE}?result=feedback-limit`)).text).toContain(
+        'They were already asked again twice. Nobody was asked.',
+      );
+    });
+
+    it('asks nobody new about someone who is no longer a new host', async () => {
+      const { post, asks } = await setup({
+        newHosts: records([noodle], false),
+        feedback: [],
+      });
+      const res = await post(ASK, body);
+      expect(res.headers.location).toBe(`${QUEUE}?result=feedback-not-new`);
+      expect(asks).toEqual([]);
+      expect(HOST_REQUEST_RESULT_MESSAGES['feedback-not-new']).toBe(
+        'Nobody was asked. They are no longer a New host.',
+      );
+    });
+
+    it('still asks again someone already asked, past the new host stage and the 7 days', async () => {
+      const old = { ...noodle, dateTime: ago(10).toISOString() };
+      const { post, asks } = await setup({
+        newHosts: records([old], false),
+        feedback: [ask({ askedId: '6161' })],
+      });
+      const res = await post(ASK, body);
+      expect(res.headers.location).toBe(`${QUEUE}?result=feedback-asked`);
+      expect(asks[0].toldAt).toBeNull();
+    });
+
+    it.each([
+      ['exactly 7 days', 7, 'feedback-too-old', 0],
+      ['a minute under 7 days', 7 - 1 / 1440, 'feedback-asked', 1],
+    ])(
+      'for an event %s ago, a new ask: %s',
+      async (_what, days, code, added) => {
+        const { post, asks } = await setup({
+          newHosts: records([{ ...noodle, dateTime: ago(days).toISOString() }]),
+          feedback: [],
+        });
+        const res = await post(ASK, body);
+        expect(res.headers.location).toBe(`${QUEUE}?result=${code}`);
+        expect(asks).toHaveLength(added);
+      },
+    );
+
+    it('asking everyone on an old event asks again only those already asked', async () => {
+      const old = { ...noodle, dateTime: ago(10).toISOString() };
+      const { post, asks } = await setup({
+        newHosts: records([old]),
+        feedback: [ask({ askedId: '5151' })],
+      });
+      const res = await post(ASK, { event: '900', about: '4242' });
+      expect(res.headers.location).toBe(`${QUEUE}?result=feedback-asked`);
+      expect(asks.map((a) => a.askedId)).toEqual(['5151']);
     });
 
     it('does not ask again someone who answered', async () => {

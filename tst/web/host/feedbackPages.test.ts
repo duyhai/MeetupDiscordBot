@@ -114,6 +114,43 @@ describe('Home', () => {
     expect((await off.get('')).text).not.toContain('Needs you');
   });
 
+  it('keeps a quiet line for an answer that can still be changed', async () => {
+    const { get } = await setup({
+      asks: [
+        { answer: 'yes', answeredAt: NOW },
+        {
+          eventId: '901',
+          aboutId: '222',
+          answer: 'yes',
+          answeredAt: NOW,
+          closesAt: NOW,
+        },
+      ],
+    });
+    const res = await get('');
+    const text = squash(res.text);
+    expect(text).not.toContain('Needs you');
+    expect(text).toContain('You answered about Sample Ben .');
+    expect(text).toContain('You can change it until Jan 4.');
+    expect(res.text).toContain('href="/host/path/feedback?ask=1"');
+    // Closed ones are gone.
+    expect(res.text).not.toContain('ask=2');
+    expect(res.text).not.toContain('>Answer<');
+  });
+
+  it('shows waiting questions and answered ones together', async () => {
+    const { get } = await setup({
+      asks: [
+        { eventId: '901', aboutId: '222' },
+        { answer: 'yes', answeredAt: NOW },
+      ],
+    });
+    const text = squash((await get('')).text);
+    expect(text).toContain('Needs you');
+    expect(text).toContain('How did your co-host do as a co-host?');
+    expect(text).toContain('You answered about Sample Ben .');
+  });
+
   it('says so when it cannot be read, and the rest of Home still shows', async () => {
     const { get } = await setup({
       deps: {
@@ -434,6 +471,65 @@ describe('the form', () => {
     expect(squash((await get(`${FORM}?ask=1&result=stale`)).text)).toContain(
       'Nothing was saved.',
     );
+  });
+
+  it('keeps the version the form was opened with through the review, Change it and a refused send', async () => {
+    // Opened at version 3; another tab saved since, so the ask is at 4.
+    const { post, rows } = await setup({
+      asks: [{ version: 4, answer: 'yes', answeredAt: NOW }],
+    });
+    const body = {
+      version: '3',
+      answer: 'not-yet',
+      shared_note: 'SHARED words',
+    };
+    const VERSION_3 = /name="version"\s+value="3"/;
+    const review = await post(body);
+    expect(squash(review.text)).toContain('Check who reads what');
+    expect(review.text).toMatch(VERSION_3);
+    expect((await post({ ...body, change: '1' })).text).toMatch(VERSION_3);
+    expect((await post({ ...body, answer: '' })).text).toMatch(VERSION_3);
+    const sent = await post({ ...body, confirmed: '1' });
+    expect(sent.headers.location).toBe(
+      '/host/path/feedback?ask=1&result=stale',
+    );
+    expect(rows[0]).toMatchObject({ answer: 'yes', sharedNote: null });
+  });
+
+  it('thanks them once for a double click on Send', async () => {
+    const { post, rows } = await setup();
+    const body = { answer: 'support', private_note: 'PRIVATE words' };
+    const first = await post(body);
+    const second = await post(body);
+    expect(first.headers.location).toBe('/host?feedback=saved');
+    expect(second.status).toBe(303);
+    expect(second.headers.location).toBe('/host?feedback=saved');
+    expect(rows[0].version).toBe(2);
+  });
+
+  it('thanks them once for a double click on Send with a note', async () => {
+    const { post, rows } = await setup();
+    const body = {
+      answer: 'support',
+      shared_note: 'SHARED words',
+      confirmed: '1',
+    };
+    await post(body);
+    const second = await post(body);
+    expect(second.status).toBe(303);
+    expect(second.headers.location).toBe('/host?feedback=saved');
+    expect(rows[0]).toMatchObject({ sharedNote: 'SHARED words', version: 2 });
+  });
+
+  it('still refuses a stale tab whose answer differs from the stored one', async () => {
+    const { post, rows } = await setup({
+      asks: [{ version: 2, answer: 'yes', answeredAt: NOW }],
+    });
+    const sent = await post({ version: '1', answer: 'not-yet' });
+    expect(sent.headers.location).toBe(
+      '/host/path/feedback?ask=1&result=stale',
+    );
+    expect(rows[0].answer).toBe('yes');
   });
 
   it('says it is unavailable when the store fails, on the page and on saving', async () => {

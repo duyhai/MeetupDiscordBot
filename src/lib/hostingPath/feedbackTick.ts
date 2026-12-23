@@ -38,6 +38,12 @@ export const CLOSES_AFTER_DAYS = 14;
 /** Messages go out from 10:00 up to 20:00, Pacific. */
 export const SEND_HOURS = { from: 10, to: 20 };
 
+/**
+ * The most messages one tick sends, asks first, then reminders. The rest
+ * stay unclaimed for the next ticks, so widening the flag cannot send a burst.
+ */
+export const MAX_MESSAGES_PER_TICK = 20;
+
 export type FeedbackNews = 'feedback-asked' | 'feedback-reminder';
 
 const pacificDay = (date: Date | string) =>
@@ -162,6 +168,7 @@ async function tellAll(
   news: FeedbackNews,
   asks: FeedbackAsk[],
   now: Date,
+  budget: number,
 ): Promise<number> {
   const groups = new Map<string, FeedbackAsk[]>();
   asks.forEach((ask) => {
@@ -170,6 +177,9 @@ async function tellAll(
   });
   let sent = 0;
   for (const group of groups.values()) {
+    if (sent >= budget) {
+      break;
+    }
     // eslint-disable-next-line no-await-in-loop
     const claimed = await store.claim(
       group.map((ask) => ask.id),
@@ -236,6 +246,7 @@ export async function runFeedbackTick(
       'feedback-asked',
       await store.untold(now),
       now,
+      MAX_MESSAGES_PER_TICK,
     );
     const reminded = await tellAll(
       deps,
@@ -246,6 +257,7 @@ export async function runFeedbackTick(
         new Date(now.getTime() - REMIND_AFTER_DAYS * DAY_MS),
       ),
       now,
+      MAX_MESSAGES_PER_TICK - asked,
     );
     return { asked, reminded, skipped: false };
   } finally {
@@ -282,7 +294,11 @@ export function startFeedbackScheduler(
       return;
     }
     running = true;
-    runFeedbackTick(makeDeps())
+    // makeDeps runs inside the promise: if it throws, this tick fails like
+    // any other and the schedulers started after this one still start.
+    new Promise<FeedbackTickResult>((resolve) => {
+      resolve(runFeedbackTick(makeDeps()));
+    })
       .then(() => {
         failures = 0;
       })

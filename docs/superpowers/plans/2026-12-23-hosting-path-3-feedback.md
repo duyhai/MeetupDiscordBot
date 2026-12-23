@@ -12,14 +12,14 @@
 
 ## The PRs, in order
 
-| PR  | What people get                                                                             | Needs                   |
-| --- | ------------------------------------------------------------------------------------------- | ----------------------- |
-| 1   | Leadership sees a New host mark and the events someone co-hosted, on their request (Task 1) | nothing                 |
-| 2   | Hosts are asked automatically; leadership reads the answers on the request (Tasks 2-5)      | PR 1, Task 0 approved   |
-| 3   | Approving a New host in Discord shows a private warning first (Task 6)                      | PR 2                    |
-| 4   | The co-host's page shows the step, and hosts can leave them a note (Tasks 7-8)              | PR 2, Task 0 approved   |
-| 5   | A New hosts page, and new answers on staff Home (Task 9)                                    | PR 2, Task 0 approved   |
-| 6   | A welcome message after the first co-hosted event (Task 10)                                 | PR 2, leadership's text |
+| PR  | What people get                                                                                   | Needs                   |
+| --- | ------------------------------------------------------------------------------------------------- | ----------------------- |
+| 1   | Leadership sees a New host mark and the events someone co-hosted, on their request (Task 1)       | nothing                 |
+| 2   | Hosts are asked automatically; leadership reads the answers on the request (Tasks 2-5)            | PR 1, Task 0 approved   |
+| 3   | Approving a New host in Discord shows a private warning first (Task 6)                            | PR 2                    |
+| 4   | The co-host's page shows the step, and hosts can leave them a note (Tasks 7-8)                    | PR 2, Task 0 approved   |
+| 5   | A New hosts page, and new answers on staff Home (Task 9)                                          | PR 2, Task 0 approved   |
+| 6   | A welcome message after the first co-hosted event; feedback deleted after 12 months (Tasks 10-11) | PR 2, leadership's text |
 
 Each ships alone behind `hosting-path`. PRs 3, 4 and 5 don't depend on each other.
 
@@ -608,7 +608,26 @@ It uses the same tick, hours and flag. It goes to a New host whose first counted
 
 - [ ] **Step 1: Write the failing tests:** sent once, the day after the first co-hosted event; not after the second; not for a first event hosted alone; not outside the flag; says nothing about feedback.
 - [ ] **Step 2: Run them.** Expected: FAIL. **Step 3: Implement. Step 4: Run all checks.** Expected: all pass.
-- [ ] **Step 5: Commit** - `feat: welcome new co-hosts`. Open PR 6.
+- [ ] **Step 5: Commit** - `feat: welcome new co-hosts`. Do Task 11, then open PR 6.
+
+### Task 11: Delete feedback 12 months after the event
+
+Decided by Hai on 2026-12-23 (board N24, option A: "Delete 12 months after the event"). It covers the whole row: the answer, the comment for leadership and the note to the co-host. It needs nothing from Task 10. If the welcome text is late, ship this task as its own PR: the first rows are only due for deletion 12 months after the first ask.
+
+**Files:**
+
+- Modify: `src/lib/repositories/postgresFeedbackRepository.ts`, `src/lib/hostingPath/feedbackTick.ts`
+- Test: `tst/integration/postgresFeedbackRepository.test.ts`, `tst/lib/hostingPath/feedbackTick.test.ts`
+
+**Interfaces:**
+
+- Produces: `FEEDBACK_KEPT_MONTHS = 12`; `purge(now: Date): Promise<number>`, deleting every `cohost_feedback` row whose `event_at` is more than 12 months before `now`, and returning how many.
+
+The tick calls it once a day (a Redis key with a day's lifetime, taken after the lease), whatever the hour and whatever the flag says: turning the feature off must not keep old answers. A failed purge is logged and tried again the next day; it never stops the asks.
+
+- [ ] **Step 1: Write the failing tests:** a row whose event was exactly 12 months ago stays, and one a minute older goes; answered, unanswered and closed rows all go; rows about other events stay; it runs once a day, also outside 10 AM to 8 PM and with the flag Off; a failure does not stop the asks; the page for an ask that was deleted is the normal 404.
+- [ ] **Step 2: Run them.** Expected: FAIL. **Step 3: Implement. Step 4: Run all checks.** Expected: all pass.
+- [ ] **Step 5: Commit** - `feat: delete co-host feedback 12 months after the event`.
 
 ---
 

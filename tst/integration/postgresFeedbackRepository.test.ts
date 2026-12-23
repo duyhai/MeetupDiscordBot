@@ -210,7 +210,20 @@ const ask = (over: Partial<NewAsk> = {}): NewAsk => ({
       expect((await repo.untold(NOW)).map((a) => a.id)).toEqual([row.id]);
       expect(await repo.askAgain(row.id, days(0.5))).toBe('too-soon');
       expect(await repo.askAgain(row.id, days(1))).toBe('asked');
+      expect((await only()).askedAgain).toBe(2);
       expect(await repo.askAgain('99999', NOW)).toBe('answered');
+    });
+
+    it('asks again twice at most, and changes nothing the third time', async () => {
+      await repo.add([ask({ closesAt: days(-1) })]);
+      const row = await only();
+      expect(await repo.askAgain(row.id, NOW)).toBe('asked');
+      expect(await repo.askAgain(row.id, days(2))).toBe('asked');
+      await repo.claim([row.id], 'told', days(2));
+      const before = await only();
+      expect(before.closesAt).toEqual(days(9));
+      expect(await repo.askAgain(row.id, days(4))).toBe('limit');
+      expect(await only()).toEqual(before);
     });
 
     it('never shortens how long an ask stays open', async () => {

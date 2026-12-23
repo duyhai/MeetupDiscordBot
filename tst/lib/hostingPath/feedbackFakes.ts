@@ -39,6 +39,7 @@ export function memoryFeedbackStore(
       sharedAt: null,
       answeredAt: null,
       version: 1,
+      askedAgain: 0,
       ...a,
     });
   };
@@ -130,11 +131,15 @@ export function memoryFeedbackStore(
       if (!a || a.answer) {
         return 'answered';
       }
+      if (a.askedAgain >= 2) {
+        return 'limit';
+      }
       const last = askedAgain.get(id);
       if (last && now.getTime() - last.getTime() < DAY) {
         return 'too-soon';
       }
       askedAgain.set(id, now);
+      a.askedAgain += 1;
       a.toldAt = null;
       a.remindedAt = null;
       const until = new Date(now.getTime() + 7 * DAY);

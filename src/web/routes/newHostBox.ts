@@ -1,16 +1,17 @@
 import dayjs from 'dayjs';
 
+import { ASK_WITHIN_DAYS } from '../../lib/hostingPath/feedbackTick.js';
 import type { HostRecord, NewHosts } from '../../lib/hostingPath/newHost.js';
 import {
   DASHBOARD_PATHS,
   dashboardPath,
 } from '../../lib/reports/dashboardPaths.js';
 import {
-  COMFORTS,
-  Comfort,
+  ASK_AGAIN_MAX,
   FeedbackAsk,
 } from '../../lib/repositories/postgresFeedbackRepository.js';
 import { tz } from '../../util/timezone.js';
+import { comfortBadge } from '../comfort.js';
 import { SafeHtml, html, localUrl, memberText } from '../html.js';
 import { memberLink } from '../links.js';
 import { pacificDate } from '../pageKit.js';
@@ -18,16 +19,6 @@ import { pacificDate } from '../pageKit.js';
 export const NEW_HOST_BADGE = html`<span class="badge info">New host</span>`;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-/** The answers as leadership reads them: the form's own words (feedbackPages.ts). */
-const ANSWERS: Record<Comfort, { label: string; tone: string }> = {
-  yes: { label: 'Yes', tone: 'ok' },
-  support: { label: 'With some support', tone: 'info' },
-  'not-yet': { label: 'Not yet', tone: 'attn' },
-  absent: { label: "They didn't come", tone: 'attn' },
-};
-/** Every answer has its words here; a new one fails to compile above. */
-export const ANSWER_LABELS = COMFORTS.map((value) => ANSWERS[value].label);
 
 /**
  * What was asked about this person, for the box. 'unavailable': the store
@@ -65,7 +56,14 @@ function sinceAsked(ask: FeedbackAsk, now: Date): string {
   } else if (days === 1) {
     asked = 'asked yesterday';
   }
-  return ask.remindedAt === null ? asked : `${asked}, reminded once`;
+  const reminded = ask.remindedAt === null ? '' : ', reminded once';
+  let again = '';
+  if (ask.askedAgain === 1) {
+    again = ', asked again once';
+  } else if (ask.askedAgain > 1) {
+    again = ', asked again twice';
+  }
+  return `${asked}${reminded}${again}`;
 }
 
 /**
@@ -153,10 +151,14 @@ export function newHostBox(
       if (record?.newHost !== true) {
         return '';
       }
+      // The same limit as the automatic ask (ASK_WITHIN_DAYS).
+      const recent =
+        feedback.now.getTime() - new Date(event.dateTime).getTime() <
+        ASK_WITHIN_DAYS * DAY_MS;
       return html`<div class="fb-answer">
         <span class="badge neutral">Not asked</span>
         <span class="muted">${who(askedId)}</span>
-        ${askButton(event, askedId, 'Ask for feedback')}
+        ${recent ? askButton(event, askedId, 'Ask for feedback') : ''}
       </div>`;
     }
     if (ask.answer === null) {
@@ -165,12 +167,15 @@ export function newHostBox(
         <span class="muted"
           >${who(askedId)} · ${sinceAsked(ask, feedback.now)}</span
         >
-        ${askButton(event, askedId, 'Ask again')}
+        ${
+          ask.askedAgain < ASK_AGAIN_MAX
+            ? askButton(event, askedId, 'Ask again')
+            : ''
+        }
       </div>`;
     }
-    const { label, tone } = ANSWERS[ask.answer];
     return html`<div class="fb-answer">
-        <span class="badge ${tone}">${label}</span>
+        ${comfortBadge(ask.answer)}
         <span class="muted"
           >${who(askedId)}${
             ask.answeredAt === null ? '' : ` · ${shortDay(ask.answeredAt)}`

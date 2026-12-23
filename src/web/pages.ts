@@ -640,6 +640,8 @@ ul.needs-list{list-style:none;margin:0;padding:0}
 .needs-row+.needs-row{border-top:1px solid var(--line)}
 .needs-what{flex:1 1 14rem;min-width:0;overflow-wrap:anywhere}
 .needs-what strong,.needs-what span{display:block}
+.needs-answered-line{margin:var(--s2) 0 0;font-size:var(--t-sm)}.needs-answered .needs-answered-line:first-child{margin-top:0}
+.needs-list+.needs-answered-line{border-top:1px solid var(--line);padding-top:var(--s2)}
 .fb-card{max-width:44rem;margin-left:auto;margin-right:auto}
 .fb-sec{border:2px solid var(--field);border-radius:var(--radius);padding:var(--s3) var(--s4);margin:var(--s3) 0;overflow-wrap:anywhere}
 .fb-sec.fb-open{border:1px solid var(--line);background:var(--raised)}

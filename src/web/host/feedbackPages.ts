@@ -20,6 +20,7 @@ import {
 } from '../../lib/repositories/postgresFeedbackRepository.js';
 import { withDeadline } from '../../util/deadline.js';
 import { tz } from '../../util/timezone.js';
+import { COMFORT_LABELS, comfortBadge, isComfort } from '../comfort.js';
 import { SafeHtml, SafeUrl, html, memberText, pageLink } from '../html.js';
 import { CHAT_ICON, LOCK_ICON } from '../ui/icons.js';
 import { field, plainText } from './cohostKit.js';
@@ -55,36 +56,6 @@ export interface FeedbackPageDeps {
   deadlineMs?: number;
 }
 
-/** The answers, as the form and leadership's pages word them. */
-export const COMFORT_LABELS: Record<Comfort, { label: string; hint: string }> =
-  {
-    yes: { label: 'Yes', hint: 'They are ready' },
-    support: {
-      label: 'With some support',
-      hint: 'They would do well with someone to help',
-    },
-    'not-yet': { label: 'Not yet', hint: 'They should co-host again first' },
-    absent: {
-      label: "They didn't come",
-      hint: 'They were listed as a host but were not there',
-    },
-  };
-
-const COMFORT_BADGES: Record<Comfort, string> = {
-  yes: 'ok',
-  support: 'info',
-  'not-yet': 'attn',
-  absent: 'attn',
-};
-
-export const comfortBadge = (answer: Comfort): SafeHtml =>
-  html`<span class="badge ${COMFORT_BADGES[answer]}"
-    >${COMFORT_LABELS[answer].label}</span
-  >`;
-
-const isComfort = (value: string): value is Comfort =>
-  (COMFORTS as readonly string[]).includes(value);
-
 const eventDay = (date: Date) => tz(dayjs(date)).format('ddd, MMM D');
 const shortDay = (date: Date) => tz(dayjs(date)).format('MMM D');
 const tooLong = (text: string) => Array.from(text).length > FEEDBACK_NOTE_MAX;
@@ -107,6 +78,19 @@ export function feedbackRow(ask: FeedbackAsk, name: string): SafeHtml {
     </div>
     <a class="button" href="${feedbackLink(ask.id)}">Answer</a>
   </li>`;
+}
+
+/**
+ * An answer that can still be changed: the way back to it. Kept on its
+ * own, like feedbackRow.
+ */
+export function answeredLine(ask: FeedbackAsk, name: string): SafeHtml {
+  return html`<p class="muted needs-answered-line">
+    You answered about ${memberText(name)}.
+    <a href="${feedbackLink(ask.id)}"
+      >You can change it until ${shortDay(ask.closesAt)}.</a
+    >
+  </p>`;
 }
 
 /**
@@ -140,17 +124,25 @@ export async function feedbackHome(
     return html`${thanks}
       <p class="note">We can't check for feedback questions right now.</p>`;
   }
-  const waiting = open.filter((ask) => ask.answer === null);
-  if (waiting.length === 0) {
+  if (open.length === 0) {
     return thanks;
   }
+  const waiting = open.filter((ask) => ask.answer === null);
   const names = await readOrUndefined('host names', deps.names, deadlineMs);
+  const answered = open
+    .filter((ask) => ask.answer !== null)
+    .map((ask) => answeredLine(ask, nameOf(names, ask.aboutId)));
+  if (waiting.length === 0) {
+    return html`${thanks}
+      <div class="card needs-answered">${answered}</div>`;
+  }
   return html`${thanks}
     <div class="card needs-you">
       <h2>Needs you</h2>
       <ul class="needs-list">
         ${waiting.map((ask) => feedbackRow(ask, nameOf(names, ask.aboutId)))}
       </ul>
+      ${answered}
     </div>`;
 }
 
@@ -166,7 +158,19 @@ interface FormView {
   /** Whether a note for the co-host can be written now. */
   noteBox: boolean;
   csrf: string;
+  /**
+   * The ask's version when this person opened the form. Every re-render
+   * carries it on, so a tab left open cannot overwrite a newer answer.
+   */
+  version: number;
 }
+
+/** What was posted is what is stored already: a second click on Send. */
+const sameAsStored = (ask: FeedbackAsk, draft: Draft) =>
+  ask.answer !== null &&
+  ask.answer === draft.answer &&
+  (ask.privateNote ?? '') === draft.privateNote &&
+  (draft.sharedNote === '' || ask.sharedNote === draft.sharedNote);
 
 const eyebrow = (ask: FeedbackAsk) =>
   html`<p class="eyebrow">
@@ -223,7 +227,7 @@ ${draft.sharedNote}</textarea>
     <form method="post" action="${pageLink(FEEDBACK_PAGE)}">
       <input type="hidden" name="_csrf" value="${view.csrf}" />
       <input type="hidden" name="ask" value="${ask.id}" />
-      <input type="hidden" name="version" value="${ask.version}" />
+      <input type="hidden" name="version" value="${view.version}" />
       <section class="fb-sec fb-priv">
         <h2>${LOCK_ICON}For leadership only</h2>
         <p class="muted fb-small">${who} can't see this part.</p>
@@ -280,7 +284,7 @@ function reviewBody(view: FormView, draft: Draft & { answer: Comfort }) {
   const who = memberText(name);
   const carried = html`<input type="hidden" name="_csrf" value="${view.csrf}" />
     <input type="hidden" name="ask" value="${ask.id}" />
-    <input type="hidden" name="version" value="${ask.version}" />
+    <input type="hidden" name="version" value="${view.version}" />
     <input type="hidden" name="answer" value="${draft.answer}" />
     <input type="hidden" name="private_note" value="${draft.privateNote}" />
     <input type="hidden" name="shared_note" value="${draft.sharedNote}" />`;
@@ -409,6 +413,7 @@ export function registerFeedbackPages(
       name: nameOf(names, ask.aboutId),
       noteBox: canRead === true && ask.sharedNote === null,
       csrf: session.csrfToken,
+      version: ask.version,
     };
   };
 
@@ -463,6 +468,8 @@ export function registerFeedbackPages(
       next('route');
       return;
     }
+    const seenVersion = Number(field(body, 'version')) || 0;
+    view = { ...view, version: seenVersion };
     const { ask } = view;
     if (ask.closesAt <= deps.now()) {
       // Closed: back to the page, which shows what was said and no form.
@@ -475,6 +482,16 @@ export function registerFeedbackPages(
       privateNote: plainText(field(body, 'private_note')),
       sharedNote: plainText(field(body, 'shared_note')),
     };
+    // A second click on Send arrives after the first one saved: the same
+    // answer, from the version before. It is saved; say so, once.
+    if (
+      seenVersion !== ask.version &&
+      field(body, 'change') !== '1' &&
+      sameAsStored(ask, draft)
+    ) {
+      res.redirect(303, pageLink(HOST_BASE, { feedback: 'saved' }).href);
+      return;
+    }
     // A note where none can be written (they cannot read it, or one was
     // already sent) is refused, never dropped without a word.
     if (draft.sharedNote !== '' && !view.noteBox) {
@@ -516,7 +533,7 @@ export function registerFeedbackPages(
         (await deps.store()).answer(
           ask.id,
           hostLocals(res).session.userId,
-          Number(field(body, 'version')) || 0,
+          seenVersion,
           {
             answer,
             privateNote: draft.privateNote === '' ? null : draft.privateNote,

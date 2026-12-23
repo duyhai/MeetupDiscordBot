@@ -2,6 +2,7 @@ import dayjs from 'dayjs';
 import express, { RequestHandler, Response } from 'express';
 import { Logger } from 'tslog';
 
+import { ASK_WITHIN_DAYS } from '../../lib/hostingPath/feedbackTick.js';
 import {
   type HostRecord,
   NEW_HOST_UNTIL_HOSTED,
@@ -139,6 +140,9 @@ export const HOST_REQUEST_RESULT_MESSAGES = {
   'feedback-asked': "They'll get a message between 10 AM and 8 PM Pacific.",
   'feedback-too-soon': 'They were already asked today.',
   'feedback-answered': 'They already answered. Nobody was asked again.',
+  'feedback-limit': 'They were already asked again twice. Nobody was asked.',
+  'feedback-not-new': 'Nobody was asked. They are no longer a New host.',
+  'feedback-too-old': `Nobody was asked. That event was ${ASK_WITHIN_DAYS} days ago or more.`,
   'feedback-failed':
     "Nobody was asked. The hosting record or the feedback can't be read right now. Try again in a few minutes.",
 } as const;
@@ -485,6 +489,8 @@ interface CardContext {
   asOf: Date | undefined;
   /** What was asked about them; undefined: not read (see newHostsFor). */
   feedback?: FeedbackAsk[] | 'unavailable';
+  /** The request is the viewer's own: nothing said about them is shown. */
+  own?: boolean;
 }
 
 /** Exported for its tests. */
@@ -498,8 +504,11 @@ export function requestCard(
   const meetup = safeHref(r.eventUrl ?? '');
   const tip = TIP_LINE.exec(r.description)?.[1];
   // Leadership only, checked here as well as where the records are read.
-  const record = leader ? context.record : undefined;
-  const asks = leader ? context.feedback : undefined;
+  // Nor to a leader about themselves: the answers are not for the person
+  // they are about.
+  const reads = leader && context.own !== true;
+  const record = reads ? context.record : undefined;
+  const asks = reads ? context.feedback : undefined;
   const feedback = asks === undefined ? undefined : { asks, csrf, now };
   const said = Array.isArray(asks) && asks.length > 0;
   let newHost: SafeHtml | '' = '';
@@ -614,6 +623,7 @@ function queueBody(
   csrf: string,
   now: Date,
   notice: SafeHtml | '',
+  viewerDiscordId: string,
 ): SafeHtml {
   const leader = leadership === 'leader';
   const card = (r: EventRequest) =>
@@ -628,6 +638,7 @@ function queueBody(
         view.feedback instanceof Map
           ? (view.feedback.get(r.meetupMemberId) ?? [])
           : view.feedback,
+      own: r.discordUserId === viewerDiscordId,
     });
   const lists =
     view.kind === 'default'
@@ -783,7 +794,9 @@ export function registerHostRequestRoutes(
             (r) =>
               r.tier === 'regular' &&
               r.status !== 'published' &&
-              r.status !== 'denied',
+              r.status !== 'denied' &&
+              // Nothing about the viewer themselves is read.
+              r.discordUserId !== session.userId,
           );
           const none = {
             records: new Map(),
@@ -919,6 +932,7 @@ export function registerHostRequestRoutes(
         session.csrfToken,
         deps.now(),
         resultNotice(req.query.result),
+        session.userId,
       ),
     });
   }) as RequestHandler);
@@ -1019,13 +1033,13 @@ export function registerHostRequestRoutes(
       notFound(res);
       return;
     }
-    const event = found.records
-      .get(aboutId)
-      ?.hosted.find((hosted) => hosted.eventId === eventId);
+    const record = found.records.get(aboutId);
+    const event = record?.hosted.find((hosted) => hosted.eventId === eventId);
     const others = [...new Set(event?.hostIds ?? [])].filter(
       (id) => id !== aboutId,
     );
     if (
+      record === undefined ||
       event === undefined ||
       others.length === 0 ||
       (askedId !== undefined && !others.includes(askedId))
@@ -1034,6 +1048,9 @@ export function registerHostRequestRoutes(
       return;
     }
     const now = deps.now();
+    const recent =
+      now.getTime() - new Date(event.dateTime).getTime() <
+      ASK_WITHIN_DAYS * DAY_MS;
     try {
       const store = await deps.feedback();
       const existing = (await store.about([aboutId])).filter(
@@ -1044,6 +1061,14 @@ export function registerHostRequestRoutes(
           const ask = existing.find((a) => a.askedId === id);
           if (ask !== undefined) {
             return store.askAgain(ask.id, now);
+          }
+          // Someone new is asked only where the automatic ask would still
+          // ask: about a New host, and an event under ASK_WITHIN_DAYS old.
+          if (!record.newHost) {
+            return 'not-new' as const;
+          }
+          if (!recent) {
+            return 'too-old' as const;
           }
           await store.add([
             {
@@ -1058,16 +1083,17 @@ export function registerHostRequestRoutes(
           return 'asked' as const;
         }),
       );
-      if (outcomes.includes('asked')) {
-        back(res, 'feedback-asked');
-      } else {
-        back(
-          res,
-          outcomes.includes('too-soon')
-            ? 'feedback-too-soon'
-            : 'feedback-answered',
-        );
-      }
+      // The best news first: one person asked is "asked".
+      const order = [
+        'asked',
+        'too-soon',
+        'limit',
+        'not-new',
+        'too-old',
+        'answered',
+      ] as const;
+      const outcome = order.find((code) => outcomes.includes(code));
+      back(res, `feedback-${outcome ?? 'answered'}`);
     } catch (error: unknown) {
       logger.warn(
         `Feedback ask failed: ${error instanceof Error ? error.name : 'Error'}`,

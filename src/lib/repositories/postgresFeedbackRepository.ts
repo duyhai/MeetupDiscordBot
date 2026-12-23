@@ -18,6 +18,8 @@ export const FEEDBACK_NOTE_MAX = 1000;
 export const ASK_AGAIN_OPEN_DAYS = 7;
 /** One "Ask again" per ask in this long. */
 export const ASK_AGAIN_EVERY_MS = DAY_MS;
+/** How many times leadership can ask one person again about one event. */
+export const ASK_AGAIN_MAX = 2;
 
 export const COMFORTS = ['yes', 'support', 'not-yet', 'absent'] as const;
 /** "Would you be comfortable with them hosting on their own?" */
@@ -46,6 +48,8 @@ export interface FeedbackAsk extends NewAsk {
   sharedAt: Date | null;
   answeredAt: Date | null;
   version: number;
+  /** How many times leadership asked again. */
+  askedAgain: number;
 }
 
 /**
@@ -71,6 +75,7 @@ CREATE TABLE IF NOT EXISTS cohost_feedback (
   told_at          TIMESTAMPTZ,
   reminded_at      TIMESTAMPTZ,
   asked_again_at   TIMESTAMPTZ,
+  asked_again      INTEGER NOT NULL DEFAULT 0 CHECK (asked_again >= 0),
   answer           TEXT CHECK (answer IN ('yes', 'support', 'not-yet', 'absent')),
   private_note     TEXT CHECK (char_length(private_note) BETWEEN 1 AND ${FEEDBACK_NOTE_MAX}),
   shared_note      TEXT CHECK (char_length(shared_note) BETWEEN 1 AND ${FEEDBACK_NOTE_MAX}),
@@ -122,11 +127,12 @@ interface Row {
   shared_at: Date | null;
   answered_at: Date | null;
   version: number;
+  asked_again: number;
 }
 
 const COLUMNS = `id, meetup_event_id, event_title, event_at, about_member_id,
   asked_member_id, closes_at, told_at, reminded_at, answer, private_note,
-  shared_note, shared_at, answered_at, version`;
+  shared_note, shared_at, answered_at, version, asked_again`;
 
 const toAsk = (row: Row): FeedbackAsk => ({
   id: row.id,
@@ -144,6 +150,7 @@ const toAsk = (row: Row): FeedbackAsk => ({
   sharedAt: row.shared_at,
   answeredAt: row.answered_at,
   version: row.version,
+  askedAgain: row.asked_again,
 });
 
 /** What hosts are asked about a new host they co-hosted with, and what they said. */
@@ -339,40 +346,50 @@ export class PostgresFeedbackRepository {
 
   /**
    * Told and reminded are cleared, so the next tick tells them again, and
-   * it stays open at least ASK_AGAIN_OPEN_DAYS more. 'answered' also for
-   * an ask that does not exist.
+   * it stays open at least ASK_AGAIN_OPEN_DAYS more. At most ASK_AGAIN_MAX
+   * times an ask ('limit' after that), once in ASK_AGAIN_EVERY_MS.
+   * 'answered' also for an ask that does not exist.
    */
   async askAgain(
     id: string,
     now: Date,
-  ): Promise<'asked' | 'too-soon' | 'answered'> {
+  ): Promise<'asked' | 'too-soon' | 'limit' | 'answered'> {
     if (!ROW_ID.test(id)) {
       return 'answered';
     }
-    const { rows } = await this.pool.query<{ asked: boolean }>(
+    const { rows } = await this.pool.query<{
+      asked: boolean;
+      asked_again: number;
+    }>(
       `WITH target AS (
-         SELECT id, asked_again_at FROM cohost_feedback
+         SELECT id, asked_again_at, asked_again FROM cohost_feedback
           WHERE id = $1 AND answer IS NULL FOR UPDATE
        ), asked AS (
          UPDATE cohost_feedback f
             SET told_at = NULL, reminded_at = NULL, asked_again_at = $2,
+                asked_again = f.asked_again + 1,
                 closes_at = GREATEST(f.closes_at, $3::timestamptz)
            FROM target t
           WHERE f.id = t.id
+            AND t.asked_again < $5
             AND (t.asked_again_at IS NULL OR t.asked_again_at <= $4)
           RETURNING f.id
        )
-       SELECT EXISTS (SELECT 1 FROM asked) AS asked FROM target`,
+       SELECT EXISTS (SELECT 1 FROM asked) AS asked, asked_again FROM target`,
       [
         id,
         now,
         new Date(now.getTime() + ASK_AGAIN_OPEN_DAYS * DAY_MS),
         new Date(now.getTime() - ASK_AGAIN_EVERY_MS),
+        ASK_AGAIN_MAX,
       ],
     );
     if (rows.length === 0) {
       return 'answered';
     }
-    return rows[0].asked ? 'asked' : 'too-soon';
+    if (rows[0].asked) {
+      return 'asked';
+    }
+    return rows[0].asked_again >= ASK_AGAIN_MAX ? 'limit' : 'too-soon';
   }
 }

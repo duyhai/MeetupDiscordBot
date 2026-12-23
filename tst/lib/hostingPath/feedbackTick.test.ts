@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   FEEDBACK_LEASE_KEY,
+  MAX_MESSAGES_PER_TICK,
   FeedbackTickDeps,
   asksFor,
   runFeedbackTick,
@@ -203,6 +204,34 @@ describe('runFeedbackTick', () => {
     expect(t.told).toHaveLength(3);
   });
 
+  it('sends a capped number of messages a tick, and the rest on the next ones', async () => {
+    // One new host and 29 others: 29 people to ask, plus the new host is
+    // asked about nobody.
+    const hosts = Array.from({ length: 30 }, (_, i) => String(i + 1));
+    const t = setup([...hosts.slice(1).map(veteran), event(hosts)]);
+    expect(MAX_MESSAGES_PER_TICK).toBe(20);
+    expect((await t.tick()).asked).toBe(20);
+    expect(t.told).toHaveLength(20);
+    // The rest are stored, not told, and not claimed.
+    expect(t.rows).toHaveLength(29);
+    expect(t.rows.filter((r) => r.toldAt === null)).toHaveLength(9);
+    expect((await t.tick()).asked).toBe(9);
+    expect(new Set(t.told.map((m) => m.asks[0].askedId)).size).toBe(29);
+    expect((await t.tick()).asked).toBe(0);
+  });
+
+  it('counts reminders against the same cap, after the asks', async () => {
+    const seed = Array.from({ length: 25 }, (_, i) => ({
+      askedId: String(100 + i),
+      toldAt: new Date(NOW.getTime() - 4 * DAY),
+    }));
+    const t = setup([], {
+      seed: [...seed, { askedId: '500' }, { askedId: '501' }],
+    });
+    expect(await t.tick()).toEqual({ asked: 2, reminded: 18, skipped: false });
+    expect(await t.tick()).toEqual({ asked: 0, reminded: 7, skipped: false });
+  });
+
   it('sends nothing for a claim that another process took', async () => {
     const t = setup([veteran('1'), NIGHT()]);
     const { claim } = t.store;
@@ -312,6 +341,28 @@ describe('startFeedbackScheduler', () => {
     expect(makeDeps).toHaveBeenCalledTimes(1);
     release?.();
     await new Promise((r) => setTimeout(r, 5));
+    interval?.();
+    expect(makeDeps).toHaveBeenCalledTimes(2);
+  });
+
+  it('survives deps that cannot be built, and tries again on the next tick', async () => {
+    const error = vi.fn();
+    const makeDeps = vi.fn((): FeedbackTickDeps => {
+      throw new Error('no deps');
+    });
+    let interval: (() => void) | undefined;
+    expect(() =>
+      startFeedbackScheduler({} as never, makeDeps, {
+        env: { DATABASE_URL: 'postgres://x' },
+        setIntervalFn: ((fn: () => void) => {
+          interval = fn;
+          return 0;
+        }) as never,
+        log: { warn: vi.fn(), error, info: vi.fn() },
+      }),
+    ).not.toThrow();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(error).toHaveBeenCalledTimes(1);
     interval?.();
     expect(makeDeps).toHaveBeenCalledTimes(2);
   });
