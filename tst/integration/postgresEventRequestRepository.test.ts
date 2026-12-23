@@ -97,6 +97,38 @@ const request = (over: Partial<NewEventRequest> = {}): NewEventRequest => ({
       ]);
     });
 
+    it('keeps the co-host spots, 0 when not given', async () => {
+      const none = await repo.create(request());
+      expect(none.cohostSpots).toBe(0);
+      const two = await repo.create(request({ cohostSpots: 2 }));
+      expect((await repo.get(two.id))?.cohostSpots).toBe(2);
+      await expect(repo.create(request({ cohostSpots: 5 }))).rejects.toThrow();
+    });
+
+    it('adds cohost_spots to a table that predates it, rows and all', async () => {
+      const old = await repo.create(request());
+      await pool.query('ALTER TABLE event_requests DROP COLUMN cohost_spots');
+      await ensureEventRequestSchema(pool);
+      await ensureEventRequestSchema(pool);
+      expect(await repo.get(old.id)).toEqual(old);
+      // One CHECK, however often it ran.
+      const { rows } = await pool.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM pg_constraint
+          WHERE conrelid = 'event_requests'::regclass
+            AND pg_get_constraintdef(oid) LIKE '%cohost_spots%'`,
+      );
+      expect(rows[0].n).toBe(1);
+      // The version still running names its columns, and not this one.
+      await pool.query(
+        `INSERT INTO event_requests
+           (meetup_member_id, host_name, tier, kind, title, description,
+            start_local, duration, rsvp_limit, guest_limit)
+         VALUES ('4242', 'Hana', 'regular', 'fresh', 'T', '',
+                 '2026-12-05T19:00', 'PT2H', 12, 1)`,
+      );
+      expect((await repo.listForMember(HOST))[0].cohostSpots).toBe(0);
+    });
+
     it('with maxPending, the count waits for a submit holding the host lock', async () => {
       // One request waiting, cap 2. Another submit holds the host's lock and
       // has inserted the second without committing yet: without the lock,

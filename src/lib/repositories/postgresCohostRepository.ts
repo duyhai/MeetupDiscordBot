@@ -1,0 +1,624 @@
+import pg from 'pg';
+
+import {
+  DASHBOARD_LOCK_CLASS,
+  dashboardPool,
+  DashboardTransactionOptions,
+  inDashboardTransaction,
+  MEMBER_LOCK_CLASS,
+  SCHEMA_LOCK_KEY,
+} from './dashboardPool.js';
+import { ensureEventRequestSchema } from './postgresEventRequestRepository.js';
+
+const REQUEST_ID = /^[1-9][0-9]{0,17}$/;
+const MEETUP_ID_SQL = `'^[1-9][0-9]{0,19}$'`;
+// Meetup ids are numeric, but older recurring events have letters too.
+const EVENT_ID_SQL = `'^[A-Za-z0-9]{1,40}$'`;
+
+/** Waiting requests one member may have at once. */
+export const MAX_WAITING = 3;
+/** Notes and comments, in code points. */
+export const COHOST_TEXT_MAX = 1000;
+const NAME_MAX = 100;
+const FAILURE_MAX = 1000;
+
+export type CohostStatus =
+  | 'pending'
+  | 'accepting'
+  | 'accepted'
+  | 'needs_hand'
+  | 'declined'
+  | 'withdrawn'
+  | 'removing'
+  | 'stepped_down'
+  | 'removed';
+
+/** How many co-hosts an event is open to. `version` 0: no host has changed it here yet. */
+export interface Opening {
+  eventId: string;
+  spots: number;
+  version: number;
+}
+
+export interface CohostRequest {
+  id: string;
+  eventId: string;
+  meetupMemberId: string;
+  memberName: string;
+  note: string | null;
+  status: CohostStatus;
+  decisionNote: string | null;
+  /** Meetup id of the host who answered. */
+  decidedBy: string | null;
+  failure: string | null;
+  version: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface CohostComment {
+  id: string;
+  authorId: string;
+  authorName: string;
+  body: string;
+  createdAt: Date;
+}
+
+/** A change to an event's hosts on Meetup that this site made. */
+export interface SiteHostChange {
+  eventId: string;
+  memberId: string;
+  action: 'add' | 'remove';
+  at: Date;
+}
+
+const STATUSES_SQL = `('pending', 'accepting', 'accepted', 'needs_hand', 'declined',
+                'withdrawn', 'removing', 'stepped_down', 'removed')`;
+/** A member's request for an event is live in these: at most one at a time. */
+const LIVE_SQL = `('pending', 'accepting', 'accepted', 'needs_hand', 'removing')`;
+const WRITE_SLOT_INDEX = 'cohost_requests_write_slot_idx';
+
+/**
+ * Idempotent; runs under the dashboard schema lock. `cohost_requests` is one
+ * row per request, its current state; `cohost_request_events` is the
+ * append-only history of every change. The two partial unique indexes carry
+ * rules: one live request per member and event, and one request per event
+ * being written to Meetup.
+ */
+export const COHOST_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS cohost_openings (
+  meetup_event_id TEXT PRIMARY KEY CHECK (meetup_event_id ~ ${EVENT_ID_SQL}),
+  spots           INTEGER NOT NULL CHECK (spots BETWEEN 0 AND 4),
+  version         INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+  updated_by      TEXT NOT NULL CHECK (updated_by ~ ${MEETUP_ID_SQL}),
+  updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS cohost_requests (
+  id               BIGSERIAL PRIMARY KEY,
+  meetup_event_id  TEXT NOT NULL CHECK (meetup_event_id ~ ${EVENT_ID_SQL}),
+  meetup_member_id TEXT NOT NULL CHECK (meetup_member_id ~ ${MEETUP_ID_SQL}),
+  member_name      TEXT NOT NULL CHECK (length(member_name) BETWEEN 1 AND ${NAME_MAX}),
+  note             TEXT CHECK (length(note) BETWEEN 1 AND ${COHOST_TEXT_MAX}),
+  status           TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ${STATUSES_SQL}),
+  decision_note    TEXT CHECK (length(decision_note) BETWEEN 1 AND ${COHOST_TEXT_MAX}),
+  decided_by       TEXT CHECK (decided_by ~ ${MEETUP_ID_SQL}),
+  failure          TEXT CHECK (length(failure) BETWEEN 1 AND ${FAILURE_MAX}),
+  version          INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ${WRITE_SLOT_INDEX}
+  ON cohost_requests (meetup_event_id) WHERE status IN ('accepting', 'removing');
+CREATE UNIQUE INDEX IF NOT EXISTS cohost_requests_live_idx
+  ON cohost_requests (meetup_event_id, meetup_member_id) WHERE status IN ${LIVE_SQL};
+CREATE INDEX IF NOT EXISTS cohost_requests_member_idx
+  ON cohost_requests (meetup_member_id, id DESC);
+CREATE TABLE IF NOT EXISTS cohost_comments (
+  id          BIGSERIAL PRIMARY KEY,
+  request_id  BIGINT NOT NULL REFERENCES cohost_requests (id),
+  author_id   TEXT NOT NULL CHECK (author_id ~ ${MEETUP_ID_SQL}),
+  author_name TEXT NOT NULL CHECK (length(author_name) BETWEEN 1 AND ${NAME_MAX}),
+  body        TEXT NOT NULL CHECK (length(body) BETWEEN 1 AND ${COHOST_TEXT_MAX}),
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS cohost_comments_request_idx
+  ON cohost_comments (request_id, id);
+CREATE TABLE IF NOT EXISTS cohost_request_events (
+  id         BIGSERIAL PRIMARY KEY,
+  request_id BIGINT NOT NULL REFERENCES cohost_requests (id),
+  status     TEXT NOT NULL CHECK (status IN ${STATUSES_SQL}),
+  actor      TEXT NOT NULL CHECK (length(actor) BETWEEN 1 AND 40),
+  detail     TEXT CHECK (length(detail) <= ${FAILURE_MAX}),
+  version    INTEGER NOT NULL CHECK (version >= 1),
+  at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS cohost_host_changes (
+  id               BIGSERIAL PRIMARY KEY,
+  meetup_event_id  TEXT NOT NULL CHECK (meetup_event_id ~ ${EVENT_ID_SQL}),
+  meetup_member_id TEXT NOT NULL CHECK (meetup_member_id ~ ${MEETUP_ID_SQL}),
+  action           TEXT NOT NULL CHECK (action IN ('add', 'remove')),
+  at               TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS cohost_host_changes_event_idx
+  ON cohost_host_changes (meetup_event_id, at);
+CREATE OR REPLACE FUNCTION cohost_request_events_append_only() RETURNS trigger
+  LANGUAGE plpgsql AS $fn$ BEGIN RAISE EXCEPTION 'cohost_request_events is append-only'; END $fn$;
+DO $do$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+     WHERE t.tgname = 'cohost_request_events_append_only'
+       AND c.relname = 'cohost_request_events'
+       AND c.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema())
+  ) THEN
+    CREATE TRIGGER cohost_request_events_append_only
+      BEFORE UPDATE OR DELETE ON cohost_request_events
+      FOR EACH ROW EXECUTE FUNCTION cohost_request_events_append_only();
+  END IF;
+END
+$do$;
+`;
+
+/** COHOST_SCHEMA_SQL in one transaction under the dashboard schema lock. */
+export async function ensureCohostSchema(
+  pool: pg.Pool,
+  options: DashboardTransactionOptions = {},
+): Promise<void> {
+  await inDashboardTransaction(
+    pool,
+    'co-host schema transaction',
+    async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock($1, $2)', [
+        DASHBOARD_LOCK_CLASS,
+        SCHEMA_LOCK_KEY,
+      ]);
+      await client.query(COHOST_SCHEMA_SQL);
+    },
+    options,
+  );
+}
+
+interface Row {
+  id: string;
+  meetup_event_id: string;
+  meetup_member_id: string;
+  member_name: string;
+  note: string | null;
+  status: CohostStatus;
+  decision_note: string | null;
+  decided_by: string | null;
+  failure: string | null;
+  version: number;
+  created_at: Date;
+  updated_at: Date;
+}
+
+const toRequest = (r: Row): CohostRequest => ({
+  id: String(r.id),
+  eventId: r.meetup_event_id,
+  meetupMemberId: r.meetup_member_id,
+  memberName: r.member_name,
+  note: r.note,
+  status: r.status,
+  decisionNote: r.decision_note,
+  decidedBy: r.decided_by,
+  failure: r.failure,
+  version: r.version,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
+
+const nameOf = (name: string) =>
+  Array.from(name.trim() || 'Member')
+    .slice(0, NAME_MAX)
+    .join('');
+
+async function history(
+  client: pg.PoolClient,
+  row: Row,
+  actor: string,
+): Promise<void> {
+  await client.query(
+    `INSERT INTO cohost_request_events (request_id, status, actor, detail, version)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [row.id, row.status, actor, row.failure, row.version],
+  );
+}
+
+export type VolunteerOutcome =
+  | { code: 'created'; request: CohostRequest }
+  | { code: 'already' | 'too-many' | 'declined-before' };
+
+/** Which state each end of a write may follow. */
+const FINISH_FROM: Record<
+  'accepted' | 'needs_hand' | 'stepped_down' | 'removed' | 'pending',
+  CohostStatus[]
+> = {
+  // From 'removing': the removal failed, and they are still a co-host.
+  accepted: ['accepting', 'removing'],
+  needs_hand: ['accepting'],
+  pending: ['accepting'],
+  stepped_down: ['removing'],
+  removed: ['removing'],
+};
+
+/**
+ * Co-host openings, requests, comments and the host changes the site made,
+ * on the dashboard pool. Every state change is one transaction: the row's
+ * compare-and-set update and its history row.
+ */
+export class PostgresCohostRepository {
+  private static singleton: Promise<PostgresCohostRepository> | undefined;
+
+  constructor(private readonly pool: pg.Pool) {}
+
+  static instance(): Promise<PostgresCohostRepository> {
+    if (this.singleton === undefined) {
+      const pending = dashboardPool().then(async (pool) => {
+        // openings() reads event_requests.
+        await ensureEventRequestSchema(pool);
+        await ensureCohostSchema(pool);
+        return new PostgresCohostRepository(pool);
+      });
+      this.singleton = pending;
+      // A failed schema ensure is retried on the next call.
+      pending.catch(() => {
+        if (this.singleton === pending) {
+          this.singleton = undefined;
+        }
+      });
+    }
+    return this.singleton;
+  }
+
+  private change(
+    label: string,
+    actor: string,
+    sql: string,
+    values: unknown[],
+  ): Promise<CohostRequest | undefined> {
+    return inDashboardTransaction(this.pool, label, async (client) => {
+      const { rows } = await client.query<Row>(sql, values);
+      if (rows[0] === undefined) {
+        return undefined;
+      }
+      await history(client, rows[0], actor);
+      return toRequest(rows[0]);
+    });
+  }
+
+  /**
+   * Each event's opening: what a host last chose here, else what the create
+   * form asked for once that request is published (version 0). An event with
+   * neither is absent. Nothing has to run at publish time.
+   */
+  async openings(eventIds: string[]): Promise<Map<string, Opening>> {
+    if (eventIds.length === 0) {
+      return new Map();
+    }
+    const { rows } = await this.pool.query<{
+      event_id: string;
+      spots: number;
+      version: number;
+    }>(
+      `SELECT e.event_id, COALESCE(o.spots, r.cohost_spots) AS spots,
+              COALESCE(o.version, 0) AS version
+         FROM unnest($1::text[]) AS e (event_id)
+         LEFT JOIN cohost_openings o ON o.meetup_event_id = e.event_id
+         LEFT JOIN LATERAL (
+           SELECT cohost_spots FROM event_requests
+            WHERE meetup_event_id = e.event_id AND status = 'published'
+            ORDER BY id DESC LIMIT 1
+         ) r ON true
+        WHERE COALESCE(o.spots, r.cohost_spots) IS NOT NULL`,
+      [eventIds],
+    );
+    return new Map(
+      rows.map((r) => [
+        r.event_id,
+        { eventId: r.event_id, spots: r.spots, version: r.version },
+      ]),
+    );
+  }
+
+  /** 'stale' when someone changed it since `seenVersion` (0: never set here). */
+  async setOpening(
+    eventId: string,
+    spots: number,
+    seenVersion: number,
+    actor: string,
+  ): Promise<'saved' | 'stale'> {
+    const { rowCount } =
+      seenVersion === 0
+        ? await this.pool.query(
+            `INSERT INTO cohost_openings (meetup_event_id, spots, updated_by)
+             VALUES ($1, $2, $3) ON CONFLICT (meetup_event_id) DO NOTHING`,
+            [eventId, spots, actor],
+          )
+        : await this.pool.query(
+            `UPDATE cohost_openings
+                SET spots = $2, updated_by = $3, version = version + 1,
+                    updated_at = now()
+              WHERE meetup_event_id = $1 AND version = $4`,
+            [eventId, spots, actor, seenVersion],
+          );
+    return rowCount === 1 ? 'saved' : 'stale';
+  }
+
+  /**
+   * A new request, under a per-member lock so the count of MAX_WAITING
+   * holds. `lapsedIds` are the member's requests that closed on their own
+   * (hasLapsed): still 'pending' here, but no longer waiting for anyone.
+   */
+  async volunteer(input: {
+    eventId: string;
+    memberId: string;
+    memberName: string;
+    note: string | null;
+    lapsedIds?: string[];
+  }): Promise<VolunteerOutcome> {
+    return inDashboardTransaction(
+      this.pool,
+      'co-host volunteer',
+      async (client): Promise<VolunteerOutcome> => {
+        await client.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [
+          MEMBER_LOCK_CLASS,
+          `cohost:${input.memberId}`,
+        ]);
+        const { rows } = await client.query<{
+          live: boolean;
+          declined: boolean;
+          waiting: number;
+        }>(
+          `SELECT COALESCE(bool_or(meetup_event_id = $2 AND status IN ${LIVE_SQL}), false) AS live,
+                  COALESCE(bool_or(meetup_event_id = $2 AND status = 'declined'), false) AS declined,
+                  count(*) FILTER (WHERE status = 'pending'
+                                     AND id <> ALL($3::bigint[]))::int AS waiting
+             FROM cohost_requests WHERE meetup_member_id = $1`,
+          [
+            input.memberId,
+            input.eventId,
+            (input.lapsedIds ?? []).filter((id) => REQUEST_ID.test(id)),
+          ],
+        );
+        const [now] = rows;
+        if (now.live) {
+          return { code: 'already' };
+        }
+        if (now.declined) {
+          return { code: 'declined-before' };
+        }
+        if (now.waiting >= MAX_WAITING) {
+          return { code: 'too-many' };
+        }
+        const made = await client.query<Row>(
+          `INSERT INTO cohost_requests
+             (meetup_event_id, meetup_member_id, member_name, note)
+           VALUES ($1, $2, $3, $4) RETURNING *`,
+          [input.eventId, input.memberId, nameOf(input.memberName), input.note],
+        );
+        await history(client, made.rows[0], input.memberId);
+        return { code: 'created', request: toRequest(made.rows[0]) };
+      },
+    );
+  }
+
+  /** undefined for an unknown id or one that cannot be a request id. */
+  async get(id: string): Promise<CohostRequest | undefined> {
+    if (!REQUEST_ID.test(id)) {
+      return undefined;
+    }
+    const { rows } = await this.pool.query<Row>(
+      'SELECT * FROM cohost_requests WHERE id = $1',
+      [id],
+    );
+    return rows[0] === undefined ? undefined : toRequest(rows[0]);
+  }
+
+  /** A member's own requests, newest first. */
+  async forMember(memberId: string): Promise<CohostRequest[]> {
+    const { rows } = await this.pool.query<Row>(
+      `SELECT * FROM cohost_requests WHERE meetup_member_id = $1
+        ORDER BY id DESC`,
+      [memberId],
+    );
+    return rows.map(toRequest);
+  }
+
+  /** Every request for these events, oldest first. */
+  async forEvents(eventIds: string[]): Promise<CohostRequest[]> {
+    if (eventIds.length === 0) {
+      return [];
+    }
+    const { rows } = await this.pool.query<Row>(
+      `SELECT * FROM cohost_requests WHERE meetup_event_id = ANY($1::text[])
+        ORDER BY id`,
+      [eventIds],
+    );
+    return rows.map(toRequest);
+  }
+
+  /** pending -> declined | withdrawn; undefined when it moved on. */
+  async close(
+    id: string,
+    seenVersion: number,
+    to: 'declined' | 'withdrawn',
+    actor: string,
+    note: string | null,
+  ): Promise<CohostRequest | undefined> {
+    if (!REQUEST_ID.test(id)) {
+      return undefined;
+    }
+    return this.change(
+      'co-host request close',
+      actor,
+      `UPDATE cohost_requests
+          SET status = $3, decision_note = $4,
+              decided_by = CASE WHEN $3 = 'declined' THEN $5 END,
+              version = version + 1, updated_at = now()
+        WHERE id = $1 AND version = $2 AND status = 'pending'
+        RETURNING *`,
+      [id, seenVersion, to, note, actor],
+    );
+  }
+
+  /**
+   * Takes the event's one write slot; 'busy' when another request of the
+   * event holds it, 'stale' when this one moved on. A claim last changed
+   * before `stuckBefore` (its process died) may be taken again.
+   */
+  async claim(
+    id: string,
+    seenVersion: number,
+    to: 'accepting' | 'removing',
+    actor: string,
+    stuckBefore: Date,
+  ): Promise<CohostRequest | 'busy' | 'stale'> {
+    if (!REQUEST_ID.test(id)) {
+      return 'stale';
+    }
+    try {
+      return (
+        (await this.change(
+          'co-host request claim',
+          actor,
+          `UPDATE cohost_requests
+              SET status = $3, failure = NULL,
+                  decided_by = CASE WHEN $3 = 'accepting' THEN $4 ELSE decided_by END,
+                  version = version + 1, updated_at = now()
+            WHERE id = $1 AND version = $2
+              AND (status = ANY($5::text[]) OR (status = $3 AND updated_at < $6))
+            RETURNING *`,
+          [
+            id,
+            seenVersion,
+            to,
+            actor,
+            to === 'accepting' ? ['pending', 'needs_hand'] : ['accepted'],
+            stuckBefore,
+          ],
+        )) ?? 'stale'
+      );
+    } catch (error: unknown) {
+      const { code, constraint } = (error ?? {}) as {
+        code?: string;
+        constraint?: string;
+      };
+      if (code === '23505' && constraint === WRITE_SLOT_INDEX) {
+        return 'busy';
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Ends a claim, only by the one that still owns the row (`version`);
+   * undefined when it moved on. Without a `note` the decision note stays.
+   */
+  async finish(
+    id: string,
+    version: number,
+    to: 'accepted' | 'needs_hand' | 'stepped_down' | 'removed' | 'pending',
+    extra: { failure?: string; note?: string | null },
+  ): Promise<CohostRequest | undefined> {
+    if (!REQUEST_ID.test(id)) {
+      return undefined;
+    }
+    const failure =
+      extra.failure === undefined
+        ? null
+        : Array.from(extra.failure).slice(0, FAILURE_MAX).join('') || null;
+    return this.change(
+      'co-host request finish',
+      'system',
+      `UPDATE cohost_requests
+          SET status = $3, failure = $4,
+              decision_note = CASE WHEN $5 THEN $6 ELSE decision_note END,
+              decided_by = CASE WHEN $3 = 'pending' THEN NULL ELSE decided_by END,
+              version = version + 1, updated_at = now()
+        WHERE id = $1 AND version = $2 AND status = ANY($7::text[])
+        RETURNING *`,
+      [
+        id,
+        version,
+        to,
+        failure,
+        extra.note !== undefined,
+        extra.note ?? null,
+        FINISH_FROM[to],
+      ],
+    );
+  }
+
+  async addComment(
+    requestId: string,
+    authorId: string,
+    authorName: string,
+    body: string,
+  ): Promise<CohostComment> {
+    const { rows } = await this.pool.query<CommentRow>(
+      `INSERT INTO cohost_comments (request_id, author_id, author_name, body)
+       VALUES ($1, $2, $3, $4) RETURNING *`,
+      [requestId, authorId, nameOf(authorName), body],
+    );
+    return toComment(rows[0]);
+  }
+
+  /** A request's thread, oldest first. */
+  async comments(requestId: string): Promise<CohostComment[]> {
+    const { rows } = await this.pool.query<CommentRow>(
+      'SELECT * FROM cohost_comments WHERE request_id = $1 ORDER BY id',
+      [requestId],
+    );
+    return rows.map(toComment);
+  }
+
+  /** Written before the site changes an event's hosts on Meetup. */
+  async recordHostChange(change: Omit<SiteHostChange, 'at'>): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO cohost_host_changes (meetup_event_id, meetup_member_id, action)
+       VALUES ($1, $2, $3)`,
+      [change.eventId, change.memberId, change.action],
+    );
+  }
+
+  async hostChangesSince(
+    eventIds: string[],
+    since: Date,
+  ): Promise<SiteHostChange[]> {
+    const { rows } = await this.pool.query<{
+      meetup_event_id: string;
+      meetup_member_id: string;
+      action: 'add' | 'remove';
+      at: Date;
+    }>(
+      `SELECT meetup_event_id, meetup_member_id, action, at
+         FROM cohost_host_changes
+        WHERE meetup_event_id = ANY($1::text[]) AND at >= $2
+        ORDER BY id`,
+      [eventIds, since],
+    );
+    return rows.map((r) => ({
+      eventId: r.meetup_event_id,
+      memberId: r.meetup_member_id,
+      action: r.action,
+      at: r.at,
+    }));
+  }
+}
+
+interface CommentRow {
+  id: string;
+  author_id: string;
+  author_name: string;
+  body: string;
+  created_at: Date;
+}
+
+const toComment = (r: CommentRow): CohostComment => ({
+  id: String(r.id),
+  authorId: r.author_id,
+  authorName: r.author_name,
+  body: r.body,
+  createdAt: r.created_at,
+});

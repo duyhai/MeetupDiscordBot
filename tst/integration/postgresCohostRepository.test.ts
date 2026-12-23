@@ -1,0 +1,406 @@
+import pg from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+
+import {
+  CohostRequest,
+  PostgresCohostRepository,
+  ensureCohostSchema,
+} from '../../src/lib/repositories/postgresCohostRepository.js';
+import {
+  PostgresEventRequestRepository,
+  ensureEventRequestSchema,
+} from '../../src/lib/repositories/postgresEventRequestRepository.js';
+import { useIsolatedSchema } from './isolatedSchema.js';
+
+// Requires DATABASE_URL against a throwaway Postgres; skipped otherwise.
+const POSTGRES_AVAILABLE = Boolean(process.env.DATABASE_URL);
+
+const HOST = '4242';
+const ANN = '5001';
+const BEN = '5002';
+const EVENT = '311111111';
+const LONG_AGO = new Date(0);
+
+(POSTGRES_AVAILABLE ? describe : describe.skip)(
+  'PostgresCohostRepository',
+  () => {
+    let schema: { drop(): Promise<void> };
+    let pool: pg.Pool;
+    let repo: PostgresCohostRepository;
+
+    beforeAll(async () => {
+      schema = await useIsolatedSchema('cohost');
+      pool = new pg.Pool({
+        connectionString: process.env.DATABASE_URL,
+        max: 6,
+      });
+      await ensureEventRequestSchema(pool);
+      await ensureCohostSchema(pool);
+    });
+
+    beforeEach(async () => {
+      await pool.query(
+        `TRUNCATE cohost_openings, cohost_comments, cohost_request_events,
+                  cohost_host_changes, cohost_requests,
+                  event_request_events, event_requests RESTART IDENTITY`,
+      );
+      repo = new PostgresCohostRepository(pool);
+    });
+
+    afterAll(async () => {
+      await pool?.end();
+      await schema?.drop();
+    });
+
+    const ask = (
+      over: Partial<Parameters<PostgresCohostRepository['volunteer']>[0]> = {},
+    ) =>
+      repo.volunteer({
+        eventId: EVENT,
+        memberId: ANN,
+        memberName: 'Sample Ann',
+        note: null,
+        ...over,
+      });
+
+    async function created(
+      over: Parameters<typeof ask>[0] = {},
+    ): Promise<CohostRequest> {
+      const outcome = await ask(over);
+      if (outcome.code !== 'created') {
+        throw new Error(`expected created, got ${outcome.code}`);
+      }
+      return outcome.request;
+    }
+
+    async function claimed(
+      request: CohostRequest,
+      to: 'accepting' | 'removing' = 'accepting',
+    ): Promise<CohostRequest> {
+      const row = await repo.claim(
+        request.id,
+        request.version,
+        to,
+        HOST,
+        LONG_AGO,
+      );
+      if (row === 'busy' || row === 'stale') {
+        throw new Error(`expected a claim, got ${row}`);
+      }
+      return row;
+    }
+
+    /** An event made from the create form, as publishing leaves it. */
+    async function publishedWith(cohostSpots: number, eventId = EVENT) {
+      const requests = new PostgresEventRequestRepository(pool);
+      const made = await requests.create({
+        meetupMemberId: HOST,
+        discordUserId: null,
+        hostName: 'Sample Host',
+        tier: 'regular',
+        kind: 'fresh',
+        sourceEventId: null,
+        title: 'Sample dinner',
+        description: '',
+        startLocal: '2026-12-05T19:00',
+        duration: 'PT2H',
+        rsvpLimit: 12,
+        guestLimit: 1,
+        featuredPhotoId: null,
+        venueId: null,
+        howToFindUs: null,
+        cohostSpots,
+      });
+      const at = await requests.startPublishing(made.id, 1, '1', ['pending']);
+      await requests.recordCreated(
+        made.id,
+        at?.version ?? 0,
+        eventId,
+        'https://www.meetup.com/g/events/1/',
+      );
+      return async () =>
+        requests.finish(made.id, (at?.version ?? 0) + 1, {
+          status: 'published',
+        });
+    }
+
+    it('creates its schema twice without error', async () => {
+      await ensureCohostSchema(pool);
+      await ensureCohostSchema(pool);
+    });
+
+    it('uses the create form choice until a host changes it', async () => {
+      const publish = await publishedWith(2);
+      // Not on Meetup for good yet.
+      expect(await repo.openings([EVENT])).toEqual(new Map());
+      await publish();
+      expect((await repo.openings([EVENT, '999'])).get(EVENT)).toEqual({
+        eventId: EVENT,
+        spots: 2,
+        version: 0,
+      });
+      expect((await repo.openings([EVENT, '999'])).has('999')).toBe(false);
+      expect(await repo.setOpening(EVENT, 1, 0, HOST)).toBe('saved');
+      expect((await repo.openings([EVENT])).get(EVENT)).toEqual({
+        eventId: EVENT,
+        spots: 1,
+        version: 1,
+      });
+      expect(await repo.openings([])).toEqual(new Map());
+    });
+
+    it('opens an event the create form never saw', async () => {
+      expect(await repo.setOpening('abc123', 3, 0, HOST)).toBe('saved');
+      expect((await repo.openings(['abc123'])).get('abc123')?.spots).toBe(3);
+    });
+
+    it('refuses a stale change to an opening', async () => {
+      expect(await repo.setOpening(EVENT, 1, 0, HOST)).toBe('saved');
+      expect(await repo.setOpening(EVENT, 2, 0, HOST)).toBe('stale');
+      expect(await repo.setOpening(EVENT, 2, 1, HOST)).toBe('saved');
+      expect(await repo.setOpening(EVENT, 3, 1, HOST)).toBe('stale');
+      expect((await repo.openings([EVENT])).get(EVENT)?.spots).toBe(2);
+      await expect(repo.setOpening(EVENT, 5, 2, HOST)).rejects.toThrow();
+    });
+
+    it('reads a request back, and keeps its history', async () => {
+      const request = await created({ note: 'I can bring snacks.' });
+      expect(request).toMatchObject({
+        eventId: EVENT,
+        meetupMemberId: ANN,
+        memberName: 'Sample Ann',
+        note: 'I can bring snacks.',
+        status: 'pending',
+        decisionNote: null,
+        decidedBy: null,
+        failure: null,
+        version: 1,
+      });
+      expect(await repo.get(request.id)).toEqual(request);
+      expect(await repo.get('99')).toBeUndefined();
+      expect(await repo.get("1' OR '1'='1")).toBeUndefined();
+      expect(await repo.forMember(ANN)).toEqual([request]);
+      expect(await repo.forMember(BEN)).toEqual([]);
+      expect(await repo.forEvents([EVENT])).toEqual([request]);
+      expect(await repo.forEvents([])).toEqual([]);
+      await repo.close(request.id, 1, 'declined', HOST, 'Next time!');
+      const { rows } = await pool.query(
+        'SELECT status, actor, version FROM cohost_request_events ORDER BY id',
+      );
+      expect(rows).toEqual([
+        { status: 'pending', actor: ANN, version: 1 },
+        { status: 'declined', actor: HOST, version: 2 },
+      ]);
+      await expect(
+        pool.query('DELETE FROM cohost_request_events'),
+      ).rejects.toThrow('append-only');
+    });
+
+    it('keeps one live request per member and event', async () => {
+      await created();
+      expect((await ask()).code).toBe('already');
+      expect((await ask({ memberId: BEN })).code).toBe('created');
+    });
+
+    it('allows volunteering again after withdrawing, not after a decline', async () => {
+      const first = await created();
+      expect(
+        (await repo.close(first.id, 1, 'withdrawn', ANN, null))?.status,
+      ).toBe('withdrawn');
+      const second = await created();
+      expect(
+        await repo.close(second.id, 1, 'declined', HOST, 'Full, sorry.'),
+      ).toMatchObject({
+        status: 'declined',
+        decisionNote: 'Full, sorry.',
+        decidedBy: HOST,
+        version: 2,
+      });
+      expect((await ask()).code).toBe('declined-before');
+    });
+
+    it('closes only a waiting request at the version seen', async () => {
+      const request = await created();
+      expect(
+        await repo.close(request.id, 7, 'declined', HOST, null),
+      ).toBeUndefined();
+      await repo.close(request.id, 1, 'declined', HOST, null);
+      expect(
+        await repo.close(request.id, 2, 'withdrawn', ANN, null),
+      ).toBeUndefined();
+      expect((await repo.get(request.id))?.status).toBe('declined');
+    });
+
+    it('stops at 3 waiting requests, also when four arrive at once', async () => {
+      const codes = (
+        await Promise.all(
+          ['1', '2', '3', '4'].map((eventId) => ask({ eventId })),
+        )
+      ).map((o) => o.code);
+      expect(codes.sort()).toEqual([
+        'created',
+        'created',
+        'created',
+        'too-many',
+      ]);
+    });
+
+    it('requests that closed on their own do not count toward the 3', async () => {
+      const old = await created({ eventId: '1' });
+      await created({ eventId: '2' });
+      await created({ eventId: '3' });
+      expect((await ask({ eventId: '4' })).code).toBe('too-many');
+      expect((await ask({ eventId: '4', lapsedIds: [old.id] })).code).toBe(
+        'created',
+      );
+    });
+
+    it('lets one request per event hold the write slot', async () => {
+      const [a, b] = [await created(), await created({ memberId: BEN })];
+      const other = await created({ memberId: BEN, eventId: '2' });
+      const claims = await Promise.all(
+        [a, b].map((r) => repo.claim(r.id, 1, 'accepting', HOST, LONG_AGO)),
+      );
+      expect(claims.filter((c) => c === 'busy')).toHaveLength(1);
+      expect(claims.filter((c) => typeof c === 'object')).toHaveLength(1);
+      // Another event has its own slot.
+      expect((await claimed(other)).status).toBe('accepting');
+    });
+
+    it('lets a stuck claim be taken again', async () => {
+      const mine = await claimed(await created());
+      expect(
+        await repo.claim(mine.id, mine.version, 'accepting', HOST, LONG_AGO),
+      ).toBe('stale');
+      const later = new Date(Date.now() + 60_000);
+      // Never as the other kind of write.
+      expect(
+        await repo.claim(mine.id, mine.version, 'removing', HOST, later),
+      ).toBe('stale');
+      const again = await repo.claim(
+        mine.id,
+        mine.version,
+        'accepting',
+        HOST,
+        later,
+      );
+      expect(again).toMatchObject({
+        status: 'accepting',
+        version: mine.version + 1,
+      });
+      // The first claimer no longer owns it.
+      expect(
+        await repo.finish(mine.id, mine.version, 'accepted', {}),
+      ).toBeUndefined();
+    });
+
+    it('claims only from the states each write starts in', async () => {
+      const pending = await created();
+      expect(await repo.claim(pending.id, 1, 'removing', HOST, LONG_AGO)).toBe(
+        'stale',
+      );
+      const accepted = await repo.finish(
+        pending.id,
+        (await claimed(pending)).version,
+        'accepted',
+        { note: 'See you there' },
+      );
+      expect(accepted).toMatchObject({
+        status: 'accepted',
+        decidedBy: HOST,
+        decisionNote: 'See you there',
+      });
+      expect(
+        await repo.claim(
+          accepted.id,
+          accepted.version,
+          'accepting',
+          HOST,
+          LONG_AGO,
+        ),
+      ).toBe('stale');
+      const removing = await claimed(accepted, 'removing');
+      // A failed removal: still a co-host, with the reason.
+      expect(
+        await repo.finish(removing.id, removing.version, 'accepted', {
+          failure: 'Meetup refused',
+        }),
+      ).toMatchObject({
+        status: 'accepted',
+        failure: 'Meetup refused',
+        decisionNote: 'See you there',
+      });
+    });
+
+    it('needs a hand, then Retry; or back to waiting, undecided', async () => {
+      const request = await created();
+      const stuck = await repo.finish(
+        request.id,
+        (await claimed(request)).version,
+        'needs_hand',
+        { failure: 'Not listed' },
+      );
+      expect(stuck).toMatchObject({
+        status: 'needs_hand',
+        failure: 'Not listed',
+      });
+      const retry = await claimed(stuck);
+      expect(retry.failure).toBeNull();
+      expect(
+        await repo.finish(retry.id, retry.version, 'pending', {}),
+      ).toMatchObject({ status: 'pending', decidedBy: null, failure: null });
+    });
+
+    it('refuses finish on an old version, or an end that does not fit', async () => {
+      const mine = await claimed(await created());
+      expect(await repo.finish(mine.id, 1, 'accepted', {})).toBeUndefined();
+      expect(
+        await repo.finish(mine.id, mine.version, 'stepped_down', {}),
+      ).toBeUndefined();
+      expect(await repo.get(mine.id)).toEqual(mine);
+    });
+
+    it('keeps comments in order, on their own request', async () => {
+      const [a, b] = [await created(), await created({ memberId: BEN })];
+      const first = await repo.addComment(a.id, ANN, 'Sample Ann', 'Hi\nthere');
+      await repo.addComment(a.id, HOST, 'Sample Host', 'Hello');
+      expect(first).toMatchObject({
+        authorId: ANN,
+        authorName: 'Sample Ann',
+        body: 'Hi\nthere',
+      });
+      expect((await repo.comments(a.id)).map((c) => c.body)).toEqual([
+        'Hi\nthere',
+        'Hello',
+      ]);
+      expect(await repo.comments(b.id)).toEqual([]);
+      await expect(
+        repo.addComment(a.id, ANN, 'Sample Ann', 'x'.repeat(1001)),
+      ).rejects.toThrow();
+      await expect(
+        repo.addComment('99', ANN, 'Sample Ann', 'x'),
+      ).rejects.toThrow();
+    });
+
+    it('records the host changes the site made', async () => {
+      const before = new Date(Date.now() - 60_000);
+      await repo.recordHostChange({
+        eventId: EVENT,
+        memberId: ANN,
+        action: 'add',
+      });
+      expect(await repo.hostChangesSince([EVENT], before)).toEqual([
+        {
+          eventId: EVENT,
+          memberId: ANN,
+          action: 'add',
+          at: expect.any(Date) as Date,
+        },
+      ]);
+      expect(await repo.hostChangesSince(['2'], before)).toEqual([]);
+      expect(
+        await repo.hostChangesSince([EVENT], new Date(Date.now() + 60_000)),
+      ).toEqual([]);
+    });
+  },
+);
