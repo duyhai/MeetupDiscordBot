@@ -420,16 +420,12 @@ describe('where each role may land', () => {
       '/host/wrapped?year=2026',
     );
     expect(await landing('/host/path/quiz')).toBe('/host/path/quiz');
-    // Host pages: Home, not a 403 straight after signing in. A pay address
-    // too, until pay pages exist: the member gate would refuse it.
-    expect(await landing(PAY)).toBe('/host');
-    const home = await req
-      .get('/host')
-      .set(
-        'Cookie',
-        setCookie((await signIn(req, 'discord', PAY)).done, 'host_sid') ?? '',
-      );
-    expect(home.status).toBe(200);
+    // A pay address: sent on to it, as the owner asked ("when we are
+    // coming from a payment link, then we should automatically forward to
+    // the payment link after signing in"). The pay page is outside the
+    // member gate.
+    expect(await landing(PAY)).toBe(PAY);
+    // Host pages: Home, not a 403 straight after signing in.
     expect(await landing(CALENDAR)).toBe('/host');
     // Their own request and the form: the gate decides when they arrive.
     expect(await landing('/host/create')).toBe('/host/create');
@@ -463,7 +459,7 @@ describe('where each role may land', () => {
     expect(await landing('/host/attendee')).toBe('/host');
   });
 
-  it('an attendee lands on their own page until the pay page exists', async () => {
+  it('an attendee lands on the pay address they came from', async () => {
     const { req } = await app({
       resolve: vi
         .fn()
@@ -471,8 +467,9 @@ describe('where each role may land', () => {
       attendees: vi.fn().mockResolvedValue(true),
     });
     const { done } = await signIn(req, 'meetup', PAY);
-    expect(done.headers.location).toBe('/host/attendee');
-    // And that page is there: no 404 straight after signing in.
+    expect(done.status).toBe(302);
+    expect(done.headers.location).toBe(PAY);
+    // Their own page is still there, for a session with nowhere to go.
     const page = await req
       .get('/host/attendee')
       .set('Cookie', setCookie(done, 'host_sid') ?? '');

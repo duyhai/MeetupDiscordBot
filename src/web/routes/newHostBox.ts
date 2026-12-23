@@ -1,5 +1,6 @@
 import dayjs from 'dayjs';
 
+import type { EventRequest } from '../../lib/repositories/postgresEventRequestRepository.js';
 import { ASK_WITHIN_DAYS } from '../../lib/hostingPath/feedbackTick.js';
 import type { HostRecord, NewHosts } from '../../lib/hostingPath/newHost.js';
 import {
@@ -17,6 +18,26 @@ import { SafeHtml, html, localUrl, memberText } from '../html.js';
 import { memberLink } from '../links.js';
 import { pacificDate } from '../pageKit.js';
 
+/**
+ * A request that can carry the New host mark: a guest host's (regular
+ * tier), still open. The queue and staff Home both ask this.
+ */
+export const canBeMarked = (
+  r: Pick<EventRequest, 'tier' | 'status'>,
+): boolean =>
+  r.tier === 'regular' && r.status !== 'published' && r.status !== 'denied';
+
+/**
+ * The viewer's own request: by the Discord account on it, or by their
+ * Meetup id. Nothing about the viewer is read, in the queue or on Home.
+ */
+export const isOwnRequest = (
+  r: Pick<EventRequest, 'discordUserId' | 'meetupMemberId'>,
+  viewer: { discordUserId: string; meetupId: string | undefined },
+): boolean =>
+  r.discordUserId === viewer.discordUserId ||
+  (viewer.meetupId !== undefined && r.meetupMemberId === viewer.meetupId);
+
 export const NEW_HOST_BADGE = html`<span class="badge info">New host</span>`;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -29,6 +50,8 @@ export interface FeedbackOnCard {
   asks: FeedbackAsk[] | 'unavailable';
   csrf: string;
   now: Date;
+  /** Where an Ask button comes back to; left out, the requests queue. */
+  returnTo?: 'new-hosts';
 }
 
 interface BoxEvent {
@@ -82,6 +105,8 @@ export function newHostBox(
   names: NewHosts['names'],
   asOf: Date | undefined,
   feedback?: FeedbackOnCard,
+  /** bare: only the events, for a page that has its own heading and notes. */
+  options: { bare?: boolean } = {},
 ): SafeHtml {
   const asks = Array.isArray(feedback?.asks) ? feedback.asks : [];
   const readable = feedback !== undefined && feedback.asks !== 'unavailable';
@@ -136,6 +161,15 @@ export function newHostBox(
       <input type="hidden" name="event" value="${event.eventId}" />
       <input type="hidden" name="about" value="${memberId}" />
       <input type="hidden" name="asked" value="${askedId}" />
+      ${
+        feedback.returnTo === undefined
+          ? ''
+          : html`<input
+              type="hidden"
+              name="from"
+              value="${feedback.returnTo}"
+            />`
+      }
       <button type="submit" class="ghost">${label}</button>
     </form>`;
   };
@@ -222,6 +256,9 @@ export function newHostBox(
     body = html`<p>No events hosted with us yet.</p>`;
   } else {
     body = html``;
+  }
+  if (options.bare) {
+    return html`<div class="new-host fb-box">${body}</div>`;
   }
   return html`<div class="new-host fb-box">
     <p>

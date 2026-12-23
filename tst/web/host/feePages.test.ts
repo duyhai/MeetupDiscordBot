@@ -408,6 +408,183 @@ describe('the role check on the fee routes themselves', () => {
   });
 });
 
+describe('an event cancelled on Meetup', () => {
+  const cancelled = (
+    hosts = [{ meetupMemberId: HOST_ID, name: 'Sample Dee' }],
+  ) => fakeRsvps({ [EVENT_ID]: { ...eventFacts({ hosts }), cancelled: true } });
+
+  it('with a fee: the page still opens, says so, and offers only to remove it', async () => {
+    const { get } = await setup({
+      rsvps: cancelled(),
+      seed: { fees: [sampleFee()], handles: { [HOST_ID]: SAMPLE_HANDLES } },
+    });
+    const res = await get(`/fee?event=${EVENT_ID}`);
+    expect(res.status).toBe(200);
+    const text = squash(res.text);
+    expect(text).toContain('This event was cancelled on Meetup.');
+    expect(text).toContain('action="/host/fee/remove"');
+    expect(text).toContain('Remove this fee');
+    // Told before the button: removing closes the pay page to payers.
+    const warning =
+      'Sort out refunds before you remove the fee. Once it is removed, ' +
+      'people who are signed out can no longer open the pay page to find their code.';
+    expect(text).toContain(warning);
+    expect(text.indexOf(warning)).toBeLessThan(
+      text.indexOf('action="/host/fee/remove"'),
+    );
+    // No form to set or change it.
+    expect(text).not.toContain('action="/host/fee"');
+    expect(text).not.toContain('name="amount"');
+    expect(text).not.toContain('/host/fee/tell');
+  });
+
+  it('removing it works, is logged, and the page then says it is removed', async () => {
+    const { get, post, fees, audit, trail } = await setup({
+      rsvps: cancelled(),
+      seed: { fees: [sampleFee()] },
+    });
+    const res = await post('/fee/remove', { event: EVENT_ID });
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe(`/host/fee?event=${EVENT_ID}&removed=1`);
+    expect(fees.get('1')?.state).toBe('removed');
+    expect(trail.map((row) => row.action)).toEqual(['remove']);
+    expect(audit).toHaveBeenCalledTimes(1);
+    const after = await get(`/fee?event=${EVENT_ID}&removed=1`);
+    expect(after.status).toBe(200);
+    const text = squash(after.text);
+    expect(text).toContain('Fee removed.');
+    expect(text).toContain('This event was cancelled on Meetup.');
+    expect(text).not.toContain('Sort out refunds');
+    expect(text).not.toContain('action="/host/fee/remove"');
+    expect(text).not.toContain('action="/host/fee"');
+  });
+
+  it('setting or changing a fee is refused, with a fee and after removing it', async () => {
+    for (const state of ['active', 'removed'] as const) {
+      // eslint-disable-next-line no-await-in-loop
+      const { post, store, fees, audit } = await setup({
+        rsvps: cancelled(),
+        seed: { fees: [sampleFee({ state })] },
+      });
+      // eslint-disable-next-line no-await-in-loop
+      const res = await post('/fee', { ...GOOD, amount: '99' });
+      expect(res.status).toBe(409);
+      expect(res.text).toContain('This event was cancelled on Meetup.');
+      expect(res.text).toContain('Nothing was saved.');
+      expect(store.setFee).not.toHaveBeenCalled();
+      expect(fees.get('1')).toMatchObject({ amountCents: 1500, state });
+      expect(audit).not.toHaveBeenCalled();
+    }
+  });
+
+  it('the text to paste is not offered: back to the fee page', async () => {
+    const { get } = await setup({
+      rsvps: cancelled(),
+      seed: { fees: [sampleFee()], handles: { [HOST_ID]: SAMPLE_HANDLES } },
+    });
+    const res = await get(`/fee/tell?event=${EVENT_ID}`);
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe(`/host/fee?event=${EVENT_ID}`);
+    expect(res.text).not.toMatch(/sample-?dee/);
+  });
+
+  it('with no fee row: 404 everywhere, as for any cancelled event, and nothing is made', async () => {
+    const { get, post, store } = await setup({ rsvps: cancelled() });
+    expect((await get(`/fee?event=${EVENT_ID}`)).status).toBe(404);
+    expect((await get(`/fee/tell?event=${EVENT_ID}`)).status).toBe(404);
+    expect((await post('/fee', GOOD)).status).toBe(404);
+    expect((await post('/fee/remove', { event: EVENT_ID })).status).toBe(404);
+    expect(store.setFee).not.toHaveBeenCalled();
+  });
+
+  it('someone who does not host it: 404, fee or not', async () => {
+    const { get, post, store } = await setup({
+      rsvps: cancelled([{ meetupMemberId: COHOST_ID, name: 'Sample Kit' }]),
+      seed: { fees: [sampleFee({ hostMemberId: COHOST_ID })] },
+    });
+    expect((await get(`/fee?event=${EVENT_ID}`)).status).toBe(404);
+    expect((await post('/fee/remove', { event: EVENT_ID })).status).toBe(404);
+    expect(store.removeFee).not.toHaveBeenCalled();
+  });
+
+  it("a co-host sees that it was cancelled, and cannot remove the owner's fee", async () => {
+    const { get, post, store } = await setup({
+      rsvps: cancelled([
+        { meetupMemberId: COHOST_ID, name: 'Sample Kit' },
+        { meetupMemberId: HOST_ID, name: 'Sample Dee' },
+      ]),
+      seed: {
+        fees: [sampleFee({ hostMemberId: COHOST_ID })],
+        handles: { [COHOST_ID]: SAMPLE_HANDLES },
+      },
+    });
+    const res = await get(`/fee?event=${EVENT_ID}`);
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('This event was cancelled on Meetup.');
+    expect(res.text).not.toContain('action="/host/fee/remove"');
+    expect(res.text).not.toMatch(/sample-?dee/);
+    expect((await post('/fee/remove', { event: EVENT_ID })).status).toBe(403);
+    expect(store.removeFee).not.toHaveBeenCalled();
+  });
+});
+
+describe('the fee page limit, through the routes', () => {
+  // Two hosts on one mount and one limiter: the routes must key it by who
+  // is asking, or one host's pages would count against the other's.
+  it('is counted per host: one host at the limit does not hold up another', async () => {
+    const fake = fakeFeeStore();
+    const rsvps = fakeRsvps({
+      [EVENT_ID]: eventFacts({
+        hosts: [
+          { meetupMemberId: HOST_ID, name: 'Sample Dee' },
+          { meetupMemberId: COHOST_ID, name: 'Sample Kit' },
+        ],
+      }),
+    });
+    const app = express();
+    app.use((req, res, next) => {
+      res.locals = {
+        nonce: 'n',
+        sid: 's',
+        session: {
+          userId: String(req.headers['x-test-user']),
+          username: 'Sample',
+          role: 'host',
+          tier: 'regular',
+          staffRoles: [],
+          csrfToken: 't',
+        },
+      };
+      next();
+    });
+    const router = express.Router();
+    registerFeeRoutes(router, {
+      fees: async () => fake.store,
+      rsvps,
+      features: { enabled: async () => true },
+      audit: vi.fn().mockResolvedValue(true),
+      origin: 'https://sample.example',
+      now: () => NOW,
+      viewLimiter: new FixedWindowLimiter(2, 60_000),
+    });
+    app.use('/host', router);
+    const req = clientFor(await listen(app));
+    const as = (user: string, path: string) =>
+      req.get(`/host${path}`).set('X-Test-User', user);
+    expect((await as(HOST_ID, `/fee?event=${EVENT_ID}`)).status).toBe(200);
+    expect((await as(HOST_ID, `/fee/tell?event=${EVENT_ID}`)).status).toBe(303);
+    // Dee has had her two, across both pages.
+    expect((await as(HOST_ID, `/fee?event=${EVENT_ID}`)).status).toBe(429);
+    expect((await as(HOST_ID, `/fee/tell?event=${EVENT_ID}`)).status).toBe(429);
+    // Kit has not.
+    expect((await as(COHOST_ID, `/fee?event=${EVENT_ID}`)).status).toBe(200);
+    expect((await as(COHOST_ID, `/fee/tell?event=${EVENT_ID}`)).status).toBe(
+      303,
+    );
+    expect((await as(COHOST_ID, `/fee?event=${EVENT_ID}`)).status).toBe(429);
+  });
+});
+
 describe('an event the host moved on Meetup', () => {
   it('the stored start follows the live one, for the purge', async () => {
     const moved = new Date('2026-12-19T02:00:00Z');

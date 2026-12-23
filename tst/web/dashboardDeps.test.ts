@@ -30,6 +30,9 @@ import {
 } from '../../src/web/dashboardRouter.js';
 import { organizerLoginDeps } from '../../src/web/organizerLoginDeps.js';
 import { closeServers, serve } from './dashboardHarness.js';
+import { productionFeatures } from '../../src/lib/features/service.js';
+import { renderHomeReports } from '../../src/web/routes/home.js';
+import { html } from '../../src/web/html.js';
 
 vi.mock('../../src/web/organizerLoginDeps.js', async (importOriginal) => {
   const actual =
@@ -62,6 +65,18 @@ vi.mock('../../src/web/dashboardRouter.js', async (importOriginal) => {
     ...actual,
     createDashboardRouter: vi.fn(actual.createDashboardRouter),
   };
+});
+
+vi.mock('../../src/web/routes/home.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../src/web/routes/home.js')>();
+  return { ...actual, renderHomeReports: vi.fn(actual.renderHomeReports) };
+});
+
+vi.mock('../../src/lib/features/service.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../src/lib/features/service.js')>();
+  return { ...actual, productionFeatures: vi.fn(actual.productionFeatures) };
 });
 
 afterEach(closeServers);
@@ -418,5 +433,61 @@ describe('dashboardDisabledReason', () => {
     expect(
       dashboardDisabledReason({ DASHBOARD_SESSION_SECRET: 'k'.repeat(32) }),
     ).toBeUndefined();
+  });
+});
+
+describe('the New hosts wiring', () => {
+  it('hands Home the viewer the router gives it, roles and all', async () => {
+    vi.mocked(createDashboardRouter).mockClear();
+    vi.mocked(renderHomeReports).mockResolvedValueOnce(html`<p>cards</p>`);
+    dashboardRouterFromEnv({ DASHBOARD_SESSION_SECRET: 'k'.repeat(48) });
+    const deps = vi.mocked(createDashboardRouter).mock.calls[0][0];
+    const viewer = {
+      userId: '123456789012345678',
+      staffRoles: ['leadership' as const],
+    };
+    await deps.homeReports?.(viewer);
+    expect(vi.mocked(renderHomeReports).mock.calls.at(-1)?.[1]).toEqual(viewer);
+  });
+
+  it("hands the router the pages' own flag read, for the nav", async () => {
+    const enabled = vi.fn().mockResolvedValue(true);
+    vi.mocked(productionFeatures).mockReturnValue({
+      enabled,
+      forget: vi.fn(),
+      decide: vi.fn(),
+    });
+    try {
+      vi.mocked(createDashboardRouter).mockClear();
+      dashboardRouterFromEnv({ DASHBOARD_SESSION_SECRET: 'k'.repeat(48) });
+      const deps = vi.mocked(createDashboardRouter).mock.calls[0][0];
+      expect(await deps.hostingPathOn?.()).toBe(true);
+      expect(enabled).toHaveBeenCalledWith('hosting-path', {
+        meetupMemberId: '',
+        leadership: true,
+      });
+    } finally {
+      vi.mocked(productionFeatures).mockReset();
+    }
+  });
+
+  it('asks the hosting-path flag as leadership, whoever they are on Meetup', async () => {
+    const enabled = vi.fn().mockResolvedValue(true);
+    vi.mocked(productionFeatures).mockReturnValue({
+      enabled,
+      forget: vi.fn(),
+      decide: vi.fn(),
+    });
+    try {
+      expect(await dashboardPageDeps().hostingPathOn?.()).toBe(true);
+      expect(enabled).toHaveBeenCalledWith('hosting-path', {
+        meetupMemberId: '',
+        leadership: true,
+      });
+      enabled.mockResolvedValue(false);
+      expect(await dashboardPageDeps().hostingPathOn?.()).toBe(false);
+    } finally {
+      vi.mocked(productionFeatures).mockReset();
+    }
   });
 });

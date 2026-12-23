@@ -9,6 +9,7 @@ import {
 import { HOST_BASE } from './host/hostSession.js';
 import { dashboardRequestHop } from './requestLink.js';
 import { REQUEST_ID_ONLY } from '../lib/hosts/requestPost.js';
+import { isSlug } from '../lib/fees/payCode.js';
 
 /**
  * Paths the herokuapp address keeps serving itself: the OAuth callbacks
@@ -81,6 +82,17 @@ export function publicRoutes(): express.Router {
   }
   router.get('/', (_req, res) => {
     res.redirect(302, HOST_BASE);
+  });
+  // The pay link a host pastes into an event description: short, and on
+  // the public address. Only a well-formed slug is passed on; whether a
+  // fee is behind it is the pay page's answer.
+  router.get('/pay/:slug', (req, res, next) => {
+    const { slug } = req.params;
+    if (!isSlug(slug)) {
+      next();
+      return;
+    }
+    res.redirect(302, `${HOST_BASE}/pay/${slug}`);
   });
   router.get('/requests/:id', (req, res, next) => {
     const id = req.params.id;

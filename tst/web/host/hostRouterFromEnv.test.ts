@@ -59,6 +59,7 @@ describe('hostRouterFromEnv gives the router the production pages', () => {
     vi.mocked(productionFeatures).mockReturnValue({
       enabled,
       forget: vi.fn(),
+      decide: vi.fn(),
     });
     try {
       expect(

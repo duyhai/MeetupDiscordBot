@@ -66,7 +66,12 @@ import {
   FeedbackAsk,
   PostgresFeedbackRepository,
 } from '../../lib/repositories/postgresFeedbackRepository.js';
-import { NEW_HOST_BADGE, newHostBox } from './newHostBox.js';
+import {
+  NEW_HOST_BADGE,
+  canBeMarked,
+  isOwnRequest,
+  newHostBox,
+} from './newHostBox.js';
 import { LeadershipAnswer, leadershipOf } from './workspaceActions.js';
 
 const logger = new Logger({ name: 'dashboard' });
@@ -136,6 +141,12 @@ export interface HostRequestDeps {
    * without it.
    */
   viewerMeetupId?: (discordUserId: string) => Promise<string | undefined>;
+  /**
+   * Whether hosting-path is on for leadership. Never rejects: a flag that
+   * cannot be read is off. Asked before anything else where it is given;
+   * absent in tests without it.
+   */
+  hostingPathOn?: () => Promise<boolean>;
 }
 
 type QueueAction = DecisionAction;
@@ -154,6 +165,7 @@ export const HOST_REQUEST_RESULT_MESSAGES = {
   'feedback-not-new': 'Nobody was asked. They are no longer a New host.',
   'feedback-too-old': `Nobody was asked. That event was ${ASK_WITHIN_DAYS} days ago or more.`,
   'feedback-over': `Nobody was asked again. That event was ${ASK_AGAIN_UNTIL_DAYS} days ago or more.`,
+  'feedback-unlinked': 'Nobody was asked. Link your Meetup account first.',
   'feedback-own':
     'Nobody was asked. You cannot ask for feedback about yourself.',
   'feedback-failed':
@@ -171,7 +183,7 @@ const DONE: ReadonlySet<HostRequestResultCode> = new Set([
 const isResultCode = (code: unknown): code is HostRequestResultCode =>
   typeof code === 'string' && Object.hasOwn(HOST_REQUEST_RESULT_MESSAGES, code);
 
-function resultNotice(code: unknown): SafeHtml | '' {
+export function resultNotice(code: unknown): SafeHtml | '' {
   if (!isResultCode(code)) {
     return '';
   }
@@ -739,6 +751,7 @@ export function registerHostRequestRoutes(
     | 'newHosts'
     | 'feedback'
     | 'viewerMeetupId'
+    | 'hostingPathOn'
   >,
 ): void {
   const refusalPosts = new FixedWindowLimiter(1, REFUSAL_AUDIT_WINDOW_MS, () =>
@@ -807,12 +820,7 @@ export function registerHostRequestRoutes(
         ): Promise<
           Pick<QueueView, 'records' | 'names' | 'asOf' | 'feedback' | 'own'>
         > => {
-          const marked = rows.filter(
-            (r) =>
-              r.tier === 'regular' &&
-              r.status !== 'published' &&
-              r.status !== 'denied',
-          );
+          const marked = rows.filter(canBeMarked);
           const none = {
             records: new Map<string, HostRecord | 'unavailable'>(),
             names: new Map<string, string>(),
@@ -842,9 +850,10 @@ export function registerHostRequestRoutes(
             };
           }
           const isOwn = (r: EventRequest) =>
-            r.discordUserId === session.userId ||
-            (viewerMeetupId !== undefined &&
-              r.meetupMemberId === viewerMeetupId);
+            isOwnRequest(r, {
+              discordUserId: session.userId,
+              meetupId: viewerMeetupId,
+            });
           const own = new Set(rows.filter(isOwn).map((r) => r.id));
           const open = marked.filter((r) => !isOwn(r));
           // Leadership and the feature are both settled before this runs.
@@ -1032,7 +1041,20 @@ export function registerHostRequestRoutes(
    */
   router.post(DASHBOARD_PATHS.feedbackAsk, (async (req, res) => {
     const { session } = dashboardLocals(res);
-    // Live, and first: for anyone else nothing below is read.
+    // Back to the page the button was on: a fixed value, never an address.
+    const fromNewHosts = field(req.body as unknown, 'from') === 'new-hosts';
+    const back = (to: Response, code: HostRequestResultCode) =>
+      to.redirect(
+        303,
+        `${fromNewHosts ? dashboardPath(DASHBOARD_PATHS.newHosts) : queuePath()}?result=${code}`,
+      );
+    // The flag before the role: switched off, this is not found for
+    // everyone, and nothing else is asked.
+    if (deps.hostingPathOn && !(await deps.hostingPathOn())) {
+      notFound(res);
+      return;
+    }
+    // Live, and before any read: for anyone else nothing below is read.
     const leadership = await leadershipOf(deps.isLeadership, session.userId);
     if (leadership !== 'leader') {
       back(
@@ -1061,7 +1083,14 @@ export function registerHostRequestRoutes(
     }
     // Nobody asks about themselves. Before anything about them is read.
     try {
-      if ((await deps.viewerMeetupId?.(session.userId)) === aboutId) {
+      const own = await deps.viewerMeetupId?.(session.userId);
+      // With no Meetup id of their own they cannot be told apart from the
+      // person asked about: nobody is asked.
+      if (deps.viewerMeetupId && own === undefined) {
+        back(res, 'feedback-unlinked');
+        return;
+      }
+      if (own === aboutId) {
         back(res, 'feedback-own');
         return;
       }
