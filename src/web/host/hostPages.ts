@@ -72,7 +72,7 @@ import {
   TIMELINE_SCRIPT,
 } from './hostScripts.js';
 import { collapsible } from '../ui/collapsible.js';
-import { FeedbackOnHome, feedbackBlock } from './feedbackPages.js';
+import { FeedbackOnHome, NO_FEEDBACK, feedbackBlock } from './feedbackPages.js';
 import { COPY_ICON, LIST_ICON, MEETUP_MARK, TILES_ICON } from '../ui/icons.js';
 import { plural } from './cohostKit.js';
 import { HOST_BASE, HostSession } from './hostSession.js';
@@ -125,13 +125,6 @@ const HOME_REQUESTS_SHOWN = 10;
 /** How many quiet days the home page suggests. */
 const QUIET_DAYS_SHOWN = 5;
 const QUIET_WINDOW_DAYS = 14;
-
-const NO_FEEDBACK: FeedbackOnHome = {
-  top: '',
-  rows: [],
-  answered: [],
-  noteCard: '',
-};
 
 /** The event on Meetup: the Meetup mark and the words. */
 function meetupButton(event: HostEvent): SafeHtml {
@@ -248,7 +241,6 @@ export function homeBody(
     tooLate?: { eventId: string; offer: Recreatable | undefined };
     now?: Date;
     cohost?: CohostHome;
-    /** Shown first. */
     /** Feedback asks, answers still open to change, and a note left for them. */
     feedback?: FeedbackOnHome;
   } = {},
@@ -363,41 +355,45 @@ export function homeBody(
         : html`<section class="card needs" aria-labelledby="needs-you">
             <h2 id="needs-you">Needs you</h2>
             ${needs.length === 0 ? '' : group('Co-host requests')}
-            <ul>
-              ${needs.map((need) => {
-                const who = memberText(need.memberName);
-                const what = {
-                  request: html`${who} wants to co-host with you`,
-                  adding: html`Adding ${who} as a co-host did not finish`,
-                  leaving: html`${who} is leaving as a co-host, and the change
-                  did not finish`,
-                }[need.kind];
-                const asked = need.kind === 'request';
-                const title = memberText(need.event.title);
-                // What the button does, in full, for a screen reader.
-                const rest = {
-                  request: html`${who} for ${title}`,
-                  adding: html`adding ${who} to ${title}`,
-                  leaving: html`taking ${who} off ${title}`,
-                }[need.kind];
-                return html`<li>
-                  <div>
-                    <strong>${what}</strong>
-                    <span class="muted"
-                      >${memberText(need.event.title)} ·
-                      ${dateLabel(need.event.dateTime)}${
-                        asked ? ` · ${agoLabel(need.askedAt, now)}` : ''
-                      }</span
-                    >
-                  </div>
-                  <a class="button" href="${need.href}"
-                    >${asked ? 'Answer' : 'Finish'}<span class="sr-only">
-                      ${rest}</span
-                    ></a
-                  >
-                </li>`;
-              })}
-            </ul>
+            ${
+              needs.length === 0
+                ? ''
+                : html`<ul>
+                    ${needs.map((need) => {
+                      const who = memberText(need.memberName);
+                      const what = {
+                        request: html`${who} wants to co-host with you`,
+                        adding: html`Adding ${who} as a co-host did not finish`,
+                        leaving: html`${who} is leaving as a co-host, and the
+                        change did not finish`,
+                      }[need.kind];
+                      const asked = need.kind === 'request';
+                      const title = memberText(need.event.title);
+                      // What the button does, in full, for a screen reader.
+                      const rest = {
+                        request: html`${who} for ${title}`,
+                        adding: html`adding ${who} to ${title}`,
+                        leaving: html`taking ${who} off ${title}`,
+                      }[need.kind];
+                      return html`<li>
+                        <div>
+                          <strong>${what}</strong>
+                          <span class="muted"
+                            >${memberText(need.event.title)} ·
+                            ${dateLabel(need.event.dateTime)}${
+                              asked ? ` · ${agoLabel(need.askedAt, now)}` : ''
+                            }</span
+                          >
+                        </div>
+                        <a class="button" href="${need.href}"
+                          >${asked ? 'Answer' : 'Finish'}<span class="sr-only">
+                            ${rest}</span
+                          ></a
+                        >
+                      </li>`;
+                    })}
+                  </ul>`
+            }
             ${
               feedback.rows.length === 0
                 ? ''

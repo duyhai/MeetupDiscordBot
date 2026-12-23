@@ -84,10 +84,12 @@ function hostNav(
   homeCount = 0,
 ): SafeHtml {
   // Home knows what waits for the host; other pages do not read it, so only Home shows the count.
+  // A badge has room for two digits: past that it says "99+".
+  const shown = homeCount > 99 ? '99+' : homeCount;
   const count =
     homeCount > 0
       ? html`<span class="count"
-          >${homeCount}<span class="sr-only"> waiting for you</span></span
+          >${shown}<span class="sr-only"> waiting for you</span></span
         >`
       : '';
   const links = shownTo(role, showPath)

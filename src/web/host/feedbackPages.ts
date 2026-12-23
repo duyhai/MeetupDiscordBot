@@ -108,7 +108,12 @@ export function feedbackRow(
         it</span
       >
     </div>
-    <a class="button" href="${feedbackLink(ask.id)}">Answer</a>
+    <a class="button" href="${feedbackLink(ask.id)}"
+      >Answer<span class="sr-only">
+        about ${name === undefined ? 'your co-host' : memberText(name)},
+        ${memberText(ask.eventTitle)}</span
+      ></a
+    >
   </li>`;
 }
 
@@ -159,14 +164,22 @@ export interface FeedbackOnHome {
   answered: SafeHtml[];
   /** A note a host left them: its own quiet card, never a task. */
   noteCard: SafeHtml | '';
+  /**
+   * Whether the asks were really read (or there are none to read, with the
+   * flag Off). False after a failed read: empty `rows` then says nothing
+   * about what waits.
+   */
+  read: boolean;
 }
 
-const NOTHING: FeedbackOnHome = {
+/** Nothing from feedback: the flag Off, or a Home that does not wire it. */
+export const NO_FEEDBACK: FeedbackOnHome = Object.freeze({
   top: '',
-  rows: [],
-  answered: [],
+  rows: Object.freeze([]) as unknown as SafeHtml[],
+  answered: Object.freeze([]) as unknown as SafeHtml[],
   noteCard: '',
-};
+  read: true,
+});
 
 /**
  * The parts of Home that come from feedback. Empty with nothing open or
@@ -178,7 +191,7 @@ export async function feedbackOnHome(
   query: unknown,
 ): Promise<FeedbackOnHome> {
   if (!(await deps.active())) {
-    return NOTHING;
+    return NO_FEEDBACK;
   }
   const thanks =
     (query as Record<string, unknown> | undefined)?.feedback === 'saved'
@@ -203,7 +216,8 @@ export async function feedbackOnHome(
       `Feedback asks read failed: ${error instanceof Error ? error.name : 'Error'}`,
     );
     return {
-      ...NOTHING,
+      ...NO_FEEDBACK,
+      read: false,
       top: html`${thanks}
         <p class="note">We can't check for feedback questions right now.</p>`,
     };
@@ -213,10 +227,11 @@ export async function feedbackOnHome(
       now.getTime() - note.sharedAt.getTime() < NOTE_ON_HOME_DAYS * DAY_MS,
   );
   if (open.length === 0 && recent.length === 0) {
-    return { ...NOTHING, top: thanks };
+    return { ...NO_FEEDBACK, top: thanks };
   }
   const names = await readOrUndefined('host names', deps.names, deadlineMs);
   return {
+    read: true,
     top: thanks,
     rows: open
       .filter((ask) => ask.answer === null)
@@ -263,15 +278,6 @@ export function feedbackBlock({
       ${answered}
     </div>
     ${noteCard}`;
-}
-
-/** What feedback adds to a Home with no list of its own. */
-export async function feedbackHome(
-  deps: FeedbackPageDeps,
-  res: Response,
-  query: unknown,
-): Promise<SafeHtml | ''> {
-  return feedbackBlock(await feedbackOnHome(deps, res, query));
 }
 
 interface Draft {

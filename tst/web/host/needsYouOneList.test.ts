@@ -2,8 +2,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   FeedbackOnHome,
+  FeedbackPageDeps,
+  NO_FEEDBACK,
   feedbackBlock,
+  feedbackOnHome,
 } from '../../../src/web/host/feedbackPages.js';
+import { hostLayout } from '../../../src/web/host/hostLayout.js';
+import { memoryFeedbackStore } from '../../lib/hostingPath/feedbackFakes.js';
 import { html, pageLink } from '../../../src/web/html.js';
 import { STYLE } from '../../../src/web/pages.js';
 import {
@@ -44,6 +49,7 @@ const parts = (over: Partial<FeedbackOnHome> = {}): FeedbackOnHome => ({
   rows: [],
   answered: [],
   noteCard: '',
+  read: true,
   ...over,
 });
 
@@ -170,6 +176,115 @@ describe('one "Needs you" list on a host\'s Home', () => {
     const { page, list } = await home({ requests: [ben()] });
     expect(list).not.toContain('needs-group');
     expect(squash(page)).toContain('1 thing needs you');
+  });
+});
+
+describe('the list, in detail', () => {
+  it('only feedback questions: one list, and no empty one for co-host requests', async () => {
+    const { list } = await home({
+      requests: [],
+      feedback: parts({ rows: [question('Sample Dee', 1)] }),
+    });
+    expect(list.match(/<ul/g)).toHaveLength(1);
+    expect(list).toMatch(/<ul class="needs-list">\s*<li class="needs-row">/);
+  });
+
+  it('a note is not in the number on Home in the nav either', async () => {
+    const noteCard = html`<div class="card note-for-you"></div>`;
+    const { page } = await home({
+      requests: [ben()],
+      feedback: parts({ rows: [question('Sample Dee', 1)], noteCard }),
+    });
+    expect(page).toMatch(/>2<span class="sr-only"> waiting for you<\/span>/);
+    const alone = await home({ requests: [], feedback: parts({ noteCard }) });
+    expect(alone.page).not.toContain('waiting for you');
+  });
+
+  it('the number in the nav stops at 99+', () => {
+    const nav = (homeCount: number) =>
+      hostLayout({
+        title: 'Home',
+        nonce: 'n',
+        user: { username: 'Sample Dee', csrfToken: 'x', role: 'host' },
+        current: 'home',
+        homeCount,
+        body: html`<p>x</p>`,
+      });
+    expect(nav(99)).toMatch(/class="count"\s*>99<span/);
+    expect(nav(100)).toMatch(/class="count"\s*>99\+<span/);
+    expect(nav(0)).not.toContain('class="count"');
+  });
+
+  it('the real feedback read and the real co-host requests make one list and one count', async () => {
+    const now = new Date('2026-12-01T18:00:00Z');
+    const memory = memoryFeedbackStore(new Date('2026-11-20T00:00:00Z'), [
+      {},
+      { eventId: '901', eventTitle: 'Sample hike', aboutId: '222' },
+    ]);
+    const deps: FeedbackPageDeps = {
+      store: async () => memory.store,
+      names: async () => new Map([['111', 'Sample Dee']]),
+      active: async () => true,
+      canRead: async () => true,
+      tellNote: async () => undefined,
+      now: () => now,
+      deadlineMs: 50,
+    };
+    const { page, list, text } = await home({
+      requests: [ben()],
+      feedback: (res, query) => feedbackOnHome(deps, res, query),
+    });
+    expect(squash(page)).toContain('3 things need you');
+    expect(page).toMatch(/>3<span class="sr-only"> waiting for you<\/span>/);
+    expect(page.match(/>Needs you</g)).toHaveLength(1);
+    expect(text.indexOf('Sample Ben wants to co-host with you')).toBeLessThan(
+      text.indexOf('How did Sample Dee do as a co-host?'),
+    );
+    expect(text).toContain('How did your co-host do?');
+    // Each "Answer" says what it answers, for a screen reader.
+    const names = [
+      ...list.matchAll(/<a class="button"[^>]*>([\s\S]*?)<\/a\s*>/g),
+    ].map((m) => squash(m[1].replace(/<[^>]*>/g, '')).trim());
+    expect(names).toHaveLength(3);
+    expect(new Set(names).size).toBe(3);
+    expect(names).toContain('Answer about Sample Dee, Sample noodle night');
+    expect(names).toContain('Answer about your co-host, Sample hike');
+  });
+
+  it('says whether the feedback read really happened', async () => {
+    const res = {
+      locals: {
+        session: { userId: '5001' },
+        showPath: false,
+        nonce: 'n',
+        sid: 's',
+      },
+    };
+    const deps = (over: Partial<FeedbackPageDeps>): FeedbackPageDeps => ({
+      store: async () =>
+        memoryFeedbackStore(new Date('2026-11-20T00:00:00Z'), []).store,
+      names: async () => new Map(),
+      active: async () => true,
+      canRead: async () => true,
+      tellNote: async () => undefined,
+      now: () => new Date('2026-12-01T18:00:00Z'),
+      deadlineMs: 50,
+      ...over,
+    });
+    const read = async (over: Partial<FeedbackPageDeps>) =>
+      feedbackOnHome(deps(over), res as never, {});
+    expect((await read({})).read).toBe(true);
+    // The flag Off: nothing to read, so nothing is unknown.
+    expect((await read({ active: async () => false })).read).toBe(true);
+    const failed = await read({
+      store: async () => {
+        throw new Error('db down');
+      },
+    });
+    expect(failed.read).toBe(false);
+    expect(failed.rows).toEqual([]);
+    expect(NO_FEEDBACK.read).toBe(true);
+    expect(Object.isFrozen(NO_FEEDBACK)).toBe(true);
   });
 });
 
