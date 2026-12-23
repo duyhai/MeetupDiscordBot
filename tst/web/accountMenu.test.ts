@@ -1,3 +1,4 @@
+import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vitest';
 
 import { ACCOUNT_MENU_SCRIPT, accountMenu } from '../../src/web/accountMenu.js';
@@ -8,7 +9,9 @@ import { STYLE, layout } from '../../src/web/pages.js';
 const NONCE = 'bm9uY2U=';
 const body = html`<p>x</p>`;
 const menuOf = (page: string) =>
-  /<details class="acct" data-acct>[\s\S]*?<\/details>/.exec(page)?.[0] ?? '';
+  /<details class="acct(?: here)?" data-acct>[\s\S]*?<\/details>/.exec(
+    page,
+  )?.[0] ?? '';
 const navOf = (page: string) =>
   (/<nav class="site"[\s\S]*?<\/nav>/.exec(page)?.[0] ?? '').replace(
     /<svg[\s\S]*?<\/svg>/g,
@@ -88,7 +91,7 @@ describe('the account menu', () => {
     const script = ACCOUNT_MENU_SCRIPT.value;
     expect(script).toContain('details[data-acct]');
     expect(script).not.toMatch(/open=true|fetch\(|localStorage|innerHTML/);
-    expect(script.match(/d\.open=false/g)).toHaveLength(3);
+    expect(script.match(/d\.open=false/g)).toHaveLength(4);
   });
 });
 
@@ -204,5 +207,187 @@ describe('the staff site header', () => {
     expect(STYLE.value).toMatch(
       /@media \(prefers-reduced-motion:no-preference\)\{\.acct\[open\]>\.acct-menu\{animation:acct-in/,
     );
+  });
+});
+
+describe('review fixes: focus, clipping, print, you are here', () => {
+  const css = STYLE.value;
+
+  it('keyboard focus stops above the bottom bar', () => {
+    const at = css.indexOf('html:has(body.has-bar){scroll-padding-bottom:');
+    expect(at).toBeGreaterThan(-1);
+    expect(css.slice(at)).toMatch(
+      /^html:has\(body\.has-bar\)\{scroll-padding-bottom:calc\(72px \+ env\(safe-area-inset-bottom,0px\)\)\}/,
+    );
+    // Inside the block that makes the bar, so it applies exactly when the bar is fixed.
+    expect(css.slice(css.lastIndexOf('@media', at), at)).toContain(
+      '@media (max-width:799.98px){',
+    );
+  });
+
+  it('below 1000px the account button is the initial alone, so the links are never clipped', () => {
+    expect(css).toContain(
+      '@media (max-width:999.98px){header.site .acct>summary{padding:3px}\n' +
+        'header.site .acct>summary::after,header.site .acct .name{display:none}}',
+    );
+  });
+
+  it('the bar and the account button are not printed', () => {
+    expect(css).toContain(
+      '@media print{header.site.with-nav nav.site,header.site .acct{display:none}body.has-bar main{padding-bottom:0}}',
+    );
+  });
+
+  it.each([
+    ['path', 'Become a host'],
+    ['wrapped', 'Wrapped'],
+  ] as const)(
+    'a host on a page that lives in the menu (%s) is told so, on the link and the button',
+    (current, label) => {
+      const page = hostLayout({
+        title: 'T',
+        nonce: NONCE,
+        user: { username: 'Sam Sample', csrfToken: 'tok', role: 'host' },
+        current,
+        showPath: true,
+        body,
+      });
+      const menu = menuOf(page);
+      expect(menu).toContain('<details class="acct here" data-acct>');
+      expect(menu.match(/aria-current="page"/g)).toHaveLength(1);
+      expect(menu).toMatch(new RegExp(`aria-current="page"\\s*>${label}</a`));
+      expect(navOf(page)).not.toContain('aria-current');
+    },
+  );
+
+  it('on a bar page nothing in the menu is marked', () => {
+    expect(menuOf(host())).toContain('<details class="acct" data-acct>');
+    expect(menuOf(host())).not.toContain('aria-current');
+  });
+});
+
+interface El {
+  open: boolean;
+  focus(): void;
+  querySelector(selector: string): El | null;
+  dispatchEvent(event: object): boolean;
+}
+type EventMaker = new (type: string, init?: object) => object;
+interface Win {
+  eval(code: string): unknown;
+  dispatchEvent(event: object): boolean;
+  document: El & {
+    activeElement: El | null;
+    getElementById(id: string): El | null;
+  };
+  KeyboardEvent: EventMaker;
+  MouseEvent: EventMaker;
+  FocusEvent: EventMaker;
+  Event: EventMaker;
+}
+
+describe('the menu script, run in a page', () => {
+  function page() {
+    const markup = host()
+      .split('<body')[1]
+      .replace(/^[^>]*>/, '')
+      .replace(/<script[\s\S]*?<\/script>/g, '');
+    const dom = new JSDOM(
+      `<body><a id="before" href="#">before</a>${markup}<a id="after" href="#">after</a></body>`,
+      { runScripts: 'outside-only' },
+    );
+    const window = dom.window as Win;
+    window.eval(ACCOUNT_MENU_SCRIPT.value);
+    const doc = window.document;
+    const need = (el: El | null): El => {
+      if (!el) {
+        throw new Error('missing element');
+      }
+      return el;
+    };
+    const details = need(doc.querySelector('details[data-acct]'));
+    const summary = need(details.querySelector('summary'));
+    const inside = need(details.querySelector('.acct-menu a.item'));
+    const who = need(details.querySelector('.who'));
+    const after = need(doc.getElementById('after'));
+    const press = (target: El, key: string) =>
+      target.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key, bubbles: true }),
+      );
+    const click = (target: El) =>
+      target.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    return { window, doc, details, summary, inside, who, after, press, click };
+  }
+
+  it('never opens the menu', () => {
+    const p = page();
+    expect(p.details.open).toBe(false);
+    p.click(p.after);
+    p.press(p.doc, 'Escape');
+    expect(p.details.open).toBe(false);
+  });
+
+  it('a click inside keeps it open; a click outside closes it', () => {
+    const p = page();
+    p.details.open = true;
+    p.click(p.inside);
+    expect(p.details.open).toBe(true);
+    p.click(p.who);
+    expect(p.details.open).toBe(true);
+    p.click(p.after);
+    expect(p.details.open).toBe(false);
+  });
+
+  it('Escape inside closes it and puts focus back on the button', () => {
+    const p = page();
+    p.details.open = true;
+    p.inside.focus();
+    p.press(p.inside, 'Escape');
+    expect(p.details.open).toBe(false);
+    expect(p.doc.activeElement).toBe(p.summary);
+  });
+
+  it('Escape closes it from anywhere, without pulling focus away from where it is', () => {
+    const p = page();
+    p.details.open = true;
+    p.after.focus();
+    p.press(p.after, 'Escape');
+    expect(p.details.open).toBe(false);
+    expect(p.doc.activeElement).toBe(p.after);
+  });
+
+  it('another key does nothing', () => {
+    const p = page();
+    p.details.open = true;
+    p.press(p.inside, 'Enter');
+    expect(p.details.open).toBe(true);
+  });
+
+  it('closes when keyboard focus leaves it, not when it moves within it', () => {
+    const p = page();
+    p.details.open = true;
+    const out = (from: El, to: El | null) =>
+      from.dispatchEvent(
+        new p.window.FocusEvent('focusout', {
+          bubbles: true,
+          relatedTarget: to,
+        }),
+      );
+    out(p.summary, p.inside);
+    expect(p.details.open).toBe(true);
+    // Focus going nowhere (a click on plain page text) is the click handler's job.
+    out(p.inside, null);
+    expect(p.details.open).toBe(true);
+    out(p.inside, p.after);
+    expect(p.details.open).toBe(false);
+  });
+
+  it('closes when the page comes back from the back/forward cache', () => {
+    const p = page();
+    p.details.open = true;
+    const show = new p.window.Event('pageshow');
+    Object.defineProperty(show, 'persisted', { value: true });
+    p.window.dispatchEvent(show);
+    expect(p.details.open).toBe(false);
   });
 });

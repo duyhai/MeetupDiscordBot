@@ -107,10 +107,18 @@ function hostNav(
 }
 
 /** The pages a host can reach that are not on the bar, as account-menu links. */
-function menuPages(role: HostRole, showPath: boolean) {
+function menuPages(
+  role: HostRole,
+  showPath: boolean,
+  current: HostNavKey | undefined,
+) {
   return shownTo(role, showPath)
     .filter((item) => offNav(item, role))
-    .map((item) => ({ href: localUrl(item.path), label: item.label }));
+    .map((item) => ({
+      href: localUrl(item.path),
+      label: item.label,
+      current: item.key === current,
+    }));
 }
 
 /**
@@ -138,6 +146,7 @@ export function hostLayout({
   user,
   current,
   homeCount,
+  mayPreload = false,
   showPath = false,
   body,
   script,
@@ -157,6 +166,8 @@ export function hostLayout({
   current?: HostNavKey;
   /** Things waiting for the host, shown by Home in the menu; Home passes it. */
   homeCount?: number;
+  /** The hover preload rules (navPolish); hostPage decides per request. Off unless asked for. */
+  mayPreload?: boolean;
   /** The Become a host and Co-host nav items. */
   showPath?: boolean;
   body: SafeHtml;
@@ -171,7 +182,7 @@ export function hostLayout({
         username: user.username,
         badges: hostBadges(user),
         links: [
-          ...menuPages(role, showPath),
+          ...menuPages(role, showPath, current),
           ...leadershipLink(user.staffRoles),
         ],
         logoutAction: localUrl(`${HOST_BASE}/logout`),
@@ -192,8 +203,9 @@ export function hostLayout({
     (href) => html`<link rel="stylesheet" href="${href}" nonce="${nonce}" />`,
   );
   // Hosts only: a member cannot reach the pages the rules name.
+  const preloads = mayPreload && user !== undefined && role === 'host';
   // prettier-ignore
-  const preload = user && role === 'host' ? html`<script type="speculationrules" nonce="${nonce}">${PRELOAD_RULES}</script>` : '';
+  const preload = preloads ? html`<script type="speculationrules" nonce="${nonce}">${PRELOAD_RULES}</script>` : '';
   // prettier-ignore
   const assetScripts = (assets?.scripts ?? []).map((src) => html`<script nonce="${nonce}" src="${src}"></script>`);
   // prettier-ignore

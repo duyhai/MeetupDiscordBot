@@ -1,7 +1,10 @@
+import 'urlpattern-polyfill';
+
 import express from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { HOST_NAV_ITEMS, hostLayout } from '../../src/web/host/hostLayout.js';
+import { hostPage } from '../../src/web/host/hostPageKit.js';
 import { html } from '../../src/web/html.js';
 import {
   PRELOAD_PATHS,
@@ -70,6 +73,8 @@ describe('the preload rules', () => {
     '/host/wrapped',
     '/host/wrapped?year=2026',
     '/host/calendar/new',
+    '/host/calendar/',
+    '/host/calendarx',
     '/host/history/2026',
     '/host/logout',
     '/dashboard',
@@ -90,6 +95,7 @@ describe('where the rules are served', () => {
     hostLayout({
       title: 'T',
       nonce: 'bm9uY2U=',
+      mayPreload: true,
       ...(role ? { user: { username: 'Sam', csrfToken: 't', role } } : {}),
       body,
     });
@@ -98,6 +104,16 @@ describe('where the rules are served', () => {
   it('a signed-in host page carries them once, under the page nonce', () => {
     expect(page('host').split('speculationrules')).toHaveLength(2);
     expect(page('host')).toContain(block);
+  });
+
+  it('a host page laid out without the say-so carries none (the default is off)', () => {
+    const plain = hostLayout({
+      title: 'T',
+      nonce: 'bm9uY2U=',
+      user: { username: 'Sam', csrfToken: 't', role: 'host' },
+      body,
+    });
+    expect(plain).not.toContain('speculationrules');
   });
 
   it('a member, a signed-out visitor and the staff site get none', () => {
@@ -163,6 +179,22 @@ describe('the server guards', () => {
     ]);
   });
 
+  it.each([
+    '/host/calendar/x',
+    '/host/calendar/',
+    '/host/calendarx',
+    '/host/history/2026',
+  ])(
+    'refuse a preload of %s: a listed page is its exact path, nothing under or beside it',
+    async (path) => {
+      const { req, seen } = await tiny();
+      expect((await req.get(path).set('Sec-Purpose', 'prefetch')).status).toBe(
+        403,
+      );
+      expect(seen).toEqual([]);
+    },
+  );
+
   it('refuse a preload that is not a GET, even of a listed page', async () => {
     const { req, seen } = await tiny();
     const res = await req.post('/host/calendar').set('Sec-Purpose', 'prefetch');
@@ -204,6 +236,65 @@ describe('the host site, wired', () => {
     const sid = await signInWithDiscord(req);
     const res = await req.post('/host/logout').set('Cookie', sid);
     expect(res.status).toBe(403);
+    expect(res.headers['clear-site-data']).toBe('"prefetchCache"');
+  });
+
+  it.each([
+    '/host/login',
+    '/host/auth/discord/start',
+    '/host/auth/meetup/start',
+  ])(
+    'a preload of the public page %s is refused first: no cookie set, nothing read',
+    async (path) => {
+      const { req, cache } = await makeHostApp();
+      const read = vi.spyOn(cache, 'get');
+      const write = vi.spyOn(cache, 'set');
+      const res = await req.get(path).set('Sec-Purpose', 'prefetch');
+      expect(res.status).toBe(403);
+      expect(res.headers['set-cookie']).toBeUndefined();
+      expect(res.headers.location).toBeUndefined();
+      expect(read).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+      // The same address as an ordinary visit is served.
+      expect((await req.get(path)).status).not.toBe(403);
+    },
+  );
+
+  it('a real host page carries the rules on a computer and not on a phone', async () => {
+    const { req } = await makeHostApp({
+      pages: (router) => {
+        router.get('/', (_req, res) => {
+          hostPage(res, { title: 'Home', body: html`<p>x</p>` });
+        });
+      },
+    });
+    const sid = await signInWithDiscord(req);
+    const desktop = await req.get('/host').set('Cookie', sid);
+    expect(desktop.status).toBe(200);
+    expect(desktop.text.split('speculationrules')).toHaveLength(2);
+    const noHint = await req
+      .get('/host')
+      .set('Cookie', sid)
+      .set('Sec-CH-UA-Mobile', '?0');
+    expect(noHint.text).toContain('speculationrules');
+    const phone = await req
+      .get('/host')
+      .set('Cookie', sid)
+      .set('Sec-CH-UA-Mobile', '?1');
+    expect(phone.status).toBe(200);
+    expect(phone.text).not.toContain('speculationrules');
+  });
+
+  it('an answer that ends the session on a GET also drops preloaded pages', async () => {
+    const { req, cache } = await makeHostApp();
+    const sid = await signInWithDiscord(req);
+    // The session is gone on the server; the browser still holds the cookie.
+    [...cache.values.keys()]
+      .filter((k) => k.startsWith('host-session-'))
+      .forEach((k) => cache.values.delete(k));
+    const res = await req.get('/host/calendar').set('Cookie', sid);
+    expect(res.status).toBe(302);
+    expect(String(res.headers['set-cookie'])).toContain('Max-Age=0');
     expect(res.headers['clear-site-data']).toBe('"prefetchCache"');
   });
 

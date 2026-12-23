@@ -5,6 +5,7 @@ import { Logger } from 'tslog';
 import { tz } from '../../util/timezone.js';
 import { baseSecurityHeaders } from '../dashboardRouter.js';
 import { SafeHtml, SafeUrl, html } from '../html.js';
+import { mayPreload } from '../navPolish.js';
 import { HostNavKey, hostLayout } from './hostLayout.js';
 import { HOST_CSP_OPTIONS, hostLocals } from './hostRouter.js';
 
@@ -57,6 +58,7 @@ export function hostPage(
         showPath,
         current: page.current,
         homeCount: page.homeCount,
+        mayPreload: mayPreload(res.req),
         body: page.body,
         script: page.script,
         assets: page.assets,
