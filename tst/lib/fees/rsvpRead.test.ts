@@ -287,6 +287,37 @@ describe('eventRsvpReader', () => {
     expect(read.mock.calls.length).toBe(after);
   });
 
+  it('never keeps more than 200 live answers: the 201st on is served and not kept', async () => {
+    const { read, reader } = setup();
+    for (let i = 0; i < 300; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await reader(String(312000000 + i));
+    }
+    expect(read).toHaveBeenCalledTimes(300);
+    // Asked again inside the minute: exactly 200 are answered from what is
+    // kept, the first 200; each of the other 100 is read again.
+    for (let i = 0; i < 300; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await reader(String(312000000 + i));
+    }
+    expect(read).toHaveBeenCalledTimes(400);
+    expect(read.mock.calls.slice(300).map(([id]) => id)).toEqual(
+      Array.from({ length: 100 }, (_, i) => String(312000200 + i)),
+    );
+  });
+
+  it('a cancelled event is an answer like any other, and is kept', async () => {
+    const { read, reader } = setup();
+    read.mockResolvedValue(buildEventRsvps({ ...facts(), cancelled: true }));
+    const first = await reader('312000001');
+    expect(first.cancelled).toBe(true);
+    expect(first.going).toEqual([]);
+    expect(first.standingOf('5001')).toEqual({ status: 'none' });
+    expect(first.hostIds.length).toBeGreaterThan(0);
+    await reader('312000001');
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
   it('forgets old events instead of growing without bound', async () => {
     const { read, reader, advance } = setup();
     for (let i = 0; i < 600; i += 1) {

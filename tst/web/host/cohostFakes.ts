@@ -1,3 +1,4 @@
+import type { Response } from 'express';
 import { vi } from 'vitest';
 
 import type { VolunteerFacts } from '../../../src/lib/hostingPath/cohostRules.js';
@@ -23,6 +24,7 @@ import {
   registerCohostPages,
   upcomingAsCohost,
 } from '../../../src/web/host/cohostPages.js';
+import type { FeedbackOnHome } from '../../../src/web/host/feedbackPages.js';
 import { registerHostPages } from '../../../src/web/host/hostPages.js';
 import { pathCard, registerPathPages } from '../../../src/web/host/pathPage.js';
 import {
@@ -33,6 +35,11 @@ import {
 } from './hostHarness.js';
 
 // Tuesday 2026-12-01, 10:00 Pacific.
+type FeedbackWiring = (
+  res: Response,
+  query: unknown,
+) => Promise<FeedbackOnHome>;
+
 export const NOW = new Date('2026-12-01T18:00:00Z');
 const HOUR = 60 * 60 * 1000;
 export const inHours = (hours: number) =>
@@ -326,6 +333,8 @@ export async function cohostApp(
     deps?: Partial<CohostPageDeps>;
     /** Home without the co-host wiring, to compare with. */
     plainHome?: boolean;
+    /** What feedback adds to Home: the parts, or the wiring that reads them. */
+    feedback?: FeedbackOnHome | FeedbackWiring;
   } = {},
 ) {
   const { events = [event()], audience = true } = options;
@@ -387,6 +396,14 @@ export async function cohostApp(
           : {
               cohost: (res, hosting, query) =>
                 cohostHome(deps, res, hosting, query),
+            }),
+        ...(options.feedback === undefined
+          ? {}
+          : {
+              feedback: async (res: Response, query: unknown) => {
+                const given = options.feedback;
+                return typeof given === 'function' ? given(res, query) : given;
+              },
             }),
       });
       registerCohostPages(router, deps);

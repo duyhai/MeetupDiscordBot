@@ -27,10 +27,22 @@ export interface FeatureService {
   forget(): void;
 }
 
+export interface DecidingFeatureService extends FeatureService {
+  /**
+   * The same answer as `enabled`, but REJECTS when the flag cannot be read
+   * in time. For the few callers that must tell "no" from "cannot tell":
+   * one that ends a session on "no" must not end it on an outage.
+   */
+  decide(
+    key: FeatureKey,
+    who: { meetupMemberId: string; leadership: boolean },
+  ): Promise<boolean>;
+}
+
 export function featureService(
   store: () => Promise<Pick<PostgresFeatureFlagRepository, 'get' | 'isTester'>>,
   options: { now?: () => number; ttlMs?: number; deadlineMs?: number } = {},
-): FeatureService {
+): DecidingFeatureService {
   const now = options.now ?? Date.now;
   const ttlMs = options.ttlMs ?? FLAG_TTL_MS;
   const deadlineMs = options.deadlineMs ?? FLAG_DEADLINE_MS;
@@ -59,27 +71,33 @@ export function featureService(
     return entry.flag;
   }
 
-  return {
-    async enabled(key, who) {
-      // Not built: nobody, at any stored stage, and the store is not asked
-      // (the testers list below must not let anyone in either).
-      if (!isBuilt(key)) {
-        return false;
+  const decide: DecidingFeatureService['decide'] = (key, who) => {
+    // Not built: nobody, at any stored stage, and the store is not asked
+    // (the testers list below must not let anyone in either). An answer,
+    // not an outage: it holds whether or not the flag can be read.
+    if (!isBuilt(key)) {
+      return Promise.resolve(false);
+    }
+    return withDeadline(deadlineMs, async () => {
+      const flag = await flagOf(key);
+      if (isInAudience(key, flag, { ...who, betaTester: false })) {
+        return true;
       }
+      // The list is asked only when it decides, so someone already in
+      // does not lose the feature when that read fails.
+      return (
+        !who.leadership &&
+        (flag.stage === 'beta' || flag.stage === 'percent') &&
+        (await (await store()).isTester(who.meetupMemberId))
+      );
+    });
+  };
+
+  return {
+    decide,
+    async enabled(key, who) {
       try {
-        return await withDeadline(deadlineMs, async () => {
-          const flag = await flagOf(key);
-          if (isInAudience(key, flag, { ...who, betaTester: false })) {
-            return true;
-          }
-          // The list is asked only when it decides, so someone already in
-          // does not lose the feature when that read fails.
-          return (
-            !who.leadership &&
-            (flag.stage === 'beta' || flag.stage === 'percent') &&
-            (await (await store()).isTester(who.meetupMemberId))
-          );
-        });
+        return await decide(key, who);
       } catch (error: unknown) {
         logger.warn(
           `Feature ${key} hidden, its flag could not be read: ${error instanceof Error ? error.name : 'Error'}`,
@@ -98,6 +116,6 @@ const production = featureService(() =>
 );
 
 /** The one service both sites share, so forget() reaches every reader in the process. */
-export function productionFeatures(): FeatureService {
+export function productionFeatures(): DecidingFeatureService {
   return production;
 }

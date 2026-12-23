@@ -136,6 +136,9 @@ describe('a linked member who is not a host', () => {
       '/link/discord',
       '/verify/finish',
       '/logout',
+      '/pay/said',
+      '/pay/unsay',
+      '/recheck',
     ]);
   });
 

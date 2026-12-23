@@ -17,6 +17,7 @@ type Store = Pick<
   | 'get'
   | 'answer'
   | 'about'
+  | 'answeredSince'
   | 'askAgain'
   | 'progressOf'
   | 'notesFor'
@@ -123,6 +124,18 @@ export function memoryFeedbackStore(
       a.answeredAt = now;
       a.version += 1;
       return 'saved';
+    },
+    answeredSince: async (since) => {
+      const found: { aboutId: string; askedId: string; answeredAt: Date }[] =
+        [];
+      rows.forEach(({ aboutId, askedId, answeredAt }) => {
+        if (answeredAt !== null && answeredAt.getTime() > since.getTime()) {
+          found.push({ aboutId, askedId, answeredAt });
+        }
+      });
+      return found.sort(
+        (x, y) => y.answeredAt.getTime() - x.answeredAt.getTime(),
+      );
     },
     about: async (memberIds) =>
       rows
