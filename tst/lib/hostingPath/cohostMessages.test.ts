@@ -7,7 +7,8 @@ import {
 } from '../../../src/lib/hostingPath/cohostMessages.js';
 
 const LINK = 'https://example.org/host/path/cohost/request?id=7';
-const EVENT = { title: 'Sample dinner' };
+const EVENT = { id: '1', title: 'Sample dinner' };
+const ACTOR = '900';
 
 function setup(over: Pick<Partial<CohostMessageDeps>, 'firstInAWhile'> = {}) {
   const taken = new Set<string>();
@@ -33,7 +34,7 @@ function setup(over: Pick<Partial<CohostMessageDeps>, 'firstInAWhile'> = {}) {
 describe('tellCohosts', () => {
   it('names the event and links to the request', async () => {
     const { deps, sent } = setup();
-    await tellCohosts(deps, 'volunteered', EVENT, LINK, ['1', '2', '1']);
+    await tellCohosts(deps, 'volunteered', EVENT, LINK, ['1', '2', '1'], ACTOR);
     const text = `Someone volunteered to co-host "Sample dinner". See their request: ${LINK}`;
     expect(sent).toEqual([
       { to: 'd1', text },
@@ -54,7 +55,7 @@ describe('tellCohosts', () => {
     const { deps, sent } = setup();
     await Promise.all(
       Object.keys(kinds).map((news) =>
-        tellCohosts(deps, news as CohostNews, EVENT, LINK, ['1']),
+        tellCohosts(deps, news as CohostNews, EVENT, LINK, ['1'], ACTOR),
       ),
     );
     expect(new Set(sent.map((s) => s.text)).size).toBe(7);
@@ -67,7 +68,14 @@ describe('tellCohosts', () => {
   it('escapes Markdown and mentions in the title, on one line', async () => {
     const { deps, sent } = setup();
     const title = '**Free**\n[x](http://e) @everyone <@&123456789012345678>';
-    await tellCohosts(deps, 'accepted', { title }, LINK, ['1']);
+    await tellCohosts(
+      deps,
+      'accepted',
+      { ...EVENT, title },
+      LINK,
+      ['1'],
+      ACTOR,
+    );
     const { text } = sent[0];
     expect(text).toContain('\\*\\*Free\\*\\* \\[x]');
     expect(text).not.toMatch(/@everyone|<@&\d/);
@@ -86,31 +94,58 @@ describe('tellCohosts', () => {
       throw new Error('Cannot send messages to d3');
     });
     await expect(
-      tellCohosts(deps, 'withdrawn', EVENT, LINK, ['1', '2', '3', '4']),
+      tellCohosts(deps, 'withdrawn', EVENT, LINK, ['1', '2', '3', '4'], ACTOR),
     ).resolves.toBeUndefined();
     expect(sent.map((s) => s.to)).toEqual(['d4']);
   });
 
-  it('five comments in a minute send one message, per person and request', async () => {
+  it.each(['volunteered', 'withdrawn', 'commented'] as const)(
+    '%s in a loop sends each person one message, whatever the request',
+    async (news) => {
+      const { deps, sent } = setup();
+      for (let i = 0; i < 5; i += 1) {
+        // Volunteering again makes a new request, so a new link.
+        // eslint-disable-next-line no-await-in-loop -- one after another
+        await tellCohosts(deps, news, EVENT, LINK + i, ['1', '2'], ACTOR);
+      }
+      expect(sent.map((s) => s.to)).toEqual(['d1', 'd2']);
+      // Another event, or someone else acting, is other news.
+      await tellCohosts(deps, news, { ...EVENT, id: '2' }, LINK, ['1'], ACTOR);
+      await tellCohosts(deps, news, EVENT, LINK, ['1'], '901');
+      expect(sent).toHaveLength(4);
+    },
+  );
+
+  it('one kind does not hold back another, and answers are never held back', async () => {
     const { deps, sent } = setup();
-    for (let i = 0; i < 5; i += 1) {
+    const kinds: CohostNews[] = [
+      'volunteered',
+      'withdrawn',
+      'commented',
+      'accepted',
+      'accepted',
+      'declined',
+      'declined',
+      'removed',
+      'removed',
+      'stepped-down',
+      'stepped-down',
+    ];
+    for (const news of kinds) {
       // eslint-disable-next-line no-await-in-loop -- one after another
-      await tellCohosts(deps, 'commented', EVENT, LINK, ['1', '2']);
+      await tellCohosts(deps, news, EVENT, LINK, ['1'], ACTOR);
     }
-    expect(sent.map((s) => s.to)).toEqual(['d1', 'd2']);
-    await tellCohosts(deps, 'commented', EVENT, `${LINK}0`, ['1']);
-    // Anything but a comment is never held back.
-    await tellCohosts(deps, 'accepted', EVENT, LINK, ['1']);
-    expect(sent).toHaveLength(4);
+    expect(sent).toHaveLength(kinds.length);
   });
 
-  it('a comment is not sent when it cannot tell if one was sent already', async () => {
+  it('is not sent when it cannot tell if one was sent already', async () => {
     const { deps, sent } = setup({
       firstInAWhile: async () => {
         throw new Error('redis down');
       },
     });
-    await tellCohosts(deps, 'commented', EVENT, LINK, ['1']);
+    await tellCohosts(deps, 'commented', EVENT, LINK, ['1'], ACTOR);
+    await tellCohosts(deps, 'volunteered', EVENT, LINK, ['1'], ACTOR);
     expect(sent).toEqual([]);
   });
 });

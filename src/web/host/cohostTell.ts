@@ -62,7 +62,13 @@ export function announceNews(
       ...(readers.hosts ? await hostsToTell(deps, event) : []),
     ].filter((id) => id !== actor);
     if (to.length > 0) {
-      await deps.tell(news, { title: event.title }, request.id, to);
+      await deps.tell(
+        news,
+        { id: event.id, title: event.title },
+        request.id,
+        to,
+        actor,
+      );
     }
   };
   run().catch((error: unknown) => {

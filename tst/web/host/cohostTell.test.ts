@@ -46,8 +46,9 @@ async function told({ tell }: App) {
   });
   expect(tell).toHaveBeenCalledTimes(1);
   expect(JSON.stringify(tell.mock.calls)).not.toContain('secret');
-  const [news, { title }, id, to] = tell.mock.calls[0];
-  expect(title).toBe('Sample dinner');
+  const [news, on, id, to, actor] = tell.mock.calls[0];
+  expect(on).toEqual({ id: '1', title: 'Sample dinner' });
+  expect(actor).toBe(ME);
   return [news, id, to];
 }
 

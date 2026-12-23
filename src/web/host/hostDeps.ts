@@ -205,13 +205,14 @@ export function cohostPageDeps(events: HostEventsDeps): CohostPageDeps {
       ...productionHostChanges(() => discordClient),
       requestUrl,
     },
-    tell: (news, event, requestId, toMemberIds) =>
+    tell: (news, event, requestId, toMemberIds, actorId) =>
       tellCohosts(
         productionCohostMessages(() => discordClient),
         news,
         event,
         requestUrl(requestId),
         toMemberIds,
+        actorId,
       ),
     upcoming: () => events.fetchGroupEvents({ status: ['ACTIVE'] }),
     facts: (memberId, isHost) =>

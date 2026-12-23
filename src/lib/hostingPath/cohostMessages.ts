@@ -22,6 +22,13 @@ export interface CohostMessageDeps {
   firstInAWhile: (key: string) => Promise<boolean>;
 }
 
+/** What one person can do over and over: once in a while is enough. */
+const HELD_BACK: ReadonlySet<CohostNews> = new Set<CohostNews>([
+  'volunteered',
+  'withdrawn',
+  'commented',
+]);
+
 /** The event and the link, nothing more: never a note, a comment or a name. */
 const TEXTS: Record<CohostNews, (event: string, link: string) => string> = {
   volunteered: (event, link) =>
@@ -47,15 +54,17 @@ const quoted = (title: string) =>
 /**
  * A direct message to each of these members. Never throws and never holds
  * up the page: a closed inbox or no linked Discord is only logged, without
- * ids. Comments: one message per person and request every 10 minutes, and
- * none when that cannot be told.
+ * ids. HELD_BACK news: one message every 10 minutes per reader, event,
+ * person acting and kind, and none when that cannot be told. Not per
+ * request: volunteering again makes a new one.
  */
 export async function tellCohosts(
   deps: CohostMessageDeps,
   news: CohostNews,
-  event: { title: string },
+  event: { id: string; title: string },
   requestUrl: string,
   toMemberIds: string[],
+  actorId: string,
 ): Promise<void> {
   const text = TEXTS[news](quoted(event.title), requestUrl);
   await Promise.all(
@@ -67,8 +76,10 @@ export async function tellCohosts(
           return;
         }
         if (
-          news === 'commented' &&
-          !(await deps.firstInAWhile(`${discordId}-${requestUrl}`))
+          HELD_BACK.has(news) &&
+          !(await deps.firstInAWhile(
+            `${news}-${event.id}-${actorId}-${discordId}`,
+          ))
         ) {
           return;
         }
