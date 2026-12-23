@@ -589,6 +589,7 @@ table.stack tr.offer-row td::before{content:none}
 form.cohost-spots{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s2);align-items:center;margin:var(--s2) 0 0}
 form.cohost-spots>span{flex:1 0 100%}
 form.cohost-spots button{gap:0}
+table.upcoming+p{margin-top:var(--s3)}
 p.cohost-full{margin:var(--s2) 0 0}
 .request-comments{margin:var(--s5) 0 var(--s4)}
 .request-actions{margin:var(--s5) 0 var(--s4);padding-top:var(--s4);border-top:1px solid var(--line)}

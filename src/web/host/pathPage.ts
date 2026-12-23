@@ -177,8 +177,8 @@ function stepBadge(
   return step === current ? NOW : LATER;
 }
 
-/** The open events under the co-host step; `open` undefined: could not be read. */
-function openEventsNote(open: number | undefined): SafeHtml {
+/** The link to the open events, with their number; `open` undefined: could not be read. */
+export function openEventsNote(open: number | undefined): SafeHtml {
   if (open === 0) {
     return html`<span class="muted">No events need a co-host right now</span>`;
   }

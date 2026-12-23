@@ -24,13 +24,17 @@ import {
   requestLink,
   storeUnavailable,
 } from './cohostKit.js';
+import { openEventCount } from './cohostList.js';
 import { requestViewer, statusOf } from './cohostRequest.js';
 import { dateLabel, hostPage, unavailable } from './hostPageKit.js';
 import { hostLocals } from './hostRouter.js';
 import { HOST_BASE } from './hostSession.js';
+import { openEventsNote } from './pathPage.js';
 
 /** What co-hosting adds to Home. */
 export interface CohostHome {
+  /** For a host, the link to the events that need a co-host. A member has it in their path. */
+  open: SafeHtml | '';
   /** The result of the last change, by the list of events. */
   notice: SafeHtml | '';
   /** The setting of one of their events, for that event's own row. */
@@ -185,6 +189,17 @@ async function ownRequestsCard(
   );
 }
 
+const openEventsLine = async (deps: CohostPageDeps): Promise<SafeHtml> =>
+  html`<p>
+    ${openEventsNote(
+      await readOrUndefined(
+        'open events',
+        async () => openEventCount(deps),
+        deps.deadlineMs,
+      ),
+    )}
+  </p>`;
+
 /** What Home shows about co-hosting; undefined outside the audience. */
 export async function cohostHome(
   deps: CohostPageDeps,
@@ -198,7 +213,7 @@ export async function cohostHome(
   }
   const now = deps.now();
   const ids = hosting.map((e) => e.id);
-  const [data, own] = await Promise.all([
+  const [data, own, open] = await Promise.all([
     readOrUndefined(
       'co-host settings',
       async () => {
@@ -212,6 +227,7 @@ export async function cohostHome(
       deps.deadlineMs,
     ),
     ownRequestsCard(deps, session.userId),
+    session.role === 'host' ? openEventsLine(deps) : ('' as const),
   ]);
   const waiting = (data?.requests ?? []).flatMap((request) => {
     const event = hosting.find((e) => e.id === request.eventId);
@@ -237,6 +253,7 @@ export async function cohostHome(
         </p>`
       : '';
   return {
+    open,
     cards: html`${requestsCard('People who want to co-host with you', waiting, now)}${own}`,
     notice: html`${homeNotice((query as Record<string, unknown>).cohosts)}${settingsNote}`,
     setting: (event) => {

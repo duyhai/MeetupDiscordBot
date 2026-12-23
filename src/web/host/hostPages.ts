@@ -10,6 +10,7 @@ import {
 } from '../../lib/hosts/eventTypes.js';
 import {
   CalendarDay,
+  HOST_EVENTS_TTL_MS,
   HostEvent,
   HostEventsDeps,
   attendanceUrl,
@@ -312,6 +313,7 @@ function homeBody(
           >Your Wrapped</a
         >
       </div>
+      ${extra.cohost?.open ?? ''}
     </div>
     ${requestsCard(requests)}${extra.cohost?.cards ?? ''}
     <div class="card">
@@ -356,6 +358,10 @@ function homeBody(
                 </tbody>
               </table>`
       }
+      <p class="muted">
+        New events can take up to ${HOST_EVENTS_TTL_MS / 60_000} minutes to show
+        up here.
+      </p>
     </div>
     <div class="card">
       <h2>Picking a day</h2>
