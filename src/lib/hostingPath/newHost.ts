@@ -127,3 +127,24 @@ export function newHostReader(deps: {
     return { ...read, names: names ?? new Map<string, string>() };
   };
 }
+
+/**
+ * One member, for the Discord warning: 'off' while the feature is off.
+ * Rejects whenever newHostReader does, and when the answer has no record
+ * for them: never "not new" from a read that failed.
+ */
+export function newHostCheck(
+  read: (memberIds: string[]) => Promise<NewHosts | undefined>,
+): (memberId: string) => Promise<'new' | 'not-new' | 'off'> {
+  return async (memberId) => {
+    const found = await read([memberId]);
+    if (found === undefined) {
+      return 'off';
+    }
+    const record = found.records.get(memberId);
+    if (record === undefined) {
+      throw new Error('no hosting record');
+    }
+    return record.newHost ? 'new' : 'not-new';
+  };
+}

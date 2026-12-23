@@ -157,14 +157,16 @@ it('on Home the co-host setting is right under its event', async () => {
     ],
   });
   const { text } = await get('');
-  const rows = (/<tbody>([\s\S]*?)<\/tbody>/.exec(text)?.[1] ?? '')
-    .split('<tr')
+  const cards = (/<ul class="evlist">([\s\S]*?)<\/ul>/.exec(text)?.[1] ?? '')
+    .split('<li class="ev">')
     .slice(1);
-  // Two events with a strip under each, and one that is too close to open.
-  expect(rows).toHaveLength(5);
-  const under = (title: string) =>
-    rows[rows.findIndex((row) => row.includes(`>${title}<`)) + 1];
-  expect(under('Sample dinner')).toContain('/host/events/1/cohosts');
-  expect(under('Sample walk')).toContain('/host/events/2/cohosts');
-  expect(under('Sample soon')).not.toContain('class="cohost-row"');
+  // Three events, each one card; the setting sits inside its own event's card.
+  expect(cards).toHaveLength(3);
+  const card = (title: string) =>
+    cards.find((c) => c.includes(`>${title}<`)) ?? '';
+  expect(card('Sample dinner')).toContain('/host/events/1/cohosts');
+  expect(card('Sample dinner')).not.toContain('/host/events/2/cohosts');
+  expect(card('Sample walk')).toContain('/host/events/2/cohosts');
+  // Too close to its start to open: no form.
+  expect(card('Sample soon')).not.toContain('/host/events/3/cohosts');
 });

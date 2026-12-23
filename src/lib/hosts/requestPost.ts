@@ -23,6 +23,15 @@ const REQUEST_ID = '([1-9][0-9]{0,17})';
 export const REQUEST_ID_ONLY = new RegExp(`^${REQUEST_ID}$`);
 export const APPROVE_ID = (id: string) => `request-approve:${id}`;
 export const DENY_ID = (id: string) => `request-deny:${id}`;
+/**
+ * Approve anyway, on the private warning about a new host. It carries the
+ * version the warning was made for: a request changed since is stale.
+ */
+export const APPROVE_ANYWAY_ID = (id: string, version: number) =>
+  `request-approve-anyway:${id}:${version}`;
+export const APPROVE_ANYWAY_ID_PATTERN = new RegExp(
+  `^request-approve-anyway:${REQUEST_ID}:([1-9][0-9]{0,8})$`,
+);
 export const APPROVE_ID_PATTERN = new RegExp(`^request-approve:${REQUEST_ID}$`);
 export const DENY_ID_PATTERN = new RegExp(`^request-deny:${REQUEST_ID}$`);
 

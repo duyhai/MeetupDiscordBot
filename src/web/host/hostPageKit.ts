@@ -31,6 +31,8 @@ export function hostPage(
   page: {
     title: string;
     current?: HostNavKey;
+    /** On Home: how many things wait for the host. */
+    homeCount?: number;
     body: SafeHtml;
     status?: number;
     /** staticRaw constants run after the page loads, each its own script. */
@@ -55,6 +57,7 @@ export function hostPage(
         user: session,
         showPath,
         current: page.current,
+        homeCount: page.homeCount,
         mayPreload: mayPreload(res.req),
         body: page.body,
         script: page.script,
@@ -82,6 +85,18 @@ export function unavailable(res: Response, error: unknown) {
 }
 
 export const dayLabel = (day: string) => dayjs(day).format('ddd, MMM D');
+/** The date tile's weekday and time, on a line each: "10 AM", or "10:30 AM" off the hour. */
+export const tileTime = (dateTime: string) => {
+  const at = tz(dayjs(dateTime));
+  return {
+    weekday: at.format('ddd'),
+    time: at.format(at.minute() === 0 ? 'h A' : 'h:mm A'),
+  };
+};
+export const tileDay = (dateTime: string) => {
+  const at = tz(dayjs(dateTime));
+  return { month: at.format('MMM'), day: at.format('D') };
+};
 export const timeLabel = (dateTime: string) =>
   tz(dayjs(dateTime)).format('h:mm A');
 export const dateLabel = (dateTime: string) =>

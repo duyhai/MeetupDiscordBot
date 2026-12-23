@@ -15,7 +15,7 @@ import type {
   CohostRequest,
   Opening,
 } from '../../lib/repositories/postgresCohostRepository.js';
-import { SafeHtml, html, localUrl, memberText } from '../html.js';
+import { SafeHtml, SafeUrl, html, localUrl, memberText } from '../html.js';
 import {
   CohostPageDeps,
   field,
@@ -44,6 +44,21 @@ export interface CohostHome {
   strip: (event: HostEvent) => SafeHtml | '';
   /** The requests they made themselves. */
   cards: SafeHtml | '';
+  /** What waits for this host's answer, oldest first: one row each in "Needs you". */
+  needs: CohostNeed[];
+}
+
+/** One co-host request that waits for this host. */
+export interface CohostNeed {
+  href: SafeUrl;
+  memberName: string;
+  event: HostEvent;
+  /**
+   * What is waiting: a new request to answer, or a change someone already
+   * agreed to that did not finish (adding them, or their leaving).
+   */
+  kind: 'request' | 'adding' | 'leaving';
+  askedAt: Date;
 }
 
 /** `?cohosts=` after a change; max-N carries the number allowed. */
@@ -96,6 +111,8 @@ function spotsForm(
   opening: Opening | undefined,
   requests: CohostRequest[],
   csrfToken: string,
+  /** A notice above asked the host to check the setting: show it. */
+  open: boolean,
 ): SafeHtml {
   const max = maxSpots(event, requests);
   if (max === 0) {
@@ -111,6 +128,19 @@ function spotsForm(
       ? html`<option value="${n}" selected>${label}</option>`
       : html`<option value="${n}">${label}</option>`;
   });
+  const fold = html`<summary>
+      ${spots === 0 ? 'Open spots' : 'Change spots'}<span class="sr-only">
+        for ${event.title}</span
+      >
+    </summary>
+    <div class="spots-fields">
+      <select name="spots" aria-label="Co-host spots for ${event.title}">
+        ${options}
+      </select>
+      <button type="submit" class="ghost">
+        Save<span class="sr-only"> co-host spots for ${event.title}</span>
+      </button>
+    </div>`;
   return html`<form
     class="cohost-spots"
     method="post"
@@ -119,18 +149,25 @@ function spotsForm(
     <input type="hidden" name="_csrf" value="${csrfToken}" />
     <input type="hidden" name="version" value="${opening?.version ?? 0}" />
     <span>${openingState(event, opening, requests)}</span>
-    <select name="spots" aria-label="Co-host spots for ${event.title}">
-      ${options}
-    </select>
-    <button type="submit" class="ghost">
-      Save<span class="sr-only"> co-host spots for ${event.title}</span>
-    </button>
+    ${
+      open
+        ? html`<details class="spots-edit" open>${fold}</details>`
+        : html`<details class="spots-edit">${fold}</details>`
+    }
   </form>`;
 }
 
 /** On the way out as a co-host, and a host has to finish it. */
 const onTheWayOut = (request: CohostRequest) =>
   isLeaving(request) || request.status === 'removing';
+
+/** Only a pending request is a question; the rest were answered and got stuck. */
+function needKind(request: CohostRequest): CohostNeed['kind'] {
+  if (onTheWayOut(request)) {
+    return 'leaving';
+  }
+  return request.status === 'pending' ? 'request' : 'adding';
+}
 
 /** Who co-hosts through the site, and who is waiting for the hosts. */
 function peopleOf(
@@ -153,33 +190,18 @@ function peopleOf(
           Co-hosts added here:
           ${accepted.map((r, i) => html`${i === 0 ? '' : ', '}${person(r)}`)}
         </p>`
-  }${waiting.map(
-    (request) =>
-      html`<p>
-        ${person(request)}
-        ${onTheWayOut(request) ? 'is leaving as a co-host' : 'wants to co-host'}
-        ${statusOf(request, false, isStuck(request, now)).badge}
-      </p>`,
-  )}`;
-}
-
-/** The greeting's line about the people in the strips; '' for nobody. */
-function waitingLine(waiting: CohostRequest[]): SafeHtml | '' {
-  const people = new Set(
-    waiting.filter((r) => !onTheWayOut(r)).map((r) => r.meetupMemberId),
-  ).size;
-  const leaving = waiting.filter(onTheWayOut).length;
-  const said = [
-    people > 0
-      ? `${plural(people, 'person wants', 'people want')} to co-host with you`
-      : '',
-    leaving > 0
-      ? `${plural(leaving, 'co-host change', 'co-host changes')} did not finish`
-      : '',
-  ].filter(Boolean);
-  return said.length === 0
-    ? ''
-    : html`<a href="#hosting">${said.join(', and ')}</a>`;
+  }${waiting.map((request) => {
+    const kind = needKind(request);
+    // The same words as "Needs you" on top, so the two never disagree.
+    if (kind === 'adding') {
+      return html`<p>Adding ${person(request)} as a co-host did not finish</p>`;
+    }
+    return html`<p>
+      ${person(request)}
+      ${kind === 'leaving' ? 'is leaving as a co-host' : 'wants to co-host'}
+      ${statusOf(request, false, isStuck(request, now)).badge}
+    </p>`;
+  })}`;
 }
 
 /** Their own requests; nothing when there are none. */
@@ -304,15 +326,22 @@ export async function cohostHome(
           with you.
         </p>`
       : '';
-  const line = waitingLine(waiting);
-  // Two links that read alike, so each says which events it is about.
-  const greeting =
-    line === ''
-      ? html`<p>${open}</p>`
-      : html`<p>Your events: ${line}</p>
-          <p>All our events: ${open}</p>`;
+  const code = (query as Record<string, unknown>).cohosts;
+  // These two notices say "check it below": the select must be on show.
+  const check = code === 'stale' || code === 'invalid';
+  const needs = waiting
+    .map((request): CohostNeed => ({
+      href: requestLink(request.id),
+      memberName: request.memberName,
+      // waiting keeps only requests whose event is in hosting.
+      event: hosting.find((e) => e.id === request.eventId),
+      kind: needKind(request),
+      askedAt: request.createdAt,
+    }))
+    .sort((a, b) => a.askedAt.getTime() - b.askedAt.getTime());
   return {
-    greeting: session.role === 'host' ? greeting : '',
+    greeting: session.role === 'host' ? html`<p>${open}</p>` : '',
+    needs: session.role === 'host' ? needs : [],
     cards: own,
     notice: html`${homeNotice((query as Record<string, unknown>).cohosts)}${settingsNote}`,
     strip: (event) => {
@@ -322,7 +351,7 @@ export async function cohostHome(
       const opening = data.openings.get(event.id);
       // Too late to change the spots does not mean too late to answer.
       const setting = canOpen(event)
-        ? spotsForm(event, opening, data.requests, session.csrfToken)
+        ? spotsForm(event, opening, data.requests, session.csrfToken, check)
         : '';
       const ofEvent = (r: CohostRequest) => r.eventId === event.id;
       const accepted = data.requests.filter(
