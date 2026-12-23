@@ -6,24 +6,27 @@
  */
 import { SafeHtml, html } from '../html.js';
 
-/** A red "m" tile, after Meetup's mark: the link it is in names Meetup. */
-export const MEETUP_MARK = html`<svg
-  class="icon meetup-mark"
+/**
+ * A box with an arrow leaving it, the usual "opens another site". Drawn in
+ * the text colour, so it follows every style and dark mode. The link it is
+ * in names where it goes.
+ */
+export const EXTERNAL_ICON = html`<svg
+  class="icon"
   viewBox="0 0 24 24"
   width="20"
   height="20"
   aria-hidden="true"
   focusable="false"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
 >
-  <rect x="1" y="1" width="22" height="22" rx="6" fill="#ed1c40" />
-  <path
-    d="M7.5 16.5v-5a2.25 2.25 0 0 1 4.5 0v5m0-5a2.25 2.25 0 0 1 4.5 0v5"
-    fill="none"
-    stroke="#fff"
-    stroke-width="2.2"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-  />
+  <path d="M14 4h6v6" />
+  <path d="M20 4 11 13" />
+  <path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" />
 </svg>`;
 
 /** Two sheets of paper, the usual "copy". Drawn in the text colour. */

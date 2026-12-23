@@ -415,7 +415,7 @@ dl.stats.retention{margin-bottom:var(--s2)}
 @media (max-width:640px){dl.stats.retention{grid-template-columns:minmax(0,1fr)}}
 .actions{display:flex;flex-wrap:wrap;gap:var(--s2);align-items:flex-start;margin:var(--s3) 0}
 .actions form{margin:0}
-/* A table row's actions on one line: icon-only links (the Meetup mark, copy) beside the one worded button. */
+/* A table row's actions on one line: icon-only links (leaves-this-site, copy) beside the one worded button. */
 .actions.row{align-items:center;margin:0}
 @media (min-width:640px){.actions.one-line{flex-wrap:nowrap}
 .actions.one-line>*{white-space:nowrap}}
