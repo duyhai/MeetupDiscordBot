@@ -30,6 +30,7 @@ import {
   ChangeHostsDeps,
   cohostWritesFromEnv,
 } from '../../lib/hostingPath/changeHosts.js';
+import type { CohostMessageDeps } from '../../lib/hostingPath/cohostMessages.js';
 import { hostsInput, toLiveEvent } from '../../lib/hostingPath/liveEvent.js';
 import { HostEventsDeps, hostedEvents } from '../../lib/hosts/hostEvents.js';
 import { PostgresEventAnnouncementRepository } from '../../lib/repositories/postgresEventAnnouncementRepository.js';
@@ -71,6 +72,7 @@ import { PostgresCohostRepository } from '../../lib/repositories/postgresCohostR
 import { PostgresMemberRepository } from '../../lib/repositories/postgresMemberRepository.js';
 import { PostgresPromotedHostRepository } from '../../lib/repositories/postgresPromotedHostRepository.js';
 import { ApplicationCache } from '../../util/cache.js';
+import { ApplicationMemberRepository } from '../../util/memberRepository.js';
 import { getRandomTip } from '../../util/tips.js';
 import { dashboardOrigin } from '../dashboardDeps.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
@@ -402,6 +404,33 @@ export function productionHostChanges(
     },
     writesAllowed: (eventId) => cohostWritesFromEnv(process.env)(eventId),
     alert: alertVia(getClient),
+  };
+}
+
+/** Direct messages about co-host requests, in production. They ping nobody. */
+export function productionCohostMessages(
+  getClient: () => Client | undefined,
+): CohostMessageDeps {
+  return {
+    discordIdFor: async (meetupId) =>
+      (await (await ApplicationMemberRepository()).findByMeetupId(meetupId))
+        ?.discordUserId,
+    send: async (discordId, content) => {
+      const client = getClient();
+      if (!client) {
+        throw new Error('Discord client is not ready');
+      }
+      return client.users.send(discordId, {
+        content,
+        allowedMentions: { parse: [] },
+      });
+    },
+    firstInAWhile: async (key) =>
+      (await ApplicationCache()).exclusive_set(
+        `cohost-message-${key}`,
+        '1',
+        10 * 60,
+      ),
   };
 }
 

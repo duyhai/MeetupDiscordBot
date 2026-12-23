@@ -6,6 +6,7 @@ import {
   acceptVolunteer,
   removeCohost,
 } from '../../lib/hostingPath/changeHosts.js';
+import type { CohostNews } from '../../lib/hostingPath/cohostMessages.js';
 import type { LiveEvent } from '../../lib/hostingPath/liveEvent.js';
 import type {
   CohostRequest,
@@ -22,6 +23,7 @@ import {
 } from './cohostKit.js';
 import { loadRequest, requestPage } from './cohostRequest.js';
 import type { ChangeAction } from './cohostResults.js';
+import { announceNews } from './cohostTell.js';
 import { hostPage } from './hostPageKit.js';
 import { hostLocals } from './hostRouter.js';
 
@@ -89,6 +91,15 @@ export async function decline(
     storeUnavailable(res, error);
     return;
   }
+  if (closed) {
+    announceNews(
+      deps,
+      'declined',
+      request,
+      loaded.event,
+      hostLocals(res).session.userId,
+    );
+  }
   toRequest(res, request.id, closed ? 'declined' : 'answered');
 }
 
@@ -104,6 +115,13 @@ const STARTS_FROM: Record<ChangeAction, readonly CohostStatus[]> = {
   retry: ['needs_hand', 'accepting'],
   remove: ['accepted', 'removing'],
   'step-down': ['accepted', 'removing'],
+};
+
+const NEWS: Record<ChangeAction, CohostNews> = {
+  accept: 'accepted',
+  retry: 'accepted',
+  remove: 'removed',
+  'step-down': 'stepped-down',
 };
 
 /**
@@ -182,7 +200,12 @@ export async function changeHosts(
       resolve('slow');
     }, deps.deadlineMs ?? CHANGE_DEADLINE_MS);
   });
-  const run = change();
+  const run = change().then((code) => {
+    if (code === 'done') {
+      announceNews(deps, NEWS[action], request, loaded.event, actor);
+    }
+    return code;
+  });
   // Still handled, and logged, if it fails after the page stopped waiting.
   run.catch((error: unknown) => {
     if (answered) {
@@ -231,6 +254,15 @@ export async function withdraw(
     storeUnavailable(res, error);
     return;
   }
+  if (closed) {
+    announceNews(
+      deps,
+      'withdrawn',
+      loaded.request,
+      loaded.event,
+      meetupMemberId,
+    );
+  }
   toRequest(res, id, closed ? 'withdrawn' : 'answered');
 }
 
@@ -263,5 +295,6 @@ export async function comment(
     storeUnavailable(res, error);
     return;
   }
+  announceNews(deps, 'commented', loaded.request, loaded.event, session.userId);
   toRequest(res, id, 'commented');
 }

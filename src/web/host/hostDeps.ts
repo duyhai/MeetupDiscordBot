@@ -55,6 +55,7 @@ import {
   hostedCounts,
   volunteerFacts,
 } from '../../lib/hostingPath/cohostFacts.js';
+import { tellCohosts } from '../../lib/hostingPath/cohostMessages.js';
 import { PostgresBanRepository } from '../../lib/repositories/postgresBanRepository.js';
 import { PostgresCohostRepository } from '../../lib/repositories/postgresCohostRepository.js';
 import { PostgresSuspensionRepository } from '../../lib/repositories/postgresSuspensionRepository.js';
@@ -83,6 +84,7 @@ import {
   hostResolveDeps,
   postRequestToChannel,
   productionAnnouncer,
+  productionCohostMessages,
   productionHostChanges,
   productionPublisher,
   productionRequestPostDeps,
@@ -191,14 +193,26 @@ export function pathPageDeps(cohost: CohostPageDeps): PathPageDeps {
   };
 }
 
+/** A request's page, for a message or an alert. */
+const requestUrl = (id: string) =>
+  `${dashboardOrigin()}${requestLink(id).href}`;
+
 /** Co-hosting's production wiring. `events` is Home's: one shared 5-minute cache. */
 export function cohostPageDeps(events: HostEventsDeps): CohostPageDeps {
   return {
     store: () => PostgresCohostRepository.instance(),
     hosts: {
       ...productionHostChanges(() => discordClient),
-      requestUrl: (id) => `${dashboardOrigin()}${requestLink(id).href}`,
+      requestUrl,
     },
+    tell: (news, event, requestId, toMemberIds) =>
+      tellCohosts(
+        productionCohostMessages(() => discordClient),
+        news,
+        event,
+        requestUrl(requestId),
+        toMemberIds,
+      ),
     upcoming: () => events.fetchGroupEvents({ status: ['ACTIVE'] }),
     facts: (memberId, isHost) =>
       volunteerFacts(

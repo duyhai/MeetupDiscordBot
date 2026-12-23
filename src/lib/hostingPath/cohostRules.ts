@@ -25,6 +25,10 @@ const USES_A_SPOT: ReadonlySet<CohostStatus> = new Set<CohostStatus>([
   'removing',
 ]);
 
+/** Taken on here as a co-host, or about to be. */
+export const isTakenOn = (request: CohostRequest): boolean =>
+  USES_A_SPOT.has(request.status);
+
 /** An event's id and who hosts it, from any read of it. */
 export interface EventHosts {
   id: string;
@@ -34,7 +38,7 @@ export interface EventHosts {
 /** The event's co-hosts taken on here: how many, and how many Meetup lists already. */
 function taken(event: EventHosts, requests: CohostRequest[]) {
   const ids = requests
-    .filter((r) => r.eventId === event.id && USES_A_SPOT.has(r.status))
+    .filter((r) => r.eventId === event.id && isTakenOn(r))
     .map((r) => r.meetupMemberId);
   const listed = ids.filter((id) => event.hosts.some((h) => h.id === id));
   return { count: ids.length, listed: listed.length };

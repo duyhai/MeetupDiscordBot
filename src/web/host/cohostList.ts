@@ -28,6 +28,7 @@ import {
   tooLong,
   whenAndWhere,
 } from './cohostKit.js';
+import { announceNews } from './cohostTell.js';
 import { hostPage, unavailable } from './hostPageKit.js';
 import { hostLocals } from './hostRouter.js';
 import {
@@ -430,6 +431,7 @@ export async function volunteer(
         .map((r) => r.id),
     });
     if (outcome.code === 'created') {
+      announceNews(deps, 'volunteered', outcome.request, event, session.userId);
       res.redirect(303, requestLink(outcome.request.id, 'sent').href);
       return;
     }

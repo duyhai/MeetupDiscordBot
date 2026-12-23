@@ -2,6 +2,7 @@ import { Response } from 'express';
 import { Logger } from 'tslog';
 
 import type { ChangeHostsDeps } from '../../lib/hostingPath/changeHosts.js';
+import type { CohostNews } from '../../lib/hostingPath/cohostMessages.js';
 import {
   COHOST_TEXT_MAX,
   VolunteerFacts,
@@ -36,6 +37,13 @@ export interface CohostPageDeps {
   >;
   /** Changing an event's hosts on Meetup. Its `read` is always fresh. */
   hosts: Omit<ChangeHostsDeps, 'store' | 'now'>;
+  /** Discord messages (tellCohosts); announceNews calls it. */
+  tell: (
+    news: CohostNews,
+    event: { title: string },
+    requestId: string,
+    toMemberIds: string[],
+  ) => Promise<void>;
   /** The group's upcoming events, at most 5 minutes old. */
   upcoming: () => Promise<HostEvent[]>;
   facts: (memberId: string, isHost: boolean) => Promise<VolunteerFacts>;

@@ -1,6 +1,7 @@
 import { vi } from 'vitest';
 
 import type { VolunteerFacts } from '../../../src/lib/hostingPath/cohostRules.js';
+import type { CohostNews } from '../../../src/lib/hostingPath/cohostMessages.js';
 import type { LiveEvent } from '../../../src/lib/hostingPath/liveEvent.js';
 import type { LogEntry } from '../../../src/lib/helpers/discordLogger.js';
 import type {
@@ -290,8 +291,17 @@ export async function cohostApp(
   const memory = memoryCohostStore(options.openings, options.requests);
   const upcoming = typeof events === 'function' ? events : async () => events;
   const meetup = memoryMeetup(typeof events === 'function' ? [] : events);
+  const tell = vi.fn(
+    async (
+      _news: CohostNews,
+      _event: { title: string },
+      _requestId: string,
+      _toMemberIds: string[],
+    ) => undefined,
+  );
   const deps: CohostPageDeps = {
     hosts: meetup.hosts,
+    tell,
     store: async () => memory.store,
     upcoming,
     facts: async (_id, isHost) => ({ ...READY, isHost, ...options.facts }),
@@ -364,7 +374,7 @@ export async function cohostApp(
     }
     return req.get(location).set('Cookie', sid);
   };
-  return { ...memory, ...meetup, get, post, follow, csrfToken };
+  return { ...memory, ...meetup, tell, get, post, follow, csrfToken };
 }
 
 export const squash = (text: string) =>

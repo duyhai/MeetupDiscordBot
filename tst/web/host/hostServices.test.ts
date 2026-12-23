@@ -1,8 +1,10 @@
+import type { Client } from 'discord.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   hostResolveDeps,
   postRequestToChannel,
+  productionCohostMessages,
   productionDecisionDeps,
   productionHostChanges,
   recreateCancelEnabled,
@@ -204,5 +206,26 @@ describe('productionHostChanges', () => {
     vi.stubEnv('COHOST_WRITE_EVENTS', '311111111');
     expect(changes.writesAllowed('311111111')).toBe(true);
     expect(changes.writesAllowed('2')).toBe(false);
+  });
+});
+
+describe('productionCohostMessages', () => {
+  it('sends a direct message that can ping nobody, and fails without a client', async () => {
+    const send = vi.fn(async () => undefined);
+    const client = { users: { send } } as unknown as Client;
+    await productionCohostMessages(() => client).send('42', 'Hello @everyone');
+    expect(send.mock.calls).toEqual([
+      ['42', { content: 'Hello @everyone', allowedMentions: { parse: [] } }],
+    ]);
+    await expect(
+      productionCohostMessages(() => undefined).send('42', 'x'),
+    ).rejects.toThrow();
+  });
+
+  it('allows one message per key for a while', async () => {
+    const { firstInAWhile } = productionCohostMessages(() => undefined);
+    const key = `test-${Math.random()}`;
+    expect(await firstInAWhile(key)).toBe(true);
+    expect(await firstInAWhile(key)).toBe(false);
   });
 });
