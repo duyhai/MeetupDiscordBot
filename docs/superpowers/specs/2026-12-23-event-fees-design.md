@@ -1,6 +1,9 @@
 # Event fees: design
 
-Date: 2026-12-23. Status: design approved in mockups, nothing built.
+Date: 2026-12-23. Status: design approved in mockups. The owner (Hai)
+answered the open questions the same day and said to start building; the
+answers are in section 12 and marked where they change a decision. PR A is
+the first build.
 Plan: `docs/superpowers/plans/2026-12-23-event-fees.md`.
 
 Each decision below says whose it is: **Owner** (decided by the group's
@@ -161,12 +164,17 @@ the host's check, and that attendees must sign in with Meetup once.
 | 7 | Any Meetup member who RSVP'd may open a pay page, signing in with Meetup only. | Owner |
 | 8 | Any host may charge, any time. Leadership sees it. | Owner |
 | 9 | Owner's note, exact words: "Just make sure you put it in the event request, and then we pull any events that end up having a fee through the Meetup API." | Owner |
-| 10 | Reading of 9: the event request form gets a fee field, and leadership's view lists every event with a fee, combining fees set on our site with events where Meetup's own fee setting is present. | Lead's reading |
+| 10 | Reading of 9: the event request form gets a fee field, and leadership's view lists every event with a fee, combining fees set on our site with events where Meetup's own fee setting is present. Confirmed by the owner (Hai): all three sources, no handles or totals (section 12, answer 2). | Lead's reading, confirmed by the owner |
 | 11 | The payment note is a group tag plus a random code, in the style `1.5GA K7Q2`. | Owner |
 | 12 | An "I've paid" button; the row shows "Says paid" until the host confirms. | Owner (default accepted) |
 | 13 | Guests: the amount is the fee times the people, in one payment. | Owner (default accepted) |
 | 14 | The host picks one of three refund lines per event. | Owner (default accepted) |
 | 15 | Venmo, PayPal and Zelle at launch. Cash App is copy-only. | Owner (default accepted) |
+| 16 | Start building now: yes. | Owner (Hai) |
+| 17 | Owner's note, exact words: "Let the host decide who keeps track of payments." | Owner (Hai) |
+| 18 | Reading of 17: the host who set the fee tracks payments by default. That host can hand tracking to a listed co-host of the event, and take it back. Every tick records who made it. | Lead's reading |
+| 19 | Limits accepted: $1 to $200 per person in US dollars; who-paid rows deleted 90 days after the event; the hosting blacklist does not block opening a pay page. | Owner (Hai) |
+| 20 | Reading of the owner's note in section 12, answer 2: Meetup's own fee setting stays one input to leadership's list, and nothing depends on it. Attendee admission and the RSVP check sit behind a small interface, so a future RSVP source of our own can replace Meetup without rewriting the pay pages. | Lead's reading |
 
 Wording details the owner asked for on the paid list: rows that are paid
 name the app only ("Venmo", "Zelle"), never "paid Venmo"; the not-yet states
@@ -200,9 +208,16 @@ Each of these is mine and can be changed without disturbing the rest.
 - D7. A member on the hosting blacklist can still be admitted as an
   attendee: that list is about hosting, and they may have RSVP'd to an
   event with a fee. Someone removed from the group cannot RSVP, so the RSVP
-  check already covers bans. Open question 1.
+  check already covers bans. Accepted by the owner (Hai): the hosting
+  blacklist does not block opening a pay page.
 - D8. The 10-minute re-check keeps an attendee who is still "not linked",
   and upgrades them in place if they have become a member or host.
+- D8a. Whether a refused Meetup member may be admitted as an attendee is
+  asked through one small interface (`AttendeeAdmission`: member id and pay
+  path in, yes or no out). The router knows nothing about flags, fees or
+  Meetup RSVPs. In PR A the answer is the flag alone; PR B adds "the pay
+  link has a fee that is visible". A later RSVP source of our own plugs in
+  here (decision 20).
 
 **Pay page**
 
@@ -215,7 +230,9 @@ Each of these is mine and can be changed without disturbing the rest.
   not a secret (it is pasted on Meetup) and unlocks nothing by itself.
 - D11. "RSVP'd" is checked live, with the organizer credential, by the
   running app, each time the page is drawn, with a 60-second per-event
-  cache. Status YES shows the details; WAITLIST shows "Don't pay yet";
+  cache. The pay pages ask an RSVP source interface (`EventRsvps` in the
+  plan), not Meetup directly; Meetup is its first implementation (decision
+  20). Status YES shows the details; WAITLIST shows "Don't pay yet";
   anything else shows "RSVP on Meetup first". If Meetup cannot be read the
   page says so and shows no handle: a failed read is never "going".
 - D12. The fee's host opening their own pay page sees the attendee view
@@ -240,7 +257,7 @@ Each of these is mine and can be changed without disturbing the rest.
 **Fee and handles**
 
 - D17. Amount: whole US cents, from $1 to $200 per person. Above that the
-  page says to talk to leadership. Open question 2.
+  page says to talk to leadership. Accepted by the owner (Hai).
 - D18. "What it covers" is required, one line, 80 characters, plain text.
 - D19. Pay-by choices: the event day, or 1, 2, 3 or 7 days before. Default
   2 days before.
@@ -250,9 +267,14 @@ Each of these is mine and can be changed without disturbing the rest.
   which of them it uses. Each kind has a strict shape (Venmo name, PayPal.me
   name, Zelle email or US phone, Cash App cashtag). Links are built from
   the validated parts only, never from raw input.
-- D22. Only the host who set the fee may change it or tick people. A
-  co-host of the event cannot: the money goes to one person. Any host of
-  the event may set the fee when there is none.
+- D22. Changed by the owner's answer (decisions 17 and 18). Only the host
+  who set the fee may change or remove it: the money goes to one person.
+  That host tracks payments by default, and can hand tracking to one listed
+  co-host of the event and take it back at any time. Whoever is tracking
+  may tick, undo and mark refunds; the fee's host always can. A co-host who
+  tracks sees the paid list and never the fee's settings or handles page.
+  Every tick, undo, refund mark, hand-over and take-back records who made
+  it. Any host of the event may set the fee when there is none.
 - D23. Changing the amount after someone paid keeps what each paid row
   recorded; the row shows both. Removing a fee keeps the list readable so
   the host can refund, and the pay page says the fee was removed.
@@ -296,7 +318,8 @@ Each of these is mine and can be changed without disturbing the rest.
 
 **Keeping and deleting**
 
-- D34. Payment rows, codes and the fee are deleted 90 days after the event.
+- D34. Payment rows, codes and the fee are deleted 90 days after the event
+  (accepted by the owner, Hai).
   The audit trail keeps actions and member ids for a year and never holds a
   handle. A host can delete their saved handles at any time, which also
   hides them on their live pay pages.
@@ -312,9 +335,9 @@ Each of these is mine and can be changed without disturbing the rest.
 | What | Fields | Notes |
 |---|---|---|
 | Host handles | host member id; Venmo, PayPal, Zelle, Cash App | Personal data. One row per host. |
-| Fee | slug, event id, host member id, amount, covers, pay-by, refund line, methods used, state | One per event. |
+| Fee | slug, event id, host member id, who tracks payments (the host, or a listed co-host), amount, covers, pay-by, refund line, methods used, state | One per event. |
 | Payment | fee, member id, code, people, method, state (`unpaid`, `says_paid`, `paid`, `refunded`), times | One per attendee who opened the page or was ticked. |
-| Audit | fee, member, action, actor, detail, time | Append-only. Every set, change, removal, "I've paid", take-back, tick, undo, refund mark and statement tick. |
+| Audit | fee, member, action, actor, detail, time | Append-only. Every set, change, removal, "I've paid", take-back, tick, undo, refund mark, statement tick, and every hand-over or take-back of tracking. |
 
 The list's five groups are worked out from the payment state and the live
 RSVP status: someone who paid and is no longer on the yes list lands in
@@ -338,6 +361,13 @@ particular member RSVP'd to.
   this design. Those leave a trace only in the description text and in our
   own store. It also says nothing about whether any member paid.
 
+The owner's direction (section 12, answer 2) is that the group does not
+use Meetup's payment system to take money, only to mark payments, and that
+the long-term goal is our own site in place of Meetup. So Meetup's setting
+is read as one input and nothing else in this design depends on it: if the
+read fails or the field goes away, the list still shows the other two
+sources and says Meetup's was unavailable.
+
 So leadership's list has two honest sources and one hint: fees set on our
 site (complete), Meetup's own setting (complete for Meetup-charged events),
 and the request form's answer (a hint for events whose host said "fee" but
@@ -351,7 +381,7 @@ list says this at the top.
 |---|---|
 | **Handles are personal data.** A Venmo name or Zelle email identifies a person and invites unwanted requests. | Shown only to signed-in members with a live yes RSVP for that event; never in logs, audit lines, Discord, the staff list or page titles; no-store and noindex; deletable; purged after the event. The "everything in the description" template warns that it makes the handle public. |
 | **Venmo notes can be public.** A note with an event name tells the world where someone will be. | The note is only the tag and code. The page says "put nothing else in the note". The Venmo link asks for a private payment where the link allows it (unverified, hand check 3). |
-| **Wrong ticks.** The host ticks the wrong person, or confirms a "says paid" that never arrived. | Undo on every row; an append-only trail of who ticked what and when; "Says paid" is visibly different from "Paid"; statement matching never ticks unasked. A wrong tick loses a host some money at worst; the site never moved any. |
+| **Wrong ticks.** The host, or the co-host they handed tracking to, ticks the wrong person, or confirms a "says paid" that never arrived. | Undo on every row; an append-only trail of who ticked what and when; "Says paid" is visibly different from "Paid"; statement matching never ticks unasked. A wrong tick loses a host some money at worst; the site never moved any. |
 | **Refunds.** People cancel, events are cancelled, and the site cannot send money back. | The refund line is chosen up front and shown before paying; "Paid, no longer going" is its own group with a "Mark refunded" button; removing a fee keeps the list. Disputes are between two people and their payment app; the page says the group does not handle the money. |
 | **Attendee admission widens who can sign in.** Thousands of members instead of dozens of hosts gain a session. | A separate role with its own exact-match path list; admitted only from a pay link; no tokens kept; the same CSRF, rate limits and 10-minute re-check; tests that walk every host and member route with an attendee session and expect 403. |
 | **Open redirect through return-to-page.** | Allow-list of patterns, signed cookie, never a full URL. |
@@ -419,13 +449,42 @@ a member, and for what a compromised assistant could collect. Nothing in
 PRs A to E depends on it; `payView` in the plan is the one function it
 would call.
 
-## 12. Open questions for the owner
+## 12. The owner's answers
 
-1. Should a member on the hosting blacklist be able to open a pay page for
-   an event they RSVP'd to? (D7 says yes.)
-2. Is $200 per person the right ceiling? (D17.)
-3. Should co-hosts be able to tick people as paid? (D22 says no.)
-4. Is 90 days after the event the right time to delete payment rows? (D34.)
-5. Decision 10 is a reading of your note. Is the leadership list as
-   described in D28 what you meant, or did you want only Meetup's own
-   setting?
+The five open questions, and whether to start, were answered by the owner
+(Hai) on 2026-12-23. Quoted text is the owner's, word for word. A "Lead's
+reading" is the lead's interpretation and can be corrected.
+
+1. **Start building now?** Owner (Hai): yes.
+
+2. **Leadership's list of events with a fee** (was question 5; decision 10,
+   D28). Owner (Hai): all three sources, no handles or totals. Owner's
+   note:
+
+   > "Our group doesn't actually use Meetup's own payment system. We just
+   > use it to mark payments. With this tool, we could track the actual
+   > payments, but I think the main goal will be to replace Meetup, use it
+   > as a proxy later, and include links to our events on the Meetup page
+   > (but not let people sign up through Meetup, only on our website)."
+
+   Lead's reading, the consequence for the design: keep Meetup's own fee
+   setting as one input but do not depend on it, and keep the attendee
+   admission and the RSVP check behind a small interface, so a future RSVP
+   source of our own can replace Meetup without rewriting the pay pages
+   (decision 20, D8a, D11, section 7.5).
+
+3. **Who ticks people as paid** (was question 3; D22). Owner (Hai):
+
+   > "Let the host decide who keeps track of payments."
+
+   Lead's reading: the host who set the fee by default, and that host can
+   hand tracking to a listed co-host of the event (and take it back); every
+   tick records who made it (decisions 17 and 18, D22). The PR C tasks in
+   the plan are adjusted for this.
+
+4. **Limits** (were questions 1, 2 and 4; D7, D17, D34). Owner (Hai),
+   accepted: $1 to $200 per person in US dollars; who-paid rows deleted 90
+   days after the event; the hosting blacklist does not block opening a pay
+   page.
+
+Nothing is open for the owner at the moment.

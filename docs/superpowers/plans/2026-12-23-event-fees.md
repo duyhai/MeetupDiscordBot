@@ -8,7 +8,16 @@
 
 **Tech Stack:** TypeScript (ESM), Express, Postgres (`pg`), Redis sessions, Vitest, jsdom for page scripts. No new dependencies.
 
-**Spec:** `docs/superpowers/specs/2026-12-23-event-fees-design.md`. Decision numbers (1-15) and designer calls (D1-D35) below refer to it.
+**Spec:** `docs/superpowers/specs/2026-12-23-event-fees-design.md`. Decision numbers (1-20) and designer calls (D1-D35) below refer to it.
+
+## The owner's answers (Hai, 2026-12-23)
+
+Given after this plan was first written; the tasks below are adjusted for them. Quoted text is the owner's, word for word. The full record is in the spec, section 12.
+
+- **Start building now:** yes. PR A is built first.
+- **Leadership's list of events with a fee:** all three sources, no handles or totals. Owner's note: "Our group doesn't actually use Meetup's own payment system. We just use it to mark payments. With this tool, we could track the actual payments, but I think the main goal will be to replace Meetup, use it as a proxy later, and include links to our events on the Meetup page (but not let people sign up through Meetup, only on our website)." Lead's reading: keep Meetup's own fee setting as one input but don't depend on it (Tasks D2, D3), and keep the attendee admission and RSVP check behind a small interface so a future own-RSVP source can replace Meetup without rewriting pay pages (Tasks A2, B3, B5).
+- **Who ticks people as paid:** "Let the host decide who keeps track of payments." Lead's reading: the host who set the fee by default, and that host can hand tracking to a listed co-host of the event (and take it back); every tick records who made it (Tasks B2, C1, C3).
+- **Limits accepted:** $1 to $200 per person in US dollars; who-paid rows deleted 90 days after the event; the hosting blacklist does not block opening a pay page.
 
 ## The six PRs
 
@@ -42,6 +51,8 @@ Before each of PRs B, C and E is built, its page goes on the decision board's De
 - New copy: plain language, no em-dashes. Paid rows name the app only ("Venmo"), never "paid Venmo". No "ticket", "buy" or "purchase".
 - Screenshots at desktop and 390px, light and dark, made-up data, under `docs/screenshots/<date>-event-fees-<pr>/`.
 - Tests never connect to production. Integration tests use a throwaway Postgres and Redis.
+- Meetup sits behind two small interfaces and nothing else reaches around them (lead's reading of the owner's note): `AttendeeAdmission` (Task A2) decides whether a refused member may hold an attendee session, and `EventRsvps` (Task B3) is the only thing a pay page, the paid list or statement matching knows about who is going. A later RSVP source of our own implements the same two and no page changes.
+- Who may tick: the fee's host, or the one listed co-host that host handed tracking to (spec D22). Only the fee's host changes or removes the fee, sees the handles page, or hands tracking over. Every tick, undo, refund mark, hand-over and take-back writes an audit row with its actor.
 - Every commit message ends with `Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>`.
 
 ## Review Focus
@@ -107,8 +118,10 @@ export type HostRole = 'host' | 'member' | 'attendee';
 // hostRouter.ts
 export const ATTENDEE_PATHS: readonly string[]; // ['/attendee', '/logout'] in this PR
 // HostRouterDeps gains:
-/** Whether this refused Meetup member may be admitted as an attendee for this pay path. Absent: never. */
-attendees?: (meetupMemberId: string, payPath: string) => Promise<boolean>;
+/** Whether this refused Meetup member may be admitted as an attendee for this pay path. */
+export type AttendeeAdmission = (meetupMemberId: string, payPath: string) => Promise<boolean>;
+/** Absent: never. */
+attendees?: AttendeeAdmission;
 
 // attendeePage.ts
 export function attendeeLandingPage(nonce: string, name: string, csrfToken: string): string;
@@ -120,6 +133,7 @@ Rules the code must follow (spec D1-D8):
 - The re-check: for an attendee session, `refused` keeps the session (no `revokeUser`); `member` or `host` rewrites `role` and `tier` in place.
 - A new gate before `hostMemberGate`: role `attendee` and path `/` redirects 303 to `/host/attendee`; role `attendee` and any path not in `ATTENDEE_PATHS` answers 403.
 - A production `attendees` in `src/web/host/hostDeps.ts`: `features.enabled('event-fees', { meetupMemberId, leadership: false })`. Task B5 widens it to "or the fee's host is in the audience".
+- `AttendeeAdmission` is the whole of what the router knows about who may be an attendee: no flag, fee or Meetup read appears in `hostRouter.ts`. PR A's implementation is the flag alone (the live RSVP check is Task B5's, on the pay page). A later RSVP source of our own replaces the implementation, not the router.
 
 - [ ] **Step 1: Write the failing tests** in `tst/web/host/hostRouter.attendee.test.ts`, using `makeHostApp` and `startMeetup` from `tst/web/host/hostHarness.ts` with `resolve` answering `{ kind: 'refused', reason: 'not-linked' }`:
   - `a refused member from a pay link becomes an attendee`: `attendees` returns true; sign-in started with `next=/host/pay/k3x9mm`; the callback sets `host_sid` and the stored session has `role === 'attendee'`.
@@ -246,8 +260,9 @@ Links: Venmo `https://venmo.com/?txn=pay&audience=private&recipients=<name>&amou
 - Produces:
 ```ts
 export type PaymentState = 'unpaid' | 'says_paid' | 'paid' | 'refunded';
-export type FeeAction = 'set' | 'change' | 'remove' | 'open' | 'say_paid' | 'unsay' | 'confirm' | 'mark_paid' | 'undo' | 'refund' | 'statement_tick' | 'handles_delete';
-export interface EventFee { id: string; slug: string; meetupEventId: string; hostMemberId: string; amountCents: number; covers: string; payByDays: number; refundLine: RefundLine; methods: PayMethod[]; eventStart: Date; state: 'active' | 'removed'; }
+export type FeeAction = 'set' | 'change' | 'remove' | 'open' | 'say_paid' | 'unsay' | 'confirm' | 'mark_paid' | 'undo' | 'refund' | 'statement_tick' | 'handles_delete' | 'hand_tracking' | 'take_tracking';
+/** `trackerMemberId` is who ticks besides the host: null (the host alone) until the host hands tracking to a co-host (Task C1). */
+export interface EventFee { id: string; slug: string; meetupEventId: string; hostMemberId: string; trackerMemberId: string | null; amountCents: number; covers: string; payByDays: number; refundLine: RefundLine; methods: PayMethod[]; eventStart: Date; state: 'active' | 'removed'; }
 export interface FeePayment { feeId: string; meetupMemberId: string; code: string; state: PaymentState; method: PayMethod | 'cash' | null; people: number; amountCents: number | null; openedAt: Date | null; saidAt: Date | null; settledAt: Date | null; }
 
 export async function ensureEventFeeSchema(pool: pg.Pool, options?: DashboardTransactionOptions): Promise<void>;
@@ -260,7 +275,7 @@ export class PostgresEventFeeRepository {
   feeBySlug(slug: string): Promise<EventFee | undefined>;
   feesOfHost(hostMemberId: string): Promise<EventFee[]>;
   /** Creates or changes the event's fee. Throws FeeOwnerError when another host owns it. */
-  setFee(input: Omit<EventFee, 'id' | 'slug' | 'state'>, actor: string): Promise<EventFee>;
+  setFee(input: Omit<EventFee, 'id' | 'slug' | 'state' | 'trackerMemberId'>, actor: string): Promise<EventFee>;
   removeFee(feeId: string, actor: string): Promise<void>;
   /** The attendee's row, created with a fresh code on first use. Records 'open' once. */
   openPayment(feeId: string, meetupMemberId: string, people: number): Promise<FeePayment>;
@@ -271,7 +286,7 @@ export class PostgresEventFeeRepository {
 export class FeeOwnerError extends Error {}
 ```
 
-Tables (all ids checked with the same SQL patterns `postgresEventRequestRepository.ts` uses): `host_pay_handles` (host member id primary key, four nullable text columns each with a length check, `updated_at`); `event_fees` (`slug` unique, `meetup_event_id` unique, amount check 100 to 20000, covers length 1 to 80, `pay_by_days` in the allowed set, `refund_line` and `state` enumerated, `methods TEXT[]`, `event_start TIMESTAMPTZ`); `event_fee_payments` (primary key fee and member, `code` unique with a check against the code pattern, `state` enumerated, `people` 1 to 11, the three times); `event_fee_events` (append-only, the same trigger pattern as `event_request_events`; `detail` at most 200 characters).
+Tables (all ids checked with the same SQL patterns `postgresEventRequestRepository.ts` uses): `host_pay_handles` (host member id primary key, four nullable text columns each with a length check, `updated_at`); `event_fees` (`slug` unique, `meetup_event_id` unique, `tracker_member_id` nullable with the member id check and a check that it differs from the host, amount check 100 to 20000, covers length 1 to 80, `pay_by_days` in the allowed set, `refund_line` and `state` enumerated, `methods TEXT[]`, `event_start TIMESTAMPTZ`); `event_fee_payments` (primary key fee and member, `code` unique with a check against the code pattern, `state` enumerated, `people` 1 to 11, the three times); `event_fee_events` (append-only, the same trigger pattern as `event_request_events`; `detail` at most 200 characters).
 
 - [ ] **Step 1: Write the failing tests:**
   - `the schema can be ensured twice`.
@@ -305,6 +320,8 @@ export interface EventRsvps { standingOf(meetupMemberId: string): RsvpStanding; 
 /** Fresh from Meetup, kept 60 seconds per event. Rejects when Meetup cannot answer; a rejection is not kept. */
 export function eventRsvpReader(read: (meetupEventId: string) => Promise<EventRsvps>, options?: { now?: () => number; ttlMs?: number }): (meetupEventId: string) => Promise<EventRsvps>;
 ```
+
+`EventRsvps` is the RSVP source interface (lead's reading of the owner's note): `payView`, `buildPaidList` and `matchRows` take an `EventRsvps` and never import a Meetup client or type. `eventRsvpReader` takes the `read` function as its argument, so Meetup is one implementation, wired only in `hostDeps.ts`. When the group's own site holds RSVPs, a second `read` is written and nothing under `src/lib/fees/` or the pay pages changes. A test in `rsvpRead.test.ts` asserts no file under `src/lib/fees/` imports from `src/lib/client/meetup/`.
 
 `Rsvp.guestsCount` passes schema validation on gql-ext (checked token-free on 2026-12-23). Whether it carries real numbers for the organizer credential is unknown: `guestsKnown` is false when the field is `null` or missing, and pages then say "times the people you bring" (spec D26).
 
@@ -437,17 +454,24 @@ Only the `pay` and `host-preview` kinds carry `handles`. The page function takes
 **Interfaces:**
 - Produces:
 ```ts
-export type TickResult = { ok: true; payment: FeePayment } | { ok: false; reason: 'stale' | 'not-found' };
+export type TickResult = { ok: true; payment: FeePayment } | { ok: false; reason: 'stale' | 'not-found' | 'not-tracker' };
+/** `actor` is whoever pressed the button: the fee's host or the current tracker. The store refuses any other actor. */
 export interface TickInput { feeId: string; meetupMemberId: string; actor: string; expect: PaymentState; method?: PayMethod | 'cash'; people?: number; amountCents?: number; }
 // on PostgresEventFeeRepository
 confirm(input: TickInput): Promise<TickResult>;      // says_paid -> paid
 markPaid(input: TickInput): Promise<TickResult>;     // unpaid -> paid; creates the row (with a code) for someone who never opened the page
 undo(input: TickInput): Promise<TickResult>;         // paid -> the state before it; refunded -> paid
 markRefunded(input: TickInput): Promise<TickResult>; // paid -> refunded
-saysPaidCounts(hostMemberId: string): Promise<Array<{ meetupEventId: string; count: number }>>;
+/** Rows of active fees this member tracks: their own, and those handed to them. */
+saysPaidCounts(memberId: string): Promise<Array<{ meetupEventId: string; count: number }>>;
+/** Who may tick for this fee right now: the host, plus the tracker when there is one. */
+mayTick(fee: EventFee, memberId: string): boolean;
+/** The fee's host hands tracking to a co-host, or takes it back with `null`. Only `actor === fee.hostMemberId` is accepted. Records 'hand_tracking' or 'take_tracking'. */
+setTracker(feeId: string, actor: string, trackerMemberId: string | null): Promise<{ ok: true; fee: EventFee } | { ok: false; reason: 'not-host' | 'not-found' }>;
+feesTrackedBy(memberId: string): Promise<EventFee[]>;
 ```
 
-Each change is one `UPDATE ... WHERE state = $expect` plus its audit row in one transaction. `stale` means the row was not in the expected state.
+Each change is one `UPDATE ... WHERE state = $expect` plus its audit row in one transaction. `stale` means the row was not in the expected state. The same statement checks that `actor` is the fee's host or its current tracker (owner: "Let the host decide who keeps track of payments."), so a co-host whose tracking was taken back a moment ago changes nothing (`not-tracker`). The store does not know who is a co-host of the event: the route checks that against `EventRsvps.hostIds` before calling `setTracker` (Task C3).
 
 - [ ] **Step 1: Write the failing tests:**
   - `confirm moves says_paid to paid and records who and when`.
@@ -458,7 +482,13 @@ Each change is one `UPDATE ... WHERE state = $expect` plus its audit row in one 
   - `two confirms at once`: `Promise.all` of two; exactly one `ok`, exactly one audit row.
   - `every change writes one audit row with the actor`: actions `confirm`, `mark_paid`, `undo`, `refund` appear once each after one of each.
   - `the amount recorded at tick time survives a later fee change`.
-  - `saysPaidCounts counts only says_paid rows of active fees of that host`.
+  - `saysPaidCounts counts only says_paid rows of active fees that member hosts or tracks`.
+  - `the host hands tracking to a co-host and takes it back`: `setTracker` by the host sets and clears `trackerMemberId`; audit rows `hand_tracking` then `take_tracking`, each with the host as actor and the co-host as the member.
+  - `only the fee's host can hand tracking over`: `setTracker` by the tracker, or by anyone else, gives `not-host` and writes nothing.
+  - `the tracker can tick, and every tick names them`: `confirm` with the tracker as `actor` succeeds and its audit row's actor is the tracker, not the host.
+  - `someone who is neither host nor tracker cannot tick`: `not-tracker`, no change, no audit row.
+  - `a tick after tracking was taken back does nothing`: `setTracker(null)` then `confirm` by the former tracker gives `not-tracker`.
+  - `the host can still tick while a co-host tracks`.
 - [ ] **Step 2: Run** `yarn test:integration tst/integration/postgresEventFeeRepository.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** again. Expected: PASS.
@@ -496,10 +526,17 @@ Order inside a group: says-paid oldest first; not-paid "Not paid" (opened) befor
 
 **Interfaces:**
 - Consumes: Tasks C1, C2.
-- Produces: `GET /host/fee/paid?event=<id>`; `POST /host/fee/paid/tick` with body `member`, `action`, `expect`, `event`, optional `method`. A normal post answers 303 back to the list with `#row-<n>` (a row index, not a member id) and a status message. A post carrying `Accept: application/json` answers `{ ok, rowHtml, group, counts, message }`.
+- Produces: `GET /host/fee/paid?event=<id>`; `POST /host/fee/paid/tracker` with body `event` and `tracker` (a co-host's member id, or empty to take tracking back), host of the fee only; `POST /host/fee/paid/tick` with body `member`, `action`, `expect`, `event`, optional `method`. A normal post answers 303 back to the list with `#row-<n>` (a row index, not a member id) and a status message. A post carrying `Accept: application/json` answers `{ ok, rowHtml, group, counts, message }`.
 
 - [ ] **Step 1: Write the failing tests** in `paidListPage.test.ts`:
-  - `404 without the flag; 404 for a host who does not own the fee; 403 for members and attendees; leadership who is not the owner gets 404`.
+  - `404 without the flag; 404 for a host who neither owns the fee nor tracks it; 403 for members and attendees; leadership who is not the owner or tracker gets 404`.
+  - `who keeps track`: the fee's host sees "You keep track of who paid" and a form listing the event's other hosts (from `EventRsvps.hostIds`), with none when there are no co-hosts; choosing one posts to `/host/fee/paid/tracker`, redirects back, and the page then says "<name> keeps track of who paid" with a "Take it back" button.
+  - `only a listed co-host can be handed tracking`: a posted member id that is not in `hostIds` (an attendee, a stranger, the host themself) answers 400 and changes nothing; with Meetup unreachable the hand-over answers 503 and changes nothing (a failed read is never "is a co-host"), while taking it back still works.
+  - `a co-host cannot hand tracking on or take it`: POST by the tracker, or by a co-host who was not handed it, answers 404.
+  - `the tracker sees the list and can tick`: 200 for the tracker; a tick by them succeeds; the page shows them no link to the set-fee or handles pages, and `POST /host/fee` by them still answers 403.
+  - `a co-host who was not handed tracking gets 404 on the list and on a tick`.
+  - `after tracking is taken back the former tracker gets 404 on the list and their tick changes nothing`.
+  - `the fee's host can open the trail of who ticked what`: a closed `<details>` listing each tick with the name of who made it and when; shown to the host only.
   - `groups appear in the order says paid, not paid, paid, paid no longer going, waitlist, with counts in the headings`.
   - `one button per row and the pill sits beside the name`: each row has exactly one `<button>` or none (waitlist).
   - `wording`: a paid row's detail line reads like `$15 · Venmo · Dec 4` and no row contains the text "paid Venmo"; pills are exactly the seven in `PaidRow['pill']`.
@@ -519,7 +556,7 @@ Order inside a group: says-paid oldest first; not-paid "Not paid" (opened) befor
   - `with prefers-reduced-motion no animation class is added`.
   - `the toast's Undo posts the undo action`.
 - [ ] **Step 2: Run** `yarn test tst/web/host/paidListPage.test.ts tst/web/host/paidListScript.test.ts`. Expected: FAIL.
-- [ ] **Step 3: Implement** to mockup `fees-05-paid-list-b-grouped-v2`: the saving state on the button only, the pill turning green with the tick, the row glow, the move, about a third of a second in all.
+- [ ] **Step 3: Implement** to mockup `fees-05-paid-list-b-grouped-v2`: the saving state on the button only, the pill turning green with the tick, the row glow, the move, about a third of a second in all. The "who keeps track" line and the trail are not in the mockup: they go on the decision board's Design tab as a D card before this task is built.
 - [ ] **Step 4: Run** `yarn test tst/web/host`. Expected: PASS.
 - [ ] **Step 5: Commit** `Event fees: the paid list`.
 
@@ -531,8 +568,9 @@ Order inside a group: says-paid oldest first; not-paid "Not paid" (opened) befor
 
 - [ ] **Step 1: Write the failing tests:**
   - `an event with a fee shows "$15 fee · 7 of 12 paid", "2 say they paid" and a Paid list link, above the co-host line`.
+  - `a co-host who was handed tracking sees the same line and link for that event, without a link to change the fee`; a co-host who was not sees "$15 fee" and no counts or link.
   - `an event without one shows "No fee" and an "Add a fee" link to /host/fee?event=<id>`.
-  - `Needs you gains "2 people say they paid for <title>" with a Check link`, and the nav badge counts it.
+  - `Needs you gains "2 people say they paid for <title>" with a Check link`, and the nav badge counts it, for the fee's host and for the co-host who tracks it.
   - `without the flag Home is byte-for-byte what it was`.
   - `the fee store failing leaves Home working, with no fee line`.
   - `no line anywhere adds up money across events`.
@@ -576,6 +614,8 @@ getUpcomingEventFees(): Promise<MeetupFeeEvent[]>; // all pages of upcoming even
 
 The query selects `id title dateTime eventUrl eventHosts { member { id } } feeSettings { amount currency }` inside `groupByUrlname.events`. That selection passes gql-ext validation (checked token-free on 2026-12-23). What the organizer credential actually receives is unknown until the running app asks.
 
+Owner (Hai): "Our group doesn't actually use Meetup's own payment system. We just use it to mark payments." So this read is one input to Task D3's list and nothing else calls it. No pay page, paid list or fee depends on `feeSettings`; if the field is empty for every event, or the read fails, the feature works unchanged.
+
 - [ ] **Step 1: Write the failing tests:** `every selected field exists in GQL_EXT_TYPES`; `an event with feeSettings null is returned with null`; `an amount sent as a string is read as a number`; `two pages are joined`; `a GraphQL error rejects and returns no partial list`.
 - [ ] **Step 2: Run** `yarn test tst/lib/client/meetup/eventFees.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
@@ -597,6 +637,8 @@ export type FeeSource = 'site' | 'meetup' | 'request';
 export interface FeeOverviewRow { meetupEventId: string | null; title: string; startsAt: Date; hostName: string; amountCents: number | null; covers: string | null; sources: FeeSource[]; note: string | null; }
 export function buildFeeOverview(input: { siteFees: EventFee[]; meetup: MeetupFeeEvent[] | undefined; requests: Array<{ title: string; startLocal: string; hostName: string; feeCents: number; feeCovers: string; meetupEventId: string | null }>; now: Date }): { rows: FeeOverviewRow[]; meetupUnavailable: boolean };
 ```
+
+The owner (Hai) confirmed this list: all three sources (site, Meetup, request), no handles or totals.
 
 - [ ] **Step 1: Write the failing tests** in `feeOverview.test.ts`: `an event with a site fee and Meetup's setting is one row with both sources`; `amounts that differ get the note "Meetup says $20, the site says $15"`; `a request with a fee and no site fee is a row with source request and the note "The host said there is a fee but has not set one up"`; `past events are left out`; `rows are in date order`; `meetup undefined sets meetupUnavailable and keeps the site rows`; `the result has no total and no count of money`.
   In `eventFees.test.ts`: `leadership sees the page; a moderator without leadership gets the staff gate's usual refusal`; `the page contains no handle, no payment code, no paid count and no sum` (assert the HTML has none of the fixture's handles and no `$` figure other than the per-person amounts); `the page says at the top that a fee collected through a description alone cannot be seen here`; `Meetup unavailable shows a notice and the site rows`; `404 without the flag`.
@@ -675,9 +717,11 @@ No code in this plan. The design must answer: how an assistant proves it acts fo
 | Return address cannot leave the site | `safeReturnPath`, signed cookie, Tasks A1, A3 | `refuses anything that could leave the site`, `a tampered cookie is ignored` |
 | Handles only to signed-in members with a live yes RSVP | `payView` returns handles in two kinds only, Task B5 | The no-handle assertions in every other state |
 | Handles never logged, audited or shown to staff | Tasks B2, B4, D3 | `the audit never holds a handle`, `the page contains no handle` |
-| An audit trail for every tick and undo | One transaction per change, append-only table, Tasks B2, C1 | `every change writes one audit row with the actor`, `the audit table refuses UPDATE and DELETE` |
+| An audit trail for every tick and undo, naming who made it | One transaction per change, append-only table, Tasks B2, C1 | `every change writes one audit row with the actor`, `the audit table refuses UPDATE and DELETE` |
 | Codes random, not derivable from ids | `newPayCode` with `crypto.randomInt`, Task B1 | `a code has four characters ...`; review that no id reaches the function |
 | Statement files parsed and discarded | Read in the browser, never sent, Task E1 | `no fetch or XMLHttpRequest is made while reading`, `the hidden fields hold only code, amount and day` |
 | The server re-derives who a statement row belongs to | `matchRows`, Task E2 | `a posted member id is ignored` |
-| Only the fee's owner ticks | Route check per request, Tasks B4, C3 | `404 for a host who does not own the fee` |
+| Only the fee's host, or the one co-host that host handed tracking to, ticks; only the host hands it over | Store check in the tick's own statement and a route check per request, Tasks C1, C3 | `someone who is neither host nor tracker cannot tick`, `a tick after tracking was taken back does nothing`, `only a listed co-host can be handed tracking`, `a co-host cannot hand tracking on or take it` |
+| Only the fee's host changes the fee or sees the handles page | Route check per request, Task B4 | `a co-host cannot change the owner's fee`, `the tracker sees the list and can tick` |
+| Meetup is replaceable as the RSVP source | `AttendeeAdmission`, `EventRsvps`, Tasks A2, B3 | `no file under src/lib/fees imports the Meetup client` |
 | No money totals across events | Tasks C4, D3 | `no line anywhere adds up money across events`, `the result has no total` |
