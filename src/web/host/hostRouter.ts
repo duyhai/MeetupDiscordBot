@@ -42,6 +42,7 @@ import {
   httpsRedirectTarget,
 } from '../dashboardRouter.js';
 import { html, localUrl, safeHref } from '../html.js';
+import { clearPreloadsOnPost, refuseOtherPreloads } from '../navPolish.js';
 import { openOAuthCookie, sealOAuthCookie } from '../oauthCookie.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
 import {
@@ -1195,6 +1196,8 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     }
     res.redirect(308, httpsRedirectTarget(deps.origin, req.originalUrl));
   });
+  // Before any body parsing, session read or page work.
+  router.use(refuseOtherPreloads, clearPreloadsOnPost);
   router.use(express.urlencoded({ extended: false, limit: '32kb' }));
 
   // ---- Public routes. ----
