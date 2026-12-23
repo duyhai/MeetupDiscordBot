@@ -1,0 +1,219 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import { readMeetupEventRsvps } from '../../../src/lib/hosts/meetupFeeRsvps.js';
+
+const event = (over: Record<string, unknown> = {}) => ({
+  id: '312000001',
+  title: 'Sample noodle night',
+  eventUrl: 'https://www.meetup.com/sample-group/events/312000001/',
+  dateTime: '2026-12-11T18:00:00-08:00',
+  createdTime: null,
+  rsvpState: null,
+  rsvpSettings: null,
+  status: null,
+  eventHosts: [{ member: { id: '4242', name: 'Sample Dee' } }],
+  ...over,
+});
+
+const page = (nodes: unknown[], next?: string) => ({
+  pageInfo: {
+    hasNextPage: next !== undefined,
+    hasPreviousPage: false,
+    startCursor: 'a',
+    endCursor: next ?? 'end',
+  },
+  totalCount: nodes.length,
+  edges: nodes.map((node) => ({ node })),
+});
+
+const meetupWith = (
+  nodes: unknown[] | unknown[][],
+  eventValue: unknown = event(),
+) => {
+  const pages = (Array.isArray(nodes[0]) ? nodes : [nodes]) as unknown[][];
+  let at = 0;
+  return {
+    getEventForAnnounce: vi.fn().mockResolvedValue(eventValue),
+    getEventRsvpsForFees: vi.fn(async () => {
+      const current = pages[at];
+      at += 1;
+      return page(current, at < pages.length ? `c${at}` : undefined);
+    }),
+  };
+};
+
+describe('readMeetupEventRsvps', () => {
+  it('maps YES to going with 1 plus guestsCount, and WAITLIST to the waitlist', async () => {
+    const rsvps = await readMeetupEventRsvps(
+      meetupWith([
+        {
+          status: 'YES',
+          guestsCount: 0,
+          member: { id: '5001', name: 'Sample Ann' },
+        },
+        {
+          status: 'YES',
+          guestsCount: 2,
+          member: { id: '5002', name: 'Sample Ben' },
+        },
+        {
+          status: 'WAITLIST',
+          guestsCount: 0,
+          member: { id: '5004', name: 'Sample Nia' },
+        },
+      ]),
+      '312000001',
+    );
+    expect(rsvps.going).toEqual([
+      { meetupMemberId: '5001', name: 'Sample Ann', people: 1 },
+      { meetupMemberId: '5002', name: 'Sample Ben', people: 3 },
+    ]);
+    expect(rsvps.waitlist).toEqual([
+      { meetupMemberId: '5004', name: 'Sample Nia' },
+    ]);
+    expect(rsvps.title).toBe('Sample noodle night');
+    expect(rsvps.startsAt.toISOString()).toBe('2026-12-12T02:00:00.000Z');
+    expect(rsvps.hostIds).toEqual(['4242']);
+    expect(rsvps.hosts).toEqual([
+      { meetupMemberId: '4242', name: 'Sample Dee' },
+    ]);
+  });
+
+  it.each([null, undefined, '2', -1, 11, 1.5])(
+    'a guestsCount of %j is unknown, never a number of people',
+    async (guestsCount) => {
+      const rsvps = await readMeetupEventRsvps(
+        meetupWith([
+          {
+            status: 'YES',
+            guestsCount,
+            member: { id: '5001', name: 'Sample Ann' },
+          },
+        ]),
+        '312000001',
+      );
+      expect(rsvps.standingOf('5001')).toEqual({
+        status: 'going',
+        people: 1,
+        guestsKnown: false,
+      });
+    },
+  );
+
+  it('a missing guestsCount field is unknown too', async () => {
+    const rsvps = await readMeetupEventRsvps(
+      meetupWith([
+        { status: 'YES', member: { id: '5001', name: 'Sample Ann' } },
+      ]),
+      '312000001',
+    );
+    expect(rsvps.standingOf('5001')).toMatchObject({ guestsKnown: false });
+  });
+
+  it('drops any other status and any node without a usable member id', async () => {
+    const rsvps = await readMeetupEventRsvps(
+      meetupWith([
+        { status: 'NO', guestsCount: 0, member: { id: '5001', name: 'A' } },
+        {
+          status: 'ATTENDED',
+          guestsCount: 0,
+          member: { id: '5002', name: 'B' },
+        },
+        { status: 'YES', guestsCount: 0, member: null },
+        { status: 'YES', guestsCount: 0, member: { id: 'abc', name: 'C' } },
+        {
+          status: 'YES',
+          guestsCount: 0,
+          member: { id: 5005, name: 'Sample Eve' },
+        },
+        null,
+      ]),
+      '312000001',
+    );
+    expect(rsvps.going).toEqual([
+      { meetupMemberId: '5005', name: 'Sample Eve', people: 1 },
+    ]);
+    expect(rsvps.standingOf('5001')).toEqual({ status: 'none' });
+  });
+
+  it('reads every page', async () => {
+    const meetup = meetupWith([
+      [
+        {
+          status: 'YES',
+          guestsCount: 0,
+          member: { id: '5001', name: 'Sample Ann' },
+        },
+      ],
+      [
+        {
+          status: 'YES',
+          guestsCount: 0,
+          member: { id: '5002', name: 'Sample Ben' },
+        },
+      ],
+    ]);
+    const rsvps = await readMeetupEventRsvps(meetup, '312000001');
+    expect(rsvps.going).toHaveLength(2);
+    expect(meetup.getEventRsvpsForFees).toHaveBeenCalledTimes(2);
+  });
+
+  it('bounds a name and gives a blank one a stand-in', async () => {
+    const rsvps = await readMeetupEventRsvps(
+      meetupWith([
+        {
+          status: 'YES',
+          guestsCount: 0,
+          member: { id: '5001', name: 'x'.repeat(500) },
+        },
+        { status: 'YES', guestsCount: 0, member: { id: '5002', name: '   ' } },
+        { status: 'YES', guestsCount: 0, member: { id: '5003', name: null } },
+      ]),
+      '312000001',
+    );
+    expect(rsvps.going.map((g) => g.name)).toEqual([
+      'x'.repeat(100),
+      'A member',
+      'A member',
+    ]);
+  });
+
+  it('rejects when Meetup has no such event, or no usable start: never "0 people going"', async () => {
+    await expect(
+      readMeetupEventRsvps(meetupWith([], null) as never, '312000001'),
+    ).rejects.toThrow();
+    await expect(
+      readMeetupEventRsvps(
+        meetupWith([], event({ dateTime: 'soon' })) as never,
+        '312000001',
+      ),
+    ).rejects.toThrow();
+  });
+
+  it('rejects when either read fails', async () => {
+    const meetup = meetupWith([]);
+    meetup.getEventRsvpsForFees.mockRejectedValue(new Error('rate limited'));
+    await expect(
+      readMeetupEventRsvps(meetup as never, '312000001'),
+    ).rejects.toThrow('rate limited');
+  });
+
+  it('keeps only a Meetup address for the event, and falls back to the event id', async () => {
+    const withUrl = async (eventUrl: unknown) =>
+      (
+        await readMeetupEventRsvps(
+          meetupWith([], event({ eventUrl })),
+          '312000001',
+        )
+      ).eventUrl;
+    expect(await withUrl('https://evil.example/x')).toBe(
+      'https://www.meetup.com/events/312000001/',
+    );
+    expect(await withUrl('javascript:alert(1)')).toBe(
+      'https://www.meetup.com/events/312000001/',
+    );
+    expect(await withUrl(null)).toBe(
+      'https://www.meetup.com/events/312000001/',
+    );
+  });
+});

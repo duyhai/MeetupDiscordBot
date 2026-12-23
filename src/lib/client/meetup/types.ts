@@ -521,6 +521,20 @@ export interface SnapshotEventNode {
   venue?: { lat?: unknown; lon?: unknown; city?: unknown } | null;
 }
 
+/** As Meetup sends it: nothing here is trusted until meetupFeeRsvps reads it. */
+export interface FeeRsvpNode {
+  status?: unknown;
+  guestsCount?: unknown;
+  member?: { id?: unknown; name?: unknown } | null;
+}
+
+export interface GetEventRsvpsForFeesResponse {
+  event: {
+    id: string;
+    rsvps: PaginatedData<FeeRsvpNode | null>;
+  } | null;
+}
+
 export interface SnapshotRsvpNode {
   status?: unknown;
   member?: { id?: unknown } | null;

@@ -589,6 +589,44 @@ export const getGroupEventsForSnapshot = gql`
   }
 `;
 
+/**
+ * One page of an event's going and waitlisted RSVPs, with each one's guest
+ * count, for event fees. Its own query, so that nothing else depends on
+ * Rsvp.guestsCount: the field passes schema validation on gql-ext (checked
+ * token-free on 2026-12-23), but whether it carries real numbers for the
+ * organizer credential is not known. See src/lib/hosts/meetupFeeRsvps.ts.
+ */
+export const getEventRsvpsForFees = gql`
+  query ($eventId: ID!, $first: Int!, $after: String) {
+    event(id: $eventId) {
+      id
+      rsvps(
+        first: $first
+        after: $after
+        filter: { rsvpStatus: [YES, WAITLIST] }
+      ) {
+        pageInfo {
+          hasNextPage
+          hasPreviousPage
+          startCursor
+          endCursor
+        }
+        totalCount
+        edges {
+          node {
+            status
+            guestsCount
+            member {
+              id
+              name
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
 /** One page of an event's yes, waitlisted and attended RSVPs: status and member id only. */
 export const getEventRsvpsForSnapshot = gql`
   query ($eventId: ID!, $first: Int!, $after: String) {

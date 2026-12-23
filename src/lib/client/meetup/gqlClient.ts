@@ -24,6 +24,7 @@ import {
   getEventForCopy,
   getEventForHosts,
   getEventRsvps,
+  getEventRsvpsForFees,
   getEventRsvpsForSnapshot,
   getGroupEvents,
   getGroupEventsCount,
@@ -54,6 +55,8 @@ import {
   EditEventInput,
   EditEventResponse,
   EventSummary,
+  FeeRsvpNode,
+  GetEventRsvpsForFeesResponse,
   SnapshotEventNode,
   SnapshotRsvpNode,
   GetEventForAnnounceResponse,
@@ -811,6 +814,23 @@ export class GqlMeetupClient {
       `getGroupEventsForSnapshot page: ${edges.length} events, hasNextPage=${pageInfo.hasNextPage}`,
     );
     return result.groupByUrlname.events;
+  }
+
+  /**
+   * One page of an event's going and waitlisted RSVPs with guest counts,
+   * for event fees. Never cached here (the fee reader keeps it 60 seconds)
+   * and never logged: it carries names. null when Meetup has no such event.
+   */
+  public async getEventRsvpsForFees(
+    eventId: string,
+    input: PaginationInput,
+  ): Promise<PaginatedData<FeeRsvpNode | null> | null> {
+    logger.info(`Calling getEventRsvpsForFees for ${eventId}`);
+    const result = await this.client.request<GetEventRsvpsForFeesResponse>(
+      getEventRsvpsForFees,
+      { eventId, ...input },
+    );
+    return result.event?.rsvps ?? null;
   }
 
   /**
