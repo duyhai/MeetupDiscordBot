@@ -23,6 +23,12 @@ export const FEATURES = {
       'Members see the steps to become a host, the guide and the quiz.',
     built: true,
   },
+  'event-fees': {
+    name: 'Event fees',
+    description:
+      'Hosts set a fee for an event; people going see how to pay the host.',
+    built: true,
+  },
 } as const satisfies Record<string, FeatureInfo>;
 export type FeatureKey = keyof typeof FEATURES;
 

@@ -60,6 +60,12 @@ describe('feature flag audience', () => {
     expect(FEATURES['hosting-path'].built).toBe(true);
   });
 
+  it('event fees is built, and its key is not the beta list address', () => {
+    expect(FEATURES['event-fees'].built).toBe(true);
+    const key: string = 'event-fees' satisfies keyof typeof FEATURES;
+    expect(key).not.toBe('testers');
+  });
+
   it('a percentage left on another stage lets nobody in', () => {
     expect(sees(at('off', 100), leader)).toBe(false);
     expect(sees(at('beta', 100), member)).toBe(false);
