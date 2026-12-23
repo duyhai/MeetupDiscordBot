@@ -169,7 +169,7 @@ transform:translateY(-2px) rotate(45deg)}
 .acct .avatar{display:inline-grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--btn);
 color:var(--btn-fg);font-size:var(--t-sm);font-weight:700}
 .acct .name{max-width:10rem;overflow:hidden;text-overflow:ellipsis}
-.acct.here>summary{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.acct.here>summary{border-color:var(--fg);box-shadow:0 0 0 1px var(--fg)}
 .acct-menu .item[aria-current="page"]{color:var(--fg);font-weight:700;background:var(--raised)}
 .acct-menu{position:absolute;right:0;top:calc(100% + var(--s2));z-index:20;width:min(290px,calc(100vw - 2 * var(--s3)));
 padding:var(--s3);background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
@@ -201,9 +201,13 @@ header.site.with-nav nav.site::after{content:none}
 header.site.with-nav nav.site .tabs{flex:1;min-width:0;flex-wrap:nowrap;max-width:none;margin:0;padding:0;overflow-x:auto;
 scrollbar-width:none}
 header.site.with-nav nav.site .ico{display:none}
-/* Up to 1000px the account button is the initial alone, so five links always fit beside it. */
-@media (max-width:999.98px){header.site .acct>summary{padding:3px}
-header.site .acct>summary::after,header.site .acct .name{display:none}}
+/* Up to 1000px, beside the links, the account button is the initial and its caret, so five links always fit.
+   A header with no links (staff) has the room and keeps the name down to 480px. */
+@media (max-width:999.98px){header.site.with-nav .acct>summary{gap:var(--s1);padding:3px var(--s2) 3px 3px}
+header.site.with-nav .acct .name{display:none}}
+/* On a phone no header has the room: the name would wrap the button under the group's name. */
+@media (max-width:479.98px){header.site .acct>summary{gap:var(--s1);padding:3px var(--s2) 3px 3px}
+header.site .acct .name{display:none}}
 @media (max-width:899.98px) and (min-width:800px){header.site.with-nav .bar{gap:var(--s2)}
 header.site.with-nav nav.site a{padding:0 var(--s2)}}
 @media (max-width:799.98px){header.site.with-nav .bar{min-height:52px}
@@ -763,6 +767,8 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
 :root[data-palette="potluck"] header.site::after{height:6px;
   background:repeating-linear-gradient(90deg,var(--rule-a) 0 24px,var(--rule-b) 24px 48px,var(--ok-ink) 48px 72px,var(--accent) 72px 96px)}
 :root[data-palette="potluck"] nav.site{border-bottom:0;padding:var(--s2) 0}
+/* The band for a group's second row sits in the nav's bottom padding; the line above must not take it away. */
+@media (scripting:enabled){:root[data-palette="potluck"] nav.site{padding-bottom:calc(var(--tap) + 1px + var(--s2))}}
 :root[data-palette="potluck"] nav.site a,:root[data-palette="potluck"] nav.site summary{border:2px solid transparent;
   border-radius:var(--radius-pill);min-height:var(--tap);margin:2px 0}
 :root[data-palette="potluck"] nav.site a[aria-current="page"],:root[data-palette="potluck"] nav.site summary.here{
