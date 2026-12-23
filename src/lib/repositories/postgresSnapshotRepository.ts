@@ -650,6 +650,24 @@ export class PostgresSnapshotRepository
     }));
   }
 
+  /** The live past events of these hosts: one row per host and event. */
+  async hostedTitles(
+    memberIds: string[],
+  ): Promise<{ memberId: string; title: string }[]> {
+    if (memberIds.length === 0) {
+      return [];
+    }
+    const result = await this.pool.query<{ member_id: string; title: string }>(
+      `SELECT h.member_id, e.title
+         FROM meetup_events e
+        CROSS JOIN LATERAL (SELECT DISTINCT unnest(e.host_ids) AS member_id) h
+        WHERE e.host_ids && $1::text[] AND h.member_id = ANY($1::text[])
+          AND ${LIVE_PAST}`,
+      [memberIds],
+    );
+    return result.rows.map((r) => ({ memberId: r.member_id, title: r.title }));
+  }
+
   async attendeesOf(eventIds: string[]): Promise<Record<string, string[]>> {
     const byEvent: Record<string, string[]> = Object.fromEntries(
       eventIds.map((id) => [id, []]),

@@ -4,10 +4,14 @@ import express from 'express';
 import { PostgresWrappedBackfillRepository } from '../../../src/lib/repositories/postgresWrappedBackfillRepository.js';
 import { PostgresWrappedEntryRepository } from '../../../src/lib/repositories/postgresWrappedEntryRepository.js';
 import { productionFeatures } from '../../../src/lib/features/service.js';
+import { PostgresBanRepository } from '../../../src/lib/repositories/postgresBanRepository.js';
+import { PostgresCohostRepository } from '../../../src/lib/repositories/postgresCohostRepository.js';
+import { PostgresSuspensionRepository } from '../../../src/lib/repositories/postgresSuspensionRepository.js';
 import { PostgresHostingPathRepository } from '../../../src/lib/repositories/postgresHostingPathRepository.js';
 import { PostgresSnapshotRepository } from '../../../src/lib/repositories/postgresSnapshotRepository.js';
 import { wrappedBuildLimiter } from '../../../src/lib/wrapped/cache.js';
 import {
+  cohostPageDeps,
   hostPagesFromEnv,
   hostRouterFromEnv,
   pathPageDeps,
@@ -15,6 +19,8 @@ import {
 } from '../../../src/web/host/hostDeps.js';
 import { clientFor, closeServers, listen } from '../../setup/loopbackServer.js';
 import { DISCORD_USER, makeHostApp, signInWithDiscord } from './hostHarness.js';
+
+const now = () => new Date('2026-12-01T18:00:00Z');
 
 afterEach(closeServers);
 afterEach(() => vi.restoreAllMocks());
@@ -93,7 +99,9 @@ describe('pathPageDeps (the production wiring of /host/path)', () => {
       ],
     } as unknown as PostgresSnapshotRepository);
 
-    const deps = pathPageDeps();
+    const deps = pathPageDeps(
+      cohostPageDeps({ fetchGroupEvents: async () => [], now }),
+    );
 
     // The one service the Features page tells to forget.
     expect(deps.features).toBe(productionFeatures());
@@ -102,6 +110,59 @@ describe('pathPageDeps (the production wiring of /host/path)', () => {
 
     snapshot.mockRejectedValue(new Error('db down'));
     await expect(deps.attended('4242')).rejects.toThrow('db down');
+  });
+});
+
+describe('cohostPageDeps (the production wiring of co-hosting)', () => {
+  it('reads the upcoming events, the snapshot, the quiz, suspensions and bans', async () => {
+    const store = {
+      openings: async () => new Map(),
+      forEvents: async () => [],
+    } as unknown as PostgresCohostRepository;
+    vi.spyOn(PostgresCohostRepository, 'instance').mockResolvedValue(store);
+    vi.spyOn(PostgresHostingPathRepository, 'instance').mockResolvedValue({
+      hasPassed: async () => true,
+    } as unknown as PostgresHostingPathRepository);
+    vi.spyOn(PostgresSnapshotRepository, 'instance').mockResolvedValue({
+      isReady: async () => true,
+      memberEvents: async () => [{ title: 'Hike' }],
+      hostedTitles: async () => [
+        { memberId: '4242', title: 'Hike' },
+        { memberId: '4242', title: 'CANCELED: Hike' },
+      ],
+    } as unknown as PostgresSnapshotRepository);
+    const suspensions = vi.spyOn(PostgresSuspensionRepository, 'instance');
+    suspensions.mockResolvedValue({
+      listByMemberId: async () => [],
+    } as unknown as PostgresSuspensionRepository);
+    vi.spyOn(PostgresBanRepository, 'instance').mockResolvedValue({
+      activeMemberIds: async () => new Set(['4242']),
+    } as unknown as PostgresBanRepository);
+    const fetchGroupEvents = vi.fn().mockResolvedValue([]);
+
+    const deps = cohostPageDeps({ fetchGroupEvents, now });
+
+    expect(await deps.store()).toBe(store);
+    await deps.upcoming();
+    expect(fetchGroupEvents).toHaveBeenCalledWith({ status: ['ACTIVE'] });
+    expect(await deps.attended('4242')).toBe(1);
+    expect(await deps.hostedCounts(['4242', '9'])).toEqual(
+      new Map([
+        ['4242', 1],
+        ['9', 0],
+      ]),
+    );
+    expect(await deps.facts('4242', false)).toEqual({
+      isHost: false,
+      attended: 1,
+      quizPassed: true,
+      suspended: false,
+      banned: true,
+    });
+    expect(await pathPageDeps(deps).openEvents()).toBe(0);
+
+    suspensions.mockRejectedValue(new Error('db down'));
+    expect((await deps.facts('4242', false)).suspended).toBeUndefined();
   });
 });
 

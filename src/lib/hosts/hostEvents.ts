@@ -6,6 +6,7 @@ import { EventStatus, GroupEventFilter } from '../client/meetup/types.js';
 import { MEETUP_EVENT_URL } from '../eventAudit/meetup.js';
 import { countsAsHosted } from '../helpers/countedEvents.js';
 import { meetupPhotoUrl } from '../helpers/meetupPhotoUrl.js';
+import { cityName } from '../snapshot/meetup.js';
 import { withOrganizerMeetup } from '../reports/organizerMeetup.js';
 import { tz } from '../../util/timezone.js';
 import { EventType, classifyEventType } from './eventTypes.js';
@@ -34,6 +35,8 @@ export interface HostEvent {
    * ratio) for the calendar's tiles, on the same terms as photoUrl.
    */
   tilePhotoUrl?: string;
+  /** The venue's city; absent for an online event or one with no venue yet. */
+  city?: string;
 }
 
 /** The events that count as hosted, in the order given. */
@@ -188,13 +191,16 @@ interface RawEventNode {
   status?: EventStatus | null;
   eventHosts?: { member?: { id?: unknown; name?: unknown } | null }[] | null;
   featuredEventPhoto?: { thumbUrl?: unknown; standardUrl?: unknown } | null;
+  venue?: { city?: unknown } | null;
 }
 
 export function toHostEvent(node: RawEventNode): HostEvent {
   const title = String(node.title ?? '');
   const photoUrl = meetupPhotoUrl(node.featuredEventPhoto?.thumbUrl);
   const tilePhotoUrl = meetupPhotoUrl(node.featuredEventPhoto?.standardUrl);
+  const city = cityName(node.venue?.city);
   return {
+    ...(city === undefined ? {} : { city }),
     ...(photoUrl === undefined ? {} : { photoUrl }),
     ...(tilePhotoUrl === undefined ? {} : { tilePhotoUrl }),
     id: String(node.id),

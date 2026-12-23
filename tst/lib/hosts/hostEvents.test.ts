@@ -137,6 +137,28 @@ describe('toHostEvent', () => {
     ).toMatchObject({ type: 'outdoors', hosts: [{ id: '4242', name: 'Ann' }] });
   });
 
+  it('keeps the venue’s city as plain text, absent without one', () => {
+    const base = {
+      id: '9',
+      title: 'Hike',
+      dateTime: '2026-11-01T10:00:00-07:00',
+      eventUrl: 'https://www.meetup.com/g/events/9/',
+    };
+    expect(
+      toHostEvent({ ...base, venue: { city: ' Sample\u202Eville ' } }).city,
+    ).toBe('Sampleville');
+    for (const venue of [
+      null,
+      undefined,
+      {},
+      { city: null },
+      { city: ' ' },
+      { city: 4 },
+    ]) {
+      expect(toHostEvent({ ...base, venue })).not.toHaveProperty('city');
+    }
+  });
+
   it('keeps the photo thumbnail only from Meetup’s photo host over https', () => {
     const base = {
       id: '9',

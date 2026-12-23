@@ -30,6 +30,7 @@ import {
   GUEST_HOST_EVENT_DESCRIPTION,
   createEventTemplate,
 } from '../../templates/createEventTemplate.js';
+import { MAX_HOSTS } from '../../lib/hostingPath/cohostRules.js';
 import { pacificDay } from '../../lib/hosts/hostEvents.js';
 import { PublishOutcome } from '../../lib/hosts/publishRequest.js';
 import {
@@ -134,10 +135,19 @@ interface FormView {
   rsvpLimit: string;
   guestLimit: string;
   copy?: CopySource;
+  /** "Open to a co-host?", as chosen; absent outside the hosting path's audience. */
+  cohost?: { open: boolean; spots: string };
   /** One per rendered form: sending it twice makes one request. */
   submitToken: string;
-  errors: Partial<Record<FormField | 'form', string>>;
+  errors: Partial<Record<FormField | 'form' | 'cohost', string>>;
 }
+
+/** Co-host spots the form offers: up to 5 hosts, this one included. */
+const COHOST_SPOTS = Array.from({ length: MAX_HOSTS - 1 }, (_, i) =>
+  String(i + 1),
+);
+/** The question as a form starts: yes, for one co-host. */
+const COHOST_DEFAULT = { open: true, spots: '1' };
 
 const newSubmitToken = () => randomBytes(18).toString('base64url');
 
@@ -223,6 +233,42 @@ ${view.description}</textarea>
   return changed || hasError
     ? html`<details class="more-options" open>${inner}</details>`
     : html`<details class="more-options">${inner}</details>`;
+}
+
+/** "Open to a co-host?"; nothing outside the hosting path's audience. */
+function cohostQuestion(view: FormView): SafeHtml | '' {
+  const { cohost } = view;
+  if (cohost === undefined) {
+    return '';
+  }
+  const yes = cohost.open
+    ? html`<input type="radio" name="cohost_open" value="yes" checked />`
+    : html`<input type="radio" name="cohost_open" value="yes" />`;
+  const no = cohost.open
+    ? html`<input type="radio" name="cohost_open" value="no" />`
+    : html`<input type="radio" name="cohost_open" value="no" checked />`;
+  const options = COHOST_SPOTS.map((n) => {
+    const label = n === '1' ? '1 co-host' : `${n} co-hosts`;
+    return n === cohost.spots
+      ? html`<option value="${n}" selected>${label}</option>`
+      : html`<option value="${n}">${label}</option>`;
+  });
+  return html`<fieldset class="review-checklist">
+    <legend>Open to a co-host?</legend>
+    <p class="muted">
+      People who want to start hosting can offer to help. You choose who. You
+      can change this later from Home.
+    </p>
+    <label class="check">${yes}<span>Yes</span></label>
+    <label class="check">${no}<span>No</span></label>
+    <label class="field"
+      >If yes, how many?
+      <select name="cohost_spots">
+        ${options}
+      </select>
+      ${errorText(view.errors.cohost)}
+    </label>
+  </fieldset>`;
 }
 
 /** The create form; every value the host typed is escaped. */
@@ -333,7 +379,7 @@ function formBody(
         </select>
         ${errorText(view.errors.duration)}
       </label>
-      ${source ? '' : moreOptions(view)} ${next}
+      ${cohostQuestion(view)} ${source ? '' : moreOptions(view)} ${next}
       <button type="submit">
         ${promoted ? 'Publish on Meetup' : 'Send for approval'}
       </button>
@@ -518,7 +564,8 @@ export function registerCreatePages(
   }
 
   router.get('/create', (async (req, res) => {
-    const { session } = hostLocals(res);
+    const { session, showPath } = hostLocals(res);
+    const cohost = showPath ? COHOST_DEFAULT : undefined;
     const copyId = req.query.copy;
     const day = startDay(req.query.day, today());
     if (copyId === undefined) {
@@ -532,6 +579,7 @@ export function registerCreatePages(
             time: DEFAULT_TIME,
             duration: DEFAULT_DURATION,
             ...DEFAULT_OPTIONS,
+            cohost,
             submitToken: newSubmitToken(),
             errors: {},
           },
@@ -566,6 +614,7 @@ export function registerCreatePages(
           duration: defaults.duration,
           ...DEFAULT_OPTIONS,
           copy: source,
+          cohost,
           submitToken: newSubmitToken(),
           errors: {},
         },
@@ -575,8 +624,21 @@ export function registerCreatePages(
   }) as RequestHandler);
 
   router.post('/create', (async (req, res) => {
-    const { session } = hostLocals(res);
+    const { session, showPath } = hostLocals(res);
     const body = req.body as unknown;
+    // Outside the audience the question was never asked: sent values are
+    // ignored. A form from before it was there has no answer: closed.
+    const cohost = showPath
+      ? {
+          open: field(body, 'cohost_open') === 'yes',
+          spots: field(body, 'cohost_spots') ?? '',
+        }
+      : undefined;
+    const cohostSpots = cohost?.open ? Number(cohost.spots) : 0;
+    const cohostError =
+      cohost?.open && !COHOST_SPOTS.includes(cohost.spots)
+        ? `Pick 1 to ${COHOST_SPOTS.length} co-hosts.`
+        : undefined;
     const copyId = field(body, 'copy');
     let source: CopySource | undefined;
     if (copyId !== undefined) {
@@ -606,6 +668,7 @@ export function registerCreatePages(
       rsvpLimit: field(body, 'rsvpLimit') ?? '',
       guestLimit: field(body, 'guestLimit') ?? '',
       copy: source,
+      cohost,
       // Kept on a re-render, so the corrected form is still one request.
       submitToken: submitToken ?? newSubmitToken(),
       errors,
@@ -624,15 +687,22 @@ export function registerCreatePages(
         : formFields,
       today(),
     );
-    if (parsed.ok === false || submitToken === undefined) {
+    if (
+      parsed.ok === false ||
+      cohostError !== undefined ||
+      submitToken === undefined
+    ) {
       hostPage(res, {
         title: source ? 'Copy an event' : 'Host an event',
         status: 422,
         body: formBody(
           session,
           view(
-            parsed.ok === false
-              ? parsed.errors
+            parsed.ok === false || cohostError !== undefined
+              ? {
+                  ...(parsed.ok === false ? parsed.errors : {}),
+                  cohost: cohostError,
+                }
               : {
                   form: 'This form was out of date. Check the details and send it again.',
                 },
@@ -651,7 +721,8 @@ export function registerCreatePages(
     const toExisting = (existing: EventRequest) =>
       res.redirect(
         303,
-        formMatches(existing, form, source ? 'copy' : 'fresh')
+        formMatches(existing, form, source ? 'copy' : 'fresh') &&
+          (existing.cohostSpots ?? 0) === cohostSpots
           ? CREATE_PATHS.request(existing.id)
           : `${CREATE_PATHS.request(existing.id)}?resent=changed`,
       );
@@ -699,6 +770,7 @@ export function registerCreatePages(
           title: form.title,
           startLocal: `${form.day}T${form.time}`,
           submitToken,
+          cohostSpots,
           ...settings,
         },
         // Counted again under a lock: the check above can race another tab.

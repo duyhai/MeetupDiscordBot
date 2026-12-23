@@ -124,6 +124,7 @@ export type HostLinkResult = (typeof HOST_LINK_RESULTS)[number];
 export const MEMBER_PATHS: readonly string[] = [
   '/',
   '/path',
+  '/path/cohost',
   '/path/guide',
   '/path/quiz',
   '/path/quiz/results',

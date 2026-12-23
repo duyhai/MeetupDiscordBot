@@ -1,0 +1,215 @@
+import { vi } from 'vitest';
+
+import type { VolunteerFacts } from '../../../src/lib/hostingPath/cohostRules.js';
+import type { HostResolution } from '../../../src/lib/hosts/eligibility.js';
+import type { HostEvent } from '../../../src/lib/hosts/hostEvents.js';
+import type {
+  CohostRequest,
+  Opening,
+} from '../../../src/lib/repositories/postgresCohostRepository.js';
+import {
+  CohostPageDeps,
+  cohostHome,
+  openEventCount,
+  registerCohostPages,
+} from '../../../src/web/host/cohostPages.js';
+import { registerHostPages } from '../../../src/web/host/hostPages.js';
+import { pathCard, registerPathPages } from '../../../src/web/host/pathPage.js';
+import {
+  DISCORD_USER,
+  ORIGIN,
+  makeHostApp,
+  signInWithDiscord,
+} from './hostHarness.js';
+
+// Tuesday 2026-12-01, 10:00 Pacific.
+export const NOW = new Date('2026-12-01T18:00:00Z');
+const HOUR = 60 * 60 * 1000;
+export const inHours = (hours: number) =>
+  new Date(NOW.getTime() + hours * HOUR).toISOString();
+
+/** Who signs in: always member 4242. */
+export const ME = '4242';
+export const MEMBER: HostResolution = {
+  kind: 'member',
+  meetupMemberId: ME,
+  discordUserId: DISCORD_USER.id,
+  staffRoles: [],
+};
+export const HOST_ME: HostResolution = {
+  kind: 'host',
+  meetupMemberId: ME,
+  discordUserId: DISCORD_USER.id,
+  tier: 'regular',
+  staffRoles: [],
+};
+
+export const event = (over: Partial<HostEvent> = {}): HostEvent => ({
+  id: '1',
+  title: 'Sample dinner',
+  dateTime: inHours(24 * 10),
+  eventUrl: `https://www.meetup.com/g/events/${over.id ?? '1'}/`,
+  type: 'food',
+  counted: true,
+  hosts: [{ id: '900', name: 'Sample Host' }],
+  city: 'Sampleville',
+  ...over,
+});
+/** The same event, with me as its host. */
+export const mine = (over: Partial<HostEvent> = {}) =>
+  event({ hosts: [{ id: ME, name: 'Dee' }], ...over });
+
+export const cohostRequest = (
+  over: Partial<CohostRequest> = {},
+): CohostRequest => ({
+  id: '7',
+  eventId: '1',
+  meetupMemberId: '5001',
+  memberName: 'Sample Ann',
+  note: null,
+  status: 'pending',
+  decisionNote: null,
+  decidedBy: null,
+  failure: null,
+  version: 1,
+  createdAt: NOW,
+  updatedAt: NOW,
+  ...over,
+});
+
+/** The store's rules that pages depend on; its own tests cover the rest. */
+export function memoryCohostStore(
+  openings: Opening[] = [],
+  requests: CohostRequest[] = [],
+) {
+  const open = new Map(openings.map((o) => [o.eventId, o]));
+  const rows = [...requests];
+  const store = {
+    openings: vi.fn(
+      async (ids: string[]) =>
+        new Map([...open].filter(([id]) => ids.includes(id))),
+    ),
+    setOpening: vi.fn(
+      async (eventId: string, spots: number, seen: number, _actor: string) => {
+        const version = open.get(eventId)?.version ?? 0;
+        if (version !== seen) {
+          return 'stale' as const;
+        }
+        open.set(eventId, { eventId, spots, version: version + 1 });
+        return 'saved' as const;
+      },
+    ),
+    forEvents: vi.fn(async (ids: string[]) =>
+      rows.filter((r) => ids.includes(r.eventId)),
+    ),
+  };
+  return { store, rows, open };
+}
+
+export const READY: Omit<VolunteerFacts, 'isHost'> = {
+  attended: 3,
+  quizPassed: true,
+  suspended: false,
+  banned: false,
+};
+
+export const down = async (): Promise<never> => {
+  throw new Error('down');
+};
+
+export async function cohostApp(
+  options: {
+    who?: HostResolution;
+    audience?: boolean;
+    events?: HostEvent[] | (() => Promise<HostEvent[]>);
+    openings?: Opening[];
+    requests?: CohostRequest[];
+    facts?: Partial<VolunteerFacts>;
+    deps?: Partial<CohostPageDeps>;
+    /** Home without the co-host wiring, to compare with. */
+    plainHome?: boolean;
+  } = {},
+) {
+  const { events = [event()], audience = true } = options;
+  const memory = memoryCohostStore(options.openings, options.requests);
+  const upcoming = typeof events === 'function' ? events : async () => events;
+  const deps: CohostPageDeps = {
+    store: async () => memory.store,
+    upcoming,
+    facts: async (_id, isHost) => ({ ...READY, isHost, ...options.facts }),
+    hostedCounts: async (ids) => new Map(ids.map((id) => [id, 6])),
+    attended: async () => 11,
+    now: () => NOW,
+    deadlineMs: 50,
+    ...options.deps,
+  };
+  const path = {
+    features: { enabled: async () => audience, forget: vi.fn() },
+    attended: async () => 3,
+    quiz: async () => ({
+      hasPassed: async () => true,
+      recordPass: async () => undefined,
+    }),
+    openEvents: () => openEventCount(deps),
+    deadlineMs: 50,
+  };
+  const { req, cache } = await makeHostApp({
+    resolve: vi.fn().mockResolvedValue(options.who ?? MEMBER),
+    pages: (router) => {
+      registerPathPages(router, path);
+      registerHostPages(router, {
+        events: {
+          fetchGroupEvents: async (filter) =>
+            (await upcoming()).filter(
+              (e) =>
+                filter.hostId === undefined ||
+                e.hosts.some((h) => h.id === filter.hostId),
+            ),
+          now: () => NOW,
+        },
+        pathCard: (res) => pathCard(path, res),
+        ...(options.plainHome
+          ? {}
+          : {
+              cohost: (res, hosting, query) =>
+                cohostHome(deps, res, hosting, query),
+            }),
+      });
+      registerCohostPages(router, deps);
+    },
+  });
+  const sid = await signInWithDiscord(req);
+  const raw = [...cache.values.entries()].find(([key]) =>
+    key.startsWith('host-session-'),
+  )?.[1];
+  const { csrfToken } = JSON.parse(raw ?? '{}') as { csrfToken: string };
+  const get = (to: string) => req.get(`/host${to}`).set('Cookie', sid);
+  const post = (
+    to: string,
+    body: Record<string, string> = {},
+    csrf: string = csrfToken,
+  ) =>
+    req
+      .post(`/host${to}`)
+      .set('Cookie', sid)
+      .set('Origin', ORIGIN)
+      .type('form')
+      .send({ _csrf: csrf, ...body });
+  /** Posts, then opens where it sends the browser. */
+  const follow = async (to: string, body: Record<string, string>) => {
+    const sent = await post(to, body);
+    const { location } = sent.headers as { location?: string };
+    if (sent.status !== 303 || !location) {
+      throw new Error(`expected a 303, got ${sent.status}: ${sent.text}`);
+    }
+    return req.get(location).set('Cookie', sid);
+  };
+  return { ...memory, get, post, follow, csrfToken };
+}
+
+export const squash = (text: string) =>
+  text
+    .replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/g, '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&#39;/g, "'")
+    .replace(/\s+/g, ' ');

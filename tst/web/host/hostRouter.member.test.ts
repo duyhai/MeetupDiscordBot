@@ -2,6 +2,7 @@ import type express from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { HostResolution } from '../../../src/lib/hosts/eligibility.js';
+import { registerCohostPages } from '../../../src/web/host/cohostPages.js';
 import { registerCreatePages } from '../../../src/web/host/createPage.js';
 import { hostLayout } from '../../../src/web/host/hostLayout.js';
 import { registerHostPages } from '../../../src/web/host/hostPages.js';
@@ -121,6 +122,7 @@ describe('a linked member who is not a host', () => {
     expect(MEMBER_PATHS).toEqual([
       '/',
       '/path',
+      '/path/cohost',
       '/path/guide',
       '/path/quiz',
       '/path/quiz/results',
@@ -239,6 +241,7 @@ describe('the member gate against the real route table', () => {
           announce: never as never,
         });
         registerCreatePages(router, never as never, ORIGIN);
+        registerCohostPages(router, never as never);
         registerWrappedPage(router, never as never);
       },
     });
@@ -263,6 +266,7 @@ describe('the member gate against the real route table', () => {
         'GET /events/:eventId/recreate',
         'GET /history',
         'GET /path',
+        'GET /path/cohost',
         'GET /path/guide',
         'GET /path/quiz',
         'GET /path/quiz/results',
@@ -271,6 +275,7 @@ describe('the member gate against the real route table', () => {
         'POST /create',
         'POST /events/:eventId/announce',
         'POST /events/:eventId/announce/cancel',
+        'POST /events/:eventId/cohosts',
         'POST /events/:eventId/recreate',
         'POST /link/discord',
         'POST /logout',
@@ -294,7 +299,7 @@ describe('the member gate against the real route table', () => {
         }),
     );
     expect(statuses).toEqual(statuses.map((s) => s.replace(/\d+$/, '403')));
-    expect(statuses).toHaveLength(10);
+    expect(statuses).toHaveLength(11);
   });
 });
 
