@@ -1,5 +1,6 @@
 import { Response } from 'express';
 
+import { STUCK_CLAIM_MS } from '../../lib/hostingPath/changeHosts.js';
 import {
   COHOST_TEXT_MAX,
   hasLapsed,
@@ -11,7 +12,7 @@ import type {
   CohostRequest,
 } from '../../lib/repositories/postgresCohostRepository.js';
 import { SafeHtml, html, localUrl, memberText } from '../html.js';
-import { eventLink } from '../links.js';
+import { eventLink, meetupProfileUrl } from '../links.js';
 import {
   COHOST_PATHS,
   CohostPageDeps,
@@ -20,6 +21,7 @@ import {
   storeUnavailable,
   whenAndWhere,
 } from './cohostKit.js';
+import { ChangeAction, REQUEST_RESULTS, notEnabled } from './cohostResults.js';
 import { dateLabel, hostPage, timeLabel, unavailable } from './hostPageKit.js';
 import { hostLocals } from './hostRouter.js';
 import { HOST_BASE } from './hostSession.js';
@@ -158,7 +160,9 @@ export function statusOf(
       };
     case 'needs_hand':
       return {
-        badge: html`<span class="badge info">Accepted</span>`,
+        badge: own
+          ? html`<span class="badge info">Accepted</span>`
+          : html`<span class="badge attn">Needs a hand</span>`,
         text: 'A host said yes. The co-host still has to be added on Meetup.',
       };
     case 'declined':
@@ -189,31 +193,15 @@ export function statusOf(
   }
 }
 
-/** `?result=` on the request page. */
-const REQUEST_RESULTS: Record<string, { ok: boolean; text: string }> = {
-  sent: { ok: true, text: 'Your request was sent.' },
-  withdrawn: { ok: true, text: 'You withdrew your request.' },
-  declined: { ok: true, text: 'You declined this request.' },
-  commented: { ok: true, text: 'Your comment was added.' },
-  answered: {
-    ok: false,
-    text: 'This request was already answered or withdrawn, so nothing changed.',
-  },
-  closed: {
-    ok: false,
-    text: 'This request is closed, so nothing changed.',
-  },
-  empty: { ok: false, text: 'Nothing was added. Write something first.' },
-};
-
 function requestNotice(code: unknown): SafeHtml | '' {
-  if (typeof code !== 'string' || !Object.hasOwn(REQUEST_RESULTS, code)) {
+  const result =
+    typeof code === 'string' ? REQUEST_RESULTS.get(code) : undefined;
+  if (result === undefined) {
     return '';
   }
-  const { ok, text } = REQUEST_RESULTS[code];
-  return ok
-    ? html`<p class="note info">${text}</p>`
-    : html`<p class="note attn">${text}</p>`;
+  return result.ok
+    ? html`<p class="note info">${result.text}</p>`
+    : html`<p class="note attn">${result.text}</p>`;
 }
 
 function eventLine({ event, eventsRead }: LoadedRequest): SafeHtml {
@@ -230,42 +218,124 @@ function eventLine({ event, eventsRead }: LoadedRequest): SafeHtml {
 /** Text refused for its length, given back in its own form. */
 interface RefusedText {
   comment?: string;
-  decline?: string;
+  /** The host's note, for Accept and Decline. */
+  note?: string;
 }
 
-function declineForm(
+/** What every form on this page sends besides its own fields. */
+const formFields = (request: CohostRequest, csrfToken: string) =>
+  html`<input type="hidden" name="_csrf" value="${csrfToken}" />
+    <input type="hidden" name="id" value="${request.id}" />
+    <input type="hidden" name="version" value="${request.version}" />`;
+
+/** Accept and Decline share one note. Without `canAccept`, Decline only. */
+function answerForm(
   request: CohostRequest,
   csrfToken: string,
+  canAccept: boolean,
   refused: string | undefined,
 ): SafeHtml {
-  return html`<p class="note info">
-      Accepting is coming soon. For now you can talk here, or decline.
-    </p>
+  const decline = localUrl(COHOST_PATHS.decline);
+  return html`${
+      canAccept ? '' : html`<p class="note info">${notEnabled('accept')}</p>`
+    }
     <form
       class="request-form"
       method="post"
-      action="${localUrl(COHOST_PATHS.decline)}"
+      action="${canAccept ? localUrl(COHOST_PATHS.accept) : decline}"
     >
-      <input type="hidden" name="_csrf" value="${csrfToken}" />
-      <input type="hidden" name="id" value="${request.id}" />
-      <input type="hidden" name="version" value="${request.version}" />
+      ${formFields(request, csrfToken)}
       <label class="field"
         >Note for the volunteer (optional)
         <textarea name="note" rows="2" maxlength="${COHOST_TEXT_MAX}">
 ${refused ?? ''}</textarea>
         ${refused === undefined ? '' : TOO_LONG}
       </label>
-      <button type="submit" class="ghost">Decline</button>
+      ${
+        canAccept
+          ? html`<p class="muted">
+              Accepting adds them as a host of the event on Meetup.
+            </p>`
+          : ''
+      }
+      <div class="actions">
+        ${canAccept ? html`<button type="submit">Accept</button>` : ''}
+        <button type="submit" class="ghost" formaction="${decline}">
+          Decline
+        </button>
+      </div>
     </form>`;
 }
 
-const withdrawForm = (request: CohostRequest, csrfToken: string) =>
-  html`<form method="post" action="${localUrl(COHOST_PATHS.withdraw)}">
-    <input type="hidden" name="_csrf" value="${csrfToken}" />
-    <input type="hidden" name="id" value="${request.id}" />
-    <input type="hidden" name="version" value="${request.version}" />
-    <button type="submit" class="ghost">Withdraw my request</button>
+/** A form that is one button. */
+const buttonForm = (
+  to: string,
+  label: string,
+  request: CohostRequest,
+  csrfToken: string,
+) =>
+  html`<form method="post" action="${localUrl(to)}">
+    ${formFields(request, csrfToken)}
+    <button type="submit" class="ghost">${label}</button>
   </form>`;
+
+/** What this person can do with the request now; '' for nothing. */
+function actionFor(
+  deps: CohostPageDeps,
+  { request, viewer, event, eventsRead, lapsed }: LoadedRequest,
+  csrfToken: string,
+  refusedNote: string | undefined,
+): SafeHtml | '' {
+  const { status } = request;
+  if (viewer === 'leader' || lapsed) {
+    return '';
+  }
+  if (status === 'pending') {
+    return viewer === 'volunteer'
+      ? buttonForm(
+          COHOST_PATHS.withdraw,
+          'Withdraw my request',
+          request,
+          csrfToken,
+        )
+      : answerForm(
+          request,
+          csrfToken,
+          deps.hosts.writesAllowed(request.eventId),
+          refusedNote,
+        );
+  }
+  const now = deps.now().getTime();
+  const over = event ? new Date(event.dateTime).getTime() <= now : eventsRead;
+  if (over) {
+    return '';
+  }
+  // A change that lost its process may be tried again by its own button.
+  const stuck = now - request.updatedAt.getTime() > STUCK_CLAIM_MS;
+  const canRetry = status === 'needs_hand' || (status === 'accepting' && stuck);
+  const canLeave = status === 'accepted' || (status === 'removing' && stuck);
+  const button = (action: ChangeAction, to: string, label: string) => {
+    if (deps.hosts.writesAllowed(request.eventId)) {
+      return buttonForm(to, label, request, csrfToken);
+    }
+    return html`<p class="muted">${notEnabled(action)}</p>`;
+  };
+  if (viewer === 'volunteer') {
+    return canLeave
+      ? button('step-down', COHOST_PATHS.stepDown, 'Step down')
+      : '';
+  }
+  if (canRetry) {
+    return html`<p>
+        Add them as a host of the event on Meetup yourself, then press Retry. It
+        checks Meetup and won't add them twice.
+      </p>
+      ${button('retry', COHOST_PATHS.retry, 'Retry')}`;
+  }
+  return canLeave
+    ? button('remove', COHOST_PATHS.remove, 'Remove as co-host')
+    : '';
+}
 
 function commentsCard(
   request: CohostRequest,
@@ -300,8 +370,7 @@ function commentsCard(
       method="post"
       action="${localUrl(COHOST_PATHS.comment)}"
     >
-      <input type="hidden" name="_csrf" value="${csrfToken}" />
-      <input type="hidden" name="id" value="${request.id}" />
+      ${formFields(request, csrfToken)}
       <label class="field"
         >Add a comment
         <textarea name="comment" rows="3" maxlength="${COHOST_TEXT_MAX}">
@@ -348,25 +417,31 @@ export async function requestPage(
       ),
     ]);
     const shown = (n: number | undefined) => n ?? "can't be loaded right now";
+    const profile = meetupProfileUrl(request.meetupMemberId);
     record = html`<ul>
+      ${
+        profile
+          ? html`<li>
+              <a href="${profile}" rel="noopener noreferrer" target="_blank"
+                >Meetup profile</a
+              >
+            </li>`
+          : ''
+      }
       <li>Events attended: ${shown(attended)}</li>
       <li>Events hosted: ${shown(hosted)}</li>
     </ul>`;
   }
   const status = statusOf(request, lapsed, viewer === 'volunteer');
-  const waiting = request.status === 'pending' && !lapsed;
-  let action: SafeHtml | '' = '';
-  if (waiting && viewer === 'volunteer') {
-    action = withdrawForm(request, session.csrfToken);
-  } else if (waiting && viewer === 'host') {
-    action = declineForm(request, session.csrfToken, refused.decline);
-  }
+  // A failed step-down is the volunteer's to know; a failed accept is the hosts'.
+  const failure =
+    viewer !== 'volunteer' || request.status === 'accepted'
+      ? request.failure
+      : null;
   hostPage(res, {
     title: 'Co-host request',
     status:
-      refused.comment === undefined && refused.decline === undefined
-        ? 200
-        : 422,
+      refused.comment === undefined && refused.note === undefined ? 200 : 422,
     body: html`<div class="card">
         <h1>
           ${
@@ -378,7 +453,7 @@ export async function requestPage(
         ${requestNotice(result)} ${eventLine(loaded)}
         <p>${status.badge}</p>
         <p>${status.text}</p>
-        ${record}
+        ${failure ? html`<p class="note attn">${failure}</p>` : ''} ${record}
         ${
           request.note
             ? html`<h2>
@@ -393,7 +468,7 @@ export async function requestPage(
                 <p class="desc-text">${memberText(request.decisionNote)}</p>`
             : ''
         }
-        ${action}
+        ${actionFor(deps, loaded, session.csrfToken, refused.note)}
         <p><a href="${localUrl(HOST_BASE)}">Back to home</a></p>
       </div>
       ${commentsCard(request, comments, session.csrfToken, refused.comment)}`,

@@ -14,7 +14,7 @@ import { EVENTS_NEEDED } from '../../lib/hostingPath/progress.js';
 import { readOrUndefined } from '../../lib/hostingPath/readOrUndefined.js';
 import type { HostEvent } from '../../lib/hosts/hostEvents.js';
 import type { CohostRequest } from '../../lib/repositories/postgresCohostRepository.js';
-import { SafeHtml, html, localUrl, memberText } from '../html.js';
+import { SafeHtml, SafeUrl, html, localUrl, memberText } from '../html.js';
 import { eventLink } from '../links.js';
 import {
   COHOST_PATHS,
@@ -73,6 +73,36 @@ async function openAmong(
 /** How many events are open to co-hosts; rejects when that cannot be read. */
 export const openEventCount = async (deps: CohostPageDeps): Promise<number> =>
   (await openAmong(deps, await deps.upcoming())).length;
+
+/** Upcoming events this member is accepted for, soonest first; rejects like openEventCount. */
+export async function upcomingAsCohost(
+  deps: CohostPageDeps,
+  memberId: string,
+): Promise<{ title: string; dateTime: string; href: SafeUrl }[]> {
+  const accepted = (await (await deps.store()).forMember(memberId)).filter(
+    (r) => r.status === 'accepted' || r.status === 'removing',
+  );
+  if (accepted.length === 0) {
+    return [];
+  }
+  const start = (e: { dateTime: string }) => new Date(e.dateTime).getTime();
+  const now = deps.now().getTime();
+  const upcoming = await deps.upcoming();
+  return accepted
+    .flatMap((request) => {
+      const event = upcoming.find((e) => e.id === request.eventId);
+      return event?.counted && start(event) > now
+        ? [
+            {
+              title: event.title,
+              dateTime: event.dateTime,
+              href: requestLink(request.id),
+            },
+          ]
+        : [];
+    })
+    .sort((a, b) => start(a) - start(b));
+}
 
 /** What to say instead of the list; undefined for someone who may see it. */
 function notReadyYet(
@@ -198,12 +228,16 @@ function volunteerAction(
     <input type="hidden" name="_csrf" value="${viewer.csrfToken}" />
     <input type="hidden" name="event" value="${event.id}" />
     <label class="field"
-      >Note for the hosts (optional)
+      >Note for the hosts (optional)<span class="sr-only">
+        of ${event.title}</span
+      >
       <textarea name="note" rows="2" maxlength="${COHOST_TEXT_MAX}">
 ${mine ?? ''}</textarea>
       ${mine === undefined ? '' : TOO_LONG}
     </label>
-    <button type="submit">Volunteer to co-host</button>
+    <button type="submit">
+      Volunteer to co-host<span class="sr-only"> ${event.title}</span>
+    </button>
   </form>`;
 }
 

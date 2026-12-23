@@ -114,7 +114,9 @@ function spotsForm(
     <select name="spots" aria-label="Co-host spots for ${event.title}">
       ${options}
     </select>
-    <button type="submit" class="ghost">Save</button>
+    <button type="submit" class="ghost">
+      Save<span class="sr-only"> co-host spots for ${event.title}</span>
+    </button>
   </form>`;
 }
 
@@ -210,7 +212,7 @@ export async function cohostHome(
   const waiting = (data?.requests ?? []).flatMap((request) => {
     const event = hosting.find((e) => e.id === request.eventId);
     return event !== undefined &&
-      request.status === 'pending' &&
+      (request.status === 'pending' || request.status === 'needs_hand') &&
       requestViewer(request, event, session, false) === 'host' &&
       !hasLapsed(request, event, now)
       ? [{ request, event, name: true }]

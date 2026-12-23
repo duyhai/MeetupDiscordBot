@@ -1,6 +1,8 @@
 import { vi } from 'vitest';
 
 import type { VolunteerFacts } from '../../../src/lib/hostingPath/cohostRules.js';
+import type { LiveEvent } from '../../../src/lib/hostingPath/liveEvent.js';
+import type { LogEntry } from '../../../src/lib/helpers/discordLogger.js';
 import type {
   HostResolution,
   StaffRole,
@@ -18,6 +20,7 @@ import {
   cohostHome,
   openEventCount,
   registerCohostPages,
+  upcomingAsCohost,
 } from '../../../src/web/host/cohostPages.js';
 import { registerHostPages } from '../../../src/web/host/hostPages.js';
 import { pathCard, registerPathPages } from '../../../src/web/host/pathPage.js';
@@ -171,6 +174,57 @@ export function memoryCohostStore(
     comments: vi.fn(async (id: string) =>
       thread.filter((c) => c.requestId === id),
     ),
+    claim: vi.fn(
+      async (
+        id: string,
+        version: number,
+        to: 'accepting' | 'removing',
+        _actor: string,
+        stuckBefore: Date,
+      ) => {
+        const row = rows.find((r) => r.id === id);
+        const from =
+          to === 'accepting' ? ['pending', 'needs_hand'] : ['accepted'];
+        const stuck = row?.status === to && row.updatedAt < stuckBefore;
+        if (row?.version !== version || !(from.includes(row.status) || stuck)) {
+          return 'stale' as const;
+        }
+        const writing = (r: CohostRequest) =>
+          r.id !== id &&
+          r.eventId === row.eventId &&
+          ['accepting', 'removing'].includes(r.status);
+        if (rows.some(writing)) {
+          return 'busy' as const;
+        }
+        Object.assign(row, {
+          status: to,
+          failure: null,
+          version: version + 1,
+          updatedAt: NOW,
+        });
+        return { ...row };
+      },
+    ),
+    finish: vi.fn(
+      async (
+        id: string,
+        version: number,
+        to: Parameters<PostgresCohostRepository['finish']>[2],
+        extra: { failure?: string; note?: string | null },
+      ) => {
+        const row = rows.find((r) => r.id === id);
+        if (row?.version !== version) {
+          return undefined;
+        }
+        return Object.assign(row, {
+          status: to,
+          failure: extra.failure ?? null,
+          ...(extra.note === undefined ? {} : { decisionNote: extra.note }),
+          version: version + 1,
+        });
+      },
+    ),
+    recordHostChange: vi.fn(async () => undefined),
   };
   return { store, rows, thread, open };
 }
@@ -185,6 +239,39 @@ export const READY: Omit<VolunteerFacts, 'isHost'> = {
 export const down = async (): Promise<never> => {
   throw new Error('down');
 };
+
+/**
+ * Meetup's own copy of the events, read fresh: by default the same as the
+ * events list, and it takes what is written.
+ */
+export function memoryMeetup(events: HostEvent[]) {
+  const live = new Map<string, LiveEvent>(
+    events.map((e) => [
+      e.id,
+      {
+        id: e.id,
+        title: e.title,
+        status: e.counted ? 'ACTIVE' : 'CANCELLED',
+        dateTime: e.dateTime,
+        hostIds: e.hosts.map((h) => h.id),
+        rsvp: '{}',
+      },
+    ]),
+  );
+  return {
+    live,
+    hosts: {
+      read: vi.fn(async (id: string) => live.get(id)),
+      write: vi.fn(async (id: string, hostIds: string[]): Promise<unknown> => {
+        live.set(id, { ...live.get(id), hostIds });
+        return undefined;
+      }),
+      writesAllowed: vi.fn((_id: string) => true),
+      alert: vi.fn(async (_entry: LogEntry): Promise<unknown> => true),
+      requestUrl: (id: string) => `${ORIGIN}/host/path/cohost/request?id=${id}`,
+    },
+  };
+}
 
 export async function cohostApp(
   options: {
@@ -202,7 +289,9 @@ export async function cohostApp(
   const { events = [event()], audience = true } = options;
   const memory = memoryCohostStore(options.openings, options.requests);
   const upcoming = typeof events === 'function' ? events : async () => events;
+  const meetup = memoryMeetup(typeof events === 'function' ? [] : events);
   const deps: CohostPageDeps = {
+    hosts: meetup.hosts,
     store: async () => memory.store,
     upcoming,
     facts: async (_id, isHost) => ({ ...READY, isHost, ...options.facts }),
@@ -221,6 +310,7 @@ export async function cohostApp(
       recordPass: async () => undefined,
     }),
     openEvents: () => openEventCount(deps),
+    cohosting: (memberId: string) => upcomingAsCohost(deps, memberId),
     deadlineMs: 50,
   };
   const { req, cache } = await makeHostApp({
@@ -274,7 +364,7 @@ export async function cohostApp(
     }
     return req.get(location).set('Cookie', sid);
   };
-  return { ...memory, get, post, follow, csrfToken };
+  return { ...memory, ...meetup, get, post, follow, csrfToken };
 }
 
 export const squash = (text: string) =>

@@ -24,13 +24,15 @@ import type { PostgresHostingPathRepository } from '../../lib/repositories/postg
 import { withDeadline } from '../../util/deadline.js';
 import {
   SafeHtml,
+  SafeUrl,
   html,
   localUrl,
+  memberText,
   quizAnchor,
   quizRadio,
   quizTarget,
 } from '../html.js';
-import { hostPage } from './hostPageKit.js';
+import { dateLabel, hostPage } from './hostPageKit.js';
 import { hostLocals } from './hostRouter.js';
 import { HOST_BASE, HostSession } from './hostSession.js';
 
@@ -43,6 +45,13 @@ const RESULTS_PAGE = `${QUIZ_PAGE}/results`;
 export const COHOST_PAGE = `${PATH_PAGE}/cohost`;
 const CREATE_PAGE = `${HOST_BASE}/create`;
 
+/** An upcoming event someone co-hosts, with the link to their request. */
+export interface CohostedEvent {
+  title: string;
+  dateTime: string;
+  href: SafeUrl;
+}
+
 export interface PathPageDeps {
   features: FeatureService;
   /** Rejects when the count cannot be read; never 0 instead. */
@@ -53,6 +62,8 @@ export interface PathPageDeps {
   >;
   /** How many events are open to co-hosts. Rejects when that cannot be read. */
   openEvents: () => Promise<number>;
+  /** Upcoming events they are accepted for as a co-host. Rejects when that cannot be read. */
+  cohosting: (meetupMemberId: string) => Promise<CohostedEvent[]>;
   /** Tests only. */
   deadlineMs?: number;
 }
@@ -180,11 +191,37 @@ function openEventsNote(open: number | undefined): SafeHtml {
   return html`<a href="${localUrl(COHOST_PAGE)}">${text}</a>`;
 }
 
-const openEventCount = (deps: PathPageDeps) =>
-  orUndefined(deps, 'open events', async () => deps.openEvents());
+/** What the co-host step says; undefined when it could not be read. */
+interface CohostStep {
+  open: number | undefined;
+  cohosting: CohostedEvent[] | undefined;
+}
+
+async function cohostStep(
+  deps: PathPageDeps,
+  session: HostSession,
+): Promise<CohostStep> {
+  const [open, cohosting] = await Promise.all([
+    orUndefined(deps, 'open events', async () => deps.openEvents()),
+    orUndefined(deps, 'co-hosted events', async () =>
+      deps.cohosting(session.userId),
+    ),
+  ]);
+  return { open, cohosting };
+}
+
+/** Accepted, but the event has not happened yet: the step is not done. */
+const cohostNote = ({ open, cohosting = [] }: CohostStep) =>
+  html`${cohosting.map(
+    ({ title, dateTime, href }) =>
+      html`<span
+          >You're co-hosting <a href="${href}">${memberText(title)}</a> on
+          ${dateLabel(dateTime)}.</span
+        ><br />`,
+  )}${openEventsNote(open)}`;
 
 /** The five steps, each with its state in words, and what could not be read. */
-function stepList(status: PathStatus, open: number | undefined): SafeHtml {
+function stepList(status: PathStatus, cohost: CohostStep): SafeHtml {
   const current = currentStep(status);
   const { attended, quizPassed } = status;
   return html`<ol class="path-steps">
@@ -197,7 +234,7 @@ function stepList(status: PathStatus, open: number | undefined): SafeHtml {
             : '';
         const content = html`${STEP_NAMES[step]}${count}
         ${stepBadge(step, status, current)}
-        ${step === 'cohost' ? openEventsNote(open) : ''}`;
+        ${step === 'cohost' ? cohostNote(cohost) : ''}`;
         return step === current
           ? html`<li aria-current="step">${content}</li>`
           : html`<li>${content}</li>`;
@@ -239,13 +276,13 @@ export async function pathCard(
   if (!showPath) {
     return '';
   }
-  const [status, open] = await Promise.all([
+  const [status, cohost] = await Promise.all([
     statusOf(deps, session),
-    openEventCount(deps),
+    cohostStep(deps, session),
   ]);
   return html`<div class="card">
     <h2>Your path to hosting</h2>
-    ${stepList(status, open)}
+    ${stepList(status, cohost)}
     <div class="actions">
       ${quizLink(status)} ${guideLink()}
       <a class="button ghost" href="${localUrl(PATH_PAGE)}">See your path</a>
@@ -258,7 +295,7 @@ const resultsLink = () =>
     <a href="${localUrl(RESULTS_PAGE)}">See the quiz answers and tips</a>
   </p>`;
 
-function pathBody(status: PathStatus, open: number | undefined): SafeHtml {
+function pathBody(status: PathStatus, cohost: CohostStep): SafeHtml {
   return html`<div class="card">
     <h1>Your path to hosting</h1>
     <p>
@@ -268,7 +305,7 @@ function pathBody(status: PathStatus, open: number | undefined): SafeHtml {
           : 'New hosts are always welcome. Take it one step at a time.'
       }
     </p>
-    ${stepList(status, open)}
+    ${stepList(status, cohost)}
     <p class="muted">
       We count past events you said you were going to on Meetup. The number
       updates once a day.
@@ -529,14 +566,14 @@ export function registerPathPages(
   };
 
   router.get('/path', inAudience, (async (_req, res) => {
-    const [status, open] = await Promise.all([
+    const [status, cohost] = await Promise.all([
       statusOf(deps, hostLocals(res).session),
-      openEventCount(deps),
+      cohostStep(deps, hostLocals(res).session),
     ]);
     hostPage(res, {
       title: 'Hosting path',
       current: 'path',
-      body: pathBody(status, open),
+      body: pathBody(status, cohost),
     });
   }) as RequestHandler);
 

@@ -118,6 +118,7 @@ describe('cohostPageDeps (the production wiring of co-hosting)', () => {
     const store = {
       openings: async () => new Map(),
       forEvents: async () => [],
+      forMember: async () => [],
     } as unknown as PostgresCohostRepository;
     vi.spyOn(PostgresCohostRepository, 'instance').mockResolvedValue(store);
     vi.spyOn(PostgresHostingPathRepository, 'instance').mockResolvedValue({
@@ -160,6 +161,13 @@ describe('cohostPageDeps (the production wiring of co-hosting)', () => {
       banned: true,
     });
     expect(await pathPageDeps(deps).openEvents()).toBe(0);
+    expect(await pathPageDeps(deps).cohosting('4242')).toEqual([]);
+    expect(deps.hosts.requestUrl('7')).toMatch(
+      /^https?:\/\/[^/]+\/host\/path\/cohost\/request\?id=7$/,
+    );
+    vi.stubEnv('COHOST_WRITE_EVENTS', '');
+    expect(deps.hosts.writesAllowed('1')).toBe(false);
+    vi.unstubAllEnvs();
 
     suspensions.mockRejectedValue(new Error('db down'));
     expect((await deps.facts('4242', false)).suspended).toBeUndefined();

@@ -1,6 +1,16 @@
 import { Response } from 'express';
+import { Logger } from 'tslog';
 
-import type { CohostRequest } from '../../lib/repositories/postgresCohostRepository.js';
+import {
+  ChangeCode,
+  acceptVolunteer,
+  removeCohost,
+} from '../../lib/hostingPath/changeHosts.js';
+import type { LiveEvent } from '../../lib/hostingPath/liveEvent.js';
+import type {
+  CohostRequest,
+  CohostStatus,
+} from '../../lib/repositories/postgresCohostRepository.js';
 import { html } from '../html.js';
 import {
   CohostPageDeps,
@@ -11,8 +21,15 @@ import {
   tooLong,
 } from './cohostKit.js';
 import { loadRequest, requestPage } from './cohostRequest.js';
+import type { ChangeAction } from './cohostResults.js';
 import { hostPage } from './hostPageKit.js';
 import { hostLocals } from './hostRouter.js';
+
+const logger = new Logger({ name: 'hostDashboard' });
+
+function errorName(error: unknown): string {
+  return error instanceof Error ? error.name : 'Error';
+}
 
 /** The version a form was made from; -1 (matches none) for anything else. */
 const versionIn = (body: unknown): number => {
@@ -22,6 +39,16 @@ const versionIn = (body: unknown): number => {
 
 const toRequest = (res: Response, id: string, result: string) =>
   res.redirect(303, requestLink(id, result).href);
+
+const notYourEvent = (res: Response) =>
+  hostPage(res, {
+    title: 'Not your event',
+    status: 403,
+    body: html`<div class="card">
+      <h1>Not your event</h1>
+      <p>Only a host of the event can answer this request.</p>
+    </div>`,
+  });
 
 export async function decline(
   deps: CohostPageDeps,
@@ -35,14 +62,7 @@ export async function decline(
   }
   const { request, viewer, lapsed } = loaded;
   if (viewer !== 'host') {
-    hostPage(res, {
-      title: 'Not your event',
-      status: 403,
-      body: html`<div class="card">
-        <h1>Not your event</h1>
-        <p>Only a host of the event can answer this request.</p>
-      </div>`,
-    });
+    notYourEvent(res);
     return;
   }
   if (lapsed) {
@@ -51,7 +71,7 @@ export async function decline(
   }
   const note = plainText(field(body, 'note'));
   if (request.status === 'pending' && tooLong(note)) {
-    await requestPage(deps, loaded, res, undefined, { decline: note });
+    await requestPage(deps, loaded, res, undefined, { note });
     return;
   }
   let closed: CohostRequest | undefined;
@@ -70,6 +90,121 @@ export async function decline(
     return;
   }
   toRequest(res, request.id, closed ? 'declined' : 'answered');
+}
+
+/**
+ * The page stops waiting here, inside Heroku's 30 s, with room for the reads
+ * before it. The change goes on, and the request shows how it ended.
+ */
+const CHANGE_DEADLINE_MS = 20_000;
+
+/** The states each button is for; the store's claim checks again. */
+const STARTS_FROM: Record<ChangeAction, readonly CohostStatus[]> = {
+  accept: ['pending'],
+  retry: ['needs_hand', 'accepting'],
+  remove: ['accepted', 'removing'],
+  'step-down': ['accepted', 'removing'],
+};
+
+/**
+ * Accept, Retry, Remove and Step down. The events list behind loadRequest
+ * may be 5 minutes old, so a host is checked again on a fresh read of the
+ * event before anything is claimed.
+ */
+export async function changeHosts(
+  deps: CohostPageDeps,
+  action: ChangeAction,
+  body: unknown,
+  res: Response,
+  next: () => void,
+): Promise<void> {
+  const loaded = await loadRequest(deps, field(body, 'id'), res, next);
+  if (loaded === undefined) {
+    return;
+  }
+  const { viewer, lapsed } = loaded;
+  if (action === 'step-down' && viewer !== 'volunteer') {
+    next();
+    return;
+  }
+  if (action !== 'step-down' && viewer !== 'host') {
+    notYourEvent(res);
+    return;
+  }
+  if (lapsed || !STARTS_FROM[action].includes(loaded.request.status)) {
+    toRequest(res, loaded.request.id, lapsed ? 'closed' : 'answered');
+    return;
+  }
+  const note = plainText(field(body, 'note'));
+  if (action === 'accept' && tooLong(note)) {
+    await requestPage(deps, loaded, res, undefined, { note });
+    return;
+  }
+  const actor = hostLocals(res).session.userId;
+  // The version the person saw, so a page from before a change does nothing.
+  const request = { ...loaded.request, version: versionIn(body) };
+  const change = async (): Promise<ChangeCode | 'not-host'> => {
+    if (!deps.hosts.writesAllowed(request.eventId)) {
+      return 'not-enabled';
+    }
+    const hosts = {
+      ...deps.hosts,
+      store: await deps.store(),
+      now: deps.now,
+    };
+    if (action === 'step-down') {
+      return removeCohost(hosts, request, actor, 'stepped_down');
+    }
+    let event: LiveEvent | undefined;
+    try {
+      event = await hosts.read(request.eventId);
+    } catch (error: unknown) {
+      logger.warn(`Reading an event's hosts failed: ${errorName(error)}`);
+      return 'unavailable';
+    }
+    if (event === undefined) {
+      return 'cancelled';
+    }
+    if (!event.hostIds.includes(actor)) {
+      return 'not-host';
+    }
+    if (action === 'remove') {
+      return removeCohost(hosts, request, actor, 'removed');
+    }
+    return action === 'accept'
+      ? acceptVolunteer(hosts, request, actor, note || null)
+      : acceptVolunteer(hosts, request, actor);
+  };
+  let timer: NodeJS.Timeout | undefined;
+  let answered = false;
+  const slow = new Promise<'slow'>((resolve) => {
+    timer = setTimeout(() => {
+      resolve('slow');
+    }, deps.deadlineMs ?? CHANGE_DEADLINE_MS);
+  });
+  const run = change();
+  // Still handled, and logged, if it fails after the page stopped waiting.
+  run.catch((error: unknown) => {
+    if (answered) {
+      logger.error(
+        `Changing a co-host failed after the page answered: ${errorName(error)}`,
+      );
+    }
+  });
+  try {
+    const code = await Promise.race([run, slow]);
+    answered = true;
+    if (code === 'not-host') {
+      notYourEvent(res);
+    } else {
+      toRequest(res, request.id, `${action}-${code}`);
+    }
+  } catch (error: unknown) {
+    answered = true;
+    storeUnavailable(res, error);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function withdraw(

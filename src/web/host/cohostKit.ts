@@ -1,6 +1,7 @@
 import { Response } from 'express';
 import { Logger } from 'tslog';
 
+import type { ChangeHostsDeps } from '../../lib/hostingPath/changeHosts.js';
 import {
   COHOST_TEXT_MAX,
   VolunteerFacts,
@@ -28,8 +29,13 @@ export interface CohostPageDeps {
       | 'close'
       | 'comments'
       | 'addComment'
+      | 'claim'
+      | 'finish'
+      | 'recordHostChange'
     >
   >;
+  /** Changing an event's hosts on Meetup. Its `read` is always fresh. */
+  hosts: Omit<ChangeHostsDeps, 'store' | 'now'>;
   /** The group's upcoming events, at most 5 minutes old. */
   upcoming: () => Promise<HostEvent[]>;
   facts: (memberId: string, isHost: boolean) => Promise<VolunteerFacts>;
@@ -48,6 +54,10 @@ export const COHOST_PATHS = {
   request: `${COHOST_PAGE}/request`,
   withdraw: `${COHOST_PAGE}/withdraw`,
   comment: `${COHOST_PAGE}/comment`,
+  stepDown: `${COHOST_PAGE}/step-down`,
+  accept: `${HOST_BASE}/cohost/accept`,
+  retry: `${HOST_BASE}/cohost/retry`,
+  remove: `${HOST_BASE}/cohost/remove`,
   decline: `${HOST_BASE}/cohost/decline`,
 } as const;
 

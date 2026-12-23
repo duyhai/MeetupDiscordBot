@@ -1,6 +1,6 @@
 import express, { RequestHandler } from 'express';
 
-import { comment, decline, withdraw } from './cohostActions.js';
+import { changeHosts, comment, decline, withdraw } from './cohostActions.js';
 import { saveSpots } from './cohostHome.js';
 import type { CohostPageDeps } from './cohostKit.js';
 import { listPage, volunteer } from './cohostList.js';
@@ -10,12 +10,13 @@ import { hostLocals } from './hostRouter.js';
 export type { CohostHome } from './cohostHome.js';
 export { cohostHome } from './cohostHome.js';
 export type { CohostPageDeps } from './cohostKit.js';
-export { openEventCount } from './cohostList.js';
+export { openEventCount, upcomingAsCohost } from './cohostList.js';
 export type { RequestViewer } from './cohostRequest.js';
 export { requestViewer } from './cohostRequest.js';
 
 /**
- * Co-hosting: the list of open events, and a host's setting for their own.
+ * Co-hosting: the list of open events, a host's setting for their own, and
+ * the request pages with their answers.
  * Registered after registerPathPages, which decides who is in the audience.
  */
 export function registerCohostPages(
@@ -51,6 +52,16 @@ export function registerCohostPages(
   router.post('/path/cohost/comment', (async (req, res, next) => {
     await comment(deps, req.body, res, next);
   }) as RequestHandler);
+
+  router.post('/path/cohost/step-down', (async (req, res, next) => {
+    await changeHosts(deps, 'step-down', req.body, res, next);
+  }) as RequestHandler);
+
+  (['accept', 'retry', 'remove'] as const).forEach((action) => {
+    router.post(`/cohost/${action}`, (async (req, res, next) => {
+      await changeHosts(deps, action, req.body, res, next);
+    }) as RequestHandler);
+  });
 
   router.post('/cohost/decline', (async (req, res, next) => {
     await decline(deps, req.body, res, next);

@@ -554,7 +554,7 @@ describe('the request page', () => {
     expect(squash(res.text)).not.toContain('Closed');
   });
 
-  it('a host sees who asks, with events attended and hosted, and can only decline', async () => {
+  it('a host sees who asks, with events attended and hosted, and can answer', async () => {
     const { get } = await cohostApp(asHost);
     const res = await get(PAGE);
     const text = squash(res.text);
@@ -562,8 +562,9 @@ describe('the request page', () => {
     expect(text).toContain('I love board games.');
     expect(text).toMatch(/Events attended: 11/);
     expect(text).toMatch(/Events hosted: 6/);
-    expect(text).toContain('Accepting is coming soon');
-    expect(res.text).toContain('action="/host/cohost/decline"');
+    expect(res.text).toContain('action="/host/cohost/accept"');
+    expect(res.text).toContain('formaction="/host/cohost/decline"');
+    expect(res.text).toContain('href="https://www.meetup.com/members/5001/"');
     expect(res.text).not.toContain('/withdraw"');
   });
 

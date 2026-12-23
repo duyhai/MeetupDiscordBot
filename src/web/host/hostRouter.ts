@@ -129,6 +129,7 @@ export const MEMBER_PATHS: readonly string[] = [
   '/path/cohost/request',
   '/path/cohost/withdraw',
   '/path/cohost/comment',
+  '/path/cohost/step-down',
   '/path/guide',
   '/path/quiz',
   '/path/quiz/results',
