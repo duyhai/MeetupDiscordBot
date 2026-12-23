@@ -18,6 +18,8 @@ type Store = Pick<
   | 'answer'
   | 'about'
   | 'askAgain'
+  | 'progressOf'
+  | 'notesFor'
 >;
 
 /** The store's rules, in memory. `rows` is live: tests read and seed it. */
@@ -126,6 +128,28 @@ export function memoryFeedbackStore(
       rows
         .filter((a) => memberIds.includes(a.aboutId))
         .sort((x, y) => y.eventAt.getTime() - x.eventAt.getTime()),
+    progressOf: async (memberId) =>
+      rows
+        .filter((r) => r.aboutId === memberId)
+        .sort((a, b) => b.eventAt.getTime() - a.eventAt.getTime())
+        .map((r) => ({
+          eventTitle: r.eventTitle,
+          answered: r.answer !== null,
+          closesAt: r.closesAt,
+        })),
+    notesFor: async (memberId) =>
+      rows
+        .filter((r) => r.aboutId === memberId && r.sharedNote !== null)
+        .sort(
+          (a, b) => (b.sharedAt?.getTime() ?? 0) - (a.sharedAt?.getTime() ?? 0),
+        )
+        .map((r) => ({
+          eventTitle: r.eventTitle,
+          eventAt: r.eventAt,
+          askedId: r.askedId,
+          sharedNote: r.sharedNote ?? '',
+          sharedAt: r.sharedAt ?? r.eventAt,
+        })),
     askAgain: async (id, now) => {
       const a = rows.find((r) => r.id === id);
       if (!a || a.answer) {

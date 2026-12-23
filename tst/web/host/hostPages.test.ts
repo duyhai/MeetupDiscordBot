@@ -565,12 +565,24 @@ describe('host history', () => {
     expect(res.text).toContain('2 events in 2026.');
     expect(res.text).toMatch(/<strong>2026<\/strong>/);
     // Every row can be copied, opened on Meetup and taken attendance for,
-    // on one line: the copy icon and two worded buttons by the Meetup mark.
+    // on one line: the copy icon and two worded buttons by the leaves-this-site icon.
     expect(res.text.match(/aria-label="Copy this event"/g)).toHaveLength(3);
     expect(res.text.match(/<span>View on Meetup<\/span>/g)).toHaveLength(3);
     expect(res.text).toMatch(
       /<span>Take attendance<\/span\s*><span class="sr-only"> on Meetup<\/span><\/a/,
     );
+    // Beside both worded links: a plain leaves-this-site icon in the text
+    // colour. No Meetup mark, and none of Meetup's red.
+    expect(
+      res.text.match(
+        /<svg[^>]*stroke="currentColor"[^>]*>(?:(?!<\/svg>)[\s\S])*<\/svg\s*><span>View on Meetup<\/span>/g,
+      ),
+    ).toHaveLength(3);
+    expect(
+      res.text.match(/<\/svg\s*><span>Take attendance<\/span/g),
+    ).toHaveLength(3);
+    expect(res.text).not.toContain('meetup-mark');
+    expect(res.text.toLowerCase()).not.toContain('#ed1c40');
     expect(res.text).not.toContain('>Copy this event<');
     expect(res.text).toContain('<div class="actions row one-line">');
     expect(res.text).toContain('<td class="type" data-label="Type">');
