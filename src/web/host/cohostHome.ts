@@ -134,13 +134,16 @@ const onTheWayOut = (request: CohostRequest) =>
 
 /** Who co-hosts through the site, and who is waiting for the hosts. */
 function peopleOf(
+  event: HostEvent,
   accepted: CohostRequest[],
   waiting: CohostRequest[],
   now: Date,
 ): SafeHtml {
   const person = (request: CohostRequest) =>
     html`<a href="${requestLink(request.id)}"
-      >${memberText(request.memberName)}</a
+      >${memberText(request.memberName)}<span class="sr-only">
+        for ${event.title}</span
+      ></a
     >`;
   // "added here": Meetup may list more hosts than the site knows of.
   return html`${
@@ -329,7 +332,9 @@ export async function cohostHome(
       if (accepted.length + asking.length > 0) {
         return html`<div class="cohost-box">
           ${setting}
-          <div class="cohost-people">${peopleOf(accepted, asking, now)}</div>
+          <div class="cohost-people">
+            ${peopleOf(event, accepted, asking, now)}
+          </div>
         </div>`;
       }
       if (setting === '') {

@@ -46,7 +46,12 @@ async function home(
     greeting: squash(
       /<h1>Hi, [\s\S]*?(?=<div class="card">)/.exec(page)?.[0] ?? '',
     ),
-    strips: strips.map((s) => squash(s).trim()),
+    // As it looks: without the words that are only for screen readers.
+    strips: strips.map((s) =>
+      squash(
+        s.replace(/<span class="sr-only">[\s\S]*?<\/span\s*>/g, ''),
+      ).trim(),
+    ),
     raw: strips.join(''),
   };
 }
@@ -154,6 +159,44 @@ describe('the strip under an event', () => {
     expect(strips[1]).toContain('Sample Ben');
     expect(page).toContain('&lt;b&gt;Ann&lt;/b&gt;');
     expect(page).not.toContain('<b>Ann</b>');
+  });
+
+  it('says in each name’s link which event it is for', async () => {
+    const { raw } = await home({
+      events: [mine(), mine({ id: '2', title: 'Sample <i>walk</i>' })],
+      requests: [ann(), ben(), ben({ id: '9', eventId: '2' })],
+    });
+    const links = [...raw.matchAll(/<a [^>]*>([\s\S]*?)<\/a\s*>/g)].map((m) =>
+      m[1]
+        .replace(/<\/?bdi>/g, '')
+        .replace(/\s+/g, ' ')
+        .replace(/ >/g, '>')
+        .trim(),
+    );
+    const forEvent = (title: string) =>
+      `<span class="sr-only"> for ${title}</span>`;
+    expect(links).toEqual([
+      `Sample Ann${forEvent('Sample dinner')}`,
+      `Sample Ben${forEvent('Sample dinner')}`,
+      `Sample Ben${forEvent('Sample &lt;i&gt;walk&lt;/i&gt;')}`,
+    ]);
+  });
+
+  it('does not count the viewer’s own step-down as someone waiting', async () => {
+    const { strips, greeting } = await home({
+      requests: [
+        cohostRequest({
+          meetupMemberId: ME,
+          memberName: 'Dee',
+          status: 'needs_hand',
+          leaving: 'stepped_down',
+        }),
+      ],
+    });
+    expect(strips).toHaveLength(1);
+    expect(strips[0]).not.toContain('Dee');
+    expect(greeting).not.toContain('did not finish');
+    expect(greeting).not.toContain('Your events:');
   });
 
   it('is not there outside the audience, or for data that can’t be read', async () => {
