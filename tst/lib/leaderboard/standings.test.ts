@@ -42,28 +42,42 @@ describe('countsByMonth', () => {
     expect(byMonth.get('2026-11')).toEqual(new Map([['1', 1]]));
   });
 
-  it('buckets ten years of a busy group in one quick pass', () => {
-    const events: LeaderboardEvent[] = [];
-    for (let m = 0; m < 120; m += 1) {
-      const month = `${2017 + Math.floor(m / 12)}-${String((m % 12) + 1).padStart(2, '0')}`;
-      for (let i = 0; i < 100; i += 1) {
-        events.push(
-          ev(`${month}-${String((i % 28) + 1).padStart(2, '0')}`, [
-            String(i % 30),
-            String((i + 7) % 30),
-          ]),
-        );
+  it('buckets ten years of a busy group in one pass: four times the events, about four times the work', () => {
+    const build = (months: number) => {
+      const events: LeaderboardEvent[] = [];
+      for (let m = 0; m < months; m += 1) {
+        const month = `${2017 + Math.floor(m / 12)}-${String((m % 12) + 1).padStart(2, '0')}`;
+        for (let i = 0; i < 100; i += 1) {
+          events.push(
+            ev(`${month}-${String((i % 28) + 1).padStart(2, '0')}`, [
+              String(i % 30),
+              String((i + 7) % 30),
+            ]),
+          );
+        }
       }
-    }
-    const started = performance.now();
-    const byMonth = countsByMonth(events);
-    const byHost = eventsByHost(events);
-    byHost.forEach((hostEvents) => streaksOf(hostEvents, '2026-12-31'));
-    expect(byMonth.size).toBe(120);
-    // 12,000 events take about 30 ms. The budget is 100 times that: a busy
-    // CI machine has taken 1.25 s, while a pass that grew with the square of
-    // the events would take minutes.
-    expect(performance.now() - started).toBeLessThan(3000);
+      return events;
+    };
+    const pass = (events: LeaderboardEvent[]) => {
+      const started = performance.now();
+      const byMonth = countsByMonth(events);
+      eventsByHost(events).forEach((hostEvents) =>
+        streaksOf(hostEvents, '2056-12-31'),
+      );
+      return { ms: performance.now() - started, months: byMonth.size };
+    };
+    // The best of three: one slow run on a busy machine does not count.
+    const best = (events: LeaderboardEvent[]) =>
+      Math.min(...[0, 1, 2].map(() => pass(events).ms));
+    const small = build(120);
+    const large = build(480);
+    expect(pass(small).months).toBe(120);
+    expect(pass(large).months).toBe(480);
+    // 12,000 and 48,000 events. One pass costs about 4 times as much; a
+    // pass that compared every event with every other would cost about 16
+    // times. A ratio is the same on a fast machine and a slow one, which a
+    // number of milliseconds is not.
+    expect(best(large) / best(small)).toBeLessThan(8);
   });
 });
 

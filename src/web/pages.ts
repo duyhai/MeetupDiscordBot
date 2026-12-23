@@ -361,7 +361,9 @@ border-radius:var(--radius-pill);color:var(--muted);background:var(--raised);ver
 table.award-board th:last-child,table.award-board td:last-child{white-space:nowrap;text-align:right}}
 .archive-months{list-style:none;padding:0;margin:0}
 .archive-months li{padding:var(--s1) 0;border-bottom:1px solid var(--line)}
-.archive-medalist{display:inline-block;margin-right:var(--s3);white-space:nowrap}
+/* One medalist stays on one line; a name wider than the card is cut, not pushed off the page. */
+.archive-medalist{display:inline-block;max-width:100%;margin-right:var(--s3);overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;vertical-align:bottom}
 table.leaderboard tr.phone-only,p.table-toggle.phone-only{display:none}
 table.leaderboard tr.you-row,table.leaderboard tr.you-row td{background:var(--accent-soft)}
 table.leaderboard .c-more,details.all-hosts.phone-only{display:none}
@@ -908,43 +910,58 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
 :root[data-palette="quiet"] .desc-text{background:transparent;border-left:1px solid var(--line)}
 @media (max-width:639.98px){:root[data-palette="quiet"] table.stack tr{background:transparent;border:0;
   border-top:1px solid var(--line);padding:var(--s3) 0}}
-/* Leaderboard on a phone, with scripting: one line per host (place, name, events) under a small heading line; the
-   row's button, or a tap on the row, opens its medals and streaks (LEADERBOARD_SCRIPT). Without scripting the rows
-   stay the labelled cards above, since nothing could open them. The award boards share the class and keep their cards.
-   :root lifts these over the palettes' card rules. */
-@media (max-width:639.98px) and (scripting:enabled){
-:root table.leaderboard:not(.award-board) thead{position:static;display:block;width:auto;height:auto;overflow:visible;clip-path:none}
-:root table.leaderboard:not(.award-board) thead tr{display:flex;gap:var(--s2);margin:0;padding:var(--s1) var(--tap) var(--s1) var(--s2);
+/* Leaderboard on a phone, once LEADERBOARD_SCRIPT has run (it sets .lb-js on the page): one line per host (place,
+   name, events) under a small heading line; the row's button, or a tap on the row, opens its medals and streaks.
+   Where the script did not run the rows stay the labelled cards above, since nothing could open them. The award
+   boards share the class and keep their cards. :root lifts these over the palettes' card rules. */
+@media (max-width:639.98px){
+:root.lb-js table.leaderboard:not(.award-board) thead{position:static;display:block;width:auto;height:auto;overflow:visible;clip-path:none}
+:root.lb-js table.leaderboard:not(.award-board) thead tr{display:flex;gap:var(--s2);margin:0;
+  padding:var(--s1) var(--tap) var(--s1) var(--s2);
   background:transparent;border:0;border-bottom:1px solid var(--line);border-radius:0}
-table.leaderboard:not(.award-board) th{display:none;padding:0;border:0;font-size:var(--t-sm);color:var(--muted)}
-table.leaderboard:not(.award-board) th.c-host{display:block;flex:1;padding-left:calc(1.75rem + var(--s2))}
-table.leaderboard:not(.award-board) th.c-events{display:block}
-:root table.leaderboard:not(.award-board) tbody tr{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--s2);min-height:var(--tap);
+.lb-js table.leaderboard:not(.award-board) th{display:none;padding:0;border:0;font-size:var(--t-sm);color:var(--muted)}
+.lb-js table.leaderboard:not(.award-board) th.c-host{display:block;flex:1;padding-left:calc(1.75rem + var(--s2))}
+.lb-js table.leaderboard:not(.award-board) th.c-events{display:block}
+:root.lb-js table.leaderboard:not(.award-board) tbody tr{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--s2);
+  min-height:var(--tap);
   margin:0;padding:0 0 0 var(--s2);background:transparent;border:0;border-bottom:1px solid var(--line);border-radius:0}
-:root table.leaderboard:not(.award-board) tbody tr.you-row{background:var(--accent-soft)}
-:root table.leaderboard:not(.award-board) tbody tr.desktop-only{display:none}
-table.leaderboard:not(.award-board) td{display:block;padding:0}
-table.leaderboard:not(.award-board) td::before{content:none}
-table.leaderboard:not(.award-board) td.c-place{flex:0 0 1.75rem;text-align:right;font-weight:700;color:var(--muted);
+:root.lb-js table.leaderboard:not(.award-board) tbody tr.you-row{background:var(--accent-soft)}
+:root.lb-js table.leaderboard:not(.award-board) tbody tr.desktop-only{display:none}
+.lb-js table.leaderboard:not(.award-board) td{display:block;padding:0}
+.lb-js table.leaderboard:not(.award-board) td::before{content:none}
+.lb-js table.leaderboard:not(.award-board) td.c-place{flex:0 0 1.75rem;text-align:right;font-weight:700;color:var(--muted);
   font-variant-numeric:tabular-nums}
-table.leaderboard:not(.award-board) td.c-host{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-table.leaderboard:not(.award-board) td.c-events{min-width:1.5rem;text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
-table.leaderboard:not(.award-board) td.c-more{display:block}
-table.leaderboard:not(.award-board) td.c-detail{display:none;order:1;flex:0 0 100%;padding:0 var(--s2) var(--s1) calc(1.75rem + var(--s2));
+.lb-js table.leaderboard:not(.award-board) td.c-host{flex:1 1 0;min-width:0;display:flex;align-items:center;gap:var(--s2)}
+/* The name is cut with an ellipsis; the "You" badge beside it never is. */
+.lb-js table.leaderboard:not(.award-board) td.c-host .who{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lb-js table.leaderboard:not(.award-board) td.c-host .badge{flex:none}
+/* Inside the clipped box, so the focus ring is drawn inward. */
+.lb-js table.leaderboard:not(.award-board) td.c-host .who a:focus-visible{outline-offset:-2px}
+.lb-js table.leaderboard:not(.award-board) td.c-events{min-width:1.5rem;text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
+.lb-js table.leaderboard:not(.award-board) td.c-more{display:block}
+.lb-js table.leaderboard:not(.award-board) td.c-detail{display:none;order:1;flex:0 0 100%;
+  padding:0 var(--s2) var(--s1) calc(1.75rem + var(--s2));
   font-size:var(--t-sm)}
-table.leaderboard:not(.award-board) td.c-detail:last-of-type{padding-bottom:var(--s2)}
-table.leaderboard:not(.award-board) td.c-detail::before{content:attr(data-label) ": ";float:none;width:auto;margin:0;padding:0;
+.lb-js table.leaderboard:not(.award-board) td.c-detail::before{content:attr(data-label) ": ";float:none;width:auto;margin:0;padding:0;
   font-weight:600;color:var(--muted)}
-table.leaderboard:not(.award-board) tr.open td.c-detail{display:block}
-table.leaderboard:not(.award-board) td.gap-cell{flex:1;padding:var(--s2)}
+.lb-js table.leaderboard:not(.award-board) tr.open td.c-detail{display:block}
+/* A host with no medal in an awarded month: no bare "Medal:" line. */
+.lb-js table.leaderboard:not(.award-board) tr.open td.c-detail:empty{display:none}
+.lb-js table.leaderboard:not(.award-board) td.gap-cell{flex:1;padding:var(--s2)}
 .row-more{display:grid;place-items:center;width:var(--tap);height:var(--tap);padding:0;border:0;border-radius:var(--radius-ctl);
   background:transparent;color:var(--muted);cursor:pointer}
 /* Not a pill with a pressed edge in Potluck: only a chevron. */
 :root:root button.row-more{border:0;box-shadow:none;border-radius:var(--radius-ctl);transform:none}
+/* The site's filled hover is for real buttons; a phone keeps :hover after a tap. */
+:root:root button.row-more:hover,:root:root button.row-more:active{background:transparent;color:var(--muted);border:0}
+@media (hover:hover){:root:root button.row-more:hover{color:var(--fg)}}
 .row-more::before{content:"";width:.45em;height:.45em;border:solid currentColor;border-width:0 2px 2px 0;
   transform:translateY(-2px) rotate(45deg);transition:transform 150ms ease}
 .row-more[aria-expanded="true"]::before{transform:translateY(2px) rotate(-135deg)}
-.all-hosts>.ui-collapsible-body{padding:0 0 var(--s2)}}
+.all-hosts>.ui-collapsible-body{padding:0 0 var(--s2)}
+/* On paper nothing can be opened: every row shows its details, and no arrows. */
+@media print{.lb-js table.leaderboard:not(.award-board) td.c-detail{display:block}
+.lb-js table.leaderboard:not(.award-board) td.c-detail:empty,.lb-js table.leaderboard:not(.award-board) td.c-more{display:none}}}
 /* A short fade between pages, in browsers that have it and only for people who have not asked for less motion. */
 @media (prefers-reduced-motion:no-preference){@view-transition{navigation:auto}
 ::view-transition-old(root),::view-transition-new(root){animation-duration:.16s}}

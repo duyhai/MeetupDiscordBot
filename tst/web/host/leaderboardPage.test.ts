@@ -165,7 +165,7 @@ describe('host leaderboard', () => {
     expect(res.text).toContain('November 2026');
     expect(res.text).toContain('Standings so far');
     expect(res.text).toContain(
-      '<strong><a href="/host/hosts/4242"><bdi>Ann</bdi></a></strong>',
+      '<strong class="who" dir="auto"><a href="/host/hosts/4242"><bdi>Ann</bdi></a></strong>',
     );
     expect(res.text).toContain('<a href="/host/hosts/1"><bdi>Bea</bdi></a>');
     // 💎 weekly first (the prestige streak), then 🔥 daily.
@@ -722,26 +722,89 @@ describe('host leaderboard', () => {
       },
     );
 
-    it('the styles: one line only on a phone with scripting; the button hidden elsewhere', () => {
+    const phoneBlock = () => {
+      const css = STYLE.value;
+      const start = css.indexOf(
+        '@media (max-width:639.98px){\n:root.lb-js table.leaderboard',
+      );
+      const end = css.indexOf('/* A short fade between pages', start);
+      expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+      return css.slice(start, end);
+    };
+
+    it('the styles: one line only on a phone where the script ran; the button hidden elsewhere', () => {
       const css = STYLE.value;
       expect(css).toContain(
         'table.leaderboard .c-more,details.all-hosts.phone-only{display:none}',
       );
-      const phone =
-        /@media \(max-width:639\.98px\) and \(scripting:enabled\)\{([\s\S]*?)\}\}/.exec(
-          css,
-        )?.[1] ?? '';
+      const phone = phoneBlock();
       expect(phone).toContain(
-        'table.leaderboard:not(.award-board) td.c-detail{display:none',
+        '.lb-js table.leaderboard:not(.award-board) td.c-detail{display:none',
       );
       expect(phone).toContain(
-        'table.leaderboard:not(.award-board) tr.open td.c-detail{display:block}',
+        '.lb-js table.leaderboard:not(.award-board) tr.open td.c-detail{display:block}',
       );
       expect(phone).toContain(
-        'table.leaderboard:not(.award-board) td.c-more{display:block}',
+        '.lb-js table.leaderboard:not(.award-board) td.c-more{display:block}',
       );
       expect(phone).toContain(
         '.row-more{display:grid;place-items:center;width:var(--tap);height:var(--tap)',
+      );
+      // The script sets the class these rules wait for; not the browser's
+      // "scripting" media feature, which is true even when a script failed.
+      expect(LEADERBOARD_SCRIPT.value).toContain(
+        "document.documentElement.classList.add('lb-js')",
+      );
+      expect(css).not.toContain('scripting:enabled){\n:root');
+    });
+
+    it('the award boards keep their labelled cards: every one-line rule leaves them out', () => {
+      const rules = phoneBlock()
+        .split('}')
+        .map((rule) => rule.split('{')[0])
+        .flatMap((selectors) => selectors.split(','))
+        .filter((selector) => selector.includes('table.leaderboard'));
+      expect(rules.length).toBeGreaterThan(15);
+      rules.forEach((selector) => {
+        expect(selector).toContain(
+          '.lb-js table.leaderboard:not(.award-board)',
+        );
+      });
+    });
+
+    it("on a phone the computer's fold is hidden and the phone's shown", () => {
+      const block =
+        /@media \(max-width:639\.98px\)\{table\.leaderboard tr\.phone-only\{display:block\}([\s\S]*?)\}\}/.exec(
+          STYLE.value,
+        )?.[1] ?? '';
+      expect(block).toContain('details.all-hosts.desktop-only{display:none}');
+      expect(block).toContain('details.all-hosts.phone-only{display:block}');
+    });
+
+    it('the row arrow stays a plain arrow after a tap, and under the pointer', () => {
+      expect(phoneBlock()).toContain(
+        ':root:root button.row-more:hover,:root:root button.row-more:active{background:transparent;color:var(--muted);border:0}',
+      );
+    });
+
+    it('a long name is cut, the "You" badge beside it is not, and an empty medal line is left out', async () => {
+      const phone = phoneBlock();
+      expect(phone).toContain(
+        'td.c-host .who{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      );
+      expect(phone).toContain('td.c-host .badge{flex:none}');
+      expect(phone).toContain('tr.open td.c-detail:empty{display:none}');
+      expect(phone).not.toContain('td.c-detail:last-of-type');
+      // On paper every row shows its details and no arrow.
+      expect(phone).toMatch(
+        /@media print\{\.lb-js table\.leaderboard:not\(\.award-board\) td\.c-detail\{display:block\}/,
+      );
+    });
+
+    it('a medalist name wider than the card is cut, not pushed off the page', () => {
+      expect(STYLE.value).toContain(
+        '.archive-medalist{display:inline-block;max-width:100%;margin-right:var(--s3);overflow:hidden;text-overflow:ellipsis;',
       );
     });
   });
