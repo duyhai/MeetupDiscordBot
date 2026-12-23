@@ -905,6 +905,64 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
 :root[data-palette="quiet"] .desc-text{background:transparent;border-left:1px solid var(--line)}
 @media (max-width:639.98px){:root[data-palette="quiet"] table.stack tr{background:transparent;border:0;
   border-top:1px solid var(--line);padding:var(--s3) 0}}
+/* Event fees: the set-fee page, the text to paste, and Home's fee line. */
+.crumb{font-size:var(--t-sm);color:var(--muted);margin:0 0 var(--s2)}
+.crumb a{color:var(--muted)}
+.hello{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s2) var(--s3);margin:0 0 var(--s4)}
+.hello h1{margin:0}
+.card.focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.fee-grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);gap:var(--s4);align-items:start}
+.fee-grid .card{margin:0 0 var(--s4)}
+.f{display:block;margin:0 0 var(--s3)}
+.f>span{display:block;font-weight:600;margin-bottom:4px}
+.f>small{display:block;color:var(--muted);font-size:var(--t-sm);margin-top:4px}
+.f input[type=text],.f select{width:100%;box-sizing:border-box}
+.row2f{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--s3)}
+.f>span.money{position:relative;font-weight:400;margin:0}
+.money input[type=text]{padding-left:26px}
+.money::before{content:"$";position:absolute;left:11px;top:50%;transform:translateY(-50%);color:var(--muted);font-weight:600}
+.handle{display:grid;grid-template-columns:22px 92px minmax(0,1fr);gap:var(--s2) var(--s3);align-items:center;
+  padding:var(--s2) 0;border-top:1px solid var(--line)}
+.handle:first-of-type{border-top:0}
+.handle b{font-weight:600}
+.handle input[type=text]{width:100%;box-sizing:border-box}
+.handle.off b,.handle.off input[type=text]{color:var(--muted)}
+.handle small{grid-column:3;color:var(--muted);font-size:var(--t-sm);margin-top:-4px}
+.lock{background:var(--raised);border-radius:10px;padding:var(--s3);font-size:var(--t-sm);color:var(--muted);
+  margin:var(--s3) 0}
+.lock b{color:var(--fg)}
+.peek{border:1px solid var(--line);border-radius:18px;padding:var(--s3);background:var(--bg)}
+.peek .card{margin:0;padding:var(--s3)}
+.amount{display:flex;align-items:baseline;gap:var(--s3);flex-wrap:wrap;margin:0 0 var(--s3)}
+.amount .n{font-size:2.6rem;font-weight:700;line-height:1}
+.amount .to{color:var(--muted)}
+.methods{display:flex;flex-wrap:wrap;gap:var(--s2);margin:0 0 var(--s3)}
+.method{display:inline-flex;align-items:center;min-height:40px;padding:0 16px;border:1px solid var(--line);
+  border-radius:999px;font-weight:600;background:var(--surface);color:var(--fg)}
+.method[hidden]{display:none}
+.kv{display:flex;align-items:center;gap:var(--s3);padding:10px var(--s3);border:1px solid var(--line);
+  border-radius:10px;margin:0 0 var(--s2);background:var(--surface)}
+.kv[hidden]{display:none}
+.kv .txt{flex:1;min-width:0}
+.kv .k{display:block;font-size:var(--t-sm);color:var(--muted)}
+.kv .v{display:block;font-weight:700;font-size:var(--t-lg);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+  overflow-wrap:anywhere}
+.fine{font-size:var(--t-sm);color:var(--muted);margin:var(--s3) 0 0}
+.tpl{white-space:pre-wrap;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--t-sm);
+  background:var(--raised);border-radius:10px;padding:var(--s3);margin:var(--s2) 0 var(--s3);line-height:1.5;
+  overflow-wrap:anywhere}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--s4);align-items:start;
+  margin:0 0 var(--s4)}
+.two .card{margin:0}
+.fee-line{display:flex;flex-wrap:wrap;gap:4px var(--s3);justify-content:space-between;align-items:center;
+  background:var(--raised);border-radius:10px;padding:var(--s2) var(--s3);margin:0 0 var(--s2)}
+.fee-line .links{display:inline-flex;gap:var(--s3)}
+.ev-main .fee-line{margin:var(--s3) 0 0}
+@media (max-width:639.98px){.fee-grid,.two,.row2f{grid-template-columns:minmax(0,1fr)}
+  .handle{grid-template-columns:22px minmax(0,1fr)}
+  .handle input[type=text],.handle small{grid-column:1/-1}
+  .amount .n{font-size:2.2rem}
+  .fee-line{background:transparent;border-top:1px solid var(--line);border-radius:0;padding:var(--s2) 0}}
 /* A short fade between pages, in browsers that have it and only for people who have not asked for less motion. */
 @media (prefers-reduced-motion:no-preference){@view-transition{navigation:auto}
 ::view-transition-old(root),::view-transition-new(root){animation-duration:.16s}}

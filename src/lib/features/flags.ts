@@ -71,12 +71,25 @@ export function bucketOf(key: FeatureKey, meetupMemberId: string): number {
   );
 }
 
-/** Whether the viewer sees the feature. It never replaces a permission check. */
+/** false until the feature's code is in (FeatureInfo.built). */
+export function isBuilt(key: FeatureKey): boolean {
+  return (FEATURES[key] as FeatureInfo).built === true;
+}
+
+/**
+ * Whether the viewer sees the feature. It never replaces a permission check.
+ * A feature that is not built is seen by nobody, whatever stage is stored
+ * for it: `built: false` is dark by itself, and does not rely on the
+ * Features page having refused the stage.
+ */
 export function isInAudience(
   key: FeatureKey,
   state: FlagState,
   viewer: Viewer,
 ): boolean {
+  if (!isBuilt(key)) {
+    return false;
+  }
   switch (state.stage) {
     case 'on':
       return true;

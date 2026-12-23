@@ -21,9 +21,11 @@ import {
   getEvent,
   getEventForAnnounce,
   getEventForAudit,
+  getEventForFees,
   getEventForCopy,
   getEventForHosts,
   getEventRsvps,
+  getEventRsvpsForFees,
   getEventRsvpsForSnapshot,
   getGroupEvents,
   getGroupEventsCount,
@@ -54,11 +56,14 @@ import {
   EditEventInput,
   EditEventResponse,
   EventSummary,
+  FeeRsvpNode,
+  GetEventRsvpsForFeesResponse,
   SnapshotEventNode,
   SnapshotRsvpNode,
   GetEventForAnnounceResponse,
   GetEventForAuditResponse,
   GetEventForCopyResponse,
+  GetEventForFeesResponse,
   GetEventForHostsResponse,
   GetEventResponse,
   GetEventRsvpsInput,
@@ -814,6 +819,23 @@ export class GqlMeetupClient {
   }
 
   /**
+   * One page of an event's going and waitlisted RSVPs with guest counts,
+   * for event fees. Never cached here (the fee reader keeps it 60 seconds)
+   * and never logged: it carries names. null when Meetup has no such event.
+   */
+  public async getEventRsvpsForFees(
+    eventId: string,
+    input: PaginationInput,
+  ): Promise<PaginatedData<FeeRsvpNode | null> | null> {
+    logger.info(`Calling getEventRsvpsForFees for ${eventId}`);
+    const result = await this.client.request<GetEventRsvpsForFeesResponse>(
+      getEventRsvpsForFees,
+      { eventId, ...input },
+    );
+    return result.event?.rsvps ?? null;
+  }
+
+  /**
    * One page of an event's yes, waitlisted and attended RSVPs (ids and
    * statuses only), never cached; null when Meetup has no such event.
    */
@@ -862,6 +884,18 @@ export class GqlMeetupClient {
     logger.info(`Calling getEventForAnnounce for event ${eventId}`);
     const result = await this.client.request<GetEventForAnnounceResponse>(
       getEventForAnnounce,
+      { eventId },
+    );
+    return result.event;
+  }
+
+  /** An event as fee pages need it; null when Meetup has no such event. Not cached here: the fee RSVP reader keeps it. */
+  public async getEventForFees(
+    eventId: string,
+  ): Promise<GetEventForFeesResponse['event']> {
+    logger.info(`Calling getEventForFees for event ${eventId}`);
+    const result = await this.client.request<GetEventForFeesResponse>(
+      getEventForFees,
       { eventId },
     );
     return result.event;

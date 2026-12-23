@@ -101,6 +101,14 @@ export interface HostPageDeps {
   feedback?: (res: Response, query: unknown) => Promise<SafeHtml | ''>;
   /** A member's hosting path card; '' when the feature is hidden from them. */
   pathCard?: (res: Response) => Promise<SafeHtml | ''>;
+  /**
+   * The fee line under each event this person hosts; undefined when event
+   * fees are hidden from them or cannot be read.
+   */
+  fees?: (
+    res: Response,
+    hosting: HostEvent[],
+  ) => Promise<((event: HostEvent) => SafeHtml | '') | undefined>;
 }
 
 export const HOST_PATHS = {
@@ -225,6 +233,8 @@ export function homeBody(
     linkResult?: HostLinkResult;
     /** Each upcoming event's announcement; undefined: no Announce button. */
     announcements?: Map<string, Announcement>;
+    /** The fee line of an event this person hosts; absent when hidden. */
+    feeLine?: (event: HostEvent) => SafeHtml | '';
     announceResult?: unknown;
     /** After a too-late refusal: the event, and whether it may be recreated. */
     tooLate?: { eventId: string; offer: Recreatable | undefined };
@@ -270,6 +280,7 @@ export function homeBody(
   const needs = extra.cohost?.needs ?? [];
   const items = upcoming.map((event) => {
     const strip = extra.cohost?.strip(event) ?? '';
+    const feeLine = extra.feeLine?.(event) ?? '';
     const tile = tileDay(event.dateTime);
     const time = tileTime(event.dateTime);
     const sent = announcements?.get(event.id)?.status === 'sent';
@@ -303,7 +314,7 @@ export function homeBody(
           }
           ${meetupButton(event)}
         </div>
-        ${strip}
+        ${feeLine}${strip}
         ${
           extra.tooLate?.eventId === event.id
             ? recreateOffer(event, extra.tooLate.offer)
@@ -1571,6 +1582,7 @@ export function registerHostPages(
         tooLate,
         now: deps.events.now(),
         cohost,
+        feeLine: await deps.fees?.(res, upcoming),
         needsYou: (await deps.feedback?.(res, req.query)) ?? '',
       }),
     });
