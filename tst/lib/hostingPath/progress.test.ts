@@ -4,6 +4,7 @@ import {
   AttendanceStore,
   EVENTS_NEEDED,
   attendedCount,
+  feedbackStep,
   pathProgress,
 } from '../../../src/lib/hostingPath/progress.js';
 
@@ -31,8 +32,76 @@ describe('pathProgress', () => {
     });
   });
 
+  it.each([
+    [
+      'waiting for the host, a member with the quiz',
+      3,
+      true,
+      false,
+      'waiting',
+      'feedback',
+    ],
+    [
+      'waiting for the host, a member session with nothing else done',
+      0,
+      false,
+      false,
+      'waiting',
+      'feedback',
+    ],
+    ['waiting for the host, a host', 1, false, true, 'waiting', 'feedback'],
+    ['the host answered', 3, true, false, 'done', 'request'],
+    ['the ask closed with no answer', 3, true, false, 'passed', 'request'],
+    ['the ask closed, with fewer events', 1, false, false, 'passed', 'request'],
+    ['nobody was asked, a member', 3, true, false, 'none', 'cohost'],
+    ['nobody was asked, a host', 1, false, true, 'none', 'request'],
+  ] as const)(
+    '%s',
+    (_name, attended, quizPassed, isHost, feedback, current) => {
+      expect(
+        pathProgress({ attended, quizPassed, isHost, feedback }).current,
+      ).toBe(current);
+    },
+  );
+
   it('the bar is 3 events', () => {
     expect(EVENTS_NEEDED).toBe(3);
+  });
+});
+
+describe('feedbackStep', () => {
+  const NOW = new Date('2026-12-23T20:00:00Z');
+  const at = (days: number) => new Date(NOW.getTime() + days * 86_400_000);
+  const open = { answered: false, closesAt: at(5) };
+  const closed = { answered: false, closesAt: at(-1) };
+  const answered = { answered: true, closesAt: at(5) };
+  const answeredLongAgo = { answered: true, closesAt: at(-90) };
+
+  it('is none when nobody was asked', () => {
+    expect(feedbackStep([], NOW)).toBe('none');
+  });
+
+  it('waits while an ask is open', () => {
+    expect(feedbackStep([open], NOW)).toBe('waiting');
+    expect(feedbackStep([closed, open], NOW)).toBe('waiting');
+  });
+
+  it('is done with any answer, for good', () => {
+    expect(feedbackStep([answered], NOW)).toBe('done');
+    expect(feedbackStep([answeredLongAgo], NOW)).toBe('done');
+  });
+
+  it('stays done when a later ask is open', () => {
+    expect(feedbackStep([answered, open], NOW)).toBe('done');
+    expect(feedbackStep([open, answeredLongAgo, closed], NOW)).toBe('done');
+  });
+
+  it('moves on after 14 days without an answer', () => {
+    expect(feedbackStep([closed], NOW)).toBe('passed');
+    // Closing exactly now is closed.
+    expect(feedbackStep([{ answered: false, closesAt: NOW }], NOW)).toBe(
+      'passed',
+    );
   });
 });
 

@@ -14,12 +14,13 @@ export type CohostNews =
   | 'stepped-down'
   | 'removed'
   | 'feedback-asked'
-  | 'feedback-reminder';
+  | 'feedback-reminder'
+  | 'note-left';
 
-/** News about a co-host request. The feedback kinds have their own sender. */
+/** News about a co-host request. The feedback kinds have their own senders. */
 export type RequestNews = Exclude<
   CohostNews,
-  'feedback-asked' | 'feedback-reminder'
+  'feedback-asked' | 'feedback-reminder' | 'note-left'
 >;
 
 export interface CohostMessageDeps {
@@ -57,6 +58,8 @@ const TEXTS: Record<CohostNews, (event: string, link: string) => string> = {
     `How did co-hosting go at ${event}? It is one question, and only leadership sees your answer: ${link}`,
   'feedback-reminder': (event, link) =>
     `Leadership would still like to know how co-hosting went at ${event}. It takes under a minute: ${link}`,
+  'note-left': (event, link) =>
+    `A host you worked with left you a note about ${event}. Read it here: ${link}`,
 };
 
 /** Hosts type the title: one line, shown as typed, pinging nobody. */
