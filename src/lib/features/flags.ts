@@ -18,8 +18,9 @@ export interface FeatureInfo {
  */
 export const FEATURES = {
   'hosting-path': {
-    name: 'Hosting path',
-    description: 'Members see their path to hosting, the guide and the quiz.',
+    name: 'Become a host',
+    description:
+      'Members see the steps to become a host, the guide and the quiz.',
     built: true,
   },
 } as const satisfies Record<string, FeatureInfo>;

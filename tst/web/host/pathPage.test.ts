@@ -124,18 +124,43 @@ describe('who sees the path', () => {
     expect(home.status).toBe(200);
     expect(home.text).toContain('Your Wrapped');
     expect(home.text).not.toContain('/host/path');
-    expect(home.text).not.toContain('Your path to hosting');
+    expect(home.text).not.toContain('Become a host');
     expect(attendedRead).not.toHaveBeenCalled();
+  });
+
+  it('its pages all call it "Become a host", never by the old name', async () => {
+    const { get } = await setup({ attended: 3, passed: true });
+    for (const path of [
+      '',
+      '/path',
+      '/path/guide',
+      '/path/quiz',
+      '/path/quiz/results',
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const page = squash((await get(path)).text);
+      expect(page, path).toContain('Become a host');
+      expect(page, path).not.toMatch(/hosting path|your path|path to hosting/i);
+    }
+    for (const path of ['/path/guide', '/path/quiz']) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      expect((await get(path)).text, path).toContain(
+        '>Back to Become a host</a',
+      );
+    }
   });
 
   it('in the audience: the nav item on every page, and the card on Home', async () => {
     const { get, enabled } = await setup();
     const home = await get('');
-    expect(home.text).toContain('<a href="/host/path">Hosting path</a>');
-    expect(home.text).toContain('Your path to hosting');
+    expect(home.text).toContain('<a href="/host/path">Become a host</a>');
+    expect(home.text).toContain('<h2>Become a host</h2>');
+    expect(squash(home.text)).toContain('>Go to Become a host</a');
     const path = await get('/path');
+    expect(path.text).toContain('<h1>Become a host</h1>');
+    expect(path.text).toMatch(/<title>Become a host/);
     expect(path.text).toContain(
-      '<a href="/host/path" aria-current="page">Hosting path</a>',
+      '<a href="/host/path" aria-current="page">Become a host</a>',
     );
     expect(enabled).toHaveBeenCalledWith('hosting-path', {
       meetupMemberId: '4242',
@@ -779,7 +804,7 @@ describe('the quiz results', () => {
     expect(res.headers).not.toHaveProperty('refresh');
     const page = squash(res.text);
     const button =
-      /<a class="button" href="\/host\/path" ?>Continue to your path</g;
+      /<a class="button" href="\/host\/path" ?>Continue to Become a host</g;
     const places = [...page.matchAll(button)].map((m) => m.index);
     expect(places).toHaveLength(2);
     expect(places[0]).toBeGreaterThan(page.indexOf('You passed!'));

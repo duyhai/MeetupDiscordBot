@@ -274,7 +274,7 @@ function listBody(
           </p>`
         : ''
     }
-    <p><a href="${localUrl(PATH_PAGE)}">Back to your path</a></p>
+    <p><a href="${localUrl(PATH_PAGE)}">Back to Become a host</a></p>
   </div>`;
   return html`${intro}
   ${open.map(
@@ -314,7 +314,7 @@ export async function listPage(
       html`<div class="card">
         <h1>Co-host an event</h1>
         ${notReady.body}
-        <p><a href="${localUrl(PATH_PAGE)}">Back to your path</a></p>
+        <p><a href="${localUrl(PATH_PAGE)}">Back to Become a host</a></p>
       </div>`,
       notReady.status,
     );

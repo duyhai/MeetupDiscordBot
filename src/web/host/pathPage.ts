@@ -281,11 +281,13 @@ export async function pathCard(
     cohostStep(deps, session),
   ]);
   return html`<div class="card">
-    <h2>Your path to hosting</h2>
+    <h2>Become a host</h2>
     ${stepList(status, cohost)}
     <div class="actions">
       ${quizLink(status)} ${guideLink()}
-      <a class="button ghost" href="${localUrl(PATH_PAGE)}">See your path</a>
+      <a class="button ghost" href="${localUrl(PATH_PAGE)}"
+        >Go to Become a host</a
+      >
     </div>
   </div>`;
 }
@@ -297,7 +299,7 @@ const resultsLink = () =>
 
 function pathBody(status: PathStatus, cohost: CohostStep): SafeHtml {
   return html`<div class="card">
-    <h1>Your path to hosting</h1>
+    <h1>Become a host</h1>
     <p>
       ${
         status.isHost
@@ -350,7 +352,7 @@ function guideNext(status: PathStatus): SafeHtml {
 }
 
 const backToPath = () =>
-  html`<p><a href="${localUrl(PATH_PAGE)}">Back to your path</a></p>`;
+  html`<p><a href="${localUrl(PATH_PAGE)}">Back to Become a host</a></p>`;
 
 /** /guest-host is our short link to the wiki's guide, GUEST_HOST_GUIDE_URL. */
 function guideBody(status: PathStatus): SafeHtml {
@@ -497,7 +499,9 @@ function failedTry(
 /** For someone who passed, and only them: it has every answer. */
 function resultsBody(justPassed: boolean): SafeHtml {
   const onward = html`<div class="actions">
-    <a class="button" href="${localUrl(PATH_PAGE)}">Continue to your path</a>
+    <a class="button" href="${localUrl(PATH_PAGE)}"
+      >Continue to Become a host</a
+    >
   </div>`;
   return html`<div class="card">
     <h1>Host quiz</h1>
@@ -571,7 +575,7 @@ export function registerPathPages(
       cohostStep(deps, hostLocals(res).session),
     ]);
     hostPage(res, {
-      title: 'Hosting path',
+      title: 'Become a host',
       current: 'path',
       body: pathBody(status, cohost),
     });

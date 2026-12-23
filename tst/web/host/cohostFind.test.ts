@@ -34,7 +34,7 @@ const greeting = (page: string) =>
   /<h1>Hi, [\s\S]*?(?=<div class="card">|<\/main>)/.exec(page)?.[0] ?? '';
 
 describe('Co-host in the top menu', () => {
-  it('a member in the audience: after Hosting path, and current on its pages', async () => {
+  it('a member in the audience: after Become a host, and current on its pages', async () => {
     const { get } = await cohostApp({
       who: MEMBER,
       requests: [cohostRequest({ meetupMemberId: ME })],
@@ -42,15 +42,15 @@ describe('Co-host in the top menu', () => {
     const home = (await get('')).text;
     expect(menu(home)).toEqual([
       '[Home]',
-      'Hosting path',
+      'Become a host',
       'Co-host',
       'Wrapped',
     ]);
     expect(home).toContain('<a href="/host/path/cohost">Co-host</a>');
-    const here = ['Home', 'Hosting path', '[Co-host]', 'Wrapped'];
+    const here = ['Home', 'Become a host', '[Co-host]', 'Wrapped'];
     expect(menu((await get(LIST)).text)).toEqual(here);
     expect(menu((await get(REQUEST)).text)).toEqual(here);
-    expect(menu((await get('/path')).text)).toContain('[Hosting path]');
+    expect(menu((await get('/path')).text)).toContain('[Become a host]');
   });
 
   it('someone who is not ready yet: still current on the page', async () => {
@@ -62,7 +62,7 @@ describe('Co-host in the top menu', () => {
     const { get } = await cohostApp({ who: HOST_ME });
     expect(menu((await get('')).text).slice(0, 4)).toEqual([
       '[Home]',
-      'Hosting path',
+      'Become a host',
       'Co-host',
       'Calendar',
     ]);

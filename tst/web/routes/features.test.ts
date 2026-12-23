@@ -568,7 +568,7 @@ describe('a feature that is not built', () => {
 it('the hosting path is on the page and can be changed', async () => {
   const { get } = await setup({ registry: undefined });
   const { text } = await get();
-  expect(text).toContain('Hosting path');
+  expect(text).toContain('Become a host');
   expect(text).toContain(`action="${PAGE}/hosting-path"`);
 });
 
