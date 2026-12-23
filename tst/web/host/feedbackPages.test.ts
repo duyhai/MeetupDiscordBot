@@ -1,0 +1,458 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import type { FeedbackAsk } from '../../../src/lib/repositories/postgresFeedbackRepository.js';
+import {
+  FeedbackPageDeps,
+  feedbackHome,
+  registerFeedbackPages,
+} from '../../../src/web/host/feedbackPages.js';
+import { registerHostPages } from '../../../src/web/host/hostPages.js';
+import { memoryFeedbackStore } from '../../lib/hostingPath/feedbackFakes.js';
+import { HOST_ME, ME, MEMBER, squash } from './cohostFakes.js';
+import {
+  ORIGIN,
+  closeServers,
+  makeHostApp,
+  signInWithDiscord,
+} from './hostHarness.js';
+
+afterEach(() => closeServers());
+
+// Wednesday 2026-12-23, noon Pacific.
+const NOW = new Date('2026-12-23T20:00:00Z');
+const FORM = '/path/feedback';
+const HOSTILE = '<script>alert(1)</script><b>bold</b>';
+
+async function setup(
+  options: {
+    who?: typeof HOST_ME;
+    asks?: Partial<FeedbackAsk>[];
+    deps?: Partial<FeedbackPageDeps>;
+    now?: Date;
+  } = {},
+) {
+  const memory = memoryFeedbackStore(
+    new Date('2026-12-01T00:00:00Z'),
+    options.asks ?? [{}],
+  );
+  const deps: FeedbackPageDeps = {
+    store: async () => memory.store,
+    names: async () => new Map([['111', 'Sample Ben']]),
+    active: async () => true,
+    canRead: async () => true,
+    now: () => options.now ?? NOW,
+    deadlineMs: 50,
+    ...options.deps,
+  };
+  const { req, cache } = await makeHostApp({
+    resolve: vi.fn().mockResolvedValue(options.who ?? HOST_ME),
+    pages: (router) => {
+      registerHostPages(router, {
+        events: { fetchGroupEvents: async () => [], now: () => NOW },
+        feedback: (res, query) => feedbackHome(deps, res, query),
+      });
+      registerFeedbackPages(router, deps);
+    },
+  });
+  const sid = await signInWithDiscord(req);
+  const raw = [...cache.values.entries()].find(([key]) =>
+    key.startsWith('host-session-'),
+  )?.[1];
+  const { csrfToken } = JSON.parse(raw ?? '{}') as { csrfToken: string };
+  const get = (to: string) => req.get(`/host${to}`).set('Cookie', sid);
+  const post = (body: Record<string, string>, csrf: string = csrfToken) =>
+    req
+      .post(`/host${FORM}`)
+      .set('Cookie', sid)
+      .set('Origin', ORIGIN)
+      .type('form')
+      .send({ _csrf: csrf, ask: '1', version: '1', ...body });
+  return { ...memory, get, post };
+}
+
+describe('Home', () => {
+  it.each([
+    ['a host', HOST_ME],
+    ['a member session', MEMBER],
+  ])('shows a row for each open ask, for %s', async (_who, who) => {
+    const { get } = await setup({
+      who,
+      asks: [
+        {},
+        { eventId: '901', eventTitle: 'Sample hike', aboutId: '222' },
+        { eventId: '902', askedId: '9999' },
+      ],
+    });
+    const res = await get('');
+    const text = squash(res.text);
+    expect(res.status).toBe(200);
+    expect(text).toContain('Needs you');
+    expect(text).toContain('How did Sample Ben do as a co-host?');
+    expect(text).toContain(
+      'Sample noodle night · one question, only leadership sees it',
+    );
+    // No name on record: still a row.
+    expect(text).toContain('How did your co-host do as a co-host?');
+    expect(res.text).toContain('href="/host/path/feedback?ask=1"');
+    expect(res.text).toContain('href="/host/path/feedback?ask=2"');
+    expect(res.text).not.toContain('ask=3');
+    expect(res.text.indexOf('Needs you')).toBeLessThan(
+      res.text.indexOf('Hi, '),
+    );
+  });
+
+  it('shows no card when nothing is open, answered, closed, or the flag is Off', async () => {
+    const none = await setup({ asks: [] });
+    expect((await none.get('')).text).not.toContain('Needs you');
+    const answered = await setup({
+      asks: [{ answer: 'yes', answeredAt: NOW }],
+    });
+    expect((await answered.get('')).text).not.toContain('Needs you');
+    const closed = await setup({ asks: [{ closesAt: NOW }] });
+    expect((await closed.get('')).text).not.toContain('Needs you');
+    const off = await setup({ deps: { active: async () => false } });
+    expect((await off.get('')).text).not.toContain('Needs you');
+  });
+
+  it('says so when it cannot be read, and the rest of Home still shows', async () => {
+    const { get } = await setup({
+      deps: {
+        store: async () => {
+          throw new Error('database down');
+        },
+      },
+    });
+    const res = await get('');
+    expect(res.status).toBe(200);
+    expect(squash(res.text)).toContain(
+      "We can't check for feedback questions right now.",
+    );
+    expect(res.text).toContain('Hi, ');
+  });
+
+  it('escapes the event title and the name', async () => {
+    const { get } = await setup({
+      asks: [{ eventTitle: HOSTILE }],
+      deps: { names: async () => new Map([['111', HOSTILE]]) },
+    });
+    const { text } = await get('');
+    expect(text).toContain('Needs you');
+    expect(text).not.toContain('<script>alert');
+    expect(text).not.toContain('<b>bold');
+  });
+});
+
+describe('the form', () => {
+  it("gives the same 404 for an unknown ask, someone else's, and one about you", async () => {
+    const { get, post } = await setup({
+      asks: [{ askedId: '9999' }, { aboutId: ME, askedId: '9999' }],
+    });
+    const pages = await Promise.all([
+      get(`${FORM}?ask=77`),
+      get(`${FORM}?ask=1`),
+      get(`${FORM}?ask=2`),
+      get(`${FORM}?ask=abc`),
+      get(FORM),
+    ]);
+    // The same page but for the per-response nonce.
+    const body = (text: string) => text.replace(/nonce="[^"]+"/g, '');
+    pages.forEach((res) => {
+      expect(res.status).toBe(404);
+      expect(body(res.text)).toBe(body(pages[0].text));
+    });
+    const sent = await post({ ask: '1', answer: 'yes' });
+    expect(sent.status).toBe(404);
+  });
+
+  it('is a 404 with the flag Off, and saves nothing', async () => {
+    const { get, post, rows } = await setup({
+      deps: { active: async () => false },
+    });
+    expect((await get(`${FORM}?ask=1`)).status).toBe(404);
+    expect((await post({ answer: 'yes' })).status).toBe(404);
+    expect(rows[0].answer).toBeNull();
+  });
+
+  it('asks the question in two parts, and says who reads each', async () => {
+    const { get } = await setup();
+    const res = await get(`${FORM}?ask=1`);
+    const text = squash(res.text);
+    expect(res.status).toBe(200);
+    expect(text).toContain('Sample noodle night · Mon, Dec 21');
+    expect(text).toContain('How did Sample Ben do?');
+    expect(text).toContain('For leadership only');
+    expect(text).toContain("Sample Ben can't see this part.");
+    expect(text).toContain(
+      'Would you be comfortable with them hosting on their own?',
+    );
+    ['Yes', 'With some support', 'Not yet', "They didn't come"].forEach(
+      (label) => expect(text).toContain(label),
+    );
+    expect(text).toContain('Anything leadership should know?');
+    expect(text).toContain('A note for Sample Ben');
+    expect(text).toContain(
+      "Sample Ben reads this, and leadership can see it too. Don't put your answer here.",
+    );
+    expect(text).toContain(
+      "You can change your answer until Jan 4. A note can't be changed once it is sent.",
+    );
+    expect(res.text).not.toContain(' checked');
+  });
+
+  it('has no second box when the co-host cannot open their page, and refuses a note for them', async () => {
+    const { get, post, rows } = await setup({
+      deps: { canRead: async () => false },
+    });
+    const text = squash((await get(`${FORM}?ask=1`)).text);
+    expect(text).not.toContain('A note for');
+    expect(text).toContain('Only leadership reads this.');
+    expect(text).toContain('You can change your answer until Jan 4.');
+    const sent = await post({
+      answer: 'yes',
+      shared_note: 'Hello',
+      confirmed: '1',
+    });
+    expect(sent.status).toBe(400);
+    expect(rows[0].answer).toBeNull();
+  });
+
+  it('has no second box when the co-host cannot be checked', async () => {
+    const { get } = await setup({
+      deps: {
+        canRead: async () => {
+          throw new Error('flags down');
+        },
+      },
+    });
+    const res = await get(`${FORM}?ask=1`);
+    expect(res.status).toBe(200);
+    expect(squash(res.text)).not.toContain('A note for');
+  });
+
+  it('saves at once when the second box is empty, and thanks them on Home', async () => {
+    const { post, get, rows } = await setup();
+    const sent = await post({
+      answer: 'support',
+      private_note: '  Needed help with the list.\r\n',
+      shared_note: '   ',
+    });
+    expect(sent.status).toBe(303);
+    expect(sent.headers.location).toBe('/host?feedback=saved');
+    expect(rows[0]).toMatchObject({
+      answer: 'support',
+      privateNote: 'Needed help with the list.',
+      sharedNote: null,
+      answeredAt: NOW,
+      version: 2,
+    });
+    const home = squash((await get('?feedback=saved')).text);
+    expect(home).toContain('Thanks. Leadership can read your answer.');
+    expect(home).not.toContain('Needs you');
+  });
+
+  it('keeps both notes when no answer was picked', async () => {
+    const { post, rows } = await setup();
+    const res = await post({
+      private_note: 'Kept private text',
+      shared_note: 'Kept shared text',
+    });
+    expect(res.status).toBe(400);
+    expect(squash(res.text)).toContain('Pick an answer.');
+    expect(res.text).toContain('Kept private text</textarea>');
+    expect(res.text).toContain('Kept shared text</textarea>');
+    expect(rows[0].answer).toBeNull();
+  });
+
+  it('refuses an answer that is not one of the four', async () => {
+    const { post, rows } = await setup();
+    expect((await post({ answer: 'maybe' })).status).toBe(400);
+    expect(rows[0].answer).toBeNull();
+  });
+
+  it.each(['private_note', 'shared_note'])(
+    'refuses 1,001 characters in %s, and accepts 1,000',
+    async (name) => {
+      const { post, rows } = await setup();
+      const long = await post({
+        answer: 'yes',
+        [name]: 'x'.repeat(1001),
+        confirmed: '1',
+      });
+      expect(long.status).toBe(400);
+      expect(squash(long.text)).toContain('Please use up to 1000 characters.');
+      expect(rows[0].answer).toBeNull();
+      const ok = await post({
+        answer: 'yes',
+        [name]: 'x'.repeat(1000),
+        confirmed: '1',
+      });
+      expect(ok.status).toBe(303);
+    },
+  );
+
+  it('refuses a missing CSRF token', async () => {
+    const { post, rows } = await setup();
+    expect((await post({ answer: 'yes' }, '')).status).toBe(403);
+    expect(rows[0].answer).toBeNull();
+  });
+
+  it('shows the review and saves nothing until it is confirmed', async () => {
+    const { post, rows } = await setup();
+    const body = {
+      answer: 'support',
+      private_note: 'PRIVATE words',
+      shared_note: 'SHARED words',
+    };
+    const review = await post(body);
+    expect(review.status).toBe(200);
+    expect(rows[0].answer).toBeNull();
+    const text = squash(review.text);
+    expect(text).toContain('Check who reads what');
+    expect(text).toContain('Nothing is sent yet.');
+    // Each text under the right reader.
+    const leadership = text.indexOf('Only leadership reads');
+    const cohost = text.indexOf('Sample Ben reads');
+    expect(leadership).toBeGreaterThan(-1);
+    expect(cohost).toBeGreaterThan(leadership);
+    expect(text.indexOf('With some support')).toBeGreaterThan(leadership);
+    expect(text.indexOf('With some support')).toBeLessThan(cohost);
+    expect(text.indexOf('PRIVATE words')).toBeGreaterThan(leadership);
+    expect(text.indexOf('PRIVATE words')).toBeLessThan(cohost);
+    expect(text.indexOf('SHARED words')).toBeGreaterThan(cohost);
+    expect(text).toContain('Leadership can see this note too.');
+    expect(review.text).toContain('name="confirmed" value="1"');
+
+    const sent = await post({ ...body, confirmed: '1' });
+    expect(sent.status).toBe(303);
+    expect(rows[0]).toMatchObject({
+      answer: 'support',
+      privateNote: 'PRIVATE words',
+      sharedNote: 'SHARED words',
+      sharedAt: NOW,
+    });
+  });
+
+  it('gives everything back on Change it', async () => {
+    const { post, rows } = await setup();
+    const res = await post({
+      answer: 'not-yet',
+      private_note: 'PRIVATE words',
+      shared_note: 'SHARED words',
+      change: '1',
+      confirmed: '1',
+    });
+    expect(res.status).toBe(200);
+    expect(rows[0].answer).toBeNull();
+    expect(res.text).toContain('PRIVATE words</textarea>');
+    expect(res.text).toContain('SHARED words</textarea>');
+    expect(res.text).toMatch(/value="not-yet"\s+checked/);
+    expect(squash(res.text)).toContain('How did Sample Ben do?');
+  });
+
+  it('escapes both notes, on the form and on the review', async () => {
+    const { post } = await setup();
+    const review = await post({
+      answer: 'yes',
+      private_note: HOSTILE,
+      shared_note: HOSTILE,
+    });
+    expect(review.text).not.toContain('<script>alert');
+    expect(review.text).not.toContain('<b>bold');
+    expect(squash(review.text)).toContain('Check who reads what');
+    const form = await post({ private_note: HOSTILE, shared_note: HOSTILE });
+    expect(form.text).not.toContain('<script>alert');
+  });
+
+  it('shows the saved answer when opened again, with the note already sent and no box for another', async () => {
+    const { get, post, rows } = await setup({
+      asks: [
+        {
+          answer: 'not-yet',
+          privateNote: 'PRIVATE words',
+          sharedNote: 'SHARED words',
+          sharedAt: NOW,
+          answeredAt: NOW,
+          version: 2,
+        },
+      ],
+    });
+    const res = await get(`${FORM}?ask=1`);
+    expect(res.text).toMatch(/value="not-yet"\s+checked/);
+    expect(res.text).toContain('PRIVATE words</textarea>');
+    expect(res.text).not.toContain('name="shared_note"');
+    expect(squash(res.text)).toContain('SHARED words');
+    expect(squash(res.text)).toContain("It can't be changed.");
+    // The answer can change; the note stays.
+    const sent = await post({ version: '2', answer: 'yes' });
+    expect(sent.status).toBe(303);
+    expect(rows[0]).toMatchObject({
+      answer: 'yes',
+      privateNote: null,
+      sharedNote: 'SHARED words',
+    });
+    // A second note is refused, not ignored.
+    const again = await post({
+      version: '3',
+      answer: 'yes',
+      shared_note: 'Another',
+      confirmed: '1',
+    });
+    expect(again.status).toBe(400);
+  });
+
+  it('is read-only after it closes', async () => {
+    const closed = { closesAt: NOW, answer: 'support' as const };
+    const { get, post, rows } = await setup({
+      asks: [{ ...closed, privateNote: 'PRIVATE words', answeredAt: NOW }],
+    });
+    const res = await get(`${FORM}?ask=1`);
+    const text = squash(res.text);
+    expect(res.status).toBe(200);
+    expect(text).toContain('This question is closed.');
+    expect(text).toContain('With some support');
+    expect(text).toContain('PRIVATE words');
+    expect(res.text).not.toContain('<textarea');
+    expect(res.text).not.toContain('type="radio"');
+    const sent = await post({ answer: 'yes' });
+    expect(sent.status).toBe(303);
+    expect(sent.headers.location).toBe('/host/path/feedback?ask=1');
+    expect(rows[0].answer).toBe('support');
+    // Not even the review is shown for it.
+    const noted = await post({ answer: 'yes', shared_note: 'Too late' });
+    expect(noted.status).toBe(303);
+    expect(rows[0].sharedNote).toBeNull();
+  });
+
+  it('says so when the answer changed in another tab', async () => {
+    const { get, post, rows } = await setup({ asks: [{ version: 4 }] });
+    const sent = await post({ version: '3', answer: 'yes' });
+    expect(sent.status).toBe(303);
+    expect(sent.headers.location).toBe(
+      '/host/path/feedback?ask=1&result=stale',
+    );
+    expect(rows[0].answer).toBeNull();
+    expect(squash((await get(`${FORM}?ask=1&result=stale`)).text)).toContain(
+      'Nothing was saved.',
+    );
+  });
+
+  it('says it is unavailable when the store fails, on the page and on saving', async () => {
+    const { get, post } = await setup({
+      deps: {
+        store: async () => {
+          throw new Error('database down');
+        },
+      },
+    });
+    const page = await get(`${FORM}?ask=1`);
+    expect(page.status).toBe(503);
+    expect(squash(page.text)).toContain("can't be read or saved right now");
+    expect((await post({ answer: 'yes' })).status).toBe(503);
+  });
+
+  it('lets a member session answer', async () => {
+    const { post, rows } = await setup({ who: MEMBER });
+    expect((await post({ answer: 'absent' })).status).toBe(303);
+    expect(rows[0].answer).toBe('absent');
+  });
+});
