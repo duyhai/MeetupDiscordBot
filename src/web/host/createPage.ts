@@ -316,12 +316,19 @@ function formBody(
           change them under More options if you like. Once it is on Meetup you
           are its host, so you can fill in the details there too.
         </p>
-        <p class="note info">
-          Doing one again? Copy one of your past events:
-          <a href="${pageLink(`${HOST_BASE}/history`)}">open My history</a> and
-          press "Copy this event" on it. Its description, photo, venue and
-          limits come with it.
-        </p>`;
+        ${
+          // My history and copying are a host's: a first request has neither.
+          session.role === 'member'
+            ? ''
+            : html`<p class="note info">
+                Doing one again? Copy one of your past events:
+                <a href="${pageLink(`${HOST_BASE}/history`)}"
+                  >open My history</a
+                >
+                and press "Copy this event" on it. Its description, photo, venue
+                and limits come with it.
+              </p>`
+        }`;
   const next = promoted
     ? html`<p class="muted">
         As a Community Host your event is published on Meetup as soon as you

@@ -6,6 +6,7 @@ import type { FeatureService } from '../../lib/features/service.js';
 import {
   EVENTS_NEEDED,
   FeedbackStep,
+  canRequestOwnEvent,
   PATH_STEPS,
   PathStep,
   pathProgress,
@@ -129,7 +130,7 @@ export const QUIZ_UNAVAILABLE =
   "We can't check your quiz result right now. Try again in a few minutes.";
 
 const orUndefined = <T>(
-  deps: PathPageDeps,
+  deps: Pick<PathPageDeps, 'deadlineMs'>,
   what: string,
   fn: () => Promise<T>,
 ): Promise<T | undefined> => readOrUndefined(what, fn, deps.deadlineMs);
@@ -138,7 +139,10 @@ const isLeader = (session: HostSession) =>
   session.staffRoles?.includes('leadership') === true;
 
 /** Undefined is "could not be read", as in PathStatus. */
-const quizPassedBy = async (deps: PathPageDeps, session: HostSession) =>
+const quizPassedBy = async (
+  deps: Pick<PathPageDeps, 'quiz' | 'deadlineMs'>,
+  session: HostSession,
+) =>
   orUndefined(deps, 'quiz', async () =>
     (await deps.quiz()).hasPassed(session.userId),
   );
@@ -161,6 +165,75 @@ async function statusOf(
     isHost: session.role === 'host',
     isLeader: isLeader(session),
   };
+}
+
+/** What a first-timer's own event request needs read: the flag and steps 1 to 3. */
+export type FirstRequestDeps = Pick<
+  PathPageDeps,
+  'features' | 'attended' | 'quiz' | 'feedback' | 'deadlineMs'
+>;
+
+/**
+ * Whether someone who is not a host yet may open the event request page.
+ * off: the hosting path is not on for them. closed: a step that could be
+ * read is not done. unavailable: nothing read says no, and a step could
+ * not be read (failed or too slow), so nobody can say yes. open: all three
+ * read, all done. Read on every request; nothing is kept. Never rejects.
+ */
+export async function firstRequestAccess(
+  deps: FirstRequestDeps,
+  session: HostSession,
+): Promise<'off' | 'closed' | 'unavailable' | 'open'> {
+  // Never rejects: a flag that cannot be read hides the feature.
+  const on = await deps.features.enabled('hosting-path', {
+    meetupMemberId: session.userId,
+    leadership: isLeader(session),
+  });
+  if (!on) {
+    return 'off';
+  }
+  const [attended, quizPassed, feedback] = await Promise.all([
+    orUndefined(deps, 'attendance', async () => deps.attended(session.userId)),
+    quizPassedBy(deps, session),
+    orUndefined(deps, 'feedback step', async () =>
+      deps.feedback(session.userId),
+    ),
+  ]);
+  if (
+    (attended !== undefined && attended < EVENTS_NEEDED) ||
+    quizPassed === false ||
+    feedback?.step === 'none'
+  ) {
+    return 'closed';
+  }
+  if (
+    attended === undefined ||
+    quizPassed === undefined ||
+    feedback === undefined
+  ) {
+    return 'unavailable';
+  }
+  return canRequestOwnEvent({ attended, quizPassed, feedback: feedback.step })
+    ? 'open'
+    : 'closed';
+}
+
+/**
+ * They may ask for their own event: a host, or steps 1 to 3 done. A step
+ * that could not be read is not done here: no link is shown on a guess.
+ */
+function mayRequest(status: PathStatus): boolean {
+  return (
+    status.isHost ||
+    (status.attended !== undefined &&
+      status.quizPassed !== undefined &&
+      status.feedback !== undefined &&
+      canRequestOwnEvent({
+        attended: status.attended,
+        quizPassed: status.quizPassed,
+        feedback: status.feedback.step,
+      }))
+  );
 }
 
 /** The step to mark; undefined when a failed read leaves it unknown. */
@@ -307,7 +380,7 @@ function feedbackNote(step: PathStep, status: PathStatus): SafeHtml | '' {
         asked your host how it went, and leadership will read the answer.
         <strong>You don't have to wait.</strong> You can plan your own event
         now.${
-          status.isHost
+          mayRequest(status)
             ? html` <a href="${localUrl(CREATE_PAGE)}"
                 >Request your own event</a
               >`
@@ -465,7 +538,7 @@ function pathBody(
       }
       <div class="actions">
         ${
-          status.isHost
+          mayRequest(status)
             ? html`<a class="button" href="${localUrl(CREATE_PAGE)}"
                 >Host an event</a
               >`

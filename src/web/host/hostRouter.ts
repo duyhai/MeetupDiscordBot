@@ -154,6 +154,29 @@ export const MEMBER_PATHS: readonly string[] = [
   '/logout',
 ];
 
+/** Their own request's page: the id as the request store writes it. */
+const OWN_REQUEST = /^\/requests\/[1-9][0-9]{0,17}$/;
+
+/**
+ * The only requests a member who has done the hosting path's first three
+ * steps may make beyond MEMBER_PATHS: the event request form (read and
+ * send, a new event only: copying is a host's) and the page of a request
+ * (which shows nobody's but their own). Everything else stays a host's.
+ */
+function firstRequestRoute(req: express.Request): boolean {
+  const method = req.method === 'HEAD' ? 'GET' : req.method;
+  if (req.path === '/create') {
+    const body = req.body as Record<string, unknown> | undefined;
+    // No copy, wherever it is written.
+    return (
+      (method === 'GET' || method === 'POST') &&
+      req.query.copy === undefined &&
+      body?.copy === undefined
+    );
+  }
+  return method === 'GET' && OWN_REQUEST.test(req.path);
+}
+
 /**
  * Inside the gate, all an attendee (a plain Meetup member who signed in
  * from a pay link) may reach: the landing page and sign-out. Exact matches
@@ -199,6 +222,14 @@ export interface HostMeetupOAuth {
 }
 
 export interface HostRouterDeps {
+  /**
+   * Whether a member (linked, not a host yet) may open the event request
+   * page: the hosting path's steps 1 to 3, read on every request. Never
+   * rejects. Absent: closed.
+   */
+  firstRequest?: (
+    session: HostSession,
+  ) => Promise<'off' | 'closed' | 'unavailable' | 'open'>;
   /** Sessions only: nothing writes here before a host has authenticated. */
   cache: () => Promise<KeyValueCache>;
   /** Throws when Discord, Postgres or Meetup cannot answer. */
@@ -1784,14 +1815,30 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
   });
 
   /** A member's area is small: anything else is a host page, refused as today. */
-  protectedRouter.use(function hostMemberGate(req, res, next) {
+  protectedRouter.use(async function hostMemberGate(req, res, next) {
     const { session } = hostLocals(res);
-    if (session.role === 'member' && !MEMBER_PATHS.includes(req.path)) {
+    if (session.role !== 'member' || MEMBER_PATHS.includes(req.path)) {
+      next();
+      return;
+    }
+    if (!firstRequestRoute(req) || !deps.firstRequest) {
       fail(res, 403);
       return;
     }
-    next();
-  });
+    // Asked on every request and kept nowhere: the steps are the gate.
+    let access: 'off' | 'closed' | 'unavailable' | 'open';
+    try {
+      access = await deps.firstRequest(session);
+    } catch {
+      access = 'unavailable';
+    }
+    if (access === 'open') {
+      next();
+      return;
+    }
+    // Unread is never open, and never "you may not": try again later.
+    fail(res, access === 'unavailable' ? 503 : 403);
+  } as RequestHandler);
 
   protectedRouter.post('/logout', (async (_req, res) => {
     // Clear the cookie first, so the browser forgets it even if the store

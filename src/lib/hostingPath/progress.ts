@@ -99,6 +99,25 @@ export function pathProgress({
   return { attended, needed: EVENTS_NEEDED, quizPassed, current };
 }
 
+/**
+ * Steps 1 to 3 are done: enough events attended, the quiz passed, and a
+ * host was asked about them (so they have co-hosted). The feedback step
+ * never holds it back: waiting, answered and "not needed" all open their
+ * own event request. The one rule for who, not yet a host, may ask for
+ * their own event on the site.
+ */
+export function canRequestOwnEvent({
+  attended,
+  quizPassed,
+  feedback,
+}: {
+  attended: number;
+  quizPassed: boolean;
+  feedback: FeedbackStep;
+}): boolean {
+  return attended >= EVENTS_NEEDED && quizPassed && feedback !== 'none';
+}
+
 export type AttendanceStore = Pick<SnapshotReader, 'isReady' | 'memberEvents'>;
 
 /**
