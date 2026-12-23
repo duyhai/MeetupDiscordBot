@@ -128,6 +128,7 @@ describe('a linked member who is not a host', () => {
       '/path/cohost/withdraw',
       '/path/cohost/comment',
       '/path/cohost/step-down',
+      '/path/feedback',
       '/path/guide',
       '/path/quiz',
       '/path/quiz/results',

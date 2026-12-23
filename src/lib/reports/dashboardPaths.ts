@@ -44,6 +44,7 @@ export const DASHBOARD_PATHS = {
   workspaceSync: '/no-shows/:period/sync',
   hostRequests: '/hosts/requests',
   hostRequestAction: '/hosts/requests/:id/:action',
+  feedbackAsk: '/hosts/feedback/ask',
   hostPromotion: '/hosts/promotion',
   hostMember: '/hosts/promotion/:memberId',
   wrappedBackfill: '/wrapped/backfill/run',

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   CohostMessageDeps,
   CohostNews,
+  tellAboutFeedback,
   tellCohosts,
 } from '../../../src/lib/hostingPath/cohostMessages.js';
 
@@ -51,6 +52,8 @@ describe('tellCohosts', () => {
       commented: true,
       'stepped-down': true,
       removed: true,
+      'feedback-asked': true,
+      'feedback-reminder': true,
     };
     const { deps, sent } = setup();
     await Promise.all(
@@ -58,7 +61,7 @@ describe('tellCohosts', () => {
         tellCohosts(deps, news as CohostNews, EVENT, LINK, ['1'], ACTOR),
       ),
     );
-    expect(new Set(sent.map((s) => s.text)).size).toBe(7);
+    expect(new Set(sent.map((s) => s.text)).size).toBe(9);
     sent.forEach(({ text }) => {
       expect(text).toContain('"Sample dinner"');
       expect(text.endsWith(LINK)).toBe(true);
@@ -146,6 +149,88 @@ describe('tellCohosts', () => {
     });
     await tellCohosts(deps, 'commented', EVENT, LINK, ['1'], ACTOR);
     await tellCohosts(deps, 'volunteered', EVENT, LINK, ['1'], ACTOR);
+    expect(sent).toEqual([]);
+  });
+});
+
+describe('tellAboutFeedback', () => {
+  const LINKS = {
+    ask: (id: string) => `https://example.org/host/path/feedback?ask=${id}`,
+    home: 'https://example.org/host',
+  };
+  const ask = (id: string, aboutId: string) => ({
+    id,
+    eventId: '900',
+    eventTitle: 'Sample noodle night',
+    askedId: '5151',
+    aboutId,
+    answer: 'not-yet',
+    privateNote: 'SECRET-PRIVATE',
+    sharedNote: 'SECRET-SHARED',
+  });
+
+  it('asks with the event and a link to the question, and nothing else', async () => {
+    const { deps, sent } = setup();
+    await tellAboutFeedback(deps, 'feedback-asked', [ask('7', '111')], LINKS);
+    expect(sent).toEqual([
+      {
+        to: 'd5151',
+        text: `How did co-hosting go at "Sample noodle night"? It is one question, and only leadership sees your answer: ${LINKS.ask('7')}`,
+      },
+    ]);
+  });
+
+  it('reminds in its own words', async () => {
+    const { deps, sent } = setup();
+    await tellAboutFeedback(
+      deps,
+      'feedback-reminder',
+      [ask('7', '111')],
+      LINKS,
+    );
+    expect(sent[0].text).toBe(
+      `Leadership would still like to know how co-hosting went at "Sample noodle night". It takes under a minute: ${LINKS.ask('7')}`,
+    );
+  });
+
+  it('sends one message linking to Home for two new hosts at one event', async () => {
+    const { deps, sent } = setup();
+    await tellAboutFeedback(
+      deps,
+      'feedback-asked',
+      [ask('7', '111'), ask('8', '222')],
+      LINKS,
+    );
+    expect(sent).toHaveLength(1);
+    expect(sent[0].text.endsWith(`: ${LINKS.home}`)).toBe(true);
+  });
+
+  it('never puts a name, an id, an answer or a note in a message', async () => {
+    const { deps, sent } = setup();
+    await tellAboutFeedback(deps, 'feedback-asked', [ask('7', '111')], LINKS);
+    await tellAboutFeedback(
+      deps,
+      'feedback-reminder',
+      [ask('7', '111')],
+      LINKS,
+    );
+    sent.forEach(({ text }) => {
+      expect(text).not.toMatch(/SECRET|not-yet|111|5151/);
+    });
+  });
+
+  it('is only logged for a host with no linked Discord: the row on Home is the ask', async () => {
+    const { deps, sent } = setup();
+    deps.discordIdFor.mockResolvedValue(undefined);
+    await expect(
+      tellAboutFeedback(deps, 'feedback-asked', [ask('7', '111')], LINKS),
+    ).resolves.toBeUndefined();
+    expect(sent).toEqual([]);
+  });
+
+  it('sends nothing for no asks', async () => {
+    const { deps, sent } = setup();
+    await tellAboutFeedback(deps, 'feedback-asked', [], LINKS);
     expect(sent).toEqual([]);
   });
 });

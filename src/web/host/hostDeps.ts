@@ -73,6 +73,12 @@ import {
   upcomingAsCohost,
 } from './cohostPages.js';
 import { requestLink } from './cohostKit.js';
+import {
+  FeedbackPageDeps,
+  feedbackHome,
+  registerFeedbackPages,
+} from './feedbackPages.js';
+import { PostgresFeedbackRepository } from '../../lib/repositories/postgresFeedbackRepository.js';
 import { WrappedPageDeps, registerWrappedPage } from './wrappedPage.js';
 import { registerLeaderboardPage } from './leaderboardPage.js';
 import { PostgresPromotedHostRepository } from '../../lib/repositories/postgresPromotedHostRepository.js';
@@ -204,6 +210,31 @@ const requestUrl = (id: string) =>
   `${dashboardOrigin()}${requestLink(id).href}`;
 
 /** Co-hosting's production wiring. `events` is Home's: one shared 5-minute cache. */
+/**
+ * The feedback question's deps. It is live wherever the flag is not Off:
+ * someone asked answers even when the flag leaves them out. A note for the
+ * co-host is only offered when the flag includes that co-host.
+ */
+export function feedbackPageDeps(): FeedbackPageDeps {
+  const features = productionFeatures();
+  return {
+    store: () => PostgresFeedbackRepository.instance(),
+    names: async () =>
+      (await PostgresLeaderboardRepository.instance()).hostNames(),
+    active: () =>
+      features.enabled('hosting-path', {
+        meetupMemberId: '',
+        leadership: true,
+      }),
+    canRead: (aboutId) =>
+      features.enabled('hosting-path', {
+        meetupMemberId: aboutId,
+        leadership: false,
+      }),
+    now: () => new Date(),
+  };
+}
+
 export function cohostPageDeps(events: HostEventsDeps): CohostPageDeps {
   return {
     store: () => PostgresCohostRepository.instance(),
@@ -269,11 +300,13 @@ export function hostPagesFromEnv(
   return (router) => {
     const cohost = cohostPageDeps(events);
     const path = pathPageDeps(cohost);
+    const feedback = feedbackPageDeps();
     // First: it decides whether every page after it shows the nav item.
     registerPathPages(router, path);
     registerHostPages(router, {
       pathCard: (res) => pathCard(path, res),
       cohost: (res, hosting, query) => cohostHome(cohost, res, hosting, query),
+      feedback: (res, query) => feedbackHome(feedback, res, query),
       events,
       requests: () => PostgresEventRequestRepository.instance(),
       announce: productionAnnouncer(() => discordClient, events),
@@ -296,6 +329,7 @@ export function hostPagesFromEnv(
       dashboardOrigin(),
     );
     registerCohostPages(router, cohost);
+    registerFeedbackPages(router, feedback);
     // Snapshot only: no Meetup call on this page.
     registerLeaderboardPage(router, {
       store: () => PostgresLeaderboardRepository.instance(),
