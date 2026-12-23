@@ -1,3 +1,5 @@
+import crypto from 'crypto';
+
 import type express from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -5,6 +7,9 @@ import { HostResolution } from '../../../src/lib/hosts/eligibility.js';
 import { registerCohostPages } from '../../../src/web/host/cohostPages.js';
 import { registerCreatePages } from '../../../src/web/host/createPage.js';
 import { registerHostPages } from '../../../src/web/host/hostPages.js';
+import { HOST_OAUTH_DOMAIN } from '../../../src/web/host/hostSession.js';
+import { newHostState } from '../../../src/web/host/meetupSignIn.js';
+import { sealOAuthCookie } from '../../../src/web/oauthCookie.js';
 import {
   ATTENDEE_PATHS,
   HostRouterDeps,
@@ -20,6 +25,7 @@ import {
   HOST,
   MEETUP_SELF,
   ORIGIN,
+  SECRET,
   closeServers,
   locationOf,
   makeHostApp,
@@ -496,6 +502,53 @@ describe('what an attendee session reaches', () => {
     expect(res.status).toBe(200);
     expect(res.text).toContain('Sign in to see this event request.');
     expect(requestHost).not.toHaveBeenCalled();
+  });
+
+  it('the Verify callbacks link and verify nothing for an attendee, even with a start cookie made for their session', async () => {
+    // Not reachable through the pages (the gate refuses the POST that makes
+    // this cookie); built here with the server's own secret to prove the
+    // callbacks refuse on the role alone.
+    const members = vi.fn();
+    const runVerify = vi.fn();
+    const { req, sid, cache, resolve } = await asAttendee({
+      members,
+      runVerify,
+    });
+    const rawSid = decodeURIComponent(sid.split('=')[1]).split('.')[0];
+    const tag = crypto
+      .createHmac('sha256', SECRET)
+      .update(`host-link:${rawSid}`)
+      .digest('base64url')
+      .slice(0, 22);
+    const seal = (state: string, verifier: string) =>
+      encodeURIComponent(
+        sealOAuthCookie(
+          { state, verifier, expiresAt: Date.now() + 60_000 },
+          SECRET,
+          HOST_OAUTH_DOMAIN,
+        ),
+      );
+    resolve.mockClear();
+    const linkState = `link.${'a'.repeat(32)}.${tag}`;
+    const link = await req
+      .get(`/host/auth/discord/callback?state=${linkState}&code=c`)
+      .set('Cookie', `${sid}; host_oauth_discord=${seal(linkState, 'v')}`);
+    expect(link.status).toBe(403);
+    const verifyState = newHostState();
+    const verify = await req
+      .get(`/host/auth/meetup/complete?state=${verifyState}&code=m`)
+      .set(
+        'Cookie',
+        `${sid}; host_oauth_meetup=${seal(verifyState, `verify.${tag}.${DISCORD_USER.id}.x`)}`,
+      );
+    expect(verify.status).toBe(403);
+    expect(members).not.toHaveBeenCalled();
+    expect(runVerify).not.toHaveBeenCalled();
+    expect(resolve).not.toHaveBeenCalled();
+    // Still their session, still an attendee.
+    expect(sessionsIn(cache)).toEqual([
+      expect.objectContaining({ role: 'attendee', discordUserId: null }),
+    ]);
   });
 
   it('can sign out, and the session is gone', async () => {

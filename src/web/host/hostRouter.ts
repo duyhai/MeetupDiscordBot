@@ -799,6 +799,12 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       res.redirect(302, '/host/login');
       return;
     }
+    // An attendee cannot start a link (their gate refuses the button's
+    // POST); one that arrives here all the same links nothing.
+    if (session.role === 'attendee') {
+      fail(res, 403);
+      return;
+    }
     // Started by a different session: link nothing, change nothing.
     const tag = LINK_STATE.exec(state)?.[1] ?? '';
     if (!safeEqual(tag, sessionTag(sid))) {
@@ -1109,6 +1115,11 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     const { sid, session } = read;
     if (!sid || !session) {
       res.redirect(302, '/host/login');
+      return;
+    }
+    // As in linkCallback: Verify is never run for an attendee session.
+    if (session.role === 'attendee') {
+      fail(res, 403);
       return;
     }
     if (!safeEqual(tag, sessionTag(sid)) || !deps.runVerify) {
