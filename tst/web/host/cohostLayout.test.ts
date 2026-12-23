@@ -24,7 +24,7 @@ const headings = (page: string) =>
 const cards = (page: string) => page.match(/<div class="card">/g)?.length;
 
 describe('the request page is one card', () => {
-  it('for a host: the answer, then the comments', async () => {
+  it('for a host: the comments, then the answer', async () => {
     const { get } = await cohostApp({
       who: HOST_ME,
       events: [mine()],
@@ -34,15 +34,15 @@ describe('the request page is one card', () => {
     expect(cards(text)).toBe(1);
     expect(headings(text)).toEqual([
       '1 Sample Ann wants to co-host',
-      '2 Answer this request',
       '2 Comments on this request',
+      '2 Answer this request',
     ]);
     expect(squash(text)).toContain(
       'Only about Sample Ann co-hosting Sample dinner',
     );
   });
 
-  it('for the volunteer: what they can do, then the comments', async () => {
+  it('for the volunteer: the comments, then what they can do', async () => {
     const { get } = await cohostApp({
       who: MEMBER,
       requests: [cohostRequest({ meetupMemberId: ME, note: 'Hello' })],
@@ -51,11 +51,57 @@ describe('the request page is one card', () => {
     expect(cards(text)).toBe(1);
     expect(headings(text)).toEqual([
       '1 Your co-host request',
-      '2 What you can do',
       '2 Comments on this request',
+      '2 What you can do',
     ]);
     expect(squash(text)).toContain('Only about you co-hosting Sample dinner');
   });
+
+  it('nobody can mix up the comment box and the answer', async () => {
+    const { get } = await cohostApp({
+      who: HOST_ME,
+      events: [mine()],
+      openings: [{ eventId: '1', spots: 1, version: 1 }],
+      requests: [cohostRequest({ note: 'Hello' })],
+    });
+    const { text } = await get(PAGE);
+    const inOrder = [
+      'Hello',
+      'Add a comment',
+      'Send comment</button>',
+      'id="answer"',
+      'Note to send with your answer (optional)',
+      'Accept</button>',
+      'Back to home',
+    ].map((part) => text.indexOf(part));
+    expect(inOrder).not.toContain(-1);
+    expect(inOrder).toEqual([...inOrder].sort((a, b) => a - b));
+    expect(text).not.toContain('href="#answer"');
+  });
+
+  it.each([
+    ['could not go ahead', 'See you!', 'already has 5 hosts'],
+    ['has too long a note', 'a'.repeat(1001), 'note is too long'],
+  ])(
+    'an accept that %s: the message on top leads to the form',
+    async (_what, note, message) => {
+      const { post, live } = await cohostApp({
+        who: HOST_ME,
+        events: [mine()],
+        openings: [{ eventId: '1', spots: 1, version: 1 }],
+        requests: [cohostRequest()],
+      });
+      live.set('1', { ...live.get('1'), hostIds: [ME, '1', '2', '3', '4'] });
+      const body = { id: '7', version: '1', note };
+      const { text } = await post('/cohost/accept', body);
+      const notice =
+        /<p class="note attn">([\s\S]*?)<\/p>/.exec(text)?.[1] ?? '';
+      expect(squash(notice)).toContain(message);
+      expect(notice).toContain('href="#answer"');
+      // A heading that can take the focus.
+      expect(text).toMatch(/<h2 id="answer" tabindex="-1">/);
+    },
+  );
 
   it('for leadership, who only read and comment: no empty heading', async () => {
     const { get } = await cohostApp({
