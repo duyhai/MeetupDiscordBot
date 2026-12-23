@@ -72,6 +72,7 @@ import {
   TIMELINE_SCRIPT,
 } from './hostScripts.js';
 import { collapsible } from '../ui/collapsible.js';
+import { FeedbackOnHome, feedbackBlock } from './feedbackPages.js';
 import { COPY_ICON, LIST_ICON, MEETUP_MARK, TILES_ICON } from '../ui/icons.js';
 import { plural } from './cohostKit.js';
 import { HOST_BASE, HostSession } from './hostSession.js';
@@ -95,10 +96,10 @@ export interface HostPageDeps {
     query: unknown,
   ) => Promise<CohostHome | undefined>;
   /**
-   * What is asked of this person about a co-host, first on Home; '' with
-   * nothing to show. Never rejects.
+   * What is asked of this person about a co-host, in parts: a host's Home
+   * puts the asks in its "Needs you" list. Never rejects.
    */
-  feedback?: (res: Response, query: unknown) => Promise<SafeHtml | ''>;
+  feedback?: (res: Response, query: unknown) => Promise<FeedbackOnHome>;
   /** A member's hosting path card; '' when the feature is hidden from them. */
   pathCard?: (res: Response) => Promise<SafeHtml | ''>;
   /**
@@ -124,6 +125,13 @@ const HOME_REQUESTS_SHOWN = 10;
 /** How many quiet days the home page suggests. */
 const QUIET_DAYS_SHOWN = 5;
 const QUIET_WINDOW_DAYS = 14;
+
+const NO_FEEDBACK: FeedbackOnHome = {
+  top: '',
+  rows: [],
+  answered: [],
+  noteCard: '',
+};
 
 /** The event on Meetup: the Meetup mark and the words. */
 function meetupButton(event: HostEvent): SafeHtml {
@@ -241,7 +249,8 @@ export function homeBody(
     now?: Date;
     cohost?: CohostHome;
     /** Shown first. */
-    needsYou?: SafeHtml | '';
+    /** Feedback asks, answers still open to change, and a note left for them. */
+    feedback?: FeedbackOnHome;
   } = {},
 ): SafeHtml {
   const { linkResult, announcements } = extra;
@@ -324,29 +333,36 @@ export function homeBody(
     </li>`;
   });
   const season = wrappedSeason(today);
-  // What leadership asks about a co-host comes first, above the greeting.
-  return html`${extra.needsYou ?? ''}
-    <div class="home-head">
+  const feedback = extra.feedback ?? NO_FEEDBACK;
+  // One list for everything that waits on them, co-host requests first.
+  const waiting = needs.length + feedback.rows.length;
+  // A heading per kind only when there is more than one kind to tell apart.
+  const grouped = needs.length > 0 && feedback.rows.length > 0;
+  function group(label: string): SafeHtml | '' {
+    return grouped ? html`<h3 class="needs-group">${label}</h3>` : '';
+  }
+  return html`<div class="home-head">
       <h1>Hi, ${memberText(session.username)}</h1>
       ${
-        needs.length === 0
+        waiting === 0
           ? ''
           : html`<p class="muted">
-              ${plural(needs.length, 'thing needs you', 'things need you')}
+              ${plural(waiting, 'thing needs you', 'things need you')}
             </p>`
       }
     </div>
-    ${notice}
+    ${feedback.top}${notice}
     ${
       session.via === 'meetup' && session.discordUserId === null
         ? linkNudge
         : ''
     }
     ${
-      needs.length === 0
+      waiting === 0
         ? ''
         : html`<section class="card needs" aria-labelledby="needs-you">
             <h2 id="needs-you">Needs you</h2>
+            ${needs.length === 0 ? '' : group('Co-host requests')}
             <ul>
               ${needs.map((need) => {
                 const who = memberText(need.memberName);
@@ -382,8 +398,23 @@ export function homeBody(
                 </li>`;
               })}
             </ul>
+            ${
+              feedback.rows.length === 0
+                ? ''
+                : html`${group('Feedback questions')}
+                    <ul class="needs-list">
+                      ${feedback.rows}
+                    </ul>`
+            }
+            ${feedback.answered}
           </section>`
     }
+    ${
+      waiting === 0 && feedback.answered.length > 0
+        ? html`<div class="card needs-answered">${feedback.answered}</div>`
+        : ''
+    }
+    ${feedback.noteCard}
     <div class="card">
       <h2 id="hosting" tabindex="-1">Your upcoming events</h2>
       ${announceNotice(extra.announceResult)}${extra.cohost?.notice ?? ''}
@@ -1510,7 +1541,7 @@ export function registerHostPages(
           linkResultOf(req.query.link),
           (await deps.pathCard?.(res)) ?? '',
           await deps.cohost?.(res, [], req.query),
-          (await deps.feedback?.(res, req.query)) ?? '',
+          feedbackBlock((await deps.feedback?.(res, req.query)) ?? NO_FEEDBACK),
         ),
       });
       return;
@@ -1571,10 +1602,12 @@ export function registerHostPages(
       }
     }
     const cohost = await deps.cohost?.(res, upcoming, req.query);
+    const feedback = await deps.feedback?.(res, req.query);
     hostPage(res, {
       title: 'Home',
       current: 'home',
-      homeCount: cohost?.needs.length ?? 0,
+      // Everything in "Needs you": the nav's number and the list agree.
+      homeCount: (cohost?.needs.length ?? 0) + (feedback?.rows.length ?? 0),
       body: homeBody(session, upcoming, calendar, today(), requests, {
         linkResult: linkResultOf(req.query.link),
         announcements,
@@ -1583,7 +1616,7 @@ export function registerHostPages(
         now: deps.events.now(),
         cohost,
         feeLine: await deps.fees?.(res, upcoming),
-        needsYou: (await deps.feedback?.(res, req.query)) ?? '',
+        feedback,
       }),
     });
   }) as RequestHandler);

@@ -713,6 +713,13 @@ header.site.with-nav nav.site a .count{position:absolute;top:4px;left:calc(50% +
 .home-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s1) var(--s3);margin:0 0 var(--s3)}
 .home-head h1,.home-head p{margin:0}
 .card.needs{border-color:var(--accent)}
+/* One list, grouped by kind when there is more than one kind: a small quiet heading over each. */
+.card.needs h3.needs-group{margin:0 0 var(--s2);font-size:var(--t-sm);font-weight:700;letter-spacing:.04em;text-transform:uppercase;
+  color:var(--muted)}
+.card.needs ul+h3.needs-group{margin-top:var(--s3);padding-top:var(--s3);border-top:1px solid var(--line)}
+/* A feedback question is a row like the others: the dot, the words, the button. */
+.card.needs li.needs-row{justify-content:flex-start}
+.card.needs .needs-answered-line{margin:var(--s3) 0 0;padding-top:var(--s3);border-top:1px solid var(--line)}
 .card.needs ul{list-style:none;margin:0;padding:0}
 .card.needs li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s3);padding:var(--s3) 0;
 border-top:1px solid var(--line)}

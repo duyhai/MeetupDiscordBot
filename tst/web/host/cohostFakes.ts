@@ -23,6 +23,7 @@ import {
   registerCohostPages,
   upcomingAsCohost,
 } from '../../../src/web/host/cohostPages.js';
+import type { FeedbackOnHome } from '../../../src/web/host/feedbackPages.js';
 import { registerHostPages } from '../../../src/web/host/hostPages.js';
 import { pathCard, registerPathPages } from '../../../src/web/host/pathPage.js';
 import {
@@ -326,6 +327,8 @@ export async function cohostApp(
     deps?: Partial<CohostPageDeps>;
     /** Home without the co-host wiring, to compare with. */
     plainHome?: boolean;
+    /** What feedback adds to Home, as its own wiring would return it. */
+    feedback?: FeedbackOnHome;
   } = {},
 ) {
   const { events = [event()], audience = true } = options;
@@ -388,6 +391,9 @@ export async function cohostApp(
               cohost: (res, hosting, query) =>
                 cohostHome(deps, res, hosting, query),
             }),
+        ...(options.feedback === undefined
+          ? {}
+          : { feedback: async () => options.feedback }),
       });
       registerCohostPages(router, deps);
     },
