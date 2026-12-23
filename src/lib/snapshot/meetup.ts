@@ -112,6 +112,20 @@ function finite(value: unknown): number | undefined {
 }
 
 /**
+ * A venue's city as text, or undefined when there is none. Control and
+ * format characters out (C0, C1, bidi overrides, zero-width).
+ */
+export function cityName(value: unknown): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const city = Array.from(value.replace(/[\p{Cc}\p{Cf}]/gu, '').trim())
+    .slice(0, CITY_MAX)
+    .join('');
+  return city === '' ? undefined : city;
+}
+
+/**
  * The venue as a grid cell, or null: online events (the ONLINE type), no
  * venue, coordinates out of range, and Meetup's 0,0 placeholder
  * are left out. Exact coordinates never leave this function.
@@ -133,18 +147,10 @@ export function toPlace(node: unknown): EventPlace | null {
   ) {
     return null;
   }
-  const rawCity = field(venue, 'city');
-  // Control and format characters out (C0, C1, bidi overrides, zero-width).
-  const city =
-    typeof rawCity === 'string'
-      ? Array.from(rawCity.replace(/[\p{Cc}\p{Cf}]/gu, '').trim())
-          .slice(0, CITY_MAX)
-          .join('')
-      : '';
   return {
     latE2: Math.round(lat / PLACE_GRID),
     lonE2: Math.round(lon / PLACE_GRID),
-    city: city === '' ? null : city,
+    city: cityName(field(venue, 'city')) ?? null,
   };
 }
 

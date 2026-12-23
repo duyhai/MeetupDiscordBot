@@ -65,6 +65,7 @@ async function setup(
     attended?: number | PathPageDeps['attended'];
     passed?: boolean | (() => Promise<boolean>);
     recordPass?: (id: string, version: number) => Promise<void>;
+    openEvents?: () => Promise<number>;
   } = {},
 ) {
   const { attended = 0, passed = false } = options;
@@ -80,6 +81,7 @@ async function setup(
       hasPassed: typeof passed === 'boolean' ? async () => passed : passed,
       recordPass,
     }),
+    openEvents: options.openEvents ?? (async () => 4),
     deadlineMs: 50,
   };
   const { req, cache } = await makeHostApp({
@@ -208,18 +210,30 @@ describe('the steps', () => {
     expect(text).not.toContain('12 of');
   });
 
-  it('the quiz passed: co-hosting is current, and says it is coming soon', async () => {
+  it('the quiz passed: co-hosting is current, with a link to the open events', async () => {
     const { get } = await setup({ attended: 3, passed: true });
     const { text } = await get('/path');
     expect(currentStep(text)).toContain('Co-host an event');
-    expect(currentStep(text)).toContain('Next: coming soon');
+    expect(currentStep(text)).toContain('Now');
+    expect(currentStep(text)).toContain('4 events need a co-host');
+    expect(text).toContain('<a href="/host/path/cohost">');
+    expect(text).not.toMatch(/coming soon/i);
     expect(text).not.toContain('href="/host/path/quiz"');
   });
 
-  it('co-hosting says only "Coming soon" while it is not the current step', async () => {
-    const { text } = await (await setup({ attended: 3 })).get('/path');
-    expect(text).toContain('Coming soon');
-    expect(text).not.toContain('Next: coming soon');
+  it('one open event, none, and a count that cannot be read', async () => {
+    const textWith = async (openEvents: () => Promise<number>) =>
+      (await (await setup({ attended: 3, openEvents })).get('/path')).text;
+    expect(await textWith(async () => 1)).toContain('1 event needs a co-host');
+    const none = await textWith(async () => 0);
+    expect(none).toContain('No events need a co-host right now');
+    for (const failing of [down, hangs]) {
+      // eslint-disable-next-line no-await-in-loop -- one page at a time
+      const text = await textWith(failing);
+      expect(text).toContain('See events that need a co-host');
+      expect(text).not.toContain('No events need');
+      expect(text).not.toMatch(/\d+ events? needs? a co-host/);
+    }
   });
 
   it('the current step has aria-current="step", and only that one', async () => {

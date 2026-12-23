@@ -16,6 +16,10 @@ import {
   chosenAnswer,
   gradeQuiz,
 } from '../../lib/hostingPath/quiz.js';
+import {
+  READ_DEADLINE_MS,
+  readOrUndefined,
+} from '../../lib/hostingPath/readOrUndefined.js';
 import type { PostgresHostingPathRepository } from '../../lib/repositories/postgresHostingPathRepository.js';
 import { withDeadline } from '../../util/deadline.js';
 import {
@@ -32,14 +36,12 @@ import { HOST_BASE, HostSession } from './hostSession.js';
 
 const logger = new Logger({ name: 'hostDashboard' });
 
-const PATH_PAGE = `${HOST_BASE}/path`;
-const GUIDE_PAGE = `${PATH_PAGE}/guide`;
+export const PATH_PAGE = `${HOST_BASE}/path`;
+export const GUIDE_PAGE = `${PATH_PAGE}/guide`;
 const QUIZ_PAGE = `${PATH_PAGE}/quiz`;
 const RESULTS_PAGE = `${QUIZ_PAGE}/results`;
+export const COHOST_PAGE = `${PATH_PAGE}/cohost`;
 const CREATE_PAGE = `${HOST_BASE}/create`;
-
-/** The longest a page waits for attendance, the quiz result or a save. */
-const READ_DEADLINE_MS = 2_000;
 
 export interface PathPageDeps {
   features: FeatureService;
@@ -49,6 +51,8 @@ export interface PathPageDeps {
   quiz: () => Promise<
     Pick<PostgresHostingPathRepository, 'hasPassed' | 'recordPass'>
   >;
+  /** How many events are open to co-hosts. Rejects when that cannot be read. */
+  openEvents: () => Promise<number>;
   /** Tests only. */
   deadlineMs?: number;
 }
@@ -61,26 +65,16 @@ interface PathStatus {
   isLeader: boolean;
 }
 
-const EVENTS_UNAVAILABLE =
+export const EVENTS_UNAVAILABLE =
   "We can't check your events right now. Try again in a few minutes.";
-const QUIZ_UNAVAILABLE =
+export const QUIZ_UNAVAILABLE =
   "We can't check your quiz result right now. Try again in a few minutes.";
 
-/** fn's answer, or undefined (and a log line) when it fails or takes too long. */
-async function orUndefined<T>(
+const orUndefined = <T>(
   deps: PathPageDeps,
   what: string,
   fn: () => Promise<T>,
-): Promise<T | undefined> {
-  try {
-    return await withDeadline(deps.deadlineMs ?? READ_DEADLINE_MS, fn);
-  } catch (error: unknown) {
-    logger.warn(
-      `Hosting path ${what} read failed: ${error instanceof Error ? error.name : 'Error'}`,
-    );
-    return undefined;
-  }
-}
+): Promise<T | undefined> => readOrUndefined(what, fn, deps.deadlineMs);
 
 const isLeader = (session: HostSession) =>
   session.staffRoles?.includes('leadership') === true;
@@ -142,10 +136,6 @@ const NOW = html`<span class="badge info"
   ><span aria-hidden="true">→ </span>Now</span
 >`;
 const LATER = html`<span class="badge neutral">Later</span>`;
-const SOON = html`<span class="badge neutral">Coming soon</span>`;
-const NEXT_SOON = html`<span class="badge info"
-  ><span aria-hidden="true">→ </span>Next: coming soon</span
->`;
 const NOT_NEEDED = html`<span class="badge neutral">Not needed</span>`;
 const UNKNOWN = html`<span class="badge attn">Not available</span>`;
 
@@ -173,15 +163,28 @@ function stepBadge(
   ) {
     return UNKNOWN;
   }
-  // Until events can be opened to co-hosts.
-  if (step === 'cohost') {
-    return step === current ? NEXT_SOON : SOON;
-  }
   return step === current ? NOW : LATER;
 }
 
+/** The open events under the co-host step; `open` undefined: could not be read. */
+function openEventsNote(open: number | undefined): SafeHtml {
+  if (open === 0) {
+    return html`<span class="muted">No events need a co-host right now</span>`;
+  }
+  let text = `${open} events need a co-host`;
+  if (open === undefined) {
+    text = 'See events that need a co-host';
+  } else if (open === 1) {
+    text = '1 event needs a co-host';
+  }
+  return html`<a href="${localUrl(COHOST_PAGE)}">${text}</a>`;
+}
+
+const openEventCount = (deps: PathPageDeps) =>
+  orUndefined(deps, 'open events', async () => deps.openEvents());
+
 /** The five steps, each with its state in words, and what could not be read. */
-function stepList(status: PathStatus): SafeHtml {
+function stepList(status: PathStatus, open: number | undefined): SafeHtml {
   const current = currentStep(status);
   const { attended, quizPassed } = status;
   return html`<ol class="path-steps">
@@ -193,7 +196,8 @@ function stepList(status: PathStatus): SafeHtml {
               >`
             : '';
         const content = html`${STEP_NAMES[step]}${count}
-        ${stepBadge(step, status, current)}`;
+        ${stepBadge(step, status, current)}
+        ${step === 'cohost' ? openEventsNote(open) : ''}`;
         return step === current
           ? html`<li aria-current="step">${content}</li>`
           : html`<li>${content}</li>`;
@@ -235,10 +239,13 @@ export async function pathCard(
   if (!showPath) {
     return '';
   }
-  const status = await statusOf(deps, session);
+  const [status, open] = await Promise.all([
+    statusOf(deps, session),
+    openEventCount(deps),
+  ]);
   return html`<div class="card">
     <h2>Your path to hosting</h2>
-    ${stepList(status)}
+    ${stepList(status, open)}
     <div class="actions">
       ${quizLink(status)} ${guideLink()}
       <a class="button ghost" href="${localUrl(PATH_PAGE)}">See your path</a>
@@ -251,7 +258,7 @@ const resultsLink = () =>
     <a href="${localUrl(RESULTS_PAGE)}">See the quiz answers and tips</a>
   </p>`;
 
-function pathBody(status: PathStatus): SafeHtml {
+function pathBody(status: PathStatus, open: number | undefined): SafeHtml {
   return html`<div class="card">
     <h1>Your path to hosting</h1>
     <p>
@@ -261,7 +268,7 @@ function pathBody(status: PathStatus): SafeHtml {
           : 'New hosts are always welcome. Take it one step at a time.'
       }
     </p>
-    ${stepList(status)}
+    ${stepList(status, open)}
     <p class="muted">
       We count past events you said you were going to on Meetup. The number
       updates once a day.
@@ -522,11 +529,14 @@ export function registerPathPages(
   };
 
   router.get('/path', inAudience, (async (_req, res) => {
-    const status = await statusOf(deps, hostLocals(res).session);
+    const [status, open] = await Promise.all([
+      statusOf(deps, hostLocals(res).session),
+      openEventCount(deps),
+    ]);
     hostPage(res, {
       title: 'Hosting path',
       current: 'path',
-      body: pathBody(status),
+      body: pathBody(status, open),
     });
   }) as RequestHandler);
 

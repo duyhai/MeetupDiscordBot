@@ -10,10 +10,13 @@ import { PostgresSnapshotRepository } from '../../lib/repositories/postgresSnaps
 import { PostgresWrappedBackfillRepository } from '../../lib/repositories/postgresWrappedBackfillRepository.js';
 import { PostgresWrappedEntryRepository } from '../../lib/repositories/postgresWrappedEntryRepository.js';
 
-import { APP_ORIGINS } from '../../constants.js';
+import { APP_ORIGINS, SERVER_ROLES } from '../../constants.js';
 import { exchangeMeetupCode } from '../../lib/client/oauth/providers.js';
 import { resolveHost } from '../../lib/hosts/eligibility.js';
-import { organizerGroupEvents } from '../../lib/hosts/hostEvents.js';
+import {
+  HostEventsDeps,
+  organizerGroupEvents,
+} from '../../lib/hosts/hostEvents.js';
 import { LogEntry, logActivity } from '../../lib/helpers/discordLogger.js';
 import { withOrganizerMeetup } from '../../lib/reports/organizerMeetup.js';
 import { PostgresEventRequestRepository } from '../../lib/repositories/postgresEventRequestRepository.js';
@@ -38,6 +41,7 @@ import {
   hostRedirectUri,
 } from '../discordOAuth.js';
 import { html } from '../html.js';
+import { discordRoleCheck } from '../roleGate.js';
 import { timedCacheFactory } from '../timedCache.js';
 import { hostLayout } from './hostLayout.js';
 import { registerHostPages } from './hostPages.js';
@@ -47,6 +51,19 @@ import { PathPageDeps, pathCard, registerPathPages } from './pathPage.js';
 import { productionFeatures } from '../../lib/features/service.js';
 import { attendedCount } from '../../lib/hostingPath/progress.js';
 import { PostgresHostingPathRepository } from '../../lib/repositories/postgresHostingPathRepository.js';
+import {
+  hostedCounts,
+  volunteerFacts,
+} from '../../lib/hostingPath/cohostFacts.js';
+import { PostgresBanRepository } from '../../lib/repositories/postgresBanRepository.js';
+import { PostgresCohostRepository } from '../../lib/repositories/postgresCohostRepository.js';
+import { PostgresSuspensionRepository } from '../../lib/repositories/postgresSuspensionRepository.js';
+import {
+  CohostPageDeps,
+  cohostHome,
+  openEventCount,
+  registerCohostPages,
+} from './cohostPages.js';
 import { WrappedPageDeps, registerWrappedPage } from './wrappedPage.js';
 import { registerLeaderboardPage } from './leaderboardPage.js';
 import { PostgresPromotedHostRepository } from '../../lib/repositories/postgresPromotedHostRepository.js';
@@ -156,13 +173,46 @@ export function wrappedPageDeps(): WrappedPageDeps {
   };
 }
 
+/** Rejects when the snapshot cannot answer; never 0 instead. */
+const attendedFromSnapshot = async (meetupId: string) =>
+  attendedCount(await PostgresSnapshotRepository.instance(), meetupId);
+
 /** The hosting path's production wiring: the shared flags, the snapshot, the quiz table. */
-export function pathPageDeps(): PathPageDeps {
+export function pathPageDeps(cohost: CohostPageDeps): PathPageDeps {
   return {
     features: productionFeatures(),
-    attended: async (meetupId) =>
-      attendedCount(await PostgresSnapshotRepository.instance(), meetupId),
+    attended: attendedFromSnapshot,
     quiz: () => PostgresHostingPathRepository.instance(),
+    openEvents: () => openEventCount(cohost),
+  };
+}
+
+/** Co-hosting's production wiring. `events` is Home's: one shared 5-minute cache. */
+export function cohostPageDeps(events: HostEventsDeps): CohostPageDeps {
+  return {
+    store: () => PostgresCohostRepository.instance(),
+    upcoming: () => events.fetchGroupEvents({ status: ['ACTIVE'] }),
+    facts: (memberId, isHost) =>
+      volunteerFacts(
+        {
+          attended: attendedFromSnapshot,
+          quizPassed: async (id) =>
+            (await PostgresHostingPathRepository.instance()).hasPassed(id),
+          suspensions: () => PostgresSuspensionRepository.instance(),
+          bans: () => PostgresBanRepository.instance(),
+          now: events.now,
+        },
+        memberId,
+        isHost,
+      ),
+    hostedCounts: async (memberIds) =>
+      hostedCounts(await PostgresSnapshotRepository.instance(), memberIds),
+    attended: attendedFromSnapshot,
+    isLeadership: discordRoleCheck(
+      () => discordClient,
+      SERVER_ROLES.leadership,
+    ),
+    now: events.now,
   };
 }
 
@@ -188,11 +238,13 @@ export function hostPagesFromEnv(
     now: () => new Date(),
   };
   return (router) => {
-    const path = pathPageDeps();
+    const cohost = cohostPageDeps(events);
+    const path = pathPageDeps(cohost);
     // First: it decides whether every page after it shows the nav item.
     registerPathPages(router, path);
     registerHostPages(router, {
       pathCard: (res) => pathCard(path, res),
+      cohost: (res, hosting, query) => cohostHome(cohost, res, hosting, query),
       events,
       requests: () => PostgresEventRequestRepository.instance(),
       announce: productionAnnouncer(() => discordClient, events),
@@ -214,6 +266,7 @@ export function hostPagesFromEnv(
       },
       dashboardOrigin(),
     );
+    registerCohostPages(router, cohost);
     // Snapshot only: no Meetup call on this page.
     registerLeaderboardPage(router, {
       store: () => PostgresLeaderboardRepository.instance(),

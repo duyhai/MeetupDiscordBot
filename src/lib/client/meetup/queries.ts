@@ -141,7 +141,8 @@ export const getEventRsvps = gql`
  * standard rendition, .../600_<id>.jpeg on secure.meetupstatic.com, is up
  * to 600px wide in the photo's own aspect ratio, 30 to 60 kB; highResUrl
  * is up to the full upload, so it is not used). Both ride on this read,
- * never a request per event.
+ * never a request per event. So does the venue's city (Venue.city, validated
+ * on gql-ext on 2026-12-22), for the co-host list.
  */
 export const getGroupEvents = gql`
   query (
@@ -176,6 +177,9 @@ export const getGroupEvents = gql`
             featuredEventPhoto {
               thumbUrl
               standardUrl
+            }
+            venue {
+              city
             }
           }
         }

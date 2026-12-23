@@ -371,6 +371,29 @@ const event = (
       });
     });
 
+    it('hostedTitles: past live events per host, a co-hosted one for each', async () => {
+      await repo.upsertEvents(
+        [
+          event('701', days(3), { title: 'Hike', hostIds: ['1', '2'] }),
+          event('702', days(5), { title: 'Dinner', hostIds: ['1', '1'] }),
+          event('703', days(-3), {
+            title: 'Upcoming',
+            hostIds: ['1'],
+            status: 'ACTIVE',
+          }),
+          event('704', days(3), { title: 'Not theirs', hostIds: ['3'] }),
+        ],
+        NOW,
+      );
+      const rows = await repo.hostedTitles(['1', '2']);
+      expect(rows.map((r) => `${r.memberId} ${r.title}`).sort()).toEqual([
+        '1 Dinner',
+        '1 Hike',
+        '2 Hike',
+      ]);
+      expect(await repo.hostedTitles([])).toEqual([]);
+    });
+
     it('flags, reads and clears an undercounted member', async () => {
       expect(await repo.isFlagged('m9')).toBe(false);
       await repo.flagUndercounted('m9', 3, 9);

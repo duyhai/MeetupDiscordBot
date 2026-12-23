@@ -77,6 +77,8 @@ export interface NewEventRequest extends EventRequestFields {
   submitToken?: string | null;
   /** Defaults to 'web'. */
   source?: RequestSource;
+  /** Co-host spots to open once it is published, 0 to 4; defaults to 0. */
+  cohostSpots?: number;
 }
 
 export interface EventRequest extends NewEventRequest {
@@ -144,6 +146,20 @@ ALTER TABLE event_requests
   ADD COLUMN IF NOT EXISTS discord_channel_id TEXT CHECK (discord_channel_id ~ ${DISCORD_ID_SQL});
 ALTER TABLE event_requests
   ADD COLUMN IF NOT EXISTS discord_message_id TEXT CHECK (discord_message_id ~ ${DISCORD_ID_SQL});
+-- Behind a catalog read, so a boot on a table that has it takes no lock.
+DO $do$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+     WHERE table_schema = current_schema()
+       AND table_name = 'event_requests'
+       AND column_name = 'cohost_spots'
+  ) THEN
+    ALTER TABLE event_requests
+      ADD COLUMN cohost_spots INTEGER NOT NULL DEFAULT 0 CHECK (cohost_spots BETWEEN 0 AND 4);
+  END IF;
+END
+$do$;
 CREATE UNIQUE INDEX IF NOT EXISTS event_requests_submit_token_idx
   ON event_requests (meetup_member_id, submit_token)
   WHERE submit_token IS NOT NULL;
@@ -226,6 +242,7 @@ interface Row {
   decided_at: Date | null;
   meetup_event_id: string | null;
   event_url: string | null;
+  cohost_spots: number;
   version: number;
   created_at: Date;
   updated_at: Date;
@@ -252,6 +269,7 @@ const toRequest = (r: Row): EventRequest => ({
   howToFindUs: r.how_to_find_us,
   submitToken: r.submit_token,
   source: r.source,
+  cohostSpots: r.cohost_spots,
   discordPost:
     r.discord_channel_id !== null && r.discord_message_id !== null
       ? { channelId: r.discord_channel_id, messageId: r.discord_message_id }
@@ -389,8 +407,8 @@ export class PostgresEventRequestRepository {
            (meetup_member_id, discord_user_id, host_name, tier, kind,
             source_event_id, title, description, start_local, duration,
             rsvp_limit, guest_limit, featured_photo_id, venue_id, how_to_find_us,
-            submit_token, source)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+            submit_token, source, cohost_spots)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
          ON CONFLICT (meetup_member_id, submit_token) WHERE submit_token IS NOT NULL
            DO NOTHING
          RETURNING *`,
@@ -412,6 +430,7 @@ export class PostgresEventRequestRepository {
             input.howToFindUs,
             input.submitToken ?? null,
             input.source ?? 'web',
+            input.cohostSpots ?? 0,
           ],
         );
         if (rows[0] === undefined) {

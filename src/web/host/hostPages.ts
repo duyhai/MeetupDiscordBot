@@ -70,6 +70,7 @@ import {
 } from './hostScripts.js';
 import { COPY_ICON, LIST_ICON, MEETUP_MARK, TILES_ICON } from '../ui/icons.js';
 import { HOST_BASE, HostSession } from './hostSession.js';
+import type { CohostHome } from './cohostPages.js';
 
 const logger = new Logger({ name: 'hostDashboard' });
 
@@ -79,6 +80,15 @@ export interface HostPageDeps {
   requests?: () => Promise<Pick<HostRequestStore, 'listForMember'>>;
   /** The Announce button and its route; without it, no button. */
   announce?: AnnounceRouteDeps;
+  /**
+   * What co-hosting adds to Home, for the events this person hosts (none for
+   * a member); undefined when the feature is hidden from them.
+   */
+  cohost?: (
+    res: Response,
+    hosting: HostEvent[],
+    query: unknown,
+  ) => Promise<CohostHome | undefined>;
   /** A member's hosting path card; '' when the feature is hidden from them. */
   pathCard?: (res: Response) => Promise<SafeHtml | ''>;
 }
@@ -209,6 +219,7 @@ function homeBody(
     /** After a too-late refusal: the event, and whether it may be recreated. */
     tooLate?: { eventId: string; offer: Recreatable | undefined };
     now?: Date;
+    cohost?: CohostHome;
   } = {},
 ): SafeHtml {
   const { linkResult, announcements } = extra;
@@ -289,7 +300,7 @@ function homeBody(
                 </td>
               </tr>`
             : ''
-        }`,
+        }${extra.cohost?.row(event) ?? ''}`,
   );
   return html`<div class="card">
       <h1>Hi, ${memberText(session.username)}</h1>
@@ -301,10 +312,10 @@ function homeBody(
         >
       </div>
     </div>
-    ${requestsCard(requests)}
+    ${requestsCard(requests)}${extra.cohost?.cards ?? ''}
     <div class="card">
       <h2>Events you're hosting</h2>
-      ${announceNotice(extra.announceResult)}
+      ${announceNotice(extra.announceResult)}${extra.cohost?.notice ?? ''}
       ${
         upcoming.length === 0
           ? html`<p class="muted">
@@ -381,6 +392,7 @@ function memberBody(
   session: HostSession,
   linkResult: HostLinkResult | undefined,
   path: SafeHtml | '',
+  cohost: CohostHome | undefined,
 ): SafeHtml {
   const refresh =
     session.via === 'meetup'
@@ -407,7 +419,7 @@ function memberBody(
       </div>
       ${refresh}
     </div>
-    ${path}`;
+    ${path}${cohost?.cards ?? ''}`;
 }
 
 /** The title link and any holiday badges the title names. */
@@ -1395,6 +1407,7 @@ export function registerHostPages(
           session,
           linkResultOf(req.query.link),
           (await deps.pathCard?.(res)) ?? '',
+          await deps.cohost?.(res, [], req.query),
         ),
       });
       return;
@@ -1463,6 +1476,7 @@ export function registerHostPages(
         announceResult: req.query.announce,
         tooLate,
         now: deps.events.now(),
+        cohost: await deps.cohost?.(res, upcoming, req.query),
       }),
     });
   }) as RequestHandler);

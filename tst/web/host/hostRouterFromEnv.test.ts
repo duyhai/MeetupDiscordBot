@@ -30,7 +30,19 @@ function registeredPaths(env: Record<string, string>) {
 describe('hostRouterFromEnv gives the router the production pages', () => {
   it('the hosting path, Home and Wrapped are registered', () => {
     expect(registeredPaths({})).toEqual(
-      expect.arrayContaining(['/path', '/path/quiz/results', '/', '/wrapped']),
+      expect.arrayContaining([
+        '/path',
+        '/path/quiz/results',
+        '/path/cohost',
+        '/path/cohost/volunteer',
+        '/path/cohost/request',
+        '/path/cohost/withdraw',
+        '/path/cohost/comment',
+        '/cohost/decline',
+        '/events/:eventId/cohosts',
+        '/',
+        '/wrapped',
+      ]),
     );
   });
 

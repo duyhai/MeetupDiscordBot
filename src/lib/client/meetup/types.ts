@@ -100,6 +100,7 @@ export interface Event {
   maxTickets: number;
   status: EventStatus;
   title: string;
+  venue?: { city?: string | null } | null;
 }
 
 export interface GroupEventFilter {

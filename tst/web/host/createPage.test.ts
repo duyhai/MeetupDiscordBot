@@ -114,6 +114,7 @@ const source = (over: Partial<CopySource> = {}): CopySource => ({
 async function app(
   over: Partial<CreatePageDeps> = {},
   tier: 'regular' | 'promoted' = 'regular',
+  audience = false,
 ) {
   const mem = memoryStore();
   const deps: CreatePageDeps = {
@@ -138,7 +139,13 @@ async function app(
   };
   const { req, cache } = await makeHostApp({
     resolve: vi.fn().mockResolvedValue({ ...HOST, tier }),
-    pages: (router) => registerCreatePages(router, deps, ORIGIN),
+    pages: (router) => {
+      router.use((_req, res, next) => {
+        res.locals.showPath = audience;
+        next();
+      });
+      registerCreatePages(router, deps, ORIGIN);
+    },
   });
   const sid = await signInWithDiscord(req);
   const csrf = (
@@ -264,6 +271,83 @@ describe('host create form', () => {
     expect((await get(req, sid, '/host/create?copy=311111111')).status).toBe(
       503,
     );
+  });
+});
+
+describe('open to a co-host?', () => {
+  const inAudience = () => app({}, 'regular', true);
+
+  it('starts at yes, 1 spot, on a fresh form and a copy', async () => {
+    const { req, sid } = await inAudience();
+    for (const path of ['/host/create', '/host/create?copy=311111111']) {
+      // eslint-disable-next-line no-await-in-loop -- one page at a time
+      const { text } = await get(req, sid, path);
+      expect(text).toContain('Open to a co-host?');
+      expect(text).toMatch(/name="cohost_open" value="yes" checked/);
+      expect(text).toContain('<option value="1" selected>1 co-host</option>');
+      expect(text).toContain('<option value="4">4 co-hosts</option>');
+    }
+  });
+
+  it('saves the spots, and 0 for no', async () => {
+    const { post, mem } = await inAudience();
+    await post({ ...good, cohost_open: 'yes', cohost_spots: '3' });
+    await post({ ...good, cohost_open: 'no', cohost_spots: '3' });
+    // A form from before the question was there.
+    await post(good);
+    expect(mem.rows.map((r) => r.cohostSpots)).toEqual([3, 0, 0]);
+  });
+
+  it('keeps the choice after an error elsewhere', async () => {
+    const { post, mem } = await inAudience();
+    const yes = await post({
+      ...good,
+      title: '',
+      cohost_open: 'yes',
+      cohost_spots: '3',
+    });
+    expect(yes.status).toBe(422);
+    expect(yes.text).toContain('<option value="3" selected>');
+    const no = await post({
+      ...good,
+      title: '',
+      cohost_open: 'no',
+      cohost_spots: '2',
+    });
+    expect(no.text).toMatch(/name="cohost_open" value="no" checked/);
+    expect(no.text).not.toMatch(/value="yes" checked/);
+    expect(mem.rows).toHaveLength(0);
+  });
+
+  it('refuses a number of spots the form does not offer', async () => {
+    const { post, mem } = await inAudience();
+    for (const cohost_spots of ['0', '5', 'x', '']) {
+      // eslint-disable-next-line no-await-in-loop -- one form at a time
+      const res = await post({ ...good, cohost_open: 'yes', cohost_spots });
+      expect(res.status).toBe(422);
+      expect(res.text).toContain('Pick 1 to 4 co-hosts.');
+    }
+    expect(mem.rows).toHaveLength(0);
+  });
+
+  it('a second send with other spots says the change was not saved', async () => {
+    const { post } = await inAudience();
+    const once = { ...good, submit: 'cohost-form-token-1', cohost_open: 'yes' };
+    await post({ ...once, cohost_spots: '1' });
+    const same = await post({ ...once, cohost_spots: '1' });
+    expect(same.headers.location).toBe('/host/requests/1');
+    const changed = await post({ ...once, cohost_spots: '2' });
+    expect(changed.headers.location).toBe('/host/requests/1?resent=changed');
+  });
+
+  it('outside the audience: no question, and a posted value saves 0', async () => {
+    const { req, sid, post, mem } = await app();
+    const { text } = await get(req, sid, '/host/create');
+    expect(text).not.toMatch(/co-host|cohost_/i);
+    await post({ ...good, cohost_open: 'yes', cohost_spots: '3' });
+    expect(mem.rows[0].cohostSpots).toBe(0);
+    const bad = await post({ ...good, title: '', cohost_open: 'yes' });
+    expect(bad.text).not.toMatch(/co-host|cohost_/i);
   });
 });
 
