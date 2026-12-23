@@ -51,7 +51,13 @@ import { hostLayout } from './hostLayout.js';
 import { registerHostPages } from './hostPages.js';
 import { AttendeeAdmission, createHostRouter } from './hostRouter.js';
 import { registerCreatePages } from './createPage.js';
-import { PathPageDeps, pathCard, registerPathPages } from './pathPage.js';
+import {
+  PATH_PAGE,
+  PathPageDeps,
+  pathCard,
+  pathNotes,
+  registerPathPages,
+} from './pathPage.js';
 import {
   FLAG_DEADLINE_MS,
   productionFeatures,
@@ -63,7 +69,8 @@ import { eventRsvpReader } from '../../lib/fees/rsvpRead.js';
 import { readMeetupEventRsvps } from '../../lib/hosts/meetupFeeRsvps.js';
 import { PostgresEventFeeRepository } from '../../lib/repositories/postgresEventFeeRepository.js';
 import { FeeRouteDeps, feeHomeLine, registerFeeRoutes } from './feeRoutes.js';
-import { attendedCount } from '../../lib/hostingPath/progress.js';
+import { attendedCount, feedbackOf } from '../../lib/hostingPath/progress.js';
+import { readOrUndefined } from '../../lib/hostingPath/readOrUndefined.js';
 import { PostgresHostingPathRepository } from '../../lib/repositories/postgresHostingPathRepository.js';
 import {
   hostedCounts,
@@ -83,7 +90,7 @@ import {
 import { requestLink } from './cohostKit.js';
 import {
   FeedbackPageDeps,
-  feedbackHome,
+  feedbackOnHome,
   registerFeedbackPages,
 } from './feedbackPages.js';
 import { PostgresFeedbackRepository } from '../../lib/repositories/postgresFeedbackRepository.js';
@@ -210,6 +217,25 @@ export function pathPageDeps(cohost: CohostPageDeps): PathPageDeps {
     quiz: () => PostgresHostingPathRepository.instance(),
     openEvents: () => openEventCount(cohost),
     cohosting: (memberId) => upcomingAsCohost(cohost, memberId),
+    feedback: async (memberId) =>
+      feedbackOf(
+        await PostgresFeedbackRepository.instance(),
+        memberId,
+        new Date(),
+      ),
+    notes: async (memberId) => {
+      const notes = await (
+        await PostgresFeedbackRepository.instance()
+      ).notesFor(memberId);
+      if (notes.length === 0) {
+        return [];
+      }
+      // A name that cannot be read leaves "your host", never hides the note.
+      const names = await readOrUndefined('host names', async () =>
+        (await PostgresLeaderboardRepository.instance()).hostNames(),
+      );
+      return pathNotes(notes, names);
+    },
   };
 }
 
@@ -239,6 +265,15 @@ export function feedbackPageDeps(): FeedbackPageDeps {
         meetupMemberId: aboutId,
         leadership: false,
       }),
+    tellNote: (aboutId, event) =>
+      tellCohosts(
+        productionCohostMessages(() => discordClient),
+        'note-left',
+        event,
+        `${dashboardOrigin()}${PATH_PAGE}`,
+        [aboutId],
+        '',
+      ),
     now: () => new Date(),
   };
 }
@@ -334,7 +369,7 @@ export function hostPagesFromEnv(
     registerHostPages(router, {
       pathCard: (res) => pathCard(path, res),
       cohost: (res, hosting, query) => cohostHome(cohost, res, hosting, query),
-      feedback: (res, query) => feedbackHome(feedback, res, query),
+      feedback: (res, query) => feedbackOnHome(feedback, res, query),
       events,
       requests: () => PostgresEventRequestRepository.instance(),
       announce: productionAnnouncer(() => discordClient, events),

@@ -597,7 +597,7 @@ export function wrappedBody({
         month: '',
       };
   return html`<div class="card">
-      <div class="with-dumpling">
+      <div class="with-dumpling stack-narrow">
         ${dumpling('medal', 110)}
         <h1>
           🎁 ${memberText(session.username)}'s 1.5 Gen Wrapped ${String(year)}

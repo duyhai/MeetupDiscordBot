@@ -10,12 +10,16 @@ const BODY = html`<path
     class="tint"
     d="M4 60C3 36 14 20 32 18c18 2 29 18 28 42 0 8-9 12-28 12S4 68 4 60z"
   /><path d="M17 27c3-7 8-7 10-1 2-7 8-7 10 0 2-6 7-6 10 1" />`;
-const BLUSH = html`<circle class="blush" cx="18" cy="52" r="3.5" /><circle
-    class="blush"
-    cx="46"
-    cy="52"
-    r="3.5"
-  />`;
+// The attributes are what shows if the stylesheet does not load.
+const BLUSH = html`<g
+  class="blush"
+  fill="currentColor"
+  stroke="none"
+  opacity=".3"
+>
+  <circle cx="18" cy="52" r="3.5" />
+  <circle cx="46" cy="52" r="3.5" />
+</g>`;
 const LEGS = html`<path d="M24 72v10M40 72v10M19 82h7M38 82h7" />`;
 const LEFT_ARM = html`<path d="M5 54c-5 2-7 6-6 10" />`;
 const RIGHT_ARM = html`<path d="M59 54c5 2 7 6 6 10" />`;
@@ -75,7 +79,9 @@ export type DumplingSize = 36 | 44 | 64 | 88 | 96 | 110;
 
 /**
  * `size` is the width in pixels. The width and height are on the drawing
- * itself, so the page keeps its place before the styles load.
+ * itself, so the page keeps its place before the styles load, and so are
+ * the line and fill: without the stylesheet it is still a line drawing,
+ * not a black shape.
  */
 export function dumpling(
   pose: DumplingPose,
@@ -88,6 +94,11 @@ export function dumpling(
     viewBox="-10 0 90 94"
     width="${size}"
     height="${Math.round(size * 1.05)}"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="${small ? '3.2' : '2.2'}"
+    stroke-linecap="round"
+    stroke-linejoin="round"
     aria-hidden="true"
     focusable="false"
   >

@@ -1,3 +1,4 @@
+import dayjs from 'dayjs';
 import express, { RequestHandler, Response } from 'express';
 import { Logger } from 'tslog';
 import { dumpling } from '../ui/dumpling.js';
@@ -5,6 +6,7 @@ import { dumpling } from '../ui/dumpling.js';
 import type { FeatureService } from '../../lib/features/service.js';
 import {
   EVENTS_NEEDED,
+  FeedbackStep,
   PATH_STEPS,
   PathStep,
   pathProgress,
@@ -24,6 +26,7 @@ import {
 } from '../../lib/hostingPath/readOrUndefined.js';
 import type { PostgresHostingPathRepository } from '../../lib/repositories/postgresHostingPathRepository.js';
 import { withDeadline } from '../../util/deadline.js';
+import { tz } from '../../util/timezone.js';
 import {
   SafeHtml,
   SafeUrl,
@@ -55,6 +58,39 @@ export interface CohostedEvent {
   href: SafeUrl;
 }
 
+export interface FeedbackState {
+  step: FeedbackStep;
+  /** While waiting: the event the host was asked about. */
+  eventTitle?: string;
+}
+
+/** A note a host left for the person they co-hosted with. */
+export interface PathNote {
+  eventTitle: string;
+  eventAt: Date;
+  /** The host's name; undefined when it is not on record. */
+  from: string | undefined;
+  text: string;
+}
+
+/** The store's notes as the page shows them, with each host's name where known. */
+export function pathNotes(
+  notes: {
+    eventTitle: string;
+    eventAt: Date;
+    askedId: string;
+    sharedNote: string;
+  }[],
+  names: Map<string, string> | undefined,
+): PathNote[] {
+  return notes.map((note) => ({
+    eventTitle: note.eventTitle,
+    eventAt: note.eventAt,
+    from: names?.get(note.askedId),
+    text: note.sharedNote,
+  }));
+}
+
 export interface PathPageDeps {
   features: FeatureService;
   /** Rejects when the count cannot be read; never 0 instead. */
@@ -67,6 +103,13 @@ export interface PathPageDeps {
   openEvents: () => Promise<number>;
   /** Upcoming events they are accepted for as a co-host. Rejects when that cannot be read. */
   cohosting: (meetupMemberId: string) => Promise<CohostedEvent[]>;
+  /**
+   * Where the feedback step is for them, with the event a host is still
+   * asked about. Never which answer. Rejects when it cannot be read.
+   */
+  feedback: (meetupMemberId: string) => Promise<FeedbackState>;
+  /** Notes hosts left for them, newest first. Rejects when they cannot be read. */
+  notes: (meetupMemberId: string) => Promise<PathNote[]>;
   /** Tests only. */
   deadlineMs?: number;
 }
@@ -75,6 +118,8 @@ export interface PathPageDeps {
 interface PathStatus {
   attended: number | undefined;
   quizPassed: boolean | undefined;
+  /** undefined: could not be read; never "nobody was asked". */
+  feedback: FeedbackState | undefined;
   isHost: boolean;
   isLeader: boolean;
 }
@@ -103,13 +148,17 @@ async function statusOf(
   deps: PathPageDeps,
   session: HostSession,
 ): Promise<PathStatus> {
-  const [attended, quizPassed] = await Promise.all([
+  const [attended, quizPassed, feedback] = await Promise.all([
     orUndefined(deps, 'attendance', async () => deps.attended(session.userId)),
     quizPassedBy(deps, session),
+    orUndefined(deps, 'feedback step', async () =>
+      deps.feedback(session.userId),
+    ),
   ]);
   return {
     attended,
     quizPassed,
+    feedback,
     isHost: session.role === 'host',
     isLeader: isLeader(session),
   };
@@ -118,8 +167,11 @@ async function statusOf(
 /** The step to mark; undefined when a failed read leaves it unknown. */
 function currentStep(status: PathStatus): PathStep | undefined {
   const { attended, quizPassed, isHost } = status;
-  if (isHost) {
-    return 'request';
+  // Unread: the rest stays as it is without the step.
+  const feedback = status.feedback?.step ?? 'none';
+  if (isHost || feedback !== 'none') {
+    return pathProgress({ attended: 0, quizPassed: false, isHost, feedback })
+      .current;
   }
   if (attended === undefined) {
     return undefined;
@@ -139,7 +191,7 @@ const STEP_NAMES: Record<PathStep, string> = {
   attend: `Attend ${EVENTS_NEEDED} events`,
   quiz: 'Read the guide and pass the quiz',
   cohost: 'Co-host an event',
-  feedback: 'Get feedback from your host',
+  feedback: 'Your host tells us how it went',
   request: 'Request your own event',
 };
 
@@ -150,6 +202,8 @@ const NOW = html`<span class="badge info"
   ><span aria-hidden="true">→ </span>Now</span
 >`;
 const LATER = html`<span class="badge neutral">Later</span>`;
+/** Their own event while a host is still asked: they don't have to wait. */
+const OPEN = html`<span class="badge info">Open</span>`;
 const NOT_NEEDED = html`<span class="badge neutral">Not needed</span>`;
 const UNKNOWN = html`<span class="badge attn">Not available</span>`;
 
@@ -159,16 +213,34 @@ function stepBadge(
   current: PathStep | undefined,
 ): SafeHtml {
   const { attended, quizPassed, isHost } = status;
+  const feedback = status.feedback?.step;
+  // A host was asked about them, so they have co-hosted.
+  const cohosted = feedback !== undefined && feedback !== 'none';
   if (step === 'attend' && (attended ?? 0) >= EVENTS_NEEDED) {
     return DONE;
   }
   if (step === 'quiz' && quizPassed) {
     return DONE;
   }
-  if (step === 'request') {
-    return isHost ? NOW : LATER;
+  if (step === 'feedback' && status.feedback === undefined) {
+    return UNKNOWN;
   }
-  if (isHost) {
+  if (step === 'feedback' && cohosted) {
+    if (feedback === 'waiting') {
+      return NOW;
+    }
+    return feedback === 'done' ? DONE : NOT_NEEDED;
+  }
+  if (step === 'cohost' && cohosted) {
+    return DONE;
+  }
+  if (step === 'request' && feedback === 'waiting') {
+    return OPEN;
+  }
+  if (step === 'request') {
+    return isHost || cohosted ? NOW : LATER;
+  }
+  if (isHost || cohosted) {
     return NOT_NEEDED;
   }
   if (
@@ -223,6 +295,74 @@ const cohostNote = ({ open, cohosting = [] }: CohostStep) =>
         >`,
   )}${cohosting.length > 0 ? html`<br />` : ''}${openEventsNote(open)}`;
 
+/**
+ * What step 4 says while a host is still asked, and step 5 once one has
+ * answered. Never which answer: the page is the same for all of them.
+ */
+function feedbackNote(step: PathStep, status: PathStatus): SafeHtml | '' {
+  const feedback = status.feedback?.step;
+  if (step === 'feedback' && feedback === 'waiting') {
+    const title = status.feedback?.eventTitle;
+    return html`<br /><span class="step-note"
+        >${title === undefined ? '' : html`You co-hosted ${memberText(title)}. `}We
+        asked your host how it went, and leadership will read the answer.
+        <strong>You don't have to wait.</strong> You can plan your own event
+        now.${
+          status.isHost
+            ? html` <a href="${localUrl(CREATE_PAGE)}"
+                >Request your own event</a
+              >`
+            : ''
+        }</span
+      >`;
+  }
+  if (step === 'request' && feedback === 'done') {
+    return html`<br /><span class="step-note"
+        >Your host has answered. Pick a date and tell us your plan. Leadership
+        checks every request.</span
+      >`;
+  }
+  return '';
+}
+
+/** A host was asked about them (and that could be read). */
+function asked(status: PathStatus): boolean {
+  const feedback = status.feedback?.step;
+  return feedback !== undefined && feedback !== 'none';
+}
+
+/** Shown once a host was asked about them. */
+function whoSees(status: PathStatus): SafeHtml | '' {
+  return !asked(status)
+    ? ''
+    : html`<details class="path-who">
+        <summary>Who sees what your host says?</summary>
+        <p>
+          Only the leadership team, unless your host chooses to leave you a
+          note. What leadership reads helps them with your first request.
+        </p>
+      </details>`;
+}
+
+const noteDay = (date: Date) => tz(dayjs(date)).format('ddd, MMM D');
+
+/** Each note a host left them, newest first. Nothing at all when there is none. */
+function noteCards(notes: PathNote[] | undefined): SafeHtml | '' {
+  if (notes === undefined) {
+    return html`<p class="note">We can't check for notes right now.</p>`;
+  }
+  return html`${notes.map(
+    (note) =>
+      html`<div class="card path-note">
+        <p class="eyebrow">
+          ${memberText(note.eventTitle)} · ${noteDay(note.eventAt)}
+        </p>
+        <h2>A note from ${memberText(note.from ?? 'your host')}</h2>
+        <p class="fb-said">${memberText(note.text)}</p>
+      </div>`,
+  )}`;
+}
+
 /** The five steps, each with its state in words, and what could not be read. */
 function stepList(status: PathStatus, cohost: CohostStep): SafeHtml {
   const current = currentStep(status);
@@ -237,7 +377,7 @@ function stepList(status: PathStatus, cohost: CohostStep): SafeHtml {
             : '';
         const content = html`${STEP_NAMES[step]}${count}
         ${stepBadge(step, status, current)}
-        ${step === 'cohost' ? cohostNote(cohost) : ''}`;
+        ${step === 'cohost' ? cohostNote(cohost) : ''}${feedbackNote(step, status)}`;
         return step === current
           ? html`<li aria-current="step">
               ${dumpling('point', 36)}${content}
@@ -302,38 +442,43 @@ const resultsLink = () =>
     <a href="${localUrl(RESULTS_PAGE)}">See the quiz answers and tips</a>
   </p>`;
 
-function pathBody(status: PathStatus, cohost: CohostStep): SafeHtml {
+function pathBody(
+  status: PathStatus,
+  cohost: CohostStep,
+  notes: PathNote[] | undefined,
+): SafeHtml {
   return html`<div class="card">
-    <h1>Become a host</h1>
-    <p>
+      <h1>Become a host</h1>
+      <p>
+        ${
+          status.isHost && !asked(status)
+            ? "You already host events with us, so you don't need these steps. New hosts start here."
+            : 'New hosts are always welcome. Take it one step at a time.'
+        }
+      </p>
+      ${stepList(status, cohost)}
+      <p class="muted">
+        We count past events you said you were going to on Meetup. The number
+        updates once a day.
+      </p>
       ${
-        status.isHost
-          ? "You already host events with us, so you don't need these steps. New hosts start here."
-          : 'New hosts are always welcome. Take it one step at a time.'
-      }
-    </p>
-    ${stepList(status, cohost)}
-    <p class="muted">
-      We count past events you said you were going to on Meetup. The number
-      updates once a day.
-    </p>
-    ${
-      status.attended !== undefined && status.attended < EVENTS_NEEDED
-        ? lowCount(status.isHost)
-        : ''
-    }
-    <div class="actions">
-      ${
-        status.isHost
-          ? html`<a class="button" href="${localUrl(CREATE_PAGE)}"
-              >Host an event</a
-            >`
+        status.attended !== undefined && status.attended < EVENTS_NEEDED
+          ? lowCount(status.isHost)
           : ''
       }
-      ${quizLink(status)} ${guideLink()}
+      <div class="actions">
+        ${
+          status.isHost
+            ? html`<a class="button" href="${localUrl(CREATE_PAGE)}"
+                >Host an event</a
+              >`
+            : ''
+        }
+        ${quizLink(status)} ${guideLink()}
+      </div>
+      ${status.quizPassed ? resultsLink() : ''} ${whoSees(status)}
     </div>
-    ${status.quizPassed ? resultsLink() : ''}
-  </div>`;
+    ${noteCards(notes)}`;
 }
 
 const QUIZ_OPENS = `The quiz opens after ${EVENTS_NEEDED} events.`;
@@ -604,14 +749,16 @@ export function registerPathPages(
   };
 
   router.get('/path', inAudience, (async (_req, res) => {
-    const [status, cohost] = await Promise.all([
-      statusOf(deps, hostLocals(res).session),
-      cohostStep(deps, hostLocals(res).session),
+    const { session } = hostLocals(res);
+    const [status, cohost, notes] = await Promise.all([
+      statusOf(deps, session),
+      cohostStep(deps, session),
+      orUndefined(deps, 'notes', async () => deps.notes(session.userId)),
     ]);
     hostPage(res, {
       title: 'Become a host',
       current: 'path',
-      body: pathBody(status, cohost),
+      body: pathBody(status, cohost, notes),
     });
   }) as RequestHandler);
 

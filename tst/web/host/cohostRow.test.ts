@@ -238,7 +238,7 @@ describe('the dumpling on Home', () => {
       )?.[0] ?? '';
     expect(box).toContain('<h2>All caught up</h2>');
     expect(squash(box)).toContain(
-      'Nobody is waiting on you. Requests to co-host with you will show here.',
+      'No requests to co-host with you right now. New ones show here.',
     );
     expect(box.match(/class="dumpling"/g)).toHaveLength(1);
     expect(box).toContain('aria-hidden="true"');

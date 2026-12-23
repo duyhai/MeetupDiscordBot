@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FeedbackAsk } from '../../../src/lib/repositories/postgresFeedbackRepository.js';
 import {
   FeedbackPageDeps,
-  feedbackHome,
+  feedbackOnHome,
   registerFeedbackPages,
 } from '../../../src/web/host/feedbackPages.js';
 import { registerHostPages } from '../../../src/web/host/hostPages.js';
@@ -29,17 +29,28 @@ async function setup(
     asks?: Partial<FeedbackAsk>[];
     deps?: Partial<FeedbackPageDeps>;
     now?: Date;
+    /** The flag includes the signed-in person (pathPage sets this in production). */
+    showPath?: boolean;
   } = {},
 ) {
   const memory = memoryFeedbackStore(
     new Date('2026-12-01T00:00:00Z'),
     options.asks ?? [{}],
   );
+  const tellNote = vi.fn(
+    async (_aboutId: string, _event: { id: string; title: string }) =>
+      undefined,
+  );
   const deps: FeedbackPageDeps = {
     store: async () => memory.store,
-    names: async () => new Map([['111', 'Sample Ben']]),
+    names: async () =>
+      new Map([
+        ['111', 'Sample Ben'],
+        ['6161', 'Sample Dee'],
+      ]),
     active: async () => true,
     canRead: async () => true,
+    tellNote,
     now: () => options.now ?? NOW,
     deadlineMs: 50,
     ...options.deps,
@@ -47,9 +58,13 @@ async function setup(
   const { req, cache } = await makeHostApp({
     resolve: vi.fn().mockResolvedValue(options.who ?? HOST_ME),
     pages: (router) => {
+      router.use((_req, res, next) => {
+        res.locals.showPath = options.showPath ?? false;
+        next();
+      });
       registerHostPages(router, {
         events: { fetchGroupEvents: async () => [], now: () => NOW },
-        feedback: (res, query) => feedbackHome(deps, res, query),
+        feedback: (res, query) => feedbackOnHome(deps, res, query),
       });
       registerFeedbackPages(router, deps);
     },
@@ -67,7 +82,7 @@ async function setup(
       .set('Origin', ORIGIN)
       .type('form')
       .send({ _csrf: csrf, ask: '1', version: '1', ...body });
-  return { ...memory, get, post };
+  return { ...memory, get, post, tellNote };
 }
 
 describe('Home', () => {
@@ -92,13 +107,26 @@ describe('Home', () => {
       'Sample noodle night · one question, only leadership sees it',
     );
     // No name on record: still a row.
-    expect(text).toContain('How did your co-host do as a co-host?');
+    expect(text).toContain('How did your co-host do?');
+    expect(text).not.toContain('your co-host do as a co-host');
     expect(res.text).toContain('href="/host/path/feedback?ask=1"');
     expect(res.text).toContain('href="/host/path/feedback?ask=2"');
     expect(res.text).not.toContain('ask=3');
-    expect(res.text.indexOf('Needs you')).toBeLessThan(
-      res.text.indexOf('Hi, '),
-    );
+    // A host: in the one list under the greeting, counted with the rest.
+    // A member has no list of their own, so the card comes first.
+    const first = res.text.indexOf('Needs you');
+    if (_who === 'a host') {
+      expect(first).toBeGreaterThan(res.text.indexOf('Hi, '));
+      expect(text).toContain('2 things need you');
+      expect(res.text.match(/>Needs you</g)).toHaveLength(1);
+      expect(res.text).toContain(
+        '<section class="card needs" aria-labelledby="needs-you">',
+      );
+      // One kind only: no heading over it.
+      expect(res.text).not.toContain('needs-group');
+    } else {
+      expect(first).toBeLessThan(res.text.indexOf('Hi, '));
+    }
   });
 
   it('shows no card when nothing is open, answered, closed, or the flag is Off', async () => {
@@ -147,7 +175,7 @@ describe('Home', () => {
     });
     const text = squash((await get('')).text);
     expect(text).toContain('Needs you');
-    expect(text).toContain('How did your co-host do as a co-host?');
+    expect(text).toContain('How did your co-host do?');
     expect(text).toContain('You answered about Sample Ben .');
   });
 
@@ -176,6 +204,202 @@ describe('Home', () => {
     expect(text).toContain('Needs you');
     expect(text).not.toContain('<script>alert');
     expect(text).not.toContain('<b>bold');
+  });
+});
+
+describe('a note left for you, on Home', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const note = (over: Partial<FeedbackAsk> = {}): Partial<FeedbackAsk> => ({
+    eventId: '900',
+    eventTitle: 'Sample noodle night',
+    aboutId: ME,
+    askedId: '6161',
+    answer: 'not-yet',
+    answeredAt: NOW,
+    privateNote: 'PRIVATE words',
+    sharedNote: 'SHARED words',
+    sharedAt: NOW,
+    version: 2,
+    ...over,
+  });
+
+  it.each([
+    ['a host', HOST_ME],
+    ['a member session', MEMBER],
+  ])('shows %s a row with a link to their page', async (_who, who) => {
+    const { get } = await setup({ who, showPath: true, asks: [note()] });
+    const res = await get('');
+    const text = squash(res.text);
+    // A kind note is not a task: its own card, not under "Needs you".
+    expect(text).not.toContain('Needs you');
+    expect(res.text).not.toContain('needs-you');
+    expect(res.text).toContain('class="card note-for-you"');
+    expect(text).toContain('Sample Dee left you a note');
+    expect(text).toContain('About Sample noodle night');
+    expect(res.text).toMatch(
+      /<a class="button" href="\/host\/path"\s*>Read it<\/a/,
+    );
+    // Home never carries the note itself, the answer or the private comment.
+    expect(res.text).not.toMatch(/SHARED|PRIVATE|Not yet/);
+    expect(res.text).not.toContain('feedback?ask=');
+  });
+
+  it('is shown for 14 days', async () => {
+    const at = async (days: number) => {
+      const { get } = await setup({
+        showPath: true,
+        asks: [note({ sharedAt: new Date(NOW.getTime() - days * DAY) })],
+      });
+      return (await get('')).text;
+    };
+    expect(await at(14 - 1 / 1440)).toContain('left you a note');
+    expect(await at(14)).not.toContain('left you a note');
+    expect(await at(14)).not.toContain('Needs you');
+  });
+
+  it('says "A host" when the name is not on record, and escapes the title', async () => {
+    const { get } = await setup({
+      showPath: true,
+      asks: [note({ askedId: '7171', eventTitle: HOSTILE })],
+    });
+    const res = await get('');
+    expect(squash(res.text)).toContain('A host left you a note');
+    expect(res.text).not.toContain('<script>alert(1)</script>');
+  });
+
+  it('is not shown, or read, for someone who cannot open the page', async () => {
+    const { get, store } = await setup({ showPath: false, asks: [note()] });
+    const notesFor = vi.spyOn(store, 'notesFor');
+    expect((await get('')).text).not.toContain('left you a note');
+    expect(notesFor).not.toHaveBeenCalled();
+  });
+
+  it('says nothing when there is no note, or the note is for someone else', async () => {
+    const { get } = await setup({
+      showPath: true,
+      asks: [
+        note({ sharedNote: null, sharedAt: null }),
+        note({ eventId: '901', aboutId: '222' }),
+      ],
+    });
+    const { text } = await get('');
+    expect(text).not.toContain('left you a note');
+    expect(text).not.toContain('Needs you');
+  });
+
+  it('sits after the questions still to answer, outside their card', async () => {
+    const { get } = await setup({ showPath: true, asks: [{}, note()] });
+    const { text } = await get('');
+    expect(text.match(/>Needs you</g)).toHaveLength(1);
+    const needs = text.indexOf('<section class="card needs"');
+    const own = text.indexOf('class="card note-for-you"');
+    expect(needs).toBeGreaterThan(-1);
+    expect(own).toBeGreaterThan(needs);
+    expect(text.indexOf('do as a co-host?')).toBeLessThan(own);
+    expect(text.indexOf('left you a note')).toBeGreaterThan(own);
+  });
+
+  it('shows with an answer that can still be changed', async () => {
+    const { get } = await setup({
+      showPath: true,
+      asks: [{ answer: 'yes', answeredAt: NOW }, note()],
+    });
+    const text = squash((await get('')).text);
+    expect(text).not.toContain('Needs you');
+    expect(text).toContain('You answered about Sample Ben .');
+    expect(text).toContain('Sample Dee left you a note');
+  });
+
+  it('says so when the notes cannot be read', async () => {
+    const { get, store } = await setup({ showPath: true, asks: [note()] });
+    store.notesFor = async () => {
+      throw new Error('db down');
+    };
+    const res = await get('');
+    expect(res.status).toBe(200);
+    expect(res.text).toContain("We can't check for feedback questions");
+    expect(res.text).toContain('Hi, ');
+  });
+});
+
+describe('telling the co-host about a note', () => {
+  const body = {
+    answer: 'support',
+    private_note: 'PRIVATE words',
+    shared_note: 'SHARED words',
+  };
+  const EVENT = { id: '900', title: 'Sample noodle night' };
+
+  it('sends one message when the note is saved, and none for the review', async () => {
+    const { post, tellNote } = await setup();
+    await post(body);
+    expect(tellNote).not.toHaveBeenCalled();
+    const sent = await post({ ...body, confirmed: '1' });
+    expect(sent.status).toBe(303);
+    expect(tellNote).toHaveBeenCalledTimes(1);
+    // Who and which event; the handler is never given the text.
+    expect(tellNote).toHaveBeenCalledWith('111', EVENT);
+    expect(JSON.stringify(tellNote.mock.calls)).not.toMatch(/SHARED|PRIVATE/);
+  });
+
+  it('sends none for a changed answer, or a second click on Send', async () => {
+    const { post, tellNote, rows } = await setup();
+    await post({ ...body, confirmed: '1' });
+    // The double click: the same form again.
+    await post({ ...body, confirmed: '1' });
+    // A changed answer, later.
+    const changed = await post({ version: '2', answer: 'yes' });
+    expect(changed.status).toBe(303);
+    expect(rows[0].answer).toBe('yes');
+    expect(tellNote).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends none without a note, or when the note is refused', async () => {
+    const without = await setup();
+    await without.post({ answer: 'yes' });
+    expect(without.tellNote).not.toHaveBeenCalled();
+    const refused = await setup({ deps: { canRead: async () => false } });
+    await refused.post({ ...body, confirmed: '1' });
+    expect(refused.tellNote).not.toHaveBeenCalled();
+    expect(refused.rows[0].sharedNote).toBeNull();
+  });
+
+  it('sends none when the note was not saved', async () => {
+    // A stale tab: the answer changed elsewhere, so nothing of this is stored.
+    const { post, tellNote, rows } = await setup({
+      asks: [{ version: 2, answer: 'yes', answeredAt: NOW }],
+    });
+    const sent = await post({ ...body, version: '1', confirmed: '1' });
+    expect(sent.headers.location).toContain('result=stale');
+    expect(rows[0].sharedNote).toBeNull();
+    expect(tellNote).not.toHaveBeenCalled();
+  });
+
+  it('still saves and thanks when the sender throws at once', async () => {
+    const { post, rows } = await setup({
+      deps: {
+        tellNote: () => {
+          throw new Error('not ready');
+        },
+      },
+    });
+    const sent = await post({ ...body, confirmed: '1' });
+    expect(sent.status).toBe(303);
+    expect(sent.headers.location).toBe('/host?feedback=saved');
+    expect(rows[0].sharedNote).toBe('SHARED words');
+  });
+
+  it('still saves and thanks when the message cannot be sent', async () => {
+    const { post, rows } = await setup({
+      deps: {
+        tellNote: async () => {
+          throw new Error('discord down');
+        },
+      },
+    });
+    const sent = await post({ ...body, confirmed: '1' });
+    expect(sent.headers.location).toBe('/host?feedback=saved');
+    expect(rows[0].sharedNote).toBe('SHARED words');
   });
 });
 

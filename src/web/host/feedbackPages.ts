@@ -17,18 +17,29 @@ import {
   FEEDBACK_NOTE_MAX,
   FeedbackAsk,
   PostgresFeedbackRepository,
+  SharedNote,
 } from '../../lib/repositories/postgresFeedbackRepository.js';
 import { withDeadline } from '../../util/deadline.js';
 import { tz } from '../../util/timezone.js';
 import { COMFORT_LABELS, comfortBadge, isComfort } from '../comfort.js';
-import { SafeHtml, SafeUrl, html, memberText, pageLink } from '../html.js';
+import {
+  SafeHtml,
+  SafeUrl,
+  html,
+  localUrl,
+  memberText,
+  pageLink,
+} from '../html.js';
 import { CHAT_ICON, LOCK_ICON } from '../ui/icons.js';
 import { field, plainText } from './cohostKit.js';
 import { hostPage } from './hostPageKit.js';
 import { hostLocals } from './hostRouter.js';
 import { HOST_BASE } from './hostSession.js';
+import { PATH_PAGE } from './pathPage.js';
 
 const logger = new Logger({ name: 'hostDashboard' });
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** The longest the page waits for the store. */
 const DEADLINE_MS = 2_000;
@@ -40,7 +51,7 @@ export const feedbackLink = (askId: string, result?: string): SafeUrl =>
 export interface FeedbackPageDeps {
   /** Rejects when it cannot answer. */
   store: () => Promise<
-    Pick<PostgresFeedbackRepository, 'openFor' | 'get' | 'answer'>
+    Pick<PostgresFeedbackRepository, 'openFor' | 'get' | 'answer' | 'notesFor'>
   >;
   /** Names by Meetup id; without one the page says "your co-host". */
   names: () => Promise<Map<string, string>>;
@@ -51,6 +62,15 @@ export interface FeedbackPageDeps {
    * shown. False, or a failure: there is no box for a note.
    */
   canRead: (aboutId: string) => Promise<boolean>;
+  /**
+   * Tells the co-host a note was left for them: the event and a link,
+   * never the text. Called once, when the note is first saved. Its failure
+   * is only logged.
+   */
+  tellNote: (
+    aboutId: string,
+    event: { id: string; title: string },
+  ) => Promise<void>;
   now: () => Date;
   /** Tests only. */
   deadlineMs?: number;
@@ -66,17 +86,55 @@ const TOO_LONG = html`<span class="field-error"
 const nameOf = (names: Map<string, string> | undefined, id: string) =>
   names?.get(id) ?? 'your co-host';
 
-/** One open ask on Home. Kept on its own: Home's "Needs you" box takes rows like it. */
-export function feedbackRow(ask: FeedbackAsk, name: string): SafeHtml {
+/**
+ * One open ask on Home. Kept on its own: Home's "Needs you" box takes rows
+ * like it. `name` undefined: the co-host's name is not on record.
+ */
+export function feedbackRow(
+  ask: FeedbackAsk,
+  name: string | undefined,
+): SafeHtml {
   return html`<li class="needs-row">
     <div class="needs-what">
-      <strong>How did ${memberText(name)} do as a co-host?</strong>
+      <strong
+        >${
+          name === undefined
+            ? 'How did your co-host do?'
+            : html`How did ${memberText(name)} do as a co-host?`
+        }</strong
+      >
       <span class="muted"
         >${memberText(ask.eventTitle)} · one question, only leadership sees
         it</span
       >
     </div>
-    <a class="button" href="${feedbackLink(ask.id)}">Answer</a>
+    <a class="button" href="${feedbackLink(ask.id)}"
+      >Answer<span class="sr-only">
+        about ${name === undefined ? 'your co-host' : memberText(name)},
+        ${memberText(ask.eventTitle)}</span
+      ></a
+    >
+  </li>`;
+}
+
+/** How long Home points at a note left for someone. */
+export const NOTE_ON_HOME_DAYS = 14;
+
+/**
+ * A note a host left for the person signed in: who and which event, with
+ * the way to their page. Never the note itself. `name` undefined: the host
+ * is not on record.
+ */
+export function noteRow(
+  note: { eventTitle: string },
+  name: string | undefined,
+): SafeHtml {
+  return html`<li class="needs-row">
+    <div class="needs-what">
+      <strong>${memberText(name ?? 'A host')} left you a note</strong>
+      <span class="muted">About ${memberText(note.eventTitle)}</span>
+    </div>
+    <a class="button" href="${localUrl(PATH_PAGE)}">Read it</a>
   </li>`;
 }
 
@@ -94,56 +152,132 @@ export function answeredLine(ask: FeedbackAsk, name: string): SafeHtml {
 }
 
 /**
- * What feedback adds to Home, first on the page: a "Needs you" card with a
- * row per ask still to answer, and the thanks after one. '' with nothing
- * open or the flag Off. A failed read is said, and never breaks Home.
+ * What feedback adds to Home, in parts, so the host's Home can put the open
+ * asks in its one "Needs you" list beside the co-host requests.
  */
-export async function feedbackHome(
+export interface FeedbackOnHome {
+  /** The thanks after an answer, or that the asks can't be read. */
+  top: SafeHtml | '';
+  /** One row per ask still to answer. */
+  rows: SafeHtml[];
+  /** One line per answer that can still be changed. */
+  answered: SafeHtml[];
+  /** A note a host left them: its own quiet card, never a task. */
+  noteCard: SafeHtml | '';
+  /**
+   * Whether the asks were really read (or there are none to read, with the
+   * flag Off). False after a failed read: empty `rows` then says nothing
+   * about what waits.
+   */
+  read: boolean;
+}
+
+/** Nothing from feedback: the flag Off, or a Home that does not wire it. */
+export const NO_FEEDBACK: FeedbackOnHome = Object.freeze({
+  top: '',
+  rows: Object.freeze([]) as unknown as SafeHtml[],
+  answered: Object.freeze([]) as unknown as SafeHtml[],
+  noteCard: '',
+  read: true,
+});
+
+/**
+ * The parts of Home that come from feedback. Empty with nothing open or
+ * the flag Off. A failed read is said, and never breaks Home.
+ */
+export async function feedbackOnHome(
   deps: FeedbackPageDeps,
   res: Response,
   query: unknown,
-): Promise<SafeHtml | ''> {
+): Promise<FeedbackOnHome> {
   if (!(await deps.active())) {
-    return '';
+    return NO_FEEDBACK;
   }
   const thanks =
     (query as Record<string, unknown> | undefined)?.feedback === 'saved'
       ? html`<p class="note info">Thanks. Leadership can read your answer.</p>`
       : '';
-  const { session } = hostLocals(res);
+  const { session, showPath } = hostLocals(res);
   const deadlineMs = deps.deadlineMs ?? DEADLINE_MS;
+  const now = deps.now();
   let open: FeedbackAsk[];
+  let notes: SharedNote[];
   try {
-    open = await withDeadline(deadlineMs, async () =>
-      (await deps.store()).openFor(session.userId, deps.now()),
-    );
+    [open, notes] = await withDeadline(deadlineMs, async () => {
+      const store = await deps.store();
+      return Promise.all([
+        store.openFor(session.userId, now),
+        // Only for someone who can open the page the row links to.
+        showPath ? store.notesFor(session.userId) : [],
+      ]);
+    });
   } catch (error: unknown) {
     logger.warn(
       `Feedback asks read failed: ${error instanceof Error ? error.name : 'Error'}`,
     );
-    return html`${thanks}
-      <p class="note">We can't check for feedback questions right now.</p>`;
+    return {
+      ...NO_FEEDBACK,
+      read: false,
+      top: html`${thanks}
+        <p class="note">We can't check for feedback questions right now.</p>`,
+    };
   }
-  if (open.length === 0) {
-    return thanks;
+  const recent = notes.filter(
+    (note) =>
+      now.getTime() - note.sharedAt.getTime() < NOTE_ON_HOME_DAYS * DAY_MS,
+  );
+  if (open.length === 0 && recent.length === 0) {
+    return { ...NO_FEEDBACK, top: thanks };
   }
-  const waiting = open.filter((ask) => ask.answer === null);
   const names = await readOrUndefined('host names', deps.names, deadlineMs);
-  const answered = open
-    .filter((ask) => ask.answer !== null)
-    .map((ask) => answeredLine(ask, nameOf(names, ask.aboutId)));
-  if (waiting.length === 0) {
-    return html`${thanks}
-      <div class="card needs-answered">${answered}</div>`;
+  return {
+    read: true,
+    top: thanks,
+    rows: open
+      .filter((ask) => ask.answer === null)
+      .map((ask) => feedbackRow(ask, names?.get(ask.aboutId))),
+    answered: open
+      .filter((ask) => ask.answer !== null)
+      .map((ask) => answeredLine(ask, nameOf(names, ask.aboutId))),
+    // A kind note is not a task: its own quiet card, after what needs them.
+    noteCard:
+      recent.length === 0
+        ? ''
+        : html`<div class="card note-for-you">
+            <ul class="needs-list">
+              ${recent.map((note) => noteRow(note, names?.get(note.askedId)))}
+            </ul>
+          </div>`,
+  };
+}
+
+/**
+ * The same parts as one block, first on the page, for a Home with no list
+ * of its own (a member's): a "Needs you" card with a row per ask still to
+ * answer, the thanks after one, and the quiet card for a note.
+ */
+export function feedbackBlock({
+  top,
+  rows,
+  answered,
+  noteCard,
+}: FeedbackOnHome): SafeHtml | '' {
+  if (rows.length === 0) {
+    return html`${top}${
+      answered.length === 0
+        ? ''
+        : html`<div class="card needs-answered">${answered}</div>`
+    }${noteCard}`;
   }
-  return html`${thanks}
+  return html`${top}
     <div class="card needs-you">
       <h2>Needs you</h2>
       <ul class="needs-list">
-        ${waiting.map((ask) => feedbackRow(ask, nameOf(names, ask.aboutId)))}
+        ${rows}
       </ul>
       ${answered}
-    </div>`;
+    </div>
+    ${noteCard}`;
 }
 
 interface Draft {
@@ -535,6 +669,8 @@ export function registerFeedbackPages(
       show(res, reviewBody(view, { ...draft, answer }));
       return;
     }
+    // The note is saved once and never changed: only that save tells them.
+    const firstNote = ask.sharedNote === null && draft.sharedNote !== '';
     let outcome: 'saved' | 'stale' | 'closed';
     try {
       outcome = await withDeadline(deadlineMs, async () => {
@@ -550,6 +686,22 @@ export function registerFeedbackPages(
           },
           deps.now(),
         );
+        if (result === 'saved' && firstNote) {
+          // Fire and forget: the answer is saved whatever Discord does,
+          // also when the sender throws before it returns a promise.
+          Promise.resolve()
+            .then(() =>
+              deps.tellNote(ask.aboutId, {
+                id: ask.eventId,
+                title: ask.eventTitle,
+              }),
+            )
+            .catch((error: unknown) => {
+              logger.warn(
+                `Note message not sent: ${error instanceof Error ? error.name : 'Error'}`,
+              );
+            });
+        }
         if (result !== 'stale') {
           return result;
         }

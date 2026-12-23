@@ -85,10 +85,12 @@ function hostNav(
   homeCount = 0,
 ): SafeHtml {
   // Home knows what waits for the host; other pages do not read it, so only Home shows the count.
+  // A badge has room for two digits: past that it says "99+".
+  const shown = homeCount > 99 ? '99+' : homeCount;
   const count =
     homeCount > 0
       ? html`<span class="count"
-          >${homeCount}<span class="sr-only"> waiting for you</span></span
+          >${shown}<span class="sr-only"> waiting for you</span></span
         >`
       : '';
   const links = shownTo(role, showPath)
@@ -319,11 +321,13 @@ export function hostErrorPage(
   status: HostErrorStatus,
   nonce: string,
   message: string = HOST_ERROR_MESSAGES[status],
+  plain = false,
 ): string {
   // Only for a dead end or our own fault, with the usual words. A refusal
   // (403), a limit (429) or a page with its own message stays plain: it may
-  // be about a suspension or a ban.
-  const usual = message === HOST_ERROR_MESSAGES[status];
+  // be about a suspension or a ban. `plain`: the address is about money
+  // owed, where the drawing never goes.
+  const usual = !plain && message === HOST_ERROR_MESSAGES[status];
   let friendly: SafeHtml | '' = '';
   if (usual && status === 404) {
     friendly = dumpling('lost', 96);

@@ -73,6 +73,7 @@ import {
   TIMELINE_SCRIPT,
 } from './hostScripts.js';
 import { collapsible } from '../ui/collapsible.js';
+import { FeedbackOnHome, NO_FEEDBACK, feedbackBlock } from './feedbackPages.js';
 import { COPY_ICON, LIST_ICON, MEETUP_MARK, TILES_ICON } from '../ui/icons.js';
 import { plural } from './cohostKit.js';
 import { HOST_BASE, HostSession } from './hostSession.js';
@@ -96,10 +97,10 @@ export interface HostPageDeps {
     query: unknown,
   ) => Promise<CohostHome | undefined>;
   /**
-   * What is asked of this person about a co-host, first on Home; '' with
-   * nothing to show. Never rejects.
+   * What is asked of this person about a co-host, in parts: a host's Home
+   * puts the asks in its "Needs you" list. Never rejects.
    */
-  feedback?: (res: Response, query: unknown) => Promise<SafeHtml | ''>;
+  feedback?: (res: Response, query: unknown) => Promise<FeedbackOnHome>;
   /** A member's hosting path card; '' when the feature is hidden from them. */
   pathCard?: (res: Response) => Promise<SafeHtml | ''>;
   /**
@@ -241,8 +242,8 @@ export function homeBody(
     tooLate?: { eventId: string; offer: Recreatable | undefined };
     now?: Date;
     cohost?: CohostHome;
-    /** Shown first. */
-    needsYou?: SafeHtml | '';
+    /** Feedback asks, answers still open to change, and a note left for them. */
+    feedback?: FeedbackOnHome;
   } = {},
 ): SafeHtml {
   const { linkResult, announcements } = extra;
@@ -325,37 +326,50 @@ export function homeBody(
     </li>`;
   });
   const season = wrappedSeason(today);
-  // What leadership asks about a co-host comes first, above the greeting.
-  // Nothing waiting, from co-hosts or from leadership: say so, in one line.
-  // Only when the requests were read: a failed read is not "nobody".
+  const feedback = extra.feedback ?? NO_FEEDBACK;
+  // One list for everything that waits on them, co-host requests first.
+  const waiting = needs.length + feedback.rows.length;
+  // A heading per kind only when there is more than one kind to tell apart.
+  const grouped = needs.length > 0 && feedback.rows.length > 0;
+  function group(label: string): SafeHtml | '' {
+    return grouped ? html`<h3 class="needs-group">${label}</h3>` : '';
+  }
+  // "All caught up" only when it is known to be true: nothing in the list,
+  // both reads really happened (a failed read is not "nobody"), no line
+  // about an answer just given or still open to change, and no change of
+  // their own that did not finish. A note left for them is not a task: it
+  // does not hide this.
   const caughtUp =
-    needs.length === 0 && extra.cohost?.needsRead === true && !extra.needsYou
+    waiting === 0 &&
+    extra.cohost?.needsRead === true &&
+    extra.cohost.ownClear === true &&
+    feedback.read &&
+    feedback.answered.length === 0 &&
+    isBlank(feedback.top)
       ? html`<div class="card caught-up with-dumpling">
           ${dumpling('rest', 64)}
           <div>
             <h2>All caught up</h2>
             <p class="muted">
-              Nobody is waiting on you. Requests to co-host with you will show
-              here.
+              No requests to co-host with you right now. New ones show here.
             </p>
           </div>
         </div>`
       : '';
-  return html`${extra.needsYou ?? ''}
-    <div class="home-head with-dumpling tight">
+  return html`<div class="home-head with-dumpling tight">
       ${dumpling('hello', 44)}
       <div>
         <h1>Hi, ${memberText(session.username)}</h1>
         ${
-          needs.length === 0
+          waiting === 0
             ? ''
             : html`<p class="muted">
-                ${plural(needs.length, 'thing needs you', 'things need you')}
+                ${plural(waiting, 'thing needs you', 'things need you')}
               </p>`
         }
       </div>
     </div>
-    ${notice}
+    ${feedback.top}${notice}
     ${
       session.via === 'meetup' && session.discordUserId === null
         ? linkNudge
@@ -363,47 +377,67 @@ export function homeBody(
     }
     ${caughtUp}
     ${
-      needs.length === 0
+      waiting === 0
         ? ''
         : html`<section class="card needs" aria-labelledby="needs-you">
             <h2 id="needs-you">Needs you</h2>
-            <ul>
-              ${needs.map((need) => {
-                const who = memberText(need.memberName);
-                const what = {
-                  request: html`${who} wants to co-host with you`,
-                  adding: html`Adding ${who} as a co-host did not finish`,
-                  leaving: html`${who} is leaving as a co-host, and the change
-                  did not finish`,
-                }[need.kind];
-                const asked = need.kind === 'request';
-                const title = memberText(need.event.title);
-                // What the button does, in full, for a screen reader.
-                const rest = {
-                  request: html`${who} for ${title}`,
-                  adding: html`adding ${who} to ${title}`,
-                  leaving: html`taking ${who} off ${title}`,
-                }[need.kind];
-                return html`<li>
-                  <div>
-                    <strong>${what}</strong>
-                    <span class="muted"
-                      >${memberText(need.event.title)} ·
-                      ${dateLabel(need.event.dateTime)}${
-                        asked ? ` · ${agoLabel(need.askedAt, now)}` : ''
-                      }</span
-                    >
-                  </div>
-                  <a class="button" href="${need.href}"
-                    >${asked ? 'Answer' : 'Finish'}<span class="sr-only">
-                      ${rest}</span
-                    ></a
-                  >
-                </li>`;
-              })}
-            </ul>
+            ${needs.length === 0 ? '' : group('Co-host requests')}
+            ${
+              needs.length === 0
+                ? ''
+                : html`<ul>
+                    ${needs.map((need) => {
+                      const who = memberText(need.memberName);
+                      const what = {
+                        request: html`${who} wants to co-host with you`,
+                        adding: html`Adding ${who} as a co-host did not finish`,
+                        leaving: html`${who} is leaving as a co-host, and the
+                        change did not finish`,
+                      }[need.kind];
+                      const asked = need.kind === 'request';
+                      const title = memberText(need.event.title);
+                      // What the button does, in full, for a screen reader.
+                      const rest = {
+                        request: html`${who} for ${title}`,
+                        adding: html`adding ${who} to ${title}`,
+                        leaving: html`taking ${who} off ${title}`,
+                      }[need.kind];
+                      return html`<li>
+                        <div>
+                          <strong>${what}</strong>
+                          <span class="muted"
+                            >${memberText(need.event.title)} ·
+                            ${dateLabel(need.event.dateTime)}${
+                              asked ? ` · ${agoLabel(need.askedAt, now)}` : ''
+                            }</span
+                          >
+                        </div>
+                        <a class="button" href="${need.href}"
+                          >${asked ? 'Answer' : 'Finish'}<span class="sr-only">
+                            ${rest}</span
+                          ></a
+                        >
+                      </li>`;
+                    })}
+                  </ul>`
+            }
+            ${
+              feedback.rows.length === 0
+                ? ''
+                : html`${group('Feedback questions')}
+                    <ul class="needs-list">
+                      ${feedback.rows}
+                    </ul>`
+            }
+            ${feedback.answered}
           </section>`
     }
+    ${
+      waiting === 0 && feedback.answered.length > 0
+        ? html`<div class="card needs-answered">${feedback.answered}</div>`
+        : ''
+    }
+    ${feedback.noteCard}
     <div class="card">
       <h2 id="hosting" tabindex="-1">Your upcoming events</h2>
       ${announceNotice(extra.announceResult)}${extra.cohost?.notice ?? ''}
@@ -504,6 +538,10 @@ function agoLabel(then: Date, now: Date): string {
   }
   return days === 1 ? 'asked yesterday' : `asked ${days} days ago`;
 }
+
+/** Nothing to show: '' or markup that is only white space. */
+const isBlank = (part: SafeHtml | ''): boolean =>
+  part === '' || part.value.trim() === '';
 
 /**
  * A member who has never hosted (Wrapped addendum): one card, their Wrapped
@@ -1536,7 +1574,7 @@ export function registerHostPages(
           linkResultOf(req.query.link),
           (await deps.pathCard?.(res)) ?? '',
           await deps.cohost?.(res, [], req.query),
-          (await deps.feedback?.(res, req.query)) ?? '',
+          feedbackBlock((await deps.feedback?.(res, req.query)) ?? NO_FEEDBACK),
         ),
       });
       return;
@@ -1597,10 +1635,12 @@ export function registerHostPages(
       }
     }
     const cohost = await deps.cohost?.(res, upcoming, req.query);
+    const feedback = await deps.feedback?.(res, req.query);
     hostPage(res, {
       title: 'Home',
       current: 'home',
-      homeCount: cohost?.needs.length ?? 0,
+      // Everything in "Needs you": the nav's number and the list agree.
+      homeCount: (cohost?.needs.length ?? 0) + (feedback?.rows.length ?? 0),
       body: homeBody(session, upcoming, calendar, today(), requests, {
         linkResult: linkResultOf(req.query.link),
         announcements,
@@ -1609,7 +1649,7 @@ export function registerHostPages(
         now: deps.events.now(),
         cohost,
         feeLine: await deps.fees?.(res, upcoming),
-        needsYou: (await deps.feedback?.(res, req.query)) ?? '',
+        feedback,
       }),
     });
   }) as RequestHandler);

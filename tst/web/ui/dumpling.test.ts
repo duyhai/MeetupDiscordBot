@@ -56,13 +56,54 @@ describe('the dumpling', () => {
       '.dumpling{display:block;flex:none;fill:none;stroke:currentColor;',
     );
     expect(STYLE.value).toContain('.dumpling .blush{fill:var(--accent);');
+    // No colour of its own in any of its rules either.
+    const rules = STYLE.value.match(/[^{}]*dumpling[^{}]*\{[^}]*\}/g) ?? [];
+    expect(rules.length).toBeGreaterThan(5);
+    rules.forEach((rule) => {
+      expect(rule).not.toMatch(
+        /#[0-9a-f]{3,8}\b|\b(rgba?|hsla?|oklch|lab|lch)\(|:\s*(black|white|red|pink|orange|gray|grey)\b/i,
+      );
+    });
   });
+
+  it.each(POSES)(
+    '%s: still a line drawing if the stylesheet never loads',
+    (pose) => {
+      const big = dumpling(pose, 96).value;
+      expect(big).toMatch(
+        /<svg[^>]*\sfill="none"\s+stroke="currentColor"\s+stroke-width="2.2"\s+stroke-linecap="round"\s+stroke-linejoin="round"/,
+      );
+      expect(dumpling(pose, 44).value).toMatch(/<svg[^>]*\sstroke-width="3.2"/);
+      // The cheeks are soft dots, not rings.
+      expect(big).toMatch(
+        /<g\s+class="blush"\s+fill="currentColor"\s+stroke="none"\s+opacity=".3"\s*>/,
+      );
+    },
+  );
 
   it('sits beside the words, never moves, and is left off paper', () => {
     expect(STYLE.value).toContain(
       '.with-dumpling{display:flex;align-items:center;gap:var(--s3);',
     );
     expect(STYLE.value).toContain('@media print{.dumpling{display:none}}');
+    // Nothing outside a screen-only block shows it again with a stronger
+    // selector: every other rule that sets its display would beat the print
+    // rule on paper.
+    const css = STYLE.value;
+    const screenOnly =
+      '@media screen{ol.path-steps>li[aria-current]>.dumpling{display:inline-block;';
+    expect(css).toContain(screenOnly);
+    const rest = css.replace(screenOnly, '').replace(/\/\*[\s\S]*?\*\//g, '');
+    // Every selector that ends at the drawing itself and shows it.
+    const shows = [...rest.matchAll(/([^{}]+)\{[^}]*display:(?!none)/g)]
+      .flatMap((m) => m[1].split(','))
+      .map((selector) => selector.trim())
+      .filter((selector) => /\.dumpling(\.[\w-]+)?$/.test(selector));
+    // Only the base rule, which the print rule (later, same strength) beats.
+    expect(shows).toEqual(['.dumpling']);
+    expect(
+      css.indexOf('@media print{.dumpling{display:none}}'),
+    ).toBeGreaterThan(css.indexOf('.dumpling{display:block;'));
     // Nothing animates it.
     expect(STYLE.value).not.toMatch(
       /\.dumpling[^{]*\{[^}]*(animation|transition)/,
@@ -87,6 +128,11 @@ describe('the dumpling on the error page', () => {
       expect(hostErrorPage(status, 'n')).not.toContain('class="dumpling');
     },
   );
+
+  it('an address about money owed stays plain, even for a dead end', () => {
+    expect(hostErrorPage(404, 'n', undefined, true)).not.toContain('dumpling');
+    expect(hostErrorPage(500, 'n', undefined, true)).not.toContain('dumpling');
+  });
 
   it('a page with its own message stays plain, whatever the status: it may be about a suspension', () => {
     expect(hostErrorPage(404, 'n', 'Your hosting is paused.')).not.toContain(

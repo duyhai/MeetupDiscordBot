@@ -184,6 +184,9 @@ describe('admission as an attendee', () => {
     const res = await req.get(PAY).set('Cookie', sid);
     expect(res.status).toBe(404);
     expect(res.text).toContain('There is nothing at this address.');
+    // An address about money owed: the plain page, never the dumpling.
+    expect(res.text).not.toContain('class="dumpling');
+    expect(res.text).not.toContain('dumpling-top');
   });
 
   it('the same member from the login page is refused as today', async () => {

@@ -51,6 +51,11 @@ export interface CohostHome {
    * "could not tell", and Home must not say that nobody is waiting.
    */
   needsRead?: boolean;
+  /**
+   * True only when their own requests were read and none of them shows
+   * "Did not finish". Home does not say "All caught up" above one that does.
+   */
+  ownClear?: boolean;
 }
 
 /** One co-host request that waits for this host. */
@@ -236,7 +241,7 @@ function requestsCard(
 async function ownRequestsCard(
   deps: CohostPageDeps,
   memberId: string,
-): Promise<SafeHtml | ''> {
+): Promise<{ card: SafeHtml | ''; clear: boolean }> {
   const read = await readOrUndefined(
     'own co-host requests',
     async () => {
@@ -250,24 +255,31 @@ async function ownRequestsCard(
     deps.deadlineMs,
   );
   if (read === undefined) {
-    return html`<div class="card">
-      <h2>Your co-host requests</h2>
-      <p class="note">
-        Your co-host requests can't be loaded right now. Try again in a few
-        minutes.
-      </p>
-    </div>`;
+    return {
+      clear: false,
+      card: html`<div class="card">
+        <h2>Your co-host requests</h2>
+        <p class="note">
+          Your co-host requests can't be loaded right now. Try again in a few
+          minutes.
+        </p>
+      </div>`,
+    };
   }
   const now = deps.now();
-  return requestsCard(
-    read.requests.flatMap((request) => {
-      const event = read.upcoming.find((e) => e.id === request.eventId);
-      return event === undefined || hasLapsed(request, event, now)
-        ? []
-        : [{ request, event }];
-    }),
-    now,
-  );
+  const shown = read.requests.flatMap((request) => {
+    const event = read.upcoming.find((e) => e.id === request.eventId);
+    return event === undefined || hasLapsed(request, event, now)
+      ? []
+      : [{ request, event }];
+  });
+  return {
+    // The two that show "Did not finish" on their card.
+    clear: !shown.some(
+      ({ request }) => isStuck(request, now) || isLeaving(request),
+    ),
+    card: requestsCard(shown, now),
+  };
 }
 
 const openEventsLine = async (deps: CohostPageDeps): Promise<SafeHtml> =>
@@ -348,7 +360,8 @@ export async function cohostHome(
     greeting: session.role === 'host' ? html`<p>${open}</p>` : '',
     needs: session.role === 'host' ? needs : [],
     needsRead: data !== undefined,
-    cards: own,
+    cards: own.card,
+    ownClear: own.clear,
     notice: html`${homeNotice((query as Record<string, unknown>).cohosts)}${settingsNote}`,
     strip: (event) => {
       if (data === undefined || !isHostOf(event, session.userId)) {

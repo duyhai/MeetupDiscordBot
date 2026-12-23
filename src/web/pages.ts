@@ -670,6 +670,10 @@ label.fb-pick small{color:var(--muted);font-size:var(--t-sm)}
 ol.path-steps{padding-left:1.5rem}
 ol.path-steps>li{padding:var(--s1) 0}
 ol.path-steps>li[aria-current]{font-weight:600}
+ol.path-steps .step-note{font-weight:400}
+details.path-who{margin-top:var(--s3);border:1px solid var(--line);border-radius:var(--radius);padding:var(--s2) var(--s3)}
+details.path-who summary{font-weight:600;cursor:pointer}details.path-who p{margin:var(--s2) 0 0}
+.path-note h2{margin:var(--s1) 0 var(--s2)}.path-note p{margin:0}
 fieldset.quiz{border:0;border-top:1px solid var(--line);padding:var(--s3) 0 0;margin:0 0 var(--s4);min-width:0}
 fieldset.quiz legend{font-weight:600;padding:0;float:left;width:100%;margin:0 0 var(--s1)}
 fieldset.quiz label.check{display:flex;gap:var(--s2);align-items:center;min-height:44px;padding:var(--s1) 0;clear:both}
@@ -709,7 +713,7 @@ header.site.with-nav nav.site a .count{position:absolute;top:4px;left:calc(50% +
 .home-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s1) var(--s3);margin:0 0 var(--s3)}
 .home-head h1,.home-head p{margin:0}
 /* The dumpling: a small drawn character beside a friendly line. Decorative, drawn in the page's own ink. It sits
-   beside the words (never above them on a phone) and keeps its size, so nothing moves. */
+   beside the words (above them only where a rule below says so) and keeps its size, so nothing moves. */
 .dumpling{display:block;flex:none;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;color:var(--fg)}
 .dumpling .tint{fill:color-mix(in srgb,currentColor 9%,transparent)}
 .dumpling .blush{fill:var(--accent);stroke:none;opacity:.55}
@@ -729,9 +733,19 @@ header.site.with-nav nav.site a .count{position:absolute;top:4px;left:calc(50% +
 .note .with-dumpling{margin-bottom:var(--s2)}
 .note .dumpling{color:inherit}
 .with-dumpling>p,.with-dumpling>h1{margin:0}
-ol.path-steps>li[aria-current]>.dumpling{display:inline-block;vertical-align:middle;margin-right:var(--s1)}
+/* Screen only: on paper the rule below must win, and this selector outranks it. */
+@media screen{ol.path-steps>li[aria-current]>.dumpling{display:inline-block;vertical-align:middle;margin-right:var(--s1)}}
+/* On a phone the big one sits above the Wrapped title, centred, so the title has the whole line. */
+@media (max-width:479.98px){.with-dumpling.stack-narrow{flex-direction:column;text-align:center}}
 @media print{.dumpling{display:none}}
 .card.needs{border-color:var(--accent)}
+/* One list, grouped by kind when there is more than one kind: a small quiet heading over each. */
+.card.needs h3.needs-group{margin:0 0 var(--s2);font-size:var(--t-sm);font-weight:700;letter-spacing:.04em;text-transform:uppercase;
+  color:var(--muted)}
+.card.needs ul+h3.needs-group{margin-top:var(--s3);padding-top:var(--s3);border-top:1px solid var(--line)}
+/* A feedback question is a row like the others: the dot, the words, the button. */
+.card.needs li.needs-row{justify-content:flex-start}
+.card.needs .needs-answered-line{margin:var(--s3) 0 0;padding-top:var(--s3);border-top:1px solid var(--line)}
 .card.needs ul{list-style:none;margin:0;padding:0}
 .card.needs li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s3);padding:var(--s3) 0;
 border-top:1px solid var(--line)}

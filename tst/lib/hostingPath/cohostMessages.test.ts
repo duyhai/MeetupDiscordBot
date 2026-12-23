@@ -54,6 +54,7 @@ describe('tellCohosts', () => {
       removed: true,
       'feedback-asked': true,
       'feedback-reminder': true,
+      'note-left': true,
     };
     const { deps, sent } = setup();
     await Promise.all(
@@ -61,7 +62,7 @@ describe('tellCohosts', () => {
         tellCohosts(deps, news as CohostNews, EVENT, LINK, ['1'], ACTOR),
       ),
     );
-    expect(new Set(sent.map((s) => s.text)).size).toBe(9);
+    expect(new Set(sent.map((s) => s.text)).size).toBe(10);
     sent.forEach(({ text }) => {
       expect(text).toContain('"Sample dinner"');
       expect(text.endsWith(LINK)).toBe(true);
@@ -150,6 +151,28 @@ describe('tellCohosts', () => {
     await tellCohosts(deps, 'commented', EVENT, LINK, ['1'], ACTOR);
     await tellCohosts(deps, 'volunteered', EVENT, LINK, ['1'], ACTOR);
     expect(sent).toEqual([]);
+  });
+});
+
+describe('a note left for a co-host', () => {
+  it('names the event and links to their page, and never carries the text', async () => {
+    const { deps, sent } = setup();
+    await tellCohosts(
+      deps,
+      'note-left',
+      { id: '900', title: 'Sample noodle night' },
+      'https://example.org/host/path',
+      ['111'],
+      '',
+    );
+    expect(sent).toEqual([
+      {
+        to: 'd111',
+        text: 'A host you worked with left you a note about "Sample noodle night". Read it here: https://example.org/host/path',
+      },
+    ]);
+    // Sent every time: it is not one of the kinds held back.
+    expect(deps.firstInAWhile).not.toHaveBeenCalled();
   });
 });
 

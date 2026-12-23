@@ -327,7 +327,9 @@ function fail(res: Response, status: HostErrorStatus, message?: string) {
   if (!locals(res).nonce) {
     locals(res).nonce = crypto.randomBytes(16).toString('base64');
   }
-  send(res, status, hostErrorPage(status, locals(res).nonce, message));
+  // Never the dumpling on a pay address, whatever is refused there.
+  const plain = isPayPath((res.req?.originalUrl ?? '').split('?')[0]);
+  send(res, status, hostErrorPage(status, locals(res).nonce, message, plain));
 }
 
 /** The session fields an admitted resolution decides: a member is a regular-tier non-host. */
