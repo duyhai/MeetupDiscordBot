@@ -265,6 +265,7 @@ describe('the member gate against the real route table', () => {
     ).toEqual(
       [
         'GET /',
+        'GET /attendee',
         'GET /calendar',
         'GET /create',
         'GET /events/:eventId/announce',
@@ -314,7 +315,8 @@ describe('the member gate against the real route table', () => {
         }),
     );
     expect(statuses).toEqual(statuses.map((s) => s.replace(/\d+$/, '403')));
-    expect(statuses).toHaveLength(16);
+    // 16 host routes, and the attendee landing page.
+    expect(statuses).toHaveLength(17);
   });
 });
 
