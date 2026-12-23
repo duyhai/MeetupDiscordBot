@@ -28,7 +28,10 @@ import type { StaffRole } from '../../lib/hosts/eligibility.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
 import { collapsible } from '../ui/index.js';
 import { whenLabel } from './hostRequests.js';
+import { NEW_HOST_BADGE } from './newHostBox.js';
+import { requestsFromNewHosts } from './newHosts.js';
 import { leadershipOf } from './workspaceActions.js';
+import { queueRequestTarget } from '../requestLink.js';
 import { identityChangesTable, isListRow } from './identity.js';
 import { wrappedBackfillCard } from './wrappedBackfill.js';
 
@@ -253,49 +256,179 @@ export interface HomeViewer {
   staffRoles?: readonly StaffRole[];
 }
 
-const needsYou = (row: SafeHtml): SafeHtml =>
+const needsYou = (rows: SafeHtml): SafeHtml =>
   html`<div class="card needs-you">
     <h2>Needs you</h2>
     <ul class="needs-list">
-      ${row}
+      ${rows}
     </ul>
   </div>`;
 
-const answersUnread = (): SafeHtml =>
-  needsYou(
-    html`<li class="needs-row">
-      <span class="muted"
-        >New answers about co-hosts can't be read right now.</span
-      >
-    </li>`,
-  );
+const ANSWERS_UNREAD = html`<li class="needs-row">
+  <span class="muted">New answers about co-hosts can't be read right now.</span>
+</li>`;
+const REQUESTS_UNREAD = html`<li class="needs-row">
+  <span class="muted">Requests from new hosts can't be read right now.</span>
+</li>`;
+
+type NeedsDeps = Pick<
+  DashboardPageDeps,
+  | 'now'
+  | 'isLeadership'
+  | 'hostingPathOn'
+  | 'newAnswers'
+  | 'memberNames'
+  | 'viewerMeetupId'
+  | 'newHosts'
+>;
 
 /**
- * Leadership's "Needs you" card: how many answers about co-hosts came in
- * this week and who they are about, with the way to the New hosts page.
- * Never what was said, never an answer about the viewer or one they gave.
+ * The waiting requests from New hosts: how many, their titles, the mark and
+ * the way to the request. Never what a co-host said. '' with none.
+ * `pending` is the list Home already read; undefined: it could not be read.
+ */
+async function newHostRequestsRow(
+  deps: NeedsDeps,
+  own: string,
+  pending: EventRequest[] | undefined,
+): Promise<SafeHtml | ''> {
+  if (!deps.newHosts) {
+    return '';
+  }
+  if (pending === undefined) {
+    return REQUESTS_UNREAD;
+  }
+  // Never the viewer's own request, and nothing about them is read.
+  const others = pending.filter((r) => r.meetupMemberId !== own);
+  if (others.length === 0) {
+    return '';
+  }
+  const found = await deps.newHosts([
+    ...new Set(others.map((r) => r.meetupMemberId)),
+  ]);
+  if (found === undefined) {
+    return '';
+  }
+  const marked = requestsFromNewHosts(others, found.records);
+  const waiting = others.filter((r) => marked.has(r.id));
+  if (waiting.length === 0) {
+    return '';
+  }
+  const SHOWN = 2;
+  const more = waiting.length - SHOWN;
+  const titles = html`${waiting
+    .slice(0, SHOWN)
+    .map((r, i) => html`${i === 0 ? '' : ', '}${memberText(r.title)}`)}${
+    more > 0 ? ` and ${more} more` : ''
+  }`;
+  const one = waiting.length === 1;
+  return html`<li class="needs-row">
+    <span class="needs-dot" aria-hidden="true"></span>
+    <div class="needs-what">
+      <strong
+        >${
+          one
+            ? '1 event request waiting, from a new host'
+            : `${waiting.length} event requests waiting, from new hosts`
+        }</strong
+      >
+      <span class="muted">${NEW_HOST_BADGE} ${titles}</span>
+    </div>
+    <a
+      class="button ghost"
+      href="${localUrl(
+        one
+          ? queueRequestTarget(waiting[0].id)
+          : `${dashboardPath(DASHBOARD_PATHS.hostRequests)}?status=pending`,
+      )}"
+      >${one ? 'Review request' : 'Review requests'}</a
+    >
+  </li>`;
+}
+
+/**
+ * How many answers about co-hosts came in this week and who they are about,
+ * with the way to the New hosts page. Never what was said, never an answer
+ * about the viewer or one they gave. '' with none.
+ */
+async function newAnswersRow(
+  deps: NeedsDeps,
+  own: string,
+  now: Date,
+): Promise<SafeHtml | ''> {
+  if (!deps.newAnswers) {
+    return '';
+  }
+  const answers = (
+    await deps.newAnswers(new Date(now.getTime() - NEW_ANSWER_DAYS * DAY_MS))
+  ).filter((ask) => ask.aboutId !== own && ask.askedId !== own);
+  if (answers.length === 0) {
+    return '';
+  }
+  const people = [...new Set(answers.map((ask) => ask.aboutId))];
+  // The names are extra: without them the row still counts.
+  let names: Map<string, string> | undefined;
+  try {
+    names = await deps.memberNames?.();
+  } catch {
+    names = undefined;
+  }
+  const SHOWN = 2;
+  const shown = people
+    .map((id) => names?.get(id))
+    .filter((name): name is string => name !== undefined)
+    .slice(0, SHOWN)
+    .map((name) => memberText(name));
+  const more = people.length - shown.length;
+  let who: SafeHtml;
+  if (shown.length === 0) {
+    who = html`This week`;
+  } else if (more === 0) {
+    who = html`${shown.map((name, i) => html`${i === 0 ? '' : ' and '}${name}`)}
+    · this week`;
+  } else {
+    who = html`${shown.map((name, i) => html`${i === 0 ? '' : ', '}${name}`)}
+    and ${more} more · this week`;
+  }
+  return html`<li class="needs-row">
+    <span class="needs-dot" aria-hidden="true"></span>
+    <div class="needs-what">
+      <strong
+        >${
+          answers.length === 1
+            ? '1 new answer about a co-host'
+            : `${answers.length} new answers about co-hosts`
+        }</strong
+      >
+      <span class="muted">${who}</span>
+    </div>
+    <a
+      class="button ghost"
+      href="${localUrl(dashboardPath(DASHBOARD_PATHS.newHosts))}"
+      >Read</a
+    >
+  </li>`;
+}
+
+/**
+ * Leadership's "Needs you" card: a waiting request from a New host, and
+ * this week's answers about co-hosts.
  *
  * '' with the feature off (asked first; nothing else is read then), for
- * anyone whose session is not leadership (Discord is not asked), for a
- * leader the live check turns down, for one with no Meetup id of their own,
- * and with no new answer. Once the viewer is known to be a leader, a failed
- * or slow read says so. Never rejects.
+ * anyone whose session is not leadership (Discord is not asked, and no
+ * hosting record is read), for a leader the live check turns down, for one
+ * with no Meetup id of their own (they could not be left out), and with
+ * nothing to show. Once the viewer is known to be a leader, a failed or
+ * slow read says so in its row. Never rejects.
  */
-async function newAnswersCard(
-  deps: Pick<
-    DashboardPageDeps,
-    | 'now'
-    | 'isLeadership'
-    | 'hostingPathOn'
-    | 'newAnswers'
-    | 'memberNames'
-    | 'viewerMeetupId'
-  >,
+async function needsYouCard(
+  deps: NeedsDeps,
   viewer: HomeViewer | undefined,
+  pending: Promise<EventRequest[] | undefined>,
   deadline: Promise<typeof TIMED_OUT>,
 ): Promise<SafeHtml | ''> {
-  const { hostingPathOn, newAnswers } = deps;
-  if (viewer === undefined || !hostingPathOn || !newAnswers) {
+  const { hostingPathOn } = deps;
+  if (viewer === undefined || !hostingPathOn) {
     return '';
   }
   try {
@@ -314,79 +447,68 @@ async function newAnswersCard(
     return '';
   }
   const now = deps.now();
-  const read = (async (): Promise<SafeHtml | ''> => {
-    // Without their own Meetup id their own answers could not be left out.
-    const own = await deps.viewerMeetupId?.(viewer.userId);
-    if (own === undefined) {
-      return '';
-    }
-    const answers = (
-      await newAnswers(new Date(now.getTime() - NEW_ANSWER_DAYS * DAY_MS))
-    ).filter((ask) => ask.aboutId !== own && ask.askedId !== own);
-    if (answers.length === 0) {
-      return '';
-    }
-    const people = [...new Set(answers.map((ask) => ask.aboutId))];
-    // The names are extra: without them the row still counts.
-    let names: Map<string, string> | undefined;
+  /** One row: a failure or the deadline is its "can't be read" line. */
+  const row = async (
+    name: string,
+    unread: SafeHtml,
+    run: () => Promise<SafeHtml | ''>,
+  ): Promise<SafeHtml | ''> => {
+    const read = run();
     try {
-      names = await deps.memberNames?.();
-    } catch {
-      names = undefined;
+      const result = await Promise.race([read, deadline]);
+      if (result === TIMED_OUT) {
+        // The read may still fail later: nobody is waiting for it.
+        read.catch(() => undefined);
+        logger.warn(`Dashboard home ${name} timed out`);
+        return unread;
+      }
+      return result;
+    } catch (error: unknown) {
+      logger.warn(
+        `Dashboard home ${name} failed: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+      return unread;
     }
-    const SHOWN = 2;
-    const shown = people
-      .map((id) => names?.get(id))
-      .filter((name): name is string => name !== undefined)
-      .slice(0, SHOWN)
-      .map((name) => memberText(name));
-    const more = people.length - shown.length;
-    let who: SafeHtml;
-    if (shown.length === 0) {
-      who = html`This week`;
-    } else if (more === 0) {
-      who = html`${shown.map((name, i) => html`${i === 0 ? '' : ' and '}${name}`)}
-      · this week`;
-    } else {
-      who = html`${shown.map((name, i) => html`${i === 0 ? '' : ', '}${name}`)}
-      and ${more} more · this week`;
-    }
-    return needsYou(
-      html`<li class="needs-row">
-        <span class="needs-dot" aria-hidden="true"></span>
-        <div class="needs-what">
-          <strong
-            >${
-              answers.length === 1
-                ? '1 new answer about a co-host'
-                : `${answers.length} new answers about co-hosts`
-            }</strong
-          >
-          <span class="muted">${who}</span>
-        </div>
-        <a
-          class="button ghost"
-          href="${localUrl(dashboardPath(DASHBOARD_PATHS.newHosts))}"
-          >Read</a
-        >
-      </li>`,
-    );
-  })();
+  };
+  // Their own Meetup id, once for both rows. Without one, nothing.
+  let own: string | undefined;
+  let ownRead = true;
   try {
-    const result = await Promise.race([read, deadline]);
-    if (result === TIMED_OUT) {
-      // The read may still fail later: nobody is waiting for it.
-      read.catch(() => undefined);
-      logger.warn('Dashboard home new answers timed out');
-      return answersUnread();
+    const found = await Promise.race([
+      Promise.resolve(deps.viewerMeetupId?.(viewer.userId)),
+      deadline,
+    ]);
+    if (found === TIMED_OUT) {
+      ownRead = false;
+    } else {
+      own = found;
     }
-    return result;
   } catch (error: unknown) {
     logger.warn(
-      `Dashboard home new answers failed: ${error instanceof Error ? error.name : 'Error'}`,
+      `Dashboard home viewer id failed: ${error instanceof Error ? error.name : 'Error'}`,
     );
-    return answersUnread();
+    ownRead = false;
   }
+  if (!ownRead) {
+    return needsYou(
+      html`${deps.newHosts ? REQUESTS_UNREAD : ''}${
+        deps.newAnswers ? ANSWERS_UNREAD : ''
+      }`,
+    );
+  }
+  if (own === undefined) {
+    return '';
+  }
+  const mine = own;
+  const [requests, answers] = await Promise.all([
+    row('new host requests', REQUESTS_UNREAD, async () =>
+      newHostRequestsRow(deps, mine, await pending),
+    ),
+    row('new answers', ANSWERS_UNREAD, () => newAnswersRow(deps, mine, now)),
+  ]);
+  return requests === '' && answers === ''
+    ? ''
+    : needsYou(html`${requests}${answers}`);
 }
 
 /** The latest identity changes, inline: at most IDENTITY_SHOWN rows, newest first. */
@@ -484,6 +606,7 @@ export async function renderHomeReports(
     | 'newAnswers'
     | 'memberNames'
     | 'viewerMeetupId'
+    | 'newHosts'
   >,
   /** The signed-in staff member; left out, nothing for leadership is shown. */
   viewer?: HomeViewer,
@@ -538,7 +661,7 @@ export async function renderHomeReports(
       deadline,
       () => identityCard(deps),
     );
-    const answersRead = newAnswersCard(deps, viewer, deadline);
+    const answersRead = needsYouCard(deps, viewer, pendingRead, deadline);
     const [workspace, reports, pending, identity, answers] = await Promise.all([
       workspaceRead,
       reportsRead,

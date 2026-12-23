@@ -31,6 +31,7 @@ import {
   settingsPage,
   loginPage,
   logoutUnconfirmedPage,
+  type PageUser,
 } from './pages.js';
 import type { OrganizerCredentialStatus } from './routes/organizerLogin.js';
 import { FixedWindowLimiter } from './rateLimit.js';
@@ -139,6 +140,11 @@ export interface DashboardDeps {
    * Report cards for the home page (no forms). Must not throw; left out, the
    * home page shows the welcome text only.
    */
+  /**
+   * Whether hosting-path is on for leadership, for the nav's New hosts
+   * item. Never rejects. Absent: the item is hidden.
+   */
+  hostingPathOn?: () => Promise<boolean>;
   homeReports?: (viewer: {
     userId: string;
     /** The session's kept roles: a hint only, never an access decision. */
@@ -163,6 +169,8 @@ interface Locals {
   nonce: string;
   session?: StaffSession;
   sid?: string;
+  /** See PageUser.newHostsNav. */
+  newHostsNav?: boolean;
 }
 
 const locals = (res: Response) => res.locals as Locals;
@@ -199,12 +207,19 @@ export function dashboardLocals(res: Response): {
   session: StaffSession;
   sid: string;
   nonce: string;
+  /** The session, as the page shell wants it (the nav's New hosts item). */
+  pageUser: PageUser;
 } {
-  const { session, sid, nonce } = locals(res);
+  const { session, sid, nonce, newHostsNav } = locals(res);
   if (!session || !sid) {
     throw new Error('dashboardLocals read outside the dashboard session gate');
   }
-  return { session, sid, nonce };
+  return {
+    session,
+    sid,
+    nonce,
+    pageUser: { ...session, newHostsNav: newHostsNav === true },
+  };
 }
 
 function send(res: Response, status: number, body: string) {
@@ -767,6 +782,12 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
     }
     locals(res).session = current;
     locals(res).sid = sid;
+    // For the nav only, and asked only for a session that says leadership.
+    // enabled() never rejects; a flag that cannot be read hides the item.
+    locals(res).newHostsNav =
+      current.staffRoles?.includes('leadership') === true &&
+      deps.hostingPathOn !== undefined &&
+      (await deps.hostingPathOn().catch(() => false));
     next();
   };
 
@@ -831,7 +852,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       // The cards are extra: the welcome card still renders.
       reports = undefined;
     }
-    send(res, 200, homePage(session, nonce, reports));
+    send(res, 200, homePage(dashboardLocals(res).pageUser, nonce, reports));
   }) as RequestHandler);
 
   protectedRouter.get(DASHBOARD_PATHS.settings, (async (req, res) => {
@@ -854,7 +875,12 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
     send(
       res,
       200,
-      settingsPage(session, nonce, await organizerStatus(deps), cards),
+      settingsPage(
+        dashboardLocals(res).pageUser,
+        nonce,
+        await organizerStatus(deps),
+        cards,
+      ),
     );
   }) as RequestHandler);
 

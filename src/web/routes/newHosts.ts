@@ -101,9 +101,8 @@ export function newHostRows(
 }
 
 /**
- * The waiting requests whose host is a New host, by request id. Staff Home
- * does not draw this yet (it has no approved picture); the logic is here
- * for when it does. No record: not marked.
+ * The waiting requests whose host is a New host, by request id: staff
+ * Home's "Needs you" row. No record: not marked.
  */
 export function requestsFromNewHosts(
   pending: EventRequest[],

@@ -10,7 +10,10 @@ import type {
   FeedbackAsk,
   PostgresFeedbackRepository,
 } from '../../../src/lib/repositories/postgresFeedbackRepository.js';
+import type { StaffRole } from '../../../src/lib/hosts/eligibility.js';
 import { EventRequest } from '../../../src/lib/repositories/postgresEventRequestRepository.js';
+import { html } from '../../../src/web/html.js';
+import { layout } from '../../../src/web/pages.js';
 import { registerAllProtectedRoutes } from '../../../src/web/routes/dashboardPages.js';
 import { HOST_REQUEST_RESULT_MESSAGES } from '../../../src/web/routes/hostRequests.js';
 import {
@@ -170,6 +173,8 @@ async function setup(
     names?: Map<string, string>;
     /** The read of this week's answers fails. */
     newAnswers?: Error;
+    /** The roles kept in the viewer's session; left out: leadership. */
+    sessionRoles?: StaffRole[];
     /** false: hosting-path is Off. */
     flag?: boolean;
     /** Records the reader hands back whoever was asked for. */
@@ -248,6 +253,8 @@ async function setup(
   });
   const { req } = await makeApp({
     now: () => PAGE_NOW.getTime(),
+    staffRoles: async () => options.sessionRoles ?? ['leadership'],
+    hostingPathOn,
     protectedRoutes: (r) =>
       registerAllProtectedRoutes(r, {
         organizer: fakeOrganizerDeps(),
@@ -928,5 +935,85 @@ describe('asking with no linked Meetup account', () => {
       '/dashboard/hosts/requests?result=feedback-unlinked',
     );
     expect(queue.text).toContain('Link your Meetup account first.');
+  });
+});
+
+describe('the New hosts nav item', () => {
+  const ITEM = 'href="/dashboard/hosts/new"';
+  // Pages of every kind: Home, a report page, Settings, the queue, the page
+  // itself (200, 403 or 404 depending on who asks) and a page that is not there.
+  const PAGES = [
+    '/dashboard',
+    '/dashboard/hall-of-fame',
+    '/dashboard/settings',
+    '/dashboard/hosts/requests',
+    PAGE,
+    '/dashboard/nothing-here',
+  ];
+  const navOf = (page: string) =>
+    page.slice(0, page.indexOf('<main')).includes(ITEM);
+
+  it('shows for a leader while the feature is on', async () => {
+    const { get } = await setup();
+    for (const path of PAGES.slice(0, 5)) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const res = await get(path);
+      expect(res.status, path).toBe(200);
+      expect(navOf(res.text), path).toBe(true);
+    }
+  });
+
+  it.each([
+    ['a moderator', { leader: false, sessionRoles: ['moderator' as const] }],
+    ['a session with no roles kept', { leader: false, sessionRoles: [] }],
+    ['a leader with the feature off', { flag: false }],
+  ])('never shows for %s, on any page', async (_who, options) => {
+    const { get } = await setup(options);
+    for (const path of PAGES) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const res = await get(path);
+      expect(res.text, path).not.toContain(ITEM);
+      expect(res.text, path).not.toContain('>New hosts</a>');
+    }
+    // The other items are all still there.
+    const home = (await get('/dashboard')).text;
+    expect(home).toContain('href="/dashboard/hosts/requests"');
+    expect(home).toContain('href="/dashboard/hosts/promotion"');
+  });
+
+  it('does not ask the flag for a session that is not leadership', async () => {
+    const { get, hostingPathOn } = await setup({
+      leader: false,
+      sessionRoles: ['moderator'],
+    });
+    await get('/dashboard');
+    await get('/dashboard/settings');
+    expect(hostingPathOn).not.toHaveBeenCalled();
+  });
+
+  it('needs both in the shell itself: the role and the feature', () => {
+    const page = (user: { staffRoles?: StaffRole[]; newHostsNav?: boolean }) =>
+      layout({
+        title: 't',
+        nonce: 'n',
+        user: { username: 'Lee', csrfToken: 'c', ...user },
+        body: html`<p>b</p>`,
+      });
+    expect(page({ staffRoles: ['leadership'], newHostsNav: true })).toContain(
+      ITEM,
+    );
+    expect(
+      page({ staffRoles: ['moderator'], newHostsNav: true }),
+    ).not.toContain(ITEM);
+    expect(page({ newHostsNav: true })).not.toContain(ITEM);
+    expect(page({ staffRoles: ['leadership'] })).not.toContain(ITEM);
+  });
+
+  it('is only a label: the page still checks live', async () => {
+    // The session says leadership, Discord no longer does.
+    const { get } = await setup({ leader: false });
+    const res = await get(PAGE);
+    expect(res.status).toBe(403);
+    expect(res.text).toContain(DENIED);
   });
 });

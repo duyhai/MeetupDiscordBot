@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { WorkspaceStatus } from '../../../src/lib/workspace/types.js';
+import type { EventRequest } from '../../../src/lib/repositories/postgresEventRequestRepository.js';
 import type { FeedbackAsk } from '../../../src/lib/repositories/postgresFeedbackRepository.js';
 import { memoryFeedbackStore } from '../../lib/hostingPath/feedbackFakes.js';
 
@@ -781,6 +782,10 @@ describe('new answers about co-hosts, for leadership', () => {
       asks?: Partial<FeedbackAsk>[] | Error | 'never';
       flag?: boolean;
       names?: Error;
+      /** Who the hosting records call a New host; 'off': the reader says the feature is off. */
+      newHostIds?: string[] | Error | 'off';
+      /** The waiting requests; an Error: they cannot be read. */
+      pending?: EventRequest[] | Error;
       /** null: none linked. */
       viewerMeetupId?: string | null | Error;
     } = {},
@@ -823,12 +828,31 @@ describe('new answers about co-hosts, for leadership', () => {
         ? undefined
         : (options.viewerMeetupId ?? '1010');
     });
-    // Home must not pull hosting history: these fail the test if asked.
+    // Home never reads the events of the last months: this fails the test if asked.
     const recentEvents = vi.fn(async () => {
       throw new Error('Home read the events');
     });
-    const newHosts = vi.fn(async () => {
-      throw new Error('Home read the hosting records');
+    const newHosts = vi.fn(async (ids: string[]) => {
+      if (options.newHostIds instanceof Error) {
+        throw options.newHostIds;
+      }
+      if (options.newHostIds === 'off') {
+        return undefined;
+      }
+      const fresh = options.newHostIds ?? [];
+      return {
+        records: new Map(
+          ids.map((id) => [id, { newHost: fresh.includes(id), hosted: [] }]),
+        ),
+        names: new Map<string, string>(),
+        asOf: ago(1),
+      };
+    });
+    const eventRequests = vi.fn(async () => {
+      if (options.pending instanceof Error) {
+        throw options.pending;
+      }
+      return fakeEventRequests(options.pending ?? []);
     });
     return {
       isLeadership,
@@ -838,6 +862,7 @@ describe('new answers about co-hosts, for leadership', () => {
       viewerMeetupId,
       recentEvents,
       newHosts,
+      eventRequests,
     };
   }
   const page = async (
@@ -1051,6 +1076,160 @@ describe('new answers about co-hosts, for leadership', () => {
     expect(gave.out).toContain('1 new answer about a co-host');
     expect(gave.out).toContain('<bdi>Sample Ann</bdi> · this week');
     expect(gave.out).not.toContain('Sample Ben');
+  });
+
+  describe('a request waiting from a New host', () => {
+    const MARK = '<span class="badge info">New host</span>';
+    const WAITING = /event requests? waiting, from/;
+    const UNREAD_REQUESTS = "Requests from new hosts can't be read right now.";
+    const lunch = eventRequestRow({
+      id: '17',
+      meetupMemberId: '4242',
+      title: 'Sample dumpling lunch',
+      hostName: 'Sample Ben',
+    });
+    const hike = eventRequestRow({
+      id: '18',
+      meetupMemberId: '3131',
+      title: 'Sample ridge hike',
+      hostName: 'Sample Ann',
+    });
+    const old = eventRequestRow({
+      id: '19',
+      meetupMemberId: '5151',
+      title: 'Sample tea night',
+      hostName: 'Sample Dee',
+    });
+
+    it('says so with the mark and a way to the request, and quotes nobody', async () => {
+      const { out, newHosts, recentEvents } = await page({
+        pending: [lunch, old],
+        newHostIds: ['4242'],
+        asks: [answer('4242', '900', ago(1))],
+      });
+      expect(out).toContain('Needs you');
+      expect(out).toContain('1 event request waiting, from a new host');
+      expect(out).toContain(MARK);
+      expect(out).toContain('Sample dumpling lunch');
+      expect(out).toMatch(
+        /<a class="button ghost" href="\/dashboard\/hosts\/requests#request-17" ?>Review request<\/a/,
+      );
+      // The experienced host's request is not part of it.
+      const card = out.slice(0, out.indexOf('This month and last'));
+      expect(card).not.toContain('Sample tea night');
+      // No answer is quoted on Home.
+      expect(card).not.toMatch(
+        /PRIVATE|Not yet|their host said|With some support/,
+      );
+      // The request row comes first, then the answers.
+      expect(card.indexOf('event request waiting')).toBeLessThan(
+        card.indexOf('new answer about'),
+      );
+      expect(newHosts).toHaveBeenCalledTimes(1);
+      expect(newHosts.mock.calls[0][0].sort()).toEqual(['4242', '5151']);
+      expect(recentEvents).not.toHaveBeenCalled();
+    });
+
+    it('counts several, and sends them to the waiting requests', async () => {
+      const { out } = await page({
+        pending: [lunch, hike, old],
+        newHostIds: ['4242', '3131'],
+      });
+      expect(out).toContain('2 event requests waiting, from new hosts');
+      expect(out).toContain('Sample dumpling lunch');
+      expect(out).toContain('Sample ridge hike');
+      expect(out).toMatch(
+        /<a class="button ghost" href="\/dashboard\/hosts\/requests\?status=pending" ?>Review requests<\/a/,
+      );
+    });
+
+    it('shows nothing when no waiting request is from a New host, or none is waiting', async () => {
+      const none = await page({ pending: [old], newHostIds: [] });
+      expect(none.out).not.toContain('Needs you');
+      expect(none.out).not.toMatch(WAITING);
+      const empty = await page({ pending: [], newHostIds: ['4242'] });
+      expect(empty.out).not.toContain('Needs you');
+      expect(empty.newHosts).not.toHaveBeenCalled();
+    });
+
+    it("leaves out the viewer's own request, and reads nothing about them", async () => {
+      const { out, newHosts } = await page({
+        pending: [lunch],
+        newHostIds: ['4242'],
+        viewerMeetupId: '4242',
+      });
+      expect(out).not.toMatch(WAITING);
+      expect(out).not.toContain('Needs you');
+      expect(newHosts).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['with the flag Off', { flag: false }, LEADER],
+      [
+        'for a moderator session',
+        {},
+        { userId: LEADER.userId, staffRoles: ['moderator' as const] },
+      ],
+      ['for a leader the live check turns down', { leader: false }, LEADER],
+      [
+        'for a leader with no linked Meetup account',
+        { viewerMeetupId: null },
+        LEADER,
+      ],
+      [
+        'when the reader says the feature is off',
+        { newHostIds: 'off' as const },
+        LEADER,
+      ],
+    ])('shows nothing %s', async (_what, options, viewer) => {
+      const made = await page(
+        { pending: [lunch], newHostIds: ['4242'], ...options },
+        viewer,
+      );
+      expect(made.out).not.toMatch(WAITING);
+      expect(made.out).not.toContain(MARK);
+      expect(made.out).not.toContain('Needs you');
+      expect(made.out).not.toContain(UNREAD_REQUESTS);
+      if (!('newHostIds' in options)) {
+        expect(made.newHosts).not.toHaveBeenCalled();
+      }
+    });
+
+    it.each([
+      ['the hosting records', { newHostIds: new Error('stale') }],
+      ['the waiting requests', { pending: new Error('db down') }],
+    ])(
+      "says it can't be read when %s fail, never nothing",
+      async (_what, options) => {
+        const { out } = await page({
+          pending: [lunch],
+          newHostIds: ['4242'],
+          ...options,
+        });
+        expect(out).toContain('Needs you');
+        expect(out).toContain(UNREAD_REQUESTS);
+        expect(out).not.toMatch(WAITING);
+        expect(out).not.toContain(MARK);
+      },
+    );
+
+    it("says it can't be read when the hosting records time out", async () => {
+      vi.useFakeTimers();
+      try {
+        const made = leaderDeps({ pending: [lunch] });
+        made.newHosts.mockReturnValue(new Promise(() => {}));
+        let out = '';
+        const pending = renderHomeReports(deps(made), LEADER).then((v) => {
+          out = v.value;
+        });
+        await vi.advanceTimersByTimeAsync(HOME_REPORTS_DEADLINE_MS);
+        await pending;
+        expect(out).toContain(UNREAD_REQUESTS);
+        expect(out).toContain('This month and last');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it.each([

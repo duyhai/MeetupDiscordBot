@@ -21,6 +21,12 @@ export interface PageUser {
   csrfToken: string;
   /** The header badges; absent when unknown. */
   staffRoles?: readonly StaffRole[];
+  /**
+   * hosting-path is on, as the session gate found it for this request. With
+   * the leadership badge it shows the New hosts nav item. A label only: the
+   * page checks the role live for itself.
+   */
+  newHostsNav?: boolean;
 }
 
 /**
@@ -639,6 +645,7 @@ ul.needs-list{list-style:none;margin:0;padding:0}
 .needs-row+.needs-row{border-top:1px solid var(--line)}
 .needs-what{flex:1 1 14rem;min-width:0;overflow-wrap:anywhere}
 .needs-what strong,.needs-what span{display:block}
+.needs-what .badge{display:inline-block;margin-right:var(--s1)}
 .needs-answered-line{margin:var(--s2) 0 0;font-size:var(--t-sm)}.needs-answered .needs-answered-line:first-child{margin-top:0}
 .needs-list+.needs-answered-line{border-top:1px solid var(--line);padding-top:var(--s2)}
 .fb-card{max-width:44rem;margin-left:auto;margin-right:auto}
@@ -1128,7 +1135,12 @@ export function navKeyFor(requestPath: string | undefined): NavKey | undefined {
 }
 
 /** The accordion nav (ui/nav.ts); the current page's group renders open. */
-function siteNav(current: NavKey | undefined): SafeHtml {
+function siteNav(current: NavKey | undefined, user: PageUser): SafeHtml {
+  // New hosts is for leadership, and only while its feature is on.
+  const shown = (p: NavPage) =>
+    p.key !== 'newHosts' ||
+    (user.newHostsNav === true &&
+      user.staffRoles?.includes('leadership') === true);
   const link = (p: NavPage) => ({
     key: p.key,
     href: localUrl(p.path),
@@ -1139,7 +1151,7 @@ function siteNav(current: NavKey | undefined): SafeHtml {
     current,
     entries: NAV.map((e) => {
       return 'group' in e
-        ? { group: e.group, links: e.pages.map(link) }
+        ? { group: e.group, links: e.pages.filter(shown).map(link) }
         : link(e);
     }),
   });
@@ -1169,7 +1181,7 @@ export function layout({
         csrfToken: user.csrfToken,
       })
     : themeToggle();
-  const nav = user ? siteNav(current) : '';
+  const nav = user ? siteNav(current, user) : '';
   // The UI kit's one script (nav accordion, copy buttons, modals), once on
   // every signed-in page, after the content it wires.
   // prettier-ignore

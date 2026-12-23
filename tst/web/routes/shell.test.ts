@@ -30,7 +30,12 @@ afterEach(closeServers);
 
 /** The production router with fake data, signed in as a 1.5 Leadership Team member (every control shown). */
 function buildRouter() {
-  const { deps } = makeDeps({ now: () => PAGE_NOW.getTime() });
+  const { deps } = makeDeps({
+    now: () => PAGE_NOW.getTime(),
+    // The New hosts item shows only to leadership, with the feature on.
+    staffRoles: async () => ['leadership'],
+    hostingPathOn: async () => true,
+  });
   return createDashboardRouter({
     ...deps,
     protectedRoutes: (r) =>

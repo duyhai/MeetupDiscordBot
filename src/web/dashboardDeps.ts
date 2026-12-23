@@ -663,6 +663,7 @@ export function dashboardRouterFromEnv(
         pages: pageDeps,
       }),
     organizerLoginStatus: organizerDeps.credentialStatus,
+    hostingPathOn: pageDeps.hostingPathOn,
     homeReports: (viewer) => renderHomeReports(pageDeps, viewer),
     settingsCards: (view) => renderSettingsCards(pageDeps, view),
   });
