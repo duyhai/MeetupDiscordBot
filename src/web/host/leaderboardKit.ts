@@ -12,6 +12,7 @@ import {
 } from '../../lib/leaderboard/standings.js';
 import { tz } from '../../util/timezone.js';
 import { SafeHtml, SafeUrl, html, localUrl } from '../html.js';
+import { FLAME_ICON, GEM_ICON } from '../ui/icons.js';
 import { HOST_BASE } from './hostSession.js';
 
 export const LEADERBOARD_PATH = `${HOST_BASE}/leaderboard`;
@@ -51,66 +52,131 @@ export function medalBadge(place: MedalPlace, month?: string): SafeHtml {
 export const WEEKLY_STREAK_ICON = '💎';
 export const DAILY_STREAK_ICON = '🔥';
 
+const MEDAL_LETTER: Record<MedalPlace, string> = { 1: 'G', 2: 'S', 3: 'B' };
+const MEDAL_CLASS: Record<MedalPlace, string> = { 1: 'g', 2: 's', 3: 'b' };
+
 /**
- * Current streaks with their counts, weekly first (the more prestigious);
- * a broken streak is left out.
+ * A medal as a small disc with its letter, so colour is never the only
+ * clue, then how many when `count` is given. The words are for screen
+ * readers and on hover.
  */
-export function streakBadges(streaks: HostStreaks): SafeHtml {
-  const { daily, weekly } = streaks;
-  const parts: SafeHtml[] = [];
-  if (weekly.current > 0) {
-    const label = `Weekly hosting streak: ${plural(weekly.current, 'week')}`;
-    parts.push(
-      html`<span class="streak"
-        >${emoji(WEEKLY_STREAK_ICON, label)} ${weekly.current}</span
-      >`,
-    );
-  }
-  if (daily.current > 0) {
-    const label = `Daily hosting streak: ${plural(daily.current, 'day')}`;
-    parts.push(
-      html`<span class="streak"
-        >${emoji(DAILY_STREAK_ICON, label)} ${daily.current}</span
-      >`,
-    );
-  }
-  return parts.length === 0
-    ? html`<span class="muted">None</span>`
-    : html`${parts}`;
+export function medalDisc(
+  place: MedalPlace,
+  label: string,
+  count?: number,
+): SafeHtml {
+  return html`<span
+    class="${`md ${MEDAL_CLASS[place]}`}"
+    role="img"
+    aria-label="${label}"
+    title="${label}"
+    ><i aria-hidden="true">${MEDAL_LETTER[place]}</i>${count ?? ''}</span
+  >`;
 }
 
-export function bestStreaks(streaks: HostStreaks): string {
-  return `Best: ${plural(streaks.weekly.best, 'week')} in a row, ${plural(
-    streaks.daily.best,
-    'day',
-  )} in a row`;
-}
-
-export function streakNote(): SafeHtml {
-  return html`<p class="muted">
-    ${emoji(WEEKLY_STREAK_ICON, 'Weekly streak')} counts weeks in a row (Monday
-    to Sunday) with a hosted event; ${emoji(DAILY_STREAK_ICON, 'Daily streak')}
-    counts days in a row. A streak keeps going until a whole week or day passes
-    without one.
-  </p>`;
-}
-
-export function medalTally(medals: Medal[]): SafeHtml {
-  if (medals.length === 0) {
-    return html`<span class="muted">None yet</span>`;
-  }
-  const parts = ([1, 2, 3] as const).flatMap((place) => {
-    const n = medals.filter((m) => m.place === place).length;
-    return n === 0
-      ? []
-      : [
-          html`<span class="streak"
-            >${emoji(MEDAL_ICON[place], `${plural(n, `${MEDAL_NAME[place].toLowerCase()} medal`)}`)}
-            ×${n}</span
-          >`,
-        ];
+/** How many of each medal: gold, silver, bronze. */
+export function medalCounts(medals: Medal[]): Record<MedalPlace, number> {
+  const counts: Record<MedalPlace, number> = { 1: 0, 2: 0, 3: 0 };
+  medals.forEach((m) => {
+    counts[m.place] += 1;
   });
-  return html`${parts}`;
+  return counts;
+}
+
+/** A disc and a count per kind of medal held; nothing for a kind at zero. */
+export function medalDiscs(medals: Medal[]): SafeHtml[] {
+  const counts = medalCounts(medals);
+  return ([1, 2, 3] as const)
+    .filter((place) => counts[place] > 0)
+    .map((place) =>
+      medalDisc(
+        place,
+        plural(counts[place], `${MEDAL_NAME[place].toLowerCase()} medal`),
+        counts[place],
+      ),
+    );
+}
+
+/** "2 gold, 0 silver, 1 bronze", for the opened row. */
+export function medalWords(medals: Medal[]): string {
+  const counts = medalCounts(medals);
+  return medals.length === 0
+    ? 'None yet'
+    : `${counts[1]} gold, ${counts[2]} silver, ${counts[3]} bronze`;
+}
+
+/**
+ * The best streaks as small marks: a flame and the most days in a row, a
+ * gem and the most weeks in a row. A streak never had is left out. `unit`
+ * follows the number with its word ("12 days"), and `after` with one more
+ * ("12 days best").
+ */
+export function bestStreakMarks(
+  streaks: HostStreaks,
+  { unit = false, after = '' }: { unit?: boolean; after?: string } = {},
+): SafeHtml[] {
+  const mark = (icon: SafeHtml, n: number, one: string, label: string) => {
+    const said = `${label}: ${plural(n, one)} in a row`;
+    return html`<span class="sk" role="img" aria-label="${said}" title="${said}"
+      >${icon}${unit ? plural(n, one) : n}${after}</span
+    >`;
+  };
+  return [
+    ...(streaks.daily.best > 0
+      ? [mark(FLAME_ICON, streaks.daily.best, 'day', 'Best daily streak')]
+      : []),
+    ...(streaks.weekly.best > 0
+      ? [mark(GEM_ICON, streaks.weekly.best, 'week', 'Best weekly streak')]
+      : []),
+  ];
+}
+
+/** "5 days in a row, 6 weeks in a row", for the opened row. */
+export function bestStreakWords(streaks: HostStreaks): string {
+  const parts = [
+    ...(streaks.daily.best > 0
+      ? [`${plural(streaks.daily.best, 'day')} in a row`]
+      : []),
+    ...(streaks.weekly.best > 0
+      ? [`${plural(streaks.weekly.best, 'week')} in a row`]
+      : []),
+  ];
+  return parts.length === 0 ? 'None yet' : parts.join(', ');
+}
+
+/** The streak a host is on now, weeks first; undefined with none running. */
+export function runningStreak(streaks: HostStreaks): string | undefined {
+  const parts = [
+    ...(streaks.weekly.current > 0
+      ? [plural(streaks.weekly.current, 'week')]
+      : []),
+    ...(streaks.daily.current > 0
+      ? [plural(streaks.daily.current, 'day')]
+      : []),
+  ];
+  return parts.length === 0 ? undefined : `${parts.join(', ')} running`;
+}
+
+/** A disc in the legend: the word beside it says what it is. */
+const legendDisc = (place: MedalPlace): SafeHtml =>
+  html`<span class="${`md ${MEDAL_CLASS[place]}`}" aria-hidden="true"
+    ><i>${MEDAL_LETTER[place]}</i></span
+  >`;
+
+/** What the marks mean, and how a streak is counted. */
+export function marksLegend(): SafeHtml {
+  return html`<p class="marks-legend">
+      <span>${legendDisc(1)} gold</span>
+      <span>${legendDisc(2)} silver</span>
+      <span>${legendDisc(3)} bronze</span>
+      <span><span class="sk">${FLAME_ICON}</span> best days in a row</span>
+      <span><span class="sk">${GEM_ICON}</span> best weeks in a row</span>
+    </p>
+    <p class="muted">
+      A medal goes to each of a month's top three places. A streak counts days
+      or weeks (Monday to Sunday) in a row with a hosted event, and keeps going
+      until a whole day or week passes without one.
+    </p>`;
 }
 
 export function updatedLine(data: { updatedAt: Date | undefined }): SafeHtml {

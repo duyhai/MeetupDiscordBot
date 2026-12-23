@@ -14,7 +14,12 @@ import {
   createLeaderboardLoader,
   streaksFor,
 } from '../../lib/leaderboard/leaderboard.js';
-import { Medal, Standing, rank } from '../../lib/leaderboard/standings.js';
+import {
+  HostStreaks,
+  Medal,
+  Standing,
+  rank,
+} from '../../lib/leaderboard/standings.js';
 import { SafeHtml, html, memberText, pageLink, staticRaw } from '../html.js';
 import { hostPage } from './hostPageKit.js';
 import { hostLocals } from './hostRouter.js';
@@ -31,15 +36,18 @@ import { monthRows } from '../../lib/leaderboard/monthRows.js';
 import { AWARD_MAX_ROWS } from '../../lib/leaderboard/awards.js';
 import {
   LEADERBOARD_PATH,
-  bestStreaks,
-  medalBadge,
-  medalTally,
+  MEDAL_NAME,
+  bestStreakMarks,
+  bestStreakWords,
+  marksLegend,
+  medalDisc,
+  medalDiscs,
+  medalWords,
   monthName,
   namesNote,
   plural,
   profileUrl,
-  streakBadges,
-  streakNote,
+  runningStreak,
   updatedLine,
 } from './leaderboardKit.js';
 
@@ -128,6 +136,125 @@ function nameCell(data: Ready, memberId: string, selfId: string): SafeHtml {
 }
 
 /**
+ * The Host cell: the name, and under it on a phone the row's marks (its
+ * medals and best streaks), so a name is never cut to make room for them.
+ * A computer shows the same marks in their own columns.
+ */
+function hostCell(
+  data: Ready,
+  memberId: string,
+  selfId: string,
+  marks: SafeHtml[],
+): SafeHtml {
+  return html`<td class="event c-host" data-label="Host">
+    <span class="l1">${nameCell(data, memberId, selfId)}</span>${
+      marks.length === 0 ? '' : html`<span class="marks l2">${marks}</span>`
+    }
+  </td>`;
+}
+
+/**
+ * A row's streak cells. Best streaks: marks on a computer, words in a
+ * phone's opened row. Then two cells only the opened row shows: the streak
+ * running now, and the way to the host's page.
+ */
+function streakCells(
+  data: Ready,
+  memberId: string,
+  streaks: HostStreaks,
+): SafeHtml {
+  const name = data.names.get(memberId);
+  const href = data.byHost.has(memberId) ? profileUrl(memberId) : undefined;
+  return html`<td class="c-detail" data-label="Best streaks">
+      <span class="marks">${bestStreakMarks(streaks, { unit: true })}</span
+      ><span class="words">${bestStreakWords(streaks)}</span>
+    </td>
+    <td class="c-detail c-now" data-label="Right now">
+      ${runningStreak(streaks) ?? 'No streak running'}
+    </td>
+    ${
+      href
+        ? html`<td class="c-detail c-link">
+            <a href="${href}"
+              >See ${name ? html`${memberText(name)}'s` : 'their'} hosting
+              page</a
+            >
+          </td>`
+        : ''
+    }`;
+}
+
+/**
+ * "You are 23rd of 64 hosts": the viewer's own place, with their events,
+ * medals and best streaks, and (`live`: the standings can still change) how
+ * many more events pass the next host up. '' for a viewer not on the board.
+ * `standings` are in order, most events first.
+ */
+export function standingCard(
+  data: Ready,
+  standings: Standing[],
+  selfId: string,
+  { among, live }: { among: string; live: boolean },
+): SafeHtml | '' {
+  const at = standings.findIndex((s) => s.memberId === selfId);
+  if (at < 0) {
+    return '';
+  }
+  const me = standings[at];
+  const streaks = streaksFor(data, selfId);
+  const discs = medalDiscs(data.medals.filter((m) => m.memberId === selfId));
+  const best = bestStreakMarks(streaks, { unit: true, after: ' best' });
+  // The nearest host with more events: the one to pass.
+  const ahead = standings
+    .slice(0, at)
+    .reverse()
+    .find((s) => s.events > me.events);
+  const tied = standings.filter((s) => s.place === me.place).length - 1;
+  const need = ahead ? ahead.events - me.events + 1 : 0;
+  const aheadName = ahead ? data.names.get(ahead.memberId) : undefined;
+  const running = runningStreak(streaks);
+  let next: SafeHtml | '' = '';
+  if (live && ahead) {
+    next = html`${plural(need, 'more event')} to pass
+    ${aheadName ? memberText(aheadName) : 'the host'} in ${ordinal(ahead.place)}`;
+  } else if (live) {
+    next =
+      tied > 0
+        ? html`Tied for the lead with ${plural(tied, 'other host')}`
+        : html`You are in the lead`;
+  }
+  const now = live && running ? html`${running} now` : '';
+  return html`<section class="standing" aria-label="Your standing">
+    <p class="standing-top">
+      <strong>You ${live ? 'are' : 'were'} ${ordinal(me.place)}</strong>
+      <span class="muted">of ${plural(standings.length, 'host')}${among}</span>
+    </p>
+    <p class="standing-stats">
+      <span><b>${me.events}</b> ${me.events === 1 ? 'event' : 'events'}</span>
+      <span class="marks">${discs.length === 0 ? 'no medals yet' : discs}</span
+      >${best.length === 0 ? '' : html`<span class="marks">${best}</span>`}
+    </p>
+    ${
+      live && ahead
+        ? html`<progress
+            class="standing-bar"
+            max="${me.events + need}"
+            value="${me.events}"
+            aria-hidden="true"
+          ></progress>`
+        : ''
+    }
+    ${
+      next === '' && now === ''
+        ? ''
+        : html`<p class="standing-next muted">
+            ${next}${next !== '' && now !== '' ? ' · ' : ''}${now}
+          </p>`
+    }
+  </section>`;
+}
+
+/**
  * A phone row's last cell: the button that opens its details (medals and
  * streaks). Hidden on a computer and without scripting, where every cell
  * shows anyway.
@@ -182,19 +309,42 @@ function monthBody(
   const awarded = data.awarded.has(month);
   const rows = monthRows(data, month).map((row) => {
     const hostStreaks = streaksFor(data, row.memberId);
-    return html`<tr>
-      <td class="c-place" data-label="Place">${row.place}</td>
-      ${medalCell(awarded, row.medal ? medalBadge(row.medal, month) : '')}
-      <td class="event c-host" data-label="Host">
-        ${nameCell(data, row.memberId, selfId)}
-      </td>
+    // This month's medal, when it has been awarded.
+    const medal = row.medal
+      ? [
+          medalDisc(
+            row.medal,
+            `${MEDAL_NAME[row.medal]} medal, ${monthName(month)}`,
+          ),
+        ]
+      : [];
+    // Only an awarded month has a Medal column; a host without one keeps
+    // an empty cell (no bare "Medal" line in a phone's opened row).
+    let medalTd: SafeHtml | '' = '';
+    if (awarded) {
+      medalTd = row.medal
+        ? html`<td class="c-detail" data-label="Medal">
+            <span class="marks">${medal}</span
+            ><span class="words">${MEDAL_NAME[row.medal]}</span>
+          </td>`
+        : html`<td class="c-detail" data-label="Medal"></td>`;
+    }
+    const cells = html`<td class="c-place" data-label="Place">${row.place}</td>
+      ${medalTd}
+      ${hostCell(data, row.memberId, selfId, [
+        ...medal,
+        ...bestStreakMarks(hostStreaks),
+      ])}
       <td class="c-events" data-label="Events">${row.events}</td>
-      <td class="c-detail" data-label="Streaks">
-        ${streakBadges(hostStreaks)}
-        <span class="muted streak-best">${bestStreaks(hostStreaks)}</span>
-      </td>
-      ${moreCell(data, row.memberId)}
-    </tr>`;
+      ${streakCells(data, row.memberId, hostStreaks)}
+      ${moreCell(data, row.memberId)}`;
+    return row.memberId === selfId
+      ? html`<tr class="you-row">
+          ${cells}
+        </tr>`
+      : html`<tr>
+          ${cells}
+        </tr>`;
   });
   return html`<div class="card">
     <h1>Leaderboard</h1>
@@ -204,6 +354,10 @@ function monthBody(
       monthRows(data, month).map((r) => r.memberId),
     )}
     ${medalsNote(data)} ${monthStatus(data, month, current)}
+    ${standingCard(data, monthRows(data, month), selfId, {
+      among: month === current ? ' this month' : ` in ${monthName(month)}`,
+      live: month === current,
+    })}
     ${
       rows.length === 0
         ? html`<p class="muted">
@@ -216,7 +370,7 @@ function monthBody(
                 ${awarded ? html`<th>Medal</th>` : ''}
                 <th class="c-host">Host</th>
                 <th class="c-events">Events</th>
-                <th>Streaks</th>
+                <th>Best streaks</th>
               </tr>
             </thead>
             <tbody>
@@ -224,15 +378,8 @@ function monthBody(
             </tbody>
           </table>`
     }
-    ${streakNote()} ${updatedLine(data)}
+    ${marksLegend()} ${updatedLine(data)}
   </div>`;
-}
-
-/** Only an awarded month has a Medal column. */
-function medalCell(awarded: boolean, content: SafeHtml | ''): SafeHtml | '' {
-  return awarded
-    ? html`<td class="c-detail" data-label="Medal">${content}</td>`
-    : '';
 }
 
 /** Hai's short list (2026-11-18): the top 10 for a viewer placed there… */
@@ -505,7 +652,12 @@ function lifetimeParts(
   data: Ready,
   selfId: string,
   full: boolean,
-): { intro: SafeHtml; table: SafeHtml; toggle: SafeHtml | '' } {
+): {
+  intro: SafeHtml;
+  standing: SafeHtml | '';
+  table: SafeHtml;
+  toggle: SafeHtml | '';
+} {
   const nameOf = (id: string) => data.names.get(id) ?? '';
   const counts = new Map(
     [...data.byHost].map(([id, events]) => [id, events.length]),
@@ -531,18 +683,19 @@ function lifetimeParts(
     }
     const s = item.standing;
     const hostStreaks = streaksFor(data, s.memberId);
+    const medals = medalsByHost.get(s.memberId) ?? [];
+    const discs = medalDiscs(medals);
     const cells = html`<td class="c-place" data-label="Place">${s.place}</td>
-      <td class="event c-host" data-label="Host">
-        ${nameCell(data, s.memberId, selfId)}
-      </td>
+      ${hostCell(data, s.memberId, selfId, [
+        ...discs,
+        ...bestStreakMarks(hostStreaks),
+      ])}
       <td class="c-events" data-label="Events">${s.events}</td>
       <td class="c-detail" data-label="Medals">
-        ${medalTally(medalsByHost.get(s.memberId) ?? [])}
+        <span class="marks">${discs}</span
+        ><span class="words">${medalWords(medals)}</span>
       </td>
-      <td class="c-detail" data-label="Streaks">
-        ${streakBadges(hostStreaks)}
-        <span class="muted streak-best">${bestStreaks(hostStreaks)}</span>
-      </td>
+      ${streakCells(data, s.memberId, hostStreaks)}
       ${moreCell(data, s.memberId)}`;
     const cls = [
       item.you ? 'you-row' : '',
@@ -590,7 +743,7 @@ function lifetimeParts(
         <th class="c-host">Host</th>
         <th class="c-events">Events</th>
         <th>Medals</th>
-        <th>Streaks</th>
+        <th>Best streaks</th>
       </tr>
     </thead>
     <tbody>
@@ -602,6 +755,7 @@ function lifetimeParts(
       Every host, by events hosted since the group began.
       ${`${plural(standings.length, 'host')}, ${plural(data.events.length, 'event')}.`}
     </p>`,
+    standing: standingCard(data, standings, selfId, { among: '', live: true }),
     table,
     toggle,
   };
@@ -617,8 +771,8 @@ export function lifetimeTable(
   selfId: string,
   full = false,
 ): SafeHtml {
-  const { intro, table, toggle } = lifetimeParts(data, selfId, full);
-  return html`${intro}${table}${toggle}`;
+  const { intro, standing, table, toggle } = lifetimeParts(data, selfId, full);
+  return html`${intro}${standing}${table}${toggle}`;
 }
 
 /** Every host's row, alone: what the "All N hosts" fold fetches. */
@@ -655,7 +809,7 @@ function hallOfFameBody(
         ...data.medals.map((m) => m.memberId),
       ])}
       ${medalsNote(data)} ${lifetimeTable(data, selfId, allHosts)}
-      ${streakNote()} ${updatedLine(data)}
+      ${marksLegend()} ${updatedLine(data)}
     </div>
     ${awardsSection(data, nameOfHost)}
     <div class="card">
