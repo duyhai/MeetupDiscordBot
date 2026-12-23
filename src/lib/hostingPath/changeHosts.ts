@@ -31,6 +31,8 @@ type Store = Pick<
   | 'finish'
   | 'saveBaseline'
   | 'recordHostChange'
+  | 'takeBackHostChange'
+  | 'hostChangesAfter'
   | 'openings'
   | 'forEvents'
   | 'acceptAsIs'
@@ -139,6 +141,7 @@ const claim = (
   request: CohostRequest,
   to: 'accepting' | 'removing',
   actor: string,
+  leaving: CohostRequest['leaving'] = null,
 ) =>
   deps.store.claim(
     request.id,
@@ -146,6 +149,7 @@ const claim = (
     to,
     actor,
     new Date(deps.now().getTime() - STUCK_CLAIM_MS),
+    leaving,
   );
 
 type FinishTo = Parameters<Store['finish']>[2];
@@ -184,6 +188,40 @@ const baselineOf = ({ hostIds, title, rsvp }: LiveEvent): HostBaseline => ({
   title,
   rsvp,
 });
+
+/**
+ * The event before the first try, with the host changes the site itself made
+ * for other requests since: whoever it removed is not a lost host. Someone it
+ * added counts only once their request is accepted, as the add may have
+ * failed. Read while this request holds the event's one write slot, so no
+ * other change is running.
+ */
+async function knownBaseline(
+  deps: ChangeHostsDeps,
+  { baseline, eventId }: CohostRequest,
+): Promise<HostBaseline | null> {
+  if (baseline === null) {
+    return null;
+  }
+  const [changes, requests] = await Promise.all([
+    deps.store.hostChangesAfter(eventId, baseline.lastChange ?? '0'),
+    deps.store.forEvents([eventId]),
+  ]);
+  const accepted = new Set(
+    requests
+      .filter((r) => r.status === 'accepted')
+      .map((r) => r.meetupMemberId),
+  );
+  const hostIds = new Set(baseline.hostIds);
+  changes.forEach(({ memberId, action }) => {
+    if (action === 'remove') {
+      hostIds.delete(memberId);
+    } else if (accepted.has(memberId)) {
+      hostIds.add(memberId);
+    }
+  });
+  return { ...baseline, hostIds: [...hostIds] };
+}
 
 /** What is wrong with everything but the co-host, compared with before. */
 function sideEffects(
@@ -281,6 +319,7 @@ async function changeOnMeetup(
     );
   let send: SendHosts;
   let first: LiveEvent | undefined;
+  let noted: string;
   try {
     send = await deps.writer();
     first = await deps.read(eventId);
@@ -291,7 +330,7 @@ async function changeOnMeetup(
     if (!(await save(first))) {
       return stopped('stale');
     }
-    await deps.store.recordHostChange({
+    noted = await deps.store.recordHostChange({
       eventId,
       memberId,
       action: plan.action,
@@ -301,15 +340,9 @@ async function changeOnMeetup(
   }
   /** Noted for the audit but not sent. If this fails the audit only says more. */
   const takeBack = async () => {
-    await deps.store
-      .recordHostChange({
-        eventId,
-        memberId,
-        action: plan.action === 'add' ? 'remove' : 'add',
-      })
-      .catch((error: unknown) => {
-        logger.warn(`Taking back a host change failed: ${errorName(error)}`);
-      });
+    await deps.store.takeBackHostChange(noted).catch((error: unknown) => {
+      logger.warn(`Taking back a host change failed: ${errorName(error)}`);
+    });
   };
   let event: LiveEvent | undefined;
   try {
@@ -443,6 +476,7 @@ export async function acceptVolunteer(
       version: 0,
     };
     others = requests.filter((r) => r.id !== request.id);
+    held.baseline = await knownBaseline(deps, held);
   } catch (error: unknown) {
     logger.warn(`Accepting a co-host stopped early: ${errorName(error)}`);
     return giveBack('unavailable');
@@ -563,6 +597,9 @@ export async function closeUnfinished(
  * (the claim refuses any other request); also for one that still needs a
  * hand, or whose process died. When it fails the request stays what it was,
  * with the reason in `failure`. A suspension or ban never gets in the way.
+ *
+ * Once tried, it can only be finished (`leaving`). That also works with
+ * changes off when Meetup no longer lists them: then nothing is sent.
  */
 export async function removeCohost(
   deps: ChangeHostsDeps,
@@ -570,10 +607,11 @@ export async function removeCohost(
   actor: string,
   as: 'stepped_down' | 'removed',
 ): Promise<ChangeCode> {
-  if (!deps.writesAllowed(request.eventId)) {
+  const allowed = deps.writesAllowed(request.eventId);
+  if (!allowed && request.leaving === null) {
     return 'not-enabled';
   }
-  const held = await claim(deps, request, 'removing', actor);
+  const held = await claim(deps, request, 'removing', actor, as);
   if (held === 'busy' || held === 'stale') {
     return held;
   }
@@ -597,9 +635,22 @@ export async function removeCohost(
     return code;
   };
   const gone = async (event: LiveEvent): Promise<ChangeCode> => {
-    const saved = await finish(deps, held, as);
+    const saved = await finish(deps, held, held.leaving ?? as);
     if (saved === 'saved') {
       return 'done';
+    }
+    if (saved === 'moved') {
+      tellStaff(
+        deps,
+        request,
+        event,
+        'A co-host was removed from an event that was recreated',
+        'They are no longer a host of the event below, but their request changed ' +
+          'meanwhile, most likely because the event was recreated. Open the request. ' +
+          'If it says they are still leaving, press the button there: it takes them off ' +
+          'the new event if Meetup lists them as a host of it.',
+      );
+      return 'needs-hand';
     }
     tellStaff(
       deps,
@@ -609,7 +660,7 @@ export async function removeCohost(
       'They are no longer a host on Meetup, but the request could not be saved. ' +
         'Trying again on the request in 10 minutes finishes it.',
     );
-    return saved === 'moved' ? 'needs-hand' : 'done';
+    return 'done';
   };
   const byHand = async (
     event: LiveEvent,
@@ -627,6 +678,12 @@ export async function removeCohost(
     return 'needs-hand';
   };
 
+  try {
+    held.baseline = await knownBaseline(deps, held);
+  } catch (error: unknown) {
+    logger.warn(`Removing a co-host stopped early: ${errorName(error)}`);
+    return keep('unavailable');
+  }
   const without = (event: LiveEvent) =>
     event.hostIds.filter((id) => id !== cohost);
   const result = await changeOnMeetup(deps, held, {
@@ -638,6 +695,9 @@ export async function removeCohost(
       }
       if (!event.hostIds.includes(cohost)) {
         return 'already';
+      }
+      if (!allowed) {
+        return 'not-enabled';
       }
       if (hasStarted(event, deps.now())) {
         return 'started';

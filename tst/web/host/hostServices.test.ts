@@ -265,7 +265,7 @@ describe('productionAnnouncer', () => {
         releaseRecreation: async () => undefined,
       } as never,
     );
-    const moveEvent = vi.fn(async () => undefined);
+    const moveEvent = vi.fn(async () => []);
     vi.spyOn(PostgresCohostRepository, 'instance').mockResolvedValue({
       moveEvent,
     } as never);
@@ -278,7 +278,7 @@ describe('productionAnnouncer', () => {
       .recreate({ meetupMemberId: host, name: 'Dee' }, oldId, undefined)
       .catch(() => undefined);
     expect(moveEvent.mock.calls).toEqual([
-      [oldId, newId, host, [host, '5151']],
+      [oldId, newId, host, [host, '5151'], expect.any(Date)],
     ]);
   });
 });

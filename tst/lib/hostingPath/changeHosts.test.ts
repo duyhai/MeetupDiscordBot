@@ -47,6 +47,7 @@ const ask = (over: Partial<CohostRequest> = {}): CohostRequest => ({
   decidedBy: null,
   failure: null,
   baseline: null,
+  leaving: null,
   version: 1,
   createdAt: NOW,
   updatedAt: NOW,
@@ -68,7 +69,10 @@ function setup(
   let event: LiveEvent | undefined = options.event ?? live();
   const rows = (options.requests ?? [ask()]).map((r) => ({ ...r }));
   const calls: string[] = [];
+  /** What the site noted, less what it took back. */
   const changes: Omit<SiteHostChange, 'at'>[] = [];
+  /** Changes other requests made since the first try. */
+  const since: Omit<SiteHostChange, 'at'>[] = [];
   const alerts: LogEntry[] = [];
   let written = false;
   const store = {
@@ -79,6 +83,7 @@ function setup(
         to: 'accepting' | 'removing',
         actor: string,
         stuckBefore: Date,
+        leaving: CohostRequest['leaving'] = null,
       ) => {
         const row = rows.find((r) => r.id === id);
         const from: CohostStatus[] =
@@ -89,6 +94,7 @@ function setup(
           to === 'accepting' ? ['accepting'] : ['accepting', 'removing'];
         if (
           row?.version !== version ||
+          (to === 'accepting' && row.leaving !== null) ||
           !(
             from.includes(row.status) ||
             (stuckIn.includes(row.status) && row.updatedAt < stuckBefore)
@@ -111,6 +117,7 @@ function setup(
           status: to,
           failure: null,
           decidedBy: actor,
+          leaving: row.leaving === 'stepped_down' ? row.leaving : leaving,
           version: version + 1,
           updatedAt: NOW,
         });
@@ -188,7 +195,15 @@ function setup(
     recordHostChange: vi.fn(async (change: Omit<SiteHostChange, 'at'>) => {
       calls.push('record');
       changes.push(change);
+      return String(changes.length);
     }),
+    takeBackHostChange: vi.fn(async (id: string) => {
+      calls.push('take back');
+      changes.splice(Number(id) - 1, 1);
+    }),
+    hostChangesAfter: vi.fn(async (_eventId: string, _changeId: string) =>
+      since.map((c) => ({ ...c, at: NOW })),
+    ),
     openings: vi.fn(
       async () =>
         new Map<string, Opening>([
@@ -230,7 +245,18 @@ function setup(
     requestUrl: (id: string) => `https://site.test/request?id=${id}`,
     now: () => NOW,
   } satisfies ChangeHostsDeps;
-  return { deps, store, read, write, writer, rows, calls, changes, alerts };
+  return {
+    deps,
+    store,
+    read,
+    write,
+    writer,
+    rows,
+    calls,
+    changes,
+    since,
+    alerts,
+  };
 }
 
 async function down(): Promise<never> {
@@ -675,7 +701,8 @@ describe('the write is as close as possible to the read before it', () => {
       t.read.mockResolvedValueOnce(second);
       expect(await acceptVolunteer(t.deps, ask(), HOST, null)).toBe(code);
       expect(t.write).not.toHaveBeenCalled();
-      expect(t.changes.map((c) => c.action)).toEqual(['add', 'remove']);
+      expect(t.calls).toContain('record');
+      expect(t.changes).toEqual([]);
       expect(t.rows[0]).toMatchObject({ status: 'pending', baseline: null });
     },
   );
@@ -692,7 +719,7 @@ describe('the write is as close as possible to the read before it', () => {
       'needs-hand',
     );
     expect(t.write).not.toHaveBeenCalled();
-    expect(t.changes.map((c) => c.action)).toEqual(['remove', 'add']);
+    expect(t.changes).toEqual([]);
     // The two mocked reads are not in the list.
     expect(t.calls.slice(0, 4)).toEqual([
       'claim',
@@ -965,5 +992,120 @@ describe('cohostWritesFromEnv', () => {
     expect(allows('311111')).toBe(false);
     expect(allows(`${EVENT}0`)).toBe(false);
     expect(allows('all,1')).toBe(false);
+  });
+});
+
+describe('a removal that did not finish', () => {
+  const withAnn = live({ hostIds: [SECOND, HOST, ANN] });
+  const stuck = stuckFor('removing', { leaving: 'stepped_down' });
+
+  it('tried again and stopped early, nobody can put them back', async () => {
+    const t = setup({ event: withAnn, requests: [stuck] });
+    t.read.mockImplementationOnce(down);
+    expect(await removeCohost(t.deps, stuck, HOST, 'removed')).toBe(
+      'unavailable',
+    );
+    const left = { ...t.rows[0] };
+    expect(left).toMatchObject({
+      status: 'needs_hand',
+      leaving: 'stepped_down',
+    });
+    expect(await acceptVolunteer(t.deps, left, HOST)).toBe('stale');
+    expect(t.write).not.toHaveBeenCalled();
+    // Whoever finishes it, they are the one who left.
+    expect(await removeCohost(t.deps, left, HOST, 'removed')).toBe('done');
+    expect(t.write.mock.calls).toEqual([[EVENT, [SECOND, HOST]]]);
+    expect(t.rows[0].status).toBe('stepped_down');
+  });
+
+  it('is remembered from the first try', async () => {
+    const taken = ask({ status: 'accepted' });
+    const t = setup({ event: withAnn, requests: [taken] });
+    t.read.mockImplementation(down);
+    await removeCohost(t.deps, taken, HOST, 'removed');
+    expect(t.rows[0]).toMatchObject({ status: 'accepted', leaving: 'removed' });
+  });
+
+  it('with writes off it ends once Meetup no longer lists them, and never writes', async () => {
+    const left = unfinished({ leaving: 'removed' });
+    const listed = setup({ event: withAnn, requests: [left], allowed: false });
+    expect(await removeCohost(listed.deps, left, HOST, 'removed')).toBe(
+      'not-enabled',
+    );
+    expect(listed.write).not.toHaveBeenCalled();
+    expect(listed.changes).toEqual([]);
+    expect(listed.rows[0].status).toBe('needs_hand');
+    const gone = setup({ requests: [left], allowed: false });
+    expect(await removeCohost(gone.deps, left, HOST, 'removed')).toBe('done');
+    expect(gone.write).not.toHaveBeenCalled();
+    expect(gone.rows[0].status).toBe('removed');
+  });
+
+  it('one that moved to a copy of the event tells staff to look there', async () => {
+    const taken = ask({ status: 'accepted' });
+    const t = setup({ event: withAnn, requests: [taken] });
+    t.store.finish.mockResolvedValue(undefined);
+    await removeCohost(t.deps, taken, HOST, 'removed');
+    expect(JSON.stringify(t.alerts)).toContain('new event');
+  });
+});
+
+describe('Retry allows for what the site itself changed since the first try', () => {
+  const before = { ...BEFORE, hostIds: [SECOND, HOST, BEN], lastChange: '4' };
+  const mine = unfinished({ baseline: before });
+  const change = (action: 'add' | 'remove', memberId = BEN) => ({
+    eventId: EVENT,
+    memberId,
+    action,
+  });
+  const run = async (
+    hostIds: string[],
+    since: ReturnType<typeof change>[],
+    others: CohostRequest[] = [],
+  ) => {
+    const t = setup({ event: live({ hostIds }), requests: [mine, ...others] });
+    t.since.push(...since);
+    const code = await acceptVolunteer(t.deps, mine, HOST);
+    return { ...t, code };
+  };
+
+  it('a co-host the site removed is not a lost host', async () => {
+    const listed = await run([SECOND, HOST, ANN], [change('remove')]);
+    expect(listed.code).toBe('done');
+    expect(listed.store.hostChangesAfter.mock.calls).toEqual([[EVENT, '4']]);
+    // Also when they still have to be added.
+    expect((await run([SECOND, HOST], [change('remove')])).code).toBe('done');
+  });
+
+  it('a host lost any other way still is', async () => {
+    for (const [hosts, since] of [
+      [[SECOND, HOST, ANN], []],
+      [[HOST, ANN], [change('remove')]],
+    ] as const) {
+      // eslint-disable-next-line no-await-in-loop -- one case after another
+      const t = await run([...hosts], [...since]);
+      expect(t.code).toBe('needs-hand');
+      expect(t.rows[0].failure).toMatch(/no longer listed/);
+    }
+  });
+
+  it('a co-host the site added since counts, once that is known to have worked', async () => {
+    const CAT = '5003';
+    const added = [change('add', CAT)];
+    const cat = (status: CohostStatus) =>
+      ask({ id: '8', meetupMemberId: CAT, status });
+    const hosts = [SECOND, HOST, BEN, ANN];
+    expect((await run(hosts, added, [cat('accepted')])).code).toBe(
+      'needs-hand',
+    );
+    expect((await run(hosts, added, [cat('needs_hand')])).code).toBe('done');
+  });
+
+  it('that cannot be read: nothing is sent, and it still needs a hand', async () => {
+    const t = setup({ requests: [mine] });
+    t.store.hostChangesAfter.mockImplementation(down);
+    expect(await acceptVolunteer(t.deps, mine, HOST)).toBe('unavailable');
+    expect(t.write).not.toHaveBeenCalled();
+    expect(t.rows[0]).toMatchObject({ status: 'needs_hand', baseline: before });
   });
 });

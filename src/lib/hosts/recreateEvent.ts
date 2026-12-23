@@ -25,6 +25,7 @@ import {
   RecreationClaim,
 } from '../repositories/postgresEventAnnouncementRepository.js';
 import { LogEntry, alertText } from '../helpers/discordLogger.js';
+import { neutralizeMentions } from '../helpers/neutralizeMentions.js';
 import { tz } from '../../util/timezone.js';
 import { AnnounceCode } from './announceEvent.js';
 import {
@@ -102,13 +103,15 @@ export interface RecreateDeps {
    * Moves the old event's co-host opening and requests to the copy
    * (PostgresCohostRepository.moveEvent), in one transaction. `hostIds` are
    * the hosts the copy was made with: a co-host added since is not on it.
+   * Resolves to the names of those removed since `hostsReadAt`, still on it.
    */
   moveCohosts: (
     oldEventId: string,
     newEventId: string,
     requestedBy: string,
     hostIds: string[],
-  ) => Promise<void>;
+    hostsReadAt: Date,
+  ) => Promise<string[]>;
   /** requestAnnouncement for the new event (the hold rules apply), with the host's pre-flight confirmation. */
   announce: (
     host: { meetupMemberId: string; name: string },
@@ -279,6 +282,7 @@ export async function recreateAndAnnounce(
         logger.error(`Recreation release failed: ${errorName(error)}`);
       });
   };
+  const hostsReadAt = new Date();
   let source: CopySource | undefined;
   try {
     source = await deps.copySource(old.id);
@@ -379,7 +383,32 @@ export async function recreateAndAnnounce(
     logger.error(`Recreation record failed: ${errorName(error)}`);
   }
   try {
-    await deps.moveCohosts(old.id, newEvent.id, host.meetupMemberId, hostIds);
+    const removed = await deps.moveCohosts(
+      old.id,
+      newEvent.id,
+      host.meetupMemberId,
+      hostIds,
+      hostsReadAt,
+    );
+    if (removed.length > 0) {
+      tell({
+        title: 'A recreated event may list a co-host who left',
+        description:
+          'They stepped down or were removed while the event was being copied, so they ' +
+          'should not be a host of the new one. Open the new event on Meetup, look at its ' +
+          'hosts, and remove them there if they are listed. Nothing was changed on it.',
+        fields: [
+          ...fields(newEvent),
+          {
+            name: 'Co-host',
+            value: neutralizeMentions(alertText(removed.join(', '))).slice(
+              0,
+              1000,
+            ),
+          },
+        ],
+      });
+    }
   } catch (error: unknown) {
     logger.error(`Moving co-host requests failed: ${errorName(error)}`);
     tell({

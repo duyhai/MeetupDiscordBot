@@ -83,6 +83,7 @@ export const cohostRequest = (
   decidedBy: null,
   failure: null,
   baseline: null,
+  leaving: null,
   version: 1,
   createdAt: NOW,
   updatedAt: NOW,
@@ -184,6 +185,7 @@ export function memoryCohostStore(
         to: 'accepting' | 'removing',
         _actor: string,
         stuckBefore: Date,
+        leaving: CohostRequest['leaving'] = null,
       ) => {
         const row = rows.find((r) => r.id === id);
         const from =
@@ -197,6 +199,9 @@ export function memoryCohostStore(
         if (row?.version !== version || !(from.includes(row.status) || stuck)) {
           return 'stale' as const;
         }
+        if (to === 'accepting' && row.leaving !== null) {
+          return 'stale' as const;
+        }
         const writing = (r: CohostRequest) =>
           r.id !== id &&
           r.eventId === row.eventId &&
@@ -207,6 +212,7 @@ export function memoryCohostStore(
         Object.assign(row, {
           status: to,
           failure: null,
+          leaving: row.leaving === 'stepped_down' ? row.leaving : leaving,
           version: version + 1,
           updatedAt: NOW,
         });
@@ -245,7 +251,9 @@ export function memoryCohostStore(
         version: version + 1,
       });
     }),
-    recordHostChange: vi.fn(async () => undefined),
+    recordHostChange: vi.fn(async () => '1'),
+    takeBackHostChange: vi.fn(async () => undefined),
+    hostChangesAfter: vi.fn(async () => []),
   };
   return { store, rows, thread, open };
 }

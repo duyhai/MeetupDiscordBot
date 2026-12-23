@@ -33,6 +33,8 @@ export interface CohostPageDeps {
       | 'claim'
       | 'finish'
       | 'recordHostChange'
+      | 'takeBackHostChange'
+      | 'hostChangesAfter'
       | 'saveBaseline'
       | 'acceptAsIs'
     >

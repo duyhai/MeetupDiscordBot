@@ -62,7 +62,7 @@ const CHANGE_RESULTS: Record<ChangeAction, Record<ChangeResult, Result>> = {
     ...COMMON,
     done: yes('Done. They are no longer a co-host on Meetup.'),
     'needs-hand': no(
-      'We could not confirm this on Meetup. Remove them from the hosts of the event on Meetup yourself, then press Remove again.',
+      'We could not confirm this on Meetup. Remove them from the hosts of the event on Meetup yourself, then use the button below again.',
     ),
     'not-enabled': no(
       "Removing a co-host here isn't switched on for this event yet.",
@@ -105,6 +105,12 @@ export const REQUEST_RESULTS: ReadonlyMap<string, Result> = new Map([
     'withdraw-still-host',
     no(
       'Nothing was changed. Meetup lists you as a host of the event. Use Step down.',
+    ),
+  ],
+  [
+    'leaving',
+    no(
+      'Nothing was changed. This co-host is leaving, so the only thing left is to finish that.',
     ),
   ],
   ['closed', no('This request is closed, so nothing changed.')],

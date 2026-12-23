@@ -52,6 +52,7 @@ const request = (
   decidedBy: null,
   failure: null,
   baseline: null,
+  leaving: null,
   version: 1,
   createdAt: NOW,
   updatedAt: NOW,

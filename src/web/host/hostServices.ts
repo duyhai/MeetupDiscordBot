@@ -514,12 +514,13 @@ export function productionAnnouncer(
         get: (oldId) => store.recreationOf(oldId),
       };
     },
-    moveCohosts: async (oldId, newId, by, hostIds) =>
+    moveCohosts: async (oldId, newId, by, hostIds, hostsReadAt) =>
       (await PostgresCohostRepository.instance()).moveEvent(
         oldId,
         newId,
         by,
         hostIds,
+        hostsReadAt,
       ),
     announce: (host, event, confirmation) =>
       requestAnnouncement(deps, host, event, { confirmation }),

@@ -20,7 +20,12 @@ import {
   storeUnavailable,
   tooLong,
 } from './cohostKit.js';
-import { LoadedRequest, loadRequest, requestPage } from './cohostRequest.js';
+import {
+  LoadedRequest,
+  isLeaving,
+  loadRequest,
+  requestPage,
+} from './cohostRequest.js';
 import type { ChangeAction } from './cohostResults.js';
 import { announceNews } from './cohostTell.js';
 import { hostPage } from './hostPageKit.js';
@@ -141,6 +146,10 @@ export async function decline(
     notYourEvent(res);
     return;
   }
+  if (isLeaving(request)) {
+    toRequest(res, request.id, 'leaving');
+    return;
+  }
   if (lapsed) {
     toRequest(res, request.id, 'closed');
     return;
@@ -225,6 +234,10 @@ export async function changeHosts(
     toRequest(res, loaded.request.id, lapsed ? 'closed' : 'answered');
     return;
   }
+  if (['retry', 'confirm'].includes(action) && isLeaving(loaded.request)) {
+    toRequest(res, loaded.request.id, 'leaving');
+    return;
+  }
   const note = plainText(field(body, 'note'));
   if (action === 'accept' && tooLong(note)) {
     await requestPage(deps, loaded, res, undefined, { note });
@@ -234,8 +247,9 @@ export async function changeHosts(
   // The version the person saw, so a page from before a change does nothing.
   const request = { ...loaded.request, version: versionIn(body) };
   const change = async (): Promise<ChangeCode | 'not-host'> => {
-    // Accepting the event as it is sends nothing.
-    if (action !== 'confirm' && !deps.hosts.writesAllowed(request.eventId)) {
+    // Accepting the event as it is sends nothing, nor may a removal tried before.
+    const mayFinish = action === 'confirm' || request.leaving !== null;
+    if (!mayFinish && !deps.hosts.writesAllowed(request.eventId)) {
       return 'not-enabled';
     }
     const hosts = {
@@ -326,6 +340,10 @@ export async function withdraw(
   }
   if (loaded.viewer !== 'volunteer') {
     next();
+    return;
+  }
+  if (isLeaving(loaded.request)) {
+    toRequest(res, loaded.request.id, 'leaving');
     return;
   }
   const { meetupMemberId } = loaded.request;

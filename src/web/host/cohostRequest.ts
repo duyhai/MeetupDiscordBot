@@ -129,6 +129,10 @@ export async function loadRequest(
   };
 }
 
+/** A step-down or removal that still has to be finished: nothing else is offered. */
+export const isLeaving = (request: CohostRequest): boolean =>
+  request.status === 'needs_hand' && request.leaving !== null;
+
 /** A request's status as a pill, and in a sentence. */
 export function statusOf(
   request: CohostRequest,
@@ -147,6 +151,12 @@ export function statusOf(
     return {
       badge: html`<span class="badge neutral">Closed</span>`,
       text: 'Nobody answered in time, or the event is no longer coming up. Requests close 1 day before the event.',
+    };
+  }
+  if (isLeaving(request)) {
+    return {
+      badge: html`<span class="badge attn">Did not finish</span>`,
+      text: `${theyAre} leaving as a co-host, but the change on Meetup did not finish.`,
     };
   }
   switch (request.status) {
@@ -326,13 +336,34 @@ function actionFor(
   const canLeave = status === 'accepted' || unfinished || stuck;
   const allowed = deps.hosts.writesAllowed(request.eventId);
   const button = (action: ChangeAction, to: string, label: string) => {
-    if (allowed) {
+    // One tried before may end without a change on Meetup.
+    if (allowed || request.leaving !== null) {
       return buttonForm(to, label, request, csrfToken);
     }
     return html`<p class="muted">${notEnabled(action)}</p>`;
   };
   if (!canLeave) {
     return '';
+  }
+  if (isLeaving(request)) {
+    const [you, them, there] =
+      viewer === 'volunteer'
+        ? ['you', 'you', 'ask a host to remove you there first']
+        : ['the volunteer', 'them', 'remove them there first'];
+    return html`<p>
+        This takes ${you} off the event's hosts on Meetup. If Meetup no longer
+        lists ${them}, it only closes the request.
+        ${
+          allowed
+            ? ''
+            : `Changing hosts from here isn't switched on for this event yet, so ${there}.`
+        }
+      </p>
+      ${
+        viewer === 'volunteer'
+          ? button('step-down', COHOST_PATHS.stepDown, 'Finish stepping down')
+          : button('remove', COHOST_PATHS.remove, 'Finish removing them')
+      }`;
   }
   if (viewer === 'volunteer') {
     const stepDown = button('step-down', COHOST_PATHS.stepDown, 'Step down');
@@ -507,7 +538,8 @@ export async function requestPage(
         ${
           viewer === 'volunteer'
             ? 'Your co-host request'
-            : html`${memberText(request.memberName)} wants to co-host`
+            : html`${memberText(request.memberName)}
+              ${isLeaving(request) ? 'is leaving as a co-host' : 'wants to co-host'}`
         }
       </h1>
       ${requestNotice(result)} ${eventLine(loaded)}

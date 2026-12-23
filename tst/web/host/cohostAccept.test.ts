@@ -572,3 +572,61 @@ describe('the path while co-hosting', () => {
     expect(squash(res.text)).not.toContain("You're co-hosting");
   });
 });
+
+describe('a removal that needs a hand', () => {
+  const leaving = {
+    status: 'needs_hand' as const,
+    failure: 'It broke.',
+    leaving: 'stepped_down' as const,
+  };
+
+  it('offers a host only to finish it, in words that fit', async () => {
+    const t = await cohostApp(asHost(leaving));
+    const page = await t.get(PAGE);
+    const text = squash(page.text);
+    expect(text).toContain('leaving as a co-host');
+    expect(text).not.toContain('said yes');
+    expect(text).not.toContain('Retry');
+    expect(
+      [...page.text.matchAll(/action="([^"]*cohost[^"]*)"/g)].map((m) => m[1]),
+    ).toEqual(['/host/cohost/remove', '/host/path/cohost/comment']);
+    await t.follow('/cohost/remove', FORM);
+    // The volunteer left; a host only finished it.
+    expect(t.rows[0].status).toBe('stepped_down');
+  });
+
+  it('offers the volunteer the same', async () => {
+    const t = await cohostApp({
+      ...asCohost(leaving),
+      requests: [cohostRequest({ ...leaving, meetupMemberId: ME })],
+    });
+    const page = await t.get(PAGE);
+    expect(squash(page.text)).toContain('You are leaving as a co-host');
+    expect(page.text).toContain('action="/host/path/cohost/step-down"');
+    expect(page.text).not.toContain('action="/host/path/cohost/withdraw"');
+  });
+
+  it.each(['retry', 'confirm', 'decline'])(
+    'an old page cannot %s it',
+    async (action) => {
+      const t = await cohostApp(asHost(leaving));
+      const res = await t.follow(`/cohost/${action}`, FORM);
+      expect(squash(res.text)).toContain(
+        'Nothing was changed. This co-host is leaving',
+      );
+      expect(t.rows[0]).toMatchObject(leaving);
+      expect(t.hosts.write).not.toHaveBeenCalled();
+    },
+  );
+
+  it('ends while changes are off, once Meetup no longer lists them', async () => {
+    const t = await cohostApp(asHost(leaving));
+    t.hosts.writesAllowed.mockReturnValue(false);
+    const page = await t.get(PAGE);
+    expect(squash(page.text)).toContain('remove them there first');
+    expect(page.text).toContain('action="/host/cohost/remove"');
+    await t.follow('/cohost/remove', FORM);
+    expect(t.rows[0].status).toBe('stepped_down');
+    expect(t.hosts.write).not.toHaveBeenCalled();
+  });
+});

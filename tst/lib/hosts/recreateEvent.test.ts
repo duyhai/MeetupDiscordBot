@@ -114,6 +114,7 @@ function setup(
     /** The flag off: no cancel on Meetup. */
     noCancel?: boolean;
     moveFails?: boolean;
+    leftBehind?: string[];
   } = {},
 ) {
   const calls: string[] = [];
@@ -152,6 +153,7 @@ function setup(
       if (options.moveFails) {
         throw new Error('postgres down');
       }
+      return options.leftBehind ?? [];
     }),
     announce: vi.fn(async () => {
       calls.push('announce');
@@ -297,8 +299,20 @@ describe('recreateAndAnnounce', () => {
         '322222222',
         HOST.meetupMemberId,
         [HOST.meetupMemberId, CO_HOST],
+        expect.any(Date),
       ],
     ]);
+  });
+
+  it('tells staff when someone removed meanwhile may be a host of the copy', async () => {
+    const quiet = setup();
+    await quiet.run();
+    expect(quiet.alerts()).not.toContain('should not be a host');
+    const { alerts, run } = setup({ leftBehind: ['Sample *Ann* @everyone'] });
+    await expect(run()).resolves.toMatchObject({ code: 'recreated' });
+    expect(alerts()).toContain('should not be a host');
+    expect(alerts()).toContain('Sample');
+    expect(alerts()).not.toMatch(/<@&|@everyone|@here/);
   });
 
   it('co-host requests that cannot be moved do not stop the recreate; staff are told', async () => {
