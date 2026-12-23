@@ -1,5 +1,17 @@
 /** Stored with each pass. Raise it when the questions change; old passes keep counting. */
-export const QUIZ_VERSION = 1;
+export const QUIZ_VERSION = 2;
+
+/** The first `words` in a text (in any case) become a link to `url`. */
+export interface TextLink {
+  words: string;
+  url: string;
+}
+
+/** The leadership team's Organizers, as Meetup lists them. */
+const ORGANIZERS: TextLink = {
+  words: 'the Organizers',
+  url: 'https://www.meetup.com/1-5genasians/members/?op=leaders',
+};
 
 export interface QuizAnswer {
   text: string;
@@ -8,19 +20,26 @@ export interface QuizAnswer {
 }
 
 export interface QuizQuestion {
-  /** The form field's name. */
   id: string;
+  /**
+   * The number in the form field's name, not the place it is asked in. Never
+   * change or reuse one: a form opened before a deploy still sends the old
+   * ones. A new question takes the next number.
+   */
+  field: number;
   text: string;
   answers: readonly QuizAnswer[];
   /** The index of the correct one in `answers`. The quiz never marks it; the results page shows it after a pass. */
   correct: number;
+  /** In each answer's message. */
+  link?: TextLink;
 }
 
 export interface GuideSection {
   id: string;
   title: string;
-  points: readonly string[];
-  questions: readonly [QuizQuestion, QuizQuestion];
+  points: readonly (string | { text: string; link: TextLink })[];
+  questions: readonly QuizQuestion[];
 }
 
 /**
@@ -36,13 +55,18 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
       'Be on time, be yourself, and try to include everyone who came.',
       'If your event is full, point people to the waitlist. ' +
         "Don't raise the limit because someone asks, and don't let people join who are not on the RSVP list.",
-      'If someone is making others uncomfortable, try to calm things down if you feel safe doing it, then tell the Organizers.',
+      {
+        text: 'If someone is making others uncomfortable, try to calm things down if you feel safe doing it, then tell the Organizers.',
+        link: ORGANIZERS,
+      },
       "Don't post events to sell something or to make money for yourself.",
+      "After the event, mark anyone who didn't come as a no-show on Meetup.",
       'Ask people to rate the event on Meetup, and let the Organizers know how it went.',
     ],
     questions: [
       {
         id: 'full-event',
+        field: 1,
         text: 'Your event is full and a friend asks you to raise the limit for them. What do you do?',
         answers: [
           {
@@ -54,7 +78,7 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
           {
             text: 'Point them to the waitlist',
             message:
-              "Right. Waitlists move fast, especially close to the event, so it's worth joining.",
+              "Correct. Waitlists move fast, especially close to the event, so it's worth joining.",
           },
           {
             text: 'Tell them to just show up',
@@ -67,6 +91,7 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
       },
       {
         id: 'uncomfortable',
+        field: 2,
         text: 'Someone at your event is making others uncomfortable. What do you do?',
         answers: [
           {
@@ -82,10 +107,34 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
           {
             text: 'Calm things down if you feel safe, then tell the Organizers',
             message:
-              "Right. Telling the Organizers means you don't have to handle it alone.",
+              "Correct. Telling the Organizers means you don't have to handle it alone.",
           },
         ],
         correct: 2,
+        link: ORGANIZERS,
+      },
+      {
+        id: 'no-show',
+        field: 9,
+        text: "Someone RSVP'd yes and didn't come. What do you do?",
+        answers: [
+          {
+            text: 'Nothing, it happens',
+            message:
+              'Not quite. No-shows take a spot from someone on the waitlist. Mark them on Meetup.',
+          },
+          {
+            text: 'Mark them as a no-show on Meetup',
+            message:
+              'Correct. The leadership team uses these marks to warn people who keep missing events.',
+          },
+          {
+            text: 'Call them out in the event comments',
+            message:
+              'Not quite. Keep it private. Mark them on Meetup and the leadership team follows up.',
+          },
+        ],
+        correct: 1,
       },
     ],
   },
@@ -103,6 +152,7 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
     questions: [
       {
         id: 'how-far-ahead',
+        field: 3,
         text: 'How far ahead should you suggest an event?',
         answers: [
           {
@@ -118,19 +168,21 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
           {
             text: 'At least a week',
             message:
-              'Right. That gives people time to plan, and gives you time to make reservations.',
+              'Correct. That gives people time to plan, and gives you time to make reservations.',
           },
         ],
         correct: 2,
       },
       {
         id: 'first-event',
+        field: 4,
         text: 'What makes a good first event?',
         answers: [
           {
             text: 'Something small that you know well',
             message:
-              'Right. A restaurant is an easy first choice. Save big events and prepaid tickets for later.',
+              'Correct. A restaurant is an easy first choice. Save big events and prepaid tickets for later. ' +
+              "If it's a restaurant, make a reservation.",
           },
           {
             text: 'A big event with prepaid tickets',
@@ -159,6 +211,7 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
     questions: [
       {
         id: 'standing-alone',
+        field: 5,
         text: 'Someone new is standing alone. What do you do?',
         answers: [
           {
@@ -169,7 +222,7 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
           {
             text: 'Go say hi and bring them into a conversation',
             message:
-              'Right. Ask about them, then introduce them to others who like the same things.',
+              'Correct. Ask about them, then introduce them to others who like the same things.',
           },
           {
             text: 'Message them after the event',
@@ -181,12 +234,13 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
       },
       {
         id: 'close-friends',
+        field: 6,
         text: 'Half the people there are your close friends. What should you avoid?',
         answers: [
           {
             text: 'Spending the whole time with them',
             message:
-              'Right. Your friends can help too. Ask them to welcome new people.',
+              'Correct. Your friends can help too. Ask them to welcome new people.',
           },
           {
             text: 'Introducing them to new people',
@@ -217,6 +271,7 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
     questions: [
       {
         id: 'who-pays',
+        field: 7,
         text: 'You paid for tickets upfront and people back out. Who covers the loss?',
         answers: [
           {
@@ -233,13 +288,14 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
           {
             text: 'You do, as the host',
             message:
-              'Right. If you can, ask people to buy their own tickets, and set a cutoff date for cancellations.',
+              'Correct. If you can, ask people to buy their own tickets, and set a cutoff date for cancellations.',
           },
         ],
         correct: 2,
       },
       {
         id: 'cancelling',
+        field: 8,
         text: 'You have to cancel. What do you do on Meetup?',
         answers: [
           {
@@ -250,7 +306,7 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
           {
             text: 'Add CANCELED to the title, post a comment, then cancel without deleting',
             message:
-              'Right. Before you cancel, see if another host can take over. If not, cancel as early as you can.',
+              'Correct. Before you cancel, see if another host can take over. If not, cancel as early as you can.',
           },
           {
             text: "Leave it up and don't go",

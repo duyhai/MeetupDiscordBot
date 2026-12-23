@@ -13,6 +13,7 @@ import {
   QUIZ_QUESTIONS,
   QUIZ_VERSION,
   QuizQuestion,
+  TextLink,
   chosenAnswer,
   gradeQuiz,
 } from '../../lib/hostingPath/quiz.js';
@@ -31,6 +32,7 @@ import {
   quizAnchor,
   quizRadio,
   quizTarget,
+  safeHref,
 } from '../html.js';
 import { dateLabel, hostPage } from './hostPageKit.js';
 import { hostLocals } from './hostRouter.js';
@@ -354,6 +356,25 @@ function guideNext(status: PathStatus): SafeHtml {
 const backToPath = () =>
   html`<p><a href="${localUrl(PATH_PAGE)}">Back to Become a host</a></p>`;
 
+/**
+ * Text with the link's words made a link, as other links off the site are.
+ * Every part is escaped; an address safeHref refuses leaves plain text.
+ */
+export function linkedText(text: string, link?: TextLink): SafeHtml {
+  const href = link && safeHref(link.url);
+  const at = link ? text.toLowerCase().indexOf(link.words.toLowerCase()) : -1;
+  if (!link || !href || at === -1) {
+    return html`${text}`;
+  }
+  const end = at + link.words.length;
+  return html`${text.slice(0, at)}<a
+      href="${href}"
+      rel="noopener noreferrer"
+      target="_blank"
+      >${text.slice(at, end)}</a
+    >${text.slice(end)}`;
+}
+
 /** /guest-host is our short link to the wiki's guide, GUEST_HOST_GUIDE_URL. */
 function guideBody(status: PathStatus): SafeHtml {
   return html`<div class="card">
@@ -371,7 +392,13 @@ function guideBody(status: PathStatus): SafeHtml {
         html`<div class="card">
           <h2>${title}</h2>
           <ul>
-            ${points.map((point) => html`<li>${point}</li>`)}
+            ${points.map((point) => {
+              const text =
+                typeof point === 'string'
+                  ? point
+                  : linkedText(point.text, point.link);
+              return html`<li>${text}</li>`;
+            })}
           </ul>
         </div>`,
     )}
@@ -381,17 +408,15 @@ function guideBody(status: PathStatus): SafeHtml {
     </div>`;
 }
 
-/** The form field of the question at `index`: q1, q2 and so on. */
-const fieldOf = (index: number) => `q${index + 1}`;
-
 type Answers = Record<string, string | undefined>;
 
 /** Answers by question id; a missing or repeated field is undefined. */
 function answersIn(body: unknown): Answers {
   const fields = (body ?? {}) as Record<string, unknown>;
   return Object.fromEntries(
-    QUIZ_QUESTIONS.map((question, i) => {
-      const value = fields[fieldOf(i)];
+    QUIZ_QUESTIONS.map((question) => {
+      // The name quizRadio gives it.
+      const value = fields[`q${question.field}`];
       return [question.id, typeof value === 'string' ? value : undefined];
     }),
   );
@@ -405,13 +430,13 @@ function questionField(
 ): SafeHtml {
   const chosen = chosenAnswer(question, answers[question.id]);
   // In the legend, so a screen reader hears the message with the question.
-  return html`${quizTarget(index + 1)}
+  return html`${quizTarget(question.field)}
     <fieldset class="quiz">
       <legend>${index + 1}. ${question.text} ${message}</legend>
       ${question.answers.map(
         (answer, i) =>
           html`<label class="check"
-            >${quizRadio(index + 1, i, i === chosen)}
+            >${quizRadio(question.field, i, i === chosen)}
             <span>${answer.text}</span></label
           >`,
       )}
@@ -452,7 +477,7 @@ function answerMessage(question: QuizQuestion, answers: Answers): SafeHtml {
   if (chosen === undefined) {
     return html`<span class="field-error">Choose an answer.</span>`;
   }
-  const { message } = question.answers[chosen];
+  const message = linkedText(question.answers[chosen].message, question.link);
   return chosen === question.correct
     ? html`<span class="field-ok">${message}</span>`
     : html`<span class="field-error">${message}</span>`;
@@ -471,7 +496,7 @@ function failedTry(
     return unanswered || wrong.includes(q.id)
       ? [
           html`<li>
-            <a href="${quizAnchor(i + 1)}">${i + 1}. ${q.text}</a>
+            <a href="${quizAnchor(q.field)}">${i + 1}. ${q.text}</a>
             ${unanswered ? '(not answered)' : ''}
           </li>`,
         ]
@@ -483,7 +508,7 @@ function failedTry(
     <div class="note attn">
       <p>
         ${quizPassed === false ? 'Not passed yet' : 'This try'}: ${right} of
-        ${QUIZ_QUESTIONS.length} right. Your answers are still here. Fix these
+        ${QUIZ_QUESTIONS.length} correct. Your answers are still here. Fix these
         and try again:
       </p>
       <ul>
@@ -508,17 +533,17 @@ function resultsBody(justPassed: boolean): SafeHtml {
     <p class="note info">
       ${
         justPassed
-          ? `You passed! All ${QUIZ_QUESTIONS.length} right.`
+          ? `You passed! All ${QUIZ_QUESTIONS.length} correct.`
           : 'You passed the quiz.'
       }
     </p>
     ${onward}
-    ${QUIZ_QUESTIONS.map(({ text, answers, correct }, i) => {
+    ${QUIZ_QUESTIONS.map(({ text, answers, correct, link }, i) => {
       const answer = answers[correct];
       return html`<div class="quiz-result">
         <h2>${i + 1}. ${text}</h2>
         <p>Answer: ${answer.text}</p>
-        <p class="field-ok">${answer.message}</p>
+        <p class="field-ok">${linkedText(answer.message, link)}</p>
       </div>`;
     })}
     ${onward}
@@ -684,8 +709,8 @@ export function registerPathPages(
           session.csrfToken,
           answers,
           html`<p class="note attn">
-            All your answers are right, but we could not save that. Try again in
-            a minute.
+            All your answers are correct, but we could not save that. Try again
+            in a minute.
           </p>`,
         ),
       });

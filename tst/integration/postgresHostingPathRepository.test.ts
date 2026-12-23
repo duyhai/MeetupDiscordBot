@@ -5,6 +5,7 @@ import {
   PostgresHostingPathRepository,
   ensureHostingPathSchema,
 } from '../../src/lib/repositories/postgresHostingPathRepository.js';
+import { QUIZ_VERSION } from '../../src/lib/hostingPath/quiz.js';
 import { useIsolatedSchema } from './isolatedSchema.js';
 
 // Requires DATABASE_URL against a throwaway Postgres; skipped otherwise.
@@ -70,6 +71,16 @@ const POSTGRES_AVAILABLE = Boolean(process.env.DATABASE_URL);
         'DELETE FROM hosting_quiz_passes WHERE quiz_version = 2',
       );
       await expect(repo.hasPassed('4242')).resolves.toBe(true);
+    });
+
+    it('someone who passed the 8-question quiz (version 1) still counts as passed', async () => {
+      await repo.recordPass('4242', 1);
+      expect(QUIZ_VERSION).toBe(2);
+      await expect(repo.hasPassed('4242')).resolves.toBe(true);
+      const { rows } = await pool.query(
+        'SELECT quiz_version FROM hosting_quiz_passes',
+      );
+      expect(rows).toEqual([{ quiz_version: 1 }]);
     });
 
     it('a value that is not a Meetup id is never passed and never stored', async () => {
