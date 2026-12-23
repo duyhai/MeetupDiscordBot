@@ -1,6 +1,9 @@
+import { createHash } from 'node:crypto';
+
 import express from 'express';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import app from '../../src/app.js';
 import { hostLoginPage } from '../../src/web/host/hostLayout.js';
 import { STYLE, loginPage } from '../../src/web/pages.js';
 import { siteStylePath, siteStyleRoutes } from '../../src/web/siteStyle.js';
@@ -11,8 +14,10 @@ import {
 } from '../setup/loopbackServer.js';
 
 let http: LoopbackClient;
+let whole: LoopbackClient;
 beforeAll(async () => {
   http = await serve(express().use(siteStyleRoutes()));
+  whole = await serve(app);
 });
 afterAll(closeServers);
 
@@ -25,6 +30,20 @@ describe('the stylesheet as its own file', () => {
   it('has a path that carries a hash of the stylesheet', () => {
     expect(siteStylePath()).toMatch(/^\/assets\/site\.[0-9a-f]{16}\.css$/);
     expect(siteStylePath()).toBe(siteStylePath());
+  });
+
+  it('takes that hash from the stylesheet itself', () => {
+    const hash = createHash('sha256').update(STYLE.value).digest('hex');
+    expect(siteStylePath()).toBe(`/assets/site.${hash.slice(0, 16)}.css`);
+  });
+
+  it('is served by the app itself, without a session', async () => {
+    const res = await whole
+      .get(siteStylePath())
+      .set('Accept-Encoding', 'identity');
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toBe('text/css; charset=utf-8');
+    expect(res.text).toBe(STYLE.value);
   });
 
   it('serves the stylesheet, cacheable for a year', async () => {
