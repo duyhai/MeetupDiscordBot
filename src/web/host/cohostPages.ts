@@ -57,7 +57,7 @@ export function registerCohostPages(
     await changeHosts(deps, 'step-down', req.body, res, next);
   }) as RequestHandler);
 
-  (['accept', 'retry', 'remove'] as const).forEach((action) => {
+  (['accept', 'retry', 'confirm', 'remove'] as const).forEach((action) => {
     router.post(`/cohost/${action}`, (async (req, res, next) => {
       await changeHosts(deps, action, req.body, res, next);
     }) as RequestHandler);

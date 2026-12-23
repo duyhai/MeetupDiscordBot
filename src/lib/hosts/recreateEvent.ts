@@ -99,13 +99,15 @@ export interface RecreateDeps {
   cancelEvent: ((meetupEventId: string) => Promise<void>) | undefined;
   recreations: () => Promise<RecreationStore>;
   /**
-   * Moves the old event's co-host opening and live requests to the copy
-   * (PostgresCohostRepository.moveEvent), in one transaction.
+   * Moves the old event's co-host opening and requests to the copy
+   * (PostgresCohostRepository.moveEvent), in one transaction. `hostIds` are
+   * the hosts the copy was made with: a co-host added since is not on it.
    */
   moveCohosts: (
     oldEventId: string,
     newEventId: string,
     requestedBy: string,
+    hostIds: string[],
   ) => Promise<void>;
   /** requestAnnouncement for the new event (the hold rules apply), with the host's pre-flight confirmation. */
   announce: (
@@ -377,7 +379,7 @@ export async function recreateAndAnnounce(
     logger.error(`Recreation record failed: ${errorName(error)}`);
   }
   try {
-    await deps.moveCohosts(old.id, newEvent.id, host.meetupMemberId);
+    await deps.moveCohosts(old.id, newEvent.id, host.meetupMemberId, hostIds);
   } catch (error: unknown) {
     logger.error(`Moving co-host requests failed: ${errorName(error)}`);
     tell({

@@ -1,5 +1,6 @@
 import { Response } from 'express';
 
+import { isStuck } from '../../lib/hostingPath/changeHosts.js';
 import {
   MAX_HOSTS,
   hasLapsed,
@@ -124,6 +125,7 @@ function spotsForm(
 function requestsCard(
   heading: string,
   rows: { request: CohostRequest; event: HostEvent; name: boolean }[],
+  now: Date,
 ): SafeHtml | '' {
   if (rows.length === 0) {
     return '';
@@ -136,7 +138,8 @@ function requestsCard(
           html`<li>
             <a href="${requestLink(request.id)}"
               >${name ? html`${memberText(request.memberName)}, ` : ''}${memberText(event.title)}</a
-            >, ${dateLabel(event.dateTime)} ${statusOf(request, false).badge}
+            >, ${dateLabel(event.dateTime)}
+            ${statusOf(request, false, isStuck(request, now)).badge}
           </li>`,
       )}
     </ul>
@@ -178,6 +181,7 @@ async function ownRequestsCard(
         ? []
         : [{ request, event, name: false }];
     }),
+    now,
   );
 }
 
@@ -212,7 +216,10 @@ export async function cohostHome(
   const waiting = (data?.requests ?? []).flatMap((request) => {
     const event = hosting.find((e) => e.id === request.eventId);
     return event !== undefined &&
-      (request.status === 'pending' || request.status === 'needs_hand') &&
+      (request.status === 'pending' ||
+        request.status === 'needs_hand' ||
+        // It holds the event's one place for changes until someone tries again.
+        isStuck(request, now)) &&
       requestViewer(request, event, session, false) === 'host' &&
       !hasLapsed(request, event, now)
       ? [{ request, event, name: true }]
@@ -230,7 +237,7 @@ export async function cohostHome(
         </p>`
       : '';
   return {
-    cards: html`${requestsCard('People who want to co-host with you', waiting)}${own}`,
+    cards: html`${requestsCard('People who want to co-host with you', waiting, now)}${own}`,
     notice: html`${homeNotice((query as Record<string, unknown>).cohosts)}${settingsNote}`,
     row: (event) => {
       if (data === undefined || !canOpen(event)) {

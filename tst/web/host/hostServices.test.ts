@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   hostResolveDeps,
   postRequestToChannel,
+  productionAnnouncer,
   productionCohostMessages,
   productionDecisionDeps,
   productionHostChanges,
@@ -11,11 +12,17 @@ import {
   requestsChannelId,
 } from '../../../src/web/host/hostServices.js';
 import { GqlMeetupClient } from '../../../src/lib/client/meetup/gqlClient.js';
+import { PostgresCohostRepository } from '../../../src/lib/repositories/postgresCohostRepository.js';
+import { PostgresEventAnnouncementRepository } from '../../../src/lib/repositories/postgresEventAnnouncementRepository.js';
+import { createEventTemplate } from '../../../src/templates/createEventTemplate.js';
 import { eventRequestRow } from '../../web/routes/pageFakes.js';
 
 const organizer = vi.hoisted(() => ({
   getGroupEvents: vi.fn(),
   getEventForHosts: vi.fn(),
+  getEventForAnnounce: vi.fn(),
+  getEventRsvps: vi.fn(),
+  getEventForCopy: vi.fn(),
 }));
 const token = vi.hoisted(() => vi.fn());
 vi.mock(
@@ -182,17 +189,16 @@ describe('productionHostChanges', () => {
     const editEvent = vi
       .spyOn(GqlMeetupClient.prototype, 'editEvent')
       .mockRejectedValue(new Error('401'));
-    await expect(changes.write('311111111', ['901', '900'])).rejects.toThrow();
+    const send = await changes.writer();
+    await expect(send('311111111', ['901', '900'])).rejects.toThrow();
     expect(editEvent.mock.calls).toEqual([
       [{ eventId: '311111111', eventHosts: [901, 900] }],
     ]);
   });
 
-  it('without the organizer login nothing is sent', async () => {
+  it('without the organizer login there is nothing to send with', async () => {
     token.mockResolvedValue(undefined);
-    const editEvent = vi.spyOn(GqlMeetupClient.prototype, 'editEvent');
-    await expect(changes.write('311111111', ['901'])).rejects.toThrow();
-    expect(editEvent).not.toHaveBeenCalled();
+    await expect(changes.writer()).rejects.toThrow();
   });
 
   it('reads an event Meetup does not have as undefined', async () => {
@@ -206,6 +212,74 @@ describe('productionHostChanges', () => {
     vi.stubEnv('COHOST_WRITE_EVENTS', '311111111');
     expect(changes.writesAllowed('311111111')).toBe(true);
     expect(changes.writesAllowed('2')).toBe(false);
+  });
+});
+
+describe('productionAnnouncer', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('recreating moves the co-host requests from the old event to the new one', async () => {
+    const [oldId, newId, host] = ['311111111', '322222222', '4242'];
+    const hosts = [{ member: { id: host } }, { member: { id: '5151' } }];
+    const old = {
+      id: oldId,
+      title: 'Sample dinner',
+      dateTime: '2026-12-12T03:00:00Z',
+      eventUrl: `https://www.meetup.com/g/events/${oldId}/`,
+      type: 'food' as const,
+      counted: true,
+      hosts: [{ id: host, name: 'Dee' }],
+    };
+    token.mockResolvedValue('token');
+    organizer.getEventForAnnounce.mockResolvedValue({
+      ...old,
+      eventHosts: hosts,
+    });
+    organizer.getEventRsvps.mockResolvedValue({
+      event: {
+        rsvps: {
+          pageInfo: { hasNextPage: false, endCursor: null },
+          totalCount: 0,
+          edges: [],
+        },
+      },
+    });
+    organizer.getEventForCopy.mockResolvedValue({
+      ...old,
+      group: { urlname: createEventTemplate.groupUrlname },
+      description: 'Sample',
+      duration: 'PT2H',
+      eventHosts: hosts,
+    });
+    vi.spyOn(GqlMeetupClient.prototype, 'createEvent').mockResolvedValue({
+      createEvent: {
+        event: { id: newId, eventUrl: old.eventUrl.replace(oldId, newId) },
+      },
+    });
+    vi.spyOn(PostgresEventAnnouncementRepository, 'instance').mockResolvedValue(
+      {
+        claimRecreation: async () => 'claimed',
+        fillRecreation: async () => undefined,
+        releaseRecreation: async () => undefined,
+      } as never,
+    );
+    const moveEvent = vi.fn(async () => undefined);
+    vi.spyOn(PostgresCohostRepository, 'instance').mockResolvedValue({
+      moveEvent,
+    } as never);
+    const announcer = productionAnnouncer(() => undefined, {
+      fetchGroupEvents: async () => [old],
+      now: () => new Date('2026-12-01T18:00:00Z'),
+    });
+    // Announcing the copy is not wired here, so how it ends does not matter.
+    await announcer
+      .recreate({ meetupMemberId: host, name: 'Dee' }, oldId, undefined)
+      .catch(() => undefined);
+    expect(moveEvent.mock.calls).toEqual([
+      [oldId, newId, host, [host, '5151']],
+    ]);
   });
 });
 

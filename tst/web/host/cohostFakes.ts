@@ -82,6 +82,7 @@ export const cohostRequest = (
   decisionNote: null,
   decidedBy: null,
   failure: null,
+  baseline: null,
   version: 1,
   createdAt: NOW,
   updatedAt: NOW,
@@ -140,9 +141,10 @@ export function memoryCohostStore(
         to: 'declined' | 'withdrawn',
         actor: string,
         note: string | null,
+        from: 'pending' | 'needs_hand' = 'pending',
       ) => {
         const row = rows.find((r) => r.id === id);
-        if (row?.status !== 'pending' || row.version !== version) {
+        if (row?.status !== from || row.version !== version) {
           return undefined;
         }
         return Object.assign(row, {
@@ -185,8 +187,13 @@ export function memoryCohostStore(
       ) => {
         const row = rows.find((r) => r.id === id);
         const from =
-          to === 'accepting' ? ['pending', 'needs_hand'] : ['accepted'];
-        const stuck = row?.status === to && row.updatedAt < stuckBefore;
+          to === 'accepting'
+            ? ['pending', 'needs_hand']
+            : ['accepted', 'needs_hand'];
+        const running =
+          to === 'accepting' ? ['accepting'] : ['accepting', 'removing'];
+        const stuck =
+          running.includes(row?.status ?? '') && row.updatedAt < stuckBefore;
         if (row?.version !== version || !(from.includes(row.status) || stuck)) {
           return 'stale' as const;
         }
@@ -225,6 +232,19 @@ export function memoryCohostStore(
         });
       },
     ),
+    saveBaseline: vi.fn(async () => true),
+    acceptAsIs: vi.fn(async (id: string, version: number, actor: string) => {
+      const row = rows.find((r) => r.id === id);
+      if (row?.status !== 'needs_hand' || row.version !== version) {
+        return undefined;
+      }
+      return Object.assign(row, {
+        status: 'accepted' as const,
+        failure: null,
+        decidedBy: actor,
+        version: version + 1,
+      });
+    }),
     recordHostChange: vi.fn(async () => undefined),
   };
   return { store, rows, thread, open };
@@ -259,14 +279,18 @@ export function memoryMeetup(events: HostEvent[]) {
       },
     ]),
   );
+  const write = vi.fn(
+    async (id: string, hostIds: string[]): Promise<unknown> => {
+      live.set(id, { ...live.get(id), hostIds });
+      return undefined;
+    },
+  );
   return {
     live,
     hosts: {
       read: vi.fn(async (id: string) => live.get(id)),
-      write: vi.fn(async (id: string, hostIds: string[]): Promise<unknown> => {
-        live.set(id, { ...live.get(id), hostIds });
-        return undefined;
-      }),
+      write,
+      writer: async () => write,
       writesAllowed: vi.fn((_id: string) => true),
       alert: vi.fn(async (_entry: LogEntry): Promise<unknown> => true),
       requestUrl: (id: string) => `${ORIGIN}/host/path/cohost/request?id=${id}`,
@@ -294,9 +318,10 @@ export async function cohostApp(
   const tell = vi.fn(
     async (
       _news: CohostNews,
-      _event: { title: string },
+      _event: { id: string; title: string },
       _requestId: string,
       _toMemberIds: string[],
+      _actorId: string,
     ) => undefined,
   );
   const deps: CohostPageDeps = {

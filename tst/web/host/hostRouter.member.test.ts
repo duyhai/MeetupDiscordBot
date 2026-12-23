@@ -279,6 +279,7 @@ describe('the member gate against the real route table', () => {
         'GET /requests/:id',
         'GET /wrapped',
         'POST /cohost/accept',
+        'POST /cohost/confirm',
         'POST /cohost/decline',
         'POST /cohost/remove',
         'POST /cohost/retry',
@@ -313,7 +314,7 @@ describe('the member gate against the real route table', () => {
         }),
     );
     expect(statuses).toEqual(statuses.map((s) => s.replace(/\d+$/, '403')));
-    expect(statuses).toHaveLength(15);
+    expect(statuses).toHaveLength(16);
   });
 });
 

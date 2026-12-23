@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   ChangeHostsDeps,
   STUCK_CLAIM_MS,
+  acceptAsItIs,
   acceptVolunteer,
+  closeUnfinished,
   cohostWritesFromEnv,
   removeCohost,
 } from '../../../src/lib/hostingPath/changeHosts.js';
@@ -12,6 +14,7 @@ import type { LogEntry } from '../../../src/lib/helpers/discordLogger.js';
 import type {
   CohostRequest,
   CohostStatus,
+  HostBaseline,
   Opening,
   SiteHostChange,
 } from '../../../src/lib/repositories/postgresCohostRepository.js';
@@ -43,6 +46,7 @@ const ask = (over: Partial<CohostRequest> = {}): CohostRequest => ({
   decisionNote: null,
   decidedBy: null,
   failure: null,
+  baseline: null,
   version: 1,
   createdAt: NOW,
   updatedAt: NOW,
@@ -78,12 +82,16 @@ function setup(
       ) => {
         const row = rows.find((r) => r.id === id);
         const from: CohostStatus[] =
-          to === 'accepting' ? ['pending', 'needs_hand'] : ['accepted'];
+          to === 'accepting'
+            ? ['pending', 'needs_hand']
+            : ['accepted', 'needs_hand'];
+        const stuckIn: CohostStatus[] =
+          to === 'accepting' ? ['accepting'] : ['accepting', 'removing'];
         if (
           row?.version !== version ||
           !(
             from.includes(row.status) ||
-            (row.status === to && row.updatedAt < stuckBefore)
+            (stuckIn.includes(row.status) && row.updatedAt < stuckBefore)
           )
         ) {
           return 'stale' as const;
@@ -124,8 +132,55 @@ function setup(
         Object.assign(row, {
           status: to,
           failure: extra.failure ?? null,
+          baseline: extra.failure === undefined ? null : row.baseline,
           version: version + 1,
           ...(extra.note === undefined ? {} : { decisionNote: extra.note }),
+        });
+        return { ...row };
+      },
+    ),
+    saveBaseline: vi.fn(
+      async (id: string, version: number, baseline: HostBaseline) => {
+        const row = rows.find((r) => r.id === id);
+        if (row?.version !== version) {
+          return false;
+        }
+        calls.push('baseline');
+        row.baseline = baseline;
+        return true;
+      },
+    ),
+    acceptAsIs: vi.fn(async (id: string, version: number, actor: string) => {
+      const row = rows.find((r) => r.id === id);
+      if (row?.version !== version || row.status !== 'needs_hand') {
+        return undefined;
+      }
+      Object.assign(row, {
+        status: 'accepted',
+        failure: null,
+        baseline: null,
+        decidedBy: actor,
+        version: version + 1,
+      });
+      return { ...row };
+    }),
+    close: vi.fn(
+      async (
+        id: string,
+        version: number,
+        to: 'declined' | 'withdrawn',
+        _actor: string,
+        note: string | null,
+        from: 'pending' | 'needs_hand' = 'pending',
+      ) => {
+        const row = rows.find((r) => r.id === id);
+        if (row?.version !== version || row.status !== from) {
+          return undefined;
+        }
+        Object.assign(row, {
+          status: to,
+          decisionNote: note,
+          version: version + 1,
         });
         return { ...row };
       },
@@ -161,21 +216,26 @@ function setup(
     }
     return event;
   });
+  const writer = vi.fn(async () => {
+    calls.push('writer');
+    return write;
+  });
   const deps = {
     store,
     read,
-    write,
+    writer,
+    mayCohost: vi.fn(async (_id: string) => true),
     writesAllowed: () => options.allowed ?? true,
     alert: vi.fn(async (entry: LogEntry) => alerts.push(entry)),
     requestUrl: (id: string) => `https://site.test/request?id=${id}`,
     now: () => NOW,
   } satisfies ChangeHostsDeps;
-  return { deps, store, read, write, rows, calls, changes, alerts };
+  return { deps, store, read, write, writer, rows, calls, changes, alerts };
 }
 
-const down = async (): Promise<never> => {
+async function down(): Promise<never> {
   throw new Error('down');
-};
+}
 
 describe('acceptVolunteer', () => {
   it('adds the volunteer after the hosts already there, and checks it by reading back', async () => {
@@ -185,8 +245,11 @@ describe('acceptVolunteer', () => {
     );
     expect(t.calls).toEqual([
       'claim',
+      'writer',
       'read',
+      'baseline',
       'record',
+      'read',
       'write',
       'read',
       'finish accepted',
@@ -396,12 +459,15 @@ describe('acceptVolunteer', () => {
     });
   });
 
-  it.each([down, async () => undefined])(
-    'added but not saved: staff are told, and nobody says it was refused',
-    async (broken) => {
+  it.each([
+    ['cannot be saved', async () => down(), 'done'],
+    ['moved to a copy meanwhile', async () => undefined, 'needs-hand'],
+  ] as const)(
+    'added, but the request %s: staff are told, and nobody says it was refused',
+    async (_what, broken, code) => {
       const t = setup();
       t.store.finish.mockImplementation(broken);
-      expect(await acceptVolunteer(t.deps, ask(), HOST, null)).toBe('done');
+      expect(await acceptVolunteer(t.deps, ask(), HOST, null)).toBe(code);
       expect(t.alerts).toHaveLength(1);
       expect(JSON.stringify(t.alerts)).toContain('added on Meetup');
       expect(t.write).toHaveBeenCalledTimes(1);
@@ -439,7 +505,7 @@ describe('removeCohost', () => {
     expect(t.rows[0].status).toBe('stepped_down');
   });
 
-  it.each(['pending', 'needs_hand', 'declined'] as const)(
+  it.each(['pending', 'withdrawn', 'declined'] as const)(
     'refuses anyone the site did not add: %s',
     async (status) => {
       const other = ask({ status });
@@ -501,6 +567,380 @@ describe('removeCohost', () => {
       expect(t.alerts).toHaveLength(1);
     },
   );
+});
+
+/** What the event was before the first try, as the claim keeps it. */
+const BEFORE: HostBaseline = {
+  hostIds: [SECOND, HOST],
+  title: 'Sample *dinner*',
+  rsvp: '{"limit":12}',
+};
+const unfinished = (over: Partial<CohostRequest> = {}) =>
+  ask({
+    status: 'needs_hand',
+    failure: 'It broke.',
+    baseline: BEFORE,
+    ...over,
+  });
+const stuckFor = (status: CohostStatus, over: Partial<CohostRequest> = {}) =>
+  ask({
+    status,
+    baseline: BEFORE,
+    updatedAt: new Date(NOW.getTime() - STUCK_CLAIM_MS - 1),
+    ...over,
+  });
+
+describe('who may be added', () => {
+  it.each([
+    ['a new request', ask()],
+    ['Retry', unfinished()],
+    ['a stuck request', stuckFor('accepting')],
+  ])(
+    '%s: someone who may not co-host now is refused without a claim, a reason or an alert',
+    async (_what, request) => {
+      const t = setup({ requests: [request] });
+      t.deps.mayCohost.mockResolvedValue(false);
+      expect(await acceptVolunteer(t.deps, request, HOST, null)).toBe(
+        'not-now',
+      );
+      expect(t.calls).toEqual([]);
+      expect(t.rows[0]).toEqual(request);
+      expect(t.alerts).toEqual([]);
+    },
+  );
+
+  it('that cannot be read: unavailable, nothing claimed', async () => {
+    const t = setup();
+    t.deps.mayCohost.mockImplementation(down);
+    expect(await acceptVolunteer(t.deps, ask(), HOST, null)).toBe(
+      'unavailable',
+    );
+    expect(t.calls).toEqual([]);
+  });
+
+  it('is never asked for removing or stepping down', async () => {
+    const taken = ask({ status: 'accepted' });
+    const t = setup({
+      event: live({ hostIds: [SECOND, ANN] }),
+      requests: [taken],
+    });
+    t.deps.mayCohost.mockResolvedValue(false);
+    expect(await removeCohost(t.deps, taken, ANN, 'stepped_down')).toBe('done');
+    expect(t.deps.mayCohost).not.toHaveBeenCalled();
+  });
+});
+
+describe('the write is as close as possible to the read before it', () => {
+  it('sends the hosts of the last read, with nothing between the two', async () => {
+    const t = setup();
+    t.read.mockResolvedValueOnce(live());
+    t.read.mockResolvedValueOnce(live({ hostIds: [SECOND, HOST, BEN] }));
+    expect(await acceptVolunteer(t.deps, ask(), HOST, null)).toBe('done');
+    expect(t.write.mock.calls).toEqual([[EVENT, [SECOND, HOST, BEN, ANN]]]);
+    // What is checked later is what was there right before the write.
+    expect(t.store.saveBaseline.mock.lastCall?.[2].hostIds).toEqual([
+      SECOND,
+      HOST,
+      BEN,
+    ]);
+  });
+
+  it('no organizer login: nothing is read, recorded or written', async () => {
+    const t = setup();
+    t.writer.mockImplementation(down);
+    expect(await acceptVolunteer(t.deps, ask(), HOST, null)).toBe(
+      'unavailable',
+    );
+    expect(t.write).not.toHaveBeenCalled();
+    expect(t.changes).toEqual([]);
+    expect(t.rows[0].status).toBe('pending');
+  });
+
+  it('a request that moved to a copy of the event is not written', async () => {
+    const t = setup();
+    t.store.saveBaseline.mockResolvedValue(false);
+    expect(await acceptVolunteer(t.deps, ask(), HOST, null)).toBe('stale');
+    expect(t.write).not.toHaveBeenCalled();
+    expect(t.changes).toEqual([]);
+  });
+
+  it.each([
+    ['full', live({ hostIds: ['1', '2', '3', '4', '5'] })],
+    ['cancelled', undefined],
+  ])(
+    'the second read says %s: nothing is written, and the change is taken back',
+    async (code, second) => {
+      const t = setup();
+      t.read.mockResolvedValueOnce(live());
+      t.read.mockResolvedValueOnce(second);
+      expect(await acceptVolunteer(t.deps, ask(), HOST, null)).toBe(code);
+      expect(t.write).not.toHaveBeenCalled();
+      expect(t.changes.map((c) => c.action)).toEqual(['add', 'remove']);
+      expect(t.rows[0]).toMatchObject({ status: 'pending', baseline: null });
+    },
+  );
+
+  it('removing: same order, and the last read decides', async () => {
+    const taken = ask({ status: 'accepted' });
+    const t = setup({
+      event: live({ hostIds: [SECOND, ANN] }),
+      requests: [taken],
+    });
+    t.read.mockResolvedValueOnce(live({ hostIds: [SECOND, ANN] }));
+    t.read.mockResolvedValueOnce(live({ hostIds: [ANN] }));
+    expect(await removeCohost(t.deps, taken, HOST, 'removed')).toBe(
+      'needs-hand',
+    );
+    expect(t.write).not.toHaveBeenCalled();
+    expect(t.changes.map((c) => c.action)).toEqual(['remove', 'add']);
+    // The two mocked reads are not in the list.
+    expect(t.calls.slice(0, 4)).toEqual([
+      'claim',
+      'writer',
+      'baseline',
+      'record',
+    ]);
+  });
+});
+
+describe('Retry compares with the event before the first try', () => {
+  const listed = [SECOND, HOST, ANN];
+
+  it('keeps what it needs when the first try goes wrong', async () => {
+    const t = setup({ after: () => new Error('down') });
+    await acceptVolunteer(t.deps, ask(), HOST, null);
+    expect(t.rows[0]).toMatchObject({ status: 'needs_hand', baseline: BEFORE });
+  });
+
+  it('all as before: accepted, and nothing is kept', async () => {
+    const t = setup({
+      event: live({ hostIds: listed }),
+      requests: [unfinished()],
+    });
+    expect(await acceptVolunteer(t.deps, unfinished(), HOST)).toBe('done');
+    expect(t.rows[0]).toMatchObject({ status: 'accepted', baseline: null });
+  });
+
+  it.each([
+    ['a host is lost', live({ hostIds: [HOST, ANN] }), /no longer listed/],
+    ['the title', live({ hostIds: listed, title: 'Other' }), /title or RSVP/],
+    ['the RSVP settings', live({ hostIds: listed, rsvp: '{}' }), /RSVP/],
+  ])(
+    'still needs a hand however often it is tried: %s',
+    async (_what, event, reason) => {
+      const t = setup({ event, requests: [unfinished()] });
+      expect(await acceptVolunteer(t.deps, unfinished(), HOST)).toBe(
+        'needs-hand',
+      );
+      const again = { ...t.rows[0] };
+      expect(await acceptVolunteer(t.deps, again, HOST)).toBe('needs-hand');
+      expect(t.rows[0]).toMatchObject({
+        status: 'needs_hand',
+        baseline: BEFORE,
+      });
+      expect(t.rows[0].failure).toMatch(reason);
+      expect(t.write).not.toHaveBeenCalled();
+      // Staff heard of it the first time.
+      expect(t.alerts).toEqual([]);
+    },
+  );
+
+  it('a crash between the write and the check: compared, and staff are told', async () => {
+    const t = setup({
+      event: live({ hostIds: [HOST, ANN] }),
+      requests: [stuckFor('accepting')],
+    });
+    expect(await acceptVolunteer(t.deps, stuckFor('accepting'), HOST)).toBe(
+      'needs-hand',
+    );
+    expect(t.rows[0].failure).toMatch(/no longer listed/);
+    expect(t.alerts).toHaveLength(1);
+  });
+
+  it('adding them on a retry does not hide a host lost before it', async () => {
+    const t = setup({
+      event: live({ hostIds: [HOST] }),
+      requests: [unfinished()],
+    });
+    expect(await acceptVolunteer(t.deps, unfinished(), HOST)).toBe(
+      'needs-hand',
+    );
+    expect(t.write.mock.calls).toEqual([[EVENT, [HOST, ANN]]]);
+    expect(t.rows[0].failure).toMatch(/no longer listed/);
+    expect(t.rows[0].baseline).toEqual(BEFORE);
+  });
+
+  it.each([
+    ['cancelled', live({ status: 'CANCELLED' })],
+    ['full', live({ hostIds: ['1', '2', '3', '4', '5'] })],
+  ])(
+    'one that stops early (%s) keeps its reason and what to compare with',
+    async (code, event) => {
+      const t = setup({ event, requests: [unfinished()] });
+      expect(await acceptVolunteer(t.deps, unfinished(), HOST)).toBe(code);
+      expect(t.rows[0]).toMatchObject({
+        status: 'needs_hand',
+        failure: 'It broke.',
+        baseline: BEFORE,
+      });
+    },
+  );
+});
+
+describe('acceptAsItIs', () => {
+  it('accepts the event as it is now, without a write', async () => {
+    const t = setup({
+      event: live({ hostIds: [ANN], title: 'New name' }),
+      requests: [unfinished()],
+    });
+    expect(await acceptAsItIs(t.deps, unfinished(), HOST)).toBe('done');
+    expect(t.rows[0]).toMatchObject({
+      status: 'accepted',
+      failure: null,
+      decidedBy: HOST,
+    });
+    expect(t.write).not.toHaveBeenCalled();
+  });
+
+  it('only when Meetup lists the volunteer', async () => {
+    const t = setup({ requests: [unfinished()] });
+    expect(await acceptAsItIs(t.deps, unfinished(), HOST)).toBe('not-listed');
+    expect(t.rows[0]).toEqual(unfinished());
+  });
+
+  it('changes nothing when the event, or whether they may, cannot be read', async () => {
+    const t = setup({ requests: [unfinished()] });
+    t.read.mockImplementation(down);
+    expect(await acceptAsItIs(t.deps, unfinished(), HOST)).toBe('unavailable');
+    t.deps.mayCohost.mockImplementation(down);
+    expect(await acceptAsItIs(t.deps, unfinished(), HOST)).toBe('unavailable');
+    t.deps.mayCohost.mockResolvedValue(false);
+    expect(await acceptAsItIs(t.deps, unfinished(), HOST)).toBe('not-now');
+    expect(t.rows[0]).toEqual(unfinished());
+  });
+
+  it('a request that moved on is stale', async () => {
+    const t = setup({
+      event: live({ hostIds: [ANN] }),
+      requests: [unfinished({ version: 2 })],
+    });
+    expect(await acceptAsItIs(t.deps, unfinished(), HOST)).toBe('stale');
+  });
+});
+
+describe('closeUnfinished', () => {
+  it('not by someone Meetup no longer lists as a host', async () => {
+    const t = setup({
+      event: live({ hostIds: [SECOND] }),
+      requests: [unfinished()],
+    });
+    expect(
+      await closeUnfinished(t.deps, unfinished(), 'declined', HOST, null),
+    ).toBe('not-host');
+    expect(t.rows[0]).toEqual(unfinished());
+  });
+
+  it.each([
+    ['declined', HOST, 'Sorry'],
+    ['withdrawn', ANN, null],
+  ] as const)(
+    '%s when Meetup does not list them',
+    async (status, actor, note: string | null) => {
+      const t = setup({ requests: [unfinished()] });
+      expect(
+        await closeUnfinished(t.deps, unfinished(), status, actor, note),
+      ).toBe('done');
+      expect(t.rows[0]).toMatchObject({ status, decisionNote: note });
+    },
+  );
+
+  it('not while Meetup lists them, or cannot be read', async () => {
+    const t = setup({
+      event: live({ hostIds: [HOST, ANN] }),
+      requests: [unfinished()],
+    });
+    const run = () =>
+      closeUnfinished(t.deps, unfinished(), 'declined', HOST, null);
+    expect(await run()).toBe('still-host');
+    t.read.mockImplementation(down);
+    expect(await run()).toBe('unavailable');
+    expect(t.rows[0]).toEqual(unfinished());
+  });
+
+  it('a Retry that started meanwhile wins', async () => {
+    const t = setup({ requests: [unfinished({ version: 2 })] });
+    expect(
+      await closeUnfinished(t.deps, unfinished(), 'withdrawn', ANN, null),
+    ).toBe('stale');
+  });
+});
+
+describe('removing someone who still needs a hand', () => {
+  const withAnn = live({ hostIds: [SECOND, HOST, ANN] });
+
+  it.each([
+    ['needs a hand', unfinished()],
+    ['is stuck being added', stuckFor('accepting')],
+    ['is stuck being removed', stuckFor('removing')],
+  ])('works when the request %s', async (_what, request) => {
+    const t = setup({ event: withAnn, requests: [request] });
+    expect(await removeCohost(t.deps, request, HOST, 'removed')).toBe('done');
+    expect(t.write.mock.calls).toEqual([[EVENT, [SECOND, HOST]]]);
+    expect(t.rows[0]).toMatchObject({ status: 'removed', baseline: null });
+  });
+
+  it.each(['accepting', 'removing'] as const)(
+    'not while the change is still running: %s',
+    async (status) => {
+      const fresh = ask({ status });
+      const t = setup({ event: withAnn, requests: [fresh] });
+      expect(await removeCohost(t.deps, fresh, HOST, 'removed')).toBe('stale');
+    },
+  );
+
+  it('one that stops early is not called accepted', async () => {
+    const t = setup({ event: withAnn, requests: [unfinished()] });
+    t.read.mockImplementation(down);
+    expect(await removeCohost(t.deps, unfinished(), HOST, 'removed')).toBe(
+      'unavailable',
+    );
+    expect(t.rows[0]).toMatchObject({
+      status: 'needs_hand',
+      failure: 'It broke.',
+      baseline: BEFORE,
+    });
+  });
+
+  it('a second Remove that stops early keeps the reason of the first', async () => {
+    const failed = ask({ status: 'accepted', failure: 'Still listed.' });
+    const t = setup({ event: withAnn, requests: [failed] });
+    t.read.mockImplementation(down);
+    expect(await removeCohost(t.deps, failed, HOST, 'removed')).toBe(
+      'unavailable',
+    );
+    expect(t.rows[0]).toMatchObject({
+      status: 'accepted',
+      failure: 'Still listed.',
+    });
+  });
+
+  it('after a crash: gone, and staff are told if a host was lost too', async () => {
+    const stuck = stuckFor('removing');
+    const t = setup({ event: live({ hostIds: [HOST] }), requests: [stuck] });
+    expect(await removeCohost(t.deps, stuck, HOST, 'removed')).toBe('done');
+    expect(t.rows[0].status).toBe('removed');
+    expect(JSON.stringify(t.alerts)).toContain('no longer listed');
+  });
+});
+
+it('a request given back to waiting has no old answer on it', async () => {
+  const again = stuckFor('accepting', { baseline: null, decisionNote: 'Yes' });
+  const t = setup({
+    event: live({ hostIds: ['1', '2', '3', '4', '5'] }),
+    requests: [again],
+  });
+  expect(await acceptVolunteer(t.deps, again, HOST)).toBe('full');
+  expect(t.rows[0]).toMatchObject({ status: 'pending', decisionNote: null });
 });
 
 describe('cohostWritesFromEnv', () => {

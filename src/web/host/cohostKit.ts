@@ -33,16 +33,19 @@ export interface CohostPageDeps {
       | 'claim'
       | 'finish'
       | 'recordHostChange'
+      | 'saveBaseline'
+      | 'acceptAsIs'
     >
   >;
   /** Changing an event's hosts on Meetup. Its `read` is always fresh. */
-  hosts: Omit<ChangeHostsDeps, 'store' | 'now'>;
+  hosts: Omit<ChangeHostsDeps, 'store' | 'now' | 'mayCohost'>;
   /** Discord messages (tellCohosts); announceNews calls it. */
   tell: (
     news: CohostNews,
-    event: { title: string },
+    event: { id: string; title: string },
     requestId: string,
     toMemberIds: string[],
+    actorId: string,
   ) => Promise<void>;
   /** The group's upcoming events, at most 5 minutes old. */
   upcoming: () => Promise<HostEvent[]>;
@@ -66,6 +69,7 @@ export const COHOST_PATHS = {
   accept: `${HOST_BASE}/cohost/accept`,
   retry: `${HOST_BASE}/cohost/retry`,
   remove: `${HOST_BASE}/cohost/remove`,
+  confirm: `${HOST_BASE}/cohost/confirm`,
   decline: `${HOST_BASE}/cohost/decline`,
 } as const;
 

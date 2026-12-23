@@ -392,15 +392,16 @@ function organizerEventDetails(
  */
 export function productionHostChanges(
   getClient: () => Client | undefined,
-): Pick<ChangeHostsDeps, 'read' | 'write' | 'writesAllowed' | 'alert'> {
+): Pick<ChangeHostsDeps, 'read' | 'writer' | 'writesAllowed' | 'alert'> {
   return {
     read: (eventId) =>
       withOrganizerMeetup(getClient(), async (meetup) =>
         toLiveEvent(await meetup.getEventForHosts(eventId)),
       ),
-    write: async (eventId, hostIds) => {
-      const input = hostsInput(eventId, hostIds);
-      return (await organizerWriter(getClient)).editEvent(input);
+    writer: async () => {
+      const meetup = await organizerWriter(getClient);
+      return async (eventId, hostIds) =>
+        meetup.editEvent(hostsInput(eventId, hostIds));
     },
     writesAllowed: (eventId) => cohostWritesFromEnv(process.env)(eventId),
     alert: alertVia(getClient),
@@ -513,8 +514,13 @@ export function productionAnnouncer(
         get: (oldId) => store.recreationOf(oldId),
       };
     },
-    moveCohosts: async (oldId, newId, by) =>
-      (await PostgresCohostRepository.instance()).moveEvent(oldId, newId, by),
+    moveCohosts: async (oldId, newId, by, hostIds) =>
+      (await PostgresCohostRepository.instance()).moveEvent(
+        oldId,
+        newId,
+        by,
+        hostIds,
+      ),
     announce: (host, event, confirmation) =>
       requestAnnouncement(deps, host, event, { confirmation }),
     alert: alertVia(getClient),

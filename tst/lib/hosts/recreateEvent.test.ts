@@ -291,7 +291,13 @@ describe('recreateAndAnnounce', () => {
     const { deps, run } = setup();
     await run();
     expect(vi.mocked(deps.moveCohosts).mock.calls).toEqual([
-      [OLD.id, '322222222', HOST.meetupMemberId],
+      // The hosts the copy was made with, last.
+      [
+        OLD.id,
+        '322222222',
+        HOST.meetupMemberId,
+        [HOST.meetupMemberId, CO_HOST],
+      ],
     ]);
   });
 

@@ -20,6 +20,7 @@ const ANN = '5001';
 const BEN = '5002';
 const EVENT = '311111111';
 const LONG_AGO = new Date(0);
+const BASELINE = { hostIds: [HOST], title: 'Sample dinner', rsvp: '{}' };
 
 (POSTGRES_AVAILABLE ? describe : describe.skip)(
   'PostgresCohostRepository',
@@ -328,7 +329,7 @@ const LONG_AGO = new Date(0);
         await repo.close(declined.id, 1, 'declined', HOST, null);
         const elsewhere = await created({ eventId: '9' });
 
-        await repo.moveEvent(EVENT, COPY, HOST);
+        await repo.moveEvent(EVENT, COPY, HOST, [HOST, BEN]);
         const after = async () => ({
           openings: await repo.openings([EVENT, COPY]),
           copy: await repo.forEvents([COPY]),
@@ -345,15 +346,20 @@ const LONG_AGO = new Date(0);
             decidedBy: HOST,
             version: (accepted?.version ?? 0) + 1,
           },
+          { id: declined.id, status: 'declined', decidedBy: HOST },
         ]);
-        expect(moved.old.map((r) => r.id)).toEqual([declined.id]);
+        expect(moved.old).toEqual([]);
+        // The host's "no" holds on the copy.
+        expect((await ask({ memberId: '5003', eventId: COPY })).code).toBe(
+          'declined-before',
+        );
         expect((await repo.get(elsewhere.id))?.eventId).toBe('9');
 
-        await repo.moveEvent(EVENT, COPY, HOST);
+        await repo.moveEvent(EVENT, COPY, HOST, [HOST, BEN]);
         expect(await after()).toEqual(moved);
         // A later choice on the copy stays too.
         await repo.setOpening(COPY, 1, 1, HOST);
-        await repo.moveEvent(EVENT, COPY, HOST);
+        await repo.moveEvent(EVENT, COPY, HOST, [HOST, BEN]);
         expect((await repo.openings([COPY])).get(COPY)?.spots).toBe(1);
       });
 
@@ -361,34 +367,57 @@ const LONG_AGO = new Date(0);
         await (
           await publishedWith(2)
         )();
-        await repo.moveEvent(EVENT, COPY, HOST);
+        await repo.moveEvent(EVENT, COPY, HOST, [HOST, BEN]);
         const openings = await repo.openings([EVENT, COPY]);
         expect(openings.get(COPY)?.spots).toBe(2);
         expect(openings.get(EVENT)?.spots).toBe(0);
       });
 
       it('an event never opened leaves nothing behind', async () => {
-        await repo.moveEvent(EVENT, COPY, HOST);
+        await repo.moveEvent(EVENT, COPY, HOST, [HOST, BEN]);
         expect(await repo.openings([EVENT, COPY])).toEqual(new Map());
       });
 
       it('an accept in progress on the old event cannot finish on the copy', async () => {
         const mine = await claimed(await created());
-        await repo.moveEvent(EVENT, COPY, HOST);
+        await repo.moveEvent(EVENT, COPY, HOST, [HOST, BEN]);
         expect(
           await repo.finish(mine.id, mine.version, 'accepted', {}),
         ).toBeUndefined();
         expect(await repo.get(mine.id)).toMatchObject({
           eventId: COPY,
-          status: 'accepting',
+          status: 'needs_hand',
+          failure: expect.stringContaining('recreated') as string,
         });
+        // Nothing holds the copy's place for changes.
+        const other = await created({ memberId: BEN, eventId: COPY });
+        expect((await claimed(other)).status).toBe('accepting');
+      });
+
+      it('a co-host the copy was made without is not accepted there', async () => {
+        const taken = await claimed(await created());
+        await repo.finish(taken.id, taken.version, 'accepted', {});
+        await repo.moveEvent(EVENT, COPY, HOST, [HOST]);
+        expect(await repo.get(taken.id)).toMatchObject({
+          eventId: COPY,
+          status: 'needs_hand',
+          failure: expect.stringContaining('recreated') as string,
+        });
+      });
+
+      it('a change about to be sent for the old event is stopped', async () => {
+        const mine = await claimed(await created());
+        await repo.moveEvent(EVENT, COPY, HOST, [HOST]);
+        expect(await repo.saveBaseline(mine.id, mine.version, BASELINE)).toBe(
+          false,
+        );
       });
 
       it('is all or nothing', async () => {
         await repo.setOpening(EVENT, 2, 0, HOST);
         const request = await created();
         await expect(
-          repo.moveEvent(EVENT, 'not an id', HOST),
+          repo.moveEvent(EVENT, 'not an id', HOST, [HOST]),
         ).rejects.toThrow();
         expect((await repo.openings([EVENT])).get(EVENT)?.spots).toBe(2);
         expect(await repo.get(request.id)).toEqual(request);
@@ -412,11 +441,10 @@ const LONG_AGO = new Date(0);
       expect(
         await repo.claim(mine.id, mine.version, 'accepting', HOST, LONG_AGO),
       ).toBe('stale');
-      const later = new Date(Date.now() + 60_000);
-      // Never as the other kind of write.
       expect(
-        await repo.claim(mine.id, mine.version, 'removing', HOST, later),
+        await repo.claim(mine.id, mine.version, 'removing', HOST, LONG_AGO),
       ).toBe('stale');
+      const later = new Date(Date.now() + 60_000);
       const again = await repo.claim(
         mine.id,
         mine.version,
@@ -489,6 +517,91 @@ const LONG_AGO = new Date(0);
       expect(
         await repo.finish(retry.id, retry.version, 'pending', {}),
       ).toMatchObject({ status: 'pending', decidedBy: null, failure: null });
+    });
+
+    it('lets removing take over a stuck accept, never the other way round', async () => {
+      const later = new Date(Date.now() + 60_000);
+      const mine = await claimed(await created());
+      const removing = await repo.claim(
+        mine.id,
+        mine.version,
+        'removing',
+        HOST,
+        later,
+      );
+      expect(removing).toMatchObject({ status: 'removing' });
+      expect(
+        await repo.claim(mine.id, mine.version + 1, 'accepting', HOST, later),
+      ).toBe('stale');
+    });
+
+    it('keeps what the event was until the change is right, through every retry', async () => {
+      let mine = await claimed(await created());
+      expect(mine.baseline).toBeNull();
+      expect(await repo.saveBaseline(mine.id, 1, BASELINE)).toBe(false);
+      for (let i = 0; i < 2; i += 1) {
+        // eslint-disable-next-line no-await-in-loop -- one try after another
+        await repo.saveBaseline(mine.id, mine.version, BASELINE);
+        // eslint-disable-next-line no-await-in-loop -- see above
+        const failed = await repo.finish(mine.id, mine.version, 'needs_hand', {
+          failure: 'Not listed',
+        });
+        expect(failed?.baseline).toEqual(BASELINE);
+        // eslint-disable-next-line no-await-in-loop -- see above
+        mine = await claimed(failed);
+        expect(mine.baseline).toEqual(BASELINE);
+      }
+      expect(
+        (await repo.finish(mine.id, mine.version, 'accepted', {}))?.baseline,
+      ).toBeNull();
+    });
+
+    it('one that needs a hand can be removed, declined, withdrawn or accepted as it is', async () => {
+      const needsHand = async (memberId: string) => {
+        const mine = await claimed(await created({ memberId }));
+        await repo.saveBaseline(mine.id, mine.version, BASELINE);
+        return repo.finish(mine.id, mine.version, 'needs_hand', {
+          failure: 'Not listed',
+        });
+      };
+      const a = await needsHand(ANN);
+      // Only when asked for: a plain decline is for a waiting request.
+      expect(
+        await repo.close(a.id, a.version, 'declined', HOST, null),
+      ).toBeUndefined();
+      expect(
+        await repo.close(a.id, a.version, 'declined', HOST, 'No', 'needs_hand'),
+      ).toMatchObject({
+        status: 'declined',
+        decidedBy: HOST,
+        failure: null,
+        baseline: null,
+      });
+      const b = await needsHand(BEN);
+      expect(await repo.acceptAsIs(b.id, b.version - 1, HOST)).toBeUndefined();
+      const accepted = await repo.acceptAsIs(b.id, b.version, HOST);
+      expect(accepted).toMatchObject({
+        status: 'accepted',
+        decidedBy: HOST,
+        failure: null,
+        baseline: null,
+      });
+      expect(
+        await repo.acceptAsIs(b.id, accepted.version, HOST),
+      ).toBeUndefined();
+      const c = await claimed(await needsHand('5003'), 'removing');
+      // A removal that stops early leaves it needing a hand.
+      expect(
+        await repo.finish(c.id, c.version, 'needs_hand', { failure: 'Same' }),
+      ).toMatchObject({ status: 'needs_hand', baseline: BASELINE });
+    });
+
+    it('adds the baseline to tables made before it, once', async () => {
+      const request = await created();
+      await pool.query('ALTER TABLE cohost_requests DROP COLUMN baseline');
+      await ensureCohostSchema(pool);
+      await ensureCohostSchema(pool);
+      expect((await repo.get(request.id))?.baseline).toBeNull();
     });
 
     it('refuses finish on an old version, or an end that does not fit', async () => {

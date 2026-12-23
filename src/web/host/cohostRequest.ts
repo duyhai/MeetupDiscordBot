@@ -1,6 +1,6 @@
 import { Response } from 'express';
 
-import { STUCK_CLAIM_MS } from '../../lib/hostingPath/changeHosts.js';
+import { isStuck } from '../../lib/hostingPath/changeHosts.js';
 import {
   COHOST_TEXT_MAX,
   hasLapsed,
@@ -133,8 +133,15 @@ export async function loadRequest(
 export function statusOf(
   request: CohostRequest,
   lapsed: boolean,
+  stuck: boolean,
   own = false,
 ): { badge: SafeHtml; text: string } {
+  if (stuck) {
+    return {
+      badge: html`<span class="badge attn">Did not finish</span>`,
+      text: 'The change on Meetup did not finish. A host can try it again.',
+    };
+  }
   const theyAre = own ? 'You are' : 'The volunteer is';
   if (lapsed || request.status === 'lapsed') {
     return {
@@ -163,7 +170,7 @@ export function statusOf(
         badge: own
           ? html`<span class="badge info">Accepted</span>`
           : html`<span class="badge attn">Needs a hand</span>`,
-        text: 'A host said yes. The co-host still has to be added on Meetup.',
+        text: 'A host said yes, but the change on Meetup still has to be checked.',
       };
     case 'declined':
       return {
@@ -215,11 +222,14 @@ function eventLine({ event, eventsRead }: LoadedRequest): SafeHtml {
       </p>`;
 }
 
-/** Text refused for its length, given back in its own form. */
-interface RefusedText {
+/** Text given back in its own form, when nothing was done with it. */
+interface GivenBack {
+  /** Refused for its length. */
   comment?: string;
-  /** The host's note, for Accept and Decline. */
+  /** The host's note, for Accept and Decline. Refused for its length. */
   note?: string;
+  /** The host's note, when accepting could not go ahead. */
+  keptNote?: string;
 }
 
 /** What every form on this page sends besides its own fields. */
@@ -233,7 +243,7 @@ function answerForm(
   request: CohostRequest,
   csrfToken: string,
   canAccept: boolean,
-  refused: string | undefined,
+  given: GivenBack,
 ): SafeHtml {
   const decline = localUrl(COHOST_PATHS.decline);
   return html`${
@@ -248,8 +258,8 @@ function answerForm(
       <label class="field"
         >Note for the volunteer (optional)
         <textarea name="note" rows="2" maxlength="${COHOST_TEXT_MAX}">
-${refused ?? ''}</textarea>
-        ${refused === undefined ? '' : TOO_LONG}
+${given.note ?? given.keptNote ?? ''}</textarea>
+        ${given.note === undefined ? '' : TOO_LONG}
       </label>
       ${
         canAccept
@@ -284,7 +294,7 @@ function actionFor(
   deps: CohostPageDeps,
   { request, viewer, event, eventsRead, lapsed }: LoadedRequest,
   csrfToken: string,
-  refusedNote: string | undefined,
+  given: GivenBack,
 ): SafeHtml | '' {
   const { status } = request;
   if (viewer === 'leader' || lapsed) {
@@ -302,7 +312,7 @@ function actionFor(
           request,
           csrfToken,
           deps.hosts.writesAllowed(request.eventId),
-          refusedNote,
+          given,
         );
   }
   const now = deps.now().getTime();
@@ -310,31 +320,62 @@ function actionFor(
   if (over) {
     return '';
   }
-  // A change that lost its process may be tried again by its own button.
-  const stuck = now - request.updatedAt.getTime() > STUCK_CLAIM_MS;
-  const canRetry = status === 'needs_hand' || (status === 'accepting' && stuck);
-  const canLeave = status === 'accepted' || (status === 'removing' && stuck);
+  // A change that lost its process may be tried again.
+  const stuck = isStuck(request, deps.now());
+  const unfinished = status === 'needs_hand';
+  const canLeave = status === 'accepted' || unfinished || stuck;
+  const allowed = deps.hosts.writesAllowed(request.eventId);
   const button = (action: ChangeAction, to: string, label: string) => {
-    if (deps.hosts.writesAllowed(request.eventId)) {
+    if (allowed) {
       return buttonForm(to, label, request, csrfToken);
     }
     return html`<p class="muted">${notEnabled(action)}</p>`;
   };
+  if (!canLeave) {
+    return '';
+  }
   if (viewer === 'volunteer') {
-    return canLeave
-      ? button('step-down', COHOST_PATHS.stepDown, 'Step down')
-      : '';
+    const stepDown = button('step-down', COHOST_PATHS.stepDown, 'Step down');
+    return unfinished
+      ? html`<p>
+            Changed your mind? Withdraw if Meetup does not list you as a host
+            yet. If it does, step down.
+          </p>
+          ${buttonForm(
+            COHOST_PATHS.withdraw,
+            'Withdraw my request',
+            request,
+            csrfToken,
+          )}
+          ${stepDown}`
+      : stepDown;
   }
-  if (canRetry) {
-    return html`<p>
-        Add them as a host of the event on Meetup yourself, then press Retry. It
-        checks Meetup and won't add them twice.
+  const remove = button('remove', COHOST_PATHS.remove, 'Remove as co-host');
+  const retry = html`<p>
+      Look at the event on Meetup first. Retry adds them if they are missing,
+      and checks the event again. It won't add them twice.
+    </p>
+    ${button('retry', COHOST_PATHS.retry, 'Retry')}`;
+  if (unfinished) {
+    return html`${retry}
+      <p>
+        If Meetup lists them and the event is right as it is now, you can accept
+        it without another try.
       </p>
-      ${button('retry', COHOST_PATHS.retry, 'Retry')}`;
+      ${buttonForm(
+        COHOST_PATHS.confirm,
+        "I've checked the event on Meetup",
+        request,
+        csrfToken,
+      )}
+      <p>
+        If they should not co-host, remove them. If Meetup does not list them,
+        you can decline instead.
+      </p>
+      ${allowed ? remove : ''}
+      ${buttonForm(COHOST_PATHS.decline, 'Decline', request, csrfToken)}`;
   }
-  return canLeave
-    ? button('remove', COHOST_PATHS.remove, 'Remove as co-host')
-    : '';
+  return status === 'accepting' ? html`${retry} ${remove}` : remove;
 }
 
 function commentsCard(
@@ -387,7 +428,7 @@ export async function requestPage(
   loaded: LoadedRequest,
   res: Response,
   result: unknown,
-  refused: RefusedText = {},
+  given: GivenBack = {},
 ): Promise<void> {
   const { session } = hostLocals(res);
   const { request, viewer, lapsed } = loaded;
@@ -432,7 +473,18 @@ export async function requestPage(
       <li>Events hosted: ${shown(hosted)}</li>
     </ul>`;
   }
-  const status = statusOf(request, lapsed, viewer === 'volunteer');
+  const status = statusOf(
+    request,
+    lapsed,
+    isStuck(request, deps.now()),
+    viewer === 'volunteer',
+  );
+  let code = 200;
+  if (given.comment !== undefined || given.note !== undefined) {
+    code = 422;
+  } else if (given.keptNote !== undefined) {
+    code = 409;
+  }
   // A failed step-down is the volunteer's to know; a failed accept is the hosts'.
   const failure =
     viewer !== 'volunteer' || request.status === 'accepted'
@@ -440,8 +492,7 @@ export async function requestPage(
       : null;
   hostPage(res, {
     title: 'Co-host request',
-    status:
-      refused.comment === undefined && refused.note === undefined ? 200 : 422,
+    status: code,
     body: html`<div class="card">
         <h1>
           ${
@@ -468,9 +519,9 @@ export async function requestPage(
                 <p class="desc-text">${memberText(request.decisionNote)}</p>`
             : ''
         }
-        ${actionFor(deps, loaded, session.csrfToken, refused.note)}
+        ${actionFor(deps, loaded, session.csrfToken, given)}
         <p><a href="${localUrl(HOST_BASE)}">Back to home</a></p>
       </div>
-      ${commentsCard(request, comments, session.csrfToken, refused.comment)}`,
+      ${commentsCard(request, comments, session.csrfToken, given.comment)}`,
   });
 }

@@ -51,6 +51,7 @@ const request = (
   decisionNote: null,
   decidedBy: null,
   failure: null,
+  baseline: null,
   version: 1,
   createdAt: NOW,
   updatedAt: NOW,

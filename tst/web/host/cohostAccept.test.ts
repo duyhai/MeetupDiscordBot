@@ -66,7 +66,7 @@ describe('accepting', () => {
       ...asHost(),
       who: MEMBER,
     });
-    for (const path of ['accept', 'retry', 'remove']) {
+    for (const path of ['accept', 'retry', 'confirm', 'remove']) {
       expect((await post(`/cohost/${path}`, FORM)).status).toBe(403);
     }
     expect(hosts.read).not.toHaveBeenCalled();
@@ -91,6 +91,8 @@ describe('accepting', () => {
     for (const [path, status] of [
       ['accept', 'pending'],
       ['retry', 'needs_hand'],
+      ['confirm', 'needs_hand'],
+      ['decline', 'needs_hand'],
       ['remove', 'accepted'],
     ] as const) {
       const { post, hosts, live, store } = await cohostApp(asHost({ status }));
@@ -193,7 +195,7 @@ describe('needs a hand', () => {
     const text = squash(page.text);
     expect(text).toContain('Needs a hand');
     expect(text).toContain(failed.failure);
-    expect(text).toContain('Add them as a host');
+    expect(text).toContain("won't add them twice");
     expect(page.text).toContain('action="/host/cohost/retry"');
     expect(page.text).not.toContain('/host/cohost/accept');
     live.set('1', { ...live.get('1'), hostIds: [ME, ANN] });
@@ -206,7 +208,7 @@ describe('needs a hand', () => {
     const { follow, hosts, rows } = await cohostApp(asHost());
     hosts.write.mockRejectedValue(new Error('no'));
     const text = squash((await follow('/cohost/accept', FORM)).text);
-    expect(text).toContain('press Retry');
+    expect(text).toContain('could not confirm');
     expect(rows[0].status).toBe('needs_hand');
     expect(hosts.alert).toHaveBeenCalledTimes(1);
   });
@@ -246,6 +248,164 @@ describe('needs a hand', () => {
     expect(text).toContain('/host/path/cohost/request?id=7');
     expect(squash(text)).toContain('Needs a hand');
   });
+});
+
+describe('someone who may not co-host now', () => {
+  const NEUTRAL =
+    "The site can't add this person as a co-host right now. Ask the 1.5 Leadership Team.";
+
+  it.each([
+    ['accept', { status: 'pending' as const }],
+    ['retry', { status: 'needs_hand' as const, failure: 'It broke.' }],
+    ['confirm', { status: 'needs_hand' as const, failure: 'It broke.' }],
+  ])(
+    '%s says one neutral sentence, and the reason is nowhere',
+    async (path, over) => {
+      const texts: string[] = [];
+      for (const facts of [{ suspended: true }, { banned: true }]) {
+        const t = await cohostApp({ ...asHost(over), facts });
+        const res = await t.follow(`/cohost/${path}`, FORM);
+        const text = squash(res.text);
+        expect(text).toContain(NEUTRAL);
+        expect(text).not.toMatch(/suspen|ban(ned)?\b/i);
+        texts.push(text);
+        expect(t.store.claim).not.toHaveBeenCalled();
+        expect(t.rows[0]).toEqual(cohostRequest(over));
+        expect(t.hosts.write).not.toHaveBeenCalled();
+        expect(t.hosts.alert).not.toHaveBeenCalled();
+        expect(t.tell).not.toHaveBeenCalled();
+        expect(squash((await t.get(PAGE)).text)).not.toMatch(/suspen|banned/i);
+      }
+      expect(texts[0]).toBe(texts[1]);
+    },
+  );
+
+  it('when that cannot be read nothing is claimed', async () => {
+    for (const facts of [{ suspended: undefined }, { banned: undefined }]) {
+      const { follow, store } = await cohostApp({ ...asHost(), facts });
+      const res = await follow('/cohost/accept', FORM);
+      expect(squash(res.text)).toContain("can't be checked right now");
+      expect(store.claim).not.toHaveBeenCalled();
+    }
+  });
+
+  it('can still be removed, and step down', async () => {
+    const facts = { suspended: true, banned: true };
+    const host = await cohostApp({
+      ...asHost({ status: 'needs_hand', failure: 'It broke.' }),
+      facts,
+    });
+    host.live.set('1', { ...host.live.get('1'), hostIds: [ME, ANN] });
+    await host.follow('/cohost/remove', FORM);
+    expect(host.rows[0].status).toBe('removed');
+    const own = await cohostApp({ ...asCohost(), facts });
+    await own.follow('/path/cohost/step-down', FORM);
+    expect(own.rows[0].status).toBe('stepped_down');
+  });
+});
+
+describe('an accept that cannot go ahead', () => {
+  it('keeps the note in the form', async () => {
+    const { post, live, rows } = await cohostApp(asHost());
+    live.set('1', { ...live.get('1'), hostIds: [ME, '1', '2', '3', '4'] });
+    const res = await post('/cohost/accept', { ...FORM, note: 'See <you>!' });
+    expect(res.status).toBe(409);
+    expect(squash(res.text)).toContain('already has 5 hosts');
+    expect(res.text).toMatch(/<textarea name="note"[^>]*>\s*See &lt;you&gt;!</);
+    expect(res.text).not.toContain('Please use up to');
+    // The form is for the request as it is now, so it can be sent again.
+    expect(res.text).toContain(`name="version" value="${rows[0].version}"`);
+    expect(rows[0]).toMatchObject({ status: 'pending', decisionNote: null });
+  });
+});
+
+describe('ways out of needs a hand', () => {
+  const failed = { status: 'needs_hand' as const, failure: 'It broke.' };
+  const list = (t: Awaited<ReturnType<typeof cohostApp>>, ids: string[]) =>
+    t.live.set('1', { ...t.live.get('1'), hostIds: ids });
+
+  it('a host who checked the event can accept it as it is', async () => {
+    const t = await cohostApp(asHost(failed));
+    const page = await t.get(PAGE);
+    expect(squash(page.text)).toContain("I've checked the event on Meetup");
+    expect(page.text).toContain('action="/host/cohost/confirm"');
+    expect(squash((await t.follow('/cohost/confirm', FORM)).text)).toContain(
+      'Meetup does not list them',
+    );
+    expect(t.rows[0].status).toBe('needs_hand');
+    list(t, [ME, ANN]);
+    await t.follow('/cohost/confirm', FORM);
+    expect(t.rows[0]).toMatchObject({ status: 'accepted', failure: null });
+    expect(t.hosts.write).not.toHaveBeenCalled();
+  });
+
+  it('a host can decline while Meetup does not list them', async () => {
+    const t = await cohostApp(asHost(failed));
+    expect((await t.get(PAGE)).text).toContain('action="/host/cohost/decline"');
+    list(t, [ME, ANN]);
+    expect(squash((await t.follow('/cohost/decline', FORM)).text)).toContain(
+      'Use Retry or Remove',
+    );
+    t.hosts.read.mockRejectedValueOnce(new Error('down'));
+    expect(squash((await t.follow('/cohost/decline', FORM)).text)).toContain(
+      "can't be checked right now",
+    );
+    t.hosts.read.mockReturnValueOnce(new Promise(() => {}));
+    expect(squash((await t.follow('/cohost/decline', FORM)).text)).toContain(
+      "can't be checked right now",
+    );
+    expect(t.rows[0].status).toBe('needs_hand');
+    list(t, [ME]);
+    await t.follow('/cohost/decline', FORM);
+    expect(t.rows[0].status).toBe('declined');
+  });
+
+  it('the volunteer can withdraw while Meetup does not list them, else step down', async () => {
+    const t = await cohostApp({
+      ...asCohost(failed),
+      requests: [cohostRequest({ ...failed, meetupMemberId: ME })],
+    });
+    const page = await t.get(PAGE);
+    expect(page.text).toContain('action="/host/path/cohost/withdraw"');
+    expect(page.text).toContain('action="/host/path/cohost/step-down"');
+    expect(
+      squash((await t.follow('/path/cohost/withdraw', FORM)).text),
+    ).toContain('Use Step down');
+    expect(t.rows[0].status).toBe('needs_hand');
+    list(t, ['900']);
+    await t.follow('/path/cohost/withdraw', FORM);
+    expect(t.rows[0].status).toBe('withdrawn');
+  });
+
+  it('works while changes on Meetup are off', async () => {
+    const t = await cohostApp(asHost(failed));
+    t.hosts.writesAllowed.mockReturnValue(false);
+    const page = await t.get(PAGE);
+    expect(page.text).not.toContain('action="/host/cohost/retry"');
+    expect(page.text).toContain('action="/host/cohost/decline"');
+    await t.follow('/cohost/decline', FORM);
+    expect(t.rows[0].status).toBe('declined');
+  });
+});
+
+describe('a change that lost its process', () => {
+  it.each(['accepting', 'removing'] as const)(
+    '%s is on Home for the hosts after 10 minutes, with a way to try again',
+    async (status) => {
+      const link = '/host/path/cohost/request?id=7';
+      const running = await cohostApp(asHost({ status }));
+      expect((await running.get('')).text).not.toContain(link);
+      const stuck = await cohostApp(asHost({ status, updatedAt: STUCK }));
+      const home = await stuck.get('');
+      expect(home.text).toContain(link);
+      expect(squash(home.text)).toContain('Did not finish');
+      const page = await stuck.get(PAGE);
+      expect(squash(page.text)).toContain('Did not finish');
+      expect(page.text).toContain('action="/host/cohost/remove"');
+      await stuck.follow('/cohost/remove', FORM);
+      expect(stuck.rows[0].status).toBe('removed');
+    },
+  );
 });
 
 describe('stepping down and removing', () => {
@@ -333,9 +493,11 @@ it('every outcome has its own sentence, for every button', async () => {
     cancelled: true,
     unavailable: true,
     'not-enabled': true,
+    'not-now': true,
+    'not-listed': true,
     slow: true,
   };
-  for (const action of ['accept', 'retry', 'remove', 'step-down']) {
+  for (const action of ['accept', 'retry', 'confirm', 'remove', 'step-down']) {
     const said = new Set<string>();
     for (const code of Object.keys(codes)) {
       const { text } = await get(`${PAGE}&result=${action}-${code}`);

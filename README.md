@@ -113,6 +113,8 @@ on Meetup, when a host accepts or removes a co-host or one steps down:
 - `all`: every event.
 
 It is read on every change, so taking it away stops the next one.
+Declining, and accepting an event as it already is on Meetup, send nothing and
+work either way.
 
 ### Identity monitoring
 

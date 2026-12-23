@@ -3,15 +3,14 @@ import { Logger } from 'tslog';
 
 import {
   ChangeCode,
+  acceptAsItIs,
   acceptVolunteer,
+  closeUnfinished,
   removeCohost,
 } from '../../lib/hostingPath/changeHosts.js';
 import type { CohostNews } from '../../lib/hostingPath/cohostMessages.js';
 import type { LiveEvent } from '../../lib/hostingPath/liveEvent.js';
-import type {
-  CohostRequest,
-  CohostStatus,
-} from '../../lib/repositories/postgresCohostRepository.js';
+import type { CohostStatus } from '../../lib/repositories/postgresCohostRepository.js';
 import { html } from '../html.js';
 import {
   CohostPageDeps,
@@ -21,7 +20,7 @@ import {
   storeUnavailable,
   tooLong,
 } from './cohostKit.js';
-import { loadRequest, requestPage } from './cohostRequest.js';
+import { LoadedRequest, loadRequest, requestPage } from './cohostRequest.js';
 import type { ChangeAction } from './cohostResults.js';
 import { announceNews } from './cohostTell.js';
 import { hostPage } from './hostPageKit.js';
@@ -52,6 +51,81 @@ const notYourEvent = (res: Response) =>
     </div>`,
   });
 
+/**
+ * The page stops waiting here, inside Heroku's 30 s, with room for the reads
+ * before it. The change goes on, and the request shows how it ended.
+ */
+const CHANGE_DEADLINE_MS = 20_000;
+
+/** A fresh read of the event that rejects before Heroku's 30 s are over. */
+async function readInTime(
+  deps: CohostPageDeps,
+  eventId: string,
+): Promise<LiveEvent | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('Meetup took too long'));
+    }, deps.deadlineMs ?? CHANGE_DEADLINE_MS);
+  });
+  try {
+    return await Promise.race([deps.hosts.read(eventId), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Ends a request as declined or withdrawn. One that needs a hand only after
+ * a fresh read of the event: the volunteer may be a host on Meetup already,
+ * and the person answering may not be one any more.
+ */
+async function close(
+  deps: CohostPageDeps,
+  { request: seen, event }: LoadedRequest,
+  body: unknown,
+  res: Response,
+  to: 'declined' | 'withdrawn',
+  actor: string,
+  note: string | null,
+): Promise<void> {
+  const request = { ...seen, version: versionIn(body) };
+  let result: string;
+  try {
+    const store = await deps.store();
+    if (request.status === 'needs_hand') {
+      const code = await closeUnfinished(
+        { store, read: (id) => readInTime(deps, id) },
+        request,
+        to,
+        actor,
+        note,
+      );
+      if (code === 'not-host') {
+        notYourEvent(res);
+        return;
+      }
+      result = {
+        done: to,
+        stale: 'answered',
+        unavailable: 'close-unavailable',
+        'still-host': `${to === 'declined' ? 'decline' : 'withdraw'}-still-host`,
+      }[code];
+    } else {
+      result = (await store.close(request.id, request.version, to, actor, note))
+        ? to
+        : 'answered';
+    }
+  } catch (error: unknown) {
+    storeUnavailable(res, error);
+    return;
+  }
+  if (result === to) {
+    announceNews(deps, to, request, event, actor);
+  }
+  toRequest(res, request.id, result);
+}
+
 export async function decline(
   deps: CohostPageDeps,
   body: unknown,
@@ -72,60 +146,58 @@ export async function decline(
     return;
   }
   const note = plainText(field(body, 'note'));
-  if (request.status === 'pending' && tooLong(note)) {
+  if (['pending', 'needs_hand'].includes(request.status) && tooLong(note)) {
     await requestPage(deps, loaded, res, undefined, { note });
     return;
   }
-  let closed: CohostRequest | undefined;
-  try {
-    closed = await (
-      await deps.store()
-    ).close(
-      request.id,
-      versionIn(body),
-      'declined',
-      hostLocals(res).session.userId,
-      note || null,
-    );
-  } catch (error: unknown) {
-    storeUnavailable(res, error);
-    return;
-  }
-  if (closed) {
-    announceNews(
-      deps,
-      'declined',
-      request,
-      loaded.event,
-      hostLocals(res).session.userId,
-    );
-  }
-  toRequest(res, request.id, closed ? 'declined' : 'answered');
+  const actor = hostLocals(res).session.userId;
+  await close(deps, loaded, body, res, 'declined', actor, note || null);
 }
-
-/**
- * The page stops waiting here, inside Heroku's 30 s, with room for the reads
- * before it. The change goes on, and the request shows how it ended.
- */
-const CHANGE_DEADLINE_MS = 20_000;
 
 /** The states each button is for; the store's claim checks again. */
 const STARTS_FROM: Record<ChangeAction, readonly CohostStatus[]> = {
   accept: ['pending'],
   retry: ['needs_hand', 'accepting'],
-  remove: ['accepted', 'removing'],
-  'step-down': ['accepted', 'removing'],
+  confirm: ['needs_hand'],
+  // 'accepting' only once it is stuck, which the claim checks.
+  remove: ['accepted', 'removing', 'needs_hand', 'accepting'],
+  'step-down': ['accepted', 'removing', 'needs_hand', 'accepting'],
 };
 
 const NEWS: Record<ChangeAction, CohostNews> = {
   accept: 'accepted',
   retry: 'accepted',
+  confirm: 'accepted',
   remove: 'removed',
   'step-down': 'stepped-down',
 };
 
+/** Ends of an accept that saved nothing, the note included. */
+const NOT_ACCEPTED: ReadonlySet<string> = new Set<ChangeCode>([
+  'busy',
+  'stale',
+  'full',
+  'started',
+  'cancelled',
+  'unavailable',
+  'not-enabled',
+  'not-now',
+]);
+
+/** Read afresh. Rejects when it can't be told; the reason goes no further. */
+async function mayCohost(
+  deps: CohostPageDeps,
+  memberId: string,
+): Promise<boolean> {
+  const { suspended, banned } = await deps.facts(memberId, true);
+  if (suspended === undefined || banned === undefined) {
+    throw new Error('standing not readable');
+  }
+  return !suspended && !banned;
+}
+
 /**
- * Accept, Retry, Remove and Step down. The events list behind loadRequest
+ * Accept, Retry, Remove, Step down and accepting as it is. The events list behind loadRequest
  * may be 5 minutes old, so a host is checked again on a fresh read of the
  * event before anything is claimed.
  */
@@ -162,13 +234,15 @@ export async function changeHosts(
   // The version the person saw, so a page from before a change does nothing.
   const request = { ...loaded.request, version: versionIn(body) };
   const change = async (): Promise<ChangeCode | 'not-host'> => {
-    if (!deps.hosts.writesAllowed(request.eventId)) {
+    // Accepting the event as it is sends nothing.
+    if (action !== 'confirm' && !deps.hosts.writesAllowed(request.eventId)) {
       return 'not-enabled';
     }
     const hosts = {
       ...deps.hosts,
       store: await deps.store(),
       now: deps.now,
+      mayCohost: async (memberId: string) => mayCohost(deps, memberId),
     };
     if (action === 'step-down') {
       return removeCohost(hosts, request, actor, 'stepped_down');
@@ -188,6 +262,9 @@ export async function changeHosts(
     }
     if (action === 'remove') {
       return removeCohost(hosts, request, actor, 'removed');
+    }
+    if (action === 'confirm') {
+      return acceptAsItIs(hosts, request, actor);
     }
     return action === 'accept'
       ? acceptVolunteer(hosts, request, actor, note || null)
@@ -219,6 +296,13 @@ export async function changeHosts(
     answered = true;
     if (code === 'not-host') {
       notYourEvent(res);
+    } else if (action === 'accept' && note !== '' && NOT_ACCEPTED.has(code)) {
+      // Nothing happened, so the note goes back into the form.
+      const now = await loadRequest(deps, request.id, res, next);
+      if (now !== undefined) {
+        const result = `${action}-${code}`;
+        await requestPage(deps, now, res, result, { keptNote: note });
+      }
     } else {
       toRequest(res, request.id, `${action}-${code}`);
     }
@@ -244,26 +328,8 @@ export async function withdraw(
     next();
     return;
   }
-  const { id, meetupMemberId } = loaded.request;
-  let closed: CohostRequest | undefined;
-  try {
-    closed = await (
-      await deps.store()
-    ).close(id, versionIn(body), 'withdrawn', meetupMemberId, null);
-  } catch (error: unknown) {
-    storeUnavailable(res, error);
-    return;
-  }
-  if (closed) {
-    announceNews(
-      deps,
-      'withdrawn',
-      loaded.request,
-      loaded.event,
-      meetupMemberId,
-    );
-  }
-  toRequest(res, id, closed ? 'withdrawn' : 'answered');
+  const { meetupMemberId } = loaded.request;
+  await close(deps, loaded, body, res, 'withdrawn', meetupMemberId, null);
 }
 
 export async function comment(

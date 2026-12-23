@@ -1,7 +1,8 @@
 import type { ChangeCode } from '../../lib/hostingPath/changeHosts.js';
 
-/** The buttons that change an event's hosts on Meetup. */
-export type ChangeAction = 'accept' | 'retry' | 'remove' | 'step-down';
+/** The buttons that change an event's hosts on Meetup, or accept them as they are. */
+export type ChangeAction =
+  'accept' | 'retry' | 'confirm' | 'remove' | 'step-down';
 
 /** `slow`: the page stopped waiting; the change goes on without it. */
 export type ChangeResult = ChangeCode | 'slow';
@@ -31,6 +32,13 @@ const COMMON = {
   full: no(
     'Nothing was changed. The event has no co-host spot left, or already has 5 hosts.',
   ),
+  // Never why: hosts may not know about suspensions and bans.
+  'not-now': no(
+    "The site can't add this person as a co-host right now. Ask the 1.5 Leadership Team.",
+  ),
+  'not-listed': no(
+    'Nothing was changed. Meetup does not list them as a host of the event. Use Retry to add them.',
+  ),
   slow: no(
     'This is taking longer than usual. Open this page again in a minute to see how it went.',
   ),
@@ -40,7 +48,7 @@ const ADD: Record<ChangeResult, Result> = {
   ...COMMON,
   done: yes('Done. They are now a co-host on Meetup.'),
   'needs-hand': no(
-    'We could not confirm this on Meetup. Add them as a host of the event on Meetup yourself, then press Retry.',
+    'We could not confirm that this went well on Meetup. Look at the event there, then use the buttons below.',
   ),
   'not-enabled': no("Accepting isn't switched on for this event yet."),
 };
@@ -49,6 +57,7 @@ const ADD: Record<ChangeResult, Result> = {
 const CHANGE_RESULTS: Record<ChangeAction, Record<ChangeResult, Result>> = {
   accept: ADD,
   retry: ADD,
+  confirm: ADD,
   remove: {
     ...COMMON,
     done: yes('Done. They are no longer a co-host on Meetup.'),
@@ -84,6 +93,19 @@ export const REQUEST_RESULTS: ReadonlyMap<string, Result> = new Map([
   [
     'answered',
     no('This request was already answered or withdrawn, so nothing changed.'),
+  ],
+  ['close-unavailable', COMMON.unavailable],
+  [
+    'decline-still-host',
+    no(
+      'Nothing was changed. Meetup lists them as a host of the event. Use Retry or Remove.',
+    ),
+  ],
+  [
+    'withdraw-still-host',
+    no(
+      'Nothing was changed. Meetup lists you as a host of the event. Use Step down.',
+    ),
   ],
   ['closed', no('This request is closed, so nothing changed.')],
   ['empty', no('Nothing was added. Write something first.')],
