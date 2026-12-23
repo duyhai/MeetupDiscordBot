@@ -1,0 +1,393 @@
+import { JSDOM } from 'jsdom';
+import { describe, expect, it } from 'vitest';
+
+import { ACCOUNT_MENU_SCRIPT, accountMenu } from '../../src/web/accountMenu.js';
+import { hostLayout } from '../../src/web/host/hostLayout.js';
+import { html, localUrl } from '../../src/web/html.js';
+import { STYLE, layout } from '../../src/web/pages.js';
+
+const NONCE = 'bm9uY2U=';
+const body = html`<p>x</p>`;
+const menuOf = (page: string) =>
+  /<details class="acct(?: here)?" data-acct>[\s\S]*?<\/details>/.exec(
+    page,
+  )?.[0] ?? '';
+const navOf = (page: string) =>
+  (/<nav class="site"[\s\S]*?<\/nav>/.exec(page)?.[0] ?? '').replace(
+    /<svg[\s\S]*?<\/svg>/g,
+    '',
+  );
+const labels = (fragment: string) =>
+  [...fragment.matchAll(/<a [^>]*>\s*([^<]+?)\s*<\/a\s*>/g)].map((m) => m[1]);
+
+const host = (
+  user: Partial<NonNullable<Parameters<typeof hostLayout>[0]['user']>> = {},
+  showPath = true,
+) =>
+  hostLayout({
+    title: 'T',
+    nonce: NONCE,
+    user: { username: 'Sam Sample', csrfToken: 'tok', role: 'host', ...user },
+    current: 'home',
+    showPath,
+    body,
+  });
+
+describe('the account menu', () => {
+  const render = (username: string) =>
+    accountMenu({
+      username,
+      badges: '',
+      links: [{ href: localUrl('/host'), label: 'Host dashboard' }],
+      logoutAction: localUrl('/dashboard/logout'),
+      csrfToken: 'tok',
+    }).value;
+
+  it('is a closed <details>, so it works with no script', () => {
+    const menu = render('Sam Sample');
+    expect(menu).toMatch(/^<details class="acct" data-acct>/);
+    expect(menu).not.toMatch(/<details[^>]*\sopen/);
+  });
+
+  it('shows the first name and its initial on the button, the full name inside', () => {
+    const menu = render('sam the Sample');
+    expect(menu).toContain('<span class="avatar" aria-hidden="true">S</span>');
+    expect(menu).toContain(
+      '<span class="name" aria-hidden="true"><bdi>sam</bdi></span>',
+    );
+    expect(menu).toContain('aria-label="Account menu for sam the Sample"');
+    expect(menu).toContain('<strong><bdi>sam the Sample</bdi></strong>');
+  });
+
+  it('escapes the name everywhere it appears', () => {
+    const menu = render('<b>x</b> "y"');
+    expect(menu).not.toContain('<b>x</b>');
+    expect(menu).toContain('&lt;b&gt;x&lt;/b&gt;');
+  });
+
+  it('a name with no letters still gets a button', () => {
+    expect(render('   ')).toContain('aria-hidden="true">?</span>');
+    expect(render('🙂 Sample')).toContain('aria-hidden="true">🙂</span>');
+  });
+
+  it('signs out by POST to the site it is on, with the CSRF token', () => {
+    const menu = render('Sam');
+    expect(menu).toMatch(
+      // eslint-disable-next-line @stylistic/max-len -- one pattern, one line
+      /<form method="post" action="\/dashboard\/logout">\s*<input type="hidden" name="_csrf" value="tok" \/>\s*<button type="submit" class="item">Sign out<\/button>/,
+    );
+  });
+
+  it('holds the theme and style controls, hidden until the theme script runs', () => {
+    const menu = render('Sam');
+    expect(menu).toMatch(/data-theme-toggle\s+hidden/);
+    expect(menu).toMatch(/data-palette-pick\s+hidden/);
+    expect(STYLE.value).toContain(
+      '.acct-menu .prefs:has(>.theme-toggle[hidden]){display:none}',
+    );
+  });
+
+  it('the script only closes the menu; it never opens it or reads anything', () => {
+    const script = ACCOUNT_MENU_SCRIPT.value;
+    expect(script).toContain('details[data-acct]');
+    expect(script).not.toMatch(/open=true|fetch\(|localStorage|innerHTML/);
+    expect(script.match(/d\.open=false/g)).toHaveLength(4);
+  });
+});
+
+describe('the host site header', () => {
+  it('a host gets five pages on the bar; the rest are in the account menu', () => {
+    const page = host({ staffRoles: ['leadership'] });
+    expect(labels(navOf(page))).toEqual([
+      'Home',
+      'Calendar',
+      'Co-host',
+      'My hosting',
+      'Leaderboard',
+    ]);
+    expect(labels(menuOf(page))).toEqual([
+      'Become a host',
+      'Wrapped',
+      'Staff dashboard',
+    ]);
+  });
+
+  it('a host outside the hosting-path audience has no Co-host or Become a host', () => {
+    const page = host({}, false);
+    expect(labels(navOf(page))).toEqual([
+      'Home',
+      'Calendar',
+      'My hosting',
+      'Leaderboard',
+    ]);
+    expect(labels(menuOf(page))).toEqual(['Wrapped']);
+  });
+
+  it('a member keeps every page they can reach on the bar', () => {
+    const page = host({ role: 'member' });
+    expect(labels(navOf(page))).toEqual([
+      'Home',
+      'Become a host',
+      'Co-host',
+      'Wrapped',
+    ]);
+    expect(labels(menuOf(page))).toEqual([]);
+  });
+
+  it('every bar link has an icon, and the nav sits inside the header', () => {
+    const page = host();
+    const header = page.slice(
+      page.indexOf('<header'),
+      page.indexOf('</header>'),
+    );
+    expect(header).toContain('<header class="site with-nav">');
+    const nav = /<nav class="site"[\s\S]*?<\/nav>/.exec(header)?.[0] ?? '';
+    expect(nav.match(/<a /g)).toHaveLength(5);
+    expect(nav.match(/<svg\s+class="ico"/g)).toHaveLength(5);
+    expect(nav.match(/aria-hidden="true"/g)).toHaveLength(5);
+    expect(page).toContain('<body class="has-bar">');
+  });
+
+  it('signed out: the plain header, the theme buttons in it, no menu and no bar', () => {
+    const page = hostLayout({ title: 'T', nonce: NONCE, body });
+    expect(page).toContain('<header class="site">');
+    expect(page).toContain('<body>');
+    expect(page).not.toContain('data-acct');
+    expect(page).not.toContain('<nav');
+    expect(page).toMatch(/data-theme-toggle\s+hidden/);
+    expect(page).not.toContain(ACCOUNT_MENU_SCRIPT.value);
+  });
+
+  it('the bar moves to the bottom below 800px, and the page leaves room for it', () => {
+    const block =
+      /@media \(max-width:799\.98px\)\{([\s\S]*?)\}\}/.exec(STYLE.value)?.[1] ??
+      '';
+    expect(block).toMatch(
+      /header\.site\.with-nav nav\.site\{position:fixed;left:0;right:0;bottom:0/,
+    );
+    expect(block).toContain('env(safe-area-inset-bottom');
+    expect(block).toMatch(/body\.has-bar main\{padding-bottom:calc\(88px/);
+  });
+});
+
+describe('the staff site header', () => {
+  const page = layout({
+    title: 'T',
+    nonce: NONCE,
+    user: {
+      username: 'Lee Sample',
+      csrfToken: 'tok',
+      staffRoles: ['moderator'],
+    },
+    current: 'home',
+    body,
+  });
+
+  it('has the account menu with the way to the host site, and its own sign-out', () => {
+    const menu = menuOf(page);
+    expect(labels(menu)).toEqual(['Host dashboard']);
+    expect(menu).toContain('action="/dashboard/logout"');
+    expect(menu).toContain('<span class="badge ok">Moderator</span>');
+    expect(page).toContain(
+      `<script nonce="${NONCE}">${ACCOUNT_MENU_SCRIPT.value}</script>`,
+    );
+  });
+
+  it('keeps its own page menu under the header, outside it', () => {
+    const header = page.slice(
+      page.indexOf('<header'),
+      page.indexOf('</header>'),
+    );
+    expect(header).toContain('<header class="site">');
+    expect(header).not.toContain('<nav');
+    expect(page).toContain('<nav class="site"');
+  });
+
+  it('the menu opens with a short fade only when motion is allowed', () => {
+    expect(STYLE.value).toMatch(
+      /@media \(prefers-reduced-motion:no-preference\)\{\.acct\[open\]>\.acct-menu\{animation:acct-in/,
+    );
+  });
+});
+
+describe('review fixes: focus, clipping, print, you are here', () => {
+  const css = STYLE.value;
+
+  it('keyboard focus stops above the bottom bar', () => {
+    const at = css.indexOf('html:has(body.has-bar){scroll-padding-bottom:');
+    expect(at).toBeGreaterThan(-1);
+    expect(css.slice(at)).toMatch(
+      /^html:has\(body\.has-bar\)\{scroll-padding-bottom:calc\(72px \+ env\(safe-area-inset-bottom,0px\)\)\}/,
+    );
+    // Inside the block that makes the bar, so it applies exactly when the bar is fixed.
+    expect(css.slice(css.lastIndexOf('@media', at), at)).toContain(
+      '@media (max-width:799.98px){',
+    );
+  });
+
+  it('below 1000px the account button is the initial alone, so the links are never clipped', () => {
+    expect(css).toContain(
+      '@media (max-width:999.98px){header.site .acct>summary{padding:3px}\n' +
+        'header.site .acct>summary::after,header.site .acct .name{display:none}}',
+    );
+  });
+
+  it('the bar and the account button are not printed', () => {
+    expect(css).toContain(
+      '@media print{header.site.with-nav nav.site,header.site .acct{display:none}body.has-bar main{padding-bottom:0}}',
+    );
+  });
+
+  it.each([
+    ['path', 'Become a host'],
+    ['wrapped', 'Wrapped'],
+  ] as const)(
+    'a host on a page that lives in the menu (%s) is told so, on the link and the button',
+    (current, label) => {
+      const page = hostLayout({
+        title: 'T',
+        nonce: NONCE,
+        user: { username: 'Sam Sample', csrfToken: 'tok', role: 'host' },
+        current,
+        showPath: true,
+        body,
+      });
+      const menu = menuOf(page);
+      expect(menu).toContain('<details class="acct here" data-acct>');
+      expect(menu.match(/aria-current="page"/g)).toHaveLength(1);
+      expect(menu).toMatch(new RegExp(`aria-current="page"\\s*>${label}</a`));
+      expect(navOf(page)).not.toContain('aria-current');
+    },
+  );
+
+  it('on a bar page nothing in the menu is marked', () => {
+    expect(menuOf(host())).toContain('<details class="acct" data-acct>');
+    expect(menuOf(host())).not.toContain('aria-current');
+  });
+});
+
+interface El {
+  open: boolean;
+  focus(): void;
+  querySelector(selector: string): El | null;
+  dispatchEvent(event: object): boolean;
+}
+type EventMaker = new (type: string, init?: object) => object;
+interface Win {
+  eval(code: string): unknown;
+  dispatchEvent(event: object): boolean;
+  document: El & {
+    activeElement: El | null;
+    getElementById(id: string): El | null;
+  };
+  KeyboardEvent: EventMaker;
+  MouseEvent: EventMaker;
+  FocusEvent: EventMaker;
+  Event: EventMaker;
+}
+
+describe('the menu script, run in a page', () => {
+  function page() {
+    const markup = host()
+      .split('<body')[1]
+      .replace(/^[^>]*>/, '')
+      .replace(/<script[\s\S]*?<\/script>/g, '');
+    const dom = new JSDOM(
+      `<body><a id="before" href="#">before</a>${markup}<a id="after" href="#">after</a></body>`,
+      { runScripts: 'outside-only' },
+    );
+    const window = dom.window as Win;
+    window.eval(ACCOUNT_MENU_SCRIPT.value);
+    const doc = window.document;
+    const need = (el: El | null): El => {
+      if (!el) {
+        throw new Error('missing element');
+      }
+      return el;
+    };
+    const details = need(doc.querySelector('details[data-acct]'));
+    const summary = need(details.querySelector('summary'));
+    const inside = need(details.querySelector('.acct-menu a.item'));
+    const who = need(details.querySelector('.who'));
+    const after = need(doc.getElementById('after'));
+    const press = (target: El, key: string) =>
+      target.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key, bubbles: true }),
+      );
+    const click = (target: El) =>
+      target.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    return { window, doc, details, summary, inside, who, after, press, click };
+  }
+
+  it('never opens the menu', () => {
+    const p = page();
+    expect(p.details.open).toBe(false);
+    p.click(p.after);
+    p.press(p.doc, 'Escape');
+    expect(p.details.open).toBe(false);
+  });
+
+  it('a click inside keeps it open; a click outside closes it', () => {
+    const p = page();
+    p.details.open = true;
+    p.click(p.inside);
+    expect(p.details.open).toBe(true);
+    p.click(p.who);
+    expect(p.details.open).toBe(true);
+    p.click(p.after);
+    expect(p.details.open).toBe(false);
+  });
+
+  it('Escape inside closes it and puts focus back on the button', () => {
+    const p = page();
+    p.details.open = true;
+    p.inside.focus();
+    p.press(p.inside, 'Escape');
+    expect(p.details.open).toBe(false);
+    expect(p.doc.activeElement).toBe(p.summary);
+  });
+
+  it('Escape closes it from anywhere, without pulling focus away from where it is', () => {
+    const p = page();
+    p.details.open = true;
+    p.after.focus();
+    p.press(p.after, 'Escape');
+    expect(p.details.open).toBe(false);
+    expect(p.doc.activeElement).toBe(p.after);
+  });
+
+  it('another key does nothing', () => {
+    const p = page();
+    p.details.open = true;
+    p.press(p.inside, 'Enter');
+    expect(p.details.open).toBe(true);
+  });
+
+  it('closes when keyboard focus leaves it, not when it moves within it', () => {
+    const p = page();
+    p.details.open = true;
+    const out = (from: El, to: El | null) =>
+      from.dispatchEvent(
+        new p.window.FocusEvent('focusout', {
+          bubbles: true,
+          relatedTarget: to,
+        }),
+      );
+    out(p.summary, p.inside);
+    expect(p.details.open).toBe(true);
+    // Focus going nowhere (a click on plain page text) is the click handler's job.
+    out(p.inside, null);
+    expect(p.details.open).toBe(true);
+    out(p.inside, p.after);
+    expect(p.details.open).toBe(false);
+  });
+
+  it('closes when the page comes back from the back/forward cache', () => {
+    const p = page();
+    p.details.open = true;
+    const show = new p.window.Event('pageshow');
+    Object.defineProperty(show, 'persisted', { value: true });
+    p.window.dispatchEvent(show);
+    expect(p.details.open).toBe(false);
+  });
+});

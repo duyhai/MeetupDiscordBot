@@ -824,7 +824,8 @@ describe('GET /host/wrapped deeper sections', () => {
       ...quiet,
       stats: { ...quiet.stats, year: 2026 },
     });
-    expect(text).not.toContain('<details');
+    // The header's account menu is a <details> too; the page's own start at <main>.
+    expect(text.slice(text.indexOf('<main'))).not.toContain('<details');
     expect(text).not.toContain('Hosting');
   });
 

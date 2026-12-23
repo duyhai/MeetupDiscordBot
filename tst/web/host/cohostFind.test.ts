@@ -23,11 +23,15 @@ const spots = (eventId: string) => ({ eventId, spots: 1, version: 1 });
 
 /** The top menu's labels in order, the current page's in brackets. */
 const menu = (page: string) => {
-  const nav = /<nav class="site"[\s\S]*?<\/nav>/.exec(page)?.[0] ?? '';
-  return [...nav.matchAll(/<a ([^>]*)>([^<]*)<\/a>/g)].map(([, tag, label]) => {
-    const current = tag.includes('aria-current="page"');
-    return current ? `[${label}]` : label;
-  });
+  const nav = (
+    /<nav class="site"[\s\S]*?<\/nav>/.exec(page)?.[0] ?? ''
+  ).replace(/<svg[\s\S]*?<\/svg>/g, '');
+  return [...nav.matchAll(/<a ([^>]*)>\s*([^<]*?)\s*<\/a\s*>/g)].map(
+    ([, tag, label]) => {
+      const current = tag.includes('aria-current="page"');
+      return current ? `[${label}]` : label;
+    },
+  );
 };
 /** Home's first card, the greeting. */
 const greeting = (page: string) =>
@@ -46,7 +50,9 @@ describe('Co-host in the top menu', () => {
       'Co-host',
       'Wrapped',
     ]);
-    expect(home).toContain('<a href="/host/path/cohost">Co-host</a>');
+    expect(home).toMatch(
+      /<a href="\/host\/path\/cohost"><svg[^]*?<\/svg>Co-host<\/a>/,
+    );
     const here = ['Home', 'Become a host', '[Co-host]', 'Wrapped'];
     expect(menu((await get(LIST)).text)).toEqual(here);
     expect(menu((await get(REQUEST)).text)).toEqual(here);
@@ -60,12 +66,18 @@ describe('Co-host in the top menu', () => {
 
   it('a host in the audience', async () => {
     const { get } = await cohostApp({ who: HOST_ME });
-    expect(menu((await get('')).text).slice(0, 4)).toEqual([
+    // A host's bar holds five pages; Become a host and Wrapped are in the account menu.
+    const home = (await get('')).text;
+    expect(menu(home)).toEqual([
       '[Home]',
-      'Become a host',
-      'Co-host',
       'Calendar',
+      'Co-host',
+      'My hosting',
+      'Leaderboard',
     ]);
+    expect(home).toMatch(
+      /<a class="item" href="\/host\/path">Become a host<\/a>\s*<a class="item" href="\/host\/wrapped">Wrapped<\/a>/,
+    );
   });
 
   it('outside the audience: not there, not even on a request', async () => {

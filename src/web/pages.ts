@@ -9,8 +9,9 @@ import {
 } from '../lib/reports/dashboardPaths.js';
 import { tz } from '../util/timezone.js';
 import { HOST_BASE } from './host/hostSession.js';
-import { SafeHtml, html, localUrl, memberText, staticRaw } from './html.js';
+import { SafeHtml, html, localUrl, staticRaw } from './html.js';
 import { staffBadges } from './roleBadges.js';
+import { ACCOUNT_MENU_SCRIPT, accountMenu } from './accountMenu.js';
 import { siteStyleHref } from './siteStyle.js';
 import { THEME_SCRIPT, themeToggle } from './theme.js';
 import { KIT_SCRIPT, accordionNav, linkButton } from './ui/index.js';
@@ -153,6 +154,71 @@ header.site .account{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s3);align-i
 font-size:var(--t-sm)}
 header.site .roles{display:flex;flex-wrap:wrap;gap:var(--s1)}
 header.site form{margin:0}
+header.site .brand small{font-size:var(--t-sm);font-weight:500;color:var(--muted);margin-left:var(--s1)}
+/* The account button and its menu (accountMenu.ts): a <details>, so it opens with no script. */
+header.site{position:relative;z-index:5}
+.acct{position:relative;margin:0 0 0 auto}
+.acct>summary{display:inline-flex;align-items:center;gap:var(--s2);min-height:40px;padding:3px var(--s3) 3px 3px;
+border:1px solid var(--line);border-radius:var(--radius-pill);background:var(--surface);color:var(--fg);font-weight:600;
+cursor:pointer;list-style:none;white-space:nowrap}
+.acct>summary::-webkit-details-marker{display:none}
+.acct>summary::after{content:"";width:.4em;height:.4em;border:solid currentColor;border-width:0 2px 2px 0;
+transform:translateY(-2px) rotate(45deg)}
+.acct[open]>summary::after{transform:translateY(1px) rotate(-135deg)}
+.acct>summary:hover,.acct[open]>summary{background:var(--raised);border-color:var(--field)}
+.acct .avatar{display:inline-grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--btn);
+color:var(--btn-fg);font-size:var(--t-sm);font-weight:700}
+.acct .name{max-width:10rem;overflow:hidden;text-overflow:ellipsis}
+.acct.here>summary{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.acct-menu .item[aria-current="page"]{color:var(--fg);font-weight:700;background:var(--raised)}
+.acct-menu{position:absolute;right:0;top:calc(100% + var(--s2));z-index:20;width:min(290px,calc(100vw - 2 * var(--s3)));
+padding:var(--s3);background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
+box-shadow:0 12px 32px rgb(29 21 39 / .18);color:var(--fg);font-size:var(--t-base)}
+.acct-menu .who{display:grid;gap:var(--s1);justify-items:start;overflow-wrap:anywhere}
+.acct-menu .who strong{font-size:var(--t-base)}
+.acct-menu .roles{display:flex;flex-wrap:wrap;gap:var(--s1)}
+.acct-menu .sec{border-top:1px solid var(--line);margin-top:var(--s3);padding-top:var(--s2)}
+.acct-menu .prefs{display:grid;grid-template-columns:auto auto;justify-content:space-between;align-items:center;
+gap:var(--s2);font-size:var(--t-sm);color:var(--muted)}
+.acct-menu .prefs:has(>.theme-toggle[hidden]){display:none}
+.acct-menu .palette-pick{grid-column:1/-1;display:flex;justify-content:space-between}
+.acct-menu .palette-pick[hidden]{display:none}
+.acct-menu .item{display:flex;align-items:center;width:100%;min-height:var(--tap);padding:0 var(--s2);border:0;
+border-radius:var(--radius-ctl);background:transparent;color:var(--fg);font:inherit;font-weight:500;
+justify-content:flex-start;
+text-decoration:none;box-shadow:none;cursor:pointer}
+.acct-menu .item:hover{background:var(--raised);color:var(--fg)}
+@media (prefers-reduced-motion:no-preference){.acct[open]>.acct-menu{animation:acct-in .12s ease-out}
+@keyframes acct-in{from{opacity:0;transform:translateY(-4px)}}}
+:root[data-palette] .acct-menu button.item{border:0;box-shadow:none;transform:none}
+.ico{width:24px;height:24px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;
+stroke-linejoin:round}
+/* The host site's pages sit in the header on a computer and in a bar along the bottom on a phone. */
+header.site.with-nav .bar{flex-wrap:nowrap;padding-top:0;padding-bottom:0;min-height:56px;justify-content:flex-start}
+header.site.with-nav .brand{white-space:nowrap}
+header.site.with-nav nav.site{flex:1;min-width:0;align-self:stretch;display:flex;padding:0;border:0;background:transparent}
+header.site.with-nav nav.site::after{content:none}
+header.site.with-nav nav.site .tabs{flex:1;min-width:0;flex-wrap:nowrap;max-width:none;margin:0;padding:0;overflow-x:auto;
+scrollbar-width:none}
+header.site.with-nav nav.site .ico{display:none}
+/* Up to 1000px the account button is the initial alone, so five links always fit beside it. */
+@media (max-width:999.98px){header.site .acct>summary{padding:3px}
+header.site .acct>summary::after,header.site .acct .name{display:none}}
+@media (max-width:899.98px) and (min-width:800px){header.site.with-nav .bar{gap:var(--s2)}
+header.site.with-nav nav.site a{padding:0 var(--s2)}}
+@media (max-width:799.98px){header.site.with-nav .bar{min-height:52px}
+header.site.with-nav nav.site{position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--surface);
+border-top:1px solid var(--line);padding:var(--s1) var(--s1) calc(var(--s1) + env(safe-area-inset-bottom,0px))}
+header.site.with-nav nav.site .tabs{flex:1;gap:0}
+header.site.with-nav nav.site a{flex:1 1 0;min-width:0;flex-direction:column;justify-content:center;gap:2px;
+min-height:52px;padding:var(--s1) 2px;border:0;border-radius:10px;font-size:.6875rem;font-weight:600;line-height:1.2}
+header.site.with-nav nav.site a[aria-current="page"]{color:var(--accent)}
+header.site.with-nav nav.site .ico{display:block}
+body.has-bar main{padding-bottom:calc(88px + env(safe-area-inset-bottom,0px))}
+/* Keyboard focus and in-page links stop above the fixed bar, not under it. */
+html:has(body.has-bar){scroll-padding-bottom:calc(72px + env(safe-area-inset-bottom,0px))}}
+@media (max-width:359.98px){header.site.with-nav nav.site a{font-size:.5625rem;letter-spacing:-.02em;padding-left:0;padding-right:0}}
+@media print{header.site.with-nav nav.site,header.site .acct{display:none}body.has-bar main{padding-bottom:0}}
 .theme-toggle{display:inline-flex;border:1px solid var(--line);border-radius:var(--radius-pill);padding:2px;gap:2px}
 .theme-toggle[hidden]{display:none}
 .theme-toggle button{min-height:32px;padding:0 var(--s3);border:0;border-radius:var(--radius-pill);
@@ -683,11 +749,11 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
 /* ---- Per-palette rules. The default (Night market) ones are scoped to :root:not([data-palette]) so no other
    palette inherits them; each other palette's sit under its data-palette. Tokens above do the colours. ---- */
 /* Night market: lantern glows behind the header, a gradient hairline under it. Static, so nothing to reduce. */
-:root:not([data-palette]) header.site{position:relative;overflow:hidden}
-:root:not([data-palette]) header.site::before{content:"";position:absolute;left:0;right:0;top:-60px;height:180px;
+:root:not([data-palette]) header.site::before{content:"";position:absolute;inset:0;
   pointer-events:none;background:radial-gradient(240px 130px at 6% 30%,var(--glow-a),transparent 70%),
   radial-gradient(280px 130px at 50% 0,var(--glow-b),transparent 70%),
-  radial-gradient(220px 130px at 94% 30%,var(--glow-c),transparent 70%)}
+  radial-gradient(220px 130px at 94% 30%,var(--glow-c),transparent 70%);
+  background-size:100% 180px;background-position:0 -60px;background-repeat:no-repeat}
 :root:not([data-palette]) header.site .bar{position:relative}
 :root:not([data-palette]) header.site::after{height:2px;background:linear-gradient(90deg,var(--rule-a),var(--rule-b) 55%,var(--ok-ink))}
 /* Potluck: hand-drawn feel. Thick outlines, paper-offset shadows, uneven corners, pill buttons and tabs. */
@@ -958,21 +1024,19 @@ export function layout({
   body: SafeHtml;
 }): string {
   const account = user
-    ? html`<div class="account">
-        <span>Signed in as <strong>${memberText(user.username)}</strong></span>
-        ${staffBadges(user.staffRoles)}
-        <a class="button ghost" href="${localUrl(HOST_BASE)}">Host dashboard</a>
-        <form method="post" action="/dashboard/logout">
-          <input type="hidden" name="_csrf" value="${user.csrfToken}" />
-          <button type="submit" class="ghost">Sign out</button>
-        </form>
-      </div>`
-    : '';
+    ? accountMenu({
+        username: user.username,
+        badges: staffBadges(user.staffRoles),
+        links: [{ href: localUrl(HOST_BASE), label: 'Host dashboard' }],
+        logoutAction: localUrl(`${DASHBOARD_BASE}/logout`),
+        csrfToken: user.csrfToken,
+      })
+    : themeToggle();
   const nav = user ? siteNav(current) : '';
   // The UI kit's one script (nav accordion, copy buttons, modals), once on
   // every signed-in page, after the content it wires.
   // prettier-ignore
-  const kit = user ? html`<script nonce="${nonce}">${KIT_SCRIPT}</script>` : '';
+  const kit = user ? html`<script nonce="${nonce}">${KIT_SCRIPT}</script><script nonce="${nonce}">${ACCOUNT_MENU_SCRIPT}</script>` : '';
   // prettier-ignore
   return html`<!doctype html>
 <html lang="en">
@@ -986,7 +1050,7 @@ export function layout({
 </head>
 <body>
 <a class="skip" href="#main">Skip to main content</a>
-<header class="site"><div class="bar"><strong class="brand">1.5 Gen Asians staff dashboard</strong>${themeToggle()}${account}</div></header>
+<header class="site"><div class="bar"><strong class="brand">1.5 Gen Asians <small>staff</small></strong>${account}</div></header>
 ${nav}
 <main id="main" tabindex="-1">${body}</main>
 ${kit}

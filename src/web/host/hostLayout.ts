@@ -1,41 +1,59 @@
 import type { HostTier, StaffRole } from '../../lib/hosts/eligibility.js';
 import { DASHBOARD_BASE } from '../../lib/reports/dashboardPaths.js';
-import { SafeHtml, SafeUrl, html, localUrl, memberText } from '../html.js';
+import { ACCOUNT_MENU_SCRIPT, accountMenu } from '../accountMenu.js';
+import { SafeHtml, SafeUrl, html, localUrl } from '../html.js';
 import { hostBadges } from '../roleBadges.js';
 import { siteStyleHref } from '../siteStyle.js';
+import { icon } from '../ui/icons.js';
 import { THEME_SCRIPT, themeToggle as themeToggleMarkup } from '../theme.js';
 import { CALENDAR_VIEW_SCRIPT } from './hostScripts.js';
 import { HOST_BASE, HostRole } from './hostSession.js';
 
 /** The host site's pages, in order. Links and labels are fixed. */
 const HOST_NAV_ITEMS = [
-  { key: 'home', path: HOST_BASE, label: 'Home', member: true },
+  { key: 'home', path: HOST_BASE, label: 'Home', icon: 'home', member: true },
   {
     key: 'path',
     path: `${HOST_BASE}/path`,
     label: 'Become a host',
+    icon: 'star',
     member: true,
     audience: true,
+    offHostNav: true,
+  },
+  {
+    key: 'calendar',
+    path: `${HOST_BASE}/calendar`,
+    label: 'Calendar',
+    icon: 'calendar',
   },
   {
     key: 'cohost',
     path: `${HOST_BASE}/path/cohost`,
     label: 'Co-host',
+    icon: 'people',
     member: true,
     audience: true,
   },
-  { key: 'calendar', path: `${HOST_BASE}/calendar`, label: 'Calendar' },
-  { key: 'history', path: `${HOST_BASE}/history`, label: 'My history' },
+  {
+    key: 'history',
+    path: `${HOST_BASE}/history`,
+    label: 'My hosting',
+    icon: 'clock',
+  },
   {
     key: 'leaderboard',
     path: `${HOST_BASE}/leaderboard`,
     label: 'Leaderboard',
+    icon: 'trophy',
   },
   {
     key: 'wrapped',
     path: `${HOST_BASE}/wrapped`,
     label: 'Wrapped',
+    icon: 'gift',
     member: true,
+    offHostNav: true,
   },
 ] as const;
 
@@ -45,25 +63,51 @@ export type HostNavKey = (typeof HOST_NAV_ITEMS)[number]['key'];
  * A member (never hosted) sees only the pages they may reach, and Become
  * a host and Co-host show only to the people the hosting-path flag includes.
  */
+function shownTo(role: HostRole, showPath: boolean) {
+  return HOST_NAV_ITEMS.filter(
+    (item) =>
+      (role === 'host' || ('member' in item && item.member)) &&
+      (!('audience' in item) || showPath),
+  );
+}
+
+/** A host's bar holds at most five pages; the rest are in the account menu. */
+const offNav = (item: (typeof HOST_NAV_ITEMS)[number], role: HostRole) =>
+  role === 'host' && 'offHostNav' in item;
+
 function hostNav(
   current: HostNavKey | undefined,
   role: HostRole,
   showPath: boolean,
 ): SafeHtml {
-  const shown = HOST_NAV_ITEMS.filter(
-    (item) =>
-      (role === 'host' || ('member' in item && item.member)) &&
-      (!('audience' in item) || showPath),
-  );
-  const links = shown.map((item) => {
-    const href = localUrl(item.path);
-    return item.key === current
-      ? html`<a href="${href}" aria-current="page">${item.label}</a>`
-      : html`<a href="${href}">${item.label}</a>`;
-  });
+  const links = shownTo(role, showPath)
+    .filter((item) => !offNav(item, role))
+    .map((item) => {
+      const href = localUrl(item.path);
+      return item.key === current
+        ? html`<a href="${href}" aria-current="page"
+            >${icon(item.icon)}${item.label}</a
+          >`
+        : html`<a href="${href}">${icon(item.icon)}${item.label}</a>`;
+    });
   return html`<nav class="site" aria-label="Host pages">
     <div class="tabs">${links}</div>
   </nav>`;
+}
+
+/** The pages a host can reach that are not on the bar, as account-menu links. */
+function menuPages(
+  role: HostRole,
+  showPath: boolean,
+  current: HostNavKey | undefined,
+) {
+  return shownTo(role, showPath)
+    .filter((item) => offNav(item, role))
+    .map((item) => ({
+      href: localUrl(item.path),
+      label: item.label,
+      current: item.key === current,
+    }));
 }
 
 /**
@@ -71,12 +115,10 @@ function hostNav(
  * role. A convenience, never a permission: the dashboard has its own session,
  * sign-in and live role check, and a stale role here opens nothing.
  */
-function leadershipLink(staffRoles: readonly StaffRole[] = []): SafeHtml {
+function leadershipLink(staffRoles: readonly StaffRole[] = []) {
   return staffRoles.includes('leadership')
-    ? html`<a class="button ghost" href="${localUrl(DASHBOARD_BASE)}"
-        >Leadership dashboard</a
-      >`
-    : html``;
+    ? [{ href: localUrl(DASHBOARD_BASE), label: 'Staff dashboard' }]
+    : [];
 }
 
 /**
@@ -117,22 +159,27 @@ export function hostLayout({
   /** Our own stylesheet and script files (the map library), before `script`. */
   assets?: { stylesheets: SafeUrl[]; scripts: SafeUrl[] };
 }): string {
+  const role = user?.role ?? 'host';
   const account = user
-    ? html`<div class="account">
-        <span>Signed in as <strong>${memberText(user.username)}</strong></span>
-        ${hostBadges(user)} ${leadershipLink(user.staffRoles)}
-        <form method="post" action="/host/logout">
-          <input type="hidden" name="_csrf" value="${user.csrfToken}" />
-          <button type="submit" class="ghost">Sign out</button>
-        </form>
-      </div>`
-    : '';
-  const nav = user ? hostNav(current, user.role ?? 'host', showPath) : '';
-  const themeToggle = themeToggleMarkup();
+    ? accountMenu({
+        username: user.username,
+        badges: hostBadges(user),
+        links: [
+          ...menuPages(role, showPath, current),
+          ...leadershipLink(user.staffRoles),
+        ],
+        logoutAction: localUrl(`${HOST_BASE}/logout`),
+        csrfToken: user.csrfToken,
+      })
+    : themeToggleMarkup();
+  const nav = user ? hostNav(current, role, showPath) : '';
+  const headerClass = user ? 'site with-nav' : 'site';
   const pageScripts: readonly SafeHtml[] =
     script === undefined ? [] : Array.isArray(script) ? script : [script];
   // Signed in: links to the calendar carry its remembered view.
-  const scripts = user ? [...pageScripts, CALENDAR_VIEW_SCRIPT] : pageScripts;
+  const scripts = user
+    ? [...pageScripts, CALENDAR_VIEW_SCRIPT, ACCOUNT_MENU_SCRIPT]
+    : pageScripts;
   // prettier-ignore
   const scriptTag = scripts.map((s) => html`<script nonce="${nonce}">${s}</script>`);
   const sheetTags = (assets?.stylesheets ?? []).map(
@@ -152,10 +199,9 @@ export function hostLayout({
 <script nonce="${nonce}">${THEME_SCRIPT}</script>
 ${sheetTags}
 </head>
-<body>
+${user ? html`<body class="has-bar">` : html`<body>`}
 <a class="skip" href="#main">Skip to main content</a>
-<header class="site"><div class="bar"><strong class="brand">1.5 Gen Asians</strong>${themeToggle}${account}</div></header>
-${nav}
+<header class="${headerClass}"><div class="bar"><strong class="brand">1.5 Gen Asians</strong>${nav}${account}</div></header>
 <main id="main" tabindex="-1">${body}</main>
 ${assetScripts}${scriptTag}
 </body>

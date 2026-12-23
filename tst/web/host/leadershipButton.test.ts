@@ -25,7 +25,7 @@ afterEach(closeServers);
 
 /** The header's link to the staff dashboard, wherever its attributes break. */
 const BUTTON =
-  /<a\s+class="button ghost"\s+href="\/dashboard"\s*>\s*Leadership dashboard\s*<\/a\s*>/;
+  /<a\s+class="item"\s+href="\/dashboard"\s*>\s*Staff dashboard\s*<\/a\s*>/;
 const NONCE = 'bm9uY2U=';
 const TEN_MIN = 10 * 60 * 1000;
 
@@ -65,7 +65,7 @@ async function homeOf(resolution: HostResolution) {
   return res.text;
 }
 
-describe('the Leadership dashboard button in the host header', () => {
+describe('the Staff dashboard link in the host account menu', () => {
   it.each([
     ['a host', withStaff(HOST, ['leadership'])],
     [

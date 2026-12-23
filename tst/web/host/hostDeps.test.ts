@@ -199,7 +199,9 @@ describe('hostPagesFromEnv (the pages production registers)', () => {
 
     const home = await req.get('/host').set('Cookie', sid);
     expect(home.status).toBe(200);
-    expect(home.text).toContain('<a href="/host/path">Become a host</a>');
+    expect(home.text).toMatch(
+      /<a href="\/host\/path"><svg[^]*?<\/svg>Become a host<\/a>/,
+    );
     expect(home.text).toContain('<h2>Become a host</h2>');
     expect(home.text).toContain('2 of 3');
 

@@ -154,14 +154,16 @@ describe('who sees the path', () => {
   it('in the audience: the nav item on every page, and the card on Home', async () => {
     const { get, enabled } = await setup();
     const home = await get('');
-    expect(home.text).toContain('<a href="/host/path">Become a host</a>');
+    expect(home.text).toMatch(
+      /<a href="\/host\/path"><svg[^]*?<\/svg>Become a host<\/a>/,
+    );
     expect(home.text).toContain('<h2>Become a host</h2>');
     expect(squash(home.text)).toContain('>Go to Become a host</a');
     const path = await get('/path');
     expect(path.text).toContain('<h1>Become a host</h1>');
     expect(path.text).toMatch(/<title>Become a host/);
-    expect(path.text).toContain(
-      '<a href="/host/path" aria-current="page">Become a host</a>',
+    expect(path.text).toMatch(
+      /<a href="\/host\/path" aria-current="page"\s*><svg[^]*?<\/svg>Become a host<\/a\s*>/,
     );
     expect(enabled).toHaveBeenCalledWith('hosting-path', {
       meetupMemberId: '4242',
