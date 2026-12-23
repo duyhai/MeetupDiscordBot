@@ -330,12 +330,7 @@ the one auto column, takes what is left and wraps. (A percentage width on Event 
 browser shrink Actions below its 24rem.) Below 640px the rows are stacked and none of this applies. */
 @media (min-width:640px){td.type,td .when{overflow-wrap:normal}}
 @media (min-width:1024px){td.type,td .when{white-space:nowrap}
-table.stack td .when{display:block}
-table.upcoming td.status{width:9rem}
-table.upcoming td.status .badge{white-space:normal;text-align:left}
-table.upcoming td.buttons{width:24rem}
-table.upcoming td.buttons .actions>*{white-space:nowrap}
-table.upcoming td.buttons .note{white-space:normal}}
+table.stack td .when{display:block}}
 form.ban-add label.field{margin:0 0 var(--s3)}
 form.ban-add label.field input{display:block;width:100%;max-width:24rem;margin-top:var(--s1)}
 code{overflow-wrap:anywhere}
@@ -693,32 +688,63 @@ details.announce-guidelines{margin:0 0 var(--s3);font-size:var(--t-sm)}
 details.announce-guidelines ul{margin:var(--s1) 0 0;padding-left:1.2rem}
 .announce-early{margin:0 0 var(--s2);font-size:var(--t-sm)}
 .recreate-offer{margin:0}
-tr.offer-row td{padding-top:0}
-table.stack tr.offer-row td{padding-left:0}
-table.stack tr.offer-row td::before{content:none}
 .badge.wrap{white-space:normal;text-align:left;border-radius:var(--radius-ctl)}
 .recreate-offer form{margin:var(--s2) 0 0}
-form.cohost-spots{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s2);align-items:center}
-form.cohost-spots>span{flex:1 0 100%}
+form.cohost-spots{display:flex;flex-wrap:wrap;gap:0 var(--s3);align-items:center}
+form.cohost-spots>span{flex:1 1 auto}
 form.cohost-spots button{gap:0}
-table.upcoming+p{margin-top:var(--s3)}
+details.spots-edit>summary{cursor:pointer;color:var(--accent-ink);text-decoration:underline;list-style:none;
+min-height:2rem;padding:0;display:inline-flex;align-items:center}
+details.spots-edit>summary::-webkit-details-marker{display:none}
+details.spots-edit[open]{flex:1 0 100%}
+.spots-fields{display:flex;flex-wrap:wrap;gap:var(--s2);align-items:center;padding-bottom:var(--s1)}
 p.cohost-full{margin:0}
-/* Under an event on Home: the spots, then the people. On a phone it is the end of the event's box. */
-tr.has-strip>td{border-bottom:0}
-.cohost-box{display:grid;grid-template-columns:1fr 1fr;gap:var(--s2) var(--s5);align-items:start;background:var(--raised);
-border-radius:var(--radius-ctl);padding:var(--s3)}
+/* Under an event on Home: the spots, then the people. */
+.cohost-box{background:var(--raised);border-radius:var(--radius-ctl);padding:var(--s2) var(--s3);margin-top:var(--s3)}
 .cohost-people p{margin:0 0 var(--s2)}
 .cohost-people p:last-child{margin:0}
-.cohost-box.slim{display:block;padding:var(--s2) var(--s3)}
-@media (min-width:640px){tr.cohost-row>td{padding-top:0}.cohost-box.slim form.cohost-spots>span{flex:0 1 auto}}
-@media (max-width:639.98px){table.stack.upcoming tbody tr.has-strip{border-bottom:0;margin-bottom:0;padding-bottom:0;
-border-bottom-left-radius:0;border-bottom-right-radius:0}
-table.stack.upcoming tbody tr.cohost-row{border-top:0;padding-top:0;border-top-left-radius:0;border-top-right-radius:0}
-table.stack tr.cohost-row td{padding-left:0}
-table.stack tr.cohost-row td::before{content:none}
-.cohost-box,.cohost-box.slim{display:block;background:transparent;border-top:1px solid var(--line);border-radius:0;
-padding:var(--s2) 0 0}
-.cohost-box form.cohost-spots+.cohost-people,.cohost-full+.cohost-people{margin-top:var(--s3)}}
+.cohost-box form.cohost-spots+.cohost-people,.cohost-full+.cohost-people{margin-top:var(--s2)}
+/* Host Home: the greeting, what needs an answer, the events as cards, the next one. */
+nav.site a .count{display:inline-grid;place-items:center;min-width:1.35rem;height:1.35rem;margin-left:.4rem;padding:0 .3rem;
+border-radius:var(--radius-pill);background:var(--attn);color:var(--attn-soft);font-size:.75rem;font-weight:700;line-height:1}
+@media (max-width:799.98px){header.site.with-nav nav.site a{position:relative}
+header.site.with-nav nav.site a .count{position:absolute;top:4px;left:calc(50% + 6px);margin:0}}
+.home-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s1) var(--s3);margin:0 0 var(--s3)}
+.home-head h1,.home-head p{margin:0}
+.card.needs{border-color:var(--accent)}
+.card.needs ul{list-style:none;margin:0;padding:0}
+.card.needs li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s3);padding:var(--s3) 0;
+border-top:1px solid var(--line)}
+.card.needs li:first-child{border-top:0;padding-top:0}
+.card.needs li:last-child{padding-bottom:0}
+.card.needs li>div{flex:1 1 16rem;min-width:0;display:grid;gap:2px;position:relative;padding-left:1.25rem}
+.card.needs li>div::before{content:"";position:absolute;left:0;top:.5em;width:.6rem;height:.6rem;border-radius:50%;
+background:var(--attn)}
+.evlist{list-style:none;margin:0 0 var(--s3);padding:0}
+.ev{display:flex;gap:var(--s3);padding:var(--s4) 0;border-top:1px solid var(--line)}
+.ev:first-child{border-top:0;padding-top:0}
+.ev-date{flex:none;width:4.75rem;align-self:flex-start;display:grid;text-align:center;border:1px solid var(--line);
+border-radius:var(--radius-ctl);overflow:hidden;background:var(--surface)}
+.ev-date .mo{background:var(--raised);color:var(--muted);font-size:var(--t-sm);font-weight:700;letter-spacing:.1em;
+text-transform:uppercase;padding:2px 0}
+.ev-date .d{font-size:1.625rem;font-weight:700;line-height:1.25}
+.ev-date .t{display:grid;color:var(--muted);font-size:.75rem;line-height:1.3;padding:0 2px 4px;white-space:nowrap}
+.ev-main{flex:1;min-width:0}
+.ev-main h3{margin:0 0 var(--s1);font-size:var(--t-lg)}
+.ev-tags{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);margin:0 0 var(--s2)}
+.ev-main .actions{margin:0}
+.ev-main .recreate-offer{margin-top:var(--s3)}
+p.small{font-size:var(--t-sm);margin-bottom:0}
+.daychips{list-style:none;display:flex;flex-wrap:wrap;gap:var(--s2);margin:0 0 var(--s3);padding:0}
+.daychips a{display:inline-flex;align-items:center;min-height:var(--tap);padding:0 var(--s3);border:1px solid var(--line);
+border-radius:var(--radius-pill);background:var(--surface);color:var(--fg);text-decoration:none}
+.daychips a:hover{border-color:var(--accent);background:var(--accent-soft)}
+.wrapped-strip{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:var(--s1) var(--s3);
+margin:0 0 var(--s4);padding:var(--s3) var(--s4);border-radius:var(--radius);
+background:linear-gradient(90deg,var(--accent-soft),var(--raised))}
+@media (max-width:639.98px){.ev-date{width:4rem}.ev-date .d{font-size:1.375rem}
+.ev-date .t{padding:0 0 4px;font-size:.6875rem}
+.card.needs li>.button{flex:1 0 100%;justify-content:center}}
 .request-comments{margin:var(--s5) 0 var(--s4)}
 .request-actions{margin:var(--s5) 0 var(--s4);padding-top:var(--s4);border-top:1px solid var(--line)}
 .request-actions>form{margin:0 0 var(--s3)}
