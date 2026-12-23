@@ -17,6 +17,7 @@ import {
   PAGE_NOW,
   fakeIdentity,
   fakeOrganizerDeps,
+  emptyNewHostsDeps,
   fakePageDeps,
   fakeSnapshots,
   hofPayload,
@@ -29,13 +30,21 @@ afterEach(closeServers);
 
 /** The production router with fake data, signed in as a 1.5 Leadership Team member (every control shown). */
 function buildRouter() {
-  const { deps } = makeDeps({ now: () => PAGE_NOW.getTime() });
+  const { deps } = makeDeps({
+    now: () => PAGE_NOW.getTime(),
+    // The New hosts item shows only to leadership, with the feature on.
+    staffRoles: async () => ['leadership'],
+    hostingPathOn: async () => true,
+  });
   return createDashboardRouter({
     ...deps,
     protectedRoutes: (r) =>
       registerAllProtectedRoutes(r, {
         organizer: fakeOrganizerDeps(),
-        pages: fakePageDeps({ isLeadership: vi.fn().mockResolvedValue(true) }),
+        pages: fakePageDeps({
+          isLeadership: vi.fn().mockResolvedValue(true),
+          ...emptyNewHostsDeps(),
+        }),
       }),
   });
 }
@@ -168,6 +177,7 @@ describe('page shell', () => {
       ['/dashboard/bans', 'Banned'],
       ['/dashboard/identity', 'Identity changes'],
       ['/dashboard/hosts/requests', 'Requests'],
+      ['/dashboard/hosts/new', 'New hosts'],
       ['/dashboard/hosts/promotion', 'Promotion'],
       ['/dashboard/hall-of-fame', 'Hall of Fame'],
       ['/dashboard/events', 'Event changes'],
@@ -188,6 +198,7 @@ describe('page shell', () => {
       '/dashboard',
       '/dashboard/no-shows',
       '/dashboard/hosts/requests',
+      '/dashboard/hosts/new',
       '/dashboard/hosts/promotion',
       '/dashboard/hall-of-fame',
       '/dashboard/no-show-history',
@@ -198,7 +209,7 @@ describe('page shell', () => {
       '/dashboard/trends',
       '/dashboard/sessions',
     ];
-    expect(paths).toHaveLength(16);
+    expect(paths).toHaveLength(17);
     // Link progress was removed (Hai, 2026-11-17); Banned is its own page.
     expect([...paths].sort()).toEqual(
       [
@@ -239,7 +250,7 @@ describe('page shell', () => {
       ],
       [
         'Hosts &amp; events',
-        ['Requests', 'Promotion', 'Hall of Fame', 'Event changes'],
+        ['Requests', 'New hosts', 'Promotion', 'Hall of Fame', 'Event changes'],
       ],
       ['Analytics', ['Trends', 'Retention', 'Top hosts']],
       ['Settings', ['General', 'Sessions', 'Features']],
