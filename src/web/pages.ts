@@ -462,7 +462,7 @@ dl.stats.retention{margin-bottom:var(--s2)}
 @media (max-width:640px){dl.stats.retention{grid-template-columns:minmax(0,1fr)}}
 .actions{display:flex;flex-wrap:wrap;gap:var(--s2);align-items:flex-start;margin:var(--s3) 0}
 .actions form{margin:0}
-/* A table row's actions on one line: icon-only links (the Meetup mark, copy) beside the one worded button. */
+/* A table row's actions on one line: icon-only links (leaves-this-site, copy) beside the one worded button. */
 .actions.row{align-items:center;margin:0}
 @media (min-width:640px){.actions.one-line{flex-wrap:nowrap}
 .actions.one-line>*{white-space:nowrap}}
@@ -720,6 +720,10 @@ label.fb-pick small{color:var(--muted);font-size:var(--t-sm)}
 ol.path-steps{padding-left:1.5rem}
 ol.path-steps>li{padding:var(--s1) 0}
 ol.path-steps>li[aria-current]{font-weight:600}
+ol.path-steps .step-note{font-weight:400}
+details.path-who{margin-top:var(--s3);border:1px solid var(--line);border-radius:var(--radius);padding:var(--s2) var(--s3)}
+details.path-who summary{font-weight:600;cursor:pointer}details.path-who p{margin:var(--s2) 0 0}
+.path-note h2{margin:var(--s1) 0 var(--s2)}.path-note p{margin:0}
 fieldset.quiz{border:0;border-top:1px solid var(--line);padding:var(--s3) 0 0;margin:0 0 var(--s4);min-width:0}
 fieldset.quiz legend{font-weight:600;padding:0;float:left;width:100%;margin:0 0 var(--s1)}
 fieldset.quiz label.check{display:flex;gap:var(--s2);align-items:center;min-height:44px;padding:var(--s1) 0;clear:both}
