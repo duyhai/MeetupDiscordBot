@@ -169,6 +169,8 @@ transform:translateY(-2px) rotate(45deg)}
 .acct .avatar{display:inline-grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--btn);
 color:var(--btn-fg);font-size:var(--t-sm);font-weight:700}
 .acct .name{max-width:10rem;overflow:hidden;text-overflow:ellipsis}
+.acct.here>summary{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.acct-menu .item[aria-current="page"]{color:var(--fg);font-weight:700;background:var(--raised)}
 .acct-menu{position:absolute;right:0;top:calc(100% + var(--s2));z-index:20;width:min(290px,calc(100vw - 2 * var(--s3)));
 padding:var(--s3);background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
 box-shadow:0 12px 32px rgb(29 21 39 / .18);color:var(--fg);font-size:var(--t-base)}
@@ -199,6 +201,9 @@ header.site.with-nav nav.site::after{content:none}
 header.site.with-nav nav.site .tabs{flex:1;min-width:0;flex-wrap:nowrap;max-width:none;margin:0;padding:0;overflow-x:auto;
 scrollbar-width:none}
 header.site.with-nav nav.site .ico{display:none}
+/* Up to 1000px the account button is the initial alone, so five links always fit beside it. */
+@media (max-width:999.98px){header.site .acct>summary{padding:3px}
+header.site .acct>summary::after,header.site .acct .name{display:none}}
 @media (max-width:899.98px) and (min-width:800px){header.site.with-nav .bar{gap:var(--s2)}
 header.site.with-nav nav.site a{padding:0 var(--s2)}}
 @media (max-width:799.98px){header.site.with-nav .bar{min-height:52px}
@@ -209,7 +214,11 @@ header.site.with-nav nav.site a{flex:1 1 0;min-width:0;flex-direction:column;jus
 min-height:52px;padding:var(--s1) 2px;border:0;border-radius:10px;font-size:.6875rem;font-weight:600;line-height:1.2}
 header.site.with-nav nav.site a[aria-current="page"]{color:var(--accent)}
 header.site.with-nav nav.site .ico{display:block}
-body.has-bar main{padding-bottom:calc(88px + env(safe-area-inset-bottom,0px))}}
+body.has-bar main{padding-bottom:calc(88px + env(safe-area-inset-bottom,0px))}
+/* Keyboard focus and in-page links stop above the fixed bar, not under it. */
+html:has(body.has-bar){scroll-padding-bottom:calc(72px + env(safe-area-inset-bottom,0px))}}
+@media (max-width:359.98px){header.site.with-nav nav.site a{font-size:.5625rem;letter-spacing:-.02em;padding-left:0;padding-right:0}}
+@media print{header.site.with-nav nav.site,header.site .acct{display:none}body.has-bar main{padding-bottom:0}}
 .theme-toggle{display:inline-flex;border:1px solid var(--line);border-radius:var(--radius-pill);padding:2px;gap:2px}
 .theme-toggle[hidden]{display:none}
 .theme-toggle button{min-height:32px;padding:0 var(--s3);border:0;border-radius:var(--radius-pill);
@@ -485,9 +494,7 @@ table.stack.tl-table td::before{content:attr(data-label);float:left;width:calc(6
 padding-right:var(--s3);box-sizing:content-box;font-size:var(--t-sm);font-weight:600;color:var(--muted)}}
 @media (min-width:640px) and (max-width:1023.98px){table.stack.tl-table td{padding-left:12rem}
 table.stack.tl-table td::before{width:calc(12rem - var(--s3));margin-left:-12rem}}
-@media (max-width:639.98px){header.site .acct>summary{padding:3px}
-header.site .acct>summary::after,header.site .acct .name{display:none}
-table.leaderboard tr.phone-only{display:block}
+@media (max-width:639.98px){table.leaderboard tr.phone-only{display:block}
 p.table-toggle.phone-only{display:block}
 table.leaderboard tr.desktop-only,p.table-toggle.desktop-only{display:none}
 h1{font-size:var(--t-xl)}
