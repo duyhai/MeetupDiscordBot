@@ -770,6 +770,9 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
 :root[data-palette="quiet"] .desc-text{background:transparent;border-left:1px solid var(--line)}
 @media (max-width:639.98px){:root[data-palette="quiet"] table.stack tr{background:transparent;border:0;
   border-top:1px solid var(--line);padding:var(--s3) 0}}
+/* A short fade between pages, in browsers that have it and only for people who have not asked for less motion. */
+@media (prefers-reduced-motion:no-preference){@view-transition{navigation:auto}
+::view-transition-old(root),::view-transition-new(root){animation-duration:.16s}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;
 transition:none!important}button:active,.button:active{transform:none}}
 `;
