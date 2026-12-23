@@ -71,8 +71,14 @@ export function featureService(
     return entry.flag;
   }
 
-  const decide: DecidingFeatureService['decide'] = (key, who) =>
-    withDeadline(deadlineMs, async () => {
+  const decide: DecidingFeatureService['decide'] = (key, who) => {
+    // Not built: nobody, at any stored stage, and the store is not asked
+    // (the testers list below must not let anyone in either). An answer,
+    // not an outage: it holds whether or not the flag can be read.
+    if (!isBuilt(key)) {
+      return Promise.resolve(false);
+    }
+    return withDeadline(deadlineMs, async () => {
       const flag = await flagOf(key);
       if (isInAudience(key, flag, { ...who, betaTester: false })) {
         return true;
@@ -85,15 +91,11 @@ export function featureService(
         (await (await store()).isTester(who.meetupMemberId))
       );
     });
+  };
 
   return {
     decide,
     async enabled(key, who) {
-      // Not built: nobody, at any stored stage, and the store is not asked
-      // (the testers list below must not let anyone in either).
-      if (!isBuilt(key)) {
-        return false;
-      }
       try {
         return await decide(key, who);
       } catch (error: unknown) {

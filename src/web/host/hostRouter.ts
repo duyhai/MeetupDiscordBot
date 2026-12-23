@@ -158,6 +158,9 @@ export const MEMBER_PATHS: readonly string[] = [
   '/pay/unsay',
 ];
 
+/** The pay page's two POSTs, which carry the page's slug in their body. */
+const PAY_ACTION_PATHS: readonly string[] = ['/pay/said', '/pay/unsay'];
+
 /** How long an attendee admission that could not answer is not asked again. */
 export const ADMISSION_BACKOFF_MS = 5_000;
 
@@ -313,6 +316,12 @@ export interface HostPublicTools {
   session: (req: Request) => Promise<HostSession | undefined>;
   /** The CSP nonce of this response. */
   nonce: (res: Response) => string;
+  /**
+   * Whether the gate re-checked this session's role within its usual ten
+   * minutes. When not, a public page must not act on a role that may have
+   * been taken away since (leadership, for a flag).
+   */
+  roleIsCurrent: (session: HostSession) => boolean;
 }
 
 interface Locals {
@@ -1604,6 +1613,8 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     const open = express.Router({ caseSensitive: true });
     deps.publicPages(open, {
       session: async (req) => (await readSession(req)).session,
+      roleIsCurrent: (session) =>
+        now() - session.roleCheckedAt < ROLE_RECHECK_MS,
       nonce: (res) => locals(res).nonce,
     });
     router.use(open);
@@ -1696,6 +1707,16 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     return check;
   };
 
+  /** The pay page a "said"/"unsay" POST names in its body, if it names one. */
+  const payPageOfPost = (req: Request): string | undefined => {
+    if (req.method !== 'POST' || !PAY_ACTION_PATHS.includes(req.path)) {
+      return undefined;
+    }
+    const { slug } = (req.body ?? {}) as Record<string, unknown>;
+    const path = `${HOST_BASE}/pay/${typeof slug === 'string' ? slug : ''}`;
+    return isPayPath(path) ? path : undefined;
+  };
+
   const hostSessionGate = async function hostSessionGate(
     req: Request,
     res: Response,
@@ -1761,6 +1782,16 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
           logger.info(
             `Attendee session ended: Meetup member ${session.userId} is no longer admitted`,
           );
+          // Pressing a button on a pay page (perhaps another event's than
+          // the one they signed in for): back to that page, signed out,
+          // where signing in again asks about THAT event. Nothing is
+          // written and nobody is re-admitted here: this runs before the
+          // CSRF check.
+          const again = payPageOfPost(req);
+          if (again !== undefined) {
+            res.redirect(303, `${again}?again=1`);
+            return;
+          }
           fail(res, 403);
           return;
         }

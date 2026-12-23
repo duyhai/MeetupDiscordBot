@@ -102,22 +102,28 @@ describe('feature flag audience', () => {
       ).toBe(true);
     });
 
-    it('event fees, as it stands: On is stored, nobody sees it', () => {
-      expect(isBuilt('event-fees')).toBe(false);
-      expect(
-        isInAudience(
-          'event-fees',
-          { stage: 'on', percent: 100 },
-          { meetupMemberId: '4242', leadership: true, betaTester: true },
-        ),
-      ).toBe(false);
+    it('event fees, taken back to not built with On stored: nobody sees it', () => {
+      const fees = FEATURES['event-fees'] as { built: boolean };
+      expect(isBuilt('event-fees')).toBe(true);
+      fees.built = false;
+      try {
+        expect(
+          isInAudience(
+            'event-fees',
+            { stage: 'on', percent: 100 },
+            { meetupMemberId: '4242', leadership: true, betaTester: true },
+          ),
+        ).toBe(false);
+      } finally {
+        fees.built = true;
+      }
     });
 
-    it('every other feature is built, so this changes nothing for them', () => {
+    it('every feature is built today', () => {
       const unbuilt = (
         Object.keys(FEATURES) as (keyof typeof FEATURES)[]
       ).filter((key) => !isBuilt(key));
-      expect(unbuilt).toEqual(['event-fees']);
+      expect(unbuilt).toEqual([]);
     });
   });
 

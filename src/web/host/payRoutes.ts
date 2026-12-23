@@ -1,7 +1,12 @@
-import express, { Request, RequestHandler, Response } from 'express';
+import express, {
+  NextFunction,
+  Request,
+  RequestHandler,
+  Response,
+} from 'express';
 import { Logger } from 'tslog';
 
-import type { FeatureService } from '../../lib/features/service.js';
+import type { DecidingFeatureService } from '../../lib/features/service.js';
 import { PAY_METHODS, PayMethod } from '../../lib/fees/feeRules.js';
 import { isSlug } from '../../lib/fees/payCode.js';
 import {
@@ -36,17 +41,33 @@ export interface PayRouteDeps {
   fees: () => Promise<PayStore>;
   /** Live RSVPs. Rejects when it cannot tell. */
   rsvps: (meetupEventId: string) => Promise<EventRsvps>;
-  features: Pick<FeatureService, 'enabled'>;
-  /** Page views per IP; default 60 a minute. */
+  /**
+   * `decide`, not `enabled`: a flag that cannot be read is "try again"
+   * (503), never "No pay page here" (404).
+   */
+  features: Pick<DecidingFeatureService, 'decide'>;
+  /** Page views per person; default 60 a minute. */
   limiter?: FixedWindowLimiter;
 }
 
-/** Views a minute from one IP, signed in or not. */
+/**
+ * Views a minute: per member for a signed-in view (people at one venue
+ * share its Wi-Fi address), per IP for a signed-out one.
+ */
 export const PAY_VIEWS_PER_MINUTE = 60;
 
-const viewerOf = (session: HostSession): PayViewer => ({
+/** The two POSTs under /pay. Never slugs, and never the public page's. */
+export const PAY_ACTIONS: readonly string[] = ['said', 'unsay'];
+
+/**
+ * `roleIsCurrent` false is a session the gate has not re-checked inside
+ * its ten minutes (the public page is outside the gate): its leadership
+ * role may have been taken away since, so it does not count for the flag.
+ */
+const viewerOf = (session: HostSession, roleIsCurrent: boolean): PayViewer => ({
   meetupMemberId: session.userId,
-  leadership: session.staffRoles?.includes('leadership') === true,
+  leadership:
+    roleIsCurrent && session.staffRoles?.includes('leadership') === true,
 });
 
 /**
@@ -55,11 +76,11 @@ const viewerOf = (session: HostSession): PayViewer => ({
  * need not be in the beta themselves.
  */
 export function payVisibility(
-  features: Pick<FeatureService, 'enabled'>,
+  features: Pick<DecidingFeatureService, 'decide'>,
 ): PayViewDeps['visible'] {
   return async (viewer, hostId) =>
-    (viewer !== undefined && (await features.enabled('event-fees', viewer))) ||
-    features.enabled('event-fees', {
+    (viewer !== undefined && (await features.decide('event-fees', viewer))) ||
+    features.decide('event-fees', {
       meetupMemberId: hostId,
       leadership: false,
     });
@@ -120,13 +141,29 @@ export function registerPayPage(
       .send(hostLayout({ title, nonce: tools.nonce(res), body, script }));
   }
 
-  router.get('/pay/:slug', (async (req: Request, res: Response) => {
+  router.get('/pay/:slug', (async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) => {
+    const { slug } = req.params;
+    if (PAY_ACTIONS.includes(slug)) {
+      // Not this page's: whatever is registered for it behind the gate
+      // answers (today nothing does, and the gate refuses).
+      next('route');
+      return;
+    }
     res.set({
       'Cache-Control': 'no-store',
       'X-Robots-Tag': 'noindex, nofollow',
       'Referrer-Policy': 'no-referrer',
     });
-    if (!limiter.take(req.ip ?? 'unknown')) {
+    const session = await tools.session(req);
+    if (
+      !limiter.take(
+        session ? `member:${session.userId}` : `ip:${req.ip ?? 'unknown'}`,
+      )
+    ) {
       res.set('Retry-After', '60');
       page(
         res,
@@ -139,19 +176,17 @@ export function registerPayPage(
       );
       return;
     }
-    const { slug } = req.params;
     if (!isSlug(slug)) {
       page(res, 404, 'Event fee', payNotFoundBody());
       return;
     }
-    const session = await tools.session(req);
     if (session) {
       res.set('Referrer-Policy', 'same-origin');
     }
     const view = await viewFor(
       deps,
       slug,
-      session ? viewerOf(session) : undefined,
+      session ? viewerOf(session, tools.roleIsCurrent(session)) : undefined,
     );
     if (view.kind === 'not-found') {
       page(res, 404, 'Event fee', payNotFoundBody());
@@ -168,6 +203,7 @@ export function registerPayPage(
           }
         : undefined,
       app: typeof req.query.app === 'string' ? req.query.app : undefined,
+      signedOutAgain: req.query.again === '1',
     });
     page(
       res,
@@ -215,7 +251,8 @@ export function registerPayActions(
         next('route');
         return;
       }
-      const view = await viewFor(deps, slug, viewerOf(session));
+      // Behind the gate: this session's role was re-checked for this request.
+      const view = await viewFor(deps, slug, viewerOf(session, true));
       if (view.kind === 'not-found') {
         next('route');
         return;

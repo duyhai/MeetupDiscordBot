@@ -5,7 +5,7 @@ import type {
 } from '../repositories/postgresEventFeeRepository.js';
 import { Handles, PAY_METHODS } from './feeRules.js';
 import { isSlug } from './payCode.js';
-import type { EventRsvps } from './rsvpRead.js';
+import { EventNotFoundError, EventRsvps } from './rsvpRead.js';
 
 export interface EventHeader {
   title: string;
@@ -68,7 +68,10 @@ export interface PayViewDeps {
   >;
   /** Live RSVPs. Rejects when it cannot tell. */
   rsvps: (meetupEventId: string) => Promise<EventRsvps>;
-  /** Whether event fees are on for this viewer or for the fee's host. */
+  /**
+   * Whether event fees are on for this viewer or for the fee's host.
+   * Rejects when the flag cannot be read: that is "try again", not "no".
+   */
   visible: (viewer: PayViewer | undefined, hostId: string) => Promise<boolean>;
 }
 
@@ -98,14 +101,27 @@ export async function payView(
   } catch {
     return { kind: 'unavailable' };
   }
-  if (!fee || !(await deps.visible(viewer, fee.hostMemberId))) {
+  if (!fee) {
     return { kind: 'not-found' };
+  }
+  try {
+    if (!(await deps.visible(viewer, fee.hostMemberId))) {
+      return { kind: 'not-found' };
+    }
+  } catch {
+    // The flag store is down. Nothing about the fee is shown, and nobody
+    // is told the page does not exist.
+    return { kind: 'unavailable' };
   }
   let rsvps: EventRsvps;
   try {
     rsvps = await deps.rsvps(fee.meetupEventId);
-  } catch {
-    return { kind: 'unavailable' };
+  } catch (error: unknown) {
+    // The event is gone from Meetup, cancelled or not this group's: an
+    // answer, and the same one for every viewer. Anything else is an outage.
+    return error instanceof EventNotFoundError
+      ? { kind: 'not-found' }
+      : { kind: 'unavailable' };
   }
   const hostId = fee.hostMemberId;
   const event: EventHeader = {

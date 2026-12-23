@@ -931,6 +931,71 @@ describe('the 10-minute re-check', () => {
     expect(resolve).not.toHaveBeenCalled();
   });
 
+  it('two people on one pay link, re-checked at the same moment, each get their own answer', async () => {
+    const { req, sid, cache, deps, resolve, attendees, advance } =
+      await clocked();
+    // A second person signs in from the same pay link.
+    const NIA = '5004';
+    (
+      deps.meetup as unknown as { fetchSelf: ReturnType<typeof vi.fn> }
+    ).fetchSelf.mockResolvedValue({ id: NIA, name: 'Nia' });
+    const second = await meetupSignIn(req, PAY);
+    const niaSid = second.sid ?? '';
+    expect(niaSid).not.toBe('');
+    expect(
+      sessionsIn(cache)
+        .map((s) => s.userId)
+        .sort(),
+    ).toEqual([MEETUP_SELF.id, NIA].sort());
+    advance(TEN_MIN);
+    resolve.mockClear();
+    attendees.mockClear();
+    // Both asks are in the air together: neither answers until both have
+    // been made (or, were they wrongly shared, until a moment has passed).
+    let asked = 0;
+    let both: () => void = () => undefined;
+    const bothAsked = new Promise<void>((done) => {
+      both = done;
+    });
+    attendees.mockImplementation(async (memberId: string) => {
+      asked += 1;
+      if (asked === 2) {
+        both();
+      }
+      await Promise.race([
+        bothAsked,
+        new Promise((done) => {
+          setTimeout(done, 200);
+        }),
+      ]);
+      // Ann is still going. Nia changed her RSVP to no.
+      return memberId === MEETUP_SELF.id;
+    });
+    const [ann, nia] = await Promise.all([
+      req
+        .get('/host/attendee')
+        .set('Cookie', sid)
+        .then((res) => res),
+      req
+        .get('/host/attendee')
+        .set('Cookie', niaSid)
+        .then((res) => res),
+    ]);
+    expect(ann.status).toBe(200);
+    expect(nia.status).toBe(403);
+    expect(setCookie(nia, 'host_sid')).toBe('host_sid=');
+    expect(setCookie(ann, 'host_sid')).toBeUndefined();
+    // Two separate asks, one per person, for the one address.
+    expect(attendees.mock.calls.map((call) => call.join(' ')).sort()).toEqual(
+      [`${MEETUP_SELF.id} ${PAY}`, `${NIA} ${PAY}`].sort(),
+    );
+    expect(resolve).toHaveBeenCalledTimes(2);
+    // Only Nia's session ended.
+    expect(sessionsIn(cache)).toEqual([
+      expect.objectContaining({ userId: MEETUP_SELF.id, role: 'attendee' }),
+    ]);
+  });
+
   it('still keeps them to their own pages afterwards', async () => {
     const { req, sid, advance } = await clocked();
     advance(TEN_MIN);

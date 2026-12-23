@@ -59,7 +59,11 @@ import {
 } from '../../lib/features/service.js';
 import { withDeadline } from '../../util/deadline.js';
 import { isPayPath } from './returnTo.js';
-import { EventRsvps, eventRsvpReader } from '../../lib/fees/rsvpRead.js';
+import {
+  EventNotFoundError,
+  EventRsvps,
+  eventRsvpReader,
+} from '../../lib/fees/rsvpRead.js';
 import { readMeetupEventRsvps } from '../../lib/hosts/meetupFeeRsvps.js';
 import { PostgresEventFeeRepository } from '../../lib/repositories/postgresEventFeeRepository.js';
 import { FeeRouteDeps, feeHomeLine, registerFeeRoutes } from './feeRoutes.js';
@@ -450,9 +454,19 @@ export function attendeeAdmission(
     if (!(await on(meetupMemberId)) && !(await on(fee.hostMemberId))) {
       return false;
     }
-    const rsvps = await withDeadline(rsvpDeadlineMs, () =>
-      deps.rsvps(fee.meetupEventId),
-    );
+    let rsvps: EventRsvps;
+    try {
+      rsvps = await withDeadline(rsvpDeadlineMs, () =>
+        deps.rsvps(fee.meetupEventId),
+      );
+    } catch (error: unknown) {
+      // The event is gone from Meetup, cancelled or not this group's: an
+      // answer ("no"), where anything else is an outage.
+      if (error instanceof EventNotFoundError) {
+        return false;
+      }
+      throw error;
+    }
     return (
       rsvps.standingOf(meetupMemberId).status !== 'none' ||
       rsvps.hostIds.includes(meetupMemberId)

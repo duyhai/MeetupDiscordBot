@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { EventNotFoundError } from '../../../src/lib/fees/rsvpRead.js';
 import * as hostDeps from '../../../src/web/host/hostDeps.js';
 import {
   AttendeeAdmissionDeps,
@@ -101,6 +102,13 @@ describe('attendee admission', () => {
       }),
     });
     expect(await setup({ rsvps: without }).admission(ANN, PAY)).toBe(false);
+  });
+
+  it('an event Meetup no longer has, or cancelled: not admitted, and not an outage', async () => {
+    const gone = vi.fn().mockRejectedValue(new EventNotFoundError());
+    await expect(setup({ rsvps: gone }).admission(ANN, PAY)).resolves.toBe(
+      false,
+    );
   });
 
   it('fees on for the person but not the host: admitted; for neither: not, and Meetup is not asked', async () => {

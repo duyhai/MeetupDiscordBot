@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { PayViewDeps, payView } from '../../../src/lib/fees/payView.js';
-import { buildEventRsvps } from '../../../src/lib/fees/rsvpRead.js';
+import {
+  EventNotFoundError,
+  buildEventRsvps,
+} from '../../../src/lib/fees/rsvpRead.js';
 import {
   COHOST_ID,
   EVENT_ID,
@@ -54,6 +57,39 @@ describe('payView', () => {
       expect(store.feeBySlug).not.toHaveBeenCalled();
     },
   );
+
+  it('a flag that cannot be read is unavailable, not "not found", and reads nothing more', async () => {
+    const rsvps = vi.fn();
+    const { deps, store } = setup({
+      rsvps,
+      visible: vi.fn().mockRejectedValue(new Error('postgres down')),
+    });
+    for (const viewer of [ANN, undefined]) {
+      // eslint-disable-next-line no-await-in-loop
+      expect(await payView(deps, SLUG, viewer)).toEqual({
+        kind: 'unavailable',
+      });
+    }
+    expect(rsvps).not.toHaveBeenCalled();
+    expect(store.handlesOf).not.toHaveBeenCalled();
+    expect(store.openPayment).not.toHaveBeenCalled();
+  });
+
+  it("an event Meetup does not have (or cancelled, or another group's): not found, for everyone", async () => {
+    const { deps, store } = setup({
+      rsvps: vi.fn().mockRejectedValue(new EventNotFoundError()),
+    });
+    for (const viewer of [
+      ANN,
+      undefined,
+      { ...ANN, meetupMemberId: HOST_ID },
+    ]) {
+      // eslint-disable-next-line no-await-in-loop
+      expect(await payView(deps, SLUG, viewer)).toEqual({ kind: 'not-found' });
+    }
+    expect(store.handlesOf).not.toHaveBeenCalled();
+    expect(store.openPayment).not.toHaveBeenCalled();
+  });
 
   it('unknown slug: not found', async () => {
     const { deps } = setup();

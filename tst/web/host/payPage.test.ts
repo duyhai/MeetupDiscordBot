@@ -1,8 +1,13 @@
+import express from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { HostResolution } from '../../../src/lib/hosts/eligibility.js';
 import { payLink } from '../../../src/lib/fees/payLinks.js';
-import type { EventRsvpFacts } from '../../../src/lib/fees/rsvpRead.js';
+import { isSlug } from '../../../src/lib/fees/payCode.js';
+import {
+  EventNotFoundError,
+  EventRsvpFacts,
+} from '../../../src/lib/fees/rsvpRead.js';
 import type { FeePayment } from '../../../src/lib/repositories/postgresEventFeeRepository.js';
 import {
   PayRouteDeps,
@@ -97,7 +102,12 @@ async function setup(
     seed?: Parameters<typeof fakeFeeStore>[0];
     rsvps?: PayRouteDeps['rsvps'];
     enabledFor?: string[];
+    /** The flag itself, when a list of ids is not enough. */
+    decide?: PayRouteDeps['features']['decide'];
     limiter?: FixedWindowLimiter;
+    attendees?: (memberId: string, payPath: string) => Promise<boolean>;
+    now?: () => number;
+    pages?: (router: express.Router) => void;
   } = {},
 ) {
   const fake = fakeFeeStore(
@@ -107,30 +117,37 @@ async function setup(
     },
   );
   const on = options.enabledFor ?? [DEE];
-  const enabled = vi.fn(async (_key: string, who: { meetupMemberId: string }) =>
-    on.includes(who.meetupMemberId),
+  const enabled = vi.fn(
+    options.decide ??
+      (async (_key: string, who: { meetupMemberId: string }) =>
+        on.includes(who.meetupMemberId)),
   );
   const rsvps =
     options.rsvps ?? fakeRsvps({ [EVENT_ID]: facts(options.me ?? 'going') });
   const deps: PayRouteDeps = {
     fees: async () => fake.store,
     rsvps,
-    features: { enabled },
+    features: { decide: enabled },
     limiter: options.limiter,
   };
+  const resolve = vi.fn().mockResolvedValue(options.who ?? NOT_LINKED);
   const app = await makeHostApp({
-    resolve: vi.fn().mockResolvedValue(options.who ?? NOT_LINKED),
-    attendees: async () => true,
+    resolve,
+    attendees: options.attendees ?? (async () => true),
     publicPages: (router, tools) => registerPayPage(router, tools, deps),
-    pages: (router) => registerPayActions(router, deps),
+    pages: (router) => {
+      registerPayActions(router, deps);
+      options.pages?.(router);
+    },
+    ...(options.now ? { now: options.now } : {}),
   });
-  return { ...fake, ...app, deps, rsvps, enabled };
+  return { ...fake, ...app, deps, rsvps, enabled, resolve };
 }
 
 /** A Meetup sign-in from the pay link, as the page's button starts it. */
-async function signIn(req: LoopbackClient) {
+async function signIn(req: LoopbackClient, from = PAY) {
   const start = await req.get(
-    `/host/auth/meetup/start?next=${encodeURIComponent(PAY)}`,
+    `/host/auth/meetup/start?next=${encodeURIComponent(from)}`,
   );
   const state = locationOf(start).searchParams.get('state') ?? '';
   const done = await req
@@ -156,14 +173,22 @@ async function signedIn(options: Parameters<typeof setup>[0] = {}) {
     role: string;
   };
   const get = (path = PAY) => app.req.get(path).set('Cookie', sid);
-  const post = (path: string, body: Record<string, string>, csrf = true) =>
+  const post = (
+    path: string,
+    body: Record<string, string>,
+    csrf: boolean | string = true,
+  ) =>
     app.req
       .post(`/host/pay/${path}`)
       .set('Cookie', sid)
       .set('Origin', ORIGIN)
       .type('form')
-      .send(csrf ? { _csrf: csrfToken, ...body } : body);
-  return { ...app, done, sid, role, get, post };
+      .send(
+        csrf === false
+          ? body
+          : { _csrf: csrf === true ? csrfToken : csrf, ...body },
+      );
+  return { ...app, done, sid, role, csrfToken, get, post };
 }
 
 /** One space for any run of whitespace, and none before a tag's close. */
@@ -262,6 +287,87 @@ describe('the pay page, signed out', () => {
     const res = await req.get(PAY);
     expect(res.status).toBe(503);
     expect(res.text).not.toMatch(HANDLE);
+  });
+
+  it('a flag that cannot be read is "try again", never "No pay page here"', async () => {
+    const { req, rsvps } = await setup({
+      decide: async () => {
+        throw new Error('postgres down');
+      },
+    });
+    const res = await req.get(PAY);
+    expect(res.status).toBe(503);
+    expect(res.text).not.toContain('No pay page here');
+    expect(res.text).toContain('try again in a few minutes');
+    // Nothing about the fee while nobody can say who may see it.
+    expect(res.text).not.toContain('$15');
+    expect(res.text).not.toContain('Sample noodle night');
+    expect(res.text).not.toContain('Sign in with Meetup');
+    expect(rsvps).not.toHaveBeenCalled();
+  });
+
+  it('an event Meetup no longer has, or cancelled: no pay page, for anyone', async () => {
+    const { req } = await setup({
+      rsvps: vi.fn().mockRejectedValue(new EventNotFoundError()),
+    });
+    const res = await req.get(PAY);
+    expect(res.status).toBe(404);
+    expect(res.text).toContain('No pay page here');
+    expect(res.text).not.toContain('$15');
+  });
+
+  it('"said" and "unsay" are never slugs, and the page leaves those addresses to the gate', async () => {
+    expect(isSlug('said')).toBe(false);
+    expect(isSlug('unsay')).toBe(false);
+    const reached = vi.fn();
+    const { req, enabled } = await setup({
+      who: HOST,
+      pages: (router) => {
+        router.get('/pay/said', (_req, res) => {
+          reached();
+          res.type('text').send('a gated page');
+        });
+      },
+    });
+    for (const name of ['said', 'unsay']) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await req.get(`/host/pay/${name}`);
+      // The gate's answer for a visitor with no session, not this page's 404.
+      expect(res.status).toBe(302);
+      expect(res.headers.location).toContain('/host/login');
+    }
+    expect(enabled).not.toHaveBeenCalled();
+    // A gated GET added there later is reached, not shadowed.
+    const { sid } = await signIn(req);
+    const gated = await req.get('/host/pay/said').set('Cookie', sid);
+    expect(gated.text).toBe('a gated page');
+    expect(reached).toHaveBeenCalledTimes(1);
+  });
+
+  it('?again=1 says they were signed out; only on the signed-out page', async () => {
+    const { req } = await setup();
+    const res = await req.get(`${PAY}?again=1`);
+    expect(res.status).toBe(200);
+    expect(squash(res.text)).toContain(
+      'You were signed out, and nothing was changed. Sign in again to carry on.',
+    );
+    expect((await req.get(PAY)).text).not.toContain('You were signed out');
+    expect((await req.get(`${PAY}?again=yes`)).text).not.toContain(
+      'You were signed out',
+    );
+  });
+
+  it('views are counted per IP when signed out and per member when signed in', async () => {
+    // One a minute, to see the keys: everyone here shares one address.
+    const limiter = new FixedWindowLimiter(1, 60_000);
+    const { req, get } = await signedIn({ limiter });
+    expect((await req.get(PAY)).status).toBe(200);
+    expect((await req.get(PAY)).status).toBe(429);
+    // Signed in, on the same address: their own count.
+    expect((await get()).status).toBe(200);
+    expect((await get()).status).toBe(429);
+    expect(limiter.take(`member:${ME}`)).toBe(false);
+    expect(limiter.take('member:5001')).toBe(true);
   });
 
   it('the 61st view from one IP inside a minute is 429', async () => {
@@ -689,6 +795,114 @@ describe("I've paid, and taking it back", () => {
     },
   );
 
+  it('with a WRONG CSRF token: 403, nothing written', async () => {
+    const { get, post, payments, store, csrfToken } = await signedIn({
+      seed: {
+        fees: [sampleFee({ hostMemberId: DEE })],
+        handles: { [DEE]: SAMPLE_HANDLES },
+        payments: [paid({ state: 'says_paid', settledAt: null })],
+      },
+    });
+    await get();
+    const wrong = `${csrfToken.slice(0, -1)}${csrfToken.endsWith('A') ? 'B' : 'A'}`;
+    expect(wrong).toHaveLength(csrfToken.length);
+    for (const token of [wrong, 'x', csrfToken.toUpperCase() + 'x']) {
+      expect(
+        // eslint-disable-next-line no-await-in-loop
+        (await post('said', { slug: SLUG, method: 'venmo' }, token)).status,
+      ).toBe(403);
+      // eslint-disable-next-line no-await-in-loop
+      expect((await post('unsay', { slug: SLUG }, token)).status).toBe(403);
+    }
+    expect(payments[0].state).toBe('says_paid');
+    expect(store.sayPaid).not.toHaveBeenCalled();
+    expect(store.unsay).not.toHaveBeenCalled();
+    // The control: the right one works.
+    expect((await post('unsay', { slug: SLUG })).status).toBe(303);
+    expect(store.unsay).toHaveBeenCalledTimes(1);
+  });
+
+  it('signed in and going, fees off for both them and the host: 404 on the page and both buttons, nothing written', async () => {
+    const { get, post, store, rsvps, payments, trail } = await signedIn({
+      enabledFor: [],
+      // Their attendee session exists: this is the routes' own check.
+      attendees: async () => true,
+    });
+    const page = await get();
+    expect(page.status).toBe(404);
+    expect(page.text).toContain('No pay page here');
+    expect(page.text).not.toMatch(HANDLE);
+    expect((await post('said', { slug: SLUG, method: 'venmo' })).status).toBe(
+      404,
+    );
+    expect((await post('unsay', { slug: SLUG })).status).toBe(404);
+    expect(rsvps).not.toHaveBeenCalled();
+    expect(store.openPayment).not.toHaveBeenCalled();
+    expect(store.sayPaid).not.toHaveBeenCalled();
+    expect(store.unsay).not.toHaveBeenCalled();
+    expect(store.handlesOf).not.toHaveBeenCalled();
+    expect(payments).toEqual([]);
+    expect(trail).toEqual([]);
+  });
+
+  it('a flag that cannot be read: 503 on both buttons and nothing written', async () => {
+    let down = false;
+    const { get, post, store, payments } = await signedIn({
+      decide: async (_key, who) => {
+        if (down) {
+          throw new Error('postgres down');
+        }
+        return who.meetupMemberId === DEE;
+      },
+    });
+    await get();
+    down = true;
+    const said = await post('said', { slug: SLUG, method: 'venmo' });
+    expect(said.status).toBe(503);
+    expect(said.text).toContain('Nothing was changed');
+    expect((await post('unsay', { slug: SLUG })).status).toBe(503);
+    const page = await get();
+    expect(page.status).toBe(503);
+    expect(page.text).not.toMatch(HANDLE);
+    expect(page.text).not.toContain('No pay page here');
+    expect(store.sayPaid).not.toHaveBeenCalled();
+    expect(payments[0].state).toBe('unpaid');
+  });
+
+  it('taking it back is only ever their own row, on the fee of the slug: ids in the form are ignored', async () => {
+    const { get, post, store, payments } = await signedIn({
+      seed: {
+        fees: [sampleFee({ hostMemberId: DEE })],
+        handles: { [DEE]: SAMPLE_HANDLES },
+        payments: [
+          paid({ state: 'says_paid', settledAt: null }),
+          paid({
+            meetupMemberId: '5001',
+            code: 'M7WG',
+            state: 'says_paid',
+            settledAt: null,
+          }),
+        ],
+      },
+    });
+    await get();
+    const res = await post('unsay', {
+      slug: SLUG,
+      meetupMemberId: '5001',
+      member: '5001',
+      memberId: '5001',
+      feeId: '999',
+      fee: '999',
+      id: '999',
+    });
+    expect(res.status).toBe(303);
+    expect(store.unsay).toHaveBeenCalledTimes(1);
+    expect(store.unsay).toHaveBeenCalledWith('1', ME);
+    expect(
+      payments.map((p) => `${p.meetupMemberId} ${p.state}`).sort(),
+    ).toEqual([`${ME} unpaid`, '5001 says_paid'].sort());
+  });
+
   it('only ever their own row: the member id comes from the session, not the form', async () => {
     const { get, post, store } = await signedIn();
     await get();
@@ -724,6 +938,192 @@ describe("I've paid, and taking it back", () => {
     const res = await post('said', { slug: SLUG, method: 'venmo' });
     expect(res.status).toBe(503);
     expect(res.text).toContain('Nothing was changed');
+  });
+});
+
+describe('who the page offers the host dashboard to', () => {
+  it('not an attendee: they have no dashboard', async () => {
+    const { get, role } = await signedIn();
+    expect(role).toBe('attendee');
+    const text = squash((await get()).text);
+    expect(text).toContain('Signed in as');
+    expect(text).not.toContain('Host dashboard');
+    expect(text).not.toContain('href="/host"');
+  });
+
+  it('a member and a host: yes', async () => {
+    for (const who of [MEMBER, HOST]) {
+      // eslint-disable-next-line no-await-in-loop
+      const { get } = await signedIn({ who });
+      // eslint-disable-next-line no-await-in-loop
+      expect(squash((await get()).text)).toContain(
+        '<a href="/host">Host dashboard</a>',
+      );
+    }
+  });
+});
+
+describe('leadership on the public page', () => {
+  const TEN_MIN = 10 * 60 * 1000;
+  const LEADER = {
+    ...HOST,
+    staffRoles: ['leadership'],
+  } as HostResolution;
+  /** The flag at its Leadership stage: leadership sessions and nobody else. */
+  const leadershipOnly: PayRouteDeps['features']['decide'] = async (
+    _key,
+    who,
+  ) => who.leadership;
+
+  it('counts while the gate has checked the role in the last ten minutes, and not after', async () => {
+    let now = 1_000;
+    const { get, enabled, resolve } = await signedIn({
+      who: LEADER,
+      decide: leadershipOnly,
+      now: () => now,
+    });
+    expect((await get()).status).toBe(200);
+    expect(enabled).toHaveBeenCalledWith('event-fees', {
+      meetupMemberId: ME,
+      leadership: true,
+    });
+    now += TEN_MIN - 1;
+    expect((await get()).status).toBe(200);
+    // Ten minutes on, and no longer leadership in Discord. The public
+    // page is outside the gate, so nothing has re-checked this session:
+    // it must not open the page on the strength of the old role.
+    now += 1;
+    resolve.mockResolvedValue(HOST);
+    enabled.mockClear();
+    const stale = await get();
+    expect(stale.status).toBe(404);
+    expect(enabled).toHaveBeenCalledWith('event-fees', {
+      meetupMemberId: ME,
+      leadership: false,
+    });
+    expect(enabled).not.toHaveBeenCalledWith(
+      'event-fees',
+      expect.objectContaining({ leadership: true }),
+    );
+  });
+
+  it('a leader whose session the gate re-checks is counted again', async () => {
+    let now = 1_000;
+    const { get, req, sid } = await signedIn({
+      who: LEADER,
+      decide: leadershipOnly,
+      now: () => now,
+    });
+    now += TEN_MIN;
+    expect((await get()).status).toBe(404);
+    // Any page behind the gate re-checks the role.
+    await req.get('/host').set('Cookie', sid);
+    expect((await get()).status).toBe(200);
+  });
+});
+
+describe('an attendee whose first pay link lapses', () => {
+  const TEN_MIN = 10 * 60 * 1000;
+  const OTHER_SLUG = 'p4w7nn';
+  const OTHER_EVENT = '312000002';
+  const OTHER = `/host/pay/${OTHER_SLUG}`;
+
+  async function lapsed() {
+    let now = 1_000;
+    // Going to both events; the first one's fee is then removed.
+    const admitted = new Set([PAY, OTHER]);
+    const attendees = vi.fn(async (_id: string, payPath: string) =>
+      admitted.has(payPath),
+    );
+    const app = await signedIn({
+      seed: {
+        fees: [
+          sampleFee({ hostMemberId: DEE }),
+          sampleFee({
+            id: '2',
+            slug: OTHER_SLUG,
+            meetupEventId: OTHER_EVENT,
+            hostMemberId: DEE,
+          }),
+        ],
+        handles: { [DEE]: SAMPLE_HANDLES },
+      },
+      rsvps: fakeRsvps({
+        [EVENT_ID]: facts('going'),
+        [OTHER_EVENT]: facts('going'),
+      }),
+      attendees,
+      now: () => now,
+    });
+    expect(app.role).toBe('attendee');
+    await app.get(OTHER);
+    admitted.delete(PAY);
+    now += TEN_MIN;
+    const sessions = () =>
+      [...app.cache.values.keys()].filter((key) =>
+        key.startsWith('host-session-'),
+      );
+    return { ...app, attendees, sessions };
+  }
+
+  it('pressing "I\'ve paid" on another event they are going to: sent back to that page to sign in again, nothing written', async () => {
+    const { post, req, store, sessions, payments, attendees } = await lapsed();
+    const res = await post('said', { slug: OTHER_SLUG, method: 'venmo' });
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe(`${OTHER}?again=1`);
+    expect(setCookie(res, 'host_sid')).toBe('host_sid=');
+    expect(sessions()).toEqual([]);
+    expect(store.sayPaid).not.toHaveBeenCalled();
+    expect(payments.every((p) => p.state === 'unpaid')).toBe(true);
+    // Not re-admitted on the way: only the link they signed in from was asked.
+    expect(attendees.mock.calls.every(([, path]) => path === PAY)).toBe(true);
+    // The page they land on says what happened and offers the sign-in.
+    const page = await req.get(res.headers.location);
+    expect(page.status).toBe(200);
+    expect(squash(page.text)).toContain(
+      'You were signed out, and nothing was changed. Sign in again to carry on.',
+    );
+    expect(page.text).toContain('Sign in with Meetup to see how to pay');
+    expect(page.text).not.toMatch(HANDLE);
+    // Signing in from there asks about THAT event, and they carry on.
+    const again = await signIn(req, OTHER);
+    expect(attendees).toHaveBeenLastCalledWith(ME, OTHER);
+    expect(again.done.status).toBe(302);
+    expect(again.done.headers.location).toBe(OTHER);
+    const shown = await req.get(OTHER).set('Cookie', again.sid);
+    expect(shown.text).toContain('action="/host/pay/said"');
+  });
+
+  it('the same for taking it back', async () => {
+    const { post, store } = await lapsed();
+    const res = await post('unsay', { slug: OTHER_SLUG });
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe(`${OTHER}?again=1`);
+    expect(store.unsay).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['no slug', {}],
+    ['a slug that is not one', { slug: '../../login' }],
+    ['an address', { slug: 'https://evil.example' }],
+    ['a longer path', { slug: `${OTHER_SLUG}/x` }],
+  ])(
+    '%s: the plain 403, and never a redirect built from the form',
+    async (_name, body) => {
+      const { post, sessions } = await lapsed();
+      const res = await post('said', { ...body, method: 'venmo' });
+      expect(res.status).toBe(403);
+      expect(res.headers.location).toBeUndefined();
+      expect(sessions()).toEqual([]);
+    },
+  );
+
+  it('on any other request the session just ends, as before', async () => {
+    const { req, sid, sessions } = await lapsed();
+    const res = await req.get('/host/attendee').set('Cookie', sid);
+    expect(res.status).toBe(403);
+    expect(res.headers.location).toBeUndefined();
+    expect(sessions()).toEqual([]);
   });
 });
 

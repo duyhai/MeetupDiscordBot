@@ -28,6 +28,8 @@ import {
 } from './hostHarness.js';
 
 const now = () => new Date('2026-12-01T18:00:00Z');
+/** Routes behind the sign-in that an attendee is refused (see the sweep). */
+const SWEPT_ROUTES = 40;
 
 afterEach(closeServers);
 afterEach(() => vi.restoreAllMocks());
@@ -275,6 +277,102 @@ describe('hostPagesFromEnv (the pages production registers)', () => {
     enabled.mockResolvedValue(false);
     expect((await post()).status).toBe(404);
     expect(deleteHandles).toHaveBeenCalledTimes(1);
+  });
+
+  it('an attendee is refused every route production registers, but their own', async () => {
+    type Route = { path: string; methods: Record<string, boolean> };
+    const instance = vi.spyOn(PostgresEventFeeRepository, 'instance');
+    const enabled = vi.spyOn(productionFeatures(), 'enabled');
+    const decide = vi.spyOn(productionFeatures(), 'decide');
+    let table: express.Router | undefined;
+    const { req, cache } = await makeHostApp({
+      resolve: vi
+        .fn()
+        .mockResolvedValue({ kind: 'refused', reason: 'not-linked' }),
+      attendees: async () => true,
+      pages: (router) => {
+        table = router;
+        hostPagesFromEnv({})(router);
+      },
+    });
+    const pay = '/host/pay/k3x9mm';
+    const start = await req.get(
+      `/host/auth/meetup/start?next=${encodeURIComponent(pay)}`,
+    );
+    const state =
+      new URL(start.headers.location).searchParams.get('state') ?? '';
+    const cookies = ((start.headers['set-cookie'] ?? []) as unknown as string[])
+      .map((c) => c.split(';')[0])
+      .join('; ');
+    const done = await req
+      .get(`/host/auth/meetup/complete?state=${state}&code=m`)
+      .set('Cookie', cookies);
+    const sid =
+      ((done.headers['set-cookie'] ?? []) as unknown as string[])
+        .find((c) => c.startsWith('host_sid='))
+        ?.split(';')[0] ?? '';
+    const raw = [...cache.values.entries()].find(([key]) =>
+      key.startsWith('host-session-'),
+    )?.[1];
+    const { csrfToken, role } = JSON.parse(raw ?? '{}') as {
+      csrfToken: string;
+      role: string;
+    };
+    expect(role).toBe('attendee');
+
+    const routes = (table?.stack ?? [])
+      .map((layer) => (layer as unknown as { route?: Route }).route)
+      .filter((route): route is Route => route !== undefined)
+      .flatMap((route) =>
+        Object.keys(route.methods)
+          .filter((m) => m === 'get' || m === 'post')
+          .map((method) => `${method.toUpperCase()} ${route.path}`),
+      );
+    const theirs = [
+      'GET /',
+      'GET /attendee',
+      'POST /logout',
+      'POST /pay/said',
+      'POST /pay/unsay',
+    ];
+    expect(routes).toEqual(expect.arrayContaining(theirs));
+    const others = routes.filter((route) => !theirs.includes(route));
+    const concrete = (path: string) => path.replace(/:[A-Za-z]+/g, '1');
+    const statuses: string[] = [];
+    for (const route of others) {
+      const [method, path] = route.split(' ');
+      const res =
+        method === 'GET'
+          ? // eslint-disable-next-line no-await-in-loop
+            await req.get(`/host${concrete(path)}`).set('Cookie', sid)
+          : // eslint-disable-next-line no-await-in-loop
+            await req
+              .post(`/host${concrete(path)}`)
+              .set('Cookie', sid)
+              .set('Origin', ORIGIN)
+              .type('form')
+              .send({ _csrf: csrfToken });
+      statuses.push(`${route} → ${res.status}`);
+    }
+    expect(statuses).toEqual(others.map((route) => `${route} → 403`));
+    // Refused at the gate: no page's flag or store was asked for any of them.
+    expect(instance).not.toHaveBeenCalled();
+    expect(enabled).not.toHaveBeenCalled();
+    expect(decide).not.toHaveBeenCalled();
+    // The pages PR 212 and 216 added are among them, and the fee pages.
+    expect(others).toEqual(
+      expect.arrayContaining([
+        'GET /fee',
+        'POST /fee',
+        'POST /fee/remove',
+        'GET /fee/tell',
+        'POST /fee/handles/delete',
+        'GET /leaderboard',
+      ]),
+    );
+    // Every route registered today, counted: a route added later is swept
+    // too, and a drop in this number is a page that stopped registering.
+    expect(others.length).toBe(SWEPT_ROUTES);
   });
 
   it("the pay page's two buttons are registered, on the fee store", async () => {

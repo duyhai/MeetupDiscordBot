@@ -47,6 +47,11 @@ export interface PayPageInput {
   viewer?: PayPageViewer;
   /** `?app=`: the way to pay the person picked. */
   app?: string;
+  /**
+   * `?again=1`: their session ended as they pressed a button here. Only
+   * ever shown on the signed-out page.
+   */
+  signedOutAgain?: boolean;
 }
 
 const localDay = (at: Date) => tz(dayjs(at)).format('YYYY-MM-DD');
@@ -357,7 +362,15 @@ function signedOutBody(
     next: `${PAY_PAGE}/${input.slug}`,
   });
   const rsvp = meetupLink(view.event, 'RSVP on Meetup first');
-  return html`<div class="card">
+  return html`${
+      input.signedOutAgain
+        ? html`<p class="note attn">
+            You were signed out, and nothing was changed. Sign in again to carry
+            on.
+          </p>`
+        : ''
+    }
+    <div class="card">
       ${perPerson(view.amountCents)}
       <p class="muted">Covers: ${view.covers}.</p>
       <div class="lockrow">
