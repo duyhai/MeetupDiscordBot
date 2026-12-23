@@ -66,6 +66,10 @@ const startsAtLeast = (event: HostEvent, ms: number, now: Date) =>
 export const inTimeToVolunteer = (event: HostEvent, now: Date): boolean =>
   event.counted && startsAtLeast(event, VOLUNTEER_CUTOFF_MS, now);
 
+/** Whether people waiting for this event can still be answered: not cancelled, a day or more away. */
+export const inTimeToAnswer = (event: HostEvent, now: Date): boolean =>
+  event.counted && startsAtLeast(event, REQUEST_CUTOFF_MS, now);
+
 export function isOpen(
   event: HostEvent,
   opening: Opening | undefined,
@@ -91,7 +95,25 @@ export function hasLapsed(
 ): boolean {
   return (
     request.status === 'pending' &&
-    !(event?.counted && startsAtLeast(event, REQUEST_CUTOFF_MS, now))
+    !(event !== undefined && inTimeToAnswer(event, now))
+  );
+}
+
+/** Longer than the events list may lag behind Meetup, and behind a recreated event. */
+const SETTLED_MS = 10 * 60 * 1000;
+
+/**
+ * A lapsed request that may be closed for good. One that changed minutes
+ * ago may be on a recreated event the events list does not have yet.
+ */
+export function closedForGood(
+  request: CohostRequest,
+  event: HostEvent | undefined,
+  now: Date,
+): boolean {
+  return (
+    hasLapsed(request, event, now) &&
+    now.getTime() - request.updatedAt.getTime() >= SETTLED_MS
   );
 }
 

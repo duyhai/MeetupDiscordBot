@@ -67,6 +67,7 @@ import {
   EventRequest,
   PostgresEventRequestRepository,
 } from '../../lib/repositories/postgresEventRequestRepository.js';
+import { PostgresCohostRepository } from '../../lib/repositories/postgresCohostRepository.js';
 import { PostgresMemberRepository } from '../../lib/repositories/postgresMemberRepository.js';
 import { PostgresPromotedHostRepository } from '../../lib/repositories/postgresPromotedHostRepository.js';
 import { ApplicationCache } from '../../util/cache.js';
@@ -483,6 +484,8 @@ export function productionAnnouncer(
         get: (oldId) => store.recreationOf(oldId),
       };
     },
+    moveCohosts: async (oldId, newId, by) =>
+      (await PostgresCohostRepository.instance()).moveEvent(oldId, newId, by),
     announce: (host, event, confirmation) =>
       requestAnnouncement(deps, host, event, { confirmation }),
     alert: alertVia(getClient),

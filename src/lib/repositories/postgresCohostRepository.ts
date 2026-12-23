@@ -26,6 +26,7 @@ export type CohostStatus =
   | 'needs_hand'
   | 'declined'
   | 'withdrawn'
+  | 'lapsed'
   | 'removing'
   | 'stepped_down'
   | 'removed';
@@ -70,7 +71,7 @@ export interface SiteHostChange {
 }
 
 const STATUSES_SQL = `('pending', 'accepting', 'accepted', 'needs_hand', 'declined',
-                'withdrawn', 'removing', 'stepped_down', 'removed')`;
+                'withdrawn', 'lapsed', 'removing', 'stepped_down', 'removed')`;
 /** A member's request for an event is live in these: at most one at a time. */
 const LIVE_SQL = `('pending', 'accepting', 'accepted', 'needs_hand', 'removing')`;
 const WRITE_SLOT_INDEX = 'cohost_requests_write_slot_idx';
@@ -152,6 +153,23 @@ BEGIN
       BEFORE UPDATE OR DELETE ON cohost_request_events
       FOR EACH ROW EXECUTE FUNCTION cohost_request_events_append_only();
   END IF;
+END
+$do$;
+DO $do$
+DECLARE t TEXT;
+BEGIN
+  -- Tables made before 'lapsed' existed; checked first, so later starts take no lock.
+  FOREACH t IN ARRAY ARRAY['cohost_requests', 'cohost_request_events'] LOOP
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_constraint
+       WHERE conrelid = to_regclass(t) AND conname = t || '_status_check'
+         AND pg_get_constraintdef(oid) LIKE '%lapsed%'
+    ) THEN
+      EXECUTE format('ALTER TABLE %I DROP CONSTRAINT IF EXISTS %I', t, t || '_status_check');
+      EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK (status IN ${STATUSES_SQL.replaceAll("'", "''")})',
+                     t, t || '_status_check');
+    END IF;
+  END LOOP;
 END
 $do$;
 `;
@@ -345,7 +363,8 @@ export class PostgresCohostRepository {
   /**
    * A new request, under a per-member lock so the count of MAX_WAITING
    * holds. `lapsedIds` are the member's requests that closed on their own
-   * (hasLapsed): still 'pending' here, but no longer waiting for anyone.
+   * (closedForGood): still 'pending' here, so they are closed first. They
+   * stay closed even if their event moves to a later day.
    */
   async volunteer(input: {
     eventId: string;
@@ -362,6 +381,21 @@ export class PostgresCohostRepository {
           MEMBER_LOCK_CLASS,
           `cohost:${input.memberId}`,
         ]);
+        const closed = await client.query<Row>(
+          `UPDATE cohost_requests
+              SET status = 'lapsed', version = version + 1, updated_at = now()
+            WHERE meetup_member_id = $1 AND id = ANY($2::bigint[])
+              AND status = 'pending'
+            RETURNING *`,
+          [
+            input.memberId,
+            (input.lapsedIds ?? []).filter((id) => REQUEST_ID.test(id)),
+          ],
+        );
+        for (const row of closed.rows) {
+          // eslint-disable-next-line no-await-in-loop -- one connection, at most a few
+          await history(client, row, 'system');
+        }
         const { rows } = await client.query<{
           live: boolean;
           declined: boolean;
@@ -369,14 +403,9 @@ export class PostgresCohostRepository {
         }>(
           `SELECT COALESCE(bool_or(meetup_event_id = $2 AND status IN ${LIVE_SQL}), false) AS live,
                   COALESCE(bool_or(meetup_event_id = $2 AND status = 'declined'), false) AS declined,
-                  count(*) FILTER (WHERE status = 'pending'
-                                     AND id <> ALL($3::bigint[]))::int AS waiting
+                  count(*) FILTER (WHERE status = 'pending')::int AS waiting
              FROM cohost_requests WHERE meetup_member_id = $1`,
-          [
-            input.memberId,
-            input.eventId,
-            (input.lapsedIds ?? []).filter((id) => REQUEST_ID.test(id)),
-          ],
+          [input.memberId, input.eventId],
         );
         const [now] = rows;
         if (now.live) {
@@ -544,6 +573,65 @@ export class PostgresCohostRepository {
         extra.note ?? null,
         FINISH_FROM[to],
       ],
+    );
+  }
+
+  /**
+   * For an event that was recreated on Meetup under a new id: its opening
+   * and every live request move to the copy, and the old event closes. One
+   * transaction; running it again changes nothing. Each request gets a new
+   * version, so an accept in progress on the old event cannot finish on the
+   * copy.
+   */
+  async moveEvent(
+    fromEventId: string,
+    toEventId: string,
+    actor: string,
+  ): Promise<void> {
+    await inDashboardTransaction(
+      this.pool,
+      'co-host event move',
+      async (client) => {
+        const { rows } = await client.query<{ spots: number }>(
+          `SELECT COALESCE(
+                    (SELECT spots FROM cohost_openings WHERE meetup_event_id = $1),
+                    (SELECT cohost_spots FROM event_requests
+                      WHERE meetup_event_id = $1 AND status = 'published'
+                      ORDER BY id DESC LIMIT 1),
+                    0) AS spots`,
+          [fromEventId],
+        );
+        if (rows[0].spots > 0) {
+          await client.query(
+            `INSERT INTO cohost_openings (meetup_event_id, spots, updated_by)
+             VALUES ($1, $2, $3) ON CONFLICT (meetup_event_id) DO NOTHING`,
+            [toEventId, rows[0].spots, actor],
+          );
+          await client.query(
+            `INSERT INTO cohost_openings (meetup_event_id, spots, updated_by)
+             VALUES ($1, 0, $2)
+             ON CONFLICT (meetup_event_id) DO UPDATE
+               SET spots = 0, updated_by = $2, updated_at = now(),
+                   version = cohost_openings.version + 1`,
+            [fromEventId, actor],
+          );
+        }
+        const moved = await client.query<Row>(
+          `UPDATE cohost_requests r
+              SET meetup_event_id = $2, version = version + 1, updated_at = now()
+            WHERE meetup_event_id = $1 AND status IN ${LIVE_SQL}
+              AND NOT EXISTS (
+                SELECT 1 FROM cohost_requests o
+                 WHERE o.meetup_event_id = $2 AND o.status IN ${LIVE_SQL}
+                   AND o.meetup_member_id = r.meetup_member_id)
+            RETURNING *`,
+          [fromEventId, toEventId],
+        );
+        for (const row of moved.rows) {
+          // eslint-disable-next-line no-await-in-loop -- one connection, a few rows
+          await history(client, row, 'system');
+        }
+      },
     );
   }
 

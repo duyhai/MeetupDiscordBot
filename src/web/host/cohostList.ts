@@ -4,7 +4,7 @@ import {
   COHOST_TEXT_MAX,
   MAX_WAITING,
   VolunteerFacts,
-  hasLapsed,
+  closedForGood,
   inTimeToVolunteer,
   isOpen,
   spotsLeft,
@@ -172,7 +172,11 @@ function volunteerAction(
   refused: RefusedNote | undefined,
 ): SafeHtml | '' {
   const own = viewer.requests.find((r) => r.eventId === event.id);
-  if (own !== undefined && own.status !== 'withdrawn') {
+  if (
+    own !== undefined &&
+    own.status !== 'withdrawn' &&
+    own.status !== 'lapsed'
+  ) {
     return html`<p>
       <a href="${requestLink(own.id)}">See your request</a>
     </p>`;
@@ -383,7 +387,7 @@ export async function volunteer(
       note: note || null,
       lapsedIds: own
         .filter((r) =>
-          hasLapsed(
+          closedForGood(
             r,
             upcoming.find((e) => e.id === r.eventId),
             now,

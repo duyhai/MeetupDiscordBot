@@ -134,7 +134,7 @@ export function statusOf(
   own = false,
 ): { badge: SafeHtml; text: string } {
   const theyAre = own ? 'You are' : 'The volunteer is';
-  if (lapsed) {
+  if (lapsed || request.status === 'lapsed') {
     return {
       badge: html`<span class="badge neutral">Closed</span>`,
       text: 'Nobody answered in time, or the event is no longer coming up. Requests close 1 day before the event.',

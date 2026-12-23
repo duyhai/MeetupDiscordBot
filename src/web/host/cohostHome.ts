@@ -3,6 +3,7 @@ import { Response } from 'express';
 import {
   MAX_HOSTS,
   hasLapsed,
+  inTimeToAnswer,
   inTimeToVolunteer,
   maxSpots,
   spotsLeft,
@@ -217,8 +218,10 @@ export async function cohostHome(
   });
   const canOpen = (event: HostEvent) =>
     inTimeToVolunteer(event, now) && isHostOf(event, session.userId);
+  // Requests wait longer than an event can be opened, so either counts.
   const settingsNote =
-    data === undefined && hosting.some(canOpen)
+    data === undefined &&
+    hosting.some((e) => inTimeToAnswer(e, now) && isHostOf(e, session.userId))
       ? html`<p class="note">
           Co-host settings can't be loaded right now, or requests to co-host
           with you.

@@ -113,6 +113,7 @@ function setup(
     organizerFails?: boolean;
     /** The flag off: no cancel on Meetup. */
     noCancel?: boolean;
+    moveFails?: boolean;
   } = {},
 ) {
   const calls: string[] = [];
@@ -146,6 +147,12 @@ function setup(
           }
         }),
     recreations: async () => recreations,
+    moveCohosts: vi.fn(async () => {
+      calls.push('move');
+      if (options.moveFails) {
+        throw new Error('postgres down');
+      }
+    }),
     announce: vi.fn(async () => {
       calls.push('announce');
       if (options.announce instanceof Error) {
@@ -252,7 +259,7 @@ describe('recreateAndAnnounce', () => {
       photoDropped: false,
       newEvent: { id: '322222222', eventUrl: NEW_URL, title: OLD.title },
     });
-    expect(calls).toEqual(['create', 'announce', 'cancel']);
+    expect(calls).toEqual(['create', 'move', 'announce', 'cancel']);
     expect(recreations.claim).toHaveBeenCalledWith(OLD.id, HOST.meetupMemberId);
     expect(recreations.rows.get(OLD.id)).toMatchObject({
       newEventId: '322222222',
@@ -278,6 +285,22 @@ describe('recreateAndAnnounce', () => {
     expect(JSON.stringify(vi.mocked(deps.audit).mock.calls)).toContain(
       'recreated an event',
     );
+  });
+
+  it('takes the co-host requests along to the copy', async () => {
+    const { deps, run } = setup();
+    await run();
+    expect(vi.mocked(deps.moveCohosts).mock.calls).toEqual([
+      [OLD.id, '322222222', HOST.meetupMemberId],
+    ]);
+  });
+
+  it('co-host requests that cannot be moved do not stop the recreate; staff are told', async () => {
+    const { calls, alerts, run } = setup({ moveFails: true });
+    await expect(run()).resolves.toMatchObject({ code: 'recreated' });
+    expect(calls).toEqual(['create', 'move', 'announce', 'cancel']);
+    expect(alerts()).toContain('co-host requests were not moved');
+    expect(alerts()).not.toMatch(/<@&|@everyone|@here/);
   });
 
   it('two clicks at once make one copy', async () => {
@@ -309,14 +332,14 @@ describe('recreateAndAnnounce', () => {
       code: 'recreated-scheduled',
       announce: 'scheduled',
     });
-    expect(calls).toEqual(['create', 'announce', 'cancel']);
+    expect(calls).toEqual(['create', 'move', 'announce', 'cancel']);
     expect(alerts()).toContain('announcement is scheduled');
   });
 
   it('with the cancel flag off, the old event is left and leadership is asked to cancel it', async () => {
     const { calls, alerts, run } = setup({ noCancel: true });
     await expect(run()).resolves.toMatchObject({ code: 'recreated-old-kept' });
-    expect(calls).toEqual(['create', 'announce']);
+    expect(calls).toEqual(['create', 'move', 'announce']);
     expect(alerts()).toContain('cancel the old one by hand');
     expect(alerts()).toContain('ANNOUNCE_RECREATE_CANCEL');
   });
@@ -465,7 +488,7 @@ describe('recreateAndAnnounce', () => {
       announce: 'failed',
       newEvent: { id: '322222222' },
     });
-    expect(calls).toEqual(['create', 'announce']);
+    expect(calls).toEqual(['create', 'move', 'announce']);
     expect(deps.cancelEvent).not.toHaveBeenCalled();
     expect(alerts()).toContain('NOT cancelled');
   });
@@ -478,7 +501,7 @@ describe('recreateAndAnnounce', () => {
         code: 'announce-failed',
         announce,
       });
-      expect(calls).toEqual(['create', 'announce']);
+      expect(calls).toEqual(['create', 'move', 'announce']);
       expect(deps.cancelEvent).not.toHaveBeenCalled();
       expect(recreations.rows.get(OLD.id)?.newEventId).toBe('322222222');
       expect(alerts()).toContain('NOT cancelled');

@@ -255,6 +255,146 @@ const LONG_AGO = new Date(0);
       );
     });
 
+    it('volunteering closes them for good, so a moved event brings no 4th back', async () => {
+      const old = await created({ eventId: '1' });
+      const theirs = await created({ eventId: '1', memberId: BEN });
+      const taken = await claimed(await created({ eventId: '9' }));
+      await created({
+        eventId: '2',
+        lapsedIds: [old.id, theirs.id, taken.id, 'x'],
+      });
+      expect(await repo.get(old.id)).toMatchObject({
+        status: 'lapsed',
+        decidedBy: null,
+        version: 2,
+      });
+      expect((await repo.get(theirs.id))?.status).toBe('pending');
+      expect((await repo.get(taken.id))?.status).toBe('accepting');
+      expect(
+        (
+          await pool.query(
+            `SELECT status, actor FROM cohost_request_events WHERE request_id = $1 ORDER BY id`,
+            [old.id],
+          )
+        ).rows,
+      ).toEqual([
+        { status: 'pending', actor: ANN },
+        { status: 'lapsed', actor: 'system' },
+      ]);
+      // The event moved to a later day: they may ask again.
+      expect((await ask({ eventId: '1' })).code).toBe('created');
+    });
+
+    it('adds the closed state to tables made before it, once', async () => {
+      const oldList = `('pending', 'accepting', 'accepted', 'needs_hand', 'declined',
+                'withdrawn', 'removing', 'stepped_down', 'removed')`;
+      const constraints = async () =>
+        (
+          await pool.query<{ oid: string; def: string }>(
+            `SELECT oid::text, pg_get_constraintdef(oid) AS def FROM pg_constraint
+              WHERE conname IN ('cohost_requests_status_check', 'cohost_request_events_status_check')
+                AND connamespace = current_schema()::regnamespace ORDER BY conname`,
+          )
+        ).rows;
+      for (const table of ['cohost_requests', 'cohost_request_events']) {
+        // eslint-disable-next-line no-await-in-loop -- one table at a time
+        await pool.query(
+          `ALTER TABLE ${table} DROP CONSTRAINT ${table}_status_check,
+             ADD CONSTRAINT ${table}_status_check CHECK (status IN ${oldList})`,
+        );
+      }
+      await ensureCohostSchema(pool);
+      const made = await constraints();
+      expect(made).toHaveLength(2);
+      expect(made.every((c) => c.def.includes('lapsed'))).toBe(true);
+      await ensureCohostSchema(pool);
+      expect(await constraints()).toEqual(made);
+    });
+
+    describe('moving to a recreated event', () => {
+      const COPY = '322222222';
+
+      it('moves the opening and every live request, and running it again changes nothing', async () => {
+        await repo.setOpening(EVENT, 3, 0, HOST);
+        const waiting = await created();
+        const taken = await claimed(await created({ memberId: BEN }));
+        const accepted = await repo.finish(
+          taken.id,
+          taken.version,
+          'accepted',
+          {},
+        );
+        const declined = await created({ memberId: '5003' });
+        await repo.close(declined.id, 1, 'declined', HOST, null);
+        const elsewhere = await created({ eventId: '9' });
+
+        await repo.moveEvent(EVENT, COPY, HOST);
+        const after = async () => ({
+          openings: await repo.openings([EVENT, COPY]),
+          copy: await repo.forEvents([COPY]),
+          old: await repo.forEvents([EVENT]),
+        });
+        const moved = await after();
+        expect(moved.openings.get(COPY)?.spots).toBe(3);
+        expect(moved.openings.get(EVENT)?.spots).toBe(0);
+        expect(moved.copy).toMatchObject([
+          { id: waiting.id, status: 'pending', version: 2 },
+          {
+            id: taken.id,
+            status: 'accepted',
+            decidedBy: HOST,
+            version: (accepted?.version ?? 0) + 1,
+          },
+        ]);
+        expect(moved.old.map((r) => r.id)).toEqual([declined.id]);
+        expect((await repo.get(elsewhere.id))?.eventId).toBe('9');
+
+        await repo.moveEvent(EVENT, COPY, HOST);
+        expect(await after()).toEqual(moved);
+        // A later choice on the copy stays too.
+        await repo.setOpening(COPY, 1, 1, HOST);
+        await repo.moveEvent(EVENT, COPY, HOST);
+        expect((await repo.openings([COPY])).get(COPY)?.spots).toBe(1);
+      });
+
+      it('moves what the create form asked for', async () => {
+        await (
+          await publishedWith(2)
+        )();
+        await repo.moveEvent(EVENT, COPY, HOST);
+        const openings = await repo.openings([EVENT, COPY]);
+        expect(openings.get(COPY)?.spots).toBe(2);
+        expect(openings.get(EVENT)?.spots).toBe(0);
+      });
+
+      it('an event never opened leaves nothing behind', async () => {
+        await repo.moveEvent(EVENT, COPY, HOST);
+        expect(await repo.openings([EVENT, COPY])).toEqual(new Map());
+      });
+
+      it('an accept in progress on the old event cannot finish on the copy', async () => {
+        const mine = await claimed(await created());
+        await repo.moveEvent(EVENT, COPY, HOST);
+        expect(
+          await repo.finish(mine.id, mine.version, 'accepted', {}),
+        ).toBeUndefined();
+        expect(await repo.get(mine.id)).toMatchObject({
+          eventId: COPY,
+          status: 'accepting',
+        });
+      });
+
+      it('is all or nothing', async () => {
+        await repo.setOpening(EVENT, 2, 0, HOST);
+        const request = await created();
+        await expect(
+          repo.moveEvent(EVENT, 'not an id', HOST),
+        ).rejects.toThrow();
+        expect((await repo.openings([EVENT])).get(EVENT)?.spots).toBe(2);
+        expect(await repo.get(request.id)).toEqual(request);
+      });
+    });
+
     it('lets one request per event hold the write slot', async () => {
       const [a, b] = [await created(), await created({ memberId: BEN })];
       const other = await created({ memberId: BEN, eventId: '2' });
