@@ -67,6 +67,12 @@ export function accountMenu(options: {
  * menu, so ACCOUNT_MENU_SCRIPT closes it the same way. The choices need the
  * theme script, so without scripts the button is not shown (.appear).
  */
+/**
+ * Marks the page as one where scripts run. The Appearance button waits for
+ * it, in every browser: without scripts its choices could do nothing.
+ */
+export const APPEARANCE_READY_SCRIPT = staticRaw`document.documentElement.classList.add('can-appear');`;
+
 export function appearanceMenu(): SafeHtml {
   return html`<details class="acct appear" data-acct>
     <summary aria-label="Appearance">

@@ -1,8 +1,16 @@
 import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vitest';
 
-import { ACCOUNT_MENU_SCRIPT, accountMenu } from '../../src/web/accountMenu.js';
-import { hostLayout } from '../../src/web/host/hostLayout.js';
+import {
+  ACCOUNT_MENU_SCRIPT,
+  APPEARANCE_READY_SCRIPT,
+  accountMenu,
+} from '../../src/web/accountMenu.js';
+import {
+  hostErrorPage,
+  hostLayout,
+  hostLoginPage,
+} from '../../src/web/host/hostLayout.js';
 import { html, localUrl } from '../../src/web/html.js';
 import { STYLE, layout } from '../../src/web/pages.js';
 
@@ -171,10 +179,69 @@ describe('the host site header', () => {
     expect(STYLE.value).toContain(
       '@media (max-width:479.98px){header.site .acct.appear>summary{width:40px;',
     );
-    // The choices need the theme script; without it there is nothing to open.
+  });
+
+  it('the Appearance button is hidden until a script says scripts run, in every browser', () => {
+    // Hidden by default, not by a media query some browsers do not know.
     expect(STYLE.value).toContain(
-      '@media (scripting:none){.acct.appear{display:none}}',
+      '\n.acct.appear{display:none}\n.can-appear .acct.appear{display:block}',
     );
+    expect(STYLE.value).not.toContain('scripting:none){.acct.appear');
+    const page = hostLayout({ title: 'T', nonce: NONCE, body });
+    const head = /<head>[\s\S]*<\/head>/.exec(page)?.[0] ?? '';
+    // In the head, so the button is there at first paint.
+    expect(head).toContain(
+      `<script nonce="${NONCE}">document.documentElement.classList.add('can-appear');</script>`,
+    );
+    // A signed-in page has the account menu, which works without scripts.
+    expect(host()).not.toContain('can-appear');
+    type Marked = { document: { documentElement: { className: string } } };
+    const dom = new JSDOM('<html><head></head><body></body></html>', {
+      runScripts: 'outside-only',
+    });
+    const window = dom.window as Marked & { eval(code: string): unknown };
+    expect(window.document.documentElement.className).toBe('');
+    window.eval(APPEARANCE_READY_SCRIPT.value);
+    expect(window.document.documentElement.className).toBe('can-appear');
+  });
+
+  it('the Appearance icon and its word sit on one centre line', () => {
+    const css = STYLE.value;
+    // The button centres its children...
+    expect(css).toMatch(
+      /\n\.acct>summary\{display:inline-flex;align-items:center;/,
+    );
+    // ...and the two children are boxes of the same height, so centred
+    // boxes mean centred ink: the word's line is as tall as the icon.
+    const icon =
+      /\.acct\.appear \.icon\{display:block;flex:none;width:(\d+)px;height:(\d+)px\}/.exec(
+        css,
+      );
+    const word =
+      /\.acct\.appear \.name\{display:block;line-height:(\d+)px\}/.exec(css);
+    expect(icon?.[1]).toBe(icon?.[2]);
+    expect(word?.[1]).toBe(icon?.[2]);
+    // Nothing later moves either of them.
+    expect(css.match(/\.acct\.appear \.(icon|name)[^{]*\{/g)).toHaveLength(2);
+    expect(css).toContain('.acct.appear>summary{gap:6px;padding:0 var(--s3);');
+    expect(css).toMatch(/\.acct\.appear>summary\{[^}]*line-height:1\}/);
+  });
+
+  it.each([
+    ['a signed-in page', () => host()],
+    ['a signed-out page', () => hostLayout({ title: 'T', nonce: NONCE, body })],
+    ['the sign-in page', () => hostLoginPage(NONCE)],
+    [
+      'the sign-in page from a pay link',
+      () => hostLoginPage(NONCE, undefined, '/host/pay/k3x9mm'),
+    ],
+    ['an error page', () => hostErrorPage(404, NONCE)],
+  ])('%s opens and closes its body once', (_name, render) => {
+    const page = render();
+    expect(page.match(/<body[\s>]/g)).toHaveLength(1);
+    expect(page.match(/<\/body>/g)).toHaveLength(1);
+    expect(page.indexOf('<main')).toBeGreaterThan(page.indexOf('<body'));
+    expect(page.indexOf('</main>')).toBeLessThan(page.indexOf('</body>'));
   });
 
   it('a centered page: one card in the middle and the footer line, signed out only', () => {

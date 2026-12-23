@@ -180,7 +180,9 @@ describe('the login page', () => {
     expect(res.text).toContain(
       'Sign in with Meetup to see how to pay for this event.',
     );
-    // They are sent on to the pay page, and the page says so.
+    // The page says they go on to the pay page. That holds once the pay
+    // page exists (event fees, PR 217): until then the router sends a
+    // sign-in from a pay link to the person's front page.
     expect(res.text.replace(/\s+/g, ' ')).toContain(
       'You will go straight to the payment page after you sign in.',
     );
@@ -221,7 +223,7 @@ describe('the login page', () => {
       expect(res.text).not.toContain('/host/auth/discord/start');
       expect(res.text.match(/class="button go"/g)).toHaveLength(1);
       expect(res.text.replace(/\s+/g, ' ')).toContain(
-        'You can link Discord after you sign in, or from our Discord server.',
+        'Hosts can link Discord after signing in. Everyone else links from our Discord server.',
       );
     }
   });

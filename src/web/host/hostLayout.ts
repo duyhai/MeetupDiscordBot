@@ -2,6 +2,7 @@ import type { HostTier, StaffRole } from '../../lib/hosts/eligibility.js';
 import { DASHBOARD_BASE } from '../../lib/reports/dashboardPaths.js';
 import {
   ACCOUNT_MENU_SCRIPT,
+  APPEARANCE_READY_SCRIPT,
   accountMenu,
   appearanceMenu,
 } from '../accountMenu.js';
@@ -208,11 +209,10 @@ export function hostLayout({
     ? [...pageScripts, CALENDAR_VIEW_SCRIPT, ACCOUNT_MENU_SCRIPT]
     : [...pageScripts, ACCOUNT_MENU_SCRIPT];
   const isCentered = centered && !user;
-  const bodyTag = user
-    ? html`<body class="has-bar"></body>`
-    : isCentered
-      ? html`<body class="signin"></body>`
-      : html`<body></body>`;
+  // The Appearance button is hidden until this runs: without scripts it
+  // could open nothing.
+  // prettier-ignore
+  const ready = user ? '' : html`<script nonce="${nonce}">${APPEARANCE_READY_SCRIPT}</script>`;
   const footer = isCentered
     ? html`<footer class="signin-foot">
         Run by volunteers for the 1.5 Gen Asians group
@@ -238,10 +238,10 @@ export function hostLayout({
 <meta name="robots" content="noindex, nofollow">
 <title>${title} · 1.5 Gen Asians hosts</title>
 <link rel="stylesheet" href="${siteStyleHref()}" nonce="${nonce}">
-<script nonce="${nonce}">${THEME_SCRIPT}</script>
+<script nonce="${nonce}">${THEME_SCRIPT}</script>${ready}
 ${sheetTags}
 </head>
-${bodyTag}
+${user ? html`<body class="has-bar">` : isCentered ? html`<body class="signin">` : html`<body>`}
 <a class="skip" href="#main">Skip to main content</a>
 <header class="${headerClass}"><div class="bar"><strong class="brand">1.5 Gen Asians</strong>${nav}${account}</div></header>
 <main id="main" tabindex="-1">${body}</main>
@@ -276,8 +276,9 @@ export function hostLoginPage(
         pose: 'hello' as const,
         heading: 'Welcome back',
         lede: 'For members who have hosted with us, and for linked members to see their 1.5 Gen Wrapped.',
-        small: html`We use your Meetup account, the one you RSVP with. You can
-        link Discord after you sign in, or from our Discord server.`,
+        small: html`We use your Meetup account, the one you RSVP with. Hosts can
+        link Discord after signing in. Everyone else links from our Discord
+        server.`,
       };
   return hostLayout({
     title: 'Sign in',

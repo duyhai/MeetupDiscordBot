@@ -229,14 +229,17 @@ font-size:var(--t-sm);font-weight:600;line-height:1}
 .acct.appear .icon{display:block;flex:none;width:18px;height:18px}
 .acct.appear .name{display:block;line-height:18px}
 @media (max-width:479.98px){header.site .acct.appear>summary{width:40px;padding:0;justify-content:center}}
-@media (scripting:none){.acct.appear{display:none}}
+/* Shown only once APPEARANCE_READY_SCRIPT has run: with scripts off, in any browser, it would open nothing. */
+.acct.appear{display:none}
+.can-appear .acct.appear{display:block}
 body.signin{min-height:100vh;min-height:100dvh;display:flex;flex-direction:column}
 body.signin main{flex:1;box-sizing:border-box;width:100%;display:grid;place-items:start center;padding-top:var(--s6)}
 .signin-card{box-sizing:border-box;width:100%;max-width:420px;margin:0;padding:32px 28px;display:grid;justify-items:center;
 text-align:center;border-radius:20px;box-shadow:0 8px 30px rgba(0,0,0,.06)}
 .signin-card h1{margin:12px 0 6px;font-size:1.625rem}
 .signin-card .lede{margin:0 0 20px;color:var(--muted);max-width:32ch}
-.signin-card .lede+p{margin:-12px 0 20px;max-width:32ch}
+/* The line after the greeting on the signed-in page; a notice keeps its own spacing. */
+.signin-card .lede+p:not(.note){margin:-12px 0 20px;max-width:32ch}
 .signin-card .button.go{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;width:100%;
 min-height:48px;font-size:1rem}
 .signin-card .small{margin:16px 0 0;font-size:var(--t-sm);color:var(--muted);max-width:36ch}
