@@ -723,6 +723,23 @@ header.site.with-nav nav.site a .count{position:absolute;top:4px;left:calc(50% +
 .home-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s1) var(--s3);margin:0 0 var(--s3)}
 .home-head h1,.home-head p{margin:0}
 .card.needs{border-color:var(--accent)}
+/* One list, grouped by kind when there is more than one kind: a small quiet heading over each. */
+.card.needs h3.needs-group{margin:0 0 var(--s2);font-size:var(--t-sm);font-weight:700;letter-spacing:.04em;text-transform:uppercase;
+  color:var(--muted)}
+.card.needs ul+h3.needs-group{margin-top:var(--s3);padding-top:var(--s3);border-top:1px solid var(--line)}
+/* The rows past the first five fold away; a row line carries on into the fold. */
+.card.needs details.needs-more{margin-top:var(--s3);padding-top:var(--s2);border-top:1px solid var(--line)}
+.card.needs details.needs-more>summary{display:flex;align-items:center;gap:var(--s2);min-height:var(--tap);cursor:pointer;
+  list-style:none;font-weight:600;color:var(--accent)}
+.card.needs details.needs-more>summary::-webkit-details-marker{display:none}
+.card.needs details.needs-more>summary::before{content:"";flex:none;width:.45em;height:.45em;border:solid currentColor;
+  border-width:0 2px 2px 0;transform:rotate(-45deg)}
+.card.needs details.needs-more[open]>summary::before{transform:rotate(45deg)}
+.card.needs details.needs-more[open]>summary{margin-bottom:var(--s2)}
+details.needs-more:not([open]) .when-open,details.needs-more[open] .when-closed{display:none}
+/* A feedback question is a row like the others: the dot, the words, the button. */
+.card.needs li.needs-row{justify-content:flex-start}
+.card.needs .needs-answered-line{margin:var(--s3) 0 0;padding-top:var(--s3);border-top:1px solid var(--line)}
 .card.needs ul{list-style:none;margin:0;padding:0}
 .card.needs li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s3);padding:var(--s3) 0;
 border-top:1px solid var(--line)}

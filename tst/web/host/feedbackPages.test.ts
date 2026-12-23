@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FeedbackAsk } from '../../../src/lib/repositories/postgresFeedbackRepository.js';
 import {
   FeedbackPageDeps,
-  feedbackHome,
+  feedbackOnHome,
   registerFeedbackPages,
 } from '../../../src/web/host/feedbackPages.js';
 import { registerHostPages } from '../../../src/web/host/hostPages.js';
@@ -64,7 +64,7 @@ async function setup(
       });
       registerHostPages(router, {
         events: { fetchGroupEvents: async () => [], now: () => NOW },
-        feedback: (res, query) => feedbackHome(deps, res, query),
+        feedback: (res, query) => feedbackOnHome(deps, res, query),
       });
       registerFeedbackPages(router, deps);
     },
@@ -112,9 +112,21 @@ describe('Home', () => {
     expect(res.text).toContain('href="/host/path/feedback?ask=1"');
     expect(res.text).toContain('href="/host/path/feedback?ask=2"');
     expect(res.text).not.toContain('ask=3');
-    expect(res.text.indexOf('Needs you')).toBeLessThan(
-      res.text.indexOf('Hi, '),
-    );
+    // A host: in the one list under the greeting, counted with the rest.
+    // A member has no list of their own, so the card comes first.
+    const first = res.text.indexOf('Needs you');
+    if (_who === 'a host') {
+      expect(first).toBeGreaterThan(res.text.indexOf('Hi, '));
+      expect(text).toContain('2 things need you');
+      expect(res.text.match(/>Needs you</g)).toHaveLength(1);
+      expect(res.text).toContain(
+        '<section class="card needs" aria-labelledby="needs-you">',
+      );
+      // One kind only: its heading still shows.
+      expect(res.text.match(/needs-group/g)).toHaveLength(1);
+    } else {
+      expect(first).toBeLessThan(res.text.indexOf('Hi, '));
+    }
   });
 
   it('shows no card when nothing is open, answered, closed, or the flag is Off', async () => {
@@ -278,8 +290,8 @@ describe('a note left for you, on Home', () => {
   it('sits after the questions still to answer, outside their card', async () => {
     const { get } = await setup({ showPath: true, asks: [{}, note()] });
     const { text } = await get('');
-    expect(text.match(/Needs you/g)).toHaveLength(1);
-    const needs = text.indexOf('class="card needs-you"');
+    expect(text.match(/>Needs you</g)).toHaveLength(1);
+    const needs = text.indexOf('<section class="card needs"');
     const own = text.indexOf('class="card note-for-you"');
     expect(needs).toBeGreaterThan(-1);
     expect(own).toBeGreaterThan(needs);

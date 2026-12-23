@@ -99,7 +99,7 @@ import {
 import { requestLink } from './cohostKit.js';
 import {
   FeedbackPageDeps,
-  feedbackHome,
+  feedbackOnHome,
   registerFeedbackPages,
 } from './feedbackPages.js';
 import { PostgresFeedbackRepository } from '../../lib/repositories/postgresFeedbackRepository.js';
@@ -390,7 +390,7 @@ export function hostPagesFromEnv(
     registerHostPages(router, {
       pathCard: (res) => pathCard(path, res),
       cohost: (res, hosting, query) => cohostHome(cohost, res, hosting, query),
-      feedback: (res, query) => feedbackHome(feedback, res, query),
+      feedback: (res, query) => feedbackOnHome(feedback, res, query),
       events,
       requests: () => PostgresEventRequestRepository.instance(),
       announce: productionAnnouncer(() => discordClient, events),
