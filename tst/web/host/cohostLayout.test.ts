@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { STYLE } from '../../../src/web/pages.js';
 import {
   HOST_ME,
   ME,
@@ -100,8 +101,10 @@ describe('the request page is one card', () => {
       requests: [cohostRequest({ status: 'needs_hand' })],
     });
     const { text } = await get(PAGE);
-    // The page's own style: forms in this section get a card form's margin.
-    expect(text).toContain('.request-actions>form{margin:0 0 var(--s3)}');
+    // The stylesheet: forms in this section get a card form's margin.
+    expect(STYLE.value).toContain(
+      '.request-actions>form{margin:0 0 var(--s3)}',
+    );
     expect(text).toMatch(/<section class="request-actions"[\s\S]*?<form/);
   });
 

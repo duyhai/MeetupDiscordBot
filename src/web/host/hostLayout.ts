@@ -1,8 +1,8 @@
 import type { HostTier, StaffRole } from '../../lib/hosts/eligibility.js';
 import { DASHBOARD_BASE } from '../../lib/reports/dashboardPaths.js';
 import { SafeHtml, SafeUrl, html, localUrl, memberText } from '../html.js';
-import { STYLE } from '../pages.js';
 import { hostBadges } from '../roleBadges.js';
+import { siteStyleHref } from '../siteStyle.js';
 import { THEME_SCRIPT, themeToggle as themeToggleMarkup } from '../theme.js';
 import { CALENDAR_VIEW_SCRIPT } from './hostScripts.js';
 import { HOST_BASE, HostRole } from './hostSession.js';
@@ -148,7 +148,7 @@ export function hostLayout({
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title>${title} · 1.5 Gen Asians hosts</title>
-<style nonce="${nonce}">${STYLE}</style>
+<link rel="stylesheet" href="${siteStyleHref()}" nonce="${nonce}">
 <script nonce="${nonce}">${THEME_SCRIPT}</script>
 ${sheetTags}
 </head>

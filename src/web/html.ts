@@ -979,6 +979,18 @@ export function quizTarget(question: number): SafeHtml {
   return mintHtml(`<span id="q${quizNumber(question)}"></span>`);
 }
 
+/**
+ * The stylesheet file's address (siteStyle.ts): /assets/site.<hash>.css,
+ * the hash 16 lowercase hex digits and nothing else. Minted here, as every
+ * SafeUrl is; localUrl stays /dashboard and /host only.
+ */
+export function siteStyleUrl(hash: string): SafeUrl {
+  if (typeof hash !== 'string' || !/^[0-9a-f]{16}$/.test(hash)) {
+    throw new RangeError('not a stylesheet hash');
+  }
+  return mintUrl(`/assets/site.${hash}.css`);
+}
+
 /** A '.' or '..' segment, literal or percent-encoded (browsers decode %2e). */
 const DOT_SEGMENT = /\/(?:\.|%2e){1,2}(?=\/|\?|$)/i;
 

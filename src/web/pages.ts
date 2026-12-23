@@ -11,6 +11,7 @@ import { tz } from '../util/timezone.js';
 import { HOST_BASE } from './host/hostSession.js';
 import { SafeHtml, html, localUrl, memberText, staticRaw } from './html.js';
 import { staffBadges } from './roleBadges.js';
+import { siteStyleHref } from './siteStyle.js';
 import { THEME_SCRIPT, themeToggle } from './theme.js';
 import { KIT_SCRIPT, accordionNav, linkButton } from './ui/index.js';
 
@@ -22,7 +23,8 @@ export interface PageUser {
 }
 
 /**
- * The one stylesheet (nonce'd; no other CSS, no web fonts). Night market: a
+ * The one stylesheet (served as its own file by siteStyle.ts and linked
+ * under the nonce; no other CSS, no web fonts). Night market: a
  * sand page and teal buttons by day, plum-black with tangerine and magenta by
  * night; the accent marks what you can act on, coral what needs a person,
  * green what is done.
@@ -974,7 +976,7 @@ export function layout({
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title>${title} · 1.5 Gen Asians staff</title>
-<style nonce="${nonce}">${STYLE}</style>
+<link rel="stylesheet" href="${siteStyleHref()}" nonce="${nonce}">
 <script nonce="${nonce}">${THEME_SCRIPT}</script>
 </head>
 <body>

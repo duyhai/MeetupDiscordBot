@@ -267,7 +267,7 @@ describe('the steps', () => {
   it('the current step has aria-current="step", and only that one', async () => {
     const { text } = await (await setup({ attended: 3 })).get('/path');
     expect(text.match(/aria-current="step"/g)).toHaveLength(1);
-    expect(text.match(/<li/g)).toHaveLength(5);
+    expect(text.match(/<li[\s>]/g)).toHaveLength(5);
   });
 });
 

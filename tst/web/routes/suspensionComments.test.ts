@@ -8,6 +8,7 @@ import {
   SUSPENSION_COMMENT_MAX,
   addSuspensionComment,
 } from '../../../src/lib/suspensions/comment.js';
+import { STYLE } from '../../../src/web/pages.js';
 import { registerAllProtectedRoutes } from '../../../src/web/routes/dashboardPages.js';
 import {
   COMMENT_MESSAGES,
@@ -200,7 +201,9 @@ describe('suspension comments: reading', () => {
       '<bdi>one\n&lt;/bdi&gt;&lt;script&gt;alert(1)&lt;/script&gt;\u202e</bdi>',
     );
     expect(res.text).not.toContain('<script>alert(1)');
-    expect(res.text).toContain('.rec-comment-text bdi{white-space:pre-wrap}');
+    expect(STYLE.value).toContain(
+      '.rec-comment-text bdi{white-space:pre-wrap}',
+    );
   });
 
   it.each(TABS)(
