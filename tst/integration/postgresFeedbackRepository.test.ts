@@ -277,6 +277,81 @@ const ask = (over: Partial<NewAsk> = {}): NewAsk => ({
       expect(await repo.askAgain(row.id, NOW)).toBe('answered');
     });
 
+    it('tells someone how far their asks are, and nothing of what was said', async () => {
+      await repo.add([
+        ask({ eventId: '900', eventTitle: 'Sample noodle night' }),
+        ask({
+          eventId: '901',
+          eventTitle: 'Sample hike',
+          eventAt: days(-3),
+          askedId: '6161',
+        }),
+        ask({ eventId: '902', aboutId: '222' }),
+      ]);
+      const [first] = await repo.about(['111']);
+      await repo.answer(
+        first.id,
+        first.askedId,
+        1,
+        { answer: 'not-yet', privateNote: 'PRIVATE words', sharedNote: null },
+        NOW,
+      );
+      const progress = await repo.progressOf('111');
+      // Newest event first.
+      expect(progress).toEqual([
+        {
+          eventTitle: 'Sample noodle night',
+          answered: true,
+          closesAt: days(13),
+        },
+        { eventTitle: 'Sample hike', answered: false, closesAt: days(13) },
+      ]);
+      expect(JSON.stringify(progress)).not.toMatch(/not-yet|PRIVATE|5151|6161/);
+      expect(await repo.progressOf('999')).toEqual([]);
+    });
+
+    it('gives someone the notes left for them, newest first, and only the notes', async () => {
+      await repo.add([
+        ask({ eventId: '900', eventTitle: 'Sample noodle night' }),
+        ask({ eventId: '901', eventTitle: 'Sample hike', askedId: '6161' }),
+        ask({ eventId: '902', eventTitle: 'Sample tea', askedId: '7171' }),
+        ask({ eventId: '903', aboutId: '222' }),
+      ]);
+      const asks = await repo.about(['111', '222']);
+      const by = (eventId: string) => asks.find((a) => a.eventId === eventId);
+      const say = (eventId: string, sharedNote: string | null, at: Date) =>
+        repo.answer(
+          by(eventId).id,
+          by(eventId).askedId,
+          1,
+          { answer: 'support', privateNote: 'PRIVATE words', sharedNote },
+          at,
+        );
+      await say('900', 'Thanks for greeting everyone!', days(0));
+      await say('901', 'You were great with the list.', days(1));
+      await say('902', null, days(1));
+      await say('903', 'For someone else.', days(1));
+      const notes = await repo.notesFor('111');
+      expect(notes).toEqual([
+        {
+          eventTitle: 'Sample hike',
+          eventAt: days(-1),
+          askedId: '6161',
+          sharedNote: 'You were great with the list.',
+          sharedAt: days(1),
+        },
+        {
+          eventTitle: 'Sample noodle night',
+          eventAt: days(-1),
+          askedId: '5151',
+          sharedNote: 'Thanks for greeting everyone!',
+          sharedAt: days(0),
+        },
+      ]);
+      expect(JSON.stringify(notes)).not.toMatch(/support|PRIVATE/);
+      expect(await repo.notesFor('5151')).toEqual([]);
+    });
+
     it('lists what was asked about people, newest event first', async () => {
       await repo.add([
         ask({ eventId: '900', eventAt: days(-9) }),

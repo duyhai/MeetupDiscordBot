@@ -169,6 +169,23 @@ const toAsk = (row: Row): FeedbackAsk => ({
   askedAgain: row.asked_again,
 });
 
+/** One ask about someone, as they may see it: whether it was answered, never how. */
+export interface AskProgress {
+  eventTitle: string;
+  answered: boolean;
+  closesAt: Date;
+}
+
+/** A note a host left for the person they co-hosted with. */
+export interface SharedNote {
+  eventTitle: string;
+  eventAt: Date;
+  /** The host who wrote it. */
+  askedId: string;
+  sharedNote: string;
+  sharedAt: Date;
+}
+
 /** What hosts are asked about a new host they co-hosted with, and what they said. */
 export class PostgresFeedbackRepository {
   private static singleton: Promise<PostgresFeedbackRepository> | undefined;
@@ -347,6 +364,57 @@ export class PostgresFeedbackRepository {
   }
 
   /** Everything asked about these people. Newest event first. */
+  /**
+   * How far the asks about one person are, newest event first, for their
+   * own page. No answer, note or name leaves this method: only whether
+   * each ask was answered.
+   */
+  async progressOf(memberId: string): Promise<AskProgress[]> {
+    const { rows } = await this.pool.query<{
+      event_title: string;
+      answered: boolean;
+      closes_at: Date;
+    }>(
+      `SELECT event_title, answer IS NOT NULL AS answered, closes_at
+         FROM cohost_feedback
+        WHERE about_member_id = $1
+        ORDER BY event_at DESC, id`,
+      [memberId],
+    );
+    return rows.map((row) => ({
+      eventTitle: row.event_title,
+      answered: row.answered,
+      closesAt: row.closes_at,
+    }));
+  }
+
+  /**
+   * The notes hosts left for one person, newest first, for their own
+   * page. Only the note: never the answer or what leadership was told.
+   */
+  async notesFor(memberId: string): Promise<SharedNote[]> {
+    const { rows } = await this.pool.query<{
+      event_title: string;
+      event_at: Date;
+      asked_member_id: string;
+      shared_note: string;
+      shared_at: Date;
+    }>(
+      `SELECT event_title, event_at, asked_member_id, shared_note, shared_at
+         FROM cohost_feedback
+        WHERE about_member_id = $1 AND shared_note IS NOT NULL
+        ORDER BY shared_at DESC, id DESC`,
+      [memberId],
+    );
+    return rows.map((row) => ({
+      eventTitle: row.event_title,
+      eventAt: row.event_at,
+      askedId: row.asked_member_id,
+      sharedNote: row.shared_note,
+      sharedAt: row.shared_at,
+    }));
+  }
+
   async about(memberIds: string[]): Promise<FeedbackAsk[]> {
     if (memberIds.length === 0) {
       return [];

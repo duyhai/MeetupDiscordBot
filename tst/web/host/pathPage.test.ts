@@ -12,6 +12,9 @@ import {
   QUIZ_QUESTIONS,
   QUIZ_VERSION,
 } from '../../../src/lib/hostingPath/quiz.js';
+import { feedbackOf } from '../../../src/lib/hostingPath/progress.js';
+import { COMFORTS } from '../../../src/lib/repositories/postgresFeedbackRepository.js';
+import { memoryFeedbackStore } from '../../lib/hostingPath/feedbackFakes.js';
 import { registerHostPages } from '../../../src/web/host/hostPages.js';
 import {
   PathPageDeps,
@@ -51,6 +54,11 @@ const down = async (): Promise<never> => {
 const hangs = () => new Promise<never>(() => undefined);
 
 const squash = (text: string) => text.replace(/\s+/g, ' ');
+/** A page without what differs on every request: the nonce and the CSRF token. */
+const samePage = (text: string) =>
+  text
+    .replace(/nonce="[^"]+"/g, 'nonce=""')
+    .replace(/name="_csrf" value="[^"]+"/g, 'name="_csrf" value=""');
 /** The one step marked current, as text; undefined when there is none. */
 const currentStep = (text: string) =>
   /<li aria-current="step">([\s\S]*?)<\/li>/
@@ -68,6 +76,8 @@ async function setup(
     recordPass?: (id: string, version: number) => Promise<void>;
     openEvents?: () => Promise<number>;
     cohosting?: PathPageDeps['cohosting'];
+    feedback?: PathPageDeps['feedback'];
+    notes?: PathPageDeps['notes'];
   } = {},
 ) {
   const { attended = 0, passed = false } = options;
@@ -85,6 +95,8 @@ async function setup(
     }),
     openEvents: options.openEvents ?? (async () => 4),
     cohosting: options.cohosting ?? (async () => []),
+    feedback: options.feedback ?? (async () => ({ step: 'none' })),
+    notes: options.notes ?? (async () => []),
     deadlineMs: 50,
   };
   const { req, cache } = await makeHostApp({
@@ -270,6 +282,280 @@ describe('the steps', () => {
     const { text } = await (await setup({ attended: 3 })).get('/path');
     expect(text.match(/aria-current="step"/g)).toHaveLength(1);
     expect(text.match(/<li[\s>]/g)).toHaveLength(5);
+  });
+});
+
+describe('step 4: your host tells us how it went', () => {
+  /** Each step's line as text, in order. */
+  const steps = (text: string) =>
+    [...text.matchAll(/<li(?: aria-current="step")?>([\s\S]*?)<\/li>/g)].map(
+      (m) =>
+        m[1]
+          .replace(/<\/?bdi>/g, '')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim(),
+    );
+  const waiting = async () => ({
+    step: 'waiting' as const,
+    eventTitle: 'Sample <b>noodle</b> night',
+  });
+  const WHO_SEES = 'Who sees what your host says?';
+
+  it('waits after the first co-hosted event, with a link to request their own', async () => {
+    const { get } = await setup({ who: hostWith(), feedback: waiting });
+    for (const path of ['/path']) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const { text } = await get(path);
+      const [attend, quiz, cohost, feedback, request] = steps(text);
+      expect(currentStep(text), path).toContain(
+        'Your host tells us how it went',
+      );
+      expect(feedback, path).toContain('Now');
+      expect(feedback, path).toContain(
+        'You co-hosted Sample &lt;b&gt;noodle&lt;/b&gt; night.',
+      );
+      expect(feedback, path).toContain(
+        'We asked your host how it went, and leadership will read the answer.',
+      );
+      expect(feedback, path).toContain("You don't have to wait.");
+      expect(feedback, path).toContain('You can plan your own event now.');
+      expect(cohost, path).toContain('Done');
+      // They don't have to wait: their own event is open, not later.
+      expect(request, path).toContain('Open');
+      expect(request, path).not.toContain('Later');
+      // Events they went to and the quiz are Done only when they are.
+      expect(attend, path).not.toContain('Done');
+      expect(quiz, path).not.toContain('Done');
+      expect(squash(text), path).toMatch(
+        /<a href="\/host\/create"\s*>Request your own event<\/a\s*>/,
+      );
+      // The title is shown as typed, never as markup.
+      expect(text, path).toContain('Sample &lt;b&gt;noodle&lt;/b&gt; night');
+    }
+    expect((await get('/path')).text).toContain(WHO_SEES);
+  });
+
+  it('advances a member session too, without a link it cannot open', async () => {
+    const { get } = await setup({
+      attended: 3,
+      passed: true,
+      feedback: waiting,
+    });
+    // Home's card says the same.
+    expect(currentStep((await get('')).text)).toContain(
+      'Your host tells us how it went',
+    );
+    const { text } = await get('/path');
+    const [attend, quiz, cohost, feedback, request] = steps(text);
+    expect(currentStep(text)).toContain('Your host tells us how it went');
+    expect(attend).toContain('Done');
+    expect(quiz).toContain('Done');
+    expect(cohost).toContain('Done');
+    expect(feedback).toContain('Now');
+    expect(request).toContain('Open');
+    expect(text).not.toContain('href="/host/create"');
+  });
+
+  it('goes on to their own event once a host answered', async () => {
+    const { get } = await setup({
+      who: hostWith(),
+      feedback: async () => ({ step: 'done' }),
+    });
+    const { text } = await get('/path');
+    const [, , cohost, feedback, request] = steps(text);
+    expect(currentStep(text)).toContain('Request your own event');
+    expect(cohost).toContain('Done');
+    expect(feedback).toContain('Done');
+    expect(request).toContain('Now');
+    expect(request).toContain(
+      'Your host has answered. Pick a date and tell us your plan. Leadership checks every request.',
+    );
+    expect(text).toContain(WHO_SEES);
+    expect(squash(text)).toContain(
+      'Only the leadership team. It helps them when they read your first request.',
+    );
+  });
+
+  it('moves on after 14 days without an answer', async () => {
+    const { get } = await setup({
+      attended: 3,
+      passed: true,
+      feedback: async () => ({ step: 'passed' }),
+    });
+    const { text } = await get('/path');
+    const [, , cohost, feedback, request] = steps(text);
+    expect(currentStep(text)).toContain('Request your own event');
+    expect(cohost).toContain('Done');
+    expect(feedback).toContain('Not needed');
+    expect(request).toContain('Now');
+    expect(text).not.toContain('Your host has answered');
+  });
+
+  it('looks as today for a host nobody was asked about', async () => {
+    const { get } = await setup({ who: hostWith() });
+    const { text } = await get('/path');
+    const [attend, quiz, cohost, feedback, request] = steps(text);
+    expect(currentStep(text)).toContain('Request your own event');
+    expect([attend, quiz, cohost, feedback].join(' ')).not.toMatch(
+      /Done|Now|Open|Later/,
+    );
+    expect(feedback).toBe('Your host tells us how it went Not needed');
+    expect(request).toBe('Request your own event → Now');
+    expect(text).not.toContain(WHO_SEES);
+    expect(text).not.toContain('You co-hosted');
+  });
+
+  it('looks as today for a member nobody was asked about', async () => {
+    const { get } = await setup({ attended: 3, passed: true });
+    const { text } = await get('/path');
+    const [, , , feedback, request] = steps(text);
+    expect(currentStep(text)).toContain('Co-host an event');
+    expect(feedback).toBe('Your host tells us how it went Later');
+    expect(request).toBe('Request your own event Later');
+    expect(text).not.toContain(WHO_SEES);
+  });
+
+  it.each([
+    ['fails', down],
+    ['never answers', hangs],
+  ])(
+    'says Not available when the step %s, and the rest stays as today',
+    async (_what, feedback) => {
+      const { get } = await setup({ attended: 3, passed: true, feedback });
+      const res = await get('/path');
+      const [, , cohost, step, request] = steps(res.text);
+      expect(res.status).toBe(200);
+      expect(step).toBe('Your host tells us how it went Not available');
+      expect(currentStep(res.text)).toContain('Co-host an event');
+      expect(cohost).toContain('Now');
+      expect(request).toContain('Later');
+      // Never "not asked", "done" or "not needed" from a read that failed.
+      expect(step).not.toMatch(/Done|Later|Not needed/);
+    },
+  );
+
+  it('renders the same page for all four answers', async () => {
+    const NOW = new Date('2026-12-23T20:00:00Z');
+    const pages = await Promise.all(
+      COMFORTS.map(async (answer) => {
+        const { store } = memoryFeedbackStore(NOW, [
+          {
+            eventId: '900',
+            eventTitle: 'Sample noodle night',
+            eventAt: new Date('2026-12-22T03:00:00Z'),
+            aboutId: '4242',
+            askedId: '5151',
+            closesAt: new Date('2027-01-05T03:00:00Z'),
+            answer,
+            privateNote: `PRIVATE ${answer}`,
+            answeredAt: NOW,
+            version: 2,
+          },
+        ]);
+        const { get } = await setup({
+          who: hostWith(),
+          feedback: (id) => feedbackOf(store, id, NOW),
+        });
+        return samePage((await get('/path')).text);
+      }),
+    );
+    expect(pages[0]).toContain('Your host has answered.');
+    expect(new Set(pages).size).toBe(1);
+    expect(pages[0]).not.toMatch(/PRIVATE|With some support|Not yet|didn/);
+  });
+});
+
+describe('a note from a host', () => {
+  const note = {
+    eventTitle: 'Sample noodle night',
+    eventAt: new Date('2026-12-23T03:00:00Z'),
+    from: 'Sample Dee',
+    text: 'Thanks for greeting <b>everyone</b> at the door!',
+  };
+
+  it('shows the co-host the note, with who wrote it and the event', async () => {
+    const { get } = await setup({
+      who: hostWith(),
+      feedback: async () => ({ step: 'done' }),
+      notes: async () => [
+        note,
+        { ...note, eventTitle: 'Sample hike', from: undefined, text: 'Second' },
+      ],
+    });
+    const text = squash((await get('/path')).text.replace(/<\/?bdi>/g, ''));
+    expect(text).toContain('A note from Sample Dee');
+    expect(text).toContain('Sample noodle night · Tue, Dec 22');
+    // No name on record: still shown.
+    expect(text).toContain('A note from your host');
+    expect(text.indexOf('A note from Sample Dee')).toBeLessThan(
+      text.indexOf('A note from your host'),
+    );
+  });
+
+  it('escapes the note', async () => {
+    const { get } = await setup({ notes: async () => [note] });
+    const { text } = await get('/path');
+    expect(text).toContain(
+      'Thanks for greeting &lt;b&gt;everyone&lt;/b&gt; at the door!',
+    );
+    expect(text).not.toContain('<b>everyone</b>');
+  });
+
+  it("says nothing when there is no note, and is not on Home's card", async () => {
+    const none = await setup();
+    expect((await none.get('/path')).text).not.toMatch(/note from|no note/i);
+    const some = await setup({ notes: async () => [note] });
+    expect((await some.get('')).text).not.toContain('A note from');
+  });
+
+  it.each([
+    ['fails', down],
+    ['never answers', hangs],
+  ])('says so when the notes read %s', async (_what, notes) => {
+    const { get } = await setup({ notes });
+    const res = await get('/path');
+    expect(res.status).toBe(200);
+    expect(res.text).toContain("We can't check for notes right now.");
+    expect(res.text).toContain('Become a host');
+  });
+
+  it('shows the same page with a note for "Yes" and for "They didn\'t come", and never the answer', async () => {
+    const NOW = new Date('2026-12-23T20:00:00Z');
+    const page = async (answer: 'yes' | 'absent') => {
+      const { store } = memoryFeedbackStore(NOW, [
+        {
+          eventId: '900',
+          eventTitle: 'Sample noodle night',
+          eventAt: new Date('2026-12-23T03:00:00Z'),
+          aboutId: '4242',
+          askedId: '5151',
+          closesAt: new Date('2027-01-05T03:00:00Z'),
+          answer,
+          privateNote: 'PRIVATE words',
+          sharedNote: 'SHARED words',
+          sharedAt: NOW,
+          answeredAt: NOW,
+          version: 2,
+        },
+      ]);
+      const { get } = await setup({
+        who: hostWith(),
+        feedback: (id) => feedbackOf(store, id, NOW),
+        notes: async (id) =>
+          (await store.notesFor(id)).map((n) => ({
+            eventTitle: n.eventTitle,
+            eventAt: n.eventAt,
+            from: 'Sample Dee',
+            text: n.sharedNote,
+          })),
+      });
+      return samePage((await get('/path')).text);
+    };
+    const yes = await page('yes');
+    expect(yes).toContain('SHARED words');
+    expect(yes).not.toMatch(/PRIVATE|badge ok">Yes|didn/);
+    expect(await page('absent')).toBe(yes);
   });
 });
 

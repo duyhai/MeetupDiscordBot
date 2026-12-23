@@ -17,18 +17,29 @@ import {
   FEEDBACK_NOTE_MAX,
   FeedbackAsk,
   PostgresFeedbackRepository,
+  SharedNote,
 } from '../../lib/repositories/postgresFeedbackRepository.js';
 import { withDeadline } from '../../util/deadline.js';
 import { tz } from '../../util/timezone.js';
 import { COMFORT_LABELS, comfortBadge, isComfort } from '../comfort.js';
-import { SafeHtml, SafeUrl, html, memberText, pageLink } from '../html.js';
+import {
+  SafeHtml,
+  SafeUrl,
+  html,
+  localUrl,
+  memberText,
+  pageLink,
+} from '../html.js';
 import { CHAT_ICON, LOCK_ICON } from '../ui/icons.js';
 import { field, plainText } from './cohostKit.js';
 import { hostPage } from './hostPageKit.js';
 import { hostLocals } from './hostRouter.js';
 import { HOST_BASE } from './hostSession.js';
+import { PATH_PAGE } from './pathPage.js';
 
 const logger = new Logger({ name: 'hostDashboard' });
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** The longest the page waits for the store. */
 const DEADLINE_MS = 2_000;
@@ -40,7 +51,7 @@ export const feedbackLink = (askId: string, result?: string): SafeUrl =>
 export interface FeedbackPageDeps {
   /** Rejects when it cannot answer. */
   store: () => Promise<
-    Pick<PostgresFeedbackRepository, 'openFor' | 'get' | 'answer'>
+    Pick<PostgresFeedbackRepository, 'openFor' | 'get' | 'answer' | 'notesFor'>
   >;
   /** Names by Meetup id; without one the page says "your co-host". */
   names: () => Promise<Map<string, string>>;
@@ -51,6 +62,15 @@ export interface FeedbackPageDeps {
    * shown. False, or a failure: there is no box for a note.
    */
   canRead: (aboutId: string) => Promise<boolean>;
+  /**
+   * Tells the co-host a note was left for them: the event and a link,
+   * never the text. Called once, when the note is first saved. Its failure
+   * is only logged.
+   */
+  tellNote: (
+    aboutId: string,
+    event: { id: string; title: string },
+  ) => Promise<void>;
   now: () => Date;
   /** Tests only. */
   deadlineMs?: number;
@@ -77,6 +97,27 @@ export function feedbackRow(ask: FeedbackAsk, name: string): SafeHtml {
       >
     </div>
     <a class="button" href="${feedbackLink(ask.id)}">Answer</a>
+  </li>`;
+}
+
+/** How long Home points at a note left for someone. */
+export const NOTE_ON_HOME_DAYS = 14;
+
+/**
+ * A note a host left for the person signed in: who and which event, with
+ * the way to their page. Never the note itself. `name` undefined: the host
+ * is not on record.
+ */
+export function noteRow(
+  note: { eventTitle: string },
+  name: string | undefined,
+): SafeHtml {
+  return html`<li class="needs-row">
+    <div class="needs-what">
+      <strong>${memberText(name ?? 'A host')} left you a note</strong>
+      <span class="muted">About ${memberText(note.eventTitle)}</span>
+    </div>
+    <a class="button" href="${localUrl(PATH_PAGE)}">Read it</a>
   </li>`;
 }
 
@@ -110,13 +151,20 @@ export async function feedbackHome(
     (query as Record<string, unknown> | undefined)?.feedback === 'saved'
       ? html`<p class="note info">Thanks. Leadership can read your answer.</p>`
       : '';
-  const { session } = hostLocals(res);
+  const { session, showPath } = hostLocals(res);
   const deadlineMs = deps.deadlineMs ?? DEADLINE_MS;
+  const now = deps.now();
   let open: FeedbackAsk[];
+  let notes: SharedNote[];
   try {
-    open = await withDeadline(deadlineMs, async () =>
-      (await deps.store()).openFor(session.userId, deps.now()),
-    );
+    [open, notes] = await withDeadline(deadlineMs, async () => {
+      const store = await deps.store();
+      return Promise.all([
+        store.openFor(session.userId, now),
+        // Only for someone who can open the page the row links to.
+        showPath ? store.notesFor(session.userId) : [],
+      ]);
+    });
   } catch (error: unknown) {
     logger.warn(
       `Feedback asks read failed: ${error instanceof Error ? error.name : 'Error'}`,
@@ -124,7 +172,11 @@ export async function feedbackHome(
     return html`${thanks}
       <p class="note">We can't check for feedback questions right now.</p>`;
   }
-  if (open.length === 0) {
+  const recent = notes.filter(
+    (note) =>
+      now.getTime() - note.sharedAt.getTime() < NOTE_ON_HOME_DAYS * DAY_MS,
+  );
+  if (open.length === 0 && recent.length === 0) {
     return thanks;
   }
   const waiting = open.filter((ask) => ask.answer === null);
@@ -132,7 +184,7 @@ export async function feedbackHome(
   const answered = open
     .filter((ask) => ask.answer !== null)
     .map((ask) => answeredLine(ask, nameOf(names, ask.aboutId)));
-  if (waiting.length === 0) {
+  if (waiting.length === 0 && recent.length === 0) {
     return html`${thanks}
       <div class="card needs-answered">${answered}</div>`;
   }
@@ -141,6 +193,7 @@ export async function feedbackHome(
       <h2>Needs you</h2>
       <ul class="needs-list">
         ${waiting.map((ask) => feedbackRow(ask, nameOf(names, ask.aboutId)))}
+        ${recent.map((note) => noteRow(note, names?.get(note.askedId)))}
       </ul>
       ${answered}
     </div>`;
@@ -535,6 +588,8 @@ export function registerFeedbackPages(
       show(res, reviewBody(view, { ...draft, answer }));
       return;
     }
+    // The note is saved once and never changed: only that save tells them.
+    const firstNote = ask.sharedNote === null && draft.sharedNote !== '';
     let outcome: 'saved' | 'stale' | 'closed';
     try {
       outcome = await withDeadline(deadlineMs, async () => {
@@ -550,6 +605,16 @@ export function registerFeedbackPages(
           },
           deps.now(),
         );
+        if (result === 'saved' && firstNote) {
+          // Fire and forget: the answer is saved whatever Discord does.
+          deps
+            .tellNote(ask.aboutId, { id: ask.eventId, title: ask.eventTitle })
+            .catch((error: unknown) => {
+              logger.warn(
+                `Note message not sent: ${error instanceof Error ? error.name : 'Error'}`,
+              );
+            });
+        }
         if (result !== 'stale') {
           return result;
         }

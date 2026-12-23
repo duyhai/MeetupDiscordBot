@@ -22,18 +22,74 @@ export interface PathProgress {
   current: PathStep;
 }
 
-/** Someone who is already a host skips to requesting their own events. */
+/**
+ * Where the feedback step is. none: nobody was asked about them. waiting:
+ * a host was asked and can still answer. done: a host answered. passed:
+ * every ask closed with no answer, so the step is not needed.
+ */
+export type FeedbackStep = 'none' | 'waiting' | 'done' | 'passed';
+
+/**
+ * Any answer: done, for good; a later ask never reopens the step. Else any
+ * open ask: waiting. Else asked but closed: passed. Only whether each ask
+ * was answered comes in, never which answer.
+ */
+export function feedbackStep(
+  asks: { answered: boolean; closesAt: Date }[],
+  now: Date,
+): FeedbackStep {
+  if (asks.length === 0) {
+    return 'none';
+  }
+  if (asks.some((ask) => ask.answered)) {
+    return 'done';
+  }
+  return asks.some((ask) => ask.closesAt > now) ? 'waiting' : 'passed';
+}
+
+/**
+ * The feedback step for one person, from the store's read made for their
+ * own page, with the event a host is still asked about while waiting.
+ * Rejects when the store does.
+ */
+export async function feedbackOf(
+  store: {
+    progressOf: (
+      memberId: string,
+    ) => Promise<{ eventTitle: string; answered: boolean; closesAt: Date }[]>;
+  },
+  memberId: string,
+  now: Date,
+): Promise<{ step: FeedbackStep; eventTitle?: string }> {
+  const asks = await store.progressOf(memberId);
+  const step = feedbackStep(asks, now);
+  const open = asks.find((ask) => !ask.answered && ask.closesAt > now);
+  return step === 'waiting' && open
+    ? { step, eventTitle: open.eventTitle }
+    : { step };
+}
+
+/**
+ * Someone who is already a host skips to requesting their own events.
+ * Once a host was asked about them they have co-hosted, whatever the
+ * earlier steps say: waiting is the feedback step, done and passed go on
+ * to their own event.
+ */
 export function pathProgress({
   attended,
   quizPassed,
   isHost,
+  feedback = 'none',
 }: {
   attended: number;
   quizPassed: boolean;
   isHost: boolean;
+  feedback?: FeedbackStep;
 }): PathProgress {
   let current: PathStep = 'cohost';
-  if (isHost) {
+  if (feedback === 'waiting') {
+    current = 'feedback';
+  } else if (feedback !== 'none' || isHost) {
     current = 'request';
   } else if (attended < EVENTS_NEEDED) {
     current = 'attend';
