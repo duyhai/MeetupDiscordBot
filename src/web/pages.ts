@@ -361,9 +361,14 @@ border-radius:var(--radius-pill);color:var(--muted);background:var(--raised);ver
 table.award-board th:last-child,table.award-board td:last-child{white-space:nowrap;text-align:right}}
 .archive-months{list-style:none;padding:0;margin:0}
 .archive-months li{padding:var(--s1) 0;border-bottom:1px solid var(--line)}
-/* One medalist stays on one line; a name wider than the card is cut, not pushed off the page. */
-.archive-medalist{display:inline-block;max-width:100%;margin-right:var(--s3);overflow:hidden;text-overflow:ellipsis;
-  white-space:nowrap;vertical-align:bottom}
+/* One medalist stays on one line; a name wider than the card is cut, not pushed off the page. Only the name's own
+   <bdi> is cut (in the name's direction): the medal, the "You" badge and the count beside it stay whole. */
+.archive-medalist{display:inline-flex;align-items:baseline;gap:.3em;max-width:100%;margin-right:var(--s3);white-space:nowrap;
+  vertical-align:bottom}
+.archive-medalist>*{flex:none}
+.archive-medalist>.who{flex:0 1 auto;min-width:0}
+.archive-medalist>.who a,.archive-medalist>.who bdi{display:block;min-width:0}
+.archive-medalist>.who bdi{overflow:hidden;text-overflow:ellipsis}
 table.leaderboard tr.phone-only,p.table-toggle.phone-only{display:none}
 table.leaderboard tr.you-row,table.leaderboard tr.you-row td{background:var(--accent-soft)}
 table.leaderboard .c-more,details.all-hosts.phone-only{display:none}
@@ -933,10 +938,18 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
   font-variant-numeric:tabular-nums}
 .lb-js table.leaderboard:not(.award-board) td.c-host{flex:1 1 0;min-width:0;display:flex;align-items:center;gap:var(--s2)}
 /* The name is cut with an ellipsis; the "You" badge beside it never is. */
-.lb-js table.leaderboard:not(.award-board) td.c-host .who{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lb-js table.leaderboard:not(.award-board) td.c-host .who{min-width:0}
+/* What is cut is the name's own <bdi>, which takes the name's direction: a right-to-left name keeps its start. The
+   link around it is not clipped, so its focus ring is whole. */
+.lb-js table.leaderboard:not(.award-board) td.c-host .who a,.lb-js table.leaderboard:not(.award-board) td.c-host .who bdi{display:block;
+  min-width:0}
+.lb-js table.leaderboard:not(.award-board) td.c-host .who bdi{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lb-js table.leaderboard:not(.award-board) td.c-host .badge{flex:none}
-/* Inside the clipped box, so the focus ring is drawn inward. */
-.lb-js table.leaderboard:not(.award-board) td.c-host .who a:focus-visible{outline-offset:-2px}
+/* The viewer's own row shares the line with the "You" badge: their name wraps and is never cut. */
+.lb-js table.leaderboard:not(.award-board) tr.you-row td.c-host .who bdi{overflow:visible;white-space:normal;overflow-wrap:break-word}
+/* On the narrowest phones the badge goes under the name, which then has the whole column. */
+@media (max-width:359.98px){.lb-js table.leaderboard:not(.award-board) tr.you-row td.c-host{flex-wrap:wrap;padding:var(--s1) 0}
+.lb-js table.leaderboard:not(.award-board) tr.you-row td.c-host .who{flex:0 0 100%}}
 .lb-js table.leaderboard:not(.award-board) td.c-events{min-width:1.5rem;text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
 .lb-js table.leaderboard:not(.award-board) td.c-more{display:block}
 .lb-js table.leaderboard:not(.award-board) td.c-detail{display:none;order:1;flex:0 0 100%;

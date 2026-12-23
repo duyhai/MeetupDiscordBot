@@ -186,6 +186,10 @@ describe('the leaderboard script: the "All N hosts" fold', () => {
       { body: '<!doctype html><html><body><h1>Sign in</h1></body></html>' },
     ],
     ['a reply that is not a web page', { type: 'application/json' }],
+    [
+      'a type that only mentions a web page later on',
+      { type: 'application/json; note=text/html' },
+    ],
     ['a reply with no content type', { type: null }],
   ])('%s: the message, and the link to the full list', async (_name, first) => {
     const { toggle, status, body } = setup(first);
@@ -197,6 +201,12 @@ describe('the leaderboard script: the "All N hosts" fold', () => {
     const link = body().querySelector('a');
     expect(link?.getAttribute('href')).toBe(`https://example.test${FULL_LIST}`);
     expect(status()).toBe('The list could not be loaded.');
+  });
+
+  it('takes a web page whatever the case of its content type', async () => {
+    const { toggle, body } = setup({ type: 'Text/HTML; Charset=UTF-8' });
+    await toggle(true);
+    expect(body().querySelector('table')).not.toBeNull();
   });
 
   it('opening again after a failure tries again', async () => {

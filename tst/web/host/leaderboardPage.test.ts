@@ -165,9 +165,18 @@ describe('host leaderboard', () => {
     expect(res.text).toContain('November 2026');
     expect(res.text).toContain('Standings so far');
     expect(res.text).toContain(
-      '<strong class="who" dir="auto"><a href="/host/hosts/4242"><bdi>Ann</bdi></a></strong>',
+      '<strong class="who"><a href="/host/hosts/4242"><bdi>Ann</bdi></a></strong>',
     );
-    expect(res.text).toContain('<a href="/host/hosts/1"><bdi>Bea</bdi></a>');
+    // Every other host's name sits in the same box, which a phone row cuts.
+    expect(res.text).toContain(
+      '<span class="who"><a href="/host/hosts/1"><bdi>Bea</bdi></a></span>',
+    );
+    // The class a phone's rows wait for is set in the head: before the body
+    // is drawn, and before any script file (the map library) is asked for.
+    const head = res.text.slice(0, res.text.indexOf('</head>'));
+    expect(head).toMatch(
+      /<script nonce="[^"]+">document\.documentElement\.classList\.add\('lb-js'\);<\/script>/,
+    );
     // 💎 weekly first (the prestige streak), then 🔥 daily.
     const weekly = res.text.search(
       /aria-label="Weekly hosting streak: 2 weeks"[^>]*>\s*💎/,
@@ -277,6 +286,13 @@ describe('host leaderboard', () => {
     const { req, sid } = await app(store);
     const res = await req.get('/host/leaderboard?view=all').set('Cookie', sid);
     expect(res.status).toBe(200);
+    // The phone-row class is set before the map library's script tag.
+    const ready = res.text.indexOf("classList.add('lb-js');</script>");
+    expect(ready).toBeGreaterThan(-1);
+    expect(ready).toBeLessThan(res.text.indexOf('</head>'));
+    const library = res.text.search(/<script nonce="[^"]+" src="/);
+    expect(library).toBeGreaterThan(-1);
+    expect(ready).toBeLessThan(library);
     expect(res.text).toContain(
       '<strong aria-current="page">Hall of fame</strong>',
     );
@@ -790,10 +806,29 @@ describe('host leaderboard', () => {
 
     it('a long name is cut, the "You" badge beside it is not, and an empty medal line is left out', async () => {
       const phone = phoneBlock();
+      // What is cut is the name's own <bdi>, which takes the name's
+      // direction: a right-to-left name keeps its start. The box around it
+      // and the link are not clipped, so the link's focus ring is whole.
+      expect(phone).toContain('td.c-host .who{min-width:0}');
       expect(phone).toContain(
-        'td.c-host .who{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+        'td.c-host .who bdi{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      );
+      expect(phone).not.toContain('.who{min-width:0;overflow:hidden');
+      expect(phone).not.toContain('outline-offset:-2px');
+      // The viewer's own name shares its line with the badge: it wraps.
+      expect(phone).toContain(
+        'tr.you-row td.c-host .who bdi{overflow:visible;white-space:normal;overflow-wrap:break-word}',
+      );
+      // On the narrowest phones the badge drops under it.
+      expect(phone).toContain(
+        '@media (max-width:359.98px){.lb-js table.leaderboard:not(.award-board) tr.you-row td.c-host{flex-wrap:wrap;',
       );
       expect(phone).toContain('td.c-host .badge{flex:none}');
+      // On paper no arrow; under a pointer the arrow darkens.
+      expect(phone).toMatch(/@media print\{[^@]*td\.c-more\{display:none\}/);
+      expect(phone).toContain(
+        '@media (hover:hover){:root:root button.row-more:hover{color:var(--fg)}}',
+      );
       expect(phone).toContain('tr.open td.c-detail:empty{display:none}');
       expect(phone).not.toContain('td.c-detail:last-of-type');
       // On paper every row shows its details and no arrow.
@@ -803,9 +838,20 @@ describe('host leaderboard', () => {
     });
 
     it('a medalist name wider than the card is cut, not pushed off the page', () => {
-      expect(STYLE.value).toContain(
-        '.archive-medalist{display:inline-block;max-width:100%;margin-right:var(--s3);overflow:hidden;text-overflow:ellipsis;',
+      const css = STYLE.value;
+      expect(css).toContain(
+        '.archive-medalist{display:inline-flex;align-items:baseline;gap:.3em;max-width:100%;',
       );
+      // Only the name is cut, by its own direction; the medal, the "You"
+      // badge and the count beside it stay whole.
+      expect(css).toContain('.archive-medalist>*{flex:none}');
+      expect(css).toContain(
+        '.archive-medalist>.who{flex:0 1 auto;min-width:0}',
+      );
+      expect(css).toContain(
+        '.archive-medalist>.who bdi{overflow:hidden;text-overflow:ellipsis}',
+      );
+      expect(css).not.toMatch(/\.archive-medalist\{[^}]*overflow:hidden/);
     });
   });
 
