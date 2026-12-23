@@ -9,7 +9,10 @@ import { NewHosts } from '../../../src/lib/hostingPath/newHost.js';
 import { ChecklistKey } from '../../../src/lib/hosts/reviewChecklist.js';
 import { EventRequest } from '../../../src/lib/repositories/postgresEventRequestRepository.js';
 import { registerAllProtectedRoutes } from '../../../src/web/routes/dashboardPages.js';
-import { HOST_REQUEST_RESULT_MESSAGES } from '../../../src/web/routes/hostRequests.js';
+import {
+  HOST_REQUEST_RESULT_MESSAGES,
+  requestCard,
+} from '../../../src/web/routes/hostRequests.js';
 import {
   Client,
   ORIGIN,
@@ -1056,6 +1059,8 @@ describe('new hosts on the queue', () => {
   ): NewHosts => ({
     records: new Map([['4242', { newHost, hosted }]]),
     names: new Map([['5151', 'Sample Dee']]),
+    // 4 PM on Dec 22 in Pacific time, already the 23rd in UTC.
+    asOf: new Date('2026-12-23T00:00:00.000Z'),
   });
 
   it('marks a new host and lists what they co-hosted, for a leader', async () => {
@@ -1070,6 +1075,8 @@ describe('new hosts on the queue', () => {
     expect(text).toContain(MARK);
     expect(text).toContain('Events they co-hosted');
     expect(text).toContain('Only leadership sees this');
+    expect(text).toContain('As of Dec 22, 2026');
+    expect(text).toContain('<bdi>Sample noodle night</bdi>');
     expect(text).toContain('Dec 18, 2026');
     expect(text).toContain('href="https://www.meetup.com/members/5151/"');
     expect(text).toContain('Sample Dee');
@@ -1153,5 +1160,47 @@ describe('new hosts on the queue', () => {
     newHosts.mockClear();
     expect((await get(`${QUEUE}?status=denied`)).text).not.toContain(MARK);
     expect(newHosts).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['3, the mark goes and the box stays', new Map([['4242', 3]]), false],
+    ['2, the mark stays', new Map([['4242', 2]]), true],
+    ['unavailable, the mark stays', new Error('meetup down'), true],
+  ])('with a live hosted count of %s', async (_what, hosted, marked) => {
+    const { get } = await setup({ hosted, newHosts: answer([cohosted()]) });
+    const { text } = await get(QUEUE);
+    expect(text.includes(MARK)).toBe(marked);
+    expect(text).toContain('Events they co-hosted');
+    expect(text).toContain('As of Dec 22, 2026');
+  });
+
+  it('says the record cannot be read for someone the answer leaves out', async () => {
+    const { get } = await setup({
+      newHosts: { ...answer([]), records: new Map() },
+    });
+    const { text } = await get(QUEUE);
+    expect(text).toContain("Their hosting record can't be read right now.");
+    expect(text).not.toContain(MARK);
+  });
+
+  it.each([
+    ['a record', { newHost: true, hosted: [cohosted()] }],
+    ['an unreadable record', 'unavailable' as const],
+  ])('the card itself shows %s to a leader only', (_what, record) => {
+    const card = (leader: boolean) =>
+      requestCard(eventRequestRow(), leader, 'csrf', PAGE_NOW, {
+        checklist: undefined,
+        hosted: undefined,
+        asked: false,
+        record,
+        names: new Map(),
+        asOf: new Date('2026-12-23T00:00:00.000Z'),
+      }).toString();
+    expect(card(true)).toMatch(/New host|hosting record/);
+    const hidden = card(false);
+    expect(hidden).not.toContain('New host');
+    expect(hidden).not.toContain('Sample noodle night');
+    expect(hidden).not.toContain('hosting record');
+    expect(hidden).not.toContain('As of');
   });
 });

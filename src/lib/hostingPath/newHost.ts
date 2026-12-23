@@ -12,6 +12,12 @@ export type { HostedWith } from '../repositories/postgresSnapshotRepository.js';
 /** This many hosted events end New host status, even with none hosted alone. */
 export const NEW_HOST_UNTIL_HOSTED = 3;
 
+/**
+ * The snapshot is pulled about once a day. Past this age its answer is too
+ * old to show as someone's record, and reads as unavailable.
+ */
+export const HOST_RECORD_MAX_AGE_MS = 48 * 60 * 60 * 1000;
+
 export interface HostRecord {
   newHost: boolean;
   /** Their counted past events, newest first. */
@@ -54,22 +60,29 @@ export interface NewHosts {
   records: Map<string, HostRecord>;
   /** Host names by Meetup id; one that is not known is left out. */
   names: Map<string, string>;
+  /** When the snapshot behind the records last finished a pull. */
+  asOf: Date;
 }
 
 /**
- * For leadership's pages: undefined while the feature is off. Rejects when
- * the records cannot be read; the names alone are only left out.
+ * For leadership's pages: undefined while the feature is off, and also when
+ * its flag cannot be read (the flag service cannot tell the two apart).
+ * Rejects when the records cannot be read, or the snapshot behind them is
+ * older than HOST_RECORD_MAX_AGE_MS; the names alone are only left out.
  */
 export function newHostReader(deps: {
   features: Pick<FeatureService, 'enabled'>;
   snapshot: () => Promise<
-    Pick<PostgresSnapshotRepository, 'isReady' | 'hostedWith'>
+    Pick<PostgresSnapshotRepository, 'isReady' | 'hostedWith' | 'updatedAt'>
   >;
   names: () => Promise<Map<string, string>>;
   /** Tests only. */
   deadlineMs?: number;
+  /** Tests only. */
+  now?: () => number;
 }): (memberIds: string[]) => Promise<NewHosts | undefined> {
   const deadlineMs = deps.deadlineMs ?? READ_DEADLINE_MS;
+  const now = deps.now ?? Date.now;
   return async (memberIds) => {
     // Every stage but Off includes leadership, whoever they are on Meetup.
     const on = await deps.features.enabled('hosting-path', {
@@ -79,12 +92,20 @@ export function newHostReader(deps: {
     if (!on) {
       return undefined;
     }
-    const [records, names] = await Promise.all([
-      withDeadline(deadlineMs, async () =>
-        hostRecords(await deps.snapshot(), memberIds),
-      ),
+    const [read, names] = await Promise.all([
+      withDeadline(deadlineMs, async () => {
+        const store = await deps.snapshot();
+        const [records, asOf] = await Promise.all([
+          hostRecords(store, memberIds),
+          store.updatedAt(),
+        ]);
+        if (!asOf || now() - asOf.getTime() > HOST_RECORD_MAX_AGE_MS) {
+          throw new Error('the event snapshot is too old');
+        }
+        return { records, asOf };
+      }),
       readOrUndefined('host names', deps.names, deadlineMs),
     ]);
-    return { records, names: names ?? new Map<string, string>() };
+    return { ...read, names: names ?? new Map<string, string>() };
   };
 }

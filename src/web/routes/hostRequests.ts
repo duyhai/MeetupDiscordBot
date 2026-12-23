@@ -2,7 +2,11 @@ import dayjs from 'dayjs';
 import express, { RequestHandler, Response } from 'express';
 import { Logger } from 'tslog';
 
-import type { HostRecord, NewHosts } from '../../lib/hostingPath/newHost.js';
+import {
+  type HostRecord,
+  NEW_HOST_UNTIL_HOSTED,
+  type NewHosts,
+} from '../../lib/hostingPath/newHost.js';
 import { prefixFor } from '../../lib/hosts/eventRequest.js';
 import { TIP_LINE } from '../../lib/hosts/requestPost.js';
 import {
@@ -455,9 +459,12 @@ interface CardContext {
   /** Their hosting record; undefined: nothing to show (see newHostsFor). */
   record: HostRecord | 'unavailable' | undefined;
   names: NewHosts['names'];
+  /** When the records were last pulled; undefined with none read. */
+  asOf: Date | undefined;
 }
 
-function requestCard(
+/** Exported for its tests. */
+export function requestCard(
   r: EventRequest,
   leader: boolean,
   csrf: string,
@@ -466,23 +473,25 @@ function requestCard(
 ): SafeHtml {
   const meetup = safeHref(r.eventUrl ?? '');
   const tip = TIP_LINE.exec(r.description)?.[1];
-  const { record } = context;
+  // Leadership only, checked here as well as where the records are read.
+  const record = leader ? context.record : undefined;
   let newHost: SafeHtml | '' = '';
-  if (record === 'unavailable') {
+  let marked = false;
+  if (record === 'unavailable' || (record?.newHost && !context.asOf)) {
     newHost = html`<p class="note">
       Their hosting record can't be read right now.
     </p>`;
-  } else if (record?.newHost) {
-    newHost = newHostBox(r.meetupMemberId, record, context.names);
+  } else if (record?.newHost && context.asOf) {
+    newHost = newHostBox(r.meetupMemberId, record, context.names, context.asOf);
+    // The hosted count is live and the record is up to a day or two old:
+    // once the live count says they are past it, the mark would be wrong.
+    marked =
+      context.hosted === undefined || context.hosted < NEW_HOST_UNTIL_HOSTED;
   }
   return html`<div class="card">
     ${requestCardTarget(r.id)}
     <h3>${memberText(r.title)}</h3>
-    <p>
-      ${statusBadge(r)}
-      ${record !== 'unavailable' && record?.newHost ? NEW_HOST_BADGE : ''}
-      ${tierBadge(r)}
-    </p>
+    <p>${statusBadge(r)} ${marked ? NEW_HOST_BADGE : ''} ${tierBadge(r)}</p>
     ${hostDetails(r, context.hosted, context.asked)} ${newHost}
     <p>
       ${whenLabel(r.startLocal)} ·
@@ -535,6 +544,8 @@ type QueueView = {
   /** By request id; 'unavailable' when the records could not be read. */
   records: Map<string, HostRecord | 'unavailable'>;
   names: NewHosts['names'];
+  /** When the records were last pulled; undefined with none read. */
+  asOf: Date | undefined;
   counts: Map<EventRequestStatus, number> | undefined;
 } & (
   | {
@@ -561,6 +572,7 @@ function queueBody(
       asked: view.asked.has(r.id),
       record: view.records.get(r.id),
       names: view.names,
+      asOf: view.asOf,
     });
   const lists =
     view.kind === 'default'
@@ -708,14 +720,18 @@ export function registerHostRequestRoutes(
         // The new host marks: for a leader, on open requests of guest hosts.
         const newHostsFor = async (
           rows: EventRequest[],
-        ): Promise<Pick<QueueView, 'records' | 'names'>> => {
+        ): Promise<Pick<QueueView, 'records' | 'names' | 'asOf'>> => {
           const open = rows.filter(
             (r) =>
               r.tier === 'regular' &&
               r.status !== 'published' &&
               r.status !== 'denied',
           );
-          const none = { records: new Map(), names: new Map() };
+          const none = {
+            records: new Map(),
+            names: new Map(),
+            asOf: undefined,
+          };
           if (
             !deps.newHosts ||
             open.length === 0 ||
@@ -737,6 +753,7 @@ export function registerHostRequestRoutes(
                     ]),
                   ),
                   names: found.names,
+                  asOf: found.asOf,
                 };
           } catch (error: unknown) {
             logger.warn(

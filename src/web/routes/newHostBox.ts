@@ -5,11 +5,16 @@ import { pacificDate } from '../pageKit.js';
 
 export const NEW_HOST_BADGE = html`<span class="badge info">New host</span>`;
 
-/** The events a new host co-hosted, newest first, and with whom. */
+/**
+ * The events a new host co-hosted, newest first, and with whom. `asOf` is
+ * when the record was last pulled: the card's hosted count is live, this
+ * is not, and the date says so.
+ */
 export function newHostBox(
   memberId: string,
   { hosted }: HostRecord,
   names: NewHosts['names'],
+  asOf: Date,
 ): SafeHtml {
   const others = (hostIds: string[]) =>
     hostIds
@@ -22,9 +27,10 @@ export function newHostBox(
           })}`,
       );
   return html`<div class="new-host">
-    <p>
-      <strong>Events they co-hosted</strong>
-      <span class="muted">Only leadership sees this</span>
+    <p><strong>Events they co-hosted</strong></p>
+    <p class="muted">
+      Only leadership sees this.
+      <span class="nowrap">As of ${pacificDate(asOf)}.</span>
     </p>
     ${
       hosted.length === 0
@@ -33,8 +39,11 @@ export function newHostBox(
             ${hosted.map(
               ({ title, dateTime, hostIds }) =>
                 html`<li>
-                  <strong>${memberText(title)}</strong> ·
-                  ${pacificDate(dateTime)} · with ${others(hostIds)}
+                  <strong>${memberText(title)}</strong>
+                  <span class="new-host-with"
+                    ><span class="nowrap">${pacificDate(dateTime)}</span> · with
+                    ${others(hostIds)}</span
+                  >
                 </li>`,
             )}
           </ul>`

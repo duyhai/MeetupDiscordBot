@@ -23,8 +23,16 @@ const event = (
 };
 const together = () => event(['1', '2']);
 
-const storeOf = (events: HostedWith[], ready = true) => ({
+const NOW = new Date('2026-12-23T12:00:00.000Z');
+const hoursAgo = (hours: number) => new Date(NOW.getTime() - hours * 3600_000);
+
+const storeOf = (
+  events: HostedWith[],
+  ready = true,
+  updatedAt: Date | undefined = hoursAgo(5),
+) => ({
   isReady: async () => ready,
+  updatedAt: async () => updatedAt,
   hostedWith: vi.fn(async (_ids: string[]) => events),
 });
 
@@ -80,6 +88,7 @@ describe('newHostReader', () => {
         features: { enabled },
         snapshot: async () => store,
         names: async () => new Map([['2', 'Sample Dee']]),
+        now: () => NOW.getTime(),
         ...over,
       }),
     };
@@ -90,6 +99,7 @@ describe('newHostReader', () => {
     const answer = await read(['1']);
     expect(answer?.records.get('1')?.newHost).toBe(true);
     expect(answer?.names.get('2')).toBe('Sample Dee');
+    expect(answer?.asOf).toEqual(hoursAgo(5));
     expect(enabled).toHaveBeenCalledWith(
       'hosting-path',
       expect.objectContaining({ leadership: true }),
@@ -125,5 +135,30 @@ describe('newHostReader', () => {
         deadlineMs: 5,
       }).read(['1']),
     ).rejects.toThrow();
+  });
+
+  it.each([
+    ['just inside 48 hours', 47, true],
+    ['older than 48 hours', 49, false],
+  ])('a snapshot %s', async (_what, hours, readable) => {
+    const { read } = setup({
+      snapshot: async () => storeOf([together()], true, hoursAgo(hours)),
+    });
+    if (readable) {
+      expect((await read(['1']))?.asOf).toEqual(hoursAgo(hours));
+    } else {
+      await expect(read(['1'])).rejects.toThrow('too old');
+    }
+  });
+
+  it('rejects when the snapshot has no finished run to date it by', async () => {
+    await expect(
+      setup({
+        snapshot: async () => ({
+          ...storeOf([together()]),
+          updatedAt: async () => undefined,
+        }),
+      }).read(['1']),
+    ).rejects.toThrow('too old');
   });
 });
