@@ -1,6 +1,6 @@
 import { Logger } from 'tslog';
 
-import type { CohostNews } from '../../lib/hostingPath/cohostMessages.js';
+import type { RequestNews } from '../../lib/hostingPath/cohostMessages.js';
 import { isTakenOn } from '../../lib/hostingPath/cohostRules.js';
 import type { HostEvent } from '../../lib/hosts/hostEvents.js';
 import type { CohostRequest } from '../../lib/repositories/postgresCohostRepository.js';
@@ -9,7 +9,7 @@ import type { CohostPageDeps } from './cohostKit.js';
 const logger = new Logger({ name: 'hostDashboard' });
 
 /** Whom each kind of news is for; the person who acted is left out later. */
-const READERS: Record<CohostNews, { volunteer: boolean; hosts: boolean }> = {
+const READERS: Record<RequestNews, { volunteer: boolean; hosts: boolean }> = {
   volunteered: { volunteer: false, hosts: true },
   withdrawn: { volunteer: false, hosts: true },
   'stepped-down': { volunteer: false, hosts: true },
@@ -47,7 +47,7 @@ async function hostsToTell(
  */
 export function announceNews(
   deps: CohostPageDeps,
-  news: CohostNews,
+  news: RequestNews,
   request: Pick<CohostRequest, 'id' | 'meetupMemberId'>,
   event: HostEvent | undefined,
   actor: string,

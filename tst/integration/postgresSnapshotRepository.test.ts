@@ -421,6 +421,12 @@ const event = (
         },
       ]);
       expect(await repo.hostedWith([])).toEqual([]);
+      // From a date on, whoever hosted: the upcoming and the deleted stay out.
+      expect((await repo.eventsSince(days(4))).map((e) => e.eventId)).toEqual([
+        '712',
+        '714',
+      ]);
+      expect((await repo.eventsSince(days(3)))[0].hostIds).toEqual(['1', '3']);
     });
 
     it('flags, reads and clears an undercounted member', async () => {

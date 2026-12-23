@@ -12,7 +12,15 @@ export type CohostNews =
   | 'declined'
   | 'commented'
   | 'stepped-down'
-  | 'removed';
+  | 'removed'
+  | 'feedback-asked'
+  | 'feedback-reminder';
+
+/** News about a co-host request. The feedback kinds have their own sender. */
+export type RequestNews = Exclude<
+  CohostNews,
+  'feedback-asked' | 'feedback-reminder'
+>;
 
 export interface CohostMessageDeps {
   /** undefined when their Meetup has no linked Discord. */
@@ -45,6 +53,10 @@ const TEXTS: Record<CohostNews, (event: string, link: string) => string> = {
     `A co-host stepped down from ${event}. See the request: ${link}`,
   removed: (event, link) =>
     `You are no longer a co-host of ${event}. See your request: ${link}`,
+  'feedback-asked': (event, link) =>
+    `How did co-hosting go at ${event}? It is one question, and only leadership sees your answer: ${link}`,
+  'feedback-reminder': (event, link) =>
+    `Leadership would still like to know how co-hosting went at ${event}. It takes under a minute: ${link}`,
 };
 
 /** Hosts type the title: one line, shown as typed, pinging nobody. */
@@ -91,5 +103,32 @@ export async function tellCohosts(
         );
       }
     }),
+  );
+}
+
+/**
+ * One message to one host about one event they are asked about: the event
+ * and a link, never who it is about. With several asks (two new hosts at
+ * one event) the link is Home, where each has its row. That row is the ask
+ * itself, so a host with no linked Discord, or a closed inbox, misses only
+ * this pointer; it is logged as for every other message here.
+ */
+export async function tellAboutFeedback(
+  deps: CohostMessageDeps,
+  news: 'feedback-asked' | 'feedback-reminder',
+  asks: { id: string; eventId: string; eventTitle: string; askedId: string }[],
+  links: { ask: (askId: string) => string; home: string },
+): Promise<void> {
+  if (asks.length === 0) {
+    return;
+  }
+  const [first] = asks;
+  await tellCohosts(
+    deps,
+    news,
+    { id: first.eventId, title: first.eventTitle },
+    asks.length === 1 ? links.ask(first.id) : links.home,
+    [first.askedId],
+    '',
   );
 }

@@ -56,6 +56,33 @@ export async function hostRecords(
   );
 }
 
+type RecordStore = Pick<
+  PostgresSnapshotRepository,
+  'isReady' | 'hostedWith' | 'lastCompleteListing'
+>;
+
+/**
+ * hostRecords, only from a snapshot that can be trusted: its latest run
+ * listed every event, at most HOST_RECORD_MAX_AGE_MS ago. Rejects
+ * otherwise. `asOf` is when that listing ended.
+ */
+export async function freshHostRecords(
+  store: RecordStore,
+  memberIds: string[],
+  now: number,
+): Promise<{ records: Map<string, HostRecord>; asOf: Date }> {
+  const [records, asOf] = await Promise.all([
+    hostRecords(store, memberIds),
+    // Not updatedAt(): a run still finishes after a short listing,
+    // and the stored events are then missing some.
+    store.lastCompleteListing(),
+  ]);
+  if (!asOf || now - asOf.getTime() > HOST_RECORD_MAX_AGE_MS) {
+    throw new Error('the event snapshot is too old or incomplete');
+  }
+  return { records, asOf };
+}
+
 export interface NewHosts {
   records: Map<string, HostRecord>;
   /** Host names by Meetup id; one that is not known is left out. */
@@ -73,12 +100,7 @@ export interface NewHosts {
  */
 export function newHostReader(deps: {
   features: Pick<FeatureService, 'enabled'>;
-  snapshot: () => Promise<
-    Pick<
-      PostgresSnapshotRepository,
-      'isReady' | 'hostedWith' | 'lastCompleteListing'
-    >
-  >;
+  snapshot: () => Promise<RecordStore>;
   names: () => Promise<Map<string, string>>;
   /** Tests only. */
   deadlineMs?: number;
@@ -97,19 +119,9 @@ export function newHostReader(deps: {
       return undefined;
     }
     const [read, names] = await Promise.all([
-      withDeadline(deadlineMs, async () => {
-        const store = await deps.snapshot();
-        const [records, asOf] = await Promise.all([
-          hostRecords(store, memberIds),
-          // Not updatedAt(): a run still finishes after a short listing,
-          // and the stored events are then missing some.
-          store.lastCompleteListing(),
-        ]);
-        if (!asOf || now() - asOf.getTime() > HOST_RECORD_MAX_AGE_MS) {
-          throw new Error('the event snapshot is too old or incomplete');
-        }
-        return { records, asOf };
-      }),
+      withDeadline(deadlineMs, async () =>
+        freshHostRecords(await deps.snapshot(), memberIds, now()),
+      ),
       readOrUndefined('host names', deps.names, deadlineMs),
     ]);
     return { ...read, names: names ?? new Map<string, string>() };

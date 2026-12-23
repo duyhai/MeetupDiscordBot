@@ -8,7 +8,7 @@ import {
   closeUnfinished,
   removeCohost,
 } from '../../lib/hostingPath/changeHosts.js';
-import type { CohostNews } from '../../lib/hostingPath/cohostMessages.js';
+import type { RequestNews } from '../../lib/hostingPath/cohostMessages.js';
 import type { LiveEvent } from '../../lib/hostingPath/liveEvent.js';
 import type { CohostStatus } from '../../lib/repositories/postgresCohostRepository.js';
 import { html } from '../html.js';
@@ -173,7 +173,7 @@ const STARTS_FROM: Record<ChangeAction, readonly CohostStatus[]> = {
   'step-down': ['accepted', 'removing', 'needs_hand', 'accepting'],
 };
 
-const NEWS: Record<ChangeAction, CohostNews> = {
+const NEWS: Record<ChangeAction, RequestNews> = {
   accept: 'accepted',
   retry: 'accepted',
   confirm: 'accepted',

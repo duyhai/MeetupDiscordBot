@@ -30,7 +30,15 @@ import {
   ChangeHostsDeps,
   cohostWritesFromEnv,
 } from '../../lib/hostingPath/changeHosts.js';
-import type { CohostMessageDeps } from '../../lib/hostingPath/cohostMessages.js';
+import {
+  CohostMessageDeps,
+  tellAboutFeedback,
+} from '../../lib/hostingPath/cohostMessages.js';
+import type { FeedbackTickDeps } from '../../lib/hostingPath/feedbackTick.js';
+import { freshHostRecords } from '../../lib/hostingPath/newHost.js';
+import { productionFeatures } from '../../lib/features/service.js';
+import { PostgresFeedbackRepository } from '../../lib/repositories/postgresFeedbackRepository.js';
+import { PostgresSnapshotRepository } from '../../lib/repositories/postgresSnapshotRepository.js';
 import { hostsInput, toLiveEvent } from '../../lib/hostingPath/liveEvent.js';
 import { HostEventsDeps, hostedEvents } from '../../lib/hosts/hostEvents.js';
 import { PostgresEventAnnouncementRepository } from '../../lib/repositories/postgresEventAnnouncementRepository.js';
@@ -80,7 +88,7 @@ import { discordRoleCheck, discordRoleIds } from '../roleGate.js';
 import { hostRoleChecks, sharedRoleReads } from './hostRoles.js';
 import { SessionStore } from '../session.js';
 import { timedCacheFactory } from '../timedCache.js';
-import { HOST_SESSION_OPTIONS, HostSession } from './hostSession.js';
+import { HOST_BASE, HOST_SESSION_OPTIONS, HostSession } from './hostSession.js';
 
 const logger = new Logger({ name: 'hostServices' });
 
@@ -566,6 +574,50 @@ export function productionAnnounceTickDeps(
     announce: deps.announce,
     alert: deps.alert,
     now: deps.now,
+  };
+}
+
+/**
+ * The feedback tick's production deps (startFeedbackScheduler). New asks
+ * come only from a snapshot whose last listing was complete and recent
+ * (freshHostRecords): from an old or short one, nobody is asked. The link
+ * is to the question, or to Home when one event has several.
+ */
+export function productionFeedbackTickDeps(
+  getClient: () => Client | undefined,
+): FeedbackTickDeps {
+  const features = productionFeatures();
+  const messages = productionCohostMessages(getClient);
+  const home = `${dashboardOrigin()}${HOST_BASE}`;
+  return {
+    now: () => new Date(),
+    cache: () => ApplicationCache(),
+    store: () => PostgresFeedbackRepository.instance(),
+    recentEvents: async (since) =>
+      (await PostgresSnapshotRepository.instance()).eventsSince(since),
+    records: async (memberIds) =>
+      (
+        await freshHostRecords(
+          await PostgresSnapshotRepository.instance(),
+          memberIds,
+          Date.now(),
+        )
+      ).records,
+    included: (askedId) =>
+      features.enabled('hosting-path', {
+        meetupMemberId: askedId,
+        leadership: false,
+      }),
+    active: () =>
+      features.enabled('hosting-path', {
+        meetupMemberId: '',
+        leadership: true,
+      }),
+    tell: (news, asks) =>
+      tellAboutFeedback(messages, news, asks, {
+        ask: (askId) => `${home}/path/feedback?ask=${askId}`,
+        home,
+      }),
   };
 }
 
