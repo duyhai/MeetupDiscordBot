@@ -1,0 +1,146 @@
+import type {
+  FeedbackAsk,
+  NewAsk,
+  PostgresFeedbackRepository,
+} from '../../../src/lib/repositories/postgresFeedbackRepository.js';
+
+const DAY = 24 * 60 * 60 * 1000;
+
+type Store = Pick<
+  PostgresFeedbackRepository,
+  | 'startedAt'
+  | 'add'
+  | 'untold'
+  | 'dueReminders'
+  | 'claim'
+  | 'openFor'
+  | 'get'
+  | 'answer'
+  | 'about'
+  | 'askAgain'
+>;
+
+/** The store's rules, in memory. `rows` is live: tests read and seed it. */
+export function memoryFeedbackStore(
+  startedAt: Date,
+  seed: Partial<FeedbackAsk>[] = [],
+): { store: Store; rows: FeedbackAsk[]; askedAgain: Map<string, Date> } {
+  const rows: FeedbackAsk[] = [];
+  const askedAgain = new Map<string, Date>();
+  const open = (a: FeedbackAsk, now: Date) => a.closesAt > now;
+  const insert = (a: NewAsk & Partial<FeedbackAsk>) => {
+    rows.push({
+      id: String(rows.length + 1),
+      toldAt: null,
+      remindedAt: null,
+      answer: null,
+      privateNote: null,
+      sharedNote: null,
+      sharedAt: null,
+      answeredAt: null,
+      version: 1,
+      ...a,
+    });
+  };
+  seed.forEach((a) =>
+    insert({
+      eventId: '900',
+      eventTitle: 'Sample noodle night',
+      eventAt: new Date('2026-12-22T03:00:00Z'),
+      aboutId: '111',
+      askedId: '4242',
+      closesAt: new Date('2027-01-05T03:00:00Z'),
+      ...a,
+    }),
+  );
+  const store: Store = {
+    startedAt: async () => startedAt,
+    add: async (asks) => {
+      let added = 0;
+      asks.forEach((a) => {
+        if (
+          !rows.some(
+            (r) =>
+              r.eventId === a.eventId &&
+              r.aboutId === a.aboutId &&
+              r.askedId === a.askedId,
+          )
+        ) {
+          insert(a);
+          added += 1;
+        }
+      });
+      return added;
+    },
+    untold: async (now) =>
+      rows.filter((a) => !a.toldAt && !a.answer && open(a, now)),
+    dueReminders: async (now, toldBefore) =>
+      rows.filter(
+        (a) =>
+          a.toldAt &&
+          a.toldAt <= toldBefore &&
+          !a.remindedAt &&
+          !a.answer &&
+          open(a, now),
+      ),
+    claim: async (ids, what, now) =>
+      rows
+        .filter((a) => ids.includes(a.id) && !a.answer)
+        .filter((a) => {
+          if (what === 'told') {
+            return !a.toldAt;
+          }
+          return a.toldAt && !a.remindedAt;
+        })
+        .map((a) => {
+          if (what === 'told') {
+            a.toldAt = now;
+          } else {
+            a.remindedAt = now;
+          }
+          return a.id;
+        }),
+    openFor: async (askedId, now) =>
+      rows.filter((a) => a.askedId === askedId && open(a, now)),
+    get: async (id) => rows.find((a) => a.id === id),
+    answer: async (id, askedId, seenVersion, input, now) => {
+      const a = rows.find((r) => r.id === id);
+      if (!a || a.askedId !== askedId || !open(a, now)) {
+        return 'closed';
+      }
+      if (a.version !== seenVersion) {
+        return 'stale';
+      }
+      a.answer = input.answer;
+      a.privateNote = input.privateNote;
+      if (a.sharedNote === null && input.sharedNote !== null) {
+        a.sharedNote = input.sharedNote;
+        a.sharedAt = now;
+      }
+      a.answeredAt = now;
+      a.version += 1;
+      return 'saved';
+    },
+    about: async (memberIds) =>
+      rows
+        .filter((a) => memberIds.includes(a.aboutId))
+        .sort((x, y) => y.eventAt.getTime() - x.eventAt.getTime()),
+    askAgain: async (id, now) => {
+      const a = rows.find((r) => r.id === id);
+      if (!a || a.answer) {
+        return 'answered';
+      }
+      const last = askedAgain.get(id);
+      if (last && now.getTime() - last.getTime() < DAY) {
+        return 'too-soon';
+      }
+      askedAgain.set(id, now);
+      a.toldAt = null;
+      a.remindedAt = null;
+      const until = new Date(now.getTime() + 7 * DAY);
+      a.closesAt = a.closesAt > until ? a.closesAt : until;
+      return 'asked';
+    },
+  };
+  return { store, rows, askedAgain };
+}
