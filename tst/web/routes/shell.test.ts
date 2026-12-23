@@ -113,7 +113,7 @@ const currentItems = (body: string) =>
     ...siteNav(body).matchAll(/<a [^>]*aria-current="page"[^>]*>([^<]*)<\/a>/g),
   ].map((m) => m[1]);
 
-/** An inline style attribute on any element (not the nonce'd <style> element). */
+/** An inline style attribute on any element. */
 const INLINE_STYLE = /<[a-z][^>]*\sstyle\s*=/i;
 
 describe('page shell', () => {
@@ -352,8 +352,9 @@ describe('no inline styles', () => {
       return;
     }
     expect(res.text).not.toMatch(INLINE_STYLE);
-    // The one stylesheet is the nonce'd <style> element.
-    expect(res.text.match(/<style[\s>]/g)).toHaveLength(1);
+    // The one stylesheet is a linked file (siteStyle.ts), never inline.
+    expect(res.text).not.toMatch(/<style[\s>]/);
+    expect(res.text.match(/<link rel="stylesheet"/g)).toHaveLength(1);
   });
 
   it('nor do the sign-in, 404 and error pages', async () => {

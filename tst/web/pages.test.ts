@@ -21,9 +21,11 @@ describe('dashboard pages', () => {
     expect(page).toContain('name="_csrf" value="tok&quot;en"');
   });
 
-  it('applies the nonce to the inline style and marks the page noindex', () => {
+  it('applies the nonce to the stylesheet link and marks the page noindex', () => {
     const page = loginPage('abc');
-    expect(page).toContain('<style nonce="abc">');
+    expect(page).toMatch(
+      /<link rel="stylesheet" href="\/assets\/site\.[0-9a-f]{16}\.css" nonce="abc">/,
+    );
     expect(page).toContain('<meta name="robots" content="noindex, nofollow">');
     expect(page).toContain('href="/dashboard/auth/start"');
   });

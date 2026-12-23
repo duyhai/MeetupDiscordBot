@@ -28,6 +28,7 @@ import {
   meetupCallbackForwardBase,
   publicRoutes,
 } from './web/publicRoutes.js';
+import { siteStyleRoutes } from './web/siteStyle.js';
 
 const logger = new Logger({ name: 'MeetupBot' });
 
@@ -222,6 +223,8 @@ app.get('/redirect/:url', (req, res) => {
 });
 
 app.use(publicRoutes());
+// The stylesheet both sites link: public, no session, cached by its hash.
+app.use(siteStyleRoutes());
 app.use(DASHBOARD_BASE, dashboardRouterFromEnv());
 app.use(HOST_BASE, hostRouterFromEnv());
 

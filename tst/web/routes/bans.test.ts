@@ -843,7 +843,9 @@ describe('ban photo upload', () => {
     const file = /<input[^>]*type="file"[^>]*>/.exec(form)?.[0] ?? '';
     expect(file).toContain('accept="image/*"');
     expect(file).not.toMatch(/\sname=/);
-    const nonce = /<style nonce="([^"]+)"/.exec(page.text)?.[1];
+    const nonce = /<link rel="stylesheet"[^>]* nonce="([^"]+)"/.exec(
+      page.text,
+    )?.[1];
     expect(nonce).toBeDefined();
     expect(page.text).toContain(
       `<script nonce="${nonce}">${BAN_PHOTO_SCRIPT.value}</script>`,
