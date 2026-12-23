@@ -148,14 +148,48 @@ describe('the host site header', () => {
     expect(page).toContain('<body class="has-bar">');
   });
 
-  it('signed out: the plain header, the theme buttons in it, no menu and no bar', () => {
+  it('signed out: the plain header, an Appearance menu with the theme choices, no bar', () => {
     const page = hostLayout({ title: 'T', nonce: NONCE, body });
     expect(page).toContain('<header class="site">');
     expect(page).toContain('<body>');
-    expect(page).not.toContain('data-acct');
     expect(page).not.toContain('<nav');
+    // One menu, named, holding only Theme and Style.
+    expect(page.match(/<details/g)).toHaveLength(1);
+    expect(page).toContain('<details class="acct appear" data-acct>');
+    expect(page).toContain('<summary aria-label="Appearance">');
     expect(page).toMatch(/data-theme-toggle\s+hidden/);
-    expect(page).not.toContain(ACCOUNT_MENU_SCRIPT.value);
+    expect(page).toContain('data-palette-pick');
+    expect(page).not.toContain('Sign out');
+    expect(page).not.toContain('class="who"');
+    // The same script closes it (Escape, a click outside, focus leaving).
+    expect(page).toContain(ACCOUNT_MENU_SCRIPT.value);
+    expect(page).not.toContain('signin-foot');
+  });
+
+  it('the Appearance button: quiet, no arrow, icon alone on a phone, gone without scripts', () => {
+    expect(STYLE.value).toContain('.acct.appear>summary::after{content:none}');
+    expect(STYLE.value).toContain(
+      '@media (max-width:479.98px){header.site .acct.appear>summary{width:40px;',
+    );
+    // The choices need the theme script; without it there is nothing to open.
+    expect(STYLE.value).toContain(
+      '@media (scripting:none){.acct.appear{display:none}}',
+    );
+  });
+
+  it('a centered page: one card in the middle and the footer line, signed out only', () => {
+    const page = hostLayout({ title: 'T', nonce: NONCE, body, centered: true });
+    expect(page).toContain('<body class="signin">');
+    expect(page).toContain('Run by volunteers for the 1.5 Gen Asians group');
+    const signedIn = hostLayout({
+      title: 'T',
+      nonce: NONCE,
+      body,
+      centered: true,
+      user: { username: 'Sample Host', csrfToken: 'x' },
+    });
+    expect(signedIn).toContain('<body class="has-bar">');
+    expect(signedIn).not.toContain('signin-foot');
   });
 
   it('the bar moves to the bottom below 800px, and the page leaves room for it', () => {

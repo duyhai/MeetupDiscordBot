@@ -163,13 +163,10 @@ describe('a signed-out visitor', () => {
 });
 
 describe('the login page', () => {
-  it('passes the address on: both sign-in links carry the same next', async () => {
+  it('passes the address on: the sign-in link carries the next', async () => {
     const { req } = await app();
     const res = await req.get(`/host/login?next=${CALENDAR_ENCODED}`);
     expect(res.status).toBe(200);
-    expect(res.text).toContain(
-      `href="/host/auth/discord/start?next=${CALENDAR_ENCODED}"`,
-    );
     expect(res.text).toContain(
       `href="/host/auth/meetup/start?next=${CALENDAR_ENCODED}"`,
     );
@@ -179,41 +176,60 @@ describe('the login page', () => {
     const { req } = await app();
     const res = await req.get('/host/login?next=%2Fhost%2Fpay%2Fk3x9mm');
     expect(res.status).toBe(200);
-    expect(res.text).toContain('<h1>Sign in</h1>');
+    expect(res.text).toContain('<h1>Sign in to see how to pay</h1>');
     expect(res.text).toContain(
       'Sign in with Meetup to see how to pay for this event.',
+    );
+    // They are sent on to the pay page, and the page says so.
+    expect(res.text.replace(/\s+/g, ' ')).toContain(
+      'You will go straight to the payment page after you sign in.',
     );
     expect(res.text).toContain(
       'href="/host/auth/meetup/start?next=%2Fhost%2Fpay%2Fk3x9mm"',
     );
     // An attendee is known by their Meetup account; Discord would refuse them.
     expect(res.text).not.toContain('/host/auth/discord/start');
-    expect(res.text).not.toContain('Host sign-in');
-    expect(res.text).not.toContain('hosted an event');
+    expect(res.text).not.toContain('Welcome back');
+    expect(res.text).not.toContain('hosted with us');
     expect(res.text).not.toContain('Wrapped');
   });
 
   it('for any other page it is still the host sign-in', async () => {
     const { req } = await app();
     const res = await req.get(`/host/login?next=${CALENDAR_ENCODED}`);
-    expect(res.text).toContain('<h1>Host sign-in</h1>');
-    expect(res.text).toContain('For members who have hosted an event with us');
+    expect(res.text).toContain('<h1>Welcome back</h1>');
+    expect(res.text).toContain('For members who have hosted with us');
     expect(res.text).not.toContain('how to pay');
+    expect(res.text).not.toContain('payment page');
   });
 
   it('without a next it is the page it always was', async () => {
     const { req } = await app();
     const res = await req.get('/host/login');
-    expect(res.text).toContain('href="/host/auth/discord/start"');
     expect(res.text).toContain('href="/host/auth/meetup/start"');
     expect(hostLoginPage('n', undefined, undefined)).toBe(hostLoginPage('n'));
+  });
+
+  it('offers Meetup only: Discord is linked after signing in', async () => {
+    const { req } = await app();
+    for (const path of [
+      '/host/login',
+      `/host/login?next=${CALENDAR_ENCODED}`,
+    ]) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await req.get(path);
+      expect(res.text).not.toContain('/host/auth/discord/start');
+      expect(res.text.match(/class="button go"/g)).toHaveLength(1);
+      expect(res.text.replace(/\s+/g, ' ')).toContain(
+        'You can link Discord after you sign in, or from our Discord server.',
+      );
+    }
   });
 
   it.each(BAD)('drops the bad next %j and never echoes it', async (bad) => {
     const { req } = await app();
     const res = await req.get(`/host/login?next=${encodeURIComponent(bad)}`);
     expect(res.status).toBe(200);
-    expect(res.text).toContain('href="/host/auth/discord/start"');
     expect(res.text).toContain('href="/host/auth/meetup/start"');
     expect(res.text).not.toContain('evil');
     expect(res.text).not.toContain('next=');

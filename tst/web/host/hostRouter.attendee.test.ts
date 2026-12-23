@@ -415,6 +415,10 @@ describe('what an attendee session reaches', () => {
     );
     expect(res.text).toContain('<form method="post" action="/host/logout">');
     expect(res.text).toContain(`name="_csrf" value="${csrf}"`);
+    // The sign-in pages' look: one card, the dumpling, the footer line.
+    expect(res.text).toContain('<body class="signin">');
+    expect(res.text).toContain('class="card signin-card"');
+    expect(res.text).toContain('class="dumpling"');
     // No way on to a host or member page.
     expect(res.text).not.toMatch(/href="\/host\/(?!login)[a-z]/);
     expect(res.text).not.toContain('<nav');

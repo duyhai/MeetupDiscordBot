@@ -1,4 +1,5 @@
 import { html, memberText } from '../html.js';
+import { dumpling } from '../ui/dumpling.js';
 import { hostLayout } from './hostLayout.js';
 
 /**
@@ -14,9 +15,11 @@ export function attendeeLandingPage(
   return hostLayout({
     title: 'Signed in',
     nonce,
-    body: html`<div class="card">
+    centered: true,
+    body: html`<div class="card signin-card">
+      ${dumpling('cheer')}
       <h1>You're signed in</h1>
-      <p>Signed in as <strong>${memberText(name)}</strong>.</p>
+      <p class="lede">Hi, <strong>${memberText(name)}</strong>.</p>
       <p>Open the pay link from your event's description on Meetup.</p>
       <form method="post" action="/host/logout">
         <input type="hidden" name="_csrf" value="${csrfToken}" />
