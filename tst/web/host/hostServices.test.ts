@@ -7,6 +7,7 @@ import {
   productionAnnouncer,
   productionCohostMessages,
   productionDecisionDeps,
+  productionDiscordRequestDeps,
   productionFeedbackTickDeps,
   productionHostChanges,
   recreateCancelEnabled,
@@ -161,6 +162,15 @@ describe('productionDecisionDeps', () => {
     expect(first.refusals.take('223456789012345678')).toBe(true);
     expect(first.refusals.take('223456789012345678')).toBe(false);
     expect(first.refusals.take('323456789012345678')).toBe(true);
+  });
+});
+
+describe('productionDiscordRequestDeps', () => {
+  it("asks the decision's own Leadership check before the new host warning", () => {
+    // The same function, so the warning can never go to another role.
+    expect(productionDiscordRequestDeps(() => undefined).isLeadership).toBe(
+      productionDecisionDeps(() => undefined).isLeadership,
+    );
   });
 });
 

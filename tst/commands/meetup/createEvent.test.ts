@@ -3,6 +3,12 @@ import { GraphQLError } from 'graphql';
 import { ClientError } from 'graphql-request';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { MetadataStorage } from 'discordx';
+
+import {
+  APPROVE_ANYWAY_ID_PATTERN,
+  APPROVE_ID_PATTERN,
+} from '../../../src/lib/hosts/requestPost.js';
 import { SERVER_ROLES } from '../../../src/constants.js';
 import { MeetupCreateEventCommands } from '../../../src/commands/meetup/createEvent.js';
 import { logAlert } from '../../../src/lib/helpers/discordLogger.js';
@@ -52,6 +58,25 @@ vi.mock('../../../src/lib/helpers/discordLogger.js', () => ({
   logActivity: vi.fn().mockResolvedValue(undefined),
   logAlert: vi.fn().mockResolvedValue(undefined),
   logModeration: vi.fn().mockResolvedValue(undefined),
+}));
+
+// The request buttons' own behaviour is tested in tst/lib/hosts; here only
+// which handler each button id reaches.
+const requestHandlers = vi.hoisted(() => ({
+  handleApprovePress: vi.fn().mockResolvedValue(undefined),
+  handleApproveAnywayPress: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock(
+  '../../../src/lib/hosts/discordRequests.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    ...requestHandlers,
+  }),
+);
+const REQUEST_DEPS = vi.hoisted(() => ({ made: 'for this client' }));
+vi.mock('../../../src/web/host/hostServices.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  productionDiscordRequestDeps: () => REQUEST_DEPS,
 }));
 
 const TIP = 'Arrive 10 minutes early to greet people. 💡';
@@ -424,5 +449,47 @@ describe('/meetup_recreate_event_template', () => {
     const reply = raw.editReply.mock.calls.at(-1)?.[0].content;
     expect(reply).toContain('Meetup did not create the template');
     expect(reply).not.toContain('GraphQL Error');
+  });
+});
+
+describe('the request buttons reach their handlers', () => {
+  const handler = new MeetupCreateEventCommands();
+  const buttonIds = () =>
+    MetadataStorage.instance.buttonComponents
+      .filter((b) => b.classRef === MeetupCreateEventCommands)
+      .map((b) => ({ id: b.id, method: b.key }));
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('Approve anyway answers to its own id and calls its own handler', async () => {
+    expect(buttonIds()).toContainEqual({
+      id: APPROVE_ANYWAY_ID_PATTERN,
+      method: 'requestApproveAnywayHandler',
+    });
+    expect(buttonIds()).toContainEqual({
+      id: APPROVE_ID_PATTERN,
+      method: 'requestApproveHandler',
+    });
+    const { interaction } = approveInteraction('');
+    Object.assign(interaction, { customId: 'request-approve-anyway:17:2' });
+    await handler.requestApproveAnywayHandler(interaction);
+    expect(requestHandlers.handleApproveAnywayPress).toHaveBeenCalledWith(
+      REQUEST_DEPS,
+      interaction,
+    );
+    expect(requestHandlers.handleApprovePress).not.toHaveBeenCalled();
+  });
+
+  it('Approve still calls the handler that may warn', async () => {
+    const { interaction } = approveInteraction('');
+    Object.assign(interaction, { customId: 'request-approve:17' });
+    await handler.requestApproveHandler(interaction);
+    expect(requestHandlers.handleApprovePress).toHaveBeenCalledWith(
+      REQUEST_DEPS,
+      interaction,
+    );
+    expect(requestHandlers.handleApproveAnywayPress).not.toHaveBeenCalled();
   });
 });

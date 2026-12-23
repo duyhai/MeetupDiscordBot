@@ -4,6 +4,7 @@ import {
   HostedWith,
   hostRecords,
   isNewHost,
+  newHostCheck,
   newHostReader,
 } from '../../../src/lib/hostingPath/newHost.js';
 
@@ -163,5 +164,37 @@ describe('newHostReader', () => {
         }),
       }).read(['1']),
     ).rejects.toThrow('too old');
+  });
+});
+
+describe('newHostCheck', () => {
+  const record = (newHost: boolean) => ({
+    records: new Map([['1', { newHost, hosted: [] }]]),
+    names: new Map<string, string>(),
+    asOf: NOW,
+  });
+
+  it('answers new, not-new and off from the reader', async () => {
+    expect(await newHostCheck(async () => record(true))('1')).toBe('new');
+    expect(await newHostCheck(async () => record(false))('1')).toBe('not-new');
+    expect(await newHostCheck(async () => undefined)('1')).toBe('off');
+  });
+
+  it('asks about that one member', async () => {
+    const read = vi.fn(async (_ids: string[]) => record(true));
+    await newHostCheck(read)('1');
+    expect(read).toHaveBeenCalledWith(['1']);
+  });
+
+  it('rejects when the record cannot be read, never "not new"', async () => {
+    await expect(
+      newHostCheck(async () => {
+        throw new Error('the event snapshot is too old or incomplete');
+      })('1'),
+    ).rejects.toThrow('too old');
+    // No record for them in the answer.
+    await expect(newHostCheck(async () => record(true))('2')).rejects.toThrow(
+      'no hosting record',
+    );
   });
 });
