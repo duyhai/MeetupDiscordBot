@@ -702,6 +702,29 @@ export class PostgresSnapshotRepository
     }));
   }
 
+  /** The live past events from `since` on, with their hosts, newest first. */
+  async eventsSince(since: Date): Promise<HostedWith[]> {
+    const result = await this.pool.query<{
+      event_id: string;
+      title: string;
+      date_time: Date;
+      host_ids: string[];
+    }>(
+      `SELECT e.event_id, e.title, e.date_time,
+              ARRAY(SELECT DISTINCT unnest(e.host_ids) ORDER BY 1) AS host_ids
+         FROM meetup_events e
+        WHERE e.date_time >= $1 AND ${LIVE_PAST}
+        ORDER BY e.date_time DESC, e.event_id DESC`,
+      [since],
+    );
+    return result.rows.map((row) => ({
+      eventId: row.event_id,
+      title: row.title,
+      dateTime: row.date_time.toISOString(),
+      hostIds: row.host_ids,
+    }));
+  }
+
   async attendeesOf(eventIds: string[]): Promise<Record<string, string[]>> {
     const byEvent: Record<string, string[]> = Object.fromEntries(
       eventIds.map((id) => [id, []]),

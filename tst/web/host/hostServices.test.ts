@@ -7,12 +7,14 @@ import {
   productionAnnouncer,
   productionCohostMessages,
   productionDecisionDeps,
+  productionFeedbackTickDeps,
   productionHostChanges,
   recreateCancelEnabled,
   requestsChannelId,
 } from '../../../src/web/host/hostServices.js';
 import { GqlMeetupClient } from '../../../src/lib/client/meetup/gqlClient.js';
 import { PostgresCohostRepository } from '../../../src/lib/repositories/postgresCohostRepository.js';
+import { PostgresSnapshotRepository } from '../../../src/lib/repositories/postgresSnapshotRepository.js';
 import { PostgresEventAnnouncementRepository } from '../../../src/lib/repositories/postgresEventAnnouncementRepository.js';
 import { createEventTemplate } from '../../../src/templates/createEventTemplate.js';
 import { eventRequestRow } from '../../web/routes/pageFakes.js';
@@ -301,5 +303,62 @@ describe('productionCohostMessages', () => {
     const key = `test-${Math.random()}`;
     expect(await firstInAWhile(key)).toBe(true);
     expect(await firstInAWhile(key)).toBe(false);
+  });
+});
+
+describe('productionFeedbackTickDeps', () => {
+  const NOW = new Date('2026-12-23T20:00:00Z');
+  const HOUR = 60 * 60 * 1000;
+  const hostedWith = vi.fn(async () => [
+    {
+      eventId: '900',
+      title: 'Sample noodle night',
+      dateTime: '2026-12-22T03:00:00.000Z',
+      hostIds: ['1', '3'],
+    },
+  ]);
+  const snapshot = (listedAt: Date | undefined, ready = true) =>
+    vi.spyOn(PostgresSnapshotRepository, 'instance').mockResolvedValue({
+      isReady: async () => ready,
+      hostedWith,
+      lastCompleteListing: async () => listedAt,
+      // The finish time of any run, also a short one: never what dates it.
+      updatedAt: async () => NOW,
+    } as never);
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('reads records from a complete listing at most 48 hours old, by the real clock', async () => {
+    vi.useFakeTimers({ now: NOW });
+    const deps = productionFeedbackTickDeps(() => undefined);
+    expect(deps.now()).toEqual(NOW);
+    snapshot(new Date(NOW.getTime() - 48 * HOUR));
+    const records = await deps.records(['1', '3']);
+    expect(records.get('3')).toMatchObject({ newHost: true });
+    expect(hostedWith).toHaveBeenCalledWith(['1', '3']);
+  });
+
+  it.each([
+    [
+      'a listing 48 hours and a minute old',
+      new Date(NOW.getTime() - 48 * HOUR - 60_000),
+    ],
+    ['no complete listing, though a run just finished', undefined],
+  ])('reads no records from %s', async (_what, listedAt) => {
+    vi.useFakeTimers({ now: NOW });
+    snapshot(listedAt);
+    await expect(
+      productionFeedbackTickDeps(() => undefined).records(['1', '3']),
+    ).rejects.toThrow('too old or incomplete');
+  });
+
+  it('reads no records before the first full pull', async () => {
+    vi.useFakeTimers({ now: NOW });
+    snapshot(NOW, false);
+    await expect(
+      productionFeedbackTickDeps(() => undefined).records(['1']),
+    ).rejects.toThrow('not ready');
   });
 });

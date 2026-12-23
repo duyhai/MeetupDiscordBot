@@ -165,3 +165,38 @@ const ICONS = {
 export type IconName = keyof typeof ICONS;
 
 export const icon = (name: IconName): SafeHtml => ICONS[name];
+
+/** A padlock: only some people read this. Drawn in the text colour. */
+export const LOCK_ICON = html`<svg
+  class="icon"
+  viewBox="0 0 24 24"
+  width="20"
+  height="20"
+  aria-hidden="true"
+  focusable="false"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect x="5" y="11" width="14" height="9" rx="2" />
+  <path d="M8 11V8a4 4 0 0 1 8 0v3" />
+</svg>`;
+
+/** A speech bubble: a note someone reads. Drawn in the text colour. */
+export const CHAT_ICON = html`<svg
+  class="icon"
+  viewBox="0 0 24 24"
+  width="20"
+  height="20"
+  aria-hidden="true"
+  focusable="false"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M4 5h16v11H9l-5 4z" />
+</svg>`;
