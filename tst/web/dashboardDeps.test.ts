@@ -450,6 +450,26 @@ describe('the New hosts wiring', () => {
     expect(vi.mocked(renderHomeReports).mock.calls.at(-1)?.[1]).toEqual(viewer);
   });
 
+  it("hands the router the pages' own flag read, for the nav", async () => {
+    const enabled = vi.fn().mockResolvedValue(true);
+    vi.mocked(productionFeatures).mockReturnValue({
+      enabled,
+      forget: vi.fn(),
+    });
+    try {
+      vi.mocked(createDashboardRouter).mockClear();
+      dashboardRouterFromEnv({ DASHBOARD_SESSION_SECRET: 'k'.repeat(48) });
+      const deps = vi.mocked(createDashboardRouter).mock.calls[0][0];
+      expect(await deps.hostingPathOn?.()).toBe(true);
+      expect(enabled).toHaveBeenCalledWith('hosting-path', {
+        meetupMemberId: '',
+        leadership: true,
+      });
+    } finally {
+      vi.mocked(productionFeatures).mockReset();
+    }
+  });
+
   it('asks the hosting-path flag as leadership, whoever they are on Meetup', async () => {
     const enabled = vi.fn().mockResolvedValue(true);
     vi.mocked(productionFeatures).mockReturnValue({

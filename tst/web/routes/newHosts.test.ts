@@ -1009,6 +1009,28 @@ describe('the New hosts nav item', () => {
     expect(page({ staffRoles: ['leadership'] })).not.toContain(ITEM);
   });
 
+  it('stays hidden when the flag cannot be read, and the page still loads', async () => {
+    const { req } = await makeApp({
+      now: () => PAGE_NOW.getTime(),
+      staffRoles: async () => ['leadership'],
+      hostingPathOn: async () => {
+        throw new Error('flags down');
+      },
+    });
+    const cookie = await signIn(req);
+    const res = await req.get('/dashboard/').set('Cookie', cookie);
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('href="/dashboard/hosts/requests"');
+    expect(res.text).not.toContain(ITEM);
+  });
+
+  it('shows on the organizer login page too', async () => {
+    const { get } = await setup();
+    const res = await get('/dashboard/organizer-login');
+    expect(res.status).toBe(200);
+    expect(navOf(res.text)).toBe(true);
+  });
+
   it('is only a label: the page still checks live', async () => {
     // The session says leadership, Discord no longer does.
     const { get } = await setup({ leader: false });

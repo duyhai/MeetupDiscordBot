@@ -1143,6 +1143,104 @@ describe('new answers about co-hosts, for leadership', () => {
       );
     });
 
+    it("leaves out a request filed from the viewer's Discord account under another Meetup id", async () => {
+      // Filed as Meetup 7777, then the leader linked another account.
+      const mine = eventRequestRow({
+        id: '20',
+        meetupMemberId: '7777',
+        discordUserId: LEADER.userId,
+        title: 'Sample leader picnic',
+      });
+      const alone = await page({ pending: [mine], newHostIds: ['7777'] });
+      expect(alone.out).not.toMatch(WAITING);
+      expect(alone.out).not.toContain('Needs you');
+      expect(alone.newHosts).not.toHaveBeenCalled();
+      const both = await page({
+        pending: [mine, lunch],
+        newHostIds: ['7777', '4242'],
+      });
+      expect(both.out).toContain('1 event request waiting, from a new host');
+      expect(
+        both.out.slice(0, both.out.indexOf('This month and last')),
+      ).not.toContain('Sample leader picnic');
+      expect(both.newHosts.mock.calls[0][0]).toEqual(['4242']);
+    });
+
+    it('counts only requests the queue would mark: the regular tier', async () => {
+      const promoted = eventRequestRow({
+        id: '21',
+        meetupMemberId: '6161',
+        tier: 'promoted',
+        title: 'Sample promoted brunch',
+      });
+      const only = await page({ pending: [promoted], newHostIds: ['6161'] });
+      expect(only.out).not.toMatch(WAITING);
+      expect(only.newHosts).not.toHaveBeenCalled();
+      const both = await page({
+        pending: [promoted, lunch],
+        newHostIds: ['6161', '4242'],
+      });
+      expect(both.out).toContain('1 event request waiting, from a new host');
+      expect(
+        both.out.slice(0, both.out.indexOf('This month and last')),
+      ).not.toContain('Sample promoted brunch');
+      expect(both.newHosts.mock.calls[0][0]).toEqual(['4242']);
+    });
+
+    it('never names who asked: the title and the mark only', async () => {
+      const { out } = await page({ pending: [lunch], newHostIds: ['4242'] });
+      const card = out.slice(0, out.indexOf('This month and last'));
+      expect(card).toContain('Sample dumpling lunch');
+      expect(card).not.toContain('Sample Ben');
+    });
+
+    it('shows two titles and counts the rest', async () => {
+      const tea = eventRequestRow({
+        id: '22',
+        meetupMemberId: '8181',
+        title: 'Sample tea tasting',
+      });
+      const walk = eventRequestRow({
+        id: '23',
+        meetupMemberId: '9191',
+        title: 'Sample river walk',
+      });
+      const { out } = await page({
+        pending: [lunch, hike, tea, walk],
+        newHostIds: ['4242', '3131', '8181', '9191'],
+      });
+      const card = out.slice(0, out.indexOf('This month and last'));
+      expect(card).toContain('4 event requests waiting, from new hosts');
+      expect(card).toMatch(
+        /<bdi>Sample dumpling lunch<\/bdi>, <bdi>Sample ridge hike<\/bdi> and 2 more ?</,
+      );
+      expect(card).not.toContain('Sample tea tasting');
+      expect(card).not.toContain('Sample river walk');
+    });
+
+    it('says "+" when the read of waiting requests was full', async () => {
+      const filler = Array.from({ length: 49 }, (_, i) =>
+        eventRequestRow({
+          id: String(100 + i),
+          meetupMemberId: '5151',
+          title: `Sample filler ${i}`,
+        }),
+      );
+      const full = await page({
+        pending: [lunch, ...filler],
+        newHostIds: ['4242'],
+      });
+      expect(full.out).toContain('1+ event requests waiting, from new hosts');
+      expect(full.out).toMatch(
+        /href="\/dashboard\/hosts\/requests\?status=pending" ?>Review requests</,
+      );
+      const under = await page({
+        pending: [lunch, ...filler.slice(1)],
+        newHostIds: ['4242'],
+      });
+      expect(under.out).toContain('1 event request waiting, from a new host');
+    });
+
     it('shows nothing when no waiting request is from a New host, or none is waiting', async () => {
       const none = await page({ pending: [old], newHostIds: [] });
       expect(none.out).not.toContain('Needs you');

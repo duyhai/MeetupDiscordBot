@@ -28,7 +28,7 @@ import type { StaffRole } from '../../lib/hosts/eligibility.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
 import { collapsible } from '../ui/index.js';
 import { whenLabel } from './hostRequests.js';
-import { NEW_HOST_BADGE } from './newHostBox.js';
+import { NEW_HOST_BADGE, canBeMarked, isOwnRequest } from './newHostBox.js';
 import { requestsFromNewHosts } from './newHosts.js';
 import { leadershipOf } from './workspaceActions.js';
 import { queueRequestTarget } from '../requestLink.js';
@@ -289,7 +289,7 @@ type NeedsDeps = Pick<
  */
 async function newHostRequestsRow(
   deps: NeedsDeps,
-  own: string,
+  viewer: { discordUserId: string; meetupId: string },
   pending: EventRequest[] | undefined,
 ): Promise<SafeHtml | ''> {
   if (!deps.newHosts) {
@@ -298,8 +298,11 @@ async function newHostRequestsRow(
   if (pending === undefined) {
     return REQUESTS_UNREAD;
   }
-  // Never the viewer's own request, and nothing about them is read.
-  const others = pending.filter((r) => r.meetupMemberId !== own);
+  // The queue's two rules: only a request it would mark, and never the
+  // viewer's own (nothing about them is read).
+  const others = pending.filter(
+    (r) => canBeMarked(r) && !isOwnRequest(r, viewer),
+  );
   if (others.length === 0) {
     return '';
   }
@@ -321,7 +324,9 @@ async function newHostRequestsRow(
     .map((r, i) => html`${i === 0 ? '' : ', '}${memberText(r.title)}`)}${
     more > 0 ? ` and ${more} more` : ''
   }`;
-  const one = waiting.length === 1;
+  // A full read may have left some out: at least this many.
+  const full = pending.length >= PENDING_READ;
+  const one = waiting.length === 1 && !full;
   return html`<li class="needs-row">
     <span class="needs-dot" aria-hidden="true"></span>
     <div class="needs-what">
@@ -329,7 +334,7 @@ async function newHostRequestsRow(
         >${
           one
             ? '1 event request waiting, from a new host'
-            : `${waiting.length} event requests waiting, from new hosts`
+            : `${waiting.length}${full ? '+' : ''} event requests waiting, from new hosts`
         }</strong
       >
       <span class="muted">${NEW_HOST_BADGE} ${titles}</span>
@@ -502,7 +507,11 @@ async function needsYouCard(
   const mine = own;
   const [requests, answers] = await Promise.all([
     row('new host requests', REQUESTS_UNREAD, async () =>
-      newHostRequestsRow(deps, mine, await pending),
+      newHostRequestsRow(
+        deps,
+        { discordUserId: viewer.userId, meetupId: mine },
+        await pending,
+      ),
     ),
     row('new answers', ANSWERS_UNREAD, () => newAnswersRow(deps, mine, now)),
   ]);

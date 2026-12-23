@@ -1,5 +1,6 @@
 import dayjs from 'dayjs';
 
+import type { EventRequest } from '../../lib/repositories/postgresEventRequestRepository.js';
 import { ASK_WITHIN_DAYS } from '../../lib/hostingPath/feedbackTick.js';
 import type { HostRecord, NewHosts } from '../../lib/hostingPath/newHost.js';
 import {
@@ -16,6 +17,26 @@ import { comfortBadge } from '../comfort.js';
 import { SafeHtml, html, localUrl, memberText } from '../html.js';
 import { memberLink } from '../links.js';
 import { pacificDate } from '../pageKit.js';
+
+/**
+ * A request that can carry the New host mark: a guest host's (regular
+ * tier), still open. The queue and staff Home both ask this.
+ */
+export const canBeMarked = (
+  r: Pick<EventRequest, 'tier' | 'status'>,
+): boolean =>
+  r.tier === 'regular' && r.status !== 'published' && r.status !== 'denied';
+
+/**
+ * The viewer's own request: by the Discord account on it, or by their
+ * Meetup id. Nothing about the viewer is read, in the queue or on Home.
+ */
+export const isOwnRequest = (
+  r: Pick<EventRequest, 'discordUserId' | 'meetupMemberId'>,
+  viewer: { discordUserId: string; meetupId: string | undefined },
+): boolean =>
+  r.discordUserId === viewer.discordUserId ||
+  (viewer.meetupId !== undefined && r.meetupMemberId === viewer.meetupId);
 
 export const NEW_HOST_BADGE = html`<span class="badge info">New host</span>`;
 

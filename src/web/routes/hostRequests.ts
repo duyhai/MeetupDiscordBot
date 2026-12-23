@@ -66,7 +66,12 @@ import {
   FeedbackAsk,
   PostgresFeedbackRepository,
 } from '../../lib/repositories/postgresFeedbackRepository.js';
-import { NEW_HOST_BADGE, newHostBox } from './newHostBox.js';
+import {
+  NEW_HOST_BADGE,
+  canBeMarked,
+  isOwnRequest,
+  newHostBox,
+} from './newHostBox.js';
 import { LeadershipAnswer, leadershipOf } from './workspaceActions.js';
 
 const logger = new Logger({ name: 'dashboard' });
@@ -815,12 +820,7 @@ export function registerHostRequestRoutes(
         ): Promise<
           Pick<QueueView, 'records' | 'names' | 'asOf' | 'feedback' | 'own'>
         > => {
-          const marked = rows.filter(
-            (r) =>
-              r.tier === 'regular' &&
-              r.status !== 'published' &&
-              r.status !== 'denied',
-          );
+          const marked = rows.filter(canBeMarked);
           const none = {
             records: new Map<string, HostRecord | 'unavailable'>(),
             names: new Map<string, string>(),
@@ -850,9 +850,10 @@ export function registerHostRequestRoutes(
             };
           }
           const isOwn = (r: EventRequest) =>
-            r.discordUserId === session.userId ||
-            (viewerMeetupId !== undefined &&
-              r.meetupMemberId === viewerMeetupId);
+            isOwnRequest(r, {
+              discordUserId: session.userId,
+              meetupId: viewerMeetupId,
+            });
           const own = new Set(rows.filter(isOwn).map((r) => r.id));
           const open = marked.filter((r) => !isOwn(r));
           // Leadership and the feature are both settled before this runs.
