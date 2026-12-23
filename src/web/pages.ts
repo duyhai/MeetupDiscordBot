@@ -217,7 +217,7 @@ header.site.with-nav nav.site .ico{display:block}
 body.has-bar main{padding-bottom:calc(88px + env(safe-area-inset-bottom,0px))}
 /* Keyboard focus and in-page links stop above the fixed bar, not under it. */
 html:has(body.has-bar){scroll-padding-bottom:calc(72px + env(safe-area-inset-bottom,0px))}}
-@media (max-width:359.98px){header.site.with-nav nav.site a{font-size:.5938rem;letter-spacing:-.02em;padding-left:0;padding-right:0}}
+@media (max-width:359.98px){header.site.with-nav nav.site a{font-size:.5625rem;letter-spacing:-.02em;padding-left:0;padding-right:0}}
 @media print{header.site.with-nav nav.site,header.site .acct{display:none}body.has-bar main{padding-bottom:0}}
 .theme-toggle{display:inline-flex;border:1px solid var(--line);border-radius:var(--radius-pill);padding:2px;gap:2px}
 .theme-toggle[hidden]{display:none}
