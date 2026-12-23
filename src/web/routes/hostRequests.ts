@@ -171,7 +171,7 @@ const DONE: ReadonlySet<HostRequestResultCode> = new Set([
 const isResultCode = (code: unknown): code is HostRequestResultCode =>
   typeof code === 'string' && Object.hasOwn(HOST_REQUEST_RESULT_MESSAGES, code);
 
-function resultNotice(code: unknown): SafeHtml | '' {
+export function resultNotice(code: unknown): SafeHtml | '' {
   if (!isResultCode(code)) {
     return '';
   }
@@ -1032,6 +1032,13 @@ export function registerHostRequestRoutes(
    */
   router.post(DASHBOARD_PATHS.feedbackAsk, (async (req, res) => {
     const { session } = dashboardLocals(res);
+    // Back to the page the button was on: a fixed value, never an address.
+    const fromNewHosts = field(req.body as unknown, 'from') === 'new-hosts';
+    const back = (to: Response, code: HostRequestResultCode) =>
+      to.redirect(
+        303,
+        `${fromNewHosts ? dashboardPath(DASHBOARD_PATHS.newHosts) : queuePath()}?result=${code}`,
+      );
     // Live, and first: for anyone else nothing below is read.
     const leadership = await leadershipOf(deps.isLeadership, session.userId);
     if (leadership !== 'leader') {

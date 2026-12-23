@@ -94,6 +94,7 @@ import type {
   CohortMonth,
   RetentionView,
 } from '../../../src/lib/retention/retention.js';
+import { memoryFeedbackStore } from '../../lib/hostingPath/feedbackFakes.js';
 import type { EventAuditRequestResult } from '../../../src/lib/eventAudit/job.js';
 import type {
   EventChange,
@@ -979,6 +980,19 @@ export function fakeFeatureFlags(
 }
 
 /** The queue's store over fixed rows; deny and resolve change a row at its version, as Postgres does. */
+/** The New hosts reads, switched on and empty: the page answers 200 with nobody on it. */
+export function emptyNewHostsDeps(now: () => Date = () => PAGE_NOW) {
+  return {
+    recentEvents: async () => [],
+    newHosts: async () => ({
+      records: new Map<string, never>(),
+      names: new Map<string, string>(),
+      asOf: now(),
+    }),
+    feedback: async () => memoryFeedbackStore(new Date(0)).store,
+  };
+}
+
 export function fakeEventRequests(rows: EventRequest[] = [eventRequestRow()]) {
   return {
     get: vi.fn(async (id: string) => rows.find((r) => r.id === id)),

@@ -29,6 +29,8 @@ export interface FeedbackOnCard {
   asks: FeedbackAsk[] | 'unavailable';
   csrf: string;
   now: Date;
+  /** Where an Ask button comes back to; left out, the requests queue. */
+  returnTo?: 'new-hosts';
 }
 
 interface BoxEvent {
@@ -82,6 +84,8 @@ export function newHostBox(
   names: NewHosts['names'],
   asOf: Date | undefined,
   feedback?: FeedbackOnCard,
+  /** bare: only the events, for a page that has its own heading and notes. */
+  options: { bare?: boolean } = {},
 ): SafeHtml {
   const asks = Array.isArray(feedback?.asks) ? feedback.asks : [];
   const readable = feedback !== undefined && feedback.asks !== 'unavailable';
@@ -136,6 +140,15 @@ export function newHostBox(
       <input type="hidden" name="event" value="${event.eventId}" />
       <input type="hidden" name="about" value="${memberId}" />
       <input type="hidden" name="asked" value="${askedId}" />
+      ${
+        feedback.returnTo === undefined
+          ? ''
+          : html`<input
+              type="hidden"
+              name="from"
+              value="${feedback.returnTo}"
+            />`
+      }
       <button type="submit" class="ghost">${label}</button>
     </form>`;
   };
@@ -222,6 +235,9 @@ export function newHostBox(
     body = html`<p>No events hosted with us yet.</p>`;
   } else {
     body = html``;
+  }
+  if (options.bare) {
+    return html`<div class="new-host fb-box">${body}</div>`;
   }
   return html`<div class="new-host fb-box">
     <p>

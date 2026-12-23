@@ -461,6 +461,8 @@ export function dashboardPageDeps(): DashboardPageDeps {
         (await PostgresLeaderboardRepository.instance()).hostNames(),
     }),
     feedback: () => PostgresFeedbackRepository.instance(),
+    recentEvents: async (since) =>
+      (await PostgresSnapshotRepository.instance()).eventsSince(since),
     viewerMeetupId: async (discordUserId) =>
       (
         await (
@@ -651,7 +653,7 @@ export function dashboardRouterFromEnv(
         pages: pageDeps,
       }),
     organizerLoginStatus: organizerDeps.credentialStatus,
-    homeReports: () => renderHomeReports(pageDeps),
+    homeReports: (viewer) => renderHomeReports(pageDeps, viewer),
     settingsCards: (view) => renderSettingsCards(pageDeps, view),
   });
 }

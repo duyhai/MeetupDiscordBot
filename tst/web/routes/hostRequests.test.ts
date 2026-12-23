@@ -1143,7 +1143,7 @@ describe('new hosts on the queue', () => {
   it('shows nothing new for someone who is not a new host', async () => {
     const { get } = await setup({ newHosts: answer([cohosted()], false) });
     const { text } = await get(QUEUE);
-    expect(text).not.toContain('New host');
+    expect(text).not.toMatch(/New host(?!s)/);
     expect(text).not.toContain('Events they co-hosted');
   });
 
@@ -1158,7 +1158,7 @@ describe('new hosts on the queue', () => {
     const { text } = await get(QUEUE);
     expect(text).toContain('Waiting (1)');
     expect(newHosts).not.toHaveBeenCalled();
-    expect(text).not.toContain('New host');
+    expect(text).not.toMatch(/New host(?!s)/);
     expect(text).not.toContain('Sample noodle night');
   });
 
@@ -1174,7 +1174,7 @@ describe('new hosts on the queue', () => {
   it('shows nothing with the feature off', async () => {
     const { get } = await setup({ newHosts: 'off' });
     const { text } = await get(QUEUE);
-    expect(text).not.toContain('New host');
+    expect(text).not.toMatch(/New host(?!s)/);
     expect(text).not.toContain('hosting record');
   });
 

@@ -139,7 +139,7 @@ export interface DashboardDeps {
    * Report cards for the home page (no forms). Must not throw; left out, the
    * home page shows the welcome text only.
    */
-  homeReports?: () => Promise<SafeHtml>;
+  homeReports?: (viewer: { userId: string }) => Promise<SafeHtml>;
   /**
    * The Settings page's job card (Wrapped backfill), given the session's
    * CSRF token (for the card's own forms) and the `?backfill=` notice code.
@@ -814,7 +814,9 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
     const { session, nonce } = locals(res);
     let reports: SafeHtml | undefined;
     try {
-      reports = deps.homeReports ? await deps.homeReports() : undefined;
+      reports = deps.homeReports
+        ? await deps.homeReports({ userId: session.userId })
+        : undefined;
     } catch (error) {
       logger.warn(
         `Dashboard home reports failed: ${error instanceof Error ? error.name : 'Error'}`,

@@ -46,6 +46,7 @@ import {
   registerHostPromotionRoutes,
 } from './hostPromotion.js';
 import { HostRequestDeps, registerHostRequestRoutes } from './hostRequests.js';
+import { NewHostsDeps, registerNewHostRoutes } from './newHosts.js';
 import { registerIdentityRoutes } from './identity.js';
 import { registerNoShowHistoryRoutes } from './noShowHistory.js';
 import { registerRefreshRoute } from './refresh.js';
@@ -185,7 +186,12 @@ export type PageRebuildResult =
 
 /** What the read-only pages need. Each getter may reject (no DATABASE_URL, pool down): pages answer 503. */
 export interface DashboardPageDeps
-  extends HostRequestDeps, HostPromotionDeps, EventChangesDeps, FeatureDeps {
+  extends
+    HostRequestDeps,
+    NewHostsDeps,
+    HostPromotionDeps,
+    EventChangesDeps,
+    FeatureDeps {
   now: () => Date;
   /** The same cache and clock as the router's own session store. */
   sessionStore: () => Promise<SessionStore>;
@@ -257,6 +263,7 @@ export function registerDashboardPages(
   registerRetentionRoutes(router, deps);
   registerTopHostsRoutes(router, deps);
   registerHostRequestRoutes(router, deps);
+  registerNewHostRoutes(router, deps);
   registerHostPromotionRoutes(router, deps);
   registerWrappedBackfillRoute(router, deps);
   registerEventChangeRoutes(router, deps);

@@ -27,6 +27,8 @@ import { pacificDateTime, zeroNoShowNote } from '../pageKit.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
 import { collapsible } from '../ui/index.js';
 import { whenLabel } from './hostRequests.js';
+import { readNewHosts } from './newHosts.js';
+import { leadershipOf } from './workspaceActions.js';
 import { identityChangesTable, isListRow } from './identity.js';
 import { wrappedBackfillCard } from './wrappedBackfill.js';
 
@@ -237,6 +239,111 @@ function hostRequestsSection(pending: EventRequest[] | undefined): {
   };
 }
 
+/** An answer about a co-host is "new" on Home for this long. Nothing tracks who has read what. */
+export const NEW_ANSWER_DAYS = 7;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Leadership's "Needs you" card: how many answers about co-hosts came in
+ * this week and who they are about, with the way to the New hosts page.
+ * Never what was said. '' for anyone else (nothing is read for them), with
+ * the feature off, and with no new answer. A failed read says so.
+ */
+async function newAnswersCard(
+  deps: Pick<
+    DashboardPageDeps,
+    | 'now'
+    | 'isLeadership'
+    | 'recentEvents'
+    | 'newHosts'
+    | 'feedback'
+    | 'viewerMeetupId'
+  >,
+  viewer: { userId: string } | undefined,
+): Promise<SafeHtml | ''> {
+  if (
+    viewer === undefined ||
+    !deps.recentEvents ||
+    !deps.newHosts ||
+    !deps.feedback
+  ) {
+    return '';
+  }
+  // Live, and first. A check that fails counts as not leadership.
+  if ((await leadershipOf(deps.isLeadership, viewer.userId)) !== 'leader') {
+    return '';
+  }
+  const now = deps.now();
+  const read = await readNewHosts(deps, viewer.userId, now);
+  if (read.kind === 'off') {
+    return '';
+  }
+  const card = (row: SafeHtml) =>
+    html`<div class="card needs-you">
+      <h2>Needs you</h2>
+      <ul class="needs-list">
+        ${row}
+      </ul>
+    </div>`;
+  if (read.kind === 'unavailable' || !read.feedbackRead) {
+    return card(
+      html`<li class="needs-row">
+        <span class="muted"
+          >New answers about co-hosts can't be read right now.</span
+        >
+      </li>`,
+    );
+  }
+  const since = now.getTime() - NEW_ANSWER_DAYS * DAY_MS;
+  const fresh = read.rows
+    .map((row) => ({
+      memberId: row.memberId,
+      answers: row.asks.filter(
+        (ask) =>
+          ask.answer !== null &&
+          ask.answeredAt !== null &&
+          ask.answeredAt.getTime() > since,
+      ).length,
+    }))
+    .filter((row) => row.answers > 0);
+  const count = fresh.reduce((n, row) => n + row.answers, 0);
+  if (count === 0) {
+    return '';
+  }
+  const names = fresh.map((row) =>
+    memberText(read.found.names.get(row.memberId) ?? 'A member'),
+  );
+  const SHOWN = 2;
+  const more = names.length - SHOWN;
+  const who =
+    names.length <= SHOWN
+      ? html`${names.map((name, i) => html`${i === 0 ? '' : ' and '}${name}`)}`
+      : html`${names
+          .slice(0, SHOWN)
+          .map((name, i) => html`${i === 0 ? '' : ', '}${name}`)}
+        and ${more} more`;
+  return card(
+    html`<li class="needs-row">
+      <span class="needs-dot" aria-hidden="true"></span>
+      <div class="needs-what">
+        <strong
+          >${
+            count === 1
+              ? '1 new answer about a co-host'
+              : `${count} new answers about co-hosts`
+          }</strong
+        >
+        <span class="muted">${who} · this week</span>
+      </div>
+      <a
+        class="button ghost"
+        href="${localUrl(dashboardPath(DASHBOARD_PATHS.newHosts))}"
+        >Read</a
+      >
+    </li>`,
+  );
+}
+
 /** The latest identity changes, inline: at most IDENTITY_SHOWN rows, newest first. */
 const IDENTITY_SHOWN = 10;
 
@@ -322,8 +429,19 @@ function startDeadline(): {
 export async function renderHomeReports(
   deps: Pick<
     DashboardPageDeps,
-    'now' | 'snapshots' | 'identity' | 'workspace' | 'eventRequests'
+    | 'now'
+    | 'snapshots'
+    | 'identity'
+    | 'workspace'
+    | 'eventRequests'
+    | 'isLeadership'
+    | 'recentEvents'
+    | 'newHosts'
+    | 'feedback'
+    | 'viewerMeetupId'
   >,
+  /** The signed-in staff member; left out, nothing for leadership is shown. */
+  viewer?: { userId: string },
 ): Promise<SafeHtml> {
   const { deadline, stop } = startDeadline();
   try {
@@ -375,11 +493,17 @@ export async function renderHomeReports(
       deadline,
       () => identityCard(deps),
     );
-    const [workspace, reports, pending, identity] = await Promise.all([
+    const answersRead: Promise<SafeHtml | '' | undefined> = part(
+      'new answers',
+      deadline,
+      () => newAnswersCard(deps, viewer),
+    );
+    const [workspace, reports, pending, identity, answers] = await Promise.all([
       workspaceRead,
       reportsRead,
       pendingRead,
       identityRead,
+      answersRead,
     ]);
     const monthSections = months.map((p, i) => {
       const ws = workspaceMonths.some((m) => periodKey(m) === periodKey(p))
@@ -415,7 +539,7 @@ export async function renderHomeReports(
         <h2>Identity changes</h2>
         ${UNAVAILABLE}
       </div>`;
-    return html`${overview}${identityHtml}`;
+    return html`${answers ?? ''}${overview}${identityHtml}`;
   } catch (error) {
     logger.warn(
       `Dashboard home reports failed: ${error instanceof Error ? error.name : 'Error'}`,

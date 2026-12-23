@@ -666,6 +666,12 @@ label.fb-pick small{color:var(--muted);font-size:var(--t-sm)}
 .fb-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s1) var(--s2)}
 .fb-answer{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);margin-top:var(--s2)}
 .fb-answer form{margin:0 0 0 auto}
+.nh-top{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 var(--s3);margin:0 0 var(--s2)}.nh-top h1,.nh-top p{margin:0}
+.nh-person{padding:var(--s3) 0}.nh-person+.nh-person{border-top:1px solid var(--line)}
+.nh-person .fb-box{margin:var(--s2) 0 0}
+.nh-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--s1) var(--s3)}
+.nh-head strong,.nh-head .muted{display:block}
+.needs-row .needs-dot{flex:none;width:.6rem;height:.6rem;border-radius:50%;background:var(--accent)}
 .new-host p,.new-host ul{margin:0}.new-host ul{padding-left:1.2rem}.new-host-with{display:block}
 ol.path-steps{padding-left:1.5rem}
 ol.path-steps>li{padding:var(--s1) 0}
@@ -982,6 +988,7 @@ export type NavKey =
   | 'suspensions'
   | 'bans'
   | 'hostRequests'
+  | 'newHosts'
   | 'hostPromotion'
   | 'hallOfFame'
   | 'eventChanges'
@@ -1047,6 +1054,7 @@ const NAV: readonly (NavPage | { group: string; pages: readonly NavPage[] })[] =
           dashboardPath(DASHBOARD_PATHS.hostRequests),
           'Requests',
         ),
+        page('newHosts', dashboardPath(DASHBOARD_PATHS.newHosts), 'New hosts'),
         page(
           'hostPromotion',
           dashboardPath(DASHBOARD_PATHS.hostPromotion),
