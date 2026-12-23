@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   VolunteerFacts,
+  closedForGood,
   hasLapsed,
   isOpen,
   maxSpots,
@@ -50,6 +51,8 @@ const request = (
   decisionNote: null,
   decidedBy: null,
   failure: null,
+  baseline: null,
+  leaving: null,
   version: 1,
   createdAt: NOW,
   updatedAt: NOW,
@@ -162,6 +165,22 @@ describe('hasLapsed', () => {
   it('is only about waiting requests', () => {
     expect(at(HOUR, 'accepted')).toBe(false);
     expect(hasLapsed(request('declined'), undefined, NOW)).toBe(false);
+  });
+});
+
+describe('closedForGood', () => {
+  const changed = (ago: number, status: CohostStatus = 'pending') => ({
+    ...request(status),
+    updatedAt: new Date(NOW.getTime() - ago),
+  });
+
+  it('is a lapsed request nobody touched for 10 minutes', () => {
+    expect(closedForGood(changed(10 * MINUTE), undefined, NOW)).toBe(true);
+    expect(closedForGood(changed(9 * MINUTE), undefined, NOW)).toBe(false);
+    expect(closedForGood(changed(HOUR), event(), NOW)).toBe(false);
+    expect(closedForGood(changed(HOUR, 'accepted'), undefined, NOW)).toBe(
+      false,
+    );
   });
 });
 

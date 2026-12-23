@@ -66,6 +66,7 @@ async function setup(
     passed?: boolean | (() => Promise<boolean>);
     recordPass?: (id: string, version: number) => Promise<void>;
     openEvents?: () => Promise<number>;
+    cohosting?: PathPageDeps['cohosting'];
   } = {},
 ) {
   const { attended = 0, passed = false } = options;
@@ -82,6 +83,7 @@ async function setup(
       recordPass,
     }),
     openEvents: options.openEvents ?? (async () => 4),
+    cohosting: options.cohosting ?? (async () => []),
     deadlineMs: 50,
   };
   const { req, cache } = await makeHostApp({

@@ -25,6 +25,7 @@ import {
   RecreationClaim,
 } from '../repositories/postgresEventAnnouncementRepository.js';
 import { LogEntry, alertText } from '../helpers/discordLogger.js';
+import { neutralizeMentions } from '../helpers/neutralizeMentions.js';
 import { tz } from '../../util/timezone.js';
 import { AnnounceCode } from './announceEvent.js';
 import {
@@ -98,6 +99,19 @@ export interface RecreateDeps {
    */
   cancelEvent: ((meetupEventId: string) => Promise<void>) | undefined;
   recreations: () => Promise<RecreationStore>;
+  /**
+   * Moves the old event's co-host opening and requests to the copy
+   * (PostgresCohostRepository.moveEvent), in one transaction. `hostIds` are
+   * the hosts the copy was made with: a co-host added since is not on it.
+   * Resolves to the names of those removed since `hostsReadAt`, still on it.
+   */
+  moveCohosts: (
+    oldEventId: string,
+    newEventId: string,
+    requestedBy: string,
+    hostIds: string[],
+    hostsReadAt: Date,
+  ) => Promise<string[]>;
   /** requestAnnouncement for the new event (the hold rules apply), with the host's pre-flight confirmation. */
   announce: (
     host: { meetupMemberId: string; name: string },
@@ -195,8 +209,9 @@ export async function recreatable(
 }
 
 /**
- * Order: guard → claim old→new → create the copy → fill the claim →
- * announce the copy → cancel the old (when the flag allows). A failure
+ * Order: guard → claim old→new → create the copy → fill the claim → move
+ * the co-host requests → announce the copy → cancel the old (when the flag
+ * allows). Requests that cannot be moved are only alerted. A failure
  * that surely made no copy releases the claim and leaves the old event
  * untouched. One that may have made a copy (a timeout, a 5xx) keeps the
  * claim, so no retry can create a second one, and asks for a check on
@@ -267,6 +282,7 @@ export async function recreateAndAnnounce(
         logger.error(`Recreation release failed: ${errorName(error)}`);
       });
   };
+  const hostsReadAt = new Date();
   let source: CopySource | undefined;
   try {
     source = await deps.copySource(old.id);
@@ -365,6 +381,44 @@ export async function recreateAndAnnounce(
   } catch (error: unknown) {
     // The copy exists either way; the link is for the page and the alert.
     logger.error(`Recreation record failed: ${errorName(error)}`);
+  }
+  try {
+    const removed = await deps.moveCohosts(
+      old.id,
+      newEvent.id,
+      host.meetupMemberId,
+      hostIds,
+      hostsReadAt,
+    );
+    if (removed.length > 0) {
+      tell({
+        title: 'A recreated event may list a co-host who left',
+        description:
+          'They stepped down or were removed while the event was being copied, so they ' +
+          'should not be a host of the new one. Open the new event on Meetup, look at its ' +
+          'hosts, and remove them there if they are listed. Nothing was changed on it.',
+        fields: [
+          ...fields(newEvent),
+          {
+            name: 'Co-host',
+            value: neutralizeMentions(alertText(removed.join(', '))).slice(
+              0,
+              1000,
+            ),
+          },
+        ],
+      });
+    }
+  } catch (error: unknown) {
+    logger.error(`Moving co-host requests failed: ${errorName(error)}`);
+    tell({
+      title: 'A recreated event lost its co-host requests',
+      description:
+        'The copy was created, but the co-host requests were not moved to it. If the ' +
+        'old event was open to co-hosts, a host can open the copy on their home page ' +
+        'and ask the volunteers to send their request again.',
+      fields: fields(newEvent),
+    });
   }
   const photoNote = photoDropped
     ? ' Meetup refused the featured photo, so the copy has none: set one by hand.'

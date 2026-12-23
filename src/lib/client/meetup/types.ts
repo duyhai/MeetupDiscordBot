@@ -435,6 +435,24 @@ export interface GetEventForAnnounceResponse {
   } | null;
 }
 
+export interface GetEventForHostsResponse {
+  event: {
+    id: string;
+    title: string | null;
+    status: string | null;
+    dateTime: string;
+    rsvpState: string | null;
+    maxTickets: number | null;
+    guestLimit: number | null;
+    rsvpSettings: {
+      rsvpsClosed: boolean | null;
+      rsvpOpenTime: string | null;
+      rsvpCloseTime: string | null;
+    } | null;
+    eventHosts: ({ member: { id: string } | null } | null)[] | null;
+  } | null;
+}
+
 export interface DeleteEventInput {
   eventId: string;
   /** false cancels (the event stays on the calendar as cancelled); true deletes. */

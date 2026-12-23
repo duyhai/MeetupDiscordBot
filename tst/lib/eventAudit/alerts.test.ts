@@ -4,6 +4,7 @@ import {
   ALERTABLE_KINDS,
   alertedKey,
   changeAlertEntry,
+  explainedBySite,
   failureAlertEntry,
   summaryAlertEntry,
   unconfirmedAlertEntry,
@@ -169,5 +170,97 @@ describe('eventHistoryPath', () => {
     expect(eventHistoryPath('311000001')).toBe('/dashboard/events/311000001');
     expect(eventHistoryPath('abc')).toBeUndefined();
     expect(eventHistoryPath('')).toBeUndefined();
+  });
+});
+
+describe('explainedBySite', () => {
+  const H = { id: '1', name: 'H' };
+  const A = { id: '2', name: 'A' };
+  const B = { id: '3', name: 'B' };
+  const at = (minute: number) =>
+    new Date(Date.parse('2026-11-10T18:00:00Z') + minute * 60_000);
+  const hosts = (before: unknown, after: unknown) =>
+    change({
+      kind: 'host_changed',
+      oldValue: { hosts: before },
+      newValue: { hosts: after },
+    });
+  const site = (
+    memberId: string,
+    action: 'add' | 'remove',
+    minute = 1,
+    eventId = '311000001',
+  ) => ({ eventId, memberId, action, at: at(minute) });
+
+  it('is true when the site made the whole difference', () => {
+    expect(explainedBySite(hosts([H], [H, A]), [site('2', 'add')])).toBe(true);
+    expect(explainedBySite(hosts([H, A], [H]), [site('2', 'remove')])).toBe(
+      true,
+    );
+    // Added, stepped down, and another added.
+    expect(
+      explainedBySite(hosts([H], [B, H]), [
+        site('2', 'add', 1),
+        site('2', 'remove', 2),
+        site('3', 'add', 3),
+      ]),
+    ).toBe(true);
+  });
+
+  it('is false when anyone else changed too', () => {
+    const add = [site('2', 'add')];
+    expect(explainedBySite(hosts([H], [H, A, B]), add)).toBe(false);
+    expect(explainedBySite(hosts([H, B], [H, A]), add)).toBe(false);
+    expect(explainedBySite(hosts([H], [A]), add)).toBe(false);
+  });
+
+  it('is false when what the site did is not what is seen', () => {
+    expect(explainedBySite(hosts([H], [H, A]), [])).toBe(false);
+    expect(explainedBySite(hosts([H], [H, B]), [site('2', 'add')])).toBe(false);
+    expect(
+      explainedBySite(hosts([H], [H, A]), [site('2', 'add'), site('3', 'add')]),
+    ).toBe(false);
+    expect(
+      explainedBySite(hosts([H], [H, A]), [
+        site('2', 'add', 1),
+        site('2', 'remove', 2),
+      ]),
+    ).toBe(false);
+  });
+
+  describe('changes made while the snapshot was read', () => {
+    // The run started at minute 3 and saw the change at minute 5.
+    const start = at(3);
+    const two = [site('2', 'add', 1), site('3', 'add', 4)];
+
+    it('one the snapshot was too early for does not hide the others', () => {
+      expect(explainedBySite(hosts([H], [H, A]), two, start)).toBe(true);
+    });
+
+    it('one the snapshot did see counts', () => {
+      expect(explainedBySite(hosts([H], [H, A, B]), two, start)).toBe(true);
+      expect(explainedBySite(hosts([H], [H, B]), [two[1]], start)).toBe(true);
+    });
+
+    it('anything else is still not explained', () => {
+      const C = { id: '4', name: 'C' };
+      expect(explainedBySite(hosts([H], [H, C]), two, start)).toBe(false);
+      expect(explainedBySite(hosts([H], [H, A, C]), two, start)).toBe(false);
+      // The one from before the run has to be there.
+      expect(explainedBySite(hosts([H], [H, B]), two, start)).toBe(false);
+      expect(explainedBySite(hosts([H, A], [H]), two, start)).toBe(false);
+    });
+  });
+
+  it('counts only this event, and only what came before the change was seen', () => {
+    const seen = hosts([H], [H, A]);
+    expect(explainedBySite(seen, [site('2', 'add', 1, '9')])).toBe(false);
+    expect(explainedBySite(seen, [site('2', 'add', 6)])).toBe(false);
+  });
+
+  it('is false for hosts that cannot be read, and for any other kind', () => {
+    const add = [site('2', 'add')];
+    expect(explainedBySite(hosts(null, [A]), add)).toBe(false);
+    expect(explainedBySite(change(), add)).toBe(false);
   });
 });

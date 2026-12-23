@@ -55,6 +55,7 @@ import {
   hostedCounts,
   volunteerFacts,
 } from '../../lib/hostingPath/cohostFacts.js';
+import { tellCohosts } from '../../lib/hostingPath/cohostMessages.js';
 import { PostgresBanRepository } from '../../lib/repositories/postgresBanRepository.js';
 import { PostgresCohostRepository } from '../../lib/repositories/postgresCohostRepository.js';
 import { PostgresSuspensionRepository } from '../../lib/repositories/postgresSuspensionRepository.js';
@@ -63,7 +64,9 @@ import {
   cohostHome,
   openEventCount,
   registerCohostPages,
+  upcomingAsCohost,
 } from './cohostPages.js';
+import { requestLink } from './cohostKit.js';
 import { WrappedPageDeps, registerWrappedPage } from './wrappedPage.js';
 import { registerLeaderboardPage } from './leaderboardPage.js';
 import { PostgresPromotedHostRepository } from '../../lib/repositories/postgresPromotedHostRepository.js';
@@ -81,6 +84,8 @@ import {
   hostResolveDeps,
   postRequestToChannel,
   productionAnnouncer,
+  productionCohostMessages,
+  productionHostChanges,
   productionPublisher,
   productionRequestPostDeps,
   requestsChannelId,
@@ -184,13 +189,31 @@ export function pathPageDeps(cohost: CohostPageDeps): PathPageDeps {
     attended: attendedFromSnapshot,
     quiz: () => PostgresHostingPathRepository.instance(),
     openEvents: () => openEventCount(cohost),
+    cohosting: (memberId) => upcomingAsCohost(cohost, memberId),
   };
 }
+
+/** A request's page, for a message or an alert. */
+const requestUrl = (id: string) =>
+  `${dashboardOrigin()}${requestLink(id).href}`;
 
 /** Co-hosting's production wiring. `events` is Home's: one shared 5-minute cache. */
 export function cohostPageDeps(events: HostEventsDeps): CohostPageDeps {
   return {
     store: () => PostgresCohostRepository.instance(),
+    hosts: {
+      ...productionHostChanges(() => discordClient),
+      requestUrl,
+    },
+    tell: (news, event, requestId, toMemberIds, actorId) =>
+      tellCohosts(
+        productionCohostMessages(() => discordClient),
+        news,
+        event,
+        requestUrl(requestId),
+        toMemberIds,
+        actorId,
+      ),
     upcoming: () => events.fetchGroupEvents({ status: ['ACTIVE'] }),
     facts: (memberId, isHost) =>
       volunteerFacts(

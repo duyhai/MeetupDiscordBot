@@ -26,6 +26,7 @@ export type CohostStatus =
   | 'needs_hand'
   | 'declined'
   | 'withdrawn'
+  | 'lapsed'
   | 'removing'
   | 'stepped_down'
   | 'removed';
@@ -35,6 +36,16 @@ export interface Opening {
   eventId: string;
   spots: number;
   version: number;
+}
+
+/** An event right before the site first tried to change its hosts. */
+export interface HostBaseline {
+  hostIds: string[];
+  title: string;
+  /** LiveEvent.rsvp, to compare. */
+  rsvp: string;
+  /** The site's last host change on the event before this, set by the store. */
+  lastChange?: string;
 }
 
 export interface CohostRequest {
@@ -48,6 +59,13 @@ export interface CohostRequest {
   /** Meetup id of the host who answered. */
   decidedBy: string | null;
   failure: string | null;
+  /** Saved before the first write, kept until the change is known to be right. */
+  baseline: HostBaseline | null;
+  /**
+   * Set once a step-down or removal starts, and never cleared: whatever
+   * happens next, nobody may put them back with this request.
+   */
+  leaving: 'stepped_down' | 'removed' | null;
   version: number;
   createdAt: Date;
   updatedAt: Date;
@@ -70,7 +88,7 @@ export interface SiteHostChange {
 }
 
 const STATUSES_SQL = `('pending', 'accepting', 'accepted', 'needs_hand', 'declined',
-                'withdrawn', 'removing', 'stepped_down', 'removed')`;
+                'withdrawn', 'lapsed', 'removing', 'stepped_down', 'removed')`;
 /** A member's request for an event is live in these: at most one at a time. */
 const LIVE_SQL = `('pending', 'accepting', 'accepted', 'needs_hand', 'removing')`;
 const WRITE_SLOT_INDEX = 'cohost_requests_write_slot_idx';
@@ -100,6 +118,8 @@ CREATE TABLE IF NOT EXISTS cohost_requests (
   decision_note    TEXT CHECK (length(decision_note) BETWEEN 1 AND ${COHOST_TEXT_MAX}),
   decided_by       TEXT CHECK (decided_by ~ ${MEETUP_ID_SQL}),
   failure          TEXT CHECK (length(failure) BETWEEN 1 AND ${FAILURE_MAX}),
+  baseline         JSONB,
+  leaving          TEXT CHECK (leaving IN ('stepped_down', 'removed')),
   version          INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -154,6 +174,39 @@ BEGIN
   END IF;
 END
 $do$;
+DO $do$
+DECLARE t TEXT;
+BEGIN
+  -- Tables made before 'lapsed' existed; checked first, so later starts take no lock.
+  FOREACH t IN ARRAY ARRAY['cohost_requests', 'cohost_request_events'] LOOP
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_constraint
+       WHERE conrelid = to_regclass(t) AND conname = t || '_status_check'
+         AND pg_get_constraintdef(oid) LIKE '%lapsed%'
+    ) THEN
+      EXECUTE format('ALTER TABLE %I DROP CONSTRAINT IF EXISTS %I', t, t || '_status_check');
+      EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK (status IN ${STATUSES_SQL.replaceAll("'", "''")})',
+                     t, t || '_status_check');
+    END IF;
+  END LOOP;
+  -- Tables made before these columns existed; checked first for the same reason.
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+     WHERE attrelid = to_regclass('cohost_requests') AND attname = 'baseline'
+       AND NOT attisdropped
+  ) THEN
+    ALTER TABLE cohost_requests ADD COLUMN baseline JSONB;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+     WHERE attrelid = to_regclass('cohost_requests') AND attname = 'leaving'
+       AND NOT attisdropped
+  ) THEN
+    ALTER TABLE cohost_requests
+      ADD COLUMN leaving TEXT CHECK (leaving IN ('stepped_down', 'removed'));
+  END IF;
+END
+$do$;
 `;
 
 /** COHOST_SCHEMA_SQL in one transaction under the dashboard schema lock. */
@@ -185,6 +238,8 @@ interface Row {
   decision_note: string | null;
   decided_by: string | null;
   failure: string | null;
+  baseline: HostBaseline | null;
+  leaving: CohostRequest['leaving'];
   version: number;
   created_at: Date;
   updated_at: Date;
@@ -200,6 +255,8 @@ const toRequest = (r: Row): CohostRequest => ({
   decisionNote: r.decision_note,
   decidedBy: r.decided_by,
   failure: r.failure,
+  baseline: r.baseline,
+  leaving: r.leaving,
   version: r.version,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
@@ -226,6 +283,13 @@ export type VolunteerOutcome =
   | { code: 'created'; request: CohostRequest }
   | { code: 'already' | 'too-many' | 'declined-before' };
 
+/** Shown to the hosts of the copy. */
+const MOVED_UNFINISHED =
+  'The event was recreated on Meetup while its hosts were changing, so the new event may not have the right ones.';
+
+/** This server's clock and the database's may differ this much. */
+const CLOCK_SLACK_MS = 60 * 1000;
+
 /** Which state each end of a write may follow. */
 const FINISH_FROM: Record<
   'accepted' | 'needs_hand' | 'stepped_down' | 'removed' | 'pending',
@@ -233,7 +297,8 @@ const FINISH_FROM: Record<
 > = {
   // From 'removing': the removal failed, and they are still a co-host.
   accepted: ['accepting', 'removing'],
-  needs_hand: ['accepting'],
+  // From 'removing': it failed for one that needed a hand already.
+  needs_hand: ['accepting', 'removing'],
   pending: ['accepting'],
   stepped_down: ['removing'],
   removed: ['removing'],
@@ -345,7 +410,8 @@ export class PostgresCohostRepository {
   /**
    * A new request, under a per-member lock so the count of MAX_WAITING
    * holds. `lapsedIds` are the member's requests that closed on their own
-   * (hasLapsed): still 'pending' here, but no longer waiting for anyone.
+   * (closedForGood): still 'pending' here, so they are closed first. They
+   * stay closed even if their event moves to a later day.
    */
   async volunteer(input: {
     eventId: string;
@@ -362,6 +428,21 @@ export class PostgresCohostRepository {
           MEMBER_LOCK_CLASS,
           `cohost:${input.memberId}`,
         ]);
+        const closed = await client.query<Row>(
+          `UPDATE cohost_requests
+              SET status = 'lapsed', version = version + 1, updated_at = now()
+            WHERE meetup_member_id = $1 AND id = ANY($2::bigint[])
+              AND status = 'pending'
+            RETURNING *`,
+          [
+            input.memberId,
+            (input.lapsedIds ?? []).filter((id) => REQUEST_ID.test(id)),
+          ],
+        );
+        for (const row of closed.rows) {
+          // eslint-disable-next-line no-await-in-loop -- one connection, at most a few
+          await history(client, row, 'system');
+        }
         const { rows } = await client.query<{
           live: boolean;
           declined: boolean;
@@ -369,14 +450,9 @@ export class PostgresCohostRepository {
         }>(
           `SELECT COALESCE(bool_or(meetup_event_id = $2 AND status IN ${LIVE_SQL}), false) AS live,
                   COALESCE(bool_or(meetup_event_id = $2 AND status = 'declined'), false) AS declined,
-                  count(*) FILTER (WHERE status = 'pending'
-                                     AND id <> ALL($3::bigint[]))::int AS waiting
+                  count(*) FILTER (WHERE status = 'pending')::int AS waiting
              FROM cohost_requests WHERE meetup_member_id = $1`,
-          [
-            input.memberId,
-            input.eventId,
-            (input.lapsedIds ?? []).filter((id) => REQUEST_ID.test(id)),
-          ],
+          [input.memberId, input.eventId],
         );
         const [now] = rows;
         if (now.live) {
@@ -435,13 +511,18 @@ export class PostgresCohostRepository {
     return rows.map(toRequest);
   }
 
-  /** pending -> declined | withdrawn; undefined when it moved on. */
+  /**
+   * To declined or withdrawn; undefined when it moved on. From `needs_hand`
+   * only once Meetup is known not to list them (closeUnfinished), and never
+   * for someone on their way out: that ends with finish.
+   */
   async close(
     id: string,
     seenVersion: number,
     to: 'declined' | 'withdrawn',
     actor: string,
     note: string | null,
+    from: 'pending' | 'needs_hand' = 'pending',
   ): Promise<CohostRequest | undefined> {
     if (!REQUEST_ID.test(id)) {
       return undefined;
@@ -450,19 +531,68 @@ export class PostgresCohostRepository {
       'co-host request close',
       actor,
       `UPDATE cohost_requests
-          SET status = $3, decision_note = $4,
+          SET status = $3, decision_note = $4, failure = NULL, baseline = NULL,
               decided_by = CASE WHEN $3 = 'declined' THEN $5 END,
               version = version + 1, updated_at = now()
-        WHERE id = $1 AND version = $2 AND status = 'pending'
+        WHERE id = $1 AND version = $2 AND status = $6
+          AND (status = 'pending' OR leaving IS NULL)
         RETURNING *`,
-      [id, seenVersion, to, note, actor],
+      [id, seenVersion, to, note, actor, from],
     );
+  }
+
+  /** needs_hand -> accepted, because a host says the event is right as it is. Not for someone on their way out. */
+  async acceptAsIs(
+    id: string,
+    seenVersion: number,
+    actor: string,
+  ): Promise<CohostRequest | undefined> {
+    if (!REQUEST_ID.test(id)) {
+      return undefined;
+    }
+    return this.change(
+      'co-host request accept as is',
+      actor,
+      `UPDATE cohost_requests
+          SET status = 'accepted', failure = NULL, baseline = NULL,
+              decided_by = $3, version = version + 1, updated_at = now()
+        WHERE id = $1 AND version = $2 AND status = 'needs_hand'
+          AND leaving IS NULL
+        RETURNING *`,
+      [id, seenVersion, actor],
+    );
+  }
+
+  /**
+   * Keeps what the event was, for a claim that still owns the row. False when
+   * it does not (the event was recreated, say): then nothing may be sent.
+   * A new one also notes the last host change the site made before it.
+   */
+  async saveBaseline(
+    id: string,
+    version: number,
+    baseline: HostBaseline,
+  ): Promise<boolean> {
+    if (!REQUEST_ID.test(id)) {
+      return false;
+    }
+    const { rowCount } = await this.pool.query(
+      `UPDATE cohost_requests r
+          SET baseline = jsonb_build_object('lastChange', (
+                SELECT COALESCE(max(c.id), 0)::text FROM cohost_host_changes c
+                 WHERE c.meetup_event_id = r.meetup_event_id)) || $3::jsonb
+        WHERE id = $1 AND version = $2 AND status IN ('accepting', 'removing')`,
+      [id, version, JSON.stringify(baseline)],
+    );
+    return rowCount === 1;
   }
 
   /**
    * Takes the event's one write slot; 'busy' when another request of the
    * event holds it, 'stale' when this one moved on. A claim last changed
-   * before `stuckBefore` (its process died) may be taken again.
+   * before `stuckBefore` (its process died) may be taken again; removing may
+   * also take over an accept that died. Removing notes how they are `leaving`,
+   * and after that they can't be accepted; stepping down themselves stays.
    */
   async claim(
     id: string,
@@ -470,6 +600,7 @@ export class PostgresCohostRepository {
     to: 'accepting' | 'removing',
     actor: string,
     stuckBefore: Date,
+    leaving: CohostRequest['leaving'] = null,
   ): Promise<CohostRequest | 'busy' | 'stale'> {
     if (!REQUEST_ID.test(id)) {
       return 'stale';
@@ -482,17 +613,23 @@ export class PostgresCohostRepository {
           `UPDATE cohost_requests
               SET status = $3, failure = NULL,
                   decided_by = CASE WHEN $3 = 'accepting' THEN $4 ELSE decided_by END,
+                  leaving = CASE WHEN leaving = 'stepped_down' THEN leaving ELSE $8 END,
                   version = version + 1, updated_at = now()
             WHERE id = $1 AND version = $2
-              AND (status = ANY($5::text[]) OR (status = $3 AND updated_at < $6))
+              AND ($3 = 'removing' OR leaving IS NULL)
+              AND (status = ANY($5::text[]) OR (status = ANY($7::text[]) AND updated_at < $6))
             RETURNING *`,
           [
             id,
             seenVersion,
             to,
             actor,
-            to === 'accepting' ? ['pending', 'needs_hand'] : ['accepted'],
+            to === 'accepting'
+              ? ['pending', 'needs_hand']
+              : ['accepted', 'needs_hand'],
             stuckBefore,
+            to === 'accepting' ? ['accepting'] : ['accepting', 'removing'],
+            leaving,
           ],
         )) ?? 'stale'
       );
@@ -511,6 +648,7 @@ export class PostgresCohostRepository {
   /**
    * Ends a claim, only by the one that still owns the row (`version`);
    * undefined when it moved on. Without a `note` the decision note stays.
+   * The baseline stays only with a `failure`: then it is still needed.
    */
   async finish(
     id: string,
@@ -530,6 +668,7 @@ export class PostgresCohostRepository {
       'system',
       `UPDATE cohost_requests
           SET status = $3, failure = $4,
+              baseline = CASE WHEN $4::text IS NULL THEN NULL ELSE baseline END,
               decision_note = CASE WHEN $5 THEN $6 ELSE decision_note END,
               decided_by = CASE WHEN $3 = 'pending' THEN NULL ELSE decided_by END,
               version = version + 1, updated_at = now()
@@ -544,6 +683,92 @@ export class PostgresCohostRepository {
         extra.note ?? null,
         FINISH_FROM[to],
       ],
+    );
+  }
+
+  /**
+   * For an event that was recreated on Meetup under a new id: its opening,
+   * every live request and every "no" move to the copy, and the old event
+   * closes. One transaction; running it again changes nothing.
+   *
+   * Each request gets a new version, so a change in progress on the old event
+   * cannot finish on the copy. That one needs a hand on the copy, and so does
+   * a co-host who is not among the copy's `hostIds`: nobody is accepted
+   * without being a host of the new event.
+   *
+   * Resolves to the names of co-hosts whose removal finished after the copy
+   * read its hosts (`hostsReadAt`): it still lists them, with no request.
+   */
+  async moveEvent(
+    fromEventId: string,
+    toEventId: string,
+    actor: string,
+    hostIds: string[],
+    hostsReadAt: Date,
+  ): Promise<string[]> {
+    return inDashboardTransaction(
+      this.pool,
+      'co-host event move',
+      async (client) => {
+        const { rows } = await client.query<{ spots: number }>(
+          `SELECT COALESCE(
+                    (SELECT spots FROM cohost_openings WHERE meetup_event_id = $1),
+                    (SELECT cohost_spots FROM event_requests
+                      WHERE meetup_event_id = $1 AND status = 'published'
+                      ORDER BY id DESC LIMIT 1),
+                    0) AS spots`,
+          [fromEventId],
+        );
+        if (rows[0].spots > 0) {
+          await client.query(
+            `INSERT INTO cohost_openings (meetup_event_id, spots, updated_by)
+             VALUES ($1, $2, $3) ON CONFLICT (meetup_event_id) DO NOTHING`,
+            [toEventId, rows[0].spots, actor],
+          );
+          await client.query(
+            `INSERT INTO cohost_openings (meetup_event_id, spots, updated_by)
+             VALUES ($1, 0, $2)
+             ON CONFLICT (meetup_event_id) DO UPDATE
+               SET spots = 0, updated_by = $2, updated_at = now(),
+                   version = cohost_openings.version + 1`,
+            [fromEventId, actor],
+          );
+        }
+        const unfinished = `(status IN ('accepting', 'removing')
+                  OR (status = 'accepted' AND NOT meetup_member_id = ANY($3::text[])))`;
+        const moved = await client.query<Row>(
+          `UPDATE cohost_requests r
+              SET meetup_event_id = $2, version = version + 1, updated_at = now(),
+                  baseline = NULL,
+                  status = CASE WHEN ${unfinished} THEN 'needs_hand' ELSE status END,
+                  failure = CASE WHEN ${unfinished} THEN $4 ELSE failure END
+            WHERE meetup_event_id = $1
+              AND (status = 'declined' OR status IN ${LIVE_SQL})
+              AND NOT EXISTS (
+                SELECT 1 FROM cohost_requests o
+                 WHERE o.meetup_event_id = $2 AND o.status IN ${LIVE_SQL}
+                   AND o.meetup_member_id = r.meetup_member_id)
+            RETURNING *`,
+          [fromEventId, toEventId, hostIds, MOVED_UNFINISHED],
+        );
+        for (const row of moved.rows) {
+          // eslint-disable-next-line no-await-in-loop -- one connection, a few rows
+          await history(client, row, 'system');
+        }
+        // After the move: a removal that ended while it waited is seen too.
+        const left = await client.query<{ member_name: string }>(
+          `SELECT DISTINCT member_name FROM cohost_requests
+            WHERE meetup_event_id = $1 AND status IN ('stepped_down', 'removed')
+              AND meetup_member_id = ANY($2::text[]) AND updated_at >= $3
+            ORDER BY member_name`,
+          [
+            fromEventId,
+            hostIds,
+            new Date(hostsReadAt.getTime() - CLOCK_SLACK_MS),
+          ],
+        );
+        return left.rows.map((r) => r.member_name);
+      },
     );
   }
 
@@ -570,39 +795,65 @@ export class PostgresCohostRepository {
     return rows.map(toComment);
   }
 
-  /** Written before the site changes an event's hosts on Meetup. */
-  async recordHostChange(change: Omit<SiteHostChange, 'at'>): Promise<void> {
-    await this.pool.query(
+  /** Written before the site changes an event's hosts on Meetup; its id. */
+  async recordHostChange(change: Omit<SiteHostChange, 'at'>): Promise<string> {
+    const { rows } = await this.pool.query<{ id: string }>(
       `INSERT INTO cohost_host_changes (meetup_event_id, meetup_member_id, action)
-       VALUES ($1, $2, $3)`,
+       VALUES ($1, $2, $3) RETURNING id`,
       [change.eventId, change.memberId, change.action],
     );
+    return String(rows[0].id);
+  }
+
+  /** For one that was not sent after all: that record and no other. */
+  async takeBackHostChange(id: string): Promise<void> {
+    await this.pool.query('DELETE FROM cohost_host_changes WHERE id = $1', [
+      id,
+    ]);
+  }
+
+  /** The site's changes to an event's hosts after that one, oldest first. */
+  async hostChangesAfter(
+    eventId: string,
+    changeId: string,
+  ): Promise<SiteHostChange[]> {
+    const { rows } = await this.pool.query<HostChangeRow>(
+      `SELECT meetup_event_id, meetup_member_id, action, at
+         FROM cohost_host_changes
+        WHERE meetup_event_id = $1 AND id > $2 ORDER BY id`,
+      [eventId, changeId],
+    );
+    return rows.map(toHostChange);
   }
 
   async hostChangesSince(
     eventIds: string[],
     since: Date,
   ): Promise<SiteHostChange[]> {
-    const { rows } = await this.pool.query<{
-      meetup_event_id: string;
-      meetup_member_id: string;
-      action: 'add' | 'remove';
-      at: Date;
-    }>(
+    const { rows } = await this.pool.query<HostChangeRow>(
       `SELECT meetup_event_id, meetup_member_id, action, at
          FROM cohost_host_changes
         WHERE meetup_event_id = ANY($1::text[]) AND at >= $2
         ORDER BY id`,
       [eventIds, since],
     );
-    return rows.map((r) => ({
-      eventId: r.meetup_event_id,
-      memberId: r.meetup_member_id,
-      action: r.action,
-      at: r.at,
-    }));
+    return rows.map(toHostChange);
   }
 }
+
+interface HostChangeRow {
+  meetup_event_id: string;
+  meetup_member_id: string;
+  action: 'add' | 'remove';
+  at: Date;
+}
+
+const toHostChange = (r: HostChangeRow): SiteHostChange => ({
+  eventId: r.meetup_event_id,
+  memberId: r.meetup_member_id,
+  action: r.action,
+  at: r.at,
+});
 
 interface CommentRow {
   id: string;

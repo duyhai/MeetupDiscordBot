@@ -1,0 +1,128 @@
+import { Response } from 'express';
+import { Logger } from 'tslog';
+
+import type { ChangeHostsDeps } from '../../lib/hostingPath/changeHosts.js';
+import type { CohostNews } from '../../lib/hostingPath/cohostMessages.js';
+import {
+  COHOST_TEXT_MAX,
+  VolunteerFacts,
+} from '../../lib/hostingPath/cohostRules.js';
+import type { HostEvent } from '../../lib/hosts/hostEvents.js';
+import type { PostgresCohostRepository } from '../../lib/repositories/postgresCohostRepository.js';
+import { html, pageLink } from '../html.js';
+import { dateLabel, hostPage, timeLabel } from './hostPageKit.js';
+import { HOST_BASE } from './hostSession.js';
+import { COHOST_PAGE } from './pathPage.js';
+
+const logger = new Logger({ name: 'hostDashboard' });
+
+/** Every read rejects when it cannot answer, except `facts` (undefined per fact). */
+export interface CohostPageDeps {
+  store: () => Promise<
+    Pick<
+      PostgresCohostRepository,
+      | 'openings'
+      | 'setOpening'
+      | 'forEvents'
+      | 'forMember'
+      | 'volunteer'
+      | 'get'
+      | 'close'
+      | 'comments'
+      | 'addComment'
+      | 'claim'
+      | 'finish'
+      | 'recordHostChange'
+      | 'takeBackHostChange'
+      | 'hostChangesAfter'
+      | 'saveBaseline'
+      | 'acceptAsIs'
+    >
+  >;
+  /** Changing an event's hosts on Meetup. Its `read` is always fresh. */
+  hosts: Omit<ChangeHostsDeps, 'store' | 'now' | 'mayCohost'>;
+  /** Discord messages (tellCohosts); announceNews calls it. */
+  tell: (
+    news: CohostNews,
+    event: { id: string; title: string },
+    requestId: string,
+    toMemberIds: string[],
+    actorId: string,
+  ) => Promise<void>;
+  /** The group's upcoming events, at most 5 minutes old. */
+  upcoming: () => Promise<HostEvent[]>;
+  facts: (memberId: string, isHost: boolean) => Promise<VolunteerFacts>;
+  /** Counted events each hosted. */
+  hostedCounts: (memberIds: string[]) => Promise<Map<string, number>>;
+  attended: (memberId: string) => Promise<number>;
+  /** Holds the Leadership role in Discord right now. */
+  isLeadership: (discordUserId: string) => Promise<boolean>;
+  now: () => Date;
+  /** Tests only. */
+  deadlineMs?: number;
+}
+
+export const COHOST_PATHS = {
+  volunteer: `${COHOST_PAGE}/volunteer`,
+  request: `${COHOST_PAGE}/request`,
+  withdraw: `${COHOST_PAGE}/withdraw`,
+  comment: `${COHOST_PAGE}/comment`,
+  stepDown: `${COHOST_PAGE}/step-down`,
+  accept: `${HOST_BASE}/cohost/accept`,
+  retry: `${HOST_BASE}/cohost/retry`,
+  remove: `${HOST_BASE}/cohost/remove`,
+  confirm: `${HOST_BASE}/cohost/confirm`,
+  decline: `${HOST_BASE}/cohost/decline`,
+} as const;
+
+export const requestLink = (id: string, result?: string) =>
+  pageLink(COHOST_PATHS.request, { id, result });
+
+/** One form field as a string; a missing or repeated field is ''. */
+export function field(body: unknown, name: string): string {
+  const value = (body as Record<string, unknown> | undefined)?.[name];
+  return typeof value === 'string' ? value : '';
+}
+
+/** Plain text as sent: no control characters but line breaks, no space around it. */
+export const plainText = (value: string) =>
+  value
+    .replace(/\r\n?/g, '\n')
+
+    .replace(/[\u0000-\u0008\u000B-\u001F\u007F]/g, '')
+    .trim();
+
+/** In code points, as the store counts. */
+export const tooLong = (text: string) =>
+  Array.from(text).length > COHOST_TEXT_MAX;
+export const TOO_LONG = html`<span class="field-error"
+  >Please use up to ${COHOST_TEXT_MAX} characters.</span
+>`;
+
+export const plural = (n: number, one: string, many: string) =>
+  `${n} ${n === 1 ? one : many}`;
+
+export const isHostOf = (event: HostEvent, memberId: string) =>
+  event.hosts.some((h) => h.id === memberId);
+
+/** Like unavailable(), for our own store. */
+export function storeUnavailable(res: Response, error: unknown) {
+  logger.warn(
+    `Co-host store failed: ${error instanceof Error ? error.name : 'Error'}`,
+  );
+  hostPage(res, {
+    title: 'Unavailable',
+    status: 503,
+    body: html`<div class="card">
+      <h1>Unavailable</h1>
+      <p>
+        Co-hosting can't be read or saved right now. Please try again in a few
+        minutes.
+      </p>
+    </div>`,
+  });
+}
+
+export const whenAndWhere = (event: HostEvent) =>
+  html`${dateLabel(event.dateTime)},
+  ${timeLabel(event.dateTime)}${event.city ? html`, ${event.city}` : ''}`;

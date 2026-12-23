@@ -11,6 +11,7 @@ import {
   eventHistoryPath,
 } from '../reports/dashboardPaths.js';
 import { parseHosts } from '../repositories/postgresEventAuditRepository.js';
+import type { SiteHostChange } from '../repositories/postgresCohostRepository.js';
 import { EventChange, EventChangeKind, EventHost } from './types.js';
 
 /** The kinds leadership is told about; everything else is on the page only. */
@@ -71,6 +72,47 @@ function rsvpText(change: EventChange): string {
 /** The hosts stored in a change's old or new value, trusted only in the stored shape. */
 const valueHosts = (value: unknown): EventHost[] =>
   parseHosts((value as { hosts?: unknown } | null)?.hosts);
+
+/**
+ * True only when the difference between old and new hosts is exactly what
+ * the site changed: applying its changes, in order, to the old hosts gives
+ * the new ones. One host more or less, by anyone else, is false.
+ *
+ * Those made after `settledUntil` ran alongside the snapshot, which may have
+ * read the event before them. So the new hosts may also be what the site had
+ * made of them at any point since; the next snapshot counts the rest.
+ */
+export function explainedBySite(
+  change: EventChange,
+  siteChanges: SiteHostChange[],
+  settledUntil: Date = change.detectedAt,
+): boolean {
+  if (change.kind !== 'host_changed') {
+    return false;
+  }
+  const before = valueHosts(change.oldValue).map((h) => h.id);
+  const after = new Set(valueHosts(change.newValue).map((h) => h.id));
+  const made = siteChanges.filter(
+    (c) => c.eventId === change.eventId && c.at <= change.detectedAt,
+  );
+  if (before.length === 0 || made.length === 0) {
+    return false;
+  }
+  const expected = new Set(before);
+  return made.some(({ memberId, action }, i) => {
+    if (action === 'add') {
+      expected.add(memberId);
+    } else {
+      expected.delete(memberId);
+    }
+    const next = made.at(i + 1);
+    return (
+      (next === undefined || next.at > settledUntil) &&
+      expected.size === after.size &&
+      [...expected].every((id) => after.has(id))
+    );
+  });
+}
 
 /**
  * The plain alert for a deleted, cancelled or host-changed event; undefined

@@ -290,6 +290,7 @@ function homeBody(
                   : ''
               }
             </div>
+            ${extra.cohost?.setting(event) ?? ''}
           </td>
         </tr>
         ${
@@ -300,7 +301,7 @@ function homeBody(
                 </td>
               </tr>`
             : ''
-        }${extra.cohost?.row(event) ?? ''}`,
+        }`,
   );
   return html`<div class="card">
       <h1>Hi, ${memberText(session.username)}</h1>

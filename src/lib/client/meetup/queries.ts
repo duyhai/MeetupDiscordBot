@@ -425,6 +425,34 @@ export const getEventForAnnounce = gql`
   }
 `;
 
+/**
+ * What changing an event's hosts needs, before and after: every host, and
+ * the title and RSVP settings that must not change with them.
+ */
+export const getEventForHosts = gql`
+  query ($eventId: ID!) {
+    event(id: $eventId) {
+      id
+      title
+      status
+      dateTime
+      rsvpState
+      maxTickets
+      guestLimit
+      rsvpSettings {
+        rsvpsClosed
+        rsvpOpenTime
+        rsvpCloseTime
+      }
+      eventHosts {
+        member {
+          id
+        }
+      }
+    }
+  }
+`;
+
 export const getEvent = gql`
   query ($eventId: ID!) {
     event(id: $eventId) {

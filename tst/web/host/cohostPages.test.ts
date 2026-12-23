@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   HOST_ME,
   ME,
+  NOW,
   cohostApp,
   cohostRequest,
   down,
@@ -23,6 +24,7 @@ const opening = (eventId: string, spots = 1, version = 1) => ({
   spots,
   version,
 });
+const AN_HOUR_AGO = new Date(NOW.getTime() - 60 * 60 * 1000);
 const NOTHING_OPEN = 'No events need a co-host right now. Check back soon.';
 
 describe('the list of events that need a co-host', () => {
@@ -435,8 +437,20 @@ describe('volunteering', () => {
       ...open,
       events: [event(), event({ id: '2', dateTime: inHours(23) })],
       requests: [
-        cohostRequest({ id: '7', eventId: '2', meetupMemberId: ME }),
-        cohostRequest({ id: '8', eventId: 'gone', meetupMemberId: ME }),
+        cohostRequest({
+          id: '7',
+          eventId: '2',
+          meetupMemberId: ME,
+          updatedAt: AN_HOUR_AGO,
+        }),
+        cohostRequest({
+          id: '8',
+          eventId: 'gone',
+          meetupMemberId: ME,
+          updatedAt: AN_HOUR_AGO,
+        }),
+        // Moved to a recreated event the events list does not have yet.
+        cohostRequest({ id: '9', eventId: 'new', meetupMemberId: ME }),
       ],
     });
     await post('/path/cohost/volunteer', { event: '1' });
@@ -445,6 +459,19 @@ describe('volunteering', () => {
       '8',
     ]);
   });
+
+  it.each(['withdrawn', 'lapsed'] as const)(
+    'offers the form again after a request that is %s',
+    async (status) => {
+      const { get } = await cohostApp({
+        ...open,
+        requests: [cohostRequest({ meetupMemberId: ME, status })],
+      });
+      expect((await get('/path/cohost')).text).toContain(
+        'action="/host/path/cohost/volunteer"',
+      );
+    },
+  );
 
   it('a note over 1,000 characters is refused, and kept', async () => {
     const { post, store } = await cohostApp(open);
@@ -527,7 +554,7 @@ describe('the request page', () => {
     expect(squash(res.text)).not.toContain('Closed');
   });
 
-  it('a host sees who asks, with events attended and hosted, and can only decline', async () => {
+  it('a host sees who asks, with events attended and hosted, and can answer', async () => {
     const { get } = await cohostApp(asHost);
     const res = await get(PAGE);
     const text = squash(res.text);
@@ -535,8 +562,9 @@ describe('the request page', () => {
     expect(text).toContain('I love board games.');
     expect(text).toMatch(/Events attended: 11/);
     expect(text).toMatch(/Events hosted: 6/);
-    expect(text).toContain('Accepting is coming soon');
-    expect(res.text).toContain('action="/host/cohost/decline"');
+    expect(res.text).toContain('action="/host/cohost/accept"');
+    expect(res.text).toContain('formaction="/host/cohost/decline"');
+    expect(res.text).toContain('href="https://www.meetup.com/members/5001/"');
     expect(res.text).not.toContain('/withdraw"');
   });
 
@@ -773,6 +801,21 @@ describe('Home', () => {
     expect(text).toContain('Sample Ann');
     expect(text).not.toContain('Sample Ben');
     expect(text).not.toContain('Sample Cat');
+  });
+
+  it('says when requests that can still be answered cannot be read', async () => {
+    const note = "Co-host settings can't be loaded right now";
+    const at = async (hours: number) => {
+      const { get } = await cohostApp({
+        who: HOST_ME,
+        events: [mine({ dateTime: inHours(hours) })],
+        deps: { store: down },
+      });
+      return squash((await get('')).text);
+    };
+    // Too late to open the event, but requests wait until a day before.
+    expect(await at(30)).toContain(note);
+    expect(await at(23)).not.toContain(note);
   });
 
   it('a member sees their own requests, and nothing when there are none', async () => {

@@ -18,6 +18,10 @@ import { EventObservation } from '../../src/lib/eventAudit/types.js';
 import { LogEntry } from '../../src/lib/helpers/discordLogger.js';
 import { BUILD_LEASE_KEY } from '../../src/lib/reports/buildLease.js';
 import {
+  PostgresCohostRepository,
+  ensureCohostSchema,
+} from '../../src/lib/repositories/postgresCohostRepository.js';
+import {
   PostgresEventAuditRepository,
   ensureEventAuditSchema,
 } from '../../src/lib/repositories/postgresEventAuditRepository.js';
@@ -56,6 +60,7 @@ const obs = (overrides: Partial<EventObservation> = {}): EventObservation => ({
     let schema: { drop(): Promise<void> };
     let pool: pg.Pool;
     let repo: PostgresEventAuditRepository;
+    let cohosts: PostgresCohostRepository;
 
     beforeAll(async () => {
       schema = await useIsolatedSchema('eventauditjob');
@@ -64,11 +69,13 @@ const obs = (overrides: Partial<EventObservation> = {}): EventObservation => ({
         max: 4,
       });
       await ensureEventAuditSchema(pool);
+      await ensureCohostSchema(pool);
+      cohosts = new PostgresCohostRepository(pool);
     });
 
     beforeEach(async () => {
       await pool.query(
-        'TRUNCATE event_changes, event_audit_state, event_snapshots, event_audit_runs',
+        'TRUNCATE event_changes, event_audit_state, event_snapshots, event_audit_runs, cohost_host_changes',
       );
       repo = new PostgresEventAuditRepository(pool);
     });
@@ -97,6 +104,8 @@ const obs = (overrides: Partial<EventObservation> = {}): EventObservation => ({
           alerts.push(entry);
           return true;
         }),
+        siteHostChanges: async (ids, since) =>
+          cohosts.hostChangesSince(ids, since),
         newLeaseValue: () => 'lease',
       };
       return {
@@ -178,6 +187,65 @@ const obs = (overrides: Partial<EventObservation> = {}): EventObservation => ({
         'Event could not be confirmed: Hike',
       ]);
       expect(await repo.listChanges({})).toEqual([]);
+    });
+
+    it('a co-host the site added gets no alert, and stays in the history', async () => {
+      const a = obs();
+      const listed = [a];
+      const t = harness(listed);
+      await runEventAuditTick(t.deps);
+      // The database stamps host changes with its own clock.
+      await pool.query(
+        `INSERT INTO cohost_host_changes (meetup_event_id, meetup_member_id, action, at)
+         VALUES ($1, '6161', 'add', $2)`,
+        [a.eventId, new Date('2026-11-10T20:30:00Z')],
+      );
+      listed[0] = { ...a, hosts: [...a.hosts, { id: '6161', name: 'Ann' }] };
+      t.advance(60);
+      await runEventAuditTick(t.deps);
+      expect(t.alerts).toEqual([]);
+      expect(await repo.listChanges({})).toMatchObject([
+        { kind: 'host_changed', eventId: a.eventId },
+      ]);
+
+      listed[0] = { ...a, hosts: [...a.hosts, { id: '7171', name: 'Bo' }] };
+      t.advance(60);
+      await runEventAuditTick(t.deps);
+      expect(t.alerts).toHaveLength(1);
+    });
+
+    it('a change sent while the snapshot was read is told apart, then counted next time', async () => {
+      const a = obs();
+      const [ann, bo] = [
+        { id: '6161', name: 'Ann' },
+        { id: '7171', name: 'Bo' },
+      ];
+      const listed = [a];
+      const t = harness(listed);
+      await runEventAuditTick(t.deps);
+      const note = (id: string, at: string) =>
+        pool.query(
+          `INSERT INTO cohost_host_changes (meetup_event_id, meetup_member_id, action, at)
+           VALUES ($1, $2, 'add', $3)`,
+          [a.eventId, id, new Date(at)],
+        );
+      await note(ann.id, '2026-11-10T20:30:00Z');
+      t.advance(60);
+      // Meetup is read, then Bo is added, before the run ends.
+      t.listEvents.mockImplementationOnce(async () => {
+        await note(bo.id, '2026-11-10T21:00:10Z');
+        t.advance(1);
+        return [{ ...a, hosts: [...a.hosts, ann] }];
+      });
+      await runEventAuditTick(t.deps);
+      expect(await repo.listChanges({})).toHaveLength(1);
+      expect(t.alerts).toEqual([]);
+
+      listed[0] = { ...a, hosts: [...a.hosts, ann, bo] };
+      t.advance(60);
+      await runEventAuditTick(t.deps);
+      expect(await repo.listChanges({})).toHaveLength(2);
+      expect(t.alerts).toEqual([]);
     });
 
     it('a held build lease keeps the tick out', async () => {

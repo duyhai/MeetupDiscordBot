@@ -3,6 +3,7 @@ import { Logger } from 'tslog';
 import { KeyValueCache } from '../cache/base.js';
 import { LogEntry } from '../helpers/discordLogger.js';
 import { utcDay } from '../reports/period.js';
+import type { SiteHostChange } from '../repositories/postgresCohostRepository.js';
 import { PostgresEventAuditRepository } from '../repositories/postgresEventAuditRepository.js';
 import {
   ALERT_CAP,
@@ -10,6 +11,7 @@ import {
   ALERTABLE_KINDS,
   alertedKey,
   changeAlertEntry,
+  explainedBySite,
   failureAlertEntry,
   summaryAlertEntry,
   unconfirmedAlertEntry,
@@ -17,6 +19,7 @@ import {
 import { deletionChange, diffEvent } from './diff.js';
 import { AuditMeetupReader, ReadMeetup } from './meetup.js';
 import {
+  EventChange,
   EventObservation,
   NewEventChange,
   isCancelledStatus,
@@ -47,6 +50,7 @@ export type EventAuditStore = Pick<
   | 'saveRun'
   | 'recordFailedRun'
   | 'unalerted'
+  | 'takenAround'
   | 'markAlerted'
   | 'unconfirmable'
   | 'prune'
@@ -60,6 +64,8 @@ export interface EventAuditDeps {
   readMeetup: ReadMeetup;
   /** #meetup-bot-alerts; resolves whether the post landed. */
   alert(entry: LogEntry): Promise<boolean>;
+  /** The host changes the site made on Meetup itself (co-hosts). Rejects when they cannot be read. */
+  siteHostChanges(eventIds: string[], since: Date): Promise<SiteHostChange[]>;
   newLeaseValue(): string;
 }
 
@@ -157,11 +163,47 @@ async function alertOncePerDay(
 }
 
 /**
+ * The site notes a host change just before it sends it to Meetup, so one
+ * sent while a snapshot was read may be noted a little earlier.
+ */
+const SITE_CHANGE_SLACK_MS = 60 * 1000;
+
+/** Whether the site made this whole change. Not readable is no: then it is alerted. */
+async function madeBySite(
+  deps: EventAuditDeps,
+  store: EventAuditStore,
+  change: EventChange,
+): Promise<boolean> {
+  if (change.kind !== 'host_changed') {
+    return false;
+  }
+  try {
+    const taken = await store.takenAround(change);
+    const slackBefore = (at: Date) =>
+      new Date(at.getTime() - SITE_CHANGE_SLACK_MS);
+    return (
+      taken !== undefined &&
+      explainedBySite(
+        change,
+        await deps.siteHostChanges([change.eventId], slackBefore(taken.before)),
+        slackBefore(taken.seen),
+      )
+    );
+  } catch (error) {
+    logger.warn(
+      `Event audit: the site's own host changes could not be read: ${error instanceof Error ? error.name : 'Error'}`,
+    );
+    return false;
+  }
+}
+
+/**
  * Alerts for every unalerted deleted, cancelled or host-changed row (this
  * run's and any left over): over ALERT_CAP of them, one summary and all
  * marked; otherwise one each under the per-event-and-kind rate limit (a
  * suppressed one is still marked; a post that does not land stays for the
- * next run and frees its key). Never throws.
+ * next run and frees its key). A host change the site made itself is marked
+ * without an alert; its row stays in the history. Never throws.
  */
 async function alertChanges(
   deps: EventAuditDeps,
@@ -169,11 +211,22 @@ async function alertChanges(
   store: EventAuditStore,
 ): Promise<void> {
   try {
-    const pending = await store.unalerted([...ALERTABLE_KINDS]);
-    if (pending.length === 0) {
+    const unalerted = await store.unalerted([...ALERTABLE_KINDS]);
+    if (unalerted.length === 0) {
       return;
     }
     const now = deps.now();
+    const bySite = await Promise.all(
+      unalerted.map((change) => madeBySite(deps, store, change)),
+    );
+    await store.markAlerted(
+      unalerted.filter((_, i) => bySite[i]).map((c) => c.id),
+      now,
+    );
+    const pending = unalerted.filter((_, i) => !bySite[i]);
+    if (pending.length === 0) {
+      return;
+    }
     if (pending.length > ALERT_CAP) {
       if (await deps.alert(summaryAlertEntry(pending.length))) {
         await store.markAlerted(

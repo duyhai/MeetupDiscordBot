@@ -25,10 +25,20 @@ const USES_A_SPOT: ReadonlySet<CohostStatus> = new Set<CohostStatus>([
   'removing',
 ]);
 
+/** Taken on here as a co-host, or about to be. */
+export const isTakenOn = (request: CohostRequest): boolean =>
+  USES_A_SPOT.has(request.status);
+
+/** An event's id and who hosts it, from any read of it. */
+export interface EventHosts {
+  id: string;
+  hosts: { id: string }[];
+}
+
 /** The event's co-hosts taken on here: how many, and how many Meetup lists already. */
-function taken(event: HostEvent, requests: CohostRequest[]) {
+function taken(event: EventHosts, requests: CohostRequest[]) {
   const ids = requests
-    .filter((r) => r.eventId === event.id && USES_A_SPOT.has(r.status))
+    .filter((r) => r.eventId === event.id && isTakenOn(r))
     .map((r) => r.meetupMemberId);
   const listed = ids.filter((id) => event.hosts.some((h) => h.id === id));
   return { count: ids.length, listed: listed.length };
@@ -36,7 +46,7 @@ function taken(event: HostEvent, requests: CohostRequest[]) {
 
 /** Spots nobody has yet, with room for them under MAX_HOSTS. */
 export function spotsLeft(
-  event: HostEvent,
+  event: EventHosts,
   opening: Opening,
   requests: CohostRequest[],
 ): number {
@@ -59,6 +69,10 @@ const startsAtLeast = (event: HostEvent, ms: number, now: Date) =>
 /** Whether people can still volunteer, spots aside: not cancelled, 2 days or more away. */
 export const inTimeToVolunteer = (event: HostEvent, now: Date): boolean =>
   event.counted && startsAtLeast(event, VOLUNTEER_CUTOFF_MS, now);
+
+/** Whether people waiting for this event can still be answered: not cancelled, a day or more away. */
+export const inTimeToAnswer = (event: HostEvent, now: Date): boolean =>
+  event.counted && startsAtLeast(event, REQUEST_CUTOFF_MS, now);
 
 export function isOpen(
   event: HostEvent,
@@ -85,7 +99,25 @@ export function hasLapsed(
 ): boolean {
   return (
     request.status === 'pending' &&
-    !(event?.counted && startsAtLeast(event, REQUEST_CUTOFF_MS, now))
+    !(event !== undefined && inTimeToAnswer(event, now))
+  );
+}
+
+/** Longer than the events list may lag behind Meetup, and behind a recreated event. */
+const SETTLED_MS = 10 * 60 * 1000;
+
+/**
+ * A lapsed request that may be closed for good. One that changed minutes
+ * ago may be on a recreated event the events list does not have yet.
+ */
+export function closedForGood(
+  request: CohostRequest,
+  event: HostEvent | undefined,
+  now: Date,
+): boolean {
+  return (
+    hasLapsed(request, event, now) &&
+    now.getTime() - request.updatedAt.getTime() >= SETTLED_MS
   );
 }
 

@@ -26,6 +26,12 @@ import {
   recreatable,
   recreateAndAnnounce,
 } from '../../lib/hosts/recreateEvent.js';
+import {
+  ChangeHostsDeps,
+  cohostWritesFromEnv,
+} from '../../lib/hostingPath/changeHosts.js';
+import type { CohostMessageDeps } from '../../lib/hostingPath/cohostMessages.js';
+import { hostsInput, toLiveEvent } from '../../lib/hostingPath/liveEvent.js';
 import { HostEventsDeps, hostedEvents } from '../../lib/hosts/hostEvents.js';
 import { PostgresEventAnnouncementRepository } from '../../lib/repositories/postgresEventAnnouncementRepository.js';
 import type { AnnounceRouteDeps } from './announcePage.js';
@@ -62,9 +68,11 @@ import {
   EventRequest,
   PostgresEventRequestRepository,
 } from '../../lib/repositories/postgresEventRequestRepository.js';
+import { PostgresCohostRepository } from '../../lib/repositories/postgresCohostRepository.js';
 import { PostgresMemberRepository } from '../../lib/repositories/postgresMemberRepository.js';
 import { PostgresPromotedHostRepository } from '../../lib/repositories/postgresPromotedHostRepository.js';
 import { ApplicationCache } from '../../util/cache.js';
+import { ApplicationMemberRepository } from '../../util/memberRepository.js';
 import { getRandomTip } from '../../util/tips.js';
 import { dashboardOrigin } from '../dashboardDeps.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
@@ -377,6 +385,56 @@ function organizerEventDetails(
     });
 }
 
+/**
+ * Changing an event's hosts on Meetup, in production. The read may run
+ * twice on a 401; the write is sent once. COHOST_WRITE_EVENTS is read on
+ * every change (cohostWritesFromEnv).
+ */
+export function productionHostChanges(
+  getClient: () => Client | undefined,
+): Pick<ChangeHostsDeps, 'read' | 'writer' | 'writesAllowed' | 'alert'> {
+  return {
+    read: (eventId) =>
+      withOrganizerMeetup(getClient(), async (meetup) =>
+        toLiveEvent(await meetup.getEventForHosts(eventId)),
+      ),
+    writer: async () => {
+      const meetup = await organizerWriter(getClient);
+      return async (eventId, hostIds) =>
+        meetup.editEvent(hostsInput(eventId, hostIds));
+    },
+    writesAllowed: (eventId) => cohostWritesFromEnv(process.env)(eventId),
+    alert: alertVia(getClient),
+  };
+}
+
+/** Direct messages about co-host requests, in production. They ping nobody. */
+export function productionCohostMessages(
+  getClient: () => Client | undefined,
+): CohostMessageDeps {
+  return {
+    discordIdFor: async (meetupId) =>
+      (await (await ApplicationMemberRepository()).findByMeetupId(meetupId))
+        ?.discordUserId,
+    send: async (discordId, content) => {
+      const client = getClient();
+      if (!client) {
+        throw new Error('Discord client is not ready');
+      }
+      return client.users.send(discordId, {
+        content,
+        allowedMentions: { parse: [] },
+      });
+    },
+    firstInAWhile: async (key) =>
+      (await ApplicationCache()).exclusive_set(
+        `cohost-message-${key}`,
+        '1',
+        10 * 60,
+      ),
+  };
+}
+
 /** The production AnnounceDeps: the table, the host's own list, the organizer credential. */
 function productionAnnounceDeps(
   getClient: () => Client | undefined,
@@ -456,6 +514,14 @@ export function productionAnnouncer(
         get: (oldId) => store.recreationOf(oldId),
       };
     },
+    moveCohosts: async (oldId, newId, by, hostIds, hostsReadAt) =>
+      (await PostgresCohostRepository.instance()).moveEvent(
+        oldId,
+        newId,
+        by,
+        hostIds,
+        hostsReadAt,
+      ),
     announce: (host, event, confirmation) =>
       requestAnnouncement(deps, host, event, { confirmation }),
     alert: alertVia(getClient),
