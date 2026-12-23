@@ -41,6 +41,16 @@ describe('the dumpling', () => {
     expect(dumpling('hello', 44).value).toMatch(/width="44"\s+height="46"/);
   });
 
+  it('has no style attribute: the strict page policy would drop it', () => {
+    POSES.forEach((pose) => {
+      ([96, 64, 44, 36] as const).forEach((size) => {
+        expect(dumpling(pose, size).value, `${pose} ${size}`).not.toMatch(
+          /\sstyle\s*=/i,
+        );
+      });
+    });
+  });
+
   it('small ones get thicker lines', () => {
     expect(dumpling('hello', 44).value).toContain('class="dumpling small"');
     expect(dumpling('rest', 36).value).toContain('class="dumpling small"');

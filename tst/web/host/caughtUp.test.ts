@@ -159,6 +159,30 @@ describe('"All caught up" on a host\'s Home', () => {
     expect((await home(options)).caughtUp).toBe(true);
   });
 
+  it('their own accepted request that a host still has to check reads "Accepted", as its own page does', async () => {
+    const { page, caughtUp } = await home({
+      requests: [myRequest({ status: 'needs_hand' })],
+    });
+    const card =
+      /<h2>Your co-host requests<\/h2>[\s\S]*?<\/ul>/.exec(page)?.[0] ?? '';
+    expect(card).toContain('<span class="badge info">Accepted</span>');
+    // "Needs a hand" is a host's word for it, and would sit under "All caught up".
+    expect(card).not.toContain('Needs a hand');
+    expect(caughtUp).toBe(true);
+  });
+
+  it('hidden when only their own requests could not be read', async () => {
+    // The requests to co-host with them read fine: only their own fail.
+    const memory = memoryCohostStore([], []);
+    memory.store.forMember.mockRejectedValue(new Error('db down'));
+    const { page, caughtUp } = await home({
+      deps: { store: async () => memory.store },
+    });
+    expect(squash(page)).toContain("Your co-host requests can't be loaded");
+    expect(squash(page)).not.toContain("Co-host settings can't be loaded");
+    expect(caughtUp).toBe(false);
+  });
+
   it('with only a note: both cards, the note after', async () => {
     const { page } = await home({ feedback: parts({ noteCard: note }) });
     expect(page.indexOf('All caught up')).toBeLessThan(

@@ -104,7 +104,7 @@ describe('Home', () => {
     expect(text).toContain('Needs you');
     expect(text).toContain('How did Sample Ben do as a co-host?');
     expect(text).toContain(
-      'Sample noodle night · one question, only leadership sees it',
+      'Sample noodle night · Mon, Dec 21, 2026 · one question, only leadership sees it',
     );
     // No name on record: still a row.
     expect(text).toContain('How did your co-host do?');

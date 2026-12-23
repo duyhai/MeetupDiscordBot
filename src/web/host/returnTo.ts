@@ -48,6 +48,17 @@ export function isPayPath(path: string): boolean {
   return PAY_PATH.test(path);
 }
 
+/**
+ * An address about money owed, loosely: anything under /host/pay (a pay
+ * page, what it posts to, a mistyped or cut-off link to one) and
+ * /host/recheck. Only for how a refusal there looks (plain, no drawing):
+ * never a check that a pay page exists. Case is ignored, as the router
+ * ignores it.
+ */
+export function isMoneyPath(path: string): boolean {
+  return /^\/host\/(pay|recheck)(?![a-z0-9])/i.test(path);
+}
+
 const mac = (body: string, state: string, secret: string) =>
   crypto
     .createHmac('sha256', secret)

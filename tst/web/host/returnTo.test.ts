@@ -4,6 +4,7 @@ import {
   HOST_NEXT_COOKIE,
   NEXT_MAX_AGE_SEC,
   PAY_PATH,
+  isMoneyPath,
   isPayPath,
   openNext,
   safeReturnPath,
@@ -119,6 +120,41 @@ describe('isPayPath', () => {
     '/host/calendar',
   ])('is false for %j', (path) => {
     expect(isPayPath(path)).toBe(false);
+  });
+});
+
+describe('isMoneyPath', () => {
+  it.each([
+    '/host/pay/k3x9mm',
+    '/host/pay/said',
+    '/host/pay/unsay',
+    '/host/pay/k3x9mm/',
+    '/host/pay/K3X9MM',
+    '/HOST/PAY/k3x9mm',
+    '/host/pay/k3x9mm.',
+    '/host/pay/k3x9m',
+    '/host/pay/',
+    '/host/pay',
+    '/host/pay.',
+    '/host/recheck',
+    '/host/recheck/',
+    '/host/Recheck',
+  ])('is true for %j', (path) => {
+    expect(isMoneyPath(path)).toBe(true);
+  });
+
+  it.each([
+    '/host',
+    '/host/',
+    '/host/calendar',
+    '/host/payments',
+    '/host/path',
+    '/host/path/pay',
+    '/host/rechecked',
+    '/pay/k3x9mm',
+    '',
+  ])('is false for %j', (path) => {
+    expect(isMoneyPath(path)).toBe(false);
   });
 });
 

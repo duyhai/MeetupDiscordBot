@@ -128,9 +128,9 @@ const WRAPPED_PAGE = `${HOST_BASE}/wrapped`;
 /** How many of the host's requests the home page lists. */
 const HOME_REQUESTS_SHOWN = 10;
 
-/** How many quiet days the home page suggests. */
 /** Rows of "Needs you" on screen before the rest folds (Hai's call). */
 const NEEDS_SHOWN = 5;
+/** How many quiet days the home page suggests. */
 const QUIET_DAYS_SHOWN = 5;
 const QUIET_WINDOW_DAYS = 14;
 

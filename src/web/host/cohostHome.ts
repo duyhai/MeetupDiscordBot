@@ -214,7 +214,11 @@ function peopleOf(
   })}`;
 }
 
-/** Their own requests; nothing when there are none. */
+/**
+ * Their own requests; nothing when there are none. Each says what its own
+ * page says to the person who asked (`own`): "Accepted" while a host still
+ * has a change on Meetup to check, never "Needs a hand".
+ */
 function requestsCard(
   rows: { request: CohostRequest; event: HostEvent }[],
   now: Date,
@@ -230,7 +234,7 @@ function requestsCard(
           html`<li>
             <a href="${requestLink(request.id)}">${memberText(event.title)}</a>,
             ${dateLabel(event.dateTime)}
-            ${statusOf(request, false, isStuck(request, now)).badge}
+            ${statusOf(request, false, isStuck(request, now), true).badge}
           </li>`,
       )}
     </ul>

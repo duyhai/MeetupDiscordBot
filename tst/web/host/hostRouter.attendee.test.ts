@@ -189,6 +189,39 @@ describe('admission as an attendee', () => {
     expect(res.text).not.toContain('dumpling-top');
   });
 
+  it('every dead end under /host/pay or at /host/recheck is the plain page, for a host too', async () => {
+    const { req } = await makeHostApp({
+      resolve: vi.fn().mockResolvedValue(HOST),
+      attendees: vi.fn().mockResolvedValue(true),
+      // No pages at all: every address below is a dead end.
+      pages: () => undefined,
+    });
+    const sid = (await meetupSignIn(req)).sid ?? '';
+    // Elsewhere a dead end has the drawing: the check below means something.
+    const lost = await req.get('/host/nothing-here').set('Cookie', sid);
+    expect(lost.status).toBe(404);
+    expect(lost.text).toContain('class="dumpling');
+    for (const path of [
+      `${PAY}/`,
+      PAY.toUpperCase(),
+      `${PAY}.`,
+      PAY.slice(0, -1),
+      '/host/pay',
+      '/host/pay/said',
+      '/host/pay/unsay',
+      '/host/recheck',
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- one page at a time
+      const res = await req.get(path).set('Cookie', sid);
+      expect(res.status, path).toBeGreaterThanOrEqual(400);
+      expect(res.text, path).not.toContain('dumpling');
+    }
+    // What a pay page posts to, refused: plain too.
+    const posted = await req.post('/host/pay/said').set('Cookie', sid);
+    expect(posted.status).toBeGreaterThanOrEqual(400);
+    expect(posted.text).not.toContain('dumpling');
+  });
+
   it('the same member from the login page is refused as today', async () => {
     const { req, cache, attendees, deps } = await attendeeApp();
     const { done, sid } = await meetupSignIn(req);

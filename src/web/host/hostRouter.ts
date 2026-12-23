@@ -81,6 +81,7 @@ import { isHostState, newHostState } from './meetupSignIn.js';
 import {
   HOST_NEXT_COOKIE,
   NEXT_MAX_AGE_SEC,
+  isMoneyPath,
   isPayPath,
   openNext,
   safeReturnPath,
@@ -327,8 +328,8 @@ function fail(res: Response, status: HostErrorStatus, message?: string) {
   if (!locals(res).nonce) {
     locals(res).nonce = crypto.randomBytes(16).toString('base64');
   }
-  // Never the dumpling on a pay address, whatever is refused there.
-  const plain = isPayPath((res.req?.originalUrl ?? '').split('?')[0]);
+  // Never the dumpling on an address about money, whatever is refused there.
+  const plain = isMoneyPath((res.req?.originalUrl ?? '').split('?')[0]);
   send(res, status, hostErrorPage(status, locals(res).nonce, message, plain));
 }
 

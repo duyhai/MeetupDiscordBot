@@ -749,7 +749,7 @@ header.site.with-nav nav.site a .count{position:absolute;top:4px;left:calc(50% +
 @media (max-width:479.98px){.with-dumpling.stack-narrow{flex-direction:column;text-align:center}}
 @media print{.dumpling{display:none}}
 .card.needs{border-color:var(--accent)}
-/* One list, grouped by kind when there is more than one kind: a small quiet heading over each. */
+/* One list, grouped by kind: a small quiet heading over each group, always. */
 .card.needs h3.needs-group{margin:0 0 var(--s2);font-size:var(--t-sm);font-weight:700;letter-spacing:.04em;text-transform:uppercase;
   color:var(--muted)}
 .card.needs ul+h3.needs-group{margin-top:var(--s3);padding-top:var(--s3);border-top:1px solid var(--line)}
@@ -763,6 +763,9 @@ header.site.with-nav nav.site a .count{position:absolute;top:4px;left:calc(50% +
 .card.needs details.needs-more[open]>summary::before{transform:rotate(45deg)}
 .card.needs details.needs-more[open]>summary{margin-bottom:var(--s2)}
 details.needs-more:not([open]) .when-open,details.needs-more[open] .when-closed{display:none}
+/* On paper the folded rows show too, and "Show N more" (nothing to press) is left off. */
+@media print{details.needs-more::details-content{display:block;content-visibility:visible}
+.card.needs details.needs-more>summary{display:none}}
 /* A feedback question is a row like the others: the dot, the words, the button. */
 .card.needs li.needs-row{justify-content:flex-start}
 .card.needs .needs-answered-line{margin:var(--s3) 0 0;padding-top:var(--s3);border-top:1px solid var(--line)}
