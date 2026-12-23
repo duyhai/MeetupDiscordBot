@@ -388,8 +388,9 @@ export function homeBody(
               }`
       }
       <p class="muted small">
-        Events where Meetup lists you as a host. New events can take up to
-        ${HOST_EVENTS_TTL_MS / 60_000} minutes to show up here.
+        ${upcoming.length === 0 ? '' : 'Events where Meetup lists you as a host. '}New
+        events can take up to ${HOST_EVENTS_TTL_MS / 60_000} minutes to show up
+        here.
       </p>
     </div>
     <div class="card">

@@ -303,7 +303,7 @@ describe('Announce on the host home', () => {
     expect(text).toContain('Announce 2–3 weeks ahead.');
   });
 
-  it('announcing sends once; the button is then disabled and the event marked', async () => {
+  it('announcing sends once; the button then goes and the event is marked', async () => {
     const { announce, deps, home, req, sid } = await setup();
     const res = await announce(MINE);
     expect(res.status).toBe(303);
@@ -313,9 +313,9 @@ describe('Announce on the host home', () => {
     expect(page.text).toContain('Announced. Meetup is emailing the group');
     const text = await home();
     expect(text).toContain('<span class="badge ok">Announced</span>');
-    expect(text).toMatch(
-      /<button type="button" class="secondary" disabled>\s*Announced/,
-    );
+    // The badge says it; no second, greyed "Announced" button.
+    expect(text.match(/Announced/g)).toHaveLength(1);
+    expect(text).not.toContain('disabled>');
     expect(text).not.toContain(`href="/host/events/${MINE}/announce"`);
     // Sent again by hand (a stale tab): nothing goes out.
     expect(noticeOf((await announce(MINE)).headers.location)).toBe('already');
@@ -400,9 +400,9 @@ describe('Announce on the host home', () => {
     );
     const text = await home();
     expect(text).toContain('Announcement not confirmed');
-    // In the Status cell, whose badges wrap on desktop rather than widen it.
+    // Among the event's badges, which wrap rather than widen the card.
     expect(text).toMatch(
-      /<td class="status" data-label="Status">(?:(?!<\/td>)[\s\S])*Announcement not confirmed/,
+      /<p class="ev-tags">(?:(?!<\/p>)[\s\S])*Announcement not confirmed/,
     );
     expect(text).toMatch(/Try announcing again/);
     vi.mocked(deps.announce).mockResolvedValueOnce(undefined);
@@ -429,7 +429,7 @@ describe('Announce on the host home', () => {
   it('a store outage on the home page still shows the page and the button', async () => {
     const { home } = await setup({ readFails: true });
     const text = await home();
-    expect(text).toContain("Events you're hosting");
+    expect(text).toContain('Your upcoming events');
     expect(text).toContain(`href="/host/events/${MINE}/announce"`);
   });
 
@@ -443,6 +443,10 @@ describe('Announce on the host home', () => {
     // With events, both are there.
     const withEvents = await (await setup()).home();
     expect(withEvents).toContain('Announce sends');
+    // Folded away under the list, closed until asked for.
+    expect(withEvents).toMatch(
+      /<details class="ui-collapsible">(?:(?!<\/details>)[\s\S])*How announcing works(?:(?!<\/details>)[\s\S])*Announce sends/,
+    );
     expect(withEvents).toContain('Announcing: the guidelines');
   });
 

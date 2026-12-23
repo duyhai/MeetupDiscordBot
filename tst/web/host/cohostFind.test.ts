@@ -33,9 +33,11 @@ const menu = (page: string) => {
     },
   );
 };
-/** Home's first card, the greeting. */
+/** Home's "Plan your next one" card, where the co-host line sits for a host. */
 const greeting = (page: string) =>
-  /<h1>Hi, [\s\S]*?(?=<div class="card">|<\/main>)/.exec(page)?.[0] ?? '';
+  /<h2>Plan your next one<\/h2>[\s\S]*?(?=<div class="card|<section|<p class="wrapped-strip|<details|<\/main>)/.exec(
+    page,
+  )?.[0] ?? '';
 
 describe('Co-host in the top menu', () => {
   it('a member in the audience: after Become a host, and current on its pages', async () => {

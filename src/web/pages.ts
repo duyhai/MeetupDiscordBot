@@ -650,11 +650,11 @@ table.stack tr.offer-row td{padding-left:0}
 table.stack tr.offer-row td::before{content:none}
 .badge.wrap{white-space:normal;text-align:left;border-radius:var(--radius-ctl)}
 .recreate-offer form{margin:var(--s2) 0 0}
-form.cohost-spots{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s3);align-items:center}
+form.cohost-spots{display:flex;flex-wrap:wrap;gap:0 var(--s3);align-items:center}
 form.cohost-spots>span{flex:1 1 auto}
 form.cohost-spots button{gap:0}
 details.spots-edit>summary{cursor:pointer;color:var(--accent-ink);text-decoration:underline;list-style:none;
-min-height:var(--tap);display:inline-flex;align-items:center}
+min-height:2rem;padding:0;display:inline-flex;align-items:center}
 details.spots-edit>summary::-webkit-details-marker{display:none}
 details.spots-edit[open]{flex:1 0 100%}
 .spots-fields{display:flex;flex-wrap:wrap;gap:var(--s2);align-items:center;padding-bottom:var(--s1)}

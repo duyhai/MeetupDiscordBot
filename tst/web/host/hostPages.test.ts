@@ -7,7 +7,9 @@ import {
   beforeParam,
   registerHostPages,
   timelineChunk,
+  wrappedSeason,
 } from '../../../src/web/host/hostPages.js';
+import { tileDay, tileTime } from '../../../src/web/host/hostPageKit.js';
 import { clientFor, listen } from '../../setup/loopbackServer.js';
 import { HostResolution } from '../../../src/lib/hosts/eligibility.js';
 import {
@@ -46,12 +48,13 @@ async function pagesApp(
     hostId?: string;
   }) => Promise<HostEvent[]>,
   overrides: Parameters<typeof makeHostDeps>[0] = {},
+  now: Date = NOW,
 ) {
   const { deps } = makeHostDeps({
     ...overrides,
     pages: (router) =>
       registerHostPages(router, {
-        events: { fetchGroupEvents: vi.fn(fetchGroupEvents), now: () => NOW },
+        events: { fetchGroupEvents: vi.fn(fetchGroupEvents), now: () => now },
       }),
   });
   const app = express();
@@ -100,20 +103,25 @@ describe('host home', () => {
     expect(res.text).not.toContain('Wed, Nov 4</li>');
     expect(res.text).toContain('Thu, Nov 5');
     expect(res.text).toMatch(/aria-current="page"\s*><svg[^]*?<\/svg>Home/);
-    // Type, and each half of Date, keep to one line on desktop; Event is the
-    // column that wraps.
-    expect(res.text).toContain("Events you're hosting</h2>");
+    // One card per event, with a date tile; no table.
+    expect(res.text).toContain(
+      '<h2 id="hosting" tabindex="-1">Your upcoming events</h2>',
+    );
     expect(res.text).toContain('Events where Meetup lists you as a host.');
     expect(res.text).not.toContain("You're not hosting any upcoming events");
-    expect(res.text).not.toContain('Your upcoming events');
-    expect(res.text).toContain('<table class="stack upcoming">');
-    expect(res.text).toContain('<td class="type" data-label="Type">');
-    expect(res.text).toContain('<td class="event" data-label="Event">');
-    expect(res.text).toContain('<td class="status" data-label="Status">');
-    expect(res.text).toContain('<td class="buttons" data-label="Actions">');
+    expect(res.text).not.toContain('<table');
+    expect(res.text.split('<li class="ev">')).toHaveLength(3);
     expect(res.text).toMatch(
-      /<span class="when">Tue, Nov 10, 2026,<\/span>\s*<span class="when">7:00 PM<\/span>/,
+      /<div class="ev-date">\s*<span class="mo">Nov<\/span>\s*<span class="d">10<\/span>\s*<span class="t">Tue 7 PM<\/span>/,
     );
+    // Nothing is waiting: no "Needs you", no count on Home in the menu.
+    expect(res.text).not.toContain('class="card needs"');
+    expect(res.text).not.toContain('need you');
+    expect(res.text).not.toContain('class="count"');
+    // One way to each place: Host an event and the calendar under Plan.
+    expect(res.text.match(/>Host an event</g)).toHaveLength(1);
+    expect(res.text).toContain('<h2>Plan your next one</h2>');
+    expect(res.text).toContain('<ul class="daychips">');
   });
 
   it('nudges an unlinked Meetup sign-in to link Discord, and shows Community Host', async () => {
@@ -143,22 +151,23 @@ describe('host home', () => {
     const sid = await signInWithDiscord(req);
     const res = await req.get('/host').set('Cookie', sid);
     expect(res.status).toBe(200);
-    expect(res.text).toContain("Events you're hosting</h2>");
+    expect(res.text).toContain('Your upcoming events</h2>');
     expect(res.text).toMatch(
       /You're not hosting any upcoming events\.\s+Events you've RSVP'd\s+to\s+aren't listed here\./,
     );
     expect(res.text).not.toContain('Events where Meetup lists you as a host.');
-    expect(res.text).not.toContain('<table class="stack upcoming">');
+    expect(res.text).not.toContain('<ul class="evlist">');
+    expect(res.text).not.toContain('How announcing works');
     expect(res.text).not.toContain('Group dinner</a>');
-    // The way to get an event here: one "Host an event" in the greeting card,
-    // one in this card.
-    expect(res.text.match(/>Host an event</g)).toHaveLength(2);
+    // The way to get an event here, once, under Plan.
+    expect(res.text.match(/>Host an event</g)).toHaveLength(1);
     // The rest of Home is as it was.
     expect(res.text).toContain('Hi, <bdi>');
-    expect(res.text).toContain('Your Wrapped');
-    expect(res.text).toContain('<h2>Picking a day</h2>');
+    expect(res.text).toContain('<h2>Plan your next one</h2>');
     expect(res.text).toContain('Open the calendar');
-    expect(res.text).toContain('My hosting history');
+    // My hosting and Wrapped are reached from the menu, not from buttons here.
+    expect(res.text).not.toContain('My hosting history');
+    expect(res.text).not.toContain('class="wrapped-strip"');
   });
 
   it('names their roles once, in the header and not again on the page', async () => {
@@ -181,12 +190,62 @@ describe('host home', () => {
     );
   });
 
-  it('offers a host their Wrapped', async () => {
+  it.each([
+    ['2026-12-23T18:00:00Z', 'Your 2026 Wrapped'],
+    ['2027-01-09T18:00:00Z', 'Your 2026 Wrapped'],
+  ])(
+    'in Wrapped season (%s) Home ends with a slim strip',
+    async (at, label) => {
+      const req = await pagesApp(async () => [], {}, new Date(at));
+      const sid = await signInWithDiscord(req);
+      const res = await req.get('/host').set('Cookie', sid);
+      expect(res.text).toMatch(
+        new RegExp(
+          `<p class="wrapped-strip">(?:(?!</p>)[\\s\\S])*${label}(?:(?!</p>)[\\s\\S])*href="/host/wrapped\\?year=2026"`,
+        ),
+      );
+    },
+  );
+
+  it('out of season there is no strip; Wrapped stays in the menu', async () => {
     const req = await pagesApp(async () => []);
     const sid = await signInWithDiscord(req);
     const res = await req.get('/host').set('Cookie', sid);
+    expect(res.text).not.toContain('class="wrapped-strip"');
     expect(res.text).toContain('href="/host/wrapped"');
-    expect(res.text).toContain('Your Wrapped');
+  });
+
+  it('the season is December for this year and January for last year', () => {
+    expect(wrappedSeason('2026-12-01')).toBe(2026);
+    expect(wrappedSeason('2026-12-31')).toBe(2026);
+    expect(wrappedSeason('2027-01-01')).toBe(2026);
+    expect(wrappedSeason('2027-01-31')).toBe(2026);
+    expect(wrappedSeason('2027-02-01')).toBeUndefined();
+    expect(wrappedSeason('2026-11-30')).toBeUndefined();
+  });
+
+  it("the date tile: month, day, and a short time in the group's zone", () => {
+    expect(tileDay('2026-11-10T19:00:00-08:00')).toEqual({
+      month: 'Nov',
+      day: '10',
+    });
+    expect(tileTime('2026-11-10T19:00:00-08:00')).toBe('Tue 7 PM');
+    expect(tileTime('2026-11-10T19:30:00-08:00')).toBe('Tue 7:30 PM');
+    // Stored in another zone: still the group's evening, the day before.
+    expect(tileTime('2026-11-11T03:00:00Z')).toBe('Tue 7 PM');
+    expect(tileDay('2026-11-11T03:00:00Z').day).toBe('10');
+  });
+
+  it('a linked Meetup sign-in gets "Roles and badges" folded at the bottom', async () => {
+    const req = await pagesApp(async () => []);
+    const sid = await signInWithMeetup(req);
+    const res = await req.get('/host').set('Cookie', sid);
+    expect(res.text).toMatch(
+      /<details class="ui-collapsible">(?:(?!<\/details>)[\s\S])*Roles and badges/,
+    );
+    expect(res.text.indexOf('Roles and badges')).toBeGreaterThan(
+      res.text.indexOf('Plan your next one'),
+    );
   });
 
   it('a Meetup outage is a 503 page, never a partial one', async () => {
@@ -197,7 +256,7 @@ describe('host home', () => {
     const res = await req.get('/host').set('Cookie', sid);
     expect(res.status).toBe(503);
     expect(res.text).toContain('cannot be loaded from Meetup');
-    expect(res.text).not.toContain("Events you're hosting");
+    expect(res.text).not.toContain('Your upcoming events');
   });
 });
 

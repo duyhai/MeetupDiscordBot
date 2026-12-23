@@ -311,7 +311,7 @@ export async function cohostHome(
       href: requestLink(request.id),
       memberName: request.memberName,
       // waiting keeps only requests whose event is in hosting.
-      event: hosting.find((e) => e.id === request.eventId) as HostEvent,
+      event: hosting.find((e) => e.id === request.eventId),
       leaving: onTheWayOut(request),
       askedAt: request.createdAt,
     }))

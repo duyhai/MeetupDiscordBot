@@ -241,7 +241,10 @@ describe('"Needs you" at the top of Home', () => {
   });
 
   it('is not there, and says nothing, when nobody is waiting', async () => {
-    const { greeting, page } = await home({ openings: open, requests: [ann()] });
+    const { greeting, page } = await home({
+      openings: open,
+      requests: [ann()],
+    });
     expect(greeting).not.toContain('Needs you');
     expect(greeting).not.toContain('need you');
     expect(page).not.toContain('class="count"');
