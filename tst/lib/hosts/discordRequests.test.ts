@@ -22,6 +22,8 @@ import {
   APPROVE_ID_PATTERN,
   DENY_ID_PATTERN,
 } from '../../../src/lib/hosts/requestPost.js';
+import { logActivity } from '../../../src/lib/helpers/discordLogger.js';
+import { discordCommandWrapper } from '../../../src/util/discord.js';
 import { PublishOutcome } from '../../../src/lib/hosts/publishRequest.js';
 import { DecisionOutcome } from '../../../src/lib/hosts/requestDecision.js';
 import {
@@ -30,6 +32,16 @@ import {
 } from '../../../src/lib/repositories/postgresEventRequestRepository.js';
 import { GUEST_HOST_EVENT_DESCRIPTION } from '../../../src/templates/createEventTemplate.js';
 import { eventRequestRow } from '../../web/routes/pageFakes.js';
+
+// The real wrapper runs in one test below; only its staff-channel line is stubbed.
+vi.mock(
+  '../../../src/lib/helpers/discordLogger.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    logActivity: vi.fn().mockResolvedValue(true),
+    logAlert: vi.fn().mockResolvedValue(true),
+  }),
+);
 
 // Tuesday 2026-11-03, 10:00 Pacific.
 const NOW = new Date('2026-11-03T18:00:00Z');
@@ -127,8 +139,8 @@ function setup(
     resolution?: HostResolution;
     rows?: EventRequest[];
     decide?: (calls: number) => DecisionOutcome;
-    /** The presser is in Leadership; an Error: the check fails. Default: not. */
-    leader?: boolean | Error;
+    /** The presser is in Leadership; an Error: the check fails; 'never': it hangs. Default: not. */
+    leader?: boolean | Error | 'never';
     /** The New host read; an Error: it cannot be read. Default: not new. */
     newHost?: 'new' | 'not-new' | 'off' | Error;
   } = {},
@@ -159,6 +171,9 @@ function setup(
     if (options.leader instanceof Error) {
       throw options.leader;
     }
+    if (options.leader === 'never') {
+      return new Promise<boolean>(() => undefined);
+    }
     return options.leader ?? false;
   });
   const newHost = vi.fn(async (_meetupMemberId: string) => {
@@ -169,6 +184,7 @@ function setup(
   });
   const deps: DiscordRequestDeps = {
     isLeadership,
+    leadershipDeadlineMs: 20,
     newHost,
     now: () => NOW,
     meetupIdForDiscord: vi.fn(async () => {
@@ -694,26 +710,70 @@ describe('Approve on a new host', () => {
     expect(decide).not.toHaveBeenCalled();
   });
 
+  it('never tells someone outside Leadership that this is a new host', async () => {
+    const { decide, sent, newHost } = await press({
+      leader: false,
+      newHost: 'new',
+      decide: () => ({ code: 'not-leadership' }),
+    });
+    // Not even read; the shared service refuses them as before.
+    expect(newHost).not.toHaveBeenCalled();
+    expect(decide).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].content).toContain('Only the 1.5 Leadership Team');
+    expect(JSON.stringify(sent)).not.toMatch(/new host/i);
+    expect(sent[0].components).toBeUndefined();
+  });
+
   it.each([
-    ['a moderator', false],
-    ['a Leadership check that fails', new Error('discord down')],
+    ['fails', new Error('discord down')],
+    ['never answers', 'never' as const],
   ])(
-    'never tells someone outside Leadership that this is a new host: %s',
-    async (_who, leader) => {
-      const { decide, sent, newHost } = await press({
+    'stops, and approves nothing, when the Leadership check %s',
+    async (_what, leader) => {
+      // The service's own check could succeed a moment later: a leader
+      // would approve a new host with no warning. So it is never reached.
+      const { decide, sent, newHost, mirror } = await press({
         leader,
         newHost: 'new',
-        decide: () => ({ code: 'not-leadership' }),
       });
-      // Not even read; the shared service refuses them as before.
+      expect(decide).not.toHaveBeenCalled();
       expect(newHost).not.toHaveBeenCalled();
-      expect(decide).toHaveBeenCalledTimes(1);
+      expect(mirror).not.toHaveBeenCalled();
       expect(sent).toHaveLength(1);
-      expect(sent[0].content).toContain('Only the 1.5 Leadership Team');
-      expect(JSON.stringify(sent)).not.toMatch(/new host/i);
+      expect(sent[0].content).toBe(
+        'Discord could not be reached to check your role. Nothing was changed; try again in a minute.',
+      );
+      expect(sent[0].ephemeral).toBe(true);
       expect(sent[0].components).toBeUndefined();
+      expect(JSON.stringify(sent)).not.toMatch(/new host/i);
     },
   );
+
+  it('writes no activity line for a warning; a failed Leadership check keeps the usual one', async () => {
+    const wrapped = async (leader: true | Error) => {
+      vi.mocked(logActivity).mockClear();
+      const { deps } = setup({
+        rows: [eventRequestRow({ id: '17' })],
+        leader,
+        newHost: 'new',
+      });
+      const { interaction } = buttonInteraction('request-approve:17');
+      Object.assign(interaction, {
+        reply: vi.fn().mockResolvedValue({ delete: vi.fn() }),
+        editReply: vi.fn().mockResolvedValue(undefined),
+        isButton: () => true,
+        isChatInputCommand: () => false,
+      });
+      await discordCommandWrapper(interaction, () =>
+        handleApprovePress(deps, interaction),
+      );
+      return vi.mocked(logActivity).mock.calls.length;
+    };
+    expect(await wrapped(true)).toBe(0);
+    // The control: this harness does see a line when one is written.
+    expect(await wrapped(new Error('discord down'))).toBe(1);
+  });
 
   it.each([
     ['someone who is not a new host', 'not-new' as const, {}],

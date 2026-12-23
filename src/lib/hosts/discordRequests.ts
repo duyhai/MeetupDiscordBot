@@ -30,11 +30,13 @@ import {
 } from './eventRequest.js';
 import { pacificDay } from './hostEvents.js';
 import { PublishOutcome, startHasPassed } from './publishRequest.js';
+import { withDeadline } from '../../util/deadline.js';
 import {
   DECISION_MESSAGES,
   DecisionCode,
   DecisionInput,
   DecisionOutcome,
+  LEADERSHIP_CHECK_DEADLINE_MS,
 } from './requestDecision.js';
 import {
   APPROVE_ANYWAY_ID,
@@ -92,8 +94,10 @@ export interface DiscordRequestDeps {
   origin: string;
   /** mirrorDecision: brings a post up to date after a stale press or a pre-pointer decision. */
   mirror: (request: EventRequest) => Promise<unknown>;
-  /** Live. A check that fails counts as not Leadership. */
+  /** Live. Rejects when Discord cannot answer. */
   isLeadership: (discordUserId: string) => Promise<boolean>;
+  /** Tests only: how long that check may take (LEADERSHIP_CHECK_DEADLINE_MS). */
+  leadershipDeadlineMs?: number;
   /**
    * Whether the host is a new host, for the private warning on Approve.
    * 'off': the feature is off. Rejects when it cannot be read.
@@ -275,37 +279,43 @@ export const NEW_HOST_UNREADABLE =
  * The warning to show instead of approving, or undefined to go on. Only for
  * a waiting request of a guest host, and only to Leadership: for anyone
  * else the record is not even read, and the shared service refuses them.
+ * 'leadership-unavailable': the check failed or took too long. The press
+ * stops there: the service's own check could succeed a moment later, and a
+ * leader would approve a new host with no warning.
  */
 async function newHostWarning(
   deps: DiscordRequestDeps,
   request: EventRequest,
   discordUserId: string,
-): Promise<string | undefined> {
+): Promise<{ warning: string } | 'leadership-unavailable' | undefined> {
   if (request.status !== 'pending' || request.tier !== 'regular') {
     return undefined;
   }
   let leader: boolean;
   try {
-    leader = await deps.isLeadership(discordUserId);
+    leader = await withDeadline(
+      deps.leadershipDeadlineMs ?? LEADERSHIP_CHECK_DEADLINE_MS,
+      () => deps.isLeadership(discordUserId),
+    );
   } catch (error: unknown) {
     logger.warn(
       `Leadership check failed: ${error instanceof Error ? error.name : 'Error'}`,
     );
-    leader = false;
+    return 'leadership-unavailable';
   }
   if (!leader) {
     return undefined;
   }
   try {
     return (await deps.newHost(request.meetupMemberId)) === 'new'
-      ? NEW_HOST_WARNING
+      ? { warning: NEW_HOST_WARNING }
       : undefined;
   } catch (error: unknown) {
     logger.warn(
       `New host read failed: ${error instanceof Error ? error.name : 'Error'}`,
     );
     // Never "not a new host": say it could not be checked.
-    return NEW_HOST_UNREADABLE;
+    return { warning: NEW_HOST_UNREADABLE };
   }
 }
 
@@ -338,10 +348,17 @@ async function decideFromDiscord(
     return;
   }
   if (action === 'approve' && warned === undefined) {
-    const warning = await newHostWarning(deps, current, interaction.user.id);
-    if (warning !== undefined) {
+    const checked = await newHostWarning(deps, current, interaction.user.id);
+    if (checked === 'leadership-unavailable') {
       await interaction.followUp({
-        content: warning,
+        content: resultText(deps.origin, 'leadership-unavailable'),
+        ephemeral: true,
+      });
+      return;
+    }
+    if (checked !== undefined) {
+      await interaction.followUp({
+        content: checked.warning,
         ephemeral: true,
         allowedMentions: { parse: [] },
         components: [
