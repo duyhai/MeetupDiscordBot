@@ -260,6 +260,21 @@ describe('the host site, wired', () => {
     },
   );
 
+  it.each([undefined, '?0', '?1'])(
+    'the refusal does not look at the phone hint (Sec-CH-UA-Mobile: %s): only the page list decides',
+    async (hint) => {
+      const { req } = await makeHostApp();
+      const ask = (path: string) => {
+        const r = req.get(path).set('Sec-Purpose', 'prefetch');
+        return hint === undefined ? r : r.set('Sec-CH-UA-Mobile', hint);
+      };
+      // Not on the list: refused, phone or not.
+      expect((await ask('/host/login')).status).toBe(403);
+      // On the list: let through to the sign-in gate, phone or not.
+      expect((await ask('/host/calendar')).status).toBe(302);
+    },
+  );
+
   it('a real host page carries the rules on a computer and not on a phone', async () => {
     const { req } = await makeHostApp({
       pages: (router) => {

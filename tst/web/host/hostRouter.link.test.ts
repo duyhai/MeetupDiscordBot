@@ -390,6 +390,9 @@ describe('Verify on Discord', () => {
     const { back } = await link(req, sid, csrf);
     expect(back.status).toBe(403);
     expect(store.linkUnlessLinkedElsewhere).not.toHaveBeenCalled();
+    // The session ends on a GET: the cookie goes, and so do preloaded pages.
+    expect(setCookie(back, 'host_sid')).toBe('host_sid=');
+    expect(back.headers['clear-site-data']).toBe('"prefetchCache"');
     expect((await req.get('/host').set('Cookie', sid)).status).toBe(302);
   });
 
@@ -405,6 +408,7 @@ describe('Verify on Discord', () => {
     expect(JSON.stringify(vi.mocked(deps.audit).mock.calls)).toContain(
       'Host dashboard session ended',
     );
+    expect(back.headers['clear-site-data']).toBe('"prefetchCache"');
     expect((await req.get('/host').set('Cookie', sid)).status).toBe(302);
   });
 
@@ -1155,6 +1159,9 @@ describe('Verify on Discord: joining the server and running Verify', () => {
     const res = await app.req.get('/host').set('Cookie', app.sid);
     expect(res.status).toBe(403);
     expect(forget).toHaveBeenCalledWith({ meetup: MEETUP_SELF.id });
+    // Signed out in the browser too, with any preloaded page dropped.
+    expect(setCookie(res, 'host_sid')).toBe('host_sid=');
+    expect(res.headers['clear-site-data']).toBe('"prefetchCache"');
   });
 
   it('a host refused at sign-in loses the set kept at an earlier sign-in', async () => {

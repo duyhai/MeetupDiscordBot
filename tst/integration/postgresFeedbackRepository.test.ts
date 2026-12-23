@@ -1,0 +1,294 @@
+import pg from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+
+import {
+  NewAsk,
+  PostgresFeedbackRepository,
+  ensureFeedbackSchema,
+} from '../../src/lib/repositories/postgresFeedbackRepository.js';
+import { useIsolatedSchema } from './isolatedSchema.js';
+
+// Requires DATABASE_URL against a throwaway Postgres; skipped otherwise.
+const POSTGRES_AVAILABLE = Boolean(process.env.DATABASE_URL);
+
+const DAY = 24 * 60 * 60 * 1000;
+const NOW = new Date('2026-12-23T20:00:00Z');
+const days = (n: number) => new Date(NOW.getTime() + n * DAY);
+const ask = (over: Partial<NewAsk> = {}): NewAsk => ({
+  eventId: '900',
+  eventTitle: 'Sample noodle night',
+  eventAt: days(-1),
+  aboutId: '111',
+  askedId: '5151',
+  closesAt: days(13),
+  ...over,
+});
+
+(POSTGRES_AVAILABLE ? describe : describe.skip)(
+  'PostgresFeedbackRepository',
+  () => {
+    let schema: { drop(): Promise<void> };
+    let pool: pg.Pool;
+    let repo: PostgresFeedbackRepository;
+    const only = async () => (await repo.about(['111']))[0];
+
+    beforeAll(async () => {
+      schema = await useIsolatedSchema('cohost_feedback');
+      pool = new pg.Pool({
+        connectionString: process.env.DATABASE_URL,
+        max: 4,
+      });
+      await ensureFeedbackSchema(pool);
+    });
+
+    beforeEach(async () => {
+      await pool.query('TRUNCATE cohost_feedback RESTART IDENTITY');
+      repo = new PostgresFeedbackRepository(pool);
+    });
+
+    afterAll(async () => {
+      await pool?.end();
+      await schema?.drop();
+    });
+
+    it('keeps its start date when the schema runs again', async () => {
+      const first = await repo.startedAt();
+      await ensureFeedbackSchema(pool);
+      expect(await repo.startedAt()).toEqual(first);
+      expect(Date.now() - first.getTime()).toBeLessThan(60 * 60 * 1000);
+    });
+
+    it('adds the asked-again count to a table made before it had one', async () => {
+      await pool.query('ALTER TABLE cohost_feedback DROP COLUMN asked_again');
+      await expect(repo.about(['111'])).rejects.toThrow('asked_again');
+      await repo.add([ask()]);
+      await ensureFeedbackSchema(pool);
+      expect(await only()).toMatchObject({ askedId: '5151', askedAgain: 0 });
+      expect(await repo.askAgain((await only()).id, NOW)).toBe('asked');
+      // Running it again changes nothing.
+      await ensureFeedbackSchema(pool);
+      expect((await only()).askedAgain).toBe(1);
+      await expect(
+        pool.query('UPDATE cohost_feedback SET asked_again = -1'),
+      ).rejects.toThrow();
+    });
+
+    it('lists what is not told yet oldest first', async () => {
+      await repo.add([
+        ask({ askedId: '5151' }),
+        ask({ askedId: '6161' }),
+        ask({ askedId: '7171' }),
+      ]);
+      const first = (await repo.untold(NOW))[0];
+      // An update moves the row to the end of the table on disk.
+      await repo.askAgain(first.id, NOW);
+      expect((await repo.untold(NOW)).map((a) => a.askedId)).toEqual([
+        '5151',
+        '6161',
+        '7171',
+      ]);
+    });
+
+    it('adds each ask once', async () => {
+      expect(await repo.add([ask(), ask({ askedId: '6161' })])).toBe(2);
+      expect(await repo.add([ask(), ask({ aboutId: '222' })])).toBe(1);
+      expect(await repo.add([])).toBe(0);
+      const row = await only();
+      expect(row).toMatchObject({
+        ...ask(),
+        toldAt: null,
+        remindedAt: null,
+        answer: null,
+        privateNote: null,
+        sharedNote: null,
+        answeredAt: null,
+        version: 1,
+      });
+    });
+
+    it('refuses an ask of someone about themselves', async () => {
+      await expect(repo.add([ask({ askedId: '111' })])).rejects.toThrow();
+    });
+
+    it('gives a claim to one of two callers', async () => {
+      await repo.add([ask()]);
+      const { id } = await only();
+      const [a, b] = await Promise.all([
+        repo.claim([id], 'told', NOW),
+        repo.claim([id], 'told', NOW),
+      ]);
+      expect([a, b].sort((x, y) => x.length - y.length)).toEqual([[], [id]]);
+      expect((await only()).toldAt).toEqual(NOW);
+      expect(await repo.untold(NOW)).toEqual([]);
+    });
+
+    it('lists what is untold, and what is due a reminder, only while open and unanswered', async () => {
+      await repo.add([
+        ask(),
+        ask({ eventId: '901', closesAt: days(-1) }),
+        ask({ eventId: '902' }),
+      ]);
+      const untold = await repo.untold(NOW);
+      expect(untold.map((a) => a.eventId).sort()).toEqual(['900', '902']);
+      const ids = untold.map((a) => a.id);
+      await repo.claim(ids, 'told', days(-4));
+      expect(await repo.dueReminders(NOW, days(-5))).toEqual([]);
+      const due = await repo.dueReminders(NOW, days(-3));
+      expect(due.map((a) => a.id).sort()).toEqual(ids.sort());
+      // One is answered, the other reminded: neither is due again.
+      const answered = due[0];
+      await repo.answer(
+        answered.id,
+        answered.askedId,
+        answered.version,
+        { answer: 'yes', privateNote: null, sharedNote: null },
+        NOW,
+      );
+      expect(await repo.claim(ids, 'reminded', NOW)).toEqual([due[1].id]);
+      expect(await repo.dueReminders(NOW, days(-3))).toEqual([]);
+      // A reminder is never claimed before the telling.
+      await repo.add([ask({ eventId: '903' })]);
+      const fresh = (await repo.untold(NOW))[0];
+      expect(await repo.claim([fresh.id], 'reminded', NOW)).toEqual([]);
+    });
+
+    it('lets only the person asked answer', async () => {
+      await repo.add([ask()]);
+      const row = await only();
+      expect(
+        await repo.answer(
+          row.id,
+          '111',
+          row.version,
+          { answer: 'yes', privateNote: 'mine', sharedNote: null },
+          NOW,
+        ),
+      ).toBe('closed');
+      expect(await only()).toEqual(row);
+      expect(await repo.openFor('111', NOW)).toEqual([]);
+      expect((await repo.openFor('5151', NOW)).map((a) => a.id)).toEqual([
+        row.id,
+      ]);
+    });
+
+    it('lets an answer change until it closes, and refuses an old version', async () => {
+      await repo.add([ask()]);
+      const row = await only();
+      const input = {
+        answer: 'support' as const,
+        privateNote: 'Needed help with the list.',
+        sharedNote: null,
+      };
+      expect(await repo.answer(row.id, '5151', 1, input, NOW)).toBe('saved');
+      expect(await repo.answer(row.id, '5151', 1, input, NOW)).toBe('stale');
+      expect(
+        await repo.answer(
+          row.id,
+          '5151',
+          2,
+          { ...input, answer: 'absent', privateNote: null },
+          days(1),
+        ),
+      ).toBe('saved');
+      expect(await only()).toMatchObject({
+        answer: 'absent',
+        privateNote: null,
+        answeredAt: days(1),
+        version: 3,
+      });
+      // Still on Home, so it can be changed.
+      expect(await repo.openFor('5151', days(1))).toHaveLength(1);
+      expect(await repo.answer(row.id, '5151', 3, input, days(13))).toBe(
+        'closed',
+      );
+      expect(await repo.openFor('5151', days(13))).toEqual([]);
+    });
+
+    it('keeps the first note for the co-host when the answer changes later', async () => {
+      await repo.add([ask()]);
+      const row = await only();
+      await repo.answer(
+        row.id,
+        '5151',
+        1,
+        { answer: 'yes', privateNote: null, sharedNote: 'Thank you!' },
+        NOW,
+      );
+      await repo.answer(
+        row.id,
+        '5151',
+        2,
+        { answer: 'not-yet', privateNote: null, sharedNote: 'Changed' },
+        days(1),
+      );
+      expect(await only()).toMatchObject({
+        answer: 'not-yet',
+        sharedNote: 'Thank you!',
+        sharedAt: NOW,
+      });
+    });
+
+    it('reopens a closed ask for 7 days, once a day', async () => {
+      await repo.add([ask({ closesAt: days(-1) })]);
+      const row = await only();
+      await repo.claim([row.id], 'told', days(-10));
+      expect(await repo.askAgain(row.id, NOW)).toBe('asked');
+      expect(await only()).toMatchObject({
+        toldAt: null,
+        remindedAt: null,
+        closesAt: days(7),
+      });
+      expect((await repo.untold(NOW)).map((a) => a.id)).toEqual([row.id]);
+      expect(await repo.askAgain(row.id, days(0.5))).toBe('too-soon');
+      expect(await repo.askAgain(row.id, days(1))).toBe('asked');
+      expect((await only()).askedAgain).toBe(2);
+      expect(await repo.askAgain('99999', NOW)).toBe('answered');
+    });
+
+    it('asks again twice at most, and changes nothing the third time', async () => {
+      await repo.add([ask({ closesAt: days(-1) })]);
+      const row = await only();
+      expect(await repo.askAgain(row.id, NOW)).toBe('asked');
+      expect(await repo.askAgain(row.id, days(2))).toBe('asked');
+      await repo.claim([row.id], 'told', days(2));
+      const before = await only();
+      expect(before.closesAt).toEqual(days(9));
+      expect(await repo.askAgain(row.id, days(4))).toBe('limit');
+      expect(await only()).toEqual(before);
+    });
+
+    it('never shortens how long an ask stays open', async () => {
+      await repo.add([ask({ closesAt: days(13) })]);
+      const row = await only();
+      expect(await repo.askAgain(row.id, NOW)).toBe('asked');
+      expect((await only()).closesAt).toEqual(days(13));
+    });
+
+    it('will not ask again once answered', async () => {
+      await repo.add([ask()]);
+      const row = await only();
+      await repo.answer(
+        row.id,
+        '5151',
+        1,
+        { answer: 'yes', privateNote: null, sharedNote: null },
+        NOW,
+      );
+      expect(await repo.askAgain(row.id, NOW)).toBe('answered');
+    });
+
+    it('lists what was asked about people, newest event first', async () => {
+      await repo.add([
+        ask({ eventId: '900', eventAt: days(-9) }),
+        ask({ eventId: '901', eventAt: days(-2) }),
+        ask({ eventId: '902', aboutId: '222' }),
+      ]);
+      expect((await repo.about(['111'])).map((a) => a.eventId)).toEqual([
+        '901',
+        '900',
+      ]);
+      expect(await repo.about([])).toEqual([]);
+      expect(await repo.get('not-a-number')).toBeUndefined();
+    });
+  },
+);
