@@ -11,7 +11,6 @@ import { tz } from '../util/timezone.js';
 import { HOST_BASE } from './host/hostSession.js';
 import { SafeHtml, html, localUrl, memberText, staticRaw } from './html.js';
 import { staffBadges } from './roleBadges.js';
-import { PRELOAD_RULES } from './navPolish.js';
 import { siteStyleHref } from './siteStyle.js';
 import { THEME_SCRIPT, themeToggle } from './theme.js';
 import { KIT_SCRIPT, accordionNav, linkButton } from './ui/index.js';
@@ -973,8 +972,6 @@ export function layout({
   // prettier-ignore
   const kit = user ? html`<script nonce="${nonce}">${KIT_SCRIPT}</script>` : '';
   // prettier-ignore
-  const preload = user ? html`<script type="speculationrules" nonce="${nonce}">${PRELOAD_RULES}</script>` : '';
-  // prettier-ignore
   return html`<!doctype html>
 <html lang="en">
 <head>
@@ -990,7 +987,7 @@ export function layout({
 <header class="site"><div class="bar"><strong class="brand">1.5 Gen Asians staff dashboard</strong>${themeToggle()}${account}</div></header>
 ${nav}
 <main id="main" tabindex="-1">${body}</main>
-${kit}${preload}
+${kit}
 </body>
 </html>`.value;
 }

@@ -1,6 +1,5 @@
 import { Logger } from 'tslog';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PRELOAD_RULES } from '../../../src/web/navPolish.js';
 import { THEME_SCRIPT } from '../../../src/web/theme.js';
 
 import { formatHallOfFamePost } from '../../../src/lib/helpers/hallOfFame.js';
@@ -115,11 +114,8 @@ describe('Hall of Fame month page', () => {
     const scripts = [
       ...res.text.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/g),
     ];
-    // The theme script in <head>, then the page's own; both nonce'd. Last,
-    // the nav's hover-preload data block under the same nonce.
-    expect(scripts).toHaveLength(3);
-    expect(scripts[2][1]).toBe(` type="speculationrules"${scripts[0][1]}`);
-    expect(scripts[2][2]).toBe(PRELOAD_RULES.value);
+    // The theme script in <head>, then the page's own; both nonce'd.
+    expect(scripts).toHaveLength(2);
     expect(scripts[0][2]).toBe(THEME_SCRIPT.value);
     expect(scripts[0][1]).toMatch(/^ nonce="[^"]+"$/);
     expect(scripts[1][1]).toMatch(/^ nonce="[^"]+"$/);
