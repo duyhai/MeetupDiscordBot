@@ -12,7 +12,6 @@ import {
 } from '../../lib/leaderboard/standings.js';
 import { tz } from '../../util/timezone.js';
 import { SafeHtml, SafeUrl, html, localUrl } from '../html.js';
-import { FLAME_ICON, GEM_ICON } from '../ui/icons.js';
 import { HOST_BASE } from './hostSession.js';
 
 export const LEADERBOARD_PATH = `${HOST_BASE}/leaderboard`;
@@ -52,26 +51,26 @@ export function medalBadge(place: MedalPlace, month?: string): SafeHtml {
 export const WEEKLY_STREAK_ICON = '💎';
 export const DAILY_STREAK_ICON = '🔥';
 
-const MEDAL_LETTER: Record<MedalPlace, string> = { 1: 'G', 2: 'S', 3: 'B' };
 const MEDAL_CLASS: Record<MedalPlace, string> = { 1: 'g', 2: 's', 3: 'b' };
 
-/**
- * A medal as a small disc with its letter, so colour is never the only
- * clue, then how many when `count` is given. The words are for screen
- * readers and on hover.
+/*
+ * The marks are small on purpose, in bytes too: a board of 64 hosts draws
+ * some 500 of them and the app sends its pages uncompressed. So a mark is
+ * one short element, its letter or picture comes from the stylesheet or the
+ * one sprite on the page (marksLegend), and what it means is said once, in
+ * words, beside each group (never on each mark). Every group of marks is
+ * hidden from screen readers by whoever places it, with those words next
+ * to it.
  */
-export function medalDisc(
-  place: MedalPlace,
-  label: string,
-  count?: number,
-): SafeHtml {
-  return html`<span
-    class="${`md ${MEDAL_CLASS[place]}`}"
-    role="img"
-    aria-label="${label}"
-    title="${label}"
-    ><i aria-hidden="true">${MEDAL_LETTER[place]}</i>${count ?? ''}</span
-  >`;
+
+/**
+ * A medal as a small disc, then how many when `count` is given. The
+ * stylesheet draws its letter (G, S, B), so colour is never the only clue.
+ * Styled only inside a `.marks` group, like the streak marks.
+ */
+export function medalDisc(place: MedalPlace, count?: number): SafeHtml {
+  // prettier-ignore
+  return html`<b class="${MEDAL_CLASS[place]}">${count ?? ''}</b>`;
 }
 
 /** How many of each medal: gold, silver, bronze. */
@@ -88,22 +87,23 @@ export function medalDiscs(medals: Medal[]): SafeHtml[] {
   const counts = medalCounts(medals);
   return ([1, 2, 3] as const)
     .filter((place) => counts[place] > 0)
-    .map((place) =>
-      medalDisc(
-        place,
-        plural(counts[place], `${MEDAL_NAME[place].toLowerCase()} medal`),
-        counts[place],
-      ),
-    );
+    .map((place) => medalDisc(place, counts[place]));
 }
 
-/** "2 gold, 0 silver, 1 bronze", for the opened row. */
+/** "2 gold, 0 silver, 1 bronze": the medals in words. */
 export function medalWords(medals: Medal[]): string {
   const counts = medalCounts(medals);
   return medals.length === 0
     ? 'None yet'
     : `${counts[1]} gold, ${counts[2]} silver, ${counts[3]} bronze`;
 }
+
+// prettier-ignore
+const flame = (text: string | number): SafeHtml =>
+  html`<i><svg><use href="#fl"/></svg>${text}</i>`;
+// prettier-ignore
+const gem = (text: string | number): SafeHtml =>
+  html`<i><svg><use href="#gm"/></svg>${text}</i>`;
 
 /**
  * The best streaks as small marks: a flame and the most days in a row, a
@@ -115,23 +115,17 @@ export function bestStreakMarks(
   streaks: HostStreaks,
   { unit = false, after = '' }: { unit?: boolean; after?: string } = {},
 ): SafeHtml[] {
-  const mark = (icon: SafeHtml, n: number, one: string, label: string) => {
-    const said = `${label}: ${plural(n, one)} in a row`;
-    return html`<span class="sk" role="img" aria-label="${said}" title="${said}"
-      >${icon}${unit ? plural(n, one) : n}${after}</span
-    >`;
-  };
+  const text = (n: number, one: string) =>
+    `${unit ? plural(n, one) : String(n)}${after}`;
   return [
-    ...(streaks.daily.best > 0
-      ? [mark(FLAME_ICON, streaks.daily.best, 'day', 'Best daily streak')]
-      : []),
+    ...(streaks.daily.best > 0 ? [flame(text(streaks.daily.best, 'day'))] : []),
     ...(streaks.weekly.best > 0
-      ? [mark(GEM_ICON, streaks.weekly.best, 'week', 'Best weekly streak')]
+      ? [gem(text(streaks.weekly.best, 'week'))]
       : []),
   ];
 }
 
-/** "5 days in a row, 6 weeks in a row", for the opened row. */
+/** "5 days in a row, 6 weeks in a row": the best streaks in words. */
 export function bestStreakWords(streaks: HostStreaks): string {
   const parts = [
     ...(streaks.daily.best > 0
@@ -157,20 +151,67 @@ export function runningStreak(streaks: HostStreaks): string | undefined {
   return parts.length === 0 ? undefined : `${parts.join(', ')} running`;
 }
 
-/** A disc in the legend: the word beside it says what it is. */
-const legendDisc = (place: MedalPlace): SafeHtml =>
-  html`<span class="${`md ${MEDAL_CLASS[place]}`}" aria-hidden="true"
-    ><i>${MEDAL_LETTER[place]}</i></span
-  >`;
+/**
+ * The two streak pictures, once per page: every flame and gem on the page
+ * is a reference to these. The line and fill are on the drawings, so they
+ * are still line drawings without the stylesheet.
+ */
+const MARKS_SPRITE = html`<svg
+  class="marks-sprite"
+  width="0"
+  height="0"
+  aria-hidden="true"
+  focusable="false"
+>
+  <symbol id="fl" viewBox="0 0 24 24">
+    <path
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.8"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      d="M12 3.5c.5 3.5 4.5 5 4.5 9.5a4.5 4.5 0 0 1-9 0c0-1.8.8-3 1.8-4 .2 1.5 1 2.3 1.7 2.5-.3-3 .2-5.5 1-8z"
+    />
+  </symbol>
+  <symbol id="gm" viewBox="0 0 24 24">
+    <path
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.8"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      d="M6.5 4.5h11l3.5 5-9 10.5-9-10.5zM3 9.5h18M9.5 4.5 8 9.5l4 10.5 4-10.5-1.5-5"
+    />
+  </symbol>
+</svg>`;
 
-/** What the marks mean, and how a streak is counted. */
+/**
+ * What the marks mean, and how a streak is counted. It also holds the
+ * page's one sprite, so every page with marks must show it.
+ */
 export function marksLegend(): SafeHtml {
-  return html`<p class="marks-legend">
-      <span>${legendDisc(1)} gold</span>
-      <span>${legendDisc(2)} silver</span>
-      <span>${legendDisc(3)} bronze</span>
-      <span><span class="sk">${FLAME_ICON}</span> best days in a row</span>
-      <span><span class="sk">${GEM_ICON}</span> best weeks in a row</span>
+  return html`${MARKS_SPRITE}
+    <p class="marks-legend">
+      <span
+        ><span class="marks" aria-hidden="true">${medalDisc(1)}</span>
+        gold</span
+      >
+      <span
+        ><span class="marks" aria-hidden="true">${medalDisc(2)}</span>
+        silver</span
+      >
+      <span
+        ><span class="marks" aria-hidden="true">${medalDisc(3)}</span>
+        bronze</span
+      >
+      <span
+        ><span class="marks" aria-hidden="true">${flame('')}</span> best days in
+        a row</span
+      >
+      <span
+        ><span class="marks" aria-hidden="true">${gem('')}</span> best weeks in
+        a row</span
+      >
     </p>
     <p class="muted">
       A medal goes to each of a month's top three places. A streak counts days

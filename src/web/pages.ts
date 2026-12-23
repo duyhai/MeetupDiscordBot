@@ -377,16 +377,24 @@ table.leaderboard .c-more,details.all-hosts.phone-only{display:none}
    dark letter. */
 .marks{display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);font-size:var(--t-sm);
   font-variant-numeric:tabular-nums;vertical-align:middle}
-.md{display:inline-flex;align-items:center;gap:2px;font-weight:600;white-space:nowrap}
-.md i{display:inline-grid;place-items:center;width:15px;height:15px;border:1.5px solid;border-radius:50%;font-style:normal;
+.marks>b{display:inline-flex;align-items:center;gap:2px;font-weight:600;white-space:nowrap}
+/* The disc and its letter are drawn here, not in the page: a board has hundreds of them. */
+.marks>b::before{box-sizing:border-box;display:inline-grid;place-items:center;width:15px;height:15px;border:1.5px solid;border-radius:50%;
   font-size:.5625rem;font-weight:800;line-height:1}
-.md.g i{background:#f2c230;border-color:#a87b00;color:#3d2c00}
-.md.s i{background:#cfd4da;border-color:#6d7681;color:#1f2933}
-.md.b i{background:#d99a6c;border-color:#8a4f24;color:#3a1a05}
-.sk{display:inline-flex;align-items:center;gap:1px;color:var(--muted);font-weight:600;white-space:nowrap}
-.sk .icon{flex:none;width:14px;height:14px}
-/* Only a phone's one-line rows use these: the marks under the name, and the opened row's words. */
-table.leaderboard .l2,table.leaderboard .words,table.leaderboard td.c-now,table.leaderboard td.c-link{display:none}
+.marks>b.g::before{content:"G";background:#f2c230;border-color:#a87b00;color:#3d2c00}
+.marks>b.s::before{content:"S";background:#cfd4da;border-color:#6d7681;color:#1f2933}
+.marks>b.b::before{content:"B";background:#d99a6c;border-color:#8a4f24;color:#3a1a05}
+.marks>i{display:inline-flex;align-items:center;gap:1px;color:var(--muted);font-style:normal;font-weight:600;white-space:nowrap}
+/* Each is a reference to the page's one sprite (marksLegend). */
+.marks>i svg{flex:none;width:14px;height:14px}
+.marks-sprite{position:absolute;width:0;height:0}
+/* A group with no marks holds a dash: quiet. */
+.marks:not(:has(*)){color:var(--muted)}
+/* The marks are for the eye; the words beside them are what a screen reader reads, and what a phone's opened row shows. */
+table.leaderboard .words{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+/* Only a phone's one-line rows use these: the marks under the name, the streak running now and the link. */
+table.leaderboard .l2,table.leaderboard td.c-now,table.leaderboard td.c-link{display:none}
+@media print{table.leaderboard td.c-link{display:none!important}}
 .marks-legend{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s4);margin:var(--s3) 0 var(--s2);font-size:var(--t-sm)}
 .marks-legend>span{display:inline-flex;align-items:center;gap:var(--s1)}
 /* "You are 23rd of 64 hosts", above the table. */
@@ -1002,9 +1010,12 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
 /* With the line to itself a name is never cut: a very long one wraps. */
 .lb-js table.leaderboard:not(.award-board) td.c-host .l1 .who bdi{overflow:visible;white-space:normal;overflow-wrap:break-word}
 .lb-js table.leaderboard:not(.award-board) td.c-host .l2{display:flex;justify-self:start;gap:var(--s1) var(--s2);font-size:.75rem}
-.lb-js table.leaderboard:not(.award-board) td.c-host .l2 .md i{width:13px;height:13px;font-size:.5rem}
+.lb-js table.leaderboard:not(.award-board) td.c-host .l2>b::before{width:13px;height:13px;font-size:.5rem}
+/* The opened row says the marks in words: the line of them goes. */
+.lb-js table.leaderboard:not(.award-board) tr.open td.c-host .l2{display:none}
 .lb-js table.leaderboard:not(.award-board) td.c-detail .marks{display:none}
-.lb-js table.leaderboard:not(.award-board) td.c-detail .words{display:inline}
+.lb-js table.leaderboard:not(.award-board) td.c-detail .words{display:inline;position:static;width:auto;height:auto;
+  overflow:visible;clip-path:none;white-space:normal}
 /* A host with no medal in an awarded month: no bare "Medal:" line. */
 .lb-js table.leaderboard:not(.award-board) tr.open td.c-detail:empty{display:none}
 .lb-js table.leaderboard:not(.award-board) td.gap-cell{flex:1;padding:var(--s2)}

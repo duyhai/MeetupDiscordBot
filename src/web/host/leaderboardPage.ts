@@ -137,6 +137,31 @@ function nameCell(data: Ready, memberId: string, selfId: string): SafeHtml {
 }
 
 /**
+ * A cell of marks: the marks for the eye, and the same in words, which a
+ * screen reader reads and a phone's opened row shows. With no marks, a
+ * dash.
+ */
+// The label is fixed text in each: a data- attribute takes no data.
+const MARKS_CELL = {
+  Medals: (inner: SafeHtml) =>
+    html`<td class="c-detail" data-label="Medals">${inner}</td>`,
+  Medal: (inner: SafeHtml) =>
+    html`<td class="c-detail" data-label="Medal">${inner}</td>`,
+  'Best streaks': (inner: SafeHtml) =>
+    html`<td class="c-detail" data-label="Best streaks">${inner}</td>`,
+} as const;
+
+function marksCell(
+  label: keyof typeof MARKS_CELL,
+  marks: SafeHtml[],
+  words: string,
+): SafeHtml {
+  // prettier-ignore
+  const seen = html`<span class="marks" aria-hidden="true">${marks.length === 0 ? '–' : marks}</span>`;
+  return MARKS_CELL[label](html`${seen}<span class="words">${words}</span>`);
+}
+
+/**
  * The Host cell: the name, and under it on a phone the row's marks (its
  * medals and best streaks), so a name is never cut to make room for them.
  * A computer shows the same marks in their own columns.
@@ -147,11 +172,11 @@ function hostCell(
   selfId: string,
   marks: SafeHtml[],
 ): SafeHtml {
-  return html`<td class="event c-host" data-label="Host">
-    <span class="l1">${nameCell(data, memberId, selfId)}</span>${
-      marks.length === 0 ? '' : html`<span class="marks l2">${marks}</span>`
-    }
-  </td>`;
+  // The line of marks is for the eye: the opened row says it in words.
+  // prettier-ignore
+  const line = marks.length === 0 ? '' : html`<span class="marks l2" aria-hidden="true">${marks}</span>`;
+  // prettier-ignore
+  return html`<td class="event c-host" data-label="Host"><span class="l1">${nameCell(data, memberId, selfId)}</span>${line}</td>`;
 }
 
 /**
@@ -166,36 +191,38 @@ function streakCells(
 ): SafeHtml {
   const name = data.names.get(memberId);
   const href = data.byHost.has(memberId) ? profileUrl(memberId) : undefined;
-  return html`<td class="c-detail" data-label="Best streaks">
-      <span class="marks">${bestStreakMarks(streaks, { unit: true })}</span
-      ><span class="words">${bestStreakWords(streaks)}</span>
-    </td>
-    <td class="c-detail c-now" data-label="Right now">
-      ${runningStreak(streaks) ?? 'No streak running'}
-    </td>
-    ${
-      href
-        ? html`<td class="c-detail c-link">
-            <a href="${href}"
-              >See ${name ? html`${memberText(name)}'s` : 'their'} hosting
-              page</a
-            >
-          </td>`
-        : ''
-    }`;
+  // No possessive: a name may end in s.
+  // prettier-ignore
+  const who = name ? memberText(name) : 'this host';
+  // prettier-ignore
+  const link = href ? html`<td class="c-detail c-link"><a href="${href}">Hosting page of ${who}</a></td>` : '';
+  const best = marksCell(
+    'Best streaks',
+    bestStreakMarks(streaks, { unit: true }),
+    bestStreakWords(streaks),
+  );
+  const now = runningStreak(streaks) ?? 'No streak running';
+  // prettier-ignore
+  return html`${best}<td class="c-detail c-now" data-label="Right now">${now}</td>${link}`;
 }
 
 /**
  * "You are 23rd of 64 hosts": the viewer's own place, with their events,
  * medals and best streaks, and (`live`: the standings can still change) how
  * many more events pass the next host up. '' for a viewer not on the board.
- * `standings` are in order, most events first.
+ * `standings` are in order, most events first. `monthOnly`: the standings
+ * are one month's, so the medals and streaks beside them (which are for
+ * all time) say so.
  */
 export function standingCard(
   data: Ready,
   standings: Standing[],
   selfId: string,
-  { among, live }: { among: string; live: boolean },
+  {
+    among,
+    live,
+    monthOnly = false,
+  }: { among: string; live: boolean; monthOnly?: boolean },
 ): SafeHtml | '' {
   const at = standings.findIndex((s) => s.memberId === selfId);
   if (at < 0) {
@@ -203,28 +230,57 @@ export function standingCard(
   }
   const me = standings[at];
   const streaks = streaksFor(data, selfId);
-  const discs = medalDiscs(data.medals.filter((m) => m.memberId === selfId));
+  const medals = data.medals.filter((m) => m.memberId === selfId);
+  const discs = medalDiscs(medals);
   const best = bestStreakMarks(streaks, { unit: true, after: ' best' });
   // The nearest host with more events: the one to pass.
   const ahead = standings
     .slice(0, at)
     .reverse()
     .find((s) => s.events > me.events);
+  // And the nearest with fewer: where the bar starts.
+  const behind = standings.slice(at + 1).find((s) => s.events < me.events);
   const tied = standings.filter((s) => s.place === me.place).length - 1;
   const need = ahead ? ahead.events - me.events + 1 : 0;
   const aheadName = ahead ? data.names.get(ahead.memberId) : undefined;
   const running = runningStreak(streaks);
-  let next: SafeHtml | '' = '';
+  const lines: (SafeHtml | string)[] = [];
   if (live && ahead) {
-    next = html`${plural(need, 'more event')} to pass
-    ${aheadName ? memberText(aheadName) : 'the host'} in ${ordinal(ahead.place)}`;
-  } else if (live) {
-    next =
-      tied > 0
-        ? html`Tied for the lead with ${plural(tied, 'other host')}`
-        : html`You are in the lead`;
+    lines.push(
+      html`${plural(need, 'more event')} to pass
+      ${aheadName ? memberText(aheadName) : 'the host'} in
+      ${ordinal(ahead.place)}`,
+    );
+  } else if (live && tied === 0) {
+    lines.push('You are in the lead');
   }
-  const now = live && running ? html`${running} now` : '';
+  if (tied > 0) {
+    lines.push(
+      ahead
+        ? `Tied with ${plural(tied, 'other')}`
+        : `Tied for the lead with ${plural(tied, 'other host')}`,
+    );
+  }
+  if (live && running) {
+    lines.push(`${running} now`);
+  }
+  // Medals that could not be read are not "no medals yet": say nothing.
+  let medalPart: SafeHtml | '' = '';
+  if (!data.medalsUnavailable) {
+    medalPart =
+      discs.length === 0
+        ? html`<span>no medals yet</span>`
+        : html`<span class="marks" aria-hidden="true">${discs}</span
+            ><span class="sr-only">${medalWords(medals)}</span>`;
+  }
+  const streakPart =
+    best.length === 0
+      ? ''
+      : html`<span class="marks" aria-hidden="true">${best}</span
+          ><span class="sr-only"
+            >Best streaks: ${bestStreakWords(streaks)}</span
+          >`;
+  const floor = behind ? behind.events : 0;
   return html`<section class="standing" aria-label="Your standing">
     <p class="standing-top">
       <strong>You ${live ? 'are' : 'were'} ${ordinal(me.place)}</strong>
@@ -232,24 +288,32 @@ export function standingCard(
     </p>
     <p class="standing-stats">
       <span><b>${me.events}</b> ${me.events === 1 ? 'event' : 'events'}</span>
-      <span class="marks">${discs.length === 0 ? 'no medals yet' : discs}</span
-      >${best.length === 0 ? '' : html`<span class="marks">${best}</span>`}
+      ${
+        monthOnly && (medalPart !== '' || streakPart !== '')
+          ? html`<span class="muted">All-time:</span>`
+          : ''
+      }
+      ${medalPart}${streakPart}
     </p>
     ${
+      // Decoration on purpose (hidden from screen readers): the sentence
+      // under it carries the meaning. It runs from the host below's count
+      // to the count that passes the host above, so it shows how far along
+      // this one step they are, not their share of all events.
       live && ahead
         ? html`<progress
             class="standing-bar"
-            max="${me.events + need}"
-            value="${me.events}"
+            max="${me.events + need - floor}"
+            value="${me.events - floor}"
             aria-hidden="true"
           ></progress>`
         : ''
     }
     ${
-      next === '' && now === ''
+      lines.length === 0
         ? ''
         : html`<p class="standing-next muted">
-            ${next}${next !== '' && now !== '' ? ' · ' : ''}${now}
+            ${lines.map((line, n) => html`${n === 0 ? '' : ' · '}${line}`)}
           </p>`
     }
   </section>`;
@@ -262,13 +326,10 @@ export function standingCard(
  */
 function moreCell(data: Ready, memberId: string): SafeHtml {
   const name = data.names.get(memberId);
-  return html`<td class="c-more">
-    <button type="button" class="row-more" aria-expanded="false">
-      <span class="sr-only"
-        >Medals and streaks for ${name ? memberText(name) : 'this host'}</span
-      >
-    </button>
-  </td>`;
+  // The button's name, as a label and not hidden text: shorter in the page.
+  const said = `Medals and streaks for ${name ?? 'this host'}`;
+  // prettier-ignore
+  return html`<td class="c-more"><button type="button" class="row-more" aria-expanded="false" aria-label="${said}"></button></td>`;
 }
 
 export { monthRows } from '../../lib/leaderboard/monthRows.js';
@@ -311,41 +372,30 @@ function monthBody(
   const rows = monthRows(data, month).map((row) => {
     const hostStreaks = streaksFor(data, row.memberId);
     // This month's medal, when it has been awarded.
-    const medal = row.medal
-      ? [
-          medalDisc(
-            row.medal,
-            `${MEDAL_NAME[row.medal]} medal, ${monthName(month)}`,
-          ),
-        ]
-      : [];
+    const medal = row.medal ? [medalDisc(row.medal)] : [];
     // Only an awarded month has a Medal column; a host without one keeps
     // an empty cell (no bare "Medal" line in a phone's opened row).
     let medalTd: SafeHtml | '' = '';
     if (awarded) {
       medalTd = row.medal
-        ? html`<td class="c-detail" data-label="Medal">
-            <span class="marks">${medal}</span
-            ><span class="words">${MEDAL_NAME[row.medal]}</span>
-          </td>`
+        ? marksCell('Medal', medal, MEDAL_NAME[row.medal])
         : html`<td class="c-detail" data-label="Medal"></td>`;
     }
-    const cells = html`<td class="c-place" data-label="Place">${row.place}</td>
-      ${medalTd}
-      ${hostCell(data, row.memberId, selfId, [
-        ...medal,
-        ...bestStreakMarks(hostStreaks),
-      ])}
-      <td class="c-events" data-label="Events">${row.events}</td>
-      ${streakCells(data, row.memberId, hostStreaks)}
-      ${moreCell(data, row.memberId)}`;
-    return row.memberId === selfId
-      ? html`<tr class="you-row">
-          ${cells}
-        </tr>`
-      : html`<tr>
-          ${cells}
-        </tr>`;
+    // prettier-ignore
+    const place = html`<td class="c-place" data-label="Place">${row.place}</td>`;
+    // prettier-ignore
+    const events = html`<td class="c-events" data-label="Events">${row.events}</td>`;
+    const host = hostCell(data, row.memberId, selfId, [
+      ...medal,
+      ...bestStreakMarks(hostStreaks),
+    ]);
+    const rest = streakCells(data, row.memberId, hostStreaks);
+    const more = moreCell(data, row.memberId);
+    const cells = html`${place}${medalTd}${host}${events}${rest}${more}`;
+    // prettier-ignore
+    return row.memberId === selfId ? html`<tr class="you-row">${cells}</tr>
+` : html`<tr>${cells}</tr>
+`;
   });
   return html`<div class="card">
     <h1>Leaderboard</h1>
@@ -358,6 +408,7 @@ function monthBody(
     ${standingCard(data, monthRows(data, month), selfId, {
       among: month === current ? ' this month' : ` in ${monthName(month)}`,
       live: month === current,
+      monthOnly: true,
     })}
     ${
       rows.length === 0
@@ -686,31 +737,28 @@ function lifetimeParts(
     const hostStreaks = streaksFor(data, s.memberId);
     const medals = medalsByHost.get(s.memberId) ?? [];
     const discs = medalDiscs(medals);
-    const cells = html`<td class="c-place" data-label="Place">${s.place}</td>
-      ${hostCell(data, s.memberId, selfId, [
-        ...discs,
-        ...bestStreakMarks(hostStreaks),
-      ])}
-      <td class="c-events" data-label="Events">${s.events}</td>
-      <td class="c-detail" data-label="Medals">
-        <span class="marks">${discs}</span
-        ><span class="words">${medalWords(medals)}</span>
-      </td>
-      ${streakCells(data, s.memberId, hostStreaks)}
-      ${moreCell(data, s.memberId)}`;
+    // prettier-ignore
+    const place = html`<td class="c-place" data-label="Place">${s.place}</td>`;
+    // prettier-ignore
+    const events = html`<td class="c-events" data-label="Events">${s.events}</td>`;
+    const host = hostCell(data, s.memberId, selfId, [
+      ...discs,
+      ...bestStreakMarks(hostStreaks),
+    ]);
+    const medalCell = marksCell('Medals', discs, medalWords(medals));
+    const rest = streakCells(data, s.memberId, hostStreaks);
+    const more = moreCell(data, s.memberId);
+    const cells = html`${place}${host}${events}${medalCell}${rest}${more}`;
     const cls = [
       item.you ? 'you-row' : '',
       widthClass(item.desktop, item.phone),
     ]
       .filter(Boolean)
       .join(' ');
-    return cls === ''
-      ? html`<tr>
-          ${cells}
-        </tr>`
-      : html`<tr class="${cls}">
-          ${cells}
-        </tr>`;
+    // prettier-ignore
+    return cls === '' ? html`<tr>${cells}</tr>
+` : html`<tr class="${cls}">${cells}</tr>
+`;
   });
   // Whether the short list leaves anyone out on either width: only then are
   // the links between the two views worth showing.
@@ -788,9 +836,14 @@ export const ALL_HOSTS_PATH = '/leaderboard/hosts';
  * Runs in the head, before anything is drawn and before the map library
  * loads: a phone lays the rows out as one line each from the first paint,
  * not as cards that jump once the scripts at the end of the page have run.
- * LEADERBOARD_SCRIPT, which makes those rows open, sets the class again.
+ * It also makes those rows open, with one listener on the document: the
+ * arrow works as soon as it shows, however late the end of the page (and
+ * LEADERBOARD_SCRIPT with it) arrives. LEADERBOARD_SCRIPT does both again
+ * only where this one has not run.
  */
-export const LEADERBOARD_READY_SCRIPT = staticRaw`document.documentElement.classList.add('lb-js');`;
+// prettier-ignore
+// eslint-disable-next-line @stylistic/max-len -- one line, so the script text is exactly what runs
+export const LEADERBOARD_READY_SCRIPT = staticRaw`(function(){document.documentElement.classList.add('lb-js');if(window.__lbRows){return;}window.__lbRows=1;document.addEventListener('click',function(e){var t=e.target;if(!t||!t.closest){return;}var tr=t.closest('table.leaderboard tbody tr');if(!tr){return;}var b=tr.querySelector('button.row-more');if(!b||getComputedStyle(b.parentNode).display==='none'){return;}var hit=t.closest('a,button');if(hit&&hit!==b){return;}var open=!tr.classList.contains('open');tr.classList.toggle('open',open);b.setAttribute('aria-expanded',open?'true':'false');});})();`;
 
 /**
  * Two enhancements. A phone row's button (or a tap on the row, links
@@ -802,7 +855,7 @@ export const LEADERBOARD_READY_SCRIPT = staticRaw`document.documentElement.class
  */
 // prettier-ignore
 // eslint-disable-next-line @stylistic/max-len -- one line, so the script text is exactly what runs
-export const LEADERBOARD_SCRIPT = staticRaw`(function(){if(window.__hostLeaderboard){return;}window.__hostLeaderboard=1;document.documentElement.classList.add('lb-js');document.addEventListener('click',function(e){var t=e.target;if(!t||!t.closest){return;}var tr=t.closest('table.leaderboard tbody tr');if(!tr){return;}var b=tr.querySelector('button.row-more');if(!b||getComputedStyle(b.parentNode).display==='none'){return;}var hit=t.closest('a,button');if(hit&&hit!==b){return;}var open=!tr.classList.contains('open');tr.classList.toggle('open',open);b.setAttribute('aria-expanded',open?'true':'false');});Array.prototype.slice.call(document.querySelectorAll('p.table-toggle a[href$="hosts=all"]')).forEach(function(a){var p=a.parentNode;var d=document.createElement('details');d.className=p.className.replace('table-toggle','ui-collapsible all-hosts');var s=document.createElement('summary');var title=document.createElement('span');title.className='ui-collapsible-title';title.textContent=a.textContent.replace(/^\\s*Show a/,'A').trim();s.appendChild(title);var live=document.createElement('p');live.className='sr-only';live.setAttribute('role','status');live.setAttribute('aria-live','polite');var body=document.createElement('div');body.className='ui-collapsible-body';d.appendChild(s);d.appendChild(live);d.appendChild(body);var state=0;function show(cls,text){body.textContent='';var n=document.createElement('p');n.className=cls;n.textContent=text;body.appendChild(n);return n;}function fail(){state=0;live.textContent='The list could not be loaded.';var n=show('note attn','The list could not be loaded. ');var l=document.createElement('a');l.href=a.href;l.textContent='Open the full list';n.appendChild(l);}d.addEventListener('toggle',function(){if(!d.open||state){return;}state=1;live.textContent='Getting the list\u2026';show('muted','Getting the list\u2026');var ctl=window.AbortController?new AbortController():null;var timer=setTimeout(function(){if(ctl){ctl.abort();}},10000);fetch('/host/leaderboard/hosts',{credentials:'same-origin',headers:{Accept:'text/html'},signal:ctl?ctl.signal:undefined}).then(function(r){var type=(r.headers&&r.headers.get('content-type'))||'';if(!r.ok||r.redirected||type.toLowerCase().indexOf('text/html')!==0){throw new Error('unavailable');}return r.text();}).then(function(h){if(h.trim().indexOf('\u003ctable class="stack leaderboard"')!==0){throw new Error('unexpected');}state=2;body.innerHTML=h;live.textContent=body.querySelectorAll('tbody tr').length+' hosts listed';}).catch(fail).then(function(){clearTimeout(timer);});});p.parentNode.replaceChild(d,p);});})();`;
+export const LEADERBOARD_SCRIPT = staticRaw`(function(){if(window.__hostLeaderboard){return;}window.__hostLeaderboard=1;document.documentElement.classList.add('lb-js');if(!window.__lbRows){window.__lbRows=1;document.addEventListener('click',function(e){var t=e.target;if(!t||!t.closest){return;}var tr=t.closest('table.leaderboard tbody tr');if(!tr){return;}var b=tr.querySelector('button.row-more');if(!b||getComputedStyle(b.parentNode).display==='none'){return;}var hit=t.closest('a,button');if(hit&&hit!==b){return;}var open=!tr.classList.contains('open');tr.classList.toggle('open',open);b.setAttribute('aria-expanded',open?'true':'false');});}Array.prototype.slice.call(document.querySelectorAll('p.table-toggle a[href$="hosts=all"]')).forEach(function(a){var p=a.parentNode;var d=document.createElement('details');d.className=p.className.replace('table-toggle','ui-collapsible all-hosts');var s=document.createElement('summary');var title=document.createElement('span');title.className='ui-collapsible-title';title.textContent=a.textContent.replace(/^\\s*Show a/,'A').trim();s.appendChild(title);var live=document.createElement('p');live.className='sr-only';live.setAttribute('role','status');live.setAttribute('aria-live','polite');var body=document.createElement('div');body.className='ui-collapsible-body';d.appendChild(s);d.appendChild(live);d.appendChild(body);var state=0;function show(cls,text){body.textContent='';var n=document.createElement('p');n.className=cls;n.textContent=text;body.appendChild(n);return n;}function fail(){state=0;live.textContent='The list could not be loaded.';var n=show('note attn','The list could not be loaded. ');var l=document.createElement('a');l.href=a.href;l.textContent='Open the full list';n.appendChild(l);}d.addEventListener('toggle',function(){if(!d.open||state){return;}state=1;live.textContent='Getting the list\u2026';show('muted','Getting the list\u2026');var ctl=window.AbortController?new AbortController():null;var timer=setTimeout(function(){if(ctl){ctl.abort();}},10000);fetch('/host/leaderboard/hosts',{credentials:'same-origin',headers:{Accept:'text/html'},signal:ctl?ctl.signal:undefined}).then(function(r){var type=(r.headers&&r.headers.get('content-type'))||'';if(!r.ok||r.redirected||type.toLowerCase().indexOf('text/html')!==0){throw new Error('unavailable');}return r.text();}).then(function(h){if(h.trim().indexOf('\u003ctable class="stack leaderboard"')!==0){throw new Error('unexpected');}state=2;body.innerHTML=h;live.textContent=body.querySelectorAll('tbody tr').length+' hosts listed';}).catch(fail).then(function(){clearTimeout(timer);});});p.parentNode.replaceChild(d,p);});})();`;
 
 function hallOfFameBody(
   data: Ready,
