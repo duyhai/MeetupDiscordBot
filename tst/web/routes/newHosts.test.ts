@@ -12,6 +12,7 @@ import type {
 } from '../../../src/lib/repositories/postgresFeedbackRepository.js';
 import { EventRequest } from '../../../src/lib/repositories/postgresEventRequestRepository.js';
 import { registerAllProtectedRoutes } from '../../../src/web/routes/dashboardPages.js';
+import { HOST_REQUEST_RESULT_MESSAGES } from '../../../src/web/routes/hostRequests.js';
 import {
   NEW_HOSTS_DAYS,
   newHostRows,
@@ -167,6 +168,8 @@ async function setup(
     /** The viewer's own Meetup id; null: none linked. */
     viewerMeetupId?: string | null | Error;
     names?: Map<string, string>;
+    /** The read of this week's answers fails. */
+    newAnswers?: Error;
     /** false: hosting-path is Off. */
     flag?: boolean;
     /** Records the reader hands back whoever was asked for. */
@@ -237,6 +240,12 @@ async function setup(
     return options.viewerMeetupId ?? LEE;
   });
   const hostingPathOn = vi.fn(async () => options.flag ?? true);
+  const newAnswers = vi.fn(async (since: Date) => {
+    if (options.newAnswers instanceof Error) {
+      throw options.newAnswers;
+    }
+    return memory.store.answeredSince(since);
+  });
   const { req } = await makeApp({
     now: () => PAGE_NOW.getTime(),
     protectedRoutes: (r) =>
@@ -250,6 +259,7 @@ async function setup(
           feedback,
           viewerMeetupId,
           hostingPathOn,
+          newAnswers,
         }),
       }),
   });
@@ -272,6 +282,7 @@ async function setup(
     eventRequests,
     viewerMeetupId,
     hostingPathOn,
+    newAnswers,
     asks: memory.rows,
   };
 }
@@ -449,6 +460,7 @@ describe('the New hosts page', () => {
       feedback,
       eventRequests,
       viewerMeetupId,
+      newAnswers,
     } = await setup({ leader });
     for (const path of [PAGE, `${PAGE}?show=not-yet`]) {
       // eslint-disable-next-line no-await-in-loop -- in order
@@ -458,9 +470,14 @@ describe('the New hosts page', () => {
       expect(res.text).not.toMatch(/Sample (Ben|Gil|Cam|Ann|Dee|Fay|Hoa)/);
       expect(res.text).not.toMatch(/noodle|Ran check-in|Not yet|co-hosts said/);
     }
-    [recentEvents, newHosts, feedback, eventRequests, viewerMeetupId].forEach(
-      (read) => expect(read).not.toHaveBeenCalled(),
-    );
+    [
+      recentEvents,
+      newHosts,
+      feedback,
+      eventRequests,
+      viewerMeetupId,
+      newAnswers,
+    ].forEach((read) => expect(read).not.toHaveBeenCalled());
   });
 
   it.each([
@@ -540,6 +557,7 @@ describe('the New hosts page', () => {
         made.feedback,
         made.eventRequests,
         made.viewerMeetupId,
+        made.newAnswers,
       ].forEach((read) => expect(read).not.toHaveBeenCalled());
     },
   );
@@ -553,6 +571,8 @@ describe('the New hosts page', () => {
       expect(textOf(res.text)).toContain(
         'Link your Meetup account to see this page.',
       );
+      // Where: the host site, which is where linking happens.
+      expect(res.text).toMatch(/<a href="\/host"\s*>Host dashboard<\/a/);
       expect(res.text).not.toContain('class="nh-person"');
       expect(res.text).not.toMatch(/Sample (Ben|Gil|Cam|Ann|Dee|Fay|Hoa)/);
       expect(res.text).not.toMatch(/All \(|co-hosts said/);
@@ -562,6 +582,7 @@ describe('the New hosts page', () => {
       made.newHosts,
       made.feedback,
       made.eventRequests,
+      made.newAnswers,
     ].forEach((read) => expect(read).not.toHaveBeenCalled());
   });
 
@@ -593,6 +614,17 @@ describe('the New hosts page', () => {
     const refused = await get(`${PAGE}?result=not-leadership`);
     expect(refused.text).toContain('class="note attn"');
     // The queue's own codes say nothing here.
+    for (const [code, words] of [
+      [
+        'leadership-unavailable',
+        HOST_REQUEST_RESULT_MESSAGES['leadership-unavailable'],
+      ],
+      ['invalid', HOST_REQUEST_RESULT_MESSAGES.invalid],
+    ] as const) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const shown = await get(`${PAGE}?result=${code}`);
+      expect(textOf(shown.text)).toContain(words.slice(0, 30));
+    }
     for (const code of ['published', 'denied', 'resolved', 'nonsense']) {
       // eslint-disable-next-line no-await-in-loop -- in order
       const other = await get(`${PAGE}?result=${code}`);
@@ -675,6 +707,150 @@ describe('the New hosts page', () => {
   });
 });
 
+describe('answered this week, no longer a New host', () => {
+  const TITLE = 'Answered this week, no longer a New host';
+  // Pat co-hosted three events; Sol went on to host alone. Neither is a
+  // New host now, and each got an answer this week.
+  const PAT = '2020';
+  const SOL = '2121';
+  const pat = [
+    event('310', 'Sample ramen run', 4, [PAT, DEE]),
+    event('311', 'Sample park walk', 30, [PAT, FAY]),
+    event('312', 'Sample quiz night', 40, [PAT, HOA]),
+  ];
+  const sol = [
+    event('320', 'Sample potluck', 5, [SOL, HOA]),
+    event('321', 'Sample solo picnic', 2, [SOL]),
+  ];
+  const events = [...EVENTS, ...solo, ...pat, ...sol];
+  const names = new Map([...NAMES, [PAT, 'Sample Pat'], [SOL, 'Sample Sol']]);
+  const feedback = [
+    ...ASKS,
+    answered(PAT, pat[0], DEE, {
+      answer: 'support',
+      answeredAt: ago(1),
+      privateNote: 'Needed the list read out.',
+    }),
+    // Older than a week: not part of "this week".
+    answered(PAT, pat[1], FAY, {
+      answeredAt: ago(20),
+      privateNote: 'Old words.',
+    }),
+    answered(SOL, sol[0], HOA, {
+      answeredAt: ago(3),
+      privateNote: 'Ready to go.',
+    }),
+  ];
+  const sectionOf = (page: string) => {
+    const at = page.indexOf(TITLE);
+    return at === -1 ? undefined : page.slice(at);
+  };
+
+  it("lists them under the New hosts, with this week's answers and no Ask button", async () => {
+    const { get } = await setup({ events, names, feedback });
+    const res = await get(PAGE);
+    expect(res.status).toBe(200);
+    // The list itself and its counts are unchanged.
+    expect(textOf(res.text)).toContain('All (4)');
+    const section = sectionOf(res.text) ?? '';
+    expect(section).not.toBe('');
+    expect(res.text.indexOf(TITLE)).toBeGreaterThan(
+      res.text.indexOf('Sample Ann</bdi>'),
+    );
+    expect(section.match(/class="nh-person"/g)).toHaveLength(2);
+    const text = textOf(`<main>${section}`);
+    expect(text).toContain('Sample Pat');
+    expect(text).toContain('Sample ramen run');
+    expect(text).toContain('With some support Sample Dee');
+    expect(text).toContain('Needed the list read out.');
+    expect(text).toContain('Sample Sol');
+    expect(text).toContain('Ready to go.');
+    // Only this week's answers, and nobody is chased.
+    expect(text).not.toContain('Old words.');
+    expect(text).not.toContain('Sample park walk');
+    expect(section).not.toContain('<form');
+    expect(text).not.toMatch(/Ask for feedback|Ask again|Not asked/);
+    // The New hosts above are not repeated.
+    expect(text).not.toContain('Sample Ben');
+  });
+
+  it('is only on the whole list, not under a filter', async () => {
+    const { get } = await setup({ events, names, feedback });
+    for (const show of ['not-yet', 'no-answer']) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      expect((await get(`${PAGE}?show=${show}`)).text).not.toContain(TITLE);
+    }
+  });
+
+  it('is absent when nobody belongs in it', async () => {
+    const { get } = await setup();
+    expect((await get(PAGE)).text).not.toContain(TITLE);
+  });
+
+  it('never shows an answer about the viewer, or one the viewer gave', async () => {
+    const about = await setup({ events, names, feedback, viewerMeetupId: PAT });
+    const first = sectionOf((await about.get(PAGE)).text) ?? '';
+    expect(first).toContain('Sample Sol');
+    expect(first).not.toContain('Sample Pat');
+    expect(first).not.toContain('Needed the list read out.');
+    const spied = vi.spyOn(await about.feedback(), 'about');
+    await about.get(PAGE);
+    spied.mock.calls.forEach(([ids]) => expect(ids).not.toContain(PAT));
+
+    // Dee gave the answer about Pat: Dee does not read it back here.
+    const gave = await setup({ events, names, feedback, viewerMeetupId: DEE });
+    const second = sectionOf((await gave.get(PAGE)).text) ?? '';
+    expect(second).toContain('Sample Sol');
+    expect(second).not.toContain('Sample Pat');
+    expect(second).not.toContain('Needed the list read out.');
+  });
+
+  it("keeps the viewer's own answer out even when someone else answered too", async () => {
+    const { get } = await setup({
+      events,
+      names,
+      feedback: [
+        ...feedback,
+        answered(PAT, pat[0], FAY, {
+          answeredAt: ago(2),
+          privateNote: 'Fine by me.',
+        }),
+      ],
+      viewerMeetupId: DEE,
+    });
+    const section = sectionOf((await get(PAGE)).text) ?? '';
+    expect(section).toContain('Sample Pat');
+    expect(section).toContain('Fine by me.');
+    expect(section).not.toContain('Needed the list read out.');
+  });
+
+  it("says feedback can't be read when this week's answers can't be", async () => {
+    const { get } = await setup({
+      events,
+      names,
+      feedback,
+      newAnswers: new Error('db down'),
+    });
+    const res = await get(PAGE);
+    expect(res.status).toBe(200);
+    expect(res.text.match(/class="nh-person"/g)).toHaveLength(4);
+    const section = sectionOf(res.text) ?? '';
+    expect(section).toContain("Feedback can't be read right now.");
+    expect(section).not.toContain('Sample Pat');
+  });
+
+  it('shows what Home counts: every answer of the week is on the page', async () => {
+    const { get, newAnswers } = await setup({ events, names, feedback });
+    const week = await newAnswers(ago(7));
+    const page = (await get(PAGE)).text;
+    // Ben (two), Pat and Sol; each person Home would name is on the page.
+    expect(week).toHaveLength(4);
+    for (const id of new Set(week.map((a) => a.aboutId))) {
+      expect(page).toContain(`${names.get(id) ?? ''}</bdi>`);
+    }
+  });
+});
+
 describe('asking from the New hosts page', () => {
   it('comes back to the page with what happened', async () => {
     const { get, post, asks } = await setup();
@@ -727,5 +903,30 @@ describe('asking from the New hosts page', () => {
     });
     expect(res.headers.location).toBe(`${PAGE}?result=not-leadership`);
     expect(asks.find((a) => a.aboutId === CAM)?.askedAgain).toBe(0);
+  });
+});
+
+describe('asking with no linked Meetup account', () => {
+  it('asks nobody, and says to link the account', async () => {
+    const { post, get, asks } = await setup({ viewerMeetupId: null });
+    for (const from of ['new-hosts', undefined]) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const res = await post(ASK, {
+        event: tea.eventId,
+        about: CAM,
+        asked: DEE,
+        ...(from === undefined ? {} : { from }),
+      });
+      expect(res.status).toBe(303);
+      expect(res.headers.location).toMatch(/\?result=feedback-unlinked$/);
+    }
+    expect(asks.find((a) => a.aboutId === CAM)?.askedAgain).toBe(0);
+    expect(HOST_REQUEST_RESULT_MESSAGES['feedback-unlinked']).toBe(
+      'Nobody was asked. Link your Meetup account first.',
+    );
+    const queue = await get(
+      '/dashboard/hosts/requests?result=feedback-unlinked',
+    );
+    expect(queue.text).toContain('Link your Meetup account first.');
   });
 });

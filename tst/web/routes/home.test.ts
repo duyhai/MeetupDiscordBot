@@ -1053,20 +1053,21 @@ describe('new answers about co-hosts, for leadership', () => {
     expect(gave.out).not.toContain('Sample Ben');
   });
 
-  it('is asked for with the signed-in staff member and their session roles', async () => {
-    const homeReports = vi.fn(
-      async (_viewer?: Parameters<typeof renderHomeReports>[1]) =>
-        renderHomeReports(deps()),
-    );
+  it.each([
+    ['a leadership session', ['leadership' as const], true],
+    ['a moderator session', ['moderator' as const], false],
+  ])('through the router, %s gets the card: %s', async (_who, roles, shown) => {
+    const made = leaderDeps({ asks: [answer('4242', '900', ago(1))] });
     const { req } = await makeApp({
       now: () => PAGE_NOW.getTime(),
-      homeReports,
+      staffRoles: async () => [...roles],
+      homeReports: (viewer) => renderHomeReports(deps(made), viewer),
     });
     const cookie = await signIn(req);
-    await req.get('/dashboard/').set('Cookie', cookie);
-    expect(homeReports).toHaveBeenCalledTimes(1);
-    const viewer = homeReports.mock.calls[0][0];
-    expect(viewer?.userId).toMatch(/^\d{17,20}$/);
-    expect(viewer).toHaveProperty('staffRoles');
+    const res = await req.get('/dashboard/').set('Cookie', cookie);
+    expect(res.status).toBe(200);
+    expect(res.text.includes('1 new answer about a co-host')).toBe(shown);
+    expect(res.text.includes('Needs you')).toBe(shown);
+    expect(made.isLeadership).toHaveBeenCalledTimes(shown ? 1 : 0);
   });
 });

@@ -125,16 +125,18 @@ export function memoryFeedbackStore(
       a.version += 1;
       return 'saved';
     },
-    answeredSince: async (since) =>
-      rows
-        .filter(
-          (a) =>
-            a.answeredAt !== null && a.answeredAt.getTime() > since.getTime(),
-        )
-        .sort(
-          (x, y) =>
-            (y.answeredAt?.getTime() ?? 0) - (x.answeredAt?.getTime() ?? 0),
-        ),
+    answeredSince: async (since) => {
+      const found: { aboutId: string; askedId: string; answeredAt: Date }[] =
+        [];
+      rows.forEach(({ aboutId, askedId, answeredAt }) => {
+        if (answeredAt !== null && answeredAt.getTime() > since.getTime()) {
+          found.push({ aboutId, askedId, answeredAt });
+        }
+      });
+      return found.sort(
+        (x, y) => y.answeredAt.getTime() - x.answeredAt.getTime(),
+      );
+    },
     about: async (memberIds) =>
       rows
         .filter((a) => memberIds.includes(a.aboutId))

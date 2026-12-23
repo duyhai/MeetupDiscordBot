@@ -19,9 +19,13 @@ import {
   dashboardPath,
 } from '../../lib/reports/dashboardPaths.js';
 import type { EventRequest } from '../../lib/repositories/postgresEventRequestRepository.js';
-import type { FeedbackAsk } from '../../lib/repositories/postgresFeedbackRepository.js';
+import type {
+  FeedbackAsk,
+  RecentAnswer,
+} from '../../lib/repositories/postgresFeedbackRepository.js';
 import { dashboardLocals } from '../dashboardRouter.js';
 import { SafeHtml, html, localUrl } from '../html.js';
+import { HOST_BASE } from '../host/hostSession.js';
 import { memberLink } from '../links.js';
 import { dashboardPage, notFound, pacificDate } from '../pageKit.js';
 import { queueRequestTarget } from '../requestLink.js';
@@ -44,10 +48,11 @@ export interface NewHostsDeps {
    */
   recentEvents?: (since: Date) => Promise<HostedWith[]>;
   /**
-   * Every answer given after a date, for staff Home's count. Rejects when
+   * Who answered about whom after a date, without what was said: staff
+   * Home's count, and who this page lists as answered this week. Rejects when
    * Postgres cannot answer. Absent in tests without it.
    */
-  newAnswers?: (since: Date) => Promise<FeedbackAsk[]>;
+  newAnswers?: (since: Date) => Promise<RecentAnswer[]>;
   /** Names by Meetup id, for staff Home's row. Rejects when unreadable. */
   memberNames?: () => Promise<Map<string, string>>;
 }
@@ -182,6 +187,70 @@ export async function readNewHosts(
   }
 }
 
+/** As long as staff Home calls an answer new (home.ts NEW_ANSWER_DAYS). */
+export const ANSWERED_DAYS = 7;
+
+type AnsweredRead =
+  | { kind: 'unavailable' }
+  | { kind: 'ok'; people: { memberId: string; asks: FeedbackAsk[] }[] };
+
+/**
+ * People with an answer in the last ANSWERED_DAYS who are not on the list
+ * (they have since hosted alone, or reached the hosted count): so every
+ * answer staff Home counts can be read here. Never the viewer, as the one
+ * asked about or the one who answered. Only for a leader. Never rejects.
+ */
+async function answeredThisWeek(
+  deps: Pick<DashboardPageDeps, 'newAnswers' | 'feedback'>,
+  viewerMeetupId: string,
+  listed: ReadonlySet<string>,
+  now: Date,
+): Promise<AnsweredRead> {
+  if (!deps.newAnswers || !deps.feedback) {
+    return { kind: 'ok', people: [] };
+  }
+  const since = now.getTime() - ANSWERED_DAYS * DAY_MS;
+  try {
+    const ids = [
+      ...new Set(
+        (await deps.newAnswers(new Date(since)))
+          .filter(
+            (answer) =>
+              answer.aboutId !== viewerMeetupId &&
+              answer.askedId !== viewerMeetupId &&
+              !listed.has(answer.aboutId),
+          )
+          .map((answer) => answer.aboutId),
+      ),
+    ];
+    if (ids.length === 0) {
+      return { kind: 'ok', people: [] };
+    }
+    const asks = (await (await deps.feedback()).about(ids)).filter(
+      (ask) =>
+        ask.answer !== null &&
+        ask.answeredAt !== null &&
+        ask.answeredAt.getTime() > since &&
+        ask.aboutId !== viewerMeetupId &&
+        ask.askedId !== viewerMeetupId,
+    );
+    return {
+      kind: 'ok',
+      people: ids
+        .map((memberId) => ({
+          memberId,
+          asks: asks.filter((ask) => ask.aboutId === memberId),
+        }))
+        .filter((person) => person.asks.length > 0),
+    };
+  } catch (error: unknown) {
+    logger.warn(
+      `This week's answers read failed: ${error instanceof Error ? error.name : 'Error'}`,
+    );
+    return { kind: 'unavailable' };
+  }
+}
+
 /** The `?result=` codes the Ask buttons on this page can come back with. */
 function pageNotice(code: unknown): SafeHtml | '' {
   return typeof code === 'string' &&
@@ -257,26 +326,31 @@ function filterChips(
   </nav>`;
 }
 
+function requestLine(
+  memberId: string,
+  /** Each host's oldest waiting request; undefined: the requests were not read. */
+  waiting: Map<string, string> | undefined,
+): SafeHtml | '' {
+  if (waiting === undefined) {
+    return '';
+  }
+  const requestId = waiting.get(memberId);
+  return requestId === undefined
+    ? html`<span class="muted">No request waiting</span>`
+    : html`<a href="${localUrl(queueRequestTarget(requestId))}"
+        >See their request</a
+      >`;
+}
+
 function personCard(
   row: NewHostRow,
   read: Extract<NewHostsRead, { kind: 'ok' }>,
-  /** Each host's oldest waiting request; undefined: the requests were not read. */
   waiting: Map<string, string> | undefined,
   csrf: string,
   now: Date,
 ): SafeHtml {
   const record = read.found.records.get(row.memberId);
   const count = record?.hosted.length ?? 0;
-  let request: SafeHtml | '' = '';
-  if (waiting !== undefined) {
-    const requestId = waiting.get(row.memberId);
-    request =
-      requestId === undefined
-        ? html`<span class="muted">No request waiting</span>`
-        : html`<a href="${localUrl(queueRequestTarget(requestId))}"
-            >See their request</a
-          >`;
-  }
   return html`<div class="nh-person">
     <div class="nh-head">
       <div>
@@ -290,7 +364,7 @@ function personCard(
           >Co-hosted ${count} ${count === 1 ? 'event' : 'events'}</span
         >
       </div>
-      ${request}
+      ${requestLine(row.memberId, waiting)}
     </div>
     ${newHostBox(
       row.memberId,
@@ -303,6 +377,41 @@ function personCard(
         now,
         returnTo: 'new-hosts',
       },
+      { bare: true },
+    )}
+  </div>`;
+}
+
+/**
+ * Someone no longer a New host, with this week's answers about them. No
+ * hosting record is passed, so the box lists only what was answered and
+ * offers no Ask button.
+ */
+function answeredCard(
+  person: { memberId: string; asks: FeedbackAsk[] },
+  names: NewHosts['names'],
+  waiting: Map<string, string> | undefined,
+  csrf: string,
+  now: Date,
+): SafeHtml {
+  return html`<div class="nh-person">
+    <div class="nh-head">
+      <div>
+        <strong
+          >${memberLink({
+            id: person.memberId,
+            name: names.get(person.memberId) ?? 'A member',
+          })}</strong
+        >
+      </div>
+      ${requestLine(person.memberId, waiting)}
+    </div>
+    ${newHostBox(
+      person.memberId,
+      undefined,
+      names,
+      undefined,
+      { asks: person.asks, csrf, now },
       { bare: true },
     )}
   </div>`;
@@ -332,6 +441,7 @@ export function registerNewHostRoutes(
     | 'feedback'
     | 'viewerMeetupId'
     | 'hostingPathOn'
+    | 'newAnswers'
   >,
 ): void {
   router.get(DASHBOARD_PATHS.newHosts, (async (req, res) => {
@@ -368,7 +478,11 @@ export function registerNewHostRoutes(
           title: 'New hosts',
           body: html`<div class="card">
             <h1>New hosts</h1>
-            <p class="note">Link your Meetup account to see this page.</p>
+            <p class="note">
+              Link your Meetup account to see this page. Sign in to the
+              <a href="${localUrl(HOST_BASE)}">Host dashboard</a> with Meetup
+              and link your Discord account there.
+            </p>
           </div>`,
         });
         return;
@@ -418,6 +532,31 @@ export function registerNewHostRoutes(
       selected === undefined
         ? read.rows
         : read.rows.filter((row) => matches(row, selected));
+    // Only on the whole list, and only where the answers could be read
+    // (the note above the list already says when they could not).
+    const { names } = read.found;
+    let answeredSection: SafeHtml | '' = '';
+    if (selected === undefined && read.feedbackRead) {
+      const answered = await answeredThisWeek(
+        deps,
+        viewerMeetupId,
+        new Set(read.rows.map((row) => row.memberId)),
+        now,
+      );
+      if (answered.kind === 'unavailable') {
+        answeredSection = html`<div class="card">
+          <h2>Answered this week, no longer a New host</h2>
+          <p class="note">Feedback can't be read right now.</p>
+        </div>`;
+      } else if (answered.people.length > 0) {
+        answeredSection = html`<div class="card">
+          <h2>Answered this week, no longer a New host</h2>
+          ${answered.people.map((person) =>
+            answeredCard(person, names, waiting, session.csrfToken, now),
+          )}
+        </div>`;
+      }
+    }
     let list: SafeHtml;
     if (read.rows.length === 0) {
       list = html`<p class="muted">
@@ -453,7 +592,8 @@ export function registerNewHostRoutes(
               : html`<p class="note">Feedback can't be read right now.</p>`
           }
           ${list}
-        </div>`,
+        </div>
+        ${answeredSection}`,
     });
   }) as RequestHandler);
 }

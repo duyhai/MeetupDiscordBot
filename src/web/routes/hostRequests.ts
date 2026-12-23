@@ -160,6 +160,7 @@ export const HOST_REQUEST_RESULT_MESSAGES = {
   'feedback-not-new': 'Nobody was asked. They are no longer a New host.',
   'feedback-too-old': `Nobody was asked. That event was ${ASK_WITHIN_DAYS} days ago or more.`,
   'feedback-over': `Nobody was asked again. That event was ${ASK_AGAIN_UNTIL_DAYS} days ago or more.`,
+  'feedback-unlinked': 'Nobody was asked. Link your Meetup account first.',
   'feedback-own':
     'Nobody was asked. You cannot ask for feedback about yourself.',
   'feedback-failed':
@@ -1081,7 +1082,14 @@ export function registerHostRequestRoutes(
     }
     // Nobody asks about themselves. Before anything about them is read.
     try {
-      if ((await deps.viewerMeetupId?.(session.userId)) === aboutId) {
+      const own = await deps.viewerMeetupId?.(session.userId);
+      // With no Meetup id of their own they cannot be told apart from the
+      // person asked about: nobody is asked.
+      if (deps.viewerMeetupId && own === undefined) {
+        back(res, 'feedback-unlinked');
+        return;
+      }
+      if (own === aboutId) {
         back(res, 'feedback-own');
         return;
       }
