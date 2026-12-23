@@ -90,6 +90,11 @@ export interface HostPageDeps {
     hosting: HostEvent[],
     query: unknown,
   ) => Promise<CohostHome | undefined>;
+  /**
+   * What is asked of this person about a co-host, first on Home; '' with
+   * nothing to show. Never rejects.
+   */
+  feedback?: (res: Response, query: unknown) => Promise<SafeHtml | ''>;
   /** A member's hosting path card; '' when the feature is hidden from them. */
   pathCard?: (res: Response) => Promise<SafeHtml | ''>;
   /**
@@ -231,6 +236,8 @@ function homeBody(
     tooLate?: { eventId: string; offer: Recreatable | undefined };
     now?: Date;
     cohost?: CohostHome;
+    /** Shown first. */
+    needsYou?: SafeHtml | '';
   } = {},
 ): SafeHtml {
   const { linkResult, announcements } = extra;
@@ -316,7 +323,8 @@ function homeBody(
           : ''
       }`;
   });
-  return html`<div class="card">
+  return html`${extra.needsYou ?? ''}
+    <div class="card">
       <h1>Hi, ${memberText(session.username)}</h1>
       ${notice} ${linkNudge}
       <div class="actions">
@@ -412,6 +420,7 @@ function memberBody(
   linkResult: HostLinkResult | undefined,
   path: SafeHtml | '',
   cohost: CohostHome | undefined,
+  needsYou: SafeHtml | '',
 ): SafeHtml {
   const refresh =
     session.via === 'meetup'
@@ -426,7 +435,8 @@ function memberBody(
           </form>
         </div>`
       : html`<p class="muted">Your Meetup account is linked to Discord.</p>`;
-  return html`<div class="card">
+  return html`${needsYou}
+    <div class="card">
       <h1>Hi, ${memberText(session.username)}</h1>
       ${linkResult ? linkNotice(linkResult) : ''}
       <p>
@@ -1427,6 +1437,7 @@ export function registerHostPages(
           linkResultOf(req.query.link),
           (await deps.pathCard?.(res)) ?? '',
           await deps.cohost?.(res, [], req.query),
+          (await deps.feedback?.(res, req.query)) ?? '',
         ),
       });
       return;
@@ -1497,6 +1508,7 @@ export function registerHostPages(
         now: deps.events.now(),
         cohost: await deps.cohost?.(res, upcoming, req.query),
         feeLine: await deps.fees?.(res, upcoming),
+        needsYou: (await deps.feedback?.(res, req.query)) ?? '',
       }),
     });
   }) as RequestHandler);

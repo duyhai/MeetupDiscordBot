@@ -17,12 +17,16 @@ import {
 import { startFeePurge } from './lib/fees/feePurge.js';
 import { startAnnounceScheduler } from './lib/hosts/announceTick.js';
 import { PostgresEventFeeRepository } from './lib/repositories/postgresEventFeeRepository.js';
+import { startFeedbackScheduler } from './lib/hostingPath/feedbackTick.js';
 import { startReportBuildScheduler } from './lib/reports/buildJob.js';
 import {
   productionBackfillDeps,
   startWrappedBackfillScheduler,
 } from './lib/wrapped/backfill.js';
-import { productionAnnounceTickDeps } from './web/host/hostServices.js';
+import {
+  productionAnnounceTickDeps,
+  productionFeedbackTickDeps,
+} from './web/host/hostServices.js';
 import { setDashboardClient } from './web/dashboardDeps.js';
 import { setHostClient } from './web/host/hostDeps.js';
 
@@ -72,6 +76,9 @@ client.once('clientReady', async () => {
   startEventAuditScheduler(client);
   startAnnounceScheduler(client, () =>
     productionAnnounceTickDeps(() => client),
+  );
+  startFeedbackScheduler(client, () =>
+    productionFeedbackTickDeps(() => client),
   );
   startWrappedBackfillScheduler(client, () =>
     productionBackfillDeps(() => client),
