@@ -96,10 +96,18 @@ function hostNav(
 }
 
 /** The pages a host can reach that are not on the bar, as account-menu links. */
-function menuPages(role: HostRole, showPath: boolean) {
+function menuPages(
+  role: HostRole,
+  showPath: boolean,
+  current: HostNavKey | undefined,
+) {
   return shownTo(role, showPath)
     .filter((item) => offNav(item, role))
-    .map((item) => ({ href: localUrl(item.path), label: item.label }));
+    .map((item) => ({
+      href: localUrl(item.path),
+      label: item.label,
+      current: item.key === current,
+    }));
 }
 
 /**
@@ -157,7 +165,7 @@ export function hostLayout({
         username: user.username,
         badges: hostBadges(user),
         links: [
-          ...menuPages(role, showPath),
+          ...menuPages(role, showPath, current),
           ...leadershipLink(user.staffRoles),
         ],
         logoutAction: localUrl(`${HOST_BASE}/logout`),
