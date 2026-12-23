@@ -123,6 +123,10 @@ describe('a linked member who is not a host', () => {
       '/',
       '/path',
       '/path/cohost',
+      '/path/cohost/volunteer',
+      '/path/cohost/request',
+      '/path/cohost/withdraw',
+      '/path/cohost/comment',
       '/path/guide',
       '/path/quiz',
       '/path/quiz/results',
@@ -267,11 +271,13 @@ describe('the member gate against the real route table', () => {
         'GET /history',
         'GET /path',
         'GET /path/cohost',
+        'GET /path/cohost/request',
         'GET /path/guide',
         'GET /path/quiz',
         'GET /path/quiz/results',
         'GET /requests/:id',
         'GET /wrapped',
+        'POST /cohost/decline',
         'POST /create',
         'POST /events/:eventId/announce',
         'POST /events/:eventId/announce/cancel',
@@ -279,6 +285,9 @@ describe('the member gate against the real route table', () => {
         'POST /events/:eventId/recreate',
         'POST /link/discord',
         'POST /logout',
+        'POST /path/cohost/comment',
+        'POST /path/cohost/volunteer',
+        'POST /path/cohost/withdraw',
         'POST /path/quiz',
         'POST /verify/finish',
       ].sort(),
@@ -299,7 +308,7 @@ describe('the member gate against the real route table', () => {
         }),
     );
     expect(statuses).toEqual(statuses.map((s) => s.replace(/\d+$/, '403')));
-    expect(statuses).toHaveLength(11);
+    expect(statuses).toHaveLength(12);
   });
 });
 

@@ -10,7 +10,7 @@ import { PostgresSnapshotRepository } from '../../lib/repositories/postgresSnaps
 import { PostgresWrappedBackfillRepository } from '../../lib/repositories/postgresWrappedBackfillRepository.js';
 import { PostgresWrappedEntryRepository } from '../../lib/repositories/postgresWrappedEntryRepository.js';
 
-import { APP_ORIGINS } from '../../constants.js';
+import { APP_ORIGINS, SERVER_ROLES } from '../../constants.js';
 import { exchangeMeetupCode } from '../../lib/client/oauth/providers.js';
 import { resolveHost } from '../../lib/hosts/eligibility.js';
 import {
@@ -41,6 +41,7 @@ import {
   hostRedirectUri,
 } from '../discordOAuth.js';
 import { html } from '../html.js';
+import { discordRoleCheck } from '../roleGate.js';
 import { timedCacheFactory } from '../timedCache.js';
 import { hostLayout } from './hostLayout.js';
 import { registerHostPages } from './hostPages.js';
@@ -207,6 +208,10 @@ export function cohostPageDeps(events: HostEventsDeps): CohostPageDeps {
     hostedCounts: async (memberIds) =>
       hostedCounts(await PostgresSnapshotRepository.instance(), memberIds),
     attended: attendedFromSnapshot,
+    isLeadership: discordRoleCheck(
+      () => discordClient,
+      SERVER_ROLES.leadership,
+    ),
     now: events.now,
   };
 }

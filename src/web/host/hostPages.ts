@@ -312,7 +312,7 @@ function homeBody(
         >
       </div>
     </div>
-    ${requestsCard(requests)}
+    ${requestsCard(requests)}${extra.cohost?.cards ?? ''}
     <div class="card">
       <h2>Events you're hosting</h2>
       ${announceNotice(extra.announceResult)}${extra.cohost?.notice ?? ''}
@@ -392,6 +392,7 @@ function memberBody(
   session: HostSession,
   linkResult: HostLinkResult | undefined,
   path: SafeHtml | '',
+  cohost: CohostHome | undefined,
 ): SafeHtml {
   const refresh =
     session.via === 'meetup'
@@ -418,7 +419,7 @@ function memberBody(
       </div>
       ${refresh}
     </div>
-    ${path}`;
+    ${path}${cohost?.cards ?? ''}`;
 }
 
 /** The title link and any holiday badges the title names. */
@@ -1406,6 +1407,7 @@ export function registerHostPages(
           session,
           linkResultOf(req.query.link),
           (await deps.pathCard?.(res)) ?? '',
+          await deps.cohost?.(res, [], req.query),
         ),
       });
       return;

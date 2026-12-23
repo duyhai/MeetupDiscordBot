@@ -1,11 +1,17 @@
 import { vi } from 'vitest';
 
 import type { VolunteerFacts } from '../../../src/lib/hostingPath/cohostRules.js';
-import type { HostResolution } from '../../../src/lib/hosts/eligibility.js';
+import type {
+  HostResolution,
+  StaffRole,
+} from '../../../src/lib/hosts/eligibility.js';
 import type { HostEvent } from '../../../src/lib/hosts/hostEvents.js';
 import type {
+  CohostComment,
   CohostRequest,
   Opening,
+  PostgresCohostRepository,
+  VolunteerOutcome,
 } from '../../../src/lib/repositories/postgresCohostRepository.js';
 import {
   CohostPageDeps,
@@ -36,13 +42,14 @@ export const MEMBER: HostResolution = {
   discordUserId: DISCORD_USER.id,
   staffRoles: [],
 };
-export const HOST_ME: HostResolution = {
+export const hostWith = (staffRoles: StaffRole[]): HostResolution => ({
   kind: 'host',
   meetupMemberId: ME,
   discordUserId: DISCORD_USER.id,
   tier: 'regular',
-  staffRoles: [],
-};
+  staffRoles,
+});
+export const HOST_ME = hostWith([]);
 
 export const event = (over: Partial<HostEvent> = {}): HostEvent => ({
   id: '1',
@@ -83,7 +90,8 @@ export function memoryCohostStore(
   requests: CohostRequest[] = [],
 ) {
   const open = new Map(openings.map((o) => [o.eventId, o]));
-  const rows = [...requests];
+  const rows = requests.map((r) => ({ ...r }));
+  const thread: (CohostComment & { requestId: string })[] = [];
   const store = {
     openings: vi.fn(
       async (ids: string[]) =>
@@ -99,11 +107,72 @@ export function memoryCohostStore(
         return 'saved' as const;
       },
     ),
+    volunteer: vi.fn(
+      async (
+        input: Parameters<PostgresCohostRepository['volunteer']>[0],
+      ): Promise<VolunteerOutcome> => {
+        const request = cohostRequest({
+          id: String(100 + rows.length),
+          eventId: input.eventId,
+          meetupMemberId: input.memberId,
+          memberName: input.memberName,
+          note: input.note,
+        });
+        rows.push(request);
+        return { code: 'created', request };
+      },
+    ),
+    get: vi.fn(async (id: string) => rows.find((r) => r.id === id)),
+    forMember: vi.fn(async (id: string) =>
+      rows.filter((r) => r.meetupMemberId === id).reverse(),
+    ),
     forEvents: vi.fn(async (ids: string[]) =>
       rows.filter((r) => ids.includes(r.eventId)),
     ),
+    close: vi.fn(
+      async (
+        id: string,
+        version: number,
+        to: 'declined' | 'withdrawn',
+        actor: string,
+        note: string | null,
+      ) => {
+        const row = rows.find((r) => r.id === id);
+        if (row?.status !== 'pending' || row.version !== version) {
+          return undefined;
+        }
+        return Object.assign(row, {
+          status: to,
+          decisionNote: note,
+          decidedBy: to === 'declined' ? actor : null,
+          version: version + 1,
+        });
+      },
+    ),
+    addComment: vi.fn(
+      async (
+        requestId: string,
+        authorId: string,
+        authorName: string,
+        body: string,
+      ) => {
+        const row = {
+          id: String(thread.length + 1),
+          requestId,
+          authorId,
+          authorName,
+          body,
+          createdAt: NOW,
+        };
+        thread.push(row);
+        return row;
+      },
+    ),
+    comments: vi.fn(async (id: string) =>
+      thread.filter((c) => c.requestId === id),
+    ),
   };
-  return { store, rows, open };
+  return { store, rows, thread, open };
 }
 
 export const READY: Omit<VolunteerFacts, 'isHost'> = {
@@ -139,6 +208,7 @@ export async function cohostApp(
     facts: async (_id, isHost) => ({ ...READY, isHost, ...options.facts }),
     hostedCounts: async (ids) => new Map(ids.map((id) => [id, 6])),
     attended: async () => 11,
+    isLeadership: async () => false,
     now: () => NOW,
     deadlineMs: 50,
     ...options.deps,
