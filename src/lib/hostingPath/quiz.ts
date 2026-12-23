@@ -3,18 +3,16 @@ export const QUIZ_VERSION = 1;
 
 export interface QuizAnswer {
   text: string;
-  /** Shown after a failed try, to someone who chose this answer. */
+  /** Shown after a failed try, to someone who chose this answer; the correct one's also after a pass. */
   message: string;
 }
 
 export interface QuizQuestion {
   /** The form field's name. */
   id: string;
-  /** Names the question's tip in the list shown after passing. */
-  topic: string;
   text: string;
   answers: readonly QuizAnswer[];
-  /** The index of the correct one in `answers`. Never sent to the page. */
+  /** The index of the correct one in `answers`. The quiz never marks it; the results page shows it after a pass. */
   correct: number;
 }
 
@@ -45,7 +43,6 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
     questions: [
       {
         id: 'full-event',
-        topic: 'Full event',
         text: 'Your event is full and a friend asks you to raise the limit for them. What do you do?',
         answers: [
           {
@@ -70,7 +67,6 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
       },
       {
         id: 'uncomfortable',
-        topic: 'Someone making others uncomfortable',
         text: 'Someone at your event is making others uncomfortable. What do you do?',
         answers: [
           {
@@ -107,7 +103,6 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
     questions: [
       {
         id: 'how-far-ahead',
-        topic: 'Suggesting an event a week ahead',
         text: 'How far ahead should you suggest an event?',
         answers: [
           {
@@ -130,7 +125,6 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
       },
       {
         id: 'first-event',
-        topic: 'First event',
         text: 'What makes a good first event?',
         answers: [
           {
@@ -165,7 +159,6 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
     questions: [
       {
         id: 'standing-alone',
-        topic: 'Someone new standing alone',
         text: 'Someone new is standing alone. What do you do?',
         answers: [
           {
@@ -188,7 +181,6 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
       },
       {
         id: 'close-friends',
-        topic: 'Close friends at your event',
         text: 'Half the people there are your close friends. What should you avoid?',
         answers: [
           {
@@ -225,7 +217,6 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
     questions: [
       {
         id: 'who-pays',
-        topic: 'Money',
         text: 'You paid for tickets upfront and people back out. Who covers the loss?',
         answers: [
           {
@@ -249,7 +240,6 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
       },
       {
         id: 'cancelling',
-        topic: 'Canceling',
         text: 'You have to cancel. What do you do on Meetup?',
         answers: [
           {
@@ -277,10 +267,6 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
 export const QUIZ_QUESTIONS: readonly QuizQuestion[] = GUIDE_SECTIONS.flatMap(
   (section) => section.questions,
 );
-
-/** The correct answer's message without its "Right. ", to read on its own. */
-export const rightTip = ({ answers, correct }: QuizQuestion): string =>
-  answers[correct].message.replace(/^Right\. /, '');
 
 /** The chosen answer's index, or undefined when it is not one of the answers. */
 export function chosenAnswer(

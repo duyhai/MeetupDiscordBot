@@ -126,6 +126,7 @@ export const MEMBER_PATHS: readonly string[] = [
   '/path',
   '/path/guide',
   '/path/quiz',
+  '/path/quiz/results',
   '/wrapped',
   '/link/discord',
   '/verify/finish',

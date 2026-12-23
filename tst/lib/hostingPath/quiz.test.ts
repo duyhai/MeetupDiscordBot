@@ -4,7 +4,6 @@ import {
   GUIDE_SECTIONS,
   QUIZ_QUESTIONS,
   gradeQuiz,
-  rightTip,
 } from '../../../src/lib/hostingPath/quiz.js';
 
 const right = () =>
@@ -25,12 +24,11 @@ describe('the guide and its questions', () => {
     }
   });
 
-  it('every question has 3 different answers, a valid correct one and a topic', () => {
+  it('every question has 3 different answers and a valid correct one', () => {
     for (const { questions } of GUIDE_SECTIONS) {
       for (const q of questions) {
         expect(new Set(q.answers.map((a) => a.text)).size, q.id).toBe(3);
         expect(q.answers[q.correct], q.id).toBeTruthy();
-        expect(q.topic, q.id).toBeTruthy();
       }
     }
   });
@@ -123,23 +121,109 @@ describe('the guide and its questions', () => {
     expect(new Set(all).size).toBe(24);
   });
 
-  it('messages sit with the answer they are about', () => {
-    const messageFor = (text: string) =>
-      QUIZ_QUESTIONS.flatMap((q) => [...q.answers]).find((a) => a.text === text)
-        ?.message;
-    expect(messageFor('Tell them to just show up')).toContain(
-      'may be removed from the group',
-    );
-    expect(messageFor('The day before')).toContain('too late');
-    expect(messageFor('At least three months')).toContain('that long');
-    expect(messageFor('The leadership team')).toContain('leadership team');
-    expect(messageFor('Delete the event')).toContain('If you delete it');
-  });
-
-  it('rightTip is the correct answer\'s message without "Right. "', () => {
-    expect(rightTip(QUIZ_QUESTIONS[0])).toBe(
-      "Waitlists move fast, especially close to the event, so it's worth joining.",
-    );
+  // The approved wording: each answer, then its message.
+  it('every answer keeps its approved message', () => {
+    expect(
+      QUIZ_QUESTIONS.flatMap((q) => q.answers.map((a) => [a.text, a.message])),
+    ).toEqual([
+      [
+        'Raise the limit by one',
+        "Not quite. The limit helps you plan, and raising it for a friend isn't fair to people already waiting. " +
+          'Point them to the waitlist.',
+      ],
+      [
+        'Point them to the waitlist',
+        "Right. Waitlists move fast, especially close to the event, so it's worth joining.",
+      ],
+      [
+        'Tell them to just show up',
+        'Not quite. Anyone who comes without being on the Going list may be removed from the group right away. Point them to the waitlist.',
+      ],
+      [
+        'Ignore it unless it happens twice',
+        "Not quite. Don't wait for a second time. Calm things down if you feel safe, then tell the Organizers.",
+      ],
+      [
+        'Keep it to yourself so nobody is embarrassed',
+        'Not quite. The Organizers can only help if they know. Calm things down if you feel safe, then tell them.',
+      ],
+      [
+        'Calm things down if you feel safe, then tell the Organizers',
+        "Right. Telling the Organizers means you don't have to handle it alone.",
+      ],
+      [
+        'The day before',
+        "Not quite. That's too late for people to plan. Suggest it at least a week before.",
+      ],
+      [
+        'At least three months',
+        "Not quite. You don't need that long. At least a week before is enough.",
+      ],
+      [
+        'At least a week',
+        'Right. That gives people time to plan, and gives you time to make reservations.',
+      ],
+      [
+        'Something small that you know well',
+        'Right. A restaurant is an easy first choice. Save big events and prepaid tickets for later.',
+      ],
+      [
+        'A big event with prepaid tickets',
+        'Not quite. If people back out, you cover the loss. Start with something small that you know well.',
+      ],
+      [
+        'A weekend trip',
+        'Not quite. A trip is a lot to plan the first time. Start with something small that you know well.',
+      ],
+      [
+        'Wait for them to join in',
+        'Not quite. They may be shy. Go say hi and bring them into a conversation.',
+      ],
+      [
+        'Go say hi and bring them into a conversation',
+        'Right. Ask about them, then introduce them to others who like the same things.',
+      ],
+      [
+        'Message them after the event',
+        "Not quite. By then the event is over. Go say hi while you're both there.",
+      ],
+      [
+        'Spending the whole time with them',
+        'Right. Your friends can help too. Ask them to welcome new people.',
+      ],
+      [
+        'Introducing them to new people',
+        "Not quite. That's a good thing to do. Avoid spending the whole time with them.",
+      ],
+      [
+        'Asking them to help you',
+        'Not quite. Asking for help is fine. Avoid spending the whole time with them.',
+      ],
+      [
+        'The group',
+        "Not quite. The group won't pay you back. The host covers any loss, so ask people to buy their own tickets if you can.",
+      ],
+      [
+        'The leadership team',
+        "Not quite. The leadership team won't pay you back. The host covers any loss, so ask people to buy their own tickets if you can.",
+      ],
+      [
+        'You do, as the host',
+        'Right. If you can, ask people to buy their own tickets, and set a cutoff date for cancellations.',
+      ],
+      [
+        'Delete the event',
+        "Not quite. If you delete it, people can't see your updates. Add CANCELED to the title, post a comment, then cancel it.",
+      ],
+      [
+        'Add CANCELED to the title, post a comment, then cancel without deleting',
+        'Right. Before you cancel, see if another host can take over. If not, cancel as early as you can.',
+      ],
+      [
+        "Leave it up and don't go",
+        'Not quite. People would still show up. Add CANCELED to the title, post a comment, then cancel it.',
+      ],
+    ]);
   });
 });
 

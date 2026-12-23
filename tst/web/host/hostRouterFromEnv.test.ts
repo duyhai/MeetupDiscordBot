@@ -1,0 +1,45 @@
+import express from 'express';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { registerCreatePages } from '../../../src/web/host/createPage.js';
+import { hostRouterFromEnv } from '../../../src/web/host/hostDeps.js';
+import { createHostRouter } from '../../../src/web/host/hostRouter.js';
+
+vi.mock('../../../src/web/host/hostRouter.js', async (original) => ({
+  ...(await original<object>()),
+  createHostRouter: vi.fn(),
+}));
+vi.mock('../../../src/web/host/createPage.js', async (original) => ({
+  ...(await original<object>()),
+  registerCreatePages: vi.fn(),
+}));
+
+beforeEach(() => vi.clearAllMocks());
+
+/** The paths on the router that hostRouterFromEnv's pages were given. */
+function registeredPaths(env: Record<string, string>) {
+  hostRouterFromEnv({ DASHBOARD_SESSION_SECRET: 'k'.repeat(48), ...env });
+  const router = express.Router();
+  vi.mocked(createHostRouter).mock.calls[0][0].pages?.(router);
+  const layers = router.stack as { route?: { path: string } }[];
+  return layers.map(({ route }) => route?.path);
+}
+
+// hostPagesFromEnv has its own tests; this holds the router to using it, with
+// the same env. EVENT_REQUESTS_CHANNEL_ID is what the env changes in the pages.
+describe('hostRouterFromEnv gives the router the production pages', () => {
+  it('the hosting path, Home and Wrapped are registered', () => {
+    expect(registeredPaths({})).toEqual(
+      expect.arrayContaining(['/path', '/path/quiz/results', '/', '/wrapped']),
+    );
+  });
+
+  it.each([
+    ['with a requests channel', '123456789012345678', true],
+    ['without one', '', false],
+  ])('its env reaches the pages: %s', (_name, channel, posts) => {
+    registeredPaths({ EVENT_REQUESTS_CHANNEL_ID: channel });
+    const [, deps] = vi.mocked(registerCreatePages).mock.calls[0];
+    expect(deps.postToDiscord !== undefined).toBe(posts);
+  });
+});
