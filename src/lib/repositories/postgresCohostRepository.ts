@@ -1,5 +1,6 @@
 import pg from 'pg';
 
+import { COHOST_TEXT_MAX, MAX_WAITING } from '../hostingPath/cohostRules.js';
 import {
   DASHBOARD_LOCK_CLASS,
   dashboardPool,
@@ -15,10 +16,6 @@ const MEETUP_ID_SQL = `'^[1-9][0-9]{0,19}$'`;
 // Meetup ids are numeric, but older recurring events have letters too.
 const EVENT_ID_SQL = `'^[A-Za-z0-9]{1,40}$'`;
 
-/** Waiting requests one member may have at once. */
-export const MAX_WAITING = 3;
-/** Notes and comments, in code points. */
-export const COHOST_TEXT_MAX = 1000;
 const NAME_MAX = 100;
 const FAILURE_MAX = 1000;
 
