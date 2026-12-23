@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { ensureDashboardSchema } from '../../src/lib/repositories/dashboardPool.js';
 import { PostgresLeaderboardRepository } from '../../src/lib/repositories/postgresLeaderboardRepository.js';
+import { newHostReader } from '../../src/lib/hostingPath/newHost.js';
 import { PostgresSnapshotRepository } from '../../src/lib/repositories/postgresSnapshotRepository.js';
 import { SnapshotEvent } from '../../src/lib/snapshot/meetup.js';
 import { useIsolatedSchema } from './isolatedSchema.js';
@@ -158,6 +159,32 @@ const event = (
         '3': '2026-03-08',
         '4': '2026-11-01',
       });
+    });
+
+    it('a new host record is dated by the last complete listing, and unreadable after a short one', async () => {
+      const listedAt = new Date('2026-11-10T08:00:00Z');
+      const read = newHostReader({
+        features: { enabled: async () => true },
+        snapshot: async () => snapshot,
+        names: async () => new Map(),
+        now: () => listedAt.getTime() + 3 * 3600_000,
+      });
+      const good = await snapshot.startRun('job', 'full');
+      await snapshot.markListed(good.id, listedAt, 5);
+      await snapshot.finishRun(good.id);
+      expect((await read(['1']))?.asOf).toEqual(listedAt);
+
+      // It finishes just now, so the latest finished run is fresh.
+      const short = await snapshot.startRun('job', 'incremental');
+      await snapshot.markListed(
+        short.id,
+        new Date(listedAt.getTime() + 2 * 3600_000),
+        2,
+        true,
+      );
+      await snapshot.finishRun(short.id);
+      expect(await snapshot.updatedAt()).toBeInstanceOf(Date);
+      await expect(read(['1'])).rejects.toThrow('too old');
     });
 
     it('lastCompleteListing: only the latest finished run, only if its listing was complete', async () => {
