@@ -12,10 +12,13 @@ import { LeaderboardStore } from '../../../src/lib/repositories/postgresLeaderbo
 import { SnapshotRun } from '../../../src/lib/repositories/postgresSnapshotRepository.js';
 import { createHostRouter } from '../../../src/web/host/hostRouter.js';
 import {
+  ALL_HOSTS_PATH,
+  LEADERBOARD_SCRIPT,
   leaderboardMonth,
   registerLeaderboardPage,
   shortList,
 } from '../../../src/web/host/leaderboardPage.js';
+import { STYLE } from '../../../src/web/pages.js';
 import { clientFor, listen } from '../../setup/loopbackServer.js';
 import {
   DISCORD_USER,
@@ -162,9 +165,18 @@ describe('host leaderboard', () => {
     expect(res.text).toContain('November 2026');
     expect(res.text).toContain('Standings so far');
     expect(res.text).toContain(
-      '<strong><a href="/host/hosts/4242"><bdi>Ann</bdi></a></strong>',
+      '<strong class="who"><a href="/host/hosts/4242"><bdi>Ann</bdi></a></strong>',
     );
-    expect(res.text).toContain('<a href="/host/hosts/1"><bdi>Bea</bdi></a>');
+    // Every other host's name sits in the same box, which a phone row cuts.
+    expect(res.text).toContain(
+      '<span class="who"><a href="/host/hosts/1"><bdi>Bea</bdi></a></span>',
+    );
+    // The class a phone's rows wait for is set in the head: before the body
+    // is drawn, and before any script file (the map library) is asked for.
+    const head = res.text.slice(0, res.text.indexOf('</head>'));
+    expect(head).toMatch(
+      /<script nonce="[^"]+">document\.documentElement\.classList\.add\('lb-js'\);<\/script>/,
+    );
     // 💎 weekly first (the prestige streak), then 🔥 daily.
     const weekly = res.text.search(
       /aria-label="Weekly hosting streak: 2 weeks"[^>]*>\s*💎/,
@@ -274,6 +286,13 @@ describe('host leaderboard', () => {
     const { req, sid } = await app(store);
     const res = await req.get('/host/leaderboard?view=all').set('Cookie', sid);
     expect(res.status).toBe(200);
+    // The phone-row class is set before the map library's script tag.
+    const ready = res.text.indexOf("classList.add('lb-js');</script>");
+    expect(ready).toBeGreaterThan(-1);
+    expect(ready).toBeLessThan(res.text.indexOf('</head>'));
+    const library = res.text.search(/<script nonce="[^"]+" src="/);
+    expect(library).toBeGreaterThan(-1);
+    expect(ready).toBeLessThan(library);
     expect(res.text).toContain(
       '<strong aria-current="page">Hall of fame</strong>',
     );
@@ -616,6 +635,224 @@ describe('host leaderboard', () => {
       .get('/host/leaderboard?view=all')
       .set('Cookie', named.sid);
     expect(res.text).not.toContain('host names appear after');
+  });
+
+  describe('the "All N hosts" fold and the one-line phone rows', () => {
+    // 20 hosts with 20 down to 1 events; the viewer (4242) is 12th.
+    const twenty = () => {
+      const many: LeaderboardEvent[] = [];
+      for (let h = 0; h < 20; h += 1) {
+        const id = h === 11 ? '4242' : String(100 + h);
+        for (let n = 0; n < 20 - h; n += 1) {
+          many.push(ev(`2026-0${1 + (n % 9)}-1${n % 9}`, [id]));
+        }
+      }
+      return many;
+    };
+
+    it('serves every row alone at the address the script fetches', async () => {
+      const { req, sid } = await app(
+        fakeStore(twenty(), { ...NAMES, '100': HOSTILE }),
+      );
+      const res = await req.get('/host/leaderboard/hosts').set('Cookie', sid);
+      expect(res.status).toBe(200);
+      expect(res.type).toBe('text/html');
+      // The table and nothing else: the script checks this very start.
+      expect(
+        res.text.trim().startsWith('<table class="stack leaderboard">'),
+      ).toBe(true);
+      expect(res.text.trim().endsWith('</table>')).toBe(true);
+      expect(res.text).not.toContain('<html');
+      expect(rowsOf(res.text)).toHaveLength(20);
+      expect(res.text).not.toContain('gap-row');
+      expect(res.text).toContain('class="you-row"');
+      expect(res.text).not.toContain('<script>alert(1)');
+      expect(LEADERBOARD_SCRIPT.value).toContain(
+        `fetch('/host${ALL_HOSTS_PATH}'`,
+      );
+      expect(LEADERBOARD_SCRIPT.value).toContain(
+        `indexOf('<table class="stack leaderboard"')!==0`,
+      );
+    });
+
+    it('is not for the signed-out, and an outage is a plain 503', async () => {
+      const { req, sid } = await app(fakeStore(twenty(), NAMES));
+      const out = await req.get('/host/leaderboard/hosts');
+      expect(out.status).toBe(302);
+      const broken = fakeStore(twenty(), NAMES);
+      broken.hostedEvents = vi.fn().mockRejectedValue(new Error('pg down'));
+      const down = await app(broken);
+      const res = await down.req
+        .get('/host/leaderboard/hosts')
+        .set('Cookie', down.sid);
+      expect(res.status).toBe(503);
+      expect(res.text).toBe('Unavailable');
+      const early = await app(fakeStore(twenty(), NAMES), {
+        snapshot: async () => ({
+          hasFinishedFull: async () => false,
+          lastFinishedRun: async () => undefined,
+          lastCompleteListing: async () => undefined,
+        }),
+      });
+      const notYet = await early.req
+        .get('/host/leaderboard/hosts')
+        .set('Cookie', early.sid);
+      expect(notYet.status).toBe(503);
+      expect(sid).toBeTruthy();
+    });
+
+    it('both views carry the script, and the link it turns into the fold', async () => {
+      const { req, sid } = await app(fakeStore(twenty(), NAMES));
+      const all = await req
+        .get('/host/leaderboard?view=all')
+        .set('Cookie', sid);
+      const month = await req.get('/host/leaderboard').set('Cookie', sid);
+      expect(all.text).toContain(LEADERBOARD_SCRIPT.value);
+      expect(month.text).toContain(LEADERBOARD_SCRIPT.value);
+      // The script finds the link by this ending and the fold's words by
+      // dropping "Show": without scripting the link works as before.
+      expect(all.text).toMatch(/hosts=all"\s*>Show all 20 hosts</);
+      expect(LEADERBOARD_SCRIPT.value).toContain('a[href$="hosts=all"]');
+    });
+
+    it.each(['/host/leaderboard?view=all', '/host/leaderboard?month=2026-10'])(
+      'each row of %s has a button for its details, named for the host',
+      async (path) => {
+        const { req, sid } = await app(
+          fakeStore(EVENTS, { ...NAMES, '1': HOSTILE }),
+        );
+        const res = await req.get(path).set('Cookie', sid);
+        const rows = /<tbody>([\s\S]*?)<\/tbody>/.exec(res.text)?.[1] ?? '';
+        const buttons = rows.match(
+          /<button type="button" class="row-more" aria-expanded="false">/g,
+        );
+        expect(buttons).toHaveLength(rowsOf(res.text).length);
+        expect(rows.replace(/\s+/g, ' ')).toContain(
+          'Medals and streaks for <bdi>Cy</bdi>',
+        );
+        expect(rows).not.toContain('<script>alert(1)');
+        // What a phone folds away: medals and streaks, never the three it shows.
+        expect(rows).toMatch(/<td class="c-detail" data-label="Streaks">/);
+        expect(rows).toMatch(/<td class="c-place" data-label="Place">/);
+        expect(rows).toMatch(/<td class="c-events" data-label="Events">/);
+      },
+    );
+
+    const phoneBlock = () => {
+      const css = STYLE.value;
+      const start = css.indexOf(
+        '@media (max-width:639.98px){\n:root.lb-js table.leaderboard',
+      );
+      const end = css.indexOf('/* A short fade between pages', start);
+      expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+      return css.slice(start, end);
+    };
+
+    it('the styles: one line only on a phone where the script ran; the button hidden elsewhere', () => {
+      const css = STYLE.value;
+      expect(css).toContain(
+        'table.leaderboard .c-more,details.all-hosts.phone-only{display:none}',
+      );
+      const phone = phoneBlock();
+      expect(phone).toContain(
+        '.lb-js table.leaderboard:not(.award-board) td.c-detail{display:none',
+      );
+      expect(phone).toContain(
+        '.lb-js table.leaderboard:not(.award-board) tr.open td.c-detail{display:block}',
+      );
+      expect(phone).toContain(
+        '.lb-js table.leaderboard:not(.award-board) td.c-more{display:block}',
+      );
+      expect(phone).toContain(
+        '.row-more{display:grid;place-items:center;width:var(--tap);height:var(--tap)',
+      );
+      // The script sets the class these rules wait for; not the browser's
+      // "scripting" media feature, which is true even when a script failed.
+      expect(LEADERBOARD_SCRIPT.value).toContain(
+        "document.documentElement.classList.add('lb-js')",
+      );
+      expect(css).not.toContain('scripting:enabled){\n:root');
+    });
+
+    it('the award boards keep their labelled cards: every one-line rule leaves them out', () => {
+      const rules = phoneBlock()
+        .split('}')
+        .map((rule) => rule.split('{')[0])
+        .flatMap((selectors) => selectors.split(','))
+        .filter((selector) => selector.includes('table.leaderboard'));
+      expect(rules.length).toBeGreaterThan(15);
+      rules.forEach((selector) => {
+        expect(selector).toContain(
+          '.lb-js table.leaderboard:not(.award-board)',
+        );
+      });
+    });
+
+    it("on a phone the computer's fold is hidden and the phone's shown", () => {
+      const block =
+        /@media \(max-width:639\.98px\)\{table\.leaderboard tr\.phone-only\{display:block\}([\s\S]*?)\}\}/.exec(
+          STYLE.value,
+        )?.[1] ?? '';
+      expect(block).toContain('details.all-hosts.desktop-only{display:none}');
+      expect(block).toContain('details.all-hosts.phone-only{display:block}');
+    });
+
+    it('the row arrow stays a plain arrow after a tap, and under the pointer', () => {
+      expect(phoneBlock()).toContain(
+        ':root:root button.row-more:hover,:root:root button.row-more:active{background:transparent;color:var(--muted);border:0}',
+      );
+    });
+
+    it('a long name is cut, the "You" badge beside it is not, and an empty medal line is left out', async () => {
+      const phone = phoneBlock();
+      // What is cut is the name's own <bdi>, which takes the name's
+      // direction: a right-to-left name keeps its start. The box around it
+      // and the link are not clipped, so the link's focus ring is whole.
+      expect(phone).toContain('td.c-host .who{min-width:0}');
+      expect(phone).toContain(
+        'td.c-host .who bdi{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      );
+      expect(phone).not.toContain('.who{min-width:0;overflow:hidden');
+      expect(phone).not.toContain('outline-offset:-2px');
+      // The viewer's own name shares its line with the badge: it wraps.
+      expect(phone).toContain(
+        'tr.you-row td.c-host .who bdi{overflow:visible;white-space:normal;overflow-wrap:break-word}',
+      );
+      // On the narrowest phones the badge drops under it.
+      expect(phone).toContain(
+        '@media (max-width:359.98px){.lb-js table.leaderboard:not(.award-board) tr.you-row td.c-host{flex-wrap:wrap;',
+      );
+      expect(phone).toContain('td.c-host .badge{flex:none}');
+      // On paper no arrow; under a pointer the arrow darkens.
+      expect(phone).toMatch(/@media print\{[^@]*td\.c-more\{display:none\}/);
+      expect(phone).toContain(
+        '@media (hover:hover){:root:root button.row-more:hover{color:var(--fg)}}',
+      );
+      expect(phone).toContain('tr.open td.c-detail:empty{display:none}');
+      expect(phone).not.toContain('td.c-detail:last-of-type');
+      // On paper every row shows its details and no arrow.
+      expect(phone).toMatch(
+        /@media print\{\.lb-js table\.leaderboard:not\(\.award-board\) td\.c-detail\{display:block\}/,
+      );
+    });
+
+    it('a medalist name wider than the card is cut, not pushed off the page', () => {
+      const css = STYLE.value;
+      expect(css).toContain(
+        '.archive-medalist{display:inline-flex;align-items:baseline;gap:.3em;max-width:100%;',
+      );
+      // Only the name is cut, by its own direction; the medal, the "You"
+      // badge and the count beside it stay whole.
+      expect(css).toContain('.archive-medalist>*{flex:none}');
+      expect(css).toContain(
+        '.archive-medalist>.who{flex:0 1 auto;min-width:0}',
+      );
+      expect(css).toContain(
+        '.archive-medalist>.who bdi{overflow:hidden;text-overflow:ellipsis}',
+      );
+      expect(css).not.toMatch(/\.archive-medalist\{[^}]*overflow:hidden/);
+    });
   });
 
   it('the Hall of fame table: the short list, a gap row, the viewer marked, and Show all / back', async () => {

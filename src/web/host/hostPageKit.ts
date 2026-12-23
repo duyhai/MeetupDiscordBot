@@ -37,6 +37,8 @@ export function hostPage(
     status?: number;
     /** staticRaw constants run after the page loads, each its own script. */
     script?: SafeHtml | readonly SafeHtml[];
+    /** A staticRaw constant run in the head, before the first paint. */
+    headScript?: SafeHtml;
     /** Our own files (the map library), loaded before `script`. */
     assets?: { stylesheets: SafeUrl[]; scripts: SafeUrl[] };
     /** Lets the page load OpenStreetMap tiles (MAP_TILE_HOST) as images. */
@@ -61,6 +63,7 @@ export function hostPage(
         mayPreload: mayPreload(res.req),
         body: page.body,
         script: page.script,
+        headScript: page.headScript,
         assets: page.assets,
       }),
     );

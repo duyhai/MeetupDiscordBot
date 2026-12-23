@@ -73,7 +73,12 @@ import {
 } from './hostScripts.js';
 import { collapsible } from '../ui/collapsible.js';
 import { FeedbackOnHome, NO_FEEDBACK, feedbackBlock } from './feedbackPages.js';
-import { COPY_ICON, LIST_ICON, MEETUP_MARK, TILES_ICON } from '../ui/icons.js';
+import {
+  COPY_ICON,
+  EXTERNAL_ICON,
+  LIST_ICON,
+  TILES_ICON,
+} from '../ui/icons.js';
 import { plural } from './cohostKit.js';
 import { HOST_BASE, HostSession } from './hostSession.js';
 import type { CohostHome } from './cohostPages.js';
@@ -126,7 +131,7 @@ const HOME_REQUESTS_SHOWN = 10;
 const QUIET_DAYS_SHOWN = 5;
 const QUIET_WINDOW_DAYS = 14;
 
-/** The event on Meetup: the Meetup mark and the words. */
+/** The event on Meetup: the leaves-this-site icon and the words. */
 function meetupButton(event: HostEvent): SafeHtml {
   const href = safeHref(event.eventUrl);
   return href
@@ -135,12 +140,12 @@ function meetupButton(event: HostEvent): SafeHtml {
         href="${href}"
         rel="noopener noreferrer"
         target="_blank"
-        >${MEETUP_MARK}<span>View on Meetup</span></a
+        >${EXTERNAL_ICON}<span>View on Meetup</span></a
       >`
     : html``;
 }
 
-/** The one action with words: "Take attendance" by the Meetup mark (read as "… on Meetup"). */
+/** "Take attendance", by the leaves-this-site icon (read out as "… on Meetup"). */
 function attendanceButton(event: HostEvent): SafeHtml {
   const url = attendanceUrl(event.eventUrl);
   const href = url ? safeHref(url) : undefined;
@@ -151,7 +156,7 @@ function attendanceButton(event: HostEvent): SafeHtml {
         rel="noopener noreferrer"
         target="_blank"
         title="Take attendance on Meetup"
-        >${MEETUP_MARK}<span>Take attendance</span
+        >${EXTERNAL_ICON}<span>Take attendance</span
         ><span class="sr-only"> on Meetup</span></a
       >`
     : html``;

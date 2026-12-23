@@ -361,9 +361,18 @@ border-radius:var(--radius-pill);color:var(--muted);background:var(--raised);ver
 table.award-board th:last-child,table.award-board td:last-child{white-space:nowrap;text-align:right}}
 .archive-months{list-style:none;padding:0;margin:0}
 .archive-months li{padding:var(--s1) 0;border-bottom:1px solid var(--line)}
-.archive-medalist{display:inline-block;margin-right:var(--s3);white-space:nowrap}
+/* One medalist stays on one line; a name wider than the card is cut, not pushed off the page. Only the name's own
+   <bdi> is cut (in the name's direction): the medal, the "You" badge and the count beside it stay whole. */
+.archive-medalist{display:inline-flex;align-items:baseline;gap:.3em;max-width:100%;margin-right:var(--s3);white-space:nowrap;
+  vertical-align:bottom}
+.archive-medalist>*{flex:none}
+.archive-medalist>.who{flex:0 1 auto;min-width:0}
+.archive-medalist>.who a,.archive-medalist>.who bdi{display:block;min-width:0}
+.archive-medalist>.who bdi{overflow:hidden;text-overflow:ellipsis}
 table.leaderboard tr.phone-only,p.table-toggle.phone-only{display:none}
 table.leaderboard tr.you-row,table.leaderboard tr.you-row td{background:var(--accent-soft)}
+table.leaderboard .c-more,details.all-hosts.phone-only{display:none}
+details.all-hosts{margin-top:var(--s3)}
 table.stack td.gap-cell{padding:var(--s2) var(--s3);text-align:center;color:var(--muted);font-size:var(--t-sm)}
 table.stack td.gap-cell::before{content:none}
 .note{color:var(--fg);background:var(--raised);border:1px solid var(--line);border-left:4px solid var(--field);
@@ -415,7 +424,7 @@ dl.stats.retention{margin-bottom:var(--s2)}
 @media (max-width:640px){dl.stats.retention{grid-template-columns:minmax(0,1fr)}}
 .actions{display:flex;flex-wrap:wrap;gap:var(--s2);align-items:flex-start;margin:var(--s3) 0}
 .actions form{margin:0}
-/* A table row's actions on one line: icon-only links (the Meetup mark, copy) beside the one worded button. */
+/* A table row's actions on one line: icon-only links (leaves-this-site, copy) beside the one worded button. */
 .actions.row{align-items:center;margin:0}
 @media (min-width:640px){.actions.one-line{flex-wrap:nowrap}
 .actions.one-line>*{white-space:nowrap}}
@@ -495,7 +504,8 @@ padding-right:var(--s3);box-sizing:content-box;font-size:var(--t-sm);font-weight
 table.stack.tl-table td::before{width:calc(12rem - var(--s3));margin-left:-12rem}}
 @media (max-width:639.98px){table.leaderboard tr.phone-only{display:block}
 p.table-toggle.phone-only{display:block}
-table.leaderboard tr.desktop-only,p.table-toggle.desktop-only{display:none}
+table.leaderboard tr.desktop-only,p.table-toggle.desktop-only,details.all-hosts.desktop-only{display:none}
+details.all-hosts.phone-only{display:block}
 h1{font-size:var(--t-xl)}
 h2{font-size:var(--t-lg)}
 h3{font-size:var(--t-base)}
@@ -916,6 +926,66 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
 :root[data-palette="quiet"] .desc-text{background:transparent;border-left:1px solid var(--line)}
 @media (max-width:639.98px){:root[data-palette="quiet"] table.stack tr{background:transparent;border:0;
   border-top:1px solid var(--line);padding:var(--s3) 0}}
+/* Leaderboard on a phone, once LEADERBOARD_SCRIPT has run (it sets .lb-js on the page): one line per host (place,
+   name, events) under a small heading line; the row's button, or a tap on the row, opens its medals and streaks.
+   Where the script did not run the rows stay the labelled cards above, since nothing could open them. The award
+   boards share the class and keep their cards. :root lifts these over the palettes' card rules. */
+@media (max-width:639.98px){
+:root.lb-js table.leaderboard:not(.award-board) thead{position:static;display:block;width:auto;height:auto;overflow:visible;clip-path:none}
+:root.lb-js table.leaderboard:not(.award-board) thead tr{display:flex;gap:var(--s2);margin:0;
+  padding:var(--s1) var(--tap) var(--s1) var(--s2);
+  background:transparent;border:0;border-bottom:1px solid var(--line);border-radius:0}
+.lb-js table.leaderboard:not(.award-board) th{display:none;padding:0;border:0;font-size:var(--t-sm);color:var(--muted)}
+.lb-js table.leaderboard:not(.award-board) th.c-host{display:block;flex:1;padding-left:calc(1.75rem + var(--s2))}
+.lb-js table.leaderboard:not(.award-board) th.c-events{display:block}
+:root.lb-js table.leaderboard:not(.award-board) tbody tr{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--s2);
+  min-height:var(--tap);
+  margin:0;padding:0 0 0 var(--s2);background:transparent;border:0;border-bottom:1px solid var(--line);border-radius:0}
+:root.lb-js table.leaderboard:not(.award-board) tbody tr.you-row{background:var(--accent-soft)}
+:root.lb-js table.leaderboard:not(.award-board) tbody tr.desktop-only{display:none}
+.lb-js table.leaderboard:not(.award-board) td{display:block;padding:0}
+.lb-js table.leaderboard:not(.award-board) td::before{content:none}
+.lb-js table.leaderboard:not(.award-board) td.c-place{flex:0 0 1.75rem;text-align:right;font-weight:700;color:var(--muted);
+  font-variant-numeric:tabular-nums}
+.lb-js table.leaderboard:not(.award-board) td.c-host{flex:1 1 0;min-width:0;display:flex;align-items:center;gap:var(--s2)}
+/* The name is cut with an ellipsis; the "You" badge beside it never is. */
+.lb-js table.leaderboard:not(.award-board) td.c-host .who{min-width:0}
+/* What is cut is the name's own <bdi>, which takes the name's direction: a right-to-left name keeps its start. The
+   link around it is not clipped, so its focus ring is whole. */
+.lb-js table.leaderboard:not(.award-board) td.c-host .who a,.lb-js table.leaderboard:not(.award-board) td.c-host .who bdi{display:block;
+  min-width:0}
+.lb-js table.leaderboard:not(.award-board) td.c-host .who bdi{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lb-js table.leaderboard:not(.award-board) td.c-host .badge{flex:none}
+/* The viewer's own row shares the line with the "You" badge: their name wraps and is never cut. */
+.lb-js table.leaderboard:not(.award-board) tr.you-row td.c-host .who bdi{overflow:visible;white-space:normal;overflow-wrap:break-word}
+/* On the narrowest phones the badge goes under the name, which then has the whole column. */
+@media (max-width:359.98px){.lb-js table.leaderboard:not(.award-board) tr.you-row td.c-host{flex-wrap:wrap;padding:var(--s1) 0}
+.lb-js table.leaderboard:not(.award-board) tr.you-row td.c-host .who{flex:0 0 100%}}
+.lb-js table.leaderboard:not(.award-board) td.c-events{min-width:1.5rem;text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
+.lb-js table.leaderboard:not(.award-board) td.c-more{display:block}
+.lb-js table.leaderboard:not(.award-board) td.c-detail{display:none;order:1;flex:0 0 100%;
+  padding:0 var(--s2) var(--s1) calc(1.75rem + var(--s2));
+  font-size:var(--t-sm)}
+.lb-js table.leaderboard:not(.award-board) td.c-detail::before{content:attr(data-label) ": ";float:none;width:auto;margin:0;padding:0;
+  font-weight:600;color:var(--muted)}
+.lb-js table.leaderboard:not(.award-board) tr.open td.c-detail{display:block}
+/* A host with no medal in an awarded month: no bare "Medal:" line. */
+.lb-js table.leaderboard:not(.award-board) tr.open td.c-detail:empty{display:none}
+.lb-js table.leaderboard:not(.award-board) td.gap-cell{flex:1;padding:var(--s2)}
+.row-more{display:grid;place-items:center;width:var(--tap);height:var(--tap);padding:0;border:0;border-radius:var(--radius-ctl);
+  background:transparent;color:var(--muted);cursor:pointer}
+/* Not a pill with a pressed edge in Potluck: only a chevron. */
+:root:root button.row-more{border:0;box-shadow:none;border-radius:var(--radius-ctl);transform:none}
+/* The site's filled hover is for real buttons; a phone keeps :hover after a tap. */
+:root:root button.row-more:hover,:root:root button.row-more:active{background:transparent;color:var(--muted);border:0}
+@media (hover:hover){:root:root button.row-more:hover{color:var(--fg)}}
+.row-more::before{content:"";width:.45em;height:.45em;border:solid currentColor;border-width:0 2px 2px 0;
+  transform:translateY(-2px) rotate(45deg);transition:transform 150ms ease}
+.row-more[aria-expanded="true"]::before{transform:translateY(2px) rotate(-135deg)}
+.all-hosts>.ui-collapsible-body{padding:0 0 var(--s2)}
+/* On paper nothing can be opened: every row shows its details, and no arrows. */
+@media print{.lb-js table.leaderboard:not(.award-board) td.c-detail{display:block}
+.lb-js table.leaderboard:not(.award-board) td.c-detail:empty,.lb-js table.leaderboard:not(.award-board) td.c-more{display:none}}}
 /* Event fees: the set-fee page, the text to paste, and Home's fee line. */
 .crumb{font-size:var(--t-sm);color:var(--muted);margin:0 0 var(--s2)}
 .crumb a{color:var(--muted)}

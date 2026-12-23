@@ -4,7 +4,7 @@
  * STYLE, the "UI kit" block), and one fixed script (KIT_SCRIPT). No
  * framework, no external library, nothing the CSP has to admit.
  */
-export { COPY_ICON, MEETUP_MARK } from './icons.js';
+export { COPY_ICON, EXTERNAL_ICON } from './icons.js';
 export type { ButtonTone, ModalTrigger } from './modal.js';
 export { confirmModal, modal } from './modal.js';
 export { copyBox, copyButton, copyText } from './copy.js';
