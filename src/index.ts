@@ -14,7 +14,9 @@ import {
   productionSnapshotDeps,
   startGroupSnapshotScheduler,
 } from './lib/snapshot/job.js';
+import { startFeePurge } from './lib/fees/feePurge.js';
 import { startAnnounceScheduler } from './lib/hosts/announceTick.js';
+import { PostgresEventFeeRepository } from './lib/repositories/postgresEventFeeRepository.js';
 import { startReportBuildScheduler } from './lib/reports/buildJob.js';
 import {
   productionBackfillDeps,
@@ -77,6 +79,7 @@ client.once('clientReady', async () => {
   startGroupSnapshotScheduler(client, () =>
     productionSnapshotDeps(() => client),
   );
+  startFeePurge(() => PostgresEventFeeRepository.instance());
   // The express OAuth routes run outside discordCommandWrapper, so without a
   // client their failures reach nobody. Hand it over now that we can post.
   setOAuthAlertClient(client);

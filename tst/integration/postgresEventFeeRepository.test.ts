@@ -1,0 +1,408 @@
+import pg from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+
+import {
+  FeeOwnerError,
+  NewEventFee,
+  PostgresEventFeeRepository,
+  ensureEventFeeSchema,
+} from '../../src/lib/repositories/postgresEventFeeRepository.js';
+import { useIsolatedSchema } from './isolatedSchema.js';
+
+// Requires DATABASE_URL against a throwaway Postgres; skipped otherwise.
+const POSTGRES_AVAILABLE = Boolean(process.env.DATABASE_URL);
+
+const HOST = '4242';
+const OTHER_HOST = '4243';
+const ANN = '5001';
+const BEN = '5002';
+const DAY = 24 * 60 * 60 * 1000;
+
+const fee = (over: Partial<NewEventFee> = {}): NewEventFee => ({
+  meetupEventId: '312000001',
+  hostMemberId: HOST,
+  amountCents: 1500,
+  covers: 'Hot pot and drinks',
+  payByDays: 2,
+  refundLine: 'until-pay-by',
+  methods: ['venmo', 'zelle'],
+  eventStart: new Date('2026-12-11T18:00:00Z'),
+  ...over,
+});
+
+/** A code source that hands out the given codes in order. */
+const codes = (...list: string[]) => {
+  let at = 0;
+  return () => {
+    const next = list[Math.min(at, list.length - 1)];
+    at += 1;
+    return next;
+  };
+};
+
+(POSTGRES_AVAILABLE ? describe : describe.skip)(
+  'PostgresEventFeeRepository',
+  () => {
+    let schema: { drop(): Promise<void> };
+    let pool: pg.Pool;
+    let repo: PostgresEventFeeRepository;
+
+    beforeAll(async () => {
+      schema = await useIsolatedSchema('event_fees');
+      pool = new pg.Pool({
+        connectionString: process.env.DATABASE_URL,
+        max: 3,
+      });
+      await ensureEventFeeSchema(pool);
+      // Twice: the schema can be ensured again.
+      await ensureEventFeeSchema(pool);
+    });
+
+    beforeEach(async () => {
+      await pool.query(
+        'TRUNCATE host_pay_handles, event_fee_payments, event_fee_events, event_fees RESTART IDENTITY CASCADE',
+      );
+      repo = new PostgresEventFeeRepository(pool);
+    });
+
+    afterAll(async () => {
+      await pool?.end();
+      await schema?.drop();
+    });
+
+    const actions = async () =>
+      (
+        await pool.query<{ action: string }>(
+          'SELECT action FROM event_fee_events ORDER BY id',
+        )
+      ).rows.map((row) => row.action);
+
+    it('handles round-trip and delete', async () => {
+      expect(await repo.handlesOf(HOST)).toEqual({});
+      await repo.saveHandles(HOST, {
+        venmo: 'sample-dee',
+        zelle: 'dee@sample.example',
+      });
+      expect(await repo.handlesOf(HOST)).toEqual({
+        venmo: 'sample-dee',
+        zelle: 'dee@sample.example',
+      });
+      // Saving again replaces all four.
+      await repo.saveHandles(HOST, { paypal: 'sampledee' });
+      expect(await repo.handlesOf(HOST)).toEqual({ paypal: 'sampledee' });
+      expect(await repo.handlesOf(OTHER_HOST)).toEqual({});
+      await repo.deleteHandles(HOST);
+      expect(await repo.handlesOf(HOST)).toEqual({});
+      expect(await actions()).toEqual(['handles_delete']);
+      // Nothing to delete: nothing recorded.
+      await repo.deleteHandles(HOST);
+      expect(await actions()).toEqual(['handles_delete']);
+    });
+
+    it('a handle of the wrong shape is refused, by the code and by the table', async () => {
+      await expect(
+        repo.saveHandles(HOST, { venmo: 'x"><script>' }),
+      ).rejects.toThrow(RangeError);
+      await expect(
+        repo.saveHandles(HOST, { venmo: '@sample-dee' }),
+      ).rejects.toThrow(RangeError);
+      await expect(
+        pool.query(
+          `INSERT INTO host_pay_handles (host_member_id, venmo) VALUES ($1, $2)`,
+          [HOST, 'a b'],
+        ),
+      ).rejects.toThrow(/check/);
+    });
+
+    it('setFee creates with a slug, then changes in place', async () => {
+      const made = await repo.setFee(fee(), HOST);
+      expect(made).toMatchObject({
+        meetupEventId: '312000001',
+        hostMemberId: HOST,
+        trackerMemberId: null,
+        amountCents: 1500,
+        covers: 'Hot pot and drinks',
+        payByDays: 2,
+        refundLine: 'until-pay-by',
+        methods: ['venmo', 'zelle'],
+        state: 'active',
+      });
+      expect(made.slug).toMatch(/^[abcdefghjkmnpqrstuvwxyz2-9]{6}$/);
+      expect(made.eventStart.toISOString()).toBe('2026-12-11T18:00:00.000Z');
+
+      const changed = await repo.setFee(
+        fee({ amountCents: 2000, methods: ['paypal'] }),
+        HOST,
+      );
+      expect(changed.id).toBe(made.id);
+      expect(changed.slug).toBe(made.slug);
+      expect(changed.amountCents).toBe(2000);
+      expect(changed.methods).toEqual(['paypal']);
+      expect(await actions()).toEqual(['set', 'change']);
+      expect(await repo.feeForEvent('312000001')).toEqual(changed);
+      expect(await repo.feeBySlug(made.slug)).toEqual(changed);
+      expect(await repo.feesOfHost(HOST)).toEqual([changed]);
+      expect(await repo.feesOfHost(OTHER_HOST)).toEqual([]);
+      expect(await repo.feeBySlug('zzzzzz')).toBeUndefined();
+      expect(await repo.feeBySlug("x' OR 1=1")).toBeUndefined();
+    });
+
+    it('another host cannot take over a fee', async () => {
+      const made = await repo.setFee(fee(), HOST);
+      await expect(
+        repo.setFee(
+          fee({ hostMemberId: OTHER_HOST, amountCents: 100 }),
+          OTHER_HOST,
+        ),
+      ).rejects.toThrow(FeeOwnerError);
+      expect(await repo.feeForEvent('312000001')).toEqual(made);
+      expect(await actions()).toEqual(['set']);
+    });
+
+    it('a slug that is taken is drawn again', async () => {
+      const slugs = codes('k3x9mm', 'k3x9mm', 'p7w2bb');
+      const drawing = new PostgresEventFeeRepository(pool, { newSlug: slugs });
+      const first = await drawing.setFee(fee(), HOST);
+      const second = await drawing.setFee(
+        fee({ meetupEventId: '312000002' }),
+        HOST,
+      );
+      expect([first.slug, second.slug]).toEqual(['k3x9mm', 'p7w2bb']);
+    });
+
+    it('removing keeps the row and the address; setting again brings it back', async () => {
+      const made = await repo.setFee(fee(), HOST);
+      // Not theirs to remove.
+      expect(await repo.removeFee(made.id, OTHER_HOST)).toBe(false);
+      expect(await repo.removeFee(made.id, HOST)).toBe(true);
+      expect(await repo.removeFee(made.id, HOST)).toBe(false);
+      expect((await repo.feeBySlug(made.slug))?.state).toBe('removed');
+      expect(await repo.feesOfHost(HOST)).toEqual([]);
+      const again = await repo.setFee(fee(), HOST);
+      expect(again).toMatchObject({
+        id: made.id,
+        slug: made.slug,
+        state: 'active',
+      });
+      expect(await actions()).toEqual(['set', 'remove', 'set']);
+    });
+
+    it('openPayment gives one code per attendee and keeps it', async () => {
+      const made = await repo.setFee(fee(), HOST);
+      const first = await repo.openPayment(made.id, ANN, 1);
+      expect(first).toMatchObject({
+        feeId: made.id,
+        meetupMemberId: ANN,
+        state: 'unpaid',
+        method: null,
+        people: 1,
+        amountCents: null,
+        saidAt: null,
+        settledAt: null,
+      });
+      expect(first.code).toMatch(/^[BCDFGHJKMNPQRSTVWXYZ2-9]{4}$/);
+      expect(first.openedAt).toBeInstanceOf(Date);
+      const second = await repo.openPayment(made.id, ANN, 1);
+      expect(second.code).toBe(first.code);
+      expect((await actions()).filter((a) => a === 'open')).toHaveLength(1);
+      // A guest added since: the count follows, the code stays.
+      const third = await repo.openPayment(made.id, ANN, 2);
+      expect(third).toMatchObject({ code: first.code, people: 2 });
+      expect(await repo.paymentsOf(made.id)).toEqual([third]);
+      expect((await actions()).filter((a) => a === 'open')).toHaveLength(1);
+    });
+
+    it('two openings at once make one row and one code', async () => {
+      const made = await repo.setFee(fee(), HOST);
+      const rows = await Promise.all(
+        Array.from({ length: 6 }, () => repo.openPayment(made.id, ANN, 1)),
+      );
+      expect(new Set(rows.map((row) => row.code)).size).toBe(1);
+      expect(await repo.paymentsOf(made.id)).toHaveLength(1);
+      expect((await actions()).filter((a) => a === 'open')).toHaveLength(1);
+    });
+
+    it('codes are unique across events', async () => {
+      const drawing = new PostgresEventFeeRepository(pool, {
+        newPayCode: codes('K7Q2', 'K7Q2', 'B9HS'),
+      });
+      const one = await drawing.setFee(fee(), HOST);
+      const two = await drawing.setFee(
+        fee({ meetupEventId: '312000002' }),
+        HOST,
+      );
+      expect((await drawing.openPayment(one.id, ANN, 1)).code).toBe('K7Q2');
+      expect((await drawing.openPayment(two.id, BEN, 1)).code).toBe('B9HS');
+    });
+
+    it('ten collisions in a row fail loudly', async () => {
+      const drawing = new PostgresEventFeeRepository(pool, {
+        newPayCode: codes('K7Q2'),
+      });
+      const made = await drawing.setFee(fee(), HOST);
+      await drawing.openPayment(made.id, ANN, 1);
+      await expect(drawing.openPayment(made.id, BEN, 1)).rejects.toThrow(
+        /code/,
+      );
+      expect(await repo.paymentsOf(made.id)).toHaveLength(1);
+    });
+
+    it('no payment row for a fee that is removed or unknown', async () => {
+      const made = await repo.setFee(fee(), HOST);
+      await repo.removeFee(made.id, HOST);
+      await expect(repo.openPayment(made.id, ANN, 1)).rejects.toThrow();
+      await expect(repo.openPayment('999999', ANN, 1)).rejects.toThrow();
+      expect(await repo.paymentsOf(made.id)).toEqual([]);
+    });
+
+    it('the audit table refuses UPDATE and DELETE', async () => {
+      await repo.setFee(fee(), HOST);
+      await expect(
+        pool.query('UPDATE event_fee_events SET actor = $1', ['x']),
+      ).rejects.toThrow(/append-only/);
+      await expect(pool.query('DELETE FROM event_fee_events')).rejects.toThrow(
+        /append-only/,
+      );
+    });
+
+    it('the audit never holds a handle', async () => {
+      await repo.saveHandles(HOST, {
+        venmo: 'sample-dee',
+        paypal: 'sampledee',
+        zelle: 'dee@sample.example',
+        cashapp: 'samplecash',
+      });
+      const made = await repo.setFee(fee(), HOST);
+      await repo.setFee(fee({ amountCents: 2500 }), HOST);
+      await repo.openPayment(made.id, ANN, 1);
+      await repo.deleteHandles(HOST);
+      const trail = await repo.auditOf(made.id);
+      expect(trail.map((row) => row.action)).toEqual(['set', 'change', 'open']);
+      expect(trail.map((row) => row.actor)).toEqual([HOST, HOST, ANN]);
+      expect(trail[2].meetupMemberId).toBe(ANN);
+      const all = await pool.query<{ detail: string | null }>(
+        'SELECT detail FROM event_fee_events',
+      );
+      expect(all.rows).toHaveLength(4);
+      for (const { detail } of all.rows) {
+        expect(detail ?? '').not.toMatch(
+          /sample-?dee|samplecash|sample\.example/,
+        );
+      }
+    });
+
+    it('purge removes fees whose event is over 90 days past, with their payments, and audit rows over 365 days old', async () => {
+      const now = new Date('2027-06-01T00:00:00Z');
+      const old = await repo.setFee(
+        fee({ eventStart: new Date(now.getTime() - 91 * DAY) }),
+        HOST,
+      );
+      const recent = await repo.setFee(
+        fee({
+          meetupEventId: '312000002',
+          eventStart: new Date(now.getTime() - 89 * DAY),
+        }),
+        HOST,
+      );
+      await repo.openPayment(old.id, ANN, 1);
+      await repo.openPayment(recent.id, ANN, 1);
+      await pool.query(
+        `INSERT INTO event_fee_events (fee_id, action, actor, at)
+         VALUES ($1, 'set', $2, $3), ($1, 'change', $2, $4)`,
+        [
+          old.id,
+          HOST,
+          new Date(now.getTime() - 366 * DAY),
+          new Date(now.getTime() - 364 * DAY),
+        ],
+      );
+      const before = (await pool.query('SELECT 1 FROM event_fee_events'))
+        .rowCount;
+
+      expect(await repo.purge(now)).toEqual({ fees: 1, auditRows: 1 });
+
+      expect(await repo.feeBySlug(old.slug)).toBeUndefined();
+      expect(await repo.paymentsOf(old.id)).toEqual([]);
+      expect(await repo.feeBySlug(recent.slug)).toBeDefined();
+      expect(await repo.paymentsOf(recent.id)).toHaveLength(1);
+      expect(
+        (await pool.query('SELECT 1 FROM event_fee_events')).rowCount,
+      ).toBe((before ?? 0) - 1);
+      // Again: nothing left to remove, and the table is locked again.
+      expect(await repo.purge(now)).toEqual({ fees: 0, auditRows: 0 });
+      await expect(pool.query('DELETE FROM event_fee_events')).rejects.toThrow(
+        /append-only/,
+      );
+    });
+
+    it('a malformed id is refused before any query', async () => {
+      const dead = new PostgresEventFeeRepository({
+        query: () => {
+          throw new Error('queried');
+        },
+        connect: () => {
+          throw new Error('connected');
+        },
+      } as unknown as pg.Pool);
+      const bad = "1' OR '1'='1";
+      await expect(dead.handlesOf(bad)).rejects.toThrow(RangeError);
+      await expect(dead.saveHandles(bad, {})).rejects.toThrow(RangeError);
+      await expect(dead.deleteHandles(bad)).rejects.toThrow(RangeError);
+      await expect(dead.feesOfHost(bad)).rejects.toThrow(RangeError);
+      await expect(
+        dead.setFee(fee({ hostMemberId: bad }), HOST),
+      ).rejects.toThrow(RangeError);
+      await expect(dead.setFee(fee(), bad)).rejects.toThrow(RangeError);
+      await expect(
+        dead.setFee(fee({ meetupEventId: 'abc' }), HOST),
+      ).rejects.toThrow(RangeError);
+      await expect(dead.openPayment('1', bad, 1)).rejects.toThrow(RangeError);
+      await expect(dead.openPayment('x', ANN, 1)).rejects.toThrow(RangeError);
+      await expect(dead.openPayment('1', ANN, 12)).rejects.toThrow(RangeError);
+      await expect(dead.openPayment('1', ANN, 0)).rejects.toThrow(RangeError);
+      await expect(dead.feeForEvent('abc')).resolves.toBeUndefined();
+      await expect(dead.feeBySlug('NOPE')).resolves.toBeUndefined();
+    });
+
+    it('the tables refuse values the code would never write', async () => {
+      const made = await repo.setFee(fee(), HOST);
+      const refuses = (sql: string, params: unknown[]) =>
+        expect(pool.query(sql, params)).rejects.toThrow(/check|violates/);
+      await refuses('UPDATE event_fees SET amount_cents = 99 WHERE id = $1', [
+        made.id,
+      ]);
+      await refuses(
+        'UPDATE event_fees SET amount_cents = 20001 WHERE id = $1',
+        [made.id],
+      );
+      await refuses('UPDATE event_fees SET pay_by_days = 4 WHERE id = $1', [
+        made.id,
+      ]);
+      await refuses(`UPDATE event_fees SET covers = '' WHERE id = $1`, [
+        made.id,
+      ]);
+      await refuses(`UPDATE event_fees SET methods = '{}' WHERE id = $1`, [
+        made.id,
+      ]);
+      await refuses(`UPDATE event_fees SET methods = '{bank}' WHERE id = $1`, [
+        made.id,
+      ]);
+      await refuses(
+        'UPDATE event_fees SET tracker_member_id = host_member_id WHERE id = $1',
+        [made.id],
+      );
+      await refuses(
+        `INSERT INTO event_fee_payments (fee_id, meetup_member_id, code, people) VALUES ($1, $2, 'AAAA', 1)`,
+        [made.id, ANN],
+      );
+      await refuses(
+        `INSERT INTO event_fee_payments (fee_id, meetup_member_id, code, people) VALUES ($1, $2, 'K7Q2', 12)`,
+        [made.id, ANN],
+      );
+      await refuses(
+        `INSERT INTO event_fee_events (fee_id, action, actor, detail) VALUES ($1, 'set', $2, $3)`,
+        [made.id, HOST, 'x'.repeat(201)],
+      );
+    });
+  },
+);

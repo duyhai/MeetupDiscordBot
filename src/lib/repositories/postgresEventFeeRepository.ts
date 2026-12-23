@@ -1,0 +1,692 @@
+import pg from 'pg';
+
+import {
+  AMOUNT_CENTS,
+  COVERS_MAX,
+  Handles,
+  PAY_BY_DAYS,
+  PAY_METHODS,
+  PayMethod,
+  REFUND_LINES,
+  RefundLine,
+  dollars,
+  normalizeHandle,
+} from '../fees/feeRules.js';
+import { isSlug, newPayCode, newSlug } from '../fees/payCode.js';
+
+import {
+  DASHBOARD_LOCK_CLASS,
+  dashboardPool,
+  DashboardTransactionOptions,
+  inDashboardTransaction,
+  SCHEMA_LOCK_KEY,
+} from './dashboardPool.js';
+
+const MEETUP_ID = /^[1-9][0-9]{0,19}$/;
+const MEETUP_ID_SQL = `'^[1-9][0-9]{0,19}$'`;
+const EVENT_ID = /^[0-9]{1,20}$/;
+const ROW_ID = /^[1-9][0-9]{0,17}$/;
+/** An attendee and up to ten guests (Meetup's own guest limit). */
+export const PEOPLE_MAX = 11;
+/** Who-paid rows go this long after the event; the trail, a year after it was written. */
+export const FEE_KEEP_DAYS = 90;
+export const FEE_AUDIT_KEEP_DAYS = 365;
+const DRAWS = 10;
+const DETAIL_MAX = 200;
+
+export type PaymentState = 'unpaid' | 'says_paid' | 'paid' | 'refunded';
+export type FeeAction =
+  | 'set'
+  | 'change'
+  | 'remove'
+  | 'open'
+  | 'say_paid'
+  | 'unsay'
+  | 'confirm'
+  | 'mark_paid'
+  | 'undo'
+  | 'refund'
+  | 'statement_tick'
+  | 'handles_delete'
+  | 'hand_tracking'
+  | 'take_tracking';
+const FEE_ACTIONS: readonly FeeAction[] = [
+  'set',
+  'change',
+  'remove',
+  'open',
+  'say_paid',
+  'unsay',
+  'confirm',
+  'mark_paid',
+  'undo',
+  'refund',
+  'statement_tick',
+  'handles_delete',
+  'hand_tracking',
+  'take_tracking',
+];
+
+export interface EventFee {
+  id: string;
+  /** The six characters of its pay address. Never changes. */
+  slug: string;
+  meetupEventId: string;
+  /** Who set the fee and is paid. Only they change or remove it. */
+  hostMemberId: string;
+  /** Who ticks besides the host: null until the host hands tracking over. */
+  trackerMemberId: string | null;
+  amountCents: number;
+  covers: string;
+  payByDays: number;
+  refundLine: RefundLine;
+  methods: PayMethod[];
+  eventStart: Date;
+  state: 'active' | 'removed';
+}
+export type NewEventFee = Omit<
+  EventFee,
+  'id' | 'slug' | 'state' | 'trackerMemberId'
+>;
+
+export interface FeePayment {
+  feeId: string;
+  meetupMemberId: string;
+  code: string;
+  state: PaymentState;
+  method: PayMethod | 'cash' | null;
+  people: number;
+  amountCents: number | null;
+  openedAt: Date | null;
+  saidAt: Date | null;
+  settledAt: Date | null;
+}
+
+export interface FeeAuditRow {
+  action: FeeAction;
+  actor: string;
+  meetupMemberId: string | null;
+  detail: string | null;
+  at: Date;
+}
+
+/** Another host already owns this event's fee. */
+export class FeeOwnerError extends Error {
+  constructor() {
+    super('another host owns the fee for this event');
+    this.name = 'FeeOwnerError';
+  }
+}
+
+const quoted = (values: readonly (string | number)[]) =>
+  values.map((value) => `'${value}'`).join(', ');
+
+/**
+ * Idempotent; runs under the dashboard schema lock.
+ *
+ * - `host_pay_handles`: where a host is paid, one row per host. Text to
+ *   show and link; no login, token or account number of any kind.
+ * - `event_fees`: one fee per Meetup event. `slug` is its pay address.
+ * - `event_fee_payments`: one row per attendee who opened the pay page,
+ *   with their own code. Deleted with the fee.
+ * - `event_fee_events`: the append-only trail of every change. It never
+ *   holds a handle. It has no foreign key to the fee, because it outlives
+ *   it; rows can only be deleted by the purge, a year after they were
+ *   written.
+ */
+export const EVENT_FEE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS host_pay_handles (
+  host_member_id TEXT PRIMARY KEY CHECK (host_member_id ~ ${MEETUP_ID_SQL}),
+  venmo          TEXT CHECK (venmo ~ '^[A-Za-z0-9_-]{5,30}$'),
+  paypal         TEXT CHECK (paypal ~ '^[A-Za-z0-9]{1,20}$'),
+  zelle          TEXT CHECK (length(zelle) BETWEEN 1 AND 100 AND zelle ~ '^[a-z0-9._%+@-]+$'),
+  cashapp        TEXT CHECK (cashapp ~ '^[A-Za-z][A-Za-z0-9_]{0,19}$'),
+  updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS event_fees (
+  id                BIGSERIAL PRIMARY KEY,
+  slug              TEXT NOT NULL UNIQUE CHECK (slug ~ '^[abcdefghjkmnpqrstuvwxyz2-9]{6}$'),
+  meetup_event_id   TEXT NOT NULL UNIQUE CHECK (meetup_event_id ~ '^[0-9]{1,20}$'),
+  host_member_id    TEXT NOT NULL CHECK (host_member_id ~ ${MEETUP_ID_SQL}),
+  tracker_member_id TEXT CHECK (tracker_member_id ~ ${MEETUP_ID_SQL}),
+  amount_cents      INTEGER NOT NULL CHECK (amount_cents BETWEEN ${AMOUNT_CENTS.min} AND ${AMOUNT_CENTS.max}),
+  covers            TEXT NOT NULL CHECK (length(covers) BETWEEN 1 AND ${COVERS_MAX}),
+  pay_by_days       INTEGER NOT NULL CHECK (pay_by_days IN (${PAY_BY_DAYS.join(', ')})),
+  refund_line       TEXT NOT NULL CHECK (refund_line IN (${quoted(Object.keys(REFUND_LINES))})),
+  methods           TEXT[] NOT NULL CHECK (
+                      cardinality(methods) BETWEEN 1 AND ${PAY_METHODS.length}
+                      AND methods <@ ARRAY[${quoted(PAY_METHODS)}]::TEXT[]),
+  event_start       TIMESTAMPTZ NOT NULL,
+  state             TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'removed')),
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK (tracker_member_id IS NULL OR tracker_member_id <> host_member_id)
+);
+CREATE INDEX IF NOT EXISTS event_fees_host_idx ON event_fees (host_member_id, event_start);
+CREATE INDEX IF NOT EXISTS event_fees_start_idx ON event_fees (event_start);
+CREATE TABLE IF NOT EXISTS event_fee_payments (
+  fee_id           BIGINT NOT NULL REFERENCES event_fees (id) ON DELETE CASCADE,
+  meetup_member_id TEXT NOT NULL CHECK (meetup_member_id ~ ${MEETUP_ID_SQL}),
+  code             TEXT NOT NULL UNIQUE CHECK (
+                     code ~ '^[BCDFGHJKMNPQRSTVWXYZ2-9]{4}$' AND code ~ '[A-Z]' AND code ~ '[2-9]'),
+  state            TEXT NOT NULL DEFAULT 'unpaid'
+                   CHECK (state IN ('unpaid', 'says_paid', 'paid', 'refunded')),
+  method           TEXT CHECK (method IN (${quoted(PAY_METHODS)}, 'cash')),
+  people           INTEGER NOT NULL CHECK (people BETWEEN 1 AND ${PEOPLE_MAX}),
+  amount_cents     INTEGER CHECK (amount_cents BETWEEN 0 AND ${AMOUNT_CENTS.max * PEOPLE_MAX}),
+  opened_at        TIMESTAMPTZ,
+  said_at          TIMESTAMPTZ,
+  settled_at       TIMESTAMPTZ,
+  PRIMARY KEY (fee_id, meetup_member_id)
+);
+CREATE TABLE IF NOT EXISTS event_fee_events (
+  id               BIGSERIAL PRIMARY KEY,
+  fee_id           BIGINT,
+  action           TEXT NOT NULL CHECK (action IN (${quoted(FEE_ACTIONS)})),
+  actor            TEXT NOT NULL CHECK (length(actor) BETWEEN 1 AND 40),
+  meetup_member_id TEXT CHECK (meetup_member_id ~ ${MEETUP_ID_SQL}),
+  detail           TEXT CHECK (length(detail) <= ${DETAIL_MAX}),
+  at               TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS event_fee_events_fee_idx ON event_fee_events (fee_id, id);
+CREATE INDEX IF NOT EXISTS event_fee_events_at_idx ON event_fee_events (at);
+-- Append-only. The one way a row leaves is the purge, which says so for its
+-- own transaction only (SET LOCAL) and deletes by age.
+CREATE OR REPLACE FUNCTION event_fee_events_append_only() RETURNS trigger
+  LANGUAGE plpgsql AS $fn$
+BEGIN
+  IF TG_OP = 'DELETE' AND current_setting('event_fees.purging', true) = 'on' THEN
+    RETURN OLD;
+  END IF;
+  RAISE EXCEPTION 'event_fee_events is append-only';
+END $fn$;
+DO $do$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+     WHERE t.tgname = 'event_fee_events_append_only'
+       AND c.relname = 'event_fee_events'
+       AND c.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema())
+  ) THEN
+    CREATE TRIGGER event_fee_events_append_only
+      BEFORE UPDATE OR DELETE ON event_fee_events
+      FOR EACH ROW EXECUTE FUNCTION event_fee_events_append_only();
+  END IF;
+END
+$do$;
+`;
+
+/** EVENT_FEE_SCHEMA_SQL in one transaction under the dashboard schema lock. */
+export async function ensureEventFeeSchema(
+  pool: pg.Pool,
+  options: DashboardTransactionOptions = {},
+): Promise<void> {
+  await inDashboardTransaction(
+    pool,
+    'event fee schema transaction',
+    async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock($1, $2)', [
+        DASHBOARD_LOCK_CLASS,
+        SCHEMA_LOCK_KEY,
+      ]);
+      await client.query(EVENT_FEE_SCHEMA_SQL);
+    },
+    options,
+  );
+}
+
+interface FeeRow {
+  id: string;
+  slug: string;
+  meetup_event_id: string;
+  host_member_id: string;
+  tracker_member_id: string | null;
+  amount_cents: number;
+  covers: string;
+  pay_by_days: number;
+  refund_line: RefundLine;
+  methods: PayMethod[];
+  event_start: Date;
+  state: 'active' | 'removed';
+}
+
+interface PaymentRow {
+  fee_id: string;
+  meetup_member_id: string;
+  code: string;
+  state: PaymentState;
+  method: PayMethod | 'cash' | null;
+  people: number;
+  amount_cents: number | null;
+  opened_at: Date | null;
+  said_at: Date | null;
+  settled_at: Date | null;
+}
+
+const FEE_COLUMNS = `id, slug, meetup_event_id, host_member_id, tracker_member_id,
+  amount_cents, covers, pay_by_days, refund_line, methods, event_start, state`;
+const PAYMENT_COLUMNS = `fee_id, meetup_member_id, code, state, method, people,
+  amount_cents, opened_at, said_at, settled_at`;
+
+function toFee(row: FeeRow): EventFee {
+  return {
+    id: row.id,
+    slug: row.slug,
+    meetupEventId: row.meetup_event_id,
+    hostMemberId: row.host_member_id,
+    trackerMemberId: row.tracker_member_id,
+    amountCents: row.amount_cents,
+    covers: row.covers,
+    payByDays: row.pay_by_days,
+    refundLine: row.refund_line,
+    // In the order the pages list them, whatever order they were stored in.
+    methods: PAY_METHODS.filter((method) => row.methods.includes(method)),
+    eventStart: row.event_start,
+    state: row.state,
+  };
+}
+
+function toPayment(row: PaymentRow): FeePayment {
+  return {
+    feeId: row.fee_id,
+    meetupMemberId: row.meetup_member_id,
+    code: row.code,
+    state: row.state,
+    method: row.method,
+    people: row.people,
+    amountCents: row.amount_cents,
+    openedAt: row.opened_at,
+    saidAt: row.said_at,
+    settledAt: row.settled_at,
+  };
+}
+
+function memberId(value: string): string {
+  if (typeof value !== 'string' || !MEETUP_ID.test(value)) {
+    throw new RangeError('not a Meetup member id');
+  }
+  return value;
+}
+
+function rowId(value: string): string {
+  if (typeof value !== 'string' || !ROW_ID.test(value)) {
+    throw new RangeError('not a fee id');
+  }
+  return value;
+}
+
+const isUniqueViolation = (error: unknown, constraint: string) =>
+  (error as { code?: unknown }).code === '23505' &&
+  (error as { constraint?: unknown }).constraint === constraint;
+
+/** What a set or change is recorded as: the terms, never where to pay. */
+function termsDetail(fee: NewEventFee): string {
+  return `${dollars(fee.amountCents)}, due ${fee.payByDays} days before, ${fee.refundLine}, ${fee.methods.join('+')}`;
+}
+
+export interface EventFeeRepositoryOptions {
+  newPayCode?: () => string;
+  newSlug?: () => string;
+}
+
+/** Fees, handles, payment rows and their trail, on the dashboard pool. */
+export class PostgresEventFeeRepository {
+  private static singleton: Promise<PostgresEventFeeRepository> | undefined;
+
+  private readonly newPayCode: () => string;
+
+  private readonly newSlug: () => string;
+
+  constructor(
+    private readonly pool: pg.Pool,
+    options: EventFeeRepositoryOptions = {},
+  ) {
+    this.newPayCode = options.newPayCode ?? (() => newPayCode());
+    this.newSlug = options.newSlug ?? (() => newSlug());
+  }
+
+  static instance(): Promise<PostgresEventFeeRepository> {
+    if (this.singleton === undefined) {
+      const pending = dashboardPool().then(async (pool) => {
+        await ensureEventFeeSchema(pool);
+        return new PostgresEventFeeRepository(pool);
+      });
+      this.singleton = pending;
+      // A failed schema ensure is retried on the next call.
+      pending.catch(() => {
+        if (this.singleton === pending) {
+          this.singleton = undefined;
+        }
+      });
+    }
+    return this.singleton;
+  }
+
+  async handlesOf(hostMemberId: string): Promise<Handles> {
+    memberId(hostMemberId);
+    const { rows } = await this.pool.query<Record<PayMethod, string | null>>(
+      `SELECT venmo, paypal, zelle, cashapp FROM host_pay_handles
+        WHERE host_member_id = $1`,
+      [hostMemberId],
+    );
+    const handles: Handles = {};
+    for (const method of PAY_METHODS) {
+      const value = rows[0]?.[method];
+      if (typeof value === 'string') {
+        handles[method] = value;
+      }
+    }
+    return handles;
+  }
+
+  /** Replaces all four. Each must already be in its stored form. */
+  async saveHandles(hostMemberId: string, handles: Handles): Promise<void> {
+    memberId(hostMemberId);
+    const values = PAY_METHODS.map((method) => {
+      const handle = handles[method];
+      if (handle === undefined) {
+        return null;
+      }
+      if (normalizeHandle(method, handle) !== handle) {
+        throw new RangeError(`not a stored ${method} handle`);
+      }
+      return handle;
+    });
+    await this.pool.query(
+      `INSERT INTO host_pay_handles (host_member_id, venmo, paypal, zelle, cashapp)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (host_member_id) DO UPDATE
+         SET venmo = EXCLUDED.venmo, paypal = EXCLUDED.paypal,
+             zelle = EXCLUDED.zelle, cashapp = EXCLUDED.cashapp,
+             updated_at = now()`,
+      [hostMemberId, ...values],
+    );
+  }
+
+  /** Recorded once, and only when there was something to delete. */
+  async deleteHandles(hostMemberId: string): Promise<void> {
+    memberId(hostMemberId);
+    await this.pool.query(
+      `WITH gone AS (
+         DELETE FROM host_pay_handles WHERE host_member_id = $1
+         RETURNING host_member_id)
+       INSERT INTO event_fee_events (action, actor)
+       SELECT 'handles_delete', host_member_id FROM gone`,
+      [hostMemberId],
+    );
+  }
+
+  async feeForEvent(meetupEventId: string): Promise<EventFee | undefined> {
+    if (typeof meetupEventId !== 'string' || !EVENT_ID.test(meetupEventId)) {
+      return undefined;
+    }
+    const { rows } = await this.pool.query<FeeRow>(
+      `SELECT ${FEE_COLUMNS} FROM event_fees WHERE meetup_event_id = $1`,
+      [meetupEventId],
+    );
+    return rows[0] ? toFee(rows[0]) : undefined;
+  }
+
+  /** Removed fees too: their address says so rather than vanishing. */
+  async feeBySlug(slug: string): Promise<EventFee | undefined> {
+    if (typeof slug !== 'string' || !isSlug(slug)) {
+      return undefined;
+    }
+    const { rows } = await this.pool.query<FeeRow>(
+      `SELECT ${FEE_COLUMNS} FROM event_fees WHERE slug = $1`,
+      [slug],
+    );
+    return rows[0] ? toFee(rows[0]) : undefined;
+  }
+
+  /** The host's active fees, soonest event first. */
+  async feesOfHost(hostMemberId: string): Promise<EventFee[]> {
+    memberId(hostMemberId);
+    const { rows } = await this.pool.query<FeeRow>(
+      `SELECT ${FEE_COLUMNS} FROM event_fees
+        WHERE host_member_id = $1 AND state = 'active'
+        ORDER BY event_start, id`,
+      [hostMemberId],
+    );
+    return rows.map(toFee);
+  }
+
+  /**
+   * Creates or changes the event's fee. Throws FeeOwnerError when another
+   * host owns it, removed or not. The caller has already checked that
+   * `actor` hosts the event; this only keeps one owner per event.
+   */
+  async setFee(input: NewEventFee, actor: string): Promise<EventFee> {
+    memberId(input.hostMemberId);
+    memberId(actor);
+    if (!EVENT_ID.test(input.meetupEventId)) {
+      throw new RangeError('not a Meetup event id');
+    }
+    return inDashboardTransaction(
+      this.pool,
+      'event fee set transaction',
+      async (client) => {
+        // One writer per event, so two first saves cannot both insert.
+        await client.query(
+          `SELECT pg_advisory_xact_lock(hashtextextended('event-fee:' || $1, 0))`,
+          [input.meetupEventId],
+        );
+        const existing = await client.query<FeeRow>(
+          `SELECT ${FEE_COLUMNS} FROM event_fees WHERE meetup_event_id = $1`,
+          [input.meetupEventId],
+        );
+        const terms = [
+          input.amountCents,
+          input.covers,
+          input.payByDays,
+          input.refundLine,
+          input.methods,
+          input.eventStart,
+        ];
+        let row: FeeRow;
+        let action: FeeAction;
+        if (existing.rows[0]) {
+          if (existing.rows[0].host_member_id !== input.hostMemberId) {
+            throw new FeeOwnerError();
+          }
+          action = existing.rows[0].state === 'active' ? 'change' : 'set';
+          ({
+            rows: [row],
+          } = await client.query<FeeRow>(
+            `UPDATE event_fees
+                SET amount_cents = $2, covers = $3, pay_by_days = $4,
+                    refund_line = $5, methods = $6, event_start = $7,
+                    state = 'active', updated_at = now()
+              WHERE id = $1
+            RETURNING ${FEE_COLUMNS}`,
+            [existing.rows[0].id, ...terms],
+          ));
+        } else {
+          action = 'set';
+          row = await this.insertFee(client, input, terms);
+        }
+        await client.query(
+          `INSERT INTO event_fee_events (fee_id, action, actor, detail)
+           VALUES ($1, $2, $3, $4)`,
+          [row.id, action, actor, termsDetail(input).slice(0, DETAIL_MAX)],
+        );
+        return toFee(row);
+      },
+    );
+  }
+
+  /** A slug that is taken is drawn again, up to DRAWS times. */
+  private async insertFee(
+    client: pg.PoolClient,
+    input: NewEventFee,
+    terms: unknown[],
+  ): Promise<FeeRow> {
+    for (let attempt = 0; attempt < DRAWS; attempt += 1) {
+      /* eslint-disable no-await-in-loop */
+      await client.query('SAVEPOINT fee_slug');
+      try {
+        const { rows } = await client.query<FeeRow>(
+          `INSERT INTO event_fees (slug, meetup_event_id, host_member_id,
+             amount_cents, covers, pay_by_days, refund_line, methods, event_start)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+           RETURNING ${FEE_COLUMNS}`,
+          [this.newSlug(), input.meetupEventId, input.hostMemberId, ...terms],
+        );
+        await client.query('RELEASE SAVEPOINT fee_slug');
+        return rows[0];
+      } catch (error: unknown) {
+        await client.query('ROLLBACK TO SAVEPOINT fee_slug');
+        if (!isUniqueViolation(error, 'event_fees_slug_key')) {
+          throw error;
+        }
+      }
+      /* eslint-enable no-await-in-loop */
+    }
+    throw new Error('could not draw a free pay address');
+  }
+
+  /** True when `actor` owned an active fee and it is now removed. */
+  async removeFee(feeId: string, actor: string): Promise<boolean> {
+    rowId(feeId);
+    memberId(actor);
+    const { rowCount } = await this.pool.query(
+      `WITH gone AS (
+         UPDATE event_fees SET state = 'removed', updated_at = now()
+          WHERE id = $1 AND host_member_id = $2 AND state = 'active'
+         RETURNING id)
+       INSERT INTO event_fee_events (fee_id, action, actor)
+       SELECT id, 'remove', $2 FROM gone`,
+      [feeId, actor],
+    );
+    return rowCount === 1;
+  }
+
+  /**
+   * The attendee's row, created with a fresh code on first use; 'open' is
+   * recorded once, with the row, in one statement. Later calls return the
+   * same code and keep `people` current until the row is settled.
+   */
+  async openPayment(
+    feeId: string,
+    meetupMemberId: string,
+    people: number,
+  ): Promise<FeePayment> {
+    rowId(feeId);
+    memberId(meetupMemberId);
+    if (!Number.isInteger(people) || people < 1 || people > PEOPLE_MAX) {
+      throw new RangeError('people out of range');
+    }
+    const existing = await this.pool.query<PaymentRow>(
+      `UPDATE event_fee_payments p
+          SET people = CASE WHEN p.state IN ('unpaid', 'says_paid') THEN $3 ELSE p.people END
+         FROM event_fees f
+        WHERE p.fee_id = $1 AND p.meetup_member_id = $2
+          AND f.id = p.fee_id AND f.state = 'active'
+      RETURNING p.fee_id, p.meetup_member_id, p.code, p.state, p.method, p.people,
+                p.amount_cents, p.opened_at, p.said_at, p.settled_at`,
+      [feeId, meetupMemberId, people],
+    );
+    if (existing.rows[0]) {
+      return toPayment(existing.rows[0]);
+    }
+    for (let attempt = 0; attempt < DRAWS; attempt += 1) {
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        const { rows } = await this.pool.query<PaymentRow>(
+          `WITH made AS (
+             INSERT INTO event_fee_payments (fee_id, meetup_member_id, code, people, opened_at)
+             SELECT id, $2, $3, $4, now() FROM event_fees
+              WHERE id = $1 AND state = 'active'
+             ON CONFLICT (fee_id, meetup_member_id) DO NOTHING
+             RETURNING ${PAYMENT_COLUMNS}),
+           noted AS (
+             INSERT INTO event_fee_events (fee_id, action, actor, meetup_member_id)
+             SELECT fee_id, 'open', meetup_member_id, meetup_member_id FROM made)
+           SELECT ${PAYMENT_COLUMNS} FROM made`,
+          [feeId, meetupMemberId, this.newPayCode(), people],
+        );
+        if (rows[0]) {
+          return toPayment(rows[0]);
+        }
+        break;
+      } catch (error: unknown) {
+        if (!isUniqueViolation(error, 'event_fee_payments_code_key')) {
+          throw error;
+        }
+        if (attempt === DRAWS - 1) {
+          throw new Error('could not draw a free payment code');
+        }
+      }
+    }
+    // Nothing inserted: another request made the row first, or there is no
+    // active fee.
+    const { rows } = await this.pool.query<PaymentRow>(
+      `SELECT ${PAYMENT_COLUMNS.replace(/(\w+)/g, 'p.$1')}
+         FROM event_fee_payments p JOIN event_fees f ON f.id = p.fee_id
+        WHERE p.fee_id = $1 AND p.meetup_member_id = $2 AND f.state = 'active'`,
+      [feeId, meetupMemberId],
+    );
+    if (!rows[0]) {
+      throw new Error('no active fee to open a payment for');
+    }
+    return toPayment(rows[0]);
+  }
+
+  async paymentsOf(feeId: string): Promise<FeePayment[]> {
+    rowId(feeId);
+    const { rows } = await this.pool.query<PaymentRow>(
+      `SELECT ${PAYMENT_COLUMNS} FROM event_fee_payments
+        WHERE fee_id = $1 ORDER BY opened_at, meetup_member_id`,
+      [feeId],
+    );
+    return rows.map(toPayment);
+  }
+
+  async auditOf(feeId: string): Promise<FeeAuditRow[]> {
+    rowId(feeId);
+    const { rows } = await this.pool.query<{
+      action: FeeAction;
+      actor: string;
+      meetup_member_id: string | null;
+      detail: string | null;
+      at: Date;
+    }>(
+      `SELECT action, actor, meetup_member_id, detail, at FROM event_fee_events
+        WHERE fee_id = $1 ORDER BY id`,
+      [feeId],
+    );
+    return rows.map((row) => ({
+      action: row.action,
+      actor: row.actor,
+      meetupMemberId: row.meetup_member_id,
+      detail: row.detail,
+      at: row.at,
+    }));
+  }
+
+  /**
+   * Deletes fees whose event started over FEE_KEEP_DAYS ago, with their
+   * payment rows, and trail rows written over FEE_AUDIT_KEEP_DAYS ago.
+   * Handles stay: they are the host's own profile, deleted by the host.
+   */
+  async purge(now: Date): Promise<{ fees: number; auditRows: number }> {
+    const day = 24 * 60 * 60 * 1000;
+    return inDashboardTransaction(
+      this.pool,
+      'event fee purge transaction',
+      async (client) => {
+        const fees = await client.query(
+          'DELETE FROM event_fees WHERE event_start < $1',
+          [new Date(now.getTime() - FEE_KEEP_DAYS * day)],
+        );
+        await client.query(`SET LOCAL event_fees.purging = 'on'`);
+        const audit = await client.query(
+          'DELETE FROM event_fee_events WHERE at < $1',
+          [new Date(now.getTime() - FEE_AUDIT_KEEP_DAYS * day)],
+        );
+        await client.query(`SET LOCAL event_fees.purging = 'off'`);
+        return { fees: fees.rowCount ?? 0, auditRows: audit.rowCount ?? 0 };
+      },
+    );
+  }
+}
