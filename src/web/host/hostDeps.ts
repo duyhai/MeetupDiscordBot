@@ -10,7 +10,11 @@ import { PostgresSnapshotRepository } from '../../lib/repositories/postgresSnaps
 import { PostgresWrappedBackfillRepository } from '../../lib/repositories/postgresWrappedBackfillRepository.js';
 import { PostgresWrappedEntryRepository } from '../../lib/repositories/postgresWrappedEntryRepository.js';
 
-import { APP_ORIGINS, SERVER_ROLES } from '../../constants.js';
+import {
+  APP_ORIGINS,
+  PUBLIC_APP_ORIGIN,
+  SERVER_ROLES,
+} from '../../constants.js';
 import { exchangeMeetupCode } from '../../lib/client/oauth/providers.js';
 import { resolveHost } from '../../lib/hosts/eligibility.js';
 import {
@@ -55,6 +59,10 @@ import {
 import { PostgresFeatureFlagRepository } from '../../lib/repositories/postgresFeatureFlagRepository.js';
 import { withDeadline } from '../../util/deadline.js';
 import { isPayPath } from './returnTo.js';
+import { eventRsvpReader } from '../../lib/fees/rsvpRead.js';
+import { readMeetupEventRsvps } from '../../lib/hosts/meetupFeeRsvps.js';
+import { PostgresEventFeeRepository } from '../../lib/repositories/postgresEventFeeRepository.js';
+import { FeeRouteDeps, feeHomeLine, registerFeeRoutes } from './feeRoutes.js';
 import { attendedCount } from '../../lib/hostingPath/progress.js';
 import { PostgresHostingPathRepository } from '../../lib/repositories/postgresHostingPathRepository.js';
 import {
@@ -246,6 +254,25 @@ export function cohostPageDeps(events: HostEventsDeps): CohostPageDeps {
 }
 
 /**
+ * Event fees, as production runs them. One RSVP reader for the process, so
+ * its 60 seconds per event are shared by every page that asks.
+ */
+function feeRouteDeps(): FeeRouteDeps {
+  return {
+    fees: () => PostgresEventFeeRepository.instance(),
+    rsvps: eventRsvpReader((meetupEventId) =>
+      withOrganizerMeetup(discordClient, (meetup) =>
+        readMeetupEventRsvps(meetup, meetupEventId),
+      ),
+    ),
+    features: productionFeatures(),
+    audit: auditActivity,
+    // Where a pay link in an event description points: the public address.
+    origin: PUBLIC_APP_ORIGIN,
+  };
+}
+
+/**
  * Every page behind the sign-in, as production registers them. Exported so a
  * test can hold it to the order and to Home's hosting path card.
  */
@@ -269,6 +296,7 @@ export function hostPagesFromEnv(
   return (router) => {
     const cohost = cohostPageDeps(events);
     const path = pathPageDeps(cohost);
+    const fees = feeRouteDeps();
     // First: it decides whether every page after it shows the nav item.
     registerPathPages(router, path);
     registerHostPages(router, {
@@ -277,7 +305,9 @@ export function hostPagesFromEnv(
       events,
       requests: () => PostgresEventRequestRepository.instance(),
       announce: productionAnnouncer(() => discordClient, events),
+      fees: (res, hosting) => feeHomeLine(fees, res, hosting),
     });
+    registerFeeRoutes(router, fees);
     registerCreatePages(
       router,
       {

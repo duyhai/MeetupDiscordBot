@@ -1,0 +1,209 @@
+import { vi } from 'vitest';
+
+import type { Handles } from '../../../src/lib/fees/feeRules.js';
+import {
+  EventRsvpFacts,
+  buildEventRsvps,
+} from '../../../src/lib/fees/rsvpRead.js';
+import {
+  EventFee,
+  FeeAction,
+  FeeOwnerError,
+  FeePayment,
+  NewEventFee,
+} from '../../../src/lib/repositories/postgresEventFeeRepository.js';
+
+export const EVENT_ID = '312000001';
+export const SLUG = 'k3x9mm';
+export const HOST_ID = '4242';
+export const COHOST_ID = '4243';
+
+/** A Friday evening, Pacific: Dec 11, 2026 at 6 PM. */
+export const EVENT_START = new Date('2026-12-12T02:00:00Z');
+/** Well before it. */
+export const NOW = new Date('2026-12-01T20:00:00Z');
+
+export const eventFacts = (
+  over: Partial<EventRsvpFacts> = {},
+): EventRsvpFacts => ({
+  title: 'Sample noodle night',
+  startsAt: EVENT_START,
+  eventUrl: `https://www.meetup.com/sample-group/events/${EVENT_ID}/`,
+  hosts: [
+    { meetupMemberId: HOST_ID, name: 'Sample Dee' },
+    { meetupMemberId: COHOST_ID, name: 'Sample Kit' },
+  ],
+  rsvps: [
+    { meetupMemberId: HOST_ID, name: 'Sample Dee', status: 'going', guests: 0 },
+    { meetupMemberId: '5001', name: 'Sample Ann', status: 'going', guests: 0 },
+    { meetupMemberId: '5002', name: 'Sample Ben', status: 'going', guests: 1 },
+    {
+      meetupMemberId: '5003',
+      name: 'Sample Cy',
+      status: 'going',
+      guests: null,
+    },
+    {
+      meetupMemberId: '5004',
+      name: 'Sample Nia',
+      status: 'waitlist',
+      guests: 0,
+    },
+  ],
+  ...over,
+});
+
+/** An RSVP source over fixed facts per event; an unknown event rejects. */
+export function fakeRsvps(
+  events: Record<string, EventRsvpFacts> = { [EVENT_ID]: eventFacts() },
+) {
+  return vi.fn(async (meetupEventId: string) => {
+    const facts = events[meetupEventId];
+    if (!facts) {
+      throw new Error('no such event');
+    }
+    return buildEventRsvps(facts);
+  });
+}
+
+export const sampleFee = (over: Partial<EventFee> = {}): EventFee => ({
+  id: '1',
+  slug: SLUG,
+  meetupEventId: EVENT_ID,
+  hostMemberId: HOST_ID,
+  trackerMemberId: null,
+  amountCents: 1500,
+  covers: 'Hot pot and drinks',
+  payByDays: 2,
+  refundLine: 'until-pay-by',
+  methods: ['venmo', 'paypal', 'zelle'],
+  eventStart: EVENT_START,
+  state: 'active',
+  ...over,
+});
+
+export const SAMPLE_HANDLES: Handles = {
+  venmo: 'sample-dee',
+  paypal: 'sampledee',
+  zelle: 'dee@sample.example',
+};
+
+/** The store, in memory, with the same rules the real one keeps. */
+export function fakeFeeStore(
+  seed: {
+    fees?: EventFee[];
+    handles?: Record<string, Handles>;
+    payments?: FeePayment[];
+  } = {},
+) {
+  const fees = new Map((seed.fees ?? []).map((fee) => [fee.id, { ...fee }]));
+  const handles = new Map(Object.entries(seed.handles ?? {}));
+  const payments = (seed.payments ?? []).map((p) => ({ ...p }));
+  const trail: Array<{
+    feeId: string | null;
+    action: FeeAction;
+    actor: string;
+    meetupMemberId: string | null;
+  }> = [];
+  const codes = ['K7Q2', 'B9HS', 'M7WG', 'P4XD'];
+  const paymentOf = (feeId: string, memberId: string) =>
+    payments.find((p) => p.feeId === feeId && p.meetupMemberId === memberId);
+  const store = {
+    handlesOf: vi.fn(async (hostMemberId: string) => ({
+      ...(handles.get(hostMemberId) ?? {}),
+    })),
+    saveHandles: vi.fn(async (hostMemberId: string, next: Handles) => {
+      handles.set(hostMemberId, { ...next });
+    }),
+    deleteHandles: vi.fn(async (hostMemberId: string) => {
+      if (handles.delete(hostMemberId)) {
+        trail.push({
+          feeId: null,
+          action: 'handles_delete',
+          actor: hostMemberId,
+          meetupMemberId: null,
+        });
+      }
+    }),
+    feeForEvent: vi.fn(async (meetupEventId: string) =>
+      [...fees.values()].find((fee) => fee.meetupEventId === meetupEventId),
+    ),
+    feeBySlug: vi.fn(async (slug: string) =>
+      [...fees.values()].find((fee) => fee.slug === slug),
+    ),
+    feesForEvents: vi.fn(async (ids: string[]) =>
+      [...fees.values()].filter(
+        (fee) => fee.state === 'active' && ids.includes(fee.meetupEventId),
+      ),
+    ),
+    setFee: vi.fn(async (input: NewEventFee, actor: string) => {
+      const existing = [...fees.values()].find(
+        (fee) => fee.meetupEventId === input.meetupEventId,
+      );
+      if (existing && existing.hostMemberId !== input.hostMemberId) {
+        throw new FeeOwnerError();
+      }
+      const fee: EventFee = {
+        id: existing?.id ?? String(fees.size + 1),
+        slug: existing?.slug ?? SLUG,
+        trackerMemberId: existing?.trackerMemberId ?? null,
+        state: 'active',
+        ...input,
+      };
+      fees.set(fee.id, fee);
+      trail.push({
+        feeId: fee.id,
+        action: existing?.state === 'active' ? 'change' : 'set',
+        actor,
+        meetupMemberId: null,
+      });
+      return fee;
+    }),
+    removeFee: vi.fn(async (feeId: string, actor: string) => {
+      const fee = fees.get(feeId);
+      if (!fee || fee.hostMemberId !== actor || fee.state !== 'active') {
+        return false;
+      }
+      fee.state = 'removed';
+      trail.push({ feeId, action: 'remove', actor, meetupMemberId: null });
+      return true;
+    }),
+    openPayment: vi.fn(
+      async (feeId: string, meetupMemberId: string, people: number) => {
+        const fee = fees.get(feeId);
+        if (!fee || fee.state !== 'active') {
+          throw new Error('no active fee');
+        }
+        let row = paymentOf(feeId, meetupMemberId);
+        if (!row) {
+          row = {
+            feeId,
+            meetupMemberId,
+            code: codes[payments.length % codes.length],
+            state: 'unpaid',
+            method: null,
+            people,
+            amountCents: null,
+            openedAt: new Date('2026-12-02T00:00:00Z'),
+            saidAt: null,
+            settledAt: null,
+          };
+          payments.push(row);
+          trail.push({
+            feeId,
+            action: 'open',
+            actor: meetupMemberId,
+            meetupMemberId,
+          });
+        } else if (row.state === 'unpaid' || row.state === 'says_paid') {
+          row.people = people;
+        }
+        return { ...row };
+      },
+    ),
+    paymentsOf: vi.fn(async (feeId: string) =>
+      payments.filter((p) => p.feeId === feeId).map((p) => ({ ...p })),
+    ),
+  };
+  return { store, fees, handles, payments, trail };
+}

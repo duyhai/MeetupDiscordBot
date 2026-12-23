@@ -427,6 +427,23 @@ export class PostgresEventFeeRepository {
     return rows[0] ? toFee(rows[0]) : undefined;
   }
 
+  /** The active fees among these events, whoever set them. */
+  async feesForEvents(meetupEventIds: readonly string[]): Promise<EventFee[]> {
+    const ids = meetupEventIds.filter(
+      (id) => typeof id === 'string' && EVENT_ID.test(id),
+    );
+    if (ids.length === 0) {
+      return [];
+    }
+    const { rows } = await this.pool.query<FeeRow>(
+      `SELECT ${FEE_COLUMNS} FROM event_fees
+        WHERE meetup_event_id = ANY($1::TEXT[]) AND state = 'active'
+        ORDER BY event_start, id`,
+      [ids],
+    );
+    return rows.map(toFee);
+  }
+
   /** Removed fees too: their address says so rather than vanishing. */
   async feeBySlug(slug: string): Promise<EventFee | undefined> {
     if (typeof slug !== 'string' || !isSlug(slug)) {

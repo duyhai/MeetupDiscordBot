@@ -92,6 +92,14 @@ export interface HostPageDeps {
   ) => Promise<CohostHome | undefined>;
   /** A member's hosting path card; '' when the feature is hidden from them. */
   pathCard?: (res: Response) => Promise<SafeHtml | ''>;
+  /**
+   * The fee line under each event this person hosts; undefined when event
+   * fees are hidden from them or cannot be read.
+   */
+  fees?: (
+    res: Response,
+    hosting: HostEvent[],
+  ) => Promise<((event: HostEvent) => SafeHtml | '') | undefined>;
 }
 
 export const HOST_PATHS = {
@@ -216,6 +224,8 @@ function homeBody(
     linkResult?: HostLinkResult;
     /** Each upcoming event's announcement; undefined: no Announce button. */
     announcements?: Map<string, Announcement>;
+    /** The fee line of an event this person hosts; absent when hidden. */
+    feeLine?: (event: HostEvent) => SafeHtml | '';
     announceResult?: unknown;
     /** After a too-late refusal: the event, and whether it may be recreated. */
     tooLate?: { eventId: string; offer: Recreatable | undefined };
@@ -257,7 +267,9 @@ function homeBody(
   }
   const notice = linkResult ? linkNotice(linkResult) : '';
   const rows = upcoming.map((event) => {
-    const strip = extra.cohost?.strip(event) ?? '';
+    const feeLine = extra.feeLine?.(event) ?? '';
+    const cohostStrip = extra.cohost?.strip(event) ?? '';
+    const strip = feeLine === '' ? cohostStrip : html`${feeLine}${cohostStrip}`;
     return html`<tr class="${strip === '' ? '' : 'has-strip'}">
         <td data-label="Date">
           <span class="when">${dateLabel(event.dateTime)},</span>
@@ -1484,6 +1496,7 @@ export function registerHostPages(
         tooLate,
         now: deps.events.now(),
         cohost: await deps.cohost?.(res, upcoming, req.query),
+        feeLine: await deps.fees?.(res, upcoming),
       }),
     });
   }) as RequestHandler);

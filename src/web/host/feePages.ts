@@ -1,0 +1,632 @@
+import {
+  DEFAULT_PAY_BY_DAYS,
+  FeeFormErrors,
+  Handles,
+  METHOD_NAMES,
+  PAY_BY_DAYS,
+  PAY_METHODS,
+  PayMethod,
+  REFUND_LINES,
+  RefundLine,
+  dollars,
+  payByDate,
+  shownHandle,
+} from '../../lib/fees/feeRules.js';
+import { noteFor } from '../../lib/fees/payCode.js';
+import type { EventFee } from '../../lib/repositories/postgresEventFeeRepository.js';
+import { SafeHtml, html, memberText, pageLink, safeHref } from '../html.js';
+import { dayLabel } from './hostPageKit.js';
+import { HOST_BASE } from './hostSession.js';
+
+export const FEE_PAGE = `${HOST_BASE}/fee`;
+export const FEE_TELL_PAGE = `${HOST_BASE}/fee/tell`;
+/** Shown in the host's preview. Never a real attendee's code. */
+const SAMPLE_CODE = 'K7Q2';
+
+export const RULES_TEXT =
+  'The money goes straight from each person to you. The group never holds ' +
+  'it and this site never connects to your payment account. A fee is for ' +
+  'shared costs only, like food or a venue.';
+export const OWNER_ONLY = 'Only the host who set this fee can change it.';
+export const STARTED =
+  'This event has already started, so its fee can no longer be set or changed.';
+
+/** What the form shows: saved values, or exactly what was just typed. */
+export interface FeeFormView {
+  amount: string;
+  covers: string;
+  payBy: string;
+  refund: string;
+  on: Record<PayMethod, boolean>;
+  typed: Record<PayMethod, string>;
+  errors: FeeFormErrors;
+}
+
+const METHOD_HELP: Record<PayMethod, string> = {
+  venmo: "Opens with the amount and each person's code filled in.",
+  paypal: 'Opens with the amount filled in. They paste the code.',
+  zelle: 'No link exists for Zelle. People copy this into their bank app.',
+  cashapp: 'People copy your $cashtag into Cash App.',
+};
+const METHOD_PLACEHOLDER: Record<PayMethod, string> = {
+  venmo: '@your-venmo',
+  paypal: 'paypal.me/yourname',
+  zelle: 'Email or US phone number',
+  cashapp: '$yourcashtag',
+};
+
+/** The amount as the form takes it: '15', '15.50'. */
+const amountText = (amountCents: number) => dollars(amountCents).slice(1);
+
+/** The form for a saved fee, or for none yet with the saved handles ticked. */
+export function savedView(
+  fee: EventFee | undefined,
+  handles: Handles,
+): FeeFormView {
+  const on = {} as Record<PayMethod, boolean>;
+  const typed = {} as Record<PayMethod, string>;
+  for (const method of PAY_METHODS) {
+    const handle = handles[method];
+    typed[method] = handle === undefined ? '' : shownHandle(method, handle);
+    on[method] = fee ? fee.methods.includes(method) : handle !== undefined;
+  }
+  return {
+    amount: fee ? amountText(fee.amountCents) : '',
+    covers: fee?.covers ?? '',
+    payBy: String(fee?.payByDays ?? DEFAULT_PAY_BY_DAYS),
+    refund: fee?.refundLine ?? 'until-pay-by',
+    on,
+    typed,
+    errors: {},
+  };
+}
+
+function str(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+/** The form as it was sent, for a re-render beside its messages. */
+export function typedView(
+  body: Record<string, unknown>,
+  errors: FeeFormErrors,
+): FeeFormView {
+  const on = {} as Record<PayMethod, boolean>;
+  const typed = {} as Record<PayMethod, string>;
+  for (const method of PAY_METHODS) {
+    on[method] = body[`${method}_on`] === 'on';
+    typed[method] = str(body[method]).slice(0, 200);
+  }
+  return {
+    amount: str(body.amount).slice(0, 20),
+    covers: str(body.covers).slice(0, 200),
+    payBy: str(body.payBy),
+    refund: str(body.refund),
+    on,
+    typed,
+    errors,
+  };
+}
+
+function errorText(message: string | undefined): SafeHtml | '' {
+  return message ? html`<span class="field-error">${message}</span>` : '';
+}
+
+function payByLabel(eventDay: string, days: number): string {
+  const day = dayLabel(payByDate(eventDay, days));
+  if (days === 0) {
+    return `${day} (the day of the event)`;
+  }
+  return `${day} (${days} ${days === 1 ? 'day' : 'days'} before)`;
+}
+
+function payByOptions(view: FeeFormView, eventDay: string): SafeHtml[] {
+  return PAY_BY_DAYS.map((days) => {
+    const label = payByLabel(eventDay, days);
+    return String(days) === view.payBy
+      ? html`<option value="${days}" selected>${label}</option>`
+      : html`<option value="${days}">${label}</option>`;
+  });
+}
+
+function refundOptions(view: FeeFormView): SafeHtml[] {
+  return (Object.keys(REFUND_LINES) as RefundLine[]).map((key) => {
+    const label = REFUND_LINES[key];
+    return key === view.refund
+      ? html`<option value="${key}" selected>${label}</option>`
+      : html`<option value="${key}">${label}</option>`;
+  });
+}
+
+// One literal per method: names and ids are never interpolated (html.ts).
+function methodBox(method: PayMethod, checked: boolean): SafeHtml {
+  switch (method) {
+    case 'venmo':
+      return checked
+        ? html`<input
+            type="checkbox"
+            name="venmo_on"
+            aria-label="Venmo"
+            checked
+          />`
+        : html`<input type="checkbox" name="venmo_on" aria-label="Venmo" />`;
+    case 'paypal':
+      return checked
+        ? html`<input
+            type="checkbox"
+            name="paypal_on"
+            aria-label="PayPal"
+            checked
+          />`
+        : html`<input type="checkbox" name="paypal_on" aria-label="PayPal" />`;
+    case 'zelle':
+      return checked
+        ? html`<input
+            type="checkbox"
+            name="zelle_on"
+            aria-label="Zelle"
+            checked
+          />`
+        : html`<input type="checkbox" name="zelle_on" aria-label="Zelle" />`;
+    default:
+      return checked
+        ? html`<input
+            type="checkbox"
+            name="cashapp_on"
+            aria-label="Cash App"
+            checked
+          />`
+        : html`<input
+            type="checkbox"
+            name="cashapp_on"
+            aria-label="Cash App"
+          />`;
+  }
+}
+
+function methodField(method: PayMethod, value: string): SafeHtml {
+  const hint = METHOD_PLACEHOLDER[method];
+  const label = `Your ${METHOD_NAMES[method]} details`;
+  switch (method) {
+    case 'venmo':
+      return html`<b data-method-name="venmo">Venmo</b
+        ><input
+          type="text"
+          name="venmo"
+          value="${value}"
+          placeholder="${hint}"
+          maxlength="100"
+          autocomplete="off"
+          aria-label="${label}"
+        />`;
+    case 'paypal':
+      return html`<b data-method-name="paypal">PayPal</b
+        ><input
+          type="text"
+          name="paypal"
+          value="${value}"
+          placeholder="${hint}"
+          maxlength="100"
+          autocomplete="off"
+          aria-label="${label}"
+        />`;
+    case 'zelle':
+      return html`<b data-method-name="zelle">Zelle</b
+        ><input
+          type="text"
+          name="zelle"
+          value="${value}"
+          placeholder="${hint}"
+          maxlength="100"
+          autocomplete="off"
+          aria-label="${label}"
+        />`;
+    default:
+      return html`<b data-method-name="cashapp">Cash App</b
+        ><input
+          type="text"
+          name="cashapp"
+          value="${value}"
+          placeholder="${hint}"
+          maxlength="100"
+          autocomplete="off"
+          aria-label="${label}"
+        />`;
+  }
+}
+
+function methodPill(method: PayMethod, shown: boolean): SafeHtml {
+  const name = METHOD_NAMES[method];
+  // prettier-ignore
+  return shown
+    ? html`<span class="method" data-preview-method="${method}">${name}</span>`
+    : html`<span class="method" data-preview-method="${method}" hidden>${name}</span>`;
+}
+
+/** What attendees will see, from the form's values; FEE_PREVIEW_SCRIPT keeps it current. */
+function preview(view: FeeFormView, hostName: string): SafeHtml {
+  const first = PAY_METHODS.find((method) => view.on[method]);
+  const cents = /^\$?[0-9]{1,3}(\.[0-9]{1,2})?$/.test(view.amount.trim())
+    ? Math.round(Number(view.amount.trim().replace('$', '')) * 100)
+    : undefined;
+  const handleRow =
+    first === undefined
+      ? html`<div class="kv" data-preview-handle hidden>
+          <span class="txt"
+            ><span class="k" data-preview-handle-name></span
+            ><span class="v" data-preview-handle-value></span
+          ></span>
+        </div>`
+      : html`<div class="kv" data-preview-handle>
+          <span class="txt"
+            ><span class="k" data-preview-handle-name
+              >${METHOD_NAMES[first]}</span
+            ><span class="v" data-preview-handle-value
+              >${view.typed[first]}</span
+            ></span
+          >
+        </div>`;
+  const amount = cents === undefined ? '$' : dollars(cents);
+  // prettier-ignore
+  return html`<div class="peek" data-fee-preview>
+    <div class="card">
+      <div class="amount">
+        <span class="n" data-preview-amount>${amount}</span>
+        <span class="to">to ${memberText(hostName)}</span>
+      </div>
+      <div class="methods">
+        ${PAY_METHODS.map((method) => methodPill(method, view.on[method]))}
+      </div>
+      ${handleRow}
+      <div class="kv">
+        <span class="txt"
+          ><span class="k">Their own code</span
+          ><span class="v">${noteFor(SAMPLE_CODE)}</span></span
+        >
+      </div>
+      <p class="fine">Covers: <span data-preview-covers>${view.covers}</span></p>
+    </div>
+  </div>`;
+}
+
+export interface SetFeePageInput {
+  event: {
+    id: string;
+    title: string;
+    /** YYYY-MM-DD in the group's timezone. */
+    day: string;
+    going: number;
+  };
+  hostName: string;
+  csrfToken: string;
+  view: FeeFormView;
+  /** The viewer's own active fee, when there is one. */
+  fee: EventFee | undefined;
+  hasSavedHandles: boolean;
+  /** Why there is no form: another host's fee, or the event has started. */
+  closed?: 'not-owner' | 'started';
+  notice?: SafeHtml | '';
+}
+
+function head(input: SetFeePageInput): SafeHtml {
+  const { event } = input;
+  return html`<p class="crumb">
+      <a href="${pageLink(HOST_BASE)}">Home</a> › ${memberText(event.title)}
+    </p>
+    <div class="hello">
+      <h1>Fee for ${memberText(event.title)}</h1>
+      <span class="muted">${dayLabel(event.day)} · ${event.going} going</span>
+    </div>`;
+}
+
+const rulesCard = () =>
+  html`<div class="card">
+    <h2>Good to know</h2>
+    <p class="muted">${RULES_TEXT}</p>
+  </div>`;
+
+/** The set-fee page (mockup fees-01, option A). */
+export function setFeeBody(input: SetFeePageInput): SafeHtml {
+  const { event, view, fee, csrfToken } = input;
+  if (input.closed !== undefined) {
+    return html`${head(input)}${input.notice ?? ''}
+      <div class="card">
+        <p class="note attn">
+          ${input.closed === 'not-owner' ? OWNER_ONLY : STARTED}
+        </p>
+        ${
+          input.closed === 'started' && fee
+            ? html`<p>
+                <a href="${pageLink(FEE_TELL_PAGE, { event: event.id })}"
+                  >The text you pasted for this fee</a
+                >
+              </p>`
+            : ''
+        }
+        <div class="actions">
+          <a class="button ghost" href="${pageLink(HOST_BASE)}">Back to Home</a>
+        </div>
+      </div>
+      ${rulesCard()}`;
+  }
+  const { errors } = view;
+  const invalid = (bad: boolean) => String(bad);
+  const methodRows = PAY_METHODS.map(
+    (method) =>
+      html`<div class="${view.on[method] ? 'handle' : 'handle off'}">
+        ${methodBox(method, view.on[method])}${methodField(method, view.typed[method])}
+        <small>${METHOD_HELP[method]}</small>
+        ${errors[method] ? html`<small>${errorText(errors[method])}</small>` : ''}
+      </div>`,
+  );
+  return html`${head(input)}${input.notice ?? ''}
+    <form method="post" action="${pageLink(FEE_PAGE)}" data-fee-form>
+      <input type="hidden" name="_csrf" value="${csrfToken}" />
+      <input type="hidden" name="event" value="${event.id}" />
+      <div class="fee-grid">
+        <div>
+          <div class="card">
+            <h2>The fee</h2>
+            <div class="row2f">
+              <label class="f"
+                ><span>Amount per person</span
+                ><span class="money"
+                  ><input
+                    type="text"
+                    name="amount"
+                    value="${view.amount}"
+                    inputmode="decimal"
+                    maxlength="7"
+                    autocomplete="off"
+                    required
+                    aria-invalid="${invalid(errors.amountCents !== undefined)}" /></span
+                >${errorText(errors.amountCents)}</label
+              >
+              <label class="f"
+                ><span>Pay by</span
+                ><select name="payBy">
+                  ${payByOptions(view, event.day)}</select
+                >${errorText(errors.payByDays)}</label
+              >
+            </div>
+            <label class="f"
+              ><span>What it covers</span
+              ><input
+                type="text"
+                name="covers"
+                value="${view.covers}"
+                maxlength="80"
+                required
+                aria-invalid="${invalid(errors.covers !== undefined)}"
+              /><small
+                >One short line. People pay more willingly when they
+                know.</small
+              >${errorText(errors.covers)}</label
+            >
+            <label class="f"
+              ><span>If someone cancels</span
+              ><select name="refund">
+                ${refundOptions(view)}</select
+              >${errorText(errors.refundLine)}</label
+            >
+          </div>
+          <div class="card">
+            <h2>Where people pay you</h2>
+            <p class="muted">
+              Tick the ones you use. Saved to your profile for next time.
+            </p>
+            ${errorText(errors.methods)} ${methodRows}
+            <div class="lock">
+              <b>Who sees these:</b> only signed-in members who RSVP'd to this
+              event. Never on a public page, never in search.
+            </div>
+            <div class="actions">
+              <button type="submit">Save fee</button>
+              <a class="button ghost" href="${pageLink(HOST_BASE)}">Cancel</a>
+            </div>
+          </div>
+        </div>
+        <div>
+          <div class="card">
+            <h2>What attendees see</h2>
+            ${preview(view, input.hostName)}
+            <p class="fine">
+              Each person gets their own short code to put in the payment note.
+              That is how you tell who paid.
+            </p>
+          </div>
+          ${rulesCard()}
+        </div>
+      </div>
+    </form>
+    ${
+      fee
+        ? html`<div class="card">
+            <h2>This fee is on</h2>
+            <p>
+              <a href="${pageLink(FEE_TELL_PAGE, { event: event.id })}"
+                >Text to paste into your event description</a
+              >
+            </p>
+            <form method="post" action="${pageLink(`${FEE_PAGE}/remove`)}">
+              <input type="hidden" name="_csrf" value="${csrfToken}" />
+              <input type="hidden" name="event" value="${event.id}" />
+              <button type="submit" class="ghost">Remove this fee</button>
+            </form>
+            <p class="fine">
+              Removing it does not refund anyone. If someone already paid you,
+              settle that with them directly.
+            </p>
+          </div>`
+        : ''
+    }
+    ${
+      input.hasSavedHandles
+        ? html`<details class="acc">
+            <summary>Delete my saved payment details</summary>
+            <div class="in">
+              <p>
+                This removes your Venmo, PayPal, Zelle and Cash App details from
+                your profile. Pay pages for your events will then show no way to
+                pay until you add them again.
+              </p>
+              <form
+                method="post"
+                action="${pageLink(`${FEE_PAGE}/handles/delete`)}"
+              >
+                <input type="hidden" name="_csrf" value="${csrfToken}" />
+                <input type="hidden" name="event" value="${event.id}" />
+                <button type="submit" class="ghost">Delete them</button>
+              </form>
+            </div>
+          </details>`
+        : ''
+    }`;
+}
+
+/** 'Hot pot and drinks' reads as '(hot pot and drinks)'; 'BBQ' stays. */
+function lowerFirst(text: string): string {
+  return /^[A-Z][a-z]/.test(text)
+    ? text[0].toLowerCase() + text.slice(1)
+    : text;
+}
+
+/**
+ * The three texts a host can paste. Only `everything` carries handles, and
+ * only the ones ticked for this fee: it is the host's own choice to make
+ * them public, and the page says so.
+ */
+export function feeTemplates(input: {
+  fee: EventFee;
+  handles: Handles;
+  payUrl: string;
+  /** As people read it: 'Wed, Dec 9'. */
+  payBy: string;
+  title: string;
+}): { linkOnly: string; everything: string; reminder: string } {
+  const { fee, handles, payUrl, payBy, title } = input;
+  const amount = dollars(fee.amountCents);
+  const first = `💵 This event has a ${amount} fee (${lowerFirst(fee.covers)}), paid directly to the host by ${payBy}.`;
+  const lines = fee.methods.flatMap((method) => {
+    const handle = handles[method];
+    return handle === undefined
+      ? []
+      : [`${METHOD_NAMES[method]}: ${shownHandle(method, handle)}`];
+  });
+  return {
+    linkOnly: `${first}\n\nSee where and how to pay:\n${payUrl}`,
+    everything:
+      `${first}\n\n${lines.join('\n')}\n` +
+      `In the note, write: ${title} + your Meetup name\n\n` +
+      `Or pay with your own code: ${payUrl}`,
+    reminder: `Reminder: ${title} has a ${amount} fee, due ${payBy}. Pay here: ${payUrl}`,
+  };
+}
+
+/**
+ * A Copy button for one of this page's texts, by a literal id. Rendered
+ * hidden: FEE_COPY_SCRIPT shows it when the browser has a clipboard.
+ */
+function copyFrom(
+  id: 'fee-tpl-link' | 'fee-tpl-all' | 'fee-tpl-reminder',
+  ghost = false,
+): SafeHtml {
+  // prettier-ignore
+  return ghost
+    ? html`<button type="button" class="ghost" data-copy-from="${id}" hidden>Copy</button>`
+    : html`<button type="button" data-copy-from="${id}" hidden>Copy</button>`;
+}
+
+/** The description text page (mockup fees-06). */
+export function tellBody(input: {
+  event: { id: string; title: string; eventUrl: string };
+  texts: ReturnType<typeof feeTemplates>;
+  hasHandles: boolean;
+  saved: boolean;
+}): SafeHtml {
+  const { event, texts } = input;
+  const feePage = pageLink(FEE_PAGE, { event: event.id });
+  const meetup = safeHref(event.eventUrl);
+  return html`<p class="crumb">
+      <a href="${pageLink(HOST_BASE)}">Home</a> ›
+      <a href="${feePage}">${memberText(event.title)}</a> › Fee
+    </p>
+    <div class="hello">
+      <h1>Tell people about the fee</h1>
+      <span class="muted"
+        >Paste one of these into your Meetup event description</span
+      >
+    </div>
+    ${input.saved ? html`<p class="note info">Fee saved.</p>` : ''}
+    <div class="two">
+      <div class="card focus">
+        <h2>Link only <span class="badge ok">Recommended</span></h2>
+        <p class="muted">
+          Your handle stays private. People sign in to see it and get their own
+          code.
+        </p>
+        <div class="tpl" id="fee-tpl-link">${texts.linkOnly}</div>
+        <div class="actions">
+          ${copyFrom('fee-tpl-link')}
+          ${
+            meetup
+              ? html`<a
+                  class="button ghost"
+                  href="${meetup}"
+                  rel="noopener noreferrer"
+                  >Open my event on Meetup</a
+                >`
+              : ''
+          }
+        </div>
+      </div>
+      <div class="card">
+        <h2>Everything in the description</h2>
+        <p class="muted">
+          For people who will not sign in. Your handle becomes public on Meetup,
+          and there is no personal code.
+        </p>
+        ${
+          input.hasHandles
+            ? html`<div class="tpl" id="fee-tpl-all">${texts.everything}</div>
+                <div class="actions">${copyFrom('fee-tpl-all', true)}</div>`
+            : html`<p class="note attn">
+                You have no saved payment details for this fee, so there is
+                nothing to put here. <a href="${feePage}">Add them</a>.
+              </p>`
+        }
+      </div>
+    </div>
+    <div class="card">
+      <h2>Also handy</h2>
+      <p class="muted">
+        A reminder you can paste as a comment on the event or in Discord.
+      </p>
+      <div class="tpl" id="fee-tpl-reminder">${texts.reminder}</div>
+      <div class="actions">${copyFrom('fee-tpl-reminder', true)}</div>
+    </div>
+    <p><a href="${feePage}">Change or remove the fee</a></p>`;
+}
+
+/** The line under an event on Home. The paid counts come with the paid list. */
+export function homeFeeLine(
+  eventId: string,
+  fee: EventFee | undefined,
+  mine: boolean,
+): SafeHtml {
+  if (!fee) {
+    return html`<div class="fee-line">
+      <span>No fee</span>
+      <a href="${pageLink(FEE_PAGE, { event: eventId })}">Add a fee</a>
+    </div>`;
+  }
+  const tell = pageLink(FEE_TELL_PAGE, { event: eventId });
+  const change = pageLink(FEE_PAGE, { event: eventId });
+  // prettier-ignore
+  const links = mine
+    ? html`<span class="links"><a href="${tell}">Text to paste</a> <a href="${change}">Change</a></span>`
+    : html`<span class="muted">Set by your co-host</span>`;
+  return html`<div class="fee-line">
+    <span><strong>${dollars(fee.amountCents)} fee</strong></span>
+    ${links}
+  </div>`;
+}

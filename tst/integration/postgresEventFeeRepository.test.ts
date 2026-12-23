@@ -143,6 +143,10 @@ const codes = (...list: string[]) => {
       expect(await repo.feeBySlug(made.slug)).toEqual(changed);
       expect(await repo.feesOfHost(HOST)).toEqual([changed]);
       expect(await repo.feesOfHost(OTHER_HOST)).toEqual([]);
+      expect(
+        await repo.feesForEvents(['312000001', '312000009', "x' OR 1=1"]),
+      ).toEqual([changed]);
+      expect(await repo.feesForEvents([])).toEqual([]);
       expect(await repo.feeBySlug('zzzzzz')).toBeUndefined();
       expect(await repo.feeBySlug("x' OR 1=1")).toBeUndefined();
     });
@@ -177,6 +181,7 @@ const codes = (...list: string[]) => {
       expect(await repo.removeFee(made.id, HOST)).toBe(true);
       expect(await repo.removeFee(made.id, HOST)).toBe(false);
       expect((await repo.feeBySlug(made.slug))?.state).toBe('removed');
+      expect(await repo.feesForEvents(['312000001'])).toEqual([]);
       expect(await repo.feesOfHost(HOST)).toEqual([]);
       const again = await repo.setFee(fee(), HOST);
       expect(again).toMatchObject({
