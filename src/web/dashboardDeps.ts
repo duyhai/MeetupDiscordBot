@@ -69,6 +69,7 @@ import { STAFF_NAMES_BUDGET_MS } from './staffNames.js';
 import { createReadOnlyLeaderboardLoader } from '../lib/leaderboard/leaderboard.js';
 import { PostgresLeaderboardRepository } from '../lib/repositories/postgresLeaderboardRepository.js';
 import { PostgresRetentionRepository } from '../lib/repositories/postgresRetentionRepository.js';
+import { PostgresFeedbackRepository } from '../lib/repositories/postgresFeedbackRepository.js';
 import { PostgresSnapshotRepository } from '../lib/repositories/postgresSnapshotRepository.js';
 import { createRetentionLoader } from '../lib/retention/retention.js';
 import {
@@ -459,6 +460,7 @@ export function dashboardPageDeps(): DashboardPageDeps {
       names: async () =>
         (await PostgresLeaderboardRepository.instance()).hostNames(),
     }),
+    feedback: () => PostgresFeedbackRepository.instance(),
     promotedHosts: () => PostgresPromotedHostRepository.instance(),
     featureFlags: () => PostgresFeatureFlagRepository.instance(),
     features: productionFeatures(),

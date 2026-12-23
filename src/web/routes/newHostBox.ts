@@ -1,52 +1,243 @@
+import dayjs from 'dayjs';
+
 import type { HostRecord, NewHosts } from '../../lib/hostingPath/newHost.js';
-import { SafeHtml, html, memberText } from '../html.js';
+import {
+  DASHBOARD_PATHS,
+  dashboardPath,
+} from '../../lib/reports/dashboardPaths.js';
+import {
+  COMFORTS,
+  Comfort,
+  FeedbackAsk,
+} from '../../lib/repositories/postgresFeedbackRepository.js';
+import { tz } from '../../util/timezone.js';
+import { SafeHtml, html, localUrl, memberText } from '../html.js';
 import { memberLink } from '../links.js';
 import { pacificDate } from '../pageKit.js';
 
 export const NEW_HOST_BADGE = html`<span class="badge info">New host</span>`;
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The answers as leadership reads them: the form's own words (feedbackPages.ts). */
+const ANSWERS: Record<Comfort, { label: string; tone: string }> = {
+  yes: { label: 'Yes', tone: 'ok' },
+  support: { label: 'With some support', tone: 'info' },
+  'not-yet': { label: 'Not yet', tone: 'attn' },
+  absent: { label: "They didn't come", tone: 'attn' },
+};
+/** Every answer has its words here; a new one fails to compile above. */
+export const ANSWER_LABELS = COMFORTS.map((value) => ANSWERS[value].label);
+
 /**
- * The events a new host co-hosted, newest first, and with whom. `asOf` is
- * when the record was last pulled: the card's hosted count is live, this
- * is not, and the date says so.
+ * What was asked about this person, for the box. 'unavailable': the store
+ * could not be read, which is never shown as "No answer yet" or "Not asked".
+ */
+export interface FeedbackOnCard {
+  asks: FeedbackAsk[] | 'unavailable';
+  csrf: string;
+  now: Date;
+}
+
+interface BoxEvent {
+  eventId: string;
+  title: string;
+  dateTime: string;
+  /** The other hosts. */
+  others: string[];
+  /** From the hosting record, so its hosts are known and can be asked. */
+  known: boolean;
+}
+
+const shortDay = (date: Date) => tz(dayjs(date)).format('MMM D');
+
+function sinceAsked(ask: FeedbackAsk, now: Date): string {
+  if (ask.closesAt <= now) {
+    return `closed ${shortDay(ask.closesAt)}`;
+  }
+  if (ask.toldAt === null) {
+    return 'not messaged yet';
+  }
+  const days = Math.floor((now.getTime() - ask.toldAt.getTime()) / DAY_MS);
+  let asked = `asked ${days} days ago`;
+  if (days <= 0) {
+    asked = 'asked today';
+  } else if (days === 1) {
+    asked = 'asked yesterday';
+  }
+  return ask.remindedAt === null ? asked : `${asked}, reminded once`;
+}
+
+/**
+ * The events a new host co-hosted, newest first, and with whom; with
+ * `feedback`, also what each co-host answered when asked how it went, and
+ * who has not. `asOf` is when the record was last pulled: the card's hosted
+ * count is live, this is not, and the date says so. Without a record
+ * (`record` undefined: it could not be read) only what was asked is listed.
+ *
+ * Leadership only: the caller checks, and passes nothing for anyone else.
  */
 export function newHostBox(
   memberId: string,
-  { hosted }: HostRecord,
+  record: HostRecord | undefined,
   names: NewHosts['names'],
-  asOf: Date,
+  asOf: Date | undefined,
+  feedback?: FeedbackOnCard,
 ): SafeHtml {
-  const others = (hostIds: string[]) =>
-    hostIds
-      .filter((id) => id !== memberId)
-      .map(
-        (id, i) =>
-          html`${i === 0 ? '' : ', '}${memberLink({
-            id,
-            name: names.get(id) ?? 'a member',
-          })}`,
-      );
-  return html`<div class="new-host">
-    <p><strong>Events they co-hosted</strong></p>
+  const asks = Array.isArray(feedback?.asks) ? feedback.asks : [];
+  const readable = feedback !== undefined && feedback.asks !== 'unavailable';
+  const who = (id: string) =>
+    memberLink({ id, name: names.get(id) ?? 'a member' });
+  const list = (ids: string[]) =>
+    ids.map((id, i) => html`${i === 0 ? '' : ', '}${who(id)}`);
+
+  const fromRecord: BoxEvent[] = (record?.hosted ?? [])
+    .map(({ eventId, title, dateTime, hostIds }) => ({
+      eventId,
+      title,
+      dateTime,
+      others: [...new Set(hostIds)].filter((id) => id !== memberId),
+      known: true,
+    }))
+    // Past the new host stage only what was asked about is listed: nobody
+    // is chased over an old event.
+    .filter(
+      (event) =>
+        record?.newHost === true ||
+        asks.some((ask) => ask.eventId === event.eventId),
+    );
+  const listed = new Set(fromRecord.map((event) => event.eventId));
+  const askedOnly = new Map<string, BoxEvent>();
+  asks
+    .filter((ask) => !listed.has(ask.eventId))
+    .forEach((ask) => {
+      const event = askedOnly.get(ask.eventId) ?? {
+        eventId: ask.eventId,
+        title: ask.eventTitle,
+        dateTime: ask.eventAt.toISOString(),
+        others: [],
+        known: false,
+      };
+      event.others.push(ask.askedId);
+      askedOnly.set(ask.eventId, event);
+    });
+  const events = [...fromRecord, ...askedOnly.values()].sort((a, b) =>
+    b.dateTime.localeCompare(a.dateTime),
+  );
+
+  const askButton = (event: BoxEvent, askedId: string, label: string) => {
+    if (feedback === undefined || !event.known) {
+      return '';
+    }
+    return html`<form
+      method="post"
+      action="${localUrl(dashboardPath(DASHBOARD_PATHS.feedbackAsk))}"
+    >
+      <input type="hidden" name="_csrf" value="${feedback.csrf}" />
+      <input type="hidden" name="event" value="${event.eventId}" />
+      <input type="hidden" name="about" value="${memberId}" />
+      <input type="hidden" name="asked" value="${askedId}" />
+      <button type="submit" class="ghost">${label}</button>
+    </form>`;
+  };
+
+  const answerRow = (event: BoxEvent, askedId: string): SafeHtml | '' => {
+    if (feedback === undefined || !readable) {
+      return '';
+    }
+    const ask = asks.find(
+      (a) => a.eventId === event.eventId && a.askedId === askedId,
+    );
+    if (ask === undefined) {
+      // Only while they are a new host: after that nobody new is asked.
+      if (record?.newHost !== true) {
+        return '';
+      }
+      return html`<div class="fb-answer">
+        <span class="badge neutral">Not asked</span>
+        <span class="muted">${who(askedId)}</span>
+        ${askButton(event, askedId, 'Ask for feedback')}
+      </div>`;
+    }
+    if (ask.answer === null) {
+      return html`<div class="fb-answer">
+        <span class="badge neutral">No answer yet</span>
+        <span class="muted"
+          >${who(askedId)} · ${sinceAsked(ask, feedback.now)}</span
+        >
+        ${askButton(event, askedId, 'Ask again')}
+      </div>`;
+    }
+    const { label, tone } = ANSWERS[ask.answer];
+    return html`<div class="fb-answer">
+        <span class="badge ${tone}">${label}</span>
+        <span class="muted"
+          >${who(askedId)}${
+            ask.answeredAt === null ? '' : ` · ${shortDay(ask.answeredAt)}`
+          }</span
+        >
+      </div>
+      ${
+        ask.privateNote === null
+          ? ''
+          : html`<p class="fb-said">${memberText(ask.privateNote)}</p>`
+      }
+      ${
+        ask.sharedNote === null
+          ? ''
+          : html`<p>
+              <strong>Note to them:</strong>
+              <span class="fb-said">${memberText(ask.sharedNote)}</span>
+            </p>`
+      }`;
+  };
+
+  let body: SafeHtml;
+  if (events.length > 0) {
+    body = html`${events.map(
+      (event) =>
+        html`<div class="fb-event">
+          <div class="fb-head">
+            <strong>${memberText(event.title)}</strong>
+            <span class="muted"
+              ><span class="nowrap">${pacificDate(event.dateTime)}</span>${
+                event.others.length === 0
+                  ? ''
+                  : html` · with ${list(event.others)}`
+              }</span
+            >
+          </div>
+          ${event.others.map((id) => answerRow(event, id))}
+        </div>`,
+    )}`;
+  } else if (record?.newHost === true) {
+    body = html`<p>No events hosted with us yet.</p>`;
+  } else {
+    body = html``;
+  }
+  return html`<div class="new-host fb-box">
+    <p>
+      <strong
+        >${
+          feedback === undefined
+            ? 'Events they co-hosted'
+            : 'What their co-hosts said'
+        }</strong
+      >
+    </p>
     <p class="muted">
       Only leadership sees this.
-      <span class="nowrap">As of ${pacificDate(asOf)}.</span>
+      ${
+        asOf === undefined || record === undefined
+          ? ''
+          : html`<span class="nowrap">As of ${pacificDate(asOf)}.</span>`
+      }
     </p>
     ${
-      hosted.length === 0
-        ? html`<p>No events hosted with us yet.</p>`
-        : html`<ul>
-            ${hosted.map(
-              ({ title, dateTime, hostIds }) =>
-                html`<li>
-                  <strong>${memberText(title)}</strong>
-                  <span class="new-host-with"
-                    ><span class="nowrap">${pacificDate(dateTime)}</span> · with
-                    ${others(hostIds)}</span
-                  >
-                </li>`,
-            )}
-          </ul>`
+      feedback?.asks === 'unavailable'
+        ? html`<p class="note">Feedback can't be read right now.</p>`
+        : ''
     }
+    ${body}
   </div>`;
 }

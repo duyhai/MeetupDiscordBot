@@ -113,6 +113,9 @@ const EXPECTED_UNSAFE_ALLOWED: Record<string, number> = {
   'POST /bans/:id/photo': 303,
   // A fake Leadership check says no: refused, back to the queue.
   'POST /hosts/requests/:id/:action': 303,
+  // Past the guard and the Leadership check; this harness has no feedback
+  // store, which is the feature switched off: not found.
+  'POST /hosts/feedback/ask': 404,
   // A fake Leadership check says no: refused, back to the member's page.
   'POST /hosts/promotion/:memberId': 303,
   // An empty form is 'invalid', back to the Features page.

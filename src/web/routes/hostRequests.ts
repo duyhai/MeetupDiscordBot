@@ -59,6 +59,11 @@ import { dashboardPage, load, notFound } from '../pageKit.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
 import { confirmModal } from '../ui/index.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
+import {
+  ASK_AGAIN_OPEN_DAYS,
+  FeedbackAsk,
+  PostgresFeedbackRepository,
+} from '../../lib/repositories/postgresFeedbackRepository.js';
 import { NEW_HOST_BADGE, newHostBox } from './newHostBox.js';
 import { LeadershipAnswer, leadershipOf } from './workspaceActions.js';
 
@@ -66,6 +71,9 @@ const logger = new Logger({ name: 'dashboard' });
 
 const REQUEST_ID = /^[1-9][0-9]{0,17}$/;
 const VERSION = /^[1-9][0-9]{0,8}$/;
+const MEMBER_ID = /^[0-9]{1,20}$/;
+const EVENT_ID = /^[A-Za-z0-9]{1,32}$/;
+const DAY_MS = 24 * 60 * 60 * 1000;
 const RECENT_DECIDED = 20;
 /** How many of one status a filtered page lists. */
 const FILTERED_LIMIT = 100;
@@ -111,6 +119,14 @@ export interface HostRequestDeps {
    * tests without it.
    */
   newHosts?: (meetupMemberIds: string[]) => Promise<NewHosts | undefined>;
+  /**
+   * What co-hosts answered about a new host, for leadership only, and the
+   * asks leadership adds. Rejects when Postgres cannot answer. Read only
+   * where newHosts is on. Absent in tests without it.
+   */
+  feedback?: () => Promise<
+    Pick<PostgresFeedbackRepository, 'about' | 'add' | 'askAgain'>
+  >;
 }
 
 type QueueAction = DecisionAction;
@@ -120,6 +136,11 @@ export const HOST_REQUEST_RESULT_MESSAGES = {
   ...DECISION_MESSAGES,
   invalid:
     'That request could not be understood. Reload the page and try again.',
+  'feedback-asked': "They'll get a message between 10 AM and 8 PM Pacific.",
+  'feedback-too-soon': 'They were already asked today.',
+  'feedback-answered': 'They already answered. Nobody was asked again.',
+  'feedback-failed':
+    "Nobody was asked. The hosting record or the feedback can't be read right now. Try again in a few minutes.",
 } as const;
 export type HostRequestResultCode = keyof typeof HOST_REQUEST_RESULT_MESSAGES;
 
@@ -127,6 +148,7 @@ const DONE: ReadonlySet<HostRequestResultCode> = new Set([
   'published',
   'denied',
   'resolved',
+  'feedback-asked',
 ]);
 
 const isResultCode = (code: unknown): code is HostRequestResultCode =>
@@ -461,6 +483,8 @@ interface CardContext {
   names: NewHosts['names'];
   /** When the records were last pulled; undefined with none read. */
   asOf: Date | undefined;
+  /** What was asked about them; undefined: not read (see newHostsFor). */
+  feedback?: FeedbackAsk[] | 'unavailable';
 }
 
 /** Exported for its tests. */
@@ -475,18 +499,43 @@ export function requestCard(
   const tip = TIP_LINE.exec(r.description)?.[1];
   // Leadership only, checked here as well as where the records are read.
   const record = leader ? context.record : undefined;
+  const asks = leader ? context.feedback : undefined;
+  const feedback = asks === undefined ? undefined : { asks, csrf, now };
+  const said = Array.isArray(asks) && asks.length > 0;
   let newHost: SafeHtml | '' = '';
   let marked = false;
   if (record === 'unavailable' || (record?.newHost && !context.asOf)) {
+    // What was said is still shown: it does not come from the record.
     newHost = html`<p class="note">
-      Their hosting record can't be read right now.
-    </p>`;
-  } else if (record?.newHost && context.asOf) {
-    newHost = newHostBox(r.meetupMemberId, record, context.names, context.asOf);
+        Their hosting record can't be read right now.
+      </p>
+      ${
+        feedback !== undefined && (said || asks === 'unavailable')
+          ? newHostBox(
+              r.meetupMemberId,
+              undefined,
+              context.names,
+              undefined,
+              feedback,
+            )
+          : ''
+      }`;
+  } else if (record !== undefined && context.asOf) {
+    // The box outlives the mark wherever something was asked.
+    if (record.newHost || said || asks === 'unavailable') {
+      newHost = newHostBox(
+        r.meetupMemberId,
+        record,
+        context.names,
+        context.asOf,
+        feedback,
+      );
+    }
     // The hosted count is live and the record is up to a day or two old:
     // once the live count says they are past it, the mark would be wrong.
     marked =
-      context.hosted === undefined || context.hosted < NEW_HOST_UNTIL_HOSTED;
+      record.newHost &&
+      (context.hosted === undefined || context.hosted < NEW_HOST_UNTIL_HOSTED);
   }
   return html`<div class="card">
     ${requestCardTarget(r.id)}
@@ -546,6 +595,8 @@ type QueueView = {
   names: NewHosts['names'];
   /** When the records were last pulled; undefined with none read. */
   asOf: Date | undefined;
+  /** By the host's Meetup id; undefined: not read. */
+  feedback: Map<string, FeedbackAsk[]> | 'unavailable' | undefined;
   counts: Map<EventRequestStatus, number> | undefined;
 } & (
   | {
@@ -573,6 +624,10 @@ function queueBody(
       record: view.records.get(r.id),
       names: view.names,
       asOf: view.asOf,
+      feedback:
+        view.feedback instanceof Map
+          ? (view.feedback.get(r.meetupMemberId) ?? [])
+          : view.feedback,
     });
   const lists =
     view.kind === 'default'
@@ -655,6 +710,7 @@ export function registerHostRequestRoutes(
     | 'mirrorRequest'
     | 'hostedCounts'
     | 'newHosts'
+    | 'feedback'
   >,
 ): void {
   const refusalPosts = new FixedWindowLimiter(1, REFUSAL_AUDIT_WINDOW_MS, () =>
@@ -720,7 +776,9 @@ export function registerHostRequestRoutes(
         // The new host marks: for a leader, on open requests of guest hosts.
         const newHostsFor = async (
           rows: EventRequest[],
-        ): Promise<Pick<QueueView, 'records' | 'names' | 'asOf'>> => {
+        ): Promise<
+          Pick<QueueView, 'records' | 'names' | 'asOf' | 'feedback'>
+        > => {
           const open = rows.filter(
             (r) =>
               r.tier === 'regular' &&
@@ -731,7 +789,33 @@ export function registerHostRequestRoutes(
             records: new Map(),
             names: new Map(),
             asOf: undefined,
+            feedback: undefined,
           };
+          // Leadership and the feature are both settled before this runs.
+          const feedbackFor = async (
+            ids: string[],
+          ): Promise<QueueView['feedback']> => {
+            if (!deps.feedback) {
+              return undefined;
+            }
+            try {
+              const asks = await (await deps.feedback()).about(ids);
+              const byPerson = new Map<string, FeedbackAsk[]>();
+              asks.forEach((ask) => {
+                byPerson.set(ask.aboutId, [
+                  ...(byPerson.get(ask.aboutId) ?? []),
+                  ask,
+                ]);
+              });
+              return byPerson;
+            } catch (error: unknown) {
+              logger.warn(
+                `Feedback read failed: ${error instanceof Error ? error.name : 'Error'}`,
+              );
+              return 'unavailable';
+            }
+          };
+          const ids = [...new Set(open.map((r) => r.meetupMemberId))];
           if (
             !deps.newHosts ||
             open.length === 0 ||
@@ -740,12 +824,11 @@ export function registerHostRequestRoutes(
             return none;
           }
           try {
-            const found = await deps.newHosts([
-              ...new Set(open.map((r) => r.meetupMemberId)),
-            ]);
+            const found = await deps.newHosts(ids);
             return found === undefined
               ? none
               : {
+                  feedback: await feedbackFor(ids),
                   records: new Map(
                     open.map((r) => [
                       r.id,
@@ -762,6 +845,7 @@ export function registerHostRequestRoutes(
             return {
               ...none,
               records: new Map(open.map((r) => [r.id, 'unavailable'])),
+              feedback: await feedbackFor(ids),
             };
           }
         };
@@ -883,5 +967,112 @@ export function registerHostRequestRoutes(
       return;
     }
     back(res, outcome.code);
+  }) as RequestHandler);
+
+  /**
+   * Leadership asks an event's other hosts how a new host did, or asks
+   * again. The form names the event, the person it is about and, for one
+   * row's button, who to ask; the event and its hosts come from the
+   * hosting record, never the form.
+   */
+  router.post(DASHBOARD_PATHS.feedbackAsk, (async (req, res) => {
+    const { session } = dashboardLocals(res);
+    // Live, and first: for anyone else nothing below is read.
+    const leadership = await leadershipOf(deps.isLeadership, session.userId);
+    if (leadership !== 'leader') {
+      back(
+        res,
+        leadership === 'not-leader'
+          ? 'not-leadership'
+          : 'leadership-unavailable',
+      );
+      return;
+    }
+    if (!deps.newHosts || !deps.feedback) {
+      notFound(res);
+      return;
+    }
+    const body = req.body as unknown;
+    const eventId = field(body, 'event') ?? '';
+    const aboutId = field(body, 'about') ?? '';
+    const askedId = field(body, 'asked');
+    if (
+      !EVENT_ID.test(eventId) ||
+      !MEMBER_ID.test(aboutId) ||
+      (askedId !== undefined && !MEMBER_ID.test(askedId))
+    ) {
+      back(res, 'invalid');
+      return;
+    }
+    let found: NewHosts | undefined;
+    try {
+      found = await deps.newHosts([aboutId]);
+    } catch (error: unknown) {
+      logger.warn(
+        `New hosts read failed: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+      back(res, 'feedback-failed');
+      return;
+    }
+    if (found === undefined) {
+      // The feature is off.
+      notFound(res);
+      return;
+    }
+    const event = found.records
+      .get(aboutId)
+      ?.hosted.find((hosted) => hosted.eventId === eventId);
+    const others = [...new Set(event?.hostIds ?? [])].filter(
+      (id) => id !== aboutId,
+    );
+    if (
+      event === undefined ||
+      others.length === 0 ||
+      (askedId !== undefined && !others.includes(askedId))
+    ) {
+      back(res, 'invalid');
+      return;
+    }
+    const now = deps.now();
+    try {
+      const store = await deps.feedback();
+      const existing = (await store.about([aboutId])).filter(
+        (ask) => ask.eventId === eventId,
+      );
+      const outcomes = await Promise.all(
+        (askedId === undefined ? others : [askedId]).map(async (id) => {
+          const ask = existing.find((a) => a.askedId === id);
+          if (ask !== undefined) {
+            return store.askAgain(ask.id, now);
+          }
+          await store.add([
+            {
+              eventId,
+              eventTitle: event.title,
+              eventAt: new Date(event.dateTime),
+              aboutId,
+              askedId: id,
+              closesAt: new Date(now.getTime() + ASK_AGAIN_OPEN_DAYS * DAY_MS),
+            },
+          ]);
+          return 'asked' as const;
+        }),
+      );
+      if (outcomes.includes('asked')) {
+        back(res, 'feedback-asked');
+      } else {
+        back(
+          res,
+          outcomes.includes('too-soon')
+            ? 'feedback-too-soon'
+            : 'feedback-answered',
+        );
+      }
+    } catch (error: unknown) {
+      logger.warn(
+        `Feedback ask failed: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+      back(res, 'feedback-failed');
+    }
   }) as RequestHandler);
 }

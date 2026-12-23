@@ -6,6 +6,11 @@ import {
   PublishOutcome,
 } from '../../../src/lib/hosts/publishRequest.js';
 import { NewHosts } from '../../../src/lib/hostingPath/newHost.js';
+import type {
+  FeedbackAsk,
+  PostgresFeedbackRepository,
+} from '../../../src/lib/repositories/postgresFeedbackRepository.js';
+import { memoryFeedbackStore } from '../../lib/hostingPath/feedbackFakes.js';
 import { ChecklistKey } from '../../../src/lib/hosts/reviewChecklist.js';
 import { EventRequest } from '../../../src/lib/repositories/postgresEventRequestRepository.js';
 import { registerAllProtectedRoutes } from '../../../src/web/routes/dashboardPages.js';
@@ -69,6 +74,8 @@ async function setup(
     hosted?: Map<string, number> | Error;
     /** The New host reader's answer; 'off': the feature is off. Absent: no reader. */
     newHosts?: NewHosts | Error | 'off';
+    /** What was asked about people; an Error: the store is down. Absent: no store. */
+    feedback?: Partial<FeedbackAsk>[] | Error;
   } = {},
 ) {
   let clock = PAGE_NOW.getTime();
@@ -113,6 +120,20 @@ async function setup(
     }
     return options.newHosts === 'off' ? undefined : options.newHosts;
   });
+  const memory = memoryFeedbackStore(
+    new Date('2026-12-01T00:00:00Z'),
+    options.feedback instanceof Error ? [] : (options.feedback ?? []),
+  );
+  const feedback = vi.fn(
+    async (): Promise<
+      Pick<PostgresFeedbackRepository, 'about' | 'add' | 'askAgain'>
+    > => {
+      if (options.feedback instanceof Error) {
+        throw options.feedback;
+      }
+      return memory.store;
+    },
+  );
   const { req } = await makeApp({
     now: () => PAGE_NOW.getTime(),
     protectedRoutes: (r) =>
@@ -128,6 +149,7 @@ async function setup(
           now,
           ...(options.hosted === undefined ? {} : { hostedCounts }),
           ...(options.newHosts === undefined ? {} : { newHosts }),
+          ...(options.feedback === undefined ? {} : { feedback }),
         }),
       }),
   });
@@ -147,6 +169,8 @@ async function setup(
     publishRequest,
     findExistingEvent,
     audit,
+    feedback,
+    asks: memory.rows,
     hostedCounts,
     newHosts,
     get,
@@ -1216,5 +1240,419 @@ describe('new hosts on the queue', () => {
     expect(card).toContain("Their hosting record can't be read right now.");
     expect(card).not.toContain('New host');
     expect(card).not.toContain('Sample noodle night');
+  });
+});
+
+describe('what their co-hosts said', () => {
+  const MARK = '<span class="badge info">New host</span>';
+  const ASK = '/dashboard/hosts/feedback/ask';
+  const DAY = 24 * 60 * 60 * 1000;
+  const ago = (days: number) => new Date(PAGE_NOW.getTime() - days * DAY);
+  const noodle = {
+    eventId: '900',
+    title: 'Sample noodle night',
+    dateTime: ago(6).toISOString(),
+    hostIds: ['4242', '5151', '6161'],
+  };
+  const trivia = {
+    eventId: '800',
+    title: 'Sample trivia night',
+    dateTime: ago(20).toISOString(),
+    hostIds: ['4242', '7171'],
+  };
+  const records = (
+    hosted: (typeof noodle)[] = [noodle, trivia],
+    newHost = true,
+  ): NewHosts => ({
+    records: new Map([['4242', { newHost, hosted }]]),
+    names: new Map([
+      ['5151', 'Sample Dee'],
+      ['6161', 'Sample Fay'],
+      ['7171', 'Sample Hoa'],
+    ]),
+    asOf: ago(1),
+  });
+  /** An ask about the request's host (4242). */
+  const ask = (over: Partial<FeedbackAsk>): Partial<FeedbackAsk> => ({
+    eventId: '900',
+    eventTitle: 'Sample noodle night',
+    eventAt: new Date(noodle.dateTime),
+    aboutId: '4242',
+    askedId: '5151',
+    toldAt: ago(5),
+    closesAt: new Date(PAGE_NOW.getTime() + 8 * DAY),
+    ...over,
+  });
+  const answered = (over: Partial<FeedbackAsk>) =>
+    ask({ answer: 'yes', answeredAt: ago(4), version: 2, ...over });
+  const three = [
+    answered({ askedId: '5151', privateNote: 'Ran check-in alone.' }),
+    answered({
+      askedId: '6161',
+      answer: 'support',
+      privateNote: 'New to the list.',
+      sharedNote: 'Thanks for greeting everyone!',
+      sharedAt: ago(4),
+    }),
+    answered({
+      eventId: '800',
+      eventTitle: 'Sample trivia night',
+      eventAt: new Date(trivia.dateTime),
+      askedId: '7171',
+      answer: 'not-yet',
+      privateNote: 'Came late.',
+    }),
+  ];
+
+  it('shows two events and three answers, newest event first, with who, when and both notes', async () => {
+    const { get } = await setup({ newHosts: records(), feedback: three });
+    const { text } = await get(QUEUE);
+    expect(text).toContain(MARK);
+    expect(text).toContain('What their co-hosts said');
+    expect(text).toContain('Only leadership sees this');
+    expect(text).not.toContain('Events they co-hosted');
+    expect(text.indexOf('Sample noodle night')).toBeLessThan(
+      text.indexOf('Sample trivia night'),
+    );
+    expect(text).toContain('<span class="badge ok">Yes</span>');
+    expect(text).toContain('<span class="badge info">With some support</span>');
+    expect(text).toContain('<span class="badge attn">Not yet</span>');
+    expect(text).toContain('Ran check-in alone.');
+    expect(text).toContain('New to the list.');
+    expect(text).toContain('Came late.');
+    expect(text).toContain('Note to them:');
+    expect(text).toContain('Thanks for greeting everyone!');
+    expect(text).toContain('Sample Dee');
+    expect(text).toContain('Sample Hoa');
+    expect(text).not.toContain('No answer yet');
+    expect(text).not.toContain('Not asked');
+  });
+
+  it("shows They didn't come, and leaves the hosted count as it is", async () => {
+    const { get } = await setup({
+      hosted: new Map([['4242', 2]]),
+      newHosts: records([noodle]),
+      feedback: [answered({ answer: 'absent' })],
+    });
+    const { text } = await get(QUEUE);
+    expect(text).toContain(
+      '<span class="badge attn">They didn&#39;t come</span>',
+    );
+    expect(text).toContain('2 events hosted before');
+    expect(text).toContain(MARK);
+  });
+
+  it('says who has not answered, since when, with Ask again', async () => {
+    const { get } = await setup({
+      newHosts: records([noodle]),
+      feedback: [
+        ask({ askedId: '5151', remindedAt: ago(2) }),
+        ask({ askedId: '6161', toldAt: null }),
+      ],
+    });
+    const { text } = await get(QUEUE);
+    const flat = text.replace(/\s+/g, ' ');
+    expect(flat).toContain('No answer yet');
+    expect(flat).toContain('asked 5 days ago, reminded once');
+    expect(flat).toContain('not messaged yet');
+    expect(text).toContain('>Ask again</button>');
+    expect(text).toContain(`action="${ASK}"`);
+    expect(text).toContain('name="event" value="900"');
+    expect(text).toContain('name="about" value="4242"');
+    expect(text).toContain('name="asked" value="5151"');
+  });
+
+  it('says Not asked for a co-host nobody asked, with Ask for feedback', async () => {
+    const { get } = await setup({
+      newHosts: records([noodle]),
+      feedback: [answered({ askedId: '5151' })],
+    });
+    const flat = (await get(QUEUE)).text.replace(/\s+/g, ' ');
+    expect(flat).toContain('Not asked');
+    expect(flat).toContain('>Ask for feedback</button>');
+    expect(flat).toContain('name="asked" value="6161"');
+    expect(flat).not.toContain('name="asked" value="5151"');
+  });
+
+  it('keeps the box, without the mark, once they are no longer a new host', async () => {
+    const solo = {
+      ...trivia,
+      eventId: '700',
+      title: 'Sample solo walk',
+      hostIds: ['4242'],
+    };
+    const { get } = await setup({
+      newHosts: records([noodle, solo], false),
+      feedback: [answered({ askedId: '5151' })],
+    });
+    const { text } = await get(QUEUE);
+    expect(text).not.toContain(MARK);
+    expect(text).toContain('What their co-hosts said');
+    expect(text).toContain('Sample noodle night');
+    // Only what was asked about: nobody is chased over an old event.
+    expect(text).not.toContain('Sample solo walk');
+    expect(text).not.toContain('Not asked');
+  });
+
+  it('shows no box for someone who is not a new host and was never asked about', async () => {
+    const { get } = await setup({
+      newHosts: records([noodle], false),
+      feedback: [],
+    });
+    const { text } = await get(QUEUE);
+    expect(text).not.toContain('What their co-hosts said');
+    expect(text).not.toContain('Sample noodle night');
+  });
+
+  it.each([
+    ['a moderator', false],
+    ['a failed Leadership check', new Error('discord down')],
+  ])('reads and shows nothing for %s', async (_who, leader) => {
+    const { get, feedback } = await setup({
+      leader,
+      newHosts: records(),
+      feedback: three,
+    });
+    const { text } = await get(QUEUE);
+    expect(text).toContain('Waiting (1)');
+    expect(feedback).not.toHaveBeenCalled();
+    expect(text).not.toContain('co-hosts said');
+    expect(text).not.toContain('Ran check-in alone.');
+    expect(text).not.toContain('Thanks for greeting everyone!');
+    expect(text).not.toContain(ASK);
+  });
+
+  it('is not read with the feature off', async () => {
+    const { get, feedback } = await setup({ newHosts: 'off', feedback: three });
+    const { text } = await get(QUEUE);
+    expect(feedback).not.toHaveBeenCalled();
+    expect(text).not.toContain('co-hosts said');
+  });
+
+  it("says feedback can't be read when the store fails, never No answer yet", async () => {
+    const { get } = await setup({
+      newHosts: records(),
+      feedback: new Error('database down'),
+    });
+    const res = await get(QUEUE);
+    expect(res.status).toBe(200);
+    expect(res.text).toContain("Feedback can't be read right now.");
+    expect(res.text).not.toContain('No answer yet');
+    expect(res.text).not.toContain('Not asked');
+    expect(res.text).not.toContain(ASK);
+    // The rest of the card is whole.
+    expect(res.text).toContain(MARK);
+    expect(res.text).toContain('Sample noodle night');
+    expect(res.text).toContain('Approve and publish');
+  });
+
+  it('still shows what was said when the hosting record cannot be read', async () => {
+    const { get } = await setup({
+      newHosts: new Error('snapshot down'),
+      feedback: [answered({ privateNote: 'Ran check-in alone.' })],
+    });
+    const { text } = await get(QUEUE);
+    expect(text).toContain("Their hosting record can't be read right now.");
+    expect(text).toContain('Ran check-in alone.');
+    expect(text).not.toContain(MARK);
+    expect(text).not.toContain('Not asked');
+  });
+
+  it('escapes the notes, the title and the names', async () => {
+    const { get } = await setup({
+      newHosts: {
+        ...records([{ ...noodle, title: HOSTILE }]),
+        names: new Map([['5151', HOSTILE]]),
+      },
+      feedback: [
+        answered({
+          eventTitle: HOSTILE,
+          privateNote: HOSTILE,
+          sharedNote: HOSTILE,
+        }),
+      ],
+    });
+    const { text } = await get(QUEUE);
+    expect(text).toContain('What their co-hosts said');
+    expect(text).not.toContain('<script>alert');
+    expect(text).not.toContain('<img src=x>');
+  });
+
+  it.each([
+    [
+      'an answer',
+      [answered({ privateNote: 'SECRET words', sharedNote: 'NOTE words' })],
+    ],
+    ['an unreadable store', 'unavailable' as const],
+  ])('the card itself shows %s to a leader only', (_what, asks) => {
+    const card = (leader: boolean) =>
+      requestCard(eventRequestRow(), leader, 'csrf', PAGE_NOW, {
+        checklist: undefined,
+        hosted: undefined,
+        asked: false,
+        record: { newHost: true, hosted: [noodle] },
+        names: new Map(),
+        asOf: ago(1),
+        feedback:
+          asks === 'unavailable'
+            ? asks
+            : memoryFeedbackStore(ago(30), asks).rows,
+      }).toString();
+    expect(card(true)).toMatch(/SECRET words|Feedback can't be read/);
+    const hidden = card(false);
+    expect(hidden).not.toMatch(/SECRET|NOTE words|co-hosts said|Feedback/);
+    expect(hidden).not.toContain(ASK);
+  });
+
+  describe('asking', () => {
+    const body = { event: '900', about: '4242', asked: '6161' };
+
+    it('adds an ask for a co-host who was not asked, open for 7 days', async () => {
+      const { post, asks } = await setup({
+        newHosts: records([noodle]),
+        feedback: [answered({ askedId: '5151' })],
+      });
+      const res = await post(ASK, body);
+      expect(res.status).toBe(303);
+      expect(res.headers.location).toBe(`${QUEUE}?result=feedback-asked`);
+      expect(asks).toHaveLength(2);
+      expect(asks[1]).toMatchObject({
+        eventId: '900',
+        eventTitle: 'Sample noodle night',
+        aboutId: '4242',
+        askedId: '6161',
+        toldAt: null,
+        closesAt: new Date(PAGE_NOW.getTime() + 7 * DAY),
+      });
+      expect(asks[1].eventAt.toISOString()).toBe(noodle.dateTime);
+      expect(HOST_REQUEST_RESULT_MESSAGES['feedback-asked']).toBe(
+        "They'll get a message between 10 AM and 8 PM Pacific.",
+      );
+    });
+
+    it('asks everyone who has not answered when no one is named', async () => {
+      const { post, asks } = await setup({
+        newHosts: records([noodle]),
+        feedback: [],
+      });
+      const res = await post(ASK, { event: '900', about: '4242' });
+      expect(res.headers.location).toBe(`${QUEUE}?result=feedback-asked`);
+      expect(asks.map((a) => a.askedId)).toEqual(['5151', '6161']);
+    });
+
+    it('asks again once, then says they were already asked today', async () => {
+      const { post, asks, get } = await setup({
+        newHosts: records([noodle]),
+        feedback: [ask({ askedId: '6161', remindedAt: ago(2) })],
+      });
+      const first = await post(ASK, body);
+      expect(first.headers.location).toBe(`${QUEUE}?result=feedback-asked`);
+      expect(asks[0]).toMatchObject({ toldAt: null, remindedAt: null });
+      const second = await post(ASK, body);
+      expect(second.headers.location).toBe(`${QUEUE}?result=feedback-too-soon`);
+      expect(asks).toHaveLength(1);
+      expect((await get(`${QUEUE}?result=feedback-too-soon`)).text).toContain(
+        'They were already asked today.',
+      );
+    });
+
+    it('does not ask again someone who answered', async () => {
+      const { post, asks } = await setup({
+        newHosts: records([noodle]),
+        feedback: [answered({ askedId: '6161' })],
+      });
+      const res = await post(ASK, body);
+      expect(res.headers.location).toBe(`${QUEUE}?result=feedback-answered`);
+      expect(asks[0].answer).toBe('yes');
+    });
+
+    it.each([
+      ['a moderator', false, 'not-leadership'],
+      [
+        'a Leadership check that fails',
+        new Error('discord down'),
+        'leadership-unavailable',
+      ],
+    ])('is refused for %s, and nothing is read', async (_who, leader, code) => {
+      const { post, asks, feedback, newHosts } = await setup({
+        leader,
+        newHosts: records([noodle]),
+        feedback: [],
+      });
+      const res = await post(ASK, body);
+      expect(res.headers.location).toBe(`${QUEUE}?result=${code}`);
+      expect(asks).toEqual([]);
+      expect(feedback).not.toHaveBeenCalled();
+      expect(newHosts).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['an event the person did not co-host', { ...body, event: '999' }],
+      ['an event they hosted alone', { ...body, event: '700' }],
+      ['someone who was not a host of it', { ...body, asked: '8888' }],
+      ['the person themselves', { ...body, asked: '4242' }],
+      ['a missing event', { about: '4242' }],
+      ['an id that is not one', { ...body, about: '42 42' }],
+    ])('refuses %s', async (_what, sent) => {
+      const { post, asks } = await setup({
+        newHosts: records([
+          noodle,
+          { ...noodle, eventId: '700', hostIds: ['4242'] },
+        ]),
+        feedback: [],
+      });
+      const res = await post(ASK, sent);
+      expect(res.headers.location).toBe(`${QUEUE}?result=invalid`);
+      expect(asks).toEqual([]);
+    });
+
+    it('takes the event and its hosts from the record, never from the form', async () => {
+      const { post, asks } = await setup({
+        newHosts: records([noodle]),
+        feedback: [],
+      });
+      await post(ASK, {
+        ...body,
+        title: 'Forged title',
+        eventTitle: 'Forged title',
+        hostIds: '8888',
+      });
+      expect(asks).toHaveLength(1);
+      expect(asks[0]).toMatchObject({
+        eventTitle: 'Sample noodle night',
+        askedId: '6161',
+      });
+    });
+
+    it('is a 404 with the feature off', async () => {
+      const { post, asks } = await setup({ newHosts: 'off', feedback: [] });
+      expect((await post(ASK, body)).status).toBe(404);
+      expect(asks).toEqual([]);
+    });
+
+    it.each([
+      [
+        'the hosting record',
+        { newHosts: new Error('snapshot down'), feedback: [] },
+      ],
+      ['the feedback store', { feedback: new Error('database down') }],
+    ])('asks nobody when %s cannot be read', async (_what, over) => {
+      const { post, asks } = await setup({
+        newHosts: records([noodle]),
+        ...over,
+      });
+      const res = await post(ASK, body);
+      expect(res.headers.location).toBe(`${QUEUE}?result=feedback-failed`);
+      expect(asks).toEqual([]);
+    });
+
+    it('needs the CSRF token', async () => {
+      const { post, asks } = await setup({
+        newHosts: records([noodle]),
+        feedback: [],
+      });
+      expect((await post(ASK, { ...body, _csrf: 'nope' })).status).toBe(403);
+      expect(asks).toEqual([]);
+    });
   });
 });
