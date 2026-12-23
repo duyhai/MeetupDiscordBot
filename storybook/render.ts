@@ -1,0 +1,226 @@
+/**
+ * Renders real pages with the fixtures, in Node. Loaded by the dev server
+ * (pageServer.ts) for each request, so an edit under src/ shows on reload.
+ * Every page goes through the app's own layout and stylesheet; nothing here
+ * copies markup.
+ */
+import { createLeaderboardLoader } from '../src/lib/leaderboard/leaderboard.js';
+import { html } from '../src/web/html.js';
+import { cohostHome } from '../src/web/host/cohostHome.js';
+import { hostLayout } from '../src/web/host/hostLayout.js';
+import { homeBody } from '../src/web/host/hostPages.js';
+import { lifetimeTable } from '../src/web/host/leaderboardPage.js';
+import { STYLE } from '../src/web/pages.js';
+
+import { HOME_CASES, HOME_NOW } from './fixtures/home.js';
+import {
+  LEADERBOARD_NOW,
+  LEADERBOARD_SELF,
+  leaderboardEvents,
+  leaderboardNames,
+} from './fixtures/leaderboard.js';
+
+/** Any value: the preview sends no content security policy. */
+const nonce = 'storybook';
+const DAY_MS = 86_400_000;
+
+export const styleText = (): string => STYLE.value;
+
+type Query = Record<string, string | undefined>;
+
+async function home(q: Query): Promise<string> {
+  const c = HOME_CASES[q.case ?? 'busy'] ?? HOME_CASES.busy;
+  const today = c.today ?? '2026-12-01';
+  const now = c.today ? new Date(`${c.today}T18:00:00Z`) : HOME_NOW;
+  const username = c.name ?? 'Dee Sample';
+  const session = {
+    userId: '4242',
+    username,
+    csrfToken: 'x',
+    role: 'host',
+    tier: 'host',
+    via: c.via ?? 'discord',
+    discordUserId: c.linked === false ? null : '123456789012345678',
+    staffRoles: [],
+  };
+  const store = {
+    openings: async (ids: string[]) =>
+      new Map(
+        c.openings
+          .filter((o) => ids.includes(o.eventId))
+          .map((o) => [o.eventId, o]),
+      ),
+    forEvents: async (ids: string[]) =>
+      c.requests.filter((r) => ids.includes(r.eventId)),
+    forMember: async () => [],
+  };
+  const deps = {
+    store: async () => store,
+    upcoming: async () => c.events,
+    now: () => now,
+    deadlineMs: 500,
+  };
+  const res = { locals: { session, sid: 's', nonce, showPath: true } };
+  const cohost = await cohostHome(
+    deps as never,
+    res as never,
+    c.events as never,
+    {},
+  );
+  const start = new Date(`${today}T12:00:00Z`).getTime();
+  const calendar = Array.from({ length: 16 }, (_, i) => ({
+    day: new Date(start + i * DAY_MS).toISOString().slice(0, 10),
+    events: [],
+    busy: (i >= 1 && i <= 5) || i > 9 ? 0 : 1,
+  }));
+  const announcements = new Map(
+    (c.announced ?? []).map((id) => [
+      id,
+      {
+        meetupEventId: id,
+        requestedBy: '4242',
+        status: 'sent',
+        failure: null,
+        requestedAt: now,
+        completedAt: now,
+        dueAt: null,
+        confirmation: null,
+      },
+    ]),
+  );
+  const body = homeBody(
+    session as never,
+    c.events as never,
+    calendar as never,
+    today,
+    [],
+    { announcements: announcements as never, now, cohost },
+  );
+  return hostLayout({
+    title: 'Home',
+    nonce,
+    user: { username, csrfToken: 'x', role: 'host' },
+    current: 'home',
+    showPath: true,
+    homeCount: cohost?.needs.length ?? 0,
+    body,
+  });
+}
+
+/** The header, account menu and phone bottom bar around a plain sample page. */
+function shell(q: Query): string {
+  const signedOut = q.who === 'out';
+  const page = hostLayout({
+    title: 'Sample page',
+    nonce,
+    user: signedOut
+      ? undefined
+      : {
+          username: q.name ?? 'Dee Sample',
+          csrfToken: 'x',
+          role: q.who === 'member' ? 'member' : 'host',
+          staffRoles: q.who === 'leader' ? ['leadership'] : [],
+        },
+    current: (q.current ?? 'home') as never,
+    showPath: true,
+    body: html`<h1>Sample page</h1>
+      <section class="card">
+        <h2>A sample card</h2>
+        <p>This story is about the header, the account menu and the bar.</p>
+      </section>`,
+  });
+  return q.open === '1'
+    ? page.replace(
+        /<details class="acct( here)?" data-acct>/,
+        '<details class="acct$1" data-acct open>',
+      )
+    : page;
+}
+
+async function leaderboard(q: Query): Promise<string> {
+  const events = leaderboardEvents();
+  const names = leaderboardNames();
+  const run = {
+    id: 1,
+    trigger: 'job',
+    kind: 'incremental',
+    startedAt: new Date(LEADERBOARD_NOW.getTime() - 2 * 3_600_000),
+    finishedAt: new Date(LEADERBOARD_NOW.getTime() - 3_600_000),
+    listedAt: new Date(LEADERBOARD_NOW.getTime() - 2 * 3_600_000),
+    eventsListed: 1,
+    eventsFetched: 1,
+    rsvpsStored: 1,
+    failed: 0,
+    requests: 1,
+    lastError: undefined,
+  };
+  const medals: unknown[] = [];
+  const months = new Set<string>();
+  const store = {
+    hostedEvents: async () => events,
+    hostNames: async () => new Map(Object.entries(names)),
+    medals: async () => [...medals],
+    awardedMonths: async () => new Set(months),
+    award: async (list: { month: string; medals: unknown[] }[]) => {
+      list.forEach((entry) => {
+        if (!months.has(entry.month)) {
+          months.add(entry.month);
+          medals.push(...entry.medals);
+        }
+      });
+    },
+  };
+  const loader = createLeaderboardLoader({
+    store: async () => store as never,
+    snapshot: async () => ({
+      hasFinishedFull: async () => true,
+      lastFinishedRun: async () => run as never,
+      lastCompleteListing: async () => run.listedAt,
+    }),
+    now: () => LEADERBOARD_NOW,
+  });
+  // The first read awards the past months' medals; the second shows them.
+  await loader.load();
+  const data = await loader.load();
+  if (!('ready' in data) || !data.ready) {
+    throw new Error('the made-up leaderboard did not load');
+  }
+  return hostLayout({
+    title: 'Leaderboard',
+    nonce,
+    user: { username: 'Sample Leo A.', csrfToken: 'x', role: 'host' },
+    current: 'leaderboard',
+    showPath: true,
+    body: html`<div class="card">
+      <h1>Leaderboard</h1>
+      ${lifetimeTable(data, LEADERBOARD_SELF, q.hosts === 'all')}
+    </div>`,
+  });
+}
+
+const PAGES: Record<string, (q: Query) => string | Promise<string>> = {
+  home,
+  shell,
+  leaderboard,
+};
+
+/** Sets the saved theme and style the way a visitor's own choice is stored. */
+function seed(q: Query): string {
+  const theme = q.theme === 'dark' || q.theme === 'light' ? q.theme : null;
+  const palette = ['paper', 'potluck', 'quiet'].includes(q.palette ?? '')
+    ? q.palette
+    : null;
+  const set = (key: string, value: string | null | undefined) =>
+    value
+      ? `localStorage.setItem('${key}','${value}')`
+      : `localStorage.removeItem('${key}')`;
+  return `<script>try{${set('dashboard-theme', theme)};${set('dashboard-palette', palette)}}catch(e){}</script>`;
+}
+
+export async function renderPage(name: string, q: Query): Promise<string> {
+  const page = PAGES[name];
+  if (!page) {
+    throw new Error(`no such page: ${name}`);
+  }
+  return (await page(q)).replace('<head>', `<head>${seed(q)}`);
+}
