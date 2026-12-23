@@ -77,10 +77,15 @@ const valueHosts = (value: unknown): EventHost[] =>
  * True only when the difference between old and new hosts is exactly what
  * the site changed: applying its changes, in order, to the old hosts gives
  * the new ones. One host more or less, by anyone else, is false.
+ *
+ * Those made after `settledUntil` ran alongside the snapshot, which may have
+ * read the event before them. So the new hosts may also be what the site had
+ * made of them at any point since; the next snapshot counts the rest.
  */
 export function explainedBySite(
   change: EventChange,
   siteChanges: SiteHostChange[],
+  settledUntil: Date = change.detectedAt,
 ): boolean {
   if (change.kind !== 'host_changed') {
     return false;
@@ -94,16 +99,19 @@ export function explainedBySite(
     return false;
   }
   const expected = new Set(before);
-  for (const { memberId, action } of made) {
+  return made.some(({ memberId, action }, i) => {
     if (action === 'add') {
       expected.add(memberId);
     } else {
       expected.delete(memberId);
     }
-  }
-  return (
-    expected.size === after.size && [...expected].every((id) => after.has(id))
-  );
+    const next = made.at(i + 1);
+    return (
+      (next === undefined || next.at > settledUntil) &&
+      expected.size === after.size &&
+      [...expected].every((id) => after.has(id))
+    );
+  });
 }
 
 /**

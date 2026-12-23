@@ -50,7 +50,7 @@ export type EventAuditStore = Pick<
   | 'saveRun'
   | 'recordFailedRun'
   | 'unalerted'
-  | 'previousTakenAt'
+  | 'takenAround'
   | 'markAlerted'
   | 'unconfirmable'
   | 'prune'
@@ -164,7 +164,7 @@ async function alertOncePerDay(
 
 /**
  * The site notes a host change just before it sends it to Meetup, so one
- * sent while the last snapshot was read may be noted a little earlier.
+ * sent while a snapshot was read may be noted a little earlier.
  */
 const SITE_CHANGE_SLACK_MS = 60 * 1000;
 
@@ -178,15 +178,15 @@ async function madeBySite(
     return false;
   }
   try {
-    const last = await store.previousTakenAt(change);
+    const taken = await store.takenAround(change);
+    const slackBefore = (at: Date) =>
+      new Date(at.getTime() - SITE_CHANGE_SLACK_MS);
     return (
-      last !== undefined &&
+      taken !== undefined &&
       explainedBySite(
         change,
-        await deps.siteHostChanges(
-          [change.eventId],
-          new Date(last.getTime() - SITE_CHANGE_SLACK_MS),
-        ),
+        await deps.siteHostChanges([change.eventId], slackBefore(taken.before)),
+        slackBefore(taken.seen),
       )
     );
   } catch (error) {

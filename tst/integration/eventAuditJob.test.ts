@@ -214,6 +214,40 @@ const obs = (overrides: Partial<EventObservation> = {}): EventObservation => ({
       expect(t.alerts).toHaveLength(1);
     });
 
+    it('a change sent while the snapshot was read is told apart, then counted next time', async () => {
+      const a = obs();
+      const [ann, bo] = [
+        { id: '6161', name: 'Ann' },
+        { id: '7171', name: 'Bo' },
+      ];
+      const listed = [a];
+      const t = harness(listed);
+      await runEventAuditTick(t.deps);
+      const note = (id: string, at: string) =>
+        pool.query(
+          `INSERT INTO cohost_host_changes (meetup_event_id, meetup_member_id, action, at)
+           VALUES ($1, $2, 'add', $3)`,
+          [a.eventId, id, new Date(at)],
+        );
+      await note(ann.id, '2026-11-10T20:30:00Z');
+      t.advance(60);
+      // Meetup is read, then Bo is added, before the run ends.
+      t.listEvents.mockImplementationOnce(async () => {
+        await note(bo.id, '2026-11-10T21:00:10Z');
+        t.advance(1);
+        return [{ ...a, hosts: [...a.hosts, ann] }];
+      });
+      await runEventAuditTick(t.deps);
+      expect(await repo.listChanges({})).toHaveLength(1);
+      expect(t.alerts).toEqual([]);
+
+      listed[0] = { ...a, hosts: [...a.hosts, ann, bo] };
+      t.advance(60);
+      await runEventAuditTick(t.deps);
+      expect(await repo.listChanges({})).toHaveLength(2);
+      expect(t.alerts).toEqual([]);
+    });
+
     it('a held build lease keeps the tick out', async () => {
       const h = harness([obs()]);
       await h.cache.set(BUILD_LEASE_KEY, 'a report build', 60);

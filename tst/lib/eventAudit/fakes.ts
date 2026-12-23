@@ -181,12 +181,15 @@ export class FakeEventAuditStore implements EventAuditStore {
       .slice(0, limit);
   }
 
-  async previousTakenAt(
+  async takenAround(
     change: Pick<EventChange, 'eventId' | 'runId'>,
-  ): Promise<Date | undefined> {
-    return this.snapshots
-      .filter((s) => s.eventId === change.eventId && s.runId < change.runId)
-      .sort((a, b) => b.runId - a.runId)[0]?.takenAt;
+  ): Promise<{ before: Date; seen: Date } | undefined> {
+    const [seen, before] = this.snapshots
+      .filter((s) => s.eventId === change.eventId && s.runId <= change.runId)
+      .sort((a, b) => b.runId - a.runId);
+    return seen?.runId === change.runId && before
+      ? { before: before.takenAt, seen: seen.takenAt }
+      : undefined;
   }
 
   async markAlerted(ids: number[], at: Date): Promise<void> {

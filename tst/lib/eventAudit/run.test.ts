@@ -450,6 +450,23 @@ describe('runEventAudit', () => {
       expect(alerts).toHaveLength(1);
     });
 
+    it.each([
+      ['landed while this run read Meetup', 500, 0],
+      ['was noted just before the run, and sent later', -30_000, 0],
+      ['was there well before the run', -5 * 60_000, 1],
+    ])('with one that was not seen: %s', async (_what, afterStart, alerted) => {
+      // The clock moves a second at each look, so NOW is the start of the run.
+      const { alerts } = await runWith([...A.hosts, ANN], async () => [
+        { ...added, at: new Date(NOW.getTime() - 30 * 60_000) },
+        {
+          ...added,
+          memberId: '7171',
+          at: new Date(NOW.getTime() + afterStart),
+        },
+      ]);
+      expect(alerts).toHaveLength(alerted);
+    });
+
     it('are asked for from just before the last snapshot', async () => {
       const ask = vi.fn(async () => [added]);
       const { store } = await runWith([...A.hosts, ANN], ask);

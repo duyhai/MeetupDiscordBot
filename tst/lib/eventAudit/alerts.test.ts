@@ -228,6 +228,30 @@ describe('explainedBySite', () => {
     ).toBe(false);
   });
 
+  describe('changes made while the snapshot was read', () => {
+    // The run started at minute 3 and saw the change at minute 5.
+    const start = at(3);
+    const two = [site('2', 'add', 1), site('3', 'add', 4)];
+
+    it('one the snapshot was too early for does not hide the others', () => {
+      expect(explainedBySite(hosts([H], [H, A]), two, start)).toBe(true);
+    });
+
+    it('one the snapshot did see counts', () => {
+      expect(explainedBySite(hosts([H], [H, A, B]), two, start)).toBe(true);
+      expect(explainedBySite(hosts([H], [H, B]), [two[1]], start)).toBe(true);
+    });
+
+    it('anything else is still not explained', () => {
+      const C = { id: '4', name: 'C' };
+      expect(explainedBySite(hosts([H], [H, C]), two, start)).toBe(false);
+      expect(explainedBySite(hosts([H], [H, A, C]), two, start)).toBe(false);
+      // The one from before the run has to be there.
+      expect(explainedBySite(hosts([H], [H, B]), two, start)).toBe(false);
+      expect(explainedBySite(hosts([H, A], [H]), two, start)).toBe(false);
+    });
+  });
+
   it('counts only this event, and only what came before the change was seen', () => {
     const seen = hosts([H], [H, A]);
     expect(explainedBySite(seen, [site('2', 'add', 1, '9')])).toBe(false);
