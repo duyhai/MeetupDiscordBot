@@ -167,6 +167,7 @@ describe('who can hold an attendee session at each stage of the flag', () => {
     const admission = attendeeAdmission({
       fees: async () => ({
         feeBySlug: async () => sampleFee({ hostMemberId: hostId }),
+        paymentOf: async () => undefined,
       }),
       rsvps: fakeRsvps({
         [EVENT_ID]: eventFacts({

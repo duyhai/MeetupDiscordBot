@@ -519,6 +519,12 @@ export class PostgresEventFeeRepository {
           `SELECT pg_advisory_xact_lock(hashtextextended('event-fee:' || $1, 0))`,
           [input.meetupEventId],
         );
+        // On this transaction's client, and first: whatever refuses the
+        // fee below (another host's, a bad term) takes the handles back
+        // with it. On the pool they would be saved for a fee that was not.
+        if (handles !== undefined) {
+          await mergeHandles(client, input.hostMemberId, handles);
+        }
         const existing = await client.query<FeeRow>(
           `SELECT ${FEE_COLUMNS} FROM event_fees WHERE meetup_event_id = $1`,
           [input.meetupEventId],
@@ -558,9 +564,6 @@ export class PostgresEventFeeRepository {
            VALUES ($1, $2, $3, $4)`,
           [row.id, action, actor, termsDetail(input).slice(0, DETAIL_MAX)],
         );
-        if (handles !== undefined) {
-          await mergeHandles(client, input.hostMemberId, handles);
-        }
         return toFee(row);
       },
     );

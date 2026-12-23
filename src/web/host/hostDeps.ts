@@ -404,7 +404,9 @@ export function hostPagesFromEnv(
 export const ADMISSION_RSVP_DEADLINE_MS = 8_000;
 
 export interface AttendeeAdmissionDeps {
-  fees: () => Promise<Pick<PostgresEventFeeRepository, 'feeBySlug'>>;
+  fees: () => Promise<
+    Pick<PostgresEventFeeRepository, 'feeBySlug' | 'paymentOf'>
+  >;
   /** Live RSVPs. Rejects when it cannot tell. */
   rsvps: (meetupEventId: string) => Promise<EventRsvps>;
   /** `decide`, not `enabled`: an unreadable flag must reject, not say no. */
@@ -421,7 +423,8 @@ export interface AttendeeAdmissionDeps {
  * 1. the address is a pay address with an active fee behind it;
  * 2. event fees are on for this person or for the host whose fee it is;
  * 3. Meetup, read now, lists them as going to that event, on its waitlist
- *    (they get the "don't pay yet" page), or as one of its hosts.
+ *    (they get the "don't pay yet" page), or as one of its hosts; or the
+ *    event is cancelled and they have a payment row for its fee.
  *
  * Asked at sign-in and at every 10-minute re-check, so a fee removed, the
  * flag turned off or an RSVP changed to no ends the session within ten
@@ -466,6 +469,17 @@ export function attendeeAdmission(
         return false;
       }
       throw error;
+    }
+    if (rsvps.cancelled) {
+      // Cancelled on Meetup: nobody is going any more. Someone who opened
+      // the pay page while they were (a payment row) may still sign in,
+      // to see that it was cancelled and their own code.
+      return withDeadline(
+        deadlineMs,
+        async () =>
+          (await (await deps.fees()).paymentOf(fee.id, meetupMemberId)) !==
+          undefined,
+      );
     }
     return (
       rsvps.standingOf(meetupMemberId).status !== 'none' ||

@@ -975,7 +975,9 @@ describe('leadership on the public page', () => {
     who,
   ) => who.leadership;
 
-  it('counts while the gate has checked the role in the last ten minutes, and not after', async () => {
+  const RECHECK = `/host/recheck?next=${encodeURIComponent(PAY)}`;
+
+  it('a role checked in the last ten minutes counts; after that they are sent once through the gate and straight back', async () => {
     let now = 1_000;
     const { get, enabled, resolve } = await signedIn({
       who: LEADER,
@@ -989,14 +991,65 @@ describe('leadership on the public page', () => {
     });
     now += TEN_MIN - 1;
     expect((await get()).status).toBe(200);
-    // Ten minutes on, and no longer leadership in Discord. The public
-    // page is outside the gate, so nothing has re-checked this session:
-    // it must not open the page on the strength of the old role.
+    // Ten minutes on. The public page is outside the gate, so nothing has
+    // re-checked this session: no 404, and no page on the old role either.
     now += 1;
-    resolve.mockResolvedValue(HOST);
     enabled.mockClear();
-    const stale = await get();
-    expect(stale.status).toBe(404);
+    resolve.mockClear();
+    const bounce = await get();
+    expect(bounce.status).toBe(302);
+    expect(bounce.headers.location).toBe(RECHECK);
+    expect(bounce.text).not.toContain('$15');
+    expect(enabled).not.toHaveBeenCalled();
+    // The gated page re-checks the role and sends them back, marked.
+    const back = await get(bounce.headers.location);
+    expect(back.status).toBe(303);
+    expect(back.headers.location).toBe(`${PAY}?rc=1`);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    const page = await get(back.headers.location);
+    expect(page.status).toBe(200);
+    expect(page.text).toContain('$15');
+    // And without the mark, now that the role is current.
+    expect((await get()).status).toBe(200);
+  });
+
+  it('someone who is no longer in leadership ends on "No pay page here", after one trip', async () => {
+    let now = 1_000;
+    const { get, enabled, resolve } = await signedIn({
+      who: LEADER,
+      decide: leadershipOnly,
+      now: () => now,
+    });
+    now += TEN_MIN;
+    resolve.mockResolvedValue(HOST);
+    const bounce = await get();
+    expect(bounce.status).toBe(302);
+    const back = await get(bounce.headers.location);
+    expect(back.status).toBe(303);
+    enabled.mockClear();
+    const page = await get(back.headers.location);
+    expect(page.status).toBe(404);
+    expect(enabled).not.toHaveBeenCalledWith(
+      'event-fees',
+      expect.objectContaining({ leadership: true }),
+    );
+    // No longer a leadership session: never sent again.
+    expect((await get()).status).toBe(404);
+  });
+
+  it('no loop: with the mark, a role that is still stale is not sent again and does not count', async () => {
+    let now = 1_000;
+    const { get, enabled } = await signedIn({
+      who: LEADER,
+      decide: leadershipOnly,
+      now: () => now,
+    });
+    now += TEN_MIN;
+    enabled.mockClear();
+    // Straight to the marked address, without the trip through the gate.
+    const res = await get(`${PAY}?rc=1`);
+    expect(res.status).toBe(404);
+    expect(res.headers.location).toBeUndefined();
     expect(enabled).toHaveBeenCalledWith('event-fees', {
       meetupMemberId: ME,
       leadership: false,
@@ -1007,18 +1060,186 @@ describe('leadership on the public page', () => {
     );
   });
 
-  it('a leader whose session the gate re-checks is counted again', async () => {
-    let now = 1_000;
-    const { get, req, sid } = await signedIn({
-      who: LEADER,
-      decide: leadershipOnly,
-      now: () => now,
+  it('only a stale LEADERSHIP session is sent: a plain host, a member and an attendee are answered at once', async () => {
+    for (const who of [HOST, MEMBER, NOT_LINKED]) {
+      let now = 1_000;
+      // eslint-disable-next-line no-await-in-loop
+      const { get } = await signedIn({ who, now: () => now });
+      now += TEN_MIN * 3;
+      // eslint-disable-next-line no-await-in-loop
+      const res = await get();
+      expect(res.status).toBe(200);
+      expect(res.headers.location).toBeUndefined();
+    }
+  });
+
+  it.each([
+    ['nothing', ''],
+    ['another site', '?next=https%3A%2F%2Fevil.example%2Fhost%2Fpay%2Fk3x9mm'],
+    ['a scheme-less site', '?next=%2F%2Fevil.example%2Fhost%2Fpay%2Fk3x9mm'],
+    ['another page of ours', '?next=%2Fhost%2Flogin'],
+    ['the dashboard', '?next=%2Fhost'],
+    [
+      'a pay path with more after it',
+      `?next=${encodeURIComponent(`${PAY}/../../login`)}`,
+    ],
+    [
+      'a pay path with a query',
+      `?next=${encodeURIComponent(`${PAY}?next=//evil.example`)}`,
+    ],
+    [
+      'a pay path with a backslash',
+      `?next=${encodeURIComponent(`${PAY}\\evil.example`)}`,
+    ],
+    [
+      'two of them',
+      `?next=${encodeURIComponent(PAY)}&next=https%3A%2F%2Fevil.example`,
+    ],
+    ['itself', '?next=%2Fhost%2Frecheck'],
+  ])(
+    'the gated page goes back to a pay page and nowhere else: %s is 404',
+    async (_name, query) => {
+      const { get } = await signedIn({ who: LEADER });
+      const res = await get(`/host/recheck${query}`);
+      expect(res.status).toBe(404);
+      expect(res.headers.location).toBeUndefined();
+    },
+  );
+
+  it("the gated page is behind the sign-in, and not an attendee's", async () => {
+    const { req, get, role } = await signedIn();
+    expect(role).toBe('attendee');
+    expect((await get(RECHECK)).status).toBe(403);
+    const out = await req.get(RECHECK);
+    expect(out.status).toBe(302);
+    expect(out.headers.location).toContain('/host/login');
+    // A member (leadership can be one) reaches it.
+    const member = await signedIn({ who: MEMBER });
+    const ok = await member.get(RECHECK);
+    expect(ok.status).toBe(303);
+    expect(ok.headers.location).toBe(`${PAY}?rc=1`);
+  });
+});
+
+describe('an event cancelled on Meetup', () => {
+  const cancelled = () =>
+    fakeRsvps({ [EVENT_ID]: { ...facts('going'), cancelled: true } });
+  const seed = (
+    payments: FeePayment[],
+    state: 'active' | 'removed' = 'active',
+  ) => ({
+    fees: [sampleFee({ hostMemberId: DEE, state })],
+    handles: { [DEE]: { ...SAMPLE_HANDLES, cashapp: 'samplecash' } },
+    payments,
+  });
+
+  it('someone who said they paid: cancelled, ask the host, their code and what they said; no handle and no buttons', async () => {
+    const { get, store } = await signedIn({
+      rsvps: cancelled(),
+      seed: seed([paid({ state: 'says_paid', settledAt: null })]),
     });
-    now += TEN_MIN;
-    expect((await get()).status).toBe(404);
-    // Any page behind the gate re-checks the role.
-    await req.get('/host').set('Cookie', sid);
-    expect((await get()).status).toBe(200);
+    const res = await get();
+    expect(res.status).toBe(200);
+    const text = squash(res.text);
+    expect(text).toContain('This event was cancelled');
+    expect(text).toMatch(
+      /Ask your host, <bdi>Sample Dee<\/bdi>, about a refund\./,
+    );
+    expect(text).toContain('1.5GA B9HS');
+    expect(text).toContain('You said you paid with Venmo on Dec 3.');
+    expect(text).not.toMatch(HANDLE);
+    expect(text).not.toContain('action="/host/pay/said"');
+    expect(text).not.toContain('action="/host/pay/unsay"');
+    expect(text).not.toContain('venmo.com');
+    expect(text).not.toContain('Pick how you pay');
+    expect(store.handlesOf).not.toHaveBeenCalled();
+    expect(store.openPayment).not.toHaveBeenCalled();
+  });
+
+  it('someone who had not paid: the same page, says there is nothing to pay, and still no handle', async () => {
+    const { get } = await signedIn({
+      rsvps: cancelled(),
+      seed: seed([
+        paid({ state: 'unpaid', method: null, saidAt: null, settledAt: null }),
+      ]),
+    });
+    const text = squash((await get()).text);
+    expect(text).toContain('This event was cancelled');
+    expect(text).toContain('1.5GA B9HS');
+    expect(text).toContain(
+      'You had not marked this as paid. There is nothing to pay now.',
+    );
+    expect(text).not.toMatch(HANDLE);
+    expect(text).not.toContain('action="/host/pay/said"');
+  });
+
+  it('someone the host ticked off: says so', async () => {
+    const { get } = await signedIn({
+      rsvps: cancelled(),
+      seed: seed([paid()]),
+    });
+    expect(squash((await get()).text)).toMatch(
+      /<bdi>Sample Dee<\/bdi> marked you as paid on Dec 6\./,
+    );
+  });
+
+  it('after the host removed the fee: still their cancelled page', async () => {
+    const { get } = await signedIn({
+      rsvps: cancelled(),
+      seed: seed([paid({ state: 'says_paid', settledAt: null })], 'removed'),
+    });
+    const res = await get();
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('This event was cancelled');
+  });
+
+  it('both buttons are refused with why, and nothing is written', async () => {
+    const { post, store, payments } = await signedIn({
+      rsvps: cancelled(),
+      seed: seed([paid({ state: 'says_paid', settledAt: null })]),
+    });
+    for (const res of [
+      await post('unsay', { slug: SLUG }),
+
+      await post('said', { slug: SLUG, method: 'venmo' }),
+    ]) {
+      expect(res.status).toBe(409);
+      expect(res.text).toContain('This event was cancelled');
+    }
+    expect(store.unsay).not.toHaveBeenCalled();
+    expect(store.sayPaid).not.toHaveBeenCalled();
+    expect(payments[0].state).toBe('says_paid');
+  });
+
+  it('everyone else gets the unchanged 404: signed out, and signed in without a payment row', async () => {
+    const { req, get, post, store, payments } = await signedIn({
+      rsvps: cancelled(),
+      seed: seed([paid({ meetupMemberId: '5001', state: 'says_paid' })]),
+    });
+    for (const res of [await req.get(PAY), await get()]) {
+      expect(res.status).toBe(404);
+      expect(res.text).toContain('No pay page here');
+      expect(res.text).not.toContain('cancelled');
+      expect(res.text).not.toContain('Sample noodle night');
+      expect(res.text).not.toMatch(CODE);
+    }
+    expect((await post('said', { slug: SLUG, method: 'venmo' })).status).toBe(
+      404,
+    );
+    expect(store.openPayment).not.toHaveBeenCalled();
+    expect(payments).toHaveLength(1);
+  });
+
+  it('a cancelled event with no fee, and an event that is gone: 404', async () => {
+    const none = await signedIn({ rsvps: cancelled(), seed: { fees: [] } });
+    expect((await none.get()).status).toBe(404);
+    const gone = await signedIn({
+      rsvps: vi.fn().mockRejectedValue(new EventNotFoundError()),
+      seed: seed([paid({ state: 'says_paid', settledAt: null })]),
+    });
+    const res = await gone.get();
+    expect(res.status).toBe(404);
+    expect(res.text).not.toMatch(CODE);
   });
 });
 
@@ -1117,6 +1338,39 @@ describe('an attendee whose first pay link lapses', () => {
       expect(sessions()).toEqual([]);
     },
   );
+
+  it.each([
+    '/host/attendee',
+    '/host/logout/x',
+    '/host/fee',
+    '/host/pay',
+    '/host/pay/said/x',
+    '/host/pay/SAID',
+    '/host/recheck',
+  ])(
+    'a POST to %s carrying a slug gets the plain 403: only the two pay buttons are sent back to a page',
+    async (path) => {
+      const { req, sid, csrfToken, sessions } = await lapsed();
+      const res = await req
+        .post(path)
+        .set('Cookie', sid)
+        .set('Origin', ORIGIN)
+        .type('form')
+        .send({ _csrf: csrfToken, slug: OTHER_SLUG, method: 'venmo' });
+      expect(res.status).toBe(403);
+      expect(res.headers.location).toBeUndefined();
+      expect(sessions()).toEqual([]);
+    },
+  );
+
+  it('nor a GET of a pay button address with the slug in its query', async () => {
+    const { req, sid } = await lapsed();
+    const res = await req
+      .get(`/host/pay/said?slug=${OTHER_SLUG}`)
+      .set('Cookie', sid);
+    expect(res.status).toBe(403);
+    expect(res.headers.location).toBeUndefined();
+  });
 
   it('on any other request the session just ends, as before', async () => {
     const { req, sid, sessions } = await lapsed();

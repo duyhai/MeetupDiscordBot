@@ -214,6 +214,40 @@ const codes = (...list: string[]) => {
       });
     });
 
+    it('a fee write that fails after the handle write leaves no handle behind', async () => {
+      // The handles are written first, inside the transaction. Each of
+      // these fails at the fee write that follows.
+      await repo.setFee(fee(), HOST);
+      // 1. Another host's fee: refused after their handles were written.
+      await expect(
+        repo.setFee(fee({ hostMemberId: OTHER_HOST }), OTHER_HOST, {
+          venmo: 'other-host',
+          zelle: 'other@sample.example',
+        }),
+      ).rejects.toThrow(FeeOwnerError);
+      expect(await repo.handlesOf(OTHER_HOST)).toEqual({});
+      expect(
+        (await pool.query('SELECT 1 FROM host_pay_handles')).rowCount,
+      ).toBe(0);
+      // 2. Terms the table refuses (its own check, past the form's).
+      await expect(
+        repo.setFee(fee({ meetupEventId: '312000009', amountCents: 0 }), HOST, {
+          venmo: 'sample-dee',
+        }),
+      ).rejects.toThrow();
+      expect(await repo.handlesOf(HOST)).toEqual({});
+      expect(await repo.feeForEvent('312000009')).toBeUndefined();
+      // 3. A host who already has handles keeps exactly those.
+      await repo.saveHandles(HOST, { paypal: 'sampledee' });
+      await expect(
+        repo.setFee(fee({ meetupEventId: '312000009', amountCents: 0 }), HOST, {
+          venmo: 'sample-dee',
+          paypal: 'changed',
+        }),
+      ).rejects.toThrow();
+      expect(await repo.handlesOf(HOST)).toEqual({ paypal: 'sampledee' });
+    });
+
     it('two hosts saving the first fee for one event at once: one owns it, the other is refused', async () => {
       for (let round = 0; round < 5; round += 1) {
         const meetupEventId = String(312000100 + round);

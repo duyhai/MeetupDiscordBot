@@ -22,7 +22,8 @@ export interface PayViewer {
 
 /**
  * Everything a pay page may show, decided in one place. ONLY the `pay` and
- * `host-preview` kinds have a `handles` key, and only `pay` has a code: the
+ * `host-preview` kinds have a `handles` key, and only `pay` and `cancelled`
+ * (the viewer's own) have a code: the
  * page is drawn from one of these, so no other state can print where a
  * host is paid. `unavailable` is its own answer: a read that failed is
  * never "not going" and never "no fee".
@@ -30,6 +31,17 @@ export interface PayViewer {
 export type PayView =
   | { kind: 'not-found' }
   | { kind: 'removed'; event: EventHeader }
+  | {
+      /**
+       * The event was cancelled, and this person has a payment row for its
+       * fee (they opened the pay page while going). Their code and what
+       * they said, so they can ask the host about a refund. No handles.
+       */
+      kind: 'cancelled';
+      event: EventHeader;
+      code: string;
+      payment: FeePayment;
+    }
   | {
       kind: 'signed-out';
       event: EventHeader;
@@ -64,7 +76,7 @@ export type PayView =
 export interface PayViewDeps {
   fees: Pick<
     PostgresEventFeeRepository,
-    'feeBySlug' | 'handlesOf' | 'openPayment'
+    'feeBySlug' | 'handlesOf' | 'openPayment' | 'paymentOf'
   >;
   /** Live RSVPs. Rejects when it cannot tell. */
   rsvps: (meetupEventId: string) => Promise<EventRsvps>;
@@ -132,6 +144,22 @@ export async function payView(
       'the host',
     eventUrl: rsvps.eventUrl,
   };
+  if (rsvps.cancelled) {
+    // Cancelled on Meetup: there is nothing to pay any more. Someone who
+    // has a payment row sees that, with their code; for everyone else the
+    // page is gone, as for any cancelled event. Removed or not, the same.
+    if (!viewer) {
+      return { kind: 'not-found' };
+    }
+    try {
+      const payment = await deps.fees.paymentOf(fee.id, viewer.meetupMemberId);
+      return payment
+        ? { kind: 'cancelled', event, code: payment.code, payment }
+        : { kind: 'not-found' };
+    } catch {
+      return { kind: 'unavailable' };
+    }
+  }
   if (fee.state !== 'active') {
     return { kind: 'removed', event };
   }

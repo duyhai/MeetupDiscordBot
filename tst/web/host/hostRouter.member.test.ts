@@ -138,6 +138,7 @@ describe('a linked member who is not a host', () => {
       '/logout',
       '/pay/said',
       '/pay/unsay',
+      '/recheck',
     ]);
   });
 

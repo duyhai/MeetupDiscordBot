@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { PayViewDeps, payView } from '../../../src/lib/fees/payView.js';
+import type { FeePayment } from '../../../src/lib/repositories/postgresEventFeeRepository.js';
 import {
   EventNotFoundError,
   buildEventRsvps,
@@ -89,6 +90,99 @@ describe('payView', () => {
     }
     expect(store.handlesOf).not.toHaveBeenCalled();
     expect(store.openPayment).not.toHaveBeenCalled();
+  });
+
+  describe('an event cancelled on Meetup', () => {
+    const cancelled = () =>
+      fakeRsvps({ [EVENT_ID]: { ...eventFacts(), cancelled: true } });
+    const row = (over: Partial<FeePayment> = {}): FeePayment => ({
+      feeId: '1',
+      meetupMemberId: ANN.meetupMemberId,
+      code: 'B9HS',
+      state: 'says_paid',
+      method: 'venmo',
+      people: 1,
+      amountCents: null,
+      openedAt: new Date('2026-12-02T20:00:00Z'),
+      saidAt: new Date('2026-12-03T20:00:00Z'),
+      settledAt: null,
+      ...over,
+    });
+    const seeded = (payments: FeePayment[], state: 'active' | 'removed') =>
+      setup({
+        rsvps: cancelled(),
+        seed: {
+          fees: [sampleFee({ state })],
+          handles: { [HOST_ID]: SAMPLE_HANDLES },
+          payments,
+        },
+      });
+
+    it.each(['says_paid', 'unpaid', 'paid'] as const)(
+      'someone with a %s row sees that it was cancelled, their code and what they said: no handle',
+      async (state) => {
+        const { deps, store } = seeded([row({ state })], 'active');
+        const view = await payView(deps, SLUG, ANN);
+        expect(view).toMatchObject({
+          kind: 'cancelled',
+          code: 'B9HS',
+          payment: { state },
+          event: { title: 'Sample noodle night' },
+        });
+        expect(Object.keys(view).sort()).toEqual(
+          ['code', 'event', 'kind', 'payment'].sort(),
+        );
+        expect(text(view)).not.toMatch(NO_HANDLE);
+        expect(store.handlesOf).not.toHaveBeenCalled();
+        expect(store.openPayment).not.toHaveBeenCalled();
+      },
+    );
+
+    it('the same after the host removed the fee', async () => {
+      const { deps } = seeded([row()], 'removed');
+      expect((await payView(deps, SLUG, ANN)).kind).toBe('cancelled');
+    });
+
+    it("only their own row: someone else's does not open the page", async () => {
+      const { deps, store } = seeded([row()], 'active');
+      expect(await payView(deps, SLUG, STRANGER)).toEqual({
+        kind: 'not-found',
+      });
+      expect(store.paymentOf).toHaveBeenCalledWith('1', '5999');
+    });
+
+    it('nobody else: signed out, never opened the page, the host, a co-host', async () => {
+      const { deps, store } = seeded([], 'active');
+      for (const viewer of [
+        undefined,
+        ANN,
+        { meetupMemberId: HOST_ID, leadership: false },
+        { meetupMemberId: COHOST_ID, leadership: true },
+      ]) {
+        // eslint-disable-next-line no-await-in-loop
+        expect(await payView(deps, SLUG, viewer)).toEqual({
+          kind: 'not-found',
+        });
+      }
+      // No row is made for a cancelled event.
+      expect(store.openPayment).not.toHaveBeenCalled();
+      expect(store.handlesOf).not.toHaveBeenCalled();
+    });
+
+    it('fees hidden for them and the host: not found, row or not', async () => {
+      const { deps } = setup({
+        rsvps: cancelled(),
+        seed: { fees: [sampleFee()], payments: [row()] },
+        visible: vi.fn(async () => false),
+      });
+      expect(await payView(deps, SLUG, ANN)).toEqual({ kind: 'not-found' });
+    });
+
+    it('the store failing is unavailable, not "not found"', async () => {
+      const { deps, store } = seeded([row()], 'active');
+      store.paymentOf.mockRejectedValue(new Error('postgres down'));
+      expect(await payView(deps, SLUG, ANN)).toEqual({ kind: 'unavailable' });
+    });
   });
 
   it('unknown slug: not found', async () => {

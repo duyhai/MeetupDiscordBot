@@ -354,6 +354,46 @@ function previewBody(
     ${refundFold(fee, event)}`;
 }
 
+/** What someone with a payment row sees once the event is cancelled. */
+function cancelledBody(
+  view: Extract<PayView, { kind: 'cancelled' }>,
+): SafeHtml {
+  const { payment, event } = view;
+  const host = memberText(event.hostName);
+  const day = (at: Date | null) => {
+    return at ? ` on ${tz(dayjs(at)).format('MMM D')}` : '';
+  };
+  const via = payment.method ? ` with ${METHOD_NAMES[payment.method]}` : '';
+  let said: SafeHtml | string;
+  switch (payment.state) {
+    case 'says_paid':
+      said = `You said you paid${via}${day(payment.saidAt)}.`;
+      break;
+    case 'paid':
+      said = html`${host} marked you as paid${day(payment.settledAt)}.`;
+      break;
+    case 'refunded':
+      said = html`${host} marked your payment as
+      refunded${day(payment.settledAt)}.`;
+      break;
+    default:
+      said = 'You had not marked this as paid. There is nothing to pay now.';
+  }
+  return html`<div class="card">
+    ${statusBox(
+      'This event was cancelled',
+      html`Ask your host, ${host}, about a refund.`,
+    )}
+    <div class="kv code">
+      <span class="txt"
+        ><span class="k">Your code</span
+        ><span class="v">${noteFor(view.code)}</span></span
+      >
+    </div>
+    <p class="muted">${said}</p>
+  </div>`;
+}
+
 function signedOutBody(
   input: PayPageInput,
   view: Extract<PayView, { kind: 'signed-out' }>,
@@ -440,6 +480,9 @@ export function payPageBody(input: PayPageInput): SafeHtml {
           then come back to this link.`,
         )}
       </div>`;
+      break;
+    case 'cancelled':
+      inner = cancelledBody(view);
       break;
     case 'removed':
       inner = html`<div class="card">

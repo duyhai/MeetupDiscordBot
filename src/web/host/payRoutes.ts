@@ -22,7 +22,8 @@ import { FixedWindowLimiter } from '../rateLimit.js';
 import { hostLayout } from './hostLayout.js';
 import { HostPublicTools, hostLocals } from './hostRouter.js';
 import { FEE_COPY_SCRIPT } from './hostScripts.js';
-import { HostSession } from './hostSession.js';
+import { isPayPath } from './returnTo.js';
+import { HOST_BASE, HostSession } from './hostSession.js';
 import {
   PAY_PAGE,
   RSVP_UNAVAILABLE,
@@ -34,7 +35,7 @@ const logger = new Logger({ name: 'hostDashboard' });
 
 export type PayStore = Pick<
   PostgresEventFeeRepository,
-  'feeBySlug' | 'handlesOf' | 'openPayment' | 'sayPaid' | 'unsay'
+  'feeBySlug' | 'handlesOf' | 'openPayment' | 'paymentOf' | 'sayPaid' | 'unsay'
 >;
 
 export interface PayRouteDeps {
@@ -55,6 +56,9 @@ export interface PayRouteDeps {
  * share its Wi-Fi address), per IP for a signed-out one.
  */
 export const PAY_VIEWS_PER_MINUTE = 60;
+
+/** The gated page a stale leadership session is sent through, once. */
+export const PAY_RECHECK_PAGE = `${HOST_BASE}/recheck`;
 
 /** The two POSTs under /pay. Never slugs, and never the public page's. */
 export const PAY_ACTIONS: readonly string[] = ['said', 'unsay'];
@@ -183,6 +187,25 @@ export function registerPayPage(
     if (session) {
       res.set('Referrer-Policy', 'same-origin');
     }
+    // A leadership role the gate has not re-checked in ten minutes does
+    // not count here. Rather than answer as if they had none (a 404 at the
+    // Leadership stage), send them once through a page behind the gate,
+    // which re-checks the role and sends them straight back. `rc=1` marks
+    // the way back: with it nobody is sent again, so there is no loop, and
+    // a role still stale then is simply not counted.
+    if (
+      session &&
+      session.role !== 'attendee' &&
+      session.staffRoles?.includes('leadership') === true &&
+      !tools.roleIsCurrent(session) &&
+      req.query.rc !== '1'
+    ) {
+      res.redirect(
+        302,
+        pageLink(PAY_RECHECK_PAGE, { next: `${PAY_PAGE}/${slug}` }).href,
+      );
+      return;
+    }
     const view = await viewFor(
       deps,
       slug,
@@ -261,6 +284,13 @@ export function registerPayActions(
         refuse(503, `${RSVP_UNAVAILABLE}. Nothing was changed.`);
         return;
       }
+      if (view.kind === 'cancelled') {
+        refuse(
+          409,
+          'This event was cancelled, so this can no longer be changed here. Ask your host about a refund.',
+        );
+        return;
+      }
       if (view.kind !== 'pay') {
         refuse(403, 'Only people going to this event can do that.');
         return;
@@ -297,6 +327,19 @@ export function registerPayActions(
       }
       res.redirect(303, pageLink(`${PAY_PAGE}/${slug}`).href);
     }) as RequestHandler;
+
+  // Where the pay page sends a stale leadership session (see above). Being
+  // behind the gate is the whole point: the gate has re-checked the role by
+  // the time this runs. It goes back to a pay page and nowhere else.
+  router.get('/recheck', (req, res, next) => {
+    const to = req.query.next;
+    if (typeof to !== 'string' || !isPayPath(to)) {
+      next('route');
+      return;
+    }
+    res.set('Cache-Control', 'no-store');
+    res.redirect(303, pageLink(to, { rc: '1' }).href);
+  });
 
   router.post('/pay/said', act('said'));
   router.post('/pay/unsay', act('unsay'));

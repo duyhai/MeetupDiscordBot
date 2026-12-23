@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { EventNotFoundError } from '../../../src/lib/fees/rsvpRead.js';
+import type { FeePayment } from '../../../src/lib/repositories/postgresEventFeeRepository.js';
 import * as hostDeps from '../../../src/web/host/hostDeps.js';
 import {
   AttendeeAdmissionDeps,
@@ -37,12 +38,18 @@ function setup(
     /** Member ids event fees are on for. */
     on?: string[];
     rsvps?: AttendeeAdmissionDeps['rsvps'];
+    /** Member ids with a payment row for the fee. */
+    paid?: string[];
   } = {},
 ) {
   const fee = options.fee === undefined ? sampleFee() : options.fee;
   const feeBySlug = vi.fn(async (slug: string) => {
     const found = fee && slug === fee.slug;
     return found ? fee : undefined;
+  });
+  const paymentOf = vi.fn(async (_feeId: string, memberId: string) => {
+    const has = (options.paid ?? []).includes(memberId);
+    return has ? ({ code: 'B9HS' } as FeePayment) : undefined;
   });
   const on = options.on ?? [HOST_ID];
   const decide = vi.fn(
@@ -53,13 +60,20 @@ function setup(
   );
   const rsvps = options.rsvps ?? fakeRsvps();
   const deps: AttendeeAdmissionDeps = {
-    fees: async () => ({ feeBySlug }),
+    fees: async () => ({ feeBySlug, paymentOf }),
     rsvps,
     features: { decide },
     deadlineMs: 20,
     rsvpDeadlineMs: 20,
   };
-  return { deps, feeBySlug, decide, rsvps, admission: attendeeAdmission(deps) };
+  return {
+    deps,
+    feeBySlug,
+    paymentOf,
+    decide,
+    rsvps,
+    admission: attendeeAdmission(deps),
+  };
 }
 
 describe('attendee admission', () => {
@@ -109,6 +123,53 @@ describe('attendee admission', () => {
     await expect(setup({ rsvps: gone }).admission(ANN, PAY)).resolves.toBe(
       false,
     );
+  });
+
+  describe('an event cancelled on Meetup', () => {
+    const cancelled = () =>
+      fakeRsvps({ [EVENT_ID]: { ...eventFacts(), cancelled: true } });
+
+    it('someone with a payment row for the fee may still sign in; nobody else', async () => {
+      const { admission, paymentOf } = setup({
+        rsvps: cancelled(),
+        paid: [ANN],
+      });
+      expect(await admission(ANN, PAY)).toBe(true);
+      expect(paymentOf).toHaveBeenCalledWith('1', ANN);
+      // On the list before it was cancelled, but never opened the page.
+      expect(await admission(NIA, PAY)).toBe(false);
+      expect(await admission(STRANGER, PAY)).toBe(false);
+      // Not the hosts either: their page is the fee page.
+      expect(await admission(HOST_ID, PAY)).toBe(false);
+    });
+
+    it('fees off for them and the host, or the fee removed: not admitted, row or not', async () => {
+      expect(
+        await setup({ rsvps: cancelled(), paid: [ANN], on: [] }).admission(
+          ANN,
+          PAY,
+        ),
+      ).toBe(false);
+      expect(
+        await setup({
+          rsvps: cancelled(),
+          paid: [ANN],
+          fee: sampleFee({ state: 'removed' }),
+        }).admission(ANN, PAY),
+      ).toBe(false);
+    });
+
+    it('a row is only looked for when the event is cancelled', async () => {
+      const { admission, paymentOf } = setup({ paid: [STRANGER] });
+      expect(await admission(STRANGER, PAY)).toBe(false);
+      expect(paymentOf).not.toHaveBeenCalled();
+    });
+
+    it('a store that cannot say rejects: an outage is not "no"', async () => {
+      const { admission, paymentOf } = setup({ rsvps: cancelled() });
+      paymentOf.mockRejectedValue(new Error('postgres down'));
+      await expect(admission(ANN, PAY)).rejects.toThrow();
+    });
   });
 
   it('fees on for the person but not the host: admitted; for neither: not, and Meetup is not asked', async () => {

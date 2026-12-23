@@ -156,6 +156,9 @@ export const MEMBER_PATHS: readonly string[] = [
   // "I've paid" and taking it back, on a pay page (event fees).
   '/pay/said',
   '/pay/unsay',
+  // Where the pay page sends a leadership session to have its role
+  // re-checked; it only ever redirects back to a pay page.
+  '/recheck',
 ];
 
 /** The pay page's two POSTs, which carry the page's slug in their body. */
