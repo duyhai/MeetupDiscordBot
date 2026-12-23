@@ -79,6 +79,32 @@ describe('the request page is one card', () => {
     expect(text).not.toContain('href="#answer"');
   });
 
+  it('says who sees the name, and ties that to the note box', async () => {
+    const { get } = await cohostApp({
+      who: HOST_ME,
+      events: [mine()],
+      requests: [cohostRequest()],
+    });
+    const { text } = await get(PAGE);
+    const box = /<textarea[^>]*name="note"[^>]*>/.exec(text)?.[0];
+    expect(box).toContain('aria-describedby="answer-note-hint"');
+    expect(text).toMatch(
+      /id="answer-note-hint">\s*The volunteer will see your name with this note\.\s*<\/p>/,
+    );
+  });
+
+  it('keeps space under each button', async () => {
+    const { get } = await cohostApp({
+      who: HOST_ME,
+      events: [mine()],
+      requests: [cohostRequest({ status: 'needs_hand' })],
+    });
+    const { text } = await get(PAGE);
+    // The page's own style: forms in this section get a card form's margin.
+    expect(text).toContain('.request-actions>form{margin:0 0 var(--s3)}');
+    expect(text).toMatch(/<section class="request-actions"[\s\S]*?<form/);
+  });
+
   it.each([
     ['could not go ahead', 'See you!', 'already has 5 hosts'],
     ['has too long a note', 'a'.repeat(1001), 'note is too long'],

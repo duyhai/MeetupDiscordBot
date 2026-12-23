@@ -592,6 +592,7 @@ form.cohost-spots button{gap:0}
 p.cohost-full{margin:var(--s2) 0 0}
 .request-comments{margin:var(--s5) 0 var(--s4)}
 .request-actions{margin:var(--s5) 0 var(--s4);padding-top:var(--s4);border-top:1px solid var(--line)}
+.request-actions>form{margin:0 0 var(--s3)}
 details.earlier{margin:0 0 var(--s3)}
 fieldset.review-checklist label.field{margin:var(--s1) 0 var(--s2)}
 .wrap-anywhere{overflow-wrap:anywhere}

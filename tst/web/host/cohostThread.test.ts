@@ -153,6 +153,33 @@ describe('notes in the conversation', () => {
     }
   });
 
+  it('uses the signed-in host’s own name for their answer', async () => {
+    const t = await cohostApp({
+      who: HOST_ME,
+      events: [mine({ hosts: [{ id: ME, name: 'Other name' }] })],
+      requests: [cohostRequest({ status: 'accepted', decisionNote: 'Yes' })],
+    });
+    t.answers.set('7', { by: ME, at: NOW });
+    const { text } = threadOf((await t.get(PAGE)).text);
+    expect(text).toContain('Dee Accepted');
+    expect(text).not.toContain('Other name');
+  });
+
+  it('a history that cannot be read is a 503, with no part of the thread', async () => {
+    const t = await withComments(1, {
+      status: 'accepted',
+      note: 'Hello',
+      decisionNote: 'My answer',
+    });
+    t.store.answer.mockRejectedValue(new Error('down'));
+    const { status, text } = await t.get(PAGE);
+    expect(status).toBe(503);
+    expect(squash(text)).toContain("Co-hosting can't be read or saved");
+    for (const part of ['Hello', 'Message 1.', 'My answer', 'A host']) {
+      expect(text).not.toContain(part);
+    }
+  });
+
   it('names the host from the event, else says "A host"', async () => {
     const asVolunteer = async (by: string) => {
       const t = await cohostApp({
@@ -199,6 +226,6 @@ describe('notes in the conversation', () => {
     expect(threadOf(res.text).shown).toEqual([]);
     expect(threadOf((await t.get(PAGE)).text).shown).toEqual([]);
     // It is back in the form instead.
-    expect(res.text).toMatch(/<textarea name="note"[^>]*>\s*Welcome!</);
+    expect(res.text).toMatch(/<textarea\s+name="note"[^>]*>\s*Welcome!</);
   });
 });

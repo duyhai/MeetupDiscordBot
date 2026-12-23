@@ -276,10 +276,18 @@ function answerForm(
       ${formFields(request, csrfToken)}
       <label class="field"
         >Note to send with your answer (optional)
-        <textarea name="note" rows="2" maxlength="${COHOST_TEXT_MAX}">
+        <textarea
+          name="note"
+          rows="2"
+          maxlength="${COHOST_TEXT_MAX}"
+          aria-describedby="answer-note-hint"
+        >
 ${given.note ?? given.keptNote ?? ''}</textarea>
         ${given.note === undefined ? '' : TOO_LONG}
       </label>
+      <p class="muted" id="answer-note-hint">
+        The volunteer will see your name with this note.
+      </p>
       ${
         canAccept
           ? html`<p class="muted">

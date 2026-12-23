@@ -311,7 +311,9 @@ describe('an accept that cannot go ahead', () => {
     const res = await post('/cohost/accept', { ...FORM, note: 'See <you>!' });
     expect(res.status).toBe(409);
     expect(squash(res.text)).toContain('already has 5 hosts');
-    expect(res.text).toMatch(/<textarea name="note"[^>]*>\s*See &lt;you&gt;!</);
+    expect(res.text).toMatch(
+      /<textarea\s+name="note"[^>]*>\s*See &lt;you&gt;!</,
+    );
     expect(res.text).not.toContain('Please use up to');
     // The form is for the request as it is now, so it can be sent again.
     expect(res.text).toContain(`name="version" value="${rows[0].version}"`);

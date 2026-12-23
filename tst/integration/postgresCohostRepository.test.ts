@@ -757,6 +757,29 @@ const SAVED = { ...BASELINE, lastChange: '0' };
       });
     });
 
+    it('credits a no after a yes that needed a hand to who said no', async () => {
+      const other = '900';
+      const held = await claimed(await created());
+      const hand = await repo.finish(held.id, held.version, 'needs_hand', {
+        failure: 'It broke',
+        note: 'Yes',
+      });
+      const no = await repo.close(
+        hand.id,
+        hand.version,
+        'declined',
+        other,
+        'Sorry, no.',
+        'needs_hand',
+      );
+      expect(no?.decisionNote).toBe('Sorry, no.');
+      expect(no?.updatedAt).not.toEqual(held.updatedAt);
+      expect(await repo.answer(held.id)).toEqual({
+        by: other,
+        at: no?.updatedAt,
+      });
+    });
+
     it('keeps comments in order, on their own request', async () => {
       const [a, b] = [await created(), await created({ memberId: BEN })];
       const first = await repo.addComment(a.id, ANN, 'Sample Ann', 'Hi\nthere');
