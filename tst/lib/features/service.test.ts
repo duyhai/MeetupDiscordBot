@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { FlagStage } from '../../../src/lib/features/flags.js';
+import { FEATURES, FlagStage } from '../../../src/lib/features/flags.js';
 import { featureService } from '../../../src/lib/features/service.js';
 import { StoredFlag } from '../../../src/lib/repositories/postgresFeatureFlagRepository.js';
 
@@ -35,6 +35,41 @@ function setup(first: StoredFlag, tester = false) {
     },
   };
 }
+
+describe('a feature that is not built', () => {
+  const info = FEATURES[KEY] as { built: boolean };
+  afterEach(() => {
+    info.built = true;
+  });
+
+  it.each(['leadership', 'beta', 'percent', 'on'] as const)(
+    'stored at %s: nobody sees it, tester or leader, and the store is not asked',
+    async (stage) => {
+      info.built = false;
+      const { service, get, isTester } = setup(flag(stage, 100), true);
+      await expect(service.enabled(KEY, member)).resolves.toBe(false);
+      await expect(service.enabled(KEY, leader)).resolves.toBe(false);
+      expect(get).not.toHaveBeenCalled();
+      expect(isTester).not.toHaveBeenCalled();
+      // The control: the same stored flag, built.
+      info.built = true;
+      await expect(service.enabled(KEY, leader)).resolves.toBe(true);
+    },
+  );
+
+  it('event fees, as it stands, with On stored: hidden from everyone', async () => {
+    const get = vi.fn(async () => ({
+      ...flag('on'),
+      key: 'event-fees' as const,
+    }));
+    const service = featureService(async () => ({
+      get,
+      isTester: async () => true,
+    }));
+    await expect(service.enabled('event-fees', leader)).resolves.toBe(false);
+    await expect(service.enabled('event-fees', member)).resolves.toBe(false);
+  });
+});
 
 describe('feature service', () => {
   it('answers from the flag and the beta list', async () => {

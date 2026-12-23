@@ -5,6 +5,7 @@ import { PostgresWrappedBackfillRepository } from '../../../src/lib/repositories
 import { PostgresWrappedEntryRepository } from '../../../src/lib/repositories/postgresWrappedEntryRepository.js';
 import { productionFeatures } from '../../../src/lib/features/service.js';
 import { PostgresBanRepository } from '../../../src/lib/repositories/postgresBanRepository.js';
+import { PostgresEventFeeRepository } from '../../../src/lib/repositories/postgresEventFeeRepository.js';
 import { PostgresCohostRepository } from '../../../src/lib/repositories/postgresCohostRepository.js';
 import { PostgresSuspensionRepository } from '../../../src/lib/repositories/postgresSuspensionRepository.js';
 import { PostgresHostingPathRepository } from '../../../src/lib/repositories/postgresHostingPathRepository.js';
@@ -18,7 +19,13 @@ import {
   wrappedPageDeps,
 } from '../../../src/web/host/hostDeps.js';
 import { clientFor, closeServers, listen } from '../../setup/loopbackServer.js';
-import { DISCORD_USER, makeHostApp, signInWithDiscord } from './hostHarness.js';
+import {
+  DISCORD_USER,
+  HOST,
+  ORIGIN,
+  makeHostApp,
+  signInWithDiscord,
+} from './hostHarness.js';
 
 const now = () => new Date('2026-12-01T18:00:00Z');
 
@@ -208,5 +215,44 @@ describe('hostPagesFromEnv (the pages production registers)', () => {
     const path = await req.get('/host/path').set('Cookie', sid);
     expect(path.status).toBe(200);
     expect(path.text).toContain('<h1>Become a host</h1>');
+  });
+
+  it('the fee pages are registered, on the event-fees flag and the fee store', async () => {
+    const enabled = vi
+      .spyOn(productionFeatures(), 'enabled')
+      .mockResolvedValue(true);
+    const deleteHandles = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(PostgresEventFeeRepository, 'instance').mockResolvedValue({
+      deleteHandles,
+    } as unknown as PostgresEventFeeRepository);
+    const { req, cache } = await makeHostApp({
+      resolve: vi.fn().mockResolvedValue(HOST),
+      pages: hostPagesFromEnv({}),
+    });
+    const sid = await signInWithDiscord(req);
+    const raw = [...cache.values.entries()].find(([key]) =>
+      key.startsWith('host-session-'),
+    )?.[1];
+    const { csrfToken } = JSON.parse(raw ?? '{}') as { csrfToken: string };
+    const post = () =>
+      req
+        .post('/host/fee/handles/delete')
+        .set('Cookie', sid)
+        .set('Origin', ORIGIN)
+        .type('form')
+        .send({ _csrf: csrfToken });
+
+    const inside = await post();
+    expect(inside.status).toBe(303);
+    expect(inside.headers.location).toBe('/host');
+    expect(deleteHandles).toHaveBeenCalledWith('4242');
+    expect(enabled).toHaveBeenCalledWith('event-fees', {
+      meetupMemberId: '4242',
+      leadership: false,
+    });
+
+    enabled.mockResolvedValue(false);
+    expect((await post()).status).toBe(404);
+    expect(deleteHandles).toHaveBeenCalledTimes(1);
   });
 });
