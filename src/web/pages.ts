@@ -392,8 +392,13 @@ table.leaderboard .c-more,details.all-hosts.phone-only{display:none}
 .marks:not(:has(*)){color:var(--muted)}
 /* The marks are for the eye; the words beside them are what a screen reader reads, and what a phone's opened row shows. */
 table.leaderboard .words{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-/* Only a phone's one-line rows use these: the marks under the name, the streak running now and the link. */
+/* Only a phone's one-line rows use these: the marks under the name and the link. */
 table.leaderboard .l2,table.leaderboard td.c-now,table.leaderboard td.c-link{display:none}
+/* The streak running now: on a computer, small quiet text beside the best streaks (the heading spans both);
+   with none running the cell stays, for the row's line, and shows nothing. A narrower table has no room. */
+@media (min-width:1024px){table.leaderboard td.c-now{display:table-cell;font-size:var(--t-sm);color:var(--muted);white-space:nowrap}
+table.leaderboard td.c-now.none{font-size:0}}
+@media print{table.leaderboard td.c-now.none{font-size:0}}
 @media print{table.leaderboard td.c-link{display:none!important}}
 .marks-legend{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s4);margin:var(--s3) 0 var(--s2);font-size:var(--t-sm)}
 .marks-legend>span{display:inline-flex;align-items:center;gap:var(--s1)}

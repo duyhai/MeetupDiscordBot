@@ -464,6 +464,43 @@ describe('host leaderboard', () => {
       expect(said).not.toContain('best');
     });
 
+    it('a computer shows the streak running now beside the best streaks', async () => {
+      const { req, sid } = await app(fakeStore(EVENTS, NAMES));
+      const hall = (
+        await req.get('/host/leaderboard?view=all').set('Cookie', sid)
+      ).text;
+      // The heading spans the best streaks and the running one.
+      expect(hall).toContain('<th colspan="2">Best streaks</th>');
+      // Ann (the viewer) hosted three days up to yesterday: still running.
+      expect(hall).toContain(
+        '<td class="c-detail c-now" data-label="Right now">2 weeks, 3 days running</td>',
+      );
+      // Cy last hosted in October: nothing running. The cell stays for the
+      // row's line and a phone's opened row; a computer shows no words.
+      const cy = hall.slice(
+        hall.indexOf('<bdi>Cy</bdi>', hall.indexOf('<tbody>')),
+      );
+      expect(cy.slice(0, cy.indexOf('</tr>'))).toContain(
+        '<td class="c-detail c-now none" data-label="Right now">No streak running</td>',
+      );
+      // Every row has the cell, so the columns line up.
+      const body = /<tbody>[\s\S]*?<\/tbody>/.exec(hall)?.[0] ?? '';
+      expect(body.match(/c-now/g)).toHaveLength(rowsOf(hall).length);
+      expect(STYLE.value).toContain(
+        '@media (min-width:1024px){table.leaderboard td.c-now{display:table-cell;' +
+          'font-size:var(--t-sm);color:var(--muted);white-space:nowrap}',
+      );
+      expect(STYLE.value).toContain(
+        'table.leaderboard td.c-now.none{font-size:0}}',
+      );
+      // A month view has it too.
+      const month = (
+        await req.get('/host/leaderboard?month=2026-10').set('Cookie', sid)
+      ).text;
+      expect(month).toContain('<th colspan="2">Best streaks</th>');
+      expect(month).toMatch(/<td class="c-detail c-now[ "]/);
+    });
+
     it('only a board that can still change says what it takes to pass the next host', async () => {
       // Bea leads the viewer (Ann, 4242) in October, in November and overall.
       const behind = [

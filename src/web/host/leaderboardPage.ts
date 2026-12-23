@@ -201,9 +201,15 @@ function streakCells(
     bestStreakMarks(streaks, { unit: true }),
     bestStreakWords(streaks),
   );
-  const now = runningStreak(streaks) ?? 'No streak running';
+  // The streak running now: small text beside the best streaks on a
+  // computer (Hai's call, D43 C), its own line in a phone's opened row.
+  // With none running, a computer shows nothing there.
+  const running = runningStreak(streaks);
   // prettier-ignore
-  return html`${best}<td class="c-detail c-now" data-label="Right now">${now}</td>${link}`;
+  const now = running === undefined
+    ? html`<td class="c-detail c-now none" data-label="Right now">No streak running</td>`
+    : html`<td class="c-detail c-now" data-label="Right now">${running}</td>`;
+  return html`${best}${now}${link}`;
 }
 
 /**
@@ -422,7 +428,7 @@ function monthBody(
                 ${awarded ? html`<th>Medal</th>` : ''}
                 <th class="c-host">Host</th>
                 <th class="c-events">Events</th>
-                <th>Best streaks</th>
+                <th colspan="2">Best streaks</th>
               </tr>
             </thead>
             <tbody>
@@ -680,7 +686,7 @@ function widthClass(desktop: boolean, phone: boolean): string {
 
 function gapRow(text: string, cls: string): SafeHtml {
   return html`<tr class="${`gap-row ${cls}`.trim()}">
-    <td colspan="5" class="gap-cell">
+    <td colspan="6" class="gap-cell">
       <span aria-hidden="true">⋯</span> ${text}
     </td>
   </tr>`;
@@ -792,7 +798,7 @@ function lifetimeParts(
         <th class="c-host">Host</th>
         <th class="c-events">Events</th>
         <th>Medals</th>
-        <th>Best streaks</th>
+        <th colspan="2">Best streaks</th>
       </tr>
     </thead>
     <tbody>
