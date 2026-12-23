@@ -122,8 +122,8 @@ describe('Home', () => {
       expect(res.text).toContain(
         '<section class="card needs" aria-labelledby="needs-you">',
       );
-      // One kind only: no heading over it.
-      expect(res.text).not.toContain('needs-group');
+      // One kind only: its heading still shows.
+      expect(res.text.match(/needs-group/g)).toHaveLength(1);
     } else {
       expect(first).toBeLessThan(res.text.indexOf('Hi, '));
     }

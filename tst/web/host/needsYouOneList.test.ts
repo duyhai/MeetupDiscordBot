@@ -95,18 +95,24 @@ describe('one "Needs you" list on a host\'s Home', () => {
       'co-host requests',
       { requests: [ben()], feedback: parts() },
       'Sample Ben wants to co-host with you',
+      'Co-host requests',
     ],
     [
       'feedback questions',
       { requests: [], feedback: parts({ rows: [question('Sample Dee', 1)] }) },
       'How did Sample Dee do as a co-host?',
+      'Feedback questions',
     ],
   ])(
-    'only %s: the list with no heading over it',
-    async (_kind, options, row) => {
+    'only %s: the list still has its heading over it',
+    async (_kind, options, row, heading) => {
       const { page, list, text } = await home(options);
       expect(text).toContain(row);
-      expect(list).not.toContain('needs-group');
+      // Hai's call: the heading always shows, even with one kind.
+      expect(list.match(/<h3 class="needs-group">([^<]*)</g)).toEqual([
+        `<h3 class="needs-group">${heading}<`,
+      ]);
+      expect(list).not.toContain('<details');
       expect(squash(page)).toContain('1 thing needs you');
       expect(list.match(/<li[\s>]/g)).toHaveLength(1);
     },
@@ -174,7 +180,7 @@ describe('one "Needs you" list on a host\'s Home', () => {
 
   it('Home without feedback wired is as before', async () => {
     const { page, list } = await home({ requests: [ben()] });
-    expect(list).not.toContain('needs-group');
+    expect(list.match(/needs-group/g)).toHaveLength(1);
     expect(squash(page)).toContain('1 thing needs you');
   });
 });
@@ -310,5 +316,126 @@ describe("the list's styles", () => {
   it("a kind's heading is small and quiet, with a line above every one but the first", () => {
     expect(STYLE.value).toContain('.card.needs h3.needs-group{');
     expect(STYLE.value).toContain('.card.needs ul+h3.needs-group{');
+  });
+});
+
+describe('the fold after five rows', () => {
+  const request = (n: number) =>
+    cohostRequest({
+      id: String(100 + n),
+      meetupMemberId: String(6000 + n),
+      memberName: `Sample Host${n}`,
+    });
+  const requests = (n: number) =>
+    Array.from({ length: n }, (_, i) => request(i + 1));
+  const questions = (n: number) =>
+    Array.from({ length: n }, (_, i) => question(`Sample Q${i + 1}`, i + 1));
+  /** The list split at the fold: what shows, and what "Show N more" holds. */
+  const split = (list: string) => {
+    const at = list.indexOf('<details class="needs-more">');
+    const end = list.indexOf('</details>');
+    return at === -1
+      ? { shown: list, folded: '', after: '' }
+      : {
+          shown: list.slice(0, at),
+          folded: list.slice(at, end),
+          after: list.slice(end),
+        };
+  };
+  const rowsIn = (part: string) => part.match(/<li[\s>]/g)?.length ?? 0;
+  const headings = (part: string) =>
+    [...part.matchAll(/<h3 class="needs-group">([^<]*)</g)].map((m) => m[1]);
+
+  it('five rows: all on screen, nothing folded', async () => {
+    const { list } = await home({
+      requests: requests(3),
+      feedback: parts({ rows: questions(2) }),
+    });
+    expect(list).not.toContain('<details');
+    expect(rowsIn(list)).toBe(5);
+  });
+
+  it('six rows: five show, one under "Show 1 more", and the counts stay whole', async () => {
+    const { page, list } = await home({
+      requests: requests(3),
+      feedback: parts({ rows: questions(3) }),
+    });
+    const { shown, folded } = split(list);
+    expect(rowsIn(shown)).toBe(5);
+    expect(rowsIn(folded)).toBe(1);
+    expect(headings(shown)).toEqual(['Co-host requests', 'Feedback questions']);
+    // Its heading is already on screen: no second one, a name for the list.
+    expect(headings(folded)).toEqual([]);
+    expect(folded).toMatch(
+      /<ul\s+class="needs-list"\s+aria-label="More feedback questions"\s*>/,
+    );
+    expect(squash(folded)).toContain('Show 1 more');
+    expect(squash(folded)).toContain('Hide the last 1');
+    expect(folded).toContain('Sample Q3');
+    expect(shown).not.toContain('Sample Q3');
+    // The numbers beside the greeting and in the nav are everything.
+    expect(squash(page)).toContain('6 things need you');
+    expect(page).toMatch(/>6<span class="sr-only"> waiting for you<\/span>/);
+    // A details with no "open": closed until asked, with scripting off too.
+    expect(list).not.toMatch(/<details[^>]*\sopen/);
+  });
+
+  it('co-host requests are never the ones hidden while any fit', async () => {
+    const { list } = await home({
+      requests: requests(5),
+      feedback: parts({ rows: questions(4) }),
+    });
+    const { shown, folded } = split(list);
+    expect(shown.match(/wants to co-host with you/g)).toHaveLength(5);
+    expect(shown).not.toContain('How did');
+    expect(headings(shown)).toEqual(['Co-host requests']);
+    // A kind with every row inside the fold takes its heading in with it.
+    expect(headings(folded)).toEqual(['Feedback questions']);
+    expect(rowsIn(folded)).toBe(4);
+    expect(squash(folded)).toContain('Show 4 more');
+  });
+
+  it('more than five co-host requests: the rest carry on inside, then the questions', async () => {
+    const { list } = await home({
+      requests: requests(7),
+      feedback: parts({ rows: questions(2) }),
+    });
+    const { shown, folded } = split(list);
+    expect(rowsIn(shown)).toBe(5);
+    expect(headings(folded)).toEqual(['Feedback questions']);
+    expect(folded).toMatch(
+      /<ul\s+class="needs-list"\s+aria-label="More co-host requests"\s*>/,
+    );
+    expect(folded.indexOf('Sample Host6')).toBeLessThan(
+      folded.indexOf('Feedback questions'),
+    );
+    expect(rowsIn(folded)).toBe(4);
+  });
+
+  it('one kind only folds the same way', async () => {
+    const { list } = await home({
+      requests: [],
+      feedback: parts({ rows: questions(8) }),
+    });
+    const { shown, folded } = split(list);
+    expect(rowsIn(shown)).toBe(5);
+    expect(rowsIn(folded)).toBe(3);
+    expect(headings(shown)).toEqual(['Feedback questions']);
+    expect(headings(folded)).toEqual([]);
+  });
+
+  it('the line for an answer that can change stays outside the fold', async () => {
+    const answered = [html`<p class="needs-answered-line">You said yes.</p>`];
+    const { list } = await home({
+      requests: requests(6),
+      feedback: parts({ answered }),
+    });
+    expect(split(list).after).toContain('You said yes.');
+  });
+
+  it('only the words for its state show on the control', () => {
+    expect(STYLE.value).toContain(
+      'details.needs-more:not([open]) .when-open,details.needs-more[open] .when-closed{display:none}',
+    );
   });
 });
