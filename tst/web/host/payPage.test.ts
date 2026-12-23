@@ -15,7 +15,10 @@ import {
   registerPayPage,
 } from '../../../src/web/host/payRoutes.js';
 import { FixedWindowLimiter } from '../../../src/web/rateLimit.js';
-import { LoopbackClient } from '../../setup/loopbackServer.js';
+import {
+  LoopbackClient,
+  LoopbackResponse,
+} from '../../setup/loopbackServer.js';
 import {
   EVENT_ID,
   SAMPLE_HANDLES,
@@ -976,10 +979,40 @@ describe('leadership on the public page', () => {
   ) => who.leadership;
 
   const RECHECK = `/host/recheck?next=${encodeURIComponent(PAY)}`;
+  const GUARD = 'host_rc';
+  const guardOf = (res: LoopbackResponse) =>
+    ((res.headers['set-cookie'] ?? []) as unknown as string[]).find((c) =>
+      c.startsWith(`${GUARD}=`),
+    );
 
-  it('a role checked in the last ten minutes counts; after that they are sent once through the gate and straight back', async () => {
+  /** A leadership session whose role was last checked ten minutes ago. */
+  async function staleLeader(options: Parameters<typeof setup>[0] = {}) {
     let now = 1_000;
-    const { get, enabled, resolve } = await signedIn({
+    const app = await signedIn({
+      who: LEADER,
+      decide: leadershipOnly,
+      ...options,
+      now: () => now,
+    });
+    now += TEN_MIN;
+    app.enabled.mockClear();
+    app.resolve.mockClear();
+    /** A GET that carries the cookies `from` set, as a browser would. */
+    const follow = (from: LoopbackResponse, path = from.headers.location) => {
+      const guard = setCookie(from, GUARD);
+      return app.req
+        .get(path)
+        .set('Cookie', guard ? `${app.sid}; ${guard}` : app.sid);
+    };
+    const later = (ms: number) => {
+      now += ms;
+    };
+    return { ...app, follow, later };
+  }
+
+  it('a role checked in the last ten minutes counts; after that they go once through the gate and back to the clean address', async () => {
+    let now = 1_000;
+    const { req, sid, get, enabled, resolve } = await signedIn({
       who: LEADER,
       decide: leadershipOnly,
       now: () => now,
@@ -994,62 +1027,103 @@ describe('leadership on the public page', () => {
     // Ten minutes on. The public page is outside the gate, so nothing has
     // re-checked this session: no 404, and no page on the old role either.
     now += 1;
-    enabled.mockClear();
     resolve.mockClear();
     const bounce = await get();
     expect(bounce.status).toBe(302);
     expect(bounce.headers.location).toBe(RECHECK);
     expect(bounce.text).not.toContain('$15');
-    expect(enabled).not.toHaveBeenCalled();
-    // The gated page re-checks the role and sends them back, marked.
+    expect(guardOf(bounce)).toBeUndefined();
+    // The gated page re-checks the role and sends them back: nothing in
+    // the address, and a one-shot cookie for the way.
     const back = await get(bounce.headers.location);
     expect(back.status).toBe(303);
-    expect(back.headers.location).toBe(`${PAY}?rc=1`);
+    expect(back.headers.location).toBe(PAY);
+    expect(back.headers['cache-control']).toBe('no-store');
     expect(resolve).toHaveBeenCalledTimes(1);
-    const page = await get(back.headers.location);
+    const guard = guardOf(back) ?? '';
+    expect(guard).toMatch(/^host_rc=1; Path=\/host; HttpOnly; Secure; /);
+    expect(guard).toContain('Max-Age=60');
+    const page = await req.get(PAY).set('Cookie', `${sid}; ${GUARD}=1`);
     expect(page.status).toBe(200);
     expect(page.text).toContain('$15');
-    // And without the mark, now that the role is current.
+    // The page takes the cookie away again.
+    expect(guardOf(page)).toMatch(/^host_rc=; Path=\/host; .*Max-Age=0/);
     expect((await get()).status).toBe(200);
+    expect(guardOf(await get())).toBeUndefined();
   });
 
-  it('someone who is no longer in leadership ends on "No pay page here", after one trip', async () => {
-    let now = 1_000;
-    const { get, enabled, resolve } = await signedIn({
-      who: LEADER,
-      decide: leadershipOnly,
-      now: () => now,
-    });
-    now += TEN_MIN;
+  it('a reload ten minutes later goes round again and lands on the page; so does the address pasted to a second leader', async () => {
+    const { get, follow, later, resolve } = await staleLeader();
+    const land = async () => {
+      const bounce = await get();
+      expect(bounce.status).toBe(302);
+      const back = await follow(bounce);
+      expect(back.status).toBe(303);
+      const page = await follow(back);
+      expect(page.status).toBe(200);
+      expect(page.text).toContain('$15');
+      return back.headers.location;
+    };
+    const address = await land();
+    expect(address).toBe(PAY);
+    later(TEN_MIN);
+    expect(await land()).toBe(PAY);
+    later(TEN_MIN * 5);
+    expect(await land()).toBe(PAY);
+    expect(resolve).toHaveBeenCalledTimes(3);
+    // Another leader, whose own role is stale, opens what the first one
+    // copied from their address bar.
+    const second = await staleLeader();
+    const bounce = await second.get(address);
+    expect(bounce.status).toBe(302);
+    expect(bounce.headers.location).toBe(RECHECK);
+    const page = await second.follow(await second.follow(bounce));
+    expect(page.status).toBe(200);
+    expect(page.text).toContain('$15');
+  });
+
+  it('an old link that still carries ?rc=1 is treated like any other: the mark does nothing and is not carried on', async () => {
+    const { get, follow } = await staleLeader();
+    const bounce = await get(`${PAY}?rc=1`);
+    expect(bounce.status).toBe(302);
+    expect(bounce.headers.location).toBe(RECHECK);
+    const back = await follow(bounce, `${RECHECK}&rc=1`);
+    expect(back.status).toBe(303);
+    expect(back.headers.location).toBe(PAY);
+    // With a current role it is simply the page.
+    const page = await follow(back, `${PAY}?rc=1`);
+    expect(page.status).toBe(200);
+    expect((await get(`${PAY}?rc=1`)).status).toBe(200);
+  });
+
+  it('someone who is no longer in leadership ends on a 404 after one trip, and is never sent again', async () => {
+    const { get, follow, enabled, resolve } = await staleLeader();
     resolve.mockResolvedValue(HOST);
     const bounce = await get();
     expect(bounce.status).toBe(302);
-    const back = await get(bounce.headers.location);
-    expect(back.status).toBe(303);
+    // Event fees are off for them now: the gated page is not there either.
+    const back = await follow(bounce);
+    expect(back.status).toBe(404);
+    expect(back.headers.location).toBeUndefined();
+    expect(guardOf(back)).toBeUndefined();
     enabled.mockClear();
-    const page = await get(back.headers.location);
+    const page = await get();
     expect(page.status).toBe(404);
+    expect(page.text).toContain('No pay page here');
     expect(enabled).not.toHaveBeenCalledWith(
       'event-fees',
       expect.objectContaining({ leadership: true }),
     );
-    // No longer a leadership session: never sent again.
-    expect((await get()).status).toBe(404);
   });
 
-  it('no loop: with the mark, a role that is still stale is not sent again and does not count', async () => {
-    let now = 1_000;
-    const { get, enabled } = await signedIn({
-      who: LEADER,
-      decide: leadershipOnly,
-      now: () => now,
-    });
-    now += TEN_MIN;
-    enabled.mockClear();
-    // Straight to the marked address, without the trip through the gate.
-    const res = await get(`${PAY}?rc=1`);
+  it('no loop: back from the trip with a role that is still stale, they are not sent again and the role does not count', async () => {
+    const { req, sid, get, enabled } = await staleLeader();
+    // As if the gate could not stamp the session: the cookie, a stale role.
+    const res = await req.get(PAY).set('Cookie', `${sid}; ${GUARD}=1`);
     expect(res.status).toBe(404);
     expect(res.headers.location).toBeUndefined();
+    expect(res.text).toContain('No pay page here');
+    expect(guardOf(res)).toMatch(/^host_rc=; .*Max-Age=0/);
     expect(enabled).toHaveBeenCalledWith('event-fees', {
       meetupMemberId: ME,
       leadership: false,
@@ -1058,6 +1132,8 @@ describe('leadership on the public page', () => {
       'event-fees',
       expect.objectContaining({ leadership: true }),
     );
+    // One shot: the cookie is gone, so the next visit tries again.
+    expect((await get()).status).toBe(302);
   });
 
   it('only a stale LEADERSHIP session is sent: a plain host, a member and an attendee are answered at once', async () => {
@@ -1071,6 +1147,108 @@ describe('leadership on the public page', () => {
       expect(res.status).toBe(200);
       expect(res.headers.location).toBeUndefined();
     }
+  });
+
+  it('sent only when the role would change the answer: not when the page is open to them anyway, nor closed either way', async () => {
+    // On for everyone: the page, on the spot, and no role is asked about.
+    const open = await staleLeader({ decide: async () => true });
+    const page = await open.get();
+    expect(page.status).toBe(200);
+    expect(page.headers.location).toBeUndefined();
+    expect(page.text).toContain('$15');
+    expect(open.resolve).not.toHaveBeenCalled();
+    // On for leadership and for this event's host: open through the host,
+    // so the stale role is not what decides.
+    const hosted = await staleLeader({
+      decide: async (_key, who) => who.leadership || who.meetupMemberId === DEE,
+    });
+    const viaHost = await hosted.get();
+    expect(viaHost.status).toBe(200);
+    expect(viaHost.headers.location).toBeUndefined();
+    expect(hosted.resolve).not.toHaveBeenCalled();
+    // Off for everyone: the 404, on the spot.
+    const shut = await staleLeader({ decide: async () => false });
+    const none = await shut.get();
+    expect(none.status).toBe(404);
+    expect(none.headers.location).toBeUndefined();
+    // On for everyone and no fee at this address: the 404 is not the
+    // role's doing, so nobody is sent round to find that out.
+    const empty = await staleLeader({ decide: async () => true });
+    const nothing = await empty.get('/host/pay/zzzzzz');
+    expect(nothing.status).toBe(404);
+    expect(nothing.headers.location).toBeUndefined();
+    // The flag cannot be read: the page says so, and sends nobody anywhere.
+    const down = await staleLeader({
+      decide: async () => {
+        throw new Error('flag store down');
+      },
+    });
+    const sorry = await down.get();
+    expect(sorry.status).toBe(503);
+    expect(sorry.headers.location).toBeUndefined();
+  });
+
+  it('the role check is down: the gated page sends them back to be answered without the role, not a 503', async () => {
+    // On for everyone: a stale leader still gets the page, by either door.
+    const open = await staleLeader({ decide: async () => true });
+    open.resolve.mockRejectedValue(new Error('discord down'));
+    expect((await open.get()).status).toBe(200);
+    const sent = await open.get(RECHECK);
+    expect(sent.status).toBe(303);
+    expect(sent.headers.location).toBe(PAY);
+    expect(guardOf(sent)).toMatch(/^host_rc=1; /);
+    const page = await open.follow(sent);
+    expect(page.status).toBe(200);
+    expect(page.text).toContain('$15');
+    // Leadership only: round once, then the answer without the role.
+    const { get, follow, resolve, enabled } = await staleLeader();
+    resolve.mockRejectedValue(new Error('discord down'));
+    const bounce = await get();
+    expect(bounce.status).toBe(302);
+    const back = await follow(bounce);
+    expect(back.status).toBe(303);
+    expect(back.headers.location).toBe(PAY);
+    enabled.mockClear();
+    const closed = await follow(back);
+    expect(closed.status).toBe(404);
+    expect(closed.headers.location).toBeUndefined();
+    expect(enabled).not.toHaveBeenCalledWith(
+      'event-fees',
+      expect.objectContaining({ leadership: true }),
+    );
+    // Only for a way back to a pay page: anything else is the 503 it was.
+    for (const path of ['/host/recheck', '/host/recheck?next=%2Fhost']) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await get(path);
+      expect(res.status).toBe(503);
+      expect(res.headers.location).toBeUndefined();
+      expect(guardOf(res)).toBeUndefined();
+    }
+  });
+
+  it('the trip keeps which app they picked and the "signed out" note, checked as the page checks them, and nothing else', async () => {
+    const { get, follow } = await staleLeader();
+    const bounce = await get(
+      `${PAY}?app=venmo&again=1&x=1&next=%2F%2Fevil.example&rc=1`,
+    );
+    expect(bounce.status).toBe(302);
+    expect(bounce.headers.location).toBe(`${RECHECK}&app=venmo&again=1`);
+    const back = await follow(bounce);
+    expect(back.status).toBe(303);
+    expect(back.headers.location).toBe(`${PAY}?app=venmo&again=1`);
+    expect((await follow(back)).status).toBe(200);
+    // Values the page would not take are dropped, at both ends.
+    const other = await staleLeader();
+    const odd = await other.get(
+      `${PAY}?app=%2F%2Fevil.example&again=2&app=venmo`,
+    );
+    expect(odd.headers.location).toBe(RECHECK);
+    const forged = await other.follow(
+      odd,
+      `${RECHECK}&app=https%3A%2F%2Fevil.example&again=yes&to=%2F%2Fevil.example`,
+    );
+    expect(forged.status).toBe(303);
+    expect(forged.headers.location).toBe(PAY);
   });
 
   it.each([
@@ -1103,22 +1281,80 @@ describe('leadership on the public page', () => {
       const res = await get(`/host/recheck${query}`);
       expect(res.status).toBe(404);
       expect(res.headers.location).toBeUndefined();
+      expect(guardOf(res)).toBeUndefined();
     },
   );
 
-  it("the gated page is behind the sign-in, and not an attendee's", async () => {
-    const { req, get, role } = await signedIn();
-    expect(role).toBe('attendee');
-    expect((await get(RECHECK)).status).toBe(403);
-    const out = await req.get(RECHECK);
-    expect(out.status).toBe(302);
-    expect(out.headers.location).toContain('/host/login');
-    // A member (leadership can be one) reaches it.
-    const member = await signedIn({ who: MEMBER });
-    const ok = await member.get(RECHECK);
+  it('the gated page is not there for someone event fees are off for', async () => {
+    const off = await signedIn({ who: MEMBER, decide: async () => false });
+    const res = await off.get(RECHECK);
+    expect(res.status).toBe(404);
+    expect(res.headers.location).toBeUndefined();
+    expect(guardOf(res)).toBeUndefined();
+    expect(off.enabled).toHaveBeenCalledWith('event-fees', {
+      meetupMemberId: ME,
+      leadership: false,
+    });
+    // On for them: it is.
+    const on = await signedIn({ who: MEMBER, decide: async () => true });
+    const ok = await on.get(RECHECK);
     expect(ok.status).toBe(303);
-    expect(ok.headers.location).toBe(`${PAY}?rc=1`);
+    expect(ok.headers.location).toBe(PAY);
   });
+
+  it("the gated page is behind the sign-in, and not an attendee's", async () => {
+    const { get, role } = await signedIn();
+    expect(role).toBe('attendee');
+    const res = await get(RECHECK);
+    expect(res.status).toBe(403);
+    expect(guardOf(res)).toBeUndefined();
+  });
+
+  it('signed out at the gated page: to the sign-in, to come back to the PAY page and never to the gated one', async () => {
+    const attendees = vi.fn(async () => true);
+    const { req } = await setup({ attendees });
+    const out = await req.get(`${RECHECK}&app=venmo`);
+    expect(out.status).toBe(302);
+    expect(out.headers.location).toBe(
+      `/host/login?next=${encodeURIComponent(PAY)}`,
+    );
+    expect(guardOf(out)).toBeUndefined();
+    // The sign-in page hands that pay path, and only it, to the sign-in.
+    const login = await req.get(out.headers.location);
+    expect(login.status).toBe(200);
+    expect(login.text).toContain(
+      `/host/auth/meetup/start?next=${encodeURIComponent(PAY)}`,
+    );
+    expect(login.text).not.toContain('recheck');
+    // Which seals it and lands them on the pay page.
+    const { done } = await signIn(req, PAY);
+    expect(done.headers.location).toBe(PAY);
+    expect(attendees).toHaveBeenCalledWith(ME, PAY);
+    // A session that has ended is sent the same way.
+    const ended = await req.get(RECHECK).set('Cookie', 'host_sid=nope');
+    expect(ended.headers.location).toBe(
+      `/host/login?next=${encodeURIComponent(PAY)}`,
+    );
+  });
+
+  it.each([
+    ['no next', '/host/recheck'],
+    ['another site', '/host/recheck?next=https%3A%2F%2Fevil.example'],
+    ['another page of ours', '/host/recheck?next=%2Fhost%2Ffee'],
+    ['itself', `/host/recheck?next=${encodeURIComponent(RECHECK)}`],
+    [
+      'a pay path with more after it',
+      `/host/recheck?next=${encodeURIComponent(`${PAY}/x`)}`,
+    ],
+  ])(
+    'signed out at the gated page with %s: the plain sign-in, with nothing to come back to',
+    async (_name, path) => {
+      const { req } = await setup();
+      const out = await req.get(path);
+      expect(out.status).toBe(302);
+      expect(out.headers.location).toBe('/host/login');
+    },
+  );
 });
 
 describe('an event cancelled on Meetup', () => {

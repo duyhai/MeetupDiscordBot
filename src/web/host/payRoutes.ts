@@ -22,8 +22,13 @@ import { FixedWindowLimiter } from '../rateLimit.js';
 import { hostLayout } from './hostLayout.js';
 import { HostPublicTools, hostLocals } from './hostRouter.js';
 import { FEE_COPY_SCRIPT } from './hostScripts.js';
-import { isPayPath } from './returnTo.js';
-import { HOST_BASE, HostSession } from './hostSession.js';
+import {
+  recheckHref,
+  recheckTarget,
+  sendBackToPay,
+  takeRecheckGuard,
+} from './payRecheck.js';
+import { HostSession } from './hostSession.js';
 import {
   PAY_PAGE,
   RSVP_UNAVAILABLE,
@@ -56,9 +61,6 @@ export interface PayRouteDeps {
  * share its Wi-Fi address), per IP for a signed-out one.
  */
 export const PAY_VIEWS_PER_MINUTE = 60;
-
-/** The gated page a stale leadership session is sent through, once. */
-export const PAY_RECHECK_PAGE = `${HOST_BASE}/recheck`;
 
 /** The two POSTs under /pay. Never slugs, and never the public page's. */
 export const PAY_ACTIONS: readonly string[] = ['said', 'unsay'];
@@ -187,30 +189,38 @@ export function registerPayPage(
     if (session) {
       res.set('Referrer-Policy', 'same-origin');
     }
-    // A leadership role the gate has not re-checked in ten minutes does
-    // not count here. Rather than answer as if they had none (a 404 at the
-    // Leadership stage), send them once through a page behind the gate,
-    // which re-checks the role and sends them straight back. `rc=1` marks
-    // the way back: with it nobody is sent again, so there is no loop, and
-    // a role still stale then is simply not counted.
-    if (
-      session &&
-      session.role !== 'attendee' &&
-      session.staffRoles?.includes('leadership') === true &&
-      !tools.roleIsCurrent(session) &&
-      req.query.rc !== '1'
-    ) {
-      res.redirect(
-        302,
-        pageLink(PAY_RECHECK_PAGE, { next: `${PAY_PAGE}/${slug}` }).href,
-      );
-      return;
-    }
+    const roleIsCurrent = session ? tools.roleIsCurrent(session) : false;
+    const justBack = takeRecheckGuard(req, res);
     const view = await viewFor(
       deps,
       slug,
-      session ? viewerOf(session, tools.roleIsCurrent(session)) : undefined,
+      session ? viewerOf(session, roleIsCurrent) : undefined,
     );
+    // A leadership role the gate has not re-checked in ten minutes does
+    // not count above. When it is the only thing between them and the page
+    // (the answer is "no page", and the flag says yes with the role and no
+    // without it),
+    // send them through a page behind the gate, which re-checks the role
+    // and sends them straight back (payRecheck.ts). Not when they have just
+    // come back: then the role could not be re-checked, and stays uncounted.
+    if (
+      view.kind === 'not-found' &&
+      session &&
+      !justBack &&
+      !roleIsCurrent &&
+      session.role !== 'attendee' &&
+      session.staffRoles?.includes('leadership') === true
+    ) {
+      const flag = (counted: boolean) =>
+        deps.features.decide('event-fees', viewerOf(session, counted));
+      const roleDecides = await Promise.all([flag(true), flag(false)])
+        .then(([withRole, without]) => withRole && !without)
+        .catch(() => false);
+      if (roleDecides) {
+        res.redirect(302, recheckHref(`${PAY_PAGE}/${slug}`, req.query));
+        return;
+      }
+    }
     if (view.kind === 'not-found') {
       page(res, 404, 'Event fee', payNotFoundBody());
       return;
@@ -328,18 +338,27 @@ export function registerPayActions(
       res.redirect(303, pageLink(`${PAY_PAGE}/${slug}`).href);
     }) as RequestHandler;
 
-  // Where the pay page sends a stale leadership session (see above). Being
-  // behind the gate is the whole point: the gate has re-checked the role by
-  // the time this runs. It goes back to a pay page and nowhere else.
-  router.get('/recheck', (req, res, next) => {
-    const to = req.query.next;
-    if (typeof to !== 'string' || !isPayPath(to)) {
+  // Where the pay page sends a stale leadership session (payRecheck.ts).
+  // Being behind the gate is the whole point: the gate has re-checked the
+  // role by the time this runs. It goes back to a pay page and nowhere
+  // else, and like every fee address it does not exist for someone event
+  // fees are off for.
+  router.get('/recheck', (async (req, res, next) => {
+    const target = recheckTarget(req.query);
+    if (!target) {
       next('route');
       return;
     }
-    res.set('Cache-Control', 'no-store');
-    res.redirect(303, pageLink(to, { rc: '1' }).href);
-  });
+    const on = await deps.features
+      .decide('event-fees', viewerOf(hostLocals(res).session, true))
+      // The flag cannot be read: the pay page says so, not this.
+      .catch(() => true);
+    if (!on) {
+      next('route');
+      return;
+    }
+    sendBackToPay(res, target);
+  }) as RequestHandler);
 
   router.post('/pay/said', act('said'));
   router.post('/pay/unsay', act('unsay'));

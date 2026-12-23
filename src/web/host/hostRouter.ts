@@ -80,6 +80,11 @@ import {
 } from './hostSession.js';
 import { isHostState, newHostState } from './meetupSignIn.js';
 import {
+  PAY_RECHECK_PAGE,
+  recheckTarget,
+  sendBackToPay,
+} from './payRecheck.js';
+import {
   HOST_NEXT_COOKIE,
   NEXT_MAX_AGE_SEC,
   isPayPath,
@@ -160,6 +165,9 @@ export const MEMBER_PATHS: readonly string[] = [
   // re-checked; it only ever redirects back to a pay page.
   '/recheck',
 ];
+
+/** PAY_RECHECK_PAGE, as the gate sees it. */
+const RECHECK_PATH = PAY_RECHECK_PAGE.slice(HOST_BASE.length);
 
 /** The pay page's two POSTs, which carry the page's slug in their body. */
 const PAY_ACTION_PATHS: readonly string[] = ['/pay/said', '/pay/unsay'];
@@ -1732,7 +1740,12 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       if (req.method === 'GET' || req.method === 'HEAD') {
         // Remember where they were going, when it is plainly a page of
         // ours; Home needs no remembering.
-        const next = safeReturnPath(req.originalUrl);
+        // The re-check page is never somewhere to come back to: the pay
+        // page it leads to is, or nothing.
+        const next =
+          req.path === RECHECK_PATH
+            ? recheckTarget(req.query)?.path
+            : safeReturnPath(req.originalUrl);
         res.redirect(
           302,
           next === undefined || next === HOST_BASE
@@ -1762,6 +1775,18 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
         attendee ? { payPath: session.payPath } : false,
       );
       if (checked === 'unreachable') {
+        // On the way through for a pay page: the role cannot be checked,
+        // so back they go, to be answered without it (the guard cookie
+        // keeps the page from sending them here again). Not a 503 for a
+        // page that may well be open to them anyway.
+        const back =
+          !attendee && req.method === 'GET' && req.path === RECHECK_PATH
+            ? recheckTarget(req.query)
+            : undefined;
+        if (back) {
+          sendBackToPay(res, back);
+          return;
+        }
         fail(res, 503);
         return;
       }
