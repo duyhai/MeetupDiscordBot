@@ -15,6 +15,7 @@ import {
 import { registerHostPages } from '../../../src/web/host/hostPages.js';
 import {
   PathPageDeps,
+  linkedText,
   pathCard,
   registerPathPages,
 } from '../../../src/web/host/pathPage.js';
@@ -124,18 +125,43 @@ describe('who sees the path', () => {
     expect(home.status).toBe(200);
     expect(home.text).toContain('Your Wrapped');
     expect(home.text).not.toContain('/host/path');
-    expect(home.text).not.toContain('Your path to hosting');
+    expect(home.text).not.toContain('Become a host');
     expect(attendedRead).not.toHaveBeenCalled();
+  });
+
+  it('its pages all call it "Become a host", never by the old name', async () => {
+    const { get } = await setup({ attended: 3, passed: true });
+    for (const path of [
+      '',
+      '/path',
+      '/path/guide',
+      '/path/quiz',
+      '/path/quiz/results',
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const page = squash((await get(path)).text);
+      expect(page, path).toContain('Become a host');
+      expect(page, path).not.toMatch(/hosting path|your path|path to hosting/i);
+    }
+    for (const path of ['/path/guide', '/path/quiz']) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      expect((await get(path)).text, path).toContain(
+        '>Back to Become a host</a',
+      );
+    }
   });
 
   it('in the audience: the nav item on every page, and the card on Home', async () => {
     const { get, enabled } = await setup();
     const home = await get('');
-    expect(home.text).toContain('<a href="/host/path">Hosting path</a>');
-    expect(home.text).toContain('Your path to hosting');
+    expect(home.text).toContain('<a href="/host/path">Become a host</a>');
+    expect(home.text).toContain('<h2>Become a host</h2>');
+    expect(squash(home.text)).toContain('>Go to Become a host</a');
     const path = await get('/path');
+    expect(path.text).toContain('<h1>Become a host</h1>');
+    expect(path.text).toMatch(/<title>Become a host/);
     expect(path.text).toContain(
-      '<a href="/host/path" aria-current="page">Hosting path</a>',
+      '<a href="/host/path" aria-current="page">Become a host</a>',
     );
     expect(enabled).toHaveBeenCalledWith('hosting-path', {
       meetupMemberId: '4242',
@@ -360,20 +386,22 @@ const RESULTS = '/host/path/quiz/results';
 const escaped = (text: string) =>
   text.replaceAll("'", '&#39;').replaceAll('"', '&quot;');
 const RIGHT = Object.fromEntries(
-  QUIZ_QUESTIONS.map((q, i) => [`q${i + 1}`, String(q.correct)]),
+  QUIZ_QUESTIONS.map((q) => [`q${q.field}`, String(q.correct)]),
 );
-/** The right answer's message without its "Right. ". */
+/** The right answer's message without its "Correct. ". */
 const rightTip = ({ answers, correct }: (typeof QUIZ_QUESTIONS)[number]) =>
-  answers[correct].message.replace(/^Right\. /, '');
+  answers[correct].message.replace(/^Correct\. /, '');
 const wrongFor = (i: number) => String((QUIZ_QUESTIONS[i].correct + 1) % 3);
 const messageOf = (i: number, value: string) =>
   escaped(QUIZ_QUESTIONS[i].answers[Number(value)].message);
+/** The page's words with no tags, so a link inside a message does not split it. */
+const untagged = (page: string) => squash(page.replace(/<[^>]+>/g, ''));
 /** Fails when the page has any message, other than those expected, as text. */
 const expectMessages = (page: string, expected: string[]) => {
   const all = QUIZ_QUESTIONS.flatMap((q) =>
     q.answers.map((a) => escaped(a.message)),
   );
-  const text = squash(page);
+  const text = untagged(page);
   expect(all.filter((message) => text.includes(message)).sort()).toEqual(
     [...expected].sort(),
   );
@@ -390,7 +418,7 @@ const legendMessages = (page: string) =>
   [...page.matchAll(/<legend>([\s\S]*?)<\/legend>/g)].map((legend) => {
     const [, tone, text] =
       /<span class="([^"]+)"\s*>([\s\S]*?)<\/span\s*>/.exec(legend[1]) ?? [];
-    return [tone, squash(text).trim()];
+    return [tone, untagged(text).trim()];
   });
 /** The checked answers, as "q1=2". */
 const checked = (text: string) =>
@@ -409,7 +437,9 @@ describe('the guide', () => {
       for (const { title, points } of GUIDE_SECTIONS) {
         expect(text).toContain(`<h2>${title}</h2>`);
         for (const point of points) {
-          expect(squash(text)).toContain(escaped(point));
+          expect(untagged(text)).toContain(
+            escaped(typeof point === 'string' ? point : point.text),
+          );
         }
       }
       // The short link the app sends on to the wiki.
@@ -431,8 +461,9 @@ describe('the quiz page', () => {
       await setup({ attended: 3 })
     ).get('/path/quiz');
     expect(status).toBe(200);
-    expect(text.match(/<fieldset/g)).toHaveLength(8);
-    expect(text.match(/<input type="radio"/g)).toHaveLength(24);
+    expect(text.match(/<fieldset/g)).toHaveLength(9);
+    expect(squash(text)).toContain('9 questions, and you need them all');
+    expect(text.match(/<input type="radio"/g)).toHaveLength(27);
     for (const q of QUIZ_QUESTIONS) {
       expect(squash(text)).toContain(escaped(q.text));
       for (const answer of q.answers) {
@@ -445,7 +476,7 @@ describe('the quiz page', () => {
   it('the page never contains which answer is correct before a try', async () => {
     const { text } = await (await setup({ attended: 3 })).get('/path/quiz');
     expectMessages(text, []);
-    expect(text).not.toMatch(/Not quite|Right\.|class="field-/);
+    expect(text).not.toMatch(/Not quite|Right\.|Correct\.|class="field-/);
     expect(text).not.toMatch(/correct/i);
     // Every answer's markup is the same but for its number and words.
     const shapes = [...text.matchAll(/<input type="radio"[^>]*>/g)].map((m) =>
@@ -482,7 +513,7 @@ describe('the quiz page', () => {
     const { status, text } = await get('/path/quiz');
     expect(status).toBe(200);
     expect(squash(text)).toContain('You passed the quiz.');
-    expect(text.match(/<input type="radio"/g)).toHaveLength(24);
+    expect(text.match(/<input type="radio"/g)).toHaveLength(27);
     // Still nothing about which answers are correct.
     expect(checked(text)).toEqual([]);
     expectMessages(text, []);
@@ -534,17 +565,17 @@ describe('answering the quiz', () => {
 
   it('one wrong: nothing saved, the reason shows, other answers stay selected', async () => {
     const { post, recordPass } = await setup({ attended: 3 });
-    const res = await post({ ...RIGHT, q3: wrongFor(2) });
+    const res = await post({ ...RIGHT, q3: wrongFor(3) });
     expect(res.status).toBe(422);
     expect(recordPass).not.toHaveBeenCalled();
     expectMessages(
       res.text,
       QUIZ_QUESTIONS.map((q, i) =>
-        messageOf(i, i === 2 ? wrongFor(2) : String(q.correct)),
+        messageOf(i, i === 3 ? wrongFor(3) : String(q.correct)),
       ),
     );
     expect(checked(res.text)).toEqual(
-      Object.entries({ ...RIGHT, q3: wrongFor(2) }).map(
+      Object.entries({ ...RIGHT, q3: wrongFor(3) }).map(
         ([name, value]) => `${name}=${value}`,
       ),
     );
@@ -558,7 +589,9 @@ describe('answering the quiz', () => {
         String((q.correct + offset) % 3),
       );
       const { text } = await post(
-        Object.fromEntries(answers.map((value, i) => [`q${i + 1}`, value])),
+        Object.fromEntries(
+          answers.map((value, i) => [`q${QUIZ_QUESTIONS[i].field}`, value]),
+        ),
       );
       const expected = answers.map((value, i) => messageOf(i, value));
       expectMessages(text, expected);
@@ -571,28 +604,28 @@ describe('answering the quiz', () => {
   it('right answers get a tip styled as success; an unanswered one gives nothing away', async () => {
     const { post } = await setup({ attended: 3 });
     const { q5: _q5, ...rest } = RIGHT;
-    const { text } = await post({ ...rest, q3: wrongFor(2) });
+    const { text } = await post({ ...rest, q3: wrongFor(3) });
     expect(legendMessages(text)).toEqual(
       QUIZ_QUESTIONS.map((q, i) => {
-        if (i === 4) {
+        if (i === 5) {
           return ['field-error', 'Choose an answer.'];
         }
-        return i === 2
-          ? ['field-error', messageOf(2, wrongFor(2))]
+        return i === 3
+          ? ['field-error', messageOf(3, wrongFor(3))]
           : ['field-ok', messageOf(i, String(q.correct))];
       }),
     );
-    expect(squash(text)).not.toContain(escaped(rightTip(QUIZ_QUESTIONS[4])));
-    expect(squash(text)).not.toContain(escaped(rightTip(QUIZ_QUESTIONS[2])));
+    expect(squash(text)).not.toContain(escaped(rightTip(QUIZ_QUESTIONS[5])));
+    expect(squash(text)).not.toContain(escaped(rightTip(QUIZ_QUESTIONS[3])));
   });
 
   it('the quiz result unavailable: a failed try does not say "Not passed yet"', async () => {
     const { post } = await setup({ attended: 3, passed: down });
-    const res = await post({ ...RIGHT, q3: wrongFor(2) });
+    const res = await post({ ...RIGHT, q3: wrongFor(3) });
     expect(res.status).toBe(422);
     expect(res.text).not.toContain('Not passed yet');
     expect(res.text).toMatch(/<title>This try: Host quiz/);
-    expect(squash(res.text)).toContain('This try: 7 of 8 right.');
+    expect(squash(res.text)).toContain('This try: 8 of 9 correct.');
     expect(res.text).not.toContain('You passed the quiz');
   });
 
@@ -607,7 +640,7 @@ describe('answering the quiz', () => {
         attended: 3,
         passed: true,
       });
-      const res = await post({ ...RIGHT, q3: wrongFor(2) });
+      const res = await post({ ...RIGHT, q3: wrongFor(3) });
       expect(res.status).toBe(200);
       expect(squash(res.text)).toContain(
         'You already passed the quiz. It never expires.',
@@ -622,14 +655,14 @@ describe('answering the quiz', () => {
   it('a failed try: the title starts with "Not passed yet", and the summary links to each question to fix', async () => {
     const { post } = await setup({ attended: 3 });
     const { q5: _q5, ...rest } = RIGHT;
-    const { text } = await post({ ...rest, q3: wrongFor(2) });
+    const { text } = await post({ ...rest, q3: wrongFor(3) });
     expect(text).toMatch(/<title>Not passed yet/);
     const summary = [
       ...text.matchAll(/<a href="#(q\d)"\s*>([\s\S]*?)<\/a\s*>/g),
     ].map((m) => [m[1], squash(m[2]).trim()]);
     expect(summary).toEqual([
-      ['q3', escaped(`3. ${QUIZ_QUESTIONS[2].text}`)],
-      ['q5', escaped(`5. ${QUIZ_QUESTIONS[4].text}`)],
+      ['q3', escaped(`4. ${QUIZ_QUESTIONS[3].text}`)],
+      ['q5', escaped(`6. ${QUIZ_QUESTIONS[5].text}`)],
     ]);
     // Each link has exactly one place to land.
     for (const id of ['q3', 'q5']) {
@@ -643,12 +676,12 @@ describe('answering the quiz', () => {
       attended: 3,
       passed: true,
     });
-    const res = await post({ ...RIGHT, q3: wrongFor(2) });
+    const res = await post({ ...RIGHT, q3: wrongFor(3) });
     expect(res.status).toBe(422);
     expect(recordPass).not.toHaveBeenCalled();
     expect(squash(res.text)).toContain('You passed the quiz.');
     expect(res.text).not.toContain('Not passed yet');
-    expect(squash(res.text)).toContain(messageOf(2, wrongFor(2)));
+    expect(squash(res.text)).toContain(messageOf(3, wrongFor(3)));
   });
 
   it('an unanswered question is named', async () => {
@@ -659,11 +692,38 @@ describe('answering the quiz', () => {
     expect(recordPass).not.toHaveBeenCalled();
     // Once in the note at the top, once as the question itself.
     expect(
-      squash(res.text).split(escaped(QUIZ_QUESTIONS[4].text)),
+      squash(res.text).split(escaped(QUIZ_QUESTIONS[5].text)),
     ).toHaveLength(3);
     expect(res.text).toContain('Choose an answer');
     expect(squash(res.text)).not.toContain(
-      escaped(rightTip(QUIZ_QUESTIONS[4])),
+      escaped(rightTip(QUIZ_QUESTIONS[5])),
+    );
+  });
+
+  it('a form from before the no-show question: its answers stay on their questions, and only the new one is asked for', async () => {
+    const { post, recordPass } = await setup({ attended: 3 });
+    // What the 8-question page sent, all correct.
+    const res = await post({
+      q1: '1',
+      q2: '2',
+      q3: '2',
+      q4: '0',
+      q5: '1',
+      q6: '0',
+      q7: '2',
+      q8: '1',
+    });
+    expect(res.status).toBe(422);
+    expect(recordPass).not.toHaveBeenCalled();
+    expect(squash(res.text)).toContain('Not passed yet: 8 of 9 correct.');
+    const toFix = [...res.text.matchAll(/<a href="#(q\d)"/g)].map((m) => m[1]);
+    expect(toFix).toEqual(['q9']);
+    expect(checked(res.text)).toHaveLength(8);
+    // The new question is the third.
+    expect(legendMessages(res.text).map(([tone]) => tone)).toEqual(
+      QUIZ_QUESTIONS.map(
+        (_, i) => ['field-ok', 'field-error'][Number(i === 2)],
+      ),
     );
   });
 
@@ -675,7 +735,7 @@ describe('answering the quiz', () => {
       'field-error',
       'Choose an answer.',
     ]);
-    expect(checked(res.text)).toHaveLength(7);
+    expect(checked(res.text)).toHaveLength(8);
     expect(recordPass).not.toHaveBeenCalled();
   });
 
@@ -736,16 +796,72 @@ describe('answering the quiz', () => {
       const res = await post(RIGHT);
       expect(res.status).toBe(503);
       expect(squash(res.text)).toContain('Try again in a minute');
-      expect(checked(res.text)).toHaveLength(8);
+      expect(checked(res.text)).toHaveLength(9);
+      expect(squash(res.text)).toContain('All your answers are correct, but');
       expectMessages(res.text, []);
       expect(res.text).not.toContain(RESULTS);
     },
   );
 });
 
+describe('the link to the Organizers', () => {
+  /** As the page has it: these words, this address, opened safely. */
+  const links = (page: string) =>
+    [...page.matchAll(/<a\s([^>]*op=leaders[^>]*)>([^<]*)<\/a\s*>/g)].map(
+      (m) => [squash(m[1]).trim(), m[2]],
+    );
+  const SAFE =
+    'href="https://www.meetup.com/1-5genasians/members/?op=leaders" rel="noopener noreferrer" target="_blank"';
+
+  it('is in the guide once, on the point about someone making others uncomfortable', async () => {
+    const { text } = await (await setup()).get('/path/guide');
+    expect(links(text)).toEqual([[SAFE, 'the Organizers']]);
+    expect(untagged(text)).toContain(
+      'if you feel safe doing it, then tell the Organizers.',
+    );
+  });
+
+  it.each([
+    ['0', 'the Organizers'],
+    ['1', 'The Organizers'],
+    ['2', 'the Organizers'],
+  ])('is in the tip for answer %s', async (value, words) => {
+    const { post } = await setup({ attended: 3 });
+    const { q1: _q1, ...rest } = RIGHT;
+    const { text } = await post({ ...rest, q2: value });
+    expect(links(text)).toEqual([[SAFE, words]]);
+  });
+
+  it('is on the results page, and not on the quiz before a try', async () => {
+    const passed = await setup({ attended: 3, passed: true });
+    const results = await passed.get('/path/quiz/results');
+    expect(links(results.text)).toEqual([[SAFE, 'the Organizers']]);
+    const quiz = await (await setup({ attended: 3 })).get('/path/quiz');
+    expect(links(quiz.text)).toEqual([]);
+  });
+
+  it('linkedText escapes everything around and inside the link, and drops an address that is not allowed', () => {
+    const text = 'a <b> "The <i>" & c';
+    const url = 'https://www.meetup.com/x/';
+    expect(String(linkedText(text, { words: 'the <i>', url }))).toMatch(
+      /^a &lt;b&gt; &quot;<a\s[^>]*>The &lt;i&gt;<\/a\s*>&quot; &amp; c$/,
+    );
+    const plain = 'a &lt;b&gt; &quot;The &lt;i&gt;&quot; &amp; c';
+    for (const link of [
+      undefined,
+      { words: 'nowhere', url },
+      { words: 'the <i>', url: 'javascript:alert(1)' },
+      { words: 'the <i>', url: 'https://example.com/' },
+    ]) {
+      expect(String(linkedText(text, link))).toBe(plain);
+    }
+  });
+});
+
 describe('the quiz results', () => {
   /** Without tags, as it is read out. */
-  const words = (page: string) => squash(page.replace(/<[^>]+>/g, ' '));
+  const words = (page: string) =>
+    squash(page.replace(/<\/?a\b[^>]*>/g, '').replace(/<[^>]+>/g, ' '));
 
   it('every question in order, each with its correct answer and full tip', async () => {
     const { get } = await setup({ attended: 3, passed: true });
@@ -762,7 +878,7 @@ describe('the quiz results', () => {
       expect(at, q.id).toBeGreaterThan(-1);
       from = at + 1;
     });
-    expect(text.match(/<h2>/g)).toHaveLength(8);
+    expect(text.match(/<h2>/g)).toHaveLength(9);
     expectMessages(
       text,
       QUIZ_QUESTIONS.map((q, i) => messageOf(i, String(q.correct))),
@@ -779,7 +895,7 @@ describe('the quiz results', () => {
     expect(res.headers).not.toHaveProperty('refresh');
     const page = squash(res.text);
     const button =
-      /<a class="button" href="\/host\/path" ?>Continue to your path</g;
+      /<a class="button" href="\/host\/path" ?>Continue to Become a host</g;
     const places = [...page.matchAll(button)].map((m) => m.index);
     expect(places).toHaveLength(2);
     expect(places[0]).toBeGreaterThan(page.indexOf('You passed!'));
@@ -787,10 +903,10 @@ describe('the quiz results', () => {
     expect(places[1]).toBeGreaterThan(page.lastIndexOf('<h2>'));
   });
 
-  it('says "You passed! All 8 right." only right after passing', async () => {
+  it('says "You passed! All 9 correct." only right after passing', async () => {
     const { get } = await setup({ attended: 3, passed: true });
     const after = await get('/path/quiz/results?passed=1');
-    expect(after.text).toContain('You passed! All 8 right.');
+    expect(after.text).toContain('You passed! All 9 correct.');
     expect(after.text).toMatch(/<title>You passed: Host quiz/);
     const later = await get('/path/quiz/results');
     expect(later.text).toContain('You passed the quiz.');

@@ -13,7 +13,7 @@ const HOST_NAV_ITEMS = [
   {
     key: 'path',
     path: `${HOST_BASE}/path`,
-    label: 'Hosting path',
+    label: 'Become a host',
     member: true,
     audience: true,
   },
@@ -42,8 +42,8 @@ const HOST_NAV_ITEMS = [
 export type HostNavKey = (typeof HOST_NAV_ITEMS)[number]['key'];
 
 /**
- * A member (never hosted) sees only the pages they may reach, and Hosting
- * path and Co-host show only to the people the hosting-path flag includes.
+ * A member (never hosted) sees only the pages they may reach, and Become
+ * a host and Co-host show only to the people the hosting-path flag includes.
  */
 function hostNav(
   current: HostNavKey | undefined,
@@ -109,7 +109,7 @@ export function hostLayout({
     staffRoles?: readonly StaffRole[];
   };
   current?: HostNavKey;
-  /** The Hosting path and Co-host nav items. */
+  /** The Become a host and Co-host nav items. */
   showPath?: boolean;
   body: SafeHtml;
   /** staticRaw constants, each its own script: the page's progressive enhancement. */
