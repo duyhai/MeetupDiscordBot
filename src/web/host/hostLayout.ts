@@ -135,6 +135,7 @@ export function hostLayout({
   nonce,
   user,
   current,
+  mayPreload = false,
   showPath = false,
   body,
   script,
@@ -152,6 +153,8 @@ export function hostLayout({
     staffRoles?: readonly StaffRole[];
   };
   current?: HostNavKey;
+  /** The hover preload rules (navPolish); hostPage decides per request. Off unless asked for. */
+  mayPreload?: boolean;
   /** The Become a host and Co-host nav items. */
   showPath?: boolean;
   body: SafeHtml;
@@ -187,8 +190,9 @@ export function hostLayout({
     (href) => html`<link rel="stylesheet" href="${href}" nonce="${nonce}" />`,
   );
   // Hosts only: a member cannot reach the pages the rules name.
+  const preloads = mayPreload && user !== undefined && role === 'host';
   // prettier-ignore
-  const preload = user && role === 'host' ? html`<script type="speculationrules" nonce="${nonce}">${PRELOAD_RULES}</script>` : '';
+  const preload = preloads ? html`<script type="speculationrules" nonce="${nonce}">${PRELOAD_RULES}</script>` : '';
   // prettier-ignore
   const assetScripts = (assets?.scripts ?? []).map((src) => html`<script nonce="${nonce}" src="${src}"></script>`);
   // prettier-ignore

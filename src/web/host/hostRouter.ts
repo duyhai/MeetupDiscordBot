@@ -42,7 +42,11 @@ import {
   httpsRedirectTarget,
 } from '../dashboardRouter.js';
 import { html, localUrl, safeHref } from '../html.js';
-import { clearPreloadsOnPost, refuseOtherPreloads } from '../navPolish.js';
+import {
+  CLEAR_PRELOADS,
+  clearPreloadsOnPost,
+  refuseOtherPreloads,
+} from '../navPolish.js';
 import { openOAuthCookie, sealOAuthCookie } from '../oauthCookie.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
 import {
@@ -243,6 +247,15 @@ interface Locals {
 }
 
 const locals = (res: Response) => res.locals as Locals;
+
+/**
+ * Ends the session in the browser: the cookie goes, and so does any page the
+ * browser preloaded while it was signed in (navPolish), on a GET as on a POST.
+ */
+function forgetSession(res: Response): void {
+  res.append('Set-Cookie', clearCookie(HOST_SESSION_COOKIE, HOST_BASE));
+  res.set('Clear-Site-Data', CLEAR_PRELOADS);
+}
 
 /** What the gate leaves for a host page; throws outside the gate (fails closed). */
 export function hostLocals(res: Response): {
@@ -633,7 +646,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     const refused = async (meetupId: string, sid: string, reason: string) => {
       await endSessions(meetupId, reason);
       await (await sessions()).destroy(sid);
-      res.append('Set-Cookie', clearCookie(HOST_SESSION_COOKIE, HOST_BASE));
+      forgetSession(res);
       fail(res, 403);
     };
     let read: Awaited<ReturnType<typeof readSession>>;
@@ -926,7 +939,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     const kept = await (await sessions()).markRoleChecked(sid, session, patch);
     if (!kept) {
       // Past its lifetime: the link is saved, the session is over.
-      res.append('Set-Cookie', clearCookie(HOST_SESSION_COOKIE, HOST_BASE));
+      forgetSession(res);
       res.redirect(302, '/host/login');
       return;
     }
@@ -1390,7 +1403,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
   ) {
     const signedOut = (clear: boolean) => {
       if (clear) {
-        res.append('Set-Cookie', clearCookie(HOST_SESSION_COOKIE, HOST_BASE));
+        forgetSession(res);
       }
       if (req.method === 'GET' || req.method === 'HEAD') {
         res.redirect(302, '/host/login');
@@ -1413,7 +1426,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       const store = await sessions();
       if (outcome.kind === 'refused') {
         await store.destroy(sid);
-        res.append('Set-Cookie', clearCookie(HOST_SESSION_COOKIE, HOST_BASE));
+        forgetSession(res);
         fail(res, 403);
         return;
       }
@@ -1482,7 +1495,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
   protectedRouter.post('/logout', (async (_req, res) => {
     // Clear the cookie first, so the browser forgets it even if the store
     // call below fails.
-    res.append('Set-Cookie', clearCookie(HOST_SESSION_COOKIE, HOST_BASE));
+    forgetSession(res);
     try {
       await (await sessions()).destroy(hostLocals(res).sid);
     } catch (error: unknown) {

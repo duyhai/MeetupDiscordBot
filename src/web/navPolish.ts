@@ -17,8 +17,9 @@ import { staticRaw } from './html.js';
  * - The browser keeps a preloaded page for up to five minutes. Every POST
  *   on the host site, sign-out included, tells it to drop them
  *   (clearPreloadsOnPost), so your own actions and signing out never leave
- *   one behind. A change made elsewhere can still show up to five minutes
- *   late on these three pages.
+ *   one behind; so does every answer that ends the session. A change made
+ *   elsewhere can still show up to five minutes late on these three pages.
+ * - Not on phones (mayPreload): see there.
  */
 export const PRELOAD_PATHS = [
   '/host/calendar',
@@ -63,10 +64,21 @@ export const refuseOtherPreloads: RequestHandler = (req, res, next) => {
     .send('This page is not preloaded.');
 };
 
+/** The Clear-Site-Data value that drops preloaded pages and nothing else. */
+export const CLEAR_PRELOADS = '"prefetchCache"';
+
+/**
+ * A phone has no hover, and recent Chrome on Android may treat "moderate" as
+ * "the link is on screen": the bottom bar would then preload pages on every
+ * view. Chrome and Edge say which they are in a header they always send.
+ */
+export const mayPreload = (req: { get(name: string): string | undefined }) =>
+  req.get('sec-ch-ua-mobile') !== '?1';
+
 /** Has the browser drop every preloaded page after any POST, sign-out included. */
 export const clearPreloadsOnPost: RequestHandler = (req, res, next) => {
   if (req.method === 'POST') {
-    res.set('Clear-Site-Data', '"prefetchCache"');
+    res.set('Clear-Site-Data', CLEAR_PRELOADS);
   }
   next();
 };
