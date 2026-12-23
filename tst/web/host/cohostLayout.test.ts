@@ -144,7 +144,7 @@ describe('the request page is one card', () => {
   });
 });
 
-it('on Home the co-host setting is in the row of its event', async () => {
+it('on Home the co-host setting is right under its event', async () => {
   const { get } = await cohostApp({
     who: HOST_ME,
     events: [
@@ -157,10 +157,11 @@ it('on Home the co-host setting is in the row of its event', async () => {
   const rows = (/<tbody>([\s\S]*?)<\/tbody>/.exec(text)?.[1] ?? '')
     .split('<tr')
     .slice(1);
-  expect(rows).toHaveLength(3);
-  const rowOf = (title: string) => rows.find((row) => row.includes(title));
-  expect(rowOf('Sample dinner')).toContain('/host/events/1/cohosts');
-  expect(rowOf('Sample walk')).toContain('/host/events/2/cohosts');
-  // Too close to open.
-  expect(rowOf('Sample soon')).not.toContain('/cohosts');
+  // Two events with a strip under each, and one that is too close to open.
+  expect(rows).toHaveLength(5);
+  const under = (title: string) =>
+    rows[rows.findIndex((row) => row.includes(`>${title}<`)) + 1];
+  expect(under('Sample dinner')).toContain('/host/events/1/cohosts');
+  expect(under('Sample walk')).toContain('/host/events/2/cohosts');
+  expect(under('Sample soon')).not.toContain('class="cohost-row"');
 });

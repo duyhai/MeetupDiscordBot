@@ -120,6 +120,25 @@ describe('the link on Home', () => {
     expect(text).toContain('Sample dinner');
   });
 
+  it('a count that never comes: Home does not wait for it', async () => {
+    let calls = 0;
+    const { get } = await cohostApp({
+      who: HOST_ME,
+      events: [mine()],
+      deps: {
+        // Only the count reads the co-host events here: there are no requests.
+        upcoming: () => {
+          calls += 1;
+          return new Promise(() => {});
+        },
+      },
+    });
+    const { status, text } = await get('');
+    expect(calls).toBe(1);
+    expect(status).toBe(200);
+    expect(greeting(text)).toContain('See events that need a co-host');
+  }, 2000);
+
   it('a member has it once, in their path', async () => {
     const { get } = await cohostApp({ events: two, openings: [spots('1')] });
     const { text } = await get('');
@@ -154,7 +173,7 @@ describe('new events take a few minutes', () => {
     ['with none', []],
   ])('a host %s is told so by the list', async (_what, events) => {
     const { get } = await cohostApp({ who: HOST_ME, events });
-    const card = /<h2>Events you're hosting<\/h2>[\s\S]*?<h2>/.exec(
+    const card = /<h2 id="hosting"[\s\S]*?<\/h2>[\s\S]*?<h2>/.exec(
       (await get('')).text,
     )?.[0];
     expect(squash(card ?? '')).toContain(SOON);

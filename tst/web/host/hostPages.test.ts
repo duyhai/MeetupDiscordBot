@@ -102,7 +102,7 @@ describe('host home', () => {
     expect(res.text).toContain('aria-current="page">Home');
     // Type, and each half of Date, keep to one line on desktop; Event is the
     // column that wraps.
-    expect(res.text).toContain("<h2>Events you're hosting</h2>");
+    expect(res.text).toContain("Events you're hosting</h2>");
     expect(res.text).toContain('Events where Meetup lists you as a host.');
     expect(res.text).not.toContain("You're not hosting any upcoming events");
     expect(res.text).not.toContain('Your upcoming events');
@@ -143,7 +143,7 @@ describe('host home', () => {
     const sid = await signInWithDiscord(req);
     const res = await req.get('/host').set('Cookie', sid);
     expect(res.status).toBe(200);
-    expect(res.text).toContain("<h2>Events you're hosting</h2>");
+    expect(res.text).toContain("Events you're hosting</h2>");
     expect(res.text).toMatch(
       /You're not hosting any upcoming events\.\s+Events you've RSVP'd\s+to\s+aren't listed here\./,
     );

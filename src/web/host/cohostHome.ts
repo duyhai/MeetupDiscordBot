@@ -25,7 +25,7 @@ import {
   storeUnavailable,
 } from './cohostKit.js';
 import { openEventCount } from './cohostList.js';
-import { requestViewer, statusOf } from './cohostRequest.js';
+import { isLeaving, requestViewer, statusOf } from './cohostRequest.js';
 import { dateLabel, hostPage, unavailable } from './hostPageKit.js';
 import { hostLocals } from './hostRouter.js';
 import { HOST_BASE } from './hostSession.js';
@@ -33,13 +33,16 @@ import { openEventsNote } from './pathPage.js';
 
 /** What co-hosting adds to Home. */
 export interface CohostHome {
-  /** For a host, the link to the events that need a co-host. A member has it in their path. */
-  open: SafeHtml | '';
+  /**
+   * For a host, in the greeting: who is waiting for them, and the events that
+   * need a co-host. A member has the second in their path.
+   */
+  greeting: SafeHtml | '';
   /** The result of the last change, by the list of events. */
   notice: SafeHtml | '';
-  /** The setting of one of their events, for that event's own row. */
-  setting: (event: HostEvent) => SafeHtml | '';
-  /** Requests waiting for them, and their own. */
+  /** One of their events: its setting and its people, to go under its row. */
+  strip: (event: HostEvent) => SafeHtml | '';
+  /** The requests they made themselves. */
   cards: SafeHtml | '';
 }
 
@@ -125,24 +128,76 @@ function spotsForm(
   </form>`;
 }
 
-/** Home's list of requests; nothing when there are none. */
+/** On the way out as a co-host, and a host has to finish it. */
+const onTheWayOut = (request: CohostRequest) =>
+  isLeaving(request) || request.status === 'removing';
+
+/** Who co-hosts through the site, and who is waiting for the hosts. */
+function peopleOf(
+  event: HostEvent,
+  accepted: CohostRequest[],
+  waiting: CohostRequest[],
+  now: Date,
+): SafeHtml {
+  const person = (request: CohostRequest) =>
+    html`<a href="${requestLink(request.id)}"
+      >${memberText(request.memberName)}<span class="sr-only">
+        for ${event.title}</span
+      ></a
+    >`;
+  // "added here": Meetup may list more hosts than the site knows of.
+  return html`${
+    accepted.length === 0
+      ? ''
+      : html`<p>
+          Co-hosts added here:
+          ${accepted.map((r, i) => html`${i === 0 ? '' : ', '}${person(r)}`)}
+        </p>`
+  }${waiting.map(
+    (request) =>
+      html`<p>
+        ${person(request)}
+        ${onTheWayOut(request) ? 'is leaving as a co-host' : 'wants to co-host'}
+        ${statusOf(request, false, isStuck(request, now)).badge}
+      </p>`,
+  )}`;
+}
+
+/** The greeting's line about the people in the strips; '' for nobody. */
+function waitingLine(waiting: CohostRequest[]): SafeHtml | '' {
+  const people = new Set(
+    waiting.filter((r) => !onTheWayOut(r)).map((r) => r.meetupMemberId),
+  ).size;
+  const leaving = waiting.filter(onTheWayOut).length;
+  const said = [
+    people > 0
+      ? `${plural(people, 'person wants', 'people want')} to co-host with you`
+      : '',
+    leaving > 0
+      ? `${plural(leaving, 'co-host change', 'co-host changes')} did not finish`
+      : '',
+  ].filter(Boolean);
+  return said.length === 0
+    ? ''
+    : html`<a href="#hosting">${said.join(', and ')}</a>`;
+}
+
+/** Their own requests; nothing when there are none. */
 function requestsCard(
-  heading: string,
-  rows: { request: CohostRequest; event: HostEvent; name: boolean }[],
+  rows: { request: CohostRequest; event: HostEvent }[],
   now: Date,
 ): SafeHtml | '' {
   if (rows.length === 0) {
     return '';
   }
   return html`<div class="card">
-    <h2>${heading}</h2>
+    <h2>Your co-host requests</h2>
     <ul>
       ${rows.map(
-        ({ request, event, name }) =>
+        ({ request, event }) =>
           html`<li>
-            <a href="${requestLink(request.id)}"
-              >${name ? html`${memberText(request.memberName)}, ` : ''}${memberText(event.title)}</a
-            >, ${dateLabel(event.dateTime)}
+            <a href="${requestLink(request.id)}">${memberText(event.title)}</a>,
+            ${dateLabel(event.dateTime)}
             ${statusOf(request, false, isStuck(request, now)).badge}
           </li>`,
       )}
@@ -178,27 +233,24 @@ async function ownRequestsCard(
   }
   const now = deps.now();
   return requestsCard(
-    'Your co-host requests',
     read.requests.flatMap((request) => {
       const event = read.upcoming.find((e) => e.id === request.eventId);
       return event === undefined || hasLapsed(request, event, now)
         ? []
-        : [{ request, event, name: false }];
+        : [{ request, event }];
     }),
     now,
   );
 }
 
 const openEventsLine = async (deps: CohostPageDeps): Promise<SafeHtml> =>
-  html`<p>
-    ${openEventsNote(
-      await readOrUndefined(
-        'open events',
-        async () => openEventCount(deps),
-        deps.deadlineMs,
-      ),
-    )}
-  </p>`;
+  openEventsNote(
+    await readOrUndefined(
+      'open events',
+      async () => openEventCount(deps),
+      deps.deadlineMs,
+    ),
+  );
 
 /** What Home shows about co-hosting; undefined outside the audience. */
 export async function cohostHome(
@@ -229,17 +281,17 @@ export async function cohostHome(
     ownRequestsCard(deps, session.userId),
     session.role === 'host' ? openEventsLine(deps) : ('' as const),
   ]);
-  const waiting = (data?.requests ?? []).flatMap((request) => {
+  const waiting = (data?.requests ?? []).filter((request) => {
     const event = hosting.find((e) => e.id === request.eventId);
-    return event !== undefined &&
+    return (
+      event !== undefined &&
       (request.status === 'pending' ||
         request.status === 'needs_hand' ||
         // It holds the event's one place for changes until someone tries again.
         isStuck(request, now)) &&
       requestViewer(request, event, session, false) === 'host' &&
       !hasLapsed(request, event, now)
-      ? [{ request, event, name: true }]
-      : [];
+    );
   });
   const canOpen = (event: HostEvent) =>
     inTimeToVolunteer(event, now) && isHostOf(event, session.userId);
@@ -252,20 +304,45 @@ export async function cohostHome(
           with you.
         </p>`
       : '';
+  const line = waitingLine(waiting);
+  // Two links that read alike, so each says which events it is about.
+  const greeting =
+    line === ''
+      ? html`<p>${open}</p>`
+      : html`<p>Your events: ${line}</p>
+          <p>All our events: ${open}</p>`;
   return {
-    open,
-    cards: html`${requestsCard('People who want to co-host with you', waiting, now)}${own}`,
+    greeting: session.role === 'host' ? greeting : '',
+    cards: own,
     notice: html`${homeNotice((query as Record<string, unknown>).cohosts)}${settingsNote}`,
-    setting: (event) => {
-      if (data === undefined || !canOpen(event)) {
+    strip: (event) => {
+      if (data === undefined || !isHostOf(event, session.userId)) {
         return '';
       }
-      return spotsForm(
-        event,
-        data.openings.get(event.id),
-        data.requests,
-        session.csrfToken,
+      const opening = data.openings.get(event.id);
+      // Too late to change the spots does not mean too late to answer.
+      const setting = canOpen(event)
+        ? spotsForm(event, opening, data.requests, session.csrfToken)
+        : '';
+      const ofEvent = (r: CohostRequest) => r.eventId === event.id;
+      const accepted = data.requests.filter(
+        (r) => ofEvent(r) && r.status === 'accepted',
       );
+      const asking = waiting.filter(ofEvent);
+      if (accepted.length + asking.length > 0) {
+        return html`<div class="cohost-box">
+          ${setting}
+          <div class="cohost-people">
+            ${peopleOf(event, accepted, asking, now)}
+          </div>
+        </div>`;
+      }
+      if (setting === '') {
+        return '';
+      }
+      return (opening?.spots ?? 0) === 0
+        ? html`<div class="cohost-box slim">${setting}</div>`
+        : html`<div class="cohost-box">${setting}</div>`;
     },
   };
 }
