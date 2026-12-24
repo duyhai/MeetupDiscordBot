@@ -442,17 +442,18 @@ records the rest of the file.
     ban record number and a link to the Bans page: no name, photo, reason or
     notes, and no ping of any kind. A name match says that shared names are
     common and it is most likely a different person.
-  - *What it can still miss or get wrong.* A name match whose post failed
-    waits for as long as nothing says what the person is called: someone who
-    is in the Discord server but no longer in the Meetup group is then not
-    reported on the name. Someone kicked in the seconds between the lookup
-    and the post is still reported as there. When a person leaves the server
-    and is back within seconds, and the note that they left is saved late,
-    that return can be missed. Someone who leaves and is back between two
-    daily runs is noticed in the server only when the bot was running, and in
-    the Meetup group not at all. When the roster cannot be read, the RSVPs of
-    every banned id are asked for, and those not in the group count as failed
-    reads.
+  - *What it can still miss or get wrong.* A name match whose post failed waits
+    for as long as nothing says what the person is called: someone who is in
+    the Discord server but no longer in the Meetup group is then not reported
+    on the name. Someone kicked in the seconds between the lookup and the post
+    is still reported as there. When a person leaves the server and is back
+    within seconds, and the note that they left is saved late, that return can
+    be missed. Someone who leaves and is back between two daily runs is noticed
+    in the server only when the bot was running, and in the Meetup group not at
+    all. When the roster cannot be read, the RSVPs of every banned id are asked
+    for, and those not in the group count as failed reads. A name alert is sent
+    a second time when an id was added to the ban, the alert for that id could
+    not be posted, and the id was taken off again.
   - *Places are a fixed list.* `member_ban_hits.source` only accepts roster,
     rsvp, pending, verify, link and server-join (a table check). Adding a
     place later needs that check changed in the database, not just the code.
