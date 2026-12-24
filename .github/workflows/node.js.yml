@@ -1,34 +1,48 @@
 name: CI
 on: push
+# What the workflow's token may do unless a job says otherwise: read the
+# code, nothing else. Only the publish job below asks for more.
+permissions:
+  contents: read
+# Every action is named by its full commit, not a tag that can be moved
+# (tst/storybook/workflow.test.ts fails otherwise). The tag it was is the
+# note beside it.
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v3
-    - uses: actions/setup-node@v3
+    - uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3.7.0
+    - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
       with:
         node-version: 22
         cache: 'yarn'
     - name: Install
-      uses: borales/actions-yarn@v4
+      uses: borales/actions-yarn@97ba8bebfe5b549bb7999261698a52a81fd62f1b # v4.2.0
       with:
         cmd: install
     - name: Lint
-      uses: borales/actions-yarn@v4
+      uses: borales/actions-yarn@97ba8bebfe5b549bb7999261698a52a81fd62f1b # v4.2.0
       with:
         cmd: lint
     - name: Unit tests
-      uses: borales/actions-yarn@v4
+      uses: borales/actions-yarn@97ba8bebfe5b549bb7999261698a52a81fd62f1b # v4.2.0
       with:
         cmd: test
 
-  # The deploy builds the page previews but does not stop when that build
-  # fails (the previews are extra), so a broken build is caught here.
+  # The page previews (storybook/README.md): real pages with made-up data,
+  # built by the same script everywhere. On every push this job is the
+  # check that they still build, that every link in them stays inside the
+  # previews and that nothing in them looks like real data (prerender.ts
+  # fails the build otherwise, and a second look follows it). On main it
+  # also hands the build to the publish job below.
   previews:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      handed-over: ${{ steps.hand-over.outcome }}
     steps:
-    - uses: actions/checkout@v3
-    - uses: actions/setup-node@v3
+    - uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3.7.0
+    - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
       with:
         # Not 22 like the tests: the pages are rendered by running the app's
         # code with tsx, as `yarn start` does, and on Node 22 that cannot
@@ -36,7 +50,7 @@ jobs:
         node-version: 24
         cache: 'yarn'
     - name: Install
-      uses: borales/actions-yarn@v4
+      uses: borales/actions-yarn@97ba8bebfe5b549bb7999261698a52a81fd62f1b # v4.2.0
       with:
         cmd: install
     - name: Build the page previews
@@ -55,6 +69,108 @@ jobs:
         console.log(`${stories.length} stories, ${without.length} without a page (missing or empty)`);
         process.exit(stories.length > 0 && without.length === 0 ? 0 : 1);
         '
+    - name: Nothing in the build looks like real data
+      # The site is public. prerender.ts has checked the folder in the build
+      # (storybook/checks.ts); this is a second look at every file in it,
+      # with other code. What it looks for is written at the top of the
+      # script.
+      run: bash scripts/check-previews-public.sh storybook/storybook-static
+    # From here on nothing may fail or hang the job: Heroku deploys a commit
+    # on main only when every check on it has passed, and whether the
+    # previews get published must never decide whether the app is deployed.
+    # A step that fails is noted by the publish job's last step instead.
+    - name: Hand the build to the publish job
+      id: hand-over
+      if: github.ref == 'refs/heads/main'
+      continue-on-error: true
+      timeout-minutes: 10
+      uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+      with:
+        path: storybook/storybook-static
+
+  # Publishes the build above to GitHub Pages, on main only:
+  # https://duyhai.github.io/MeetupDiscordBot/ (public, made-up data only).
+  # Its own job, so only it may write to Pages.
+  #
+  # This job is a check on the commit like any other, and Heroku waits for
+  # every check before it deploys. So it must always end, and end green:
+  # every step has a time limit and may fail without failing the job, and
+  # the last step says in a warning what did not work. A publish that
+  # failed is therefore quiet: look for the warning on the run's summary
+  # page, or at the "Built <date> from <commit>" line on the published
+  # pages (storybook/README.md).
+  publish-previews:
+    if: github.ref == 'refs/heads/main'
+    needs: previews
+    runs-on: ubuntu-latest
+    # More than the steps' limits together, so it is the steps that stop.
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    # One publish at a time; a newer one waits for the one in progress
+    # (which ends within the limit above).
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+    - name: GitHub Pages must be on, with GitHub Actions as its source
+      id: pages-on
+      continue-on-error: true
+      timeout-minutes: 5
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        how="Turn it on by hand: repository Settings > Pages > Build and deployment > Source: GitHub Actions. Then re-run this job. The app, its tests and its deploy are not affected."
+        if ! source=$(gh api "repos/${GITHUB_REPOSITORY}/pages" --jq .build_type 2>/dev/null); then
+          echo "GitHub Pages is off for this repository: the page previews were built but cannot be published. $how"
+          exit 1
+        fi
+        if [ "$source" != "workflow" ]; then
+          echo "GitHub Pages does not publish from GitHub Actions: its source is '$source'. $how"
+          exit 1
+        fi
+        echo "GitHub Pages is on and publishes from GitHub Actions."
+    - name: Set up Pages
+      id: configure
+      if: steps.pages-on.outcome == 'success' && needs.previews.outputs.handed-over == 'success'
+      continue-on-error: true
+      timeout-minutes: 5
+      uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+    - name: Publish
+      id: deploy
+      if: steps.configure.outcome == 'success'
+      continue-on-error: true
+      timeout-minutes: 12
+      uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+    - name: Say what was not published
+      # Always, and never failing: the only trace of a publish that did not
+      # happen.
+      if: always()
+      continue-on-error: true
+      timeout-minutes: 2
+      env:
+        HANDED_OVER: ${{ needs.previews.outputs.handed-over }}
+        PAGES_ON: ${{ steps.pages-on.outcome }}
+        CONFIGURE: ${{ steps.configure.outcome }}
+        DEPLOY: ${{ steps.deploy.outcome }}
+      run: |
+        failed=""
+        [ "$HANDED_OVER" = "success" ] || failed="the build was not handed over by the previews job ($HANDED_OVER)"
+        [ -n "$failed" ] || [ "$PAGES_ON" = "success" ] || failed="GitHub Pages is off, or its source is not GitHub Actions: repository Settings > Pages > Build and deployment > Source: GitHub Actions ($PAGES_ON)"
+        [ -n "$failed" ] || [ "$CONFIGURE" = "success" ] || failed="the Set up Pages step did not finish ($CONFIGURE)"
+        [ -n "$failed" ] || [ "$DEPLOY" = "success" ] || failed="the Publish step did not finish ($DEPLOY)"
+        if [ -n "$failed" ]; then
+          echo "::warning title=The page previews were NOT published::$failed. The published site still shows the last copy that worked (its pages say when it was built). The app, its tests and its deploy are not affected. Re-run this job to try again."
+          echo "Not published: $failed." >> "$GITHUB_STEP_SUMMARY"
+        else
+          echo "The page previews were published."
+          echo "Page previews published." >> "$GITHUB_STEP_SUMMARY"
+        fi
 
   integration:
     runs-on: ubuntu-latest
@@ -80,17 +196,17 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
-    - uses: actions/checkout@v3
-    - uses: actions/setup-node@v3
+    - uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3.7.0
+    - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
       with:
         node-version: 22
         cache: 'yarn'
     - name: Install
-      uses: borales/actions-yarn@v4
+      uses: borales/actions-yarn@97ba8bebfe5b549bb7999261698a52a81fd62f1b # v4.2.0
       with:
         cmd: install
     - name: Integration tests
-      uses: borales/actions-yarn@v4
+      uses: borales/actions-yarn@97ba8bebfe5b549bb7999261698a52a81fd62f1b # v4.2.0
       with:
         cmd: test:integration
       env:

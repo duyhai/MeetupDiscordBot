@@ -991,6 +991,20 @@ export function siteStyleUrl(hash: string): SafeUrl {
   return mintUrl(`/assets/site.${hash}.css`);
 }
 
+/**
+ * Where the page previews are: a public GitHub Pages site built from
+ * storybook/ on every push to main (storybook/README.md). Real pages with
+ * made-up data; nothing of it runs on this site. `panel=false` opens
+ * Storybook without its empty add-on panel under the page.
+ */
+export const PAGE_PREVIEWS_URL =
+  'https://duyhai.github.io/MeetupDiscordBot/?panel=false';
+
+/** The one fixed address above, with no data in it. Minted here, as every SafeUrl is. */
+export function pagePreviewsUrl(): SafeUrl {
+  return mintUrl(PAGE_PREVIEWS_URL);
+}
+
 /** A '.' or '..' segment, literal or percent-encoded (browsers decode %2e). */
 const DOT_SEGMENT = /\/(?:\.|%2e){1,2}(?=\/|\?|$)/i;
 
