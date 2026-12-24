@@ -16,7 +16,7 @@ import { SIGNIN_FOOTER } from '../ui/signinFooter.js';
 import { THEME_SCRIPT } from '../theme.js';
 import { CALENDAR_VIEW_SCRIPT } from './hostScripts.js';
 import { HOST_BASE, HostRole } from './hostSession.js';
-import { isMoneyAddress, isPayPath, safeReturnPath } from './returnTo.js';
+import { isPayPath, safeReturnPath } from './returnTo.js';
 
 /** The host site's pages, in order. Links and labels are fixed. */
 export const HOST_NAV_ITEMS = [
@@ -269,10 +269,11 @@ export function hostLoginPage(
   // From a pay link: someone paying for an event, who may never have
   // hosted and is known by their Meetup account only.
   const paying = safeNext !== undefined && isPayPath(safeNext);
-  // Never the dumpling when the sign-in is for an address about money.
-  const money = safeNext !== undefined && isMoneyAddress(safeNext);
+  // Every sign-in page has its dumpling, the one from a pay link too
+  // (Hai's call, D39 and D66): it points at the button there.
   const words = paying
     ? {
+        pose: 'point' as const,
         heading: 'Sign in to see how to pay',
         lede: 'Sign in with Meetup to see how to pay for this event.',
         small: html`<strong
@@ -281,6 +282,7 @@ export function hostLoginPage(
           We ask so that only people going to the event see the payment details.`,
       }
     : {
+        pose: 'hello' as const,
         heading: 'Welcome back',
         lede: 'For members who have hosted with us, and for linked members to see their 1.5 Gen Wrapped.',
         small: html`We use your Meetup account, the one you RSVP with. Hosts can
@@ -292,7 +294,7 @@ export function hostLoginPage(
     nonce,
     centered: true,
     body: html`<div class="card signin-card">
-      ${money ? '' : dumpling('hello')}
+      ${dumpling(words.pose)}
       <h1>${words.heading}</h1>
       <p class="lede">${words.lede}</p>
       ${notice ? html`<p class="note">${notice}</p>` : ''}

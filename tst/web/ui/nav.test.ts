@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { localUrl } from '../../../src/web/html.js';
+import {
+  PAGE_PREVIEWS_URL,
+  localUrl,
+  pagePreviewsUrl,
+} from '../../../src/web/html.js';
 import { accordionNav } from '../../../src/web/ui/nav.js';
 
 const link = (key: string, label: string) => ({
@@ -91,5 +95,31 @@ describe('accordionNav', () => {
     expect(css).not.toContain(':has(details[open])');
     // Without scripting the open group takes its own row, links in place.
     expect(css).toContain('nav.site details[open]{flex-basis:100%}');
+  });
+});
+
+describe('accordionNav: a link to another site', () => {
+  it('opens in a new tab with no opener or referrer, and is never the current page', () => {
+    const out = accordionNav({
+      label: 'Pages',
+      entries: [
+        {
+          group: 'More',
+          links: [
+            {
+              key: 'out',
+              href: pagePreviewsUrl(),
+              label: 'Elsewhere',
+              external: true,
+            },
+          ],
+        },
+      ],
+      current: 'out',
+    }).value;
+    expect(out).toContain(
+      `<a href="${PAGE_PREVIEWS_URL}" rel="noopener noreferrer" target="_blank">Elsewhere</a>`,
+    );
+    expect(out).not.toContain('aria-current');
   });
 });

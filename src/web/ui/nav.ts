@@ -5,6 +5,8 @@ export interface NavLink<K extends string = string> {
   key: K;
   href: SafeUrl;
   label: string;
+  /** Another site: opens in a new tab, and is never the current page. */
+  external?: boolean;
 }
 
 /** A named group of pages: one accordion section. */
@@ -20,6 +22,10 @@ const isGroup = <K extends string>(e: NavEntry<K>): e is NavGroup<K> =>
 
 function link<K extends string>(l: NavLink<K>, current: K | undefined) {
   // aria-current is a literal, on the item the caller named.
+  if (l.external) {
+    // prettier-ignore
+    return html`<a href="${l.href}" rel="noopener noreferrer" target="_blank">${l.label}</a>`;
+  }
   // prettier-ignore
   return l.key === current
     ? html`<a href="${l.href}" aria-current="page">${l.label}</a>`
