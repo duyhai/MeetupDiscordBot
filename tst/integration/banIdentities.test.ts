@@ -16,6 +16,7 @@ import {
   ensureBanSchema,
   PostgresBanRepository,
 } from '../../src/lib/repositories/postgresBanRepository.js';
+import { MEMBER_LOCK_CLASS } from '../../src/lib/repositories/dashboardPool.js';
 import { useIsolatedSchema } from './isolatedSchema.js';
 
 // Requires DATABASE_URL against a throwaway Postgres; skipped otherwise.
@@ -431,12 +432,69 @@ const DISCORD = '111111111111111111';
     expect((await repo.identitiesOf([ban.id])).get(ban.id)).toHaveLength(1);
   });
 
-  it('activeMemberIds (sign-up, suspensions, co-hosting) still knows the main id only', async () => {
+  // Until now only the main id counted: the other accounts were added for the
+  // ban watch alone. A banned person could then volunteer, or be suspended,
+  // with a second account staff had already written on the ban.
+  it('activeMemberIds (suspensions, co-hosting, the workspace) knows every Meetup account written on an active ban', async () => {
     const ban = await recordTestBan({ memberId: '1001', memberName: 'Test' });
     await repo.addIdentity(ban.id, 'meetup', '1002', STAFF);
-    expect(await repo.activeMemberIds(['1001', '1002'])).toEqual(
-      new Set(['1001']),
+    expect(await repo.activeMemberIds(['1001', '1002', '1003'])).toEqual(
+      new Set(['1001', '1002']),
     );
+    // Asked for the second account alone, it answers with that account.
+    expect(await repo.activeMemberIds(['1002'])).toEqual(new Set(['1002']));
+  });
+
+  it('activeMemberIds never counts a name or a Discord id, only Meetup accounts', async () => {
+    const ban = await recordTestBan({ memberId: '1001', memberName: '1005' });
+    // Digits on purpose: a value that looks like a Meetup id is still a name.
+    await repo.addIdentity(ban.id, 'name', '1004', STAFF);
+    await repo.addIdentity(ban.id, 'discord', DISCORD, STAFF);
+    expect(await repo.activeMemberIds(['1004', '1005', DISCORD])).toEqual(
+      new Set(),
+    );
+  });
+
+  it('activeMemberIds forgets an account that was removed, and those of a lifted ban', async () => {
+    const ban = await recordTestBan({ memberId: '1001', memberName: 'Test' });
+    const added = await repo.addIdentity(ban.id, 'meetup', '1002', STAFF);
+    await repo.addIdentity(ban.id, 'meetup', '1003', STAFF);
+    if (!added.ok) throw new Error('not added');
+    await repo.removeIdentity(ban.id, added.identity.id);
+    expect(await repo.activeMemberIds(['1002', '1003'])).toEqual(
+      new Set(['1003']),
+    );
+    await repo.lift(ban.id, STAFF, 'test lift');
+    expect(await repo.activeMemberIds(['1001', '1003'])).toEqual(new Set());
+  });
+
+  it('adding a Meetup account waits for that member, as recording a ban does', async () => {
+    const ban = await recordTestBan({ memberId: '1001', memberName: 'Test' });
+    const holder = await pool.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query(
+        "SELECT pg_advisory_xact_lock($1, hashtext('suspension:' || $2))",
+        [MEMBER_LOCK_CLASS, '1002'],
+      );
+      let added = false;
+      const adding = repo
+        .addIdentity(ban.id, 'meetup', '1002', STAFF)
+        .then((outcome) => {
+          added = true;
+          return outcome;
+        });
+      // A name has no member to wait for.
+      expect(
+        (await repo.addIdentity(ban.id, 'name', 'T. Person', STAFF)).ok,
+      ).toBe(true);
+      expect(added).toBe(false);
+      await holder.query('COMMIT');
+      expect((await adding).ok).toBe(true);
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      holder.release();
+    }
   });
 
   it('identitiesOf reads a page of 50 bans in one query', async () => {

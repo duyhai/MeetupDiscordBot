@@ -37,6 +37,7 @@ import {
   isCertainReason,
   isDiscordSource,
 } from '../bans/types.js';
+import { ACTIVE_BANNED_SQL } from './bannedAccounts.js';
 import {
   DASHBOARD_LOCK_CLASS,
   dashboardPool,
@@ -861,7 +862,8 @@ export class PostgresBanRepository {
   }
 
   /**
-   * Which of these Meetup ids have an active ban. Only digit ids count; they
+   * Which of these Meetup ids have an active ban, as its main account or as
+   * another one written on it (bannedAccounts.ts). Only digit ids count; they
    * are read MAX_ACTIVE_LOOKUP distinct ids per query, one query at a time,
    * and none left runs no query (PR review M7: a month with more members
    * than one chunk must not lose its ban status).
@@ -872,8 +874,7 @@ export class PostgresBanRepository {
     for (let i = 0; i < ids.length; i += MAX_ACTIVE_LOOKUP) {
       // eslint-disable-next-line no-await-in-loop -- one chunk at a time on a small pool
       const result = await this.pool.query<{ member_id: string }>(
-        `SELECT member_id FROM member_bans
-          WHERE lifted_at IS NULL AND member_id = ANY($1::text[])`,
+        ACTIVE_BANNED_SQL,
         [ids.slice(i, i + MAX_ACTIVE_LOOKUP)],
       );
       for (const r of result.rows) {
@@ -903,6 +904,14 @@ export class PostgresBanRepository {
       this.pool,
       'ban identity transaction',
       async (client) => {
+        if (kind === 'meetup') {
+          // As recording a ban does, and before the ban's row: a suspension
+          // being recorded for this account is seen, or sees this.
+          await client.query(
+            "SELECT pg_advisory_xact_lock($1, hashtext('suspension:' || $2))",
+            [MEMBER_LOCK_CLASS, value],
+          );
+        }
         const reason = await refusalOf(client, banId, kind, value, true);
         if (reason !== undefined) {
           return { ok: false, reason } as const;

@@ -3,6 +3,7 @@ import { Logger } from 'tslog';
 
 import { recommendedSuspensionDays } from '../helpers/noShowReport.js';
 import { linkWindow } from '../workspace/months.js';
+import { ACTIVE_BANNED_MAIN_SQL, ACTIVE_BANNED_SQL } from './bannedAccounts.js';
 import {
   DASHBOARD_LOCK_CLASS,
   DASHBOARD_LOCK_TIMEOUT_MS,
@@ -189,14 +190,12 @@ export const MEMBER_LOCK_KEYS_SQL = `SELECT DISTINCT hashtext('suspension:' || m
 export const INSERT_MANY_LOCK_TIMEOUT_SQL = `SET LOCAL lock_timeout = '${DASHBOARD_LOCK_TIMEOUT_MS}ms'`;
 
 /**
- * Whether member_bans exists where an unqualified name resolves: a database
- * whose dashboard never ran has no bans, and the command must still work.
+ * Whether the ban tables exist where an unqualified name resolves: a
+ * database whose dashboard never ran has no bans, and the command must still
+ * work. One from before other accounts were kept has only the first.
  */
-export const BANS_TABLE_PRESENT_SQL = `SELECT to_regclass('member_bans') IS NOT NULL AS present`;
-
-/** The batch's members with an active (unlifted) ban; a lifted ban does not block. */
-export const ACTIVE_BANNED_SQL = `SELECT DISTINCT member_id FROM member_bans
-  WHERE lifted_at IS NULL AND member_id = ANY($1::text[]) ORDER BY member_id`;
+export const BAN_TABLES_PRESENT_SQL = `SELECT to_regclass('member_bans') IS NOT NULL AS bans,
+  to_regclass('member_ban_identities') IS NOT NULL AS accounts`;
 
 /**
  * The member's earliest live record sharing a day with $2 (UTC midnight)
@@ -528,15 +527,18 @@ export class PostgresSuspensionRepository implements SuspensionRepository {
           k,
         ]);
       }
-      const present = await client.query<{ present: boolean }>(
-        BANS_TABLE_PRESENT_SQL,
+      const present = await client.query<{ bans: boolean; accounts: boolean }>(
+        BAN_TABLES_PRESENT_SQL,
       );
       const banned =
-        present.rows[0]?.present === true
+        present.rows[0]?.bans === true
           ? (
-              await client.query<{ member_id: string }>(ACTIVE_BANNED_SQL, [
-                memberIds,
-              ])
+              await client.query<{ member_id: string }>(
+                present.rows[0].accounts
+                  ? ACTIVE_BANNED_SQL
+                  : ACTIVE_BANNED_MAIN_SQL,
+                [memberIds],
+              )
             ).rows.map((r) => r.member_id)
           : [];
       const refused = new Set(banned);
