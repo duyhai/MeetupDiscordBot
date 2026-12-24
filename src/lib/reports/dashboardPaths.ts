@@ -60,8 +60,6 @@ export const DASHBOARD_PATHS = {
   features: '/features',
   featureTesters: '/features/testers',
   featureFlag: '/features/:key',
-  /** The built page previews, Leadership only (src/web/routes/storybook.ts). */
-  storybook: '/storybook',
 } as const;
 
 export type DashboardPathTemplate =

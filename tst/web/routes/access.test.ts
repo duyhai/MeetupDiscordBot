@@ -106,10 +106,6 @@ const UNSAFE = ROUTES.filter((r) => r.method !== 'get' && r.method !== 'head');
 /** Statuses other than 200 that a signed-in, allowed GET is expected to answer. */
 const EXPECTED_ALLOWED: Record<string, number> = {
   'GET /organizer-login/complete': 400,
-  // Sent on to the address with the slash; the page previews are not built
-  // in this harness, so a file is the plain 404.
-  'GET /storybook': 302,
-  'GET /storybook/*file': 404,
 };
 
 /**

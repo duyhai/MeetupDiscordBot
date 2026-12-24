@@ -7,6 +7,7 @@ import {
   protectedRouteList,
 } from '../../../src/web/dashboardRouter.js';
 import { WorkspaceStatus } from '../../../src/lib/workspace/types.js';
+import { PAGE_PREVIEWS_URL } from '../../../src/web/html.js';
 import { NavKey, navKeyFor } from '../../../src/web/pages.js';
 import { registerAllProtectedRoutes } from '../../../src/web/routes/dashboardPages.js';
 import { statusBadge } from '../../../src/web/routes/workspace.js';
@@ -27,7 +28,8 @@ import {
   seedRow,
 } from './pageFakes.js';
 
-const PREVIEWS = '/dashboard/storybook/?panel=false';
+/** Another site (GitHub Pages): in the nav for leadership, never asked of this one. */
+const PREVIEWS = PAGE_PREVIEWS_URL;
 
 afterEach(closeServers);
 
@@ -195,8 +197,8 @@ describe('page shell', () => {
       ['/dashboard/settings', 'General'],
       ['/dashboard/sessions', 'Sessions'],
       ['/dashboard/features', 'Features'],
-      // Leadership only, like New hosts (storybook.test.ts has the rule).
-      ['/dashboard/storybook/?panel=false', 'Page previews (Storybook)'],
+      // Leadership only, like New hosts (pagePreviewsLink.test.ts has the rule).
+      [PREVIEWS, 'Page previews (Storybook)'],
     ]);
   });
 
@@ -234,17 +236,15 @@ describe('page shell', () => {
         '/dashboard/top-hosts',
         // Features joined Settings on 2026-12-22.
         '/dashboard/features',
-        // The page previews joined Settings on 2026-12-23, leadership only.
+        // The page previews joined Settings on 2026-12-23, leadership only;
+        // since the same day they are a link to their public site.
         PREVIEWS,
       ].sort(),
     );
-    // Each one answers. The previews are files built at deploy time, which
-    // this harness does not have: the plain 404 (storybook.test.ts).
-    for (const path of paths) {
+    // Each one of ours answers; the previews are on another site.
+    for (const path of paths.filter((p) => p !== PREVIEWS)) {
       // eslint-disable-next-line no-await-in-loop -- one page at a time
-      expect((await get(path)).status, path).toBe(
-        path === PREVIEWS ? 404 : 200,
-      );
+      expect((await get(path)).status, path).toBe(200);
     }
   });
 
