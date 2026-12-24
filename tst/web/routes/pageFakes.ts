@@ -14,7 +14,7 @@ import type {
 
 import { ChecklistKey } from '../../../src/lib/hosts/reviewChecklist.js';
 
-import { BanRow, BanState } from '../../../src/lib/bans/types.js';
+import { BanIdentity, BanRow, BanState } from '../../../src/lib/bans/types.js';
 import { OAuthStateRecord } from '../../../src/lib/client/oauth/state.js';
 import {
   Period,
@@ -526,11 +526,13 @@ export function banRow(overrides: Partial<BanRow> = {}): BanRow {
 
 /**
  * An in-memory BanPageReader: rows per state, sliced by offset/limit like
- * the repository; `photos` maps a ban id to its bytes.
+ * the repository; `photos` maps a ban id to its bytes; `identities` are the
+ * other accounts and names, each on its banId.
  */
 export function fakeBans(
   rows: Partial<Record<BanState, BanRow[]>> = {},
   photos: Record<number, Buffer> = {},
+  identities: BanIdentity[] = [],
 ) {
   const tab = (state: BanState) => rows[state] ?? [];
   return {
@@ -560,7 +562,34 @@ export function fakeBans(
             .filter((id) => memberIds.includes(id)),
         ),
     ),
+    identitiesOf: vi.fn(
+      async (banIds: number[]): Promise<Map<number, BanIdentity[]>> => {
+        const byBan = new Map<number, BanIdentity[]>();
+        identities
+          .filter((i) => banIds.includes(i.banId))
+          .forEach((i) =>
+            byBan.set(i.banId, [...(byBan.get(i.banId) ?? []), i]),
+          );
+        return byBan;
+      },
+    ),
   } satisfies BanPageReader;
+}
+
+let banIdentityIds = 0;
+
+/** One added account or name: a Meetup id added by DISCORD_SUBJECT unless overridden. */
+export function banIdentity(overrides: Partial<BanIdentity> = {}): BanIdentity {
+  banIdentityIds += 1;
+  return {
+    id: banIdentityIds,
+    banId: 1,
+    kind: 'meetup',
+    value: '1044',
+    addedBy: DISCORD_SUBJECT,
+    createdAt: new Date('2026-09-20T17:00:00Z'),
+    ...overrides,
+  };
 }
 
 let changeIds = 0;
@@ -818,6 +847,16 @@ export function fakeBanActions() {
     uploadPhoto: vi.fn(async (_input: unknown) => ({
       code: 'photo-saved' as const,
     })),
+    addIdentity: vi.fn(
+      async (_input: unknown): ReturnType<BanActions['addIdentity']> => ({
+        code: 'identity-added',
+      }),
+    ),
+    removeIdentity: vi.fn(
+      async (_input: unknown): ReturnType<BanActions['removeIdentity']> => ({
+        code: 'identity-removed',
+      }),
+    ),
   } satisfies BanActions;
 }
 
