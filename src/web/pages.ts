@@ -377,6 +377,8 @@ padding:var(--s2) var(--s4);font:inherit;font-weight:600;line-height:1.25;text-a
 color:var(--btn-fg);background:var(--btn);border:1px solid var(--btn);border-radius:var(--radius-ctl);cursor:pointer;
 transition:transform 150ms ease,background-color 150ms ease}
 button:hover,.button:hover{color:var(--btn-fg);background:var(--btn-hover);border-color:var(--btn-hover)}
+/* On paper: browsers leave the fill out, so the text must not count on it. Before .ghost and the rest, which keep theirs. */
+@media print{button,.button,button:hover,.button:hover{color:#000;background:#fff;border-color:#000}}
 button:active,.button:active{transform:scale(.97)}
 button:disabled{opacity:.6;cursor:not-allowed;transform:none}
 .ghost,.secondary,.danger{color:var(--accent);background:transparent;border-color:var(--line)}
@@ -662,11 +664,16 @@ table.leaderboard td.c-st .marks>i{color:var(--fg)}
 table.leaderboard td.c-st .best{display:block;margin-top:3px;font-size:var(--t-sm);color:var(--muted)}
 table.leaderboard td.c-st .none{font-size:var(--t-sm);color:var(--muted)}}
 /* A tablet: the columns keep set widths, so a long name wraps inside its own cell and never squeezes the streaks
-   into more lines (rows arriving a batch at a time then stay near the height of the bars that stood in for them). */
+   into more lines (rows arriving a batch at a time then stay near the height of the bars that stood in for them).
+   The widths grow with the text only up to a share of the screen: with text twice as large they would leave the
+   name no room at all. What no longer fits then wraps in its own column.
+   The streaks heading's smaller right padding keeps it on one line in Potluck. */
 @media (min-width:640px) and (max-width:1023.98px){table.leaderboard:not(.award-board){table-layout:fixed;width:100%}
-table.leaderboard:not(.award-board) th:nth-child(1){width:4rem}
-table.leaderboard:not(.award-board) th:nth-child(3){width:12rem}
-table.leaderboard:not(.award-board) th:nth-child(4){width:5rem}
+table.leaderboard:not(.award-board) th:nth-child(1){width:min(4rem,15vw)}
+table.leaderboard:not(.award-board) th:nth-child(3){width:min(12rem,45vw - 96px);white-space:normal;padding-right:var(--s1)}
+table.leaderboard:not(.award-board) th:nth-child(4){width:min(5rem,18vw)}
+/* The flame and the gem may use the cell's own padding before the gem takes a second line. */
+table.leaderboard:not(.award-board) td.c-st .marks{flex-wrap:wrap;margin-right:calc(-1*var(--s3))}
 table.leaderboard:not(.award-board) td.c-host{overflow-wrap:anywhere}}
 /* With room, the best ever stays on its one line; a tablet lets it wrap, so the name keeps some width. */
 @media (min-width:1024px){table.leaderboard td.c-st .best{white-space:nowrap}}
@@ -1216,6 +1223,9 @@ background:var(--attn)}
 .ev .ev-cover{flex:none;width:176px;height:99px;border:1px solid var(--line);border-radius:var(--radius-ctl);
 overflow:hidden;padding:0 var(--s2);color:var(--muted);font-size:.75rem;text-align:center}
 .ev img.ev-cover{padding:0}
+/* With large text the words can need more lines than the box beside the text has: it grows, and a photo's never does.
+   No aspect ratio, which would hold the height, and no stretching to the height of the row. */
+@media (min-width:640px){.ev .tile-photo-none.ev-cover{aspect-ratio:auto;height:auto;min-height:99px;align-self:flex-start}}
 .ev-when{margin:0 0 2px;color:var(--muted);font-size:var(--t-sm);font-weight:600}
 .ev-main{flex:1;min-width:0}
 .ev-main h3{margin:0 0 var(--s1);font-size:var(--t-lg)}

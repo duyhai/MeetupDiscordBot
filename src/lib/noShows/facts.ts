@@ -1,0 +1,149 @@
+/**
+ * What our own side says about no-shows, for the staff numbers. The only
+ * file through which a report reaches check-in
+ * (tst/lib/checkin/isolation.test.ts holds that).
+ *
+ * Behind the switch `no-shows-both-sources`: Off gives nothing back and reads
+ * none of our tables. A read that fails is thrown, never turned into "Off" or
+ * "no marks": a report built on it would quietly hold a smaller number.
+ */
+import Configuration from '../../configuration.js';
+import { isBuilt, isForEveryone } from '../features/flags.js';
+import { identityNameKey } from '../helpers/identity/names.js';
+import { PostgresFeatureFlagRepository } from '../repositories/postgresFeatureFlagRepository.js';
+import { PostgresIdentityRepository } from '../repositories/postgresIdentityRepository.js';
+import {
+  PostgresNoShowSourcesRepository,
+  SeenSide,
+} from '../repositories/postgresNoShowSourcesRepository.js';
+import { Period, periodOf, previousPeriod } from '../reports/period.js';
+import { WORKSPACE_FIRST_PERIOD } from '../workspace/months.js';
+import { LateDrop, NoShowDecision, SiteMark } from './merge.js';
+
+const SWITCH = 'no-shows-both-sources';
+
+interface OurSide {
+  marks: (SiteMark & { markedAt: Date })[];
+  /** Always empty for now: nothing counts one before a host can forgive it. */
+  lateDrops: LateDrop[];
+  decisions: NoShowDecision[];
+}
+
+export interface NoShowSiteFacts {
+  /**
+   * When the switch was first turned on. Marks count only for events that
+   * start after it, so nothing marked while trying check-in out ever does.
+   */
+  since: Date;
+  /** Our side of these events, and what to compare later. */
+  forEvents(eventIds: readonly string[]): Promise<OurSide & { seen: SeenSide }>;
+  /** Our side of these members, at any event. */
+  forMembers(memberIds: readonly string[]): Promise<OurSide>;
+  /** Names as last seen in the group; someone never seen is absent. */
+  storedNames(memberIds: readonly string[]): Promise<Map<string, string>>;
+}
+
+export interface NoShowFactsDeps {
+  flags(): Promise<Pick<PostgresFeatureFlagRepository, 'get' | 'firstOnAt'>>;
+  sources(): Promise<
+    Pick<
+      PostgresNoShowSourcesRepository,
+      'forEvents' | 'forMembers' | 'monthsDecidedSince' | 'marksChangedSince'
+    >
+  >;
+  names(): Promise<Pick<PostgresIdentityRepository, 'listIdentityNames'>>;
+}
+
+const production: NoShowFactsDeps = {
+  flags: () => PostgresFeatureFlagRepository.instance(),
+  sources: () => PostgresNoShowSourcesRepository.instance(),
+  names: () => PostgresIdentityRepository.instance(),
+};
+
+/**
+ * On only at the last stage: a report is the same for everyone who reads it,
+ * so "for some people" has no meaning here. And never while check-in is Off.
+ */
+async function switchedOn(deps: NoShowFactsDeps): Promise<boolean> {
+  if (!isBuilt(SWITCH)) {
+    return false;
+  }
+  const flags = await deps.flags();
+  return (
+    isForEveryone(SWITCH, await flags.get(SWITCH)) &&
+    isBuilt('check-in') &&
+    (await flags.get('check-in')).stage !== 'off'
+  );
+}
+
+/** Our side, or undefined while the switch is off. Rejects when that cannot be read. */
+export async function openNoShowSiteFacts(
+  deps: NoShowFactsDeps = production,
+): Promise<NoShowSiteFacts | undefined> {
+  if (!(await switchedOn(deps))) {
+    return undefined;
+  }
+  const since = await (await deps.flags()).firstOnAt(SWITCH);
+  if (since === null) {
+    throw new Error('The no-show switch is on but never was turned on');
+  }
+  const sources = await deps.sources();
+  return {
+    since,
+    forEvents: async (eventIds) => ({
+      ...(await sources.forEvents(eventIds)),
+      lateDrops: [],
+    }),
+    forMembers: async (memberIds) => ({
+      ...(await sources.forMembers(memberIds)),
+      lateDrops: [],
+    }),
+    storedNames: async (memberIds) => {
+      const scopeId = Configuration.meetup.groupId;
+      const names = await (
+        await deps.names()
+      ).listIdentityNames(
+        memberIds.map((subjectId) => ({
+          platform: 'meetup' as const,
+          scopeId,
+          subjectId,
+        })),
+      );
+      return new Map(
+        memberIds.flatMap((id) => {
+          const name = names.get(identityNameKey('meetup', scopeId, id));
+          return name === undefined ? [] : [[id, name] as const];
+        }),
+      );
+    },
+  };
+}
+
+/** Stored reports that something on our side has changed since. */
+export interface ChangedReports {
+  /** Months a decision has changed, newest first. */
+  decided: Period[];
+  /** Last month's marks changed after its report was built. */
+  previousMarks: boolean;
+}
+
+/** Undefined while the switch is off: then nothing on our side is in a report. */
+export async function changedNoShowReports(
+  now: Date,
+  deps: NoShowFactsDeps = production,
+): Promise<ChangedReports | undefined> {
+  if (!(await switchedOn(deps))) {
+    return undefined;
+  }
+  const sources = await deps.sources();
+  const current = periodOf(now);
+  const previous = previousPeriod(current);
+  return {
+    decided: await sources.monthsDecidedSince({
+      first: WORKSPACE_FIRST_PERIOD,
+      previous,
+      current,
+    }),
+    previousMarks: await sources.marksChangedSince(previous),
+  };
+}

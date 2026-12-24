@@ -1,9 +1,9 @@
 /**
  * Guards around host check-in, read from the source files themselves:
- *   - the no-show report and the staff no-show workspace do not know
- *     check-in exists, so check-in can never change their numbers (the
- *     numbers themselves are compared in
- *     tst/integration/checkinIsolation.test.ts);
+ *   - the no-show report and the staff no-show workspace reach check-in
+ *     through one file only, src/lib/noShows/facts.ts, which gives nothing
+ *     while the switch `no-shows-both-sources` is off (the numbers
+ *     themselves are compared in tst/integration/checkinIsolation.test.ts);
  *   - check-in does not know bans exist, so a host can never be shown
  *     anything about one;
  *   - check-in never writes to Meetup, and never posts to Discord except
@@ -39,7 +39,11 @@ const CHECKIN_FILES = [
   ),
   'src/lib/repositories/postgresCheckinRepository.ts',
 ];
+/** The one way from the staff numbers to our own marks, behind its switch. */
+const FACTS = 'src/lib/noShows/facts.ts';
+const FACTS_REPO = 'src/lib/repositories/postgresNoShowSourcesRepository.ts';
 const NUMBERS = [
+  ...filesUnder('src/lib/noShows').filter((rel) => rel !== FACTS),
   ...filesUnder('src/lib/reports'),
   ...filesUnder('src/lib/workspace'),
   'src/lib/helpers/noShowReport.ts',
@@ -162,19 +166,36 @@ describe('check-in isolation', () => {
     expect(NUMBERS.length).toBeGreaterThan(15);
   });
 
-  it('the no-show report and the staff workspace never import check-in or name its tables', () => {
+  it('the no-show report and the staff workspace never import check-in or name its tables, but for the one facts file', () => {
     for (const rel of NUMBERS) {
       const text = read(rel);
       expect(
-        importsOf(rel).filter((from) => /checkin/i.test(from)),
+        importsOf(rel).filter((from) =>
+          /checkin|NoShowSourcesRepository/i.test(from),
+        ),
         rel,
       ).toEqual([]);
       expect(
         text.match(
-          /member_photo_checks|event_checkin_[a-z]+|PostgresCheckinRepository/g,
+          /member_photo_checks|event_checkin_[a-z]+|no_show_decision[a-z_]*|PostgresCheckinRepository/g,
         ) ?? [],
         rel,
       ).toEqual([]);
+    }
+  });
+
+  it('only the facts file reads our marks for the numbers, and it asks the switch first', () => {
+    const readers = filesUnder('src').filter((rel) =>
+      importsOf(rel).some((from) => resolved(from, rel) === FACTS_REPO),
+    );
+    expect(readers).toEqual([FACTS]);
+    const text = read(FACTS);
+    // Both ways in start with the switch, before any table is touched.
+    for (const name of ['openNoShowSiteFacts', 'changedNoShowReports']) {
+      const body = text.slice(text.indexOf(`function ${name}(`));
+      const asks = body.indexOf('await switchedOn(deps)');
+      expect(asks, name).toBeGreaterThan(-1);
+      expect(body.indexOf('deps.sources()'), name).toBeGreaterThan(asks);
     }
   });
 

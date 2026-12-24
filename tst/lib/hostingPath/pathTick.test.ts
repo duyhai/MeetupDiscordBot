@@ -11,7 +11,7 @@ const LEASE = { key: 'sample-claim', ttlSec: 300 };
 // Wednesday 2026-12-23, noon Pacific.
 const NOON = new Date('2026-12-23T20:00:00Z');
 
-function setup(over: Partial<PathTickDeps> = {}) {
+function setup(over: Partial<PathTickDeps> = {}, waitMs?: number) {
   const cache = new FakeCache();
   const work = vi.fn(async (_now: Date) => 'done');
   const deps: PathTickDeps = {
@@ -20,7 +20,11 @@ function setup(over: Partial<PathTickDeps> = {}) {
     active: async () => true,
     ...over,
   };
-  return { cache, work, run: () => runPathTick(deps, LEASE, work) };
+  return {
+    cache,
+    work,
+    run: () => runPathTick(deps, { ...LEASE, waitMs }, work),
+  };
 }
 
 describe('runPathTick', () => {
@@ -76,6 +80,102 @@ describe('runPathTick', () => {
     const t = setup({ now: () => new Date(time) });
     await t.run();
     expect(t.work).toHaveBeenCalledTimes(calls);
+  });
+});
+
+describe('a lease with a time limit', () => {
+  const later = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  /** What FakeCache's own exclusive_set does. */
+  async function takeKey(
+    cache: FakeCache,
+    key: string,
+    value: string,
+    ttlSec?: number,
+  ) {
+    if (cache.values.has(key)) {
+      return false;
+    }
+    await cache.set(key, value, ttlSec);
+    return true;
+  }
+
+  /** A cache whose `step` answers only once let go. */
+  function slow(step: 'exclusive_set' | 'get') {
+    let letGo: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      letGo = resolve;
+    });
+    const t = setup({}, 20);
+    if (step === 'get') {
+      vi.spyOn(t.cache, 'get').mockImplementation(async (key) => {
+        await gate;
+        return t.cache.values.get(key);
+      });
+    } else {
+      vi.spyOn(t.cache, 'exclusive_set').mockImplementation(async (...args) => {
+        await gate;
+        return takeKey(t.cache, ...args);
+      });
+    }
+    return { ...t, letGo };
+  }
+
+  it('fails when the lease is not answered in time, and gives a late one back', async () => {
+    const t = slow('exclusive_set');
+    const remove = vi.spyOn(t.cache, 'remove');
+    await expect(t.run()).rejects.toThrow('took over 20 ms');
+    t.letGo();
+    await later(5);
+    expect(remove).toHaveBeenCalledWith(LEASE.key);
+    expect(t.cache.values.size).toBe(0);
+    expect(t.work).not.toHaveBeenCalled();
+  });
+
+  it('a late no leaves the lease of the process that has it', async () => {
+    const t = slow('exclusive_set');
+    await expect(t.run()).rejects.toThrow('took over');
+    await t.cache.set(LEASE.key, 'someone-else');
+    t.letGo();
+    await later(5);
+    expect(t.cache.values.get(LEASE.key)).toBe('someone-else');
+    expect(t.work).not.toHaveBeenCalled();
+  });
+
+  it('never asks for the lease when the connection itself comes too late', async () => {
+    let connect: (cache: FakeCache) => void = () => undefined;
+    const t = setup(
+      {
+        cache: () =>
+          new Promise((resolve) => {
+            connect = resolve;
+          }),
+      },
+      20,
+    );
+    await expect(t.run()).rejects.toThrow('took over');
+    const ask = vi.spyOn(t.cache, 'exclusive_set');
+    connect(t.cache);
+    await later(5);
+    expect(ask).not.toHaveBeenCalled();
+    expect(t.work).not.toHaveBeenCalled();
+  });
+
+  it('done work counts when giving the lease back takes too long', async () => {
+    const t = slow('get');
+    expect(await t.run()).toBe('done');
+    t.letGo();
+    await later(5);
+    expect(t.cache.values.size).toBe(0);
+  });
+
+  it('without a limit it waits, as before', async () => {
+    const t = setup();
+    vi.spyOn(t.cache, 'exclusive_set').mockImplementation(async (...args) => {
+      await later(40);
+      return takeKey(t.cache, ...args);
+    });
+    expect(await t.run()).toBe('done');
   });
 });
 

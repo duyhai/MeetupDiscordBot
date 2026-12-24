@@ -2,8 +2,10 @@ import {
   IDENTITY_DIGEST_UTC_HOUR,
   shouldRunIdentityDigestNow,
 } from '../helpers/identity/digest.js';
+import type { ChangedReports } from '../noShows/facts.js';
 import {
   Period,
+  comparePeriods,
   periodEnd,
   periodKey,
   periodOf,
@@ -62,30 +64,46 @@ export const snapshotKey = (reportType: ReportType, period: Period): string =>
 export interface DueItem {
   kind: 'month';
   period: Period;
-  reason: 'previous-daily' | 'previous-catch-up' | 'current';
+  reason:
+    | 'previous-daily'
+    | 'previous-catch-up'
+    | 'previous-marks'
+    | 'current'
+    | 'decision';
 }
 
 export interface DuePlanInput {
   now: Date;
   /** builtAt of the CURRENT snapshot, keyed by snapshotKey; absent when none. */
   builtAt: ReadonlyMap<string, Date>;
+  /** What our own side changed since the reports were built; absent while it is in none of them. */
+  changed?: ChangedReports;
 }
 
 /**
  * What is due now, in order: previous month, current month. (The daily link
  * progress count stopped with its Trends chart, 2026-11-18.)
  *
- * - Nothing in the quiet hour or before 16:00 UTC.
+ * - Nothing in the quiet hour, and before 16:00 UTC only what a leadership
+ *   decision changed (below).
  * - Current month (Pacific): either type missing or built before today's
  *   16:00 UTC, so once per UTC day.
  * - Previous month: never on the 1st (a day of grace for late attendance).
  *   On days 2–7 it is rebuilt daily like the current month; on any later day
  *   it catches up when either type has no build made after the month ended
- *   (bot down on the 2nd–7th, or first deploy mid-month).
+ *   (bot down on the 2nd–7th, or first deploy mid-month), and it is rebuilt
+ *   once a day when its check-in marks changed after its build: a mark can be
+ *   changed for 7 days, so past the last daily build.
+ * - A month a leadership decision about a no-show changed: at the next look,
+ *   whatever the hour.
  * - No month from 17:45 UTC (canStartMonthBuild).
  */
-export function planDueWork({ now, builtAt }: DuePlanInput): DueItem[] {
-  if (isQuietHour(now) || now.getUTCHours() < BUILD_UTC_HOUR) {
+export function planDueWork({
+  now,
+  builtAt,
+  changed,
+}: DuePlanInput): DueItem[] {
+  if (!canStartMonthBuild(now)) {
     return [];
   }
   const due = dueTimeToday(now);
@@ -100,8 +118,8 @@ export function planDueWork({ now, builtAt }: DuePlanInput): DueItem[] {
 
   const items: DueItem[] = [];
   const day = now.getUTCDate();
-  const monthsMayStart = canStartMonthBuild(now);
-  if (monthsMayStart && day >= 2) {
+  const dailyMayStart = now.getUTCHours() >= BUILD_UTC_HOUR;
+  if (dailyMayStart && day >= 2) {
     if (day <= PREVIOUS_MONTH_LAST_DAILY_DAY && anyBuiltBefore(previous, due)) {
       items.push({ kind: 'month', period: previous, reason: 'previous-daily' });
     } else if (anyBuiltBefore(previous, periodEnd(previous))) {
@@ -110,10 +128,17 @@ export function planDueWork({ now, builtAt }: DuePlanInput): DueItem[] {
         period: previous,
         reason: 'previous-catch-up',
       });
+    } else if (changed?.previousMarks && anyBuiltBefore(previous, due)) {
+      items.push({ kind: 'month', period: previous, reason: 'previous-marks' });
     }
   }
-  if (monthsMayStart && anyBuiltBefore(current, due)) {
+  if (dailyMayStart && anyBuiltBefore(current, due)) {
     items.push({ kind: 'month', period: current, reason: 'current' });
+  }
+  for (const period of changed?.decided ?? []) {
+    if (!items.some((item) => comparePeriods(item.period, period) === 0)) {
+      items.push({ kind: 'month', period, reason: 'decision' });
+    }
   }
   return items;
 }

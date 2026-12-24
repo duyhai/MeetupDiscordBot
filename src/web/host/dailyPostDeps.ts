@@ -12,9 +12,10 @@ import { alertVia } from './hostServices.js';
 import { COHOST_PAGE } from './pathPage.js';
 
 /**
- * The daily co-host post's production deps. The stored stage decides, not
- * one person's answer: it runs at Everyone only. An unreadable flag rejects,
- * so nothing is posted and the failures are alerted.
+ * The daily co-host post's production deps. The stored stages decide, not
+ * one person's answer: it runs only with its own switch and the hosting
+ * path both at Everyone. An unreadable flag rejects, so nothing is posted
+ * and the failures are alerted.
  */
 export function productionDailyPostDeps(
   getClient: () => Client | undefined,
@@ -26,13 +27,13 @@ export function productionDailyPostDeps(
   return {
     now,
     cache: () => ApplicationCache(),
-    active: async () =>
-      isForEveryone(
-        'hosting-path',
-        await (
-          await PostgresFeatureFlagRepository.instance()
-        ).get('hosting-path'),
-      ),
+    active: async () => {
+      const flags = await PostgresFeatureFlagRepository.instance();
+      return (
+        isForEveryone('hosting-path', await flags.get('hosting-path')) &&
+        isForEveryone('cohost-daily-post', await flags.get('cohost-daily-post'))
+      );
+    },
     store,
     openAmong: async (eventIds) => {
       const events = await upcoming({ status: ['ACTIVE'] });

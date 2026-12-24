@@ -11,12 +11,26 @@ import {
   mapWithConcurrency,
 } from '../../lib/client/meetup/paginationHelper.js';
 
-import { BaseUserInfo, Event } from '../../lib/client/meetup/types.js';
+import { GqlMeetupClient } from '../../lib/client/meetup/gqlClient.js';
+import {
+  BaseUserInfo,
+  Event,
+  EventSummary,
+} from '../../lib/client/meetup/types.js';
 import {
   buildHallOfFameReport,
   formatHostingStatsText,
 } from '../../lib/reports/hallOfFameReport.js';
 import {
+  NoShowSiteFacts,
+  openNoShowSiteFacts,
+} from '../../lib/noShows/facts.js';
+import {
+  mergeMonthNoShows,
+  waitingDifferencesText,
+} from '../../lib/reports/noShowSources.js';
+import {
+  MERGED_MONTH_RSVP_STATUSES,
   RSVP_FETCH_CONCURRENCY,
   fetchMonthData,
   getEventsYearMonth,
@@ -34,6 +48,65 @@ import { tz } from '../../util/timezone.js';
 const logger = new Logger({ name: 'MeetupGetStatsCommands' });
 
 export { getEventsYearMonth } from '../../lib/reports/meetupMonth.js';
+
+type StatsMember = Pick<BaseUserInfo, 'id' | 'name' | 'memberUrl'>;
+interface StatsNoShow {
+  event: EventSummary;
+  member: StatsMember;
+}
+
+/** The month's no-shows as Meetup alone has them. */
+async function meetupNoShows(
+  meetupClient: GqlMeetupClient,
+  year: number,
+  month: number,
+): Promise<StatsNoShow[]> {
+  const pastEvents = await getEventsYearMonth(meetupClient, year, month);
+  // Fetch each event's no-show RSVPs, bounded to a small number of
+  // concurrent requests.
+  const results = await mapWithConcurrency(
+    pastEvents,
+    RSVP_FETCH_CONCURRENCY,
+    async (event: Event) => {
+      const rsvps = await getPaginatedData(async (paginationInput) => {
+        const result = await meetupClient.getEventRsvps(
+          event.id,
+          paginationInput,
+          {
+            rsvpStatus: ['NO_SHOW'],
+          },
+        );
+        return result.event.rsvps;
+      });
+      return rsvps.map(({ member }) => ({ event, member }));
+    },
+  );
+  return results.flat();
+}
+
+/** The same from Meetup and our own check-in together, with a line about the ones that wait. */
+async function mergedNoShows(
+  meetupClient: GqlMeetupClient,
+  siteFacts: NoShowSiteFacts,
+  year: number,
+  month: number,
+): Promise<{ found: StatsNoShow[]; waiting: string }> {
+  const data = await fetchMonthData(
+    meetupClient,
+    { year, month },
+    MERGED_MONTH_RSVP_STATUSES,
+  );
+  const merged = await mergeMonthNoShows(
+    meetupClient,
+    data,
+    siteFacts,
+    new Date(),
+  );
+  return {
+    found: merged.counted,
+    waiting: waitingDifferencesText(merged.differences),
+  };
+}
 
 @Discord()
 export class MeetupGetEventStatsCommands {
@@ -187,50 +260,29 @@ export class MeetupGetEventStatsCommands {
         interaction,
         'Only moderators and organizers can view no-show stats.',
       );
+      const siteFacts = await openNoShowSiteFacts();
       await withMeetupClient(interaction, async (meetupClient) => {
         logger.info('Fetching data');
         await interaction.editReply({
           content: 'Sit tight! Fetching data.',
         });
 
-        const pastEvents = await getEventsYearMonth(meetupClient, year, month);
+        const { found, waiting } = siteFacts
+          ? await mergedNoShows(meetupClient, siteFacts, year, month)
+          : {
+              found: await meetupNoShows(meetupClient, year, month),
+              waiting: '',
+            };
 
-        let total = 0;
-        const noShowMembers = new Map<string, BaseUserInfo>();
-        const noShowEventsPerMember = new Map<string, Event[]>();
-
-        // Fetch each event's no-show RSVPs, bounded to a small number of
-        // concurrent requests.
-        const results = await mapWithConcurrency(
-          pastEvents,
-          RSVP_FETCH_CONCURRENCY,
-          async (event) => {
-            const rsvps = await getPaginatedData(async (paginationInput) => {
-              const result = await meetupClient.getEventRsvps(
-                event.id,
-                paginationInput,
-                {
-                  rsvpStatus: ['NO_SHOW'],
-                },
-              );
-              return result.event.rsvps;
-            });
-            // Return an object containing the event and its no-show rsvps
-            return { event, rsvps };
-          },
-        );
-
-        // Now iterate over the results and process the data
-        results.forEach(({ event, rsvps }) => {
-          total += rsvps.length;
-          rsvps.forEach((rsvp) => {
-            const key = rsvp.member.id;
-            noShowMembers.set(key, rsvp.member);
-            if (!noShowEventsPerMember.has(key)) {
-              noShowEventsPerMember.set(key, []);
-            }
-            noShowEventsPerMember.get(key).push(event);
-          });
+        const total = found.length;
+        const noShowMembers = new Map<string, StatsMember>();
+        const noShowEventsPerMember = new Map<string, EventSummary[]>();
+        found.forEach(({ event, member }) => {
+          noShowMembers.set(member.id, member);
+          if (!noShowEventsPerMember.has(member.id)) {
+            noShowEventsPerMember.set(member.id, []);
+          }
+          noShowEventsPerMember.get(member.id).push(event);
         });
 
         const formattedResult = Array.from(noShowMembers.keys())
@@ -272,7 +324,7 @@ ${header}
           
 ${formattedResult}
 
-**Total: ${total}**`;
+**Total: ${total}**${waiting && `\n${waiting}`}`;
         await withDiscordFileAttachment(
           `${header}.txt`,
           result,
