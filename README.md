@@ -300,6 +300,19 @@ records the rest of the file.
   browser history or the router's logs. With scripts off there is no box and
   the page is the full list. For a Moderator the choice is absent and the
   address shows the Active list, like any unknown `show` value.
+- **Other accounts and names.** An active ban can hold more Meetup ids (or
+  profile links), Discord ids and names for the same person. They show as
+  tags on the row, in the Manage pop-up and, for the names, on the Reference
+  card, where the filter finds them too. The 1.5 Leadership Team adds and
+  removes them; Moderators only read them. An account that is a staff
+  member's, or already on another ban, is not added until the person ticks
+  that they checked it, and the other ban is never changed. Adding a ban for
+  an account that another ban already lists records it and says so (a CSV
+  import does not). Removing an entry deletes it: what it was cannot be looked
+  up afterwards. Nothing but the ban watch reads them: a tag does not block a
+  suspension or mark a card.
+  Each change posts to the moderation log with the ban number and the kind,
+  never the id or name.
 - **Tables.** `member_bans`, `member_ban_identities`, `member_ban_hits` and
   `member_ban_watch_state` are created on first use under the dashboard schema
   lock, whatever the `ban-watch` flag. No migration step is needed on deploy:
@@ -344,9 +357,8 @@ records the rest of the file.
   Percent and On all behave the same.
   - *What a ban is known by.* Besides its Meetup member id and name, a ban
     can hold other Meetup ids, Discord ids and other names
-    (`member_ban_identities`, at most 20 per ban). There is no form for these
-    yet: until the Bans page gets one they can only be added through
-    `PostgresBanRepository.addIdentity`. With none added, the watch still
+    (`member_ban_identities`, at most 20 per ban), added on the Banned page
+    (see "Other accounts and names" above). With none added, the watch still
     compares each ban's own Meetup id and name. Extra identities belong to
     the ban row: lifting a ban and banning the same member again makes a new
     row, and the old row's extra identities are not carried over. Add them
