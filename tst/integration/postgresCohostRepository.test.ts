@@ -780,6 +780,74 @@ const SAVED = { ...BASELINE, lastChange: '0' };
       });
     });
 
+    describe('reminders', () => {
+      const DAY = 24 * 60 * 60 * 1000;
+      const ago = (days: number) => new Date(Date.now() - days * DAY);
+      const age = (id: string, days: number) =>
+        pool.query('UPDATE cohost_requests SET created_at = $2 WHERE id = $1', [
+          id,
+          ago(days),
+        ]);
+      const due = async () =>
+        (await repo.unanswered(ago(7), ago(2))).map((r) => r.id);
+
+      it('finds waiting requests from 2 to 7 days old, oldest first', async () => {
+        const first = await created();
+        const second = await created({ memberId: BEN });
+        const fresh = await created({ eventId: '322222222' });
+        const old = await created({ eventId: '333333333' });
+        await age(first.id, 3);
+        await age(second.id, 2.1);
+        await age(fresh.id, 1.9);
+        await age(old.id, 7.1);
+        expect(await due()).toEqual([first.id, second.id]);
+        await repo.close(first.id, 1, 'declined', HOST, null);
+        expect(await due()).toEqual([second.id]);
+      });
+
+      it('is claimed once, also when two processes ask at once', async () => {
+        const request = await created();
+        await age(request.id, 3);
+        const claims = await Promise.all([
+          repo.claimReminder(request.id, EVENT, new Date()),
+          repo.claimReminder(request.id, EVENT, new Date()),
+        ]);
+        expect(claims.sort()).toEqual([false, true]);
+        expect(await due()).toEqual([]);
+        // The page a host has open still works: its version is the same.
+        expect((await repo.get(request.id))?.version).toBe(request.version);
+      });
+
+      it('is not claimed for one that was answered, or moved to another event', async () => {
+        const answered = await created();
+        await repo.close(answered.id, 1, 'declined', HOST, null);
+        expect(await repo.claimReminder(answered.id, EVENT, new Date())).toBe(
+          false,
+        );
+        const moved = await created({ memberId: BEN });
+        await repo.moveEvent(EVENT, '322222222', HOST, [HOST], new Date());
+        expect(await repo.claimReminder(moved.id, EVENT, new Date())).toBe(
+          false,
+        );
+      });
+
+      it('stays claimed on a recreated event', async () => {
+        const request = await created();
+        await age(request.id, 3);
+        await repo.claimReminder(request.id, EVENT, new Date());
+        await repo.moveEvent(EVENT, '322222222', HOST, [HOST], new Date());
+        expect(await due()).toEqual([]);
+      });
+
+      it('adds its column to tables made before it, also with two starts at once', async () => {
+        const request = await created();
+        await age(request.id, 3);
+        await pool.query('ALTER TABLE cohost_requests DROP COLUMN reminded_at');
+        await Promise.all([ensureCohostSchema(pool), ensureCohostSchema(pool)]);
+        expect(await due()).toEqual([request.id]);
+      });
+    });
+
     it('keeps comments in order, on their own request', async () => {
       const [a, b] = [await created(), await created({ memberId: BEN })];
       const first = await repo.addComment(a.id, ANN, 'Sample Ann', 'Hi\nthere');

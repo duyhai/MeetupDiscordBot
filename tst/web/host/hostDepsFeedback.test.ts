@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { productionFeatures } from '../../../src/lib/features/service.js';
 import { PostgresFeedbackRepository } from '../../../src/lib/repositories/postgresFeedbackRepository.js';
 import { PostgresLeaderboardRepository } from '../../../src/lib/repositories/postgresLeaderboardRepository.js';
+import { PostgresSnapshotRepository } from '../../../src/lib/repositories/postgresSnapshotRepository.js';
 import * as memberRepository from '../../../src/util/memberRepository.js';
 import {
   cohostPageDeps,
@@ -92,6 +93,7 @@ describe('pathPageDeps (feedback step and notes)', () => {
     vi.spyOn(PostgresFeedbackRepository, 'instance').mockResolvedValue({
       progressOf,
       notesFor,
+      feedbackDone: async () => false,
     } as unknown as PostgresFeedbackRepository);
     const names = vi.spyOn(PostgresLeaderboardRepository, 'instance');
     names.mockResolvedValue({
@@ -117,6 +119,31 @@ describe('pathPageDeps (feedback step and notes)', () => {
     // Names that cannot be read leave "your host"; the note still shows.
     names.mockRejectedValue(new Error('db down'));
     expect(await deps().notes('4242')).toEqual([{ ...note, from: undefined }]);
+  });
+
+  it('reads the hosting record of the same person once feedback may be deleted', async () => {
+    vi.spyOn(PostgresFeedbackRepository, 'instance').mockResolvedValue({
+      progressOf: async () => [],
+      feedbackDone: async () => false,
+      startedAt: async () => new Date('2020-01-01T00:00:00Z'),
+    } as unknown as PostgresFeedbackRepository);
+    const hostedWith = vi.fn(async () => [
+      {
+        eventId: '900',
+        title: 'Sample noodle night',
+        dateTime: '2020-06-01T03:00:00.000Z',
+        hostIds: ['4242', '5151'],
+      },
+    ]);
+    const isReady = vi.fn(async () => true);
+    vi.spyOn(PostgresSnapshotRepository, 'instance').mockResolvedValue({
+      isReady,
+      hostedWith,
+    } as unknown as PostgresSnapshotRepository);
+    expect(await deps().feedback('4242')).toEqual({ step: 'passed' });
+    expect(hostedWith.mock.calls).toEqual([[['4242']]]);
+    isReady.mockResolvedValue(false);
+    await expect(deps().feedback('4242')).rejects.toThrow('not ready');
   });
 
   it('rejects when the store does, so the page can say it is unavailable', async () => {
