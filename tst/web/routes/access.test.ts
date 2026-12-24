@@ -127,6 +127,8 @@ const EXPECTED_UNSAFE_ALLOWED: Record<string, number> = {
   'POST /hosts/feedback/ask': 303,
   // A fake Leadership check says no: refused, back to the member's page.
   'POST /hosts/promotion/:memberId': 303,
+  // Saves nothing: a Safari reload of a refused save lands here.
+  'POST /features': 303,
   // An empty form is 'invalid', back to the Features page.
   'POST /features/testers': 303,
   'POST /features/:key': 303,

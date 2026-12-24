@@ -161,3 +161,47 @@ export function confirmModal(options: {
     </form>`,
   );
 }
+
+/**
+ * A modal holding one POST form that edits something stored: its fields,
+ * then Cancel and the submit button. Every press of the trigger shows
+ * `fields`, the stored values, whatever was picked and then cancelled
+ * (KIT_SCRIPT, data-modal-reset). `refused` is for the page that answers a
+ * refused submit: the message and the fields as they were sent. The modal
+ * then starts open with those, and the stored ones wait in a template.
+ */
+export function formModal(options: {
+  trigger: ModalTrigger;
+  title: string;
+  action: SafeUrl;
+  csrf: string;
+  fields: SafeHtml;
+  refused?: SafeHtml;
+  submitLabel: string;
+}): SafeHtml {
+  const { fields, refused } = options;
+  const body = refused
+    ? html`${refused}<template data-modal-stored>${fields}</template>`
+    : fields;
+  // One line each, so the button's text is exactly the label.
+  // prettier-ignore
+  const submit = html`<button type="submit">${options.submitLabel}</button>`;
+  return shell(
+    options.trigger,
+    options.title,
+    html`<form
+      class="request-form"
+      method="post"
+      action="${options.action}"
+      data-modal-reset
+    >
+      <input type="hidden" name="_csrf" value="${options.csrf}" />
+      <div class="ui-dialog-body">${body}</div>
+      <div class="ui-dialog-actions">
+        <button type="button" class="ghost" data-modal-close>Cancel</button>
+        ${submit}
+      </div>
+    </form>`,
+    { open: refused !== undefined },
+  );
+}

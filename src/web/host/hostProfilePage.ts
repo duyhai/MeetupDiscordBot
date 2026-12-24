@@ -24,15 +24,13 @@ import type { ProfileEvent } from '../../lib/repositories/postgresSnapshotReposi
 import { GUEST_HOST_MEETUP_BLACKLIST } from '../../constants.js';
 import { SafeHtml, html, memberText, pageLink } from '../html.js';
 import { eventLink } from '../links.js';
+import { marksSprite, namedMark } from '../ui/marks.js';
 import { dateLabel, hostPage } from './hostPageKit.js';
 import { MAP_PAGE, PROFILE_PLACE_RULE, hostMap } from './hostMap.js';
 import { eventPlaces } from '../../lib/leaderboard/places.js';
 import { hostLocals } from './hostRouter.js';
 import {
-  DAILY_STREAK_ICON,
   LEADERBOARD_PATH,
-  WEEKLY_STREAK_ICON,
-  emoji,
   medalBadge,
   monthName,
   namesNote,
@@ -205,7 +203,10 @@ export function profileBody(
   const showMap = profileHasMap(memberId);
   const you =
     memberId === selfId ? html` <span class="badge info">You</span>` : '';
+  // The drawings go inside the card: a style has rules for a card that comes
+  // first in <main>.
   return html`<div class="card">
+      ${marksSprite()}
       <p>
         <a href="${pageLink(LEADERBOARD_PATH, { view: 'all' })}"
           >← Hall of fame</a
@@ -228,7 +229,7 @@ export function profileBody(
           <dd>${medals.length}</dd>
         </div>
         <div class="stat">
-          <dt>${emoji(WEEKLY_STREAK_ICON, 'Weekly streak')} Weekly streak</dt>
+          <dt>${namedMark('gem', 'Weekly streak')} Weekly streak</dt>
           <dd>
             ${plural(streaks.weekly.current, 'week')}
             <span class="muted streak-best"
@@ -237,7 +238,7 @@ export function profileBody(
           </dd>
         </div>
         <div class="stat">
-          <dt>${emoji(DAILY_STREAK_ICON, 'Daily streak')} Daily streak</dt>
+          <dt>${namedMark('flame', 'Daily streak')} Daily streak</dt>
           <dd>
             ${plural(streaks.daily.current, 'day')}
             <span class="muted streak-best"
