@@ -1391,6 +1391,41 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
 .lb-js table.leaderboard:not(.award-board) td.c-detail::before{margin-right:.5em}
 .lb-js table.leaderboard:not(.award-board) td.c-host .l2{display:none}
 .lb-js table.leaderboard:not(.award-board) td.c-detail:empty,.lb-js table.leaderboard:not(.award-board) td.c-more{display:none}}}
+/* Staff clean-ups. Features: one short row each, Edit at the end (its form is in a pop-up, formModal in ui/modal). */
+.ft-list{margin:var(--s4) 0;padding:0;list-style:none;overflow-wrap:anywhere;border-top:1px solid var(--line)}
+.ft-list>li{display:grid;grid-template-columns:minmax(0,1fr) 17rem auto;gap:var(--s1) var(--s4);align-items:center;
+padding:10px 0;border-bottom:1px solid var(--line)}
+.ft-what h2{margin:0;font-size:1rem;line-height:1.5}
+.ft-what p{margin:0}
+.ft-what>.muted,.ft-now>.muted{font-size:var(--t-sm);line-height:1.4}
+.ft-what>.note{margin-top:var(--s1)}
+.ft-now{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);min-width:0}
+@media (max-width:639.98px){.ft-list>li{grid-template-columns:minmax(0,1fr) auto}
+.ft-what{grid-column:1 / -1}}
+/* Without JavaScript the form opens in place: the whole row's width, not the button's column. */
+.ft-list>li:has(>details.ui-modal[open])>details.ui-modal{grid-column:1 / -1}
+/* Identity changes: the member first, the change as one sentence. On a phone each row is four short lines, no labels. */
+.idc-name{font-weight:700}
+/* A long name wraps in its own column; the date and the link keep their line. */
+@media (min-width:640px){table.changes :is(th,td):nth-child(n+3){white-space:nowrap}}
+.idc-sub{display:block;color:var(--muted);font-size:var(--t-sm)}
+.idc-pics{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);margin-top:var(--s1)}
+@media (max-width:639.98px){table.stack.changes tr{display:grid;grid-template-columns:minmax(0,1fr) auto;
+gap:2px var(--s3);margin:0;padding:var(--s3) 0;background:none;border:0;border-bottom:1px solid var(--line);
+border-radius:0}
+table.stack.changes td{display:block;padding:0}
+table.stack.changes td::before{content:none}
+table.stack.changes td:nth-child(-n+2){grid-column:1 / -1}
+table.stack.changes td:nth-child(n+3){color:var(--muted);font-size:var(--t-sm)}
+.idc-sub{display:inline;margin-left:var(--s1)}}
+/* On paper nothing can be opened: these pages' folds show what is in them. */
+@media print{.paper-open>details.ui-collapsible::details-content,
+.paper-open>.ret-part>details.ui-collapsible::details-content{display:block;content-visibility:visible}}
+/* Retention: the explanations are folded under each part. */
+.ret-part{margin-bottom:var(--s5)}
+.ret-part>figure{margin-bottom:var(--s2)}
+.ret-part>.ui-collapsible{margin:var(--s3) 0 0}
+.ret-period{margin-bottom:0}
 /* Event fees: the set-fee page, the text to paste, and Home's fee line. */
 .crumb{font-size:var(--t-sm);color:var(--muted);margin:0 0 var(--s2)}
 .crumb a{color:var(--muted)}
