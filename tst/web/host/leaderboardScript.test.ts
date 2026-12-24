@@ -72,7 +72,11 @@ interface Win {
   };
   MouseEvent: new (type: string, init?: object) => object;
   HTMLElement: {
-    prototype: { focus: (this: El, options?: object) => void };
+    prototype: {
+      focus: (this: El, options?: object) => void;
+      getBoundingClientRect: (this: El) => { top: number; bottom: number };
+      scrollIntoView: (this: El, options?: object) => void;
+    };
   };
 }
 interface Abortable {
@@ -517,8 +521,8 @@ describe('the leaderboard script: "Show 20 more"', () => {
   // jsdom's click() moves no focus, like a tap or a click in Safari; the
   // cases that press with focus on the button focus it first, like the rest.
   describe('focus never moves the page', () => {
-    const watched = () => {
-      const page = setup();
+    const watched = (first: Reply = {}) => {
+      const page = setup(first);
       const calls: { cls: string; options: unknown }[] = [];
       const proto = page.window.HTMLElement.prototype;
       const real = proto.focus;
@@ -548,7 +552,9 @@ describe('the leaderboard script: "Show 20 more"', () => {
     });
 
     it('a batch, then the last one: focus is put down without scrolling to it', async () => {
-      const { doc, answer, toggle, more, button, still, calls } = watched();
+      const { doc, answer, toggle, more, button, still, calls } = watched({
+        body: batch(0, 20, 44),
+      });
       await toggle(true);
       answer({ body: batch(20, 40, 44) });
       await more();
@@ -668,6 +674,95 @@ describe('the leaderboard script: "Show 20 more"', () => {
       expect(doc.activeElement).toBe(link);
     });
 
+    it('opening again after a failed restart moves no focus', async () => {
+      const { doc, answer, toggle, press, calls } = watched();
+      await toggle(true);
+      answer({ ok: false, status: 400 });
+      answer('reject');
+      await press();
+      answer({});
+      need(doc.activeElement).blur();
+      calls.length = 0;
+      await toggle(false);
+      await toggle(true);
+      expect(doc.querySelector('.more-hosts button')?.hidden).toBe(false);
+      expect(calls).toEqual([]);
+    });
+
+    describe('a list that starts over is brought into view', () => {
+      /** The page as if everything in it were at this height. */
+      const at = (top: number) => {
+        const page = watched();
+        const seen: string[] = [];
+        const proto = page.window.HTMLElement.prototype;
+        proto.getBoundingClientRect = () => ({ top, bottom: top + 20 });
+        proto.scrollIntoView = function scrollIntoView(this: El) {
+          seen.push(this.textContent ?? '');
+        };
+        return { ...page, seen };
+      };
+
+      it.each([-1750, 5000])(
+        'off screen (at %i): the waiting line, then the button',
+        async (top) => {
+          const { answer, toggle, press, seen } = at(top);
+          await toggle(true);
+          answer({ ok: false, status: 400 });
+          answer({ body: batch(0, 20, 38) });
+          await press();
+          expect(seen).toEqual(['Getting the list again…', 'Show 18 more']);
+        },
+      );
+
+      it('off screen, and starting over fails: the link', async () => {
+        const { answer, toggle, press, seen } = at(-1750);
+        await toggle(true);
+        answer({ ok: false, status: 400 });
+        answer('reject');
+        await press();
+        expect(seen).toEqual(['Getting the list again…', 'Open the full list']);
+      });
+
+      it('on screen: the page stays', async () => {
+        const { answer, toggle, press, seen } = at(300);
+        await toggle(true);
+        answer({ ok: false, status: 400 });
+        answer({ body: batch(0, 20, 38) });
+        await press();
+        expect(seen).toEqual([]);
+      });
+
+      it('not when the host went elsewhere, or closed the fold', async () => {
+        const { doc, answer, toggle, more, seen } = at(-1750);
+        await toggle(true);
+        need(doc.getElementById('name')).focus();
+        answer({ ok: false, status: 400 });
+        answer('reject');
+        await more();
+        expect(seen).toEqual([]);
+        const shut = at(-1750);
+        await shut.toggle(true);
+        shut.answer({ ok: false, status: 400 });
+        shut.answer('reject');
+        shut.button().click();
+        await shut.toggle(false);
+        expect(shut.fetch).toHaveBeenCalledTimes(3);
+        expect(shut.seen).toEqual([]);
+      });
+
+      it('never for a batch, the last one, or a failed one', async () => {
+        const { answer, toggle, press, seen } = at(-1750);
+        await toggle(true);
+        answer('reject');
+        await press();
+        answer({ body: batch(20, 40, 44) });
+        await press();
+        answer({ body: batch(40, 44, 44) });
+        await press();
+        expect(seen).toEqual([]);
+      });
+    });
+
     it('a first batch that fails moves no focus', async () => {
       const { doc, fetch, toggle, calls } = watched();
       fetch.mockReset();
@@ -681,7 +776,6 @@ describe('the leaderboard script: "Show 20 more"', () => {
   it.each<[string, Reply | 'reject']>([
     ['a failed request', 'reject'],
     ['an error status', { ok: false }],
-    ['a redirected reply (the session ended)', { redirected: true }],
     [
       'a 200 that is the sign-in page',
       { body: '<html><h1>Sign in</h1></html>' },
@@ -724,6 +818,106 @@ describe('the leaderboard script: "Show 20 more"', () => {
       expect(button().textContent).toBe('Show 20 more');
     },
   );
+
+  it.each<[string, Reply]>([
+    ['a redirected reply (the session ended)', { redirected: true }],
+    ['a 401', { ok: false, status: 401 }],
+    ['a 403 (the role changed)', { ok: false, status: 403 }],
+  ])(
+    '%s: says why, with the link to the full list beside it',
+    async (_name, bad) => {
+      const { answer, toggle, more, rows, body, button, status } = setup();
+      await toggle(true);
+      answer(bad);
+      await more();
+      const says =
+        'Could not get more hosts. You may be signed out, or your access may have changed.';
+      const err = need(body().querySelector('.more-err'));
+      expect(err.hidden).toBe(false);
+      expect(err.textContent).toBe(`${says} Open the full list`);
+      expect(err.querySelector('a')?.getAttribute('href')).toBe(
+        `https://example.test${FULL_LIST}`,
+      );
+      expect(status()).toBe(says);
+      expect(rows()).toHaveLength(20);
+      // Signed in again in another tab, the button works.
+      expect(button().textContent).toBe('Try again');
+      // Another kind of failure after it: no link left over.
+      answer('reject');
+      await more();
+      expect(err.textContent).toBe('Could not get more hosts.');
+      expect(err.querySelector('a')).toBeNull();
+      answer({ body: batch(20, 40) });
+      await more();
+      expect(err.hidden).toBe(true);
+      expect(rows()).toHaveLength(40);
+    },
+  );
+
+  it('does not say "All" at the end when the number of hosts changed on the way', async () => {
+    const { answer, toggle, more, rows, count, status } = setup();
+    await toggle(true);
+    answer({ body: batch(20, 40) });
+    await more();
+    // One host left the board: 63 rows, but one may be the host who left
+    // and another may be missing.
+    answer({ body: batch(40, 60, 63) });
+    await more();
+    expect(count()).toBe('Showing 60 of 63 hosts');
+    answer({ body: batch(60, 63, 63) });
+    await more();
+    expect(rows()).toHaveLength(63);
+    expect(count()).toBe('End of the list: 63 hosts shown');
+    expect(status()).toBe(
+      '3 more hosts shown. End of the list: 63 hosts shown',
+    );
+  });
+
+  it('a list that started over is whole again, and says "All"', async () => {
+    const { answer, toggle, more, count } = setup();
+    await toggle(true);
+    answer({ body: batch(20, 40, 41) });
+    await more();
+    answer({ ok: false, status: 400 });
+    answer({ body: batch(0, 20, 24) });
+    await more();
+    answer({ body: batch(20, 24, 24) });
+    await more();
+    expect(count()).toBe('All 24 hosts shown');
+  });
+
+  it('while starting over: grey rows only, no button, no old error; then the button works again', async () => {
+    const page = setup();
+    const { fetch, answer, toggle, more, rows, waiting, button, body, count } =
+      page;
+    await toggle(true);
+    answer('reject');
+    await more();
+    expect(body().querySelector('.more-err')?.hidden).toBe(false);
+    answer({ ok: false, status: 400 });
+    let send: (value: unknown) => void = () => undefined;
+    fetch.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          send = resolve;
+        }),
+    );
+    await more();
+    expect(rows()).toHaveLength(0);
+    expect(waiting()).toHaveLength(20);
+    expect(button().hidden).toBe(true);
+    expect(body().querySelector('.more-err')?.hidden).toBe(true);
+    expect(count()).toBe('Getting the list again…');
+    send(reply({ body: batch(0, 20, 38) }));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 5);
+    });
+    expect(waiting()).toHaveLength(0);
+    answer({ body: batch(20, 38, 38) });
+    await more();
+    expect(fetch).toHaveBeenCalledTimes(5);
+    expect(rows()).toHaveLength(38);
+  });
 
   it('a board with no number in its link still loads, and counts from the reply', async () => {
     const window = openPage();

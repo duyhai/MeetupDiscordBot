@@ -1359,6 +1359,25 @@ describe('host leaderboard', () => {
       expect(res.text).not.toContain('<table');
     });
 
+    it('refuses a start at the very end of a board of whole batches', async () => {
+      const events = fortyFive();
+      const forty = new Set(
+        [...new Set(events.flatMap((e) => e.hostIds))].slice(0, 40),
+      );
+      const { req, sid } = await app(
+        fakeStore(
+          events.filter((e) => e.hostIds.every((id) => forty.has(id))),
+          NAMES,
+        ),
+      );
+      const get = async (from: number) =>
+        req.get(`/host/leaderboard/hosts?from=${from}`).set('Cookie', sid);
+      const last = await get(20);
+      expect(last.status).toBe(200);
+      expect(last.text).toContain('data-total="40" data-shown="40"');
+      expect((await get(40)).status).toBe(400);
+    });
+
     it('a start is checked before anything is read, and never without signing in', async () => {
       const store = fakeStore(fortyFive(), NAMES);
       const { req, sid } = await app(store);

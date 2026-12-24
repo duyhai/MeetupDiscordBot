@@ -6,9 +6,9 @@
  * page of the previews themselves.
  */
 import { JSDOM, VirtualConsole } from 'jsdom';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { pageFile } from '../../storybook/links.js';
+import { FETCHES, pageFile } from '../../storybook/links.js';
 import { Site, renderPage } from '../../storybook/render.js';
 import {
   listenForStories,
@@ -56,6 +56,7 @@ async function open(
   name: string,
   query: Record<string, string>,
   hash = '',
+  answer: (address: string) => Promise<unknown> = async () => 'answered',
 ): Promise<{ win: Win; asked: unknown[][]; errors: string[] }> {
   const file = pageFile(name, query);
   const self = file.split('/').pop() ?? '';
@@ -83,7 +84,7 @@ async function open(
       // The browser's own fetch: here it only notes what it was asked for.
       w.fetch = (...args: unknown[]) => {
         asked.push(args);
-        return Promise.resolve('answered');
+        return answer(String(args[0]));
       };
       w.Request = class {
         url: string;
@@ -214,6 +215,56 @@ describe('page previews: what a page script may ask for', () => {
     expect(asked).toEqual([[`${ROOT}page/allhosts/default.html`]]);
     await win.fetch(new win.URL(`${ROOT}page/home/case-busy.html`));
     expect(asked).toHaveLength(2);
+  });
+});
+
+describe('page previews: the hall of fame fold', () => {
+  it('"Show 20 more" works to the end of the made-up board', async () => {
+    const files = new Map(
+      Object.values(FETCHES).map((f) => [
+        `${ROOT}${pageFile(f.page, f.query)}`,
+        f,
+      ]),
+    );
+    const { win, errors } = await open(
+      'leaderboard',
+      { view: 'all', hosts: 'short' },
+      '',
+      async (address) => {
+        const file = files.get(address);
+        if (!file) {
+          throw new Error(`no such file: ${address}`);
+        }
+        const body = await renderPage(file.page, file.query);
+        return {
+          ok: true,
+          status: 200,
+          redirected: false,
+          headers: { get: () => 'text/html; charset=utf-8' },
+          text: async () => body,
+        };
+      },
+    );
+    const find = (selector: string) =>
+      win.document.querySelector(`details.all-hosts ${selector}`);
+    const said = async (text: string) => {
+      await vi.waitFor(
+        () => {
+          expect(find('.more-count')?.textContent).toBe(text);
+        },
+        { timeout: 5000 },
+      );
+    };
+    find('summary')?.click();
+    await said('Showing 20 of 64 hosts');
+    find('.more-hosts button')?.click();
+    await said('Showing 40 of 64 hosts');
+    find('.more-hosts button')?.click();
+    await said('Showing 60 of 64 hosts');
+    find('.more-hosts button')?.click();
+    await said('All 64 hosts shown');
+    expect(find('.more-hosts button')?.hidden).toBe(true);
+    expect(errors).toEqual([]);
   });
 });
 
