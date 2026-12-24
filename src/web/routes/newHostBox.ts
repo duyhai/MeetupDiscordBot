@@ -16,7 +16,7 @@ import {
 } from '../../lib/repositories/postgresFeedbackRepository.js';
 import { tz } from '../../util/timezone.js';
 import { comfortBadge } from '../comfort.js';
-import { HOST_BASE } from '../host/hostSession.js';
+import { askedAgo } from '../host/cohostKit.js';
 import { SafeHtml, html, localUrl, memberText } from '../html.js';
 import { memberLink } from '../links.js';
 import { pacificDate } from '../pageKit.js';
@@ -31,14 +31,21 @@ export const canBeMarked = (
   r.tier === 'regular' && r.status !== 'published' && r.status !== 'denied';
 
 /**
- * The viewer's own request: by the Discord account on it, or by their
- * Meetup id. Nothing about the viewer is read, in the queue or on Home.
+ * The viewer's own request: by the Discord account on it, by their Meetup
+ * id, or by a Meetup id they sent another request as (`sentAs`: they have
+ * used a second Discord account). Nothing about the viewer is read, in the
+ * queue or on Home.
  */
 export const isOwnRequest = (
   r: Pick<EventRequest, 'discordUserId' | 'meetupMemberId'>,
-  viewer: { discordUserId: string; meetupId: string | undefined },
+  viewer: {
+    discordUserId: string;
+    meetupId: string | undefined;
+    sentAs?: string[];
+  },
 ): boolean =>
   r.discordUserId === viewer.discordUserId ||
+  (viewer.sentAs?.includes(r.meetupMemberId) ?? false) ||
   (viewer.meetupId !== undefined && r.meetupMemberId === viewer.meetupId);
 
 /**
@@ -51,21 +58,20 @@ export const mayBeOwnRequest = (
   viewer: { meetupId: string | undefined },
 ): boolean => viewer.meetupId === undefined && r.discordUserId === null;
 
+/**
+ * How a leader with no linked Meetup account links one. Without it they
+ * cannot be told apart from the person an answer is about. Only the way in
+ * Discord: the host site refuses an unlinked person who never hosted.
+ */
+export const HOW_TO_LINK = html`Press Verify (Link Meetup Account) in our
+Discord server, then reload this page.`;
+
 /** In place of the answers on such a request, whether or not there are any. */
 export const LINK_TO_READ = html`<p class="note">
-  <a href="${localUrl(HOST_BASE)}">Link your Meetup account</a> to see what
-  co-hosts said here.
+  Link your Meetup account to see what co-hosts said here. ${HOW_TO_LINK}
 </p>`;
 
 export const NEW_HOST_BADGE = html`<span class="badge info">New host</span>`;
-
-/**
- * How a leader with no linked Meetup account links one. Without it they
- * cannot be told apart from the person an answer is about.
- */
-export const HOW_TO_LINK = html`Sign in to the
-  <a href="${localUrl(HOST_BASE)}">Host dashboard</a> with Meetup and link your
-  Discord account there.`;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -100,13 +106,6 @@ function sinceAsked(ask: FeedbackAsk, now: Date): string {
   if (ask.toldAt === null) {
     return 'not messaged yet';
   }
-  const days = Math.floor((now.getTime() - ask.toldAt.getTime()) / DAY_MS);
-  let asked = `asked ${days} days ago`;
-  if (days <= 0) {
-    asked = 'asked today';
-  } else if (days === 1) {
-    asked = 'asked yesterday';
-  }
   const reminded = ask.remindedAt === null ? '' : ', reminded once';
   let again = '';
   if (ask.askedAgain === 1) {
@@ -114,7 +113,7 @@ function sinceAsked(ask: FeedbackAsk, now: Date): string {
   } else if (ask.askedAgain > 1) {
     again = ', asked again twice';
   }
-  return `${asked}${reminded}${again}`;
+  return `${askedAgo(ask.toldAt, now)}${reminded}${again}`;
 }
 
 /**

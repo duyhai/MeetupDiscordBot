@@ -469,6 +469,21 @@ const request = (over: Partial<NewEventRequest> = {}): NewEventRequest => ({
       expect(b.id).not.toBe(a.id);
     });
 
+    it('names every Meetup member a Discord account sent a request as', async () => {
+      const ME = '900000000000000001';
+      const a = await repo.create(request({ discordUserId: ME }));
+      await repo.create(request({ discordUserId: ME, title: 'Again' }));
+      await repo.deny(a.id, 1, LEAD, 'No');
+      await repo.create(request({ discordUserId: ME, meetupMemberId: '5555' }));
+      await repo.create(
+        request({ discordUserId: null, meetupMemberId: '6666' }),
+      );
+      expect((await repo.meetupIdsOf(ME)).sort()).toEqual(
+        [HOST, '5555'].sort(),
+      );
+      expect(await repo.meetupIdsOf('900000000000000002')).toEqual([]);
+    });
+
     it('counts each status in one query, and lists a status newest first on request', async () => {
       const a = await repo.create(request({ title: 'A' }));
       const b = await repo.create(request({ title: 'B' }));

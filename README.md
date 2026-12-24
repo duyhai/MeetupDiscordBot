@@ -116,6 +116,19 @@ It is read on every change, so taking it away stops the next one.
 Declining, and accepting an event as it already is on Meetup, send nothing and
 work either way.
 
+### Co-host feedback about a leader
+
+Leaders read what co-hosts said about new hosts, but not what was said about
+themselves. The staff site knows who a leader is on Meetup from the account
+linked to the Discord account they signed in with. Host requests also uses the
+Meetup member on every request sent with that Discord account.
+
+One case can't be recognised: a leader signed in with a Discord account that is
+not linked to their Meetup account and never sent a request, when the request
+was sent with their other Discord account. Host requests then shows them the
+answers about themselves. Home and New hosts show no answers to a leader with
+no linked Meetup account.
+
 ### Identity monitoring
 
 **The schema migrates itself on deploy.** Production already holds the

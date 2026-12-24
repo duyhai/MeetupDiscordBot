@@ -578,8 +578,11 @@ describe('the New hosts page', () => {
       expect(textOf(res.text)).toContain(
         'Link your Meetup account to see this page.',
       );
-      // Where: the host site, which is where linking happens.
-      expect(res.text).toMatch(/<a href="\/host"\s*>Host dashboard<\/a/);
+      // How: the way that also works for a leader who never hosted.
+      expect(textOf(res.text)).toContain(
+        'Press Verify (Link Meetup Account) in our Discord server, then reload this page.',
+      );
+      expect(textOf(res.text)).not.toContain('Sign in to the Host dashboard');
       expect(res.text).not.toContain('class="nh-person"');
       expect(res.text).not.toMatch(/Sample (Ben|Gil|Cam|Ann|Dee|Fay|Hoa)/);
       expect(res.text).not.toMatch(/All \(|co-hosts said/);
@@ -929,13 +932,13 @@ describe('asking with no linked Meetup account', () => {
     }
     expect(asks.find((a) => a.aboutId === CAM)?.askedAgain).toBe(0);
     expect(HOST_REQUEST_RESULT_MESSAGES['feedback-unlinked']).toBe(
-      'Nobody was asked. Link your Meetup account first: sign in to the Host dashboard with Meetup and link your Discord account there.',
+      'Nobody was asked. Link your Meetup account first: press Verify (Link Meetup Account) in our Discord server.',
     );
     const queue = await get(
       '/dashboard/hosts/requests?result=feedback-unlinked',
     );
     expect(queue.text).toContain(
-      'sign in to the Host dashboard with Meetup and link your Discord account there.',
+      'press Verify (Link Meetup Account) in our Discord server.',
     );
   });
 });
