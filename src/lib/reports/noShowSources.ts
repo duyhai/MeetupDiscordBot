@@ -1,0 +1,406 @@
+/**
+ * Puts Meetup's no-shows and our own together for a report: the month, then
+ * each person's 12 months. The rule itself is src/lib/noShows/merge.ts; this
+ * decides which events our marks may count for, and asks Meetup the few
+ * questions the merge needs. Runs only with our side at hand
+ * (openNoShowSiteFacts); a read that fails is thrown, so no report is saved.
+ */
+import dayjs from 'dayjs';
+import { Logger } from 'tslog';
+
+import { GqlMeetupClient } from '../client/meetup/gqlClient.js';
+import {
+  getPaginatedData,
+  mapWithConcurrency,
+} from '../client/meetup/paginationHelper.js';
+import {
+  EventStatus,
+  EventSummary,
+  Rsvp,
+  RsvpFilter,
+} from '../client/meetup/types.js';
+import { isCancelledEvent } from '../helpers/countedEvents.js';
+import type { NoShowSiteFacts } from '../noShows/facts.js';
+import {
+  ForgivenNoShow,
+  LateDrop,
+  MeetupMark,
+  MeetupStatus,
+  NoShowDifference,
+  NoShowSource,
+  SiteMark,
+  mergeNoShows,
+  noShowKey,
+} from '../noShows/merge.js';
+import { MonthData, RSVP_FETCH_CONCURRENCY } from './meetupMonth.js';
+import { MemberRef, NoShowSiteRead } from './types.js';
+
+const logger = new Logger({ name: 'noShowSources' });
+
+export type NoShowSourcesMeetup = Pick<
+  GqlMeetupClient,
+  'getEventForFees' | 'getEventRsvps' | 'getGroupMembersByIds'
+>;
+
+/** Shown for someone Meetup no longer names and the bot never saw. */
+const UNKNOWN_NAME = 'A member';
+
+/** What an older event is asked for: a yes there says nothing. */
+const OLDER_RSVP_STATUSES: RsvpFilter['rsvpStatus'] = [
+  'NO_SHOW',
+  'ATTENDED',
+  'EXCUSED_ABSENCE',
+];
+
+/**
+ * A mark carries no event date. It is made between an hour before the start
+ * and a week after the end, so one made this far outside the 12 months is
+ * not worth asking Meetup about; the event's own date still decides.
+ */
+const MARK_MARGIN_DAYS = 30;
+
+const MEETUP_STATUS: Partial<Record<Rsvp['status'], MeetupStatus>> = {
+  NO_SHOW: 'no-show',
+  ATTENDED: 'attended',
+  YES: 'yes',
+  EXCUSED_ABSENCE: 'excused',
+};
+
+type KnownEvent = EventSummary & { status?: EventStatus };
+
+export interface SourcedNoShow {
+  event: EventSummary;
+  member: MemberRef;
+  source: NoShowSource;
+}
+type WithNames<T> = Omit<T, 'eventId' | 'memberId'> & {
+  event: EventSummary;
+  member: MemberRef;
+};
+export type NamedDifference = WithNames<NoShowDifference>;
+
+export interface MergedMonth {
+  counted: SourcedNoShow[];
+  differences: NamedDifference[];
+  forgiven: WithNames<ForgivenNoShow>[];
+  /** Event id -> everyone with a no-show recorded in either place, counted or not. */
+  recorded: Map<string, Set<string>>;
+  read: NoShowSiteRead;
+}
+
+/**
+ * One line for the slash commands, which cannot show the differences
+ * themselves; '' when none waits.
+ */
+export function waitingDifferencesText(
+  differences: readonly { decision?: unknown }[] | undefined,
+): string {
+  const waiting = (differences ?? []).filter((d) => !d.decision).length;
+  if (waiting === 0) {
+    return '';
+  }
+  return waiting === 1
+    ? '1 mark differs between our site and Meetup. It is not counted until the Leadership Team decides.'
+    : `${waiting} marks differ between our site and Meetup. They are not counted until the Leadership Team decides.`;
+}
+
+const meetupMarks = (eventId: string, rsvps: readonly Rsvp[]): MeetupMark[] =>
+  rsvps.flatMap(({ member, status }) => {
+    const known = MEETUP_STATUS[status];
+    return known ? [{ eventId, memberId: member.id, status: known }] : [];
+  });
+
+/**
+ * The part of our side that may be used, given what Meetup says about each
+ * event. Nothing for an event before the switch was first on, or one that is
+ * not in `events`. Our no-shows and late drops also wait until Meetup says
+ * the event is past, and never count for a cancelled one. "Here" and
+ * "forgiven" do not wait: they can only hold a no-show back.
+ */
+function usable(
+  since: Date,
+  events: ReadonlyMap<string, KnownEvent>,
+  side: { marks: readonly SiteMark[]; lateDrops: readonly LateDrop[] },
+): { marks: SiteMark[]; lateDrops: LateDrop[] } {
+  const inUse = (eventId: string) => {
+    const event = events.get(eventId);
+    return event !== undefined && Date.parse(event.dateTime) > since.getTime();
+  };
+  const mayAccuse = (eventId: string) =>
+    inUse(eventId) && isOverAndHeld(events.get(eventId));
+  return {
+    marks: side.marks.filter(({ answer, eventId }) => {
+      return answer === 'no-show' ? mayAccuse(eventId) : inUse(eventId);
+    }),
+    lateDrops: side.lateDrops.filter((d) => mayAccuse(d.eventId)),
+  };
+}
+
+const isOverAndHeld = (event: KnownEvent): boolean =>
+  event.status === 'PAST' && !isCancelledEvent(event);
+
+/** Names for people Meetup did not list: the group's members now, then as last seen. */
+async function namesFor(
+  meetup: NoShowSourcesMeetup,
+  facts: NoShowSiteFacts,
+  known: ReadonlyMap<string, MemberRef>,
+  memberIds: readonly string[],
+): Promise<(memberId: string) => MemberRef> {
+  const names = new Map(known);
+  const missing = () => [...new Set(memberIds.filter((id) => !names.has(id)))];
+  if (missing().length > 0) {
+    (await meetup.getGroupMembersByIds(missing())).forEach((member) =>
+      names.set(member.id, member),
+    );
+  }
+  const gone = missing();
+  if (gone.length > 0) {
+    const stored = await facts.storedNames(gone);
+    gone.forEach((id) =>
+      names.set(id, {
+        id,
+        name: stored.get(id) ?? UNKNOWN_NAME,
+        memberUrl: `https://www.meetup.com/members/${id}/`,
+      }),
+    );
+  }
+  return (memberId) => names.get(memberId);
+}
+
+/**
+ * The month's no-shows from both places, as of `asOf`. `data` was read with
+ * MERGED_MONTH_RSVP_STATUSES. At most one more Meetup call per 100 people
+ * whom only our side has.
+ */
+export async function mergeMonthNoShows(
+  meetup: NoShowSourcesMeetup,
+  data: MonthData,
+  facts: NoShowSiteFacts,
+  asOf: Date,
+): Promise<MergedMonth> {
+  const eventIds = data.events.map((event) => event.id);
+  const { seen, ...side } = await facts.forEvents(eventIds);
+  const events = new Map<string, KnownEvent>(
+    data.events
+      .filter((event) => Date.parse(event.dateTime) < asOf.getTime())
+      .map((event) => [event.id, event]),
+  );
+  const ours = usable(facts.since, events, side);
+  const merged = mergeNoShows(
+    [...events.keys()].flatMap((id) =>
+      meetupMarks(id, data.rsvps.get(id) ?? []),
+    ),
+    ours.marks,
+    ours.lateDrops,
+    side.decisions,
+  );
+
+  const listed = new Map<string, MemberRef>(
+    [...data.rsvps.values()].flat().map(({ member }) => [member.id, member]),
+  );
+  const nameOf = await namesFor(
+    meetup,
+    facts,
+    listed,
+    [...merged.counted, ...merged.differences, ...merged.forgiven].map(
+      ({ memberId }) => memberId,
+    ),
+  );
+  const named = <T extends { eventId: string; memberId: string }>({
+    eventId,
+    memberId,
+    ...rest
+  }: T) => ({
+    ...rest,
+    event: events.get(eventId),
+    member: nameOf(memberId),
+  });
+
+  const recorded = new Map<string, Set<string>>();
+  for (const { eventId, memberId } of [
+    ...merged.counted,
+    ...merged.differences,
+    ...merged.forgiven,
+    ...ours.marks.filter((mark) => mark.answer === 'forgiven'),
+  ]) {
+    recorded.set(
+      eventId,
+      (recorded.get(eventId) ?? new Set<string>()).add(memberId),
+    );
+  }
+  return {
+    counted: merged.counted.map(named),
+    differences: merged.differences.map(named),
+    forgiven: merged.forgiven.map(named),
+    recorded,
+    read: { eventIds, ...seen },
+  };
+}
+
+export interface OlderNoShows {
+  /**
+   * Each person's no-shows that count at events outside the month's list;
+   * undefined for someone who has left the group, as Meetup's history is.
+   */
+  byMember: Map<string, EventSummary[] | undefined>;
+  counted: {
+    event: EventSummary;
+    member: { id: string };
+    source: NoShowSource;
+  }[];
+  differences: NamedDifference[];
+}
+
+/** One older event as Meetup has it now; undefined when Meetup no longer has it. */
+async function readOlderEvent(
+  meetup: NoShowSourcesMeetup,
+  eventId: string,
+  worthAsking: (event: KnownEvent) => boolean,
+): Promise<{ event: KnownEvent; marks: MeetupMark[] } | undefined> {
+  const found = await meetup.getEventForFees(eventId);
+  if (!found) {
+    logger.warn(
+      `Event ${eventId} is not on Meetup any more; its check-in marks are left out`,
+    );
+    return undefined;
+  }
+  const { title, dateTime, eventUrl, status } = found;
+  if (
+    typeof title !== 'string' ||
+    typeof dateTime !== 'string' ||
+    Number.isNaN(Date.parse(dateTime)) ||
+    typeof eventUrl !== 'string' ||
+    typeof status !== 'string'
+  ) {
+    throw new Error('Meetup returned an event that cannot be read');
+  }
+  const event: KnownEvent = {
+    id: eventId,
+    title,
+    dateTime,
+    eventUrl,
+    status: status as EventStatus,
+  };
+  if (!worthAsking(event)) {
+    return { event, marks: [] };
+  }
+  const rsvps = await getPaginatedData(async (pagination) => {
+    const result = await meetup.getEventRsvps(eventId, pagination, {
+      rsvpStatus: OLDER_RSVP_STATUSES,
+    });
+    return result.event.rsvps;
+  });
+  return { event, marks: meetupMarks(eventId, rsvps) };
+}
+
+/**
+ * Everyone's no-shows outside the month, from both places. `histories` is
+ * what Meetup lists for each person (no-shows at past events before `asOf`).
+ * The month's own events are left to mergeMonthNoShows, so nothing is
+ * decided twice.
+ *
+ * An event where we have a no-show that Meetup did not list is read once,
+ * however many people it concerns: two Meetup calls (one when the event
+ * itself rules our mark out), plus one per further page of its list.
+ */
+export async function mergeOlderNoShows(
+  meetup: NoShowSourcesMeetup,
+  data: MonthData,
+  facts: NoShowSiteFacts,
+  asOf: Date,
+  histories: ReadonlyMap<string, EventSummary[] | undefined>,
+): Promise<OlderNoShows> {
+  const inMonth = new Set(data.events.map((event) => event.id));
+  const present = [...histories].flatMap(([id, events]) => {
+    return events
+      ? [{ id, events: events.filter((e) => !inMonth.has(e.id)) }]
+      : [];
+  });
+  const side = await facts.forMembers(present.map(({ id }) => id));
+
+  const events = new Map<string, KnownEvent>();
+  const onMeetup: MeetupMark[] = [];
+  present.forEach(({ id, events: listed }) =>
+    listed.forEach((event) => {
+      // The list is asked for past events only.
+      events.set(event.id, { ...event, status: 'PAST' });
+      onMeetup.push({ eventId: event.id, memberId: id, status: 'no-show' });
+    }),
+  );
+  const listedOnMeetup = new Set(onMeetup.map(noShowKey));
+
+  const from = Math.max(
+    dayjs(asOf).subtract(12, 'month').valueOf(),
+    facts.since.getTime(),
+  );
+  const oldest = dayjs(from).subtract(MARK_MARGIN_DAYS, 'day').valueOf();
+  const newest = dayjs(asOf).add(MARK_MARGIN_DAYS, 'day').valueOf();
+  const toRead = new Set(
+    [
+      ...side.marks.filter(
+        ({ answer, markedAt }) =>
+          answer === 'no-show' &&
+          markedAt.getTime() >= oldest &&
+          markedAt.getTime() <= newest,
+      ),
+      ...side.lateDrops,
+    ]
+      .filter(
+        (mark) =>
+          !inMonth.has(mark.eventId) && !listedOnMeetup.has(noShowKey(mark)),
+      )
+      .map(({ eventId }) => eventId),
+  );
+  const inTime = ({ dateTime }: KnownEvent) => {
+    const at = Date.parse(dateTime);
+    return at > facts.since.getTime() && at < asOf.getTime();
+  };
+  const reads = await mapWithConcurrency(
+    [...toRead],
+    RSVP_FETCH_CONCURRENCY,
+    (eventId) =>
+      readOlderEvent(
+        meetup,
+        eventId,
+        (event) => inTime(event) && isOverAndHeld(event),
+      ),
+  );
+  const people = new Set(present.map(({ id }) => id));
+  for (const read of reads) {
+    if (read && inTime(read.event)) {
+      events.set(read.event.id, read.event);
+      onMeetup.push(...read.marks.filter((m) => people.has(m.memberId)));
+    }
+  }
+
+  const ours = usable(facts.since, events, side);
+  const merged = mergeNoShows(
+    onMeetup,
+    ours.marks,
+    ours.lateDrops,
+    side.decisions,
+  );
+  const members = new Map<string, MemberRef>(
+    [...data.rsvps.values()].flat().map(({ member }) => [member.id, member]),
+  );
+  const counted = merged.counted.map(({ eventId, memberId, source }) => ({
+    event: events.get(eventId),
+    member: { id: memberId },
+    source,
+  }));
+  return {
+    byMember: new Map(
+      [...histories].map(([id, listed]) => [
+        id,
+        listed &&
+          counted.filter((c) => c.member.id === id).map(({ event }) => event),
+      ]),
+    ),
+    counted,
+    differences: merged.differences.map(({ eventId, memberId, ...rest }) => ({
+      ...rest,
+      event: events.get(eventId),
+      member: members.get(memberId),
+    })),
+  };
+}

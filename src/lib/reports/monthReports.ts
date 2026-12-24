@@ -1,6 +1,11 @@
 import { GqlMeetupClient } from '../client/meetup/gqlClient.js';
+import type { NoShowSiteFacts } from '../noShows/facts.js';
 import { buildHallOfFameReport } from './hallOfFameReport.js';
-import { fetchMonthData } from './meetupMonth.js';
+import {
+  MERGED_MONTH_RSVP_STATUSES,
+  MONTH_RSVP_STATUSES,
+  fetchMonthData,
+} from './meetupMonth.js';
 import { SuspensionHistorySource, buildNoShowReport } from './noShowReport.js';
 import { Period } from './period.js';
 import { HallOfFamePayload, NoShowPayload } from './types.js';
@@ -25,9 +30,15 @@ export async function buildMonthReports(
     suspensionCutoff: Date | undefined;
     groupId: string;
     suspensions: SuspensionHistorySource;
+    /** Our own marks; left out, the month is Meetup's alone. */
+    siteFacts?: NoShowSiteFacts;
   },
 ): Promise<MonthReports> {
-  const data = await fetchMonthData(meetupClient, period);
+  const data = await fetchMonthData(
+    meetupClient,
+    period,
+    options.siteFacts ? MERGED_MONTH_RSVP_STATUSES : MONTH_RSVP_STATUSES,
+  );
   const hallOfFame = await buildHallOfFameReport(
     meetupClient,
     period,
@@ -39,6 +50,7 @@ export async function buildMonthReports(
     suspensionCutoff: options.suspensionCutoff,
     resolveGroupId: () => Promise.resolve(options.groupId),
     suspensions: options.suspensions,
+    siteFacts: options.siteFacts,
   });
   return {
     hallOfFame,

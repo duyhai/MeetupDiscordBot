@@ -14,6 +14,11 @@ import {
   recentEmbedTitles,
 } from '../helpers/discordLogger.js';
 import { safeErrorSummary } from '../helpers/identity/digest.js';
+import {
+  ChangedReports,
+  changedNoShowReports,
+  openNoShowSiteFacts,
+} from '../noShows/facts.js';
 import { PostgresDashboardNoticeRepository } from '../repositories/postgresDashboardNoticeRepository.js';
 import { PostgresNoShowWorkspaceRepository } from '../repositories/postgresNoShowWorkspaceRepository.js';
 import { PostgresReportSnapshotRepository } from '../repositories/postgresReportSnapshotRepository.js';
@@ -248,6 +253,12 @@ export interface BuildJobDeps {
    * build never depends on it.
    */
   syncWorkspace?(period: Period): Promise<unknown>;
+  /**
+   * Stored reports that check-in marks or leadership's decisions changed
+   * since; undefined while the switch `no-shows-both-sources` is off.
+   * Optional: without it only the daily builds run.
+   */
+  changedReports?(now: Date): Promise<ChangedReports | undefined>;
 }
 
 const seconds = (ms: number) => (ms / 1000).toFixed(1);
@@ -674,6 +685,25 @@ async function loadBuiltAt(
   return builtAt;
 }
 
+/**
+ * What our own side changed since the reports were built. A read that fails
+ * makes nothing due: the stored reports stay, the daily builds are not held
+ * up, and the next tick looks again.
+ */
+async function changedReportsSafely(
+  deps: BuildJobDeps,
+  now: Date,
+): Promise<ChangedReports | undefined> {
+  try {
+    return await deps.changedReports?.(now);
+  } catch (error: unknown) {
+    logger.error(
+      `Report build: reading what changed since the last builds failed: ${errorName(error)}`,
+    );
+    return undefined;
+  }
+}
+
 /** A month that failed within the hour is skipped; an unreadable key skips too (fail closed). */
 async function monthBackedOff(
   cache: KeyValueCache,
@@ -693,10 +723,18 @@ async function monthBackedOff(
  * One tick: guards, lease, due plan from Postgres, each due month in order,
  * then report-ready. Never starts work in the quiet hour
  * or while the identity digest runs, checked again before each item.
+ *
+ * Before 16:00 UTC it only rebuilds what a leadership decision changed: no
+ * daily build, no report-ready, and nothing at all when there is no such
+ * month.
  */
 export async function runBuildTick(deps: BuildJobDeps): Promise<void> {
   const now = deps.now();
-  if (isQuietHour(now) || now.getUTCHours() < BUILD_UTC_HOUR) {
+  if (isQuietHour(now)) {
+    return;
+  }
+  const early = now.getUTCHours() < BUILD_UTC_HOUR;
+  if (early && !(await changedReportsSafely(deps, now))?.decided.length) {
     return;
   }
   const cache = await deps.cache();
@@ -715,6 +753,7 @@ export async function runBuildTick(deps: BuildJobDeps): Promise<void> {
     const plan = planDueWork({
       now: planNow,
       builtAt: await loadBuiltAt(deps, planNow),
+      changed: await changedReportsSafely(deps, planNow),
     });
     // Months this tick built: synced before report-ready.
     const builtMonths: Period[] = [];
@@ -753,12 +792,16 @@ export async function runBuildTick(deps: BuildJobDeps): Promise<void> {
     const previous = previousPeriod(current);
     const builtThisTick = (p: Period) =>
       builtMonths.some((q) => comparePeriods(p, q) === 0);
-    const beforeReady = builtThisTick(previous)
-      ? builtMonths
-      : [...builtMonths, previous];
+    const beforeReady =
+      early || builtThisTick(previous)
+        ? builtMonths
+        : [...builtMonths, previous];
     for (const p of beforeReady) {
       // eslint-disable-next-line no-await-in-loop -- small Postgres syncs, one at a time on a pool of three
       await syncWorkspaceSafely(deps, cache, p);
+    }
+    if (early) {
+      return; // the rest belongs to the daily hours
     }
     await maybePostReportReady(deps);
     // Then the current month on every tick (a no-op when the workspace is
@@ -1048,9 +1091,13 @@ export function organizerMonthReports(
   client: Client | undefined,
   suspensions: SuspensionHistorySource,
   organizer: OrganizerMeetupDeps = defaultOrganizerMeetupDeps,
+  openSiteFacts: typeof openNoShowSiteFacts = openNoShowSiteFacts,
 ): BuildJobDeps['fetchMonthReports'] {
-  return (period, asOf, cutoff) =>
-    withOrganizerMeetup(
+  return async (period, asOf, cutoff) => {
+    // A switch that cannot be read fails the build: guessing "Off" would
+    // save a smaller number.
+    const siteFacts = await openSiteFacts();
+    return withOrganizerMeetup(
       client,
       (meetupClient) =>
         buildMonthReports(meetupClient, period, {
@@ -1058,9 +1105,11 @@ export function organizerMonthReports(
           suspensionCutoff: cutoff,
           groupId: Configuration.meetup.groupId,
           suspensions,
+          siteFacts,
         }),
       organizer,
     );
+  };
 }
 
 export async function defaultBuildJobDeps(
@@ -1093,6 +1142,7 @@ export async function defaultBuildJobDeps(
         },
         period,
       ),
+    changedReports: (now) => changedNoShowReports(now),
   };
 }
 

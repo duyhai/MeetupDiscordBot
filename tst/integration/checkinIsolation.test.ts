@@ -1,7 +1,18 @@
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 
 import { Event, Rsvp } from '../../src/lib/client/meetup/types.js';
+import { FEATURES, FeatureKey } from '../../src/lib/features/flags.js';
+import { changedNoShowReports } from '../../src/lib/noShows/facts.js';
 import {
   buildMonth,
   organizerMonthReports,
@@ -11,6 +22,7 @@ import {
   NoShowMeetup,
   buildNoShowReport,
 } from '../../src/lib/reports/noShowReport.js';
+import { NoShowPayload } from '../../src/lib/reports/types.js';
 import {
   PostgresCheckinRepository,
   ensureCheckinSchema,
@@ -20,6 +32,7 @@ import {
   ensureWorkspaceSchema,
 } from '../../src/lib/repositories/postgresNoShowWorkspaceRepository.js';
 import { PostgresFeatureFlagRepository } from '../../src/lib/repositories/postgresFeatureFlagRepository.js';
+import { PostgresNoShowSourcesRepository } from '../../src/lib/repositories/postgresNoShowSourcesRepository.js';
 import { PostgresReportSnapshotRepository } from '../../src/lib/repositories/postgresReportSnapshotRepository.js';
 import { PostgresSuspensionRepository } from '../../src/lib/repositories/postgresSuspensionRepository.js';
 import { fakeSuspensionRepository } from '../fixtures/meetup/fakeSuspensions.js';
@@ -31,8 +44,9 @@ import {
 import { useIsolatedSchema } from './isolatedSchema.js';
 
 // The no-show report and the staff workspace, with and without check-in
-// rows that disagree with Meetup: their numbers must be the same. (That
-// they cannot even see check-in is tst/lib/checkin/isolation.test.ts.)
+// rows that disagree with Meetup: their numbers must be the same unless the
+// switch `no-shows-both-sources` is on. (That there is only one way from
+// one to the other is tst/lib/checkin/isolation.test.ts.)
 // Requires DATABASE_URL against a throwaway Postgres; skipped otherwise.
 const POSTGRES_AVAILABLE = Boolean(process.env.DATABASE_URL);
 
@@ -285,33 +299,125 @@ const meetup = {
       expect(sent.filter((sql) => OUR_TABLES.test(sql))).toEqual([]);
     });
 
-    it.each([
-      ['no-shows-both-sources', 'off'],
-      ['no-shows-both-sources', 'leadership'],
-      ['no-shows-both-sources', 'on'],
-    ] as const)(
-      'the same with check-in on for everyone and %s stored as %s',
-      async (key, stage) => {
-        const flags = await PostgresFeatureFlagRepository.instance();
-        const leader = '100000000000000001';
-        const setTo = async (name: string, to: 'off' | 'leadership' | 'on') => {
-          const { version } = await flags.get(name as never);
-          await flags.set(
-            name as never,
-            { stage: to, percent: 0 },
-            version,
-            leader,
+    /** Sets a feature's stage in the database, as the Features page does. */
+    async function setStage(
+      key: FeatureKey,
+      stage: 'off' | 'leadership' | 'on',
+    ) {
+      const flags = await PostgresFeatureFlagRepository.instance();
+      const { version } = await flags.get(key);
+      await flags.set(
+        key,
+        { stage, percent: 0 },
+        version,
+        '100000000000000001',
+      );
+    }
+
+    it('until the feature is built, a stored "on" changes nothing', async () => {
+      await markPinnedMonth();
+      await setStage('check-in', 'on');
+      await setStage('no-shows-both-sources', 'on');
+      const { stored, sent } = await storedReport();
+      await expect(`${stored}\n`).toMatchFileSnapshot(
+        './__goldens__/storedNoShowReport-2026-09.golden.txt',
+      );
+      expect(sent.filter((sql) => OUR_TABLES.test(sql))).toEqual([]);
+      expect(await changedNoShowReports(BUILT)).toBeUndefined();
+    });
+
+    describe('once the feature is built', () => {
+      const feature = FEATURES['no-shows-both-sources'] as { built: boolean };
+      beforeEach(() => {
+        feature.built = true;
+      });
+      afterEach(() => {
+        feature.built = false;
+      });
+
+      it.each([
+        ['off', 'on'],
+        ['leadership', 'on'],
+        ['on', 'off'],
+      ] as const)(
+        'the pinned report still, with the switch %s and check-in %s',
+        async (both, checkin) => {
+          await markPinnedMonth();
+          await setStage('check-in', checkin);
+          await setStage('no-shows-both-sources', both);
+          const { stored, sent, calls } = await storedReport();
+          await expect(`${stored}\n`).toMatchFileSnapshot(
+            './__goldens__/storedNoShowReport-2026-09.golden.txt',
           );
-        };
+          expect(sent.filter((sql) => OUR_TABLES.test(sql))).toEqual([]);
+          await expect(`${calls.join('\n')}\n`).toMatchFileSnapshot(
+            '../lib/reports/__goldens__/noShowMonth-2026-09-calls.golden.txt',
+          );
+        },
+      );
+
+      it('on: our marks count, a decision brings the month back, and off again is the pinned report', async () => {
         await markPinnedMonth();
-        await setTo('check-in', 'on');
-        await setTo(key, stage);
-        const { stored, sent } = await storedReport();
+        await setStage('check-in', 'on');
+        await setStage('no-shows-both-sources', 'on');
+        // As if it had been turned on before the events.
+        await pool.query(
+          'ALTER TABLE feature_flag_events DISABLE TRIGGER USER',
+        );
+        await pool.query(
+          `UPDATE feature_flag_events SET at = '2026-01-01T00:00:00Z'`,
+        );
+        await pool.query('ALTER TABLE feature_flag_events ENABLE TRIGGER USER');
+
+        const on = JSON.parse((await storedReport()).stored) as NoShowPayload;
+        const counted = (report: NoShowPayload, id: string) =>
+          report.cases
+            .find((c) => c.member.id === id)
+            ?.counted.map((e) => `${e.id}/${e.source}`);
+        // Meetup's no-show at 9005 is contradicted by our "here".
+        expect(counted(on, '1001')).toEqual(['9019/meetup']);
+        // Ours in April and at 9019, Meetup's at 9005.
+        expect(counted(on, '1002')).toEqual([
+          '8410/site',
+          '9005/meetup',
+          '9019/site',
+        ]);
+        expect(counted(on, '1003')).toEqual(['9005/site']);
+        expect(on.differences).toHaveLength(1);
+
+        const now = new Date('2026-10-01T17:00:00Z');
+        expect(await changedNoShowReports(now)).toEqual({
+          decided: [],
+          previousMarks: false,
+        });
+        const sources = await PostgresNoShowSourcesRepository.instance();
+        await sources.decide({
+          eventId: '9005',
+          memberId: '1001',
+          counts: true,
+          meetupSaid: 'no-show',
+          siteSaid: 'here',
+          decidedBy: '100000000000000001',
+        });
+        expect(await changedNoShowReports(now)).toEqual({
+          decided: [SEPTEMBER_2026],
+          previousMarks: false,
+        });
+        const decided = JSON.parse(
+          (await storedReport()).stored,
+        ) as NoShowPayload;
+        expect(counted(decided, '1001')).toEqual([
+          '9005/meetup',
+          '9019/meetup',
+        ]);
+        expect((await changedNoShowReports(now))?.decided).toEqual([]);
+
+        await setStage('no-shows-both-sources', 'off');
+        const { stored } = await storedReport();
         await expect(`${stored}\n`).toMatchFileSnapshot(
           './__goldens__/storedNoShowReport-2026-09.golden.txt',
         );
-        expect(sent.filter((sql) => OUR_TABLES.test(sql))).toEqual([]);
-      },
-    );
+      });
+    });
   },
 );
