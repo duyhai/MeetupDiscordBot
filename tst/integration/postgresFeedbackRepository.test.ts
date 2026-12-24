@@ -714,6 +714,10 @@ const ask = (over: Partial<NewAsk> = {}): NewAsk => ({
           );
         };
         expect(await repo.purge(NOW, never)).toBe(0);
+        // Unanswered, and not due yet: nothing would be deleted.
+        await repo.add([ask({ eventId: '899' })]);
+        expect(await repo.purge(NOW, never)).toBe(0);
+        await pool.query('TRUNCATE cohost_feedback');
         // Unanswered long ago, and answered about lately: the answer counts.
         await repo.add([ask({ eventAt: OLD }), ask({ eventId: '901' })]);
         await say('901');
