@@ -160,7 +160,7 @@ const EVENTS = [
 const NAMES = { '1': 'Bea', '2': HOSTILE, '3': 'Cy', '4242': 'Ann' };
 const squash = (text: string) => text.replace(/\s+/g, ' ');
 /** The heading over the best streaks and the running one, as a reader hears it. */
-const TH_STREAKS = '<th>Streaks running now</th>';
+const TH_STREAKS = '<th scope="col">Streaks running now</th>';
 
 describe('host leaderboard', () => {
   it('shows this month so far, with no medals, streaks with text alternatives, and the tab', async () => {
@@ -365,15 +365,24 @@ describe('host leaderboard', () => {
         '<span class="marks" aria-hidden="true"><b class="s">1</b></span',
       );
       expect(said).toContain('0 gold, 1 silver, 0 bronze');
-      expect(said).toContain('3 days best');
-      expect(said).toContain('4 weeks best');
-      expect(said).toContain('Best streaks: 3 days in a row, 4 weeks in a row');
+      // As in the rows (D58 A): the mark is the streak running now (2
+      // weeks), never the best (4); no flame, since no day streak runs.
+      expect(text.replace(/\s+/g, ' ')).toContain(
+        '<span class="marks" aria-hidden="true" ><i><svg width="14" height="14"><use href="#gm"/></svg>2 weeks</i></span >' +
+          '<span class="sr-only">2 weeks in a row, running now. </span>',
+      );
+      expect(text).not.toContain('href="#fl"');
+      expect(said).not.toContain('4 weeks best');
+      expect(said).not.toContain('No streak running');
+      // The best, in words.
+      expect(said).toContain('Best: 3 days in a row, 4 weeks in a row');
       // The whole board's own numbers: nothing to label.
       expect(said).not.toContain('All-time');
       // 7 - 6 + 1: one more ties, two pass.
-      expect(said).toContain(
-        '2 more events to pass Cy in 2nd · 2 weeks running now',
-      );
+      expect(said).toContain('2 more events to pass Cy in 2nd');
+      // The stats line says what is running: the bottom line does not repeat it.
+      expect(said).not.toContain('running now ·');
+      expect(said).not.toMatch(/· \d+ (weeks?|days?) running/);
       // Nobody below: the bar runs from 0 to the 8 that passes Cy.
       expect(text.replace(/\s+/g, ' ')).toContain(
         '<progress class="standing-bar" max="8" value="6" aria-hidden="true"',
@@ -423,7 +432,7 @@ describe('host leaderboard', () => {
         { memberId: '1', events: 6, place: 2 },
       ]);
       expect(said).toContain(
-        '3 more events to pass the host in 1st · Tied with 2 others · 2 weeks running now',
+        '3 more events to pass the host in 1st · Tied with 2 others',
       );
       // A month that is over still says the tie, and nothing to pass.
       const past = card(
@@ -461,7 +470,7 @@ describe('host leaderboard', () => {
       expect(said).not.toContain('no medals');
       expect(said).not.toContain('gold');
       expect(text).not.toContain('<b class=');
-      expect(said).toContain('3 days best');
+      expect(said).toContain('Best: 3 days in a row, 4 weeks in a row');
     });
 
     it('passes over hosts tied with the viewer, and names no one it cannot', () => {
@@ -500,13 +509,100 @@ describe('host leaderboard', () => {
       expect(said).toContain('You were 3rd of 3 hosts in October 2026');
       expect(text).not.toContain('<progress');
       expect(said).not.toContain('to pass');
-      expect(said).not.toContain('running');
+      // No bottom line at all; what is running is said once, by the mark.
+      expect(text).not.toContain('standing-next');
+      expect(said.match(/running now/g)).toHaveLength(1);
     });
 
     it('no medals and no streaks: says "no medals yet" and leaves the streaks out', () => {
       const { said } = card(BOARD, true, { medals: [], streaks: new Map() });
       expect(said).toContain('no medals yet');
       expect(said).not.toContain('best');
+      expect(said).not.toContain('Best');
+      expect(said).not.toContain('No streak running');
+    });
+
+    it('a best streak but none running: grey words, no mark, the best after them', () => {
+      const { text, said } = card(BOARD, true, {
+        streaks: new Map([
+          [
+            '7',
+            { daily: { current: 0, best: 2 }, weekly: { current: 0, best: 5 } },
+          ],
+        ]),
+      });
+      expect(text).toContain('<span class="muted">No streak running</span>');
+      expect(text).not.toContain('href="#gm"');
+      expect(text).not.toContain('href="#fl"');
+      expect(said).not.toContain('running now');
+      expect(said).toContain(
+        'No streak running Best: 2 days in a row, 5 weeks in a row',
+      );
+    });
+
+    it('a day streak running: the flame, then the gem, each from what runs now', () => {
+      const { text, said } = card(BOARD, true, {
+        streaks: new Map([
+          [
+            '7',
+            {
+              daily: { current: 3, best: 6 },
+              weekly: { current: 17, best: 20 },
+            },
+          ],
+        ]),
+      });
+      const marks = text.replace(/\s+/g, ' ');
+      expect(marks).toContain('<use href="#fl"/></svg>3 days</i>');
+      expect(marks).toContain('<use href="#gm"/></svg>17 weeks</i>');
+      expect(marks.indexOf('#fl')).toBeLessThan(marks.indexOf('#gm'));
+      expect(said).toContain('3 days, 17 weeks in a row, running now.');
+      expect(said).toContain('Best: 6 days in a row, 20 weeks in a row');
+      expect(marks).not.toContain('6 days</i>');
+      expect(marks).not.toContain('20 weeks</i>');
+    });
+
+    it('the marks are what runs now, never the best: weeks only, best longer', async () => {
+      // Dee: four weeks in a row in September, then the last two weeks,
+      // not on days in a row and not yesterday. 2 weeks run; the best is 4.
+      const more = [
+        ...EVENTS,
+        ...['09-01', '09-08', '09-15', '09-22', '11-05', '11-11'].map((d) =>
+          ev(`2026-${d}`, ['5']),
+        ),
+      ];
+      const { req, sid } = await app(fakeStore(more, { ...NAMES, '5': 'Dee' }));
+      const hall = flatOf(
+        (await req.get('/host/leaderboard?view=all').set('Cookie', sid)).text,
+      );
+      const dee = hall.slice(
+        hall.indexOf('<bdi>Dee</bdi>', hall.indexOf('<tbody>')),
+      );
+      const row = dee.slice(0, dee.indexOf('</tr>'));
+      const GEM = '<i><svg width="14" height="14"><use href="#gm"/></svg>';
+      // Under the name and in the streak column: the gem with 2, no flame.
+      expect(row).toContain(
+        // (Her gold is September's.)
+        `<span class="marks l2" aria-hidden="true"><b class="g">1</b>${GEM}2</i></span>`,
+      );
+      expect(row).toContain(`${GEM}2 weeks</i>`);
+      expect(row).not.toContain('href="#fl"');
+      expect(row).not.toContain(`${GEM}4`);
+      // A weeks-only streak is a streak running.
+      expect(row).not.toContain('No streak running');
+      expect(row).toContain(
+        '<span class="sr-only">2 weeks in a row, running now. </span>',
+      );
+      expect(row).toContain(
+        '<span class="best">Best: 1 day in a row, 4 weeks in a row</span>',
+      );
+      // The legend says what the marks count.
+      const legend = squash(
+        hall.slice(hall.indexOf('<p class="marks-legend">')).split('</p>')[0],
+      ).replace(/<[^>]*>/g, ' ');
+      expect(squash(legend)).toContain('days in a row, running now');
+      expect(squash(legend)).toContain('weeks in a row, running now');
+      expect(legend).not.toContain('best');
     });
 
     it('a computer shows the streaks running now, with the best ever under them', async () => {
@@ -516,7 +612,7 @@ describe('host leaderboard', () => {
       ).text;
       // Four columns: place, host, the streaks, and the count at the end.
       expect(squash(hall)).toContain(
-        `<th>Place</th> <th class="c-host">Host</th> ${TH_STREAKS} <th class="c-events">Events</th>`,
+        `<th scope="col">Place</th> <th scope="col" class="c-host">Host</th> ${TH_STREAKS} <th scope="col" class="c-events">Events</th>`,
       );
       // Ann (the viewer) hosted three days up to yesterday: still running.
       // The reader hears "running now", as the heading says.

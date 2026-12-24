@@ -395,7 +395,6 @@ table.leaderboard .c-more,details.all-hosts.phone-only{display:none}
 .marks>i svg{flex:none;width:14px;height:14px}
 .marks-sprite{position:absolute;width:0;height:0}
 /* A group with no marks holds a dash: quiet. */
-.marks:not(:has(*)){color:var(--muted)}
 /* Leaderboard rows, two lines each. A computer: the name with the medals under it, the streaks running now with the
    best ever under them in words, and the count at the end. These cells are only a phone's: what its opened row says,
    and the link. */
@@ -1066,7 +1065,6 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
 .lb-js table.leaderboard:not(.award-board) td.c-host .who bdi{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lb-js table.leaderboard:not(.award-board) td.c-host .badge{flex:none}
 /* The viewer's own row shares the line with the "You" badge: their name wraps and is never cut. */
-.lb-js table.leaderboard:not(.award-board) tr.you-row td.c-host .who bdi{overflow:visible;white-space:normal;overflow-wrap:break-word}
 /* On the narrowest phones the badge goes under the name, which then has the whole column. */
 @media (max-width:359.98px){.lb-js table.leaderboard:not(.award-board) tr.you-row td.c-host .l1{flex-wrap:wrap}
 .lb-js table.leaderboard:not(.award-board) tr.you-row td.c-host .who{flex:0 0 100%}}

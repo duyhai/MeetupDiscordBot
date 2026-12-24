@@ -38,7 +38,6 @@ import { AWARD_MAX_ROWS } from '../../lib/leaderboard/awards.js';
 import {
   LEADERBOARD_PATH,
   MEDAL_NAME,
-  bestStreakMarks,
   bestStreakWords,
   runningStreakMarks,
   runningStreakWords,
@@ -50,7 +49,6 @@ import {
   namesNote,
   plural,
   profileUrl,
-  runningStreak,
   updatedLine,
 } from './leaderboardKit.js';
 
@@ -242,7 +240,6 @@ export function standingCard(
   const streaks = streaksFor(data, selfId);
   const medals = data.medals.filter((m) => m.memberId === selfId);
   const discs = medalDiscs(medals);
-  const best = bestStreakMarks(streaks, { unit: true, after: ' best' });
   // The nearest host with more events: the one to pass.
   const ahead = standings
     .slice(0, at)
@@ -253,7 +250,6 @@ export function standingCard(
   const tied = standings.filter((s) => s.place === me.place).length - 1;
   const need = ahead ? ahead.events - me.events + 1 : 0;
   const aheadName = ahead ? data.names.get(ahead.memberId) : undefined;
-  const running = runningStreak(streaks);
   const lines: (SafeHtml | string)[] = [];
   if (live && ahead) {
     lines.push(
@@ -271,9 +267,6 @@ export function standingCard(
         : `Tied for the lead with ${plural(tied, 'other host')}`,
     );
   }
-  if (live && running) {
-    lines.push(`${running} now`);
-  }
   // Medals that could not be read are not "no medals yet": say nothing.
   let medalPart: SafeHtml | '' = '';
   if (!data.medalsUnavailable) {
@@ -283,13 +276,21 @@ export function standingCard(
         : html`<span class="marks" aria-hidden="true">${discs}</span
             ><span class="sr-only">${medalWords(medals)}</span>`;
   }
-  const streakPart =
-    best.length === 0
-      ? ''
-      : html`<span class="marks" aria-hidden="true">${best}</span
-          ><span class="sr-only"
-            >Best streaks: ${bestStreakWords(streaks)}</span
-          >`;
+  // As in the rows (Hai's call, D58 A): a mark only for a streak running
+  // now, the best in words, and grey words when none is running.
+  const runWords = runningStreakWords(streaks);
+  const bestWords = bestStreakWords(streaks);
+  const runPart =
+    runWords === undefined
+      ? html`<span class="muted">No streak running</span>`
+      : html`<span class="marks" aria-hidden="true"
+            >${runningStreakMarks(streaks, { unit: true })}</span
+          ><span class="sr-only">${runWords}, running now. </span>`;
+  // Never hosted two days or weeks in a row: nothing to say at all.
+  const never = streaks.daily.best === 0 && streaks.weekly.best === 0;
+  const streakPart = never
+    ? ''
+    : html`${runPart}<span class="muted">Best: ${bestWords}</span>`;
   const floor = behind ? behind.events : 0;
   return html`<section class="standing" aria-label="Your standing">
     <p class="standing-top">
@@ -431,12 +432,15 @@ function monthBody(
             No hosted events in ${monthName(month)} yet.
           </p>`
         : html`<table class="stack leaderboard">
+            <caption class="sr-only">
+              Hosts in ${monthName(month)}, most events first
+            </caption>
             <thead>
               <tr>
-                <th>Place</th>
-                <th class="c-host">Host</th>
-                <th>Streaks running now</th>
-                <th class="c-events">Events</th>
+                <th scope="col">Place</th>
+                <th scope="col" class="c-host">Host</th>
+                <th scope="col">Streaks running now</th>
+                <th scope="col" class="c-events">Events</th>
               </tr>
             </thead>
             <tbody>
@@ -804,12 +808,15 @@ function lifetimeParts(
         </p>`;
   }
   const table = html`<table class="stack leaderboard">
+    <caption class="sr-only">
+      All hosts, most events first
+    </caption>
     <thead>
       <tr>
-        <th>Place</th>
-        <th class="c-host">Host</th>
-        <th>Streaks running now</th>
-        <th class="c-events">Events</th>
+        <th scope="col">Place</th>
+        <th scope="col" class="c-host">Host</th>
+        <th scope="col">Streaks running now</th>
+        <th scope="col" class="c-events">Events</th>
       </tr>
     </thead>
     <tbody>

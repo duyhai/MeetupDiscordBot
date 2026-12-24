@@ -1,7 +1,7 @@
 /**
- * Pieces shared by the Leaderboard and host profile pages: medal and streak
- * badges (each emoji with its words for screen readers), the "updated" line
- * and paths.
+ * Pieces shared by the Leaderboard and host profile pages: the drawn medal,
+ * flame and gem marks (decoration: the words beside or behind them carry the
+ * meaning), streaks in words, the "updated" line and paths.
  */
 import dayjs from 'dayjs';
 
