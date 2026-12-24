@@ -87,6 +87,27 @@ const cells = (text: string, label: string) =>
 const href = (query: string) =>
   `href="${PAGE}?${query.replace(/&/g, '&amp;')}"`;
 
+/** One row of box tabs, by its spoken name: [words, address], the one in use without an address. */
+const tabs = (text: string, label: string) => {
+  const nav =
+    new RegExp(`<nav[^>]*aria-label="${label}"[^>]*>([\\s\\S]*?)</nav>`).exec(
+      text,
+    )?.[1] ?? '';
+  return [
+    ...nav.matchAll(
+      /<(a|strong) (?:href="([^"]*)"|aria-current="true")\s*>([^<]*)</g,
+    ),
+  ].map(([, , to, label_]) => [
+    label_.trim(),
+    to === undefined
+      ? 'in use'
+      : to.replace(/&amp;/g, '&').replace(`${PAGE}?`, ''),
+  ]);
+};
+const LEAST = 'At least this many events';
+const formOf = (text: string) =>
+  /<form[^>]*class="filters pick"[\s\S]*?<\/form>/.exec(text)?.[0];
+
 describe('top hosts page', () => {
   it('reads only whole years in range, "all", and whole minimums from 1 to 999', () => {
     expect(parseYear('2025', '2024', '2026')).toBe('2025');
@@ -126,11 +147,69 @@ describe('top hosts page', () => {
     expect(leaderboard).not.toHaveBeenCalled();
   });
 
-  it('says what counts and when it was updated', async () => {
-    expect(words(await get())).toContain(
-      'Counts past events, co-hosts included. Cancelled events and Open Houses are left out. ' +
+  it('says the short version first and everything else under "How this works"', async () => {
+    const text = await get();
+    const fold =
+      /<details class="ui-collapsible"><summary>\s*<span class="ui-collapsible-title">How this works[\s\S]*?<\/details>/.exec(
+        text,
+      )?.[0] ?? '';
+    expect(words(text.replace(fold, ''))).toContain(
+      'Past events, co-hosts included. Updated about once a day.',
+    );
+    expect(words(fold)).toBe(
+      'How this works Counts past events, co-hosts included. Cancelled events and Open Houses are left out. ' +
         'Updated from Meetup about once a day, last on Oct 5, 2026 9:15 AM Pacific.',
     );
+  });
+
+  it('box tabs for the year, the hosts and the minimum, each one tap', async () => {
+    const text = await get();
+    expect(tabs(text, 'Year')).toEqual([
+      ['2024', 'year=2024'],
+      ['2025', 'year=2025'],
+      ['2026', 'in use'],
+      ['All time', 'year=all'],
+    ]);
+    expect(tabs(text, 'Hosts')).toEqual([
+      ['All hosts', 'in use'],
+      ['First-time hosts', 'year=2026&new=1'],
+    ]);
+    expect(tabs(text, LEAST)).toEqual([
+      ['1', 'in use'],
+      ['5', 'year=2026&min=5'],
+      ['10', 'year=2026&min=10'],
+      ['20', 'year=2026&min=20'],
+      ['50', 'year=2026&min=50'],
+      ['100', 'year=2026&min=100'],
+      ['Other', 'year=2026&other=1'],
+    ]);
+    // The number box waits behind Other.
+    expect(formOf(text)).toBeUndefined();
+  });
+
+  it('Other opens the number box, says what to type, and keeps the list as it was', async () => {
+    const text = await get('?year=2025&min=5&new=1&other=1');
+    expect(tabs(text, LEAST).filter(([, to]) => to === 'in use')).toEqual([
+      ['Other', 'in use'],
+    ]);
+    expect(tabs(text, LEAST)[1]).toEqual(['5', 'year=2025&min=5&new=1']);
+    expect(words(text)).toContain('with at least 5 events in 2025.');
+    const form = formOf(text) ?? '';
+    expect(words(form)).toBe('At least this many events (1 to 999) Show');
+    expect(form).toMatch(/name="min"[\s\S]*value="5"/);
+    expect(form).not.toContain('name="other"');
+    // The other rows close it again.
+    expect(tabs(text, 'Year')[0]).toEqual(['2024', 'year=2024&min=5&new=1']);
+    // Only "1" opens it.
+    expect(formOf(await get('?other=yes'))).toBeUndefined();
+  });
+
+  it('an address with any other minimum shows Other in use with that number', async () => {
+    const text = await get('?year=2025&min=2');
+    expect(tabs(text, LEAST).filter(([, to]) => to === 'in use')).toEqual([
+      ['Other', 'in use'],
+    ]);
+    expect(formOf(text)).toMatch(/name="min"[\s\S]*value="2"/);
   });
 
   it('shows the current year by default: counts, first hosted dates, who is new, and Meetup links', async () => {
@@ -223,7 +302,7 @@ describe('top hosts page', () => {
       expect(text).toContain(href(`year=2025&min=${n}&new=1`)),
     );
     expect(text).toContain(href('year=2025&min=2'));
-    const form = /<form[^>]*class="filters"[\s\S]*?<\/form>/.exec(text)?.[0];
+    const form = formOf(text);
     expect(form).toContain('method="get"');
     expect(form).toContain(`action="${PAGE}"`);
     expect(form).toMatch(/name="year" value="2025"/);
@@ -234,13 +313,18 @@ describe('top hosts page', () => {
     expect(all).not.toContain('name="new"');
   });
 
-  it('stops at the first hosted year and the current one', async () => {
-    const first = await get('?year=2024');
-    expect(first).not.toContain('year=2023');
-    expect(first).toContain('(no earlier events)');
-    const last = await get();
-    expect(last).not.toContain('year=2027');
-    expect(last).toContain('(not yet)');
+  it('stops at the first hosted year and the current one, whichever is shown', async () => {
+    const pages = await Promise.all(
+      ['', '?year=2024', '?year=all'].map((query) => get(query)),
+    );
+    pages.forEach((text) =>
+      expect(tabs(text, 'Year').map(([label]) => label)).toEqual([
+        '2024',
+        '2025',
+        '2026',
+        'All time',
+      ]),
+    );
   });
 
   it('bad values fall back and are never echoed', async () => {

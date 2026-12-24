@@ -591,6 +591,15 @@ form.filters.pick button{flex:none;width:auto}
 .also-open{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--s4)}
 .also-open a{display:inline-flex;align-items:center;gap:var(--s1);min-height:var(--tap)}
 .how-it-works>.ui-collapsible{margin-bottom:0}
+/* Top hosts: rows of box tabs, each with its name in front (above it on a phone, where a row of short ones must fit). */
+.tab-rows{display:grid;gap:var(--s2);margin:var(--s3) 0 var(--s4)}
+.tab-row{display:grid;gap:2px}
+.tab-row>span{font-size:var(--t-sm);font-weight:600;color:var(--muted)}
+.tab-row>nav.pager{margin:0}
+.tab-row>nav.pager.choices a,.tab-row>nav.pager.choices strong{padding:0 9px}
+table+.how-it-works{margin-top:var(--s4)}
+@media (min-width:640px){.tab-row{grid-template-columns:5rem minmax(0,1fr);gap:0;align-items:center}
+.tab-row>nav.pager.choices a,.tab-row>nav.pager.choices strong{padding:0 var(--s3)}}
 /* UI kit: collapsible. A details section: the summary is the heading line, with a chevron and a muted note. */
 details.ui-collapsible{border:1px solid var(--line);border-radius:var(--radius-ctl);margin:0 0 var(--s3)}
 details.ui-collapsible>summary{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s3);min-height:var(--tap);
