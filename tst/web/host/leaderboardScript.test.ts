@@ -20,7 +20,18 @@ const batch = (from: number, to: number, total = 64, link = true): string => {
   return `${open}<thead><tr><th>Place</th></tr></thead><tbody>${rows}</tbody></table>`;
 };
 const TABLE = batch(0, 20);
-const PAGE = `<body>
+/**
+ * A batch as the route sends it when hosts changed places since the one
+ * before: these hosts, whatever the address asked for, and `shown` for where
+ * the next batch starts.
+ */
+const moved = (hosts: number[], shown: number, total: number): string =>
+  `<table class="stack leaderboard" data-total="${total}" data-shown="${shown}"><tbody>${hosts
+    .map((n) => `<tr data-host="${n}"><td class="c-place">${n}</td></tr>`)
+    .join('')}</tbody></table>`;
+const span = (from: number, to: number): number[] =>
+  Array.from({ length: to - from + 1 }, (_x, i) => from + i);
+const PAGE = `<body><main id="main" tabindex="-1">
   <table class="stack leaderboard"><tbody>
     <tr id="row">
       <td class="c-place">1</td>
@@ -31,13 +42,15 @@ const PAGE = `<body>
     </tr>
   </tbody></table>
   <p class="table-toggle desktop-only"><a href="${FULL_LIST.replace('&', '&amp;')}">Show all 64 hosts</a></p>
-</body>`;
+</main></body>`;
 
 // The repo has no DOM types (and none for jsdom): only what these tests touch.
 interface El {
   open: boolean;
   hidden: boolean;
   click(): void;
+  focus(options?: object): void;
+  blur(): void;
   className: string;
   textContent: string | null;
   style: { display: string };
@@ -58,6 +71,9 @@ interface Win {
     getElementById(id: string): El | null;
   };
   MouseEvent: new (type: string, init?: object) => object;
+  HTMLElement: {
+    prototype: { focus: (this: El, options?: object) => void };
+  };
 }
 interface Abortable {
   signal: { addEventListener(type: 'abort', fn: () => void): void };
@@ -423,18 +439,59 @@ describe('the leaderboard script: "Show 20 more"', () => {
     expect(status()).toBe('Getting 4 more hosts…');
   });
 
-  it('never shows a host twice when the order changed between batches', async () => {
-    const { answer, toggle, more, rows, count, status } = setup();
+  it('never shows a host twice, counts the rows on the page, and asks on from where the reply says', async () => {
+    const { fetch, answer, toggle, more, rows, count, button, status } =
+      setup();
     await toggle(true);
-    // Hosts 19 and 20 slipped down a place each: the next batch starts
-    // with them again.
-    answer({ body: batch(18, 38) });
+    // Two hosts the page has (19 and 20) slipped to 21st and 22nd: the reply
+    // holds twenty hosts, eighteen of them new.
+    answer({ body: moved(span(19, 38), 40, 64) });
     await more();
-    const places = Array.from(rows()).map((r) => r.getAttribute('data-host'));
-    expect(places).toHaveLength(38);
-    expect(new Set(places).size).toBe(38);
+    const hosts = Array.from(rows()).map((r) => r.getAttribute('data-host'));
+    expect(hosts).toHaveLength(38);
+    expect(new Set(hosts).size).toBe(38);
     expect(count()).toBe('Showing 38 of 64 hosts');
     expect(status()).toBe('18 more hosts shown, 38 of 64');
+    // The next batch starts where the server's list goes on, not at a count
+    // of rows (the route refuses a start that is not a whole batch).
+    expect(button().textContent).toBe('Show 20 more');
+    answer('never');
+    await more();
+    expect((fetch.mock.calls[2] as [string])[0]).toBe(
+      '/host/leaderboard/hosts?from=40',
+    );
+  });
+
+  it('a batch of nothing but repeats says so, and the next press still moves on', async () => {
+    const { fetch, answer, toggle, more, rows, count, status } = setup();
+    await toggle(true);
+    // The reply's `data-shown` decides, not how many rows it holds.
+    answer({ body: moved(span(1, 18), 40, 64) });
+    await more();
+    expect(rows()).toHaveLength(20);
+    expect(count()).toBe('Showing 20 of 64 hosts');
+    expect(status()).toBe('0 more hosts shown, 20 of 64');
+    answer('never');
+    await more();
+    expect((fetch.mock.calls[2] as [string])[0]).toBe(
+      '/host/leaderboard/hosts?from=40',
+    );
+  });
+
+  it('the end is reached with a repeat skipped, and does not claim every host is there', async () => {
+    const { answer, toggle, more, rows, count, button, status, doc } = setup({
+      body: batch(0, 20, 24),
+    });
+    await toggle(true);
+    answer({ body: moved([20, 22, 23, 24], 24, 24) });
+    await more();
+    expect(rows()).toHaveLength(23);
+    expect(count()).toBe('End of the list: 23 of 24 hosts shown');
+    expect(status()).toBe(
+      '3 more hosts shown. End of the list: 23 of 24 hosts shown',
+    );
+    expect(button().hidden).toBe(true);
+    expect(doc.activeElement?.className).toBe('more-count');
   });
 
   it('starts the list over when the board got shorter than what is out', async () => {
@@ -455,6 +512,170 @@ describe('the leaderboard script: "Show 20 more"', () => {
     expect(button().hidden).toBe(true);
     expect(body().textContent).not.toContain('Try again');
     expect(body().querySelector('.more-err:not([hidden])')).toBeNull();
+  });
+
+  // jsdom's click() moves no focus, like a tap or a click in Safari; the
+  // cases that press with focus on the button focus it first, like the rest.
+  describe('focus never moves the page', () => {
+    const watched = () => {
+      const page = setup();
+      const calls: { cls: string; options: unknown }[] = [];
+      const proto = page.window.HTMLElement.prototype;
+      const real = proto.focus;
+      proto.focus = function focus(this: El, options?: object) {
+        calls.push({ cls: this.className, options });
+        real.call(this, options);
+      };
+      const still = () => {
+        expect(calls.length).toBeGreaterThan(0);
+        calls.forEach((call) => {
+          expect(call.options).toEqual({ preventScroll: true });
+        });
+      };
+      /** Presses with focus on the button, as a key or Chrome does. */
+      const press = async () => {
+        page.button().focus();
+        calls.length = 0;
+        await page.more();
+      };
+      return { ...page, calls, still, press };
+    };
+
+    it('opening the fold moves no focus', async () => {
+      const { toggle, calls } = watched();
+      await toggle(true);
+      expect(calls).toEqual([]);
+    });
+
+    it('a batch, then the last one: focus is put down without scrolling to it', async () => {
+      const { doc, answer, toggle, more, button, still, calls } = watched();
+      await toggle(true);
+      answer({ body: batch(20, 40, 44) });
+      await more();
+      still();
+      expect(doc.activeElement).toBe(button());
+      answer({ body: batch(40, 44, 44) });
+      await more();
+      still();
+      expect(calls).toHaveLength(2);
+      expect(doc.activeElement?.textContent).toBe('All 44 hosts shown');
+    });
+
+    it.each([
+      ['a batch', batch(20, 40)],
+      ['the last batch', batch(20, 24, 24)],
+    ])(
+      'focus the host moved elsewhere while %s was loading stays there',
+      async (_name, body) => {
+        const { doc, fetch, toggle, button, press } = watched();
+        await toggle(true);
+        let send: (value: unknown) => void = () => undefined;
+        fetch.mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              send = resolve;
+            }),
+        );
+        await press();
+        const link = need(doc.getElementById('name'));
+        link.focus();
+        send(reply({ body }));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 5);
+        });
+        expect(button().textContent).not.toContain('Getting');
+        expect(doc.activeElement).toBe(link);
+      },
+    );
+
+    it('Safari: a press puts focus on <main>, and that is not the host going elsewhere', async () => {
+      const { doc, answer, toggle, more, button, still, calls } = watched();
+      await toggle(true);
+      const main = need(doc.getElementById('main'));
+      answer({ body: batch(20, 40) });
+      main.focus();
+      calls.length = 0;
+      await more();
+      still();
+      expect(doc.activeElement).toBe(button());
+      answer({ ok: false, status: 400 });
+      answer('reject');
+      main.focus();
+      calls.length = 0;
+      await more();
+      still();
+      expect(doc.activeElement?.textContent).toBe('Open the full list');
+    });
+
+    it('starting over: on the waiting line, then on the button when the list is back', async () => {
+      const { doc, answer, fetch, toggle, button, still, press } = watched();
+      await toggle(true);
+      let send: (value: unknown) => void = () => undefined;
+      answer({ ok: false, status: 400 });
+      fetch.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            send = resolve;
+          }),
+      );
+      await press();
+      expect(doc.activeElement?.textContent).toBe('Getting the list again…');
+      send(reply({ body: batch(0, 20, 38) }));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 5);
+      });
+      expect(button().textContent).toBe('Show 18 more');
+      expect(doc.activeElement).toBe(button());
+      still();
+    });
+
+    it('starting over on a list with no more to show: on the line that says so', async () => {
+      const { doc, answer, toggle, still, press } = watched();
+      await toggle(true);
+      answer({ ok: false, status: 400 });
+      answer({ body: batch(0, 12, 12) });
+      await press();
+      expect(doc.activeElement?.textContent).toBe('All 12 hosts shown');
+      still();
+    });
+
+    it.each<[string, Reply | 'reject']>([
+      ['fails', 'reject'],
+      ['is refused too', { ok: false, status: 400 }],
+    ])(
+      'starting over %s: one restart, then on the link to the full list',
+      async (_name, second) => {
+        const { doc, fetch, answer, toggle, body, still, press } = watched();
+        await toggle(true);
+        answer({ ok: false, status: 400 });
+        answer(second);
+        await press();
+        expect(fetch).toHaveBeenCalledTimes(3);
+        expect(body().querySelector('table')).toBeNull();
+        expect(doc.activeElement?.textContent).toBe('Open the full list');
+        still();
+      },
+    );
+
+    it('starting over leaves focus alone when the host is elsewhere', async () => {
+      const { doc, answer, toggle, more } = watched();
+      await toggle(true);
+      const link = need(doc.getElementById('name'));
+      link.focus();
+      answer({ ok: false, status: 400 });
+      answer('reject');
+      await more();
+      expect(doc.activeElement).toBe(link);
+    });
+
+    it('a first batch that fails moves no focus', async () => {
+      const { doc, fetch, toggle, calls } = watched();
+      fetch.mockReset();
+      fetch.mockRejectedValueOnce(new Error('offline'));
+      await toggle(true);
+      expect(doc.querySelector('details.all-hosts a')).not.toBeNull();
+      expect(calls).toEqual([]);
+    });
   });
 
   it.each<[string, Reply | 'reject']>([

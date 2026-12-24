@@ -1815,6 +1815,88 @@ describe('host leaderboard', () => {
   });
 });
 
+/** The stylesheet's rules that apply at a width, in order, from `min-width` and `max-width` blocks. */
+function rulesAt(css: string, width: number): string {
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  let out = '';
+  let at = 0;
+  while (at < plain.length) {
+    const start = plain.indexOf('@media', at);
+    if (start < 0) {
+      return out + plain.slice(at);
+    }
+    out += plain.slice(at, start);
+    const open = plain.indexOf('{', start);
+    let end = open + 1;
+    for (let depth = 1; depth > 0 && end < plain.length; end += 1) {
+      depth += { '{': 1, '}': -1 }[plain[end]] ?? 0;
+    }
+    const query = plain.slice(start + '@media'.length, open).trim();
+    const widths = /^(?:\((?:min|max)-width:[\d.]+px\)(?: and )?)+$/.test(
+      query,
+    );
+    const fits = [...query.matchAll(/\((min|max)-width:([\d.]+)px\)/g)].every(
+      ([, side, px]) => {
+        const edge = Number(px);
+        return side === 'min' ? width >= edge : width <= edge;
+      },
+    );
+    if (widths && fits) {
+      out += plain.slice(open + 1, end - 1);
+    }
+    at = end;
+  }
+  return out;
+}
+
+describe('the hosts table by width', () => {
+  /** What the last rule for exactly this selector says at a width. */
+  const last = (width: number, selector: string, property: string) =>
+    [...rulesAt(STYLE.value, width).matchAll(/([^{}]*)\{([^{}]*)\}/g)]
+      .filter(([, selectors]) =>
+        selectors.split(',').some((one) => one.trim() === selector),
+      )
+      .flatMap(([, , body]) => body.split(';'))
+      .map((line) => line.split(':'))
+      .filter(([name]) => name.trim() === property)
+      .pop()?.[1];
+  const TABLE = 'table.leaderboard:not(.award-board)';
+
+  it.each([
+    [640, '86px'],
+    [768, '86px'],
+    [1023, '86px'],
+    [1024, '65px'],
+    [1280, '65px'],
+  ])(
+    'at %ipx a grey row is as tall as a host row there: %s',
+    (width, height) => {
+      expect(last(width, 'table.leaderboard tr.ph', 'height')).toBe(height);
+    },
+  );
+
+  it.each([640, 768, 1023])(
+    'at %ipx the columns keep set widths, so a long name wraps in its own cell',
+    (width) => {
+      expect(last(width, TABLE, 'table-layout')).toBe('fixed');
+      expect(last(width, TABLE, 'width')).toBe('100%');
+      expect(last(width, `${TABLE} th:nth-child(1)`, 'width')).toBe('4rem');
+      expect(last(width, `${TABLE} th:nth-child(3)`, 'width')).toBe('12rem');
+      expect(last(width, `${TABLE} th:nth-child(4)`, 'width')).toBe('5rem');
+      expect(last(width, `${TABLE} td.c-host`, 'overflow-wrap')).toBe(
+        'anywhere',
+      );
+    },
+  );
+
+  it.each([390, 639, 1024, 1280])(
+    'at %ipx the columns are not fixed',
+    (width) => {
+      expect(last(width, TABLE, 'table-layout')).toBeUndefined();
+    },
+  );
+});
+
 describe('shortList (Hai: first 5, a gap, 3 either side of you; top 10 if you are in it)', () => {
   /** n hosts h0…, distinct counts unless `places` gives the places. */
   const board = (n: number, places?: number[]): Standing[] =>
