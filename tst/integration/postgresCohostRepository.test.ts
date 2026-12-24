@@ -454,6 +454,60 @@ const SAVED = { ...BASELINE, lastChange: '0' };
         expect((await repo.lastPost())?.day).toBe('2026-12-23');
       });
 
+      const HOUR_AHEAD = ago(-1);
+
+      it('a claimed day with events stays unsettled until it is settled', async () => {
+        await repo.claimPost('2026-12-22', ago(0), ['1']);
+        await repo.claimPost('2026-12-23', ago(0), ['2']);
+        // Claimed just now: not yet late.
+        expect(await repo.unsettledPosts(ago(0.1))).toEqual([]);
+        expect(await repo.unsettledPosts(HOUR_AHEAD)).toEqual([
+          '2026-12-22',
+          '2026-12-23',
+        ]);
+        await repo.settlePost('2026-12-22');
+        await repo.settlePost('2026-12-22');
+        expect(await repo.unsettledPosts(HOUR_AHEAD)).toEqual(['2026-12-23']);
+      });
+
+      it('a day with nothing to post is settled from the start', async () => {
+        await repo.claimPost('2026-12-22', ago(0), []);
+        await repo.claimPost('2026-12-23', ago(0), ['1']);
+        await repo.settlePost('2026-12-23');
+        // Its one event was in an earlier post.
+        expect(await repo.claimPost('2026-12-24', ago(0), ['1'])).toEqual([]);
+        expect(await repo.unsettledPosts(HOUR_AHEAD)).toEqual([]);
+      });
+
+      it('keeps the first starting point, also from two processes, and it is no post', async () => {
+        const [first, later] = [ago(24), ago(2)];
+        await Promise.all([
+          repo.startLooking('2026-12-22', first),
+          repo.startLooking('2026-12-22', first),
+        ]);
+        await repo.startLooking('2026-12-23', later);
+        expect(await repo.lastPost()).toEqual({
+          day: '2026-12-22',
+          seenUntil: first,
+        });
+        expect(await repo.unsettledPosts(HOUR_AHEAD)).toEqual([]);
+        expect(await repo.claimPost('2026-12-23', ago(0), ['1'])).toEqual([
+          '1',
+        ]);
+      });
+
+      it('days from before the column count as settled, and later ones do not', async () => {
+        await repo.claimPost('2026-12-22', ago(0), ['1']);
+        await pool.query('ALTER TABLE cohost_posts DROP COLUMN settled_at');
+        await Promise.all([ensureCohostSchema(pool), ensureCohostSchema(pool)]);
+        expect(await repo.unsettledPosts(HOUR_AHEAD)).toEqual([]);
+        await repo.claimPost('2026-12-23', ago(0), ['2']);
+        // A later start leaves it alone.
+        await ensureCohostSchema(pool);
+        expect(await repo.unsettledPosts(HOUR_AHEAD)).toEqual(['2026-12-23']);
+        expect((await repo.lastPost())?.day).toBe('2026-12-23');
+      });
+
       it('a recreated event keeps when it opened, and is not posted again', async () => {
         const copy = '322222222';
         await repo.setOpening(EVENT, 1, 0, HOST);
