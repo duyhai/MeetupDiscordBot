@@ -101,6 +101,7 @@ const banWatch = vi.hoisted(() => ({
   watchList: vi.fn(),
   upcomingRsvpsOf: vi.fn(),
   fetchPending: vi.fn(),
+  unposted: vi.fn(),
   report: vi.fn(),
 }));
 vi.mock('../../../../src/lib/bans/watch/daily.js', async (importOriginal) => {
@@ -631,6 +632,7 @@ describe('runIdentityDigestOnce', () => {
     ]);
     banWatch.upcomingRsvpsOf.mockResolvedValue([]);
     banWatch.fetchPending.mockResolvedValue([]);
+    banWatch.unposted.mockResolvedValue([]);
     banWatch.report.mockResolvedValue(undefined);
   });
   afterEach(() => vi.useRealTimers());
@@ -715,25 +717,21 @@ describe('runIdentityDigestOnce', () => {
     );
   });
 
-  it('the ban watch runs after the fill, with the roster and the first sightings', async () => {
+  it('the ban watch runs after the fill, with the roster', async () => {
     const roster = [
       { id: '1001', name: null, username: null, memberPhoto: null },
     ] as MeetupGroupMember[];
-    const firstSeenIds = new Set(['1001']);
     vi.mocked(runMeetupSweep).mockResolvedValue({
       scanned: 1,
       changed: 0,
       roster,
-      firstSeenIds,
     });
 
     await runIdentityDigestOnce(client);
 
     expect(defaultBanWatchDailyDeps).toHaveBeenCalledWith(client);
-    const [, gotRoster, gotFirstSeen] = vi.mocked(runBanWatchDailySafely).mock
-      .calls[0];
+    const [, gotRoster] = vi.mocked(runBanWatchDailySafely).mock.calls[0];
     expect(gotRoster).toBe(roster);
-    expect(gotFirstSeen).toBe(firstSeenIds);
     const watchAt = banWatch.watchList.mock.invocationCallOrder[0];
     expect(watchAt).toBeGreaterThan(
       banFill.bans.listPhotoFillCandidates.mock.invocationCallOrder[0],
@@ -752,6 +750,7 @@ describe('runIdentityDigestOnce', () => {
     expect(banWatch.watchList).not.toHaveBeenCalled();
     expect(banWatch.upcomingRsvpsOf).not.toHaveBeenCalled();
     expect(banWatch.fetchPending).not.toHaveBeenCalled();
+    expect(banWatch.unposted).not.toHaveBeenCalled();
     expect(banWatch.report).not.toHaveBeenCalled();
     // Only the identity digest itself was posted.
     expect(
@@ -764,10 +763,8 @@ describe('runIdentityDigestOnce', () => {
 
     await runIdentityDigestOnce(client);
 
-    const [, gotRoster, gotFirstSeen] = vi.mocked(runBanWatchDailySafely).mock
-      .calls[0];
+    const [, gotRoster] = vi.mocked(runBanWatchDailySafely).mock.calls[0];
     expect(gotRoster).toBeUndefined();
-    expect(gotFirstSeen).toBeUndefined();
     expect(banWatch.fetchPending).toHaveBeenCalled();
   });
 

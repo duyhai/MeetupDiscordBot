@@ -474,13 +474,12 @@ export async function runIdentityDigestOnce(client: Client): Promise<void> {
     // requests against the ban list. It only reports, and with the
     // `ban-watch` flag Off it reads nothing. Its own 60 s deadline and
     // catch, like the fill above: it can neither delay the digest past that
-    // nor break it. A failed Meetup sweep leaves no roster and no first
-    // sightings; the rest of the check still runs.
+    // nor break it. A failed Meetup sweep leaves no roster; the rest of the
+    // check still runs.
     try {
       await runBanWatchDailySafely(
         defaultBanWatchDailyDeps(client),
         meetup?.roster,
-        meetup?.firstSeenIds,
       );
     } catch (error: unknown) {
       logger.warn(

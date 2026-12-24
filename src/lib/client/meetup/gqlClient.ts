@@ -618,17 +618,38 @@ export class GqlMeetupClient {
     memberId: string,
     groupId: string,
     filter: MemberRsvpFilter,
-    { withPaymentInfo = false }: { withPaymentInfo?: boolean } = {},
+    {
+      withPaymentInfo = false,
+      quiet = false,
+      maxPages = Infinity,
+      signal,
+    }: {
+      withPaymentInfo?: boolean;
+      /**
+       * Logs neither the member id nor the request error (which carries
+       * it): only that the call ran, and an error's class.
+       */
+      quiet?: boolean;
+      /** Stops after this many pages and returns what it has. */
+      maxPages?: number;
+      /** Asks for no further page once aborted, and throws. */
+      signal?: AbortSignal;
+    } = {},
   ): Promise<EventSummary[] | undefined> {
     logger.info(
-      `Calling getMemberRsvpEvents with input: ${JSON.stringify({
-        memberId,
-        filter,
-      })}`,
+      quiet
+        ? 'Calling getMemberRsvpEvents'
+        : `Calling getMemberRsvpEvents with input: ${JSON.stringify({
+            memberId,
+            filter,
+          })}`,
     );
     const events: EventSummary[] = [];
     let after: string | undefined;
-    for (;;) {
+    for (let page = 0; page < maxPages; page += 1) {
+      if (signal?.aborted) {
+        throw new Error('getMemberRsvpEvents cancelled');
+      }
       let result: GetMemberRsvpsResponse;
       try {
         // eslint-disable-next-line no-await-in-loop
@@ -646,7 +667,13 @@ export class GqlMeetupClient {
           withPaymentInfo: withPaymentInfo || undefined,
         });
       } catch (error) {
-        logger.error(error);
+        if (quiet) {
+          logger.error(
+            `getMemberRsvpEvents failed: ${error instanceof Error ? error.name : 'Error'}`,
+          );
+        } else {
+          logger.error(error);
+        }
         throw error;
       }
       const membership = result.groupByUrlname.memberships.edges[0];
@@ -660,6 +687,7 @@ export class GqlMeetupClient {
       }
       after = rsvps.pageInfo.endCursor;
     }
+    return events;
   }
 
   // Deliberately NOT wrapped in cachedClientRequest, unlike getGroupEvents
