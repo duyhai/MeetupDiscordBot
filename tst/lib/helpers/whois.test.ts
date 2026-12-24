@@ -73,6 +73,8 @@ describe('parseMeetupMemberId', () => {
       'https://www.meetup.com/some-group/members/186893524/',
       'https://www.meetup.com/members/186893524/group/38240635/',
       'https://www.meetup.com/members/186893524/profile/',
+      'https://m.meetup.com/members/186893524/',
+      '<https://www.meetup.com/members/186893524/>',
     ]) {
       expect(parseMeetupMemberId(link)).toBe('186893524');
     }
@@ -102,6 +104,17 @@ describe('parseMeetupMemberId', () => {
     expect(
       parseMeetupMemberId('https://meetup.com@evil.com/members/123456/'),
     ).toBeUndefined();
+  });
+
+  it.each([
+    'https://mxmeetup.com/members/123/',
+    'https://wwwxmeetup.com/members/123/',
+    'https://m.meetup.com.evil.example/members/123/',
+    '<https://www.meetup.com/members/123/',
+    'https://www.meetup.com/members/123>',
+    '<https://www.meetup.com/members/81/> <https://www.meetup.com/members/82/>',
+  ])('rejects a lookalike, half a bracket pair and two links: %s', (link) => {
+    expect(parseMeetupMemberId(link)).toBeUndefined();
   });
 
   it('rejects meetup.com embedded in a hostile URL path', () => {
