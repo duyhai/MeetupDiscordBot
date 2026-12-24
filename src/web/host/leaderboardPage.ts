@@ -215,8 +215,9 @@ function streakCells(
 }
 
 /**
- * "You are 23rd of 64 hosts": the viewer's own place, with their events,
- * medals and best streaks, and (`live`: the standings can still change) how
+ * "You are 23rd of 64 hosts": the viewer's own place, with their events
+ * and medals, a flame or gem for a streak running now, the best streaks in
+ * words, and (`live`: the standings can still change) how
  * many more events pass the next host up. '' for a viewer not on the board.
  * `standings` are in order, most events first. `monthOnly`: the standings
  * are one month's, so the medals and streaks beside them (which are for
@@ -240,7 +241,9 @@ export function standingCard(
   const streaks = streaksFor(data, selfId);
   const medals = data.medals.filter((m) => m.memberId === selfId);
   const discs = medalDiscs(medals);
-  // The nearest host with more events: the one to pass.
+  // The nearest host with more events: the one to pass. This walks up and
+  // down from the viewer's row, so it counts on `standings` being in order,
+  // most events first (as rank() gives them).
   const ahead = standings
     .slice(0, at)
     .reverse()
@@ -722,6 +725,7 @@ function lifetimeParts(
   data: Ready,
   selfId: string,
   full: boolean,
+  from?: number,
 ): {
   intro: SafeHtml;
   standing: SafeHtml | '';
@@ -733,7 +737,17 @@ function lifetimeParts(
     [...data.byHost].map(([id, events]) => [id, events.length]),
   );
   const standings = rank(counts, nameOf);
-  const items = shortList(standings, selfId, full);
+  // One batch for the fold: these hosts, in order, on every width.
+  const items: ShortListItem[] =
+    from === undefined
+      ? shortList(standings, selfId, full)
+      : standings.slice(from, from + HOSTS_BATCH).map((standing) => ({
+          kind: 'row',
+          standing,
+          you: standing.memberId === selfId,
+          desktop: true,
+          phone: true,
+        }));
   const medalsByHost = new Map<string, Medal[]>();
   data.medals.forEach((m) => {
     medalsByHost.set(m.memberId, [...(medalsByHost.get(m.memberId) ?? []), m]);
@@ -778,6 +792,14 @@ function lifetimeParts(
       .filter(Boolean)
       .join(' ');
     // prettier-ignore
+    // A batch row says whose it is: the script never shows a host twice.
+    if (from !== undefined) {
+      // prettier-ignore
+      return cls === '' ? html`<tr data-host="${s.memberId}">${cells}</tr>
+` : html`<tr class="${cls}" data-host="${s.memberId}">${cells}</tr>
+`;
+    }
+    // prettier-ignore
     return cls === '' ? html`<tr>${cells}</tr>
 ` : html`<tr class="${cls}">${cells}</tr>
 `;
@@ -807,9 +829,13 @@ function lifetimeParts(
           >
         </p>`;
   }
-  const table = html`<table class="stack leaderboard">
-    <caption class="sr-only">
-      All hosts, most events first
+  // "All" only when every host is in the table (or on its way, a batch at a
+  // time): the short list is the top of it, and an empty board has no one.
+  const everyone = from !== undefined || full || !(desktopHides || phoneHides);
+  const captionWho =
+    standings.length === 0 ? 'Hosts' : everyone ? 'All hosts' : 'Top hosts';
+  const head = html`<caption class="sr-only">
+      ${captionWho}, most events first
     </caption>
     <thead>
       <tr>
@@ -821,8 +847,16 @@ function lifetimeParts(
     </thead>
     <tbody>
       ${rows}
-    </tbody>
-  </table>`;
+    </tbody>`;
+  // A batch says how many hosts there are, and how many are out once it
+  // is added: the fold's script counts on both.
+  const shown = Math.min(standings.length, (from ?? 0) + HOSTS_BATCH);
+  // One line: the script knows a batch by this very start.
+  // prettier-ignore
+  const open = from === undefined
+    ? html`<table class="stack leaderboard">`
+    : html`<table class="stack leaderboard" data-total="${standings.length}" data-shown="${shown}">`;
+  const table = html`${open}${head}</table>`;
   return {
     intro: html`<p>
       Every host, by events hosted since the group began.
@@ -848,9 +882,38 @@ export function lifetimeTable(
   return html`${intro}${standing}${table}${toggle}`;
 }
 
-/** Every host's row, alone: what the "All N hosts" fold fetches. */
-export function allHostsTable(data: Ready, selfId: string): SafeHtml {
-  return lifetimeParts(data, selfId, true).table;
+/** How many hosts the "All N hosts" fold gets at a time. */
+export const HOSTS_BATCH = 20;
+
+/**
+ * Where a batch starts, from the address: nothing is the first batch; else
+ * only a whole number of batches, written in digits. undefined for
+ * anything else.
+ */
+export function batchStart(from: unknown): number | undefined {
+  if (from === undefined) {
+    return 0;
+  }
+  if (typeof from !== 'string' || !/^(0|[1-9]\d{0,5})$/.test(from)) {
+    return undefined;
+  }
+  const n = Number(from);
+  return n % HOSTS_BATCH === 0 ? n : undefined;
+}
+
+/**
+ * One batch of hosts' rows, alone: what the "All N hosts" fold fetches,
+ * first and with each "Show 20 more". undefined past the end of the board.
+ */
+export function allHostsTable(
+  data: Ready,
+  selfId: string,
+  from = 0,
+): SafeHtml | undefined {
+  if (from > 0 && from >= data.byHost.size) {
+    return undefined;
+  }
+  return lifetimeParts(data, selfId, true, from).table;
 }
 
 /** Where the fold's rows come from; LEADERBOARD_SCRIPT names it too. */
@@ -872,14 +935,36 @@ export const LEADERBOARD_READY_SCRIPT = staticRaw`(function(){document.documentE
 /**
  * Two enhancements. A phone row's button (or a tap on the row, links
  * aside) opens its medals and streaks. The "Show all N hosts" link becomes
- * a fold, "All N hosts", that fetches the rows the first time it opens; if
- * that fails it offers the link it replaced, and opening again retries.
- * A reply that is not the table (a sign-in page after the session ended)
- * counts as a failure.
+ * a fold, "All N hosts", that fetches the first HOSTS_BATCH rows the first
+ * time it opens and the next batch with each "Show 20 more" (Hai's call,
+ * D49 A). While a batch is on its way its rows are grey bars in a row's
+ * shape, so nothing jumps. If the first batch fails the fold offers the
+ * link it replaced, and opening again retries; if a later one fails the
+ * rows stay and the button says "Try again". A reply that is not the table
+ * (a sign-in page after the session ended) counts as a failure; where the
+ * reply says the host is signed out or not let in, the message says so and
+ * has the link to the full list, which leads to signing in. A 400 (the
+ * board got shorter than what is out) starts the list over, once a press.
+ *
+ * The count is of the rows on the page; where the next batch starts is the
+ * reply's `data-shown`. The two differ when hosts changed places between
+ * batches and a repeat was skipped. The end says "All" only if every row is
+ * there and the number of hosts is what it was at the first batch.
+ *
+ * After a batch, focus is on the "Show 20 more" button, or on the count
+ * once the button is gone, and a polite status line says how many are
+ * shown. While the list starts over, focus waits on the count; if that
+ * fails too, it goes to the link. Focus is always put down without
+ * scrolling (Safari gives a pressed button no focus, so a plain focus()
+ * would carry the page past the new rows), and never taken from a control
+ * outside the fold's footer. Only a list that starts over scrolls: far
+ * fewer rows can leave the page below it, so where focus goes is brought
+ * into view if it is off screen (or under a phone's bottom bars). What holds the whole fold is not a control:
+ * Safari focuses the page's <main> when the button is pressed.
  */
 // prettier-ignore
 // eslint-disable-next-line @stylistic/max-len -- one line, so the script text is exactly what runs
-export const LEADERBOARD_SCRIPT = staticRaw`(function(){if(window.__hostLeaderboard){return;}window.__hostLeaderboard=1;document.documentElement.classList.add('lb-js');if(!window.__lbRows){window.__lbRows=1;document.addEventListener('click',function(e){var t=e.target;if(!t||!t.closest){return;}var tr=t.closest('table.leaderboard tbody tr');if(!tr){return;}var b=tr.querySelector('button.row-more');if(!b||getComputedStyle(b.parentNode).display==='none'){return;}var hit=t.closest('a,button');if(hit&&hit!==b){return;}var open=!tr.classList.contains('open');tr.classList.toggle('open',open);b.setAttribute('aria-expanded',open?'true':'false');});}Array.prototype.slice.call(document.querySelectorAll('p.table-toggle a[href$="hosts=all"]')).forEach(function(a){var p=a.parentNode;var d=document.createElement('details');d.className=p.className.replace('table-toggle','ui-collapsible all-hosts');var s=document.createElement('summary');var title=document.createElement('span');title.className='ui-collapsible-title';title.textContent=a.textContent.replace(/^\\s*Show a/,'A').trim();s.appendChild(title);var live=document.createElement('p');live.className='sr-only';live.setAttribute('role','status');live.setAttribute('aria-live','polite');var body=document.createElement('div');body.className='ui-collapsible-body';d.appendChild(s);d.appendChild(live);d.appendChild(body);var state=0;function show(cls,text){body.textContent='';var n=document.createElement('p');n.className=cls;n.textContent=text;body.appendChild(n);return n;}function fail(){state=0;live.textContent='The list could not be loaded.';var n=show('note attn','The list could not be loaded. ');var l=document.createElement('a');l.href=a.href;l.textContent='Open the full list';n.appendChild(l);}d.addEventListener('toggle',function(){if(!d.open||state){return;}state=1;live.textContent='Getting the list\u2026';show('muted','Getting the list\u2026');var ctl=window.AbortController?new AbortController():null;var timer=setTimeout(function(){if(ctl){ctl.abort();}},10000);fetch('/host/leaderboard/hosts',{credentials:'same-origin',headers:{Accept:'text/html'},signal:ctl?ctl.signal:undefined}).then(function(r){var type=(r.headers&&r.headers.get('content-type'))||'';if(!r.ok||r.redirected||type.toLowerCase().indexOf('text/html')!==0){throw new Error('unavailable');}return r.text();}).then(function(h){if(h.trim().indexOf('\u003ctable class="stack leaderboard"')!==0){throw new Error('unexpected');}state=2;body.innerHTML=h;live.textContent=body.querySelectorAll('tbody tr').length+' hosts listed';}).catch(fail).then(function(){clearTimeout(timer);});});p.parentNode.replaceChild(d,p);});})();`;
+export const LEADERBOARD_SCRIPT = staticRaw`(function(){if(window.__hostLeaderboard){return;}window.__hostLeaderboard=1;document.documentElement.classList.add('lb-js');if(!window.__lbRows){window.__lbRows=1;document.addEventListener('click',function(e){var t=e.target;if(!t||!t.closest){return;}var tr=t.closest('table.leaderboard tbody tr');if(!tr){return;}var b=tr.querySelector('button.row-more');if(!b||getComputedStyle(b.parentNode).display==='none'){return;}var hit=t.closest('a,button');if(hit&&hit!==b){return;}var open=!tr.classList.contains('open');tr.classList.toggle('open',open);b.setAttribute('aria-expanded',open?'true':'false');});}Array.prototype.slice.call(document.querySelectorAll('p.table-toggle a[href$="hosts=all"]')).forEach(function(a){var p=a.parentNode;var B=20;function el(tag,cls,text){var n=document.createElement(tag);if(cls){n.className=cls;}if(text){n.textContent=text;}return n;}var d=el('details',p.className.replace('table-toggle','ui-collapsible all-hosts'));var s=el('summary');s.appendChild(el('span','ui-collapsible-title',a.textContent.replace(/^\\s*Show a/,'A').trim()));var live=el('p','sr-only');live.setAttribute('role','status');live.setAttribute('aria-live','polite');var body=el('div','ui-collapsible-body');d.appendChild(s);d.appendChild(live);d.appendChild(body);var total=parseInt((a.textContent.match(/[0-9]+/)||['0'])[0],10)||0;var state=0;var shown=0;var next=0;var began=0;var busy=false;var table;var tbody;var box;var count;var btn;var err;var W=['a','b','c','d'];function ph(i){var tr=el('tr','ph');tr.setAttribute('aria-hidden','true');var c1=el('td','c-place');c1.appendChild(el('span','ph-bar n'));var c2=el('td','event c-host');var l1=el('span','l1');l1.appendChild(el('span','ph-bar '+W[i%4]));var l2=el('span','marks l2');l2.appendChild(el('span','ph-bar sm '+W[(i+1)%4]));c2.appendChild(l1);c2.appendChild(l2);var c3=el('td','c-st');c3.appendChild(el('span','ph-bar '+W[(i+2)%4]));var best=el('span','best');best.appendChild(el('span','ph-bar sm c'));c3.appendChild(best);var c4=el('td','c-events');c4.appendChild(el('span','ph-bar n'));[c1,c2,c3,c4,el('td','c-more')].forEach(function(c){tr.appendChild(c);});return tr;}function addPh(n){for(var i=0;i<n;i+=1){tbody.appendChild(ph(i));}}function dropPh(){Array.prototype.slice.call(tbody.querySelectorAll('tr.ph')).forEach(function(r){tbody.removeChild(r);});}function num(t,name,or){var n=parseInt(t.getAttribute(name),10);return n>0?n:or;}function put(n,see){var x=document.activeElement;if(x&&!x.contains(d)&&!box.contains(x)){return;}if(n===count){n.setAttribute('tabindex','-1');}n.focus({preventScroll:true});if(see&&d.open){var r=n.getBoundingClientRect();if(r.top<0||r.bottom>window.innerHeight-130){n.scrollIntoView({block:'center',behavior:'instant'});}}}function land(see){put(btn.hidden?count:btn,see);}function toFull(n){var l=el('a','','Open the full list');l.href=a.href;n.appendChild(l);return l;}function foot(){var left=total-next;shown=tbody.querySelectorAll('tr').length;count.textContent=left>0?'Showing '+shown+' of '+total+' hosts':total!==began?'End of the list: '+shown+' hosts shown':shown<total?'End of the list: '+shown+' of '+total+' hosts shown':'All '+shown+' hosts shown';btn.hidden=left<=0;btn.removeAttribute('aria-disabled');btn.textContent='Show '+Math.min(B,left)+' more';live.textContent=count.textContent;}function get(from,ok,bad){var ctl=window.AbortController?new AbortController():null;var timer=setTimeout(function(){if(ctl){ctl.abort();}},10000);fetch('/host/leaderboard/hosts'+(from?'?from='+from:''),{credentials:'same-origin',headers:{Accept:'text/html'},signal:ctl?ctl.signal:undefined}).then(function(r){var type=(r.headers&&r.headers.get('content-type'))||'';if(r.status===400){throw new Error('gone');}if(r.redirected||r.status===401||r.status===403){throw new Error('out');}if(!r.ok||type.toLowerCase().indexOf('text/html')!==0){throw new Error('unavailable');}return r.text();}).then(function(h){if(h.trim().indexOf('\u003ctable class="stack leaderboard"')!==0){throw new Error('unexpected');}var t=document.createElement('template');t.innerHTML=h;var got=t.content.querySelector('table');if(!got||!got.querySelector('tbody tr')){throw new Error('unexpected');}ok(got);}).catch(bad).then(function(){clearTimeout(timer);});}function fail(){state=0;live.textContent='The list could not be loaded.';body.textContent='';var n=el('p','note attn','The list could not be loaded. ');body.appendChild(n);return toFull(n);}function first(got){state=2;busy=false;body.replaceChild(got,table);table=got;tbody=got.querySelector('tbody');var n=tbody.querySelectorAll('tr').length;total=num(got,'data-total',n);began=total;next=num(got,'data-shown',n);foot();}function more(){if(busy){return;}busy=true;var n=Math.min(B,total-next);err.hidden=true;addPh(n);btn.setAttribute('aria-disabled','true');btn.textContent='Getting '+n+' more\u2026';live.textContent='Getting '+n+' more hosts\u2026';get(next,function(got){busy=false;dropPh();var have={};Array.prototype.slice.call(tbody.querySelectorAll('tr[data-host]')).forEach(function(r){have[r.getAttribute('data-host')]=1;});var sent=Array.prototype.slice.call(got.querySelectorAll('tbody tr'));var rows=sent.filter(function(r){var id=r.getAttribute('data-host');if(id&&have[id]){return false;}if(id){have[id]=1;}return true;});rows.forEach(function(r){tbody.appendChild(r);});total=num(got,'data-total',total);next=num(got,'data-shown',next+sent.length);foot();live.textContent=rows.length+' more '+(rows.length===1?'host':'hosts')+' shown'+(next<total?', '+shown+' of '+total:count.textContent.indexOf('All ')?'. '+count.textContent:', all '+shown+' hosts shown');land();},function(e){if(e&&e.message==='gone'){dropPh();btn.hidden=true;tbody.textContent='';addPh(B);count.textContent='Getting the list again\u2026';live.textContent='The list changed. Getting it again\u2026';put(count,true);get(0,function(got){first(got);land(true);},function(){put(fail(),true);});return;}busy=false;dropPh();err.textContent='Could not get more hosts.';if(e&&e.message==='out'){err.textContent+=' You may be signed out, or your access may have changed.';}live.textContent=err.textContent;if(e&&e.message==='out'){err.appendChild(document.createTextNode(' '));toFull(err);}err.hidden=false;btn.removeAttribute('aria-disabled');btn.textContent='Try again';});}d.addEventListener('toggle',function(){if(!d.open||state){return;}state=1;body.textContent='';table=el('table','stack leaderboard');var head=el('thead');var hr=el('tr');[['','Place'],['c-host','Host'],['','Streaks running now'],['c-events','Events']].forEach(function(h){var th=el('th',h[0],h[1]);th.setAttribute('scope','col');hr.appendChild(th);});head.appendChild(hr);tbody=el('tbody');table.appendChild(head);table.appendChild(tbody);body.appendChild(table);addPh(total>0?Math.min(B,total):B);box=el('div','more-hosts');err=el('p','more-err','Could not get more hosts.');err.hidden=true;count=el('p','more-count',total>B?'Getting the first '+B+' of '+total+' hosts\u2026':'Getting the list\u2026');btn=el('button','','');btn.type='button';btn.hidden=true;btn.addEventListener('click',more);box.appendChild(err);box.appendChild(count);box.appendChild(btn);body.appendChild(box);live.textContent=count.textContent;get(0,first,fail);});p.parentNode.replaceChild(d,p);});})();`;
 
 function hallOfFameBody(
   data: Ready,
@@ -987,8 +1072,14 @@ export function registerLeaderboardPage(
   }) as RequestHandler);
   // The rows alone, for the fold. Any failure is a plain 503: the script
   // then offers the full page's link.
-  router.get(ALL_HOSTS_PATH, (async (_req, res) => {
+  router.get(ALL_HOSTS_PATH, (async (req, res) => {
     const { session } = hostLocals(res);
+    // Checked before anything is read: an address the script never sends.
+    const from = batchStart(req.query.from);
+    if (from === undefined) {
+      res.status(400).type('text/plain').send('Bad request');
+      return;
+    }
     let data: LeaderboardData;
     try {
       data = await loader.load();
@@ -1003,6 +1094,11 @@ export function registerLeaderboardPage(
       res.status(503).type('text/plain').send('Unavailable');
       return;
     }
-    res.type('html').send(allHostsTable(data, session.userId).value);
+    const table = allHostsTable(data, session.userId, from);
+    if (table === undefined) {
+      res.status(400).type('text/plain').send('Bad request');
+      return;
+    }
+    res.type('html').send(table.value);
   }) as RequestHandler);
 }

@@ -1,5 +1,12 @@
-import { countsAsAttended } from '../helpers/countedEvents.js';
-import type { SnapshotReader } from '../repositories/postgresSnapshotRepository.js';
+import { countsAsAttended, countsAsHosted } from '../helpers/countedEvents.js';
+import type {
+  HostedWith,
+  SnapshotReader,
+} from '../repositories/postgresSnapshotRepository.js';
+import { feedbackGoneBefore } from './feedbackKept.js';
+import { ASK_WITHIN_DAYS } from './feedbackTick.js';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** How many events someone attends before the quiz and co-hosting. */
 export const EVENTS_NEEDED = 3;
@@ -48,21 +55,51 @@ export function feedbackStep(
 }
 
 /**
- * The feedback step for one person, from the store's read made for their
+ * The feedback step for one person, from the store's reads made for their
  * own page, with the event a host is still asked about while waiting.
- * Rejects when the store does.
+ *
+ * Feedback is deleted after 12 months, and that must not undo a step. An
+ * answer that was deleted is still 'done' (feedbackDone). With nothing else
+ * left, an event they co-hosted long enough ago that its questions are gone
+ * reads as 'passed', as an unanswered one did before. `hosted` is their
+ * hosting record, read only once something can have been deleted. Rejects
+ * when a read it needs does.
  */
 export async function feedbackOf(
   store: {
     progressOf: (
       memberId: string,
     ) => Promise<{ eventTitle: string; answered: boolean; closesAt: Date }[]>;
+    feedbackDone: (memberId: string) => Promise<boolean>;
+    startedAt: () => Promise<Date>;
   },
+  hosted: (memberId: string) => Promise<HostedWith[]>,
   memberId: string,
   now: Date,
 ): Promise<{ step: FeedbackStep; eventTitle?: string }> {
   const asks = await store.progressOf(memberId);
   const step = feedbackStep(asks, now);
+  if (step !== 'done' && (await store.feedbackDone(memberId))) {
+    return { step: 'done' };
+  }
+  if (step === 'none') {
+    // Leadership can ask about an event from just before the start.
+    const from = new Date(
+      (await store.startedAt()).getTime() - ASK_WITHIN_DAYS * DAY_MS,
+    );
+    const until = feedbackGoneBefore(now);
+    const askedOnce =
+      from < until &&
+      (await hosted(memberId)).some(
+        (event) =>
+          countsAsHosted(event) &&
+          event.hostIds.includes(memberId) &&
+          event.hostIds.length > 1 &&
+          new Date(event.dateTime) >= from &&
+          new Date(event.dateTime) < until,
+      );
+    return { step: askedOnce ? 'passed' : 'none' };
+  }
   const open = asks.find((ask) => !ask.answered && ask.closesAt > now);
   return step === 'waiting' && open
     ? { step, eventTitle: open.eventTitle }

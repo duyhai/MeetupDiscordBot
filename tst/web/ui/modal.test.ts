@@ -61,6 +61,63 @@ describe('modal', () => {
     expect(out).not.toMatch(/\sid=/);
   });
 
+  it('names the trigger for screen readers when asked (a row of Manage buttons), escaped', () => {
+    const out = modal({
+      trigger: { label: 'Manage', name: `Manage ${HOSTILE}` },
+      title: 't',
+      body: html``,
+    }).value;
+    expect(out).toContain(
+      `<summary class="button ghost" aria-label="Manage ${ESCAPED}">Manage</summary>`,
+    );
+    const both = modal({
+      trigger: { label: 'Manage', name: 'Manage Sample A', hint: 'A hint' },
+      title: 't',
+      body: html``,
+    }).value;
+    expect(both).toContain(
+      '<summary class="button ghost" title="A hint" aria-label="Manage Sample A">Manage</summary>',
+    );
+  });
+
+  it('open: true starts it open (a failed submit lands back in its pop-up)', () => {
+    const out = collapse(
+      modal({
+        trigger: { label: 'x' },
+        title: 't',
+        body: html`<p>b</p>`,
+        open: true,
+      }).value,
+    );
+    expect(out).toContain('<details class="ui-modal" data-modal open><summary');
+  });
+
+  it('focusTitle: true sends focus to the title when it opens (a pop-up that is read before it is used)', () => {
+    const out = modal({
+      trigger: { label: 'x' },
+      title: 'Sample Alder Nguyen',
+      body: html``,
+      focusTitle: true,
+    }).value;
+    expect(out).toContain(
+      '<h2 class="ui-dialog-title" data-modal-title tabindex="-1" autofocus>Sample Alder Nguyen</h2>',
+    );
+    const plain = modal({ trigger: { label: 'x' }, title: 't', body: html`` });
+    expect(plain.value).not.toContain('autofocus');
+    expect(plain.value).not.toContain('tabindex');
+  });
+
+  it('wide: true widens the dialog and nothing else', () => {
+    const out = modal({
+      trigger: { label: 'x' },
+      title: 't',
+      body: html``,
+      wide: true,
+    }).value;
+    expect(out).toContain('<dialog class="ui-dialog wide">');
+    expect(out).not.toMatch(/\sopen[\s>=]/);
+  });
+
   it.each([
     ['primary', 'button'],
     ['ghost', 'button ghost'],

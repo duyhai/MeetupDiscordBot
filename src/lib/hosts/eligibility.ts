@@ -122,6 +122,22 @@ export async function resolveHost(
 }
 
 /**
+ * Whether this member is a host to the host site, so its host pages open for
+ * them: resolveHost's answer, which is also what puts the role on a session.
+ * Whoever sends a host a link asks this first. Rejects when it cannot tell.
+ */
+export async function isSiteHost(
+  deps: Omit<HostResolveDeps, 'staffRoles'>,
+  meetupMemberId: string,
+): Promise<boolean> {
+  const { kind } = await resolveHost(
+    { ...deps, staffRoles: undefined },
+    { meetupMemberId },
+  );
+  return kind === 'host';
+}
+
+/**
  * The badge's roles: none without a Discord link, and left out (unknown, not
  * none) when the lookup is missing or fails.
  */

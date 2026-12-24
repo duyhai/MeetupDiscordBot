@@ -612,7 +612,7 @@ It uses the same tick, hours and flag. It goes to a New host whose first counted
 
 ### Task 11: Delete feedback 12 months after the event
 
-Decided by Hai on 2026-12-23 (board N24, option A: "Delete 12 months after the event"). It covers the whole row: the answer, the comment for leadership and the note to the co-host. It needs nothing from Task 10. If the welcome text is late, ship this task as its own PR: the first rows are only due for deletion 12 months after the first ask.
+Decided by Hai on 2026-12-23 (board N24, option A: "Delete 12 months after the event"). It covers the whole row: the answer, the comment for leadership and the note to the co-host. For someone who was answered about, their member id and "the feedback step is done" are kept, with no date, so their steps do not go back. It needs nothing from Task 10. If the welcome text is late, ship this task as its own PR: the first rows are only due for deletion 12 months after the first ask.
 
 **Files:**
 

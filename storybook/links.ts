@@ -88,6 +88,18 @@ export const FETCHES: Record<
   { page: string; query: Record<string, string> }
 > = {
   '/host/leaderboard/hosts': { page: 'allhosts', query: {} },
+  '/host/leaderboard/hosts?from=20': {
+    page: 'allhosts',
+    query: { from: '20' },
+  },
+  '/host/leaderboard/hosts?from=40': {
+    page: 'allhosts',
+    query: { from: '40' },
+  },
+  '/host/leaderboard/hosts?from=60': {
+    page: 'allhosts',
+    query: { from: '60' },
+  },
 };
 
 /** The story for a real address, or undefined: the note page then. */
