@@ -27,7 +27,7 @@ export interface BanServiceDeps {
   repository(): Promise<
     Pick<
       PostgresBanRepository,
-      'record' | 'importMany' | 'lift' | 'setUploadedPhoto'
+      'record' | 'bansHolding' | 'importMany' | 'lift' | 'setUploadedPhoto'
     >
   >;
   /** Posts to the moderation log (logModeration: embed only, no pings). */
@@ -47,6 +47,8 @@ export const BAN_NAME_LOOKUP_MS = 5_000;
 
 export type BanResultCode =
   | 'recorded'
+  /** Recorded, and the account is also on another ban as an added one. */
+  | 'recorded-also-elsewhere'
   | 'imported'
   | 'lifted'
   | 'photo-saved'
@@ -67,6 +69,8 @@ export type BanResultCode =
   | 'identity-added'
   | 'identity-removed'
   | 'identity-bad-meetup-id'
+  /** A Meetup id was asked for and the number is as long as a Discord id. */
+  | 'identity-looks-like-discord'
   | 'identity-bad-discord-id'
   | 'identity-bad-name'
   | 'identity-name-too-long'
@@ -246,12 +250,30 @@ export async function recordBan(
           memberName: await meetupName(deps, checked.insert.memberId),
         }
       : checked.insert;
-  const outcome = await (await deps.repository()).record(insert);
+  const repo = await deps.repository();
+  const outcome = await repo.record(insert);
   if (outcome.ok === false) {
     return { code: 'already-banned' };
   }
   postWithoutWaiting(deps, banEntry('recorded', outcome.ban, input.actor));
-  return { code: 'recorded' };
+  return {
+    code: (await alsoElsewhere(repo, outcome.ban))
+      ? 'recorded-also-elsewhere'
+      : 'recorded',
+  };
+}
+
+/** Whether another ban lists this ban's account; a failed look is a no, as the ban is recorded. */
+async function alsoElsewhere(
+  repo: Pick<PostgresBanRepository, 'bansHolding'>,
+  ban: BanRow,
+): Promise<boolean> {
+  try {
+    return (await repo.bansHolding('meetup', ban.memberId, ban.id)).length > 0;
+  } catch (error: unknown) {
+    logger.warn(`Ban account look-up failed: ${errorClass(error)}`);
+    return false;
+  }
 }
 
 /**

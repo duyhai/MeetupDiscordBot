@@ -281,6 +281,12 @@ function banActions(
             await PostgresMemberRepository.instance()
           ).findByMeetupId(meetupId)
         )?.discordUserId,
+      linkedMeetupId: async (discordUserId) =>
+        (
+          await (
+            await PostgresMemberRepository.instance()
+          ).findByDiscordId(discordUserId)
+        )?.meetupId ?? undefined,
       meetupStatus: async (meetupId) =>
         (
           await withOrganizerMeetup(discordClient, (meetup) =>

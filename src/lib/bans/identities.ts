@@ -3,6 +3,7 @@ import { Logger } from 'tslog';
 import { withDeadline } from '../../util/deadline.js';
 import type { LogEntry } from '../helpers/discordLogger.js';
 import { sanitizeDisplayText } from '../helpers/identity/names.js';
+import { memberIdInProfileLink } from '../helpers/meetupProfileLink.js';
 import type { PostgresBanRepository } from '../repositories/postgresBanRepository.js';
 import { postWithoutWaiting } from '../workspace/service.js';
 import {
@@ -82,17 +83,20 @@ const REFUSAL_CODES = {
 
 /** 1-20 ASCII digits, no leading zero, as a ban's own member id. */
 const DIGITS = /^[1-9][0-9]{0,19}$/;
-const MAX_INT64 = 2n ** 63n - 1n;
 const MAX_UINT64 = 2n ** 64n - 1n;
-/** A member's page on meetup.com, on its own or under a group or a locale. */
-const PROFILE_LINK =
-  /^(?:https?:\/\/)?(?:www\.)?meetup\.com\/(?:[A-Za-z0-9_-]+\/){0,2}members\/([0-9]{1,20})\/?(?:[?#].*)?$/i;
+/**
+ * Discord ids have 17 digits or more; Meetup member numbers are far shorter.
+ * So a longer one is a Discord id with the wrong kind picked.
+ */
+const DISCORD_ID_DIGITS = 17;
+/** Characters that draw nothing: the default-ignorable ones and the braille blank. */
+const DRAWS_NOTHING = /[\p{Default_Ignorable_Code_Point}\u2800\s]/gu;
 const DISCORD_EPOCH_MS = 1_420_070_400_000n;
 const DAY_MS = 86_400_000;
 
 /** A real snowflake: 17-20 digits, 64 bits, and not made after today. */
 function isSnowflake(text: string, now: Date): boolean {
-  if (text.length < 17 || !DIGITS.test(text)) {
+  if (text.length < DISCORD_ID_DIGITS || !DIGITS.test(text)) {
     return false;
   }
   const id = BigInt(text);
@@ -106,7 +110,7 @@ function isSnowflake(text: string, now: Date): boolean {
 /**
  * What was typed, as it is stored, or the code to answer. A Meetup id may
  * come as the profile link. A name is composed, put on one line and loses
- * every control, bidi and invisible character.
+ * control, bidi and invisible characters; one that draws nothing is refused.
  */
 export function parseIdentityValue(
   kind: BanIdentityKind,
@@ -115,8 +119,11 @@ export function parseIdentityValue(
 ): { ok: true; value: string } | { ok: false; code: BanResultCode } {
   const text = raw.trim();
   if (kind === 'meetup') {
-    const id = PROFILE_LINK.exec(text)?.[1] ?? text;
-    return DIGITS.test(id) && BigInt(id) <= MAX_INT64
+    if (DIGITS.test(text) && text.length >= DISCORD_ID_DIGITS) {
+      return { ok: false, code: 'identity-looks-like-discord' };
+    }
+    const id = memberIdInProfileLink(text) ?? text;
+    return DIGITS.test(id) && id.length < DISCORD_ID_DIGITS
       ? { ok: true, value: id }
       : { ok: false, code: 'identity-bad-meetup-id' };
   }
@@ -128,7 +135,7 @@ export function parseIdentityValue(
   const name = sanitizeDisplayText(
     raw.normalize('NFKC').replace(/[\u0080-\u009f]/g, ''),
   );
-  if (name === '') {
+  if (name.replace(DRAWS_NOTHING, '') === '') {
     return { ok: false, code: 'identity-bad-name' };
   }
   return [...name].length > BAN_NAME_MAX

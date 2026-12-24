@@ -14,6 +14,9 @@ function setup() {
     linkedDiscordId: vi.fn(
       async (_id: string): Promise<string | undefined> => undefined,
     ),
+    linkedMeetupId: vi.fn(
+      async (_id: string): Promise<string | undefined> => undefined,
+    ),
     meetupStatus: vi.fn(
       async (_id: string): Promise<string | undefined> => undefined,
     ),
@@ -56,6 +59,25 @@ describe('staffAccountCheck', () => {
     expect(await check('meetup', '1044')).toBe(true);
     deps.meetupStatus.mockResolvedValue('ACTIVE');
     expect(await check('meetup', '1044')).toBe(false);
+  });
+
+  it('a Discord account with no staff role is staff through its link to a Meetup organizer', async () => {
+    const { deps, check } = setup();
+    deps.linkedMeetupId.mockResolvedValue('1044');
+    deps.meetupStatus.mockResolvedValue('LEADER');
+    expect(await check('discord', DISCORD)).toBe(true);
+    expect(deps.linkedMeetupId).toHaveBeenCalledWith(DISCORD);
+    expect(deps.meetupStatus).toHaveBeenCalledWith('1044');
+    deps.meetupStatus.mockResolvedValue('ACTIVE');
+    expect(await check('discord', DISCORD)).toBe(false);
+    deps.meetupStatus.mockRejectedValue(new Error('meetup down'));
+    await expect(check('discord', DISCORD)).rejects.toThrow('meetup down');
+  });
+
+  it('a Discord account with no link asks Meetup nothing', async () => {
+    const { deps, check } = setup();
+    expect(await check('discord', DISCORD)).toBe(false);
+    expect(deps.meetupStatus).not.toHaveBeenCalled();
   });
 
   it('rejects when a source it needs cannot answer', async () => {

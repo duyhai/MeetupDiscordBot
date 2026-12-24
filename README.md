@@ -293,8 +293,11 @@ records the rest of the file.
   card, where the filter finds them too. The 1.5 Leadership Team adds and
   removes them; Moderators only read them. An account that is a staff
   member's, or already on another ban, is not added until the person ticks
-  that they checked it, and the other ban is never changed. Nothing but the
-  ban watch reads them: a tag does not block a suspension or mark a card.
+  that they checked it, and the other ban is never changed. Adding a ban for
+  an account that another ban already lists records it and says so (a CSV
+  import does not). Removing an entry deletes it: what it was cannot be looked
+  up afterwards. Nothing but the ban watch reads them: a tag does not block a
+  suspension or mark a card.
   Each change posts to the moderation log with the ban number and the kind,
   never the id or name.
 - **Tables.** `member_bans`, `member_ban_identities`, `member_ban_hits` and

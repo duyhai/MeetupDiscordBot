@@ -118,6 +118,8 @@ export function banLiftPath(id: number): string {
 /** Fixed text per ban result code. Nothing from the request or the database is ever shown. */
 export const BAN_RESULT_MESSAGES = {
   recorded: 'Ban recorded.',
+  'recorded-also-elsewhere':
+    'Ban recorded. This Meetup account is also listed on another ban (active or lifted), as an added account. That ban was not changed.',
   imported: 'Bans imported.',
   lifted: 'Ban lifted. The record and its photo are kept.',
   'photo-saved': 'Photo saved.',
@@ -144,6 +146,8 @@ export const BAN_RESULT_MESSAGES = {
   'identity-removed': 'Removed from the ban.',
   'identity-bad-meetup-id':
     'That is not a Meetup member id. Use the member number (digits only) or the link to their Meetup profile. Nothing was added.',
+  'identity-looks-like-discord':
+    'That looks like a Discord id: Meetup ids are shorter. Pick Discord id under What it is, then add it again. Nothing was added.',
   'identity-bad-discord-id':
     'That is not a Discord id, a number of 17 to 20 digits. In Discord, right-click the person and pick Copy User ID. Nothing was added.',
   'identity-bad-name':
@@ -155,7 +159,7 @@ export const BAN_RESULT_MESSAGES = {
     'This ban already has 20 other accounts and names, the most it can hold. Remove one first.',
   'identity-gone': 'That was already removed from the ban.',
   'not-leadership':
-    'Only the 1.5 Leadership Team can record, import, upload or lift a ban. Nothing was changed.',
+    'Only the 1.5 Leadership Team can record, import, upload or lift a ban, or change its other accounts and names. Nothing was changed.',
   'leadership-unavailable':
     'Discord could not be reached to check your role. Nothing was changed; try again in a minute.',
   error: 'That did not save. Please try again in a minute.',
@@ -167,6 +171,7 @@ const isBanResultCode = (code: unknown): code is BanResultCode =>
 /** The codes that report something done: a blurple notice; every other code is coral. */
 const BAN_RESULT_INFO: ReadonlySet<BanResultCode> = new Set([
   'recorded',
+  'recorded-also-elsewhere',
   'imported',
   'lifted',
   'photo-saved',
@@ -844,7 +849,7 @@ export function bannedTabBody(view: BannedTabView): SafeHtml {
         ? ''
         : html`<p class="muted">
             Only the 1.5 Leadership Team can record, import, upload or lift a
-            ban.
+            ban, or change its other accounts and names.
           </p>`
     }
     ${showChoices(view.show, view.counts, view.leader)} ${bansList(view, open)}`;

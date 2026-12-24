@@ -225,10 +225,16 @@ describe('the pop-up forms', () => {
   });
 
   it('Remove asks once: the button that sends is behind it, with who added it and when', async () => {
+    // Someone who recorded, lifted or uploaded nothing.
+    const ADDER = '444444444444444444';
+    const staffNames = vi.fn(async (_ids: readonly string[]) => ({
+      [ADDER]: 'Sample Dee',
+    }));
     const { get } = await setup({
-      pages: {
-        staffNames: async () => ({ [DISCORD_SUBJECT]: 'Sample Dee' }),
-      },
+      identities: [
+        banIdentity({ id: 61, banId: 4, value: '9104', addedBy: ADDER }),
+      ],
+      pages: { staffNames },
     });
     const birch = popup(rowOf((await get(TAB)).text, 4));
     const ask =
@@ -239,6 +245,8 @@ describe('the pop-up forms', () => {
       /<summary aria-label="Remove Meetup id 9104">Remove<\/summary>/,
     );
     expect(words(ask)).toContain('Added by Sample Dee on Sep 20, 2026.');
+    // The names of those who added accounts are asked for.
+    expect(staffNames.mock.calls.flatMap(([ids]) => [...ids])).toContain(ADDER);
     expect(ask).toMatch(/<button type="submit" class="danger">/);
     expect(ask).toContain('name="_csrf"');
   });
@@ -267,6 +275,13 @@ describe('POST add', () => {
     });
   });
 
+  it('a not-Leadership answer names accounts and names too', async () => {
+    const { get } = await setup();
+    expect(words((await get(`${TAB}?result=not-leadership`)).text)).toContain(
+      'Only the 1.5 Leadership Team can record, import, upload or lift a ban, or change its other accounts and names. Nothing was changed.',
+    );
+  });
+
   it('needs the CSRF token', async () => {
     const { postNoToken, banActions } = await setup();
     const add = await postNoToken(PATH, { kind: 'meetup', value: '9104' });
@@ -289,6 +304,7 @@ describe('POST add', () => {
 
   it.each([
     ['identity-bad-meetup-id', 'That is not a Meetup member id'],
+    ['identity-looks-like-discord', 'That looks like a Discord id'],
     ['identity-bad-discord-id', 'That is not a Discord id'],
     ['identity-bad-name', 'Type the other name'],
     ['identity-name-too-long', 'That name is too long'],
@@ -505,6 +521,8 @@ describe('Reference view', () => {
     const { text } = await get(REF);
     const birch = cardOf(text, 4);
     expect(words(birch)).toContain('Other names Birchy T (sample) #4');
+    // Isolated, so right-to-left text cannot reorder what is around it.
+    expect(birch).toContain('<li><bdi>Birchy T (sample)</bdi></li>');
     // The count comes last, after the date, as drawn.
     expect(words(birch)).toMatch(/Banned [\d-]+ 2 Meetup accounts on this ban/);
     expect(birch).not.toContain(DISCORD);

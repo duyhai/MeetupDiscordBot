@@ -10,6 +10,7 @@ import {
 } from 'vitest';
 
 import { BAN_IDENTITIES_MAX, BanRow } from '../../src/lib/bans/types.js';
+import { recordBan } from '../../src/lib/bans/service.js';
 import { buildBanIndex, matchSubject } from '../../src/lib/bans/watch/match.js';
 import {
   ensureBanSchema,
@@ -199,6 +200,31 @@ const DISCORD = '111111111111111111';
     );
   });
 
+  it('waits for a lift in progress, then refuses', async () => {
+    const ban = await recordTestBan({ memberId: '1001', memberName: 'Test' });
+    const lifting = await pool.connect();
+    try {
+      await lifting.query('BEGIN');
+      await lifting.query(
+        'UPDATE member_bans SET lifted_at = now(), lifted_by = $2, lift_reason = $3 WHERE id = $1',
+        [ban.id, STAFF, 'test lift'],
+      );
+      let answered = false;
+      const adding = repo
+        .addIdentity(ban.id, 'meetup', '1002', STAFF)
+        .finally(() => {
+          answered = true;
+        });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(answered).toBe(false);
+      await lifting.query('COMMIT');
+      expect(await adding).toEqual({ ok: false, reason: 'not-active' });
+    } finally {
+      lifting.release();
+    }
+    expect((await repo.identitiesOf([ban.id])).get(ban.id) ?? []).toEqual([]);
+  });
+
   it('refuses an identity on a lifted or unknown ban', async () => {
     const ban = await recordTestBan({
       memberId: '1001',
@@ -310,6 +336,53 @@ const DISCORD = '111111111111111111';
       holder(extra),
       holder(main, false),
     ]);
+  });
+
+  it('bansHolding names five bans at most, active ones first', async () => {
+    const ids: number[] = [];
+    for (let i = 0; i < 7; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const ban = await recordTestBan({
+        memberId: String(1001 + i),
+        memberName: 'Test',
+      });
+      // eslint-disable-next-line no-await-in-loop
+      await repo.addIdentity(ban.id, 'discord', DISCORD, STAFF);
+      ids.push(ban.id);
+    }
+    await repo.lift(ids[1], STAFF, 'test lift');
+    const holders = await repo.bansHolding('discord', DISCORD, ids[0]);
+    expect(holders.map((h) => h.banId)).toEqual(ids.slice(2));
+  });
+
+  it('Add a ban says when the account is already another ban’s added one', async () => {
+    const other = await recordTestBan({ memberId: '1001', memberName: 'Test' });
+    await repo.addIdentity(other.id, 'meetup', '1002', STAFF);
+    const record = (memberId: string) =>
+      recordBan(
+        {
+          now: () => new Date(),
+          repository: async () => repo,
+          moderationLog: async () => true,
+          isLeadership: async () => true,
+        },
+        {
+          actor: STAFF,
+          memberId,
+          memberName: 'Sample Other',
+          bannedOn: '',
+          notes: '',
+        },
+      );
+    expect(await record('1002')).toEqual({ code: 'recorded-also-elsewhere' });
+    expect(await record('1003')).toEqual({ code: 'recorded' });
+    expect((await repo.watchList()).map((ban) => ban.meetupIds)).toEqual([
+      ['1001', '1002'],
+      ['1002'],
+      ['1003'],
+    ]);
+    // The other ban is as it was.
+    expect((await repo.identitiesOf([other.id])).get(other.id)).toHaveLength(1);
   });
 
   it('bansHolding leaves out the same member’s own lifted bans', async () => {

@@ -90,6 +90,8 @@ describe('parseIdentityValue', () => {
       'www.meetup.com/members/1044?x=1',
       'https://www.meetup.com/some-group/members/1044/#top',
       'https://www.meetup.com/en-US/some-group/members/1044/',
+      'https://www.meetup.com/members/1044/group/38240635/',
+      'https://www.meetup.com/members/1044/profile/?x=1',
     ]) {
       expect(parse('meetup', raw)).toEqual({ ok: true, value: '1044' });
     }
@@ -106,12 +108,12 @@ describe('parseIdentityValue', () => {
       '12a4',
       '١٢٣',
       '10 44',
-      '9223372036854775808',
       '1'.repeat(21),
       'https://example.com/members/1044/',
       'https://meetup.com.example.com/members/1044/',
       'https://www.meetup.com/members/',
-      'https://www.meetup.com/members/1044/extra/9',
+      'https://www.meetup.com/members/1044x/',
+      `https://www.meetup.com/members/${DISCORD}/`,
       '1044\u0000',
     ]) {
       expect(parse('meetup', raw), raw).toEqual({
@@ -119,7 +121,22 @@ describe('parseIdentityValue', () => {
         code: 'identity-bad-meetup-id',
       });
     }
-    expect(parse('meetup', '9223372036854775807')).toMatchObject({ ok: true });
+    expect(parse('meetup', '9'.repeat(16))).toMatchObject({ ok: true });
+  });
+
+  it('says so when a Meetup id looks like a Discord id', () => {
+    for (const raw of [
+      DISCORD,
+      ` ${DISCORD} `,
+      '1'.repeat(17),
+      '1234567890123456789',
+      '9'.repeat(20),
+    ]) {
+      expect(parse('meetup', raw), raw).toEqual({
+        ok: false,
+        code: 'identity-looks-like-discord',
+      });
+    }
   });
 
   it('takes a Discord id only as a real 64-bit snowflake', () => {
@@ -155,6 +172,26 @@ describe('parseIdentityValue', () => {
     expect(parse('name', 'Trâ\u0300n')).toEqual({ ok: true, value: 'Trần' });
     // Markup is text; the page escapes it.
     expect(parse('name', '<b>x</b>')).toEqual({ ok: true, value: '<b>x</b>' });
+  });
+
+  it('refuses a name that draws nothing', () => {
+    for (const raw of [
+      '\u2800',
+      '\u2800 \u2800',
+      '\ufe0f',
+      '\u{e0061}\u{e0062}',
+      '\u3164',
+      '\u200b',
+    ]) {
+      expect(parse('name', raw), JSON.stringify(raw)).toEqual({
+        ok: false,
+        code: 'identity-bad-name',
+      });
+    }
+    // Drawn with a joiner and a variation selector: kept whole.
+    for (const raw of ['\u2764\ufe0f', '\u{1f469}\u200d\u{1f373}', 'Trần']) {
+      expect(parse('name', raw)).toEqual({ ok: true, value: raw });
+    }
   });
 
   it('refuses a name with nothing to see, or over 500 characters', () => {
