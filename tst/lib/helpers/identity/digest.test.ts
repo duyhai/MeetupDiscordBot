@@ -101,6 +101,10 @@ const banWatch = vi.hoisted(() => ({
   watchList: vi.fn(),
   upcomingRsvpsOf: vi.fn(),
   fetchPending: vi.fn(),
+  linkedAccounts: vi.fn(),
+  inServer: vi.fn(),
+  rsvpCursor: vi.fn(),
+  saveRsvpCursor: vi.fn(),
   unposted: vi.fn(),
   report: vi.fn(),
 }));
@@ -630,7 +634,15 @@ describe('runIdentityDigestOnce', () => {
     banWatch.watchList.mockResolvedValue([
       { banId: 7, meetupIds: ['1001'], discordIds: [], names: [] },
     ]);
-    banWatch.upcomingRsvpsOf.mockResolvedValue([]);
+    banWatch.upcomingRsvpsOf.mockResolvedValue({
+      rsvps: [],
+      read: ['1001'],
+      failed: false,
+    });
+    banWatch.linkedAccounts.mockResolvedValue([]);
+    banWatch.inServer.mockResolvedValue([]);
+    banWatch.rsvpCursor.mockResolvedValue(undefined);
+    banWatch.saveRsvpCursor.mockResolvedValue(undefined);
     banWatch.fetchPending.mockResolvedValue([]);
     banWatch.unposted.mockResolvedValue([]);
     banWatch.report.mockResolvedValue(undefined);
@@ -750,6 +762,8 @@ describe('runIdentityDigestOnce', () => {
     expect(banWatch.watchList).not.toHaveBeenCalled();
     expect(banWatch.upcomingRsvpsOf).not.toHaveBeenCalled();
     expect(banWatch.fetchPending).not.toHaveBeenCalled();
+    expect(banWatch.linkedAccounts).not.toHaveBeenCalled();
+    expect(banWatch.inServer).not.toHaveBeenCalled();
     expect(banWatch.unposted).not.toHaveBeenCalled();
     expect(banWatch.report).not.toHaveBeenCalled();
     // Only the identity digest itself was posted.

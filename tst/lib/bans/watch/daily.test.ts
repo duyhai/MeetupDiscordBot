@@ -11,11 +11,15 @@ import {
   runBanWatchDailySafely,
 } from '../../../../src/lib/bans/watch/daily.js';
 import { MeetupGroupMember } from '../../../../src/lib/client/meetup/types.js';
+import {
+  BanLiveDeps,
+  checkBanLive,
+} from '../../../../src/lib/bans/watch/live.js';
 import { fakeAlertDeps } from './fakeHitStore.js';
 
 const NOW = new Date('2026-12-23T18:00:00Z');
-const DAY_MS = 86_400_000;
 const DISCORD = '111111111111111111';
+const OTHER_DISCORD = '222222222222222222';
 
 const member = (id: string, name: string | null = null): MeetupGroupMember => ({
   id,
@@ -31,17 +35,35 @@ const BAN: BanWatchEntry = {
   names: ['Test Person'],
 };
 
+type RsvpAnswer = Awaited<ReturnType<BanWatchDailyDeps['upcomingRsvpsOf']>>;
+
+/** An RSVP read that went through for every member asked. */
+const rsvpsOk =
+  (rsvps: { eventId: string; memberId: string }[] = []) =>
+  async (ids: readonly string[]): Promise<RsvpAnswer> => ({
+    rsvps,
+    read: ids,
+    failed: false,
+  });
+
 function fakeDeps(over: Partial<BanWatchDailyDeps> = {}) {
   const reported: BanHit[][] = [];
+  const cursor: { value: string | undefined } = { value: undefined };
   const deps = {
     enabled: vi.fn(async () => true),
     watchList: vi.fn(async () => [BAN]),
-    upcomingRsvpsOf: vi.fn(
-      async (): Promise<{ eventId: string; memberId: string }[]> => [],
-    ),
+    upcomingRsvpsOf: vi.fn(rsvpsOk()),
     fetchPending: vi.fn(
       async (): Promise<readonly MeetupGroupMember[] | undefined> => [],
     ),
+    linkedAccounts: vi.fn(
+      async (): Promise<{ discordId: string; meetupId: string | null }[]> => [],
+    ),
+    inServer: vi.fn(async (): Promise<string[]> => []),
+    rsvpCursor: vi.fn(async () => cursor.value),
+    saveRsvpCursor: vi.fn(async (id: string) => {
+      cursor.value = id;
+    }),
     unposted: vi.fn(async (): Promise<BanHit[]> => []),
     report: vi.fn(async (hits: readonly BanHit[]) => {
       reported.push([...hits]);
@@ -50,7 +72,7 @@ function fakeDeps(over: Partial<BanWatchDailyDeps> = {}) {
     ...over,
   } satisfies BanWatchDailyDeps;
   const hits = () => reported.flat();
-  return { deps, hits };
+  return { deps, hits, cursor };
 }
 
 describe('runBanWatchDaily', () => {
@@ -92,7 +114,7 @@ describe('runBanWatchDaily', () => {
     expect(JSON.stringify(hits())).not.toMatch(/Test|Person/);
   });
 
-  it('a common first name on a ban does not match the members who share it', async () => {
+  it('a common first name on a ban does not match the members who have more to their name', async () => {
     const { deps, hits } = fakeDeps({
       watchList: vi.fn(async () => [
         { banId: 3, meetupIds: ['1001'], discordIds: [], names: ['Test'] },
@@ -106,9 +128,9 @@ describe('runBanWatchDaily', () => {
   });
 
   it('alerts for a banned id with an upcoming RSVP, with the event id', async () => {
-    const upcomingRsvpsOf = vi.fn(async () => [
-      { eventId: '501', memberId: '1001' },
-    ]);
+    const upcomingRsvpsOf = vi.fn(
+      rsvpsOk([{ eventId: '501', memberId: '1001' }]),
+    );
     const { deps, hits } = fakeDeps({ upcomingRsvpsOf });
     const result = await runBanWatchDaily(deps, [member('1001')]);
     expect(upcomingRsvpsOf).toHaveBeenCalledWith(['1001'], NOW, undefined);
@@ -129,7 +151,7 @@ describe('runBanWatchDaily', () => {
 
   it('ignores an RSVP answer for an id that is not banned', async () => {
     const { deps, hits } = fakeDeps({
-      upcomingRsvpsOf: vi.fn(async () => [{ eventId: '501', memberId: '5' }]),
+      upcomingRsvpsOf: vi.fn(rsvpsOk([{ eventId: '501', memberId: '5' }])),
     });
     await runBanWatchDaily(deps, [member('1001')]);
     expect(hits().filter((h) => h.source === 'rsvp')).toEqual([]);
@@ -216,13 +238,40 @@ describe('runBanWatchDaily', () => {
     });
     const result = await runBanWatchDaily(deps, [member('1001')]);
     expect(hits().map((h) => h.source)).toEqual(['roster']);
-    expect(result.rsvp).toBe(0);
+    expect(result).toMatchObject({ rsvp: 0, rsvpRead: 'failed' });
+  });
+
+  it('an RSVP read that fails part way keeps the hits it had, and says so', async () => {
+    const { deps, hits } = fakeDeps({
+      upcomingRsvpsOf: vi.fn(async (): Promise<RsvpAnswer> => ({
+        rsvps: [{ eventId: '501', memberId: '1001' }],
+        read: ['1001'],
+        failed: true,
+      })),
+    });
+    const result = await runBanWatchDaily(deps, [
+      member('1001'),
+      member('1002'),
+    ]);
+    expect(hits().filter((h) => h.source === 'rsvp')).toHaveLength(1);
+    expect(result).toMatchObject({ rsvp: 1, rsvpRead: 'partial' });
+  });
+
+  it('says ok for a clean RSVP read and skipped when nobody was asked', async () => {
+    const asked = fakeDeps();
+    expect(
+      (await runBanWatchDaily(asked.deps, [member('1001')])).rsvpRead,
+    ).toBe('ok');
+    const none = fakeDeps();
+    expect((await runBanWatchDaily(none.deps, [member('5')])).rsvpRead).toBe(
+      'skipped',
+    );
   });
 
   it('runs RSVP and pending when the roster is undefined', async () => {
-    const upcomingRsvpsOf = vi.fn(async () => [
-      { eventId: '501', memberId: '1002' },
-    ]);
+    const upcomingRsvpsOf = vi.fn(
+      rsvpsOk([{ eventId: '501', memberId: '1002' }]),
+    );
     const { deps, hits } = fakeDeps({
       upcomingRsvpsOf,
       fetchPending: vi.fn(async () => [member('1001')]),
@@ -238,31 +287,237 @@ describe('runBanWatchDaily', () => {
     expect(result).toMatchObject({ roster: 0, rsvp: 1, pending: 1 });
   });
 
-  it(`asks about at most ${BAN_WATCH_RSVP_LOOKUP_MAX} ids' RSVPs in one run, and gets round to every id`, async () => {
+  describe('with more banned ids than one run reads RSVPs for', () => {
     const many: BanWatchEntry[] = Array.from({ length: 40 }, (_, i) => ({
       banId: i + 1,
       meetupIds: [String(1001 + i)],
       discordIds: [],
       names: [],
     }));
-    const asked = new Set<string>();
-    let now = NOW;
-    const upcomingRsvpsOf = vi.fn(async (ids: readonly string[]) => {
-      expect(ids).toHaveLength(BAN_WATCH_RSVP_LOOKUP_MAX);
-      ids.forEach((id) => asked.add(id));
-      return [];
+    const ids = many.map((ban) => ban.meetupIds[0]);
+
+    it(`asks about ${BAN_WATCH_RSVP_LOOKUP_MAX} a run and gets round to every id`, async () => {
+      const asked: string[][] = [];
+      const { deps, cursor } = fakeDeps({
+        watchList: vi.fn(async () => many),
+        upcomingRsvpsOf: vi.fn(async (window: readonly string[]) => {
+          asked.push([...window]);
+          return { rsvps: [], read: window, failed: false };
+        }),
+      });
+      await runBanWatchDaily(deps, undefined);
+      expect(asked[0]).toEqual(ids.slice(0, 25));
+      expect(cursor.value).toBe('1025');
+      await runBanWatchDaily(deps, undefined);
+      // The 26th id and every one after it, then round to the start.
+      expect(asked[1]).toEqual([...ids.slice(25), ...ids.slice(0, 10)]);
+      expect(cursor.value).toBe('1010');
     });
-    const { deps } = fakeDeps({
-      watchList: vi.fn(async () => many),
-      upcomingRsvpsOf,
-      now: () => now,
+
+    it('a day whose read failed is asked again the next day before moving on', async () => {
+      const asked: string[][] = [];
+      let fail = true;
+      const { deps, cursor } = fakeDeps({
+        watchList: vi.fn(async () => many),
+        upcomingRsvpsOf: vi.fn(async (window: readonly string[]) => {
+          asked.push([...window]);
+          if (fail) throw new Error('meetup said no');
+          return { rsvps: [], read: window, failed: false };
+        }),
+      });
+      await runBanWatchDaily(deps, undefined);
+      expect(cursor.value).toBeUndefined();
+      fail = false;
+      await runBanWatchDaily(deps, undefined);
+      expect(asked[1]).toEqual(asked[0]);
+      expect(cursor.value).toBe('1025');
     });
-    await runBanWatchDaily(deps, undefined);
-    expect(asked.size).toBe(BAN_WATCH_RSVP_LOOKUP_MAX);
-    now = new Date(NOW.getTime() + DAY_MS);
-    await runBanWatchDaily(deps, undefined);
-    // The 26th id and every one after it had their turn on the second day.
-    expect(asked.size).toBe(40);
+
+    it('a read that failed part way resumes at the member it failed on', async () => {
+      const asked: string[][] = [];
+      let failAfter: number | undefined = 3;
+      const { deps, cursor } = fakeDeps({
+        watchList: vi.fn(async () => many),
+        upcomingRsvpsOf: vi.fn(async (window: readonly string[]) => {
+          asked.push([...window]);
+          const read =
+            failAfter === undefined ? window : window.slice(0, failAfter);
+          return { rsvps: [], read, failed: failAfter !== undefined };
+        }),
+      });
+      await runBanWatchDaily(deps, undefined);
+      expect(cursor.value).toBe('1003');
+      failAfter = undefined;
+      await runBanWatchDaily(deps, undefined);
+      expect(asked[1][0]).toBe('1004');
+    });
+
+    it('goes on from the start when the cursor cannot be read or saved', async () => {
+      const upcomingRsvpsOf = vi.fn(rsvpsOk());
+      const { deps } = fakeDeps({
+        watchList: vi.fn(async () => many),
+        upcomingRsvpsOf,
+        rsvpCursor: vi.fn(async () => {
+          throw new Error('db down');
+        }),
+        saveRsvpCursor: vi.fn(async () => {
+          throw new Error('db down');
+        }),
+      });
+      const result = await runBanWatchDaily(deps, undefined);
+      expect(upcomingRsvpsOf.mock.calls[0][0]).toEqual(ids.slice(0, 25));
+      expect(result.rsvpRead).toBe('ok');
+    });
+  });
+
+  describe('catching what a skipped verify or join check missed', () => {
+    const banned: BanWatchEntry = {
+      banId: 7,
+      meetupIds: ['1001'],
+      discordIds: [DISCORD],
+      names: ['Test Person'],
+    };
+    const withList = (over: Partial<BanWatchDailyDeps> = {}) =>
+      fakeDeps({ watchList: vi.fn(async () => [banned]), ...over });
+
+    it('reports a stored link of a banned Discord id as the verify it came from', async () => {
+      const { deps, hits } = withList({
+        linkedAccounts: vi.fn(async () => [
+          { discordId: DISCORD, meetupId: '3003' },
+          { discordId: OTHER_DISCORD, meetupId: '4004' },
+        ]),
+      });
+      const result = await runBanWatchDaily(deps, []);
+      expect(hits()).toEqual([
+        {
+          source: 'verify',
+          match: { banId: 7, reason: 'discord-id' },
+          subject: { discordId: DISCORD, meetupId: '3003' },
+        },
+      ]);
+      expect(result.links).toBe(1);
+    });
+
+    it('reports a stored link of a banned Meetup id, with the Discord account behind it', async () => {
+      const { deps, hits } = withList({
+        linkedAccounts: vi.fn(async () => [
+          { discordId: OTHER_DISCORD, meetupId: '1001' },
+          { discordId: '333333333333333333', meetupId: null },
+        ]),
+      });
+      await runBanWatchDaily(deps, []);
+      expect(hits()).toEqual([
+        {
+          source: 'verify',
+          match: { banId: 7, reason: 'meetup-id' },
+          subject: { discordId: OTHER_DISCORD, meetupId: '1001' },
+        },
+      ]);
+    });
+
+    it('reports a banned Discord id that is in the server', async () => {
+      const inServer = vi.fn(async () => [DISCORD]);
+      const { deps, hits } = withList({ inServer });
+      const result = await runBanWatchDaily(deps, []);
+      expect(inServer).toHaveBeenCalledWith([DISCORD], undefined);
+      expect(hits()).toEqual([
+        {
+          source: 'server-join',
+          match: { banId: 7, reason: 'discord-id' },
+          subject: { discordId: DISCORD },
+        },
+      ]);
+      expect(result.server).toBe(1);
+    });
+
+    it('asks Discord about nobody when no ban lists a Discord id', async () => {
+      const { deps } = fakeDeps();
+      await runBanWatchDaily(deps, []);
+      expect(deps.inServer).not.toHaveBeenCalled();
+    });
+
+    it('one person linked and in the server is one alert, not two', async () => {
+      const { deps, hits } = withList({
+        linkedAccounts: vi.fn(async () => [
+          { discordId: DISCORD, meetupId: '3003' },
+        ]),
+        inServer: vi.fn(async () => [DISCORD]),
+      });
+      await runBanWatchDaily(deps, []);
+      expect(hits().map((h) => h.source)).toEqual(['verify']);
+    });
+
+    it('a failing link or server read loses only its own hits', async () => {
+      const boom = async () => {
+        throw new Error('down');
+      };
+      const { deps, hits } = withList({
+        linkedAccounts: vi.fn(boom),
+        inServer: vi.fn(boom),
+      });
+      await runBanWatchDaily(deps, [member('1001')]);
+      expect(hits().map((h) => h.source)).toEqual(['roster']);
+    });
+
+    it('a verify whose check was skipped is alerted once by the next daily run, and never again', async () => {
+      // The verify: the breaker is open, so the live check does nothing.
+      const alerts = fakeAlertDeps();
+      const live: BanLiveDeps = {
+        enabled: vi.fn(async () => true),
+        watchList: vi.fn(async () => [banned]),
+        report: (found) => reportBanHits(alerts.deps, found),
+        breaker: { until: Date.now() + 60_000 },
+      };
+      await checkBanLive(live, 'verify', {
+        meetupId: '3003',
+        discordId: DISCORD,
+      });
+      expect(alerts.posted).toEqual([]);
+
+      // The verify went on and stored the link; they are in the server too.
+      const { deps } = withList({
+        linkedAccounts: vi.fn(async () => [
+          { discordId: DISCORD, meetupId: '3003' },
+        ]),
+        inServer: vi.fn(async () => [DISCORD]),
+        report: (found) => reportBanHits(alerts.deps, found),
+      });
+      await runBanWatchDaily(deps, []);
+      expect(alerts.posted).toHaveLength(1);
+      expect(alerts.posted[0].description).toContain(
+        `Discord user ${DISCORD} tried to verify with a Meetup account.`,
+      );
+      expect(alerts.posted[0].fields).toContainEqual({
+        name: 'Meetup id',
+        value: '3003',
+        inline: true,
+      });
+      await runBanWatchDaily(deps, []);
+      expect(alerts.posted).toHaveLength(1);
+    });
+
+    it('a verify that was alerted live is not alerted again by the daily run', async () => {
+      const alerts = fakeAlertDeps();
+      const live: BanLiveDeps = {
+        enabled: vi.fn(async () => true),
+        watchList: vi.fn(async () => [banned]),
+        report: (found) => reportBanHits(alerts.deps, found),
+      };
+      await checkBanLive(live, 'verify', {
+        meetupId: '3003',
+        discordId: DISCORD,
+      });
+      expect(alerts.posted).toHaveLength(1);
+      const { deps } = withList({
+        linkedAccounts: vi.fn(async () => [
+          { discordId: DISCORD, meetupId: '3003' },
+        ]),
+        inServer: vi.fn(async () => [DISCORD]),
+        report: (found) => reportBanHits(alerts.deps, found),
+      });
+      await runBanWatchDaily(deps, []);
+      expect(alerts.posted).toHaveLength(1);
+    });
   });
 
   it('puts id hits ahead of name hits, so the alert cap keeps the urgent ones', async () => {
@@ -306,9 +561,7 @@ describe('runBanWatchDaily', () => {
 
   it('reports all of a run in one call, so one cap covers the run', async () => {
     const { deps } = fakeDeps({
-      upcomingRsvpsOf: vi.fn(async () => [
-        { eventId: '501', memberId: '1001' },
-      ]),
+      upcomingRsvpsOf: vi.fn(rsvpsOk([{ eventId: '501', memberId: '1001' }])),
       fetchPending: vi.fn(async () => [member('1002')]),
     });
     await runBanWatchDaily(deps, [member('1001')]);
@@ -323,11 +576,17 @@ describe('runBanWatchDaily', () => {
       rsvp: 0,
       pending: 0,
       pendingRead: 'skipped',
+      rsvpRead: 'skipped',
+      links: 0,
+      server: 0,
       retried: 0,
       bans: 0,
     });
     expect(deps.watchList).not.toHaveBeenCalled();
     expect(deps.unposted).not.toHaveBeenCalled();
+    expect(deps.linkedAccounts).not.toHaveBeenCalled();
+    expect(deps.inServer).not.toHaveBeenCalled();
+    expect(deps.rsvpCursor).not.toHaveBeenCalled();
     expect(deps.upcomingRsvpsOf).not.toHaveBeenCalled();
     expect(deps.fetchPending).not.toHaveBeenCalled();
     expect(deps.report).not.toHaveBeenCalled();
@@ -347,9 +606,9 @@ describe('runBanWatchDaily', () => {
   it('stops reading and posts nothing once it is cancelled', async () => {
     const cancel = new AbortController();
     const { deps } = fakeDeps({
-      upcomingRsvpsOf: vi.fn(async () => {
+      upcomingRsvpsOf: vi.fn(async (ids: readonly string[]) => {
         cancel.abort();
-        return [{ eventId: '501', memberId: '1001' }];
+        return rsvpsOk([{ eventId: '501', memberId: '1001' }])(ids);
       }),
     });
     await runBanWatchDaily(deps, [member('1001')], cancel.signal);
@@ -359,33 +618,51 @@ describe('runBanWatchDaily', () => {
       cancel.signal,
     );
     expect(deps.fetchPending).not.toHaveBeenCalled();
+    expect(deps.linkedAccounts).not.toHaveBeenCalled();
+    expect(deps.inServer).not.toHaveBeenCalled();
     expect(deps.report).not.toHaveBeenCalled();
+  });
+
+  it('hands the reporter the same signal, so a cancel just before the report posts nothing', async () => {
+    const cancel = new AbortController();
+    const alerts = fakeAlertDeps();
+    const { deps } = fakeDeps({
+      unposted: vi.fn(async () => {
+        // The deadline lands after the last read, before the report.
+        cancel.abort();
+        return [];
+      }),
+      report: (found, signal) =>
+        reportBanHits(alerts.deps, found, undefined, signal),
+    });
+    await runBanWatchDaily(deps, [member('1001')], cancel.signal);
+    expect(alerts.deps.claimHit).not.toHaveBeenCalled();
+    expect(alerts.posted).toEqual([]);
   });
 });
 
 describe('rsvpLookupWindow', () => {
   const ids = Array.from({ length: 60 }, (_, i) => String(1001 + i));
 
-  it('is everyone when they fit', () => {
-    expect(rsvpLookupWindow(['3', '1', '2'], NOW)).toEqual(['1', '2', '3']);
+  it('is everyone when they fit, whatever the cursor', () => {
+    expect(rsvpLookupWindow(['3', '1', '2'], '2')).toEqual(['1', '2', '3']);
   });
 
-  it('is the same on a rerun the same day and moves on the next', () => {
-    const today = rsvpLookupWindow(ids, NOW);
-    expect(today).toHaveLength(BAN_WATCH_RSVP_LOOKUP_MAX);
-    expect(rsvpLookupWindow([...ids].reverse(), NOW)).toEqual(today);
-    const tomorrow = rsvpLookupWindow(ids, new Date(NOW.getTime() + DAY_MS));
-    expect(tomorrow.filter((id) => today.includes(id))).toEqual([]);
+  it('starts at the beginning without a cursor, and after the cursor with one', () => {
+    expect(rsvpLookupWindow([...ids].reverse(), undefined)).toEqual(
+      ids.slice(0, 25),
+    );
+    expect(rsvpLookupWindow(ids, '1025')).toEqual(ids.slice(25, 50));
   });
 
-  it('reaches every id within a few days', () => {
-    const asked = new Set<string>();
-    for (let day = 0; day < 3; day += 1) {
-      rsvpLookupWindow(ids, new Date(NOW.getTime() + day * DAY_MS)).forEach(
-        (id) => asked.add(id),
-      );
-    }
-    expect(asked.size).toBe(60);
+  it('wraps round, and a cursor that is no longer on the list still finds its place', () => {
+    expect(rsvpLookupWindow(ids, '1050')).toEqual([
+      ...ids.slice(50),
+      ...ids.slice(0, 15),
+    ]);
+    expect(rsvpLookupWindow(ids, '1060')).toEqual(ids.slice(0, 25));
+    const without = ids.filter((id) => id !== '1025');
+    expect(rsvpLookupWindow(without, '1025')[0]).toBe('1026');
   });
 });
 
@@ -514,11 +791,14 @@ describe('runBanWatchDailySafely', () => {
       upcomingRsvpsOf: vi.fn(
         (_ids: readonly string[], _now: Date, signal?: AbortSignal) => {
           seen = signal;
-          return new Promise<{ eventId: string; memberId: string }[]>(
-            (resolve) => {
-              release = () => resolve([{ eventId: '501', memberId: '1001' }]);
-            },
-          );
+          return new Promise<RsvpAnswer>((resolve) => {
+            release = () =>
+              resolve({
+                rsvps: [{ eventId: '501', memberId: '1001' }],
+                read: ['1001'],
+                failed: false,
+              });
+          });
         },
       ),
     });

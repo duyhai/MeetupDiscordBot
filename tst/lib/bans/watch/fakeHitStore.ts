@@ -13,6 +13,7 @@ interface Row {
   claim: BanHitClaim;
   claimedAt: number;
   posted: boolean;
+  token: string;
 }
 
 /**
@@ -24,30 +25,42 @@ export function fakeHitStore() {
   const rows = new Map<string, Row>();
   const lease = BAN_HIT_LEASE_MINUTES * 60_000;
   let now = 1_000_000_000;
+  let tokens = 0;
+  const nextToken = (): string => {
+    tokens += 1;
+    return `token-${tokens}`;
+  };
   return {
     rows,
     advance(ms: number): void {
       now += ms;
     },
-    claimHit: async (claim: BanHitClaim): Promise<boolean> => {
+    claimHit: async (claim: BanHitClaim): Promise<string | undefined> => {
       const row = rows.get(banHitId(claim));
+      const token = nextToken();
       if (row === undefined) {
-        rows.set(banHitId(claim), { claim, claimedAt: now, posted: false });
-        return true;
+        rows.set(banHitId(claim), {
+          claim,
+          claimedAt: now,
+          posted: false,
+          token,
+        });
+        return token;
       }
       if (row.posted || now - row.claimedAt <= lease) {
-        return false;
+        return undefined;
       }
       row.claimedAt = now;
-      return true;
+      row.token = token;
+      return token;
     },
-    markPosted: async (key: BanHitKey): Promise<void> => {
+    markPosted: async (key: BanHitKey, token: string): Promise<void> => {
       const row = rows.get(banHitId(key));
-      if (row) row.posted = true;
+      if (row && row.token === token) row.posted = true;
     },
-    release: async (key: BanHitKey): Promise<void> => {
+    release: async (key: BanHitKey, token: string): Promise<void> => {
       const row = rows.get(banHitId(key));
-      if (row && !row.posted) row.claimedAt = -Infinity;
+      if (row && !row.posted && row.token === token) row.claimedAt = -Infinity;
     },
     posted: async (keys: readonly BanHitKey[]): Promise<string[]> =>
       keys.map(banHitId).filter((id) => rows.get(id)?.posted === true),

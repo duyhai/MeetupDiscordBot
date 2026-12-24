@@ -24,12 +24,15 @@ export interface BanAlertDeps {
   enabled: () => Promise<boolean>;
   /** Which of these were already alerted, as banHitId. */
   posted: (keys: readonly BanHitKey[]) => Promise<readonly string[]>;
-  /** True when this caller should post now (see the repository's claimHit). */
-  claimHit: (hit: BanHitClaim) => Promise<boolean>;
+  /**
+   * A token when this caller should post now, undefined otherwise (see the
+   * repository's claimHit). The token goes back with markPosted or release.
+   */
+  claimHit: (hit: BanHitClaim) => Promise<string | undefined>;
   /** The alert landed. */
-  markPosted: (key: BanHitKey) => Promise<void>;
+  markPosted: (key: BanHitKey, token: string) => Promise<void>;
   /** The alert did not land: the next run may take it. */
-  release: (key: BanHitKey) => Promise<void>;
+  release: (key: BanHitKey, token: string) => Promise<void>;
   /** Whether the post landed. */
   post: (entry: LogEntry) => Promise<boolean>;
 }
@@ -59,7 +62,7 @@ const SEEN: Record<BanHitSource, string> = {
   pending: 'has asked to join the Meetup group.',
   verify: 'tried to verify with a Meetup account.',
   link: 'linked a Meetup account.',
-  'server-join': 'joined the Discord server through the site.',
+  'server-join': 'is in the Discord server.',
 };
 
 /** Sightings on Discord or the site name the Discord account first. */
@@ -204,6 +207,8 @@ export interface BanReportCounts {
   overCap: number;
   /** Tried and not landed: a later run posts them. */
   failed: number;
+  /** Not tried because the run was cancelled: a later run posts them. */
+  stopped: number;
 }
 
 async function quietly(
@@ -223,20 +228,25 @@ async function quietly(
  * Posts each hit once. Off: nothing is read, claimed or posted. A hit is
  * claimed, posted, then marked posted; when the post does not land the claim
  * is released, and a claim whose run died expires, so either way a later run
- * posts it, and two runs at once never both do. Past `cap` tries in one
- * call, one summary is posted and the rest are left unclaimed for the next
- * run; the summary counts only hits that were never alerted.
+ * posts it, and two runs at once never both do. One hit that cannot be
+ * claimed (an error) is counted failed and the rest go on. Past `cap` tries
+ * in one call, one summary is posted and the rest are left unclaimed for
+ * the next run; the summary counts only hits that were never alerted. Once
+ * `signal` is aborted nothing more is claimed or posted, the summary
+ * included.
  */
 export async function reportBanHits(
   deps: BanAlertDeps,
   hits: readonly BanHit[],
   cap = BAN_ALERT_CAP,
+  signal?: AbortSignal,
 ): Promise<BanReportCounts> {
   const counts: BanReportCounts = {
     posted: 0,
     suppressed: 0,
     overCap: 0,
     failed: 0,
+    stopped: 0,
   };
   if (hits.length === 0 || !(await deps.enabled())) {
     return counts;
@@ -259,6 +269,10 @@ export async function reportBanHits(
   if (todo.length === 0) {
     return counts;
   }
+  if (signal?.aborted) {
+    counts.stopped = todo.length;
+    return counts;
+  }
   // One read, so a standing hit costs no write and never counts as new.
   // Should it fail, the claim below still stops a second alert.
   let alerted = new Set<string>();
@@ -266,38 +280,56 @@ export async function reportBanHits(
     alerted = new Set(await deps.posted(todo.map(({ claim }) => claim)));
   });
 
+  /** One hit: claim, post, then mark or release. */
+  const attempt = async (hit: BanHit, claim: BanHitClaim): Promise<void> => {
+    let token: string | undefined;
+    try {
+      token = await deps.claimHit(claim);
+    } catch (error: unknown) {
+      counts.failed += 1;
+      logger.warn(
+        `Ban watch: claim failed for ban ${claim.banId} (${claim.source}): ` +
+          `${error instanceof Error ? error.name : 'Error'}`,
+      );
+      return;
+    }
+    if (token === undefined) {
+      counts.suppressed += 1;
+      return;
+    }
+    const held = token;
+    let landed = false;
+    await quietly('an alert post', async () => {
+      landed = await deps.post(banHitEntry(hit));
+    });
+    if (landed) {
+      counts.posted += 1;
+      await quietly('marking a hit posted', () => deps.markPosted(claim, held));
+    } else {
+      counts.failed += 1;
+      logger.warn(
+        `Ban watch: alert not posted for ban ${claim.banId} (${claim.source}); a later run posts it`,
+      );
+      await quietly('releasing a hit', () => deps.release(claim, held));
+    }
+  };
+
   let tried = 0;
   for (const { hit, claim } of todo) {
     if (alerted.has(banHitId(claim))) {
       counts.suppressed += 1;
+    } else if (signal?.aborted) {
+      counts.stopped += 1;
     } else if (tried >= cap) {
       counts.overCap += 1;
-      // One at a time, in order: the cap counts what was tried before.
-      // eslint-disable-next-line no-await-in-loop
-    } else if (!(await deps.claimHit(claim))) {
-      counts.suppressed += 1;
     } else {
+      // One at a time, in order: the cap counts what was tried before.
       tried += 1;
-      let landed = false;
       // eslint-disable-next-line no-await-in-loop
-      await quietly('an alert post', async () => {
-        landed = await deps.post(banHitEntry(hit));
-      });
-      if (landed) {
-        counts.posted += 1;
-        // eslint-disable-next-line no-await-in-loop
-        await quietly('marking a hit posted', () => deps.markPosted(claim));
-      } else {
-        counts.failed += 1;
-        logger.warn(
-          `Ban watch: alert not posted for ban ${claim.banId} (${claim.source}); a later run posts it`,
-        );
-        // eslint-disable-next-line no-await-in-loop
-        await quietly('releasing a hit', () => deps.release(claim));
-      }
+      await attempt(hit, claim);
     }
   }
-  if (counts.overCap > 0) {
+  if (counts.overCap > 0 && !signal?.aborted) {
     await quietly('the summary post', () =>
       deps.post({
         title: 'Ban watch: more hits than usual',
@@ -329,8 +361,8 @@ export function productionBanAlertDeps(client: Client): BanAlertDeps {
     enabled: banWatchEnabled,
     posted: async (keys) => (await repo()).postedHits(keys),
     claimHit: async (hit) => (await repo()).claimHit(hit),
-    markPosted: async (key) => (await repo()).markHitPosted(key),
-    release: async (key) => (await repo()).releaseHit(key),
+    markPosted: async (key, token) => (await repo()).markHitPosted(key, token),
+    release: async (key, token) => (await repo()).releaseHit(key, token),
     // logAlert parses no mentions and sends no content: nobody is pinged.
     post: (entry) => logAlert(client, entry),
   };

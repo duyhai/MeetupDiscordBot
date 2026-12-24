@@ -7,6 +7,8 @@ import { getPaginatedData } from '../../client/meetup/paginationHelper.js';
 import { MeetupGroupMember } from '../../client/meetup/types.js';
 import { getOrganizerAccessToken } from '../../helpers/organizerMeetupClient.js';
 import { PostgresBanRepository } from '../../repositories/postgresBanRepository.js';
+import { ApplicationMemberRepository } from '../../../util/memberRepository.js';
+import { isServerMember } from '../../../web/host/serverJoin.js';
 import { BanWatchEntry } from '../types.js';
 import {
   BanHit,
@@ -15,7 +17,12 @@ import {
   productionBanAlertDeps,
   reportBanHits,
 } from './alert.js';
-import { banMeetupIds, buildBanIndex, matchSubject } from './match.js';
+import {
+  banDiscordIds,
+  banMeetupIds,
+  buildBanIndex,
+  matchSubject,
+} from './match.js';
 
 const logger = new Logger({ name: 'banWatchDaily' });
 
@@ -27,8 +34,11 @@ export const BAN_WATCH_RSVP_LOOKUP_MAX = 25;
 export const BAN_WATCH_RSVP_PAGE_MAX = 5;
 /** Alerts that never landed which one run picks up again. */
 export const BAN_WATCH_RETRY_MAX = 50;
+/** Banned Discord ids one run asks Discord about (one read each). */
+export const BAN_WATCH_SERVER_LOOKUP_MAX = 25;
 
-const DAY_MS = 86_400_000;
+/** How the read of upcoming RSVPs went. `partial`: it failed part way. */
+export type RsvpRead = 'ok' | 'partial' | 'failed' | 'skipped';
 
 /** How the read of pending join requests went. `skipped`: it was not tried. */
 export type PendingRead = 'ok' | 'empty' | 'unavailable' | 'skipped';
@@ -37,21 +47,40 @@ export interface BanWatchDailyDeps {
   enabled: () => Promise<boolean>;
   watchList: () => Promise<BanWatchEntry[]>;
   /**
-   * Upcoming events these members are going to (YES or waitlist). Stops
-   * asking once `signal` is aborted.
+   * Upcoming events these members are going to (YES or waitlist), asked one
+   * member at a time in the order given. `read` is the members it got an
+   * answer for; `failed` when it stopped early on an error, keeping what it
+   * had. Stops asking once `signal` is aborted.
    */
   upcomingRsvpsOf: (
     memberIds: readonly string[],
     now: Date,
     signal?: AbortSignal,
-  ) => Promise<{ eventId: string; memberId: string }[]>;
+  ) => Promise<{
+    rsvps: { eventId: string; memberId: string }[];
+    read: readonly string[];
+    failed: boolean;
+  }>;
+  /** The Meetup id the RSVP lookups last got through; undefined at the start. */
+  rsvpCursor: () => Promise<string | undefined>;
+  saveRsvpCursor: (memberId: string) => Promise<void>;
+  /** Every stored Discord to Meetup account link. */
+  linkedAccounts: () => Promise<
+    { discordId: string; meetupId: string | null }[]
+  >;
+  /** Which of these Discord ids are in the server now. */
+  inServer: (
+    discordIds: readonly string[],
+    signal?: AbortSignal,
+  ) => Promise<string[]>;
   /** Undefined when Meetup would not say (null group, an error, no token). */
   fetchPending: (
     signal?: AbortSignal,
   ) => Promise<readonly MeetupGroupMember[] | undefined>;
   /** Stored hits of active bans whose alert never landed. */
   unposted: () => Promise<BanHit[]>;
-  report: (hits: readonly BanHit[]) => Promise<unknown>;
+  /** Posts nothing more once `signal` is aborted. */
+  report: (hits: readonly BanHit[], signal?: AbortSignal) => Promise<unknown>;
   now: () => Date;
 }
 
@@ -62,6 +91,11 @@ export interface BanWatchDailyResult {
   rsvp: number;
   pending: number;
   pendingRead: PendingRead;
+  rsvpRead: RsvpRead;
+  /** Stored account links that match a ban by id. */
+  links: number;
+  /** Banned Discord ids found in the server (and not already a link hit). */
+  server: number;
   /** Alerts from before that never landed, offered again this run. */
   retried: number;
 }
@@ -72,6 +106,9 @@ const NOTHING: BanWatchDailyResult = {
   rsvp: 0,
   pending: 0,
   pendingRead: 'skipped',
+  rsvpRead: 'skipped',
+  links: 0,
+  server: 0,
   retried: 0,
 };
 
@@ -80,17 +117,22 @@ function errorName(error: unknown): string {
 }
 
 /**
- * Which ids' RSVPs this run reads: all of them when they fit, else a window
- * of BAN_WATCH_RSVP_LOOKUP_MAX that moves on by its own length every UTC
- * day, so every id has its turn and a rerun the same day asks the same ones.
+ * Which ids' RSVPs this run reads: all of them when they fit, else the
+ * BAN_WATCH_RSVP_LOOKUP_MAX that come after `cursor` (the id the last run
+ * got through), going round to the start. The cursor only moves past ids
+ * that were read, so a run that failed is asked again before moving on.
  */
-export function rsvpLookupWindow(ids: readonly string[], now: Date): string[] {
+export function rsvpLookupWindow(
+  ids: readonly string[],
+  cursor: string | undefined,
+): string[] {
   const sorted = [...new Set(ids)].sort();
   if (sorted.length <= BAN_WATCH_RSVP_LOOKUP_MAX) {
     return sorted;
   }
-  const day = Math.floor(now.getTime() / DAY_MS);
-  const start = (day * BAN_WATCH_RSVP_LOOKUP_MAX) % sorted.length;
+  const after =
+    cursor === undefined ? 0 : sorted.findIndex((id) => id > cursor);
+  const start = after === -1 ? 0 : after;
   return Array.from(
     { length: BAN_WATCH_RSVP_LOOKUP_MAX },
     (_, i) => sorted[(start + i) % sorted.length],
@@ -145,18 +187,31 @@ export async function runBanWatchDaily(
 
   // A member's RSVPs are read through their membership, so only a banned id
   // that is in the group can have any. With no roster, ask about them all.
-  const candidates =
-    roster === undefined ? banMeetupIds(list) : [...bannedOnRoster];
-  const asked = rsvpLookupWindow(candidates, deps.now());
-  if (asked.length < candidates.length) {
+  const candidates = [
+    ...new Set(roster === undefined ? banMeetupIds(list) : bannedOnRoster),
+  ];
+  const rotating = candidates.length > BAN_WATCH_RSVP_LOOKUP_MAX;
+  let cursor: string | undefined;
+  if (rotating) {
+    try {
+      cursor = await deps.rsvpCursor();
+    } catch (error: unknown) {
+      logger.warn(`Ban watch: RSVP cursor read failed: ${errorName(error)}`);
+    }
+  }
+  const asked = rsvpLookupWindow(candidates, cursor);
+  if (rotating) {
     logger.info(
       `Ban watch: RSVPs read for ${asked.length} of ${candidates.length} ids this run`,
     );
   }
   if (asked.length > 0 && !signal?.aborted) {
+    let read: readonly string[] = [];
     try {
-      const rsvps = await deps.upcomingRsvpsOf(asked, deps.now(), signal);
-      for (const rsvp of rsvps) {
+      const answer = await deps.upcomingRsvpsOf(asked, deps.now(), signal);
+      read = answer.read;
+      result.rsvpRead = answer.failed ? 'partial' : 'ok';
+      for (const rsvp of answer.rsvps) {
         for (const match of matchSubject(index, { meetupId: rsvp.memberId })) {
           hits.push({
             source: 'rsvp',
@@ -168,7 +223,18 @@ export async function runBanWatchDaily(
         }
       }
     } catch (error: unknown) {
+      result.rsvpRead = 'failed';
       logger.warn(`Ban watch: RSVP read failed: ${errorName(error)}`);
+    }
+    // Move on only past what was read: a failed run's ids come first next
+    // time. Not on a cancelled run, which may have been cut short.
+    const last = read.at(-1);
+    if (rotating && last !== undefined && !signal?.aborted) {
+      try {
+        await deps.saveRsvpCursor(last);
+      } catch (error: unknown) {
+        logger.warn(`Ban watch: RSVP cursor save failed: ${errorName(error)}`);
+      }
     }
   }
   if (signal?.aborted) {
@@ -213,6 +279,56 @@ export async function runBanWatchDaily(
     }
   }
 
+  // What a verify or join check may have missed (it was skipped, timed out
+  // or failed): the stored account links and the server's members, by id.
+  // A link is reported as the verify that made it, under the same key, so
+  // one that was alerted at the time is not alerted again. Names are left
+  // to the roster pass above.
+  const linked = new Set<string>();
+  try {
+    for (const link of await deps.linkedAccounts()) {
+      const subject = {
+        discordId: link.discordId,
+        ...(link.meetupId === null ? {} : { meetupId: link.meetupId }),
+      };
+      for (const match of matchSubject(index, subject)) {
+        linked.add(`${match.banId}|${String(link.discordId).trim()}`);
+        hits.push({ source: 'verify', match, subject });
+        result.links += 1;
+      }
+    }
+  } catch (error: unknown) {
+    logger.warn(`Ban watch: account link read failed: ${errorName(error)}`);
+  }
+  if (signal?.aborted) {
+    return result;
+  }
+  const bannedDiscord = banDiscordIds(list).sort();
+  if (bannedDiscord.length > BAN_WATCH_SERVER_LOOKUP_MAX) {
+    logger.info(
+      `Ban watch: server checked for ${BAN_WATCH_SERVER_LOOKUP_MAX} of ${bannedDiscord.length} Discord ids`,
+    );
+  }
+  const lookedUp = bannedDiscord.slice(0, BAN_WATCH_SERVER_LOOKUP_MAX);
+  if (lookedUp.length > 0) {
+    try {
+      for (const discordId of await deps.inServer(lookedUp, signal)) {
+        for (const match of matchSubject(index, { discordId })) {
+          // Someone linked and in the server is one person: one alert.
+          if (!linked.has(`${match.banId}|${String(discordId).trim()}`)) {
+            hits.push({ source: 'server-join', match, subject: { discordId } });
+            result.server += 1;
+          }
+        }
+      }
+    } catch (error: unknown) {
+      logger.warn(`Ban watch: server member read failed: ${errorName(error)}`);
+    }
+  }
+  if (signal?.aborted) {
+    return result;
+  }
+
   // Alerts that never landed: an earlier run's, or a verify, link or join
   // check's, which nothing would see again.
   let retries: BanHit[] = [];
@@ -229,7 +345,7 @@ export async function runBanWatchDaily(
     // that wait for a later run.
     const urgent = all.filter((hit) => hit.match.reason !== 'name');
     const names = all.filter((hit) => hit.match.reason === 'name');
-    await deps.report([...urgent, ...names]);
+    await deps.report([...urgent, ...names], signal);
   }
   return result;
 }
@@ -262,8 +378,10 @@ export async function runBanWatchDailySafely(
     if (outcome.bans > 0) {
       logger.info(
         `Ban watch: ${outcome.bans} bans, ${outcome.roster} roster, ` +
-          `${outcome.rsvp} rsvp, ${outcome.pending} pending hits, ` +
-          `${outcome.retried} retried, pendingRead=${outcome.pendingRead}`,
+          `${outcome.rsvp} rsvp, ${outcome.pending} pending, ` +
+          `${outcome.links} link, ${outcome.server} server hits, ` +
+          `${outcome.retried} retried, rsvpRead=${outcome.rsvpRead}, ` +
+          `pendingRead=${outcome.pendingRead}`,
       );
     }
   } catch (error: unknown) {
@@ -286,30 +404,62 @@ export function defaultBanWatchDailyDeps(client: Client): BanWatchDailyDeps {
     enabled: banWatchEnabled,
     watchList: async () => (await PostgresBanRepository.instance()).watchList(),
     upcomingRsvpsOf: async (memberIds, now, signal) => {
+      const rsvps: { eventId: string; memberId: string }[] = [];
+      const read: string[] = [];
       const token = await getOrganizerAccessToken({ client });
       if (!token) {
-        return [];
+        return { rsvps, read, failed: true };
       }
       const meetup = new GqlMeetupClient(token);
-      const found: { eventId: string; memberId: string }[] = [];
       for (const memberId of memberIds) {
         if (signal?.aborted) {
           break;
         }
-        // One member at a time: a handful of ids, and never a burst. Quiet:
-        // these are banned members' ids, which stay out of the logs.
-        // eslint-disable-next-line no-await-in-loop
-        const events = await meetup.getMemberRsvpEvents(
-          memberId,
-          Configuration.meetup.groupId,
-          { rsvpStatus: ['YES', 'WAITLIST'], eventStatus: ['UPCOMING'] },
-          { quiet: true, maxPages: BAN_WATCH_RSVP_PAGE_MAX, signal },
-        );
-        for (const event of events ?? []) {
-          // Meetup does not reliably honour the date side of the filter.
-          if (new Date(event.dateTime).getTime() > now.getTime()) {
-            found.push({ eventId: event.id, memberId });
+        try {
+          // One member at a time: a handful of ids, and never a burst.
+          // Quiet: these are banned members' ids, which stay out of the logs.
+          // eslint-disable-next-line no-await-in-loop
+          const events = await meetup.getMemberRsvpEvents(
+            memberId,
+            Configuration.meetup.groupId,
+            { rsvpStatus: ['YES', 'WAITLIST'], eventStatus: ['UPCOMING'] },
+            { quiet: true, maxPages: BAN_WATCH_RSVP_PAGE_MAX, signal },
+          );
+          for (const event of events ?? []) {
+            // Meetup does not reliably honour the date side of the filter.
+            if (new Date(event.dateTime).getTime() > now.getTime()) {
+              rsvps.push({ eventId: event.id, memberId });
+            }
           }
+          read.push(memberId);
+        } catch (error: unknown) {
+          // The members before this one keep their hits; this one and the
+          // rest are asked again next run.
+          logger.warn(`Ban watch: an RSVP read failed: ${errorName(error)}`);
+          return { rsvps, read, failed: true };
+        }
+      }
+      return { rsvps, read, failed: false };
+    },
+    rsvpCursor: async () =>
+      (await PostgresBanRepository.instance()).rsvpCursor(),
+    saveRsvpCursor: async (memberId) =>
+      (await PostgresBanRepository.instance()).setRsvpCursor(memberId),
+    linkedAccounts: async () =>
+      (await (await ApplicationMemberRepository()).listAll()).map((row) => ({
+        discordId: row.discordUserId,
+        meetupId: row.meetupId,
+      })),
+    inServer: async (discordIds, signal) => {
+      const found: string[] = [];
+      for (const discordId of discordIds) {
+        if (signal?.aborted) {
+          break;
+        }
+        // One read each, of a handful of ids: the same read the site uses.
+        // eslint-disable-next-line no-await-in-loop
+        if (await isServerMember(() => client, discordId)) {
+          found.push(discordId);
         }
       }
       return found;
@@ -345,7 +495,8 @@ export function defaultBanWatchDailyDeps(client: Client): BanWatchDailyDeps {
           await PostgresBanRepository.instance()
         ).unpostedHits(BAN_WATCH_RETRY_MAX)
       ).map(banHitFromClaim),
-    report: (hits) => reportBanHits(productionBanAlertDeps(client), hits),
+    report: (hits, signal) =>
+      reportBanHits(productionBanAlertDeps(client), hits, undefined, signal),
     now: () => new Date(),
   };
 }

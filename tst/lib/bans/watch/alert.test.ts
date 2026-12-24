@@ -15,7 +15,7 @@ import { fakeAlertDeps, fakeHitStore } from './fakeHitStore.js';
 
 const DISCORD = '111111111111111111';
 
-const NONE = { posted: 0, suppressed: 0, overCap: 0, failed: 0 };
+const NONE = { posted: 0, suppressed: 0, overCap: 0, failed: 0, stopped: 0 };
 const LEASE_MS = 11 * 60_000;
 
 const nameHit = (meetupId: string, banId = 7): BanHit => ({
@@ -106,9 +106,7 @@ describe('banHitEntry', () => {
         source: 'server-join',
         subject: { discordId: DISCORD },
       }),
-    ).toBe(
-      `Discord user ${DISCORD} joined the Discord server through the site.`,
-    );
+    ).toBe(`Discord user ${DISCORD} is in the Discord server.`);
   });
 
   it('carries the event id for an RSVP and the other id when it has both', () => {
@@ -389,6 +387,80 @@ describe('reportBanHits', () => {
     ]);
     expect(first.posted + second.posted).toBe(1);
     expect(a.posted.length + b.posted.length).toBe(1);
+  });
+
+  it('a slow poster does not undo the run that took its claim over', async () => {
+    const store = fakeHitStore();
+    const slow = fakeAlertDeps({ store });
+    const taker = fakeAlertDeps({ store });
+    // The slow run's post takes longer than the lease and then fails;
+    // meanwhile the taker claims and posts.
+    slow.deps.post = async () => {
+      store.advance(LEASE_MS);
+      await reportBanHits(taker.deps, [rosterHit('1001')]);
+      return false;
+    };
+    await reportBanHits(slow.deps, [rosterHit('1001')]);
+    expect(taker.posted).toHaveLength(1);
+    expect(store.postedCount()).toBe(1);
+    // Nothing is left to post again.
+    store.advance(LEASE_MS);
+    expect(await store.unposted()).toEqual([]);
+    expect(await reportBanHits(taker.deps, [rosterHit('1001')])).toEqual({
+      ...NONE,
+      suppressed: 1,
+    });
+  });
+
+  it('one claim that throws does not stop the rest of the batch', async () => {
+    const { deps, posted, store } = fakeAlertDeps();
+    const real = store.claimHit;
+    deps.claimHit = async (claim) => {
+      if (claim.subjectKey === 'm:1002') throw new Error('db hiccup');
+      return real(claim);
+    };
+    expect(
+      await reportBanHits(deps, [
+        rosterHit('1001'),
+        rosterHit('1002'),
+        rosterHit('1003'),
+      ]),
+    ).toEqual({ ...NONE, posted: 2, failed: 1 });
+    expect(posted).toHaveLength(2);
+  });
+
+  it('posts nothing once it is cancelled, and nothing more after a cancel mid-batch', async () => {
+    const before = new AbortController();
+    before.abort();
+    const first = fakeAlertDeps();
+    expect(
+      await reportBanHits(
+        first.deps,
+        [rosterHit('1001'), rosterHit('1002')],
+        10,
+        before.signal,
+      ),
+    ).toEqual({ ...NONE, stopped: 2 });
+    expect(first.deps.claimHit).not.toHaveBeenCalled();
+    expect(first.deps.post).not.toHaveBeenCalled();
+
+    const during = new AbortController();
+    const second = fakeAlertDeps({
+      postOk: () => {
+        during.abort();
+        return true;
+      },
+    });
+    const hits = Array.from({ length: 12 }, (_, i) =>
+      rosterHit(String(1001 + i)),
+    );
+    expect(await reportBanHits(second.deps, hits, 10, during.signal)).toEqual({
+      ...NONE,
+      posted: 1,
+      stopped: 11,
+    });
+    // No summary either.
+    expect(second.posted).toHaveLength(1);
   });
 
   it('still posts when the read of what was already posted fails', async () => {

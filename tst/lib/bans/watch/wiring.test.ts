@@ -1,4 +1,4 @@
-import { Client } from 'discord.js';
+import { Client, DiscordAPIError, RESTJSONErrorCodes } from 'discord.js';
 import nock from 'nock';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -24,7 +24,11 @@ const fakes = vi.hoisted(() => ({
     markHitPosted: vi.fn(),
     releaseHit: vi.fn(),
     unpostedHits: vi.fn(),
+    rsvpCursor: vi.fn(),
+    setRsvpCursor: vi.fn(),
   },
+  listAll: vi.fn(),
+  guildMemberFetch: vi.fn(),
   banInstance: vi.fn(),
   logAlert: vi.fn<(client: unknown, entry: LogEntry) => Promise<boolean>>(),
   logActivity: vi.fn<(client: unknown, entry: LogEntry) => Promise<boolean>>(),
@@ -45,13 +49,20 @@ vi.mock('../../../../src/lib/helpers/discordLogger.js', () => ({
   logActivity: fakes.logActivity,
   logModeration: fakes.logModeration,
 }));
+vi.mock('../../../../src/util/memberRepository.js', () => ({
+  ApplicationMemberRepository: async () => ({ listAll: fakes.listAll }),
+}));
 vi.mock('../../../../src/lib/helpers/organizerMeetupClient.js', () => ({
   getOrganizerAccessToken: fakes.token,
 }));
 
 const DISCORD = '111111111111111111';
 const ENDPOINT = new URL(Configuration.meetup.endpoint);
-const client = { marker: 'client' } as unknown as Client;
+const client = {
+  guilds: {
+    fetch: async () => ({ members: { fetch: fakes.guildMemberFetch } }),
+  },
+} as unknown as Client;
 
 const member = (id: string): MeetupGroupMember => ({
   id,
@@ -130,7 +141,25 @@ beforeEach(() => {
     { banId: 7, meetupIds: ['1001', '1002'], discordIds: [DISCORD], names: [] },
   ]);
   fakes.repo.postedHits.mockResolvedValue([]);
-  fakes.repo.claimHit.mockResolvedValue(true);
+  let tokens = 0;
+  fakes.repo.claimHit.mockImplementation(async () => {
+    tokens += 1;
+    return `token-${tokens}`;
+  });
+  fakes.repo.rsvpCursor.mockResolvedValue(undefined);
+  fakes.repo.setRsvpCursor.mockResolvedValue(undefined);
+  fakes.listAll.mockResolvedValue([]);
+  // Nobody is in the server unless a test says so.
+  fakes.guildMemberFetch.mockRejectedValue(
+    new DiscordAPIError(
+      { code: RESTJSONErrorCodes.UnknownMember, message: 'Unknown Member' },
+      RESTJSONErrorCodes.UnknownMember,
+      404,
+      'GET',
+      '/guilds/x/members/y',
+      {},
+    ),
+  );
   fakes.repo.markHitPosted.mockResolvedValue(undefined);
   fakes.repo.releaseHit.mockResolvedValue(undefined);
   fakes.repo.unpostedHits.mockResolvedValue([]);
@@ -197,6 +226,7 @@ describe('productionBanAlertDeps', () => {
       suppressed: 0,
       overCap: 0,
       failed: 0,
+      stopped: 0,
     });
     expect(fakes.logAlert).toHaveBeenCalledTimes(1);
     expect(fakes.logAlert.mock.calls[0][0]).toBe(client);
@@ -213,8 +243,10 @@ describe('productionBanAlertDeps', () => {
       ...key,
       reason: 'meetup-id',
     });
+    // With the token the claim gave: only the holder may mark it.
     expect(fakes.repo.markHitPosted).toHaveBeenCalledWith(
       expect.objectContaining(key),
+      'token-1',
     );
     expect(fakes.repo.releaseHit).not.toHaveBeenCalled();
   });
@@ -225,7 +257,10 @@ describe('productionBanAlertDeps', () => {
     const { productionBanAlertDeps, reportBanHits } = await alertModule();
     await reportBanHits(productionBanAlertDeps(client), [hit]);
     expect(fakes.repo.markHitPosted).not.toHaveBeenCalled();
-    expect(fakes.repo.releaseHit).toHaveBeenCalledTimes(1);
+    expect(fakes.repo.releaseHit).toHaveBeenCalledWith(
+      expect.objectContaining({ subjectKey: 'm:1001' }),
+      'token-1',
+    );
   });
 });
 
@@ -237,7 +272,49 @@ describe('defaultBanWatchDailyDeps', () => {
     expect(meetup.bodies).toEqual([]);
     expect(fakes.token).not.toHaveBeenCalled();
     expect(fakes.banInstance).not.toHaveBeenCalled();
+    expect(fakes.listAll).not.toHaveBeenCalled();
+    expect(fakes.guildMemberFetch).not.toHaveBeenCalled();
     expect(fakes.logAlert).not.toHaveBeenCalled();
+  });
+
+  it('reads stored links and the server by id, and alerts once for one person', async () => {
+    fakes.stage = 'leadership';
+    fakeMeetup();
+    fakes.listAll.mockResolvedValue([
+      { discordUserId: DISCORD, meetupId: '3003', meetupName: 'Test Person' },
+      { discordUserId: '222222222222222222', meetupId: '4004' },
+    ]);
+    fakes.guildMemberFetch.mockReset().mockResolvedValue({});
+    const { defaultBanWatchDailyDeps, runBanWatchDaily } = await dailyModule();
+    const result = await runBanWatchDaily(defaultBanWatchDailyDeps(client), []);
+    expect(result).toMatchObject({ links: 1, server: 0 });
+    // Asked of Discord: the one banned Discord id, nobody else.
+    expect(fakes.guildMemberFetch).toHaveBeenCalledTimes(1);
+    expect(fakes.guildMemberFetch).toHaveBeenCalledWith({
+      user: DISCORD,
+      force: true,
+    });
+    const verify = fakes.logAlert.mock.calls
+      .map(([, entry]) => entry)
+      .filter((entry) => entry.description?.includes(DISCORD));
+    expect(verify).toHaveLength(1);
+    expect(JSON.stringify(verify)).not.toMatch(/Test Person/);
+  });
+
+  it('a banned Discord id in the server with no link is alerted as in the server', async () => {
+    fakes.stage = 'leadership';
+    fakeMeetup();
+    fakes.guildMemberFetch.mockReset().mockResolvedValue({});
+    const { defaultBanWatchDailyDeps, runBanWatchDaily } = await dailyModule();
+    const result = await runBanWatchDaily(defaultBanWatchDailyDeps(client), []);
+    expect(result.server).toBe(1);
+    expect(
+      fakes.logAlert.mock.calls.map(([, entry]) => entry.description),
+    ).toContainEqual(
+      expect.stringContaining(
+        `Discord user ${DISCORD} is in the Discord server.`,
+      ),
+    );
   });
 
   it('only ever reads from Meetup: every request is a query, never a mutation', async () => {
