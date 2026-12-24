@@ -4,7 +4,7 @@ import {
   RESTJSONErrorCodes,
   Status,
 } from 'discord.js';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { GUILD_ID } from '../../../src/constants.js';
 import {
@@ -16,7 +16,30 @@ import {
   isServerMember,
 } from '../../../src/web/host/serverJoin.js';
 
+// The real checkBanLive over fake deps: nothing reaches Postgres or Discord.
+const banLive = vi.hoisted(() => ({
+  enabled: vi.fn(),
+  watchList: vi.fn(),
+  report: vi.fn(),
+}));
+vi.mock('../../../src/lib/bans/watch/live.js', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('../../../src/lib/bans/watch/live.js')
+  >()),
+  productionBanLiveDeps: vi.fn(() => banLive),
+}));
+
 const USER = '123456789012345678';
+
+beforeEach(() => {
+  banLive.enabled.mockReset().mockResolvedValue(true);
+  banLive.watchList
+    .mockReset()
+    .mockResolvedValue([
+      { banId: 7, meetupIds: ['1001'], discordIds: [USER], names: [] },
+    ]);
+  banLive.report.mockReset().mockResolvedValue(undefined);
+});
 
 const unknownMember = () =>
   new DiscordAPIError(
@@ -116,6 +139,57 @@ describe('isServerMember', () => {
     );
     await expect(isServerMember(() => undefined, USER)).rejects.toThrow(
       'not ready',
+    );
+  });
+});
+
+describe('ban watch at a server join', () => {
+  it('reports a banned Discord id that was just added, and the join stands', async () => {
+    const added = { pending: true };
+    const { client } = fakeClient({ fetchError: unknownMember(), added });
+    expect(await ensureServerMember(() => client, USER, 'oauth')).toEqual({
+      joined: true,
+      pending: true,
+      member: added,
+    });
+    expect(banLive.report).toHaveBeenCalledTimes(1);
+    expect(banLive.report).toHaveBeenCalledWith([
+      {
+        source: 'server-join',
+        match: { banId: 7, reason: 'discord-id' },
+        subject: { discordId: USER },
+      },
+    ]);
+  });
+
+  it('does not check someone who was already a member', async () => {
+    const { client } = fakeClient({ member: { pending: false } });
+    await ensureServerMember(() => client, USER, 'oauth');
+    expect(banLive.enabled).not.toHaveBeenCalled();
+    expect(banLive.report).not.toHaveBeenCalled();
+  });
+
+  it('with the ban-watch flag off the join reads no ban', async () => {
+    banLive.enabled.mockResolvedValue(false);
+    const { client } = fakeClient({
+      fetchError: unknownMember(),
+      added: { pending: false },
+    });
+    expect((await ensureServerMember(() => client, USER, 'oauth')).joined).toBe(
+      true,
+    );
+    expect(banLive.watchList).not.toHaveBeenCalled();
+    expect(banLive.report).not.toHaveBeenCalled();
+  });
+
+  it('a ban check that fails does not undo or fail the join', async () => {
+    banLive.report.mockRejectedValue(new Error('discord down'));
+    const { client } = fakeClient({
+      fetchError: unknownMember(),
+      added: { pending: false },
+    });
+    expect((await ensureServerMember(() => client, USER, 'oauth')).joined).toBe(
+      true,
     );
   });
 });

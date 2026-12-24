@@ -8,6 +8,7 @@ import { Logger } from 'tslog';
 import { ApplicationCache } from '../../util/cache.js';
 import { linkStr } from '../../util/discord.js';
 import { ApplicationMemberRepository } from '../../util/memberRepository.js';
+import { checkBanLive, productionBanLiveDeps } from '../bans/watch/live.js';
 import { MeetupIdConflictError } from '../repositories/types.js';
 import { logActivity, logAlert } from './discordLogger.js';
 import { forgetMeetupTokens } from './meetupTokens.js';
@@ -103,6 +104,15 @@ export async function recordMeetupLink(
         ],
       });
     }
+
+    // Ban watch: alerts leadership when this account or name is on the ban
+    // list. It only reports; the link goes ahead whatever it finds, and it
+    // never throws.
+    await checkBanLive(productionBanLiveDeps(client), 'link', {
+      meetupId: info.meetupId,
+      discordId: user.id,
+      name: info.meetupName,
+    });
 
     await repo.upsert({
       discordUserId: user.id,

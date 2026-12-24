@@ -19,6 +19,19 @@ vi.mock('../../../src/util/memberRepository.js', () => ({
   ApplicationMemberRepository: vi.fn(),
 }));
 
+// The real checkBanLive over fake deps: nothing reaches Postgres or Discord.
+const banLive = vi.hoisted(() => ({
+  enabled: vi.fn(),
+  watchList: vi.fn(),
+  report: vi.fn(),
+}));
+vi.mock('../../../src/lib/bans/watch/live.js', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('../../../src/lib/bans/watch/live.js')
+  >()),
+  productionBanLiveDeps: vi.fn(() => banLive),
+}));
+
 const savedConnections = vi.hoisted(() => new Map<string, string>());
 vi.mock('../../../src/util/cache.js', () => ({
   ApplicationCache: () =>
@@ -58,6 +71,11 @@ describe('recordMeetupLink', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     repo = new InMemoryMemberRepository();
+    banLive.enabled.mockResolvedValue(true);
+    banLive.watchList.mockResolvedValue([
+      { banId: 7, meetupIds: ['1001'], discordIds: [], names: ['Test Person'] },
+    ]);
+    banLive.report.mockResolvedValue(undefined);
     savedConnections.clear();
     savedConnections.set('discord-1-meetup-tokens', 'owner');
     savedConnections.set('discord-2-meetup-tokens', 'wrong-account');
@@ -79,6 +97,73 @@ describe('recordMeetupLink', () => {
     });
     expect(vi.mocked(discordLogger.logActivity)).toHaveBeenCalled();
     expect(vi.mocked(discordLogger.logAlert)).not.toHaveBeenCalled();
+  });
+
+  it('a banned Meetup id is reported once and the link is still saved', async () => {
+    const banned = { ...info, meetupId: '1001', meetupName: 'Someone Else' };
+
+    await expect(
+      recordMeetupLink(memberOf('111111111111111111'), banned, 'self_onboard'),
+    ).resolves.toBe(true);
+
+    expect(banLive.report).toHaveBeenCalledTimes(1);
+    expect(banLive.report).toHaveBeenCalledWith([
+      {
+        source: 'link',
+        match: { banId: 7, reason: 'meetup-id' },
+        subject: { meetupId: '1001', discordId: '111111111111111111' },
+      },
+    ]);
+    expect((await repo.findByDiscordId('111111111111111111'))?.meetupId).toBe(
+      '1001',
+    );
+    expect(vi.mocked(discordLogger.logActivity)).toHaveBeenCalled();
+  });
+
+  it('a name close to a ban record is reported and the link is still saved', async () => {
+    const close = { ...info, meetupId: '3001', meetupName: 'person test' };
+
+    await expect(
+      recordMeetupLink(memberOf(), close, 'self_onboard'),
+    ).resolves.toBe(true);
+
+    expect(banLive.report).toHaveBeenCalledTimes(1);
+  });
+
+  it('with the ban-watch flag off no ban is read and the link is saved as before', async () => {
+    banLive.enabled.mockResolvedValue(false);
+    const banned = { ...info, meetupId: '1001' };
+
+    await expect(
+      recordMeetupLink(memberOf(), banned, 'self_onboard'),
+    ).resolves.toBe(true);
+
+    expect(banLive.watchList).not.toHaveBeenCalled();
+    expect(banLive.report).not.toHaveBeenCalled();
+    expect(vi.mocked(discordLogger.logAlert)).not.toHaveBeenCalled();
+  });
+
+  it('a ban check that fails does not stop the link', async () => {
+    banLive.watchList.mockRejectedValue(new Error('db down'));
+    const banned = { ...info, meetupId: '1001' };
+
+    await expect(
+      recordMeetupLink(memberOf(), banned, 'self_onboard'),
+    ).resolves.toBe(true);
+
+    expect(vi.mocked(discordLogger.logAlert)).not.toHaveBeenCalled();
+  });
+
+  it('a blocked duplicate link is not also checked against the ban list', async () => {
+    await recordMeetupLink(memberOf('discord-1'), info, 'self_onboard');
+    banLive.report.mockClear();
+    banLive.watchList.mockClear();
+
+    await expect(
+      recordMeetupLink(memberOf('discord-2'), info, 'sync_v2'),
+    ).rejects.toThrow(DuplicateMeetupAccountError);
+
+    expect(banLive.watchList).not.toHaveBeenCalled();
   });
 
   it('blocks when the Meetup account is linked to another Discord user', async () => {

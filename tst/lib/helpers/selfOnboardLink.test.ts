@@ -20,6 +20,19 @@ vi.mock('../../../src/lib/helpers/identity/monitor.js', () => ({
   updateBaselineSilently: vi.fn().mockResolvedValue(undefined),
 }));
 
+// The real checkBanLive over fake deps: nothing reaches Postgres or Discord.
+const banLive = vi.hoisted(() => ({
+  enabled: vi.fn(),
+  watchList: vi.fn(),
+  report: vi.fn(),
+}));
+vi.mock('../../../src/lib/bans/watch/live.js', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('../../../src/lib/bans/watch/live.js')
+  >()),
+  productionBanLiveDeps: vi.fn(() => banLive),
+}));
+
 const USER_ID = 'discord-7';
 
 function fakeInteraction() {
@@ -81,6 +94,11 @@ const meetupClient = {
 describe('self link', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    banLive.enabled.mockResolvedValue(true);
+    banLive.watchList.mockResolvedValue([
+      { banId: 7, meetupIds: ['300'], discordIds: [], names: ['Test Person'] },
+    ]);
+    banLive.report.mockResolvedValue(undefined);
   });
 
   it('records the link, then gives the lounge role and lifts Onboarding', async () => {
@@ -115,6 +133,52 @@ describe('self link', () => {
     expect(guildMember.roles.remove).toHaveBeenCalledWith({
       id: SERVER_ROLES.onboarding,
     });
+  });
+
+  it('a banned Meetup id at verify is reported once and the verify still completes', async () => {
+    const { interaction, guildMember } = fakeInteraction();
+
+    await expect(
+      selfOnboardUser(meetupClient, verifyContextOf(interaction)),
+    ).resolves.toEqual({
+      meetupName: 'jane doe',
+      meetupMemberUrl: 'https://www.meetup.com/members/300/',
+    });
+
+    // recordMeetupLink is mocked here, so this is the verify check alone.
+    expect(banLive.report).toHaveBeenCalledTimes(1);
+    expect(banLive.report).toHaveBeenCalledWith([
+      {
+        source: 'verify',
+        match: { banId: 7, reason: 'meetup-id' },
+        subject: { meetupId: '300', discordId: USER_ID },
+      },
+    ]);
+    expect(recordMeetupLink).toHaveBeenCalledTimes(1);
+    expect(guildMember.roles.remove).toHaveBeenCalledWith({
+      id: SERVER_ROLES.onboarding,
+    });
+  });
+
+  it('with the ban-watch flag off verify reads no ban and completes as before', async () => {
+    banLive.enabled.mockResolvedValue(false);
+    const { interaction, guildMember } = fakeInteraction();
+
+    await selfOnboardUser(meetupClient, verifyContextOf(interaction));
+
+    expect(banLive.watchList).not.toHaveBeenCalled();
+    expect(banLive.report).not.toHaveBeenCalled();
+    expect(guildMember.roles.remove).toHaveBeenCalledTimes(1);
+  });
+
+  it('a ban check that fails does not stop the verify', async () => {
+    banLive.watchList.mockRejectedValue(new Error('db down'));
+    const { interaction, guildMember } = fakeInteraction();
+
+    await expect(
+      selfOnboardUser(meetupClient, verifyContextOf(interaction)),
+    ).resolves.toBeDefined();
+    expect(guildMember.roles.remove).toHaveBeenCalledTimes(1);
   });
 
   it('looks for no Reverify role: roles are fetched only by id', async () => {
