@@ -1699,6 +1699,23 @@ describe('the daily run with the real reporter', () => {
         }
       });
 
+      it('someone looked up for one ban is not matched there on the name of another', async () => {
+        const made = wired([]);
+        made.state.list = [
+          { ...ban, names: [] },
+          { ...namedBan, banId: 8 },
+        ];
+        made.deps.linkedAccounts = vi.fn(async () => [
+          { discordId: OTHER_DISCORD, meetupId: '1001' },
+        ]);
+        made.deps.inServer = vi.fn(serverHas(OTHER_DISCORD));
+        const result = await runBanWatchDaily(made.deps, [
+          member('1001', 'Test Person'),
+        ]);
+        // The name is reported once, for the group.
+        expect(result).toMatchObject({ roster: 2, server: 1 });
+      });
+
       it('at most ten of them take a place, so the others keep their turn', async () => {
         const made = wired([ban]);
         const ids = Array.from({ length: 14 }, (_, i) =>

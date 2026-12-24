@@ -669,6 +669,8 @@ describe('defaultBanWatchDailyDeps', () => {
         seenAt: BEGAN,
       },
     ]);
+    // One time for the whole run, read once, when it began.
+    expect(fakes.repo.clock).toHaveBeenCalledTimes(1);
     expect(fakes.repo.storeHits.mock.invocationCallOrder[0]).toBeLessThan(
       fakes.logAlert.mock.invocationCallOrder[0],
     );

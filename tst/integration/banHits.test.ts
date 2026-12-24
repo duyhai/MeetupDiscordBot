@@ -560,6 +560,50 @@ const STAFF = '123456789012345678';
       expect(await repo.claimHit(later)).toBeDefined();
     });
 
+    it('a return seen by another check is claimed, and one from before they left is not', async () => {
+      const banId = await recordTestBan('1001');
+      const verify = hit(banId, 'verify', D);
+      const join = { ...hit(banId, 'server-join', D), otherId: '1001' };
+      await repo.markHitPosted(verify, (await repo.claimHit(verify)) ?? '');
+      const before = await repo.clock();
+      await repo.markLeft('server', [STAFF]);
+      expect(
+        await repo.claimHit({
+          ...join,
+          seenAt: new Date(before.getTime() - 5),
+        }),
+      ).toBeUndefined();
+      expect(
+        await repo.claimHit({ ...join, seenAt: await repo.clock() }),
+      ).toEqual(expect.any(String));
+    });
+
+    it('stored again with an earlier time, it keeps the day it was last seen', async () => {
+      const banId = await recordTestBan('1001');
+      const seenAt = await repo.clock();
+      await repo.storeHits([{ ...hit(banId), seenAt }]);
+      await repo.storeHits([
+        { ...hit(banId), seenAt: new Date(seenAt.getTime() - 60_000) },
+      ]);
+      expect((await repo.unpostedHits(10)).map((h) => h.seenAt)).toEqual([
+        seenAt,
+      ]);
+    });
+
+    it('dropped: only what was seen up to then, not what another check saw after it', async () => {
+      const banId = await recordTestBan('1001');
+      const now = await repo.clock();
+      const ago = (ms: number) => new Date(now.getTime() - ms);
+      const verify = { ...hit(banId, 'verify', D), otherId: '1001' };
+      await repo.storeHits([{ ...verify, seenAt: ago(60_000) }]);
+      await repo.settleHits([{ ...verify, seenAt: ago(60_000) }]);
+      const join = { ...hit(banId, 'server-join', D), otherId: '1001' };
+      await repo.storeHits([{ ...join, seenAt: ago(90_000) }]);
+      expect(await repo.unpostedHits(10)).toEqual([]);
+      await repo.storeHits([{ ...join, seenAt: ago(30_000) }]);
+      expect(await repo.unpostedHits(10)).toHaveLength(1);
+    });
+
     it('is not claimed or stored for an id the ban does not list, by either kind of id', async () => {
       const banId = await recordTestBan('1001');
       const other = 'd:222222222222222222';
