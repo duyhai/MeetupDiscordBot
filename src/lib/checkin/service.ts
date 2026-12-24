@@ -1,0 +1,303 @@
+import type { EventRsvps } from '../fees/rsvpRead.js';
+import {
+  CAME_ANSWERS,
+  CheckinEventState,
+  CheckinMark,
+  CheckinNoteRecord,
+  HostAnswer,
+} from './types.js';
+
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+/** Check-in opens this long before the start. */
+export const OPENS_BEFORE_START_MS = HOUR_MS;
+/** Marks can be changed for this long after the end; then the page is read-only. */
+export const CHANGE_WINDOW_MS = 7 * DAY_MS;
+/** An event Meetup gives no length for is taken to run this long. */
+export const DEFAULT_EVENT_LENGTH_MS = 3 * HOUR_MS;
+
+/** An event's going list, with when it ends. */
+export interface CheckinEvent extends EventRsvps {
+  /** The event's id as Meetup gives it back: what check-in stores under. */
+  eventId: string;
+  endsAt: Date;
+  /** Where it is held, as Meetup names it; null when Meetup has none. */
+  venue: string | null;
+}
+
+export interface CheckinPerson {
+  memberId: string;
+  name: string;
+  /** People they bring: shown as a tag, never asked about. */
+  guests: number;
+  /** One of the event's hosts or co-hosts. */
+  isHost: boolean;
+  /** Has a photo on file to compare with. */
+  hasPhoto: boolean;
+  mark: CheckinMark | null;
+  /** A quiet note about them was sent from this event. */
+  noted: boolean;
+  /** The "host was not sure" note about them is on record as sent. */
+  notSureTold: boolean;
+}
+
+export type CheckinPhase = 'before' | 'open' | 'after' | 'closed';
+
+export interface CheckinView {
+  eventId: string;
+  title: string;
+  eventUrl: string;
+  venue: string | null;
+  startsAt: Date;
+  endsAt: Date;
+  /** When check-in opens, and when marks can no longer be changed. */
+  opensAt: Date;
+  closesAt: Date;
+  phase: CheckinPhase;
+  /** Going and not yet checked against their photo, by name. */
+  photoCheck: CheckinPerson[];
+  /** Everyone else who is going, by name. */
+  others: CheckinPerson[];
+  /** People who were marked and are no longer on the going list. */
+  leftList: CheckinPerson[];
+  /** Going people (not their guests), and how many of them are marked. */
+  total: number;
+  marked: number;
+  unmarked: CheckinPerson[];
+  here: number;
+  noShows: number;
+  finished: boolean;
+  /** "Someone is not on the list" notes sent so far. */
+  notOnListNotes: number;
+  /** Times words were added to the newest of those notes. */
+  noteAdditions: number;
+  /** The photo store could not be read: nobody's photo can be shown now. */
+  photosDown: boolean;
+}
+
+const byName = (a: CheckinPerson, b: CheckinPerson) =>
+  a.name.localeCompare(b.name, 'en') || a.memberId.localeCompare(b.memberId);
+
+export function phaseOf(startsAt: Date, endsAt: Date, now: Date): CheckinPhase {
+  const at = now.getTime();
+  if (at < startsAt.getTime() - OPENS_BEFORE_START_MS) {
+    return 'before';
+  }
+  if (at < endsAt.getTime()) {
+    return 'open';
+  }
+  return at < endsAt.getTime() + CHANGE_WINDOW_MS ? 'after' : 'closed';
+}
+
+/**
+ * Everything the page shows, from the going list and what is stored. Pure:
+ * no clock but `now`, no store.
+ *
+ * - Photo check: going, not a host of this event, and not photo-checked
+ *   before this event. Someone this event's host answered "matches" for
+ *   stays in the section, so the host sees their own answer where they
+ *   gave it.
+ * - Everyone else: the rest of the going list, hosts included.
+ * - Nobody is counted as here or as a no-show without a mark.
+ */
+export function buildCheckinView(input: {
+  eventId: string;
+  event: CheckinEvent;
+  marks: readonly CheckinMark[];
+  /** Members already photo-checked. */
+  checked: ReadonlySet<string>;
+  state: CheckinEventState;
+  /** Members with a photo on file. */
+  photos: ReadonlySet<string>;
+  notes?: readonly CheckinNoteRecord[];
+  /** Names for people who left the list, where known. */
+  names?: ReadonlyMap<string, string>;
+  /** The photo store could not be read just now. */
+  photosDown?: boolean;
+  now: Date;
+}): CheckinView {
+  const { event, now } = input;
+  const marks = new Map(input.marks.map((mark) => [mark.memberId, mark]));
+  const noted = new Set(
+    (input.notes ?? [])
+      .map((note) => note.memberId)
+      .filter((memberId): memberId is string => memberId !== null),
+  );
+  const notSure = new Set(
+    (input.notes ?? [])
+      .filter((note) => note.kind === 'not-sure')
+      .map((note) => note.memberId),
+  );
+  const hosts = new Set(event.hostIds);
+  const going = new Set(event.going.map((g) => g.meetupMemberId));
+  const person = (
+    memberId: string,
+    name: string,
+    people: number,
+  ): CheckinPerson => ({
+    memberId,
+    name,
+    guests: Math.max(0, people - 1),
+    isHost: hosts.has(memberId),
+    hasPhoto: input.photos.has(memberId),
+    mark: marks.get(memberId) ?? null,
+    noted: noted.has(memberId),
+    notSureTold: notSure.has(memberId),
+  });
+  const everyone = event.going.map((g) =>
+    person(g.meetupMemberId, g.name, g.people),
+  );
+  const inPhotoCheck = (p: CheckinPerson) =>
+    !p.isHost &&
+    (!input.checked.has(p.memberId) ||
+      p.mark?.answer === 'matched' ||
+      p.mark?.answer === 'not-sure');
+  const photoCheck = everyone.filter(inPhotoCheck).sort(byName);
+  const others = everyone.filter((p) => !inPhotoCheck(p)).sort(byName);
+  const leftList = input.marks
+    .filter((mark) => !going.has(mark.memberId))
+    .map((mark) =>
+      person(mark.memberId, input.names?.get(mark.memberId) ?? 'A member', 1),
+    )
+    .sort(byName);
+  const unmarked = [...photoCheck, ...others].filter((p) => p.mark === null);
+  // Oldest first, as the store gives them.
+  const kinds = (input.notes ?? []).map((note) => note.kind);
+  const answered = everyone
+    .map((p) => p.mark?.answer)
+    .filter((answer) => answer !== undefined);
+  return {
+    eventId: input.eventId,
+    title: event.title,
+    eventUrl: event.eventUrl,
+    venue: event.venue,
+    startsAt: event.startsAt,
+    endsAt: event.endsAt,
+    opensAt: new Date(event.startsAt.getTime() - OPENS_BEFORE_START_MS),
+    closesAt: new Date(event.endsAt.getTime() + CHANGE_WINDOW_MS),
+    phase: phaseOf(event.startsAt, event.endsAt, now),
+    photoCheck,
+    others,
+    leftList,
+    total: everyone.length,
+    marked: everyone.length - unmarked.length,
+    unmarked,
+    here: answered.filter((a) => CAME_ANSWERS.includes(a)).length,
+    noShows: answered.filter((a) => a === 'no-show').length,
+    finished: input.state.finishedAt !== null,
+    notOnListNotes: kinds.filter((kind) => kind === 'not-on-list').length,
+    noteAdditions: kinds
+      .slice(kinds.lastIndexOf('not-on-list') + 1)
+      .filter((kind) => kind === 'not-on-list-add').length,
+    photosDown: input.photosDown === true,
+  };
+}
+
+/** Someone on the going list, wherever the page shows them. */
+export function personOf(
+  view: CheckinView,
+  memberId: string,
+): { person: CheckinPerson; photoCheck: boolean } | undefined {
+  const first = view.photoCheck.find((p) => p.memberId === memberId);
+  if (first) {
+    return { person: first, photoCheck: true };
+  }
+  const other = view.others.find((p) => p.memberId === memberId);
+  return other ? { person: other, photoCheck: false } : undefined;
+}
+
+/**
+ * The answers a viewer may give for someone on the going list right now.
+ * None before check-in opens or once it is closed, and none for the
+ * viewer's own row: nobody marks themself, as here or as a no-show,
+ * whoever they are. The photo answers only where there is a photo
+ * question.
+ */
+export function allowedAnswers(
+  view: CheckinView,
+  memberId: string,
+  viewerId: string,
+): HostAnswer[] {
+  const found = personOf(view, memberId);
+  if (
+    !found ||
+    memberId === viewerId ||
+    view.phase === 'before' ||
+    view.phase === 'closed'
+  ) {
+    return [];
+  }
+  return found.photoCheck && found.person.hasPhoto
+    ? ['matched', 'not-sure', 'no-show']
+    : ['here', 'no-show'];
+}
+
+/**
+ * Whether opening the page counts this viewer as here: their own row on the
+ * going list, as a host or co-host of the event, with no mark yet, while
+ * check-in is open. Opening it after the end is not proof of having been
+ * there. The store decides again when it writes: a mark someone took away
+ * stays away.
+ */
+export function countsOnOpening(view: CheckinView, viewerId: string): boolean {
+  const own = personOf(view, viewerId)?.person;
+  return (
+    view.phase === 'open' &&
+    !view.finished &&
+    own !== undefined &&
+    own.isHost &&
+    own.mark === null
+  );
+}
+
+/**
+ * Whether a mark may be taken away (left unmarked) rather than changed:
+ * only while check-in is open or within the change window, and not after
+ * Finish, since a finished check-in has an answer for everyone.
+ */
+export function canUndo(view: CheckinView, memberId: string): boolean {
+  return (
+    (view.phase === 'open' || view.phase === 'after') &&
+    !view.finished &&
+    personOf(view, memberId) !== undefined
+  );
+}
+
+export type FinishRefusal = 'too-early' | 'unmarked' | 'closed' | 'nobody';
+
+/**
+ * The people this viewer still has to mark before Finish: everyone
+ * unmarked but the viewer, who cannot mark themself.
+ */
+export function leftToMark(
+  view: CheckinView,
+  viewerId: string,
+): CheckinPerson[] {
+  return view.unmarked.filter((p) => p.memberId !== viewerId);
+}
+
+/**
+ * Finish opens when the event ends, and only once the viewer has marked
+ * everyone they can. Their own row does not hold it back (a host who is
+ * the only one able to check in could never finish otherwise); it stays
+ * unmarked, counted neither as here nor as a no-show, until someone else
+ * marks it.
+ */
+export function canFinish(
+  view: CheckinView,
+  viewerId: string,
+): { ok: true } | { ok: false; reason: FinishRefusal } {
+  if (view.phase === 'before' || view.phase === 'open') {
+    return { ok: false, reason: 'too-early' };
+  }
+  if (view.phase === 'closed') {
+    return { ok: false, reason: 'closed' };
+  }
+  if (view.total === 0) {
+    return { ok: false, reason: 'nobody' };
+  }
+  return leftToMark(view, viewerId).length > 0
+    ? { ok: false, reason: 'unmarked' }
+    : { ok: true };
+}
