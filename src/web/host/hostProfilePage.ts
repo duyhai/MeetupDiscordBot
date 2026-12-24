@@ -203,8 +203,10 @@ export function profileBody(
   const showMap = profileHasMap(memberId);
   const you =
     memberId === selfId ? html` <span class="badge info">You</span>` : '';
-  return html`${marksSprite()}
-    <div class="card">
+  // The drawings go inside the card: a style has rules for a card that comes
+  // first in <main>.
+  return html`<div class="card">
+      ${marksSprite()}
       <p>
         <a href="${pageLink(LEADERBOARD_PATH, { view: 'all' })}"
           >← Hall of fame</a

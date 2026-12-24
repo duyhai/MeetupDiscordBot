@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { STYLE } from '../../../src/web/pages.js';
 import {
   MarkName,
   marksSprite,
@@ -57,6 +58,26 @@ describe('the marks', () => {
     expect(namedMark('gold', 'Gold medal').value).toBe(
       '<span role="img" aria-label="Gold medal" title="Gold medal"><svg class="mark"\n' +
         'width="20" height="20" aria-hidden="true"><use href="#md1"/></svg></span>',
+    );
+  });
+
+  it('the sprite is hidden from screen readers, and never display:none (its colours would go with it)', () => {
+    expect(all).toMatch(
+      /^<svg class="marks-sprite" width="0" height="0" aria-hidden="true"/,
+    );
+    const rules = [
+      ...STYLE.value.matchAll(/[^{}]*\.marks-sprite[^{}]*\{([^}]*)\}/g),
+    ].map((m) => m[1]);
+    expect(rules).toEqual(['position:absolute;width:0;height:0']);
+  });
+
+  it('the marks grow with the text, and one in a line of text never makes the line taller', () => {
+    // 18px and 20px at the normal text size.
+    expect(STYLE.value).toContain(
+      '\n.marks svg{flex:none;width:1.125rem;height:1.125rem}\n',
+    );
+    expect(STYLE.value).toContain(
+      '\nsvg.mark{width:1.25rem;height:1.25rem;margin:-.1875rem 0;vertical-align:middle;position:relative;top:-.0625rem}\n',
     );
   });
 });

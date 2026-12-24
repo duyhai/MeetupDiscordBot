@@ -551,9 +551,10 @@ table.leaderboard .c-more,details.all-hosts.phone-only{display:none}
 /* The gap keeps the place drawn on a medal clear of the count beside it. */
 .marks>b,.marks>i{display:inline-flex;align-items:center;gap:3px;font-weight:600;white-space:nowrap}
 .marks>i{color:var(--muted);font-style:normal}
-.marks svg{flex:none;width:18px;height:18px}
+/* 18px here and 20px below at the normal text size: in rem, so the marks grow with the words. */
+.marks svg{flex:none;width:1.125rem;height:1.125rem}
 /* One on its own in a line of text: it never makes the line taller. */
-svg.mark{width:20px;height:20px;margin:-3px 0;vertical-align:middle;position:relative;top:-1px}
+svg.mark{width:1.25rem;height:1.25rem;margin:-.1875rem 0;vertical-align:middle;position:relative;top:-.0625rem}
 .marks-sprite{position:absolute;width:0;height:0}
 /* Leaderboard rows, two lines each. A computer: the name with the medals under it, the streaks running now with the
    best ever under them in words, and the count at the end. These cells are only a phone's: what its opened row says,
@@ -1329,7 +1330,7 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
 .lb-js table.leaderboard:not(.award-board) td.c-host .l2{display:flex;justify-self:start;gap:var(--s1) 6px;font-size:.75rem}
 /* Closer together, so five marks fit on one line: the drawings have some room of their own at the sides. */
 .lb-js table.leaderboard:not(.award-board) td.c-host .l2>*{gap:2px}
-@media (max-width:389.98px){.lb-js table.leaderboard:not(.award-board) td.c-host .l2{column-gap:var(--s1)}}
+@media (max-width:414.98px){.lb-js table.leaderboard:not(.award-board) td.c-host .l2{column-gap:var(--s1)}}
 /* The opened row says the marks in words: the line of them goes. On paper every row is opened, so it goes there too. */
 .lb-js table.leaderboard:not(.award-board) tr.open td.c-host .l2{display:none}
 /* A host with no medal in an awarded month: no bare "Medal:" line. */

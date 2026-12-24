@@ -291,7 +291,10 @@ describe('host leaderboard', () => {
         'td.c-host .l2{display:flex;justify-self:start;gap:var(--s1) 6px;font-size:.75rem}',
       );
       expect(STYLE.value).toContain(
-        '@media (max-width:389.98px){.lb-js table.leaderboard:not(.award-board) td.c-host .l2{column-gap:var(--s1)}}',
+        '@media (max-width:414.98px){.lb-js table.leaderboard:not(.award-board) td.c-host .l2{column-gap:var(--s1)}}',
+      );
+      expect(STYLE.value).toContain(
+        '\n.lb-js table.leaderboard:not(.award-board) td.c-host .l2>*{gap:2px}\n',
       );
       // A computer shows the medals under the name, not the streak numbers
       // (those have their own column); the phone-only cells are hidden.

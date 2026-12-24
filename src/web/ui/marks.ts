@@ -120,7 +120,10 @@ const USE = {
 
 export type MarkName = keyof typeof USE;
 
-/** The drawings, once per page. `trophy`: the page has award boards. */
+/**
+ * The drawings, once per page, inside a card (never first in <main>).
+ * `trophy`: the page has award boards.
+ */
 export function marksSprite({ trophy = false } = {}): SafeHtml {
   // prettier-ignore
   return html`<svg class="marks-sprite" width="0" height="0" aria-hidden="true"

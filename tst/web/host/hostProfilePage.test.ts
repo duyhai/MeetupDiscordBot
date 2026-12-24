@@ -191,6 +191,9 @@ describe('host profile', () => {
     );
     expect(res.text).toContain(named('Gold medal, October 2026', 'md1'));
     expect(res.text.match(/class="marks-sprite"/g)).toHaveLength(1);
+    // Inside the first card: the Quiet style drops the rule above a card that
+    // is the first thing in <main>.
+    expect(res.text).toMatch(/<main[^>]*>\s*<div class="card">/);
     expect(res.text).not.toMatch(/[🥇🥈🥉🔥💎🏆]/u);
     // Hosting only: the one read is the host's own hosted events.
     expect(hostedEvents).toHaveBeenCalledWith('1');
