@@ -152,7 +152,6 @@ const TABLE_PAGES = [
   '/dashboard/suspensions',
   '/dashboard/suspensions?state=past',
   '/dashboard/suspensions?state=voided',
-  '/dashboard/bans',
   '/dashboard/identity',
   '/dashboard/events',
   '/dashboard/events/311000001',
@@ -242,8 +241,8 @@ describe('tables on narrow screens', () => {
           expect(t.attrs).not.toContain('stack');
           continue;
         }
-        // The Banned and Suspensions tables add their own class for column widths.
-        expect(t.attrs).toMatch(/^ class="stack( bans| records)?"$/);
+        // The Suspensions table adds its own class for column widths.
+        expect(t.attrs).toMatch(/^ class="stack( records)?"$/);
         expect(t.markup).toMatch(/<td/);
         expect(labelProblems(t.markup)).toEqual([]);
       }
@@ -315,18 +314,13 @@ describe('tables on narrow screens', () => {
     expect(STYLE.value).toMatch(/(?:^|\})\s*\.rank-inline\{display:none\}/);
   });
 
-  it('the Banned table stacks below 1024px, before the phone block', () => {
-    const css = STYLE.value;
-    const wide = css.indexOf('@media (max-width:1023.98px){table.stack.bans');
-    expect(wide).toBeGreaterThan(-1);
-    expect(wide).toBeLessThan(css.indexOf('@media (max-width:639.98px)'));
-    const block =
-      /@media \(max-width:1023\.98px\)\{([\s\S]*?)\}\}/.exec(css)?.[1] ?? '';
-    expect(block).toMatch(/table\.stack\.bans thead\{[^}]*position:absolute/);
-    expect(block).toMatch(
-      /table\.stack\.bans td::before\{[^}]*content:attr\(data-label\)/,
-    );
-    expect(block).toMatch(/table\.stack\.bans td\{[^}]*display:flow-root/);
+  it('the Banned page is a list, not a table: it has no cells to label', async () => {
+    const { get } = await setup();
+    const res = await get('/dashboard/bans');
+    expect(res.status).toBe(200);
+    expect(tables(res.text)).toEqual([]);
+    expect(res.text).toContain('<ul class="ban-list">');
+    expect(STYLE.value).not.toContain('table.stack.bans');
   });
 
   it('the stylesheet stacks .stack tables below 640px and labels each cell', () => {

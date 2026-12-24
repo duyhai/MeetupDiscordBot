@@ -31,6 +31,7 @@ import {
   settingsPage,
   loginPage,
   logoutUnconfirmedPage,
+  notStaffPage,
   type PageUser,
 } from './pages.js';
 import type { OrganizerCredentialStatus } from './routes/organizerLogin.js';
@@ -629,7 +630,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
           description: `<@${identity.id}> tried to sign in without a dashboard role.`,
         });
       }
-      fail(res, 403);
+      send(res, 403, notStaffPage(locals(res).nonce));
       return;
     }
     const { sid } = await (
@@ -762,7 +763,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
           'Set-Cookie',
           clearCookie(SESSION_COOKIE, SESSION_COOKIE_PATH),
         );
-        fail(res, 403);
+        send(res, 403, notStaffPage(locals(res).nonce));
         return;
       }
       const { staffRoles } = outcome;

@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import pg from 'pg';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
+import Configuration from '../../src/configuration.js';
 import { GUILD_ID } from '../../src/constants.js';
 import { MeetupSnapshot } from '../../src/lib/helpers/identity/meetupSnapshot.js';
 import { identityNameKey } from '../../src/lib/helpers/identity/names.js';
@@ -749,6 +750,82 @@ describe.skipIf(!POSTGRES_AVAILABLE)('PostgresIdentityRepository', () => {
     expect(
       await repo.getMeetupSnapshot(snap.scopeId, snap.meetupMemberId),
     ).toEqual({ ...snap, photoThumb: null });
+  });
+
+  describe('for the host check-in page', () => {
+    // Invented members of the monitored group, with numeric ids as Meetup's are.
+    const GROUP = Configuration.meetup.groupId;
+    const id = () => String(Math.floor(1e9 + Math.random() * 9e9));
+    const snapshotOf = (meetupMemberId: string, name: string | null) => ({
+      scopeId: GROUP,
+      meetupMemberId,
+      name,
+      username: null,
+      photoId: null,
+    });
+    const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0xfe]);
+
+    it('meetupPhotoFacts says who has a photo, without the bytes', async () => {
+      const [withPhoto, without, unknown, elsewhere] = [id(), id(), id(), id()];
+      await repo.putMeetupSnapshot(snapshotOf(withPhoto, 'Sample Ana'), {
+        photoThumb: JPEG,
+      });
+      await repo.putMeetupSnapshot(snapshotOf(without, 'Sample Riya'));
+      // Another group's row for the same shape of id is never read.
+      await repo.putMeetupSnapshot(
+        { ...snapshotOf(elsewhere, 'Sample Other'), scopeId: 'another-group' },
+        { photoThumb: JPEG },
+      );
+
+      const facts = await repo.meetupPhotoFacts([
+        withPhoto,
+        without,
+        unknown,
+        elsewhere,
+        'not-an-id',
+        "1'; DROP TABLE meetup_identity; --",
+      ]);
+
+      expect([...facts.entries()].sort()).toEqual(
+        [
+          [withPhoto, { name: 'Sample Ana', hasPhoto: true }],
+          [without, { name: 'Sample Riya', hasPhoto: false }],
+        ].sort(),
+      );
+      expect(await repo.meetupPhotoFacts([])).toEqual(new Map());
+      expect(await repo.meetupPhotoFacts(['x'])).toEqual(new Map());
+    });
+
+    it('meetupPhotoThumb returns the stored bytes of this group only', async () => {
+      const [withPhoto, without, elsewhere] = [id(), id(), id()];
+      await repo.putMeetupSnapshot(snapshotOf(withPhoto, 'Sample Ana'), {
+        photoThumb: JPEG,
+      });
+      await repo.putMeetupSnapshot(snapshotOf(without, 'Sample Riya'));
+      await repo.putMeetupSnapshot(
+        { ...snapshotOf(elsewhere, 'Sample Other'), scopeId: 'another-group' },
+        { photoThumb: JPEG },
+      );
+
+      expect(await repo.meetupPhotoThumb(withPhoto)).toEqual(JPEG);
+      expect(await repo.meetupPhotoThumb(without)).toBeUndefined();
+      expect(await repo.meetupPhotoThumb(elsewhere)).toBeUndefined();
+      expect(await repo.meetupPhotoThumb(id())).toBeUndefined();
+      expect(await repo.meetupPhotoThumb('abc')).toBeUndefined();
+    });
+
+    it('a photo over the size cap is neither offered nor served', async () => {
+      const big = id();
+      await repo.putMeetupSnapshot(snapshotOf(big, 'Sample Big'), {
+        photoThumb: Buffer.alloc(MAX_THUMB_BYTES + 1, 1),
+      });
+
+      expect((await repo.meetupPhotoFacts([big])).get(big)).toEqual({
+        name: 'Sample Big',
+        hasPhoto: false,
+      });
+      expect(await repo.meetupPhotoThumb(big)).toBeUndefined();
+    });
   });
 
   it('round-trips a Meetup baseline photo as bytes', async () => {

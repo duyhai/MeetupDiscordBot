@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { AuditEventNode } from '../../../src/lib/client/meetup/types.js';
+import { getEventRsvpsForDropOuts } from '../../../src/lib/client/meetup/queries.js';
+import {
+  AuditEventNode,
+  PaginationInput,
+} from '../../../src/lib/client/meetup/types.js';
 import {
   HOST_NAME_MAX,
   MEETUP_EVENT_URL,
@@ -138,7 +142,11 @@ describe('gqlAuditReader', () => {
     const one = vi.fn(async (id: string): Promise<AuditEventNode | null> => {
       return id === '311000001' ? node() : null;
     });
-    return { getGroupEventsForAudit: list, getEventForAudit: one };
+    return {
+      getGroupEventsForAudit: list,
+      getEventForAudit: one,
+      getEventRsvpsForDropOuts: vi.fn(async () => null),
+    };
   }
 
   it('lists upcoming (all pages) and the last two days of past events, upcoming winning, bad nodes dropped', async () => {
@@ -182,5 +190,143 @@ describe('gqlAuditReader', () => {
     client.getGroupEventsForAudit.mockRejectedValueOnce(new Error('502'));
     const reader = gqlAuditReader(client);
     await expect(reader.listEvents(NOW)).rejects.toThrow('502');
+  });
+
+  describe('listRsvps', () => {
+    const rsvp = (id: string, status = 'YES') => ({ status, member: { id } });
+    const answer = (
+      people: unknown[],
+      totalCount: number,
+      more: {
+        endCursor?: string;
+        status?: string;
+        dateTime?: string;
+        id?: string;
+      } = {},
+    ) => ({
+      id: more.id ?? '311000001',
+      status: more.status ?? 'ACTIVE',
+      dateTime: more.dateTime ?? '2026-12-05T19:00-08:00',
+      rsvps: {
+        edges: people.map((person) => ({ node: person as null })),
+        totalCount,
+        pageInfo: {
+          hasNextPage: more.endCursor !== undefined,
+          hasPreviousPage: false,
+          endCursor: more.endCursor,
+        },
+      },
+    });
+    type Answer = ReturnType<typeof answer>;
+    const listed = async (...pages: (Answer | Error | null)[]) => {
+      const getEventRsvpsForDropOuts = vi.fn(
+        async (_id: string, _input: PaginationInput) => {
+          const next = pages.shift() ?? null;
+          if (next instanceof Error) {
+            throw next;
+          }
+          return next as never;
+        },
+      );
+      const onRequest = vi.fn();
+      const list = await gqlAuditReader({
+        ...fakeClient(),
+        getEventRsvpsForDropOuts,
+      }).listRsvps('311000001', onRequest);
+      return { list, requests: onRequest.mock.calls.length };
+    };
+
+    it('reads every page and splits going from waiting', async () => {
+      const { list, requests } = await listed(
+        answer([rsvp('1001'), rsvp('1002', 'WAITLIST')], 4, {
+          endCursor: 'c1',
+        }),
+        answer([rsvp('1003', 'NO_SHOW'), rsvp('1004', 'ATTENDED')], 4),
+      );
+      expect(requests).toBe(2);
+      expect(list).toEqual({
+        status: 'ACTIVE',
+        startAt: new Date('2026-12-06T03:00:00Z'),
+        going: new Set(['1001', '1003', '1004']),
+        waiting: new Set(['1002']),
+        complete: true,
+      });
+    });
+
+    it.each([
+      ['fewer people than Meetup counts', [answer([rsvp('1001')], 2)]],
+      ['a person without an id', [answer([rsvp('1001'), null], 2)]],
+      ['a status it does not know', [answer([rsvp('1001', 'NEW')], 1)]],
+      ['a person twice', [answer([rsvp('1001'), rsvp('1001')], 2)]],
+      [
+        'a total that changed between pages',
+        [
+          answer([rsvp('1001')], 3, { endCursor: 'c1' }),
+          answer([rsvp('1002')], 2),
+        ],
+      ],
+      [
+        'a status that changed between pages',
+        [
+          answer([rsvp('1001')], 2, { endCursor: 'c1' }),
+          answer([rsvp('1002')], 2, { status: 'CANCELLED' }),
+        ],
+      ],
+      [
+        'a start that changed between pages',
+        [
+          answer([rsvp('1001')], 2, { endCursor: 'c1' }),
+          answer([rsvp('1002')], 2, { dateTime: '2026-12-06T19:00-08:00' }),
+        ],
+      ],
+    ])('is not complete with %s', async (_what, pages) => {
+      expect((await listed(...pages)).list.complete).toBe(false);
+    });
+
+    it('excused people hold a spot; people yet to pay are waiting for one', async () => {
+      const { list } = await listed(
+        answer(
+          [
+            rsvp('1001', 'EXCUSED_ABSENCE'),
+            rsvp('1002', 'YES_PENDING_PAYMENT'),
+          ],
+          2,
+        ),
+      );
+      expect(list).toMatchObject({
+        going: new Set(['1001']),
+        waiting: new Set(['1002']),
+        complete: true,
+      });
+    });
+
+    it('asks Meetup for everyone who holds or waits for a spot, ids only', () => {
+      const q = String(getEventRsvpsForDropOuts);
+      expect(
+        /rsvpStatus: \[([^\]]*)\]/.exec(q)?.[1].trim().split(/\s+/),
+      ).toEqual([
+        'YES',
+        'WAITLIST',
+        'YES_PENDING_PAYMENT',
+        'ATTENDED',
+        'NO_SHOW',
+        'EXCUSED_ABSENCE',
+      ]);
+      expect(q).toMatch(/member \{\s*id\s*\}/);
+      expect(q).not.toMatch(/\bname\b/);
+    });
+
+    it('an answer about another event is an error', async () => {
+      await expect(
+        listed(answer([rsvp('1001')], 1, { id: '311000002' })),
+      ).rejects.toThrow(/no RSVP list/);
+    });
+
+    it('a page that fails, a stalled cursor or no event is an error, never a short list', async () => {
+      const first = () => answer([rsvp('1001')], 2, { endCursor: 'c1' });
+      await expect(listed(first(), new Error('502'))).rejects.toThrow('502');
+      await expect(listed(first(), first())).rejects.toThrow(/stalled/);
+      await expect(listed(first(), null)).rejects.toThrow(/no RSVP list/);
+    });
   });
 });

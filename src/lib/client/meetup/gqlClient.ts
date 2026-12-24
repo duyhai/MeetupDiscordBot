@@ -21,10 +21,12 @@ import {
   getEvent,
   getEventForAnnounce,
   getEventForAudit,
+  getEventForCheckin,
   getEventForFees,
   getEventForCopy,
   getEventForHosts,
   getEventRsvps,
+  getEventRsvpsForCheckin,
   getEventRsvpsForFees,
   getEventRsvpsForSnapshot,
   getGroupEvents,
@@ -43,6 +45,7 @@ import {
   getSelfPastRsvpEvents,
   getUserInfo,
   getUserMembershipInfo,
+  getEventRsvpsForDropOuts,
 } from './queries.js';
 import {
   AnnounceEventInput,
@@ -65,6 +68,7 @@ import {
   GetEventForAnnounceResponse,
   GetEventForAuditResponse,
   GetEventForCopyResponse,
+  GetEventForCheckinResponse,
   GetEventForFeesResponse,
   GetEventForHostsResponse,
   GetEventResponse,
@@ -99,6 +103,7 @@ import {
   PublishEventDraftInput,
   PublishEventDraftResponse,
   RsvpFilter,
+  GetEventRsvpsForDropOutsResponse,
 } from './types.js';
 
 const logger = new Logger({ name: 'GqlMeetupClient' });
@@ -941,6 +946,28 @@ export class GqlMeetupClient {
     }
   }
 
+  /**
+   * One page of who holds or waits for a spot at an event (ids and statuses
+   * only), with the event's status and start; never cached, never logged.
+   * null when Meetup has no such event.
+   */
+  public async getEventRsvpsForDropOuts(
+    eventId: string,
+    input: PaginationInput,
+  ): Promise<GetEventRsvpsForDropOutsResponse['event']> {
+    logger.info(`Calling getEventRsvpsForDropOuts for ${eventId}`);
+    try {
+      const result =
+        await this.client.request<GetEventRsvpsForDropOutsResponse>(
+          getEventRsvpsForDropOuts,
+          { eventId, ...input },
+        );
+      return result.event;
+    } catch (error: unknown) {
+      throw withoutResponseData(error, 'getEventRsvpsForDropOuts');
+    }
+  }
+
   /** The announce pre-checks' view of an event; null when Meetup has no such event. Not cached: rsvpState changes. */
   public async getEventForAnnounce(
     eventId: string,
@@ -951,6 +978,37 @@ export class GqlMeetupClient {
       { eventId },
     );
     return result.event;
+  }
+
+  /**
+   * The event a host checks people in at (title, start, length, hosts,
+   * group); null when Meetup has none. Never cached.
+   */
+  public async getEventForCheckin(
+    eventId: string,
+  ): Promise<GetEventForCheckinResponse['event']> {
+    logger.info(`Calling getEventForCheckin for event ${eventId}`);
+    const result = await this.client.request<GetEventForCheckinResponse>(
+      getEventForCheckin,
+      { eventId },
+    );
+    return result.event;
+  }
+
+  /**
+   * One page of an event's yes, attended and no-show RSVPs (names and guest
+   * counts), never cached; null when Meetup has no such event.
+   */
+  public async getEventRsvpsForCheckin(
+    eventId: string,
+    input: PaginationInput,
+  ): Promise<PaginatedData<FeeRsvpNode | null> | null> {
+    logger.info(`Calling getEventRsvpsForCheckin for ${eventId}`);
+    const result = await this.client.request<GetEventRsvpsForFeesResponse>(
+      getEventRsvpsForCheckin,
+      { eventId, ...input },
+    );
+    return result.event?.rsvps ?? null;
   }
 
   /** An event as fee pages need it; null when Meetup has no such event. Not cached here: the fee RSVP reader keeps it. */

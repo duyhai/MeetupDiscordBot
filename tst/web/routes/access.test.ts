@@ -123,7 +123,8 @@ const EXPECTED_UNSAFE_ALLOWED: Record<string, number> = {
   'POST /no-shows/:period/sync': 303,
   // A fake Leadership check says no: refused, back to the Banned tab.
   'POST /bans': 303,
-  'POST /bans/import': 303,
+  // An empty import is refused in place, in its reopened pop-up.
+  'POST /bans/import': 422,
   'POST /bans/:id/lift': 303,
   // A fake Leadership check says no: refused, back to the records.
   'POST /suspensions/:id/date': 303,

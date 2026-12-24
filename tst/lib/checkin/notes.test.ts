@@ -1,0 +1,252 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import {
+  CheckinNote,
+  NOTE_LAST_LINE,
+  checkinNoteEntry,
+  plainForDiscord,
+  sendCheckinNote,
+} from '../../../src/lib/checkin/notes.js';
+
+const base = {
+  eventId: '900',
+  eventTitle: 'Sample Dumpling Night',
+  eventUrl: 'https://www.meetup.com/sample/events/900/',
+  hostId: '4242',
+};
+const notSure: CheckinNote = { ...base, kind: 'not-sure', memberId: '1002' };
+const notOnList = (text = ''): CheckinNote => ({
+  ...base,
+  kind: 'not-on-list',
+  text,
+});
+
+describe('checkinNoteEntry', () => {
+  it('a not-sure note names the event, the host and the attendee by id only', () => {
+    const entry = checkinNoteEntry(notSure);
+    expect(entry).toEqual({
+      title: 'Check-in: host was not sure about a photo',
+      description: NOTE_LAST_LINE,
+      fields: [
+        {
+          name: 'Event',
+          value:
+            '[Sample Dumpling Night](https://www.meetup.com/sample/events/900/)',
+        },
+        { name: 'Host', value: 'Meetup member 4242', inline: true },
+        { name: 'Attendee', value: 'Meetup member 1002', inline: true },
+      ],
+    });
+  });
+
+  it('a pass-on note has its own title and the same fields', () => {
+    const entry = checkinNoteEntry({ ...notSure, kind: 'pass-on' });
+    expect(entry.title).toBe('Check-in: host has something to pass on');
+    expect(entry.fields?.map((f) => f.name)).toEqual([
+      'Event',
+      'Host',
+      'Attendee',
+    ]);
+  });
+
+  it('a not-on-the-list note has no attendee, and the host words only when given', () => {
+    expect(checkinNoteEntry(notOnList()).fields?.map((f) => f.name)).toEqual([
+      'Event',
+      'Host',
+    ]);
+    const entry = checkinNoteEntry(notOnList('  red jacket, came with Bao  '));
+    expect(entry.title).toBe('Check-in: someone not on the list');
+    expect(entry.fields?.[2]).toEqual({
+      name: 'What the host saw',
+      value: 'red jacket, came with Bao',
+    });
+  });
+
+  it('added words are their own note: the event, the host and the words', () => {
+    const entry = checkinNoteEntry({
+      ...base,
+      kind: 'not-on-list-add',
+      text: ' red jacket ',
+    });
+    expect(entry.title).toBe('Check-in: more about someone not on the list');
+    expect(entry.fields?.map((f) => [f.name, f.value]).slice(1)).toEqual([
+      ['Host', 'Meetup member 4242'],
+      ['What the host saw', 'red jacket'],
+    ]);
+  });
+
+  it('cuts the host words to 200 characters', () => {
+    const entry = checkinNoteEntry(notOnList('a'.repeat(300)));
+    expect(entry.fields?.[2].value).toBe('a'.repeat(200));
+  });
+
+  it('no note says ban, banned or pings anyone', () => {
+    for (const note of [
+      notSure,
+      notOnList('x'),
+      { ...notSure, kind: 'pass-on' as const },
+    ]) {
+      const text = JSON.stringify(checkinNoteEntry(note));
+      expect(text).not.toMatch(/\bban/i);
+      expect(text).not.toMatch(/<@|@everyone|@here/);
+      expect(checkinNoteEntry(note)).not.toHaveProperty('content');
+    }
+  });
+
+  it('a title with markdown cannot hide another link', () => {
+    const entry = checkinNoteEntry({
+      ...notSure,
+      eventTitle: 'Night](https://evil.example) [x',
+    });
+    expect(entry.fields?.[0].value).toBe(
+      '[Night\\]\\(https:\u200b//evil.\u200bexample\\) \\[x](https://www.meetup.com/sample/events/900/)',
+    );
+  });
+});
+
+describe('plainForDiscord', () => {
+  it('@everyone, a user mention and a channel mention are shown as typed and name nobody', () => {
+    expect(plainForDiscord('@everyone <@123456789012345678> <#42>', 200)).toBe(
+      '@\u200beveryone <\u200b@\u200b123456789012345678\\> <\u200b\\#42\\>',
+    );
+  });
+
+  it('cuts by whole characters: an emoji at the limit is kept or dropped, never split', () => {
+    const cut = plainForDiscord(`${'x'.repeat(199)}\u{1F600}tail`, 200);
+    expect([...cut]).toHaveLength(200);
+    expect(cut.endsWith('\u{1F600}')).toBe(true);
+    const short = plainForDiscord(`${'x'.repeat(200)}\u{1F600}`, 200);
+    expect(short).toBe('x'.repeat(200));
+    // No half of a pair is ever left at the end.
+    for (let max = 1; max <= 6; max += 1) {
+      const text = plainForDiscord('a\u{1F600}b\u{1F469}c', max);
+      // A high half with no low half after it would be a cut pair.
+      expect(text).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
+    }
+  });
+
+  it('direction overrides, isolates and the byte-order mark are taken out', () => {
+    const text = plainForDiscord(
+      'ab\u202Ecd\u2066ef\u2067gh\u2068ij\u2069kl\uFEFFmn\u061Cop\u202Aqr\u202C',
+      200,
+    );
+    expect(text).not.toMatch(
+      /[\u061c\u202a-\u202e\u2066-\u2069\ufeff\u200e\u200f]/,
+    );
+    expect(text.replace(/\s+/g, '')).toBe('abcdefghijklmnopqr');
+  });
+
+  it('a bare link is broken so Discord shows it as words', () => {
+    const shown = (text: string) => plainForDiscord(text, 200);
+    for (const link of [
+      'https://evil.example/path?a=1',
+      'http://evil.example',
+      'www.evil.example',
+      'discord.gg/abc123',
+      'evil.example/login',
+    ]) {
+      const out = shown(`see ${link} now`);
+      expect(out, link).not.toMatch(/:\/\//);
+      // No dot is followed directly by a letter or digit, so no host name survives.
+      expect(out, link).not.toMatch(/\.[A-Za-z0-9]/);
+      // Nothing is lost to the reader.
+      expect(out.replace(/[\u200b\\]/g, ''), link).toBe(`see ${link} now`);
+    }
+    // Ordinary sentences are untouched.
+    expect(shown('Came late. Red jacket.')).toBe('Came late. Red jacket.');
+  });
+
+  it('backticks become quotes, new lines become spaces, markdown is escaped', () => {
+    expect(plainForDiscord('`code`\n**bold** _x_', 200)).toBe(
+      "'code' \\*\\*bold\\*\\* \\_x\\_",
+    );
+  });
+});
+
+describe('sendCheckinNote', () => {
+  const deps = (claimed: 'claimed' | 'already' | 'limit' = 'claimed') => ({
+    post: vi.fn().mockResolvedValue(true),
+    claim: vi.fn().mockResolvedValue(claimed),
+    release: vi.fn().mockResolvedValue(undefined),
+  });
+
+  it('claims, then posts the entry', async () => {
+    const d = deps();
+    expect(await sendCheckinNote(d, notSure)).toBe('sent');
+    expect(d.claim).toHaveBeenCalledWith({
+      eventId: '900',
+      kind: 'not-sure',
+      memberId: '1002',
+      sentBy: '4242',
+    });
+    expect(d.post).toHaveBeenCalledWith(checkinNoteEntry(notSure));
+  });
+
+  it('a second not-sure for the same member is already-sent and posts nothing', async () => {
+    const d = deps('already');
+    expect(await sendCheckinNote(d, notSure)).toBe('already-sent');
+    expect(d.post).not.toHaveBeenCalled();
+  });
+
+  it('a not-on-the-list note past the limit is limit and posts nothing', async () => {
+    const d = deps('limit');
+    expect(await sendCheckinNote(d, notOnList('x'))).toBe('limit');
+    expect(d.claim).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'not-on-list', memberId: null }),
+    );
+    expect(d.post).not.toHaveBeenCalled();
+  });
+
+  it('added words are claimed as an addition, never as a note', async () => {
+    const d = deps();
+    const add: CheckinNote = { ...base, kind: 'not-on-list-add', text: 'x' };
+    expect(await sendCheckinNote(d, add)).toBe('sent');
+    expect(d.claim).toHaveBeenCalledWith({
+      eventId: '900',
+      kind: 'not-on-list-add',
+      memberId: null,
+      sentBy: '4242',
+    });
+    const full = deps('limit');
+    expect(await sendCheckinNote(full, add)).toBe('limit');
+    expect(full.post).not.toHaveBeenCalled();
+  });
+
+  it('a post that fails or throws gives the claim back and says not-sent', async () => {
+    const claimed = {
+      eventId: '900',
+      kind: 'not-sure',
+      memberId: '1002',
+      sentBy: '4242',
+    };
+    const failed = { ...deps(), post: vi.fn().mockResolvedValue(false) };
+    const threw = {
+      ...deps(),
+      post: vi.fn().mockRejectedValue(new Error('x')),
+    };
+    expect(await sendCheckinNote(failed, notSure)).toBe('not-sent');
+    expect(failed.release).toHaveBeenCalledWith(claimed);
+    expect(await sendCheckinNote(threw, notSure)).toBe('not-sent');
+    expect(threw.release).toHaveBeenCalledWith(claimed);
+    // A note that went is never given back.
+    const fine = deps();
+    expect(await sendCheckinNote(fine, notSure)).toBe('sent');
+    expect(fine.release).not.toHaveBeenCalled();
+    // The claim that cannot be given back is still not-sent, never a throw.
+    const stuck = {
+      ...deps(),
+      post: vi.fn().mockResolvedValue(false),
+      release: vi.fn().mockRejectedValue(new Error('down')),
+    };
+    expect(await sendCheckinNote(stuck, notSure)).toBe('not-sent');
+  });
+
+  it('rejects when the store cannot say', async () => {
+    const d = {
+      ...deps(),
+      claim: vi.fn().mockRejectedValue(new Error('down')),
+    };
+    await expect(sendCheckinNote(d, notSure)).rejects.toThrow('down');
+    expect(d.post).not.toHaveBeenCalled();
+  });
+});

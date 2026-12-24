@@ -226,7 +226,7 @@ describe('dashboard sign-in', () => {
       .get(`/dashboard/auth/callback?state=${state}&code=c`)
       .set('Cookie', oauthCookie);
     expect(cb.status).toBe(403);
-    expect(cb.text).toContain('only for Moderators');
+    expect(cb.text).toContain('This part is for staff');
     expect(
       [...cache.values.keys()].some((k) => k.startsWith('dashboard-session-')),
     ).toBe(false);

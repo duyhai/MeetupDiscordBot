@@ -15,12 +15,13 @@ export type CohostNews =
   | 'removed'
   | 'feedback-asked'
   | 'feedback-reminder'
-  | 'note-left';
+  | 'note-left'
+  | 'request-reminder';
 
-/** News about a co-host request. The feedback kinds have their own senders. */
+/** News about a co-host request. The other kinds have their own senders. */
 export type RequestNews = Exclude<
   CohostNews,
-  'feedback-asked' | 'feedback-reminder' | 'note-left'
+  'feedback-asked' | 'feedback-reminder' | 'note-left' | 'request-reminder'
 >;
 
 export interface CohostMessageDeps {
@@ -60,11 +61,16 @@ const TEXTS: Record<CohostNews, (event: string, link: string) => string> = {
     `Leadership would still like to know how co-hosting went at ${event}. It takes under a minute: ${link}`,
   'note-left': (event, link) =>
     `A host you worked with left you a note about ${event}. Read it here: ${link}`,
+  'request-reminder': (event, link) =>
+    `Someone is still waiting to hear if they can co-host ${event}. Requests close 1 day before the event. Answer here: ${link}`,
 };
 
 /** Hosts type the title: one line, shown as typed, pinging nobody. */
-const quoted = (title: string) =>
-  `"${neutralizeMentions(alertText(title.replace(/\s+/g, ' ').trim().slice(0, 200)))}"`;
+export const shownTitle = (title: string) =>
+  neutralizeMentions(
+    alertText(title.replace(/\s+/g, ' ').trim().slice(0, 200)),
+  );
+const quoted = (title: string) => `"${shownTitle(title)}"`;
 
 /**
  * A direct message to each of these members. Never throws and never holds

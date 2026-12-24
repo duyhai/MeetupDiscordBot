@@ -1,3 +1,4 @@
+import Configuration from '../../configuration.js';
 import type { BanRow, BanState } from '../../lib/bans/types.js';
 import {
   SafeHtml,
@@ -5,6 +6,7 @@ import {
   html,
   localUrl,
   memberText,
+  safeHref,
 } from '../html.js';
 import { banPhotoPath, showChoices } from './bannedTab.js';
 
@@ -16,6 +18,14 @@ import { banPhotoPath, showChoices } from './bannedTab.js';
  * acts on anyone.
  */
 export const BAN_REFERENCE_SHOW = 'reference';
+
+/**
+ * Where "Open members on Meetup" goes: the group's members page, from the
+ * group url name in the configuration. The page wanted is Meetup's
+ * pending-requests screen; its address is not known yet (Meetup hides the
+ * screen while nobody is pending). Once it is, it replaces this one value.
+ */
+export const MEETUP_MEMBERS_URL = `https://www.meetup.com/${Configuration.meetup.groupUrlName}/members/`;
 
 /**
  * At most this many cards. The repository reads 50 rows a call, newest
@@ -137,6 +147,20 @@ function cardHtml(card: BanReferenceCard): SafeHtml {
   </li>`;
 }
 
+/** The one link out of the view (a new tab); nothing if safeHref refuses the address. */
+function meetupMembersLink(): SafeHtml | '' {
+  const href = safeHref(MEETUP_MEMBERS_URL);
+  return href
+    ? html`<a
+        class="button ghost"
+        href="${href}"
+        rel="noopener noreferrer"
+        target="_blank"
+        >Open members on Meetup</a
+      >`
+    : '';
+}
+
 /** "12 banned accounts"; BAN_REFERENCE_SCRIPT rewrites it while a filter hides some. */
 export function referenceCountText(total: number): string {
   return `${total} ${total === 1 ? 'banned account' : 'banned accounts'}`;
@@ -166,6 +190,7 @@ export function banReferenceBody(view: BanReferenceView): SafeHtml {
     <div class="banref-head">
       <h2>Reference view</h2>
       <span class="badge info">Leadership only</span>
+      ${meetupMembersLink()}
     </div>
     <p class="muted">
       Every active ban with its photo, sized to sit in a narrow window beside
