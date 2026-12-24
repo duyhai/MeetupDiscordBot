@@ -219,6 +219,8 @@ export interface BannedTabView {
    * With no pop-up to put it in, it is shown under the notice to copy.
    */
   kept?: BanKept;
+  /** The refusal was `not-active`; see keptToCopy. */
+  notActive?: boolean;
 }
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -760,16 +762,23 @@ const KEPT_LABELS: [keyof BanKept, string][] = [
 /**
  * What a refused form held when there is no pop-up to put it back in (the
  * ban is gone from this page, Discord could not confirm the role, or the
- * list could not be read): read-only boxes to copy from, and no form.
+ * list could not be read): read-only boxes to copy from, and no form. A
+ * lift refused as not active may be the second of two sent together, whose
+ * first saved this same text, so it never says "not saved".
  */
-export function keptToCopy(kept: BanKept): SafeHtml | '' {
+export function keptToCopy(kept: BanKept, notActive = false): SafeHtml | '' {
   const boxes = KEPT_LABELS.filter(([name]) => kept[name]);
   if (boxes.length === 0) {
     return '';
   }
+  const lifted = localUrl(bannedTabPath({ show: 'lifted' }));
+  const why = notActive
+    ? html`The ban may already have been lifted. Check the
+        <a href="${lifted}">Lifted list</a>. This is what you typed:`
+    : 'What you typed was not saved. Copy it from here to use it again.';
   // The newline after the textarea's tag: see liftForm.
   // prettier-ignore
-  return html`<p>What you typed was not saved. Copy it from here to use it again.</p>
+  return html`<p>${why}</p>
     ${boxes.map(([name, label]) => html`<label class="field">${label}
       <textarea rows="3" readonly>
 ${kept[name] ?? ''}</textarea></label>`)}`;
@@ -787,7 +796,7 @@ export function bannedTabBody(view: BannedTabView): SafeHtml {
       <h1>Banned members</h1>
       ${view.leader ? addBanPopup(view, open) : ''}
     </div>
-    ${open === undefined ? html`${view.notice}${keptToCopy(view.kept ?? {})}` : ''}
+    ${open === undefined ? html`${view.notice}${keptToCopy(view.kept ?? {}, view.notActive)}` : ''}
     <p class="muted">
       Bans are recorded here only. Discord and Meetup access are changed by
       hand. A lifted ban keeps its photo.

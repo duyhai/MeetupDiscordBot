@@ -112,6 +112,8 @@ export interface BannedPageRender {
   open?: BanOpen;
   /** What a refused form held; see BannedTabView.kept. */
   kept?: BanKept;
+  /** See BannedTabView.notActive. */
+  notActive?: boolean;
 }
 
 /**
@@ -152,7 +154,7 @@ export async function renderBannedPage(
       address,
       body: html`<div class="card">
         <h1>Banned members</h1>
-        ${view.notice}${keptToCopy(kept)}
+        ${view.notice}${keptToCopy(kept, view.notActive)}
         <p>
           <a href="${address}">Back to the list</a>
         </p>
@@ -192,6 +194,7 @@ export async function renderBannedPage(
         staffNames,
         ...(view.open !== undefined && { open: view.open }),
         ...(kept !== undefined && { kept }),
+        notActive: view.notActive === true,
       })}
     </div>`,
   });
@@ -354,6 +357,7 @@ export function registerBanRoutes(
       status: roleUnknown || code === 'error' ? 503 : 422,
       open: sent.open,
       kept: sent.kept,
+      notActive: code === 'not-active',
     });
   };
 

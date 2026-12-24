@@ -1615,9 +1615,35 @@ describe('Banned page: a refused submit keeps what was typed', () => {
     expect(res.status).toBe(422);
     expect(res.text).not.toContain('data-modal open');
     expect(res.text).toContain(BAN_RESULT_MESSAGES['not-active']);
-    expect(words(res.text)).toContain('What you typed was not saved');
+    // Two identical lifts together: the first saved this same reason.
+    expect(words(res.text)).not.toContain('not saved');
+    expect(words(res.text)).toContain(
+      'The ban may already have been lifted. Check the Lifted list',
+    );
+    expect(res.text).toMatch(
+      /<a href="\/dashboard\/bans\?show=lifted">Lifted list<\/a>/,
+    );
     expect(res.text).toMatch(/<textarea[^>]*readonly/);
     expect(res.text).toContain(`>\n${NOTES_HTML}</textarea>`);
+  });
+
+  it('a lift refused as not active says the same when the list cannot be read; any other refusal says not saved', async () => {
+    const lift = async (code: string) => {
+      const { post } = await postSetup({
+        // A row the page cannot show: the answer comes without the list.
+        rows: { active: [{} as BanRow] },
+        actions: { lift: failing(code) },
+      });
+      const res = await post('/dashboard/bans/77/lift', { reason: NOTES });
+      expect(res.text).toContain(`>\n${NOTES_HTML}</textarea>`);
+      return words(res.text);
+    };
+    const gone = await lift('not-active');
+    expect(gone).not.toContain('not saved');
+    expect(gone).toContain('Check the Lifted list');
+    const failed = await lift('error');
+    expect(failed).toContain('What you typed was not saved');
+    expect(failed).not.toContain('Check the Lifted list');
   });
 
   it('when Discord cannot confirm the role: no form is shown, and the text comes back to copy', async () => {
