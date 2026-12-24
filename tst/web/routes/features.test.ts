@@ -5,6 +5,7 @@ import {
   BetaTester,
   StoredFlag,
 } from '../../../src/lib/repositories/postgresFeatureFlagRepository.js';
+import { escapeHtml } from '../../../src/web/html.js';
 import { registerAllProtectedRoutes } from '../../../src/web/routes/dashboardPages.js';
 import { PAGE_ADDRESS_SCRIPT } from '../../../src/web/pageKit.js';
 import { FEATURE_RESULT_MESSAGES } from '../../../src/web/routes/features.js';
@@ -744,8 +745,8 @@ describe('one row each, with the form in a pop-up', () => {
     const added = {
       ...FEATURES,
       'added-later': {
-        name: 'Added later',
-        description: 'A flag another branch adds.',
+        name: `Sample's "A & B" <later>`,
+        description: `A flag another branch adds: a member's "x" & <y>.`,
         built: true,
       },
     };
@@ -757,9 +758,19 @@ describe('one row each, with the form in a pop-up', () => {
       Object.keys(added).length,
     );
     for (const [key, info] of Object.entries(added)) {
-      expect(popup(text, info.name)).toContain(`action="${PAGE}/${key}"`);
-      expect(popup(text, info.name)).toContain(info.description);
+      // The page writes ' " & < > as entities: compare with what it writes.
+      const name = escapeHtml(info.name);
+      const li = popup(text, name);
+      expect(li).toContain(`action="${PAGE}/${key}"`);
+      expect(li).toContain(`aria-label="Edit ${name}"`);
+      expect(li).toContain(escapeHtml(info.description));
     }
+    // Spelled out for the invented one, so escapeHtml is not its own proof.
+    const li = popup(text, 'Sample&#39;s &quot;A &amp; B&quot; &lt;later&gt;');
+    expect(li).toContain(
+      'A flag another branch adds: a member&#39;s &quot;x&quot; &amp; &lt;y&gt;.',
+    );
+    expect(text).not.toMatch(/<later>|<y>/);
   });
 });
 
