@@ -159,8 +159,12 @@ describe('the dumpling on the error page', () => {
   });
 });
 
-describe('the sign-in pages: never the dumpling where the sign-in is about money', () => {
-  it('the ordinary sign-in keeps its dumpling, with or without a notice or a plain place to return to', () => {
+describe('the sign-in pages: one dumpling on each, the pay link ones too', () => {
+  const POINT = dumpling('point').value;
+  const HELLO = dumpling('hello').value;
+  const CHEER = dumpling('cheer').value;
+
+  it('the ordinary sign-in says hello, with or without a notice or a plain place to return to', () => {
     [
       hostLoginPage('n'),
       hostLoginPage('n', 'Sign-in was cancelled.'),
@@ -168,6 +172,7 @@ describe('the sign-in pages: never the dumpling where the sign-in is about money
       hostLoginPage('n', 'Sign-in was cancelled.', '/host/leaderboard'),
     ].forEach((page) => {
       expect(page.match(/class="dumpling"/g)).toHaveLength(1);
+      expect(page).toContain(HELLO);
       expect(page).toContain('<h1>Welcome back</h1>');
     });
   });
@@ -175,17 +180,35 @@ describe('the sign-in pages: never the dumpling where the sign-in is about money
   it.each([
     ['from a pay link', undefined],
     ['cancelled, from a pay link', 'Sign-in was cancelled.'],
-  ])('plain when %s', (_what, notice) => {
+  ])('points at the button when %s', (_what, notice) => {
     const page = hostLoginPage('n', notice, '/host/pay/k3x9mm');
     expect(page).toContain('<h1>Sign in to see how to pay</h1>');
-    expect(page).not.toContain('class="dumpling');
+    expect(page.match(/class="dumpling"/g)).toHaveLength(1);
+    expect(page).toContain(POINT);
     expect(page).toContain('class="card signin-card"');
   });
 
-  it("plain on the attendee's landing page, which is about a pay link", () => {
+  // Addresses about money that are not a pay page itself: the words stay
+  // the ordinary sign-in's, and so does its dumpling.
+  it.each([
+    '/host/pay/AAAAAA',
+    '/host/pay/k3x9mm/',
+    '/host/pay/k3x9m',
+    '/host/pay',
+    '/host/recheck',
+  ])('the ordinary sign-in for %s', (next) => {
+    const page = hostLoginPage('n', undefined, next);
+    expect(page).toContain('<h1>Welcome back</h1>');
+    expect(page).not.toContain('Sign in to see how to pay');
+    expect(page.match(/class="dumpling"/g)).toHaveLength(1);
+    expect(page).toContain(HELLO);
+  });
+
+  it("cheers on the attendee's landing page", () => {
     const page = attendeeLandingPage('n', 'Sample Bao', 'token');
     expect(page).toContain('Open the pay link');
-    expect(page).not.toContain('class="dumpling');
+    expect(page.match(/class="dumpling"/g)).toHaveLength(1);
+    expect(page).toContain(CHEER);
   });
 });
 
@@ -248,6 +271,19 @@ describe('the sign-in pages: styles', () => {
     const taken = reaching('signin').filter((s) => !plain.includes(s));
     expect(taken).toContain('.signin');
     expect(hostLoginPage('n')).not.toMatch(/<body class="[^"]*\bsignin(?!-)/);
+  });
+
+  it('the card sits in the middle of the page, near the top, a little higher on a phone', () => {
+    expect(STYLE.value).toContain(
+      'body.signin-page main{flex:1;box-sizing:border-box;width:100%;display:grid;place-items:start center;padding-top:var(--s6)}',
+    );
+    expect(STYLE.value).toContain(
+      '@media (max-width:520px){body.signin-page main{padding-top:var(--s5)}',
+    );
+    // The page that takes the rule has the card straight inside its main.
+    expect(hostLoginPage('n')).toMatch(
+      /<main id="main" tabindex="-1"><div class="card signin-card">/,
+    );
   });
 
   it('the button is a full 48px tall', () => {
