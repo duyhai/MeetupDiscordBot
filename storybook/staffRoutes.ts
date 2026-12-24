@@ -11,7 +11,7 @@ import type { AddressInfo } from 'node:net';
 
 import express from 'express';
 
-import type { BanState } from '../src/lib/bans/types.js';
+import type { BanIdentity, BanState } from '../src/lib/bans/types.js';
 import type { KeyValueCache } from '../src/lib/cache/base.js';
 import type { FeatureKey } from '../src/lib/features/flags.js';
 import { identityNameKey } from '../src/lib/helpers/identity/names.js';
@@ -65,6 +65,8 @@ export interface StaffPage {
   path: string;
   /** The form behind a page that only answers a form. */
   form?: Record<string, string>;
+  /** The form comes back with something to look at first (422). */
+  refusal?: true;
   /** Who opens it, when it is not someone signed in with a staff role. */
   visitor?: 'signed-out' | 'role-lost';
   /** Leadership only: a moderator gets the page that says so. */
@@ -126,6 +128,12 @@ export const STAFF_PAGES = {
   bans: { route: '/bans', path: '/bans' },
   banslifted: { route: '/bans', path: '/bans?show=lifted' },
   banadd: { route: '/bans', path: '/bans?result=already-banned&open=add' },
+  bancheck: {
+    route: '/bans/:id/identities',
+    path: '/bans/3/identities',
+    form: { kind: 'meetup', value: '6004' },
+    refusal: true,
+  },
   banreference: { route: '/bans', path: '/bans?show=reference' },
   newmembers: {
     route: '/members/new',
@@ -420,6 +428,15 @@ function bans(full: boolean) {
       lifted: tab('lifted').length,
     }),
     getPhoto: async () => undefined,
+    identitiesOf: async (ids) =>
+      new Map(
+        ids
+          .map((id): [number, BanIdentity[]] => [
+            id,
+            made.BAN_IDENTITIES.filter((i) => i.banId === id),
+          ])
+          .filter(([, found]) => found.length > 0),
+      ),
     activeMemberIds: async (ids) =>
       new Set(
         tab('active')
@@ -551,6 +568,24 @@ export function pageDeps(
       import: never,
       lift: never,
       uploadPhoto: never,
+      // Adds nothing: the real page asks to look first, as for an account
+      // that is on another ban too.
+      addIdentity: async () => ({
+        code: 'identity-check',
+        warnings: [
+          {
+            kind: 'other-ban',
+            ban: {
+              banId: made.BANS.lifted[0].id,
+              memberId: made.BANS.lifted[0].memberId,
+              memberName: made.BANS.lifted[0].memberName,
+              active: false,
+            },
+          },
+        ],
+        confirm: 'x',
+      }),
+      removeIdentity: never,
     },
     identity: from(() => ({
       listChangesPage: async () => (full ? made.IDENTITY_CHANGES : []),
@@ -800,6 +835,9 @@ function expected(page: StaffPage, who: StaffWho, data: StaffData): number[] {
   }
   if (page.leadershipOnly && who === 'moderator') {
     return [403];
+  }
+  if (page.refusal) {
+    return [422];
   }
   if (page.goneWhenEmpty && data === 'empty') {
     return [404];

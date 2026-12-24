@@ -11,7 +11,11 @@
  * are swapped. Any other long number is left where it is, and the checks on
  * the built copy fail on it.
  */
-import type { BanRow, BanWatchEntry } from '../../src/lib/bans/types.js';
+import type {
+  BanIdentity,
+  BanRow,
+  BanWatchEntry,
+} from '../../src/lib/bans/types.js';
 import type {
   EventChange,
   EventSnapshot,
@@ -565,6 +569,22 @@ export const BANS = {
     }),
   ],
 };
+
+/** The other accounts and names on Sample Zed's ban. */
+export const BAN_IDENTITIES: BanIdentity[] = (
+  [
+    ['meetup', '6103'],
+    ['discord', discordId(41)],
+    ['name', 'Sample Zeddy'],
+  ] as const
+).map(([kind, value], i) => ({
+  id: i + 1,
+  banId: 3,
+  kind,
+  value,
+  addedBy: LEADER,
+  createdAt: at('2026-10-06T19:00:00Z'),
+}));
 
 // ---- New members ----
 

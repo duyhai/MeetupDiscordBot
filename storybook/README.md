@@ -273,23 +273,23 @@ things a page has a Leadership and a Moderator story; most also have one
 with nothing in it (Empty) and one whose data cannot be read (Not
 answering).
 
-| Story group                                           | Page                                                    |
-| ----------------------------------------------------- | ------------------------------------------------------- |
-| Sign-in                                               | sign-in, and "for staff only" once the role is gone     |
-| Home                                                  | `/dashboard`                                            |
-| No-show workspace, its month, No-show suspension      | `/no-shows`, a month, recording a suspension on a card  |
-| No-show history, its month, its member                | `/no-show-history`, a month, a member                   |
-| Suspensions, Check a suspension                       | active, past, voided; the step before one is recorded   |
-| Banned, Ban reference                                 | `/bans` with Add a ban, and the Reference view          |
-| New members                                           | `/members/new` (not on yet, and it says so)             |
-| Identity changes                                      | `/identity`                                             |
-| Host requests                                         | `/hosts/requests`, and the ones that failed             |
-| New hosts, Co-hosting                                 | `/hosts/new`, `/hosts/cohosting` (behind a switch)      |
-| Host promotion, its profile                           | `/hosts/promotion`, one host                            |
-| Hall of Fame, its month                               | `/hall-of-fame`, a month                                |
-| Event changes, Event history                          | `/events`, one event                                    |
-| Trends, Retention, Top hosts                          | `/trends`, `/retention`, `/top-hosts`                   |
-| Settings, Sessions, Features, Meetup organizer login  | `/settings`, `/sessions`, `/features`, `/organizer-login` |
+| Story group                                          | Page                                                      |
+| ---------------------------------------------------- | --------------------------------------------------------- |
+| Sign-in                                              | sign-in, and "for staff only" once the role is gone       |
+| Home                                                 | `/dashboard`                                              |
+| No-show workspace, its month, No-show suspension     | `/no-shows`, a month, recording a suspension on a card    |
+| No-show history, its month, its member               | `/no-show-history`, a month, a member                     |
+| Suspensions, Check a suspension                      | active, past, voided; the step before one is recorded     |
+| Banned, Ban reference                                | `/bans`, Add a ban, one more account; the Reference view  |
+| New members                                          | `/members/new` (not on yet, and it says so)               |
+| Identity changes                                     | `/identity`                                               |
+| Host requests                                        | `/hosts/requests`, and the ones that failed               |
+| New hosts, Co-hosting                                | `/hosts/new`, `/hosts/cohosting` (behind a switch)        |
+| Host promotion, its profile                          | `/hosts/promotion`, one host                              |
+| Hall of Fame, its month                              | `/hall-of-fame`, a month                                  |
+| Event changes, Event history                         | `/events`, one event                                      |
+| Trends, Retention, Top hosts                         | `/trends`, `/retention`, `/top-hosts`                     |
+| Settings, Sessions, Features, Meetup organizer login | `/settings`, `/sessions`, `/features`, `/organizer-login` |
 
 - `staffRoutes.ts` runs the dashboard's own router, sign-in gate included,
   with a made-up session and the stores in `fixtures/staff.ts`. Every read
