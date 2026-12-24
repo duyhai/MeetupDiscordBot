@@ -29,6 +29,8 @@ import { memberLink } from '../links.js';
 import { dashboardPage, load, notFound, pacificDate } from '../pageKit.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
 import { loadStaffNames, staffLink } from '../staffNames.js';
+import { collapsible } from '../ui/collapsible.js';
+import { formModal } from '../ui/formModal.js';
 import {
   LeadershipAnswer,
   WORKSPACE_REFUSAL_POST_WINDOW_MS,
@@ -132,9 +134,79 @@ function resultNotice(code: unknown): SafeHtml | '' {
   if (!isResultCode(code)) {
     return '';
   }
-  return html`<p class="note ${DONE.has(code) ? 'info' : 'attn'}">
-    ${FEATURE_RESULT_MESSAGES[code]}
-  </p>`;
+  return DONE.has(code)
+    ? html`<p class="note info">${FEATURE_RESULT_MESSAGES[code]}</p>`
+    : refusedNotice(FEATURE_RESULT_MESSAGES[code]);
+}
+
+/** A refused field points at this id; there is one notice a page. */
+function refusedNotice(text: string): SafeHtml {
+  return html`<p class="note attn" id="feature-refused">${text}</p>`;
+}
+
+/**
+ * What was picked and typed in a form the server refused, so its pop-up
+ * opens again with it. `version` is the one that form was built on, so a
+ * change made in between is still caught by the next Save; undefined takes
+ * the stored one (the notice then says what is stored).
+ */
+interface Draft {
+  key: FeatureKey;
+  stage: FlagStage;
+  percent: string;
+  version?: number;
+  /** The percentage is what was wrong: focus goes there. */
+  badPercent: boolean;
+}
+
+/** The refusals of what was typed: only these open a pop-up again. */
+type RetryCode = 'percent-invalid' | 'percent-needs-stage';
+const isRetryCode = (code: unknown): code is RetryCode =>
+  code === 'percent-invalid' || code === 'percent-needs-stage';
+
+/** What a number field can hold; anything else is not carried back. */
+const TYPED_PERCENT = /^[0-9.eE+-]{0,20}$/;
+function typedPercent(text: string): string {
+  return TYPED_PERCENT.test(text) ? text : '';
+}
+
+/** `?open=testers`: the beta list is unfolded after a change to it. */
+const OPEN_TESTERS = 'testers';
+
+function draftQuery(draft: Draft): string {
+  return new URLSearchParams({
+    open: draft.key,
+    stage: draft.stage,
+    percent: typedPercent(draft.percent),
+    version: String(draft.version ?? 0),
+  }).toString();
+}
+
+/** The draft in the page's own address, or undefined if any part is not one the page writes. */
+function parseDraft(
+  query: Record<string, unknown>,
+  keys: readonly FeatureKey[],
+): Draft | undefined {
+  const { result, open, stage, percent, version } = query;
+  const key = keys.find((k) => k === open);
+  if (
+    !isRetryCode(result) ||
+    key === undefined ||
+    !isStage(stage) ||
+    typeof percent !== 'string' ||
+    !TYPED_PERCENT.test(percent) ||
+    typeof version !== 'string' ||
+    !SEEN_VERSION.test(version)
+  ) {
+    return undefined;
+  }
+  return {
+    key,
+    stage,
+    percent,
+    version: Number(version),
+    badPercent: result === 'percent-invalid',
+  };
 }
 
 /** One form field as a string; a missing or repeated field is undefined. */
@@ -146,77 +218,113 @@ function field(body: unknown, name: string): string | undefined {
 const isStage = (value: unknown): value is FlagStage =>
   FLAG_STAGES.some((stage) => stage === value);
 
-function stageForm(flag: StoredFlag, csrf: string): SafeHtml {
-  return html`<form
-    class="request-form"
-    method="post"
-    action="${localUrl(flagPath(flag.key))}"
-  >
-    <input type="hidden" name="_csrf" value="${csrf}" />
-    <input type="hidden" name="version" value="${flag.version}" />
-    <label class="field"
-      >Who sees it
-      <select name="stage">
-        ${FLAG_STAGES.map((stage) => {
-          return stage === flag.stage
-            ? html`<option value="${stage}" selected>
-                ${STAGE_LABELS[stage]}
-              </option>`
-            : html`<option value="${stage}">${STAGE_LABELS[stage]}</option>`;
-        })}
-      </select>
-    </label>
-    <label class="field"
-      >Percentage of members (only for Some members, 1 to 99)
-      <input
+function stageOptions(selected: FlagStage): SafeHtml[] {
+  return FLAG_STAGES.map((stage) => {
+    return stage === selected
+      ? html`<option value="${stage}" selected>${STAGE_LABELS[stage]}</option>`
+      : html`<option value="${stage}">${STAGE_LABELS[stage]}</option>`;
+  });
+}
+
+/** The fields of one feature's form: what is stored, or what was refused. */
+function stageFields(flag: StoredFlag, draft: Draft | undefined): SafeHtml {
+  const options = stageOptions(draft?.stage ?? flag.stage);
+  const stored = flag.stage === 'percent' ? String(flag.percent) : '';
+  const percent = draft?.percent ?? stored;
+  // The one that was wrong names the notice, and takes the focus.
+  const stageSelect =
+    draft !== undefined && !draft.badPercent
+      ? html`<select name="stage" aria-describedby="feature-refused" autofocus>
+          ${options}
+        </select>`
+      : html`<select name="stage">
+          ${options}
+        </select>`;
+  const percentInput = draft?.badPercent
+    ? html`<input
         type="number"
         name="percent"
         min="1"
         max="99"
         step="1"
-        value="${flag.stage === 'percent' ? flag.percent : ''}"
-      />
-    </label>
-    <button type="submit">Save</button>
-  </form>`;
+        value="${percent}"
+        aria-invalid="true"
+        aria-describedby="feature-refused"
+        autofocus
+      />`
+    : html`<input
+        type="number"
+        name="percent"
+        min="1"
+        max="99"
+        step="1"
+        value="${percent}"
+      />`;
+  return html`<label class="field">Who sees it ${stageSelect}</label>
+    <label class="field"
+      >Percentage of members (only for Some members, 1 to 99)
+      ${percentInput}</label
+    >`;
 }
 
-/** The one change a feature that is not built takes: back to Off, after a rollback. */
-function offForm(flag: StoredFlag, csrf: string): SafeHtml {
-  return html`<form method="post" action="${localUrl(flagPath(flag.key))}">
-    <input type="hidden" name="_csrf" value="${csrf}" />
-    <input type="hidden" name="version" value="${flag.version}" />
-    <input type="hidden" name="stage" value="off" />
-    <button type="submit">Set to Off</button>
-  </form>`;
+/**
+ * The Edit button and its pop-up. A feature that is not built takes one
+ * change only: back to Off, after a rollback.
+ */
+function editPopup(
+  flag: StoredFlag,
+  info: FeatureInfo,
+  csrf: string,
+  draft: Draft | undefined,
+  notice: SafeHtml | '',
+): SafeHtml {
+  const version = draft?.version ?? flag.version;
+  const fields = info.built
+    ? stageFields(flag, draft)
+    : html`<input type="hidden" name="stage" value="off" />
+        <p>${NOT_BUILT}</p>`;
+  return formModal({
+    trigger: { label: 'Edit', name: `Edit ${info.name}` },
+    title: `${info.name}: who sees it`,
+    action: localUrl(flagPath(flag.key)),
+    submitLabel: info.built ? 'Save' : 'Set to Off',
+    open: draft !== undefined,
+    fields: html`<input type="hidden" name="_csrf" value="${csrf}" />
+      <input type="hidden" name="version" value="${version}" />
+      ${notice} ${fields}`,
+  });
 }
 
-function featureCard(
+/** Whether Leadership has a form for it: always when built, else only to turn it off. */
+const canEdit = (flag: StoredFlag, info: FeatureInfo): boolean =>
+  info.built || flag.stage !== 'off';
+
+/** One short row: the feature, who sees it now, and (Leadership) Edit. */
+function featureRow(
   flag: StoredFlag,
   info: FeatureInfo,
   names: Record<string, string>,
-  csrf: string | undefined,
+  edit: SafeHtml | '',
 ): SafeHtml {
-  let form: SafeHtml | '' = '';
-  if (csrf !== undefined && info.built) {
-    form = stageForm(flag, csrf);
-  } else if (csrf !== undefined && flag.stage !== 'off') {
-    form = offForm(flag, csrf);
-  }
-  return html`<div class="card">
-    <h2>${info.name}</h2>
-    <p>${info.description}</p>
-    <p>
+  return html`<li>
+    <div class="ft-what">
+      <h2>${info.name}</h2>
+      <p class="muted">${info.description}</p>
+      ${info.built ? '' : html`<p class="note">${NOT_BUILT}</p>`}
+    </div>
+    <div class="ft-now">
       <span class="${STAGE_TONES[flag.stage]}">${stageText(flag)}</span>
-      ${
-        flag.changedAt
-          ? html`Changed on ${pacificDate(flag.changedAt)} by
-            ${staffLink(flag.changedBy, names)}.`
-          : 'Never changed.'
-      }
-    </p>
-    ${info.built ? '' : html`<p class="note">${NOT_BUILT}</p>`} ${form}
-  </div>`;
+      <span class="muted"
+        >${
+          flag.changedAt
+            ? html`Changed on ${pacificDate(flag.changedAt)} by
+              ${staffLink(flag.changedBy, names)}.`
+            : 'Never changed.'
+        }</span
+      >
+    </div>
+    ${edit}
+  </li>`;
 }
 
 function testersTable(
@@ -346,8 +454,9 @@ export function registerFeatureRoutes(
     () => deps.now().getTime(),
   );
 
-  const back = (res: Response, code: FeatureResultCode) =>
-    res.redirect(303, `${PAGE_PATH}?result=${code}`);
+  /** Back to the page. `extra` is one of its own queries: a draft, or the beta list open. */
+  const back = (res: Response, code: FeatureResultCode, extra = '') =>
+    res.redirect(303, `${PAGE_PATH}?result=${code}${extra && `&${extra}`}`);
 
   /**
    * One activity log post for a change that is saved. Called as soon as the
@@ -368,7 +477,10 @@ export function registerFeatureRoutes(
     answer: (flags: StoredFlag[]) => {
       status?: number;
       notice: SafeHtml | '';
+      /** The refused form to open again, holding the notice. */
+      draft?: Draft;
     },
+    testersOpen = false,
   ): Promise<void> {
     const { session } = dashboardLocals(res);
     const loaded = await load(res, 'features', async () => {
@@ -383,21 +495,45 @@ export function registerFeatureRoutes(
       return;
     }
     const { flags, testers } = loaded.value;
-    const { status, notice } = answer(flags);
+    const { status, notice, draft } = answer(flags);
     const names = await loadStaffNames(deps.staffNames, [
       ...flags.map((f) => f.changedBy),
       ...testers.map((t) => t.addedBy),
     ]);
     const csrf = leadership === 'leader' ? session.csrfToken : undefined;
+    // Only a form that is on the page can hold the notice; else it stays above the list.
+    const reopened = flags.find(
+      (f) =>
+        csrf !== undefined &&
+        f.key === draft?.key &&
+        canEdit(f, registry[f.key]),
+    )?.key;
+    const rows = flags.map((flag) => {
+      const info = registry[flag.key];
+      const mine = flag.key === reopened;
+      return featureRow(
+        flag,
+        info,
+        names,
+        csrf !== undefined && canEdit(flag, info)
+          ? editPopup(
+              flag,
+              info,
+              csrf,
+              mine ? draft : undefined,
+              mine ? notice : '',
+            )
+          : '',
+      );
+    });
+    const people = testers.length === 1 ? 'person' : 'people';
     dashboardPage(res, {
       title: 'Features',
       status,
       body: html`<div class="card">
           <h1>Features</h1>
-          <p>
-            Show a new feature to a few people first, then to more. Each stage
-            includes everyone in the ones before it: Leadership, Beta testers,
-            Some members, Everyone.
+          <p class="muted">
+            Show a new feature to a few people first, then to more.
           </p>
           ${
             leadership === 'leader'
@@ -410,19 +546,29 @@ export function registerFeatureRoutes(
                   }
                 </p>`
           }
-          ${notice}
+          ${reopened === undefined ? notice : ''}
+          <ul class="ft-list">
+            ${rows}
+          </ul>
+          ${collapsible({
+            summary: 'How the stages work',
+            body: html`<p>
+              Each stage includes everyone in the ones before it: Leadership,
+              Beta testers, Some members, Everyone.
+            </p>`,
+          })}
         </div>
-        ${flags.map((flag) =>
-          featureCard(flag, registry[flag.key], names, csrf),
-        )}
         <div class="card">
-          <h2>Beta testers (${testers.length})</h2>
-          <p class="muted">
-            One list for every feature. They see a feature from the Beta testers
-            stage on.
-          </p>
-          ${testersTable(testers, names, csrf)}
-          ${csrf === undefined ? '' : addTesterForm(csrf)}
+          ${collapsible({
+            summary: 'Beta testers',
+            meta: `${testers.length} ${people}, one list for every feature`,
+            open: testersOpen,
+            body: html`<p class="muted">
+                They see a feature from the Beta testers stage on.
+              </p>
+              ${testersTable(testers, names, csrf)}
+              ${csrf === undefined ? '' : addTesterForm(csrf)}`,
+          })}
         </div>`,
     });
   }
@@ -483,9 +629,16 @@ export function registerFeatureRoutes(
           : `${name} was changed by someone else while you had this page open.`;
       return {
         status: 409,
-        notice: html`<p class="note attn">
-          ${what} This change was not saved. It is now ${now}.
-        </p>`,
+        notice: refusedNotice(
+          `${what} This change was not saved. It is now ${now}.`,
+        ),
+        draft: {
+          key,
+          stage: asked.stage,
+          // Only a percentage that was in use: a leftover one would be refused.
+          percent: asked.stage === 'percent' ? String(asked.percent) : '',
+          badPercent: false,
+        },
       };
     });
   }
@@ -495,7 +648,11 @@ export function registerFeatureRoutes(
     await featuresPage(
       res,
       await leadershipOf(deps.isLeadership, session.userId),
-      () => ({ notice: resultNotice(req.query.result) }),
+      () => ({
+        notice: resultNotice(req.query.result),
+        draft: parseDraft(req.query, featureKeys),
+      }),
+      req.query.open === OPEN_TESTERS,
     );
   }) as RequestHandler);
 
@@ -505,14 +662,16 @@ export function registerFeatureRoutes(
       return;
     }
     const { session } = dashboardLocals(res);
+    const toList = (code: FeatureResultCode) =>
+      back(res, code, `open=${OPEN_TESTERS}`);
     const change = field(req.body, 'change');
     if (change !== 'add' && change !== 'remove') {
-      back(res, 'invalid');
+      toList('invalid');
       return;
     }
     const memberId = parseMeetupMemberId(field(req.body, 'memberId') ?? '');
     if (memberId === undefined || !MEETUP_ID.test(memberId)) {
-      back(res, 'member-id-invalid');
+      toList('member-id-invalid');
       return;
     }
     let changed: boolean;
@@ -540,13 +699,13 @@ export function registerFeatureRoutes(
         `Beta tester change failed: ${error instanceof Error ? error.name : 'Error'}`,
       );
       deps.features.forget();
-      back(res, 'error');
+      toList('error');
       return;
     }
     if (change === 'add') {
-      back(res, changed ? 'tester-added' : 'already-tester');
+      toList(changed ? 'tester-added' : 'already-tester');
     } else {
-      back(res, changed ? 'tester-removed' : 'not-tester');
+      toList(changed ? 'tester-removed' : 'not-tester');
     }
   }) as RequestHandler);
 
@@ -576,8 +735,23 @@ export function registerFeatureRoutes(
       return;
     }
     const percentText = (field(req.body, 'percent') ?? '').trim();
+    const flagKey: FeatureKey = key;
+    const seenVersion = Number(versionText);
+    /** Refuses what was typed, and opens its pop-up again as it was sent. */
+    const retry = (code: RetryCode) =>
+      back(
+        res,
+        code,
+        draftQuery({
+          key: flagKey,
+          stage,
+          percent: percentText,
+          version: seenVersion,
+          badPercent: code === 'percent-invalid',
+        }),
+      );
     if (stage === 'percent' && !PERCENT.test(percentText)) {
-      back(res, 'percent-invalid');
+      retry('percent-invalid');
       return;
     }
     // Kept only where it is used, so a stage never carries an old percentage.
@@ -585,8 +759,6 @@ export function registerFeatureRoutes(
       stage,
       percent: stage === 'percent' ? Number(percentText) : 0,
     };
-    const flagKey: FeatureKey = key;
-    const seenVersion = Number(versionText);
     const confirmed = field(req.body, 'confirm') === '1';
 
     /** One request's work: `before` is what the change replaced. */
@@ -654,6 +826,10 @@ export function registerFeatureRoutes(
       // The other change may be another process's.
       deps.features.forget();
       await stale(res, key, next);
+      return;
+    }
+    if (isRetryCode(result.code)) {
+      retry(result.code);
       return;
     }
     back(res, result.code);

@@ -1228,6 +1228,19 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
 .lb-js table.leaderboard:not(.award-board) td.c-detail::before{margin-right:.5em}
 .lb-js table.leaderboard:not(.award-board) td.c-host .l2{display:none}
 .lb-js table.leaderboard:not(.award-board) td.c-detail:empty,.lb-js table.leaderboard:not(.award-board) td.c-more{display:none}}}
+/* Staff clean-ups. Features: one short row each, Edit at the end (its form is in a pop-up, ui/formModal). */
+.ft-list{margin:var(--s4) 0;padding:0;list-style:none;overflow-wrap:anywhere;border-top:1px solid var(--line)}
+.ft-list>li{display:grid;grid-template-columns:minmax(0,1fr) 17rem auto;gap:var(--s1) var(--s4);align-items:center;
+padding:10px 0;border-bottom:1px solid var(--line)}
+.ft-list h2{margin:0;font-size:1rem;line-height:1.5}
+.ft-list p{margin:0}
+.ft-what>.muted,.ft-now>.muted{font-size:var(--t-sm);line-height:1.4}
+.ft-what>.note{margin-top:var(--s1)}
+.ft-now{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);min-width:0}
+@media (max-width:639.98px){.ft-list>li{grid-template-columns:minmax(0,1fr) auto}
+.ft-what{grid-column:1 / -1}}
+/* Without JavaScript the form opens in place: the whole row's width, not the button's column. */
+.ft-list>li:has(>details.ui-modal[open])>details.ui-modal{grid-column:1 / -1}
 /* Event fees: the set-fee page, the text to paste, and Home's fee line. */
 .crumb{font-size:var(--t-sm);color:var(--muted);margin:0 0 var(--s2)}
 .crumb a{color:var(--muted)}

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { FeatureKey } from '../../../src/lib/features/flags.js';
+import { FEATURES, FeatureKey } from '../../../src/lib/features/flags.js';
 import {
   BetaTester,
   StoredFlag,
@@ -674,4 +674,201 @@ describe('the beta list', () => {
     ).toBe('invalid');
     expect(audit).not.toHaveBeenCalled();
   });
+});
+
+const row = (text: string) =>
+  squash(/<ul class="ft-list">([\s\S]*?)<\/ul>/.exec(text)?.[1] ?? '');
+const popup = (text: string, name = 'Test feature') =>
+  row(text)
+    .split('<li>')
+    .find((li) => li.includes(`<h2>${name}</h2>`)) ?? '';
+
+describe('one row each, with the form in a pop-up', () => {
+  it('leadership: the form is in a pop-up behind a named Edit button', async () => {
+    const { text } = await (await setup()).get();
+    const li = popup(text);
+    expect(li).toContain(
+      '<summary class="button ghost" aria-label="Edit Test feature">Edit</summary>',
+    );
+    expect(li).toContain('Test feature: who sees it</h2>');
+    // The whole form is inside the details, so it is there without scripts.
+    const details = /<details class="ui-modal" data-modal>.*<\/details>/.exec(
+      li,
+    )?.[0];
+    expect(details).toContain(`method="post" action="${FLAG}"`);
+    expect(details).toMatch(/name="_csrf" value="[^"]+"/);
+    expect(details).toContain('name="version" value="0"');
+    expect(details).toContain('<select name="stage">');
+    expect(details).toContain('name="percent"');
+    expect(details).toContain('<button type="submit">Save</button>');
+    expect(li).not.toContain('data-modal open');
+  });
+
+  it('a moderator sees the same rows with no Edit and nothing to send', async () => {
+    const { text } = await (
+      await setup({ leader: false, testers: [tester('4242')] })
+    ).get();
+    expect(popup(text)).toContain('Never changed.');
+    const main = /<main[\s\S]*<\/main>/.exec(text)?.[0] ?? '';
+    expect(main).toContain('Beta testers');
+    expect(main).not.toMatch(/<form|_csrf|>Edit<|data-modal/);
+  });
+
+  it('keeps the explanation of the stages and of the beta list, folded', async () => {
+    const { text } = await (await setup({ testers: [tester('4242')] })).get();
+    const said = squash(text);
+    expect(said).toContain('How the stages work');
+    expect(said).toContain(
+      'Each stage includes everyone in the ones before it: Leadership, Beta testers, Some members, Everyone.',
+    );
+    expect(said).toContain('1 person, one list for every feature');
+    expect(said).toContain(
+      'They see a feature from the Beta testers stage on.',
+    );
+    expect(said).not.toContain('<details class="ui-collapsible" open>');
+  });
+
+  it('every registered feature has its row and its own form, a new one too', async () => {
+    const added = {
+      ...FEATURES,
+      'added-later': {
+        name: 'Added later',
+        description: 'A flag another branch adds.',
+        built: true,
+      },
+    };
+    const { get } = await setup({
+      registry: added,
+    });
+    const { text } = await get();
+    expect(text.match(/<summary class="button ghost"/g)).toHaveLength(
+      Object.keys(added).length,
+    );
+    for (const [key, info] of Object.entries(added)) {
+      expect(popup(text, info.name)).toContain(`action="${PAGE}/${key}"`);
+      expect(popup(text, info.name)).toContain(info.description);
+    }
+  });
+});
+
+describe('a refused form opens again with what was typed', () => {
+  const flag = { stage: 'beta', version: 2, changedBy: OTHER } as const;
+  const followed = async (body: Record<string, string>) => {
+    const app = await setup({ flag });
+    const res = await app.post(body);
+    expect(res.status).toBe(303);
+    return { ...app, res, page: await app.get(res.headers.location) };
+  };
+
+  it('a percentage out of range: open, kept, marked, with the message inside', async () => {
+    const { page } = await followed({
+      stage: 'percent',
+      percent: '250',
+      version: '2',
+    });
+    const li = popup(page.text);
+    expect(li).toContain('<details class="ui-modal" data-modal open>');
+    expect(li).toMatch(/<option value="percent" selected>/);
+    expect(li).toMatch(
+      /value="250" aria-invalid="true" aria-describedby="feature-refused" autofocus/,
+    );
+    expect(li).toContain('id="feature-refused"');
+    expect(page.text.match(/id="feature-refused"/g)).toHaveLength(1);
+    expect(squash(page.text)).toContain(
+      FEATURE_RESULT_MESSAGES['percent-invalid'],
+    );
+  });
+
+  it('a percentage without Some members: both kept, the stage takes the focus', async () => {
+    const { page } = await followed({
+      stage: 'leadership',
+      percent: '30',
+      version: '2',
+    });
+    const li = popup(page.text);
+    expect(li).toMatch(/<option value="leadership" selected>/);
+    expect(li).toContain('value="30"');
+    expect(li).toContain(
+      '<select name="stage" aria-describedby="feature-refused" autofocus>',
+    );
+  });
+
+  it('keeps the version it was built on, so a change in between is still caught', async () => {
+    const app = await setup({ flag });
+    const res = await app.post({
+      stage: 'percent',
+      percent: '250',
+      version: '2',
+    });
+    await app.store.set(KEY, { stage: 'off', percent: 0 }, 2, OTHER);
+    const page = await app.get(res.headers.location);
+    expect(popup(page.text)).toContain('name="version" value="2"');
+    const again = await app.post({
+      stage: 'percent',
+      percent: '25',
+      version: '2',
+    });
+    expect(again.status).toBe(409);
+  });
+
+  it('changed by someone else: open with what was picked, on the version now stored', async () => {
+    const app = await setup({ flag });
+    const res = await app.post({
+      stage: 'percent',
+      percent: '40',
+      version: '1',
+    });
+    expect(res.status).toBe(409);
+    const li = popup(res.text);
+    expect(li).toContain('data-modal open');
+    expect(li).toContain('It is now Beta testers.');
+    expect(li).toContain('name="version" value="2"');
+    expect(li).toMatch(/<option value="percent" selected>/);
+    expect(li).toContain('value="40"');
+  });
+
+  it('a success, a role refusal, a viewer without the form or a made-up address opens nothing', async () => {
+    const draft = 'open=test-feature&stage=percent&percent=250&version=2';
+    const leader = await setup({ flag });
+    for (const query of [
+      `result=changed&${draft}`,
+      `result=not-leadership&${draft}`,
+      `result=percent-invalid&open=nope&stage=percent&percent=250&version=2`,
+      `result=percent-invalid&open=test-feature&stage=x&percent=250&version=2`,
+      `result=percent-invalid&open=test-feature&stage=percent&percent=%3Cb%3E&version=2`,
+      `result=percent-invalid&open=test-feature&stage=percent&percent=250&version=x`,
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const { status, text } = await leader.get(`${PAGE}?${query}`);
+      expect(status, query).toBe(200);
+      expect(text, query).not.toContain('data-modal open');
+      expect(text, query).not.toContain('value="250"');
+    }
+    const moderator = await setup({ flag, leader: false });
+    const { text } = await moderator.get(
+      `${PAGE}?result=percent-invalid&${draft}`,
+    );
+    expect(text).not.toContain('<dialog');
+    expect(text).toContain(FEATURE_RESULT_MESSAGES['percent-invalid']);
+  });
+
+  it('text that is no number is not carried in the address', async () => {
+    const { res } = await followed({
+      stage: 'percent',
+      percent: 'abc&open=x',
+      version: '2',
+    });
+    expect(res.headers.location).not.toContain('abc');
+  });
+});
+
+it('the beta list is unfolded after a change to it, or a refused one', async () => {
+  const { get, post } = await setup();
+  for (const memberId of ['4242', 'abc']) {
+    // eslint-disable-next-line no-await-in-loop -- in order
+    const res = await post({ change: 'add', memberId }, TESTERS);
+    // eslint-disable-next-line no-await-in-loop -- in order
+    const { text } = await get(res.headers.location);
+    expect(text).toContain('<details class="ui-collapsible" open>');
+  }
 });
