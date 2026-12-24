@@ -1089,12 +1089,12 @@ background:var(--attn)}
 .evlist{list-style:none;margin:0 0 var(--s3);padding:0}
 .ev{display:flex;gap:var(--s3);padding:var(--s4) 0;border-top:1px solid var(--line)}
 .ev:first-child{border-top:0;padding-top:0}
-.ev-date{flex:none;width:4.75rem;align-self:flex-start;display:grid;text-align:center;border:1px solid var(--line);
-border-radius:var(--radius-ctl);overflow:hidden;background:var(--surface)}
-.ev-date .mo{background:var(--raised);color:var(--muted);font-size:var(--t-sm);font-weight:700;letter-spacing:.1em;
-text-transform:uppercase;padding:2px 0}
-.ev-date .d{font-size:1.625rem;font-weight:700;line-height:1.25}
-.ev-date .t{display:grid;color:var(--muted);font-size:.75rem;line-height:1.3;padding:0 2px 4px;white-space:nowrap}
+/* The event's picture, a .tile-photo (pattern, crop and broken picture are its rules): beside the text, and across the
+   card on a phone. The box has its shape whatever loads, so nothing moves. */
+.ev .ev-cover{flex:none;width:176px;height:99px;border:1px solid var(--line);border-radius:var(--radius-ctl);
+overflow:hidden;padding:0 var(--s2);color:var(--muted);font-size:.75rem;text-align:center}
+.ev img.ev-cover{padding:0}
+.ev-when{margin:0 0 2px;color:var(--muted);font-size:var(--t-sm);font-weight:600}
 .ev-main{flex:1;min-width:0}
 .ev-main h3{margin:0 0 var(--s1);font-size:var(--t-lg)}
 .ev-tags{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);margin:0 0 var(--s2)}
@@ -1108,8 +1108,8 @@ border-radius:var(--radius-pill);background:var(--surface);color:var(--fg);text-
 .wrapped-strip{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:var(--s1) var(--s3);
 margin:0 0 var(--s4);padding:var(--s3) var(--s4);border-radius:var(--radius);
 background:linear-gradient(90deg,var(--accent-soft),var(--raised))}
-@media (max-width:639.98px){.ev-date{width:4rem}.ev-date .d{font-size:1.375rem}
-.ev-date .t{padding:0 0 4px;font-size:.6875rem}
+@media (max-width:639.98px){.ev{flex-direction:column}
+.ev .ev-cover{width:100%;height:auto;aspect-ratio:16/9}
 .card.needs li>.button{flex:1 0 100%;justify-content:center}}
 .request-comments{margin:var(--s5) 0 var(--s4)}
 .request-actions{margin:var(--s5) 0 var(--s4);padding-top:var(--s4);border-top:1px solid var(--line)}

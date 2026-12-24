@@ -62,10 +62,9 @@ import {
   dateLabel,
   dayLabel,
   hostPage,
-  tileDay,
-  tileTime,
   timeLabel,
   unavailable,
+  whenLabel,
 } from './hostPageKit.js';
 import {
   CALENDAR_SCRIPT,
@@ -290,18 +289,11 @@ export function homeBody(
   const items = upcoming.map((event) => {
     const strip = extra.cohost?.strip(event) ?? '';
     const feeLine = extra.feeLine?.(event) ?? '';
-    const tile = tileDay(event.dateTime);
-    const time = tileTime(event.dateTime);
     const sent = announcements?.get(event.id)?.status === 'sent';
     return html`<li class="ev">
-      <div class="ev-date">
-        <span class="mo">${tile.month}</span>
-        <span class="d">${tile.day}</span>
-        <span class="t"
-          ><span>${time.weekday}</span><span>${time.time}</span></span
-        >
-      </div>
+      ${eventCover(event)}
       <div class="ev-main">
+        <p class="ev-when">${whenLabel(event.dateTime)}</p>
         <h3>${eventLink(event)}${excludedBadge(event)}</h3>
         <p class="ev-tags">
           <span class="badge ok">Published</span>
@@ -679,6 +671,47 @@ function eventThumb(e: HostEvent): SafeHtml {
     : html`<span class="ev-thumb ev-thumb-none" aria-hidden="true"></span>`;
 }
 
+/** The event's 80px thumbnail, for the middle of a box with no large photo; '' without one. */
+function smallPhoto(e: HostEvent): SafeHtml | '' {
+  const thumb = meetupPhotoSrc(e.photoUrl);
+  return thumb
+    ? html`<img
+        class="tile-thumb"
+        src="${thumb}"
+        alt=""
+        width="80"
+        height="80"
+        loading="lazy"
+        decoding="async"
+        referrerpolicy="no-referrer"
+      />`
+    : '';
+}
+
+/**
+ * The event's Meetup photo on Home, where a tile's photo rules (below) hold
+ * too: the box has its shape before, without and after the photo, and the
+ * placeholder pattern is behind it. The alt is empty (the name is next to
+ * it). An event with no photo says so in the box: its host can add one.
+ */
+function eventCover(e: HostEvent): SafeHtml {
+  const src = meetupPhotoSrc(e.tilePhotoUrl);
+  return src
+    ? html`<img
+        class="tile-photo ev-cover"
+        src="${src}"
+        alt=""
+        width="600"
+        height="338"
+        loading="lazy"
+        decoding="async"
+        referrerpolicy="no-referrer"
+      />`
+    : html`<span class="tile-photo ev-cover tile-photo-none"
+        >${smallPhoto(e) || 'No picture on Meetup yet'}</span
+      >`;
+}
+
 /**
  * One event as a tile: its photo in a fixed 2:1 box on top, then time,
  * title link and hosts. The width and height attributes give the box its
@@ -692,19 +725,6 @@ function eventThumb(e: HostEvent): SafeHtml {
  */
 function eventTile(e: HostEvent): SafeHtml {
   const src = meetupPhotoSrc(e.tilePhotoUrl);
-  const thumb = meetupPhotoSrc(e.photoUrl);
-  const small = thumb
-    ? html`<img
-        class="tile-thumb"
-        src="${thumb}"
-        alt=""
-        width="80"
-        height="80"
-        loading="lazy"
-        decoding="async"
-        referrerpolicy="no-referrer"
-      />`
-    : '';
   const photo = src
     ? html`<img
         class="tile-photo"
@@ -717,7 +737,7 @@ function eventTile(e: HostEvent): SafeHtml {
         referrerpolicy="no-referrer"
       />`
     : html`<span class="tile-photo tile-photo-none" aria-hidden="true"
-        >${small}</span
+        >${smallPhoto(e)}</span
       >`;
   return html`<li class="cal-tile">
     ${photo}
