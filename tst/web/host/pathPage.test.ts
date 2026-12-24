@@ -300,9 +300,19 @@ describe('the steps', () => {
     expect(home).toMatch(
       /<li aria-current="step">\s*<svg\s+class="dumpling small"/,
     );
-    // The page's stepper marks the step with its filled number instead:
-    // the drawing there has not been drawn for Hai yet.
-    expect(text).not.toContain('class="dumpling small"');
+    // The page's stepper marks the step with its filled number instead.
+    const steps = text.slice(
+      text.indexOf('<ol class="stepper"'),
+      text.indexOf('</ol>', text.indexOf('<ol class="stepper"')),
+    );
+    expect(steps.length).toBeGreaterThan(100);
+    expect(steps).not.toContain('class="dumpling');
+    // On the page the dumpling is by the title, once (Hai's call, D55),
+    // and hidden from screen readers.
+    expect(text.match(/class="dumpling/g)).toHaveLength(1);
+    expect(text).toMatch(
+      /<div class="with-dumpling tight">\s*<svg\s+class="dumpling small"[^>]*aria-hidden="true"[\s\S]*?<\/svg>\s*<h1>Become a host<\/h1>/,
+    );
   });
 });
 
@@ -1823,6 +1833,12 @@ describe('the way to their own event, for someone who is not a host yet', () => 
     const { status, text } = await get('/path');
     expect(status).toBe(200);
     expect(text).not.toContain('/host/create');
+    // Home's card promises no more than the page does.
+    const home = (await get('')).text.replace(/\s+/g, ' ');
+    expect(home).not.toContain('You can plan your own event now');
+    expect(home).not.toContain("You don't have to wait");
+    expect(home).not.toContain('Pick a date');
+    expect(home).not.toContain('/host/create');
   });
 });
 
@@ -1863,6 +1879,12 @@ describe('steps 4 and 5 never promise what the form would refuse', () => {
       expect(page).not.toContain("You don't have to wait");
       expect(page).not.toContain('Pick a date');
       expect(page).not.toContain('/host/create');
+      // Home's card promises no more than the page does.
+      const home = (await get('')).text.replace(/\s+/g, ' ');
+      expect(home).not.toContain('You can plan your own event now');
+      expect(home).not.toContain("You don't have to wait");
+      expect(home).not.toContain('Pick a date');
+      expect(home).not.toContain('/host/create');
     },
   );
 
@@ -1902,6 +1924,78 @@ describe('steps 4 and 5 never promise what the form would refuse', () => {
     expect(quiz).toContain('Not available');
     expect(request).not.toContain('Open');
     expect(squashed(text)).not.toContain('You can plan your own event now');
+    // The quiz could not be read, not failed: step 5 does not say it is owed.
+    expect(request).toContain("We can't check this right now.");
+    expect(request).not.toContain('Finish the steps');
+    // Home's card promises no more than the page does.
+    const home = (await get('')).text.replace(/\s+/g, ' ');
+    expect(home).not.toContain('You can plan your own event now');
+    expect(home).not.toContain("You don't have to wait");
+    expect(home).not.toContain('Pick a date');
+    expect(home).not.toContain('/host/create');
+  });
+
+  it('Home says a member who may plan does not have to wait, and nobody else', async () => {
+    const waiting = async () => ({ step: 'waiting' as const });
+    const may = await setup({ attended: 3, passed: true, feedback: waiting });
+    const card = squashed((await may.get('')).text);
+    expect(card).toContain("You don't have to wait.");
+    expect(card).toContain('You can plan your own event now.');
+    expect(card).toContain('/host/create');
+    const owes = await setup({ attended: 2, passed: true, feedback: waiting });
+    const not = squashed((await owes.get('')).text);
+    expect(not).not.toContain('You can plan your own event now');
+    expect(not).not.toContain('/host/create');
+  });
+
+  it.each([
+    [
+      'the quiz cannot be read',
+      { attended: 3, passed: down, step: 'done' as const },
+    ],
+    [
+      'the events cannot be read',
+      { attended: down, passed: true, step: 'passed' as const },
+    ],
+  ])('step 5 says it cannot check when %s', async (_what, o) => {
+    const { get } = await setup({
+      attended: o.attended,
+      passed: o.passed,
+      feedback: async () => ({ step: o.step }),
+    });
+    const request = steps((await get('/path')).text)[4];
+    expect(request).toContain('Later');
+    expect(request).toContain("We can't check this right now.");
+    expect(request).not.toContain('Finish the steps');
+    expect(request).not.toContain('after you co-host');
+  });
+
+  it("step 5 says it cannot check when the host's answer cannot be read", async () => {
+    const { get } = await setup({ attended: 3, passed: true, feedback: down });
+    const request = steps((await get('/path')).text)[4];
+    expect(request).toContain("We can't check this right now.");
+    expect(request).not.toContain('after you co-host');
+  });
+
+  it('step 3 gives the quiz as its reason only when the quiz is what it waits for', async () => {
+    const cohost = async (o: Parameters<typeof setup>[0]) =>
+      steps((await (await setup(o)).get('/path')).text)[2];
+    // Quiz owed.
+    expect(await cohost({ attended: 3, passed: false })).toContain(
+      'Opens after you pass the quiz.',
+    );
+    // Quiz passed, attendance owed: step 2 says Done, so not the quiz.
+    const owes = await cohost({ attended: 1, passed: true });
+    expect(owes).toContain('Finish the steps before this one first.');
+    expect(owes).not.toContain('pass the quiz');
+    // Quiz unread: not said to be owed.
+    const unread = await cohost({ attended: 3, passed: down });
+    expect(unread).toContain("We can't check this right now.");
+    expect(unread).not.toContain('pass the quiz');
+    // Quiz passed, attendance unread.
+    const noCount = await cohost({ attended: down, passed: true });
+    expect(noCount).toContain("We can't check this right now.");
+    expect(noCount).not.toContain('Finish the steps');
   });
 
   it('a host keeps every promise as before', async () => {

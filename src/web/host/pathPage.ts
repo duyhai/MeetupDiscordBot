@@ -422,6 +422,41 @@ function feedbackNote(step: PathStep, status: PathStatus): SafeHtml | '' {
   return '';
 }
 
+// Fixed text, so the apostrophe stays one.
+const CANT_CHECK = html`We can't check this right now.`;
+const FINISH_FIRST = html`Finish the steps before this one first.`;
+
+/** Step 1 or 2 is known to be owed: not merely unread. */
+const owesEarlier = ({ attended, quizPassed }: PathStatus) =>
+  (attended !== undefined && attended < EVENTS_NEEDED) || quizPassed === false;
+
+/**
+ * Why step 3 is not open yet. Only what was read is given as the reason: a
+ * quiz that is passed is not what it waits for, and one that could not be
+ * read is not said to be owed.
+ */
+function cohostLater(status: PathStatus): SafeHtml {
+  if (status.quizPassed === false) {
+    return html`Opens after you pass the quiz.`;
+  }
+  return status.quizPassed && owesEarlier(status) ? FINISH_FIRST : CANT_CHECK;
+}
+
+/**
+ * Why step 5 is not open yet. Someone who co-hosted but still owes an
+ * earlier step is not told to co-host; a step that could not be read is not
+ * said to be owed (the form answers 503 then).
+ */
+function requestLater(status: PathStatus): SafeHtml {
+  if (status.feedback === undefined) {
+    return CANT_CHECK;
+  }
+  if (!asked(status)) {
+    return html`Opens after you co-host an event.`;
+  }
+  return owesEarlier(status) ? FINISH_FIRST : CANT_CHECK;
+}
+
 /** A host was asked about them (and that could be read). */
 function asked(status: PathStatus): boolean {
   const feedback = status.feedback?.step;
@@ -583,7 +618,7 @@ function stepDetail(
     }
     const { open, cohosting = [] } = cohost;
     if (state === 'later') {
-      return html`<p>Opens after you pass the quiz.</p>
+      return html`<p>${cohostLater(status)}</p>
         ${cohostLines(cohost)}`;
     }
     return html`${cohostingLines(cohosting)}
@@ -600,7 +635,7 @@ function stepDetail(
   }
   if (step === 'feedback') {
     if (state === 'unknown') {
-      return html`<p>We can't check this right now.</p>`;
+      return html`<p>${CANT_CHECK}</p>`;
     }
     if (state === 'done') {
       return html`<p>Your host has answered.</p>
@@ -624,10 +659,7 @@ function stepDetail(
       ${whoSees(status)}`;
   }
   if (state === 'later') {
-    // Someone who co-hosted but still owes an earlier step is not told to co-host.
-    return asked(status)
-      ? html`<p>Finish the steps before this one first.</p>`
-      : html`<p>Opens after you co-host an event.</p>`;
+    return html`<p>${requestLater(status)}</p>`;
   }
   return html`<p>
       ${status.feedback?.step === 'done' ? 'Your host has answered. ' : ''}Pick
@@ -801,8 +833,12 @@ function pathBody(
   cohost: CohostStep,
   notes: PathNote[] | undefined,
 ): SafeHtml {
+  // The dumpling sits by the title, not in the steps (Hai's call, D55).
   return html`<div class="card">
-      <h1>Become a host</h1>
+      <div class="with-dumpling tight">
+        ${dumpling('point', 44)}
+        <h1>Become a host</h1>
+      </div>
       <p>
         ${
           status.isHost && !asked(status)
