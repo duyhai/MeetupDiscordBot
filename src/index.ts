@@ -29,8 +29,9 @@ import {
   productionAnnounceTickDeps,
   productionFeedbackTickDeps,
 } from './web/host/hostServices.js';
+import { productionDailyPostDeps } from './web/host/dailyPostDeps.js';
 import { setDashboardClient } from './web/dashboardDeps.js';
-import { productionDailyPostDeps, setHostClient } from './web/host/hostDeps.js';
+import { setHostClient } from './web/host/hostDeps.js';
 
 const logger = new Logger({ name: 'MeetupBot' });
 
@@ -82,6 +83,9 @@ client.once('clientReady', async () => {
   startFeedbackScheduler(client, () =>
     productionFeedbackTickDeps(() => client),
   );
+  startDailyPost(client, cohostFinderChannelId(process.env), (channelId) =>
+    productionDailyPostDeps(() => client, channelId),
+  );
   startWrappedBackfillScheduler(client, () =>
     productionBackfillDeps(() => client),
   );
@@ -94,13 +98,6 @@ client.once('clientReady', async () => {
   setOAuthAlertClient(client);
   setDashboardClient(client);
   setHostClient(client);
-
-  // After setHostClient: it posts on that client.
-  startDailyPost(
-    client,
-    cohostFinderChannelId(process.env),
-    productionDailyPostDeps,
-  );
 
   logger.info('Bot started');
 });

@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { Client, MessageFlags, PermissionFlagsBits } from 'discord.js';
+import { Client } from 'discord.js';
 import express from 'express';
 import { Logger } from 'tslog';
 import {
@@ -52,7 +52,6 @@ import { registerHostPages } from './hostPages.js';
 import { AttendeeAdmission, createHostRouter } from './hostRouter.js';
 import { registerCreatePages } from './createPage.js';
 import {
-  COHOST_PAGE,
   PATH_PAGE,
   FirstRequestDeps,
   PathPageDeps,
@@ -89,10 +88,6 @@ import {
   volunteerFacts,
 } from '../../lib/hostingPath/cohostFacts.js';
 import { tellCohosts } from '../../lib/hostingPath/cohostMessages.js';
-import { isForEveryone } from '../../lib/features/flags.js';
-import type { DailyPostDeps } from '../../lib/hostingPath/dailyPost.js';
-import { PostgresFeatureFlagRepository } from '../../lib/repositories/postgresFeatureFlagRepository.js';
-import { openAmong } from './cohostList.js';
 import { PostgresBanRepository } from '../../lib/repositories/postgresBanRepository.js';
 import { PostgresCohostRepository } from '../../lib/repositories/postgresCohostRepository.js';
 import { PostgresSuspensionRepository } from '../../lib/repositories/postgresSuspensionRepository.js';
@@ -271,64 +266,6 @@ const requestUrl = (id: string) =>
   `${dashboardOrigin()}${requestLink(id).href}`;
 
 /** Co-hosting's production wiring. `events` is Home's: one shared 5-minute cache. */
-/**
- * The daily co-host post's production deps. The stored stage decides, not
- * one person's answer: it runs at Everyone only. An unreadable flag rejects,
- * so nothing is posted and the failures are alerted.
- */
-export function productionDailyPostDeps(channelId: string): DailyPostDeps {
-  const now = () => new Date();
-  const upcoming = organizerGroupEvents(() => discordClient);
-  const store = () => PostgresCohostRepository.instance();
-  return {
-    now,
-    cache: () => ApplicationCache(),
-    active: async () =>
-      isForEveryone(
-        'hosting-path',
-        await (
-          await PostgresFeatureFlagRepository.instance()
-        ).get('hosting-path'),
-      ),
-    store,
-    openAmong: async (eventIds) => {
-      const events = await upcoming({ status: ['ACTIVE'] });
-      const open = await openAmong(
-        { store, now },
-        events.filter((e) => eventIds.includes(e.id)),
-      );
-      return open.map(({ event }) => event);
-    },
-    channel: async () => {
-      const client = discordClient;
-      if (!client?.user) {
-        throw new Error('Discord client is not ready');
-      }
-      const channel = await client.channels.fetch(channelId);
-      if (
-        !channel?.isSendable() ||
-        ('permissionsFor' in channel &&
-          !channel
-            .permissionsFor(client.user)
-            ?.has([
-              PermissionFlagsBits.ViewChannel,
-              PermissionFlagsBits.SendMessages,
-            ]))
-      ) {
-        throw new Error('The co-host channel cannot be posted in');
-      }
-      return (content) =>
-        channel.send({
-          content,
-          allowedMentions: { parse: [] },
-          flags: [MessageFlags.SuppressEmbeds],
-        });
-    },
-    alert: alertVia(() => discordClient),
-    link: `${dashboardOrigin()}${COHOST_PAGE}`,
-  };
-}
-
 /**
  * The feedback question's deps. It is live wherever the flag is not Off:
  * someone asked answers even when the flag leaves them out. A note for the

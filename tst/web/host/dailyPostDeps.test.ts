@@ -8,10 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FLAG_STAGES, FlagStage } from '../../../src/lib/features/flags.js';
 import { PostgresCohostRepository } from '../../../src/lib/repositories/postgresCohostRepository.js';
 import { PostgresFeatureFlagRepository } from '../../../src/lib/repositories/postgresFeatureFlagRepository.js';
-import {
-  productionDailyPostDeps,
-  setHostClient,
-} from '../../../src/web/host/hostDeps.js';
+import { productionDailyPostDeps } from '../../../src/web/host/dailyPostDeps.js';
 
 const organizer = vi.hoisted(() => ({ getGroupEvents: vi.fn() }));
 vi.mock(
@@ -27,9 +24,12 @@ vi.mock(
 
 const CHANNEL = '1'.repeat(19);
 
+let client: Client | undefined;
+const production = () => productionDailyPostDeps(() => client, CHANNEL);
+
 afterEach(() => {
   vi.restoreAllMocks();
-  setHostClient(undefined);
+  client = undefined;
 });
 
 describe('productionDailyPostDeps', () => {
@@ -45,7 +45,7 @@ describe('productionDailyPostDeps', () => {
     vi.spyOn(PostgresFeatureFlagRepository, 'instance').mockResolvedValue({
       get,
     } as never);
-    expect(await productionDailyPostDeps(CHANNEL).active()).toBe(runs);
+    expect(await production().active()).toBe(runs);
     expect(get).toHaveBeenCalledWith('hosting-path');
   });
 
@@ -57,9 +57,7 @@ describe('productionDailyPostDeps', () => {
     vi.spyOn(PostgresFeatureFlagRepository, 'instance').mockRejectedValue(
       new Error('db down'),
     );
-    await expect(productionDailyPostDeps(CHANNEL).active()).rejects.toThrow(
-      'db down',
-    );
+    await expect(production().active()).rejects.toThrow('db down');
   });
 
   function connect(sendable: boolean, allowed: boolean) {
@@ -69,17 +67,17 @@ describe('productionDailyPostDeps', () => {
       permissionsFor: () => ({ has: () => allowed }),
       send,
     }));
-    setHostClient({
+    client = {
       user: { id: '1' },
       channels: { fetch },
-    } as unknown as Client);
+    } as unknown as Client;
     return { send, fetch };
   }
 
   it('posts in the channel it is given, pinging nobody', async () => {
     const { send, fetch } = connect(true, true);
     await (
-      await productionDailyPostDeps(CHANNEL).channel()
+      await production().channel()
     )('hello');
     expect(fetch).toHaveBeenCalledWith(CHANNEL);
     expect(send.mock.calls).toEqual([
@@ -94,7 +92,7 @@ describe('productionDailyPostDeps', () => {
   });
 
   it('says no before anything is claimed when the bot is offline or may not write there', async () => {
-    const channel = () => productionDailyPostDeps(CHANNEL).channel();
+    const channel = () => production().channel();
     await expect(channel()).rejects.toThrow('not ready');
     connect(false, true);
     await expect(channel()).rejects.toThrow('cannot be posted in');
@@ -130,18 +128,11 @@ describe('productionDailyPostDeps', () => {
       forEvents: async () => [],
     } as never);
     // 3 is too soon to volunteer for; 4 was not asked about; 5 is gone.
-    const open = await productionDailyPostDeps(CHANNEL).openAmong([
-      '1',
-      '2',
-      '3',
-      '5',
-    ]);
+    const open = await production().openAmong(['1', '2', '3', '5']);
     expect(open.map((e) => e.id)).toEqual(['2', '1']);
   });
 
   it('links to the co-host page', () => {
-    expect(productionDailyPostDeps(CHANNEL).link).toMatch(
-      /^https?:\/\/[^/]+\/host\/path\/cohost$/,
-    );
+    expect(production().link).toMatch(/^https?:\/\/[^/]+\/host\/path\/cohost$/);
   });
 });
