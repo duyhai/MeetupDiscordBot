@@ -30,7 +30,7 @@ import { dashboardPage, load, notFound, pacificDate } from '../pageKit.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
 import { loadStaffNames, staffLink } from '../staffNames.js';
 import { collapsible } from '../ui/collapsible.js';
-import { formModal } from '../ui/formModal.js';
+import { formModal } from '../ui/modal.js';
 import {
   LeadershipAnswer,
   WORKSPACE_REFUSAL_POST_WINDOW_MS,
@@ -161,53 +161,15 @@ interface Draft {
 
 /** The refusals of what was typed: only these open a pop-up again. */
 type RetryCode = 'percent-invalid' | 'percent-needs-stage';
-const isRetryCode = (code: unknown): code is RetryCode =>
-  code === 'percent-invalid' || code === 'percent-needs-stage';
 
-/** What a number field can hold; anything else is not carried back. */
-const TYPED_PERCENT = /^[0-9.eE+-]{0,20}$/;
-function typedPercent(text: string): string {
-  return TYPED_PERCENT.test(text) ? text : '';
-}
-
-/** `?open=testers`: the beta list is unfolded after a change to it. */
-const OPEN_TESTERS = 'testers';
-
-function draftQuery(draft: Draft): string {
-  return new URLSearchParams({
-    open: draft.key,
-    stage: draft.stage,
-    percent: typedPercent(draft.percent),
-    version: String(draft.version ?? 0),
-  }).toString();
-}
-
-/** The draft in the page's own address, or undefined if any part is not one the page writes. */
-function parseDraft(
-  query: Record<string, unknown>,
-  keys: readonly FeatureKey[],
-): Draft | undefined {
-  const { result, open, stage, percent, version } = query;
-  const key = keys.find((k) => k === open);
-  if (
-    !isRetryCode(result) ||
-    key === undefined ||
-    !isStage(stage) ||
-    typeof percent !== 'string' ||
-    !TYPED_PERCENT.test(percent) ||
-    typeof version !== 'string' ||
-    !SEEN_VERSION.test(version)
-  ) {
-    return undefined;
-  }
-  return {
-    key,
-    stage,
-    percent,
-    version: Number(version),
-    badPercent: result === 'percent-invalid',
-  };
-}
+/** The answers about the beta list: its fold is open under them. */
+const TESTER_CODES: ReadonlySet<unknown> = new Set<FeatureResultCode>([
+  'tester-added',
+  'tester-removed',
+  'already-tester',
+  'not-tester',
+  'member-id-invalid',
+]);
 
 /** One form field as a string; a missing or repeated field is undefined. */
 function field(body: unknown, name: string): string | undefined {
@@ -226,7 +188,11 @@ function stageOptions(selected: FlagStage): SafeHtml[] {
   });
 }
 
-/** The fields of one feature's form: what is stored, or what was refused. */
+/**
+ * The fields of one feature's form: what is stored, or with `draft` what was
+ * refused. The version is in here too: a form set back to what is stored is
+ * built on the stored version.
+ */
 function stageFields(flag: StoredFlag, draft: Draft | undefined): SafeHtml {
   const options = stageOptions(draft?.stage ?? flag.stage);
   const stored = flag.stage === 'percent' ? String(flag.percent) : '';
@@ -260,7 +226,10 @@ function stageFields(flag: StoredFlag, draft: Draft | undefined): SafeHtml {
         step="1"
         value="${percent}"
       />`;
-  return html`<label class="field">Who sees it ${stageSelect}</label>
+  // prettier-ignore
+  const version = html`<input type="hidden" name="version" value="${draft?.version ?? flag.version}" />`;
+  return html`${version}
+    <label class="field">Who sees it ${stageSelect}</label>
     <label class="field"
       >Percentage of members (only for Some members, 1 to 99)
       ${percentInput}</label
@@ -278,20 +247,21 @@ function editPopup(
   draft: Draft | undefined,
   notice: SafeHtml | '',
 ): SafeHtml {
-  const version = draft?.version ?? flag.version;
-  const fields = info.built
-    ? stageFields(flag, draft)
-    : html`<input type="hidden" name="stage" value="off" />
+  const stored = info.built
+    ? stageFields(flag, undefined)
+    : html`<input type="hidden" name="version" value="${flag.version}" />
+        <input type="hidden" name="stage" value="off" />
         <p>${NOT_BUILT}</p>`;
   return formModal({
     trigger: { label: 'Edit', name: `Edit ${info.name}` },
     title: `${info.name}: who sees it`,
     action: localUrl(flagPath(flag.key)),
     submitLabel: info.built ? 'Save' : 'Set to Off',
-    open: draft !== undefined,
-    fields: html`<input type="hidden" name="_csrf" value="${csrf}" />
-      <input type="hidden" name="version" value="${version}" />
-      ${notice} ${fields}`,
+    csrf,
+    fields: stored,
+    refused:
+      draft &&
+      html`${notice} ${info.built ? stageFields(flag, draft) : stored}`,
   });
 }
 
@@ -454,9 +424,9 @@ export function registerFeatureRoutes(
     () => deps.now().getTime(),
   );
 
-  /** Back to the page. `extra` is one of its own queries: a draft, or the beta list open. */
-  const back = (res: Response, code: FeatureResultCode, extra = '') =>
-    res.redirect(303, `${PAGE_PATH}?result=${code}${extra && `&${extra}`}`);
+  /** Back to the page, which says the result. Nothing typed is ever in the address. */
+  const back = (res: Response, code: FeatureResultCode) =>
+    res.redirect(303, `${PAGE_PATH}?result=${code}`);
 
   /**
    * One activity log post for a change that is saved. Called as soon as the
@@ -470,7 +440,11 @@ export function registerFeatureRoutes(
       .catch(() => undefined);
   }
 
-  /** The whole page from what is stored now (never the service's kept flags). */
+  /**
+   * The whole page from what is stored now (never the service's kept flags).
+   * As the answer to a POST (`status` set) it gives the browser the page's
+   * own address, so a reload or Back reads the page and sends nothing.
+   */
   async function featuresPage(
     res: Response,
     leadership: LeadershipAnswer,
@@ -530,7 +504,8 @@ export function registerFeatureRoutes(
     dashboardPage(res, {
       title: 'Features',
       status,
-      body: html`<div class="card">
+      ...(status !== undefined && { address: localUrl(PAGE_PATH) }),
+      body: html`<div class="card paper-open">
           <h1>Features</h1>
           <p class="muted">
             Show a new feature to a few people first, then to more.
@@ -558,7 +533,7 @@ export function registerFeatureRoutes(
             </p>`,
           })}
         </div>
-        <div class="card">
+        <div class="card paper-open">
           ${collapsible({
             summary: 'Beta testers',
             meta: `${testers.length} ${people}, one list for every feature`,
@@ -648,11 +623,9 @@ export function registerFeatureRoutes(
     await featuresPage(
       res,
       await leadershipOf(deps.isLeadership, session.userId),
-      () => ({
-        notice: resultNotice(req.query.result),
-        draft: parseDraft(req.query, featureKeys),
-      }),
-      req.query.open === OPEN_TESTERS,
+      // The address says which result line to show, and nothing about a form.
+      () => ({ notice: resultNotice(req.query.result) }),
+      TESTER_CODES.has(req.query.result),
     );
   }) as RequestHandler);
 
@@ -662,16 +635,14 @@ export function registerFeatureRoutes(
       return;
     }
     const { session } = dashboardLocals(res);
-    const toList = (code: FeatureResultCode) =>
-      back(res, code, `open=${OPEN_TESTERS}`);
     const change = field(req.body, 'change');
     if (change !== 'add' && change !== 'remove') {
-      toList('invalid');
+      back(res, 'invalid');
       return;
     }
     const memberId = parseMeetupMemberId(field(req.body, 'memberId') ?? '');
     if (memberId === undefined || !MEETUP_ID.test(memberId)) {
-      toList('member-id-invalid');
+      back(res, 'member-id-invalid');
       return;
     }
     let changed: boolean;
@@ -699,13 +670,13 @@ export function registerFeatureRoutes(
         `Beta tester change failed: ${error instanceof Error ? error.name : 'Error'}`,
       );
       deps.features.forget();
-      toList('error');
+      back(res, 'error');
       return;
     }
     if (change === 'add') {
-      toList(changed ? 'tester-added' : 'already-tester');
+      back(res, changed ? 'tester-added' : 'already-tester');
     } else {
-      toList(changed ? 'tester-removed' : 'not-tester');
+      back(res, changed ? 'tester-removed' : 'not-tester');
     }
   }) as RequestHandler);
 
@@ -737,21 +708,25 @@ export function registerFeatureRoutes(
     const percentText = (field(req.body, 'percent') ?? '').trim();
     const flagKey: FeatureKey = key;
     const seenVersion = Number(versionText);
-    /** Refuses what was typed, and opens its pop-up again as it was sent. */
+    /**
+     * Refuses what was typed with the page itself, that pop-up open with it.
+     * It is built on the version they saw, so a change made in between is
+     * still caught by the next Save.
+     */
     const retry = (code: RetryCode) =>
-      back(
-        res,
-        code,
-        draftQuery({
+      featuresPage(res, 'leader', () => ({
+        status: 422,
+        notice: resultNotice(code),
+        draft: {
           key: flagKey,
           stage,
           percent: percentText,
           version: seenVersion,
           badPercent: code === 'percent-invalid',
-        }),
-      );
+        },
+      }));
     if (stage === 'percent' && !PERCENT.test(percentText)) {
-      retry('percent-invalid');
+      await retry('percent-invalid');
       return;
     }
     // Kept only where it is used, so a stage never carries an old percentage.
@@ -828,8 +803,8 @@ export function registerFeatureRoutes(
       await stale(res, key, next);
       return;
     }
-    if (isRetryCode(result.code)) {
-      retry(result.code);
+    if (result.code === 'percent-needs-stage') {
+      await retry(result.code);
       return;
     }
     back(res, result.code);

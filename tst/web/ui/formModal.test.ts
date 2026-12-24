@@ -1,17 +1,18 @@
 import { describe, expect, it } from 'vitest';
 
 import { html, localUrl } from '../../../src/web/html.js';
-import { formModal } from '../../../src/web/ui/formModal.js';
+import { formModal } from '../../../src/web/ui/modal.js';
 
 const HOSTILE = '<script>alert(1)</script>"';
-const make = (open?: boolean, text = 'Sample') =>
+const make = (refused?: string, text = 'Sample') =>
   formModal({
     trigger: { label: 'Edit', name: `Edit ${text}` },
     title: text,
     action: localUrl('/dashboard/features/x'),
     fields: html`<input type="hidden" name="a" value="1" />`,
     submitLabel: 'Save',
-    open,
+    csrf: 'token',
+    ...(refused && { refused: html`<input name="a" value="${refused}" />` }),
   }).value.replace(/\s+/g, ' ');
 
 describe('formModal', () => {
@@ -27,12 +28,21 @@ describe('formModal', () => {
     );
   });
 
-  it('starts open only when asked', () => {
-    expect(make(false)).not.toContain('data-modal open');
-    expect(make(true)).toContain('<details class="ui-modal" data-modal open>');
+  it('Edit always starts from the stored values', () => {
+    expect(make()).toContain(' data-modal-reset ');
+    expect(make()).not.toMatch(/data-modal open|<template/);
+  });
+
+  it('refused: starts open with what was sent, the stored fields in a template', () => {
+    const out = make('typed');
+    expect(out).toContain('<details class="ui-modal" data-modal open>');
+    expect(out).toContain(
+      '<input name="a" value="typed" /><template data-modal-stored><input type="hidden" name="a" value="1" /></template>',
+    );
+    expect(out.match(/name="_csrf"/g)).toHaveLength(1);
   });
 
   it('escapes the name and the title', () => {
-    expect(make(false, HOSTILE)).not.toContain('<script>');
+    expect(make(HOSTILE, HOSTILE)).not.toContain('<script>');
   });
 });

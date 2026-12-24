@@ -6,6 +6,7 @@ import {
   StoredFlag,
 } from '../../../src/lib/repositories/postgresFeatureFlagRepository.js';
 import { registerAllProtectedRoutes } from '../../../src/web/routes/dashboardPages.js';
+import { PAGE_ADDRESS_SCRIPT } from '../../../src/web/pageKit.js';
 import { FEATURE_RESULT_MESSAGES } from '../../../src/web/routes/features.js';
 import {
   ORIGIN,
@@ -93,6 +94,18 @@ async function setup(
 const squash = (text: string) => text.replace(/\s+/g, ' ');
 const resultOf = (res: { headers: Record<string, unknown> }) =>
   new URL(String(res.headers.location), 'http://x').searchParams.get('result');
+
+/** Refused with the page itself: 422, one message, and no address to follow. */
+const expectRefused = (
+  res: { status: number; text: string; headers: Record<string, unknown> },
+  code: keyof typeof FEATURE_RESULT_MESSAGES,
+) => {
+  expect(res.status).toBe(422);
+  expect(res.headers.location).toBeUndefined();
+  expect(squash(res.text)).toContain(
+    `id="feature-refused">${FEATURE_RESULT_MESSAGES[code]}</p>`,
+  );
+};
 
 describe('Features page', () => {
   it('shows each feature with its stage', async () => {
@@ -264,7 +277,7 @@ describe('changing a stage', () => {
     for (const percent of ['', '0', '100', '-5', '2.5', 'abc', '1e1']) {
       // eslint-disable-next-line no-await-in-loop -- in order
       const res = await post({ stage: 'percent', percent, version: '0' });
-      expect(resultOf(res), percent).toBe('percent-invalid');
+      expectRefused(res, 'percent-invalid');
     }
     expect(store.set).not.toHaveBeenCalled();
   });
@@ -419,7 +432,7 @@ describe('a typed percentage without Some members', () => {
         flag: { stage: 'beta', version: 2, changedBy: OTHER },
       });
       const res = await post({ stage, percent: '25', version: '2' });
-      expect(resultOf(res)).toBe('percent-needs-stage');
+      expectRefused(res, 'percent-needs-stage');
       expect(store.set).not.toHaveBeenCalled();
       expect(audit).not.toHaveBeenCalled();
       expect(FEATURE_RESULT_MESSAGES['percent-needs-stage']).toContain(
@@ -450,11 +463,10 @@ describe('a typed percentage without Some members', () => {
     expect(ask.text).toContain('Show Test feature to everyone?');
     // Typed over: that is a percentage they meant to use.
     const typed = await setup({ flag });
-    expect(
-      resultOf(
-        await typed.post({ stage: 'leadership', percent: '40', version: '3' }),
-      ),
-    ).toBe('percent-needs-stage');
+    expectRefused(
+      await typed.post({ stage: 'leadership', percent: '40', version: '3' }),
+      'percent-needs-stage',
+    );
   });
 });
 
@@ -753,122 +765,141 @@ describe('one row each, with the form in a pop-up', () => {
 
 describe('a refused form opens again with what was typed', () => {
   const flag = { stage: 'beta', version: 2, changedBy: OTHER } as const;
-  const followed = async (body: Record<string, string>) => {
-    const app = await setup({ flag });
-    const res = await app.post(body);
-    expect(res.status).toBe(303);
-    return { ...app, res, page: await app.get(res.headers.location) };
+  const BAD = { stage: 'percent', percent: '250', version: '2' };
+  /** The pop-up's fields as they show, and the stored ones that wait in it. */
+  const formOf = (text: string) => {
+    const li = popup(text);
+    const stored =
+      /<template data-modal-stored>(.*?)<\/template>/.exec(li)?.[1] ?? '';
+    return { li, shown: li.replace(stored, ''), stored };
   };
 
   it('a percentage out of range: open, kept, marked, with the message inside', async () => {
-    const { page } = await followed({
-      stage: 'percent',
-      percent: '250',
-      version: '2',
-    });
-    const li = popup(page.text);
-    expect(li).toContain('<details class="ui-modal" data-modal open>');
-    expect(li).toMatch(/<option value="percent" selected>/);
-    expect(li).toMatch(
+    const { post } = await setup({ flag });
+    const res = await post(BAD);
+    expectRefused(res, 'percent-invalid');
+    const { shown } = formOf(res.text);
+    expect(shown).toContain('<details class="ui-modal" data-modal open>');
+    expect(shown).toMatch(/<option value="percent" selected>/);
+    expect(shown).toMatch(
       /value="250" aria-invalid="true" aria-describedby="feature-refused" autofocus/,
     );
-    expect(li).toContain('id="feature-refused"');
-    expect(page.text.match(/id="feature-refused"/g)).toHaveLength(1);
-    expect(squash(page.text)).toContain(
-      FEATURE_RESULT_MESSAGES['percent-invalid'],
-    );
+    expect(shown).toContain('id="feature-refused"');
+    expect(res.text.match(/id="feature-refused"/g)).toHaveLength(1);
+    expect(res.text.match(/data-modal open/g)).toHaveLength(1);
   });
 
   it('a percentage without Some members: both kept, the stage takes the focus', async () => {
-    const { page } = await followed({
-      stage: 'leadership',
-      percent: '30',
-      version: '2',
-    });
-    const li = popup(page.text);
-    expect(li).toMatch(/<option value="leadership" selected>/);
-    expect(li).toContain('value="30"');
-    expect(li).toContain(
+    const { post } = await setup({ flag });
+    const { shown } = formOf(
+      (await post({ stage: 'leadership', percent: '30', version: '2' })).text,
+    );
+    expect(shown).toMatch(/<option value="leadership" selected>/);
+    expect(shown).toContain('value="30"');
+    expect(shown).toContain(
       '<select name="stage" aria-describedby="feature-refused" autofocus>',
     );
   });
 
+  it('the stored values wait beside the refused ones, for the next Edit', async () => {
+    const { post } = await setup({ flag });
+    const { stored } = formOf((await post(BAD)).text);
+    expect(stored).toMatch(/<option value="beta" selected>/);
+    expect(stored).toContain('name="version" value="2"');
+    expect(stored).toContain('step="1" value=""');
+    expect(stored).not.toMatch(/250|autofocus|aria-invalid|feature-refused/);
+  });
+
   it('keeps the version it was built on, so a change in between is still caught', async () => {
-    const app = await setup({ flag });
-    const res = await app.post({
-      stage: 'percent',
-      percent: '250',
-      version: '2',
-    });
-    await app.store.set(KEY, { stage: 'off', percent: 0 }, 2, OTHER);
-    const page = await app.get(res.headers.location);
-    expect(popup(page.text)).toContain('name="version" value="2"');
-    const again = await app.post({
-      stage: 'percent',
-      percent: '25',
-      version: '2',
-    });
-    expect(again.status).toBe(409);
+    const { post, store } = await setup({ flag });
+    await store.set(KEY, { stage: 'off', percent: 0 }, 2, OTHER);
+    const { shown, stored } = formOf((await post(BAD)).text);
+    expect(shown).toContain('name="version" value="2"');
+    expect(stored).toContain('name="version" value="3"');
+    expect((await post({ ...BAD, percent: '25' })).status).toBe(409);
   });
 
   it('changed by someone else: open with what was picked, on the version now stored', async () => {
-    const app = await setup({ flag });
-    const res = await app.post({
-      stage: 'percent',
-      percent: '40',
-      version: '1',
-    });
+    const { post } = await setup({ flag });
+    const res = await post({ stage: 'percent', percent: '40', version: '1' });
     expect(res.status).toBe(409);
-    const li = popup(res.text);
-    expect(li).toContain('data-modal open');
-    expect(li).toContain('It is now Beta testers.');
-    expect(li).toContain('name="version" value="2"');
-    expect(li).toMatch(/<option value="percent" selected>/);
-    expect(li).toContain('value="40"');
+    const { shown, stored } = formOf(res.text);
+    expect(shown).toContain('data-modal open');
+    expect(shown).toContain('It is now Beta testers.');
+    expect(shown).toContain('name="version" value="2"');
+    expect(shown).toMatch(/<option value="percent" selected>/);
+    expect(shown).toContain('value="40"');
+    expect(stored).toMatch(/<option value="beta" selected>/);
   });
 
-  it('a success, a role refusal, a viewer without the form or a made-up address opens nothing', async () => {
-    const draft = 'open=test-feature&stage=percent&percent=250&version=2';
-    const leader = await setup({ flag });
-    for (const query of [
-      `result=changed&${draft}`,
-      `result=not-leadership&${draft}`,
-      `result=percent-invalid&open=nope&stage=percent&percent=250&version=2`,
-      `result=percent-invalid&open=test-feature&stage=x&percent=250&version=2`,
-      `result=percent-invalid&open=test-feature&stage=percent&percent=%3Cb%3E&version=2`,
-      `result=percent-invalid&open=test-feature&stage=percent&percent=250&version=x`,
-    ]) {
+  it('typed text is escaped', async () => {
+    const { post } = await setup({ flag });
+    const { text } = await post({ ...BAD, percent: '"><b>x' });
+    expect(text).not.toContain('<b>x');
+    expect(formOf(text).shown).toContain('value="&quot;&gt;&lt;b&gt;x"');
+  });
+
+  it('a reload or Back after a refusal reads the page: its address is the page, with nothing typed', async () => {
+    const { post, get } = await setup({ flag });
+    const { text: plain } = await get();
+    expect(plain).not.toContain('data-address');
+    for (const body of [BAD, { ...BAD, percent: '40', version: '1' }]) {
       // eslint-disable-next-line no-await-in-loop -- in order
-      const { status, text } = await leader.get(`${PAGE}?${query}`);
-      expect(status, query).toBe(200);
-      expect(text, query).not.toContain('data-modal open');
-      expect(text, query).not.toContain('value="250"');
+      const { text } = await post(body);
+      expect(text).toContain(
+        ` data-address="${PAGE}">${PAGE_ADDRESS_SCRIPT.value}</script>`,
+      );
     }
-    const moderator = await setup({ flag, leader: false });
-    const { text } = await moderator.get(
-      `${PAGE}?result=percent-invalid&${draft}`,
-    );
-    expect(text).not.toContain('<dialog');
-    expect(text).toContain(FEATURE_RESULT_MESSAGES['percent-invalid']);
+    // What a reload then reads: the stored form, closed, and no message.
+    const again = popup((await get()).text);
+    expect(again).toMatch(/<option value="beta" selected>/);
+    expect(again).not.toMatch(/data-modal open|feature-refused|250/);
   });
 
-  it('text that is no number is not carried in the address', async () => {
-    const { res } = await followed({
-      stage: 'percent',
-      percent: 'abc&open=x',
-      version: '2',
-    });
-    expect(res.headers.location).not.toContain('abc');
+  it('an address never fills or opens a form, whatever it holds', async () => {
+    const leader = await setup({ flag });
+    const plain = popup((await leader.get()).text);
+    for (const result of [
+      'percent-invalid',
+      'percent-needs-stage',
+      'changed',
+      'nope',
+    ]) {
+      for (const version of ['0', '2', '9']) {
+        // eslint-disable-next-line no-await-in-loop -- in order
+        const { status, text } = await leader.get(
+          `${PAGE}?result=${result}&open=${KEY}&stage=percent&percent=99&version=${version}`,
+        );
+        expect(status).toBe(200);
+        // Byte for byte the form of the page itself.
+        expect(popup(text)).toBe(plain);
+      }
+    }
+  });
+
+  it('the address may still say which line to show, above the list', async () => {
+    const { get } = await setup({ flag });
+    const { text } = await get(`${PAGE}?result=percent-invalid`);
+    expect(squash(text)).toContain(FEATURE_RESULT_MESSAGES['percent-invalid']);
+    expect(popup(text)).not.toContain('feature-refused');
   });
 });
 
-it('the beta list is unfolded after a change to it, or a refused one', async () => {
+it('the beta list is unfolded after a change to it, or a refused one, and not by an address of its own', async () => {
+  const OPEN = '<details class="ui-collapsible" open>';
   const { get, post } = await setup();
   for (const memberId of ['4242', 'abc']) {
     // eslint-disable-next-line no-await-in-loop -- in order
     const res = await post({ change: 'add', memberId }, TESTERS);
+    expect(String(res.headers.location)).toMatch(/\?result=[a-z-]+$/);
     // eslint-disable-next-line no-await-in-loop -- in order
-    const { text } = await get(res.headers.location);
-    expect(text).toContain('<details class="ui-collapsible" open>');
+    expect((await get(res.headers.location)).text).toContain(OPEN);
   }
+  expect((await get(`${PAGE}?open=testers`)).text).not.toContain(OPEN);
+});
+
+it('on paper the folds of this page show what is in them', async () => {
+  const { text } = await (await setup()).get();
+  expect(text.match(/<div class="card paper-open">/g)).toHaveLength(2);
+  expect(text.match(/<details class="ui-collapsible">/g)).toHaveLength(2);
 });
