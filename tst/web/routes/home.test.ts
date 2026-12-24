@@ -64,9 +64,18 @@ function deps(overrides: Partial<DashboardPageDeps> = {}) {
   });
 }
 
+/** Home's cards as one piece of markup. */
+const homeCards = async (...args: Parameters<typeof renderHomeReports>) => {
+  const home = await renderHomeReports(...args);
+  if (home === undefined) {
+    throw new Error('Home rendered nothing');
+  }
+  return home.cards;
+};
+
 /** Markup whitespace collapsed, so assertions read the sentence, not the formatting. */
 const render = async (overrides: Partial<DashboardPageDeps> = {}) =>
-  (await renderHomeReports(deps(overrides))).value
+  (await homeCards(deps(overrides))).value
     .replace(/\s+/g, ' ')
     .replace(/> </g, '><');
 
@@ -86,7 +95,9 @@ describe('Home report cards', () => {
   it('says "not built yet" with no snapshot', async () => {
     const out = await render();
     expect(out).toContain('The October 2026 reports have not been built yet.');
-    expect(out).toContain('So far this month');
+    expect(out).toContain(
+      '<span class="ui-collapsible-meta">not built yet</span>',
+    );
   });
 
   it('notes a finished month with no no-shows, and never an open one', async () => {
@@ -112,9 +123,8 @@ describe('Home report cards', () => {
     const out = await render({ identity: async () => identity });
     expect(identity.listChangesPage).toHaveBeenCalledTimes(1);
     expect(identity.listChangesPage).toHaveBeenCalledWith({ limit: 10 });
-    expect(identity.countChangesSince).not.toHaveBeenCalled();
     const card =
-      /<h2>Identity changes<\/h2>[\s\S]*?<\/div>$/.exec(out)?.[0] ?? '';
+      /Latest identity changes<\/span>[\s\S]*?<\/details>/.exec(out)?.[0] ?? '';
     expect(card.match(/<tr>/g)).toHaveLength(11); // the head row and 10 changes
     expect(card).toContain('Nick 0');
     expect(card).toContain('Nick 9');
@@ -146,7 +156,7 @@ describe('Home report cards', () => {
     identity.listChangesPage.mockRejectedValue(new Error('db down: secret'));
     const out = await render({ identity: async () => identity });
     expect(out).toContain(
-      '<h2>Identity changes</h2><p class="muted">Unavailable right now.</p>',
+      'Latest identity changes</span></summary><div class="ui-collapsible-body"><p class="muted">Unavailable right now.</p>',
     );
     expect(out).not.toContain('secret');
     expect(out).toContain('8 no-show RSVPs');
@@ -249,31 +259,31 @@ const monthSection = (out: string, month: string) =>
   ).exec(out)?.[0] ?? '';
 
 describe('Home: one card, a collapsible per month (Hai, 2026-11-16)', () => {
-  it('the open month first and open; the finished month folded', async () => {
+  it('the open month first, both folded', async () => {
     const out = await render({ workspace: async () => seededWorkspace() });
     const card =
-      /<div class="card"><h2>This month and last<\/h2>[\s\S]*?<\/details><\/div>/.exec(
+      /<div class="card home-folds"><h2>Months<\/h2>[\s\S]*?<\/details><\/div>/.exec(
         out,
       )?.[0] ?? '';
     expect(card).not.toBe('');
-    expect(card.indexOf('October 2026')).toBeLessThan(
-      card.indexOf('September 2026'),
-    );
-    expect(card).toContain(
-      '<details class="ui-collapsible" open><summary>' +
-        '<span class="ui-collapsible-title">October 2026</span>' +
-        '<span class="ui-collapsible-meta">So far this month · 0 to do</span>',
+    expect(card.indexOf('October reports')).toBeLessThan(
+      card.indexOf('>September<'),
     );
     expect(card).toContain(
       '<details class="ui-collapsible"><summary>' +
-        '<span class="ui-collapsible-title">September 2026</span>' +
+        '<span class="ui-collapsible-title">October reports</span>' +
+        '<span class="ui-collapsible-meta">not built yet</span>',
+    );
+    expect(card).toContain(
+      '<details class="ui-collapsible"><summary>' +
+        '<span class="ui-collapsible-title">September</span>' +
         '<span class="ui-collapsible-meta">3 to do</span>',
     );
   });
 
   it('each month holds its workspace counts, its no-show summary and its Hall of Fame summary, with their links', async () => {
     const out = await render({ workspace: async () => seededWorkspace() });
-    const sept = monthSection(out, 'September 2026');
+    const sept = monthSection(out, 'September');
     expect(sept).toContain(tiles('September 2026', 3, 1, 3));
     expect(sept).toContain('href="/dashboard/no-shows/2026-09"');
     expect(sept).toContain('8 no-show RSVPs');
@@ -290,13 +300,13 @@ describe('Home: one card, a collapsible per month (Hai, 2026-11-16)', () => {
       '<h3><a href="/dashboard/no-shows/2026-09">No-show workspace</a></h3>',
     );
     expect(sept).not.toContain('September 2026 no-show workspace');
-    const oct = monthSection(out, 'October 2026');
+    const oct = monthSection(out, 'October reports');
     expect(oct).toContain(tiles('October 2026', 0, 0, 1));
     expect(oct).toContain('The October 2026 reports have not been built yet.');
     expect(oct).not.toContain('8 no-show RSVPs');
   });
 
-  it('host requests sit in the same card: a count, the oldest few, and the queue link', async () => {
+  it('host requests are folded in the lists card: a count, the oldest few, and the queue link', async () => {
     const rows = Array.from({ length: 7 }, (_, i) =>
       eventRequestRow({ id: String(i + 1), title: `Request ${i + 1}` }),
     );
@@ -304,7 +314,7 @@ describe('Home: one card, a collapsible per month (Hai, 2026-11-16)', () => {
     const out = await render({ eventRequests: async () => store });
     expect(store.listByStatus).toHaveBeenCalledWith(['pending'], 50, 'oldest');
     const section = monthSection(out, 'Host requests');
-    expect(section).toMatch(/^<details class="ui-collapsible" open>/);
+    expect(section).toMatch(/^<details class="ui-collapsible">/);
     expect(section).toContain(
       '<span class="ui-collapsible-meta">7 waiting</span>',
     );
@@ -316,14 +326,9 @@ describe('Home: one card, a collapsible per month (Hai, 2026-11-16)', () => {
     expect(section).toContain(
       '<a href="/dashboard/hosts/requests">Open the host requests queue</a>',
     );
-    // Inside the grouped card, after the months.
-    const card =
-      /<h2>This month and last<\/h2>[\s\S]*?<\/details><\/div>/.exec(
-        out,
-      )?.[0] ?? '';
-    expect(card).toContain('Host requests');
-    expect(card.indexOf('September 2026')).toBeLessThan(
-      card.indexOf('Host requests'),
+    // After the months.
+    expect(out.indexOf('<h2>Months</h2>')).toBeLessThan(
+      out.indexOf('Host requests</span>'),
     );
   });
 
@@ -451,7 +456,7 @@ describe('Home open workspace items card', () => {
 
   it('a month before the workspace shows no workspace line', async () => {
     const out = (
-      await renderHomeReports(
+      await homeCards(
         deps({
           now: () => new Date('2026-09-10T16:00:00Z'),
           workspace: async () => seededWorkspace(),
@@ -468,7 +473,7 @@ describe('Home open workspace items card', () => {
   it('before the first workspace month there is no workspace card and no read', async () => {
     const ws = seededWorkspace();
     const out = (
-      await renderHomeReports(
+      await homeCards(
         deps({
           now: () => new Date('2026-08-10T16:00:00Z'),
           workspace: async () => ws,
@@ -497,9 +502,7 @@ describe('Home report cards, failure isolation and timing', () => {
 
   it('renders a month before the group existed as plain text', async () => {
     const out = (
-      await renderHomeReports(
-        deps({ now: () => new Date('2013-03-10T16:00:00Z') }),
-      )
+      await homeCards(deps({ now: () => new Date('2013-03-10T16:00:00Z') }))
     ).value;
     expect(out).toContain('February 2013');
     expect(out).not.toContain('2013-02');
@@ -529,7 +532,7 @@ describe('Home report cards, failure isolation and timing', () => {
         await gate;
         return [];
       });
-      const pending = renderHomeReports(
+      const pending = homeCards(
         deps({
           snapshots: async () => snapshots,
           identity: async () => identity,
@@ -583,7 +586,7 @@ describe('Home report cards, failure isolation and timing', () => {
         await gate;
         return new Map();
       });
-      const pending = renderHomeReports(
+      const pending = homeCards(
         deps({
           snapshots: async () => snapshots,
           identity: async () => identity,
@@ -608,11 +611,11 @@ describe('Home report cards, failure isolation and timing', () => {
       const ws = seededWorkspace();
       ws.statusCounts.mockReturnValue(new Promise(() => {}));
       let out = '';
-      const pending = renderHomeReports(
-        deps({ workspace: async () => ws }),
-      ).then((v) => {
-        out = v.value;
-      });
+      const pending = homeCards(deps({ workspace: async () => ws })).then(
+        (v) => {
+          out = v.value;
+        },
+      );
       await vi.advanceTimersByTimeAsync(HOME_REPORTS_DEADLINE_MS - 1);
       expect(out).toBe('');
       await vi.advanceTimersByTimeAsync(1);
@@ -628,11 +631,11 @@ describe('Home report cards, failure isolation and timing', () => {
       const ws = seededWorkspace();
       ws.monthState.mockReturnValue(new Promise(() => {}));
       let out = '';
-      const pending = renderHomeReports(
-        deps({ workspace: async () => ws }),
-      ).then((v) => {
-        out = v.value;
-      });
+      const pending = homeCards(deps({ workspace: async () => ws })).then(
+        (v) => {
+          out = v.value;
+        },
+      );
       await vi.advanceTimersByTimeAsync(HOME_REPORTS_DEADLINE_MS - 1);
       expect(out).toBe('');
       await vi.advanceTimersByTimeAsync(1);
@@ -647,11 +650,11 @@ describe('Home report cards, failure isolation and timing', () => {
       const identity = fakeIdentity();
       identity.listChangesPage.mockReturnValue(new Promise(() => {}));
       let out = '';
-      const pending = renderHomeReports(
-        deps({ identity: async () => identity }),
-      ).then((v) => {
-        out = v.value;
-      });
+      const pending = homeCards(deps({ identity: async () => identity })).then(
+        (v) => {
+          out = v.value;
+        },
+      );
       await vi.advanceTimersByTimeAsync(HOME_REPORTS_DEADLINE_MS - 1);
       expect(out).toBe('');
       await vi.advanceTimersByTimeAsync(1);
@@ -662,7 +665,7 @@ describe('Home report cards, failure isolation and timing', () => {
       expect(vi.getTimerCount()).toBe(0);
     });
 
-    it('still renders the page with the welcome card', async () => {
+    it('still renders the page with the greeting', async () => {
       const identity = fakeIdentity();
       identity.listChangesPage.mockReturnValue(new Promise(() => {}));
       const { req } = await makeApp({
@@ -686,7 +689,7 @@ describe('Home report cards, failure isolation and timing', () => {
       const res = await settled;
       expect(res.status).toBe(200);
       expect(res.text).toContain('Unavailable right now.');
-      expect(res.text).toContain('Welcome');
+      expect(res.text).toContain('<h1>Hi, ');
     });
   });
 
@@ -726,12 +729,14 @@ describe('Home page integration', () => {
     return req.get('/dashboard/').set('Cookie', cookie);
   }
 
-  it('shows the cards after the welcome card, and no organizer login card', async () => {
+  it('shows the cards after the greeting, and no organizer login card', async () => {
     const reports = () => renderHomeReports(deps());
     const res = await home(reports as never);
     expect(res.status).toBe(200);
-    expect(res.text).toContain('Welcome');
-    expect(res.text).toContain('What needs doing, newest month first.');
+    expect(res.text).toContain('<h1>Hi, ');
+    expect(res.text.indexOf('<h1>Hi, ')).toBeLessThan(
+      res.text.indexOf('<h2>Months</h2>'),
+    );
     expect(res.text).toContain('8 no-show RSVPs');
     expect(res.text).not.toContain('/dashboard/organizer-login');
     expect(res.text).not.toContain('OK (no failure on record)');
@@ -747,7 +752,7 @@ describe('Home page integration', () => {
     const res = await home(undefined);
     expect(res.status).toBe(200);
     expect(res.text).toContain('Reports will appear here');
-    expect(res.text).not.toContain('What needs doing');
+    expect(res.text).not.toContain('<h1>Hi, ');
   });
 });
 
@@ -873,12 +878,19 @@ describe('new answers about co-hosts, for leadership', () => {
     viewer: Parameters<typeof renderHomeReports>[1] = LEADER,
   ) => {
     const extra = leaderDeps(options);
-    const out = (await renderHomeReports(deps(extra), viewer)).value
+    const out = (await homeCards(deps(extra), viewer)).value
       .replace(/\s+/g, ' ')
       .replace(/> </g, '><');
     return { out, ...extra };
   };
   const ROW = /new answers? about/;
+  /** Either row about hosting: the answers, or a request from a New host. */
+  const HOSTING = /new answers? about|waiting, from/;
+  /** The row about requests from New hosts, alone. */
+  const newHostRow = (out: string) =>
+    [...out.matchAll(/<li class="needs-row">.*?<\/li>/g)]
+      .map((m) => m[0])
+      .find((row) => row.includes('waiting, from')) ?? '';
   const UNREAD = "New answers about co-hosts can't be read right now.";
   const reads = (made: ReturnType<typeof leaderDeps>) => [
     made.isLeadership,
@@ -905,12 +917,12 @@ describe('new answers about co-hosts, for leadership', () => {
       'Sample Ben</bdi> and <bdi>Sample Ann</bdi> · this week',
     );
     expect(out).toMatch(
-      /<a class="button ghost" href="\/dashboard\/hosts\/new" ?>Read<\/a/,
+      /<a class="button" href="\/dashboard\/hosts\/new" ?>Read<\/a/,
     );
     // Home never carries what was said.
     expect(out).not.toMatch(/PRIVATE|Not yet/);
     expect(out.indexOf('Needs you')).toBeLessThan(
-      out.indexOf('This month and last'),
+      out.indexOf('<h2>Months</h2>'),
     );
     // Only the answers: no hosting history for a count.
     expect(recentEvents).not.toHaveBeenCalled();
@@ -965,9 +977,9 @@ describe('new answers about co-hosts, for leadership', () => {
 
   it('shows no card with no new answer', async () => {
     const { out } = await page({ asks: [answer('4242', '700', ago(8))] });
-    expect(out).not.toContain('Needs you');
+    expect(out).not.toMatch(HOSTING);
     expect(out).not.toMatch(ROW);
-    expect(out).toContain('This month and last');
+    expect(out).toContain('<h2>Months</h2>');
   });
 
   it('asks the flag first: Off shows nothing and reads nothing, whoever asks', async () => {
@@ -976,7 +988,7 @@ describe('new answers about co-hosts, for leadership', () => {
       asks: new Error('db down'),
       viewerMeetupId: new Error('db down'),
     });
-    expect(made.out).not.toContain('Needs you');
+    expect(made.out).not.toMatch(HOSTING);
     expect(made.out).not.toContain(UNREAD);
     expect(made.hostingPathOn).toHaveBeenCalled();
     reads(made).forEach((read) => expect(read).not.toHaveBeenCalled());
@@ -989,7 +1001,7 @@ describe('new answers about co-hosts, for leadership', () => {
         { asks: [answer('4242', '900', ago(1))] },
         { userId: LEADER.userId, staffRoles },
       );
-      expect(made.out).not.toContain('Needs you');
+      expect(made.out).not.toMatch(HOSTING);
       expect(made.out).not.toMatch(ROW);
       reads(made).forEach((read) => expect(read).not.toHaveBeenCalled());
     }
@@ -1005,7 +1017,7 @@ describe('new answers about co-hosts, for leadership', () => {
         leader,
         asks: [answer('4242', '900', ago(1))],
       });
-      expect(made.out).not.toContain('Needs you');
+      expect(made.out).not.toMatch(HOSTING);
       expect(made.out).not.toMatch(ROW);
       expect(made.out).not.toContain('Sample Ben');
       expect(made.isLeadership).toHaveBeenCalledTimes(1);
@@ -1017,7 +1029,7 @@ describe('new answers about co-hosts, for leadership', () => {
 
   it('shows nothing without a viewer', async () => {
     const made = leaderDeps({ asks: [answer('4242', '900', ago(1))] });
-    const out = (await renderHomeReports(deps(made))).value;
+    const out = (await homeCards(deps(made))).value;
     expect(out).not.toMatch(ROW);
     reads(made).forEach((read) => expect(read).not.toHaveBeenCalled());
   });
@@ -1027,7 +1039,7 @@ describe('new answers about co-hosts, for leadership', () => {
       asks: [answer('4242', '900', ago(1))],
       viewerMeetupId: null,
     });
-    expect(made.out).not.toContain('Needs you');
+    expect(made.out).not.toMatch(HOSTING);
     expect(made.out).not.toMatch(ROW);
     expect(made.newAnswers).not.toHaveBeenCalled();
   });
@@ -1041,7 +1053,7 @@ describe('new answers about co-hosts, for leadership', () => {
       const { out } = await page(options);
       expect(out).toContain(UNREAD);
       expect(out).not.toMatch(/\d new answer/);
-      expect(out).toContain('This month and last');
+      expect(out).toContain('<h2>Months</h2>');
     },
   );
 
@@ -1050,14 +1062,14 @@ describe('new answers about co-hosts, for leadership', () => {
     try {
       const made = leaderDeps({ asks: 'never' });
       let out = '';
-      const pending = renderHomeReports(deps(made), LEADER).then((v) => {
+      const pending = homeCards(deps(made), LEADER).then((v) => {
         out = v.value;
       });
       await vi.advanceTimersByTimeAsync(HOME_REPORTS_DEADLINE_MS);
       await pending;
       expect(out).toContain('Needs you');
       expect(out).toContain(UNREAD);
-      expect(out).toContain('This month and last');
+      expect(out).toContain('<h2>Months</h2>');
     } finally {
       vi.useRealTimers();
     }
@@ -1118,7 +1130,7 @@ describe('new answers about co-hosts, for leadership', () => {
         /<a class="button ghost" href="\/dashboard\/hosts\/requests#request-17" ?>Review request<\/a/,
       );
       // The experienced host's request is not part of it.
-      const card = out.slice(0, out.indexOf('This month and last'));
+      const card = out.slice(0, out.indexOf('<h2>Months</h2>'));
       expect(card).not.toContain('Sample tea night');
       // No answer is quoted on Home.
       expect(card).not.toMatch(
@@ -1156,16 +1168,15 @@ describe('new answers about co-hosts, for leadership', () => {
       });
       const alone = await page({ pending: [mine], newHostIds: ['7777'] });
       expect(alone.out).not.toMatch(WAITING);
-      expect(alone.out).not.toContain('Needs you');
+      expect(alone.out).not.toMatch(HOSTING);
       expect(alone.newHosts).not.toHaveBeenCalled();
       const both = await page({
         pending: [mine, lunch],
         newHostIds: ['7777', '4242'],
       });
       expect(both.out).toContain('1 event request waiting, from a new host');
-      expect(
-        both.out.slice(0, both.out.indexOf('This month and last')),
-      ).not.toContain('Sample leader picnic');
+      expect(newHostRow(both.out)).not.toBe('');
+      expect(newHostRow(both.out)).not.toContain('Sample leader picnic');
       expect(both.newHosts.mock.calls[0][0]).toEqual(['4242']);
     });
 
@@ -1184,15 +1195,14 @@ describe('new answers about co-hosts, for leadership', () => {
         newHostIds: ['6161', '4242'],
       });
       expect(both.out).toContain('1 event request waiting, from a new host');
-      expect(
-        both.out.slice(0, both.out.indexOf('This month and last')),
-      ).not.toContain('Sample promoted brunch');
+      expect(newHostRow(both.out)).not.toBe('');
+      expect(newHostRow(both.out)).not.toContain('Sample promoted brunch');
       expect(both.newHosts.mock.calls[0][0]).toEqual(['4242']);
     });
 
     it('never names who asked: the title and the mark only', async () => {
       const { out } = await page({ pending: [lunch], newHostIds: ['4242'] });
-      const card = out.slice(0, out.indexOf('This month and last'));
+      const card = out.slice(0, out.indexOf('<h2>Months</h2>'));
       expect(card).toContain('Sample dumpling lunch');
       expect(card).not.toContain('Sample Ben');
     });
@@ -1212,7 +1222,7 @@ describe('new answers about co-hosts, for leadership', () => {
         pending: [lunch, hike, tea, walk],
         newHostIds: ['4242', '3131', '8181', '9191'],
       });
-      const card = out.slice(0, out.indexOf('This month and last'));
+      const card = out.slice(0, out.indexOf('<h2>Months</h2>'));
       expect(card).toContain('4 event requests waiting, from new hosts');
       expect(card).toMatch(
         /<bdi>Sample dumpling lunch<\/bdi>, <bdi>Sample ridge hike<\/bdi> and 2 more ?</,
@@ -1246,10 +1256,10 @@ describe('new answers about co-hosts, for leadership', () => {
 
     it('shows nothing when no waiting request is from a New host, or none is waiting', async () => {
       const none = await page({ pending: [old], newHostIds: [] });
-      expect(none.out).not.toContain('Needs you');
+      expect(none.out).not.toMatch(HOSTING);
       expect(none.out).not.toMatch(WAITING);
       const empty = await page({ pending: [], newHostIds: ['4242'] });
-      expect(empty.out).not.toContain('Needs you');
+      expect(empty.out).not.toMatch(HOSTING);
       expect(empty.newHosts).not.toHaveBeenCalled();
     });
 
@@ -1260,7 +1270,7 @@ describe('new answers about co-hosts, for leadership', () => {
         viewerMeetupId: '4242',
       });
       expect(out).not.toMatch(WAITING);
-      expect(out).not.toContain('Needs you');
+      expect(out).not.toMatch(HOSTING);
       expect(newHosts).not.toHaveBeenCalled();
     });
 
@@ -1289,7 +1299,7 @@ describe('new answers about co-hosts, for leadership', () => {
       );
       expect(made.out).not.toMatch(WAITING);
       expect(made.out).not.toContain(MARK);
-      expect(made.out).not.toContain('Needs you');
+      expect(made.out).not.toMatch(HOSTING);
       expect(made.out).not.toContain(UNREAD_REQUESTS);
       if (!('newHostIds' in options)) {
         expect(made.newHosts).not.toHaveBeenCalled();
@@ -1320,13 +1330,13 @@ describe('new answers about co-hosts, for leadership', () => {
         const made = leaderDeps({ pending: [lunch] });
         made.newHosts.mockReturnValue(new Promise(() => {}));
         let out = '';
-        const pending = renderHomeReports(deps(made), LEADER).then((v) => {
+        const pending = homeCards(deps(made), LEADER).then((v) => {
           out = v.value;
         });
         await vi.advanceTimersByTimeAsync(HOME_REPORTS_DEADLINE_MS);
         await pending;
         expect(out).toContain(UNREAD_REQUESTS);
-        expect(out).toContain('This month and last');
+        expect(out).toContain('<h2>Months</h2>');
       } finally {
         vi.useRealTimers();
       }
@@ -1347,7 +1357,6 @@ describe('new answers about co-hosts, for leadership', () => {
     const res = await req.get('/dashboard/').set('Cookie', cookie);
     expect(res.status).toBe(200);
     expect(res.text.includes('1 new answer about a co-host')).toBe(shown);
-    expect(res.text.includes('Needs you')).toBe(shown);
     expect(made.isLeadership).toHaveBeenCalledTimes(shown ? 1 : 0);
   });
 });

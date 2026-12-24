@@ -1,0 +1,317 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import type { DashboardPageDeps } from '../../../src/web/routes/dashboardPages.js';
+import { renderHomeReports } from '../../../src/web/routes/home.js';
+import { closeServers, makeApp, signIn } from '../dashboardHarness.js';
+import {
+  eventRequestRow,
+  fakeEventRequests,
+  fakeIdentity,
+  fakePageDeps,
+  fakePromotedHosts,
+  fakeSnapshots,
+  fakeSuspensions,
+  fakeWorkspace,
+  hofPayload,
+  noShowPayload,
+  retentionView,
+  seedRow,
+  workspaceRow,
+} from './pageFakes.js';
+
+afterEach(closeServers);
+
+const NOW = new Date('2026-12-23T20:00:00Z');
+const NOV = { year: 2026, month: 11 };
+const DEC = { year: 2026, month: 12 };
+const MOD = {
+  userId: '123456789012345678',
+  staffRoles: ['moderator' as const],
+};
+const LEAD = {
+  userId: '123456789012345678',
+  staffRoles: ['leadership' as const],
+};
+const setUp = (period: typeof DEC) => ({
+  period,
+  snapshotId: 1,
+  snapshotBuiltAt: NOW,
+  syncedAt: NOW,
+});
+const builtAt = new Date('2026-12-23T16:03:00Z');
+const reports = () => [
+  seedRow('hall_of_fame', DEC, hofPayload(), {
+    summary: { events: 12, hosts: 7, newHosts: 1 },
+    builtAt,
+  }),
+  seedRow('no_show', DEC, noShowPayload(), { builtAt }),
+  seedRow('hall_of_fame', NOV, hofPayload()),
+  seedRow('no_show', NOV, noShowPayload()),
+];
+const no = (id: number, period: typeof DEC, status: 'new' | 'on_hold') =>
+  workspaceRow({ id, period, memberId: String(id), status });
+
+/** The approved pictures' numbers, all made up. */
+function busy(over: Partial<DashboardPageDeps> = {}) {
+  const suspensions = fakeSuspensions();
+  suspensions.countEndingBy.mockResolvedValue({
+    count: 1,
+    first: '2026-12-26',
+  });
+  const identity = fakeIdentity();
+  identity.countChangesSince.mockResolvedValue(3);
+  const pending = ['Sample board game night', 'Sample hike', 'Sample tea'].map(
+    (title, i) =>
+      eventRequestRow({
+        id: String(i + 1),
+        title,
+        createdAt: new Date(NOW.getTime() - (2 - i) * 86_400_000),
+      }),
+  );
+  return fakePageDeps({
+    now: () => NOW,
+    snapshots: async () => fakeSnapshots(reports()),
+    workspace: async () =>
+      fakeWorkspace({
+        rows: [
+          ...[1, 2, 3, 4].map((id) => no(id, DEC, 'new')),
+          no(5, DEC, 'on_hold'),
+          no(6, NOV, 'new'),
+        ],
+        months: [setUp(NOV), setUp(DEC)],
+        events: [],
+      }),
+    suspensions: async () => suspensions,
+    identity: async () => identity,
+    eventRequests: async () => fakeEventRequests(pending),
+    promotedHosts: async () => fakePromotedHosts(),
+    promotionReady: () => ({
+      candidates: [
+        { meetupMemberId: '1' } as never,
+        { meetupMemberId: '2' } as never,
+      ],
+      seen: new Map(),
+      uncounted: 0,
+    }),
+    retentionReady: () => retentionView(),
+    ...over,
+  });
+}
+
+const quiet = () =>
+  busy({
+    workspace: async () =>
+      fakeWorkspace({
+        rows: [],
+        months: [setUp(NOV), setUp(DEC)],
+        events: [],
+      }),
+    suspensions: async () => fakeSuspensions(),
+    identity: async () => fakeIdentity(),
+    eventRequests: async () => fakeEventRequests([]),
+    promotionReady: () => ({ candidates: [], seen: new Map(), uncounted: 0 }),
+  });
+
+async function home(
+  deps: DashboardPageDeps,
+  viewer: Parameters<typeof renderHomeReports>[1],
+) {
+  const made = await renderHomeReports(deps, viewer);
+  const out = (made?.cards.value ?? '')
+    .replace(/\s+/g, ' ')
+    .replace(/> </g, '><');
+  /** Each row as "title / about / button", first with a filled button. */
+  const rows = [
+    ...out.matchAll(
+      /<strong>([^<]*)<\/strong><span class="muted">(.*?)<\/span><\/div><a class="(button[^"]*)" href="([^"]*)" ?>([^<]*)</g,
+    ),
+  ].map(
+    (m) =>
+      `${m[1]} / ${m[2].replace(/<[^>]*>/g, '').trim()} / ${m[5]} / ${m[4]}${m[3] === 'button' ? ' *' : ''}`,
+  );
+  return { out, rows, note: made?.note, counts: made?.counts };
+}
+
+describe('Home, what needs a moderator', () => {
+  it('lists the four approved rows, the first with the filled button', async () => {
+    const { rows, note } = await home(busy(), MOD);
+    expect(rows).toEqual([
+      '4 no-shows to review / December so far · 1 more on hold / Open workspace / /dashboard/no-shows/2026-12 *',
+      '1 no-show left from November / The month closed 22 days ago / Finish November / /dashboard/no-shows/2026-11',
+      '1 suspension ends this week / Ends Sat, Dec 26 / View / /dashboard/suspensions',
+      '3 name or photo changes since yesterday / Nothing to do unless one looks wrong / Look / /dashboard/identity',
+    ]);
+    expect(note).toBe('4 things need you');
+  });
+
+  it('has none of the leadership parts', async () => {
+    const { out } = await home(busy(), MOD);
+    expect(out).not.toContain('The group this month');
+    expect(out).not.toContain('ready for promotion');
+    // The waiting requests are still here, folded.
+    expect(out).toContain('3 waiting');
+  });
+});
+
+describe('Home, what needs leadership', () => {
+  it('lists the three approved rows', async () => {
+    const { rows, note } = await home(busy(), LEAD);
+    expect(rows).toEqual([
+      '3 event requests waiting / Oldest asked 2 days ago · Sample board game night / Review requests / /dashboard/hosts/requests *',
+      '2 hosts ready for promotion / Both hosted 20 or more events in 18 months / Review / /dashboard/hosts/promotion',
+      '4 no-shows to review / December so far · moderators are on it / Open workspace / /dashboard/no-shows/2026-12',
+    ]);
+    expect(note).toBe('3 things need you');
+  });
+
+  it('someone who is both gets the leadership version', async () => {
+    const { rows } = await home(busy(), {
+      ...LEAD,
+      staffRoles: ['moderator', 'leadership'],
+    });
+    expect(rows[0]).toContain('event requests waiting');
+  });
+
+  it("shows the group's three numbers and says what they mean", async () => {
+    const { out } = await home(busy(), LEAD);
+    expect(out).toContain('<dt>events</dt><dd>12</dd>');
+    expect(out).toContain('<dt>hosts, 1 new</dt><dd>7</dd>');
+    expect(out).toMatch(/<dt>came back<\/dt><dd>\d+%<\/dd>/);
+    expect(out).toContain('within 90 days of their first');
+  });
+
+  it('a number that is not there says so, never 0', async () => {
+    const promotionCandidates = vi.fn();
+    const retention = vi.fn();
+    const { out } = await home(
+      busy({
+        snapshots: async () => fakeSnapshots([]),
+        retentionReady: () => undefined,
+        promotionReady: () => undefined,
+        promotionCandidates,
+        retention,
+      }),
+      LEAD,
+    );
+    expect(out).toContain('<dt>events, not built yet</dt><dd>–</dd>');
+    expect(out).toContain('open Retention</a></dt><dd>–</dd>');
+    expect(out).not.toMatch(
+      /<dd>0%?<\/dd><\/div><\/dl><\/div><div class="card home-folds"/,
+    );
+    // The slow reads are never started from here: a plain link instead.
+    expect(out).toContain('See who is ready for promotion</a>');
+    expect(promotionCandidates).not.toHaveBeenCalled();
+    expect(retention).not.toHaveBeenCalled();
+  });
+});
+
+describe('Home, both roles', () => {
+  it.each([
+    ['a moderator', MOD],
+    ['leadership', LEAD],
+  ])('nothing waiting says so, for %s', async (_who, viewer) => {
+    const { out, note, rows } = await home(quiet(), viewer);
+    expect(out).toContain('Nothing needs you right now');
+    expect(out).not.toContain('Needs you');
+    expect(rows).toEqual([]);
+    expect(note).toBe('');
+  });
+
+  it('the counts for the menu are the rows’ own numbers', async () => {
+    const expected = {
+      workspace: 4,
+      suspensions: 1,
+      identity: 3,
+      hostRequests: 3,
+      hostPromotion: 2,
+    };
+    expect((await home(busy(), MOD)).counts).toEqual(expected);
+    expect((await home(busy(), LEAD)).counts).toEqual(expected);
+  });
+
+  it('a count that failed says so, is not a thing that needs you, and is unknown in the menu', async () => {
+    const down = async () => {
+      throw new Error('db down: secret');
+    };
+    const mod = await home(busy({ suspensions: down }), MOD);
+    expect(mod.out).toContain(
+      "Suspensions ending this week can't be counted right now.",
+    );
+    expect(mod.note).toBe('3 things need you · 1 could not be checked');
+    expect(mod.counts?.suspensions).toBe('unknown');
+    expect(mod.out).not.toContain('secret');
+    const lead = await home(
+      busy({ eventRequests: down, workspace: down, promotedHosts: down }),
+      LEAD,
+    );
+    expect(lead.rows).toEqual([]);
+    expect(lead.note).toBe('3 could not be checked');
+    expect(lead.out).not.toContain('Nothing needs you');
+    expect(lead.counts).toMatchObject({
+      workspace: 'unknown',
+      hostRequests: 'unknown',
+      hostPromotion: 'unknown',
+    });
+  });
+
+  it('the months are folded, named as in the picture', async () => {
+    const { out } = await home(busy(), MOD);
+    expect(out).toContain(
+      '<details class="ui-collapsible"><summary>' +
+        '<span class="ui-collapsible-title">December reports</span>' +
+        '<span class="ui-collapsible-meta">built today 8:03 AM</span>',
+    );
+    expect(out).toContain(
+      '<details class="ui-collapsible"><summary>' +
+        '<span class="ui-collapsible-title">November</span>' +
+        '<span class="ui-collapsible-meta">1 to do</span>',
+    );
+    expect(out).not.toMatch(/<details[^>]* open/);
+  });
+
+  it('reads what it read before, plus one query for each new count', async () => {
+    const snapshots = fakeSnapshots(reports());
+    const identity = fakeIdentity();
+    const suspensions = fakeSuspensions();
+    const requests = fakeEventRequests([]);
+    const workspace = fakeWorkspace();
+    const promoted = fakePromotedHosts();
+    const list = vi.spyOn(promoted, 'list');
+    await home(
+      busy({
+        snapshots: async () => snapshots,
+        identity: async () => identity,
+        suspensions: async () => suspensions,
+        eventRequests: async () => requests,
+        workspace: async () => workspace,
+        promotedHosts: async () => promoted,
+      }),
+      LEAD,
+    );
+    // As before.
+    expect(snapshots.getCurrentMeta).toHaveBeenCalledTimes(4);
+    expect(workspace.statusCounts).toHaveBeenCalledTimes(1);
+    expect(workspace.monthState).toHaveBeenCalledTimes(2);
+    expect(requests.listByStatus).toHaveBeenCalledTimes(1);
+    expect(identity.listChangesPage).toHaveBeenCalledTimes(1);
+    // New: three counts.
+    expect(suspensions.countEndingBy).toHaveBeenCalledTimes(1);
+    expect(identity.countChangesSince).toHaveBeenCalledTimes(1);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(requests.countByStatus).not.toHaveBeenCalled();
+    expect(suspensions.countByState).not.toHaveBeenCalled();
+  });
+
+  it('through the router: the greeting, the note, and the menu counts', async () => {
+    const { req } = await makeApp({
+      staffRoles: async () => ['moderator'],
+      homeReports: (viewer) => renderHomeReports(busy(), viewer),
+    });
+    const cookie = await signIn(req);
+    const res = await req.get('/dashboard/').set('Cookie', cookie);
+    expect(res.text).toMatch(/<h1>Hi, <bdi>[^<]+<\/bdi><\/h1>/);
+    expect(res.text).toContain('4 things need you');
+    expect(res.text).toContain('4 to review');
+    expect(res.text).toContain('Organizer login and the Wrapped jobs');
+  });
+});

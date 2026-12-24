@@ -9,7 +9,7 @@ import {
 } from '../lib/reports/dashboardPaths.js';
 import { tz } from '../util/timezone.js';
 import { HOST_BASE } from './host/hostSession.js';
-import { SafeHtml, html, localUrl, staticRaw } from './html.js';
+import { SafeHtml, html, localUrl, memberText, staticRaw } from './html.js';
 import { staffBadges } from './roleBadges.js';
 import { ACCOUNT_MENU_SCRIPT, accountMenu } from './accountMenu.js';
 import { siteStyleHref } from './siteStyle.js';
@@ -22,6 +22,8 @@ import {
   sectionBar,
 } from './ui/index.js';
 import { HERE_ROW_SCRIPT } from './ui/sectionBar.js';
+import { sideNav } from './ui/sideNav.js';
+import { MenuCounts, sideCounts } from './menuCounts.js';
 import type { IconName } from './ui/icons.js';
 
 export interface PageUser {
@@ -35,6 +37,8 @@ export interface PageUser {
    * page checks the role live for itself.
    */
   newHostsNav?: boolean;
+  /** What waits on each page, for the side list. Absent: no counts. */
+  menuCounts?: MenuCounts;
 }
 
 /**
@@ -1365,6 +1369,67 @@ transform:translateY(-2px) rotate(45deg)}
 .pay-foot{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s3);align-items:center;margin:var(--s4) 0 0}
 .pay-foot .fine{margin:0;flex:1 1 auto}
 @media (max-width:639.98px){.pay-date{flex-basis:54px}.signin .button{min-width:0;width:100%}}
+/* The staff side menu (ui/sideNav.ts): from 800px up on a screen, in place of the accordion nav. Under that the
+   phone's bar and row above are the menu. The body is the grid, so the list runs the page's full height. */
+nav.side{display:none}
+@media screen and (min-width:800px){
+body.has-bar{display:grid;grid-template-columns:minmax(0,1fr) 200px minmax(0,1056px) minmax(0,1fr);
+grid-template-rows:auto 1fr;min-height:100vh}
+body.has-bar>header.site{grid-column:1/-1;min-width:0}
+body.has-bar>nav.site:not(.sections){display:none}
+body.has-bar>nav.side{display:block;grid-column:2;padding:var(--s4) var(--s2);background:var(--surface);
+border-right:1px solid var(--line)}
+body.has-bar>main{grid-column:3;width:100%;min-width:0;max-width:none;margin:0;padding:var(--s5) var(--s4) var(--s6)}
+nav.side a{display:flex;align-items:center;justify-content:space-between;gap:var(--s2);min-height:38px;
+padding:var(--s1) var(--s3);border-radius:var(--radius-ctl);color:var(--fg);font-weight:500;line-height:1.3;text-decoration:none}
+nav.side a:hover{background:var(--raised);color:var(--fg)}
+nav.side a[aria-current="page"]{background:var(--accent-soft);color:var(--accent-ink);font-weight:700}
+nav.side a:focus-visible{outline-offset:-3px}
+nav.side ul{list-style:none;margin:0;padding:0}
+nav.side .side-group{margin:var(--s3) 0 0;padding:var(--s1) var(--s3);font-size:.75rem;font-weight:700;letter-spacing:.08em;
+text-transform:uppercase;color:var(--muted)}
+nav.side .count{flex:none;display:grid;place-items:center;min-width:20px;height:20px;padding:0 5px;border-radius:10px;
+background:var(--raised);color:var(--fg);font-size:.75rem;font-weight:700;line-height:1}
+nav.side a:hover .count:not(.due){background:var(--surface)}
+nav.side .count.due{background:var(--attn);color:var(--bg)}}
+/* Beside the menu a table has 232px less than it had, until the page is wide enough to give it back:
+smaller text and closer columns there, and at every width headings and one-word values stay whole. */
+@media screen and (min-width:800px){nav.side~main table.stack th,nav.side~main td[data-label="Field"],
+nav.side~main td[data-label="Outcome"],nav.side~main td[data-label="#"]{overflow-wrap:normal}}
+@media screen and (min-width:800px) and (max-width:1199.98px){nav.side~main table.stack{font-size:var(--t-sm)}
+nav.side~main table.stack :is(th,td){padding-left:var(--s1);padding-right:var(--s1)}}
+@media screen and (min-width:1200px){body.has-bar{
+grid-template-columns:minmax(20px,1fr) 232px minmax(0,1056px) minmax(20px,1fr)}
+body.has-bar>header.site .bar{max-width:min(1288px,100% - 40px);padding-left:var(--s6);padding-right:var(--s6)}
+body.has-bar>nav.side{padding-left:var(--s3);padding-right:var(--s3)}
+body.has-bar>main{padding-left:var(--s5);padding-right:var(--s2)}}
+/* Staff Home: the greeting, what needs you, the group's numbers, the folded months and lists. */
+.home{max-width:872px}
+.needs-row .needs-dot.now{background:var(--attn)}
+.needs-row .needs-dot.soon{background:var(--heat3)}
+.needs-row .needs-dot.calm{background:var(--field)}
+.home .needs-you li.needs-row{justify-content:flex-start}
+.home .needs-row{padding:var(--s3) 0}
+.home .needs-row .button{margin-left:auto}
+.home .needs-what .muted{font-size:var(--t-sm)}
+.home-info>summary{min-height:28px;padding:0;display:flex;align-items:center;gap:var(--s2);list-style:none;cursor:pointer}
+.home-info>summary::-webkit-details-marker{display:none}
+.home-info{margin:0 0 var(--s3)}
+.home-info h2{margin:0}
+.home-info p{margin:var(--s2) 0 0;font-size:var(--t-sm)}
+.home-info .i{flex:none;display:grid;place-items:center;width:22px;height:22px;border:1px solid var(--field);border-radius:50%;
+color:var(--muted);font-size:var(--t-sm);font-weight:700}
+.home-group .stat{display:flex;flex-direction:column-reverse;justify-content:flex-end}
+.home-group .stat dt{font-weight:400;overflow-wrap:anywhere}
+.home-folds table.stack{font-size:var(--t-sm)}
+.home-folds dl.stats{margin-bottom:var(--s4)}
+.home-folds>.ui-collapsible:last-child{margin-bottom:0}
+.home-folds>.ui-collapsible>summary{position:relative;padding-right:var(--s6)}
+.home-folds>.ui-collapsible>summary::before{position:absolute;right:var(--s3);top:calc(50% - .35em);transform:rotate(45deg)}
+.home-folds>.ui-collapsible[open]>summary::before{transform:rotate(-135deg)}
+@media (max-width:639.98px){.home-group .stat{padding:var(--s3) var(--s2)}
+.home .needs-row .button{margin:0 0 0 calc(.6rem + var(--s3))}
+.home .needs-what{flex:1 1 calc(100% - .6rem - var(--s3))}}
 /* A short fade between pages, in browsers that have it and only for people who have not asked for less motion. */
 @media (prefers-reduced-motion:no-preference){@view-transition{navigation:auto}
 ::view-transition-old(root),::view-transition-new(root){animation-duration:.16s}}
@@ -1599,6 +1664,16 @@ export function layout({
   const nav = user
     ? accordionNav<NavKey>({ label: 'Dashboard pages', current, entries })
     : '';
+  // A computer's menu (ui/sideNav.ts): the same pages, with their counts.
+  const side = user
+    ? sideNav<NavKey>({
+        label: 'Dashboard pages',
+        current,
+        entries,
+        counts: sideCounts(user.menuCounts),
+        names: { workspace: 'No-show workspace' },
+      })
+    : '';
   // A phone's way around (ui/sectionBar.ts): after the content, where it sits.
   const bar = user
     ? sectionBar<NavKey>({ label: 'Sections', current, entries })
@@ -1624,7 +1699,7 @@ export function layout({
 ${user ? html`<body class="has-bar">` : html`<body>`}
 <a class="skip" href="#main">Skip to main content</a>
 <header class="site"><div class="bar"><strong class="brand">1.5 Gen Asians <small>staff</small></strong>${account}</div></header>
-${nav}
+${side}${nav}
 <main id="main" tabindex="-1">${body}</main>
 ${bar}
 ${kit}
@@ -1652,30 +1727,42 @@ function organizerStatusText(status: HomeOrganizerStatus): string {
   }
 }
 
+/** What Home shows once it has been read (routes/home.ts). */
+export interface HomeReports {
+  /** Beside the greeting: '3 things need you'. '' with nothing to say. */
+  note: string;
+  cards: SafeHtml;
+  /** The side list's counts, from what the cards read. */
+  counts: MenuCounts;
+}
+
 export function homePage(
   user: PageUser,
   nonce: string,
-  reports?: SafeHtml,
+  reports?: HomeReports,
 ): string {
+  // prettier-ignore
+  const settings = html`<a href="${localUrl(dashboardPath(DASHBOARD_PATHS.settings))}">Settings</a>`;
   return layout({
     title: 'Home',
     nonce,
-    user,
+    user: { ...user, menuCounts: reports?.counts },
     current: 'home',
-    body: html`<div class="card">
-        <h1>Welcome</h1>
-        ${
-          reports
-            ? html`<p class="muted">
-                What needs doing, newest month first. Organizer login and the
-                Wrapped jobs are under Settings.
-              </p>`
-            : html`<p>
-                Reports will appear here once the monthly build job is running.
-              </p>`
-        }
-      </div>
-      ${reports ?? ''}`,
+    body: reports
+      ? html`<div class="home">
+          <div class="home-head">
+            <h1>Hi, ${memberText(user.username)}</h1>
+            ${reports.note === '' ? '' : html`<p class="muted">${reports.note}</p>`}
+          </div>
+          ${reports.cards}
+          <p class="fine">
+            Organizer login and the Wrapped jobs are under ${settings}.
+          </p>
+        </div>`
+      : html`<div class="card">
+          <h1>Welcome</h1>
+          <p>Reports will appear here once the monthly build job is running.</p>
+        </div>`,
   });
 }
 

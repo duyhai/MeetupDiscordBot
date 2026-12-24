@@ -439,7 +439,11 @@ describe('dashboardDisabledReason', () => {
 describe('the New hosts wiring', () => {
   it('hands Home the viewer the router gives it, roles and all', async () => {
     vi.mocked(createDashboardRouter).mockClear();
-    vi.mocked(renderHomeReports).mockResolvedValueOnce(html`<p>cards</p>`);
+    vi.mocked(renderHomeReports).mockResolvedValueOnce({
+      note: '',
+      cards: html`<p>cards</p>`,
+      counts: {},
+    });
     dashboardRouterFromEnv({ DASHBOARD_SESSION_SECRET: 'k'.repeat(48) });
     const deps = vi.mocked(createDashboardRouter).mock.calls[0][0];
     const viewer = {

@@ -121,6 +121,7 @@ import {
   DashboardPageDeps,
   registerAllProtectedRoutes,
 } from './routes/dashboardPages.js';
+import { readMenuCounts } from './menuCounts.js';
 import { renderHomeReports, renderSettingsCards } from './routes/home.js';
 import { STORYBOOK_BUILD_DIR, diskPreviewFiles } from './routes/storybook.js';
 import { SessionStore } from './session.js';
@@ -310,40 +311,42 @@ function promotionReads(getClient: () => Client | undefined) {
   const fetchGroupEvents = organizerGroupEvents(getClient);
   const now = () => new Date();
   const isOrganizerRole = discordRoleCheck(getClient, SERVER_ROLES.organizer);
-  return {
-    promotionCandidates: singleFlight(
-      () =>
-        promotionCandidates(
-          {
-            fetchGroupEvents,
-            now,
-            pastHostedEvents: (meetupId) =>
-              hostedEvents({ fetchGroupEvents, now }, meetupId, 'past'),
-            memberships: (meetupIds) =>
-              withOrganizerMeetup(getClient(), (meetup) =>
-                meetup.getGroupMembershipsByIds(meetupIds),
-              ),
-            // The Organizer Discord role, through the identity link; an
-            // unlinked member is judged by Meetup's LEADER status alone.
-            isOrganizer: async (meetupId) => {
-              const linked = await (
-                await PostgresMemberRepository.instance()
-              ).findByMeetupId(meetupId);
-              return linked?.discordUserId
-                ? isOrganizerRole(linked.discordUserId)
-                : false;
-            },
+  const candidates = singleFlight(
+    () =>
+      promotionCandidates(
+        {
+          fetchGroupEvents,
+          now,
+          pastHostedEvents: (meetupId) =>
+            hostedEvents({ fetchGroupEvents, now }, meetupId, 'past'),
+          memberships: (meetupIds) =>
+            withOrganizerMeetup(getClient(), (meetup) =>
+              meetup.getGroupMembershipsByIds(meetupIds),
+            ),
+          // The Organizer Discord role, through the identity link; an
+          // unlinked member is judged by Meetup's LEADER status alone.
+          isOrganizer: async (meetupId) => {
+            const linked = await (
+              await PostgresMemberRepository.instance()
+            ).findByMeetupId(meetupId);
+            return linked?.discordUserId
+              ? isOrganizerRole(linked.discordUserId)
+              : false;
           },
-          new Set(),
-        ),
-      CANDIDATES_TTL_MS,
-      {
-        // A list missing some hosts is shown, not kept: the next load asks
-        // Meetup again.
-        keep: (list) => list.uncounted === 0,
-        timeoutMs: CANDIDATES_READ_TIMEOUT_MS,
-      },
-    ),
+        },
+        new Set(),
+      ),
+    CANDIDATES_TTL_MS,
+    {
+      // A list missing some hosts is shown, not kept: the next load asks
+      // Meetup again.
+      keep: (list) => list.uncounted === 0,
+      timeoutMs: CANDIDATES_READ_TIMEOUT_MS,
+    },
+  );
+  return {
+    promotionCandidates: candidates,
+    promotionReady: () => candidates.peek(),
     hostPastEvents: (meetupId: string) =>
       hostedEvents({ fetchGroupEvents, now }, meetupId, 'past'),
   };
@@ -439,6 +442,7 @@ export function dashboardPageDeps(): DashboardPageDeps {
     banActions: banActions(isLeadership),
     upcoming: upcomingLoader,
     retention: () => retentionLoader.load(),
+    retentionReady: () => retentionLoader.peek(),
     leaderboard: () => leaderboardLoader.load(),
     // The Wrapped's name cache (a day in Redis, keyed by Discord id), behind
     // the dashboard's 2 s Redis deadline; loadStaffNames bounds the page.
@@ -667,6 +671,7 @@ export function dashboardRouterFromEnv(
     organizerLoginStatus: organizerDeps.credentialStatus,
     hostingPathOn: pageDeps.hostingPathOn,
     homeReports: (viewer) => renderHomeReports(pageDeps, viewer),
+    menuCounts: () => readMenuCounts(pageDeps),
     settingsCards: (view) => renderSettingsCards(pageDeps, view),
   });
 }

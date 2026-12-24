@@ -1008,6 +1008,31 @@ export class PostgresSuspensionRepository implements SuspensionRepository {
   }
 
   /**
+   * The active suspensions whose last day is from `today` through `until`
+   * (both YYYY-MM-DD, group time): how many, and the first of those days.
+   */
+  async countEndingBy(
+    today: string,
+    until: string,
+  ): Promise<{ count: number; first: string | undefined }> {
+    if (![today, until].every((d) => typeof d === 'string' && DAY.test(d))) {
+      throw new RangeError('days must be YYYY-MM-DD');
+    }
+    const result = await this.pool.query<{
+      count: number;
+      first: string | null;
+    }>(
+      `SELECT count(*)::int AS count,
+              to_char(min(${LAST_DAY}), 'YYYY-MM-DD') AS first
+         FROM suspension_records
+        WHERE ${STATE_WHERE.active} AND ${LAST_DAY} <= $2::date`,
+      [today, until],
+    );
+    const row = result.rows[0];
+    return { count: row.count, first: row.first ?? undefined };
+  }
+
+  /**
    * Live (unvoided) records per UTC month of suspended_at, from `from` on,
    * oldest first; months with none are absent. suspended_at is UTC midnight
    * of a calendar date, so the UTC month is the date's month. At most one

@@ -123,7 +123,7 @@ describe('the staff bottom bar', () => {
   });
 });
 
-describe('a computer sees the staff pages exactly as before', () => {
+describe('the phone bar adds nothing to a computer, and the side list nothing to a phone', () => {
   const before = JSON.parse(
     readFileSync(
       path.join(__dirname, 'fixtures', 'staff-layout-before-bar.json'),
@@ -143,18 +143,21 @@ describe('a computer sees the staff pages exactly as before', () => {
     ['a moderator on Suspensions', MOD, 'suspensions', 'mod'],
     ['leadership on Home', LEAD, 'home', 'lead'],
   ] as const)(
-    'for %s, the markup is the same but for the hidden bar, one body class and one script that acts on a phone only',
+    'for %s, the markup is as it was before both, but for the two, one body class and one script that acts on a phone only',
     (_who, user, current, key) => {
       const doc = page(user, current);
       const bar = barOf(doc);
+      const side = /<nav class="side"[\s\S]*?<\/nav>/.exec(doc)?.[0] ?? '';
       const row = `<script nonce="n">${HERE_ROW_SCRIPT.value}</script>`;
       expect(bar).not.toBe('');
+      expect(side).not.toBe('');
       expect(doc).toContain(row);
       expect(doc).toContain('<body class="has-bar">');
       expect(
         blank(
           doc
             .replace(`${bar}\n`, '')
+            .replace(side, '')
             .replace(row, '')
             .replace('<body class="has-bar">', '<body>'),
         ),
@@ -182,8 +185,11 @@ describe('a computer sees the staff pages exactly as before', () => {
     }
   };
 
-  // What is left once every block for a screen under 800px is gone.
+  // What is left once every block for a screen under 800px is gone, and
+  // the side list's own two (sideNav.test.ts).
   const wide = [
+    '@media screen and (min-width:800px)',
+    '@media screen and (min-width:1200px)',
     '@media screen and (max-width:799.98px)',
     '@media (max-width:799.98px)',
     '@media (max-width:359.98px)',

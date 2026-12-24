@@ -23,11 +23,13 @@ import {
   serializeCookie,
 } from './cookies.js';
 import type { SafeHtml } from './html.js';
+import type { MenuCounts } from './menuCounts.js';
 import { openOAuthCookie, sealOAuthCookie } from './oauthCookie.js';
 import {
   HomeOrganizerStatus,
   errorPage,
   homePage,
+  type HomeReports,
   settingsPage,
   loginPage,
   logoutUnconfirmedPage,
@@ -145,11 +147,16 @@ export interface DashboardDeps {
    * item. Never rejects. Absent: the item is hidden.
    */
   hostingPathOn?: () => Promise<boolean>;
+  /**
+   * The side list's counts, for every page but Home (which counts for
+   * itself). Must answer fast and never reject; left out, no counts.
+   */
+  menuCounts?: () => Promise<MenuCounts>;
   homeReports?: (viewer: {
     userId: string;
     /** The session's kept roles: a hint only, never an access decision. */
     staffRoles?: readonly StaffRole[];
-  }) => Promise<SafeHtml>;
+  }) => Promise<HomeReports | undefined>;
   /**
    * The Settings page's job card (Wrapped backfill), given the session's
    * CSRF token (for the card's own forms) and the `?backfill=` notice code.
@@ -171,9 +178,24 @@ interface Locals {
   sid?: string;
   /** See PageUser.newHostsNav. */
   newHostsNav?: boolean;
+  menuCounts?: MenuCounts;
 }
 
 const locals = (res: Response) => res.locals as Locals;
+
+/**
+ * Whether a request is for a page whose menu shows counts: a browser opening
+ * a page, not a picture or a file on one. Home reads its own, and the page
+ * previews have no menu.
+ */
+function showsMenuCounts(req: Request): boolean {
+  return (
+    req.method === 'GET' &&
+    req.path !== '/' &&
+    !req.path.startsWith(DASHBOARD_PATHS.storybook) &&
+    (req.headers.accept ?? '').includes('text/html')
+  );
+}
 
 async function organizerStatus(
   deps: DashboardDeps,
@@ -210,7 +232,7 @@ export function dashboardLocals(res: Response): {
   /** The session, as the page shell wants it (the nav's New hosts item). */
   pageUser: PageUser;
 } {
-  const { session, sid, nonce, newHostsNav } = locals(res);
+  const { session, sid, nonce, newHostsNav, menuCounts } = locals(res);
   if (!session || !sid) {
     throw new Error('dashboardLocals read outside the dashboard session gate');
   }
@@ -218,7 +240,7 @@ export function dashboardLocals(res: Response): {
     session,
     sid,
     nonce,
-    pageUser: { ...session, newHostsNav: newHostsNav === true },
+    pageUser: { ...session, newHostsNav: newHostsNav === true, menuCounts },
   };
 }
 
@@ -784,10 +806,17 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
     locals(res).sid = sid;
     // For the nav only, and asked only for a session that says leadership.
     // enabled() never rejects; a flag that cannot be read hides the item.
-    locals(res).newHostsNav =
+    const newHostsNav =
       current.staffRoles?.includes('leadership') === true &&
       deps.hostingPathOn !== undefined &&
-      (await deps.hostingPathOn().catch(() => false));
+      deps.hostingPathOn().catch(() => false);
+    // The menu's counts, at the same time. A failure is a menu without them.
+    const menuCounts: Promise<MenuCounts | undefined> | undefined =
+      deps.menuCounts !== undefined && showsMenuCounts(req)
+        ? deps.menuCounts().catch((): undefined => undefined)
+        : undefined;
+    locals(res).newHostsNav = await newHostsNav;
+    locals(res).menuCounts = await menuCounts;
     next();
   };
 
@@ -837,7 +866,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
 
   protectedRouter.get('/', (async (req, res) => {
     const { session, nonce } = locals(res);
-    let reports: SafeHtml | undefined;
+    let reports: HomeReports | undefined;
     try {
       reports = deps.homeReports
         ? await deps.homeReports({
@@ -849,7 +878,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       logger.warn(
         `Dashboard home reports failed: ${error instanceof Error ? error.name : 'Error'}`,
       );
-      // The cards are extra: the welcome card still renders.
+      // The cards are extra: the welcome card still renders without them.
       reports = undefined;
     }
     send(res, 200, homePage(dashboardLocals(res).pageUser, nonce, reports));
