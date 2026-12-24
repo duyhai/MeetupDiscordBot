@@ -17,13 +17,14 @@ export function pageServer(): Plugin {
       const load = () =>
         server.ssrLoadModule(path.join(here, 'render.ts')) as Promise<{
           renderPage(name: string, q: Record<string, string>): Promise<string>;
-          styleText(): string;
+          assetFile(address: string): Promise<Buffer>;
         }>;
       server.middlewares.use((req, res, next) => {
         const url = new URL(req.url ?? '/', 'http://localhost');
-        const isStyle = /^\/assets\/site\.[0-9a-f]{16}\.css$/.test(
-          url.pathname,
-        );
+        // The app's own stylesheet and the map library, at their real addresses.
+        const isStyle =
+          /^\/assets\/site\.[0-9a-f]{16}\.css$/.test(url.pathname) ||
+          /^\/host\/assets\/[a-z.]+$/.test(url.pathname);
         const page = /^\/page\/([a-z]+)$/.exec(url.pathname)?.[1];
         if (!isStyle && !page) {
           next();
@@ -33,8 +34,13 @@ export function pageServer(): Plugin {
           .then(async (mod) => {
             res.setHeader('Cache-Control', 'no-store');
             if (isStyle) {
-              res.setHeader('Content-Type', 'text/css; charset=utf-8');
-              res.end(mod.styleText());
+              res.setHeader(
+                'Content-Type',
+                url.pathname.endsWith('.js')
+                  ? 'text/javascript; charset=utf-8'
+                  : 'text/css; charset=utf-8',
+              );
+              res.end(await mod.assetFile(url.pathname));
               return;
             }
             const html = await mod.renderPage(
