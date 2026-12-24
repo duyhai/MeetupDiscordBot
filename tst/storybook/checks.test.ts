@@ -467,7 +467,11 @@ const PLANTS: [string, { file: string; text: string | Buffer }, string][] = [
   ],
 ];
 
-describe('page previews: the two checks on a built copy', () => {
+// Each of these starts the real script, which starts a program or more for
+// every file of the copy: seconds on a busy machine, so more than the usual 5.
+const MANY_PROGRAMS = { timeout: 60_000 };
+
+describe('page previews: the two checks on a built copy', MANY_PROGRAMS, () => {
   it('a copy with only made-up data passes both', () => {
     const out = copy();
     expect(checkPublished(out)).toEqual([]);
