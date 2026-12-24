@@ -1,5 +1,6 @@
 import { SafeHtml, SafeUrl, html, memberText, staticRaw } from './html.js';
 import { themeToggle } from './theme.js';
+import { SUN_ICON } from './ui/icons.js';
 
 /**
  * The header's one account button and the menu under it: who is signed in
@@ -55,6 +56,31 @@ export function accountMenu(options: {
           <input type="hidden" name="_csrf" value="${options.csrfToken}" />
           <button type="submit" class="item">Sign out</button>
         </form>
+      </div>
+    </div>
+  </details>`;
+}
+
+/**
+ * The header's one button for someone who is not signed in: Theme and
+ * Style, behind the word "Appearance". The same <details> as the account
+ * menu, so ACCOUNT_MENU_SCRIPT closes it the same way. The choices need the
+ * theme script, so without scripts the button is not shown (.appear).
+ */
+/**
+ * Marks the page as one where scripts run. The Appearance button waits for
+ * it, in every browser: without scripts its choices could do nothing.
+ */
+export const APPEARANCE_READY_SCRIPT = staticRaw`document.documentElement.classList.add('can-appear');`;
+
+export function appearanceMenu(): SafeHtml {
+  return html`<details class="acct appear" data-acct>
+    <summary aria-label="Appearance">
+      ${SUN_ICON}<span class="name" aria-hidden="true">Appearance</span>
+    </summary>
+    <div class="acct-menu">
+      <div class="prefs">
+        <span class="lbl" aria-hidden="true">Theme</span>${themeToggle()}
       </div>
     </div>
   </details>`;

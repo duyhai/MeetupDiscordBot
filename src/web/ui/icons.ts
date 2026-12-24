@@ -187,6 +187,26 @@ export const LOCK_ICON = html`<svg
   <path d="M8 11V8a4 4 0 0 1 8 0v3" />
 </svg>`;
 
+/** A sun: how the site looks (theme and style). Drawn in the text colour. */
+export const SUN_ICON = html`<svg
+  class="icon"
+  viewBox="0 0 24 24"
+  width="20"
+  height="20"
+  aria-hidden="true"
+  focusable="false"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="1.8"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="4" />
+  <path
+    d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"
+  />
+</svg>`;
+
 /** A speech bubble: a note someone reads. Drawn in the text colour. */
 export const CHAT_ICON = html`<svg
   class="icon"
