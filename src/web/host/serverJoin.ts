@@ -8,6 +8,10 @@ import {
 import { Logger } from 'tslog';
 
 import { GUILD_ID } from '../../constants.js';
+import {
+  checkBanLive,
+  productionBanLiveDeps,
+} from '../../lib/bans/watch/live.js';
 
 const logger = new Logger({ name: 'serverJoin' });
 
@@ -67,6 +71,13 @@ export async function ensureServerMember(
   });
   const member =
     added ?? (await guild.members.fetch({ user: discordUserId, force: true }));
+  if (added !== null) {
+    // Ban watch, only for someone this call just added. It only reports:
+    // the join stands whatever it finds, and it never throws.
+    await checkBanLive(productionBanLiveDeps(client), 'server-join', {
+      discordId: discordUserId,
+    });
+  }
   return { joined: added !== null, pending: Boolean(member.pending), member };
 }
 
