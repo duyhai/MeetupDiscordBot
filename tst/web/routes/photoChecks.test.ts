@@ -365,6 +365,8 @@ describe('the marking page', () => {
     expect(page.rows[1].row).toContain("so they can't be marked");
     const none = await app.open(`${PEOPLE}?ticks=none`);
     expect(tickedIds(none)).toEqual([]);
+    expect(page.text).toContain('Everyone here starts ticked.');
+    expect(none.text).not.toContain('starts ticked');
     expect(page.text).toContain(
       'href="/dashboard/photo-checks/people?ticks=none"',
     );

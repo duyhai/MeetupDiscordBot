@@ -513,23 +513,30 @@ form[data-kp]{counter-reset:kp;margin:0}
 ul.kp-list,ul.kp-saves{list-style:none;margin:0;padding:0}
 ul.kp-list>li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s3);padding:var(--s3) 0;
 border-bottom:1px solid var(--line)}
+form[data-kp] ul.kp-list>li:last-child{border-bottom:0}
 ul.kp-list>li[hidden]{display:none}
+ul.kp-list+p{margin:var(--s3) 0 0}
+.kp .note>:last-child{margin-bottom:0}
 ul.kp-list form{margin:0}
 .kp-photo{flex:none;width:64px;height:64px;border-radius:12px;object-fit:cover;background:var(--raised)}
+img.kp-photo{position:relative}
+/* Only a picture that did not load draws this, over the browser's broken-picture sign. */
+img.kp-photo::after{content:"No photo";position:absolute;inset:0;display:grid;place-items:center;background:var(--raised);
+color:var(--muted);font-size:.75rem;text-align:center}
 span.kp-photo{display:grid;place-items:center;box-sizing:border-box;border:1px solid var(--line);color:var(--muted);
 font-size:.75rem;text-align:center}
-.kp-who{flex:1 1 8rem;min-width:0;display:grid;gap:2px;overflow-wrap:anywhere}
+.kp-who{flex:1 1 6rem;min-width:0;display:grid;gap:2px;overflow-wrap:anywhere}
 .kp-who strong a{color:inherit}
 .kp-lost{color:var(--attn-ink)}.kp-lost[hidden]{display:none}
 .kp-tick{display:inline-flex;align-items:center;gap:var(--s2);min-height:var(--tap);margin-left:auto;font-weight:600;cursor:pointer}
 .kp-tick input{flex:none;width:24px;height:24px;margin:0}
 .kp-tick input:disabled+span{color:var(--muted)}
 .kp-foot{position:sticky;bottom:0;z-index:2;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;
-gap:var(--s2) var(--s4);padding:var(--s3) 0;background:var(--surface)}
+gap:var(--s2) var(--s4);padding:var(--s3) 0;background:var(--surface);border-top:1px solid var(--line)}
 .kp-foot p{flex:1 1 9rem;margin:0}
 html:has(.kp-foot){scroll-padding-bottom:7rem}
-@media screen and (max-width:799.98px){body.has-bar .kp-foot{bottom:calc(64px + env(safe-area-inset-bottom,0px))}
-html:has(body.has-bar .kp-foot){scroll-padding-bottom:calc(64px + 8rem + env(safe-area-inset-bottom,0px))}}
+@media screen and (max-width:799.98px){body.has-bar .kp-foot{bottom:calc(60px + env(safe-area-inset-bottom,0px))}
+html:has(body.has-bar>nav.site.sections):has(.kp-foot){scroll-padding-bottom:calc(64px + 9rem + env(safe-area-inset-bottom,0px))}}
 @media (max-height:420px){.kp-foot{position:static}}
 .kp-saves>*{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--s2) var(--s4);
 padding:var(--s3) 0;border-bottom:1px solid var(--line)}

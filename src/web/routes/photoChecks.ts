@@ -370,6 +370,8 @@ interface MarkingPage {
   total?: number;
   gone: number;
   ticked: (memberId: string) => boolean;
+  /** The page as it first opens, which says so. */
+  allTicked?: boolean;
   note?: SafeHtml | '';
 }
 
@@ -496,9 +498,9 @@ export function registerPhotoCheckRoutes(
                 }
               </p>`
             : html`<p>
-                  Everyone here starts ticked. Untick anyone you have not met,
-                  would not recognize, or whose photo is not them. Only people
-                  ticked on this page are marked.
+                  ${page.allTicked ? 'Everyone here starts ticked.' : ''} Untick
+                  anyone you have not met, would not recognize, or whose photo
+                  is not them. Only people ticked on this page are marked.
                 </p>
                 ${range}${goneLine}
                 <div class="kp-tools">
@@ -717,6 +719,7 @@ export function registerPhotoCheckRoutes(
     marking(res, leader, {
       ...loaded.value,
       ticked: () => req.query.ticks !== 'none',
+      allTicked: req.query.ticks !== 'none',
     });
   }) as RequestHandler);
 
@@ -978,7 +981,7 @@ export function registerPhotoCheckRoutes(
     );
     dashboardPage(res, {
       title: 'Saved photo checks',
-      body: html`<div class="card">
+      body: html`<div class="card kp">
           <h1>${TITLE}</h1>
           ${savedNote(req.query, batch, saved)}
           ${
