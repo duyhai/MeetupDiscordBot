@@ -53,7 +53,9 @@ import { AttendeeAdmission, createHostRouter } from './hostRouter.js';
 import { registerCreatePages } from './createPage.js';
 import {
   PATH_PAGE,
+  FirstRequestDeps,
   PathPageDeps,
+  firstRequestAccess,
   pathCard,
   pathNotes,
   registerPathPages,
@@ -218,20 +220,31 @@ export function wrappedPageDeps(): WrappedPageDeps {
 const attendedFromSnapshot = async (meetupId: string) =>
   attendedCount(await PostgresSnapshotRepository.instance(), meetupId);
 
-/** The hosting path's production wiring: the shared flags, the snapshot, the quiz table. */
-export function pathPageDeps(cohost: CohostPageDeps): PathPageDeps {
+/**
+ * The flag and the reads of steps 1 to 3, for the path page and for the
+ * gate that opens a first-timer's event request: one wiring, so the page
+ * and the gate cannot disagree.
+ */
+export function firstRequestDeps(): FirstRequestDeps {
   return {
     features: productionFeatures(),
     attended: attendedFromSnapshot,
     quiz: () => PostgresHostingPathRepository.instance(),
-    openEvents: () => openEventCount(cohost),
-    cohosting: (memberId) => upcomingAsCohost(cohost, memberId),
     feedback: async (memberId) =>
       feedbackOf(
         await PostgresFeedbackRepository.instance(),
         memberId,
         new Date(),
       ),
+  };
+}
+
+/** The hosting path's production wiring: the shared flags, the snapshot, the quiz table. */
+export function pathPageDeps(cohost: CohostPageDeps): PathPageDeps {
+  return {
+    ...firstRequestDeps(),
+    openEvents: () => openEventCount(cohost),
+    cohosting: (memberId) => upcomingAsCohost(cohost, memberId),
     notes: async (memberId) => {
       const notes = await (
         await PostgresFeedbackRepository.instance()
@@ -612,6 +625,7 @@ export function hostRouterFromEnv(
     requestHost: async (id) =>
       (await (await PostgresEventRequestRepository.instance()).get(id))
         ?.meetupMemberId,
+    firstRequest: (session) => firstRequestAccess(firstRequestDeps(), session),
     pages: hostPagesFromEnv(env),
   });
 }
