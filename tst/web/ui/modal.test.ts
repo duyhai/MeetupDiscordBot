@@ -92,6 +92,21 @@ describe('modal', () => {
     expect(out).toContain('<details class="ui-modal" data-modal open><summary');
   });
 
+  it('focusTitle: true sends focus to the title when it opens (a pop-up that is read before it is used)', () => {
+    const out = modal({
+      trigger: { label: 'x' },
+      title: 'Sample Alder Nguyen',
+      body: html``,
+      focusTitle: true,
+    }).value;
+    expect(out).toContain(
+      '<h2 class="ui-dialog-title" data-modal-title tabindex="-1" autofocus>Sample Alder Nguyen</h2>',
+    );
+    const plain = modal({ trigger: { label: 'x' }, title: 't', body: html`` });
+    expect(plain.value).not.toContain('autofocus');
+    expect(plain.value).not.toContain('tabindex');
+  });
+
   it('wide: true widens the dialog and nothing else', () => {
     const out = modal({
       trigger: { label: 'x' },

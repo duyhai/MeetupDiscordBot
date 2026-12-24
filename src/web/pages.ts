@@ -384,6 +384,8 @@ padding-left:calc(44px + var(--s3))}
 .ban-record dt{color:var(--muted);font-size:var(--t-sm);padding-top:2px}
 .ban-record dd{margin:0;overflow-wrap:anywhere}
 .ui-dialog-body>.note{margin-top:0}
+.ui-dialog form.ban-add{margin:0 0 var(--s4)}
+.ui-dialog form.ban-add label.field input{max-width:none}
 @media (min-width:720px){.ban-manage{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:0 var(--s5)}
 .ban-manage>.ban-sec:nth-child(2){margin-top:0;padding-top:0;border-top:0}
 .ban-manage>.ban-sec.full{grid-column:1 / -1}}
@@ -607,6 +609,7 @@ details.ui-modal[open]{flex-basis:100%}
 .ui-modal>summary::-webkit-details-marker{display:none}
 details.ui-modal>dialog{display:block;position:static;width:auto;max-width:none;max-height:none;margin:var(--s2) 0 0;
 box-shadow:none}
+details.ui-modal>dialog.wide{width:auto}
 details.ui-modal [data-modal-close]{display:none}
 .ui-dialog{width:min(36rem,calc(100vw - 2 * var(--s4)));max-height:calc(100dvh - 2 * var(--s4));padding:0;
 color:var(--fg);background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
@@ -616,6 +619,7 @@ box-shadow:0 12px 40px rgb(0 0 0 / .35);overflow:auto;overscroll-behavior:contai
 .ui-dialog-box{padding:var(--s4)}
 @media (min-width:640px){.ui-dialog-box{padding:var(--s5)}}
 .ui-dialog-title{margin:0 0 var(--s3)}
+.ui-dialog-title:focus{outline:none}
 .ui-dialog-body>:last-child{margin-bottom:0}
 .ui-dialog-body label.field{margin:0 0 var(--s3)}
 .ui-tip{color:var(--muted);margin:0 0 var(--s3)}

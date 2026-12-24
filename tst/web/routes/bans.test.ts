@@ -1102,8 +1102,9 @@ describe('Banned page: slim rows, forms in pop-ups (D-card option A)', () => {
       '<summary class="button ghost" aria-label="Manage Sample Alder Nguyen">Manage</summary>',
     );
     expect(alder).toMatch(/<dialog class="ui-dialog wide">/);
-    expect(alder).toMatch(
-      /<h2 class="ui-dialog-title" data-modal-title>\s*Sample Alder Nguyen\s*<\/h2>/,
+    // Focus goes to the name, not to the first link in the record.
+    expect(alder).toContain(
+      '<h2 class="ui-dialog-title" data-modal-title tabindex="-1" autofocus>Sample Alder Nguyen</h2>',
     );
     // Closed until asked for.
     expect(alder).toContain('<details class="ui-modal" data-modal>');

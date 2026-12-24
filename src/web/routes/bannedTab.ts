@@ -446,6 +446,7 @@ function banPopup(
       : { label: 'Details', name: `Details for ${name}` },
     title: name,
     wide: true,
+    focusTitle: true,
     open: mine,
     body: html`${mine ? view.notice : ''}
       <div class="ban-manage">

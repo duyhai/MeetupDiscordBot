@@ -27,7 +27,7 @@ export interface ModalTrigger {
   name?: string;
 }
 
-/** How a modal sits on the page; both default to off. */
+/** How a modal sits on the page; all default to off. */
 export interface ModalLayout {
   /**
    * Starts open: the details is open in place, and KIT_SCRIPT opens the
@@ -36,6 +36,12 @@ export interface ModalLayout {
   open?: boolean;
   /** A wider dialog (class "wide"), for a body laid out in two columns. */
   wide?: boolean;
+  /**
+   * Opening puts focus on the title, not on the first control: for a
+   * pop-up that is mostly read (a record), whose first control would
+   * otherwise be some link in its text. The title is not a tab stop.
+   */
+  focusTitle?: boolean;
 }
 
 /**
@@ -67,10 +73,15 @@ function shell(
     // prettier-ignore
     summary = html`<summary class="${cls}">${label}</summary>`;
   }
+  // The attributes are literals: two templates, never an interpolation.
+  // prettier-ignore
+  const heading = layout.focusTitle
+    ? html`<h2 class="ui-dialog-title" data-modal-title tabindex="-1" autofocus>${title}</h2>`
+    : html`<h2 class="ui-dialog-title" data-modal-title>${title}</h2>`;
   // prettier-ignore
   const dialog = html`<dialog class="${layout.wide ? 'ui-dialog wide' : 'ui-dialog'}">
     <div class="ui-dialog-box">
-      <h2 class="ui-dialog-title" data-modal-title>${title}</h2>
+      ${heading}
       ${inner}
     </div>
   </dialog>`;
@@ -93,6 +104,7 @@ export function modal(options: {
   closeLabel?: string;
   open?: boolean;
   wide?: boolean;
+  focusTitle?: boolean;
 }): SafeHtml {
   return shell(
     options.trigger,
@@ -103,7 +115,11 @@ export function modal(options: {
           ${options.closeLabel ?? 'Close'}
         </button>
       </div>`,
-    { open: options.open, wide: options.wide },
+    {
+      open: options.open,
+      wide: options.wide,
+      focusTitle: options.focusTitle,
+    },
   );
 }
 
