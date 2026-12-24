@@ -25,6 +25,7 @@ import { memoryFeedbackStore } from '../../lib/hostingPath/feedbackFakes.js';
 import {
   Client,
   ORIGIN,
+  USER,
   closeServers,
   makeApp,
   signIn,
@@ -287,6 +288,7 @@ async function setup(
     newHosts,
     feedback,
     eventRequests,
+    store,
     viewerMeetupId,
     hostingPathOn,
     newAnswers,
@@ -491,6 +493,7 @@ describe('the New hosts page', () => {
     ['the snapshot', { events: new Error('snapshot down') }],
     ['the hosting records', { newHosts: new Error('snapshot stale') }],
     ["the viewer's own id", { viewerMeetupId: new Error('db down') }],
+    ['the requests they sent before', { rows: new Error('db down') }],
   ])("says the list can't be read when %s fails", async (_what, options) => {
     const { get } = await setup(options);
     const res = await get(PAGE);
@@ -578,8 +581,12 @@ describe('the New hosts page', () => {
       expect(textOf(res.text)).toContain(
         'Link your Meetup account to see this page.',
       );
-      // Where: the host site, which is where linking happens.
-      expect(res.text).toMatch(/<a href="\/host"\s*>Host dashboard<\/a/);
+      // How: in Discord, which needs no hosted event, and a way out.
+      expect(textOf(res.text)).toContain(
+        'Press Link Meetup Account in our Discord server, then reload this page. ' +
+          'If your Meetup account is linked to another Discord account, sign in with that one or ask the mods.',
+      );
+      expect(textOf(res.text)).not.toContain('Sign in to the Host dashboard');
       expect(res.text).not.toContain('class="nh-person"');
       expect(res.text).not.toMatch(/Sample (Ben|Gil|Cam|Ann|Dee|Fay|Hoa)/);
       expect(res.text).not.toMatch(/All \(|co-hosts said/);
@@ -588,7 +595,7 @@ describe('the New hosts page', () => {
       made.recentEvents,
       made.newHosts,
       made.feedback,
-      made.eventRequests,
+      made.store.listByStatus,
       made.newAnswers,
     ].forEach((read) => expect(read).not.toHaveBeenCalled());
   });
@@ -599,6 +606,30 @@ describe('the New hosts page', () => {
     expect(newHosts).toHaveBeenCalledTimes(1);
     expect(newHosts.mock.calls[0][0]).not.toContain(BEN);
     expect(newHosts.mock.calls[0][0]).toContain(GIL);
+  });
+
+  /** Linked to Lee now; once sent a request as `was`, with this Discord account. */
+  const sentAs = (was: string) => [
+    eventRequestRow({
+      status: 'denied',
+      meetupMemberId: was,
+      discordUserId: USER.id,
+    }),
+  ];
+
+  it('leaves out a viewer who has since linked another Meetup account', async () => {
+    const { get, newHosts, feedback } = await setup({
+      rows: sentAs(BEN),
+      alwaysRecords: [BEN],
+    });
+    const spied = vi.spyOn(await feedback(), 'about');
+    const { text } = await get(PAGE);
+    expect(newHosts.mock.calls[0][0]).not.toContain(BEN);
+    spied.mock.calls.forEach(([ids]) => expect(ids).not.toContain(BEN));
+    expect(personOf(text, 'Sample Ben')).toBeUndefined();
+    expect(text).not.toContain('Ran check-in alone.');
+    expect(personOf(text, 'Sample Gil')).toBeDefined();
+    expect(textOf(text)).toContain('All (3)');
   });
 
   it('leaves the viewer off the list even when a record for them comes back', async () => {
@@ -671,7 +702,8 @@ describe('the New hosts page', () => {
   });
 
   it('says nothing about requests when they cannot be read', async () => {
-    const { get } = await setup({ rows: new Error('db down') });
+    const { get, store } = await setup();
+    store.listByStatus.mockRejectedValue(new Error('db down'));
     const res = await get(PAGE);
     expect(res.status).toBe(200);
     expect(res.text.match(/class="nh-person"/g)).toHaveLength(4);
@@ -812,6 +844,25 @@ describe('answered this week, no longer a New host', () => {
     expect(second).not.toContain('Needed the list read out.');
   });
 
+  it('never shows one about a viewer who has since linked another Meetup account', async () => {
+    const { get } = await setup({
+      events,
+      names,
+      feedback,
+      rows: [
+        eventRequestRow({
+          status: 'published',
+          meetupMemberId: PAT,
+          discordUserId: USER.id,
+        }),
+      ],
+    });
+    const section = sectionOf((await get(PAGE)).text) ?? '';
+    expect(section).toContain('Sample Sol');
+    expect(section).not.toContain('Sample Pat');
+    expect(section).not.toContain('Needed the list read out.');
+  });
+
   it("keeps the viewer's own answer out even when someone else answered too", async () => {
     const { get } = await setup({
       events,
@@ -929,13 +980,14 @@ describe('asking with no linked Meetup account', () => {
     }
     expect(asks.find((a) => a.aboutId === CAM)?.askedAgain).toBe(0);
     expect(HOST_REQUEST_RESULT_MESSAGES['feedback-unlinked']).toBe(
-      'Nobody was asked. Link your Meetup account first: sign in to the Host dashboard with Meetup and link your Discord account there.',
+      'Nobody was asked. Link your Meetup account first: press Link Meetup Account in our Discord server. ' +
+        'If your Meetup account is linked to another Discord account, sign in with that one or ask the mods.',
     );
     const queue = await get(
       '/dashboard/hosts/requests?result=feedback-unlinked',
     );
     expect(queue.text).toContain(
-      'sign in to the Host dashboard with Meetup and link your Discord account there.',
+      'press Link Meetup Account in our Discord server.',
     );
   });
 });

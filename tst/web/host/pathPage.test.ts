@@ -960,7 +960,8 @@ describe('step 4: your host tells us how it went', () => {
       const { get } = await setup({ feedback: async () => ({ step: 'done' }) });
       expect(squash((await get('/path')).text)).toContain(
         'We delete what your host says 12 months after the event. After that ' +
-          'we only keep your Meetup number, and that you co-hosted or that this step is done.',
+          'we only keep your Meetup number, that you co-hosted or that this step is done, ' +
+          'and the date we welcomed you as a co-host, if we did.',
       );
     });
   });

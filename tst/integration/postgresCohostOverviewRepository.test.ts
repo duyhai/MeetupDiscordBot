@@ -35,6 +35,20 @@ const POSTGRES_AVAILABLE = Boolean(process.env.DATABASE_URL);
 
 const RAJ = { id: '5252', name: 'Sample Raj' };
 
+/** The change the audit records between two reads, as in diff.ts. */
+function changeKind(
+  before: { status: string; title: string },
+  read: { status: string; title: string },
+): string | null {
+  if (before.status === 'CANCELLED') {
+    return null;
+  }
+  if (read.status === 'CANCELLED') {
+    return 'cancelled';
+  }
+  return before.title === read.title ? null : 'title_changed';
+}
+
 (POSTGRES_AVAILABLE ? describe : describe.skip)(
   'PostgresCohostOverviewRepository',
   () => {
@@ -228,6 +242,92 @@ const RAJ = { id: '5252', name: 'Sample Raj' };
       const { rows, now } = await repo.requests();
       expect(rows[0]).toMatchObject({ event: undefined, missing: true });
       expect(listsOf(rows, now).open).toEqual([]);
+    });
+
+    it('dates an event that came back by its last closing, not the first', async () => {
+      // Each: what the reads saw, days ago, then deleted 1 day ago.
+      const OFF = { status: 'CANCELLED', title: 'Sample dinner' };
+      const NAMED = { status: 'ACTIVE', title: 'CANCELLED: Sample dinner' };
+      const ON = { status: 'ACTIVE', title: 'Sample dinner' };
+      const seen: Record<string, [number, typeof ON][]> = {
+        // Cancelled, brought back, deleted.
+        1: [
+          [16, ON],
+          [15, OFF],
+          [14, ON],
+        ],
+        // The same by its title.
+        2: [
+          [16, ON],
+          [15, NAMED],
+          [14, ON],
+        ],
+        // Never brought back: closed when it was cancelled.
+        3: [
+          [16, ON],
+          [15, OFF],
+          [14, OFF],
+        ],
+        // Cancelled, brought back, cancelled again, then deleted.
+        4: [
+          [16, ON],
+          [15, OFF],
+          [14, ON],
+          [5, OFF],
+        ],
+        // Never off before it was deleted.
+        5: [[16, ON]],
+      };
+      for (const [id, reads] of Object.entries(seen)) {
+        let before = ON;
+        for (const [ago, read] of reads) {
+          // eslint-disable-next-line no-await-in-loop -- in order
+          await pool.query(
+            `WITH run AS (
+               INSERT INTO event_audit_runs (started_at, finished_at, requested_by, outcome)
+               VALUES (now() - make_interval(days => $2), now() - make_interval(days => $2), 'job', 'saved')
+               RETURNING id, started_at),
+             snap AS (
+               INSERT INTO event_snapshots
+                 (run_id, meetup_event_id, taken_at, title, status, start_at, hosts)
+               SELECT id, $1, started_at, $3, $4, now() + interval '9 days', $5::jsonb FROM run
+               RETURNING id, taken_at),
+             change AS (
+               INSERT INTO event_changes
+                 (run_id, meetup_event_id, detected_at, kind, new_value, title, start_at, hosts)
+               SELECT id, $1, started_at, $6::text, $7::jsonb, $3, now(), '[]' FROM run
+                WHERE $6::text IS NOT NULL)
+             INSERT INTO event_audit_state
+               (meetup_event_id, latest_snapshot_id, first_seen_at, last_seen_at, deleted_at)
+             SELECT $1, id, taken_at, taken_at, now() - interval '1 day' FROM snap
+             ON CONFLICT (meetup_event_id) DO UPDATE SET latest_snapshot_id = EXCLUDED.latest_snapshot_id`,
+            [
+              id,
+              ago,
+              read.title,
+              read.status,
+              JSON.stringify([RAJ]),
+              // As diff.ts: coming back from a cancellation leaves no change.
+              changeKind(before, read),
+              JSON.stringify({ title: read.title, status: read.status }),
+            ],
+          );
+          before = read;
+        }
+        // eslint-disable-next-line no-await-in-loop -- a fixture
+        await asked(id, `70${id}`, { daysAgo: 20 });
+      }
+      const { rows, now } = await repo.requests();
+      expect(
+        Object.fromEntries(
+          rows.map((r) => [
+            r.event?.id,
+            Math.round(
+              (now.getTime() - closedAt(r, now).getTime()) / 86_400_000,
+            ),
+          ]),
+        ),
+      ).toEqual({ 1: 1, 2: 1, 3: 15, 4: 5, 5: 1 });
     });
 
     it('knows when an event was cancelled, renamed to say so, or deleted', async () => {
