@@ -1253,6 +1253,11 @@ table.stack.changes td::before{content:none}
 table.stack.changes td:nth-child(-n+2){grid-column:1 / -1}
 table.stack.changes td:nth-child(n+3){color:var(--muted);font-size:var(--t-sm)}
 .idc-sub{display:inline;margin-left:var(--s1)}}
+/* Retention: the explanations are folded under each part. */
+.ret-part{margin-bottom:var(--s5)}
+.ret-part>figure{margin-bottom:var(--s2)}
+.ret-part>.ui-collapsible{margin:var(--s3) 0 0}
+.ret-period{margin-bottom:0}
 /* Event fees: the set-fee page, the text to paste, and Home's fee line. */
 .crumb{font-size:var(--t-sm);color:var(--muted);margin:0 0 var(--s2)}
 .crumb a{color:var(--muted)}
