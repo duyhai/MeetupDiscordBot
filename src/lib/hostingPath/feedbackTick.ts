@@ -38,10 +38,12 @@ export const FEEDBACK_LEASE_TTL_SEC = 5 * 60;
 /** Taken once a day by the tick that deletes old feedback. */
 export const FEEDBACK_PURGE_KEY = 'cohost-feedback-purge';
 export const FEEDBACK_PURGE_EVERY_SEC = 24 * 60 * 60;
-/** How many days in a row the delete has failed. */
+/** How many days in a row the delete has failed, and when staff were told. */
 export const FEEDBACK_PURGE_FAILS_KEY = 'cohost-feedback-purge-fails';
-/** Staff are told once, when it has failed this many days in a row. */
+/** Staff are told when it has failed this many days in a row. */
 export const PURGE_ALERT_AFTER_DAYS = 3;
+/** Once told, they are told again after this many more failed days. */
+export const PURGE_ALERT_REPEAT_DAYS = 7;
 /** An event older than this is not asked about automatically. */
 export const ASK_WITHIN_DAYS = 7;
 export const REMIND_AFTER_DAYS = 3;
@@ -178,7 +180,7 @@ export interface FeedbackTickDeps {
     event: WelcomeEvent,
     now: Date,
   ) => Promise<unknown>;
-  /** A plain post for staff; it pings nobody. */
+  /** A plain post for staff; it pings nobody. true once it is posted. */
   alert: (entry: LogEntry) => Promise<unknown>;
   /** Deletes feedback past its 12 months; how many rows. Works with the flag Off. */
   purge: (now: Date) => Promise<number>;
@@ -361,28 +363,47 @@ function nameOf(error: unknown): string {
 }
 
 /**
- * Counts a day the delete failed, and tells staff on the third in a row:
- * deleting is a promise about privacy, so it must not fail unseen. Once,
- * until a day works again.
+ * Counts a day the delete failed, and tells staff from the third in a row
+ * on: deleting is a promise about privacy, so it must not fail unseen. An
+ * alert that was not posted is tried again the next failed day; a posted one
+ * is repeated every PURGE_ALERT_REPEAT_DAYS until a day works.
  */
 async function countFailedPurge(
   deps: FeedbackTickDeps,
   cache: KeyValueCache,
 ): Promise<void> {
-  const days = Number((await cache.get(FEEDBACK_PURGE_FAILS_KEY)) ?? 0) + 1;
-  // Outlives the next day's try, so the count carries over.
-  await cache.set(
-    FEEDBACK_PURGE_FAILS_KEY,
-    String(days),
-    3 * FEEDBACK_PURGE_EVERY_SEC,
-  );
-  if (days === PURGE_ALERT_AFTER_DAYS) {
-    await deps.alert({
-      title: 'Old co-host feedback is not being deleted',
-      description:
-        `Feedback should be deleted 12 months after its event. That has failed ${days} days in a row. ` +
-        'It tries again every day. Details are in the process log.',
-    });
+  // "days:alertedOn": the failed days in a row, and the one staff were last
+  // told on (0 for not yet). Outlives the next day's try.
+  const [failed = 0, alertedOn = 0] = (
+    (await cache.get(FEEDBACK_PURGE_FAILS_KEY)) ?? '0:0'
+  )
+    .split(':')
+    .map(Number);
+  const days = failed + 1;
+  const save = async (toldOn: number) =>
+    cache.set(
+      FEEDBACK_PURGE_FAILS_KEY,
+      `${days}:${toldOn}`,
+      3 * FEEDBACK_PURGE_EVERY_SEC,
+    );
+  await save(alertedOn);
+  const due =
+    alertedOn === 0
+      ? days >= PURGE_ALERT_AFTER_DAYS
+      : days >= alertedOn + PURGE_ALERT_REPEAT_DAYS;
+  if (!due) {
+    return;
+  }
+  const posted = await deps.alert({
+    title: 'Old co-host feedback is not being deleted',
+    description:
+      `Feedback should be deleted 12 months after its event. That has failed ${days} days in a row. ` +
+      'It tries again every day. Details are in the process log.',
+  });
+  if (posted === true) {
+    await save(days);
+  } else {
+    logger.error('Old feedback alert not posted: refused');
   }
 }
 

@@ -8,8 +8,9 @@
  *
  * What it can say is "on the list at read A, off it at read B", never the
  * minute, and never who took them off (see LateDropOut). It is built to miss
- * a drop-out rather than name someone who did not drop out: gone means two
- * reads in a row without them, and a list that shrank a lot is not believed.
+ * a drop-out rather than name someone who did not drop out: named means that
+ * two hourly runs in a row did not have them, each asking twice, and a list
+ * that shrank a lot is not believed.
  */
 import { Logger } from 'tslog';
 
@@ -33,11 +34,14 @@ export const LATE_DROP_WINDOW_MS = 48 * HOUR_MS;
  * 2-day line, so a skipped run or two still leaves a read before it.
  */
 export const WATCH_BEFORE_START_MS = LATE_DROP_WINDOW_MS + 4 * HOUR_MS;
-/** One last read after the start catches the final hour; tried for this long. */
+/**
+ * A read after the start catches the final hour, and another one an hour
+ * later settles whoever it did not have; tried for this long.
+ */
 export const WATCH_AFTER_START_MS = 3 * HOUR_MS;
 /**
- * More than one person gone at once is believed only up to a quarter of the
- * list, and never more than ten people. An hour normally costs a list one
+ * More than one person gone (or, just after the first read, joined) at once
+ * is believed only up to a quarter of the list, and never more than ten people. An hour normally costs a list one
  * or two; a bigger loss is Meetup answering short (its count agreeing does
  * not help, it comes from the same place) or an event falling apart, and
  * neither is a reason to name people. Ten, because a lost last page of a
@@ -59,7 +63,7 @@ export const RSVP_FAILURE_LIMIT = 3;
 /** Someone on the going list at the last good read. */
 export interface GoingMember {
   memberId: string;
-  /** The last good read without them; null when they were on the first one. */
+  /** The last good read without them (one read, so not certain); null when they were on the first one. */
   joinedAfter: Date | null;
   /** When the last good read that had them began. */
   lastGoingAt: Date;
@@ -71,7 +75,7 @@ export interface DropOut extends GoingMember {
   goneBy: Date;
   /** The start time the event had while they were still going. */
   startAt: Date;
-  /** When a change of the event's start or venue was last seen before they left, unless they joined after it. */
+  /** When a change of the event's start or venue was last seen before they left. */
   movedAt: Date | null;
   /** A host or co-host of the event while it was watched. */
   isHost: boolean;
@@ -86,8 +90,8 @@ export interface GoingRead {
   to: Date;
   going: ReadonlySet<string>;
   waiting: ReadonlySet<string>;
-  /** Two reads in a row, both good: whoever was on either is on it. Only such a read can say someone is gone. */
-  confirmed: boolean;
+  /** Asked twice in a row, both good: whoever was on either is on it. Only such a read can say someone is missing. */
+  readTwice: boolean;
 }
 
 /** Who was going before and is now neither going nor waiting. */
@@ -97,12 +101,24 @@ export const missingFrom = (
 ): string[] =>
   [...before].filter((id) => !list.going.has(id) && !list.waiting.has(id));
 
-/** Whether this many people gone at once can be people leaving (GONE_AT_ONCE_FRACTION). */
-function isBelievable(before: number, gone: number): boolean {
+/** Whether this many of a list's people can have changed at once (GONE_AT_ONCE_FRACTION). */
+function isBelievable(all: number, changed: number): boolean {
   return (
-    gone <= 1 ||
-    (gone <= before * GONE_AT_ONCE_FRACTION && gone <= GONE_AT_ONCE_MAX)
+    changed <= 1 ||
+    (changed <= all * GONE_AT_ONCE_FRACTION && changed <= GONE_AT_ONCE_MAX)
   );
+}
+
+/**
+ * Whether the second read contradicts the first: so many new people at once
+ * that the first list was most likely short. The watch then starts at the
+ * second one. Starting an hour later costs little; a watch that began with
+ * half a list would say that nobody left when the other half did.
+ */
+export function startsOver(known: Iterable<string>, read: GoingRead): boolean {
+  const before = new Set(known);
+  const joined = [...read.going].filter((id) => !before.has(id)).length;
+  return !isBelievable(read.going.size, joined);
 }
 
 /** The 2-day line. With two start times the later one counts, in the member's favour. */
@@ -112,17 +128,22 @@ const lineOf = (a: Date, b: Date): number =>
 /**
  * What a good read changes, from the going list before it. Undefined when
  * the read is not believed, and then nothing at all is stored, so the next
- * run compares with the same list again: someone is missing and only one
- * read says so, nobody is going where someone was (hosts are on the list,
- * so it is never truly empty), or too many are gone at once.
+ * run compares with the same list again: someone is missing and it was not
+ * asked twice, nobody is going (hosts are on the list, so it is never truly
+ * empty), or too many are missing at once.
  *
- * - Someone going before and now neither going nor waiting has left. Moved
- *   to the waitlist is not leaving, and someone only ever waitlisted never
- *   had a spot to give up.
- * - Left for certain before the 2-day line: nothing is kept about them.
+ * - Someone going before and now neither going nor waiting is missing. That
+ *   names nobody yet: only a next good read, in another run, that does not
+ *   have them either confirms it.
+ * - Moved to the waitlist is not leaving, and someone only ever waitlisted
+ *   never had a spot to give up.
+ * - Left for certain before the 2-day line, or on the list once the event
+ *   had begun: nothing is kept about them.
  */
 export function compareGoing(input: {
   previous: readonly GoingMember[];
+  /** Missing from the last good read, not confirmed yet. */
+  pending: readonly GoingMember[];
   /** End of the last good read, null when this is the first. */
   lastReadAt: Date | null;
   /** The start stored at that read, null when this is the first. */
@@ -132,48 +153,56 @@ export function compareGoing(input: {
   /** The event's hosts while it was watched. */
   hosts: ReadonlySet<string>;
   read: GoingRead;
-}): { going: GoingMember[]; dropOuts: DropOut[] } | undefined {
-  const { previous, lastReadAt, read } = input;
-  const before = new Map(previous.map((p) => [p.memberId, p]));
-  const missing = new Set(missingFrom(before.keys(), read));
+}):
+  | { going: GoingMember[]; missing: DropOut[]; confirmed: string[] }
+  | undefined {
+  const { previous, pending, lastReadAt, read } = input;
+  const known = new Map([...pending, ...previous].map((p) => [p.memberId, p]));
+  const missing = new Set(
+    missingFrom(
+      previous.map((p) => p.memberId),
+      read,
+    ),
+  );
+  const confirmed = missingFrom(
+    pending.map((p) => p.memberId),
+    read,
+  );
   if (
-    (previous.length > 0 && read.going.size === 0) ||
-    (missing.size > 0 && !read.confirmed) ||
+    read.going.size === 0 ||
+    (missing.size + confirmed.length > 0 && !read.readTwice) ||
     !isBelievable(previous.length, missing.size)
   ) {
     return undefined;
   }
   const startAt = input.knownStartAt ?? read.startAt;
-  const changedAt =
+  const movedAt =
     startAt.getTime() === read.startAt.getTime() ? input.changedAt : read.to;
-  const line = lineOf(startAt, read.startAt);
+  const tooEarly = read.to.getTime() <= lineOf(startAt, read.startAt);
   return {
     going: [...read.going].map((memberId) => {
-      const known = before.get(memberId);
+      const before = known.get(memberId);
       return {
         memberId,
-        joinedAfter: known ? known.joinedAfter : lastReadAt,
+        joinedAfter: before ? before.joinedAfter : lastReadAt,
         lastGoingAt: read.from,
       };
     }),
-    dropOuts:
-      read.to.getTime() <= line
-        ? []
-        : previous
-            .filter(({ memberId }) => missing.has(memberId))
-            .map((p) => {
-              const joinedSince =
-                changedAt !== null &&
-                p.joinedAfter !== null &&
-                p.joinedAfter.getTime() >= changedAt.getTime();
-              return {
-                ...p,
-                goneBy: read.to,
-                startAt,
-                movedAt: joinedSince ? null : changedAt,
-                isHost: input.hosts.has(p.memberId),
-              };
-            }),
+    missing: previous
+      .filter(
+        (p) =>
+          !tooEarly &&
+          missing.has(p.memberId) &&
+          p.lastGoingAt.getTime() < read.startAt.getTime(),
+      )
+      .map((p) => ({
+        ...p,
+        goneBy: read.to,
+        startAt,
+        movedAt,
+        isHost: input.hosts.has(p.memberId),
+      })),
+    confirmed,
   };
 }
 
@@ -185,10 +214,9 @@ export function compareGoing(input: {
  * page may ask the host about them; it must not state that they dropped
  * out, and nothing may count it as a no-show without the host's answer.
  *
- * It can also be Meetup leaving someone out of both reads. An hourly read
- * that has them again clears that, but nothing is read after the final read
- * (the one after the start), so someone left out there stays named. Someone
- * who left only after the event began can be named too: see `goneBy`.
+ * Two hourly runs in a row did not have them, each asking twice. Meetup
+ * leaving the same person out of all of that would still name them, until a
+ * later read has them again; after the final read none does.
  */
 export interface LateDropOut {
   memberId: string;
@@ -196,35 +224,39 @@ export interface LateDropOut {
   lastGoingAt: Date;
   goneBy: Date;
   /**
-   * `inside`: they were still going at the 2-day line, so they left after
-   * it. `straddles`: they may have left before the line or after it, and
-   * the bot cannot tell which; never count this against them by itself.
+   * Only `inside` says that they left in the event's last 2 days.
+   * - `inside`: still going at the 2-day line, and gone by the start.
+   * - `straddles`: they may have left before the 2-day line or after it.
+   * - `after-start`: they may have left after the event began, so they may
+   *   well have been there.
+   * The bot cannot tell which for the last two: treat them as not known, and
+   * never as a late cancellation.
    */
-  timing: 'inside' | 'straddles';
+  timing: 'inside' | 'straddles' | 'after-start';
   /**
-   * When the bot last saw the event's start or venue change while they may
-   * have been on the list (they may have left because of it); null when it
-   * saw no change, or they joined after it. It can be weeks before.
+   * When the bot last saw the event's start or venue change before they
+   * left (they may have left because of it); null when it saw no change. It
+   * can be weeks before, and before they joined: compare `joinedAfter`.
    */
   movedAt: Date | null;
-  /** They hosted or co-hosted the event while it was watched. */
-  isHost: boolean;
-  /** They were not on the list at this time, so joined after it; null when unknown. */
+  /** The last good read that did not have them, so they most likely joined after it; null when unknown. */
   joinedAfter: Date | null;
 }
 
 export interface EventDropOuts {
   /**
    * How much an empty (or any) list below means:
-   * - `not-watched`: nothing is known (never read, or cancelled or deleted).
-   * - `partial`: some of the last 2 days was not seen, so others may have
-   *   left too. Always so before the start; see `lastReadAt`.
+   * - `not-watched`: nothing is known (never read; cancelled or deleted; or
+   *   Meetup did not say whether the event is still on).
+   * - `partial`: some of the last 2 days was not seen, or not confirmed by a
+   *   second run yet, so others may have left too. Always so before the
+   *   start; see `lastReadAt`.
    * - `complete`: good reads from before the 2-day line to after the start,
    *   none more than COMPLETE_GAP_MS apart. Only then does an empty list
    *   mean that nobody was seen leaving.
    */
   state: 'not-watched' | 'partial' | 'complete';
-  /** The first good read. */
+  /** The first good read of the watch; a later one when the watch had to start again. */
   watchedSince: Date | null;
   /** The last good read: nothing later than this is known. */
   lastReadAt: Date | null;
@@ -235,21 +267,31 @@ export interface EventDropOuts {
 export interface WatchTimes {
   watchedSince: Date;
   lastReadAt: Date;
-  /** The last read began after the start the event had then. */
+  /** The last read began after the start the event had then, and left nobody to confirm. */
   finished: boolean;
   /** The longest time between two good reads. */
   longestGapMs: number;
 }
 
+/** With two start times, the earlier one is when the event may have begun. */
+function timingOf(d: DropOut, startsAt: Date): LateDropOut['timing'] {
+  if (d.goneBy.getTime() > Math.min(d.startAt.getTime(), startsAt.getTime())) {
+    return 'after-start';
+  }
+  return d.lastGoingAt.getTime() >= lineOf(d.startAt, startsAt)
+    ? 'inside'
+    : 'straddles';
+}
+
 /**
  * What the check-in page shows, by the start time the event has now:
  * someone who left before the 2-day line of either start time (the one they
- * knew, or today's) is not late and is left out, as is anyone in `goingNow`,
- * the page's own fresher list. Most recent first.
+ * knew, or today's) is not late and is left out, as are hosts and anyone in
+ * `goingNow`, the page's own fresher list. Most recent first.
  */
 export function lateDropOuts(
   stored: { watch: WatchTimes | null; dropOuts: readonly DropOut[] },
-  options: { startsAt: Date; goingNow?: ReadonlySet<string> },
+  options: { startsAt: Date; goingNow: ReadonlySet<string> },
 ): EventDropOuts {
   const { startsAt, goingNow } = options;
   const { watch } = stored;
@@ -273,19 +315,17 @@ export function lateDropOuts(
     dropOuts: stored.dropOuts
       .filter(
         (d) =>
+          !d.isHost &&
           d.goneBy.getTime() > lineOf(d.startAt, startsAt) &&
-          goingNow?.has(d.memberId) !== true,
+          d.lastGoingAt.getTime() < startsAt.getTime() &&
+          !goingNow.has(d.memberId),
       )
       .map((d): LateDropOut => ({
         memberId: d.memberId,
         lastGoingAt: d.lastGoingAt,
         goneBy: d.goneBy,
-        timing:
-          d.lastGoingAt.getTime() >= lineOf(d.startAt, startsAt)
-            ? 'inside'
-            : 'straddles',
+        timing: timingOf(d, startsAt),
         movedAt: d.movedAt,
-        isHost: d.isHost,
         joinedAfter: d.joinedAfter,
       }))
       .sort(
@@ -301,13 +341,13 @@ export interface WatchState {
   lastReadAt: Date | null;
   /** The read after the start is done: nothing more to read. */
   finished: boolean;
-  /** Member ids going at the last good read. */
+  /** Member ids going at the last good read, or missing from it and not confirmed yet. */
   going: ReadonlySet<string>;
 }
 
 export type DropOutStore = Pick<
   PostgresDropOutRepository,
-  'watched' | 'save' | 'forget' | 'forgetGone' | 'prune'
+  'watched' | 'unseen' | 'save' | 'forget' | 'forgetGone' | 'prune'
 >;
 
 export interface DropOutTracking {
@@ -361,7 +401,9 @@ export function dueForRead(
         const finished =
           watched.get(o.eventId)?.finished === true &&
           lastRead(o) >= o.startAt.getTime();
-        return lastRead(o) > 0 && !finished;
+        if (lastRead(o) === 0 || finished) {
+          return false;
+        }
       }
       return at - lastRead(o) >= RSVP_READ_GAP_MS;
     })
@@ -401,9 +443,10 @@ function together(first: RsvpList, second: RsvpList) {
 
 /**
  * The run's drop-out step, the last thing the run does. `observations` is
- * what this run just read, so finding the events costs no request; each
- * event's list is one request per 100 people, and is read a second time at
- * once when someone is missing from it. A list that failed or is not good
+ * what this run just read, so finding the events costs no request (only one
+ * that began and is in no listing is asked about by id); each event's list
+ * is one request per 100 people, and is read a second time at once when
+ * someone is missing from it. A list that failed or is not good
  * changes nothing: the next run compares with the last good one. Each list
  * is stored before the next is read, so a restart loses at most one.
  * Never throws.
@@ -426,15 +469,20 @@ export async function trackDropOuts(
     const store = await deps.dropOuts.store();
     const began = deps.now();
     await store.forgetGone(began);
-    const watched = await store.watched(observations.map((o) => o.eventId));
-    const due = dueForRead(observations, watched, began);
-    if (due.length === 0 || isQuietHour(began)) {
+    const unseen = await store.unseen(began);
+    const watched = await store.watched([
+      ...observations.map((o) => o.eventId),
+      ...unseen,
+    ]);
+    const listed = dueForRead(observations, watched, began);
+    if (listed.length + unseen.length === 0 || isQuietHour(began)) {
       return;
     }
     // Outside the credential call, which runs again from the start on a 401:
     // an event already dealt with (its write included) is not touched
     // twice, and the budget covers both passes.
-    const tried = new Set<string>();
+    const asked = new Set<string>();
+    const done = new Set<string>();
     const count = { requests: 0, saved: 0, held: 0, failed: 0, left: 0 };
     let failingInARow = 0;
     const beforeRequest = () => {
@@ -449,41 +497,70 @@ export async function trackDropOuts(
       count.requests += 1;
     };
 
+    /** One read of the event's list; undefined when it is not good. */
+    const readList = async (
+      reader: AuditMeetupReader,
+      event: EventObservation,
+    ): Promise<RsvpList | undefined> => {
+      const list = await reader.listRsvps(event.eventId, beforeRequest);
+      if (isCancelledStatus(list.status)) {
+        // Restored by the next run, the audit would never know.
+        await store.forget(event.eventId);
+        return undefined;
+      }
+      return isGood(list, event) ? list : undefined;
+    };
+
     /** The event's list, ready to save; undefined when it is not good. */
     const readGood = async (
       reader: AuditMeetupReader,
       event: EventObservation,
     ): Promise<GoingRead | undefined> => {
       const from = deps.now();
-      const first = await reader.listRsvps(event.eventId, beforeRequest);
-      if (isCancelledStatus(first.status)) {
-        // Restored by the next run, the audit would never know.
-        await store.forget(event.eventId);
+      const first = await readList(reader, event);
+      if (first === undefined) {
         return undefined;
       }
-      if (!isGood(first, event)) {
-        return undefined;
-      }
-      const base = { eventId: event.eventId, from };
-      const before = watched.get(event.eventId)?.going ?? [];
+      const { eventId } = event;
+      const before = watched.get(eventId)?.going ?? [];
       if (missingFrom(before, first).length === 0) {
         const { startAt, going, waiting } = first;
         const to = deps.now();
-        return { ...base, to, startAt, going, waiting, confirmed: false };
+        return { eventId, from, to, startAt, going, waiting, readTwice: false };
       }
-      const second = await reader.listRsvps(event.eventId, beforeRequest);
-      return isGood(second, event)
-        ? {
-            ...base,
-            to: deps.now(),
-            ...together(first, second),
-            confirmed: true,
-          }
-        : undefined;
+      const second = await readList(reader, event);
+      return (
+        second && {
+          eventId,
+          from,
+          to: deps.now(),
+          ...together(first, second),
+          readTwice: true,
+        }
+      );
     };
 
-    const saveOne = async (read: GoingRead | undefined): Promise<void> => {
-      const saved = read && (await store.save(read));
+    /**
+     * Whether an event that has begun and is in no listing took place: read
+     * by id, once a run. Cancelled or gone, it is forgotten; on, its list is
+     * read like the others'; without an answer the store says nothing about
+     * it (PostgresDropOutRepository.dropOutsOf).
+     */
+    const readUnseen = async (
+      reader: AuditMeetupReader,
+      eventId: string,
+    ): Promise<EventObservation[]> => {
+      beforeRequest();
+      const answer = await reader.getEvent(eventId);
+      if (answer === null || isCancelledStatus(answer.status)) {
+        await store.forget(eventId);
+        return [];
+      }
+      return dueForRead([answer], watched, began);
+    };
+
+    const saveOne = async (read: GoingRead): Promise<void> => {
+      const saved = await store.save(read);
       if (saved === undefined) {
         count.held += 1;
       } else {
@@ -492,37 +569,65 @@ export async function trackDropOuts(
       }
     };
 
+    /** One event's reads; undefined when they failed or are not good. */
+    const attempt = async <T>(
+      eventId: string,
+      fn: () => Promise<T>,
+    ): Promise<T | undefined> => {
+      try {
+        const answer = await fn();
+        failingInARow = 0;
+        if (answer === undefined) {
+          count.held += 1;
+        }
+        return answer;
+      } catch (error) {
+        if (
+          error instanceof ReadingStopped ||
+          isMeetupUnauthorized(error) ||
+          isRateLimited(error)
+        ) {
+          throw error;
+        }
+        count.failed += 1;
+        failingInARow += 1;
+        logger.warn(
+          `Drop-out tracking: event ${eventId} could not be read: ${errorName(error)}`,
+        );
+        return undefined;
+      }
+    };
+
+    const begun: EventObservation[] = [];
     try {
       await deps.readMeetup(async (reader) => {
-        for (const event of due) {
+        for (const eventId of unseen) {
           if (failingInARow >= RSVP_FAILURE_LIMIT) {
             return;
           }
-          if (tried.has(event.eventId)) {
+          if (asked.has(eventId)) {
             continue;
           }
-          let read: GoingRead | undefined;
-          try {
-            // eslint-disable-next-line no-await-in-loop -- one read at a time, as the audit's own
-            read = await readGood(reader, event);
-          } catch (error) {
-            if (
-              error instanceof ReadingStopped ||
-              isMeetupUnauthorized(error) ||
-              isRateLimited(error)
-            ) {
-              throw error;
-            }
-            tried.add(event.eventId);
-            count.failed += 1;
-            failingInARow += 1;
-            logger.warn(
-              `Drop-out tracking: the list of event ${event.eventId} could not be read: ${errorName(error)}`,
-            );
+          // eslint-disable-next-line no-await-in-loop -- one read at a time, as the audit's own
+          const due = await attempt(eventId, () => readUnseen(reader, eventId));
+          asked.add(eventId);
+          begun.push(...(due ?? []));
+        }
+        for (const event of [...begun, ...listed]) {
+          if (failingInARow >= RSVP_FAILURE_LIMIT) {
+            return;
+          }
+          if (done.has(event.eventId)) {
             continue;
           }
-          failingInARow = 0;
-          tried.add(event.eventId);
+          // eslint-disable-next-line no-await-in-loop -- see above
+          const read = await attempt(event.eventId, () =>
+            readGood(reader, event),
+          );
+          done.add(event.eventId);
+          if (read === undefined) {
+            continue;
+          }
           try {
             // eslint-disable-next-line no-await-in-loop -- one small transaction, before the next read
             await saveOne(read);
@@ -542,8 +647,9 @@ export async function trackDropOuts(
       }
     }
     logger.info(
-      `Drop-out tracking: ${due.length} lists due, ${count.requests} Meetup requests, ` +
-        `${count.saved} saved, ${count.held} not believed, ${count.failed} failed, ${count.left} left late`,
+      `Drop-out tracking: ${listed.length + begun.length} lists due, ` +
+        `${unseen.length} events in no listing, ${count.requests} Meetup requests, ` +
+        `${count.saved} saved, ${count.held} not believed, ${count.failed} failed, ${count.left} named`,
     );
   } catch (error) {
     logger.error(`Drop-out tracking failed: ${errorName(error)}`);

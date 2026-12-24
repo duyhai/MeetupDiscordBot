@@ -1,4 +1,4 @@
-import type { Client } from 'discord.js';
+import { Client, TextChannel } from 'discord.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -11,8 +11,10 @@ import {
   productionFeedbackTickDeps,
   productionHostChanges,
   recreateCancelEnabled,
+  cohostFinderChannelId,
   requestsChannelId,
 } from '../../../src/web/host/hostServices.js';
+import { BOT_ALERTS_CHANNEL_ID } from '../../../src/constants.js';
 import { GqlMeetupClient } from '../../../src/lib/client/meetup/gqlClient.js';
 import { InMemoryMemberRepository } from '../../../src/lib/repositories/inMemoryMemberRepository.js';
 import { PostgresBanRepository } from '../../../src/lib/repositories/postgresBanRepository.js';
@@ -113,6 +115,31 @@ describe('requestsChannelId', () => {
       requestsChannelId({ EVENT_REQUESTS_CHANNEL_ID: 'general' }, warn),
     ).toBeUndefined();
     expect(warn.mock.calls.at(-1)?.[0]).toContain('not a Discord channel id');
+  });
+});
+
+describe('cohostFinderChannelId', () => {
+  it('is unset without the variable, with one warning that names it', () => {
+    const warn = vi.fn();
+    expect(cohostFinderChannelId({}, warn)).toBeUndefined();
+    expect(warn.mock.calls).toEqual([
+      [
+        'COHOST_FINDER_CHANNEL_ID is not set; the daily co-host post is not sent',
+      ],
+    ]);
+  });
+
+  it('returns a well-formed id, and refuses anything else without repeating it', () => {
+    const warn = vi.fn();
+    expect(
+      cohostFinderChannelId({ COHOST_FINDER_CHANNEL_ID: ` ${CHANNEL} ` }, warn),
+    ).toBe(CHANNEL);
+    expect(warn).not.toHaveBeenCalled();
+    expect(
+      cohostFinderChannelId({ COHOST_FINDER_CHANNEL_ID: 'finder' }, warn),
+    ).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).not.toContain('finder');
   });
 });
 
@@ -395,8 +422,39 @@ describe('productionFeedbackTickDeps', () => {
     ]);
   });
 
+  it('posts its alert to #meetup-bot-alerts, pings nobody, and says whether it was posted', async () => {
+    const entry = { title: 'Sample alert', description: 'Sample words' };
+    const send = vi.fn(async (_message: unknown) => undefined);
+    const channel = Object.assign(
+      Object.create(TextChannel.prototype) as object,
+      { send },
+    );
+    const fetch = vi
+      .fn(async (_id: string): Promise<unknown> => null)
+      .mockResolvedValueOnce(channel);
+    const client = { channels: { fetch } } as unknown as Client;
+    const deps = productionFeedbackTickDeps(() => client);
+    expect(await deps.alert(entry)).toBe(true);
+    expect(fetch).toHaveBeenCalledWith(BOT_ALERTS_CHANNEL_ID);
+    expect(send).toHaveBeenCalledTimes(1);
+    const message = send.mock.calls[0][0];
+    expect(message).toMatchObject({ allowedMentions: { parse: [] } });
+    expect(JSON.stringify(message)).toContain('Sample words');
+    // The channel cannot be read, or the bot is not logged in yet.
+    expect(await deps.alert(entry)).toBe(false);
+    expect(await productionFeedbackTickDeps(() => undefined).alert(entry)).toBe(
+      false,
+    );
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it('deletes old feedback without starting the feature', async () => {
-    const purge = vi.fn(async () => 7);
+    const purge = vi.fn(
+      async (
+        _now: Date,
+        _coHosts: (memberIds: string[]) => Promise<string[]>,
+      ) => 7,
+    );
     const instance = vi.spyOn(PostgresFeedbackRepository, 'instance');
     const withoutSchema = vi
       .spyOn(PostgresFeedbackRepository, 'withoutSchema')
@@ -405,8 +463,16 @@ describe('productionFeedbackTickDeps', () => {
       7,
     );
     expect(withoutSchema).toHaveBeenCalledTimes(1);
-    expect(purge.mock.calls).toEqual([[NOW]]);
+    expect(purge).toHaveBeenCalledTimes(1);
+    const [now, coHosts] = purge.mock.calls[0];
+    expect(now).toEqual(NOW);
     expect(instance).not.toHaveBeenCalled();
+    // Who co-hosted comes from the event snapshot, and not before it is full.
+    snapshot(NOW);
+    expect(await coHosts(['3', '7'])).toEqual(['3']);
+    expect(hostedWith).toHaveBeenLastCalledWith(['3', '7']);
+    snapshot(NOW, false);
+    await expect(coHosts(['3'])).rejects.toThrow('not ready');
   });
 
   it.each([
