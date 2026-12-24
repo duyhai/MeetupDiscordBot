@@ -26,12 +26,19 @@ import { collapsible } from '../ui/collapsible.js';
 /** The other accounts and names of the bans on a page, by ban id. */
 export type BanIdentities = ReadonlyMap<number, readonly BanIdentity[]>;
 
-/** What a refused add had typed, to put back in that ban's form. */
-export interface BanIdentityTyped {
-  kind: string;
-  value: string;
+/** What a refused add held, to put back in that ban's form. */
+export interface IdentityKept {
+  kind?: string;
+  value?: string;
   /** Set after a warning: the box to tick, and the value it sends. */
   confirm?: string;
+}
+
+/** What every form in this part of the pop-up carries. */
+interface FormFields {
+  csrf: string;
+  /** Which list page the form is on, where the address does not say. */
+  place: SafeHtml | '';
 }
 
 /** A list row shows this many tags and counts the rest; the pop-up shows all. */
@@ -122,7 +129,7 @@ export function otherAccountTags(
  */
 function removeForm(
   identity: BanIdentity,
-  csrf: string,
+  fields: FormFields,
   staffNames: Readonly<Record<string, string>>,
 ): SafeHtml {
   const what = `Remove ${BAN_IDENTITY_LABELS[identity.kind]} ${identity.value}`;
@@ -131,7 +138,7 @@ function removeForm(
   return html`<details class="ban-tag-remove">
     ${summary}
     <form method="post" action="${localUrl(banIdentityRemovePath(identity))}">
-      <input type="hidden" name="_csrf" value="${csrf}" />
+      <input type="hidden" name="_csrf" value="${fields.csrf}" />${fields.place}
       <p>
         Added by ${staffLink(identity.addedBy, staffNames)} on
         ${pacificDate(identity.createdAt)}. Remove it from this ban?
@@ -149,26 +156,21 @@ function kindOption(kind: BanIdentityKind, selected: boolean): SafeHtml {
     : html`<option value="${kind}">${KIND_CHOICES[kind]}</option>`;
 }
 
-function addForm(options: {
-  banId: number;
-  csrf: string;
-  page: number;
-  typed?: BanIdentityTyped;
-}): SafeHtml {
-  const { banId, csrf, page, typed } = options;
-  // The page number travels in the form: a refused add answers at this
-  // form's own address, so its Referer no longer names the list's page.
+function addForm(
+  banId: number,
+  fields: FormFields,
+  kept: IdentityKept = {},
+): SafeHtml {
   return html`<form
     class="ban-add"
     method="post"
     action="${localUrl(banIdentitiesPath(banId))}"
   >
-    <input type="hidden" name="_csrf" value="${csrf}" />
-    <input type="hidden" name="page" value="${page}" />
+    <input type="hidden" name="_csrf" value="${fields.csrf}" />${fields.place}
     <label class="field"
       >What it is
       <select name="kind">
-        ${KINDS.map((kind) => kindOption(kind, typed?.kind === kind))}
+        ${KINDS.map((kind) => kindOption(kind, kept.kind === kind))}
       </select></label
     >
     <label class="field"
@@ -177,14 +179,14 @@ function addForm(options: {
         name="value"
         maxlength="${BAN_NAME_MAX}"
         autocomplete="off"
-        value="${typed?.value ?? ''}"
+        value="${kept.value ?? ''}"
         required
     /></label>
     ${
-      typed?.confirm === undefined
+      kept.confirm === undefined
         ? ''
         : html`<label class="check"
-            ><input type="checkbox" name="confirm" value="${typed.confirm}" /> I
+            ><input type="checkbox" name="confirm" value="${kept.confirm}" /> I
             have checked this. Add it to this ban anyway.</label
           >`
     }
@@ -200,13 +202,8 @@ export function otherAccountsSection(options: {
   banId: number;
   identities: readonly BanIdentity[];
   staffNames: Readonly<Record<string, string>>;
-  edit?: {
-    csrf: string;
-    page: number;
-    /** Unfolds the add form (a refused add). */
-    open: boolean;
-    typed?: BanIdentityTyped;
-  };
+  /** `kept` (a refused add) unfolds the add form with what it held. */
+  edit?: FormFields & { kept?: IdentityKept };
 }): SafeHtml {
   const { banId, identities, staffNames, edit } = options;
   const tags =
@@ -216,7 +213,7 @@ export function otherAccountsSection(options: {
           ${identities.map(
             (i) =>
               html`<li class="ban-tag">
-                ${tagText(i)}${edit ? removeForm(i, edit.csrf, staffNames) : ''}
+                ${tagText(i)}${edit ? removeForm(i, edit, staffNames) : ''}
               </li>`,
           )}
         </ul>`;
@@ -227,8 +224,8 @@ export function otherAccountsSection(options: {
       edit
         ? collapsible({
             summary: 'Add another account or name',
-            open: edit.open,
-            body: addForm({ banId, ...edit }),
+            open: edit.kept !== undefined,
+            body: addForm(banId, edit, edit.kept),
           })
         : ''
     }

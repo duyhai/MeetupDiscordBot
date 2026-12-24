@@ -374,10 +374,7 @@ describe('POST add', () => {
       ...Array.from({ length: 50 }, (_, i) => banRow({ id: 100 + i })),
       BIRCH(),
     ];
-    const { get, post, banActions } = await setup({ active });
-    expect((await get(`${TAB}?page=2`)).text).toContain(
-      '<input type="hidden" name="page" value="2"',
-    );
+    const { post, banActions } = await setup({ active });
     banActions.addIdentity.mockResolvedValue({ code: 'identity-duplicate' });
     const res = await post(PATH, { kind: 'meetup', value: '9104', page: '2' });
     const birch = rowOf(res.text, 4);
@@ -392,6 +389,42 @@ describe('POST add', () => {
     expect(res.status).toBe(422);
     expect(res.text).not.toContain('data-modal open');
     expect(words(res.text)).toContain('That ban is not active');
+  });
+
+  it('when Discord cannot confirm the role, what was typed is there to copy and nothing is sent', async () => {
+    const { post, banActions } = await setup({
+      pages: {
+        isLeadership: async () => {
+          throw new Error('down');
+        },
+      },
+    });
+    const res = await post(PATH, { kind: 'name', value: 'Sample <Typed>' });
+    expect(res.status).toBe(503);
+    expect(res.text).toContain('Sample &lt;Typed&gt;</textarea>');
+    expect(words(res.text)).toContain('Account or name');
+    expect(banActions.addIdentity).not.toHaveBeenCalled();
+  });
+
+  it('a list that cannot be read still answers with what was typed', async () => {
+    const { post, bans, banActions } = await setup();
+    banActions.addIdentity.mockResolvedValue({ code: 'identity-duplicate' });
+    bans.identitiesOf.mockRejectedValue(new Error('down'));
+    const res = await post(PATH, { kind: 'name', value: 'Sample Typed' });
+    expect(res.status).toBe(422);
+    expect(res.text).toContain('Sample Typed</textarea>');
+    expect(words(res.text)).toContain('already on this ban');
+  });
+
+  it('a posted confirm is never put back: only the server’s warning brings the box', async () => {
+    const { post, banActions } = await setup();
+    banActions.addIdentity.mockResolvedValue({ code: 'identity-duplicate' });
+    const res = await post(PATH, {
+      kind: 'meetup',
+      value: '9104',
+      confirm: 'mine',
+    });
+    expect(res.text).not.toContain('name="confirm"');
   });
 
   it('a repeated field reaches no service', async () => {
@@ -448,10 +481,15 @@ describe('POST remove', () => {
     const { post, get, banActions } = await setup();
     banActions.removeIdentity.mockResolvedValue({ code: 'identity-gone' });
     const res = await post('/dashboard/bans/4/identities/62/remove');
-    expect(res.headers.location).toBe(`${TAB}?result=identity-gone&open=ban-4`);
+    expect(res.headers.location).toBe(
+      `${TAB}?result=identity-gone&open=identity-4`,
+    );
     const birch = rowOf((await get(res.headers.location ?? '')).text, 4);
     expect(isOpen(birch)).toBe(true);
     expect(words(birch)).toContain('already removed');
+    // Only this part is about the refusal: no add form unfolds, no photo note.
+    expect(birch).not.toContain('<details class="ui-collapsible" open>');
+    expect(birch).not.toContain('Pick it again');
   });
 });
 

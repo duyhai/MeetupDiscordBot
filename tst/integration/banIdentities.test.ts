@@ -10,6 +10,7 @@ import {
 } from 'vitest';
 
 import { BAN_IDENTITIES_MAX, BanRow } from '../../src/lib/bans/types.js';
+import { buildBanIndex, matchSubject } from '../../src/lib/bans/watch/match.js';
 import {
   ensureBanSchema,
   PostgresBanRepository,
@@ -85,6 +86,34 @@ const DISCORD = '111111111111111111';
         names: ['Test Person', 'T. Person'],
       },
     ]);
+  });
+
+  it('added accounts and names are matched by match.ts, and no longer once removed', async () => {
+    const ban = await recordTestBan({
+      memberId: '1001',
+      memberName: 'Sample Birch Tran',
+    });
+    const added = [
+      await repo.addIdentity(ban.id, 'meetup', '1002', STAFF),
+      await repo.addIdentity(ban.id, 'discord', DISCORD, STAFF),
+      await repo.addIdentity(ban.id, 'name', 'Sample Juniper Vu', STAFF),
+    ];
+    const subjects = [
+      { meetupId: '1002' },
+      { discordId: DISCORD },
+      { name: 'Sample Juniper Vu' },
+    ];
+    const hits = async () => {
+      const index = buildBanIndex(await repo.watchList());
+      return subjects.map((s) => matchSubject(index, s).map((m) => m.banId));
+    };
+    expect(await hits()).toEqual([[ban.id], [ban.id], [ban.id]]);
+    for (const outcome of added) {
+      if (!outcome.ok) throw new Error('test identity was refused');
+      // eslint-disable-next-line no-await-in-loop -- one at a time
+      await repo.removeIdentity(ban.id, outcome.identity.id);
+    }
+    expect(await hits()).toEqual([[], [], []]);
   });
 
   it('watchList lists a ban with no name and no identities', async () => {
