@@ -14,6 +14,10 @@ import {
   runBanPhotoFillSafely,
 } from '../../bans/photoFill.js';
 import {
+  defaultReusedPictureDeps,
+  runReusedPictureDailySafely,
+} from '../../bans/pictures/daily.js';
+import {
   defaultBanWatchDailyDeps,
   runBanWatchDailySafely,
 } from '../../bans/watch/daily.js';
@@ -563,6 +567,20 @@ export async function runIdentityDigestOnce(client: Client): Promise<void> {
     // that throws above leaves the day unfinished and retryable.
     await cache.set(doneKey, '1', DONE_TTL_SEC);
     logger.info(`Identity digest ran: ${changes.length} changes`);
+
+    // The reused-picture check, on the same roster (flag `reused-picture`,
+    // Off by default). After the day is marked done, so it can neither delay
+    // the digest nor make it run again. Its own 5 minute deadline and catch.
+    try {
+      await runReusedPictureDailySafely(
+        defaultReusedPictureDeps(client),
+        meetup?.roster,
+      );
+    } catch (error: unknown) {
+      logger.warn(
+        `Reused picture check could not start: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+    }
   } catch (error) {
     // Release the lease so a later tick inside the digest hour retries.
     // Guard the release itself: if the cache is unavailable, `remove` can

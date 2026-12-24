@@ -98,12 +98,15 @@ const TITLES: Record<BanMatchReason, string> = {
   'meetup-id': 'URGENT: possible banned member',
   'discord-id': 'URGENT: possible banned member',
   name: 'Check: name close to a ban record',
+  // banHitEntry adds the ban record's number.
+  picture: 'Check: looks like the picture on ban record',
 };
 
 const MATCHED_ON: Record<BanMatchReason, string> = {
   'meetup-id': 'Meetup id',
   'discord-id': 'Discord id',
   name: 'Name',
+  picture: 'Profile picture',
 };
 
 const SEEN: Record<BanHitSource, string> = {
@@ -113,12 +116,17 @@ const SEEN: Record<BanHitSource, string> = {
   verify: 'tried to verify with a Meetup account.',
   link: 'linked a Meetup account.',
   'server-join': 'is in the Discord server.',
+  picture: 'is in the Meetup group.',
 };
 
 const NO_ACTION = 'The bot has taken no action. A person decides.';
 const LIKELY_SOMEONE_ELSE =
   'Many members share a name: this is most likely a different person. ' +
   'Compare with the ban record first.';
+const looksTheSame = (banId: number): string =>
+  'Their Meetup profile picture looks like the same picture as the photo on ' +
+  `ban record ${banId}. Please compare them yourself. It may just be a ` +
+  'common one that many people use, and it does not say who they are.';
 
 /** The subject's ids, only when they are plain digits (never free text). */
 function idsOf(subject: BanSubject): { meetup?: string; discord?: string } {
@@ -237,10 +245,16 @@ export function banHitEntry(hit: BanHit): LogEntry {
   }
   fields.push({ name: 'Open', value: BANNED_TAB_URL });
   return {
-    title: TITLES[hit.match.reason],
+    title:
+      hit.match.reason === 'picture'
+        ? `${TITLES.picture} ${hit.match.banId}`
+        : TITLES[hit.match.reason],
     description: [
       `${who} ${SEEN[hit.source]}`,
       ...(hit.match.reason === 'name' ? [LIKELY_SOMEONE_ELSE] : []),
+      ...(hit.match.reason === 'picture'
+        ? [looksTheSame(hit.match.banId)]
+        : []),
       NO_ACTION,
     ].join('\n'),
     fields,
