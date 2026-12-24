@@ -173,7 +173,8 @@ page, in the dev server and in the built copy):
   address (`formaction`) has it taken off and kept as a note
   (`data-preview-formaction`), which the same page then shows.
 - A page script that asks the site for more (the hall of fame's "all hosts"
-  fold) gets a made-up answer built from the same route (`FETCHES`); any
+  fold, twenty hosts at a time) gets a made-up answer built from the same
+  route (`FETCHES`, one line for each batch of the made-up board); any
   other request fails as it would offline, and the page's content security
   policy stops what that does not.
 
@@ -208,7 +209,7 @@ four styles.
 ## How it works
 
 - A story is one real page in a frame. `render.ts` calls the app's own
-  render functions (`hostLayout`, `homeBody`, `wrappedBody`) in Node with
+  render functions (`hostLayout`, `homeBody`, `checkinBody`, `wrappedBody`) in Node with
   the fixtures in `fixtures/`, and `pageServer.ts` serves the result, and the
   app's real stylesheet, from Storybook's dev server. No markup or CSS is
   copied here, and an edit under `src/` shows on reload. (The built copy
@@ -242,6 +243,7 @@ four styles.
 | Home                                | a host's Home, four cases                | `homeBody`                        |
 | Home as a member                    | Home before hosting                      | route `/host`                     |
 | Calendar                            | December as tiles and as a list          | route `/host/calendar`            |
+| Check-in                            | at the door, no signal, finished, closed | `checkinBody`                     |
 | Co-host events                      | the list, for a member and for a host    | route `/host/path/cohost`         |
 | Co-host request                     | host's and volunteer's view              | route `/host/path/cohost/request` |
 | My hosting                          | the year, and one type picked            | route `/host/history`             |

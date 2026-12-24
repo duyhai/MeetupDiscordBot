@@ -23,10 +23,22 @@ export const FEATURES = {
       'Members see the steps to become a host, the guide and the quiz.',
     built: true,
   },
+  'drop-out-tracking': {
+    name: 'Drop-out tracking',
+    description:
+      'The bot notes who leaves an event in its last 2 days. Any stage but Off means every event; no page shows it yet.',
+    built: true,
+  },
   'event-fees': {
     name: 'Event fees',
     description:
       'Hosts set a fee for an event; people going see how to pay the host.',
+    built: true,
+  },
+  'check-in': {
+    name: 'Host check-in',
+    description:
+      'Hosts check people in at an event, confirm first-timers match their photo and mark no-shows on the site.',
     built: true,
   },
   'ban-watch': {

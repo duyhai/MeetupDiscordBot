@@ -100,25 +100,34 @@ describe('who is told', () => {
     expect(await told(leader)).toEqual(['commented', '7', [ANN, '900', '901']]);
   });
 
-  it('a co-host added here who never hosted cannot open requests, so is not told', async () => {
-    const joined = [
-      cohostRequest({ id: '8', meetupMemberId: '900', status: 'accepted' }),
-      cohostRequest({ id: '9', meetupMemberId: '901', status: 'accepted' }),
-    ];
-    const base = asVolunteer();
+  it('a host the request pages do not open for is not told, however they were added', async () => {
+    // No request here: 900 was made a co-host on Meetup.
     const app = await cohostApp({
-      ...base,
-      requests: [...base.requests, ...joined],
-      deps: {
-        hostedCounts: async () =>
-          new Map([
-            ['900', 0],
-            ['901', 2],
-          ]),
-      },
+      ...asVolunteer(),
+      deps: { isSiteHost: async (id) => id !== '900' },
     });
     await app.follow('/path/cohost/withdraw', FORM);
     expect(await told(app)).toEqual(['withdrawn', '7', ['901']]);
+  });
+
+  it('the first message too leaves them out', async () => {
+    const app = await cohostApp({
+      ...asVolunteer(),
+      requests: [],
+      deps: { isSiteHost: async (id) => id !== '900' },
+    });
+    await app.follow('/path/cohost/volunteer', { event: '1' });
+    expect(await told(app)).toEqual(['volunteered', '100', ['901']]);
+  });
+
+  it('a host who cannot be checked is told: this message is sent only once', async () => {
+    const app = await cohostApp({
+      ...asVolunteer(),
+      deps: { isSiteHost: async (id) => id === '900' && down() },
+    });
+    const res = await app.follow('/path/cohost/withdraw', FORM);
+    expect(squash(res.text)).toContain('You withdrew your request');
+    expect(await told(app)).toEqual(['withdrawn', '7', ['900']]);
   });
 });
 
@@ -145,21 +154,6 @@ describe('messages never change the page', () => {
       squash((await app.follow('/cohost/accept', FORM)).text);
     expect(await says(failing)).toContain('now a co-host on Meetup');
     expect(await says(hanging)).toContain('now a co-host on Meetup');
-  });
-
-  it('nor does not knowing whom to tell', async () => {
-    const base = asVolunteer();
-    const { follow, tell } = await cohostApp({
-      ...base,
-      requests: [
-        ...base.requests,
-        cohostRequest({ id: '8', meetupMemberId: '900', status: 'accepted' }),
-      ],
-      deps: { hostedCounts: down },
-    });
-    const res = await follow('/path/cohost/withdraw', FORM);
-    expect(squash(res.text)).toContain('You withdrew your request');
-    expect(tell).not.toHaveBeenCalled();
   });
 
   it('a slow accept is told when it is done', async () => {

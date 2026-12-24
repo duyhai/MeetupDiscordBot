@@ -611,6 +611,53 @@ export const getEventForAudit = gql`
 `;
 
 /**
+ * One page of everyone who holds or waits for a spot at an event, for
+ * drop-out tracking (src/lib/eventAudit/dropOuts.ts): status and member id
+ * only. The attendance statuses are in the filter so that a host marking
+ * attendance does not look like people leaving. The event's own status and
+ * start come in the same answer. Validated token-free on gql-ext 2026-12-23.
+ */
+export const getEventRsvpsForDropOuts = gql`
+  query ($eventId: ID!, $first: Int!, $after: String) {
+    event(id: $eventId) {
+      id
+      status
+      dateTime
+      rsvps(
+        first: $first
+        after: $after
+        filter: {
+          rsvpStatus: [
+            YES
+            WAITLIST
+            YES_PENDING_PAYMENT
+            ATTENDED
+            NO_SHOW
+            EXCUSED_ABSENCE
+          ]
+        }
+      ) {
+        pageInfo {
+          hasNextPage
+          hasPreviousPage
+          startCursor
+          endCursor
+        }
+        totalCount
+        edges {
+          node {
+            status
+            member {
+              id
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
+/**
  * The group snapshot's listing (src/lib/snapshot): the filter exactly as
  * given, never cached. Member ids only, except each host's name, which
  * every public event page shows: kept apart in meetup_host_names for the
@@ -681,6 +728,73 @@ export const getEventRsvpsForFees = gql`
         first: $first
         after: $after
         filter: { rsvpStatus: [YES, WAITLIST] }
+      ) {
+        pageInfo {
+          hasNextPage
+          hasPreviousPage
+          startCursor
+          endCursor
+        }
+        totalCount
+        edges {
+          node {
+            status
+            guestsCount
+            member {
+              id
+              name
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
+/**
+ * The event a host checks people in at: getEventForFees plus its length
+ * (Event.duration, an ISO 8601 duration, as getEventForCopy reads it), so
+ * the page knows when it ends. No RSVPs, no description, no photos.
+ */
+export const getEventForCheckin = gql`
+  query ($eventId: ID!) {
+    event(id: $eventId) {
+      id
+      title
+      eventUrl
+      dateTime
+      duration
+      venue {
+        name
+      }
+      status
+      group {
+        id
+      }
+      eventHosts {
+        member {
+          id
+          name
+        }
+      }
+    }
+  }
+`;
+
+/**
+ * One page of the people a host checks in: everyone who said yes, whatever
+ * Meetup's attendance screen has since made of them (ATTENDED, NO_SHOW), so
+ * nobody falls off the list after the event. Names and guest counts only:
+ * no photos, no waitlist. Read only.
+ */
+export const getEventRsvpsForCheckin = gql`
+  query ($eventId: ID!, $first: Int!, $after: String) {
+    event(id: $eventId) {
+      id
+      rsvps(
+        first: $first
+        after: $after
+        filter: { rsvpStatus: [YES, ATTENDED, NO_SHOW] }
       ) {
         pageInfo {
           hasNextPage

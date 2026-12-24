@@ -580,7 +580,6 @@ table.leaderboard .c-more,details.all-hosts.phone-only{display:none}
 /* Each is a reference to the page's one sprite (marksLegend). */
 .marks>i svg{flex:none;width:14px;height:14px}
 .marks-sprite{position:absolute;width:0;height:0}
-/* A group with no marks holds a dash: quiet. */
 /* Leaderboard rows, two lines each. A computer: the name with the medals under it, the streaks running now with the
    best ever under them in words, and the count at the end. These cells are only a phone's: what its opened row says,
    and the link. */
@@ -598,8 +597,35 @@ table.leaderboard td.c-st .marks{flex-wrap:nowrap}
 table.leaderboard td.c-st .marks>i{gap:3px;color:var(--fg)}
 table.leaderboard td.c-st .best{display:block;margin-top:3px;font-size:var(--t-sm);color:var(--muted)}
 table.leaderboard td.c-st .none{font-size:var(--t-sm);color:var(--muted)}}
+/* A tablet: the columns keep set widths, so a long name wraps inside its own cell and never squeezes the streaks
+   into more lines (rows arriving a batch at a time then stay near the height of the bars that stood in for them). */
+@media (min-width:640px) and (max-width:1023.98px){table.leaderboard:not(.award-board){table-layout:fixed;width:100%}
+table.leaderboard:not(.award-board) th:nth-child(1){width:4rem}
+table.leaderboard:not(.award-board) th:nth-child(3){width:12rem}
+table.leaderboard:not(.award-board) th:nth-child(4){width:5rem}
+table.leaderboard:not(.award-board) td.c-host{overflow-wrap:anywhere}}
 /* With room, the best ever stays on its one line; a tablet lets it wrap, so the name keeps some width. */
 @media (min-width:1024px){table.leaderboard td.c-st .best{white-space:nowrap}}
+/* "All N hosts", a batch at a time (LEADERBOARD_SCRIPT). While a batch is on its way its rows are grey bars in a
+   row's shape and height, so nothing jumps when the hosts arrive. The bars do not move: nothing to turn off for
+   reduced motion. */
+.ph-bar{display:inline-block;width:8em;max-width:100%;height:.7em;border-radius:4px;vertical-align:middle;
+  background:color-mix(in srgb,var(--muted) 28%,transparent)}
+.ph-bar.sm{height:.55em}
+.ph-bar.n{width:1.4em}
+.ph-bar.a{width:9em}.ph-bar.b{width:6.5em}.ph-bar.c{width:11em}.ph-bar.d{width:7.5em}
+.ph-bar.sm.a{width:5em}.ph-bar.sm.b{width:3.5em}.ph-bar.sm.c{width:12em}.ph-bar.sm.d{width:4.5em}
+/* A tablet's rows are a line taller: the best ever takes two there. */
+@media (min-width:640px){table.leaderboard tr.ph{height:86px}}
+@media (min-width:1024px){table.leaderboard tr.ph{height:65px}}
+.more-hosts{display:flex;flex-direction:column;align-items:center;gap:var(--s2);margin-top:var(--s3)}
+.more-hosts>p{margin:0;text-align:center}
+.more-hosts>[hidden]{display:none}
+.more-count{font-size:var(--t-sm);color:var(--muted)}
+.more-err{font-weight:600;color:var(--attn-ink)}
+.more-hosts>button{width:100%;max-width:22rem}
+/* Still a button while it waits, so focus stays on it: only quieter. */
+.more-hosts>button[aria-disabled="true"]{opacity:.6;cursor:progress}
 .marks-legend{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s4);margin:var(--s3) 0 var(--s2);font-size:var(--t-sm)}
 .marks-legend>span{display:inline-flex;align-items:center;gap:var(--s1)}
 /* "You are 23rd of 64 hosts", above the table. */
@@ -1298,12 +1324,14 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
   min-width:0}
 .lb-js table.leaderboard:not(.award-board) td.c-host .who bdi{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lb-js table.leaderboard:not(.award-board) td.c-host .badge{flex:none}
-/* The viewer's own row shares the line with the "You" badge: their name wraps and is never cut. */
 /* On the narrowest phones the badge goes under the name, which then has the whole column. */
 @media (max-width:359.98px){.lb-js table.leaderboard:not(.award-board) tr.you-row td.c-host .l1{flex-wrap:wrap}
 .lb-js table.leaderboard:not(.award-board) tr.you-row td.c-host .who{flex:0 0 100%}}
 .lb-js table.leaderboard:not(.award-board) td.c-events{min-width:1.5rem;text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
 .lb-js table.leaderboard:not(.award-board) td.c-more{display:block}
+/* A placeholder row has no arrow: its cell keeps the arrow's width, so the count sits where it will. */
+.lb-js table.leaderboard:not(.award-board) tr.ph td.c-more{flex:0 0 var(--tap)}
+.lb-js table.leaderboard:not(.award-board) tr.ph td.c-events{text-align:right}
 /* A phone has no streak column: the marks are under the name, the words in the opened row. */
 .lb-js table.leaderboard:not(.award-board) td.c-st{display:none}
 .lb-js table.leaderboard:not(.award-board) td.c-detail{display:none;order:1;flex:0 0 100%;
@@ -1451,6 +1479,104 @@ transform:translateY(-2px) rotate(45deg)}
 ::view-transition-old(root),::view-transition-new(root){animation-duration:.16s}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;
 transition:none!important}button:active,.button:active{transform:none}}
+/* Host check-in (src/web/host/checkinPage.ts). Existing tokens only. */
+.ci-event{margin:0 0 var(--s3)}
+.ci-event strong{display:block;font-size:var(--t-lg)}
+.ci-status{display:flex;justify-content:space-between;align-items:center;gap:var(--s3);margin:0 0 var(--s2);
+font-size:var(--t-sm);color:var(--muted)}
+.ci-status b{color:var(--fg)}
+.ci-saved{display:inline-flex;align-items:center;gap:var(--s1);color:var(--ok-ink);font-weight:600}
+.ci-saved svg{width:14px;height:14px}
+.ci-unsaved,.ci-wait{color:var(--attn-ink);font-weight:600}
+.ci-wait{grid-column:1/-1;font-size:var(--t-sm)}
+progress.ci-bar{display:block;width:100%;height:8px;margin:0 0 var(--s3);border:0;border-radius:var(--radius-pill);
+overflow:hidden;appearance:none;-webkit-appearance:none;background:var(--raised);color:var(--btn);accent-color:var(--btn)}
+progress.ci-bar::-webkit-progress-bar{background:var(--raised)}
+progress.ci-bar::-webkit-progress-value{background:var(--btn);border-radius:var(--radius-pill)}
+progress.ci-bar::-moz-progress-bar{background:var(--btn);border-radius:var(--radius-pill)}
+.ci-note-box>p{margin:0 0 var(--s2)}
+.ci-note-box>:last-child{margin-bottom:0}
+.ci-note-box form{margin:0}
+.ci-note-box label.field{font-size:var(--t-sm);margin:0 0 var(--s2)}
+.ci-note-box label.field input{display:block;width:100%;box-sizing:border-box;margin-top:var(--s1)}
+h2.ci-h{font-size:var(--t-lg);margin:0 0 var(--s1)}
+p.ci-help{margin:0 0 var(--s2);color:var(--muted);font-size:var(--t-sm)}
+.ci-small{font-size:var(--t-sm)}
+.ci-target{display:block;height:0;scroll-margin-top:var(--s6)}
+ul.ci-list{list-style:none;margin:0;padding:0}
+ul.ci-list>li{position:relative;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:var(--s2) var(--s3);
+align-items:center;padding:var(--s3) 0;border-top:1px solid var(--line)}
+ul.ci-list>li:first-child{border-top:0}
+ul.ci-list>li:last-child{padding-bottom:0}
+ul.ci-list>li.todo{box-shadow:inset 4px 0 0 var(--accent);padding-left:var(--s3)}
+ul.ci-list>li>.ci-target,.ci-card>.ci-target{position:absolute;top:0}
+.ci-av{width:48px;height:48px;border-radius:50%;display:block;flex:none;object-fit:cover;background:var(--raised)}
+span.ci-av{display:grid;place-items:center;font-weight:700;color:var(--muted);border:1px solid var(--line);
+box-sizing:border-box}
+.ci-who{min-width:0;display:grid;gap:2px}
+.ci-name{font-weight:600;overflow-wrap:anywhere}
+.ci-name.big{font-size:var(--t-lg)}
+.ci-tags{display:flex;flex-wrap:wrap;gap:var(--s1)}
+.ci-tags:empty{display:none}
+.ci-full{grid-column:1/-1}
+p.ci-after{margin:0;font-size:var(--t-sm);color:var(--muted)}
+div.ci-after{display:grid;gap:var(--s2);font-size:var(--t-sm);color:var(--muted)}
+div.ci-after p,div.ci-after form{margin:0}
+div.ci-after button{min-height:var(--tap)}
+a.ci-link,button.ci-link{display:inline-flex;align-items:center;min-height:var(--tap);padding:0 var(--s2);
+color:var(--accent);background:transparent;border:0;font-weight:600;text-decoration:underline}
+button.ci-link:hover{color:var(--accent-ink);background:transparent}
+:root[data-palette] button.ci-link,:root[data-palette] button.ci-link:active{border:0;box-shadow:none;transform:none;
+border-radius:var(--radius-ctl)}
+form.ci-acts{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) 104px;gap:var(--s2) var(--s4);margin:0}
+form.ci-acts.solo{grid-template-columns:minmax(0,1fr)}
+form.ci-acts button{min-height:52px}
+button.ci-ns{font-size:var(--t-sm);color:var(--attn-ink);background:transparent;border:1px solid var(--line)}
+button.ci-ns:hover{color:var(--attn-ink);background:var(--attn-soft);border-color:var(--attn)}
+form.ci-acts button[aria-pressed="true"]{box-shadow:inset 0 0 0 3px var(--focus)}
+.ci-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:var(--s3);
+margin:var(--s2) 0 0;align-items:start}
+.ci-card{position:relative;display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--s2) var(--s3);
+align-items:center;background:var(--raised);border:1px solid var(--line);border-radius:var(--radius);padding:var(--s3)}
+.ci-card.done{background:transparent}
+.ci-card.done>a.ci-link{grid-column:2;justify-self:start;padding-left:0}
+@media (min-width:480px){.ci-card.done{grid-template-columns:auto minmax(0,1fr) auto}
+.ci-card.done>a.ci-link{grid-column:auto;justify-self:auto;padding-left:var(--s2)}}
+.ci-photo{width:96px;height:96px;border-radius:var(--radius-ctl);display:block;object-fit:cover;background:var(--surface)}
+span.ci-photo{box-sizing:border-box;display:grid;place-items:center;text-align:center;padding:var(--s1);
+font-size:var(--t-sm);font-weight:600;color:var(--muted);border:2px dashed var(--field)}
+form.ci-photo-acts{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:var(--s2);margin:0}
+form.ci-photo-acts button{min-height:56px}
+form.ci-photo-acts .ci-last{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;gap:var(--s3)}
+form.ci-photo-acts .ci-last button{min-height:var(--tap);min-width:104px;margin-left:auto}
+.ci-card>form.ci-pass{grid-column:1/-1;margin:0;text-align:center}
+.ci-extra{margin:var(--s4) 0 0}
+.ci-extra form{margin:0}
+.ci-extra p{margin:var(--s2) 0 0}
+button.ci-quiet{display:flex;width:100%;box-sizing:border-box;min-height:56px;color:var(--fg);background:transparent;
+border:1px dashed var(--field);font-weight:600}
+button.ci-quiet:hover{color:var(--fg);background:var(--sel);border-color:var(--field)}
+.ci-finish{display:grid;gap:var(--s2)}
+.ci-finish p{margin:0}
+.ci-finish form{margin:0}
+.ci-finish button,.ci-finish .button{display:flex;width:100%;box-sizing:border-box;min-height:56px}
+ul.ci-names{margin:0;padding-left:1.2rem}
+ul.ci-names a{font-weight:600}
+.ci-sum{display:flex;flex-wrap:wrap;gap:var(--s2);margin:0 0 var(--s2)}
+.ci-sum .badge{font-size:var(--t-base);padding:var(--s1) var(--s3)}
+.ci-confirm{display:flex;align-items:center;justify-content:space-between;gap:var(--s3);
+padding:var(--s2) var(--s2) var(--s2) var(--s3);background:var(--ok-soft);color:var(--ok-ink);
+border-radius:var(--radius-ctl);font-weight:600}
+.ci-confirm>span{min-width:0;overflow-wrap:anywhere}
+.ci-confirm form{margin:0;flex:none}
+.ci-confirm button{min-height:var(--tap)}
+@media (min-width:700px){ul.ci-list>li>form.ci-acts{grid-column:auto;grid-template-columns:132px 96px;gap:var(--s3)}
+ul.ci-list>li>form.ci-acts.solo{grid-template-columns:132px}
+ul.ci-list>li>form.ci-acts .ci-wait{text-align:right}}
+@media (min-width:900px){ul.ci-cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:var(--s6)}
+ul.ci-cols>li:nth-child(2){border-top:0}}
+@media (max-width:359.98px){form.ci-acts{grid-template-columns:minmax(0,1fr) 88px;gap:var(--s2)}
+.ci-photo{width:72px;height:72px}form.ci-photo-acts{grid-template-columns:1fr}}
 `;
 
 /** Every page the nav names. */

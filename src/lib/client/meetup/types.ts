@@ -449,6 +449,16 @@ export interface GetEventForFeesResponse {
   } | null;
 }
 
+/** getEventForFees plus the event's length and its venue's name; every field is validated by its reader. */
+export interface GetEventForCheckinResponse {
+  event:
+    | (NonNullable<GetEventForFeesResponse['event']> & {
+        duration?: unknown;
+        venue?: { name?: unknown } | null;
+      })
+    | null;
+}
+
 export interface GetEventForHostsResponse {
   event: {
     id: string;
@@ -513,6 +523,19 @@ export interface GetGroupEventsForAuditResponse {
   groupByUrlname: {
     id: string;
     events: PaginatedData<AuditEventNode>;
+  } | null;
+}
+
+/** As Meetup sends it: nothing here is trusted until eventAudit/meetup.ts reads it. */
+export interface GetEventRsvpsForDropOutsResponse {
+  event: {
+    id?: unknown;
+    status?: unknown;
+    dateTime?: unknown;
+    rsvps: PaginatedData<{
+      status?: unknown;
+      member?: { id?: unknown } | null;
+    } | null>;
   } | null;
 }
 

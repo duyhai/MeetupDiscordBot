@@ -117,7 +117,23 @@ export type BanHitSource = (typeof BAN_HIT_SOURCES)[number];
 export const BAN_HIT_REASONS = ['meetup-id', 'discord-id', 'name'] as const;
 export type BanHitReason = (typeof BAN_HIT_REASONS)[number];
 
-/** One alert's identity: the same key is only ever alerted once. */
+/**
+ * The reasons that say who someone is. Any other is a likeness, for a person
+ * to check: an alert for one never silences a later alert for an id.
+ */
+export const BAN_CERTAIN_REASONS = [
+  'meetup-id',
+  'discord-id',
+] as const satisfies readonly BanHitReason[];
+
+export function isCertainReason(reason: BanHitReason): boolean {
+  return (BAN_CERTAIN_REASONS as readonly BanHitReason[]).includes(reason);
+}
+
+/**
+ * One alert's identity. The same key is alerted once, and again only when an
+ * id match follows a name match, or when the person left and came back.
+ */
 export interface BanHitKey {
   banId: number;
   source: BanHitSource;
@@ -135,9 +151,42 @@ export interface BanHitClaim extends BanHitKey {
   otherId?: string;
 }
 
+/** A sighting that was alerted, as stored: who, and whether they left since. */
+export interface BanSighting extends BanHitClaim {
+  left: boolean;
+}
+
+/** Where someone can leave: each is watched, and re-armed, on its own. */
+export type BanPlace = 'group' | 'server';
+
 /** A hit key as one string, to compare and collect keys. */
 export function banHitId(key: BanHitKey): string {
   return `${key.banId}|${key.source}|${key.subjectKey}`;
+}
+
+/**
+ * Where a Discord account is what was seen. The same account seen in two of
+ * these places is one person arriving in the server, not two sightings: a
+ * verify, the link it stored and the server check all find the same one.
+ */
+export const BAN_DISCORD_SOURCES = [
+  'verify',
+  'link',
+  'server-join',
+] as const satisfies readonly BanHitSource[];
+
+export function isDiscordSource(source: BanHitSource): boolean {
+  return (BAN_DISCORD_SOURCES as readonly BanHitSource[]).includes(source);
+}
+
+/**
+ * Which hits are one alert: banHitId, except that a ban's
+ * BAN_DISCORD_SOURCES hits on the same subject share one.
+ */
+export function banHitPersonId(key: BanHitKey): string {
+  return isDiscordSource(key.source)
+    ? `${key.banId}|discord|${key.subjectKey}`
+    : banHitId(key);
 }
 
 /**
