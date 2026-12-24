@@ -19,6 +19,7 @@ import {
   registerAllProtectedRoutes,
 } from '../../../src/web/routes/dashboardPages.js';
 import { commandPeriodLabel } from '../../../src/web/routes/hallOfFame.js';
+import { HOF_COPY_SCRIPT } from '../../../src/web/routes/hallOfFameScript.js';
 import { neutralizeMentions } from '../../../src/lib/helpers/neutralizeMentions.js';
 import {
   closeServers,
@@ -116,19 +117,21 @@ describe('Hall of Fame month page', () => {
     const scripts = [
       ...res.text.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/g),
     ];
-    // The theme script in <head>, then the page's own, the account menu's
-    // and the phone's "you are here" row; all nonce'd.
-    expect(scripts).toHaveLength(4);
+    // The theme script in <head>, then the copy buttons', the kit's, the
+    // account menu's and the phone's "you are here" row; all nonce'd.
+    expect(scripts).toHaveLength(5);
+    expect(scripts[4][1]).toBe(scripts[0][1]);
+    expect(scripts[4][2]).toBe(HERE_ROW_SCRIPT.value);
     expect(scripts[3][1]).toBe(scripts[0][1]);
-    expect(scripts[3][2]).toBe(HERE_ROW_SCRIPT.value);
     expect(scripts[2][1]).toBe(scripts[0][1]);
-    expect(scripts[2][2]).toBe(ACCOUNT_MENU_SCRIPT.value);
+    expect(scripts[3][2]).toBe(ACCOUNT_MENU_SCRIPT.value);
     expect(scripts[0][2]).toBe(THEME_SCRIPT.value);
     expect(scripts[0][1]).toMatch(/^ nonce="[^"]+"$/);
     expect(scripts[1][1]).toMatch(/^ nonce="[^"]+"$/);
     // One nonce per page, matching the CSP header's.
     expect(scripts[0][1]).toBe(scripts[1][1]);
-    expect(scripts[1][2]).toBe(KIT_SCRIPT.value);
+    expect(scripts[1][2]).toBe(HOF_COPY_SCRIPT.value);
+    expect(scripts[2][2]).toBe(KIT_SCRIPT.value);
   });
 
   it("copy text matches the command's ready-to-post block", async () => {
@@ -595,15 +598,36 @@ describe('Hall of Fame mention copy text', () => {
     expect(res.text).not.toContain('no linked Discord account');
   });
 
-  it('the copy button names the mention textarea', async () => {
-    const res = await page();
-    expect(res.text).toContain(
-      '<button type="button" data-copy="hof-post-mentions">Copy</button>',
+  it('two buttons say which text they copy, above the host list, with both texts folded right under them', async () => {
+    const { text } = await page();
+    const button = (words: string) =>
+      new RegExp(
+        `<button[^>]*data-copy-post="([^"]*)"[^>]*>${words}</button>`,
+      ).exec(text);
+    expect(button('Copy the post, with mentions')?.[1]).toBe(
+      'hof-post-mentions',
     );
-    expect(res.text).toContain('<h2>Ready to post (with mentions)</h2>');
-    expect(res.text.indexOf('id="hof-post"')).toBeLessThan(
-      res.text.indexOf('id="hof-post-mentions"'),
-    );
+    expect(button('Copy it as plain text')?.[1]).toBe('hof-post');
+    const order = [
+      'Copy the post, with mentions',
+      'Copy it as plain text',
+      '<p class="copy-said" role="status" data-copy-said></p>',
+      'See the text first',
+      '>With mentions</label>',
+      'id="hof-post-mentions"',
+      '>Plain text</label>',
+      'id="hof-post"',
+      'Refresh from Meetup',
+      '<h2>Hosts</h2>',
+    ].map((part) => text.indexOf(part));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((x, y) => x - y));
+    // One fold holds both: with scripts off it opens on its own.
+    const fold = /<details class="ui-collapsible">[\s\S]*?<\/details>/.exec(
+      text,
+    )?.[0];
+    expect(textarea(fold ?? '', 'hof-post-mentions')).toBeDefined();
+    expect(textarea(fold ?? '', 'hof-post')).toBeDefined();
   });
 
   it('the plain box is unchanged next to the mention box', async () => {
@@ -627,7 +651,7 @@ describe('Hall of Fame mention copy text', () => {
   });
 
   const FALLBACK =
-    'Mentions are unavailable right now; use the text above and add mentions by hand.';
+    'Mentions are unavailable right now; use the plain text and add mentions by hand.';
 
   for (const [label, memberLinks] of [
     [
@@ -650,7 +674,9 @@ describe('Hall of Fame mention copy text', () => {
         expect(res.status).toBe(200);
         expect(res.text).toContain(FALLBACK);
         expect(textarea(res.text, 'hof-post-mentions')).toBeUndefined();
-        expect(res.text).not.toContain('data-copy="hof-post-mentions"');
+        expect(res.text).not.toContain('hof-post-mentions');
+        expect(res.text).not.toContain('with mentions</button>');
+        expect(res.text).toContain('data-copy-post="hof-post"');
         expect(unescape(textarea(res.text, 'hof-post') ?? '')).toBe(
           plainOf(payload),
         );

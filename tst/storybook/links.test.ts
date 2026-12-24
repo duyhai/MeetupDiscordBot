@@ -319,6 +319,20 @@ describe('page previews: the real pages, rendered as the build renders them', ()
     },
   );
 
+  it('event pictures on Home are drawn ones written into the page; one event has none', async () => {
+    const page = await renderPage('home', { case: 'busy' }, site);
+    const pictures = [
+      ...page.matchAll(/<img\s+class="tile-photo ev-cover"\s+src="([^"]+)"/g),
+    ].map((m) => m[1]);
+    expect(pictures).toHaveLength(2);
+    for (const src of pictures) {
+      expect(src).toMatch(/^data:image\/svg\+xml;base64,[A-Za-z0-9+/]+=*$/);
+    }
+    expect(new Set(pictures).size).toBe(2);
+    expect(page.match(/No picture on Meetup yet/g)).toHaveLength(1);
+    expect(page).not.toContain('meetupstatic.com');
+  });
+
   it('the host bar on Home opens the five tab stories', async () => {
     const page = await renderPage('home', { case: 'busy' }, site);
     const nav = /<nav class="site"[\s\S]*?<\/nav>/.exec(page)?.[0] ?? '';

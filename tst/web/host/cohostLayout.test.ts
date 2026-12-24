@@ -7,6 +7,7 @@ import {
   MEMBER,
   cohostApp,
   cohostRequest,
+  event,
   hostWith,
   inHours,
   mine,
@@ -23,6 +24,15 @@ const headings = (page: string) =>
     (m) => `${m[1]} ${squash(m[2]).trim()}`,
   );
 const cards = (page: string) => page.match(/<div class="card">/g)?.length;
+
+const ANSWER_HINT =
+  'The volunteer will see your name with this note. ' +
+  "The event's hosts and the 1.5 Leadership Team can read this.";
+/** The words the answer box points at. */
+const answerHint = (page: string) =>
+  [...page.matchAll(/id="answer-note-hint">([\s\S]*?)<\/p>/g)].map((m) =>
+    squash(m[1]).trim(),
+  );
 
 describe('the request page is one card', () => {
   it('for a host: the comments, then the answer', async () => {
@@ -80,7 +90,23 @@ describe('the request page is one card', () => {
     expect(text).not.toContain('href="#answer"');
   });
 
-  it('says who sees the name, and ties that to the note box', async () => {
+  it('a refused answer keeps the box, its words and who can read them', async () => {
+    const { post } = await cohostApp({
+      who: HOST_ME,
+      events: [mine()],
+      requests: [cohostRequest()],
+    });
+    const { status, text } = await post('/cohost/decline', {
+      id: '7',
+      version: '1',
+      note: 'Sample words. '.repeat(80),
+    });
+    expect(status).toBe(422);
+    expect(text).toContain('aria-describedby="answer-note-hint"');
+    expect(answerHint(text)).toEqual([ANSWER_HINT]);
+  });
+
+  it('says who sees the name and who can read it, tied to the note box', async () => {
     const { get } = await cohostApp({
       who: HOST_ME,
       events: [mine()],
@@ -89,9 +115,7 @@ describe('the request page is one card', () => {
     const { text } = await get(PAGE);
     const box = /<textarea[^>]*name="note"[^>]*>/.exec(text)?.[0];
     expect(box).toContain('aria-describedby="answer-note-hint"');
-    expect(text).toMatch(
-      /id="answer-note-hint">\s*The volunteer will see your name with this note\.\s*<\/p>/,
-    );
+    expect(answerHint(text)).toEqual([ANSWER_HINT]);
   });
 
   it('keeps space under each button', async () => {
@@ -169,4 +193,58 @@ it('on Home the co-host setting is right under its event', async () => {
   expect(card('Sample walk')).toContain('/host/events/2/cohosts');
   // Too close to its start to open: no form.
   expect(card('Sample soon')).not.toContain('/host/events/3/cohosts');
+});
+
+describe('who can read the note for the hosts', () => {
+  const READERS =
+    "The event's hosts and the 1.5 Leadership Team can read this.";
+  const open = (...ids: string[]) => ({
+    events: ids.map((id) => event({ id, title: `Sample dinner ${id}` })),
+    openings: ids.map((eventId) => ({ eventId, spots: 1, version: 1 })),
+  });
+  /** The boxes, the lines in sight, and what the boxes' one id points at. */
+  const said = (page: string) => ({
+    described: [...page.matchAll(/<textarea[^>]*name="note"[^>]*>/g)].map(
+      ([tag]) => /aria-describedby="([^"]+)"/.exec(tag)?.[1],
+    ),
+    lines: squash(page).split(READERS).length - 1,
+    target: [...page.matchAll(/id="note-readers"[^>]*>([\s\S]*?)<\/p>/g)].map(
+      (m) => squash(m[1]).trim(),
+    ),
+  });
+
+  it('is in sight at every box, and a screen reader reads it with each', async () => {
+    const { get } = await cohostApp(open('1', '2'));
+    expect(said((await get('/path/cohost')).text)).toEqual({
+      described: ['note-readers', 'note-readers'],
+      lines: 2,
+      target: [READERS],
+    });
+  });
+
+  it('also when the first event on the page has no box', async () => {
+    const { get } = await cohostApp({
+      ...open('1', '2'),
+      requests: [cohostRequest({ meetupMemberId: ME, eventId: '1' })],
+    });
+    expect(said((await get('/path/cohost')).text)).toEqual({
+      described: ['note-readers'],
+      lines: 1,
+      target: [READERS],
+    });
+  });
+
+  it('is still there when a note comes back as too long', async () => {
+    const { post } = await cohostApp(open('1'));
+    const back = await post('/path/cohost/volunteer', {
+      event: '1',
+      note: 'x'.repeat(1001),
+    });
+    expect(back.text).toContain('Please use up to 1000 characters.');
+    expect(said(back.text)).toEqual({
+      described: ['note-readers'],
+      lines: 1,
+      target: [READERS],
+    });
+  });
 });

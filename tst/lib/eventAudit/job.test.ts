@@ -17,6 +17,7 @@ import { dropOutTrackingEnabled } from '../../../src/lib/eventAudit/dropOuts.js'
 import { BACKOFF_KEY } from '../../../src/lib/eventAudit/run.js';
 import { BUILD_LEASE_KEY } from '../../../src/lib/reports/buildLease.js';
 import { identityDigestClaimKey } from '../../../src/lib/helpers/identity/digest.js';
+import { PostgresDropOutRepository } from '../../../src/lib/repositories/postgresDropOutRepository.js';
 import { PostgresEventAuditRepository } from '../../../src/lib/repositories/postgresEventAuditRepository.js';
 import { utcDay } from '../../../src/lib/reports/period.js';
 import {
@@ -250,12 +251,18 @@ describe('startEventAuditScheduler', () => {
   });
 });
 
-it('the job asks the stored flag whether to track drop-outs', async () => {
+it('the job asks the stored flag whether to track drop-outs, and uses the stored lists', async () => {
+  const lists = {} as PostgresDropOutRepository;
+  const dropOutInstance = vi
+    .spyOn(PostgresDropOutRepository, 'instance')
+    .mockResolvedValue(lists);
   const instance = vi
     .spyOn(PostgresEventAuditRepository, 'instance')
     .mockResolvedValue({} as PostgresEventAuditRepository);
   const deps = await defaultEventAuditDeps({} as Client);
   const { dropOuts } = deps;
   expect(dropOuts).toMatchObject({ enabled: dropOutTrackingEnabled });
+  expect(await dropOuts.store()).toBe(lists);
+  dropOutInstance.mockRestore();
   instance.mockRestore();
 });

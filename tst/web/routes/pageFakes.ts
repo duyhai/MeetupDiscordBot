@@ -1032,6 +1032,18 @@ export function emptyNewHostsDeps(now: () => Date = () => PAGE_NOW) {
     hostingPathOn: async () => true,
     // A made-up Meetup id of the viewer's own.
     viewerMeetupId: async () => '1010',
+    // The Co-hosting page, behind the same feature: read, and nobody on it.
+    cohostOverview: async () => ({
+      requests: async () => ({
+        now: now(),
+        eventsReadAt: now(),
+        rows: [],
+        more: false,
+      }),
+      details: async () => new Map<string, never>(),
+      lookingForCohost: async () => 0,
+      steps: async () => ({ groups: [], asOf: now() }),
+    }),
   };
 }
 

@@ -74,6 +74,7 @@ import { STAFF_NAMES_BUDGET_MS } from './staffNames.js';
 import { createReadOnlyLeaderboardLoader } from '../lib/leaderboard/leaderboard.js';
 import { PostgresLeaderboardRepository } from '../lib/repositories/postgresLeaderboardRepository.js';
 import { PostgresRetentionRepository } from '../lib/repositories/postgresRetentionRepository.js';
+import { PostgresCohostOverviewRepository } from '../lib/repositories/postgresCohostOverviewRepository.js';
 import { PostgresFeedbackRepository } from '../lib/repositories/postgresFeedbackRepository.js';
 import { PostgresSnapshotRepository } from '../lib/repositories/postgresSnapshotRepository.js';
 import { createRetentionLoader } from '../lib/retention/retention.js';
@@ -496,6 +497,7 @@ export function dashboardPageDeps(): DashboardPageDeps {
         (await PostgresLeaderboardRepository.instance()).hostNames(),
     }),
     feedback: () => PostgresFeedbackRepository.instance(),
+    cohostOverview: () => PostgresCohostOverviewRepository.instance(),
     recentEvents: async (since) =>
       (await PostgresSnapshotRepository.instance()).eventsSince(since),
     // Every stage but Off includes leadership, whoever they are on Meetup.
