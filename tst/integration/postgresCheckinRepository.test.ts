@@ -312,6 +312,127 @@ const NOW = new Date('2026-12-12T02:30:00Z');
       );
     });
 
+    describe('a host counted as here when they opened check-in', () => {
+      const open = (over: { eventId?: string; at?: Date } = {}) =>
+        repo.countHereOnOpening({
+          eventId: over.eventId ?? EVENT,
+          memberId: HOST,
+          at: over.at ?? NOW,
+        });
+      const AUTOMATIC = {
+        eventId: EVENT,
+        memberId: HOST,
+        answer: 'here',
+        markedBy: HOST,
+        markedAt: NOW,
+        automatic: true,
+      };
+      const later = (minutes: number) =>
+        new Date(NOW.getTime() + minutes * 60_000);
+
+      it('is marked here, logged as automatic, and not photo-checked', async () => {
+        expect(await open()).toEqual(AUTOMATIC);
+        expect(await repo.marksOf(EVENT)).toEqual([AUTOMATIC]);
+        expect(await repo.logOf(EVENT)).toEqual([
+          {
+            memberId: HOST,
+            oldAnswer: null,
+            newAnswer: 'here',
+            actor: HOST,
+            automatic: true,
+          },
+        ]);
+        expect(await checked(HOST)).toEqual([]);
+      });
+
+      it('opening again, or in two tabs at once, writes one mark and one log line', async () => {
+        const both = await Promise.all([open(), open(), open()]);
+        expect(both).toEqual([AUTOMATIC, AUTOMATIC, AUTOMATIC]);
+        expect(await open({ at: later(5) })).toEqual(AUTOMATIC);
+        expect(await repo.marksOf(EVENT)).toEqual([AUTOMATIC]);
+        expect(await repo.logOf(EVENT)).toHaveLength(1);
+      });
+
+      it("never replaces a co-host's answer, nor one a co-host took away", async () => {
+        const given = await mark(HOST, 'no-show', { markedBy: COHOST });
+        expect(await open()).toEqual(given);
+        await mark(HOST, null, { markedBy: COHOST });
+        expect(await open()).toBeNull();
+        expect(await repo.marksOf(EVENT)).toEqual([]);
+        expect(await repo.logOf(EVENT)).toHaveLength(2);
+      });
+
+      it('can be changed or taken away by a co-host, and then stays that way', async () => {
+        await open();
+        const changed = await mark(HOST, 'no-show', {
+          markedBy: COHOST,
+          at: later(1),
+        });
+        expect(changed).not.toHaveProperty('automatic');
+        expect(await repo.marksOf(EVENT)).toEqual([changed]);
+        expect((await repo.logOf(EVENT))[1]).toEqual({
+          memberId: HOST,
+          oldAnswer: 'here',
+          newAnswer: 'no-show',
+          actor: COHOST,
+        });
+        expect(await open()).toEqual(changed);
+        await mark(HOST, null, { markedBy: COHOST, at: later(2) });
+        expect(await open()).toBeNull();
+      });
+
+      it('a co-host pressing at the same moment always wins', async () => {
+        for (let round = 0; round < 12; round += 1) {
+          const eventId = String(3000 + round);
+          // eslint-disable-next-line no-await-in-loop
+          await Promise.all([
+            open({ eventId }),
+            mark(HOST, 'no-show', { eventId, markedBy: COHOST }),
+          ]);
+          // eslint-disable-next-line no-await-in-loop
+          expect(await repo.marksOf(eventId)).toMatchObject([
+            { answer: 'no-show', markedBy: COHOST },
+          ]);
+        }
+      });
+
+      it("does not turn away a co-host's mark that waited on a phone", async () => {
+        await open({ at: later(10) });
+        const waited = await repo.mark({
+          eventId: EVENT,
+          memberId: HOST,
+          answer: 'no-show',
+          markedBy: COHOST,
+          at: later(5),
+          queued: true,
+        });
+        expect(waited?.answer).toBe('no-show');
+        expect(await repo.marksOf(EVENT)).toEqual([waited]);
+      });
+
+      it('writes nothing at a finished event', async () => {
+        await repo.finish(EVENT, COHOST, NOW, []);
+        expect(await open()).toBeNull();
+        expect(await repo.marksOf(EVENT)).toEqual([]);
+        expect(await repo.logOf(EVENT)).toEqual([]);
+      });
+
+      it('refuses an id that is not one', async () => {
+        await expect(open({ eventId: '0900' })).rejects.toThrow(RangeError);
+      });
+
+      it('tables made before the column was added get it', async () => {
+        await mark(ANA, 'here');
+        await pool.query(
+          `ALTER TABLE event_checkin_marks DROP COLUMN automatic;
+           ALTER TABLE event_checkin_log DROP COLUMN automatic;`,
+        );
+        await ensureCheckinSchema(pool);
+        expect((await repo.marksOf(EVENT))[0]).not.toHaveProperty('automatic');
+        expect(await open()).toEqual(AUTOMATIC);
+      });
+    });
+
     it('an event id has one spelling: no leading zero', async () => {
       await expect(mark(ANA, 'here', { eventId: '0900' })).rejects.toThrow(
         RangeError,

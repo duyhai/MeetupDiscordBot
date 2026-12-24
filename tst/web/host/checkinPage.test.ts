@@ -217,6 +217,63 @@ describe('checkinBody at the door (C2)', () => {
     expect([...(own?.querySelectorAll('button, a') ?? [])]).toEqual([]);
   });
 
+  describe('a host counted as here when they opened check-in', () => {
+    const counted = {
+      ...markOf('Bao', 'here', HOST_ID),
+      memberId: HOST_ID,
+      automatic: true as const,
+    };
+    const event = sampleEvent({ hostsGoing: true });
+    const rowOf = (p: ReturnType<typeof page>, id = HOST_ID) =>
+      p.document.getElementById(`p-${id}`)?.parentElement;
+    const said = (p: ReturnType<typeof page>, id = HOST_ID) =>
+      rowOf(p, id)?.textContent?.replace(/\s+/g, ' ');
+
+    it('their own row says so, and who can change it, with nothing to press', () => {
+      const p = page({ event, marks: [counted] });
+      expect(said(p)).toContain(
+        'This is you. You were counted as here when you opened check-in. A co-host or leadership can change it.',
+      );
+      expect(said(p)).not.toContain('You cannot mark yourself');
+      expect([...(rowOf(p)?.querySelectorAll('button, a') ?? [])]).toEqual([]);
+      expect(p.words).toContain('1 of 14 marked');
+    });
+
+    it('a co-host reads the same and can change it', () => {
+      const p = page({ event, marks: [counted] }, { viewerId: COHOST_ID });
+      expect(said(p)).toContain('Counted as here when they opened check-in.');
+      expect(rowOf(p)?.querySelector('a')?.getAttribute('aria-label')).toBe(
+        'Change the mark for Sample Dee',
+      );
+    });
+
+    it('a mark a person gave says nothing of the kind', () => {
+      const given = {
+        ...markOf('Bao', 'here', COHOST_ID),
+        memberId: HOST_ID,
+      };
+      for (const viewerId of [HOST_ID, COHOST_ID]) {
+        const p = page({ event, marks: [given] }, { viewerId });
+        expect(p.words).not.toContain('opened check-in');
+      }
+    });
+
+    it('is still said once closed, and when they left the list since', () => {
+      const closed = page(
+        { event, marks: [counted], now: CLOSED },
+        { viewerId: COHOST_ID },
+      );
+      expect(closed.words).toContain(
+        'Counted as here when they opened check-in.',
+      );
+      const left = page({ marks: [counted] }, { viewerId: COHOST_ID });
+      expect(left.words).toContain('No longer on the list (1)');
+      expect(left.words).toContain(
+        'Counted as here when they opened check-in.',
+      );
+    });
+  });
+
   it("someone in the photo check who is the viewer (leadership at another host's event) gets no buttons either", () => {
     const p = page({}, { viewerId: idOf('Ana'), via: 'leadership' });
     expect([...(p.card('Ana')?.querySelectorAll('button') ?? [])]).toEqual([]);

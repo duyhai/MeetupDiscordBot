@@ -39,8 +39,12 @@ export const LongName: Story = { args: { case: 'longName' } };
 export const PhotosUnavailable: Story = { args: { case: 'photosDown' } };
 /** Notes that did not reach leadership. */
 export const NoteNotSent: Story = { args: { case: 'noteNotSent' } };
-/** The host is on the going list: their own row has no buttons. */
+/** The host is on the going list: counted as here when they opened check-in. */
 export const OwnRow: Story = { args: { case: 'ownRow' } };
+/** The same row as a co-host sees it, with a Change link. */
+export const HostRowForCohost: Story = { args: { case: 'hostRowForCohost' } };
+/** The host first opened check-in after the event: a co-host or leadership marks them. */
+export const OwnRowUnmarked: Story = { args: { case: 'ownRowUnmarked' } };
 /** Closed, with someone who was marked and then left the list. */
 export const ClosedWithSomeoneWhoLeft: Story = { args: { case: 'closedLeft' } };
 /** Finished. */

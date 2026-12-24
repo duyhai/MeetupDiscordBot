@@ -303,14 +303,31 @@ function notSureLine(d: Draw, p: CheckinPerson): SafeHtml | '' {
   </div>`;
 }
 
-/** The viewer's own row: someone else marks it. */
-function ownLine(d: Draw, p: CheckinPerson): SafeHtml | '' {
-  return p.memberId === d.ctx.viewerId &&
-    (d.view.phase === 'open' || d.view.phase === 'after')
+/** On a host's row: nobody marked them, opening check-in did. */
+function countedLine(p: CheckinPerson): SafeHtml | '' {
+  return p.mark?.automatic
     ? html`<p class="ci-after ci-full">
-        This is you. You cannot mark yourself: a co-host or leadership can.
+        Counted as here when they opened check-in.
       </p>`
     : '';
+}
+
+/** The viewer's own row: someone else marks it, or changes the mark. */
+function ownLine(d: Draw, p: CheckinPerson): SafeHtml | '' {
+  if (
+    p.memberId !== d.ctx.viewerId ||
+    (d.view.phase !== 'open' && d.view.phase !== 'after')
+  ) {
+    return countedLine(p);
+  }
+  return p.mark?.automatic
+    ? html`<p class="ci-after ci-full">
+        This is you. You were counted as here when you opened check-in. A
+        co-host or leadership can change it.
+      </p>`
+    : html`<p class="ci-after ci-full">
+        This is you. You cannot mark yourself: a co-host or leadership can.
+      </p>`;
 }
 
 const notSentLine = staticHtml`<p class="note attn ci-full" role="alert">The note was not sent. Please try again.</p>`;
@@ -691,7 +708,7 @@ function closedCard(d: Draw): SafeHtml {
               <span class="ci-name">${p.name}</span>
               <span class="ci-tags">${guestTag(p)}</span>
             </div>
-            ${p.mark ? ANSWER_BADGE[p.mark.answer] : badge('info', 'Not marked')}
+            ${p.mark ? ANSWER_BADGE[p.mark.answer] : badge('info', 'Not marked')}${countedLine(p)}
           </li>`,
       )}
     </ul>
@@ -721,6 +738,7 @@ function leftSection(d: Draw): SafeHtml | '' {
                 >${p.mark ? ANSWER_BADGE[p.mark.answer] : ''}</span
               >
             </div>
+            ${countedLine(p)}
           </li>`,
       )}
     </ul>

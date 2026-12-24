@@ -11,6 +11,7 @@ import {
   buildCheckinView,
   canFinish,
   canUndo,
+  countsOnOpening,
   personOf,
   phaseOf,
 } from '../../lib/checkin/service.js';
@@ -29,6 +30,7 @@ import {
   type PostgresCheckinRepository,
 } from '../../lib/repositories/postgresCheckinRepository.js';
 import { html } from '../html.js';
+import { isPreload } from '../navPolish.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
 import { CHECKIN_PATHS, checkinPageUrl } from './checkinKit.js';
 import { checkinBody } from './checkinPage.js';
@@ -50,6 +52,7 @@ export type CheckinStore = Pick<
   | 'marksOf'
   | 'stateOf'
   | 'mark'
+  | 'countHereOnOpening'
   | 'finish'
   | 'claimNote'
   | 'releaseNote'
@@ -116,6 +119,14 @@ export interface CheckinRouteDeps {
   now?: () => Date;
 }
 
+/**
+ * Whether a person opened the page: not a HEAD request, and not a page the
+ * browser fetched ahead of a click that may never come.
+ */
+const opened = (req: Request) =>
+  req.method === 'GET' &&
+  !['sec-purpose', 'purpose', 'x-moz'].some((name) => isPreload(req.get(name)));
+
 /** An empty answer removes the mark. */
 const undo = (answer: string) => answer === '';
 
@@ -168,6 +179,7 @@ interface Access {
   eventId: string;
   event: CheckinEvent;
   session: HostSession;
+  /** What they are to this event: one of its hosts, or leadership looking in. */
   via: 'host' | 'leadership';
 }
 
@@ -195,6 +207,9 @@ interface Access {
  * let into in the last minute comes out of the page's budget whichever
  * route asked, and lookups that turn out not to be theirs are capped lower
  * still, after which they get the same 404 with no read.
+ *
+ * Opening the page is itself an answer in one case: a host or co-host of
+ * the event who is on its going list is counted as here (countedOnOpening).
  *
  * Nothing here writes to Meetup, and nothing here reads leadership's
  * records about a member (tst/lib/checkin/isolation.test.ts).
@@ -316,7 +331,14 @@ export function registerCheckinRoutes(
       return undefined;
     }
     remember(key);
-    return { eventId: event.eventId, event, session, via: 'leadership' };
+    // Someone on leadership may also host this event (their first, so they
+    // signed in as a member): let in as leadership, and still its host.
+    return {
+      eventId: event.eventId,
+      event,
+      session,
+      via: hosts ? 'host' : 'leadership',
+    };
   }
 
   /** The list as it stands. Rejects when the check-in store cannot be read. */
@@ -369,6 +391,37 @@ export function registerCheckinRoutes(
     });
   }
 
+  /**
+   * The list, with a host of this event counted as here when they open it
+   * while check-in is open (the owner's decision). Never for leadership who
+   * is only looking. The page matters more than this mark: when it cannot
+   * be saved, or the list not read again, the list is shown as it was.
+   */
+  async function countedOnOpening(
+    access: Access,
+    view: CheckinView,
+  ): Promise<CheckinView> {
+    const viewerId = access.session.userId;
+    if (!countsOnOpening(view, viewerId)) {
+      return view;
+    }
+    try {
+      const mark = await (
+        await deps.store()
+      ).countHereOnOpening({
+        eventId: access.eventId,
+        memberId: viewerId,
+        at: now(),
+      });
+      return mark ? await viewOf(access) : view;
+    } catch (error: unknown) {
+      logger.warn(
+        `Check-in could not count the host as here: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+      return view;
+    }
+  }
+
   const noteBase = (access: Access) => ({
     eventId: access.eventId,
     eventTitle: access.event.title,
@@ -404,6 +457,9 @@ export function registerCheckinRoutes(
     } catch (error: unknown) {
       storeDown(res, error);
       return;
+    }
+    if (opened(req)) {
+      view = await countedOnOpening(access, view);
     }
     const member = (name: string) => {
       const value = query(req, name);

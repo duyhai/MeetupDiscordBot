@@ -52,6 +52,12 @@ export interface CheckinMark {
   /** The Meetup member id of whoever marked it. */
   markedBy: string;
   markedAt: Date;
+  /**
+   * Nobody pressed anything: a host was counted as here because they
+   * opened check-in (`markedBy` is then the host). Absent on every mark a
+   * person gave.
+   */
+  automatic?: true;
 }
 
 export interface CheckinEventState {

@@ -7,6 +7,7 @@ import {
   canFinish,
   leftToMark,
   canUndo,
+  countsOnOpening,
   phaseOf,
 } from '../../../src/lib/checkin/service.js';
 import type {
@@ -260,6 +261,31 @@ describe('allowedAnswers', () => {
   it('the same answers after the event, until it closes', () => {
     const after = view({ now: new Date(END.getTime() + DAY) });
     expect(allowedAnswers(after, id('Bao'), HOST)).toEqual(['here', 'no-show']);
+  });
+});
+
+describe('countsOnOpening', () => {
+  it("only a host's own unmarked row, from an hour before the start until the end", () => {
+    const at = (now: Date) => countsOnOpening(view({ now }), HOST);
+    expect(at(new Date(START.getTime() - HOUR - 1))).toBe(false);
+    expect(at(new Date(START.getTime() - HOUR))).toBe(true);
+    expect(at(new Date(END.getTime() - 1))).toBe(true);
+    // Opened after the event, or a week later: not proof of being there.
+    expect(at(END)).toBe(false);
+    expect(at(new Date(END.getTime() + 8 * DAY))).toBe(false);
+  });
+
+  it('nobody else: a person going, a co-host who is not on the list, someone unknown', () => {
+    expect(countsOnOpening(view(), id('Bao'))).toBe(false);
+    expect(countsOnOpening(view(), '4343')).toBe(false);
+    expect(countsOnOpening(view(), '8001')).toBe(false);
+  });
+
+  it('not when they are marked already, nor once check-in is finished', () => {
+    expect(
+      countsOnOpening(view({ marks: [mark('Dee', 'no-show')] }), HOST),
+    ).toBe(false);
+    expect(countsOnOpening(view({ finished: true }), HOST)).toBe(false);
   });
 });
 

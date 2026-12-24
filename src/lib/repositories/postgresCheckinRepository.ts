@@ -44,6 +44,8 @@ const CHECKIN_LOCK_CLASS = 52081;
  *   `source` and `batch_id` leave room for a leadership backfill later.
  * - event_checkin_marks: the current answer for one person at one event.
  * - event_checkin_log: every change to a mark, append-only.
+ *   `automatic` on either: nobody pressed anything, a host was counted as
+ *   here when they opened check-in.
  * - event_checkin_state: whether the host pressed Finish.
  * - event_checkin_notes: which quiet notes were sent, so one is not sent
  *   twice. It never holds the host's words. Its two checks are re-made on
@@ -66,6 +68,8 @@ CREATE TABLE IF NOT EXISTS event_checkin_marks (
   marked_at  TIMESTAMPTZ NOT NULL,
   PRIMARY KEY (event_id, member_id)
 );
+ALTER TABLE event_checkin_marks
+  ADD COLUMN IF NOT EXISTS automatic BOOLEAN NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS event_checkin_log (
   id         BIGSERIAL PRIMARY KEY,
   event_id   TEXT NOT NULL,
@@ -75,6 +79,8 @@ CREATE TABLE IF NOT EXISTS event_checkin_log (
   actor      TEXT NOT NULL,
   at         TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE event_checkin_log
+  ADD COLUMN IF NOT EXISTS automatic BOOLEAN NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS event_checkin_log_event ON event_checkin_log (event_id, id);
 CREATE TABLE IF NOT EXISTS event_checkin_state (
   event_id    TEXT PRIMARY KEY CHECK (event_id ~ ${EVENT_ID_SQL}),
@@ -127,7 +133,11 @@ interface MarkRow {
   answer: CheckinAnswer;
   marked_by: string;
   marked_at: Date;
+  automatic: boolean;
 }
+
+const MARK_COLUMNS =
+  'event_id, member_id, answer, marked_by, marked_at, automatic';
 
 const toMark = (row: MarkRow): CheckinMark => ({
   eventId: row.event_id,
@@ -135,6 +145,7 @@ const toMark = (row: MarkRow): CheckinMark => ({
   answer: row.answer,
   markedBy: row.marked_by,
   markedAt: row.marked_at,
+  ...(row.automatic ? { automatic: true as const } : {}),
 });
 
 export interface CheckinLogEntry {
@@ -142,6 +153,8 @@ export interface CheckinLogEntry {
   oldAnswer: CheckinAnswer | null;
   newAnswer: CheckinAnswer | null;
   actor: string;
+  /** Counted as here when they opened check-in; absent when a person marked. */
+  automatic?: true;
 }
 
 /** A mark was to be taken away at an event whose check-in is finished. */
@@ -202,7 +215,7 @@ export class PostgresCheckinRepository {
 
   async marksOf(eventId: string): Promise<CheckinMark[]> {
     const { rows } = await this.pool.query<MarkRow>(
-      `SELECT event_id, member_id, answer, marked_by, marked_at
+      `SELECT ${MARK_COLUMNS}
          FROM event_checkin_marks WHERE event_id = $1 ORDER BY member_id`,
       [eventId],
     );
@@ -237,7 +250,8 @@ export class PostgresCheckinRepository {
    * - a `queued` mark, made at `at` and sent later, is refused when this
    *   row was changed after `at` (CheckinStaleError): the log's newest
    *   entry for the person is newer, whether it set, changed or removed
-   *   the mark.
+   *   the mark. An automatic entry is not somebody's answer, so it never
+   *   turns one away.
    *
    * Only `matched` records a photo check (source `host`, this event). Any
    * change away from `matched` removes that record again, but only the one
@@ -287,7 +301,8 @@ export class PostgresCheckinRepository {
         if (input.queued === true) {
           const newer = await client.query(
             `SELECT 1 FROM event_checkin_log
-              WHERE event_id = $1 AND member_id = $2 AND at > $3 LIMIT 1`,
+              WHERE event_id = $1 AND member_id = $2 AND at > $3
+                AND NOT automatic LIMIT 1`,
             [eventId, memberId, at],
           );
           if ((newer.rowCount ?? 0) > 0) {
@@ -314,8 +329,8 @@ export class PostgresCheckinRepository {
              VALUES ($1, $2, $3, $4, $5)
              ON CONFLICT (event_id, member_id) DO UPDATE
                SET answer = EXCLUDED.answer, marked_by = EXCLUDED.marked_by,
-                   marked_at = EXCLUDED.marked_at
-             RETURNING event_id, member_id, answer, marked_by, marked_at`,
+                   marked_at = EXCLUDED.marked_at, automatic = false
+             RETURNING ${MARK_COLUMNS}`,
             [eventId, memberId, answer, markedBy, at],
           );
           made = toMark(rows[0]);
@@ -344,6 +359,65 @@ export class PostgresCheckinRepository {
     );
   }
 
+  /**
+   * Counts a host as here because they opened check-in, and logs it as
+   * automatic. Only when their row has no mark and never had one (a mark
+   * someone took away stays away) and check-in is not finished; it takes
+   * the same locks as a mark, so two tabs write it once and a co-host's
+   * answer is never replaced. Gives back the mark that stands, if any.
+   */
+  async countHereOnOpening(input: {
+    eventId: string;
+    memberId: string;
+    at: Date;
+  }): Promise<CheckinMark | null> {
+    const { eventId, memberId, at } = input;
+    if (!EVENT_ID.test(eventId) || !MEETUP_ID.test(memberId)) {
+      throw new RangeError('not a check-in mark');
+    }
+    return inDashboardTransaction(
+      this.pool,
+      'check-in opening transaction',
+      async (client) => {
+        await client.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [
+          CHECKIN_LOCK_CLASS,
+          `${eventId}:${memberId}`,
+        ]);
+        await client.query(
+          'SELECT pg_advisory_xact_lock_shared($1, hashtext($2))',
+          [CHECKIN_LOCK_CLASS, `finish:${eventId}`],
+        );
+        const made = await client.query<MarkRow>(
+          `INSERT INTO event_checkin_marks
+             (event_id, member_id, answer, marked_by, marked_at, automatic)
+           SELECT $1, $2, 'here', $2, $3, true
+            WHERE NOT EXISTS (SELECT 1 FROM event_checkin_log
+                               WHERE event_id = $1 AND member_id = $2)
+              AND NOT EXISTS (SELECT 1 FROM event_checkin_state
+                               WHERE event_id = $1 AND finished_at IS NOT NULL)
+           ON CONFLICT (event_id, member_id) DO NOTHING
+           RETURNING ${MARK_COLUMNS}`,
+          [eventId, memberId, at],
+        );
+        if (made.rows.length > 0) {
+          await client.query(
+            `INSERT INTO event_checkin_log
+               (event_id, member_id, old_answer, new_answer, actor, at, automatic)
+             VALUES ($1, $2, NULL, 'here', $2, $3, true)`,
+            [eventId, memberId, at],
+          );
+          return toMark(made.rows[0]);
+        }
+        const standing = await client.query<MarkRow>(
+          `SELECT ${MARK_COLUMNS} FROM event_checkin_marks
+            WHERE event_id = $1 AND member_id = $2`,
+          [eventId, memberId],
+        );
+        return standing.rows.length > 0 ? toMark(standing.rows[0]) : null;
+      },
+    );
+  }
+
   /** Every change to a mark at this event, oldest first. */
   async logOf(eventId: string): Promise<CheckinLogEntry[]> {
     const { rows } = await this.pool.query<{
@@ -351,8 +425,9 @@ export class PostgresCheckinRepository {
       old_answer: CheckinAnswer | null;
       new_answer: CheckinAnswer | null;
       actor: string;
+      automatic: boolean;
     }>(
-      `SELECT member_id, old_answer, new_answer, actor
+      `SELECT member_id, old_answer, new_answer, actor, automatic
          FROM event_checkin_log WHERE event_id = $1 ORDER BY id`,
       [eventId],
     );
@@ -361,6 +436,7 @@ export class PostgresCheckinRepository {
       oldAnswer: row.old_answer,
       newAnswer: row.new_answer,
       actor: row.actor,
+      ...(row.automatic ? { automatic: true as const } : {}),
     }));
   }
 

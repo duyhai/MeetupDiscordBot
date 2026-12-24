@@ -48,6 +48,15 @@ const mark = (name: string, answer: CheckinAnswer): CheckinMark => ({
   markedBy: HOST,
   markedAt: START,
 });
+/** Nobody marked the host: opening check-in did. */
+const HOST_COUNTED: CheckinMark = {
+  eventId: CHECKIN_EVENT,
+  memberId: HOST,
+  answer: 'here',
+  markedBy: HOST,
+  markedAt: START,
+  automatic: true,
+};
 const MID = [
   mark('Ana', 'matched'),
   mark('Kai', 'not-sure'),
@@ -146,8 +155,17 @@ export const CHECKIN_CASES: Record<string, Case> = {
     untold: true,
     ctx: { noted: 'failed' },
   },
-  // The host is on the list: their own row is for someone else to mark.
-  ownRow: { now: AFTER, marks: ALL, hostGoing: true },
+  // The host is on the list and was counted as here when they opened this.
+  ownRow: { now: DURING, marks: [...MID, HOST_COUNTED], hostGoing: true },
+  // The same, as their co-host sees it: with a Change link.
+  hostRowForCohost: {
+    now: DURING,
+    marks: [...MID, HOST_COUNTED],
+    hostGoing: true,
+    ctx: { viewerId: '4343' },
+  },
+  // The host first opened it after the event: someone else marks them.
+  ownRowUnmarked: { now: AFTER, marks: ALL, hostGoing: true },
   // A week later, with someone who was marked and then left the list.
   closedLeft: {
     now: new Date(END.getTime() + 8 * 24 * HOUR),

@@ -150,6 +150,25 @@ function fakeStore(seed: { marks?: CheckinMark[]; finished?: boolean } = {}) {
         return mark;
       },
     ),
+    countHereOnOpening: vi.fn(
+      async (input: { eventId: string; memberId: string; at: Date }) => {
+        const current = marks.get(input.memberId);
+        // As the repository: only with no mark, no earlier change and no Finish.
+        if (current || changedAt.has(input.memberId) || finished) {
+          return current ?? null;
+        }
+        const mark: CheckinMark = {
+          eventId: input.eventId,
+          memberId: input.memberId,
+          answer: 'here',
+          markedBy: input.memberId,
+          markedAt: input.at,
+          automatic: true,
+        };
+        marks.set(input.memberId, mark);
+        return mark;
+      },
+    ),
     finish: vi.fn(
       async (
         _eventId: string,
@@ -347,6 +366,7 @@ async function setup(
   };
   const marker = queueMarker(session.csrfToken ?? '');
   const get = (path: string) => req.get(`/host${path}`).set('Cookie', sid);
+  const head = (path: string) => req.head(`/host${path}`).set('Cookie', sid);
   const post = (
     path: string,
     body: Record<string, string> = {},
@@ -369,6 +389,7 @@ async function setup(
   return {
     ...fake,
     get,
+    head,
     post,
     enabled,
     alert,
@@ -1676,6 +1697,155 @@ describe('Finish, checked again where it is saved', () => {
     expect(expected).toHaveLength(ALL_MARKS.length + 1);
     // Still not counted as here or as a no-show.
     expect(app.marks.has(HOST_ID)).toBe(false);
+  });
+});
+
+describe('the host is counted as here when they open check-in', () => {
+  const event = sampleEvent({ hostsGoing: true });
+  const OWN =
+    'This is you. You were counted as here when you opened check-in. A co-host or leadership can change it.';
+
+  it('on the first opening, and the page they get says so', async () => {
+    const app = await setup({ event });
+    const text = squash((await app.get(PAGE)).text);
+    expect(text).toContain(OWN);
+    expect(text).toContain('<b>1 of 14</b> marked');
+    expect(app.store.countHereOnOpening).toHaveBeenCalledWith({
+      eventId: EVENT_ID,
+      memberId: HOST_ID,
+      at: START,
+    });
+    expect([...app.marks.keys()]).toEqual([HOST_ID]);
+    // Opening it again writes nothing more.
+    expect(squash((await app.get(PAGE)).text)).toContain(OWN);
+    expect(app.store.countHereOnOpening).toHaveBeenCalledTimes(1);
+    // Never through the way a person marks someone.
+    expect(app.store.mark).not.toHaveBeenCalled();
+  });
+
+  it('a co-host the same way, for themself only', async () => {
+    const app = await setup({ who: COHOST, event });
+    await app.get(PAGE);
+    expect([...app.marks.keys()]).toEqual([COHOST_ID]);
+  });
+
+  it('two tabs at once: both say so, one mark', async () => {
+    const app = await setup({ event });
+    const pages = await Promise.all([app.get(PAGE), app.get(PAGE)]);
+    pages.forEach((res) => expect(squash(res.text)).toContain(OWN));
+    expect(app.marks.size).toBe(1);
+  });
+
+  it('they still cannot change it themself; a co-host can, and it stays changed', async () => {
+    const app = await setup({ event });
+    await app.get(PAGE);
+    const own = await app.post(`${PAGE}/mark`, {
+      memberId: HOST_ID,
+      answer: '',
+    });
+    expect(own.status).toBe(400);
+    // A co-host takes the mark away; the host opens the page again.
+    await app.store.mark({
+      eventId: EVENT_ID,
+      memberId: HOST_ID,
+      answer: null,
+      markedBy: COHOST_ID,
+    });
+    const text = squash((await app.get(PAGE)).text);
+    expect(app.marks.size).toBe(0);
+    expect(text).toContain('This is you. You cannot mark yourself');
+  });
+
+  it('never leadership who is only looking, though on the going list', async () => {
+    const leader = hostAs(BAO, ['leadership']);
+    const app = await setup({ who: leader, isLeadership: true, event });
+    expect((await app.get(PAGE)).status).toBe(200);
+    expect(app.store.countHereOnOpening).not.toHaveBeenCalled();
+  });
+
+  it('leadership hosting their first event is its host: counted, and not told otherwise', async () => {
+    const app = await setup({
+      who: {
+        ...MEMBER,
+        meetupMemberId: HOST_ID,
+        staffRoles: ['leadership'],
+      },
+      isLeadership: true,
+      event,
+    });
+    expect(app.role).toBe('member');
+    const text = squash((await app.get(PAGE)).text);
+    expect(text).toContain(OWN);
+    expect(text).not.toContain('You are not a host of this event.');
+  });
+
+  it('not before check-in opens, not from the end on, not once finished, not when they are not on the list', async () => {
+    const cases: Parameters<typeof setup>[0][] = [
+      { event, now: new Date(START.getTime() - HOUR - 1) },
+      { event, now: END },
+      { event, now: new Date(END.getTime() + 2 * DAY) },
+      { event, now: new Date(END.getTime() + 8 * DAY) },
+      { event, seed: { finished: true } },
+      { event: sampleEvent() },
+    ];
+    for (const options of cases) {
+      // eslint-disable-next-line no-await-in-loop
+      const app = await setup(options);
+      // eslint-disable-next-line no-await-in-loop
+      expect((await app.get(PAGE)).status).toBe(200);
+      expect(app.store.countHereOnOpening).not.toHaveBeenCalled();
+      expect(app.marks.size).toBe(0);
+    }
+  });
+
+  it('nothing is written with the flag Off, or for a cancelled event', async () => {
+    const off = await setup({ event, enabled: false });
+    expect((await off.get(PAGE)).status).toBe(404);
+    expect(off.store.countHereOnOpening).not.toHaveBeenCalled();
+    const cancelled = await setup({ event: { ...event, cancelled: true } });
+    expect((await cancelled.get(PAGE)).status).toBe(404);
+    expect(cancelled.store.countHereOnOpening).not.toHaveBeenCalled();
+  });
+
+  it('a HEAD request, or a page the browser fetched ahead, writes nothing', async () => {
+    const app = await setup({ event });
+    expect((await app.head(PAGE)).status).toBe(200);
+    for (const [name, value] of [
+      ['Sec-Purpose', 'prefetch'],
+      ['Sec-Purpose', 'prefetch;prerender'],
+      ['Purpose', 'prefetch'],
+      ['X-Moz', 'prefetch'],
+    ]) {
+      // eslint-disable-next-line no-await-in-loop
+      await app.get(PAGE).set(name, value);
+    }
+    expect(app.store.countHereOnOpening).not.toHaveBeenCalled();
+    // A photo or an action is not opening the page.
+    await app.get(`${PAGE}/photo/${ANA}`);
+    await app.post(`${PAGE}/mark`, { memberId: BAO, answer: 'here' });
+    expect(app.store.countHereOnOpening).not.toHaveBeenCalled();
+  });
+
+  it('a write that fails leaves the page as it was, and the next opening tries again', async () => {
+    const app = await setup({ event });
+    vi.mocked(app.store.countHereOnOpening).mockRejectedValueOnce(
+      new Error('store down'),
+    );
+    const res = await app.get(PAGE);
+    expect(res.status).toBe(200);
+    expect(squash(res.text)).toContain('<b>0 of 14</b> marked');
+    expect(squash(res.text)).toContain('You cannot mark yourself');
+    expect(squash((await app.get(PAGE)).text)).toContain(OWN);
+  });
+
+  it('a list that cannot be read again after the write still shows the page', async () => {
+    const app = await setup({ event });
+    vi.mocked(app.store.marksOf)
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error('store down'));
+    const res = await app.get(PAGE);
+    expect(res.status).toBe(200);
+    expect(squash(res.text)).toContain('<b>0 of 14</b> marked');
   });
 });
 

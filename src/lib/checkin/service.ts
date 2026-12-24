@@ -234,6 +234,24 @@ export function allowedAnswers(
 }
 
 /**
+ * Whether opening the page counts this viewer as here: their own row on the
+ * going list, as a host or co-host of the event, with no mark yet, while
+ * check-in is open. Opening it after the end is not proof of having been
+ * there. The store decides again when it writes: a mark someone took away
+ * stays away.
+ */
+export function countsOnOpening(view: CheckinView, viewerId: string): boolean {
+  const own = personOf(view, viewerId)?.person;
+  return (
+    view.phase === 'open' &&
+    !view.finished &&
+    own !== undefined &&
+    own.isHost &&
+    own.mark === null
+  );
+}
+
+/**
  * Whether a mark may be taken away (left unmarked) rather than changed:
  * only while check-in is open or within the change window, and not after
  * Finish, since a finished check-in has an answer for everyone.
