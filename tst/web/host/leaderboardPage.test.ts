@@ -673,6 +673,9 @@ describe('host leaderboard', () => {
       ).text;
       expect(squash(month)).toContain(TH_STREAKS);
       expect(month).toMatch(/<td class="c-st">/);
+      expect(month).toMatch(
+        /<caption class="sr-only">\s*Hosts in October 2026, most events first\s*<\/caption>/,
+      );
       // An awarded month has no Medal column: the disc is under the name.
       expect(month).not.toContain('<th>Medal</th>');
     });
@@ -1228,6 +1231,166 @@ describe('host leaderboard', () => {
       return many;
     };
 
+    // 45 hosts: two full batches and one of five.
+    const fortyFive = () => {
+      const many: LeaderboardEvent[] = [];
+      for (let h = 0; h < 45; h += 1) {
+        const id = h === 30 ? '4242' : String(100 + h);
+        for (let n = 0; n < 45 - h; n += 1) {
+          many.push(ev(`2025-0${1 + (n % 9)}-1${n % 9}`, [id]));
+        }
+      }
+      return many;
+    };
+
+    it('each table says what it lists, for a screen reader, and never "All hosts" for a part or for no one', async () => {
+      const { req, sid } = await app(fakeStore(fortyFive(), NAMES));
+      const get = async (path: string) =>
+        (await req.get(path).set('Cookie', sid)).text;
+      const caption = (text: string) =>
+        Array.from(
+          text.matchAll(/<caption class="sr-only">\s*([^<]*?)\s*<\/caption>/g),
+        ).map((m) => m[1]);
+      // The short list is the top of the board (and the viewer's place).
+      expect(caption(await get('/host/leaderboard?view=all'))).toEqual([
+        'Top hosts, most events first',
+      ]);
+      expect(
+        caption(await get('/host/leaderboard?view=all&hosts=all')),
+      ).toEqual(['All hosts, most events first']);
+      // A batch is part of the whole list the fold is building.
+      expect(caption(await get('/host/leaderboard/hosts?from=20'))).toEqual([
+        'All hosts, most events first',
+      ]);
+      const empty = await app(fakeStore([], NAMES));
+      const none = (
+        await empty.req
+          .get('/host/leaderboard?view=all')
+          .set('Cookie', empty.sid)
+      ).text;
+      expect(none).not.toContain('All hosts, most events first');
+      expect(none).not.toContain('Top hosts, most events first');
+    });
+
+    it("a batch row says whose it is, and the viewer's keeps its mark", async () => {
+      const { req, sid } = await app(fakeStore(fortyFive(), NAMES));
+      const second = (
+        await req.get('/host/leaderboard/hosts?from=20').set('Cookie', sid)
+      ).text;
+      const ids = Array.from(
+        second.matchAll(/<tr(?: class="you-row")? data-host="(\d+)">/g),
+      ).map((m) => m[1]);
+      expect(ids).toHaveLength(20);
+      expect(new Set(ids).size).toBe(20);
+      expect(second).toMatch(/<tr class="you-row" data-host="\d+">/);
+      // The page's own tables are not batches: their rows carry no id.
+      const page = (
+        await req.get('/host/leaderboard?view=all&hosts=all').set('Cookie', sid)
+      ).text;
+      expect(page).not.toContain('data-host=');
+    });
+
+    it('serves a batch of twenty rows, alone, and says how many hosts there are', async () => {
+      const { req, sid } = await app(fakeStore(fortyFive(), NAMES));
+      const get = async (query: string) =>
+        req.get(`/host/leaderboard/hosts${query}`).set('Cookie', sid);
+      const first = await get('');
+      expect(first.status).toBe(200);
+      expect(
+        first.text
+          .trim()
+          .startsWith(
+            '<table class="stack leaderboard" data-total="45" data-shown="20">',
+          ),
+      ).toBe(true);
+      expect(rowsOf(first.text).map((r) => r[0])).toEqual(
+        Array.from({ length: 20 }, (_x, i) => String(i + 1)),
+      );
+      // Asked for by name, the first batch is the same.
+      expect((await get('?from=0')).text).toBe(first.text);
+      const second = await get('?from=20');
+      expect(second.text).toContain('data-total="45" data-shown="40"');
+      expect(rowsOf(second.text).map((r) => r[0])).toEqual(
+        Array.from({ length: 20 }, (_x, i) => String(i + 21)),
+      );
+      // The viewer is 31st: their row is marked in the batch it falls in.
+      expect(second.text).toContain('class="you-row"');
+      expect(first.text).not.toContain('class="you-row"');
+      const last = await get('?from=40');
+      expect(last.text).toContain('data-total="45" data-shown="45"');
+      expect(rowsOf(last.text)).toHaveLength(5);
+      // No batch has a gap row or a row for one width only.
+      [first, second, last].forEach((res) => {
+        expect(res.type).toBe('text/html');
+        expect(res.text.trim().endsWith('</table>')).toBe(true);
+        expect(res.text).not.toContain('gap-row');
+        expect(res.text).not.toContain('desktop-only');
+        expect(res.text).not.toContain('phone-only');
+      });
+      // The full page, for where the script did not run, still lists all.
+      const page = await req
+        .get('/host/leaderboard?view=all&hosts=all')
+        .set('Cookie', sid);
+      expect(rowsOf(page.text)).toHaveLength(45);
+      expect(page.text).not.toContain('data-total="');
+    });
+
+    it.each([
+      ['past the end', '?from=60'],
+      ['exactly the end', '?from=45'],
+      ['not a whole batch', '?from=10'],
+      ['negative', '?from=-20'],
+      ['not a number', '?from=abc'],
+      ['a number with more after it', '?from=20abc'],
+      ['a decimal', '?from=20.0'],
+      ['with a leading zero', '?from=020'],
+      ['in another notation', '?from=2e1'],
+      ['empty', '?from='],
+      ['given twice', '?from=20&from=40'],
+      ['far too long', '?from=20000000000000000000'],
+    ])('refuses a start that is %s', async (_what, query) => {
+      const store = fakeStore(fortyFive(), NAMES);
+      const { req, sid } = await app(store);
+      const res = await req
+        .get(`/host/leaderboard/hosts${query}`)
+        .set('Cookie', sid);
+      expect(res.status).toBe(400);
+      expect(res.text).toBe('Bad request');
+      expect(res.text).not.toContain('<table');
+    });
+
+    it('refuses a start at the very end of a board of whole batches', async () => {
+      const events = fortyFive();
+      const forty = new Set(
+        [...new Set(events.flatMap((e) => e.hostIds))].slice(0, 40),
+      );
+      const { req, sid } = await app(
+        fakeStore(
+          events.filter((e) => e.hostIds.every((id) => forty.has(id))),
+          NAMES,
+        ),
+      );
+      const get = async (from: number) =>
+        req.get(`/host/leaderboard/hosts?from=${from}`).set('Cookie', sid);
+      const last = await get(20);
+      expect(last.status).toBe(200);
+      expect(last.text).toContain('data-total="40" data-shown="40"');
+      expect((await get(40)).status).toBe(400);
+    });
+
+    it('a start is checked before anything is read, and never without signing in', async () => {
+      const store = fakeStore(fortyFive(), NAMES);
+      const { req, sid } = await app(store);
+      const reads = store.mocks.hostedEvents.mock.calls.length;
+      await req.get('/host/leaderboard/hosts?from=abc').set('Cookie', sid);
+      expect(store.mocks.hostedEvents.mock.calls.length).toBe(reads);
+      const out = await req.get('/host/leaderboard/hosts?from=20');
+      expect(out.status).toBe(302);
+      expect(out.text).not.toContain('<table');
+      const outBad = await req.get('/host/leaderboard/hosts?from=abc');
+      expect(outBad.status).toBe(302);
+    });
+
     it('serves every row alone at the address the script fetches', async () => {
       const { req, sid } = await app(
         fakeStore(twenty(), { ...NAMES, '100': HOSTILE }),
@@ -1237,7 +1400,11 @@ describe('host leaderboard', () => {
       expect(res.type).toBe('text/html');
       // The table and nothing else: the script checks this very start.
       expect(
-        res.text.trim().startsWith('<table class="stack leaderboard">'),
+        res.text
+          .trim()
+          .startsWith(
+            '<table class="stack leaderboard" data-total="20" data-shown="20">',
+          ),
       ).toBe(true);
       expect(res.text.trim().endsWith('</table>')).toBe(true);
       expect(res.text).not.toContain('<html');
@@ -1665,6 +1832,88 @@ describe('host leaderboard', () => {
       'Missing host names appear after the next daily update from Meetup.',
     );
   });
+});
+
+/** The stylesheet's rules that apply at a width, in order, from `min-width` and `max-width` blocks. */
+function rulesAt(css: string, width: number): string {
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  let out = '';
+  let at = 0;
+  while (at < plain.length) {
+    const start = plain.indexOf('@media', at);
+    if (start < 0) {
+      return out + plain.slice(at);
+    }
+    out += plain.slice(at, start);
+    const open = plain.indexOf('{', start);
+    let end = open + 1;
+    for (let depth = 1; depth > 0 && end < plain.length; end += 1) {
+      depth += { '{': 1, '}': -1 }[plain[end]] ?? 0;
+    }
+    const query = plain.slice(start + '@media'.length, open).trim();
+    const widths = /^(?:\((?:min|max)-width:[\d.]+px\)(?: and )?)+$/.test(
+      query,
+    );
+    const fits = [...query.matchAll(/\((min|max)-width:([\d.]+)px\)/g)].every(
+      ([, side, px]) => {
+        const edge = Number(px);
+        return side === 'min' ? width >= edge : width <= edge;
+      },
+    );
+    if (widths && fits) {
+      out += plain.slice(open + 1, end - 1);
+    }
+    at = end;
+  }
+  return out;
+}
+
+describe('the hosts table by width', () => {
+  /** What the last rule for exactly this selector says at a width. */
+  const last = (width: number, selector: string, property: string) =>
+    [...rulesAt(STYLE.value, width).matchAll(/([^{}]*)\{([^{}]*)\}/g)]
+      .filter(([, selectors]) =>
+        selectors.split(',').some((one) => one.trim() === selector),
+      )
+      .flatMap(([, , body]) => body.split(';'))
+      .map((line) => line.split(':'))
+      .filter(([name]) => name.trim() === property)
+      .pop()?.[1];
+  const TABLE = 'table.leaderboard:not(.award-board)';
+
+  it.each([
+    [640, '86px'],
+    [768, '86px'],
+    [1023, '86px'],
+    [1024, '65px'],
+    [1280, '65px'],
+  ])(
+    'at %ipx a grey row is as tall as a host row there: %s',
+    (width, height) => {
+      expect(last(width, 'table.leaderboard tr.ph', 'height')).toBe(height);
+    },
+  );
+
+  it.each([640, 768, 1023])(
+    'at %ipx the columns keep set widths, so a long name wraps in its own cell',
+    (width) => {
+      expect(last(width, TABLE, 'table-layout')).toBe('fixed');
+      expect(last(width, TABLE, 'width')).toBe('100%');
+      expect(last(width, `${TABLE} th:nth-child(1)`, 'width')).toBe('4rem');
+      expect(last(width, `${TABLE} th:nth-child(3)`, 'width')).toBe('12rem');
+      expect(last(width, `${TABLE} th:nth-child(4)`, 'width')).toBe('5rem');
+      expect(last(width, `${TABLE} td.c-host`, 'overflow-wrap')).toBe(
+        'anywhere',
+      );
+    },
+  );
+
+  it.each([390, 639, 1024, 1280])(
+    'at %ipx the columns are not fixed',
+    (width) => {
+      expect(last(width, TABLE, 'table-layout')).toBeUndefined();
+    },
+  );
 });
 
 describe('shortList (Hai: first 5, a gap, 3 either side of you; top 10 if you are in it)', () => {

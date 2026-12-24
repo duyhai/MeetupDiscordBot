@@ -12,4 +12,6 @@ export { collapsible } from './collapsible.js';
 export { linkButton } from './linkButton.js';
 export type { NavEntry, NavGroup, NavLink } from './nav.js';
 export { accordionNav } from './nav.js';
+export type { BarEntry } from './sectionBar.js';
+export { sectionBar } from './sectionBar.js';
 export { KIT_SCRIPT } from './script.js';
