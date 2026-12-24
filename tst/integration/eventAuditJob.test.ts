@@ -172,7 +172,8 @@ const obs = (overrides: Partial<EventObservation> = {}): EventObservation => ({
           lastGoingAt: first,
           goneBy: h.deps.now(),
           timing: 'inside',
-          eventMoved: false,
+          movedAt: null,
+          isHost: false,
           joinedAfter: null,
         },
       ]);
@@ -180,7 +181,7 @@ const obs = (overrides: Partial<EventObservation> = {}): EventObservation => ({
       listed[0] = { ...event, status: 'CANCELLED' };
       h.advance(60);
       await runEventAuditTick(deps);
-      expect(listRsvps).toHaveBeenCalledTimes(2);
+      expect(listRsvps).toHaveBeenCalledTimes(3);
       expect(await seen()).toEqual([]);
     });
 

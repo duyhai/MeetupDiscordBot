@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { getEventRsvpsForDropOuts } from '../../../src/lib/client/meetup/queries.js';
 import {
   AuditEventNode,
   PaginationInput,
@@ -196,11 +197,16 @@ describe('gqlAuditReader', () => {
     const answer = (
       people: unknown[],
       totalCount: number,
-      more: { endCursor?: string; status?: string } = {},
+      more: {
+        endCursor?: string;
+        status?: string;
+        dateTime?: string;
+        id?: string;
+      } = {},
     ) => ({
-      id: '311000001',
+      id: more.id ?? '311000001',
       status: more.status ?? 'ACTIVE',
-      dateTime: '2026-12-05T19:00-08:00',
+      dateTime: more.dateTime ?? '2026-12-05T19:00-08:00',
       rsvps: {
         edges: people.map((person) => ({ node: person as null })),
         totalCount,
@@ -259,8 +265,61 @@ describe('gqlAuditReader', () => {
           answer([rsvp('1002')], 2),
         ],
       ],
+      [
+        'a status that changed between pages',
+        [
+          answer([rsvp('1001')], 2, { endCursor: 'c1' }),
+          answer([rsvp('1002')], 2, { status: 'CANCELLED' }),
+        ],
+      ],
+      [
+        'a start that changed between pages',
+        [
+          answer([rsvp('1001')], 2, { endCursor: 'c1' }),
+          answer([rsvp('1002')], 2, { dateTime: '2026-12-06T19:00-08:00' }),
+        ],
+      ],
     ])('is not complete with %s', async (_what, pages) => {
       expect((await listed(...pages)).list.complete).toBe(false);
+    });
+
+    it('excused people hold a spot; people yet to pay are waiting for one', async () => {
+      const { list } = await listed(
+        answer(
+          [
+            rsvp('1001', 'EXCUSED_ABSENCE'),
+            rsvp('1002', 'YES_PENDING_PAYMENT'),
+          ],
+          2,
+        ),
+      );
+      expect(list).toMatchObject({
+        going: new Set(['1001']),
+        waiting: new Set(['1002']),
+        complete: true,
+      });
+    });
+
+    it('asks Meetup for everyone who holds or waits for a spot, ids only', () => {
+      const q = String(getEventRsvpsForDropOuts);
+      expect(
+        /rsvpStatus: \[([^\]]*)\]/.exec(q)?.[1].trim().split(/\s+/),
+      ).toEqual([
+        'YES',
+        'WAITLIST',
+        'YES_PENDING_PAYMENT',
+        'ATTENDED',
+        'NO_SHOW',
+        'EXCUSED_ABSENCE',
+      ]);
+      expect(q).toMatch(/member \{\s*id\s*\}/);
+      expect(q).not.toMatch(/\bname\b/);
+    });
+
+    it('an answer about another event is an error', async () => {
+      await expect(
+        listed(answer([rsvp('1001')], 1, { id: '311000002' })),
+      ).rejects.toThrow(/no RSVP list/);
     });
 
     it('a page that fails, a stalled cursor or no event is an error, never a short list', async () => {

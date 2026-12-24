@@ -336,9 +336,9 @@ async function recordFailure(
 /**
  * One snapshot pass. Never throws. Does not take the lease: job.ts does.
  * Meetup reads first (one credential call), then one transaction, then the
- * alerts, the going lists of events about to start (drop-out tracking, a
- * credential call of its own, so its failure never touches the audit) and
- * the prunes.
+ * alerts and the prunes. Last, the going lists of events about to start
+ * (drop-out tracking, a credential call of its own): by then the audit is
+ * done, so neither its failure nor its two minutes can touch it.
  */
 export async function runEventAudit(
   deps: EventAuditDeps,
@@ -404,13 +404,13 @@ export async function runEventAudit(
   } catch (error) {
     logger.error(`Event audit after-save bookkeeping failed: ${String(error)}`);
   }
-  await trackDropOuts(deps, reads.observations);
-  await pruneDropOuts(deps);
   try {
     await store.prune(deps.now());
   } catch (error) {
     logger.error(`Event audit prune failed: ${String(error)}`);
   }
+  await pruneDropOuts(deps);
+  await trackDropOuts(deps, reads.observations);
   return {
     ok: true,
     listed: reads.listed,
