@@ -18,6 +18,11 @@ import {
   defaultBanPhotoFillDeps,
   runBanPhotoFillSafely,
 } from '../../../../src/lib/bans/photoFill.js';
+import {
+  BAN_WATCH_DEADLINE_MS,
+  defaultBanWatchDailyDeps,
+  runBanWatchDailySafely,
+} from '../../../../src/lib/bans/watch/daily.js';
 import { MeetupGroupMember } from '../../../../src/lib/client/meetup/types.js';
 import { runIdentitySweep } from '../../../../src/lib/helpers/identity/sweep.js';
 import { identityNameKey } from '../../../../src/lib/helpers/identity/names.js';
@@ -85,6 +90,35 @@ vi.mock('../../../../src/lib/bans/photoFill.js', async (importOriginal) => {
       fetchBytes: async () => null,
       guildId: 'g1',
       now: () => Date.now(),
+    })),
+  };
+});
+
+// The real runBanWatchDailySafely (its own deadline and catch) over fake
+// deps: nothing reaches Postgres, Discord or Meetup.
+const banWatch = vi.hoisted(() => ({
+  enabled: vi.fn(),
+  watchList: vi.fn(),
+  upcomingRsvpsOf: vi.fn(),
+  fetchPending: vi.fn(),
+  linkedAccounts: vi.fn(),
+  inServer: vi.fn(),
+  rsvpCursor: vi.fn(),
+  saveRsvpCursor: vi.fn(),
+  unposted: vi.fn(),
+  report: vi.fn(),
+}));
+vi.mock('../../../../src/lib/bans/watch/daily.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('../../../../src/lib/bans/watch/daily.js')
+    >();
+  return {
+    ...actual,
+    runBanWatchDailySafely: vi.fn(actual.runBanWatchDailySafely),
+    defaultBanWatchDailyDeps: vi.fn(() => ({
+      ...banWatch,
+      now: () => new Date(),
     })),
   };
 });
@@ -596,6 +630,22 @@ describe('runIdentityDigestOnce', () => {
     banFill.open.mockResolvedValue(banFill.bans);
     banFill.bans.listPhotoFillCandidates.mockResolvedValue([]);
     banFill.bans.fillProfilePhoto.mockResolvedValue(true);
+    banWatch.enabled.mockResolvedValue(true);
+    banWatch.watchList.mockResolvedValue([
+      { banId: 7, meetupIds: ['1001'], discordIds: [], names: [] },
+    ]);
+    banWatch.upcomingRsvpsOf.mockResolvedValue({
+      rsvps: [],
+      read: ['1001'],
+      failed: false,
+    });
+    banWatch.linkedAccounts.mockResolvedValue([]);
+    banWatch.inServer.mockResolvedValue([]);
+    banWatch.rsvpCursor.mockResolvedValue(undefined);
+    banWatch.saveRsvpCursor.mockResolvedValue(undefined);
+    banWatch.fetchPending.mockResolvedValue([]);
+    banWatch.unposted.mockResolvedValue([]);
+    banWatch.report.mockResolvedValue(undefined);
   });
   afterEach(() => vi.useRealTimers());
 
@@ -670,6 +720,87 @@ describe('runIdentityDigestOnce', () => {
     banFill.open.mockImplementation(() => new Promise(() => undefined));
     const run = runIdentityDigestOnce(client);
     await vi.advanceTimersByTimeAsync(BAN_FILL_DEADLINE_MS);
+    await run;
+    expect(identityPosted()).toBe(true);
+    expect(cache.set).toHaveBeenCalledWith(
+      'identity-digest-done-2026-08-16',
+      '1',
+      expect.any(Number),
+    );
+  });
+
+  it('the ban watch runs after the fill, with the roster', async () => {
+    const roster = [
+      { id: '1001', name: null, username: null, memberPhoto: null },
+    ] as MeetupGroupMember[];
+    vi.mocked(runMeetupSweep).mockResolvedValue({
+      scanned: 1,
+      changed: 0,
+      roster,
+    });
+
+    await runIdentityDigestOnce(client);
+
+    expect(defaultBanWatchDailyDeps).toHaveBeenCalledWith(client);
+    const [, gotRoster] = vi.mocked(runBanWatchDailySafely).mock.calls[0];
+    expect(gotRoster).toBe(roster);
+    const watchAt = banWatch.watchList.mock.invocationCallOrder[0];
+    expect(watchAt).toBeGreaterThan(
+      banFill.bans.listPhotoFillCandidates.mock.invocationCallOrder[0],
+    );
+    expect(watchAt).toBeLessThan(repo.maxChangeId.mock.invocationCallOrder[0]);
+    expect(banWatch.report).toHaveBeenCalledTimes(1);
+    expect(identityPosted()).toBe(true);
+  });
+
+  it('with the ban-watch flag off the digest reads no bans and asks Meetup nothing more', async () => {
+    banWatch.enabled.mockResolvedValue(false);
+
+    await runIdentityDigestOnce(client);
+
+    expect(banWatch.enabled).toHaveBeenCalledTimes(1);
+    expect(banWatch.watchList).not.toHaveBeenCalled();
+    expect(banWatch.upcomingRsvpsOf).not.toHaveBeenCalled();
+    expect(banWatch.fetchPending).not.toHaveBeenCalled();
+    expect(banWatch.linkedAccounts).not.toHaveBeenCalled();
+    expect(banWatch.inServer).not.toHaveBeenCalled();
+    expect(banWatch.unposted).not.toHaveBeenCalled();
+    expect(banWatch.report).not.toHaveBeenCalled();
+    // Only the identity digest itself was posted.
+    expect(
+      vi.mocked(logAlert).mock.calls.map(([, entry]) => entry.title),
+    ).toEqual([expect.stringMatching(/^Identity changes/)]);
+  });
+
+  it('a failing Meetup sweep still runs the ban watch, with no roster', async () => {
+    vi.mocked(runMeetupSweep).mockRejectedValue(new Error('meetup api down'));
+
+    await runIdentityDigestOnce(client);
+
+    const [, gotRoster] = vi.mocked(runBanWatchDailySafely).mock.calls[0];
+    expect(gotRoster).toBeUndefined();
+    expect(banWatch.fetchPending).toHaveBeenCalled();
+  });
+
+  it('a ban watch that throws or hangs does not stop the digest post', async () => {
+    banWatch.watchList.mockRejectedValue(new Error('db down'));
+    await runIdentityDigestOnce(client);
+    expect(identityPosted()).toBe(true);
+
+    vi.clearAllMocks();
+    vi.mocked(logAlert).mockResolvedValue(true);
+    vi.mocked(defaultBanWatchDailyDeps).mockImplementationOnce(() => {
+      throw new Error('no pool');
+    });
+    await runIdentityDigestOnce(client);
+    expect(identityPosted()).toBe(true);
+
+    vi.clearAllMocks();
+    vi.mocked(logAlert).mockResolvedValue(true);
+    banWatch.enabled.mockResolvedValue(true);
+    banWatch.watchList.mockImplementation(() => new Promise(() => undefined));
+    const run = runIdentityDigestOnce(client);
+    await vi.advanceTimersByTimeAsync(BAN_WATCH_DEADLINE_MS);
     await run;
     expect(identityPosted()).toBe(true);
     expect(cache.set).toHaveBeenCalledWith(

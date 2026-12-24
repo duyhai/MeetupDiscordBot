@@ -276,8 +276,22 @@ member's cards and refuses to record or link a suspension for them, and
 ban (a lifted ban does not block), lists it as "member <id> is banned" and
 records the rest of the file.
 
-- **Table.** `member_bans` is created on first use under the dashboard schema
-  lock. No migration step is needed on deploy.
+- **Reference view.** For the 1.5 Leadership Team only, the Banned page has a
+  third choice beside Active and Lifted (`/dashboard/bans?show=reference`):
+  every active ban as a large photo card, A to Z by name, with its ban number
+  and banned-on date, sized to sit in a narrow window beside Meetup's pending
+  requests. A person compares and decides; nothing there acts on anyone. It
+  shows up to 200 bans (the most recently recorded, and says so past that).
+  The "Filter by name" box works in the browser only: it is not a form, so a
+  typed name is never sent to the server and never appears in an address,
+  browser history or the router's logs. With scripts off there is no box and
+  the page is the full list. For a Moderator the choice is absent and the
+  address shows the Active list, like any unknown `show` value.
+- **Tables.** `member_bans`, `member_ban_identities`, `member_ban_hits` and
+  `member_ban_watch_state` are created on first use under the dashboard
+  schema lock, whatever the `ban-watch` flag. No migration step is needed on
+  deploy: a `member_ban_hits` table made by an earlier build gets its later
+  columns added in the same step, and its rows count as already posted.
 - **Photos.** One photo per ban, at most 150 KB. An upload is re-encoded in
   the browser to WebP (JPEG on Safari) at most 512 px on a side; the server
   accepts only WebP or JPEG, re-checks the size and strips metadata. A lifted
@@ -305,5 +319,79 @@ records the rest of the file.
   bans**, upload each photo with **Upload photo**, then delete the local
   files. Nothing from the tracker is committed, put in a PR or posted to
   Discord.
+- **Ban watch (flag `ban-watch`, ships Off).** Tells leadership when someone
+  on the ban list, or a likely second account, shows up. It only reports:
+  it never bans, declines, removes, blocks or changes a role, and it never
+  writes to Meetup. With the flag Off nothing below runs. Any stage other
+  than Off means fully on: the watch has no audience, so Leadership, Beta,
+  Percent and On all behave the same.
+  - *What a ban is known by.* Besides its Meetup member id and name, a ban
+    can hold other Meetup ids, Discord ids and other names
+    (`member_ban_identities`, at most 20 per ban). There is no form for these
+    yet: until the Bans page gets one they can only be added through
+    `PostgresBanRepository.addIdentity`. With none added, the watch still
+    compares each ban's own Meetup id and name. Extra identities belong to
+    the ban row: lifting a ban and banning the same member again makes a new
+    row, and the old row's extra identities are not carried over. Add them
+    again if they still apply.
+  - *Daily, inside the identity digest (18:00 UTC).* After the photo fill:
+    the roster the sweep just fetched (every member's id and name, every
+    day), the upcoming RSVPs of banned ids that are in the group (at most 25
+    members a run and 5 pages each; with more than 25 a stored cursor moves
+    on past the members that were read, so each has a turn and a failed day
+    is asked again first), and pending join requests (anyone already on the
+    roster is dropped from that answer). Then, by id only, the stored
+    Discord to Meetup account links and whether each banned Discord id (at
+    most 25) is in the server: this is what catches a verify or join whose
+    own check was skipped, timed out or failed. A link is reported as the
+    verify that made it, so one alerted at the time is not alerted again,
+    and someone both linked and in the server is one alert. The two extra Meetup
+    reads are read-only and use the bot's stored organizer credential, like
+    the sweep. Whether Meetup shows pending requests to the bot is not known:
+    an empty or refused read posts nothing and logs one line with
+    `pendingRead=ok|empty|unavailable` and `rsvpRead=ok|partial|failed|skipped`
+    (a failed RSVP read is said, not shown as zero). A 60 s limit, after
+    which the run is cancelled and posts nothing more; it cannot delay or
+    break the digest.
+  - *At Discord verify and at a server join through the site.* The same
+    comparison, bounded to 2 s in all per verify or join. The flow always
+    continues. A verify posts one alert ("tried to verify", with the Meetup
+    id used); the account link it records is not checked a second time. A
+    link recorded by any other path is checked after it is saved. If the
+    flag or the ban list cannot be read within the 2 s, the checks of the
+    next minute are skipped, so a database that does not answer never slows
+    each verify in turn; the next daily run catches those by id. The flag and the ban list are cached for 60 s per
+    process: a ban lifted, added or changed can take up to 60 s to show in
+    these checks (a lifted ban can still alert for that long).
+  - *Near name.* Accents, case and punctuation are ignored; `Đ` counts as
+    `D`, `Ł` as `L`, `ø` as `o`, `æ` as `ae` and `ß` as `ss`. The identical
+    display name always matches, in any word order, whatever its length,
+    number of words or script ("Minh N." and "Minh N.", a single name, a
+    Chinese or Korean name). Besides that, two names match when every word
+    is the same but one, and that one is the longest word of the name, at
+    least 7 letters (6 for the shorter spelling), Latin letters only, and a
+    single letter apart. So one word never matches two or more, a short
+    given name never matches another one letter away under the same family
+    name, a different or missing initial is a different name, and a
+    look-alike letter from another alphabet is a different letter.
+  - *Alerts.* One post in the bot alerts channel per ban, place and person
+    (`member_ban_hits`); a rerun or the next day does not repeat it, a
+    lifted ban stops alerting, and a re-ban alerts again. A row is written
+    before the post and marked posted after it: when the post fails, or the
+    bot dies in between, the next daily run posts it (after 10 minutes at
+    the earliest), and two processes never both post. Each claim carries a
+    token, so a slow poster whose claim was taken over cannot release or
+    mark the other's. One sighting that cannot be recorded is logged and the
+    rest of the batch goes on. At most 10 new alerts
+    per run, id matches first, then one "more hits than usual" post that
+    counts only what was never alerted; the rest come on the next runs. An
+    alert carries ids, the ban record number and a link to the Bans page: no
+    name, photo, reason or notes, and no ping of any kind. A name match says
+    that shared names are common and it is most likely a different person.
+  - *Places are a fixed list.* `member_ban_hits.source` only accepts roster,
+    rsvp, pending, verify, link and server-join (a table check). Adding a
+    place later needs that check changed in the database, not just the code.
+  - *Logs.* The watch logs ban record ids and counts only: no member id, no name, and
+    no Meetup request or error body.
 - **Deploys.** Deploys between 18:00 and 19:00 UTC restart the bot during the
   daily identity sweep.

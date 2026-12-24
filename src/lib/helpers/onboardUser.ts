@@ -9,6 +9,7 @@ import {
 } from '../../constants.js';
 import { ApplicationCache } from '../../util/cache.js';
 import { isAdmin, linkStr } from '../../util/discord.js';
+import { checkBanLive, productionBanLiveDeps } from '../bans/watch/live.js';
 import { GqlMeetupClient } from '../client/meetup/gqlClient.js';
 import { MemberGender } from '../client/meetup/types.js';
 import { logAlert } from './discordLogger.js';
@@ -226,6 +227,15 @@ export async function selfOnboardUser(
   const userInfo = await meetupClient.getUserInfo();
   const membershipInfo = await meetupClient.getUserMembershipInfo();
 
+  // Ban watch, before the member check so a banned account that is not in
+  // the group is seen too. It only reports: verification goes on whatever
+  // it finds (the non-member alert below still fires), and it never throws.
+  await checkBanLive(productionBanLiveDeps(member.client), 'verify', {
+    meetupId: userInfo.self.id,
+    discordId: member.userId,
+    name: userInfo.self.name,
+  });
+
   const isMeetupGroupMember = membershipInfo.groupByUrlname.isMember;
 
   if (!isMeetupGroupMember) {
@@ -289,6 +299,9 @@ export async function selfOnboardUser(
       meetupMemberUrl: userInfo.self.memberUrl,
     },
     member.linkMethod ?? 'self_onboard',
+    // The verify check above already compared this account: one check, one
+    // alert and one wait per verify.
+    { banWatch: false },
   );
   await onboardUserCommon(
     member,

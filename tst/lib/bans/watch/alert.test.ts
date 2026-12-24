@@ -1,0 +1,491 @@
+import { describe, expect, it } from 'vitest';
+
+import { BANNED_TAB_URL } from '../../../../src/lib/bans/service.js';
+import {
+  BAN_ALERT_CAP,
+  BanHit,
+  banHitClaim,
+  banHitEntry,
+  banHitFromClaim,
+  banHitKey,
+  reportBanHits,
+} from '../../../../src/lib/bans/watch/alert.js';
+import { LogEntry } from '../../../../src/lib/helpers/discordLogger.js';
+import { fakeAlertDeps, fakeHitStore } from './fakeHitStore.js';
+
+const DISCORD = '111111111111111111';
+
+const NONE = { posted: 0, suppressed: 0, overCap: 0, failed: 0, stopped: 0 };
+const LEASE_MS = 11 * 60_000;
+
+const nameHit = (meetupId: string, banId = 7): BanHit => ({
+  match: { banId, reason: 'name' },
+  source: 'roster',
+  subject: { meetupId },
+});
+
+const rosterHit = (meetupId: string, banId = 7): BanHit => ({
+  match: { banId, reason: 'meetup-id' },
+  source: 'roster',
+  subject: { meetupId, name: 'Test Person' },
+});
+
+const textOf = (entry: LogEntry): string =>
+  [
+    entry.title,
+    entry.description ?? '',
+    ...(entry.fields ?? []).flatMap((f) => [f.name, f.value]),
+  ].join('\n');
+
+describe('banHitEntry', () => {
+  it('marks an id match urgent and says what was seen', () => {
+    const entry = banHitEntry(rosterHit('1001'));
+    expect(entry.title).toBe('URGENT: possible banned member');
+    expect(entry.description).toBe(
+      'Meetup member 1001 is in the Meetup group.\n' +
+        'The bot has taken no action. A person decides.',
+    );
+    expect(entry.fields).toEqual([
+      { name: 'Ban record', value: '#7', inline: true },
+      { name: 'Matched on', value: 'Meetup id', inline: true },
+      { name: 'Open', value: BANNED_TAB_URL },
+    ]);
+  });
+
+  it('uses the check title for a name match', () => {
+    const entry = banHitEntry({
+      match: { banId: 7, reason: 'name' },
+      source: 'pending',
+      subject: { meetupId: '1009', name: 'Test Person' },
+    });
+    expect(entry.title).toBe('Check: name close to a ban record');
+    expect(entry.description).toContain(
+      'Meetup member 1009 has asked to join the Meetup group.',
+    );
+    expect(entry.fields).toContainEqual({
+      name: 'Matched on',
+      value: 'Name',
+      inline: true,
+    });
+  });
+
+  it('says on a name match that it is most likely someone else', () => {
+    const entry = banHitEntry(nameHit('1009'));
+    expect(entry.description).toBe(
+      'Meetup member 1009 is in the Meetup group.\n' +
+        'Many members share a name: this is most likely a different person. ' +
+        'Compare with the ban record first.\n' +
+        'The bot has taken no action. A person decides.',
+    );
+    expect(banHitEntry(rosterHit('1001')).description).not.toContain(
+      'different person',
+    );
+  });
+
+  it('has one line per source', () => {
+    const line = (hit: BanHit) => banHitEntry(hit).description?.split('\n')[0];
+    const match = { banId: 7, reason: 'meetup-id' } as const;
+    const subject = { meetupId: '1001', discordId: DISCORD };
+    expect(
+      line({
+        match,
+        source: 'rsvp',
+        subject: { meetupId: '1001' },
+        eventId: '501',
+      }),
+    ).toBe('Meetup member 1001 has an RSVP for an upcoming event.');
+    expect(line({ match, source: 'verify', subject })).toBe(
+      `Discord user ${DISCORD} tried to verify with a Meetup account.`,
+    );
+    expect(line({ match, source: 'link', subject })).toBe(
+      `Discord user ${DISCORD} linked a Meetup account.`,
+    );
+    expect(
+      line({
+        match: { banId: 7, reason: 'discord-id' },
+        source: 'server-join',
+        subject: { discordId: DISCORD },
+      }),
+    ).toBe(`Discord user ${DISCORD} is in the Discord server.`);
+  });
+
+  it('carries the event id for an RSVP and the other id when it has both', () => {
+    const rsvp = banHitEntry({
+      match: { banId: 7, reason: 'meetup-id' },
+      source: 'rsvp',
+      subject: { meetupId: '1001' },
+      eventId: '501',
+    });
+    expect(rsvp.fields).toContainEqual({
+      name: 'Event',
+      value: '501',
+      inline: true,
+    });
+    const verify = banHitEntry({
+      match: { banId: 7, reason: 'meetup-id' },
+      source: 'verify',
+      subject: { meetupId: '1001', discordId: DISCORD },
+    });
+    expect(verify.fields).toContainEqual({
+      name: 'Meetup id',
+      value: '1001',
+      inline: true,
+    });
+  });
+
+  it('never mentions anyone and never carries a name', () => {
+    for (const source of [
+      'roster',
+      'rsvp',
+      'pending',
+      'verify',
+      'link',
+      'server-join',
+    ] as const) {
+      for (const reason of ['meetup-id', 'discord-id', 'name'] as const) {
+        const text = textOf(
+          banHitEntry({
+            match: { banId: 7, reason },
+            source,
+            subject: {
+              meetupId: '1001',
+              discordId: DISCORD,
+              name: 'Test Person',
+            },
+            eventId: '501',
+          }),
+        );
+        expect(text).not.toMatch(/Test|Person/);
+        expect(text).not.toMatch(/<@|@everyone|@here/);
+        expect(text).toContain(
+          'The bot has taken no action. A person decides.',
+        );
+      }
+    }
+  });
+});
+
+describe('banHitKey', () => {
+  it('keys a hit on the id that names the subject', () => {
+    expect(banHitKey(rosterHit('1001'))).toEqual({
+      banId: 7,
+      source: 'roster',
+      subjectKey: 'm:1001',
+    });
+    expect(
+      banHitKey({
+        match: { banId: 7, reason: 'discord-id' },
+        source: 'server-join',
+        subject: { discordId: DISCORD },
+      }),
+    ).toEqual({ banId: 7, source: 'server-join', subjectKey: `d:${DISCORD}` });
+    expect(
+      banHitKey({
+        match: { banId: 7, reason: 'meetup-id' },
+        source: 'rsvp',
+        subject: { meetupId: '1001' },
+        eventId: '501',
+      }),
+    ).toEqual({ banId: 7, source: 'rsvp', subjectKey: 'm:1001:e:501' });
+  });
+
+  it('has no key for a subject without a usable id', () => {
+    expect(
+      banHitKey({
+        match: { banId: 7, reason: 'name' },
+        source: 'link',
+        subject: { meetupId: 'not-digits', name: 'Test Person' },
+      }),
+    ).toBeUndefined();
+  });
+});
+
+describe('banHitClaim and banHitFromClaim', () => {
+  it('stores ids only, and writes the same alert again from what is stored', () => {
+    const hits: BanHit[] = [
+      rosterHit('1001'),
+      nameHit('1009'),
+      {
+        match: { banId: 7, reason: 'meetup-id' },
+        source: 'verify',
+        subject: { meetupId: '1001', discordId: DISCORD, name: 'Test Person' },
+      },
+      {
+        match: { banId: 7, reason: 'discord-id' },
+        source: 'roster',
+        subject: { meetupId: '1001', discordId: DISCORD },
+      },
+      {
+        match: { banId: 7, reason: 'meetup-id' },
+        source: 'rsvp',
+        subject: { meetupId: '1001' },
+        eventId: '501',
+      },
+    ];
+    for (const hit of hits) {
+      const claim = banHitClaim(hit);
+      expect(claim).toBeDefined();
+      expect(JSON.stringify(claim)).not.toMatch(/Test|Person/);
+      expect(banHitEntry(banHitFromClaim(claim))).toEqual(banHitEntry(hit));
+      expect(banHitClaim(banHitFromClaim(claim))).toEqual(claim);
+    }
+    expect(banHitClaim(hits[2])).toEqual({
+      banId: 7,
+      source: 'verify',
+      subjectKey: `d:${DISCORD}`,
+      reason: 'meetup-id',
+      otherId: '1001',
+    });
+  });
+});
+
+describe('reportBanHits', () => {
+  it('posts nothing and claims nothing when there are no hits', async () => {
+    const { deps } = fakeAlertDeps();
+    expect(await reportBanHits(deps, [])).toEqual(NONE);
+    expect(deps.enabled).not.toHaveBeenCalled();
+    expect(deps.claimHit).not.toHaveBeenCalled();
+    expect(deps.post).not.toHaveBeenCalled();
+  });
+
+  it('reads, posts and claims nothing when the flag is off', async () => {
+    const { deps } = fakeAlertDeps({ enabled: false });
+    expect(await reportBanHits(deps, [rosterHit('1001')])).toEqual(NONE);
+    expect(deps.posted).not.toHaveBeenCalled();
+    expect(deps.claimHit).not.toHaveBeenCalled();
+    expect(deps.post).not.toHaveBeenCalled();
+  });
+
+  it('posts a hit once: a second identical hit and a rerun are suppressed', async () => {
+    const { deps, posted } = fakeAlertDeps();
+    expect(
+      await reportBanHits(deps, [rosterHit('1001'), rosterHit('1001')]),
+    ).toEqual({ ...NONE, posted: 1, suppressed: 1 });
+    expect(await reportBanHits(deps, [rosterHit('1001')])).toEqual({
+      ...NONE,
+      suppressed: 1,
+    });
+    expect(posted).toHaveLength(1);
+  });
+
+  it('alerts again for a new ban record on the same member', async () => {
+    const { deps, posted } = fakeAlertDeps();
+    await reportBanHits(deps, [rosterHit('1001', 7)]);
+    await reportBanHits(deps, [rosterHit('1001', 8)]);
+    expect(posted).toHaveLength(2);
+  });
+
+  it('stops at the cap, posts one summary, and leaves the rest unclaimed', async () => {
+    const { deps, posted, store } = fakeAlertDeps();
+    const hits = Array.from({ length: 12 }, (_, i) =>
+      rosterHit(String(1001 + i)),
+    );
+    expect(await reportBanHits(deps, hits, 10)).toEqual({
+      ...NONE,
+      posted: 10,
+      overCap: 2,
+    });
+    expect(posted).toHaveLength(11);
+    expect(posted[10].title).toBe('Ban watch: more hits than usual');
+    expect(posted[10].description).toContain('2 more');
+    expect(posted[10].description).toContain(BANNED_TAB_URL);
+    expect(store.rows.size).toBe(10);
+
+    // The next run: the ten are suppressed, the two left over are posted,
+    // and there is no second summary.
+    expect(await reportBanHits(deps, hits, 10)).toEqual({
+      ...NONE,
+      posted: 2,
+      suppressed: 10,
+    });
+    expect(posted).toHaveLength(13);
+  });
+
+  it('counts in the summary only hits that were never alerted', async () => {
+    const { deps, posted } = fakeAlertDeps();
+    const old = Array.from({ length: 5 }, (_, i) =>
+      rosterHit(String(2001 + i)),
+    );
+    await reportBanHits(deps, old, 10);
+    posted.length = 0;
+    // Three already alerted sit past the cap, behind eleven new ones.
+    const fresh = Array.from({ length: 11 }, (_, i) =>
+      rosterHit(String(1001 + i)),
+    );
+    expect(
+      await reportBanHits(deps, [...fresh, ...old.slice(0, 3)], 10),
+    ).toEqual({ ...NONE, posted: 10, suppressed: 3, overCap: 1 });
+    expect(posted[10].description).toContain('1 more');
+  });
+
+  it('caps at ten by default', async () => {
+    expect(BAN_ALERT_CAP).toBe(10);
+    const { deps } = fakeAlertDeps();
+    const hits = Array.from({ length: 11 }, (_, i) =>
+      rosterHit(String(1001 + i)),
+    );
+    expect((await reportBanHits(deps, hits)).overCap).toBe(1);
+  });
+
+  it('a post that fails once is posted exactly once by the next healthy run', async () => {
+    const { deps, posted, state } = fakeAlertDeps({ postOk: false });
+    expect(await reportBanHits(deps, [rosterHit('1001')])).toEqual({
+      ...NONE,
+      failed: 1,
+    });
+    expect(posted).toHaveLength(0);
+
+    state.postOk = true;
+    expect(await reportBanHits(deps, [rosterHit('1001')])).toEqual({
+      ...NONE,
+      posted: 1,
+    });
+    expect(await reportBanHits(deps, [rosterHit('1001')])).toEqual({
+      ...NONE,
+      suppressed: 1,
+    });
+    expect(posted).toHaveLength(1);
+  });
+
+  it('a post that throws is treated as a failed post', async () => {
+    const { deps, store } = fakeAlertDeps();
+    deps.post = async () => {
+      throw new Error('discord down');
+    };
+    expect(await reportBanHits(deps, [rosterHit('1001')])).toEqual({
+      ...NONE,
+      failed: 1,
+    });
+    expect(store.postedCount()).toBe(0);
+    expect(await store.unposted()).toHaveLength(1);
+  });
+
+  it('a run that died between claim and post is retried after the lease', async () => {
+    const { deps, posted, store } = fakeAlertDeps();
+    // Another process claimed and never posted.
+    await store.claimHit(banHitClaim(rosterHit('1001')));
+    expect(await reportBanHits(deps, [rosterHit('1001')])).toEqual({
+      ...NONE,
+      suppressed: 1,
+    });
+    expect(posted).toHaveLength(0);
+    store.advance(LEASE_MS);
+    expect(await reportBanHits(deps, [rosterHit('1001')])).toEqual({
+      ...NONE,
+      posted: 1,
+    });
+    expect(posted).toHaveLength(1);
+  });
+
+  it('two processes reporting the same hit at once post it once', async () => {
+    const store = fakeHitStore();
+    const a = fakeAlertDeps({ store });
+    const b = fakeAlertDeps({ store });
+    const [first, second] = await Promise.all([
+      reportBanHits(a.deps, [rosterHit('1001')]),
+      reportBanHits(b.deps, [rosterHit('1001')]),
+    ]);
+    expect(first.posted + second.posted).toBe(1);
+    expect(a.posted.length + b.posted.length).toBe(1);
+  });
+
+  it('a slow poster does not undo the run that took its claim over', async () => {
+    const store = fakeHitStore();
+    const slow = fakeAlertDeps({ store });
+    const taker = fakeAlertDeps({ store });
+    // The slow run's post takes longer than the lease and then fails;
+    // meanwhile the taker claims and posts.
+    slow.deps.post = async () => {
+      store.advance(LEASE_MS);
+      await reportBanHits(taker.deps, [rosterHit('1001')]);
+      return false;
+    };
+    await reportBanHits(slow.deps, [rosterHit('1001')]);
+    expect(taker.posted).toHaveLength(1);
+    expect(store.postedCount()).toBe(1);
+    // Nothing is left to post again.
+    store.advance(LEASE_MS);
+    expect(await store.unposted()).toEqual([]);
+    expect(await reportBanHits(taker.deps, [rosterHit('1001')])).toEqual({
+      ...NONE,
+      suppressed: 1,
+    });
+  });
+
+  it('one claim that throws does not stop the rest of the batch', async () => {
+    const { deps, posted, store } = fakeAlertDeps();
+    const real = store.claimHit;
+    deps.claimHit = async (claim) => {
+      if (claim.subjectKey === 'm:1002') throw new Error('db hiccup');
+      return real(claim);
+    };
+    expect(
+      await reportBanHits(deps, [
+        rosterHit('1001'),
+        rosterHit('1002'),
+        rosterHit('1003'),
+      ]),
+    ).toEqual({ ...NONE, posted: 2, failed: 1 });
+    expect(posted).toHaveLength(2);
+  });
+
+  it('posts nothing once it is cancelled, and nothing more after a cancel mid-batch', async () => {
+    const before = new AbortController();
+    before.abort();
+    const first = fakeAlertDeps();
+    expect(
+      await reportBanHits(
+        first.deps,
+        [rosterHit('1001'), rosterHit('1002')],
+        10,
+        before.signal,
+      ),
+    ).toEqual({ ...NONE, stopped: 2 });
+    expect(first.deps.claimHit).not.toHaveBeenCalled();
+    expect(first.deps.post).not.toHaveBeenCalled();
+
+    const during = new AbortController();
+    const second = fakeAlertDeps({
+      postOk: () => {
+        during.abort();
+        return true;
+      },
+    });
+    const hits = Array.from({ length: 12 }, (_, i) =>
+      rosterHit(String(1001 + i)),
+    );
+    expect(await reportBanHits(second.deps, hits, 10, during.signal)).toEqual({
+      ...NONE,
+      posted: 1,
+      stopped: 11,
+    });
+    // No summary either.
+    expect(second.posted).toHaveLength(1);
+  });
+
+  it('still posts when the read of what was already posted fails', async () => {
+    const { deps, posted } = fakeAlertDeps();
+    deps.posted = async () => {
+      throw new Error('db down');
+    };
+    expect(await reportBanHits(deps, [rosterHit('1001')])).toEqual({
+      ...NONE,
+      posted: 1,
+    });
+    expect(posted).toHaveLength(1);
+  });
+
+  it('skips a hit it cannot key, without posting it', async () => {
+    const { deps } = fakeAlertDeps();
+    expect(
+      await reportBanHits(deps, [
+        {
+          match: { banId: 7, reason: 'name' },
+          source: 'link',
+          subject: { name: 'Test Person' },
+        },
+      ]),
+    ).toEqual(NONE);
+    expect(deps.post).not.toHaveBeenCalled();
+  });
+});
