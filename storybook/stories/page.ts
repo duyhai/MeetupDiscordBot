@@ -4,26 +4,9 @@
  * style are saved the way a visitor's choice is before it loads.
  */
 
-/** Never part of a page's own address: the page reads them when it loads. */
-const LOOK = ['theme', 'palette'];
+import { pageFile } from '../links';
 
-/**
- * Where the built copy keeps one page: `page/<name>/<its choices>.html`.
- * Letters, digits, `-` and `_` only, so it is a plain file name anywhere.
- */
-export function pageFile(name: string, query: Record<string, string>): string {
-  const key = Object.keys(query)
-    .filter((k) => !LOOK.includes(k))
-    .sort()
-    .map((k) => `${k}-${query[k]}`.replace(/[^A-Za-z0-9-]/g, '_'))
-    .join('.');
-  const file = `${key || 'default'}.html`;
-  // The app serves no file with a longer name (src/web/routes/storybook.ts).
-  if (file.length > 150) {
-    throw new Error(`the page file name for ${name} is too long: ${file}`);
-  }
-  return `page/${name}/${file}`;
-}
+export { pageFile };
 
 /** True in `storybook build` (Vite sets it); false in the dev server and in Node. */
 const built = Boolean((import.meta as { env?: { PROD?: boolean } }).env?.PROD);
