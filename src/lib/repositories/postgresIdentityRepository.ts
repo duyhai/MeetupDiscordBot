@@ -636,6 +636,63 @@ export class PostgresIdentityRepository {
     return result.rows[0]?.img ?? undefined;
   }
 
+  /**
+   * For the host check-in page: of these members of the monitored Meetup
+   * group, each one's stored name and whether a photo of at most
+   * MAX_THUMB_BYTES is on file. One query, no image bytes. Members with no
+   * baseline row are absent; ids that are not 1-20 digits are not asked.
+   */
+  async meetupPhotoFacts(
+    meetupMemberIds: readonly string[],
+  ): Promise<Map<string, { name: string | null; hasPhoto: boolean }>> {
+    const ids = meetupMemberIds.filter(
+      (id) => typeof id === 'string' && SUBJECT_ID.test(id),
+    );
+    if (ids.length === 0) {
+      return new Map();
+    }
+    const result = await this.pool.query<{
+      meetup_member_id: string;
+      name: string | null;
+      has_photo: boolean;
+    }>(
+      `SELECT meetup_member_id, name,
+              COALESCE(octet_length(photo_thumb) BETWEEN 1 AND ${MAX_THUMB_BYTES}, false) AS has_photo
+         FROM meetup_identity
+        WHERE scope_id = $1 AND meetup_member_id = ANY($2::text[])`,
+      [Configuration.meetup.groupId, ids],
+    );
+    return new Map(
+      result.rows.map((row) => [
+        row.meetup_member_id,
+        { name: row.name, hasPhoto: row.has_photo },
+      ]),
+    );
+  }
+
+  /**
+   * One member's current Meetup photo thumbnail, as stored by the identity
+   * sweep, for the host check-in page. Over MAX_THUMB_BYTES the bytes never
+   * leave Postgres. Undefined when there is none, or for an id that is not
+   * 1-20 digits (no query).
+   */
+  async meetupPhotoThumb(meetupMemberId: string): Promise<Buffer | undefined> {
+    if (
+      typeof meetupMemberId !== 'string' ||
+      !SUBJECT_ID.test(meetupMemberId)
+    ) {
+      return undefined;
+    }
+    const result = await this.pool.query<{ thumb: Buffer | null }>(
+      `SELECT CASE WHEN octet_length(photo_thumb) <= ${MAX_THUMB_BYTES}
+                   THEN photo_thumb END AS thumb
+         FROM meetup_identity
+        WHERE scope_id = $1 AND meetup_member_id = $2`,
+      [Configuration.meetup.groupId, meetupMemberId],
+    );
+    return result.rows[0]?.thumb ?? undefined;
+  }
+
   /** Changes detected at or after `since`, in scope. */
   async countChangesSince(since: Date): Promise<number> {
     const scope = scopeClause(2);
