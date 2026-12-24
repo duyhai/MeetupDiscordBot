@@ -228,7 +228,37 @@ body.has-bar main{padding-bottom:calc(88px + env(safe-area-inset-bottom,0px))}
 /* Keyboard focus and in-page links stop above the fixed bar, not under it. */
 html:has(body.has-bar){scroll-padding-bottom:calc(72px + env(safe-area-inset-bottom,0px))}}
 @media (max-width:359.98px){header.site.with-nav nav.site a{font-size:.5625rem;letter-spacing:-.02em;padding-left:0;padding-right:0}}
-@media print{header.site.with-nav nav.site,header.site .acct{display:none}body.has-bar main{padding-bottom:0}}
+.acct.appear>summary{gap:6px;padding:0 var(--s3);border-color:transparent;background:transparent;color:var(--muted);
+font-size:var(--t-sm);font-weight:600;line-height:1}
+.acct.appear>summary::after{content:none}
+.acct.appear>summary:hover,.acct.appear[open]>summary{color:var(--fg);background:var(--raised);border-color:var(--field)}
+.acct.appear .icon{display:block;flex:none;width:18px;height:18px}
+.acct.appear .name{display:block;line-height:18px}
+@media (max-width:479.98px){header.site .acct.appear>summary{width:40px;padding:0;justify-content:center}}
+/* Shown only once APPEARANCE_READY_SCRIPT has run: with scripts off, in any browser, it would open nothing. */
+.acct.appear{display:none}
+.can-appear .acct.appear{display:block}
+body.signin-page{min-height:100vh;min-height:100dvh;display:flex;flex-direction:column}
+body.signin-page main{flex:1;box-sizing:border-box;width:100%;display:grid;place-items:start center;padding-top:var(--s6)}
+.signin-card{box-sizing:border-box;width:100%;max-width:420px;margin:0;padding:32px 28px;display:grid;justify-items:center;
+text-align:center;border-radius:20px;box-shadow:0 8px 30px rgba(0,0,0,.06)}
+.signin-card h1{margin:12px 0 6px;font-size:1.625rem}
+.signin-card .lede{margin:0 0 20px;color:var(--muted);max-width:32ch}
+/* The line after the greeting on the signed-in page; a notice keeps its own spacing. */
+.signin-card .lede+p:not(.note){margin:-12px 0 20px;max-width:32ch}
+.signin-card .button.go{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;width:100%;
+min-height:48px;font-size:1rem}
+.signin-card .small{margin:16px 0 0;font-size:var(--t-sm);color:var(--muted);max-width:36ch}
+.signin-card .note{box-sizing:border-box;width:100%;margin:0 0 16px;text-align:left}
+.signin-card form{margin:0}
+.signin-foot{padding:var(--s4);text-align:center;font-size:var(--t-sm);color:var(--muted)}
+/* Quiet has no boxes: the sign-in card is only its contents, centered. */
+:root[data-palette="quiet"] body.signin-page .signin-card{border:0;box-shadow:none;padding:var(--s4) 0}
+@media (max-width:520px){body.signin-page main{padding-top:var(--s5)}.signin-card{padding:28px 20px}}
+/* On paper: no account or Appearance button (the second needs the weight of the rule that shows it), and the
+   sign-in card is only its words at the top of the sheet. */
+@media print{header.site.with-nav nav.site,header.site .acct,.can-appear header.site .acct.appear{display:none}
+body.has-bar main{padding-bottom:0}body.signin-page{min-height:0;display:block}.signin-card{box-shadow:none}}
 .theme-toggle{display:inline-flex;border:1px solid var(--line);border-radius:var(--radius-pill);padding:2px;gap:2px}
 .theme-toggle[hidden]{display:none}
 .theme-toggle button{min-height:32px;padding:0 var(--s3);border:0;border-radius:var(--radius-pill);
