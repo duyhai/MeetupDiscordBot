@@ -184,6 +184,11 @@ export function compareGoing(input: {
  * group and a deleted Meetup account all look exactly the same here. So a
  * page may ask the host about them; it must not state that they dropped
  * out, and nothing may count it as a no-show without the host's answer.
+ *
+ * It can also be Meetup leaving someone out of both reads. An hourly read
+ * that has them again clears that, but nothing is read after the final read
+ * (the one after the start), so someone left out there stays named. Someone
+ * who left only after the event began can be named too: see `goneBy`.
  */
 export interface LateDropOut {
   memberId: string;
