@@ -1,8 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { EventRequest } from '../../../src/lib/repositories/postgresEventRequestRepository.js';
 import { renderHomeReports } from '../../../src/web/routes/home.js';
 import { memoryFeedbackStore } from '../../lib/hostingPath/feedbackFakes.js';
+import { USER, closeServers, makeApp, signIn } from '../dashboardHarness.js';
 import {
   PAGE_NOW,
   eventRequestRow,
@@ -10,12 +11,10 @@ import {
   fakePageDeps,
 } from './pageFakes.js';
 
+afterEach(closeServers);
+
 const DAY = 24 * 60 * 60 * 1000;
 const ago = (days: number) => new Date(PAGE_NOW.getTime() - days * DAY);
-const LEADER = {
-  userId: '123456789012345678',
-  staffRoles: ['leadership' as const],
-};
 const BEN = '4242';
 const ANN = '3131';
 const waiting = [
@@ -27,7 +26,7 @@ const sentAsBen = eventRequestRow({
   id: '3',
   status: 'denied',
   meetupMemberId: BEN,
-  discordUserId: LEADER.userId,
+  discordUserId: USER.id,
 });
 
 async function home(rows: EventRequest[], linked: string, lookup?: Error) {
@@ -70,7 +69,14 @@ async function home(rows: EventRequest[], linked: string, lookup?: Error) {
     newAnswers,
     newHosts,
   });
-  const out = (await renderHomeReports(deps, LEADER)).value.replace(
+  const { req } = await makeApp({
+    now: () => PAGE_NOW.getTime(),
+    staffRoles: async () => ['leadership'],
+    hostingPathOn: async () => true,
+    homeReports: (viewer) => renderHomeReports(deps, viewer),
+  });
+  const cookie = await signIn(req);
+  const out = (await req.get('/dashboard').set('Cookie', cookie)).text.replace(
     /\s+/g,
     ' ',
   );
