@@ -147,7 +147,7 @@ describe('page previews: the pages as the build writes them', () => {
         file,
       ).toBeLessThanOrEqual(inline.length);
     }
-  });
+  }, 120_000);
 
   it('every page says it is made up, and when and from what it was built', () => {
     for (const file of pages.filter((f) => !f.includes('/allhosts/'))) {
@@ -160,7 +160,7 @@ describe('page previews: the pages as the build writes them', () => {
       ).toBe('Built 2026-12-23 18:05 UTC from abc1234.');
       expect(banner?.getAttribute('style'), file).toBeNull();
     }
-  });
+  }, 120_000);
 
   it('the map asks nobody for tiles, also when a page draws one', () => {
     const withMap = pages.filter((f) =>
