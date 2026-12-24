@@ -62,9 +62,12 @@ const TEXTS: Record<CohostNews, (event: string, link: string) => string> = {
     `A host you worked with left you a note about ${event}. Read it here: ${link}`,
 };
 
-/** Hosts type the title: one line, shown as typed, pinging nobody. */
-const quoted = (title: string) =>
-  `"${neutralizeMentions(alertText(title.replace(/\s+/g, ' ').trim().slice(0, 200)))}"`;
+/** Hosts type the title: one line, cut at `max`, shown as typed, pinging nobody. */
+export const safeTitle = (title: string, max: number) =>
+  neutralizeMentions(
+    alertText(title.replace(/\s+/g, ' ').trim().slice(0, max)),
+  );
+const quoted = (title: string) => `"${safeTitle(title, 200)}"`;
 
 /**
  * A direct message to each of these members. Never throws and never holds

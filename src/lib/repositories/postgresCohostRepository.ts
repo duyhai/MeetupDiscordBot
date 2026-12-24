@@ -104,7 +104,9 @@ const WRITE_SLOT_INDEX = 'cohost_requests_write_slot_idx';
  * row per request, its current state; `cohost_request_events` is the
  * append-only history of every change. The two partial unique indexes carry
  * rules: one live request per member and event, and one request per event
- * being written to Meetup.
+ * being written to Meetup. `cohost_openings.opened_at` is when the event
+ * last went from closed to open. The daily post claims its day in
+ * `cohost_posts` and its events in `cohost_posted_events`.
  */
 export const COHOST_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS cohost_openings (
@@ -112,7 +114,31 @@ CREATE TABLE IF NOT EXISTS cohost_openings (
   spots           INTEGER NOT NULL CHECK (spots BETWEEN 0 AND 4),
   version         INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
   updated_by      TEXT NOT NULL CHECK (updated_by ~ ${MEETUP_ID_SQL}),
-  updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+  updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  opened_at       TIMESTAMPTZ
+);
+DO $do$
+BEGIN
+  -- Openings made before this column: the last change is the best date there
+  -- is. Checked first, so later starts take no lock.
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+     WHERE attrelid = to_regclass('cohost_openings') AND attname = 'opened_at'
+       AND NOT attisdropped
+  ) THEN
+    ALTER TABLE cohost_openings ADD COLUMN opened_at TIMESTAMPTZ;
+    UPDATE cohost_openings SET opened_at = updated_at WHERE spots > 0;
+  END IF;
+END
+$do$;
+CREATE TABLE IF NOT EXISTS cohost_posts (
+  day        DATE PRIMARY KEY,
+  seen_until TIMESTAMPTZ NOT NULL,
+  at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS cohost_posted_events (
+  meetup_event_id TEXT PRIMARY KEY CHECK (meetup_event_id ~ ${EVENT_ID_SQL}),
+  at              TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS cohost_requests (
   id               BIGSERIAL PRIMARY KEY,
@@ -214,6 +240,15 @@ BEGIN
 END
 $do$;
 `;
+
+/** When the create form's request opened this event: once published. NULL when it did not. */
+const formOpenedAt = (eventId: string) => `(
+  SELECT e.at FROM event_requests r
+    JOIN event_request_events e
+      ON e.request_id = r.id AND e.action IN ('published', 'resolve')
+   WHERE r.meetup_event_id = ${eventId} AND r.status = 'published'
+     AND r.cohost_spots > 0
+   ORDER BY r.id DESC, e.id DESC LIMIT 1)`;
 
 /** COHOST_SCHEMA_SQL in one transaction under the dashboard schema lock. */
 export async function ensureCohostSchema(
@@ -399,18 +434,92 @@ export class PostgresCohostRepository {
     const { rowCount } =
       seenVersion === 0
         ? await this.pool.query(
-            `INSERT INTO cohost_openings (meetup_event_id, spots, updated_by)
-             VALUES ($1, $2, $3) ON CONFLICT (meetup_event_id) DO NOTHING`,
+            `INSERT INTO cohost_openings
+               (meetup_event_id, spots, updated_by, opened_at)
+             VALUES ($1, $2::int, $3, CASE WHEN $2::int > 0
+                     THEN COALESCE(${formOpenedAt('$1')}, now()) END)
+             ON CONFLICT (meetup_event_id) DO NOTHING`,
             [eventId, spots, actor],
           )
         : await this.pool.query(
             `UPDATE cohost_openings
-                SET spots = $2, updated_by = $3, version = version + 1,
-                    updated_at = now()
+                SET spots = $2::int, updated_by = $3, version = version + 1,
+                    updated_at = now(),
+                    opened_at = CASE WHEN spots = 0 AND $2::int > 0
+                                     THEN now() ELSE opened_at END
               WHERE meetup_event_id = $1 AND version = $4`,
             [eventId, spots, actor, seenVersion],
           );
     return rowCount === 1 ? 'saved' : 'stale';
+  }
+
+  /** Events opened after `after`, up to `until`, still open and never in a daily post. */
+  async openedBetween(after: Date, until: Date): Promise<string[]> {
+    const { rows } = await this.pool.query<{ event_id: string }>(
+      `SELECT event_id FROM (
+         SELECT meetup_event_id AS event_id, opened_at
+           FROM cohost_openings WHERE spots > 0
+         UNION ALL
+         SELECT ids.event_id, ${formOpenedAt('ids.event_id')}
+           FROM (SELECT DISTINCT meetup_event_id AS event_id
+                   FROM event_requests
+                  WHERE status = 'published' AND cohost_spots > 0
+                    AND meetup_event_id IS NOT NULL
+                    AND updated_at > $1) ids
+          WHERE NOT EXISTS (SELECT 1 FROM cohost_openings o
+                             WHERE o.meetup_event_id = ids.event_id)
+       ) opened
+        WHERE opened_at > $1 AND opened_at <= $2
+          AND NOT EXISTS (SELECT 1 FROM cohost_posted_events p
+                           WHERE p.meetup_event_id = opened.event_id)
+        ORDER BY opened_at, event_id`,
+      [after, until],
+    );
+    return rows.map((r) => r.event_id);
+  }
+
+  /** The last day claimPost took, and up to when it looked. */
+  async lastPost(): Promise<{ day: string; seenUntil: Date } | undefined> {
+    const { rows } = await this.pool.query<{ day: string; seen_until: Date }>(
+      `SELECT to_char(day, 'YYYY-MM-DD') AS day, seen_until
+         FROM cohost_posts ORDER BY cohost_posts.day DESC LIMIT 1`,
+    );
+    return rows[0] === undefined
+      ? undefined
+      : { day: rows[0].day, seenUntil: rows[0].seen_until };
+  }
+
+  /**
+   * Takes a day (YYYY-MM-DD) and these events for its post, before it is
+   * sent. Resolves to the events to post: none when the day was taken, and
+   * never one that was in an earlier post.
+   */
+  async claimPost(
+    day: string,
+    seenUntil: Date,
+    eventIds: string[],
+  ): Promise<string[]> {
+    return inDashboardTransaction(
+      this.pool,
+      'co-host daily post claim',
+      async (client) => {
+        const { rowCount } = await client.query(
+          `INSERT INTO cohost_posts (day, seen_until) VALUES ($1, $2)
+           ON CONFLICT DO NOTHING`,
+          [day, seenUntil],
+        );
+        if (rowCount !== 1) {
+          return [];
+        }
+        const { rows } = await client.query<{ meetup_event_id: string }>(
+          `INSERT INTO cohost_posted_events (meetup_event_id)
+           SELECT DISTINCT unnest($1::text[])
+           ON CONFLICT DO NOTHING RETURNING meetup_event_id`,
+          [eventIds],
+        );
+        return rows.map((r) => r.meetup_event_id);
+      },
+    );
   }
 
   /**
@@ -727,9 +836,13 @@ export class PostgresCohostRepository {
         );
         if (rows[0].spots > 0) {
           await client.query(
-            `INSERT INTO cohost_openings (meetup_event_id, spots, updated_by)
-             VALUES ($1, $2, $3) ON CONFLICT (meetup_event_id) DO NOTHING`,
-            [toEventId, rows[0].spots, actor],
+            `INSERT INTO cohost_openings
+               (meetup_event_id, spots, updated_by, opened_at)
+             VALUES ($1, $2, $3, COALESCE(
+               (SELECT opened_at FROM cohost_openings WHERE meetup_event_id = $4),
+               ${formOpenedAt('$4')}))
+             ON CONFLICT (meetup_event_id) DO NOTHING`,
+            [toEventId, rows[0].spots, actor, fromEventId],
           );
           await client.query(
             `INSERT INTO cohost_openings (meetup_event_id, spots, updated_by)
@@ -740,6 +853,14 @@ export class PostgresCohostRepository {
             [fromEventId, actor],
           );
         }
+        // To its readers it is the same event: posted once, not twice.
+        await client.query(
+          `INSERT INTO cohost_posted_events (meetup_event_id)
+           SELECT $1::text WHERE EXISTS (
+             SELECT 1 FROM cohost_posted_events WHERE meetup_event_id = $2)
+           ON CONFLICT DO NOTHING`,
+          [toEventId, fromEventId],
+        );
         const unfinished = `(status IN ('accepting', 'removing')
                   OR (status = 'accepted' AND NOT meetup_member_id = ANY($3::text[])))`;
         const moved = await client.query<Row>(

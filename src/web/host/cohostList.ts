@@ -45,8 +45,8 @@ interface OpenEvent {
 }
 
 /** Of these events, the ones open to co-hosts, soonest first. */
-async function openAmong(
-  deps: CohostPageDeps,
+export async function openAmong(
+  deps: Pick<CohostPageDeps, 'store' | 'now'>,
   events: HostEvent[],
 ): Promise<OpenEvent[]> {
   const now = deps.now();

@@ -15,6 +15,7 @@ import {
   startGroupSnapshotScheduler,
 } from './lib/snapshot/job.js';
 import { startFeePurge } from './lib/fees/feePurge.js';
+import { startDailyPost } from './lib/hostingPath/dailyPost.js';
 import { startAnnounceScheduler } from './lib/hosts/announceTick.js';
 import { PostgresEventFeeRepository } from './lib/repositories/postgresEventFeeRepository.js';
 import { startFeedbackScheduler } from './lib/hostingPath/feedbackTick.js';
@@ -24,11 +25,12 @@ import {
   startWrappedBackfillScheduler,
 } from './lib/wrapped/backfill.js';
 import {
+  cohostFinderChannelId,
   productionAnnounceTickDeps,
   productionFeedbackTickDeps,
 } from './web/host/hostServices.js';
 import { setDashboardClient } from './web/dashboardDeps.js';
-import { setHostClient } from './web/host/hostDeps.js';
+import { productionDailyPostDeps, setHostClient } from './web/host/hostDeps.js';
 
 const logger = new Logger({ name: 'MeetupBot' });
 
@@ -92,6 +94,13 @@ client.once('clientReady', async () => {
   setOAuthAlertClient(client);
   setDashboardClient(client);
   setHostClient(client);
+
+  // After setHostClient: it posts on that client.
+  startDailyPost(
+    client,
+    cohostFinderChannelId(process.env),
+    productionDailyPostDeps,
+  );
 
   logger.info('Bot started');
 });

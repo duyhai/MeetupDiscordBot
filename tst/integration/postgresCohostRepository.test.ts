@@ -45,6 +45,7 @@ const SAVED = { ...BASELINE, lastChange: '0' };
       await pool.query(
         `TRUNCATE cohost_openings, cohost_comments, cohost_request_events,
                   cohost_host_changes, cohost_requests,
+                  cohost_posts, cohost_posted_events,
                   event_request_events, event_requests RESTART IDENTITY`,
       );
       repo = new PostgresCohostRepository(pool);
@@ -777,6 +778,117 @@ const SAVED = { ...BASELINE, lastChange: '0' };
       expect(await repo.answer(held.id)).toEqual({
         by: other,
         at: no?.updatedAt,
+      });
+    });
+
+    describe('the daily post', () => {
+      const HOUR = 60 * 60 * 1000;
+      const ago = (hours: number) => new Date(Date.now() - hours * HOUR);
+      /** Opened in the last hour (or `hours`), and not posted. */
+      const fresh = async (hours = 1) =>
+        (await repo.openedBetween(ago(hours), ago(-1))).sort();
+      const age = (eventId: string, hours: number) =>
+        pool.query(
+          'UPDATE cohost_openings SET opened_at = $2 WHERE meetup_event_id = $1',
+          [eventId, ago(hours)],
+        );
+
+      it('knows when a host opened an event; more spots do not open it again', async () => {
+        await repo.setOpening(EVENT, 0, 0, HOST);
+        expect(await fresh()).toEqual([]);
+        await repo.setOpening(EVENT, 1, 1, HOST);
+        expect(await fresh()).toEqual([EVENT]);
+        await age(EVENT, 30);
+        await repo.setOpening(EVENT, 2, 2, HOST);
+        expect(await fresh()).toEqual([]);
+        expect(await fresh(31)).toEqual([EVENT]);
+        await repo.setOpening(EVENT, 0, 3, HOST);
+        expect(await fresh(31)).toEqual([]);
+        await repo.setOpening(EVENT, 1, 4, HOST);
+        expect(await fresh()).toEqual([EVENT]);
+      });
+
+      it('knows when the create form opened one: once it is published', async () => {
+        const publish = await publishedWith(1);
+        expect(await fresh()).toEqual([]);
+        await publish();
+        expect(await fresh()).toEqual([EVENT]);
+        // A host changing the spots later keeps that time.
+        await pool.query(
+          'ALTER TABLE event_request_events DISABLE TRIGGER USER',
+        );
+        await pool.query('UPDATE event_request_events SET at = $1', [ago(30)]);
+        await pool.query(
+          'ALTER TABLE event_request_events ENABLE TRIGGER USER',
+        );
+        expect(await fresh()).toEqual([]);
+        await repo.setOpening(EVENT, 2, 0, HOST);
+        expect(await fresh()).toEqual([]);
+        expect(await fresh(31)).toEqual([EVENT]);
+      });
+
+      it('leaves out one the form or a host left closed', async () => {
+        await (
+          await publishedWith(0)
+        )();
+        expect(await fresh()).toEqual([]);
+        await (
+          await publishedWith(1, '322222222')
+        )();
+        await repo.setOpening('322222222', 0, 0, HOST);
+        expect(await fresh()).toEqual([]);
+      });
+
+      it('claims a day once, also for two processes at once, and an event once ever', async () => {
+        await repo.setOpening(EVENT, 1, 0, HOST);
+        expect(await repo.lastPost()).toBeUndefined();
+        const until = ago(0.2);
+        const claims = await Promise.all([
+          repo.claimPost('2026-12-23', until, [EVENT]),
+          repo.claimPost('2026-12-23', until, [EVENT]),
+        ]);
+        expect(claims.map((c) => c.length).sort()).toEqual([0, 1]);
+        expect(await repo.lastPost()).toEqual({
+          day: '2026-12-23',
+          seenUntil: until,
+        });
+        expect(await fresh()).toEqual([]);
+        expect(
+          await repo.claimPost('2026-12-24', until, [EVENT, '322222222']),
+        ).toEqual(['322222222']);
+        expect((await repo.lastPost())?.day).toBe('2026-12-24');
+      });
+
+      it('keeps a day with nothing to post', async () => {
+        expect(await repo.claimPost('2026-12-23', ago(0), [])).toEqual([]);
+        expect((await repo.lastPost())?.day).toBe('2026-12-23');
+      });
+
+      it('a recreated event keeps when it opened, and is not posted again', async () => {
+        const copy = '322222222';
+        await repo.setOpening(EVENT, 1, 0, HOST);
+        await age(EVENT, 30);
+        await repo.moveEvent(EVENT, copy, HOST, [HOST], LONG_AGO);
+        expect(await fresh()).toEqual([]);
+        expect(await fresh(31)).toEqual([copy]);
+
+        await repo.setOpening('9', 1, 0, HOST);
+        await repo.claimPost('2026-12-23', ago(0), ['9']);
+        await repo.moveEvent('9', '10', HOST, [HOST], LONG_AGO);
+        expect(await fresh()).toEqual([]);
+      });
+
+      it('dates the openings made before it by their last change, once', async () => {
+        await repo.setOpening(EVENT, 1, 0, HOST);
+        await repo.setOpening('9', 0, 0, HOST);
+        await pool.query('UPDATE cohost_openings SET updated_at = $1', [
+          ago(5),
+        ]);
+        await pool.query('ALTER TABLE cohost_openings DROP COLUMN opened_at');
+        await pool.query('DROP TABLE cohost_posts, cohost_posted_events');
+        await Promise.all([ensureCohostSchema(pool), ensureCohostSchema(pool)]);
+        expect(await fresh()).toEqual([]);
+        expect(await fresh(6)).toEqual([EVENT]);
       });
     });
 

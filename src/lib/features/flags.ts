@@ -80,6 +80,13 @@ export function isBuilt(key: FeatureKey): boolean {
 }
 
 /**
+ * For what everyone sees at once, like a post in a public channel: only the
+ * last stage, never a percentage, not even 100.
+ */
+export const isForEveryone = (key: FeatureKey, state: FlagState): boolean =>
+  isBuilt(key) && state.stage === 'on';
+
+/**
  * Whether the viewer sees the feature. It never replaces a permission check.
  * A feature that is not built is seen by nobody, whatever stage is stored
  * for it: `built: false` is dark by itself, and does not rely on the
