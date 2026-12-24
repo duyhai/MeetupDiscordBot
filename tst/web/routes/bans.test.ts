@@ -964,7 +964,7 @@ describe('ban photo upload', () => {
     const res = await post('/dashboard/bans/3/photo', { photo: forged });
     expect(location(res)).toBe(BACK('photo-not-accepted', 'ban-3'));
     expect(location(res)).not.toContain(forged.slice(0, 8));
-    const page = await get(location(res));
+    const page = await get(location(res) ?? '');
     expect(page.text).toContain(BAN_RESULT_MESSAGES['photo-not-accepted']);
     expect(page.text).not.toContain('alert(1)');
     expect(page.text).not.toContain(forged.slice(0, 8));
@@ -1666,6 +1666,35 @@ describe('Banned page: a refused submit keeps what was typed', () => {
       }
       expect(banActions.record).not.toHaveBeenCalled();
     }
+  });
+
+  it('a valid Add a ban is saved whatever else its address holds', async () => {
+    for (const query of [
+      'page=2',
+      'result=recorded',
+      'Show=lifted',
+      'open=add',
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const { post, banActions } = await postSetup();
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const res = await post(`${TAB}?${query}`, ADD);
+      expect(banActions.record, query).toHaveBeenCalledTimes(1);
+      expect(location(res), query).toBe(BACK('recorded'));
+    }
+  });
+
+  it('a ban recorded without the look at other bans says so on the page', async () => {
+    const { get, post } = await postSetup({
+      actions: { record: failing('recorded-others-unknown') },
+    });
+    const res = await post('/dashboard/bans', ADD);
+    expect(location(res)).toBe(BACK('recorded-others-unknown'));
+    const { text } = await get(location(res) ?? '');
+    expect(text).toContain(
+      '<p class="note info">Ban recorded. We could not check whether this account is on another ban.</p>',
+    );
+    expect(text).not.toContain('data-modal open');
   });
 
   it('only a known list and page number are kept from that address', async () => {

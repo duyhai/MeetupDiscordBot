@@ -237,13 +237,18 @@ describe('recordBan', () => {
     expect(deps.moderationLog).toHaveBeenCalledTimes(1);
   });
 
-  it('a failed look at the other bans never hides that the ban was recorded', async () => {
+  it('a failed look at the other bans says so, and that the ban was recorded', async () => {
     const { deps, repo } = fakeDeps();
     repo.bansHolding.mockRejectedValue(new Error('db down'));
-    expect(await recordBan(deps, recordInput())).toEqual({ code: 'recorded' });
+    expect(await recordBan(deps, recordInput())).toEqual({
+      code: 'recorded-others-unknown',
+    });
+    expect(repo.record).toHaveBeenCalledTimes(1);
+    await settle();
+    expect(deps.moderationLog).toHaveBeenCalledTimes(1);
   });
 
-  it('nor does a look that never answers: the ban is recorded within seconds', async () => {
+  it('so does a look that never answers: the ban is recorded within seconds', async () => {
     vi.useFakeTimers();
     try {
       const { deps, repo } = fakeDeps();
@@ -256,7 +261,7 @@ describe('recordBan', () => {
       expect(repo.record).toHaveBeenCalledTimes(1);
       expect(code).toBeUndefined();
       await vi.advanceTimersByTimeAsync(1);
-      expect(code).toBe('recorded');
+      expect(code).toBe('recorded-others-unknown');
       await pending;
       // With the name look-up before it, well inside the page's own limit.
       expect(BAN_NAME_LOOKUP_MS + BAN_OTHERS_LOOKUP_MS).toBeLessThan(10_000);

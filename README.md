@@ -292,13 +292,13 @@ imported; ones already stored stay as they are and can still be lifted.
 - **Other accounts and names.** An active ban can hold more Meetup ids (or
   profile links), Discord ids and names for the same person. They show as
   tags on the row, in the Manage pop-up and, for the names, on the Reference
-  card, where the filter finds them too. A Discord id or a profile link is
-  refused as a name: it has a kind of its own. The 1.5 Leadership Team adds and
+  card, where the filter finds them too. A Discord id or mention, or a link
+  to a Discord or Meetup profile, is refused as a name: it has a kind of its own. The 1.5 Leadership Team adds and
   removes them; Moderators only read them. An account that is a staff
   member's, or already on another ban, is not added until the person ticks
   that they checked it, and the other ban is never changed. Adding a ban for
-  an account that another ban already lists records it and says so (a CSV
-  import does not). Removing an entry deletes it: what it was cannot be looked
+  an account that another ban already lists records it and says so, or says
+  that it could not check (a CSV import does neither). Removing an entry deletes it: what it was cannot be looked
   up afterwards. Nothing but the ban watch reads them: a tag does not block a
   suspension or mark a card.
   Each change posts to the moderation log with the ban number and the kind,

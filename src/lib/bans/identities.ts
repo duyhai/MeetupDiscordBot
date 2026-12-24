@@ -2,7 +2,10 @@ import { Logger } from 'tslog';
 
 import { withDeadline } from '../../util/deadline.js';
 import type { LogEntry } from '../helpers/discordLogger.js';
-import { looksLikeDiscordId } from '../helpers/discordIdShape.js';
+import {
+  isDiscordAccount,
+  looksLikeDiscordId,
+} from '../helpers/discordIdShape.js';
 import { sanitizeDisplayText } from '../helpers/identity/names.js';
 import { memberIdInProfileLink } from '../helpers/meetupProfileLink.js';
 import type { PostgresBanRepository } from '../repositories/postgresBanRepository.js';
@@ -107,7 +110,8 @@ function isSnowflake(text: string, now: Date): boolean {
  * What was typed, as it is stored, or the code to answer. A Meetup id may
  * come as the profile link. A name is composed, put on one line and loses
  * control, bidi and invisible characters; one that draws nothing is refused,
- * and so is an account: a Discord id or a link to a Meetup profile.
+ * and so is an account: a Discord id, mention or profile link, or a link to a
+ * Meetup profile.
  */
 export function parseIdentityValue(
   kind: BanIdentityKind,
@@ -116,13 +120,16 @@ export function parseIdentityValue(
 ): { ok: true; value: string } | { ok: false; code: BanResultCode } {
   const text = raw.trim();
   if (kind === 'meetup') {
-    if (looksLikeDiscordId(text)) {
-      return { ok: false, code: 'identity-looks-like-discord' };
-    }
     const id = memberIdInProfileLink(text) ?? text;
-    return DIGITS.test(id) && !looksLikeDiscordId(id)
-      ? { ok: true, value: id }
-      : { ok: false, code: 'identity-bad-meetup-id' };
+    if (DIGITS.test(id) && !looksLikeDiscordId(id)) {
+      return { ok: true, value: id };
+    }
+    return {
+      ok: false,
+      code: isDiscordAccount(text)
+        ? 'identity-looks-like-discord'
+        : 'identity-bad-meetup-id',
+    };
   }
   if (kind === 'discord') {
     return isSnowflake(text, now)
@@ -136,7 +143,7 @@ export function parseIdentityValue(
     return { ok: false, code: 'identity-bad-name' };
   }
   // Stored as a name it would match nobody and skip the account checks.
-  if (/^[0-9]{17,20}$/.test(name) || memberIdInProfileLink(name)) {
+  if (isDiscordAccount(name) || memberIdInProfileLink(name)) {
     return { ok: false, code: 'identity-name-is-account' };
   }
   return [...name].length > BAN_NAME_MAX

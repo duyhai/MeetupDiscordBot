@@ -73,6 +73,8 @@ describe('parseMeetupMemberId', () => {
       'https://www.meetup.com/some-group/members/186893524/',
       'https://www.meetup.com/members/186893524/group/38240635/',
       'https://www.meetup.com/members/186893524/profile/',
+      'https://m.meetup.com/members/186893524/',
+      '<https://www.meetup.com/members/186893524/>',
     ]) {
       expect(parseMeetupMemberId(link)).toBe('186893524');
     }

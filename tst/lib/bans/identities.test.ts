@@ -124,6 +124,31 @@ describe('parseIdentityValue', () => {
     expect(parse('meetup', '9'.repeat(16))).toMatchObject({ ok: true });
   });
 
+  it('reads the number from a phone link and one in angle brackets', () => {
+    for (const raw of [
+      'm.meetup.com/members/1044',
+      'https://m.meetup.com/some-group/members/1044/',
+      '<https://www.meetup.com/members/1044/>',
+      '<https://www.meetup.com/members/1044>',
+    ]) {
+      expect(parse('meetup', raw), raw).toEqual({ ok: true, value: '1044' });
+    }
+  });
+
+  it('says so when a Discord mention or profile link is given as a Meetup id', () => {
+    for (const raw of [
+      `<@${DISCORD}>`,
+      `<@!${DISCORD}>`,
+      `@${DISCORD}`,
+      `https://discord.com/users/${DISCORD}`,
+    ]) {
+      expect(parse('meetup', raw), raw).toEqual({
+        ok: false,
+        code: 'identity-looks-like-discord',
+      });
+    }
+  });
+
   it('says so when a Meetup id looks like a Discord id', () => {
     for (const raw of [
       DISCORD,
@@ -183,6 +208,16 @@ describe('parseIdentityValue', () => {
       '３３３３３３３３３３３３３３３３３３',
       'https://www.meetup.com/members/9500/',
       'meetup.com/some-group/members/9500/profile/',
+      '<https://www.meetup.com/members/9500/>',
+      '<https://www.meetup.com/members/9500>',
+      'm.meetup.com/members/9500',
+      `<@${DISCORD}>`,
+      ` <@!${DISCORD}> `,
+      `@${DISCORD}`,
+      `https://discord.com/users/${DISCORD}`,
+      `discord.com/users/${DISCORD}/`,
+      `<https://discord.com/users/${DISCORD}>`,
+      `https://www.discord.com/users/${DISCORD}?x=1`,
     ]) {
       expect(parse('name', raw), raw).toEqual({
         ok: false,
@@ -202,6 +237,16 @@ describe('parseIdentityValue', () => {
       '1'.repeat(21),
       'members of meetup.com',
       'https://www.meetup.com/some-group/',
+      '@sample.birch',
+      '@1044',
+      '<3 Sample',
+      '<Sample>',
+      `Sample <@${DISCORD}>`,
+      `<@${DISCORD}> Sample`,
+      `@${DISCORD} Sample`,
+      `notdiscord.com/users/${DISCORD}`,
+      'discord.com/users/sample',
+      'xm.meetup.com/members/9500',
     ]) {
       expect(parse('name', raw), raw).toEqual({ ok: true, value: raw });
     }

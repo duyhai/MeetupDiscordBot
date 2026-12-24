@@ -120,6 +120,8 @@ export const BAN_RESULT_MESSAGES = {
   recorded: 'Ban recorded.',
   'recorded-also-elsewhere':
     'Ban recorded. This Meetup account is also listed on another ban (active or lifted), as an added account. That ban was not changed.',
+  'recorded-others-unknown':
+    'Ban recorded. We could not check whether this account is on another ban.',
   imported: 'Bans imported.',
   lifted: 'Ban lifted. The record and its photo are kept.',
   'photo-saved': 'Photo saved.',
@@ -176,6 +178,7 @@ const isBanResultCode = (code: unknown): code is BanResultCode =>
 const BAN_RESULT_INFO: ReadonlySet<BanResultCode> = new Set([
   'recorded',
   'recorded-also-elsewhere',
+  'recorded-others-unknown',
   'imported',
   'lifted',
   'photo-saved',
