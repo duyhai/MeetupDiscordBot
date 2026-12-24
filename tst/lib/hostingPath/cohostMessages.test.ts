@@ -87,6 +87,13 @@ describe('tellCohosts', () => {
     expect(text).not.toContain('\n');
   });
 
+  it('cuts a title at 200 characters', async () => {
+    const { deps, sent } = setup();
+    const long = { id: '1', title: `${'a'.repeat(200)}b` };
+    await tellCohosts(deps, 'request-reminder', long, LINK, ['1'], ACTOR);
+    expect(sent[0].text).toContain(`"${'a'.repeat(200)}"`);
+  });
+
   it('someone without a linked Discord, or a closed inbox, stops nobody else', async () => {
     const { deps, sent } = setup();
     deps.discordIdFor.mockImplementation(async (id) => {

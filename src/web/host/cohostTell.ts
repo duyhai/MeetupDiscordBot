@@ -1,7 +1,6 @@
 import { Logger } from 'tslog';
 
 import type { RequestNews } from '../../lib/hostingPath/cohostMessages.js';
-import { isTakenOn } from '../../lib/hostingPath/cohostRules.js';
 import type { HostEvent } from '../../lib/hosts/hostEvents.js';
 import type { CohostRequest } from '../../lib/repositories/postgresCohostRepository.js';
 import type { CohostPageDeps } from './cohostKit.js';
@@ -20,24 +19,16 @@ const READERS: Record<RequestNews, { volunteer: boolean; hosts: boolean }> = {
 };
 
 /**
- * The event's hosts who can open its requests. A co-host added here may
- * have never hosted before, and the request pages are for hosts.
+ * The event's hosts who can open its requests: the request pages are for
+ * hosts, and a first-time co-host, added here or on Meetup, is not one yet.
  */
 export async function hostsToTell(
-  deps: Pick<CohostPageDeps, 'store' | 'hostedCounts'>,
+  deps: Pick<CohostPageDeps, 'isSiteHost'>,
   event: HostEvent,
 ): Promise<string[]> {
-  const requests = await (await deps.store()).forEvents([event.id]);
-  const added = new Set(
-    requests.filter(isTakenOn).map((r) => r.meetupMemberId),
-  );
-  const ids = event.hosts.map((h) => h.id);
-  const joined = ids.filter((id) => added.has(id));
-  const counts =
-    joined.length === 0
-      ? new Map<string, number>()
-      : await deps.hostedCounts(joined);
-  return ids.filter((id) => !added.has(id) || (counts.get(id) ?? 0) > 0);
+  const ids = event.hosts.map((host) => host.id);
+  const open = await Promise.all(ids.map((id) => deps.isSiteHost(id)));
+  return ids.filter((_, i) => open[i]);
 }
 
 /**
@@ -56,10 +47,22 @@ export function announceNews(
     return;
   }
   const readers = READERS[news];
+  // This is sent once and never tried again, so a host who cannot be checked
+  // right now is told: a link that may not open beats no message.
+  const isSiteHost = async (id: string) => {
+    try {
+      return await deps.isSiteHost(id);
+    } catch (error: unknown) {
+      logger.warn(
+        `Host check failed: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+      return true;
+    }
+  };
   const run = async () => {
     const to = [
       ...(readers.volunteer ? [request.meetupMemberId] : []),
-      ...(readers.hosts ? await hostsToTell(deps, event) : []),
+      ...(readers.hosts ? await hostsToTell({ isSiteHost }, event) : []),
     ].filter((id) => id !== actor);
     if (to.length > 0) {
       await deps.tell(

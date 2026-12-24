@@ -16,7 +16,7 @@ import {
   SERVER_ROLES,
 } from '../../constants.js';
 import { exchangeMeetupCode } from '../../lib/client/oauth/providers.js';
-import { resolveHost } from '../../lib/hosts/eligibility.js';
+import { isSiteHost, resolveHost } from '../../lib/hosts/eligibility.js';
 import {
   HostEventsDeps,
   organizerGroupEvents,
@@ -303,7 +303,9 @@ export function feedbackPageDeps(): FeedbackPageDeps {
 }
 
 export function cohostPageDeps(events: HostEventsDeps): CohostPageDeps {
+  const resolveDeps = hostResolveDeps(() => discordClient);
   return {
+    isSiteHost: (memberId) => isSiteHost(resolveDeps, memberId),
     store: () => PostgresCohostRepository.instance(),
     hosts: {
       ...productionHostChanges(() => discordClient),
@@ -365,6 +367,7 @@ export function productionReminderTickDeps(): ReminderTickDeps {
     store: () => PostgresCohostRepository.instance(),
     upcoming: cohost.upcoming,
     hostsToTell: (event) => hostsToTell(cohost, event),
+    canAccept: (eventId) => cohost.hosts.writesAllowed(eventId),
     tell: (event, requestId, to) =>
       cohost.tell('request-reminder', event, requestId, to, ''),
   };

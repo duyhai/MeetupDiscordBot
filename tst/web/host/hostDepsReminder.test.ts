@@ -5,18 +5,29 @@
 import type { Client } from 'discord.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { SERVER_ROLES } from '../../../src/constants.js';
 import { productionFeatures } from '../../../src/lib/features/service.js';
-import { PostgresCohostRepository } from '../../../src/lib/repositories/postgresCohostRepository.js';
-import { PostgresSnapshotRepository } from '../../../src/lib/repositories/postgresSnapshotRepository.js';
+import { countHostedEvents } from '../../../src/lib/helpers/countHostedEvents.js';
+import { withOrganizerMeetup } from '../../../src/lib/reports/organizerMeetup.js';
+import { PostgresMemberRepository } from '../../../src/lib/repositories/postgresMemberRepository.js';
+import { PostgresPromotedHostRepository } from '../../../src/lib/repositories/postgresPromotedHostRepository.js';
 import * as memberRepository from '../../../src/util/memberRepository.js';
 import {
   productionReminderTickDeps,
   setHostClient,
 } from '../../../src/web/host/hostDeps.js';
-import { cohostRequest, event } from './cohostFakes.js';
+import { event } from './cohostFakes.js';
 
 vi.mock('../../../src/util/memberRepository.js', () => ({
   ApplicationMemberRepository: vi.fn(),
+}));
+
+vi.mock('../../../src/lib/helpers/countHostedEvents.js', () => ({
+  countHostedEvents: vi.fn(),
+}));
+vi.mock('../../../src/lib/reports/organizerMeetup.js', async (original) => ({
+  ...(await original<object>()),
+  withOrganizerMeetup: vi.fn(),
 }));
 
 afterEach(() => {
@@ -51,22 +62,49 @@ describe('productionReminderTickDeps', () => {
     });
   });
 
-  it('leaves out a first-time co-host added here, who cannot answer', async () => {
-    vi.spyOn(PostgresCohostRepository, 'instance').mockResolvedValue({
-      forEvents: async () => [
-        cohostRequest({ status: 'accepted', meetupMemberId: '5001' }),
-      ],
+  it('tells the hosts who can answer: a past event or the Guest Host role', async () => {
+    const discordOf: Record<string, string> = {
+      '901': 'd-guest-host',
+      '5001': 'd-first-timer',
+    };
+    vi.spyOn(PostgresMemberRepository, 'instance').mockResolvedValue({
+      findByMeetupId: async (id: string) => ({ discordUserId: discordOf[id] }),
     } as never);
-    vi.spyOn(PostgresSnapshotRepository, 'instance').mockResolvedValue({
-      isReady: async () => true,
-      hostedTitles: async () => [],
+    vi.spyOn(PostgresPromotedHostRepository, 'instance').mockResolvedValue({
+      isPromoted: async () => false,
     } as never);
-    const hosts = [
-      { id: '900', name: 'Sample Host' },
-      { id: '5001', name: 'Sample Ann' },
-    ];
+    vi.mocked(countHostedEvents).mockImplementation(async (_meetup, id) =>
+      Number(id === '900'),
+    );
+    vi.mocked(withOrganizerMeetup).mockImplementation(async (_client, run) =>
+      run({} as never),
+    );
+    const fetch = async ({ user: id }: { user: string }) => ({
+      roles: {
+        cache: new Map(
+          id === 'd-guest-host' ? [[SERVER_ROLES.guest_host, {}]] : [],
+        ),
+      },
+    });
+    setHostClient({
+      guilds: { fetch: async () => ({ members: { fetch } }) },
+    } as unknown as Client);
+    // 5001 was made a co-host on Meetup; 5002 has no linked Discord either.
+    const hosts = ['900', '901', '5001', '5002'].map((id) => ({
+      id,
+      name: `Sample ${id}`,
+    }));
     expect(
       await productionReminderTickDeps().hostsToTell(event({ hosts })),
-    ).toEqual(['900']);
+    ).toEqual(['900', '901']);
+  });
+
+  it('asks COHOST_WRITE_EVENTS whether a host could accept', () => {
+    const { canAccept } = productionReminderTickDeps();
+    vi.stubEnv('COHOST_WRITE_EVENTS', '2');
+    expect([canAccept('1'), canAccept('2')]).toEqual([false, true]);
+    vi.stubEnv('COHOST_WRITE_EVENTS', 'all');
+    expect(canAccept('1')).toBe(true);
+    vi.unstubAllEnvs();
   });
 });

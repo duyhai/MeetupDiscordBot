@@ -50,6 +50,16 @@ describe('runPathTick', () => {
     expect(t.cache.values.get(LEASE.key)).toBe('someone-else');
   });
 
+  it('leaves the lease of a process that took it over meanwhile', async () => {
+    const t = setup();
+    t.work.mockImplementation(async () => {
+      await t.cache.set(LEASE.key, 'someone-else');
+      return 'done';
+    });
+    await t.run();
+    expect(t.cache.values.get(LEASE.key)).toBe('someone-else');
+  });
+
   it('does nothing when the feature is not active', async () => {
     const t = setup({ active: async () => false });
     expect(await t.run()).toBeUndefined();
@@ -73,6 +83,7 @@ describe('startPathScheduler', () => {
   function start(
     tick: () => Promise<unknown>,
     env: Record<string, string> = { DATABASE_URL: 'postgres://x' },
+    everyMs = 10 * 60_000,
   ) {
     let interval: (() => void) | undefined;
     const setIntervalFn = vi.fn((fn: () => void, _ms: number) => {
@@ -85,7 +96,7 @@ describe('startPathScheduler', () => {
       { channels: { fetch } } as never,
       {
         name: 'Sample',
-        everyMs: 10 * 60_000,
+        everyMs,
         failing: {
           title: 'Sample is failing',
           description: 'Nothing goes out.',
@@ -133,7 +144,19 @@ describe('startPathScheduler', () => {
     await settle();
     expect(t.fetch).toHaveBeenCalledTimes(1);
     expect(t.log.error).toHaveBeenCalledTimes(6);
-    expect(JSON.stringify(t.log.error.mock.calls)).not.toContain('secret');
+    expect(t.log.error).toHaveBeenLastCalledWith('Sample tick failed: Error');
+  });
+
+  it('alerts on the first failure when it runs less than hourly', async () => {
+    const t = start(
+      async () => {
+        throw new Error('down');
+      },
+      undefined,
+      24 * 60 * 60_000,
+    );
+    await settle();
+    expect(t.fetch).toHaveBeenCalledTimes(1);
   });
 
   it('never starts without DATABASE_URL', () => {

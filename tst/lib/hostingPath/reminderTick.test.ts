@@ -4,6 +4,7 @@ import { FlagStage, isInAudience } from '../../../src/lib/features/flags.js';
 import {
   MAX_REMINDERS_PER_TICK,
   REMINDER_LEASE_KEY,
+  REMINDER_SCHEDULE,
   ReminderTickDeps,
   runReminderTick,
 } from '../../../src/lib/hostingPath/reminderTick.js';
@@ -60,6 +61,7 @@ function setup(
     store: async () => store,
     upcoming: vi.fn(async () => events),
     hostsToTell: async (e) => e.hosts.map((h) => h.id),
+    canAccept: () => true,
     tell: async (e, request, to) => {
       told.push({ event: e.id, request, to });
     },
@@ -139,6 +141,17 @@ describe('runReminderTick', () => {
     ['not coming up any more', []],
     ['already started', [starting(-1)]],
     ['about to close: under 12 hours to answer', [starting(35.9)]],
+    [
+      'already hosted by the volunteer',
+      [
+        starting(240, {
+          hosts: [
+            { id: '900', name: 'Sample Host' },
+            { id: '5001', name: 'Sample Ann' },
+          ],
+        }),
+      ],
+    ],
     ['without a start that can be read', [event({ dateTime: 'soon' })]],
   ])('says nothing about an event that is %s', async (_, events) => {
     const t = setup([asked(50)], events);
@@ -150,17 +163,75 @@ describe('runReminderTick', () => {
     expect(await setup([asked(50)], [starting(36)]).tick()).toBe(1);
   });
 
-  it('never tells the volunteer, also when Meetup lists them as a host', async () => {
-    const both = [
-      { id: '5001', name: 'Sample Ann' },
-      { id: '900', name: 'Sample Host' },
-    ];
-    const t = setup([asked(50)], [starting(240, { hosts: both })]);
+  it('claims nothing when no host can open the request', async () => {
+    const t = setup([asked(50)], [starting(240)], {
+      hostsToTell: async () => [],
+    });
+    expect(await t.tick()).toBe(0);
+    expect(t.reminded.size).toBe(0);
+  });
+
+  it('says nothing about an event whose page offers only Decline', async () => {
+    const canAccept = vi.fn((id: string) => id === '2');
+    const t = setup(
+      [asked(50), asked(50, { id: '8', eventId: '2' })],
+      [starting(240), starting(240, { id: '2' })],
+      { canAccept },
+    );
+    expect(await t.tick()).toBe(1);
+    expect(t.told.map((m) => m.request)).toEqual(['8']);
+    expect([...t.reminded]).toEqual(['8']);
+  });
+
+  it('stops a run that is already going once the flag is Off', async () => {
+    let on = true;
+    const sent: string[] = [];
+    const t = setup(
+      [asked(50), asked(50, { id: '8' }), asked(50, { id: '9' })],
+      [starting(240)],
+      {
+        active: async () => on,
+        tell: async (_event, request) => {
+          sent.push(request);
+          on = false;
+        },
+      },
+    );
+    expect(await t.tick()).toBe(1);
+    expect(sent).toEqual(['7']);
+    expect([...t.reminded]).toEqual(['7']);
+  });
+
+  it('holds its lease for 5 minutes', async () => {
+    const t = setup([asked(50)], [starting(240)]);
+    const taken = vi.spyOn(t.cache, 'exclusive_set');
     await t.tick();
-    expect(t.told[0].to).toEqual(['900']);
-    const alone = setup([asked(50)], [starting(240, { hosts: [both[0]] })]);
-    expect(await alone.tick()).toBe(0);
-    expect(alone.reminded.size).toBe(0);
+    expect(taken.mock.calls.map(([key, , ttl]) => [key, ttl])).toEqual([
+      ['cohost-reminder-claim', 300],
+    ]);
+  });
+
+  it('logs only the name of what went wrong', async () => {
+    const out = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      const t = setup([asked(50)], [starting(240)], {
+        tell: async () => {
+          throw new TypeError('secret detail');
+        },
+      });
+      await t.tick();
+      const logged = JSON.stringify(out.mock.calls);
+      expect(logged).toContain('Co-host reminder not sent: TypeError');
+      expect(logged).not.toContain('secret');
+    } finally {
+      out.mockRestore();
+    }
+  });
+
+  it('never says a request waits on Home, which shows hosts outside the flag nothing', () => {
+    expect(REMINDER_SCHEDULE.failing.description).toBe(
+      'Requests still wait on the request page, but no reminders go out.',
+    );
   });
 
   it('claims before it sends: a send that fails is not tried again', async () => {

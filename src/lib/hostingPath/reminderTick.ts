@@ -2,7 +2,7 @@
  * Reminds an event's hosts, once, about a co-host request nobody answered.
  * The request is claimed in Postgres before its message goes out, so a
  * restart or a second process never reminds twice; one that then fails is
- * only logged, and the request still waits on the host's Home.
+ * only logged, and the request still waits on its own page.
  */
 import { Logger } from 'tslog';
 
@@ -31,7 +31,8 @@ export const REMINDER_SCHEDULE: PathSchedule = {
   everyMs: 10 * 60 * 1000,
   failing: {
     title: 'Hosts are not being reminded about co-host requests',
-    description: 'Requests still wait on Home, but no reminders go out.',
+    description:
+      'Requests still wait on the request page, but no reminders go out.',
   },
 };
 
@@ -43,6 +44,11 @@ export interface ReminderTickDeps extends PathTickDeps {
   upcoming: () => Promise<HostEvent[]>;
   /** The event's hosts who can answer its requests. */
   hostsToTell: (event: HostEvent) => Promise<string[]>;
+  /**
+   * Whether the request page offers Accept for this event, not only Decline
+   * (COHOST_WRITE_EVENTS).
+   */
+  canAccept: (eventId: string) => boolean;
   tell: (
     event: HostEvent,
     requestId: string,
@@ -72,15 +78,27 @@ export async function runReminderTick(deps: ReminderTickDeps): Promise<number> {
           break;
         }
         const event = upcoming.find((e) => e.id === request.eventId);
-        if (event === undefined || !worthReminding(event, now)) {
+        if (
+          event === undefined ||
+          !worthReminding(event, now) ||
+          !deps.canAccept(event.id) ||
+          // Already a host on Meetup: there is nothing left to answer.
+          event.hosts.some((host) => host.id === request.meetupMemberId)
+        ) {
           continue;
         }
         try {
           // eslint-disable-next-line no-await-in-loop -- claim, then send, one by one
-          const hosts = await deps.hostsToTell(event);
-          const to = hosts.filter((id) => id !== request.meetupMemberId);
+          const to = await deps.hostsToTell(event);
+          if (to.length === 0) {
+            continue;
+          }
+          // Asked again before each one: switched Off, a run stops here.
+          // eslint-disable-next-line no-await-in-loop
+          if (!(await deps.active())) {
+            break;
+          }
           if (
-            to.length === 0 ||
             // eslint-disable-next-line no-await-in-loop
             !(await store.claimReminder(request.id, event.id, now))
           ) {

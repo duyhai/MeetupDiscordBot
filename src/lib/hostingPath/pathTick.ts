@@ -63,7 +63,7 @@ export interface PathSchedule {
   /** For the log. */
   name: string;
   everyMs: number;
-  /** Alerted in Discord after each hour of failures in a row. */
+  /** Alerted in Discord after each hour of failures in a row; each failure, for one that runs less often. */
   failing: { title: string; description: string };
 }
 
@@ -85,7 +85,8 @@ export function startPathScheduler(
   }
   let running = false;
   let failures = 0;
-  const perHour = Math.round((60 * 60 * 1000) / schedule.everyMs);
+  // At least 1: a tick less often than hourly alerts on every failure.
+  const perHour = Math.max(1, Math.round((60 * 60 * 1000) / schedule.everyMs));
   const tick = () => {
     if (running) {
       return;
