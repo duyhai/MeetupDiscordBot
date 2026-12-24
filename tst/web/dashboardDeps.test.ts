@@ -456,7 +456,6 @@ describe('the New hosts wiring', () => {
       enabled,
       decide: vi.fn(),
       forget: vi.fn(),
-      decide: vi.fn(),
     });
     try {
       vi.mocked(createDashboardRouter).mockClear();
@@ -478,7 +477,6 @@ describe('the New hosts wiring', () => {
       enabled,
       decide: vi.fn(),
       forget: vi.fn(),
-      decide: vi.fn(),
     });
     try {
       expect(await dashboardPageDeps().hostingPathOn?.()).toBe(true);

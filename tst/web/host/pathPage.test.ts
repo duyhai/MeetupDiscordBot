@@ -1481,3 +1481,59 @@ describe('steps 4 and 5 never promise what the form would refuse', () => {
     expect(squashed(text)).toContain('You can plan your own event now');
   });
 });
+
+describe("Home's card and the page agree on the way to their own event", () => {
+  const squashed = (text: string) => text.replace(/\s+/g, ' ');
+  const BUTTON =
+    /<a class="button" href="\/host\/create" ?>Host an event<\/a ?>/;
+
+  it.each([
+    [
+      'a member past the three steps, host answered',
+      {
+        attended: 3,
+        passed: true,
+        feedback: async () => ({ step: 'done' as const }),
+      },
+      true,
+    ],
+    [
+      'a member past the three steps, host still asked',
+      {
+        attended: 3,
+        passed: true,
+        feedback: async () => ({ step: 'waiting' as const }),
+      },
+      true,
+    ],
+    [
+      'a member who still owes the quiz',
+      {
+        attended: 3,
+        passed: false,
+        feedback: async () => ({ step: 'done' as const }),
+      },
+      false,
+    ],
+    ['a member nobody was asked about', { attended: 3, passed: true }, false],
+    [
+      'a member whose quiz cannot be read',
+      {
+        attended: 3,
+        passed: async () => {
+          throw new Error('db');
+        },
+        feedback: async () => ({ step: 'done' as const }),
+      },
+      false,
+    ],
+    ['a host', { who: hostWith() }, true],
+  ])('%s', async (_who, options, shown) => {
+    const { get } = await setup(options);
+    const home = squashed((await get('')).text);
+    const page = squashed((await get('/path')).text);
+    expect(BUTTON.test(page)).toBe(shown);
+    expect(BUTTON.test(home)).toBe(shown);
+    expect(home.includes('/host/create')).toBe(page.includes('/host/create'));
+  });
+});

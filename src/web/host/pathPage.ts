@@ -504,12 +504,19 @@ export async function pathCard(
     <h2>Become a host</h2>
     ${stepList(status, cohost)}
     <div class="actions">
-      ${quizLink(status)} ${guideLink()}
+      ${requestLink(status)} ${quizLink(status)} ${guideLink()}
       <a class="button ghost" href="${localUrl(PATH_PAGE)}"
         >Go to Become a host</a
       >
     </div>
   </div>`;
+}
+
+/** The way to the request form, on the page and on Home's card alike. */
+function requestLink(status: PathStatus): SafeHtml | '' {
+  return mayRequest(status)
+    ? html`<a class="button" href="${localUrl(CREATE_PAGE)}">Host an event</a>`
+    : '';
 }
 
 const resultsLink = () =>
@@ -542,14 +549,7 @@ function pathBody(
           : ''
       }
       <div class="actions">
-        ${
-          mayRequest(status)
-            ? html`<a class="button" href="${localUrl(CREATE_PAGE)}"
-                >Host an event</a
-              >`
-            : ''
-        }
-        ${quizLink(status)} ${guideLink()}
+        ${requestLink(status)} ${quizLink(status)} ${guideLink()}
       </div>
       ${status.quizPassed ? resultsLink() : ''} ${whoSees(status)}
     </div>

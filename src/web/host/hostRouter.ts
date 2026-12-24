@@ -230,6 +230,43 @@ export const ATTENDEE_PATHS: readonly string[] = ATTENDEE_ROUTES.map(
 );
 
 /**
+ * Where a new session goes: the place the sign-in was started for, when
+ * that role can open it, and otherwise its own front page. A member sent
+ * to a host page would meet a 403 straight after signing in.
+ */
+export function landingFor(
+  role: HostSession['role'],
+  next: string | undefined,
+): string {
+  const home = role === 'attendee' ? `${HOST_BASE}/attendee` : HOST_BASE;
+  if (next === undefined) {
+    return home;
+  }
+  if (role === 'host') {
+    return next;
+  }
+  // The owner's words: "when we are coming from a payment link, then we
+  // should automatically forward to the payment link after signing in".
+  // The pay page is outside the gate and does its own checks, so every
+  // role may be sent there.
+  if (isPayPath(next)) {
+    return next;
+  }
+  const [address, query = ''] = next.split('?');
+  const path = address.slice(HOST_BASE.length) || '/';
+  const own = role === 'member' ? MEMBER_PATHS : ATTENDEE_PATHS;
+  if (own.includes(path)) {
+    return next;
+  }
+  // A member's first request: the form or a request's page. Never with a
+  // copy, which the gate always refuses.
+  const copies = [...new URLSearchParams(query).keys()].some((name) =>
+    COPY_FIELD.test(name),
+  );
+  return role === 'member' && firstRequestPath(path) && !copies ? next : home;
+}
+
+/**
  * Whether a Meetup member the host dashboard refuses may hold an attendee
  * session, having signed in from this pay path. The router's whole
  * knowledge of who may be an attendee: flags, fees and whichever RSVP
@@ -650,33 +687,6 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     );
   }
 
-  /**
-   * Where a new session goes: the place the sign-in was started for, when
-   * that role can open it, and otherwise its own front page. A member sent
-   * to a host page would meet a 403 straight after signing in.
-   */
-  function landing(role: HostSession['role'], next: string | undefined) {
-    const home = role === 'attendee' ? `${HOST_BASE}/attendee` : HOST_BASE;
-    if (next === undefined) {
-      return home;
-    }
-    if (role === 'host') {
-      return next;
-    }
-    // The owner's words: "when we are coming from a payment link, then we
-    // should automatically forward to the payment link after signing in".
-    // The pay page is outside the gate and does its own checks, so every
-    // role may be sent there.
-    if (isPayPath(next)) {
-      return next;
-    }
-    const path = next.split('?')[0].slice(HOST_BASE.length) || '/';
-    const own = role === 'member' ? MEMBER_PATHS : ATTENDEE_PATHS;
-    return own.includes(path) || (role === 'member' && firstRequestPath(path))
-      ? next
-      : home;
-  }
-
   /** deps.attendees, failing closed: absent, false or an outage is "no". */
   async function admitsAttendee(
     meetupMemberId: string,
@@ -751,7 +761,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
           logger.info(
             `Attendee sign-in: Meetup member ${identity.meetupMemberId}`,
           );
-          res.redirect(302, landing('attendee', next));
+          res.redirect(302, landingFor('attendee', next));
           return;
         }
       }
@@ -824,7 +834,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
         );
       }
     }
-    res.redirect(302, landing(roleOf(resolution).role, next));
+    res.redirect(302, landingFor(roleOf(resolution).role, next));
   }
 
   /**
