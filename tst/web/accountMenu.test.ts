@@ -246,7 +246,7 @@ describe('the host site header', () => {
 
   it('a centered page: one card in the middle and the footer line, signed out only', () => {
     const page = hostLayout({ title: 'T', nonce: NONCE, body, centered: true });
-    expect(page).toContain('<body class="signin">');
+    expect(page).toContain('<body class="signin-page">');
     expect(page).toContain('Run by volunteers for the 1.5 Gen Asians group');
     const signedIn = hostLayout({
       title: 'T',
@@ -335,7 +335,8 @@ describe('review fixes: focus, clipping, print, you are here', () => {
 
   it('the bar and the account button are not printed', () => {
     expect(css).toContain(
-      '@media print{header.site.with-nav nav.site,header.site .acct{display:none}body.has-bar main{padding-bottom:0}}',
+      '@media print{header.site.with-nav nav.site,header.site .acct,.can-appear header.site .acct.appear{display:none}\n' +
+        'body.has-bar main{padding-bottom:0}',
     );
   });
 

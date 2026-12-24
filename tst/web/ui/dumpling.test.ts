@@ -1,6 +1,11 @@
+import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vitest';
 
-import { hostErrorPage } from '../../../src/web/host/hostLayout.js';
+import { attendeeLandingPage } from '../../../src/web/host/attendeePage.js';
+import {
+  hostErrorPage,
+  hostLoginPage,
+} from '../../../src/web/host/hostLayout.js';
 import { STYLE } from '../../../src/web/pages.js';
 import { DumplingPose, dumpling } from '../../../src/web/ui/dumpling.js';
 
@@ -154,18 +159,119 @@ describe('the dumpling on the error page', () => {
   });
 });
 
+describe('the sign-in pages: never the dumpling where the sign-in is about money', () => {
+  it('the ordinary sign-in keeps its dumpling, with or without a notice or a plain place to return to', () => {
+    [
+      hostLoginPage('n'),
+      hostLoginPage('n', 'Sign-in was cancelled.'),
+      hostLoginPage('n', undefined, '/host/path'),
+      hostLoginPage('n', 'Sign-in was cancelled.', '/host/leaderboard'),
+    ].forEach((page) => {
+      expect(page.match(/class="dumpling"/g)).toHaveLength(1);
+      expect(page).toContain('<h1>Welcome back</h1>');
+    });
+  });
+
+  it.each([
+    ['from a pay link', undefined],
+    ['cancelled, from a pay link', 'Sign-in was cancelled.'],
+  ])('plain when %s', (_what, notice) => {
+    const page = hostLoginPage('n', notice, '/host/pay/k3x9mm');
+    expect(page).toContain('<h1>Sign in to see how to pay</h1>');
+    expect(page).not.toContain('class="dumpling');
+    expect(page).toContain('class="card signin-card"');
+  });
+
+  it("plain on the attendee's landing page, which is about a pay link", () => {
+    const page = attendeeLandingPage('n', 'Sample Bao', 'token');
+    expect(page).toContain('Open the pay link');
+    expect(page).not.toContain('class="dumpling');
+  });
+});
+
 describe('the sign-in pages: styles', () => {
   it('one card in the middle, the footer line at the bottom of the screen', () => {
     expect(STYLE.value).toContain(
-      'body.signin{min-height:100vh;min-height:100dvh;display:flex;flex-direction:column}',
+      'body.signin-page{min-height:100vh;min-height:100dvh;display:flex;flex-direction:column}',
     );
     expect(STYLE.value).toMatch(/\.signin-card\{[^}]*max-width:420px/);
     expect(STYLE.value).toMatch(/\.signin-card \.button\.go\{[^}]*width:100%/);
   });
 
+  /** Every selector in the stylesheet that a body with this class matches. */
+  const reaching = (bodyClass: string): string[] => {
+    const { window } = new JSDOM(
+      `<style>${STYLE.value}</style><body class="${bodyClass}"><main></main></body>`,
+    ) as unknown as {
+      window: {
+        document: {
+          body: { matches(selector: string): boolean };
+          styleSheets: ArrayLike<{ cssRules: ArrayLike<Rule> }>;
+        };
+      };
+    };
+    interface Rule {
+      selectorText?: string;
+      cssRules?: ArrayLike<Rule>;
+    }
+    const found: string[] = [];
+    const walk = (rules: ArrayLike<Rule>) => {
+      Array.from(rules).forEach((rule) => {
+        if (rule.cssRules) {
+          walk(rule.cssRules);
+        }
+        (rule.selectorText ?? '').split(',').forEach((one) => {
+          const selector = one.trim();
+          try {
+            if (selector && window.document.body.matches(selector)) {
+              found.push(selector);
+            }
+          } catch {
+            // A selector this DOM cannot read reaches nothing here.
+          }
+        });
+      });
+    };
+    walk(window.document.styleSheets[0].cssRules);
+    return found;
+  };
+
+  it("the centered page's body class takes no rule written for anything else", () => {
+    expect(hostLoginPage('n')).toContain('<body class="signin-page">');
+    const plain = reaching('');
+    expect(plain.length).toBeGreaterThan(0);
+    const extra = reaching('signin-page').filter((s) => !plain.includes(s));
+    // Its own rules, and only those.
+    expect([...new Set(extra)]).toEqual(['body.signin-page']);
+    // The pay page's block is named "signin": that name on the body would
+    // take its padding (a strip above the header, a taller page).
+    const taken = reaching('signin').filter((s) => !plain.includes(s));
+    expect(taken).toContain('.signin');
+    expect(hostLoginPage('n')).not.toMatch(/<body class="[^"]*\bsignin(?!-)/);
+  });
+
+  it('the button is a full 48px tall', () => {
+    expect(STYLE.value).toMatch(
+      /\.signin-card \.button\.go\{[^}]*min-height:48px/,
+    );
+    expect(hostLoginPage('n')).toMatch(/<a class="button go"/);
+  });
+
+  it('on paper: no Appearance button, no shadow, no screen-high page', () => {
+    const print = STYLE.value.slice(
+      STYLE.value.indexOf('@media print{header.site.with-nav nav.site'),
+    );
+    expect(print.slice(0, 400)).toContain(
+      '.can-appear header.site .acct.appear{display:none}',
+    );
+    expect(print.slice(0, 400)).toContain(
+      'body.signin-page{min-height:0;display:block}.signin-card{box-shadow:none}',
+    );
+  });
+
   it('Quiet has no boxes: the card is only its contents', () => {
     expect(STYLE.value).toContain(
-      ':root[data-palette="quiet"] body.signin .signin-card{border:0;box-shadow:none;',
+      ':root[data-palette="quiet"] body.signin-page .signin-card{border:0;box-shadow:none;',
     );
   });
 });
