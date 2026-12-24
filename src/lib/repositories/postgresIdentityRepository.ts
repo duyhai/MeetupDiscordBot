@@ -350,6 +350,62 @@ export class PostgresIdentityRepository {
     return row ? toMeetupSnapshot(row) : undefined;
   }
 
+  /** Which of these Meetup ids have a stored baseline: the bot saw them before. */
+  async knownMeetupIds(
+    scopeId: string,
+    memberIds: readonly string[],
+  ): Promise<Set<string>> {
+    const result = await this.pool.query<{ meetup_member_id: string }>(
+      `SELECT meetup_member_id FROM meetup_identity
+        WHERE scope_id = $1 AND meetup_member_id = ANY($2::text[])`,
+      [scopeId, memberIds],
+    );
+    return new Set(result.rows.map((row) => row.meetup_member_id));
+  }
+
+  /**
+   * The stored name of each of these Meetup members, and whether
+   * getMeetupPhoto has a picture for them; never the bytes. Someone with no
+   * baseline is absent.
+   */
+  async listMeetupMembers(
+    memberIds: readonly string[],
+  ): Promise<Map<string, { name: string | null; hasPhoto: boolean }>> {
+    const result = await this.pool.query<{
+      meetup_member_id: string;
+      name: string | null;
+      has_photo: boolean;
+    }>(
+      `SELECT meetup_member_id, name,
+              coalesce(octet_length(photo_thumb) BETWEEN 1 AND ${MAX_THUMB_BYTES},
+                       false) AS has_photo
+         FROM meetup_identity
+        WHERE scope_id = $1 AND meetup_member_id = ANY($2::text[])`,
+      [Configuration.meetup.groupId, memberIds],
+    );
+    return new Map(
+      result.rows.map((row) => [
+        row.meetup_member_id,
+        { name: row.name, hasPhoto: row.has_photo },
+      ]),
+    );
+  }
+
+  /** The picture stored with a Meetup member's baseline, if there is one. */
+  async getMeetupPhoto(memberId: string): Promise<Buffer | undefined> {
+    if (typeof memberId !== 'string' || !SUBJECT_ID.test(memberId)) {
+      throw new RangeError('bad meetup member id');
+    }
+    const result = await this.pool.query<{ photo: Buffer | null }>(
+      `SELECT CASE WHEN octet_length(photo_thumb) <= ${MAX_THUMB_BYTES}
+                   THEN photo_thumb END AS photo
+         FROM meetup_identity
+        WHERE scope_id = $1 AND meetup_member_id = $2`,
+      [Configuration.meetup.groupId, memberId],
+    );
+    return result.rows[0]?.photo ?? undefined;
+  }
+
   /**
    * Display names for the subjects of a set of changes, keyed by
    * identityNameKey, read from the stored baselines.
@@ -636,6 +692,63 @@ export class PostgresIdentityRepository {
     return result.rows[0]?.img ?? undefined;
   }
 
+  /**
+   * For the host check-in page: of these members of the monitored Meetup
+   * group, each one's stored name and whether a photo of at most
+   * MAX_THUMB_BYTES is on file. One query, no image bytes. Members with no
+   * baseline row are absent; ids that are not 1-20 digits are not asked.
+   */
+  async meetupPhotoFacts(
+    meetupMemberIds: readonly string[],
+  ): Promise<Map<string, { name: string | null; hasPhoto: boolean }>> {
+    const ids = meetupMemberIds.filter(
+      (id) => typeof id === 'string' && SUBJECT_ID.test(id),
+    );
+    if (ids.length === 0) {
+      return new Map();
+    }
+    const result = await this.pool.query<{
+      meetup_member_id: string;
+      name: string | null;
+      has_photo: boolean;
+    }>(
+      `SELECT meetup_member_id, name,
+              COALESCE(octet_length(photo_thumb) BETWEEN 1 AND ${MAX_THUMB_BYTES}, false) AS has_photo
+         FROM meetup_identity
+        WHERE scope_id = $1 AND meetup_member_id = ANY($2::text[])`,
+      [Configuration.meetup.groupId, ids],
+    );
+    return new Map(
+      result.rows.map((row) => [
+        row.meetup_member_id,
+        { name: row.name, hasPhoto: row.has_photo },
+      ]),
+    );
+  }
+
+  /**
+   * One member's current Meetup photo thumbnail, as stored by the identity
+   * sweep, for the host check-in page. Over MAX_THUMB_BYTES the bytes never
+   * leave Postgres. Undefined when there is none, or for an id that is not
+   * 1-20 digits (no query).
+   */
+  async meetupPhotoThumb(meetupMemberId: string): Promise<Buffer | undefined> {
+    if (
+      typeof meetupMemberId !== 'string' ||
+      !SUBJECT_ID.test(meetupMemberId)
+    ) {
+      return undefined;
+    }
+    const result = await this.pool.query<{ thumb: Buffer | null }>(
+      `SELECT CASE WHEN octet_length(photo_thumb) <= ${MAX_THUMB_BYTES}
+                   THEN photo_thumb END AS thumb
+         FROM meetup_identity
+        WHERE scope_id = $1 AND meetup_member_id = $2`,
+      [Configuration.meetup.groupId, meetupMemberId],
+    );
+    return result.rows[0]?.thumb ?? undefined;
+  }
+
   /** Changes detected at or after `since`, in scope. */
   async countChangesSince(since: Date): Promise<number> {
     const scope = scopeClause(2);
@@ -859,6 +972,17 @@ export class PostgresIdentityRepository {
         'DELETE FROM meetup_identity WHERE scope_id = $1 AND meetup_member_id = $2',
         [scopeId, subjectId],
       );
+      // Their profile picture's hash goes with the record. The table is the
+      // ban repository's, so it may not exist yet.
+      const hashes = await this.pool.query<{ there: boolean }>(
+        `SELECT to_regclass('member_picture_hashes') IS NOT NULL AS there`,
+      );
+      if (hashes.rows[0].there) {
+        await this.pool.query(
+          'DELETE FROM member_picture_hashes WHERE member_id = $1',
+          [subjectId],
+        );
+      }
     }
     return changes.rowCount ?? 0;
   }

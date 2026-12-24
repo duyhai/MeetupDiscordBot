@@ -7,6 +7,10 @@ import type {
   uploadBanPhoto,
   BanResultCode,
 } from '../../lib/bans/service.js';
+import type {
+  addBanIdentity,
+  removeBanIdentity,
+} from '../../lib/bans/identities.js';
 import { LogEntry } from '../../lib/helpers/discordLogger.js';
 import type {
   recordSuspensionFromForm,
@@ -47,6 +51,8 @@ import {
 } from './hostPromotion.js';
 import { HostRequestDeps, registerHostRequestRoutes } from './hostRequests.js';
 import { NewHostsDeps, registerNewHostRoutes } from './newHosts.js';
+import { NewMembersPageDeps, registerNewMemberRoutes } from './newMembers.js';
+import { CohostingDeps, registerCohostingRoutes } from './cohosting.js';
 import { registerIdentityRoutes } from './identity.js';
 import { registerNoShowHistoryRoutes } from './noShowHistory.js';
 import { registerRefreshRoute } from './refresh.js';
@@ -115,7 +121,7 @@ export interface SuspensionActions {
  */
 export type BanPageReader = Pick<
   PostgresBanRepository,
-  'listPage' | 'countByState' | 'getPhoto' | 'activeMemberIds'
+  'listPage' | 'countByState' | 'getPhoto' | 'activeMemberIds' | 'identitiesOf'
 >;
 
 /** The Discord link lookup the Hall of Fame mention text uses: never upsert or remove. */
@@ -178,6 +184,13 @@ export interface BanActions {
   uploadPhoto(
     input: Parameters<typeof uploadBanPhoto>[1],
   ): Promise<{ code: BanResultCode }>;
+  /** One more account or name; may answer with warnings to confirm first. */
+  addIdentity(
+    input: Parameters<typeof addBanIdentity>[1],
+  ): ReturnType<typeof addBanIdentity>;
+  removeIdentity(
+    input: Parameters<typeof removeBanIdentity>[1],
+  ): ReturnType<typeof removeBanIdentity>;
 }
 
 /** requestRebuild's answer, or 'unavailable' when the bot is not ready to build. */
@@ -189,8 +202,10 @@ export interface DashboardPageDeps
   extends
     HostRequestDeps,
     NewHostsDeps,
+    CohostingDeps,
     HostPromotionDeps,
     EventChangesDeps,
+    NewMembersPageDeps,
     FeatureDeps {
   now: () => Date;
   /** The same cache and clock as the router's own session store. */
@@ -258,12 +273,14 @@ export function registerDashboardPages(
   registerWorkspaceActionRoutes(router, deps);
   registerSuspensionRoutes(router, deps);
   registerBanRoutes(router, deps);
+  registerNewMemberRoutes(router, deps);
   registerIdentityRoutes(router, deps);
   registerTrendsRoutes(router, deps);
   registerRetentionRoutes(router, deps);
   registerTopHostsRoutes(router, deps);
   registerHostRequestRoutes(router, deps);
   registerNewHostRoutes(router, deps);
+  registerCohostingRoutes(router, deps);
   registerHostPromotionRoutes(router, deps);
   registerWrappedBackfillRoute(router, deps);
   registerEventChangeRoutes(router, deps);

@@ -30,6 +30,11 @@ import {
   recordBan,
   uploadBanPhoto,
 } from '../lib/bans/service.js';
+import {
+  BanIdentityDeps,
+  addBanIdentity,
+  removeBanIdentity,
+} from '../lib/bans/identities.js';
 import { PostgresSuspensionRepository } from '../lib/repositories/postgresSuspensionRepository.js';
 import {
   AddSuspensionDeps,
@@ -69,7 +74,9 @@ import { STAFF_NAMES_BUDGET_MS } from './staffNames.js';
 import { createReadOnlyLeaderboardLoader } from '../lib/leaderboard/leaderboard.js';
 import { PostgresLeaderboardRepository } from '../lib/repositories/postgresLeaderboardRepository.js';
 import { PostgresRetentionRepository } from '../lib/repositories/postgresRetentionRepository.js';
+import { PostgresCohostOverviewRepository } from '../lib/repositories/postgresCohostOverviewRepository.js';
 import { PostgresFeedbackRepository } from '../lib/repositories/postgresFeedbackRepository.js';
+import { PostgresNewMemberRepository } from '../lib/repositories/postgresNewMemberRepository.js';
 import { PostgresSnapshotRepository } from '../lib/repositories/postgresSnapshotRepository.js';
 import { createRetentionLoader } from '../lib/retention/retention.js';
 import {
@@ -110,6 +117,7 @@ import {
 } from './host/hostServices.js';
 import { organizerLoginDeps } from './organizerLoginDeps.js';
 import { cachedHostedCounts } from './hostedCounts.js';
+import { staffAccountCheck } from './banStaffAccount.js';
 import { layout } from './pages.js';
 import {
   dashboardRoleChecks,
@@ -262,11 +270,40 @@ function banActions(
     // (current members only; someone already removed stays blank).
     meetupMemberName,
   };
+  const identityDeps: BanIdentityDeps = {
+    now: () => new Date(),
+    repository: () => PostgresBanRepository.instance(),
+    moderationLog: workspaceModerationLog,
+    isLeadership,
+    isStaffAccount: staffAccountCheck({
+      roleIds: discordRoleIds(() => discordClient),
+      linkedDiscordId: async (meetupId) =>
+        (
+          await (
+            await PostgresMemberRepository.instance()
+          ).findByMeetupId(meetupId)
+        )?.discordUserId,
+      linkedMeetupId: async (discordUserId) =>
+        (
+          await (
+            await PostgresMemberRepository.instance()
+          ).findByDiscordId(discordUserId)
+        )?.meetupId ?? undefined,
+      meetupStatus: async (meetupId) =>
+        (
+          await withOrganizerMeetup(discordClient, (meetup) =>
+            meetup.getGroupMembershipsByIds([meetupId]),
+          )
+        ).get(meetupId)?.status,
+    }),
+  };
   return {
     record: (input) => recordBan(deps, input),
     import: (input) => importBans(deps, input),
     lift: (input) => liftBan(deps, input),
     uploadPhoto: (input) => uploadBanPhoto(deps, input),
+    addIdentity: (input) => addBanIdentity(identityDeps, input),
+    removeIdentity: (input) => removeBanIdentity(identityDeps, input),
   };
 }
 
@@ -409,6 +446,21 @@ export function dashboardPageDeps(): DashboardPageDeps {
         ),
     },
     bans: () => PostgresBanRepository.instance(),
+    // Every stage but Off includes leadership, the only people it is for.
+    banWatchOn: () =>
+      productionFeatures().enabled('ban-watch', {
+        meetupMemberId: '',
+        leadership: true,
+      }),
+    newMembers: {
+      store: () => PostgresNewMemberRepository.instance(),
+      watchList: async () =>
+        (await PostgresBanRepository.instance()).watchList(),
+      members: async (ids) =>
+        (await PostgresIdentityRepository.instance()).listMeetupMembers(ids),
+      photo: async (id) =>
+        (await PostgresIdentityRepository.instance()).getMeetupPhoto(id),
+    },
     identity: () => PostgresIdentityRepository.instance(),
     memberLinks: () => PostgresMemberRepository.instance(),
     workspace: () => PostgresNoShowWorkspaceRepository.instance(),
@@ -461,6 +513,7 @@ export function dashboardPageDeps(): DashboardPageDeps {
         (await PostgresLeaderboardRepository.instance()).hostNames(),
     }),
     feedback: () => PostgresFeedbackRepository.instance(),
+    cohostOverview: () => PostgresCohostOverviewRepository.instance(),
     recentEvents: async (since) =>
       (await PostgresSnapshotRepository.instance()).eventsSince(since),
     // Every stage but Off includes leadership, whoever they are on Meetup.
@@ -664,6 +717,7 @@ export function dashboardRouterFromEnv(
       }),
     organizerLoginStatus: organizerDeps.credentialStatus,
     hostingPathOn: pageDeps.hostingPathOn,
+    banWatchOn: pageDeps.banWatchOn,
     homeReports: (viewer) => renderHomeReports(pageDeps, viewer),
     settingsCards: (view) => renderSettingsCards(pageDeps, view),
   });

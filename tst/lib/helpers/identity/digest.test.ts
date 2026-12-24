@@ -23,6 +23,7 @@ import {
   defaultBanWatchDailyDeps,
   runBanWatchDailySafely,
 } from '../../../../src/lib/bans/watch/daily.js';
+import { runReusedPictureDailySafely } from '../../../../src/lib/bans/pictures/daily.js';
 import { MeetupGroupMember } from '../../../../src/lib/client/meetup/types.js';
 import { runIdentitySweep } from '../../../../src/lib/helpers/identity/sweep.js';
 import { identityNameKey } from '../../../../src/lib/helpers/identity/names.js';
@@ -132,6 +133,37 @@ vi.mock('../../../../src/lib/bans/watch/daily.js', async (importOriginal) => {
     })),
   };
 });
+
+// The real new-member steps (their own deadline and catch) over fake deps.
+const newMembers = vi.hoisted(() => ({
+  enabled: vi.fn(),
+  seenBefore: vi.fn(),
+  store: vi.fn(),
+  purgeLeftover: vi.fn(),
+  post: vi.fn(),
+  recordRun: vi.fn(),
+  purgeBefore: vi.fn(),
+  claimPost: vi.fn(),
+  releasePost: vi.fn(),
+}));
+vi.mock(
+  '../../../../src/lib/bans/watch/newMembers.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('../../../../src/lib/bans/watch/newMembers.js')
+    >()),
+    defaultNewMembersDeps: vi.fn(() => ({
+      ...newMembers,
+      now: () => new Date(),
+    })),
+  }),
+);
+
+// The reused-picture check has its own tests; here, only when it is called.
+vi.mock('../../../../src/lib/bans/pictures/daily.js', () => ({
+  defaultReusedPictureDeps: vi.fn(() => ({})),
+  runReusedPictureDailySafely: vi.fn(),
+}));
 
 const at = (iso: string) => new Date(iso);
 
@@ -778,6 +810,76 @@ describe('runIdentityDigestOnce', () => {
     expect(identityPosted()).toBe(true);
   });
 
+  describe('the new members list', () => {
+    const roster = [
+      { id: '1001', name: 'Sample Ann', username: null, memberPhoto: null },
+      { id: '1002', name: 'Sample Ben', username: null, memberPhoto: null },
+    ] as MeetupGroupMember[];
+    /** What the sweep was told about storing baselines. */
+    let told: { holdFirstSightings: boolean } | undefined;
+
+    beforeEach(() => {
+      newMembers.purgeLeftover.mockResolvedValue(undefined);
+      newMembers.enabled.mockResolvedValue(true);
+      newMembers.seenBefore.mockResolvedValue(new Set(['1001']));
+      newMembers.store.mockResolvedValue(newMembers);
+      newMembers.recordRun.mockResolvedValue({ stored: 1, skipped: 0 });
+      newMembers.purgeBefore.mockResolvedValue(0);
+      newMembers.claimPost.mockResolvedValue(1);
+      newMembers.post.mockResolvedValue(true);
+      told = undefined;
+      // As the real sweep: the roster is handed over before any baseline.
+      vi.mocked(runMeetupSweep).mockImplementation(
+        async (_source, _client, beforeBaselines) => {
+          told = await beforeBaselines?.(roster);
+          return { scanned: 2, changed: 0, roster };
+        },
+      );
+    });
+
+    it('is kept from inside the sweep, then posted once, before the digest', async () => {
+      await runIdentityDigestOnce(client);
+      expect(newMembers.recordRun).toHaveBeenCalledWith(
+        '2026-08-16',
+        [{ memberId: '1002', name: 'Sample Ben' }],
+        200,
+      );
+      expect(newMembers.post).toHaveBeenCalledTimes(1);
+      const post = JSON.stringify(newMembers.post.mock.calls[0][0]);
+      expect(post).not.toMatch(/Sample|100[12]|<@/);
+      expect(told).toEqual({ holdFirstSightings: false });
+      expect(newMembers.claimPost.mock.invocationCallOrder[0]).toBeLessThan(
+        repo.maxChangeId.mock.invocationCallOrder[0],
+      );
+      expect(identityPosted()).toBe(true);
+    });
+
+    it('with ban-watch Off opens no store, asks nothing and posts nothing', async () => {
+      newMembers.enabled.mockResolvedValue(false);
+      await runIdentityDigestOnce(client);
+      expect(newMembers.seenBefore).not.toHaveBeenCalled();
+      expect(newMembers.store).not.toHaveBeenCalled();
+      expect(newMembers.post).not.toHaveBeenCalled();
+      expect(identityPosted()).toBe(true);
+    });
+
+    it('a failed roster read records no check', async () => {
+      vi.mocked(runMeetupSweep).mockRejectedValue(new Error('meetup down'));
+      await runIdentityDigestOnce(client);
+      expect(newMembers.recordRun).not.toHaveBeenCalled();
+      expect(identityPosted()).toBe(true);
+    });
+
+    it('a list that cannot be stored or posted does not stop the digest', async () => {
+      newMembers.store.mockRejectedValue(new Error('db down'));
+      await runIdentityDigestOnce(client);
+      // The sweep hears of it, so that nobody is lost.
+      expect(told).toEqual({ holdFirstSightings: true });
+      expect(newMembers.post).not.toHaveBeenCalled();
+      expect(identityPosted()).toBe(true);
+    });
+  });
+
   it('with the ban-watch flag off the digest reads no bans and asks Meetup nothing more', async () => {
     banWatch.enabled.mockResolvedValue(false);
 
@@ -834,6 +936,29 @@ describe('runIdentityDigestOnce', () => {
       '1',
       expect.any(Number),
     );
+  });
+
+  it('runs the reused-picture check on the roster only once the day is marked done', async () => {
+    const roster: MeetupGroupMember[] = [];
+    vi.mocked(runMeetupSweep).mockResolvedValue({
+      scanned: 0,
+      changed: 0,
+      roster,
+    });
+    vi.mocked(runReusedPictureDailySafely).mockRejectedValueOnce(
+      new Error('unexpected'),
+    );
+
+    await runIdentityDigestOnce(client);
+
+    const check = vi.mocked(runReusedPictureDailySafely);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(check.mock.calls[0][1]).toBe(roster);
+    expect(check.mock.invocationCallOrder[0]).toBeGreaterThan(
+      cache.set.mock.invocationCallOrder[0],
+    );
+    // Its failure does not release the day.
+    expect(cache.remove).not.toHaveBeenCalled();
   });
 
   it('names the members in the digest from the stored baselines', async () => {
@@ -916,7 +1041,11 @@ describe('runIdentityDigestOnce', () => {
     expect(
       vi.mocked(runIdentitySweep).mock.invocationCallOrder[0],
     ).toBeLessThan(vi.mocked(runMeetupSweep).mock.invocationCallOrder[0]);
-    expect(runMeetupSweep).toHaveBeenCalledWith('sweep', client);
+    expect(runMeetupSweep).toHaveBeenCalledWith(
+      'sweep',
+      client,
+      expect.any(Function),
+    );
   });
 
   it('still posts the digest when the Meetup sweep throws', async () => {

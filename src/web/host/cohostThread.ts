@@ -11,6 +11,19 @@ import { dateLabel, timeLabel } from './hostPageKit.js';
 /** Messages always in the open; earlier ones are behind one click. */
 const SHOWN = 3;
 
+/** What the conversation needs of a request, here and on leadership's Co-hosting page. */
+type ThreadRequest = Pick<
+  CohostRequest,
+  | 'meetupMemberId'
+  | 'memberName'
+  | 'note'
+  | 'decisionNote'
+  | 'status'
+  | 'createdAt'
+  | 'updatedAt'
+>;
+type ThreadEvent = Pick<HostEvent, 'hosts'> | undefined;
+
 interface Message {
   author: string;
   label: SafeHtml | '';
@@ -23,7 +36,7 @@ interface Message {
  * the host's note with their answer. With equal times they stay in that order.
  */
 function messagesOf(
-  request: CohostRequest,
+  request: ThreadRequest,
   comments: CohostComment[],
   answer: CohostAnswer | undefined,
   hostName: string,
@@ -61,11 +74,11 @@ function messagesOf(
 /** The name of whoever answered, from what the page has read already. */
 function nameOfHost(
   id: string | undefined,
-  viewer: { userId: string; username: string },
+  viewer: { userId: string; username: string } | undefined,
   comments: CohostComment[],
-  event: HostEvent | undefined,
+  event: ThreadEvent,
 ): string {
-  if (id === viewer.userId) {
+  if (viewer !== undefined && id === viewer.userId) {
     return viewer.username;
   }
   return (
@@ -85,12 +98,15 @@ const messageHtml = ({ author, label, at, body }: Message) =>
     </p>
     <p class="desc-text">${memberText(body)}</p>`;
 
-/** The last SHOWN messages, with the earlier ones closed above them. */
+/**
+ * The last SHOWN messages, with the earlier ones closed above them. `viewer`
+ * is who is signed in on the host site, by Meetup id.
+ */
 export function conversation(
-  { request, event }: { request: CohostRequest; event: HostEvent | undefined },
+  { request, event }: { request: ThreadRequest; event: ThreadEvent },
   comments: CohostComment[],
   answer: CohostAnswer | undefined,
-  viewer: { userId: string; username: string },
+  viewer?: { userId: string; username: string },
 ): SafeHtml {
   const hostName = nameOfHost(answer?.by, viewer, comments, event);
   const messages = messagesOf(request, comments, answer, hostName);

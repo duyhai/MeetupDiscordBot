@@ -8,15 +8,18 @@ import { createHash } from 'node:crypto';
 
 import { pacificDay } from '../src/lib/hosts/hostEvents.js';
 import { html, staticRaw } from '../src/web/html.js';
+import { checkinBody } from '../src/web/host/checkinPage.js';
 import { cohostHome } from '../src/web/host/cohostHome.js';
 import { hostLayout, hostLoginPage } from '../src/web/host/hostLayout.js';
 import { homeBody } from '../src/web/host/hostPages.js';
-import { HISTORY_SCRIPT } from '../src/web/host/hostScripts.js';
+import { CHECKIN_SCRIPT, HISTORY_SCRIPT } from '../src/web/host/hostScripts.js';
 import { wrappedBody, yearList } from '../src/web/host/wrappedPage.js';
 import { STYLE } from '../src/web/pages.js';
 
+import { CHECKIN_EVENT, checkinCase, drawnPhoto } from './fixtures/checkin.js';
 import { HOME_CASES, HOME_NOW } from './fixtures/home.js';
 import { LEADERBOARD_SELF } from './fixtures/leaderboard.js';
+import { DRAWN_PICTURES } from './fixtures/pictures.js';
 import {
   WRAPPED,
   WRAPPED_EVENTS,
@@ -109,7 +112,7 @@ async function home(q: Query): Promise<string> {
     [],
     { announcements: announcements as never, now, cohost },
   );
-  return hostLayout({
+  const page = hostLayout({
     title: 'Home',
     nonce,
     user: { username, csrfToken: 'x', role: 'host' },
@@ -118,6 +121,10 @@ async function home(q: Query): Promise<string> {
     homeCount: cohost?.needs.length ?? 0,
     body,
   });
+  return Object.entries(DRAWN_PICTURES).reduce(
+    (text, [address, picture]) => text.split(address).join(picture),
+    page,
+  );
 }
 
 /** The header, account menu and phone bottom bar around a plain sample page. */
@@ -190,6 +197,53 @@ const quiz = async (q: Query): Promise<string> =>
 
 const request = async (q: Query): Promise<string> =>
   routePage(`/path/cohost/request?id=${encodeURIComponent(q.id ?? '1')}`, q);
+
+/**
+ * Host check-in. The page asks its own route for each photo; a preview has
+ * no such route, so every photo address is swapped for a drawn one. The
+ * page script runs as it does on the site, but its requests fail here as
+ * every page's do (links.ts), so pressing a button shows the real "not
+ * saved yet" notice, which the no-signal story starts in.
+ */
+function checkin(q: Query): string {
+  const { view, ctx, offline } = checkinCase(q.case);
+  const page = hostLayout({
+    title: `Check-in: ${view.title}`,
+    nonce,
+    user: { username: 'Dee Sample', csrfToken: 'x', role: 'host' },
+    showPath: true,
+    body: checkinBody(view, {
+      csrfToken: 'x',
+      viewerId: '4242',
+      via: 'host',
+      queueMarker: 'preview',
+      ...ctx,
+    }),
+    script: CHECKIN_SCRIPT,
+  });
+  const key = `host-checkin-${CHECKIN_EVENT}-preview`;
+  // On the site the list is fetched again when the page comes to the front.
+  // Here that could only fail and say so over every story, so those two
+  // events stop before the page script hears them.
+  const still =
+    'function stop(e){e.stopImmediatePropagation();}' +
+    "window.addEventListener('focus',stop);" +
+    "document.addEventListener('visibilitychange',stop);";
+  const seed = offline
+    ? `localStorage.setItem(${JSON.stringify(key)},${JSON.stringify(JSON.stringify({ w: 'preview', q: offline }))});` +
+      "Object.defineProperty(navigator,'onLine',{get:function(){return false}});"
+    : `localStorage.removeItem(${JSON.stringify(key)});`;
+  return page
+    .replace(
+      /src="\/host\/events\/[0-9]+\/checkin\/photo\/([0-9]+)"/g,
+      (_match, memberId: string) => `src="${drawnPhoto(memberId)}"`,
+    )
+    .replace(
+      HEAD,
+      (head) =>
+        `${head}<script>(function(){${still}try{${seed}}catch(e){}})();</script>`,
+    );
+}
 
 const calendar = (q: Query): Promise<string> =>
   routePage(`/calendar${q.view === 'list' ? '?view=list' : ''}`, {});
@@ -274,6 +328,7 @@ back.addEventListener('click',function(){history.back();});
 if(history.length<2){back.hidden=true;}})();`;
 
 const PAGES: Record<string, (q: Query) => string | Promise<string>> = {
+  checkin,
   home,
   member,
   shell,

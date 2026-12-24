@@ -164,10 +164,10 @@ volunteer and leadership (Hai). Plain text, 1,000 characters, no edit or delete.
   Leadership sees every answer, newest first, with who said it, which event and when,
   under "What their co-hosts said".
 - Feedback is deleted 12 months after its event: the answer, both notes, who was asked
-  and which event (Hai, 2026-12-23). For someone who was answered about, only their Meetup
-  member id and "the feedback step is done" are kept, with no date, so their steps do not
-  go back. For someone who was asked about and never answered, nothing is kept; step 3
-  then goes by their hosting record.
+  and which event (Hai, 2026-12-23). Only a Meetup member id and one fact are kept, with
+  no date, so nobody's steps go back: "the feedback step is done" for someone who was
+  answered about, or "has co-hosted" for someone who co-hosted and nobody answered about
+  (board N57). If it cannot be read who co-hosted, nothing is deleted that day.
 - Approving a New host in Discord first shows that leader a private warning
   (Hai, 2026-12-23).
 - With no feedback yet, it says so and offers "Ask for feedback", which messages the

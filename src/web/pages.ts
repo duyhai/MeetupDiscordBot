@@ -48,6 +48,8 @@ export interface PageUser {
    * page checks the role live for itself.
    */
   newHostsNav?: boolean;
+  /** The same for ban-watch and the New members nav item. */
+  newMembersNav?: boolean;
 }
 
 /**
@@ -447,12 +449,30 @@ padding-left:calc(44px + var(--s3))}
 .ban-record{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--s1) var(--s3);margin:0 0 var(--s2)}
 .ban-record dt{color:var(--muted);font-size:var(--t-sm);padding-top:2px}
 .ban-record dd{margin:0;overflow-wrap:anywhere}
+/* A ban's other accounts and names: tags that wrap, each its own box so a long name breaks inside it. A tag's
+   Remove is a details: the question opens inside the tag, on its own line. */
+.ban-tags{display:flex;flex-direction:column;align-items:flex-start;gap:var(--s1);margin:0 0 var(--s2);padding:0;list-style:none;
+font-size:var(--t-sm)}
+.ban-who .ban-tags{margin:var(--s1) 0 0}
+.ban-tag{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--s2);box-sizing:border-box;max-width:100%;min-width:0;
+padding:2px var(--s2);border-radius:var(--radius-ctl);color:var(--muted);background:var(--raised);font-weight:600;
+line-height:1.4;overflow-wrap:anywhere}
+.ban-tag>span{min-width:0}
+.ban-tag-remove{margin:0}
+.ban-tag-remove>summary{padding:4px;color:var(--attn);cursor:pointer;list-style:none}
+.ban-tag-remove>summary::-webkit-details-marker{display:none}
+.ban-tag-remove>summary:hover{text-decoration:underline}
+.ban-tag-remove[open]{flex:1 0 100%}
+.ban-tag-remove p{margin:0 0 var(--s2);font-weight:400}
+.ban-tag-remove form{margin:0 0 var(--s2)}
+@media (max-width:767px),(pointer:coarse){.ban-tag-remove>summary{display:flex;align-items:center;min-height:44px;padding:0}}
 .ui-dialog-body>.note{margin-top:0}
 .ui-dialog form.ban-add{margin:0 0 var(--s4)}
-.ui-dialog form.ban-add label.field input{max-width:none}
+.ui-dialog form.ban-add label.field input,.ui-dialog form.ban-add label.field select{max-width:none}
+form.ban-add label.check{display:flex;gap:var(--s2);align-items:center;min-height:44px;margin:0 0 var(--s2)}
+form.ban-add label.check input{flex:none}
 @media (min-width:720px){.ban-manage{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:0 var(--s5)}
-.ban-manage>.ban-sec:nth-child(2){margin-top:0;padding-top:0;border-top:0}
-.ban-manage>.ban-sec.full{grid-column:1 / -1}}
+.ban-manage>.ban-sec:nth-child(2){margin-top:0;padding-top:0;border-top:0}}
 /* The Banned page's Reference view (Leadership): big photo cards, two across in a narrow window, four on a computer. */
 .banref-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s3);margin:0 0 var(--s2)}
 .banref-head h2{margin:0}
@@ -472,11 +492,34 @@ background:var(--surface);border-bottom:2px dashed var(--field);line-height:1.1}
 .banref-nophoto small{font-size:.8rem;font-weight:600}
 .banref-body{display:grid;gap:var(--s1);min-width:0;padding:var(--s2)}
 .banref-name{font-weight:700;line-height:1.25;overflow-wrap:anywhere}
+.banref-aka,.banref-accounts{color:var(--muted);font-size:var(--t-sm);overflow-wrap:anywhere}
+.banref-aka ul{margin:0;padding:0;list-style:none;color:var(--fg)}
 .banref-meta{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);color:var(--muted);font-size:var(--t-sm)}
 @media (max-width:520px){.banref-count{flex:1 0 100%}}
 @media (min-width:640px){.banref-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s3)}
 .banref-body{padding:var(--s2) var(--s3) var(--s3)}}
 @media (min-width:1024px){.banref-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+/* New members (Leadership): people to check beside the ban, then everyone else as a list. */
+.nm-list{list-style:none;margin:0;padding:0}
+.nm-list li{display:flex;align-items:center;gap:var(--s3);padding:var(--s2) 0;border-top:1px solid var(--line)}
+.nm-list li>div{flex:1;min-width:0}.nm-list b,.nm-list small{display:block;overflow-wrap:anywhere}
+.nm-list small,.nm-pair small{color:var(--muted);font-size:var(--t-sm)}
+.banref-head h1{margin:0}
+.nm-list a,.nm-pair a{display:inline-flex;align-items:center;min-height:var(--tap)}
+.nm-face{display:flex;align-items:center;justify-content:center;flex:none;width:56px;height:56px;object-fit:cover;
+border-radius:var(--radius-ctl);background:var(--raised);color:var(--muted);font-size:.75rem;line-height:1.3;text-align:center}
+img.nm-face{position:relative}
+/* Only a picture that did not load draws this, over the browser's broken-picture sign. */
+img.nm-face::after{content:"No photo";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+background:var(--raised);color:var(--muted)}
+.nm-checks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s3);margin:0 0 var(--s4);padding:0;list-style:none}
+.nm-checks>li{border:1px solid var(--line);border-radius:var(--radius);padding:var(--s3)}
+.nm-checks p{margin:var(--s2) 0 0}
+.nm-pair{display:grid;grid-template-columns:1fr 1fr;gap:var(--s3);margin-top:var(--s2)}
+.nm-pair>div{min-width:0}.nm-pair small,.nm-pair b{display:block;overflow-wrap:anywhere}
+.nm-pair .nm-face{width:100%;max-width:140px;height:auto;aspect-ratio:1;margin-bottom:var(--s2);font-size:var(--t-sm)}
+@media (max-width:899.98px){.nm-checks{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:640px){.nm-checks{grid-template-columns:minmax(0,1fr)}.nm-list a{font-size:var(--t-sm)}}
 table.bans td.ban-date{white-space:nowrap;overflow-wrap:normal}
 table.bans td.ban-fixed{overflow-wrap:normal}
 /* Suspension records: short columns never break mid-word; text columns get room to wrap by words. */
@@ -504,7 +547,7 @@ browser shrink Actions below its 24rem.) Below 640px the rows are stacked and no
 @media (min-width:1024px){td.type,td .when{white-space:nowrap}
 table.stack td .when{display:block}}
 form.ban-add label.field{margin:0 0 var(--s3)}
-form.ban-add label.field input{display:block;width:100%;max-width:24rem;margin-top:var(--s1)}
+form.ban-add label.field input,form.ban-add label.field select{display:block;width:100%;max-width:24rem;margin-top:var(--s1)}
 code{overflow-wrap:anywhere}
 [hidden]{display:none!important}
 img.thumb{display:block;width:64px;max-width:100%;height:auto;aspect-ratio:1;object-fit:cover;border-radius:8px;
@@ -544,21 +587,17 @@ table.award-board th:last-child,table.award-board td:last-child{white-space:nowr
 table.leaderboard tr.phone-only,p.table-toggle.phone-only{display:none}
 table.leaderboard tr.you-row,table.leaderboard tr.you-row td{background:var(--accent-soft)}
 table.leaderboard .c-more,details.all-hosts.phone-only{display:none}
-/* Leaderboard marks. A medal is a small disc with its letter, so colour is never the only clue, then how many; a best
-   streak is a small picture and a number. The medal colours are the same in light and dark: each disc carries its own
-   dark letter. */
+/* Leaderboard marks: a small drawing (ui/marks.ts, one sprite per page) and a number. The drawings carry their own
+   colours, the same in light and dark, and a medal its place, so colour is never the only clue. */
 .marks{display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);font-size:var(--t-sm);
   font-variant-numeric:tabular-nums;vertical-align:middle}
-.marks>b{display:inline-flex;align-items:center;gap:2px;font-weight:600;white-space:nowrap}
-/* The disc and its letter are drawn here, not in the page: a board has hundreds of them. */
-.marks>b::before{box-sizing:border-box;display:inline-grid;place-items:center;width:15px;height:15px;border:1.5px solid;border-radius:50%;
-  font-size:.5625rem;font-weight:800;line-height:1}
-.marks>b.g::before{content:"G";background:#f2c230;border-color:#a87b00;color:#3d2c00}
-.marks>b.s::before{content:"S";background:#cfd4da;border-color:#6d7681;color:#1f2933}
-.marks>b.b::before{content:"B";background:#d99a6c;border-color:#8a4f24;color:#3a1a05}
-.marks>i{display:inline-flex;align-items:center;gap:1px;color:var(--muted);font-style:normal;font-weight:600;white-space:nowrap}
-/* Each is a reference to the page's one sprite (marksLegend). */
-.marks>i svg{flex:none;width:14px;height:14px}
+/* The gap keeps the place drawn on a medal clear of the count beside it. */
+.marks>b,.marks>i{display:inline-flex;align-items:center;gap:3px;font-weight:600;white-space:nowrap}
+.marks>i{color:var(--muted);font-style:normal}
+/* 18px here and 20px below at the normal text size: in rem, so the marks grow with the words. */
+.marks svg{flex:none;width:1.125rem;height:1.125rem}
+/* One on its own in a line of text: it never makes the line taller. */
+svg.mark{width:1.25rem;height:1.25rem;margin:-.1875rem 0;vertical-align:middle;position:relative;top:-.0625rem}
 .marks-sprite{position:absolute;width:0;height:0}
 /* Leaderboard rows, two lines each. A computer: the name with the medals under it, the streaks running now with the
    best ever under them in words, and the count at the end. These cells are only a phone's: what its opened row says,
@@ -574,7 +613,7 @@ table.leaderboard td.c-host .l2{display:flex;margin-top:3px}
 table.leaderboard td.c-host .l2>i{display:none}
 /* The flame and the gem stay side by side: a long name takes the wrap, never the pair. */
 table.leaderboard td.c-st .marks{flex-wrap:nowrap}
-table.leaderboard td.c-st .marks>i{gap:3px;color:var(--fg)}
+table.leaderboard td.c-st .marks>i{color:var(--fg)}
 table.leaderboard td.c-st .best{display:block;margin-top:3px;font-size:var(--t-sm);color:var(--muted)}
 table.leaderboard td.c-st .none{font-size:var(--t-sm);color:var(--muted)}}
 /* A tablet: the columns keep set widths, so a long name wraps inside its own cell and never squeezes the streaks
@@ -630,7 +669,8 @@ border-radius:var(--radius-ctl);padding:var(--s3) var(--s4);margin:0 0 var(--s3)
 border-left-color:var(--attn)}
 .note.info{color:var(--accent-ink);background:var(--accent-soft);border-color:var(--accent-soft);
 border-left-color:var(--accent)}
-.note a{color:inherit}
+/* A plain link takes the note's ink; one drawn as a button keeps its own. :where() adds no weight to the rule. */
+.note a:where(:not(.button)){color:inherit}
 @keyframes note-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
 textarea.copy{min-height:240px;font-family:var(--mono);font-size:var(--t-sm);line-height:1.5;background:var(--raised)}
 svg.chart{max-width:100%;height:auto}
@@ -717,6 +757,30 @@ box-shadow:0 12px 40px rgb(0 0 0 / .35);overflow:auto;overscroll-behavior:contai
 .ui-dialog-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--s2);margin-top:var(--s4)}
 .ui-dialog button.danger.strong,.ui-dialog button.danger.strong:hover{color:var(--attn-ink);background:var(--attn-soft);
 border-color:var(--attn)}
+/* Staff lists. Host requests: one drop-down and its button on one line at every width (form.filters stacks them on a
+   phone), then the counts it hides. */
+main form.filters.pick{flex-wrap:nowrap;margin:0 0 var(--s3)}
+form.filters.pick label{flex:0 1 260px;min-width:0}
+form.filters.pick select,form.filters.pick input{width:100%;min-width:0}
+form.filters.pick button{flex:none;width:auto}
+.also-open{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--s4)}
+.also-open a{display:inline-flex;align-items:center;gap:var(--s1);min-height:var(--tap)}
+.how-it-works>.ui-collapsible{margin-bottom:0}
+/* Top hosts: rows of box tabs, each with its name in front (above it on a phone, where a row of short ones must fit). */
+.tab-rows{display:grid;gap:var(--s2);margin:var(--s3) 0 var(--s4)}
+.tab-row{display:grid;gap:2px}
+.tab-row>span{font-size:var(--t-sm);font-weight:600;color:var(--muted)}
+.tab-row>nav.pager{margin:0}
+.tab-row>nav.pager.choices a,.tab-row>nav.pager.choices strong{padding:0 9px}
+table+.how-it-works{margin-top:var(--s4)}
+@media (min-width:640px){.tab-row{grid-template-columns:5rem minmax(0,1fr);gap:0;align-items:center}
+.tab-row>nav.pager.choices a,.tab-row>nav.pager.choices strong{padding:0 var(--s3)}}
+/* Hall of Fame, one month: the copy buttons (no use without scripts), what was copied, and both texts in one fold. */
+@media (scripting:none){.copy-post{display:none}}
+.copy-said{margin:0;font-weight:600}
+.copy-said:not(:empty){margin:0 0 var(--s3)}
+.post-texts label{display:block;font-weight:600}
+.post-texts textarea+label{margin-top:var(--s4)}
 /* UI kit: collapsible. A details section: the summary is the heading line, with a chevron and a muted note. */
 details.ui-collapsible{border:1px solid var(--line);border-radius:var(--radius-ctl);margin:0 0 var(--s3)}
 details.ui-collapsible>summary{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s3);min-height:var(--tap);
@@ -928,6 +992,19 @@ label.fb-pick small{color:var(--muted);font-size:var(--t-sm)}
 .nh-person .fb-box{margin:var(--s2) 0 0}
 .nh-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--s1) var(--s3)}
 .nh-head strong,.nh-head .muted{display:block}
+.rq{padding:var(--s1) 0 var(--s3);border-top:1px solid var(--line)}.rq h2{margin:0;font-size:inherit;overflow-wrap:anywhere}
+.rq h2 a,.rq p>a{display:inline-flex;align-items:center;min-height:var(--tap)}
+.rq p{margin:var(--s1) 0;overflow-wrap:anywhere}
+.rq-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:var(--s1) var(--s3)}
+.rq .ui-collapsible{margin:var(--s2) 0 0}
+.step-counts{list-style:none;margin:var(--s3) 0;padding:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:var(--s2)}
+.step-counts li{background:var(--raised);border-radius:var(--radius-ctl);padding:var(--s2) var(--s3)}
+.step-counts b{display:block;font-size:var(--t-xl);line-height:1.2}.step-counts strong{display:block;font-size:var(--t-sm)}
+.step-counts span{font-size:var(--t-sm);color:var(--muted)}
+@media (max-width:640px){.step-counts{grid-template-columns:1fr;gap:var(--s1)}
+.step-counts li{display:grid;grid-template-columns:minmax(2.4rem,auto) 1fr;
+align-items:center;column-gap:var(--s2);padding:var(--s1) var(--s3)}
+.step-counts b{grid-row:1/3;font-size:1.25rem}}
 .needs-row .needs-dot{flex:none;width:.6rem;height:.6rem;border-radius:50%;background:var(--accent)}
 .new-host p,.new-host ul{margin:0}.new-host ul{padding-left:1.2rem}.new-host-with{display:block}
 ol.path-steps{padding-left:1.5rem}
@@ -1089,12 +1166,12 @@ background:var(--attn)}
 .evlist{list-style:none;margin:0 0 var(--s3);padding:0}
 .ev{display:flex;gap:var(--s3);padding:var(--s4) 0;border-top:1px solid var(--line)}
 .ev:first-child{border-top:0;padding-top:0}
-.ev-date{flex:none;width:4.75rem;align-self:flex-start;display:grid;text-align:center;border:1px solid var(--line);
-border-radius:var(--radius-ctl);overflow:hidden;background:var(--surface)}
-.ev-date .mo{background:var(--raised);color:var(--muted);font-size:var(--t-sm);font-weight:700;letter-spacing:.1em;
-text-transform:uppercase;padding:2px 0}
-.ev-date .d{font-size:1.625rem;font-weight:700;line-height:1.25}
-.ev-date .t{display:grid;color:var(--muted);font-size:.75rem;line-height:1.3;padding:0 2px 4px;white-space:nowrap}
+/* The event's picture, a .tile-photo (pattern, crop and broken picture are its rules): beside the text, and across the
+   card on a phone. The box has its shape whatever loads, so nothing moves. */
+.ev .ev-cover{flex:none;width:176px;height:99px;border:1px solid var(--line);border-radius:var(--radius-ctl);
+overflow:hidden;padding:0 var(--s2);color:var(--muted);font-size:.75rem;text-align:center}
+.ev img.ev-cover{padding:0}
+.ev-when{margin:0 0 2px;color:var(--muted);font-size:var(--t-sm);font-weight:600}
 .ev-main{flex:1;min-width:0}
 .ev-main h3{margin:0 0 var(--s1);font-size:var(--t-lg)}
 .ev-tags{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);margin:0 0 var(--s2)}
@@ -1108,8 +1185,8 @@ border-radius:var(--radius-pill);background:var(--surface);color:var(--fg);text-
 .wrapped-strip{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:var(--s1) var(--s3);
 margin:0 0 var(--s4);padding:var(--s3) var(--s4);border-radius:var(--radius);
 background:linear-gradient(90deg,var(--accent-soft),var(--raised))}
-@media (max-width:639.98px){.ev-date{width:4rem}.ev-date .d{font-size:1.375rem}
-.ev-date .t{padding:0 0 4px;font-size:.6875rem}
+@media (max-width:639.98px){.ev{flex-direction:column}
+.ev .ev-cover{width:100%;height:auto;aspect-ratio:16/9}
 .card.needs li>.button{flex:1 0 100%;justify-content:center}}
 .request-comments{margin:var(--s5) 0 var(--s4)}
 .request-actions{margin:var(--s5) 0 var(--s4);padding-top:var(--s4);border-top:1px solid var(--line)}
@@ -1331,8 +1408,10 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
 .lb-js table.leaderboard:not(.award-board) td.c-host .l1{display:flex;align-items:center;gap:var(--s2);min-width:0}
 /* With the line to itself a name is never cut: a very long one wraps. */
 .lb-js table.leaderboard:not(.award-board) td.c-host .l1 .who bdi{overflow:visible;white-space:normal;overflow-wrap:break-word}
-.lb-js table.leaderboard:not(.award-board) td.c-host .l2{display:flex;justify-self:start;gap:var(--s1) var(--s2);font-size:.75rem}
-.lb-js table.leaderboard:not(.award-board) td.c-host .l2>b::before{width:13px;height:13px;font-size:.5rem}
+.lb-js table.leaderboard:not(.award-board) td.c-host .l2{display:flex;justify-self:start;gap:var(--s1) 6px;font-size:.75rem}
+/* Closer together, so five marks fit on one line: the drawings have some room of their own at the sides. */
+.lb-js table.leaderboard:not(.award-board) td.c-host .l2>*{gap:2px}
+@media (max-width:414.98px){.lb-js table.leaderboard:not(.award-board) td.c-host .l2{column-gap:var(--s1)}}
 /* The opened row says the marks in words: the line of them goes. On paper every row is opened, so it goes there too. */
 .lb-js table.leaderboard:not(.award-board) tr.open td.c-host .l2{display:none}
 /* A host with no medal in an awarded month: no bare "Medal:" line. */
@@ -1354,6 +1433,41 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
 .lb-js table.leaderboard:not(.award-board) td.c-detail::before{margin-right:.5em}
 .lb-js table.leaderboard:not(.award-board) td.c-host .l2{display:none}
 .lb-js table.leaderboard:not(.award-board) td.c-detail:empty,.lb-js table.leaderboard:not(.award-board) td.c-more{display:none}}}
+/* Staff clean-ups. Features: one short row each, Edit at the end (its form is in a pop-up, formModal in ui/modal). */
+.ft-list{margin:var(--s4) 0;padding:0;list-style:none;overflow-wrap:anywhere;border-top:1px solid var(--line)}
+.ft-list>li{display:grid;grid-template-columns:minmax(0,1fr) 17rem auto;gap:var(--s1) var(--s4);align-items:center;
+padding:10px 0;border-bottom:1px solid var(--line)}
+.ft-what h2{margin:0;font-size:1rem;line-height:1.5}
+.ft-what p{margin:0}
+.ft-what>.muted,.ft-now>.muted{font-size:var(--t-sm);line-height:1.4}
+.ft-what>.note{margin-top:var(--s1)}
+.ft-now{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);min-width:0}
+@media (max-width:639.98px){.ft-list>li{grid-template-columns:minmax(0,1fr) auto}
+.ft-what{grid-column:1 / -1}}
+/* Without JavaScript the form opens in place: the whole row's width, not the button's column. */
+.ft-list>li:has(>details.ui-modal[open])>details.ui-modal{grid-column:1 / -1}
+/* Identity changes: the member first, the change as one sentence. On a phone each row is four short lines, no labels. */
+.idc-name{font-weight:700}
+/* A long name wraps in its own column; the date and the link keep their line. */
+@media (min-width:640px){table.changes :is(th,td):nth-child(n+3){white-space:nowrap}}
+.idc-sub{display:block;color:var(--muted);font-size:var(--t-sm)}
+.idc-pics{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);margin-top:var(--s1)}
+@media (max-width:639.98px){table.stack.changes tr{display:grid;grid-template-columns:minmax(0,1fr) auto;
+gap:2px var(--s3);margin:0;padding:var(--s3) 0;background:none;border:0;border-bottom:1px solid var(--line);
+border-radius:0}
+table.stack.changes td{display:block;padding:0}
+table.stack.changes td::before{content:none}
+table.stack.changes td:nth-child(-n+2){grid-column:1 / -1}
+table.stack.changes td:nth-child(n+3){color:var(--muted);font-size:var(--t-sm)}
+.idc-sub{display:inline;margin-left:var(--s1)}}
+/* On paper nothing can be opened: these pages' folds show what is in them. */
+@media print{.paper-open>details.ui-collapsible::details-content,
+.paper-open>.ret-part>details.ui-collapsible::details-content{display:block;content-visibility:visible}}
+/* Retention: the explanations are folded under each part. */
+.ret-part{margin-bottom:var(--s5)}
+.ret-part>figure{margin-bottom:var(--s2)}
+.ret-part>.ui-collapsible{margin:var(--s3) 0 0}
+.ret-period{margin-bottom:0}
 /* Event fees: the set-fee page, the text to paste, and Home's fee line. */
 .crumb{font-size:var(--t-sm);color:var(--muted);margin:0 0 var(--s2)}
 .crumb a{color:var(--muted)}
@@ -1459,6 +1573,104 @@ transform:translateY(-2px) rotate(45deg)}
 ::view-transition-old(root),::view-transition-new(root){animation-duration:.16s}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;
 transition:none!important}button:active,.button:active{transform:none}}
+/* Host check-in (src/web/host/checkinPage.ts). Existing tokens only. */
+.ci-event{margin:0 0 var(--s3)}
+.ci-event strong{display:block;font-size:var(--t-lg)}
+.ci-status{display:flex;justify-content:space-between;align-items:center;gap:var(--s3);margin:0 0 var(--s2);
+font-size:var(--t-sm);color:var(--muted)}
+.ci-status b{color:var(--fg)}
+.ci-saved{display:inline-flex;align-items:center;gap:var(--s1);color:var(--ok-ink);font-weight:600}
+.ci-saved svg{width:14px;height:14px}
+.ci-unsaved,.ci-wait{color:var(--attn-ink);font-weight:600}
+.ci-wait{grid-column:1/-1;font-size:var(--t-sm)}
+progress.ci-bar{display:block;width:100%;height:8px;margin:0 0 var(--s3);border:0;border-radius:var(--radius-pill);
+overflow:hidden;appearance:none;-webkit-appearance:none;background:var(--raised);color:var(--btn);accent-color:var(--btn)}
+progress.ci-bar::-webkit-progress-bar{background:var(--raised)}
+progress.ci-bar::-webkit-progress-value{background:var(--btn);border-radius:var(--radius-pill)}
+progress.ci-bar::-moz-progress-bar{background:var(--btn);border-radius:var(--radius-pill)}
+.ci-note-box>p{margin:0 0 var(--s2)}
+.ci-note-box>:last-child{margin-bottom:0}
+.ci-note-box form{margin:0}
+.ci-note-box label.field{font-size:var(--t-sm);margin:0 0 var(--s2)}
+.ci-note-box label.field input{display:block;width:100%;box-sizing:border-box;margin-top:var(--s1)}
+h2.ci-h{font-size:var(--t-lg);margin:0 0 var(--s1)}
+p.ci-help{margin:0 0 var(--s2);color:var(--muted);font-size:var(--t-sm)}
+.ci-small{font-size:var(--t-sm)}
+.ci-target{display:block;height:0;scroll-margin-top:var(--s6)}
+ul.ci-list{list-style:none;margin:0;padding:0}
+ul.ci-list>li{position:relative;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:var(--s2) var(--s3);
+align-items:center;padding:var(--s3) 0;border-top:1px solid var(--line)}
+ul.ci-list>li:first-child{border-top:0}
+ul.ci-list>li:last-child{padding-bottom:0}
+ul.ci-list>li.todo{box-shadow:inset 4px 0 0 var(--accent);padding-left:var(--s3)}
+ul.ci-list>li>.ci-target,.ci-card>.ci-target{position:absolute;top:0}
+.ci-av{width:48px;height:48px;border-radius:50%;display:block;flex:none;object-fit:cover;background:var(--raised)}
+span.ci-av{display:grid;place-items:center;font-weight:700;color:var(--muted);border:1px solid var(--line);
+box-sizing:border-box}
+.ci-who{min-width:0;display:grid;gap:2px}
+.ci-name{font-weight:600;overflow-wrap:anywhere}
+.ci-name.big{font-size:var(--t-lg)}
+.ci-tags{display:flex;flex-wrap:wrap;gap:var(--s1)}
+.ci-tags:empty{display:none}
+.ci-full{grid-column:1/-1}
+p.ci-after{margin:0;font-size:var(--t-sm);color:var(--muted)}
+div.ci-after{display:grid;gap:var(--s2);font-size:var(--t-sm);color:var(--muted)}
+div.ci-after p,div.ci-after form{margin:0}
+div.ci-after button{min-height:var(--tap)}
+a.ci-link,button.ci-link{display:inline-flex;align-items:center;min-height:var(--tap);padding:0 var(--s2);
+color:var(--accent);background:transparent;border:0;font-weight:600;text-decoration:underline}
+button.ci-link:hover{color:var(--accent-ink);background:transparent}
+:root[data-palette] button.ci-link,:root[data-palette] button.ci-link:active{border:0;box-shadow:none;transform:none;
+border-radius:var(--radius-ctl)}
+form.ci-acts{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) 104px;gap:var(--s2) var(--s4);margin:0}
+form.ci-acts.solo{grid-template-columns:minmax(0,1fr)}
+form.ci-acts button{min-height:52px}
+button.ci-ns{font-size:var(--t-sm);color:var(--attn-ink);background:transparent;border:1px solid var(--line)}
+button.ci-ns:hover{color:var(--attn-ink);background:var(--attn-soft);border-color:var(--attn)}
+form.ci-acts button[aria-pressed="true"]{box-shadow:inset 0 0 0 3px var(--focus)}
+.ci-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:var(--s3);
+margin:var(--s2) 0 0;align-items:start}
+.ci-card{position:relative;display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--s2) var(--s3);
+align-items:center;background:var(--raised);border:1px solid var(--line);border-radius:var(--radius);padding:var(--s3)}
+.ci-card.done{background:transparent}
+.ci-card.done>a.ci-link{grid-column:2;justify-self:start;padding-left:0}
+@media (min-width:480px){.ci-card.done{grid-template-columns:auto minmax(0,1fr) auto}
+.ci-card.done>a.ci-link{grid-column:auto;justify-self:auto;padding-left:var(--s2)}}
+.ci-photo{width:96px;height:96px;border-radius:var(--radius-ctl);display:block;object-fit:cover;background:var(--surface)}
+span.ci-photo{box-sizing:border-box;display:grid;place-items:center;text-align:center;padding:var(--s1);
+font-size:var(--t-sm);font-weight:600;color:var(--muted);border:2px dashed var(--field)}
+form.ci-photo-acts{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:var(--s2);margin:0}
+form.ci-photo-acts button{min-height:56px}
+form.ci-photo-acts .ci-last{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;gap:var(--s3)}
+form.ci-photo-acts .ci-last button{min-height:var(--tap);min-width:104px;margin-left:auto}
+.ci-card>form.ci-pass{grid-column:1/-1;margin:0;text-align:center}
+.ci-extra{margin:var(--s4) 0 0}
+.ci-extra form{margin:0}
+.ci-extra p{margin:var(--s2) 0 0}
+button.ci-quiet{display:flex;width:100%;box-sizing:border-box;min-height:56px;color:var(--fg);background:transparent;
+border:1px dashed var(--field);font-weight:600}
+button.ci-quiet:hover{color:var(--fg);background:var(--sel);border-color:var(--field)}
+.ci-finish{display:grid;gap:var(--s2)}
+.ci-finish p{margin:0}
+.ci-finish form{margin:0}
+.ci-finish button,.ci-finish .button{display:flex;width:100%;box-sizing:border-box;min-height:56px}
+ul.ci-names{margin:0;padding-left:1.2rem}
+ul.ci-names a{font-weight:600;overflow-wrap:anywhere}
+.ci-sum{display:flex;flex-wrap:wrap;gap:var(--s2);margin:0 0 var(--s2)}
+.ci-sum .badge{font-size:var(--t-base);padding:var(--s1) var(--s3)}
+.ci-confirm{display:flex;align-items:center;justify-content:space-between;gap:var(--s3);
+padding:var(--s2) var(--s2) var(--s2) var(--s3);background:var(--ok-soft);color:var(--ok-ink);
+border-radius:var(--radius-ctl);font-weight:600}
+.ci-confirm>span{min-width:0;overflow-wrap:anywhere}
+.ci-confirm form{margin:0;flex:none}
+.ci-confirm button{min-height:var(--tap)}
+@media (min-width:700px){ul.ci-list>li>form.ci-acts{grid-column:auto;grid-template-columns:132px 96px;gap:var(--s3)}
+ul.ci-list>li>form.ci-acts.solo{grid-template-columns:132px}
+ul.ci-list>li>form.ci-acts .ci-wait{text-align:right}}
+@media (min-width:900px){ul.ci-cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:var(--s6)}
+ul.ci-cols>li:nth-child(2){border-top:0}}
+@media (max-width:359.98px){form.ci-acts{grid-template-columns:minmax(0,1fr) 88px;gap:var(--s2)}
+.ci-photo{width:72px;height:72px}form.ci-photo-acts{grid-template-columns:1fr}}
 `;
 
 /** Every page the nav names. */
@@ -1468,8 +1680,10 @@ export type NavKey =
   | 'noShowHistory'
   | 'suspensions'
   | 'bans'
+  | 'newMembers'
   | 'hostRequests'
   | 'newHosts'
+  | 'cohosting'
   | 'hostPromotion'
   | 'hallOfFame'
   | 'eventChanges'
@@ -1528,6 +1742,11 @@ const NAV: readonly (
       ),
       page('bans', dashboardPath(DASHBOARD_PATHS.bans), 'Banned'),
       page(
+        'newMembers',
+        dashboardPath(DASHBOARD_PATHS.newMembers),
+        'New members',
+      ),
+      page(
         'identity',
         dashboardPath(DASHBOARD_PATHS.identity),
         'Identity changes',
@@ -1545,6 +1764,7 @@ const NAV: readonly (
         'Requests',
       ),
       page('newHosts', dashboardPath(DASHBOARD_PATHS.newHosts), 'New hosts'),
+      page('cohosting', dashboardPath(DASHBOARD_PATHS.cohosting), 'Co-hosting'),
       page(
         'hostPromotion',
         dashboardPath(DASHBOARD_PATHS.hostPromotion),
@@ -1625,9 +1845,12 @@ export const PAGE_PREVIEWS_LABEL = 'Page previews (Storybook)';
  */
 function navEntries(user: PageUser): BarEntry<NavKey>[] {
   const leader = user.staffRoles?.includes('leadership') === true;
-  // New hosts is for leadership, and only while its feature is on.
+  // New hosts, Co-hosting and New members are for leadership, and only while
+  // their feature is on.
   const shown = (p: NavPage) =>
-    p.key !== 'newHosts' || (user.newHostsNav === true && leader);
+    ((p.key !== 'newHosts' && p.key !== 'cohosting') ||
+      (user.newHostsNav === true && leader)) &&
+    (p.key !== 'newMembers' || (user.newMembersNav === true && leader));
   const link = (p: NavPage) => ({
     key: p.key,
     href: localUrl(p.path),

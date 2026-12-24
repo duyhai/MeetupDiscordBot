@@ -287,6 +287,19 @@ records the rest of the file.
   browser history or the router's logs. With scripts off there is no box and
   the page is the full list. For a Moderator the choice is absent and the
   address shows the Active list, like any unknown `show` value.
+- **Other accounts and names.** An active ban can hold more Meetup ids (or
+  profile links), Discord ids and names for the same person. They show as
+  tags on the row, in the Manage pop-up and, for the names, on the Reference
+  card, where the filter finds them too. The 1.5 Leadership Team adds and
+  removes them; Moderators only read them. An account that is a staff
+  member's, or already on another ban, is not added until the person ticks
+  that they checked it, and the other ban is never changed. Adding a ban for
+  an account that another ban already lists records it and says so (a CSV
+  import does not). Removing an entry deletes it: what it was cannot be looked
+  up afterwards. Nothing but the ban watch reads them: a tag does not block a
+  suspension or mark a card.
+  Each change posts to the moderation log with the ban number and the kind,
+  never the id or name.
 - **Tables.** `member_bans`, `member_ban_identities`, `member_ban_hits` and
   `member_ban_watch_state` are created on first use under the dashboard schema
   lock, whatever the `ban-watch` flag. No migration step is needed on deploy:
@@ -331,9 +344,8 @@ records the rest of the file.
   Percent and On all behave the same.
   - *What a ban is known by.* Besides its Meetup member id and name, a ban
     can hold other Meetup ids, Discord ids and other names
-    (`member_ban_identities`, at most 20 per ban). There is no form for these
-    yet: until the Bans page gets one they can only be added through
-    `PostgresBanRepository.addIdentity`. With none added, the watch still
+    (`member_ban_identities`, at most 20 per ban), added on the Banned page
+    (see "Other accounts and names" above). With none added, the watch still
     compares each ban's own Meetup id and name. Extra identities belong to
     the ban row: lifting a ban and banning the same member again makes a new
     row, and the old row's extra identities are not carried over. Add them
@@ -455,9 +467,88 @@ records the rest of the file.
     a second time when an id was added to the ban, the alert for that id could
     not be posted, and the id was taken off again.
   - *Places are a fixed list.* `member_ban_hits.source` only accepts roster,
-    rsvp, pending, verify, link and server-join (a table check). Adding a
-    place later needs that check changed in the database, not just the code.
+    rsvp, pending, verify, link, server-join and picture (a table check).
+    The deploy step widens the check of an older table by itself when the
+    code's list has grown (`pictureHashSchema.ts`).
+  - *New members.* `/dashboard/members/new`, for the 1.5 Leadership Team
+    only and only while the flag is not Off: everyone the daily sweep saw in
+    the Meetup group for the first time in the last 30 days. Anyone whose
+    name (now, or when first seen) or Meetup account matches an active ban
+    comes first, beside that ban, with what matched. It is the same comparison
+    as the alerts, made when the page opens. It only shows: nothing on the
+    page acts on anyone. This list does not compare photos.
+    "First seen" is the day the bot first saw someone, not the day they
+    joined. Pictures are the ones the sweep already stores; their addresses
+    hold a row number, never a Meetup id.
+    The list is `member_new_sightings`, one row per person, written inside
+    the sweep before it stores any baseline; `member_new_sighting_runs` has
+    one row per day the roster was read, so the page can name the days with
+    no check. If the list cannot be written, that day gets no row and the
+    sweep stores no baseline for anyone who has none, so the next run still
+    sees them as new. Both tables are made on first use after the flag leaves
+    Off. Rows over 30 days old are deleted each day, also after the flag is
+    back to Off. This does not touch the name and picture the sweep keeps for
+    every member in `meetup_identity`. More than 200 first sightings in
+    one run is taken for a backfill: nobody is kept or posted that day, and
+    the page says so. After the sweep, at most one post a day in the bot
+    alerts channel, only when someone is new: how many, and a link. Each of
+    the two steps has a 10 s limit and cannot stop the sweep or the digest.
   - *Logs.* The watch logs ban record ids and counts only: no member id, no name, and
     no Meetup request or error body.
+- **Reused picture check (flag `reused-picture`, ships Off).** Asks
+  leadership to compare when a group member's Meetup profile picture looks
+  like the photo on an active ban record, also when it was resized or
+  re-compressed. It compares whole pictures, not people or faces, and it only
+  reports: "looks like the same picture as the photo on ban record N. Please
+  compare them yourself." Its flag is separate from `ban-watch`; any stage
+  other than Off is fully on. While the flag was never set it reads,
+  downloads, decodes and writes nothing, and the image library (`sharp`) is
+  not loaded. Switched back to Off, the next daily run empties the hash
+  tables (they can be made again) and does nothing else; a run under way
+  notices within 25 pictures and does the same.
+  - *When.* Once a day, after the identity digest is posted and marked done,
+    on the roster that sweep fetched (`src/lib/bans/pictures/daily.ts`, called
+    from `digest.ts`). At most 500 new pictures and 4 minutes a run, one at a
+    time; a stored cursor carries on the next day until everyone is covered.
+    The cursor is saved, and the member marked as looked at, before each
+    picture is read, so one that takes the process down is not tried again
+    until it changes.
+    After that only new and changed pictures are downloaded.
+  - *What is downloaded.* Only `https` addresses under `/photos/` on Meetup's
+    photo host, at most 150 KB. Only JPEG, PNG and WebP are decoded, first
+    frame only, at most 4 million pixels, 2 seconds and (JPEG) 100 scans
+    each. Everything that is not image data (text, colour profile, EXIF) is
+    taken out first, because it can unpack to hundreds of MB, and a WebP with
+    more than 50 KB of lossless data is not decoded for the same reason
+    (`src/lib/bans/pictures/cleanPicture.ts`). A broken picture is skipped
+    and counted.
+  - *How two pictures are compared.* First 128 light-to-dark steps, then a
+    12 by 12 brightness grid and an 8 by 8 colour grid; both must agree. A
+    picture with a rotation tag is compared both ways up.
+  - *What it misses.* A copy that was mirrored or edited, often one of 50 px
+    or with as little as 3% cut off each side, and a dark one saved at low
+    quality: in the dark the two must be nearer to each other in colour.
+  - *What can match and is not the same.* Pictures that differ only in small
+    details: two avatars from one avatar maker with another mouth or other
+    eyes, or one logo or badge with another small name under it. Rarely, two
+    very dark and simple ones.
+  - *What is kept.* Those numbers (384 bytes, twice that with a rotation
+    tag), never the picture (`member_ban_picture_hashes`,
+    `member_picture_hashes`, `member_picture_state`, made by the ban schema
+    step). They amount to a very coarse, blurred outline of it. A ban's go
+    when the ban is lifted or its photo changes. A member's go when their
+    stored Meetup record is deleted, and on the next run after they leave the
+    group, change their picture, or no active ban has a photo to compare
+    with. When the way of making them changes, raise `PICTURE_HASH_VERSION`
+    and the next run makes them again.
+  - *What never matches.* Blank, one-colour and nearly plain pictures are not
+    compared.
+  - *Alerts.* The ban watch's own steps: one alert per person and ban record,
+    ever, at most 10 a run, no ping. A post that failed is tried again on the
+    next daily run. Right before each one the ban is checked again: lifted,
+    or with another photo, it is not alerted. Every alert says it may just be
+    a common picture. A ban
+    photo that looks like more than 5 members' is counted in the log and not
+    alerted at all.
 - **Deploys.** Deploys between 18:00 and 19:00 UTC restart the bot during the
   daily identity sweep.

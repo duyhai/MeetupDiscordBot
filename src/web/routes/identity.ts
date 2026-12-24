@@ -3,7 +3,9 @@ import express, { RequestHandler } from 'express';
 
 import {
   IdentityNames,
+  displayNameFor,
   identityNameKey,
+  sanitizeDisplayText,
 } from '../../lib/helpers/identity/names.js';
 import {
   DASHBOARD_PATHS,
@@ -137,8 +139,32 @@ export function isListRow(row: unknown): row is IdentityChangeListItem {
 const thumbPath = (id: string, side: 'old' | 'new') =>
   `${dashboardPath(DASHBOARD_PATHS.identity)}/changes/${id}/thumb/${side}`;
 
-/** The subject: a profile link from an all-digit id, the stored name escaped in <bdi>. */
-function subjectCell(row: IdentityChangeListItem, name: string): SafeHtml {
+const isDrawn = (value: string | null): value is string =>
+  value !== null && sanitizeDisplayText(value) !== '';
+
+const subjectKey = (row: IdentityChangeListItem) =>
+  identityNameKey(row.platform, row.scopeId, row.subjectId);
+
+/**
+ * A name for each member in the list who has none stored: the newest one
+ * their own changes here mention (rows come newest first). Someone with
+ * only picture changes is not in it.
+ */
+function namesFromChanges(rows: IdentityChangeListItem[]): IdentityNames {
+  const found: IdentityNames = new Map();
+  rows
+    .filter((row) => !IMAGE_FIELDS.has(row.field))
+    .forEach((row) => {
+      const name = [row.newValue, row.oldValue].find(isDrawn);
+      if (name !== undefined && !found.has(subjectKey(row))) {
+        found.set(subjectKey(row), name);
+      }
+    });
+  return found;
+}
+
+/** The subject: a profile link from an all-digit id, the name escaped in <bdi>. */
+function subjectName(row: IdentityChangeListItem, name: string): SafeHtml {
   if (row.platform === 'meetup') {
     return memberLink({ id: row.subjectId, name });
   }
@@ -150,7 +176,23 @@ function subjectCell(row: IdentityChangeListItem, name: string): SafeHtml {
     : memberText(name);
 }
 
-function onlyThisMember(row: IdentityChangeListItem): SafeHtml | '' {
+/** Who: the name and the platform; with no name anywhere, how the number ends. */
+function memberCell(
+  row: IdentityChangeListItem,
+  name: string | undefined,
+): SafeHtml {
+  const platform = PLATFORM_LABELS[row.platform];
+  const under =
+    name === undefined && SUBJECT_ID.test(row.subjectId)
+      ? `${platform} number ends ${row.subjectId.slice(-4)}`
+      : platform;
+  return html`<span class="idc-name"
+      >${subjectName(row, name ?? 'Name not known')}</span
+    >
+    <span class="idc-sub">${under}</span>`;
+}
+
+function allTheirChanges(row: IdentityChangeListItem): SafeHtml | '' {
   if (!SUBJECT_ID.test(row.subjectId)) {
     return '';
   }
@@ -158,7 +200,7 @@ function onlyThisMember(row: IdentityChangeListItem): SafeHtml | '' {
     platform: row.platform,
     member: row.subjectId,
   });
-  return html`<br /><a href="${href}">Only this member</a>`;
+  return html`<a href="${href}">All their changes</a>`;
 }
 
 /** One side of an image change: the stored thumbnail, by change id only. */
@@ -182,31 +224,55 @@ function thumb(
   />`;
 }
 
-function valueCell(row: IdentityChangeListItem, side: 'old' | 'new'): SafeHtml {
-  if (IMAGE_FIELDS.has(row.field)) {
-    const image = thumb(row, side);
-    return image === ''
-      ? html`<span class="muted">no image kept</span>`
-      : image;
+/** Read as "changed to"; drawn as an arrow. */
+const ARROW = html`<span aria-hidden="true">→</span
+  ><span class="sr-only">changed to</span>`;
+
+/** A picture change: both pictures, saying which side was not kept. */
+function pictureChange(row: IdentityChangeListItem): SafeHtml {
+  const label = FIELD_LABELS[row.field];
+  const before = thumb(row, 'old');
+  const after = thumb(row, 'new');
+  if (before === '' && after === '') {
+    return html`${label} changed <span class="muted">(no image kept)</span>`;
   }
-  const value = side === 'old' ? row.oldValue : row.newValue;
-  return memberText(value ?? '—');
+  const none = html`<span class="muted">no image kept</span>`;
+  return html`${label}:
+    <span class="idc-pics">${before || none} ${ARROW} ${after || none}</span>`;
+}
+
+/** The change as one sentence, the new value in bold. */
+function whatChanged(row: IdentityChangeListItem): SafeHtml {
+  if (IMAGE_FIELDS.has(row.field)) {
+    return pictureChange(row);
+  }
+  const label = FIELD_LABELS[row.field];
+  const { oldValue, newValue } = row;
+  if (oldValue === null && newValue === null) {
+    return html`${label} changed <span class="muted">(no value kept)</span>`;
+  }
+  if (oldValue === null) {
+    return html`${label} set to <b>${memberText(newValue ?? '')}</b>`;
+  }
+  if (newValue === null) {
+    return html`${label} removed
+      <span class="muted">(was ${memberText(oldValue)})</span>`;
+  }
+  return html`${label}: ${memberText(oldValue)} ${ARROW}
+    <b>${memberText(newValue)}</b>`;
 }
 
 function changeRow(
   row: IdentityChangeListItem,
   names: IdentityNames,
+  fromChanges: IdentityNames,
 ): SafeHtml {
-  const name =
-    names.get(identityNameKey(row.platform, row.scopeId, row.subjectId)) ??
-    row.subjectId;
+  const name = displayNameFor(row, names) ?? fromChanges.get(subjectKey(row));
   return html`<tr>
-    <td data-label="Detected (Pacific)">${pacificDateTime(row.detectedAt)}</td>
-    <td data-label="Platform">${PLATFORM_LABELS[row.platform]}</td>
-    <td data-label="Member">${subjectCell(row, name)}${onlyThisMember(row)}</td>
-    <td data-label="Field">${FIELD_LABELS[row.field]}</td>
-    <td data-label="Before">${valueCell(row, 'old')}</td>
-    <td data-label="After">${valueCell(row, 'new')}</td>
+    <td data-label="Member">${memberCell(row, name)}</td>
+    <td data-label="What changed">${whatChanged(row)}</td>
+    <td data-label="When (Pacific)">${pacificDateTime(row.detectedAt)}</td>
+    <td data-label="More">${allTheirChanges(row)}</td>
   </tr>`;
 }
 
@@ -287,19 +353,18 @@ export function identityChangesTable(
   rows: IdentityChangeListItem[],
   names: IdentityNames,
 ): SafeHtml {
-  return html`<table class="stack">
+  const fromChanges = namesFromChanges(rows);
+  return html`<table class="stack changes">
     <thead>
       <tr>
-        <th>Detected (Pacific)</th>
-        <th>Platform</th>
         <th>Member</th>
-        <th>Field</th>
-        <th>Before</th>
-        <th>After</th>
+        <th>What changed</th>
+        <th>When (Pacific)</th>
+        <th><span class="sr-only">More</span></th>
       </tr>
     </thead>
     <tbody>
-      ${rows.map((row) => changeRow(row, names))}
+      ${rows.map((row) => changeRow(row, names, fromChanges))}
     </tbody>
   </table>`;
 }

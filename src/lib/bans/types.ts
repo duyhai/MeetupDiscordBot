@@ -75,9 +75,22 @@ export interface BanIdentity {
   createdAt: Date;
 }
 
+/** Why a ban cannot take one more identity. */
+export type BanIdentityRefusal = 'not-active' | 'duplicate' | 'too-many';
+
 export type BanIdentityOutcome =
   | { ok: true; identity: BanIdentity }
-  | { ok: false; reason: 'not-active' | 'duplicate' | 'too-many' };
+  | { ok: false; reason: BanIdentityRefusal };
+
+/** Another ban an account is already on, as its main id or an added one. */
+export interface BanHolder {
+  banId: number;
+  /** The ban's own Meetup member id. */
+  memberId: string;
+  memberName: string;
+  /** False when that ban was lifted. */
+  active: boolean;
+}
 
 /** Everything the ban watch matcher needs for one active ban. No photo, no notes. */
 export interface BanWatchEntry {
@@ -97,11 +110,18 @@ export const BAN_HIT_SOURCES = [
   'verify',
   'link',
   'server-join',
+  /** The reused-picture check (flag `reused-picture`), never the ban watch. */
+  'picture',
 ] as const;
 export type BanHitSource = (typeof BAN_HIT_SOURCES)[number];
 
 /** What a sighting matched a ban on. */
-export const BAN_HIT_REASONS = ['meetup-id', 'discord-id', 'name'] as const;
+export const BAN_HIT_REASONS = [
+  'meetup-id',
+  'discord-id',
+  'name',
+  'picture',
+] as const;
 export type BanHitReason = (typeof BAN_HIT_REASONS)[number];
 
 /**
@@ -119,7 +139,8 @@ export function isCertainReason(reason: BanHitReason): boolean {
 
 /**
  * One alert's identity. The same key is alerted once, and again only when an
- * id match follows a name match, or when the person left and came back.
+ * id match follows a name match, or when the person left and came back (a
+ * `picture` hit: never again).
  */
 export interface BanHitKey {
   banId: number;

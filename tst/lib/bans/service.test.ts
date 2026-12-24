@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { BAN_NAME_MAX, BanRow } from '../../../src/lib/bans/types.js';
+import {
+  BAN_NAME_MAX,
+  BanHolder,
+  BanRow,
+} from '../../../src/lib/bans/types.js';
 import {
   BANNED_TAB_URL,
   BAN_NAME_LOOKUP_MS,
@@ -40,6 +44,7 @@ function ban(overrides: Partial<BanRow> = {}): BanRow {
 function fakeDeps(leader: boolean | Error = true) {
   const repo = {
     record: vi.fn(async () => ({ ok: true as const, ban: ban() })),
+    bansHolding: vi.fn(async (): Promise<BanHolder[]> => []),
     importMany: vi.fn(async (inputs: unknown[]) => ({
       ok: true as const,
       count: inputs.length,
@@ -193,6 +198,27 @@ describe('recordBan', () => {
       notes: 'Harassed members',
       recordedBy: LEAD,
     });
+  });
+
+  it('says when the account is already on another ban, and records it all the same', async () => {
+    const { deps, repo } = fakeDeps();
+    repo.bansHolding.mockResolvedValue([
+      { banId: 3, memberId: '1002', memberName: 'Sample Other', active: true },
+    ]);
+    expect(await recordBan(deps, recordInput())).toEqual({
+      code: 'recorded-also-elsewhere',
+    });
+    expect(repo.record).toHaveBeenCalledTimes(1);
+    // The new ban itself is left out.
+    expect(repo.bansHolding).toHaveBeenCalledWith('meetup', '424242', 7);
+    await settle();
+    expect(deps.moderationLog).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failed look at the other bans never hides that the ban was recorded', async () => {
+    const { deps, repo } = fakeDeps();
+    repo.bansHolding.mockRejectedValue(new Error('db down'));
+    expect(await recordBan(deps, recordInput())).toEqual({ code: 'recorded' });
   });
 
   it('trims the member id, name and notes and turns CRLF into LF', async () => {

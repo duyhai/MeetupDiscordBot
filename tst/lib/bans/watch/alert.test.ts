@@ -54,6 +54,30 @@ describe('banHitEntry', () => {
     ]);
   });
 
+  it('a picture match asks a person to compare, and says it may be a common picture', () => {
+    const entry = banHitEntry({
+      match: { banId: 7, reason: 'picture' },
+      source: 'picture',
+      subject: { meetupId: '1009' },
+    });
+    expect(entry.title).toBe('Check: looks like the picture on ban record 7');
+    expect(entry.description).toContain(
+      'Meetup member 1009 is in the Meetup group.',
+    );
+    expect(entry.description).toContain(
+      'looks like the same picture as the photo on ban record 7. ' +
+        'Please compare them yourself.',
+    );
+    expect(entry.description).toContain('may just be a common one');
+    expect(textOf(entry)).not.toMatch(/\bis the same picture/);
+    expect(entry.fields).toContainEqual({
+      name: 'Matched on',
+      value: 'Profile picture',
+      inline: true,
+    });
+    expect(textOf(entry)).not.toMatch(/URGENT|likely|second account/i);
+  });
+
   it('uses the check title for a name match', () => {
     const entry = banHitEntry({
       match: { banId: 7, reason: 'name' },
@@ -354,6 +378,28 @@ describe('reportBanHits', () => {
     await reportBanHits(deps, [rosterHit('1001', 7)]);
     await reportBanHits(deps, [rosterHit('1001', 8)]);
     expect(posted).toHaveLength(2);
+  });
+
+  it('over the cap, picture matches have a summary of their own, with the same caution', async () => {
+    const { deps, posted } = fakeAlertDeps();
+    const hits = Array.from({ length: 12 }, (_, i): BanHit => ({
+      match: { banId: 7 + i, reason: 'picture' },
+      source: 'picture',
+      subject: { meetupId: '1009' },
+    }));
+    expect(await reportBanHits(deps, hits)).toMatchObject({
+      posted: 10,
+      overCap: 2,
+    });
+    const summary = posted[10];
+    expect(summary.title).toBe('Picture check: more look-alikes than usual');
+    expect(summary.description).toContain('2 more');
+    expect(summary.description).toContain(
+      'Each may just be a common one that many people use, and it does not ' +
+        'say who they are.',
+    );
+    expect(summary.description).toContain(BANNED_TAB_URL);
+    expect(textOf(summary)).not.toMatch(/ban watch/i);
   });
 
   it('stops at the cap, posts one summary, and leaves the rest unclaimed', async () => {

@@ -19,6 +19,11 @@ import { pacificDate, pacificDateTime } from '../pageKit.js';
 import { PAGE_SIZE, pageNav } from '../paging.js';
 import { collapsible } from '../ui/collapsible.js';
 import { modal } from '../ui/modal.js';
+import {
+  type BanIdentities,
+  otherAccountTags,
+  otherAccountsSection,
+} from './banOtherAccounts.js';
 
 export const BAN_STATES: readonly BanState[] = ['active', 'lifted'];
 
@@ -40,14 +45,16 @@ const MAX_SERIAL = 2 ** 31 - 1;
 /**
  * The pop-up a refused submit lands back in: Add a ban (its Import part
  * unfolded for 'import'), or one ban's Manage pop-up (its Lift part
- * unfolded for 'lift').
+ * unfolded for 'lift', and for 'identity' its add-an-account part when the
+ * page holds what was typed there).
  */
 export type BanOpen =
-  { kind: 'add' | 'import' } | { kind: 'ban' | 'lift'; id: number };
+  | { kind: 'add' | 'import' }
+  | { kind: 'ban' | 'lift' | 'identity'; id: number };
 
-const OPEN_BAN = /^(ban|lift)-([1-9][0-9]{0,9})$/;
+const OPEN_BAN = /^(ban|lift|identity)-([1-9][0-9]{0,9})$/;
 
-/** `?open=` as add, import, ban-12 or lift-12; anything else is undefined. */
+/** `?open=` as add, import, ban-12, lift-12 or identity-12; anything else is undefined. */
 export function parseBanOpen(value: unknown): BanOpen | undefined {
   if (value === 'add' || value === 'import') {
     return { kind: value };
@@ -55,7 +62,7 @@ export function parseBanOpen(value: unknown): BanOpen | undefined {
   const match = typeof value === 'string' ? OPEN_BAN.exec(value) : null;
   const id = match ? Number(match[2]) : 0;
   return match && id <= MAX_SERIAL
-    ? { kind: match[1] === 'lift' ? 'lift' : 'ban', id }
+    ? { kind: match[1] as 'ban' | 'lift' | 'identity', id }
     : undefined;
 }
 
@@ -111,6 +118,8 @@ export function banLiftPath(id: number): string {
 /** Fixed text per ban result code. Nothing from the request or the database is ever shown. */
 export const BAN_RESULT_MESSAGES = {
   recorded: 'Ban recorded.',
+  'recorded-also-elsewhere':
+    'Ban recorded. This Meetup account is also listed on another ban (active or lifted), as an added account. That ban was not changed.',
   imported: 'Bans imported.',
   lifted: 'Ban lifted. The record and its photo are kept.',
   'photo-saved': 'Photo saved.',
@@ -133,8 +142,24 @@ export const BAN_RESULT_MESSAGES = {
   'photo-too-large': 'That photo is over 150 KB after compression.',
   // Pixels: over 512 px on either side.
   'photo-too-big': 'That photo is over 512 pixels on a side.',
+  'identity-added': 'Added to the ban.',
+  'identity-removed': 'Removed from the ban.',
+  'identity-bad-meetup-id':
+    'That is not a Meetup member id. Use the member number (digits only) or the link to their Meetup profile. Nothing was added.',
+  'identity-looks-like-discord':
+    'That looks like a Discord id: Meetup ids are shorter. Pick Discord id under What it is, then add it again. Nothing was added.',
+  'identity-bad-discord-id':
+    'That is not a Discord id, a number of 17 to 20 digits. In Discord, right-click the person and pick Copy User ID. Nothing was added.',
+  'identity-bad-name':
+    'Type the other name as people see it. Nothing was added.',
+  'identity-name-too-long':
+    'That name is too long (up to 500 characters). Nothing was added.',
+  'identity-duplicate': 'That is already on this ban. Nothing was added.',
+  'identity-too-many':
+    'This ban already has 20 other accounts and names, the most it can hold. Remove one first.',
+  'identity-gone': 'That was already removed from the ban.',
   'not-leadership':
-    'Only the 1.5 Leadership Team can record, import, upload or lift a ban. Nothing was changed.',
+    'Only the 1.5 Leadership Team can record, import, upload or lift a ban, or change its other accounts and names. Nothing was changed.',
   'leadership-unavailable':
     'Discord could not be reached to check your role. Nothing was changed; try again in a minute.',
   error: 'That did not save. Please try again in a minute.',
@@ -146,9 +171,12 @@ const isBanResultCode = (code: unknown): code is BanResultCode =>
 /** The codes that report something done: a blurple notice; every other code is coral. */
 const BAN_RESULT_INFO: ReadonlySet<BanResultCode> = new Set([
   'recorded',
+  'recorded-also-elsewhere',
   'imported',
   'lifted',
   'photo-saved',
+  'identity-added',
+  'identity-removed',
 ]);
 
 /** The refusals that are about the viewer, not a form: no pop-up to go back to. */
@@ -187,7 +215,16 @@ export function banResultNotice(code: unknown): SafeHtml | '' {
  */
 export type BanKept = Partial<
   Record<
-    'memberId' | 'memberName' | 'bannedOn' | 'notes' | 'reason' | 'csv',
+    | 'memberId'
+    | 'memberName'
+    | 'bannedOn'
+    | 'notes'
+    | 'reason'
+    | 'csv'
+    | 'kind'
+    | 'value'
+    /** Never what was sent: the value the server's own warning asks for. */
+    | 'confirm',
     string
   >
 >;
@@ -208,6 +245,8 @@ export interface BannedTabView {
   today: string;
   /** Staff display names (loadStaffNames); a missing one is "staff member". */
   staffNames: StaffNames;
+  /** The other accounts and names of the bans in `rows`. */
+  identities: BanIdentities;
   /**
    * The pop-up to render open, holding the notice (a refused submit). One
    * that is not on this page (another page's ban, a Moderator) opens
@@ -314,9 +353,18 @@ function banFace(row: BanRow, large: boolean): SafeHtml {
 
 type StaffNames = Readonly<Record<string, string>>;
 
-/** The staff ids a page of bans names: who recorded, uploaded and lifted. */
-export function banStaffIds(rows: BanRow[]): (string | null)[] {
-  return rows.flatMap((r) => [r.recordedBy, r.photoUpdatedBy, r.liftedBy]);
+/**
+ * The staff ids a page of bans names: who recorded, uploaded and lifted,
+ * then who added the other accounts and names.
+ */
+export function banStaffIds(
+  rows: BanRow[],
+  identities: BanIdentities,
+): (string | null)[] {
+  return [
+    ...rows.flatMap((r) => [r.recordedBy, r.photoUpdatedBy, r.liftedBy]),
+    ...[...identities.values()].flat().map((i) => i.addedBy),
+  ];
 }
 
 function photoSourceCell(row: BanRow, names: StaffNames): SafeHtml | '' {
@@ -434,27 +482,6 @@ function buttonName(row: BanRow, rows: BanRow[]): string {
     : nameOf(row);
 }
 
-/**
- * SEAM (safety/ban-watch): the person's other accounts and names, as tags
- * under the name in their list row. Nothing until that branch brings the
- * table they are read from.
- */
-function otherAccountsInRow(_row: BanRow): SafeHtml | '' {
-  return '';
-}
-
-/**
- * SEAM (safety/ban-watch): the "Other accounts and names" part of a ban's
- * pop-up: the tags, and for Leadership the add and remove form. Nothing
- * until that branch brings the table they are read from.
- */
-function otherAccountsInPopup(
-  _row: BanRow,
-  _view: BannedTabView,
-): SafeHtml | '' {
-  return '';
-}
-
 /** The record as it was entered: read-only, the same for everyone who can open the page. */
 function banRecord(row: BanRow, names: StaffNames): SafeHtml {
   const history = memberHistoryLink(row.memberId);
@@ -484,9 +511,9 @@ function banRecord(row: BanRow, names: StaffNames): SafeHtml {
 }
 
 /**
- * One ban's pop-up (ui/modal): the photo, the record and, for Leadership
- * on an active ban, the photo upload and "Lift this ban" folded behind its
- * own disclosure. Leadership's button says Manage; everyone else's (and
+ * One ban's pop-up (ui/modal): the photo, the other accounts and names,
+ * the record and, for Leadership on an active ban, the photo upload, the
+ * add and remove forms and "Lift this ban" folded behind its own disclosure. Leadership's button says Manage; everyone else's (and
  * every lifted ban's) says Details and holds nothing to send.
  */
 function banPopup(
@@ -500,7 +527,7 @@ function banPopup(
   const spoken = buttonName(row, view.rows);
   const source = photoSourceCell(row, view.staffNames);
   const lift = canChange
-    ? html`<section class="ban-sec full">
+    ? html`<section class="ban-sec">
         ${collapsible({
           summary: 'Lift this ban',
           body: liftForm(row, view, (mine && view.kept?.reason) || ''),
@@ -528,11 +555,26 @@ function banPopup(
             </div>
           </div>
         </section>
+        ${otherAccountsSection({
+          banId: row.id,
+          identities: view.identities.get(row.id) ?? [],
+          staffNames: view.staffNames,
+          ...(canChange && {
+            edit: {
+              csrf: view.csrf,
+              place: placeFields(view),
+              // Unfolded for a refused add, not for a refused remove.
+              ...(mine &&
+                open.kind === 'identity' &&
+                view.kept && { kept: view.kept }),
+            },
+          }),
+        })}
         <section class="ban-sec">
           <h3>Record</h3>
           ${banRecord(row, view.staffNames)}
         </section>
-        ${otherAccountsInPopup(row, view)} ${lift}
+        ${lift}
       </div>`,
   });
 }
@@ -551,7 +593,7 @@ function banRowHtml(
           >${memberLink({ id: row.memberId, name: nameOf(row) })}</span
         >
         <span class="id">(${row.memberId})</span>
-        ${otherAccountsInRow(row)}
+        ${otherAccountTags(view.identities.get(row.id) ?? [])}
       </div>
     </div>
   </div>`;
@@ -757,6 +799,7 @@ const KEPT_LABELS: [keyof BanKept, string][] = [
   ['notes', 'Notes'],
   ['reason', 'Reason'],
   ['csv', 'CSV'],
+  ['value', 'Account or name'],
 ];
 
 /**
@@ -806,7 +849,7 @@ export function bannedTabBody(view: BannedTabView): SafeHtml {
         ? ''
         : html`<p class="muted">
             Only the 1.5 Leadership Team can record, import, upload or lift a
-            ban.
+            ban, or change its other accounts and names.
           </p>`
     }
     ${showChoices(view.show, view.counts, view.leader)} ${bansList(view, open)}`;

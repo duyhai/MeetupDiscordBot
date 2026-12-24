@@ -184,7 +184,12 @@ export class BanWorld {
   }
 
   async unlist(identityId: number): Promise<void> {
-    await this.repo.removeIdentity(identityId);
+    const { rows } = await this.pool.query<{ ban_id: number }>(
+      'SELECT ban_id FROM member_ban_identities WHERE id = $1',
+      [identityId],
+    );
+    const removed = await this.repo.removeIdentity(rows[0].ban_id, identityId);
+    if (removed === undefined) throw new Error('test identity was not removed');
   }
 
   private async step(step: Step): Promise<void> {

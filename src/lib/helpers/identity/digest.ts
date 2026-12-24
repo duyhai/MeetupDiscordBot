@@ -14,9 +14,18 @@ import {
   runBanPhotoFillSafely,
 } from '../../bans/photoFill.js';
 import {
+  defaultReusedPictureDeps,
+  runReusedPictureDailySafely,
+} from '../../bans/pictures/daily.js';
+import {
   defaultBanWatchDailyDeps,
   runBanWatchDailySafely,
 } from '../../bans/watch/daily.js';
+import {
+  defaultNewMembersDeps,
+  finishNewMembersSafely,
+  recordNewMembersSafely,
+} from '../../bans/watch/newMembers.js';
 import { LogEntry, logAlert } from '../discordLogger.js';
 import { runMeetupSweep } from './meetupSweep.js';
 import {
@@ -449,8 +458,18 @@ export async function runIdentityDigestOnce(client: Client): Promise<void> {
       runIdentitySweep(client, 'sweep'),
     );
     const meetup = await runSweepOrDegrade('Meetup', client, () =>
-      runMeetupSweep('sweep', client),
+      // Who is new is only known before the sweep stores baselines. If they
+      // could not be kept, the answer has the sweep leave them new for the
+      // next run. Nothing is read or kept while the `ban-watch` flag is Off.
+      runMeetupSweep('sweep', client, (roster) =>
+        recordNewMembersSafely(defaultNewMembersDeps(client), roster),
+      ),
     );
+
+    // The New members page: old rows out, and one line with today's count.
+    // Its own deadline and catch, and only the deleting while `ban-watch` is
+    // Off.
+    await finishNewMembersSafely(defaultNewMembersDeps(client));
 
     // Missing ban photos, from the roster just fetched. A failed Discord
     // sweep means the guild cache may be partial, so the fill must not
@@ -563,6 +582,20 @@ export async function runIdentityDigestOnce(client: Client): Promise<void> {
     // that throws above leaves the day unfinished and retryable.
     await cache.set(doneKey, '1', DONE_TTL_SEC);
     logger.info(`Identity digest ran: ${changes.length} changes`);
+
+    // The reused-picture check, on the same roster (flag `reused-picture`,
+    // Off by default). After the day is marked done, so it can neither delay
+    // the digest nor make it run again. Its own 5 minute deadline and catch.
+    try {
+      await runReusedPictureDailySafely(
+        defaultReusedPictureDeps(client),
+        meetup?.roster,
+      );
+    } catch (error: unknown) {
+      logger.warn(
+        `Reused picture check could not start: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+    }
   } catch (error) {
     // Release the lease so a later tick inside the digest hour retries.
     // Guard the release itself: if the cache is unavailable, `remove` can
