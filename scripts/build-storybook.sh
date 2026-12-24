@@ -29,10 +29,11 @@ if [ "${1:-}" = "--steps" ]; then
   # The steps themselves, run under the limit by the block below.
   set -e
   # Always: `npm ci` removes whatever is in storybook/node_modules first, so
-  # a half-filled folder is never built from. --include=dev: Heroku builds
-  # with NODE_ENV=production, and everything Storybook needs is a
-  # devDependency of its own package. The fetch settings give up on a
-  # registry that does not answer instead of npm's default of minutes a try.
+  # a half-filled folder is never built from. --include=dev: everything
+  # Storybook needs is a devDependency of its own package, and a machine
+  # with NODE_ENV=production would otherwise install none of it. The fetch
+  # settings give up on a registry that does not answer instead of npm's
+  # default of minutes a try.
   (cd storybook && npm ci --include=dev --no-audit --no-fund \
     --fetch-timeout=30000 --fetch-retries=2 \
     --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=10000)
@@ -42,8 +43,8 @@ if [ "${1:-}" = "--steps" ]; then
   exit 0
 fi
 
-# Seconds for everything. Heroku stops a deploy whose build runs too long;
-# a registry that never answers must not get near that.
+# Seconds for everything: a registry that never answers must not keep a CI
+# job (a check Heroku waits for before it deploys the app) busy for long.
 LIMIT="${STORYBOOK_BUILD_LIMIT_S:-300}"
 if ! [[ "$LIMIT" =~ ^[1-9][0-9]{0,4}$ ]]; then
   echo "STORYBOOK_BUILD_LIMIT_S is '$LIMIT', not a whole number of seconds from 1 to 99999: using 300."
@@ -78,7 +79,7 @@ finish() {
   chmod -R u+w "$OUT" "$BUILDING" 2>/dev/null
   rm -rf "$OUT" "$BUILDING" 2>/dev/null
   if [ -e "$OUT" ] || [ -e "$BUILDING" ]; then
-    echo "The page previews build failed (${why:-stopped}), and $OUT or $BUILDING could not be removed: what is in $OUT, if anything, is still served." >&2
+    echo "The page previews build failed (${why:-stopped}), and $OUT or $BUILDING could not be removed: do not publish what is in $OUT." >&2
   else
     echo "The page previews build failed (${why:-stopped}). Nothing was left in $OUT." >&2
   fi

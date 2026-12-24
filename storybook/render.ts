@@ -4,6 +4,8 @@
  * Every page goes through the app's own layout and stylesheet; nothing here
  * copies markup.
  */
+import { createHash } from 'node:crypto';
+
 import { pacificDay } from '../src/lib/hosts/hostEvents.js';
 import { html, staticRaw } from '../src/web/html.js';
 import { cohostHome } from '../src/web/host/cohostHome.js';
@@ -32,7 +34,7 @@ import {
 } from './links.js';
 import { routeFile, routePage } from './routes.js';
 
-/** Any value: the preview sends no content security policy. */
+/** Any value: the previews allow each script by its hash (contentPolicy), not by this. */
 const nonce = 'storybook';
 const DAY_MS = 86_400_000;
 
@@ -301,10 +303,68 @@ const SEED =
   '}catch(e){}</script>';
 
 /** The line across the top of every preview: nobody should take it for the site. */
-const MADE_UP =
-  '<p data-preview-banner style="margin:0;padding:4px 12px;font:12px/1.4 system-ui,sans-serif;' +
-  'background:#fff3c4;color:#3a2f00;text-align:center">Preview with made-up data: ' +
-  'no real members or events, and nothing here is saved or sent.</p>';
+const BANNER_STYLE =
+  '<style>[data-preview-banner]{margin:0;padding:4px 12px;font:12px/1.4 system-ui,sans-serif;' +
+  'background:#fff3c4;color:#3a2f00;text-align:center}</style>';
+
+/** `built` is when and from which commit, so an old copy shows its age. */
+function banner(built: string | undefined): string {
+  const stamp =
+    built === undefined
+      ? ''
+      : ` <span data-preview-built>Built ${built.replace(/[^A-Za-z0-9 .:+-]/g, '')}.</span>`;
+  return (
+    '<p data-preview-banner>Preview with made-up data: ' +
+    `no real members or events, and nothing here is saved or sent.${stamp}</p>`
+  );
+}
+
+/**
+ * The map's real tiles come from OpenStreetMap. A preview asks nobody
+ * outside itself for anything, so its map gets one empty picture, written
+ * into the page, for every tile: the squares still draw, on nothing.
+ */
+const MAP_TILES = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const NO_TILE =
+  'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+
+/** Where the previews' own lines go: the top of the head, after the charset line. */
+const HEAD = /<head>(\s*<meta charset="[^"]*">)?/;
+
+const sha256 = (text: string) =>
+  `'sha256-${createHash('sha256').update(text, 'utf8').digest('base64')}'`;
+
+/**
+ * The page's own content security policy, as a `<meta>` (a folder of plain
+ * files sends no headers): scripts and styles only from the previews' own
+ * files or written in this very page (each allowed by its hash), pictures
+ * from the previews or written into the page, requests only to the
+ * previews' own address, and no form is ever sent anywhere. So a script
+ * cannot reach another site by any road (fetch, XMLHttpRequest, sendBeacon,
+ * a picture, a form it makes itself), whatever the click and fetch handlers
+ * in links.ts let through.
+ */
+export function contentPolicy(page: string): string {
+  const inline = (tag: string) =>
+    [
+      ...page.matchAll(
+        new RegExp(`<${tag}\\b([^>]*)>([\\s\\S]*?)</${tag}>`, 'g'),
+      ),
+    ]
+      .filter((m) => !/\ssrc=/.test(m[1]))
+      .map((m) => sha256(m[2]));
+  const list = (hashes: string[]) => [...new Set(hashes)].join(' ');
+  return [
+    "default-src 'self'",
+    `script-src 'self' ${list(inline('script'))}`.trim(),
+    `style-src 'self' ${list(inline('style'))}`.trim(),
+    "img-src 'self' data:",
+    "connect-src 'self'",
+    "form-action 'none'",
+    "base-uri 'none'",
+    "object-src 'none'",
+  ].join('; ');
+}
 
 /**
  * How one copy of the previews links its own files. The dev server renders
@@ -321,6 +381,8 @@ export interface Site {
   assetHref: (address: string) => string;
   /** From a page to the folder all pages are under. */
   root: string;
+  /** When this copy was built and from which commit ("2026-12-23 18:05 UTC from 4e5be82"); not in the dev server. */
+  built?: string;
 }
 
 const DEV_SITE: Site = {
@@ -353,11 +415,11 @@ export async function renderPage(
   q: Query,
   site: Site = DEV_SITE,
 ): Promise<string> {
-  const page = PAGES[name];
-  if (!page) {
+  const make = PAGES[name];
+  if (!make) {
     throw new Error(`no such page: ${name}`);
   }
-  const text = await page(q);
+  const text = await make(q);
   const who: Who =
     q.who === 'volunteer' || q.who === 'member' || name === 'member'
       ? 'member'
@@ -385,12 +447,22 @@ export async function renderPage(
     ),
     root: site.root,
   });
-  return rewriteLinks(text, to)
+  const page = rewriteLinks(text, to)
     .replace(
       /(<link\b[^>]*\shref="|<script\b[^>]*\ssrc=")(\/[^"]+)"/g,
       (_whole, before: string, address: string) =>
         `${before}${site.assetHref(address)}"`,
     )
-    .replace('<head>', `<head>${SEED}<script>${script}</script>`)
-    .replace(/<body[^>]*>/, (body) => `${body}${MADE_UP}`);
+    .split(MAP_TILES)
+    .join(NO_TILE)
+    .replace(
+      HEAD,
+      (head) => `${head}${BANNER_STYLE}${SEED}<script>${script}</script>`,
+    )
+    .replace(/<body[^>]*>/, (body) => `${body}${banner(site.built)}`);
+  // After everything else: the policy names each script as it finally is.
+  // Before every script, and after the charset line if the page starts
+  // with one (that line has to stay near the top).
+  const policy = `<meta http-equiv="Content-Security-Policy" content="${contentPolicy(page)}">`;
+  return page.replace(HEAD, (head) => `${head}${policy}`);
 }

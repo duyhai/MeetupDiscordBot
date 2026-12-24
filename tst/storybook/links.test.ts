@@ -5,14 +5,13 @@ import {
   FETCHES,
   LinkTargets,
   STORY_LINKS,
-  findLeaks,
   noteLink,
   pageFile,
   previewScript,
   rewriteLinks,
   storyFor,
-  strayLinks,
 } from '../../storybook/links.js';
+import { findLeaks, strayLinks } from '../../storybook/checks.js';
 import { Site, renderPage } from '../../storybook/render.js';
 
 const to: LinkTargets = {
@@ -220,10 +219,10 @@ describe('page previews: what a built page may link to', () => {
     ]);
   });
 
-  it('does not read a script own text as markup', () => {
+  it('does not read a script own text as markup (an address to another site in it is still found: checks.test.ts)', () => {
     expect(
       strayLinks(
-        '<script>var a=\'<a href="https://x.example/">\';</script>',
+        '<script>var a=\'<a href="/host/calendar">\';</script>',
         exists,
       ),
     ).toEqual([]);
@@ -314,7 +313,7 @@ describe('page previews: the real pages, rendered as the build renders them', ()
           /method="get" data-preview-form="[^"]+" action="\.\.\/note\/default\.html#kind=form/,
         );
       }
-      expect(findLeaks(page)).toEqual([]);
+      expect(findLeaks(page, { own: true, allowed: new Set() })).toEqual([]);
       expect(page).toContain('data-preview-banner');
       expect(page).toContain('made-up data');
     },

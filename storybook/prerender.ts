@@ -1,8 +1,9 @@
 /**
  * After `storybook build`: writes each story's page into the build as a
- * file, and a Brotli copy of every text file beside it. The dev server
- * renders pages on request (pageServer.ts); a built copy has no server of
- * its own, so the pages are rendered once, here, with the same render.ts.
+ * file. The dev server renders pages on request (pageServer.ts); a built
+ * copy has no server of its own, so the pages are rendered once, here, with
+ * the same render.ts. Then the whole folder is checked (checks.ts): the
+ * copy is public, and a build that is not fit to publish fails here.
  *
  * Run from the repository root with the app's own tsx, after the build, with
  * the build's folder (scripts/build-storybook.sh does both):
@@ -11,19 +12,16 @@
  * Also writes page/pages.json: each story's id and its page's file, which
  * the build script and CI use to know every story got its page.
  */
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import zlib from 'node:zlib';
 
-import { FETCHES, STORY_LINKS, findLeaks, strayLinks } from './links.js';
+import { checkPublished } from './checks.js';
+import { FETCHES, STORY_LINKS, pageFile } from './links.js';
 import { Site, assetFile, renderPage } from './render.js';
-import { pageFile } from './stories/page.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const out = path.resolve(
-  process.argv[2] ?? path.join(here, 'storybook-static'),
-);
 
 interface Entry {
   id: string;
@@ -40,164 +38,175 @@ type Render = (
   context: { globals: Record<string, unknown> },
 ) => { src: string };
 
-// A story's render makes an <iframe> and sets its address; that address is
-// all that is needed here, so the "document" is the smallest thing that
-// lets it do so.
-(globalThis as { document?: unknown }).document = {
-  createElement: () => ({ style: {} }),
-};
-
-const index = JSON.parse(
-  fs.readFileSync(path.join(out, 'index.json'), 'utf8'),
-) as { entries: Record<string, Entry> };
-const stories = Object.values(index.entries).filter((e) => e.type === 'story');
-
-/** Each story's page: its name, its choices and its file in the build. */
-const asked = new Map<
-  string,
-  { name: string; query: Record<string, string> }
->();
-const pages: Record<string, string> = {};
-for (const entry of stories) {
-  const mod = (await import(
-    pathToFileURL(path.join(here, entry.importPath)).href
-  )) as StoryModule;
-  const story = mod[entry.exportName] as { args?: Record<string, string> };
-  const args = { ...mod.default.args, ...story.args };
-  // The address the dev server would be asked for: page/<name>?<choices>.
-  const address = new URL(
-    mod.default.render(args, { globals: {} }).src,
-    'http://x/',
-  );
-  const name = address.pathname.replace(/^\/page\//, '');
-  const query = Object.fromEntries(address.searchParams);
-  asked.set(entry.id, { name, query });
-  pages[entry.id] = pageFile(name, query);
-}
-
-// A link table that names a story that is not there would send its links
-// to the note page for no reason: say so instead.
-const unknown = [
-  ...new Set(Object.values(STORY_LINKS).flatMap((t) => Object.values(t))),
-].filter((id) => pages[id] === undefined);
-if (unknown.length > 0) {
-  throw new Error(
-    `links.ts names stories that do not exist: ${unknown.join(', ')}`,
-  );
-}
-
-// Everything is relative: the copy works under any folder (GitHub Pages
-// serves it under /<repository>/). A page is at page/<name>/<file>.html.
-const fromPage = (file: string) => `../${file.replace(/^page\//, '')}`;
-const assets = new Map<string, string>();
-const site: Site = {
-  storyHref: (id) =>
-    pages[id] === undefined ? undefined : fromPage(pages[id]),
-  pageHref: (name, query) => fromPage(pageFile(name, query)),
-  assetHref: (address) => {
-    const file = `assets/${path.basename(address.split('?')[0])}`;
-    const same = [...assets].find(([a, f]) => f === file && a !== address);
-    if (same) {
-      throw new Error(`two files would be written to page/${file}`);
-    }
-    assets.set(address, file);
-    return `../${file}`;
-  },
-  root: '../',
-};
-
-const written = new Map<string, string>();
-const write = async (name: string, query: Record<string, string>) => {
-  const file = pageFile(name, query);
-  const key = JSON.stringify(Object.entries(query).sort());
-  const same = written.get(file);
-  if (same !== undefined && same !== key) {
-    throw new Error(`two different pages would be written to ${file}`);
-  }
-  if (same === undefined) {
-    written.set(file, key);
-    const target = path.join(out, file);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, await renderPage(name, query, site));
-  }
-};
-for (const { name, query } of asked.values()) {
-  await write(name, query);
-}
-// What a page's script asks the site for (the leaderboard's full list).
-for (const { page, query } of Object.values(FETCHES)) {
-  await write(page, query);
-}
-// The app's stylesheet and the map library, which the pages link to.
-for (const [address, file] of assets) {
-  const target = path.join(out, 'page', file);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(target, await assetFile(address));
-}
-
-fs.writeFileSync(
-  path.join(out, 'page', 'pages.json'),
-  JSON.stringify(pages, null, 1),
-);
-
-// The copy is public and has no site behind it. Two checks on what was
-// written, each of which fails the build: nothing in a page points outside
-// the previews, and nothing looks like a real id or email address.
-const problems: string[] = [];
-const check = (dir: string) => {
-  for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, item.name);
-    const shown = path.relative(out, full);
-    if (item.isDirectory()) {
-      check(full);
-    } else if (/\.(html|json|css|js)$/.test(item.name)) {
-      const text = fs.readFileSync(full, 'utf8');
-      if (item.name.endsWith('.html')) {
-        strayLinks(text, (relative) =>
-          fs.existsSync(path.resolve(dir, relative)),
-        ).forEach((link) =>
-          problems.push(`${shown}: ${link} is not a preview file`),
-        );
+/**
+ * "2026-12-23 18:05 UTC from 4e5be82": when and from which commit, shown on every
+ * page so an old copy shows its age. CI names the commit; elsewhere git
+ * does, and a copy built from changed files says so.
+ */
+export function builtStamp(now = new Date()): string {
+  let commit = (process.env.GITHUB_SHA ?? '').slice(0, 7);
+  if (!/^[0-9a-f]{7}$/.test(commit)) {
+    try {
+      const git = (...args: string[]) =>
+        execFileSync('git', args, { cwd: here, encoding: 'utf8' }).trim();
+      commit = git('rev-parse', '--short=7', 'HEAD');
+      if (git('status', '--porcelain', '--untracked-files=no') !== '') {
+        commit += ' with local changes';
       }
-      // The map library is not ours and holds no data.
-      if (!/^page\/assets\/leaflet\./.test(shown)) {
-        findLeaks(text).forEach((leak) =>
-          problems.push(`${shown}: "${leak}" looks like a real id or email`),
-        );
-      }
+    } catch {
+      commit = 'an unknown commit';
     }
   }
-};
-check(path.join(out, 'page'));
-findLeaks(fs.readFileSync(path.join(out, 'index.json'), 'utf8')).forEach(
-  (leak) =>
-    problems.push(`index.json: "${leak}" looks like a real id or email`),
-);
-if (problems.length > 0) {
-  throw new Error(
-    `the built previews are not fit to publish:\n${problems.slice(0, 40).join('\n')}`,
-  );
+  return `${now.toISOString().slice(0, 16).replace('T', ' ')} UTC from ${commit}`;
 }
 
-let compressed = 0;
-const walk = (dir: string) => {
-  for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, item.name);
-    if (item.isDirectory()) {
-      walk(full);
-    } else if (/\.(html|js|json|css|svg)$/.test(item.name)) {
-      fs.writeFileSync(
-        `${full}.br`,
-        zlib.brotliCompressSync(fs.readFileSync(full), {
-          params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 9 },
-        }),
+/**
+ * Writes the pages into `out` (a finished `storybook build`) and checks the
+ * whole folder. Throws, with what is wrong, if the copy is not fit to be
+ * public.
+ */
+export async function prerender(
+  out: string,
+  built: string = builtStamp(),
+): Promise<{ stories: number; pages: number }> {
+  const index = JSON.parse(
+    fs.readFileSync(path.join(out, 'index.json'), 'utf8'),
+  ) as { entries: Record<string, Entry> };
+  const stories = Object.values(index.entries).filter(
+    (e) => e.type === 'story',
+  );
+
+  /** Each story's page: its name, its choices and its file in the build. */
+  const asked = new Map<
+    string,
+    { name: string; query: Record<string, string> }
+  >();
+  const pages: Record<string, string> = {};
+  // A story's render makes an <iframe> and sets its address; that address
+  // is all that is needed here, so the "document" is the smallest thing
+  // that lets it do so.
+  const scope = globalThis as { document?: unknown };
+  const before = scope.document;
+  scope.document = { createElement: () => ({ style: {} }) };
+  try {
+    for (const entry of stories) {
+      const mod = (await import(
+        pathToFileURL(path.join(here, entry.importPath)).href
+      )) as StoryModule;
+      const story = mod[entry.exportName] as { args?: Record<string, string> };
+      const args = { ...mod.default.args, ...story.args };
+      // The address the dev server would be asked for: page/<name>?<choices>.
+      const address = new URL(
+        mod.default.render(args, { globals: {} }).src,
+        'http://x/',
       );
-      compressed += 1;
+      const name = address.pathname.replace(/^\/page\//, '');
+      const query = Object.fromEntries(address.searchParams);
+      asked.set(entry.id, { name, query });
+      pages[entry.id] = pageFile(name, query);
     }
+  } finally {
+    scope.document = before;
   }
-};
-walk(out);
 
-console.log(
-  `${stories.length} stories, ${written.size} pages written, ${compressed} files compressed`,
-);
+  // A link table that names a story that is not there would send its links
+  // to the note page for no reason: say so instead.
+  const unknown = [
+    ...new Set(Object.values(STORY_LINKS).flatMap((t) => Object.values(t))),
+  ].filter((id) => pages[id] === undefined);
+  if (unknown.length > 0) {
+    throw new Error(
+      `links.ts names stories that do not exist: ${unknown.join(', ')}`,
+    );
+  }
+
+  // Everything is relative: the copy works under any folder (GitHub Pages
+  // serves it under /<repository>/). A page is at page/<name>/<file>.html.
+  const fromPage = (file: string) => `../${file.replace(/^page\//, '')}`;
+  const assets = new Map<string, string>();
+  const site: Site = {
+    storyHref: (id) =>
+      pages[id] === undefined ? undefined : fromPage(pages[id]),
+    pageHref: (name, query) => fromPage(pageFile(name, query)),
+    assetHref: (address) => {
+      const file = `assets/${path.basename(address.split('?')[0])}`;
+      const same = [...assets].find(([a, f]) => f === file && a !== address);
+      if (same) {
+        throw new Error(`two files would be written to page/${file}`);
+      }
+      assets.set(address, file);
+      return `../${file}`;
+    },
+    root: '../',
+    built,
+  };
+
+  const written = new Map<string, string>();
+  const write = async (name: string, query: Record<string, string>) => {
+    const file = pageFile(name, query);
+    const key = JSON.stringify(Object.entries(query).sort());
+    const same = written.get(file);
+    if (same !== undefined && same !== key) {
+      throw new Error(`two different pages would be written to ${file}`);
+    }
+    if (same === undefined) {
+      written.set(file, key);
+      const target = path.join(out, file);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, await renderPage(name, query, site));
+    }
+  };
+  for (const { name, query } of asked.values()) {
+    await write(name, query);
+  }
+  // What a page's script asks the site for (the leaderboard's full list).
+  for (const { page, query } of Object.values(FETCHES)) {
+    await write(page, query);
+  }
+  // The app's stylesheet and the map library, which the pages link to.
+  for (const [address, file] of assets) {
+    const target = path.join(out, 'page', file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const bytes = await assetFile(address);
+    // The library's last line names a source map the app does not have:
+    // a file nobody publishes is not named.
+    fs.writeFileSync(
+      target,
+      file.endsWith('.js')
+        ? bytes
+            .toString('utf8')
+            .replace(/\n?\/\/# sourceMappingURL=\S*\s*$/, '\n')
+        : bytes,
+    );
+  }
+
+  fs.writeFileSync(
+    path.join(out, 'page', 'pages.json'),
+    JSON.stringify(pages, null, 1),
+  );
+
+  // The copy is public and has no site behind it. Every file in the folder
+  // is checked, not only what was written here: nothing in a page points
+  // outside the previews, and nothing anywhere looks like real data.
+  const problems = checkPublished(out);
+  if (problems.length > 0) {
+    throw new Error(
+      `the built previews are not fit to publish (${problems.length}):\n${problems.slice(0, 40).join('\n')}`,
+    );
+  }
+  return { stories: stories.length, pages: written.size };
+}
+
+// Run as a script (not when a test imports it).
+if (
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
+  const out = path.resolve(
+    process.argv[2] ?? path.join(here, 'storybook-static'),
+  );
+  const done = await prerender(out);
+  console.log(
+    `${done.stories} stories, ${done.pages} pages written and checked`,
+  );
+}

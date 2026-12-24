@@ -3,7 +3,9 @@
  * made-up data; the site behind its links does not exist here. So every
  * link is pointed at the story of the page it names, or at a small note
  * page that says the page is not in the previews; a form goes to the same
- * note. Nothing in here needs Storybook or the app: plain text in and out.
+ * note. Nothing in here needs Storybook, the app or Node: plain text in and
+ * out, so a story may import it. The checks on a built copy are in
+ * checks.ts.
  */
 
 /** Never part of a page's own address: the page reads them when it loads. */
@@ -136,8 +138,9 @@ function target(href: string): { kind: 'link' | 'out'; address: string } {
 }
 
 /**
- * Every `<a href>` and `<form action>` in a page, pointed at a story's file
- * or at the note page. A link within the page (`#main`) is left alone. A
+ * Every `<a href>`, `<form action>` and button `formaction` in a page,
+ * pointed at a story's file or at the note page (a `formaction` is taken
+ * off). A link within the page (`#main`) is left alone. A
  * story link keeps the real link's query at its end, so a page script that
  * looks for it (`a[href$="hosts=all"]`) still finds its link.
  */
@@ -165,7 +168,7 @@ export function rewriteLinks(page: string, to: LinkTargets): string {
       return `<a${before} data-preview-note="${kind}" href="${escape(noteLink(to.noteHref, kind, address))}"`;
     },
   );
-  return links.replace(/<form\b[^>]*>/g, (tag) => {
+  const forms = links.replace(/<form\b[^>]*>/g, (tag) => {
     const method = (/\smethod="([^"]*)"/.exec(tag)?.[1] ?? 'get').toLowerCase();
     if (method === 'dialog') {
       return tag;
@@ -177,48 +180,13 @@ export function rewriteLinks(page: string, to: LinkTargets): string {
       .replace(/\saction="[^"]*"/, '');
     return `${plain.slice(0, -1)} method="get" data-preview-form="${escape(what)}" action="${escape(noteLink(to.noteHref, 'form', what))}">`;
   });
-}
-
-/**
- * What a built page still links to that is not a preview file: every
- * `href`, `src` and `action`, except links within the page and `data:`
- * images, in the markup (not inside a script's text). `exists` is asked about each relative address (without its query
- * and fragment), resolved from the page's own folder.
- */
-export function strayLinks(
-  page: string,
-  exists: (relative: string) => boolean,
-): string[] {
-  const stray: string[] = [];
-  // A script's own text is not markup: a link it makes later is caught by
-  // the click handler (previewScript), not here.
-  const markup = page.replace(
-    /(<script\b[^>]*>)[\s\S]*?<\/script>/g,
-    (_whole, open: string) => `${open}</script>`,
+  // A button may name its own address and method for the form it sends
+  // (`formaction`): kept as a note of what it was, never as an address.
+  return forms.replace(/<(?:button|input)\b[^>]*>/g, (tag) =>
+    tag
+      .replace(/\sformaction="([^"]*)"/, ' data-preview-formaction="$1"')
+      .replace(/\sform(?:method|target|enctype)="[^"]*"/g, ''),
   );
-  for (const match of markup.matchAll(/\s(href|src|action)="([^"]*)"/g)) {
-    const value = unescape(match[2]);
-    if (!value.startsWith('#') && !value.startsWith('data:')) {
-      const file = value.split('#')[0].split('?')[0];
-      if (/^([a-z][a-z0-9+.-]*:|\/)/i.test(value) || !exists(file)) {
-        stray.push(`${match[1]}="${value}"`);
-      }
-    }
-  }
-  return stray;
-}
-
-/**
- * Things that look like real data in text that will be public: a Discord id
- * (17 to 20 digits in a row) or an email address. Made-up data has neither.
- */
-export function findLeaks(text: string): string[] {
-  const ids = text.match(/(?<![0-9A-Za-z.])[0-9]{17,20}(?![0-9A-Za-z])/g) ?? [];
-  const emails =
-    text.match(
-      /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g,
-    ) ?? [];
-  return [...new Set([...ids, ...emails])];
 }
 
 /**
@@ -264,11 +232,12 @@ var hit=find(u);if(hit){story(hit[0],hit[1]);}else{note('link',u.pathname+u.sear
 document.addEventListener('submit',function(e){
 if(e.defaultPrevented){return;}var f=e.target;
 if(!f||!f.getAttribute||(f.getAttribute('method')||'').toLowerCase()==='dialog'){return;}
-e.preventDefault();note('form',f.getAttribute('data-preview-form')||'this form');
+e.preventDefault();var what=f.getAttribute('data-preview-form')||'this form',own=e.submitter&&e.submitter.getAttribute?e.submitter.getAttribute('data-preview-formaction'):null;
+note('form',own?what.split(' ')[0]+' '+own:what);
 });
 var real=window.fetch;
 if(typeof real==='function'){window.fetch=function(input,init){
-var u;try{u=new URL(typeof input==='string'?input:input.url,location.href);}catch(x){return Promise.reject(new TypeError('Not in the previews'));}
+var u;try{u=new URL(String(typeof Request!=='undefined'&&input instanceof Request?input.url:input),location.href);}catch(x){return Promise.reject(new TypeError('Not in the previews'));}
 var file=P.fetches[u.pathname+u.search];
 if(file){return real.call(window,new URL(file,location.href).href);}
 if(ours(u)){return real.call(window,input,init);}

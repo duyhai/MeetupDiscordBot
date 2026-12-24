@@ -50,7 +50,8 @@
     "typescript": "^5.0.2",
     "typescript-eslint": "^8.64.0",
     "urlpattern-polyfill": "^10.1.0",
-    "vitest": "^4.1.10"
+    "vitest": "^4.1.10",
+    "yaml": "^2.8.2"
   },
   "dependencies": {
     "arctic": "^3.7.0",

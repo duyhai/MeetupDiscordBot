@@ -14,26 +14,50 @@ previews is made up. Each preview says so in a line across its top. The
 previews (Storybook)", a new tab); the address is one constant,
 `PAGE_PREVIEWS_URL` in `src/web/html.ts`.
 
-Nothing of Storybook is on our own site or in what Heroku builds:
-`/dashboard/storybook/` is the dashboard's plain not-found for everyone.
+Nothing of Storybook is on our own site or in what Heroku builds. The old
+address `/dashboard/storybook/` is like any address the dashboard does not
+have: its plain not-found for staff, and the sign-in redirect for someone
+signed out.
 
 - `scripts/build-storybook.sh` builds it (locally: `yarn build:storybook`
   from the repo root): `storybook build`, then `prerender.ts` writes one
-  file per story with the same `render.ts` the dev server uses, the app's
-  stylesheet, and a Brotli copy of each text file. It is all or nothing.
+  file per story with the same `render.ts` the dev server uses and the
+  app's stylesheet, then checks the whole folder (below). No compressed
+  copies are made: GitHub Pages compresses what it serves. It is all or
+  nothing.
   The work happens in `storybook/storybook-static.building` and is moved to
   `storybook/storybook-static` (neither is in git) only when every step has
   finished. If a step fails, or the whole build passes its limit of 300
   seconds, both folders are removed, an older build included.
 - CI (`.github/workflows/node.js.yml`) runs that script on every push, in
   the `previews` job. On `main` the `publish-previews` job then publishes
-  the folder to GitHub Pages. Only that job may write to Pages, one publish
-  runs at a time, and the three GitHub actions it uses are pinned to full
-  commits. It is separate from the app's `build` and `integration` jobs and
-  from the Heroku deploy: none of them waits for it.
+  the folder to GitHub Pages. Only that job may write to Pages (every other
+  job's token can only read), one publish runs at a time, and every action
+  in the workflow is named by its full commit
+  (`tst/storybook/workflow.test.ts` fails otherwise).
+- **A failed publish is quiet.** Heroku deploys a commit on `main` only
+  when every check on it has passed, and the publish job is one of those
+  checks. So that the previews can never hold back a deploy of the app, the
+  publish job cannot fail and cannot hang: each step has a time limit (24
+  minutes in all, the job 30) and may fail without failing the job. Its
+  last step then prints a warning, "The page previews were NOT published",
+  with what went wrong. Two ways to see it:
+  - the warning on the run's summary page (Actions, the run on `main`,
+    "Annotations");
+  - the line across the top of every published page ends with "Built
+    <date> from <commit>". If that is older than the last commit on `main`,
+    the last publish did not happen.
+
+  Re-running the `publish-previews` job tries again. The `previews` job
+  itself (the build and its checks) can still fail like `build` does, and a
+  red check there does hold the deploy: a page that no longer renders, or
+  something that looks like real data, is worth stopping for.
+
 - GitHub Pages is turned on by hand, once: repository Settings, Pages,
   "Build and deployment", Source: **GitHub Actions**. While it is off, the
-  publish job fails and says exactly that; nothing else is affected.
+  publish job's warning says exactly that; nothing else is affected. The
+  `github-pages` environment it publishes through must not ask for a
+  reviewer: a job waiting for an approval is a check that never ends.
 - Every file is addressed relative to the folder, so the copy works under
   `/MeetupDiscordBot/` (or any other folder, or opened from a local static
   server).
@@ -43,13 +67,45 @@ Nothing of Storybook is on our own site or in what Heroku builds:
 
 ### Public: made-up data only
 
-The build fails (`prerender.ts`), and so does the `previews` job, when:
+The build fails (`prerender.ts`, with the rules in `checks.ts`), and so
+does the `previews` job, when:
 
-- a built page links to anything that is not a preview file (see "Links
-  inside a preview");
-- anything in the built pages looks like a real Discord id (17 to 20 digits
-  in a row) or an email address. CI also looks through the stories as
-  Storybook bundled them.
+- a built page points at anything that is not a preview file (see "Links
+  inside a preview"). The page is read the way a browser reads it, and
+  every place an address can be is looked at: links however they are
+  quoted, forms and a button's own `formaction`, pictures and `srcset`,
+  frames and `srcdoc`, objects, a timed redirect, `<base>`, `ping`, styles
+  (`url()`, `@import`), and addresses written in the page's own scripts
+  (the map's tiles);
+- anything in **any file of the folder** looks like real data: an email
+  address (also written with `&#64;`, `%40` or `[at]`), a Discord bot
+  token, a key that says what it is (`sk_live_`, `ghp_`, `xoxb-`), or a
+  number of 17 to 20 digits (a Discord id). Every text file is read, so
+  what Storybook bundles from a story, from `.storybook/preview.ts` or
+  from `stories/page.ts` is looked at too. Only the map library
+  (`leaflet.*`) is passed over: it is not ours and holds no data;
+- in our own output (`page/`, `assets/`, `index.json`) a number of 9 to 16
+  digits is found that is not listed in `made-up-numbers.txt` (a Meetup
+  member id or a phone number looks like that). The list holds five
+  constants of Storybook's own code and no fixture id: fixtures use short
+  ids;
+- a compressed copy or a source map is in the folder, or a published file
+  names one.
+
+CI then looks a second time with other code
+(`scripts/check-previews-public.sh`, plain `grep` over the whole folder),
+so a mistake in one of the two is caught by the other.
+
+Each page also carries its own content security policy (a `<meta>`, since
+a folder of files sends no headers; `render.ts` `contentPolicy`): scripts
+and styles only from the previews' own files or written in that very page
+(each named by its hash), pictures from the previews or written into the
+page, requests only to the site's own address, and no form is sent
+anywhere. Whatever a script on a page tries (fetch, `XMLHttpRequest`,
+`sendBeacon`, a picture, a form it makes itself), the browser does not let
+it reach another site. The map's tiles come from OpenStreetMap on the real
+site; in a preview every tile is one empty picture written into the page,
+so a map asks nobody for anything.
 
 Those checks catch slips, not judgement: a real name typed into a fixture
 passes them. Fixtures use "Sample ..." names, made-up events in
@@ -72,8 +128,15 @@ installs only what `package-lock.json` pins.
 - To take it down: turn GitHub Pages off, then remove `build:storybook`
   from the root `package.json`, the `previews` and `publish-previews` jobs
   in `.github/workflows/node.js.yml`, `scripts/build-storybook.sh`,
-  `PAGE_PREVIEWS_URL` with the link in `src/web/pages.ts`,
-  `tst/web/routes/pagePreviewsLink.test.ts` and `tst/storybook/`.
+  `scripts/check-previews-public.sh`, `PAGE_PREVIEWS_URL` with the link in
+  `src/web/pages.ts`, `tst/web/routes/pagePreviewsLink.test.ts` and
+  `tst/storybook/`.
+
+To do, in a change of its own that gets the dependency review: the
+`description` in `storybook/package.json` still says "Built at deploy time
+by scripts/build-storybook.sh". It is built by CI, not at deploy; the line
+was left alone because that file was not to be touched while this was
+reviewed.
 
 What differs from the dev server in the built copy: there is no Controls
 panel (a value typed there has no file to show; each choice worth seeing is
@@ -97,10 +160,13 @@ page, in the dev server and in the built copy):
   another site (Meetup, a map) lands there too, since the addresses are
   made up.
 - A form is not sent. Sending it lands on the same page, which says what it
-  would have sent to ("POST /host/logout").
+  would have sent to ("POST /host/logout"). A button that names its own
+  address (`formaction`) has it taken off and kept as a note
+  (`data-preview-formaction`), which the same page then shows.
 - A page script that asks the site for more (the hall of fame's "all hosts"
   fold) gets a made-up answer built from the same route (`FETCHES`); any
-  other request fails as it would offline.
+  other request fails as it would offline, and the page's content security
+  policy stops what that does not.
 
 Opened on its own in a tab (`page/home/case-busy.html`), a page still links
 only to other preview files.
@@ -143,11 +209,13 @@ four styles.
   `registerCohostPages`, `registerCreatePages`, `registerLeaderboardPage`)
   on a small Express app with made-up data behind them and asks it for the
   page.
-- Three things are added to each page, and nothing else is changed: its
+- Four things are added to each page, and nothing else is changed: its
   links and forms are pointed inside the previews (above), a small script
-  in its head handles the clicks, and a line across the top says the data
-  is made up. That line makes a preview about 25 pixels taller than the
-  real page.
+  in its head handles the clicks, its own content security policy comes
+  first in its head, and a line across the top says the data is made up
+  (in the built copy also the day and commit it was built from). That line
+  makes a preview about 25 pixels taller than the real page. The map's
+  tile address is the one other thing changed, see "Public".
 - Theme and style are saved to the same two browser storage keys a
   visitor's choice uses, then the page's own theme script applies them. The
   frame's address carries them (`?theme=dark&palette=potluck`).
@@ -218,8 +286,11 @@ the stories do not vanish when another checkout switches branch.
   it; the build script installs it for the build only. The stories
   themselves still need the root install, see Run.
 - Not in the root `tsconfig.json` and ignored by the root lint, except
-  that `tst/storybook/links.test.ts` (part of `yarn test`) imports
-  `links.ts` and `render.ts`, so those two are type-checked with the app.
+  that the tests in `tst/storybook/` (part of `yarn test`) import
+  `links.ts`, `checks.ts`, `render.ts`, `prerender.ts` and
+  `storyMessage.ts`, so those are type-checked with the app. `checks.ts`
+  reads pages with `jsdom` and the workflow test reads YAML with `yaml`,
+  both dev dependencies of the root.
   The folder ships in the Heroku slug as about 150 KB of text nothing runs;
   Heroku builds nothing from it.
 
@@ -229,10 +300,17 @@ the stories do not vanish when another checkout switches branch.
   renders on request: use `scripts/build-storybook.sh`, which adds them.
 - A story's arguments become its page's file name in the built copy
   (`links.ts` `pageFile`): keep them short, plain values.
-- Pages are rendered without a real session or the content security
-  policy, and nothing is saved: a form is never sent. Anything that needs
-  those (a form post, the sign-in flow, a nonce check) is not exercised
-  here.
+- Pages are rendered without a real session and with the previews' own
+  content security policy, not the site's, and nothing is saved: a form is
+  never sent. Anything that needs those (a form post, the sign-in flow, a
+  nonce check) is not exercised here.
+- The policy allows the site's own address, which on GitHub Pages is all
+  of `duyhai.github.io`, not only this folder: a `<meta>` policy that must
+  work under any folder cannot name one. The click and fetch handlers do
+  keep to the folder.
+- With scripts switched off in the browser, links still go to preview
+  files or the note page, and a form's button does nothing at all (the
+  policy sends no form anywhere).
 - In the dev server the hall of fame's "all hosts" fold is a plain link to
   the All hosts story (the fold needs the built copy's file names).
 - The made-up events have no venue, so the hall of fame's map shows its
