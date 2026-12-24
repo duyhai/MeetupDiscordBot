@@ -112,7 +112,9 @@ anywhere. Whatever a script on a page tries (fetch, `XMLHttpRequest`,
 `sendBeacon`, a picture, a form it makes itself), the browser does not let
 it reach another site. The map's tiles come from OpenStreetMap on the real
 site; in a preview every tile is one empty picture written into the page,
-so a map asks nobody for anything.
+so a map asks nobody for anything. Event pictures are drawings in
+`fixtures/pictures.ts`, written into the page the same way; never use a real
+event's picture.
 
 Those checks catch slips, not judgement: a real name typed into a fixture
 passes them, and so do an id of seven digits or fewer and a phone number
@@ -224,7 +226,8 @@ four styles.
   first in its head, and a line across the top says the data is made up
   (in the built copy also the day and commit it was built from). That line
   makes a preview about 25 pixels taller than the real page. The map's
-  tile address is the one other thing changed, see "Public".
+  tile address and the made-up addresses of event pictures are the only
+  other things changed, see "Public".
 - Theme and style are saved to the same two browser storage keys a
   visitor's choice uses, then the page's own theme script applies them. The
   frame's address carries them (`?theme=dark&palette=potluck`).
