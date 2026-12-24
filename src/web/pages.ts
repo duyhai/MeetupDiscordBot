@@ -311,6 +311,30 @@ td.ban-actions{width:15rem}
 td.ban-actions form+form{margin-top:var(--s3);padding-top:var(--s3);border-top:1px solid var(--line)}
 form[data-ban-photo] input[type="file"]{width:100%;min-width:0}
 table.bans th{overflow-wrap:normal}
+/* The Banned page's Reference view (Leadership): big photo cards, two across in a narrow window, four on a computer. */
+.banref-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s3);margin:0 0 var(--s2)}
+.banref-head h2{margin:0}
+.banref-tools{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s3);margin:0 0 var(--s3)}
+.banref-tools label{display:flex;align-items:center;gap:var(--s2);flex:1 1 14rem;min-width:0;font-weight:600}
+.banref-tools input[type="search"]{flex:1 1 8rem;min-width:0}
+.banref-count{color:var(--muted);font-size:var(--t-sm)}
+.banref-none,.banref-empty{margin:var(--s3) 0 0}
+.banref-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s2);margin:0;padding:0;list-style:none}
+.banref-grid>li{display:flex;flex-direction:column;min-width:0;background:var(--raised);border:1px solid var(--line);
+border-radius:var(--radius-ctl);overflow:hidden}
+.banref-photo,.banref-nophoto{display:block;width:100%;height:auto;aspect-ratio:1}
+.banref-photo{object-fit:cover}
+.banref-nophoto{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;color:var(--muted);
+background:var(--surface);border-bottom:2px dashed var(--field);line-height:1.1}
+.banref-nophoto b{font-size:2.2rem;letter-spacing:.04em}
+.banref-nophoto small{font-size:.8rem;font-weight:600}
+.banref-body{display:grid;gap:var(--s1);min-width:0;padding:var(--s2)}
+.banref-name{font-weight:700;line-height:1.25;overflow-wrap:anywhere}
+.banref-meta{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);color:var(--muted);font-size:var(--t-sm)}
+@media (max-width:520px){.banref-count{flex:1 0 100%}}
+@media (min-width:640px){.banref-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s3)}
+.banref-body{padding:var(--s2) var(--s3) var(--s3)}}
+@media (min-width:1024px){.banref-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
 table.bans td.ban-date{white-space:nowrap;overflow-wrap:normal}
 table.bans td.ban-fixed{overflow-wrap:normal}
 /* Suspension records: short columns never break mid-word; text columns get room to wrap by words. */

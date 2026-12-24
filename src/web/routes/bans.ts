@@ -19,6 +19,12 @@ import {
 import { PAGE_SIZE, parsePage } from '../paging.js';
 import { loadStaffNames } from '../staffNames.js';
 import {
+  BAN_REFERENCE_MAX,
+  BAN_REFERENCE_SHOW,
+  banReferenceBody,
+  parseReferenceQuery,
+} from './banReference.js';
+import {
   banResultNotice,
   banStaffIds,
   bannedTabBody,
@@ -147,6 +153,62 @@ export async function renderBannedPage(
 }
 
 /**
+ * The Banned page's Reference view (1.5 Leadership Team; the caller has
+ * checked): every active ban, read 50 at a time up to BAN_REFERENCE_MAX,
+ * under the page deadline (a failure is the 503 page). Reads only what the
+ * Active list reads; logs nothing.
+ */
+export async function renderBanReferencePage(
+  res: Response,
+  deps: Pick<DashboardPageDeps, 'bans'>,
+  view: { query: string },
+): Promise<void> {
+  const loaded = await load(res, 'Bans', async () => {
+    const bans = await deps.bans();
+    const page = (offset: number) =>
+      bans.listPage({ state: 'active', offset, limit: PAGE_SIZE });
+    const [banCounts, first] = await Promise.all([
+      bans.countByState(),
+      page(0),
+    ]);
+    const want = Math.min(Number(banCounts.active) || 0, BAN_REFERENCE_MAX);
+    const offsets: number[] = [];
+    for (let offset = PAGE_SIZE; offset < want; offset += PAGE_SIZE) {
+      offsets.push(offset);
+    }
+    const rest = await Promise.all(offsets.map(page));
+    return { banCounts, pages: [first, ...rest] };
+  });
+  if (!loaded.ok) {
+    return;
+  }
+  const { banCounts, pages } = loaded.value;
+  if (
+    !pages.every(
+      (rows) =>
+        Array.isArray(rows) && rows.every((row) => isBanRow(row, 'active')),
+    )
+  ) {
+    unavailable(res, 'Bans');
+    return;
+  }
+  // A ban recorded between two reads shifts the rows: keep each ban once.
+  const byId = new Map(pages.flat().map((row) => [row.id, row]));
+  dashboardPage(res, {
+    title: 'Banned members',
+    script: 'banReference',
+    body: html`<div class="card">
+      <h1>Banned members</h1>
+      ${banReferenceBody({
+        rows: [...byId.values()].slice(0, BAN_REFERENCE_MAX),
+        counts: banCounts,
+        query: view.query,
+      })}
+    </div>`,
+  });
+}
+
+/**
  * The ban routes. Routes go on `router` itself (protectedRouteList and the
  * access matrix only see those).
  */
@@ -169,16 +231,26 @@ export function registerBanRoutes(
   // GET /dashboard/bans: the Banned page.
   router.get(DASHBOARD_PATHS.bans, (async (req, res) => {
     const { session } = dashboardLocals(res);
+    // leadershipOf never rejects.
+    const leader = displayLeadership
+      .get(session.userId, () =>
+        leadershipOf(deps.isLeadership, session.userId),
+      )
+      .then((answer) => answer === 'leader');
+    // The Reference view is the 1.5 Leadership Team's, by the same display
+    // check that shows the forms. For anyone else `reference` is one more
+    // unknown show value: the Active list below.
+    if (req.query.show === BAN_REFERENCE_SHOW && (await leader)) {
+      await renderBanReferencePage(res, deps, {
+        query: parseReferenceQuery(req.query.q),
+      });
+      return;
+    }
     await renderBannedPage(res, deps, {
       show: parseBanShow(req.query.show),
       page: parsePage(req.query.page),
       notice: banResultNotice(req.query.result),
-      // leadershipOf never rejects.
-      leader: displayLeadership
-        .get(session.userId, () =>
-          leadershipOf(deps.isLeadership, session.userId),
-        )
-        .then((answer) => answer === 'leader'),
+      leader,
     });
   }) as RequestHandler);
 
