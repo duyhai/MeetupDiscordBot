@@ -7,7 +7,11 @@ import type express from 'express';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import { findLeaks, strayLinks } from '../../storybook/checks.js';
-import { DISCORD_STAND_INS } from '../../storybook/fixtures/staff.js';
+import {
+  DISCORD_STAND_INS,
+  SUSPENSIONS,
+  UPCOMING,
+} from '../../storybook/fixtures/staff.js';
 import { STORY_LINKS, pageFile } from '../../storybook/links.js';
 import { Site, renderPage } from '../../storybook/render.js';
 import {
@@ -160,6 +164,63 @@ describe('staff previews: each story, rendered as the build renders it', () => {
     ).toEqual([]);
   }, 120_000);
 
+  it('a real-sized Meetup number in a link is found, also when only the link has it', async () => {
+    const long = '312345678';
+    const [row] = SUSPENSIONS.past;
+    const coming = UPCOMING.get('2002');
+    const event = coming?.state === 'ok' ? coming.events[0] : undefined;
+    if (!event) {
+      throw new Error('the fixtures have no coming event for 2002');
+    }
+    const before = { memberId: row.memberId, eventUrl: event.eventUrl };
+    const leaks = async (show: string, inLink: string) => {
+      const page = await renderPage(
+        'staff',
+        { show, who: 'leadership', data: 'usual' },
+        site,
+      );
+      expect(page).toContain(inLink);
+      // The links alone: the number may be in the text of the page as well.
+      const links = (page.match(/href="[^"]*"/g) ?? []).join('\n');
+      return findLeaks(links, { own: true, allowed: new Set() });
+    };
+    try {
+      row.memberId = long;
+      expect(await leaks('suspensionspast', `members%2F${long}`)).toEqual([
+        long,
+      ]);
+      event.eventUrl = event.eventUrl.replace('601', long);
+      expect(await leaks('workspacemonth', `events%2F${long}`)).toEqual([long]);
+    } finally {
+      row.memberId = before.memberId;
+      event.eventUrl = before.eventUrl;
+    }
+  });
+
+  it('with the usual data nothing on a page is said to be missing', async () => {
+    // A made-up store without an answer the page asks for does not fail: the
+    // page says it could not read that part. These are the words it uses.
+    const missing = (page: string) =>
+      /unavailable|can(?:'|\u2019|&#0?39;|&rsquo;)t be read|cannot be (?:read|loaded)|could not be (?:read|loaded|checked)/i.exec(
+        page
+          .replace(/<(script|style)\b[\s\S]*?<\/\1>/g, '')
+          .replace(/<[^>]*>/g, ' ')
+          .replace(/\s+/g, ' '),
+      )?.[0];
+    const said = await Promise.all(
+      stories.map(async ({ id, args }) => ({
+        id,
+        data: args.data ?? 'usual',
+        words: missing(await renderPage('staff', args, site)),
+      })),
+    );
+    expect(said.filter((s) => s.data !== 'down' && s.words)).toEqual([]);
+    // And they are the right words: each page that cannot read says one.
+    const down = said.filter((s) => s.id.endsWith('--not-answering'));
+    expect(down.length).toBeGreaterThan(15);
+    expect(down.filter((s) => !s.words)).toEqual([]);
+  }, 120_000);
+
   it('a page behind a switch says so in plain words, and no other page does', async () => {
     const line = async (show: string) =>
       /<p data-preview-off>([^<]*)<\/p>/.exec(
@@ -169,7 +230,14 @@ describe('staff previews: each story, rendered as the build renders it', () => {
           site,
         ),
       )?.[1];
-    expect(await line('newmembers')).toContain('New members is not on yet');
+    expect(await line('newmembers')).toContain(
+      'only while “Ban watch” is switched on',
+    );
+    // Whether a switch is on today is nobody's business here.
+    const lines = await Promise.all(
+      ['newmembers', 'newhosts', 'cohosting'].map(line),
+    );
+    expect(lines.join('\n')).not.toMatch(/not on|yet|\boff\b/i);
     expect(await line('newhosts')).toContain('Become a host');
     expect(await line('cohosting')).toContain('Become a host');
     expect(await line('home')).toBe(undefined);

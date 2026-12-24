@@ -13,11 +13,15 @@
 #
 # Fails (exit 1) on: an email address (also written with &#64; &amp;#64;
 # %40 [at] or the wide at-sign), a Discord bot token, a key that says what
-# it is (sk_live_, ghp_, github_pat_, xoxb-), 17 or more digits in a row (a
-# Discord id) anywhere, also glued to letters; and in our own output (page/,
+# it is (sk_live_, ghp_, github_pat_, xoxb-), a login token (eyJ...), a
+# phone number with separators, a path under /Users/ or /home/, 17 or more
+# digits in a row (a Discord id) anywhere, also glued to letters; and in our
+# own output (page/,
 # assets/, index.json, index.html, iframe.html) any number of 8 to 16 digits
 # that is not listed in storybook/made-up-numbers.txt. The map library
 # (leaflet.*) is not ours and holds no data.
+# Everything is looked for twice: in the text as it is, and with its percent
+# escapes decoded, also what was encoded more than once.
 #
 # Every file is read as text, NUL bytes or not. The only files that are not
 # text are Storybook's own fonts (sb-common-assets/nunito-sans-*.woff2);
@@ -40,6 +44,7 @@ if [ ! -f "$ALLOWED" ]; then
   exit 1
 fi
 cd "$OUT" || exit 1
+OUT_FULL="$PWD"
 
 END='[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
 problems=""
@@ -65,34 +70,77 @@ while IFS= read -r file; do
   esac
 done < <(find . -type f)
 
-# Anywhere in the folder. -a: every file is text, whatever is in it.
+# The patterns, for anywhere in the folder. -a: every file is text, whatever
+# is in it.
 AT='(&(amp;)?(#0*64|#[xX]0*40|commat);|%40|'$'\357\274\240'')'
-found=$(grep -rEnoa \
-  -e '[0-9]{17,}' \
-  -e "[A-Za-z0-9._%+-]+@$END" \
-  -e "[A-Za-z0-9._+-]+$AT$END" \
-  -e '[A-Za-z0-9._+-]+ ?(\[[aA][tT]\]|\([aA][tT]\)) ?[A-Za-z0-9-]+ ?(\.|\[[dD][oO][tT]\]|\([dD][oO][tT]\)) ?[A-Za-z]{2,}' \
-  -e '[MNO][A-Za-z0-9_-]{23,25}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,38}' \
-  -e '(sk|rk)_live_[0-9A-Za-z]{8,}' \
-  -e 'gh[pousr]_[A-Za-z0-9]{30,}' \
-  -e 'github_pat_[A-Za-z0-9_]{20,}' \
-  -e 'xox[abprs]-[A-Za-z0-9-]{10,}' \
-  --exclude='leaflet.*' --exclude='*.woff2' . | tr -d '\000' || true)
-[ -n "$found" ] && add "$found"
-
-# In our own output: any other long number that nobody listed as made up.
 allowed=$(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$ALLOWED" | grep -E '^[0-9]+$' || true)
-numbers=$(grep -rEnoa '(^|[^0-9A-Za-z.])[0-9]{8,16}($|[^0-9A-Za-z])' \
-  --exclude='leaflet.*' --exclude='*.woff2' page assets index.json index.html iframe.html 2>/dev/null \
-  | tr -d '\000' \
-  | sed -E 's/^(.*:[0-9]+):[^0-9]*([0-9]{8,16})[^0-9]*$/\2 \1/' || true)
-if [ -n "$numbers" ]; then
-  while IFS=' ' read -r number where; do
-    if ! printf '%s\n' "$allowed" | grep -qxF -- "$number"; then
-      add "$where: $number"
-    fi
-  done <<< "$numbers"
+
+# Looks through the folder it stands in. $1: said after each find.
+look() {
+  local found numbers number where
+  found=$(grep -rEnoa \
+    -e '[0-9]{17,}' \
+    -e "[A-Za-z0-9._%+-]+@$END" \
+    -e "[A-Za-z0-9._+-]+$AT$END" \
+    -e '[A-Za-z0-9._+-]+ ?(\[[aA][tT]\]|\([aA][tT]\)) ?[A-Za-z0-9-]+ ?(\.|\[[dD][oO][tT]\]|\([dD][oO][tT]\)) ?[A-Za-z]{2,}' \
+    -e '[MNO][A-Za-z0-9_-]{23,25}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,38}' \
+    -e '(sk|rk)_live_[0-9A-Za-z]{8,}' \
+    -e 'gh[pousr]_[A-Za-z0-9]{30,}' \
+    -e 'github_pat_[A-Za-z0-9_]{20,}' \
+    -e 'xox[abprs]-[A-Za-z0-9-]{10,}' \
+    -e 'eyJ[A-Za-z0-9_-]{5,}' \
+    -e '(^|[^0-9A-Za-z.])(\+?1[-. ]{1,3})?(\([0-9]{3}\)[-. ]{0,3}|[0-9]{3}[-. ]{1,3})[0-9]{3}[-. ]{1,3}[0-9]{4}($|[^0-9A-Za-z])' \
+    -e '\+[0-9]{1,3}[-. ]{1,3}\(?[0-9]{1,4}\)?([-. ]{1,3}[0-9]{2,4}){2,5}($|[^0-9A-Za-z])' \
+    -e '/Users/[A-Za-z0-9._-]+' \
+    -e '/home/[A-Za-z0-9._-]+/' \
+    -e '(^|[^A-Za-z0-9._/-])/home/[A-Za-z0-9._-]+' \
+    --exclude='leaflet.*' --exclude='*.woff2' . | tr -d '\000' || true)
+  [ -n "$found" ] && add "$found$1"
+
+  # In our own output: any other long number that nobody listed as made up.
+  numbers=$(grep -rEnoa '(^|[^0-9A-Za-z.])[0-9]{8,16}($|[^0-9A-Za-z])' \
+    --exclude='leaflet.*' --exclude='*.woff2' page assets index.json index.html iframe.html 2>/dev/null \
+    | tr -d '\000' \
+    | sed -E 's/^(.*:[0-9]+):[^0-9]*([0-9]{8,16})[^0-9]*$/\2 \1/' || true)
+  if [ -n "$numbers" ]; then
+    while IFS=' ' read -r number where; do
+      if ! printf '%s\n' "$allowed" | grep -qxF -- "$number"; then
+        add "$where: $number$1"
+      fi
+    done <<< "$numbers"
+  fi
+}
+
+# The folder as it is.
+look ''
+
+# And as it reads with percent escapes decoded (%2F is a slash), again and
+# again until none is left: an outside link holds its address encoded, and
+# there the F of %2F stands right before a member's number. Each round is a
+# copy of the files it changed, in a folder of its own (1, 2, ...).
+decoded=$(mktemp -d) || exit 1
+trap 'rm -rf "$decoded"' EXIT
+if ! find . -type f ! -name '*.woff2' ! -name 'leaflet.*' -print0 | perl -0ne '
+  BEGIN { use File::Path qw(make_path); use File::Basename qw(dirname); $to = shift @ARGV; }
+  chomp; $file = $_;
+  open(my $in, "<:raw", $file) or die "cannot read $file\n";
+  { local $/; $text = <$in>; }
+  $text = "" unless defined $text;
+  for (my $round = 1; $text =~ s/%([0-9A-Fa-f]{2})/chr(hex($1))/ge; $round++) {
+    my $copy = "$to/$round/$file";
+    make_path(dirname($copy));
+    open(my $out, ">:raw", $copy) or die "cannot write $copy\n";
+    print $out $text;
+    close($out) or die "cannot write $copy\n";
+  }' "$decoded"; then
+  add "the percent escapes could not be decoded, so nothing in them was looked at"
 fi
+for round in "$decoded"/*/; do
+  [ -d "$round" ] || continue
+  cd "$round" || exit 1
+  look ' (in a percent-encoded address)'
+done
+cd "$OUT_FULL" || exit 1
 
 # Files nothing publishes.
 extra=$(find . -type f \( -name '*.br' -o -name '*.gz' -o -name '*.map' \) | head -20)

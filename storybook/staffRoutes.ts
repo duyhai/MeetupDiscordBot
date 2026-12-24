@@ -219,10 +219,13 @@ export const NO_STORY: Record<string, string> = {
     'A picture, not a page: drawn ones stand in for it.',
 };
 
-/** What a page behind a switch says on top of itself, in the previews only. */
+/**
+ * What a page behind a switch says on top of itself, in the previews only.
+ * It never says whether the switch is on today: the previews are public.
+ */
 const NOT_ON: Record<'ban-watch' | 'hosting-path', string> = {
   'ban-watch':
-    'New members is not on yet. The site shows this page only once “Ban watch” is switched on under Features.',
+    'The site shows this page only while “Ban watch” is switched on under Features.',
   'hosting-path':
     'This page belongs to “Become a host”. The site shows it only while that is switched on under Features.',
 };
@@ -396,6 +399,31 @@ const byRecord = <T extends { recordId: number }>(rows: T[], ids: number[]) =>
       .filter(([, found]) => found.length > 0),
   );
 
+/**
+ * Answers for reads that open pull requests add to the real stores: how many
+ * suspensions end soon (#250), and who an account sent requests as (#268).
+ * They are spread in, so they do no harm before those are merged; after
+ * that they can move into the stores below.
+ */
+const endingBy = (active: { lastDay: string }[]) => ({
+  countEndingBy: async (today: string, until: string) => {
+    const days = active
+      .map((r) => r.lastDay)
+      .filter((day) => day >= today && day <= until)
+      .sort();
+    return { count: days.length, first: days.at(0) };
+  },
+});
+const sentAs = (rows: { discordUserId: string; meetupMemberId: string }[]) => ({
+  meetupIdsOf: async (discordUserId: string) => [
+    ...new Set(
+      rows
+        .filter((r) => r.discordUserId === discordUserId)
+        .map((r) => r.meetupMemberId),
+    ),
+  ],
+});
+
 function suspensions(full: boolean) {
   const tab = (state: SuspensionState) => (full ? made.SUSPENSIONS[state] : []);
   const records = full ? made.SUSPENSION_RECORDS : [];
@@ -409,6 +437,7 @@ function suspensions(full: boolean) {
     }),
     countByMonth: async () => (full ? made.SUSPENSIONS_BY_MONTH : []),
     countUndated: async () => 0,
+    ...endingBy(tab('active')),
     listByMemberIds: async (ids) =>
       records.filter((r) => r.voidedAt === null && ids.includes(r.memberId)),
     listByIds: async (ids) => records.filter((r) => ids.includes(r.id)),
@@ -464,6 +493,7 @@ function requests(full: boolean) {
       rows.filter((r) => r.status === 'published' || r.status === 'denied'),
     deny: never,
     resolve: never,
+    ...sentAs(rows),
   };
   return store;
 }

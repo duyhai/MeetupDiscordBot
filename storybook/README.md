@@ -80,8 +80,10 @@ does the `previews` job, when:
 - anything in **any file of the folder** looks like real data: an email
   address (also written with `&#64;`, `&amp;#64;`, `%40`, `[at]` or the
   wide at-sign), a Discord bot token, a key that says what it is
-  (`sk_live_`, `ghp_`, `github_pat_`, `xoxb-`), or 17 or more digits in a
-  row (a Discord id), also when glued to letters or after a dot. Every
+  (`sk_live_`, `ghp_`, `github_pat_`, `xoxb-`), a login token (`eyJ...`), a
+  phone number with dashes, dots, spaces or brackets, a path under
+  `/Users/` or `/home/`, or 17 or more digits in a row (a Discord id), also
+  when glued to letters or after a dot. Every
   file is read as text, so what Storybook bundles from a story, from
   `.storybook/preview.ts` or from `stories/page.ts` is looked at too. Only
   the map library (`leaflet.*`) is passed over: it is not ours and holds
@@ -96,11 +98,16 @@ does the `previews` job, when:
   `made-up-numbers.txt` (a Meetup member id or a phone number without
   separators looks like that). The list holds six constants of Storybook's
   own code and no fixture id: fixtures use short ids;
+- any of these is found once the text's percent escapes are decoded, also
+  what was encoded more than once. An outside link becomes one to the note
+  page with its address encoded, so a member's number stands right after
+  `%2F` there;
 - a compressed copy or a source map is in the folder, or a published file
   names one.
 
 CI then looks a second time with other code
-(`scripts/check-previews-public.sh`, plain `grep` over the whole folder),
+(`scripts/check-previews-public.sh`, `grep` over the whole folder, and over
+a copy with the percent escapes decoded),
 so a mistake in one of the two is caught by the other.
 
 Each page also carries its own content security policy (a `<meta>`, since
@@ -116,10 +123,9 @@ so a map asks nobody for anything. Event pictures are drawings in
 `fixtures/pictures.ts`, written into the page the same way; never use a real
 event's picture.
 
-Those checks catch slips, not judgement: a real name typed into a fixture
-passes them, and so do an id of seven digits or fewer and a phone number
-written with spaces, dashes or brackets (too many ordinary numbers and
-dates look the same). Fixtures use "Sample ..." names, made-up events in
+Those checks catch slips, not judgement. They do not see a real name typed
+into a fixture, a street address, a handle (a Discord or Instagram name), a
+host name, or an id of seven digits or fewer. Fixtures use "Sample ..." names, made-up events in
 "Sampleville", short made-up ids and no photos. Keep it that way. The pages
 do show what the app's own code says to everyone (the group's name, its
 website and Discord invite in the event description template).
@@ -281,7 +287,7 @@ answering).
 | No-show history, its month, its member               | `/no-show-history`, a month, a member                     |
 | Suspensions, Check a suspension                      | active, past, voided; the step before one is recorded     |
 | Banned, Ban reference                                | `/bans`, Add a ban, one more account; the Reference view  |
-| New members                                          | `/members/new` (not on yet, and it says so)               |
+| New members                                          | `/members/new` (behind a switch)                          |
 | Identity changes                                     | `/identity`                                               |
 | Host requests                                        | `/hosts/requests`, and the ones that failed               |
 | New hosts, Co-hosting                                | `/hosts/new`, `/hosts/cohosting` (behind a switch)        |
@@ -298,9 +304,14 @@ answering).
   and `NO_STORY` each address without one, with why (pictures, and the hops
   to and from Discord and Meetup). **A new staff page needs a story or a
   line there:** `tst/storybook/staff.test.ts` fails otherwise.
-- The menu shows every entry, also the pages behind a switch that is off.
-  Such a page says so on a second line at the top (`notOnLine`). Take a
-  page's line away when its switch goes on.
+- The menu shows every entry, also the pages behind a switch. Such a page
+  names its switch on a second line at the top (`notOnLine`). The line does
+  not say whether the switch is on today: the previews are public.
+- A page that answers a form gives itself the address it stands for on the
+  real site. The previews leave that script out (`render.ts`), and a test
+  runs every page and sees that it stays in the folder.
+- A made-up store that lacks an answer makes a page say "unavailable". A
+  test fails when a story with the usual data says so.
 - Which stage each feature is at in the Features story is made up.
 - The app turns down a Discord id that is not 17 digits or more, so the
   fixtures count theirs up from a round number and the page shows a short

@@ -26,6 +26,20 @@ const DISCORD_ID = '1'.repeat(18);
 const BOT_TOKEN = `M${'a'.repeat(23)}.${'b'.repeat(6)}.${'c'.repeat(27)}`;
 const PAY_KEY = `sk_${'live'}_${'d'.repeat(24)}`;
 const MEMBER_ID = '312345678';
+const SIGN_IN_TOKEN = `ey${'J'}hbGciOi.ey${'J'}zdWIiOi.${'g'.repeat(20)}`;
+const PHONE = ['425', '555', '0123'].join('-');
+const MAC_PATH = ['', 'Users', 'sample', 'notes.txt'].join('/');
+const LINUX_PATH = ['', 'home', 'sample', 'notes.txt'].join('/');
+/** An outside link as a page holds it: the note page's, with the address encoded. */
+const noted = (address: string, times = 1) => {
+  let text = address;
+  for (let i = 0; i < times; i += 1) {
+    text = encodeURIComponent(text);
+  }
+  return `<a href="../note/default.html#kind=out&amp;path=${text}">x</a>`;
+};
+const MEMBER_LINK = `https://www.meetup.com/members/${MEMBER_ID}/`;
+const EVENT_LINK = `https://www.meetup.com/sample-group/events/${MEMBER_ID}/`;
 
 describe('page previews: what looks like real data', () => {
   it('an email address in any spelling', () => {
@@ -89,12 +103,79 @@ describe('page previews: what looks like real data', () => {
     expect(findLeaks('member 3123456.', { own: true })).toEqual([]);
   });
 
+  it('a number inside a link, however often its address was encoded', () => {
+    const own = { own: true, allowed: new Set<string>() };
+    for (const address of [MEMBER_LINK, EVENT_LINK]) {
+      for (const times of [0, 1, 2, 3]) {
+        expect(findLeaks(noted(address, times), own), `${times}`).toEqual([
+          MEMBER_ID,
+        ]);
+      }
+    }
+    // Small letters in the escape, and digits that are escapes themselves.
+    expect(findLeaks(`members%2f${MEMBER_ID}`, own)).toEqual([MEMBER_ID]);
+    expect(findLeaks('%33%31%32%33%34%35%36%37%38', own)).toEqual([MEMBER_ID]);
+    // A letter of a language with its own letters stands before it.
+    expect(findLeaks(`%C3%A9${MEMBER_ID}`, own)).toEqual([MEMBER_ID]);
+    // What is no escape is left alone, and a short id is still fine.
+    expect(findLeaks('100% of %zz and %F', own)).toEqual([]);
+    expect(findLeaks(noted('https://x.example/members/2009/'), own)).toEqual(
+      [],
+    );
+  });
+
+  it('an email or a Discord id hidden the same way, said once', () => {
+    expect(findLeaks(encodeURIComponent(encodeURIComponent(EMAIL)))).toEqual([
+      encodeURIComponent(EMAIL),
+    ]);
+    expect(findLeaks(`path=%2F${DISCORD_ID}`)).toEqual([DISCORD_ID]);
+  });
+
+  it('a phone number with separators', () => {
+    for (const phone of [
+      PHONE,
+      PHONE.replaceAll('-', '.'),
+      PHONE.replaceAll('-', ' '),
+      '(425) 555-0123',
+      '(425)555-0123',
+      `+1 ${PHONE}`,
+      `1-${PHONE}`,
+      '+1.425.555.0123',
+      '425 - 555 - 0123',
+      '+44 20 7946 0958',
+      '+49 (30) 1234 567',
+      '+33 6 12 34 56 78',
+      encodeURIComponent('(425) 555-0123'),
+    ]) {
+      expect(findLeaks(`call ${phone} today`), phone).toHaveLength(1);
+    }
+  });
+
+  it('a login token, and a path on somebody\u2019s computer', () => {
+    expect(findLeaks(`token=${SIGN_IN_TOKEN};`)).toHaveLength(1);
+    for (const where of [
+      MAC_PATH,
+      LINUX_PATH,
+      `file://${LINUX_PATH}`,
+      LINUX_PATH.replace('/notes.txt', ''),
+      encodeURIComponent(MAC_PATH),
+      encodeURIComponent(LINUX_PATH),
+    ]) {
+      expect(findLeaks(`see "${where}"`), where).toHaveLength(1);
+    }
+    // The previews' own folder for Home, and a file name in it.
+    expect(
+      findLeaks('"../home/default.html" "page/home/a.html" "/home" /users/1'),
+    ).toEqual([]);
+  });
+
   it('nothing in ordinary page text and code', () => {
     expect(
       findLeaks(
         'Sample Ann, id 5001, event 2062, 2026-12-01T18:00:00Z, 1234567, ' +
           'site.0ebfc65fc4247d92.css 0.123456789012 save&&remember(at),at!==null ' +
-          'a[at]=b; x(at).y Math.floor.apply',
+          'a[at]=b; x(at).y Math.floor.apply 2026-12-01 2026 12 01 1000 ' +
+          '10-20-30 1.5.2 M100 200 300 400 +5 10 Dec 1, 2026 7:00 #12345678x %23a1b2c3',
         { own: true },
       ),
     ).toEqual([]);
@@ -112,6 +193,14 @@ describe('page previews: what looks like real data', () => {
 describe('page previews: what leaves the previews', () => {
   const exists = (file: string) => file.startsWith('../');
   const stray = (page: string) => strayLinks(page, exists);
+
+  it('the address a page gives itself in place of its own', () => {
+    expect(
+      stray(
+        '<script data-address="/dashboard/bans">history.replaceState(null,"",1)</script>',
+      ),
+    ).toEqual(['data-address="/dashboard/bans"']);
+  });
 
   it('a button that sends its form somewhere of its own', () => {
     expect(
@@ -339,6 +428,48 @@ const PLANTS: [string, { file: string; text: string | Buffer }, string][] = [
     },
     'b.html',
   ],
+  [
+    'a member id in a link that goes to the note page',
+    { file: 'page/home/b.html', text: noted(MEMBER_LINK) },
+    'b.html',
+  ],
+  [
+    'an event id in a link that goes to the note page',
+    { file: 'page/home/b.html', text: noted(EVENT_LINK) },
+    'b.html',
+  ],
+  [
+    'a member id in an address encoded twice',
+    { file: 'page/home/b.html', text: noted(MEMBER_LINK, 2) },
+    'b.html',
+  ],
+  [
+    'an event id in an address encoded three times, in a story',
+    { file: 'assets/home.stories-abc.js', text: noted(EVENT_LINK, 3) },
+    'home.stories-abc.js',
+  ],
+  [
+    'an email encoded twice',
+    { file: 'page/pages.json', text: '{"a":"someone%2540example.org"}' },
+    'pages.json',
+  ],
+  ...(
+    [
+      ['a phone number with dashes', PHONE],
+      ['a phone number with brackets', '(425) 555-0123'],
+      ['a phone number with dots', PHONE.replaceAll('-', '.')],
+      ['a phone number of another country', '+44 20 7946 0958'],
+      ['a login token', SIGN_IN_TOKEN],
+      ['a path on a Mac', MAC_PATH],
+      ['a path on Linux', LINUX_PATH],
+      ['a home folder and nothing after it', '/home/sample'],
+      ['a path on a Mac in a link', encodeURIComponent(MAC_PATH)],
+    ] as const
+  ).map(([name, leak]): (typeof PLANTS)[number] => [
+    name,
+    { file: 'page/home/b.html', text: `<!doctype html><p>see ${leak}</p>` },
+    'b.html',
+  ]),
   [
     'an email as the app would escape a typed entity',
     {

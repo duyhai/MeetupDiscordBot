@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { JSDOM } from 'jsdom';
+import { JSDOM, VirtualConsole } from 'jsdom';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { FETCHES, STORY_LINKS, pageFile } from '../../storybook/links.js';
@@ -162,6 +162,27 @@ describe('page previews: the pages as the build writes them', () => {
     }
   }, 120_000);
 
+  it('no page changes its address to one outside the previews', async () => {
+    const root = 'https://sample.example/previews/';
+    const moved: string[] = [];
+    for (const file of pages) {
+      const address = `${root}${path.relative(out, file)}`;
+      const { window } = new JSDOM(fs.readFileSync(file, 'utf8'), {
+        url: address,
+        runScripts: 'dangerously',
+        // What jsdom cannot do (scrolling, a canvas) is not looked at here.
+        virtualConsole: new VirtualConsole(),
+      }) as unknown as {
+        window: { location: { href: string }; close: () => void };
+      };
+      if (!window.location.href.startsWith(root)) {
+        moved.push(`${path.relative(out, file)}: ${window.location.href}`);
+      }
+      window.close();
+    }
+    expect(moved).toEqual([]);
+  }, 120_000);
+
   it('the map asks nobody for tiles, also when a page draws one', () => {
     const withMap = pages.filter((f) =>
       fs.readFileSync(f, 'utf8').includes('L.tileLayer('),
@@ -215,6 +236,20 @@ describe('page previews: the build fails on what is not fit to publish', () => {
       /page\/extra\/a\.html: formaction="\/host\/cohost\/decline" is not a preview file/,
     ],
     [
+      'a Meetup-sized id in a link to a member',
+      {
+        'page/extra/a.html': `<!doctype html><a href="../note/default.html#kind=out&amp;path=${encodeURIComponent('https://www.meetup.com/members/312345678/')}">x</a>`,
+      },
+      /page\/extra\/a\.html: "312345678" looks like real data/,
+    ],
+    [
+      'a Meetup-sized id in a link to an event',
+      {
+        'page/extra/a.html': `<!doctype html><a href="../note/default.html#kind=out&amp;path=${encodeURIComponent('https://www.meetup.com/sample-group/events/312345678/')}">x</a>`,
+      },
+      /page\/extra\/a\.html: "312345678" looks like real data/,
+    ],
+    [
       'a compressed copy left in the folder',
       { 'index.html.br': 'x' },
       /index\.html\.br: not a file the previews publish/,
@@ -223,10 +258,13 @@ describe('page previews: the build fails on what is not fit to publish', () => {
     '%s',
     async (_name, extra, message) => {
       const out = await build(extra);
-      await expect(prerender(out, 'a test')).rejects.toThrow(
+      const failed: unknown = await prerender(out, 'a test').catch(
+        (error: unknown) => error,
+      );
+      expect(String(failed)).toContain(
         'the built previews are not fit to publish',
       );
-      await expect(prerender(out, 'a test')).rejects.toThrow(message);
+      expect(String(failed)).toMatch(message);
     },
     120_000,
   );

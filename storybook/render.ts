@@ -496,7 +496,12 @@ export async function renderPage(
   if (!make) {
     throw new Error(`no such page: ${name}`);
   }
-  const text = await make(q);
+  // A page that answers a form gives itself the address it stands for. That
+  // is one on the real site: here its links would then lead nowhere.
+  const text = (await make(q)).replace(
+    /<script\b[^>]*\sdata-address="[^>]*>[\s\S]*?<\/script>/g,
+    '',
+  );
   const who = viewer(name, q);
   const noteHref = site.pageHref('note', {});
   const to: LinkTargets = { who, storyHref: site.storyHref, noteHref };
