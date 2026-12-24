@@ -104,6 +104,19 @@ describe('parseSuspensionCsv', () => {
       );
     });
 
+    it('rejects a number as long as a Discord id with the row number', () => {
+      for (const id of ['1'.repeat(17), '9'.repeat(20)]) {
+        expect(() =>
+          parseSuspensionCsv(
+            `${HEADER}\n123,30,2026-01-01,\n${id},30,2026-01-01,`,
+          ),
+        ).toThrow(/row 3.*looks like a Discord id/i);
+      }
+      expect(
+        parseSuspensionCsv(`${HEADER}\n${'1'.repeat(16)},30,2026-01-01,`),
+      ).toHaveLength(1);
+    });
+
     it('rejects a duration written in exponent form', () => {
       // Number('1e1') is 10, which would quietly record a 10-day suspension.
       expect(() =>

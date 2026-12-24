@@ -2,6 +2,7 @@ import { Logger } from 'tslog';
 
 import { withDeadline } from '../../util/deadline.js';
 import type { LogEntry } from '../helpers/discordLogger.js';
+import { looksLikeDiscordId } from '../helpers/discordIdShape.js';
 import { sanitizeDisplayText } from '../helpers/identity/names.js';
 import { memberIdInProfileLink } from '../helpers/meetupProfileLink.js';
 import type { PostgresBanRepository } from '../repositories/postgresBanRepository.js';
@@ -84,11 +85,6 @@ const REFUSAL_CODES = {
 /** 1-20 ASCII digits, no leading zero, as a ban's own member id. */
 const DIGITS = /^[1-9][0-9]{0,19}$/;
 const MAX_UINT64 = 2n ** 64n - 1n;
-/**
- * Discord ids have 17 digits or more; Meetup member numbers are far shorter.
- * So a longer one is a Discord id with the wrong kind picked.
- */
-const DISCORD_ID_DIGITS = 17;
 /** Characters that draw nothing: the default-ignorable ones and the braille blank. */
 const DRAWS_NOTHING = /[\p{Default_Ignorable_Code_Point}\u2800\s]/gu;
 const DISCORD_EPOCH_MS = 1_420_070_400_000n;
@@ -96,7 +92,7 @@ const DAY_MS = 86_400_000;
 
 /** A real snowflake: 17-20 digits, 64 bits, and not made after today. */
 function isSnowflake(text: string, now: Date): boolean {
-  if (text.length < DISCORD_ID_DIGITS || !DIGITS.test(text)) {
+  if (!looksLikeDiscordId(text)) {
     return false;
   }
   const id = BigInt(text);
@@ -120,11 +116,11 @@ export function parseIdentityValue(
 ): { ok: true; value: string } | { ok: false; code: BanResultCode } {
   const text = raw.trim();
   if (kind === 'meetup') {
-    if (DIGITS.test(text) && text.length >= DISCORD_ID_DIGITS) {
+    if (looksLikeDiscordId(text)) {
       return { ok: false, code: 'identity-looks-like-discord' };
     }
     const id = memberIdInProfileLink(text) ?? text;
-    return DIGITS.test(id) && id.length < DISCORD_ID_DIGITS
+    return DIGITS.test(id) && !looksLikeDiscordId(id)
       ? { ok: true, value: id }
       : { ok: false, code: 'identity-bad-meetup-id' };
   }

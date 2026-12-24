@@ -1,6 +1,7 @@
 import { Logger } from 'tslog';
 
 import { PUBLIC_APP_ORIGIN } from '../../constants.js';
+import { looksLikeDiscordId } from '../helpers/discordIdShape.js';
 import type { LogEntry } from '../helpers/discordLogger.js';
 import { readImageSize, stripImageMetadata } from '../helpers/imageBytes.js';
 import { parseUtcDateStrict } from '../helpers/suspensionCsv.js';
@@ -57,6 +58,8 @@ export type BanResultCode =
   | 'photo-saved'
   | 'invalid'
   | 'bad-member-id'
+  /** Digits, but as long as a Discord id. */
+  | 'member-id-looks-like-discord'
   | 'bad-date'
   | 'name-too-long'
   | 'notes-too-long'
@@ -170,6 +173,9 @@ function banInsertOf(
     typeof input.memberId === 'string' ? input.memberId.trim() : '';
   if (!MEMBER_ID.test(memberId)) {
     return { ok: false, code: 'bad-member-id' };
+  }
+  if (looksLikeDiscordId(memberId)) {
+    return { ok: false, code: 'member-id-looks-like-discord' };
   }
   const memberName = formText(input.memberName);
   const day = formText(input.bannedOn);

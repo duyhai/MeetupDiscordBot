@@ -125,8 +125,10 @@ export const BAN_RESULT_MESSAGES = {
   'photo-saved': 'Photo saved.',
   invalid:
     'That request could not be understood. Reload the page and try again.',
+  'member-id-looks-like-discord':
+    'That looks like a Discord id: Meetup ids are shorter. Use the number in the link to their Meetup profile. Nothing was recorded.',
   'bad-member-id':
-    'The member id must be the Meetup member number, 1 to 20 digits. Nothing was recorded.',
+    'The member id must be the Meetup member number, digits only. Nothing was recorded.',
   'bad-date':
     'The ban date must be blank or a real date from 2013-03-01 through today.',
   'name-too-long': 'The name is too long (up to 500 characters).',

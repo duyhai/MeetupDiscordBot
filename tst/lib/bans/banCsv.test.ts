@@ -66,6 +66,22 @@ describe('parseBanCsv', () => {
     expect(result.ok).toBe(true);
   });
 
+  it('refuses a number as long as a Discord id, with its row', () => {
+    expect(
+      errorsOf(
+        csv(
+          `${'1'.repeat(17)},A,,`,
+          '123,B,,',
+          ` ${'9'.repeat(20)} ,C,,`,
+          `${'1'.repeat(16)},D,,`,
+        ),
+      ),
+    ).toEqual([
+      { row: 2, code: 'member-id-looks-like-discord' },
+      { row: 4, code: 'member-id-looks-like-discord' },
+    ]);
+  });
+
   it('rejoins extra fields into notes, as the suspension parser does', () => {
     const result = parseBanCsv(csv('111,Ann,,late, again'), TODAY);
     expect(result.ok && result.rows[0].notes).toBe('late, again');
@@ -98,10 +114,10 @@ describe('parseBanCsv', () => {
     const padded = parseBanCsv(csv(' 123 ,C,,'), TODAY);
     expect(padded.ok && padded.rows[0].memberId).toBe('123');
     // PR review M4: a leading zero is refused, inner and trailing zeros are not.
-    const zeros = parseBanCsv(csv('1000,J,,', `${'9'.repeat(20)},K,,`), TODAY);
+    const zeros = parseBanCsv(csv('1000,J,,', `${'9'.repeat(16)},K,,`), TODAY);
     expect(zeros.ok && zeros.rows.map((r) => r.memberId)).toEqual([
       '1000',
-      '9'.repeat(20),
+      '9'.repeat(16),
     ]);
   });
 

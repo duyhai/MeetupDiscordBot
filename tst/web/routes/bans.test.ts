@@ -1467,6 +1467,43 @@ describe('Banned page: a refused submit keeps what was typed', () => {
     expect(JSON.stringify(res.headers)).not.toContain('First line');
   });
 
+  it('Add a ban with a Discord id: what is wrong, and every field as it was typed', async () => {
+    const { post } = await postSetup({
+      actions: { record: failing('member-id-looks-like-discord') },
+    });
+    const res = await post('/dashboard/bans', {
+      memberId: '333333333333333333',
+      memberName: 'Sample Alder',
+      bannedOn: '2026-01-02',
+      notes: 'Sample note',
+    });
+    expect(res.status).toBe(422);
+    const popup = addPopup(res.text);
+    expect(popup).toContain('That looks like a Discord id');
+    expect(popup).toMatch(/name="memberId"[^>]*value="333333333333333333"/);
+    expect(popup).toMatch(/name="memberName"[^>]*value="Sample Alder"/);
+    expect(popup).toMatch(/name="bannedOn"[^>]*value="2026-01-02"/);
+    expect(popup).toContain('Sample note</textarea>');
+  });
+
+  it('a stored ban with such a number still shows, with its lift form', async () => {
+    const { get } = await postSetup({
+      rows: {
+        active: [
+          banRow({
+            id: 9,
+            memberId: '333333333333333333',
+            memberName: 'Sample Old Row',
+          }),
+        ],
+      },
+    });
+    const res = await get(TAB);
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('Sample Old Row');
+    expect(res.text).toContain('action="/dashboard/bans/9/lift"');
+  });
+
   it('a ban date cleared on purpose stays cleared; a first visit still has today', async () => {
     const { get, post } = await postSetup({
       actions: { record: failing('already-banned') },

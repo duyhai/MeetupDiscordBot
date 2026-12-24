@@ -7,6 +7,8 @@ import { parse } from 'csv-parse/sync';
 
 import { SuspensionInsert } from '../repositories/types.js';
 
+import { looksLikeDiscordId } from './discordIdShape.js';
+
 // Both header shapes are accepted: the named variant is what the report's
 // suggested-suspensions CSV emits; the legacy one keeps old sheet exports
 // importable (names default to null there).
@@ -117,6 +119,11 @@ export function parseSuspensionCsv(rawText: string): ParsedSuspensionRow[] {
     if (!WHOLE_NUMBER.test(memberId)) {
       throw new Error(
         `Row ${rowNumber}: member_id must be a numeric Meetup member ID, got "${memberId}"`,
+      );
+    }
+    if (looksLikeDiscordId(memberId)) {
+      throw new Error(
+        `Row ${rowNumber}: member_id "${memberId}" looks like a Discord id: Meetup ids are shorter`,
       );
     }
     // Not Number() alone: it accepts "1e1" as 10 and "0x1e" as 30.

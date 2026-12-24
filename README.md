@@ -274,7 +274,9 @@ live with Discord on every action. The no-show workspace marks a banned
 member's cards and refuses to record or link a suspension for them, and
 `/meetup_record_suspension` refuses a CSV row for a member with an active
 ban (a lifted ban does not block), lists it as "member <id> is banned" and
-records the rest of the file.
+records the rest of the file. A number as long as a Discord id (17 to 20
+digits) is refused as a Meetup member id when a ban or a suspension is typed or
+imported; ones already stored stay as they are and can still be lifted.
 
 - **Reference view.** For the 1.5 Leadership Team only, the Banned page has a
   third choice beside Active and Lifted (`/dashboard/bans?show=reference`):
