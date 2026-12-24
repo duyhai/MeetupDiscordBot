@@ -15,6 +15,7 @@ import {
   makeApp,
   signIn,
 } from '../dashboardHarness.js';
+import { untilCalled } from '../../setup/untilCalled.js';
 import {
   PAGE_NOW,
   fakeOrganizerDeps,
@@ -158,6 +159,7 @@ async function setup(
     audit,
     hostAlert,
     revokeHostSessions,
+    promotionCandidates,
     get,
     post,
     req,
@@ -196,12 +198,25 @@ describe('host promotion page', () => {
   });
 
   it('a slow Meetup still shows the Community Hosts and says to reload', async () => {
-    const { get } = await setup({ rows: [promotedRow()], candidates: 'never' });
-    const res = await get(PAGE);
+    const { get, promotionCandidates } = await setup({
+      rows: [promotedRow()],
+      candidates: 'never',
+    });
+    // The page gives Meetup six seconds; the test moves the clock instead
+    // of waiting them out.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const sent = Promise.resolve(get(PAGE));
+    try {
+      await untilCalled(promotionCandidates, 1);
+      await vi.advanceTimersByTimeAsync(6_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    const res = await sent;
     expect(res.status).toBe(200);
     expect(res.text).toContain('Community Hosts (1)');
     expect(res.text).toContain('Reload in');
-  }, 15_000);
+  });
 
   it('hosts Meetup gave no count for are noted, the rest still listed', async () => {
     const { get } = await setup({
