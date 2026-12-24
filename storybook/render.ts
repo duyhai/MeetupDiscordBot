@@ -172,9 +172,13 @@ const leaderboard = (q: Query): Promise<string> => {
   );
 };
 
-/** What the hall of fame's fold asks the site for: the rows alone. */
-const allhosts = (): Promise<string> =>
-  routePage('/leaderboard/hosts', { who: 'ranked' }, '/leaderboard');
+/** What the hall of fame's fold asks the site for: one batch of rows alone. */
+const allhosts = (q: Query): Promise<string> =>
+  routePage(
+    `/leaderboard/hosts${q.from ? `?from=${encodeURIComponent(q.from)}` : ''}`,
+    { who: 'ranked' },
+    '/leaderboard',
+  );
 
 const profile = (): Promise<string> =>
   routePage(`/hosts/${LEADERBOARD_SELF}`, { who: 'ranked' }, '/leaderboard');

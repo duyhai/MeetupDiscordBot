@@ -669,11 +669,17 @@ function within<T>(promise: Promise<T>, ms: number): Promise<T> {
     });
 
     it('listHistory returns at most the newest 100 rows, oldest first', async () => {
-      await repo.save(write());
-      for (let i = 0; i < 104; i += 1) {
-        // eslint-disable-next-line no-await-in-loop -- each supersedes the last
-        await repo.save(write({ mode: 'supersede' }));
-      }
+      // 105 versions, each superseded by the next, in one statement. Saving
+      // them one by one costs 105 transactions, each waiting for the disk;
+      // the save chain itself is covered by the supersede tests above.
+      await pool.query(
+        `INSERT INTO report_snapshots
+           (id, report_type, period, built_at, built_by, source_complete, payload, superseded_by)
+         SELECT i, 'hall_of_fame', '2026-09-01', now(), 'job', true, $1::jsonb,
+                CASE WHEN i < 105 THEN i + 1 END
+         FROM generate_series(1, 105) AS i`,
+        [JSON.stringify(hallOfFame(3))],
+      );
       const history = await repo.listHistory('hall_of_fame', SEPTEMBER);
       expect(history).toHaveLength(100);
       expect(history[0].id).toBe(6);

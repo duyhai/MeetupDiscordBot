@@ -526,6 +526,19 @@ export interface GetGroupEventsForAuditResponse {
   } | null;
 }
 
+/** As Meetup sends it: nothing here is trusted until eventAudit/meetup.ts reads it. */
+export interface GetEventRsvpsForDropOutsResponse {
+  event: {
+    id?: unknown;
+    status?: unknown;
+    dateTime?: unknown;
+    rsvps: PaginatedData<{
+      status?: unknown;
+      member?: { id?: unknown } | null;
+    } | null>;
+  } | null;
+}
+
 export interface GetEventForAuditResponse {
   event: AuditEventNode | null;
 }
