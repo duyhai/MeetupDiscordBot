@@ -17,6 +17,32 @@ export interface FactSources {
   deadlineMs?: number;
 }
 
+const suspendedNow = async (
+  sources: Pick<FactSources, 'suspensions' | 'now'>,
+  memberId: string,
+): Promise<boolean> =>
+  (await (await sources.suspensions()).listByMemberId(memberId)).some(
+    (record) => isSuspensionActive(record, sources.now()),
+  );
+
+const bannedNow = async (
+  sources: Pick<FactSources, 'bans'>,
+  memberId: string,
+): Promise<boolean> =>
+  (await (await sources.bans()).activeMemberIds([memberId])).has(memberId);
+
+/** An active ban or suspension. Rejects when either cannot be read; never "no" instead. */
+export async function barredNow(
+  sources: Pick<FactSources, 'suspensions' | 'bans' | 'now'>,
+  memberId: string,
+): Promise<boolean> {
+  const [suspended, banned] = await Promise.all([
+    suspendedNow(sources, memberId),
+    bannedNow(sources, memberId),
+  ]);
+  return suspended || banned;
+}
+
 /** Read afresh on every call; a fact that cannot be read is undefined. */
 export async function volunteerFacts(
   sources: FactSources,
@@ -28,14 +54,8 @@ export async function volunteerFacts(
   const [attended, quizPassed, suspended, banned] = await Promise.all([
     read('attendance', async () => sources.attended(memberId)),
     read('quiz', async () => sources.quizPassed(memberId)),
-    read('suspension', async () =>
-      (await (await sources.suspensions()).listByMemberId(memberId)).some(
-        (record) => isSuspensionActive(record, sources.now()),
-      ),
-    ),
-    read('ban', async () =>
-      (await (await sources.bans()).activeMemberIds([memberId])).has(memberId),
-    ),
+    read('suspension', async () => suspendedNow(sources, memberId)),
+    read('ban', async () => bannedNow(sources, memberId)),
   ]);
   return { isHost, attended, quizPassed, suspended, banned };
 }

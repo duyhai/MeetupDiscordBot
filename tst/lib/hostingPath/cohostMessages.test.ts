@@ -55,6 +55,7 @@ describe('tellCohosts', () => {
       'feedback-asked': true,
       'feedback-reminder': true,
       'note-left': true,
+      'request-reminder': true,
     };
     const { deps, sent } = setup();
     await Promise.all(
@@ -62,7 +63,7 @@ describe('tellCohosts', () => {
         tellCohosts(deps, news as CohostNews, EVENT, LINK, ['1'], ACTOR),
       ),
     );
-    expect(new Set(sent.map((s) => s.text)).size).toBe(10);
+    expect(new Set(sent.map((s) => s.text)).size).toBe(11);
     sent.forEach(({ text }) => {
       expect(text).toContain('"Sample dinner"');
       expect(text.endsWith(LINK)).toBe(true);
@@ -84,6 +85,13 @@ describe('tellCohosts', () => {
     expect(text).toContain('\\*\\*Free\\*\\* \\[x]');
     expect(text).not.toMatch(/@everyone|<@&\d/);
     expect(text).not.toContain('\n');
+  });
+
+  it('cuts a title at 200 characters', async () => {
+    const { deps, sent } = setup();
+    const long = { id: '1', title: `${'a'.repeat(200)}b` };
+    await tellCohosts(deps, 'request-reminder', long, LINK, ['1'], ACTOR);
+    expect(sent[0].text).toContain(`"${'a'.repeat(200)}"`);
   });
 
   it('someone without a linked Discord, or a closed inbox, stops nobody else', async () => {
@@ -172,6 +180,22 @@ describe('a note left for a co-host', () => {
       },
     ]);
     // Sent every time: it is not one of the kinds held back.
+    expect(deps.firstInAWhile).not.toHaveBeenCalled();
+  });
+});
+
+describe('a reminder about a request nobody answered', () => {
+  it('names the event, says when it closes, and never who asked', async () => {
+    const { deps, sent } = setup();
+    await tellCohosts(deps, 'request-reminder', EVENT, LINK, ['1'], '');
+    expect(sent).toEqual([
+      {
+        to: 'd1',
+        text:
+          'Someone is still waiting to hear if they can co-host "Sample dinner". ' +
+          `Requests close 1 day before the event. Answer here: ${LINK}`,
+      },
+    ]);
     expect(deps.firstInAWhile).not.toHaveBeenCalled();
   });
 });

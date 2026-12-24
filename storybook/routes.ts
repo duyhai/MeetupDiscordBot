@@ -191,6 +191,7 @@ function build(q: Query): express.Express {
       suspended: false,
       banned: false,
     }),
+    isSiteHost: async () => true,
     hostedCounts: async (ids: string[]) => new Map(ids.map((id) => [id, 0])),
     attended: async () => 5,
     isLeadership: async () => false,
