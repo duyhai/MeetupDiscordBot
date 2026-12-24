@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest';
 
 import {
   LateDrop,
+  MeetupSaid,
   MeetupStatus,
   NoShowDecision,
   SiteAnswer,
+  SiteSays,
+  canBeDecided,
   mergeNoShows,
 } from '../../../src/lib/noShows/merge.js';
 
@@ -262,4 +265,29 @@ describe('many people and events', () => {
       setAside: [],
     });
   });
+});
+
+describe('what can be decided at all', () => {
+  const SAID = ['no-show', 'attended', 'yes', 'excused', 'unmarked'] as const;
+  const pairs = SAID.flatMap((meetupSaid) =>
+    [...ANSWERS, 'late-drop' as const].map(
+      (siteSaid): [MeetupSaid, SiteSays] => [meetupSaid, siteSaid],
+    ),
+  );
+
+  it.each(pairs)(
+    'Meetup %s and our site %s: allowed only when an answer changes something',
+    (meetupSaid, siteSaid) => {
+      const said = (counts: boolean) =>
+        outcome(
+          siteSaid === 'late-drop' ? undefined : siteSaid,
+          meetupSaid === 'unmarked' ? undefined : meetupSaid,
+          siteSaid === 'late-drop' ? INSIDE : undefined,
+          [{ ...AT, counts, meetupSaid, siteSaid }],
+        );
+      expect(canBeDecided(meetupSaid, siteSaid)).toBe(
+        said(true) !== said(false),
+      );
+    },
+  );
 });

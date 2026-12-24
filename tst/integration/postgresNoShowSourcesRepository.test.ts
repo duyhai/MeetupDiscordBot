@@ -180,6 +180,13 @@ const NOV = { year: 2026, month: 11 };
       await expect(decide({ siteSaid: 'maybe' as never })).rejects.toThrow(
         RangeError,
       );
+      // Saved, these would look settled and never apply.
+      for (const meetupSaid of ['yes', 'no-show', 'excused'] as const) {
+        // eslint-disable-next-line no-await-in-loop
+        await expect(
+          decide({ siteSaid: 'no-show', meetupSaid, counts: false }),
+        ).rejects.toThrow(RangeError);
+      }
       expect((await repo.forEvents(['9005'])).seen.allDecisions).toBe(0);
     });
 

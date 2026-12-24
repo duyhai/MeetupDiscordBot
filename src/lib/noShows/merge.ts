@@ -58,6 +58,32 @@ export interface NoShowDecision extends AtEvent {
   siteSaid: SiteSays;
 }
 
+const CAME: readonly SiteSays[] = [
+  'matched',
+  'not-sure',
+  'here',
+  'came-anyway',
+];
+
+/**
+ * Whether an answer about these two marks could ever apply (verdictOf): a
+ * contradiction, or a no-show only our side has. Such a no-show is
+ * `unmarked` on Meetup, never `yes`: saved as a yes it would look settled
+ * and change nothing.
+ */
+export const canBeDecided = (
+  meetupSaid: MeetupSaid,
+  siteSaid: SiteSays,
+): boolean => {
+  if (meetupSaid === 'no-show') {
+    return CAME.includes(siteSaid);
+  }
+  return (
+    (meetupSaid === 'attended' || meetupSaid === 'unmarked') &&
+    (siteSaid === 'no-show' || siteSaid === 'late-drop')
+  );
+};
+
 /** Where a counted no-show was marked. */
 export type NoShowSource = 'meetup' | 'site' | 'both' | 'late-drop';
 

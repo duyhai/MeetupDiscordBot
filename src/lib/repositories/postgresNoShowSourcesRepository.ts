@@ -1,10 +1,11 @@
 import pg from 'pg';
 
-import type {
+import {
   MeetupSaid,
   NoShowDecision,
   SiteAnswer,
   SiteSays,
+  canBeDecided,
 } from '../noShows/merge.js';
 import { Period, parsePeriodKey, periodDate } from '../reports/period.js';
 import {
@@ -264,7 +265,8 @@ export class PostgresNoShowSourcesRepository {
   /**
    * Leadership's answer to one difference, or to a no-show only our site
    * has (`unmarked` on Meetup); a second one replaces it. Both are kept in
-   * the log, in the same transaction.
+   * the log, in the same transaction. Two marks that no answer could ever
+   * apply to (canBeDecided) are refused.
    */
   async decide(
     decision: NoShowDecision & { decidedBy: string },
@@ -275,8 +277,7 @@ export class PostgresNoShowSourcesRepository {
       !MEETUP_ID.test(eventId) ||
       !MEETUP_ID.test(memberId) ||
       !DISCORD_ID.test(decidedBy) ||
-      !MEETUP_SAID.includes(meetupSaid) ||
-      !SITE_SAID.includes(siteSaid)
+      !canBeDecided(meetupSaid, siteSaid)
     ) {
       throw new RangeError('not a no-show decision');
     }
