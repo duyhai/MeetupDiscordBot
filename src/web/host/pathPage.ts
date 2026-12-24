@@ -6,6 +6,7 @@ import type { FeatureService } from '../../lib/features/service.js';
 import {
   EVENTS_NEEDED,
   FeedbackStep,
+  canRequestOwnEvent,
   PATH_STEPS,
   PathStep,
   pathProgress,
@@ -130,7 +131,7 @@ export const QUIZ_UNAVAILABLE =
   "We can't check your quiz result right now. Try again in a few minutes.";
 
 const orUndefined = <T>(
-  deps: PathPageDeps,
+  deps: Pick<PathPageDeps, 'deadlineMs'>,
   what: string,
   fn: () => Promise<T>,
 ): Promise<T | undefined> => readOrUndefined(what, fn, deps.deadlineMs);
@@ -139,7 +140,10 @@ const isLeader = (session: HostSession) =>
   session.staffRoles?.includes('leadership') === true;
 
 /** Undefined is "could not be read", as in PathStatus. */
-const quizPassedBy = async (deps: PathPageDeps, session: HostSession) =>
+const quizPassedBy = async (
+  deps: Pick<PathPageDeps, 'quiz' | 'deadlineMs'>,
+  session: HostSession,
+) =>
   orUndefined(deps, 'quiz', async () =>
     (await deps.quiz()).hasPassed(session.userId),
   );
@@ -164,12 +168,84 @@ async function statusOf(
   };
 }
 
+/** What a first-timer's own event request needs read: the flag and steps 1 to 3. */
+export type FirstRequestDeps = Pick<
+  PathPageDeps,
+  'features' | 'attended' | 'quiz' | 'feedback' | 'deadlineMs'
+>;
+
+/**
+ * Whether someone who is not a host yet may open the event request page.
+ * off: the hosting path is not on for them. closed: a step that could be
+ * read is not done. unavailable: nothing read says no, and a step could
+ * not be read (failed or too slow), so nobody can say yes. open: all three
+ * read, all done. Read on every request; nothing is kept. Never rejects.
+ */
+export async function firstRequestAccess(
+  deps: FirstRequestDeps,
+  session: HostSession,
+): Promise<'off' | 'closed' | 'unavailable' | 'open'> {
+  // Never rejects: a flag that cannot be read hides the feature.
+  const on = await deps.features.enabled('hosting-path', {
+    meetupMemberId: session.userId,
+    leadership: isLeader(session),
+  });
+  if (!on) {
+    return 'off';
+  }
+  const [attended, quizPassed, feedback] = await Promise.all([
+    orUndefined(deps, 'attendance', async () => deps.attended(session.userId)),
+    quizPassedBy(deps, session),
+    orUndefined(deps, 'feedback step', async () =>
+      deps.feedback(session.userId),
+    ),
+  ]);
+  if (
+    (attended !== undefined && attended < EVENTS_NEEDED) ||
+    quizPassed === false ||
+    feedback?.step === 'none'
+  ) {
+    return 'closed';
+  }
+  if (
+    attended === undefined ||
+    quizPassed === undefined ||
+    feedback === undefined
+  ) {
+    return 'unavailable';
+  }
+  return canRequestOwnEvent({ attended, quizPassed, feedback: feedback.step })
+    ? 'open'
+    : 'closed';
+}
+
+/**
+ * They may ask for their own event: a host, or steps 1 to 3 done. A step
+ * that could not be read is not done here: no link is shown on a guess.
+ */
+function mayRequest(status: PathStatus): boolean {
+  return (
+    status.isHost ||
+    (status.attended !== undefined &&
+      status.quizPassed !== undefined &&
+      status.feedback !== undefined &&
+      canRequestOwnEvent({
+        attended: status.attended,
+        quizPassed: status.quizPassed,
+        feedback: status.feedback.step,
+      }))
+  );
+}
+
 /** The step to mark; undefined when a failed read leaves it unknown. */
 function currentStep(status: PathStatus): PathStep | undefined {
   const { attended, quizPassed, isHost } = status;
   // Unread: the rest stays as it is without the step.
   const feedback = status.feedback?.step ?? 'none';
-  if (isHost || feedback !== 'none') {
+  // A host, or all of steps 1 to 3: on to the feedback step or their own
+  // event. A host asked about someone who still owes step 1 or 2 does not
+  // skip it: the form would refuse them, so that step is the one to do.
+  if (isHost || (feedback !== 'none' && mayRequest(status))) {
     return pathProgress({ attended: 0, quizPassed: false, isHost, feedback })
       .current;
   }
@@ -237,13 +313,16 @@ function stepState(
   if (step === 'cohost' && cohosted) {
     return 'done';
   }
-  if (step === 'request' && feedback === 'waiting') {
-    return 'open';
-  }
+  // Their own event is "Open" or "Now" only when the form would open.
   if (step === 'request') {
-    return isHost || cohosted ? 'now' : 'later';
+    if (!mayRequest(status)) {
+      return 'later';
+    }
+    return feedback === 'waiting' ? 'open' : 'now';
   }
-  if (isHost || cohosted) {
+  // A host skipped the early steps. Someone who co-hosted has not: the
+  // form still needs them, so they show as they are.
+  if (isHost) {
     return 'skip';
   }
   if (
@@ -323,18 +402,17 @@ function feedbackNote(step: PathStep, status: PathStatus): SafeHtml | '' {
     const title = status.feedback?.eventTitle;
     return html`<br /><span class="step-note"
         >${title === undefined ? '' : html`You co-hosted ${memberText(title)}. `}We
-        asked your host how it went, and leadership will read the answer.
-        <strong>You don't have to wait.</strong> You can plan your own event
-        now.${
-          status.isHost
-            ? html` <a href="${localUrl(CREATE_PAGE)}"
-                >Request your own event</a
-              >`
+        asked your host how it went, and leadership will read the
+        answer.${
+          mayRequest(status)
+            ? html` <strong>You don't have to wait.</strong> You can plan your
+                own event now.
+                <a href="${localUrl(CREATE_PAGE)}">Request your own event</a>`
             : ''
         }</span
       >`;
   }
-  if (step === 'request' && feedback === 'done') {
+  if (step === 'request' && feedback === 'done' && mayRequest(status)) {
     return html`<br /><span class="step-note"
         >Your host has answered. Pick a date and tell us your plan. Leadership
         checks every request.</span
@@ -430,12 +508,15 @@ function stepDetail(
   if (state === 'skip') {
     if (step === 'feedback' && asked(status)) {
       // A host was asked and the time to answer ran out: nothing here says
-      // nobody was asked. The words are the ones the step has while it waits.
-      return html`<p>
-          <strong>You don't have to wait.</strong> You can plan your own event
-          now.
-        </p>
-        ${whoSees(status)}`;
+      // nobody was asked, and planning is offered only when the form opens.
+      return html`${
+        mayRequest(status)
+          ? html`<p>
+              <strong>You don't have to wait.</strong> You can plan your own
+              event now.
+            </p>`
+          : ''
+      }${whoSees(status)}`;
     }
     if (step === 'cohost') {
       return html`<p>You don't need this step.</p>
@@ -475,14 +556,13 @@ function stepDetail(
         ${resultsLink()}`;
     }
     if (state === 'later') {
-      // With the count unread, the rule beside it would read as the reason.
-      return html`<p>
-          ${
-            attended === undefined
-              ? EVENTS_UNAVAILABLE
-              : `Opens after you attend ${EVENTS_NEEDED} events.`
-          }
-        </p>
+      // With the count unread, the rule beside it would read as the reason;
+      // step 1 says it could not be read, once.
+      return html`${
+          attended === undefined
+            ? ''
+            : html`<p>Opens after you attend ${EVENTS_NEEDED} events.</p>`
+        }
         <p><a href="${localUrl(GUIDE_PAGE)}">Read the guide any time</a></p>`;
     }
     return html`<p>
@@ -529,28 +609,28 @@ function stepDetail(
     const title = status.feedback?.eventTitle;
     return html`<p>
         ${title === undefined ? '' : html`You co-hosted ${memberText(title)}. `}We
-        asked your host how it went, and leadership will read the answer.
-        <strong>You don't have to wait.</strong> You can plan your own event
-        now.
+        asked your host how it went, and leadership will read the
+        answer.${
+          mayRequest(status)
+            ? html` <strong>You don't have to wait.</strong> You can plan your
+                own event now.
+                <a href="${localUrl(CREATE_PAGE)}">Request your own event</a>`
+            : ''
+        }
       </p>
       ${whoSees(status)}`;
   }
   if (state === 'later') {
-    return html`<p>Opens after you co-host an event.</p>`;
+    // Someone who co-hosted but still owes an earlier step is not told to co-host.
+    return asked(status)
+      ? html`<p>Finish the steps before this one first.</p>`
+      : html`<p>Opens after you co-host an event.</p>`;
   }
   return html`<p>
       ${status.feedback?.step === 'done' ? 'Your host has answered. ' : ''}Pick
       a date and tell us your plan. Leadership checks every request.
     </p>
-    ${
-      isHost
-        ? html`<p>
-            <a class="button" href="${localUrl(CREATE_PAGE)}"
-              >Request your own event</a
-            >
-          </p>`
-        : ''
-    }`;
+    <p>${requestLink(status)}</p>`;
 }
 
 /** Each event they are down to co-host, with the way to its request. */
@@ -693,12 +773,19 @@ export async function pathCard(
     <h2>Become a host</h2>
     ${stepList(status, cohost)}
     <div class="actions">
-      ${quizLink(status)} ${guideLink()}
+      ${requestLink(status)} ${quizLink(status)} ${guideLink()}
       <a class="button ghost" href="${localUrl(PATH_PAGE)}"
         >Go to Become a host</a
       >
     </div>
   </div>`;
+}
+
+/** The way to the request form, on the page and on Home's card alike. */
+function requestLink(status: PathStatus): SafeHtml | '' {
+  return mayRequest(status)
+    ? html`<a class="button" href="${localUrl(CREATE_PAGE)}">Host an event</a>`
+    : '';
 }
 
 const resultsLink = () =>

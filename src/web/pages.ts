@@ -735,7 +735,8 @@ clip-path:inset(50%);white-space:nowrap}
 /* Two steps open before the end script tidies, or without it: only the first one's words show. */
 .steps-js ol.stepper>li:has(>details[open])~li>details[open]>.d{display:none}
 .steps-js ol.stepper .t{flex:none;max-width:15ch;font-size:var(--t-sm);line-height:1.3}
-.steps-js ol.stepper>li>details[open] .mk{box-shadow:0 0 0 3px var(--surface),0 0 0 5px var(--btn)}
+/* The ring is the accent: against the card it is the one colour with room to spare in every look. */
+.steps-js ol.stepper>li>details[open] .mk{box-shadow:0 0 0 3px var(--surface),0 0 0 5px var(--accent)}
 .steps-js ol.stepper .d{box-sizing:border-box;width:500%;margin:var(--s2) 0 0}
 .steps-js ol.stepper>li:nth-child(2) .d{margin-left:-100%}
 .steps-js ol.stepper>li:nth-child(3) .d{margin-left:-200%}
@@ -1189,7 +1190,8 @@ export type NavKey =
   | 'topHosts'
   | 'settings'
   | 'sessions'
-  | 'features';
+  | 'features'
+  | 'storybook';
 
 interface NavPage {
   key: NavKey;
@@ -1318,13 +1320,24 @@ export function navKeyFor(requestPath: string | undefined): NavKey | undefined {
   )?.key;
 }
 
+/**
+ * The built page previews (routes/storybook.ts), last under Settings and
+ * only for a session whose badges say 1.5 Leadership Team. Showing the link
+ * decides nothing: the route asks Discord itself. `panel=false` opens
+ * Storybook without its empty add-on panel under the page.
+ */
+const PREVIEWS_LINK: NavPage = page(
+  'storybook',
+  `${dashboardPath(DASHBOARD_PATHS.storybook)}/?panel=false`,
+  'Page previews (Storybook)',
+);
+
 /** The accordion nav (ui/nav.ts); the current page's group renders open. */
 function siteNav(current: NavKey | undefined, user: PageUser): SafeHtml {
+  const leader = user.staffRoles?.includes('leadership') === true;
   // New hosts is for leadership, and only while its feature is on.
   const shown = (p: NavPage) =>
-    p.key !== 'newHosts' ||
-    (user.newHostsNav === true &&
-      user.staffRoles?.includes('leadership') === true);
+    p.key !== 'newHosts' || (user.newHostsNav === true && leader);
   const link = (p: NavPage) => ({
     key: p.key,
     href: localUrl(p.path),
@@ -1335,7 +1348,14 @@ function siteNav(current: NavKey | undefined, user: PageUser): SafeHtml {
     current,
     entries: NAV.map((e) => {
       return 'group' in e
-        ? { group: e.group, links: e.pages.filter(shown).map(link) }
+        ? {
+            group: e.group,
+            links: [
+              ...e.pages.filter(shown),
+              // The page previews: leadership, whatever the features say.
+              ...(leader && e.group === 'Settings' ? [PREVIEWS_LINK] : []),
+            ].map(link),
+          }
         : link(e);
     }),
   });

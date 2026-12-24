@@ -465,6 +465,8 @@ describe('the steps on the Become a host page', () => {
 
   it('a host who was asked and did not answer in time is not told nobody was asked', async () => {
     const lapsed = await setup({
+      attended: 3,
+      passed: true,
       feedback: async () => ({ step: 'passed', eventTitle: 'Sample night' }),
     });
     const all = stepper((await lapsed.get('/path')).text);
@@ -476,6 +478,21 @@ describe('the steps on the Become a host page', () => {
     expect(all[3].words).not.toContain("You don't need this step.");
     // The fold about who reads the answer stays, as it does while waiting.
     expect(all[3].words).toContain('Who sees what your host says?');
+    // Still owing an earlier step: no word about planning, only the fold.
+    const owing = await setup({
+      attended: 1,
+      passed: true,
+      feedback: async () => ({ step: 'passed' }),
+    });
+    const owes = stepper((await owing.get('/path')).text);
+    expect(owes[3].state).toBe('st-skip');
+    expect(owes[3].words).not.toContain('plan your own event');
+    expect(owes[3].words).toContain('Who sees what your host says?');
+    expect(owes[0].state).toBe('st-now cur');
+    // Step 5 does not send someone who co-hosted off to co-host.
+    expect(owes[4].state).toBe('st-later');
+    expect(owes[4].words).toContain('Finish the steps before this one first.');
+    expect(owes[4].words).not.toContain('after you co-host');
     // Never asked (a host): the step is simply not theirs.
     const host = await setup({ who: hostWith() });
     const never = stepper((await host.get('/path')).text);
@@ -544,7 +561,9 @@ describe('the steps on the Become a host page', () => {
       false,
     ]);
     expect(all[0].words).toContain('t check your events right now.');
-    expect(all[1].words).toContain('t check your events right now.');
+    // Once on the page, so once on paper too: step 2 only keeps the guide.
+    expect(text.match(/t check your events right now\./g)).toHaveLength(1);
+    expect(all[1].words).toContain('Read the guide any time');
     // Not again under the list.
     expect(text.slice(text.indexOf('</ol>'))).not.toMatch(
       /can(&#39;|')t check/,
@@ -588,6 +607,14 @@ describe('the steps on the Become a host page', () => {
     // Ticks across are for a screen: paper gets the list, every step's words showing.
     expect(css).toContain(
       '@media screen and (min-width:768px){\n.steps-js ol.stepper{display:grid',
+    );
+    // The ring round the open step: the accent, with a gap in the card's colour.
+    expect(css).toContain(
+      '.steps-js ol.stepper>li>details[open] .mk{box-shadow:0 0 0 3px var(--surface),0 0 0 5px var(--accent)}',
+    );
+    // A phone: buttons in an open step run its whole width.
+    expect(css).toContain(
+      '@media (max-width:767.98px){ol.stepper .d .button{display:flex;justify-content:center;box-sizing:border-box;width:100%}',
     );
     // Two open steps never overlap, with or without the end script.
     expect(css).toContain(
@@ -706,7 +733,7 @@ describe('step 4: your host tells us how it went', () => {
       expect(attend, path).not.toContain('Done');
       expect(quiz, path).not.toContain('Done');
       expect(squash(text), path).toMatch(
-        /<a class="button" href="\/host\/create"\s*>Request your own event<\/a\s*>/,
+        /<a class="button" href="\/host\/create"\s*>Host an event<\/a\s*>/,
       );
       // The title is shown as typed, never as markup.
       expect(text, path).toContain('Sample &lt;b&gt;noodle&lt;/b&gt; night');
@@ -714,7 +741,7 @@ describe('step 4: your host tells us how it went', () => {
     expect((await get('/path')).text).toContain(WHO_SEES);
   });
 
-  it('advances a member session too, without a link it cannot open', async () => {
+  it('advances a member session too, with the link now that the gate opens it', async () => {
     const { get } = await setup({
       attended: 3,
       passed: true,
@@ -732,7 +759,8 @@ describe('step 4: your host tells us how it went', () => {
     expect(cohost).toContain('Done');
     expect(feedback).toContain('Now');
     expect(request).toContain('Open');
-    expect(text).not.toContain('href="/host/create"');
+    // Steps 1 to 3 are done, so the request form is theirs (the gate agrees).
+    expect(text).toContain('href="/host/create"');
   });
 
   it('goes on to their own event once a host answered', async () => {
@@ -1687,5 +1715,233 @@ describe('the quiz results', () => {
       // eslint-disable-next-line no-await-in-loop -- in order
       expect((await get('/path?passed=1')).text).not.toContain(RESULTS);
     }
+  });
+});
+
+describe('the way to their own event, for someone who is not a host yet', () => {
+  const squashed = (text: string) => text.replace(/\s+/g, ' ');
+  const NOTE_LINK = /<a href="\/host\/create" ?>Request your own event<\/a ?>/;
+  const BUTTON =
+    /<a class="button" href="\/host\/create" ?>Host an event<\/a ?>/;
+  const done = { attended: 3, passed: true };
+
+  it('links the request form while a host is still asked', async () => {
+    const { get } = await setup({
+      ...done,
+      feedback: async () => ({
+        step: 'waiting',
+        eventTitle: 'Sample noodle night',
+      }),
+    });
+    const text = squashed((await get('/path')).text);
+    expect(text).toContain('You can plan your own event now.');
+    expect(text).toMatch(NOTE_LINK);
+    expect(text).toMatch(BUTTON);
+  });
+
+  it.each(['done', 'passed'] as const)(
+    'shows the button once the feedback step is %s',
+    async (step) => {
+      const { get } = await setup({
+        ...done,
+        feedback: async () => ({ step }),
+      });
+      expect(squashed((await get('/path')).text)).toMatch(BUTTON);
+    },
+  );
+
+  it.each([
+    ['nobody was asked about them', { ...done }],
+    [
+      'the quiz is not passed',
+      {
+        attended: 3,
+        passed: false,
+        feedback: async () => ({ step: 'done' as const }),
+      },
+    ],
+    [
+      'they went to too few events',
+      {
+        attended: 2,
+        passed: true,
+        feedback: async () => ({ step: 'waiting' as const }),
+      },
+    ],
+    [
+      'the events cannot be read',
+      {
+        attended: async () => {
+          throw new Error('snapshot');
+        },
+        passed: true,
+        feedback: async () => ({ step: 'waiting' as const }),
+      },
+    ],
+    [
+      'the quiz cannot be read',
+      {
+        attended: 3,
+        passed: async () => {
+          throw new Error('db');
+        },
+        feedback: async () => ({ step: 'done' as const }),
+      },
+    ],
+  ])('shows no way in when %s', async (_what, options) => {
+    const { get } = await setup(options);
+    const { status, text } = await get('/path');
+    expect(status).toBe(200);
+    expect(text).not.toContain('/host/create');
+  });
+});
+
+describe('steps 4 and 5 never promise what the form would refuse', () => {
+  const steps = (text: string) =>
+    [
+      ...text.matchAll(
+        /<li(?: class="[^"]*")?(?: aria-current="step")?>([\s\S]*?)<\/li>/g,
+      ),
+    ].map((m) =>
+      m[1]
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim(),
+    );
+  const squashed = (text: string) => text.replace(/\s+/g, ' ');
+
+  it.each(['waiting', 'done', 'passed'] as const)(
+    'quiz not passed, a host asked (%s): the quiz is the step to do',
+    async (step) => {
+      const { get } = await setup({
+        attended: 3,
+        passed: false,
+        feedback: async () => ({ step, eventTitle: 'Sample noodle night' }),
+      });
+      const { text } = await get('/path');
+      const [attend, quiz, cohost, , request] = steps(text);
+      expect(attend).toContain('Done');
+      expect(quiz).toContain('Now');
+      expect(quiz).not.toContain('Not needed');
+      expect(cohost).toContain('Done');
+      expect(request).toContain('Later');
+      expect(request).not.toContain('Now');
+      expect(request).not.toContain('Open');
+      expect(currentStep(text)).toContain('Read the guide and pass the quiz');
+      const page = squashed(text);
+      expect(page).not.toContain('You can plan your own event now');
+      expect(page).not.toContain("You don't have to wait");
+      expect(page).not.toContain('Pick a date');
+      expect(page).not.toContain('/host/create');
+    },
+  );
+
+  it('one event attended, the answer in: attending is the step to do', async () => {
+    const { get } = await setup({
+      attended: 1,
+      passed: true,
+      feedback: async () => ({ step: 'done' }),
+    });
+    const { text } = await get('/path');
+    const [attend, quiz, cohost, feedback, request] = steps(text);
+    expect(attend).toContain('1 of 3');
+    expect(attend).toContain('Now');
+    expect(attend).not.toContain('Not needed');
+    expect(quiz).toContain('Done');
+    expect(cohost).toContain('Done');
+    expect(feedback).toContain('Done');
+    expect(request).toContain('Later');
+    expect(currentStep(text)).toContain('Attend 3 events');
+    const page = squashed(text);
+    expect(page).not.toContain('Pick a date');
+    expect(page).not.toContain('/host/create');
+    // Home's card agrees.
+    expect(currentStep((await get('')).text)).toContain('Attend 3 events');
+  });
+
+  it('says so when a step it needs cannot be read, with nothing promised', async () => {
+    const { get } = await setup({
+      attended: 3,
+      passed: async () => {
+        throw new Error('db');
+      },
+      feedback: async () => ({ step: 'waiting' }),
+    });
+    const { text } = await get('/path');
+    const [, quiz, , , request] = steps(text);
+    expect(quiz).toContain('Not available');
+    expect(request).not.toContain('Open');
+    expect(squashed(text)).not.toContain('You can plan your own event now');
+  });
+
+  it('a host keeps every promise as before', async () => {
+    const { get } = await setup({
+      who: hostWith(),
+      attended: 0,
+      passed: false,
+      feedback: async () => ({ step: 'waiting' }),
+    });
+    const { text } = await get('/path');
+    const [attend, quiz, , , request] = steps(text);
+    expect(attend).toContain('Not needed');
+    expect(quiz).toContain('Not needed');
+    expect(request).toContain('Open');
+    expect(squashed(text)).toContain('You can plan your own event now');
+  });
+});
+
+describe("Home's card and the page agree on the way to their own event", () => {
+  const squashed = (text: string) => text.replace(/\s+/g, ' ');
+  const BUTTON =
+    /<a class="button" href="\/host\/create" ?>Host an event<\/a ?>/;
+
+  it.each([
+    [
+      'a member past the three steps, host answered',
+      {
+        attended: 3,
+        passed: true,
+        feedback: async () => ({ step: 'done' as const }),
+      },
+      true,
+    ],
+    [
+      'a member past the three steps, host still asked',
+      {
+        attended: 3,
+        passed: true,
+        feedback: async () => ({ step: 'waiting' as const }),
+      },
+      true,
+    ],
+    [
+      'a member who still owes the quiz',
+      {
+        attended: 3,
+        passed: false,
+        feedback: async () => ({ step: 'done' as const }),
+      },
+      false,
+    ],
+    ['a member nobody was asked about', { attended: 3, passed: true }, false],
+    [
+      'a member whose quiz cannot be read',
+      {
+        attended: 3,
+        passed: async () => {
+          throw new Error('db');
+        },
+        feedback: async () => ({ step: 'done' as const }),
+      },
+      false,
+    ],
+    ['a host', { who: hostWith() }, true],
+  ])('%s', async (_who, options, shown) => {
+    const { get } = await setup(options);
+    const home = squashed((await get('')).text);
+    const page = squashed((await get('/path')).text);
+    expect(BUTTON.test(page)).toBe(shown);
+    expect(BUTTON.test(home)).toBe(shown);
+    expect(home.includes('/host/create')).toBe(page.includes('/host/create'));
   });
 });

@@ -22,6 +22,40 @@ jobs:
       with:
         cmd: test
 
+  # The deploy builds the page previews but does not stop when that build
+  # fails (the previews are extra), so a broken build is caught here.
+  previews:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v3
+    - uses: actions/setup-node@v3
+      with:
+        # Not 22 like the tests: the pages are rendered by running the app's
+        # code with tsx, as `yarn start` does, and on Node 22 that cannot
+        # load the app (memory-cache-node's named import). 24 can.
+        node-version: 24
+        cache: 'yarn'
+    - name: Install
+      uses: borales/actions-yarn@v4
+      with:
+        cmd: install
+    - name: Build the page previews
+      run: bash scripts/build-storybook.sh
+    - name: Every story has its page
+      # Counted from the build's own story list, not a number written here.
+      run: |
+        node -e '
+        const fs = require("fs");
+        const out = "storybook/storybook-static/";
+        const stories = Object.values(JSON.parse(fs.readFileSync(out + "index.json", "utf8")).entries)
+          .filter((e) => e.type === "story");
+        const pages = JSON.parse(fs.readFileSync(out + "page/pages.json", "utf8"));
+        const has = (file) => fs.existsSync(out + file) && fs.statSync(out + file).size > 0;
+        const without = stories.filter((s) => !pages[s.id] || !has(pages[s.id]));
+        console.log(`${stories.length} stories, ${without.length} without a page (missing or empty)`);
+        process.exit(stories.length > 0 && without.length === 0 ? 0 : 1);
+        '
+
   integration:
     runs-on: ubuntu-latest
     services:

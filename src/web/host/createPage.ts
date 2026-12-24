@@ -316,12 +316,19 @@ function formBody(
           change them under More options if you like. Once it is on Meetup you
           are its host, so you can fill in the details there too.
         </p>
-        <p class="note info">
-          Doing one again? Copy one of your past events:
-          <a href="${pageLink(`${HOST_BASE}/history`)}">open My history</a> and
-          press "Copy this event" on it. Its description, photo, venue and
-          limits come with it.
-        </p>`;
+        ${
+          // My history and copying are a host's: a first request has neither.
+          session.role === 'member'
+            ? ''
+            : html`<p class="note info">
+                Doing one again? Copy one of your past events:
+                <a href="${pageLink(`${HOST_BASE}/history`)}"
+                  >open My history</a
+                >
+                and press "Copy this event" on it. Its description, photo, venue
+                and limits come with it.
+              </p>`
+        }`;
   const next = promoted
     ? html`<p class="muted">
         As a Community Host your event is published on Meetup as soon as you
@@ -406,7 +413,11 @@ export function requestStatusBadge(request: EventRequest): SafeHtml {
 const whenLabel = (startLocal: string) =>
   dayjs(startLocal).format('ddd, MMM D, YYYY [at] h:mm A');
 
-function requestBody(request: EventRequest, resentChanged: boolean): SafeHtml {
+function requestBody(
+  request: EventRequest,
+  resentChanged: boolean,
+  member = false,
+): SafeHtml {
   const meetupHref = safeHref(request.eventUrl ?? '');
   const detail = (() => {
     switch (request.status) {
@@ -445,8 +456,16 @@ function requestBody(request: EventRequest, resentChanged: boolean): SafeHtml {
       resentChanged
         ? html`<p class="note attn">
             That form had already been sent, so the changes in your second send
-            were not saved. This is the request it made. To change it, send a
-            new request from home.
+            were not saved. This is the request it made. To change it,
+            ${
+              // A member's Home has no button for it: they only reach this
+              // page while the form is open to them.
+              member
+                ? html`<a href="${localUrl(CREATE_PATHS.create)}"
+                      >send a new request</a
+                    >.`
+                : 'send a new request from home.'
+            }
           </p>`
         : ''
     }
@@ -556,7 +575,9 @@ export function registerCreatePages(
     copyId: string,
     session: HostSession,
   ): Promise<CopySource | 'not-found'> {
-    if (!EVENT_ID.test(copyId)) {
+    // Copying is a host's. The gate refuses a member first; this is the
+    // page's own word on it, and nothing is looked up for them.
+    if (session.role === 'member' || !EVENT_ID.test(copyId)) {
       return 'not-found';
     }
     const source = await deps.copySource(copyId);
@@ -855,7 +876,11 @@ export function registerCreatePages(
     }
     hostPage(res, {
       title: 'Your request',
-      body: requestBody(request, req.query.resent === 'changed'),
+      body: requestBody(
+        request,
+        req.query.resent === 'changed',
+        session.role === 'member',
+      ),
     });
   }) as RequestHandler);
 }

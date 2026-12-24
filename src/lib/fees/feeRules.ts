@@ -191,3 +191,10 @@ export function payByDate(eventLocalDay: string, payByDays: number): string {
   day.setUTCDate(day.getUTCDate() - payByDays);
   return day.toISOString().slice(0, 10);
 }
+
+/**
+ * How long after the event its pay page still shows where to pay the host
+ * (owner's decision N26). From then on the page shows no handle and says
+ * to message the host; the rows themselves go at 90 days.
+ */
+export const HANDLES_SHOWN_DAYS = 14;

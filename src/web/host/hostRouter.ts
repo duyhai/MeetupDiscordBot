@@ -79,11 +79,7 @@ import {
   HostSession,
 } from './hostSession.js';
 import { isHostState, newHostState } from './meetupSignIn.js';
-import {
-  PAY_RECHECK_PAGE,
-  recheckTarget,
-  sendBackToPay,
-} from './payRecheck.js';
+import { PAY_RECHECK_PAGE, recheckTarget } from './payRecheck.js';
 import {
   HOST_NEXT_COOKIE,
   NEXT_MAX_AGE_SEC,
@@ -162,9 +158,43 @@ export const MEMBER_PATHS: readonly string[] = [
   '/pay/said',
   '/pay/unsay',
   // Where the pay page sends a leadership session to have its role
-  // re-checked; it only ever redirects back to a pay page.
+  // re-checked. It redirects back to a pay page, or, when the role check
+  // is down, answers with that pay page in place (payRecheck.ts).
   '/recheck',
 ];
+
+/** A form or address field that asks for a copy, in any spelling a parser may hand over. */
+const COPY_FIELD = /^copy(\[\])?$/i;
+
+/** Their own request's page: the id as the request store writes it. */
+const OWN_REQUEST = /^\/requests\/[1-9][0-9]{0,17}$/;
+
+/**
+ * The only requests a member who has done the hosting path's first three
+ * steps may make beyond MEMBER_PATHS: the event request form (read and
+ * send, a new event only: copying is a host's) and the page of a request
+ * (which shows nobody's but their own). Everything else stays a host's.
+ */
+function firstRequestRoute(req: express.Request): boolean {
+  const method = req.method === 'HEAD' ? 'GET' : req.method;
+  if (req.path === '/create') {
+    const body = req.body as Record<string, unknown> | undefined;
+    // No copy, wherever and however it is written.
+    const names = [...Object.keys(req.query), ...Object.keys(body ?? {})];
+    return (
+      (method === 'GET' || method === 'POST') &&
+      !names.some((name) => COPY_FIELD.test(name))
+    );
+  }
+  return method === 'GET' && OWN_REQUEST.test(req.path);
+}
+
+/**
+ * A member may be sent back to the request form or a request's page after
+ * signing in. Only where to land: the gate still decides when they arrive.
+ */
+const firstRequestPath = (path: string): boolean =>
+  path === '/create' || OWN_REQUEST.test(path);
 
 /** PAY_RECHECK_PAGE, as the gate sees it. */
 const RECHECK_PATH = PAY_RECHECK_PAGE.slice(HOST_BASE.length);
@@ -197,6 +227,43 @@ export const ATTENDEE_PATHS: readonly string[] = ATTENDEE_ROUTES.map(
 );
 
 /**
+ * Where a new session goes: the place the sign-in was started for, when
+ * that role can open it, and otherwise its own front page. A member sent
+ * to a host page would meet a 403 straight after signing in.
+ */
+export function landingFor(
+  role: HostSession['role'],
+  next: string | undefined,
+): string {
+  const home = role === 'attendee' ? `${HOST_BASE}/attendee` : HOST_BASE;
+  if (next === undefined) {
+    return home;
+  }
+  if (role === 'host') {
+    return next;
+  }
+  // The owner's words: "when we are coming from a payment link, then we
+  // should automatically forward to the payment link after signing in".
+  // The pay page is outside the gate and does its own checks, so every
+  // role may be sent there.
+  if (isPayPath(next)) {
+    return next;
+  }
+  const [address, query = ''] = next.split('?');
+  const path = address.slice(HOST_BASE.length) || '/';
+  const own = role === 'member' ? MEMBER_PATHS : ATTENDEE_PATHS;
+  if (own.includes(path)) {
+    return next;
+  }
+  // A member's first request: the form or a request's page. Never with a
+  // copy, which the gate always refuses.
+  const copies = [...new URLSearchParams(query).keys()].some((name) =>
+    COPY_FIELD.test(name),
+  );
+  return role === 'member' && firstRequestPath(path) && !copies ? next : home;
+}
+
+/**
  * Whether a Meetup member the host dashboard refuses may hold an attendee
  * session, having signed in from this pay path. The router's whole
  * knowledge of who may be an attendee: flags, fees and whichever RSVP
@@ -223,6 +290,14 @@ export interface HostMeetupOAuth {
 }
 
 export interface HostRouterDeps {
+  /**
+   * Whether a member (linked, not a host yet) may open the event request
+   * page: the hosting path's steps 1 to 3, read on every request. Never
+   * rejects. Absent: closed.
+   */
+  firstRequest?: (
+    session: HostSession,
+  ) => Promise<'off' | 'closed' | 'unavailable' | 'open'>;
   /** Sessions only: nothing writes here before a host has authenticated. */
   cache: () => Promise<KeyValueCache>;
   /** Throws when Discord, Postgres or Meetup cannot answer. */
@@ -341,6 +416,11 @@ interface Locals {
   sid?: string;
   /** Set by registerPathPages: this person is in the hosting path's audience. */
   showPath?: boolean;
+  /**
+   * Set by the gate for GET PAY_RECHECK_PAGE alone, when the role re-check
+   * could not answer: the session's role is NOT current.
+   */
+  roleUnchecked?: boolean;
 }
 
 const locals = (res: Response) => res.locals as Locals;
@@ -360,12 +440,19 @@ export function hostLocals(res: Response): {
   sid: string;
   nonce: string;
   showPath: boolean;
+  roleUnchecked: boolean;
 } {
-  const { session, sid, nonce, showPath = false } = locals(res);
+  const {
+    session,
+    sid,
+    nonce,
+    showPath = false,
+    roleUnchecked = false,
+  } = locals(res);
   if (!session || !sid) {
     throw new Error('hostLocals read outside the host session gate');
   }
-  return { session, sid, nonce, showPath };
+  return { session, sid, nonce, showPath, roleUnchecked };
 }
 
 function send(res: Response, status: number, body: string) {
@@ -609,31 +696,6 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     );
   }
 
-  /**
-   * Where a new session goes: the place the sign-in was started for, when
-   * that role can open it, and otherwise its own front page. A member sent
-   * to a host page would meet a 403 straight after signing in.
-   */
-  function landing(role: HostSession['role'], next: string | undefined) {
-    const home = role === 'attendee' ? `${HOST_BASE}/attendee` : HOST_BASE;
-    if (next === undefined) {
-      return home;
-    }
-    if (role === 'host') {
-      return next;
-    }
-    // The owner's words: "when we are coming from a payment link, then we
-    // should automatically forward to the payment link after signing in".
-    // The pay page is outside the gate and does its own checks, so every
-    // role may be sent there.
-    if (isPayPath(next)) {
-      return next;
-    }
-    const path = next.split('?')[0].slice(HOST_BASE.length) || '/';
-    const own = role === 'member' ? MEMBER_PATHS : ATTENDEE_PATHS;
-    return own.includes(path) ? next : home;
-  }
-
   /** deps.attendees, failing closed: absent, false or an outage is "no". */
   async function admitsAttendee(
     meetupMemberId: string,
@@ -708,7 +770,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
           logger.info(
             `Attendee sign-in: Meetup member ${identity.meetupMemberId}`,
           );
-          res.redirect(302, landing('attendee', next));
+          res.redirect(302, landingFor('attendee', next));
           return;
         }
       }
@@ -781,7 +843,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
         );
       }
     }
-    res.redirect(302, landing(roleOf(resolution).role, next));
+    res.redirect(302, landingFor(roleOf(resolution).role, next));
   }
 
   /**
@@ -1776,15 +1838,23 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       );
       if (checked === 'unreachable') {
         // On the way through for a pay page: the role cannot be checked,
-        // so back they go, to be answered without it (the guard cookie
-        // keeps the page from sending them here again). Not a 503 for a
-        // page that may well be open to them anyway.
-        const back =
-          !attendee && req.method === 'GET' && req.path === RECHECK_PATH
-            ? recheckTarget(req.query)
-            : undefined;
-        if (back) {
-          sendBackToPay(res, back);
+        // so that one page answers in place without it (payRecheck.ts),
+        // and not with a 503 for a page that may well be open to them
+        // anyway. The session goes through as it is, marked; nothing else
+        // is let past an unchecked role.
+        if (
+          !attendee &&
+          req.method === 'GET' &&
+          req.path === RECHECK_PATH &&
+          recheckTarget(req.query)
+        ) {
+          // Without its staff roles: nothing on the way to that page (the
+          // hosting path's flag, the header) can count a role nobody
+          // checked. The stored session is not changed.
+          locals(res).session = { ...session, staffRoles: undefined };
+          locals(res).sid = sid;
+          locals(res).roleUnchecked = true;
+          next();
           return;
         }
         fail(res, 503);
@@ -1923,14 +1993,30 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
   });
 
   /** A member's area is small: anything else is a host page, refused as today. */
-  protectedRouter.use(function hostMemberGate(req, res, next) {
+  protectedRouter.use(async function hostMemberGate(req, res, next) {
     const { session } = hostLocals(res);
-    if (session.role === 'member' && !MEMBER_PATHS.includes(req.path)) {
+    if (session.role !== 'member' || MEMBER_PATHS.includes(req.path)) {
+      next();
+      return;
+    }
+    if (!firstRequestRoute(req) || !deps.firstRequest) {
       fail(res, 403);
       return;
     }
-    next();
-  });
+    // Asked on every request and kept nowhere: the steps are the gate.
+    let access: 'off' | 'closed' | 'unavailable' | 'open';
+    try {
+      access = await deps.firstRequest(session);
+    } catch {
+      access = 'unavailable';
+    }
+    if (access === 'open') {
+      next();
+      return;
+    }
+    // Unread is never open, and never "you may not": try again later.
+    fail(res, access === 'unavailable' ? 503 : 403);
+  } as RequestHandler);
 
   protectedRouter.post('/logout', (async (_req, res) => {
     // Clear the cookie first, so the browser forgets it even if the store
