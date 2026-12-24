@@ -4,6 +4,7 @@ import {
   HOST_NEXT_COOKIE,
   NEXT_MAX_AGE_SEC,
   PAY_PATH,
+  isMoneyAddress,
   isMoneyPath,
   isPayPath,
   openNext,
@@ -120,6 +121,39 @@ describe('isPayPath', () => {
     '/host/calendar',
   ])('is false for %j', (path) => {
     expect(isPayPath(path)).toBe(false);
+  });
+});
+
+describe('isMoneyAddress', () => {
+  it.each([
+    'http://anything.example/host/pay/boom',
+    'https://anything.example/host/recheck?x=1',
+    '/host/pay/k3x9mm?next=1',
+    '/host//pay',
+    '//host/pay/abc',
+    '/host/%70ay/abc',
+    '/host/re%63heck',
+    '/host/%2e/pay/abc',
+    '/host/%2E/recheck',
+    '/host/x/../pay/abc',
+    '/host%2Fpay%2Fabc',
+    '/host/pay/%zz',
+    '/host/%',
+    'http://[',
+  ])('is true for %j', (address) => {
+    expect(isMoneyAddress(address)).toBe(true);
+  });
+
+  it.each([
+    '',
+    '/host',
+    '/host/calendar?next=/host/pay/abc',
+    '/host/payments',
+    '/host/nothing-here',
+    'http://anything.example/host/calendar',
+    '/host/%2570ay/abc',
+  ])('is false for %j', (address) => {
+    expect(isMoneyAddress(address)).toBe(false);
   });
 });
 

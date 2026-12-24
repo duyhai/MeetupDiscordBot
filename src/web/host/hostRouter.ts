@@ -87,7 +87,7 @@ import {
 import {
   HOST_NEXT_COOKIE,
   NEXT_MAX_AGE_SEC,
-  isMoneyPath,
+  isMoneyAddress,
   isPayPath,
   openNext,
   safeReturnPath,
@@ -378,7 +378,7 @@ function fail(res: Response, status: HostErrorStatus, message?: string) {
     locals(res).nonce = crypto.randomBytes(16).toString('base64');
   }
   // Never the dumpling on an address about money, whatever is refused there.
-  const plain = isMoneyPath((res.req?.originalUrl ?? '').split('?')[0]);
+  const plain = isMoneyAddress(res.req?.originalUrl ?? '');
   send(res, status, hostErrorPage(status, locals(res).nonce, message, plain));
 }
 

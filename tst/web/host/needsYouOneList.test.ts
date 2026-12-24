@@ -475,5 +475,11 @@ describe('the fold after five rows', () => {
     expect(STYLE.value).toContain(
       '@media print{details.needs-more::details-content{display:block;content-visibility:visible}',
     );
+    const print = STYLE.value.slice(
+      STYLE.value.indexOf('@media print{details.needs-more::details-content'),
+    );
+    expect(print.slice(0, print.indexOf('}}') + 2)).toContain(
+      '.card.needs details.needs-more>summary{display:none}}',
+    );
   });
 });
