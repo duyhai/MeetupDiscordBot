@@ -76,7 +76,8 @@ const STATE_NAMES_SQL =
  * never post the same one; claim_token names the run holding it, so a run
  * that lost its claim cannot release or mark it. left_at: when the person
  * was seen to have left since the alert, so their return alerts again. Both
- * tables hold their unique key inline (no separate index to guard), and both go with their ban
+ * tables hold their
+ * unique key inline (no separate index to guard), and both go with their ban
  * row. member_ban_watch_state: how far the daily RSVP and server lookups
  * got, and how many runs in a row a member's RSVPs could not be read
  * (`rsvp-fail:<Meetup id>`). A table made before the last two were stored
