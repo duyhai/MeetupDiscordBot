@@ -216,7 +216,14 @@ function checkin(q: Query): string {
     }),
     script: CHECKIN_SCRIPT,
   });
-  const key = `host-checkin-${CHECKIN_EVENT}`;
+  const key = `host-checkin-${CHECKIN_EVENT}-preview`;
+  // On the site the list is fetched again when the page comes to the front.
+  // Here that could only fail and say so over every story, so those two
+  // events stop before the page script hears them.
+  const still =
+    'function stop(e){e.stopImmediatePropagation();}' +
+    "window.addEventListener('focus',stop);" +
+    "document.addEventListener('visibilitychange',stop);";
   const seed = offline
     ? `localStorage.setItem(${JSON.stringify(key)},${JSON.stringify(JSON.stringify({ w: 'preview', q: offline }))});` +
       "Object.defineProperty(navigator,'onLine',{get:function(){return false}});"
@@ -226,7 +233,11 @@ function checkin(q: Query): string {
       /src="\/host\/events\/[0-9]+\/checkin\/photo\/([0-9]+)"/g,
       (_match, memberId: string) => `src="${drawnPhoto(memberId)}"`,
     )
-    .replace(HEAD, (head) => `${head}<script>try{${seed}}catch(e){}</script>`);
+    .replace(
+      HEAD,
+      (head) =>
+        `${head}<script>(function(){${still}try{${seed}}catch(e){}})();</script>`,
+    );
 }
 
 const calendar = (q: Query): Promise<string> =>
