@@ -818,7 +818,7 @@ export function checkinBody(
         ${
           locked
             ? 'What you marked.'
-            : 'Mark each person Here or No-show. Nobody is assumed to have come.'
+            : 'Mark each person Here or No-show. Only a host who opens this page is counted automatically.'
         }
       </p>
       <ul class="ci-list ci-cols">

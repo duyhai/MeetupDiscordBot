@@ -392,7 +392,9 @@ export interface HostRouterDeps {
   /**
    * Host check-in, as the gates need to know it: whether its flag is on
    * for this session. Absent, false or failing is "off", and then nothing
-   * here treats a check-in path differently from any other.
+   * here treats a check-in path differently from any other, but for one
+   * case: a mark from leadership who never hosted, while this rejects, is
+   * told to try again (503) so a phone does not take it for refused.
    */
   checkin?: (session: HostSession) => Promise<boolean>;
   /** Marks per minute, per person and event; default CHECKIN_MARKS_PER_MINUTE. */
@@ -439,6 +441,8 @@ export interface HostPublicTools {
 
 interface Locals {
   nonce: string;
+  /** When the request reached this router, before anything was read. */
+  arrivedAt?: number;
   session?: HostSession;
   sid?: string;
   /** Set by registerPathPages: this person is in the hosting path's audience. */
@@ -468,6 +472,7 @@ export function hostLocals(res: Response): {
   nonce: string;
   showPath: boolean;
   roleUnchecked: boolean;
+  arrivedAt: number;
 } {
   const {
     session,
@@ -475,11 +480,12 @@ export function hostLocals(res: Response): {
     nonce,
     showPath = false,
     roleUnchecked = false,
+    arrivedAt = Date.now(),
   } = locals(res);
   if (!session || !sid) {
     throw new Error('hostLocals read outside the host session gate');
   }
-  return { session, sid, nonce, showPath, roleUnchecked };
+  return { session, sid, nonce, showPath, roleUnchecked, arrivedAt };
 }
 
 function send(res: Response, status: number, body: string) {
@@ -533,15 +539,14 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
   const checkinMarkLimiter =
     deps.checkinMarkLimiter ??
     new FixedWindowLimiter(CHECKIN_MARKS_PER_MINUTE, 60_000);
-  /** deps.checkin, failing closed. */
-  const checkinOn = async (session: HostSession): Promise<boolean> => {
-    if (!deps.checkin) {
-      return false;
-    }
+  /** deps.checkin; "unknown" when it cannot say, which opens nothing. */
+  const checkinFlag = async (
+    session: HostSession,
+  ): Promise<'on' | 'off' | 'unknown'> => {
     try {
-      return (await deps.checkin(session)) === true;
+      return (await deps.checkin?.(session)) === true ? 'on' : 'off';
     } catch {
-      return false;
+      return 'unknown';
     }
   };
   const refusedAuditLimiter =
@@ -1544,6 +1549,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
   const router = express.Router({ caseSensitive: true });
 
   router.use(function hostSecurityHeaders(_req, res, next) {
+    locals(res).arrivedAt = Date.now();
     const nonce = crypto.randomBytes(16).toString('base64');
     locals(res).nonce = nonce;
     res.set(baseSecurityHeaders(nonce, HOST_CSP_OPTIONS));
@@ -1984,7 +1990,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     // check-in path with the flag off, is counted as it always was.
     const marking = req.method === 'POST' ? CHECKIN_MARK.exec(req.path) : null;
     const [limiter, key] =
-      marking && (await checkinOn(session))
+      marking && (await checkinFlag(session)) === 'on'
         ? [checkinMarkLimiter, `${session.userId}:${marking[1]}`]
         : [actionLimiter, session.userId];
     if (!limiter.take(key)) {
@@ -2050,11 +2056,21 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     // Leadership who never hosted: the check-in routes and nothing more.
     if (
       session.staffRoles?.includes('leadership') === true &&
-      CHECKIN_ROUTE.test(req.path) &&
-      (await checkinOn(session))
+      CHECKIN_ROUTE.test(req.path)
     ) {
-      next();
-      return;
+      const flag = await checkinFlag(session);
+      if (flag === 'on') {
+        next();
+        return;
+      }
+      if (
+        flag === 'unknown' &&
+        req.method === 'POST' &&
+        CHECKIN_MARK.test(req.path)
+      ) {
+        fail(res, 503);
+        return;
+      }
     }
     if (!firstRequestRoute(req) || !deps.firstRequest) {
       fail(res, 403);

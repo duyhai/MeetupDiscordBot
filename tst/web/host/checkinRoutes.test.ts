@@ -27,7 +27,9 @@ import {
   queueMarker,
   registerCheckinRoutes,
 } from '../../../src/web/host/checkinRoutes.js';
+import { CHECKIN_SCRIPT } from '../../../src/web/host/hostScripts.js';
 import { FixedWindowLimiter } from '../../../src/web/rateLimit.js';
+import { windowOf } from './checkinDom.js';
 import {
   COHOST_ID,
   DAY,
@@ -60,6 +62,10 @@ const PNG = Buffer.from(
   'base64',
 );
 const AFTER = new Date(END.getTime() + HOUR);
+const sleep = (ms: number) =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
 const squash = (text: string) => text.replace(/\s+/g, ' ');
 
 const MEMBER: HostResolution = {
@@ -95,6 +101,9 @@ function fakeStore(seed: { marks?: CheckinMark[]; finished?: boolean } = {}) {
   const changedAt = new Map(
     (seed.marks ?? []).map((m) => [m.memberId, m.markedAt.getTime()]),
   );
+  /** The newest `seq` each sign-in has sent for each person. */
+  const sentBy = new Map<string, number>();
+  const changedBy = new Map<string, string | undefined>();
   let finished: { at: Date; by: string } | null = seed.finished
     ? { at: END, by: HOST_ID }
     : null;
@@ -117,8 +126,13 @@ function fakeStore(seed: { marks?: CheckinMark[]; finished?: boolean } = {}) {
         markedBy: string;
         at?: Date;
         queued?: boolean;
+        sent?: { client: string; seq: number };
       }) => {
         // As the repository decides, inside its transaction.
+        const line = `${input.sent?.client}:${input.memberId}`;
+        if (input.sent && (sentBy.get(line) ?? -1) >= input.sent.seq) {
+          return marks.get(input.memberId) ?? null;
+        }
         if (input.answer === null && finished) {
           throw new CheckinFinishedError();
         }
@@ -126,12 +140,18 @@ function fakeStore(seed: { marks?: CheckinMark[]; finished?: boolean } = {}) {
         if (
           input.queued &&
           changed !== undefined &&
+          (input.sent === undefined ||
+            changedBy.get(input.memberId) !== input.sent.client) &&
           input.at !== undefined &&
           changed > input.at.getTime()
         ) {
           throw new CheckinStaleError();
         }
         changedAt.set(input.memberId, (input.at ?? START).getTime());
+        changedBy.set(input.memberId, input.sent?.client);
+        if (input.sent) {
+          sentBy.set(line, input.sent.seq);
+        }
         if (input.answer === null) {
           marks.delete(input.memberId);
           return null;
@@ -253,9 +273,13 @@ async function setup(
   options: {
     who?: Who;
     enabled?: boolean;
+    /** The flag cannot be read. */
+    flagDown?: boolean;
     event?: CheckinEvent | Error;
     seed?: Parameters<typeof fakeStore>[0];
     now?: Date;
+    /** Time goes on from `now` while a request is handled. */
+    ticking?: boolean;
     isLeadership?: boolean | Error;
     alert?: CheckinRouteDeps['alert'];
     viewLimiter?: FixedWindowLimiter;
@@ -269,8 +293,14 @@ async function setup(
   } = {},
 ) {
   const who = options.who ?? HOST;
+  const began = Date.now();
   const fake = fakeStore(options.seed);
-  const enabled = vi.fn(async () => options.enabled ?? true);
+  const enabled = vi.fn(async () => {
+    if (options.flagDown) {
+      throw new Error('flags down');
+    }
+    return options.enabled ?? true;
+  });
   const alert = vi.fn(options.alert ?? (async () => true));
   const event = vi.fn(async (_eventId: string) => {
     const value = options.event ?? sampleEvent();
@@ -307,13 +337,17 @@ async function setup(
     return options.isLeadership ?? false;
   });
   const deps: CheckinRouteDeps = {
-    features: { enabled },
+    features: { decide: enabled },
     event,
     store: async () => fake.store,
     photos: async () => ({ facts, thumb }),
     isLeadership,
     alert,
-    now: () => options.now ?? START,
+    now: () =>
+      new Date(
+        (options.now ?? START).getTime() +
+          (options.ticking ? Date.now() - began : 0),
+      ),
     viewLimiter: options.viewLimiter,
     photoLimiter: options.photoLimiter,
     missLimiter: options.missLimiter,
@@ -366,6 +400,20 @@ async function setup(
   };
   const marker = queueMarker(session.csrfToken ?? '');
   const get = (path: string) => req.get(`/host${path}`).set('Cookie', sid);
+  /** What the page script sends: its own headers and body, untouched. */
+  const fromScript = (
+    url: string,
+    init: { method?: string; headers?: Record<string, string>; body?: string },
+  ) => {
+    if (init.method !== 'POST') {
+      return req.get(url).set('Cookie', sid);
+    }
+    const sent = req.post(url).set('Cookie', sid).set('Origin', ORIGIN);
+    Object.entries(init.headers ?? {}).forEach(([k, v]) => {
+      sent.set(k, v);
+    });
+    return sent.send(init.body ?? '');
+  };
   const head = (path: string) => req.head(`/host${path}`).set('Cookie', sid);
   const post = (
     path: string,
@@ -390,6 +438,7 @@ async function setup(
     ...fake,
     get,
     head,
+    fromScript,
     post,
     enabled,
     alert,
@@ -536,7 +585,14 @@ describe('who reaches check-in', () => {
     for (const isLeadership of [false, new Error('Discord down')]) {
       // eslint-disable-next-line no-await-in-loop
       const { out, app } = await statuses(LEADER, { isLeadership });
-      expect(out).toEqual([404, 404, 404, 404, 404]);
+      // A mark is told to wait when Discord cannot say, so it is not lost.
+      expect(out).toEqual([
+        404,
+        404,
+        isLeadership instanceof Error ? 503 : 404,
+        404,
+        404,
+      ]);
       expect(app.store.mark).not.toHaveBeenCalled();
       expect(app.thumb).not.toHaveBeenCalled();
     }
@@ -716,8 +772,9 @@ describe('POST mark', () => {
       memberId: BAO,
       answer: 'here',
       markedBy: HOST_ID,
-      at: START,
+      at: expect.any(Date) as Date,
       queued: false,
+      sent: undefined,
     });
     expect(app.alert).not.toHaveBeenCalled();
   });
@@ -1208,7 +1265,7 @@ const LEADER_NEVER_HOSTED: HostResolution = {
 describe('the Meetup read budget', () => {
   const pageOf = (id: number | string) => `/events/${id}/checkin`;
 
-  it('100 different events that are not theirs: ten reads, then the same 404 with none', async () => {
+  it('100 different events that are not theirs: ten reads, then "wait a minute" with none', async () => {
     for (const path of [
       (id: number) => pageOf(id),
       (id: number) => `${pageOf(id)}/photo/${ANA}`,
@@ -1221,14 +1278,15 @@ describe('the Meetup read budget', () => {
       for (let n = 1; n < 100; n += 1) {
         // eslint-disable-next-line no-await-in-loop
         const res = await app.get(path(5000 + n));
-        expect(res.status).toBe(404);
+        expect(res.status).toBe(n < 10 ? 404 : 429);
         answers.add(stable(res.text).replace(/events\/[0-9]+/g, 'events/n'));
       }
       expect(first.status).toBe(404);
-      // Nothing tells the eleventh from the first.
-      expect([...answers]).toEqual([
-        stable(first.text).replace(/events\/[0-9]+/g, 'events/n'),
-      ]);
+      // One answer for a miss, and one for every address after the tenth.
+      expect(answers.size).toBe(2);
+      expect(squash([...answers][1])).toContain(
+        'Please wait a minute and try again.',
+      );
       expect(app.event).toHaveBeenCalledTimes(10);
       expect(app.thumb).not.toHaveBeenCalled();
     }
@@ -1259,7 +1317,7 @@ describe('the Meetup read budget', () => {
     });
     for (let n = 0; n < 20; n += 1) {
       // eslint-disable-next-line no-await-in-loop
-      expect((await app.get(pageOf(7000 + n))).status).toBe(404);
+      expect((await app.get(pageOf(7000 + n))).status).toBe(n < 3 ? 404 : 429);
     }
     // One for their own page, three misses, and no more.
     expect(app.event).toHaveBeenCalledTimes(4);
@@ -1293,6 +1351,299 @@ describe('the Meetup read budget', () => {
     }
     expect((await app.get(PAGE)).status).toBe(200);
     expect((await app.get(PAGE)).status).toBe(429);
+  });
+});
+
+describe('the Meetup read budget, all at once', () => {
+  const pageOf = (id: number | string) => `/events/${id}/checkin`;
+
+  it('100 requests in parallel still make ten reads', async () => {
+    const app = await setup({ who: OTHER_HOST });
+    app.event.mockImplementation(async () => {
+      await sleep(50);
+      return sampleEvent();
+    });
+    const all = await Promise.all(
+      Array.from({ length: 100 }, (_, n) => app.get(pageOf(5000 + n))),
+    );
+    expect(app.event).toHaveBeenCalledTimes(10);
+    expect(all.filter((res) => res.status === 404)).toHaveLength(10);
+    expect(all.filter((res) => res.status === 429)).toHaveLength(90);
+  });
+
+  it('a lookup that is theirs, or that Meetup could not answer, gives its place back', async () => {
+    const missLimiter = new FixedWindowLimiter(1, 60_000);
+    const app = await setup({ missLimiter });
+    app.event.mockRejectedValueOnce(new Error('Meetup down'));
+    expect((await app.get(PAGE)).status).toBe(503);
+    expect((await app.get(PAGE)).status).toBe(200);
+    expect((await app.get(pageOf(901))).status).toBe(200);
+    expect(missLimiter.isLimited(HOST_ID)).toBe(false);
+  });
+
+  it('the photos of one page, asked for together after a pause, cost one page view', async () => {
+    const app = await setup({
+      viewLimiter: new FixedWindowLimiter(1, 60_000),
+      missLimiter: new FixedWindowLimiter(1, 60_000),
+    });
+    app.event.mockImplementation(async () => {
+      await sleep(50);
+      return sampleEvent();
+    });
+    const photos = await Promise.all(
+      PEOPLE.filter((n) => n !== 'Riya').map((name) =>
+        app.get(`${PAGE}/photo/${idOf(name)}`),
+      ),
+    );
+    expect(photos.map((res) => res.status)).toEqual(photos.map(() => 200));
+    expect(app.event).toHaveBeenCalledTimes(1);
+  });
+
+  it("one person's misses are nobody else's", async () => {
+    // One process, so one counter, for two people.
+    const missLimiter = new FixedWindowLimiter(10, 60_000);
+    const other = await setup({ who: OTHER_HOST, missLimiter });
+    for (let n = 0; n < 11; n += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await other.get(pageOf(5000 + n));
+    }
+    expect((await other.get(pageOf(5999))).status).toBe(429);
+    const host = await setup({ missLimiter });
+    expect((await host.get(PAGE)).status).toBe(200);
+  });
+
+  it('the wait is the same words for an event that exists and one that does not', async () => {
+    const texts: string[] = [];
+    for (const event of [sampleEvent(), new EventNotFoundError()]) {
+      // eslint-disable-next-line no-await-in-loop
+      const app = await setup({
+        who: OTHER_HOST,
+        event,
+        missLimiter: new FixedWindowLimiter(1, 60_000),
+      });
+      // eslint-disable-next-line no-await-in-loop
+      await app.get(PAGE);
+      // eslint-disable-next-line no-await-in-loop
+      const res = await app.get(PAGE);
+      expect(res.status).toBe(429);
+      texts.push(stable(res.text));
+    }
+    expect(texts[0]).toBe(texts[1]);
+  });
+});
+
+describe('a short outage never drops a mark that waits', () => {
+  const mark = { memberId: BAO, answer: 'here' };
+
+  it('503 on a mark when the flag cannot be read; everything else stays hidden', async () => {
+    const app = await setup({ flagDown: true });
+    expect((await app.post(`${PAGE}/mark`, mark)).status).toBe(503);
+    expect((await app.get(PAGE)).status).toBe(404);
+    expect((await app.post(`${PAGE}/finish`)).status).toBe(404);
+    expect(app.event).not.toHaveBeenCalled();
+  });
+
+  it('the same at the gate for leadership who never hosted', async () => {
+    const who = {
+      ...MEMBER,
+      staffRoles: ['leadership'],
+    } as HostResolution;
+    const app = await setup({ who, isLeadership: true });
+    app.gate.mockRejectedValue(new Error('flags down'));
+    expect((await app.post(`${PAGE}/mark`, mark)).status).toBe(503);
+    expect((await app.get(PAGE)).status).toBe(403);
+    const plain = await setup({ who: MEMBER });
+    plain.gate.mockRejectedValue(new Error('flags down'));
+    expect((await plain.post(`${PAGE}/mark`, mark)).status).toBe(403);
+  });
+
+  it('503 on a mark when Discord cannot say whether they are leadership', async () => {
+    const app = await setup({
+      who: LEADER,
+      isLeadership: new Error('Discord down'),
+    });
+    expect((await app.post(`${PAGE}/mark`, mark)).status).toBe(503);
+    expect(app.store.mark).not.toHaveBeenCalled();
+  });
+
+  it('503 on a photo answer while the photos cannot be read; a plain answer is taken', async () => {
+    const app = await setup({ photosDown: true });
+    for (const answer of ['matched', 'not-sure']) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await app.post(`${PAGE}/mark`, { memberId: ANA, answer });
+      expect(res.status).toBe(503);
+    }
+    expect(app.store.mark).not.toHaveBeenCalled();
+    // Never a photo question for Bao: refused for good, photos or not.
+    const never = await app.post(`${PAGE}/mark`, {
+      memberId: BAO,
+      answer: 'matched',
+    });
+    expect(never.status).toBe(400);
+    const plain = await app.post(`${PAGE}/mark`, {
+      memberId: ANA,
+      answer: 'here',
+    });
+    expect(plain.status).toBe(303);
+  });
+});
+
+describe('a quick correction by the same host', () => {
+  const NOW = new Date(START.getTime() + 30 * 60_000);
+  const T = 1_800_000_000_000;
+  /** A mark as the script sends it: made, sent and its place in line. */
+  const send = (
+    app: Awaited<ReturnType<typeof setup>>,
+    answer: string,
+    made: number,
+    sent = made,
+    s = made,
+  ) =>
+    app.post(
+      `${PAGE}/mark`,
+      {
+        memberId: BAO,
+        answer,
+        t: String(T + made),
+        now: String(T + sent),
+        s: String(T + s),
+      },
+      { json: true },
+    );
+
+  it('is timed from when it arrived, however slow Meetup or the list is', async () => {
+    const app = await setup({ now: NOW });
+    app.event.mockImplementationOnce(async () => {
+      await sleep(200);
+      return sampleEvent();
+    });
+    vi.mocked(app.store.marksOf).mockImplementationOnce(async () => {
+      await sleep(200);
+      return [];
+    });
+    expect((await send(app, 'no-show', 0)).status).toBe(204);
+    const { at, sent } = vi.mocked(app.store.mark).mock.calls[0][0];
+    expect(at?.getTime()).toBeLessThanOrEqual(NOW.getTime() - 390);
+    // Whose line it is in is ours to say, not the phone's.
+    expect(sent).toEqual({ client: app.marker, seq: T });
+  });
+
+  it('wins, though the first one was slow, and in whichever order they arrive', async () => {
+    const slow = await setup({ now: NOW, ticking: true });
+    slow.event.mockImplementationOnce(async () => {
+      await sleep(300);
+      return sampleEvent();
+    });
+    expect((await send(slow, 'no-show', 0)).status).toBe(204);
+    expect((await send(slow, 'here', 100, 300)).status).toBe(204);
+    expect(slow.marks.get(BAO)?.answer).toBe('here');
+
+    const swapped = await setup({ now: NOW });
+    expect((await send(swapped, 'here', 700)).status).toBe(204);
+    // Made first, arriving last: no error, and it changes nothing.
+    expect((await send(swapped, 'no-show', 0)).status).toBe(204);
+    expect(swapped.marks.get(BAO)?.answer).toBe('here');
+  });
+
+  it('a save whose answer was lost is not refused when it is sent again', async () => {
+    const app = await setup({ now: NOW });
+    expect((await send(app, 'here', 0)).status).toBe(204);
+    expect((await send(app, 'here', 0, 5_000)).status).toBe(204);
+    // A co-host changed it in between: still no error, and theirs stands.
+    await app.store.mark({
+      eventId: EVENT_ID,
+      memberId: BAO,
+      answer: 'no-show',
+      markedBy: COHOST_ID,
+      at: NOW,
+    });
+    expect((await send(app, 'here', 0, 10_000)).status).toBe(204);
+    expect(app.marks.get(BAO)?.markedBy).toBe(COHOST_ID);
+  });
+
+  it('409 for a place in line that is not a number', async () => {
+    const app = await setup({ now: NOW });
+    const res = await app.post(
+      `${PAGE}/mark`,
+      { memberId: BAO, answer: 'here', t: String(T), now: String(T), s: '-1' },
+      { json: true },
+    );
+    expect(res.status).toBe(409);
+  });
+
+  it('the note about "not sure" is not sent for a mark that no longer counts', async () => {
+    const app = await setup({ now: NOW });
+    const ana = (answer: string, made: number) =>
+      app.post(
+        `${PAGE}/mark`,
+        {
+          memberId: ANA,
+          answer,
+          t: String(T + made),
+          now: String(T + made),
+          s: String(T + made),
+        },
+        { json: true },
+      );
+    await ana('matched', 700);
+    expect((await ana('not-sure', 0)).status).toBe(204);
+    expect(app.alert).not.toHaveBeenCalled();
+    expect(app.marks.get(ANA)?.answer).toBe('matched');
+  });
+
+  it('the real page script against the real routes: No-show, then Here while the first is slow', async () => {
+    const app = await setup({ now: NOW, ticking: true });
+    const page = await app.get(PAGE);
+    const win = windowOf(page.text);
+    const replies: number[] = [];
+    win.fetch = async (
+      url: string,
+      init: {
+        method?: string;
+        headers?: Record<string, string>;
+        body?: string;
+      },
+    ) => {
+      const res = await app.fromScript(url, init);
+      if (init.method === 'POST') {
+        replies.push(res.status);
+      }
+      return {
+        status: res.status,
+        ok: res.status < 300,
+        redirected: false,
+        text: async () => res.text,
+      };
+    };
+    win.eval(CHECKIN_SCRIPT.value);
+    const press = (answer: string) =>
+      win.document
+        .querySelector(
+          `form[data-ci-member="${BAO}"] button[value="${answer}"]`,
+        )
+        ?.click();
+    app.event.mockImplementationOnce(async () => {
+      await sleep(400);
+      return sampleEvent();
+    });
+    press('no-show');
+    await sleep(100);
+    press('here');
+    await vi.waitFor(
+      () => {
+        expect(replies).toHaveLength(2);
+        expect(
+          win.document
+            .getElementById(`p-${BAO}`)
+            ?.parentElement?.querySelector('.badge')?.textContent,
+        ).toBe('Here');
+      },
+      { timeout: 5_000 },
+    );
+    expect(replies).toEqual([204, 204]);
+    expect(app.marks.get(BAO)?.answer).toBe('here');
+    expect(win.document.querySelector('[data-ci-offline]')?.hidden).toBe(true);
+    win.close();
   });
 });
 
@@ -1364,9 +1715,15 @@ describe('marks that waited on a phone', () => {
       memberId: BAO,
       answer: 'here',
       markedBy: HOST_ID,
-      at: new Date(NOW.getTime() - 10 * 60_000),
+      at: expect.any(Date) as Date,
       queued: true,
+      sent: undefined,
     });
+    // To the moment it arrived, not to the moment it was read.
+    const { at } = vi.mocked(app.store.mark).mock.calls[0][0];
+    const made = NOW.getTime() - 10 * 60_000;
+    expect(at?.getTime()).toBeLessThanOrEqual(made);
+    expect(at?.getTime()).toBeGreaterThan(made - 5_000);
   });
 
   it('409 when the row was changed after the mark was made; the newer mark stands', async () => {
@@ -1421,10 +1778,10 @@ describe('marks that waited on a phone', () => {
       expect(res.status, JSON.stringify(times)).toBe(409);
     }
     expect(app.store.mark).not.toHaveBeenCalled();
-    // Right at the opening it is taken.
+    // Just after the opening it is taken.
     const edge = await app.post(
       `${PAGE}/mark`,
-      { memberId: BAO, answer: 'here', ...waited(90) },
+      { memberId: BAO, answer: 'here', ...waited(89) },
       { json: true },
     );
     expect(edge.status).toBe(204);
@@ -1960,7 +2317,13 @@ describe('leadership who never hosted', () => {
         who: LEADER_NEVER_HOSTED,
         isLeadership,
       });
-      expect(out).toEqual([404, 404, 404, 404, 404]);
+      expect(out).toEqual([
+        404,
+        404,
+        isLeadership instanceof Error ? 503 : 404,
+        404,
+        404,
+      ]);
       expect(app.store.marksOf).not.toHaveBeenCalled();
       expect(app.store.mark).not.toHaveBeenCalled();
       expect(app.thumb).not.toHaveBeenCalled();

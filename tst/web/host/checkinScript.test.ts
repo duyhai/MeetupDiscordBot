@@ -32,7 +32,8 @@ const WHO = 'who-1';
 const queue = (entries: unknown[], who = WHO) =>
   JSON.stringify({ w: who, q: entries });
 /** A mark POST's body without the two times it carries. */
-const plain = (body: string) => body.replace(/&t=[0-9]+&now=[0-9]+$/, '');
+const plain = (body: string) =>
+  body.replace(/&t=[0-9]+&now=[0-9]+&s=[0-9]+$/, '');
 
 interface Call {
   url: string;
@@ -55,6 +56,8 @@ function server(
   const state = {
     /** 'offline' rejects; a number answers that status to a mark. */
     mode: 'ok' as 'ok' | 'offline' | 'redirected' | number,
+    /** Answers this status to a mark for one person only. */
+    refuses: {} as Record<string, number>,
     token: 'tok-1',
     who: WHO,
   };
@@ -105,6 +108,13 @@ function server(
       const sent = new URLSearchParams(call.body);
       const memberId = sent.get('memberId') ?? '';
       const answer = sent.get('answer') ?? '';
+      if (state.refuses[memberId]) {
+        return {
+          status: state.refuses[memberId],
+          ok: false,
+          redirected: false,
+        };
+      }
       if (call.headers['X-CSRF-Token'] !== state.token) {
         return { status: 403, ok: false, redirected: false };
       }
@@ -225,7 +235,9 @@ describe('CHECKIN_SCRIPT with a signal', () => {
           'X-CSRF-Token': 'tok-1',
         },
         body: expect.stringMatching(
-          new RegExp(`^memberId=${BAO}&answer=here&t=[0-9]+&now=[0-9]+$`),
+          new RegExp(
+            `^memberId=${BAO}&answer=here&t=[0-9]+&now=[0-9]+&s=[0-9]+$`,
+          ),
         ) as string,
       },
     ]);
@@ -303,7 +315,7 @@ describe('CHECKIN_SCRIPT with no signal', () => {
     // Kept: the member id, the answer and when. No name, no token.
     const kept = p.stored();
     expect(kept).toHaveLength(1);
-    expect(Object.keys(kept[0]).sort()).toEqual(['a', 'm', 't']);
+    expect(Object.keys(kept[0]).sort()).toEqual(['a', 'm', 's', 't']);
     expect(kept[0]).toMatchObject({ m: BAO, a: 'no-show' });
     expect(p.win.localStorage.getItem(KEY)).not.toMatch(/tok-1|Sample/);
     // Said: on the row, in the count and in the notice.
@@ -525,6 +537,30 @@ describe('CHECKIN_SCRIPT when the site does not take a mark', () => {
     }
   });
 
+  it('one mark the site cannot take yet does not hold up the others', async () => {
+    const srv = server();
+    srv.state.refuses = { [ANA]: 503 };
+    const p = open(srv);
+    p.press(ANA, 'matched');
+    p.press(BAO, 'here');
+    p.press(DAO, 'no-show');
+    await p.settle();
+    p.fireTimers();
+    await p.settle();
+    expect(srv.marks.get(BAO)?.answer).toBe('here');
+    expect(srv.marks.get(DAO)?.answer).toBe('no-show');
+    // The list shows what was saved, and Ana still waits.
+    expect(p.row(BAO)?.querySelector('.badge')?.textContent).toBe('Here');
+    expect(p.stored().map((e) => e.m)).toEqual([ANA]);
+    expect(p.words(p.row(ANA))).toContain('Not saved yet');
+    expect(p.words(p.notice())).toContain('1 mark is not saved yet.');
+    srv.state.refuses = {};
+    p.fireTimers();
+    await p.settle();
+    expect(srv.marks.get(ANA)?.answer).toBe('matched');
+    expect(p.notice()?.hidden).toBe(true);
+  });
+
   it('with no signal it keeps trying every 5 s', async () => {
     const srv = server();
     srv.state.mode = 'offline';
@@ -568,6 +604,49 @@ describe('CHECKIN_SCRIPT when the site does not take a mark', () => {
       expect(srv.marks.size).toBe(0);
       expect(p.words(p.row(BAO))).toContain('Not saved yet');
     }
+  });
+});
+
+describe("CHECKIN_SCRIPT and the order of one host's marks", () => {
+  const numbers = (body: string) => {
+    const sent = new URLSearchParams(body);
+    return { t: Number(sent.get('t')), s: Number(sent.get('s')) };
+  };
+
+  it('a mark sent again keeps its number; a later answer always has a higher one, whatever the clock does', async () => {
+    const srv = server();
+    const p = open(srv);
+    srv.state.mode = 'offline';
+    p.press(BAO, 'no-show');
+    await p.settle();
+    p.fireTimers();
+    await p.settle();
+    const [first, again] = p.posts().map((c) => numbers(c.body));
+    expect(again).toEqual(first);
+    // The phone's clock is set back an hour.
+    p.win.eval('var n=Date.now;Date.now=function(){return n()-3600000}');
+    srv.state.mode = 'ok';
+    p.press(BAO, 'here');
+    await p.settle();
+    const last = numbers(p.posts().slice(-1)[0].body);
+    expect(last.s).toBeGreaterThan(first.s);
+    // When it was made stays the clock's own time.
+    expect(last.t).toBeLessThan(first.t);
+    expect(srv.marks.get(BAO)?.answer).toBe('here');
+    // The next page, or another tab, goes on from there.
+    const kept = p.win.localStorage.getItem('host-checkin-seq') ?? '';
+    expect(Number(kept)).toBe(last.s);
+  });
+
+  it('two answers in the same millisecond, and with storage blocked', async () => {
+    const srv = server();
+    const p = open(srv, { storageThrows: true });
+    p.win.eval('Date.now=function(){return 1800000000000}');
+    p.press(BAO, 'no-show');
+    p.press(BAO, 'here');
+    await p.settle();
+    const [a, b] = p.posts().map((c) => numbers(c.body));
+    expect(b.s).toBeGreaterThan(a.s);
   });
 });
 

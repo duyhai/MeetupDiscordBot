@@ -45,7 +45,8 @@ const CHECKIN_LOCK_CLASS = 52081;
  * - event_checkin_marks: the current answer for one person at one event.
  * - event_checkin_log: every change to a mark, append-only.
  *   `automatic` on either: nobody pressed anything, a host was counted as
- *   here when they opened check-in.
+ *   here when they opened check-in. `client` and `client_seq` say which
+ *   sign-in (a marker that names nobody) sent a change and in what order.
  * - event_checkin_state: whether the host pressed Finish.
  * - event_checkin_notes: which quiet notes were sent, so one is not sent
  *   twice. It never holds the host's words. Its two checks are re-made on
@@ -80,7 +81,9 @@ CREATE TABLE IF NOT EXISTS event_checkin_log (
   at         TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ALTER TABLE event_checkin_log
-  ADD COLUMN IF NOT EXISTS automatic BOOLEAN NOT NULL DEFAULT false;
+  ADD COLUMN IF NOT EXISTS automatic BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS client TEXT,
+  ADD COLUMN IF NOT EXISTS client_seq BIGINT;
 CREATE INDEX IF NOT EXISTS event_checkin_log_event ON event_checkin_log (event_id, id);
 CREATE TABLE IF NOT EXISTS event_checkin_state (
   event_id    TEXT PRIMARY KEY CHECK (event_id ~ ${EVENT_ID_SQL}),
@@ -253,6 +256,12 @@ export class PostgresCheckinRepository {
    *   the mark. An automatic entry is not somebody's answer, so it never
    *   turns one away.
    *
+   * Times are only as good as the network, so marks `sent` by one sign-in
+   * are ordered by its own numbers instead. One that arrives after a later
+   * one of its own, or a second time because its answer was lost, changes
+   * nothing and is no error; one that is its newest is never refused
+   * because of an earlier one of its own. Gives back the mark that stands.
+   *
    * Only `matched` records a photo check (source `host`, this event). Any
    * change away from `matched` removes that record again, but only the one
    * this event made: a backfill's, leadership's or an earlier event's stays.
@@ -265,8 +274,10 @@ export class PostgresCheckinRepository {
     at?: Date;
     /** Made at `at` and sent later: refused when the row changed since. */
     queued?: boolean;
+    /** Which sign-in sent it, and its place among that sign-in's marks. */
+    sent?: { client: string; seq: number };
   }): Promise<CheckinMark | null> {
-    const { eventId, memberId, answer, markedBy } = input;
+    const { eventId, memberId, answer, markedBy, sent } = input;
     if (
       !EVENT_ID.test(eventId) ||
       !MEETUP_ID.test(memberId) ||
@@ -288,6 +299,24 @@ export class PostgresCheckinRepository {
           'SELECT pg_advisory_xact_lock_shared($1, hashtext($2))',
           [CHECKIN_LOCK_CLASS, `finish:${eventId}`],
         );
+        const current = await client.query<MarkRow>(
+          `SELECT ${MARK_COLUMNS} FROM event_checkin_marks
+            WHERE event_id = $1 AND member_id = $2`,
+          [eventId, memberId],
+        );
+        const standing =
+          current.rows.length > 0 ? toMark(current.rows[0]) : null;
+        if (sent) {
+          const later = await client.query(
+            `SELECT 1 FROM event_checkin_log
+              WHERE event_id = $1 AND member_id = $2
+                AND client = $3 AND client_seq >= $4 LIMIT 1`,
+            [eventId, memberId, sent.client, sent.seq],
+          );
+          if ((later.rowCount ?? 0) > 0) {
+            return standing;
+          }
+        }
         if (answer === null) {
           const state = await client.query(
             `SELECT 1 FROM event_checkin_state
@@ -302,19 +331,19 @@ export class PostgresCheckinRepository {
           const newer = await client.query(
             `SELECT 1 FROM event_checkin_log
               WHERE event_id = $1 AND member_id = $2 AND at > $3
-                AND NOT automatic LIMIT 1`,
-            [eventId, memberId, at],
+                AND NOT automatic
+                AND ($4::text IS NULL OR client IS DISTINCT FROM $4)
+              LIMIT 1`,
+            [eventId, memberId, at, sent?.client ?? null],
           );
           if ((newer.rowCount ?? 0) > 0) {
             throw new CheckinStaleError();
           }
         }
-        const before = await client.query<{ answer: CheckinAnswer }>(
-          'SELECT answer FROM event_checkin_marks WHERE event_id = $1 AND member_id = $2',
-          [eventId, memberId],
-        );
-        const old = before.rows[0]?.answer ?? null;
-        if (old === null && answer === null) {
+        const old = standing?.answer ?? null;
+        // An undo of nothing is not a change; one with a place in line is
+        // still logged, so an earlier mark arriving after it stays undone.
+        if (old === null && answer === null && !sent) {
           return null;
         }
         let made: CheckinMark | null = null;
@@ -336,9 +365,19 @@ export class PostgresCheckinRepository {
           made = toMark(rows[0]);
         }
         await client.query(
-          `INSERT INTO event_checkin_log (event_id, member_id, old_answer, new_answer, actor, at)
-           VALUES ($1, $2, $3, $4, $5, $6)`,
-          [eventId, memberId, old, answer, markedBy, at],
+          `INSERT INTO event_checkin_log
+             (event_id, member_id, old_answer, new_answer, actor, at, client, client_seq)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [
+            eventId,
+            memberId,
+            old,
+            answer,
+            markedBy,
+            at,
+            sent?.client ?? null,
+            sent?.seq ?? null,
+          ],
         );
         if (answer === 'matched') {
           await client.query(

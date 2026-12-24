@@ -389,7 +389,7 @@ describe('hostPagesFromEnv (the pages production registers)', () => {
 
   it('check-in is registered in production, and with its flag Off a host gets the unknown-path 404 and no store is opened', async () => {
     const enabled = vi
-      .spyOn(productionFeatures(), 'enabled')
+      .spyOn(productionFeatures(), 'decide')
       .mockResolvedValue(false);
     const checkin = vi.spyOn(PostgresCheckinRepository, 'instance');
     const { req } = await makeHostApp({

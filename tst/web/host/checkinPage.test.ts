@@ -69,7 +69,7 @@ describe('checkinBody at the door (C2)', () => {
       'We have not checked these people against their photo yet. When they arrive, see if they look like it.',
     );
     expect(p.words).toContain(
-      'Mark each person Here or No-show. Nobody is assumed to have come.',
+      'Mark each person Here or No-show. Only a host who opens this page is counted automatically.',
     );
   });
 

@@ -433,6 +433,110 @@ const NOW = new Date('2026-12-12T02:30:00Z');
       });
     });
 
+    describe("one sign-in's own order", () => {
+      const at = (seconds: number) => new Date(NOW.getTime() + seconds * 1_000);
+      const send = (
+        answer: 'here' | 'no-show' | null,
+        seq: number,
+        arrivedAs: number,
+        over: { client?: string; by?: string } = {},
+      ) =>
+        repo.mark({
+          eventId: EVENT,
+          memberId: ANA,
+          answer,
+          markedBy: over.by ?? HOST,
+          at: at(arrivedAs),
+          queued: true,
+          sent: { client: over.client ?? 'phone', seq },
+        });
+      const now = async () => (await repo.marksOf(EVENT)).map((m) => m.answer);
+
+      it('a correction wins though the first mark was stamped later', async () => {
+        await send('no-show', 1, 1.5);
+        await send('here', 2, 0.7);
+        expect(await now()).toEqual(['here']);
+      });
+
+      it('a mark made first and arriving last changes nothing, and is no error', async () => {
+        await send('here', 2, 0.7);
+        expect((await send('no-show', 1, 3))?.answer).toBe('here');
+        expect(await repo.logOf(EVENT)).toHaveLength(1);
+      });
+
+      it('the same after an Undo, even one that had nothing to take away yet', async () => {
+        expect(await send(null, 2, 0.7)).toBeNull();
+        expect(await send('no-show', 1, 3)).toBeNull();
+        expect(await now()).toEqual([]);
+        await send('here', 3, 4);
+        await send(null, 4, 5);
+        expect(await send('here', 3, 6)).toBeNull();
+        expect(await now()).toEqual([]);
+      });
+
+      it('both at once: the one made last stands', async () => {
+        for (let round = 0; round < 10; round += 1) {
+          // eslint-disable-next-line no-await-in-loop
+          await Promise.all([
+            send('no-show', round * 2 + 1, 2),
+            send('here', round * 2 + 2, 1),
+          ]);
+          // eslint-disable-next-line no-await-in-loop
+          expect(await now()).toEqual(['here']);
+        }
+      });
+
+      it("sent again after its answer was lost: written once, and a co-host's later answer stands", async () => {
+        await send('here', 1, 1);
+        expect((await send('here', 1, 1.2))?.answer).toBe('here');
+        expect(await repo.logOf(EVENT)).toHaveLength(1);
+        await mark(ANA, 'no-show', { markedBy: COHOST, at: at(3) });
+        expect((await send('here', 1, 1))?.answer).toBe('no-show');
+        expect(await now()).toEqual(['no-show']);
+      });
+
+      it("a co-host's newer mark still wins, and so does the same host's on another device", async () => {
+        for (const [client, by] of [
+          ['cohost-phone', COHOST],
+          ['laptop', HOST],
+        ]) {
+          // eslint-disable-next-line no-await-in-loop
+          await repo.mark({
+            eventId: EVENT,
+            memberId: ANA,
+            answer: null,
+            markedBy: HOST,
+            at: at(0),
+          });
+          // eslint-disable-next-line no-await-in-loop
+          await pool.query('TRUNCATE event_checkin_log');
+          // eslint-disable-next-line no-await-in-loop
+          await send('no-show', 1, 300, { client, by });
+          // Made two minutes earlier, with no signal; a higher number means
+          // nothing between two devices.
+          // eslint-disable-next-line no-await-in-loop
+          await expect(send('here', 99, 180)).rejects.toBeInstanceOf(
+            CheckinStaleError,
+          );
+          // eslint-disable-next-line no-await-in-loop
+          expect(await now()).toEqual(['no-show']);
+          // Made after it: taken.
+          // eslint-disable-next-line no-await-in-loop
+          await send('here', 100, 301);
+          // eslint-disable-next-line no-await-in-loop
+          expect(await now()).toEqual(['here']);
+        }
+      });
+
+      it('an Undo sent again after Finish is no error when it had landed', async () => {
+        await send('here', 1, 1);
+        await send(null, 2, 2);
+        await send('here', 3, 3);
+        await repo.finish(EVENT, HOST, NOW, [ANA]);
+        expect((await send(null, 2, 2))?.answer).toBe('here');
+      });
+    });
+
     it('an event id has one spelling: no leading zero', async () => {
       await expect(mark(ANA, 'here', { eventId: '0900' })).rejects.toThrow(
         RangeError,

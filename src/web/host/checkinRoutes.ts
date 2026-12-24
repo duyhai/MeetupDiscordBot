@@ -20,7 +20,7 @@ import {
   HostAnswer,
   isHostAnswer,
 } from '../../lib/checkin/types.js';
-import type { FeatureService } from '../../lib/features/service.js';
+import type { DecidingFeatureService } from '../../lib/features/service.js';
 import { EventNotFoundError } from '../../lib/fees/rsvpRead.js';
 import type { LogEntry } from '../../lib/helpers/discordLogger.js';
 import { sniffImageType } from '../../lib/helpers/imageBytes.js';
@@ -81,9 +81,14 @@ export const CHECKIN_PHOTOS_PER_MINUTE = 600;
 /**
  * Lookups in a minute that turn out not to be this person's to check in
  * (no such event, a cancelled one, somebody else's). After that every
- * event they are not already in answers the same 404 without a read.
+ * event they are not already in is told to wait a minute, without a read
+ * and in the same words whether or not there is such an event.
  */
 export const CHECKIN_MISSES_PER_MINUTE = 10;
+const TOO_MANY_MISSES =
+  'You asked for several check-ins that you cannot open. Please wait a minute and try again.';
+const TRY_AGAIN =
+  'Check-in cannot be saved right now. Nothing was changed. Please try again in a minute.';
 /** How long someone let into an event is not charged for looking it up again. */
 const ADMITTED_MS = 60_000;
 
@@ -100,7 +105,7 @@ export const queueMarker = (csrfToken: string): string =>
     .slice(0, 16);
 
 export interface CheckinRouteDeps {
-  features: Pick<FeatureService, 'enabled'>;
+  features: Pick<DecidingFeatureService, 'decide'>;
   /**
    * The event's hosts and going list, and when it ends. Rejects with
    * EventNotFoundError when there is no such event of this group, and with
@@ -206,7 +211,10 @@ interface Access {
  * Meetup reads are budgeted per person: a lookup of an event they were not
  * let into in the last minute comes out of the page's budget whichever
  * route asked, and lookups that turn out not to be theirs are capped lower
- * still, after which they get the same 404 with no read.
+ * still, after which they are asked to wait a minute, with no read.
+ *
+ * A mark is answered 503, never 404 or 400, when the flag, Discord or the
+ * photo store cannot be read: the page script keeps a mark on a 503.
  *
  * Opening the page is itself an answer in one case: a host or co-host of
  * the event who is on its going list is counted as here (countedOnOpening).
@@ -252,93 +260,154 @@ export function registerCheckinRoutes(
   const tooMany = (res: Response) =>
     refuse(res, 429, 'Too many requests. Please wait a minute and try again.');
 
+  /** One look at an event for one person: may they check it in? */
+  type Lookup =
+    | { kind: 'in'; event: CheckinEvent; via: Access['via'] }
+    /** No such event, a cancelled one, or not theirs. */
+    | { kind: 'miss' }
+    /** Discord could not say whether they are leadership. */
+    | { kind: 'unsure' }
+    | { kind: 'down'; error: unknown };
+
+  async function lookUp(session: HostSession, asked: string): Promise<Lookup> {
+    let event: CheckinEvent;
+    try {
+      event = await deps.event(asked);
+    } catch (error: unknown) {
+      return error instanceof EventNotFoundError
+        ? { kind: 'miss' }
+        : { kind: 'down', error };
+    }
+    if (event.cancelled || !EVENT_ID.test(event.eventId)) {
+      // A cancelled event has no check-in, for its own hosts too.
+      return { kind: 'miss' };
+    }
+    const hosts = event.hostIds.includes(session.userId);
+    if (hosts && session.role === 'host') {
+      return { kind: 'in', event, via: 'host' };
+    }
+    if (!badge(session) || !session.discordUserId) {
+      return { kind: 'miss' };
+    }
+    try {
+      if (!(await deps.isLeadership(session.discordUserId))) {
+        return { kind: 'miss' };
+      }
+    } catch (error: unknown) {
+      logger.warn(
+        `Check-in leadership check failed: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+      return { kind: 'unsure' };
+    }
+    // Someone on leadership may also host this event (their first, so they
+    // signed in as a member): let in as leadership, and still its host.
+    return { kind: 'in', event, via: hosts ? 'host' : 'leadership' };
+  }
+
+  /**
+   * Lookups under way, so requests that arrive together (a page's photos
+   * after a pause) are let in once and charged once. The key holds
+   * everything about the session that the answer depends on.
+   */
+  const looking = new Map<string, Promise<Lookup>>();
+
   /** Undefined once it has answered (or declined, for the 404). */
   async function admit(
     req: Request,
     res: Response,
     next: express.NextFunction,
-    route: 'page' | 'photo' | 'action',
+    route: 'page' | 'photo' | 'mark' | 'action',
   ): Promise<Access | undefined> {
     const { session } = hostLocals(res);
-    const shown = await deps.features.enabled('check-in', {
-      meetupMemberId: session.userId,
-      leadership: badge(session),
-    });
     const asked = req.params.eventId;
-    if (!shown || !mayAsk(session) || !EVENT_ID.test(asked)) {
+    if (!mayAsk(session) || !EVENT_ID.test(asked)) {
+      next('route');
+      return undefined;
+    }
+    // A phone keeps a mark that was answered 503 and drops one that was
+    // answered 404, so for a mark "cannot tell" is never a 404.
+    const cannotTell = () => {
+      if (route === 'mark') {
+        refuse(res, 503, TRY_AGAIN);
+      } else {
+        next('route');
+      }
+    };
+    let shown: boolean;
+    try {
+      shown = await deps.features.decide('check-in', {
+        meetupMemberId: session.userId,
+        leadership: badge(session),
+      });
+    } catch (error: unknown) {
+      logger.warn(
+        `Check-in hidden, its flag could not be read: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+      cannotTell();
+      return undefined;
+    }
+    if (!shown) {
       next('route');
       return undefined;
     }
     const who = session.userId;
     const key = `${who}:${asked}`;
-    const known = isAdmitted(key);
     if (route === 'photo' && !photoViews.take(who)) {
       tooMany(res);
       return undefined;
     }
-    // Too many lookups that were not theirs: the same 404, and no read.
-    if (!known && misses.isLimited(who)) {
-      next('route');
+    const lookKey = [
+      key,
+      session.role,
+      badge(session),
+      session.discordUserId,
+    ].join(':');
+    // From here to `looking.set` nothing waits, so requests that arrive
+    // together cannot pass the limits together.
+    let look = looking.get(lookKey);
+    const starts = look === undefined && !isAdmitted(key);
+    // Too many lookups that were not theirs: no read, and the same words
+    // whether or not there is such an event.
+    if (starts && misses.isLimited(who)) {
+      refuse(res, 429, TOO_MANY_MISSES);
       return undefined;
     }
     // A page view always counts; any other route counts only when it
-    // would look up an event this person was not just let into.
-    if ((route === 'page' || !known) && !views.take(who)) {
+    // starts a lookup of an event this person was not just let into.
+    if ((route === 'page' || starts) && !views.take(who)) {
       tooMany(res);
       return undefined;
     }
-    const miss = () => {
-      misses.take(who);
+    if (look === undefined) {
+      if (starts) {
+        // Counted as a miss until it turns out not to be one.
+        misses.take(who);
+      }
+      look = lookUp(session, asked).then((found) => {
+        looking.delete(lookKey);
+        if (starts && (found.kind === 'in' || found.kind === 'down')) {
+          misses.release(who);
+        }
+        if (found.kind === 'in') {
+          remember(key);
+        }
+        return found;
+      });
+      looking.set(lookKey, look);
+    }
+    const found = await look;
+    if (found.kind === 'in') {
+      const { event, via } = found;
+      return { eventId: event.eventId, event, session, via };
+    }
+    if (found.kind === 'down') {
+      unavailable(res, found.error);
+    } else if (found.kind === 'unsure') {
+      cannotTell();
+    } else {
       next('route');
-    };
-    let event: CheckinEvent;
-    try {
-      event = await deps.event(asked);
-    } catch (error: unknown) {
-      if (error instanceof EventNotFoundError) {
-        miss();
-      } else {
-        unavailable(res, error);
-      }
-      return undefined;
     }
-    const hosts = event.hostIds.includes(who);
-    if (event.cancelled || !EVENT_ID.test(event.eventId)) {
-      // A cancelled event has no check-in, for its own hosts too.
-      if (hosts) {
-        next('route');
-      } else {
-        miss();
-      }
-      return undefined;
-    }
-    if (hosts && session.role === 'host') {
-      remember(key);
-      return { eventId: event.eventId, event, session, via: 'host' };
-    }
-    let leader = false;
-    if (badge(session) && session.discordUserId) {
-      try {
-        leader = await deps.isLeadership(session.discordUserId);
-      } catch (error: unknown) {
-        logger.warn(
-          `Check-in leadership check failed: ${error instanceof Error ? error.name : 'Error'}`,
-        );
-      }
-    }
-    if (!leader) {
-      miss();
-      return undefined;
-    }
-    remember(key);
-    // Someone on leadership may also host this event (their first, so they
-    // signed in as a member): let in as leadership, and still its host.
-    return {
-      eventId: event.eventId,
-      event,
-      session,
-      via: hosts ? 'host' : 'leadership',
-    };
+    return undefined;
   }
 
   /** The list as it stands. Rejects when the check-in store cannot be read. */
@@ -489,7 +558,8 @@ export function registerCheckinRoutes(
   }) as RequestHandler);
 
   router.post(CHECKIN_PATHS.mark, (async (req, res, next) => {
-    const access = await admit(req, res, next, 'action');
+    const { arrivedAt } = hostLocals(res);
+    const access = await admit(req, res, next, 'mark');
     if (!access) {
       return;
     }
@@ -516,6 +586,17 @@ export function registerCheckinRoutes(
           allowedAnswers(view, memberId, access.session.userId).includes(
             answer,
           );
+      if (
+        !allowed &&
+        view.photosDown &&
+        found.photoCheck &&
+        (answer === 'matched' || answer === 'not-sure') &&
+        allowedAnswers(view, memberId, access.session.userId).length > 0
+      ) {
+        // There may well be a photo; it cannot be read just now.
+        refuse(res, 503, TRY_AGAIN);
+        return;
+      }
       if (!allowed) {
         refuse(
           res,
@@ -532,14 +613,23 @@ export function registerCheckinRoutes(
       // The page script says when the mark was made (`t`) and when it is
       // sending it (`now`), both by the phone's clock. Only the time
       // between them is used, so a phone whose clock is wrong changes
-      // nothing: the mark is taken as made that long ago.
+      // nothing: the mark is taken as made that long before the request
+      // arrived, however long it then waited for Meetup or the list.
+      // `s` orders this sign-in's own marks among themselves; whose they
+      // are is read from the session, never from the request.
       const made = field(req, 't');
       const sent = field(req, 'now');
+      const seq = field(req, 's');
       const queued = made !== '' || sent !== '';
-      let at = now();
+      let at = new Date(now().getTime() - (Date.now() - arrivedAt));
       if (queued) {
         const waited = Number(sent) - Number(made);
-        if (!MILLIS.test(made) || !MILLIS.test(sent) || waited < 0) {
+        if (
+          !MILLIS.test(made) ||
+          !MILLIS.test(sent) ||
+          (seq !== '' && !MILLIS.test(seq)) ||
+          waited < 0
+        ) {
           // Not a time, or made after it was sent.
           stale();
           return;
@@ -551,7 +641,7 @@ export function registerCheckinRoutes(
           return;
         }
       }
-      await (
+      const stands = await (
         await deps.store()
       ).mark({
         eventId: access.eventId,
@@ -560,8 +650,16 @@ export function registerCheckinRoutes(
         markedBy: access.session.userId,
         at,
         queued,
+        sent:
+          queued && seq !== ''
+            ? {
+                client: queueMarker(access.session.csrfToken),
+                seq: Number(seq),
+              }
+            : undefined,
       });
-      if (answer === 'not-sure') {
+      // `stands` is another answer when this one arrived out of order.
+      if (answer === 'not-sure' && stands?.answer === 'not-sure') {
         // Once per event and person. A note that cannot be recorded or
         // posted never undoes the mark: the person's row then says the
         // note did not go, and offers to send it again.
