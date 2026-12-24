@@ -14,7 +14,7 @@ import type {
 
 import { ChecklistKey } from '../../../src/lib/hosts/reviewChecklist.js';
 
-import { BanRow, BanState } from '../../../src/lib/bans/types.js';
+import { BanIdentity, BanRow, BanState } from '../../../src/lib/bans/types.js';
 import { OAuthStateRecord } from '../../../src/lib/client/oauth/state.js';
 import {
   Period,
@@ -526,11 +526,13 @@ export function banRow(overrides: Partial<BanRow> = {}): BanRow {
 
 /**
  * An in-memory BanPageReader: rows per state, sliced by offset/limit like
- * the repository; `photos` maps a ban id to its bytes.
+ * the repository; `photos` maps a ban id to its bytes; `identities` are the
+ * other accounts and names, each on its banId.
  */
 export function fakeBans(
   rows: Partial<Record<BanState, BanRow[]>> = {},
   photos: Record<number, Buffer> = {},
+  identities: BanIdentity[] = [],
 ) {
   const tab = (state: BanState) => rows[state] ?? [];
   return {
@@ -560,7 +562,34 @@ export function fakeBans(
             .filter((id) => memberIds.includes(id)),
         ),
     ),
+    identitiesOf: vi.fn(
+      async (banIds: number[]): Promise<Map<number, BanIdentity[]>> => {
+        const byBan = new Map<number, BanIdentity[]>();
+        identities
+          .filter((i) => banIds.includes(i.banId))
+          .forEach((i) =>
+            byBan.set(i.banId, [...(byBan.get(i.banId) ?? []), i]),
+          );
+        return byBan;
+      },
+    ),
   } satisfies BanPageReader;
+}
+
+let banIdentityIds = 0;
+
+/** One added account or name: a Meetup id added by DISCORD_SUBJECT unless overridden. */
+export function banIdentity(overrides: Partial<BanIdentity> = {}): BanIdentity {
+  banIdentityIds += 1;
+  return {
+    id: banIdentityIds,
+    banId: 1,
+    kind: 'meetup',
+    value: '1044',
+    addedBy: DISCORD_SUBJECT,
+    createdAt: new Date('2026-09-20T17:00:00Z'),
+    ...overrides,
+  };
 }
 
 let changeIds = 0;
@@ -818,6 +847,16 @@ export function fakeBanActions() {
     uploadPhoto: vi.fn(async (_input: unknown) => ({
       code: 'photo-saved' as const,
     })),
+    addIdentity: vi.fn(
+      async (_input: unknown): ReturnType<BanActions['addIdentity']> => ({
+        code: 'identity-added',
+      }),
+    ),
+    removeIdentity: vi.fn(
+      async (_input: unknown): ReturnType<BanActions['removeIdentity']> => ({
+        code: 'identity-removed',
+      }),
+    ),
   } satisfies BanActions;
 }
 
@@ -1005,6 +1044,77 @@ export function emptyNewHostsDeps(now: () => Date = () => PAGE_NOW) {
       lookingForCohost: async () => 0,
       steps: async () => ({ groups: [], asOf: now() }),
     }),
+  };
+}
+
+/** What the New members page reads, for tests: rows, runs, bans and pictures by id. */
+export interface NewMemberSample {
+  runs?: { day: string; stored: number; skipped: number }[];
+  /** Numbered 1, 2, 3 in this order: a picture's address has that number. */
+  sightings?: { memberId: string; name: string; firstSeenOn: string }[];
+  bans?: {
+    id: number;
+    memberId: string;
+    memberName: string;
+    hasPhoto: boolean;
+    /** Lifted since the watch list was read. */
+    lifted?: boolean;
+    otherNames?: string[];
+    otherMeetupIds?: string[];
+  }[];
+  /** Stored baselines. Someone without one shows the name from their sighting. */
+  members?: Record<string, { name: string | null; hasPhoto: boolean }>;
+  photos?: Record<string, Buffer>;
+}
+
+/** The New members reads over made-up rows, as the real queries answer. */
+export function fakeNewMembers(sample: NewMemberSample = {}) {
+  const sightings = (sample.sightings ?? []).map((s, i) => ({
+    id: i + 1,
+    ...s,
+  }));
+  const bans = sample.bans ?? [];
+  const store = {
+    sightingsSince: vi.fn(async (day: string) =>
+      sightings
+        .filter((s) => s.firstSeenOn >= day)
+        .sort((a, b) => b.firstSeenOn.localeCompare(a.firstSeenOn)),
+    ),
+    runsSince: vi.fn(async (day: string) =>
+      (sample.runs ?? [])
+        .filter((r) => r.day >= day)
+        .sort((a, b) => a.day.localeCompare(b.day)),
+    ),
+    listedMemberId: vi.fn(
+      async (id: number, day: string) =>
+        sightings.find((s) => s.id === id && s.firstSeenOn >= day)?.memberId,
+    ),
+    activeBans: vi.fn(async (ids: readonly number[]) =>
+      bans.filter((b) => !b.lifted && ids.includes(b.id)),
+    ),
+  };
+  return {
+    store: vi.fn(async () => store),
+    watchList: vi.fn(async () =>
+      bans.map((b) => ({
+        banId: b.id,
+        meetupIds: [b.memberId, ...(b.otherMeetupIds ?? [])],
+        discordIds: [],
+        names: [b.memberName, ...(b.otherNames ?? [])],
+      })),
+    ),
+    members: vi.fn(
+      async (ids: readonly string[]) =>
+        new Map(
+          Object.entries(sample.members ?? {}).filter(([id]) =>
+            ids.includes(id),
+          ),
+        ),
+    ),
+    photo: vi.fn(
+      async (id: string): Promise<Buffer | undefined> => sample.photos?.[id],
+    ),
+    reads: store,
   };
 }
 

@@ -15,9 +15,10 @@ export interface El {
   setAttribute(name: string, value: string): void;
   appendChild(child: El): El;
   hasAttribute(name: string): boolean;
+  getBoundingClientRect: () => { top: number; bottom: number };
   closest(selector: string): El | null;
   click(): void;
-  focus(): void;
+  focus(options?: { preventScroll?: boolean }): void;
   dispatchEvent(event: object): boolean;
   querySelector(selector: string): El | null;
   querySelectorAll(selector: string): Iterable<El>;
@@ -33,6 +34,7 @@ export interface Win {
   eval(code: string): unknown;
   fetch?: unknown;
   DOMParser?: unknown;
+  scrollBy: unknown;
   setTimeout: unknown;
   clearTimeout: unknown;
   navigator: object;

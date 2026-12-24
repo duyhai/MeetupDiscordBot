@@ -15,7 +15,9 @@ import {
   PICTURE_TIME_LIMIT_S,
   PictureToolMissing,
 } from '../../../../src/lib/bans/pictures/pictureHash.js';
+import type { BanHit } from '../../../../src/lib/bans/watch/alert.js';
 import type { LogEntry } from '../../../../src/lib/helpers/discordLogger.js';
+import { pngChunk } from './hostileFiles.js';
 
 // The production wiring over fakes of what it reaches: with the flag Off
 // nothing is read, downloaded, decoded or written, and sharp is not loaded.
@@ -80,7 +82,13 @@ const roster = [
     memberPhoto: { id: 'p1', thumbUrl: URL_OK },
   },
 ];
-const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+/** Well formed as far as its chunks go, with nothing in them. */
+const PNG = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  pngChunk('IHDR', Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0])),
+  pngChunk('IDAT', Buffer.alloc(0)),
+  pngChunk('IEND', Buffer.alloc(0)),
+]);
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -121,13 +129,13 @@ describe('with the flag Off', () => {
   });
 
   it('posts nothing even when handed a match', async () => {
-    await defaultReusedPictureDeps(client).report([
-      {
-        source: 'picture',
-        match: { banId: 7, reason: 'picture' },
-        subject: { meetupId: '2002' },
-      },
-    ]);
+    const hit: BanHit = {
+      source: 'picture',
+      match: { banId: 7, reason: 'picture' },
+      subject: { meetupId: '2002' },
+    };
+    const stands = async () => true;
+    await defaultReusedPictureDeps(client).report([hit], stands);
     expect(fakes.bans).not.toHaveBeenCalled();
     expect(fakes.logAlert).not.toHaveBeenCalled();
   });

@@ -26,6 +26,9 @@
  * diff a member before the other advances the baseline, recording the same
  * change twice.
  *
+ * Run it only while the `ban-watch` flag is Off: it stores first sightings
+ * without adding anyone to the New members list, so they would never show there.
+ *
  * Pass --clear-credential to delete the stored organizer credential and exit
  * without sweeping. Needed when the stored refresh token is still VALID but
  * should be replaced by a new grant: resolution prefers the stored pair, so

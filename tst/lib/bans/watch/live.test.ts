@@ -1,14 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { BanWatchEntry } from '../../../../src/lib/bans/types.js';
-import { BanHit } from '../../../../src/lib/bans/watch/alert.js';
+import { BanHit, reportBanHits } from '../../../../src/lib/bans/watch/alert.js';
 import {
   BAN_LIVE_CACHE_MS,
   BAN_LIVE_CEILING_MS,
   BanLiveDeps,
   checkBanLive,
+  noteServerLeave,
   rememberFor,
 } from '../../../../src/lib/bans/watch/live.js';
+
+import { fakeAlertDeps } from './fakeHitStore.js';
 
 const DISCORD = '111111111111111111';
 const OTHER_DISCORD = '222222222222222222';
@@ -28,6 +31,7 @@ function fakeDeps(over: Partial<BanLiveDeps> = {}) {
     report: vi.fn(async (hits: readonly BanHit[]) => {
       reported.push([...hits]);
     }),
+    leftServer: vi.fn(async () => undefined),
     ...over,
   } satisfies BanLiveDeps;
   return { deps, reported };
@@ -154,6 +158,77 @@ describe('checkBanLive', () => {
     await vi.advanceTimersByTimeAsync(BAN_LIVE_CEILING_MS);
     await expect(run).resolves.toBeUndefined();
     expect(deps.watchList).not.toHaveBeenCalled();
+  });
+});
+
+describe('someone who left the server', () => {
+  const USER = OTHER_DISCORD;
+
+  it('is noted when they leave, and by nothing at all with the flag off', async () => {
+    const { deps } = fakeDeps();
+    await noteServerLeave(deps, USER);
+    expect(deps.leftServer).toHaveBeenCalledExactlyOnceWith(USER);
+    const off = fakeDeps({ enabled: vi.fn(async () => false) }).deps;
+    await noteServerLeave(off, USER);
+    await checkBanLive(off, 'server-join', { discordId: USER });
+    expect(off.leftServer).not.toHaveBeenCalled();
+  });
+
+  it('is noted when a join added them, before the join is reported; not at a verify or a link', async () => {
+    const steps: string[] = [];
+    const { deps } = fakeDeps({
+      report: vi.fn(async () => steps.push('report')),
+      leftServer: vi.fn(async () => {
+        steps.push('left');
+      }),
+    });
+    await checkBanLive(deps, 'verify', { discordId: DISCORD });
+    await checkBanLive(deps, 'link', { discordId: DISCORD });
+    expect(deps.leftServer).not.toHaveBeenCalled();
+    steps.length = 0;
+    await checkBanLive(deps, 'server-join', { discordId: DISCORD });
+    expect(deps.leftServer).toHaveBeenCalledExactlyOnceWith(DISCORD);
+    expect(steps).toEqual(['left', 'report']);
+    // Also for someone no ban lists by Discord id: a verify may follow.
+    await checkBanLive(deps, 'server-join', { discordId: USER });
+    expect(deps.leftServer).toHaveBeenLastCalledWith(USER);
+  });
+
+  it('never throws, and a join is still reported when it cannot be noted', async () => {
+    const boom = vi.fn(async () => {
+      throw new Error('db down');
+    });
+    const { deps } = fakeDeps({ leftServer: boom });
+    await expect(noteServerLeave(deps, USER)).resolves.toBeUndefined();
+    await checkBanLive(deps, 'server-join', { discordId: DISCORD });
+    expect(deps.report).toHaveBeenCalledTimes(1);
+    const down = fakeDeps({ enabled: boom }).deps;
+    await expect(noteServerLeave(down, USER)).resolves.toBeUndefined();
+  });
+
+  it('alert, kick, rejoin and verify on the same day: alerted again, once', async () => {
+    const alerts = fakeAlertDeps();
+    const { deps } = fakeDeps({
+      report: vi.fn((hits: readonly BanHit[]) =>
+        reportBanHits(alerts.deps, hits),
+      ),
+      leftServer: vi.fn((id: string) => alerts.store.markLeft('server', [id])),
+    });
+    // Banned by Meetup id only, so the join itself says nothing.
+    const verify = () =>
+      checkBanLive(deps, 'verify', { meetupId: '1001', discordId: USER });
+    await verify();
+    await verify();
+    expect(alerts.posted).toHaveLength(1);
+    await noteServerLeave(deps, USER);
+    await checkBanLive(deps, 'server-join', { discordId: USER });
+    await verify();
+    await verify();
+    expect(alerts.posted).toHaveLength(2);
+    // The same when the bot missed them leaving: the join says so.
+    await checkBanLive(deps, 'server-join', { discordId: USER });
+    await verify();
+    expect(alerts.posted).toHaveLength(3);
   });
 });
 

@@ -30,9 +30,12 @@ import {
 } from '../../src/web/dashboardRouter.js';
 import { organizerLoginDeps } from '../../src/web/organizerLoginDeps.js';
 import { closeServers, serve } from './dashboardHarness.js';
+import { PostgresBanRepository } from '../../src/lib/repositories/postgresBanRepository.js';
 import { productionFeatures } from '../../src/lib/features/service.js';
 import { renderHomeReports } from '../../src/web/routes/home.js';
 import { html } from '../../src/web/html.js';
+import { withOrganizerMeetup } from '../../src/lib/reports/organizerMeetup.js';
+import { PostgresMemberRepository } from '../../src/lib/repositories/postgresMemberRepository.js';
 
 vi.mock('../../src/web/organizerLoginDeps.js', async (importOriginal) => {
   const actual =
@@ -56,6 +59,14 @@ vi.mock('../../src/lib/reports/buildJob.js', async (importOriginal) => {
     defaultBuildJobDeps: vi.fn(),
     requestRebuild: vi.fn(actual.requestRebuild),
   };
+});
+
+vi.mock('../../src/lib/reports/organizerMeetup.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('../../src/lib/reports/organizerMeetup.js')
+    >();
+  return { ...actual, withOrganizerMeetup: vi.fn(actual.withOrganizerMeetup) };
 });
 
 vi.mock('../../src/web/dashboardRouter.js', async (importOriginal) => {
@@ -471,6 +482,43 @@ describe('the New hosts wiring', () => {
     }
   });
 
+  it('asks the ban-watch flag as leadership, for the pages and the nav', async () => {
+    const enabled = vi.fn().mockResolvedValue(true);
+    vi.mocked(productionFeatures).mockReturnValue({
+      enabled,
+      decide: vi.fn(),
+      forget: vi.fn(),
+    });
+    try {
+      vi.mocked(createDashboardRouter).mockClear();
+      dashboardRouterFromEnv({ DASHBOARD_SESSION_SECRET: 'k'.repeat(48) });
+      const deps = vi.mocked(createDashboardRouter).mock.calls[0][0];
+      expect(await deps.banWatchOn?.()).toBe(true);
+      expect(await dashboardPageDeps().banWatchOn?.()).toBe(true);
+      expect(enabled.mock.calls).toEqual(
+        Array(2).fill(['ban-watch', { meetupMemberId: '', leadership: true }]),
+      );
+    } finally {
+      vi.mocked(productionFeatures).mockReset();
+    }
+  });
+
+  it('hands the New members page every ban on the watch list', async () => {
+    const bans = [
+      { banId: 7, meetupIds: ['900'], discordIds: [], names: ['Sample Ann'] },
+    ];
+    const instance = vi
+      .spyOn(PostgresBanRepository, 'instance')
+      .mockResolvedValue({
+        watchList: async () => bans,
+      } as unknown as PostgresBanRepository);
+    try {
+      expect(await dashboardPageDeps().newMembers?.watchList()).toBe(bans);
+    } finally {
+      instance.mockRestore();
+    }
+  });
+
   it('asks the hosting-path flag as leadership, whoever they are on Meetup', async () => {
     const enabled = vi.fn().mockResolvedValue(true);
     vi.mocked(productionFeatures).mockReturnValue({
@@ -490,4 +538,115 @@ describe('the New hosts wiring', () => {
       vi.mocked(productionFeatures).mockReset();
     }
   });
+});
+
+describe('the staff check behind Add an account or name', () => {
+  const LEAD = '223456789012345678';
+  const DISCORD = '333333333333333333';
+  const MEETUP = '1044';
+
+  /** The production wiring, with made-up answers from Discord, Meetup and the stored links. */
+  async function warningsFor(
+    kind: 'meetup' | 'discord',
+    sources: { roles?: string[]; linked?: boolean; status?: string },
+  ) {
+    const fetchMember = vi.fn(async (_options: unknown) => ({
+      roles: {
+        cache: new Map((sources.roles ?? []).map((id) => [id, {}])),
+      },
+    }));
+    const membership = vi.fn(
+      async (ids: string[]) =>
+        new Map(
+          sources.status === undefined
+            ? []
+            : ids.map((id) => [id, { status: sources.status }]),
+        ),
+    );
+    vi.mocked(withOrganizerMeetup).mockImplementation(async (_client, run) =>
+      run({ getGroupMembershipsByIds: membership } as never),
+    );
+    const link = { discordUserId: DISCORD, meetupId: MEETUP };
+    const row = (matches: boolean) => {
+      return sources.linked && matches ? link : undefined;
+    };
+    const members = vi
+      .spyOn(PostgresMemberRepository, 'instance')
+      .mockResolvedValue({
+        findByMeetupId: async (id: string) => row(id === MEETUP),
+        findByDiscordId: async (id: string) => row(id === DISCORD),
+      } as never);
+    // On another ban too, so nothing is ever added here.
+    const holder = {
+      banId: 12,
+      memberId: '1002',
+      memberName: 'Sample Other',
+      active: true,
+    };
+    const addIdentity = vi.fn();
+    const bans = vi.spyOn(PostgresBanRepository, 'instance').mockResolvedValue({
+      bansHolding: async () => [holder],
+      identityRefusal: async () => undefined,
+      addIdentity,
+    } as never);
+    setDashboardClient({
+      guilds: { fetch: async () => ({ members: { fetch: fetchMember } }) },
+    } as never);
+    try {
+      const answer = await dashboardPageDeps().banActions.addIdentity({
+        actor: LEAD,
+        leadershipConfirmed: true,
+        banId: 7,
+        kind,
+        value: kind === 'meetup' ? MEETUP : DISCORD,
+        confirm: undefined,
+      });
+      expect(addIdentity).not.toHaveBeenCalled();
+      return 'warnings' in answer ? answer.warnings.map((w) => w.kind) : answer;
+    } finally {
+      setDashboardClient(undefined);
+      members.mockRestore();
+      bans.mockRestore();
+      vi.mocked(withOrganizerMeetup).mockReset();
+    }
+  }
+
+  it.each([
+    [
+      'a moderator’s Discord id',
+      'discord',
+      { roles: [SERVER_ROLES.moderator] },
+    ],
+    [
+      'a Discord id linked to a Meetup organizer, no roles',
+      'discord',
+      { linked: true, status: 'LEADER' },
+    ],
+    ['a Meetup organizer', 'meetup', { status: 'LEADER' }],
+    [
+      'a Meetup id linked to a moderator',
+      'meetup',
+      { linked: true, roles: [SERVER_ROLES.moderator], status: 'ACTIVE' },
+    ],
+  ] as const)('warns about %s', async (_who, kind, sources) => {
+    expect(
+      await warningsFor(kind, {
+        ...sources,
+        roles: [...('roles' in sources ? sources.roles : [])],
+      }),
+    ).toEqual(['staff', 'other-ban']);
+  });
+
+  it.each(['meetup', 'discord'] as const)(
+    'says nothing about staff for an ordinary member’s %s id',
+    async (kind) => {
+      expect(
+        await warningsFor(kind, {
+          linked: true,
+          roles: [SERVER_ROLES.guest_host],
+          status: 'ACTIVE',
+        }),
+      ).toEqual(['other-ban']);
+    },
+  );
 });
