@@ -619,10 +619,11 @@ table.leaderboard td.c-st .none{font-size:var(--t-sm);color:var(--muted)}}
 /* A tablet: the columns keep set widths, so a long name wraps inside its own cell and never squeezes the streaks
    into more lines (rows arriving a batch at a time then stay near the height of the bars that stood in for them).
    The widths grow with the text only up to a share of the screen: with text twice as large they would leave the
-   name no room at all. What no longer fits then wraps in its own column. */
+   name no room at all. What no longer fits then wraps in its own column.
+   The streaks heading's smaller right padding keeps it on one line in Potluck. */
 @media (min-width:640px) and (max-width:1023.98px){table.leaderboard:not(.award-board){table-layout:fixed;width:100%}
 table.leaderboard:not(.award-board) th:nth-child(1){width:min(4rem,15vw)}
-table.leaderboard:not(.award-board) th:nth-child(3){width:min(12rem,45vw - 96px);white-space:normal}
+table.leaderboard:not(.award-board) th:nth-child(3){width:min(12rem,45vw - 96px);white-space:normal;padding-right:var(--s1)}
 table.leaderboard:not(.award-board) th:nth-child(4){width:min(5rem,18vw)}
 /* The flame and the gem may use the cell's own padding before the gem takes a second line. */
 table.leaderboard:not(.award-board) td.c-st .marks{flex-wrap:wrap;margin-right:calc(-1*var(--s3))}

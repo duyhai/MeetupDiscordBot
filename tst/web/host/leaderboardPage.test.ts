@@ -1944,9 +1944,17 @@ describe('the hosts table by width', () => {
     },
   );
 
-  it.each([640, 768, 834, 1023])(
-    'at %ipx with text twice as large, the name keeps room beside the other columns',
-    (width) => {
+  it.each([
+    [640, [90, 190, 110]],
+    [768, [110, 240, 130]],
+    [834, [120, 270, 145]],
+    [1023, [125, 350, 155]],
+  ])(
+    'at %ipx with text twice as large, the name keeps room beside the other columns, and they keep theirs',
+    (width, atLeast) => {
+      columns(width, 32).forEach((px, i) => {
+        expect(px).toBeGreaterThanOrEqual(atLeast[i]);
+      });
       const others = columns(width, 32).reduce((sum, px) => sum + px, 0);
       // The page and its card take up to 98px; two letters are some 40px.
       expect(width - 98 - others).toBeGreaterThan(130);
@@ -1955,6 +1963,14 @@ describe('the hosts table by width', () => {
         'normal',
       );
       expect(last(width, `${TABLE} td.c-st .marks`, 'flex-wrap')).toBe('wrap');
+      // Both may use the cell's own padding first, so at the normal text size
+      // they stay on one line (Potluck's letters are the widest).
+      expect(last(width, `${TABLE} th:nth-child(3)`, 'padding-right')).toBe(
+        'var(--s1)',
+      );
+      expect(last(width, `${TABLE} td.c-st .marks`, 'margin-right')).toBe(
+        'calc(-1*var(--s3))',
+      );
     },
   );
 
