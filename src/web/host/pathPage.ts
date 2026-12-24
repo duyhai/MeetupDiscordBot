@@ -468,7 +468,8 @@ function whoSees(status: PathStatus): SafeHtml | '' {
         </p>
         <p>
           We delete what your host says 12 months after the event. After that we
-          only keep your Meetup number and that this step is done.
+          only keep your Meetup number, and that you co-hosted or that this step
+          is done.
         </p>
       </details>`;
 }

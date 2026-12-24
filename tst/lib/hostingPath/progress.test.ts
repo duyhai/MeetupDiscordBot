@@ -141,35 +141,28 @@ describe('feedbackOf, after feedback was deleted', () => {
   const EVENT_AT = new Date('2026-12-23T03:00:00Z');
   const BEFORE = new Date('2027-12-23T02:00:00Z');
   const AFTER = new Date('2027-12-23T04:00:00Z');
-  const cohosted = (dateTime = EVENT_AT.toISOString(), over = {}) => ({
-    eventId: '900',
-    title: 'Sample noodle night',
-    dateTime,
-    hostIds: ['111', '4242'],
-    ...over,
-  });
-  const setup = (
-    answer: 'yes' | 'absent' | null,
-    hosted = [cohosted()],
-    rows = 1,
-  ) => {
-    const { store } = memoryFeedbackStore(
-      STARTED,
-      rows === 0
-        ? []
-        : [
-            {
-              eventAt: EVENT_AT,
-              answer,
-              closesAt: new Date('2027-01-06T03:00:00Z'),
-            },
-          ],
-    );
-    const read = vi.fn(async (_id: string) => hosted);
+  const setup = (answer: 'yes' | 'absent' | null) => {
+    const { store } = memoryFeedbackStore(STARTED, [
+      {
+        eventAt: EVENT_AT,
+        answer,
+        closesAt: new Date('2027-01-06T03:00:00Z'),
+      },
+    ]);
     return {
       store,
-      read,
-      of: (now: Date) => feedbackOf(store, read, '111', now),
+      of: (now: Date) => feedbackOf(store, '111', now),
+      askAgain: () =>
+        store.add([
+          {
+            eventId: '901',
+            eventTitle: 'Sample hike',
+            eventAt: AFTER,
+            aboutId: '111',
+            askedId: '5151',
+            closesAt: new Date(AFTER.getTime() + 86_400_000),
+          },
+        ]),
     };
   };
 
@@ -182,7 +175,7 @@ describe('feedbackOf, after feedback was deleted', () => {
     async (_what, answer, step) => {
       const t = setup(answer);
       expect(await t.of(BEFORE)).toEqual({ step });
-      expect(await t.store.purge(AFTER)).toBe(1);
+      expect(await t.store.purge(AFTER, async (ids) => ids)).toBe(1);
       expect(await t.of(AFTER)).toEqual({ step });
       expect(
         canRequestOwnEvent({ attended: 3, quizPassed: true, feedback: step }),
@@ -190,57 +183,37 @@ describe('feedbackOf, after feedback was deleted', () => {
     },
   );
 
-  it('stays done with a new question open, and without the hosting record', async () => {
-    const t = setup('yes', []);
-    await t.store.purge(AFTER);
+  it('stays done with a new question open', async () => {
+    const t = setup('yes');
+    await t.store.purge(AFTER, async (ids) => ids);
+    await t.askAgain();
     expect(await t.of(AFTER)).toEqual({ step: 'done' });
-    await t.store.add([
-      {
-        eventId: '901',
-        eventTitle: 'Sample hike',
-        eventAt: AFTER,
-        aboutId: '111',
-        askedId: '5151',
-        closesAt: new Date(AFTER.getTime() + 86_400_000),
-      },
-    ]);
-    expect(await t.of(AFTER)).toEqual({ step: 'done' });
-    expect(t.read).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['hosted alone', cohosted(undefined, { hostIds: ['111'] })],
-    ['a cancelled event', cohosted(undefined, { title: 'CANCELLED: Dinner' })],
-    [
-      'an event whose feedback would still be here',
-      cohosted('2027-06-01T03:00:00.000Z'),
-    ],
-    [
-      'an event from before anyone was asked',
-      cohosted('2026-12-12T03:00:00.000Z'),
-    ],
-  ])('nobody was asked about %s', async (_what, hosted) => {
-    const t = setup(null, [hosted], 0);
+  it('never reads as answered when only the co-hosting was kept', async () => {
+    const t = setup(null);
+    await t.store.purge(AFTER, async (ids) => ids);
+    await t.askAgain();
+    // The new question is the step now, as it is for anyone asked about.
+    expect(await t.of(AFTER)).toEqual({
+      step: 'waiting',
+      eventTitle: 'Sample hike',
+    });
+  });
+
+  it('is none for someone who turned out not to have co-hosted', async () => {
+    const t = setup(null);
+    await t.store.purge(AFTER, async () => []);
     expect(await t.of(AFTER)).toEqual({ step: 'none' });
   });
 
-  it('counts an event up to 7 days before the start: leadership could ask about it', async () => {
-    const t = setup(null, [cohosted('2026-12-13T00:00:00.000Z')], 0);
-    expect(await t.of(AFTER)).toEqual({ step: 'passed' });
-  });
-
-  it('does not read the hosting record while nothing can have been deleted', async () => {
-    const t = setup(null, [cohosted()], 0);
-    expect(await t.of(new Date('2027-12-12T00:00:00Z'))).toEqual({
-      step: 'none',
-    });
-    expect(t.read).not.toHaveBeenCalled();
-  });
-
-  it('rejects when the hosting record cannot be read: never "nobody was asked"', async () => {
-    const t = setup(null, [], 0);
-    t.read.mockRejectedValue(new Error('the event snapshot is not ready'));
-    await expect(t.of(AFTER)).rejects.toThrow('not ready');
+  it('rejects when what was kept cannot be read: never "nobody was asked"', async () => {
+    const t = setup(null);
+    t.store.stepsKept = async () => {
+      throw new Error('db down');
+    };
+    await t.store.purge(AFTER, async (ids) => ids);
+    await expect(t.of(AFTER)).rejects.toThrow('db down');
   });
 });
 
