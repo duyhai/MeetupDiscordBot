@@ -58,7 +58,7 @@ import {
 import { discordUserLink, memberHistoryLink, memberLink } from '../links.js';
 import { dashboardPage, load, notFound } from '../pageKit.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
-import { confirmModal } from '../ui/index.js';
+import { collapsible, confirmModal } from '../ui/index.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
 import {
   ASK_AGAIN_OPEN_DAYS,
@@ -222,7 +222,7 @@ function checklistRecord(ticked: ChecklistKey[] | undefined): SafeHtml | '' {
 export const whenLabel = (startLocal: string) =>
   dayjs(startLocal).format('ddd, MMM D, YYYY [at] h:mm A');
 
-/** Each status as the queue names it, on the badge and the filter chip. */
+/** Each status as the queue names it, on the badge and in the drop-down. */
 export const STATUS_LABELS: Record<EventRequestStatus, string> = {
   pending: 'Waiting',
   publishing: 'Publishing',
@@ -231,15 +231,32 @@ export const STATUS_LABELS: Record<EventRequestStatus, string> = {
   denied: 'Denied',
 };
 
+/** One picture per status, the same in the drop-down, the headings and the cards. */
+const STATUS_EMOJI: Record<EventRequestStatus, string> = {
+  pending: '⏳',
+  publishing: '📤',
+  published: '✅',
+  failed: '⚠️',
+  denied: '🚫',
+};
+const ALL_EMOJI = '📋';
+
+/** "⏳ Waiting": the word is what a screen reader says, the emoji is only for the eye. */
+function statusName(status: EventRequestStatus): SafeHtml {
+  return html`<span aria-hidden="true">${STATUS_EMOJI[status]}</span>
+    ${STATUS_LABELS[status]}`;
+}
+
 /** Denied is attention-coloured like Waiting and Failed: it should stand out. */
 function statusBadge(r: EventRequest): SafeHtml {
+  const name = statusName(r.status);
   switch (r.status) {
     case 'publishing':
-      return html`<span class="badge info">${STATUS_LABELS.publishing}</span>`;
+      return html`<span class="badge info">${name}</span>`;
     case 'published':
-      return html`<span class="badge ok">${STATUS_LABELS.published}</span>`;
+      return html`<span class="badge ok">${name}</span>`;
     default:
-      return html`<span class="badge attn">${STATUS_LABELS[r.status]}</span>`;
+      return html`<span class="badge attn">${name}</span>`;
   }
 }
 
@@ -251,28 +268,82 @@ export function statusFilter(value: unknown): EventRequestStatus | undefined {
     : undefined;
 }
 
-function queueLink(status?: EventRequestStatus): string {
-  return status ? `${queuePath()}?status=${status}` : queuePath();
+type StatusCounts = Map<EventRequestStatus, number> | undefined;
+
+/**
+ * One drop-down of every status, each with its count when the store counts,
+ * on a plain GET form: it works with scripts off. All sends an empty status,
+ * which is the default view. An option holds text only, so its emoji is kept
+ * from screen readers by naming the option (aria-label) instead.
+ */
+function filterForm(
+  selected: EventRequestStatus | undefined,
+  counts: StatusCounts,
+): SafeHtml {
+  const option = (
+    status: EventRequestStatus | undefined,
+    emoji: string,
+    label: string,
+  ) => {
+    const text =
+      status && counts ? `${label} (${counts.get(status) ?? 0})` : label;
+    const value = status ?? '';
+    return status === selected
+      ? html`<option value="${value}" aria-label="${text}" selected>
+          ${emoji} ${text}
+        </option>`
+      : html`<option value="${value}" aria-label="${text}">
+          ${emoji} ${text}
+        </option>`;
+  };
+  return html`<form
+    method="get"
+    action="${localUrl(queuePath())}"
+    class="filters pick"
+  >
+    <label
+      >Show
+      <select name="status" autocomplete="off">
+        ${option(undefined, ALL_EMOJI, 'All')}
+        ${EVENT_REQUEST_STATUSES.map((s) =>
+          option(s, STATUS_EMOJI[s], STATUS_LABELS[s]),
+        )}
+      </select></label
+    >
+    <button type="submit" class="ghost">Show</button>
+  </form>`;
 }
 
-/** All · Waiting · … chips, each with its count when the store counts. */
-function filterChips(
+/**
+ * The drop-down hides the counts of what it is not showing: what waits for
+ * a person stays in sight under it. That is the waiting and failed ones, and
+ * a publish that got stuck (not one simply under way). On All the waiting
+ * list is the first thing below, so it is not named.
+ */
+function alsoOpen(
   selected: EventRequestStatus | undefined,
-  counts: Map<EventRequestStatus, number> | undefined,
-): SafeHtml {
-  const chip = (status: EventRequestStatus | undefined, label: string) => {
-    const n = status && counts ? (counts.get(status) ?? 0) : undefined;
-    const text = n === undefined ? label : `${label} (${n})`;
-    return status === selected
-      ? html`<a href="${localUrl(queueLink(status))}" aria-current="page"
-          ><strong>${text}</strong></a
-        >`
-      : html`<a href="${localUrl(queueLink(status))}">${text}</a>`;
-  };
-  return html`<nav class="status-filter" aria-label="Request status">
-    ${chip(undefined, 'All')}
-    ${EVENT_REQUEST_STATUSES.map((s) => chip(s, STATUS_LABELS[s]))}
-  </nav>`;
+  counts: StatusCounts,
+  stuck: number,
+): SafeHtml | '' {
+  const waitingShown = selected === undefined || selected === 'pending';
+  const others: [EventRequestStatus, string, number][] = (
+    [
+      ['pending', '', waitingShown ? 0 : (counts?.get('pending') ?? 0)],
+      ['failed', '', selected === 'failed' ? 0 : (counts?.get('failed') ?? 0)],
+      ['publishing', ', stuck', selected === 'publishing' ? 0 : stuck],
+    ] satisfies [EventRequestStatus, string, number][]
+  ).filter(([, , count]) => count > 0);
+  return others.length === 0
+    ? ''
+    : html`<p class="also-open">
+        Needs a look:
+        ${others.map(
+          ([s, more, count]) =>
+            html`<a href="${localUrl(`${queuePath()}?status=${s}`)}"
+              >${statusName(s)}${more} (${count})</a
+            > `,
+        )}
+      </p>`;
 }
 
 function tierBadge(r: EventRequest): SafeHtml {
@@ -280,6 +351,11 @@ function tierBadge(r: EventRequest): SafeHtml {
     ? html`<span class="badge ok">Community Host</span>`
     : html`<span class="badge neutral">Guest Host</span>`;
 }
+
+/** Still "publishing" long after it began: it was cut off, and waits for Retry. */
+const isStuck = (r: EventRequest, now: Date): boolean =>
+  r.status === 'publishing' &&
+  now.getTime() - r.updatedAt.getTime() >= STUCK_PUBLISHING_MS;
 
 /** The leader's buttons for one card; none for a Moderator. */
 function cardActions(
@@ -340,10 +416,7 @@ function cardActions(
       ${denyForm}
     </div>`;
   }
-  const stuck =
-    r.status === 'publishing' &&
-    now.getTime() - r.updatedAt.getTime() >= STUCK_PUBLISHING_MS;
-  if (r.status === 'failed' || stuck) {
+  if (r.status === 'failed' || isStuck(r, now)) {
     // Deny asks Meetup first (an event may exist that was never recorded);
     // a request with its event recorded is finished by Retry or by hand.
     const retryForm = canRetry(r, now)
@@ -606,15 +679,15 @@ export function requestCard(
 function filteredHeading(view: {
   status: EventRequestStatus;
   listed: EventRequest[];
-  counts: Map<EventRequestStatus, number> | undefined;
-}): string {
+  counts: StatusCounts;
+}): SafeHtml {
   const listed = view.listed.length;
   const total = view.counts?.get(view.status);
   const count =
     total === undefined || total <= listed
       ? String(listed)
       : `showing ${listed} of ${total}`;
-  return `${STATUS_LABELS[view.status]} (${count})`;
+  return html`${statusName(view.status)} (${count})`;
 }
 
 /** The default view (waiting, needing attention, recently decided) or one status's list. */
@@ -633,7 +706,9 @@ type QueueView = {
   feedback: Map<string, FeedbackAsk[]> | 'unavailable' | undefined;
   /** The requests that are the viewer's own, by their Meetup id; absent: not looked up. */
   own?: Set<string>;
-  counts: Map<EventRequestStatus, number> | undefined;
+  counts: StatusCounts;
+  /** Publishes that got stuck; none when they could not be read. */
+  stuck: EventRequest[];
 } & (
   | {
       kind: 'default';
@@ -654,6 +729,7 @@ function queueBody(
 ): SafeHtml {
   const mine = view.own ?? new Set<string>();
   const leader = leadership === 'leader';
+  const shown = view.kind === 'one' ? view.status : undefined;
   const card = (r: EventRequest) =>
     requestCard(r, leader, csrf, now, {
       checklist: view.checklists.get(r.id),
@@ -670,7 +746,7 @@ function queueBody(
     });
   const lists =
     view.kind === 'default'
-      ? html`<h2>Waiting (${view.pending.length})</h2>
+      ? html`<h2>${statusName('pending')} (${view.pending.length})</h2>
           ${
             view.pending.length === 0
               ? html`<p class="muted">No requests are waiting.</p>`
@@ -698,11 +774,8 @@ function queueBody(
           }`;
   return html`<div class="card">
       <h1>Host requests</h1>
-      <p>
-        Events hosts asked for on the host dashboard. Approving publishes the
-        event on Meetup with the organizer login, titled "[Guest Host] …".
-        Community Hosts publish their own; theirs appear here only if publishing
-        failed.
+      <p class="muted">
+        Events hosts asked for. Approving publishes the event on Meetup.
       </p>
       ${
         leader
@@ -711,8 +784,19 @@ function queueBody(
               Only the 1.5 Leadership Team can approve or deny.
             </p>`
       }
-      ${notice}
-      ${filterChips(view.kind === 'one' ? view.status : undefined, view.counts)}
+      ${notice} ${filterForm(shown, view.counts)}
+      ${alsoOpen(shown, view.counts, view.stuck.length)}
+      <div class="how-it-works">
+        ${collapsible({
+          summary: 'How this works',
+          body: html`<p>
+            Hosts ask for these events on the host dashboard. Approving
+            publishes the event on Meetup with the organizer login, titled
+            "[Guest Host] …". Community Hosts publish their own; theirs appear
+            here only if publishing failed.
+          </p>`,
+        })}
+      </div>
     </div>
     ${lists}`;
 }
@@ -771,12 +855,10 @@ export function registerHostRequestRoutes(
       'host requests',
       async (): Promise<QueueView> => {
         const store = await deps.eventRequests();
-        // The chip counts are decoration: a failure shows the chips bare. The
+        // The drop-down's counts are decoration: a failure leaves them out. The
         // promise never rejects, since the list queries run before it is
         // awaited and a rejection meanwhile would otherwise be unhandled.
-        const countsOf = async (): Promise<
-          Map<EventRequestStatus, number> | undefined
-        > => {
+        const countsOf = async (): Promise<StatusCounts> => {
           if (!store.countByStatus) {
             return undefined;
           }
@@ -790,6 +872,23 @@ export function registerHostRequestRoutes(
           }
         };
         const counting = countsOf();
+        // Another status is shown: a stuck publish is only named, so a failure
+        // leaves the mention out, like the counts.
+        const stuckOf = async (): Promise<EventRequest[]> => {
+          if (status === undefined || status === 'publishing') {
+            return [];
+          }
+          try {
+            const rows = await store.listByStatus(['publishing']);
+            return rows.filter((r) => isStuck(r, deps.now()));
+          } catch (error: unknown) {
+            logger.warn(
+              `Stuck requests read failed: ${error instanceof Error ? error.name : 'Error'}`,
+            );
+            return [];
+          }
+        };
+        const findingStuck = stuckOf();
         // The hosted counts, for the cards a leader acts on (waiting, failed,
         // publishing): bounded and cached in hostedCounts.ts, never rejecting.
         const hostedOf = async (rows: EventRequest[]) => {
@@ -946,6 +1045,7 @@ export function registerHostRequestRoutes(
             ...hosts,
             ...newHosts,
             counts: await counting,
+            stuck: await findingStuck,
           };
         }
         const [pending, attention, decided] = await Promise.all([
@@ -967,6 +1067,7 @@ export function registerHostRequestRoutes(
           ...hosts,
           ...newHosts,
           counts: await counting,
+          stuck: attention.filter((r) => isStuck(r, deps.now())),
         };
       },
     );
@@ -984,6 +1085,7 @@ export function registerHostRequestRoutes(
         resultNotice(req.query.result),
         session.userId,
       ),
+      script: 'hostRequests',
     });
   }) as RequestHandler);
 

@@ -1,5 +1,7 @@
+import { feedbackGoneBefore } from '../../../src/lib/hostingPath/feedbackKept.js';
 import type {
   FeedbackAsk,
+  KeptStep,
   NewAsk,
   PostgresFeedbackRepository,
 } from '../../../src/lib/repositories/postgresFeedbackRepository.js';
@@ -21,13 +23,28 @@ type Store = Pick<
   | 'askAgain'
   | 'progressOf'
   | 'notesFor'
+  | 'welcomeStartedAt'
+  | 'claimWelcome'
+  | 'stepsKept'
+  | 'purge'
 >;
 
 /** The store's rules, in memory. `rows` is live: tests read and seed it. */
 export function memoryFeedbackStore(
   startedAt: Date,
   seed: Partial<FeedbackAsk>[] = [],
-): { store: Store; rows: FeedbackAsk[]; askedAgain: Map<string, Date> } {
+  welcomesStarted?: Date,
+): {
+  store: Store;
+  rows: FeedbackAsk[];
+  askedAgain: Map<string, Date>;
+  welcomeStart: () => Date | undefined;
+} {
+  let welcomeStart = welcomesStarted;
+  const welcomedIds = new Set<string>();
+  const kept = new Map<string, Set<KeptStep>>();
+  const keep = (memberId: string, step: KeptStep) =>
+    kept.set(memberId, (kept.get(memberId) ?? new Set()).add(step));
   const rows: FeedbackAsk[] = [];
   const askedAgain = new Map<string, Date>();
   const open = (a: FeedbackAsk, now: Date) => a.closesAt > now;
@@ -59,6 +76,34 @@ export function memoryFeedbackStore(
   );
   const store: Store = {
     startedAt: async () => startedAt,
+    stepsKept: async (memberId) => [...(kept.get(memberId) ?? [])],
+    purge: async (now, coHosts) => {
+      const cutoff = feedbackGoneBefore(now);
+      const gone = rows.filter((r) => r.eventAt < cutoff);
+      const answered = new Set(
+        rows.filter((r) => r.answer !== null).map((r) => r.aboutId),
+      );
+      const unanswered = gone
+        .map((r) => r.aboutId)
+        .filter((id) => !answered.has(id) && !kept.has(id));
+      const hosted = unanswered.length > 0 ? await coHosts(unanswered) : [];
+      gone
+        .filter((r) => r.answer !== null)
+        .forEach((r) => keep(r.aboutId, 'feedback'));
+      hosted.forEach((id) => keep(id, 'cohost'));
+      const left = rows.filter((r) => !gone.includes(r));
+      rows.splice(0, rows.length, ...left);
+      return gone.length;
+    },
+    welcomeStartedAt: async (now) => {
+      welcomeStart ??= now;
+      return welcomeStart;
+    },
+    claimWelcome: async (memberId) => {
+      const first = !welcomedIds.has(memberId);
+      welcomedIds.add(memberId);
+      return first;
+    },
     add: async (asks) => {
       let added = 0;
       asks.forEach((a) => {
@@ -184,5 +229,5 @@ export function memoryFeedbackStore(
       return 'asked';
     },
   };
-  return { store, rows, askedAgain };
+  return { store, rows, askedAgain, welcomeStart: () => welcomeStart };
 }

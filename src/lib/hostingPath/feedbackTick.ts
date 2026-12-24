@@ -6,6 +6,9 @@
  * is messaged twice. The row on the host's Home is the ask itself: the
  * Discord message is only a pointer to it, and a message that cannot be
  * sent loses nothing.
+ *
+ * The same tick welcomes people the day after their first co-hosted event
+ * (welcomeMessage.ts), once per person, and deletes old feedback once a day.
  */
 import dayjs from 'dayjs';
 import { Client } from 'discord.js';
@@ -15,7 +18,7 @@ import { Logger } from 'tslog';
 import { tz } from '../../util/timezone.js';
 import { KeyValueCache } from '../cache/base.js';
 import { countsAsHosted } from '../helpers/countedEvents.js';
-import { logAlert } from '../helpers/discordLogger.js';
+import { LogEntry, logAlert } from '../helpers/discordLogger.js';
 import type { AnnounceSchedulerOptions } from '../hosts/announceTick.js';
 import { releaseOwnedKey } from '../reports/buildLease.js';
 import type {
@@ -24,6 +27,7 @@ import type {
   PostgresFeedbackRepository,
 } from '../repositories/postgresFeedbackRepository.js';
 import type { HostRecord, HostedWith } from './newHost.js';
+import type { WelcomeEvent } from './welcomeMessage.js';
 
 const logger = new Logger({ name: 'feedbackTick' });
 
@@ -31,6 +35,15 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const FEEDBACK_TICK_MS = 10 * 60 * 1000;
 export const FEEDBACK_LEASE_KEY = 'cohost-feedback-claim';
 export const FEEDBACK_LEASE_TTL_SEC = 5 * 60;
+/** Taken once a day by the tick that deletes old feedback. */
+export const FEEDBACK_PURGE_KEY = 'cohost-feedback-purge';
+export const FEEDBACK_PURGE_EVERY_SEC = 24 * 60 * 60;
+/** How many days in a row the delete has failed, and when staff were told. */
+export const FEEDBACK_PURGE_FAILS_KEY = 'cohost-feedback-purge-fails';
+/** Staff are told when it has failed this many days in a row. */
+export const PURGE_ALERT_AFTER_DAYS = 3;
+/** Once told, they are told again after this many more failed days. */
+export const PURGE_ALERT_REPEAT_DAYS = 7;
 /** An event older than this is not asked about automatically. */
 export const ASK_WITHIN_DAYS = 7;
 export const REMIND_AFTER_DAYS = 3;
@@ -39,7 +52,7 @@ export const CLOSES_AFTER_DAYS = 14;
 export const SEND_HOURS = { from: 10, to: 20 };
 
 /**
- * The most messages one tick sends, asks first, then reminders. The rest
+ * The most messages one tick sends: asks, then reminders, then welcomes. The rest
  * stay unclaimed for the next ticks, so widening the flag cannot send a burst.
  */
 export const MAX_MESSAGES_PER_TICK = 20;
@@ -48,6 +61,21 @@ export type FeedbackNews = 'feedback-asked' | 'feedback-reminder';
 
 const pacificDay = (date: Date | string) =>
   tz(dayjs(date)).format('YYYY-MM-DD');
+
+/**
+ * A counted event with several hosts, from `startedAt` on, at most
+ * ASK_WITHIN_DAYS old, and on a Pacific day before today.
+ */
+function isDue(event: HostedWith, startedAt: Date, now: Date): boolean {
+  const at = new Date(event.dateTime);
+  return (
+    countsAsHosted(event) &&
+    event.hostIds.length > 1 &&
+    at >= startedAt &&
+    now.getTime() - at.getTime() < ASK_WITHIN_DAYS * DAY_MS &&
+    pacificDay(at) < pacificDay(now)
+  );
+}
 
 /**
  * Pure: who to ask about these events. Every other host of a counted event
@@ -62,18 +90,8 @@ export function asksFor(
   startedAt: Date,
   now: Date,
 ): NewAsk[] {
-  const today = pacificDay(now);
   return events
-    .filter((event) => {
-      const at = new Date(event.dateTime);
-      return (
-        countsAsHosted(event) &&
-        event.hostIds.length > 1 &&
-        at >= startedAt &&
-        now.getTime() - at.getTime() < ASK_WITHIN_DAYS * DAY_MS &&
-        pacificDay(at) < today
-      );
-    })
+    .filter((event) => isDue(event, startedAt, now))
     .flatMap((event) => {
       const eventAt = new Date(event.dateTime);
       return event.hostIds
@@ -95,13 +113,51 @@ export function asksFor(
     });
 }
 
+/**
+ * Pure: who to welcome, and for which event. Someone still new (never the
+ * only host) whose first counted event is one of these: a second one, or a
+ * first one hosted alone, is never welcomed. No record: unknown, not new.
+ */
+export function welcomesFor(
+  events: HostedWith[],
+  records: Map<string, HostRecord>,
+  startedAt: Date,
+  now: Date,
+): { memberId: string; event: HostedWith }[] {
+  return events
+    .filter((event) => isDue(event, startedAt, now))
+    .flatMap((event) =>
+      event.hostIds
+        .filter((id) => {
+          const record = records.get(id);
+          return (
+            record?.newHost === true &&
+            !record.hosted.some(
+              (other) =>
+                other.dateTime < event.dateTime ||
+                // Two at the same time: one of them is the first.
+                (other.dateTime === event.dateTime &&
+                  other.eventId < event.eventId),
+            )
+          );
+        })
+        .map((memberId) => ({ memberId, event })),
+    );
+}
+
 export interface FeedbackTickDeps {
   now: () => Date;
   cache: () => Promise<KeyValueCache>;
   store: () => Promise<
     Pick<
       PostgresFeedbackRepository,
-      'startedAt' | 'add' | 'untold' | 'dueReminders' | 'claim'
+      | 'startedAt'
+      | 'add'
+      | 'untold'
+      | 'dueReminders'
+      | 'claim'
+      | 'welcomeStartedAt'
+      | 'claimWelcome'
     >
   >;
   /** Live past events from `since` on, with their hosts. */
@@ -114,48 +170,146 @@ export interface FeedbackTickDeps {
   active: () => Promise<boolean>;
   /** One message to one host about one event: every ask is theirs, for it. */
   tell: (news: FeedbackNews, asks: FeedbackAsk[]) => Promise<void>;
+  /** An active ban or suspension now. Rejects when that cannot be read. */
+  barred: (memberId: string) => Promise<boolean>;
+  /** undefined when their Meetup has no linked Discord. */
+  discordIdFor: (memberId: string) => Promise<string | undefined>;
+  /** One welcome to one person, about their first co-hosted event. */
+  welcome: (
+    discordId: string,
+    event: WelcomeEvent,
+    now: Date,
+  ) => Promise<unknown>;
+  /** A plain post for staff; it pings nobody. true once it is posted. */
+  alert: (entry: LogEntry) => Promise<unknown>;
+  /** Deletes feedback past its 12 months; how many rows. Works with the flag Off. */
+  purge: (now: Date) => Promise<number>;
   newLeaseValue?: () => string;
 }
 
 export interface FeedbackTickResult {
-  /** Messages asking, and reminding, that this tick sent or tried to. */
+  /** Messages asking, reminding and welcoming that this tick sent or tried to. */
   asked: number;
   reminded: number;
+  welcomed: number;
   skipped: boolean;
 }
 
-/** Writes the asks that are due. Nothing is written when anything cannot be read. */
-async function addAsks(
-  deps: FeedbackTickDeps,
-  store: Awaited<ReturnType<FeedbackTickDeps['store']>>,
-  now: Date,
-): Promise<void> {
-  const startedAt = await store.startedAt();
-  const since = new Date(
-    Math.max(startedAt.getTime(), now.getTime() - ASK_WITHIN_DAYS * DAY_MS),
-  );
+interface Recent {
+  /** Past events of the last ASK_WITHIN_DAYS with several hosts. */
+  events: HostedWith[];
+  /** Of everyone who hosted one of them. */
+  records: Map<string, HostRecord>;
+}
+
+async function readRecent(deps: FeedbackTickDeps, now: Date): Promise<Recent> {
+  const since = new Date(now.getTime() - ASK_WITHIN_DAYS * DAY_MS);
   const events = (await deps.recentEvents(since)).filter(
     (event) => event.hostIds.length > 1,
   );
-  if (events.length === 0) {
-    return;
-  }
-  const records = await deps.records([
-    ...new Set(events.flatMap((event) => event.hostIds)),
-  ]);
-  const asks = asksFor(events, records, startedAt, now);
-  const askedIds = [...new Set(asks.map((ask) => ask.askedId))];
-  const included = new Set(
-    (
-      await Promise.all(
-        askedIds.map(async (id) => {
-          const included = await deps.included(id);
-          return included ? id : '';
-        }),
-      )
-    ).filter((id) => id !== ''),
+  const ids = [...new Set(events.flatMap((event) => event.hostIds))];
+  return {
+    events,
+    records:
+      ids.length === 0
+        ? new Map<string, HostRecord>()
+        : await deps.records(ids),
+  };
+}
+
+/** The ones of these members the flag includes. */
+async function includedOf(
+  deps: FeedbackTickDeps,
+  memberIds: string[],
+): Promise<Set<string>> {
+  const ids = [...new Set(memberIds)];
+  const answers = await Promise.all(ids.map((id) => deps.included(id)));
+  return new Set(ids.filter((_id, i) => answers[i]));
+}
+
+/** Writes the asks that are due. */
+async function addAsks(
+  deps: FeedbackTickDeps,
+  store: Awaited<ReturnType<FeedbackTickDeps['store']>>,
+  { events, records }: Recent,
+  now: Date,
+): Promise<void> {
+  const asks = asksFor(events, records, await store.startedAt(), now);
+  const included = await includedOf(
+    deps,
+    asks.map((ask) => ask.askedId),
   );
   await store.add(asks.filter((ask) => included.has(ask.askedId)));
+}
+
+/**
+ * One person's welcome; true when it was sent or tried. Claimed only once
+ * nothing else stands in the way: someone barred, or with no linked
+ * Discord, keeps their one welcome for as long as their event is recent.
+ */
+async function welcomeOne(
+  deps: FeedbackTickDeps,
+  store: Awaited<ReturnType<FeedbackTickDeps['store']>>,
+  memberId: string,
+  event: HostedWith,
+  now: Date,
+): Promise<boolean> {
+  let claimed = false;
+  try {
+    if (await deps.barred(memberId)) {
+      return false;
+    }
+    const discordId = await deps.discordIdFor(memberId);
+    if (discordId === undefined) {
+      return false;
+    }
+    claimed = await store.claimWelcome(memberId, now);
+    if (claimed) {
+      await deps.welcome(discordId, event, now);
+    }
+  } catch (error: unknown) {
+    // Only the name: a message may carry an id.
+    logger.warn(
+      `Welcome not sent: ${error instanceof Error ? error.name : 'Error'}`,
+    );
+  }
+  return claimed;
+}
+
+/**
+ * Welcomes whoever is due. `recent` is undefined when it could not be read;
+ * the start is still recorded, so events after it count.
+ */
+async function welcomeAll(
+  deps: FeedbackTickDeps,
+  store: Awaited<ReturnType<FeedbackTickDeps['store']>>,
+  recent: Recent | undefined,
+  now: Date,
+  budget: number,
+): Promise<number> {
+  const startedAt = await store.welcomeStartedAt(now);
+  if (!recent) {
+    return 0;
+  }
+  const due = welcomesFor(recent.events, recent.records, startedAt, now);
+  const included = await includedOf(
+    deps,
+    due.map(({ memberId }) => memberId),
+  );
+  let sent = 0;
+  for (const { memberId, event } of due) {
+    if (sent >= budget) {
+      break;
+    }
+    if (
+      included.has(memberId) &&
+      // eslint-disable-next-line no-await-in-loop -- one by one, up to the budget
+      (await welcomeOne(deps, store, memberId, event, now))
+    ) {
+      sent += 1;
+    }
+  }
+  return sent;
 }
 
 /**
@@ -203,10 +357,94 @@ async function tellAll(
   return sent;
 }
 
+/** Only the name: a message may carry an id. */
+function nameOf(error: unknown): string {
+  return error instanceof Error ? error.name : 'Error';
+}
+
 /**
- * One tick. Nothing with the flag Off, or outside SEND_HOURS. A snapshot
- * that cannot be read stops new asks only: the stored ones are still told
- * and reminded.
+ * Counts a day the delete failed, and tells staff from the third in a row
+ * on: deleting is a promise about privacy, so it must not fail unseen. An
+ * alert that was not posted is tried again the next failed day; a posted one
+ * is repeated every PURGE_ALERT_REPEAT_DAYS until a day works.
+ */
+async function countFailedPurge(
+  deps: FeedbackTickDeps,
+  cache: KeyValueCache,
+): Promise<void> {
+  // "days:alertedOn": the failed days in a row, and the one staff were last
+  // told on (0 for not yet). Outlives the next day's try.
+  const [failed = 0, alertedOn = 0] = (
+    (await cache.get(FEEDBACK_PURGE_FAILS_KEY)) ?? '0:0'
+  )
+    .split(':')
+    .map(Number);
+  const days = failed + 1;
+  const save = async (toldOn: number) =>
+    cache.set(
+      FEEDBACK_PURGE_FAILS_KEY,
+      `${days}:${toldOn}`,
+      3 * FEEDBACK_PURGE_EVERY_SEC,
+    );
+  await save(alertedOn);
+  const due =
+    alertedOn === 0
+      ? days >= PURGE_ALERT_AFTER_DAYS
+      : days >= alertedOn + PURGE_ALERT_REPEAT_DAYS;
+  if (!due) {
+    return;
+  }
+  const posted = await deps.alert({
+    title: 'Old co-host feedback is not being deleted',
+    description:
+      `Feedback should be deleted 12 months after its event. That has failed ${days} days in a row. ` +
+      'It tries again every day. Details are in the process log.',
+  });
+  if (posted === true) {
+    await save(days);
+  } else {
+    logger.error('Old feedback alert not posted: refused');
+  }
+}
+
+/**
+ * Deletes old feedback, once in FEEDBACK_PURGE_EVERY_SEC. Never throws. The
+ * day is taken first, so a failed delete is tried again the next day: it
+ * goes by age alone, so the next one catches up.
+ */
+async function purgeOnceADay(
+  deps: FeedbackTickDeps,
+  cache: KeyValueCache,
+): Promise<void> {
+  try {
+    if (
+      !(await cache.exclusive_set(
+        FEEDBACK_PURGE_KEY,
+        '1',
+        FEEDBACK_PURGE_EVERY_SEC,
+      ))
+    ) {
+      return;
+    }
+    const gone = await deps.purge(deps.now());
+    logger.info(`Old feedback deleted: ${gone} rows`);
+  } catch (error: unknown) {
+    logger.error(`Old feedback not deleted: ${nameOf(error)}`);
+    await countFailedPurge(deps, cache).catch((failed: unknown) => {
+      logger.error(`Old feedback alert not posted: ${nameOf(failed)}`);
+    });
+    return;
+  }
+  await cache.remove(FEEDBACK_PURGE_FAILS_KEY).catch((error: unknown) => {
+    logger.warn(`Old feedback fail count not cleared: ${nameOf(error)}`);
+  });
+}
+
+/**
+ * One tick. No messages with the flag Off, or outside SEND_HOURS. A snapshot
+ * that cannot be read stops new asks and welcomes only: the stored asks are
+ * still told and reminded. Old feedback is deleted last, once a day, whatever the hour
+ * and the flag: turning the feature off must not keep old answers.
  */
 export async function runFeedbackTick(
   deps: FeedbackTickDeps,
@@ -220,7 +458,7 @@ export async function runFeedbackTick(
       FEEDBACK_LEASE_TTL_SEC,
     ))
   ) {
-    return { asked: 0, reminded: 0, skipped: true };
+    return { asked: 0, reminded: 0, welcomed: 0, skipped: true };
   }
   try {
     const now = deps.now();
@@ -230,11 +468,13 @@ export async function runFeedbackTick(
       hour >= SEND_HOURS.to ||
       !(await deps.active())
     ) {
-      return { asked: 0, reminded: 0, skipped: false };
+      return { asked: 0, reminded: 0, welcomed: 0, skipped: false };
     }
     const store = await deps.store();
+    let recent: Recent | undefined;
     try {
-      await addAsks(deps, store, now);
+      recent = await readRecent(deps, now);
+      await addAsks(deps, store, recent, now);
     } catch (error: unknown) {
       logger.warn(
         `Feedback asks not written: ${error instanceof Error ? error.name : 'Error'}`,
@@ -259,8 +499,23 @@ export async function runFeedbackTick(
       now,
       MAX_MESSAGES_PER_TICK - asked,
     );
-    return { asked, reminded, skipped: false };
+    let welcomed = 0;
+    try {
+      welcomed = await welcomeAll(
+        deps,
+        store,
+        recent,
+        now,
+        MAX_MESSAGES_PER_TICK - asked - reminded,
+      );
+    } catch (error: unknown) {
+      logger.warn(
+        `Welcomes not sent: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+    }
+    return { asked, reminded, welcomed, skipped: false };
   } finally {
+    await purgeOnceADay(deps, cache);
     await releaseOwnedKey(cache, FEEDBACK_LEASE_KEY, lease).catch(
       (error: unknown) => {
         logger.warn(

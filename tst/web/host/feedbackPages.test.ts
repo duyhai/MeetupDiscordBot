@@ -425,6 +425,20 @@ describe('the form', () => {
     expect(sent.status).toBe(404);
   });
 
+  it('gives the normal 404 for an ask that was deleted after 12 months', async () => {
+    const { get, post, rows } = await setup();
+    expect((await get(`${FORM}?ask=1`)).status).toBe(200);
+    rows.splice(0);
+    const [gone, unknown] = await Promise.all([
+      get(`${FORM}?ask=1`),
+      get(`${FORM}?ask=77`),
+    ]);
+    const body = (text: string) => text.replace(/nonce="[^"]+"/g, '');
+    expect(gone.status).toBe(404);
+    expect(body(gone.text)).toBe(body(unknown.text));
+    expect((await post({ ask: '1', answer: 'yes' })).status).toBe(404);
+  });
+
   it('is a 404 with the flag Off, and saves nothing', async () => {
     const { get, post, rows } = await setup({
       deps: { active: async () => false },

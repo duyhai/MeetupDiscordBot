@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { productionFeatures } from '../../../src/lib/features/service.js';
 import { PostgresFeedbackRepository } from '../../../src/lib/repositories/postgresFeedbackRepository.js';
 import { PostgresLeaderboardRepository } from '../../../src/lib/repositories/postgresLeaderboardRepository.js';
+import { PostgresSnapshotRepository } from '../../../src/lib/repositories/postgresSnapshotRepository.js';
 import * as memberRepository from '../../../src/util/memberRepository.js';
 import {
   cohostPageDeps,
@@ -92,6 +93,7 @@ describe('pathPageDeps (feedback step and notes)', () => {
     vi.spyOn(PostgresFeedbackRepository, 'instance').mockResolvedValue({
       progressOf,
       notesFor,
+      stepsKept: async () => [],
     } as unknown as PostgresFeedbackRepository);
     const names = vi.spyOn(PostgresLeaderboardRepository, 'instance');
     names.mockResolvedValue({
@@ -117,6 +119,18 @@ describe('pathPageDeps (feedback step and notes)', () => {
     // Names that cannot be read leave "your host"; the note still shows.
     names.mockRejectedValue(new Error('db down'));
     expect(await deps().notes('4242')).toEqual([{ ...note, from: undefined }]);
+  });
+
+  it('reads what was kept about the same person, and never the event snapshot', async () => {
+    const stepsKept = vi.fn(async () => ['cohost']);
+    vi.spyOn(PostgresFeedbackRepository, 'instance').mockResolvedValue({
+      progressOf: async () => [],
+      stepsKept,
+    } as unknown as PostgresFeedbackRepository);
+    const snapshot = vi.spyOn(PostgresSnapshotRepository, 'instance');
+    expect(await deps().feedback('4242')).toEqual({ step: 'passed' });
+    expect(stepsKept.mock.calls).toEqual([['4242']]);
+    expect(snapshot).not.toHaveBeenCalled();
   });
 
   it('rejects when the store does, so the page can say it is unavailable', async () => {

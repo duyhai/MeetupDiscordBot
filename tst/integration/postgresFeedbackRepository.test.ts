@@ -2,11 +2,23 @@ import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import {
+  coHostsAmong,
+  feedbackGoneBefore,
+} from '../../src/lib/hostingPath/feedbackKept.js';
+import {
+  DASHBOARD_LOCK_CLASS,
+  SCHEMA_LOCK_KEY,
+  ensureDashboardSchema,
+} from '../../src/lib/repositories/dashboardPool.js';
+import {
   COMFORTS,
+  FEEDBACK_KEPT_MONTHS,
   NewAsk,
   PostgresFeedbackRepository,
   ensureFeedbackSchema,
 } from '../../src/lib/repositories/postgresFeedbackRepository.js';
+import { feedbackOf } from '../../src/lib/hostingPath/progress.js';
+import { PostgresSnapshotRepository } from '../../src/lib/repositories/postgresSnapshotRepository.js';
 import { useIsolatedSchema } from './isolatedSchema.js';
 
 // Requires DATABASE_URL against a throwaway Postgres; skipped otherwise.
@@ -43,7 +55,9 @@ const ask = (over: Partial<NewAsk> = {}): NewAsk => ({
     });
 
     beforeEach(async () => {
-      await pool.query('TRUNCATE cohost_feedback RESTART IDENTITY');
+      await pool.query(
+        'TRUNCATE cohost_feedback, cohost_steps_done RESTART IDENTITY',
+      );
       repo = new PostgresFeedbackRepository(pool);
     });
 
@@ -57,6 +71,24 @@ const ask = (over: Partial<NewAsk> = {}): NewAsk => ({
       await ensureFeedbackSchema(pool);
       expect(await repo.startedAt()).toEqual(first);
       expect(Date.now() - first.getTime()).toBeLessThan(60 * 60 * 1000);
+    });
+
+    it('makes its tables only while it holds the schema lock', async () => {
+      const holder = await pool.connect();
+      try {
+        await holder.query('BEGIN');
+        await holder.query('SELECT pg_advisory_xact_lock($1, $2)', [
+          DASHBOARD_LOCK_CLASS,
+          SCHEMA_LOCK_KEY,
+        ]);
+        await expect(
+          ensureFeedbackSchema(pool, { lockTimeoutMs: 100 }),
+        ).rejects.toThrow('lock timeout');
+      } finally {
+        await holder.query('ROLLBACK');
+        holder.release();
+      }
+      await ensureFeedbackSchema(pool);
     });
 
     it('adds the asked-again count to a table made before it had one', async () => {
@@ -398,6 +430,421 @@ const ask = (over: Partial<NewAsk> = {}): NewAsk => ({
       ]);
       expect(await repo.about([])).toEqual([]);
       expect(await repo.get('not-a-number')).toBeUndefined();
+    });
+
+    describe('welcomes', () => {
+      beforeEach(async () => {
+        await pool.query('TRUNCATE cohost_welcomes, cohost_welcome_start');
+      });
+
+      it('gives a claim once per person, ever, and to one of two callers', async () => {
+        const both = await Promise.all([
+          repo.claimWelcome('111', NOW),
+          repo.claimWelcome('111', NOW),
+        ]);
+        expect(both.sort()).toEqual([false, true]);
+        expect(await repo.claimWelcome('111', days(400))).toBe(false);
+        expect(await repo.claimWelcome('222', NOW)).toBe(true);
+        // Still taken after a restart, and after old feedback is deleted.
+        await ensureFeedbackSchema(pool);
+        await repo.purge(days(800), async () => []);
+        expect(
+          await new PostgresFeedbackRepository(pool).claimWelcome('111', NOW),
+        ).toBe(false);
+        await expect(repo.claimWelcome('not-an-id', NOW)).rejects.toThrow();
+      });
+
+      it('starts the first time it is asked, and never moves', async () => {
+        // Making the tables does not start it.
+        await ensureFeedbackSchema(pool);
+        const { rows } = await pool.query('SELECT 1 FROM cohost_welcome_start');
+        expect(rows).toEqual([]);
+        expect(await repo.welcomeStartedAt(NOW)).toEqual(NOW);
+        expect(await repo.welcomeStartedAt(days(3))).toEqual(NOW);
+        await ensureFeedbackSchema(pool);
+        expect(await repo.welcomeStartedAt(days(4))).toEqual(NOW);
+      });
+
+      it('adds its tables to a database that has only the feedback ones', async () => {
+        await pool.query('DROP TABLE cohost_welcomes, cohost_welcome_start');
+        await repo.add([ask()]);
+        await ensureFeedbackSchema(pool);
+        expect(await repo.claimWelcome('111', NOW)).toBe(true);
+        expect(await only()).toMatchObject({ askedId: '5151' });
+      });
+    });
+
+    describe('purge', () => {
+      const OLD = new Date('2025-12-01T03:00:00Z');
+      const nobody = async () => [];
+      const kept = async () =>
+        (
+          await pool.query<Record<string, unknown>>(
+            'SELECT * FROM cohost_steps_done ORDER BY member_id, step',
+          )
+        ).rows;
+      const left = async () => {
+        const { rows } = await pool.query<{ meetup_event_id: string }>(
+          'SELECT meetup_event_id FROM cohost_feedback ORDER BY meetup_event_id',
+        );
+        return rows.map((r) => r.meetup_event_id);
+      };
+      /** Rows for events at these moments, then the ids left after a purge. */
+      const keptOf = async (now: string, events: Record<string, string>) => {
+        await repo.add(
+          Object.entries(events).map(([eventId, eventAt]) =>
+            ask({ eventId, eventAt: new Date(eventAt) }),
+          ),
+        );
+        await repo.purge(new Date(now), nobody);
+        return left();
+      };
+
+      it('keeps a row for exactly 12 months, and deletes it a minute later', async () => {
+        expect(FEEDBACK_KEPT_MONTHS).toBe(12);
+        await repo.add([
+          ask({ eventId: '1', eventAt: new Date('2025-12-23T20:00:00Z') }),
+          ask({ eventId: '2', eventAt: new Date('2025-12-23T19:59:00Z') }),
+          ask({ eventId: '3' }),
+        ]);
+        expect(await repo.purge(NOW, nobody)).toBe(1);
+        expect(await left()).toEqual(['1', '3']);
+        expect(await repo.purge(NOW, nobody)).toBe(0);
+        expect(await repo.purge(new Date(NOW.getTime() + 60_000), nobody)).toBe(
+          1,
+        );
+        expect(await left()).toEqual(['3']);
+      });
+
+      it('deletes the whole row, answered or not, open or closed', async () => {
+        const old = { eventAt: new Date('2025-12-01T03:00:00Z') };
+        await repo.add([
+          ask({ ...old, eventId: '1' }),
+          ask({ ...old, eventId: '2', closesAt: days(-300) }),
+          ask({ ...old, eventId: '3', closesAt: days(5) }),
+          ask({ eventId: '4', aboutId: '222' }),
+        ]);
+        const answered = (await repo.about(['111'])).find(
+          (a) => a.eventId === '1',
+        );
+        await repo.answer(
+          answered.id,
+          '5151',
+          1,
+          {
+            answer: 'yes',
+            privateNote: 'PRIVATE words',
+            sharedNote: 'Thanks!',
+          },
+          NOW,
+        );
+        expect(await repo.purge(NOW, nobody)).toBe(3);
+        expect(await repo.get(answered.id)).toBeUndefined();
+        expect(await repo.notesFor('111')).toEqual([]);
+        expect(await left()).toEqual(['4']);
+      });
+
+      // Past dates only: the database's own clock caps the cutoff.
+      it('keeps feedback about a 29 February event until 1 March', async () => {
+        // 7 PM Pacific on 2024-02-29. The next year has no such day.
+        const event = { leap: '2024-03-01T03:00:00Z' };
+        expect(await keptOf('2025-03-01T07:59:00Z', event)).toEqual(['leap']);
+        expect(await keptOf('2025-03-01T08:01:00Z', event)).toEqual([]);
+      });
+
+      it('on 29 February goes back to 28 February of the year before', async () => {
+        // Noon Pacific on both days.
+        expect(
+          await keptOf('2024-02-29T20:00:00Z', {
+            before: '2023-02-28T19:59:00Z',
+            same: '2023-02-28T20:00:00Z',
+          }),
+        ).toEqual(['same']);
+      });
+
+      it('goes by the Pacific clock when daylight saving differs a year apart', async () => {
+        // Noon on 2024-03-11 is daylight time; noon on 2023-03-11 was not.
+        expect(
+          await keptOf('2024-03-11T19:00:00Z', {
+            '1159': '2023-03-11T19:59:00Z',
+            '1200': '2023-03-11T20:00:00Z',
+          }),
+        ).toEqual(['1200']);
+        await pool.query('TRUNCATE cohost_feedback');
+        // Noon on 2023-11-05 is standard time; noon on 2022-11-05 was not.
+        expect(
+          await keptOf('2023-11-05T20:00:00Z', {
+            '1159': '2022-11-05T18:59:00Z',
+            '1200': '2022-11-05T19:00:00Z',
+          }),
+        ).toEqual(['1200']);
+      });
+
+      it('goes back to the same moment as the pages do', async () => {
+        for (const now of [
+          '2025-03-01T07:59:00Z',
+          '2024-02-29T20:00:00Z',
+          '2024-03-11T19:00:00Z',
+          '2023-11-05T20:00:00Z',
+          '2025-07-04T06:30:00Z',
+        ]) {
+          const cutoff = feedbackGoneBefore(new Date(now)).getTime();
+          // eslint-disable-next-line no-await-in-loop -- one date at a time
+          const kept = await keptOf(now, {
+            earlier: new Date(cutoff - 1).toISOString(),
+            same: new Date(cutoff).toISOString(),
+          });
+          expect(kept, now).toEqual(['same']);
+          // eslint-disable-next-line no-await-in-loop -- one date at a time
+          await pool.query('TRUNCATE cohost_feedback');
+        }
+      });
+
+      it("never deletes early for a fast server clock: the database's own time is the limit", async () => {
+        const eventAt = new Date(Date.now() - 300 * DAY);
+        await repo.add([ask({ eventAt })]);
+        expect(await repo.purge(new Date(Date.now() + 200 * DAY), nobody)).toBe(
+          0,
+        );
+        expect(await left()).toEqual(['900']);
+      });
+
+      it('keeps only the member and the step, answered about or not', async () => {
+        const old = { eventAt: new Date('2025-12-01T03:00:00Z') };
+        await repo.add([
+          ask({ ...old, eventId: '1', aboutId: '111' }),
+          ask({ ...old, eventId: '1', aboutId: '111', askedId: '6161' }),
+          ask({ ...old, eventId: '2', aboutId: '222' }),
+        ]);
+        const answers = await repo.about(['111']);
+        for (const row of answers) {
+          // eslint-disable-next-line no-await-in-loop -- in order
+          await repo.answer(
+            row.id,
+            row.askedId,
+            1,
+            { answer: 'absent', privateNote: 'PRIVATE', sharedNote: 'SHARED' },
+            NOW,
+          );
+        }
+        expect(await repo.stepsKept('111')).toEqual([]);
+        // Whether they co-hosted is asked only about the unanswered one.
+        const asked: string[][] = [];
+        const coHosts = async (ids: string[]) => {
+          asked.push(ids);
+          return ids;
+        };
+        expect(await repo.purge(NOW, coHosts)).toBe(3);
+        expect(asked).toEqual([['222']]);
+        expect(await repo.stepsKept('111')).toEqual(['feedback']);
+        expect(await repo.stepsKept('222')).toEqual(['cohost']);
+        // The whole table: no event, name, answer or date.
+        expect(await kept()).toEqual([
+          { member_id: '111', step: 'feedback' },
+          { member_id: '222', step: 'cohost' },
+        ]);
+        // A second year changes nothing.
+        await repo.add([ask({ ...old, eventId: '3' })]);
+        const [again] = await repo.about(['111']);
+        await repo.answer(
+          again.id,
+          '5151',
+          1,
+          { answer: 'yes', privateNote: null, sharedNote: null },
+          NOW,
+        );
+        expect(await repo.purge(NOW, nobody)).toBe(1);
+        expect(await repo.stepsKept('111')).toEqual(['feedback']);
+      });
+
+      it('deletes no feedback when the step cannot be kept', async () => {
+        await repo.add([ask({ eventAt: new Date('2025-12-01T03:00:00Z') })]);
+        const row = await only();
+        await repo.answer(
+          row.id,
+          '5151',
+          1,
+          { answer: 'yes', privateNote: null, sharedNote: null },
+          NOW,
+        );
+        await pool.query(
+          'ALTER TABLE cohost_steps_done ADD CONSTRAINT broken CHECK (false)',
+        );
+        try {
+          await expect(repo.purge(NOW, nobody)).rejects.toThrow('broken');
+          expect(await left()).toEqual(['900']);
+        } finally {
+          await pool.query(
+            'ALTER TABLE cohost_steps_done DROP CONSTRAINT broken',
+          );
+        }
+      });
+
+      it('keeps nothing about someone who did not co-host', async () => {
+        await repo.add([ask({ eventAt: OLD })]);
+        expect(await repo.purge(NOW, nobody)).toBe(1);
+        expect(await kept()).toEqual([]);
+      });
+
+      it('deletes nothing when it cannot be read who co-hosted', async () => {
+        await repo.add([ask({ eventAt: OLD })]);
+        await expect(
+          repo.purge(NOW, async () => {
+            throw new Error('the event snapshot is not ready');
+          }),
+        ).rejects.toThrow('not ready');
+        expect(await left()).toEqual(['900']);
+        expect(await kept()).toEqual([]);
+      });
+
+      it('asks who co-hosted only when it matters', async () => {
+        const never = async (): Promise<string[]> => {
+          throw new Error('read');
+        };
+        const say = async (eventId: string) => {
+          const row = (await repo.about(['111'])).find(
+            (a) => a.eventId === eventId,
+          );
+          await repo.answer(
+            row.id,
+            '5151',
+            1,
+            { answer: 'yes', privateNote: null, sharedNote: null },
+            NOW,
+          );
+        };
+        expect(await repo.purge(NOW, never)).toBe(0);
+        // Unanswered long ago, and answered about lately: the answer counts.
+        await repo.add([ask({ eventAt: OLD }), ask({ eventId: '901' })]);
+        await say('901');
+        expect(await repo.purge(NOW, never)).toBe(1);
+        expect(await kept()).toEqual([]);
+        // Already kept from an earlier year.
+        await pool.query('TRUNCATE cohost_feedback');
+        await repo.add([ask({ eventAt: OLD })]);
+        await repo.purge(NOW, async (ids) => ids);
+        await repo.add([ask({ eventId: '902', eventAt: OLD })]);
+        expect(await repo.purge(NOW, never)).toBe(1);
+        expect(await kept()).toEqual([{ member_id: '111', step: 'cohost' }]);
+      });
+
+      it('takes the new step in a table made when only answers were kept', async () => {
+        await pool.query(
+          `DROP TABLE cohost_steps_done;
+           CREATE TABLE cohost_steps_done (
+             member_id TEXT NOT NULL CHECK (member_id ~ '^[1-9][0-9]{0,19}$'),
+             step      TEXT NOT NULL CHECK (step IN ('feedback')),
+             PRIMARY KEY (member_id, step)
+           );
+           INSERT INTO cohost_steps_done VALUES ('222', 'feedback');`,
+        );
+        await repo.add([ask({ eventAt: OLD })]);
+        // Two processes starting together, then the delete.
+        await Promise.all([
+          ensureFeedbackSchema(pool),
+          ensureFeedbackSchema(pool),
+        ]);
+        expect(await repo.purge(NOW, async (ids) => ids)).toBe(1);
+        expect(await kept()).toEqual([
+          { member_id: '111', step: 'cohost' },
+          { member_id: '222', step: 'feedback' },
+        ]);
+        await expect(
+          pool.query("INSERT INTO cohost_steps_done VALUES ('333', 'other')"),
+        ).rejects.toThrow('step_check');
+      });
+
+      describe('with the real event snapshot', () => {
+        const events = () => new PostgresSnapshotRepository(pool);
+        const purge = () =>
+          repo.purge(NOW, (ids) =>
+            coHostsAmong(
+              {
+                isReady: async () => true,
+                hostedWith: (of) => events().hostedWith(of),
+              },
+              ids,
+            ),
+          );
+
+        beforeAll(async () => {
+          await ensureDashboardSchema(pool);
+        });
+
+        beforeEach(async () => {
+          await pool.query('DELETE FROM meetup_events');
+          await pool.query(
+            `INSERT INTO meetup_events
+               (event_id, title, date_time, status, host_ids, listed_at)
+             VALUES ('900', 'Sample noodle night', $1, 'PAST', '{111,5151}', now())`,
+            [OLD],
+          );
+          await repo.add([ask({ eventAt: OLD, closesAt: days(-300) })]);
+        });
+
+        it.each([
+          [
+            'renamed as cancelled',
+            "UPDATE meetup_events SET title = 'CANCELLED: Sample noodle night'",
+          ],
+          ['cancelled', "UPDATE meetup_events SET status = 'CANCELLED'"],
+          ['removed', 'UPDATE meetup_events SET deleted_at = now()'],
+          ['without them', "UPDATE meetup_events SET host_ids = '{5151}'"],
+        ])(
+          'the co-hosting step stays when the event is later %s',
+          async (_what, change) => {
+            expect(await feedbackOf(repo, '111', NOW)).toEqual({
+              step: 'passed',
+            });
+            expect(await purge()).toBe(1);
+            await pool.query(change);
+            expect(await events().hostedWith(['111'])).not.toContainEqual(
+              expect.objectContaining({
+                title: 'Sample noodle night',
+                hostIds: ['111', '5151'],
+              }),
+            );
+            expect(await feedbackOf(repo, '111', NOW)).toEqual({
+              step: 'passed',
+            });
+          },
+        );
+      });
+
+      it('works, with the flag Off, on tables made before the step was kept', async () => {
+        await pool.query('DROP TABLE cohost_steps_done');
+        await repo.add([ask({ eventAt: new Date('2025-12-01T03:00:00Z') })]);
+        const start = await repo.startedAt();
+        expect(await repo.purge(NOW, nobody)).toBe(1);
+        expect(await repo.startedAt()).toEqual(start);
+      });
+
+      it('deletes from its own table only', async () => {
+        await repo.claimWelcome('111', new Date('2020-01-01T00:00:00Z'));
+        await repo.add([ask({ eventAt: new Date('2025-12-01T03:00:00Z') })]);
+        expect(await repo.purge(NOW, nobody)).toBe(1);
+        expect(await repo.claimWelcome('111', NOW)).toBe(false);
+      });
+
+      it('deletes nothing, and makes nothing, where the feature never ran', async () => {
+        const empty = await useIsolatedSchema('no_feedback');
+        const other = new pg.Pool({
+          connectionString: process.env.DATABASE_URL,
+          max: 1,
+        });
+        try {
+          expect(
+            await new PostgresFeedbackRepository(other).purge(NOW, nobody),
+          ).toBe(0);
+          const { rows } = await other.query(
+            "SELECT to_regclass('cohost_feedback_start') AS made",
+          );
+          expect(rows).toEqual([{ made: null }]);
+        } finally {
+          await other.end();
+          await empty.drop();
+        }
+      });
     });
 
     describe('answeredSince', () => {

@@ -1,4 +1,4 @@
-import type { Client } from 'discord.js';
+import { Client, TextChannel } from 'discord.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -11,9 +11,15 @@ import {
   productionFeedbackTickDeps,
   productionHostChanges,
   recreateCancelEnabled,
+  cohostFinderChannelId,
   requestsChannelId,
 } from '../../../src/web/host/hostServices.js';
+import { BOT_ALERTS_CHANNEL_ID } from '../../../src/constants.js';
 import { GqlMeetupClient } from '../../../src/lib/client/meetup/gqlClient.js';
+import { InMemoryMemberRepository } from '../../../src/lib/repositories/inMemoryMemberRepository.js';
+import { PostgresBanRepository } from '../../../src/lib/repositories/postgresBanRepository.js';
+import { PostgresFeedbackRepository } from '../../../src/lib/repositories/postgresFeedbackRepository.js';
+import { PostgresSuspensionRepository } from '../../../src/lib/repositories/postgresSuspensionRepository.js';
 import { PostgresCohostRepository } from '../../../src/lib/repositories/postgresCohostRepository.js';
 import { PostgresSnapshotRepository } from '../../../src/lib/repositories/postgresSnapshotRepository.js';
 import { PostgresEventAnnouncementRepository } from '../../../src/lib/repositories/postgresEventAnnouncementRepository.js';
@@ -109,6 +115,31 @@ describe('requestsChannelId', () => {
       requestsChannelId({ EVENT_REQUESTS_CHANNEL_ID: 'general' }, warn),
     ).toBeUndefined();
     expect(warn.mock.calls.at(-1)?.[0]).toContain('not a Discord channel id');
+  });
+});
+
+describe('cohostFinderChannelId', () => {
+  it('is unset without the variable, with one warning that names it', () => {
+    const warn = vi.fn();
+    expect(cohostFinderChannelId({}, warn)).toBeUndefined();
+    expect(warn.mock.calls).toEqual([
+      [
+        'COHOST_FINDER_CHANNEL_ID is not set; the daily co-host post is not sent',
+      ],
+    ]);
+  });
+
+  it('returns a well-formed id, and refuses anything else without repeating it', () => {
+    const warn = vi.fn();
+    expect(
+      cohostFinderChannelId({ COHOST_FINDER_CHANNEL_ID: ` ${CHANNEL} ` }, warn),
+    ).toBe(CHANNEL);
+    expect(warn).not.toHaveBeenCalled();
+    expect(
+      cohostFinderChannelId({ COHOST_FINDER_CHANNEL_ID: 'finder' }, warn),
+    ).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).not.toContain('finder');
   });
 });
 
@@ -362,6 +393,123 @@ describe('productionFeedbackTickDeps', () => {
     await expect(
       productionFeedbackTickDeps(() => undefined).records(['1', '3']),
     ).rejects.toThrow('too old or incomplete');
+  });
+
+  it('welcomes by direct message, linking to Become a host and pinging nobody', async () => {
+    const find = vi
+      .spyOn(InMemoryMemberRepository.instance(), 'findByMeetupId')
+      .mockResolvedValue({ discordUserId: '42' } as never);
+    const send = vi.fn(async (_to: string, _message: unknown) => undefined);
+    const client = { users: { send } } as unknown as Client;
+    const deps = productionFeedbackTickDeps(() => client);
+    expect(await deps.discordIdFor('3')).toBe('42');
+    expect(find).toHaveBeenCalledWith('3');
+    await deps.welcome(
+      '42',
+      { title: 'Sample hike', dateTime: '2026-12-23T03:00:00.000Z' },
+      NOW,
+    );
+    expect(send.mock.calls).toEqual([
+      [
+        '42',
+        {
+          content: expect.stringMatching(
+            /co-hosting Sample hike yesterday\..*\/host\/path\. If/,
+          ) as string,
+          allowedMentions: { parse: [] },
+        },
+      ],
+    ]);
+  });
+
+  it('posts its alert to #meetup-bot-alerts, pings nobody, and says whether it was posted', async () => {
+    const entry = { title: 'Sample alert', description: 'Sample words' };
+    const send = vi.fn(async (_message: unknown) => undefined);
+    const channel = Object.assign(
+      Object.create(TextChannel.prototype) as object,
+      { send },
+    );
+    const fetch = vi
+      .fn(async (_id: string): Promise<unknown> => null)
+      .mockResolvedValueOnce(channel);
+    const client = { channels: { fetch } } as unknown as Client;
+    const deps = productionFeedbackTickDeps(() => client);
+    expect(await deps.alert(entry)).toBe(true);
+    expect(fetch).toHaveBeenCalledWith(BOT_ALERTS_CHANNEL_ID);
+    expect(send).toHaveBeenCalledTimes(1);
+    const message = send.mock.calls[0][0];
+    expect(message).toMatchObject({ allowedMentions: { parse: [] } });
+    expect(JSON.stringify(message)).toContain('Sample words');
+    // The channel cannot be read, or the bot is not logged in yet.
+    expect(await deps.alert(entry)).toBe(false);
+    expect(await productionFeedbackTickDeps(() => undefined).alert(entry)).toBe(
+      false,
+    );
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('deletes old feedback without starting the feature', async () => {
+    const purge = vi.fn(
+      async (
+        _now: Date,
+        _coHosts: (memberIds: string[]) => Promise<string[]>,
+      ) => 7,
+    );
+    const instance = vi.spyOn(PostgresFeedbackRepository, 'instance');
+    const withoutSchema = vi
+      .spyOn(PostgresFeedbackRepository, 'withoutSchema')
+      .mockResolvedValue({ purge } as never);
+    expect(await productionFeedbackTickDeps(() => undefined).purge(NOW)).toBe(
+      7,
+    );
+    expect(withoutSchema).toHaveBeenCalledTimes(1);
+    expect(purge).toHaveBeenCalledTimes(1);
+    const [now, coHosts] = purge.mock.calls[0];
+    expect(now).toEqual(NOW);
+    expect(instance).not.toHaveBeenCalled();
+    // Who co-hosted comes from the event snapshot, and not before it is full.
+    snapshot(NOW);
+    expect(await coHosts(['3', '7'])).toEqual(['3']);
+    expect(hostedWith).toHaveBeenLastCalledWith(['3', '7']);
+    snapshot(NOW, false);
+    await expect(coHosts(['3'])).rejects.toThrow('not ready');
+  });
+
+  it.each([
+    ['nothing', [], [], false],
+    ['an active ban', ['3'], [], true],
+    ['an active suspension', [], ['2026-12-20'], true],
+    ['a suspension that ended', [], ['2025-01-01'], false],
+  ])('bars from a welcome with %s: %s', async (_what, banned, days, barred) => {
+    vi.useFakeTimers({ now: NOW });
+    vi.spyOn(PostgresBanRepository, 'instance').mockResolvedValue({
+      activeMemberIds: async () => new Set(banned),
+    } as never);
+    const listByMemberId = vi.fn(async () =>
+      days.map((suspendedAt) => ({
+        memberId: '3',
+        suspendedAt: new Date(`${suspendedAt}T12:00:00Z`),
+        durationDays: 30,
+      })),
+    );
+    vi.spyOn(PostgresSuspensionRepository, 'instance').mockResolvedValue({
+      listByMemberId,
+    } as never);
+    const deps = productionFeedbackTickDeps(() => undefined);
+    expect(await deps.barred('3')).toBe(barred);
+    expect(listByMemberId).toHaveBeenCalledWith('3');
+  });
+
+  it('rejects when bans cannot be read, so nobody is welcomed on a guess', async () => {
+    vi.spyOn(PostgresBanRepository, 'instance').mockRejectedValue(
+      new Error('down'),
+    );
+    vi.spyOn(PostgresSuspensionRepository, 'instance').mockResolvedValue({
+      listByMemberId: async () => [],
+    } as never);
+    await expect(
+      productionFeedbackTickDeps(() => undefined).barred('3'),
+    ).rejects.toThrow('down');
   });
 
   it('reads no records before the first full pull', async () => {

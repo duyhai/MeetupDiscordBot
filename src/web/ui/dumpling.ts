@@ -2,7 +2,8 @@
  * The dumpling: a small drawn character for friendly moments (a greeting,
  * a next step, a job done). Decorative: hidden from screen readers, drawn
  * in the page's own ink so it follows light, dark and every style. Never
- * on pages about no-shows, suspensions, bans or money owed.
+ * on pages about no-shows, suspensions or bans, nor where money owed is
+ * shown; the three sign-in pages of a pay link do have it (Hai's call).
  */
 import { SafeHtml, html } from '../html.js';
 

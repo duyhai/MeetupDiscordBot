@@ -1,4 +1,5 @@
 import { countsAsAttended } from '../helpers/countedEvents.js';
+import type { KeptStep } from '../repositories/postgresFeedbackRepository.js';
 import type { SnapshotReader } from '../repositories/postgresSnapshotRepository.js';
 
 /** How many events someone attends before the quiz and co-hosting. */
@@ -48,21 +49,35 @@ export function feedbackStep(
 }
 
 /**
- * The feedback step for one person, from the store's read made for their
+ * The feedback step for one person, from the store's reads made for their
  * own page, with the event a host is still asked about while waiting.
- * Rejects when the store does.
+ *
+ * Feedback is deleted after 12 months, and that must not undo a step
+ * (KeptStep): an answer that was deleted is still 'done', and co-hosting
+ * nobody answered about still reads as 'passed', never as answered. Rejects
+ * when a read it needs does.
  */
 export async function feedbackOf(
   store: {
     progressOf: (
       memberId: string,
     ) => Promise<{ eventTitle: string; answered: boolean; closesAt: Date }[]>;
+    stepsKept: (memberId: string) => Promise<KeptStep[]>;
   },
   memberId: string,
   now: Date,
 ): Promise<{ step: FeedbackStep; eventTitle?: string }> {
   const asks = await store.progressOf(memberId);
   const step = feedbackStep(asks, now);
+  if (step !== 'done') {
+    const kept = await store.stepsKept(memberId);
+    if (kept.includes('feedback')) {
+      return { step: 'done' };
+    }
+    if (step === 'none' && kept.includes('cohost')) {
+      return { step: 'passed' };
+    }
+  }
   const open = asks.find((ask) => !ask.answered && ask.closesAt > now);
   return step === 'waiting' && open
     ? { step, eventTitle: open.eventTitle }
@@ -127,6 +142,23 @@ export function canRequestOwnEvent({
     quizPassed === true &&
     COHOSTED.includes(feedback)
   );
+}
+
+/**
+ * The step someone has to do next: what their own page marks and what
+ * leadership counts. A host, or all of steps 1 to 3 done: the feedback step
+ * or their own event. A host asked about someone who still owes step 1 or 2
+ * does not skip it: the form would refuse them, so that step is the one.
+ */
+export function stepToDo(person: {
+  attended: number;
+  quizPassed: boolean;
+  isHost: boolean;
+  feedback: FeedbackStep;
+}): PathStep {
+  const feedback =
+    person.isHost || canRequestOwnEvent(person) ? person.feedback : 'none';
+  return pathProgress({ ...person, feedback }).current;
 }
 
 export type AttendanceStore = Pick<SnapshotReader, 'isReady' | 'memberEvents'>;

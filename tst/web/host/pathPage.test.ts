@@ -923,6 +923,47 @@ describe('step 4: your host tells us how it went', () => {
     expect(new Set(pages).size).toBe(1);
     expect(pages[0]).not.toMatch(/PRIVATE|With some support|Not yet|didn/);
   });
+
+  describe('after the feedback was deleted', () => {
+    it.each<{ answer: 'yes' | null }>([{ answer: 'yes' }, { answer: null }])(
+      'the page is the same as before (answer: $answer)',
+      async ({ answer }) => {
+        const eventAt = new Date('2026-12-23T03:00:00Z');
+        const { store } = memoryFeedbackStore(
+          new Date('2026-12-20T00:00:00Z'),
+          [
+            {
+              eventAt,
+              aboutId: '4242',
+              closesAt: new Date('2027-01-06T03:00:00Z'),
+              answer,
+            },
+          ],
+        );
+        const later = new Date('2027-12-24T03:00:00Z');
+        const { get } = await setup({
+          attended: 3,
+          passed: true,
+          feedback: (id) => feedbackOf(store, id, later),
+        });
+        const before = await get('/path');
+        expect(await store.purge(later, async (ids) => ids)).toBe(1);
+        const after = await get('/path');
+        expect(samePage(after.text)).toBe(samePage(before.text));
+        const [, , cohost, , request] = rows(after.text);
+        expect(cohost).toContain('Done');
+        expect(request).toContain('Now');
+      },
+    );
+
+    it('says what is kept, where it says who sees the answer', async () => {
+      const { get } = await setup({ feedback: async () => ({ step: 'done' }) });
+      expect(squash((await get('/path')).text)).toContain(
+        'We delete what your host says 12 months after the event. After that ' +
+          'we only keep your Meetup number, and that you co-hosted or that this step is done.',
+      );
+    });
+  });
 });
 
 describe('a note from a host', () => {
