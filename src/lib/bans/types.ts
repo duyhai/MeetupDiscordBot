@@ -104,7 +104,23 @@ export type BanHitSource = (typeof BAN_HIT_SOURCES)[number];
 export const BAN_HIT_REASONS = ['meetup-id', 'discord-id', 'name'] as const;
 export type BanHitReason = (typeof BAN_HIT_REASONS)[number];
 
-/** One alert's identity: the same key is only ever alerted once. */
+/**
+ * The reasons that say who someone is. Any other is a likeness, for a person
+ * to check: an alert for one never silences a later alert for an id.
+ */
+export const BAN_CERTAIN_REASONS = [
+  'meetup-id',
+  'discord-id',
+] as const satisfies readonly BanHitReason[];
+
+export function isCertainReason(reason: BanHitReason): boolean {
+  return (BAN_CERTAIN_REASONS as readonly BanHitReason[]).includes(reason);
+}
+
+/**
+ * One alert's identity. The same key is alerted once, and again only when an
+ * id match follows a name match, or when the person left and came back.
+ */
 export interface BanHitKey {
   banId: number;
   source: BanHitSource;
@@ -121,6 +137,14 @@ export interface BanHitClaim extends BanHitKey {
   /** The subject's other id (Discord for an `m:` key, Meetup for a `d:` key). */
   otherId?: string;
 }
+
+/** A sighting that was alerted, as stored: who, and whether they left since. */
+export interface BanSighting extends BanHitClaim {
+  left: boolean;
+}
+
+/** Where someone can leave: each is watched, and re-armed, on its own. */
+export type BanPlace = 'group' | 'server';
 
 /** A hit key as one string, to compare and collect keys. */
 export function banHitId(key: BanHitKey): string {

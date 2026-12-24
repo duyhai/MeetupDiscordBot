@@ -531,6 +531,61 @@ describe('reportBanHits', () => {
     });
   });
 
+  it("puts id matches first and one RSVP each before anyone's second", async () => {
+    const { deps, posted } = fakeAlertDeps();
+    const rsvp = (meetupId: string, eventId: string): BanHit => ({
+      match: { banId: 7, reason: 'meetup-id' },
+      source: 'rsvp',
+      subject: { meetupId },
+      eventId,
+    });
+    const counts = await reportBanHits(deps, [
+      nameHit('2001'),
+      ...['501', '502', '503', '504'].map((id) => rsvp('1001', id)),
+      rsvp('1002', '501'),
+      rosterHit('1003'),
+    ]);
+    expect(
+      posted.map((entry) => /member (\d+)/.exec(entry.description ?? '')?.[1]),
+    ).toEqual(['1003', '1001', '1002', '1001', '1001', '2001', undefined]);
+    expect(counts).toEqual({ ...NONE, posted: 6, overCap: 1 });
+  });
+
+  describe('a name alert first, then an id match', () => {
+    const verify = (
+      reason: 'name' | 'meetup-id' | 'discord-id',
+      source: 'verify' | 'link' | 'server-join' = 'verify',
+    ): BanHit => ({
+      source,
+      match: { banId: 7, reason },
+      subject: { discordId: DISCORD, meetupId: '3003' },
+    });
+
+    it.each(['verify', 'link', 'server-join'] as const)(
+      'the id match gets through at %s, once, and no name after it',
+      async (source) => {
+        const { deps, posted } = fakeAlertDeps();
+        await reportBanHits(deps, [verify('name')]);
+        await reportBanHits(deps, [verify('discord-id', source)]);
+        await reportBanHits(deps, [verify('meetup-id')]);
+        await reportBanHits(deps, [verify('name', source)]);
+        await reportBanHits(deps, [verify('name')]);
+        expect(posted.map((entry) => entry.title)).toEqual([
+          'Check: name close to a ban record',
+          'URGENT: possible banned member',
+        ]);
+      },
+    );
+
+    it('both in one batch is one alert, the id match', async () => {
+      const { deps, posted } = fakeAlertDeps();
+      await reportBanHits(deps, [verify('name'), verify('meetup-id', 'link')]);
+      expect(posted.map((entry) => entry.title)).toEqual([
+        'URGENT: possible banned member',
+      ]);
+    });
+  });
+
   describe('one Discord account seen in different places', () => {
     const seen = (
       source: 'verify' | 'link' | 'server-join',
