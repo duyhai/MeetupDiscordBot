@@ -14,6 +14,7 @@ import { wrappedBuildLimiter } from '../../../src/lib/wrapped/cache.js';
 import {
   cohostPageDeps,
   hostPagesFromEnv,
+  hostPublicPagesFromEnv,
   hostRouterFromEnv,
   pathPageDeps,
   wrappedPageDeps,
@@ -403,5 +404,41 @@ describe('hostPagesFromEnv (the pages production registers)', () => {
     }
     expect(feeBySlug).toHaveBeenCalledTimes(2);
     expect(feeBySlug).toHaveBeenCalledWith('k3x9mm');
+  });
+
+  it('the pay page has ONE page-view limit in production, by the public address and by the gated one together', async () => {
+    vi.spyOn(productionFeatures(), 'enabled').mockResolvedValue(true);
+    vi.spyOn(productionFeatures(), 'decide').mockResolvedValue(true);
+    vi.spyOn(PostgresEventFeeRepository, 'instance').mockResolvedValue({
+      feeBySlug: async () => undefined,
+    } as unknown as PostgresEventFeeRepository);
+    let now = 1_000;
+    const resolve = vi.fn().mockResolvedValue({
+      ...HOST,
+      staffRoles: ['leadership'],
+    });
+    const { req } = await makeHostApp({
+      resolve,
+      pages: hostPagesFromEnv({}),
+      publicPages: hostPublicPagesFromEnv(),
+      now: () => now,
+    });
+    const sid = await signInWithDiscord(req);
+    const PAY = '/host/pay/k3x9mm';
+    const GATED = `/host/recheck?next=${encodeURIComponent(PAY)}`;
+    const get = (path: string) => req.get(path).set('Cookie', sid);
+    // 59 views at the public address.
+    for (let i = 0; i < 59; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      expect((await get(PAY)).status).toBe(404);
+    }
+    // The role check goes down: the gated address answers with the pay
+    // page in place. The 60th view is the last one this minute, by either
+    // address.
+    now += 10 * 60 * 1000;
+    resolve.mockRejectedValue(new Error('discord down'));
+    expect((await get(GATED)).status).toBe(404);
+    expect((await get(GATED)).status).toBe(429);
+    expect((await get(PAY)).status).toBe(429);
   });
 });

@@ -564,8 +564,7 @@ export function feeTemplates(input: {
     linkOnly: `${first}\n\nSee where and how to pay:\n${payUrl}`,
     everything:
       `${first}\n\n${lines.join('\n')}\n` +
-      `In the note, write: ${title} + your Meetup name\n\n` +
-      `Or pay with your own code: ${payUrl}`,
+      `In the note, put only your code. Get your code here:\n${payUrl}`,
     reminder: `Reminder: ${title} has a ${amount} fee, due ${payBy}. Pay here: ${payUrl}`,
   };
 }
@@ -630,8 +629,8 @@ export function tellBody(input: {
       <div class="card">
         <h2>Everything in the description</h2>
         <p class="muted">
-          For people who will not sign in. Your handle becomes public on Meetup,
-          and there is no personal code.
+          Your handle becomes public on Meetup. People still open the link to
+          get their code for the note.
         </p>
         ${
           input.hasHandles
