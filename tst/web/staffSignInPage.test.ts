@@ -7,6 +7,7 @@ import {
 import { html } from '../../src/web/html.js';
 import { hostLoginPage } from '../../src/web/host/hostLayout.js';
 import {
+  STYLE,
   errorPage,
   homePage,
   layout,
@@ -59,6 +60,9 @@ describe('the staff sign-in page', () => {
     expect(mainOf(page)).toContain(
       'For Moderators and the 1.5 Leadership Team.',
     );
+    expect(mainOf(page)).toContain(
+      'We check your role in our Discord server each time. Not staff?',
+    );
   });
 
   it('after a cancelled try, shows the notice on the same card', () => {
@@ -79,6 +83,15 @@ describe('the page for someone who is not staff', () => {
     expect(page).toContain('<div class="card signin-card">');
     expect(page).toMatch(FOOTER);
     expect(page).not.toContain('dumpling');
+  });
+
+  it('has its own tab title, and a gap between its two buttons', () => {
+    expect(page).toContain(
+      '<title>For staff only · 1.5 Gen Asians staff</title>',
+    );
+    expect(STYLE.value).toContain(
+      '\n.signin-card .go+.go{margin-top:var(--s2)}\n',
+    );
   });
 
   it('says why, leads to the member and host site first, and says who to ask', () => {
