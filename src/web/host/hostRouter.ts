@@ -199,10 +199,11 @@ const firstRequestPath = (path: string): boolean =>
 
 /**
  * The check-in routes (checkinKit.ts), as the gates see them. With the
- * check-in flag on, a member session that carries the leadership badge may
- * reach these and nothing else of a host's: leadership can open any
- * check-in, having hosted or not. The badge only opens the gate; the
- * route's live Discord check is the permission.
+ * check-in flag on for them, a member session may reach these and nothing
+ * else of a host's: the event may be the first one they host or co-host,
+ * and leadership can open any check-in, having hosted or not. The gate is
+ * not the permission: the routes ask the event who hosts it, or Discord
+ * who is leadership, and answer any other member with refuseMember.
  */
 const CHECKIN_ROUTE =
   /^\/events\/[1-9][0-9]{0,19}\/checkin(\/(mark|note|finish|photo\/[1-9][0-9]{0,19}))?$/;
@@ -499,6 +500,11 @@ function fail(res: Response, status: HostErrorStatus, message?: string) {
   // Never the dumpling on an address about money, whatever is refused there.
   const plain = isMoneyAddress(res.req?.originalUrl ?? '');
   send(res, status, hostErrorPage(status, locals(res).nonce, message, plain));
+}
+
+/** What a member gets for any host page: the member gate's own answer. */
+export function refuseMember(res: Response): void {
+  fail(res, 403);
 }
 
 /** The session fields an admitted resolution decides: a member is a regular-tier non-host. */
@@ -2053,11 +2059,9 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       next();
       return;
     }
-    // Leadership who never hosted: the check-in routes and nothing more.
-    if (
-      session.staffRoles?.includes('leadership') === true &&
-      CHECKIN_ROUTE.test(req.path)
-    ) {
+    // Someone hosting for the first time, or leadership who never hosted:
+    // the check-in routes and nothing more. The routes decide which.
+    if (CHECKIN_ROUTE.test(req.path)) {
       const flag = await checkinFlag(session);
       if (flag === 'on') {
         next();
