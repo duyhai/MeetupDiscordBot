@@ -1051,14 +1051,40 @@ describe('new answers about co-hosts, for leadership', () => {
     reads(made).forEach((read) => expect(read).not.toHaveBeenCalled());
   });
 
-  it('shows a leader with no linked Meetup account nothing, and reads no answers', async () => {
+  it('tells a leader with no linked Meetup account to link it, and reads nothing about anyone', async () => {
     const made = await page({
       asks: [answer('4242', '900', ago(1))],
+      pending: [eventRequestRow({ title: 'Sample tea night' })],
+      newHostIds: ['4242'],
       viewerMeetupId: null,
     });
-    expect(made.out).not.toMatch(HOSTING);
-    expect(made.out).not.toMatch(ROW);
+    const line =
+      /<li class="needs-row"><span class="muted">Link your.*?<\/li>/.exec(
+        made.out,
+      )?.[0] ?? '';
+    expect(line).toContain(
+      'Link your Meetup account to see new answers about co-hosts and requests from new hosts.',
+    );
+    // Where: the host site, which is where linking happens.
+    expect(line).toMatch(/<a href="\/host" ?>Host dashboard<\/a/);
+    expect(made.out).not.toMatch(/\d\+? new answers?|waiting, from/);
     expect(made.newAnswers).not.toHaveBeenCalled();
+    expect(made.newHosts).not.toHaveBeenCalled();
+    // Not one word or number of Home differs, whether or not there are answers.
+    const quiet = await page({
+      pending: [eventRequestRow({ title: 'Sample tea night' })],
+      viewerMeetupId: null,
+    });
+    expect(quiet.out).toBe(made.out);
+  });
+
+  it.each([
+    ['a leader the live check turns down', { leader: false }, LEADER],
+    ['a moderator', {}, { ...LEADER, staffRoles: ['moderator' as const] }],
+    ['anyone while the feature is off', { flag: false }, LEADER],
+  ])('says nothing about linking to %s', async (_who, options, viewer) => {
+    const { out } = await page({ ...options, viewerMeetupId: null }, viewer);
+    expect(out).not.toContain('Link your Meetup account');
   });
 
   it.each([
@@ -1299,11 +1325,6 @@ describe('new answers about co-hosts, for leadership', () => {
         { userId: LEADER.userId, staffRoles: ['moderator' as const] },
       ],
       ['for a leader the live check turns down', { leader: false }, LEADER],
-      [
-        'for a leader with no linked Meetup account',
-        { viewerMeetupId: null },
-        LEADER,
-      ],
       [
         'when the reader says the feature is off',
         { newHostIds: 'off' as const },

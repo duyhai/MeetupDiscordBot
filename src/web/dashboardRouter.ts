@@ -148,6 +148,8 @@ export interface DashboardDeps {
    * item. Never rejects. Absent: the item is hidden.
    */
   hostingPathOn?: () => Promise<boolean>;
+  /** The same for ban-watch and the nav's New members item. */
+  banWatchOn?: () => Promise<boolean>;
   /**
    * The side list's counts, for every page but Home (which counts for
    * itself), and the way to say a form changed something. Must answer fast
@@ -180,6 +182,8 @@ interface Locals {
   sid?: string;
   /** See PageUser.newHostsNav. */
   newHostsNav?: boolean;
+  /** See PageUser.newMembersNav. */
+  newMembersNav?: boolean;
   menuCounts?: MenuCounts;
 }
 
@@ -229,7 +233,8 @@ export function dashboardLocals(res: Response): {
   /** The session, as the page shell wants it (the nav's New hosts item). */
   pageUser: PageUser;
 } {
-  const { session, sid, nonce, newHostsNav, menuCounts } = locals(res);
+  const { session, sid, nonce, newHostsNav, newMembersNav, menuCounts } =
+    locals(res);
   if (!session || !sid) {
     throw new Error('dashboardLocals read outside the dashboard session gate');
   }
@@ -237,7 +242,12 @@ export function dashboardLocals(res: Response): {
     session,
     sid,
     nonce,
-    pageUser: { ...session, newHostsNav: newHostsNav === true, menuCounts },
+    pageUser: {
+      ...session,
+      newHostsNav: newHostsNav === true,
+      newMembersNav: newMembersNav === true,
+      menuCounts,
+    },
   };
 }
 
@@ -807,12 +817,17 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       current.staffRoles?.includes('leadership') === true &&
       deps.hostingPathOn !== undefined &&
       deps.hostingPathOn().catch(() => false);
+    const newMembersNav =
+      current.staffRoles?.includes('leadership') === true &&
+      deps.banWatchOn !== undefined &&
+      deps.banWatchOn().catch(() => false);
     // The menu's counts, at the same time. Without them it says so.
     const menuCounts =
       deps.menuCounts !== undefined && showsMenuCounts(req)
         ? deps.menuCounts.all().catch(() => UNKNOWN_COUNTS)
         : deps.menuCounts && UNKNOWN_COUNTS;
     locals(res).newHostsNav = await newHostsNav;
+    locals(res).newMembersNav = await newMembersNav;
     locals(res).menuCounts = await menuCounts;
     next();
   };

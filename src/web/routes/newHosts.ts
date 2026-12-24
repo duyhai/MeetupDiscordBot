@@ -25,13 +25,12 @@ import type {
 } from '../../lib/repositories/postgresFeedbackRepository.js';
 import { dashboardLocals } from '../dashboardRouter.js';
 import { SafeHtml, html, localUrl } from '../html.js';
-import { HOST_BASE } from '../host/hostSession.js';
 import { memberLink } from '../links.js';
 import { dashboardPage, notFound, pacificDate } from '../pageKit.js';
 import { queueRequestTarget } from '../requestLink.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
 import { resultNotice } from './hostRequests.js';
-import { newHostBox } from './newHostBox.js';
+import { HOW_TO_LINK, newHostBox } from './newHostBox.js';
 import { leadershipOf } from './workspaceActions.js';
 
 const logger = new Logger({ name: 'dashboard' });
@@ -478,9 +477,7 @@ export function registerNewHostRoutes(
           body: html`<div class="card">
             <h1>New hosts</h1>
             <p class="note">
-              Link your Meetup account to see this page. Sign in to the
-              <a href="${localUrl(HOST_BASE)}">Host dashboard</a> with Meetup
-              and link your Discord account there.
+              Link your Meetup account to see this page. ${HOW_TO_LINK}
             </p>
           </div>`,
         });

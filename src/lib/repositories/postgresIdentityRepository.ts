@@ -351,6 +351,62 @@ export class PostgresIdentityRepository {
     return row ? toMeetupSnapshot(row) : undefined;
   }
 
+  /** Which of these Meetup ids have a stored baseline: the bot saw them before. */
+  async knownMeetupIds(
+    scopeId: string,
+    memberIds: readonly string[],
+  ): Promise<Set<string>> {
+    const result = await this.pool.query<{ meetup_member_id: string }>(
+      `SELECT meetup_member_id FROM meetup_identity
+        WHERE scope_id = $1 AND meetup_member_id = ANY($2::text[])`,
+      [scopeId, memberIds],
+    );
+    return new Set(result.rows.map((row) => row.meetup_member_id));
+  }
+
+  /**
+   * The stored name of each of these Meetup members, and whether
+   * getMeetupPhoto has a picture for them; never the bytes. Someone with no
+   * baseline is absent.
+   */
+  async listMeetupMembers(
+    memberIds: readonly string[],
+  ): Promise<Map<string, { name: string | null; hasPhoto: boolean }>> {
+    const result = await this.pool.query<{
+      meetup_member_id: string;
+      name: string | null;
+      has_photo: boolean;
+    }>(
+      `SELECT meetup_member_id, name,
+              coalesce(octet_length(photo_thumb) BETWEEN 1 AND ${MAX_THUMB_BYTES},
+                       false) AS has_photo
+         FROM meetup_identity
+        WHERE scope_id = $1 AND meetup_member_id = ANY($2::text[])`,
+      [Configuration.meetup.groupId, memberIds],
+    );
+    return new Map(
+      result.rows.map((row) => [
+        row.meetup_member_id,
+        { name: row.name, hasPhoto: row.has_photo },
+      ]),
+    );
+  }
+
+  /** The picture stored with a Meetup member's baseline, if there is one. */
+  async getMeetupPhoto(memberId: string): Promise<Buffer | undefined> {
+    if (typeof memberId !== 'string' || !SUBJECT_ID.test(memberId)) {
+      throw new RangeError('bad meetup member id');
+    }
+    const result = await this.pool.query<{ photo: Buffer | null }>(
+      `SELECT CASE WHEN octet_length(photo_thumb) <= ${MAX_THUMB_BYTES}
+                   THEN photo_thumb END AS photo
+         FROM meetup_identity
+        WHERE scope_id = $1 AND meetup_member_id = $2`,
+      [Configuration.meetup.groupId, memberId],
+    );
+    return result.rows[0]?.photo ?? undefined;
+  }
+
   /**
    * Display names for the subjects of a set of changes, keyed by
    * identityNameKey, read from the stored baselines.

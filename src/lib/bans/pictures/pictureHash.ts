@@ -1,5 +1,6 @@
 import { sniffImageType } from '../../helpers/imageBytes.js';
 import { BAN_PHOTO_MAX_BYTES } from '../types.js';
+import { cleanPicture } from './cleanPicture.js';
 import {
   COLOUR_CELLS,
   GREY_CELLS,
@@ -50,14 +51,20 @@ export const SAME_PICTURE_LIMITS: PictureDifference = {
   colourMean: 3,
   // Saving a picture again hardly moves its average colour.
   colourShift: 2,
+  // The same two as a part of the picture's own colour contrast. In a dark
+  // picture every colour is a few levels from every other, so there the
+  // limits above say yes to anyone with the same outline.
+  colourPart: 0.08,
+  shiftPart: 0.12,
 };
 
 /** The picture is shrunk to this square first: a multiple of both 8 and 9. */
 const SIDE = 72;
 const SCAN_MARKER = Buffer.from([0xff, 0xda]);
 
-/** How far apart two pictures' grids are; levels of 255 but for `contrast`. */
+/** How far apart two pictures' grids are: levels of 255, or parts of 1. */
 export interface PictureDifference {
+  /** Part of the picture's own contrast. */
   contrast: number;
   /** The brightness cell that differs most. */
   greyWorst: number;
@@ -65,6 +72,10 @@ export interface PictureDifference {
   colourMean: number;
   /** The colour channel whose average moved most. */
   colourShift: number;
+  /** colourMean as a part of how much the colours differ within a picture. */
+  colourPart: number;
+  /** colourShift, likewise. */
+  shiftPart: number;
 }
 
 export type PictureHashResult =
@@ -231,8 +242,9 @@ function scansIn(jpeg: Buffer): number {
 
 /**
  * The hash of a downloaded or stored picture. The type is read from the
- * first bytes and the size checked before anything is decoded; an animated
- * file is its first frame. Throws only PictureToolMissing.
+ * first bytes and the size checked before anything is decoded, and the
+ * decoder is given the image data only (cleanPicture); an animated file is
+ * its first frame. Throws only PictureToolMissing.
  *
  * A picture with a rotation tag is hashed both as its pixels are stored and
  * as it is shown. A ban photo has lost its tag: one uploaded by staff was
@@ -249,6 +261,11 @@ export async function hashPicture(bytes: Buffer): Promise<PictureHashResult> {
   ) {
     return { ok: false, reason: 'unreadable' };
   }
+  const clean = cleanPicture(bytes, type);
+  if (clean === undefined) {
+    return { ok: false, reason: 'unreadable' };
+  }
+  const { orientation } = clean;
   const sharp = await loadSharp();
   const input = {
     limitInputPixels: PICTURE_MAX_PIXELS,
@@ -256,11 +273,8 @@ export async function hashPicture(bytes: Buffer): Promise<PictureHashResult> {
     pages: 1,
   } as const;
   let rgb: Buffer;
-  let orientation: number;
   try {
-    // The header only.
-    orientation = (await sharp(bytes, input).metadata()).orientation ?? 1;
-    rgb = await sharp(bytes, input)
+    rgb = await sharp(clean.bytes, input)
       .timeout({ seconds: PICTURE_TIME_LIMIT_S })
       .flatten({ background: '#ffffff' })
       .toColourspace('srgb')
@@ -310,6 +324,26 @@ export function stepsApart(a: Buffer, b: Buffer): number {
 const mean = (values: Uint8Array): number =>
   values.reduce((sum, value) => sum + value, 0) / values.length;
 
+/** How much the colour cells of one picture differ from their own average. */
+function colourContrast(hash: Buffer): number {
+  const cellsEach = COLOUR_CELLS * COLOUR_CELLS;
+  let sum = 0;
+  for (let channel = 0; channel < 3; channel += 1) {
+    const at = STEP_BYTES + GREY_CELLS * GREY_CELLS + channel * cellsEach;
+    const plane = hash.subarray(at, at + cellsEach);
+    const own = mean(plane);
+    for (const value of plane) {
+      sum += (value - own) ** 2;
+    }
+  }
+  return Math.sqrt(sum / (3 * cellsEach));
+}
+
+/** `by` as a part of `whole`; anything is too much of nothing. */
+function partOf(by: number, whole: number): number {
+  return whole === 0 ? Infinity : by / whole;
+}
+
 /** The second comparison, of one way up of each. */
 export function pictureDifference(a: Buffer, b: Buffer): PictureDifference {
   const colourAt = STEP_BYTES + GREY_CELLS * GREY_CELLS;
@@ -341,12 +375,15 @@ export function pictureDifference(a: Buffer, b: Buffer): PictureDifference {
     }
     colourShift = Math.max(colourShift, Math.abs(shift) / cellsEach);
   }
-  const contrast = Math.min(ownA, ownB);
+  const colourMean = apart / (3 * cellsEach);
+  const colours = Math.min(colourContrast(a), colourContrast(b));
   return {
-    contrast: contrast === 0 ? Infinity : left / contrast,
+    contrast: partOf(left, Math.min(ownA, ownB)),
     greyWorst,
-    colourMean: apart / (3 * cellsEach),
+    colourMean,
     colourShift,
+    colourPart: partOf(colourMean, colours),
+    shiftPart: partOf(colourShift, colours),
   };
 }
 
@@ -376,7 +413,9 @@ export function isSamePicture(a: Buffer, b: Buffer): boolean {
         by.contrast <= SAME_PICTURE_LIMITS.contrast &&
         by.greyWorst <= SAME_PICTURE_LIMITS.greyWorst &&
         by.colourMean <= SAME_PICTURE_LIMITS.colourMean &&
-        by.colourShift <= SAME_PICTURE_LIMITS.colourShift
+        by.colourShift <= SAME_PICTURE_LIMITS.colourShift &&
+        by.colourPart <= SAME_PICTURE_LIMITS.colourPart &&
+        by.shiftPart <= SAME_PICTURE_LIMITS.shiftPart
       );
     }),
   );

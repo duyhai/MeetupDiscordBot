@@ -24,12 +24,34 @@ export interface BanLiveDeps {
   enabled: () => Promise<boolean>;
   watchList: () => Promise<BanWatchEntry[]>;
   report: (hits: readonly BanHit[]) => Promise<unknown>;
+  /** This Discord account is not in the server any more (see markLeft). */
+  leftServer: (discordId: string) => Promise<void>;
   /**
    * Shared by every check that uses these deps. After a check runs out of
    * time before it has the flag and the list, checks are skipped until
    * `until` (epoch ms), so a hung read holds up one caller, not each one.
    */
   breaker?: { until: number };
+}
+
+/**
+ * Someone left the server, was kicked or was banned there: should they come
+ * back, the ban watch alerts again, also on the same day. Never throws and
+ * logs no id; with the flag Off it stops at the flag.
+ */
+export async function noteServerLeave(
+  deps: Pick<BanLiveDeps, 'enabled' | 'leftServer'>,
+  discordId: string,
+): Promise<void> {
+  try {
+    if (await deps.enabled()) {
+      await deps.leftServer(discordId);
+    }
+  } catch (error: unknown) {
+    logger.warn(
+      `Ban watch: noting who left the server failed: ${error instanceof Error ? error.name : 'Error'}`,
+    );
+  }
 }
 
 async function check(
@@ -46,6 +68,11 @@ async function check(
   progress.read = true;
   if (list.length === 0) {
     return 'done';
+  }
+  if (source === 'server-join' && subject.discordId !== undefined) {
+    // Just added, so they were not in the server: an alert from before is
+    // about an earlier stay, whether or not anyone saw them leave.
+    await noteServerLeave(deps, subject.discordId);
   }
   const matches = matchSubject(buildBanIndex(list), subject);
   if (matches.length === 0) {
@@ -151,6 +178,8 @@ export function productionBanLiveDeps(client: Client): BanLiveDeps {
     enabled: cachedEnabled,
     watchList: cachedWatchList,
     report: (hits) => reportBanHits(productionBanAlertDeps(client), hits),
+    leftServer: async (discordId) =>
+      (await PostgresBanRepository.instance()).markLeft('server', [discordId]),
     breaker,
   };
 }

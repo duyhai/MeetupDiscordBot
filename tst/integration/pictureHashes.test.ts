@@ -102,7 +102,12 @@ const OTHER = Buffer.alloc(PICTURE_HASH_BYTES, 2);
     await bans.addIdentity(id, 'meetup', '2002', STAFF);
     await bans.addIdentity(id, 'name', 'Sample Other', STAFF);
     expect(await repo.banHashes()).toEqual([
-      { banId: id, hash: HASH, meetupIds: ['2002', '1001'] },
+      {
+        banId: id,
+        version: first.version,
+        hash: HASH,
+        meetupIds: ['2002', '1001'],
+      },
     ]);
 
     await bans.setUploadedPhoto(id, Buffer.from('two'), STAFF);
@@ -113,6 +118,23 @@ const OTHER = Buffer.alloc(PICTURE_HASH_BYTES, 2);
     expect(await repo.purgeBanHashes()).toBe(1);
     await hashAll(OTHER);
     expect((await repo.banHashes())[0].hash).toEqual(OTHER);
+  });
+
+  it('a photo stands until it is replaced or the ban lifted, and not for the banned account itself', async () => {
+    const id = await banWithPhoto('1001');
+    await bans.addIdentity(id, 'meetup', '2002', STAFF);
+    await hashAll();
+    const [ban] = await repo.banHashes();
+    expect(await repo.photoStands(ban, '3003')).toBe(true);
+    expect(await repo.photoStands(ban, '1001')).toBe(false);
+    expect(await repo.photoStands(ban, '2002')).toBe(false);
+    await bans.setUploadedPhoto(id, Buffer.from('two'), STAFF);
+    expect(await repo.photoStands(ban, '3003')).toBe(false);
+    await hashAll();
+    const [again] = await repo.banHashes();
+    expect(await repo.photoStands(again, '3003')).toBe(true);
+    await bans.lift(id, STAFF, 'Sample reason');
+    expect(await repo.photoStands(again, '3003')).toBe(false);
   });
 
   it('a photo with nothing to compare is kept as looked at, and never compared', async () => {

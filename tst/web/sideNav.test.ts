@@ -13,6 +13,7 @@ const LEAD: PageUser = {
   csrfToken: 't',
   staffRoles: ['leadership'],
   newHostsNav: true,
+  newMembersNav: true,
 };
 
 const page = (
@@ -61,7 +62,9 @@ describe('the staff side list on a computer', () => {
     '/dashboard/features',
   ];
   const LEADERS = [
-    ...SHARED.slice(0, 7),
+    ...SHARED.slice(0, 5),
+    '/dashboard/members/new',
+    ...SHARED.slice(5, 7),
     '/dashboard/hosts/new',
     '/dashboard/hosts/cohosting',
     ...SHARED.slice(7),
@@ -76,6 +79,12 @@ describe('the staff side list on a computer', () => {
       { ...LEAD, newHostsNav: false },
       LEADERS.filter((h) => !/\/hosts\/(new|cohosting)$/.test(h)),
     ],
+    [
+      'leadership while ban-watch is off',
+      { ...LEAD, newMembersNav: false },
+      LEADERS.filter((h) => h !== '/dashboard/members/new'),
+    ],
+    ['a moderator while both are on', { ...LEAD, ...MOD }, SHARED],
     [
       'someone with no role on record',
       { username: 'Sample', csrfToken: 't' },
@@ -226,7 +235,10 @@ describe('the staff side list on a computer', () => {
       '@container staff-main (max-width:24em){nav.side~main table.stack,nav.side~main table.stack tbody{display:block}',
     );
     expect(css).toContain(
-      '@container staff-main (max-width:38em){nav.side~main .ft-list>li{grid-template-columns:minmax(0,1fr) auto}',
+      '@container staff-main (max-width:38em){nav.side~main .nm-checks{grid-template-columns:minmax(0,1fr)}',
+    );
+    expect(css).toContain(
+      'nav.side~main .ft-list>li{grid-template-columns:minmax(0,1fr) auto}',
     );
     expect(css).toContain('nav.side~main table.changes tr{display:grid;');
     expect(css).toContain(
