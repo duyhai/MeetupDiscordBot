@@ -20,7 +20,7 @@ import { AttendanceEvidence } from '../lib/reports/types.js';
 import { isWorkspaceMonth } from '../lib/workspace/months.js';
 import { tz } from '../util/timezone.js';
 import { dashboardLocals } from './dashboardRouter.js';
-import { SafeHtml, html, localUrl, staticRaw } from './html.js';
+import { SafeHtml, SafeUrl, html, localUrl, staticRaw } from './html.js';
 import { discordProfileUrl, discordUserLink } from './links.js';
 import { errorPage, layout, navKeyFor } from './pages.js';
 
@@ -59,6 +59,15 @@ export const BAN_PHOTO_SCRIPT = staticRaw`document.querySelectorAll('form[data-b
 // eslint-disable-next-line @stylistic/max-len -- one line, so the script text is exactly what runs
 export const BAN_REFERENCE_SCRIPT = staticRaw`(function(){var box=document.querySelector('label[data-banref-filter]'),list=document.querySelector('[data-banref-list]'),count=document.querySelector('[data-banref-count]'),none=document.querySelector('[data-banref-none]');if(!box||!list||!count||!none){return;}var input=box.querySelector('input');if(!input||typeof ''.normalize!=='function'){return;}var cards=list.querySelectorAll('li[data-banref-key]'),total=cards.length;function space(c){return c<=32||c===160||c===5760||(c>=8192&&c<=8202)||c===8232||c===8233||c===8239||c===8287||c===12288||c===65279;}function fold(s){var n=s.normalize('NFD').toLowerCase(),o='',i,c;for(i=0;i<n.length;i+=1){c=n.charCodeAt(i);if(c===0||(c>=768&&c<=879)){continue;}o+=c===273?'d':space(c)?' ':n.charAt(i);}return o.split(' ').filter(Boolean).join(' ');}function apply(){var q=fold(input.value),shown=0,i,hit;for(i=0;i<total;i+=1){hit=(cards[i].getAttribute('data-banref-key')||'').indexOf(q)!==-1;cards[i].hidden=!hit;if(hit){shown+=1;}}none.hidden=shown!==0;count.textContent=(shown===total?String(total):shown+' of '+total)+(total===1?' banned account':' banned accounts');}box.hidden=false;input.addEventListener('input',apply);apply();})();`;
 
+/**
+ * On a page that answers a POST in place: gives the browser the address of
+ * the page it stands for (data-address, a path of ours). Without it, reload
+ * offers to send the form again, and Back onto a second refusal is the
+ * browser's "confirm resubmission" page. With scripts off that is what
+ * happens, and the browser still asks before it sends anything.
+ */
+export const PAGE_ADDRESS_SCRIPT = staticRaw`history.replaceState(null,'',document.currentScript.getAttribute('data-address'));`;
+
 export function dashboardPage(
   res: Response,
   page: {
@@ -67,6 +76,8 @@ export function dashboardPage(
     status?: number;
     /** 'bans': BAN_PHOTO_SCRIPT too, at the end of the body, with the page nonce; 'banReference': BAN_REFERENCE_SCRIPT, the same way. */
     script?: 'bans' | 'banReference';
+    /** A page that answers a POST in place: the address it stands for. Nothing typed may be in it. */
+    address?: SafeUrl;
   },
 ): void {
   const { pageUser, nonce } = dashboardLocals(res);
@@ -76,6 +87,8 @@ export function dashboardPage(
   const bans = page.script === 'bans' ? html`<script nonce="${nonce}">${BAN_PHOTO_SCRIPT}</script>` : '';
   // prettier-ignore
   const banReference = page.script === 'banReference' ? html`<script nonce="${nonce}">${BAN_REFERENCE_SCRIPT}</script>` : '';
+  // prettier-ignore
+  const address = page.address ? html`<script nonce="${nonce}" data-address="${page.address}">${PAGE_ADDRESS_SCRIPT}</script>` : '';
   res
     .status(page.status ?? 200)
     .type('html')
@@ -86,7 +99,7 @@ export function dashboardPage(
         user: pageUser,
         // The route decides the current tab, by comparison with the nav's own paths.
         current: navKeyFor(res.req?.originalUrl),
-        body: html`${page.body}${bans}${banReference}`,
+        body: html`${page.body}${bans}${banReference}${address}`,
       }),
     );
 }
