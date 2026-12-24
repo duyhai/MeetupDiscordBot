@@ -1,9 +1,25 @@
 import type { Preview } from '@storybook/html-vite';
+import { addons } from 'storybook/preview-api';
+
+// A link inside a previewed page names the story of the page it goes to
+// (links.ts previewScript); Storybook then shows that story, so the sidebar
+// and the toolbar's style, theme and width follow the click.
+window.addEventListener('message', (event) => {
+  const data = event.data as { type?: unknown; id?: unknown } | null;
+  if (
+    event.origin === window.location.origin &&
+    data?.type === 'preview-story' &&
+    typeof data.id === 'string' &&
+    /^[a-z0-9-]{1,120}$/.test(data.id)
+  ) {
+    addons.getChannel().emit('selectStory', { storyId: data.id });
+  }
+});
 
 const preview: Preview = {
   parameters: {
     layout: 'fullscreen',
-    // The built copy has one file per story: no Controls there (manager.ts).
+    // The built copy has one file per story: no Controls there.
     controls: { disable: Boolean(import.meta.env?.PROD) },
     viewport: {
       options: {

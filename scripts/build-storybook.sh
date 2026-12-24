@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# Builds the page previews (storybook/README.md) into storybook/storybook-static,
-# which the app serves to the 1.5 Leadership Team at /dashboard/storybook/.
+# Builds the page previews (storybook/README.md) into storybook/storybook-static:
+# a folder of plain files that works under any address, which CI publishes
+# to GitHub Pages from main (.github/workflows/node.js.yml). Nothing of it
+# is part of the app or of what is deployed to Heroku.
 # Run from the repository root after the app's own install (the pages are
 # rendered with the app's code). Storybook's own packages are installed for
-# the build and removed again, so they are never part of what is deployed.
+# the build and removed again.
 #
 # All or nothing: the build is made in storybook/storybook-static.building
 # and moved into place only when every step has finished. If any step fails,
 # the build takes longer than the limit, or this script is stopped (TERM,
 # INT, HUP), everything it started is stopped and nothing is left behind: no
-# storybook-static (not a half-built one, and not an older one either), so
-# the address answers its plain 404. Exits 0 on success, 1 otherwise.
+# storybook-static (not a half-built one, and not an older one either).
+# Exits 0 on success, 1 otherwise.
 #
 # Only what storybook/package-lock.json pins ever runs: the packages always
 # come from a clean `npm ci`, and the tools are called by their path inside
