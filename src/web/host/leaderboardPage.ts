@@ -40,6 +40,8 @@ import {
   MEDAL_NAME,
   bestStreakMarks,
   bestStreakWords,
+  runningStreakMarks,
+  runningStreakWords,
   marksLegend,
   medalDisc,
   medalDiscs,
@@ -144,58 +146,55 @@ function nameCell(data: Ready, memberId: string, selfId: string): SafeHtml {
 }
 
 /**
- * A cell of marks: the marks for the eye, and the same in words, which a
- * screen reader reads and a phone's opened row shows. With no marks, a
- * dash.
+ * A cell only a phone shows, in a row opened there: its label and the words.
+ * The label is fixed text in each: a data- attribute takes no data.
  */
-// The label is fixed text in each: a data- attribute takes no data.
-const MARKS_CELL = {
-  Medals: (inner: SafeHtml) =>
-    html`<td class="c-detail" data-label="Medals">${inner}</td>`,
-  Medal: (inner: SafeHtml) =>
-    html`<td class="c-detail" data-label="Medal">${inner}</td>`,
-  'Best streaks': (inner: SafeHtml) =>
-    html`<td class="c-detail c-best" data-label="Best streaks">${inner}</td>`,
+const DETAIL_CELL = {
+  Medals: (words: string) =>
+    html`<td class="c-detail" data-label="Medals">${words}</td>`,
+  Medal: (words: string) =>
+    html`<td class="c-detail" data-label="Medal">${words}</td>`,
+  'Running now': (words: string) =>
+    html`<td class="c-detail" data-label="Running now">${words}</td>`,
+  'Best ever': (words: string) =>
+    html`<td class="c-detail" data-label="Best ever">${words}</td>`,
 } as const;
 
-function marksCell(
-  label: keyof typeof MARKS_CELL,
-  marks: SafeHtml[],
-  words: string,
-): SafeHtml {
-  // prettier-ignore
-  const seen = html`<span class="marks" aria-hidden="true">${marks.length === 0 ? '–' : marks}</span>`;
-  return MARKS_CELL[label](html`${seen}<span class="words">${words}</span>`);
-}
-
 /**
- * The Host cell: the name, and under it on a phone the row's marks (its
- * medals and best streaks), so a name is never cut to make room for them.
- * A computer shows the same marks in their own columns.
+ * The Host cell: the name, and under it a line of marks for the eye. A
+ * computer shows the medals there; a phone adds the streaks running now as
+ * numbers. `medalsSaid` is the medals in words, for a screen reader on a
+ * computer, where no other cell says them.
  */
 function hostCell(
   data: Ready,
   memberId: string,
   selfId: string,
-  marks: SafeHtml[],
+  medals: SafeHtml[],
+  medalsSaid: string,
+  streaks: HostStreaks,
 ): SafeHtml {
-  // The line of marks is for the eye: the opened row says it in words.
+  const marks = [...medals, ...runningStreakMarks(streaks)];
   // prettier-ignore
   const line = marks.length === 0 ? '' : html`<span class="marks l2" aria-hidden="true">${marks}</span>`;
   // prettier-ignore
-  return html`<td class="event c-host" data-label="Host"><span class="l1">${nameCell(data, memberId, selfId)}</span>${line}</td>`;
+  const said = medals.length === 0 ? '' : html`<span class="sr-only hw">, ${medalsSaid}</span>`;
+  // prettier-ignore
+  return html`<td class="event c-host" data-label="Host"><span class="l1">${nameCell(data, memberId, selfId)}</span>${said}${line}</td>`;
 }
 
 /**
- * A row's streak cells. Best streaks: marks on a computer, words in a
- * phone's opened row. Then two cells only the opened row shows: the streak
- * running now, and the way to the host's page.
+ * A row's streaks. On a computer one cell: the streaks running now as marks
+ * (Hai's call, D48 C: the marks mean running now, so a streak is worth
+ * keeping), and under them the best ever in words. Then the cells only a
+ * phone's opened row shows: running now, best ever, and the way to the
+ * host's page.
  */
 function streakCells(
   data: Ready,
   memberId: string,
   streaks: HostStreaks,
-): SafeHtml {
+): { wide: SafeHtml; opened: SafeHtml } {
   const name = data.names.get(memberId);
   const href = data.byHost.has(memberId) ? profileUrl(memberId) : undefined;
   // No possessive: a name may end in s.
@@ -203,20 +202,18 @@ function streakCells(
   const who = name ? memberText(name) : 'this host';
   // prettier-ignore
   const link = href ? html`<td class="c-detail c-link"><a href="${href}">Hosting page of ${who}</a></td>` : '';
-  const best = marksCell(
-    'Best streaks',
-    bestStreakMarks(streaks, { unit: true }),
-    bestStreakWords(streaks),
-  );
-  // The streak running now: small text beside the best streaks on a
-  // computer (Hai's call, D43 C), its own line in a phone's opened row.
-  // With none running, a computer shows nothing there.
-  const running = runningStreak(streaks);
+  const running = runningStreakWords(streaks);
+  const best = bestStreakWords(streaks);
+  const marks = runningStreakMarks(streaks, { unit: true });
   // prettier-ignore
   const now = running === undefined
-    ? html`<td class="c-detail c-now none" data-label="Right now">No streak running</td>`
-    : html`<td class="c-detail c-now" data-label="Right now">${running}<span class="sr-only"> now</span></td>`;
-  return html`${best}${now}${link}`;
+    ? html`<span class="none">No streak running</span>`
+    : html`<span class="marks" aria-hidden="true">${marks}</span><span class="sr-only">${running}, running now. </span>`;
+  // prettier-ignore
+  const wide = html`<td class="c-st">${now}<span class="best">Best: ${best}</span></td>`;
+  // prettier-ignore
+  const opened = html`${DETAIL_CELL['Running now'](running ?? 'No streak running')}${DETAIL_CELL['Best ever'](best)}${link}`;
+  return { wide, opened };
 }
 
 /**
@@ -386,25 +383,31 @@ function monthBody(
     const hostStreaks = streaksFor(data, row.memberId);
     // This month's medal, when it has been awarded.
     const medal = row.medal ? [medalDisc(row.medal)] : [];
-    // Only an awarded month has a Medal column; a host without one keeps
-    // an empty cell (no bare "Medal" line in a phone's opened row).
+    // Only an awarded month says the medal in a phone's opened row; a host
+    // without one keeps an empty cell (no bare "Medal" line there).
     let medalTd: SafeHtml | '' = '';
     if (awarded) {
       medalTd = row.medal
-        ? marksCell('Medal', medal, MEDAL_NAME[row.medal])
+        ? DETAIL_CELL.Medal(MEDAL_NAME[row.medal])
         : html`<td class="c-detail" data-label="Medal"></td>`;
     }
     // prettier-ignore
     const place = html`<td class="c-place" data-label="Place">${row.place}</td>`;
     // prettier-ignore
     const events = html`<td class="c-events" data-label="Events">${row.events}</td>`;
-    const host = hostCell(data, row.memberId, selfId, [
-      ...medal,
-      ...bestStreakMarks(hostStreaks),
-    ]);
-    const rest = streakCells(data, row.memberId, hostStreaks);
+    const host = hostCell(
+      data,
+      row.memberId,
+      selfId,
+      medal,
+      row.medal ? `${MEDAL_NAME[row.medal]} medal` : '',
+      hostStreaks,
+    );
+    const { wide, opened } = streakCells(data, row.memberId, hostStreaks);
     const more = moreCell(data, row.memberId);
-    const cells = html`${place}${medalTd}${host}${events}${rest}${more}`;
+    // The streaks sit before the count on a computer; a phone's opened row
+    // lists the rest in order: medal, running now, best ever.
+    const cells = html`${place}${host}${wide}${events}${medalTd}${opened}${more}`;
     // prettier-ignore
     return row.memberId === selfId ? html`<tr class="you-row">${cells}</tr>
 ` : html`<tr>${cells}</tr>
@@ -431,12 +434,9 @@ function monthBody(
             <thead>
               <tr>
                 <th>Place</th>
-                ${awarded ? html`<th>Medal</th>` : ''}
                 <th class="c-host">Host</th>
+                <th>Streaks running now</th>
                 <th class="c-events">Events</th>
-                <th colspan="2">
-                  Best streaks<span class="sr-only"> and running now</span>
-                </th>
               </tr>
             </thead>
             <tbody>
@@ -694,7 +694,7 @@ function widthClass(desktop: boolean, phone: boolean): string {
 
 function gapRow(text: string, cls: string): SafeHtml {
   return html`<tr class="${`gap-row ${cls}`.trim()}">
-    <td colspan="6" class="gap-cell">
+    <td colspan="4" class="gap-cell">
       <span aria-hidden="true">⋯</span> ${text}
     </td>
   </tr>`;
@@ -755,14 +755,18 @@ function lifetimeParts(
     const place = html`<td class="c-place" data-label="Place">${s.place}</td>`;
     // prettier-ignore
     const events = html`<td class="c-events" data-label="Events">${s.events}</td>`;
-    const host = hostCell(data, s.memberId, selfId, [
-      ...discs,
-      ...bestStreakMarks(hostStreaks),
-    ]);
-    const medalCell = marksCell('Medals', discs, medalWords(medals));
-    const rest = streakCells(data, s.memberId, hostStreaks);
+    const host = hostCell(
+      data,
+      s.memberId,
+      selfId,
+      discs,
+      medalWords(medals),
+      hostStreaks,
+    );
+    const medalCell = DETAIL_CELL.Medals(medalWords(medals));
+    const { wide, opened } = streakCells(data, s.memberId, hostStreaks);
     const more = moreCell(data, s.memberId);
-    const cells = html`${place}${host}${events}${medalCell}${rest}${more}`;
+    const cells = html`${place}${host}${wide}${events}${medalCell}${opened}${more}`;
     const cls = [
       item.you ? 'you-row' : '',
       widthClass(item.desktop, item.phone),
@@ -804,11 +808,8 @@ function lifetimeParts(
       <tr>
         <th>Place</th>
         <th class="c-host">Host</th>
+        <th>Streaks running now</th>
         <th class="c-events">Events</th>
-        <th>Medals</th>
-        <th colspan="2">
-          Best streaks<span class="sr-only"> and running now</span>
-        </th>
       </tr>
     </thead>
     <tbody>

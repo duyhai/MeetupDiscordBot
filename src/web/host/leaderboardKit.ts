@@ -126,6 +126,38 @@ export function bestStreakMarks(
   ];
 }
 
+/**
+ * The streaks running now as small marks: a flame and the days in a row, a
+ * gem and the weeks in a row. One not running is left out. `unit` follows
+ * the number with its word ("12 days").
+ */
+export function runningStreakMarks(
+  streaks: HostStreaks,
+  { unit = false }: { unit?: boolean } = {},
+): SafeHtml[] {
+  const text = (n: number, one: string): string => {
+    return unit ? plural(n, one) : String(n);
+  };
+  const { daily, weekly } = streaks;
+  return [
+    ...(daily.current > 0 ? [flame(text(daily.current, 'day'))] : []),
+    ...(weekly.current > 0 ? [gem(text(weekly.current, 'week'))] : []),
+  ];
+}
+
+/** "2 days, 32 weeks in a row": the streaks running now; undefined with none. */
+export function runningStreakWords(streaks: HostStreaks): string | undefined {
+  const parts = [
+    ...(streaks.daily.current > 0
+      ? [plural(streaks.daily.current, 'day')]
+      : []),
+    ...(streaks.weekly.current > 0
+      ? [plural(streaks.weekly.current, 'week')]
+      : []),
+  ];
+  return parts.length === 0 ? undefined : `${parts.join(', ')} in a row`;
+}
+
 /** "5 days in a row, 6 weeks in a row": the best streaks in words. */
 export function bestStreakWords(streaks: HostStreaks): string {
   const parts = [
@@ -206,12 +238,12 @@ export function marksLegend(): SafeHtml {
         bronze</span
       >
       <span
-        ><span class="marks" aria-hidden="true">${flame('')}</span> best days in
-        a row</span
+        ><span class="marks" aria-hidden="true">${flame('')}</span> days in a
+        row, running now</span
       >
       <span
-        ><span class="marks" aria-hidden="true">${gem('')}</span> best weeks in
-        a row</span
+        ><span class="marks" aria-hidden="true">${gem('')}</span> weeks in a
+        row, running now</span
       >
     </p>
     <p class="muted">
