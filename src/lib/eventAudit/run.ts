@@ -388,6 +388,8 @@ export async function runEventAudit(
     });
   } catch (error) {
     await recordFailure(deps, startedAt, requestedBy, error);
+    // Needs no Meetup, and rows about people must not outstay an outage.
+    await pruneDropOuts(deps);
     return { ok: false, error };
   }
   const durationMs = deps.now().getTime() - startedAt.getTime();

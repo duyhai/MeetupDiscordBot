@@ -459,11 +459,14 @@ describe('button variants', () => {
     expect(text).toContain('<button type="submit">Record suspension</button>');
   });
 
-  it('Hall of Fame copy buttons are primary', async () => {
+  it('Hall of Fame: the copy with mentions is primary, the plain one is not', async () => {
     const { get } = await setup();
     const text = collapse((await get('/dashboard/hall-of-fame/2026-09')).text);
     expect(text).toContain(
-      '<button type="button" data-copy="hof-post">Copy</button>',
+      '<button type="button" data-copy-post="hof-post-mentions">Copy the post, with mentions</button>',
+    );
+    expect(text).toContain(
+      '<button type="button" class="ghost" data-copy-post="hof-post">Copy it as plain text</button>',
     );
     expect(text).toContain(
       '<button type="submit" class="ghost">Refresh from Meetup</button>',
@@ -566,5 +569,34 @@ describe('per-page polish', () => {
       /nav\.pager a,nav\.pager strong,nav\.pager span\{[^}]*min-height:var\(--tap\)/,
     );
     expect(STYLE.value).toMatch(/--tap:44px/);
+  });
+
+  it('with scripts off the Hall of Fame copy buttons are not shown', () => {
+    expect(STYLE.value).toContain(
+      '@media (scripting:none){.copy-post{display:none}}',
+    );
+  });
+
+  it('a drop-down and its button stay on one line, on a phone too', () => {
+    const rule = 'main form.filters.pick{flex-wrap:nowrap;';
+    expect(STYLE.value).toContain(rule);
+    // Outside any media rule, or a phone would stack them again.
+    const before = STYLE.value.slice(0, STYLE.value.indexOf(rule));
+    expect(before.split('{').length).toBe(before.split('}').length);
+  });
+
+  it('the Top hosts tabs are narrow on a phone and roomier from 640px', () => {
+    const tabs = (padding: string) =>
+      `.tab-row>nav.pager.choices a,.tab-row>nav.pager.choices strong{padding:0 ${padding}}`;
+    const [narrow, wide] = ['9px', 'var(--s3)'].map((p) =>
+      STYLE.value.indexOf(tabs(p)),
+    );
+    expect(narrow).toBeGreaterThan(-1);
+    expect(wide).toBeGreaterThan(
+      STYLE.value.indexOf('@media (min-width:640px){.tab-row{', narrow),
+    );
+    expect(
+      STYLE.value.indexOf('@media (min-width:640px){.tab-row{'),
+    ).toBeGreaterThan(narrow);
   });
 });

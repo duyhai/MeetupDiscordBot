@@ -36,6 +36,7 @@ import {
 } from '../../lib/hostingPath/cohostMessages.js';
 import type { FeedbackTickDeps } from '../../lib/hostingPath/feedbackTick.js';
 import { barredNow } from '../../lib/hostingPath/cohostFacts.js';
+import { coHostsAmong } from '../../lib/hostingPath/feedbackKept.js';
 import { welcomeText } from '../../lib/hostingPath/welcomeMessage.js';
 import {
   freshHostRecords,
@@ -101,6 +102,49 @@ import { HOST_BASE, HOST_SESSION_OPTIONS, HostSession } from './hostSession.js';
 const logger = new Logger({ name: 'hostServices' });
 
 /**
+ * A Discord channel id from the environment, trimmed. undefined when unset
+ * or not a channel id; either warns once per call, by name (never the
+ * value), with what is then `missing`.
+ */
+function channelIdFrom(
+  env: Record<string, string | undefined>,
+  name: string,
+  missing: { unset: string; malformed: string },
+  warn: (message: string) => void,
+): string | undefined {
+  const value = env[name]?.trim();
+  if (!value) {
+    warn(`${name} is not set; ${missing.unset}`);
+    return undefined;
+  }
+  if (!DISCORD_ID.test(value)) {
+    warn(
+      `${name} is not a Discord channel id (17-20 digits); ${missing.malformed}`,
+    );
+    return undefined;
+  }
+  return value;
+}
+
+/**
+ * COHOST_FINDER_CHANNEL_ID: the channel of the daily co-host post
+ * (#cohost-finder). Without it there is no post; everything else works.
+ */
+export const cohostFinderChannelId = (
+  env: Record<string, string | undefined>,
+  warn: (message: string) => void = (message) => logger.warn(message),
+): string | undefined =>
+  channelIdFrom(
+    env,
+    'COHOST_FINDER_CHANNEL_ID',
+    {
+      unset: 'the daily co-host post is not sent',
+      malformed: 'the daily co-host post is not sent',
+    },
+    warn,
+  );
+
+/**
  * EVENT_REQUESTS_CHANNEL_ID, trimmed: the Discord channel website requests
  * are posted in. undefined when unset or not a channel id; either warns
  * once, by name (never the value), and website requests are then not
@@ -111,20 +155,15 @@ export function requestsChannelId(
   env: Record<string, string | undefined>,
   warn: (message: string) => void = (message) => logger.warn(message),
 ): string | undefined {
-  const value = env.EVENT_REQUESTS_CHANNEL_ID?.trim();
-  if (!value) {
-    warn(
-      'EVENT_REQUESTS_CHANNEL_ID is not set; website requests are not posted in Discord',
-    );
-    return undefined;
-  }
-  if (!DISCORD_ID.test(value)) {
-    warn(
-      'EVENT_REQUESTS_CHANNEL_ID is not a Discord channel id (17-20 digits); website requests are not posted',
-    );
-    return undefined;
-  }
-  return value;
+  return channelIdFrom(
+    env,
+    'EVENT_REQUESTS_CHANNEL_ID',
+    {
+      unset: 'website requests are not posted in Discord',
+      malformed: 'website requests are not posted',
+    },
+    warn,
+  );
 }
 
 /**
@@ -640,7 +679,11 @@ export function productionFeedbackTickDeps(
       messages.send(discordId, welcomeText(event, `${home}/path`, now)),
     alert: alertVia(getClient),
     purge: async (now) =>
-      (await PostgresFeedbackRepository.withoutSchema()).purge(now),
+      (await PostgresFeedbackRepository.withoutSchema()).purge(
+        now,
+        async (memberIds) =>
+          coHostsAmong(await PostgresSnapshotRepository.instance(), memberIds),
+      ),
   };
 }
 
