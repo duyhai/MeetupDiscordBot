@@ -262,6 +262,35 @@ describe('KIT_SCRIPT in a real DOM', () => {
     expect(trigger(document, 'Plain').hasAttribute('title')).toBe(false);
   });
 
+  it('a named trigger keeps its accessible name; an open details opens its dialog at once, and closing it focuses the button', () => {
+    const page = `<!doctype html><body><main>${
+      modal({
+        trigger: { label: 'Manage', name: 'Manage Sample Alder Nguyen' },
+        title: 'Sample Alder Nguyen',
+        body: html`<p>a</p>`,
+        open: true,
+      }).value
+    }${
+      modal({ trigger: { label: 'Plain' }, title: 'B', body: html`<p>b</p>` })
+        .value
+    }</main></body>`;
+    const { window, document, run } = load(page);
+    run();
+    const manage = trigger(document, 'Manage');
+    expect(manage.getAttribute('aria-label')).toBe(
+      'Manage Sample Alder Nguyen',
+    );
+    expect(trigger(document, 'Plain').hasAttribute('aria-label')).toBe(false);
+    const [opened, closed] = document.querySelectorAll('dialog');
+    expect(opened.hasAttribute('open')).toBe(true);
+    expect(closed.hasAttribute('open')).toBe(false);
+    document.dispatchEvent(
+      new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+    expect(opened.hasAttribute('open')).toBe(false);
+    expect(document.activeElement).toBe(manage);
+  });
+
   it('Void suspension: the moved form carries _csrf, version, action and note', async () => {
     const { document, run } = load(await monthPage());
     run();

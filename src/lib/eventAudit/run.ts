@@ -17,6 +17,7 @@ import {
   unconfirmedAlertEntry,
 } from './alerts.js';
 import { deletionChange, diffEvent } from './diff.js';
+import { DropOutTracking, pruneDropOuts, trackDropOuts } from './dropOuts.js';
 import { AuditMeetupReader, ReadMeetup } from './meetup.js';
 import {
   EventChange,
@@ -67,6 +68,8 @@ export interface EventAuditDeps {
   /** The host changes the site made on Meetup itself (co-hosts). Rejects when they cannot be read. */
   siteHostChanges(eventIds: string[], since: Date): Promise<SiteHostChange[]>;
   newLeaseValue(): string;
+  /** Who left a going list in an event's last days (`drop-out-tracking`). */
+  dropOuts: DropOutTracking;
 }
 
 export type RunOutcome =
@@ -333,7 +336,9 @@ async function recordFailure(
 /**
  * One snapshot pass. Never throws. Does not take the lease: job.ts does.
  * Meetup reads first (one credential call), then one transaction, then the
- * alerts and the prune.
+ * alerts and the prunes. Last, the going lists of events about to start
+ * (drop-out tracking, a credential call of its own): by then the audit is
+ * done, so neither its failure nor its two minutes can touch it.
  */
 export async function runEventAudit(
   deps: EventAuditDeps,
@@ -404,6 +409,8 @@ export async function runEventAudit(
   } catch (error) {
     logger.error(`Event audit prune failed: ${String(error)}`);
   }
+  await pruneDropOuts(deps);
+  await trackDropOuts(deps, reads.observations);
   return {
     ok: true,
     listed: reads.listed,

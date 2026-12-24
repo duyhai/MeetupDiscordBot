@@ -80,4 +80,21 @@ describe('withoutResponseData', () => {
     expect((error as Error).message).not.toContain('47.61');
     expect((error as Error).message).not.toContain('Secret Host');
   });
+
+  it('the drop-out read passes on no response data', async () => {
+    const client = new GqlMeetupClient('token');
+    vi.spyOn(
+      (client as unknown as { client: { request(): Promise<unknown> } }).client,
+      'request',
+    ).mockRejectedValue(leaky());
+    const error: unknown = await client
+      .getEventRsvpsForDropOuts('311000001', { first: 100 })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ClientError);
+    expect((error as ClientError).response.status).toBe(200);
+    expect(String((error as ClientError).message)).not.toContain('Secret Host');
+    expect(JSON.stringify((error as ClientError).response)).not.toContain(
+      'Secret Host',
+    );
+  });
 });
