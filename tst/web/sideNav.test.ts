@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { html } from '../../src/web/html.js';
+import { PAGE_PREVIEWS_URL, html } from '../../src/web/html.js';
 import { PageUser, STYLE, layout, loginPage } from '../../src/web/pages.js';
 
 const MOD: PageUser = {
@@ -64,7 +64,7 @@ describe('the staff side list on a computer', () => {
     ...SHARED.slice(0, 7),
     '/dashboard/hosts/new',
     ...SHARED.slice(7),
-    '/dashboard/storybook/?panel=false',
+    PAGE_PREVIEWS_URL,
   ];
 
   it.each([
@@ -114,6 +114,12 @@ describe('the staff side list on a computer', () => {
     expect(side.match(/aria-current/g)).toHaveLength(1);
     expect(side).toMatch(
       /<a href="\/dashboard\/suspensions" aria-current="page"/,
+    );
+  });
+
+  it('opens the page previews, another site, in a new tab', () => {
+    expect(sideOf(page(LEAD))).toContain(
+      `<a href="${PAGE_PREVIEWS_URL}" rel="noopener noreferrer" target="_blank"><span>Page previews (Storybook)</span></a>`,
     );
   });
 

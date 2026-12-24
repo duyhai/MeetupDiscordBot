@@ -42,6 +42,10 @@ export function sideNav<K extends string>(options: {
           : html`<span class="count" aria-hidden="true">${count.text}</span>`
       }`;
     const name = options.names?.[l.key] ?? l.label;
+    if (l.external) {
+      // prettier-ignore
+      return html`<a href="${l.href}" rel="noopener noreferrer" target="_blank"><span>${name}</span>${badge}</a>`;
+    }
     // prettier-ignore
     return l.key === options.current
       ? html`<a href="${l.href}" aria-current="page"><span>${name}</span>${badge}</a>`

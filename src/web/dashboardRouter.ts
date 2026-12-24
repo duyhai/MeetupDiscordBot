@@ -185,14 +185,12 @@ const locals = (res: Response) => res.locals as Locals;
 
 /**
  * Whether a request is for a page whose menu shows counts: a browser opening
- * a page, not a picture or a file on one. Home reads its own, and the page
- * previews have no menu.
+ * a page, not a picture or a file on one. Home reads its own.
  */
 function showsMenuCounts(req: Request): boolean {
   return (
     req.method === 'GET' &&
     req.path !== '/' &&
-    !req.path.startsWith(DASHBOARD_PATHS.storybook) &&
     (req.headers.accept ?? '').includes('text/html')
   );
 }

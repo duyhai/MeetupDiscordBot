@@ -177,9 +177,6 @@ describe('the menu counts through the router', () => {
     expect(
       (await open('/dashboard/', 'text/html')).menuCounts,
     ).not.toHaveBeenCalled();
-    expect(
-      (await open('/dashboard/storybook/x.html', 'text/html')).menuCounts,
-    ).not.toHaveBeenCalled();
   });
 
   it('a page still opens when they fail', async () => {

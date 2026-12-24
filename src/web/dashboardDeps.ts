@@ -123,7 +123,6 @@ import {
 } from './routes/dashboardPages.js';
 import { readMenuCounts } from './menuCounts.js';
 import { renderHomeReports, renderSettingsCards } from './routes/home.js';
-import { STORYBOOK_BUILD_DIR, diskPreviewFiles } from './routes/storybook.js';
 import { SessionStore } from './session.js';
 import {
   DASHBOARD_CACHE_TIMEOUT_MS,
@@ -378,7 +377,6 @@ export function dashboardPageDeps(): DashboardPageDeps {
     // one the gate reads.
     sessionStore: async () => new SessionStore(await dashboardCache()),
     isLeadership,
-    previews: diskPreviewFiles(STORYBOOK_BUILD_DIR),
     audit: auditActivity,
     snapshots: () => PostgresReportSnapshotRepository.instance(),
     // The refresh route: the timed request phase, the late-lease release and
