@@ -487,7 +487,7 @@ describe('KIT_SCRIPT in a real DOM: #159 review hardening', () => {
 describe('KIT_SCRIPT in a real DOM: the nav accordion', () => {
   const groups = (document: Document) =>
     document.querySelectorAll<El & { open: boolean }>(
-      'nav.site details[data-nav-group]',
+      'nav.site:not(.sections) details[data-nav-group]',
     );
 
   it('the page renders the current page’s group open; opening another closes it', async () => {

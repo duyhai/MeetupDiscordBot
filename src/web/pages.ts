@@ -20,7 +20,15 @@ import { staffBadges } from './roleBadges.js';
 import { ACCOUNT_MENU_SCRIPT, accountMenu } from './accountMenu.js';
 import { siteStyleHref } from './siteStyle.js';
 import { THEME_SCRIPT, themeToggle } from './theme.js';
-import { KIT_SCRIPT, accordionNav, linkButton } from './ui/index.js';
+import {
+  BarEntry,
+  KIT_SCRIPT,
+  accordionNav,
+  linkButton,
+  sectionBar,
+} from './ui/index.js';
+import { HERE_ROW_SCRIPT } from './ui/sectionBar.js';
+import type { IconName } from './ui/icons.js';
 
 export interface PageUser {
   username: string;
@@ -223,17 +231,19 @@ header.site .acct .name{display:none}}
 @media (max-width:899.98px) and (min-width:800px){header.site.with-nav .bar{gap:var(--s2)}
 header.site.with-nav nav.site a{padding:0 var(--s2)}}
 @media (max-width:799.98px){header.site.with-nav .bar{min-height:52px}
-header.site.with-nav nav.site{position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--surface);
+body.has-bar>nav.site.sections,header.site.with-nav nav.site{position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--surface);
 border-top:1px solid var(--line);padding:var(--s1) var(--s1) calc(var(--s1) + env(safe-area-inset-bottom,0px))}
-header.site.with-nav nav.site .tabs{flex:1;gap:0}
-header.site.with-nav nav.site a{flex:1 1 0;min-width:0;flex-direction:column;justify-content:center;gap:2px;
-min-height:52px;padding:var(--s1) 2px;border:0;border-radius:10px;font-size:.6875rem;font-weight:600;line-height:1.2}
-header.site.with-nav nav.site a[aria-current="page"]{color:var(--accent)}
-header.site.with-nav nav.site .ico{display:block}
+body.has-bar>nav.site.sections .tabs,header.site.with-nav nav.site .tabs{flex:1;gap:0}
+body.has-bar>nav.site.sections .tabs>a,body.has-bar>nav.site.sections summary,header.site.with-nav nav.site a{flex:1 1 0;
+min-width:0;flex-direction:column;justify-content:center;gap:2px;min-height:52px;
+padding:var(--s1) 2px;border:0;border-radius:10px;font-size:.6875rem;font-weight:600;line-height:1.2}
+body.has-bar>nav.site.sections [aria-current],header.site.with-nav nav.site a[aria-current="page"]{color:var(--accent)}
+body.has-bar>nav.site.sections .ico,header.site.with-nav nav.site .ico{display:block}
 body.has-bar main{padding-bottom:calc(88px + env(safe-area-inset-bottom,0px))}
 /* Keyboard focus and in-page links stop above the fixed bar, not under it. */
 html:has(body.has-bar){scroll-padding-bottom:calc(72px + env(safe-area-inset-bottom,0px))}}
-@media (max-width:359.98px){header.site.with-nav nav.site a{font-size:.5625rem;letter-spacing:-.02em;padding-left:0;padding-right:0}}
+@media (max-width:359.98px){body.has-bar>nav.site.sections .tabs>a,body.has-bar>nav.site.sections summary,
+header.site.with-nav nav.site a{font-size:.5625rem;letter-spacing:-.02em;padding-left:0;padding-right:0}}
 .acct.appear>summary{gap:6px;padding:0 var(--s3);border-color:transparent;background:transparent;color:var(--muted);
 font-size:var(--t-sm);font-weight:600;line-height:1}
 .acct.appear>summary::after{content:none}
@@ -305,6 +315,45 @@ padding:0 max(var(--s2),calc((100% - var(--width)) / 2 + var(--s2)));background:
 border-top:1px solid var(--line)}
 nav.site .nav-sub a{font-size:var(--t-sm)}}
 @media (max-width:479.98px){nav.site a,nav.site summary{padding:0 var(--s2)}}
+/* The staff site on a phone (ui/sectionBar.ts). The bar itself is the host site's, above: the rules it shares are
+   written there. Here: the menu rows give way to one row, the pages of the section you are in, and each bar button
+   opens its section's pages as a sheet over the bar. A <details>, so it opens with no script; the dimmed page behind
+   the sheet is part of the button, so a tap on it closes the sheet. Nothing below applies from 800px up. */
+nav.site.sections{display:none}
+@media screen and (max-width:799.98px){body.has-bar>nav.site.sections{display:flex;border-bottom:0}
+/* Forms here have tall boxes, and a browser scrolls only to the line you type on: leave room for the rest. */
+html:has(body.has-bar>nav.site.sections){scroll-padding-bottom:calc(124px + env(safe-area-inset-bottom,0px))}
+/* With larger text the labels grow until they would touch. At the usual size the first value is the smaller one. */
+body.has-bar>nav.site.sections .tabs>a,body.has-bar>nav.site.sections summary{font-size:min(.6875rem,4.2vw)}
+body.has-bar>nav.site:not(.sections){padding-bottom:0}
+body.has-bar>nav.site:not(.sections)::after,body.has-bar>nav.site.sections::after,
+body.has-bar>nav.site.sections summary::after{content:none}
+body.has-bar>nav.site:not(.sections):not(:has(summary.here)){display:none}
+body.has-bar>nav.site:not(.sections) .tabs{display:block;padding:0}
+body.has-bar>nav.site:not(.sections) .tabs>a,body.has-bar>nav.site:not(.sections) summary,
+body.has-bar>nav.site:not(.sections) details:not(:has(>summary.here)){display:none}
+body.has-bar>nav.site:not(.sections) details:has(>summary.here)::details-content{display:block;content-visibility:visible}
+body.has-bar>nav.site:not(.sections) .nav-sub{position:static;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;
+padding:0 var(--s2);background:var(--raised);border-top:0}
+body.has-bar>nav.site:not(.sections) .nav-sub a{font-size:var(--t-sm)}
+body.has-bar>nav.site.sections .tabs{min-width:0;flex-wrap:nowrap;max-width:none;margin:0;padding:0}
+body.has-bar>nav.site.sections details,body.has-bar>nav.site.sections details[open]{flex:1 1 0;min-width:0}
+body.has-bar>nav.site.sections summary{display:flex;box-sizing:border-box;width:100%}
+body.has-bar>nav.site.sections details[open]>summary{color:var(--accent-ink);background:var(--accent-soft)}
+body.has-bar>nav.site.sections details[open]>summary::before{content:"";position:absolute;left:0;right:0;bottom:100%;height:100vh;
+background:rgb(11 9 18 / .4);cursor:default}
+body.has-bar>nav.site.sections .sheet{position:absolute;left:0;right:0;bottom:100%;box-sizing:border-box;
+max-height:calc(100vh - 120px);max-height:calc(100dvh - 120px);overflow-y:auto;padding:var(--s3) var(--s4) var(--s4);
+background:var(--surface);border-top:1px solid var(--line);border-radius:16px 16px 0 0;
+box-shadow:0 -12px 24px rgb(11 9 18 / .18)}
+body.has-bar>nav.site.sections .sheet h2{margin:0 0 var(--s1);font-size:var(--t-sm);font-weight:600;color:var(--muted)}
+body.has-bar>nav.site.sections .sheet a{display:flex;min-height:48px;margin:0;padding:0 var(--s3);border:0;border-radius:0;color:var(--fg);
+font-size:var(--t-base);white-space:normal}
+body.has-bar>nav.site.sections .sheet a+a{border-top:1px solid var(--line)}
+body.has-bar>nav.site.sections .sheet a[aria-current="page"]{color:var(--accent);font-weight:700}
+body.has-bar>nav.site.sections .sheet a:hover{background:var(--raised)}}
+@media (max-width:359.98px){body.has-bar>nav.site.sections .tabs>a,body.has-bar>nav.site.sections summary{
+font-size:min(.5625rem,4.2vw)}}
 main{display:block;max-width:var(--width);margin:0 auto;padding:var(--s5) var(--s4) var(--s6)}
 main:focus{outline:none}
 .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:var(--s4);
@@ -1434,82 +1483,88 @@ const page = (key: NavKey, path: string, label: string): NavPage => ({
  * (member moderation; hosts and their events; analytics; the dashboard's
  * own settings). Links and labels are fixed.
  */
-const NAV: readonly (NavPage | { group: string; pages: readonly NavPage[] })[] =
-  [
-    { key: 'home', path: DASHBOARD_BASE, label: 'Home' },
-    {
-      group: 'Member moderation',
-      pages: [
-        page(
-          'workspace',
-          dashboardPath(DASHBOARD_PATHS.workspace),
-          'Workspace',
-        ),
-        page(
-          'noShowHistory',
-          dashboardPath(DASHBOARD_PATHS.noShowHistory),
-          'History',
-        ),
-        page(
-          'suspensions',
-          dashboardPath(DASHBOARD_PATHS.suspensions),
-          'Suspensions',
-        ),
-        page('bans', dashboardPath(DASHBOARD_PATHS.bans), 'Banned'),
-        page(
-          'identity',
-          dashboardPath(DASHBOARD_PATHS.identity),
-          'Identity changes',
-        ),
-      ],
-    },
-    {
-      group: 'Hosts & events',
-      pages: [
-        page(
-          'hostRequests',
-          dashboardPath(DASHBOARD_PATHS.hostRequests),
-          'Requests',
-        ),
-        page('newHosts', dashboardPath(DASHBOARD_PATHS.newHosts), 'New hosts'),
-        page(
-          'hostPromotion',
-          dashboardPath(DASHBOARD_PATHS.hostPromotion),
-          'Promotion',
-        ),
-        page(
-          'hallOfFame',
-          dashboardPath(DASHBOARD_PATHS.hallOfFame),
-          'Hall of Fame',
-        ),
-        page(
-          'eventChanges',
-          dashboardPath(DASHBOARD_PATHS.eventChanges),
-          'Event changes',
-        ),
-      ],
-    },
-    {
-      group: 'Analytics',
-      pages: [
-        page('trends', dashboardPath(DASHBOARD_PATHS.trends), 'Trends'),
-        page(
-          'retention',
-          dashboardPath(DASHBOARD_PATHS.retention),
-          'Retention',
-        ),
-        page('topHosts', dashboardPath(DASHBOARD_PATHS.topHosts), 'Top hosts'),
-      ],
-    },
-    {
-      group: 'Settings',
-      pages: [
-        page('settings', dashboardPath(DASHBOARD_PATHS.settings), 'General'),
-        page('sessions', dashboardPath(DASHBOARD_PATHS.sessions), 'Sessions'),
-        page('features', dashboardPath(DASHBOARD_PATHS.features), 'Features'),
-      ],
-    },
-  ];
+const NAV: readonly (
+  | (NavPage & { icon: IconName })
+  | {
+      group: string;
+      /** The phone bar's drawing, and its label when the name is too long. */
+      icon: IconName;
+      short?: string;
+      pages: readonly NavPage[];
+    }
+)[] = [
+  { key: 'home', path: DASHBOARD_BASE, label: 'Home', icon: 'home' },
+  {
+    group: 'Member moderation',
+    icon: 'people',
+    short: 'Members',
+    pages: [
+      page('workspace', dashboardPath(DASHBOARD_PATHS.workspace), 'Workspace'),
+      page(
+        'noShowHistory',
+        dashboardPath(DASHBOARD_PATHS.noShowHistory),
+        'History',
+      ),
+      page(
+        'suspensions',
+        dashboardPath(DASHBOARD_PATHS.suspensions),
+        'Suspensions',
+      ),
+      page('bans', dashboardPath(DASHBOARD_PATHS.bans), 'Banned'),
+      page(
+        'identity',
+        dashboardPath(DASHBOARD_PATHS.identity),
+        'Identity changes',
+      ),
+    ],
+  },
+  {
+    group: 'Hosts & events',
+    icon: 'calendar',
+    short: 'Hosts',
+    pages: [
+      page(
+        'hostRequests',
+        dashboardPath(DASHBOARD_PATHS.hostRequests),
+        'Requests',
+      ),
+      page('newHosts', dashboardPath(DASHBOARD_PATHS.newHosts), 'New hosts'),
+      page(
+        'hostPromotion',
+        dashboardPath(DASHBOARD_PATHS.hostPromotion),
+        'Promotion',
+      ),
+      page(
+        'hallOfFame',
+        dashboardPath(DASHBOARD_PATHS.hallOfFame),
+        'Hall of Fame',
+      ),
+      page(
+        'eventChanges',
+        dashboardPath(DASHBOARD_PATHS.eventChanges),
+        'Event changes',
+      ),
+    ],
+  },
+  {
+    group: 'Analytics',
+    icon: 'chart',
+    pages: [
+      page('trends', dashboardPath(DASHBOARD_PATHS.trends), 'Trends'),
+      page('retention', dashboardPath(DASHBOARD_PATHS.retention), 'Retention'),
+      page('topHosts', dashboardPath(DASHBOARD_PATHS.topHosts), 'Top hosts'),
+    ],
+  },
+  {
+    group: 'Settings',
+    icon: 'gear',
+    pages: [
+      page('settings', dashboardPath(DASHBOARD_PATHS.settings), 'General'),
+      page('sessions', dashboardPath(DASHBOARD_PATHS.sessions), 'Sessions'),
+      page('features', dashboardPath(DASHBOARD_PATHS.features), 'Features'),
+    ],
+  },
+];
 
 /** Every nav page, flat. */
 const NAV_PAGES: readonly NavPage[] = NAV.flatMap((e) => {
@@ -1546,8 +1601,13 @@ export function navKeyFor(requestPath: string | undefined): NavKey | undefined {
 
 export const PAGE_PREVIEWS_LABEL = 'Page previews (Storybook)';
 
-/** The accordion nav (ui/nav.ts); the current page's group renders open. */
-function siteNav(current: NavKey | undefined, user: PageUser): SafeHtml {
+/**
+ * The pages this person's menu lists, in order. The one place that decides
+ * it: the menu a computer shows and the bar a phone shows are both drawn
+ * from this list, so they can never disagree. A label only: every page
+ * checks the role for itself.
+ */
+function navEntries(user: PageUser): BarEntry<NavKey>[] {
   const leader = user.staffRoles?.includes('leadership') === true;
   // New hosts is for leadership, and only while its feature is on.
   const shown = (p: NavPage) =>
@@ -1569,20 +1629,18 @@ function siteNav(current: NavKey | undefined, user: PageUser): SafeHtml {
         },
       ]
     : [];
-  return accordionNav<NavKey>({
-    label: 'Dashboard pages',
-    current,
-    entries: NAV.map((e) => {
-      return 'group' in e
-        ? {
-            group: e.group,
-            links: [
-              ...e.pages.filter(shown).map(link),
-              ...(e.group === 'Settings' ? previewsLink : []),
-            ],
-          }
-        : link(e);
-    }),
+  return NAV.map((e) => {
+    return 'group' in e
+      ? {
+          group: e.group,
+          icon: e.icon,
+          short: e.short,
+          links: [
+            ...e.pages.filter(shown).map(link),
+            ...(e.group === 'Settings' ? previewsLink : []),
+          ],
+        }
+      : { ...link(e), icon: e.icon };
   });
 }
 
@@ -1610,11 +1668,22 @@ export function layout({
         csrfToken: user.csrfToken,
       })
     : themeToggle();
-  const nav = user ? siteNav(current, user) : '';
+  const entries = user ? navEntries(user) : [];
+  // The accordion nav (ui/nav.ts); the current page's group renders open.
+  const nav = user
+    ? accordionNav<NavKey>({ label: 'Dashboard pages', current, entries })
+    : '';
+  // A phone's way around (ui/sectionBar.ts): after the content, where it sits.
+  const bar = user
+    ? sectionBar<NavKey>({ label: 'Sections', current, entries })
+    : '';
   // The UI kit's one script (nav accordion, copy buttons, modals), once on
-  // every signed-in page, after the content it wires.
+  // every signed-in page, after the content it wires. Last, the phone's
+  // "you are here" row (ui/sectionBar.ts).
   // prettier-ignore
-  const kit = user ? html`<script nonce="${nonce}">${KIT_SCRIPT}</script><script nonce="${nonce}">${ACCOUNT_MENU_SCRIPT}</script>` : '';
+  const kit = user ? html`<script nonce="${nonce}">${KIT_SCRIPT}</script><script nonce="${nonce}">${ACCOUNT_MENU_SCRIPT}</script>${
+    html`<script nonce="${nonce}">${HERE_ROW_SCRIPT}</script>`
+  }` : '';
   // prettier-ignore
   return html`<!doctype html>
 <html lang="en">
@@ -1626,11 +1695,12 @@ export function layout({
 <link rel="stylesheet" href="${siteStyleHref()}" nonce="${nonce}">
 <script nonce="${nonce}">${THEME_SCRIPT}</script>
 </head>
-<body>
+${user ? html`<body class="has-bar">` : html`<body>`}
 <a class="skip" href="#main">Skip to main content</a>
 <header class="site"><div class="bar"><strong class="brand">1.5 Gen Asians <small>staff</small></strong>${account}</div></header>
 ${nav}
 <main id="main" tabindex="-1">${body}</main>
+${bar}
 ${kit}
 </body>
 </html>`.value;
