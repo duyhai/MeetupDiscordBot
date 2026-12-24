@@ -83,6 +83,7 @@ import { PAY_RECHECK_PAGE, recheckTarget } from './payRecheck.js';
 import {
   HOST_NEXT_COOKIE,
   NEXT_MAX_AGE_SEC,
+  isMoneyAddress,
   isPayPath,
   openNext,
   safeReturnPath,
@@ -463,7 +464,9 @@ function fail(res: Response, status: HostErrorStatus, message?: string) {
   if (!locals(res).nonce) {
     locals(res).nonce = crypto.randomBytes(16).toString('base64');
   }
-  send(res, status, hostErrorPage(status, locals(res).nonce, message));
+  // Never the dumpling on an address about money, whatever is refused there.
+  const plain = isMoneyAddress(res.req?.originalUrl ?? '');
+  send(res, status, hostErrorPage(status, locals(res).nonce, message, plain));
 }
 
 /** The session fields an admitted resolution decides: a member is a regular-tier non-host. */

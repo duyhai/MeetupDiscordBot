@@ -14,6 +14,7 @@ import {
   WRAPPED_STATS_VERSION,
 } from '../../../src/lib/wrapped/cache.js';
 import { createHostRouter } from '../../../src/web/host/hostRouter.js';
+import { STYLE } from '../../../src/web/pages.js';
 import {
   WrappedPageDeps,
   registerWrappedPage,
@@ -480,6 +481,15 @@ describe('GET /host/wrapped', () => {
     expect(res.status).toBe(200);
     const text = strip(res.text);
     expect(text).toContain('1.5 Gen Wrapped 2026');
+    // The dumpling with a medal sits beside the title, once.
+    expect(text.match(/class="dumpling"/g)).toHaveLength(1);
+    expect(text).toMatch(
+      /<div class="with-dumpling stack-narrow">\s*<svg\s+class="dumpling"[\s\S]*?<h1>/,
+    );
+    // On a phone it sits above the title, centred; a computer is unchanged.
+    expect(STYLE.value).toContain(
+      '@media (max-width:479.98px){.with-dumpling.stack-narrow{flex-direction:column;text-align:center}}',
+    );
     expect(text).toContain('12');
     expect(text).toContain('40');
     expect(text).toContain('Food &amp; drink');
