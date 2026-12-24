@@ -102,7 +102,10 @@ describe('hostRouterFromEnv gives the router the production pages', () => {
     ]);
     const feedback = vi
       .spyOn(PostgresFeedbackRepository, 'instance')
-      .mockResolvedValue({ progressOf } as never);
+      .mockResolvedValue({
+        progressOf,
+        feedbackDone: async () => false,
+      } as never);
     try {
       registeredPaths({});
       const { firstRequest } = vi.mocked(createHostRouter).mock.calls[0][0];

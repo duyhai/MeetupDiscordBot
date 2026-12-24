@@ -53,6 +53,11 @@ export interface CohostPageDeps {
   /** The group's upcoming events, at most 5 minutes old. */
   upcoming: () => Promise<HostEvent[]>;
   facts: (memberId: string, isHost: boolean) => Promise<VolunteerFacts>;
+  /**
+   * Whether the host pages open for this member (isSiteHost), as
+   * loadRequest asks of the session.
+   */
+  isSiteHost: (memberId: string) => Promise<boolean>;
   /** Counted events each hosted. */
   hostedCounts: (memberIds: string[]) => Promise<Map<string, number>>;
   attended: (memberId: string) => Promise<number>;
