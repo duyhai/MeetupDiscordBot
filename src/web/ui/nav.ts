@@ -20,7 +20,11 @@ export type NavEntry<K extends string = string> = NavLink<K> | NavGroup<K>;
 const isGroup = <K extends string>(e: NavEntry<K>): e is NavGroup<K> =>
   'group' in e;
 
-function link<K extends string>(l: NavLink<K>, current: K | undefined) {
+/** One page's link, the same in the menu and in the phone bar's lists. */
+export function navLink<K extends string>(
+  l: NavLink<K>,
+  current: K | undefined,
+) {
   // aria-current is a literal, on the item the caller named.
   if (l.external) {
     // prettier-ignore
@@ -51,10 +55,10 @@ export function accordionNav<K extends string>(options: {
   const { current } = options;
   const items = options.entries.map((e) => {
     if (!isGroup(e)) {
-      return link(e, current);
+      return navLink(e, current);
     }
     const links = html`<div class="nav-sub">
-      ${e.links.map((l) => link(l, current))}
+      ${e.links.map((l) => navLink(l, current))}
     </div>`;
     // prettier-ignore
     return e.links.some((l) => l.key === current)

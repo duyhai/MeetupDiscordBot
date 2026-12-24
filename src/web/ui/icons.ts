@@ -163,6 +163,28 @@ const ICONS = {
       d="M3.5 13h17M12 9v11.5M12 9c-3.800 0-4.800-5-2-5s2 5 2 5zm0 0c3.800 0 4.800-5 2-5s-2 5-2 5z"
     />
   </svg>`,
+  chart: html`<svg
+    class="ico"
+    viewBox="0 0 24 24"
+    aria-hidden="true"
+    focusable="false"
+  >
+    <path d="M4 3.5v17h16.500" />
+    <path d="M8.500 16.500v-4M12.500 16.500V7M16.500 16.500v-6.500" />
+  </svg>`,
+  gear: html`<svg
+    class="ico"
+    viewBox="0 0 24 24"
+    aria-hidden="true"
+    focusable="false"
+  >
+    <path
+      d="M10.3 5.3l.3-2.400h2.800l.3 2.400 1.900.8 1.800-1.500 2 2-1.500 1.800.8 1.900 2.400.3v2.800l-2.400.3-.8 1.900 1.500 1.800-2 2
+        l-1.800-1.500-1.900.8-.3 2.400h-2.800l-.3-2.400-1.900-.8-1.800 1.500-2-2 1.500-1.800-.8-1.900-2.400-.3
+        v-2.800l2.400-.3.8-1.900-1.500-1.800 2-2 1.800 1.500z"
+    />
+    <circle cx="12" cy="12" r="3" />
+  </svg>`,
 } as const;
 
 export type IconName = keyof typeof ICONS;
