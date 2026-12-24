@@ -49,6 +49,9 @@ describe('a feature that is not built', () => {
       const { service, get, isTester } = setup(flag(stage, 100), true);
       await expect(service.enabled(KEY, member)).resolves.toBe(false);
       await expect(service.enabled(KEY, leader)).resolves.toBe(false);
+      // `decide` too: it answers "no", it does not reject as for an outage.
+      await expect(service.decide(KEY, member)).resolves.toBe(false);
+      await expect(service.decide(KEY, leader)).resolves.toBe(false);
       expect(get).not.toHaveBeenCalled();
       expect(isTester).not.toHaveBeenCalled();
       // The control: the same stored flag, built.
@@ -57,17 +60,34 @@ describe('a feature that is not built', () => {
     },
   );
 
-  it('event fees, as it stands, with On stored: hidden from everyone', async () => {
-    const get = vi.fn(async () => ({
-      ...flag('on'),
-      key: 'event-fees' as const,
-    }));
+  it('not built, with a store that is down: still "no", for decide as well', async () => {
+    info.built = false;
+    const service = featureService(async () => {
+      throw new Error('postgres down');
+    });
+    await expect(service.decide(KEY, leader)).resolves.toBe(false);
+    await expect(service.enabled(KEY, leader)).resolves.toBe(false);
+    // The control: built, the same outage is an outage to decide.
+    info.built = true;
+    await expect(service.decide(KEY, leader)).rejects.toThrow();
+    await expect(service.enabled(KEY, leader)).resolves.toBe(false);
+  });
+
+  it('event fees taken back to not built, with On stored: hidden from everyone', async () => {
+    const fees = FEATURES['event-fees'] as { built: boolean };
     const service = featureService(async () => ({
-      get,
+      get: async () => ({ ...flag('on'), key: 'event-fees' as const }),
       isTester: async () => true,
     }));
-    await expect(service.enabled('event-fees', leader)).resolves.toBe(false);
-    await expect(service.enabled('event-fees', member)).resolves.toBe(false);
+    await expect(service.decide('event-fees', member)).resolves.toBe(true);
+    fees.built = false;
+    try {
+      await expect(service.enabled('event-fees', leader)).resolves.toBe(false);
+      await expect(service.decide('event-fees', leader)).resolves.toBe(false);
+      await expect(service.decide('event-fees', member)).resolves.toBe(false);
+    } finally {
+      fees.built = true;
+    }
   });
 });
 
@@ -88,6 +108,23 @@ describe('feature service', () => {
     const { service, get } = setup(flag('on'));
     get.mockRejectedValueOnce(new Error('db down'));
     await expect(service.enabled(KEY, leader)).resolves.toBe(false);
+  });
+
+  it('decide gives the same answers, but rejects when it cannot tell', async () => {
+    const { service } = setup(flag('beta'), true);
+    await expect(service.decide(KEY, member)).resolves.toBe(true);
+    const plain = setup(flag('beta'), false);
+    await expect(plain.service.decide(KEY, member)).resolves.toBe(false);
+    const down = featureService(async () => {
+      throw new Error('db down');
+    });
+    await expect(down.decide(KEY, member)).rejects.toThrow();
+    const slow = setup(flag('on'));
+    slow.get.mockReturnValueOnce(new Promise(() => undefined));
+    await expect(slow.service.decide(KEY, member)).rejects.toThrow();
+    const list = setup(flag('beta'), true);
+    list.isTester.mockRejectedValueOnce(new Error('db down'));
+    await expect(list.service.decide(KEY, member)).rejects.toThrow();
   });
 
   it('a beta list failure means hidden', async () => {

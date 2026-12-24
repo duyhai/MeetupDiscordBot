@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { WorkspaceStatus } from '../../../src/lib/workspace/types.js';
+import type { EventRequest } from '../../../src/lib/repositories/postgresEventRequestRepository.js';
+import type { FeedbackAsk } from '../../../src/lib/repositories/postgresFeedbackRepository.js';
+import { memoryFeedbackStore } from '../../lib/hostingPath/feedbackFakes.js';
 
 import { STYLE } from '../../../src/web/pages.js';
 import { DashboardPageDeps } from '../../../src/web/routes/dashboardPages.js';
@@ -742,5 +745,606 @@ describe('Home page integration', () => {
     expect(res.status).toBe(200);
     expect(res.text).toContain('Reports will appear here');
     expect(res.text).not.toContain('What needs doing');
+  });
+});
+
+describe('new answers about co-hosts, for leadership', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const ago = (days: number) => new Date(PAGE_NOW.getTime() - days * DAY);
+  const LEADER = {
+    userId: '123456789012345678',
+    staffRoles: ['leadership' as const],
+  };
+  const answer = (
+    aboutId: string,
+    eventId: string,
+    answeredAt: Date | null,
+    askedId = '5151',
+  ): Partial<FeedbackAsk> => ({
+    eventId,
+    aboutId,
+    askedId,
+    eventAt: ago(10),
+    closesAt: new Date(PAGE_NOW.getTime() + 4 * DAY),
+    ...(answeredAt === null
+      ? {}
+      : {
+          answer: 'not-yet',
+          privateNote: 'PRIVATE words',
+          answeredAt,
+          version: 2,
+        }),
+  });
+
+  function leaderDeps(
+    options: {
+      leader?: boolean | Error;
+      asks?: Partial<FeedbackAsk>[] | Error | 'never';
+      flag?: boolean;
+      names?: Error;
+      /** Who the hosting records call a New host; 'off': the reader says the feature is off. */
+      newHostIds?: string[] | Error | 'off';
+      /** The waiting requests; an Error: they cannot be read. */
+      pending?: EventRequest[] | Error;
+      /** null: none linked. */
+      viewerMeetupId?: string | null | Error;
+    } = {},
+  ) {
+    const isLeadership = vi.fn(async () => {
+      if (options.leader instanceof Error) {
+        throw options.leader;
+      }
+      return options.leader ?? true;
+    });
+    const hostingPathOn = vi.fn(async () => options.flag ?? true);
+    const memberNames = vi.fn(async () => {
+      if (options.names) {
+        throw options.names;
+      }
+      return new Map([
+        ['4242', 'Sample Ben'],
+        ['3131', 'Sample Ann'],
+        ['8181', 'Sample Gil'],
+      ]);
+    });
+    const memory = memoryFeedbackStore(
+      ago(60),
+      Array.isArray(options.asks) ? options.asks : [],
+    );
+    const newAnswers = vi.fn(async (since: Date) => {
+      if (options.asks instanceof Error) {
+        throw options.asks;
+      }
+      if (options.asks === 'never') {
+        return new Promise<never>(() => {});
+      }
+      return memory.store.answeredSince(since);
+    });
+    const viewerMeetupId = vi.fn(async () => {
+      if (options.viewerMeetupId instanceof Error) {
+        throw options.viewerMeetupId;
+      }
+      return options.viewerMeetupId === null
+        ? undefined
+        : (options.viewerMeetupId ?? '1010');
+    });
+    // Home never reads the events of the last months: this fails the test if asked.
+    const recentEvents = vi.fn(async () => {
+      throw new Error('Home read the events');
+    });
+    const newHosts = vi.fn(async (ids: string[]) => {
+      if (options.newHostIds instanceof Error) {
+        throw options.newHostIds;
+      }
+      if (options.newHostIds === 'off') {
+        return undefined;
+      }
+      const fresh = options.newHostIds ?? [];
+      return {
+        records: new Map(
+          ids.map((id) => [id, { newHost: fresh.includes(id), hosted: [] }]),
+        ),
+        names: new Map<string, string>(),
+        asOf: ago(1),
+      };
+    });
+    const eventRequests = vi.fn(async () => {
+      if (options.pending instanceof Error) {
+        throw options.pending;
+      }
+      return fakeEventRequests(options.pending ?? []);
+    });
+    return {
+      isLeadership,
+      hostingPathOn,
+      memberNames,
+      newAnswers,
+      viewerMeetupId,
+      recentEvents,
+      newHosts,
+      eventRequests,
+    };
+  }
+  const page = async (
+    options: Parameters<typeof leaderDeps>[0] = {},
+    viewer: Parameters<typeof renderHomeReports>[1] = LEADER,
+  ) => {
+    const extra = leaderDeps(options);
+    const out = (await renderHomeReports(deps(extra), viewer)).value
+      .replace(/\s+/g, ' ')
+      .replace(/> </g, '><');
+    return { out, ...extra };
+  };
+  const ROW = /new answers? about/;
+  const UNREAD = "New answers about co-hosts can't be read right now.";
+  const reads = (made: ReturnType<typeof leaderDeps>) => [
+    made.isLeadership,
+    made.memberNames,
+    made.newAnswers,
+    made.viewerMeetupId,
+    made.recentEvents,
+    made.newHosts,
+  ];
+
+  it('counts the answers from the last 7 days, names who they are about, and links to the page', async () => {
+    const { out, recentEvents, newHosts } = await page({
+      asks: [
+        answer('4242', '900', ago(1)),
+        answer('3131', '800', ago(6)),
+        // Too old, and not answered: neither is new.
+        answer('4242', '700', ago(8)),
+        answer('3131', '900', null),
+      ],
+    });
+    expect(out).toContain('Needs you');
+    expect(out).toContain('2 new answers about co-hosts');
+    expect(out).toContain(
+      'Sample Ben</bdi> and <bdi>Sample Ann</bdi> · this week',
+    );
+    expect(out).toMatch(
+      /<a class="button ghost" href="\/dashboard\/hosts\/new" ?>Read<\/a/,
+    );
+    // Home never carries what was said.
+    expect(out).not.toMatch(/PRIVATE|Not yet/);
+    expect(out.indexOf('Needs you')).toBeLessThan(
+      out.indexOf('This month and last'),
+    );
+    // Only the answers: no hosting history for a count.
+    expect(recentEvents).not.toHaveBeenCalled();
+    expect(newHosts).not.toHaveBeenCalled();
+  });
+
+  it('is new for 7 days: counted just inside, not at 7 days exactly, not after', async () => {
+    const week = 7 * DAY;
+    const at = (ms: number) => new Date(PAGE_NOW.getTime() - ms);
+    const inside = await page({ asks: [answer('4242', '900', at(week - 1))] });
+    expect(inside.out).toContain('1 new answer about a co-host');
+    const edge = await page({ asks: [answer('4242', '900', at(week))] });
+    expect(edge.out).not.toMatch(ROW);
+    const after = await page({
+      asks: [answer('4242', '900', at(week + DAY / 2))],
+    });
+    expect(after.out).not.toMatch(ROW);
+  });
+
+  it('says one answer in the singular, and how many more people', async () => {
+    const one = await page({ asks: [answer('4242', '900', ago(1))] });
+    expect(one.out).toContain('1 new answer about a co-host');
+    expect(one.out).toContain('<bdi>Sample Ben</bdi> · this week');
+    const same = await page({
+      asks: [
+        answer('4242', '900', ago(1)),
+        answer('4242', '700', ago(2), '6161'),
+      ],
+    });
+    expect(same.out).toContain('2 new answers about co-hosts');
+    expect(same.out).toContain('<bdi>Sample Ben</bdi> · this week');
+    const three = await page({
+      asks: [
+        answer('4242', '900', ago(1)),
+        answer('3131', '800', ago(2)),
+        answer('8181', '700', ago(3)),
+      ],
+    });
+    expect(three.out).toContain('3 new answers about co-hosts');
+    expect(three.out).toMatch(/and 1 more · this week/);
+  });
+
+  it('leaves the names out when they cannot be read', async () => {
+    const { out } = await page({
+      asks: [answer('4242', '900', ago(1))],
+      names: new Error('db down'),
+    });
+    expect(out).toContain('1 new answer about a co-host');
+    expect(out).not.toContain('Sample Ben');
+    expect(out).toContain('This week');
+  });
+
+  it('shows no card with no new answer', async () => {
+    const { out } = await page({ asks: [answer('4242', '700', ago(8))] });
+    expect(out).not.toContain('Needs you');
+    expect(out).not.toMatch(ROW);
+    expect(out).toContain('This month and last');
+  });
+
+  it('asks the flag first: Off shows nothing and reads nothing, whoever asks', async () => {
+    const made = await page({
+      flag: false,
+      asks: new Error('db down'),
+      viewerMeetupId: new Error('db down'),
+    });
+    expect(made.out).not.toContain('Needs you');
+    expect(made.out).not.toContain(UNREAD);
+    expect(made.hostingPathOn).toHaveBeenCalled();
+    reads(made).forEach((read) => expect(read).not.toHaveBeenCalled());
+  });
+
+  it('never asks Discord about someone whose session is not leadership', async () => {
+    for (const staffRoles of [['moderator' as const], [], undefined]) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const made = await page(
+        { asks: [answer('4242', '900', ago(1))] },
+        { userId: LEADER.userId, staffRoles },
+      );
+      expect(made.out).not.toContain('Needs you');
+      expect(made.out).not.toMatch(ROW);
+      reads(made).forEach((read) => expect(read).not.toHaveBeenCalled());
+    }
+  });
+
+  it.each([
+    ['is no longer in leadership', false],
+    ['cannot be checked', new Error('discord down')],
+  ])(
+    'checks live: a leadership session that %s sees nothing, and nothing is read',
+    async (_what, leader) => {
+      const made = await page({
+        leader,
+        asks: [answer('4242', '900', ago(1))],
+      });
+      expect(made.out).not.toContain('Needs you');
+      expect(made.out).not.toMatch(ROW);
+      expect(made.out).not.toContain('Sample Ben');
+      expect(made.isLeadership).toHaveBeenCalledTimes(1);
+      [made.newAnswers, made.memberNames, made.viewerMeetupId].forEach((read) =>
+        expect(read).not.toHaveBeenCalled(),
+      );
+    },
+  );
+
+  it('shows nothing without a viewer', async () => {
+    const made = leaderDeps({ asks: [answer('4242', '900', ago(1))] });
+    const out = (await renderHomeReports(deps(made))).value;
+    expect(out).not.toMatch(ROW);
+    reads(made).forEach((read) => expect(read).not.toHaveBeenCalled());
+  });
+
+  it('shows a leader with no linked Meetup account nothing, and reads no answers', async () => {
+    const made = await page({
+      asks: [answer('4242', '900', ago(1))],
+      viewerMeetupId: null,
+    });
+    expect(made.out).not.toContain('Needs you');
+    expect(made.out).not.toMatch(ROW);
+    expect(made.newAnswers).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the answers', { asks: new Error('db down') }],
+    ["the viewer's own id", { viewerMeetupId: new Error('db down') }],
+  ] as const)(
+    "says it can't be read when %s fail, never 0",
+    async (_what, options) => {
+      const { out } = await page(options);
+      expect(out).toContain(UNREAD);
+      expect(out).not.toMatch(/\d new answer/);
+      expect(out).toContain('This month and last');
+    },
+  );
+
+  it("says it can't be read when the answers time out, like a failure", async () => {
+    vi.useFakeTimers();
+    try {
+      const made = leaderDeps({ asks: 'never' });
+      let out = '';
+      const pending = renderHomeReports(deps(made), LEADER).then((v) => {
+        out = v.value;
+      });
+      await vi.advanceTimersByTimeAsync(HOME_REPORTS_DEADLINE_MS);
+      await pending;
+      expect(out).toContain('Needs you');
+      expect(out).toContain(UNREAD);
+      expect(out).toContain('This month and last');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never counts an answer about the viewer, or one the viewer gave', async () => {
+    const about = await page({
+      asks: [answer('4242', '900', ago(1))],
+      viewerMeetupId: '4242',
+    });
+    expect(about.out).not.toMatch(ROW);
+    expect(about.out).not.toContain('Sample Ben');
+    const gave = await page({
+      asks: [
+        answer('4242', '900', ago(1), '1010'),
+        answer('3131', '800', ago(2)),
+      ],
+    });
+    expect(gave.out).toContain('1 new answer about a co-host');
+    expect(gave.out).toContain('<bdi>Sample Ann</bdi> · this week');
+    expect(gave.out).not.toContain('Sample Ben');
+  });
+
+  describe('a request waiting from a New host', () => {
+    const MARK = '<span class="badge info">New host</span>';
+    const WAITING = /event requests? waiting, from/;
+    const UNREAD_REQUESTS = "Requests from new hosts can't be read right now.";
+    const lunch = eventRequestRow({
+      id: '17',
+      meetupMemberId: '4242',
+      title: 'Sample dumpling lunch',
+      hostName: 'Sample Ben',
+    });
+    const hike = eventRequestRow({
+      id: '18',
+      meetupMemberId: '3131',
+      title: 'Sample ridge hike',
+      hostName: 'Sample Ann',
+    });
+    const old = eventRequestRow({
+      id: '19',
+      meetupMemberId: '5151',
+      title: 'Sample tea night',
+      hostName: 'Sample Dee',
+    });
+
+    it('says so with the mark and a way to the request, and quotes nobody', async () => {
+      const { out, newHosts, recentEvents } = await page({
+        pending: [lunch, old],
+        newHostIds: ['4242'],
+        asks: [answer('4242', '900', ago(1))],
+      });
+      expect(out).toContain('Needs you');
+      expect(out).toContain('1 event request waiting, from a new host');
+      expect(out).toContain(MARK);
+      expect(out).toContain('Sample dumpling lunch');
+      expect(out).toMatch(
+        /<a class="button ghost" href="\/dashboard\/hosts\/requests#request-17" ?>Review request<\/a/,
+      );
+      // The experienced host's request is not part of it.
+      const card = out.slice(0, out.indexOf('This month and last'));
+      expect(card).not.toContain('Sample tea night');
+      // No answer is quoted on Home.
+      expect(card).not.toMatch(
+        /PRIVATE|Not yet|their host said|With some support/,
+      );
+      // The request row comes first, then the answers.
+      expect(card.indexOf('event request waiting')).toBeLessThan(
+        card.indexOf('new answer about'),
+      );
+      expect(newHosts).toHaveBeenCalledTimes(1);
+      expect(newHosts.mock.calls[0][0].sort()).toEqual(['4242', '5151']);
+      expect(recentEvents).not.toHaveBeenCalled();
+    });
+
+    it('counts several, and sends them to the waiting requests', async () => {
+      const { out } = await page({
+        pending: [lunch, hike, old],
+        newHostIds: ['4242', '3131'],
+      });
+      expect(out).toContain('2 event requests waiting, from new hosts');
+      expect(out).toContain('Sample dumpling lunch');
+      expect(out).toContain('Sample ridge hike');
+      expect(out).toMatch(
+        /<a class="button ghost" href="\/dashboard\/hosts\/requests\?status=pending" ?>Review requests<\/a/,
+      );
+    });
+
+    it("leaves out a request filed from the viewer's Discord account under another Meetup id", async () => {
+      // Filed as Meetup 7777, then the leader linked another account.
+      const mine = eventRequestRow({
+        id: '20',
+        meetupMemberId: '7777',
+        discordUserId: LEADER.userId,
+        title: 'Sample leader picnic',
+      });
+      const alone = await page({ pending: [mine], newHostIds: ['7777'] });
+      expect(alone.out).not.toMatch(WAITING);
+      expect(alone.out).not.toContain('Needs you');
+      expect(alone.newHosts).not.toHaveBeenCalled();
+      const both = await page({
+        pending: [mine, lunch],
+        newHostIds: ['7777', '4242'],
+      });
+      expect(both.out).toContain('1 event request waiting, from a new host');
+      expect(
+        both.out.slice(0, both.out.indexOf('This month and last')),
+      ).not.toContain('Sample leader picnic');
+      expect(both.newHosts.mock.calls[0][0]).toEqual(['4242']);
+    });
+
+    it('counts only requests the queue would mark: the regular tier', async () => {
+      const promoted = eventRequestRow({
+        id: '21',
+        meetupMemberId: '6161',
+        tier: 'promoted',
+        title: 'Sample promoted brunch',
+      });
+      const only = await page({ pending: [promoted], newHostIds: ['6161'] });
+      expect(only.out).not.toMatch(WAITING);
+      expect(only.newHosts).not.toHaveBeenCalled();
+      const both = await page({
+        pending: [promoted, lunch],
+        newHostIds: ['6161', '4242'],
+      });
+      expect(both.out).toContain('1 event request waiting, from a new host');
+      expect(
+        both.out.slice(0, both.out.indexOf('This month and last')),
+      ).not.toContain('Sample promoted brunch');
+      expect(both.newHosts.mock.calls[0][0]).toEqual(['4242']);
+    });
+
+    it('never names who asked: the title and the mark only', async () => {
+      const { out } = await page({ pending: [lunch], newHostIds: ['4242'] });
+      const card = out.slice(0, out.indexOf('This month and last'));
+      expect(card).toContain('Sample dumpling lunch');
+      expect(card).not.toContain('Sample Ben');
+    });
+
+    it('shows two titles and counts the rest', async () => {
+      const tea = eventRequestRow({
+        id: '22',
+        meetupMemberId: '8181',
+        title: 'Sample tea tasting',
+      });
+      const walk = eventRequestRow({
+        id: '23',
+        meetupMemberId: '9191',
+        title: 'Sample river walk',
+      });
+      const { out } = await page({
+        pending: [lunch, hike, tea, walk],
+        newHostIds: ['4242', '3131', '8181', '9191'],
+      });
+      const card = out.slice(0, out.indexOf('This month and last'));
+      expect(card).toContain('4 event requests waiting, from new hosts');
+      expect(card).toMatch(
+        /<bdi>Sample dumpling lunch<\/bdi>, <bdi>Sample ridge hike<\/bdi> and 2 more ?</,
+      );
+      expect(card).not.toContain('Sample tea tasting');
+      expect(card).not.toContain('Sample river walk');
+    });
+
+    it('says "+" when the read of waiting requests was full', async () => {
+      const filler = Array.from({ length: 49 }, (_, i) =>
+        eventRequestRow({
+          id: String(100 + i),
+          meetupMemberId: '5151',
+          title: `Sample filler ${i}`,
+        }),
+      );
+      const full = await page({
+        pending: [lunch, ...filler],
+        newHostIds: ['4242'],
+      });
+      expect(full.out).toContain('1+ event requests waiting, from new hosts');
+      expect(full.out).toMatch(
+        /href="\/dashboard\/hosts\/requests\?status=pending" ?>Review requests</,
+      );
+      const under = await page({
+        pending: [lunch, ...filler.slice(1)],
+        newHostIds: ['4242'],
+      });
+      expect(under.out).toContain('1 event request waiting, from a new host');
+    });
+
+    it('shows nothing when no waiting request is from a New host, or none is waiting', async () => {
+      const none = await page({ pending: [old], newHostIds: [] });
+      expect(none.out).not.toContain('Needs you');
+      expect(none.out).not.toMatch(WAITING);
+      const empty = await page({ pending: [], newHostIds: ['4242'] });
+      expect(empty.out).not.toContain('Needs you');
+      expect(empty.newHosts).not.toHaveBeenCalled();
+    });
+
+    it("leaves out the viewer's own request, and reads nothing about them", async () => {
+      const { out, newHosts } = await page({
+        pending: [lunch],
+        newHostIds: ['4242'],
+        viewerMeetupId: '4242',
+      });
+      expect(out).not.toMatch(WAITING);
+      expect(out).not.toContain('Needs you');
+      expect(newHosts).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['with the flag Off', { flag: false }, LEADER],
+      [
+        'for a moderator session',
+        {},
+        { userId: LEADER.userId, staffRoles: ['moderator' as const] },
+      ],
+      ['for a leader the live check turns down', { leader: false }, LEADER],
+      [
+        'for a leader with no linked Meetup account',
+        { viewerMeetupId: null },
+        LEADER,
+      ],
+      [
+        'when the reader says the feature is off',
+        { newHostIds: 'off' as const },
+        LEADER,
+      ],
+    ])('shows nothing %s', async (_what, options, viewer) => {
+      const made = await page(
+        { pending: [lunch], newHostIds: ['4242'], ...options },
+        viewer,
+      );
+      expect(made.out).not.toMatch(WAITING);
+      expect(made.out).not.toContain(MARK);
+      expect(made.out).not.toContain('Needs you');
+      expect(made.out).not.toContain(UNREAD_REQUESTS);
+      if (!('newHostIds' in options)) {
+        expect(made.newHosts).not.toHaveBeenCalled();
+      }
+    });
+
+    it.each([
+      ['the hosting records', { newHostIds: new Error('stale') }],
+      ['the waiting requests', { pending: new Error('db down') }],
+    ])(
+      "says it can't be read when %s fail, never nothing",
+      async (_what, options) => {
+        const { out } = await page({
+          pending: [lunch],
+          newHostIds: ['4242'],
+          ...options,
+        });
+        expect(out).toContain('Needs you');
+        expect(out).toContain(UNREAD_REQUESTS);
+        expect(out).not.toMatch(WAITING);
+        expect(out).not.toContain(MARK);
+      },
+    );
+
+    it("says it can't be read when the hosting records time out", async () => {
+      vi.useFakeTimers();
+      try {
+        const made = leaderDeps({ pending: [lunch] });
+        made.newHosts.mockReturnValue(new Promise(() => {}));
+        let out = '';
+        const pending = renderHomeReports(deps(made), LEADER).then((v) => {
+          out = v.value;
+        });
+        await vi.advanceTimersByTimeAsync(HOME_REPORTS_DEADLINE_MS);
+        await pending;
+        expect(out).toContain(UNREAD_REQUESTS);
+        expect(out).toContain('This month and last');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  it.each([
+    ['a leadership session', ['leadership' as const], true],
+    ['a moderator session', ['moderator' as const], false],
+  ])('through the router, %s gets the card: %s', async (_who, roles, shown) => {
+    const made = leaderDeps({ asks: [answer('4242', '900', ago(1))] });
+    const { req } = await makeApp({
+      now: () => PAGE_NOW.getTime(),
+      staffRoles: async () => [...roles],
+      homeReports: (viewer) => renderHomeReports(deps(made), viewer),
+    });
+    const cookie = await signIn(req);
+    const res = await req.get('/dashboard/').set('Cookie', cookie);
+    expect(res.status).toBe(200);
+    expect(res.text.includes('1 new answer about a co-host')).toBe(shown);
+    expect(res.text.includes('Needs you')).toBe(shown);
+    expect(made.isLeadership).toHaveBeenCalledTimes(shown ? 1 : 0);
   });
 });

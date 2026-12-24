@@ -6,7 +6,8 @@ const EVENT_ID = /^[0-9]{1,20}$/;
 
 /**
  * The source answered, and there is no such event for fees: none with that
- * id, one of another group, or one that is cancelled or still a draft. The
+ * id, one of another group, or one that is still a draft. (A cancelled
+ * event of ours is an answer with `cancelled` set, not this.) The
  * one rejection that is an answer and not an outage, so pages say 404 for
  * it and 503 for every other.
  */
@@ -38,6 +39,12 @@ export interface EventRsvps {
   title: string;
   startsAt: Date;
   eventUrl: string;
+  /**
+   * The event was cancelled at the source. Nobody is going or waiting (the
+   * lists are empty), but the event and its hosts are still known, so a
+   * fee that exists for it can be shown as cancelled and removed.
+   */
+  cancelled: boolean;
 }
 
 /** What a source reports, before it is turned into answers. */
@@ -45,6 +52,8 @@ export interface EventRsvpFacts {
   title: string;
   startsAt: Date;
   eventUrl: string;
+  /** Cancelled at the source; `rsvps` is then ignored. */
+  cancelled?: boolean;
   hosts: Array<{ meetupMemberId: string; name: string }>;
   rsvps: Array<{
     meetupMemberId: string;
@@ -63,7 +72,8 @@ export interface EventRsvpFacts {
 export function buildEventRsvps(facts: EventRsvpFacts): EventRsvps {
   const standings = new Map<string, RsvpStanding>();
   const names = new Map<string, string>();
-  for (const rsvp of facts.rsvps) {
+  const cancelled = facts.cancelled === true;
+  for (const rsvp of cancelled ? [] : facts.rsvps) {
     names.set(rsvp.meetupMemberId, rsvp.name);
     if (rsvp.status === 'going') {
       const known =
@@ -100,6 +110,7 @@ export function buildEventRsvps(facts: EventRsvpFacts): EventRsvps {
     title: facts.title,
     startsAt: facts.startsAt,
     eventUrl: facts.eventUrl,
+    cancelled,
   };
 }
 

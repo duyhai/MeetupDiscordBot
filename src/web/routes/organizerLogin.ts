@@ -115,11 +115,11 @@ export function registerOrganizerLoginRoutes(
     title: string,
     body: SafeHtml,
   ) => {
-    const { session, nonce } = dashboardLocals(res);
+    const { pageUser, nonce } = dashboardLocals(res);
     res
       .status(status)
       .type('html')
-      .send(layout({ title, nonce, user: session, body }));
+      .send(layout({ title, nonce, user: pageUser, body }));
   };
 
   const result = (

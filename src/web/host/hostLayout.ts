@@ -90,10 +90,12 @@ function hostNav(
   homeCount = 0,
 ): SafeHtml {
   // Home knows what waits for the host; other pages do not read it, so only Home shows the count.
+  // A badge has room for two digits: past that it says "99+".
+  const shown = homeCount > 99 ? '99+' : homeCount;
   const count =
     homeCount > 0
       ? html`<span class="count"
-          >${homeCount}<span class="sr-only"> waiting for you</span></span
+          >${shown}<span class="sr-only"> waiting for you</span></span
         >`
       : '';
   const links = shownTo(role, showPath)
@@ -339,6 +341,14 @@ export type HostErrorStatus = keyof typeof HOST_ERROR_MESSAGES;
 export const NOT_LINKED_MEETUP_MESSAGE =
   'Your Meetup account is not linked to Discord yet. Press Verify (Link Meetup ' +
   'Account) in our Discord server to link it, then sign in again.';
+
+/**
+ * Shown when a sign-in from a pay link is not admitted. One text for every
+ * reason, so it says nothing about the event or the person.
+ */
+export const PAY_LINK_REFUSED_MESSAGE =
+  "We can't show you how to pay for this event yet. If you have not RSVP'd " +
+  'on Meetup, do that first, then open the pay link again.';
 
 /** Shown instead of the 403 text when a Discord sign-in has no Meetup link. */
 export const NOT_LINKED_MESSAGE =

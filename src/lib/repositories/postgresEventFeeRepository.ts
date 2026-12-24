@@ -519,6 +519,12 @@ export class PostgresEventFeeRepository {
           `SELECT pg_advisory_xact_lock(hashtextextended('event-fee:' || $1, 0))`,
           [input.meetupEventId],
         );
+        // On this transaction's client, and first: whatever refuses the
+        // fee below (another host's, a bad term) takes the handles back
+        // with it. On the pool they would be saved for a fee that was not.
+        if (handles !== undefined) {
+          await mergeHandles(client, input.hostMemberId, handles);
+        }
         const existing = await client.query<FeeRow>(
           `SELECT ${FEE_COLUMNS} FROM event_fees WHERE meetup_event_id = $1`,
           [input.meetupEventId],
@@ -558,9 +564,6 @@ export class PostgresEventFeeRepository {
            VALUES ($1, $2, $3, $4)`,
           [row.id, action, actor, termsDetail(input).slice(0, DETAIL_MAX)],
         );
-        if (handles !== undefined) {
-          await mergeHandles(client, input.hostMemberId, handles);
-        }
         return toFee(row);
       },
     );
@@ -700,6 +703,105 @@ export class PostgresEventFeeRepository {
       throw new Error('no active fee to open a payment for');
     }
     return toPayment(rows[0]);
+  }
+
+  /** One attendee's row, if they have opened the pay page. */
+  async paymentOf(
+    feeId: string,
+    meetupMemberId: string,
+  ): Promise<FeePayment | undefined> {
+    rowId(feeId);
+    memberId(meetupMemberId);
+    const { rows } = await this.pool.query<PaymentRow>(
+      `SELECT ${PAYMENT_COLUMNS} FROM event_fee_payments
+        WHERE fee_id = $1 AND meetup_member_id = $2`,
+      [feeId, meetupMemberId],
+    );
+    return rows[0] ? toPayment(rows[0]) : undefined;
+  }
+
+  /**
+   * "I've paid", by the attendee: unpaid becomes says_paid, with how they
+   * paid, and the trail row is written in the same statement. It is their
+   * word only; the host's tick is what makes a row paid. Saying it twice
+   * changes nothing ('already'); a row the host has settled is not touched
+   * ('settled'); no row, or a fee that is removed, is 'none'.
+   */
+  async sayPaid(
+    feeId: string,
+    meetupMemberId: string,
+    method: PayMethod,
+  ): Promise<'said' | 'already' | 'settled' | 'none'> {
+    rowId(feeId);
+    memberId(meetupMemberId);
+    if (!PAY_METHODS.includes(method)) {
+      throw new RangeError('not a way to pay');
+    }
+    const { rowCount } = await this.pool.query(
+      `WITH said AS (
+         UPDATE event_fee_payments p
+            SET state = 'says_paid', method = $3, said_at = now()
+           FROM event_fees f
+          WHERE p.fee_id = $1 AND p.meetup_member_id = $2 AND p.state = 'unpaid'
+            AND f.id = p.fee_id AND f.state = 'active'
+         RETURNING p.fee_id, p.meetup_member_id)
+       INSERT INTO event_fee_events (fee_id, action, actor, meetup_member_id, detail)
+       SELECT fee_id, 'say_paid', meetup_member_id, meetup_member_id, $3 FROM said`,
+      [feeId, meetupMemberId, method],
+    );
+    if (rowCount === 1) {
+      return 'said';
+    }
+    return this.standing(feeId, meetupMemberId, 'says_paid');
+  }
+
+  /**
+   * Taking "I've paid" back: says_paid becomes unpaid. Once the host has
+   * settled the row it is theirs to change, not the attendee's ('settled').
+   */
+  async unsay(
+    feeId: string,
+    meetupMemberId: string,
+  ): Promise<'unsaid' | 'already' | 'settled' | 'none'> {
+    rowId(feeId);
+    memberId(meetupMemberId);
+    const { rowCount } = await this.pool.query(
+      `WITH back AS (
+         UPDATE event_fee_payments p
+            SET state = 'unpaid', method = NULL, said_at = NULL
+           FROM event_fees f
+          WHERE p.fee_id = $1 AND p.meetup_member_id = $2 AND p.state = 'says_paid'
+            AND f.id = p.fee_id AND f.state = 'active'
+         RETURNING p.fee_id, p.meetup_member_id)
+       INSERT INTO event_fee_events (fee_id, action, actor, meetup_member_id)
+       SELECT fee_id, 'unsay', meetup_member_id, meetup_member_id FROM back`,
+      [feeId, meetupMemberId],
+    );
+    if (rowCount === 1) {
+      return 'unsaid';
+    }
+    return this.standing(feeId, meetupMemberId, 'unpaid');
+  }
+
+  /** Why a say or unsay changed nothing. */
+  private async standing(
+    feeId: string,
+    meetupMemberId: string,
+    same: PaymentState,
+  ): Promise<'already' | 'settled' | 'none'> {
+    const { rows } = await this.pool.query<{ state: PaymentState }>(
+      `SELECT p.state FROM event_fee_payments p JOIN event_fees f ON f.id = p.fee_id
+        WHERE p.fee_id = $1 AND p.meetup_member_id = $2 AND f.state = 'active'`,
+      [feeId, meetupMemberId],
+    );
+    const state = rows[0]?.state;
+    if (state === undefined) {
+      return 'none';
+    }
+    if (state === same) {
+      return 'already';
+    }
+    return state === 'paid' || state === 'refunded' ? 'settled' : 'none';
   }
 
   async paymentsOf(feeId: string): Promise<FeePayment[]> {
