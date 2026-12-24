@@ -29,6 +29,8 @@ const logger = new Logger({ name: 'dailyPost' });
 const HOUR_MS = 60 * 60 * 1000;
 export const DAILY_POST_LEASE_KEY = 'cohost-daily-post-claim';
 export const DAILY_POST_LEASE_TTL_SEC = 5 * 60;
+/** Redis unreachable for this long is a failed tick. Well under the lease's own time. */
+export const LEASE_WAIT_MS = 30 * 1000;
 /** How far back the first post ever looks. */
 const FIRST_LOOK_MS = 24 * HOUR_MS;
 /** How far back any later one looks, after days without the flag or the bot. */
@@ -149,7 +151,11 @@ async function alertUnconfirmed(
 export async function runDailyPost(deps: DailyPostDeps): Promise<number> {
   const posted = await runPathTick(
     deps,
-    { key: DAILY_POST_LEASE_KEY, ttlSec: DAILY_POST_LEASE_TTL_SEC },
+    {
+      key: DAILY_POST_LEASE_KEY,
+      ttlSec: DAILY_POST_LEASE_TTL_SEC,
+      waitMs: LEASE_WAIT_MS,
+    },
     async (now) => {
       const store = await deps.store();
       const day = pacificDay(now);
@@ -180,6 +186,10 @@ export async function runDailyPost(deps: DailyPostDeps): Promise<number> {
       const open = opened.length === 0 ? [] : await deps.openAmong(opened);
       // Before the claim: a channel the bot cannot use must not cost the day.
       const send = open.length === 0 ? undefined : await deps.channel();
+      // The reads above take a while: switched Off meanwhile, it stops here.
+      if (!(await deps.active())) {
+        return 0;
+      }
       // Also with nothing to post, so a day is looked at once.
       const claimed = await store.claimPost(
         day,
@@ -206,7 +216,12 @@ export async function runDailyPost(deps: DailyPostDeps): Promise<number> {
   return posted ?? 0;
 }
 
-/** Without a channel it never starts: whoever read the id has logged why, once. */
+/**
+ * Without a channel it never starts: whoever read the id has logged why,
+ * once. The hourly failure alert is for a post that is known to be On: while
+ * the switches were last read as Off, or never read, failures only reach the
+ * log.
+ */
 export function startDailyPost(
   client: Client,
   channelId: string | undefined,
@@ -216,10 +231,20 @@ export function startDailyPost(
   if (channelId === undefined) {
     return;
   }
-  startPathScheduler(
-    client,
-    DAILY_POST_SCHEDULE,
-    () => runDailyPost(makeDeps(channelId)),
-    options,
-  );
+  let knownOn = false;
+  const tick = async () => {
+    const deps = makeDeps(channelId);
+    const active = async () => {
+      knownOn = await deps.active();
+      return knownOn;
+    };
+    try {
+      return await runDailyPost({ ...deps, active });
+    } catch (error) {
+      // It may have failed before it read them; unreadable, the last answer stays.
+      await active().catch(() => undefined);
+      throw error;
+    }
+  };
+  startPathScheduler(client, DAILY_POST_SCHEDULE, tick, options, () => knownOn);
 }

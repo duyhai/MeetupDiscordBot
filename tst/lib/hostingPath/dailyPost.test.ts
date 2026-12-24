@@ -4,6 +4,7 @@ import {
   ALERT_AFTER_MS,
   DAILY_POST_LEASE_KEY,
   DailyPostDeps,
+  LEASE_WAIT_MS,
   dailyPostContent,
   runDailyPost,
   startDailyPost,
@@ -202,6 +203,69 @@ describe('runDailyPost', () => {
     expect(t.sent[1]).toContain('Sample 2');
     expect(t.sent[1]).not.toContain('Sample 1');
     expect(t.cache.values.size).toBe(0);
+  });
+
+  it('one Pacific day has one post, also when the UTC day changes in between', async () => {
+    const t = setup([{ id: '1', hoursAgo: 3 }]);
+    t.later(3); // 3 PM Pacific, 23:00 UTC
+    expect(await t.tick()).toBe(1);
+    t.rows.push({ id: '2', at: new Date(NOON.getTime() + 4 * HOUR) });
+    t.later(3); // 6 PM Pacific, 02:00 UTC the next day
+    expect(await t.tick()).toBe(0);
+    expect(t.sent).toHaveLength(1);
+    t.later(16); // 10 AM Pacific the next morning
+    expect(await t.tick()).toBe(1);
+    expect(t.sent).toHaveLength(2);
+    expect(t.sent[1]).toContain('Sample 2');
+    expect(t.nonces).toEqual(['cohost-2026-12-23', 'cohost-2026-12-24']);
+  });
+
+  it.each(['openAmong', 'channel'] as const)(
+    'claims and posts nothing when it is switched Off during %s',
+    async (during) => {
+      let on = true;
+      const send = vi.fn(async () => undefined);
+      const t = setup([{ id: '1', hoursAgo: 3 }], {
+        active: async () => on,
+        openAmong: async () => {
+          on = during !== 'openAmong';
+          return [sample()];
+        },
+        channel: async () => {
+          on = false;
+          return send;
+        },
+      });
+      expect(await t.tick()).toBe(0);
+      expect(t.store.claimPost).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+      expect(t.cache.values.size).toBe(0);
+    },
+  );
+
+  it('claims nothing when the switch cannot be read the second time', async () => {
+    const active = vi.fn(async () => true);
+    active.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('db'));
+    const t = setup([{ id: '1', hoursAgo: 3 }], { active });
+    await expect(t.tick()).rejects.toThrow('db');
+    expect(t.store.claimPost).not.toHaveBeenCalled();
+    expect(t.sent).toEqual([]);
+  });
+
+  it('a Redis that never answers is a failed tick', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup([{ id: '1', hoursAgo: 3 }]);
+      vi.spyOn(t.cache, 'exclusive_set').mockReturnValue(
+        new Promise(() => undefined),
+      );
+      const failed = expect(t.tick()).rejects.toThrow('took over');
+      await vi.advanceTimersByTimeAsync(LEASE_WAIT_MS);
+      await failed;
+      expect(t.sent).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('names each post for its Pacific day, so Discord drops a repeated send', async () => {

@@ -116,6 +116,27 @@ It is read on every change, so taking it away stops the next one.
 Declining, and accepting an event as it already is on Meetup, send nothing and
 work either way.
 
+### Daily co-host post
+
+`COHOST_FINDER_CHANNEL_ID` (optional) is the Discord channel id of
+#cohost-finder. Without it there is no daily post.
+
+- The post goes out only while both features, `hosting-path` ("Become a host")
+  and `cohost-daily-post` ("Daily co-host post"), are at Everyone. Any other
+  stage means no post.
+- Set the channel only after a version with the `cohost-daily-post` switch is
+  live, and unset it before rolling back to an older one. Older code has no
+  separate switch: with the channel set and `hosting-path` at Everyone, it
+  posts by itself.
+- A day that older code handled can bring one false "may not have gone out"
+  alert once the post is On. Nothing is posted twice.
+- The first post covers events opened in the 24 hours before the first run
+  with both features at Everyone. Events open for longer are never in a daily
+  post; they are on the co-host page.
+- While the post is Off, or the switches have not been read since the start,
+  failures are only in the process log. While it is On, an hour of failures in
+  a row alerts the staff.
+
 ### Identity monitoring
 
 **The schema migrates itself on deploy.** Production already holds the

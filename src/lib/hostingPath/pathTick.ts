@@ -8,6 +8,7 @@ import { Client } from 'discord.js';
 import crypto from 'node:crypto';
 import { Logger } from 'tslog';
 
+import { withDeadline } from '../../util/deadline.js';
 import { tz } from '../../util/timezone.js';
 import { KeyValueCache } from '../cache/base.js';
 import { logAlert } from '../helpers/discordLogger.js';
@@ -24,6 +25,49 @@ export interface PathTickDeps {
   active: () => Promise<boolean>;
 }
 
+export interface PathLease {
+  key: string;
+  ttlSec: number;
+  /**
+   * How long Redis may take to give the lease, and to take it back. A client
+   * that lost its connection waits instead of failing. Without it a tick
+   * waits as long as Redis does.
+   */
+  waitMs?: number;
+}
+
+/**
+ * The cache when this process got the lease, undefined when another one has
+ * it. Rejects after `waitMs`; an answer after that starts nothing, and a
+ * lease it brings is given back.
+ */
+async function takeLease(
+  deps: PathTickDeps,
+  lease: PathLease,
+  mine: string,
+): Promise<KeyValueCache | undefined> {
+  let late = false;
+  const take = async () => {
+    const cache = await deps.cache();
+    if (late || !(await cache.exclusive_set(lease.key, mine, lease.ttlSec))) {
+      return undefined;
+    }
+    if (late) {
+      await releaseOwnedKey(cache, lease.key, mine);
+    }
+    return cache;
+  };
+  if (lease.waitMs === undefined) {
+    return take();
+  }
+  try {
+    return await withDeadline(lease.waitMs, take);
+  } catch (error) {
+    late = true;
+    throw error;
+  }
+}
+
 /**
  * Runs `work` under the lease, inside SEND_HOURS, with the flag on.
  * undefined when any of those says no. Every claim is in Postgres, so a
@@ -31,12 +75,12 @@ export interface PathTickDeps {
  */
 export async function runPathTick<T>(
   deps: PathTickDeps,
-  lease: { key: string; ttlSec: number },
+  lease: PathLease,
   work: (now: Date) => Promise<T>,
 ): Promise<T | undefined> {
-  const cache = await deps.cache();
   const mine = crypto.randomUUID();
-  if (!(await cache.exclusive_set(lease.key, mine, lease.ttlSec))) {
+  const cache = await takeLease(deps, lease, mine);
+  if (cache === undefined) {
     return undefined;
   }
   try {
@@ -51,7 +95,12 @@ export async function runPathTick<T>(
     }
     return await work(now);
   } finally {
-    await releaseOwnedKey(cache, lease.key, mine).catch((error: unknown) => {
+    const release = () => releaseOwnedKey(cache, lease.key, mine);
+    await (
+      lease.waitMs === undefined
+        ? release()
+        : withDeadline(lease.waitMs, release)
+    ).catch((error: unknown) => {
       logger.warn(
         `Lease ${lease.key} not released: ${error instanceof Error ? error.name : 'Error'}`,
       );
@@ -69,13 +118,15 @@ export interface PathSchedule {
 
 /**
  * Ticks once now and every `everyMs`. A tick still running when the next one
- * fires is skipped. Without DATABASE_URL it never starts.
+ * fires is skipped. Without DATABASE_URL it never starts. While `mayAlert`
+ * says no, failures only reach the log.
  */
 export function startPathScheduler(
   client: Client,
   schedule: PathSchedule,
   runTick: () => Promise<unknown>,
   options: AnnounceSchedulerOptions = {},
+  mayAlert: () => boolean = () => true,
 ): void {
   const env = options.env ?? process.env;
   const log = options.log ?? logger;
@@ -105,7 +156,7 @@ export function startPathScheduler(
         log.error(
           `${schedule.name} tick failed: ${error instanceof Error ? error.name : 'Error'}`,
         );
-        if (failures % perHour === 0) {
+        if (failures % perHour === 0 && mayAlert()) {
           logAlert(client, {
             title: schedule.failing.title,
             description: `${schedule.failing.description} It has failed ${failures} times in a row. Details are in the process log.`,

@@ -16,7 +16,10 @@ import {
   FLAG_STAGES,
   FlagStage,
 } from '../../../src/lib/features/flags.js';
-import { runDailyPost } from '../../../src/lib/hostingPath/dailyPost.js';
+import {
+  runDailyPost,
+  startDailyPost,
+} from '../../../src/lib/hostingPath/dailyPost.js';
 import { PostgresCohostRepository } from '../../../src/lib/repositories/postgresCohostRepository.js';
 import { PostgresFeatureFlagRepository } from '../../../src/lib/repositories/postgresFeatureFlagRepository.js';
 import { productionDailyPostDeps } from '../../../src/web/host/dailyPostDeps.js';
@@ -239,5 +242,134 @@ describe('productionDailyPostDeps', () => {
 
   it('links to the co-host page', () => {
     expect(production().link).toMatch(/^https?:\/\/[^/]+\/host\/path\/cohost$/);
+  });
+});
+
+describe('the hourly failure alert', () => {
+  const PATH = 'hosting-path';
+  const POST = 'cohost-daily-post';
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+  /** The production deps on their real scheduler; what is broken can change between ticks. */
+  async function start(
+    stored: Partial<Record<string, FlagStage>>,
+    unreadable = false,
+  ) {
+    const broken = { flags: unreadable, redis: false };
+    // The real repository: a flag nobody ever set has no row.
+    const query = vi.fn(async (_sql: string, [key]: string[]) => {
+      if (broken.flags) {
+        throw new Error('no table');
+      }
+      const stage: FlagStage | undefined = stored[key];
+      return { rows: stage ? [{ key, stage, percent: 0, version: 1 }] : [] };
+    });
+    vi.spyOn(PostgresFeatureFlagRepository, 'instance').mockResolvedValue(
+      new PostgresFeatureFlagRepository({ query } as never),
+    );
+    // Today is done: a healthy tick while On has nothing to post.
+    vi.spyOn(PostgresCohostRepository, 'instance').mockResolvedValue({
+      unsettledPosts: async () => [],
+      lastPost: async () => ({ day: '2026-12-23', seenUntil: new Date(0) }),
+    } as never);
+    const send = vi.fn(async (_message: unknown) => undefined);
+    const channel: unknown = Object.assign(
+      Object.create(TextChannel.prototype) as object,
+      { send },
+    );
+    const fetch = vi.fn(async (_id: string) => channel);
+    client = { user: { id: '1' }, channels: { fetch } } as unknown as Client;
+    const log = { warn: vi.fn(), error: vi.fn(), info: vi.fn() };
+    let again: () => void = () => undefined;
+    const ticks = async (count: number) => {
+      for (let i = 0; i < count; i += 1) {
+        again();
+        // eslint-disable-next-line no-await-in-loop -- one tick after another
+        await settle();
+      }
+    };
+    startDailyPost(
+      client,
+      CHANNEL,
+      () => ({
+        ...production(),
+        now: () => new Date('2026-12-23T20:00:00Z'),
+        cache: async () => {
+          if (broken.redis) {
+            throw new Error('OOM command not allowed');
+          }
+          return new FakeCache();
+        },
+      }),
+      {
+        env: { DATABASE_URL: 'postgres://x' },
+        log,
+        setIntervalFn: ((fn: () => void) => {
+          again = fn;
+        }) as never,
+      },
+    );
+    await settle();
+    return { broken, stored, ticks, send, fetch, log };
+  }
+
+  describe.each(['flags', 'redis'] as const)('with %s failing', (what) => {
+    it.each<[string, FlagStage | undefined]>([
+      ['was never set', undefined],
+      ['is Off', 'off'],
+      ['is at Some members', 'percent'],
+    ])(
+      'six ticks only reach the log while the switch %s',
+      async (_name, stage) => {
+        const t = await start({ [PATH]: 'on', [POST]: stage });
+        t.broken[what] = true;
+        await t.ticks(6);
+        expect(t.log.error).toHaveBeenCalledTimes(6);
+        expect(t.fetch).not.toHaveBeenCalled();
+      },
+    );
+
+    it('six ticks alert the staff once while the post is On', async () => {
+      const t = await start({ [PATH]: 'on', [POST]: 'on' });
+      t.broken[what] = true;
+      await t.ticks(5);
+      expect(t.send).not.toHaveBeenCalled();
+      await t.ticks(1);
+      expect(t.fetch.mock.calls).toEqual([[BOT_ALERTS_CHANNEL_ID]]);
+      expect(JSON.stringify(t.send.mock.calls)).toContain(
+        'The daily co-host post is not going out',
+      );
+    });
+
+    it.each([PATH, POST])(
+      'six ticks only reach the log once %s was On and is Off again',
+      async (key) => {
+        const t = await start({ [PATH]: 'on', [POST]: 'on' });
+        t.stored[key] = 'off';
+        await t.ticks(1);
+        t.broken[what] = true;
+        await t.ticks(6);
+        expect(t.log.error).toHaveBeenCalledTimes(6);
+        expect(t.fetch).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  it('knows about a switch that changed while Redis was failing', async () => {
+    const t = await start({ [PATH]: 'on', [POST]: 'on' });
+    t.broken.redis = true;
+    t.stored[POST] = 'off';
+    await t.ticks(6);
+    expect(t.fetch).not.toHaveBeenCalled();
+    t.stored[POST] = 'on';
+    await t.ticks(6);
+    expect(t.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not sent when the flags could not be read since the start', async () => {
+    const t = await start({ [PATH]: 'on', [POST]: 'on' }, true);
+    await t.ticks(5);
+    expect(t.log.error).toHaveBeenCalledTimes(6);
+    expect(t.fetch).not.toHaveBeenCalled();
   });
 });
