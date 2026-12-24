@@ -521,8 +521,10 @@ records the rest of the file.
     long. Someone alerted on a name in the group or on a join request is looked
     for in the server only once the bot has seen them leave there, so a day or
     more later; who is back in the group too is alerted for the group only, and
-    who was first alerted on a join request and has one open again, for the
-    request only. That also means one "Check" for someone who left only the
+    who was first alerted on a join request and has one open again, usually for
+    the request only (for both if they came back to both between two runs). If
+    the roster misses someone for a day, a person first alerted on a join
+    request can get a "Check" for the server although they never left. That also means one "Check" for someone who left only the
     group and is still in the server. Names are compared in the server only for
     the ban a person was alerted for on a name: someone linked who is in the
     server but not in the group is not found when their name is added to a ban
