@@ -137,6 +137,76 @@ const OTHER = Buffer.alloc(PICTURE_HASH_BYTES, 2);
     expect(await bans.lift(id, STAFF, 'Again')).toBeUndefined();
   });
 
+  it('a hash being written when the ban is lifted goes too', async () => {
+    const id = await banWithPhoto('1001');
+    const writer = await pool.connect();
+    try {
+      await writer.query('BEGIN');
+      const other = new PostgresPictureHashRepository(
+        writer as unknown as pg.Pool,
+      );
+      const [ban] = await other.bansToHash(10);
+      expect(await other.putBanHash(ban, HASH)).toBe(true);
+      // The lift waits for the writer, then has to see what it wrote.
+      const lifted = bans.lift(id, STAFF, 'Sample reason');
+      await new Promise((resolve) => {
+        setTimeout(resolve, 200);
+      });
+      await writer.query('COMMIT');
+      expect(await lifted).toMatchObject({ id });
+    } finally {
+      writer.release();
+    }
+    expect(await rowCount()).toBe(0);
+  });
+
+  it('hashes made another way are not used, are purged, and are made again', async () => {
+    await banWithPhoto('1001');
+    await hashAll();
+    await repo.putMemberHash('2001', 'p1', HASH);
+    await repo.putMemberHash('2002', 'p1', null);
+    for (const table of [
+      'member_ban_picture_hashes',
+      'member_picture_hashes',
+    ]) {
+      // eslint-disable-next-line no-await-in-loop
+      await pool.query(`UPDATE ${table} SET version = version + 1`);
+    }
+    expect(await repo.banHashes()).toEqual([]);
+    expect((await repo.memberHashes()).size).toBe(0);
+    expect(await repo.bansToHash(10)).toHaveLength(1);
+    await repo.purgeBanHashes();
+    expect(await rowCount()).toBe(0);
+    const left = await pool.query('SELECT 1 FROM member_picture_hashes');
+    expect(left.rowCount).toBe(0);
+    await hashAll();
+    expect(await repo.banHashes()).toHaveLength(1);
+  });
+
+  it('empties the member hashes, or both tables, with the cursor', async () => {
+    await banWithPhoto('1001');
+    await hashAll();
+    await repo.putMemberHash('2001', 'p1', HASH);
+    await repo.setCursor('2001');
+    await repo.clearMemberHashes();
+    expect((await repo.memberHashes()).size).toBe(0);
+    expect(await repo.cursor()).toBeUndefined();
+    expect(await rowCount()).toBe(1);
+    await repo.putMemberHash('2001', 'p1', HASH);
+    await repo.clearHashes();
+    expect((await repo.memberHashes()).size).toBe(0);
+    expect(await rowCount()).toBe(0);
+  });
+
+  it('a hash of a tagged picture is both ways up, and nothing longer is stored', async () => {
+    const both = Buffer.concat([HASH, OTHER]);
+    await repo.putMemberHash('2001', 'p1', both);
+    expect((await repo.memberHashes()).get('2001')?.hash).toEqual(both);
+    await expect(
+      repo.putMemberHash('2001', 'p1', Buffer.concat([both, HASH])),
+    ).rejects.toThrow(RangeError);
+  });
+
   it('a lift in progress wins over a hash being written', async () => {
     const id = await banWithPhoto('1001');
     const [ban] = await repo.bansToHash(10);
@@ -244,6 +314,33 @@ const OTHER = Buffer.alloc(PICTURE_HASH_BYTES, 2);
       await expect(
         pool.query(`UPDATE member_ban_hits SET source = 'elsewhere'`),
       ).rejects.toThrow(/source_check/);
+    });
+
+    it("keeps what another build's check allows, whatever the check is called", async () => {
+      const banId = await banWithPhoto('1001');
+      await narrow();
+      await pool.query(`
+        ALTER TABLE member_ban_hits DROP CONSTRAINT member_ban_hits_source_check;
+        ALTER TABLE member_ban_hits ADD CONSTRAINT made_elsewhere
+          CHECK (source IN ('roster', 'future'));
+        INSERT INTO member_ban_hits (ban_id, source, subject_key, reason)
+          VALUES (${banId}, 'future', 'm:5', 'name')`);
+      await ensureBanSchema(pool);
+      expect(
+        await bans.claimHit({
+          banId,
+          source: 'picture',
+          subjectKey: 'm:6',
+          reason: 'picture',
+        }),
+      ).toBeDefined();
+      await pool.query(
+        `INSERT INTO member_ban_hits (ban_id, source, subject_key, reason)
+         VALUES (${banId}, 'future', 'm:7', 'name')`,
+      );
+      await expect(
+        pool.query(`UPDATE member_ban_hits SET source = 'elsewhere'`),
+      ).rejects.toThrow(/made_elsewhere/);
     });
 
     it('a second boot takes no lock that blocks writes on the ban tables', async () => {

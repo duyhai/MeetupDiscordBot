@@ -146,3 +146,191 @@ export function drawFaintNoise(
     return [v, v, v];
   });
 }
+
+/**
+ * Kinds of profile picture, each hard in its own way. 'white', 'mid',
+ * 'busy' and 'dark': the same simple figure of ellipses, on a plain light
+ * wall, a plain mid-tone wall, a busy background, or in a dark room.
+ * 'logo': a few flat shapes round the middle of one colour. 'letter': one
+ * letter on one colour, as default avatars are.
+ */
+export const PICTURE_KINDS = [
+  'white',
+  'mid',
+  'busy',
+  'dark',
+  'logo',
+  'letter',
+] as const;
+export type PictureKind = (typeof PICTURE_KINDS)[number];
+
+const TONES: Rgb[] = [
+  [246, 215, 189],
+  [238, 195, 160],
+  [224, 172, 131],
+  [201, 143, 99],
+  [168, 111, 69],
+  [125, 78, 46],
+];
+const TOPS: Rgb[] = [
+  [21, 17, 15],
+  [42, 28, 20],
+  [75, 48, 29],
+  [123, 82, 48],
+  [185, 138, 80],
+  [138, 138, 138],
+];
+
+/** A 5x7 letter shape per index, 26 of them, each a distinct pattern. */
+const LETTERS = [
+  '0e11111f111111',
+  '1e11111e11111e',
+  '0e11101010110e',
+  '1e11111111111e',
+  '1f10101e10101f',
+  '1f10101e101010',
+  '0e11101713110f',
+  '1111111f111111',
+  '0e04040404040e',
+  '0702020202120c',
+  '11121418141211',
+  '1010101010101f',
+  '111b1515111111',
+  '11191513111111',
+  '0e11111111110e',
+  '1e11111e101010',
+  '0e11111115120d',
+  '1e11111e141211',
+  '0f10100e01011e',
+  '1f040404040404',
+  '1111111111110e',
+  '11111111110a04',
+  '11111115151b11',
+  '11110a040a1111',
+  '11110a04040404',
+  '1f01020408101f',
+];
+
+function drawLetter(r: () => number, size: number): Promise<Buffer> {
+  const rows = LETTERS[Math.floor(r() * LETTERS.length)];
+  const back = colour(r);
+  return paint(size, (x, y) => {
+    const column = Math.floor((x - 0.3) / 0.08);
+    const row = Math.floor((y - 0.22) / 0.08);
+    const on =
+      column >= 0 &&
+      column < 5 &&
+      row >= 0 &&
+      row < 7 &&
+      ((Number.parseInt(rows.slice(row * 2, row * 2 + 2), 16) >> (4 - column)) &
+        1) ===
+        1;
+    return on ? [255, 255, 255] : back;
+  });
+}
+
+function drawLogo(r: () => number, size: number): Promise<Buffer> {
+  const back = r() < 0.5 ? ([255, 255, 255] as Rgb) : colour(r);
+  const shapes = Array.from({ length: 2 + Math.floor(r() * 4) }, () => ({
+    x: 0.5 + (r() - 0.5) * 0.3,
+    y: 0.5 + (r() - 0.5) * 0.3,
+    w: 0.05 + r() * 0.3,
+    h: 0.05 + r() * 0.3,
+    round: r() < 0.5,
+    fill: colour(r),
+  }));
+  return drawShapes(size, back, back, 0, shapes);
+}
+
+function drawFigure(
+  r: () => number,
+  kind: PictureKind,
+  size: number,
+): Promise<Buffer> {
+  const between = (a: number, b: number) => a + r() * (b - a);
+  const pick = (list: Rgb[]) => list[Math.floor(r() * list.length)];
+  // A dark room dims everything in it.
+  const light = kind === 'dark' ? between(0.12, 0.35) : 1;
+  const lit = (c: Rgb): Rgb => c.map((v) => v * light) as Rgb;
+  const wall = {
+    white: between(225, 250),
+    mid: between(110, 220),
+    dark: between(20, 120),
+    busy: 128,
+    logo: 0,
+    letter: 0,
+  }[kind];
+  const tint = (d: number): Rgb =>
+    [0, 1, 2].map(() => wall + d + between(-6, 6)) as Rgb;
+  const from = tint(0);
+  const to = tint(between(-25, 5));
+  const s = between(0.65, 1.35);
+  const x = 0.5 + between(-0.117, 0.117);
+  const y = 0.417 + between(-0.083, 0.083);
+  const tone = pick(TONES);
+  const top = pick(TOPS);
+  const w = 0.16 * s * between(0.88, 1.1);
+  const h = 0.207 * s * between(0.92, 1.08);
+  const clothes: Shape = {
+    x: x + between(-0.027, 0.027),
+    y: y + 0.583 * s,
+    w: between(0.3, 0.417) * s,
+    h: between(0.267, 0.333) * s,
+    round: true,
+    fill: colour(r),
+  };
+  const long: Shape[] =
+    r() < 0.5
+      ? [
+          {
+            x,
+            y: y + 0.06 * s,
+            w: w * between(1.2, 1.5),
+            h: h * between(1.3, 1.8),
+            round: true,
+            fill: top,
+          },
+        ]
+      : [];
+  const behind: Shape[] =
+    kind === 'busy'
+      ? Array.from({ length: 14 }, () => ({
+          x: r(),
+          y: r(),
+          w: between(0.05, 0.27),
+          h: between(0.05, 0.27),
+          round: false,
+          fill: colour(r),
+        }))
+      : [];
+  // Last is on top.
+  const shapes = [
+    ...behind,
+    ...long,
+    {
+      x,
+      y: y + 0.217 * s,
+      w: 0.06 * s,
+      h: 0.083 * s,
+      round: false,
+      fill: tone,
+    },
+    clothes,
+    { x, y: y - 0.047 * s, w: w * 1.12, h: h * 1.08, round: true, fill: top },
+    { x, y: y + 0.02 * s, w, h: h * 0.93, round: true, fill: tone },
+  ].map((shape) => ({ ...shape, fill: lit(shape.fill) }));
+  return drawShapes(size, lit(from), lit(to), r() * Math.PI * 2, shapes);
+}
+
+/** One picture of a kind; another seed is another picture. */
+export function drawKind(
+  kind: PictureKind,
+  seed: number,
+  size = DRAWN_SIZE,
+): Promise<Buffer> {
+  const r = seeded(Math.imul(seed, 7919) + 13 * PICTURE_KINDS.indexOf(kind));
+  if (kind === 'letter') {
+    return drawLetter(r, size);
+  }
+  return kind === 'logo' ? drawLogo(r, size) : drawFigure(r, kind, size);
+}

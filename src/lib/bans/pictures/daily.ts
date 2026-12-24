@@ -29,6 +29,8 @@ export const PICTURE_BUDGET_MS = 4 * 60_000;
 export const PICTURE_DEADLINE_MS = 5 * 60_000;
 /** One download. */
 export const PICTURE_FETCH_TIMEOUT_MS = 5_000;
+/** The flag is read again after this many pictures. */
+export const PICTURE_FLAG_EVERY = 25;
 /** Ban photos one run hashes. */
 export const PICTURE_BAN_MAX = 200;
 /**
@@ -41,9 +43,12 @@ export const PICTURE_SHARED_MAX = 5;
 const MEMBER_ID = /^[1-9][0-9]{0,19}$/;
 const PHOTO_ID_MAX = 100;
 
+/** 'off': it was set before, so there may be hashes left to empty. */
+export type ReusedPictureStage = 'on' | 'off' | 'never';
+
 export interface ReusedPictureDeps {
-  /** Whether the stored reused-picture stage is anything but Off. */
-  enabled: () => Promise<boolean>;
+  /** The stored reused-picture flag: any stage but Off is 'on'. */
+  stage: () => Promise<ReusedPictureStage>;
   hashes: () => Promise<
     Pick<
       PostgresPictureHashRepository,
@@ -55,6 +60,8 @@ export interface ReusedPictureDeps {
       | 'memberHashes'
       | 'putMemberHash'
       | 'deleteMemberHashes'
+      | 'clearMemberHashes'
+      | 'clearHashes'
       | 'cursor'
       | 'setCursor'
     >
@@ -183,13 +190,16 @@ async function download(
 }
 
 /**
- * The reused-picture check: is a group member's Meetup profile picture the
- * same picture as an active ban's photo. It compares pictures, not people,
- * and only reports. Off, it reads, downloads, decodes and writes nothing.
+ * The reused-picture check: does a group member's Meetup profile picture
+ * look like an active ban's photo. It compares pictures, not people, and
+ * only asks a person to look. While the flag was never set it touches
+ * nothing. Switched back to Off, it empties the hash tables, which can be
+ * made again, and does nothing else.
  *
  * Only hashes are kept. A hash goes when the ban is lifted or its photo
  * changes, and when the member leaves the group or changes their picture.
- * With no ban photo to compare with, nobody's picture is downloaded.
+ * With no ban photo to compare with, nobody's picture is downloaded and no
+ * member's hash is kept.
  *
  * Pictures already hashed are compared with every ban on every run, so a ban
  * recorded later is compared with everyone, and an alert that did not land
@@ -201,10 +211,15 @@ export async function runReusedPictureDaily(
   signal?: AbortSignal,
 ): Promise<ReusedPictureResult> {
   const result = nothing();
-  if (!(await deps.enabled())) {
+  const stage = await deps.stage();
+  if (stage === 'never') {
     return result;
   }
   const repo = await deps.hashes();
+  if (stage === 'off') {
+    await repo.clearHashes();
+    return result;
+  }
   const startedAt = deps.now();
   const outOfTime = (): boolean =>
     signal?.aborted === true || deps.now() - startedAt >= PICTURE_BUDGET_MS;
@@ -226,6 +241,12 @@ export async function runReusedPictureDaily(
     }
   }
 
+  result.bans = (await repo.banHashes()).length;
+  if (result.bans === 0) {
+    await repo.clearMemberHashes();
+    return result;
+  }
+
   // No roster (a failed read) says nothing about who has left.
   if (roster === undefined || roster.length === 0 || signal?.aborted) {
     return result;
@@ -239,17 +260,19 @@ export async function runReusedPictureDaily(
   await repo.deleteMemberHashes(outdated);
   outdated.forEach((id) => stored.delete(id));
 
-  const bans = await repo.banHashes();
-  result.bans = bans.length;
-  if (bans.length === 0) {
-    return result;
-  }
-
   const waiting = [...pictures.keys()].filter((id) => !stored.has(id));
   let last: string | undefined;
   for (const memberId of pictureWindow(waiting, await repo.cursor())) {
     if (outOfTime()) {
       break;
+    }
+    if (
+      result.checked > 0 &&
+      result.checked % PICTURE_FLAG_EVERY === 0 &&
+      (await deps.stage()) !== 'on'
+    ) {
+      await repo.clearHashes();
+      return result;
     }
     const picture = pictures.get(memberId);
     last = memberId;
@@ -282,8 +305,10 @@ export async function runReusedPictureDaily(
     return result;
   }
 
+  // Read again: a ban may have been lifted, or its photo or its known
+  // accounts changed, while the pictures were downloaded.
   const hits: BanHit[] = [];
-  for (const ban of bans) {
+  for (const ban of await repo.banHashes()) {
     // The banned account itself is the ban watch's to report, by id.
     const known = new Set(ban.meetupIds);
     const same = [...stored]
@@ -348,13 +373,21 @@ export async function runReusedPictureDailySafely(
   }
 }
 
-/** Off unless the stored `reused-picture` stage says otherwise; no database is Off. */
-export async function reusedPictureEnabled(): Promise<boolean> {
+/** The stored flag; never set, or no database configured, is 'never'. */
+export async function reusedPictureStage(): Promise<ReusedPictureStage> {
   if (!process.env.DATABASE_URL) {
-    return false;
+    return 'never';
   }
   const flags = await PostgresFeatureFlagRepository.instance();
-  return (await flags.get('reused-picture')).stage !== 'off';
+  const flag = await flags.get('reused-picture');
+  if (flag.stage !== 'off') {
+    return 'on';
+  }
+  return flag.version > 0 ? 'off' : 'never';
+}
+
+export async function reusedPictureEnabled(): Promise<boolean> {
+  return (await reusedPictureStage()) === 'on';
 }
 
 /**
@@ -363,7 +396,7 @@ export async function reusedPictureEnabled(): Promise<boolean> {
  */
 export function defaultReusedPictureDeps(client: Client): ReusedPictureDeps {
   return {
-    enabled: reusedPictureEnabled,
+    stage: reusedPictureStage,
     hashes: () => PostgresPictureHashRepository.instance(),
     fetchBytes: async (url) => {
       if (!isMemberPhotoUrl(url)) {

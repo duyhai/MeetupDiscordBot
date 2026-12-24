@@ -1,29 +1,33 @@
-import { PICTURE_HASH_BYTES } from '../bans/pictures/types.js';
 import { BAN_HIT_REASONS, BAN_HIT_SOURCES } from '../bans/types.js';
 
 const quoted = (values: readonly string[]): string =>
   values.map((value) => `'${value}'`).join(', ');
 
 /**
- * Widens one CHECK of member_ban_hits when the stored one does not know every
- * value the code can write. Guarded on the catalog, so an up-to-date table is
- * only read.
+ * Widens the CHECK on one column of member_ban_hits when it does not allow
+ * every value the code can write. It is found by the column it is on,
+ * whatever its name, and becomes what it was OR our list: a value another
+ * build added stays allowed, so stored rows cannot fail it. Guarded on the
+ * catalog, so an up-to-date table is only read.
  */
 function widenHitCheck(column: string, values: readonly string[]): string {
-  const name = `member_ban_hits_${column}_check`;
   return `
-  IF EXISTS (
-    SELECT 1 FROM unnest(ARRAY[${quoted(values)}]) AS v(value)
-     WHERE NOT EXISTS (
-       SELECT 1 FROM pg_constraint c
-        WHERE c.conrelid = to_regclass(quote_ident(current_schema()) || '.member_ban_hits')
-          AND c.conname = '${name}'
-          AND position(quote_literal(v.value) IN pg_get_constraintdef(c.oid)) > 0)
-  ) THEN
-    ALTER TABLE member_ban_hits DROP CONSTRAINT IF EXISTS ${name};
-    ALTER TABLE member_ban_hits
-      ADD CONSTRAINT ${name} CHECK (${column} IN (${quoted(values)}));
-  END IF;`;
+  FOR old IN
+    SELECT c.conname, pg_get_expr(c.conbin, c.conrelid) AS allowed
+      FROM pg_constraint c
+      JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attname = '${column}'
+     WHERE c.conrelid = to_regclass(quote_ident(current_schema()) || '.member_ban_hits')
+       AND c.contype = 'c'
+       AND c.conkey = ARRAY[a.attnum]
+       AND EXISTS (
+         SELECT 1 FROM unnest(ARRAY[${quoted(values)}]) AS v(value)
+          WHERE position(quote_literal(v.value) IN pg_get_constraintdef(c.oid)) = 0)
+  LOOP
+    EXECUTE format(
+      'ALTER TABLE member_ban_hits DROP CONSTRAINT %1$I, '
+        'ADD CONSTRAINT %1$I CHECK ((%2$s) OR (%3$s))',
+      old.conname, old.allowed, $ours$${column} IN (${quoted(values)})$ours$);
+  END LOOP;`;
 }
 
 /**
@@ -34,20 +38,24 @@ function widenHitCheck(column: string, values: readonly string[]): string {
  * not fetched again every day.
  *
  * member_ban_picture_hashes: one row per ban photo, tied to that version of
- * the photo, deleted in the same statement that lifts the ban.
+ * the photo, deleted in the transaction that lifts the ban.
  * member_picture_hashes: one row per member, tied to Meetup's photo id.
+ * version: how the hash was made (PICTURE_HASH_VERSION). The code checks the
+ * exact length, so a new version needs no change here.
  */
 export const PICTURE_HASH_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS member_ban_picture_hashes (
   ban_id           INTEGER PRIMARY KEY REFERENCES member_bans(id) ON DELETE CASCADE,
   photo_updated_at TIMESTAMPTZ NOT NULL,
-  hash             BYTEA CHECK (hash IS NULL OR octet_length(hash) = ${PICTURE_HASH_BYTES}),
+  hash             BYTEA CHECK (hash IS NULL OR octet_length(hash) BETWEEN 1 AND 4096),
+  version          SMALLINT NOT NULL,
   hashed_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS member_picture_hashes (
   member_id TEXT PRIMARY KEY CHECK (member_id ~ '^[1-9][0-9]{0,19}$'),
   photo_id  TEXT NOT NULL CHECK (length(photo_id) BETWEEN 1 AND 100),
-  hash      BYTEA CHECK (hash IS NULL OR octet_length(hash) = ${PICTURE_HASH_BYTES}),
+  hash      BYTEA CHECK (hash IS NULL OR octet_length(hash) BETWEEN 1 AND 4096),
+  version   SMALLINT NOT NULL,
   hashed_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS member_picture_state (
@@ -56,6 +64,8 @@ CREATE TABLE IF NOT EXISTS member_picture_state (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 DO $do$
+DECLARE
+  old RECORD;
 BEGIN${widenHitCheck('source', BAN_HIT_SOURCES)}${widenHitCheck('reason', BAN_HIT_REASONS)}
 END
 $do$;

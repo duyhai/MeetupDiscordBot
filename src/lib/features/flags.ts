@@ -38,7 +38,7 @@ export const FEATURES = {
   'reused-picture': {
     name: 'Reused picture check',
     description:
-      'Leadership is told when a group member uses the same profile picture as a ban record.',
+      "Leadership is asked to compare when a group member's profile picture looks like the photo on a ban record.",
     built: true,
   },
 } as const satisfies Record<string, FeatureInfo>;

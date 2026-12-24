@@ -22,6 +22,7 @@ import type { LogEntry } from '../../../../src/lib/helpers/discordLogger.js';
 
 const fakes = vi.hoisted(() => ({
   stage: 'off',
+  version: 0,
   sharpLoads: 0,
   sharpBroken: false,
   sharp: Object.assign(vi.fn(), {
@@ -85,8 +86,12 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv('DATABASE_URL', 'postgres://reused-picture.invalid/none');
   fakes.stage = 'off';
+  fakes.version = 0;
   fakes.sharpBroken = false;
-  fakes.flagGet.mockImplementation(async () => ({ stage: fakes.stage }));
+  fakes.flagGet.mockImplementation(async () => ({
+    stage: fakes.stage,
+    version: fakes.version,
+  }));
 });
 
 describe('with the flag Off', () => {
@@ -99,6 +104,17 @@ describe('with the flag Off', () => {
     expect(result.checked).toBe(0);
     expect(fakes.hashes).not.toHaveBeenCalled();
     expect(fakes.bans).not.toHaveBeenCalled();
+    expect(fakes.fetchBytes).not.toHaveBeenCalled();
+    expect(fakes.logAlert).not.toHaveBeenCalled();
+    expect(fakes.sharpLoads).toBe(0);
+  });
+
+  it('switched back to Off, it only empties the hash tables', async () => {
+    fakes.version = 2;
+    const clearHashes = vi.fn(async () => undefined);
+    fakes.hashes.mockResolvedValue({ clearHashes });
+    await runReusedPictureDaily(defaultReusedPictureDeps(client), roster);
+    expect(clearHashes).toHaveBeenCalledTimes(1);
     expect(fakes.fetchBytes).not.toHaveBeenCalled();
     expect(fakes.logAlert).not.toHaveBeenCalled();
     expect(fakes.sharpLoads).toBe(0);
@@ -171,9 +187,17 @@ describe('sharp, when it is needed', () => {
     const fresh =
       await import('../../../../src/lib/bans/pictures/pictureHash.js');
     const chain: Record<string, ReturnType<typeof vi.fn>> = {};
-    for (const step of ['timeout', 'flatten', 'greyscale', 'resize', 'raw']) {
+    for (const step of [
+      'timeout',
+      'flatten',
+      'toColourspace',
+      'removeAlpha',
+      'resize',
+      'raw',
+    ]) {
       chain[step] = vi.fn(() => chain);
     }
+    chain.metadata = vi.fn(async () => ({}));
     chain.toBuffer = vi.fn(async () => {
       throw new Error('timeout: 40% complete');
     });

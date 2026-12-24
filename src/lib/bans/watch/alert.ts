@@ -49,7 +49,7 @@ const TITLES: Record<BanMatchReason, string> = {
   'discord-id': 'URGENT: possible banned member',
   name: 'Check: name close to a ban record',
   // banHitEntry adds the ban record's number.
-  picture: 'Check: same picture as ban record',
+  picture: 'Check: looks like the picture on ban record',
 };
 
 const MATCHED_ON: Record<BanMatchReason, string> = {
@@ -76,9 +76,10 @@ const NO_ACTION = 'The bot has taken no action. A person decides.';
 const LIKELY_SOMEONE_ELSE =
   'Many members share a name: this is most likely a different person. ' +
   'Compare with the ban record first.';
-const SAME_PICTURE =
-  'Their Meetup profile picture is the same picture as the photo on the ' +
-  'record. That does not say who they are: anyone can use a picture.';
+const looksTheSame = (banId: number): string =>
+  'Their Meetup profile picture looks like the same picture as the photo on ' +
+  `ban record ${banId}. Please compare them yourself. It may just be a ` +
+  'common one that many people use, and it does not say who they are.';
 
 /** The subject's ids, only when they are plain digits (never free text). */
 function idsOf(subject: BanSubject): { meetup?: string; discord?: string } {
@@ -203,7 +204,9 @@ export function banHitEntry(hit: BanHit): LogEntry {
     description: [
       `${who} ${SEEN[hit.source]}`,
       ...(hit.match.reason === 'name' ? [LIKELY_SOMEONE_ELSE] : []),
-      ...(hit.match.reason === 'picture' ? [SAME_PICTURE] : []),
+      ...(hit.match.reason === 'picture'
+        ? [looksTheSame(hit.match.banId)]
+        : []),
       NO_ACTION,
     ].join('\n'),
     fields,

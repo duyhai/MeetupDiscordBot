@@ -160,8 +160,8 @@ CREATE TABLE IF NOT EXISTS member_ban_watch_state (
 `;
 
 /**
- * BAN_SCHEMA_SQL and PICTURE_HASH_SCHEMA_SQL in one dashboard transaction under the dashboard schema
- * advisory lock, with its lock_timeout.
+ * BAN_SCHEMA_SQL and PICTURE_HASH_SCHEMA_SQL in one dashboard transaction
+ * under the dashboard schema advisory lock, with its lock_timeout.
  */
 export async function ensureBanSchema(
   pool: pg.Pool,
@@ -220,16 +220,10 @@ SELECT $1::text, $2::text, $3::date, $4::text, $5::text,
 ON CONFLICT (member_id) WHERE lifted_at IS NULL DO NOTHING
 RETURNING ${BAN_COLUMNS}`;
 
-/** Lifts the ban and, in the same statement, deletes its photo's hash. */
-const LIFT_SQL = `WITH lifted AS (
-  UPDATE member_bans
-     SET lifted_at = now(), lifted_by = $2, lift_reason = $3
-   WHERE id = $1 AND lifted_at IS NULL
-  RETURNING ${BAN_COLUMNS}
-), unhashed AS (
-  DELETE FROM member_ban_picture_hashes WHERE ban_id IN (SELECT id FROM lifted)
-)
-SELECT * FROM lifted`;
+const LIFT_SQL = `UPDATE member_bans
+   SET lifted_at = now(), lifted_by = $2, lift_reason = $3
+ WHERE id = $1 AND lifted_at IS NULL
+RETURNING ${BAN_COLUMNS}`;
 
 /** A staff upload: active bans only; `had` says whether it replaced a photo. */
 export const UPLOAD_PHOTO_SQL = `WITH old AS (
@@ -494,19 +488,35 @@ export class PostgresBanRepository {
     );
   }
 
-  /** Undefined when the ban is unknown or already lifted. Photo columns stay. */
+  /**
+   * Undefined when the ban is unknown or already lifted. Photo columns stay;
+   * the photo's hash (the reused-picture check) goes. A second statement, so
+   * that it also sees a hash stored while the first waited for the row.
+   */
   async lift(
     id: number,
     liftedBy: string,
     reason: string,
   ): Promise<BanRow | undefined> {
     if (!isSerialId(id)) return undefined;
-    const result = await this.pool.query<BanDbRow>(LIFT_SQL, [
-      id,
-      liftedBy,
-      reason,
-    ]);
-    return result.rows[0] === undefined ? undefined : toBan(result.rows[0]);
+    return inDashboardTransaction(
+      this.pool,
+      'ban lift transaction',
+      async (client) => {
+        const result = await client.query<BanDbRow>(LIFT_SQL, [
+          id,
+          liftedBy,
+          reason,
+        ]);
+        if (result.rows[0] === undefined) return undefined;
+        await client.query(
+          'DELETE FROM member_ban_picture_hashes WHERE ban_id = $1',
+          [id],
+        );
+        return toBan(result.rows[0]);
+      },
+      this.options,
+    );
   }
 
   /** Active bans only; undefined when the ban is unknown or lifted. */

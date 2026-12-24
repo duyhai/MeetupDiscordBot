@@ -3,7 +3,8 @@ import pg from 'pg';
 import {
   BanPictureHash,
   BanPhotoVersion,
-  PICTURE_HASH_BYTES,
+  isPictureHash,
+  PICTURE_HASH_VERSION,
   StoredPictureHash,
 } from '../bans/pictures/types.js';
 import { BAN_PHOTO_MAX_BYTES } from '../bans/types.js';
@@ -13,7 +14,7 @@ import { PostgresBanRepository } from './postgresBanRepository.js';
 const MEMBER_ID = /^[1-9][0-9]{0,19}$/;
 
 function assertHash(hash: Buffer | null): void {
-  if (hash !== null && hash.length !== PICTURE_HASH_BYTES) {
+  if (hash !== null && !isPictureHash(hash)) {
     throw new RangeError('bad picture hash');
   }
 }
@@ -37,13 +38,21 @@ export class PostgresPictureHashRepository {
     return new PostgresPictureHashRepository(await dashboardPool());
   }
 
-  /** Drops the hash of every ban that is lifted, or whose photo changed or is gone. */
+  /**
+   * Drops the hash of every ban that is lifted, or whose photo changed or is
+   * gone, and every hash, members' too, that was made another way. Returns
+   * how many ban hashes went.
+   */
   async purgeBanHashes(): Promise<number> {
+    await this.pool.query(
+      `DELETE FROM member_picture_hashes WHERE version <> ${PICTURE_HASH_VERSION}`,
+    );
     const result = await this.pool.query(
       `DELETE FROM member_ban_picture_hashes h
         USING member_bans b
         WHERE b.id = h.ban_id
-          AND (b.lifted_at IS NOT NULL OR b.photo IS NULL
+          AND (h.version <> ${PICTURE_HASH_VERSION}
+               OR b.lifted_at IS NOT NULL OR b.photo IS NULL
                OR b.photo_updated_at IS DISTINCT FROM h.photo_updated_at)`,
     );
     return result.rowCount ?? 0;
@@ -56,6 +65,7 @@ export class PostgresPictureHashRepository {
          FROM member_bans b
          LEFT JOIN member_ban_picture_hashes h
            ON h.ban_id = b.id AND h.photo_updated_at = b.photo_updated_at
+          AND h.version = ${PICTURE_HASH_VERSION}
         WHERE b.lifted_at IS NULL AND b.photo IS NOT NULL AND h.ban_id IS NULL
         ORDER BY b.id LIMIT $1`,
       [limit],
@@ -91,11 +101,12 @@ export class PostgresPictureHashRepository {
             AND photo_updated_at = $2::timestamptz
           FOR SHARE
        )
-       INSERT INTO member_ban_picture_hashes (ban_id, photo_updated_at, hash)
-       SELECT id, photo_updated_at, $3::bytea FROM ban
+       INSERT INTO member_ban_picture_hashes (ban_id, photo_updated_at, hash, version)
+       SELECT id, photo_updated_at, $3::bytea, ${PICTURE_HASH_VERSION} FROM ban
        ON CONFLICT (ban_id) DO UPDATE
          SET photo_updated_at = EXCLUDED.photo_updated_at,
-             hash = EXCLUDED.hash, hashed_at = now()`,
+             hash = EXCLUDED.hash, version = EXCLUDED.version,
+             hashed_at = now()`,
       [ban.banId, ban.version, hash],
     );
     return result.rowCount === 1;
@@ -116,6 +127,7 @@ export class PostgresPictureHashRepository {
          JOIN member_bans b
            ON b.id = h.ban_id AND b.photo_updated_at = h.photo_updated_at
         WHERE b.lifted_at IS NULL AND h.hash IS NOT NULL
+          AND h.version = ${PICTURE_HASH_VERSION}
         ORDER BY h.ban_id`,
     );
     return result.rows.map((r) => ({
@@ -131,7 +143,10 @@ export class PostgresPictureHashRepository {
       member_id: string;
       photo_id: string;
       hash: Buffer | null;
-    }>('SELECT member_id, photo_id, hash FROM member_picture_hashes');
+    }>(
+      `SELECT member_id, photo_id, hash FROM member_picture_hashes
+        WHERE version = ${PICTURE_HASH_VERSION}`,
+    );
     return new Map(
       result.rows.map((r) => [
         r.member_id,
@@ -148,11 +163,11 @@ export class PostgresPictureHashRepository {
     assertMemberId(memberId);
     assertHash(hash);
     await this.pool.query(
-      `INSERT INTO member_picture_hashes (member_id, photo_id, hash)
-       VALUES ($1, $2, $3)
+      `INSERT INTO member_picture_hashes (member_id, photo_id, hash, version)
+       VALUES ($1, $2, $3, ${PICTURE_HASH_VERSION})
        ON CONFLICT (member_id) DO UPDATE
          SET photo_id = EXCLUDED.photo_id, hash = EXCLUDED.hash,
-             hashed_at = now()`,
+             version = EXCLUDED.version, hashed_at = now()`,
       [memberId, photoId, hash],
     );
   }
@@ -164,6 +179,20 @@ export class PostgresPictureHashRepository {
       [memberIds],
     );
     return result.rowCount ?? 0;
+  }
+
+  /** Forgets every member's hash, and how far the downloads got. */
+  async clearMemberHashes(): Promise<void> {
+    await this.pool.query(
+      `WITH place AS (DELETE FROM member_picture_state WHERE name = 'cursor')
+       DELETE FROM member_picture_hashes`,
+    );
+  }
+
+  /** Forgets everything the check stored; all of it can be made again. */
+  async clearHashes(): Promise<void> {
+    await this.clearMemberHashes();
+    await this.pool.query('DELETE FROM member_ban_picture_hashes');
   }
 
   /** The Meetup id the downloads last got to, if any. */

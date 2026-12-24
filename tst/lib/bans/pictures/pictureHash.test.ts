@@ -5,15 +5,18 @@ import {
   hashPicture,
   isSamePicture,
   PICTURE_MAX_BYTES,
-  pictureDistance,
-  SAME_PICTURE_MAX_DISTANCE,
+  PICTURE_MAX_SCANS,
+  pictureDifference,
+  stepsApart,
 } from '../../../../src/lib/bans/pictures/pictureHash.js';
 import { PICTURE_HASH_BYTES } from '../../../../src/lib/bans/pictures/types.js';
 import {
   drawCentred,
   drawFaintNoise,
   drawFlat,
+  drawKind,
   drawScene,
+  PICTURE_KINDS,
 } from './drawnImages.js';
 
 async function hashOf(bytes: Buffer): Promise<Buffer> {
@@ -102,6 +105,77 @@ describe('different pictures', () => {
       pairs / 100_000,
     );
   }, 120_000);
+});
+
+describe('different pictures of the same kind', () => {
+  // 600 of each: 179,700 pairs a kind. The PR has the larger measurement.
+  it.each(PICTURE_KINDS)(
+    'none is taken for another, and copies are still found: %s',
+    async (kind) => {
+      const hashes: Buffer[] = [];
+      let found = 0;
+      let copies = 0;
+      for (let seed = 1; seed <= 600; seed += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        const drawn = await drawKind(kind, seed, 72);
+        // eslint-disable-next-line no-await-in-loop
+        const made = await hashPicture(drawn);
+        if (made.ok === true) {
+          hashes.push(made.hash);
+        }
+        if (seed <= 40) {
+          // eslint-disable-next-line no-await-in-loop
+          const full = await drawKind(kind, seed);
+          // eslint-disable-next-line no-await-in-loop
+          const copy = await sharp(full).jpeg({ quality: 80 }).toBuffer();
+          // eslint-disable-next-line no-await-in-loop
+          const [one, other] = await Promise.all([
+            hashPicture(full),
+            hashPicture(copy),
+          ]);
+          // One drawn too dark to compare is not counted.
+          if (one.ok === true) {
+            copies += 1;
+            if (other.ok === true && isSamePicture(one.hash, other.hash)) {
+              found += 1;
+            }
+          }
+        }
+      }
+      expect(copies).toBeGreaterThan(20);
+      let same = 0;
+      for (let i = 0; i < hashes.length; i += 1) {
+        for (let j = i + 1; j < hashes.length; j += 1) {
+          if (isSamePicture(hashes[i], hashes[j])) {
+            same += 1;
+          }
+        }
+      }
+      expect(same).toBe(0);
+      expect(found / copies).toBeGreaterThanOrEqual(0.9);
+    },
+    120_000,
+  );
+});
+
+describe('a picture with a rotation tag', () => {
+  it.each([2, 3, 4, 5, 6, 7, 8])(
+    'is found against the upright copy and against the untagged pixels: tag %i',
+    async (orientation) => {
+      const pixels = await drawScene(5);
+      const tagged = await sharp(pixels)
+        .withMetadata({ orientation })
+        .jpeg({ quality: 90 })
+        .toBuffer();
+      expect((await sharp(tagged).metadata()).orientation).toBe(orientation);
+      const upright = await sharp(tagged).autoOrient().jpeg().toBuffer();
+      const hash = await hashOf(tagged);
+      expect(isSamePicture(hash, await hashOf(upright))).toBe(true);
+      expect(isSamePicture(await hashOf(upright), hash)).toBe(true);
+      expect(isSamePicture(hash, await hashOf(pixels))).toBe(true);
+      expect(isSamePicture(hash, await hashOf(await drawScene(6)))).toBe(false);
+    },
+  );
 });
 
 describe('pictures with nothing in them', () => {
@@ -196,6 +270,26 @@ describe('what is decoded', () => {
     expect(await hashPicture(wide)).toEqual(unreadable);
   });
 
+  it('no JPEG with more scans than any camera or website writes', async () => {
+    const jpeg = await sharp(await drawScene(1))
+      .jpeg({ progressive: true })
+      .toBuffer();
+    expect((await hashPicture(jpeg)).ok).toBe(true);
+    // The file's last scan again and again: small, legal, slow to decode.
+    const end = jpeg.length - 2;
+    const scan = jpeg.subarray(
+      jpeg.lastIndexOf(Buffer.from([0xff, 0xda])),
+      end,
+    );
+    const many = Buffer.concat([
+      jpeg.subarray(0, end),
+      ...Array.from({ length: PICTURE_MAX_SCANS }, () => scan),
+      jpeg.subarray(end),
+    ]);
+    expect(many.length).toBeLessThan(PICTURE_MAX_BYTES);
+    expect(await hashPicture(many)).toEqual(unreadable);
+  });
+
   it('a cut-off file is unreadable, not a crash', async () => {
     const jpeg = await sharp(await drawScene(1))
       .jpeg()
@@ -220,15 +314,35 @@ describe('what is decoded', () => {
   });
 });
 
-describe('pictureDistance', () => {
-  it('is 0 for one picture, the same both ways, and far for a mirror image', async () => {
+describe('the comparison', () => {
+  it('is the same both ways, exact for one picture, and not fooled by a mirror image', async () => {
     const drawn = await drawScene(4);
     const a = await hashOf(drawn);
     const b = await hashOf(await sharp(drawn).flop().toBuffer());
     expect(a).toHaveLength(PICTURE_HASH_BYTES);
-    expect(pictureDistance(a, a)).toBe(0);
-    expect(pictureDistance(a, b)).toBe(pictureDistance(b, a));
-    expect(pictureDistance(a, b)).toBeGreaterThan(SAME_PICTURE_MAX_DISTANCE);
+    expect(stepsApart(a, a)).toBe(0);
+    expect(pictureDifference(a, a)).toEqual({
+      contrast: 0,
+      greyWorst: 0,
+      colourMean: 0,
+      colourShift: 0,
+    });
+    expect(stepsApart(a, b)).toBe(stepsApart(b, a));
+    expect(isSamePicture(a, b)).toBe(false);
+  });
+
+  it('the same shapes in another colour are another picture', async () => {
+    const drawn = await drawScene(4);
+    const tinted = await sharp(drawn)
+      .recomb([
+        [0, 0, 1],
+        [0, 1, 0],
+        [1, 0, 0],
+      ])
+      .toBuffer();
+    expect(isSamePicture(await hashOf(drawn), await hashOf(tinted))).toBe(
+      false,
+    );
   });
 
   it('something that is not a hash is never the same', () => {
