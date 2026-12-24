@@ -103,6 +103,16 @@ function pages(state: 'busy' | 'quiet' | 'failed'): DashboardPageDeps {
         notes: 'Sample note about what happened, long enough to wrap',
       }),
     ),
+    lifted: [4, 5].map((n) =>
+      banRow({
+        id: n,
+        memberId: `41111${n}`,
+        memberName: `Sample Member ${n}`,
+        liftedAt: new Date('2026-12-01T20:15:00Z'),
+        liftedBy: '123456789012345678',
+        liftReason: 'Sample reason for lifting it, long enough to wrap',
+      }),
+    ),
   });
   suspensions.countEndingBy.mockImplementation(async () => {
     if (state === 'failed') {
@@ -256,6 +266,7 @@ function pages(state: 'busy' | 'quiet' | 'failed'): DashboardPageDeps {
       ...urls,
       '/dashboard/suspensions?state=past',
       '/dashboard/suspensions?state=voided',
+      '/dashboard/bans?show=lifted',
       '/dashboard/no-shows/2026-12',
       '/dashboard/no-show-history/2026-11',
       '/dashboard/hall-of-fame/2026-12',

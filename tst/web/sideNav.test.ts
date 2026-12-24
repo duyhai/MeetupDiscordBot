@@ -212,7 +212,32 @@ describe('the staff side list on a computer', () => {
       'body.has-bar>main{container:staff-main/inline-size}',
     );
     expect(css).toContain(
-      '@container staff-main (max-width:41.5em){nav.side~main table.voided,nav.side~main table.voided tbody{display:block}',
+      '@container staff-main (max-width:43em){nav.side~main table.voided,nav.side~main table.voided tbody{display:block}',
+    );
+  });
+
+  it('with little room the Banned rows, and with very little every table, take their phone layout', () => {
+    const css = STYLE.value;
+    expect(css).toContain(
+      '@container staff-main (max-width:47em){nav.side~main .ban-list>li.hd{display:none}',
+    );
+    expect(css).toContain(
+      '@container staff-main (max-width:20em){nav.side~main table.stack,nav.side~main table.stack tbody{display:block}',
+    );
+    expect(css).toContain(
+      'nav.side~main form.filters :is(input,select,button){width:100%}',
+    );
+  });
+
+  it('Potluck, whose letters are the widest, drops the letter spacing of its headings where room is short', () => {
+    expect(STYLE.value).toContain(
+      '@container staff-main (max-width:37.98em){:root[data-palette="potluck"] nav.side~main table.stack th{letter-spacing:0}',
+    );
+  });
+
+  it("a pop-up's text is its own size, wherever its button sits", () => {
+    expect(/\n\.ui-dialog\{([^}]*)\}/.exec(STYLE.value)?.[1]).toMatch(
+      /(?:^|;)font-size:var\(--t-base\)(?:;|$)/,
     );
   });
 });

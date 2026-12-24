@@ -706,7 +706,7 @@ details.ui-modal>dialog{display:block;position:static;width:auto;max-width:none;
 box-shadow:none}
 details.ui-modal>dialog.wide{width:auto}
 details.ui-modal [data-modal-close]{display:none}
-.ui-dialog{width:min(36rem,calc(100vw - 2 * var(--s4)));max-height:calc(100dvh - 2 * var(--s4));padding:0;
+.ui-dialog{width:min(36rem,calc(100vw - 2 * var(--s4)));max-height:calc(100dvh - 2 * var(--s4));padding:0;font-size:var(--t-base);
 color:var(--fg);background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
 box-shadow:0 12px 40px rgb(0 0 0 / .35);overflow:auto;overscroll-behavior:contain}
 .ui-dialog.wide{width:min(50rem,calc(100vw - 2 * var(--s4)))}
@@ -1487,24 +1487,49 @@ nav.side .count.due{background:var(--attn);color:var(--bg)}}
 /* Beside the menu a table has less room than it had: smaller text and closer columns until the page is wide enough to
 give it back. The room is measured on main itself, in its own text size, so larger text counts as less room. With
 room, headings, months, statuses and other one-word values stay whole; without (much larger text), they may break
-as before. The voided records have eight columns: until those fit, each record is a card, as on a phone. */
+as before. The voided records have eight columns and the bans fixed ones: until those
+fit, each is laid out as on a phone; and with very little room (text at 150% and more) so is every table. */
 @media screen and (min-width:800px){body.has-bar>main{container:staff-main/inline-size}
 @container staff-main (max-width:59.98em){nav.side~main table.stack{font-size:var(--t-sm)}
 nav.side~main table.stack :is(th,td){padding-left:var(--s1);padding-right:var(--s1)}}
-@container staff-main (min-width:32em){nav.side~main table.stack th,
+@container staff-main (min-width:35em){nav.side~main table.stack th,
 nav.side~main td:is([data-label="Field"],[data-label="Outcome"],[data-label="#"],[data-label="Month"],[data-label="Status"],
 [data-label="RSVPs"]){overflow-wrap:normal}
 nav.side~main td:is([data-label="Member"],[data-label="Before"],[data-label="After"],[data-label="Event"],[data-label="Title"]){
 min-width:4.5rem}}
-@container staff-main (max-width:31.98em){nav.side~main table.records:not(.voided) :is(th,td){overflow-wrap:anywhere;
+@container staff-main (max-width:34.98em){nav.side~main table.records:not(.voided) :is(th,td){overflow-wrap:anywhere;
 min-width:0;white-space:normal}}
-@container staff-main (max-width:41.5em){nav.side~main table.voided,nav.side~main table.voided tbody{display:block}
+/* Potluck's headings are the widest: without their spacing they fit, words whole. */
+@container staff-main (max-width:37.98em){:root[data-palette="potluck"] nav.side~main table.stack th{letter-spacing:0}}
+@container staff-main (max-width:43em){nav.side~main table.voided,nav.side~main table.voided tbody{display:block}
 nav.side~main table.voided thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 nav.side~main table.voided tr{display:block;margin:0 0 var(--s3);padding:var(--s2) var(--s3);background:var(--raised);
 border:1px solid var(--line);border-radius:var(--radius-ctl)}
 nav.side~main table.voided td{display:flow-root;width:auto;padding:var(--s1) 0 var(--s1) 9rem;border:0}
 nav.side~main table.voided td::before{content:attr(data-label);float:left;width:8rem;margin-left:-9rem;font-weight:600;
-color:var(--muted)}}}
+color:var(--muted)}}
+@container staff-main (max-width:47em){nav.side~main .ban-list>li.hd{display:none}
+nav.side~main .ban-list>li{grid-template-columns:minmax(0,1fr) auto;gap:var(--s1) var(--s3);align-items:start;padding:var(--s3) 0}
+nav.side~main .ban-list .c-who{grid-column:1}
+nav.side~main .ban-list .c-act{grid-column:2;grid-row:1}
+nav.side~main .ban-list :is(.c-date,.c-notes,.c-lift){grid-column:1 / -1;font-size:var(--t-sm);color:var(--muted);
+padding-left:calc(44px + var(--s3))}
+nav.side~main .ban-list .c-notes:empty,nav.side~main .ban-list .no-date{display:none}
+nav.side~main .ban-list .c-lift .by{display:inline}
+nav.side~main .ban-list .lbl{position:static;width:auto;height:auto;overflow:visible;clip-path:none}}
+@container staff-main (max-width:20em){nav.side~main table.stack,nav.side~main table.stack tbody{display:block}
+nav.side~main table.stack thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+nav.side~main table.stack tr{display:block;margin:0 0 var(--s3);padding:var(--s2) var(--s3);background:var(--raised);
+border:1px solid var(--line);border-radius:var(--radius-ctl)}
+nav.side~main table.stack td{display:flow-root;width:auto;min-width:0;padding:var(--s1) 0 var(--s1) 40%;border:0}
+nav.side~main table.stack td::before{content:attr(data-label);float:left;width:calc(66.667% - var(--s3));margin-left:-66.667%;
+padding-right:var(--s3);box-sizing:content-box;font-weight:600;color:var(--muted)}
+nav.side~main table.stack td.no-label::before{content:none}
+nav.side~main h1{font-size:var(--t-xl)}
+nav.side~main h2{font-size:var(--t-lg)}
+nav.side~main :is(p,.stat-note){overflow-wrap:anywhere}
+nav.side~main form.filters label{flex:1 1 100%}
+nav.side~main form.filters :is(input,select,button){width:100%}}}
 @media screen and (min-width:1200px){body.has-bar{
 grid-template-columns:minmax(20px,1fr) 14.5rem minmax(0,1056px) minmax(20px,1fr)}
 body.has-bar>header.site .bar{max-width:min(14.5rem + 1056px,100% - 40px);padding-left:var(--s6);padding-right:var(--s6)}
