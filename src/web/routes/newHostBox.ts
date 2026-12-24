@@ -39,6 +39,22 @@ export const isOwnRequest = (
   r.discordUserId === viewer.discordUserId ||
   (viewer.meetupId !== undefined && r.meetupMemberId === viewer.meetupId);
 
+/**
+ * Whether a request may be the viewer's own without us knowing: they have
+ * no linked Meetup account, and no Discord account was saved on it. What
+ * was said about its host is then neither read nor shown.
+ */
+export const mayBeOwnRequest = (
+  r: Pick<EventRequest, 'discordUserId'>,
+  viewer: { meetupId: string | undefined },
+): boolean => viewer.meetupId === undefined && r.discordUserId === null;
+
+/** In place of the answers on such a request, whether or not there are any. */
+export const LINK_TO_READ = html`<p class="note">
+  <a href="${localUrl(HOST_BASE)}">Link your Meetup account</a> to see what
+  co-hosts said here.
+</p>`;
+
 export const NEW_HOST_BADGE = html`<span class="badge info">New host</span>`;
 
 /**

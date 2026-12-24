@@ -76,8 +76,8 @@ async function setup(
     newHosts?: NewHosts | Error | 'off';
     /** What was asked about people; an Error: the store is down. Absent: no store. */
     feedback?: Partial<FeedbackAsk>[] | Error;
-    /** The viewer's linked Meetup id; an Error: it cannot be read. Absent: no reader. */
-    viewerMeetupId?: string | Error;
+    /** The viewer's linked Meetup id; null: none linked; an Error: it cannot be read. Absent: no reader. */
+    viewerMeetupId?: string | Error | null;
   } = {},
 ) {
   let clock = PAGE_NOW.getTime();
@@ -126,6 +126,7 @@ async function setup(
     new Date('2026-12-01T00:00:00Z'),
     options.feedback instanceof Error ? [] : (options.feedback ?? []),
   );
+  const about = vi.spyOn(memory.store, 'about');
   const feedback = vi.fn(
     async (): Promise<
       Pick<PostgresFeedbackRepository, 'about' | 'add' | 'askAgain'>
@@ -140,7 +141,7 @@ async function setup(
     if (options.viewerMeetupId instanceof Error) {
       throw options.viewerMeetupId;
     }
-    return options.viewerMeetupId;
+    return options.viewerMeetupId ?? undefined;
   });
   const { req } = await makeApp({
     now: () => PAGE_NOW.getTime(),
@@ -179,6 +180,7 @@ async function setup(
     findExistingEvent,
     audit,
     feedback,
+    about,
     asks: memory.rows,
     hostedCounts,
     newHosts,
@@ -1454,6 +1456,105 @@ describe('what their co-hosts said', () => {
     expect(text).not.toContain('Ran check-in alone.');
     expect(text).not.toContain('Sample noodle night');
     expect(feedback).toHaveBeenCalledTimes(1);
+  });
+
+  describe('for a leader with no linked Meetup account', () => {
+    const LINE = 'Link your Meetup account</a> to see what co-hosts said here.';
+    const flat = (text: string) => text.replace(/\s+/g, ' ');
+    const SOMEONE = '999999999999999999';
+
+    it('never reads or shows the answers on a request that may be their own', async () => {
+      const { get, about } = await setup({
+        rows: [eventRequestRow({ discordUserId: null })],
+        newHosts: records(),
+        feedback: three,
+        viewerMeetupId: null,
+      });
+      const text = flat((await get(QUEUE)).text);
+      expect(about).not.toHaveBeenCalled();
+      expect(text).toContain(LINE);
+      for (const said of [
+        'Ran check-in alone.',
+        'Thanks for greeting everyone!',
+        'What their co-hosts said',
+        'Not asked',
+        ASK,
+      ]) {
+        expect(text).not.toContain(said);
+      }
+      // The rest of the card is as before.
+      expect(text).toContain(MARK);
+      expect(text).toContain('Events they co-hosted');
+      expect(text).toContain('Approve and publish</button>');
+    });
+
+    it('shows the same line when nothing was said, so it gives nothing away', async () => {
+      const { get } = await setup({
+        rows: [eventRequestRow({ discordUserId: null })],
+        newHosts: records([noodle], false),
+        feedback: [],
+        viewerMeetupId: null,
+      });
+      expect(flat((await get(QUEUE)).text)).toContain(LINE);
+    });
+
+    it('nor when the hosting records cannot be read', async () => {
+      const { get, about } = await setup({
+        rows: [eventRequestRow({ discordUserId: null })],
+        newHosts: new Error('postgres down'),
+        feedback: three,
+        viewerMeetupId: null,
+      });
+      const text = flat((await get(QUEUE)).text);
+      expect(about).not.toHaveBeenCalled();
+      expect(text).toContain(LINE);
+      expect(text).not.toContain('Ran check-in alone.');
+    });
+
+    it("still shows the answers on a request with someone else's Discord account", async () => {
+      const { get, about } = await setup({
+        rows: [
+          eventRequestRow({ id: '1', discordUserId: SOMEONE }),
+          eventRequestRow({
+            id: '2',
+            meetupMemberId: '4343',
+            discordUserId: null,
+          }),
+        ],
+        newHosts: records(),
+        feedback: three,
+        viewerMeetupId: null,
+      });
+      const text = flat((await get(QUEUE)).text);
+      expect(about.mock.calls).toEqual([[['4242']]]);
+      expect(text).toContain('Ran check-in alone.');
+      expect(text.split(LINE)).toHaveLength(2);
+    });
+
+    it('shows nothing at all on a request with their own Discord account', async () => {
+      const { get, about } = await setup({
+        rows: [eventRequestRow({ discordUserId: USER.id })],
+        newHosts: records(),
+        feedback: three,
+        viewerMeetupId: null,
+      });
+      const { text } = await get(QUEUE);
+      expect(about).not.toHaveBeenCalled();
+      expect(text).not.toContain('Ran check-in alone.');
+      expect(flat(text)).not.toContain(LINE);
+    });
+  });
+
+  it('a linked leader sees the answers on a request with no Discord account', async () => {
+    const { get } = await setup({
+      rows: [eventRequestRow({ discordUserId: null })],
+      newHosts: records(),
+      feedback: three,
+      viewerMeetupId: '1010',
+    });
+    const { text } = await get(QUEUE);
+    expect(text).toContain('Ran check-in alone.');
+    expect(text).not.toContain('Link your Meetup account');
   });
 
   it("reads nothing about anyone when the viewer's Meetup id cannot be read", async () => {
