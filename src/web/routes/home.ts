@@ -31,11 +31,12 @@ import {
 } from '../../lib/workspace/types.js';
 import type { HomeReportsView } from '../dashboardRouter.js';
 import {
+  MANY,
+  MenuCount,
   MenuCounts,
+  SharedCounts,
   countText,
-  readyForPromotion,
-  startOfYesterday,
-  thisWeek,
+  createMenuCounts,
   workspaceCount,
 } from '../menuCounts.js';
 import type { HomeReports } from '../pages.js';
@@ -207,8 +208,8 @@ function workspaceSection(
   };
 }
 
-/** How many waiting requests the home page reads; more shows as "50+". */
-const PENDING_READ = 50;
+/** How many waiting requests the home page reads; as many shows as "50+". */
+const PENDING_READ = MANY;
 /** How many of them it lists. */
 const PENDING_SHOWN = 5;
 
@@ -232,8 +233,6 @@ function hostRequestsSection(pending: EventRequest[] | undefined): {
       meta: 'None waiting',
     };
   }
-  const count =
-    pending.length >= PENDING_READ ? `${PENDING_READ}+` : `${pending.length}`;
   const items = pending
     .slice(0, PENDING_SHOWN)
     .map(
@@ -258,7 +257,7 @@ function hostRequestsSection(pending: EventRequest[] | undefined): {
         ${items}
       </ul>
       ${more}${queue}`,
-    meta: `${count} waiting`,
+    meta: `${countText(pending.length)} waiting`,
   };
 }
 
@@ -726,7 +725,7 @@ function promotionNeed(ready: number): Need | undefined {
   const hosted = `${who === '' ? 'Hosted' : `${who} hosted`} ${PROMOTION_MIN_EVENTS} or more events in ${CANDIDATE_WINDOW_MONTHS} months`;
   return {
     tone: 'soon',
-    title: `${ready} ${ready === 1 ? 'host' : 'hosts'} ready for promotion`,
+    title: `${countText(ready)} ${ready === 1 ? 'host' : 'hosts'} ready for promotion`,
     about: hosted,
     href: localUrl(dashboardPath(DASHBOARD_PATHS.hostPromotion)),
     label: 'Review',
@@ -746,23 +745,36 @@ const workspaceUrl = (p: Period): SafeUrl =>
       dashboardPath(DASHBOARD_PATHS.workspace),
   );
 
-function openMonthNeed(work: MonthWork, leader: boolean): Need {
-  const held = work.held > 0 ? ` · ${work.held} more on hold` : '';
+/** `others`: the moderators do this, not the viewer (leadership only). */
+function openMonthNeed(
+  work: MonthWork,
+  others: boolean,
+  /** Last month's, when this one row speaks for both: the menu's number, and how much of it is older. */
+  last?: MonthWork,
+): Need {
+  const todo = work.todo + (last?.todo ?? 0);
+  const onHold = work.held + (last?.held ?? 0);
+  const held = onHold > 0 ? ` · ${onHold} more on hold` : '';
+  const month = monthName(work.period);
+  const from =
+    last === undefined
+      ? `${month} so far`
+      : `${countText(work.todo)} in ${month} so far, ${countText(last.todo)} left from ${monthName(last.period)}`;
   return {
-    tone: leader ? 'soon' : 'now',
-    title: `${countText(work.todo)} ${work.todo === 1 ? 'no-show' : 'no-shows'} to review`,
-    about: `${monthName(work.period)} so far${leader ? ' · moderators are on it' : held}`,
+    tone: others ? 'soon' : 'now',
+    title: `${countText(todo)} ${todo === 1 ? 'no-show' : 'no-shows'} to review`,
+    about: `${from}${others ? ' · moderators are on it' : held}`,
     href: workspaceUrl(work.period),
     label: 'Open workspace',
   };
 }
 
-function lastMonthNeed(work: MonthWork, leader: boolean, now: Date): Need {
+function lastMonthNeed(work: MonthWork, others: boolean, now: Date): Need {
   const month = monthName(work.period);
   // The month closed on the 1st of this one.
   const closed = daysAgo(Number(pacificToday(now).slice(8)) - 1);
   return {
-    tone: leader ? 'soon' : 'now',
+    tone: others ? 'soon' : 'now',
     title: `${countText(work.todo)} ${work.todo === 1 ? 'no-show' : 'no-shows'} left from ${month}`,
     about: `The month closed ${closed}`,
     href: workspaceUrl(work.period),
@@ -771,9 +783,9 @@ function lastMonthNeed(work: MonthWork, leader: boolean, now: Date): Need {
 }
 
 function suspensionsNeed(
-  ending: { count: number; first: string | undefined } | undefined,
+  ending: { count: number; first: string | undefined } | 'unknown',
 ): Need | undefined {
-  if (ending === undefined) {
+  if (ending === 'unknown') {
     return {
       unread: html`Suspensions ending this week can't be counted right now.`,
     };
@@ -795,8 +807,8 @@ function suspensionsNeed(
   };
 }
 
-function identityNeed(changes: number | undefined): Need | undefined {
-  if (changes === undefined) {
+function identityNeed(changes: MenuCount): Need | undefined {
+  if (changes === 'unknown') {
     return { unread: html`Name and photo changes can't be counted right now.` };
   }
   if (changes === 0) {
@@ -897,11 +909,14 @@ export async function renderHomeReports(
   >,
   /** The signed-in staff member; left out, nothing for leadership is shown. */
   viewer?: HomeViewer,
+  /** The counts every page shares; made here only when Home stands alone. */
+  shared: SharedCounts = createMenuCounts(deps),
 ): Promise<HomeReports | undefined> {
   const { deadline, stop } = startDeadline();
   try {
     const now = deps.now();
     const leader = viewer?.staffRoles?.includes('leadership') === true;
+    const others = leader && viewer?.staffRoles?.includes('moderator') !== true;
     const open = periodOf(now);
     const finished = previousPeriod(open);
     const months = [open, finished];
@@ -922,7 +937,6 @@ export async function renderHomeReports(
           'oldest',
         ),
     );
-    const week = thisWeek(now);
     const [
       workspace,
       metas,
@@ -930,7 +944,7 @@ export async function renderHomeReports(
       identity,
       ending,
       changes,
-      promotion,
+      ready,
       hosting,
     ] = await Promise.all([
       part('workspace', deadline, () => readWorkspace(deps, workspaceMonths)),
@@ -948,16 +962,11 @@ export async function renderHomeReports(
       ),
       pendingRead,
       part('identity', deadline, () => identityBody(deps)),
-      part('suspensions', deadline, async () =>
-        (await deps.suspensions()).countEndingBy(week.today, week.until),
-      ),
-      part('identity count', deadline, async () =>
-        (await deps.identity()).countChangesSince(startOfYesterday(now)),
-      ),
-      // `ready` undefined: the list is not here yet, which is no failure.
-      part('promotion', deadline, async () => ({
-        ready: await readyForPromotion(deps),
-      })),
+      // Each waits MENU_COUNTS_DEADLINE_MS at most.
+      shared.suspensions(),
+      shared.identity(),
+      // undefined: the list is not here yet, which is no failure.
+      shared.hostPromotion(),
       hostingNeeds(deps, viewer, pendingRead, deadline),
     ]);
 
@@ -975,8 +984,10 @@ export async function renderHomeReports(
       workspace === undefined && workspaceMonths.length > 0
         ? [{ unread: html`No-shows to review can't be counted right now.` }]
         : [];
-    const openRow = openWork && openMonthNeed(openWork, leader);
-    const lastRow = lastWork && lastMonthNeed(lastWork, leader, now);
+    const openRow =
+      openWork &&
+      openMonthNeed(openWork, others, leader ? lastWork : undefined);
+    const lastRow = lastWork && lastMonthNeed(lastWork, others, now);
     const needs = (
       leader
         ? [
@@ -984,14 +995,14 @@ export async function renderHomeReports(
               ? undefined
               : requestsNeed(pending, now),
             ...hosting,
-            promotion === undefined
+            ready === 'unknown'
               ? {
                   unread: html`Hosts ready for promotion can't be counted right
                   now.`,
                 }
-              : promotionNeed(promotion.ready ?? 0),
+              : promotionNeed(ready ?? 0),
             ...workspaceUnread,
-            // One line on no-shows: the moderators have the rest.
+            // One line on no-shows, both months in it.
             openRow ?? lastRow,
           ]
         : [
@@ -1005,7 +1016,7 @@ export async function renderHomeReports(
     // Until the promotion list is there to count, a plain way to it.
     const promotionUrl = localUrl(dashboardPath(DASHBOARD_PATHS.hostPromotion));
     // prettier-ignore
-    const promotionLink = leader && promotion !== undefined && promotion.ready === undefined
+    const promotionLink = leader && ready === undefined
       ? html`<p class="needs-answered-line"><a href="${promotionUrl}">See who is ready for promotion</a></p>`
       : '';
     const { card: needsCard, note } = needsYou(needs, promotionLink);
@@ -1045,12 +1056,10 @@ export async function renderHomeReports(
                 ? 'unknown'
                 : workspaceCount(workspace.counts, open),
           }),
-      suspensions: ending?.count ?? 'unknown',
-      identity: changes ?? 'unknown',
+      suspensions: ending === 'unknown' ? ending : ending.count,
+      identity: changes,
       hostRequests: pending?.length ?? 'unknown',
-      ...(promotion !== undefined && promotion.ready === undefined
-        ? {}
-        : { hostPromotion: promotion?.ready ?? 'unknown' }),
+      ...(ready === undefined ? {} : { hostPromotion: ready }),
     };
     return {
       note,

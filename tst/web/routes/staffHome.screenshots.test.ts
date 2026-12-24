@@ -4,13 +4,16 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { STYLE } from '../../../src/web/pages.js';
-import { readMenuCounts } from '../../../src/web/menuCounts.js';
+import { createMenuCounts } from '../../../src/web/menuCounts.js';
 import { registerAllProtectedRoutes } from '../../../src/web/routes/dashboardPages.js';
 import type { DashboardPageDeps } from '../../../src/web/routes/dashboardPages.js';
 import { renderHomeReports } from '../../../src/web/routes/home.js';
+import type { SuspensionPageRow } from '../../../src/lib/repositories/postgresSuspensionRepository.js';
 import { closeServers, makeApp, signIn } from '../dashboardHarness.js';
 import {
+  banRow,
   eventRequestRow,
+  fakeBans,
   fakeEventRequests,
   fakeIdentity,
   fakeOrganizerDeps,
@@ -64,16 +67,40 @@ const row = (
 
 function pages(state: 'busy' | 'quiet' | 'failed'): DashboardPageDeps {
   const busy = state !== 'quiet';
+  const suspended = (n: number, over: Partial<SuspensionPageRow> = {}) =>
+    suspensionRow({
+      id: n,
+      memberId: `31111${n}`,
+      memberName: `Sample Member ${n}`,
+      suspendedAt: new Date('2026-11-27T00:00:00Z'),
+      durationDays: 30,
+      lastDay: '2026-12-26',
+      notes: 'Third no-show (Nov)',
+      ...over,
+    });
   const suspensions = fakeSuspensions({
+    active: [1, 2, 3].map((n) => suspended(n)),
+    past: [4, 5].map((n) =>
+      suspended(n, {
+        suspendedAt: new Date('2026-09-01T00:00:00Z'),
+        lastDay: '2026-09-30',
+      }),
+    ),
+    voided: [6, 7].map((n) =>
+      suspended(n, {
+        voidedAt: new Date('2026-11-28T20:15:00Z'),
+        voidedBy: '123456789012345678',
+        voidReason: 'Recorded for the wrong member, see the workspace note',
+      }),
+    ),
+  });
+  const bans = fakeBans({
     active: [1, 2, 3].map((n) =>
-      suspensionRow({
+      banRow({
         id: n,
-        memberId: `31111${n}`,
+        memberId: `41111${n}`,
         memberName: `Sample Member ${n}`,
-        suspendedAt: new Date('2026-11-27T00:00:00Z'),
-        durationDays: 30,
-        lastDay: '2026-12-26',
-        notes: 'Third no-show (Nov)',
+        notes: 'Sample note about what happened, long enough to wrap',
       }),
     ),
   });
@@ -124,6 +151,7 @@ function pages(state: 'busy' | 'quiet' | 'failed'): DashboardPageDeps {
         events: [],
       }),
     suspensions: async () => suspensions,
+    bans: async () => bans,
     identity: async () => identity,
     eventRequests: async () => {
       if (state === 'failed') {
@@ -179,7 +207,7 @@ function pages(state: 'busy' | 'quiet' | 'failed'): DashboardPageDeps {
             username: role === 'moderator' ? 'Mod' : 'Lee',
           }),
         },
-        menuCounts: () => readMenuCounts(deps),
+        menuCounts: createMenuCounts(deps),
         homeReports: (viewer) => renderHomeReports(deps, viewer),
         protectedRoutes: (r) =>
           registerAllProtectedRoutes(r, {
@@ -226,6 +254,8 @@ function pages(state: 'busy' | 'quiet' | 'failed'): DashboardPageDeps {
       .filter((u) => u.startsWith('/dashboard/'));
     for (const url of [
       ...urls,
+      '/dashboard/suspensions?state=past',
+      '/dashboard/suspensions?state=voided',
       '/dashboard/no-shows/2026-12',
       '/dashboard/no-show-history/2026-11',
       '/dashboard/hall-of-fame/2026-12',
@@ -235,7 +265,7 @@ function pages(state: 'busy' | 'quiet' | 'failed'): DashboardPageDeps {
       // eslint-disable-next-line no-await-in-loop -- one page at a time
       await lead(
         url,
-        `page${url.replace('/dashboard', '').replace(/\//g, '-')}`,
+        `page${url.replace('/dashboard', '').replace(/[/?=]/g, '-')}`,
       );
     }
   });

@@ -242,7 +242,7 @@ describe('tables on narrow screens', () => {
           continue;
         }
         // The Suspensions table adds its own class for column widths.
-        expect(t.attrs).toMatch(/^ class="stack( records)?"$/);
+        expect(t.attrs).toMatch(/^ class="stack( records( voided)?)?"$/);
         expect(t.markup).toMatch(/<td/);
         expect(labelProblems(t.markup)).toEqual([]);
       }

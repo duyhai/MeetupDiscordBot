@@ -333,6 +333,8 @@ export const DASHBOARD_CONNECTION_TIMEOUT_MS = 40_000;
 export interface DashboardTransactionOptions {
   /** Overrides DASHBOARD_LOCK_TIMEOUT_MS (tests use a short one). */
   lockTimeoutMs?: number;
+  /** Ends any statement (a wait for a lock included) after this long; else the pool's own limit. */
+  statementTimeoutMs?: number;
 }
 
 /**
@@ -384,6 +386,11 @@ export async function inDashboardTransaction<T>(
         `${DASHBOARD_IDLE_IN_TRANSACTION_TIMEOUT_MS}ms`,
       ],
     );
+    if (options.statementTimeoutMs !== undefined) {
+      await client.query(`SELECT set_config('statement_timeout', $1, true)`, [
+        `${options.statementTimeoutMs}ms`,
+      ]);
+    }
     const result = await fn(client);
     const commit = await client.query('COMMIT');
     if (commit.command === 'ROLLBACK') {
@@ -401,6 +408,32 @@ export async function inDashboardTransaction<T>(
     client.removeListener('error', onError);
     client.release(broken);
   }
+}
+
+/** For a read that is nice to have: how long the database may spend on it. */
+export interface ReadLimit {
+  timeoutMs: number;
+}
+
+/**
+ * One read. With a limit the database itself ends a late one, so it hands
+ * its connection back instead of keeping it from the pages.
+ */
+export async function limitedRead<R extends pg.QueryResultRow>(
+  pool: pg.Pool,
+  label: string,
+  limit: ReadLimit | undefined,
+  sql: string,
+  params: unknown[] = [],
+): Promise<pg.QueryResult<R>> {
+  return limit === undefined
+    ? pool.query<R>(sql, params)
+    : inDashboardTransaction(
+        pool,
+        label,
+        (client) => client.query<R>(sql, params),
+        { statementTimeoutMs: limit.timeoutMs },
+      );
 }
 
 /**

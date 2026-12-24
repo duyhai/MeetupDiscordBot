@@ -15,6 +15,7 @@ import {
   identityNameKey,
   sanitizeDisplayText,
 } from '../helpers/identity/names.js';
+import { limitedRead, ReadLimit } from './dashboardPool.js';
 import {
   ChangeSource,
   ChangeThumbMap,
@@ -694,9 +695,12 @@ export class PostgresIdentityRepository {
   }
 
   /** Changes detected at or after `since`, in scope. */
-  async countChangesSince(since: Date): Promise<number> {
+  async countChangesSince(since: Date, limit?: ReadLimit): Promise<number> {
     const scope = scopeClause(2);
-    const result = await this.pool.query<{ count: string }>(
+    const result = await limitedRead<{ count: string }>(
+      this.pool,
+      'identity count read',
+      limit,
       `SELECT count(*)::text AS count FROM member_identity_changes
         WHERE detected_at >= $1 AND ${scope.sql}`,
       [since, ...scope.params],

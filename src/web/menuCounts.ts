@@ -23,16 +23,32 @@ export type MenuCounts = Partial<Record<NavKey, MenuCount>>;
 
 /** How long a page waits for its menu's counts, all together. */
 export const MENU_COUNTS_DEADLINE_MS = 800;
+/** How long a count is shown before it is read again. */
+export const COUNT_KEEP_MS = 30_000;
+/** How long a count that failed stays unknown before it is tried again. */
+export const COUNT_FAILED_KEEP_MS = 15_000;
+/** The database ends a count's query after this long, so it frees its connection. */
+export const COUNT_QUERY_TIMEOUT_MS = 1_000;
+/** A late or failed count is logged at most once in this long, by its key. */
+const COUNT_LOG_EVERY_MS = 60_000;
 
-/** From here up a count reads "50+", as the host requests list on Home. */
-const MANY = 50;
+/** The menu when nothing could be counted: it says so, and is never just empty. */
+export const UNKNOWN_COUNTS: MenuCounts = {
+  workspace: 'unknown',
+  suspensions: 'unknown',
+  identity: 'unknown',
+  hostRequests: 'unknown',
+};
+
+/** From here up a count reads "50+": in the menu and on Home, which reads at most this many requests. */
+export const MANY = 50;
 export function countText(n: number): string {
   return n >= MANY ? `${MANY}+` : `${n}`;
 }
 
 /** What each count counts, said after the page's name. */
 const SAY: Partial<Record<NavKey, { due: boolean; what: string }>> = {
-  workspace: { due: true, what: 'to review' },
+  workspace: { due: true, what: 'to review, this month and last' },
   hostRequests: { due: true, what: 'waiting' },
   suspensions: { due: false, what: 'ending this week' },
   identity: { due: false, what: 'since yesterday' },
@@ -83,41 +99,18 @@ type Statuses = Partial<Record<WorkspaceStatus, number>>;
 const toDo = (counts: Statuses | undefined): number =>
   OPEN_STATUSES.reduce((n, s) => n + (counts?.[s] ?? 0), 0);
 
-/** The menu's no-show number: this month's to do, or with none, what last month left. */
+/** The menu's no-show number: everything still to do from this month and the last. */
 export function workspaceCount(
   counts: Map<string, Statuses>,
   open: Period,
 ): number {
   return (
-    toDo(counts.get(periodKey(open))) ||
+    toDo(counts.get(periodKey(open))) +
     toDo(counts.get(periodKey(previousPeriod(open))))
   );
 }
 
-/**
- * Hosts ready for promotion, from the Promotion page's list when this
- * process already has it, less those promoted since. undefined without the
- * list: it takes up to two minutes to read, so a menu never starts it.
- */
-export async function readyForPromotion(
-  deps: Pick<DashboardPageDeps, 'promotionReady' | 'promotedHosts'>,
-): Promise<number | undefined> {
-  const list = deps.promotionReady?.();
-  if (list === undefined) {
-    return undefined;
-  }
-  if (list.candidates.length === 0) {
-    return 0;
-  }
-  const active = new Set(
-    (await (await deps.promotedHosts()).list())
-      .filter((h) => h.active)
-      .map((h) => h.meetupMemberId),
-  );
-  return list.candidates.filter((c) => !active.has(c.meetupMemberId)).length;
-}
-
-export type MenuCountDeps = Pick<
+type MenuCountDeps = Pick<
   DashboardPageDeps,
   | 'now'
   | 'workspace'
@@ -128,66 +121,200 @@ export type MenuCountDeps = Pick<
   | 'promotedHosts'
 >;
 
+type Answer<T> = { value: T } | 'unknown';
+
 /**
- * The side list's counts for a page other than Home: at most five small
- * queries, together, under one deadline. Never rejects: a read that fails
- * or is late is 'unknown', and one there is nothing to count for is absent.
+ * One count's read, shared by every request: kept for COUNT_KEEP_MS, and
+ * never two at once, so a slow table holds one connection and not one per
+ * page. A failure is kept too, for less long. After `changed()` nothing read
+ * before it is given out: a read still running then is waited for, dropped,
+ * and followed by a new one.
  */
-export async function readMenuCounts(deps: MenuCountDeps): Promise<MenuCounts> {
-  const now = deps.now();
-  let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<'unknown'>((resolve) => {
-    timer = setTimeout(() => resolve('unknown'), MENU_COUNTS_DEADLINE_MS);
-    timer.unref();
-  });
-  const count = async (
-    key: NavKey,
-    read: () => Promise<number | undefined>,
-  ): Promise<[NavKey, MenuCount | undefined]> => {
-    const n = await Promise.race([
-      read().catch((error: unknown) => {
-        // The name only: a database message can carry connection details.
-        logger.warn(
-          `Dashboard menu count ${key} failed: ${error instanceof Error ? error.name : 'Error'}`,
-        );
-        return 'unknown' as const;
-      }),
-      late,
-    ]);
-    return [key, n];
+function sharedRead<T>(
+  read: () => Promise<T>,
+  failed: (error: unknown) => void,
+): { get: () => Promise<Answer<T>>; changed: () => void } {
+  let kept: { until: number; answer: Answer<T> } | undefined;
+  let running: Promise<Answer<T>> | undefined;
+  let edition = 0;
+  const get = async (): Promise<Answer<T>> => {
+    if (kept !== undefined && Date.now() < kept.until) {
+      return kept.answer;
+    }
+    if (running === undefined) {
+      const mine = edition;
+      running = (async () => {
+        let answer: Answer<T>;
+        try {
+          answer = { value: await read() };
+        } catch (error: unknown) {
+          failed(error);
+          answer = 'unknown';
+        }
+        running = undefined;
+        if (mine !== edition) {
+          return get();
+        }
+        const keep =
+          answer === 'unknown' ? COUNT_FAILED_KEEP_MS : COUNT_KEEP_MS;
+        kept = { until: Date.now() + keep, answer };
+        return answer;
+      })();
+    }
+    return running;
   };
-  try {
+  return {
+    get,
+    changed: () => {
+      edition += 1;
+      kept = undefined;
+    },
+  };
+}
+
+/**
+ * The counts beside the menu's pages, and the ones Home's rows use. Make one
+ * and share it: it holds the reads every request shares. Nothing here
+ * rejects: a count that failed, or is later than MENU_COUNTS_DEADLINE_MS, is
+ * 'unknown'.
+ */
+export interface SharedCounts {
+  /** For the menu. One there is nothing to count for is absent. */
+  all(): Promise<MenuCounts>;
+  suspensions(): Promise<
+    { count: number; first: string | undefined } | 'unknown'
+  >;
+  identity(): Promise<MenuCount>;
+  /**
+   * Hosts ready for promotion, from the Promotion page's list when this
+   * process already has it, less those promoted since. undefined without
+   * the list: it takes up to two minutes to read, so a menu never starts it.
+   */
+  hostPromotion(): Promise<MenuCount | undefined>;
+  /** Someone changed something: whoever asks next gets a new read. */
+  changed(): void;
+}
+
+export function createMenuCounts(deps: MenuCountDeps): SharedCounts {
+  const limit = { timeoutMs: COUNT_QUERY_TIMEOUT_MS };
+  const logged = new Map<string, number>();
+  const log = (line: string) => {
+    const last = logged.get(line);
+    if (last === undefined || Date.now() - last >= COUNT_LOG_EVERY_MS) {
+      logged.set(line, Date.now());
+      logger.warn(line);
+    }
+  };
+  const shared = <T>(key: NavKey, read: () => Promise<T>) => {
+    const one = sharedRead(read, (error) => {
+      // The name only: a database message can carry connection details.
+      log(
+        `Dashboard menu count ${key} failed: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+    });
+    /** The answer, or 'unknown' once a page has waited long enough. */
+    const get = async (): Promise<T | 'unknown'> => {
+      let timer: NodeJS.Timeout | undefined;
+      const late = new Promise<'late'>((resolve) => {
+        timer = setTimeout(() => {
+          resolve('late');
+        }, MENU_COUNTS_DEADLINE_MS);
+        timer.unref();
+      });
+      try {
+        const answer = await Promise.race([one.get(), late]);
+        if (answer === 'late') {
+          log(`Dashboard menu count ${key} is late`);
+          return 'unknown';
+        }
+        return answer === 'unknown' ? answer : answer.value;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    return { get, changed: one.changed };
+  };
+
+  const workspace = shared('workspace', async () => {
+    const now = deps.now();
     const open = periodOf(now);
     const months = [previousPeriod(open), open].filter((p) =>
       isWorkspaceMonth(p, now),
     );
-    const { today, until } = thisWeek(now);
-    const found = await Promise.all([
-      count('workspace', async () => {
-        if (months.length === 0) {
-          return undefined;
-        }
-        const ws = await deps.workspace();
-        return workspaceCount(await ws.statusCounts(months), open);
-      }),
-      count(
-        'suspensions',
-        async () =>
-          (await (await deps.suspensions()).countEndingBy(today, until)).count,
+    if (months.length === 0) {
+      return undefined;
+    }
+    const store = await deps.workspace();
+    return workspaceCount(await store.statusCounts(months, limit), open);
+  });
+  const suspensions = shared('suspensions', async () => {
+    const { today, until } = thisWeek(deps.now());
+    return (await deps.suspensions()).countEndingBy(today, until, limit);
+  });
+  const identity = shared('identity', async () =>
+    (await deps.identity()).countChangesSince(
+      startOfYesterday(deps.now()),
+      limit,
+    ),
+  );
+  const hostRequests = shared('hostRequests', async () => {
+    const store = await deps.eventRequests();
+    return store.countByStatus === undefined
+      ? undefined
+      : ((await store.countByStatus(limit)).get('pending') ?? 0);
+  });
+  const communityHosts = shared(
+    'hostPromotion',
+    async () =>
+      new Set(
+        (await (await deps.promotedHosts()).list(limit))
+          .filter((h) => h.active)
+          .map((h) => h.meetupMemberId),
       ),
-      count('identity', async () =>
-        (await deps.identity()).countChangesSince(startOfYesterday(now)),
-      ),
-      count('hostRequests', async () => {
-        const store = await deps.eventRequests();
-        return store.countByStatus === undefined
-          ? undefined
-          : ((await store.countByStatus()).get('pending') ?? 0);
-      }),
-      count('hostPromotion', () => readyForPromotion(deps)),
-    ]);
-    return Object.fromEntries(found.filter(([, n]) => n !== undefined));
-  } finally {
-    clearTimeout(timer);
-  }
+  );
+  const hostPromotion = async (): Promise<MenuCount | undefined> => {
+    const list = deps.promotionReady?.();
+    if (list === undefined) {
+      return undefined;
+    }
+    if (list.candidates.length === 0) {
+      return 0;
+    }
+    const active = await communityHosts.get();
+    return active === 'unknown'
+      ? active
+      : list.candidates.filter((c) => !active.has(c.meetupMemberId)).length;
+  };
+
+  return {
+    all: async () => {
+      const [toReview, ending, changes, waiting, ready] = await Promise.all([
+        workspace.get(),
+        suspensions.get(),
+        identity.get(),
+        hostRequests.get(),
+        hostPromotion(),
+      ]);
+      const found: MenuCounts = {
+        workspace: toReview,
+        suspensions: ending === 'unknown' ? ending : ending.count,
+        identity: changes,
+        hostRequests: waiting,
+        hostPromotion: ready,
+      };
+      return Object.fromEntries(
+        Object.entries(found).filter(([, n]) => n !== undefined),
+      );
+    },
+    suspensions: suspensions.get,
+    identity: identity.get,
+    hostPromotion,
+    changed: () => {
+      [workspace, suspensions, identity, hostRequests, communityHosts].forEach(
+        (one) => {
+          one.changed();
+        },
+      );
+    },
+  };
 }

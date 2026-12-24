@@ -32,6 +32,8 @@ import {
   dashboardPool,
   DashboardTransactionOptions,
   inDashboardTransaction,
+  limitedRead,
+  ReadLimit,
   MEMBER_LOCK_CLASS,
   SCHEMA_LOCK_KEY,
 } from './dashboardPool.js';
@@ -966,6 +968,7 @@ export class PostgresNoShowWorkspaceRepository {
    */
   async statusCounts(
     periods: Period[],
+    limit?: ReadLimit,
   ): Promise<Map<string, Partial<Record<WorkspaceStatus, number>>>> {
     const counts = new Map<string, Partial<Record<WorkspaceStatus, number>>>();
     if (periods.length === 0) {
@@ -976,11 +979,14 @@ export class PostgresNoShowWorkspaceRepository {
         `statusCounts takes at most ${MAX_COUNT_PERIODS} months`,
       );
     }
-    const result = await this.pool.query<{
+    const result = await limitedRead<{
       period_key: string;
       status: WorkspaceStatus;
       count: number;
     }>(
+      this.pool,
+      'workspace counts read',
+      limit,
       `SELECT to_char(period, 'YYYY-MM') AS period_key, status, count(*)::int AS count
          FROM noshow_workspace_rows
         WHERE period = ANY($1::date[])

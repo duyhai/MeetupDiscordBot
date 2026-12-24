@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { DashboardPageDeps } from '../../../src/web/routes/dashboardPages.js';
+import { headlines, percent } from '../../../src/lib/retention/retention.js';
 import { renderHomeReports } from '../../../src/web/routes/home.js';
 import { closeServers, makeApp, signIn } from '../dashboardHarness.js';
 import {
@@ -159,7 +160,9 @@ describe('Home, what needs leadership', () => {
     expect(rows).toEqual([
       '3 event requests waiting / Oldest asked 2 days ago · Sample board game night / Review requests / /dashboard/hosts/requests *',
       '2 hosts ready for promotion / Both hosted 20 or more events in 18 months / Review / /dashboard/hosts/promotion',
-      '4 no-shows to review / December so far · moderators are on it / Open workspace / /dashboard/no-shows/2026-12',
+      // The menu's number, and how much of it is last month's.
+      '5 no-shows to review / 4 in December so far, 1 left from November' +
+        ' · moderators are on it / Open workspace / /dashboard/no-shows/2026-12',
     ]);
     expect(note).toBe('3 things need you');
   });
@@ -170,6 +173,62 @@ describe('Home, what needs leadership', () => {
       staffRoles: ['moderator', 'leadership'],
     });
     expect(rows[0]).toContain('event requests waiting');
+  });
+
+  it('someone who is both is a moderator too: the no-shows are theirs', async () => {
+    const both = {
+      ...LEAD,
+      staffRoles: ['moderator' as const, 'leadership' as const],
+    };
+    const { out, rows } = await home(busy(), both);
+    expect(out).not.toContain('moderators are on it');
+    expect(rows[2]).toBe(
+      '5 no-shows to review / 4 in December so far, 1 left from November · 1 more on hold / Open workspace / /dashboard/no-shows/2026-12',
+    );
+  });
+
+  it('with nothing left from last month, one month is enough to say', async () => {
+    const { rows, counts } = await home(
+      busy({
+        workspace: async () =>
+          fakeWorkspace({
+            rows: [no(1, DEC, 'new')],
+            months: [setUp(NOV), setUp(DEC)],
+            events: [],
+          }),
+      }),
+      LEAD,
+    );
+    expect(rows[2]).toBe(
+      '1 no-show to review / December so far · moderators are on it / Open workspace / /dashboard/no-shows/2026-12',
+    );
+    expect(counts?.workspace).toBe(1);
+  });
+
+  it('with nothing to do this month, says what last month left', async () => {
+    const { rows } = await home(
+      busy({
+        workspace: async () =>
+          fakeWorkspace({
+            rows: [no(6, NOV, 'new')],
+            months: [setUp(NOV), setUp(DEC)],
+            events: [],
+          }),
+      }),
+      LEAD,
+    );
+    expect(rows[2]).toBe(
+      '1 no-show left from November / The month closed 22 days ago / Finish November / /dashboard/no-shows/2026-11',
+    );
+  });
+
+  it('came back is the second event within 90 days', async () => {
+    const { out } = await home(busy(), LEAD);
+    const { second90, third90 } = headlines(retentionView());
+    expect(percent(second90.rate)).not.toBe(percent(third90.rate));
+    expect(out).toContain(
+      `<dt>came back</dt><dd>${percent(second90.rate)}%</dd>`,
+    );
   });
 
   it("shows the group's three numbers and says what they mean", async () => {
@@ -206,6 +265,135 @@ describe('Home, what needs leadership', () => {
 });
 
 describe('Home, both roles', () => {
+  it('50 of anything reads 50+, as in the menu', async () => {
+    const suspensions = fakeSuspensions();
+    suspensions.countEndingBy.mockResolvedValue({
+      count: 50,
+      first: '2026-12-26',
+    });
+    const identity = fakeIdentity();
+    identity.countChangesSince.mockResolvedValue(50);
+    const many = Array.from({ length: 50 }, (_, i) => i + 1);
+    const deps = busy({
+      suspensions: async () => suspensions,
+      identity: async () => identity,
+      workspace: async () =>
+        fakeWorkspace({
+          rows: many.flatMap((id) => [
+            no(id, DEC, 'new'),
+            no(id + 100, NOV, 'new'),
+          ]),
+          months: [setUp(NOV), setUp(DEC)],
+          events: [],
+        }),
+      eventRequests: async () =>
+        fakeEventRequests(many.map((id) => eventRequestRow({ id: `${id}` }))),
+      promotionReady: () => ({
+        candidates: many.map((id) => ({ meetupMemberId: `${id}` }) as never),
+        seen: new Map(),
+        uncounted: 0,
+      }),
+    });
+    const titles = async (viewer: typeof MOD | typeof LEAD) =>
+      (await home(deps, viewer)).rows.map((r) => r.split(' / ')[0]);
+    expect(await titles(MOD)).toEqual([
+      '50+ no-shows to review',
+      '50+ no-shows left from November',
+      '50+ suspensions end this week',
+      '50+ name or photo changes since yesterday',
+    ]);
+    expect(await titles(LEAD)).toEqual([
+      '50+ event requests waiting',
+      '50+ hosts ready for promotion',
+      '50+ no-shows to review',
+    ]);
+  });
+
+  it("asks for this week's days and for changes since yesterday began", async () => {
+    const suspensions = fakeSuspensions();
+    const identity = fakeIdentity();
+    await home(
+      busy({
+        suspensions: async () => suspensions,
+        identity: async () => identity,
+      }),
+      MOD,
+    );
+    expect(suspensions.countEndingBy.mock.calls[0].slice(0, 2)).toEqual([
+      '2026-12-23',
+      '2026-12-29',
+    ]);
+    // Midnight Pacific on December 22.
+    expect(identity.countChangesSince.mock.calls[0][0]).toEqual(
+      new Date('2026-12-22T08:00:00Z'),
+    );
+  });
+
+  it('a former Community Host can be ready again', async () => {
+    const promoted = fakePromotedHosts();
+    vi.spyOn(promoted, 'list').mockResolvedValue([
+      { meetupMemberId: '1', active: true },
+      { meetupMemberId: '2', active: false },
+    ] as never);
+    const { rows } = await home(
+      busy({ promotedHosts: async () => promoted }),
+      LEAD,
+    );
+    expect(rows[1]).toContain('1 host ready for promotion / Hosted 20 or more');
+  });
+
+  it('name changes that cannot be counted say so, and are unknown in the menu', async () => {
+    const identity = fakeIdentity();
+    identity.countChangesSince.mockRejectedValue(new Error('down'));
+    const { out, counts } = await home(
+      busy({ identity: async () => identity }),
+      MOD,
+    );
+    expect(out).toContain("Name and photo changes can't be counted right now.");
+    expect(counts?.identity).toBe('unknown');
+  });
+
+  it('the promotion link is for leadership only', async () => {
+    const { out } = await home(busy({ promotionReady: () => undefined }), MOD);
+    expect(out).not.toContain('See who is ready for promotion');
+  });
+
+  it('waits 0.8 s at most for the new counts', async () => {
+    vi.useFakeTimers();
+    try {
+      const never = () => new Promise<never>(() => undefined);
+      const suspensions = fakeSuspensions();
+      suspensions.countEndingBy.mockImplementation(never);
+      const identity = fakeIdentity();
+      identity.countChangesSince.mockImplementation(never);
+      const promoted = fakePromotedHosts();
+      vi.spyOn(promoted, 'list').mockImplementation(never);
+      const done = vi.fn();
+      const seen = home(
+        busy({
+          suspensions: async () => suspensions,
+          identity: async () => identity,
+          promotedHosts: async () => promoted,
+        }),
+        MOD,
+      );
+      void seen.then(done);
+      await vi.advanceTimersByTimeAsync(799);
+      expect(done).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(done).toHaveBeenCalledTimes(1);
+      expect((await seen).counts).toEqual({
+        workspace: 5,
+        suspensions: 'unknown',
+        identity: 'unknown',
+        hostRequests: 3,
+        hostPromotion: 'unknown',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     ['a moderator', MOD],
     ['leadership', LEAD],
@@ -219,7 +407,7 @@ describe('Home, both roles', () => {
 
   it('the counts for the menu are the rows’ own numbers', async () => {
     const expected = {
-      workspace: 4,
+      workspace: 5,
       suspensions: 1,
       identity: 3,
       hostRequests: 3,
@@ -311,7 +499,7 @@ describe('Home, both roles', () => {
     const res = await req.get('/dashboard/').set('Cookie', cookie);
     expect(res.text).toMatch(/<h1>Hi, <bdi>[^<]+<\/bdi><\/h1>/);
     expect(res.text).toContain('4 things need you');
-    expect(res.text).toContain('4 to review');
+    expect(res.text).toContain('5 to review, this month and last');
     expect(res.text).toContain('Organizer login and the Wrapped jobs');
   });
 });

@@ -9,6 +9,8 @@ import {
   MEMBER_LOCK_CLASS,
   DashboardTransactionOptions,
   inDashboardTransaction,
+  limitedRead,
+  ReadLimit,
 } from './dashboardPool.js';
 import {
   InsertManyOptions,
@@ -1014,14 +1016,18 @@ export class PostgresSuspensionRepository implements SuspensionRepository {
   async countEndingBy(
     today: string,
     until: string,
+    limit?: ReadLimit,
   ): Promise<{ count: number; first: string | undefined }> {
     if (![today, until].every((d) => typeof d === 'string' && DAY.test(d))) {
       throw new RangeError('days must be YYYY-MM-DD');
     }
-    const result = await this.pool.query<{
+    const result = await limitedRead<{
       count: number;
       first: string | null;
     }>(
+      this.pool,
+      'suspension count read',
+      limit,
       `SELECT count(*)::int AS count,
               to_char(min(${LAST_DAY}), 'YYYY-MM-DD') AS first
          FROM suspension_records

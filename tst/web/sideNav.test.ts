@@ -145,7 +145,7 @@ describe('the staff side list on a computer', () => {
       },
     });
     expect(item(doc, '/dashboard/no-shows')).toBe(
-      'No-show workspace, 4 to review',
+      'No-show workspace, 4 to review, this month and last',
     );
     expect(item(doc, '/dashboard/suspensions')).toBe(
       'Suspensions, 1 ending this week',
@@ -191,6 +191,28 @@ describe('the staff side list on a computer', () => {
     expect(wide).toContain('body.has-bar>nav.side{display:block');
     expect(wide).toContain(
       'body.has-bar>nav.site:not(.sections){display:none}',
+    );
+  });
+
+  it('grows with the text, and marks what waits in the attention colour', () => {
+    const css = STYLE.value;
+    expect(css).toContain(
+      'grid-template-columns:minmax(0,1fr) 12.5rem minmax(0,1056px) minmax(0,1fr)',
+    );
+    expect(css).toContain('14.5rem minmax(0,1056px)');
+    expect(css).toMatch(/nav\.side a\{display:flex;flex-wrap:wrap;/);
+    expect(css).toContain(
+      'nav.side .count.due{background:var(--attn);color:var(--bg)}',
+    );
+  });
+
+  it('beside it a table is measured by its own room: voided records are cards until they fit', () => {
+    const css = STYLE.value;
+    expect(css).toContain(
+      'body.has-bar>main{container:staff-main/inline-size}',
+    );
+    expect(css).toContain(
+      '@container staff-main (max-width:41.5em){nav.side~main table.voided,nav.side~main table.voided tbody{display:block}',
     );
   });
 });

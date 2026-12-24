@@ -121,7 +121,7 @@ import {
   DashboardPageDeps,
   registerAllProtectedRoutes,
 } from './routes/dashboardPages.js';
-import { readMenuCounts } from './menuCounts.js';
+import { createMenuCounts } from './menuCounts.js';
 import { renderHomeReports, renderSettingsCards } from './routes/home.js';
 import { SessionStore } from './session.js';
 import {
@@ -646,6 +646,7 @@ export function dashboardRouterFromEnv(
   }
   const organizerDeps = organizerLoginDeps(() => discordClient);
   const pageDeps = dashboardPageDeps();
+  const menuCounts = createMenuCounts(pageDeps);
   return createDashboardRouter({
     cache: dashboardCache,
     ...dashboardRoleChecks(discordRoleIds(() => discordClient)),
@@ -668,8 +669,8 @@ export function dashboardRouterFromEnv(
       }),
     organizerLoginStatus: organizerDeps.credentialStatus,
     hostingPathOn: pageDeps.hostingPathOn,
-    homeReports: (viewer) => renderHomeReports(pageDeps, viewer),
-    menuCounts: () => readMenuCounts(pageDeps),
+    homeReports: (viewer) => renderHomeReports(pageDeps, viewer, menuCounts),
+    menuCounts,
     settingsCards: (view) => renderSettingsCards(pageDeps, view),
   });
 }

@@ -1463,14 +1463,14 @@ transform:translateY(-2px) rotate(45deg)}
    phone's bar and row above are the menu. The body is the grid, so the list runs the page's full height. */
 nav.side{display:none}
 @media screen and (min-width:800px){
-body.has-bar{display:grid;grid-template-columns:minmax(0,1fr) 200px minmax(0,1056px) minmax(0,1fr);
+body.has-bar{display:grid;grid-template-columns:minmax(0,1fr) 12.5rem minmax(0,1056px) minmax(0,1fr);
 grid-template-rows:auto 1fr;min-height:100vh}
 body.has-bar>header.site{grid-column:1/-1;min-width:0}
 body.has-bar>nav.site:not(.sections){display:none}
 body.has-bar>nav.side{display:block;grid-column:2;padding:var(--s4) var(--s2);background:var(--surface);
 border-right:1px solid var(--line)}
 body.has-bar>main{grid-column:3;width:100%;min-width:0;max-width:none;margin:0;padding:var(--s5) var(--s4) var(--s6)}
-nav.side a{display:flex;align-items:center;justify-content:space-between;gap:var(--s2);min-height:38px;
+nav.side a{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);min-height:38px;
 padding:var(--s1) var(--s3);border-radius:var(--radius-ctl);color:var(--fg);font-weight:500;line-height:1.3;text-decoration:none}
 nav.side a:hover{background:var(--raised);color:var(--fg)}
 nav.side a[aria-current="page"]{background:var(--accent-soft);color:var(--accent-ink);font-weight:700}
@@ -1478,19 +1478,36 @@ nav.side a:focus-visible{outline-offset:-3px}
 nav.side ul{list-style:none;margin:0;padding:0}
 nav.side .side-group{margin:var(--s3) 0 0;padding:var(--s1) var(--s3);font-size:.75rem;font-weight:700;letter-spacing:.08em;
 text-transform:uppercase;color:var(--muted)}
-nav.side .count{flex:none;display:grid;place-items:center;min-width:20px;height:20px;padding:0 5px;border-radius:10px;
-background:var(--raised);color:var(--fg);font-size:.75rem;font-weight:700;line-height:1}
+/* The name wraps by words first; with larger text its count then goes under it, never past the menu's edge. */
+nav.side a>span:first-child{flex:1 1 min-content;min-width:0;overflow-wrap:break-word}
+nav.side .count{flex:none;display:grid;place-items:center;min-width:1.25rem;min-height:1.25rem;margin-left:auto;padding:0 .3rem;
+border-radius:.65rem;background:var(--raised);color:var(--fg);font-size:.75rem;font-weight:700;line-height:1}
 nav.side a:hover .count:not(.due){background:var(--surface)}
 nav.side .count.due{background:var(--attn);color:var(--bg)}}
-/* Beside the menu a table has 232px less than it had, until the page is wide enough to give it back:
-smaller text and closer columns there, and at every width headings and one-word values stay whole. */
-@media screen and (min-width:800px){nav.side~main table.stack th,nav.side~main td[data-label="Field"],
-nav.side~main td[data-label="Outcome"],nav.side~main td[data-label="#"]{overflow-wrap:normal}}
-@media screen and (min-width:800px) and (max-width:1199.98px){nav.side~main table.stack{font-size:var(--t-sm)}
+/* Beside the menu a table has less room than it had: smaller text and closer columns until the page is wide enough to
+give it back. The room is measured on main itself, in its own text size, so larger text counts as less room. With
+room, headings, months, statuses and other one-word values stay whole; without (much larger text), they may break
+as before. The voided records have eight columns: until those fit, each record is a card, as on a phone. */
+@media screen and (min-width:800px){body.has-bar>main{container:staff-main/inline-size}
+@container staff-main (max-width:59.98em){nav.side~main table.stack{font-size:var(--t-sm)}
 nav.side~main table.stack :is(th,td){padding-left:var(--s1);padding-right:var(--s1)}}
+@container staff-main (min-width:32em){nav.side~main table.stack th,
+nav.side~main td:is([data-label="Field"],[data-label="Outcome"],[data-label="#"],[data-label="Month"],[data-label="Status"],
+[data-label="RSVPs"]){overflow-wrap:normal}
+nav.side~main td:is([data-label="Member"],[data-label="Before"],[data-label="After"],[data-label="Event"],[data-label="Title"]){
+min-width:4.5rem}}
+@container staff-main (max-width:31.98em){nav.side~main table.records:not(.voided) :is(th,td){overflow-wrap:anywhere;
+min-width:0;white-space:normal}}
+@container staff-main (max-width:41.5em){nav.side~main table.voided,nav.side~main table.voided tbody{display:block}
+nav.side~main table.voided thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+nav.side~main table.voided tr{display:block;margin:0 0 var(--s3);padding:var(--s2) var(--s3);background:var(--raised);
+border:1px solid var(--line);border-radius:var(--radius-ctl)}
+nav.side~main table.voided td{display:flow-root;width:auto;padding:var(--s1) 0 var(--s1) 9rem;border:0}
+nav.side~main table.voided td::before{content:attr(data-label);float:left;width:8rem;margin-left:-9rem;font-weight:600;
+color:var(--muted)}}}
 @media screen and (min-width:1200px){body.has-bar{
-grid-template-columns:minmax(20px,1fr) 232px minmax(0,1056px) minmax(20px,1fr)}
-body.has-bar>header.site .bar{max-width:min(1288px,100% - 40px);padding-left:var(--s6);padding-right:var(--s6)}
+grid-template-columns:minmax(20px,1fr) 14.5rem minmax(0,1056px) minmax(20px,1fr)}
+body.has-bar>header.site .bar{max-width:min(14.5rem + 1056px,100% - 40px);padding-left:var(--s6);padding-right:var(--s6)}
 body.has-bar>nav.side{padding-left:var(--s3);padding-right:var(--s3)}
 body.has-bar>main{padding-left:var(--s5);padding-right:var(--s2)}}
 /* Staff Home: the greeting, what needs you, the group's numbers, the folded months and lists. */
@@ -1948,7 +1965,7 @@ export function homePage(
   return layout({
     title: 'Home',
     nonce,
-    user: { ...user, menuCounts: reports?.counts },
+    user: { ...user, menuCounts: reports?.counts ?? user.menuCounts },
     current: 'home',
     body: reports
       ? html`<div class="home">

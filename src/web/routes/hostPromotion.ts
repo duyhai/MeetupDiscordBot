@@ -29,6 +29,7 @@ import {
   PromotionChange,
   PromotionEvent,
 } from '../../lib/repositories/postgresPromotedHostRepository.js';
+import type { ReadLimit } from '../../lib/repositories/dashboardPool.js';
 import { dashboardLocals } from '../dashboardRouter.js';
 import { heatMapYear } from '../host/heatMap.js';
 import { SafeHtml, html, localUrl, memberText, safeHref } from '../html.js';
@@ -64,7 +65,7 @@ const CANDIDATES_DEADLINE_MS = 6_000;
 
 /** The promoted-hosts store's reads and its one write. */
 export interface PromotionStore {
-  list: () => Promise<PromotedHost[]>;
+  list: (limit?: ReadLimit) => Promise<PromotedHost[]>;
   get: (meetupMemberId: string) => Promise<PromotedHost | undefined>;
   history: (
     meetupMemberId: string,

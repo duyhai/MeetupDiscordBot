@@ -12,6 +12,8 @@ import {
   inDashboardTransaction,
   MEMBER_LOCK_CLASS,
   SCHEMA_LOCK_KEY,
+  limitedRead,
+  ReadLimit,
 } from './dashboardPool.js';
 
 const DISCORD_ID_SQL = `'^[0-9]{17,20}$'`;
@@ -542,8 +544,13 @@ export class PostgresEventRequestRepository {
   }
 
   /** How many requests are in each status; a status with none is absent. */
-  async countByStatus(): Promise<Map<EventRequestStatus, number>> {
-    const { rows } = await this.pool.query<{ status: string; n: string }>(
+  async countByStatus(
+    limit?: ReadLimit,
+  ): Promise<Map<EventRequestStatus, number>> {
+    const { rows } = await limitedRead<{ status: string; n: string }>(
+      this.pool,
+      'request counts read',
+      limit,
       `SELECT status, count(*) AS n FROM event_requests GROUP BY status`,
     );
     return new Map(
