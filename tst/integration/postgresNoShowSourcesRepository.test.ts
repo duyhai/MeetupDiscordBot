@@ -175,6 +175,24 @@ const NOV = { year: 2026, month: 11 };
       ]);
     });
 
+    it('tables that are up to date are only read: a start waits for nobody', async () => {
+      const reader = await pool.connect();
+      try {
+        await reader.query('BEGIN');
+        await reader.query(
+          'SELECT (SELECT count(*) FROM no_show_decisions), (SELECT count(*) FROM no_show_decision_log)',
+        );
+        // Someone in the middle of saving holds this one.
+        await reader.query(
+          'LOCK TABLE no_show_decisions, no_show_decision_log IN ROW EXCLUSIVE MODE',
+        );
+        await ensureNoShowDecisionSchema(pool, { lockTimeoutMs: 1000 });
+      } finally {
+        await reader.query('ROLLBACK');
+        reader.release();
+      }
+    });
+
     it('refuses what is not a decision', async () => {
       await expect(decide({ eventId: 'x' })).rejects.toThrow(RangeError);
       await expect(decide({ siteSaid: 'maybe' as never })).rejects.toThrow(

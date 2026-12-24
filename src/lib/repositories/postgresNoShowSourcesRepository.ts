@@ -50,6 +50,29 @@ const DECISION_COLUMNS = `
   decided_at  TIMESTAMPTZ NOT NULL DEFAULT now()`;
 
 /**
+ * Re-makes the check on what Meetup said when it does not have every value
+ * yet. Behind a catalog read (as in dashboardPool.ts): ALTER TABLE takes a
+ * lock that waits for every reader and holds up the ones after it, so a
+ * table that is up to date must only be read.
+ */
+const widenMeetupSaidSql = (table: string) => `
+DO $do$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = '${table}_meetup_said_check'
+       AND conrelid = to_regclass(quote_ident(current_schema()) || '.${table}')
+       AND pg_get_constraintdef(oid) LIKE ALL (ARRAY[${MEETUP_SAID.map((v) => `'%''${v}''%'`).join(', ')}])
+  ) THEN
+    ALTER TABLE ${table}
+      DROP CONSTRAINT IF EXISTS ${table}_meetup_said_check,
+      ADD CONSTRAINT ${table}_meetup_said_check
+        CHECK (meetup_said IN (${sqlList(MEETUP_SAID)}));
+  END IF;
+END
+$do$;`;
+
+/**
  * Idempotent; runs under the dashboard schema lock, on the first use.
  *
  * - no_show_decisions: leadership's current answer where our site and
@@ -59,8 +82,8 @@ const DECISION_COLUMNS = `
  * - no_show_decision_log: every answer, append-only. A report keeps how many
  *   entries there were when it was built, so a later one makes it due.
  *
- * The check on what Meetup said is re-made on every run, so a table made
- * before `unmarked` was added accepts it.
+ * A table made before `unmarked` was added gets a check that accepts it; one
+ * that has it is only read.
  */
 export const NO_SHOW_DECISION_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS no_show_decisions (${DECISION_COLUMNS},
@@ -69,16 +92,14 @@ CREATE TABLE IF NOT EXISTS no_show_decisions (${DECISION_COLUMNS},
 CREATE TABLE IF NOT EXISTS no_show_decision_log (
   id          BIGSERIAL PRIMARY KEY,${DECISION_COLUMNS}
 );
-${['no_show_decisions', 'no_show_decision_log']
-  .map(
-    (table) => `
-ALTER TABLE ${table} DROP CONSTRAINT IF EXISTS ${table}_meetup_said_check;
-ALTER TABLE ${table} ADD CONSTRAINT ${table}_meetup_said_check
-  CHECK (meetup_said IN (${sqlList(MEETUP_SAID)}));`,
-  )
-  .join('')}
-CREATE INDEX IF NOT EXISTS no_show_decision_log_event
-  ON no_show_decision_log (event_id, id);
+${['no_show_decisions', 'no_show_decision_log'].map(widenMeetupSaidSql).join('')}
+DO $do$
+BEGIN
+  IF to_regclass(quote_ident(current_schema()) || '.no_show_decision_log_event') IS NULL THEN
+    CREATE INDEX no_show_decision_log_event ON no_show_decision_log (event_id, id);
+  END IF;
+END
+$do$;
 CREATE OR REPLACE FUNCTION no_show_decision_log_append_only() RETURNS trigger
   LANGUAGE plpgsql AS $fn$ BEGIN RAISE EXCEPTION 'no_show_decision_log is append-only'; END $fn$;
 DO $do$
