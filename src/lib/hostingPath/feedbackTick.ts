@@ -31,6 +31,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const FEEDBACK_TICK_MS = 10 * 60 * 1000;
 export const FEEDBACK_LEASE_KEY = 'cohost-feedback-claim';
 export const FEEDBACK_LEASE_TTL_SEC = 5 * 60;
+/** Taken once a day by the tick that deletes old feedback. */
+export const FEEDBACK_PURGE_KEY = 'cohost-feedback-purge';
+export const FEEDBACK_PURGE_EVERY_SEC = 24 * 60 * 60;
 /** An event older than this is not asked about automatically. */
 export const ASK_WITHIN_DAYS = 7;
 export const REMIND_AFTER_DAYS = 3;
@@ -114,6 +117,8 @@ export interface FeedbackTickDeps {
   active: () => Promise<boolean>;
   /** One message to one host about one event: every ask is theirs, for it. */
   tell: (news: FeedbackNews, asks: FeedbackAsk[]) => Promise<void>;
+  /** Deletes feedback past its 12 months; how many rows. Works with the flag Off. */
+  purge: (now: Date) => Promise<number>;
   newLeaseValue?: () => string;
 }
 
@@ -204,9 +209,37 @@ async function tellAll(
 }
 
 /**
- * One tick. Nothing with the flag Off, or outside SEND_HOURS. A snapshot
+ * Deletes old feedback, once in FEEDBACK_PURGE_EVERY_SEC. Never throws. The
+ * day is taken first, so a failed delete is tried again the next day: the
+ * delete goes by age alone, and a missed day loses nothing.
+ */
+async function purgeOnceADay(
+  deps: FeedbackTickDeps,
+  cache: KeyValueCache,
+): Promise<void> {
+  try {
+    if (
+      await cache.exclusive_set(
+        FEEDBACK_PURGE_KEY,
+        '1',
+        FEEDBACK_PURGE_EVERY_SEC,
+      )
+    ) {
+      const gone = await deps.purge(deps.now());
+      logger.info(`Old feedback deleted: ${gone} rows`);
+    }
+  } catch (error: unknown) {
+    logger.error(
+      `Old feedback not deleted: ${error instanceof Error ? error.name : 'Error'}`,
+    );
+  }
+}
+
+/**
+ * One tick. No messages with the flag Off, or outside SEND_HOURS. A snapshot
  * that cannot be read stops new asks only: the stored ones are still told
- * and reminded.
+ * and reminded. Old feedback is deleted last, once a day, whatever the hour
+ * and the flag: turning the feature off must not keep old answers.
  */
 export async function runFeedbackTick(
   deps: FeedbackTickDeps,
@@ -261,6 +294,7 @@ export async function runFeedbackTick(
     );
     return { asked, reminded, skipped: false };
   } finally {
+    await purgeOnceADay(deps, cache);
     await releaseOwnedKey(cache, FEEDBACK_LEASE_KEY, lease).catch(
       (error: unknown) => {
         logger.warn(

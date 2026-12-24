@@ -23,6 +23,9 @@ export const ASK_AGAIN_MAX = 2;
 /** Nobody is asked again about an event this many days old or more. */
 export const ASK_AGAIN_UNTIL_DAYS = 30;
 
+/** Feedback is deleted this many months after its event (Hai, 2026-12-23). */
+export const FEEDBACK_KEPT_MONTHS = 12;
+
 export const COMFORTS = ['yes', 'support', 'not-yet', 'absent'] as const;
 /** "Would you be comfortable with them hosting on their own?" */
 export type Comfort = (typeof COMFORTS)[number];
@@ -214,6 +217,15 @@ export class PostgresFeedbackRepository {
       });
     }
     return this.singleton;
+  }
+
+  /**
+   * On the shared pool, without making this feature's tables: making them
+   * records its start (cohost_feedback_start), which a purge with the flag
+   * Off must not do.
+   */
+  static async withoutSchema(): Promise<PostgresFeedbackRepository> {
+    return new PostgresFeedbackRepository(await dashboardPool());
   }
 
   /** When the schema was first made: events before this are never asked about automatically. */
@@ -506,5 +518,29 @@ export class PostgresFeedbackRepository {
       return 'asked';
     }
     return rows[0].asked_again >= ASK_AGAIN_MAX ? 'limit' : 'too-soon';
+  }
+
+  /**
+   * Deletes every row whose event was more than FEEDBACK_KEPT_MONTHS ago:
+   * the answer and both notes, answered or not. Returns how many; 0 where
+   * the table was never made. Calendar months on the Pacific clock, so noon
+   * goes back to noon whatever daylight saving did. On 29 February it goes
+   * back to the 28th; an event on 29 February is kept until 1 March.
+   */
+  async purge(now: Date): Promise<number> {
+    const { rows } = await this.pool.query<{ made: boolean }>(
+      `SELECT to_regclass('cohost_feedback') IS NOT NULL AS made`,
+    );
+    if (!rows[0].made) {
+      return 0;
+    }
+    const result = await this.pool.query(
+      `DELETE FROM cohost_feedback
+        WHERE event_at < (($1::timestamptz AT TIME ZONE 'America/Los_Angeles')
+                          - make_interval(months => $2))
+                         AT TIME ZONE 'America/Los_Angeles'`,
+      [now, FEEDBACK_KEPT_MONTHS],
+    );
+    return result.rowCount ?? 0;
   }
 }

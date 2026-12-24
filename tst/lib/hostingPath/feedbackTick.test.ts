@@ -1,7 +1,9 @@
+import { Logger } from 'tslog';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
   FEEDBACK_LEASE_KEY,
+  FEEDBACK_PURGE_KEY,
   MAX_MESSAGES_PER_TICK,
   FeedbackTickDeps,
   asksFor,
@@ -14,7 +16,7 @@ import {
   isNewHost,
 } from '../../../src/lib/hostingPath/newHost.js';
 import type { FeedbackAsk } from '../../../src/lib/repositories/postgresFeedbackRepository.js';
-import { FakeCache } from '../../web/fakeCache.js';
+import { ClockedCache, FakeCache } from '../../web/fakeCache.js';
 import { memoryFeedbackStore } from './feedbackFakes.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -142,9 +144,10 @@ describe('runFeedbackTick', () => {
   ) {
     const { seed, ...deps } = over;
     const memory = memoryFeedbackStore(STARTED, seed);
-    const cache = new FakeCache();
-    const told: { news: string; asks: FeedbackAsk[] }[] = [];
     let now = NOW;
+    const cache = new ClockedCache(() => now.getTime());
+    const purge = vi.fn(async (_now: Date) => 0);
+    const told: { news: string; asks: FeedbackAsk[] }[] = [];
     const tick = () =>
       runFeedbackTick({
         now: () => now,
@@ -158,12 +161,14 @@ describe('runFeedbackTick', () => {
         tell: async (news, asks) => {
           told.push({ news, asks });
         },
+        purge,
         ...deps,
       });
     return {
       ...memory,
       cache,
       told,
+      purge,
       tick,
       at: (date: Date) => {
         now = date;
@@ -310,6 +315,88 @@ describe('runFeedbackTick', () => {
     await t.cache.set(FEEDBACK_LEASE_KEY, 'someone-else');
     expect(await t.tick()).toEqual({ asked: 0, reminded: 0, skipped: true });
     expect(t.rows).toEqual([]);
+    expect(t.purge).not.toHaveBeenCalled();
+  });
+
+  describe('deleting old feedback', () => {
+    const HOUR = 60 * 60 * 1000;
+
+    it('runs once a day, not on every tick', async () => {
+      const t = setup([]);
+      await t.tick();
+      t.at(new Date(NOW.getTime() + 10 * 60_000));
+      await t.tick();
+      t.at(new Date(NOW.getTime() + 24 * HOUR - 1000));
+      await t.tick();
+      expect(t.purge.mock.calls).toEqual([[NOW]]);
+      const nextDay = new Date(NOW.getTime() + 24 * HOUR);
+      t.at(nextDay);
+      await t.tick();
+      expect(t.purge.mock.calls).toEqual([[NOW], [nextDay]]);
+    });
+
+    it('runs outside the sending hours', async () => {
+      const t = setup([veteran('1'), NIGHT()]);
+      const night = at('2026-12-23T11:00:00Z');
+      t.at(night);
+      await t.tick();
+      expect(t.purge.mock.calls).toEqual([[night]]);
+      expect(t.told).toEqual([]);
+    });
+
+    it('runs with the flag Off, and when the flag cannot be read', async () => {
+      const off = setup([], { active: async () => false });
+      await off.tick();
+      expect(off.purge).toHaveBeenCalledTimes(1);
+      const broken = setup([], {
+        active: async () => {
+          throw new Error('no flag');
+        },
+      });
+      await expect(broken.tick()).rejects.toThrow('no flag');
+      expect(broken.purge).toHaveBeenCalledTimes(1);
+      expect(broken.cache.values.has(FEEDBACK_LEASE_KEY)).toBe(false);
+    });
+
+    it('does not stop the asks when it fails, and tries again the next day', async () => {
+      const purge = vi.fn(async (): Promise<number> => {
+        throw new Error('database down');
+      });
+      const t = setup([veteran('1'), NIGHT()], { purge });
+      expect((await t.tick()).asked).toBe(1);
+      expect(t.told).toHaveLength(1);
+      expect(t.cache.values.has(FEEDBACK_LEASE_KEY)).toBe(false);
+      await t.tick();
+      expect(purge).toHaveBeenCalledTimes(1);
+      t.at(new Date(NOW.getTime() + DAY));
+      await t.tick();
+      expect(purge).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not stop the asks when its daily mark cannot be read', async () => {
+      const t = setup([veteran('1'), NIGHT()]);
+      vi.spyOn(t.cache, 'exclusive_set').mockImplementation(async (key) => {
+        if (key === FEEDBACK_PURGE_KEY) {
+          throw new Error('redis down');
+        }
+        return true;
+      });
+      expect((await t.tick()).asked).toBe(1);
+      expect(t.purge).not.toHaveBeenCalled();
+    });
+
+    it('logs how many it deleted, and nothing else about them', async () => {
+      const info = vi
+        .spyOn(Logger.prototype, 'info')
+        .mockReturnValue(undefined);
+      try {
+        const t = setup([], { purge: async () => 3 });
+        await t.tick();
+        expect(info.mock.calls).toEqual([['Old feedback deleted: 3 rows']]);
+      } finally {
+        info.mockRestore();
+      }
+    });
   });
 });
 

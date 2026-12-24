@@ -622,6 +622,8 @@ export function productionFeedbackTickDeps(
         ask: (askId) => `${home}/path/feedback?ask=${askId}`,
         home,
       }),
+    purge: async (now) =>
+      (await PostgresFeedbackRepository.withoutSchema()).purge(now),
   };
 }
 

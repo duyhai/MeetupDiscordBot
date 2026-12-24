@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import {
   COMFORTS,
+  FEEDBACK_KEPT_MONTHS,
   NewAsk,
   PostgresFeedbackRepository,
   ensureFeedbackSchema,
@@ -398,6 +399,122 @@ const ask = (over: Partial<NewAsk> = {}): NewAsk => ({
       ]);
       expect(await repo.about([])).toEqual([]);
       expect(await repo.get('not-a-number')).toBeUndefined();
+    });
+
+    describe('purge', () => {
+      const left = async () => {
+        const { rows } = await pool.query<{ meetup_event_id: string }>(
+          'SELECT meetup_event_id FROM cohost_feedback ORDER BY meetup_event_id',
+        );
+        return rows.map((r) => r.meetup_event_id);
+      };
+      /** Rows for events at these moments, then the ids left after a purge. */
+      const keptOf = async (now: string, events: Record<string, string>) => {
+        await repo.add(
+          Object.entries(events).map(([eventId, eventAt]) =>
+            ask({ eventId, eventAt: new Date(eventAt) }),
+          ),
+        );
+        await repo.purge(new Date(now));
+        return left();
+      };
+
+      it('keeps a row for exactly 12 months, and deletes it a minute later', async () => {
+        expect(FEEDBACK_KEPT_MONTHS).toBe(12);
+        await repo.add([
+          ask({ eventId: '1', eventAt: new Date('2025-12-23T20:00:00Z') }),
+          ask({ eventId: '2', eventAt: new Date('2025-12-23T19:59:00Z') }),
+          ask({ eventId: '3' }),
+        ]);
+        expect(await repo.purge(NOW)).toBe(1);
+        expect(await left()).toEqual(['1', '3']);
+        expect(await repo.purge(NOW)).toBe(0);
+        expect(await repo.purge(new Date(NOW.getTime() + 60_000))).toBe(1);
+        expect(await left()).toEqual(['3']);
+      });
+
+      it('deletes the whole row, answered or not, open or closed', async () => {
+        const old = { eventAt: new Date('2025-12-01T03:00:00Z') };
+        await repo.add([
+          ask({ ...old, eventId: '1' }),
+          ask({ ...old, eventId: '2', closesAt: days(-300) }),
+          ask({ ...old, eventId: '3', closesAt: days(5) }),
+          ask({ eventId: '4', aboutId: '222' }),
+        ]);
+        const answered = (await repo.about(['111'])).find(
+          (a) => a.eventId === '1',
+        );
+        await repo.answer(
+          answered.id,
+          '5151',
+          1,
+          {
+            answer: 'yes',
+            privateNote: 'PRIVATE words',
+            sharedNote: 'Thanks!',
+          },
+          NOW,
+        );
+        expect(await repo.purge(NOW)).toBe(3);
+        expect(await repo.get(answered.id)).toBeUndefined();
+        expect(await repo.notesFor('111')).toEqual([]);
+        expect(await left()).toEqual(['4']);
+      });
+
+      it('keeps feedback about a 29 February event until 1 March', async () => {
+        // 7 PM Pacific on 2028-02-29. The next year has no such day.
+        const event = { leap: '2028-03-01T03:00:00Z' };
+        expect(await keptOf('2029-03-01T07:59:00Z', event)).toEqual(['leap']);
+        expect(await keptOf('2029-03-01T08:01:00Z', event)).toEqual([]);
+      });
+
+      it('on 29 February goes back to 28 February of the year before', async () => {
+        // Noon Pacific on both days.
+        expect(
+          await keptOf('2028-02-29T20:00:00Z', {
+            before: '2027-02-28T19:59:00Z',
+            same: '2027-02-28T20:00:00Z',
+          }),
+        ).toEqual(['same']);
+      });
+
+      it('goes by the Pacific clock when daylight saving differs a year apart', async () => {
+        // Noon on 2028-03-13 is daylight time; noon on 2027-03-13 was not.
+        expect(
+          await keptOf('2028-03-13T19:00:00Z', {
+            '1159': '2027-03-13T19:59:00Z',
+            '1200': '2027-03-13T20:00:00Z',
+          }),
+        ).toEqual(['1200']);
+        await pool.query('TRUNCATE cohost_feedback');
+        // Noon on 2026-11-01 is standard time; noon on 2025-11-01 was not.
+        expect(
+          await keptOf('2026-11-01T20:00:00Z', {
+            '1159': '2025-11-01T18:59:00Z',
+            '1200': '2025-11-01T19:00:00Z',
+          }),
+        ).toEqual(['1200']);
+      });
+
+      it('deletes nothing, and makes nothing, where the feature never ran', async () => {
+        const empty = await useIsolatedSchema('no_feedback');
+        const other = new pg.Pool({
+          connectionString: process.env.DATABASE_URL,
+          max: 1,
+        });
+        try {
+          expect(await new PostgresFeedbackRepository(other).purge(NOW)).toBe(
+            0,
+          );
+          const { rows } = await other.query(
+            "SELECT to_regclass('cohost_feedback_start') AS made",
+          );
+          expect(rows).toEqual([{ made: null }]);
+        } finally {
+          await other.end();
+          await empty.drop();
+        }
+      });
     });
 
     describe('answeredSince', () => {
