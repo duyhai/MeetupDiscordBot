@@ -26,6 +26,11 @@ export interface BanHit {
   subject: BanSubject;
   /** The Meetup event, for an RSVP. */
   eventId?: string;
+  /**
+   * Set on a hit held from an earlier run that this run could not check
+   * again: when it was last seen. The alert then says so.
+   */
+  seenAt?: Date;
 }
 
 export interface BanAlertDeps {
@@ -51,6 +56,11 @@ export interface BanAlertDeps {
   release: (key: BanHitKey, token: string) => Promise<void>;
   /** Whether the post landed. */
   post: (entry: LogEntry) => Promise<boolean>;
+  /**
+   * Asked right before each post, when given: whether what the hit was found
+   * on is still so. No: it is not posted, and may be claimed again.
+   */
+  stands?: (hit: BanHit) => Promise<boolean>;
 }
 
 /** New alerts one call posts; the rest wait for the next run. */
@@ -119,14 +129,61 @@ const SEEN: Record<BanHitSource, string> = {
   picture: 'is in the Meetup group.',
 };
 
+/** The same for a hit that is only known from before (BanHit.seenAt). */
+const WAS_SEEN: Record<BanHitSource, string> = {
+  roster: 'was in the Meetup group',
+  rsvp: 'had an RSVP for an upcoming event',
+  pending: 'had asked to join the Meetup group',
+  verify: 'tried to verify with a Meetup account',
+  link: 'linked a Meetup account',
+  'server-join': 'was in the Discord server',
+  picture: 'was in the Meetup group',
+};
+const HELD_BACK = 'This alert was held back until now.';
+const NOT_CHECKED = `${HELD_BACK} The bot could not check whether it is still so.`;
+/** Something that happened, where the others may have ended since. */
+const EVENTS: ReadonlySet<BanHitSource> = new Set(['verify', 'link']);
+
+/** `23 December 2026 (UTC)`. */
+function utcDay(at: Date): string {
+  const day = at.toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+  return `${day} (UTC)`;
+}
+
 const NO_ACTION = 'The bot has taken no action. A person decides.';
 const LIKELY_SOMEONE_ELSE =
   'Many members share a name: this is most likely a different person. ' +
   'Compare with the ban record first.';
+const MAY_BE_COMMON =
+  'may just be a common one that many people use, and it does not say who ' +
+  'they are.';
 const looksTheSame = (banId: number): string =>
   'Their Meetup profile picture looks like the same picture as the photo on ' +
-  `ban record ${banId}. Please compare them yourself. It may just be a ` +
-  'common one that many people use, and it does not say who they are.';
+  `ban record ${banId}. Please compare them yourself. It ${MAY_BE_COMMON}`;
+
+/** The one message for the hits a run left over. */
+function overCapEntry(count: number, pictures: boolean): LogEntry {
+  const end = `${BANNED_TAB_URL}\n${NO_ACTION}`;
+  return pictures
+    ? {
+        title: 'Picture check: more look-alikes than usual',
+        description:
+          `${count} more profile pictures that look like the photo on a ban ` +
+          'record were not posted this time. They are posted on the next ' +
+          `runs. Each ${MAY_BE_COMMON}\n${end}`,
+      }
+    : {
+        title: 'Ban watch: more hits than usual',
+        description:
+          `${count} more possible matches were not posted this time. ` +
+          `They are posted on the next runs.\n${end}`,
+      };
+}
 
 /** The subject's ids, only when they are plain digits (never free text). */
 function idsOf(subject: BanSubject): { meetup?: string; discord?: string } {
@@ -193,12 +250,16 @@ export function banHitClaim(hit: BanHit): BanHitClaim | undefined {
     ...key,
     reason: hit.match.reason,
     ...(otherId === undefined ? {} : { otherId }),
+    ...(hit.seenAt === undefined ? {} : { seenAt: hit.seenAt }),
   };
 }
 
 const STORED_SUBJECT = /^([md]):([0-9]+)(?::e:(.+))?$/;
 
-/** A stored hit back as a hit: banHitEntry of it is the alert first written. */
+/**
+ * A stored hit back as a hit: banHitEntry of it is the alert first written,
+ * told as past when the claim carries when it was seen.
+ */
 export function banHitFromClaim(claim: BanHitClaim): BanHit {
   const [, kind, id, eventId] = STORED_SUBJECT.exec(claim.subjectKey) ?? [];
   const subject: BanSubject =
@@ -210,6 +271,7 @@ export function banHitFromClaim(claim: BanHitClaim): BanHit {
     source: claim.source,
     subject,
     ...(eventId === undefined ? {} : { eventId }),
+    ...(claim.seenAt === undefined ? {} : { seenAt: claim.seenAt }),
   };
 }
 
@@ -250,7 +312,12 @@ export function banHitEntry(hit: BanHit): LogEntry {
         ? `${TITLES.picture} ${hit.match.banId}`
         : TITLES[hit.match.reason],
     description: [
-      `${who} ${SEEN[hit.source]}`,
+      hit.seenAt === undefined
+        ? `${who} ${SEEN[hit.source]}`
+        : `${who} ${WAS_SEEN[hit.source]} on ${utcDay(hit.seenAt)}.`,
+      ...(hit.seenAt === undefined
+        ? []
+        : [EVENTS.has(hit.source) ? HELD_BACK : NOT_CHECKED]),
       ...(hit.match.reason === 'name' ? [LIKELY_SOMEONE_ELSE] : []),
       ...(hit.match.reason === 'picture'
         ? [looksTheSame(hit.match.banId)]
@@ -263,7 +330,10 @@ export function banHitEntry(hit: BanHit): LogEntry {
 
 export interface BanReportCounts {
   posted: number;
-  /** Already alerted, or held by another run that is posting it. */
+  /**
+   * Already alerted, held by another run that is posting it, or no longer
+   * true when its turn came (see `stands`).
+   */
   suppressed: number;
   /** New, and left for a later run by the cap or the per-person limit. */
   overCap: number;
@@ -473,10 +543,15 @@ export async function reportBanHits(
       return;
     }
     let landed = false;
+    let stands = true;
     await quietly('an alert post', async () => {
-      landed = await deps.post(banHitEntry(hit));
+      stands = (await deps.stands?.(hit)) ?? true;
+      landed = stands && (await deps.post(banHitEntry(hit)));
     });
-    if (landed) {
+    if (!stands) {
+      counts.suppressed += 1;
+      await quietly('releasing a hit', () => deps.release(claim, held));
+    } else if (landed) {
       counts.posted += 1;
       await markLanded(deps, claim, held);
     } else {
@@ -506,12 +581,13 @@ export async function reportBanHits(
   }
   if (summaryDue() && !signal?.aborted) {
     await quietly('the summary post', () =>
-      deps.post({
-        title: 'Ban watch: more hits than usual',
-        description:
-          `${run.overCap} more possible matches were not posted this time. ` +
-          `They are posted on the next runs.\n${BANNED_TAB_URL}\n${NO_ACTION}`,
-      }),
+      // The picture check's hits are never in one run with the ban watch's.
+      deps.post(
+        overCapEntry(
+          run.overCap,
+          hits.length > 0 && hits.every((hit) => hit.source === 'picture'),
+        ),
+      ),
     );
   }
   return counts;

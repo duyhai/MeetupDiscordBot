@@ -17,6 +17,7 @@ import { PAGE_SIZE } from '../../../src/web/paging.js';
 import {
   PAGE_NOW,
   fakeIdentity,
+  fakeNewMembers,
   fakeOrganizerDeps,
   emptyNewHostsDeps,
   fakePageDeps,
@@ -39,6 +40,8 @@ function buildRouter() {
     // The New hosts item shows only to leadership, with the feature on.
     staffRoles: async () => ['leadership'],
     hostingPathOn: async () => true,
+    // The New members item: the same, with ban-watch on.
+    banWatchOn: async () => true,
   });
   return createDashboardRouter({
     ...deps,
@@ -48,6 +51,8 @@ function buildRouter() {
         pages: fakePageDeps({
           isLeadership: vi.fn().mockResolvedValue(true),
           ...emptyNewHostsDeps(),
+          banWatchOn: async () => true,
+          newMembers: fakeNewMembers(),
         }),
       }),
   });
@@ -179,6 +184,7 @@ describe('page shell', () => {
       ['/dashboard/no-show-history', 'History'],
       ['/dashboard/suspensions', 'Suspensions'],
       ['/dashboard/bans', 'Banned'],
+      ['/dashboard/members/new', 'New members'],
       ['/dashboard/identity', 'Identity changes'],
       ['/dashboard/hosts/requests', 'Requests'],
       ['/dashboard/hosts/new', 'New hosts'],
@@ -218,13 +224,15 @@ describe('page shell', () => {
       '/dashboard/trends',
       '/dashboard/sessions',
     ];
-    expect(paths).toHaveLength(19);
+    expect(paths).toHaveLength(20);
     // Link progress was removed (Hai, 2026-11-17); Banned is its own page.
     expect([...paths].sort()).toEqual(
       [
         ...before.filter((p) => p !== '/dashboard/link-progress'),
         '/dashboard/settings',
         '/dashboard/bans',
+        // New members joined Member moderation on 2026-12-24.
+        '/dashboard/members/new',
         // Retention joined Analytics on 2026-11-23.
         '/dashboard/retention',
         // Top hosts joined Analytics on 2026-12-22.
@@ -258,7 +266,14 @@ describe('page shell', () => {
     expect(groups).toEqual([
       [
         'Member moderation',
-        ['Workspace', 'History', 'Suspensions', 'Banned', 'Identity changes'],
+        [
+          'Workspace',
+          'History',
+          'Suspensions',
+          'Banned',
+          'New members',
+          'Identity changes',
+        ],
       ],
       [
         'Hosts &amp; events',
@@ -299,6 +314,7 @@ describe('page shell', () => {
     ['/dashboard/events/311000001', 'Event changes'],
     ['/dashboard/bans', 'Banned'],
     ['/dashboard/bans?show=lifted', 'Banned'],
+    ['/dashboard/members/new', 'New members'],
     ['/dashboard/trends', 'Trends'],
     ['/dashboard/retention', 'Retention'],
     ['/dashboard/retention?months=all', 'Retention'],

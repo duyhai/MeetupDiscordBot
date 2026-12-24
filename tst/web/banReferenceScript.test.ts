@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import { BAN_REFERENCE_SCRIPT } from '../../src/web/pageKit.js';
-import { foldName } from '../../src/web/routes/banReference.js';
+import {
+  banReferenceCards,
+  foldName,
+} from '../../src/web/routes/banReference.js';
+import { banIdentity, banRow } from './routes/pageFakes.js';
 
 /**
  * Runs the real script text against a stubbed Reference view: one card per
@@ -18,10 +22,11 @@ function harness(names: string[], typed = '', missing: string[] = []) {
   };
   const count = { textContent: 'server text' };
   const none = { hidden: true };
-  const cards = names.map((name) => ({
+  const keys = names.map(foldName);
+  const cards = names.map((_name, i) => ({
     hidden: false,
     getAttribute: (attr: string) => {
-      return attr === 'data-banref-key' ? foldName(name) : null;
+      return attr === 'data-banref-key' ? keys[i] : null;
     },
   }));
   // Rendered hidden: with scripts off there is no filter box at all.
@@ -53,7 +58,7 @@ function harness(names: string[], typed = '', missing: string[] = []) {
     listeners.input?.();
   };
   const shown = () => names.filter((_, i) => !cards[i].hidden);
-  return { box, count, none, type, shown, listeners };
+  return { box, count, none, type, shown, listeners, keys };
 }
 
 const NAMES = ['Sample Alder Nguyen', 'Sample Élan Đào', 'Sample Plain Dao'];
@@ -77,6 +82,23 @@ describe('BAN_REFERENCE_SCRIPT', () => {
     expect(page.count.textContent).toBe('2 of 3 banned accounts');
     page.type('elan  dao');
     expect(page.shown()).toEqual(['Sample Élan Đào']);
+  });
+
+  it('finds a card by another name on it, but not by text running from one name into the next', () => {
+    const page = harness(NAMES);
+    // The server's key: every name folded, one per line.
+    const [card] = banReferenceCards(
+      [banRow({ id: 1, memberName: 'Sample Birch Tran' })],
+      new Map([
+        [1, [banIdentity({ banId: 1, kind: 'name', value: 'Birchy T' })]],
+      ]),
+    );
+    expect(card.filterKey).toBe('sample birch tran\nbirchy t');
+    page.keys[0] = card.filterKey;
+    page.type('BIRCHY');
+    expect(page.count.textContent).toBe('1 of 3 banned accounts');
+    page.type('tran birchy');
+    expect(page.count.textContent).toBe('0 of 3 banned accounts');
   });
 
   it('clearing the box shows every card again', () => {

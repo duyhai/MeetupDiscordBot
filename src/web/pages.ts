@@ -48,6 +48,8 @@ export interface PageUser {
    * page checks the role live for itself.
    */
   newHostsNav?: boolean;
+  /** The same for ban-watch and the New members nav item. */
+  newMembersNav?: boolean;
 }
 
 /**
@@ -447,12 +449,30 @@ padding-left:calc(44px + var(--s3))}
 .ban-record{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--s1) var(--s3);margin:0 0 var(--s2)}
 .ban-record dt{color:var(--muted);font-size:var(--t-sm);padding-top:2px}
 .ban-record dd{margin:0;overflow-wrap:anywhere}
+/* A ban's other accounts and names: tags that wrap, each its own box so a long name breaks inside it. A tag's
+   Remove is a details: the question opens inside the tag, on its own line. */
+.ban-tags{display:flex;flex-direction:column;align-items:flex-start;gap:var(--s1);margin:0 0 var(--s2);padding:0;list-style:none;
+font-size:var(--t-sm)}
+.ban-who .ban-tags{margin:var(--s1) 0 0}
+.ban-tag{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--s2);box-sizing:border-box;max-width:100%;min-width:0;
+padding:2px var(--s2);border-radius:var(--radius-ctl);color:var(--muted);background:var(--raised);font-weight:600;
+line-height:1.4;overflow-wrap:anywhere}
+.ban-tag>span{min-width:0}
+.ban-tag-remove{margin:0}
+.ban-tag-remove>summary{padding:4px;color:var(--attn);cursor:pointer;list-style:none}
+.ban-tag-remove>summary::-webkit-details-marker{display:none}
+.ban-tag-remove>summary:hover{text-decoration:underline}
+.ban-tag-remove[open]{flex:1 0 100%}
+.ban-tag-remove p{margin:0 0 var(--s2);font-weight:400}
+.ban-tag-remove form{margin:0 0 var(--s2)}
+@media (max-width:767px),(pointer:coarse){.ban-tag-remove>summary{display:flex;align-items:center;min-height:44px;padding:0}}
 .ui-dialog-body>.note{margin-top:0}
 .ui-dialog form.ban-add{margin:0 0 var(--s4)}
-.ui-dialog form.ban-add label.field input{max-width:none}
+.ui-dialog form.ban-add label.field input,.ui-dialog form.ban-add label.field select{max-width:none}
+form.ban-add label.check{display:flex;gap:var(--s2);align-items:center;min-height:44px;margin:0 0 var(--s2)}
+form.ban-add label.check input{flex:none}
 @media (min-width:720px){.ban-manage{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:0 var(--s5)}
-.ban-manage>.ban-sec:nth-child(2){margin-top:0;padding-top:0;border-top:0}
-.ban-manage>.ban-sec.full{grid-column:1 / -1}}
+.ban-manage>.ban-sec:nth-child(2){margin-top:0;padding-top:0;border-top:0}}
 /* The Banned page's Reference view (Leadership): big photo cards, two across in a narrow window, four on a computer. */
 .banref-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s3);margin:0 0 var(--s2)}
 .banref-head h2{margin:0}
@@ -472,11 +492,34 @@ background:var(--surface);border-bottom:2px dashed var(--field);line-height:1.1}
 .banref-nophoto small{font-size:.8rem;font-weight:600}
 .banref-body{display:grid;gap:var(--s1);min-width:0;padding:var(--s2)}
 .banref-name{font-weight:700;line-height:1.25;overflow-wrap:anywhere}
+.banref-aka,.banref-accounts{color:var(--muted);font-size:var(--t-sm);overflow-wrap:anywhere}
+.banref-aka ul{margin:0;padding:0;list-style:none;color:var(--fg)}
 .banref-meta{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);color:var(--muted);font-size:var(--t-sm)}
 @media (max-width:520px){.banref-count{flex:1 0 100%}}
 @media (min-width:640px){.banref-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s3)}
 .banref-body{padding:var(--s2) var(--s3) var(--s3)}}
 @media (min-width:1024px){.banref-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+/* New members (Leadership): people to check beside the ban, then everyone else as a list. */
+.nm-list{list-style:none;margin:0;padding:0}
+.nm-list li{display:flex;align-items:center;gap:var(--s3);padding:var(--s2) 0;border-top:1px solid var(--line)}
+.nm-list li>div{flex:1;min-width:0}.nm-list b,.nm-list small{display:block;overflow-wrap:anywhere}
+.nm-list small,.nm-pair small{color:var(--muted);font-size:var(--t-sm)}
+.banref-head h1{margin:0}
+.nm-list a,.nm-pair a{display:inline-flex;align-items:center;min-height:var(--tap)}
+.nm-face{display:flex;align-items:center;justify-content:center;flex:none;width:56px;height:56px;object-fit:cover;
+border-radius:var(--radius-ctl);background:var(--raised);color:var(--muted);font-size:.75rem;line-height:1.3;text-align:center}
+img.nm-face{position:relative}
+/* Only a picture that did not load draws this, over the browser's broken-picture sign. */
+img.nm-face::after{content:"No photo";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+background:var(--raised);color:var(--muted)}
+.nm-checks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s3);margin:0 0 var(--s4);padding:0;list-style:none}
+.nm-checks>li{border:1px solid var(--line);border-radius:var(--radius);padding:var(--s3)}
+.nm-checks p{margin:var(--s2) 0 0}
+.nm-pair{display:grid;grid-template-columns:1fr 1fr;gap:var(--s3);margin-top:var(--s2)}
+.nm-pair>div{min-width:0}.nm-pair small,.nm-pair b{display:block;overflow-wrap:anywhere}
+.nm-pair .nm-face{width:100%;max-width:140px;height:auto;aspect-ratio:1;margin-bottom:var(--s2);font-size:var(--t-sm)}
+@media (max-width:899.98px){.nm-checks{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:640px){.nm-checks{grid-template-columns:minmax(0,1fr)}.nm-list a{font-size:var(--t-sm)}}
 table.bans td.ban-date{white-space:nowrap;overflow-wrap:normal}
 table.bans td.ban-fixed{overflow-wrap:normal}
 /* Suspension records: short columns never break mid-word; text columns get room to wrap by words. */
@@ -504,7 +547,7 @@ browser shrink Actions below its 24rem.) Below 640px the rows are stacked and no
 @media (min-width:1024px){td.type,td .when{white-space:nowrap}
 table.stack td .when{display:block}}
 form.ban-add label.field{margin:0 0 var(--s3)}
-form.ban-add label.field input{display:block;width:100%;max-width:24rem;margin-top:var(--s1)}
+form.ban-add label.field input,form.ban-add label.field select{display:block;width:100%;max-width:24rem;margin-top:var(--s1)}
 code{overflow-wrap:anywhere}
 [hidden]{display:none!important}
 img.thumb{display:block;width:64px;max-width:100%;height:auto;aspect-ratio:1;object-fit:cover;border-radius:8px;
@@ -1637,6 +1680,7 @@ export type NavKey =
   | 'noShowHistory'
   | 'suspensions'
   | 'bans'
+  | 'newMembers'
   | 'hostRequests'
   | 'newHosts'
   | 'cohosting'
@@ -1697,6 +1741,11 @@ const NAV: readonly (
         'Suspensions',
       ),
       page('bans', dashboardPath(DASHBOARD_PATHS.bans), 'Banned'),
+      page(
+        'newMembers',
+        dashboardPath(DASHBOARD_PATHS.newMembers),
+        'New members',
+      ),
       page(
         'identity',
         dashboardPath(DASHBOARD_PATHS.identity),
@@ -1796,10 +1845,12 @@ export const PAGE_PREVIEWS_LABEL = 'Page previews (Storybook)';
  */
 function navEntries(user: PageUser): BarEntry<NavKey>[] {
   const leader = user.staffRoles?.includes('leadership') === true;
-  // New hosts and Co-hosting are for leadership, and only while their feature is on.
+  // New hosts, Co-hosting and New members are for leadership, and only while
+  // their feature is on.
   const shown = (p: NavPage) =>
-    (p.key !== 'newHosts' && p.key !== 'cohosting') ||
-    (user.newHostsNav === true && leader);
+    ((p.key !== 'newHosts' && p.key !== 'cohosting') ||
+      (user.newHostsNav === true && leader)) &&
+    (p.key !== 'newMembers' || (user.newMembersNav === true && leader));
   const link = (p: NavPage) => ({
     key: p.key,
     href: localUrl(p.path),

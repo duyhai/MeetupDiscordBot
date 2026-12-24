@@ -49,6 +49,8 @@ interface FakeBan {
   id: number;
   photo: Buffer;
   meetupIds: string[];
+  /** Another one is another photo; 'v1' when not given. */
+  version?: string;
 }
 
 /** The hash repository in memory, and the pictures the photo host has. */
@@ -66,11 +68,19 @@ function setup(bans: FakeBan[], photos: Record<string, Buffer> = {}) {
     bansToHash: vi.fn(async () =>
       bans
         .filter((b) => !banRows.has(b.id))
-        .map((b) => ({ banId: b.id, version: 'v1' })),
+        .map((b) => ({ banId: b.id, version: b.version ?? 'v1' })),
     ),
     banPhoto: vi.fn(
       async (ban: BanPhotoVersion) =>
         bans.find((b) => b.id === ban.banId)?.photo,
+    ),
+    photoStands: vi.fn(async (ban: BanPhotoVersion, memberId: string) =>
+      bans.some(
+        (b) =>
+          b.id === ban.banId &&
+          (b.version ?? 'v1') === ban.version &&
+          !b.meetupIds.includes(memberId),
+      ),
     ),
     putBanHash: vi.fn(async (ban: BanPhotoVersion, hash: Buffer | null) => {
       banRows.set(ban.banId, hash);
@@ -79,7 +89,16 @@ function setup(bans: FakeBan[], photos: Record<string, Buffer> = {}) {
     banHashes: vi.fn(async () =>
       bans.flatMap((b) => {
         const hash = banRows.get(b.id);
-        return hash ? [{ banId: b.id, hash, meetupIds: b.meetupIds }] : [];
+        return hash
+          ? [
+              {
+                banId: b.id,
+                version: b.version ?? 'v1',
+                hash,
+                meetupIds: b.meetupIds,
+              },
+            ]
+          : [];
       }),
     ),
     memberHashes: vi.fn(async () => new Map(members)),
@@ -115,8 +134,12 @@ function setup(bans: FakeBan[], photos: Record<string, Buffer> = {}) {
         photos[address] ?? null,
     ),
     hash: vi.fn(hashPicture),
-    report: vi.fn((hits: readonly BanHit[], signal?: AbortSignal) =>
-      reportBanHits(alerts.deps, hits, undefined, signal),
+    report: vi.fn(
+      (
+        hits: readonly BanHit[],
+        stands: (hit: BanHit) => Promise<boolean>,
+        signal?: AbortSignal,
+      ) => reportBanHits({ ...alerts.deps, stands }, hits, undefined, signal),
     ),
     now: () => state.now,
   } satisfies ReusedPictureDeps;
@@ -476,6 +499,145 @@ describe('runReusedPictureDaily', () => {
     expect(t.alerts.posted.map((e) => e.title)).toEqual([
       'Check: looks like the picture on ban record 8',
     ]);
+  });
+
+  it.each<[string, (bans: FakeBan[]) => void]>([
+    ['the ban is lifted', (bans) => bans.pop()],
+    [
+      'its photo is replaced',
+      (bans) => {
+        bans[1] = { ...bans[1], version: 'v2' };
+      },
+    ],
+    [
+      'the member is added to the ban',
+      (bans) => {
+        bans[1] = { ...bans[1], meetupIds: ['1002', '2002'] };
+      },
+    ],
+  ])('nor while the alert before it is being sent: %s', async (_, change) => {
+    const picture = await drawScene(1);
+    const t = setup(
+      [
+        { id: 7, photo: picture, meetupIds: ['1001'] },
+        { id: 8, photo: picture, meetupIds: ['1002'] },
+      ],
+      { [url('a')]: picture },
+    );
+    t.alerts.state.postOk = () => {
+      change(t.bans);
+      return true;
+    };
+    expect(
+      await runReusedPictureDaily(t.deps, [member('2002', 'a')]),
+    ).toMatchObject({ matches: 2, posted: 1 });
+    expect(t.alerts.posted.map((e) => e.title)).toEqual([
+      'Check: looks like the picture on ban record 7',
+    ]);
+  });
+
+  it('a check before the alert that fails holds it back until a later run', async () => {
+    const picture = await drawScene(1);
+    const t = setup([{ id: 7, photo: picture, meetupIds: ['1001'] }], {
+      [url('a')]: picture,
+    });
+    t.repo.photoStands.mockRejectedValueOnce(new Error('no connection'));
+    const roster = [member('2002', 'a')];
+    await runReusedPictureDaily(t.deps, roster);
+    expect(t.alerts.posted).toHaveLength(0);
+    await runReusedPictureDaily(t.deps, roster);
+    expect(t.alerts.posted).toHaveLength(1);
+  });
+
+  it('a run that dies on one picture is not stopped by it again: the next one goes on, compares and alerts', async () => {
+    const picture = await drawScene(1);
+    const t = setup([{ id: 7, photo: picture, meetupIds: ['1001'] }], {
+      [url('ok')]: picture,
+      [url('deadly')]: Buffer.from('deadly'),
+    });
+    const roster = [
+      member('2001', 'ok'),
+      member('2002', 'deadly'),
+      member('2003', 'ok'),
+    ];
+    // The process is gone in the middle of this one: nothing after it runs.
+    const deadly = vi.fn();
+    t.deps.hash.mockImplementation((bytes) => {
+      if (bytes.toString() === 'deadly') {
+        deadly();
+        return new Promise(() => undefined);
+      }
+      return hashPicture(bytes);
+    });
+    runReusedPictureDaily(t.deps, roster).catch(() => undefined);
+    await vi.waitFor(() => expect(deadly).toHaveBeenCalledTimes(1));
+    expect(t.state.cursor).toBe('2002');
+    expect(t.alerts.posted).toHaveLength(0);
+
+    for (let day = 2; day <= 3; day += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await runReusedPictureDaily(t.deps, roster);
+    }
+    expect(deadly).toHaveBeenCalledTimes(1);
+    expect(t.alerts.posted).toHaveLength(2);
+    // A new picture gets its chance.
+    await runReusedPictureDaily(t.deps, [
+      roster[0],
+      member('2002', 'ok'),
+      roster[2],
+    ]);
+    expect(t.alerts.posted).toHaveLength(3);
+  });
+
+  it('a run that ends on an error goes on after that member the next day', async () => {
+    const picture = await drawScene(1);
+    const t = setup([{ id: 7, photo: picture, meetupIds: ['1001'] }], {
+      [url('a')]: picture,
+    });
+    const roster = ['2001', '2002', '2003'].map((id) => member(id, 'a'));
+    t.deps.fetchBytes.mockImplementationOnce(async () => picture);
+    t.deps.fetchBytes.mockRejectedValueOnce(new Error('broken'));
+    await expect(runReusedPictureDaily(t.deps, roster)).rejects.toThrow(
+      'broken',
+    );
+    expect(t.state.cursor).toBe('2002');
+    await runReusedPictureDaily(t.deps, roster);
+    expect([...t.members.keys()]).toEqual(['2001', '2003', '2002']);
+  });
+
+  it('a ban photo that was too slow to read is tried again another day, a broken one is not', async () => {
+    const t = setup([
+      { id: 7, photo: Buffer.from('slow'), meetupIds: ['1001'] },
+      { id: 8, photo: Buffer.from('broken'), meetupIds: ['1002'] },
+    ]);
+    t.deps.hash.mockImplementation(async (bytes) => ({
+      ok: false,
+      reason: bytes.toString() === 'slow' ? 'slow' : 'unreadable',
+    }));
+    await runReusedPictureDaily(t.deps, [member('2002', 'a')]);
+    expect([...t.banRows]).toEqual([[8, null]]);
+    t.deps.hash.mockClear();
+    await runReusedPictureDaily(t.deps, [member('2002', 'a')]);
+    expect(t.deps.hash.mock.calls.map(([b]) => b.toString())).toEqual(['slow']);
+  });
+
+  it('stops hashing ban photos when its time is up, and goes on with them the next day', async () => {
+    const picture = await drawScene(1);
+    const t = setup(
+      [7, 8, 9].map((id) => ({
+        id,
+        photo: picture,
+        meetupIds: [String(1000 + id)],
+      })),
+    );
+    t.deps.hash.mockImplementation(async (bytes) => {
+      t.state.now += PICTURE_BUDGET_MS / 2;
+      return hashPicture(bytes);
+    });
+    await runReusedPictureDaily(t.deps, []);
+    expect([...t.banRows.keys()]).toEqual([7, 8]);
+    await runReusedPictureDaily(t.deps, []);
+    expect([...t.banRows.keys()]).toEqual([7, 8, 9]);
   });
 
   it('an account added to the ban during the run is not alerted', async () => {

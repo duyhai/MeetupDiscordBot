@@ -5,13 +5,19 @@ import {
   hashPicture,
   isSamePicture,
   PICTURE_MAX_BYTES,
-  PICTURE_MAX_SCANS,
   pictureDifference,
+  SAME_PICTURE_LIMITS,
+  SAME_STEPS_MAX,
   stepsApart,
 } from '../../../../src/lib/bans/pictures/pictureHash.js';
-import { PICTURE_HASH_BYTES } from '../../../../src/lib/bans/pictures/types.js';
+import {
+  COLOUR_CELLS,
+  GREY_CELLS,
+  PICTURE_HASH_BYTES,
+} from '../../../../src/lib/bans/pictures/types.js';
 import {
   drawCentred,
+  drawDim,
   drawFaintNoise,
   drawFlat,
   drawKind,
@@ -248,7 +254,9 @@ describe('what is decoded', () => {
   });
 
   it('nothing over the byte cap', async () => {
-    const drawn = await drawScene(1);
+    const drawn = await sharp(await drawScene(1))
+      .jpeg()
+      .toBuffer();
     const padded = (size: number) =>
       Buffer.concat([drawn, Buffer.alloc(size - drawn.length)]);
     expect((await hashPicture(padded(150 * 1024))).ok).toBe(true);
@@ -270,24 +278,11 @@ describe('what is decoded', () => {
     expect(await hashPicture(wide)).toEqual(unreadable);
   });
 
-  it('no JPEG with more scans than any camera or website writes', async () => {
+  it('an ordinary JPEG written in several scans is read', async () => {
     const jpeg = await sharp(await drawScene(1))
       .jpeg({ progressive: true })
       .toBuffer();
     expect((await hashPicture(jpeg)).ok).toBe(true);
-    // The file's last scan again and again: small, legal, slow to decode.
-    const end = jpeg.length - 2;
-    const scan = jpeg.subarray(
-      jpeg.lastIndexOf(Buffer.from([0xff, 0xda])),
-      end,
-    );
-    const many = Buffer.concat([
-      jpeg.subarray(0, end),
-      ...Array.from({ length: PICTURE_MAX_SCANS }, () => scan),
-      jpeg.subarray(end),
-    ]);
-    expect(many.length).toBeLessThan(PICTURE_MAX_BYTES);
-    expect(await hashPicture(many)).toEqual(unreadable);
   });
 
   it('a cut-off file is unreadable, not a crash', async () => {
@@ -314,6 +309,145 @@ describe('what is decoded', () => {
   });
 });
 
+describe('dark, simple pictures', () => {
+  // Few details, so nearly all that differs is colour, and in the dark that
+  // is a few levels of 255. The PR has the larger measurement.
+  it.each([7, 15, 29])(
+    '600 different ones at average brightness %i: none is taken for another',
+    async (brightness) => {
+      const hashes: Buffer[] = [];
+      for (let seed = 1; seed <= 600; seed += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        const made = await hashPicture(await drawDim(seed, brightness, 72));
+        if (made.ok === true) {
+          hashes.push(made.hash);
+        }
+      }
+      expect(hashes.length).toBeGreaterThan(400);
+      let same = 0;
+      for (let i = 0; i < hashes.length; i += 1) {
+        for (let j = i + 1; j < hashes.length; j += 1) {
+          if (isSamePicture(hashes[i], hashes[j])) {
+            same += 1;
+          }
+        }
+      }
+      expect(same).toBe(0);
+    },
+    120_000,
+  );
+
+  it('ordinary copies of them are still found', async () => {
+    let found = 0;
+    for (let seed = 1; seed <= 60; seed += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const drawn = await drawDim(seed, 15);
+      // eslint-disable-next-line no-await-in-loop
+      const copy = await sharp(drawn).resize(180).jpeg().toBuffer();
+      // eslint-disable-next-line no-await-in-loop
+      if (isSamePicture(await hashOf(drawn), await hashOf(copy))) {
+        found += 1;
+      }
+    }
+    expect(found / 60).toBeGreaterThanOrEqual(0.9);
+  }, 60_000);
+});
+
+describe('each limit of the comparison, on its own', () => {
+  type Change = (cell: number, channel: number) => number;
+  const GREY = GREY_CELLS * GREY_CELLS;
+  const COLOUR = COLOUR_CELLS * COLOUR_CELLS;
+  const sign = (n: number): number => 1 - 2 * (n % 2);
+
+  /** A made-up hash: 60 levels lighter and darker, colour by `strength`. */
+  function made(
+    strength: number,
+    grey: Change = () => 0,
+    colour: Change = () => 0,
+    steps = 0,
+  ): Buffer {
+    // Every step up, clear and there, but for the first few.
+    const signs = Buffer.alloc(16, 255);
+    signs[0] = 255 << steps;
+    return Buffer.concat([
+      signs,
+      Buffer.alloc(32, 255),
+      Buffer.from(
+        Array.from({ length: GREY }, (_, i) => 120 + 60 * sign(i) + grey(i, 0)),
+      ),
+      ...[0, 1, 2].map((channel) =>
+        Buffer.from(
+          Array.from(
+            { length: COLOUR },
+            (_, i) => 120 + strength * sign(i) + colour(i, channel),
+          ),
+        ),
+      ),
+    ]);
+  }
+  // Half up and half down, and not in step with the picture itself.
+  const both: Change = (i) => sign(i >> 1);
+
+  it.each<[string, number, Buffer, Buffer]>([
+    [
+      'steps',
+      60,
+      made(60, undefined, undefined, 5),
+      made(60, undefined, undefined, 6),
+    ],
+    [
+      'contrast',
+      60,
+      made(60, (i) => 11 * both(i, 0)),
+      made(60, (i) => 13 * both(i, 0)),
+    ],
+    [
+      'greyWorst',
+      60,
+      made(60, (i) => 24 * Number(i === 7)),
+      made(60, (i) => 25 * Number(i === 7)),
+    ],
+    [
+      'colourMean',
+      60,
+      made(60, undefined, (i) => 3 * both(i, 0)),
+      made(60, undefined, (i) => 4 * both(i, 0)),
+    ],
+    [
+      'colourShift',
+      60,
+      made(60, undefined, (_, channel) => 2 * Number(channel === 0)),
+      made(60, undefined, (_, channel) => 3 * Number(channel === 0)),
+    ],
+    [
+      'colourPart',
+      20,
+      made(20, undefined, (i) => both(i, 0)),
+      made(20, undefined, (i) => 2 * both(i, 0)),
+    ],
+    [
+      'shiftPart',
+      10,
+      made(10, undefined, (_, channel) => 1 * Number(channel === 0)),
+      made(10, undefined, (_, channel) => 2 * Number(channel === 0)),
+    ],
+  ])('%s', (name, strength, inside, outside) => {
+    const original = made(strength);
+    expect(original).toHaveLength(PICTURE_HASH_BYTES);
+    expect(isSamePicture(original, inside)).toBe(true);
+    expect(isSamePicture(original, outside)).toBe(false);
+    // It is this limit and no other that is broken.
+    const by = pictureDifference(original, outside);
+    const broken = Object.entries(SAME_PICTURE_LIMITS)
+      .filter(([key, limit]) => by[key as keyof typeof by] > limit)
+      .map(([key]) => key);
+    if (stepsApart(original, outside) > SAME_STEPS_MAX) {
+      broken.push('steps');
+    }
+    expect(broken).toEqual([name]);
+  });
+});
+
 describe('the comparison', () => {
   it('is the same both ways, exact for one picture, and not fooled by a mirror image', async () => {
     const drawn = await drawScene(4);
@@ -326,6 +460,8 @@ describe('the comparison', () => {
       greyWorst: 0,
       colourMean: 0,
       colourShift: 0,
+      colourPart: 0,
+      shiftPart: 0,
     });
     expect(stepsApart(a, b)).toBe(stepsApart(b, a));
     expect(isSamePicture(a, b)).toBe(false);

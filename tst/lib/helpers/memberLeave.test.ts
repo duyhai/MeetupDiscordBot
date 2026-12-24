@@ -40,6 +40,15 @@ const fake = vi.hoisted(() => {
   };
 });
 
+// The real noteServerLeave over fake deps: nothing reaches Postgres.
+const banLive = vi.hoisted(() => ({ enabled: vi.fn(), leftServer: vi.fn() }));
+vi.mock('../../../src/lib/bans/watch/live.js', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('../../../src/lib/bans/watch/live.js')
+  >()),
+  productionBanLiveDeps: vi.fn(() => banLive),
+}));
+
 vi.mock('../../../src/util/cache.js', () => ({
   ApplicationCache: () => Promise.resolve(fake.cache),
 }));
@@ -95,6 +104,8 @@ describe('forgetting a Meetup connection when a member leaves', () => {
     fake.failure.remove = undefined;
     saveConnection('leaver');
     saveConnection('stayer');
+    banLive.enabled.mockReset().mockResolvedValue(true);
+    banLive.leftServer.mockReset().mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -147,6 +158,32 @@ describe('forgetting a Meetup connection when a member leaves', () => {
       expect(fake.data.has('leaver-meetup-tokens')).toBe(false);
     });
     expect(fake.data.has('stayer-meetup-tokens')).toBe(true);
+  });
+
+  it('tells the ban watch who left our server, never of a bot or another server', async () => {
+    const client = new EventEmitter();
+    registerMemberLeaveListener(client as unknown as Client);
+    client.emit('guildMemberRemove', departing('robot', { bot: true }));
+    client.emit('guildMemberRemove', departing('else', { guildId: 'other' }));
+    client.emit('guildMemberRemove', departing('leaver'));
+    await vi.waitFor(() => expect(banLive.leftServer).toHaveBeenCalled());
+    expect(banLive.leftServer.mock.calls).toEqual([['leaver']]);
+  });
+
+  it('with the ban-watch flag off, or a failing database, only the connection goes', async () => {
+    const client = new EventEmitter();
+    registerMemberLeaveListener(client as unknown as Client);
+    banLive.enabled.mockResolvedValueOnce(false);
+    client.emit('guildMemberRemove', departing('leaver'));
+    await vi.waitFor(() =>
+      expect(fake.data.has('leaver-meetup-tokens')).toBe(false),
+    );
+    expect(banLive.leftServer).not.toHaveBeenCalled();
+    banLive.enabled.mockRejectedValueOnce(new Error('db down'));
+    client.emit('guildMemberRemove', departing('stayer'));
+    await vi.waitFor(() =>
+      expect(fake.data.has('stayer-meetup-tokens')).toBe(false),
+    );
   });
 
   it('leaves no connection behind when the member leaves mid-refresh', async () => {

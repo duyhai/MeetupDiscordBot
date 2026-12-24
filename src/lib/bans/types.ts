@@ -75,9 +75,22 @@ export interface BanIdentity {
   createdAt: Date;
 }
 
+/** Why a ban cannot take one more identity. */
+export type BanIdentityRefusal = 'not-active' | 'duplicate' | 'too-many';
+
 export type BanIdentityOutcome =
   | { ok: true; identity: BanIdentity }
-  | { ok: false; reason: 'not-active' | 'duplicate' | 'too-many' };
+  | { ok: false; reason: BanIdentityRefusal };
+
+/** Another ban an account is already on, as its main id or an added one. */
+export interface BanHolder {
+  banId: number;
+  /** The ban's own Meetup member id. */
+  memberId: string;
+  memberName: string;
+  /** False when that ban was lifted. */
+  active: boolean;
+}
 
 /** Everything the ban watch matcher needs for one active ban. No photo, no notes. */
 export interface BanWatchEntry {
@@ -144,6 +157,11 @@ export interface BanHitClaim extends BanHitKey {
   reason: BanHitReason;
   /** The subject's other id (Discord for an `m:` key, Meetup for a `d:` key). */
   otherId?: string;
+  /**
+   * Only on a stored hit that is offered again and was not seen since: when
+   * it was last seen. Without it a claim is a sighting of now.
+   */
+  seenAt?: Date;
 }
 
 /** A sighting that was alerted, as stored: who, and whether they left since. */
@@ -151,8 +169,11 @@ export interface BanSighting extends BanHitClaim {
   left: boolean;
 }
 
-/** Where someone can leave: each is watched, and re-armed, on its own. */
-export type BanPlace = 'group' | 'server';
+/**
+ * Where someone can leave: each is watched, and re-armed, on its own.
+ * `pending` is a join request that is gone; leaving the group covers it too.
+ */
+export type BanPlace = 'group' | 'server' | 'pending';
 
 /** A hit key as one string, to compare and collect keys. */
 export function banHitId(key: BanHitKey): string {

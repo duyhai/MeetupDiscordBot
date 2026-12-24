@@ -29,7 +29,12 @@ import type { StaffRole } from '../../lib/hosts/eligibility.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
 import { collapsible } from '../ui/index.js';
 import { whenLabel } from './hostRequests.js';
-import { NEW_HOST_BADGE, canBeMarked, isOwnRequest } from './newHostBox.js';
+import {
+  HOW_TO_LINK,
+  NEW_HOST_BADGE,
+  canBeMarked,
+  isOwnRequest,
+} from './newHostBox.js';
 import { requestsFromNewHosts } from './newHosts.js';
 import { leadershipOf } from './workspaceActions.js';
 import { queueRequestTarget } from '../requestLink.js';
@@ -274,6 +279,13 @@ const ANSWERS_UNREAD = html`<li class="needs-row">
 const REQUESTS_UNREAD = html`<li class="needs-row">
   <span class="muted">Requests from new hosts can't be read right now.</span>
 </li>`;
+/** The same whether or not anything is waiting: nothing was read. */
+const LINK_FIRST = html`<li class="needs-row">
+  <span class="muted"
+    >Link your Meetup account to see new answers about co-hosts and requests
+    from new hosts. ${HOW_TO_LINK}</span
+  >
+</li>`;
 
 type NeedsDeps = Pick<
   DashboardPageDeps,
@@ -425,10 +437,11 @@ async function newAnswersRow(
  *
  * '' with the feature off (asked first; nothing else is read then), for
  * anyone whose session is not leadership (Discord is not asked, and no
- * hosting record is read), for a leader the live check turns down, for one
- * with no Meetup id of their own (they could not be left out), and with
- * nothing to show. Once the viewer is known to be a leader, a failed or
- * slow read says so in its row. Never rejects.
+ * hosting record is read), for a leader the live check turns down, and with
+ * nothing to show. A leader with no Meetup id of their own could not be left
+ * out, so nothing is read and the card says to link one. Once the viewer is
+ * known to be a leader, a failed or slow read says so in its row. Never
+ * rejects.
  */
 async function needsYouCard(
   deps: NeedsDeps,
@@ -506,7 +519,7 @@ async function needsYouCard(
     );
   }
   if (own === undefined) {
-    return '';
+    return deps.viewerMeetupId ? needsYou(LINK_FIRST) : '';
   }
   const mine = own;
   const [requests, answers] = await Promise.all([

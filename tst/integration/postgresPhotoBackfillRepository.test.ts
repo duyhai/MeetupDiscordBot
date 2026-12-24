@@ -1,0 +1,1095 @@
+import { inspect } from 'node:util';
+
+import pg from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+
+import Configuration from '../../src/configuration.js';
+import { countsAsAttended } from '../../src/lib/helpers/countedEvents.js';
+import {
+  listKnownPeople,
+  saveKnownPeople,
+} from '../../src/lib/photoBackfill/service.js';
+import {
+  KNOWN_PEOPLE_RULES,
+  KnownPeopleRules,
+} from '../../src/lib/photoBackfill/types.js';
+import { PostgresBanRepository } from '../../src/lib/repositories/postgresBanRepository.js';
+import { PostgresCheckinRepository } from '../../src/lib/repositories/postgresCheckinRepository.js';
+import {
+  PhotoBackfillStorageError,
+  PostgresPhotoBackfillRepository,
+  ensurePhotoBackfillSchema,
+} from '../../src/lib/repositories/postgresPhotoBackfillRepository.js';
+import { MAX_THUMB_BYTES } from '../../src/lib/repositories/postgresIdentityRepository.js';
+import { useIsolatedSchema } from './isolatedSchema.js';
+
+// Requires DATABASE_URL against a throwaway Postgres; skipped otherwise.
+const POSTGRES_AVAILABLE = Boolean(process.env.DATABASE_URL);
+
+// Invented people and events.
+const NOW = new Date('2026-12-12T02:30:00Z');
+const LEADER = '700000000000000001';
+const LEADER_MEETUP = '5001';
+const LEADER_2 = '700000000000000002';
+const LEADER_2_MEETUP = '5002';
+const UNLINKED = '700000000000000003';
+const SECOND_ACCOUNT = '700000000000000004';
+const HOST = '4242';
+const ANA = '1001';
+const KAI = '1002';
+const LEE = '1003';
+const DOOR = '900';
+const APP = `photo-backfill-test-${process.pid}`;
+/** What the test holds to keep another transaction waiting at its commit. */
+const GATE = 990_001;
+
+const daysAgo = (days: number) =>
+  new Date(NOW.getTime() - days * 24 * 60 * 60 * 1000);
+
+(POSTGRES_AVAILABLE ? describe : describe.skip)(
+  'PostgresPhotoBackfillRepository',
+  () => {
+    let schema: { drop(): Promise<void> };
+    let pool: pg.Pool;
+    let repo: PostgresPhotoBackfillRepository;
+    let checkin: PostgresCheckinRepository;
+    let bans: PostgresBanRepository;
+
+    const event = (
+      id: string,
+      over: {
+        title?: string;
+        at?: Date;
+        status?: string;
+        hosts?: string[];
+        deleted?: boolean;
+      } = {},
+    ) =>
+      pool.query(
+        `INSERT INTO meetup_events (event_id, title, date_time, status, host_ids, listed_at, deleted_at)
+         VALUES ($1, $2, $3, $4, $5, now(), $6)`,
+        [
+          id,
+          over.title ?? 'Sample picnic',
+          over.at ?? daysAgo(30),
+          over.status ?? 'PAST',
+          over.hosts ?? [],
+          over.deleted ? NOW : null,
+        ],
+      );
+    const rsvp = (eventId: string, memberId: string, status = 'YES') =>
+      pool.query(
+        `INSERT INTO meetup_event_rsvps (event_id, member_id, status, fetched_at)
+         VALUES ($1, $2, $3, now())`,
+        [eventId, memberId, status],
+      );
+    const identity = (
+      memberId: string,
+      name: string | null = `Sample ${memberId}`,
+      photo: Buffer | null = Buffer.from('drawn'),
+      scope = Configuration.meetup.groupId,
+    ) =>
+      pool.query(
+        `INSERT INTO meetup_identity (scope_id, meetup_member_id, name, photo_thumb)
+         VALUES ($1, $2, $3, $4)`,
+        [scope, memberId, name, photo],
+      );
+    /** Someone who belongs on the list. */
+    const regular = async (...ids: string[]) => {
+      await event('100');
+      for (const id of ids) {
+        // eslint-disable-next-line no-await-in-loop
+        await rsvp('100', id);
+        // eslint-disable-next-line no-await-in-loop
+        await identity(id);
+      }
+    };
+    const ban = async (memberId: string, lifted = false) => {
+      const { rows } = await pool.query<{ id: number }>(
+        `INSERT INTO member_bans (member_id, recorded_by, lifted_at, lifted_by, lift_reason)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+        [
+          memberId,
+          LEADER,
+          lifted ? NOW : null,
+          lifted ? LEADER : null,
+          lifted ? 'made up' : null,
+        ],
+      );
+      return rows[0].id;
+    };
+    const recordBan = (memberId: string) =>
+      bans.record({
+        memberId,
+        memberName: '',
+        bannedOn: null,
+        notes: '',
+        recordedBy: LEADER,
+      });
+    const link = (discordId: string, meetupId: string) =>
+      pool.query(
+        `INSERT INTO members (discord_user_id, meetup_id, onboard_method)
+         VALUES ($1, $2, 'manual')`,
+        [discordId, meetupId],
+      );
+    const everyone = async (ids: readonly string[]) => new Set(ids);
+    const list = (over: { rules?: KnownPeopleRules; gone?: string[] } = {}) =>
+      listKnownPeople({
+        store: new PostgresPhotoBackfillRepository(pool, over.rules),
+        membersInGroup: async (ids) =>
+          new Set(ids.filter((id) => !over.gone?.includes(id))),
+        now: NOW,
+      });
+    const onList = async (over: Parameters<typeof list>[0] = {}) =>
+      (await list(over)).people.map((p) => p.memberId);
+    const reasons = async (over: Parameters<typeof list>[0] = {}) =>
+      Object.fromEntries(
+        (await list(over)).leftOut.map((p) => [p.memberId, p.reasons]),
+      );
+    const save = (
+      memberIds: string[],
+      over: { by?: string; gone?: string[] } = {},
+    ) =>
+      saveKnownPeople({
+        store: repo,
+        membersInGroup: async (ids) =>
+          new Set(ids.filter((id) => !over.gone?.includes(id))),
+        leaderDiscordId: over.by ?? LEADER,
+        memberIds,
+        now: NOW,
+      });
+    /** Saves and gives the batch id; anything but a save fails the test. */
+    const saved = async (...memberIds: string[]) => {
+      const outcome = await save(memberIds);
+      if (outcome.kind !== 'saved') {
+        throw new Error(`not saved: ${JSON.stringify(outcome)}`);
+      }
+      return outcome.batchId;
+    };
+    const undo = (batchId: number, by = LEADER_2) =>
+      repo.undoSave({ batchId, leaderDiscordId: by, now: NOW });
+    const undoOne = (batchId: number, memberId: string, by = LEADER_2) =>
+      repo.undoPerson({ batchId, memberId, leaderDiscordId: by, now: NOW });
+    const hostMark = (
+      memberId: string,
+      answer: Parameters<PostgresCheckinRepository['mark']>[0]['answer'],
+      over: { eventId?: string; at?: Date } = {},
+    ) =>
+      checkin.mark({
+        eventId: over.eventId ?? DOOR,
+        memberId,
+        answer,
+        markedBy: HOST,
+        at: over.at ?? NOW,
+      });
+    const checks = async () =>
+      (
+        await pool.query(
+          `SELECT meetup_member_id AS member, source, checked_by, event_id, batch_id
+             FROM member_photo_checks ORDER BY meetup_member_id`,
+        )
+      ).rows as unknown[];
+    const log = async () =>
+      (
+        await pool.query(
+          `SELECT batch_id, member_id, change, by_discord, by_meetup, at
+             FROM photo_check_log ORDER BY id`,
+        )
+      ).rows as unknown[];
+    const countOf = async (table: string) =>
+      (await pool.query(`SELECT 1 FROM ${table}`)).rowCount;
+    const byHost = (member: string, eventId = DOOR) => ({
+      member,
+      source: 'host',
+      checked_by: HOST,
+      event_id: eventId,
+      batch_id: null,
+    });
+
+    beforeAll(async () => {
+      schema = await useIsolatedSchema('photo_backfill');
+      pool = new pg.Pool({
+        connectionString: process.env.DATABASE_URL,
+        max: 8,
+        application_name: APP,
+      });
+      // The schema is empty: instance() has to make everything it reads.
+      await PostgresPhotoBackfillRepository.instance();
+    });
+
+    beforeEach(async () => {
+      await pool.query(
+        `TRUNCATE photo_check_log, photo_check_batches, member_photo_checks,
+                  event_checkin_marks, event_checkin_log, event_checkin_state,
+                  event_checkin_notes, meetup_events, meetup_event_rsvps,
+                  meetup_identity, members, member_bans, member_ban_identities,
+                  suspension_records RESTART IDENTITY CASCADE`,
+      );
+      await pool.query(
+        `INSERT INTO members (discord_user_id, meetup_id, onboard_method)
+         VALUES ($1, $2, 'manual'), ($3, $4, 'manual'), ($5, NULL, 'manual')`,
+        [LEADER, LEADER_MEETUP, LEADER_2, LEADER_2_MEETUP, UNLINKED],
+      );
+      repo = new PostgresPhotoBackfillRepository(pool);
+      checkin = new PostgresCheckinRepository(pool);
+      bans = new PostgresBanRepository(pool);
+    });
+
+    afterAll(async () => {
+      await pool?.end();
+      await schema?.drop();
+    });
+
+    describe('the tables', () => {
+      it('can be made again, twice at once, and keep what they hold', async () => {
+        await regular(ANA);
+        await hostMark(KAI, 'matched');
+        await saved(ANA);
+        const before = [await checks(), await log()];
+        await Promise.all([
+          ensurePhotoBackfillSchema(pool),
+          ensurePhotoBackfillSchema(pool),
+        ]);
+        expect([await checks(), await log()]).toEqual(before);
+      });
+
+      it('two processes can start together on an empty database', async () => {
+        const fresh = await useIsolatedSchema('photo_backfill_fresh');
+        const pools = [0, 1].map(
+          () => new pg.Pool({ connectionString: process.env.DATABASE_URL }),
+        );
+        try {
+          await Promise.all(pools.map((p) => ensurePhotoBackfillSchema(p)));
+          const { rows } = await pools[0].query(
+            'SELECT count(*)::int AS n FROM photo_check_batches',
+          );
+          expect(rows).toEqual([{ n: 0 }]);
+        } finally {
+          await Promise.all(pools.map((p) => p.end()));
+          await fresh.drop();
+        }
+      });
+
+      it('refuse a Discord id where a Meetup id belongs', async () => {
+        await expect(
+          pool.query(
+            `INSERT INTO photo_check_batches (saved_by_discord, saved_by_meetup, saved_at, people)
+             VALUES ($1, $1, now(), 1)`,
+            [LEADER],
+          ),
+        ).rejects.toMatchObject({ code: '23514' });
+      });
+    });
+
+    describe('who is on the list', () => {
+      it('people who came, most events first, with their count and last event', async () => {
+        await regular(ANA, KAI);
+        await event('101', { at: daysAgo(5) });
+        await rsvp('101', KAI, 'ATTENDED');
+        const { people, leftOut } = await list();
+        expect(people).toEqual([
+          {
+            memberId: KAI,
+            name: 'Sample 1002',
+            events: 2,
+            lastEvent: daysAgo(5),
+          },
+          {
+            memberId: ANA,
+            name: 'Sample 1001',
+            events: 1,
+            lastEvent: daysAgo(30),
+          },
+        ]);
+        expect(leftOut).toEqual([]);
+      });
+
+      it('an event counts by the attended rule, and only once it is over', async () => {
+        await identity(ANA);
+        await event('200', { status: 'ACTIVE' });
+        await event('201', { deleted: true });
+        await event('202', { at: daysAgo(-2) });
+        await event('203', { status: 'CANCELLED' });
+        await event('204');
+        await Promise.all(
+          ['200', '201', '202', '203'].map((id) => rsvp(id, ANA)),
+        );
+        await rsvp('204', ANA, 'WAITLIST');
+        expect(await onList()).toEqual([]);
+      });
+
+      it('an event where a host marked them as a no-show does not count, until that is taken back', async () => {
+        await regular(ANA);
+        await event('101', { at: daysAgo(5), hosts: [KAI] });
+        await rsvp('101', ANA);
+        await identity(KAI);
+        await hostMark(ANA, 'no-show', { eventId: '101' });
+        await hostMark(KAI, 'no-show', { eventId: '101' });
+        expect((await list()).people).toEqual([
+          {
+            memberId: ANA,
+            name: 'Sample 1001',
+            events: 1,
+            lastEvent: daysAgo(30),
+          },
+        ]);
+        await hostMark(ANA, 'no-show', { eventId: '100' });
+        expect(await onList()).toEqual([]);
+        expect(await save([ANA])).toMatchObject({
+          people: [{ memberId: ANA, reasons: ['no-recent-event'] }],
+        });
+        await hostMark(ANA, null, { eventId: '100' });
+        expect(await onList()).toEqual([ANA]);
+      });
+
+      it('titles are read as the shared attended rule reads them', async () => {
+        const titles = [
+          'Sample picnic',
+          'CANCELLED: Sample picnic',
+          'Sample picnic (canceled)',
+          'Sample cancellation workshop',
+          '[Open House] Sample',
+        ];
+        for (const [i, title] of titles.entries()) {
+          const id = String(3001 + i);
+          // eslint-disable-next-line no-await-in-loop
+          await event(String(301 + i), { title });
+          // eslint-disable-next-line no-await-in-loop
+          await rsvp(String(301 + i), id);
+          // eslint-disable-next-line no-await-in-loop
+          await identity(id);
+        }
+        expect((await onList()).sort()).toEqual(
+          titles
+            .map((title, i) => ({ title, id: String(3001 + i) }))
+            .filter(countsAsAttended)
+            .map(({ id }) => id),
+        );
+      });
+
+      it('the 12 months run back from now', async () => {
+        await event('400', { at: new Date('2025-12-12T02:30:00Z') });
+        await event('401', { at: new Date('2025-12-12T02:29:00Z') });
+        await rsvp('400', ANA);
+        await rsvp('401', KAI);
+        await identity(ANA);
+        await identity(KAI);
+        expect(await onList()).toEqual([ANA]);
+        const longer = { ...KNOWN_PEOPLE_RULES, activeMonths: 13 };
+        expect(await onList({ rules: longer })).toEqual([ANA, KAI]);
+      });
+
+      it('hosts count without an RSVP, Open Houses too, and once an event', async () => {
+        await identity(ANA);
+        await identity(KAI);
+        await event('500', { title: '[Open House] Sample', hosts: [ANA] });
+        await event('501', { hosts: [KAI] });
+        await rsvp('501', KAI);
+        const { people } = await list();
+        expect(people.map((p) => [p.memberId, p.events])).toEqual([
+          [ANA, 1],
+          [KAI, 1],
+        ]);
+      });
+
+      it('hosting a cancelled, deleted or future event does not count', async () => {
+        await identity(ANA);
+        await event('510', { title: 'Cancelled: Sample', hosts: [ANA] });
+        await event('511', { deleted: true, hosts: [ANA] });
+        await event('512', {
+          at: daysAgo(-3),
+          status: 'ACTIVE',
+          hosts: [ANA],
+        });
+        expect(await list()).toEqual({ people: [], leftOut: [] });
+      });
+
+      it('a person with no stored name is on it, without one', async () => {
+        await event('100');
+        await rsvp('100', ANA);
+        await identity(ANA, null);
+        expect((await list()).people[0]).toMatchObject({
+          memberId: ANA,
+          name: null,
+        });
+      });
+
+      it('needs as many events as the rule says', async () => {
+        await regular(ANA, KAI);
+        await event('101');
+        await rsvp('101', KAI);
+        const rules = { ...KNOWN_PEOPLE_RULES, activeMinEvents: 2 };
+        expect(await onList({ rules })).toEqual([KAI]);
+      });
+    });
+
+    describe('who is left off, and why', () => {
+      it('left the group', async () => {
+        await regular(ANA, KAI);
+        expect(await onList({ gone: [ANA] })).toEqual([KAI]);
+        expect(await reasons({ gone: [ANA] })).toEqual({
+          [ANA]: ['left-group'],
+        });
+      });
+
+      it('already photo-checked, by a host or by an earlier save', async () => {
+        await regular(ANA, KAI, LEE);
+        await hostMark(ANA, 'matched');
+        await saved(KAI);
+        expect(await onList()).toEqual([LEE]);
+        expect(await reasons()).toEqual({
+          [ANA]: ['already-checked'],
+          [KAI]: ['already-checked'],
+        });
+      });
+
+      it('banned now, under this account or another one on the ban; a lifted ban is over', async () => {
+        await regular(ANA, KAI, LEE);
+        const id = await ban(ANA);
+        await ban(LEE, true);
+        await pool.query(
+          `INSERT INTO member_ban_identities (ban_id, kind, value, added_by)
+           VALUES ($1, 'meetup', $2, $3)`,
+          [id, KAI, LEADER],
+        );
+        expect(await onList()).toEqual([LEE]);
+        expect(await reasons()).toEqual({
+          [ANA]: ['banned'],
+          [KAI]: ['banned'],
+        });
+      });
+
+      it('banned by the Discord account linked to them, in the list and the save', async () => {
+        await regular(ANA, KAI);
+        await link(SECOND_ACCOUNT, ANA);
+        // The ban itself is on another Meetup account.
+        const id = await ban('9999');
+        await bans.addIdentity(id, 'discord', SECOND_ACCOUNT, LEADER);
+        expect(await onList()).toEqual([KAI]);
+        expect(await reasons()).toEqual({ [ANA]: ['banned'] });
+        expect(await save([ANA, KAI])).toEqual({
+          kind: 'dropped-off',
+          people: [{ memberId: ANA, reasons: ['banned'], notSureAt: null }],
+        });
+        expect(await checks()).toEqual([]);
+        // Lifted, it says nothing about them any more.
+        await bans.lift(id, LEADER, 'made up');
+        expect(await onList()).toEqual([ANA, KAI]);
+      });
+
+      it('means what the ban watch is certain of: an id, never a likeness', async () => {
+        await regular(ANA, KAI);
+        // The banned member's own linked account names nobody else, and a
+        // name on a ban is only a likeness.
+        await link(SECOND_ACCOUNT, '9999');
+        const id = await ban('9999');
+        await bans.addIdentity(id, 'name', 'Sample 1001', LEADER);
+        expect(await onList()).toEqual([ANA, KAI]);
+      });
+
+      it('no usable photo on file for this group', async () => {
+        await event('100');
+        for (const id of [ANA, KAI, LEE, '1004', '1005']) {
+          // eslint-disable-next-line no-await-in-loop
+          await rsvp('100', id);
+        }
+        await identity(ANA, 'Sample 1001', null);
+        await identity(KAI, 'Sample 1002', Buffer.alloc(0));
+        await identity(LEE, 'Sample 1003', Buffer.alloc(MAX_THUMB_BYTES + 1));
+        await identity('1004', 'Sample 1004', Buffer.from('drawn'), 'other');
+        expect(await onList()).toEqual([]);
+        expect(await reasons()).toEqual(
+          Object.fromEntries(
+            [ANA, KAI, LEE, '1004', '1005'].map((id) => [id, ['no-photo']]),
+          ),
+        );
+        const rules = { ...KNOWN_PEOPLE_RULES, leaveOffNoPhoto: false };
+        expect(await onList({ rules })).toHaveLength(5);
+      });
+
+      it('a host was not sure, with the date, until the host takes it back', async () => {
+        await regular(ANA);
+        await hostMark(ANA, 'not-sure', { at: daysAgo(3) });
+        expect((await list()).leftOut).toEqual([
+          { memberId: ANA, reasons: ['not-sure'], notSureAt: daysAgo(3) },
+        ]);
+        const rules = { ...KNOWN_PEOPLE_RULES, leaveOffNotSure: false };
+        expect(await onList({ rules })).toEqual([ANA]);
+        await hostMark(ANA, null);
+        expect(await onList()).toEqual([ANA]);
+      });
+
+      it('a later match settles an earlier doubt, not the other way round', async () => {
+        await regular(ANA, KAI);
+        await hostMark(ANA, 'not-sure', { eventId: '901', at: daysAgo(9) });
+        await hostMark(ANA, 'matched', { eventId: '902', at: daysAgo(2) });
+        await hostMark(KAI, 'matched', { eventId: '901', at: daysAgo(9) });
+        await hostMark(KAI, 'not-sure', { eventId: '902', at: daysAgo(2) });
+        expect(await reasons()).toEqual({
+          [ANA]: ['already-checked'],
+          [KAI]: ['already-checked', 'not-sure'],
+        });
+      });
+
+      it('suspended people stay on, unless the rule changes', async () => {
+        await regular(ANA, KAI);
+        // ANA's last day is today on the Pacific clock (11 December).
+        await pool.query(
+          `INSERT INTO suspension_records (member_id, suspended_at, duration_days)
+           VALUES ($1, '2026-12-02T00:00:00Z', 10), ($2, '2026-12-01T00:00:00Z', 10)`,
+          [ANA, KAI],
+        );
+        // A voided one never counts.
+        await pool.query(
+          `INSERT INTO suspension_records (member_id, suspended_at, duration_days, voided_at)
+           VALUES ($1, '2026-12-03T00:00:00Z', 90, now())`,
+          [KAI],
+        );
+        expect(await onList()).toEqual([ANA, KAI]);
+        const rules = { ...KNOWN_PEOPLE_RULES, leaveOffSuspended: true };
+        expect(await onList({ rules })).toEqual([KAI]);
+        expect(await reasons({ rules })).toEqual({ [ANA]: ['suspended'] });
+      });
+    });
+
+    describe('saving', () => {
+      it("stores the leader's Meetup id, the batch and a log line each", async () => {
+        await regular(ANA, KAI);
+        expect(await save([ANA, KAI])).toEqual({
+          kind: 'saved',
+          batchId: 1,
+          marked: [ANA, KAI],
+          alreadyChecked: [],
+        });
+        expect(await checks()).toEqual(
+          [ANA, KAI].map((member) => ({
+            member,
+            source: 'backfill',
+            checked_by: LEADER_MEETUP,
+            event_id: null,
+            batch_id: 1,
+          })),
+        );
+        const { rows } = await pool.query('SELECT * FROM photo_check_batches');
+        expect(rows).toEqual([
+          {
+            id: 1,
+            saved_by_discord: LEADER,
+            saved_by_meetup: LEADER_MEETUP,
+            saved_at: NOW,
+            people: 2,
+            undone_at: null,
+            undone_by_discord: null,
+            undone_by_meetup: null,
+          },
+        ]);
+        expect(await log()).toEqual(
+          [ANA, KAI].map((member) => ({
+            batch_id: 1,
+            member_id: member,
+            change: 'marked',
+            by_discord: LEADER,
+            by_meetup: LEADER_MEETUP,
+            at: NOW,
+          })),
+        );
+        // Check-in takes it at once.
+        expect(await checkin.photoChecked([ANA, KAI])).toEqual(
+          new Set([ANA, KAI]),
+        );
+      });
+
+      it('a leader with no linked Meetup account saves nothing', async () => {
+        await regular(ANA);
+        expect(await save([ANA], { by: UNLINKED })).toEqual({
+          kind: 'not-linked',
+        });
+        expect(await save([ANA], { by: '700000000000000009' })).toEqual({
+          kind: 'not-linked',
+        });
+        expect(await checks()).toEqual([]);
+        expect(await countOf('photo_check_batches')).toBe(0);
+      });
+
+      it('never stores a Discord id as checked_by, and takes no Meetup id as the leader', async () => {
+        await regular(ANA);
+        await expect(save([ANA], { by: LEADER_MEETUP })).rejects.toThrow(
+          RangeError,
+        );
+        // A broken link that holds the Discord id itself.
+        await pool.query(
+          'UPDATE members SET meetup_id = discord_user_id WHERE discord_user_id = $1',
+          [LEADER],
+        );
+        await expect(save([ANA])).rejects.toThrow('not a Meetup member id');
+        expect(await checks()).toEqual([]);
+      });
+
+      it('a second save skips people already checked and keeps their first record', async () => {
+        await regular(ANA, KAI, LEE);
+        await saved(ANA);
+        await hostMark(KAI, 'matched');
+        const before = await checks();
+        expect(await save([ANA, KAI, LEE], { by: LEADER_2 })).toEqual({
+          kind: 'saved',
+          batchId: 2,
+          marked: [LEE],
+          alreadyChecked: [ANA, KAI],
+        });
+        expect((await checks()).slice(0, 2)).toEqual(before);
+        expect(await save([ANA, KAI, LEE])).toEqual({
+          kind: 'nothing-new',
+          alreadyChecked: [ANA, KAI, LEE],
+        });
+        expect(await countOf('photo_check_batches')).toBe(2);
+      });
+
+      it('saves nobody when anyone has dropped off since, and says who and why', async () => {
+        const ids = [ANA, KAI, LEE, '1004', '1005', '1006', '1007'];
+        await regular(...ids);
+        await ban(KAI);
+        await hostMark(LEE, 'not-sure', { at: daysAgo(1) });
+        await pool.query(
+          `UPDATE meetup_identity SET photo_thumb = NULL WHERE meetup_member_id = '1004'`,
+        );
+        await pool.query(
+          `DELETE FROM meetup_event_rsvps WHERE member_id = '1005'`,
+        );
+        await hostMark('1007', 'matched');
+        expect(
+          await save([...ids, '9999', 'junk'], { gone: ['1006', '9999'] }),
+        ).toEqual({
+          kind: 'dropped-off',
+          people: [
+            { memberId: KAI, reasons: ['banned'], notSureAt: null },
+            { memberId: LEE, reasons: ['not-sure'], notSureAt: daysAgo(1) },
+            { memberId: '1004', reasons: ['no-photo'], notSureAt: null },
+            { memberId: '1005', reasons: ['no-recent-event'], notSureAt: null },
+            { memberId: '1006', reasons: ['left-group'], notSureAt: null },
+            { memberId: '9999', reasons: ['not-on-our-list'], notSureAt: null },
+            { memberId: 'junk', reasons: ['not-on-our-list'], notSureAt: null },
+          ],
+        });
+        expect(await checks()).toEqual([byHost('1007')]);
+        expect(await countOf('photo_check_batches')).toBe(0);
+        expect(await log()).toEqual([]);
+      });
+
+      it('an empty save is refused', async () => {
+        await expect(save([])).rejects.toThrow(RangeError);
+      });
+    });
+
+    describe('undo', () => {
+      it('of a whole save takes back that save only, and the log keeps both lines', async () => {
+        await regular(ANA, KAI, LEE);
+        const first = await saved(ANA, KAI);
+        const second = await saved(LEE);
+        expect(await undo(first)).toEqual({
+          kind: 'undone',
+          removed: [ANA, KAI],
+          keptAsHostCheck: [],
+        });
+        expect(await checks()).toMatchObject([
+          { member: LEE, batch_id: second },
+        ]);
+        expect(await onList()).toEqual([ANA, KAI]);
+        const undone = {
+          batch_id: first,
+          change: 'undone',
+          by_discord: LEADER_2,
+          by_meetup: LEADER_2_MEETUP,
+          at: NOW,
+        };
+        expect((await log()).slice(3)).toEqual([
+          { ...undone, member_id: ANA },
+          { ...undone, member_id: KAI },
+        ]);
+        expect((await log())[0]).toMatchObject({
+          member_id: ANA,
+          change: 'marked',
+          by_meetup: LEADER_MEETUP,
+        });
+        const { rows } = await pool.query(
+          `SELECT undone_at, undone_by_discord, undone_by_meetup
+             FROM photo_check_batches ORDER BY id`,
+        );
+        expect(rows).toEqual([
+          {
+            undone_at: NOW,
+            undone_by_discord: LEADER_2,
+            undone_by_meetup: LEADER_2_MEETUP,
+          },
+          { undone_at: null, undone_by_discord: null, undone_by_meetup: null },
+        ]);
+      });
+
+      it('twice does nothing, even when the person was marked again since', async () => {
+        await regular(ANA);
+        const first = await saved(ANA);
+        await undo(first);
+        await saved(ANA);
+        const before = [await checks(), await log()];
+        expect(await undo(first)).toEqual({ kind: 'already-undone' });
+        expect(await undoOne(first, ANA)).toEqual({ kind: 'already-undone' });
+        expect([await checks(), await log()]).toEqual(before);
+      });
+
+      it('of one person leaves the rest of the save', async () => {
+        await regular(ANA, KAI);
+        const batch = await saved(ANA, KAI);
+        expect(await undoOne(batch, ANA)).toEqual({
+          kind: 'undone',
+          removed: [ANA],
+          keptAsHostCheck: [],
+        });
+        expect(await undoOne(batch, ANA)).toEqual({ kind: 'already-undone' });
+        expect(await checks()).toMatchObject([{ member: KAI }]);
+        // The rest of the save can still be undone.
+        expect(await undo(batch)).toMatchObject({ removed: [KAI] });
+        expect(await log()).toHaveLength(4);
+      });
+
+      it('of a save or person that does not exist says so', async () => {
+        await regular(ANA, KAI);
+        const batch = await saved(ANA);
+        expect(await undo(99)).toEqual({ kind: 'not-found' });
+        expect(await undoOne(99, ANA)).toEqual({ kind: 'not-found' });
+        expect(await undoOne(batch, KAI)).toEqual({ kind: 'not-found' });
+        await expect(undo(1.5)).rejects.toThrow(RangeError);
+      });
+
+      it('works for a leader with no linked account, who is logged by Discord id', async () => {
+        await regular(ANA);
+        const batch = await saved(ANA);
+        expect(await undo(batch, UNLINKED)).toMatchObject({ kind: 'undone' });
+        expect((await log())[1]).toMatchObject({
+          by_discord: UNLINKED,
+          by_meetup: null,
+        });
+        await expect(undo(batch, LEADER_MEETUP)).rejects.toThrow(RangeError);
+      });
+    });
+
+    describe("a host's own check", () => {
+      it('is never removed by an undo', async () => {
+        await regular(ANA, KAI);
+        await hostMark(ANA, 'matched');
+        const outcome = await save([ANA, KAI]);
+        expect(outcome).toMatchObject({ marked: [KAI], alreadyChecked: [ANA] });
+        await undo(1);
+        expect(await checks()).toEqual([byHost(ANA)]);
+      });
+
+      it('made while the person was already marked from the list stands after the undo', async () => {
+        await regular(ANA, KAI);
+        const batch = await saved(ANA, KAI);
+        await hostMark(ANA, 'matched', { eventId: '901', at: daysAgo(1) });
+        await hostMark(ANA, 'matched', { eventId: '902' });
+        await hostMark(KAI, 'here', { eventId: '901' });
+        expect(await undo(batch)).toEqual({
+          kind: 'undone',
+          removed: [KAI],
+          keptAsHostCheck: [ANA],
+        });
+        // The first host who compared the photo.
+        expect(await checks()).toEqual([byHost(ANA, '901')]);
+        // It is the host's again: their own undo takes it away.
+        await hostMark(ANA, null, { eventId: '901' });
+        expect(await checks()).toEqual([]);
+      });
+    });
+
+    it('a match at one event stands after an undo, though another host was not sure since', async () => {
+      const answers = async () => {
+        await hostMark(ANA, 'matched', { eventId: '901', at: daysAgo(3) });
+        await hostMark(ANA, 'matched', { eventId: '902', at: daysAgo(2) });
+        await hostMark(ANA, 'not-sure', { eventId: '901', at: daysAgo(1) });
+      };
+      await regular(ANA);
+      const batch = await saved(ANA);
+      await answers();
+      expect(await undo(batch)).toMatchObject({ keptAsHostCheck: [ANA] });
+      // The host at 902 did compare the photo, so that check is kept.
+      expect(await checks()).toEqual([byHost(ANA, '902')]);
+      // Not what the same answers leave with no save before them: check-in
+      // gave the check to 901, which took it away again.
+      await pool.query(
+        'TRUNCATE member_photo_checks, event_checkin_marks, event_checkin_log',
+      );
+      await answers();
+      expect(await checks()).toEqual([]);
+    });
+
+    it('a storage error says its code and nothing about who', async () => {
+      await regular(ANA);
+      await undo(await saved(ANA));
+      // Any refusal by Postgres whose detail names the row.
+      await pool.query(
+        'CREATE UNIQUE INDEX once_only ON photo_check_log (member_id) WHERE id > 2',
+      );
+      try {
+        const failed = async (run: Promise<unknown>) => {
+          const error: unknown = await run.catch((e: unknown) => e);
+          expect(error).toBeInstanceOf(PhotoBackfillStorageError);
+          expect(error).toMatchObject({ code: '23505' });
+          expect(inspect(error, { depth: 9, showHidden: true })).not.toContain(
+            ANA,
+          );
+        };
+        const batch = await saved(ANA);
+        await failed(undo(batch));
+        await failed(undoOne(batch, ANA));
+        await pool.query('DELETE FROM member_photo_checks');
+        await failed(save([ANA]));
+      } finally {
+        await pool.query('DROP INDEX once_only');
+      }
+    });
+
+    describe('at the same moment', () => {
+      /** Runs `during` while every write to `table` waits at its commit. */
+      const heldAtCommit = async <T>(
+        table: string,
+        held: () => Promise<T>,
+        during: () => Promise<void>,
+      ): Promise<T> => {
+        const gate = await pool.connect();
+        try {
+          await gate.query(
+            `CREATE OR REPLACE FUNCTION wait_at_gate() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN PERFORM pg_advisory_xact_lock_shared(${GATE}); RETURN NULL; END $$`,
+          );
+          await gate.query(
+            `CREATE CONSTRAINT TRIGGER gate AFTER INSERT ON ${table}
+               DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION wait_at_gate()`,
+          );
+          await gate.query('SELECT pg_advisory_lock($1)', [GATE]);
+          const first = held();
+          first.catch(() => undefined);
+          try {
+            await waiting(1);
+            await during();
+          } finally {
+            await gate.query('SELECT pg_advisory_unlock($1)', [GATE]);
+          }
+          return await first;
+        } finally {
+          await gate.query(`DROP TRIGGER IF EXISTS gate ON ${table}`);
+          gate.release();
+        }
+      };
+      /** Until `n` of this file's connections wait on a lock. */
+      const waiting = async (n: number) => {
+        await expect
+          .poll(
+            async () =>
+              (
+                await pool.query(
+                  `SELECT 1 FROM pg_stat_activity
+                    WHERE application_name = $1 AND wait_event_type = 'Lock'`,
+                  [APP],
+                )
+              ).rowCount,
+            { timeout: 8000, interval: 25 },
+          )
+          .toBe(n);
+      };
+
+      it("an undo waits for a host's match and leaves it standing", async () => {
+        await regular(ANA);
+        const batch = await saved(ANA);
+        let undone: ReturnType<typeof undo> | undefined;
+        await heldAtCommit(
+          'event_checkin_marks',
+          () => hostMark(ANA, 'matched'),
+          async () => {
+            undone = undo(batch);
+            undone.catch(() => undefined);
+            await waiting(2);
+          },
+        );
+        expect(await undone).toMatchObject({ keptAsHostCheck: [ANA] });
+        expect(await checks()).toEqual([byHost(ANA)]);
+      });
+
+      it("a save waits for a host's match and leaves it alone", async () => {
+        await regular(ANA, KAI);
+        let outcome: ReturnType<typeof save> | undefined;
+        await heldAtCommit(
+          'event_checkin_marks',
+          () => hostMark(ANA, 'matched'),
+          async () => {
+            outcome = save([ANA, KAI]);
+            outcome.catch(() => undefined);
+            await waiting(2);
+          },
+        );
+        expect(await outcome).toMatchObject({
+          marked: [KAI],
+          alreadyChecked: [ANA],
+        });
+        expect((await checks())[0]).toEqual(byHost(ANA));
+      });
+
+      it('a save waits for a "not sure" and is refused by it', async () => {
+        await regular(ANA);
+        let outcome: ReturnType<typeof save> | undefined;
+        await heldAtCommit(
+          'event_checkin_marks',
+          () => hostMark(ANA, 'not-sure'),
+          async () => {
+            outcome = save([ANA]);
+            outcome.catch(() => undefined);
+            await waiting(2);
+          },
+        );
+        expect(await outcome).toMatchObject({
+          kind: 'dropped-off',
+          people: [{ memberId: ANA, reasons: ['not-sure'] }],
+        });
+        expect(await checks()).toEqual([]);
+      });
+
+      it.each([
+        ['a ban', 'member_bans', () => recordBan(ANA)],
+        [
+          'another account added to a ban',
+          'member_ban_identities',
+          async () =>
+            bans.addIdentity(
+              (await bans.listPage({ state: 'active', offset: 0, limit: 1 }))[0]
+                .id,
+              'meetup',
+              ANA,
+              LEADER,
+            ),
+        ],
+      ] as [string, string, () => Promise<unknown>][])(
+        'a save waits for %s and is refused by it',
+        async (_what, table, write) => {
+          await regular(ANA);
+          await ban('9999');
+          let outcome: ReturnType<typeof save> | undefined;
+          await heldAtCommit(table, write, async () => {
+            outcome = save([ANA]);
+            outcome.catch(() => undefined);
+            await waiting(2);
+          });
+          expect(await outcome).toMatchObject({
+            kind: 'dropped-off',
+            people: [{ memberId: ANA, reasons: ['banned'] }],
+          });
+          expect(await checks()).toEqual([]);
+        },
+      );
+
+      it('a ban sent while a save is finishing waits for it and is recorded', async () => {
+        await regular(ANA);
+        let banned: ReturnType<typeof recordBan> | undefined;
+        const outcome = await heldAtCommit(
+          'photo_check_log',
+          () => save([ANA]),
+          async () => {
+            banned = recordBan(ANA);
+            banned.catch(() => undefined);
+            await waiting(2);
+          },
+        );
+        expect(outcome).toMatchObject({ kind: 'saved' });
+        expect(await banned).toMatchObject({ ok: true });
+      });
+
+      it('a save gives up soon behind a stuck ban write, so later bans get through', async () => {
+        await regular(ANA);
+        const stuck = await pool.connect();
+        try {
+          await stuck.query('BEGIN');
+          await stuck.query('LOCK TABLE member_bans IN ROW EXCLUSIVE MODE');
+          const outcome = save([ANA]);
+          outcome.catch(() => undefined);
+          await waiting(1);
+          // Behind the waiting save, not behind the stuck write.
+          const started = Date.now();
+          expect(await recordBan(KAI)).toMatchObject({ ok: true });
+          expect(Date.now() - started).toBeLessThan(5000);
+          await expect(outcome).rejects.toMatchObject({ code: '55P03' });
+          expect(await checks()).toEqual([]);
+        } finally {
+          await stuck.query('ROLLBACK');
+          stuck.release();
+        }
+      });
+
+      it("a host's match sent during a save or an undo is kept", async () => {
+        await regular(ANA);
+        let match: ReturnType<typeof hostMark> | undefined;
+        const during = async () => {
+          match = hostMark(ANA, 'matched');
+          match.catch(() => undefined);
+          await waiting(2);
+        };
+        const outcome = await heldAtCommit(
+          'photo_check_log',
+          () => save([ANA]),
+          during,
+        );
+        expect(outcome).toMatchObject({ marked: [ANA] });
+        expect((await match)?.answer).toBe('matched');
+        expect(await undo(1)).toMatchObject({ keptAsHostCheck: [ANA] });
+
+        // Again, with the undo first and the match behind it.
+        await hostMark(ANA, null);
+        const batch = await saved(ANA);
+        const undone = await heldAtCommit(
+          'photo_check_log',
+          () => undo(batch),
+          during,
+        );
+        expect(undone).toMatchObject({ removed: [ANA] });
+        await match;
+        expect(await checks()).toEqual([byHost(ANA)]);
+      });
+
+      it('two leaders marking the same people: the first keeps them, nobody is marked twice', async () => {
+        await regular(ANA, KAI, LEE);
+        const outcomes = await Promise.all([
+          save([ANA, KAI]),
+          save([KAI, ANA, LEE], { by: LEADER_2 }),
+        ]);
+        const marked = outcomes.flatMap((o) => {
+          return o.kind === 'saved' ? o.marked : [];
+        });
+        expect(marked.sort()).toEqual([ANA, KAI, LEE]);
+        expect(await log()).toHaveLength(3);
+      });
+
+      it('two undos of one save: one does it, the other finds it done', async () => {
+        await regular(ANA);
+        const batch = await saved(ANA);
+        const outcomes = await Promise.all([undo(batch), undo(batch, LEADER)]);
+        expect(outcomes.map((o) => o.kind).sort()).toEqual([
+          'already-undone',
+          'undone',
+        ]);
+        expect(await log()).toHaveLength(2);
+      });
+    });
+
+    it('the reader given to a save is asked before any lock is taken', async () => {
+      await regular(ANA);
+      const outcome = await saveKnownPeople({
+        store: repo,
+        membersInGroup: async (ids) => {
+          // A host can still mark while Meetup is slow.
+          await hostMark(KAI, 'here');
+          return everyone(ids);
+        },
+        leaderDiscordId: LEADER,
+        memberIds: [ANA],
+        now: NOW,
+      });
+      expect(outcome).toMatchObject({ kind: 'saved' });
+    });
+  },
+);

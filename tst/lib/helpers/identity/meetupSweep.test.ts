@@ -123,6 +123,56 @@ describe('runMeetupSweep', () => {
     expect(result.roster).toBe(roster);
   });
 
+  it('hands over the whole roster before it stores any baseline', async () => {
+    const roster = [member('a'), member('b')];
+    vi.mocked(getPaginatedData).mockResolvedValue(roster);
+    const seen = vi.fn(async (_roster: readonly MeetupGroupMember[]) => {
+      expect(repo.putMeetupSnapshot).not.toHaveBeenCalled();
+      return { holdFirstSightings: false };
+    });
+
+    await runMeetupSweep('sweep', undefined, seen);
+
+    expect(seen).toHaveBeenCalledTimes(1);
+    expect(seen).toHaveBeenCalledWith(roster);
+    expect(repo.putMeetupSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it('stores and fetches nothing for a first sighting it was told to hold back', async () => {
+    vi.mocked(getPaginatedData).mockResolvedValue([
+      member('new', { memberPhoto: { id: 'p', thumbUrl: PHOTO_URL } }),
+      member('known', { name: 'Renamed' }),
+    ]);
+    repo.getMeetupSnapshot.mockImplementation(
+      async (_scope: string, id: string) => {
+        return id === 'known' ? snapshotFor('known') : undefined;
+      },
+    );
+    const photo = nock(PHOTO_HOST).get(PHOTO_PATH).reply(200, STORED_OLD);
+
+    const result = await runMeetupSweep('sweep', undefined, async () => ({
+      holdFirstSightings: true,
+    }));
+
+    // The known member's change is recorded as on any day.
+    expect(result).toMatchObject({ scanned: 2, changed: 1 });
+    expect(repo.recordChanges).toHaveBeenCalledTimes(1);
+    expect(repo.putMeetupSnapshot).toHaveBeenCalledTimes(1);
+    expect(repo.putMeetupSnapshot.mock.calls[0][0]).toMatchObject({
+      meetupMemberId: 'known',
+    });
+    expect(photo.isDone()).toBe(false);
+  });
+
+  it('hands over nothing when the roster could not be read', async () => {
+    const seen = vi.fn(async () => ({ holdFirstSightings: false }));
+    vi.mocked(getPaginatedData).mockRejectedValue(new Error('meetup down'));
+    await expect(runMeetupSweep('sweep', undefined, seen)).rejects.toThrow();
+    vi.mocked(getOrganizerAccessToken).mockResolvedValue(undefined);
+    await runMeetupSweep('sweep', undefined, seen);
+    expect(seen).not.toHaveBeenCalled();
+  });
+
   it('returns no roster when there is no token', async () => {
     vi.mocked(getOrganizerAccessToken).mockResolvedValue(undefined);
 
