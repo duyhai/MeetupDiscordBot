@@ -9,6 +9,13 @@ import type { StaffRole } from '../../../src/lib/hosts/eligibility.js';
 import type { CohostDetails } from '../../../src/lib/repositories/postgresCohostOverviewRepository.js';
 import { registerAllProtectedRoutes } from '../../../src/web/routes/dashboardPages.js';
 import { COHOSTING_PAGE_SIZE } from '../../../src/web/routes/cohosting.js';
+import {
+  HOST_ME,
+  ME,
+  cohostApp,
+  cohostRequest,
+  mine,
+} from '../host/cohostFakes.js';
 import { closeServers, makeApp, signIn } from '../dashboardHarness.js';
 import { PAGE_NOW, fakeOrganizerDeps, fakePageDeps } from './pageFakes.js';
 
@@ -39,22 +46,55 @@ const event = (
   gone: false,
   ...over,
 });
-type Seed = OverviewRow & CohostDetails;
+type Seed = OverviewRow &
+  Pick<CohostDetails, 'hosts' | 'answer'> & {
+    memberName: string;
+    note: string | null;
+    decisionNote: string | null;
+    comments: CohostDetails['comments'];
+    olderComments: number;
+  };
+const RAJ = { id: '5252', name: 'Sample Raj' };
+const said = (id: number, body: string, by = RAJ, days = -1) => ({
+  id: String(id),
+  authorId: by.id,
+  authorName: by.name,
+  body,
+  createdAt: at(days),
+});
+const detailsOf = (s: Seed): CohostDetails => ({
+  request: {
+    meetupMemberId: `70${s.id}`,
+    memberName: s.memberName,
+    note: s.note,
+    decisionNote: s.decisionNote,
+    status: s.status,
+    createdAt: s.createdAt,
+    updatedAt: s.updatedAt,
+  },
+  comments: s.comments,
+  olderComments: s.olderComments,
+  answer: s.answer,
+  hosts: s.hosts,
+});
 const seed = (
   id: string,
   memberName: string,
   over: Partial<Seed> = {},
 ): Seed => ({
   id,
-  memberId: `70${id}`,
   memberName,
   status: 'pending',
   leaving: null,
   createdAt: at(-2),
   updatedAt: at(-2),
   event: event('Sample dinner', 10),
-  messages: 1,
-  hosts: [{ id: '5252', name: 'Sample Raj' }],
+  note: 'Sample note.',
+  decisionNote: null,
+  comments: [],
+  olderComments: 0,
+  answer: undefined,
+  hosts: [RAJ],
   ...over,
 });
 const KEN = seed('1', 'Sample Ken', {
@@ -69,7 +109,11 @@ const ANA = seed('2', 'Sample Ana', {
 const VY = seed('3', 'Sample Vy', {
   createdAt: at(-1.1),
   event: event('Sample karaoke night', 12),
-  messages: 3,
+  note: 'I would love to help.',
+  comments: [
+    said(1, 'Can you come early?', { id: '5353', name: 'Sample Lin' }, -0.6),
+    said(2, 'Yes, that works.', { id: '703', name: 'Sample Vy' }, -0.4),
+  ],
   hosts: [
     { id: '703', name: 'Sample Vy' },
     { id: '5353', name: 'Sample Lin' },
@@ -77,7 +121,7 @@ const VY = seed('3', 'Sample Vy', {
   ],
 });
 const LEO = seed('4', 'Sample Leo', { status: 'accepted' });
-const MAI = seed('5', 'Sample Mai', { status: 'withdrawn', messages: 0 });
+const MAI = seed('5', 'Sample Mai', { status: 'withdrawn', note: null });
 const BUSY = [VY, MAI, ANA, LEO, KEN];
 
 const GROUPS: StepGroup[] = [
@@ -148,7 +192,9 @@ async function setup(
     details: vi.fn(async (ids: string[]) => {
       orThrow(options.details);
       return new Map<string, CohostDetails>(
-        seeds.filter((s) => ids.includes(s.id)).map((s) => [s.id, s]),
+        seeds
+          .filter((s) => ids.includes(s.id))
+          .map((s) => [s.id, detailsOf(s)]),
       );
     }),
     lookingForCohost: vi.fn(async () => orThrow(options.looking ?? 0)),
@@ -346,16 +392,134 @@ describe('the list', () => {
   });
 });
 
-describe('reading only', () => {
-  it('counts the messages and links to the request, with no form and no text of anyone', async () => {
-    const { get, store } = await setup();
+const foldsIn = (page: string) =>
+  mainOf(page).match(
+    /<details class="ui-collapsible"[^>]*>[\s\S]*?<\/details>(?=\s*<\/div>)/g,
+  ) ?? [];
+const bodiesIn = (part: string) =>
+  [...part.matchAll(/<p class="desc-text"><bdi>([\s\S]*?)<\/bdi><\/p>/g)].map(
+    (m) => m[1],
+  );
+
+describe('the messages', () => {
+  it('open in place, closed at first, oldest first, with who and when', async () => {
+    const { get } = await setup({ seeds: [VY] });
+    const [fold] = foldsIn((await get()).text);
+    expect(fold).toMatch(/^<details class="ui-collapsible">/);
+    expect(textOf(`<main>${fold}`)).toMatch(/^ ?Messages \(3\) with Sample Vy/);
+    expect(bodiesIn(fold)).toEqual([
+      'I would love to help.',
+      'Can you come early?',
+      'Yes, that works.',
+    ]);
+    expect(textOf(`<main>${fold}`)).toMatch(
+      /Sample Vy Volunteer .* Sample Lin [A-Z][a-z]{2}, Oct/,
+    );
+    expect(fold).toContain('href="/host/path/cohost/request?id=3"');
+  });
+
+  it('are the same, word for word, as on the request page', async () => {
+    const lin = { id: '5252', name: 'Sample Lin' };
+    const comments = Array.from({ length: 5 }, (_, i) =>
+      said(i + 1, `Message ${i + 1}.`, lin, -1 + i / 10),
+    );
+    const answer = { by: lin.id, at: at(-0.2) };
+    const over = {
+      status: 'accepted' as const,
+      note: 'Hello',
+      decisionNote: 'Glad to have you.',
+      createdAt: at(-2),
+      updatedAt: at(-0.1),
+    };
+    const host = await cohostApp({
+      who: HOST_ME,
+      events: [mine({ hosts: [{ id: ME, name: 'Sample Me' }, lin] })],
+      requests: [cohostRequest({ ...over, meetupMemberId: '707' })],
+    });
+    host.answers.set('7', answer);
+    host.thread.push(...comments.map((c) => ({ ...c, requestId: '7' })));
+    const theirs = (await host.get('/path/cohost/request?id=7')).text;
+    const thread = /<details class="earlier">[\s\S]*?(?=<form)/.exec(theirs);
+    const { get } = await setup({
+      seeds: [
+        seed('7', 'Sample Ann', {
+          ...over,
+          comments,
+          answer,
+          hosts: [lin],
+        }),
+      ],
+    });
+    const [fold] = foldsIn((await get(`${PAGE}?show=accepted`)).text);
+    const squashed = (part: string) => part.replace(/\s+/g, ' ').trim();
+    expect(bodiesIn(thread?.[0] ?? '')).toHaveLength(7);
+    expect(squashed(fold)).toContain(squashed(thread?.[0] ?? 'missing'));
+  });
+
+  it('past events: whoever answered is not named, as on the request page', async () => {
+    const { get } = await setup({
+      seeds: [
+        seed('7', 'Sample Ann', {
+          status: 'accepted',
+          event: event('Sample walk', -2),
+          decisionNote: 'Yes',
+          answer: { by: RAJ.id, at: at(-3) },
+        }),
+      ],
+    });
+    const [fold] = foldsIn((await get(`${PAGE}?show=accepted`)).text);
+    expect(fold).toContain('A host');
+    expect(fold).not.toContain('Sample Raj');
+  });
+
+  it('a very long thread says how many comments are only on the request page', async () => {
+    const { get } = await setup({
+      seeds: [
+        seed('7', 'Sample Ann', {
+          comments: [said(9, 'Hi')],
+          olderComments: 8,
+        }),
+      ],
+    });
+    const [fold] = foldsIn((await get()).text);
+    const text = textOf(`<main>${fold}`);
+    expect(text).toContain('Messages (10)');
+    expect(text).toContain('8 older comments are not shown here.');
+  });
+
+  it('are escaped', async () => {
+    const { get } = await setup({
+      seeds: [
+        seed('1', 'Sample Ann', {
+          note: HOSTILE,
+          decisionNote: HOSTILE,
+          comments: [said(1, HOSTILE, { id: '9', name: HOSTILE })],
+        }),
+      ],
+    });
     const { text } = await get();
+    expect(text).not.toContain('<script>alert(1)');
+    expect(text).not.toContain('<img src=x');
+    expect(text.match(/&lt;script&gt;alert\(1\)/g)?.length).toBe(4);
+  });
+
+  it('no message, no fold: the name is the link', async () => {
+    const { get } = await setup({ seeds: [MAI] });
+    const { text } = await get(`${PAGE}?show=closed`);
+    expect(foldsIn(text)).toEqual([]);
+    expect(text).toContain('href="/host/path/cohost/request?id=5"');
+  });
+});
+
+describe('reading only', () => {
+  it('no form, nothing that writes, and nothing kept by a browser', async () => {
+    const { get, store } = await setup();
+    const { text, headers } = await get();
     const main = mainOf(text);
-    expect(main).toContain('href="/host/path/cohost/request?id=3"');
-    expect(textOf(text)).toContain("Messages (3), on the request's page");
     expect(main).not.toContain('<form');
     expect(main).not.toContain('<button');
     expect(main).not.toContain('<textarea');
+    expect(headers['cache-control']).toBe('no-store');
     // The page has no way to reach anything that writes.
     expect(Object.keys(store).sort()).toEqual([
       'details',
@@ -363,6 +527,13 @@ describe('reading only', () => {
       'requests',
       'steps',
     ]);
+  });
+
+  it('says where leadership comments', async () => {
+    const { get } = await setup();
+    expect(textOf((await get()).text)).toContain(
+      "Leadership can read the messages here, and comment on the request's own page.",
+    );
   });
 });
 

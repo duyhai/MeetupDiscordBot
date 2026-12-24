@@ -2,7 +2,7 @@
  * What leadership's Co-hosting page reads, all of it from our own database:
  * nothing here writes, and nothing asks Meetup or Discord. Events come from
  * the event audit, which reads Meetup about once an hour, else from the
- * daily snapshot. What people wrote is only counted, never read.
+ * daily snapshot. What people wrote is read only for the requests asked for.
  */
 import pg from 'pg';
 
@@ -20,9 +20,12 @@ import { EVENTS_NEEDED, FeedbackStep } from '../hostingPath/progress.js';
 import { classifyEventType } from '../hosts/eventTypes.js';
 import { dashboardPool } from './dashboardPool.js';
 import {
+  CohostAnswer,
+  CohostComment,
   CohostRequest,
   CohostStatus,
   PostgresCohostRepository,
+  answerSql,
 } from './postgresCohostRepository.js';
 import {
   PostgresEventAuditRepository,
@@ -34,6 +37,8 @@ import { PostgresPromotedHostRepository } from './postgresPromotedHostRepository
 
 /** The newest requests one page load looks at: years of them, in one read. */
 export const MAX_REQUESTS_READ = 5_000;
+/** The newest comments read per request; a longer thread is whole on the request's page. */
+export const COMMENTS_SHOWN = 30;
 /** The step counts are about people who came to an event this recently. */
 export const STEPS_MONTHS = 12;
 
@@ -47,14 +52,25 @@ export interface CohostOverview {
   more: boolean;
 }
 
-/** What one listed row adds. Counts only, none of the messages. */
+/** What one listed row adds: its conversation, and who can answer. */
 export interface CohostDetails {
-  memberName: string;
-  /** Notes and comments on the request's page. */
-  messages: number;
+  request: Pick<
+    CohostRequest,
+    | 'meetupMemberId'
+    | 'memberName'
+    | 'note'
+    | 'decisionNote'
+    | 'status'
+    | 'createdAt'
+    | 'updatedAt'
+  >;
+  /** The newest COMMENTS_SHOWN, oldest first. */
+  comments: CohostComment[];
+  /** Comments before those. */
+  olderComments: number;
+  answer: CohostAnswer | undefined;
   /** The event's hosts as last read; empty when they are not stored. */
   hosts: { id: string; name: string }[];
-  memberId: string;
 }
 
 export interface StepCounts {
@@ -251,29 +267,71 @@ export class PostgresCohostOverviewRepository {
     }
     const { rows } = await this.pool.query<{
       id: string;
-      member_id: string;
+      meetup_member_id: string;
       member_name: string;
-      messages: number;
+      note: string | null;
+      decision_note: string | null;
+      status: CohostStatus;
+      created_at: Date;
+      updated_at: Date;
+      actor: string | null;
+      at: Date | null;
+      total: number;
+      comments: {
+        id: string;
+        author_id: string;
+        author_name: string;
+        body: string;
+        created_at: string;
+      }[];
       hosts: unknown;
     }>(
-      `SELECT r.id::text AS id, r.meetup_member_id AS member_id, r.member_name,
-              (r.note IS NOT NULL)::int + (r.decision_note IS NOT NULL)::int
-                + (SELECT count(*) FROM cohost_comments c
-                    WHERE c.request_id = r.id)::int AS messages,
+      `SELECT r.id::text AS id, r.meetup_member_id, r.member_name, r.note,
+              r.decision_note, r.status, r.created_at, r.updated_at,
+              a.actor, a.at,
+              (SELECT count(*)::int FROM cohost_comments c
+                WHERE c.request_id = r.id) AS total,
+              COALESCE((
+                SELECT json_agg(json_build_object(
+                         'id', n.id::text, 'author_id', n.author_id,
+                         'author_name', n.author_name, 'body', n.body,
+                         'created_at', n.created_at) ORDER BY n.id)
+                  FROM (SELECT * FROM cohost_comments c
+                         WHERE c.request_id = r.id
+                         ORDER BY c.id DESC LIMIT $2) n), '[]') AS comments,
               s.hosts
          FROM cohost_requests r
+         LEFT JOIN LATERAL (${answerSql('r.id')}) a ON r.decision_note IS NOT NULL
          LEFT JOIN event_audit_state st ON st.meetup_event_id = r.meetup_event_id
          LEFT JOIN event_snapshots s ON s.id = st.latest_snapshot_id
         WHERE r.id = ANY($1::bigint[])`,
-      [ids],
+      [ids, COMMENTS_SHOWN],
     );
     return new Map(
       rows.map((r) => [
         r.id,
         {
-          memberId: r.member_id,
-          memberName: r.member_name,
-          messages: r.messages,
+          request: {
+            meetupMemberId: r.meetup_member_id,
+            memberName: r.member_name,
+            note: r.note,
+            decisionNote: r.decision_note,
+            status: r.status,
+            createdAt: r.created_at,
+            updatedAt: r.updated_at,
+          },
+          comments: r.comments.map((c) => ({
+            id: c.id,
+            authorId: c.author_id,
+            authorName: c.author_name,
+            body: c.body,
+            createdAt: new Date(c.created_at),
+          })),
+          olderComments: r.total - r.comments.length,
+          answer:
+            r.actor === null || r.at === null
+              ? undefined
+              : { by: r.actor, at: r.at },
           hosts: parseHosts(r.hosts),
         },
       ]),

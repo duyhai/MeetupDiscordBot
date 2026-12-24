@@ -4,10 +4,10 @@
  * hosting path. Leadership only, checked live before anything is read.
  * Behind `hosting-path`.
  *
- * Reading only: no form, no write, no Discord message, no Meetup call. The
- * messages of a request are counted here and read on its own page: someone
- * who volunteers is not told, where they write their note, that leadership
- * can read it.
+ * Reading only: no form, no write, no Discord message, no Meetup call.
+ * Leadership comments on the request's own page. The messages are the same
+ * conversation as there. The forms for the volunteer's note and for comments
+ * say that the 1.5 Leadership Team can read them.
  */
 import dayjs from 'dayjs';
 import express, { RequestHandler, Response } from 'express';
@@ -37,8 +37,9 @@ import {
 } from '../../lib/repositories/postgresCohostOverviewRepository.js';
 import { tz } from '../../util/timezone.js';
 import { dashboardLocals } from '../dashboardRouter.js';
-import { requestLink } from '../host/cohostKit.js';
+import { plural, requestLink } from '../host/cohostKit.js';
 import { statusOf } from '../host/cohostRequest.js';
+import { conversation } from '../host/cohostThread.js';
 import { SafeHtml, html, localUrl, memberText, pageLink } from '../html.js';
 import {
   dashboardPage,
@@ -48,6 +49,7 @@ import {
   pacificDateTime,
 } from '../pageKit.js';
 import { pageNav, parsePage } from '../paging.js';
+import { collapsible } from '../ui/index.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
 import { leadershipOf } from './workspaceActions.js';
 
@@ -124,9 +126,9 @@ function askedAgo(then: Date, now: Date): string {
 }
 
 /** "Sample Raj", "Sample Raj or Sample Lin", "A, B or C". */
-function whoAnswers({ hosts, memberId }: CohostDetails): SafeHtml {
+function whoAnswers({ hosts, request }: CohostDetails): SafeHtml {
   const names = hosts
-    .filter((h) => h.id !== memberId && h.name !== '')
+    .filter((h) => h.id !== request.meetupMemberId && h.name !== '')
     .map((h) => memberText(h.name));
   if (names.length === 0) {
     return html`a host of the event`;
@@ -183,6 +185,42 @@ function standing(
   return { badge, text: html`${text}` };
 }
 
+/** The request page's conversation, closed; '' when nobody wrote anything. */
+function messagesFold(
+  row: OverviewRow,
+  details: CohostDetails,
+  now: Date,
+): SafeHtml | '' {
+  const { request, comments, olderComments, answer, hosts } = details;
+  const count =
+    (request.note ? 1 : 0) +
+    (request.decisionNote ? 1 : 0) +
+    comments.length +
+    olderComments;
+  if (count === 0) {
+    return '';
+  }
+  // That page knows the hosts of a coming event only.
+  const event = isComing(row.event, now) ? { hosts } : undefined;
+  return collapsible({
+    summary: html`Messages (${count})<span class="sr-only">
+        with ${memberText(request.memberName)}</span
+      >`,
+    body: html`${
+        olderComments === 0
+          ? ''
+          : html`<p class="muted">
+              ${plural(olderComments, 'older comment is', 'older comments are')}
+              not shown here. Read everything on the request's page.
+            </p>`
+      }
+      ${conversation({ request, event }, comments, answer)}
+      <p>
+        <a href="${requestLink(row.id)}">Comment on the request's page</a>
+      </p>`,
+  });
+}
+
 function requestRow(
   row: OverviewRow,
   details: CohostDetails,
@@ -190,12 +228,13 @@ function requestRow(
 ): SafeHtml {
   const { badge, text } = standing(row, details, now);
   const { event } = row;
-  const { messages } = details;
   const asked = askedAgo(row.createdAt, now);
   return html`<div class="rq">
     <div class="rq-head">
       <h2>
-        <a href="${requestLink(row.id)}">${memberText(details.memberName)}</a>
+        <a href="${requestLink(row.id)}"
+          >${memberText(details.request.memberName)}</a
+        >
       </h2>
       ${badge}
     </div>
@@ -213,15 +252,7 @@ function requestRow(
       }
     </p>
     <p>${text}</p>
-    ${
-      messages === 0
-        ? ''
-        : html`<a class="rq-messages" href="${requestLink(row.id)}"
-            >Messages (${messages}), on the request's page<span class="sr-only">
-              for ${memberText(details.memberName)}</span
-            ></a
-          >`
-    }
+    ${messagesFold(row, details, now)}
   </div>`;
 }
 
@@ -383,7 +414,8 @@ export function registerCohostingRoutes(
           <h1>${TITLE}</h1>
           <p class="muted">
             People asking to co-host, and where each request is. The event's
-            hosts answer; leadership can read and comment.
+            hosts answer. Leadership can read the messages here, and comment on
+            the request's own page.
           </p>
           ${
             stale

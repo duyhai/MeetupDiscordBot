@@ -196,23 +196,40 @@ function cannotVolunteer(facts: VolunteerFacts): string | undefined {
     : undefined;
 }
 
-/** Volunteer; or their request, or why not. */
+/** Their request for this event, unless they may ask again. */
+const standingRequest = (event: HostEvent, viewer: ListViewer) => {
+  const own = viewer.requests.find((r) => r.eventId === event.id);
+  return own?.status === 'withdrawn' || own?.status === 'lapsed'
+    ? undefined
+    : own;
+};
+const blockFor = (event: HostEvent, viewer: ListViewer) =>
+  volunteerBlock(viewer.facts, event, viewer.memberId, true);
+const hasForm = (event: HostEvent, viewer: ListViewer) =>
+  standingRequest(event, viewer) === undefined &&
+  blockFor(event, viewer) === undefined;
+
+/** Said at every note box. Whoever writes a note has to know this first. */
+const NOTE_READERS =
+  "The event's hosts and the 1.5 Leadership Team can read this.";
+
+/**
+ * Volunteer; or their request, or why not. An id is always a literal, so
+ * the line on the first form (`first`) has it, and describes every box.
+ */
 function volunteerAction(
   event: HostEvent,
   viewer: ListViewer,
   refused: RefusedNote | undefined,
+  first: boolean,
 ): SafeHtml | '' {
-  const own = viewer.requests.find((r) => r.eventId === event.id);
-  if (
-    own !== undefined &&
-    own.status !== 'withdrawn' &&
-    own.status !== 'lapsed'
-  ) {
+  const own = standingRequest(event, viewer);
+  if (own !== undefined) {
     return html`<p>
       <a href="${requestLink(own.id)}">See your request</a>
     </p>`;
   }
-  const block = volunteerBlock(viewer.facts, event, viewer.memberId, true);
+  const block = blockFor(event, viewer);
   if (block === 'already-host') {
     return html`<p class="muted">You're a host of this event.</p>`;
   }
@@ -232,10 +249,20 @@ function volunteerAction(
       >Note for the hosts (optional)<span class="sr-only">
         of ${event.title}</span
       >
-      <textarea name="note" rows="2" maxlength="${COHOST_TEXT_MAX}">
+      <textarea
+        name="note"
+        rows="2"
+        maxlength="${COHOST_TEXT_MAX}"
+        aria-describedby="note-readers"
+      >
 ${mine ?? ''}</textarea>
       ${mine === undefined ? '' : TOO_LONG}
     </label>
+    ${
+      first
+        ? html`<p class="muted" id="note-readers">${NOTE_READERS}</p>`
+        : html`<p class="muted">${NOTE_READERS}</p>`
+    }
     <button type="submit">
       Volunteer to co-host<span class="sr-only"> ${event.title}</span>
     </button>
@@ -276,6 +303,7 @@ function listBody(
     }
     <p><a href="${localUrl(PATH_PAGE)}">Back to Become a host</a></p>
   </div>`;
+  const firstForm = open.find(({ event }) => hasForm(event, viewer))?.event.id;
   return html`${intro}
   ${open.map(
     ({ event, left }) =>
@@ -288,7 +316,7 @@ function listBody(
             >${plural(left, 'co-host spot left', 'co-host spots left')}</span
           >
         </p>
-        ${volunteerAction(event, viewer, refused)}
+        ${volunteerAction(event, viewer, refused, event.id === firstForm)}
       </div>`,
   )}`;
 }

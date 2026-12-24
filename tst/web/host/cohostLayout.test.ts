@@ -7,6 +7,7 @@ import {
   MEMBER,
   cohostApp,
   cohostRequest,
+  event,
   hostWith,
   inHours,
   mine,
@@ -169,4 +170,58 @@ it('on Home the co-host setting is right under its event', async () => {
   expect(card('Sample walk')).toContain('/host/events/2/cohosts');
   // Too close to its start to open: no form.
   expect(card('Sample soon')).not.toContain('/host/events/3/cohosts');
+});
+
+describe('who can read the note for the hosts', () => {
+  const READERS =
+    "The event's hosts and the 1.5 Leadership Team can read this.";
+  const open = (...ids: string[]) => ({
+    events: ids.map((id) => event({ id, title: `Sample dinner ${id}` })),
+    openings: ids.map((eventId) => ({ eventId, spots: 1, version: 1 })),
+  });
+  /** The boxes, the lines in sight, and what the boxes' one id points at. */
+  const said = (page: string) => ({
+    described: [...page.matchAll(/<textarea[^>]*name="note"[^>]*>/g)].map(
+      ([tag]) => /aria-describedby="([^"]+)"/.exec(tag)?.[1],
+    ),
+    lines: squash(page).split(READERS).length - 1,
+    target: [...page.matchAll(/id="note-readers"[^>]*>([\s\S]*?)<\/p>/g)].map(
+      (m) => squash(m[1]).trim(),
+    ),
+  });
+
+  it('is in sight at every box, and a screen reader reads it with each', async () => {
+    const { get } = await cohostApp(open('1', '2'));
+    expect(said((await get('/path/cohost')).text)).toEqual({
+      described: ['note-readers', 'note-readers'],
+      lines: 2,
+      target: [READERS],
+    });
+  });
+
+  it('also when the first event on the page has no box', async () => {
+    const { get } = await cohostApp({
+      ...open('1', '2'),
+      requests: [cohostRequest({ meetupMemberId: ME, eventId: '1' })],
+    });
+    expect(said((await get('/path/cohost')).text)).toEqual({
+      described: ['note-readers'],
+      lines: 1,
+      target: [READERS],
+    });
+  });
+
+  it('is still there when a note comes back as too long', async () => {
+    const { post } = await cohostApp(open('1'));
+    const back = await post('/path/cohost/volunteer', {
+      event: '1',
+      note: 'x'.repeat(1001),
+    });
+    expect(back.text).toContain('Please use up to 1000 characters.');
+    expect(said(back.text)).toEqual({
+      described: ['note-readers'],
+      lines: 1,
+      target: [READERS],
+    });
+  });
 });

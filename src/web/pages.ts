@@ -807,7 +807,7 @@ label.fb-pick small{color:var(--muted);font-size:var(--t-sm)}
 .rq{padding:var(--s3) 0;border-top:1px solid var(--line)}.rq h2{margin:0;font-size:inherit;overflow-wrap:anywhere}
 .rq p{margin:var(--s1) 0;overflow-wrap:anywhere}
 .rq-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:var(--s1) var(--s3)}
-.rq-messages{display:inline-flex;align-items:center;min-height:var(--tap)}
+.rq .ui-collapsible{margin:var(--s2) 0 0}
 .step-counts{list-style:none;margin:var(--s3) 0;padding:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:var(--s2)}
 .step-counts li{background:var(--raised);border-radius:var(--radius-ctl);padding:var(--s2) var(--s3)}
 .step-counts b{display:block;font-size:var(--t-xl);line-height:1.2}.step-counts strong{display:block;font-size:var(--t-sm)}

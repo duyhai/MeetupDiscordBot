@@ -14,8 +14,14 @@ import {
   peopleAtSteps,
 } from '../../src/lib/hostingPath/cohostOverview.js';
 import { ensureDashboardSchema } from '../../src/lib/repositories/dashboardPool.js';
-import { PostgresCohostOverviewRepository } from '../../src/lib/repositories/postgresCohostOverviewRepository.js';
-import { ensureCohostSchema } from '../../src/lib/repositories/postgresCohostRepository.js';
+import {
+  COMMENTS_SHOWN,
+  PostgresCohostOverviewRepository,
+} from '../../src/lib/repositories/postgresCohostOverviewRepository.js';
+import {
+  PostgresCohostRepository,
+  ensureCohostSchema,
+} from '../../src/lib/repositories/postgresCohostRepository.js';
 import { ensureEventAuditSchema } from '../../src/lib/repositories/postgresEventAuditRepository.js';
 import { ensureEventRequestSchema } from '../../src/lib/repositories/postgresEventRequestRepository.js';
 import { ensureFeedbackSchema } from '../../src/lib/repositories/postgresFeedbackRepository.js';
@@ -34,6 +40,7 @@ const RAJ = { id: '5252', name: 'Sample Raj' };
     let schema: { drop(): Promise<void> };
     let pool: pg.Pool;
     let repo: PostgresCohostOverviewRepository;
+    let cohosts: PostgresCohostRepository;
 
     beforeAll(async () => {
       schema = await useIsolatedSchema('cohost_overview');
@@ -49,6 +56,7 @@ const RAJ = { id: '5252', name: 'Sample Raj' };
       await ensureHostingPathSchema(pool);
       await ensurePromotedHostSchema(pool);
       repo = new PostgresCohostOverviewRepository(pool);
+      cohosts = new PostgresCohostRepository(pool);
     });
 
     beforeEach(async () => {
@@ -201,25 +209,79 @@ const RAJ = { id: '5252', name: 'Sample Raj' };
       expect((await repo.requests(2)).more).toBe(false);
     });
 
-    it('counts messages without handing out a word of them', async () => {
+    it('reads the threads of the requests asked for, and of no other, in one query', async () => {
       await audited('1', 5);
-      const id = await asked('1', '701', { note: 'Sample private words' });
+      const id = await asked('1', '701', { note: 'Sample note' });
+      const quiet = await asked('1', '702');
+      const other = await asked('1', '703', { note: 'Sample other words' });
       await pool.query(
         `INSERT INTO cohost_comments (request_id, author_id, author_name, body)
-         VALUES ($1, '5252', 'Sample Raj', 'Sample private reply')`,
-        [id],
+         VALUES ($1, '5252', 'Sample Raj', 'First'), ($1, '701', 'Sample 701', 'Second'),
+                ($2, '5252', 'Sample Raj', 'Sample other words')`,
+        [id, other],
       );
-      const read = [
-        await repo.requests(),
-        [...(await repo.details([id])).entries()],
-      ];
-      expect((await repo.details([id])).get(id)).toEqual({
-        memberId: '701',
-        memberName: 'Sample 701',
-        messages: 2,
+      const queries = vi.spyOn(pool, 'query');
+      const details = await repo.details([id, quiet]);
+      expect(queries).toHaveBeenCalledTimes(1);
+      queries.mockRestore();
+      expect(details.get(id)).toMatchObject({
+        request: {
+          meetupMemberId: '701',
+          memberName: 'Sample 701',
+          note: 'Sample note',
+          status: 'pending',
+          decisionNote: null,
+        },
+        comments: [
+          { authorId: '5252', authorName: 'Sample Raj', body: 'First' },
+          { authorId: '701', authorName: 'Sample 701', body: 'Second' },
+        ],
+        olderComments: 0,
+        answer: undefined,
         hosts: [RAJ],
       });
-      expect(JSON.stringify(read)).not.toContain('private');
+      expect(details.get(id)?.comments).toEqual(await cohosts.comments(id));
+      expect(details.get(quiet)?.comments).toEqual([]);
+      expect(JSON.stringify([...details])).not.toContain('other words');
+      // The list of every request carries no text at all.
+      expect(JSON.stringify(await repo.requests())).not.toMatch(
+        /Sample note|First|other words/,
+      );
+    });
+
+    it('knows who answered and when, as the request page does', async () => {
+      const id = await asked('1', '701', { status: 'accepted' });
+      await pool.query(
+        `UPDATE cohost_requests SET decision_note = 'Yes', decided_by = '5353' WHERE id = $1`,
+        [id],
+      );
+      await pool.query(
+        `INSERT INTO cohost_request_events (request_id, status, actor, version, at)
+         VALUES ($1, 'pending', '701', 1, now() - interval '3 hours'),
+                ($1, 'accepting', '5252', 2, now() - interval '2 hours'),
+                ($1, 'accepting', '5353', 3, now() - interval '1 hour')`,
+        [id],
+      );
+      const answer = (await repo.details([id])).get(id)?.answer;
+      expect(answer?.by).toBe('5252');
+      expect(answer).toEqual(await cohosts.answer(id));
+    });
+
+    it('a very long thread: the newest comments, and how many are left out', async () => {
+      const id = await asked('1', '701');
+      await pool.query(
+        `INSERT INTO cohost_comments (request_id, author_id, author_name, body)
+         SELECT $1, '5252', 'Sample Raj', 'Message ' || n
+           FROM generate_series(1, ${COMMENTS_SHOWN + 5}) n`,
+        [id],
+      );
+      const found = (await repo.details([id])).get(id);
+      expect(found?.olderComments).toBe(5);
+      expect(found?.comments).toHaveLength(COMMENTS_SHOWN);
+      expect(found?.comments[0].body).toBe('Message 6');
+      expect(found?.comments.at(-1)?.body).toBe(
+        `Message ${COMMENTS_SHOWN + 5}`,
+      );
     });
 
     it('counts the coming events that are open to a co-host', async () => {
