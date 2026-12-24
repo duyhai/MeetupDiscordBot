@@ -2,10 +2,7 @@ import { Logger } from 'tslog';
 
 import { withDeadline } from '../../util/deadline.js';
 import type { LogEntry } from '../helpers/discordLogger.js';
-import {
-  isDiscordAccount,
-  looksLikeDiscordId,
-} from '../helpers/discordIdShape.js';
+import { discordIdIn, looksLikeDiscordId } from '../helpers/discordIdShape.js';
 import { sanitizeDisplayText } from '../helpers/identity/names.js';
 import { memberIdInProfileLink } from '../helpers/meetupProfileLink.js';
 import type { PostgresBanRepository } from '../repositories/postgresBanRepository.js';
@@ -106,12 +103,16 @@ function isSnowflake(text: string, now: Date): boolean {
   );
 }
 
+/** A Discord id, mention or profile link, or a link to a Meetup profile. */
+const isAccount = (text: string): boolean =>
+  (discordIdIn(text) ?? memberIdInProfileLink(text)) !== undefined;
+
 /**
  * What was typed, as it is stored, or the code to answer. A Meetup id may
- * come as the profile link. A name is composed, put on one line and loses
+ * come as the profile link, a Discord id as a mention or a profile link. A name
+ * is composed, put on one line and loses
  * control, bidi and invisible characters; one that draws nothing is refused,
- * and so is an account: a Discord id, mention or profile link, or a link to a
- * Meetup profile.
+ * and so is an account, or a few of them.
  */
 export function parseIdentityValue(
   kind: BanIdentityKind,
@@ -126,14 +127,15 @@ export function parseIdentityValue(
     }
     return {
       ok: false,
-      code: isDiscordAccount(text)
+      code: discordIdIn(text)
         ? 'identity-looks-like-discord'
         : 'identity-bad-meetup-id',
     };
   }
   if (kind === 'discord') {
-    return isSnowflake(text, now)
-      ? { ok: true, value: text }
+    const id = discordIdIn(text) ?? text;
+    return isSnowflake(id, now)
+      ? { ok: true, value: id }
       : { ok: false, code: 'identity-bad-discord-id' };
   }
   const name = sanitizeDisplayText(
@@ -143,7 +145,7 @@ export function parseIdentityValue(
     return { ok: false, code: 'identity-bad-name' };
   }
   // Stored as a name it would match nobody and skip the account checks.
-  if (isDiscordAccount(name) || memberIdInProfileLink(name)) {
+  if (isAccount(name) || name.split(' ').every(isAccount)) {
     return { ok: false, code: 'identity-name-is-account' };
   }
   return [...name].length > BAN_NAME_MAX

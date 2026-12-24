@@ -130,7 +130,7 @@ export const BAN_RESULT_MESSAGES = {
   'member-id-looks-like-discord':
     'That looks like a Discord id: Meetup ids are shorter. Use the number in the link to their Meetup profile. Nothing was recorded.',
   'bad-member-id':
-    'The member id must be the Meetup member number, digits only. Nothing was recorded.',
+    'The member id must be the Meetup member number: digits only, not starting with 0, at most 16 digits. Nothing was recorded.',
   'bad-date':
     'The ban date must be blank or a real date from 2013-03-01 through today.',
   'name-too-long': 'The name is too long (up to 500 characters).',

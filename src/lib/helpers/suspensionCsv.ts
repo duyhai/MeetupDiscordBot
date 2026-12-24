@@ -40,6 +40,8 @@ export function parseUtcDateStrict(dateStr: string): Date | undefined {
 }
 
 const WHOLE_NUMBER = /^\d+$/;
+/** As the dashboard forms: 1-20 digits, no leading zero (0123 is not member 123). */
+const MEMBER_ID = /^[1-9][0-9]{0,19}$/;
 
 /** A parsed row, with the line it starts on so errors and skips can cite it. */
 export type ParsedSuspensionRow = SuspensionInsert & { rowNumber: number };
@@ -116,9 +118,10 @@ export function parseSuspensionCsv(rawText: string): ParsedSuspensionRow[] {
       .join(',')
       .trim();
 
-    if (!WHOLE_NUMBER.test(memberId)) {
+    if (!MEMBER_ID.test(memberId)) {
       throw new Error(
-        `Row ${rowNumber}: member_id must be a numeric Meetup member ID, got "${memberId}"`,
+        `Row ${rowNumber}: member_id must be the Meetup member number: ` +
+          `digits only, not starting with 0, at most 16 digits, got "${memberId}"`,
       );
     }
     if (looksLikeDiscordId(memberId)) {

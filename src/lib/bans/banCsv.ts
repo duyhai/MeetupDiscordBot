@@ -35,7 +35,8 @@ export const BAN_CSV_ERROR_TEXT: Readonly<Record<BanCsvErrorCode, string>> = {
   header: `The first line must be exactly: ${BAN_CSV_HEADER}`,
   'no-rows': 'The CSV has a header but no bans.',
   'too-many-rows': `One import takes at most ${BAN_IMPORT_MAX_ROWS} bans. Split the file.`,
-  'member-id': 'member_id must be the Meetup member number, digits only.',
+  'member-id':
+    'member_id must be the Meetup member number: digits only, not starting with 0, at most 16 digits.',
   'member-id-looks-like-discord':
     'member_id looks like a Discord id: Meetup ids are shorter. Use the number in the link to their Meetup profile.',
   'name-too-long': `member_name must be at most ${BAN_NAME_MAX} characters.`,

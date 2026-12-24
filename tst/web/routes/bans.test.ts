@@ -297,6 +297,24 @@ describe('Banned tab', () => {
     expect(suspensions.countByState).not.toHaveBeenCalled();
   });
 
+  it('a failing bans read still says what was just saved', async () => {
+    const { get } = await setup(undefined, undefined, {
+      bans: () => Promise.reject(new Error('down')),
+    });
+    for (const code of ['recorded', 'recorded-others-unknown'] as const) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const { status, text } = await get(`${TAB}?result=${code}`);
+      expect(status).toBe(503);
+      expect(text).toContain(
+        `<p class="note info">${BAN_RESULT_MESSAGES[code]}</p>`,
+      );
+      expect(text).toContain('Bans cannot be loaded right now.');
+    }
+    const { text } = await get(`${TAB}?result=nope`);
+    expect(text).toContain('Bans cannot be loaded right now.');
+    expect(text).not.toContain('class="note');
+  });
+
   it('a failing bans read is the 503 page', async () => {
     const { get } = await setup(undefined, undefined, {
       bans: () => Promise.reject(new Error('down')),
@@ -701,6 +719,9 @@ describe('ban forms on the Banned tab', () => {
       expect.objectContaining({ memberId: '١٢٣<b>' }),
     );
     refusedIn(res, 'bad-member-id', 'add');
+    expect(res.text).toContain(
+      'digits only, not starting with 0, at most 16 digits',
+    );
     expect(res.text).toContain('value="١٢٣&lt;b&gt;"');
     expect(res.text).not.toContain('١٢٣<b>');
   });
@@ -750,7 +771,7 @@ describe('ban forms on the Banned tab', () => {
       'One import takes at most 200 bans. Split the file.',
     );
     expect(text).toContain(
-      'Row 2: member_id must be the Meetup member number, digits only.',
+      'Row 2: member_id must be the Meetup member number: digits only, not starting with 0, at most 16 digits.',
     );
     expect(text).toContain('Row 10:');
     expect(text).not.toContain('Row 11:');

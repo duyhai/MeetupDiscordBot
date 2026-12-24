@@ -872,6 +872,16 @@ describe('Add suspension', () => {
     expect(res.text).not.toContain('"><b>x');
   });
 
+  it('review: a wrong member id says what a member id looks like', async () => {
+    const review = vi.fn(async () => ({ code: 'bad-member-id' as const }));
+    const { post } = await addSetup(true, { review });
+    const res = await post(ADD, { ...FORM, memberId: '0123' });
+    expect(res.status).toBe(422);
+    expect(words(res.text)).toContain(
+      'digits only, not starting with 0, at most 16 digits',
+    );
+  });
+
   it('review: a Discord id in the member field says so and keeps the form', async () => {
     const review = vi.fn(async () => ({
       code: 'member-id-looks-like-discord' as const,

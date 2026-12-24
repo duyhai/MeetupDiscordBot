@@ -114,6 +114,7 @@ describe('parseIdentityValue', () => {
       'https://www.meetup.com/members/',
       'https://www.meetup.com/members/1044x/',
       `https://www.meetup.com/members/${DISCORD}/`,
+      '<https://www.meetup.com/members/81/> <https://www.meetup.com/members/82/>',
       '1044\u0000',
     ]) {
       expect(parse('meetup', raw), raw).toEqual({
@@ -178,7 +179,10 @@ describe('parseIdentityValue', () => {
       '99999999999999999999',
       // Inside 64 bits, but made after today.
       '18446744073709551615',
-      `<@${DISCORD}>`,
+      '<@123>',
+      `<@${DISCORD}> <@${DISCORD}>`,
+      `https://example.com/users/${DISCORD}`,
+      '<@18446744073709551615>',
       '3333333333333333.3',
       '٣٣٣٣٣٣٣٣٣٣٣٣٣٣٣٣٣٣',
     ]) {
@@ -186,6 +190,20 @@ describe('parseIdentityValue', () => {
         ok: false,
         code: 'identity-bad-discord-id',
       });
+    }
+  });
+
+  it('reads the Discord id from a mention or a profile link', () => {
+    for (const raw of [
+      `<@${DISCORD}>`,
+      ` <@!${DISCORD}> `,
+      `@${DISCORD}`,
+      `https://discord.com/users/${DISCORD}`,
+      `<https://discord.com/users/${DISCORD}>`,
+      `https://discordapp.com/users/${DISCORD}/`,
+      `discord://-/users/${DISCORD}`,
+    ]) {
+      expect(parse('discord', raw), raw).toEqual({ ok: true, value: DISCORD });
     }
   });
 
@@ -218,6 +236,13 @@ describe('parseIdentityValue', () => {
       `discord.com/users/${DISCORD}/`,
       `<https://discord.com/users/${DISCORD}>`,
       `https://www.discord.com/users/${DISCORD}?x=1`,
+      `https://discordapp.com/users/${DISCORD}`,
+      `https://ptb.discord.com/users/${DISCORD}`,
+      `canary.discord.com/users/${DISCORD}`,
+      `discord://-/users/${DISCORD}`,
+      `discord://discord.com/users/${DISCORD}`,
+      '<https://www.meetup.com/members/81/> <https://www.meetup.com/members/82/>',
+      `<@${DISCORD}> <@${DISCORD}>`,
     ]) {
       expect(parse('name', raw), raw).toEqual({
         ok: false,
@@ -245,6 +270,8 @@ describe('parseIdentityValue', () => {
       `<@${DISCORD}> Sample`,
       `@${DISCORD} Sample`,
       `notdiscord.com/users/${DISCORD}`,
+      `ptbxdiscord.com/users/${DISCORD}`,
+      `discord.com.example.com/users/${DISCORD}`,
       'discord.com/users/sample',
       'xm.meetup.com/members/9500',
     ]) {

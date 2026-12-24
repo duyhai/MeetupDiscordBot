@@ -217,7 +217,7 @@ describe('parseBanCsv', () => {
       'The first line must be exactly: member_id,member_name,banned_on,notes',
     );
     expect(BAN_CSV_ERROR_TEXT['member-id']).toBe(
-      'member_id must be the Meetup member number, digits only.',
+      'member_id must be the Meetup member number: digits only, not starting with 0, at most 16 digits.',
     );
   });
 });

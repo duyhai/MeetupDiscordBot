@@ -539,7 +539,8 @@ export const ADD_SUSPENSION_MESSAGES = {
   'member-id-looks-like-discord':
     'That looks like a Discord id: Meetup ids are shorter. Use the number in the link to their Meetup profile. Nothing was recorded.',
   'bad-member-id':
-    'The member id must be the Meetup member number (digits only, the number in their Meetup profile link). Nothing was recorded.',
+    'The member id must be the number in their Meetup profile link: ' +
+    'digits only, not starting with 0, at most 16 digits. Nothing was recorded.',
   'bad-duration': `The length must be a whole number of days from 1 to ${SUSPENSION_DAYS_MAX}. Nothing was recorded.`,
   'bad-date': `The date must be a real date from ${FIRST_SUSPENSION_DAY} through today. Nothing was recorded.`,
   'notes-required':

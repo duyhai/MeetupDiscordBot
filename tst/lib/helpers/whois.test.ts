@@ -106,6 +106,17 @@ describe('parseMeetupMemberId', () => {
     ).toBeUndefined();
   });
 
+  it.each([
+    'https://mxmeetup.com/members/123/',
+    'https://wwwxmeetup.com/members/123/',
+    'https://m.meetup.com.evil.example/members/123/',
+    '<https://www.meetup.com/members/123/',
+    'https://www.meetup.com/members/123>',
+    '<https://www.meetup.com/members/81/> <https://www.meetup.com/members/82/>',
+  ])('rejects a lookalike, half a bracket pair and two links: %s', (link) => {
+    expect(parseMeetupMemberId(link)).toBeUndefined();
+  });
+
   it('rejects meetup.com embedded in a hostile URL path', () => {
     expect(
       parseMeetupMemberId('https://evil.com/meetup.com/members/123456/'),
