@@ -5,10 +5,12 @@ import {
   EventDropOuts,
   GoingMember,
   GoingRead,
+  WATCH_AFTER_START_MS,
   WATCH_BEFORE_START_MS,
   WatchState,
   compareGoing,
   lateDropOuts,
+  startsOver,
 } from '../eventAudit/dropOuts.js';
 import { CANCELLED_STATUSES } from '../eventAudit/types.js';
 import {
@@ -33,10 +35,13 @@ const EVENT_ID = /^[0-9]{1,20}$/;
  *
  * - event_rsvp_watch: one row per watched event; deleting it deletes the
  *   rest. `last_read_at` is the end of the last good read, longest_gap_s
- *   the longest time between two of them (rounded up).
+ *   the longest time between two of them (rounded up), and `settled` is
+ *   true once a second read did not contradict the first.
  * - event_rsvp_going: the going list at that read. Deleted at the read
- *   after the start.
+ *   that ends the watch.
  * - event_drop_outs: who left it, between last_going_at and gone_by.
+ *   `confirmed` once a second run did not have them either; until then
+ *   nobody is told about them.
  */
 export const DROP_OUT_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS event_rsvp_watch (
@@ -67,6 +72,27 @@ CREATE TABLE IF NOT EXISTS event_drop_outs (
   PRIMARY KEY (event_id, member_id),
   CHECK (last_going_at <= gone_by)
 );
+-- Columns added after the first version of these tables. Guarded by a
+-- catalog read, as in the event audit's own: ALTER TABLE takes an ACCESS
+-- EXCLUSIVE lock even when there is nothing to add.
+DO $cols$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+     WHERE table_schema = current_schema()
+       AND table_name = 'event_drop_outs' AND column_name = 'confirmed'
+  ) THEN
+    ALTER TABLE event_drop_outs ADD COLUMN confirmed BOOLEAN NOT NULL DEFAULT false;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+     WHERE table_schema = current_schema()
+       AND table_name = 'event_rsvp_watch' AND column_name = 'settled'
+  ) THEN
+    ALTER TABLE event_rsvp_watch ADD COLUMN settled BOOLEAN NOT NULL DEFAULT false;
+  END IF;
+END
+$cols$;
 `;
 
 export async function ensureDropOutSchema(
@@ -94,6 +120,7 @@ interface WatchRow {
   last_read_at: Date;
   finished: boolean;
   longest_gap_s: number;
+  settled: boolean;
 }
 
 interface GoingRow {
@@ -139,6 +166,24 @@ const CALLED_OFF_SQL = `(EXISTS (
        AND c.detected_at > w.first_read_at
   ))`;
 
+/** True for a watch `w` of an event that no saved audit run since its start had. */
+const UNLISTED_SQL = `(EXISTS (
+    SELECT 1 FROM event_audit_state st JOIN event_snapshots s ON s.id = st.latest_snapshot_id
+     WHERE st.meetup_event_id = w.event_id AND s.taken_at < w.start_at
+  ) AND EXISTS (
+    SELECT 1 FROM event_audit_runs r
+     WHERE r.outcome = 'saved' AND r.started_at >= w.start_at))`;
+
+/**
+ * True for a watch `w` of an event that may not have taken place: no run
+ * since its start had it, or before the start the audit could not confirm
+ * it, and its list was not read since the start. It may have been cancelled
+ * or deleted in its last hour, which the audit does not ask about.
+ */
+const IN_DOUBT_SQL = `(w.last_read_at < w.start_at AND (${UNLISTED_SQL} OR EXISTS (
+    SELECT 1 FROM event_audit_state st
+     WHERE st.meetup_event_id = w.event_id AND st.unconfirmed_runs > 0)))`;
+
 /**
  * Who left which going list late (src/lib/eventAudit/dropOuts.ts). Reads the
  * event audit's own tables for moves, hosts, cancellations and deletions.
@@ -171,14 +216,17 @@ export class PostgresDropOutRepository {
    * not, inside the 2-day window or possibly so. Read `state` first, and
    * LateDropOut on what an entry does not say. Pass the start time and the
    * going list the page has just read, which are fresher than what is
-   * stored. A cancelled or deleted event is `not-watched`.
+   * stored. Hosts are left out. An event that is cancelled or deleted, or
+   * may be for all the bot knows, is `not-watched`.
    */
   async dropOutsOf(
     eventId: string,
-    options: { startsAt: Date; goingNow?: ReadonlySet<string> },
+    options: { startsAt: Date; goingNow: ReadonlySet<string> },
   ): Promise<EventDropOuts> {
     const watch = await this.pool.query<WatchRow>(
-      `SELECT * FROM event_rsvp_watch w WHERE event_id = $1 AND NOT ${CALLED_OFF_SQL}`,
+      `SELECT * FROM event_rsvp_watch w
+        WHERE event_id = $1 AND NOT ${CALLED_OFF_SQL}
+          AND NOT ${IN_DOUBT_SQL}`,
       [eventId],
     );
     const row = watch.rows[0];
@@ -186,7 +234,7 @@ export class PostgresDropOutRepository {
       return lateDropOuts({ watch: null, dropOuts: [] }, options);
     }
     const dropOuts = await this.pool.query<DropOutRow>(
-      'SELECT * FROM event_drop_outs WHERE event_id = $1',
+      'SELECT * FROM event_drop_outs WHERE event_id = $1 AND confirmed',
       [eventId],
     );
     return lateDropOuts(
@@ -206,7 +254,10 @@ export class PostgresDropOutRepository {
   async watched(eventIds: readonly string[]): Promise<Map<string, WatchState>> {
     const { rows } = await this.pool.query<WatchRow & { going: string[] }>(
       `SELECT w.*, ARRAY(SELECT member_id FROM event_rsvp_going g
-                          WHERE g.event_id = w.event_id) AS going
+                          WHERE g.event_id = w.event_id
+                         UNION
+                         SELECT member_id FROM event_drop_outs d
+                          WHERE d.event_id = w.event_id AND NOT d.confirmed) AS going
          FROM event_rsvp_watch w WHERE event_id = ANY($1::text[])`,
       [[...eventIds]],
     );
@@ -222,10 +273,23 @@ export class PostgresDropOutRepository {
     );
   }
 
+  /** Events whose watch has not ended, begun in the last hours, that no run since had (UNLISTED_SQL). */
+  async unseen(now: Date): Promise<string[]> {
+    const { rows } = await this.pool.query<{ event_id: string }>(
+      `SELECT event_id FROM event_rsvp_watch w
+        WHERE start_at > $1 AND NOT finished AND ${UNLISTED_SQL} ORDER BY start_at, event_id`,
+      [new Date(now.getTime() - WATCH_AFTER_START_MS)],
+    );
+    return rows.map((r) => r.event_id);
+  }
+
   /**
    * One good read, in one transaction: compared with the going
    * list before it, which it replaces. Someone back on the list is no
-   * longer a drop-out. Undefined, and nothing changed, when the read is not
+   * longer a drop-out. Returns how many are named by it: missing from this
+   * read and from the one before. The watch starts again at this read when it
+   * contradicts the first one (startsOver), or when the event was moved
+   * after its final read: whoever left in between was not seen. Undefined, and nothing changed, when the read is not
    * believed (compareGoing) or is not newer than the stored one.
    */
   async save(read: GoingRead): Promise<{ dropOuts: number } | undefined> {
@@ -256,10 +320,23 @@ export class PostgresDropOutRepository {
         ) {
           return undefined;
         }
-        const previous = await client.query<GoingRow>(
+        const going = await client.query<GoingRow>(
           'SELECT member_id, joined_after, last_going_at FROM event_rsvp_going WHERE event_id = $1',
           [eventId],
         );
+        const missing = await client.query<GoingRow>(
+          `SELECT member_id, joined_after, last_going_at FROM event_drop_outs
+            WHERE event_id = $1 AND NOT confirmed`,
+          [eventId],
+        );
+        const fresh =
+          first ||
+          known.finished ||
+          (!known.settled &&
+            startsOver(
+              going.rows.map((r) => r.member_id),
+              read,
+            ));
         // What the audit's snapshots (180 days of them) say: the last time
         // the start or the venue was not what it was the run before, and
         // who hosted. An hour's slack, as the run's snapshot is taken just
@@ -283,17 +360,27 @@ export class PostgresDropOutRepository {
           [eventId, read.to, known?.first_read_at ?? read.from],
         );
         const change = compareGoing({
-          previous: previous.rows.map(toGoing),
-          lastReadAt: first ? null : known.last_read_at,
-          knownStartAt: first ? null : known.start_at,
+          previous: fresh ? [] : going.rows.map(toGoing),
+          pending: fresh ? [] : missing.rows.map(toGoing),
+          lastReadAt: fresh ? null : known.last_read_at,
+          knownStartAt: fresh ? null : known.start_at,
           changedAt: seen.rows[0].changed_at,
           hosts: new Set(seen.rows[0].hosts),
           read,
         });
         if (change === undefined) {
+          if (first) {
+            await client.query(
+              'DELETE FROM event_rsvp_watch WHERE event_id = $1',
+              [eventId],
+            );
+          }
           return undefined;
         }
-        const finished = read.from.getTime() >= read.startAt.getTime();
+        // Someone still to confirm keeps the watch open for the next run.
+        const finished =
+          read.from.getTime() >= read.startAt.getTime() &&
+          change.missing.length === 0;
         await client.query('DELETE FROM event_rsvp_going WHERE event_id = $1', [
           eventId,
         ]);
@@ -310,10 +397,17 @@ export class PostgresDropOutRepository {
           );
         }
         await client.query(
-          'DELETE FROM event_drop_outs WHERE event_id = $1 AND member_id = ANY($2::text[])',
-          [eventId, [...read.going]],
+          `DELETE FROM event_drop_outs
+            WHERE event_id = $1
+              AND (member_id = ANY($2::text[])
+                   OR (NOT confirmed AND member_id <> ALL($3::text[])))`,
+          [eventId, [...read.going], change.confirmed],
         );
-        for (const d of change.dropOuts) {
+        await client.query(
+          'UPDATE event_drop_outs SET confirmed = true WHERE event_id = $1 AND NOT confirmed',
+          [eventId],
+        );
+        for (const d of change.missing) {
           // eslint-disable-next-line no-await-in-loop -- one transaction, a handful of rows
           await client.query(
             `INSERT INTO event_drop_outs
@@ -323,7 +417,8 @@ export class PostgresDropOutRepository {
              ON CONFLICT (event_id, member_id) DO UPDATE
                SET joined_after = EXCLUDED.joined_after, last_going_at = EXCLUDED.last_going_at,
                    gone_by = EXCLUDED.gone_by, start_at = EXCLUDED.start_at,
-                   moved_at = EXCLUDED.moved_at, is_host = EXCLUDED.is_host`,
+                   moved_at = EXCLUDED.moved_at, is_host = EXCLUDED.is_host,
+                   confirmed = false`,
             [
               eventId,
               d.memberId,
@@ -339,21 +434,26 @@ export class PostgresDropOutRepository {
         await client.query(
           `UPDATE event_rsvp_watch
               SET start_at = $2, last_read_at = $3, finished = $4,
-                  longest_gap_s = greatest(longest_gap_s, $5)
+                  first_read_at = $5, longest_gap_s = $6, settled = $7
             WHERE event_id = $1`,
           [
             eventId,
             read.startAt,
             read.to,
             finished,
-            first
+            fresh ? read.from : known.first_read_at,
+            fresh
               ? 0
-              : Math.ceil(
-                  (read.from.getTime() - known.last_read_at.getTime()) / 1000,
+              : Math.max(
+                  known.longest_gap_s,
+                  Math.ceil(
+                    (read.from.getTime() - known.last_read_at.getTime()) / 1000,
+                  ),
                 ),
+            !fresh,
           ],
         );
-        return { dropOuts: change.dropOuts.length };
+        return { dropOuts: change.confirmed.length };
       },
     );
   }
@@ -381,7 +481,10 @@ export class PostgresDropOutRepository {
     return gone.rowCount ?? 0;
   }
 
-  /** Retention, by the event's start. */
+  /**
+   * Retention, by the event's start. A day after it, whoever is still to be
+   * confirmed goes, and so does an event nobody ever saw take place.
+   */
   async prune(now: Date): Promise<void> {
     const ago = (days: number) => new Date(now.getTime() - days * DAY_MS);
     await this.pool.query('DELETE FROM event_rsvp_watch WHERE start_at < $1', [
@@ -390,6 +493,15 @@ export class PostgresDropOutRepository {
     await this.pool.query(
       `DELETE FROM event_rsvp_going g USING event_rsvp_watch w
         WHERE w.event_id = g.event_id AND w.start_at < $1`,
+      [ago(GOING_LIST_RETENTION_DAYS)],
+    );
+    await this.pool.query(
+      `DELETE FROM event_drop_outs d USING event_rsvp_watch w
+        WHERE w.event_id = d.event_id AND NOT d.confirmed AND w.start_at < $1`,
+      [ago(GOING_LIST_RETENTION_DAYS)],
+    );
+    await this.pool.query(
+      `DELETE FROM event_rsvp_watch w WHERE start_at < $1 AND ${IN_DOUBT_SQL}`,
       [ago(GOING_LIST_RETENTION_DAYS)],
     );
   }

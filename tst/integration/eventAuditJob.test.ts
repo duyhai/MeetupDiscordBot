@@ -154,8 +154,12 @@ const obs = (overrides: Partial<EventObservation> = {}): EventObservation => ({
         dropOuts: { enabled: async () => true, store: async () => dropOuts },
       };
       const seen = async () =>
-        (await dropOuts.dropOutsOf(event.eventId, { startsAt: start }))
-          .dropOuts;
+        (
+          await dropOuts.dropOutsOf(event.eventId, {
+            startsAt: start,
+            goingNow: new Set(),
+          })
+        ).dropOuts;
       const first = h.deps.now();
       await runEventAuditTick(deps);
       h.advance(15);
@@ -166,14 +170,17 @@ const obs = (overrides: Partial<EventObservation> = {}): EventObservation => ({
       listed[0] = { ...event, title: 'Board games, renamed' };
       h.advance(45);
       await runEventAuditTick(deps);
+      const goneBy = h.deps.now();
+      expect(await seen()).toEqual([]);
+      h.advance(60);
+      await runEventAuditTick(deps);
       expect(await seen()).toEqual([
         {
           memberId: '1002',
           lastGoingAt: first,
-          goneBy: h.deps.now(),
+          goneBy,
           timing: 'inside',
           movedAt: null,
-          isHost: false,
           joinedAfter: null,
         },
       ]);
@@ -181,9 +188,68 @@ const obs = (overrides: Partial<EventObservation> = {}): EventObservation => ({
       listed[0] = { ...event, status: 'CANCELLED' };
       h.advance(60);
       await runEventAuditTick(deps);
-      expect(listRsvps).toHaveBeenCalledTimes(3);
+      expect(listRsvps).toHaveBeenCalledTimes(5);
       expect(await seen()).toEqual([]);
     });
+
+    it.each([
+      ['cancelled', obs({ status: 'CANCELLED' })],
+      ['deleted', null],
+      ['unanswered', new Error('502')],
+    ])(
+      'drop-outs: an event %s in its last hour says nothing about anyone',
+      async (_what, answer) => {
+        const start = new Date('2026-11-11T00:30:00Z');
+        const event = obs({ startAt: start, rsvpYes: 1 });
+        const listed = [event];
+        const h = harness(listed);
+        let people = ['1001', '1002'];
+        const listRsvps = async () => ({
+          status: 'ACTIVE',
+          startAt: start,
+          going: new Set(people),
+          waiting: new Set<string>(),
+          complete: true,
+        });
+        const getEvent = vi.fn(async () => {
+          if (answer instanceof Error) {
+            throw answer;
+          }
+          return answer;
+        });
+        const dropOuts = new PostgresDropOutRepository(pool);
+        const deps: EventAuditDeps = {
+          ...h.deps,
+          readMeetup: (fn) =>
+            fn({ listEvents: h.listEvents, getEvent, listRsvps }),
+          dropOuts: { enabled: async () => true, store: async () => dropOuts },
+        };
+        const said = () =>
+          dropOuts.dropOutsOf(event.eventId, {
+            startsAt: start,
+            goingNow: new Set(),
+          });
+        await runEventAuditTick(deps);
+        people = ['1001'];
+        while (h.deps.now().getTime() < start.getTime() - 3_600_000) {
+          h.advance(60);
+          // eslint-disable-next-line no-await-in-loop -- hourly ticks in order
+          await runEventAuditTick(deps);
+        }
+        expect(h.deps.now().getTime()).toBeLessThan(start.getTime());
+        expect((await said()).dropOuts).toHaveLength(1);
+        expect(getEvent).not.toHaveBeenCalled();
+        listed.length = 0;
+        h.advance(60);
+        await runEventAuditTick(deps);
+        expect(h.deps.now().getTime()).toBeGreaterThan(start.getTime());
+        expect(getEvent).toHaveBeenCalledTimes(1);
+        expect(await said()).toMatchObject({
+          state: 'not-watched',
+          dropOuts: [],
+        });
+      },
+    );
 
     it('baseline tick, a quiet re-tick within the hour, then a deletion an hour later', async () => {
       const a = obs();
