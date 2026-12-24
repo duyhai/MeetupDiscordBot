@@ -334,3 +334,43 @@ export function drawKind(
   }
   return kind === 'logo' ? drawLogo(r, size) : drawFigure(r, kind, size);
 }
+
+/**
+ * The hardest dark case: only a head and shoulders on a dark wall, dimmed
+ * until the whole picture's average brightness is `brightness` of 255. Size,
+ * sideways place and colours differ, and there is little else to go by.
+ */
+export function drawDim(
+  seed: number,
+  brightness: number,
+  size = DRAWN_SIZE,
+): Promise<Buffer> {
+  const r = seeded(Math.imul(seed, 6151) + 97);
+  // Nearly black, so that all there is to see is the figure.
+  const wall = colour(r).map((v) => v * 0.15) as Rgb;
+  const s = 0.85 + r() * 0.3;
+  const x = 0.44 + r() * 0.12;
+  const shapes: Shape[] = [
+    { x, y: 1, w: 0.36 * s, h: 0.36 * s, round: true, fill: colour(r) },
+    {
+      x,
+      y: 0.45,
+      w: 0.17 * s,
+      h: 0.22 * s,
+      round: true,
+      fill: TONES[Math.floor(r() * TONES.length)],
+    },
+  ];
+  const at = (px: number, py: number): Rgb =>
+    [...shapes].reverse().find((shape) => inside(shape, px, py))?.fill ?? wall;
+  let sum = 0;
+  for (let i = 0; i < 48 * 48; i += 1) {
+    const [red, green, blue] = at(
+      ((i % 48) + 0.5) / 48,
+      (Math.floor(i / 48) + 0.5) / 48,
+    );
+    sum += 0.299 * red + 0.587 * green + 0.114 * blue;
+  }
+  const light = brightness / (sum / (48 * 48));
+  return paint(size, (px, py) => at(px, py).map((v) => v * light) as Rgb);
+}

@@ -38,8 +38,12 @@ import {
 import { chart } from '../charts.js';
 import { SafeHtml, SafeUrl, html, localUrl, pageLink } from '../html.js';
 import { dashboardPage, load, pacificDateTime } from '../pageKit.js';
+import { collapsible } from '../ui/collapsible.js';
 
 const WHAT = 'Retention';
+const THIRD = 'Third event within 90 days';
+const SECOND = 'Second event within 90 days';
+const YEAR_ON = 'Still coming a year on';
 const RANGE_CHOICES = ['12', '24', '60', 'all'] as const;
 type RangeChoice = (typeof RANGE_CHOICES)[number];
 /** Months of first events, ending with the snapshot's month; all of them when undefined. */
@@ -165,12 +169,18 @@ function monthCount(n: number): string {
   return n === 1 ? '1 month' : `${n} months`;
 }
 
+const onlyMonths = (n: number): string => {
+  return n < WINDOW_MONTHS ? ` (${monthCount(n)} only)` : '';
+};
+
 /**
- * A headline tile. The line under the number names the months actually
- * counted: fewer than 12 when the data starts inside the window, and then
- * it says how many.
+ * A headline tile: the number, who it counts and the same share for the
+ * months before. It names its months when there are fewer than the usual 12
+ * (the data starts inside the window), and always for the tile whose months
+ * are `earlier` than the others'. The fold under the tiles names them for
+ * every tile (tileDetail).
  */
-function tile(label: string, t: HeadlineTile): SafeHtml {
+function tile(label: string, t: HeadlineTile, earlier = false): SafeHtml {
   if (t.months === 0) {
     return html`<div class="stat">
       <dt>${label}</dt>
@@ -178,31 +188,49 @@ function tile(label: string, t: HeadlineTile): SafeHtml {
       <dd class="stat-note">No first-timers have had the full time yet.</dd>
     </div>`;
   }
-  function short(n: number): string {
-    return n < WINDOW_MONTHS ? ` (${monthCount(n)} only)` : '';
+  const counted = `${span(t.first, t.last)}${onlyMonths(t.months)}`;
+  let months: SafeHtml | string = '';
+  if (earlier) {
+    months = html`<strong
+      >Earlier months than the other two: ${counted}.</strong
+    >`;
+  } else if (t.months < WINDOW_MONTHS) {
+    months = `First events ${counted}.`;
   }
   const before =
     t.previousMonths === 0
       ? 'No earlier months to compare.'
-      : `Before that, ${span(t.previousFirst, t.previousLast)}${short(t.previousMonths)}: ${shareOf(t.previous)}.`;
+      : `The ${monthCount(t.previousMonths)} before: ${share(t.previous)}.`;
   return html`<div class="stat">
     <dt>${label}</dt>
     <dd>${share(t.rate)}</dd>
     <dd class="stat-note">
-      ${whole(t.rate.count)} of ${whole(t.rate.of)} members whose first event
-      was ${span(t.first, t.last)}${short(t.months)}. ${before}
+      ${whole(t.rate.count)} of ${whole(t.rate.of)} first-timers. ${months}
+      ${before}
     </dd>
   </div>`;
 }
 
-const section = (
-  title: string,
-  body: SafeHtml,
-  note: SafeHtml | '' = '',
-): SafeHtml =>
-  html`<section>
+/** One tile in full, for the fold: the months counted, and the months before with their numbers. */
+function tileDetail(label: string, t: HeadlineTile): SafeHtml | '' {
+  if (t.months === 0) {
+    return '';
+  }
+  const before =
+    t.previousMonths === 0
+      ? 'No earlier months to compare.'
+      : `Before that, ${span(t.previousFirst, t.previousLast)}${onlyMonths(t.previousMonths)}: ${shareOf(t.previous)}.`;
+  return html`<p>
+    <b>${label}</b>: ${whole(t.rate.count)} of ${whole(t.rate.of)} members whose
+    first event was ${span(t.first, t.last)}${onlyMonths(t.months)}. ${before}
+  </p>`;
+}
+
+/** A chart or table under its heading, with its explanation folded away. */
+const section = (title: string, body: SafeHtml, note: SafeHtml): SafeHtml =>
+  html`<section class="ret-part">
     <h2 class="chart-title">${title}</h2>
-    ${body}${note}
+    ${body} ${collapsible({ summary: 'How to read this', body: note })}
   </section>`;
 
 const soFar = html` <span class="badge neutral">so far</span>`;
@@ -220,7 +248,7 @@ function followUpNote(f: ReturnType<typeof thirdEventFollowUp>): SafeHtml | '' {
   ) {
     return '';
   }
-  return html`<p class="chart-note">
+  return html`<p>
     Among members who came back within 90 days of their first event (first
     events ${span(f.first, f.last)}): ${shareOf(f.early)} of those who reached a
     third event in that time also attended on days 91 to 270 after their first,
@@ -287,35 +315,44 @@ function body(
   );
   const hosts = hostRows(view);
 
-  return html`<div class="card">
+  return html`<div class="card paper-open">
     <h1>Retention</h1>
-    <p class="muted">
-      ${
-        view.updatedAt
-          ? `Updated ${pacificDateTime(view.updatedAt)} Pacific from the daily copy of the group’s events.`
-          : ''
-      }
-      A member attended an event when they said yes to it and it has happened:
-      Meetup’s no-show marks are not in this data. Cancelled events do not
-      count. People who joined the group and never attended are not on this
-      page.
-    </p>
+    ${
+      view.updatedAt
+        ? html`<p class="muted">
+            Updated ${pacificDateTime(view.updatedAt)} Pacific.
+          </p>`
+        : ''
+    }
     <dl class="stats retention">
-      ${tile('Third event within 90 days', tiles.third90)}
-      ${tile('Second event within 90 days', tiles.second90)}
-      ${tile('Still coming a year on', tiles.yearOn)}
+      ${tile(THIRD, tiles.third90)} ${tile(SECOND, tiles.second90)}
+      ${
+        // A first-timer needs a whole year behind them: its months end earlier.
+        tile(YEAR_ON, tiles.yearOn, true)
+      }
     </dl>
-    <p class="muted chart-note">
-      Each number is for the latest 12 months of first-timers who have all had
-      the full time (fewer months when the data does not go back that far): 90
-      days after their first event for the first two, 365 days for the third.
-      “Still coming a year on” is the share who attended an event roughly 9 to
-      12 months after their first (days 271 to 365).
-    </p>
+    ${collapsible({
+      summary: 'How these are counted',
+      body: html`<p>
+          The numbers come from the daily copy of the group’s events. A member
+          attended an event when they said yes to it and it has happened:
+          Meetup’s no-show marks are not in this data. Cancelled events do not
+          count. People who joined the group and never attended are not on this
+          page.
+        </p>
+        <p>
+          Each number is for the latest 12 months of first-timers who have all
+          had the full time (fewer months when the data does not go back that
+          far): 90 days after their first event for the first two, 365 days for
+          the third. “Still coming a year on” is the share who attended an event
+          roughly 9 to 12 months after their first (days 271 to 365).
+        </p>
+        ${tileDetail(THIRD, tiles.third90)}
+        ${tileDetail(SECOND, tiles.second90)}
+        ${tileDetail(YEAR_ON, tiles.yearOn)}`,
+    })}
+    <p class="muted ret-period">First event in this period:</p>
     ${rangeNav(range, band)}
-    <p class="muted">
-      The charts below count members whose first event was in the chosen period.
-    </p>
     ${section(
       'Share who came to another event, by events attended',
       chart({
@@ -332,7 +369,7 @@ function body(
           },
         ],
       }),
-      html`<p class="muted chart-note">
+      html`<p>
           Of members who attended that many events, the share who went on to
           attend one more, at any time since. Counts members whose first event
           was ${span(ladderFirst, matured)}. First-timers after
@@ -368,7 +405,7 @@ function body(
           </tbody>
         </table>
       </div>`,
-      html`<p class="muted chart-note">
+      html`<p>
         For members whose first event was in each year: the share who attended a
         second event, then of those the share who attended a third, then a
         fourth. Numbers marked “so far” are for a year that still has
@@ -398,7 +435,7 @@ function body(
           },
         ],
       }),
-      html`<p class="muted chart-note">
+      html`<p>
         Of members whose first event was in each month, the share who attended a
         second event, and a third, within 90 days of the first. A month appears
         once all its first-timers have had the full 90 days; a month with no
@@ -427,7 +464,7 @@ function body(
           },
         ],
       }),
-      html`<p class="muted chart-note">
+      html`<p>
         Members who attended at least one event that month. New: it was their
         first event with the group. Returning: they had attended before. The
         latest month is still filling in.
@@ -444,7 +481,7 @@ function body(
           { label: 'Came back', values: dormancy.returned },
         ],
       }),
-      html`<p class="muted chart-note">
+      html`<p>
         Went dormant: the member attended an event and then nothing for
         ${DORMANT_DAYS} days. They are counted in the month the
         ${DORMANT_DAYS}th day fell in. Came back: the member attended an event
@@ -493,7 +530,7 @@ function body(
           </tbody>
         </table>
       </div>`,
-      html`<p class="muted chart-note">
+      html`<p>
         Each row is the members whose first event was in that year, split by how
         many events they have attended in total, up to now. The four columns add
         up to the row’s members. Earlier years have had more time to attend
@@ -536,7 +573,7 @@ function body(
             </tbody>
           </table>
         </div>`,
-      html`<p class="muted chart-note">
+      html`<p>
         Each row is the members whose first event was in that year. Each cell is
         how many of them attended ${BAND_WORDS[band]} in the calendar year that
         many years after, and the share of the row’s members. Pick how many
@@ -586,7 +623,7 @@ function body(
           </tbody>
         </table>
       </div>`,
-      html`<p class="muted chart-note">
+      html`<p>
         Each row is the members whose first event was in that year. “Ever
         hosted” is how many of them have hosted or co-hosted at least one event,
         and the share of the row’s members. Hosted events are counted as on the

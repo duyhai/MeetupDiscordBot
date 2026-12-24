@@ -6,7 +6,7 @@
  */
 export { COPY_ICON, EXTERNAL_ICON } from './icons.js';
 export type { ButtonTone, ModalTrigger } from './modal.js';
-export { confirmModal, modal } from './modal.js';
+export { confirmModal, formModal, modal } from './modal.js';
 export { copyBox, copyButton, copyText } from './copy.js';
 export { collapsible } from './collapsible.js';
 export { linkButton } from './linkButton.js';

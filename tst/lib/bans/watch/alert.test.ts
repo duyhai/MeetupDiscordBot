@@ -10,6 +10,7 @@ import {
   banHitFromClaim,
   banHitKey,
   reportBanHits,
+  storeBanHits,
 } from '../../../../src/lib/bans/watch/alert.js';
 import { LogEntry } from '../../../../src/lib/helpers/discordLogger.js';
 import { fakeAlertDeps, fakeHitStore } from './fakeHitStore.js';
@@ -133,6 +134,67 @@ describe('banHitEntry', () => {
       }),
     ).toBe(`Discord user ${DISCORD} is in the Discord server.`);
   });
+
+  it('a hit only known from before is told as past, with the day', () => {
+    const seenAt = new Date('2026-12-21T23:59:59Z');
+    const match = { banId: 7, reason: 'meetup-id' } as const;
+    const subject = { meetupId: '1001', discordId: DISCORD };
+    const text = (hit: BanHit) => banHitEntry({ ...hit, seenAt }).description;
+    const DAY = 'on 21 December 2026 (UTC).';
+    const HELD = 'This alert was held back until now.';
+    const OPEN = 'The bot could not check whether it is still so.';
+    const ACTION = 'The bot has taken no action. A person decides.';
+    expect(text(rosterHit('1001'))).toBe(
+      `Meetup member 1001 was in the Meetup group ${DAY}\n${HELD} ${OPEN}\n${ACTION}`,
+    );
+    expect(text({ match, source: 'rsvp', subject })).toContain(
+      `Meetup member 1001 had an RSVP for an upcoming event ${DAY}\n${HELD} ${OPEN}`,
+    );
+    expect(text({ match, source: 'pending', subject })).toContain(
+      `Meetup member 1001 had asked to join the Meetup group ${DAY}\n${HELD} ${OPEN}`,
+    );
+    expect(text({ match, source: 'server-join', subject })).toContain(
+      `Discord user ${DISCORD} was in the Discord server ${DAY}\n${HELD} ${OPEN}`,
+    );
+    // A verify happened: there is nothing about it that can have ended.
+    expect(text({ match, source: 'verify', subject })).toBe(
+      `Discord user ${DISCORD} tried to verify with a Meetup account ${DAY}\n${HELD}\n${ACTION}`,
+    );
+    expect(text({ match, source: 'link', subject })).toBe(
+      `Discord user ${DISCORD} linked a Meetup account ${DAY}\n${HELD}\n${ACTION}`,
+    );
+  });
+
+  it.each([
+    '@everyone',
+    '<@111111111111111111>',
+    '501 Test Person',
+    '501\n@here',
+    '[x](https://x.invalid)',
+    '../501',
+    '',
+    '5'.repeat(65),
+  ])(
+    'an event id that is not one (%j) is neither shown nor stored',
+    (eventId) => {
+      const hit: BanHit = {
+        match: { banId: 7, reason: 'meetup-id' },
+        source: 'rsvp',
+        subject: { meetupId: '1001' },
+        eventId,
+      };
+      const { fields, description } = banHitEntry(hit);
+      expect(fields?.map((field) => field.name)).toEqual([
+        'Ban record',
+        'Matched on',
+        'Open',
+      ]);
+      expect(description).toBe(
+        banHitEntry({ ...hit, eventId: '501' }).description,
+      );
+      expect(banHitClaim(hit)?.subjectKey).toBe('m:1001');
+    },
+  );
 
   it('carries the event id for an RSVP and the other id when it has both', () => {
     const rsvp = banHitEntry({
@@ -264,6 +326,24 @@ describe('banHitClaim and banHitFromClaim', () => {
   });
 });
 
+describe('storeBanHits', () => {
+  it('stores ids only, and nothing at all when the flag is off', async () => {
+    const storeHits = vi.fn(async () => undefined);
+    const hits = [rosterHit('1001'), rosterHit('not an id')];
+    await storeBanHits({ enabled: async () => false, storeHits }, hits);
+    expect(storeHits).not.toHaveBeenCalled();
+    await storeBanHits({ enabled: async () => true, storeHits }, hits);
+    expect(storeHits).toHaveBeenCalledExactlyOnceWith([
+      {
+        banId: 7,
+        source: 'roster',
+        subjectKey: 'm:1001',
+        reason: 'meetup-id',
+      },
+    ]);
+  });
+});
+
 describe('reportBanHits', () => {
   it('posts nothing and claims nothing when there are no hits', async () => {
     const { deps } = fakeAlertDeps();
@@ -298,6 +378,28 @@ describe('reportBanHits', () => {
     await reportBanHits(deps, [rosterHit('1001', 7)]);
     await reportBanHits(deps, [rosterHit('1001', 8)]);
     expect(posted).toHaveLength(2);
+  });
+
+  it('over the cap, picture matches have a summary of their own, with the same caution', async () => {
+    const { deps, posted } = fakeAlertDeps();
+    const hits = Array.from({ length: 12 }, (_, i): BanHit => ({
+      match: { banId: 7 + i, reason: 'picture' },
+      source: 'picture',
+      subject: { meetupId: '1009' },
+    }));
+    expect(await reportBanHits(deps, hits)).toMatchObject({
+      posted: 10,
+      overCap: 2,
+    });
+    const summary = posted[10];
+    expect(summary.title).toBe('Picture check: more look-alikes than usual');
+    expect(summary.description).toContain('2 more');
+    expect(summary.description).toContain(
+      'Each may just be a common one that many people use, and it does not ' +
+        'say who they are.',
+    );
+    expect(summary.description).toContain(BANNED_TAB_URL);
+    expect(textOf(summary)).not.toMatch(/ban watch/i);
   });
 
   it('stops at the cap, posts one summary, and leaves the rest unclaimed', async () => {
@@ -687,6 +789,23 @@ describe('reportBanHits', () => {
       await reportBanHits(deps, [seen('verify')]);
       expect(posted).toHaveLength(2);
     });
+  });
+
+  it('a return whose post failed is offered again, although an older sighting was never posted', async () => {
+    const { deps, store, state } = fakeAlertDeps({ postOk: false });
+    const seen = (source: 'verify' | 'server-join'): BanHit => ({
+      match: { banId: 7, reason: 'discord-id' },
+      source,
+      subject: { discordId: DISCORD },
+    });
+    await reportBanHits(deps, [seen('server-join')]);
+    state.postOk = true;
+    await reportBanHits(deps, [seen('verify')]);
+    await store.markLeft('server', [DISCORD]);
+    expect(await store.unposted()).toEqual([]);
+    state.postOk = false;
+    await reportBanHits(deps, [seen('server-join')]);
+    expect(await store.unposted()).toHaveLength(1);
   });
 
   it('still posts when the read of what was already posted fails', async () => {
