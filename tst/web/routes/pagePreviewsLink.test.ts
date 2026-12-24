@@ -39,8 +39,10 @@ describe('page previews: the nav link', () => {
     expect(settings.indexOf(link)).toBeGreaterThan(
       settings.indexOf('>Features</a>'),
     );
-    // Once, and nothing else on the page names the previews' site.
-    expect(text.split('duyhai.github.io')).toHaveLength(2);
+    // Once in the menu and once in the phone bar's list, the same link, and
+    // nothing else on the page names the previews' site.
+    expect(text.split(link)).toHaveLength(3);
+    expect(text.split('duyhai.github.io')).toHaveLength(3);
   });
 
   it.each([
