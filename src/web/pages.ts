@@ -697,7 +697,7 @@ ol.path-steps .step-note{font-weight:400}
 /* Become a host: the five steps. A phone: every title with its mark down the page, a step's words under it when open. */
 ol.stepper{list-style:none;margin:var(--s3) 0 0;padding:0}
 ol.stepper>li{position:relative;margin:0;padding:0}
-ol.stepper>li:not(:last-child)::before{content:"";position:absolute;left:13px;top:38px;bottom:-6px;width:2px;background:var(--line)}
+ol.stepper>li:not(:last-child)::before{content:"";position:absolute;left:13px;top:36px;bottom:-8px;width:2px;background:var(--line)}
 ol.stepper>li.st-done:not(:last-child)::before{background:var(--ok-ink)}
 ol.stepper>li>details>summary{list-style:none;display:flex;align-items:center;gap:var(--s2);min-height:var(--tap);cursor:pointer;
   border-radius:var(--radius-ctl)}
@@ -705,7 +705,8 @@ ol.stepper>li>details>summary::-webkit-details-marker{display:none}
 ol.stepper .mk{flex:none;display:grid;place-items:center;position:relative;width:28px;height:28px;border-radius:50%;
   font-weight:700;font-size:.8125rem;border:2px solid var(--line);color:var(--muted);background:var(--surface)}
 ol.stepper .mk.st-done{background:var(--ok-soft);color:var(--ok-ink);border-color:var(--ok-ink)}
-ol.stepper .mk.st-now,ol.stepper .mk.st-open{background:var(--accent);color:var(--btn-fg);border-color:var(--accent)}
+/* The button's own pair: the accent under the button's text colour is unreadable in two looks. */
+ol.stepper .mk.st-now,ol.stepper .mk.st-open{background:var(--btn);color:var(--btn-fg);border-color:var(--btn)}
 ol.stepper .mk.st-skip{border-style:dashed}
 ol.stepper .mk.st-unknown{border-color:var(--attn)}
 ol.stepper .t{flex:1;min-width:0;font-weight:600}
@@ -719,7 +720,7 @@ ol.stepper .d p{margin:0 0 var(--s2)}ol.stepper .d>:last-child{margin-bottom:0}
 ol.stepper .d .k,ol.stepper .d .h{display:none}
 ol.stepper .d details.path-who{margin-top:var(--s2)}
 /* A computer, once the script has run: the same list as ticks across, and the open step's words under all five. */
-@media (min-width:768px){
+@media screen and (min-width:768px){
 .steps-js ol.stepper{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));align-items:start}
 .steps-js ol.stepper>li:not(:last-child)::before{content:none}
 .steps-js ol.stepper>li:not(:first-child)::after{content:"";position:absolute;left:-50%;right:50%;top:21px;height:2px;
@@ -727,9 +728,14 @@ ol.stepper .d details.path-who{margin-top:var(--s2)}
 .steps-js ol.stepper>li.st-done:not(:first-child)::after,.steps-js ol.stepper>li.cur:not(:first-child)::after{background:var(--ok-ink)}
 .steps-js ol.stepper>li>details>summary{position:relative;z-index:1;flex-direction:column;justify-content:flex-start;gap:6px;
   min-height:5.75rem;padding:8px 4px;text-align:center}
-.steps-js ol.stepper>li>details>summary .badge,.steps-js ol.stepper .chev{display:none}
+/* Each tick still says its state to a screen reader: hidden from the eye only. */
+.steps-js ol.stepper>li>details>summary .badge{position:absolute;width:1px;height:1px;padding:0;border:0;overflow:hidden;
+clip-path:inset(50%);white-space:nowrap}
+.steps-js ol.stepper .chev{display:none}
+/* Two steps open before the end script tidies, or without it: only the first one's words show. */
+.steps-js ol.stepper>li:has(>details[open])~li>details[open]>.d{display:none}
 .steps-js ol.stepper .t{flex:none;max-width:15ch;font-size:var(--t-sm);line-height:1.3}
-.steps-js ol.stepper>li>details[open] .mk{box-shadow:0 0 0 3px var(--surface),0 0 0 5px var(--accent)}
+.steps-js ol.stepper>li>details[open] .mk{box-shadow:0 0 0 3px var(--surface),0 0 0 5px var(--btn)}
 .steps-js ol.stepper .d{box-sizing:border-box;width:500%;margin:var(--s2) 0 0}
 .steps-js ol.stepper>li:nth-child(2) .d{margin-left:-100%}
 .steps-js ol.stepper>li:nth-child(3) .d{margin-left:-200%}
@@ -740,6 +746,9 @@ ol.stepper .d details.path-who{margin-top:var(--s2)}
 .steps-js ol.stepper .d .h{display:block;margin:0 0 var(--s2);font-size:var(--t-lg);font-weight:700}}
 /* On paper every step's words show, closed or not. */
 @media print{ol.stepper>li>details::details-content{display:block;content-visibility:visible}}
+/* A phone: the buttons in an open step run its whole width. */
+@media (max-width:767.98px){ol.stepper .d .button{display:flex;justify-content:center;box-sizing:border-box;width:100%}
+ol.stepper .d .actions{flex-direction:column;align-items:stretch}}
 details.path-who{margin-top:var(--s3);border:1px solid var(--line);border-radius:var(--radius);padding:var(--s2) var(--s3)}
 details.path-who summary{font-weight:600;cursor:pointer}details.path-who p{margin:var(--s2) 0 0}
 .path-note h2{margin:var(--s1) 0 var(--s2)}.path-note p{margin:0}

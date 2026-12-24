@@ -1,3 +1,4 @@
+import { JSDOM } from 'jsdom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { StoredFlag } from '../../../src/lib/repositories/postgresFeatureFlagRepository.js';
@@ -452,6 +453,202 @@ describe('the steps on the Become a host page', () => {
     const home = (await get('')).text;
     expect(home).not.toContain('class="stepper"');
     expect(home).not.toContain(PATH_STEPS_SCRIPT.value);
+  });
+
+  it('the class the head script adds is the one the stylesheet waits for', () => {
+    const added = /classList\.add\('([a-z-]+)'\)/.exec(PATH_STEPS_READY.value);
+    expect(added?.[1]).toBe('steps-js');
+    expect(STYLE.value).toContain(
+      `.${added?.[1] ?? ''} ol.stepper{display:grid`,
+    );
+  });
+
+  it('a host who was asked and did not answer in time is not told nobody was asked', async () => {
+    const lapsed = await setup({
+      feedback: async () => ({ step: 'passed', eventTitle: 'Sample night' }),
+    });
+    const all = stepper((await lapsed.get('/path')).text);
+    expect(all[3].state).toBe('st-skip');
+    expect(all[3].words).toContain(
+      "You don't have to wait. You can plan your own event now.",
+    );
+    expect(all[3].words).not.toContain('Nobody');
+    expect(all[3].words).not.toContain("You don't need this step.");
+    // The fold about who reads the answer stays, as it does while waiting.
+    expect(all[3].words).toContain('Who sees what your host says?');
+    // Never asked (a host): the step is simply not theirs.
+    const host = await setup({ who: hostWith() });
+    const never = stepper((await host.get('/path')).text);
+    expect(never[3].state).toBe('st-skip');
+    expect(never[3].words).toContain("You don't need this step.");
+    expect(never[3].words).not.toContain('Who sees');
+  });
+
+  it('step 3 keeps their co-hosting and the way to the open events in every state', async () => {
+    const cohosting = async () => [
+      {
+        title: 'Sample noodle night',
+        dateTime: '2026-12-28T02:00:00Z',
+        href: localUrl('/host/path/cohost'),
+      },
+    ];
+    const third = async (options: Parameters<typeof setup>[0]) => {
+      const { text } = await (
+        await setup({ ...options, cohosting })
+      ).get('/path');
+      return {
+        step: stepper(text)[2],
+        markup: squash(
+          text.slice(text.indexOf('<ol class="stepper">')).split('<li')[3] ??
+            '',
+        ),
+      };
+    };
+    const cases = [
+      ['st-later', await third({ attended: 1 })],
+      ['st-skip', await third({ who: hostWith() })],
+      [
+        'st-done',
+        await third({
+          feedback: async () => ({ step: 'done', eventTitle: 'Sample night' }),
+        }),
+      ],
+    ] as const;
+    for (const [state, { step, markup }] of cases) {
+      expect(step.state, state).toBe(state);
+      expect(step.words, state).toContain(
+        "You're co-hosting Sample noodle night on",
+      );
+      expect(step.words, state).toContain('4 events need a co-host');
+      expect(markup, state).toMatch(
+        /<a href="\/host\/path\/cohost">4 events need a co-host<\/a>/,
+      );
+    }
+  });
+
+  it('says a count could not be read once, in its step, with no rule beside it', async () => {
+    const { get } = await setup({ attended: down });
+    const { text } = await get('/path');
+    const all = stepper(text);
+    expect(all[0].state).toBe('st-unknown');
+    // Never Done on a read that failed, and never "0 of 3".
+    expect(all[0].words).not.toContain('Done');
+    expect(all[0].words).not.toMatch(/\d of 3/);
+    expect(all[1].words).not.toContain('Opens after you attend');
+    // With no step to mark, the unreadable one is the one open.
+    expect(all.map((step) => step.open)).toEqual([
+      true,
+      false,
+      false,
+      false,
+      false,
+    ]);
+    expect(all[0].words).toContain('t check your events right now.');
+    expect(all[1].words).toContain('t check your events right now.');
+    // Not again under the list.
+    expect(text.slice(text.indexOf('</ol>'))).not.toMatch(
+      /can(&#39;|')t check/,
+    );
+
+    const quizDown = await setup({ attended: 3, passed: down });
+    const quiz = stepper((await quizDown.get('/path')).text);
+    expect(quiz[1].state).toBe('st-unknown');
+    expect(quiz.map((step) => step.open)).toEqual([
+      false,
+      true,
+      false,
+      false,
+      false,
+    ]);
+  });
+
+  it('a passed quiz keeps the way back to the guide', async () => {
+    const { get } = await setup({ attended: 3, passed: true });
+    const { text } = await get('/path');
+    expect(stepper(text)[1].words).toContain('Read the guide again');
+    expect(squash(text)).toMatch(
+      /<a href="\/host\/path\/guide">Read the guide again<\/a>/,
+    );
+  });
+
+  it('styles: state in words on a computer, a readable current mark, the list on paper', () => {
+    const css = STYLE.value;
+    // The badge in a tick is hidden from the eye only.
+    const badge = css.slice(
+      css.indexOf('.steps-js ol.stepper>li>details>summary .badge{'),
+    );
+    expect(badge.slice(0, badge.indexOf('}'))).toContain(
+      'clip-path:inset(50%)',
+    );
+    expect(badge.slice(0, badge.indexOf('}'))).not.toContain('display:none');
+    // The current step's number uses the button's pair, never text on the accent.
+    expect(css).toContain(
+      'ol.stepper .mk.st-now,ol.stepper .mk.st-open{background:var(--btn);color:var(--btn-fg);border-color:var(--btn)}',
+    );
+    // Ticks across are for a screen: paper gets the list, every step's words showing.
+    expect(css).toContain(
+      '@media screen and (min-width:768px){\n.steps-js ol.stepper{display:grid',
+    );
+    // Two open steps never overlap, with or without the end script.
+    expect(css).toContain(
+      '.steps-js ol.stepper>li:has(>details[open])~li>details[open]>.d{display:none}',
+    );
+  });
+});
+
+describe('the steps script, run in a page', () => {
+  interface Fold {
+    open: boolean;
+    querySelector(selector: string): { click(): void } | null;
+  }
+  interface Win {
+    matchMedia?: unknown;
+    eval(code: string): void;
+    document: { querySelectorAll(selector: string): ArrayLike<Fold> };
+  }
+  async function page(wide: boolean) {
+    const { get } = await setup({
+      who: hostWith(),
+      feedback: async () => ({ step: 'waiting', eventTitle: 'Sample night' }),
+    });
+    const { text } = await get('/path');
+    const body = text
+      .slice(text.indexOf('<body'))
+      .replace(/<script[\s\S]*?<\/script>/g, '');
+    const window = new JSDOM(body, { runScripts: 'outside-only' })
+      .window as Win;
+    window.matchMedia = () => ({
+      matches: wide,
+      addEventListener: () => undefined,
+    });
+    window.eval(PATH_STEPS_SCRIPT.value);
+    const folds = Array.from(
+      window.document.querySelectorAll('ol.stepper>li>details'),
+    );
+    const click = (index: number) =>
+      folds[index].querySelector('summary')?.click();
+    return { open: () => folds.map((fold) => fold.open), click };
+  }
+
+  it('on a computer shows one step: the current one, then the one clicked, which stays open', async () => {
+    const { open, click } = await page(true);
+    // The page arrives with two open (the step that waits, and their own event).
+    expect(open()).toEqual([false, false, false, true, false]);
+    click(0);
+    expect(open()).toEqual([true, false, false, false, false]);
+    click(0);
+    expect(open()).toEqual([true, false, false, false, false]);
+    click(4);
+    expect(open()).toEqual([false, false, false, false, true]);
+  });
+
+  it('on a phone leaves the list alone: any step opens and closes', async () => {
+    const { open, click } = await page(false);
+    expect(open()).toEqual([false, false, false, true, true]);
+    click(0);
+    expect(open()).toEqual([true, false, false, true, true]);
+    click(3);
+    expect(open()).toEqual([true, false, false, false, true]);
   });
 });
 

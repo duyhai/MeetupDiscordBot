@@ -429,7 +429,17 @@ function stepDetail(
   const { attended, isHost } = status;
   if (state === 'skip') {
     if (step === 'feedback' && asked(status)) {
-      return html`<p>Nobody needed to be asked.</p>`;
+      // A host was asked and the time to answer ran out: nothing here says
+      // nobody was asked. The words are the ones the step has while it waits.
+      return html`<p>
+          <strong>You don't have to wait.</strong> You can plan your own event
+          now.
+        </p>
+        ${whoSees(status)}`;
+    }
+    if (step === 'cohost') {
+      return html`<p>You don't need this step.</p>
+        ${cohostLines(cohost)}`;
     }
     // A host can still read the guide and take the quiz.
     return step === 'quiz'
@@ -464,33 +474,36 @@ function stepDetail(
         </p>
         ${resultsLink()}`;
     }
-    return state === 'later'
-      ? html`<p>Opens after you attend ${EVENTS_NEEDED} events.</p>
-          <p><a href="${localUrl(GUIDE_PAGE)}">Read the guide any time</a></p>`
-      : html`<p>
-            Read the host guide, then answer ${QUIZ_QUESTIONS.length} questions.
-          </p>
-          <p class="actions">${quizLink(status)} ${guideLink()}</p>`;
+    if (state === 'later') {
+      // With the count unread, the rule beside it would read as the reason.
+      return html`<p>
+          ${
+            attended === undefined
+              ? EVENTS_UNAVAILABLE
+              : `Opens after you attend ${EVENTS_NEEDED} events.`
+          }
+        </p>
+        <p><a href="${localUrl(GUIDE_PAGE)}">Read the guide any time</a></p>`;
+    }
+    return html`<p>
+        Read the host guide, then answer ${QUIZ_QUESTIONS.length} questions.
+      </p>
+      <p class="actions">${quizLink(status)} ${guideLink()}</p>`;
   }
   if (step === 'cohost') {
     if (state === 'done') {
       const title = status.feedback?.eventTitle;
       return html`<p>
-        You co-hosted ${title === undefined ? 'an event' : memberText(title)}.
-      </p>`;
+          You co-hosted ${title === undefined ? 'an event' : memberText(title)}.
+        </p>
+        ${cohostLines(cohost)}`;
     }
     const { open, cohosting = [] } = cohost;
     if (state === 'later') {
       return html`<p>Opens after you pass the quiz.</p>
-        <p>${openEventsNote(open)}</p>`;
+        ${cohostLines(cohost)}`;
     }
-    return html`${cohosting.map(
-      ({ title, dateTime, href }) =>
-        html`<p>
-          You're co-hosting <a href="${href}">${memberText(title)}</a> on
-          ${dateLabel(dateTime)}.
-        </p>`,
-    )}
+    return html`${cohostingLines(cohosting)}
     ${open === undefined ? '' : html`<p>${openEventsWords(open)}</p>`}
     ${
       open === 0
@@ -540,6 +553,21 @@ function stepDetail(
     }`;
 }
 
+/** Each event they are down to co-host, with the way to its request. */
+const cohostingLines = (cohosting: CohostedEvent[]) =>
+  html`${cohosting.map(
+    ({ title, dateTime, href }) =>
+      html`<p>
+        You're co-hosting <a href="${href}">${memberText(title)}</a> on
+        ${dateLabel(dateTime)}.
+      </p>`,
+  )}`;
+
+/** What the co-host step always has: their own co-hosting, and the way to the open events. */
+const cohostLines = ({ open, cohosting = [] }: CohostStep) =>
+  html`${cohostingLines(cohosting)}
+    <p>${openEventsNote(open)}</p>`;
+
 /** How many events need a co-host, in words. */
 function openEventsWords(open: number): string {
   if (open === 0) {
@@ -560,9 +588,13 @@ function openEventsWords(open: number): string {
  */
 function stepper(status: PathStatus, cohost: CohostStep): SafeHtml {
   const current = currentStep(status);
+  const states = PATH_STEPS.map((step) => stepState(step, status, current));
+  // With no step to mark, the one that could not be read is the one to show.
+  const shown =
+    current ?? PATH_STEPS[states.indexOf('unknown')] ?? PATH_STEPS[0];
   return html`<ol class="stepper">
     ${PATH_STEPS.map((step, index) => {
-      const state = stepState(step, status, current);
+      const state = states[index];
       const summary = html`<summary>
         ${stepMark(state, index)}<span class="t">${STEP_NAMES[step]}</span
         >${STATE_BADGE[state]}<span class="chev" aria-hidden="true"></span>
@@ -576,7 +608,7 @@ function stepper(status: PathStatus, cohost: CohostStep): SafeHtml {
       </div>`;
       // The open attribute is a literal: two templates, never an interpolation.
       const fold =
-        step === current || state === 'open'
+        step === shown || state === 'open'
           ? html`<details open>${summary}${detail}</details>`
           : html`<details>${summary}${detail}</details>`;
       return step === current
@@ -614,7 +646,8 @@ list.addEventListener('toggle',function(e){if(wide.matches&&e.target.open&&step(
 list.addEventListener('click',function(e){
 if(!wide.matches){return;}
 var s=e.target.closest&&e.target.closest('summary');
-if(s&&s.parentNode.open&&step(s.parentNode)){e.preventDefault();}
+if(!s||!step(s.parentNode)){return;}
+if(s.parentNode.open){e.preventDefault();}else{only(s.parentNode);}
 });
 if(wide.addEventListener){wide.addEventListener('change',tidy);}
 tidy();
@@ -688,16 +721,6 @@ function pathBody(
         }
       </p>
       ${stepper(status, cohost)}
-      ${
-        status.attended === undefined
-          ? html`<p class="note">${EVENTS_UNAVAILABLE}</p>`
-          : ''
-      }
-      ${
-        status.quizPassed === undefined
-          ? html`<p class="note">${QUIZ_UNAVAILABLE}</p>`
-          : ''
-      }
     </div>
     ${noteCards(notes)}`;
 }
