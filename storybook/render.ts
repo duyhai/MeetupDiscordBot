@@ -19,6 +19,7 @@ import { STYLE } from '../src/web/pages.js';
 import { CHECKIN_EVENT, checkinCase, drawnPhoto } from './fixtures/checkin.js';
 import { HOME_CASES, HOME_NOW } from './fixtures/home.js';
 import { LEADERBOARD_SELF } from './fixtures/leaderboard.js';
+import { DRAWN_PICTURES } from './fixtures/pictures.js';
 import {
   WRAPPED,
   WRAPPED_EVENTS,
@@ -111,7 +112,7 @@ async function home(q: Query): Promise<string> {
     [],
     { announcements: announcements as never, now, cohost },
   );
-  return hostLayout({
+  const page = hostLayout({
     title: 'Home',
     nonce,
     user: { username, csrfToken: 'x', role: 'host' },
@@ -120,6 +121,10 @@ async function home(q: Query): Promise<string> {
     homeCount: cohost?.needs.length ?? 0,
     body,
   });
+  return Object.entries(DRAWN_PICTURES).reduce(
+    (text, [address, picture]) => text.split(address).join(picture),
+    page,
+  );
 }
 
 /** The header, account menu and phone bottom bar around a plain sample page. */
