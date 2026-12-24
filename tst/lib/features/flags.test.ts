@@ -137,6 +137,10 @@ describe('feature flag audience', () => {
     expect(bucketOf('hosting-path', '4242')).toBe(66);
   });
 
+  it('the ban watch flag keeps its key', () => {
+    expect(FEATURES['ban-watch'].name).toBe('Ban watch');
+  });
+
   it('no feature takes the beta list address (/features/testers)', () => {
     expect(Object.keys(FEATURES)).not.toContain('testers');
   });
