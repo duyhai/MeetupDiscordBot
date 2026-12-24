@@ -1008,6 +1008,77 @@ export function emptyNewHostsDeps(now: () => Date = () => PAGE_NOW) {
   };
 }
 
+/** What the New members page reads, for tests: rows, runs, bans and pictures by id. */
+export interface NewMemberSample {
+  runs?: { day: string; stored: number; skipped: number }[];
+  /** Numbered 1, 2, 3 in this order: a picture's address has that number. */
+  sightings?: { memberId: string; name: string; firstSeenOn: string }[];
+  bans?: {
+    id: number;
+    memberId: string;
+    memberName: string;
+    hasPhoto: boolean;
+    /** Lifted since the watch list was read. */
+    lifted?: boolean;
+    otherNames?: string[];
+    otherMeetupIds?: string[];
+  }[];
+  /** Stored baselines. Someone without one shows the name from their sighting. */
+  members?: Record<string, { name: string | null; hasPhoto: boolean }>;
+  photos?: Record<string, Buffer>;
+}
+
+/** The New members reads over made-up rows, as the real queries answer. */
+export function fakeNewMembers(sample: NewMemberSample = {}) {
+  const sightings = (sample.sightings ?? []).map((s, i) => ({
+    id: i + 1,
+    ...s,
+  }));
+  const bans = sample.bans ?? [];
+  const store = {
+    sightingsSince: vi.fn(async (day: string) =>
+      sightings
+        .filter((s) => s.firstSeenOn >= day)
+        .sort((a, b) => b.firstSeenOn.localeCompare(a.firstSeenOn)),
+    ),
+    runsSince: vi.fn(async (day: string) =>
+      (sample.runs ?? [])
+        .filter((r) => r.day >= day)
+        .sort((a, b) => a.day.localeCompare(b.day)),
+    ),
+    listedMemberId: vi.fn(
+      async (id: number, day: string) =>
+        sightings.find((s) => s.id === id && s.firstSeenOn >= day)?.memberId,
+    ),
+    activeBans: vi.fn(async (ids: readonly number[]) =>
+      bans.filter((b) => !b.lifted && ids.includes(b.id)),
+    ),
+  };
+  return {
+    store: vi.fn(async () => store),
+    watchList: vi.fn(async () =>
+      bans.map((b) => ({
+        banId: b.id,
+        meetupIds: [b.memberId, ...(b.otherMeetupIds ?? [])],
+        discordIds: [],
+        names: [b.memberName, ...(b.otherNames ?? [])],
+      })),
+    ),
+    members: vi.fn(
+      async (ids: readonly string[]) =>
+        new Map(
+          Object.entries(sample.members ?? {}).filter(([id]) =>
+            ids.includes(id),
+          ),
+        ),
+    ),
+    photo: vi.fn(
+      async (id: string): Promise<Buffer | undefined> => sample.photos?.[id],
+    ),
+    reads: store,
+  };
+}
+
 export function fakeEventRequests(rows: EventRequest[] = [eventRequestRow()]) {
   return {
     get: vi.fn(async (id: string) => rows.find((r) => r.id === id)),

@@ -67,9 +67,11 @@ import {
   PostgresFeedbackRepository,
 } from '../../lib/repositories/postgresFeedbackRepository.js';
 import {
+  LINK_TO_READ,
   NEW_HOST_BADGE,
   canBeMarked,
   isOwnRequest,
+  mayBeOwnRequest,
   newHostBox,
 } from './newHostBox.js';
 import { LeadershipAnswer, leadershipOf } from './workspaceActions.js';
@@ -165,7 +167,8 @@ export const HOST_REQUEST_RESULT_MESSAGES = {
   'feedback-not-new': 'Nobody was asked. They are no longer a New host.',
   'feedback-too-old': `Nobody was asked. That event was ${ASK_WITHIN_DAYS} days ago or more.`,
   'feedback-over': `Nobody was asked again. That event was ${ASK_AGAIN_UNTIL_DAYS} days ago or more.`,
-  'feedback-unlinked': 'Nobody was asked. Link your Meetup account first.',
+  'feedback-unlinked':
+    'Nobody was asked. Link your Meetup account first: sign in to the Host dashboard with Meetup and link your Discord account there.',
   'feedback-own':
     'Nobody was asked. You cannot ask for feedback about yourself.',
   'feedback-failed':
@@ -589,6 +592,8 @@ interface CardContext {
   feedback?: FeedbackAsk[] | 'unavailable';
   /** The request is the viewer's own: nothing said about them is shown. */
   own?: boolean;
+  /** It may be the viewer's own (mayBeOwnRequest): the answers were not read. */
+  linkFirst?: boolean;
 }
 
 /** Exported for its tests. */
@@ -606,7 +611,8 @@ export function requestCard(
   // they are about.
   const reads = leader && context.own !== true;
   const record = reads ? context.record : undefined;
-  const asks = reads ? context.feedback : undefined;
+  const linkFirst = reads && context.linkFirst === true;
+  const asks = reads && !linkFirst ? context.feedback : undefined;
   const feedback = asks === undefined ? undefined : { asks, csrf, now };
   const said = Array.isArray(asks) && asks.length > 0;
   let newHost: SafeHtml | '' = '';
@@ -649,6 +655,7 @@ export function requestCard(
     <h3>${memberText(r.title)}</h3>
     <p>${statusBadge(r)} ${marked ? NEW_HOST_BADGE : ''} ${tierBadge(r)}</p>
     ${hostDetails(r, context.hosted, context.asked)} ${newHost}
+    ${linkFirst ? LINK_TO_READ : ''}
     <p>
       ${whenLabel(r.startLocal)} ·
       ${r.duration.replace(/^PT/, '').toLowerCase()} ·
@@ -706,6 +713,8 @@ type QueueView = {
   feedback: Map<string, FeedbackAsk[]> | 'unavailable' | undefined;
   /** The requests that are the viewer's own, by their Meetup id; absent: not looked up. */
   own?: Set<string>;
+  /** The requests that may be the viewer's own: their answers were not read. */
+  linkFirst?: Set<string>;
   counts: StatusCounts;
   /** Publishes that got stuck; none when they could not be read. */
   stuck: EventRequest[];
@@ -743,6 +752,7 @@ function queueBody(
           ? (view.feedback.get(r.meetupMemberId) ?? [])
           : view.feedback,
       own: r.discordUserId === viewerDiscordId || mine.has(r.id),
+      linkFirst: view.linkFirst?.has(r.id),
     });
   const lists =
     view.kind === 'default'
@@ -917,7 +927,10 @@ export function registerHostRequestRoutes(
         const newHostsFor = async (
           rows: EventRequest[],
         ): Promise<
-          Pick<QueueView, 'records' | 'names' | 'asOf' | 'feedback' | 'own'>
+          Pick<
+            QueueView,
+            'records' | 'names' | 'asOf' | 'feedback' | 'own' | 'linkFirst'
+          >
         > => {
           const marked = rows.filter(canBeMarked);
           const none = {
@@ -955,6 +968,15 @@ export function registerHostRequestRoutes(
             });
           const own = new Set(rows.filter(isOwn).map((r) => r.id));
           const open = marked.filter((r) => !isOwn(r));
+          const linkFirst = new Set(
+            deps.feedback && deps.viewerMeetupId
+              ? open
+                  .filter((r) =>
+                    mayBeOwnRequest(r, { meetupId: viewerMeetupId }),
+                  )
+                  .map((r) => r.id)
+              : [],
+          );
           // Leadership and the feature are both settled before this runs.
           const feedbackFor = async (
             ids: string[],
@@ -963,7 +985,10 @@ export function registerHostRequestRoutes(
               return undefined;
             }
             try {
-              const asks = await (await deps.feedback()).about(ids);
+              const asks =
+                ids.length === 0
+                  ? []
+                  : await (await deps.feedback()).about(ids);
               const byPerson = new Map<string, FeedbackAsk[]>();
               asks.forEach((ask) => {
                 byPerson.set(ask.aboutId, [
@@ -980,6 +1005,13 @@ export function registerHostRequestRoutes(
             }
           };
           const ids = [...new Set(open.map((r) => r.meetupMemberId))];
+          const readable = [
+            ...new Set(
+              open
+                .filter((r) => !linkFirst.has(r.id))
+                .map((r) => r.meetupMemberId),
+            ),
+          ];
           if (open.length === 0) {
             return { ...none, own };
           }
@@ -989,7 +1021,8 @@ export function registerHostRequestRoutes(
               ? { ...none, own }
               : {
                   own,
-                  feedback: await feedbackFor(ids),
+                  linkFirst,
+                  feedback: await feedbackFor(readable),
                   records: new Map(
                     open.map((r) => [
                       r.id,
@@ -1007,7 +1040,8 @@ export function registerHostRequestRoutes(
               ...none,
               own,
               records: new Map(open.map((r) => [r.id, 'unavailable'])),
-              feedback: await feedbackFor(ids),
+              linkFirst,
+              feedback: await feedbackFor(readable),
             };
           }
         };

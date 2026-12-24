@@ -47,6 +47,7 @@ import {
 } from './hostPromotion.js';
 import { HostRequestDeps, registerHostRequestRoutes } from './hostRequests.js';
 import { NewHostsDeps, registerNewHostRoutes } from './newHosts.js';
+import { NewMembersPageDeps, registerNewMemberRoutes } from './newMembers.js';
 import { CohostingDeps, registerCohostingRoutes } from './cohosting.js';
 import { registerIdentityRoutes } from './identity.js';
 import { PhotoCheckDeps, registerPhotoCheckRoutes } from './photoChecks.js';
@@ -195,6 +196,7 @@ export interface DashboardPageDeps
     HostPromotionDeps,
     EventChangesDeps,
     PhotoCheckDeps,
+    NewMembersPageDeps,
     FeatureDeps {
   now: () => Date;
   /** The same cache and clock as the router's own session store. */
@@ -262,6 +264,7 @@ export function registerDashboardPages(
   registerWorkspaceActionRoutes(router, deps);
   registerSuspensionRoutes(router, deps);
   registerBanRoutes(router, deps);
+  registerNewMemberRoutes(router, deps);
   registerIdentityRoutes(router, deps);
   registerPhotoCheckRoutes(router, deps);
   registerTrendsRoutes(router, deps);

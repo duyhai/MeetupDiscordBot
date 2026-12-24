@@ -799,3 +799,68 @@ describe('checkinBody: the rest', () => {
     }
   });
 });
+
+describe('checkinBody: what the script and a stale page need', () => {
+  const HELP = 'Only a host who opens this page is counted automatically.';
+
+  it('every mark form, and Undo, says which answer the page shows', () => {
+    const page = windowOf(
+      checkinBody(
+        sampleView({
+          marks: [markOf('Bao', 'here'), markOf('Dao', 'no-show')],
+        }),
+        {
+          csrfToken: 'tok',
+          viewerId: HOST_ID,
+          via: 'host',
+          marked: idOf('Bao'),
+          change: idOf('Dao'),
+        },
+      ).value,
+    ).document;
+    const shows = (selector: string) =>
+      page.querySelector(`${selector} input[name=seen]`)?.value;
+    expect(shows('[data-ci-confirm] form')).toBe('here');
+    expect(shows(`form[data-ci-member="${idOf('Dao')}"]`)).toBe('no-show');
+    expect(shows(`form[data-ci-member="${idOf('Hana')}"]`)).toBe('');
+    expect(shows(`form[data-ci-member="${idOf('Ana')}"]`)).toBe('');
+    expect([...page.querySelectorAll('form[data-ci-mark]')].length).toBe(
+      [...page.querySelectorAll('input[name=seen]')].length,
+    );
+  });
+
+  it('only while check-in is open does it say that opening the page counts a host', () => {
+    const at = (over: Parameters<typeof sampleView>[0]) =>
+      checkinBody(sampleView(over), {
+        csrfToken: 'tok',
+        viewerId: HOST_ID,
+        via: 'host',
+        edit: true,
+      }).value.replace(/\s+/g, ' ');
+    expect(at({})).toContain(HELP);
+    for (const over of [
+      { now: new Date(END.getTime() + HOUR) },
+      { finished: true, marks: ALL_MARKS },
+      { finished: true, marks: ALL_MARKS, now: new Date(END.getTime() + HOUR) },
+    ]) {
+      expect(at(over)).not.toContain('counted automatically');
+      expect(at(over)).toContain('Mark each person Here or No-show.');
+    }
+  });
+
+  it('the notice is ready on a finished page too', () => {
+    const page = windowOf(
+      checkinBody(sampleView({ finished: true, marks: ALL_MARKS }), {
+        csrfToken: 'tok',
+        viewerId: HOST_ID,
+        via: 'host',
+      }).value,
+    ).document;
+    expect(page.querySelector('[data-ci-offline]')?.hidden).toBe(true);
+    expect(page.querySelector('[data-ci-retry]')).not.toBeNull();
+  });
+
+  it('a long unbroken name wraps in the Finish card', () => {
+    expect(STYLE.value).toMatch(/ul\.ci-names a\{[^}]*overflow-wrap:anywhere/);
+  });
+});

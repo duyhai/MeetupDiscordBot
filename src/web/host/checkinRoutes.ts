@@ -17,7 +17,9 @@ import {
   phaseOf,
 } from '../../lib/checkin/service.js';
 import {
+  CHECKIN_ANSWERS,
   CHECKIN_ID,
+  CheckinAnswer,
   HostAnswer,
   isHostAnswer,
 } from '../../lib/checkin/types.js';
@@ -28,15 +30,16 @@ import { sniffImageType } from '../../lib/helpers/imageBytes.js';
 import {
   CheckinFinishedError,
   CheckinStaleError,
+  CheckinUnseenError,
   type PostgresCheckinRepository,
 } from '../../lib/repositories/postgresCheckinRepository.js';
-import { html } from '../html.js';
+import { SafeUrl, html } from '../html.js';
 import { isPreload } from '../navPolish.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
 import { CHECKIN_PATHS, checkinPageUrl } from './checkinKit.js';
-import { checkinBody } from './checkinPage.js';
+import { MARKED_AS, checkinBody } from './checkinPage.js';
 import { hostPage, unavailable } from './hostPageKit.js';
-import { hostLocals } from './hostRouter.js';
+import { hostLocals, refuseMember } from './hostRouter.js';
 import { CHECKIN_SCRIPT } from './hostScripts.js';
 import type { HostSession } from './hostSession.js';
 
@@ -46,6 +49,8 @@ const EVENT_ID = CHECKIN_ID;
 const MEMBER_ID = CHECKIN_ID;
 /** A time a phone sends, in milliseconds. */
 const MILLIS = /^[0-9]{1,15}$/;
+/** A phone's clock may be set back this much by its network, unnoticed. */
+const CLOCK_SLACK_MS = 2_000;
 
 export type CheckinStore = Pick<
   PostgresCheckinRepository,
@@ -140,21 +145,33 @@ const badge = (session: HostSession) =>
   session.staffRoles?.includes('leadership') === true;
 
 /**
- * Who may ask at all: a host, or someone whose session carries the
- * leadership badge and who has never hosted (a member session; the router
- * lets it reach these paths and no other host page). The badge only lets
- * them ask: whether they are let in is the live Discord check below.
+ * Who may ask at all: a host, or a member (the router lets a member session
+ * reach these paths and no other host page). Asking is not being let in:
+ * that is the event's own list of hosts, or the live Discord check, below.
  */
 const mayAsk = (session: HostSession) =>
-  session.role === 'host' || (session.role === 'member' && badge(session));
+  session.role === 'host' || session.role === 'member';
 
-function refuse(res: Response, status: number, message: string): void {
+/**
+ * A member with no badge: here only for an event they host or co-host, and
+ * otherwise answered as on any other host page.
+ */
+const plainMember = (session: HostSession) =>
+  session.role === 'member' && !badge(session);
+
+function refuse(
+  res: Response,
+  status: number,
+  message: string,
+  list?: SafeUrl,
+): void {
   hostPage(res, {
     title: 'Check-in',
     status,
     body: html`<div class="card">
       <h1>Check-in</h1>
       <p class="note attn">${message}</p>
+      ${list ? html`<a class="button ghost" href="${list}">Back to check-in</a>` : ''}
     </div>`,
   });
 }
@@ -191,12 +208,13 @@ interface Access {
 
 /**
  * The host check-in routes. Each one checks, in this order: the flag (else
- * the normal 404), that the person is a host or carries the leadership
- * badge, that the event id is one, that the event is this group's,
+ * the normal 404), that the person is a host or a member, that the event id is one, that the event is this group's,
  * published and not cancelled (else 404; 503 when Meetup cannot say), and
  * that the person is one of the event's hosts or co-hosts, or is on the
  * Leadership Team right now (else 404, the same answer as for an event
- * that does not exist). The page and its forms are never the permission:
+ * that does not exist). A member without the leadership badge is let in
+ * only to an event they host or co-host, their first; in every one of
+ * those other cases they get the 403 of any host page. The page and its forms are never the permission:
  * every POST builds the list again and takes only an answer that list
  * offers this person.
  *
@@ -284,7 +302,7 @@ export function registerCheckinRoutes(
       return { kind: 'miss' };
     }
     const hosts = event.hostIds.includes(session.userId);
-    if (hosts && session.role === 'host') {
+    if (hosts) {
       return { kind: 'in', event, via: 'host' };
     }
     if (!badge(session) || !session.discordUserId) {
@@ -300,9 +318,7 @@ export function registerCheckinRoutes(
       );
       return { kind: 'unsure' };
     }
-    // Someone on leadership may also host this event (their first, so they
-    // signed in as a member): let in as leadership, and still its host.
-    return { kind: 'in', event, via: hosts ? 'host' : 'leadership' };
+    return { kind: 'in', event, via: 'leadership' };
   }
 
   /**
@@ -321,8 +337,16 @@ export function registerCheckinRoutes(
   ): Promise<Access | undefined> {
     const { session } = hostLocals(res);
     const asked = req.params.eventId;
+    const plain = plainMember(session);
+    const decline = () => {
+      if (plain) {
+        refuseMember(res);
+      } else {
+        next('route');
+      }
+    };
     if (!mayAsk(session) || !EVENT_ID.test(asked)) {
-      next('route');
+      decline();
       return undefined;
     }
     // A phone keeps a mark that was answered 503 and drops one that was
@@ -331,7 +355,7 @@ export function registerCheckinRoutes(
       if (route === 'mark') {
         refuse(res, 503, TRY_AGAIN);
       } else {
-        next('route');
+        decline();
       }
     };
     let shown: boolean;
@@ -348,13 +372,24 @@ export function registerCheckinRoutes(
       return undefined;
     }
     if (!shown) {
-      next('route');
+      decline();
       return undefined;
     }
     const who = session.userId;
     const key = `${who}:${asked}`;
+    // Someone not known to host this event is not told to wait: a member
+    // gets no other answer here than on any host page.
+    const wait = (message?: string) => {
+      if (plain && !isAdmitted(key)) {
+        refuseMember(res);
+      } else if (message === undefined) {
+        tooMany(res);
+      } else {
+        refuse(res, 429, message);
+      }
+    };
     if (route === 'photo' && !photoViews.take(who)) {
-      tooMany(res);
+      wait();
       return undefined;
     }
     const lookKey = [
@@ -370,13 +405,13 @@ export function registerCheckinRoutes(
     // Too many lookups that were not theirs: no read, and the same words
     // whether or not there is such an event.
     if (starts && misses.isLimited(who)) {
-      refuse(res, 429, TOO_MANY_MISSES);
+      wait(TOO_MANY_MISSES);
       return undefined;
     }
     // A page view always counts; any other route counts only when it
     // starts a lookup of an event this person was not just let into.
     if ((route === 'page' || starts) && !views.take(who)) {
-      tooMany(res);
+      wait();
       return undefined;
     }
     if (look === undefined) {
@@ -406,7 +441,7 @@ export function registerCheckinRoutes(
     } else if (found.kind === 'unsure') {
       cannotTell();
     } else {
-      next('route');
+      decline();
     }
     return undefined;
   }
@@ -572,6 +607,7 @@ export function registerCheckinRoutes(
         409,
         'That mark was made a while ago and the list has changed since. Nothing was changed.',
       );
+    let name = '';
     try {
       const view = await viewOf(access);
       const found = MEMBER_ID.test(memberId)
@@ -579,6 +615,17 @@ export function registerCheckinRoutes(
         : undefined;
       if (!found) {
         refuse(res, 400, 'That person is not on the going list of this event.');
+        return;
+      }
+      name = found.person.name;
+      // What the page was showing for this person when it was pressed.
+      const shows = (req.body as Record<string, unknown>).seen;
+      if (
+        shows !== undefined &&
+        shows !== '' &&
+        !CHECKIN_ANSWERS.includes(shows as CheckinAnswer)
+      ) {
+        stale();
         return;
       }
       const allowed = undo(answer)
@@ -624,18 +671,19 @@ export function registerCheckinRoutes(
       const queued = made !== '' || sent !== '';
       let at = new Date(now().getTime() - (Date.now() - arrivedAt));
       if (queued) {
-        const waited = Number(sent) - Number(made);
+        const between = Number(sent) - Number(made);
         if (
           !MILLIS.test(made) ||
           !MILLIS.test(sent) ||
           (seq !== '' && !MILLIS.test(seq)) ||
-          waited < 0
+          between < -CLOCK_SLACK_MS
         ) {
-          // Not a time, or made after it was sent.
+          // Not a time, or the phone's clock was put back since: how long
+          // the mark waited cannot be told.
           stale();
           return;
         }
-        at = new Date(at.getTime() - waited);
+        at = new Date(at.getTime() - Math.max(between, 0));
         if (at.getTime() < view.opensAt.getTime()) {
           // Made before check-in opened.
           stale();
@@ -651,6 +699,12 @@ export function registerCheckinRoutes(
         markedBy: access.session.userId,
         at,
         queued,
+        seen:
+          shows === undefined
+            ? undefined
+            : shows === ''
+              ? null
+              : (shows as CheckinAnswer),
         sent:
           queued && seq !== ''
             ? {
@@ -675,6 +729,17 @@ export function registerCheckinRoutes(
     } catch (error: unknown) {
       if (error instanceof CheckinStaleError) {
         stale();
+      } else if (error instanceof CheckinUnseenError) {
+        const { standing } = error;
+        const stored = standing
+          ? MARKED_AS[standing.answer]
+          : 'is not marked any more.';
+        refuse(
+          res,
+          409,
+          `${name} ${stored} That changed after your page was loaded, so your answer was not saved.`,
+          checkinPageUrl(access.eventId, {}, memberId),
+        );
       } else if (error instanceof CheckinFinishedError) {
         refuse(
           res,

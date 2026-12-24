@@ -16,6 +16,7 @@ const fakes = vi.hoisted(() => ({
   flagGet: vi.fn(),
   hashes: vi.fn(),
   bans: vi.fn(),
+  photoStands: vi.fn(),
   fetchBytes: vi.fn(),
   logAlert: vi.fn<(client: unknown, entry: LogEntry) => Promise<boolean>>(),
 }));
@@ -69,7 +70,10 @@ beforeEach(async () => {
       ban = hash;
       return true;
     },
-    banHashes: async () => [{ banId: 7, hash: ban, meetupIds: ['1001'] }],
+    banHashes: async () => [
+      { banId: 7, version: 'v1', hash: ban, meetupIds: ['1001'] },
+    ],
+    photoStands: fakes.photoStands,
     memberHashes: async () => new Map(),
     putMemberHash: async () => undefined,
     deleteMemberHashes: async () => 0,
@@ -85,6 +89,7 @@ beforeEach(async () => {
   });
   fakes.fetchBytes.mockResolvedValue(picture);
   fakes.logAlert.mockResolvedValue(true);
+  fakes.photoStands.mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -108,6 +113,17 @@ describe('the production wiring', () => {
     );
     const asked = new Set(fakes.flagGet.mock.calls.map(([key]) => String(key)));
     expect([...asked]).toEqual(['reused-picture']);
+  });
+
+  it('nothing is alerted when the ban or its photo changed just before', async () => {
+    fakes.flagGet.mockResolvedValue({ stage: 'on', version: 1 });
+    fakes.photoStands.mockResolvedValue(false);
+    await runReusedPictureDailySafely(defaultReusedPictureDeps(client), roster);
+    expect(fakes.photoStands).toHaveBeenCalledExactlyOnceWith(
+      { banId: 7, version: 'v1' },
+      '2002',
+    );
+    expect(fakes.logAlert).not.toHaveBeenCalled();
   });
 
   it('with ban-watch On and reused-picture Off, nothing is', async () => {

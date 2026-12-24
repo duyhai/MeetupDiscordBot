@@ -20,12 +20,25 @@ import {
 import {
   PAGE_NOW,
   emptyNewHostsDeps,
+  fakeNewMembers,
   fakeOrganizerDeps,
   fakePageDeps,
 } from './pageFakes.js';
 import { photoCheckWorld, samplePerson } from './photoCheckFakes.js';
 
 afterEach(closeServers);
+
+const SAMPLE_PARAMS: Record<string, string> = {
+  period: '2026-09',
+  memberId: '123456',
+  id: '1',
+  side: 'old',
+  rowId: '1',
+  action: 'approve',
+  eventId: '311000001',
+  key: 'hosting-path',
+  token: 'x'.repeat(22),
+};
 
 /** Photo checks with one save, number 1. */
 function savedPhotoChecks() {
@@ -73,6 +86,20 @@ function buildRouter(clock: () => number = () => PAGE_NOW.getTime()) {
           ...emptyNewHostsDeps(() => new Date(clock())),
           // Nor the Photo checks page without its own.
           photoChecks: savedPhotoChecks(),
+          // So are the New members page and its pictures.
+          banWatchOn: async () => true,
+          newMembers: fakeNewMembers({
+            sightings: [
+              {
+                memberId: SAMPLE_PARAMS.memberId,
+                name: 'Sample Ann',
+                firstSeenOn: PAGE_NOW.toISOString().slice(0, 10),
+              },
+            ],
+            photos: {
+              [SAMPLE_PARAMS.memberId]: Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+            },
+          }),
         }),
       }),
   });
@@ -104,18 +131,6 @@ function protectedUseLayers(router: express.Router): string[] {
 }
 const GETS = ROUTES.filter((r) => r.method === 'get');
 const UNSAFE = ROUTES.filter((r) => r.method !== 'get' && r.method !== 'head');
-
-const SAMPLE_PARAMS: Record<string, string> = {
-  period: '2026-09',
-  memberId: '123456',
-  id: '1',
-  side: 'old',
-  rowId: '1',
-  action: 'approve',
-  eventId: '311000001',
-  key: 'hosting-path',
-  token: 'x'.repeat(22),
-};
 
 /** Statuses other than 200 that a signed-in, allowed GET is expected to answer. */
 const EXPECTED_ALLOWED: Record<string, number> = {
@@ -162,6 +177,8 @@ const EXPECTED_UNSAFE_ALLOWED: Record<string, number> = {
   'POST /hosts/feedback/ask': 303,
   // A fake Leadership check says no: refused, back to the member's page.
   'POST /hosts/promotion/:memberId': 303,
+  // Saves nothing: a Safari reload of a refused save lands here.
+  'POST /features': 303,
   // An empty form is 'invalid', back to the Features page.
   'POST /features/testers': 303,
   'POST /features/:key': 303,

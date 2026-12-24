@@ -148,6 +148,8 @@ export interface DashboardDeps {
   hostingPathOn?: () => Promise<boolean>;
   /** The same for check-in and the nav's Photo checks item. */
   photoChecksOn?: () => Promise<boolean>;
+  /** The same for ban-watch and the nav's New members item. */
+  banWatchOn?: () => Promise<boolean>;
   homeReports?: (viewer: {
     userId: string;
     /** The session's kept roles: a hint only, never an access decision. */
@@ -176,6 +178,8 @@ interface Locals {
   newHostsNav?: boolean;
   /** See PageUser.photoChecksNav. */
   photoChecksNav?: boolean;
+  /** See PageUser.newMembersNav. */
+  newMembersNav?: boolean;
 }
 
 const locals = (res: Response) => res.locals as Locals;
@@ -215,7 +219,8 @@ export function dashboardLocals(res: Response): {
   /** The session, as the page shell wants it (the nav's New hosts item). */
   pageUser: PageUser;
 } {
-  const { session, sid, nonce, newHostsNav, photoChecksNav } = locals(res);
+  const { session, sid, nonce, newHostsNav, photoChecksNav, newMembersNav } =
+    locals(res);
   if (!session || !sid) {
     throw new Error('dashboardLocals read outside the dashboard session gate');
   }
@@ -227,6 +232,7 @@ export function dashboardLocals(res: Response): {
       ...session,
       newHostsNav: newHostsNav === true,
       photoChecksNav: photoChecksNav === true,
+      newMembersNav: newMembersNav === true,
     },
   };
 }
@@ -794,14 +800,15 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
     // For the nav only, and asked only for a session that says leadership.
     // enabled() never rejects; a flag that cannot be read hides the item.
     const leader = current.staffRoles?.includes('leadership') === true;
-    const [newHostsNav, photoChecksNav] = await Promise.all(
-      [deps.hostingPathOn, deps.photoChecksOn].map(
+    const [newHostsNav, photoChecksNav, newMembersNav] = await Promise.all(
+      [deps.hostingPathOn, deps.photoChecksOn, deps.banWatchOn].map(
         async (on) =>
           leader && on !== undefined && (await on().catch(() => false)),
       ),
     );
     locals(res).newHostsNav = newHostsNav;
     locals(res).photoChecksNav = photoChecksNav;
+    locals(res).newMembersNav = newMembersNav;
     next();
   };
 

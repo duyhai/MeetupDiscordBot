@@ -13,7 +13,7 @@ export const PICTURE_HASH_BYTES =
  * Raise it whenever a hash is made another way: stored rows with another
  * number are not used, are deleted by the next run, and are made again.
  */
-export const PICTURE_HASH_VERSION = 1;
+export const PICTURE_HASH_VERSION = 2;
 
 /**
  * Whether this is a hash: one way up, or two for a picture with a rotation
@@ -32,8 +32,7 @@ export interface BanPhotoVersion {
 }
 
 /** An active ban's photo hash, with the Meetup ids the ban is already known by. */
-export interface BanPictureHash {
-  banId: number;
+export interface BanPictureHash extends BanPhotoVersion {
   hash: Buffer;
   meetupIds: string[];
 }

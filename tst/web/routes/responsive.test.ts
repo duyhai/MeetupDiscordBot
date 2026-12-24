@@ -241,8 +241,8 @@ describe('tables on narrow screens', () => {
           expect(t.attrs).not.toContain('stack');
           continue;
         }
-        // The Suspensions table adds its own class for column widths.
-        expect(t.attrs).toMatch(/^ class="stack( records)?"$/);
+        // The Suspensions and Identity changes tables add their own class.
+        expect(t.attrs).toMatch(/^ class="stack( records| changes)?"$/);
         expect(t.markup).toMatch(/<td/);
         expect(labelProblems(t.markup)).toEqual([]);
       }
