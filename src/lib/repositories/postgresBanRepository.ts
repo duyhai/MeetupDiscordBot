@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import pg from 'pg';
 
 import {
@@ -59,8 +61,10 @@ const HIT_REASONS_SQL = BAN_HIT_REASONS.map((reason) => `'${reason}'`).join(
  * ban watch sighting, so the same one is never alerted twice. posted_at is
  * null until its alert has landed; claimed_at is when a run last took it to
  * post, so a post that failed (or a run that died) is retried and two runs
- * never post the same one. Both tables hold their unique key inline (no
- * separate index to guard), and both go with their ban row.
+ * never post the same one; claim_token names the run holding it, so a run
+ * that lost its claim cannot release or mark it. Both tables hold their
+ * unique key inline (no separate index to guard), and both go with their ban
+ * row. member_ban_watch_state: the one cursor of the daily RSVP lookups.
  */
 export const BAN_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS member_bans (
@@ -115,7 +119,42 @@ CREATE TABLE IF NOT EXISTS member_ban_hits (
   first_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   claimed_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
   posted_at   TIMESTAMPTZ,
+  claim_token TEXT,
   PRIMARY KEY (ban_id, source, subject_key)
+);
+DO $do$
+BEGIN
+  -- A hits table made by an earlier build (this schema step runs whenever
+  -- bans are used, whatever the ban-watch flag) lacks the later columns.
+  -- Guarded on the catalog, so an up-to-date table is only read. Its rows
+  -- were alerted under the old build: they count as posted.
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+     WHERE table_schema = current_schema()
+       AND table_name = 'member_ban_hits' AND column_name = 'posted_at'
+  ) THEN
+    ALTER TABLE member_ban_hits
+      ADD COLUMN IF NOT EXISTS reason TEXT NOT NULL DEFAULT 'meetup-id'
+        CHECK (reason IN (${HIT_REASONS_SQL})),
+      ADD COLUMN IF NOT EXISTS other_id TEXT
+        CHECK (other_id IS NULL OR other_id ~ '^[0-9]{1,20}$'),
+      ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      ADD COLUMN IF NOT EXISTS posted_at TIMESTAMPTZ;
+    UPDATE member_ban_hits SET posted_at = first_at;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+     WHERE table_schema = current_schema()
+       AND table_name = 'member_ban_hits' AND column_name = 'claim_token'
+  ) THEN
+    ALTER TABLE member_ban_hits ADD COLUMN IF NOT EXISTS claim_token TEXT;
+  END IF;
+END
+$do$;
+CREATE TABLE IF NOT EXISTS member_ban_watch_state (
+  name       TEXT PRIMARY KEY CHECK (name IN ('rsvp-cursor')),
+  value      TEXT NOT NULL CHECK (value ~ '^[0-9]{1,20}$'),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 `;
 
@@ -709,14 +748,15 @@ export class PostgresBanRepository {
   }
 
   /**
-   * Takes a sighting to post its alert. True when this caller should post
+   * Takes a sighting to post its alert. A token when this caller should post
    * now: the first time the ban, source and subject are seen together, or
    * when an earlier claim never posted and is no longer held (released, or
-   * older than the lease). False once it is posted, and while another run
-   * holds it: two runs never both post. A re-ban is a new row with a new
-   * id, so it claims (and alerts) again.
+   * older than the lease). Undefined once it is posted, and while another
+   * run holds it: two runs never both post. The token goes back with
+   * markHitPosted or releaseHit. A re-ban is a new row with a new id, so it
+   * claims (and alerts) again.
    */
-  async claimHit(hit: BanHitClaim): Promise<boolean> {
+  async claimHit(hit: BanHitClaim): Promise<string | undefined> {
     assertHitKey(hit);
     if (
       !BAN_HIT_REASONS.includes(hit.reason) ||
@@ -724,11 +764,13 @@ export class PostgresBanRepository {
     ) {
       throw new RangeError('bad ban hit');
     }
+    const token = randomUUID();
     const result = await this.pool.query(
-      `INSERT INTO member_ban_hits (ban_id, source, subject_key, reason, other_id)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO member_ban_hits
+         (ban_id, source, subject_key, reason, other_id, claim_token)
+       VALUES ($1, $2, $3, $4, $5, $7)
        ON CONFLICT (ban_id, source, subject_key) DO UPDATE
-         SET claimed_at = now()
+         SET claimed_at = now(), claim_token = EXCLUDED.claim_token
        WHERE member_ban_hits.posted_at IS NULL
          AND member_ban_hits.claimed_at < now() - make_interval(mins => $6)`,
       [
@@ -738,30 +780,58 @@ export class PostgresBanRepository {
         hit.reason,
         hit.otherId ?? null,
         BAN_HIT_LEASE_MINUTES,
+        token,
       ],
     );
-    return result.rowCount === 1;
+    return result.rowCount === 1 ? token : undefined;
   }
 
-  /** The alert landed: this sighting is never claimed again. */
-  async markHitPosted(key: BanHitKey): Promise<void> {
+  /**
+   * The alert landed: this sighting is never claimed again. Only for the
+   * run whose claim still stands (`token` from claimHit).
+   */
+  async markHitPosted(key: BanHitKey, token: string): Promise<void> {
     assertHitKey(key);
     await this.pool.query(
       `UPDATE member_ban_hits SET posted_at = now()
         WHERE ban_id = $1 AND source = $2 AND subject_key = $3
-          AND posted_at IS NULL`,
-      [key.banId, key.source, key.subjectKey],
+          AND posted_at IS NULL AND claim_token = $4`,
+      [key.banId, key.source, key.subjectKey, token],
     );
   }
 
-  /** The post failed: the next run may claim it at once. */
-  async releaseHit(key: BanHitKey): Promise<void> {
+  /**
+   * The post failed: the next run may claim it at once. Only for the run
+   * whose claim still stands, so a slow poster cannot free another's claim.
+   */
+  async releaseHit(key: BanHitKey, token: string): Promise<void> {
     assertHitKey(key);
     await this.pool.query(
       `UPDATE member_ban_hits SET claimed_at = '-infinity'
         WHERE ban_id = $1 AND source = $2 AND subject_key = $3
-          AND posted_at IS NULL`,
-      [key.banId, key.source, key.subjectKey],
+          AND posted_at IS NULL AND claim_token = $4`,
+      [key.banId, key.source, key.subjectKey, token],
+    );
+  }
+
+  /** The Meetup id the daily RSVP lookups last got through, if any. */
+  async rsvpCursor(): Promise<string | undefined> {
+    const result = await this.pool.query<{ value: string }>(
+      `SELECT value FROM member_ban_watch_state WHERE name = 'rsvp-cursor'`,
+    );
+    return result.rows[0]?.value;
+  }
+
+  async setRsvpCursor(memberId: string): Promise<void> {
+    if (typeof memberId !== 'string' || !OTHER_ID.test(memberId)) {
+      throw new RangeError('bad rsvp cursor');
+    }
+    await this.pool.query(
+      `INSERT INTO member_ban_watch_state (name, value)
+       VALUES ('rsvp-cursor', $1)
+       ON CONFLICT (name) DO UPDATE
+         SET value = EXCLUDED.value, updated_at = now()`,
+      [memberId],
     );
   }
 
