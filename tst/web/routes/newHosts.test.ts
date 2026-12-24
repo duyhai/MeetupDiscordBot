@@ -929,12 +929,14 @@ describe('asking with no linked Meetup account', () => {
     }
     expect(asks.find((a) => a.aboutId === CAM)?.askedAgain).toBe(0);
     expect(HOST_REQUEST_RESULT_MESSAGES['feedback-unlinked']).toBe(
-      'Nobody was asked. Link your Meetup account first.',
+      'Nobody was asked. Link your Meetup account first: sign in to the Host dashboard with Meetup and link your Discord account there.',
     );
     const queue = await get(
       '/dashboard/hosts/requests?result=feedback-unlinked',
     );
-    expect(queue.text).toContain('Link your Meetup account first.');
+    expect(queue.text).toContain(
+      'sign in to the Host dashboard with Meetup and link your Discord account there.',
+    );
   });
 });
 
