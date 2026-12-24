@@ -116,10 +116,11 @@ export class PostgresPictureHashRepository {
   async banHashes(): Promise<BanPictureHash[]> {
     const result = await this.pool.query<{
       ban_id: number;
+      version: string;
       hash: Buffer;
       meetup_ids: string[];
     }>(
-      `SELECT h.ban_id, h.hash,
+      `SELECT h.ban_id, b.photo_updated_at::text AS version, h.hash,
               array_append(ARRAY(
                 SELECT i.value FROM member_ban_identities i
                  WHERE i.ban_id = b.id AND i.kind = 'meetup'), b.member_id) AS meetup_ids
@@ -132,9 +133,28 @@ export class PostgresPictureHashRepository {
     );
     return result.rows.map((r) => ({
       banId: r.ban_id,
+      version: r.version,
       hash: r.hash,
       meetupIds: r.meetup_ids,
     }));
+  }
+
+  /**
+   * Whether the ban is still active with that version of its photo, and is
+   * not known by this Meetup id: asked right before an alert is sent.
+   */
+  async photoStands(ban: BanPhotoVersion, memberId: string): Promise<boolean> {
+    assertMemberId(memberId);
+    const result = await this.pool.query(
+      `SELECT 1 FROM member_bans b
+        WHERE b.id = $1 AND b.lifted_at IS NULL
+          AND b.photo_updated_at = $2::timestamptz AND b.member_id <> $3
+          AND NOT EXISTS (
+            SELECT 1 FROM member_ban_identities i
+             WHERE i.ban_id = b.id AND i.kind = 'meetup' AND i.value = $3)`,
+      [ban.banId, ban.version, memberId],
+    );
+    return result.rowCount === 1;
   }
 
   /** Every member's stored hash, by Meetup id. */
