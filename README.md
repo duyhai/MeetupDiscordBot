@@ -311,7 +311,8 @@ records the rest of the file.
 - **Other accounts and names.** An active ban can hold more Meetup ids (or
   profile links), Discord ids and names for the same person. They show as
   tags on the row, in the Manage pop-up and, for the names, on the Reference
-  card, where the filter finds them too. The 1.5 Leadership Team adds and
+  card, where the filter finds them too. A Discord id or a profile link is
+  refused as a name: it has a kind of its own. The 1.5 Leadership Team adds and
   removes them; Moderators only read them. An account that is a staff
   member's, or already on another ban, is not added until the person ticks
   that they checked it, and the other ban is never changed. Adding a ban for

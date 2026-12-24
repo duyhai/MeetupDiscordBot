@@ -65,7 +65,9 @@ export const BAN_REFERENCE_SCRIPT = staticRaw`(function(){var box=document.query
  * On a page that answers a POST in place: gives the browser the address of
  * the page it stands for (data-address, a path of ours). Without it, reload
  * offers to send the form again, and Back onto a second refusal is the
- * browser's "confirm resubmission" page. With scripts off that is what
+ * browser's "confirm resubmission" page. Safari still sends the form again on
+ * reload, now to this address: a page that uses `address` must answer a POST
+ * there with a redirect to itself and save nothing. With scripts off that is what
  * happens, and the browser still asks before it sends anything.
  */
 export const PAGE_ADDRESS_SCRIPT = staticRaw`history.replaceState(null,'',document.currentScript.getAttribute('data-address'));`;

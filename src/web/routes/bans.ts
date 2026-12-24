@@ -452,6 +452,18 @@ export function registerBanRoutes(
   // POST /dashboard/bans: Add a ban. CSRF, Origin, Sec-Fetch-Site and the
   // per-user rate limit are the router's unsafe-method guard.
   router.post(DASHBOARD_PATHS.bans, (async (req, res) => {
+    // Safari reloads a page that answered a POST by sending the form again,
+    // to the address the page took (answerForm): the list's, which names the
+    // list it shows. No form sends there. Nothing is read from the body or
+    // saved; the list is read instead.
+    if (req.query.show !== undefined) {
+      const show = parseBanShow(req.query.show);
+      res.redirect(
+        303,
+        bannedTabPath({ show, page: parsePage(req.query.page) }),
+      );
+      return;
+    }
     const body = req.body as Record<string, unknown> | undefined;
     const kept = {
       memberId: text(body, 'memberId'),

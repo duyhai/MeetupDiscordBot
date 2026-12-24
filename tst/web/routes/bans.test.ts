@@ -1609,6 +1609,51 @@ describe('Banned page: a refused submit keeps what was typed', () => {
     expect(replaced).toEqual([[null, '', '/dashboard/bans?page=2']]);
   });
 
+  it('Safari reloads a refusal by sending the form to the page: it reads that page and saves nothing', async () => {
+    for (const leader of [true, false]) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const { post, banActions } = await postSetup({
+        leader,
+        rows: SAMPLE_ROWS(),
+      });
+      for (const [address, body] of [
+        // A refused account, then a refused ban that would be recorded now.
+        [`${TAB}?show=active`, { kind: 'discord', value: '12345' }],
+        [`${TAB}?show=active&page=2`, { reason: '' }],
+        [`${TAB}?show=lifted`, ADD],
+      ] as const) {
+        // eslint-disable-next-line no-await-in-loop -- in order
+        const res = await post(address, body);
+        expect(res.status).toBe(303);
+        expect(location(res)).toBe(address);
+      }
+      expect(banActions.record).not.toHaveBeenCalled();
+    }
+  });
+
+  it('only a known list and page number are kept from that address', async () => {
+    const { post, banActions } = await postSetup();
+    const res = await post(`${TAB}?show=<b>&page=x&result=recorded`, ADD);
+    expect(res.status).toBe(303);
+    expect(location(res)).toBe(`${TAB}?show=active`);
+    expect(banActions.record).not.toHaveBeenCalled();
+  });
+
+  it('no form on the page sends to an address with a list in it', async () => {
+    const { get, post } = await postSetup({
+      rows: SAMPLE_ROWS(),
+      actions: { record: failing('bad-date') },
+    });
+    for (const text of [
+      (await get(`${TAB}?show=active`)).text,
+      (await post('/dashboard/bans', { ...ADD, show: 'lifted' })).text,
+    ]) {
+      const actions = [...text.matchAll(/action="([^"]*)"/g)].map((m) => m[1]);
+      expect(actions).toContain('/dashboard/bans');
+      expect(actions.filter((a) => a.includes('?'))).toEqual([]);
+    }
+  });
+
   it('Add a ban sent from the Lifted list comes back on the Lifted list, filled in', async () => {
     const { post } = await postSetup({
       rows: SAMPLE_ROWS(),
