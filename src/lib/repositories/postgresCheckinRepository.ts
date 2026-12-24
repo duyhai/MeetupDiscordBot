@@ -327,6 +327,26 @@ export class PostgresCheckinRepository {
         );
         const standing =
           current.rows.length > 0 ? toMark(current.rows[0]) : null;
+        /**
+         * A host's doubt overrules leadership's list ('backfill'), also when
+         * it repeats the answer already stored: the next host is asked
+         * again. Called wherever a "not sure" is taken, before any return
+         * for "nothing changed". The lock waits for a save under way, which
+         * holds this table, so its row is seen here.
+         */
+        const hostIsNotSure = async (): Promise<void> => {
+          if (answer !== 'not-sure') {
+            return;
+          }
+          await client.query(
+            'LOCK TABLE event_checkin_marks IN ROW EXCLUSIVE MODE',
+          );
+          await client.query(
+            `DELETE FROM member_photo_checks
+              WHERE meetup_member_id = $1 AND source = 'backfill'`,
+            [memberId],
+          );
+        };
         if (sent) {
           const later = await client.query(
             `SELECT 1 FROM event_checkin_log
@@ -431,16 +451,7 @@ export class PostgresCheckinRepository {
             [memberId, eventId],
           );
         }
-        if (answer === 'not-sure') {
-          // A host's doubt overrules leadership's list ('backfill'), whoever
-          // came first: the next host is asked again. The mark is written
-          // above, so a save under way has ended and its row is seen here.
-          await client.query(
-            `DELETE FROM member_photo_checks
-              WHERE meetup_member_id = $1 AND source = 'backfill'`,
-            [memberId],
-          );
-        }
+        await hostIsNotSure();
         return made;
       },
     );

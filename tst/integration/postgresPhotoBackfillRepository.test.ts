@@ -968,6 +968,24 @@ const daysAgo = (days: number) =>
         expect(await save([ANA])).toMatchObject({ kind: 'dropped-off' });
       });
 
+      it('wins when it repeats the answer stored before the save: not sure, save, not sure again', async () => {
+        await regular(ANA, KAI);
+        await hostMark(ANA, 'not-sure');
+        // The list leaves out someone a host was not sure about, so the row
+        // is put there by hand: whatever let it in, the doubt must win.
+        const batch = await saved(KAI);
+        await pool.query(
+          `INSERT INTO member_photo_checks
+             (meetup_member_id, checked_at, source, checked_by, batch_id)
+           VALUES ($1, $2, 'backfill', $3, $4)`,
+          [ANA, NOW, LEADER_MEETUP, batch],
+        );
+        expect(await checkin.photoChecked([ANA])).toEqual(new Set([ANA]));
+        const again = await hostMark(ANA, 'not-sure');
+        expect(again?.answer).toBe('not-sure');
+        expect(await checkin.photoChecked([ANA, KAI])).toEqual(new Set([KAI]));
+      });
+
       it('wins though the answer was made before the save and only arrived after it', async () => {
         await regular(ANA);
         await saved(ANA);
