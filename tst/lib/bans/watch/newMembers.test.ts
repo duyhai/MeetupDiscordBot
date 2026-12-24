@@ -1,0 +1,187 @@
+import { Client } from 'discord.js';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  NEW_MEMBER_RUN_MAX,
+  NEW_MEMBER_STEP_MS,
+  NEW_MEMBERS_URL,
+  NewMembersDeps,
+  defaultNewMembersDeps,
+  finishNewMembersSafely,
+  newMembersEntry,
+  recordNewMembersSafely,
+  utcDay,
+} from '../../../../src/lib/bans/watch/newMembers.js';
+import { logAlert } from '../../../../src/lib/helpers/discordLogger.js';
+
+vi.mock('../../../../src/lib/helpers/discordLogger.js', () => ({
+  logAlert: vi.fn().mockResolvedValue(true),
+}));
+
+const NOW = new Date('2026-10-05T18:00:30Z');
+const person = (id: string, name: string | null = `Sample ${id}`) => ({
+  id,
+  name,
+  username: null,
+  memberPhoto: null,
+});
+
+function made(overrides: Partial<NewMembersDeps> = {}) {
+  const store = {
+    recordRun: vi.fn(async (_day: string, m: readonly unknown[]) => ({
+      stored: m.length,
+      skipped: 0,
+    })),
+    purgeBefore: vi.fn(async (_day: string) => 0),
+    claimPost: vi.fn(async (_day: string): Promise<number | undefined> => 3),
+    releasePost: vi.fn(async (_day: string) => undefined),
+  };
+  const deps = {
+    enabled: vi.fn(async () => true),
+    seenBefore: vi.fn(async () => new Set(['1', '2'])),
+    store: vi.fn(async () => store),
+    post: vi.fn(async () => true),
+    now: () => NOW,
+    ...overrides,
+  };
+  return { deps, store };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.clearAllMocks();
+});
+
+describe('recordNewMembersSafely', () => {
+  it('keeps the people the bot had never seen, with the day and the limit', async () => {
+    const { deps, store } = made();
+    await recordNewMembersSafely(deps, [
+      person('1'),
+      person('3'),
+      person('4', null),
+    ]);
+    expect(deps.seenBefore).toHaveBeenCalledWith(['1', '3', '4']);
+    expect(store.recordRun).toHaveBeenCalledWith(
+      '2026-10-05',
+      [
+        { memberId: '3', name: 'Sample 3' },
+        { memberId: '4', name: '' },
+      ],
+      NEW_MEMBER_RUN_MAX,
+    );
+    expect(deps.post).not.toHaveBeenCalled();
+  });
+
+  it('records a check that found nobody', async () => {
+    const { deps, store } = made();
+    await recordNewMembersSafely(deps, [person('1')]);
+    expect(store.recordRun).toHaveBeenCalledWith('2026-10-05', [], 200);
+  });
+
+  it('an empty roster is a failed read: no check is recorded', async () => {
+    const { deps } = made();
+    await recordNewMembersSafely(deps, []);
+    expect(deps.seenBefore).not.toHaveBeenCalled();
+    expect(deps.store).not.toHaveBeenCalled();
+  });
+
+  it('with ban-watch Off reads and keeps nothing', async () => {
+    const { deps } = made({ enabled: vi.fn(async () => false) });
+    await recordNewMembersSafely(deps, [person('3')]);
+    expect(deps.seenBefore).not.toHaveBeenCalled();
+    expect(deps.store).not.toHaveBeenCalled();
+  });
+
+  it('records no check when who was seen before cannot be read', async () => {
+    const { deps } = made({
+      seenBefore: async () => {
+        throw new Error('db down');
+      },
+    });
+    await expect(
+      recordNewMembersSafely(deps, [person('3')]),
+    ).resolves.toBeUndefined();
+    expect(deps.store).not.toHaveBeenCalled();
+  });
+
+  it('a slow read lets the sweep go on after the deadline, and stores nothing late', async () => {
+    let answer: (seen: Set<string>) => void = () => undefined;
+    const { deps, store } = made({
+      seenBefore: () =>
+        new Promise<Set<string>>((resolve) => {
+          answer = resolve;
+        }),
+    });
+    const run = recordNewMembersSafely(deps, [person('3')]);
+    await vi.advanceTimersByTimeAsync(NEW_MEMBER_STEP_MS);
+    await run;
+    answer(new Set());
+    await vi.advanceTimersByTimeAsync(1);
+    expect(store.recordRun).not.toHaveBeenCalled();
+  });
+});
+
+describe('finishNewMembersSafely', () => {
+  it('deletes what is over 30 days old, then posts the number and the link once', async () => {
+    const { deps, store } = made();
+    await finishNewMembersSafely(deps);
+    expect(store.purgeBefore).toHaveBeenCalledWith('2026-09-05');
+    expect(store.claimPost).toHaveBeenCalledWith('2026-10-05');
+    expect(deps.post).toHaveBeenCalledTimes(1);
+    expect(deps.post).toHaveBeenCalledWith({
+      title: 'New Meetup members today',
+      description: `3 new members. Compare with the ban list: ${NEW_MEMBERS_URL}`,
+    });
+    expect(store.releasePost).not.toHaveBeenCalled();
+  });
+
+  it('posts nothing when there is nobody, or the day is already posted', async () => {
+    const { deps, store } = made();
+    store.claimPost.mockResolvedValue(undefined);
+    await finishNewMembersSafely(deps);
+    expect(deps.post).not.toHaveBeenCalled();
+  });
+
+  it('gives the day back when the post did not land', async () => {
+    const { deps, store } = made({ post: vi.fn(async () => false) });
+    await finishNewMembersSafely(deps);
+    expect(store.releasePost).toHaveBeenCalledWith('2026-10-05');
+  });
+
+  it('still posts when the clean-up fails', async () => {
+    const { deps, store } = made();
+    store.purgeBefore.mockRejectedValue(new Error('db down'));
+    await finishNewMembersSafely(deps);
+    expect(deps.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('with ban-watch Off opens nothing and posts nothing', async () => {
+    const { deps } = made({ enabled: vi.fn(async () => false) });
+    await finishNewMembersSafely(deps);
+    expect(deps.store).not.toHaveBeenCalled();
+    expect(deps.post).not.toHaveBeenCalled();
+  });
+
+  it('never rejects, and never waits past its deadline', async () => {
+    const { deps } = made({ store: () => new Promise(() => undefined) });
+    const run = finishNewMembersSafely(deps);
+    await vi.advanceTimersByTimeAsync(NEW_MEMBER_STEP_MS);
+    await expect(run).resolves.toBeUndefined();
+  });
+});
+
+it('the post holds a number and the page link, and nothing else', async () => {
+  expect(newMembersEntry(1).description).toMatch(
+    /^1 new member\. Compare with the ban list: https:\/\/[^ ]+\/dashboard\/members\/new$/,
+  );
+  const client = {} as Client;
+  await defaultNewMembersDeps(client).post(newMembersEntry(2));
+  expect(logAlert).toHaveBeenCalledWith(client, newMembersEntry(2));
+});
+
+it('utcDay counts whole UTC days back', () => {
+  expect(utcDay(new Date('2026-03-01T00:00:00Z'), 1)).toBe('2026-02-28');
+});

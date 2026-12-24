@@ -902,7 +902,8 @@ export function staticRaw(strings: TemplateStringsArray): SafeHtml {
 // calendar-year table) and #y plus four digits (a year on the history
 // timeline): fixed shapes, so no text from data ever reaches a fragment.
 const LOCAL_PATH =
-  /^\/(?:dashboard|host)(\/[A-Za-z0-9._~%-]+)*\/?(\?[A-Za-z0-9._~%&=+-]*)?(#acted|#by-year|#y[0-9]{4}|#request-[1-9][0-9]{0,17})?$/;
+  // eslint-disable-next-line @stylistic/max-len -- one regular expression
+  /^\/(?:dashboard|host)(\/[A-Za-z0-9._~%-]+)*\/?(\?[A-Za-z0-9._~%&=+-]*)?(#acted|#by-year|#y[0-9]{4}|#request-[1-9][0-9]{0,17}|#ban-[1-9][0-9]{0,9})?$/;
 
 /** A request id, the event_requests key: as REQUEST_ID in requestPost.ts. */
 const REQUEST_ID_SHAPE = /^[1-9][0-9]{0,17}$/;
@@ -917,6 +918,17 @@ export function requestCardTarget(id: string): SafeHtml {
     throw new RangeError('not a request id');
   }
   return mintHtml(`<span class="req-target" id="request-${id}"></span>`);
+}
+
+/**
+ * A ban card's jump target on the Reference view (the New members page's
+ * #ban-<id>), minted here as requestCardTarget is.
+ */
+export function banCardTarget(id: number): SafeHtml {
+  if (!Number.isInteger(id) || id < 1 || id > 9_999_999_999) {
+    throw new RangeError('not a ban id');
+  }
+  return mintHtml(`<span class="ban-target" id="ban-${id}"></span>`);
 }
 
 function fourDigitYear(year: number): string {

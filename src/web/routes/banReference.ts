@@ -1,5 +1,11 @@
 import type { BanRow, BanState } from '../../lib/bans/types.js';
-import { SafeHtml, html, localUrl, memberText } from '../html.js';
+import {
+  SafeHtml,
+  banCardTarget,
+  html,
+  localUrl,
+  memberText,
+} from '../html.js';
 import { banPhotoPath, showChoices } from './bannedTab.js';
 
 /**
@@ -117,7 +123,7 @@ function referenceCardExtras(_card: BanReferenceCard): SafeHtml | '' {
 
 function cardHtml(card: BanReferenceCard): SafeHtml {
   return html`<li data-banref-key="${card.filterKey}">
-    ${face(card)}
+    ${banCardTarget(card.id)} ${face(card)}
     <div class="banref-body">
       <span class="banref-name">${memberText(card.name)}</span>
       ${referenceCardExtras(card)}

@@ -123,6 +123,29 @@ describe('runMeetupSweep', () => {
     expect(result.roster).toBe(roster);
   });
 
+  it('hands over the whole roster before it stores any baseline', async () => {
+    const roster = [member('a'), member('b')];
+    vi.mocked(getPaginatedData).mockResolvedValue(roster);
+    const seen = vi.fn(async (_roster: readonly MeetupGroupMember[]) => {
+      expect(repo.putMeetupSnapshot).not.toHaveBeenCalled();
+    });
+
+    await runMeetupSweep('sweep', undefined, seen);
+
+    expect(seen).toHaveBeenCalledTimes(1);
+    expect(seen).toHaveBeenCalledWith(roster);
+    expect(repo.putMeetupSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it('hands over nothing when the roster could not be read', async () => {
+    const seen = vi.fn(async () => undefined);
+    vi.mocked(getPaginatedData).mockRejectedValue(new Error('meetup down'));
+    await expect(runMeetupSweep('sweep', undefined, seen)).rejects.toThrow();
+    vi.mocked(getOrganizerAccessToken).mockResolvedValue(undefined);
+    await runMeetupSweep('sweep', undefined, seen);
+    expect(seen).not.toHaveBeenCalled();
+  });
+
   it('returns no roster when there is no token', async () => {
     vi.mocked(getOrganizerAccessToken).mockResolvedValue(undefined);
 

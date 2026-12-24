@@ -23,6 +23,7 @@ import {
   quizRadio,
   quizTarget,
   yearTarget,
+  banCardTarget,
   requestCardTarget,
 } from '../../src/web/html.js';
 
@@ -1020,6 +1021,21 @@ describe('timeline anchors and Meetup photos', () => {
     for (const bad of [-1, 1.5, 100, Number.NaN, '1" x="' as never]) {
       expect(() => quizAnchor(bad)).toThrow(RangeError);
       expect(() => quizTarget(bad)).toThrow(RangeError);
+    }
+  });
+
+  it("localUrl takes a ban card's anchor, a serial number and nothing else", () => {
+    expect(localUrl('/dashboard/bans?show=reference#ban-12').href).toBe(
+      '/dashboard/bans?show=reference#ban-12',
+    );
+    expect(String(banCardTarget(12))).toBe(
+      '<span class="ban-target" id="ban-12"></span>',
+    );
+    for (const bad of [0, 1.5, Number.NaN]) {
+      expect(() => banCardTarget(bad)).toThrow(RangeError);
+    }
+    for (const bad of ['#ban-', '#ban-0', '#ban-1x', '#ban-12345678901']) {
+      expect(() => localUrl(`/dashboard/bans${bad}`), bad).toThrow(RangeError);
     }
   });
 

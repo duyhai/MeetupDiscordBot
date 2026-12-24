@@ -471,6 +471,27 @@ describe('the New hosts wiring', () => {
     }
   });
 
+  it('asks the ban-watch flag as leadership, for the pages and the nav', async () => {
+    const enabled = vi.fn().mockResolvedValue(true);
+    vi.mocked(productionFeatures).mockReturnValue({
+      enabled,
+      decide: vi.fn(),
+      forget: vi.fn(),
+    });
+    try {
+      vi.mocked(createDashboardRouter).mockClear();
+      dashboardRouterFromEnv({ DASHBOARD_SESSION_SECRET: 'k'.repeat(48) });
+      const deps = vi.mocked(createDashboardRouter).mock.calls[0][0];
+      expect(await deps.banWatchOn?.()).toBe(true);
+      expect(await dashboardPageDeps().banWatchOn?.()).toBe(true);
+      expect(enabled.mock.calls).toEqual(
+        Array(2).fill(['ban-watch', { meetupMemberId: '', leadership: true }]),
+      );
+    } finally {
+      vi.mocked(productionFeatures).mockReset();
+    }
+  });
+
   it('asks the hosting-path flag as leadership, whoever they are on Meetup', async () => {
     const enabled = vi.fn().mockResolvedValue(true);
     vi.mocked(productionFeatures).mockReturnValue({

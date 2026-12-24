@@ -210,10 +210,16 @@ async function recordMeetupMember(
  * so the token helper can alert the organizers' channel about a credential
  * failure, while the backfill script runs standalone with no Discord
  * connection, where the helper logs the remedy instead.
+ *
+ * `beforeBaselines` gets the whole roster once it has been read and before
+ * any baseline is stored: the only moment a first sighting can still be told
+ * from everyone else. It must not reject. A roster that could not be read
+ * never reaches it.
  */
 export async function runMeetupSweep(
   source: WritableChangeSource,
   client?: Client,
+  beforeBaselines?: (roster: readonly MeetupGroupMember[]) => Promise<void>,
 ): Promise<{
   scanned: number;
   changed: number;
@@ -263,6 +269,8 @@ export async function runMeetupSweep(
     }
     members = await fetchRoster(retryToken);
   }
+
+  await beforeBaselines?.(members);
 
   // Thumbnails are fetched one at a time, each with a 5s ceiling. That is
   // fine for the handful of photo changes a normal day produces, and

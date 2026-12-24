@@ -145,6 +145,8 @@ export interface DashboardDeps {
    * item. Never rejects. Absent: the item is hidden.
    */
   hostingPathOn?: () => Promise<boolean>;
+  /** The same for ban-watch and the nav's New members item. */
+  banWatchOn?: () => Promise<boolean>;
   homeReports?: (viewer: {
     userId: string;
     /** The session's kept roles: a hint only, never an access decision. */
@@ -171,6 +173,8 @@ interface Locals {
   sid?: string;
   /** See PageUser.newHostsNav. */
   newHostsNav?: boolean;
+  /** See PageUser.newMembersNav. */
+  newMembersNav?: boolean;
 }
 
 const locals = (res: Response) => res.locals as Locals;
@@ -210,7 +214,7 @@ export function dashboardLocals(res: Response): {
   /** The session, as the page shell wants it (the nav's New hosts item). */
   pageUser: PageUser;
 } {
-  const { session, sid, nonce, newHostsNav } = locals(res);
+  const { session, sid, nonce, newHostsNav, newMembersNav } = locals(res);
   if (!session || !sid) {
     throw new Error('dashboardLocals read outside the dashboard session gate');
   }
@@ -218,7 +222,11 @@ export function dashboardLocals(res: Response): {
     session,
     sid,
     nonce,
-    pageUser: { ...session, newHostsNav: newHostsNav === true },
+    pageUser: {
+      ...session,
+      newHostsNav: newHostsNav === true,
+      newMembersNav: newMembersNav === true,
+    },
   };
 }
 
@@ -788,6 +796,10 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       current.staffRoles?.includes('leadership') === true &&
       deps.hostingPathOn !== undefined &&
       (await deps.hostingPathOn().catch(() => false));
+    locals(res).newMembersNav =
+      current.staffRoles?.includes('leadership') === true &&
+      deps.banWatchOn !== undefined &&
+      (await deps.banWatchOn().catch(() => false));
     next();
   };
 

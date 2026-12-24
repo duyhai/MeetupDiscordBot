@@ -27,6 +27,8 @@ export interface PageUser {
    * page checks the role live for itself.
    */
   newHostsNav?: boolean;
+  /** The same for ban-watch and the New members nav item. */
+  newMembersNav?: boolean;
 }
 
 /**
@@ -365,6 +367,23 @@ background:var(--surface);border-bottom:2px dashed var(--field);line-height:1.1}
 @media (min-width:640px){.banref-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s3)}
 .banref-body{padding:var(--s2) var(--s3) var(--s3)}}
 @media (min-width:1024px){.banref-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+/* New members (Leadership): people to check beside the ban, then everyone else as a list. */
+.nm-list{list-style:none;margin:0;padding:0}
+.nm-list li{display:flex;align-items:center;gap:var(--s3);padding:var(--s2) 0;border-top:1px solid var(--line)}
+.nm-list li>div{flex:1;min-width:0}.nm-list b,.nm-list small{display:block;overflow-wrap:anywhere}
+.nm-list small,.nm-pair small{color:var(--muted);font-size:var(--t-sm)}
+.banref-head h1{margin:0}
+.nm-list a,.nm-pair a{display:inline-flex;align-items:center;min-height:var(--tap)}
+.nm-face{display:flex;align-items:center;justify-content:center;flex:none;width:56px;height:56px;object-fit:cover;
+border-radius:var(--radius-ctl);background:var(--raised);color:var(--muted);font-size:.75rem;line-height:1.3;text-align:center}
+.nm-checks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s3);margin:0 0 var(--s4);padding:0;list-style:none}
+.nm-checks>li{border:1px solid var(--line);border-radius:var(--radius);padding:var(--s3)}
+.nm-checks p{margin:var(--s2) 0 0}
+.nm-pair{display:grid;grid-template-columns:1fr 1fr;gap:var(--s3);margin-top:var(--s2)}
+.nm-pair>div{min-width:0}.nm-pair small,.nm-pair b{display:block;overflow-wrap:anywhere}
+.nm-pair .nm-face{width:100%;max-width:140px;height:auto;aspect-ratio:1;margin-bottom:var(--s2);font-size:var(--t-sm)}
+@media (max-width:899.98px){.nm-checks{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:640px){.nm-checks{grid-template-columns:minmax(0,1fr)}.nm-list a{font-size:var(--t-sm)}}
 table.bans td.ban-date{white-space:nowrap;overflow-wrap:normal}
 table.bans td.ban-fixed{overflow-wrap:normal}
 /* Suspension records: short columns never break mid-word; text columns get room to wrap by words. */
@@ -1336,6 +1355,7 @@ export type NavKey =
   | 'noShowHistory'
   | 'suspensions'
   | 'bans'
+  | 'newMembers'
   | 'hostRequests'
   | 'newHosts'
   | 'hostPromotion'
@@ -1389,6 +1409,11 @@ const NAV: readonly (NavPage | { group: string; pages: readonly NavPage[] })[] =
           'Suspensions',
         ),
         page('bans', dashboardPath(DASHBOARD_PATHS.bans), 'Banned'),
+        page(
+          'newMembers',
+          dashboardPath(DASHBOARD_PATHS.newMembers),
+          'New members',
+        ),
         page(
           'identity',
           dashboardPath(DASHBOARD_PATHS.identity),
@@ -1492,9 +1517,11 @@ const PREVIEWS_LINK: NavPage = page(
 /** The accordion nav (ui/nav.ts); the current page's group renders open. */
 function siteNav(current: NavKey | undefined, user: PageUser): SafeHtml {
   const leader = user.staffRoles?.includes('leadership') === true;
-  // New hosts is for leadership, and only while its feature is on.
+  // New hosts and New members are for leadership, and only while their
+  // feature is on.
   const shown = (p: NavPage) =>
-    p.key !== 'newHosts' || (user.newHostsNav === true && leader);
+    (p.key !== 'newHosts' || (user.newHostsNav === true && leader)) &&
+    (p.key !== 'newMembers' || (user.newMembersNav === true && leader));
   const link = (p: NavPage) => ({
     key: p.key,
     href: localUrl(p.path),
