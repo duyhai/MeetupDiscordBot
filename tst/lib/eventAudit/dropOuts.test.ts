@@ -15,6 +15,7 @@ import {
   dueForRead,
   lateDropOuts,
   pruneDropOuts,
+  startsOver,
   trackDropOuts,
 } from '../../../src/lib/eventAudit/dropOuts.js';
 import { ReadMeetup, RsvpList } from '../../../src/lib/eventAudit/meetup.js';
@@ -44,7 +45,7 @@ const read = (
   to: h(at),
   going: new Set(ids),
   waiting: new Set(waiting),
-  confirmed: true,
+  readTwice: true,
 });
 
 const compare = (
@@ -54,6 +55,7 @@ const compare = (
 ) =>
   compareGoing({
     previous,
+    pending: [],
     lastReadAt: previous[0]?.lastGoingAt ?? null,
     knownStartAt: START,
     changedAt: null,
@@ -63,7 +65,7 @@ const compare = (
   });
 
 describe('compareGoing', () => {
-  it('someone going before and not now left between the two reads', () => {
+  it('someone going before and not now is missing, between the two reads, and not yet confirmed', () => {
     expect(
       compare(
         [going('1001', h(-20)), going('1002', h(-20))],
@@ -71,7 +73,8 @@ describe('compareGoing', () => {
       ),
     ).toEqual({
       going: [going('1002', h(-19))],
-      dropOuts: [
+      confirmed: [],
+      missing: [
         {
           ...going('1001', h(-20)),
           goneBy: h(-19),
@@ -89,7 +92,7 @@ describe('compareGoing', () => {
         lastReadAt: null,
         knownStartAt: null,
       }),
-    ).toEqual({ going: [going('1001', h(-19))], dropOuts: [] });
+    ).toEqual({ going: [going('1001', h(-19))], missing: [], confirmed: [] });
   });
 
   it('moved to the waitlist is not leaving, and leaving the waitlist is not dropping out', () => {
@@ -97,10 +100,10 @@ describe('compareGoing', () => {
       [going('1001', h(-20)), going('1002', h(-20))],
       read(-19, ['1002'], ['1001']),
     );
-    expect(toWaitlist?.dropOuts).toEqual([]);
+    expect(toWaitlist?.missing).toEqual([]);
     // Then off the waitlist: they had no spot any more.
     expect(
-      compare(toWaitlist?.going ?? [], read(-18, ['1002']))?.dropOuts,
+      compare(toWaitlist?.going ?? [], read(-18, ['1002']))?.missing,
     ).toEqual([]);
   });
 
@@ -111,14 +114,14 @@ describe('compareGoing', () => {
     );
     expect(joined?.going).toContainEqual(going('1001', h(-19), h(-20)));
     expect(
-      compare(joined?.going ?? [], read(-18, ['1002']))?.dropOuts,
+      compare(joined?.going ?? [], read(-18, ['1002']))?.missing,
     ).toMatchObject([{ memberId: '1001', joinedAfter: h(-20) }]);
   });
 
   it('keeps nothing about someone who left before the 2-day line', () => {
     const before = [going('1001', h(-51)), going('1002', h(-51))];
-    expect(compare(before, read(-48, ['1002']))?.dropOuts).toEqual([]);
-    expect(compare(before, read(-47.9, ['1002']))?.dropOuts).toHaveLength(1);
+    expect(compare(before, read(-48, ['1002']))?.missing).toEqual([]);
+    expect(compare(before, read(-47.9, ['1002']))?.missing).toHaveLength(1);
   });
 
   it('never believes nobody going where someone was, whoever is on the waitlist', () => {
@@ -134,12 +137,12 @@ describe('compareGoing', () => {
   it('counts nobody as gone on one read', () => {
     const before = [going('1001', h(-20)), going('1002', h(-20))];
     expect(
-      compare(before, { ...read(-19, ['1002']), confirmed: false }),
+      compare(before, { ...read(-19, ['1002']), readTwice: false }),
     ).toBeUndefined();
     // With nobody missing, one read is enough.
     expect(
-      compare(before, { ...read(-19, ['1001', '1002']), confirmed: false }),
-    ).toMatchObject({ dropOuts: [] });
+      compare(before, { ...read(-19, ['1001', '1002']), readTwice: false }),
+    ).toMatchObject({ missing: [], confirmed: [] });
   });
 
   it.each([
@@ -161,14 +164,14 @@ describe('compareGoing', () => {
     );
     expect(change === undefined ? 'held' : 'kept').toBe(outcome);
     if (change) {
-      expect(change.dropOuts).toHaveLength(gone);
+      expect(change.missing).toHaveLength(gone);
     }
   });
 
   it('an event moved later: gone before its new 2-day line keeps nothing', () => {
     const before = [going('1001', h(-46)), going('1002', h(-46))];
     const next = { ...read(-45, ['1002']), startAt: h(10) };
-    expect(compare(before, next)?.dropOuts).toEqual([]);
+    expect(compare(before, next)?.missing).toEqual([]);
   });
 
   it('marks hosts', () => {
@@ -177,34 +180,88 @@ describe('compareGoing', () => {
         [going('1001', h(-20)), going('1002', h(-20))],
         read(-19, ['1002']),
         { hosts: new Set(['1001']) },
-      )?.dropOuts,
+      )?.missing,
     ).toMatchObject([{ memberId: '1001', isHost: true }]);
   });
 
   it('a start that changed between the reads marks who left as possibly because of it', () => {
     const next = { ...read(-19, ['1002']), startAt: h(-5) };
     expect(
-      compare([going('1001', h(-20)), going('1002', h(-20))], next)?.dropOuts,
+      compare([going('1001', h(-20)), going('1002', h(-20))], next)?.missing,
     ).toMatchObject([{ memberId: '1001', startAt: START, movedAt: h(-19) }]);
   });
 
-  it('a move is noted on people who were there, not on those who joined after it', () => {
-    const stayed = Array.from({ length: 9 }, (_, i) => String(2001 + i));
-    const dropOuts = compare(
+  it('a move is noted on everyone: joining after it is only what one read said', () => {
+    const missing = compare(
       [
         going('1001', h(-20)),
-        going('1002', h(-20), h(-31)),
-        going('1003', h(-20), h(-29)),
-        ...stayed.map((id) => going(id, h(-20))),
-      ],
-      read(-19, stayed),
+        ...['2001', '2002', '2003'].map((id) => going(id, h(-20))),
+      ].map((p) => ({ ...p, joinedAfter: h(-29) })),
+      read(-19, ['2001', '2002', '2003']),
       { changedAt: h(-30) },
-    )?.dropOuts;
-    expect(dropOuts?.map((d) => [d.memberId, d.movedAt])).toEqual([
-      ['1001', h(-30)],
-      ['1002', h(-30)],
-      ['1003', null],
+    )?.missing;
+    expect(missing).toMatchObject([
+      { memberId: '1001', movedAt: h(-30), joinedAfter: h(-29) },
     ]);
+  });
+
+  describe('someone the last read did not have', () => {
+    const LEFT = going('1001', h(-20));
+    const STAYED = going('1002', h(-19));
+    const next = (r: GoingRead) => compare([STAYED], r, { pending: [LEFT] });
+
+    it('is confirmed when this read does not have them either', () => {
+      expect(next(read(-18, ['1002']))).toMatchObject({
+        going: [{ memberId: '1002' }],
+        missing: [],
+        confirmed: ['1001'],
+      });
+    });
+
+    it('is back as if never away when it has them', () => {
+      expect(next(read(-18, ['1001', '1002']))).toEqual({
+        going: [going('1001', h(-18)), going('1002', h(-18))],
+        missing: [],
+        confirmed: [],
+      });
+    });
+
+    it('is not confirmed on the waitlist, or by a read not made twice', () => {
+      expect(next(read(-18, ['1002'], ['1001']))?.confirmed).toEqual([]);
+      expect(
+        next({ ...read(-18, ['1002']), readTwice: false }),
+      ).toBeUndefined();
+    });
+  });
+
+  it('the first read is not believed with nobody going', () => {
+    expect(
+      compare([], read(-51, [], ['1009']), {
+        lastReadAt: null,
+        knownStartAt: null,
+      }),
+    ).toBeUndefined();
+  });
+
+  it('someone seen going once the event had begun is not missing later', () => {
+    const before = [going('1001', h(0)), going('1002', h(0))];
+    expect(compare(before, read(1, ['1002']))?.missing).toEqual([]);
+  });
+});
+
+describe('startsOver', () => {
+  it.each([
+    [1, 8, true],
+    [6, 8, false],
+    [5, 8, true],
+    [1, 2, false],
+    [30, 40, false],
+    [29, 40, true],
+    [100, 110, false],
+    [100, 111, true],
+  ])('a first read of %i, then %i: %s', (first, second, outcome) => {
+    const ids = Array.from({ length: second }, (_, i) => String(1001 + i));
+    expect(startsOver(ids.slice(0, first), read(-50, ids))).toBe(outcome);
   });
 });
 
@@ -231,7 +288,7 @@ describe('lateDropOuts', () => {
   const view = (
     dropOuts: DropOut[],
     startsAt = START,
-    goingNow?: ReadonlySet<string>,
+    goingNow: ReadonlySet<string> = new Set(),
   ) => lateDropOuts({ watch: WATCH, dropOuts }, { startsAt, goingNow });
 
   it('says when the window straddles the 2-day line', () => {
@@ -267,25 +324,61 @@ describe('lateDropOuts', () => {
     ).toEqual([]);
   });
 
-  it('passes on the move and the host mark', () => {
+  it('passes on the move, and leaves hosts out', () => {
     expect(
-      view([drop('1001', -20, -19, { movedAt: h(-79), isHost: true })])
-        .dropOuts,
-    ).toMatchObject([{ movedAt: h(-79), isHost: true }]);
+      view([
+        drop('1001', -20, -19, { movedAt: h(-79) }),
+        drop('1002', -20, -19, { isHost: true }),
+      ]).dropOuts,
+    ).toEqual([
+      {
+        memberId: '1001',
+        lastGoingAt: h(-20),
+        goneBy: h(-19),
+        timing: 'inside',
+        movedAt: h(-79),
+        joinedAfter: null,
+      },
+    ]);
+  });
+
+  it('gone only after the start: they may have left after it began', () => {
+    expect(
+      view([
+        drop('1001', -0.9, 0),
+        drop('1002', -0.9, 0.9),
+        drop('1003', -49, 0.9),
+      ]).dropOuts.map((d) => [d.memberId, d.timing]),
+    ).toEqual([
+      ['1002', 'after-start'],
+      ['1003', 'after-start'],
+      ['1001', 'inside'],
+    ]);
+    // By either start: the one they knew, or the one it has now.
+    expect(view([drop('1001', -20, -19)], h(-19.5)).dropOuts).toMatchObject([
+      { timing: 'after-start' },
+    ]);
+    expect(view([drop('1001', -1, 1)], h(3)).dropOuts).toMatchObject([
+      { timing: 'after-start' },
+    ]);
+  });
+
+  it('leaves out who was still going at the start it has now', () => {
+    expect(view([drop('1001', -20, -19)], h(-20)).dropOuts).toEqual([]);
   });
 
   describe('state', () => {
     const state = (watch: Partial<typeof WATCH>, startsAt = START) =>
       lateDropOuts(
         { watch: { ...WATCH, ...watch }, dropOuts: [] },
-        { startsAt },
+        { startsAt, goingNow: new Set() },
       ).state;
 
     it('never watched is not "nobody left"', () => {
       expect(
         lateDropOuts(
           { watch: null, dropOuts: [drop('1001', -20, -19)] },
-          { startsAt: START },
+          { startsAt: START, goingNow: new Set() },
         ),
       ).toEqual({
         state: 'not-watched',
@@ -358,6 +451,16 @@ describe('dueForRead', () => {
     expect(due(event('1', { startAt: h(1) }), h(1.5), old)).toBe(true);
   });
 
+  it('not twice within 45 minutes, after the start either', () => {
+    const state = {
+      lastReadAt: h(0.1),
+      finished: false,
+      going: new Set<string>(),
+    };
+    expect(due(event('1'), h(0.2), state)).toBe(false);
+    expect(due(event('1'), h(1), state)).toBe(true);
+  });
+
   it('not twice within 45 minutes, and never a cancelled event', () => {
     expect(
       due(event('1'), h(-20), {
@@ -408,6 +511,8 @@ function harness(options: {
   now?: () => Date;
   /** Who was going at the last good read of any event. */
   before?: string[];
+  /** Watched, begun, and in none of the audit's listings. */
+  unseen?: string[];
 }) {
   const saved: GoingRead[] = [];
   const store = {
@@ -428,6 +533,7 @@ function harness(options: {
       saved.push(r);
       return { dropOuts: 0 };
     }),
+    unseen: vi.fn(async (_now: Date) => options.unseen ?? []),
     forget: vi.fn(async (_id: string) => undefined),
     forgetGone: vi.fn(async () => 0),
     prune: vi.fn(async () => undefined),
@@ -494,7 +600,7 @@ describe('trackDropOuts', () => {
         to: NOW,
         going: new Set(['1001', '1002']),
         waiting: new Set(),
-        confirmed: false,
+        readTwice: false,
       },
     ]);
   });
@@ -590,7 +696,7 @@ describe('trackDropOuts', () => {
       await trackDropOuts(deps, [event('1')]);
       expect(reader.listRsvps).toHaveBeenCalledTimes(2);
       expect(saved).toMatchObject([
-        { confirmed: true, going: new Set(['1001', '1002']) },
+        { readTwice: true, going: new Set(['1001', '1002']) },
       ]);
     });
 
@@ -648,6 +754,105 @@ describe('trackDropOuts', () => {
       });
       await trackDropOuts(deps, [event('1')]);
       expect(reader.listRsvps).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('forgets an event whose second answer says cancelled', async () => {
+    const { deps, store, saved } = harness({
+      before: ['1001', '1002', '1003'],
+      lists: (_id, nth) => list({ status: nth === 0 ? 'ACTIVE' : 'CANCELLED' }),
+    });
+    await trackDropOuts(deps, [event('1')]);
+    expect(store.forget).toHaveBeenCalledWith('1');
+    expect(saved).toEqual([]);
+  });
+
+  describe('an event that has begun and is in no listing', () => {
+    const begun = (answer: EventObservation | null | Error) => {
+      const made = harness({
+        unseen: ['1'],
+        before: ['1001', '1002'],
+        now: () => h(0.5),
+      });
+      made.reader.getEvent.mockImplementation(async () => {
+        if (answer instanceof Error) {
+          throw answer;
+        }
+        return answer;
+      });
+      return made;
+    };
+
+    it.each([
+      ['cancelled', event('1', { status: 'CANCELLED' })],
+      ['gone', null],
+    ])('is asked about once, and forgotten when %s', async (_what, answer) => {
+      const { deps, reader, store, saved } = begun(answer);
+      await trackDropOuts(deps, []);
+      expect(reader.getEvent.mock.calls).toEqual([['1']]);
+      expect(store.forget).toHaveBeenCalledWith('1');
+      expect(reader.listRsvps).not.toHaveBeenCalled();
+      expect(saved).toEqual([]);
+    });
+
+    it('has its list read when it is on', async () => {
+      const { deps, store, saved } = begun(event('1'));
+      await trackDropOuts(deps, []);
+      expect(store.forget).not.toHaveBeenCalled();
+      expect(saved.map((r) => r.eventId)).toEqual(['1']);
+    });
+
+    it('with its list read after the start already, and nothing due, is only asked about', async () => {
+      const { deps, store, reader, saved } = begun(event('1'));
+      store.watched.mockResolvedValue(
+        new Map([
+          [
+            '1',
+            { lastReadAt: h(0.4), finished: false, going: new Set(['1001']) },
+          ],
+        ]),
+      );
+      await trackDropOuts(deps, []);
+      expect(reader.getEvent).toHaveBeenCalledTimes(1);
+      expect(saved).toEqual([]);
+    });
+
+    it('is left alone without an answer, and the others are still read', async () => {
+      const { deps, store, saved } = begun(new Error('502'));
+      await trackDropOuts(deps, [event('2')]);
+      expect(store.forget).not.toHaveBeenCalled();
+      expect(saved.map((r) => r.eventId)).toEqual(['2']);
+    });
+
+    it('is not asked about twice when a refused token re-runs the call', async () => {
+      const { deps, reader } = harness({
+        unseen: ['1', '2'],
+        now: () => h(0.5),
+      });
+      reader.getEvent
+        .mockResolvedValueOnce(null)
+        .mockRejectedValueOnce(http(401))
+        .mockResolvedValue(null);
+      const readMeetup: ReadMeetup = async (fn) => {
+        try {
+          return await fn(reader);
+        } catch {
+          return fn(reader);
+        }
+      };
+      await trackDropOuts({ ...deps, readMeetup }, []);
+      expect(reader.getEvent.mock.calls).toEqual([['1'], ['2'], ['2']]);
+    });
+
+    it('counts toward the request cap', async () => {
+      const { deps, reader, store } = harness({
+        unseen: Array.from({ length: 60 }, (_, i) => String(i + 1)),
+        now: () => h(0.5),
+      });
+      reader.getEvent.mockResolvedValue(null);
+      await trackDropOuts(deps, []);
+      expect(reader.getEvent).toHaveBeenCalledTimes(RSVP_REQUESTS_PER_RUN);
+      expect(store.forget).toHaveBeenCalledTimes(RSVP_REQUESTS_PER_RUN);
     });
   });
 
@@ -767,6 +972,19 @@ describe('trackDropOuts', () => {
     expect(logged).not.toMatch(/1001|1002|Sample Person/);
   });
 
+  it('stops when the identity digest’s hour begins between two lists', async () => {
+    let now = new Date('2030-01-09T17:59:30Z');
+    const { deps, saved } = harness({
+      now: () => now,
+      lists: () => {
+        now = new Date('2030-01-09T18:00:00Z');
+        return list();
+      },
+    });
+    await trackDropOuts(deps, [event('1'), event('2')]);
+    expect(saved.map((r) => r.eventId)).toEqual(['1']);
+  });
+
   it('reads nothing in the identity digest’s hour', async () => {
     const now = new Date('2030-01-09T18:30:00Z');
     const { deps, reader } = harness({ now: () => now });
@@ -818,6 +1036,15 @@ describe('in the audit run', () => {
     expect(dropOuts.store.prune).toHaveBeenCalledTimes(1);
     // Cancelled while Off: its rows go all the same.
     expect(dropOuts.store.forgetGone).toHaveBeenCalledTimes(1);
+  });
+
+  it('cleans up when the audit itself failed', async () => {
+    const { deps, dropOuts } = setup(true);
+    deps.readMeetup = () => Promise.reject(new Error('login refused'));
+    expect(await runEventAudit(deps, 'job')).toMatchObject({ ok: false });
+    expect(dropOuts.store.forgetGone).toHaveBeenCalledTimes(1);
+    expect(dropOuts.store.prune).toHaveBeenCalledTimes(1);
+    expect(dropOuts.saved).toEqual([]);
   });
 
   it('is the last thing the run does', async () => {

@@ -7,7 +7,7 @@ import {
   COHOST_TEXT_MAX,
   VolunteerFacts,
 } from '../../lib/hostingPath/cohostRules.js';
-import type { HostEvent } from '../../lib/hosts/hostEvents.js';
+import { HostEvent, pacificDay } from '../../lib/hosts/hostEvents.js';
 import type { PostgresCohostRepository } from '../../lib/repositories/postgresCohostRepository.js';
 import { html, pageLink } from '../html.js';
 import { dateLabel, hostPage, timeLabel } from './hostPageKit.js';
@@ -15,6 +15,20 @@ import { HOST_BASE } from './hostSession.js';
 import { COHOST_PAGE } from './pathPage.js';
 
 const logger = new Logger({ name: 'hostDashboard' });
+
+/** Said at every box for a note. Whoever writes one has to know this first. */
+export const NOTE_READERS =
+  "The event's hosts and the 1.5 Leadership Team can read this.";
+
+/** "asked today", "asked yesterday", "asked 3 days ago", in Pacific calendar days. */
+export function askedAgo(then: Date, now: Date): string {
+  const [from, to] = [then, now].map((time) => Date.parse(pacificDay(time)));
+  const days = Math.max(0, Math.round((to - from) / 86_400_000));
+  if (days === 0) {
+    return 'asked today';
+  }
+  return days === 1 ? 'asked yesterday' : `asked ${days} days ago`;
+}
 
 /** Every read rejects when it cannot answer, except `facts` (undefined per fact). */
 export interface CohostPageDeps {

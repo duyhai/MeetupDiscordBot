@@ -43,6 +43,7 @@ import {
   MEMBER_LOCK_CLASS,
   SCHEMA_LOCK_KEY,
 } from './dashboardPool.js';
+import { PICTURE_HASH_SCHEMA_SQL } from './pictureHashSchema.js';
 
 const DISCORD_ID = `'^[0-9]{17,20}$'`;
 const HIT_SOURCES_SQL = BAN_HIT_SOURCES.map((source) => `'${source}'`).join(
@@ -84,8 +85,9 @@ const STATE_NAMES_SQL =
  * (`rsvp-fail:<Meetup id>`). A table made before the last two were stored
  * has its name check widened, once, under the same guard on the catalog: the
  * check is found by the column it is on, whatever its name, and what it
- * already allowed stays allowed. The checks on member_ban_hits are never
- * rewritten here, so values another build added to them stay.
+ * already allowed stays allowed. The checks on member_ban_hits are widened
+ * the same way, only when a value of ours is missing, in
+ * PICTURE_HASH_SCHEMA_SQL: values another build added to them stay.
  */
 export const BAN_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS member_bans (
@@ -212,8 +214,8 @@ $do$;
 `;
 
 /**
- * BAN_SCHEMA_SQL in one dashboard transaction under the dashboard schema
- * advisory lock, with its lock_timeout.
+ * BAN_SCHEMA_SQL and PICTURE_HASH_SCHEMA_SQL in one dashboard transaction
+ * under the dashboard schema advisory lock, with its lock_timeout.
  */
 export async function ensureBanSchema(
   pool: pg.Pool,
@@ -228,6 +230,7 @@ export async function ensureBanSchema(
         SCHEMA_LOCK_KEY,
       ]);
       await client.query(BAN_SCHEMA_SQL);
+      await client.query(PICTURE_HASH_SCHEMA_SQL);
     },
     options,
   );
@@ -608,19 +611,35 @@ export class PostgresBanRepository {
     );
   }
 
-  /** Undefined when the ban is unknown or already lifted. Photo columns stay. */
+  /**
+   * Undefined when the ban is unknown or already lifted. Photo columns stay;
+   * the photo's hash (the reused-picture check) goes. A second statement, so
+   * that it also sees a hash stored while the first waited for the row.
+   */
   async lift(
     id: number,
     liftedBy: string,
     reason: string,
   ): Promise<BanRow | undefined> {
     if (!isSerialId(id)) return undefined;
-    const result = await this.pool.query<BanDbRow>(LIFT_SQL, [
-      id,
-      liftedBy,
-      reason,
-    ]);
-    return result.rows[0] === undefined ? undefined : toBan(result.rows[0]);
+    return inDashboardTransaction(
+      this.pool,
+      'ban lift transaction',
+      async (client) => {
+        const result = await client.query<BanDbRow>(LIFT_SQL, [
+          id,
+          liftedBy,
+          reason,
+        ]);
+        if (result.rows[0] === undefined) return undefined;
+        await client.query(
+          'DELETE FROM member_ban_picture_hashes WHERE ban_id = $1',
+          [id],
+        );
+        return toBan(result.rows[0]);
+      },
+      this.options,
+    );
   }
 
   /** Active bans only; undefined when the ban is unknown or lifted. */
@@ -1242,8 +1261,9 @@ export class PostgresBanRepository {
    * now: the daily run posts these again. Id matches first, and one of each
    * person's RSVPs before anyone's second, so the limit leaves nobody out
    * for long; then oldest first. Not one that was since alerted by another
-   * check (it is settled), nor a kind this build cannot write an alert for.
-   * Each with when it was last seen (`seenAt`).
+   * check (it is settled), nor a kind this build cannot write an alert for,
+   * nor the reused-picture check's: that has its own flag and finds its own
+   * again. Each with when it was last seen (`seenAt`).
    */
   async unpostedHits(limit: number): Promise<BanHitClaim[]> {
     const result = await this.pool.query<HitDbRow & { first_at: Date }>(
@@ -1251,6 +1271,7 @@ export class PostgresBanRepository {
          FROM member_ban_hits h
          JOIN member_bans b ON b.id = h.ban_id
         WHERE h.posted_at IS NULL
+          AND h.source <> 'picture'
           AND b.lifted_at IS NULL
           AND h.claimed_at < now() - make_interval(mins => $1)
           AND h.source = ANY($5::text[]) AND h.reason = ANY($6::text[])

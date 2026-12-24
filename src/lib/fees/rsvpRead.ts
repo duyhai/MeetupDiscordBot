@@ -131,15 +131,15 @@ export function buildEventRsvps(facts: EventRsvpFacts): EventRsvps {
  * its page read the source again. A read that finds no room is served and
  * not kept.
  */
-export function eventRsvpReader(
-  read: (meetupEventId: string) => Promise<EventRsvps>,
+export function eventRsvpReader<T extends EventRsvps = EventRsvps>(
+  read: (meetupEventId: string) => Promise<T>,
   options: { now?: () => number; ttlMs?: number } = {},
-): (meetupEventId: string) => Promise<EventRsvps> {
+): (meetupEventId: string) => Promise<T> {
   const now = options.now ?? Date.now;
   const ttlMs = options.ttlMs ?? RSVP_TTL_MS;
   const kept = new Map<
     string,
-    { at: number; value: Promise<EventRsvps>; missing: boolean }
+    { at: number; value: Promise<T>; missing: boolean }
   >();
   return async (meetupEventId) => {
     if (typeof meetupEventId !== 'string' || !EVENT_ID.test(meetupEventId)) {

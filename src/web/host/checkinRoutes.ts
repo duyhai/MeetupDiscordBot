@@ -1,0 +1,850 @@
+import crypto from 'node:crypto';
+
+import express, { Request, RequestHandler, Response } from 'express';
+import { Logger } from 'tslog';
+
+import { CheckinNote, sendCheckinNote } from '../../lib/checkin/notes.js';
+import {
+  CheckinEvent,
+  CheckinView,
+  allowedAnswers,
+  buildCheckinView,
+  canFinish,
+  canUndo,
+  countsOnOpening,
+  personOf,
+  phaseOf,
+} from '../../lib/checkin/service.js';
+import {
+  CHECKIN_ID,
+  HostAnswer,
+  isHostAnswer,
+} from '../../lib/checkin/types.js';
+import type { DecidingFeatureService } from '../../lib/features/service.js';
+import { EventNotFoundError } from '../../lib/fees/rsvpRead.js';
+import type { LogEntry } from '../../lib/helpers/discordLogger.js';
+import { sniffImageType } from '../../lib/helpers/imageBytes.js';
+import {
+  CheckinFinishedError,
+  CheckinStaleError,
+  type PostgresCheckinRepository,
+} from '../../lib/repositories/postgresCheckinRepository.js';
+import { html } from '../html.js';
+import { isPreload } from '../navPolish.js';
+import { FixedWindowLimiter } from '../rateLimit.js';
+import { CHECKIN_PATHS, checkinPageUrl } from './checkinKit.js';
+import { checkinBody } from './checkinPage.js';
+import { hostPage, unavailable } from './hostPageKit.js';
+import { hostLocals } from './hostRouter.js';
+import { CHECKIN_SCRIPT } from './hostScripts.js';
+import type { HostSession } from './hostSession.js';
+
+const logger = new Logger({ name: 'hostDashboard' });
+
+const EVENT_ID = CHECKIN_ID;
+const MEMBER_ID = CHECKIN_ID;
+/** A time a phone sends, in milliseconds. */
+const MILLIS = /^[0-9]{1,15}$/;
+
+export type CheckinStore = Pick<
+  PostgresCheckinRepository,
+  | 'photoChecked'
+  | 'marksOf'
+  | 'stateOf'
+  | 'mark'
+  | 'countHereOnOpening'
+  | 'finish'
+  | 'claimNote'
+  | 'releaseNote'
+  | 'notesOf'
+>;
+
+/** What the identity store knows of going members: no image bytes but one member's. */
+export interface CheckinPhotos {
+  /** Each known member's stored name, and whether a photo is on file. */
+  facts(
+    memberIds: readonly string[],
+  ): Promise<Map<string, { name: string | null; hasPhoto: boolean }>>;
+  /** One member's stored Meetup photo thumbnail. */
+  thumb(memberId: string): Promise<Buffer | undefined>;
+}
+
+/**
+ * Check-in pages one person may open in a minute, and with them the events
+ * one person may have looked up in a minute by any route here: each lookup
+ * of an event they were not just let into can cost Meetup reads with the
+ * organizer credential.
+ */
+export const CHECKIN_VIEWS_PER_MINUTE = 60;
+/** Photos one person may load in a minute: a few pages of a large event. */
+export const CHECKIN_PHOTOS_PER_MINUTE = 600;
+/**
+ * Lookups in a minute that turn out not to be this person's to check in
+ * (no such event, a cancelled one, somebody else's). After that every
+ * event they are not already in is told to wait a minute, without a read
+ * and in the same words whether or not there is such an event.
+ */
+export const CHECKIN_MISSES_PER_MINUTE = 10;
+const TOO_MANY_MISSES =
+  'You asked for several check-ins that you cannot open. Please wait a minute and try again.';
+const TRY_AGAIN =
+  'Check-in cannot be saved right now. Nothing was changed. Please try again in a minute.';
+/** How long someone let into an event is not charged for looking it up again. */
+const ADMITTED_MS = 60_000;
+
+/**
+ * The marker a page hands its script to tell one sign-in from another: a
+ * hash of the session's own random token, so it names nobody and is not
+ * the token. Marks kept on a phone under another marker are dropped.
+ */
+export const queueMarker = (csrfToken: string): string =>
+  crypto
+    .createHash('sha256')
+    .update(`host-checkin-queue:${csrfToken}`)
+    .digest('base64url')
+    .slice(0, 16);
+
+export interface CheckinRouteDeps {
+  features: Pick<DecidingFeatureService, 'decide'>;
+  /**
+   * The event's hosts and going list, and when it ends. Rejects with
+   * EventNotFoundError when there is no such event of this group, and with
+   * anything else when it cannot tell.
+   */
+  event: (meetupEventId: string) => Promise<CheckinEvent>;
+  store: () => Promise<CheckinStore>;
+  photos: () => Promise<CheckinPhotos>;
+  /** The live Leadership Team check, by Discord user id. */
+  isLeadership: (discordUserId: string) => Promise<boolean>;
+  /** The alerts channel in Discord: an embed, no pings. */
+  alert: (entry: LogEntry) => Promise<unknown>;
+  viewLimiter?: FixedWindowLimiter;
+  photoLimiter?: FixedWindowLimiter;
+  missLimiter?: FixedWindowLimiter;
+  now?: () => Date;
+}
+
+/**
+ * Whether a person opened the page: not a HEAD request, and not a page the
+ * browser fetched ahead of a click that may never come.
+ */
+const opened = (req: Request) =>
+  req.method === 'GET' &&
+  !['sec-purpose', 'purpose', 'x-moz'].some((name) => isPreload(req.get(name)));
+
+/** An empty answer removes the mark. */
+const undo = (answer: string) => answer === '';
+
+const badge = (session: HostSession) =>
+  session.staffRoles?.includes('leadership') === true;
+
+/**
+ * Who may ask at all: a host, or someone whose session carries the
+ * leadership badge and who has never hosted (a member session; the router
+ * lets it reach these paths and no other host page). The badge only lets
+ * them ask: whether they are let in is the live Discord check below.
+ */
+const mayAsk = (session: HostSession) =>
+  session.role === 'host' || (session.role === 'member' && badge(session));
+
+function refuse(res: Response, status: number, message: string): void {
+  hostPage(res, {
+    title: 'Check-in',
+    status,
+    body: html`<div class="card">
+      <h1>Check-in</h1>
+      <p class="note attn">${message}</p>
+    </div>`,
+  });
+}
+
+function storeDown(res: Response, error: unknown): void {
+  logger.warn(
+    `Check-in store read or write failed: ${error instanceof Error ? error.name : 'Error'}`,
+  );
+  refuse(
+    res,
+    503,
+    'Check-in cannot be loaded or saved right now. Nothing was changed. Please try again in a minute.',
+  );
+}
+
+const field = (req: Request, name: string): string => {
+  const value = (req.body as Record<string, unknown> | undefined)?.[name];
+  return typeof value === 'string' ? value : '';
+};
+
+const query = (req: Request, name: string): string | undefined => {
+  const value = req.query[name];
+  return typeof value === 'string' ? value : undefined;
+};
+
+interface Access {
+  /** The event's id as Meetup gave it back: what is stored under. */
+  eventId: string;
+  event: CheckinEvent;
+  session: HostSession;
+  /** What they are to this event: one of its hosts, or leadership looking in. */
+  via: 'host' | 'leadership';
+}
+
+/**
+ * The host check-in routes. Each one checks, in this order: the flag (else
+ * the normal 404), that the person is a host or carries the leadership
+ * badge, that the event id is one, that the event is this group's,
+ * published and not cancelled (else 404; 503 when Meetup cannot say), and
+ * that the person is one of the event's hosts or co-hosts, or is on the
+ * Leadership Team right now (else 404, the same answer as for an event
+ * that does not exist). The page and its forms are never the permission:
+ * every POST builds the list again and takes only an answer that list
+ * offers this person.
+ *
+ *   GET  /events/:eventId/checkin                   the page
+ *   POST /events/:eventId/checkin/mark              one person's answer, or undo
+ *   POST /events/:eventId/checkin/note              a quiet note to leadership
+ *   POST /events/:eventId/checkin/finish            finish
+ *   GET  /events/:eventId/checkin/photo/:memberId   a going member's photo
+ *
+ * A cancelled event is refused exactly as an unknown one on all five.
+ * Marks made before it was cancelled are left as they are in the store.
+ *
+ * Meetup reads are budgeted per person: a lookup of an event they were not
+ * let into in the last minute comes out of the page's budget whichever
+ * route asked, and lookups that turn out not to be theirs are capped lower
+ * still, after which they are asked to wait a minute, with no read.
+ *
+ * A mark is answered 503, never 404 or 400, when the flag, Discord or the
+ * photo store cannot be read: the page script keeps a mark on a 503.
+ *
+ * Opening the page is itself an answer in one case: a host or co-host of
+ * the event who is on its going list is counted as here (countedOnOpening).
+ *
+ * Nothing here writes to Meetup, and nothing here reads leadership's
+ * records about a member (tst/lib/checkin/isolation.test.ts).
+ * CSRF, Origin and the action rate limit are the router's unsafe-method
+ * guard. A member's photo is served only through the last route, to
+ * someone who passed the checks above, for a member on that event's going
+ * list, and only once check-in has opened.
+ */
+export function registerCheckinRoutes(
+  router: express.Router,
+  deps: CheckinRouteDeps,
+): void {
+  const now = deps.now ?? (() => new Date());
+  const views =
+    deps.viewLimiter ??
+    new FixedWindowLimiter(CHECKIN_VIEWS_PER_MINUTE, 60_000);
+  const photoViews =
+    deps.photoLimiter ??
+    new FixedWindowLimiter(CHECKIN_PHOTOS_PER_MINUTE, 60_000);
+  const misses =
+    deps.missLimiter ??
+    new FixedWindowLimiter(CHECKIN_MISSES_PER_MINUTE, 60_000);
+  /** Who was let into which event, and until when that is remembered. */
+  const admitted = new Map<string, number>();
+  const isAdmitted = (key: string) => (admitted.get(key) ?? 0) > Date.now();
+  const remember = (key: string) => {
+    if (admitted.size >= 5_000) {
+      const at = Date.now();
+      admitted.forEach((until, old) => {
+        if (until <= at) {
+          admitted.delete(old);
+        }
+      });
+      if (admitted.size >= 5_000) {
+        admitted.clear();
+      }
+    }
+    admitted.set(key, Date.now() + ADMITTED_MS);
+  };
+  const tooMany = (res: Response) =>
+    refuse(res, 429, 'Too many requests. Please wait a minute and try again.');
+
+  /** One look at an event for one person: may they check it in? */
+  type Lookup =
+    | { kind: 'in'; event: CheckinEvent; via: Access['via'] }
+    /** No such event, a cancelled one, or not theirs. */
+    | { kind: 'miss' }
+    /** Discord could not say whether they are leadership. */
+    | { kind: 'unsure' }
+    | { kind: 'down'; error: unknown };
+
+  async function lookUp(session: HostSession, asked: string): Promise<Lookup> {
+    let event: CheckinEvent;
+    try {
+      event = await deps.event(asked);
+    } catch (error: unknown) {
+      return error instanceof EventNotFoundError
+        ? { kind: 'miss' }
+        : { kind: 'down', error };
+    }
+    if (event.cancelled || !EVENT_ID.test(event.eventId)) {
+      // A cancelled event has no check-in, for its own hosts too.
+      return { kind: 'miss' };
+    }
+    const hosts = event.hostIds.includes(session.userId);
+    if (hosts && session.role === 'host') {
+      return { kind: 'in', event, via: 'host' };
+    }
+    if (!badge(session) || !session.discordUserId) {
+      return { kind: 'miss' };
+    }
+    try {
+      if (!(await deps.isLeadership(session.discordUserId))) {
+        return { kind: 'miss' };
+      }
+    } catch (error: unknown) {
+      logger.warn(
+        `Check-in leadership check failed: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+      return { kind: 'unsure' };
+    }
+    // Someone on leadership may also host this event (their first, so they
+    // signed in as a member): let in as leadership, and still its host.
+    return { kind: 'in', event, via: hosts ? 'host' : 'leadership' };
+  }
+
+  /**
+   * Lookups under way, so requests that arrive together (a page's photos
+   * after a pause) are let in once and charged once. The key holds
+   * everything about the session that the answer depends on.
+   */
+  const looking = new Map<string, Promise<Lookup>>();
+
+  /** Undefined once it has answered (or declined, for the 404). */
+  async function admit(
+    req: Request,
+    res: Response,
+    next: express.NextFunction,
+    route: 'page' | 'photo' | 'mark' | 'action',
+  ): Promise<Access | undefined> {
+    const { session } = hostLocals(res);
+    const asked = req.params.eventId;
+    if (!mayAsk(session) || !EVENT_ID.test(asked)) {
+      next('route');
+      return undefined;
+    }
+    // A phone keeps a mark that was answered 503 and drops one that was
+    // answered 404, so for a mark "cannot tell" is never a 404.
+    const cannotTell = () => {
+      if (route === 'mark') {
+        refuse(res, 503, TRY_AGAIN);
+      } else {
+        next('route');
+      }
+    };
+    let shown: boolean;
+    try {
+      shown = await deps.features.decide('check-in', {
+        meetupMemberId: session.userId,
+        leadership: badge(session),
+      });
+    } catch (error: unknown) {
+      logger.warn(
+        `Check-in hidden, its flag could not be read: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+      cannotTell();
+      return undefined;
+    }
+    if (!shown) {
+      next('route');
+      return undefined;
+    }
+    const who = session.userId;
+    const key = `${who}:${asked}`;
+    if (route === 'photo' && !photoViews.take(who)) {
+      tooMany(res);
+      return undefined;
+    }
+    const lookKey = [
+      key,
+      session.role,
+      badge(session),
+      session.discordUserId,
+    ].join(':');
+    // From here to `looking.set` nothing waits, so requests that arrive
+    // together cannot pass the limits together.
+    let look = looking.get(lookKey);
+    const starts = look === undefined && !isAdmitted(key);
+    // Too many lookups that were not theirs: no read, and the same words
+    // whether or not there is such an event.
+    if (starts && misses.isLimited(who)) {
+      refuse(res, 429, TOO_MANY_MISSES);
+      return undefined;
+    }
+    // A page view always counts; any other route counts only when it
+    // starts a lookup of an event this person was not just let into.
+    if ((route === 'page' || starts) && !views.take(who)) {
+      tooMany(res);
+      return undefined;
+    }
+    if (look === undefined) {
+      if (starts) {
+        // Counted as a miss until it turns out not to be one.
+        misses.take(who);
+      }
+      look = lookUp(session, asked).then((found) => {
+        looking.delete(lookKey);
+        if (starts && (found.kind === 'in' || found.kind === 'down')) {
+          misses.release(who);
+        }
+        if (found.kind === 'in') {
+          remember(key);
+        }
+        return found;
+      });
+      looking.set(lookKey, look);
+    }
+    const found = await look;
+    if (found.kind === 'in') {
+      const { event, via } = found;
+      return { eventId: event.eventId, event, session, via };
+    }
+    if (found.kind === 'down') {
+      unavailable(res, found.error);
+    } else if (found.kind === 'unsure') {
+      cannotTell();
+    } else {
+      next('route');
+    }
+    return undefined;
+  }
+
+  /** The list as it stands. Rejects when the check-in store cannot be read. */
+  async function viewOf(access: Access): Promise<CheckinView> {
+    const { eventId, event } = access;
+    const store = await deps.store();
+    const going = event.going.map((person) => person.meetupMemberId);
+    const [marks, state, checked, notes] = await Promise.all([
+      store.marksOf(eventId),
+      store.stateOf(eventId),
+      store.photoChecked(going),
+      store.notesOf(eventId),
+    ]);
+    // Without the photo store the page still works: nobody has a photo to
+    // compare, so nobody is recorded as photo-checked and they are asked
+    // again next time.
+    let facts = new Map<string, { name: string | null; hasPhoto: boolean }>();
+    let photosDown = false;
+    try {
+      facts = await (
+        await deps.photos()
+      ).facts([...going, ...marks.map((mark) => mark.memberId)]);
+    } catch (error: unknown) {
+      photosDown = true;
+      logger.warn(
+        `Check-in photo facts failed: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+    }
+    const names = new Map<string, string>();
+    const photos = new Set<string>();
+    facts.forEach((fact, id) => {
+      if (fact.hasPhoto) {
+        photos.add(id);
+      }
+      if (fact.name) {
+        names.set(id, fact.name);
+      }
+    });
+    return buildCheckinView({
+      eventId,
+      event,
+      marks,
+      checked,
+      state,
+      photos,
+      notes,
+      names,
+      photosDown,
+      now: now(),
+    });
+  }
+
+  /**
+   * The list, with a host of this event counted as here when they open it
+   * while check-in is open (the owner's decision). Never for leadership who
+   * is only looking. The page matters more than this mark: when it cannot
+   * be saved, or the list not read again, the list is shown as it was.
+   */
+  async function countedOnOpening(
+    access: Access,
+    view: CheckinView,
+  ): Promise<CheckinView> {
+    const viewerId = access.session.userId;
+    if (!countsOnOpening(view, viewerId)) {
+      return view;
+    }
+    try {
+      const mark = await (
+        await deps.store()
+      ).countHereOnOpening({
+        eventId: access.eventId,
+        memberId: viewerId,
+        at: now(),
+      });
+      return mark ? await viewOf(access) : view;
+    } catch (error: unknown) {
+      logger.warn(
+        `Check-in could not count the host as here: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+      return view;
+    }
+  }
+
+  const noteBase = (access: Access) => ({
+    eventId: access.eventId,
+    eventTitle: access.event.title,
+    eventUrl: access.event.eventUrl,
+    hostId: access.session.userId,
+  });
+
+  const send = async (note: CheckinNote) =>
+    sendCheckinNote(
+      {
+        post: deps.alert,
+        claim: async (input) => (await deps.store()).claimNote(input),
+        release: async (input) => (await deps.store()).releaseNote(input),
+      },
+      note,
+    );
+
+  const back = (
+    res: Response,
+    eventId: string,
+    params: Record<string, string | undefined> = {},
+    at?: string,
+  ) => res.redirect(303, checkinPageUrl(eventId, params, at).href);
+
+  router.get(CHECKIN_PATHS.page, (async (req, res, next) => {
+    const access = await admit(req, res, next, 'page');
+    if (!access) {
+      return;
+    }
+    let view: CheckinView;
+    try {
+      view = await viewOf(access);
+    } catch (error: unknown) {
+      storeDown(res, error);
+      return;
+    }
+    if (opened(req)) {
+      view = await countedOnOpening(access, view);
+    }
+    const member = (name: string) => {
+      const value = query(req, name);
+      return value !== undefined && MEMBER_ID.test(value) ? value : undefined;
+    };
+    const noted = query(req, 'noted');
+    hostPage(res, {
+      title: `Check-in: ${view.title}`,
+      script: CHECKIN_SCRIPT,
+      body: checkinBody(view, {
+        csrfToken: access.session.csrfToken,
+        viewerId: access.session.userId,
+        via: access.via,
+        change: member('change'),
+        marked: member('marked'),
+        edit: query(req, 'edit') === '1',
+        noted:
+          noted === '1'
+            ? 'sent'
+            : noted === 'limit' || noted === 'failed'
+              ? noted
+              : undefined,
+        about: member('about'),
+        queueMarker: queueMarker(access.session.csrfToken),
+      }),
+    });
+  }) as RequestHandler);
+
+  router.post(CHECKIN_PATHS.mark, (async (req, res, next) => {
+    const { arrivedAt } = hostLocals(res);
+    const access = await admit(req, res, next, 'mark');
+    if (!access) {
+      return;
+    }
+    const memberId = field(req, 'memberId');
+    const answer = field(req, 'answer');
+    const stale = () =>
+      refuse(
+        res,
+        409,
+        'That mark was made a while ago and the list has changed since. Nothing was changed.',
+      );
+    try {
+      const view = await viewOf(access);
+      const found = MEMBER_ID.test(memberId)
+        ? personOf(view, memberId)
+        : undefined;
+      if (!found) {
+        refuse(res, 400, 'That person is not on the going list of this event.');
+        return;
+      }
+      const allowed = undo(answer)
+        ? canUndo(view, memberId) && memberId !== access.session.userId
+        : isHostAnswer(answer) &&
+          allowedAnswers(view, memberId, access.session.userId).includes(
+            answer,
+          );
+      if (
+        !allowed &&
+        view.photosDown &&
+        found.photoCheck &&
+        (answer === 'matched' || answer === 'not-sure') &&
+        allowedAnswers(view, memberId, access.session.userId).length > 0
+      ) {
+        // There may well be a photo; it cannot be read just now.
+        refuse(res, 503, TRY_AGAIN);
+        return;
+      }
+      if (!allowed) {
+        refuse(
+          res,
+          400,
+
+          memberId === access.session.userId
+            ? 'You cannot mark yourself. A co-host or leadership can.'
+            : undo(answer)
+              ? 'A mark cannot be removed now. You can change it to another answer.'
+              : 'That answer cannot be recorded for this person now.',
+        );
+        return;
+      }
+      // The page script says when the mark was made (`t`) and when it is
+      // sending it (`now`), both by the phone's clock. Only the time
+      // between them is used, so a phone whose clock is wrong changes
+      // nothing: the mark is taken as made that long before the request
+      // arrived, however long it then waited for Meetup or the list.
+      // `s` orders this sign-in's own marks among themselves; whose they
+      // are is read from the session, never from the request.
+      const made = field(req, 't');
+      const sent = field(req, 'now');
+      const seq = field(req, 's');
+      const queued = made !== '' || sent !== '';
+      let at = new Date(now().getTime() - (Date.now() - arrivedAt));
+      if (queued) {
+        const waited = Number(sent) - Number(made);
+        if (
+          !MILLIS.test(made) ||
+          !MILLIS.test(sent) ||
+          (seq !== '' && !MILLIS.test(seq)) ||
+          waited < 0
+        ) {
+          // Not a time, or made after it was sent.
+          stale();
+          return;
+        }
+        at = new Date(at.getTime() - waited);
+        if (at.getTime() < view.opensAt.getTime()) {
+          // Made before check-in opened.
+          stale();
+          return;
+        }
+      }
+      const stands = await (
+        await deps.store()
+      ).mark({
+        eventId: access.eventId,
+        memberId,
+        answer: undo(answer) ? null : (answer as HostAnswer),
+        markedBy: access.session.userId,
+        at,
+        queued,
+        sent:
+          queued && seq !== ''
+            ? {
+                client: queueMarker(access.session.csrfToken),
+                seq: Number(seq),
+              }
+            : undefined,
+      });
+      // `stands` is another answer when this one arrived out of order.
+      if (answer === 'not-sure' && stands?.answer === 'not-sure') {
+        // Once per event and person. A note that cannot be recorded or
+        // posted never undoes the mark: the person's row then says the
+        // note did not go, and offers to send it again.
+        await send({ ...noteBase(access), kind: 'not-sure', memberId }).catch(
+          (error: unknown) => {
+            logger.warn(
+              `Check-in note could not be recorded: ${error instanceof Error ? error.name : 'Error'}`,
+            );
+          },
+        );
+      }
+    } catch (error: unknown) {
+      if (error instanceof CheckinStaleError) {
+        stale();
+      } else if (error instanceof CheckinFinishedError) {
+        refuse(
+          res,
+          400,
+          'A mark cannot be removed now. You can change it to another answer.',
+        );
+      } else {
+        storeDown(res, error);
+      }
+      return;
+    }
+    if (req.accepts(['html', 'json']) === 'json') {
+      res.status(204).end();
+      return;
+    }
+    back(
+      res,
+      access.eventId,
+      undo(answer) ? {} : { marked: memberId },
+      memberId,
+    );
+  }) as RequestHandler);
+
+  router.post(CHECKIN_PATHS.note, (async (req, res, next) => {
+    const access = await admit(req, res, next, 'action');
+    if (!access) {
+      return;
+    }
+    const kind = field(req, 'kind');
+    const memberId = field(req, 'memberId');
+    try {
+      const view = await viewOf(access);
+      if (view.phase !== 'open' && view.phase !== 'after') {
+        refuse(res, 400, 'Notes can be sent while check-in is open.');
+        return;
+      }
+      if (kind === 'not-on-list') {
+        // "Add to the note": words for the newest note, which are not a
+        // note themselves and never use up the event's five. Nothing
+        // typed sends nothing; so does a fourth addition, or one with no
+        // note to add to, and the host is not shown an error for it.
+        const add = field(req, 'add') === '1';
+        const text = add ? field(req, 'text').trim() : '';
+
+        const sent = !add
+          ? await send({ ...noteBase(access), kind, text: '' })
+          : text === ''
+            ? 'sent'
+            : await send({
+                ...noteBase(access),
+                kind: 'not-on-list-add',
+                text,
+              });
+
+        const noted =
+          sent === 'not-sent'
+            ? 'failed'
+            : sent === 'limit' && !add
+              ? 'limit'
+              : '1';
+        back(res, access.eventId, { noted }, 'note');
+        return;
+      }
+      const person = MEMBER_ID.test(memberId)
+        ? personOf(view, memberId)?.person
+        : undefined;
+      // "Something to pass on" about anyone on the list; the "not sure"
+      // note again, only for someone marked that way whose note did not go.
+      if (
+        person &&
+        (kind === 'pass-on' ||
+          (kind === 'not-sure' && person.mark?.answer === 'not-sure'))
+      ) {
+        const sent = await send({ ...noteBase(access), kind, memberId });
+        back(
+          res,
+          access.eventId,
+          sent === 'not-sent' ? { noted: 'failed', about: memberId } : {},
+          memberId,
+        );
+        return;
+      }
+      refuse(res, 400, 'That note cannot be sent.');
+    } catch (error: unknown) {
+      storeDown(res, error);
+    }
+  }) as RequestHandler);
+
+  router.post(CHECKIN_PATHS.finish, (async (req, res, next) => {
+    const access = await admit(req, res, next, 'action');
+    if (!access) {
+      return;
+    }
+    try {
+      const view = await viewOf(access);
+      const may = canFinish(view, access.session.userId);
+      if (may.ok === false) {
+        refuse(
+          res,
+          400,
+          may.reason === 'unmarked'
+            ? 'Check-in can be finished once everyone is marked.'
+            : 'Check-in cannot be finished now.',
+        );
+        return;
+      }
+      // Everyone marked on the list just read must still be marked when
+      // the store finishes: it checks again, alone, in its transaction.
+      const done = await (
+        await deps.store()
+      ).finish(
+        access.eventId,
+        access.session.userId,
+        now(),
+        [...view.photoCheck, ...view.others]
+          .filter((p) => p.mark !== null)
+          .map((p) => p.memberId),
+      );
+      if (!done) {
+        refuse(res, 400, 'Check-in can be finished once everyone is marked.');
+        return;
+      }
+    } catch (error: unknown) {
+      storeDown(res, error);
+      return;
+    }
+    back(res, access.eventId);
+  }) as RequestHandler);
+
+  router.get(CHECKIN_PATHS.photo, (async (req, res, next) => {
+    const access = await admit(req, res, next, 'photo');
+    if (!access) {
+      return;
+    }
+    const { memberId } = req.params;
+    const { event } = access;
+    if (
+      // Only while the page shows photos: not before check-in opens.
+      phaseOf(event.startsAt, event.endsAt, now()) === 'before' ||
+      !MEMBER_ID.test(memberId) ||
+      !access.event.going.some((person) => person.meetupMemberId === memberId)
+    ) {
+      next('route');
+      return;
+    }
+    let bytes: Buffer | undefined;
+    try {
+      bytes = await (await deps.photos()).thumb(memberId);
+    } catch (error: unknown) {
+      logger.warn(
+        `Check-in photo read failed: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+    }
+    const type = Buffer.isBuffer(bytes) ? sniffImageType(bytes) : undefined;
+    if (!Buffer.isBuffer(bytes) || type === undefined) {
+      next('route');
+      return;
+    }
+    // nosniff also comes from baseSecurityHeaders; restated so this route
+    // cannot lose it. setHeader, not res.type: nothing here may infer a
+    // type or add a charset. The browser alone may keep the picture, for
+    // five minutes: a page that is loaded again after each plain form post
+    // (scripts off) then does not ask for every photo again and run into
+    // the photo limit. No shared cache may keep it.
+    res.statusCode = 200;
+    res.setHeader('Content-Type', type);
+    res.setHeader('Content-Length', String(bytes.length));
+    res.setHeader('Content-Disposition', 'inline');
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.end(bytes);
+  }) as RequestHandler);
+}

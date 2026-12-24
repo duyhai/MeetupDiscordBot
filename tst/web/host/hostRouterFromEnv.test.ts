@@ -104,7 +104,7 @@ describe('hostRouterFromEnv gives the router the production pages', () => {
       .spyOn(PostgresFeedbackRepository, 'instance')
       .mockResolvedValue({
         progressOf,
-        feedbackDone: async () => false,
+        stepsKept: async () => [],
       } as never);
     try {
       registeredPaths({});

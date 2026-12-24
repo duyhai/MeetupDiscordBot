@@ -141,6 +141,10 @@ describe('feature flag audience', () => {
     expect(FEATURES['ban-watch'].name).toBe('Ban watch');
   });
 
+  it('the reused-picture flag keeps its key', () => {
+    expect(FEATURES['reused-picture'].built).toBe(true);
+  });
+
   it('no feature takes the beta list address (/features/testers)', () => {
     expect(Object.keys(FEATURES)).not.toContain('testers');
   });
