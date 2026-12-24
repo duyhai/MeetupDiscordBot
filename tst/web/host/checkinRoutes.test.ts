@@ -791,17 +791,17 @@ describe('POST mark', () => {
     expect(app.marks.get(BAO)?.answer).toBe('no-show');
   });
 
-  it('"Here, matches" is taken only for someone in the photo check with a photo', async () => {
+  it('"Here, matches" is taken only for someone with a photo who is not a host here', async () => {
     const app = await setup();
     expect(
       (await app.post(`${PAGE}/mark`, { memberId: ANA, answer: 'matched' }))
         .status,
     ).toBe(303);
     for (const [memberId, answer] of [
-      [BAO, 'matched'], // already checked
-      [BAO, 'not-sure'],
       [idOf('Riya'), 'matched'], // no photo to compare
-      [ANA, 'here'], // has a photo: the photo question is the answer
+      [idOf('Riya'), 'not-sure'],
+      [COHOST_ID, 'matched'], // a host of this event is never asked about
+      [COHOST_ID, 'not-sure'],
       [BAO, 'forgiven'], // not the page's to set
       [BAO, 'came-anyway'],
       [BAO, 'banana'],
@@ -811,6 +811,44 @@ describe('POST mark', () => {
       expect(res.status).toBe(400);
     }
     expect(app.store.mark).toHaveBeenCalledTimes(1);
+  });
+
+  it('a page drawn before the person was photo-checked elsewhere: its answers are taken as given', async () => {
+    const app = await setup();
+    // Bao is photo-checked by now, so a page drawn now asks nothing.
+    const page = await app.get(PAGE);
+    expect(page.text).not.toMatch(
+      new RegExp(`data-ci-member="${BAO}"[^]{0,900}value="not-sure"`),
+    );
+    const matched = await app.post(
+      `${PAGE}/mark`,
+      { memberId: BAO, answer: 'matched' },
+      { json: true },
+    );
+    expect(matched.status).toBe(204);
+    expect(app.marks.get(BAO)?.answer).toBe('matched');
+    expect(app.alert).not.toHaveBeenCalled();
+    const notSure = await app.post(
+      `${PAGE}/mark`,
+      { memberId: BAO, answer: 'not-sure' },
+      { json: true },
+    );
+    expect(notSure.status).toBe(204);
+    expect(app.marks.get(BAO)?.answer).toBe('not-sure');
+    // Leadership is told, as for any "not sure".
+    expect(app.alert).toHaveBeenCalledTimes(1);
+  });
+
+  it('a page drawn while the person was still photo-checked: its "Here" is taken, and is no photo check', async () => {
+    const app = await setup();
+    const res = await app.post(
+      `${PAGE}/mark`,
+      { memberId: ANA, answer: 'here' },
+      { json: true },
+    );
+    expect(res.status).toBe(204);
+    expect(app.marks.get(ANA)?.answer).toBe('here');
+    expect(await app.store.photoChecked([ANA])).toEqual(new Set());
   });
 
   it('refuses someone who is not on the going list, and a member id that is not one', async () => {
@@ -1474,9 +1512,15 @@ describe('a short outage never drops a mark that waits', () => {
       expect(res.status).toBe(503);
     }
     expect(app.store.mark).not.toHaveBeenCalled();
-    // Never a photo question for Bao: refused for good, photos or not.
-    const never = await app.post(`${PAGE}/mark`, {
+    // Bao may have been asked about on an older page: it waits too.
+    const later = await app.post(`${PAGE}/mark`, {
       memberId: BAO,
+      answer: 'not-sure',
+    });
+    expect(later.status).toBe(503);
+    // Never a photo question for a host: refused for good, photos or not.
+    const never = await app.post(`${PAGE}/mark`, {
+      memberId: COHOST_ID,
       answer: 'matched',
     });
     expect(never.status).toBe(400);

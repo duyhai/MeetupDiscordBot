@@ -7,6 +7,7 @@ import { CheckinNote, sendCheckinNote } from '../../lib/checkin/notes.js';
 import {
   CheckinEvent,
   CheckinView,
+  acceptedAnswers,
   allowedAnswers,
   buildCheckinView,
   canFinish,
@@ -583,13 +584,13 @@ export function registerCheckinRoutes(
       const allowed = undo(answer)
         ? canUndo(view, memberId) && memberId !== access.session.userId
         : isHostAnswer(answer) &&
-          allowedAnswers(view, memberId, access.session.userId).includes(
+          acceptedAnswers(view, memberId, access.session.userId).includes(
             answer,
           );
       if (
         !allowed &&
         view.photosDown &&
-        found.photoCheck &&
+        !found.person.isHost &&
         (answer === 'matched' || answer === 'not-sure') &&
         allowedAnswers(view, memberId, access.session.userId).length > 0
       ) {

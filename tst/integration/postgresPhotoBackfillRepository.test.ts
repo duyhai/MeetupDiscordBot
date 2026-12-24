@@ -800,25 +800,65 @@ const daysAgo = (days: number) =>
       });
     });
 
-    it('a match at one event stands after an undo, though another host was not sure since', async () => {
-      const answers = async () => {
+    describe('a host who is not sure after the save', () => {
+      it('wins: the person is not photo-checked any more, and is off the list', async () => {
+        await regular(ANA, KAI);
+        await saved(ANA, KAI);
+        await hostMark(ANA, 'not-sure');
+        expect(await checkin.photoChecked([ANA, KAI])).toEqual(new Set([KAI]));
+        expect(await reasons()).toMatchObject({ [ANA]: ['not-sure'] });
+        expect(await save([ANA])).toMatchObject({ kind: 'dropped-off' });
+      });
+
+      it('wins though the answer was made before the save and only arrived after it', async () => {
+        await regular(ANA);
+        await saved(ANA);
+        await checkin.mark({
+          eventId: DOOR,
+          memberId: ANA,
+          answer: 'not-sure',
+          markedBy: HOST,
+          at: daysAgo(1),
+          queued: true,
+          sent: { client: 'phone', seq: 1 },
+        });
+        expect(await checks()).toEqual([]);
+      });
+
+      it('leaves nothing for an undo of that save to give back', async () => {
+        await regular(ANA, KAI);
+        const batch = await saved(ANA, KAI);
         await hostMark(ANA, 'matched', { eventId: '901', at: daysAgo(3) });
-        await hostMark(ANA, 'matched', { eventId: '902', at: daysAgo(2) });
-        await hostMark(ANA, 'not-sure', { eventId: '901', at: daysAgo(1) });
-      };
-      await regular(ANA);
-      const batch = await saved(ANA);
-      await answers();
-      expect(await undo(batch)).toMatchObject({ keptAsHostCheck: [ANA] });
-      // The host at 902 did compare the photo, so that check is kept.
-      expect(await checks()).toEqual([byHost(ANA, '902')]);
-      // Not what the same answers leave with no save before them: check-in
-      // gave the check to 901, which took it away again.
-      await pool.query(
-        'TRUNCATE member_photo_checks, event_checkin_marks, event_checkin_log',
-      );
-      await answers();
-      expect(await checks()).toEqual([]);
+        await hostMark(ANA, 'not-sure', { eventId: '902', at: daysAgo(1) });
+        expect(await undoOne(batch, ANA)).toEqual({ kind: 'already-undone' });
+        expect(await undo(batch)).toEqual({
+          kind: 'undone',
+          removed: [KAI],
+          keptAsHostCheck: [],
+        });
+        expect(await checks()).toEqual([]);
+      });
+
+      it("no other answer touches the save, and another host's own check stays as it was", async () => {
+        await regular(ANA, KAI);
+        const batch = await saved(ANA);
+        await hostMark(KAI, 'matched', { eventId: '901' });
+        for (const answer of ['here', 'no-show', 'matched', null] as const) {
+          // eslint-disable-next-line no-await-in-loop
+          await hostMark(ANA, answer);
+        }
+        await hostMark(KAI, 'not-sure', { eventId: '902' });
+        expect(await checks()).toEqual([
+          {
+            member: ANA,
+            source: 'backfill',
+            checked_by: LEADER_MEETUP,
+            event_id: null,
+            batch_id: batch,
+          },
+          byHost(KAI, '901'),
+        ]);
+      });
     });
 
     it('a storage error says its code and nothing about who', async () => {

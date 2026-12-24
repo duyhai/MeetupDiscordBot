@@ -491,8 +491,8 @@ export class PostgresPhotoBackfillRepository {
    * person at the door while the save's row was there, check-in recorded no
    * check of its own (it keeps the first one), so the row becomes the check
    * of the first host whose match still stands: they did compare the photo.
-   * That holds even when another host was not sure since, so it can differ
-   * from what the same answers would have left without the save.
+   * Someone a host was not sure about since has no row of the save left
+   * (check-in removed it), so there is nothing to undo or give back.
    */
   private async undo(input: {
     batchId: number;

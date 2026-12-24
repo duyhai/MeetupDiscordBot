@@ -41,7 +41,8 @@ const CHECKIN_LOCK_CLASS = 52081;
  * leadership's records about a member (tst/lib/checkin/isolation.test.ts).
  *
  * - member_photo_checks: who has been checked against their Meetup photo.
- *   `source` and `batch_id` leave room for a leadership backfill later.
+ *   `source` 'backfill' and `batch_id`: marked by leadership from their list
+ *   of people they know, until a host is not sure about them.
  * - event_checkin_marks: the current answer for one person at one event.
  * - event_checkin_log: every change to a mark, append-only.
  *   `automatic` on either: nobody pressed anything, a host was counted as
@@ -391,6 +392,16 @@ export class PostgresCheckinRepository {
             `DELETE FROM member_photo_checks
               WHERE meetup_member_id = $1 AND source = 'host' AND event_id = $2`,
             [memberId, eventId],
+          );
+        }
+        if (answer === 'not-sure') {
+          // A host's doubt overrules leadership's list ('backfill'), whoever
+          // came first: the next host is asked again. The mark is written
+          // above, so a save under way has ended and its row is seen here.
+          await client.query(
+            `DELETE FROM member_photo_checks
+              WHERE meetup_member_id = $1 AND source = 'backfill'`,
+            [memberId],
           );
         }
         return made;
