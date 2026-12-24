@@ -5,6 +5,8 @@ export interface NavLink<K extends string = string> {
   key: K;
   href: SafeUrl;
   label: string;
+  /** Another site: opens in a new tab, and is never the current page. */
+  external?: boolean;
 }
 
 /** A named group of pages: one accordion section. */
@@ -18,8 +20,16 @@ export type NavEntry<K extends string = string> = NavLink<K> | NavGroup<K>;
 const isGroup = <K extends string>(e: NavEntry<K>): e is NavGroup<K> =>
   'group' in e;
 
-function link<K extends string>(l: NavLink<K>, current: K | undefined) {
+/** One page's link, the same in the menu and in the phone bar's lists. */
+export function navLink<K extends string>(
+  l: NavLink<K>,
+  current: K | undefined,
+) {
   // aria-current is a literal, on the item the caller named.
+  if (l.external) {
+    // prettier-ignore
+    return html`<a href="${l.href}" rel="noopener noreferrer" target="_blank">${l.label}</a>`;
+  }
   // prettier-ignore
   return l.key === current
     ? html`<a href="${l.href}" aria-current="page">${l.label}</a>`
@@ -45,10 +55,10 @@ export function accordionNav<K extends string>(options: {
   const { current } = options;
   const items = options.entries.map((e) => {
     if (!isGroup(e)) {
-      return link(e, current);
+      return navLink(e, current);
     }
     const links = html`<div class="nav-sub">
-      ${e.links.map((l) => link(l, current))}
+      ${e.links.map((l) => navLink(l, current))}
     </div>`;
     // prettier-ignore
     return e.links.some((l) => l.key === current)

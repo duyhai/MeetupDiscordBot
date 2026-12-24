@@ -9,7 +9,13 @@ import {
 } from '../lib/reports/dashboardPaths.js';
 import { tz } from '../util/timezone.js';
 import { HOST_BASE } from './host/hostSession.js';
-import { SafeHtml, html, localUrl, staticRaw } from './html.js';
+import {
+  SafeHtml,
+  html,
+  localUrl,
+  pagePreviewsUrl,
+  staticRaw,
+} from './html.js';
 import { staffBadges } from './roleBadges.js';
 import { ACCOUNT_MENU_SCRIPT, accountMenu } from './accountMenu.js';
 import { siteStyleHref } from './siteStyle.js';
@@ -1526,17 +1532,7 @@ export function navKeyFor(requestPath: string | undefined): NavKey | undefined {
   )?.key;
 }
 
-/**
- * The built page previews (routes/storybook.ts), last under Settings and
- * only for a session whose badges say 1.5 Leadership Team. Showing the link
- * decides nothing: the route asks Discord itself. `panel=false` opens
- * Storybook without its empty add-on panel under the page.
- */
-const PREVIEWS_LINK: NavPage = page(
-  'storybook',
-  `${dashboardPath(DASHBOARD_PATHS.storybook)}/?panel=false`,
-  'Page previews (Storybook)',
-);
+export const PAGE_PREVIEWS_LABEL = 'Page previews (Storybook)';
 
 /**
  * The pages this person's menu lists, in order. The one place that decides
@@ -1554,6 +1550,18 @@ function navEntries(user: PageUser): BarEntry<NavKey>[] {
     href: localUrl(p.path),
     label: p.label,
   });
+  // Last under Settings, for the 1.5 Leadership Team: the people who review
+  // designs. The site it opens is public; the link only saves them the search.
+  const previewsLink = leader
+    ? [
+        {
+          key: 'storybook' as const,
+          href: pagePreviewsUrl(),
+          label: PAGE_PREVIEWS_LABEL,
+          external: true,
+        },
+      ]
+    : [];
   return NAV.map((e) => {
     return 'group' in e
       ? {
@@ -1561,10 +1569,9 @@ function navEntries(user: PageUser): BarEntry<NavKey>[] {
           icon: e.icon,
           short: e.short,
           links: [
-            ...e.pages.filter(shown),
-            // The page previews: leadership, whatever the features say.
-            ...(leader && e.group === 'Settings' ? [PREVIEWS_LINK] : []),
-          ].map(link),
+            ...e.pages.filter(shown).map(link),
+            ...(e.group === 'Settings' ? previewsLink : []),
+          ],
         }
       : { ...link(e), icon: e.icon };
   });

@@ -1,6 +1,6 @@
 import { SafeHtml, html, staticRaw } from '../html.js';
 import { IconName, icon } from './icons.js';
-import type { NavGroup, NavLink } from './nav.js';
+import { NavGroup, NavLink, navLink } from './nav.js';
 
 /** A lone page on the bar: the nav's link and the drawing over its label. */
 export type BarLink<K extends string = string> = NavLink<K> & {
@@ -20,13 +20,6 @@ export type BarEntry<K extends string = string> = BarLink<K> | BarGroup<K>;
 
 const isGroup = <K extends string>(e: BarEntry<K>): e is BarGroup<K> =>
   'group' in e;
-
-function pageLink<K extends string>(l: NavLink<K>, current: K | undefined) {
-  // prettier-ignore
-  return l.key === current
-    ? html`<a href="${l.href}" aria-current="page">${l.label}</a>`
-    : html`<a href="${l.href}">${l.label}</a>`;
-}
 
 /**
  * The same pages as accordionNav, as a bar of sections for a phone: a lone
@@ -57,7 +50,7 @@ export function sectionBar<K extends string>(options: {
     const label = e.short ?? e.group;
     const sheet = html`<div class="sheet">
       <h2>${e.group}</h2>
-      ${e.links.map((l) => pageLink(l, current))}
+      ${e.links.map((l) => navLink(l, current))}
     </div>`;
     // prettier-ignore
     return e.links.some((l) => l.key === current)

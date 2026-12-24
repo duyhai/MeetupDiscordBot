@@ -3,7 +3,7 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { html } from '../../src/web/html.js';
+import { PAGE_PREVIEWS_URL, html } from '../../src/web/html.js';
 import { PageUser, STYLE, layout, loginPage } from '../../src/web/pages.js';
 import { icon } from '../../src/web/ui/icons.js';
 import { HERE_ROW_SCRIPT } from '../../src/web/ui/sectionBar.js';
@@ -60,6 +60,22 @@ describe('the staff bottom bar', () => {
     expect(barOf(page(LEAD, 'home'))).toContain('Page previews (Storybook)');
     expect(barOf(page(MOD, 'home'))).not.toContain('New hosts');
     expect(barOf(page(MOD, 'home'))).not.toContain('Page previews');
+  });
+
+  it('writes every page link exactly as the menu does, the previews in a new tab included', () => {
+    const tags = (part: string) =>
+      [...part.matchAll(/<a [^>]*>[^<]+<\/a>/g)].map((m) => m[0]);
+    for (const user of [MOD, LEAD]) {
+      const doc = page(user, 'suspensions');
+      // Home is a button with a drawing on the bar, so it is not among these.
+      const home = '<a href="/dashboard">Home</a>';
+      expect(tags(barOf(doc))).toEqual(
+        tags(menuOf(doc)).filter((tag) => tag !== home),
+      );
+    }
+    expect(tags(barOf(page(LEAD, 'home'))).at(-1)).toBe(
+      `<a href="${PAGE_PREVIEWS_URL}" rel="noopener noreferrer" target="_blank">Page previews (Storybook)</a>`,
+    );
   });
 
   it('has five places: Home, Members, Hosts, Analytics with a chart, Settings with a gear', () => {

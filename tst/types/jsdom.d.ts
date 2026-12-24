@@ -1,5 +1,5 @@
 /**
- * The little of jsdom the kit's DOM test uses. Not @types/jsdom on purpose:
+ * The little of jsdom the DOM tests and storybook/checks.ts use. Not @types/jsdom on purpose:
  * it references the DOM lib, which would make browser globals type-check
  * everywhere in this Node project (and changes ReadableStream's type).
  */
@@ -11,7 +11,8 @@ declare module 'jsdom' {
     constructor(
       html: string,
       options?: {
-        runScripts?: 'outside-only';
+        runScripts?: 'outside-only' | 'dangerously';
+        beforeParse?: (window: unknown) => void;
         url?: string;
         pretendToBeVisual?: boolean;
         virtualConsole?: VirtualConsole;

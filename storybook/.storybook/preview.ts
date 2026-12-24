@@ -1,9 +1,17 @@
 import type { Preview } from '@storybook/html-vite';
+import { addons } from 'storybook/preview-api';
+
+import { listenForStories } from '../storyMessage';
+
+// A link inside a previewed page asks for the story of the page it goes to.
+listenForStories(window, (storyId) => {
+  addons.getChannel().emit('selectStory', { storyId });
+});
 
 const preview: Preview = {
   parameters: {
     layout: 'fullscreen',
-    // The built copy has one file per story: no Controls there (manager.ts).
+    // The built copy has one file per story: no Controls there.
     controls: { disable: Boolean(import.meta.env?.PROD) },
     viewport: {
       options: {
