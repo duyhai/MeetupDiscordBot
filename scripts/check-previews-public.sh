@@ -104,7 +104,9 @@ look() {
     | sed -E 's/^(.*:[0-9]+):[^0-9]*([0-9]{8,16})[^0-9]*$/\2 \1/' || true)
   if [ -n "$numbers" ]; then
     while IFS=' ' read -r number where; do
-      if ! printf '%s\n' "$allowed" | grep -qxF -- "$number"; then
+      # Not through a pipe: grep -q stops at its match, and with pipefail a
+      # printf cut short then says "not on the list", now and then.
+      if ! grep -qxF -- "$number" <<< "$allowed"; then
         add "$where: $number$1"
       fi
     done <<< "$numbers"

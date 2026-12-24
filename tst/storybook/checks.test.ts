@@ -620,6 +620,20 @@ describe('page previews: the two checks on a built copy', () => {
     expect(run.text).toContain(where);
   });
 
+  it('the second look finds an allowed number on the list each time, however long the list', () => {
+    // Asked through a pipe, the answer was now and then "not allowed": grep
+    // stops at its match, and what still writes to it fails. A list longer
+    // than a pipe holds made that happen every time.
+    const out = copy();
+    const list = path.join(out, '..', `${path.basename(out)}.txt`);
+    made.push(list);
+    const others = Array.from({ length: 30_000 }, (_, i) => 30_000_000 + i);
+    fs.writeFileSync(list, [2147483647, 2166136261, ...others].join('\n'));
+    const run = spawnSync('bash', [SCRIPT, out, list], { encoding: 'utf8' });
+    expect(`${run.stdout}${run.stderr}`).toContain('looks like real data: no');
+    expect(run.status).toBe(0);
+  });
+
   it('a NUL byte hides nothing: the file is read all the same, by both', () => {
     const out = copy({
       file: 'assets/iframe-abc.js',
