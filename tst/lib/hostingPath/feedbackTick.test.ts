@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   FEEDBACK_LEASE_KEY,
+  FEEDBACK_PURGE_FAILS_KEY,
   FEEDBACK_PURGE_KEY,
   MAX_MESSAGES_PER_TICK,
   FeedbackTickDeps,
@@ -755,6 +756,23 @@ describe('runFeedbackTick', () => {
     it('repeats a posted alert every 7th failed day, no sooner', async () => {
       expect(await triedOn(18, async () => true)).toEqual([3, 10, 17]);
     });
+
+    it.each(['NaN', 'NaN:0', '1:NaN', '', 'x:y'])(
+      'still alerts when the stored count is unreadable (%j), as after going back to old code',
+      async (stored) => {
+        const purge = async (): Promise<number> => {
+          throw new Error('down');
+        };
+        const t = setup([], { purge });
+        await t.cache.set(FEEDBACK_PURGE_FAILS_KEY, stored, 3 * 24 * 60 * 60);
+        for (let day = 0; day < 3; day += 1) {
+          t.at(new Date(NOW.getTime() + day * DAY));
+          // eslint-disable-next-line no-await-in-loop -- one day at a time
+          await t.tick();
+        }
+        expect(t.alert).toHaveBeenCalledTimes(1);
+      },
+    );
 
     it.each<[string, () => Promise<unknown>]>([
       ['is refused', async () => false],
