@@ -43,7 +43,7 @@ export interface BanAlertDeps {
    * person left.
    */
   posted: (
-    keys: readonly (BanHitKey & { reason?: BanHitReason })[],
+    keys: readonly (BanHitKey & { reason?: BanHitReason; seenAt?: Date })[],
   ) => Promise<readonly string[]>;
   /**
    * A token when this caller should post now, undefined otherwise (see the
@@ -79,10 +79,17 @@ export interface BanReportRun {
   readonly rsvps: Map<string, number>;
   /** Set before the last call: that one posts the summary. */
   last: boolean;
+  /** When what the run reports was seen, but for hits with their own time. */
+  readonly seenAt?: Date;
 }
 
-export function banReportRun(cap = BAN_ALERT_CAP, last = true): BanReportRun {
+export function banReportRun(
+  cap = BAN_ALERT_CAP,
+  last = true,
+  seenAt?: Date,
+): BanReportRun {
   return {
+    seenAt,
     cap,
     tried: 0,
     overCap: 0,
@@ -202,8 +209,12 @@ export function banHitKey(hit: BanHit): BanHitKey | undefined {
 /**
  * The hit as it is stored: its key, what it matched on and the subject's
  * other id, so the same alert can be written again after a failed post.
+ * `seenAt` is when it was seen, for a hit that does not carry that itself.
  */
-export function banHitClaim(hit: BanHit): BanHitClaim | undefined {
+export function banHitClaim(
+  hit: BanHit,
+  seenAt = hit.seenAt,
+): BanHitClaim | undefined {
   const key = banHitKey(hit);
   const named = namedBy(hit);
   if (key === undefined || named === undefined) {
@@ -215,7 +226,7 @@ export function banHitClaim(hit: BanHit): BanHitClaim | undefined {
     ...key,
     reason: hit.match.reason,
     ...(otherId === undefined ? {} : { otherId }),
-    ...(hit.seenAt === undefined ? {} : { seenAt: hit.seenAt }),
+    ...(seenAt === undefined ? {} : { seenAt }),
   };
 }
 
@@ -369,17 +380,18 @@ function inTurn<T extends { claim: BanHitClaim }>(todo: readonly T[]): T[] {
 
 /**
  * Stores hits as still to be posted, before anything is posted: one the cap
- * leaves over, or a run that stops, is then picked up by the next run. Off:
- * nothing is stored.
+ * leaves over, or a run that stops, is then picked up by the next run.
+ * `seenAt`: when they were seen, now without it. Off: nothing is stored.
  */
 export async function storeBanHits(
   deps: Pick<BanAlertDeps, 'enabled'> & {
     storeHits: (hits: readonly BanHitClaim[]) => Promise<void>;
   },
   hits: readonly BanHit[],
+  seenAt?: Date,
 ): Promise<void> {
   const claims = hits
-    .map(banHitClaim)
+    .map((hit) => banHitClaim(hit, seenAt))
     .filter((claim): claim is BanHitClaim => claim !== undefined);
   if (claims.length > 0 && (await deps.enabled())) {
     await deps.storeHits(claims);
@@ -438,7 +450,7 @@ export async function reportBanHits(
     ...hits.filter((hit) => !isCertainReason(hit.match.reason)),
   ];
   for (const hit of surestFirst) {
-    const claim = banHitClaim(hit);
+    const claim = banHitClaim(hit, hit.seenAt ?? run.seenAt);
     const certain = isCertainReason(hit.match.reason);
     if (claim === undefined) {
       logger.warn(

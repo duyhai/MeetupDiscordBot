@@ -20,6 +20,7 @@ const fakes = vi.hoisted(() => ({
   flagInstance: vi.fn(),
   repo: {
     watchList: vi.fn(),
+    clock: vi.fn(),
     postedHits: vi.fn(),
     claimHit: vi.fn(),
     markHitPosted: vi.fn(),
@@ -89,6 +90,8 @@ vi.mock('../../../../src/lib/helpers/organizerMeetupClient.js', () => ({
 }));
 
 const DISCORD = '111111111111111111';
+/** The database's time when a run begins. */
+const BEGAN = new Date('2026-12-23T18:00:00Z');
 const ENDPOINT = new URL(Configuration.meetup.endpoint);
 const client = {
   guilds: {
@@ -106,7 +109,10 @@ const member = (id: string): MeetupGroupMember => ({
 type Body = { query: string; variables: Record<string, unknown> };
 
 /** Meetup, answering the two reads the daily check makes and recording all. */
-function fakeMeetup(failFor: readonly number[] = []): { bodies: Body[] } {
+function fakeMeetup(
+  failFor: readonly number[] = [],
+  leavesOut: readonly number[] = [],
+): { bodies: Body[] } {
   const bodies: Body[] = [];
   const pageInfo = { hasNextPage: false, endCursor: null };
   nock(ENDPOINT.origin)
@@ -118,6 +124,11 @@ function fakeMeetup(failFor: readonly number[] = []): { bodies: Body[] } {
         const [asked] = body.variables.memberIds as number[];
         if (failFor.includes(asked)) {
           return { errors: [{ message: 'meetup said no' }] };
+        }
+        if (leavesOut.includes(asked)) {
+          return {
+            data: { groupByUrlname: { id: 'g', memberships: { edges: [] } } },
+          };
         }
         return {
           data: {
@@ -177,6 +188,7 @@ beforeEach(() => {
     { banId: 7, meetupIds: ['1001', '1002'], discordIds: [DISCORD], names: [] },
   ]);
   fakes.repo.postedHits.mockResolvedValue([]);
+  fakes.repo.clock.mockResolvedValue(BEGAN);
   let tokens = 0;
   fakes.repo.claimHit.mockImplementation(async () => {
     tokens += 1;
@@ -332,7 +344,7 @@ describe('defaultBanWatchDailyDeps', () => {
     fakes.guildMemberFetch.mockReset().mockResolvedValue({});
     const { defaultBanWatchDailyDeps, runBanWatchDaily } = await dailyModule();
     const result = await runBanWatchDaily(defaultBanWatchDailyDeps(client), []);
-    expect(result).toMatchObject({ links: 1, server: 0 });
+    expect(result).toMatchObject({ links: 1, server: 1 });
     // Asked of Discord: the one banned Discord id, nobody else.
     expect(fakes.guildMemberFetch).toHaveBeenCalledTimes(1);
     expect(fakes.guildMemberFetch).toHaveBeenCalledWith({
@@ -412,6 +424,40 @@ describe('defaultBanWatchDailyDeps', () => {
       read: ['1002', '1003'],
       failed: ['1001'],
     });
+  });
+
+  it('an answer without the member is a failed read, not "no RSVPs"', async () => {
+    fakes.stage = 'leadership';
+    fakeMeetup([], [1001]);
+    const row = {
+      banId: 7,
+      source: 'rsvp',
+      subjectKey: 'm:1001:e:501',
+      reason: 'meetup-id',
+      seenAt: new Date('2026-12-20T12:00:00Z'),
+    };
+    fakes.repo.unpostedHits.mockResolvedValue([row]);
+    const { defaultBanWatchDailyDeps, runBanWatchDaily } = await dailyModule();
+    const result = await runBanWatchDaily(
+      defaultBanWatchDailyDeps(client),
+      ['1001', '1002'].map(member),
+    );
+    expect(result).toMatchObject({ rsvp: 1, rsvpRead: 'partial', dropped: 0 });
+    expect(fakes.repo.noteRsvpReads).toHaveBeenCalledWith({
+      candidates: ['1001', '1002'],
+      read: ['1002'],
+      failed: ['1001'],
+    });
+    // So their held alert is not dropped: it goes out with its day.
+    expect(fakes.repo.settleHits).not.toHaveBeenCalled();
+    expect(
+      fakes.logAlert.mock.calls.map(([, entry]) => entry.description),
+    ).toContainEqual(
+      expect.stringContaining(
+        'Meetup member 1001 had an RSVP for an upcoming event on 20 December 2026 (UTC).',
+      ),
+    );
+    expect(fakes.logged.join('\n')).not.toContain('1001');
   });
 
   it('logs no member id when an RSVP read fails, nor when it has for days', async () => {
@@ -513,7 +559,9 @@ describe('defaultBanWatchDailyDeps', () => {
         await dailyModule();
       await runBanWatchDaily(defaultBanWatchDailyDeps(client), [member('5')]);
       expect(byId).toHaveBeenCalledWith(ids);
-      expect(fakes.repo.markLeft.mock.calls).toEqual([['group', ['1002']]]);
+      expect(fakes.repo.markLeft.mock.calls).toEqual([
+        ['group', ['1002'], BEGAN],
+      ]);
     } finally {
       byId.mockRestore();
     }
@@ -604,18 +652,21 @@ describe('defaultBanWatchDailyDeps', () => {
         source: 'roster',
         subjectKey: 'm:1001',
         reason: 'meetup-id',
+        seenAt: BEGAN,
       },
       {
         banId: 7,
         source: 'rsvp',
         subjectKey: 'm:1001:e:501',
         reason: 'meetup-id',
+        seenAt: BEGAN,
       },
       {
         banId: 7,
         source: 'pending',
         subjectKey: 'm:1002',
         reason: 'meetup-id',
+        seenAt: BEGAN,
       },
     ]);
     expect(fakes.repo.storeHits.mock.invocationCallOrder[0]).toBeLessThan(
@@ -623,13 +674,16 @@ describe('defaultBanWatchDailyDeps', () => {
     );
     fakes.repo.storeHits.mockClear();
     fakes.stage = 'off';
-    await deps.store([
-      {
-        source: 'roster',
-        match: { banId: 7, reason: 'meetup-id' },
-        subject: { meetupId: '1001' },
-      },
-    ]);
+    await deps.store(
+      [
+        {
+          source: 'roster',
+          match: { banId: 7, reason: 'meetup-id' },
+          subject: { meetupId: '1001' },
+        },
+      ],
+      BEGAN,
+    );
     expect(fakes.repo.storeHits).not.toHaveBeenCalled();
   });
 
@@ -704,7 +758,9 @@ describe('defaultBanWatchDailyDeps', () => {
     const { defaultBanWatchDailyDeps, runBanWatchDaily } = await dailyModule();
     const run = () => runBanWatchDaily(defaultBanWatchDailyDeps(client), []);
     await run();
-    expect(fakes.repo.markLeft.mock.calls).toEqual([['server', [DISCORD]]]);
+    expect(fakes.repo.markLeft.mock.calls).toEqual([
+      ['server', [DISCORD], BEGAN],
+    ]);
     fakes.repo.markLeft.mockClear();
     fakes.guildMemberFetch.mockReset().mockRejectedValue(new Error('hiccup'));
     await run();
@@ -840,7 +896,7 @@ describe('defaultBanWatchDailyDeps', () => {
         seenAt: new Date('2026-12-20T12:00:00Z'),
       },
     ]);
-    fakes.guildMemberFetch.mockReset().mockResolvedValue({});
+    fakes.guildMemberFetch.mockReset().mockRejectedValue(new Error('hiccup'));
     const { defaultBanWatchDailyDeps, runBanWatchDaily } = await dailyModule();
     await runBanWatchDaily(defaultBanWatchDailyDeps(client), []);
     const verify = fakes.logAlert.mock.calls

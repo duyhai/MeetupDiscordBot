@@ -99,6 +99,7 @@ vi.mock('../../../../src/lib/bans/photoFill.js', async (importOriginal) => {
 const banWatch = vi.hoisted(() => ({
   enabled: vi.fn(),
   watchList: vi.fn(),
+  clock: vi.fn(),
   upcomingRsvpsOf: vi.fn(),
   fetchPending: vi.fn(),
   linkedAccounts: vi.fn(),
@@ -640,6 +641,7 @@ describe('runIdentityDigestOnce', () => {
     banFill.bans.listPhotoFillCandidates.mockResolvedValue([]);
     banFill.bans.fillProfilePhoto.mockResolvedValue(true);
     banWatch.enabled.mockResolvedValue(true);
+    banWatch.clock.mockResolvedValue(new Date());
     banWatch.watchList.mockResolvedValue([
       { banId: 7, meetupIds: ['1001'], discordIds: [], names: [] },
     ]);
@@ -783,6 +785,7 @@ describe('runIdentityDigestOnce', () => {
 
     expect(banWatch.enabled).toHaveBeenCalledTimes(1);
     expect(banWatch.watchList).not.toHaveBeenCalled();
+    expect(banWatch.clock).not.toHaveBeenCalled();
     expect(banWatch.upcomingRsvpsOf).not.toHaveBeenCalled();
     expect(banWatch.fetchPending).not.toHaveBeenCalled();
     expect(banWatch.linkedAccounts).not.toHaveBeenCalled();

@@ -22,6 +22,7 @@ interface Row {
   /** When last seen while the alert was due, and when they left (0: here). */
   firstAt: number;
   leftAt: number;
+  postedAt: number;
 }
 
 /**
@@ -30,8 +31,9 @@ interface Row {
  * at once. A Discord account seen by the verify, link or server check is one
  * sighting whichever saw it: posted or held in one place, it is not claimed in
  * another. An id match takes over from a name match, and a posted row whose
- * person left is claimed again. A claim with seenAt is an old row offered
- * again: it keeps its time. Time only moves when a test moves it.
+ * person left before the sighting is claimed again. `listed` says whether a
+ * ban still lists what a claim matched on. Time only moves when a test moves
+ * it, but for one tick per write.
  */
 export function fakeHitStore() {
   const rows = new Map<string, Row>();
@@ -56,20 +58,29 @@ export function fakeHitStore() {
   };
   const asSure = (row: Row, reason: BanHitReason): boolean =>
     isCertainReason(row.claim.reason) || !isCertainReason(reason);
-  type Asked = BanHitKey & { reason?: BanHitReason };
+  type Asked = BanHitKey & { reason?: BanHitReason; seenAt?: Date };
+  const state = { listed: (_claim: BanHitClaim): boolean => true };
   /** The repository's ALERTED_SQL. */
-  const alerted = (key: Asked, seenAt = Infinity): boolean =>
+  const alerted = (key: Asked, seenAt: number): boolean =>
     [rows.get(banHitId(key)), ...siblings(key)].some(
       (row) =>
         row?.posted === true &&
         (row.leftAt === 0 || row.leftAt >= seenAt) &&
         asSure(row, key.reason ?? 'name'),
     );
+  const timeOf = ({ seenAt }: { seenAt?: Date }): number =>
+    seenAt?.getTime() ?? tick();
   /** Whether a sighting is to be alerted whatever the row's lease says. */
-  const reopens = (row: Row, claim: BanHitClaim): boolean =>
-    (row.posted && row.leftAt > 0) || !asSure(row, claim.reason);
+  const reopens = (row: Row, claim: BanHitClaim, seenAt: number): boolean =>
+    (row.posted && row.leftAt > 0 && row.leftAt < seenAt) ||
+    !asSure(row, claim.reason);
+  /** Whether it may take over a row whose alert was never posted. */
+  const takesOver = (row: Row, claim: BanHitClaim): boolean =>
+    !row.posted &&
+    (asSure({ ...row, claim }, row.claim.reason) || !state.listed(row.claim));
   const put = (
-    { seenAt, ...claim }: BanHitClaim,
+    { seenAt: _, ...claim }: BanHitClaim,
+    seenAt: number,
     claimedAt: number,
     token: string,
   ): void => {
@@ -79,26 +90,28 @@ export function fakeHitStore() {
       claimedAt,
       posted: false,
       token,
-      firstAt: row === undefined || seenAt === undefined ? tick() : row.firstAt,
+      firstAt: Math.max(row?.firstAt ?? 0, seenAt),
       leftAt: 0,
+      postedAt: 0,
     });
   };
   return {
     rows,
+    state,
+    clock: async (): Promise<Date> => new Date(tick()),
     advance(ms: number): void {
       now += ms;
     },
     claimHit: async (claim: BanHitClaim): Promise<string | undefined> => {
       const row = rows.get(banHitId(claim));
-      if (claim.seenAt !== undefined && (row === undefined || row.posted)) {
-        return undefined;
-      }
+      const seenAt = timeOf(claim);
       if (
+        !state.listed(claim) ||
         siblings(claim).some(
           (other) =>
             asSure(other, claim.reason) &&
             (other.posted
-              ? other.leftAt === 0
+              ? other.leftAt === 0 || other.leftAt >= seenAt
               : now - other.claimedAt <= lease),
         )
       ) {
@@ -106,28 +119,25 @@ export function fakeHitStore() {
       }
       if (
         row !== undefined &&
-        !reopens(row, claim) &&
-        (row.posted ||
-          now - row.claimedAt <= lease ||
-          (isCertainReason(row.claim.reason) && !isCertainReason(claim.reason)))
+        !reopens(row, claim, seenAt) &&
+        !(takesOver(row, claim) && now - row.claimedAt > lease)
       ) {
         return undefined;
       }
       const token = nextToken();
-      put(claim, now, token);
+      put(claim, seenAt, now, token);
       return token;
     },
     storeHits: async (claims: readonly BanHitClaim[]): Promise<void> => {
       for (const claim of claims) {
         const row = rows.get(banHitId(claim));
-        if (!alerted(claim) && (row === undefined || reopens(row, claim))) {
-          put(claim, -Infinity, '');
-        } else if (
-          row &&
-          !row.posted &&
-          (isCertainReason(claim.reason) || !isCertainReason(row.claim.reason))
-        ) {
-          put(claim, row.claimedAt, row.token);
+        const seenAt = timeOf(claim);
+        if (state.listed(claim) && !alerted(claim, seenAt)) {
+          if (row === undefined || reopens(row, claim, seenAt)) {
+            put(claim, seenAt, -Infinity, '');
+          } else if (takesOver(row, claim)) {
+            put(claim, seenAt, row.claimedAt, row.token);
+          }
         }
       }
     },
@@ -135,9 +145,13 @@ export function fakeHitStore() {
       [...rows.values()]
         .filter((row) => row.posted && row.claim.source !== 'rsvp')
         .map((row) => ({ ...row.claim, left: row.leftAt > 0 })),
-    markLeft: async (place: BanPlace, ids: readonly string[]) => {
+    markLeft: async (
+      place: BanPlace,
+      ids: readonly string[],
+      before?: Date,
+    ) => {
       const sources = {
-        group: ['roster', 'pending'],
+        group: ['roster'],
         pending: ['pending'],
         server: ['verify', 'link', 'server-join'],
       }[place];
@@ -146,6 +160,7 @@ export function fakeHitStore() {
         if (
           row.posted &&
           row.leftAt === 0 &&
+          row.postedAt < (before?.getTime() ?? Infinity) &&
           sources.includes(row.claim.source) &&
           keys.includes(row.claim.subjectKey)
         ) {
@@ -163,20 +178,24 @@ export function fakeHitStore() {
           row.firstAt <= hit.seenAt.getTime()
         ) {
           row.posted = true;
-          row.leftAt = tick();
+          row.postedAt = tick();
+          row.leftAt = row.firstAt;
         }
       }
     },
     markPosted: async (key: BanHitKey, token: string): Promise<void> => {
       const row = rows.get(banHitId(key));
-      if (row && row.token === token) row.posted = true;
+      if (row && row.token === token) {
+        row.posted = true;
+        row.postedAt = tick();
+      }
     },
     release: async (key: BanHitKey, token: string): Promise<void> => {
       const row = rows.get(banHitId(key));
       if (row && !row.posted && row.token === token) row.claimedAt = -Infinity;
     },
     posted: async (keys: readonly Asked[]): Promise<string[]> =>
-      keys.filter((key) => alerted(key)).map(banHitId),
+      keys.filter((key) => alerted(key, timeOf(key))).map(banHitId),
     unposted: async (): Promise<BanHitClaim[]> =>
       [...rows.values()]
         .filter(

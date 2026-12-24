@@ -223,6 +223,7 @@ const STAFF = '123456789012345678';
 
   it('treats another source, subject or event as a new hit', async () => {
     const banId = await recordTestBan('1001');
+    await repo.addIdentity(banId, 'meetup', '1002', STAFF);
     expect(await repo.claimHit(hit(banId, 'roster', 'm:1001'))).toEqual(
       expect.any(String),
     );
@@ -329,6 +330,7 @@ const STAFF = '123456789012345678';
       'a name posted by %s does not silence an id at %s; the other way round it does',
       async (first, then) => {
         const banId = await recordTestBan('1001');
+        await repo.addIdentity(banId, 'meetup', '2001', STAFF);
         const key = first === 'roster' ? 'm:2001' : D;
         const weak = name(hit(banId, first, key));
         const sure = hit(banId, then, key);
@@ -384,6 +386,7 @@ const STAFF = '123456789012345678';
 
     it('offers id matches first, and one RSVP each before a second', async () => {
       const banId = await recordTestBan('1001');
+      await repo.addIdentity(banId, 'meetup', '1002', STAFF);
       await repo.storeHits([
         { ...hit(banId, 'roster', 'm:2001'), reason: 'name' },
       ]);
@@ -420,6 +423,7 @@ const STAFF = '123456789012345678';
         await post(h);
       }
       await repo.markLeft('group', ['1001']);
+      await repo.markLeft('pending', ['1001']);
       await repo.markLeft('group', []);
       expect((await repo.sightings()).map((s) => [s.source, s.left])).toEqual([
         ['pending', true],
@@ -525,10 +529,8 @@ const STAFF = '123456789012345678';
       expect(Date.now() - (await seenDay())).toBeLessThan(DAY);
     });
 
-    it('is not claimed once it was posted, dropped or never stored', async () => {
+    it('is not claimed once it was posted or dropped', async () => {
       const banId = await recordTestBan('1001');
-      const seenAt = new Date();
-      expect(await repo.claimHit({ ...hit(banId), seenAt })).toBeUndefined();
       await repo.storeHits([hit(banId)]);
       const old = await held();
       await repo.markHitPosted(old, (await repo.claimHit(hit(banId))) ?? '');
@@ -536,6 +538,47 @@ const STAFF = '123456789012345678';
       await repo.markLeft('group', ['1001']);
       expect(await repo.claimHit(old)).toBeUndefined();
       expect(await repo.claimHit(hit(banId))).toBeDefined();
+    });
+
+    it('left before a moment: seen by a run that began earlier, it is no return', async () => {
+      const banId = await recordTestBan('1001');
+      const began = await repo.clock();
+      const inRun = { ...hit(banId), seenAt: began };
+      await repo.markHitPosted(inRun, (await repo.claimHit(inRun)) ?? '');
+      // Alerted after the run began: what it read cannot say they left.
+      await repo.markLeft('group', ['1001'], began);
+      expect((await repo.sightings()).map((s) => s.left)).toEqual([false]);
+      await repo.markLeft('group', ['1001'], await repo.clock());
+      expect((await repo.sightings()).map((s) => s.left)).toEqual([true]);
+      // Nor does the run's own sighting, from before they left, bring it back.
+      await repo.storeHits([inRun]);
+      expect(await repo.claimHit(inRun)).toBeUndefined();
+      expect(await repo.postedHits([inRun])).toHaveLength(1);
+      expect(await repo.unpostedHits(10)).toEqual([]);
+      const later = { ...hit(banId), seenAt: await repo.clock() };
+      expect(await repo.postedHits([later])).toEqual([]);
+      expect(await repo.claimHit(later)).toBeDefined();
+    });
+
+    it('is not claimed or stored for an id the ban does not list, by either kind of id', async () => {
+      const banId = await recordTestBan('1001');
+      const other = 'd:222222222222222222';
+      const wrong: BanHitClaim[] = [
+        hit(banId, 'roster', 'm:1002'),
+        hit(banId, 'rsvp', 'm:1002:e:501'),
+        { ...hit(banId, 'verify', other), otherId: '1002' },
+        { ...hit(banId, 'server-join', other), reason: 'discord-id' },
+      ];
+      await repo.storeHits(wrong);
+      expect(await repo.unpostedHits(10)).toEqual([]);
+      for (const claim of wrong) {
+        // eslint-disable-next-line no-await-in-loop
+        expect(await repo.claimHit(claim)).toBeUndefined();
+      }
+      await repo.addIdentity(banId, 'meetup', '1002', STAFF);
+      await repo.addIdentity(banId, 'discord', '222222222222222222', STAFF);
+      await repo.storeHits(wrong);
+      expect(await repo.unpostedHits(10)).toHaveLength(4);
     });
 
     it('storing it again does not free the claim of a run that is posting it', async () => {

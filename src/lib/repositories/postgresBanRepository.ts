@@ -348,16 +348,15 @@ const CERTAIN = (reason: string, certain: string): string =>
   `${reason} = ANY(${certain}::text[])`;
 
 /**
- * Whether what `row` saw was already alerted for this ban, at least as
- * surely: by the same check or, for a Discord account, by another one. An
- * alert the person has since left behind does not count, except (with
- * `seenAt`) for a sighting from before they left.
+ * Whether what `row` saw at `seenAt` was already alerted for this ban, at
+ * least as surely: by the same check or, for a Discord account, by another
+ * one. An alert does not count for a sighting from after the person left.
  */
 const ALERTED_SQL = (
   row: string,
   sources: string,
   certain: string,
-  seenAt?: string,
+  seenAt: string,
 ): string =>
   `EXISTS (
      SELECT 1 FROM member_ban_hits o
@@ -366,25 +365,59 @@ const ALERTED_SQL = (
           OR (${row}.source = ANY(${sources}::text[])
             AND o.source = ANY(${sources}::text[])))
         AND o.posted_at IS NOT NULL
-        AND (o.left_at IS NULL${seenAt === undefined ? '' : ` OR o.left_at >= ${seenAt}`})
+        AND (o.left_at IS NULL OR o.left_at >= ${seenAt})
         AND (${CERTAIN('o.reason', certain)}
           OR NOT ${CERTAIN(`${row}.reason`, certain)}))`;
 
+/** The Meetup ('m') or Discord ('d') id of whoever `row` saw, if it has it. */
+const ID_SQL = (row: string, kind: 'm' | 'd'): string =>
+  `CASE WHEN ${row}.subject_key LIKE '${kind}:%'
+        THEN split_part(${row}.subject_key, ':', 2) ELSE ${row}.other_id END`;
+
+/**
+ * Whether the ban `row` is for is active and, for an id match, still lists
+ * that id. The names people had are not stored, so a name match passes.
+ */
+const LISTED_SQL = (row: string): string =>
+  `EXISTS (
+     SELECT 1 FROM member_bans b
+      WHERE b.id = ${row}.ban_id AND b.lifted_at IS NULL
+        AND CASE ${row}.reason
+          WHEN 'meetup-id' THEN ${ID_SQL(row, 'm')} IS NULL
+            OR ${ID_SQL(row, 'm')} = b.member_id
+            OR EXISTS (SELECT 1 FROM member_ban_identities i
+                        WHERE i.ban_id = b.id AND i.kind = 'meetup'
+                          AND i.value = ${ID_SQL(row, 'm')})
+          WHEN 'discord-id' THEN ${ID_SQL(row, 'd')} IS NULL
+            OR EXISTS (SELECT 1 FROM member_ban_identities i
+                        WHERE i.ban_id = b.id AND i.kind = 'discord'
+                          AND i.value = ${ID_SQL(row, 'd')})
+          ELSE TRUE END)`;
+
+/**
+ * Whether a new sighting may take over a row whose alert was never posted:
+ * any may, but a likeness not the place of an id the ban still lists.
+ */
+const AS_SURE_SQL = (certain: string): string =>
+  `(${CERTAIN('EXCLUDED.reason', certain)}
+     OR NOT ${CERTAIN('member_ban_hits.reason', certain)}
+     OR NOT ${LISTED_SQL('member_ban_hits')})`;
 /** An id match on a row whose alert, sent or not, was only for a likeness. */
 const SURER_SQL = (certain: string): string =>
   `(${CERTAIN('EXCLUDED.reason', certain)}
      AND NOT ${CERTAIN('member_ban_hits.reason', certain)})`;
-/** A sighting of someone who had left since their alert. */
-const RETURNED_SQL =
-  '(member_ban_hits.posted_at IS NOT NULL AND member_ban_hits.left_at IS NOT NULL)';
+/** A sighting at `seenAt` of someone who had left after their alert. */
+const RETURNED_SQL = (seenAt: string): string =>
+  `(member_ban_hits.posted_at IS NOT NULL AND member_ban_hits.left_at < ${seenAt})`;
 /** What a new sighting changes on a row that is to be alerted (again). */
-const REOPEN_SQL = `reason = EXCLUDED.reason,
+const REOPEN_SQL = `first_at = GREATEST(member_ban_hits.first_at, EXCLUDED.first_at),
+             reason = EXCLUDED.reason,
              other_id = COALESCE(EXCLUDED.other_id, member_ban_hits.other_id),
              posted_at = NULL, left_at = NULL`;
 
 /** Which sources leaving a place re-arms, and how their subjects are keyed. */
 const PLACES: Record<BanPlace, { sources: BanHitSource[]; key: 'm' | 'd' }> = {
-  group: { sources: ['roster', 'pending'], key: 'm' },
+  group: { sources: ['roster'], key: 'm' },
   server: { sources: [...BAN_DISCORD_SOURCES], key: 'd' },
   pending: { sources: ['pending'], key: 'm' },
 };
@@ -874,7 +907,8 @@ export class PostgresBanRepository {
    * now: the first time the ban, source and subject are seen together, or
    * when an earlier claim never posted and is no longer held (released, or
    * older than the lease). Undefined once it is posted, and while another
-   * run holds it: two runs never both post. The token goes back with
+   * run holds it: two runs never both post; and when the ban is lifted or
+   * no longer lists the id matched on. The token goes back with
    * markHitPosted or releaseHit. A re-ban is a new row with a new id, so it
    * claims (and alerts) again.
    *
@@ -885,13 +919,11 @@ export class PostgresBanRepository {
    *
    * An id match is not held back by an alert (or a claim) for a name: it
    * takes the row over. A name match is held back by either, also by an id
-   * match still waiting to be posted. A hit whose person has left since
-   * (markLeft) is claimed again.
+   * match still waiting to be posted while the ban lists that id.
    *
-   * A claim is a sighting of now, and is stored as such, so a post that
-   * fails is offered again also when the row was first stored before the
-   * person left. With `seenAt` it is only an old row offered again: it keeps
-   * its time, and is refused when the row was since posted or settled.
+   * A claim is a sighting at `seenAt`, or of now without it. Someone who
+   * left (markLeft) after their alert and before that moment is claimed
+   * again; one seen only before they left is not.
    */
   async claimHit(hit: BanHitClaim): Promise<string | undefined> {
     assertHitClaim(hit);
@@ -900,30 +932,28 @@ export class PostgresBanRepository {
     const claim = (db: pg.Pool | pg.PoolClient) =>
       db.query(
         `INSERT INTO member_ban_hits
-           (ban_id, source, subject_key, reason, other_id, claim_token)
-         SELECT $1::int, $2::text, $3::text, $4::text, $5::text, $7::text
-          WHERE ($10::timestamptz IS NULL OR EXISTS (
-            SELECT 1 FROM member_ban_hits h
-             WHERE h.ban_id = $1::int AND h.source = $2::text
-               AND h.subject_key = $3::text AND h.posted_at IS NULL))
+           (ban_id, source, subject_key, reason, other_id, claim_token, first_at)
+         SELECT k.*
+           FROM (VALUES ($1::int, $2::text, $3::text, $4::text, $5::text,
+                         $7::text, COALESCE($10::timestamptz, now())))
+                AS k(ban_id, source, subject_key, reason, other_id, token, seen_at)
+          WHERE ${LISTED_SQL('k')}
             AND NOT EXISTS (
             SELECT 1 FROM member_ban_hits o
-             WHERE o.ban_id = $1::int AND o.subject_key = $3::text
-               AND o.source = ANY($8::text[]) AND o.source <> $2::text
-               AND (${CERTAIN('o.reason', '$9')} OR NOT ${CERTAIN('$4::text', '$9')})
-               AND ((o.posted_at IS NOT NULL AND o.left_at IS NULL)
+             WHERE o.ban_id = k.ban_id AND o.subject_key = k.subject_key
+               AND o.source = ANY($8::text[]) AND o.source <> k.source
+               AND (${CERTAIN('o.reason', '$9')} OR NOT ${CERTAIN('k.reason', '$9')})
+               AND ((o.posted_at IS NOT NULL
+                   AND (o.left_at IS NULL OR o.left_at >= k.seen_at))
                  OR (o.posted_at IS NULL
                    AND o.claimed_at >= now() - make_interval(mins => $6))))
          ON CONFLICT (ban_id, source, subject_key) DO UPDATE
            SET claimed_at = now(), claim_token = EXCLUDED.claim_token,
-             first_at = CASE WHEN $10::timestamptz IS NULL
-                             THEN now() ELSE member_ban_hits.first_at END,
              ${REOPEN_SQL}
          WHERE (member_ban_hits.posted_at IS NULL
              AND member_ban_hits.claimed_at < now() - make_interval(mins => $6)
-             AND (${CERTAIN('EXCLUDED.reason', '$9')}
-               OR NOT ${CERTAIN('member_ban_hits.reason', '$9')}))
-            OR ($10::timestamptz IS NULL AND ${RETURNED_SQL})
+             AND ${AS_SURE_SQL('$9')})
+            OR ${RETURNED_SQL('EXCLUDED.first_at')}
             OR ${SURER_SQL('$9')}`,
         [
           hit.banId,
@@ -958,9 +988,9 @@ export class PostgresBanRepository {
   /**
    * Stores sightings whose alert is still to be posted, held by nobody, so
    * one this run does not get to is offered by unpostedHits. A sighting that
-   * was already alerted (see claimHit) or of a lifted ban changes nothing;
-   * one already stored is only noted as seen now, so a run posting it keeps
-   * its claim.
+   * was already alerted or that the ban no longer lists (see claimHit)
+   * changes nothing; one already stored is only noted as seen again, so a
+   * run posting it keeps its claim.
    */
   async storeHits(hits: readonly BanHitClaim[]): Promise<void> {
     hits.forEach(assertHitClaim);
@@ -979,24 +1009,23 @@ export class PostgresBanRepository {
     const list = [...rows.values()];
     await this.pool.query(
       `INSERT INTO member_ban_hits
-         (ban_id, source, subject_key, reason, other_id, claimed_at)
-       SELECT k.ban_id, k.source, k.subject_key, k.reason, k.other_id, '-infinity'
-         FROM unnest($1::int[], $2::text[], $3::text[], $4::text[], $5::text[])
-              AS k(ban_id, source, subject_key, reason, other_id)
-         JOIN member_bans b ON b.id = k.ban_id AND b.lifted_at IS NULL
-        WHERE NOT ${ALERTED_SQL('k', '$6', '$7')}
+         (ban_id, source, subject_key, reason, other_id, claimed_at, first_at)
+       SELECT k.ban_id, k.source, k.subject_key, k.reason, k.other_id,
+              '-infinity', COALESCE(k.seen_at, now())
+         FROM unnest($1::int[], $2::text[], $3::text[], $4::text[], $5::text[],
+                     $8::timestamptz[])
+              AS k(ban_id, source, subject_key, reason, other_id, seen_at)
+        WHERE ${LISTED_SQL('k')}
+          AND NOT ${ALERTED_SQL('k', '$6', '$7', 'COALESCE(k.seen_at, now())')}
         ORDER BY k.ban_id, k.source, k.subject_key
        ON CONFLICT (ban_id, source, subject_key) DO UPDATE
-         SET claimed_at = CASE WHEN ${RETURNED_SQL} OR ${SURER_SQL('$7')}
+         SET claimed_at = CASE WHEN ${RETURNED_SQL('EXCLUDED.first_at')} OR ${SURER_SQL('$7')}
                                THEN '-infinity' ELSE member_ban_hits.claimed_at END,
-             claim_token = CASE WHEN ${RETURNED_SQL} OR ${SURER_SQL('$7')}
+             claim_token = CASE WHEN ${RETURNED_SQL('EXCLUDED.first_at')} OR ${SURER_SQL('$7')}
                                 THEN NULL ELSE member_ban_hits.claim_token END,
-             first_at = now(),
              ${REOPEN_SQL}
-       WHERE ${RETURNED_SQL} OR ${SURER_SQL('$7')}
-          OR (member_ban_hits.posted_at IS NULL
-            AND (${CERTAIN('EXCLUDED.reason', '$7')}
-              OR NOT ${CERTAIN('member_ban_hits.reason', '$7')}))`,
+       WHERE ${RETURNED_SQL('EXCLUDED.first_at')} OR ${SURER_SQL('$7')}
+          OR (member_ban_hits.posted_at IS NULL AND ${AS_SURE_SQL('$7')})`,
       [
         list.map((hit) => hit.banId),
         list.map((hit) => hit.source),
@@ -1005,8 +1034,21 @@ export class PostgresBanRepository {
         list.map((hit) => hit.otherId ?? null),
         BAN_DISCORD_SOURCES,
         BAN_CERTAIN_REASONS,
+        list.map((hit) => hit.seenAt ?? null),
       ],
     );
+  }
+
+  /**
+   * The database's time, which every stored time is in: what was stored
+   * before this call is earlier than it, what is stored after is not.
+   */
+  async clock(): Promise<Date> {
+    const result = await this.pool.query<{ at: Date }>(
+      `SELECT date_trunc('milliseconds', clock_timestamp())
+                + interval '1 millisecond' AS at`,
+    );
+    return result.rows[0].at;
   }
 
   /**
@@ -1022,7 +1064,7 @@ export class PostgresBanRepository {
         WHERE h.posted_at IS NOT NULL AND b.lifted_at IS NULL
           AND h.source = ANY($1::text[])
         ORDER BY h.ban_id, h.source, h.subject_key`,
-      [[...PLACES.group.sources, ...PLACES.server.sources]],
+      [Object.values(PLACES).flatMap(({ sources }) => sources)],
     );
     return result.rows.map((row) => ({ ...toClaim(row), left: row.gone }));
   }
@@ -1030,9 +1072,15 @@ export class PostgresBanRepository {
   /**
    * These people (Meetup ids for the group, Discord ids for the server) are
    * no longer in the place: their next sighting there alerts again. The
-   * other place, and alerts for an RSVP, are not touched.
+   * other places, and alerts for an RSVP, are not touched; nor, with
+   * `before`, is an alert from that moment on: whoever says they are gone
+   * looked before they came back.
    */
-  async markLeft(place: BanPlace, ids: readonly string[]): Promise<void> {
+  async markLeft(
+    place: BanPlace,
+    ids: readonly string[],
+    before?: Date,
+  ): Promise<void> {
     if (!ids.every((id) => OTHER_ID.test(id))) {
       throw new RangeError('bad ban watch id');
     }
@@ -1041,15 +1089,16 @@ export class PostgresBanRepository {
     await this.pool.query(
       `UPDATE member_ban_hits SET left_at = now()
         WHERE source = ANY($1::text[]) AND subject_key = ANY($2::text[])
-          AND posted_at IS NOT NULL AND left_at IS NULL`,
-      [sources, ids.map((id) => `${key}:${id}`)],
+          AND left_at IS NULL AND posted_at < COALESCE($3::timestamptz, 'infinity')`,
+      [sources, ids.map((id) => `${key}:${id}`), before ?? null],
     );
   }
 
   /**
    * Drops stored sightings that are no longer so before anyone was alerted
-   * (`seenAt` from unpostedHits). They are kept as alerted and left since:
-   * not offered again, and alerted when they are seen anew. One that a run
+   * (`seenAt` from unpostedHits). They are kept as alerted and left right
+   * then: not offered again, and alerted when they are seen anew. That says
+   * nothing about a sighting from after it by another check. One that a run
    * holds, or that was seen again after `seenAt`, is left alone.
    */
   async settleHits(
@@ -1059,7 +1108,7 @@ export class PostgresBanRepository {
     if (hits.length === 0) return;
     await this.pool.query(
       `UPDATE member_ban_hits h
-          SET posted_at = now(), left_at = now(), claim_token = NULL
+          SET posted_at = now(), left_at = h.first_at, claim_token = NULL
          FROM unnest($1::int[], $2::text[], $3::text[], $4::timestamptz[])
               AS k(ban_id, source, subject_key, seen_at)
         WHERE h.ban_id = k.ban_id AND h.source = k.source
@@ -1203,11 +1252,11 @@ export class PostgresBanRepository {
   /**
    * Which of these sightings already had their alert posted, as banHitId:
    * by the same check, or for a Discord account by another one (see
-   * claimHit). With a reason, only when that alert was at least as sure; an
-   * alert someone has since left behind does not count.
+   * claimHit). With a reason, only when that alert was at least as sure. An
+   * alert the person left behind before `seenAt` (now) does not count.
    */
   async postedHits(
-    keys: readonly (BanHitKey & { reason?: BanHitReason })[],
+    keys: readonly (BanHitKey & { reason?: BanHitReason; seenAt?: Date })[],
   ): Promise<string[]> {
     keys.forEach(assertHitKey);
     if (keys.length === 0) return [];
@@ -1215,9 +1264,9 @@ export class PostgresBanRepository {
       Pick<HitDbRow, 'ban_id' | 'source' | 'subject_key'>
     >(
       `SELECT k.ban_id, k.source, k.subject_key
-         FROM unnest($1::int[], $2::text[], $3::text[], $4::text[])
-              AS k(ban_id, source, subject_key, reason)
-        WHERE ${ALERTED_SQL('k', '$5', '$6')}`,
+         FROM unnest($1::int[], $2::text[], $3::text[], $4::text[], $7::timestamptz[])
+              AS k(ban_id, source, subject_key, reason, seen_at)
+        WHERE ${ALERTED_SQL('k', '$5', '$6', 'COALESCE(k.seen_at, now())')}`,
       [
         keys.map((key) => key.banId),
         keys.map((key) => key.source),
@@ -1226,6 +1275,7 @@ export class PostgresBanRepository {
         keys.map((key) => key.reason ?? 'name'),
         BAN_DISCORD_SOURCES,
         BAN_CERTAIN_REASONS,
+        keys.map((key) => key.seenAt ?? null),
       ],
     );
     return result.rows.map((row) =>
