@@ -26,12 +26,12 @@ describe('host sign-in', () => {
     expect(locationOf(res).pathname).toBe('/host/login');
   });
 
-  it('the login page offers both providers, with the dashboard headers', async () => {
+  it('the login page offers Meetup, with the dashboard headers', async () => {
     const { req } = await makeHostApp();
     const res = await req.get('/host/login');
     expect(res.status).toBe(200);
-    expect(res.text).toContain('href="/host/auth/discord/start"');
     expect(res.text).toContain('href="/host/auth/meetup/start"');
+    expect(res.text).not.toContain('/host/auth/discord/start');
     expect(res.headers['cache-control']).toBe('no-store');
     expect(res.headers['content-security-policy']).toContain(
       "default-src 'none'",
