@@ -284,15 +284,21 @@ describe('the steps', () => {
   });
 
   it('the current step has aria-current="step", and only that one', async () => {
-    const { text } = await (await setup({ attended: 3 })).get('/path');
+    const { get } = await setup({ attended: 3 });
+    const { text } = await get('/path');
     expect(text.match(/aria-current="step"/g)).toHaveLength(1);
     expect(text.match(/<li[\s>]/g)).toHaveLength(5);
-    // The small dumpling points at it. It is decoration: aria-current and
-    // the "Now" badge carry the meaning.
-    expect(text.match(/class="dumpling small"/g)).toHaveLength(1);
-    expect(text).toMatch(
+    // On Home's card the small dumpling points at it. It is decoration:
+    // aria-current and the "Now" badge carry the meaning.
+    const home = (await get('')).text;
+    expect(home.match(/aria-current="step"/g)).toHaveLength(1);
+    expect(home.match(/class="dumpling small"/g)).toHaveLength(1);
+    expect(home).toMatch(
       /<li aria-current="step">\s*<svg\s+class="dumpling small"/,
     );
+    // The page's stepper marks the step with its filled number instead:
+    // the drawing there has not been drawn for Hai yet.
+    expect(text).not.toContain('class="dumpling small"');
   });
 });
 
