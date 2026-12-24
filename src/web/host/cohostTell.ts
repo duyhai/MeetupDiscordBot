@@ -23,8 +23,8 @@ const READERS: Record<RequestNews, { volunteer: boolean; hosts: boolean }> = {
  * The event's hosts who can open its requests. A co-host added here may
  * have never hosted before, and the request pages are for hosts.
  */
-async function hostsToTell(
-  deps: CohostPageDeps,
+export async function hostsToTell(
+  deps: Pick<CohostPageDeps, 'store' | 'hostedCounts'>,
   event: HostEvent,
 ): Promise<string[]> {
   const requests = await (await deps.store()).forEvents([event.id]);
