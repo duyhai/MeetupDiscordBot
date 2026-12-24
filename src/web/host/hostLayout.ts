@@ -12,6 +12,7 @@ import { PRELOAD_RULES } from '../navPolish.js';
 import { siteStyleHref } from '../siteStyle.js';
 import { dumpling } from '../ui/dumpling.js';
 import { icon } from '../ui/icons.js';
+import { SIGNIN_FOOTER } from '../ui/signinFooter.js';
 import { THEME_SCRIPT } from '../theme.js';
 import { CALENDAR_VIEW_SCRIPT } from './hostScripts.js';
 import { HOST_BASE, HostRole } from './hostSession.js';
@@ -221,11 +222,7 @@ export function hostLayout({
   // could open nothing.
   // prettier-ignore
   const ready = user ? '' : html`<script nonce="${nonce}">${APPEARANCE_READY_SCRIPT}</script>`;
-  const footer = isCentered
-    ? html`<footer class="signin-foot">
-        Run by volunteers for the 1.5 Gen Asians group
-      </footer>`
-    : '';
+  const footer = isCentered ? SIGNIN_FOOTER : '';
   // prettier-ignore
   const scriptTag = scripts.map((s) => html`<script nonce="${nonce}">${s}</script>`);
   const sheetTags = (assets?.stylesheets ?? []).map(
