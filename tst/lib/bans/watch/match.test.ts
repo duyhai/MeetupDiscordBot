@@ -80,21 +80,51 @@ describe('namesNearMatch', () => {
     expect(namesNearMatch(b, a)).toBe(false);
   });
 
-  it('never matches on initials alone', () => {
+  it('never matches when only the initials differ or are missing', () => {
     expect(namesNearMatch('Sample N.', 'Sample M.')).toBe(false);
     expect(namesNearMatch('Samantha N.', 'Samantha M.')).toBe(false);
-    expect(namesNearMatch('Minh N.', 'Minh N.')).toBe(false); // one short word
     expect(namesNearMatch('Samantha N.', 'Samantha')).toBe(false);
-    expect(namesNearMatch('T. P.', 'T. P.')).toBe(false);
-    expect(namesNearMatch('A B C', 'a b c')).toBe(false);
+    expect(namesNearMatch('Minh N.', 'Minh')).toBe(false);
+    expect(namesNearMatch('T. P.', 'T. B.')).toBe(false);
   });
 
-  it('matches the same full name with the same initial', () => {
-    expect(namesNearMatch('Samantha N.', 'samantha n')).toBe(true);
-    expect(namesNearMatch('Test Person J.', 'J Person Test')).toBe(true);
+  // The very same display name is always worth a look, whatever its length,
+  // its number of words or its script.
+  it.each([
+    ['Minh N.', 'Minh N.'],
+    ['Minh N.', 'minh n'],
+    ['Samantha N.', 'samantha n'],
+    ['Test Person J.', 'J Person Test'],
+    ['Sam', 'Sam'],
+    ['Maria', 'maria'],
+    ['An', 'AN'],
+    ['T. P.', 't p'],
+    ['A B C', 'a b c'],
+    ['\u738b\u5c0f\u660e', '\u738b\u5c0f\u660e'],
+    ['\u738b \u5c0f\u660e', '\u5c0f\u660e \u738b'],
+    ['\ud64d\uae38\ub3d9', '\ud64d\uae38\ub3d9'],
+    ['\u0141ukasz Test', 'Lukasz Test'],
+    ['S\u00f8ren Test', 'Soren Test'],
+    ['M\u00e6land Test', 'Maeland Test'],
+    ['\u00d8rsted', 'orsted'],
+  ])('matches the identical name %s with %s', (a, b) => {
+    expect(namesNearMatch(a, b)).toBe(true);
+    expect(namesNearMatch(b, a)).toBe(true);
   });
 
-  it('folds D with stroke and sharp s', () => {
+  it('does not match a different name in another script', () => {
+    expect(namesNearMatch('\u738b\u5c0f\u660e', '\u738b\u5c0f\u7ea2')).toBe(
+      false,
+    );
+    expect(namesNearMatch('\u738b\u5c0f\u660e', '\u738b \u5c0f\u660e')).toBe(
+      false,
+    );
+  });
+
+  it('folds D with stroke, sharp s and the other letters accents miss', () => {
+    expect(
+      normaliseName('\u0141\u00f3d\u017a S\u00f8ren \u00c6ble \u0152uvre'),
+    ).toEqual(['lodz', 'soren', 'aeble', 'oeuvre']);
     expect(normaliseName('Đặng Straße')).toEqual(['dang', 'strasse']);
     expect(namesNearMatch('Đặng Test', 'Dang Test')).toBe(true);
     expect(namesNearMatch('đặng test', 'DANG TEST')).toBe(true);
@@ -126,11 +156,10 @@ describe('namesNearMatch', () => {
     expect(namesNearMatch('TestPerson', 'Test Person')).toBe(false);
   });
 
-  it('matches a single word only when it is equal and at least 6 characters', () => {
-    expect(namesNearMatch('Sam', 'Sam')).toBe(false);
-    expect(namesNearMatch('Maria', 'maria')).toBe(false); // 5 characters
+  it('matches a single word only when it is the same word', () => {
     expect(namesNearMatch('Samantha', 'samantha')).toBe(true);
     expect(namesNearMatch('Samantha', 'Samanthe')).toBe(false); // no typos on one word
+    expect(namesNearMatch('Sam', 'San')).toBe(false);
   });
 
   it('never matches an empty name', () => {
@@ -220,9 +249,13 @@ describe('matchSubject', () => {
     const common = buildBanIndex([
       { banId: 3, meetupIds: ['1001'], discordIds: [], names: ['Test'] },
     ]);
-    for (const name of ['Test Person', 'Test Human', 'Test T.', 'Test']) {
+    for (const name of ['Test Person', 'Test Human', 'Test T.', 'Tess']) {
       expect(matchSubject(common, { meetupId: '9', name })).toEqual([]);
     }
+    // Someone whose whole display name is that one word is the same name.
+    expect(matchSubject(common, { meetupId: '9', name: 'test' })).toEqual([
+      { banId: 3, reason: 'name' },
+    ]);
   });
 
   it('lists id matches before name matches, one per ban', () => {

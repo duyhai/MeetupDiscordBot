@@ -14,8 +14,6 @@ export interface BanMatch {
   reason: BanMatchReason;
 }
 
-/** A name with one real word matches only when that word is this long. */
-const SINGLE_WORD_MIN = 6;
 /** One typo is allowed only between two words this long (the longer one)... */
 const TYPO_LONG_MIN = 7;
 /** ...and this long (the shorter one, when the typo is a missing letter). */
@@ -25,14 +23,19 @@ const LATIN_ONLY = /^[\p{Script=Latin}\p{N}]+$/u;
 
 /**
  * A name as comparable tokens: accents and compatibility forms folded,
- * lowercased, everything but letters and digits a separator. D with stroke
- * and sharp s have no decomposition, so they are folded by hand. Letters of
+ * lowercased, everything but letters and digits a separator. D and L with
+ * stroke, slashed o, ae, oe and sharp s have no decomposition, so they are
+ * folded by hand. Letters of
  * other scripts are kept as they are: a look-alike is a different letter.
  */
 export function normaliseName(raw: string): string[] {
   return raw
     .replace(/[\u0110\u0111]/g, 'd')
     .replace(/[\u00df\u1e9e]/g, 'ss')
+    .replace(/[\u0141\u0142]/g, 'l')
+    .replace(/[\u00d8\u00f8]/g, 'o')
+    .replace(/[\u00c6\u00e6]/g, 'ae')
+    .replace(/[\u0152\u0153]/g, 'oe')
     .normalize('NFKD')
     .replace(/\p{M}+/gu, '')
     .toLowerCase()
@@ -123,14 +126,13 @@ function singleDifference(
 }
 
 function keysNearMatch(a: NameKey, b: NameKey): boolean {
-  if (a.words === 0 || b.words === 0) {
-    // Nothing, or initials alone.
+  if (a.tokens.length === 0 || b.tokens.length === 0) {
     return false;
   }
   if (a.joined === b.joined) {
-    // The same full name. With one real word (alone or beside initials) it
-    // must be a long one: a short given name is shared by many people.
-    return a.words >= 2 || a.longest >= SINGLE_WORD_MIN;
+    // The very same display name, whatever its length, word count or
+    // script: always worth a person's look.
+    return true;
   }
   if (
     a.tokens.length !== b.tokens.length ||
@@ -159,16 +161,16 @@ function keysNearMatch(a: NameKey, b: NameKey): boolean {
 
 /**
  * Whether two names are close enough for a person to look at. The whole rule:
- * - the same tokens in any order, when at least two are real words (two or
- *   more characters; an initial is not a word); or
- * - the same tokens with one real word, when it has at least 6 characters; or
- * - the same number of tokens, at least two real words each, Latin letters
- *   only, every token equal but one, and that one a single character apart,
- *   at least 7 characters (6 for the shorter of the two) and the longest
- *   word of its name.
+ * - the same tokens in any order: the identical display name always
+ *   matches, one word or many, any script; or
+ * - the same number of tokens, at least two real words each (two or more
+ *   characters; an initial is not a word), Latin letters only, every token
+ *   equal but one, and that one a single character apart, at least 7
+ *   characters (6 for the shorter of the two) and the longest word of its
+ *   name.
  * So one word never matches two or more, a short given name never matches
- * on a typo, initials never match on their own, and a look-alike letter
- * from another script is a different letter.
+ * on a typo, a differing or missing initial is a different name, and a
+ * look-alike letter from another script is a different letter.
  */
 export function namesNearMatch(a: string, b: string): boolean {
   return keysNearMatch(nameKey(a), nameKey(b));
@@ -213,7 +215,9 @@ export function buildBanIndex(list: readonly BanWatchEntry[]): BanIndex {
   for (const entry of list) {
     entry.meetupIds.forEach((id) => addTo(index.byMeetupId, id, entry.banId));
     entry.discordIds.forEach((id) => addTo(index.byDiscordId, id, entry.banId));
-    const keys = entry.names.map(nameKey).filter((key) => key.words > 0);
+    const keys = entry.names
+      .map(nameKey)
+      .filter((key) => key.tokens.length > 0);
     if (keys.length > 0) {
       index.names.push({ banId: entry.banId, keys });
     }
@@ -246,7 +250,7 @@ export function matchSubject(index: BanIndex, subject: BanSubject): BanMatch[] {
   }
   if (typeof subject.name === 'string' && index.names.length > 0) {
     const key = nameKey(subject.name);
-    if (key.words > 0) {
+    if (key.tokens.length > 0) {
       for (const ban of index.names) {
         if (ban.keys.some((banKey) => keysNearMatch(banKey, key))) {
           add(ban.banId, 'name');
@@ -260,5 +264,11 @@ export function matchSubject(index: BanIndex, subject: BanSubject): BanMatch[] {
 /** Every Meetup id on the list, once. */
 export function banMeetupIds(list: readonly BanWatchEntry[]): string[] {
   const ids = list.flatMap((entry) => entry.meetupIds.map(idText));
+  return [...new Set(ids.filter((id): id is string => id !== undefined))];
+}
+
+/** Every Discord id on the list, once. */
+export function banDiscordIds(list: readonly BanWatchEntry[]): string[] {
+  const ids = list.flatMap((entry) => entry.discordIds.map(idText));
   return [...new Set(ids.filter((id): id is string => id !== undefined))];
 }
