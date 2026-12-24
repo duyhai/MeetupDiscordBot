@@ -183,4 +183,37 @@ describe('the header of the staff pages without an account', () => {
     expect(asked).not.toContain('signin-page');
     expect(asked).not.toContain('signin-foot');
   });
+
+  it.each([
+    ['sign-in', loginPage('n'), true],
+    ['a cancelled sign-in', loginPage('n', 'Sign-in was cancelled.'), true],
+    ['not staff', notStaffPage('n'), true],
+    ['a failed sign-in', errorPage(400, 'n'), false],
+    ['sign-out not confirmed', logoutUnconfirmedPage('n'), false],
+  ])(
+    "%s: never the phone's bottom bar, nor the room kept for it",
+    (_name, page, isCard) => {
+      expect(page).not.toMatch(/has-bar|<nav/);
+      expect(page).toContain(
+        isCard ? '<body class="signin-page">' : '<body>\n',
+      );
+      expect(FOOTER.test(page)).toBe(isCard);
+    },
+  );
+
+  it.each([false, true])(
+    'a signed-in page has the bar and never the footer that would sit under it (centered: %s)',
+    (centered) => {
+      const page = layout({
+        title: 'T',
+        nonce: 'n',
+        user: { username: 'Sample Mod', csrfToken: 't' },
+        centered,
+        body: html`<p>x</p>`,
+      });
+      expect(page).toContain('<body class="has-bar">');
+      expect(page.match(/<nav class="site sections"/g)).toHaveLength(1);
+      expect(page).not.toMatch(/<footer|signin-page/);
+    },
+  );
 });
