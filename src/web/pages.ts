@@ -600,6 +600,12 @@ form.filters.pick button{flex:none;width:auto}
 table+.how-it-works{margin-top:var(--s4)}
 @media (min-width:640px){.tab-row{grid-template-columns:5rem minmax(0,1fr);gap:0;align-items:center}
 .tab-row>nav.pager.choices a,.tab-row>nav.pager.choices strong{padding:0 var(--s3)}}
+/* Hall of Fame, one month: the copy buttons (no use without scripts), what was copied, and both texts in one fold. */
+@media (scripting:none){.copy-post{display:none}}
+.copy-said{margin:0;font-weight:600}
+.copy-said:not(:empty){margin:0 0 var(--s3)}
+.post-texts label{display:block;font-weight:600}
+.post-texts textarea+label{margin-top:var(--s4)}
 /* UI kit: collapsible. A details section: the summary is the heading line, with a chevron and a muted note. */
 details.ui-collapsible{border:1px solid var(--line);border-radius:var(--radius-ctl);margin:0 0 var(--s3)}
 details.ui-collapsible>summary{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s3);min-height:var(--tap);

@@ -465,11 +465,14 @@ describe('button variants', () => {
     expect(text).toContain('<button type="submit">Record suspension</button>');
   });
 
-  it('Hall of Fame copy buttons are primary', async () => {
+  it('Hall of Fame: the copy with mentions is primary, the plain one is not', async () => {
     const { get } = await setup();
     const text = collapse((await get('/dashboard/hall-of-fame/2026-09')).text);
     expect(text).toContain(
-      '<button type="button" data-copy="hof-post">Copy</button>',
+      '<button type="button" data-copy-post="hof-post-mentions">Copy the post, with mentions</button>',
+    );
+    expect(text).toContain(
+      '<button type="button" class="ghost" data-copy-post="hof-post">Copy it as plain text</button>',
     );
     expect(text).toContain(
       '<button type="submit" class="ghost">Refresh from Meetup</button>',

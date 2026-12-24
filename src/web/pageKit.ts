@@ -23,6 +23,7 @@ import { dashboardLocals } from './dashboardRouter.js';
 import { SafeHtml, html, localUrl, staticRaw } from './html.js';
 import { discordProfileUrl, discordUserLink } from './links.js';
 import { errorPage, layout, navKeyFor } from './pages.js';
+import { HOF_COPY_SCRIPT } from './routes/hallOfFameScript.js';
 
 const logger = new Logger({ name: 'dashboard' });
 
@@ -65,8 +66,11 @@ export function dashboardPage(
     title: string;
     body: SafeHtml;
     status?: number;
-    /** 'bans': BAN_PHOTO_SCRIPT too, at the end of the body, with the page nonce; 'banReference': BAN_REFERENCE_SCRIPT, the same way. */
-    script?: 'bans' | 'banReference';
+    /**
+     * 'bans': BAN_PHOTO_SCRIPT too, at the end of the body, with the page nonce;
+     * 'banReference': BAN_REFERENCE_SCRIPT and 'hallOfFame': HOF_COPY_SCRIPT, the same way.
+     */
+    script?: 'bans' | 'banReference' | 'hallOfFame';
   },
 ): void {
   const { pageUser, nonce } = dashboardLocals(res);
@@ -76,6 +80,8 @@ export function dashboardPage(
   const bans = page.script === 'bans' ? html`<script nonce="${nonce}">${BAN_PHOTO_SCRIPT}</script>` : '';
   // prettier-ignore
   const banReference = page.script === 'banReference' ? html`<script nonce="${nonce}">${BAN_REFERENCE_SCRIPT}</script>` : '';
+  // prettier-ignore
+  const hallOfFame = page.script === 'hallOfFame' ? html`<script nonce="${nonce}">${HOF_COPY_SCRIPT}</script>` : '';
   res
     .status(page.status ?? 200)
     .type('html')
@@ -86,7 +92,7 @@ export function dashboardPage(
         user: pageUser,
         // The route decides the current tab, by comparison with the nav's own paths.
         current: navKeyFor(res.req?.originalUrl),
-        body: html`${page.body}${bans}${banReference}`,
+        body: html`${page.body}${bans}${banReference}${hallOfFame}`,
       }),
     );
 }
