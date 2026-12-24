@@ -175,8 +175,10 @@ describe('what is decoded', () => {
 
   it('nothing over the byte cap', async () => {
     const drawn = await drawScene(1);
-    const big = Buffer.concat([drawn, Buffer.alloc(PICTURE_MAX_BYTES)]);
-    expect(await hashPicture(big)).toEqual(unreadable);
+    const padded = (size: number) =>
+      Buffer.concat([drawn, Buffer.alloc(size - drawn.length)]);
+    expect((await hashPicture(padded(150 * 1024))).ok).toBe(true);
+    expect(await hashPicture(padded(150 * 1024 + 1))).toEqual(unreadable);
   });
 
   it('nothing over the pixel cap, however few bytes it is', async () => {

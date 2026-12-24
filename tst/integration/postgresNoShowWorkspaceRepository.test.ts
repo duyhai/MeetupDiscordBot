@@ -2117,9 +2117,9 @@ const suspension = (
         });
 
         it('ensureWorkspaceSchema creates member_bans', async () => {
-          // Its two ban watch tables reference it, so they go first.
+          // The three tables that reference it go first.
           await pool.query(
-            'DROP TABLE IF EXISTS member_ban_hits, member_ban_identities, member_bans',
+            'DROP TABLE IF EXISTS member_ban_picture_hashes, member_ban_hits, member_ban_identities, member_bans',
           );
           await ensureWorkspaceSchema(pool);
           const found = await pool.query<{ t: string | null }>(

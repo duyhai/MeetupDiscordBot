@@ -231,7 +231,7 @@ const OTHER = Buffer.alloc(PICTURE_HASH_BYTES, 2);
       };
       const hit: BanHitClaim = { ...old, source: 'picture', reason: 'picture' };
       await bans.claimHit(old);
-      await expect(bans.claimHit(hit)).rejects.toThrow(/source_check/);
+      await expect(bans.claimHit(hit)).rejects.toThrow(/check constraint/);
       await Promise.all([
         ensureBanSchema(pool, { lockTimeoutMs: 10_000 }),
         ensureBanSchema(pool, { lockTimeoutMs: 10_000 }),
@@ -247,6 +247,7 @@ const OTHER = Buffer.alloc(PICTURE_HASH_BYTES, 2);
     });
 
     it('a second boot takes no lock that blocks writes on the ban tables', async () => {
+      await ensureBanSchema(pool);
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
