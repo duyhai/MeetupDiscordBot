@@ -197,6 +197,24 @@ function firstRequestRoute(req: express.Request): boolean {
 const firstRequestPath = (path: string): boolean =>
   path === '/create' || OWN_REQUEST.test(path);
 
+/**
+ * The check-in routes (checkinKit.ts), as the gates see them. With the
+ * check-in flag on, a member session that carries the leadership badge may
+ * reach these and nothing else of a host's: leadership can open any
+ * check-in, having hosted or not. The badge only opens the gate; the
+ * route's live Discord check is the permission.
+ */
+const CHECKIN_ROUTE =
+  /^\/events\/[1-9][0-9]{0,19}\/checkin(\/(mark|note|finish|photo\/[1-9][0-9]{0,19}))?$/;
+/** Marking one person at one event: the event id is the first group. */
+const CHECKIN_MARK = /^\/events\/([1-9][0-9]{0,19})\/checkin\/mark$/;
+/**
+ * Marks one person may send for one event in a minute. A host at the door
+ * of a 60-person event marks everyone within a minute or two, and corrects
+ * some, so the general action limit (30) would refuse them halfway.
+ */
+export const CHECKIN_MARKS_PER_MINUTE = 240;
+
 /** PAY_RECHECK_PAGE, as the gate sees it. */
 const RECHECK_PATH = PAY_RECHECK_PAGE.slice(HOST_BASE.length);
 
@@ -371,6 +389,16 @@ export interface HostRouterDeps {
   now?: () => number;
   loginLimiter?: FixedWindowLimiter; // default 10 per minute per IP
   actionLimiter?: FixedWindowLimiter; // default 30 per minute per host
+  /**
+   * Host check-in, as the gates need to know it: whether its flag is on
+   * for this session. Absent, false or failing is "off", and then nothing
+   * here treats a check-in path differently from any other, but for one
+   * case: a mark from leadership who never hosted, while this rejects, is
+   * told to try again (503) so a phone does not take it for refused.
+   */
+  checkin?: (session: HostSession) => Promise<boolean>;
+  /** Marks per minute, per person and event; default CHECKIN_MARKS_PER_MINUTE. */
+  checkinMarkLimiter?: FixedWindowLimiter;
   /** Caps "sign-in refused" audit posts; default 1 per hour per person. */
   refusedAuditLimiter?: FixedWindowLimiter;
   /**
@@ -413,6 +441,8 @@ export interface HostPublicTools {
 
 interface Locals {
   nonce: string;
+  /** When the request reached this router, before anything was read. */
+  arrivedAt?: number;
   session?: HostSession;
   sid?: string;
   /** Set by registerPathPages: this person is in the hosting path's audience. */
@@ -442,6 +472,7 @@ export function hostLocals(res: Response): {
   nonce: string;
   showPath: boolean;
   roleUnchecked: boolean;
+  arrivedAt: number;
 } {
   const {
     session,
@@ -449,11 +480,12 @@ export function hostLocals(res: Response): {
     nonce,
     showPath = false,
     roleUnchecked = false,
+    arrivedAt = Date.now(),
   } = locals(res);
   if (!session || !sid) {
     throw new Error('hostLocals read outside the host session gate');
   }
-  return { session, sid, nonce, showPath, roleUnchecked };
+  return { session, sid, nonce, showPath, roleUnchecked, arrivedAt };
 }
 
 function send(res: Response, status: number, body: string) {
@@ -504,6 +536,19 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
   const loginLimiter = deps.loginLimiter ?? new FixedWindowLimiter(10, 60_000);
   const actionLimiter =
     deps.actionLimiter ?? new FixedWindowLimiter(30, 60_000);
+  const checkinMarkLimiter =
+    deps.checkinMarkLimiter ??
+    new FixedWindowLimiter(CHECKIN_MARKS_PER_MINUTE, 60_000);
+  /** deps.checkin; "unknown" when it cannot say, which opens nothing. */
+  const checkinFlag = async (
+    session: HostSession,
+  ): Promise<'on' | 'off' | 'unknown'> => {
+    try {
+      return (await deps.checkin?.(session)) === true ? 'on' : 'off';
+    } catch {
+      return 'unknown';
+    }
+  };
   const refusedAuditLimiter =
     deps.refusedAuditLimiter ?? new FixedWindowLimiter(1, 60 * 60 * 1000);
   // One duplicate-link alert per host and kind an hour: retries add nothing.
@@ -1504,6 +1549,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
   const router = express.Router({ caseSensitive: true });
 
   router.use(function hostSecurityHeaders(_req, res, next) {
+    locals(res).arrivedAt = Date.now();
     const nonce = crypto.randomBytes(16).toString('base64');
     locals(res).nonce = nonce;
     res.set(baseSecurityHeaders(nonce, HOST_CSP_OPTIONS));
@@ -1933,17 +1979,22 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
   const protectedRouter = express.Router({ caseSensitive: true });
 
   /** As the staff dashboard's guard: every check stands alone. */
-  protectedRouter.use(function hostUnsafeMethodGuard(req, res, next) {
+  protectedRouter.use(async function hostUnsafeMethodGuard(req, res, next) {
     if (SAFE_METHODS.has(req.method)) {
       next();
       return;
     }
     const { session } = hostLocals(res);
-    if (!actionLimiter.take(session.userId)) {
-      res.set(
-        'Retry-After',
-        String(actionLimiter.retryAfterSec(session.userId)),
-      );
+    // A check-in mark has its own, larger budget, per person and event,
+    // and only while check-in is on for them. Everything else, and every
+    // check-in path with the flag off, is counted as it always was.
+    const marking = req.method === 'POST' ? CHECKIN_MARK.exec(req.path) : null;
+    const [limiter, key] =
+      marking && (await checkinFlag(session)) === 'on'
+        ? [checkinMarkLimiter, `${session.userId}:${marking[1]}`]
+        : [actionLimiter, session.userId];
+    if (!limiter.take(key)) {
+      res.set('Retry-After', String(limiter.retryAfterSec(key)));
       fail(res, 429);
       return;
     }
@@ -1963,7 +2014,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       return;
     }
     next();
-  });
+  } as RequestHandler);
 
   /**
    * An attendee's area is smaller still, and checked first: Home sends them
@@ -2001,6 +2052,25 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     if (session.role !== 'member' || MEMBER_PATHS.includes(req.path)) {
       next();
       return;
+    }
+    // Leadership who never hosted: the check-in routes and nothing more.
+    if (
+      session.staffRoles?.includes('leadership') === true &&
+      CHECKIN_ROUTE.test(req.path)
+    ) {
+      const flag = await checkinFlag(session);
+      if (flag === 'on') {
+        next();
+        return;
+      }
+      if (
+        flag === 'unknown' &&
+        req.method === 'POST' &&
+        CHECKIN_MARK.test(req.path)
+      ) {
+        fail(res, 503);
+        return;
+      }
     }
     if (!firstRequestRoute(req) || !deps.firstRequest) {
       fail(res, 403);
