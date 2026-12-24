@@ -22,6 +22,10 @@ import {
   ensureCohostSchema,
 } from '../../src/lib/repositories/postgresCohostRepository.js';
 import {
+  PostgresDropOutRepository,
+  ensureDropOutSchema,
+} from '../../src/lib/repositories/postgresDropOutRepository.js';
+import {
   PostgresEventAuditRepository,
   ensureEventAuditSchema,
 } from '../../src/lib/repositories/postgresEventAuditRepository.js';
@@ -70,12 +74,14 @@ const obs = (overrides: Partial<EventObservation> = {}): EventObservation => ({
       });
       await ensureEventAuditSchema(pool);
       await ensureCohostSchema(pool);
+      await ensureDropOutSchema(pool);
       cohosts = new PostgresCohostRepository(pool);
     });
 
     beforeEach(async () => {
       await pool.query(
-        'TRUNCATE event_changes, event_audit_state, event_snapshots, event_audit_runs, cohost_host_changes',
+        `TRUNCATE event_changes, event_audit_state, event_snapshots, event_audit_runs,
+           cohost_host_changes, event_rsvp_watch, event_rsvp_going, event_drop_outs`,
       );
       repo = new PostgresEventAuditRepository(pool);
     });
@@ -94,7 +100,10 @@ const obs = (overrides: Partial<EventObservation> = {}): EventObservation => ({
       let now = new Date('2026-11-10T20:00:00Z');
       const listEvents = vi.fn(async () => listed);
       const getEvent = vi.fn(async (id: string) => byId[id] ?? null);
-      const reader: AuditMeetupReader = { listEvents, getEvent };
+      const listRsvps = vi.fn(async () => {
+        throw new Error('drop-out tracking is off here');
+      });
+      const reader: AuditMeetupReader = { listEvents, getEvent, listRsvps };
       const deps: EventAuditDeps = {
         now: () => now,
         cache: async () => cache,
@@ -107,6 +116,10 @@ const obs = (overrides: Partial<EventObservation> = {}): EventObservation => ({
         siteHostChanges: async (ids, since) =>
           cohosts.hostChangesSince(ids, since),
         newLeaseValue: () => 'lease',
+        dropOuts: {
+          enabled: async () => false,
+          store: async () => new PostgresDropOutRepository(pool),
+        },
       };
       return {
         deps,
@@ -119,6 +132,57 @@ const obs = (overrides: Partial<EventObservation> = {}): EventObservation => ({
         },
       };
     }
+
+    it('drop-outs: hourly ticks see someone leave, a rename changes nothing, a cancellation forgets it', async () => {
+      const start = new Date('2026-11-11T20:30:00Z');
+      const event = obs({ startAt: start, rsvpYes: 1 });
+      const listed = [event];
+      const h = harness(listed);
+      let people = ['1001', '1002'];
+      const listRsvps = vi.fn(async () => ({
+        status: 'ACTIVE',
+        startAt: start,
+        going: new Set(people),
+        waiting: new Set<string>(),
+        complete: true,
+      }));
+      const dropOuts = new PostgresDropOutRepository(pool);
+      const deps: EventAuditDeps = {
+        ...h.deps,
+        readMeetup: (fn) =>
+          fn({ listEvents: h.listEvents, getEvent: h.getEvent, listRsvps }),
+        dropOuts: { enabled: async () => true, store: async () => dropOuts },
+      };
+      const seen = async () =>
+        (await dropOuts.dropOutsOf(event.eventId, { startsAt: start }))
+          .dropOuts;
+      const first = h.deps.now();
+      await runEventAuditTick(deps);
+      h.advance(15);
+      await runEventAuditTick(deps);
+      expect(listRsvps).toHaveBeenCalledTimes(1);
+
+      people = ['1001'];
+      listed[0] = { ...event, title: 'Board games, renamed' };
+      h.advance(45);
+      await runEventAuditTick(deps);
+      expect(await seen()).toEqual([
+        {
+          memberId: '1002',
+          lastGoingAt: first,
+          goneBy: h.deps.now(),
+          timing: 'inside',
+          eventMoved: false,
+          joinedAfter: null,
+        },
+      ]);
+
+      listed[0] = { ...event, status: 'CANCELLED' };
+      h.advance(60);
+      await runEventAuditTick(deps);
+      expect(listRsvps).toHaveBeenCalledTimes(2);
+      expect(await seen()).toEqual([]);
+    });
 
     it('baseline tick, a quiet re-tick within the hour, then a deletion an hour later', async () => {
       const a = obs();

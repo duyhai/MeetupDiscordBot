@@ -25,6 +25,7 @@ import {
   getEventForCopy,
   getEventForHosts,
   getEventRsvps,
+  getEventRsvpsForDropOuts,
   getEventRsvpsForFees,
   getEventRsvpsForSnapshot,
   getGroupEvents,
@@ -69,6 +70,7 @@ import {
   GetEventForHostsResponse,
   GetEventResponse,
   GetEventRsvpsInput,
+  GetEventRsvpsForDropOutsResponse,
   GetEventRsvpsForSnapshotResponse,
   GetEventRsvpsResponse,
   GetGroupEventsCountInput,
@@ -938,6 +940,28 @@ export class GqlMeetupClient {
     } catch (error) {
       logger.error(error);
       throw error;
+    }
+  }
+
+  /**
+   * One page of who holds or waits for a spot at an event (ids and statuses
+   * only), with the event's status and start; never cached, never logged.
+   * null when Meetup has no such event.
+   */
+  public async getEventRsvpsForDropOuts(
+    eventId: string,
+    input: PaginationInput,
+  ): Promise<GetEventRsvpsForDropOutsResponse['event']> {
+    logger.info(`Calling getEventRsvpsForDropOuts for ${eventId}`);
+    try {
+      const result =
+        await this.client.request<GetEventRsvpsForDropOutsResponse>(
+          getEventRsvpsForDropOuts,
+          { eventId, ...input },
+        );
+      return result.event;
+    } catch (error: unknown) {
+      throw withoutResponseData(error, 'getEventRsvpsForDropOuts');
     }
   }
 
