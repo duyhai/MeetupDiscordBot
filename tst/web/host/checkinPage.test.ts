@@ -1,0 +1,515 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  CheckinPageContext,
+  checkinBody,
+} from '../../../src/web/host/checkinPage.js';
+import {
+  ALL_MARKS,
+  DAY,
+  END,
+  HOST_ID,
+  HOUR,
+  MID_MARKS,
+  PEOPLE,
+  START,
+  idOf,
+  markOf,
+  sampleEvent,
+  sampleView,
+} from './checkinFakes.js';
+import { windowOf } from './checkinDom.js';
+
+const ctx = (over: Partial<CheckinPageContext> = {}): CheckinPageContext => ({
+  csrfToken: 'tok',
+  viewerId: HOST_ID,
+  via: 'host',
+  ...over,
+});
+const AFTER = new Date(END.getTime() + HOUR);
+const CLOSED = new Date(END.getTime() + 8 * DAY);
+
+function page(
+  view: Parameters<typeof sampleView>[0] = {},
+  context: Partial<CheckinPageContext> = {},
+) {
+  const text = checkinBody(sampleView(view), ctx(context)).value;
+  const { document } = windowOf(text);
+  const all = (selector: string) => [...document.querySelectorAll(selector)];
+  return {
+    text,
+    document,
+    all,
+    words: (document.body.textContent ?? '').replace(/\s+/g, ' '),
+    labels: () =>
+      all('button[aria-label]').map((b) => b.getAttribute('aria-label')),
+    card: (name: (typeof PEOPLE)[number]) =>
+      document.getElementById(`p-${idOf(name)}`)?.parentElement ?? null,
+  };
+}
+
+describe('checkinBody at the door (C2)', () => {
+  it('shows every going person exactly once, photo check first', () => {
+    const p = page();
+    for (const name of PEOPLE) {
+      expect(p.all(`#p-${idOf(name)}`)).toHaveLength(1);
+    }
+    const headings = p
+      .all('h2')
+      .map((h) => h.textContent?.replace(/\s+/g, ' ').trim());
+    expect(headings).toEqual([
+      'Photo check (3)',
+      'Everyone else (9)',
+      'Finish',
+    ]);
+    expect(p.words).toContain('0 of 12 marked');
+    expect(p.words).toContain(
+      'We have not checked these people against their photo yet. When they arrive, see if they look like it.',
+    );
+    expect(p.words).toContain(
+      'Mark each person Here or No-show. Nobody is assumed to have come.',
+    );
+  });
+
+  it('every person has a Here and a No-show named with the person', () => {
+    const labels = page().labels();
+    for (const name of PEOPLE) {
+      expect(labels).toContain(`Mark Sample ${name} as a no-show`);
+    }
+    expect(labels).toContain('Mark Sample Bao as here');
+    expect(labels).toContain('Sample Ana is here and matches the photo');
+    expect(labels).toContain('Sample Ana is here, not sure about the photo');
+    // No photo on Meetup: no photo question, a plain Here.
+    expect(labels).toContain('Mark Sample Riya as here');
+    expect(labels).not.toContain('Sample Riya is here and matches the photo');
+  });
+
+  it('each button is a plain form post with the CSRF token and the member', () => {
+    const p = page();
+    const form = p.card('Bao')?.querySelector('form');
+    expect(form?.getAttribute('method')).toBe('post');
+    expect(form?.getAttribute('action')).toBe('/host/events/900/checkin/mark');
+    expect(
+      form?.querySelector('input[name=_csrf]')?.getAttribute('value'),
+    ).toBe('tok');
+    expect(
+      form?.querySelector('input[name=memberId]')?.getAttribute('value'),
+    ).toBe(idOf('Bao'));
+    expect(
+      [...(form?.querySelectorAll('button') ?? [])].map((b) => [
+        b.getAttribute('type'),
+        b.getAttribute('name'),
+        b.getAttribute('value'),
+        b.getAttribute('aria-pressed'),
+      ]),
+    ).toEqual([
+      ['submit', 'answer', 'here', 'false'],
+      ['submit', 'answer', 'no-show', 'false'],
+    ]);
+  });
+
+  it('the photo is asked for from this event only, and a missing one says so', () => {
+    const p = page();
+    expect(p.card('Ana')?.querySelector('img')?.getAttribute('src')).toBe(
+      `/host/events/900/checkin/photo/${idOf('Ana')}`,
+    );
+    expect(p.card('Ana')?.querySelector('img')?.getAttribute('alt')).toBe(
+      'Meetup photo of Sample Ana',
+    );
+    expect(p.card('Riya')?.querySelector('img')).toBeNull();
+    expect(p.card('Riya')?.textContent).toContain('No photo on Meetup');
+    expect(p.card('Riya')?.textContent).toContain(
+      'There is no photo to compare. Mark them like anyone else.',
+    );
+    expect(p.labels()).toContain('Tell leadership quietly about Sample Riya');
+  });
+
+  it('guests are a tag on the member', () => {
+    expect(page().card('Dao')?.textContent).toContain('+1 guest');
+  });
+
+  it('Finish is closed until the event ends, and says when', () => {
+    const p = page();
+    const finish = p.all('section.ci-finish button');
+    expect(finish).toHaveLength(1);
+    expect(finish[0].textContent?.trim()).toBe('Finish opens at 8:00 PM');
+    expect(finish[0].hasAttribute('disabled')).toBe(true);
+    expect(p.all('form[action$="/finish"]')).toHaveLength(0);
+  });
+
+  it('the section about people who dropped out is not on the page', () => {
+    const p = page({ marks: MID_MARKS });
+    expect(p.words).not.toMatch(/dropped out|forgive/i);
+  });
+
+  it('never mentions bans, and never tells the host anything about Meetup marks', () => {
+    for (const view of [
+      {},
+      { marks: MID_MARKS },
+      { marks: ALL_MARKS, now: AFTER, finished: true },
+      { now: CLOSED },
+    ]) {
+      const { words, text } = page(view);
+      expect(text).not.toMatch(/\bban/i);
+      expect(words).not.toMatch(/marked on Meetup|Copy these|attendance/i);
+    }
+  });
+
+  it('escapes a name wherever it goes', () => {
+    const p = page({
+      event: sampleEvent({ rename: { Bao: '<b>"Bao"</b> & co' } }),
+    });
+    expect(p.text).not.toContain('<b>"Bao"');
+    expect(p.card('Bao')?.querySelector('.ci-name')?.textContent).toBe(
+      '<b>"Bao"</b> & co',
+    );
+    expect(p.labels()).toContain('Mark <b>"Bao"</b> & co as a no-show');
+  });
+
+  it('the viewer cannot mark themselves a no-show', () => {
+    const p = page({ event: sampleEvent({ hostsGoing: true }) });
+    const own = p.document.getElementById(`p-${HOST_ID}`)?.parentElement;
+    expect(
+      [...(own?.querySelectorAll('button') ?? [])].map((b) =>
+        b.textContent?.trim(),
+      ),
+    ).toEqual(['Here']);
+    // A host is never on the photo check of their own event.
+    expect(p.all('h2')[0].textContent).toContain('Photo check (3)');
+  });
+
+  it('with nobody to photo-check there is one list, called Everyone', () => {
+    const p = page({ event: sampleEvent({ going: ['Bao', 'Dao'] }) });
+    expect(
+      p.all('h2').map((h) => h.textContent?.replace(/\s+/g, ' ').trim()),
+    ).toEqual(['Everyone (2)', 'Finish']);
+  });
+});
+
+describe('checkinBody once people are marked', () => {
+  it('a marked person shows the answer and a Change link named with the person', () => {
+    const p = page({ marks: MID_MARKS });
+    expect(p.words).toContain('7 of 12 marked');
+    expect(p.document.querySelector('progress')?.getAttribute('value')).toBe(
+      '7',
+    );
+    const bao = p.card('Bao');
+    expect(bao?.querySelector('form')).toBeNull();
+    expect(bao?.querySelector('.badge')?.textContent).toBe('Here');
+    const change = bao?.querySelector('a');
+    expect(change?.getAttribute('aria-label')).toBe(
+      'Change the mark for Sample Bao',
+    );
+    expect(change?.getAttribute('href')).toBe(
+      `/host/events/900/checkin?change=${idOf('Bao')}#p-${idOf('Bao')}`,
+    );
+    expect(p.card('Linh')?.querySelector('.badge')?.textContent).toBe(
+      'No-show',
+    );
+    expect(p.card('Ana')?.querySelector('.badge')?.textContent).toBe(
+      'Here, photo matched',
+    );
+    // Still listed once each.
+    for (const name of PEOPLE) {
+      expect(p.all(`#p-${idOf(name)}`)).toHaveLength(1);
+    }
+  });
+
+  it('after "not sure" the host is told there is nothing else to do', () => {
+    const p = page({ marks: MID_MARKS });
+    expect(p.card('Kai')?.textContent).toContain('Here, not sure');
+    expect(p.card('Kai')?.textContent?.replace(/\s+/g, ' ')).toContain(
+      'Checked in. Leadership knows you were not sure. Nothing else for you to do.',
+    );
+  });
+
+  it('Change shows the buttons again with the current answer pressed', () => {
+    const p = page({ marks: MID_MARKS }, { change: idOf('Linh') });
+    const buttons = [...(p.card('Linh')?.querySelectorAll('button') ?? [])];
+    expect(
+      buttons.map((b) => [
+        b.getAttribute('value'),
+        b.getAttribute('aria-pressed'),
+      ]),
+    ).toEqual([
+      ['here', 'false'],
+      ['no-show', 'true'],
+    ]);
+    // Nobody else's row opened.
+    expect(p.card('Bao')?.querySelector('form')).toBeNull();
+  });
+
+  it('confirms the last mark, with an Undo that is also a plain form', () => {
+    const p = page(
+      { marks: [markOf('Ana', 'matched')] },
+      { marked: idOf('Ana') },
+    );
+    const toast = p.document.querySelector('.ci-toast');
+    expect(toast?.getAttribute('role')).toBe('status');
+    expect(toast?.textContent?.replace(/\s+/g, ' ')).toContain(
+      'Sample Ana is marked here.',
+    );
+    const undo = toast?.querySelector('form');
+    expect(
+      undo?.querySelector('input[name=answer]')?.getAttribute('value'),
+    ).toBe('');
+    expect(
+      undo?.querySelector('input[name=memberId]')?.getAttribute('value'),
+    ).toBe(idOf('Ana'));
+    expect(undo?.querySelector('button')?.getAttribute('aria-label')).toBe(
+      'Undo the mark for Sample Ana',
+    );
+    expect(
+      page({ marks: [markOf('Linh', 'no-show')] }, { marked: idOf('Linh') })
+        .words,
+    ).toContain('Sample Linh is marked as a no-show.');
+  });
+
+  it('no confirmation for someone who is not marked or not on the list', () => {
+    expect(page({}, { marked: idOf('Ana') }).all('.ci-toast')).toHaveLength(0);
+    expect(page({}, { marked: '7777' }).all('.ci-toast')).toHaveLength(0);
+  });
+
+  it('a note about a no-photo person is offered once', () => {
+    const p = page({ notes: [{ kind: 'pass-on', memberId: idOf('Riya') }] });
+    expect(p.labels()).not.toContain(
+      'Tell leadership quietly about Sample Riya',
+    );
+    expect(p.card('Riya')?.textContent).toContain('Leadership has been told.');
+  });
+});
+
+describe('checkinBody: someone not on the list', () => {
+  it('offers the quiet note, and says the host need not say anything', () => {
+    const p = page();
+    const form = p.document.querySelector('.ci-extra form');
+    expect(form?.getAttribute('action')).toBe('/host/events/900/checkin/note');
+    expect(form?.querySelector('input[name=kind]')?.getAttribute('value')).toBe(
+      'not-on-list',
+    );
+    expect(form?.querySelector('button')?.textContent?.trim()).toBe(
+      'Someone is here who is not on the list',
+    );
+    expect(p.words).toContain(
+      'This sends a quiet note to leadership. You do not need to say anything to the person.',
+    );
+  });
+
+  it('after sending: thanks, an optional short note, and another person', () => {
+    const p = page(
+      { notes: [{ kind: 'not-on-list', memberId: null }] },
+      { noted: 'sent' },
+    );
+    expect(p.words).toContain('Thanks. Leadership has been told.');
+    expect(p.words).toContain(
+      'Carry on with the event. You do not need to say anything to the person.',
+    );
+    const input = p.document.querySelector('.ci-extra input[name=text]');
+    expect(input?.getAttribute('maxlength')).toBe('200');
+    expect(input?.closest('label')?.textContent).toContain(
+      'A short note (optional)',
+    );
+    expect(p.all('.ci-extra button').map((b) => b.textContent?.trim())).toEqual(
+      ['Add to the note', 'Tell leadership about another person'],
+    );
+  });
+
+  it('past the limit it says leadership already has the notes, and offers no button', () => {
+    const five = Array.from({ length: 5 }, () => ({
+      kind: 'not-on-list' as const,
+      memberId: null,
+    }));
+    for (const p of [page({ notes: five }), page({}, { noted: 'limit' })]) {
+      expect(p.words).toContain('Leadership already has your notes.');
+      expect(p.all('.ci-extra button')).toHaveLength(0);
+    }
+  });
+});
+
+describe('checkinBody after the event', () => {
+  it('names who is not marked yet and keeps Finish closed', () => {
+    const p = page({
+      marks: [...MID_MARKS, markOf('Riya', 'here'), markOf('Theo', 'no-show')],
+      now: AFTER,
+    });
+    expect(p.words).toContain(
+      '3 people are not marked yet. Nobody is counted as here or as a no-show until you mark them.',
+    );
+    expect(
+      p
+        .all('ul.ci-names a')
+        .map((a) => [a.textContent, a.getAttribute('href')]),
+    ).toEqual([
+      ['Sample Jun', `#p-${idOf('Jun')}`],
+      ['Sample Mei', `#p-${idOf('Mei')}`],
+      ['Sample Yuki', `#p-${idOf('Yuki')}`],
+    ]);
+    const button = p.document.querySelector('section.ci-finish button');
+    expect(button?.textContent?.trim()).toBe('Finish when everyone is marked');
+    expect(button?.hasAttribute('disabled')).toBe(true);
+    expect(p.card('Jun')?.className).toBe('todo');
+    expect(p.card('Jun')?.textContent).toContain('Not marked yet');
+    expect(p.all('form[action$="/finish"]')).toHaveLength(0);
+  });
+
+  it('one person left is "1 person is"', () => {
+    const p = page({ marks: ALL_MARKS.slice(0, -1), now: AFTER });
+    expect(p.words).toContain('1 person is not marked yet.');
+  });
+
+  it('with everyone marked, Finish is a form post', () => {
+    const p = page({ marks: ALL_MARKS, now: AFTER });
+    const form = p.document.querySelector(
+      'form[action="/host/events/900/checkin/finish"]',
+    );
+    expect(form?.getAttribute('method')).toBe('post');
+    expect(
+      form?.querySelector('input[name=_csrf]')?.getAttribute('value'),
+    ).toBe('tok');
+    expect(form?.querySelector('button')?.textContent?.trim()).toBe(
+      'Finish check-in',
+    );
+    expect(p.words).toContain('All 12 are marked.');
+  });
+});
+
+describe('checkinBody once finished', () => {
+  const finished = { marks: ALL_MARKS, now: AFTER, finished: true };
+
+  it('says what was recorded and until when a mark can change, and nothing about Meetup', () => {
+    const p = page(finished);
+    expect(p.words).toContain('Check-in finished. Thank you.');
+    expect(p.all('.ci-sum .badge').map((b) => b.textContent)).toEqual([
+      '10 here',
+      '2 no-shows',
+    ]);
+    expect(p.words).toContain(
+      'This is saved on this site. You can change a mark until Sat, Dec 19 at 8:00 PM.',
+    );
+    expect(p.words).not.toContain('Meetup for you');
+    expect(p.words).toContain('What you answered.');
+    expect(p.words).toContain('What you marked.');
+  });
+
+  it('is locked: no mark forms, no notes, no Finish; one way back in', () => {
+    const p = page(finished);
+    expect(p.all('form')).toHaveLength(0);
+    expect(p.all('a.ci-link')).toHaveLength(0);
+    const edit = p.document.querySelector('a.button');
+    expect(edit?.textContent).toBe('Change a mark');
+    expect(edit?.getAttribute('href')).toBe('/host/events/900/checkin?edit=1');
+    for (const name of PEOPLE) {
+      expect(p.all(`#p-${idOf(name)}`)).toHaveLength(1);
+    }
+  });
+
+  it('"Change a mark" brings the Change links back, and a change cannot leave someone unmarked', () => {
+    const p = page(finished, { edit: true });
+    expect(p.all('a[data-ci-change]')).toHaveLength(12);
+    const changing = page(finished, {
+      change: idOf('Bao'),
+      marked: idOf('Jun'),
+    });
+    expect(changing.card('Bao')?.querySelectorAll('button')).toHaveLength(2);
+    // The confirmation has no Undo once finished.
+    expect(changing.all('.ci-toast form')).toHaveLength(0);
+  });
+
+  it('someone who joined the list after Finish is named as not marked', () => {
+    const p = page({ ...finished, marks: ALL_MARKS.slice(0, -1) });
+    expect(p.words).toContain(
+      '1 person joined the list after you finished and is not marked:',
+    );
+    expect(p.all('.ci-sum .badge').map((b) => b.textContent)).toContain(
+      '1 not marked',
+    );
+    expect(p.card('Yuki')?.querySelector('form')).not.toBeNull();
+  });
+});
+
+describe('checkinBody: nothing to mark', () => {
+  it('before check-in opens: when it opens, and no list', () => {
+    const p = page({ now: new Date(START.getTime() - 3 * HOUR) });
+    expect(p.words).toContain(
+      'Check-in opens Sat, Dec 12 at 5:00 PM, one hour before the start.',
+    );
+    expect(p.words).toContain('12 people are going so far.');
+    expect(p.all('form')).toHaveLength(0);
+    expect(p.words).not.toContain('Sample Bao');
+    expect(p.document.querySelector('a.button')?.getAttribute('href')).toBe(
+      'https://www.meetup.com/sample-group/events/900/',
+    );
+  });
+
+  it('nobody on the list yet', () => {
+    const p = page({ event: sampleEvent({ going: [] }) });
+    expect(p.words).toContain('No one is on the list yet.');
+    expect(p.words).toContain('People who RSVP on Meetup show up here.');
+    expect(p.all('form')).toHaveLength(0);
+  });
+
+  it('closed: one read-only list with what was marked, and no forms or links to change', () => {
+    const p = page({ marks: ALL_MARKS, now: CLOSED, finished: true });
+    expect(p.words).toContain('This check-in is closed.');
+    expect(p.words).toContain(
+      'It closed on Sat, Dec 19 at 8:00 PM, seven days after the event. To change a mark, message leadership.',
+    );
+    expect(p.all('form')).toHaveLength(0);
+    expect(p.all('a')).toHaveLength(0);
+    expect(p.all('ul.ci-list > li')).toHaveLength(12);
+    expect(p.all('.ci-sum .badge').map((b) => b.textContent)).toEqual([
+      '10 here',
+      '2 no-shows',
+    ]);
+  });
+});
+
+describe('checkinBody: the rest', () => {
+  it('a marked person who left the going list is shown apart, with no buttons', () => {
+    const p = page({
+      event: sampleEvent({ going: PEOPLE.filter((n) => n !== 'Bao') }),
+      marks: MID_MARKS,
+      names: new Map([[idOf('Bao'), 'Sample Bao']]),
+    });
+    expect(p.words).toContain('No longer on the list (1)');
+    expect(p.all(`#p-${idOf('Bao')}`)).toHaveLength(0);
+    expect(p.words).toContain('6 of 11 marked');
+  });
+
+  it('tells a leadership viewer why they can see it', () => {
+    expect(page({}, { via: 'leadership' }).words).toContain(
+      'You are not a host of this event. You can see and change its check-in as leadership.',
+    );
+    expect(page().words).not.toContain('as leadership');
+  });
+
+  it('has the unsaved notice ready but hidden, for the page script', () => {
+    const p = page();
+    expect(
+      p.document.querySelector('[data-ci-offline]')?.hasAttribute('hidden'),
+    ).toBe(true);
+    expect(
+      p.document.querySelector('[data-ci-unsaved]')?.hasAttribute('hidden'),
+    ).toBe(true);
+    expect(p.document.querySelector('[data-ci-saved]')?.textContent).toContain(
+      'Saved',
+    );
+    const root = p.document.querySelector('[data-ci-root]');
+    expect(root?.getAttribute('data-ci-event')).toBe('900');
+    expect(root?.getAttribute('data-ci-mark-url')).toBe(
+      '/host/events/900/checkin/mark',
+    );
+  });
+
+  it('has no inline style or script anywhere', () => {
+    for (const view of [
+      {},
+      { marks: MID_MARKS },
+      { marks: ALL_MARKS, now: AFTER, finished: true },
+      { now: CLOSED },
+    ]) {
+      const { text } = page(view, { noted: 'sent', marked: idOf('Ana') });
+      expect(text).not.toMatch(/\sstyle=|<script|\son[a-z]+=/i);
+    }
+  });
+});

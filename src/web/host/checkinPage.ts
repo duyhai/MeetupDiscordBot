@@ -1,0 +1,722 @@
+import dayjs from 'dayjs';
+
+import {
+  CheckinPerson,
+  CheckinView,
+  allowedAnswers,
+  canFinish,
+  canUndo,
+  personOf,
+} from '../../lib/checkin/service.js';
+import {
+  CheckinAnswer,
+  HostAnswer,
+  NOT_ON_LIST_NOTES_MAX,
+} from '../../lib/checkin/types.js';
+import { NOTE_TEXT_MAX } from '../../lib/checkin/notes.js';
+import { tz } from '../../util/timezone.js';
+import {
+  SafeHtml,
+  SafeUrl,
+  checkinAnchor,
+  checkinTarget,
+  html,
+  safeHref,
+  staticHtml,
+} from '../html.js';
+import {
+  checkinAction,
+  checkinPageUrl,
+  checkinPath,
+  checkinPhotoUrl,
+} from './checkinKit.js';
+
+/** What the page was asked to show on top of the list. */
+export interface CheckinPageContext {
+  csrfToken: string;
+  /** The signed-in person's Meetup member id. */
+  viewerId: string;
+  via: 'host' | 'leadership';
+  /** The person whose mark is being changed (their buttons show again). */
+  change?: string;
+  /** After Finish: show the "Change" links again. */
+  edit?: boolean;
+  /** The person just marked: a short confirmation with Undo. */
+  marked?: string;
+  /** What became of the last quiet note. */
+  noted?: 'sent' | 'limit';
+  /** A member's photo address; the page's own route unless a preview passes another. */
+  photoSrc?: (memberId: string) => SafeUrl;
+}
+
+// eslint-disable-next-line @stylistic/max-len -- one drawn tick
+const CHECK = staticHtml`<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" /></svg>`;
+
+const dayTime = (at: Date) => tz(dayjs(at)).format('ddd, MMM D [at] h:mm A');
+const clock = (at: Date) => tz(dayjs(at)).format('h:mm A');
+const when = (at: Date) => tz(dayjs(at)).format('ddd, MMM D · h:mm A');
+
+function people(n: number): string {
+  return n === 1 ? '1 person' : `${n} people`;
+}
+const badge = (kind: 'ok' | 'attn' | 'neutral' | 'info', text: string) =>
+  html`<span class="badge ${kind}">${text}</span>`;
+
+const ANSWER_BADGE: Record<CheckinAnswer, SafeHtml> = {
+  matched: badge('ok', 'Here, photo matched'),
+  'not-sure': badge('neutral', 'Here, not sure'),
+  here: badge('ok', 'Here'),
+  'came-anyway': badge('ok', 'Here'),
+  'no-show': badge('attn', 'No-show'),
+  forgiven: badge('neutral', 'Forgiven, not a no-show'),
+};
+
+const BUTTON: Record<
+  HostAnswer,
+  { text: string; label: (name: string) => string }
+> = {
+  matched: {
+    text: 'Here, matches',
+    label: (name) => `${name} is here and matches the photo`,
+  },
+  'not-sure': {
+    text: 'Here, not sure',
+    label: (name) => `${name} is here, not sure about the photo`,
+  },
+  here: { text: 'Here', label: (name) => `Mark ${name} as here` },
+  'no-show': {
+    text: 'No-show',
+    label: (name) => `Mark ${name} as a no-show`,
+  },
+};
+
+/** What the confirmation says after a mark. */
+const MARKED_AS: Record<CheckinAnswer, string> = {
+  matched: 'is marked here.',
+  'not-sure': 'is marked here.',
+  here: 'is marked here.',
+  'came-anyway': 'is marked here.',
+  'no-show': 'is marked as a no-show.',
+  forgiven: 'is forgiven.',
+};
+
+interface Draw {
+  view: CheckinView;
+  ctx: CheckinPageContext;
+  /** Rows show buttons and "Change" links. */
+  editable: boolean;
+  photoSrc: (memberId: string) => SafeUrl;
+}
+
+function guestTag(p: CheckinPerson): SafeHtml | '' {
+  return p.guests > 0
+    ? badge('neutral', `+${p.guests} ${p.guests === 1 ? 'guest' : 'guests'}`)
+    : '';
+}
+
+/** The round picture beside a name; the name is next to it, so it says nothing itself. */
+function avatar(d: Draw, p: CheckinPerson): SafeHtml {
+  return p.hasPhoto
+    ? html`<img
+        class="ci-av"
+        src="${d.photoSrc(p.memberId)}"
+        alt=""
+        width="48"
+        height="48"
+        loading="lazy"
+      />`
+    : html`<span class="ci-av" aria-hidden="true"
+        >${p.name.trim().charAt(0).toUpperCase()}</span
+      >`;
+}
+
+/** The photo the host compares the person with. */
+function comparePhoto(d: Draw, p: CheckinPerson): SafeHtml {
+  return p.hasPhoto
+    ? html`<img
+        class="ci-photo"
+        src="${d.photoSrc(p.memberId)}"
+        alt="${`Meetup photo of ${p.name}`}"
+        width="96"
+        height="96"
+      />`
+    : html`<span
+        class="ci-photo"
+        role="img"
+        aria-label="${`${p.name}, no photo on Meetup`}"
+        >No photo on Meetup</span
+      >`;
+}
+
+function answerButton(
+  p: CheckinPerson,
+  answer: HostAnswer,
+  extra = '',
+): SafeHtml {
+  const pressed = p.mark?.answer === answer ? 'true' : 'false';
+  const cls = [answer === 'no-show' ? 'ci-ns' : '', extra]
+    .filter(Boolean)
+    .join(' ');
+  return html`<button
+    type="submit"
+    name="answer"
+    value="${answer}"
+    class="${cls}"
+    aria-label="${BUTTON[answer].label(p.name)}"
+    aria-pressed="${pressed}"
+  >
+    ${BUTTON[answer].text}
+  </button>`;
+}
+
+const hidden = (d: Draw, memberId: string) =>
+  html`<input type="hidden" name="_csrf" value="${d.ctx.csrfToken}" /><input
+      type="hidden"
+      name="memberId"
+      value="${memberId}"
+    />`;
+
+/** Here and No-show (or only Here, for the viewer's own row). */
+function hereNoShow(
+  d: Draw,
+  p: CheckinPerson,
+  answers: HostAnswer[],
+): SafeHtml {
+  return html`<form
+    method="post"
+    action="${checkinAction(d.view.eventId, 'mark')}"
+    class="${answers.length === 1 ? 'ci-acts solo' : 'ci-acts'}"
+    role="group"
+    aria-label="${p.name}"
+    data-ci-mark
+    data-ci-member="${p.memberId}"
+  >
+    ${hidden(d, p.memberId)}${answers.map((a) => answerButton(p, a))}
+  </form>`;
+}
+
+function changeLink(d: Draw, p: CheckinPerson): SafeHtml | '' {
+  if (!d.editable) {
+    return '';
+  }
+  return html`<a
+    class="ci-link"
+    href="${checkinPageUrl(d.view.eventId, { change: p.memberId }, p.memberId)}"
+    aria-label="${`Change the mark for ${p.name}`}"
+    data-ci-change="${p.memberId}"
+    >Change</a
+  >`;
+}
+
+function todoTag(d: Draw): SafeHtml | '' {
+  return d.view.phase === 'after' ? badge('info', 'Not marked yet') : '';
+}
+
+/**
+ * Whether this person's buttons show: not marked yet (even after Finish,
+ * for someone who joined the list late), or being changed.
+ */
+function asking(d: Draw, p: CheckinPerson): boolean {
+  return p.mark === null
+    ? d.view.phase === 'open' || d.view.phase === 'after'
+    : d.editable && d.ctx.change === p.memberId;
+}
+
+const toldLine = staticHtml`<p class="ci-after ci-full">Checked in. Leadership knows you were not sure. Nothing else for you to do.</p>`;
+
+/** One person in the photo check. */
+function photoCard(d: Draw, p: CheckinPerson): SafeHtml {
+  const answers = allowedAnswers(d.view, p.memberId, d.ctx.viewerId);
+  if (!asking(d, p) || answers.length === 0) {
+    return html`<div class="ci-card done">
+      ${checkinTarget(p.memberId)}${avatar(d, p)}
+      <div class="ci-who">
+        <span class="ci-name">${p.name}</span>
+        <span class="ci-tags"
+          >${p.mark ? ANSWER_BADGE[p.mark.answer] : badge('info', 'Not marked')}${guestTag(p)}</span
+        >
+      </div>
+      ${p.mark ? changeLink(d, p) : ''}
+      ${p.mark?.answer === 'not-sure' && d.editable ? toldLine : ''}
+    </div>`;
+  }
+  const who = html`${checkinTarget(p.memberId)}${comparePhoto(d, p)}
+    <div class="ci-who">
+      <span class="ci-name big">${p.name}</span>
+      <span class="ci-tags">${p.mark ? '' : todoTag(d)}${guestTag(p)}</span>
+      <span class="ci-small muted"
+        >${
+          p.hasPhoto
+            ? 'Does the person look like this photo?'
+            : 'There is no photo to compare. Mark them like anyone else.'
+        }</span
+      >
+    </div>`;
+  if (!p.hasPhoto) {
+    return html`<div class="ci-card">
+      ${who}${hereNoShow(d, p, answers)}
+      ${
+        p.noted
+          ? html`<p class="ci-after ci-full">
+              Leadership has been told. Nothing else for you to do.
+            </p>`
+          : html`<form
+              method="post"
+              action="${checkinAction(d.view.eventId, 'note')}"
+              class="ci-pass"
+            >
+              ${hidden(d, p.memberId)}<input
+                type="hidden"
+                name="kind"
+                value="pass-on"
+              /><button
+                type="submit"
+                class="ci-link"
+                aria-label="${`Tell leadership quietly about ${p.name}`}"
+              >
+                Something to pass on? Tell leadership
+              </button>
+            </form>`
+      }
+    </div>`;
+  }
+  const noShow = answers.includes('no-show');
+  return html`<div class="ci-card">
+    ${who}
+    <form
+      method="post"
+      action="${checkinAction(d.view.eventId, 'mark')}"
+      class="ci-photo-acts"
+      role="group"
+      aria-label="${p.name}"
+      data-ci-mark
+      data-ci-member="${p.memberId}"
+    >
+      ${hidden(d, p.memberId)}${answerButton(p, 'matched')}${answerButton(
+        p,
+        'not-sure',
+        'ghost',
+      )}
+      <div class="ci-last">
+        <span class="ci-small muted">Either Here answer checks them in.</span
+        >${noShow ? answerButton(p, 'no-show') : ''}
+      </div>
+    </form>
+  </div>`;
+}
+
+/** One person in "Everyone else". */
+function row(d: Draw, p: CheckinPerson): SafeHtml {
+  const answers = allowedAnswers(d.view, p.memberId, d.ctx.viewerId);
+  if (!asking(d, p) || answers.length === 0) {
+    return html`<li>
+      ${checkinTarget(p.memberId)}${avatar(d, p)}
+      <div class="ci-who">
+        <span class="ci-name">${p.name}</span>
+        <span class="ci-tags"
+          >${p.mark ? ANSWER_BADGE[p.mark.answer] : badge('info', 'Not marked')}${guestTag(p)}</span
+        >
+      </div>
+      ${p.mark ? changeLink(d, p) : ''}
+    </li>`;
+  }
+  const todo = p.mark === null && d.view.phase === 'after';
+  return html`<li class="${todo ? 'todo' : ''}">
+    ${checkinTarget(p.memberId)}${avatar(d, p)}
+    <div class="ci-who">
+      <span class="ci-name">${p.name}</span>
+      <span class="ci-tags">${p.mark ? '' : todoTag(d)}${guestTag(p)}</span>
+    </div>
+    ${hereNoShow(d, p, answers)}
+  </li>`;
+}
+
+/** "Someone is here who is not on the list", and what became of the note. */
+function notOnList(d: Draw): SafeHtml {
+  const action = checkinAction(d.view.eventId, 'note');
+  const kind = html`<input
+      type="hidden"
+      name="_csrf"
+      value="${d.ctx.csrfToken}"
+    /><input type="hidden" name="kind" value="not-on-list" />`;
+  const full =
+    d.ctx.noted === 'limit' || d.view.notOnListNotes >= NOT_ON_LIST_NOTES_MAX;
+  if (d.ctx.noted === 'sent' && !full) {
+    return html`<div class="ci-extra">
+      <span id="ci-note" class="ci-target"></span>
+      <div class="note ci-note-box" role="status">
+        <p><strong>Thanks. Leadership has been told.</strong></p>
+        <p>
+          Carry on with the event. You do not need to say anything to the
+          person.
+        </p>
+        <form method="post" action="${action}">
+          ${kind}<input type="hidden" name="add" value="1" />
+          <label class="field"
+            >A short note (optional)
+            <input
+              type="text"
+              name="text"
+              maxlength="${NOTE_TEXT_MAX}"
+              autocomplete="off"
+          /></label>
+          <button type="submit" class="ghost">Add to the note</button>
+        </form>
+      </div>
+      <form method="post" action="${action}">
+        ${kind}<button type="submit" class="ci-quiet">
+          Tell leadership about another person
+        </button>
+      </form>
+    </div>`;
+  }
+  if (full) {
+    return html`<div class="ci-extra">
+      <span id="ci-note" class="ci-target"></span>
+      <p class="note" role="status">Leadership already has your notes.</p>
+    </div>`;
+  }
+  return html`<div class="ci-extra">
+    <span id="ci-note" class="ci-target"></span>
+    <form method="post" action="${action}">
+      ${kind}<button type="submit" class="ci-quiet">
+        Someone is here who is not on the list
+      </button>
+    </form>
+    <p class="ci-small muted">
+      This sends a quiet note to leadership. You do not need to say anything to
+      the person.
+    </p>
+  </div>`;
+}
+
+function unmarkedList(d: Draw): SafeHtml {
+  return html`<ul class="ci-names">
+    ${d.view.unmarked.map(
+      (p) =>
+        html`<li><a href="${checkinAnchor(p.memberId)}">${p.name}</a></li>`,
+    )}
+  </ul>`;
+}
+
+function finishCard(d: Draw): SafeHtml | '' {
+  const { view } = d;
+  if (view.finished) {
+    return '';
+  }
+  if (view.phase === 'open') {
+    return html`<section class="card ci-finish">
+      <h2 class="ci-h">Finish</h2>
+      <p class="ci-help">
+        When the event ends at ${clock(view.endsAt)}, mark anyone left and
+        finish.
+      </p>
+      <button type="button" disabled>
+        Finish opens at ${clock(view.endsAt)}
+      </button>
+    </section>`;
+  }
+  if (!canFinish(view).ok) {
+    const n = view.unmarked.length;
+    return html`<section class="card ci-finish">
+      <h2 class="ci-h">Finish</h2>
+      <p>
+        <strong>${people(n)} ${n === 1 ? 'is' : 'are'} not marked yet.</strong>
+        Nobody is counted as here or as a no-show until you mark them.
+      </p>
+      ${unmarkedList(d)}
+      <button type="button" disabled>Finish when everyone is marked</button>
+    </section>`;
+  }
+  return html`<section class="card ci-finish">
+    <h2 class="ci-h">Finish</h2>
+    <p class="ci-help">
+      ${view.total === 1 ? 'The 1 person is marked.' : `All ${view.total} are marked.`}
+    </p>
+    <form method="post" action="${checkinAction(view.eventId, 'finish')}">
+      <input type="hidden" name="_csrf" value="${d.ctx.csrfToken}" />
+      <button type="submit">Finish check-in</button>
+    </form>
+  </section>`;
+}
+
+const sumBadges = (view: CheckinView) =>
+  html`<p class="ci-sum">
+    ${badge('ok', `${view.here} here`)}${badge(
+      'attn',
+      view.noShows === 1 ? '1 no-show' : `${view.noShows} no-shows`,
+    )}${
+      view.unmarked.length > 0
+        ? badge('info', `${view.unmarked.length} not marked`)
+        : ''
+    }
+  </p>`;
+
+/** Under the title: the count and the bar, or what Finish recorded. */
+function top(d: Draw): SafeHtml {
+  const { view, ctx } = d;
+  if (view.finished) {
+    return html`<div class="note ci-note-box" role="status">
+      <p><strong>Check-in finished. Thank you.</strong></p>
+      ${sumBadges(view)}
+      <p class="ci-small">
+        This is saved on this site. You can change a mark until
+        ${dayTime(view.closesAt)}.
+      </p>
+      ${
+        view.unmarked.length > 0
+          ? html`<p class="ci-small">
+                ${people(view.unmarked.length)} joined the list after you
+                finished and ${view.unmarked.length === 1 ? 'is' : 'are'} not
+                marked:
+              </p>
+              ${unmarkedList(d)}`
+          : ''
+      }
+      ${
+        ctx.edit || view.unmarked.length > 0
+          ? ''
+          : html`<a
+              class="button ghost"
+              href="${checkinPageUrl(view.eventId, { edit: '1' })}"
+              >Change a mark</a
+            >`
+      }
+    </div>`;
+  }
+  return html`<p class="ci-status" role="status">
+      <span><b>${view.marked} of ${view.total}</b> marked</span>
+      <span class="ci-saved" data-ci-saved>${CHECK}Saved</span>
+      <span class="ci-unsaved" data-ci-unsaved hidden></span>
+    </p>
+    <progress
+      class="ci-bar"
+      max="${view.total}"
+      value="${view.marked}"
+      aria-hidden="true"
+    ></progress>
+    <div class="note ci-note-box" role="alert" data-ci-offline hidden>
+      <p><strong data-ci-offline-title></strong></p>
+      <p data-ci-offline-text></p>
+      <button type="button" class="ghost" data-ci-retry>Try again</button>
+    </div>`;
+}
+
+const header = (view: CheckinView) =>
+  html`<h1>Check-in</h1>
+    <p class="ci-event">
+      <strong>${view.title}</strong
+      ><span class="muted">${when(view.startsAt)}</span>
+    </p>`;
+
+function meetupLink(view: CheckinView): SafeHtml | '' {
+  const href = safeHref(view.eventUrl);
+  return href
+    ? html`<a
+        class="button ghost"
+        href="${href}"
+        rel="noopener noreferrer"
+        target="_blank"
+        >View the event on Meetup</a
+      >`
+    : '';
+}
+
+/** Before check-in opens, or with nobody going: one card and nothing to mark. */
+function waitingCard(view: CheckinView): SafeHtml {
+  const opens =
+    view.phase === 'before'
+      ? `Check-in opens ${dayTime(view.opensAt)}, one hour before the start.`
+      : '';
+  return html`<section class="card">
+    ${header(view)}
+    ${
+      view.total === 0
+        ? html`<p><strong>No one is on the list yet.</strong></p>
+            <p class="muted">
+              People who RSVP on Meetup show up here. ${opens}
+            </p>`
+        : html`<p><strong>${opens}</strong></p>
+            <p class="muted">
+              ${people(view.total)} ${view.total === 1 ? 'is' : 'are'} going so
+              far.
+            </p>`
+    }
+    ${meetupLink(view)}
+  </section>`;
+}
+
+/** Past the change window: one read-only list. */
+function closedCard(d: Draw): SafeHtml {
+  const { view } = d;
+  const everyone = [...view.photoCheck, ...view.others].sort(
+    (a, b) =>
+      a.name.localeCompare(b.name, 'en') ||
+      a.memberId.localeCompare(b.memberId),
+  );
+  return html`<section class="card">
+    ${header(view)}
+    <div class="note ci-note-box" role="status">
+      <p><strong>This check-in is closed.</strong></p>
+      <p>
+        It closed on ${dayTime(view.closesAt)}, seven days after the event. To
+        change a mark, message leadership.
+      </p>
+    </div>
+    ${sumBadges(view)}
+    <ul class="ci-list ci-cols">
+      ${everyone.map(
+        (p) =>
+          html`<li>
+            ${avatar(d, p)}
+            <div class="ci-who">
+              <span class="ci-name">${p.name}</span>
+              <span class="ci-tags">${guestTag(p)}</span>
+            </div>
+            ${p.mark ? ANSWER_BADGE[p.mark.answer] : badge('info', 'Not marked')}
+          </li>`,
+      )}
+    </ul>
+  </section>`;
+}
+
+/** People who were marked and then left the going list: shown, never counted. */
+function leftSection(d: Draw): SafeHtml | '' {
+  const { view } = d;
+  if (view.leftList.length === 0) {
+    return '';
+  }
+  return html`<section class="card">
+    <h2 class="ci-h">No longer on the list (${view.leftList.length})</h2>
+    <p class="ci-help">
+      They were marked, and then left the going list on Meetup. They are not
+      counted above.
+    </p>
+    <ul class="ci-list">
+      ${view.leftList.map(
+        (p) =>
+          html`<li>
+            ${avatar(d, { ...p, hasPhoto: false })}
+            <div class="ci-who">
+              <span class="ci-name">${p.name}</span>
+              <span class="ci-tags"
+                >${p.mark ? ANSWER_BADGE[p.mark.answer] : ''}</span
+              >
+            </div>
+          </li>`,
+      )}
+    </ul>
+  </section>`;
+}
+
+function toast(d: Draw): SafeHtml | '' {
+  const found = d.ctx.marked ? personOf(d.view, d.ctx.marked) : undefined;
+  const mark = found?.person.mark;
+  if (!found || !mark || !d.editable) {
+    return '';
+  }
+  const { person } = found;
+  return html`<div class="ci-toast" role="status">
+    <span>${person.name} ${MARKED_AS[mark.answer]}</span>
+    ${
+      canUndo(d.view, person.memberId)
+        ? html`<form
+            method="post"
+            action="${checkinAction(d.view.eventId, 'mark')}"
+            data-ci-mark
+          >
+            ${hidden(d, person.memberId)}<input
+              type="hidden"
+              name="answer"
+              value=""
+            /><button
+              type="submit"
+              aria-label="${`Undo the mark for ${person.name}`}"
+            >
+              Undo
+            </button>
+          </form>`
+        : ''
+    }
+  </div>`;
+}
+
+/**
+ * The check-in page for one event (layout: design card D57, option C2).
+ * Every control is a plain form post that comes back to this page; the
+ * page script (CHECKIN_SCRIPT) only saves marks in place.
+ *
+ * Nothing here says why photos are checked, and nothing is shown about
+ * anyone beyond their name, Meetup photo, guests and today's mark.
+ */
+export function checkinBody(
+  view: CheckinView,
+  ctx: CheckinPageContext,
+): SafeHtml {
+  const d: Draw = {
+    view,
+    ctx,
+    editable:
+      (view.phase === 'open' || view.phase === 'after') &&
+      (!view.finished || ctx.edit === true || ctx.change !== undefined),
+    photoSrc:
+      ctx.photoSrc ?? ((memberId) => checkinPhotoUrl(view.eventId, memberId)),
+  };
+  const leader =
+    ctx.via === 'leadership'
+      ? html`<p class="ci-small muted">
+          You are not a host of this event. You can see and change its check-in
+          as leadership.
+        </p>`
+      : '';
+  if (view.phase === 'closed') {
+    return html`<div data-ci-closed>${closedCard(d)}${leader}</div>`;
+  }
+  if (view.phase === 'before' || view.total === 0) {
+    return html`<div>${waitingCard(view)}${leader}</div>`;
+  }
+  const locked = !d.editable;
+  return html`<div
+    data-ci-root
+    data-ci-event="${view.eventId}"
+    data-ci-page="${checkinPath(view.eventId)}"
+    data-ci-mark-url="${checkinPath(view.eventId, 'mark')}"
+  >
+    <section class="card">${header(view)}${top(d)}${leader}</section>
+    ${
+      view.photoCheck.length > 0
+        ? html`<section class="card">
+            <h2 class="ci-h">Photo check (${view.photoCheck.length})</h2>
+            <p class="ci-help">
+              ${
+                locked
+                  ? 'What you answered.'
+                  : 'We have not checked these people against their photo yet. When they arrive, see if they look like it.'
+              }
+            </p>
+            <div class="ci-cards">
+              ${view.photoCheck.map((p) => photoCard(d, p))}
+            </div>
+          </section>`
+        : ''
+    }
+    <section class="card">
+      <h2 class="ci-h">
+        ${view.photoCheck.length > 0 ? 'Everyone else' : 'Everyone'}
+        (${view.others.length})
+      </h2>
+      <p class="ci-help">
+        ${
+          locked
+            ? 'What you marked.'
+            : 'Mark each person Here or No-show. Nobody is assumed to have come.'
+        }
+      </p>
+      <ul class="ci-list ci-cols">
+        ${view.others.map((p) => row(d, p))}
+      </ul>
+      ${locked ? '' : notOnList(d)}
+    </section>
+    ${leftSection(d)}${finishCard(d)}${toast(d)}
+  </div>`;
+}

@@ -1,0 +1,120 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import Configuration from '../../../src/configuration.js';
+import {
+  eventLengthMs,
+  readCheckinEvent,
+} from '../../../src/lib/checkin/meetupEvent.js';
+import { EventNotFoundError } from '../../../src/lib/fees/rsvpRead.js';
+
+const GROUP = Configuration.meetup.groupId;
+const HOUR = 60 * 60 * 1000;
+
+const event = (over: Record<string, unknown> = {}) => ({
+  id: '900',
+  title: 'Sample Dumpling Night',
+  eventUrl: 'https://www.meetup.com/sample-group/events/900/',
+  dateTime: '2026-12-12T18:00:00-08:00',
+  duration: 'PT2H',
+  status: 'PAST',
+  group: { id: GROUP },
+  eventHosts: [{ member: { id: '4242', name: 'Sample Dee' } }],
+  ...over,
+});
+const node = (id: string, name: string, status: string, guestsCount = 0) => ({
+  status,
+  guestsCount,
+  member: { id, name },
+});
+const meetupWith = (nodes: unknown[], eventValue: unknown = event()) => ({
+  getEventForCheckin: vi.fn().mockResolvedValue(eventValue),
+  getEventRsvpsForCheckin: vi.fn().mockResolvedValue({
+    pageInfo: {
+      hasNextPage: false,
+      hasPreviousPage: false,
+      startCursor: 'a',
+      endCursor: 'b',
+    },
+    totalCount: nodes.length,
+    edges: nodes.map((n) => ({ node: n })),
+  }),
+});
+
+describe('eventLengthMs', () => {
+  it.each([
+    ['PT2H', 2 * HOUR],
+    ['PT2H30M', 2.5 * HOUR],
+    ['PT90M', 1.5 * HOUR],
+    ['PT7200S', 2 * HOUR],
+    ['P1DT1H', 25 * HOUR],
+  ])('%s', (duration, ms) => {
+    expect(eventLengthMs(duration)).toBe(ms);
+  });
+
+  it.each([
+    undefined,
+    null,
+    '',
+    'PT0S',
+    'P',
+    'two hours',
+    7200,
+    'P30D',
+    'PT-2H',
+  ])('%s is the three-hour default', (duration) => {
+    expect(eventLengthMs(duration)).toBe(3 * HOUR);
+  });
+});
+
+describe('readCheckinEvent', () => {
+  it('lists everyone who said yes, whatever Meetup has since marked them, with guests', async () => {
+    const meetup = meetupWith([
+      node('1001', 'Sample Ana', 'YES'),
+      node('1002', 'Sample Kai', 'ATTENDED', 1),
+      node('1003', 'Sample Linh', 'NO_SHOW'),
+      node('1004', 'Sample Waiting', 'WAITLIST'),
+    ]);
+    const read = await readCheckinEvent(meetup, '900');
+    expect(read.going).toEqual([
+      { meetupMemberId: '1001', name: 'Sample Ana', people: 1 },
+      { meetupMemberId: '1002', name: 'Sample Kai', people: 2 },
+      { meetupMemberId: '1003', name: 'Sample Linh', people: 1 },
+    ]);
+    expect(read.hostIds).toEqual(['4242']);
+    expect(read.title).toBe('Sample Dumpling Night');
+    expect(read.endsAt).toEqual(new Date('2026-12-13T04:00:00Z'));
+    // Meetup's own attendance mark is not carried anywhere.
+    expect(JSON.stringify(read)).not.toMatch(/ATTENDED|NO_SHOW/);
+  });
+
+  it('an event with no length ends three hours after it starts', async () => {
+    const read = await readCheckinEvent(
+      meetupWith([], event({ duration: null })),
+      '900',
+    );
+    expect(read.endsAt).toEqual(new Date('2026-12-13T05:00:00Z'));
+  });
+
+  it("another group's event, a draft or no event at all is EventNotFoundError, before any RSVP is read", async () => {
+    for (const value of [
+      event({ group: { id: '999' } }),
+      event({ status: 'DRAFT' }),
+      null,
+    ]) {
+      const meetup = meetupWith([], value);
+      // eslint-disable-next-line no-await-in-loop
+      await expect(readCheckinEvent(meetup, '900')).rejects.toBeInstanceOf(
+        EventNotFoundError,
+      );
+      expect(meetup.getEventRsvpsForCheckin).not.toHaveBeenCalled();
+    }
+  });
+
+  it('a failed read is an outage, never an empty list', async () => {
+    const meetup = meetupWith([]);
+    meetup.getEventRsvpsForCheckin.mockRejectedValue(new Error('Meetup down'));
+    await expect(readCheckinEvent(meetup, '900')).rejects.toThrow(
+      'Meetup down',
+    );
+  });
+});

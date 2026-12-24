@@ -21,10 +21,12 @@ import {
   getEvent,
   getEventForAnnounce,
   getEventForAudit,
+  getEventForCheckin,
   getEventForFees,
   getEventForCopy,
   getEventForHosts,
   getEventRsvps,
+  getEventRsvpsForCheckin,
   getEventRsvpsForFees,
   getEventRsvpsForSnapshot,
   getGroupEvents,
@@ -63,6 +65,7 @@ import {
   GetEventForAnnounceResponse,
   GetEventForAuditResponse,
   GetEventForCopyResponse,
+  GetEventForCheckinResponse,
   GetEventForFeesResponse,
   GetEventForHostsResponse,
   GetEventResponse,
@@ -887,6 +890,37 @@ export class GqlMeetupClient {
       { eventId },
     );
     return result.event;
+  }
+
+  /**
+   * The event a host checks people in at (title, start, length, hosts,
+   * group); null when Meetup has none. Never cached.
+   */
+  public async getEventForCheckin(
+    eventId: string,
+  ): Promise<GetEventForCheckinResponse['event']> {
+    logger.info(`Calling getEventForCheckin for event ${eventId}`);
+    const result = await this.client.request<GetEventForCheckinResponse>(
+      getEventForCheckin,
+      { eventId },
+    );
+    return result.event;
+  }
+
+  /**
+   * One page of an event's yes, attended and no-show RSVPs (names and guest
+   * counts), never cached; null when Meetup has no such event.
+   */
+  public async getEventRsvpsForCheckin(
+    eventId: string,
+    input: PaginationInput,
+  ): Promise<PaginatedData<FeeRsvpNode | null> | null> {
+    logger.info(`Calling getEventRsvpsForCheckin for ${eventId}`);
+    const result = await this.client.request<GetEventRsvpsForFeesResponse>(
+      getEventRsvpsForCheckin,
+      { eventId, ...input },
+    );
+    return result.event?.rsvps ?? null;
   }
 
   /** An event as fee pages need it; null when Meetup has no such event. Not cached here: the fee RSVP reader keeps it. */

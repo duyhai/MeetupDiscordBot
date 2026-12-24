@@ -23,6 +23,9 @@ import {
 } from '../../lib/hosts/hostEvents.js';
 import { LogEntry, logActivity } from '../../lib/helpers/discordLogger.js';
 import { withOrganizerMeetup } from '../../lib/reports/organizerMeetup.js';
+import { readCheckinEvent } from '../../lib/checkin/meetupEvent.js';
+import { PostgresCheckinRepository } from '../../lib/repositories/postgresCheckinRepository.js';
+import { PostgresIdentityRepository } from '../../lib/repositories/postgresIdentityRepository.js';
 import { PostgresEventRequestRepository } from '../../lib/repositories/postgresEventRequestRepository.js';
 import { getRandomTip } from '../../util/tips.js';
 import Configuration from '../../configuration.js';
@@ -74,6 +77,7 @@ import {
 } from '../../lib/fees/rsvpRead.js';
 import { readMeetupEventRsvps } from '../../lib/hosts/meetupFeeRsvps.js';
 import { PostgresEventFeeRepository } from '../../lib/repositories/postgresEventFeeRepository.js';
+import { CheckinRouteDeps, registerCheckinRoutes } from './checkinRoutes.js';
 import { FeeRouteDeps, feeHomeLine, registerFeeRoutes } from './feeRoutes.js';
 import {
   PayRouteDeps,
@@ -342,6 +346,40 @@ export function cohostPageDeps(events: HostEventsDeps): CohostPageDeps {
 }
 
 /**
+ * One reader of check-in lists for the process, kept 60 seconds per event
+ * as the fee reads are, with the same organizer credential. Read only.
+ */
+const checkinEvents = eventRsvpReader((meetupEventId) =>
+  withOrganizerMeetup(discordClient, (meetup) =>
+    readCheckinEvent(meetup, meetupEventId),
+  ),
+);
+
+/**
+ * Host check-in, as production runs it. The stores are opened on first
+ * use, so with the flag Off nothing here touches the database.
+ */
+export function checkinRouteDeps(): CheckinRouteDeps {
+  return {
+    features: productionFeatures(),
+    event: checkinEvents,
+    store: () => PostgresCheckinRepository.instance(),
+    photos: async () => {
+      const identity = await PostgresIdentityRepository.instance();
+      return {
+        facts: (memberIds) => identity.meetupPhotoFacts(memberIds),
+        thumb: (memberId) => identity.meetupPhotoThumb(memberId),
+      };
+    },
+    isLeadership: discordRoleCheck(
+      () => discordClient,
+      SERVER_ROLES.leadership,
+    ),
+    alert: alertVia(() => discordClient),
+  };
+}
+
+/**
  * Event fees, as production runs them. One RSVP reader for the process
  * (feeRsvps), so its 60 seconds per event are shared by the set-fee pages,
  * the pay page and attendee admission.
@@ -428,6 +466,7 @@ export function hostPagesFromEnv(
     });
     registerFeeRoutes(router, fees);
     registerPayActions(router, payRouteDeps());
+    registerCheckinRoutes(router, checkinRouteDeps());
     registerCreatePages(
       router,
       {

@@ -449,6 +449,13 @@ export interface GetEventForFeesResponse {
   } | null;
 }
 
+/** getEventForFees plus the event's length; every field is validated by its reader. */
+export interface GetEventForCheckinResponse {
+  event:
+    | (NonNullable<GetEventForFeesResponse['event']> & { duration?: unknown })
+    | null;
+}
+
 export interface GetEventForHostsResponse {
   event: {
     id: string;

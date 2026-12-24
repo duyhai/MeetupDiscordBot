@@ -1,0 +1,125 @@
+import { Logger } from 'tslog';
+
+import type { LogEntry } from '../helpers/discordLogger.js';
+import type { CheckinNoteKind } from './types.js';
+
+const logger = new Logger({ name: 'checkin' });
+
+/** The host's own words in a note: at most this many characters. */
+export const NOTE_TEXT_MAX = 200;
+
+/**
+ * A quiet note from a host to leadership. It carries ids, never an
+ * attendee's name, and nothing in it says why anyone is checked.
+ */
+export type CheckinNote =
+  | {
+      kind: 'not-on-list';
+      eventId: string;
+      eventTitle: string;
+      eventUrl: string;
+      hostId: string;
+      /** The host's optional words; empty when they gave none. */
+      text: string;
+    }
+  | {
+      kind: 'not-sure' | 'pass-on';
+      eventId: string;
+      eventTitle: string;
+      eventUrl: string;
+      hostId: string;
+      memberId: string;
+    };
+
+export const NOTE_TITLES: Record<CheckinNoteKind, string> = {
+  'not-on-list': 'Check-in: someone not on the list',
+  'not-sure': 'Check-in: host was not sure about a photo',
+  'pass-on': 'Check-in: host has something to pass on',
+};
+
+export const NOTE_LAST_LINE = 'The host has been told not to confront anyone.';
+
+/**
+ * Text someone typed, made safe to show in Discord as plain words: one
+ * line, no backticks, no markdown that could hide a link or a mention.
+ * `@` and `<` get a zero-width space after them, so `@everyone`, `<@id>`
+ * and `<#id>` are shown as typed and name nobody. (The alerts channel
+ * already sends with no allowed mentions; this is the second lock.)
+ */
+export function plainForDiscord(text: string, max: number): string {
+  return text
+    .replace(/[\u0000-\u001f\u007f\u200b-\u200f\u2028-\u202f]+/g, ' ')
+    .trim()
+    .slice(0, max)
+    .trim()
+    .replace(/`/g, "'")
+    .replace(/[\\*_~|>[\]()#]/g, '\\$&')
+    .replace(/[@<]/g, '$&\u200b');
+}
+
+export function checkinNoteEntry(note: CheckinNote): LogEntry {
+  const fields = [
+    {
+      name: 'Event',
+      value: `[${plainForDiscord(note.eventTitle, 200)}](${note.eventUrl})`,
+    },
+    { name: 'Host', value: `Meetup member ${note.hostId}`, inline: true },
+  ];
+  if (note.kind === 'not-on-list') {
+    const text = plainForDiscord(note.text, NOTE_TEXT_MAX);
+    if (text !== '') {
+      fields.push({ name: 'What the host saw', value: text });
+    }
+  } else {
+    fields.push({
+      name: 'Attendee',
+      value: `Meetup member ${note.memberId}`,
+      inline: true,
+    });
+  }
+  return { title: NOTE_TITLES[note.kind], description: NOTE_LAST_LINE, fields };
+}
+
+export interface CheckinNoteDeps {
+  /** The alerts channel: an embed, no content, no mentions. */
+  post(entry: LogEntry): Promise<unknown>;
+  /** Records the note before it is sent, so one is never sent twice. */
+  claim(input: {
+    eventId: string;
+    kind: CheckinNoteKind;
+    memberId: string | null;
+    sentBy: string;
+  }): Promise<'claimed' | 'already' | 'limit'>;
+}
+
+/**
+ * Sends one note, once. A note about a member goes once per event and kind;
+ * not-on-the-list notes stop at the store's limit. A post that fails is
+ * logged (the error's class only) and still answers `sent`: the host must
+ * never be left thinking there is something more for them to do. Rejects
+ * only when the store cannot say whether the note may go.
+ */
+export async function sendCheckinNote(
+  deps: CheckinNoteDeps,
+  note: CheckinNote,
+): Promise<'sent' | 'already-sent' | 'limit'> {
+  const claimed = await deps.claim({
+    eventId: note.eventId,
+    kind: note.kind,
+    memberId: note.kind === 'not-on-list' ? null : note.memberId,
+    sentBy: note.hostId,
+  });
+  if (claimed !== 'claimed') {
+    return claimed === 'already' ? 'already-sent' : 'limit';
+  }
+  try {
+    if ((await deps.post(checkinNoteEntry(note))) === false) {
+      logger.warn(`Check-in note (${note.kind}) was not posted`);
+    }
+  } catch (error: unknown) {
+    logger.warn(
+      `Check-in note (${note.kind}) failed to post: ${error instanceof Error ? error.name : 'Error'}`,
+    );
+  }
+  return 'sent';
+}

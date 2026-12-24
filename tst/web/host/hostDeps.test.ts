@@ -5,6 +5,7 @@ import { PostgresWrappedBackfillRepository } from '../../../src/lib/repositories
 import { PostgresWrappedEntryRepository } from '../../../src/lib/repositories/postgresWrappedEntryRepository.js';
 import { productionFeatures } from '../../../src/lib/features/service.js';
 import { PostgresBanRepository } from '../../../src/lib/repositories/postgresBanRepository.js';
+import { PostgresCheckinRepository } from '../../../src/lib/repositories/postgresCheckinRepository.js';
 import { PostgresEventFeeRepository } from '../../../src/lib/repositories/postgresEventFeeRepository.js';
 import { PostgresCohostRepository } from '../../../src/lib/repositories/postgresCohostRepository.js';
 import { PostgresSuspensionRepository } from '../../../src/lib/repositories/postgresSuspensionRepository.js';
@@ -30,7 +31,7 @@ import {
 
 const now = () => new Date('2026-12-01T18:00:00Z');
 /** Routes behind the sign-in that an attendee is refused (see the sweep). */
-const SWEPT_ROUTES = 42;
+const SWEPT_ROUTES = 47;
 
 afterEach(closeServers);
 afterEach(() => vi.restoreAllMocks());
@@ -283,6 +284,7 @@ describe('hostPagesFromEnv (the pages production registers)', () => {
   it('an attendee is refused every route production registers, but their own', async () => {
     type Route = { path: string; methods: Record<string, boolean> };
     const instance = vi.spyOn(PostgresEventFeeRepository, 'instance');
+    const checkin = vi.spyOn(PostgresCheckinRepository, 'instance');
     const enabled = vi.spyOn(productionFeatures(), 'enabled');
     const decide = vi.spyOn(productionFeatures(), 'decide');
     let table: express.Router | undefined;
@@ -358,6 +360,7 @@ describe('hostPagesFromEnv (the pages production registers)', () => {
     expect(statuses).toEqual(others.map((route) => `${route} → 403`));
     // Refused at the gate: no page's flag or store was asked for any of them.
     expect(instance).not.toHaveBeenCalled();
+    expect(checkin).not.toHaveBeenCalled();
     expect(enabled).not.toHaveBeenCalled();
     expect(decide).not.toHaveBeenCalled();
     // The pages PR 212 and 216 added are among them, and the fee pages.
@@ -371,11 +374,48 @@ describe('hostPagesFromEnv (the pages production registers)', () => {
         'GET /leaderboard',
         'GET /leaderboard/hosts',
         'GET /recheck',
+        // Host check-in: the page, its three actions and a member's photo.
+        'GET /events/:eventId/checkin',
+        'POST /events/:eventId/checkin/mark',
+        'POST /events/:eventId/checkin/note',
+        'POST /events/:eventId/checkin/finish',
+        'GET /events/:eventId/checkin/photo/:memberId',
       ]),
     );
     // Every route registered today, counted: a route added later is swept
     // too, and a drop in this number is a page that stopped registering.
     expect(others.length).toBe(SWEPT_ROUTES);
+  });
+
+  it('check-in is registered in production, and with its flag Off a host gets the unknown-path 404 and no store is opened', async () => {
+    const enabled = vi
+      .spyOn(productionFeatures(), 'enabled')
+      .mockResolvedValue(false);
+    const checkin = vi.spyOn(PostgresCheckinRepository, 'instance');
+    const { req } = await makeHostApp({
+      resolve: vi.fn().mockResolvedValue(HOST),
+      pages: hostPagesFromEnv({}),
+    });
+    const sid = await signInWithDiscord(req);
+    const unknown = await req.get('/host/no-such-page').set('Cookie', sid);
+    const strip = (text: string) =>
+      text
+        .replace(/nonce="[^"]*"/g, 'nonce')
+        .replace(/no-such-page|events\/[a-z0-9/]*/g, 'path');
+    for (const path of [
+      '/host/events/900/checkin',
+      '/host/events/900/checkin/photo/1001',
+    ]) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await req.get(path).set('Cookie', sid);
+      expect(res.status).toBe(404);
+      expect(strip(res.text)).toBe(strip(unknown.text));
+    }
+    expect(enabled).toHaveBeenCalledWith('check-in', {
+      meetupMemberId: '4242',
+      leadership: false,
+    });
+    expect(checkin).not.toHaveBeenCalled();
   });
 
   it("the pay page's two buttons are registered, on the fee store", async () => {

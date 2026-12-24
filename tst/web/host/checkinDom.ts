@@ -1,0 +1,53 @@
+/**
+ * The little of the DOM the check-in tests use, typed here because the
+ * project does not load the browser's types.
+ */
+import { JSDOM } from 'jsdom';
+
+export interface El {
+  value: string;
+  name: string;
+  hidden: boolean;
+  className: string;
+  textContent: string | null;
+  parentElement: El | null;
+  getAttribute(name: string): string | null;
+  hasAttribute(name: string): boolean;
+  closest(selector: string): El | null;
+  click(): void;
+  focus(): void;
+  dispatchEvent(event: object): boolean;
+  querySelector(selector: string): El | null;
+  querySelectorAll(selector: string): Iterable<El>;
+}
+export interface Doc extends El {
+  body: El;
+  activeElement: El | null;
+  getElementById(id: string): El | null;
+}
+export interface Win {
+  document: Doc;
+  eval(code: string): unknown;
+  fetch?: unknown;
+  DOMParser?: unknown;
+  setTimeout: unknown;
+  clearTimeout: unknown;
+  navigator: object;
+  localStorage: {
+    getItem(key: string): string | null;
+    setItem(key: string, value: string): void;
+    removeItem(key: string): void;
+  };
+  dispatchEvent(event: object): boolean;
+  Event: new (type: string, init?: object) => object;
+  close(): void;
+}
+
+/** A page body in a window. Scripts run only when the test evaluates them. */
+export function windowOf(body: string, url?: string): Win {
+  const dom = new JSDOM(`<!doctype html><body>${body}</body>`, {
+    runScripts: 'outside-only',
+    url: url ?? 'https://site.test/host/events/900/checkin',
+  });
+  return dom.window as Win;
+}

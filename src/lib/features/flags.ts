@@ -29,6 +29,12 @@ export const FEATURES = {
       'Hosts set a fee for an event; people going see how to pay the host.',
     built: true,
   },
+  'check-in': {
+    name: 'Host check-in',
+    description:
+      'Hosts check people in at an event, confirm first-timers match their photo and mark no-shows on the site.',
+    built: true,
+  },
 } as const satisfies Record<string, FeatureInfo>;
 export type FeatureKey = keyof typeof FEATURES;
 

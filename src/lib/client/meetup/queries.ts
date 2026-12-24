@@ -654,6 +654,70 @@ export const getEventRsvpsForFees = gql`
   }
 `;
 
+/**
+ * The event a host checks people in at: getEventForFees plus its length
+ * (Event.duration, an ISO 8601 duration, as getEventForCopy reads it), so
+ * the page knows when it ends. No RSVPs, no description, no photos.
+ */
+export const getEventForCheckin = gql`
+  query ($eventId: ID!) {
+    event(id: $eventId) {
+      id
+      title
+      eventUrl
+      dateTime
+      duration
+      status
+      group {
+        id
+      }
+      eventHosts {
+        member {
+          id
+          name
+        }
+      }
+    }
+  }
+`;
+
+/**
+ * One page of the people a host checks in: everyone who said yes, whatever
+ * Meetup's attendance screen has since made of them (ATTENDED, NO_SHOW), so
+ * nobody falls off the list after the event. Names and guest counts only:
+ * no photos, no waitlist. Read only.
+ */
+export const getEventRsvpsForCheckin = gql`
+  query ($eventId: ID!, $first: Int!, $after: String) {
+    event(id: $eventId) {
+      id
+      rsvps(
+        first: $first
+        after: $after
+        filter: { rsvpStatus: [YES, ATTENDED, NO_SHOW] }
+      ) {
+        pageInfo {
+          hasNextPage
+          hasPreviousPage
+          startCursor
+          endCursor
+        }
+        totalCount
+        edges {
+          node {
+            status
+            guestsCount
+            member {
+              id
+              name
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
 /** One page of an event's yes, waitlisted and attended RSVPs: status and member id only. */
 export const getEventRsvpsForSnapshot = gql`
   query ($eventId: ID!, $first: Int!, $after: String) {
