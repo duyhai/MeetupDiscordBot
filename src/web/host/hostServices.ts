@@ -36,6 +36,7 @@ import {
 } from '../../lib/hostingPath/cohostMessages.js';
 import type { FeedbackTickDeps } from '../../lib/hostingPath/feedbackTick.js';
 import { barredNow } from '../../lib/hostingPath/cohostFacts.js';
+import { coHostsAmong } from '../../lib/hostingPath/feedbackKept.js';
 import { welcomeText } from '../../lib/hostingPath/welcomeMessage.js';
 import {
   freshHostRecords,
@@ -640,7 +641,11 @@ export function productionFeedbackTickDeps(
       messages.send(discordId, welcomeText(event, `${home}/path`, now)),
     alert: alertVia(getClient),
     purge: async (now) =>
-      (await PostgresFeedbackRepository.withoutSchema()).purge(now),
+      (await PostgresFeedbackRepository.withoutSchema()).purge(
+        now,
+        async (memberIds) =>
+          coHostsAmong(await PostgresSnapshotRepository.instance(), memberIds),
+      ),
   };
 }
 

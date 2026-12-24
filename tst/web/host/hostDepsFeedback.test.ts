@@ -93,7 +93,7 @@ describe('pathPageDeps (feedback step and notes)', () => {
     vi.spyOn(PostgresFeedbackRepository, 'instance').mockResolvedValue({
       progressOf,
       notesFor,
-      feedbackDone: async () => false,
+      stepsKept: async () => [],
     } as unknown as PostgresFeedbackRepository);
     const names = vi.spyOn(PostgresLeaderboardRepository, 'instance');
     names.mockResolvedValue({
@@ -121,29 +121,16 @@ describe('pathPageDeps (feedback step and notes)', () => {
     expect(await deps().notes('4242')).toEqual([{ ...note, from: undefined }]);
   });
 
-  it('reads the hosting record of the same person once feedback may be deleted', async () => {
+  it('reads what was kept about the same person, and never the event snapshot', async () => {
+    const stepsKept = vi.fn(async () => ['cohost']);
     vi.spyOn(PostgresFeedbackRepository, 'instance').mockResolvedValue({
       progressOf: async () => [],
-      feedbackDone: async () => false,
-      startedAt: async () => new Date('2020-01-01T00:00:00Z'),
+      stepsKept,
     } as unknown as PostgresFeedbackRepository);
-    const hostedWith = vi.fn(async () => [
-      {
-        eventId: '900',
-        title: 'Sample noodle night',
-        dateTime: '2020-06-01T03:00:00.000Z',
-        hostIds: ['4242', '5151'],
-      },
-    ]);
-    const isReady = vi.fn(async () => true);
-    vi.spyOn(PostgresSnapshotRepository, 'instance').mockResolvedValue({
-      isReady,
-      hostedWith,
-    } as unknown as PostgresSnapshotRepository);
+    const snapshot = vi.spyOn(PostgresSnapshotRepository, 'instance');
     expect(await deps().feedback('4242')).toEqual({ step: 'passed' });
-    expect(hostedWith.mock.calls).toEqual([[['4242']]]);
-    isReady.mockResolvedValue(false);
-    await expect(deps().feedback('4242')).rejects.toThrow('not ready');
+    expect(stepsKept.mock.calls).toEqual([['4242']]);
+    expect(snapshot).not.toHaveBeenCalled();
   });
 
   it('rejects when the store does, so the page can say it is unavailable', async () => {

@@ -423,7 +423,12 @@ describe('productionFeedbackTickDeps', () => {
   });
 
   it('deletes old feedback without starting the feature', async () => {
-    const purge = vi.fn(async () => 7);
+    const purge = vi.fn(
+      async (
+        _now: Date,
+        _coHosts: (memberIds: string[]) => Promise<string[]>,
+      ) => 7,
+    );
     const instance = vi.spyOn(PostgresFeedbackRepository, 'instance');
     const withoutSchema = vi
       .spyOn(PostgresFeedbackRepository, 'withoutSchema')
@@ -432,8 +437,16 @@ describe('productionFeedbackTickDeps', () => {
       7,
     );
     expect(withoutSchema).toHaveBeenCalledTimes(1);
-    expect(purge.mock.calls).toEqual([[NOW]]);
+    expect(purge).toHaveBeenCalledTimes(1);
+    const [now, coHosts] = purge.mock.calls[0];
+    expect(now).toEqual(NOW);
     expect(instance).not.toHaveBeenCalled();
+    // Who co-hosted comes from the event snapshot, and not before it is full.
+    snapshot(NOW);
+    expect(await coHosts(['3', '7'])).toEqual(['3']);
+    expect(hostedWith).toHaveBeenLastCalledWith(['3', '7']);
+    snapshot(NOW, false);
+    await expect(coHosts(['3'])).rejects.toThrow('not ready');
   });
 
   it.each([
