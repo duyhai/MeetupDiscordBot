@@ -2,6 +2,8 @@ import pg from 'pg';
 
 import {
   BAN_FILL_MAX_PER_RUN,
+  BAN_HIT_SOURCES,
+  BAN_IDENTITIES_MAX,
   BAN_LIFT_REASON_MAX,
   BAN_NAME_MAX,
   BAN_NOTES_MAX,
@@ -9,10 +11,15 @@ import {
   BanImportOutcome,
   BanInsert,
   BanFillSource,
+  BanHitKey,
+  BanIdentity,
+  BanIdentityKind,
+  BanIdentityOutcome,
   BanPhotoSource,
   BanRecordOutcome,
   BanRow,
   BanState,
+  BanWatchEntry,
 } from '../bans/types.js';
 import {
   DASHBOARD_LOCK_CLASS,
@@ -24,6 +31,9 @@ import {
 } from './dashboardPool.js';
 
 const DISCORD_ID = `'^[0-9]{17,20}$'`;
+const HIT_SOURCES_SQL = BAN_HIT_SOURCES.map((source) => `'${source}'`).join(
+  ', ',
+);
 
 /**
  * Idempotent; runs under the dashboard schema lock. A boot on an existing
@@ -34,6 +44,12 @@ const DISCORD_ID = `'^[0-9]{17,20}$'`;
  *
  * One active (unlifted) ban per member. A lifted row keeps its photo, so the
  * person can still be recognised.
+ *
+ * member_ban_identities: what else a ban is known by (other Meetup ids,
+ * Discord ids, other names), for the ban watch. member_ban_hits: one row per
+ * ban watch alert already raised, so the same sighting is never alerted
+ * twice. Both tables hold their unique key inline (no separate index to
+ * guard), and both go with their ban row.
  */
 export const BAN_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS member_bans (
@@ -66,6 +82,25 @@ BEGIN
   END IF;
 END
 $do$;
+CREATE TABLE IF NOT EXISTS member_ban_identities (
+  id         SERIAL PRIMARY KEY,
+  ban_id     INTEGER NOT NULL REFERENCES member_bans(id) ON DELETE CASCADE,
+  kind       TEXT NOT NULL CHECK (kind IN ('meetup', 'discord', 'name')),
+  value      TEXT NOT NULL CHECK (
+               (kind = 'meetup'  AND value ~ '^[1-9][0-9]{0,19}$') OR
+               (kind = 'discord' AND value ~ ${DISCORD_ID}) OR
+               (kind = 'name'    AND length(value) BETWEEN 1 AND ${BAN_NAME_MAX})),
+  added_by   TEXT NOT NULL CHECK (added_by ~ ${DISCORD_ID}),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT member_ban_identities_uniq UNIQUE (ban_id, kind, value)
+);
+CREATE TABLE IF NOT EXISTS member_ban_hits (
+  ban_id      INTEGER NOT NULL REFERENCES member_bans(id) ON DELETE CASCADE,
+  source      TEXT NOT NULL CHECK (source IN (${HIT_SOURCES_SQL})),
+  subject_key TEXT NOT NULL CHECK (subject_key ~ '^[md]:[0-9]{1,20}(:e:[A-Za-z0-9_-]{1,64})?$'),
+  first_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (ban_id, source, subject_key)
+);
 `;
 
 /**
@@ -167,6 +202,46 @@ const MAX_SERIAL = 2 ** 31 - 1;
 /** 1-20 ASCII digits, no leading zero (PR review M4): `0123` is not member 123. */
 const MEMBER_ID = /^[1-9][0-9]{0,19}$/;
 const UTC_DAY = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+const DISCORD_ID_RE = /^[0-9]{17,20}$/;
+/** As the member_ban_hits check: ids (and an event id) only, never a name. */
+const SUBJECT_KEY = /^[md]:[0-9]{1,20}(:e:[A-Za-z0-9_-]{1,64})?$/;
+
+/** Whether `value` is storable as an identity of `kind` (the table's own check). */
+function isIdentityValue(kind: BanIdentityKind, value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  switch (kind) {
+    case 'meetup':
+      return MEMBER_ID.test(value);
+    case 'discord':
+      return DISCORD_ID_RE.test(value);
+    case 'name': {
+      const length = [...value].length;
+      return length >= 1 && length <= BAN_NAME_MAX;
+    }
+    default:
+      return false;
+  }
+}
+
+interface IdentityDbRow {
+  id: number;
+  ban_id: number;
+  kind: BanIdentityKind;
+  value: string;
+  added_by: string;
+  created_at: Date;
+}
+
+const IDENTITY_COLUMNS = 'id, ban_id, kind, value, added_by, created_at';
+
+const toIdentity = (row: IdentityDbRow): BanIdentity => ({
+  id: row.id,
+  banId: row.ban_id,
+  kind: row.kind,
+  value: row.value,
+  addedBy: row.added_by,
+  createdAt: row.created_at,
+});
 
 const isState = (value: unknown): value is BanState =>
   value === 'active' || value === 'lifted';
@@ -464,6 +539,153 @@ export class PostgresBanRepository {
       }
     }
     return found;
+  }
+
+  /**
+   * One more thing an active ban is known by. One transaction holding the
+   * ban's row lock, so two requests cannot pass the cap together and a lift
+   * cannot land in between. Throws RangeError for a value that does not fit
+   * its kind (the caller validates what a person typed).
+   */
+  async addIdentity(
+    banId: number,
+    kind: BanIdentityKind,
+    value: string,
+    addedBy: string,
+  ): Promise<BanIdentityOutcome> {
+    if (!isIdentityValue(kind, value) || !DISCORD_ID_RE.test(addedBy)) {
+      throw new RangeError('bad ban identity');
+    }
+    if (!isSerialId(banId)) return { ok: false, reason: 'not-active' };
+    return inDashboardTransaction(
+      this.pool,
+      'ban identity transaction',
+      async (client) => {
+        const ban = await client.query<{ member_id: string }>(
+          `SELECT member_id FROM member_bans
+            WHERE id = $1 AND lifted_at IS NULL FOR UPDATE`,
+          [banId],
+        );
+        if (ban.rows.length === 0) {
+          return { ok: false, reason: 'not-active' } as const;
+        }
+        if (kind === 'meetup' && ban.rows[0].member_id === value) {
+          return { ok: false, reason: 'duplicate' } as const;
+        }
+        const held = await client.query<{ n: number; dup: boolean }>(
+          `SELECT count(*)::int AS n,
+                  coalesce(bool_or(kind = $2 AND value = $3), false) AS dup
+             FROM member_ban_identities WHERE ban_id = $1`,
+          [banId, kind, value],
+        );
+        if (held.rows[0].dup) {
+          return { ok: false, reason: 'duplicate' } as const;
+        }
+        if (held.rows[0].n >= BAN_IDENTITIES_MAX) {
+          return { ok: false, reason: 'too-many' } as const;
+        }
+        const inserted = await client.query<IdentityDbRow>(
+          `INSERT INTO member_ban_identities (ban_id, kind, value, added_by)
+           VALUES ($1, $2, $3, $4)
+           RETURNING ${IDENTITY_COLUMNS}`,
+          [banId, kind, value, addedBy],
+        );
+        return { ok: true, identity: toIdentity(inserted.rows[0]) } as const;
+      },
+      this.options,
+    );
+  }
+
+  /** True when this call removed it. */
+  async removeIdentity(identityId: number): Promise<boolean> {
+    if (!isSerialId(identityId)) return false;
+    const result = await this.pool.query(
+      'DELETE FROM member_ban_identities WHERE id = $1',
+      [identityId],
+    );
+    return result.rowCount === 1;
+  }
+
+  /** The extra identities of these bans, oldest first; a ban with none is absent. */
+  async identitiesOf(banIds: number[]): Promise<Map<number, BanIdentity[]>> {
+    const ids = [...new Set(banIds)].filter(isSerialId);
+    const byBan = new Map<number, BanIdentity[]>();
+    if (ids.length === 0) return byBan;
+    const result = await this.pool.query<IdentityDbRow>(
+      `SELECT ${IDENTITY_COLUMNS} FROM member_ban_identities
+        WHERE ban_id = ANY($1::int[]) ORDER BY ban_id, id`,
+      [ids],
+    );
+    for (const row of result.rows) {
+      const list = byBan.get(row.ban_id) ?? [];
+      list.push(toIdentity(row));
+      byBan.set(row.ban_id, list);
+    }
+    return byBan;
+  }
+
+  /**
+   * Every active ban with all it is known by, for the ban watch. Never the
+   * photo, the notes or the reason.
+   */
+  async watchList(): Promise<BanWatchEntry[]> {
+    const result = await this.pool.query<{
+      id: number;
+      member_id: string;
+      member_name: string;
+      kind: BanIdentityKind | null;
+      value: string | null;
+    }>(
+      `SELECT b.id, b.member_id, b.member_name, i.kind, i.value
+         FROM member_bans b
+         LEFT JOIN member_ban_identities i ON i.ban_id = b.id
+        WHERE b.lifted_at IS NULL
+        ORDER BY b.id, i.id`,
+    );
+    const entries = new Map<number, BanWatchEntry>();
+    for (const row of result.rows) {
+      let entry = entries.get(row.id);
+      if (entry === undefined) {
+        entry = {
+          banId: row.id,
+          meetupIds: [row.member_id],
+          discordIds: [],
+          names: row.member_name === '' ? [] : [row.member_name],
+        };
+        entries.set(row.id, entry);
+      }
+      if (row.kind === 'meetup' && row.value !== null) {
+        entry.meetupIds.push(row.value);
+      } else if (row.kind === 'discord' && row.value !== null) {
+        entry.discordIds.push(row.value);
+      } else if (row.kind === 'name' && row.value !== null) {
+        entry.names.push(row.value);
+      }
+    }
+    return [...entries.values()];
+  }
+
+  /**
+   * True the first time this ban, source and subject are seen together, and
+   * false ever after: the ban watch alerts once per sighting. A re-ban is a
+   * new row with a new id, so it claims (and alerts) again.
+   */
+  async claimHit(key: BanHitKey): Promise<boolean> {
+    if (
+      !isSerialId(key.banId) ||
+      !BAN_HIT_SOURCES.includes(key.source) ||
+      typeof key.subjectKey !== 'string' ||
+      !SUBJECT_KEY.test(key.subjectKey)
+    ) {
+      throw new RangeError('bad ban hit key');
+    }
+    const result = await this.pool.query(
+      `INSERT INTO member_ban_hits (ban_id, source, subject_key)
+       VALUES ($1, $2, $3)
+       ON CONFLICT DO NOTHING`,
+      [key.banId, key.source, key.subjectKey],
+    );
+    return result.rowCount === 1;
   }
 
   async deleteAllForTest(): Promise<void> {
