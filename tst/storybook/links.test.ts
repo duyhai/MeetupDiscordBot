@@ -348,7 +348,12 @@ describe('page previews: the real pages, rendered as the build renders them', ()
   });
 
   it('what a page script asks the site for is a preview file, with its links rewritten too', async () => {
-    expect(Object.keys(FETCHES)).toEqual(['/host/leaderboard/hosts']);
+    expect(Object.keys(FETCHES)).toEqual([
+      '/host/leaderboard/hosts',
+      '/host/leaderboard/hosts?from=20',
+      '/host/leaderboard/hosts?from=40',
+      '/host/leaderboard/hosts?from=60',
+    ]);
     const rows = await renderPage('allhosts', {}, site);
     expect(rows.trim().startsWith('<table class="stack leaderboard"')).toBe(
       true,
@@ -362,6 +367,9 @@ describe('page previews: the real pages, rendered as the build renders them', ()
     );
     expect(page).toContain(
       '"/host/leaderboard/hosts":"../allhosts/default.html"',
+    );
+    expect(page).toContain(
+      '"/host/leaderboard/hosts?from=60":"../allhosts/from-60.html"',
     );
   });
 

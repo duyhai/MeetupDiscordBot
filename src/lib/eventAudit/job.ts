@@ -13,7 +13,9 @@ import {
 } from '../reports/buildLease.js';
 import { canStartMonthBuild, isQuietHour } from '../reports/buildSchedule.js';
 import { PostgresCohostRepository } from '../repositories/postgresCohostRepository.js';
+import { PostgresDropOutRepository } from '../repositories/postgresDropOutRepository.js';
 import { PostgresEventAuditRepository } from '../repositories/postgresEventAuditRepository.js';
+import { dropOutTrackingEnabled } from './dropOuts.js';
 import { organizerReadMeetup } from './meetup.js';
 import {
   BACKOFF_KEY,
@@ -160,6 +162,10 @@ export async function defaultEventAuditDeps(
         since,
       ),
     newLeaseValue: () => crypto.randomUUID(),
+    dropOuts: {
+      enabled: dropOutTrackingEnabled,
+      store: () => PostgresDropOutRepository.instance(),
+    },
   };
 }
 

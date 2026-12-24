@@ -175,7 +175,8 @@ page, in the dev server and in the built copy):
   address (`formaction`) has it taken off and kept as a note
   (`data-preview-formaction`), which the same page then shows.
 - A page script that asks the site for more (the hall of fame's "all hosts"
-  fold) gets a made-up answer built from the same route (`FETCHES`); any
+  fold, twenty hosts at a time) gets a made-up answer built from the same
+  route (`FETCHES`, one line for each batch of the made-up board); any
   other request fails as it would offline, and the page's content security
   policy stops what that does not.
 
