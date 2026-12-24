@@ -157,6 +157,74 @@ describe('checkBanLive', () => {
   });
 });
 
+describe('checkBanLive, after a check that ran out of time', () => {
+  const hung = () => new Promise<boolean>(() => undefined);
+
+  it('later callers go straight on, without waiting or reading, for a minute', async () => {
+    vi.useFakeTimers();
+    const breaker = { until: 0 };
+    const enabled = vi.fn(hung);
+    const { deps } = fakeDeps({ enabled, breaker });
+    const first = checkBanLive(deps, 'verify', { meetupId: '1001' });
+    await vi.advanceTimersByTimeAsync(BAN_LIVE_CEILING_MS);
+    await first;
+    expect(deps.enabled).toHaveBeenCalledTimes(1);
+
+    // No timer is advanced here: these return at once.
+    await checkBanLive(deps, 'verify', { meetupId: '1001' });
+    await checkBanLive(deps, 'server-join', { discordId: DISCORD });
+    expect(deps.enabled).toHaveBeenCalledTimes(1);
+    expect(deps.watchList).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(BAN_LIVE_CACHE_MS);
+    enabled.mockResolvedValue(true);
+    await checkBanLive(deps, 'verify', { meetupId: '1001' });
+    expect(deps.enabled).toHaveBeenCalledTimes(2);
+    expect(deps.report).toHaveBeenCalledTimes(1);
+  });
+
+  it('a slow list read trips it too', async () => {
+    vi.useFakeTimers();
+    const breaker = { until: 0 };
+    const { deps } = fakeDeps({
+      watchList: vi.fn(() => new Promise<BanWatchEntry[]>(() => undefined)),
+      breaker,
+    });
+    const first = checkBanLive(deps, 'verify', { meetupId: '1001' });
+    await vi.advanceTimersByTimeAsync(BAN_LIVE_CEILING_MS);
+    await first;
+    await checkBanLive(deps, 'verify', { meetupId: '1001' });
+    expect(deps.watchList).toHaveBeenCalledTimes(1);
+  });
+
+  it('a slow post does not: the next person is still checked', async () => {
+    vi.useFakeTimers();
+    const breaker = { until: 0 };
+    const report = vi
+      .fn<BanLiveDeps['report']>()
+      .mockImplementationOnce(() => new Promise(() => undefined))
+      .mockResolvedValue(undefined);
+    const { deps } = fakeDeps({ breaker, report });
+    const first = checkBanLive(deps, 'verify', { meetupId: '1001' });
+    await vi.advanceTimersByTimeAsync(BAN_LIVE_CEILING_MS);
+    await first;
+    await checkBanLive(deps, 'verify', { meetupId: '1001' });
+    expect(deps.report).toHaveBeenCalledTimes(2);
+  });
+
+  it('a failure that is not a timeout does not trip it', async () => {
+    const breaker = { until: 0 };
+    const enabled = vi
+      .fn<BanLiveDeps['enabled']>()
+      .mockRejectedValueOnce(new Error('db down'))
+      .mockResolvedValue(true);
+    const { deps } = fakeDeps({ breaker, enabled });
+    await checkBanLive(deps, 'verify', { meetupId: '1001' });
+    await checkBanLive(deps, 'verify', { meetupId: '1001' });
+    expect(deps.report).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('rememberFor', () => {
   it('reads once within the window and again after it', async () => {
     let now = 1_000;

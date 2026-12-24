@@ -299,6 +299,9 @@ export async function selfOnboardUser(
       meetupMemberUrl: userInfo.self.memberUrl,
     },
     member.linkMethod ?? 'self_onboard',
+    // The verify check above already compared this account: one check, one
+    // alert and one wait per verify.
+    { banWatch: false },
   );
   await onboardUserCommon(
     member,

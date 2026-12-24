@@ -11,6 +11,13 @@ vi.mock('../../../src/lib/helpers/discordLogger.js', () => ({
   logAlert: vi.fn().mockResolvedValue(undefined),
 }));
 
+// The ban watch has its own tests. Here it must never reach the flag store,
+// whatever DATABASE_URL the shell has.
+vi.mock('../../../src/lib/bans/watch/live.js', () => ({
+  checkBanLive: vi.fn().mockResolvedValue(undefined),
+  productionBanLiveDeps: vi.fn(() => ({})),
+}));
+
 const cacheRemove = vi.fn().mockResolvedValue(undefined);
 vi.mock('../../../src/util/cache.js', () => ({
   ApplicationCache: vi.fn(async () => ({

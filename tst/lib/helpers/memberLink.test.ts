@@ -154,6 +154,41 @@ describe('recordMeetupLink', () => {
     expect(vi.mocked(discordLogger.logAlert)).not.toHaveBeenCalled();
   });
 
+  it('reports only after the link is saved', async () => {
+    const banned = { ...info, meetupId: '1001' };
+    let savedWhenReported: boolean | undefined;
+    banLive.report.mockImplementation(async () => {
+      savedWhenReported =
+        (await repo.findByDiscordId('discord-1'))?.meetupId === '1001';
+    });
+
+    await recordMeetupLink(memberOf(), banned, 'web_link');
+
+    expect(savedWhenReported).toBe(true);
+  });
+
+  it('a link that fails to save is not reported as a link', async () => {
+    const banned = { ...info, meetupId: '1001' };
+    vi.spyOn(repo, 'upsert').mockRejectedValue(new Error('db down'));
+
+    await expect(
+      recordMeetupLink(memberOf(), banned, 'web_link'),
+    ).resolves.toBe(false);
+
+    expect(banLive.report).not.toHaveBeenCalled();
+  });
+
+  it('a caller that already checked (a verify) asks for no second check', async () => {
+    const banned = { ...info, meetupId: '1001' };
+
+    await expect(
+      recordMeetupLink(memberOf(), banned, 'self_onboard', { banWatch: false }),
+    ).resolves.toBe(true);
+
+    expect(banLive.enabled).not.toHaveBeenCalled();
+    expect(banLive.report).not.toHaveBeenCalled();
+  });
+
   it('a blocked duplicate link is not also checked against the ban list', async () => {
     await recordMeetupLink(memberOf('discord-1'), info, 'self_onboard');
     banLive.report.mockClear();

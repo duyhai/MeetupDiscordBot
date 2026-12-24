@@ -169,6 +169,19 @@ describe('ban watch at a server join', () => {
     expect(banLive.report).not.toHaveBeenCalled();
   });
 
+  it('does not check someone the add found already in (204)', async () => {
+    const { client, fetch } = fakeClient({
+      fetchError: unknownMember(),
+      added: null,
+    });
+    fetch.mockResolvedValue({ pending: false });
+    expect((await ensureServerMember(() => client, USER, 'oauth')).joined).toBe(
+      false,
+    );
+    expect(banLive.enabled).not.toHaveBeenCalled();
+    expect(banLive.report).not.toHaveBeenCalled();
+  });
+
   it('with the ban-watch flag off the join reads no ban', async () => {
     banLive.enabled.mockResolvedValue(false);
     const { client } = fakeClient({

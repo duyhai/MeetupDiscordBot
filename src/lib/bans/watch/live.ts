@@ -24,17 +24,26 @@ export interface BanLiveDeps {
   enabled: () => Promise<boolean>;
   watchList: () => Promise<BanWatchEntry[]>;
   report: (hits: readonly BanHit[]) => Promise<unknown>;
+  /**
+   * Shared by every check that uses these deps. After a check runs out of
+   * time before it has the flag and the list, checks are skipped until
+   * `until` (epoch ms), so a hung read holds up one caller, not each one.
+   */
+  breaker?: { until: number };
 }
 
 async function check(
   deps: BanLiveDeps,
   source: BanLiveSource,
   subject: BanSubject,
+  progress: { read: boolean },
 ): Promise<'done'> {
   if (!(await deps.enabled())) {
+    progress.read = true;
     return 'done';
   }
   const list = await deps.watchList();
+  progress.read = true;
   if (list.length === 0) {
     return 'done';
   }
@@ -54,26 +63,38 @@ async function check(
  * Compares someone verifying, linking an account or joining the server
  * through the site against the ban list, and alerts leadership on a match.
  * It only reports: it never throws and never changes what its caller does
- * next. Waits at most BAN_LIVE_CEILING_MS. With the flag Off it stops at
- * the flag: no ban is read and nothing is posted.
+ * next. Waits at most BAN_LIVE_CEILING_MS; a post still under way then is
+ * left to finish on its own. When the flag or the list could not be read in
+ * that time, the checks of the next BAN_LIVE_CACHE_MS return at once. With
+ * the flag Off it stops at the flag: no ban is read and nothing is posted.
  */
 export async function checkBanLive(
   deps: BanLiveDeps,
   source: BanLiveSource,
   subject: BanSubject,
 ): Promise<void> {
+  if (deps.breaker !== undefined && Date.now() < deps.breaker.until) {
+    return;
+  }
   let timer: NodeJS.Timeout | undefined;
   try {
     // Subscribed by the race, so a check that fails after the ceiling is
     // still handled (never an unhandled rejection).
-    const run = check(deps, source, subject);
+    const progress = { read: false };
+    const run = check(deps, source, subject, progress);
     const ceiling = new Promise<'ceiling'>((resolve) => {
       timer = setTimeout(() => resolve('ceiling'), BAN_LIVE_CEILING_MS);
       timer.unref();
     });
     if ((await Promise.race([run, ceiling])) === 'ceiling') {
       run.catch(() => undefined);
-      logger.warn(`Ban watch: the ${source} check stopped at its ceiling`);
+      if (!progress.read && deps.breaker !== undefined) {
+        deps.breaker.until = Date.now() + BAN_LIVE_CACHE_MS;
+      }
+      logger.warn(
+        `Ban watch: the ${source} check stopped at its ceiling` +
+          (progress.read ? '' : '; checks are skipped for a minute'),
+      );
     }
   } catch (error: unknown) {
     logger.warn(
@@ -116,15 +137,20 @@ const cachedWatchList = rememberFor(BAN_LIVE_CACHE_MS, async () =>
   (await PostgresBanRepository.instance()).watchList(),
 );
 
+const breaker = { until: 0 };
+
 /**
  * Production wiring. The flag state and the ban list are each read at most
  * once a minute per process, so with the flag Off a verify, link or join
- * costs one small flag read a minute at most, and nothing else.
+ * costs one small flag read a minute at most, and nothing else. One breaker
+ * for the process: a database that does not answer costs one caller the
+ * ceiling, then nobody for a minute.
  */
 export function productionBanLiveDeps(client: Client): BanLiveDeps {
   return {
     enabled: cachedEnabled,
     watchList: cachedWatchList,
     report: (hits) => reportBanHits(productionBanAlertDeps(client), hits),
+    breaker,
   };
 }

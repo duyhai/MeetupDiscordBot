@@ -61,12 +61,15 @@ export interface MeetupLinkInfo {
  *   already linked to a different Discord user.
  * - Alerts (but allows) when this Discord user switches Meetup accounts.
  * - Repository failures never block onboarding: they alert instead.
+ * - Ban watch: a saved link is compared with the ban list, unless the caller
+ *   already did that itself (`banWatch: false`, as a verify does).
  * Returns whether the link was saved.
  */
 export async function recordMeetupLink(
   member: Pick<VerifyContext, 'client' | 'userId' | 'username'>,
   info: MeetupLinkInfo,
   method: 'self_onboard' | 'sync_v2' | 'web_link',
+  { banWatch = true }: { banWatch?: boolean } = {},
 ): Promise<boolean> {
   const { client } = member;
   const user = {
@@ -105,15 +108,6 @@ export async function recordMeetupLink(
       });
     }
 
-    // Ban watch: alerts leadership when this account or name is on the ban
-    // list. It only reports; the link goes ahead whatever it finds, and it
-    // never throws.
-    await checkBanLive(productionBanLiveDeps(client), 'link', {
-      meetupId: info.meetupId,
-      discordId: user.id,
-      name: info.meetupName,
-    });
-
     await repo.upsert({
       discordUserId: user.id,
       meetupId: info.meetupId,
@@ -122,6 +116,17 @@ export async function recordMeetupLink(
       onboardMethod: method,
       onboardedBy: null,
     });
+
+    // Ban watch, once the link is saved (a link that fails is not reported
+    // as one): alerts leadership when this account or name is on the ban
+    // list. It only reports, and it never throws.
+    if (banWatch) {
+      await checkBanLive(productionBanLiveDeps(client), 'link', {
+        meetupId: info.meetupId,
+        discordId: user.id,
+        name: info.meetupName,
+      });
+    }
 
     // The host dashboard posts its own line for a website link.
     if (method !== 'web_link') {

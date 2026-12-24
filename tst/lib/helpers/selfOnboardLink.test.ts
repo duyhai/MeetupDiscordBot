@@ -119,6 +119,8 @@ describe('self link', () => {
         meetupMemberUrl: 'https://www.meetup.com/members/300/',
       },
       'self_onboard',
+      // The verify check already ran: one check, one alert, one ceiling.
+      { banWatch: false },
     );
     expect(guildMember.setNickname).toHaveBeenCalledWith('Jane D.');
     expect(rolesFetch.mock.calls).toEqual([
