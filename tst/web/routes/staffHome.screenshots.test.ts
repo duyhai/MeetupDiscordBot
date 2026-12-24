@@ -223,7 +223,7 @@ function pages(state: 'busy' | 'quiet' | 'failed'): DashboardPageDeps {
     const side = /<nav class="side"[\s\S]*?<\/nav>/.exec(home)?.[0] ?? '';
     const urls = [...side.matchAll(/href="([^"]*)"/g)]
       .map((m) => m[1])
-      .filter((u) => u !== '/dashboard' && !u.includes('storybook'));
+      .filter((u) => u.startsWith('/dashboard/'));
     for (const url of [
       ...urls,
       '/dashboard/no-shows/2026-12',
