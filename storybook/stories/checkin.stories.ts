@@ -35,6 +35,8 @@ export const LastPersonMarked: Story = { args: { case: 'lastMarked' } };
 export const NoteAddedThreeTimes: Story = { args: { case: 'notedFull' } };
 /** A 43-letter name with no space, just marked: the name wraps and Undo stays in reach. */
 export const LongName: Story = { args: { case: 'longName' } };
+/** The same long name still to mark after the event: it wraps in the Finish card. */
+export const LongNameLeft: Story = { args: { case: 'longNameLeft' } };
 /** The photo store cannot be read. */
 export const PhotosUnavailable: Story = { args: { case: 'photosDown' } };
 /** Notes that did not reach leadership. */
@@ -47,6 +49,10 @@ export const HostRowForCohost: Story = { args: { case: 'hostRowForCohost' } };
 export const OwnRowUnmarked: Story = { args: { case: 'ownRowUnmarked' } };
 /** Closed, with someone who was marked and then left the list. */
 export const ClosedWithSomeoneWhoLeft: Story = { args: { case: 'closedLeft' } };
+/** Finished, with a mark that still waits on this phone. */
+export const FinishedWithAMarkWaiting: Story = {
+  args: { case: 'finishedWaiting' },
+};
 /** Finished. */
 export const Finished: Story = { args: { case: 'finished' } };
 /** A day before: check-in is not open yet. */

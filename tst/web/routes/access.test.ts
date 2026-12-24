@@ -20,11 +20,23 @@ import {
 import {
   PAGE_NOW,
   emptyNewHostsDeps,
+  fakeNewMembers,
   fakeOrganizerDeps,
   fakePageDeps,
 } from './pageFakes.js';
 
 afterEach(closeServers);
+
+const SAMPLE_PARAMS: Record<string, string> = {
+  period: '2026-09',
+  memberId: '123456',
+  id: '1',
+  side: 'old',
+  rowId: '1',
+  action: 'approve',
+  eventId: '311000001',
+  key: 'hosting-path',
+};
 
 /**
  * The router production builds: the same protectedRoutes hook, fake data.
@@ -45,6 +57,20 @@ function buildRouter(clock: () => number = () => PAGE_NOW.getTime()) {
           isLeadership: vi.fn().mockResolvedValue(true),
           // The New hosts page is a 404 without these (the feature is off).
           ...emptyNewHostsDeps(() => new Date(clock())),
+          // So are the New members page and its pictures.
+          banWatchOn: async () => true,
+          newMembers: fakeNewMembers({
+            sightings: [
+              {
+                memberId: SAMPLE_PARAMS.memberId,
+                name: 'Sample Ann',
+                firstSeenOn: PAGE_NOW.toISOString().slice(0, 10),
+              },
+            ],
+            photos: {
+              [SAMPLE_PARAMS.memberId]: Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+            },
+          }),
         }),
       }),
   });
@@ -76,17 +102,6 @@ function protectedUseLayers(router: express.Router): string[] {
 }
 const GETS = ROUTES.filter((r) => r.method === 'get');
 const UNSAFE = ROUTES.filter((r) => r.method !== 'get' && r.method !== 'head');
-
-const SAMPLE_PARAMS: Record<string, string> = {
-  period: '2026-09',
-  memberId: '123456',
-  id: '1',
-  side: 'old',
-  rowId: '1',
-  action: 'approve',
-  eventId: '311000001',
-  key: 'hosting-path',
-};
 
 /** Statuses other than 200 that a signed-in, allowed GET is expected to answer. */
 const EXPECTED_ALLOWED: Record<string, number> = {

@@ -18,6 +18,7 @@ import {
   PICTURE_MAX_BYTES,
   PictureHashResult,
 } from './pictureHash.js';
+import { BanPhotoVersion } from './types.js';
 
 const logger = new Logger({ name: 'reusedPicture' });
 
@@ -57,6 +58,7 @@ export interface ReusedPictureDeps {
       | 'banPhoto'
       | 'putBanHash'
       | 'banHashes'
+      | 'photoStands'
       | 'memberHashes'
       | 'putMemberHash'
       | 'deleteMemberHashes'
@@ -69,8 +71,10 @@ export interface ReusedPictureDeps {
   /** The body, 'too-large' over PICTURE_MAX_BYTES, null when it failed. */
   fetchBytes: (url: string) => Promise<Buffer | 'too-large' | null>;
   hash: (bytes: Buffer) => Promise<PictureHashResult>;
+  /** `stands` is asked right before each alert is sent. */
   report: (
     hits: readonly BanHit[],
+    stands: (hit: BanHit) => Promise<boolean>,
     signal?: AbortSignal,
   ) => Promise<Pick<BanReportCounts, 'posted'>>;
   now: () => number;
@@ -261,7 +265,27 @@ export async function runReusedPictureDaily(
   outdated.forEach((id) => stored.delete(id));
 
   const waiting = [...pictures.keys()].filter((id) => !stored.has(id));
-  let last: string | undefined;
+  /**
+   * Marked as looked at first, so a picture that takes the whole process down
+   * is not tried again until it changes. The mark goes when it was too slow
+   * or could not be tried at all.
+   */
+  const hashOnce = async (
+    memberId: string,
+    photoId: string,
+    body: Buffer,
+  ): Promise<PictureHashResult> => {
+    await repo.putMemberHash(memberId, photoId, null);
+    let made: PictureHashResult | undefined;
+    try {
+      made = await deps.hash(body);
+      return made;
+    } finally {
+      if (made === undefined || (made.ok === false && made.reason === 'slow')) {
+        await repo.deleteMemberHashes([memberId]);
+      }
+    }
+  };
   for (const memberId of pictureWindow(waiting, await repo.cursor())) {
     if (outOfTime()) {
       break;
@@ -275,17 +299,18 @@ export async function runReusedPictureDaily(
       return result;
     }
     const picture = pictures.get(memberId);
-    last = memberId;
     result.checked += 1;
+    // Before anything is done with it: a run that ends here goes on after it.
+    await repo.setCursor(memberId);
     const body = await download(deps, picture.urls);
     const made: PictureHashResult | undefined =
       body === null
         ? undefined
         : body === 'too-large'
           ? { ok: false, reason: 'unreadable' }
-          : await deps.hash(body);
+          : await hashOnce(memberId, picture.photoId, body);
     if (made === undefined || (made.ok === false && made.reason === 'slow')) {
-      // Stored nowhere: the cursor moves on, and it has its turn again.
+      // Stored nowhere: it has its turn again.
       result.failed += 1;
     } else {
       const hash = made.ok ? made.hash : null;
@@ -297,9 +322,6 @@ export async function runReusedPictureDaily(
     }
   }
   /* eslint-enable no-await-in-loop */
-  if (last !== undefined) {
-    await repo.setCursor(last);
-  }
   result.waiting = [...pictures.keys()].filter((id) => !stored.has(id)).length;
   if (signal?.aborted) {
     return result;
@@ -308,7 +330,9 @@ export async function runReusedPictureDaily(
   // Read again: a ban may have been lifted, or its photo or its known
   // accounts changed, while the pictures were downloaded.
   const hits: BanHit[] = [];
+  const compared = new Map<number, BanPhotoVersion>();
   for (const ban of await repo.banHashes()) {
+    compared.set(ban.banId, { banId: ban.banId, version: ban.version });
     // The banned account itself is the ban watch's to report, by id.
     const known = new Set(ban.meetupIds);
     const same = [...stored]
@@ -331,7 +355,10 @@ export async function runReusedPictureDaily(
     }
   }
   if (hits.length > 0) {
-    result.posted = (await deps.report(hits, signal)).posted;
+    // And once more before each alert: sending the ones before takes time.
+    const stands = (hit: BanHit) =>
+      repo.photoStands(compared.get(hit.match.banId), hit.subject.meetupId);
+    result.posted = (await deps.report(hits, stands, signal)).posted;
   }
   return result;
 }
@@ -409,9 +436,13 @@ export function defaultReusedPictureDeps(client: Client): ReusedPictureDeps {
       );
     },
     hash: hashPicture,
-    report: (hits, signal) =>
+    report: (hits, stands, signal) =>
       reportBanHits(
-        { ...productionBanAlertDeps(client), enabled: reusedPictureEnabled },
+        {
+          ...productionBanAlertDeps(client),
+          enabled: reusedPictureEnabled,
+          stands,
+        },
         hits,
         undefined,
         signal,

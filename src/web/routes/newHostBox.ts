@@ -16,6 +16,7 @@ import {
 } from '../../lib/repositories/postgresFeedbackRepository.js';
 import { tz } from '../../util/timezone.js';
 import { comfortBadge } from '../comfort.js';
+import { HOST_BASE } from '../host/hostSession.js';
 import { SafeHtml, html, localUrl, memberText } from '../html.js';
 import { memberLink } from '../links.js';
 import { pacificDate } from '../pageKit.js';
@@ -40,7 +41,31 @@ export const isOwnRequest = (
   r.discordUserId === viewer.discordUserId ||
   (viewer.meetupId !== undefined && r.meetupMemberId === viewer.meetupId);
 
+/**
+ * Whether a request may be the viewer's own without us knowing: they have
+ * no linked Meetup account, and no Discord account was saved on it. What
+ * was said about its host is then neither read nor shown.
+ */
+export const mayBeOwnRequest = (
+  r: Pick<EventRequest, 'discordUserId'>,
+  viewer: { meetupId: string | undefined },
+): boolean => viewer.meetupId === undefined && r.discordUserId === null;
+
+/** In place of the answers on such a request, whether or not there are any. */
+export const LINK_TO_READ = html`<p class="note">
+  <a href="${localUrl(HOST_BASE)}">Link your Meetup account</a> to see what
+  co-hosts said here.
+</p>`;
+
 export const NEW_HOST_BADGE = html`<span class="badge info">New host</span>`;
+
+/**
+ * How a leader with no linked Meetup account links one. Without it they
+ * cannot be told apart from the person an answer is about.
+ */
+export const HOW_TO_LINK = html`Sign in to the
+  <a href="${localUrl(HOST_BASE)}">Host dashboard</a> with Meetup and link your
+  Discord account there.`;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
