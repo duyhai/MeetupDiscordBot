@@ -14,7 +14,6 @@ import {
   NO_STORY,
   STAFF_PAGES,
   StaffPage,
-  staffPage,
   staffRouter,
   withStandIns,
 } from '../../storybook/staffRoutes.js';
