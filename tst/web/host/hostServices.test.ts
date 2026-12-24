@@ -11,6 +11,7 @@ import {
   productionFeedbackTickDeps,
   productionHostChanges,
   recreateCancelEnabled,
+  cohostFinderChannelId,
   requestsChannelId,
 } from '../../../src/web/host/hostServices.js';
 import { GqlMeetupClient } from '../../../src/lib/client/meetup/gqlClient.js';
@@ -113,6 +114,31 @@ describe('requestsChannelId', () => {
       requestsChannelId({ EVENT_REQUESTS_CHANNEL_ID: 'general' }, warn),
     ).toBeUndefined();
     expect(warn.mock.calls.at(-1)?.[0]).toContain('not a Discord channel id');
+  });
+});
+
+describe('cohostFinderChannelId', () => {
+  it('is unset without the variable, with one warning that names it', () => {
+    const warn = vi.fn();
+    expect(cohostFinderChannelId({}, warn)).toBeUndefined();
+    expect(warn.mock.calls).toEqual([
+      [
+        'COHOST_FINDER_CHANNEL_ID is not set; the daily co-host post is not sent',
+      ],
+    ]);
+  });
+
+  it('returns a well-formed id, and refuses anything else without repeating it', () => {
+    const warn = vi.fn();
+    expect(
+      cohostFinderChannelId({ COHOST_FINDER_CHANNEL_ID: ` ${CHANNEL} ` }, warn),
+    ).toBe(CHANNEL);
+    expect(warn).not.toHaveBeenCalled();
+    expect(
+      cohostFinderChannelId({ COHOST_FINDER_CHANNEL_ID: 'finder' }, warn),
+    ).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).not.toContain('finder');
   });
 });
 
