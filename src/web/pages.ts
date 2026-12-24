@@ -320,7 +320,11 @@ nav.site .nav-sub a{font-size:var(--t-sm)}}
    opens its section's pages as a sheet over the bar. A <details>, so it opens with no script; the dimmed page behind
    the sheet is part of the button, so a tap on it closes the sheet. Nothing below applies from 800px up. */
 nav.site.sections{display:none}
-@media screen and (max-width:799.98px){body.has-bar>nav.site.sections{display:flex}
+@media screen and (max-width:799.98px){body.has-bar>nav.site.sections{display:flex;border-bottom:0}
+/* Forms here have tall boxes, and a browser scrolls only to the line you type on: leave room for the rest. */
+html:has(body.has-bar>nav.site.sections){scroll-padding-bottom:calc(124px + env(safe-area-inset-bottom,0px))}
+/* With larger text the labels grow until they would touch. At the usual size the first value is the smaller one. */
+body.has-bar>nav.site.sections .tabs>a,body.has-bar>nav.site.sections summary{font-size:min(.6875rem,4.2vw)}
 body.has-bar>nav.site:not(.sections){padding-bottom:0}
 body.has-bar>nav.site:not(.sections)::after,body.has-bar>nav.site.sections::after,
 body.has-bar>nav.site.sections summary::after{content:none}
@@ -348,6 +352,8 @@ font-size:var(--t-base);white-space:normal}
 body.has-bar>nav.site.sections .sheet a+a{border-top:1px solid var(--line)}
 body.has-bar>nav.site.sections .sheet a[aria-current="page"]{color:var(--accent);font-weight:700}
 body.has-bar>nav.site.sections .sheet a:hover{background:var(--raised)}}
+@media (max-width:359.98px){body.has-bar>nav.site.sections .tabs>a,body.has-bar>nav.site.sections summary{
+font-size:min(.5625rem,4.2vw)}}
 main{display:block;max-width:var(--width);margin:0 auto;padding:var(--s5) var(--s4) var(--s6)}
 main:focus{outline:none}
 .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:var(--s4);
