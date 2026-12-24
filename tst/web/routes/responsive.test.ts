@@ -242,8 +242,8 @@ describe('tables on narrow screens', () => {
           expect(t.attrs).not.toContain('stack');
           continue;
         }
-        // The Banned and Suspensions tables add their own class for column widths.
-        expect(t.attrs).toMatch(/^ class="stack( bans| records)?"$/);
+        // The Banned, Suspensions and Identity changes tables add their own class.
+        expect(t.attrs).toMatch(/^ class="stack( bans| records| changes)?"$/);
         expect(t.markup).toMatch(/<td/);
         expect(labelProblems(t.markup)).toEqual([]);
       }

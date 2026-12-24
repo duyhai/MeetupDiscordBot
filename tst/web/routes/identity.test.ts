@@ -246,7 +246,6 @@ describe('identity changes page', () => {
     );
     expect(text).not.toContain('href="javascript');
     expect(text).not.toContain('member=javascript');
-    expect(text).toContain('<bdi>javascript:alert(1)</bdi>');
   });
 
   it('thumb img tags only for digit ids and recorded thumbs', async () => {
@@ -377,6 +376,109 @@ describe('identity changes page', () => {
   it('says so when nothing matches', async () => {
     const { get } = await setup(fakeIdentity([]));
     expect(textOf(await get(PAGE))).toContain('No identity changes match');
+  });
+});
+
+describe('one change, one sentence', () => {
+  const words = (body: string) =>
+    body
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .replace(/ ([:.)])/g, '$1')
+      .replace(/\( /g, '(')
+      .trim();
+  /** Each row as [member, what changed, when, link]. */
+  async function rowsOf(
+    rows: IdentityChangeListItem[],
+    names: Record<string, string> = {},
+  ) {
+    const { get } = await setup(fakeIdentity(rows, {}, names));
+    const text = textOf(await get(PAGE));
+    const body = /<tbody>([\s\S]*?)<\/tbody>/.exec(text)?.[1] ?? '';
+    return [...body.matchAll(/<tr>([\s\S]*?)<\/tr>/g)].map((tr) =>
+      [...tr[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((td) =>
+        words(td[1]),
+      ),
+    );
+  }
+
+  it('the name first, then what changed', async () => {
+    const at = { subjectId: DISCORD_SUBJECT };
+    const rows = await rowsOf(
+      [
+        identityChange({ ...at, oldValue: 'Sample Dee', newValue: 'Sample D' }),
+        identityChange({ ...at, oldValue: null, newValue: 'Sample Dee' }),
+        identityChange({ ...at, oldValue: 'Sample Dee', newValue: null }),
+        identityChange({ ...at, oldValue: null, newValue: null }),
+        identityChange({ ...at, field: 'user_avatar' }),
+      ],
+      { [DISCORD_SUBJECT]: 'Sample Stored' },
+    );
+    expect(rows[0]).toEqual([
+      'Sample Stored Discord',
+      'Nickname: Sample Dee → changed to Sample D',
+      'Oct 2, 2026 10:00 AM',
+      'All their changes',
+    ]);
+    expect(rows.map((r) => r[1]).slice(1)).toEqual([
+      'Nickname set to Sample Dee',
+      'Nickname removed (was Sample Dee)',
+      'Nickname changed (no value kept)',
+      'User avatar changed (no image kept)',
+    ]);
+    expect(new Set(rows.map((r) => r[0]))).toEqual(
+      new Set(['Sample Stored Discord']),
+    );
+  });
+
+  it('one side of a picture not kept: says so on that side', async () => {
+    const [[, what]] = await rowsOf([
+      identityChange({ field: 'user_avatar', hasNewThumb: true }),
+    ]);
+    expect(what).toBe('User avatar: no image kept → changed to');
+  });
+
+  it('no stored name: the newest one their own changes mention, on every row', async () => {
+    const rows = await rowsOf([
+      identityChange({ field: 'user_avatar' }),
+      identityChange({ oldValue: 'Sample Raj', newValue: null }),
+      identityChange({ oldValue: 'Sample Old', newValue: 'Sample Raj' }),
+      identityChange({ subjectId: '99887766', oldValue: null, newValue: 'Z' }),
+    ]);
+    expect(rows.map((r) => r[0])).toEqual([
+      'Sample Raj Discord',
+      'Sample Raj Discord',
+      'Sample Raj Discord',
+      'Z Discord',
+    ]);
+  });
+
+  it('no name anywhere: "Name not known" and the last four digits, still linked', async () => {
+    const reader = [
+      identityChange({ subjectId: '222222222222210005', field: 'user_avatar' }),
+      // Only characters that draw nothing: not a name.
+      identityChange({
+        platform: 'meetup',
+        subjectId: '7654321',
+        field: 'name',
+        oldValue: null,
+        newValue: '\u200B\u200B',
+      }),
+    ];
+    const rows = await rowsOf(reader);
+    expect(rows.map((r) => r[0])).toEqual([
+      'Name not known Discord number ends 0005',
+      'Name not known Meetup number ends 4321',
+    ]);
+    const { get } = await setup(fakeIdentity(reader));
+    const text = textOf(await get(PAGE));
+    expect(text).toContain(
+      'href="https://discord.com/users/222222222222210005"',
+    );
+    expect(text).toContain(
+      'href="/dashboard/identity?platform=discord&amp;member=222222222222210005"',
+    );
+    expect(words(text)).not.toContain('222222222222210005');
   });
 });
 

@@ -1241,6 +1241,18 @@ padding:10px 0;border-bottom:1px solid var(--line)}
 .ft-what{grid-column:1 / -1}}
 /* Without JavaScript the form opens in place: the whole row's width, not the button's column. */
 .ft-list>li:has(>details.ui-modal[open])>details.ui-modal{grid-column:1 / -1}
+/* Identity changes: the member first, the change as one sentence. On a phone each row is four short lines, no labels. */
+.idc-name{font-weight:700}
+.idc-sub{display:block;color:var(--muted);font-size:var(--t-sm)}
+.idc-pics{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);margin-top:var(--s1)}
+@media (max-width:639.98px){table.stack.changes tr{display:grid;grid-template-columns:minmax(0,1fr) auto;
+gap:2px var(--s3);margin:0;padding:var(--s3) 0;background:none;border:0;border-bottom:1px solid var(--line);
+border-radius:0}
+table.stack.changes td{display:block;padding:0}
+table.stack.changes td::before{content:none}
+table.stack.changes td:nth-child(-n+2){grid-column:1 / -1}
+table.stack.changes td:nth-child(n+3){color:var(--muted);font-size:var(--t-sm)}
+.idc-sub{display:inline;margin-left:var(--s1)}}
 /* Event fees: the set-fee page, the text to paste, and Home's fee line. */
 .crumb{font-size:var(--t-sm);color:var(--muted);margin:0 0 var(--s2)}
 .crumb a{color:var(--muted)}
