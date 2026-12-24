@@ -611,6 +611,53 @@ export const getEventForAudit = gql`
 `;
 
 /**
+ * One page of everyone who holds or waits for a spot at an event, for
+ * drop-out tracking (src/lib/eventAudit/dropOuts.ts): status and member id
+ * only. The attendance statuses are in the filter so that a host marking
+ * attendance does not look like people leaving. The event's own status and
+ * start come in the same answer. Validated token-free on gql-ext 2026-12-23.
+ */
+export const getEventRsvpsForDropOuts = gql`
+  query ($eventId: ID!, $first: Int!, $after: String) {
+    event(id: $eventId) {
+      id
+      status
+      dateTime
+      rsvps(
+        first: $first
+        after: $after
+        filter: {
+          rsvpStatus: [
+            YES
+            WAITLIST
+            YES_PENDING_PAYMENT
+            ATTENDED
+            NO_SHOW
+            EXCUSED_ABSENCE
+          ]
+        }
+      ) {
+        pageInfo {
+          hasNextPage
+          hasPreviousPage
+          startCursor
+          endCursor
+        }
+        totalCount
+        edges {
+          node {
+            status
+            member {
+              id
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
+/**
  * The group snapshot's listing (src/lib/snapshot): the filter exactly as
  * given, never cached. Member ids only, except each host's name, which
  * every public event page shows: kept apart in meetup_host_names for the

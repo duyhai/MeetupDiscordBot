@@ -19,6 +19,11 @@ import { startDailyPost } from './lib/hostingPath/dailyPost.js';
 import { startAnnounceScheduler } from './lib/hosts/announceTick.js';
 import { PostgresEventFeeRepository } from './lib/repositories/postgresEventFeeRepository.js';
 import { startFeedbackScheduler } from './lib/hostingPath/feedbackTick.js';
+import { startPathScheduler } from './lib/hostingPath/pathTick.js';
+import {
+  REMINDER_SCHEDULE,
+  runReminderTick,
+} from './lib/hostingPath/reminderTick.js';
 import { startReportBuildScheduler } from './lib/reports/buildJob.js';
 import {
   productionBackfillDeps,
@@ -31,7 +36,10 @@ import {
 } from './web/host/hostServices.js';
 import { productionDailyPostDeps } from './web/host/dailyPostDeps.js';
 import { setDashboardClient } from './web/dashboardDeps.js';
-import { setHostClient } from './web/host/hostDeps.js';
+import {
+  productionReminderTickDeps,
+  setHostClient,
+} from './web/host/hostDeps.js';
 
 const logger = new Logger({ name: 'MeetupBot' });
 
@@ -98,6 +106,10 @@ client.once('clientReady', async () => {
   setOAuthAlertClient(client);
   setDashboardClient(client);
   setHostClient(client);
+  // After setHostClient: its messages go out on that client.
+  startPathScheduler(client, REMINDER_SCHEDULE, () =>
+    runReminderTick(productionReminderTickDeps()),
+  );
 
   logger.info('Bot started');
 });
