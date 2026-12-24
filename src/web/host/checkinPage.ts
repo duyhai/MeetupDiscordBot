@@ -96,7 +96,7 @@ const BUTTON: Record<
 };
 
 /** What the confirmation says after a mark. */
-const MARKED_AS: Record<CheckinAnswer, string> = {
+export const MARKED_AS: Record<CheckinAnswer, string> = {
   matched: 'is marked here.',
   'not-sure': 'is marked here.',
   here: 'is marked here.',
@@ -185,6 +185,10 @@ const hidden = (d: Draw, memberId: string) =>
       value="${memberId}"
     />`;
 
+/** The answer the page is showing: sent with a mark, so none is replaced unseen. */
+const seen = (p: CheckinPerson) =>
+  html`<input type="hidden" name="seen" value="${p.mark?.answer ?? ''}" />`;
+
 /** Here and No-show (or only Here, for the viewer's own row). */
 function hereNoShow(
   d: Draw,
@@ -200,7 +204,7 @@ function hereNoShow(
     data-ci-mark
     data-ci-member="${p.memberId}"
   >
-    ${hidden(d, p.memberId)}${answers.map((a) => answerButton(p, a))}
+    ${hidden(d, p.memberId)}${seen(p)}${answers.map((a) => answerButton(p, a))}
   </form>`;
 }
 
@@ -255,7 +259,7 @@ function confirmation(d: Draw, p: CheckinPerson): SafeHtml | '' {
             action="${checkinAction(d.view.eventId, 'mark')}"
             data-ci-mark
           >
-            ${hidden(d, p.memberId)}<input
+            ${hidden(d, p.memberId)}${seen(p)}<input
               type="hidden"
               name="answer"
               value=""
@@ -403,7 +407,7 @@ function photoCard(d: Draw, p: CheckinPerson): SafeHtml {
       data-ci-mark
       data-ci-member="${p.memberId}"
     >
-      ${hidden(d, p.memberId)}${answerButton(p, 'matched')}${answerButton(
+      ${hidden(d, p.memberId)}${seen(p)}${answerButton(p, 'matched')}${answerButton(
         p,
         'not-sure',
         'ghost',
@@ -575,37 +579,48 @@ const sumBadges = (view: CheckinView) =>
     }
   </p>`;
 
+/**
+ * Ready but hidden, on a finished page too: the page script says here what
+ * was not saved, and "Sign in again".
+ */
+const offlineBox = staticHtml`<div class="note ci-note-box" role="alert" data-ci-offline hidden>
+      <p><strong data-ci-offline-title></strong></p>
+      <p data-ci-offline-text></p>
+      <button type="button" class="ghost" data-ci-retry>Try again</button>
+    </div>`;
+
 /** Under the title: the count and the bar, or what Finish recorded. */
 function top(d: Draw): SafeHtml {
   const { view, ctx } = d;
   const left = leftToMark(view, ctx.viewerId);
   if (view.finished) {
     return html`<div class="note ci-note-box" role="status">
-      <p><strong>Check-in finished. Thank you.</strong></p>
-      ${sumBadges(view)}
-      <p class="ci-small">
-        This is saved on this site. You can change a mark until
-        ${dayTime(view.closesAt)}.
-      </p>
-      ${
-        left.length > 0
-          ? html`<p class="ci-small">
-                ${people(left.length)} ${left.length === 1 ? 'is' : 'are'} on
-                the list and not marked:
-              </p>
-              ${unmarkedList(d)}`
-          : ''
-      }
-      ${
-        ctx.edit || left.length > 0
-          ? ''
-          : html`<a
-              class="button ghost"
-              href="${checkinPageUrl(view.eventId, { edit: '1' })}"
-              >Change a mark</a
-            >`
-      }
-    </div>`;
+        <p><strong>Check-in finished. Thank you.</strong></p>
+        ${sumBadges(view)}
+        <p class="ci-small">
+          This is saved on this site. You can change a mark until
+          ${dayTime(view.closesAt)}.
+        </p>
+        ${
+          left.length > 0
+            ? html`<p class="ci-small">
+                  ${people(left.length)} ${left.length === 1 ? 'is' : 'are'} on
+                  the list and not marked:
+                </p>
+                ${unmarkedList(d)}`
+            : ''
+        }
+        ${
+          ctx.edit || left.length > 0
+            ? ''
+            : html`<a
+                class="button ghost"
+                href="${checkinPageUrl(view.eventId, { edit: '1' })}"
+                >Change a mark</a
+              >`
+        }
+      </div>
+      ${offlineBox}`;
   }
   return html`<p class="ci-status" role="status">
       <span><b>${view.marked} of ${view.total}</b> marked</span>
@@ -618,11 +633,7 @@ function top(d: Draw): SafeHtml {
       value="${view.marked}"
       aria-hidden="true"
     ></progress>
-    <div class="note ci-note-box" role="alert" data-ci-offline hidden>
-      <p><strong data-ci-offline-title></strong></p>
-      <p data-ci-offline-text></p>
-      <button type="button" class="ghost" data-ci-retry>Try again</button>
-    </div>`;
+    ${offlineBox}`;
 }
 
 /** One line when the photo store cannot be read: said once, not per person. */
@@ -818,7 +829,9 @@ export function checkinBody(
         ${
           locked
             ? 'What you marked.'
-            : 'Mark each person Here or No-show. Only a host who opens this page is counted automatically.'
+            : view.phase === 'open' && !view.finished
+              ? 'Mark each person Here or No-show. Only a host who opens this page is counted automatically.'
+              : 'Mark each person Here or No-show.'
         }
       </p>
       <ul class="ci-list ci-cols">
