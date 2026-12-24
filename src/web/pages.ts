@@ -630,7 +630,8 @@ border-radius:var(--radius-ctl);padding:var(--s3) var(--s4);margin:0 0 var(--s3)
 border-left-color:var(--attn)}
 .note.info{color:var(--accent-ink);background:var(--accent-soft);border-color:var(--accent-soft);
 border-left-color:var(--accent)}
-.note a{color:inherit}
+/* A plain link takes the note's ink; one drawn as a button keeps its own. :where() adds no weight to the rule. */
+.note a:where(:not(.button)){color:inherit}
 @keyframes note-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
 textarea.copy{min-height:240px;font-family:var(--mono);font-size:var(--t-sm);line-height:1.5;background:var(--raised)}
 svg.chart{max-width:100%;height:auto}
