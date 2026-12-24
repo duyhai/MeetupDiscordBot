@@ -223,6 +223,7 @@ describe('runFeedbackTick', () => {
     let now = NOW;
     const cache = new ClockedCache(() => now.getTime());
     const purge = vi.fn(async (_now: Date) => 0);
+    const alert = vi.fn(async (_entry: { title: string }) => true);
     const told: { news: string; asks: FeedbackAsk[] }[] = [];
     const tick = () =>
       runFeedbackTick({
@@ -238,9 +239,12 @@ describe('runFeedbackTick', () => {
           told.push({ news, asks });
         },
         purge,
-        welcome: async (memberId, { title }, sentAt) => {
-          welcomed.push({ memberId, title, now: sentAt });
+        barred: async () => false,
+        discordIdFor: async (memberId) => `d${memberId}`,
+        welcome: async (discordId, { title }, sentAt) => {
+          welcomed.push({ memberId: discordId.slice(1), title, now: sentAt });
         },
+        alert,
         ...deps,
       });
     return {
@@ -249,6 +253,7 @@ describe('runFeedbackTick', () => {
       told,
       welcomed,
       purge,
+      alert,
       tick,
       at: (date: Date) => {
         now = date;
@@ -526,12 +531,70 @@ describe('runFeedbackTick', () => {
       expect(t.told.length).toBeGreaterThan(0);
     });
 
+    it('waits for a Discord link, and welcomes them only if they link in time', async () => {
+      let linked = false;
+      const t = setup([veteran('1'), NIGHT()], {
+        ...on,
+        discordIdFor: async (id) => {
+          return linked ? `d${id}` : undefined;
+        },
+      });
+      expect((await t.tick()).welcomed).toBe(0);
+      linked = true;
+      t.at(new Date(NOW.getTime() + 2 * DAY));
+      expect((await t.tick()).welcomed).toBe(1);
+      expect(ids(t)).toEqual(['3']);
+
+      const late = setup([veteran('1'), NIGHT()], on);
+      late.at(new Date(at(LAST_NIGHT).getTime() + 7 * DAY));
+      expect((await late.tick()).welcomed).toBe(0);
+    });
+
+    it('does not welcome someone banned or suspended now, and uses nothing up', async () => {
+      const barred = vi.fn(async (id: string) => id === '3');
+      const t = setup([veteran('1'), event(['1', '3', '4'])], {
+        ...on,
+        barred,
+      });
+      expect((await t.tick()).welcomed).toBe(1);
+      expect(ids(t)).toEqual(['4']);
+      // Lifted within the 7 days.
+      barred.mockResolvedValue(false);
+      await t.tick();
+      expect(ids(t)).toEqual(['4', '3']);
+    });
+
+    it('does not welcome when bans cannot be read, and still welcomes the rest', async () => {
+      const t = setup([veteran('1'), event(['1', '3', '4'])], {
+        ...on,
+        barred: async (id) => {
+          if (id === '3') {
+            throw new Error('database down');
+          }
+          return false;
+        },
+      });
+      expect((await t.tick()).welcomed).toBe(1);
+      expect(ids(t)).toEqual(['4']);
+      expect(await t.store.claimWelcome('3', NOW)).toBe(true);
+    });
+
+    it('sends nothing at Leadership, where the flag includes no member', async () => {
+      const t = setup([veteran('1'), NIGHT()], {
+        ...on,
+        included: async () => false,
+      });
+      expect(await t.tick()).toMatchObject({ asked: 0, welcomed: 0 });
+      expect(t.told).toEqual([]);
+      expect(t.welcomed).toEqual([]);
+    });
+
     it('claims before it sends', async () => {
       const claimed: boolean[] = [];
       const t = setup([veteran('1'), NIGHT()], {
         ...on,
-        welcome: async (memberId) => {
-          claimed.push(await t.store.claimWelcome(memberId, NOW));
+        welcome: async () => {
+          claimed.push(await t.store.claimWelcome('3', NOW));
         },
       });
       await t.tick();
@@ -631,6 +694,99 @@ describe('runFeedbackTick', () => {
       });
       expect((await t.tick()).asked).toBe(1);
       expect(t.purge).not.toHaveBeenCalled();
+    });
+
+    it('alerts once after 3 failed days in a row, with no ids and no ping', async () => {
+      const purge = vi.fn(async (): Promise<number> => {
+        throw new Error('row 4242 PRIVATE words');
+      });
+      const t = setup([], { purge });
+      const day = async (n: number) => {
+        t.at(new Date(NOW.getTime() + n * DAY));
+        await t.tick();
+        await t.tick();
+      };
+      await day(0);
+      await day(1);
+      expect(t.alert).not.toHaveBeenCalled();
+      await day(2);
+      expect(t.alert).toHaveBeenCalledTimes(1);
+      const text = JSON.stringify(t.alert.mock.calls[0]);
+      expect(text).toContain('12 months');
+      expect(text).not.toMatch(/4242|PRIVATE|@|—/);
+      await day(3);
+      expect(t.alert).toHaveBeenCalledTimes(1);
+      // A day that works starts the count again.
+      purge.mockResolvedValueOnce(0);
+      await day(4);
+      await day(5);
+      await day(6);
+      expect(t.alert).toHaveBeenCalledTimes(1);
+      await day(7);
+      expect(t.alert).toHaveBeenCalledTimes(2);
+    });
+
+    it('still finishes when the alert cannot be posted', async () => {
+      const t = setup([], {
+        purge: async () => {
+          throw new Error('down');
+        },
+        alert: async () => {
+          throw new Error('discord down');
+        },
+      });
+      for (const n of [0, 1, 2]) {
+        t.at(new Date(NOW.getTime() + n * DAY));
+        // eslint-disable-next-line no-await-in-loop -- one day at a time
+        expect((await t.tick()).skipped).toBe(false);
+      }
+    });
+
+    it('logs no id and no message text when anything fails', async () => {
+      const lines: unknown[][] = [];
+      const spies = (['info', 'warn', 'error'] as const).map((level) =>
+        vi.spyOn(Logger.prototype, level).mockImplementation((...args) => {
+          lines.push(args);
+          return undefined;
+        }),
+      );
+      const secret = () => new Error('SECRET to 4242: Hi! Sample noodle night');
+      const fail = async () => {
+        throw secret();
+      };
+      try {
+        const events = [veteran('1'), event(['1', '4242'])];
+        const base = { welcomesStarted: STARTED };
+        await setup(events, { ...base, welcome: fail, purge: fail }).tick();
+        await setup(events, { ...base, barred: fail, tell: fail }).tick();
+        await setup(events, { ...base, discordIdFor: fail }).tick();
+        await setup(events, { ...base, records: fail }).tick();
+        const noStart = setup(events);
+        noStart.store.welcomeStartedAt = fail;
+        await noStart.tick();
+        const noAlert = setup([], { purge: fail, alert: fail });
+        for (const n of [0, 1, 2]) {
+          noAlert.at(new Date(NOW.getTime() + n * DAY));
+          // eslint-disable-next-line no-await-in-loop -- one day at a time
+          await noAlert.tick();
+        }
+      } finally {
+        spies.forEach((spy) => spy.mockRestore());
+      }
+      const said = lines.map((line) => line.map(String).join(' '));
+      [
+        'Welcome not sent',
+        'Welcomes not sent',
+        'Old feedback not deleted',
+        'Feedback asks not written',
+        'alert not posted',
+      ].forEach((line) =>
+        expect(
+          said.some((s) => s.includes(line)),
+          line,
+        ).toBe(true),
+      );
+      expect(said.join('\n')).not.toMatch(/SECRET|4242|Hi!|noodle/);
     });
 
     it('logs how many it deleted, and nothing else about them', async () => {

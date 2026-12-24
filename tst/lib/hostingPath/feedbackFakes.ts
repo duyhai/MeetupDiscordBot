@@ -1,3 +1,4 @@
+import { feedbackGoneBefore } from '../../../src/lib/hostingPath/feedbackKept.js';
 import type {
   FeedbackAsk,
   NewAsk,
@@ -23,6 +24,8 @@ type Store = Pick<
   | 'notesFor'
   | 'welcomeStartedAt'
   | 'claimWelcome'
+  | 'feedbackDone'
+  | 'purge'
 >;
 
 /** The store's rules, in memory. `rows` is live: tests read and seed it. */
@@ -38,6 +41,7 @@ export function memoryFeedbackStore(
 } {
   let welcomeStart = welcomesStarted;
   const welcomedIds = new Set<string>();
+  const doneIds = new Set<string>();
   const rows: FeedbackAsk[] = [];
   const askedAgain = new Map<string, Date>();
   const open = (a: FeedbackAsk, now: Date) => a.closesAt > now;
@@ -69,6 +73,17 @@ export function memoryFeedbackStore(
   );
   const store: Store = {
     startedAt: async () => startedAt,
+    feedbackDone: async (memberId) => doneIds.has(memberId),
+    purge: async (now) => {
+      const cutoff = feedbackGoneBefore(now);
+      const gone = rows.filter((r) => r.eventAt < cutoff);
+      gone
+        .filter((r) => r.answer !== null)
+        .forEach((r) => doneIds.add(r.aboutId));
+      const kept = rows.filter((r) => !gone.includes(r));
+      rows.splice(0, rows.length, ...kept);
+      return gone.length;
+    },
     welcomeStartedAt: async (now) => {
       welcomeStart ??= now;
       return welcomeStart;

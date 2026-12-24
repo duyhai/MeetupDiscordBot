@@ -1,22 +1,21 @@
 import dayjs from 'dayjs';
-import { Logger } from 'tslog';
 
 import { tz } from '../../util/timezone.js';
-import { CohostMessageDeps, shownTitle } from './cohostMessages.js';
-
-const logger = new Logger({ name: 'welcomeMessage' });
+import { shownTitle } from './cohostMessages.js';
 
 /**
  * What someone gets after their first co-hosted event. Approved by Hai on
- * 2026-12-23 (board N50): change no word without asking again. {when} is
- * "yesterday", or the day when the message goes out later than that.
+ * 2026-12-23 (board N50, last sentence changed by N54): change no word
+ * without asking again. {when} is "yesterday", or the day when the message
+ * goes out later than that. The channel is plain text on purpose, so it
+ * needs no channel id.
  */
 export const WELCOME_TEXT =
   'Hi! Thank you for co-hosting {event} {when}. Events like this only ' +
   "happen because people like you step up, and we're glad to have you " +
   "hosting with us. When you're ready for the next one, you can see where " +
   'you are and pick another event to co-host here: {link}. If you have a ' +
-  'question, ask in the hosts channel and one of us will help 😄';
+  'question, ask in #cohost-finder and one of us will help 😄';
 
 /** A longer event name is cut to this many characters, the "…" included. */
 export const WELCOME_TITLE_MAX = 100;
@@ -60,23 +59,4 @@ export function welcomeText(
   };
   // One pass, so nothing in the event's name is filled in.
   return WELCOME_TEXT.replace(/\{\w+\}/g, (part) => parts[part] ?? part);
-}
-
-/**
- * One direct message. Nothing for someone with no linked Discord. Rejects
- * when it cannot be sent (a closed inbox): the tick logs that.
- */
-export async function sendWelcome(
-  deps: Pick<CohostMessageDeps, 'discordIdFor' | 'send'>,
-  memberId: string,
-  event: WelcomeEvent,
-  link: string,
-  now: Date,
-): Promise<void> {
-  const discordId = await deps.discordIdFor(memberId);
-  if (discordId === undefined) {
-    logger.info('Welcome not sent: no linked Discord');
-    return;
-  }
-  await deps.send(discordId, welcomeText(event, link, now));
 }

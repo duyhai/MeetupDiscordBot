@@ -71,6 +71,8 @@ export interface FeedbackAsk extends NewAsk {
  * before it. cohost_welcomes has one row per person welcomed after their
  * first co-hosted event, kept for good so nobody is welcomed twice;
  * cohost_welcome_start is empty until the first tick with the flag on.
+ * cohost_steps_done is what purge() keeps: that a member's feedback step is
+ * done, and nothing about the event, who answered, what they said, or when.
  */
 export const FEEDBACK_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS cohost_feedback_start (
@@ -125,6 +127,11 @@ CREATE TABLE IF NOT EXISTS cohost_welcome_start (
 CREATE TABLE IF NOT EXISTS cohost_welcomes (
   member_id   TEXT PRIMARY KEY CHECK (member_id ~ ${MEETUP_ID_SQL}),
   welcomed_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cohost_steps_done (
+  member_id TEXT NOT NULL CHECK (member_id ~ ${MEETUP_ID_SQL}),
+  step      TEXT NOT NULL CHECK (step IN ('feedback')),
+  PRIMARY KEY (member_id, step)
 );
 `;
 
@@ -560,26 +567,57 @@ export class PostgresFeedbackRepository {
   }
 
   /**
+   * Whether a host's answer about them was deleted by purge(): their
+   * feedback step stays done. Read it after progressOf, so a purge in
+   * between cannot hide both.
+   */
+  async feedbackDone(memberId: string): Promise<boolean> {
+    const { rows } = await this.pool.query(
+      `SELECT 1 FROM cohost_steps_done WHERE member_id = $1 AND step = 'feedback'`,
+      [memberId],
+    );
+    return rows.length > 0;
+  }
+
+  /**
    * Deletes every row whose event was more than FEEDBACK_KEPT_MONTHS ago:
-   * the answer and both notes, answered or not. Returns how many; 0 where
-   * the table was never made. Calendar months on the Pacific clock, so noon
-   * goes back to noon whatever daylight saving did. On 29 February it goes
-   * back to the 28th; an event on 29 February is kept until 1 March.
+   * the answer and both notes, answered or not. In the same statement it
+   * keeps, for someone who was answered about, that their step is done
+   * (cohost_steps_done). Returns how many rows; 0 where the feature never
+   * ran.
+   *
+   * Calendar months on the Pacific clock, so noon goes back to noon
+   * whatever daylight saving did. On 29 February it goes back to the 28th;
+   * an event on 29 February is kept until 1 March. Never later than the
+   * database's own clock allows, so a fast server clock deletes nothing
+   * early. The pages work out the same moment in feedbackGoneBefore.
    */
   async purge(now: Date): Promise<number> {
-    const { rows } = await this.pool.query<{ made: boolean }>(
+    const { rows: found } = await this.pool.query<{ made: boolean }>(
       `SELECT to_regclass('cohost_feedback') IS NOT NULL AS made`,
     );
-    if (!rows[0].made) {
+    if (!found[0].made) {
       return 0;
     }
-    const result = await this.pool.query(
-      `DELETE FROM cohost_feedback
-        WHERE event_at < (($1::timestamptz AT TIME ZONE 'America/Los_Angeles')
-                          - make_interval(months => $2))
-                         AT TIME ZONE 'America/Los_Angeles'`,
+    // The feature ran here, so its start is already recorded: this only adds
+    // a table that is newer than that.
+    await ensureFeedbackSchema(this.pool);
+    const { rows } = await this.pool.query<{ gone: number }>(
+      `WITH gone AS (
+         DELETE FROM cohost_feedback
+          WHERE event_at < ((LEAST($1::timestamptz, now()) AT TIME ZONE 'America/Los_Angeles')
+                            - make_interval(months => $2))
+                           AT TIME ZONE 'America/Los_Angeles'
+          RETURNING about_member_id, answer
+       ), kept AS (
+         INSERT INTO cohost_steps_done (member_id, step)
+         SELECT DISTINCT about_member_id, 'feedback' FROM gone
+          WHERE answer IS NOT NULL
+         ON CONFLICT DO NOTHING
+       )
+       SELECT count(*)::int AS gone FROM gone`,
       [now, FEEDBACK_KEPT_MONTHS],
     );
-    return result.rowCount ?? 0;
+    return rows[0].gone;
   }
 }

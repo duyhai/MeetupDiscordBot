@@ -18,7 +18,7 @@ import { Logger } from 'tslog';
 import { tz } from '../../util/timezone.js';
 import { KeyValueCache } from '../cache/base.js';
 import { countsAsHosted } from '../helpers/countedEvents.js';
-import { logAlert } from '../helpers/discordLogger.js';
+import { LogEntry, logAlert } from '../helpers/discordLogger.js';
 import type { AnnounceSchedulerOptions } from '../hosts/announceTick.js';
 import { releaseOwnedKey } from '../reports/buildLease.js';
 import type {
@@ -38,6 +38,10 @@ export const FEEDBACK_LEASE_TTL_SEC = 5 * 60;
 /** Taken once a day by the tick that deletes old feedback. */
 export const FEEDBACK_PURGE_KEY = 'cohost-feedback-purge';
 export const FEEDBACK_PURGE_EVERY_SEC = 24 * 60 * 60;
+/** How many days in a row the delete has failed. */
+export const FEEDBACK_PURGE_FAILS_KEY = 'cohost-feedback-purge-fails';
+/** Staff are told once, when it has failed this many days in a row. */
+export const PURGE_ALERT_AFTER_DAYS = 3;
 /** An event older than this is not asked about automatically. */
 export const ASK_WITHIN_DAYS = 7;
 export const REMIND_AFTER_DAYS = 3;
@@ -164,8 +168,18 @@ export interface FeedbackTickDeps {
   active: () => Promise<boolean>;
   /** One message to one host about one event: every ask is theirs, for it. */
   tell: (news: FeedbackNews, asks: FeedbackAsk[]) => Promise<void>;
+  /** An active ban or suspension now. Rejects when that cannot be read. */
+  barred: (memberId: string) => Promise<boolean>;
+  /** undefined when their Meetup has no linked Discord. */
+  discordIdFor: (memberId: string) => Promise<string | undefined>;
   /** One welcome to one person, about their first co-hosted event. */
-  welcome: (memberId: string, event: WelcomeEvent, now: Date) => Promise<void>;
+  welcome: (
+    discordId: string,
+    event: WelcomeEvent,
+    now: Date,
+  ) => Promise<unknown>;
+  /** A plain post for staff; it pings nobody. */
+  alert: (entry: LogEntry) => Promise<unknown>;
   /** Deletes feedback past its 12 months; how many rows. Works with the flag Off. */
   purge: (now: Date) => Promise<number>;
   newLeaseValue?: () => string;
@@ -227,9 +241,42 @@ async function addAsks(
 }
 
 /**
- * Welcomes whoever is due, each claimed first: a welcome that fails is
- * logged and not sent again. `recent` is undefined when it could not be
- * read; the start is still recorded, so events after it count.
+ * One person's welcome; true when it was sent or tried. Claimed only once
+ * nothing else stands in the way: someone barred, or with no linked
+ * Discord, keeps their one welcome for as long as their event is recent.
+ */
+async function welcomeOne(
+  deps: FeedbackTickDeps,
+  store: Awaited<ReturnType<FeedbackTickDeps['store']>>,
+  memberId: string,
+  event: HostedWith,
+  now: Date,
+): Promise<boolean> {
+  let claimed = false;
+  try {
+    if (await deps.barred(memberId)) {
+      return false;
+    }
+    const discordId = await deps.discordIdFor(memberId);
+    if (discordId === undefined) {
+      return false;
+    }
+    claimed = await store.claimWelcome(memberId, now);
+    if (claimed) {
+      await deps.welcome(discordId, event, now);
+    }
+  } catch (error: unknown) {
+    // Only the name: a message may carry an id.
+    logger.warn(
+      `Welcome not sent: ${error instanceof Error ? error.name : 'Error'}`,
+    );
+  }
+  return claimed;
+}
+
+/**
+ * Welcomes whoever is due. `recent` is undefined when it could not be read;
+ * the start is still recorded, so events after it count.
  */
 async function welcomeAll(
   deps: FeedbackTickDeps,
@@ -253,20 +300,11 @@ async function welcomeAll(
       break;
     }
     if (
-      !included.has(memberId) ||
-      // eslint-disable-next-line no-await-in-loop
-      !(await store.claimWelcome(memberId, now))
+      included.has(memberId) &&
+      // eslint-disable-next-line no-await-in-loop -- one by one, up to the budget
+      (await welcomeOne(deps, store, memberId, event, now))
     ) {
-      continue;
-    }
-    sent += 1;
-    try {
-      // eslint-disable-next-line no-await-in-loop
-      await deps.welcome(memberId, event, now);
-    } catch (error: unknown) {
-      logger.warn(
-        `Welcome not sent: ${error instanceof Error ? error.name : 'Error'}`,
-      );
+      sent += 1;
     }
   }
   return sent;
@@ -317,10 +355,41 @@ async function tellAll(
   return sent;
 }
 
+/** Only the name: a message may carry an id. */
+function nameOf(error: unknown): string {
+  return error instanceof Error ? error.name : 'Error';
+}
+
+/**
+ * Counts a day the delete failed, and tells staff on the third in a row:
+ * deleting is a promise about privacy, so it must not fail unseen. Once,
+ * until a day works again.
+ */
+async function countFailedPurge(
+  deps: FeedbackTickDeps,
+  cache: KeyValueCache,
+): Promise<void> {
+  const days = Number((await cache.get(FEEDBACK_PURGE_FAILS_KEY)) ?? 0) + 1;
+  // Outlives the next day's try, so the count carries over.
+  await cache.set(
+    FEEDBACK_PURGE_FAILS_KEY,
+    String(days),
+    3 * FEEDBACK_PURGE_EVERY_SEC,
+  );
+  if (days === PURGE_ALERT_AFTER_DAYS) {
+    await deps.alert({
+      title: 'Old co-host feedback is not being deleted',
+      description:
+        `Feedback should be deleted 12 months after its event. That has failed ${days} days in a row. ` +
+        'It tries again every day. Details are in the process log.',
+    });
+  }
+}
+
 /**
  * Deletes old feedback, once in FEEDBACK_PURGE_EVERY_SEC. Never throws. The
- * day is taken first, so a failed delete is tried again the next day: the
- * delete goes by age alone, and a missed day loses nothing.
+ * day is taken first, so a failed delete is tried again the next day: it
+ * goes by age alone, so the next one catches up.
  */
 async function purgeOnceADay(
   deps: FeedbackTickDeps,
@@ -328,20 +397,26 @@ async function purgeOnceADay(
 ): Promise<void> {
   try {
     if (
-      await cache.exclusive_set(
+      !(await cache.exclusive_set(
         FEEDBACK_PURGE_KEY,
         '1',
         FEEDBACK_PURGE_EVERY_SEC,
-      )
+      ))
     ) {
-      const gone = await deps.purge(deps.now());
-      logger.info(`Old feedback deleted: ${gone} rows`);
+      return;
     }
+    const gone = await deps.purge(deps.now());
+    logger.info(`Old feedback deleted: ${gone} rows`);
   } catch (error: unknown) {
-    logger.error(
-      `Old feedback not deleted: ${error instanceof Error ? error.name : 'Error'}`,
-    );
+    logger.error(`Old feedback not deleted: ${nameOf(error)}`);
+    await countFailedPurge(deps, cache).catch((failed: unknown) => {
+      logger.error(`Old feedback alert not posted: ${nameOf(failed)}`);
+    });
+    return;
   }
+  await cache.remove(FEEDBACK_PURGE_FAILS_KEY).catch((error: unknown) => {
+    logger.warn(`Old feedback fail count not cleared: ${nameOf(error)}`);
+  });
 }
 
 /**

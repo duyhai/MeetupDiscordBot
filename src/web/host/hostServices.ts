@@ -35,7 +35,8 @@ import {
   tellAboutFeedback,
 } from '../../lib/hostingPath/cohostMessages.js';
 import type { FeedbackTickDeps } from '../../lib/hostingPath/feedbackTick.js';
-import { sendWelcome } from '../../lib/hostingPath/welcomeMessage.js';
+import { barredNow } from '../../lib/hostingPath/cohostFacts.js';
+import { welcomeText } from '../../lib/hostingPath/welcomeMessage.js';
 import {
   freshHostRecords,
   newHostCheck,
@@ -81,6 +82,8 @@ import {
   EventRequest,
   PostgresEventRequestRepository,
 } from '../../lib/repositories/postgresEventRequestRepository.js';
+import { PostgresBanRepository } from '../../lib/repositories/postgresBanRepository.js';
+import { PostgresSuspensionRepository } from '../../lib/repositories/postgresSuspensionRepository.js';
 import { PostgresCohostRepository } from '../../lib/repositories/postgresCohostRepository.js';
 import { PostgresMemberRepository } from '../../lib/repositories/postgresMemberRepository.js';
 import { PostgresPromotedHostRepository } from '../../lib/repositories/postgresPromotedHostRepository.js';
@@ -623,8 +626,19 @@ export function productionFeedbackTickDeps(
         ask: (askId) => `${home}/path/feedback?ask=${askId}`,
         home,
       }),
-    welcome: (memberId, event, now) =>
-      sendWelcome(messages, memberId, event, `${home}/path`, now),
+    barred: (memberId) =>
+      barredNow(
+        {
+          suspensions: () => PostgresSuspensionRepository.instance(),
+          bans: () => PostgresBanRepository.instance(),
+          now: () => new Date(),
+        },
+        memberId,
+      ),
+    discordIdFor: messages.discordIdFor,
+    welcome: (discordId, event, now) =>
+      messages.send(discordId, welcomeText(event, `${home}/path`, now)),
+    alert: alertVia(getClient),
     purge: async (now) =>
       (await PostgresFeedbackRepository.withoutSchema()).purge(now),
   };

@@ -15,6 +15,9 @@ import {
 } from '../../../src/web/host/hostServices.js';
 import { GqlMeetupClient } from '../../../src/lib/client/meetup/gqlClient.js';
 import { InMemoryMemberRepository } from '../../../src/lib/repositories/inMemoryMemberRepository.js';
+import { PostgresBanRepository } from '../../../src/lib/repositories/postgresBanRepository.js';
+import { PostgresFeedbackRepository } from '../../../src/lib/repositories/postgresFeedbackRepository.js';
+import { PostgresSuspensionRepository } from '../../../src/lib/repositories/postgresSuspensionRepository.js';
 import { PostgresCohostRepository } from '../../../src/lib/repositories/postgresCohostRepository.js';
 import { PostgresSnapshotRepository } from '../../../src/lib/repositories/postgresSnapshotRepository.js';
 import { PostgresEventAnnouncementRepository } from '../../../src/lib/repositories/postgresEventAnnouncementRepository.js';
@@ -366,14 +369,16 @@ describe('productionFeedbackTickDeps', () => {
   });
 
   it('welcomes by direct message, linking to Become a host and pinging nobody', async () => {
-    vi.spyOn(
-      InMemoryMemberRepository.instance(),
-      'findByMeetupId',
-    ).mockResolvedValue({ discordUserId: '42' } as never);
+    const find = vi
+      .spyOn(InMemoryMemberRepository.instance(), 'findByMeetupId')
+      .mockResolvedValue({ discordUserId: '42' } as never);
     const send = vi.fn(async (_to: string, _message: unknown) => undefined);
     const client = { users: { send } } as unknown as Client;
-    await productionFeedbackTickDeps(() => client).welcome(
-      '3',
+    const deps = productionFeedbackTickDeps(() => client);
+    expect(await deps.discordIdFor('3')).toBe('42');
+    expect(find).toHaveBeenCalledWith('3');
+    await deps.welcome(
+      '42',
       { title: 'Sample hike', dateTime: '2026-12-23T03:00:00.000Z' },
       NOW,
     );
@@ -388,6 +393,57 @@ describe('productionFeedbackTickDeps', () => {
         },
       ],
     ]);
+  });
+
+  it('deletes old feedback without starting the feature', async () => {
+    const purge = vi.fn(async () => 7);
+    const instance = vi.spyOn(PostgresFeedbackRepository, 'instance');
+    const withoutSchema = vi
+      .spyOn(PostgresFeedbackRepository, 'withoutSchema')
+      .mockResolvedValue({ purge } as never);
+    expect(await productionFeedbackTickDeps(() => undefined).purge(NOW)).toBe(
+      7,
+    );
+    expect(withoutSchema).toHaveBeenCalledTimes(1);
+    expect(purge.mock.calls).toEqual([[NOW]]);
+    expect(instance).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['nothing', [], [], false],
+    ['an active ban', ['3'], [], true],
+    ['an active suspension', [], ['2026-12-20'], true],
+    ['a suspension that ended', [], ['2025-01-01'], false],
+  ])('bars from a welcome with %s: %s', async (_what, banned, days, barred) => {
+    vi.useFakeTimers({ now: NOW });
+    vi.spyOn(PostgresBanRepository, 'instance').mockResolvedValue({
+      activeMemberIds: async () => new Set(banned),
+    } as never);
+    const listByMemberId = vi.fn(async () =>
+      days.map((suspendedAt) => ({
+        memberId: '3',
+        suspendedAt: new Date(`${suspendedAt}T12:00:00Z`),
+        durationDays: 30,
+      })),
+    );
+    vi.spyOn(PostgresSuspensionRepository, 'instance').mockResolvedValue({
+      listByMemberId,
+    } as never);
+    const deps = productionFeedbackTickDeps(() => undefined);
+    expect(await deps.barred('3')).toBe(barred);
+    expect(listByMemberId).toHaveBeenCalledWith('3');
+  });
+
+  it('rejects when bans cannot be read, so nobody is welcomed on a guess', async () => {
+    vi.spyOn(PostgresBanRepository, 'instance').mockRejectedValue(
+      new Error('down'),
+    );
+    vi.spyOn(PostgresSuspensionRepository, 'instance').mockResolvedValue({
+      listByMemberId: async () => [],
+    } as never);
+    await expect(
+      productionFeedbackTickDeps(() => undefined).barred('3'),
+    ).rejects.toThrow('down');
   });
 
   it('reads no records before the first full pull', async () => {

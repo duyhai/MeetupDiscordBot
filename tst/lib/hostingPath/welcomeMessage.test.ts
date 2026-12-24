@@ -1,9 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
-import {
-  sendWelcome,
-  welcomeText,
-} from '../../../src/lib/hostingPath/welcomeMessage.js';
+import { welcomeText } from '../../../src/lib/hostingPath/welcomeMessage.js';
 
 const LINK = 'https://example.org/host/path';
 // Wednesday 2026-12-23, noon Pacific.
@@ -16,7 +13,7 @@ const text = (title: string, dateTime = LAST_NIGHT, now = NOW) =>
 describe('welcomeText', () => {
   it('is the approved text, with the event and the link', () => {
     expect(text('Sample noodle night')).toBe(
-      "Hi! Thank you for co-hosting Sample noodle night yesterday. Events like this only happen because people like you step up, and we're glad to have you hosting with us. When you're ready for the next one, you can see where you are and pick another event to co-host here: https://example.org/host/path. If you have a question, ask in the hosts channel and one of us will help 😄",
+      "Hi! Thank you for co-hosting Sample noodle night yesterday. Events like this only happen because people like you step up, and we're glad to have you hosting with us. When you're ready for the next one, you can see where you are and pick another event to co-host here: https://example.org/host/path. If you have a question, ask in #cohost-finder and one of us will help 😄",
     );
   });
 
@@ -67,29 +64,5 @@ describe('welcomeText', () => {
 
   it('says nothing about feedback, and has no em-dash', () => {
     expect(text('Sample hike')).not.toMatch(/feedback|answer|leadership|—/i);
-  });
-});
-
-describe('sendWelcome', () => {
-  const EVENT = { title: 'Sample hike', dateTime: LAST_NIGHT };
-
-  it('messages the linked Discord account', async () => {
-    const send = vi.fn(async () => undefined);
-    const discordIdFor = vi.fn(async () => 'd3');
-    await sendWelcome({ discordIdFor, send }, '3', EVENT, LINK, NOW);
-    expect(discordIdFor).toHaveBeenCalledWith('3');
-    expect(send.mock.calls).toEqual([['d3', welcomeText(EVENT, LINK, NOW)]]);
-  });
-
-  it('sends nothing without a linked Discord account', async () => {
-    const send = vi.fn(async () => undefined);
-    await sendWelcome(
-      { discordIdFor: async () => undefined, send },
-      '3',
-      EVENT,
-      LINK,
-      NOW,
-    );
-    expect(send).not.toHaveBeenCalled();
   });
 });
