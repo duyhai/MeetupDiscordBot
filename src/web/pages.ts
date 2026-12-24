@@ -17,9 +17,15 @@ import {
   staticRaw,
 } from './html.js';
 import { staffBadges } from './roleBadges.js';
-import { ACCOUNT_MENU_SCRIPT, accountMenu } from './accountMenu.js';
+import {
+  ACCOUNT_MENU_SCRIPT,
+  APPEARANCE_READY_SCRIPT,
+  accountMenu,
+  appearanceMenu,
+} from './accountMenu.js';
 import { siteStyleHref } from './siteStyle.js';
-import { THEME_SCRIPT, themeToggle } from './theme.js';
+import { THEME_SCRIPT } from './theme.js';
+import { dumpling } from './ui/dumpling.js';
 import {
   BarEntry,
   KIT_SCRIPT,
@@ -28,6 +34,7 @@ import {
   sectionBar,
 } from './ui/index.js';
 import { HERE_ROW_SCRIPT } from './ui/sectionBar.js';
+import { SIGNIN_FOOTER } from './ui/signinFooter.js';
 import type { IconName } from './ui/icons.js';
 
 export interface PageUser {
@@ -267,6 +274,7 @@ min-height:48px;font-size:1rem}
 .signin-card .small{margin:16px 0 0;font-size:var(--t-sm);color:var(--muted);max-width:36ch}
 .signin-card .note{box-sizing:border-box;width:100%;margin:0 0 16px;text-align:left}
 .signin-card form{margin:0}
+.signin-card .go+.go{margin-top:var(--s2)}
 .signin-foot{padding:var(--s4);text-align:center;font-size:var(--t-sm);color:var(--muted)}
 /* Quiet has no boxes: the sign-in card is only its contents, centered. */
 :root[data-palette="quiet"] body.signin-page .signin-card{border:0;box-shadow:none;padding:var(--s4) 0}
@@ -1649,6 +1657,7 @@ export function layout({
   nonce,
   user,
   current,
+  centered = false,
   body,
 }: {
   title: string;
@@ -1657,6 +1666,8 @@ export function layout({
   user?: PageUser;
   /** The nav item to mark as the current page. */
   current?: NavKey;
+  /** One card in the middle and a footer line, as on the host sign-in. Signed out only. */
+  centered?: boolean;
   body: SafeHtml;
 }): string {
   const account = user
@@ -1667,7 +1678,7 @@ export function layout({
         logoutAction: localUrl(`${DASHBOARD_BASE}/logout`),
         csrfToken: user.csrfToken,
       })
-    : themeToggle();
+    : appearanceMenu();
   const entries = user ? navEntries(user) : [];
   // The accordion nav (ui/nav.ts); the current page's group renders open.
   const nav = user
@@ -1679,11 +1690,21 @@ export function layout({
     : '';
   // The UI kit's one script (nav accordion, copy buttons, modals), once on
   // every signed-in page, after the content it wires. Last, the phone's
-  // "you are here" row (ui/sectionBar.ts).
+  // "you are here" row (ui/sectionBar.ts). Signed out, only the script that
+  // closes the Appearance menu.
   // prettier-ignore
   const kit = user ? html`<script nonce="${nonce}">${KIT_SCRIPT}</script><script nonce="${nonce}">${ACCOUNT_MENU_SCRIPT}</script>${
     html`<script nonce="${nonce}">${HERE_ROW_SCRIPT}</script>`
-  }` : '';
+  }` : html`<script nonce="${nonce}">${ACCOUNT_MENU_SCRIPT}</script>`;
+  // The Appearance button is hidden until this runs (accountMenu.ts).
+  // prettier-ignore
+  const ready = user ? '' : html`<script nonce="${nonce}">${APPEARANCE_READY_SCRIPT}</script>`;
+  // Signed out only, so the footer and the phone's bar are never on one page.
+  const isCentered = centered && !user;
+  // prettier-ignore
+  const signedOutBody = isCentered
+    ? html`<body class="signin-page">`
+    : html`<body>`;
   // prettier-ignore
   return html`<!doctype html>
 <html lang="en">
@@ -1693,13 +1714,13 @@ export function layout({
 <meta name="robots" content="noindex, nofollow">
 <title>${title} · 1.5 Gen Asians staff</title>
 <link rel="stylesheet" href="${siteStyleHref()}" nonce="${nonce}">
-<script nonce="${nonce}">${THEME_SCRIPT}</script>
+<script nonce="${nonce}">${THEME_SCRIPT}</script>${ready}
 </head>
-${user ? html`<body class="has-bar">` : html`<body>`}
+${user ? html`<body class="has-bar">` : signedOutBody}
 <a class="skip" href="#main">Skip to main content</a>
 <header class="site"><div class="bar"><strong class="brand">1.5 Gen Asians <small>staff</small></strong>${account}</div></header>
 ${nav}
-<main id="main" tabindex="-1">${body}</main>
+<main id="main" tabindex="-1">${body}</main>${isCentered ? SIGNIN_FOOTER : ''}
 ${bar}
 ${kit}
 </body>
@@ -1794,11 +1815,46 @@ export function loginPage(nonce: string, notice?: string): string {
   return layout({
     title: 'Sign in',
     nonce,
-    body: html`<div class="card">
+    centered: true,
+    body: html`<div class="card signin-card">
+      ${dumpling('hello')}
       <h1>Staff sign-in</h1>
-      <p>For Moderators and the 1.5 Leadership Team.</p>
-      ${notice ? html`<p>${notice}</p>` : ''}
-      <a class="button" href="/dashboard/auth/start">Sign in with Discord</a>
+      <p class="lede">For Moderators and the 1.5 Leadership Team.</p>
+      ${notice ? html`<p class="note">${notice}</p>` : ''}
+      <a class="button go" href="/dashboard/auth/start">Sign in with Discord</a>
+      <p class="small">
+        We check your role in our Discord server each time. Not staff?
+        <a href="${localUrl(HOST_BASE)}">Go to the member and host site</a>.
+      </p>
+    </div>`,
+  });
+}
+
+/**
+ * For someone Discord signed in who holds no staff role: why, and a way out.
+ * No link to the dashboard, which would only lead round to sign-in and back
+ * here. No dumpling: it is a refusal.
+ */
+export function notStaffPage(nonce: string): string {
+  return layout({
+    title: 'For staff only',
+    nonce,
+    centered: true,
+    body: html`<div class="card signin-card">
+      <h1>This part is for staff</h1>
+      <p class="lede">
+        The Discord account you signed in with is not a Moderator or on the 1.5
+        Leadership Team.
+      </p>
+      <a class="button go" href="${localUrl(HOST_BASE)}"
+        >Go to the member and host site</a
+      >
+      <a class="button ghost go" href="/dashboard/auth/start"
+        >Try another Discord account</a
+      >
+      <p class="small">
+        Think this is a mistake? Ask the Leadership Team in Discord.
+      </p>
     </div>`,
   });
 }
