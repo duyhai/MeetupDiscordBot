@@ -31,6 +31,7 @@ import {
   saveKnownPeople,
 } from '../../lib/photoBackfill/service.js';
 import { SeenPhotos, photoPrint } from '../../lib/photoBackfill/seenPhotos.js';
+import { Unticked } from '../../lib/photoBackfill/unticked.js';
 import {
   PersonFacts,
   RefusedPerson,
@@ -108,10 +109,18 @@ type Checks = NonNullable<PhotoCheckDeps['photoChecks']>;
 
 const startPath = () => dashboardPath(DASHBOARD_PATHS.photoChecks);
 const peoplePath = () => dashboardPath(DASHBOARD_PATHS.photoChecksPeople);
-const peopleLink = (skip: number, ticks?: 'none'): SafeUrl =>
+/**
+ * `kept`: on the way from a save that was refused. Whoever was unticked
+ * then stays so, and nobody is ticked when that is not known any more.
+ */
+const peopleLink = (
+  skip: number,
+  how: { ticks?: 'none'; kept?: boolean } = {},
+): SafeUrl =>
   pageLink(peoplePath(), {
     skip: skip > 0 ? String(skip) : undefined,
-    ticks,
+    ticks: how.ticks,
+    kept: how.kept ? '1' : undefined,
   });
 const savePath = (id: number) =>
   `${startPath()}/saves/${parseRowId(String(id)) ?? 0}`;
@@ -245,7 +254,7 @@ const leaderIds = (batches: SavedBatch[], persons: SavedPerson[] = []) => [
 function refusal(person: RefusedPerson): string {
   switch (person.reasons[0]) {
     case 'left-group':
-      return 'left the group.';
+      return 'Meetup does not list them in the group any more.';
     case 'not-sure':
       return `a host was not sure about their photo${
         person.notSureAt ? ` on ${pacificDate(person.notSureAt)}` : ''
@@ -276,7 +285,14 @@ function refusedNote(
   const byId = new Map(facts.map((person) => [person.memberId, person]));
   // A banned person is never named here.
   const banned = refused.filter((p) => p.reasons[0] === 'banned').length;
-  const named = refused.filter((p) => p.reasons[0] !== 'banned');
+  const notSeen = refused.filter((p) => p.reasons[0] === 'photo-not-seen');
+  // On a slow connection that can be the whole page: said once.
+  const together = notSeen.length > 1 ? notSeen.length : 0;
+  const named = refused.filter(
+    (p) =>
+      p.reasons[0] !== 'banned' &&
+      (together === 0 || p.reasons[0] !== 'photo-not-seen'),
+  );
   return html`<div class="note attn" role="alert">
     <p><strong>Nothing was saved yet.</strong></p>
     <ul>
@@ -290,6 +306,14 @@ function refusedNote(
           ${refusal(person)}
         </li>`;
       })}
+      ${
+        together > 0
+          ? html`<li>
+              ${together} photos had not loaded for you. Those people are below,
+              not ticked.
+            </li>`
+          : ''
+      }
       ${
         banned > 0
           ? html`<li>
@@ -363,6 +387,27 @@ function personRow(
   </li>`;
 }
 
+/**
+ * Enter in a tick box presses the first button of its form that is on and
+ * drawn, and would save the whole page. So this one comes first, out of
+ * sight: the page's script stops it, and without scripts the page comes back
+ * with its ticks. (One that is off does not do: Chromium passes over it.)
+ */
+const ENTER_BUTTON = html`<button
+  type="submit"
+  name="enter"
+  value="1"
+  class="sr-only"
+  tabindex="-1"
+  aria-hidden="true"
+></button>`;
+
+const STARTS = {
+  all: 'Everyone here starts ticked.',
+  'left-out': 'People you left out last time start unticked.',
+  'as-before': 'Who you unticked before is still not ticked.',
+} as const;
+
 interface MarkingPage {
   people: ShownPerson[];
   skip: number;
@@ -370,8 +415,10 @@ interface MarkingPage {
   total?: number;
   gone: number;
   ticked: (memberId: string) => boolean;
-  /** The page as it first opens, which says so. */
-  allTicked?: boolean;
+  /** What the page says about who starts ticked. */
+  starts?: 'all' | 'left-out' | 'as-before';
+  /** After a refusal: the links on the page keep who was unticked. */
+  kept: boolean;
   note?: SafeHtml | '';
 }
 
@@ -384,6 +431,7 @@ export function registerPhotoCheckRoutes(
   >,
 ): void {
   const seen = new SeenPhotos(() => deps.now().getTime());
+  const unticked = new Unticked(() => deps.now().getTime());
   const photoViews = new FixedWindowLimiter(PHOTO_VIEWS_PER_MINUTE, 60_000);
   /**
    * Checks under way, by leader. A page asks for its photos all at once, and
@@ -442,7 +490,7 @@ export function registerPhotoCheckRoutes(
     page: MarkingPage,
     status = 200,
   ): void {
-    const { skip, covers, total } = page;
+    const { skip, covers, total, kept } = page;
     const rows = page.people.map((person) => {
       const token =
         person.photo === null
@@ -462,8 +510,8 @@ export function registerPhotoCheckRoutes(
     const goneLine =
       page.gone > 0
         ? html`<p class="muted">
-            ${people(page.gone)} here left the group, so
-            ${page.gone === 1 ? 'is' : 'are'} not shown.
+            ${people(page.gone)} ${page.gone === 1 ? 'is' : 'are'} not shown,
+            because Meetup does not list them in the group any more.
           </p>`
         : '';
     const range =
@@ -476,7 +524,7 @@ export function registerPhotoCheckRoutes(
       title: 'Who do you know?',
       status,
       script: 'photoChecks',
-      address: status === 200 ? undefined : peopleLink(skip),
+      address: status === 200 ? undefined : peopleLink(skip, { kept }),
       body: html`<div class="card kp">
         <h1>Who do you know?</h1>
         ${page.note ?? ''}
@@ -498,9 +546,9 @@ export function registerPhotoCheckRoutes(
                 }
               </p>`
             : html`<p>
-                  ${page.allTicked ? 'Everyone here starts ticked.' : ''} Untick
-                  anyone you have not met, would not recognize, or whose photo
-                  is not them. Only people ticked on this page are marked.
+                  ${page.starts ? STARTS[page.starts] : ''} Untick anyone you
+                  have not met, would not recognize, or whose photo is not them.
+                  Only people ticked on this page are marked.
                 </p>
                 ${range}${goneLine}
                 <div class="kp-tools">
@@ -511,7 +559,7 @@ export function registerPhotoCheckRoutes(
                   <a
                     class="button ghost"
                     data-kp-clear
-                    href="${peopleLink(skip, 'none')}"
+                    href="${peopleLink(skip, { ticks: 'none' })}"
                     >Untick all</a
                   >
                 </div>
@@ -522,6 +570,7 @@ export function registerPhotoCheckRoutes(
                   autocomplete="off"
                   data-kp
                 >
+                  ${ENTER_BUTTON}
                   <input type="hidden" name="_csrf" value="${leader.csrf}" />
                   <input type="hidden" name="skip" value="${skip}" />
                   <input type="hidden" name="covers" value="${covers}" />
@@ -531,7 +580,7 @@ export function registerPhotoCheckRoutes(
                   <div class="kp-foot">
                     <p role="status">
                       <span class="kp-n" data-kp-n></span> of ${rows.length}
-                      ticked. Nothing is saved yet.
+                      ticked. <span data-kp-wait>Nothing is saved yet.</span>
                     </p>
                     <button type="submit" data-kp-save>
                       <span
@@ -546,14 +595,14 @@ export function registerPhotoCheckRoutes(
           ${
             skip > 0
               ? html`<a
-                  href="${peopleLink(Math.max(0, skip - KNOWN_PEOPLE_PAGE))}"
+                  href="${peopleLink(Math.max(0, skip - KNOWN_PEOPLE_PAGE), { kept })}"
                   >Previous people</a
                 >`
               : ''
           }
           ${
             covers > 0 && more
-              ? html`<a href="${peopleLink(next)}"
+              ? html`<a href="${peopleLink(next, { kept })}"
                   >${rows.length === 0 ? 'Next people' : 'Next people, without saving'}</a
                 >`
               : ''
@@ -686,6 +735,7 @@ export function registerPhotoCheckRoutes(
     }
     const { checks, userId } = leader;
     const skip = numberOf(req.query.skip);
+    const kept = req.query.kept === '1';
     const loaded = await loadOptional('photo check people', async () => {
       if (!(await isLinked(userId))) {
         return undefined;
@@ -702,7 +752,10 @@ export function registerPhotoCheckRoutes(
         res,
         503,
         "The list can't be shown right now, because we could not read who is in the group. Nothing was changed.",
-        peopleLink(skip),
+        peopleLink(skip, {
+          ticks: req.query.ticks === 'none' ? 'none' : undefined,
+          kept,
+        }),
       );
       return;
     }
@@ -716,10 +769,49 @@ export function registerPhotoCheckRoutes(
       });
       return;
     }
+    const { goneIds, ...page } = loaded.value;
+    const shownIds = page.people.map((p) => p.memberId);
+    const now = deps.now();
+    const memory = await loadOptional('photo check left out', async () =>
+      (await checks.store()).leftOutBy({
+        leaderDiscordId: userId,
+        memberIds: shownIds,
+        now,
+      }),
+    );
+    // Only tidying up: the page does not depend on it.
+    await loadOptional('photo check left out, old', async () =>
+      (await checks.store()).forgetLeftOut({ goneIds, now }),
+    );
+    // Not read is not "nobody": then no one is ticked, and the page says so.
+    const leftOut = memory.ok === true ? memory.value : undefined;
+    const before = unticked.of(userId);
+    const nobody =
+      req.query.ticks === 'none' ||
+      leftOut === undefined ||
+      (kept && before === undefined);
+    const ticked = (id: string) =>
+      !nobody && before?.has(id) !== true && !leftOut?.has(id);
+    const keeps = kept || before !== undefined;
+    let starts: MarkingPage['starts'];
+    if (shownIds.every(ticked)) {
+      starts = 'all';
+    } else if (!nobody && leftOut.size > 0) {
+      starts = 'left-out';
+    } else if (leftOut && keeps) {
+      starts = 'as-before';
+    }
     marking(res, leader, {
-      ...loaded.value,
-      ticked: () => req.query.ticks !== 'none',
-      allTicked: req.query.ticks !== 'none',
+      ...page,
+      gone: goneIds.length,
+      ticked,
+      starts,
+      kept: keeps,
+      note: leftOut
+        ? undefined
+        : html`<p class="note attn" role="alert">
+            We could not look up who you left out before, so nobody is ticked.
+          </p>`,
     });
   }) as RequestHandler);
 
@@ -736,15 +828,14 @@ export function registerPhotoCheckRoutes(
     );
     const sent = values(req.body, 'known');
     const ticks = sent.flatMap(tickOf);
-    const shown = values(req.body, 'shown')
-      .flatMap(tickOf)
-      .map((row) => row.memberId);
+    const rows = values(req.body, 'shown').flatMap(tickOf);
+    const shown = [...new Set(rows.map((row) => row.memberId))];
     if (ticks.length !== sent.length || ticks.length > KNOWN_PEOPLE_PAGE) {
       only(
         res,
         400,
         'That form could not be read. Nothing was saved.',
-        peopleLink(skip),
+        peopleLink(skip, { kept: true }),
       );
       return;
     }
@@ -757,6 +848,7 @@ export function registerPhotoCheckRoutes(
     ) => {
       const ticked = new Set(ticks.map((tick) => tick.memberId));
       refused.forEach((person) => ticked.delete(person.memberId));
+      unticked.keep(userId, shown, ticked);
       const loaded = await loadOptional('photo check people', async () => {
         const store = await checks.store();
         const [same, facts] = await Promise.all([
@@ -782,7 +874,7 @@ export function registerPhotoCheckRoutes(
           res,
           503,
           'Nothing was saved, and the list cannot be shown again right now.',
-          peopleLink(skip),
+          peopleLink(skip, { kept: true }),
         );
         return;
       }
@@ -790,36 +882,51 @@ export function registerPhotoCheckRoutes(
       const left = same.filter(
         (p) => p.photo !== null && ticked.has(p.memberId),
       ).length;
+      // Who left the group is still on our own list, which cannot know it.
+      const stillListed = refused.filter((person) =>
+        person.reasons.every((reason) => reason === 'left-group'),
+      ).length;
+      const offTheList = shown.length - same.length - stillListed;
       marking(
         res,
         leader,
         {
           people: same,
           skip,
-          covers,
+          covers: Math.max(0, covers - offTheList),
           gone: 0,
+          kept: true,
           ticked: (memberId) => ticked.has(memberId),
           note: note(left, facts),
         },
         status,
       );
     };
-    const plain = (text: string) => () =>
-      html`<p class="note attn" role="alert">
-        <strong>Nothing was saved.</strong> ${text}
-      </p>`;
+    const plain =
+      (text: string, whenTicked = '') =>
+      (left: number) =>
+        html`<p class="note attn" role="alert">
+          <strong>Nothing was saved.</strong> ${text}
+          ${left > 0 ? whenTicked : ''}
+        </p>`;
 
+    if (values(req.body, 'enter').length > 0) {
+      await again(422, plain('', 'Press the button to save.'));
+      return;
+    }
     if (ticks.length === 0) {
       await again(422, plain('Nobody is ticked.'));
       return;
     }
     if (ticks.some((tick) => seen.find(userId, tick.token) === undefined)) {
-      // Too long ago, or before a restart: we cannot say what was shown.
+      // We cannot say what was shown, or it was saved or taken back since.
       await again(
         409,
         plain(
-          'This page was open for too long, or the site restarted. The photos and ' +
-            'your ticks are here again. Look them over and press the button again.',
+          'This page is out of date. It was saved already, a save was undone, it ' +
+            'was open for too long, or the site restarted.',
+          'The photos and your ticks are here again. Look them over and press the ' +
+            'button again.',
         ),
       );
       return;
@@ -839,20 +946,43 @@ export function registerPhotoCheckRoutes(
       );
       return;
     }
+    // Only who this leader was really shown: someone whose photo did not load
+    // is unticked too, and nobody chose that.
+    const known = new Set(ticks.map((tick) => tick.memberId));
+    const leftOut = [...seen.seen(userId, rows).keys()].filter(
+      (id) => !known.has(id),
+    );
     let outcome: Awaited<ReturnType<typeof saveKnownPeople>>;
     try {
-      outcome = await withDeadline(SAVE_STEP_DEADLINE_MS, async () =>
-        saveKnownPeople({
+      outcome = await withDeadline(SAVE_STEP_DEADLINE_MS, async () => {
+        const done = await saveKnownPeople({
           store: await checks.store(),
           membersInGroup: async () => inGroup,
           leaderDiscordId: userId,
           memberIds: ticks.map((tick) => tick.memberId),
+          leftOut,
           seenPhotos: seen.seen(userId, ticks),
           now: deps.now(),
-        }),
-      );
+        });
+        if (done.kind === 'saved') {
+          // In here, so it also runs for a save that ends after the page
+          // stopped waiting for it.
+          seen.end(
+            userId,
+            [...rows, ...ticks].map((row) => row.token),
+          );
+          unticked.saved(userId, shown);
+          const link = `${PUBLIC_APP_ORIGIN}${savePath(done.batchId)}`;
+          postWithoutWaiting(checks, {
+            title: 'Photo checks: people marked as known',
+            description: `<@${userId}> marked ${people(done.marked.length)} as photo-checked.\n${link}`,
+          });
+        }
+        return done;
+      });
     } catch (error: unknown) {
       logger.warn(`Photo check save failed: ${errorName(error)}`);
+      unticked.keep(userId, shown, new Set(ticks.map((t) => t.memberId)));
       // A save past its time may still go through.
       only(
         res,
@@ -885,10 +1015,6 @@ export function registerPhotoCheckRoutes(
       return;
     }
     const { batchId, marked } = outcome;
-    postWithoutWaiting(checks, {
-      title: 'Photo checks: people marked as known',
-      description: `<@${userId}> marked ${people(marked.length)} as photo-checked.\n${PUBLIC_APP_ORIGIN}${savePath(batchId)}`,
-    });
     // Who was saved is off the list, so the next page starts that much earlier.
     const next = Math.max(0, skip + covers - marked.length - already);
     res.redirect(
@@ -905,16 +1031,17 @@ export function registerPhotoCheckRoutes(
     const { session } = dashboardLocals(res);
     const checks = deps.photoChecks;
     const token = String(req.params.token);
+    // One answer for every refusal: nothing here says why. The limit comes
+    // after the switch, so that a page that is Off has no limit to show.
+    if (!checks || !(await checks.on())) {
+      notFound(res);
+      return;
+    }
     if (!photoViews.take(session.userId)) {
       res.status(429).type('text').send('Too many photos. Wait a minute.');
       return;
     }
-    // One answer for every refusal: nothing here says why.
-    if (
-      !checks ||
-      !(await checks.on()) ||
-      (await photoLeadership(session.userId)) !== 'leader'
-    ) {
+    if ((await photoLeadership(session.userId)) !== 'leader') {
       notFound(res);
       return;
     }
@@ -979,21 +1106,29 @@ export function registerPhotoCheckRoutes(
       deps.staffNames,
       leaderIds([batch], saved),
     );
+    const next = numberOf(req.query.next);
+    const counts =
+      req.query.did === 'saved'
+        ? await loadOptional('photo check counts', async () =>
+            knownPeopleCounts({ store: await checks.store(), now: deps.now() }),
+          )
+        : undefined;
+    const more = counts?.ok !== true || counts.value.waiting > next;
     dashboardPage(res, {
       title: 'Saved photo checks',
       body: html`<div class="card kp">
           <h1>${TITLE}</h1>
           ${savedNote(req.query, batch, saved)}
           ${
-            req.query.did === 'saved'
-              ? html`<p>
-                  <a
-                    class="button"
-                    href="${peopleLink(numberOf(req.query.next))}"
-                    >Show the next 50</a
-                  >
-                </p>`
-              : ''
+            req.query.did !== 'saved'
+              ? ''
+              : more
+                ? html`<p>
+                    <a class="button" href="${peopleLink(next)}"
+                      >Show the next people</a
+                    >
+                  </p>`
+                : html`<p>You are at the end of the list.</p>`
           }
           ${backLink()}
         </div>
@@ -1049,9 +1184,23 @@ export function registerPhotoCheckRoutes(
       outcome = await withDeadline(SAVE_STEP_DEADLINE_MS, async () => {
         const store = await checks.store();
         const input = { batchId, leaderDiscordId: userId, now: deps.now() };
-        return one
-          ? store.undoPerson({ ...input, memberId: member[0] })
-          : store.undoSave(input);
+        const done = one
+          ? await store.undoPerson({ ...input, memberId: member[0] })
+          : await store.undoSave(input);
+        if (done.kind === 'undone') {
+          // In here for the same reason as after a save.
+          seen.endFor(done.removed);
+          const kept = done.keptAsHostCheck.length;
+          postWithoutWaiting(checks, {
+            title: 'Photo checks: undone',
+            description: `<@${userId}> took back the mark of ${people(done.removed.length)}.${
+              kept > 0
+                ? ` ${people(kept)} stayed photo-checked, because a host matched their photo at the door.`
+                : ''
+            }\n${PUBLIC_APP_ORIGIN}${savePath(batchId)}`,
+          });
+        }
+        return done;
       });
     } catch (error: unknown) {
       logger.warn(`Photo check undo failed: ${errorName(error)}`);
@@ -1066,17 +1215,6 @@ export function registerPhotoCheckRoutes(
     if (outcome.kind === 'not-found') {
       notFound(res);
       return;
-    }
-    if (outcome.kind === 'undone') {
-      const kept = outcome.keptAsHostCheck.length;
-      postWithoutWaiting(checks, {
-        title: 'Photo checks: undone',
-        description: `<@${userId}> took back the mark of ${people(outcome.removed.length)}.${
-          kept > 0
-            ? ` ${people(kept)} stayed photo-checked, because a host matched their photo at the door.`
-            : ''
-        }\n${PUBLIC_APP_ORIGIN}${savePath(batchId)}`,
-      });
     }
     res.redirect(
       303,

@@ -517,6 +517,7 @@ form[data-kp] ul.kp-list>li:last-child{border-bottom:0}
 ul.kp-list>li[hidden]{display:none}
 ul.kp-list+p{margin:var(--s3) 0 0}
 .kp .note>:last-child{margin-bottom:0}
+.kp button.sr-only{min-height:0;padding:0;border:0}
 ul.kp-list form{margin:0}
 .kp-photo{flex:none;width:64px;height:64px;border-radius:12px;object-fit:cover;background:var(--raised)}
 img.kp-photo{position:relative}

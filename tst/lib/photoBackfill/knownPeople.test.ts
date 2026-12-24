@@ -200,6 +200,7 @@ describe('saving', () => {
       membersInGroup,
       leaderDiscordId: LEADER,
       memberIds: ['1001', '1002', '1001'],
+      leftOut: ['1003'],
       seenPhotos: SEEN,
       now: NOW,
     });
@@ -207,6 +208,7 @@ describe('saving', () => {
     expect(store.save).toHaveBeenCalledWith({
       leaderDiscordId: LEADER,
       memberIds: ['1001', '1002'],
+      leftOut: ['1003'],
       inGroup,
       seenPhotos: SEEN,
       now: NOW,
@@ -223,6 +225,7 @@ describe('saving', () => {
         },
         leaderDiscordId: LEADER,
         memberIds: ['1001'],
+        leftOut: [],
         seenPhotos: SEEN,
         now: NOW,
       }),
@@ -237,6 +240,7 @@ describe('saving', () => {
       membersInGroup,
       leaderDiscordId: LEADER,
       memberIds: ['1001', 'x', '01001'],
+      leftOut: [],
       seenPhotos: SEEN,
       now: NOW,
     });
@@ -266,7 +270,12 @@ describe('one page of people', () => {
     expect(KNOWN_PEOPLE_PAGE).toBe(50);
     expect(page.people.map((p) => p.memberId)).toEqual(ids);
     expect(membersInGroup.mock.calls).toEqual([[ids]]);
-    expect(page).toMatchObject({ skip: 50, covers: 50, total: 120, gone: 0 });
+    expect(page).toMatchObject({
+      skip: 50,
+      covers: 50,
+      total: 120,
+      goneIds: [],
+    });
   });
 
   it('leaves out who left the group and says how many; someone without a usable photo has none', async () => {
@@ -285,7 +294,7 @@ describe('one page of people', () => {
       ['1001', 'p1001'],
       ['1999', null],
     ]);
-    expect(page).toMatchObject({ covers: 3, total: 3, gone: 1 });
+    expect(page).toMatchObject({ covers: 3, total: 3, goneIds: ['1003'] });
   });
 
   it('shows nobody when Meetup cannot be read, and asks nothing past the end', async () => {
@@ -354,6 +363,7 @@ describe('one page of people', () => {
         membersInGroup,
         leaderDiscordId: LEADER,
         memberIds: many(51).map((p) => p.memberId),
+        leftOut: [],
         seenPhotos: SEEN,
         now: NOW,
       }),

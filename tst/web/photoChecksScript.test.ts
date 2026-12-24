@@ -18,9 +18,10 @@ function part<T extends object>(over: T) {
       heard[name] = fn;
     },
     /** Whether the page stopped what the browser would do. */
-    fire: (name: string) => {
+    fire: (name: string, more: { submitter?: unknown } = {}) => {
       let stopped = false;
       heard[name]?.({
+        ...more,
         preventDefault: () => {
           stopped = true;
         },
@@ -55,6 +56,7 @@ function harness(names: string[], broken: string[] = []) {
   });
   const number = { textContent: '' };
   const save = { disabled: false };
+  const wait = { textContent: '' };
   const clear = part({});
   const input = part({ value: '' });
   const find = { hidden: true, querySelector: () => input };
@@ -66,7 +68,9 @@ function harness(names: string[], broken: string[] = []) {
       }
       return sel.startsWith('input') ? rows.map((row) => row.box) : [number];
     },
-    querySelector: () => save,
+    querySelector: (sel: string) => {
+      return sel === '[data-kp-wait]' ? wait : save;
+    },
   });
   const parts: Record<string, unknown> = {
     'form[data-kp]': form,
@@ -80,7 +84,7 @@ function harness(names: string[], broken: string[] = []) {
     ...args: unknown[]
   ) => void;
   run({ querySelector: (sel: string) => parts[sel] ?? null }, window);
-  return { rows, number, save, clear, input, find, shown, form, window };
+  return { rows, number, save, wait, clear, input, find, shown, form, window };
 }
 
 const NAMES = ['Sample Alder Nguyen', 'Sample Élan Đào', 'Sample Plain Dao'];
@@ -96,6 +100,12 @@ describe('PHOTO_CHECKS_SCRIPT', () => {
     expect(page.clear.fire('click')).toBe(true);
     expect(page.number.textContent).toBe('0');
     expect(page.save.disabled).toBe(true);
+  });
+
+  it('Enter in a box, which presses the first button of the form, does nothing', () => {
+    const page = harness(NAMES);
+    expect(page.form.fire('submit', { submitter: {} })).toBe(true);
+    expect(page.form.fire('submit', { submitter: page.save })).toBe(false);
   });
 
   it('unticks someone whose photo did not load, before or after it ran', () => {
@@ -124,6 +134,46 @@ describe('PHOTO_CHECKS_SCRIPT', () => {
     page.input.fire('input');
     expect(page.shown.textContent).toBe('');
     expect(page.rows.some((row) => row.hidden)).toBe(false);
+  });
+
+  it('cannot be saved while a search hides anyone, and says how to go on', () => {
+    const page = harness(NAMES);
+    const search = (text: string) => {
+      page.input.value = text;
+      page.input.fire('input');
+    };
+    expect(page.wait.textContent).toBe('Nothing is saved yet.');
+    search('dao');
+    expect(page.save.disabled).toBe(true);
+    expect(page.form.fire('submit')).toBe(true);
+    expect(page.wait.textContent).toBe('Clear the search to save.');
+    // Ticks and unticks made during the search are kept.
+    page.rows[1].box.checked = false;
+    page.form.fire('change');
+    expect(page.save.disabled).toBe(true);
+    search('');
+    expect(page.save.disabled).toBe(false);
+    expect(page.wait.textContent).toBe('Nothing is saved yet.');
+    expect(page.rows.map((row) => row.box.checked)).toEqual([
+      true,
+      false,
+      true,
+    ]);
+    // One that hides nobody is in nobody's way.
+    search('sample');
+    expect(page.save.disabled).toBe(false);
+    expect(page.form.fire('submit')).toBe(false);
+  });
+
+  it('says how many a search hides are ticked, also after Untick all', () => {
+    const page = harness(NAMES);
+    page.input.value = 'dao';
+    page.input.fire('input');
+    expect(page.shown.textContent).toBe(
+      'Showing 2 of 3 on this page. Ticked but not shown: 1.',
+    );
+    page.clear.fire('click');
+    expect(page.shown.textContent).toBe('Showing 2 of 3 on this page.');
   });
 
   it('warns before changed ticks are lost, and not while saving', () => {

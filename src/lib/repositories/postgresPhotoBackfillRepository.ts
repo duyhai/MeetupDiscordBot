@@ -9,6 +9,7 @@ import { pacificToday } from '../helpers/suspensionList.js';
 import {
   KNOWN_PEOPLE_RULES,
   KnownPeopleRules,
+  LEFT_OUT_MONTHS,
   PersonFacts,
   RefusedPerson,
   SavedBatch,
@@ -57,6 +58,10 @@ const PHOTO_BACKFILL_LOCK_CLASS = 52082;
  * - photo_check_log: one line per person per change, append-only. Undo
  *   deletes the member_photo_checks row, so this is what still says who
  *   marked whom. A leader who undoes needs no linked Meetup account.
+ * - photo_check_left_out: who a leader left unticked in a save, or took
+ *   back, and when, so that they start unticked for that leader the next
+ *   time. It says what one leader remembers and nothing about the person:
+ *   read for that leader only, and no reason to leave anyone off.
  */
 export const PHOTO_BACKFILL_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS photo_check_batches (
@@ -80,6 +85,12 @@ CREATE TABLE IF NOT EXISTS photo_check_log (
   by_meetup  TEXT CHECK (by_meetup ~ ${LEADER_MEETUP_ID_SQL}),
   at         TIMESTAMPTZ NOT NULL,
   CHECK (change = 'undone' OR by_meetup IS NOT NULL)
+);
+CREATE TABLE IF NOT EXISTS photo_check_left_out (
+  leader_discord TEXT NOT NULL CHECK (leader_discord ~ ${DISCORD_ID_SQL}),
+  member_id      TEXT NOT NULL CHECK (member_id ~ '${CHECKIN_ID.source}'),
+  left_out_at    TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (leader_discord, member_id)
 );
 DO $do$
 BEGIN
@@ -126,6 +137,9 @@ export async function ensurePhotoBackfillSchema(
  * count for both. WAITLIST never does, nor an event where a host marked
  * the person as a no-show in check-in.
  *
+ * A host's doubt counts until a later match, whatever else was marked since
+ * (event_checkin_doubts, and the marks for one stored before that table).
+ *
  * Bans are not read here (withBans).
  */
 const FACTS_SQL = `
@@ -155,9 +169,12 @@ WITH events AS (
   SELECT unnest($4::text[])
 ), answers AS (
   SELECT member_id,
-         max(marked_at) FILTER (WHERE answer = 'not-sure') AS not_sure_at,
-         max(marked_at) FILTER (WHERE answer = 'matched') AS matched_at
-    FROM event_checkin_marks WHERE answer IN ('not-sure', 'matched')
+         max(at) FILTER (WHERE doubt) AS not_sure_at,
+         max(at) FILTER (WHERE NOT doubt) AS matched_at
+    FROM (SELECT member_id, marked_at AS at, answer = 'not-sure' AS doubt
+            FROM event_checkin_marks WHERE answer IN ('not-sure', 'matched')
+          UNION ALL
+          SELECT member_id, doubted_at, true FROM event_checkin_doubts) said
    GROUP BY member_id
 )
 SELECT p.member_id, m.name,
@@ -245,62 +262,69 @@ const nobody = (memberId: string): PersonFacts => ({
 });
 
 /**
+ * How long a save or undo waits for one lock, and how long it may hold up
+ * hosts' marks and new bans, all its statements together.
+ */
+const WAIT_MS = 2_000;
+const HOLD_MS = 5_000;
+
+/**
  * One save or undo at a time, and none while a host's mark is half
  * written. A mark holds event_checkin_marks for writing until it commits,
  * so this waits for the ones under way and new ones wait for this: their
  * photo check is then written, or seen, whole. Both locks are taken before
  * any row is touched, so this never waits while holding something a mark
  * needs.
+ *
+ * Marks made at the door wait behind this, even while it waits itself, so
+ * from the second lock on everything has short limits: a save or undo that
+ * meets a slow database fails (nothing is changed, and it can be sent
+ * again) and the marks go through. Postgres limits one statement at a time,
+ * so the answer is a function to call before each statement that follows:
+ * it gives that statement only what is left of HOLD_MS. Postgres does not
+ * limit the commit itself, where nothing is left to do (no deferred
+ * constraint on these tables).
  */
-async function lockOutOthers(client: pg.PoolClient): Promise<void> {
+async function lockOutOthers(
+  client: pg.PoolClient,
+): Promise<() => Promise<void>> {
   await client.query('SELECT pg_advisory_xact_lock($1, 0)', [
     PHOTO_BACKFILL_LOCK_CLASS,
   ]);
-  await client.query('LOCK TABLE event_checkin_marks IN SHARE MODE');
-}
-
-/**
- * How long a save waits for a ban being written, and may hold up the next,
- * all its statements together.
- */
-const BAN_WAIT_MS = 2_000;
-const BAN_HOLD_MS = 5_000;
-
-/**
- * No ban is added or lifted from here to the end of the transaction, so a
- * ban is either seen by this save or recorded after it. Taken as late as
- * possible, and with short limits: recording a ban matters more than this
- * save, which fails instead (nothing is saved, and it can be sent again).
- * No ban write touches anything lockOutOthers holds, so the two cannot
- * block each other for good.
- *
- * Postgres limits one statement at a time, so the answer is a function to
- * call before each statement that follows: it gives that statement only
- * what is left of BAN_HOLD_MS. Postgres does not limit the commit itself,
- * where nothing is left to do (no deferred constraint on these tables).
- */
-async function holdBans(client: pg.PoolClient): Promise<() => Promise<void>> {
-  const limit = async (ms: number): Promise<void> => {
-    await client.query(
-      `SELECT set_config('lock_timeout', $1, true),
-              set_config('statement_timeout', $2, true),
-              set_config('idle_in_transaction_session_timeout', $2, true)`,
-      [`${BAN_WAIT_MS}ms`, `${ms}ms`],
-    );
-  };
-  await limit(BAN_HOLD_MS);
-  await client.query('LOCK TABLE member_bans IN SHARE MODE');
-  const until = performance.now() + BAN_HOLD_MS;
+  const until = performance.now() + HOLD_MS;
   const withinLimit = async (): Promise<void> => {
     const left = Math.floor(until - performance.now());
     if (left < 1) {
       // As Postgres says it: query_canceled.
       throw new PhotoBackfillStorageError('57014');
     }
-    await limit(left);
+    await client.query(
+      `SELECT set_config('lock_timeout', $1, true),
+              set_config('statement_timeout', $2, true),
+              set_config('idle_in_transaction_session_timeout', $2, true)`,
+      [`${WAIT_MS}ms`, `${left}ms`],
+    );
   };
-  await client.query('LOCK TABLE member_ban_identities IN SHARE MODE');
+  await withinLimit();
+  await client.query('LOCK TABLE event_checkin_marks IN SHARE MODE');
   return withinLimit;
+}
+
+/**
+ * No ban is added or lifted from here to the end of the transaction, so a
+ * ban is either seen by this save or recorded after it. Taken as late as
+ * possible: recording a ban matters more than this save, which fails first
+ * (lockOutOthers). No ban write touches anything lockOutOthers holds, so
+ * the two cannot block each other for good.
+ */
+async function holdBans(
+  client: pg.PoolClient,
+  withinLimit: () => Promise<void>,
+): Promise<void> {
+  await withinLimit();
+  await client.query('LOCK TABLE member_bans IN SHARE MODE');
+  await withinLimit();
+  await client.query('LOCK TABLE member_ban_identities IN SHARE MODE');
 }
 
 /** The Meetup id linked to this leader's Discord account, if any. */
@@ -480,6 +504,60 @@ export class PostgresPhotoBackfillRepository {
     );
   }
 
+  /** Who of these this leader left out before, and not too long ago. */
+  async leftOutBy(input: {
+    leaderDiscordId: string;
+    memberIds: readonly string[];
+    now: Date;
+  }): Promise<Set<string>> {
+    return withoutDetails(async () => {
+      const { rows } = await this.pool.query<{ member_id: string }>(
+        `SELECT member_id FROM photo_check_left_out
+          WHERE leader_discord = $1 AND member_id = ANY($2::text[])
+            AND left_out_at > $3::timestamptz - make_interval(months => ${LEFT_OUT_MONTHS})`,
+        [input.leaderDiscordId, [...input.memberIds], input.now],
+      );
+      return new Set(rows.map((row) => row.member_id));
+    });
+  }
+
+  /**
+   * Deletes what is kept about people who left the group, for every leader,
+   * and whatever is too old. A row that a save is writing is passed over,
+   * so the two never wait for each other.
+   */
+  async forgetLeftOut(input: {
+    goneIds: readonly string[];
+    now: Date;
+  }): Promise<void> {
+    await withoutDetails(() =>
+      this.pool.query(
+        `DELETE FROM photo_check_left_out o
+          USING (SELECT leader_discord, member_id FROM photo_check_left_out
+                  WHERE member_id = ANY($1::text[])
+                     OR left_out_at <= $2::timestamptz - make_interval(months => ${LEFT_OUT_MONTHS})
+                    FOR UPDATE SKIP LOCKED) x
+          WHERE o.leader_discord = x.leader_discord AND o.member_id = x.member_id`,
+        [[...input.goneIds], input.now],
+      ),
+    );
+  }
+
+  private async leaveOut(
+    client: pg.PoolClient,
+    leaderDiscordId: string,
+    memberIds: readonly string[],
+    now: Date,
+  ): Promise<void> {
+    await client.query(
+      `INSERT INTO photo_check_left_out (leader_discord, member_id, left_out_at)
+       SELECT $1, unnest($2::text[]), $3
+       ON CONFLICT (leader_discord, member_id)
+         DO UPDATE SET left_out_at = EXCLUDED.left_out_at`,
+      [leaderDiscordId, [...memberIds], now],
+    );
+  }
+
   /** The saves, newest first. */
   async savedBatches(input: {
     offset: number;
@@ -579,10 +657,12 @@ export class PostgresPhotoBackfillRepository {
    * is Meetup's answer, read before this is called (saveKnownPeople).
    * `seenPhotos` is what the server sent this leader (SeenPhotos): nobody
    * is marked whose photo they were not shown, or who has another one now.
+   * `leftOut` is remembered with the save, for this leader (leftOutBy).
    */
   async save(input: {
     leaderDiscordId: string;
     memberIds: readonly string[];
+    leftOut: readonly string[];
     inGroup: ReadonlySet<string>;
     seenPhotos: ReadonlyMap<string, string>;
     now: Date;
@@ -595,18 +675,21 @@ export class PostgresPhotoBackfillRepository {
     return this.transaction(
       'photo check save transaction',
       async (client): Promise<SaveOutcome> => {
-        await lockOutOthers(client);
+        const withinLimit = await lockOutOthers(client);
+        await withinLimit();
         const leader = await leaderMeetupId(client, leaderDiscordId);
         if (leader === null) {
           return { kind: 'not-linked' };
         }
+        await withinLimit();
         const rows = await this.facts(
           client,
           now,
           memberIds.filter((id) => CHECKIN_ID.test(id)),
         );
+        await withinLimit();
         const prints = await this.prints(client, memberIds);
-        const withinLimit = await holdBans(client);
+        await holdBans(client, withinLimit);
         await withinLimit();
         const facts = new Map(
           (await withBans(client, rows)).map((p) => [p.memberId, p]),
@@ -673,12 +756,26 @@ export class PostgresPhotoBackfillRepository {
           byMeetup: leader,
           at: now,
         });
+        await withinLimit();
+        await client.query(
+          `DELETE FROM photo_check_left_out
+            WHERE leader_discord = $1 AND member_id = ANY($2::text[])`,
+          [leaderDiscordId, memberIds],
+        );
+        const leftOut = [...new Set(input.leftOut)].filter(
+          (id) => CHECKIN_ID.test(id) && !memberIds.includes(id),
+        );
+        await withinLimit();
+        await this.leaveOut(client, leaderDiscordId, leftOut, now);
         return { kind: 'saved', batchId, marked, alreadyChecked };
       },
     );
   }
 
-  /** Takes back a whole save: everyone in it who is still marked by it. */
+  /**
+   * Takes back a whole save: everyone in it who is still marked by it. That
+   * says nothing about any one of them, so they start ticked again.
+   */
   async undoSave(input: {
     batchId: number;
     leaderDiscordId: string;
@@ -687,7 +784,10 @@ export class PostgresPhotoBackfillRepository {
     return this.undo({ ...input, memberId: null });
   }
 
-  /** Takes back one person of a save and leaves the others. */
+  /**
+   * Takes back one person of a save and leaves the others. The next time
+   * they start unticked for the leader who did.
+   */
   async undoPerson(input: {
     batchId: number;
     memberId: string;
@@ -722,7 +822,8 @@ export class PostgresPhotoBackfillRepository {
     return this.transaction(
       'photo check undo transaction',
       async (client): Promise<UndoOutcome> => {
-        await lockOutOthers(client);
+        const withinLimit = await lockOutOthers(client);
+        await withinLimit();
         const batch = await client.query<{ undone: boolean }>(
           `SELECT undone_at IS NOT NULL AS undone FROM photo_check_batches b
             WHERE id = $1
@@ -737,7 +838,9 @@ export class PostgresPhotoBackfillRepository {
         if (batch.rows[0].undone) {
           return { kind: 'already-undone' };
         }
+        await withinLimit();
         const leader = await leaderMeetupId(client, leaderDiscordId);
+        await withinLimit();
         const kept = await client.query<{ member_id: string }>(
           `UPDATE member_photo_checks c
               SET source = 'host', checked_at = h.marked_at,
@@ -752,6 +855,7 @@ export class PostgresPhotoBackfillRepository {
            RETURNING c.meetup_member_id AS member_id`,
           [batchId, memberId],
         );
+        await withinLimit();
         const removed = await client.query<{ member_id: string }>(
           `DELETE FROM member_photo_checks
             WHERE source = 'backfill' AND batch_id = $1
@@ -770,6 +874,7 @@ export class PostgresPhotoBackfillRepository {
         if (memberId !== null && changed.length === 0) {
           return { kind: 'already-undone' };
         }
+        await withinLimit();
         await this.log(client, {
           batchId,
           memberIds: changed,
@@ -778,7 +883,10 @@ export class PostgresPhotoBackfillRepository {
           byMeetup: leader,
           at: now,
         });
-        if (memberId === null) {
+        await withinLimit();
+        if (memberId !== null) {
+          await this.leaveOut(client, leaderDiscordId, outcome.removed, now);
+        } else {
           await client.query(
             `UPDATE photo_check_batches
                 SET undone_at = $2, undone_by_discord = $3, undone_by_meetup = $4

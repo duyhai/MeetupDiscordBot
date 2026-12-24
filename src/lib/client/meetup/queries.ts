@@ -269,6 +269,9 @@ export const getGroupMembershipsByIds = gql`
     groupByUrlname(urlname: $urlname) {
       id
       memberships(first: $first, filter: { memberIds: $memberIds }) {
+        pageInfo {
+          hasNextPage
+        }
         edges {
           metadata {
             status

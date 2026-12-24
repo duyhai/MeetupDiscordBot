@@ -188,6 +188,7 @@ function fakeStore(seed: { marks?: CheckinMark[]; finished?: boolean } = {}) {
         return mark;
       },
     ),
+    doubt: vi.fn(async () => undefined),
     countHereOnOpening: vi.fn(
       async (input: { eventId: string; memberId: string; at: Date }) => {
         const current = marks.get(input.memberId);
@@ -1662,6 +1663,26 @@ describe('a quick correction by the same host', () => {
     expect(app.marks.get(ANA)?.answer).toBe('matched');
   });
 
+  it('the note is sent for a "not sure" that arrives after a later Here of the same phone', async () => {
+    const app = await setup({ now: NOW });
+    const ana = (answer: string, made: number) =>
+      app.post(
+        `${PAGE}/mark`,
+        {
+          memberId: ANA,
+          answer,
+          t: String(T + made),
+          now: String(T + made),
+          s: String(T + made),
+        },
+        { json: true },
+      );
+    await ana('here', 700);
+    expect((await ana('not-sure', 0)).status).toBe(204);
+    expect(app.marks.get(ANA)?.answer).toBe('here');
+    expect(app.alert).toHaveBeenCalledTimes(1);
+  });
+
   it('the real page script against the real routes: No-show, then Here while the first is slow', async () => {
     const app = await setup({ now: NOW, ticking: true });
     const page = await app.get(PAGE);
@@ -1825,6 +1846,89 @@ describe('marks that waited on a phone', () => {
       answer: 'no-show',
     });
     expect(plain.status).toBe(303);
+  });
+
+  describe('a "not sure" that is refused as a mark is still told to leadership', () => {
+    /** A co-host tapped Here five minutes ago. */
+    const withHere = () =>
+      setup({
+        now: NOW,
+        seed: {
+          marks: [
+            {
+              ...markOf('Ana', 'here', COHOST_ID),
+              markedAt: new Date(NOW.getTime() - 5 * 60_000),
+            },
+          ],
+        },
+      });
+    const TOLD = 'Leadership knows you were not sure.';
+
+    it.each([
+      ['too old', () => waited(10)],
+      ['made from a page that showed another answer', () => ({ seen: '' })],
+    ])('%s', async (_why, over) => {
+      const app = await withHere();
+      const press = (answer: string) =>
+        app.post(
+          `${PAGE}/mark`,
+          { memberId: ANA, answer, ...over() },
+          { json: true },
+        );
+      const res = await press('not-sure');
+      expect(res.status).toBe(409);
+      expect(res.text).toContain(TOLD);
+      expect(app.marks.get(ANA)?.answer).toBe('here');
+      expect(app.notes).toEqual([
+        { kind: 'not-sure', memberId: ANA, sentBy: HOST_ID },
+      ]);
+      expect(app.alert).toHaveBeenCalledTimes(1);
+      // Sent again, it is refused again, and leadership is told once.
+      expect((await press('not-sure')).status).toBe(409);
+      expect(app.alert).toHaveBeenCalledTimes(1);
+      // No other answer says anything about a doubt.
+      const other = await press('no-show');
+      expect(other.status).toBe(409);
+      expect(other.text).not.toContain(TOLD);
+    });
+
+    it('when nobody can tell how long it waited', async () => {
+      const app = await setup({ now: NOW });
+      for (const [i, times] of [
+        { t: String(sentAt + 2_001), now: String(sentAt) },
+        waited(91),
+      ].entries()) {
+        // eslint-disable-next-line no-await-in-loop
+        const res = await app.post(
+          `${PAGE}/mark`,
+          { memberId: ANA, answer: 'not-sure', ...times },
+          { json: true },
+        );
+        expect(res.status).toBe(409);
+        expect(res.text).toContain(TOLD);
+        expect(app.store.doubt).toHaveBeenCalledTimes(i + 1);
+      }
+      expect(app.store.doubt).toHaveBeenLastCalledWith({
+        eventId: EVENT_ID,
+        memberId: ANA,
+        host: HOST_ID,
+        at: expect.any(Date) as Date,
+      });
+      expect(app.store.mark).not.toHaveBeenCalled();
+      expect(app.alert).toHaveBeenCalledTimes(1);
+    });
+
+    it('and the page does not say so when the note did not go', async () => {
+      const app = await withHere();
+      app.alert.mockResolvedValue(false);
+      const res = await app.post(
+        `${PAGE}/mark`,
+        { memberId: ANA, answer: 'not-sure', ...waited(10) },
+        { json: true },
+      );
+      expect(res.status).toBe(409);
+      expect(res.text).not.toContain(TOLD);
+    });
   });
 
   it('409 for a time in the future, one from before check-in opened, or one that is not a time', async () => {

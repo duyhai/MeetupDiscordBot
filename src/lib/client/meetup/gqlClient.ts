@@ -561,6 +561,14 @@ export class GqlMeetupClient {
         // candidates page must say so rather than list no one.
         throw new Error('getGroupMembershipsByIds returned no memberships');
       }
+      const ids = edges.map((edge) => edge?.node?.id);
+      if (
+        strict &&
+        (result.groupByUrlname.memberships.pageInfo?.hasNextPage === true ||
+          new Set(ids).size < ids.length)
+      ) {
+        throw new Error('getGroupMembershipsByIds: not the whole answer');
+      }
       for (const edge of edges) {
         if (
           strict &&

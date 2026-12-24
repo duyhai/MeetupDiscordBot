@@ -75,6 +75,26 @@ export class SeenPhotos {
     return this.live(leaderId, token);
   }
 
+  /** The form these came with was saved: sent again, it is an old one. */
+  end(leaderId: string, tokens: readonly string[]): void {
+    tokens
+      .filter((token) => this.live(leaderId, token))
+      .forEach((token) => this.entries.delete(token));
+  }
+
+  /**
+   * These people were taken back: a page any leader has open since before
+   * that cannot mark them again without a new look.
+   */
+  endFor(memberIds: readonly string[]): void {
+    const gone = new Set(memberIds);
+    this.entries.forEach((entry, token) => {
+      if (gone.has(entry.memberId)) {
+        this.entries.delete(token);
+      }
+    });
+  }
+
   /** The whole photo was sent. */
   markServed(leaderId: string, token: string): void {
     const entry = this.live(leaderId, token);

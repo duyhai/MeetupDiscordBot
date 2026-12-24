@@ -48,6 +48,11 @@ const CHECKIN_LOCK_CLASS = 52081;
  *   `automatic` on either: nobody pressed anything, a host was counted as
  *   here when they opened check-in. `client` and `client_seq` say which
  *   sign-in (a marker that names nobody) sent a change and in what order.
+ * - event_checkin_doubts: which host was not sure about whose photo, and
+ *   when. Kept apart from the marks, because the doubt outlives them: a
+ *   later "here" or "no-show" does not answer it, and a "not sure" that was
+ *   refused as a mark is still one. Whoever reads it counts a "not-sure" in
+ *   the marks too, which an earlier version stored without a line here.
  * - event_checkin_state: whether the host pressed Finish.
  * - event_checkin_notes: which quiet notes were sent, so one is not sent
  *   twice. It never holds the host's words. Its two checks are re-made on
@@ -86,6 +91,13 @@ ALTER TABLE event_checkin_log
   ADD COLUMN IF NOT EXISTS client TEXT,
   ADD COLUMN IF NOT EXISTS client_seq BIGINT;
 CREATE INDEX IF NOT EXISTS event_checkin_log_event ON event_checkin_log (event_id, id);
+CREATE TABLE IF NOT EXISTS event_checkin_doubts (
+  event_id   TEXT NOT NULL CHECK (event_id ~ ${EVENT_ID_SQL}),
+  member_id  TEXT NOT NULL CHECK (member_id ~ ${MEETUP_ID_SQL}),
+  host_id    TEXT NOT NULL CHECK (host_id ~ ${MEETUP_ID_SQL}),
+  doubted_at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (event_id, member_id, host_id)
+);
 CREATE TABLE IF NOT EXISTS event_checkin_state (
   event_id    TEXT PRIMARY KEY CHECK (event_id ~ ${EVENT_ID_SQL}),
   finished_at TIMESTAMPTZ,
@@ -195,6 +207,39 @@ export class CheckinUnseenError extends Error {
 /** What a mark came to: the one that stands, or why it was refused. */
 type MarkOutcome = CheckinMark | CheckinStaleError | CheckinUnseenError | null;
 
+/** A host's doubt about a photo: kept until a later match. */
+async function keepDoubt(
+  client: pg.PoolClient,
+  doubt: { eventId: string; memberId: string; host: string; at: Date },
+): Promise<void> {
+  await client.query(
+    `INSERT INTO event_checkin_doubts (event_id, member_id, host_id, doubted_at)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (event_id, member_id, host_id) DO UPDATE
+       SET doubted_at = GREATEST(event_checkin_doubts.doubted_at, EXCLUDED.doubted_at)`,
+    [doubt.eventId, doubt.memberId, doubt.host, doubt.at],
+  );
+}
+
+/**
+ * A host was not sure. It overrules leadership's list ('backfill'), so the
+ * next host is asked again, and keeps the person off that list. The lock
+ * waits for a save under way, which holds this table, so its row is seen
+ * here, and the next save sees the doubt.
+ */
+async function takeDoubt(
+  client: pg.PoolClient,
+  doubt: { eventId: string; memberId: string; host: string; at: Date },
+): Promise<void> {
+  await client.query('LOCK TABLE event_checkin_marks IN ROW EXCLUSIVE MODE');
+  await client.query(
+    `DELETE FROM member_photo_checks
+      WHERE meetup_member_id = $1 AND source = 'backfill'`,
+    [doubt.memberId],
+  );
+  await keepDoubt(client, doubt);
+}
+
 /** What hosts marked at their events, and who has been photo-checked. */
 export class PostgresCheckinRepository {
   private static singleton: Promise<PostgresCheckinRepository> | undefined;
@@ -290,6 +335,11 @@ export class PostgresCheckinRepository {
    * the page came to be old. Two differences do not count: the last change
    * was this sign-in's own, or nobody gave it (an automatic mark).
    *
+   * A `not-sure` counts even when it is refused as a mark, or changes
+   * nothing: leadership's mark of the person goes and the doubt is kept
+   * (event_checkin_doubts). Only taking the mark away again ends it, and
+   * only for the host who does so.
+   *
    * Only `matched` records a photo check (source `host`, this event). Any
    * change away from `matched` removes that record again, but only the one
    * this event made: a backfill's, leadership's or an earlier event's stays.
@@ -337,27 +387,13 @@ export class PostgresCheckinRepository {
         );
         const standing =
           current.rows.length > 0 ? toMark(current.rows[0]) : null;
-        /**
-         * A host's doubt overrules leadership's list ('backfill'), also when
-         * it repeats the answer already stored: the next host is asked
-         * again. Called wherever a "not sure" is taken, before any return
-         * for "nothing changed". The lock waits for a save under way, which
-         * holds this table, so its row is seen here.
-         */
-        const hostIsNotSure = async (): Promise<void> => {
-          if (answer !== 'not-sure') {
-            return;
-          }
-          await client.query(
-            'LOCK TABLE event_checkin_marks IN ROW EXCLUSIVE MODE',
-          );
-          await client.query(
-            `DELETE FROM member_photo_checks
-              WHERE meetup_member_id = $1 AND source = 'backfill'`,
-            [memberId],
-          );
-        };
         const old = standing?.answer ?? null;
+        /** Called before every return once a "not sure" is known to count. */
+        const hostIsNotSure = async (): Promise<void> => {
+          if (answer === 'not-sure') {
+            await takeDoubt(client, { eventId, memberId, host: markedBy, at });
+          }
+        };
         /** The log's line for this mark; `to` is what stands after it. */
         const log = (to: CheckinAnswer | null) =>
           client.query(
@@ -392,6 +428,10 @@ export class PostgresCheckinRepository {
             [eventId, memberId, sent.client, sent.seq, answer],
           );
           if (later.rows.length > 0) {
+            if (old !== null && old !== 'matched') {
+              // Not taken back or settled since: "here" does not answer it.
+              await hostIsNotSure();
+            }
             return later.rows[0].refused && old !== answer
               ? new CheckinUnseenError(standing)
               : standing;
@@ -421,6 +461,7 @@ export class PostgresCheckinRepository {
             [eventId, memberId, at, sent?.client ?? null],
           );
           if ((newer.rowCount ?? 0) > 0) {
+            await hostIsNotSure();
             return unchanged(new CheckinStaleError());
           }
         }
@@ -438,6 +479,7 @@ export class PostgresCheckinRepository {
             [eventId, memberId, sent?.client ?? null],
           );
           if (own.rows[0]?.own !== true) {
+            await hostIsNotSure();
             return unchanged(new CheckinUnseenError(standing));
           }
         }
@@ -474,6 +516,18 @@ export class PostgresCheckinRepository {
             [memberId, eventId],
           );
         }
+        if (standing?.answer === 'not-sure') {
+          // The mark goes, the doubt stays, unless its own host takes it back.
+          const { markedBy: host, markedAt } = standing;
+          await keepDoubt(client, { eventId, memberId, host, at: markedAt });
+          if (answer === null) {
+            await client.query(
+              `DELETE FROM event_checkin_doubts
+                WHERE event_id = $1 AND member_id = $2 AND host_id = $3`,
+              [eventId, memberId, markedBy],
+            );
+          }
+        }
         await hostIsNotSure();
         return made;
       },
@@ -482,6 +536,30 @@ export class PostgresCheckinRepository {
       throw done;
     }
     return done;
+  }
+
+  /**
+   * A "not sure" that cannot be stored as a mark, because nobody can tell
+   * when it was made: the doubt counts all the same.
+   */
+  async doubt(input: {
+    eventId: string;
+    memberId: string;
+    host: string;
+    at: Date;
+  }): Promise<void> {
+    if (
+      !EVENT_ID.test(input.eventId) ||
+      !MEETUP_ID.test(input.memberId) ||
+      !MEETUP_ID.test(input.host)
+    ) {
+      throw new RangeError('not a check-in doubt');
+    }
+    await inDashboardTransaction(
+      this.pool,
+      'check-in doubt transaction',
+      (client) => takeDoubt(client, input),
+    );
   }
 
   /**

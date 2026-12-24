@@ -69,6 +69,13 @@ export function photoCheckWorld(
         return bytes ? [[id, photoPrint(bytes)] as const] : [];
       }),
     );
+  /** Who each leader left out of a save, by the leader's Discord id. */
+  const leftOut = new Map<string, Set<string>>();
+  const leftOutOf = (leader: string) => {
+    const mine = leftOut.get(leader) ?? new Set<string>();
+    leftOut.set(leader, mine);
+    return mine;
+  };
   const undo = (
     batchId: number,
     memberId: string | undefined,
@@ -98,6 +105,9 @@ export function photoCheckWorld(
       }
     });
     found.batch.stillMarked -= standing.length;
+    if (memberId !== undefined) {
+      removed.forEach((id) => leftOutOf(by.byDiscord).add(id));
+    }
     if (memberId === undefined) {
       found.batch.undone = by;
     }
@@ -170,8 +180,19 @@ export function photoCheckWorld(
       marked.forEach((memberId) => {
         facts.get(memberId).photoChecked = true;
       });
+      const mine = leftOutOf(input.leaderDiscordId);
+      input.memberIds.forEach((id) => mine.delete(id));
+      input.leftOut.forEach((id) => mine.add(id));
       return { kind: 'saved', batchId, marked, alreadyChecked };
     }),
+    leftOutBy: vi.fn<PhotoCheckStore['leftOutBy']>(
+      async ({ leaderDiscordId, memberIds }) =>
+        new Set(memberIds.filter((id) => leftOutOf(leaderDiscordId).has(id))),
+    ),
+    forgetLeftOut: vi.fn<PhotoCheckStore['forgetLeftOut']>(
+      async ({ goneIds }) =>
+        leftOut.forEach((mine) => goneIds.forEach((id) => mine.delete(id))),
+    ),
     savedBatches: vi.fn(
       async ({ offset, limit }: { offset: number; limit: number }) =>
         batches
@@ -205,5 +226,14 @@ export function photoCheckWorld(
     photo,
     moderationLog,
   } satisfies NonNullable<PhotoCheckDeps['photoChecks']>;
-  return { checks, store, facts, photos, gone, batches, matchedAtDoor };
+  return {
+    checks,
+    store,
+    facts,
+    photos,
+    gone,
+    batches,
+    matchedAtDoor,
+    leftOut,
+  };
 }

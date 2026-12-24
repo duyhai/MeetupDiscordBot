@@ -58,6 +58,7 @@ export type CheckinStore = Pick<
   | 'marksOf'
   | 'stateOf'
   | 'mark'
+  | 'doubt'
   | 'countHereOnOpening'
   | 'finish'
   | 'claimNote'
@@ -601,11 +602,33 @@ export function registerCheckinRoutes(
     }
     const memberId = field(req, 'memberId');
     const answer = field(req, 'answer');
-    const stale = () =>
+    /**
+     * Tells leadership a host was not sure, once per event and person. A
+     * note that cannot be recorded or posted never undoes the mark: the
+     * person's row then says so, and offers to send it again. Gives back
+     * what a refusal adds: a doubt counts though its mark was refused.
+     */
+    const tellNotSure = async (): Promise<string> => {
+      if (answer !== 'not-sure') {
+        return '';
+      }
+      const sent = await send({
+        ...noteBase(access),
+        kind: 'not-sure',
+        memberId,
+      }).catch((error: unknown) => {
+        logger.warn(
+          `Check-in note could not be recorded: ${error instanceof Error ? error.name : 'Error'}`,
+        );
+        return 'not-sent' as const;
+      });
+      return sent === 'not-sent' ? '' : ' Leadership knows you were not sure.';
+    };
+    const stale = (told = '') =>
       refuse(
         res,
         409,
-        'That mark was made a while ago and the list has changed since. Nothing was changed.',
+        `That mark was made a while ago and the list has changed since. The list was not changed.${told}`,
       );
     let name = '';
     try {
@@ -669,7 +692,17 @@ export function registerCheckinRoutes(
       const sent = field(req, 'now');
       const seq = field(req, 's');
       const queued = made !== '' || sent !== '';
-      let at = new Date(now().getTime() - (Date.now() - arrivedAt));
+      const arrived = new Date(now().getTime() - (Date.now() - arrivedAt));
+      let at = arrived;
+      /** No telling when it was made, or before check-in opened. */
+      const timeless = async () => {
+        if (answer === 'not-sure') {
+          const { eventId } = access;
+          const host = access.session.userId;
+          await (await deps.store()).doubt({ eventId, memberId, host, at });
+        }
+        stale(await tellNotSure());
+      };
       if (queued) {
         const between = Number(sent) - Number(made);
         if (
@@ -680,13 +713,14 @@ export function registerCheckinRoutes(
         ) {
           // Not a time, or the phone's clock was put back since: how long
           // the mark waited cannot be told.
-          stale();
+          await timeless();
           return;
         }
         at = new Date(at.getTime() - Math.max(between, 0));
         if (at.getTime() < view.opensAt.getTime()) {
           // Made before check-in opened.
-          stale();
+          at = arrived;
+          await timeless();
           return;
         }
       }
@@ -713,22 +747,14 @@ export function registerCheckinRoutes(
               }
             : undefined,
       });
-      // `stands` is another answer when this one arrived out of order.
-      if (answer === 'not-sure' && stands?.answer === 'not-sure') {
-        // Once per event and person. A note that cannot be recorded or
-        // posted never undoes the mark: the person's row then says the
-        // note did not go, and offers to send it again.
-        await send({ ...noteBase(access), kind: 'not-sure', memberId }).catch(
-          (error: unknown) => {
-            logger.warn(
-              `Check-in note could not be recorded: ${error instanceof Error ? error.name : 'Error'}`,
-            );
-          },
-        );
+      // `stands` is another answer when this one arrived out of order. The
+      // doubt counts unless it was taken back or settled since.
+      if (stands !== null && stands.answer !== 'matched') {
+        await tellNotSure();
       }
     } catch (error: unknown) {
       if (error instanceof CheckinStaleError) {
-        stale();
+        stale(await tellNotSure());
       } else if (error instanceof CheckinUnseenError) {
         const { standing } = error;
         const stored = standing
@@ -737,7 +763,7 @@ export function registerCheckinRoutes(
         refuse(
           res,
           409,
-          `${name} ${stored} That changed after your page was loaded, so your answer was not saved.`,
+          `${name} ${stored} That changed after your page was loaded, so your answer was not saved.${await tellNotSure()}`,
           checkinPageUrl(access.eventId, {}, memberId),
         );
       } else if (error instanceof CheckinFinishedError) {

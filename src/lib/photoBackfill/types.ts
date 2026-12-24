@@ -28,6 +28,12 @@ export const KNOWN_PEOPLE_RULES: Readonly<KnownPeopleRules> = {
   leaveOffSuspended: false,
 };
 
+/**
+ * How long a leader's "left out" is kept after the last time: as long as
+ * someone stays on the list without coming.
+ */
+export const LEFT_OUT_MONTHS = 12;
+
 /** What our own database says about one person. */
 export interface PersonFacts {
   memberId: string;

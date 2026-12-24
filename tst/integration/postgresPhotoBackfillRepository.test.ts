@@ -36,6 +36,7 @@ const LEADER_2_MEETUP = '5002';
 const UNLINKED = '700000000000000003';
 const SECOND_ACCOUNT = '700000000000000004';
 const HOST = '4242';
+const COHOST = '4243';
 const ANA = '1001';
 const KAI = '1002';
 const LEE = '1003';
@@ -157,7 +158,12 @@ const daysAgo = (days: number) =>
     /** Every photo was shown to the leader as it is now, unless told. */
     const save = async (
       memberIds: string[],
-      over: { by?: string; gone?: string[]; seen?: Map<string, string> } = {},
+      over: {
+        by?: string;
+        gone?: string[];
+        seen?: Map<string, string>;
+        leftOut?: string[];
+      } = {},
     ) =>
       saveKnownPeople({
         store: repo,
@@ -165,6 +171,7 @@ const daysAgo = (days: number) =>
           new Set(ids.filter((id) => !over.gone?.includes(id))),
         leaderDiscordId: over.by ?? LEADER,
         memberIds,
+        leftOut: over.leftOut ?? [],
         seenPhotos: over.seen ?? (await repo.photoPrints(memberIds)),
         now: NOW,
       });
@@ -183,14 +190,24 @@ const daysAgo = (days: number) =>
     const hostMark = (
       memberId: string,
       answer: Parameters<PostgresCheckinRepository['mark']>[0]['answer'],
-      over: { eventId?: string; at?: Date } = {},
+      over: {
+        eventId?: string;
+        at?: Date;
+        by?: string;
+        queued?: boolean;
+        sent?: { client: string; seq: number };
+        seen?: 'here' | 'matched' | 'not-sure' | 'no-show' | null;
+      } = {},
     ) =>
       checkin.mark({
         eventId: over.eventId ?? DOOR,
         memberId,
         answer,
-        markedBy: HOST,
+        markedBy: over.by ?? HOST,
         at: over.at ?? NOW,
+        queued: over.queued,
+        sent: over.sent,
+        seen: over.seen,
       });
     const checks = async () =>
       (
@@ -229,9 +246,9 @@ const daysAgo = (days: number) =>
 
     beforeEach(async () => {
       await pool.query(
-        `TRUNCATE photo_check_log, photo_check_batches, member_photo_checks,
+        `TRUNCATE photo_check_left_out, photo_check_log, photo_check_batches, member_photo_checks,
                   event_checkin_marks, event_checkin_log, event_checkin_state,
-                  event_checkin_notes, meetup_events, meetup_event_rsvps,
+                  event_checkin_notes, event_checkin_doubts, meetup_events, meetup_event_rsvps,
                   meetup_identity, members, member_bans, member_ban_identities,
                   suspension_records RESTART IDENTITY CASCADE`,
       );
@@ -541,6 +558,72 @@ const daysAgo = (days: number) =>
         });
       });
 
+      describe('the doubt stays', () => {
+        const doubted = { [ANA]: ['not-sure'] };
+
+        it.each(['no-show', 'here'] as const)(
+          'when the mark is changed to %s, by a co-host or the same host',
+          async (answer) => {
+            await regular(ANA);
+            await hostMark(ANA, 'not-sure', { at: daysAgo(3) });
+            await hostMark(ANA, answer, { at: daysAgo(2), by: COHOST });
+            expect(await reasons()).toEqual(doubted);
+            await hostMark(ANA, 'not-sure', { at: daysAgo(1) });
+            await hostMark(ANA, answer);
+            expect((await list()).leftOut).toEqual([
+              { memberId: ANA, reasons: ['not-sure'], notSureAt: daysAgo(1) },
+            ]);
+          },
+        );
+
+        it('when a co-host takes the mark away; the host who had it can', async () => {
+          await regular(ANA);
+          await hostMark(ANA, 'not-sure');
+          await hostMark(ANA, null, { by: COHOST });
+          expect(await reasons()).toEqual(doubted);
+          await hostMark(ANA, 'not-sure');
+          await hostMark(ANA, null);
+          expect(await onList()).toEqual([ANA]);
+        });
+
+        it("when a host takes back their own, and a co-host's or another event's is left", async () => {
+          await regular(ANA);
+          await hostMark(ANA, 'not-sure');
+          await hostMark(ANA, 'not-sure', { by: COHOST });
+          await hostMark(ANA, null);
+          expect(await reasons()).toEqual(doubted);
+          await hostMark(ANA, 'not-sure', { by: COHOST });
+          await hostMark(ANA, null, { by: COHOST });
+          expect(await onList()).toEqual([ANA]);
+          await hostMark(ANA, 'not-sure', { eventId: '901' });
+          await hostMark(ANA, 'not-sure');
+          await hostMark(ANA, null);
+          expect(await reasons()).toEqual(doubted);
+        });
+
+        it('until a later match, and comes back when that match is taken away', async () => {
+          await regular(ANA);
+          await hostMark(ANA, 'not-sure', { eventId: '901', at: daysAgo(9) });
+          await hostMark(ANA, 'here', { eventId: '901', at: daysAgo(8) });
+          await hostMark(ANA, 'matched', { eventId: '902', at: daysAgo(2) });
+          expect(await reasons()).toEqual({ [ANA]: ['already-checked'] });
+          await hostMark(ANA, null, { eventId: '902' });
+          expect(await reasons()).toEqual(doubted);
+        });
+
+        it('when the version before this one stored the mark, and no doubt', async () => {
+          await regular(ANA);
+          await pool.query(
+            `INSERT INTO event_checkin_marks (event_id, member_id, answer, marked_by, marked_at)
+             VALUES ($1, $2, 'not-sure', $3, $4)`,
+            [DOOR, ANA, HOST, daysAgo(1)],
+          );
+          expect(await reasons()).toEqual(doubted);
+          await hostMark(ANA, 'no-show', { by: COHOST });
+          expect(await reasons()).toEqual(doubted);
+        });
+      });
+
       it('suspended people stay on, unless the rule changes', async () => {
         await regular(ANA, KAI);
         // ANA's last day is today on the Pacific clock (11 December).
@@ -781,6 +864,141 @@ const daysAgo = (days: number) =>
       });
     });
 
+    describe('who a leader left out', () => {
+      const EVERYONE = [ANA, KAI, LEE];
+      const leftOut = async (by = LEADER, now = NOW) =>
+        [
+          ...(await repo.leftOutBy({
+            leaderDiscordId: by,
+            memberIds: EVERYONE,
+            now,
+          })),
+        ].sort();
+
+      it('is remembered with the save, for that leader only', async () => {
+        await regular(...EVERYONE);
+        await save([ANA], { leftOut: [KAI, LEE] });
+        expect(await leftOut()).toEqual([KAI, LEE]);
+        expect(await leftOut(LEADER_2)).toEqual([]);
+        // It counts against nobody: another leader can mark them.
+        expect(await save([KAI], { by: LEADER_2 })).toMatchObject({
+          kind: 'saved',
+          marked: [KAI],
+        });
+        // Exactly this is stored.
+        const { rows } = await pool.query(
+          'SELECT * FROM photo_check_left_out ORDER BY member_id',
+        );
+        expect(rows).toEqual(
+          [KAI, LEE].map((member_id) => ({
+            leader_discord: LEADER,
+            member_id,
+            left_out_at: NOW,
+          })),
+        );
+      });
+
+      it('is not remembered when nothing was saved', async () => {
+        await regular(...EVERYONE);
+        expect(
+          await save([ANA], { leftOut: [KAI], gone: [ANA] }),
+        ).toMatchObject({ kind: 'dropped-off' });
+        await saved(LEE);
+        expect(await save([LEE], { leftOut: [KAI] })).toMatchObject({
+          kind: 'nothing-new',
+        });
+        expect(await save([ANA], { leftOut: [KAI], by: UNLINKED })).toEqual({
+          kind: 'not-linked',
+        });
+        expect(await leftOut()).toEqual([]);
+        expect(await leftOut(UNLINKED)).toEqual([]);
+      });
+
+      it('is written with the save or not at all', async () => {
+        await regular(...EVERYONE);
+        await pool.query(
+          `ALTER TABLE photo_check_left_out
+             ADD CONSTRAINT made_up CHECK (member_id <> '${KAI}')`,
+        );
+        try {
+          await expect(save([ANA], { leftOut: [KAI] })).rejects.toThrow(
+            PhotoBackfillStorageError,
+          );
+        } finally {
+          await pool.query(
+            'ALTER TABLE photo_check_left_out DROP CONSTRAINT made_up',
+          );
+        }
+        expect(await checks()).toEqual([]);
+        expect(await log()).toEqual([]);
+      });
+
+      it('ends when the leader ticks and saves them; an undo of that save does not bring it back', async () => {
+        await regular(...EVERYONE);
+        await save([ANA], { leftOut: [KAI, LEE] });
+        const second = await saved(KAI);
+        expect(await leftOut()).toEqual([LEE]);
+        await undo(second, LEADER);
+        expect(await leftOut()).toEqual([LEE]);
+      });
+
+      it('starts for whoever takes back one person', async () => {
+        await regular(...EVERYONE);
+        const batch = await saved(ANA, KAI);
+        await undoOne(batch, KAI, LEADER_2);
+        expect(await leftOut(LEADER_2)).toEqual([KAI]);
+        expect(await leftOut()).toEqual([]);
+      });
+
+      it('does not start when the person stays photo-checked by a host', async () => {
+        await regular(ANA);
+        const batch = await saved(ANA);
+        await hostMark(ANA, 'matched');
+        expect(await undoOne(batch, ANA)).toMatchObject({
+          keptAsHostCheck: [ANA],
+        });
+        expect(await leftOut(LEADER_2)).toEqual([]);
+      });
+
+      it('a new photo changes nothing', async () => {
+        await regular(...EVERYONE);
+        await save([ANA], { leftOut: [KAI] });
+        await pool.query(
+          'UPDATE meetup_identity SET photo_thumb = $2 WHERE meetup_member_id = $1',
+          [KAI, picture('another')],
+        );
+        expect(await leftOut()).toEqual([KAI]);
+      });
+
+      it('lasts 12 months from the last time they were left out', async () => {
+        await regular(...EVERYONE);
+        await pool.query(
+          `INSERT INTO photo_check_left_out (leader_discord, member_id, left_out_at)
+           VALUES ($1, $2, $3)`,
+          [LEADER, KAI, daysAgo(400)],
+        );
+        expect(await leftOut()).toEqual([]);
+        await save([ANA], { leftOut: [KAI] });
+        expect(await leftOut(LEADER, daysAgo(-360))).toEqual([KAI]);
+        expect(await leftOut(LEADER, daysAgo(-370))).toEqual([]);
+      });
+
+      it('is deleted, for every leader, once they left the group or it is too old', async () => {
+        await regular(...EVERYONE);
+        await save([ANA], { leftOut: [KAI, LEE] });
+        await pool.query(
+          `INSERT INTO photo_check_left_out (leader_discord, member_id, left_out_at)
+           VALUES ($1, $2, $3), ($1, $4, $5)`,
+          [LEADER_2, KAI, NOW, ANA, daysAgo(400)],
+        );
+        await repo.forgetLeftOut({ goneIds: [KAI], now: NOW });
+        const { rows } = await pool.query(
+          'SELECT leader_discord, member_id FROM photo_check_left_out',
+        );
+        expect(rows).toEqual([{ leader_discord: LEADER, member_id: LEE }]);
+      });
+    });
+
     describe('what the leader was shown', () => {
       const photo = (memberId: string, bytes: Buffer) =>
         pool.query(
@@ -999,6 +1217,82 @@ const daysAgo = (days: number) =>
           sent: { client: 'phone', seq: 1 },
         });
         expect(await checks()).toEqual([]);
+      });
+
+      // At the door: a leader saves, a co-host taps Here, and the first
+      // host's page still asks about the photo.
+      it.each([
+        [
+          'the page showed another answer',
+          { seen: null },
+          'CheckinUnseenError',
+        ],
+        [
+          'it waited on a phone and a newer mark is stored',
+          { at: daysAgo(1), queued: true, sent: { client: 'phone', seq: 1 } },
+          'CheckinStaleError',
+        ],
+      ] as const)(
+        'wins though the mark is refused because %s',
+        async (_why, over, name) => {
+          await regular(ANA, KAI);
+          await saved(ANA, KAI);
+          await hostMark(ANA, 'here', { by: COHOST });
+          await expect(hostMark(ANA, 'not-sure', over)).rejects.toMatchObject({
+            name,
+          });
+          // The co-host's Here stands; leadership's mark does not.
+          expect(await checkin.marksOf(DOOR)).toMatchObject([
+            { memberId: ANA, answer: 'here', markedBy: COHOST },
+          ]);
+          expect(await checkin.photoChecked([ANA, KAI])).toEqual(
+            new Set([KAI]),
+          );
+          expect(await reasons()).toMatchObject({ [ANA]: ['not-sure'] });
+          expect(await save([ANA])).toMatchObject({ kind: 'dropped-off' });
+        },
+      );
+
+      it('wins though nobody can tell when it was made', async () => {
+        await regular(ANA);
+        await saved(ANA);
+        const doubt = { eventId: DOOR, memberId: ANA, host: HOST, at: NOW };
+        await checkin.doubt(doubt);
+        expect(await checks()).toEqual([]);
+        expect(await reasons()).toEqual({ [ANA]: ['not-sure'] });
+        expect(await checkin.marksOf(DOOR)).toEqual([]);
+        await expect(
+          checkin.doubt({ ...doubt, memberId: 'x' }),
+        ).rejects.toThrow('not a check-in doubt');
+      });
+
+      it('wins when it arrives after a later Here of the same phone', async () => {
+        await regular(ANA);
+        await saved(ANA);
+        const phone = (seq: number) => ({
+          queued: true,
+          sent: { client: 'phone', seq },
+        });
+        await hostMark(ANA, 'here', phone(2));
+        expect(await hostMark(ANA, 'not-sure', phone(1))).toMatchObject({
+          answer: 'here',
+        });
+        expect(await checks()).toEqual([]);
+        expect(await reasons()).toEqual({ [ANA]: ['not-sure'] });
+      });
+
+      it('does not come back when it arrives after the same phone took it back, or matched them', async () => {
+        await regular(ANA, KAI);
+        const phone = (seq: number) => ({
+          queued: true,
+          sent: { client: 'phone', seq },
+        });
+        await hostMark(ANA, null, phone(2));
+        await hostMark(ANA, 'not-sure', phone(1));
+        await hostMark(KAI, 'matched', phone(2));
+        await hostMark(KAI, 'not-sure', phone(1));
+        expect(await onList()).toEqual([ANA]);
+        expect(await checks()).toEqual([byHost(KAI)]);
       });
 
       it('leaves nothing for an undo of that save to give back', async () => {
@@ -1310,6 +1604,54 @@ const daysAgo = (days: number) =>
         }
       }, 20_000);
 
+      it("a save that finds the database slow gives up soon, so a host's mark is not held up", async () => {
+        await regular(ANA);
+        const slow = await pool.connect();
+        try {
+          await slow.query('BEGIN');
+          await slow.query('LOCK TABLE meetup_events IN ACCESS EXCLUSIVE MODE');
+          const outcome = save([ANA], { seen: new Map([[ANA, 'x']]) });
+          outcome.catch(() => undefined);
+          await waiting(1);
+          const started = Date.now();
+          expect(await hostMark(KAI, 'here')).toMatchObject({ answer: 'here' });
+          expect(Date.now() - started).toBeLessThan(5000);
+          await expect(outcome).rejects.toMatchObject({ code: '55P03' });
+          expect(await checks()).toEqual([]);
+        } finally {
+          await slow.query('ROLLBACK');
+          slow.release();
+        }
+      }, 20_000);
+
+      it('a save or undo gives up soon behind a stuck mark, so other marks get through', async () => {
+        await regular(ANA);
+        const batch = await saved(ANA);
+        const stuck = await pool.connect();
+        try {
+          await stuck.query('BEGIN');
+          await stuck.query(
+            'LOCK TABLE event_checkin_marks IN ROW EXCLUSIVE MODE',
+          );
+          for (const run of [() => save([ANA]), () => undo(batch)]) {
+            const outcome = run();
+            outcome.catch(() => undefined);
+            // eslint-disable-next-line no-await-in-loop
+            await waiting(1);
+            const started = Date.now();
+            // eslint-disable-next-line no-await-in-loop
+            await hostMark(KAI, 'here');
+            expect(Date.now() - started).toBeLessThan(5000);
+            // eslint-disable-next-line no-await-in-loop
+            await expect(outcome).rejects.toMatchObject({ code: '55P03' });
+          }
+          expect(await checks()).toHaveLength(1);
+        } finally {
+          await stuck.query('ROLLBACK');
+          stuck.release();
+        }
+      }, 20_000);
+
       it("a host's match sent during a save or an undo is kept", async () => {
         await regular(ANA);
         let match: ReturnType<typeof hostMark> | undefined;
@@ -1376,6 +1718,7 @@ const daysAgo = (days: number) =>
         },
         leaderDiscordId: LEADER,
         memberIds: [ANA],
+        leftOut: [],
         seenPhotos: await repo.photoPrints([ANA]),
         now: NOW,
       });

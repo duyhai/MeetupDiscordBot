@@ -18,6 +18,16 @@ import {
 import { PAGE_NOW, fakePageDeps } from './pageFakes.js';
 import { photoCheckWorld, pngOf, samplePerson } from './photoCheckFakes.js';
 
+/** How long a save step may take; the real limit unless a test sets it. */
+const limit = vi.hoisted((): { ms?: number } => ({}));
+vi.mock('../../../src/util/deadline.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../../src/util/deadline.js')>();
+  const withDeadline: typeof actual.withDeadline = (ms, fn) =>
+    actual.withDeadline(limit.ms ?? ms, fn);
+  return { ...actual, withDeadline };
+});
+
 const BASE = '/dashboard/photo-checks';
 const PEOPLE = `${BASE}/people`;
 
@@ -35,6 +45,7 @@ beforeEach(() => {
   }
 });
 afterEach(async () => {
+  limit.ms = undefined;
   vi.restoreAllMocks();
   await closeServers();
 });
@@ -240,8 +251,13 @@ describe('who reaches Photo checks', () => {
         body: html`<p>x</p>`,
       });
     const ITEM = '<a href="/dashboard/photo-checks">Photo checks</a>';
-    const on = menu({ staffRoles: ['leadership'], photoChecksNav: true });
+    // One menu of the page: it may be drawn more than once.
+    const on =
+      /<nav class="site" aria-label="Dashboard pages"[^]*?<\/nav>/.exec(
+        menu({ staffRoles: ['leadership'], photoChecksNav: true }),
+      )?.[0] ?? '';
     expect(on).toContain(ITEM);
+    expect(on.indexOf('Member moderation')).toBeLessThan(on.indexOf(ITEM));
     expect(on.indexOf(ITEM)).toBeLessThan(on.indexOf('Hosts &amp; events'));
     expect(menu({ staffRoles: ['leadership'] })).not.toContain(ITEM);
     expect(
@@ -377,7 +393,9 @@ describe('the marking page', () => {
     app.gone.add('1002');
     const page = await app.open();
     expect(ids(page)).toEqual(['1001', '1003']);
-    expect(page.text).toContain('1 person here left the group');
+    expect(page.text).toContain(
+      '1 person is not shown, because Meetup does not list them in the group any more.',
+    );
     expect(page.text).not.toContain('Sample Person 2');
   });
 
@@ -420,6 +438,17 @@ describe('a photo', () => {
     expect((await app.get(page.rows[0].src ?? '')).status).toBe(404);
     app.photos.set('1002', Buffer.from('<svg onload=alert(1)>'));
     expect((await app.get(page.rows[1].src ?? '')).status).toBe(404);
+  });
+
+  it('is an unknown address while check-in is Off, however often it is asked for', async () => {
+    const app = await setup();
+    app.checks.on.mockResolvedValue(false);
+    const answers = new Set<number>();
+    for (let i = 0; i < PHOTO_VIEWS_PER_MINUTE + 5; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      answers.add((await app.get(`${BASE}/photo/${'x'.repeat(22)}`)).status);
+    }
+    expect([...answers]).toEqual([404]);
   });
 
   it('is limited per leader', async () => {
@@ -544,12 +573,279 @@ describe('a save', () => {
     expect(again.text).toContain(
       'a host was not sure about their photo on Oct 3, 2026. Talk to that host first.',
     );
-    expect(again.text).toMatch(/Sample Person 3<\/bdi><\/a ?>: left the group/);
+    expect(again.text).toMatch(
+      /Sample Person 3<\/bdi><\/a ?>: Meetup does not list them in the group any more/,
+    );
     expect(ids(again)).toHaveLength(48);
     expect(ids(again)).not.toContain('1051');
     expect(tickedIds(again)).toHaveLength(47);
     expect(tickedIds(again)).not.toContain('1005');
     expect(again.text).toContain('Your other 47 ticks are still here.');
+  });
+
+  it('starts the next page right after this one, whoever dropped off meanwhile', async () => {
+    const app = await setup({ people: many(120) });
+    const page = await app.open();
+    app.facts.get('1002').notSureAt = PAGE_NOW;
+    app.facts.get('1003').banned = true;
+    // Still on our own list, which does not know who left.
+    app.gone.add('1004');
+    const again = read((await app.save(page)).text);
+    for (const row of again.rows) {
+      // eslint-disable-next-line no-await-in-loop
+      await app.get(row.src ?? '');
+    }
+    const saved = await app.save(again);
+    expect(app.batches[0].people).toHaveLength(47);
+    expect(saved.headers.location).toBe(`${BASE}/saves/1?did=saved&next=1`);
+    expect(ids(await app.open(`${PEOPLE}?skip=1`))[0]).toBe('1051');
+  });
+
+  it('many photos that did not load are one line', async () => {
+    const app = await setup({ people: many(50) });
+    const page = await app.open(PEOPLE, (id) => Number(id) > 1002);
+    const again = read((await app.save(page)).text);
+    expect(again.text).toContain(
+      '48 photos had not loaded for you. Those people are below, not ticked.',
+    );
+    expect(again.text).not.toContain('their photo did not load for you');
+    expect(tickedIds(again)).toEqual(['1001', '1002']);
+  });
+
+  it('pressing Enter in a box saves nothing and keeps the ticks', async () => {
+    // Enter presses the first button of the form that is on and drawn.
+    // Chromium passes over one that is off, WebKit over one that is hidden.
+    const app = await setup();
+    const page = await app.open();
+    const form = /<form method="post"[^]*?<\/form>/.exec(
+      page.text.slice(page.text.indexOf('data-kp-shown')),
+    )?.[0];
+    const buttons = [...(form ?? '').matchAll(/<button[^>]*>/g)].map(
+      ([tag]) => tag,
+    );
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0]).toContain('name="enter" value="1"');
+    expect(buttons[0]).toContain('tabindex="-1"');
+    expect(buttons[0]).not.toMatch(/disabled|hidden(?!=)/);
+    expect(buttons[1]).toContain('data-kp-save');
+    const res = await app.post(PEOPLE, {
+      _csrf: page.csrf,
+      enter: '1',
+      shown: page.rows.map((row) => row.value),
+      known: [page.rows[0].value, page.rows[2].value],
+    });
+    expect(res.status).toBe(422);
+    const again = read(res.text);
+    expect(again.text).toContain('Press the button to save.');
+    expect(tickedIds(again)).toEqual(['1001', '1003']);
+    expect(app.store.save).not.toHaveBeenCalled();
+  });
+
+  describe('after a save that was refused', () => {
+    const none = (page: Page) => expect(tickedIds(page)).toEqual([]);
+
+    /** Four unticked and one with a new photo, of 120; then the refusal. */
+    async function refused() {
+      const app = await setup({ people: many(120) });
+      const page = await app.open();
+      app.photos.set('1005', pngOf('someone new'));
+      const res = await app.save(page, ['1001', '1002', '1003', '1004']);
+      expect(res.status).toBe(409);
+      const again = read(res.text);
+      const link = (from: Page, label: string) =>
+        new RegExp(`href="([^"]*)" ?>${label}`)
+          .exec(from.text)?.[1]
+          .replace(/&amp;/g, '&') ?? '';
+      const address =
+        /data-address="([^"]*)"/.exec(res.text)?.[1].replace(/&amp;/g, '&') ??
+        '';
+      return { app, again, link, address };
+    }
+    const LEFT = ['1001', '1002', '1003', '1004', '1005'];
+    const unticked = (page: Page) =>
+      page.rows.filter((row) => !row.ticked).map((row) => row.memberId);
+
+    it('nobody unticked is ticked again by a reload, by Next and Previous, or by Back', async () => {
+      const { app, again, link, address } = await refused();
+      expect(unticked(again)).toEqual(LEFT);
+      const reloaded = await app.open(address);
+      expect(unticked(reloaded)).toEqual(LEFT);
+      expect(reloaded.text).not.toContain('Everyone here starts ticked');
+      expect(reloaded.text).toContain('Who you unticked before is still not');
+      const next = await app.open(link(again, 'Next people'));
+      expect(ids(next)[0]).toBe('1051');
+      expect(unticked(next)).toEqual([]);
+      expect(unticked(await app.open(link(next, 'Previous people')))).toEqual(
+        LEFT,
+      );
+      // The address the page had before the save was sent.
+      expect(unticked(await app.open())).toEqual(LEFT);
+    });
+
+    it('someone ticked again before the next refusal is ticked', async () => {
+      const { app, again } = await refused();
+      for (const row of again.rows) {
+        // eslint-disable-next-line no-await-in-loop
+        await app.get(row.src ?? '');
+      }
+      app.gone.add('1009');
+      again.rows[0].ticked = true;
+      expect((await app.save(again)).status).toBe(409);
+      expect(unticked(await app.open())).toEqual(LEFT.slice(1));
+    });
+
+    it('nobody at all is ticked when the site no longer knows who was unticked', async () => {
+      const { app, again, link, address } = await refused();
+      const next = link(again, 'Next people');
+      for (const row of again.rows) {
+        // eslint-disable-next-line no-await-in-loop
+        await app.get(row.src ?? '');
+      }
+      // A save that goes through ends what was kept, as a restart does.
+      expect((await app.save(again)).status).toBe(303);
+      none(await app.open(address));
+      none(await app.open(next));
+    });
+
+    it('also when we could not tell whether it was saved', async () => {
+      const app = await setup();
+      const page = await app.open();
+      app.store.save.mockRejectedValueOnce(new Error('down'));
+      expect((await app.save(page, ['1002'])).status).toBe(503);
+      expect(unticked(await app.open())).toEqual(['1002']);
+    });
+  });
+
+  describe('people left out of a save', () => {
+    const LINE = 'People you left out last time start unticked.';
+    const unticked = (page: Page) =>
+      page.rows.filter((row) => !row.ticked).map((row) => row.memberId);
+    /** 1001 and 1003 left out of the first page of 120, which was saved. */
+    async function saved() {
+      const app = await setup({ people: many(120) });
+      const page = await app.open();
+      expect(page.text).not.toContain(LINE);
+      expect((await app.save(page, ['1001', '1003'])).status).toBe(303);
+      return app;
+    }
+
+    it('start unticked the next time, with one line that says so', async () => {
+      const app = await saved();
+      const page = await app.open();
+      expect(unticked(page)).toEqual(['1001', '1003']);
+      expect(page.text).toContain(LINE);
+      expect(page.text).not.toContain('Everyone here starts ticked');
+      const further = await app.open(`${PEOPLE}?skip=50`);
+      expect(unticked(further)).toEqual([]);
+      expect(further.text).not.toContain(LINE);
+    });
+
+    it('ticked by hand and saved, they are not left out any more', async () => {
+      const app = await saved();
+      const page = await app.open();
+      page.rows[0].ticked = true;
+      expect((await app.save(page)).status).toBe(303);
+      expect([...app.leftOut.values()].map((mine) => [...mine])).toEqual([
+        ['1003'],
+      ]);
+    });
+
+    it('only for people whose photo reached the leader', async () => {
+      const app = await setup();
+      const page = await app.open(PEOPLE, (id) => id === '1002');
+      await app.save(page, ['1002', '1003']);
+      expect(app.store.save.mock.calls[0][0].leftOut).toEqual(['1003']);
+    });
+
+    it('a forged form cannot leave out someone who was not shown', async () => {
+      const app = await setup();
+      const page = await app.open();
+      await app.post(PEOPLE, {
+        _csrf: page.csrf,
+        shown: [page.rows[1].value, `1003.${page.rows[1].value.split('.')[1]}`],
+        known: page.rows[0].value,
+      });
+      expect(app.store.save.mock.calls[0][0].leftOut).toEqual(['1002']);
+    });
+
+    it('is read for the leader who asks, and shown to no other', async () => {
+      const app = await saved();
+      app.store.leftOutBy.mockClear();
+      const mine = app.store.save.mock.calls[0][0].leaderDiscordId;
+      const page = await app.open();
+      expect(app.store.leftOutBy).toHaveBeenCalledTimes(1);
+      expect(app.store.leftOutBy.mock.calls[0][0]).toMatchObject({
+        leaderDiscordId: mine,
+        memberIds: ids(page),
+      });
+      const set = app.leftOut.get(mine);
+      app.leftOut.delete(mine);
+      app.leftOut.set('700000000000000009', set);
+      expect(unticked(await app.open())).toEqual([]);
+      expect((await app.get(BASE)).text).not.toContain('left out');
+      expect((await app.get(`${BASE}/saves/1`)).text).not.toMatch(
+        /left out|Sample Person 1</,
+      );
+    });
+
+    it('stays out of the moderation log and our own', async () => {
+      const app = await saved();
+      expect(app.checks.moderationLog).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(app.checks.moderationLog.mock.calls)).not.toMatch(
+        /left out|unticked|1001|1003/i,
+      );
+      expect(logged.join()).not.toMatch(/1001|1003/);
+    });
+
+    it('when it cannot be read nobody is ticked, and the page says so', async () => {
+      const app = await saved();
+      app.store.leftOutBy.mockRejectedValue(new Error('down 1001'));
+      const page = await app.open();
+      expect(page.res.status).toBe(200);
+      expect(ids(page)).toHaveLength(50);
+      expect(tickedIds(page)).toEqual([]);
+      expect(page.text).toContain(
+        'We could not look up who you left out before, so nobody is ticked.',
+      );
+      expect(page.text).not.toContain('Everyone here starts ticked');
+      expect(logged.join()).not.toContain('1001');
+    });
+
+    it('ends for someone who left the group; if that fails, the page still opens', async () => {
+      const app = await saved();
+      app.gone.add('1001');
+      app.store.forgetLeftOut.mockRejectedValueOnce(new Error('down'));
+      expect(unticked(await app.open())).toEqual(['1003']);
+      await app.open();
+      expect(app.store.forgetLeftOut.mock.calls.at(-1)?.[0].goneIds).toEqual([
+        '1001',
+      ]);
+      app.gone.delete('1001');
+      expect(unticked(await app.open())).toEqual(['1003']);
+    });
+
+    it('is not remembered from a page that was not saved', async () => {
+      const app = await setup();
+      const page = await app.open();
+      app.gone.add('1002');
+      expect((await app.save(page, ['1001'])).status).toBe(409);
+      expect((await app.save(page, ids(page))).status).toBe(422);
+      expect([...app.leftOut.values()].flatMap((mine) => [...mine])).toEqual(
+        [],
+      );
+    });
+  });
+
+  it('a save of one page keeps who was unticked on another, refused one', async () => {
+    const app = await setup({ people: many(120) });
+    const first = await app.open();
+    app.gone.add('1005');
+    expect((await app.save(first, ['1001'])).status).toBe(409);
+    const second = await app.open(`${PEOPLE}?skip=50`);
+    expect((await app.save(second)).status).toBe(303);
+    const again = await app.open();
+    expect(again.rows.find((r) => r.memberId === '1001')?.ticked).toBe(false);
+    expect(again.rows.find((r) => r.memberId === '1002')?.ticked).toBe(true);
   });
 
   it('never names someone banned meanwhile', async () => {
@@ -590,7 +886,7 @@ describe('a save', () => {
     }
     const res = await app.save(page, ['1003']);
     expect(res.status).toBe(409);
-    expect(res.text).toContain('This page was open for too long');
+    expect(res.text).toContain('it was open for too long');
     expect(tickedIds(read(res.text))).toEqual(['1001', '1002']);
     expect(app.batches).toEqual([]);
   });
@@ -633,6 +929,84 @@ describe('a save', () => {
   });
 });
 
+describe('an old form', () => {
+  it('ends with its save: sent again after an undo it saves nobody', async () => {
+    const app = await setup();
+    const page = await app.open();
+    await app.save(page, ['1003']);
+    const twice = await app.save(page, ['1003']);
+    expect(twice.status).toBe(409);
+    expect(twice.text).toContain('This page is out of date.');
+    expect(twice.text).not.toContain('press the button again');
+    await app.post(`${BASE}/saves/1/undo`, { _csrf: page.csrf });
+    const res = await app.save(page, ['1003']);
+    expect(res.status).toBe(409);
+    const again = read(res.text);
+    expect(again.text).toContain('This page is out of date.');
+    expect(tickedIds(again)).toEqual(['1001', '1002']);
+    expect(app.batches).toHaveLength(1);
+  });
+
+  it('that was open elsewhere still saves who is left, until somebody on it is undone', async () => {
+    const app = await setup({ people: many(4) });
+    const [one, two, three] = [
+      await app.open(),
+      await app.open(),
+      await app.open(),
+    ];
+    await app.save(one, ['1003', '1004']);
+    expect((await app.save(two, ['1004'])).status).toBe(303);
+    expect(app.batches[1].people.map((p) => p.memberId)).toEqual(['1003']);
+    await app.post(`${BASE}/saves/1/undo`, {
+      _csrf: one.csrf,
+      member: '1001',
+    });
+    expect((await app.save(three)).status).toBe(409);
+    expect(app.batches).toHaveLength(2);
+  });
+});
+
+describe('a save or undo that ends after the page stopped waiting', () => {
+  it('still reaches the moderation log, and ends the form', async () => {
+    const app = await setup();
+    const page = await app.open();
+    /** Runs once the test lets it, long after the page has answered. */
+    const later = <A extends unknown[], R>(run: (...args: A) => Promise<R>) => {
+      let go: () => void = () => undefined;
+      const wait = new Promise<void>((resolve) => {
+        go = resolve;
+      });
+      return {
+        run: async (...args: A) => {
+          await wait;
+          return run(...args);
+        },
+        go: () => go(),
+      };
+    };
+    limit.ms = 300;
+    const save = later(app.store.save.getMockImplementation());
+    app.store.save.mockImplementationOnce(save.run);
+    expect((await app.save(page)).status).toBe(503);
+    expect(app.checks.moderationLog).not.toHaveBeenCalled();
+    save.go();
+    await vi.waitFor(() =>
+      expect(app.checks.moderationLog).toHaveBeenCalledTimes(1),
+    );
+    expect((await app.save(page)).text).toContain('This page is out of date.');
+
+    const undo = later(app.store.undoSave.getMockImplementation());
+    app.store.undoSave.mockImplementationOnce(undo.run);
+    const res = await app.post(`${BASE}/saves/1/undo`, { _csrf: page.csrf });
+    expect(res.status).toBe(503);
+    expect(app.checks.moderationLog).toHaveBeenCalledTimes(1);
+    undo.go();
+    await vi.waitFor(() =>
+      expect(app.checks.moderationLog).toHaveBeenCalledTimes(2),
+    );
+  });
+});
+
 describe('after a save', () => {
   async function savedApp() {
     const app = await setup();
@@ -646,7 +1020,7 @@ describe('after a save', () => {
     return { ...app, undo, location: res.headers.location };
   }
 
-  it('says what was saved, with Undo and the next 50', async () => {
+  it('says what was saved, with Undo', async () => {
     const app = await savedApp();
     const { text } = read((await app.get(app.location)).text);
     expect(text).toContain('3 people are now photo-checked.');
@@ -654,10 +1028,27 @@ describe('after a save', () => {
     expect(text).toContain('Sample Person 2');
     expect(text).toContain('Undo all 3');
     expect(text.match(/name="member"/g)).toHaveLength(3);
-    expect(text).toContain('href="/dashboard/photo-checks/people"');
-    expect(text).toContain('Show the next 50');
     // Reading a save asks Meetup nothing.
     expect(app.checks.membersInGroup).toHaveBeenCalledTimes(2);
+  });
+
+  it('offers the next people only when there are some', async () => {
+    const few = await savedApp();
+    const last = read((await few.get(few.location)).text);
+    expect(last.text).not.toContain('Show the next people');
+    expect(last.text).toContain('You are at the end of the list.');
+
+    const app = await setup({ people: many(51) });
+    const res = await app.save(await app.open(), ['1001']);
+    const { text } = read((await app.get(res.headers.location)).text);
+    expect(text).toMatch(
+      /href="\/dashboard\/photo-checks\/people\?skip=1" ?>Show the next people/,
+    );
+    // Who came by now is not known: the button is there, and safe to press.
+    app.store.activePeople.mockRejectedValue(new Error('down'));
+    expect((await app.get(res.headers.location)).text).toContain(
+      'Show the next people',
+    );
   });
 
   it('one person can be undone, by a form and not an address', async () => {

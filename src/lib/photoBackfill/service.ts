@@ -19,11 +19,24 @@ export interface KnownPeopleStore {
   save(input: {
     leaderDiscordId: string;
     memberIds: readonly string[];
+    /** Shown on the same page and left unticked. */
+    leftOut: readonly string[];
     inGroup: ReadonlySet<string>;
     /** photoPrint of the photo this leader was shown of each person. */
     seenPhotos: ReadonlyMap<string, string>;
     now: Date;
   }): Promise<SaveOutcome>;
+  /** Who of these this leader left out before. For that leader only. */
+  leftOutBy(input: {
+    leaderDiscordId: string;
+    memberIds: readonly string[];
+    now: Date;
+  }): Promise<Set<string>>;
+  /** Ends it, for every leader, for these people and where it is too old. */
+  forgetLeftOut(input: {
+    goneIds: readonly string[];
+    now: Date;
+  }): Promise<void>;
 }
 
 /** People on one page, and the most one save may hold. */
@@ -80,6 +93,7 @@ export async function saveKnownPeople(deps: {
   membersInGroup: MembersInGroup;
   leaderDiscordId: string;
   memberIds: readonly string[];
+  leftOut: readonly string[];
   seenPhotos: ReadonlyMap<string, string>;
   now: Date;
 }): Promise<SaveOutcome> {
@@ -93,6 +107,7 @@ export async function saveKnownPeople(deps: {
   return deps.store.save({
     leaderDiscordId: deps.leaderDiscordId,
     memberIds,
+    leftOut: deps.leftOut,
     inGroup,
     seenPhotos: deps.seenPhotos,
     now: deps.now,
@@ -151,7 +166,7 @@ export interface KnownPeoplePage {
   /** Everyone on the list by our own records. */
   total: number;
   /** People this page covers who are not in the group any more. */
-  gone: number;
+  goneIds: string[];
 }
 
 /**
@@ -180,7 +195,9 @@ export async function knownPeoplePage(deps: {
     skip,
     covers: covered.length,
     total: list.length,
-    gone: covered.length - here.length,
+    goneIds: covered
+      .filter((p) => !inGroup.has(p.memberId))
+      .map((p) => p.memberId),
   };
 }
 
