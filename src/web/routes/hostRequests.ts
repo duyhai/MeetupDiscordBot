@@ -74,6 +74,7 @@ import {
   mayBeOwnRequest,
   newHostBox,
 } from './newHostBox.js';
+import { ViewerMeetupIds, viewerMeetupIds } from './viewerMeetupIds.js';
 import { LeadershipAnswer, leadershipOf } from './workspaceActions.js';
 
 const logger = new Logger({ name: 'dashboard' });
@@ -168,7 +169,8 @@ export const HOST_REQUEST_RESULT_MESSAGES = {
   'feedback-too-old': `Nobody was asked. That event was ${ASK_WITHIN_DAYS} days ago or more.`,
   'feedback-over': `Nobody was asked again. That event was ${ASK_AGAIN_UNTIL_DAYS} days ago or more.`,
   'feedback-unlinked':
-    'Nobody was asked. Link your Meetup account first: press Verify (Link Meetup Account) in our Discord server.',
+    'Nobody was asked. Link your Meetup account first: press Link Meetup Account in our Discord server. ' +
+    'If your Meetup account is linked to another Discord account, sign in with that one or ask the mods.',
   'feedback-own':
     'Nobody was asked. You cannot ask for feedback about yourself.',
   'feedback-failed':
@@ -946,16 +948,10 @@ export function registerHostRequestRoutes(
           ) {
             return none;
           }
-          // Nothing about the viewer themselves is read: their requests are
-          // known by the Discord account on them, by their Meetup id, or by
-          // one they sent any request as.
-          let viewerMeetupId: string | undefined;
-          let sentAs: string[];
+          // Nothing about the viewer themselves is read.
+          let viewer: ViewerMeetupIds;
           try {
-            [viewerMeetupId, sentAs] = await Promise.all([
-              deps.viewerMeetupId?.(session.userId),
-              store.meetupIdsOf(session.userId),
-            ]);
+            viewer = await viewerMeetupIds(deps, session.userId);
           } catch (error: unknown) {
             logger.warn(
               `Viewer Meetup id read failed: ${error instanceof Error ? error.name : 'Error'}`,
@@ -969,8 +965,7 @@ export function registerHostRequestRoutes(
           const isOwn = (r: EventRequest) =>
             isOwnRequest(r, {
               discordUserId: session.userId,
-              meetupId: viewerMeetupId,
-              sentAs,
+              meetupIds: viewer.all,
             });
           const own = new Set(rows.filter(isOwn).map((r) => r.id));
           const open = marked.filter((r) => !isOwn(r));
@@ -978,7 +973,7 @@ export function registerHostRequestRoutes(
             deps.feedback && deps.viewerMeetupId
               ? open
                   .filter((r) =>
-                    mayBeOwnRequest(r, { meetupId: viewerMeetupId }),
+                    mayBeOwnRequest(r, { meetupId: viewer.linked }),
                   )
                   .map((r) => r.id)
               : [],
@@ -1225,14 +1220,14 @@ export function registerHostRequestRoutes(
     }
     // Nobody asks about themselves. Before anything about them is read.
     try {
-      const own = await deps.viewerMeetupId?.(session.userId);
+      const own = await viewerMeetupIds(deps, session.userId);
       // With no Meetup id of their own they cannot be told apart from the
       // person asked about: nobody is asked.
-      if (deps.viewerMeetupId && own === undefined) {
+      if (deps.viewerMeetupId && own.linked === undefined) {
         back(res, 'feedback-unlinked');
         return;
       }
-      if (own === aboutId) {
+      if (own.all.has(aboutId)) {
         back(res, 'feedback-own');
         return;
       }

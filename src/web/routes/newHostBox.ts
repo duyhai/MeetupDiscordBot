@@ -31,22 +31,16 @@ export const canBeMarked = (
   r.tier === 'regular' && r.status !== 'published' && r.status !== 'denied';
 
 /**
- * The viewer's own request: by the Discord account on it, by their Meetup
- * id, or by a Meetup id they sent another request as (`sentAs`: they have
- * used a second Discord account). Nothing about the viewer is read, in the
- * queue or on Home.
+ * The viewer's own request: by the Discord account on it, or by any Meetup
+ * member they are known to be (viewerMeetupIds.ts). Nothing about the viewer
+ * is read, in the queue or on Home.
  */
 export const isOwnRequest = (
   r: Pick<EventRequest, 'discordUserId' | 'meetupMemberId'>,
-  viewer: {
-    discordUserId: string;
-    meetupId: string | undefined;
-    sentAs?: string[];
-  },
+  viewer: { discordUserId: string; meetupIds: ReadonlySet<string> },
 ): boolean =>
   r.discordUserId === viewer.discordUserId ||
-  (viewer.sentAs?.includes(r.meetupMemberId) ?? false) ||
-  (viewer.meetupId !== undefined && r.meetupMemberId === viewer.meetupId);
+  viewer.meetupIds.has(r.meetupMemberId);
 
 /**
  * Whether a request may be the viewer's own without us knowing: they have
@@ -61,10 +55,12 @@ export const mayBeOwnRequest = (
 /**
  * How a leader with no linked Meetup account links one. Without it they
  * cannot be told apart from the person an answer is about. Only the way in
- * Discord: the host site refuses an unlinked person who never hosted.
+ * Discord: the host site refuses an unlinked person who never hosted. Discord
+ * refuses a Meetup account linked to another Discord account: hence the rest.
  */
-export const HOW_TO_LINK = html`Press Verify (Link Meetup Account) in our
-Discord server, then reload this page.`;
+export const HOW_TO_LINK = html`Press Link Meetup Account in our Discord server,
+then reload this page. If your Meetup account is linked to another Discord
+account, sign in with that one or ask the mods.`;
 
 /** In place of the answers on such a request, whether or not there are any. */
 export const LINK_TO_READ = html`<p class="note">

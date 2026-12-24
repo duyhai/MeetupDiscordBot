@@ -471,15 +471,29 @@ const request = (over: Partial<NewEventRequest> = {}): NewEventRequest => ({
 
     it('names every Meetup member a Discord account sent a request as', async () => {
       const ME = '900000000000000001';
-      const a = await repo.create(request({ discordUserId: ME }));
-      await repo.create(request({ discordUserId: ME, title: 'Again' }));
-      await repo.deny(a.id, 1, LEAD, 'No');
-      await repo.create(request({ discordUserId: ME, meetupMemberId: '5555' }));
+      const as = (meetupMemberId: string) =>
+        repo.create(request({ discordUserId: ME, meetupMemberId }));
+      // Each status has a member of its own, so none stands in for another.
+      const denied = await as('5555');
+      await repo.deny(denied.id, 1, LEAD, 'No');
+      const published = await as('7777');
+      await repo.startPublishing(published.id, 1, LEAD, ['pending']);
+      await repo.recordCreated(
+        published.id,
+        2,
+        '317000001',
+        'https://www.meetup.com/1-5genasians/events/317000001/',
+      );
+      expect(
+        (await repo.finish(published.id, 3, { status: 'published' }))?.status,
+      ).toBe('published');
+      await as(HOST);
+      await as(HOST);
       await repo.create(
         request({ discordUserId: null, meetupMemberId: '6666' }),
       );
       expect((await repo.meetupIdsOf(ME)).sort()).toEqual(
-        [HOST, '5555'].sort(),
+        [HOST, '5555', '7777'].sort(),
       );
       expect(await repo.meetupIdsOf('900000000000000002')).toEqual([]);
     });

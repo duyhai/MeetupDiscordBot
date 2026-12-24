@@ -1709,11 +1709,12 @@ describe('what their co-hosts said', () => {
   });
 
   describe('for a leader with no linked Meetup account', () => {
-    // Verify in Discord works for every leader; the host site only lets in
-    // someone unlinked once they have hosted.
+    // In Discord: the host site only lets in someone unlinked once they have
+    // hosted. Then the way out when Discord refuses.
     const LINE =
       'Link your Meetup account to see what co-hosts said here. ' +
-      'Press Verify (Link Meetup Account) in our Discord server, then reload this page.';
+      'Press Link Meetup Account in our Discord server, then reload this page. ' +
+      'If your Meetup account is linked to another Discord account, sign in with that one or ask the mods.';
     const flat = (text: string) => text.replace(/\s+/g, ' ');
     const SOMEONE = '999999999999999999';
 
@@ -1835,6 +1836,21 @@ describe('what their co-hosts said', () => {
       expect(text).not.toContain('Ran check-in alone.');
       expect(flat(text)).not.toContain(LINE);
     });
+  });
+
+  it('a leader who linked another Meetup account sees nothing about the former one', async () => {
+    const { get, about } = await setup({
+      rows: [
+        eventRequestRow({ id: '1', status: 'denied', discordUserId: USER.id }),
+        eventRequestRow({ id: '2', discordUserId: '999999999999999999' }),
+      ],
+      newHosts: records(),
+      feedback: three,
+      viewerMeetupId: '1010',
+    });
+    const { text } = await get(QUEUE);
+    expect(about).not.toHaveBeenCalled();
+    expect(text).not.toContain('Ran check-in alone.');
   });
 
   it('a linked leader sees the answers on a request with no Discord account', async () => {
@@ -2197,6 +2213,33 @@ describe('what their co-hosts said', () => {
       expect(HOST_REQUEST_RESULT_MESSAGES['feedback-own']).toBe(
         'Nobody was asked. You cannot ask for feedback about yourself.',
       );
+    });
+
+    it('refuses a leader asking about their former Meetup account', async () => {
+      const { post, asks, newHosts, feedback } = await setup({
+        rows: [eventRequestRow({ status: 'denied', discordUserId: USER.id })],
+        newHosts: records([noodle]),
+        feedback: [],
+        viewerMeetupId: '1010',
+      });
+      const res = await post(ASK, body);
+      expect(res.headers.location).toBe(`${QUEUE}?result=feedback-own`);
+      expect(asks).toEqual([]);
+      expect(newHosts).not.toHaveBeenCalled();
+      expect(feedback).not.toHaveBeenCalled();
+    });
+
+    it('asks nobody when the requests they sent before cannot be read', async () => {
+      const { post, asks, newHosts, store } = await setup({
+        newHosts: records([noodle]),
+        feedback: [],
+        viewerMeetupId: '1010',
+      });
+      store.meetupIdsOf.mockRejectedValue(new Error('postgres down'));
+      const res = await post(ASK, body);
+      expect(res.headers.location).toBe(`${QUEUE}?result=feedback-failed`);
+      expect(asks).toEqual([]);
+      expect(newHosts).not.toHaveBeenCalled();
     });
 
     it("asks nobody when the viewer's Meetup id cannot be read", async () => {

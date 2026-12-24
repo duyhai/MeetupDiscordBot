@@ -119,15 +119,25 @@ work either way.
 ### Co-host feedback about a leader
 
 Leaders read what co-hosts said about new hosts, but not what was said about
-themselves. The staff site knows who a leader is on Meetup from the account
-linked to the Discord account they signed in with. Host requests also uses the
-Meetup member on every request sent with that Discord account.
+themselves. The staff site knows a leader's Meetup accounts from two places:
 
-One case can't be recognised: a leader signed in with a Discord account that is
-not linked to their Meetup account and never sent a request, when the request
-was sent with their other Discord account. Host requests then shows them the
-answers about themselves. Home and New hosts show no answers to a leader with
-no linked Meetup account.
+- the Meetup account linked to the Discord account they signed in with;
+- the Meetup member on every request sent with that Discord account, so a
+  leader who has since linked another Meetup account is still recognised.
+
+Home, New hosts, Host requests and "Ask for feedback" all use both. If either
+can't be read, no answers are shown or counted, and nobody can be asked.
+
+A leader can't be recognised when neither place connects the Discord account
+they signed in with to the Meetup account the answers are about. They can then
+read answers about themselves. For example:
+
+- Their Discord account isn't linked and never sent a request, and the request
+  came from their other Discord account. Only Host requests shows them the
+  answers: Home and New hosts show none to a leader with no linked account.
+- Their second Discord account is linked to a second Meetup account, and never
+  sent a request as the first one.
+- They linked another Meetup account, and never sent a request as the old one.
 
 ### Identity monitoring
 

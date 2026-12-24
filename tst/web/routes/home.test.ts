@@ -1034,9 +1034,10 @@ describe('new answers about co-hosts, for leadership', () => {
     expect(card).toContain(
       'Link your Meetup account to see new answers about co-hosts and requests from new hosts.',
     );
-    // How: the way that also works for a leader who never hosted.
+    // How: in Discord, which needs no hosted event, and a way out.
     expect(card).toContain(
-      'Press Verify (Link Meetup Account) in our Discord server, then reload this page.',
+      'Press Link Meetup Account in our Discord server, then reload this page. ' +
+        'If your Meetup account is linked to another Discord account, sign in with that one or ask the mods.',
     );
     expect(card).not.toContain('Host dashboard');
     // The same line whether or not anything is waiting.
