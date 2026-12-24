@@ -8,10 +8,19 @@
  * - A clear contradiction counts nowhere until leadership decides it, and a
  *   decision holds only while both places still say what they said then.
  * - Forgiven by the host, or excused on Meetup, does not count.
+ * - A no-show that only our side has counts until leadership sets it aside:
+ *   after a week the host cannot correct it any more.
  */
 
 /** What Meetup says about one person at one event. A yes means "nobody marked them", never "came". */
 export type MeetupStatus = 'no-show' | 'attended' | 'yes' | 'excused';
+
+/**
+ * What Meetup said when leadership decided. A yes and nobody on the list are
+ * one thing here, `unmarked`: Meetup has no mark either way, and leaving the
+ * list later does not change one.
+ */
+export type MeetupSaid = MeetupStatus | 'unmarked';
 
 /** A check-in answer, as check-in stores it. */
 export type SiteAnswer =
@@ -42,10 +51,10 @@ export interface LateDrop extends AtEvent {
 /** What our side says in a difference. */
 export type SiteSays = SiteAnswer | 'late-drop';
 
-/** Leadership's answer to one difference, with what each side said then. */
+/** Leadership's answer to one difference, or to a no-show only our side has, with what each side said then. */
 export interface NoShowDecision extends AtEvent {
   counts: boolean;
-  meetupSaid: MeetupStatus;
+  meetupSaid: MeetupSaid;
   siteSaid: SiteSays;
 }
 
@@ -67,10 +76,16 @@ export interface ForgivenNoShow extends AtEvent {
   by: 'host' | 'meetup';
 }
 
+/** A no-show only our side has, which leadership decided not to count. */
+export interface SetAsideNoShow extends AtEvent {
+  siteSays: 'no-show' | 'late-drop';
+}
+
 export interface MergedNoShows {
   counted: CountedNoShow[];
   differences: NoShowDifference[];
   forgiven: ForgivenNoShow[];
+  setAside: SetAsideNoShow[];
 }
 
 export const noShowKey = ({ eventId, memberId }: AtEvent): string =>
@@ -90,6 +105,12 @@ const MEETUP_ORDER: readonly MeetupStatus[] = [
   'attended',
   'yes',
 ];
+
+/** The sources that only our side has, and what it says there. */
+const ONLY_OURS: Partial<Record<NoShowSource, SetAsideNoShow['siteSays']>> = {
+  site: 'no-show',
+  'late-drop': 'late-drop',
+};
 
 type Verdict =
   | { kind: 'counted'; source: NoShowSource }
@@ -174,7 +195,12 @@ export function mergeNoShows(
   const drops = new Map(lateDrops.map((d) => [noShowKey(d), d]));
   const decided = new Map(decisions.map((d) => [noShowKey(d), d]));
 
-  const merged: MergedNoShows = { counted: [], differences: [], forgiven: [] };
+  const merged: MergedNoShows = {
+    counted: [],
+    differences: [],
+    forgiven: [],
+    setAside: [],
+  };
   // One look per person and event, however many lists name them.
   const people = new Map(
     [...meetupMarks, ...siteMarks, ...lateDrops].map(
@@ -186,22 +212,32 @@ export function mergeNoShows(
   );
   for (const [key, person] of people) {
     const verdict = verdictOf(meetup.get(key), site.get(key), drops.get(key));
+    /** Leadership's answer, if both sides still say what they said then. */
+    const answerTo = (meetupSaid: MeetupSaid, siteSaid: SiteSays) => {
+      const found = decided.get(key);
+      return found?.meetupSaid === meetupSaid && found.siteSaid === siteSaid
+        ? found
+        : undefined;
+    };
     if (verdict?.kind === 'counted') {
-      merged.counted.push({ ...person, source: verdict.source });
+      const siteSays = ONLY_OURS[verdict.source];
+      if (siteSays && answerTo('unmarked', siteSays)?.counts === false) {
+        merged.setAside.push({ ...person, siteSays });
+      } else {
+        merged.counted.push({ ...person, source: verdict.source });
+      }
     } else if (verdict?.kind === 'forgiven') {
       merged.forgiven.push({ ...person, by: verdict.by });
     } else if (verdict?.kind === 'difference') {
       const { meetupSays, siteSays, source } = verdict;
-      const found = decided.get(key);
-      const stands =
-        found?.meetupSaid === meetupSays && found.siteSaid === siteSays;
+      const found = answerTo(meetupSays, siteSays);
       merged.differences.push({
         ...person,
         meetupSays,
         siteSays,
-        ...(stands && { decision: found.counts ? 'count' : 'do-not-count' }),
+        ...(found && { decision: found.counts ? 'count' : 'do-not-count' }),
       });
-      if (stands && found.counts) {
+      if (found?.counts) {
         merged.counted.push({ ...person, source });
       }
     }

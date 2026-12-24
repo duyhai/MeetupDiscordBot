@@ -37,6 +37,7 @@ function outcome(
           `differs:${d.siteSays}/${d.meetupSays}${d.decision ? `:${d.decision}` : ''}`,
       ),
       ...merged.forgiven.map((f) => `forgiven:${f.by}`),
+      ...merged.setAside.map((s) => `set-aside:${s.siteSays}`),
     ].join(' ') || 'nothing'
   );
 }
@@ -175,6 +176,64 @@ describe('leadership decides a difference', () => {
   });
 });
 
+describe('leadership sets aside a no-show only our site has', () => {
+  const not = (over: Partial<NoShowDecision> = {}): NoShowDecision => ({
+    ...AT,
+    counts: false,
+    meetupSaid: 'unmarked',
+    siteSaid: 'no-show',
+    ...over,
+  });
+
+  it.each<Meetup>([NOBODY, 'yes'])(
+    'it does not count, and is listed as set aside (Meetup %s)',
+    (meetup) => {
+      // A yes and nobody on the list are both "not marked": someone who
+      // leaves the list later does not bring the no-show back.
+      expect(outcome('no-show', meetup, undefined, [not()])).toBe(
+        'set-aside:no-show',
+      );
+      expect(
+        outcome(NOBODY, meetup, INSIDE, [not({ siteSaid: 'late-drop' })]),
+      ).toBe('set-aside:late-drop');
+    },
+  );
+
+  it('changed back to count, it counts again', () => {
+    expect(outcome('no-show', 'yes', undefined, [not({ counts: true })])).toBe(
+      'counts:site',
+    );
+  });
+
+  it('no longer holds once either mark changed', () => {
+    // Meetup marks it too, or says they came.
+    expect(outcome('no-show', 'no-show', undefined, [not()])).toBe(
+      'counts:both',
+    );
+    expect(outcome('no-show', 'attended', undefined, [not()])).toBe(
+      'differs:no-show/attended',
+    );
+    // A late drop was set aside, then the host marked a no-show.
+    expect(
+      outcome('no-show', NOBODY, INSIDE, [not({ siteSaid: 'late-drop' })]),
+    ).toBe('counts:site');
+  });
+
+  it('a decision about a contradiction is not one about an unmarked person', () => {
+    expect(
+      outcome('no-show', 'yes', undefined, [not({ meetupSaid: 'attended' })]),
+    ).toBe('counts:site');
+  });
+
+  it('never takes away a no-show Meetup has', () => {
+    for (const site of [NOBODY, 'no-show'] as Site[]) {
+      expect(
+        outcome(site, 'no-show', undefined, [not({ meetupSaid: 'no-show' })]),
+      ).toBe(site ? 'counts:both' : 'counts:meetup');
+    }
+  });
+});
+
 describe('many people and events', () => {
   it('counts each person once per event, however often they are listed', () => {
     const merged = mergeNoShows(
@@ -200,6 +259,7 @@ describe('many people and events', () => {
       ],
       differences: [],
       forgiven: [],
+      setAside: [],
     });
   });
 });

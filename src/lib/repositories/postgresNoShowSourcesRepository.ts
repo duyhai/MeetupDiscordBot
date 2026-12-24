@@ -1,7 +1,7 @@
 import pg from 'pg';
 
 import type {
-  MeetupStatus,
+  MeetupSaid,
   NoShowDecision,
   SiteAnswer,
   SiteSays,
@@ -20,11 +20,12 @@ const MEETUP_ID = /^[1-9][0-9]{0,19}$/;
 const MEETUP_ID_SQL = `'^[1-9][0-9]{0,19}$'`;
 const DISCORD_ID = /^[0-9]{17,20}$/;
 const DISCORD_ID_SQL = `'^[0-9]{17,20}$'`;
-const MEETUP_SAID: readonly MeetupStatus[] = [
+const MEETUP_SAID: readonly MeetupSaid[] = [
   'no-show',
   'attended',
   'yes',
   'excused',
+  'unmarked',
 ];
 const SITE_SAID: readonly SiteSays[] = [
   'matched',
@@ -51,11 +52,14 @@ const DECISION_COLUMNS = `
  * Idempotent; runs under the dashboard schema lock, on the first use.
  *
  * - no_show_decisions: leadership's current answer where our site and
- *   Meetup say different things about one person at one event, with what
- *   each side said at the time. When a side changes, the answer no longer
- *   applies (src/lib/noShows/merge.ts).
+ *   Meetup say different things about one person at one event, or only our
+ *   site has a no-show, with what each side said at the time. When a side
+ *   changes, the answer no longer applies (src/lib/noShows/merge.ts).
  * - no_show_decision_log: every answer, append-only. A report keeps how many
  *   entries there were when it was built, so a later one makes it due.
+ *
+ * The check on what Meetup said is re-made on every run, so a table made
+ * before `unmarked` was added accepts it.
  */
 export const NO_SHOW_DECISION_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS no_show_decisions (${DECISION_COLUMNS},
@@ -64,6 +68,14 @@ CREATE TABLE IF NOT EXISTS no_show_decisions (${DECISION_COLUMNS},
 CREATE TABLE IF NOT EXISTS no_show_decision_log (
   id          BIGSERIAL PRIMARY KEY,${DECISION_COLUMNS}
 );
+${['no_show_decisions', 'no_show_decision_log']
+  .map(
+    (table) => `
+ALTER TABLE ${table} DROP CONSTRAINT IF EXISTS ${table}_meetup_said_check;
+ALTER TABLE ${table} ADD CONSTRAINT ${table}_meetup_said_check
+  CHECK (meetup_said IN (${sqlList(MEETUP_SAID)}));`,
+  )
+  .join('')}
 CREATE INDEX IF NOT EXISTS no_show_decision_log_event
   ON no_show_decision_log (event_id, id);
 CREATE OR REPLACE FUNCTION no_show_decision_log_append_only() RETURNS trigger
@@ -132,7 +144,7 @@ interface FactsRow {
     event_id: string;
     member_id: string;
     counts: boolean;
-    meetup_said: MeetupStatus;
+    meetup_said: MeetupSaid;
     site_said: SiteSays;
   }[];
   marks_print: string;
@@ -250,8 +262,9 @@ export class PostgresNoShowSourcesRepository {
   }
 
   /**
-   * Leadership's answer to one difference; a second one replaces it. Both
-   * are kept in the log, in the same transaction.
+   * Leadership's answer to one difference, or to a no-show only our site
+   * has (`unmarked` on Meetup); a second one replaces it. Both are kept in
+   * the log, in the same transaction.
    */
   async decide(
     decision: NoShowDecision & { decidedBy: string },

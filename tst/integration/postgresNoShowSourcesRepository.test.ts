@@ -151,6 +151,30 @@ const NOV = { year: 2026, month: 11 };
       expect(rows[3].counts).toBe(decisions[0].counts);
     });
 
+    it('a table made before a no-show could be set aside takes one after the next start', async () => {
+      await pool.query(
+        `ALTER TABLE no_show_decisions
+           DROP CONSTRAINT no_show_decisions_meetup_said_check,
+           ADD CONSTRAINT no_show_decisions_meetup_said_check
+             CHECK (meetup_said IN ('no-show', 'attended', 'yes', 'excused'));
+         ALTER TABLE no_show_decision_log
+           DROP CONSTRAINT no_show_decision_log_meetup_said_check,
+           ADD CONSTRAINT no_show_decision_log_meetup_said_check
+             CHECK (meetup_said IN ('no-show', 'attended', 'yes', 'excused'))`,
+      );
+      const setAside = () =>
+        decide({ counts: false, meetupSaid: 'unmarked', siteSaid: 'no-show' });
+      await expect(setAside()).rejects.toThrow('meetup_said_check');
+      await Promise.all([
+        ensureNoShowDecisionSchema(pool),
+        ensureNoShowDecisionSchema(pool),
+      ]);
+      await setAside();
+      expect((await repo.forEvents(['9005'])).decisions).toEqual([
+        expect.objectContaining({ counts: false, meetupSaid: 'unmarked' }),
+      ]);
+    });
+
     it('refuses what is not a decision', async () => {
       await expect(decide({ eventId: 'x' })).rejects.toThrow(RangeError);
       await expect(decide({ siteSaid: 'maybe' as never })).rejects.toThrow(
