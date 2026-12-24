@@ -375,6 +375,8 @@ padding:var(--s2) var(--s4);font:inherit;font-weight:600;line-height:1.25;text-a
 color:var(--btn-fg);background:var(--btn);border:1px solid var(--btn);border-radius:var(--radius-ctl);cursor:pointer;
 transition:transform 150ms ease,background-color 150ms ease}
 button:hover,.button:hover{color:var(--btn-fg);background:var(--btn-hover);border-color:var(--btn-hover)}
+/* On paper: browsers leave the fill out, so the text must not count on it. Before .ghost and the rest, which keep theirs. */
+@media print{button,.button,button:hover,.button:hover{color:#000;background:#fff;border-color:#000}}
 button:active,.button:active{transform:scale(.97)}
 button:disabled{opacity:.6;cursor:not-allowed;transform:none}
 .ghost,.secondary,.danger{color:var(--accent);background:transparent;border-color:var(--line)}
@@ -1171,6 +1173,9 @@ background:var(--attn)}
 .ev .ev-cover{flex:none;width:176px;height:99px;border:1px solid var(--line);border-radius:var(--radius-ctl);
 overflow:hidden;padding:0 var(--s2);color:var(--muted);font-size:.75rem;text-align:center}
 .ev img.ev-cover{padding:0}
+/* With large text the words can need more lines than the box beside the text has: it grows, and a photo's never does.
+   No aspect ratio, which would hold the height, and no stretching to the height of the row. */
+@media (min-width:640px){.ev .tile-photo-none.ev-cover{aspect-ratio:auto;height:auto;min-height:99px;align-self:flex-start}}
 .ev-when{margin:0 0 2px;color:var(--muted);font-size:var(--t-sm);font-weight:600}
 .ev-main{flex:1;min-width:0}
 .ev-main h3{margin:0 0 var(--s1);font-size:var(--t-lg)}

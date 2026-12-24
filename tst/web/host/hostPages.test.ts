@@ -1038,6 +1038,16 @@ describe('event pictures on host home', () => {
     expect(list).not.toContain('<img');
   });
 
+  it('the box grows for "No picture on Meetup yet" when large text needs more lines', () => {
+    const css = STYLE.value;
+    // The same 99px at least, and nothing that holds or stretches the height.
+    expect(css).toContain(
+      '\n@media (min-width:640px){.ev .tile-photo-none.ev-cover{aspect-ratio:auto;height:auto;min-height:99px;align-self:flex-start}}',
+    );
+    // A photo keeps its fixed box: only the box with words grows.
+    expect(css).not.toMatch(/\.ev \.ev-cover\{[^}]*min-height/);
+  });
+
   it('the box keeps its shape whatever loads: fixed beside the text, 16:9 across a phone', () => {
     const css = STYLE.value;
     expect(css).toMatch(/\.ev \.ev-cover\{[^}]*width:176px;height:99px;/);
