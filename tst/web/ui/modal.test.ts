@@ -61,6 +61,48 @@ describe('modal', () => {
     expect(out).not.toMatch(/\sid=/);
   });
 
+  it('names the trigger for screen readers when asked (a row of Manage buttons), escaped', () => {
+    const out = modal({
+      trigger: { label: 'Manage', name: `Manage ${HOSTILE}` },
+      title: 't',
+      body: html``,
+    }).value;
+    expect(out).toContain(
+      `<summary class="button ghost" aria-label="Manage ${ESCAPED}">Manage</summary>`,
+    );
+    const both = modal({
+      trigger: { label: 'Manage', name: 'Manage Sample A', hint: 'A hint' },
+      title: 't',
+      body: html``,
+    }).value;
+    expect(both).toContain(
+      '<summary class="button ghost" title="A hint" aria-label="Manage Sample A">Manage</summary>',
+    );
+  });
+
+  it('open: true starts it open (a failed submit lands back in its pop-up)', () => {
+    const out = collapse(
+      modal({
+        trigger: { label: 'x' },
+        title: 't',
+        body: html`<p>b</p>`,
+        open: true,
+      }).value,
+    );
+    expect(out).toContain('<details class="ui-modal" data-modal open><summary');
+  });
+
+  it('wide: true widens the dialog and nothing else', () => {
+    const out = modal({
+      trigger: { label: 'x' },
+      title: 't',
+      body: html``,
+      wide: true,
+    }).value;
+    expect(out).toContain('<dialog class="ui-dialog wide">');
+    expect(out).not.toMatch(/\sopen[\s>=]/);
+  });
+
   it.each([
     ['primary', 'button'],
     ['ghost', 'button ghost'],

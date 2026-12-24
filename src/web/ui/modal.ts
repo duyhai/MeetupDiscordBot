@@ -19,6 +19,23 @@ export interface ModalTrigger {
    * devices never show it, so the dialog's tip must say the same thing.
    */
   hint?: string;
+  /**
+   * The button's accessible name (aria-label, escaped), for a list where
+   * every row has the same label: "Manage Sample Alder Nguyen". Start it
+   * with the label, so what is seen is what is spoken.
+   */
+  name?: string;
+}
+
+/** How a modal sits on the page; both default to off. */
+export interface ModalLayout {
+  /**
+   * Starts open: the details is open in place, and KIT_SCRIPT opens the
+   * dialog as the page loads. For the page a failed submit lands back on.
+   */
+  open?: boolean;
+  /** A wider dialog (class "wide"), for a body laid out in two columns. */
+  wide?: boolean;
 }
 
 /**
@@ -31,23 +48,38 @@ function shell(
   trigger: ModalTrigger,
   title: string,
   inner: SafeHtml,
+  layout: ModalLayout = {},
 ): SafeHtml {
   const cls = TRIGGER_CLASS[trigger.tone ?? 'ghost'];
+  const { hint, name, label } = trigger;
   // One line each, so the summary's text is exactly the label.
+  let summary: SafeHtml;
+  if (hint !== undefined && name !== undefined) {
+    // prettier-ignore
+    summary = html`<summary class="${cls}" title="${hint}" aria-label="${name}">${label}</summary>`;
+  } else if (hint !== undefined) {
+    // prettier-ignore
+    summary = html`<summary class="${cls}" title="${hint}">${label}</summary>`;
+  } else if (name !== undefined) {
+    // prettier-ignore
+    summary = html`<summary class="${cls}" aria-label="${name}">${label}</summary>`;
+  } else {
+    // prettier-ignore
+    summary = html`<summary class="${cls}">${label}</summary>`;
+  }
   // prettier-ignore
-  const summary =
-    trigger.hint === undefined
-      ? html`<summary class="${cls}">${trigger.label}</summary>`
-      : html`<summary class="${cls}" title="${trigger.hint}">${trigger.label}</summary>`;
-  return html`<details class="ui-modal" data-modal>
-    ${summary}
-    <dialog class="ui-dialog">
-      <div class="ui-dialog-box">
-        <h2 class="ui-dialog-title" data-modal-title>${title}</h2>
-        ${inner}
-      </div>
-    </dialog>
-  </details>`;
+  const dialog = html`<dialog class="${layout.wide ? 'ui-dialog wide' : 'ui-dialog'}">
+    <div class="ui-dialog-box">
+      <h2 class="ui-dialog-title" data-modal-title>${title}</h2>
+      ${inner}
+    </div>
+  </dialog>`;
+  // The open attribute is a literal: two templates, never an interpolation.
+  return layout.open
+    ? html`<details class="ui-modal" data-modal open>
+        ${summary} ${dialog}
+      </details>`
+    : html`<details class="ui-modal" data-modal>${summary} ${dialog}</details>`;
 }
 
 /**
@@ -59,6 +91,8 @@ export function modal(options: {
   title: string;
   body: SafeHtml;
   closeLabel?: string;
+  open?: boolean;
+  wide?: boolean;
 }): SafeHtml {
   return shell(
     options.trigger,
@@ -69,6 +103,7 @@ export function modal(options: {
           ${options.closeLabel ?? 'Close'}
         </button>
       </div>`,
+    { open: options.open, wide: options.wide },
   );
 }
 
