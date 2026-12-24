@@ -14,6 +14,7 @@ import {
 } from '../../lib/repositories/postgresFeedbackRepository.js';
 import { tz } from '../../util/timezone.js';
 import { comfortBadge } from '../comfort.js';
+import { HOST_BASE } from '../host/hostSession.js';
 import { SafeHtml, html, localUrl, memberText } from '../html.js';
 import { memberLink } from '../links.js';
 import { pacificDate } from '../pageKit.js';
@@ -39,6 +40,14 @@ export const isOwnRequest = (
   (viewer.meetupId !== undefined && r.meetupMemberId === viewer.meetupId);
 
 export const NEW_HOST_BADGE = html`<span class="badge info">New host</span>`;
+
+/**
+ * How a leader with no linked Meetup account links one. Without it they
+ * cannot be told apart from the person an answer is about.
+ */
+export const HOW_TO_LINK = html`Sign in to the
+  <a href="${localUrl(HOST_BASE)}">Host dashboard</a> with Meetup and link your
+  Discord account there.`;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 

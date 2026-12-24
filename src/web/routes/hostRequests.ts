@@ -165,7 +165,8 @@ export const HOST_REQUEST_RESULT_MESSAGES = {
   'feedback-not-new': 'Nobody was asked. They are no longer a New host.',
   'feedback-too-old': `Nobody was asked. That event was ${ASK_WITHIN_DAYS} days ago or more.`,
   'feedback-over': `Nobody was asked again. That event was ${ASK_AGAIN_UNTIL_DAYS} days ago or more.`,
-  'feedback-unlinked': 'Nobody was asked. Link your Meetup account first.',
+  'feedback-unlinked':
+    'Nobody was asked. Link your Meetup account first: sign in to the Host dashboard with Meetup and link your Discord account there.',
   'feedback-own':
     'Nobody was asked. You cannot ask for feedback about yourself.',
   'feedback-failed':
