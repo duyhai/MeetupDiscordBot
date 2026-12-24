@@ -17,10 +17,25 @@ import {
   staticRaw,
 } from './html.js';
 import { staffBadges } from './roleBadges.js';
-import { ACCOUNT_MENU_SCRIPT, accountMenu } from './accountMenu.js';
+import {
+  ACCOUNT_MENU_SCRIPT,
+  APPEARANCE_READY_SCRIPT,
+  accountMenu,
+  appearanceMenu,
+} from './accountMenu.js';
 import { siteStyleHref } from './siteStyle.js';
-import { THEME_SCRIPT, themeToggle } from './theme.js';
-import { KIT_SCRIPT, accordionNav, linkButton } from './ui/index.js';
+import { THEME_SCRIPT } from './theme.js';
+import { dumpling } from './ui/dumpling.js';
+import {
+  BarEntry,
+  KIT_SCRIPT,
+  accordionNav,
+  linkButton,
+  sectionBar,
+} from './ui/index.js';
+import { HERE_ROW_SCRIPT } from './ui/sectionBar.js';
+import { SIGNIN_FOOTER } from './ui/signinFooter.js';
+import type { IconName } from './ui/icons.js';
 
 export interface PageUser {
   username: string;
@@ -223,17 +238,19 @@ header.site .acct .name{display:none}}
 @media (max-width:899.98px) and (min-width:800px){header.site.with-nav .bar{gap:var(--s2)}
 header.site.with-nav nav.site a{padding:0 var(--s2)}}
 @media (max-width:799.98px){header.site.with-nav .bar{min-height:52px}
-header.site.with-nav nav.site{position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--surface);
+body.has-bar>nav.site.sections,header.site.with-nav nav.site{position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--surface);
 border-top:1px solid var(--line);padding:var(--s1) var(--s1) calc(var(--s1) + env(safe-area-inset-bottom,0px))}
-header.site.with-nav nav.site .tabs{flex:1;gap:0}
-header.site.with-nav nav.site a{flex:1 1 0;min-width:0;flex-direction:column;justify-content:center;gap:2px;
-min-height:52px;padding:var(--s1) 2px;border:0;border-radius:10px;font-size:.6875rem;font-weight:600;line-height:1.2}
-header.site.with-nav nav.site a[aria-current="page"]{color:var(--accent)}
-header.site.with-nav nav.site .ico{display:block}
+body.has-bar>nav.site.sections .tabs,header.site.with-nav nav.site .tabs{flex:1;gap:0}
+body.has-bar>nav.site.sections .tabs>a,body.has-bar>nav.site.sections summary,header.site.with-nav nav.site a{flex:1 1 0;
+min-width:0;flex-direction:column;justify-content:center;gap:2px;min-height:52px;
+padding:var(--s1) 2px;border:0;border-radius:10px;font-size:.6875rem;font-weight:600;line-height:1.2}
+body.has-bar>nav.site.sections [aria-current],header.site.with-nav nav.site a[aria-current="page"]{color:var(--accent)}
+body.has-bar>nav.site.sections .ico,header.site.with-nav nav.site .ico{display:block}
 body.has-bar main{padding-bottom:calc(88px + env(safe-area-inset-bottom,0px))}
 /* Keyboard focus and in-page links stop above the fixed bar, not under it. */
 html:has(body.has-bar){scroll-padding-bottom:calc(72px + env(safe-area-inset-bottom,0px))}}
-@media (max-width:359.98px){header.site.with-nav nav.site a{font-size:.5625rem;letter-spacing:-.02em;padding-left:0;padding-right:0}}
+@media (max-width:359.98px){body.has-bar>nav.site.sections .tabs>a,body.has-bar>nav.site.sections summary,
+header.site.with-nav nav.site a{font-size:.5625rem;letter-spacing:-.02em;padding-left:0;padding-right:0}}
 .acct.appear>summary{gap:6px;padding:0 var(--s3);border-color:transparent;background:transparent;color:var(--muted);
 font-size:var(--t-sm);font-weight:600;line-height:1}
 .acct.appear>summary::after{content:none}
@@ -257,6 +274,7 @@ min-height:48px;font-size:1rem}
 .signin-card .small{margin:16px 0 0;font-size:var(--t-sm);color:var(--muted);max-width:36ch}
 .signin-card .note{box-sizing:border-box;width:100%;margin:0 0 16px;text-align:left}
 .signin-card form{margin:0}
+.signin-card .go+.go{margin-top:var(--s2)}
 .signin-foot{padding:var(--s4);text-align:center;font-size:var(--t-sm);color:var(--muted)}
 /* Quiet has no boxes: the sign-in card is only its contents, centered. */
 :root[data-palette="quiet"] body.signin-page .signin-card{border:0;box-shadow:none;padding:var(--s4) 0}
@@ -305,6 +323,45 @@ padding:0 max(var(--s2),calc((100% - var(--width)) / 2 + var(--s2)));background:
 border-top:1px solid var(--line)}
 nav.site .nav-sub a{font-size:var(--t-sm)}}
 @media (max-width:479.98px){nav.site a,nav.site summary{padding:0 var(--s2)}}
+/* The staff site on a phone (ui/sectionBar.ts). The bar itself is the host site's, above: the rules it shares are
+   written there. Here: the menu rows give way to one row, the pages of the section you are in, and each bar button
+   opens its section's pages as a sheet over the bar. A <details>, so it opens with no script; the dimmed page behind
+   the sheet is part of the button, so a tap on it closes the sheet. Nothing below applies from 800px up. */
+nav.site.sections{display:none}
+@media screen and (max-width:799.98px){body.has-bar>nav.site.sections{display:flex;border-bottom:0}
+/* Forms here have tall boxes, and a browser scrolls only to the line you type on: leave room for the rest. */
+html:has(body.has-bar>nav.site.sections){scroll-padding-bottom:calc(124px + env(safe-area-inset-bottom,0px))}
+/* With larger text the labels grow until they would touch. At the usual size the first value is the smaller one. */
+body.has-bar>nav.site.sections .tabs>a,body.has-bar>nav.site.sections summary{font-size:min(.6875rem,4.2vw)}
+body.has-bar>nav.site:not(.sections){padding-bottom:0}
+body.has-bar>nav.site:not(.sections)::after,body.has-bar>nav.site.sections::after,
+body.has-bar>nav.site.sections summary::after{content:none}
+body.has-bar>nav.site:not(.sections):not(:has(summary.here)){display:none}
+body.has-bar>nav.site:not(.sections) .tabs{display:block;padding:0}
+body.has-bar>nav.site:not(.sections) .tabs>a,body.has-bar>nav.site:not(.sections) summary,
+body.has-bar>nav.site:not(.sections) details:not(:has(>summary.here)){display:none}
+body.has-bar>nav.site:not(.sections) details:has(>summary.here)::details-content{display:block;content-visibility:visible}
+body.has-bar>nav.site:not(.sections) .nav-sub{position:static;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;
+padding:0 var(--s2);background:var(--raised);border-top:0}
+body.has-bar>nav.site:not(.sections) .nav-sub a{font-size:var(--t-sm)}
+body.has-bar>nav.site.sections .tabs{min-width:0;flex-wrap:nowrap;max-width:none;margin:0;padding:0}
+body.has-bar>nav.site.sections details,body.has-bar>nav.site.sections details[open]{flex:1 1 0;min-width:0}
+body.has-bar>nav.site.sections summary{display:flex;box-sizing:border-box;width:100%}
+body.has-bar>nav.site.sections details[open]>summary{color:var(--accent-ink);background:var(--accent-soft)}
+body.has-bar>nav.site.sections details[open]>summary::before{content:"";position:absolute;left:0;right:0;bottom:100%;height:100vh;
+background:rgb(11 9 18 / .4);cursor:default}
+body.has-bar>nav.site.sections .sheet{position:absolute;left:0;right:0;bottom:100%;box-sizing:border-box;
+max-height:calc(100vh - 120px);max-height:calc(100dvh - 120px);overflow-y:auto;padding:var(--s3) var(--s4) var(--s4);
+background:var(--surface);border-top:1px solid var(--line);border-radius:16px 16px 0 0;
+box-shadow:0 -12px 24px rgb(11 9 18 / .18)}
+body.has-bar>nav.site.sections .sheet h2{margin:0 0 var(--s1);font-size:var(--t-sm);font-weight:600;color:var(--muted)}
+body.has-bar>nav.site.sections .sheet a{display:flex;min-height:48px;margin:0;padding:0 var(--s3);border:0;border-radius:0;color:var(--fg);
+font-size:var(--t-base);white-space:normal}
+body.has-bar>nav.site.sections .sheet a+a{border-top:1px solid var(--line)}
+body.has-bar>nav.site.sections .sheet a[aria-current="page"]{color:var(--accent);font-weight:700}
+body.has-bar>nav.site.sections .sheet a:hover{background:var(--raised)}}
+@media (max-width:359.98px){body.has-bar>nav.site.sections .tabs>a,body.has-bar>nav.site.sections summary{
+font-size:min(.5625rem,4.2vw)}}
 main{display:block;max-width:var(--width);margin:0 auto;padding:var(--s5) var(--s4) var(--s6)}
 main:focus{outline:none}
 .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:var(--s4);
@@ -341,12 +398,61 @@ td ul{margin:var(--s1) 0 0;padding-left:var(--s4)}
 .table-scroll{overflow-x:auto;max-width:100%;margin:0 0 var(--s3);border:1px solid var(--line);border-radius:var(--radius-ctl)}
 .table-scroll th,.table-scroll td{white-space:nowrap;overflow-wrap:normal}
 .table-scroll tr:last-child td{border-bottom:0}
-img.ban-photo{display:block;width:96px;max-width:100%;height:auto;aspect-ratio:1;object-fit:cover;border-radius:8px}
 canvas.ban-preview{display:block;max-width:96px;height:auto;border-radius:8px}
-td.ban-actions{width:15rem}
-td.ban-actions form+form{margin-top:var(--s3);padding-top:var(--s3);border-top:1px solid var(--line)}
 form[data-ban-photo] input[type="file"]{width:100%;min-width:0}
-table.bans th{overflow-wrap:normal}
+/* The Banned page: one slim row per ban (a grid: columns on a computer, a compact list on a phone). Every form is in a
+   pop-up (ui/modal): Add a ban beside the heading, Manage or Details at the end of each row. */
+.ban-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--s2) var(--s3);
+margin:0 0 var(--s2)}
+.ban-top h1{margin:0}
+.ban-face{flex:none;box-sizing:border-box;display:block;width:44px;height:44px;border-radius:8px;object-fit:cover}
+.ban-face.none{display:flex;align-items:center;justify-content:center;color:var(--muted);background:var(--surface);
+border:2px dashed var(--field);font-weight:700;font-size:var(--t-sm);line-height:1}
+.ban-face.lg{width:96px;height:96px}
+.ban-face.none.lg{font-size:1.4rem}
+.ban-who{display:flex;gap:var(--s3);align-items:flex-start;min-width:0}
+.ban-who>div{min-width:0}
+.ban-who .nm{font-weight:600;overflow-wrap:anywhere}
+.ban-who .id{color:var(--muted);font-size:var(--t-sm);white-space:nowrap}
+.ban-notes{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.ban-list{margin:0 0 var(--s3);padding:0;list-style:none;border-top:1px solid var(--line)}
+.ban-list>li{position:relative;display:grid;grid-template-columns:minmax(0,2.3fr) 7rem minmax(0,2fr) 6.5rem;
+gap:var(--s2) var(--s4);align-items:center;padding:var(--s2) 0;border-bottom:1px solid var(--line)}
+.ban-list.lifted>li{grid-template-columns:minmax(0,2fr) 7rem 9.5rem minmax(0,2fr) 6.5rem}
+.ban-list>li.hd{color:var(--muted);font-size:var(--t-sm);font-weight:600}
+.ban-list .lbl{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.ban-list .c-date{white-space:nowrap}
+.ban-list .c-lift .by{display:block;color:var(--muted);font-size:var(--t-sm)}
+.ban-list .c-act{justify-self:end}
+@media (max-width:719.98px){.ban-list>li.hd{display:none}
+.ban-list.lifted>li,.ban-list>li{grid-template-columns:minmax(0,1fr) auto;gap:var(--s1) var(--s3);align-items:start;
+padding:var(--s3) 0}
+.ban-list .c-who{grid-column:1}
+.ban-list .c-act{grid-column:2;grid-row:1}
+.ban-list .c-date,.ban-list .c-notes,.ban-list .c-lift{grid-column:1 / -1;font-size:var(--t-sm);color:var(--muted);
+padding-left:calc(44px + var(--s3))}
+.ban-list .c-notes:empty{display:none}
+.ban-list .c-lift .by{display:inline}
+.ban-list .no-date{display:none}
+.ban-list .lbl{position:static;width:auto;height:auto;overflow:visible;clip-path:none}}
+/* Without JavaScript a pop-up opens in place: give it the whole row, not the button's column. */
+.ban-list>li:has(details.ui-modal[open])>.c-act{grid-column:1 / -1;grid-row:auto;justify-self:stretch}
+.ban-sec{margin:var(--s4) 0 0;padding:var(--s3) 0 0;border-top:1px solid var(--line)}
+.ban-sec:first-child{margin-top:0;padding-top:0;border-top:0}
+.ban-sec h3{margin:0 0 var(--s2);font-size:1rem}
+.ban-sec details.ui-collapsible{margin:0}
+.ban-photo-row{display:flex;gap:var(--s3);align-items:flex-start}
+.ban-photo-row>div{flex:1;min-width:0}
+.ban-photo-row p{margin:0 0 var(--s2)}
+.ban-record{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--s1) var(--s3);margin:0 0 var(--s2)}
+.ban-record dt{color:var(--muted);font-size:var(--t-sm);padding-top:2px}
+.ban-record dd{margin:0;overflow-wrap:anywhere}
+.ui-dialog-body>.note{margin-top:0}
+.ui-dialog form.ban-add{margin:0 0 var(--s4)}
+.ui-dialog form.ban-add label.field input{max-width:none}
+@media (min-width:720px){.ban-manage{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:0 var(--s5)}
+.ban-manage>.ban-sec:nth-child(2){margin-top:0;padding-top:0;border-top:0}
+.ban-manage>.ban-sec.full{grid-column:1 / -1}}
 /* The Banned page's Reference view (Leadership): big photo cards, two across in a narrow window, four on a computer. */
 .banref-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s3);margin:0 0 var(--s2)}
 .banref-head h2{margin:0}
@@ -454,7 +560,6 @@ table.leaderboard .c-more,details.all-hosts.phone-only{display:none}
 /* Each is a reference to the page's one sprite (marksLegend). */
 .marks>i svg{flex:none;width:14px;height:14px}
 .marks-sprite{position:absolute;width:0;height:0}
-/* A group with no marks holds a dash: quiet. */
 /* Leaderboard rows, two lines each. A computer: the name with the medals under it, the streaks running now with the
    best ever under them in words, and the count at the end. These cells are only a phone's: what its opened row says,
    and the link. */
@@ -472,8 +577,35 @@ table.leaderboard td.c-st .marks{flex-wrap:nowrap}
 table.leaderboard td.c-st .marks>i{gap:3px;color:var(--fg)}
 table.leaderboard td.c-st .best{display:block;margin-top:3px;font-size:var(--t-sm);color:var(--muted)}
 table.leaderboard td.c-st .none{font-size:var(--t-sm);color:var(--muted)}}
+/* A tablet: the columns keep set widths, so a long name wraps inside its own cell and never squeezes the streaks
+   into more lines (rows arriving a batch at a time then stay near the height of the bars that stood in for them). */
+@media (min-width:640px) and (max-width:1023.98px){table.leaderboard:not(.award-board){table-layout:fixed;width:100%}
+table.leaderboard:not(.award-board) th:nth-child(1){width:4rem}
+table.leaderboard:not(.award-board) th:nth-child(3){width:12rem}
+table.leaderboard:not(.award-board) th:nth-child(4){width:5rem}
+table.leaderboard:not(.award-board) td.c-host{overflow-wrap:anywhere}}
 /* With room, the best ever stays on its one line; a tablet lets it wrap, so the name keeps some width. */
 @media (min-width:1024px){table.leaderboard td.c-st .best{white-space:nowrap}}
+/* "All N hosts", a batch at a time (LEADERBOARD_SCRIPT). While a batch is on its way its rows are grey bars in a
+   row's shape and height, so nothing jumps when the hosts arrive. The bars do not move: nothing to turn off for
+   reduced motion. */
+.ph-bar{display:inline-block;width:8em;max-width:100%;height:.7em;border-radius:4px;vertical-align:middle;
+  background:color-mix(in srgb,var(--muted) 28%,transparent)}
+.ph-bar.sm{height:.55em}
+.ph-bar.n{width:1.4em}
+.ph-bar.a{width:9em}.ph-bar.b{width:6.5em}.ph-bar.c{width:11em}.ph-bar.d{width:7.5em}
+.ph-bar.sm.a{width:5em}.ph-bar.sm.b{width:3.5em}.ph-bar.sm.c{width:12em}.ph-bar.sm.d{width:4.5em}
+/* A tablet's rows are a line taller: the best ever takes two there. */
+@media (min-width:640px){table.leaderboard tr.ph{height:86px}}
+@media (min-width:1024px){table.leaderboard tr.ph{height:65px}}
+.more-hosts{display:flex;flex-direction:column;align-items:center;gap:var(--s2);margin-top:var(--s3)}
+.more-hosts>p{margin:0;text-align:center}
+.more-hosts>[hidden]{display:none}
+.more-count{font-size:var(--t-sm);color:var(--muted)}
+.more-err{font-weight:600;color:var(--attn-ink)}
+.more-hosts>button{width:100%;max-width:22rem}
+/* Still a button while it waits, so focus stays on it: only quieter. */
+.more-hosts>button[aria-disabled="true"]{opacity:.6;cursor:progress}
 .marks-legend{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s4);margin:var(--s3) 0 var(--s2);font-size:var(--t-sm)}
 .marks-legend>span{display:inline-flex;align-items:center;gap:var(--s1)}
 /* "You are 23rd of 64 hosts", above the table. */
@@ -567,14 +699,17 @@ details.ui-modal[open]{flex-basis:100%}
 .ui-modal>summary::-webkit-details-marker{display:none}
 details.ui-modal>dialog{display:block;position:static;width:auto;max-width:none;max-height:none;margin:var(--s2) 0 0;
 box-shadow:none}
+details.ui-modal>dialog.wide{width:auto}
 details.ui-modal [data-modal-close]{display:none}
 .ui-dialog{width:min(36rem,calc(100vw - 2 * var(--s4)));max-height:calc(100dvh - 2 * var(--s4));padding:0;
 color:var(--fg);background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
 box-shadow:0 12px 40px rgb(0 0 0 / .35);overflow:auto;overscroll-behavior:contain}
+.ui-dialog.wide{width:min(50rem,calc(100vw - 2 * var(--s4)))}
 .ui-dialog::backdrop{background:rgb(11 9 18 / .6)}
 .ui-dialog-box{padding:var(--s4)}
 @media (min-width:640px){.ui-dialog-box{padding:var(--s5)}}
 .ui-dialog-title{margin:0 0 var(--s3)}
+.ui-dialog-title:focus{outline:none}
 .ui-dialog-body>:last-child{margin-bottom:0}
 .ui-dialog-body label.field{margin:0 0 var(--s3)}
 .ui-tip{color:var(--muted);margin:0 0 var(--s3)}
@@ -623,16 +758,6 @@ details.ui-collapsible>summary:hover{background:var(--raised)}
 .ui-dialog-body .ui-record{border-top:1px solid var(--line);margin-top:var(--s4);padding-top:var(--s3)}
 .ui-dialog-body .ui-record h3{margin-top:0}
 .ui-dialog-body .ui-record form+p{margin-top:var(--s3)}
-@media (max-width:1023.98px){table.stack.bans,table.stack.bans tbody{display:block;width:100%}
-table.stack.bans thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-table.stack.bans tr{display:block;background:var(--raised);border:1px solid var(--line);border-radius:var(--radius-ctl);
-padding:var(--s2) var(--s3);margin:0 0 var(--s3)}
-table.stack.bans td{display:flow-root;border:0;padding:var(--s1) 0 var(--s1) 40%}
-table.stack.bans td::before{content:attr(data-label);float:left;width:calc(66.667% - var(--s3));margin-left:-66.667%;
-padding-right:var(--s3);box-sizing:content-box;font-size:var(--t-sm);font-weight:600;color:var(--muted)}
-table.stack.bans td.ban-actions{width:auto}}
-@media (min-width:640px) and (max-width:1023.98px){table.stack.bans td{padding-left:12rem}
-table.stack.bans td::before{width:calc(12rem - var(--s3));margin-left:-12rem}}
 /* The history timeline's rows stack the same way below 1024px (beside the year strip, not a rail). */
 @media (max-width:1023.98px){table.stack.tl-table,table.stack.tl-table tbody{display:block;width:100%}
 table.stack.tl-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -673,8 +798,7 @@ table.stack td.buttons::before{float:none;display:block;width:auto;margin:0 0 va
 .rank-inline{display:inline}
 .actions>form:has(textarea){flex:1 1 100%}
 form.filters label{flex:1 1 100%}
-form.filters input,form.filters select,form.filters button{width:100%}
-table.stack td.ban-actions{width:auto}}
+form.filters input,form.filters select,form.filters button{width:100%}}
 /* Host dashboard: the hosting heat map (literal level classes) and the busy/quiet calendar. */
 /* row-reverse starts the scroller at its right end, so a phone shows the recent months first. */
 .heat-wrap{margin:var(--s3) 0;display:flex;flex-direction:row-reverse}
@@ -1204,12 +1328,14 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
   min-width:0}
 .lb-js table.leaderboard:not(.award-board) td.c-host .who bdi{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lb-js table.leaderboard:not(.award-board) td.c-host .badge{flex:none}
-/* The viewer's own row shares the line with the "You" badge: their name wraps and is never cut. */
 /* On the narrowest phones the badge goes under the name, which then has the whole column. */
 @media (max-width:359.98px){.lb-js table.leaderboard:not(.award-board) tr.you-row td.c-host .l1{flex-wrap:wrap}
 .lb-js table.leaderboard:not(.award-board) tr.you-row td.c-host .who{flex:0 0 100%}}
 .lb-js table.leaderboard:not(.award-board) td.c-events{min-width:1.5rem;text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
 .lb-js table.leaderboard:not(.award-board) td.c-more{display:block}
+/* A placeholder row has no arrow: its cell keeps the arrow's width, so the count sits where it will. */
+.lb-js table.leaderboard:not(.award-board) tr.ph td.c-more{flex:0 0 var(--tap)}
+.lb-js table.leaderboard:not(.award-board) tr.ph td.c-events{text-align:right}
 /* A phone has no streak column: the marks are under the name, the words in the opened row. */
 .lb-js table.leaderboard:not(.award-board) td.c-st{display:none}
 .lb-js table.leaderboard:not(.award-board) td.c-detail{display:none;order:1;flex:0 0 100%;
@@ -1397,82 +1523,88 @@ const page = (key: NavKey, path: string, label: string): NavPage => ({
  * (member moderation; hosts and their events; analytics; the dashboard's
  * own settings). Links and labels are fixed.
  */
-const NAV: readonly (NavPage | { group: string; pages: readonly NavPage[] })[] =
-  [
-    { key: 'home', path: DASHBOARD_BASE, label: 'Home' },
-    {
-      group: 'Member moderation',
-      pages: [
-        page(
-          'workspace',
-          dashboardPath(DASHBOARD_PATHS.workspace),
-          'Workspace',
-        ),
-        page(
-          'noShowHistory',
-          dashboardPath(DASHBOARD_PATHS.noShowHistory),
-          'History',
-        ),
-        page(
-          'suspensions',
-          dashboardPath(DASHBOARD_PATHS.suspensions),
-          'Suspensions',
-        ),
-        page('bans', dashboardPath(DASHBOARD_PATHS.bans), 'Banned'),
-        page(
-          'identity',
-          dashboardPath(DASHBOARD_PATHS.identity),
-          'Identity changes',
-        ),
-      ],
-    },
-    {
-      group: 'Hosts & events',
-      pages: [
-        page(
-          'hostRequests',
-          dashboardPath(DASHBOARD_PATHS.hostRequests),
-          'Requests',
-        ),
-        page('newHosts', dashboardPath(DASHBOARD_PATHS.newHosts), 'New hosts'),
-        page(
-          'hostPromotion',
-          dashboardPath(DASHBOARD_PATHS.hostPromotion),
-          'Promotion',
-        ),
-        page(
-          'hallOfFame',
-          dashboardPath(DASHBOARD_PATHS.hallOfFame),
-          'Hall of Fame',
-        ),
-        page(
-          'eventChanges',
-          dashboardPath(DASHBOARD_PATHS.eventChanges),
-          'Event changes',
-        ),
-      ],
-    },
-    {
-      group: 'Analytics',
-      pages: [
-        page('trends', dashboardPath(DASHBOARD_PATHS.trends), 'Trends'),
-        page(
-          'retention',
-          dashboardPath(DASHBOARD_PATHS.retention),
-          'Retention',
-        ),
-        page('topHosts', dashboardPath(DASHBOARD_PATHS.topHosts), 'Top hosts'),
-      ],
-    },
-    {
-      group: 'Settings',
-      pages: [
-        page('settings', dashboardPath(DASHBOARD_PATHS.settings), 'General'),
-        page('sessions', dashboardPath(DASHBOARD_PATHS.sessions), 'Sessions'),
-        page('features', dashboardPath(DASHBOARD_PATHS.features), 'Features'),
-      ],
-    },
-  ];
+const NAV: readonly (
+  | (NavPage & { icon: IconName })
+  | {
+      group: string;
+      /** The phone bar's drawing, and its label when the name is too long. */
+      icon: IconName;
+      short?: string;
+      pages: readonly NavPage[];
+    }
+)[] = [
+  { key: 'home', path: DASHBOARD_BASE, label: 'Home', icon: 'home' },
+  {
+    group: 'Member moderation',
+    icon: 'people',
+    short: 'Members',
+    pages: [
+      page('workspace', dashboardPath(DASHBOARD_PATHS.workspace), 'Workspace'),
+      page(
+        'noShowHistory',
+        dashboardPath(DASHBOARD_PATHS.noShowHistory),
+        'History',
+      ),
+      page(
+        'suspensions',
+        dashboardPath(DASHBOARD_PATHS.suspensions),
+        'Suspensions',
+      ),
+      page('bans', dashboardPath(DASHBOARD_PATHS.bans), 'Banned'),
+      page(
+        'identity',
+        dashboardPath(DASHBOARD_PATHS.identity),
+        'Identity changes',
+      ),
+    ],
+  },
+  {
+    group: 'Hosts & events',
+    icon: 'calendar',
+    short: 'Hosts',
+    pages: [
+      page(
+        'hostRequests',
+        dashboardPath(DASHBOARD_PATHS.hostRequests),
+        'Requests',
+      ),
+      page('newHosts', dashboardPath(DASHBOARD_PATHS.newHosts), 'New hosts'),
+      page(
+        'hostPromotion',
+        dashboardPath(DASHBOARD_PATHS.hostPromotion),
+        'Promotion',
+      ),
+      page(
+        'hallOfFame',
+        dashboardPath(DASHBOARD_PATHS.hallOfFame),
+        'Hall of Fame',
+      ),
+      page(
+        'eventChanges',
+        dashboardPath(DASHBOARD_PATHS.eventChanges),
+        'Event changes',
+      ),
+    ],
+  },
+  {
+    group: 'Analytics',
+    icon: 'chart',
+    pages: [
+      page('trends', dashboardPath(DASHBOARD_PATHS.trends), 'Trends'),
+      page('retention', dashboardPath(DASHBOARD_PATHS.retention), 'Retention'),
+      page('topHosts', dashboardPath(DASHBOARD_PATHS.topHosts), 'Top hosts'),
+    ],
+  },
+  {
+    group: 'Settings',
+    icon: 'gear',
+    pages: [
+      page('settings', dashboardPath(DASHBOARD_PATHS.settings), 'General'),
+      page('sessions', dashboardPath(DASHBOARD_PATHS.sessions), 'Sessions'),
+      page('features', dashboardPath(DASHBOARD_PATHS.features), 'Features'),
+    ],
+  },
+];
 
 /** Every nav page, flat. */
 const NAV_PAGES: readonly NavPage[] = NAV.flatMap((e) => {
@@ -1509,8 +1641,13 @@ export function navKeyFor(requestPath: string | undefined): NavKey | undefined {
 
 export const PAGE_PREVIEWS_LABEL = 'Page previews (Storybook)';
 
-/** The accordion nav (ui/nav.ts); the current page's group renders open. */
-function siteNav(current: NavKey | undefined, user: PageUser): SafeHtml {
+/**
+ * The pages this person's menu lists, in order. The one place that decides
+ * it: the menu a computer shows and the bar a phone shows are both drawn
+ * from this list, so they can never disagree. A label only: every page
+ * checks the role for itself.
+ */
+function navEntries(user: PageUser): BarEntry<NavKey>[] {
   const leader = user.staffRoles?.includes('leadership') === true;
   // New hosts is for leadership, and only while its feature is on.
   const shown = (p: NavPage) =>
@@ -1532,20 +1669,18 @@ function siteNav(current: NavKey | undefined, user: PageUser): SafeHtml {
         },
       ]
     : [];
-  return accordionNav<NavKey>({
-    label: 'Dashboard pages',
-    current,
-    entries: NAV.map((e) => {
-      return 'group' in e
-        ? {
-            group: e.group,
-            links: [
-              ...e.pages.filter(shown).map(link),
-              ...(e.group === 'Settings' ? previewsLink : []),
-            ],
-          }
-        : link(e);
-    }),
+  return NAV.map((e) => {
+    return 'group' in e
+      ? {
+          group: e.group,
+          icon: e.icon,
+          short: e.short,
+          links: [
+            ...e.pages.filter(shown).map(link),
+            ...(e.group === 'Settings' ? previewsLink : []),
+          ],
+        }
+      : { ...link(e), icon: e.icon };
   });
 }
 
@@ -1554,6 +1689,7 @@ export function layout({
   nonce,
   user,
   current,
+  centered = false,
   body,
 }: {
   title: string;
@@ -1562,6 +1698,8 @@ export function layout({
   user?: PageUser;
   /** The nav item to mark as the current page. */
   current?: NavKey;
+  /** One card in the middle and a footer line, as on the host sign-in. Signed out only. */
+  centered?: boolean;
   body: SafeHtml;
 }): string {
   const account = user
@@ -1572,12 +1710,33 @@ export function layout({
         logoutAction: localUrl(`${DASHBOARD_BASE}/logout`),
         csrfToken: user.csrfToken,
       })
-    : themeToggle();
-  const nav = user ? siteNav(current, user) : '';
+    : appearanceMenu();
+  const entries = user ? navEntries(user) : [];
+  // The accordion nav (ui/nav.ts); the current page's group renders open.
+  const nav = user
+    ? accordionNav<NavKey>({ label: 'Dashboard pages', current, entries })
+    : '';
+  // A phone's way around (ui/sectionBar.ts): after the content, where it sits.
+  const bar = user
+    ? sectionBar<NavKey>({ label: 'Sections', current, entries })
+    : '';
   // The UI kit's one script (nav accordion, copy buttons, modals), once on
-  // every signed-in page, after the content it wires.
+  // every signed-in page, after the content it wires. Last, the phone's
+  // "you are here" row (ui/sectionBar.ts). Signed out, only the script that
+  // closes the Appearance menu.
   // prettier-ignore
-  const kit = user ? html`<script nonce="${nonce}">${KIT_SCRIPT}</script><script nonce="${nonce}">${ACCOUNT_MENU_SCRIPT}</script>` : '';
+  const kit = user ? html`<script nonce="${nonce}">${KIT_SCRIPT}</script><script nonce="${nonce}">${ACCOUNT_MENU_SCRIPT}</script>${
+    html`<script nonce="${nonce}">${HERE_ROW_SCRIPT}</script>`
+  }` : html`<script nonce="${nonce}">${ACCOUNT_MENU_SCRIPT}</script>`;
+  // The Appearance button is hidden until this runs (accountMenu.ts).
+  // prettier-ignore
+  const ready = user ? '' : html`<script nonce="${nonce}">${APPEARANCE_READY_SCRIPT}</script>`;
+  // Signed out only, so the footer and the phone's bar are never on one page.
+  const isCentered = centered && !user;
+  // prettier-ignore
+  const signedOutBody = isCentered
+    ? html`<body class="signin-page">`
+    : html`<body>`;
   // prettier-ignore
   return html`<!doctype html>
 <html lang="en">
@@ -1587,13 +1746,14 @@ export function layout({
 <meta name="robots" content="noindex, nofollow">
 <title>${title} · 1.5 Gen Asians staff</title>
 <link rel="stylesheet" href="${siteStyleHref()}" nonce="${nonce}">
-<script nonce="${nonce}">${THEME_SCRIPT}</script>
+<script nonce="${nonce}">${THEME_SCRIPT}</script>${ready}
 </head>
-<body>
+${user ? html`<body class="has-bar">` : signedOutBody}
 <a class="skip" href="#main">Skip to main content</a>
 <header class="site"><div class="bar"><strong class="brand">1.5 Gen Asians <small>staff</small></strong>${account}</div></header>
 ${nav}
-<main id="main" tabindex="-1">${body}</main>
+<main id="main" tabindex="-1">${body}</main>${isCentered ? SIGNIN_FOOTER : ''}
+${bar}
 ${kit}
 </body>
 </html>`.value;
@@ -1687,11 +1847,46 @@ export function loginPage(nonce: string, notice?: string): string {
   return layout({
     title: 'Sign in',
     nonce,
-    body: html`<div class="card">
+    centered: true,
+    body: html`<div class="card signin-card">
+      ${dumpling('hello')}
       <h1>Staff sign-in</h1>
-      <p>For Moderators and the 1.5 Leadership Team.</p>
-      ${notice ? html`<p>${notice}</p>` : ''}
-      <a class="button" href="/dashboard/auth/start">Sign in with Discord</a>
+      <p class="lede">For Moderators and the 1.5 Leadership Team.</p>
+      ${notice ? html`<p class="note">${notice}</p>` : ''}
+      <a class="button go" href="/dashboard/auth/start">Sign in with Discord</a>
+      <p class="small">
+        We check your role in our Discord server each time. Not staff?
+        <a href="${localUrl(HOST_BASE)}">Go to the member and host site</a>.
+      </p>
+    </div>`,
+  });
+}
+
+/**
+ * For someone Discord signed in who holds no staff role: why, and a way out.
+ * No link to the dashboard, which would only lead round to sign-in and back
+ * here. No dumpling: it is a refusal.
+ */
+export function notStaffPage(nonce: string): string {
+  return layout({
+    title: 'For staff only',
+    nonce,
+    centered: true,
+    body: html`<div class="card signin-card">
+      <h1>This part is for staff</h1>
+      <p class="lede">
+        The Discord account you signed in with is not a Moderator or on the 1.5
+        Leadership Team.
+      </p>
+      <a class="button go" href="${localUrl(HOST_BASE)}"
+        >Go to the member and host site</a
+      >
+      <a class="button ghost go" href="/dashboard/auth/start"
+        >Try another Discord account</a
+      >
+      <p class="small">
+        Think this is a mistake? Ask the Leadership Team in Discord.
+      </p>
     </div>`,
   });
 }

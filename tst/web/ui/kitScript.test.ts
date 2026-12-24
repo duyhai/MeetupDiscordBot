@@ -378,6 +378,7 @@ function modalHarness(
   const summary = {
     className: 'button danger',
     textContent: '\n  Void suspension\n',
+    getAttribute: () => null,
   };
   const children: unknown[] = [];
   const parent = {

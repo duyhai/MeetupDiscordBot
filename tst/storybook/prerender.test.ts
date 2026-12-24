@@ -13,7 +13,7 @@ import path from 'node:path';
 import { JSDOM } from 'jsdom';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { STORY_LINKS } from '../../storybook/links.js';
+import { FETCHES, STORY_LINKS, pageFile } from '../../storybook/links.js';
 import { builtStamp, prerender } from '../../storybook/prerender.js';
 import { contentPolicy } from '../../storybook/render.js';
 
@@ -118,7 +118,16 @@ describe('page previews: the pages as the build writes them', () => {
 
   it('every story has its page, and the fold has its rows', () => {
     expect(done.stories).toBeGreaterThan(40);
-    expect(done.pages).toBe(done.stories + 1);
+    const answers = Object.values(FETCHES).map((f) =>
+      pageFile(f.page, f.query),
+    );
+    expect(new Set(answers).size).toBe(4);
+    for (const file of answers) {
+      expect(fs.readFileSync(path.join(out, file), 'utf8')).toMatch(
+        /^\s*<table class="stack leaderboard" data-total="64"/,
+      );
+    }
+    expect(done.pages).toBe(done.stories + answers.length);
     const list = JSON.parse(
       fs.readFileSync(path.join(out, 'page/pages.json'), 'utf8'),
     ) as Record<string, string>;

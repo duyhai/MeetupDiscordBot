@@ -13,6 +13,7 @@ import {
 } from '../../../src/lib/reports/types.js';
 import { PAGE_LOAD_DEADLINE_MS } from '../../../src/web/pageKit.js';
 import { KIT_SCRIPT } from '../../../src/web/ui/script.js';
+import { HERE_ROW_SCRIPT } from '../../../src/web/ui/sectionBar.js';
 import {
   DashboardPageDeps,
   registerAllProtectedRoutes,
@@ -116,9 +117,11 @@ describe('Hall of Fame month page', () => {
     const scripts = [
       ...res.text.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/g),
     ];
-    // The theme script in <head>, then the copy buttons', the kit's and the
-    // account menu's; all nonce'd.
-    expect(scripts).toHaveLength(4);
+    // The theme script in <head>, then the copy buttons', the kit's, the
+    // account menu's and the phone's "you are here" row; all nonce'd.
+    expect(scripts).toHaveLength(5);
+    expect(scripts[4][1]).toBe(scripts[0][1]);
+    expect(scripts[4][2]).toBe(HERE_ROW_SCRIPT.value);
     expect(scripts[3][1]).toBe(scripts[0][1]);
     expect(scripts[2][1]).toBe(scripts[0][1]);
     expect(scripts[3][2]).toBe(ACCOUNT_MENU_SCRIPT.value);
