@@ -291,7 +291,9 @@ records the rest of the file.
   `member_ban_watch_state` are created on first use under the dashboard
   schema lock, whatever the `ban-watch` flag. No migration step is needed on
   deploy: a `member_ban_hits` table made by an earlier build gets its later
-  columns added in the same step, and its rows count as already posted.
+  columns added in the same step, and its rows count as already posted; a
+  `member_ban_watch_state` table that only allows the RSVP cursor gets its
+  check widened, and keeps its row.
 - **Photos.** One photo per ban, at most 150 KB. An upload is re-encoded in
   the browser to WebP (JPEG on Safari) at most 512 px on a side; the server
   accepts only WebP or JPEG, re-checks the size and strips metadata. A lifted
@@ -337,20 +339,25 @@ records the rest of the file.
   - *Daily, inside the identity digest (18:00 UTC).* After the photo fill:
     the roster the sweep just fetched (every member's id and name, every
     day), the upcoming RSVPs of banned ids that are in the group (at most 25
-    members a run and 5 pages each; with more than 25 a stored cursor moves
-    on past the members that were read, so each has a turn and a failed day
-    is asked again first), and pending join requests (anyone already on the
+    members a run and 5 pages each; a stored cursor moves on past the members
+    that were reached, so each has a turn; a member whose read fails is
+    skipped that day and asked first the next, and after 3 failed runs in a
+    row the lookups move past them and say so in the log), and pending join requests (anyone already on the
     roster is dropped from that answer). Then, by id only, the stored
-    Discord to Meetup account links and whether each banned Discord id (at
-    most 25) is in the server: this is what catches a verify or join whose
+    Discord to Meetup account links and whether each banned Discord id is in
+    the server (at most 25 a run, with a cursor of its own; one lookup that
+    fails loses only that id, until its next turn): this is what catches a verify or join whose
     own check was skipped, timed out or failed. A link is reported as the
     verify that made it, so one alerted at the time is not alerted again,
-    and someone both linked and in the server is one alert. The two extra Meetup
+    and someone both linked and in the server is one alert, also when the two
+    are found on different days. The two extra Meetup
     reads are read-only and use the bot's stored organizer credential, like
     the sweep. Whether Meetup shows pending requests to the bot is not known:
     an empty or refused read posts nothing and logs one line with
     `pendingRead=ok|empty|unavailable` and `rsvpRead=ok|partial|failed|skipped`
-    (a failed RSVP read is said, not shown as zero). A 60 s limit, after
+    (a failed RSVP read, a missing organizer token included, is said, not
+    shown as zero). The RSVP lookups stop after about 20 s and the server
+    lookups after about 10 s, and go on from there the next day. A 60 s limit, after
     which the run is cancelled and posts nothing more; it cannot delay or
     break the digest.
   - *At Discord verify and at a server join through the site.* The same
@@ -363,8 +370,11 @@ records the rest of the file.
     each verify in turn; the next daily run catches those by id. The flag and the ban list are cached for 60 s per
     process: a ban lifted, added or changed can take up to 60 s to show in
     these checks (a lifted ban can still alert for that long).
-  - *Near name.* Accents, case and punctuation are ignored; `Đ` counts as
-    `D`, `Ł` as `L`, `ø` as `o`, `æ` as `ae` and `ß` as `ss`. The identical
+  - *Near name.* Case, punctuation and invisible (zero-width) characters are
+    ignored, and so are accents on Latin, Greek and Cyrillic letters; `Đ`
+    and `Ð` count as `D`, `Ħ` as `H`, `Ł` as `L`, `ı` as `i`, `ø` as `o`, `æ`
+    as `ae` and `ß` as `ss`. In other scripts a mark makes another letter
+    (`が` is not `か`, `राम` is not `रोम`) and is kept. The identical
     display name always matches, in any word order, whatever its length,
     number of words or script ("Minh N." and "Minh N.", a single name, a
     Chinese or Korean name). Besides that, two names match when every word
@@ -375,11 +385,14 @@ records the rest of the file.
     name, a different or missing initial is a different name, and a
     look-alike letter from another alphabet is a different letter.
   - *Alerts.* One post in the bot alerts channel per ban, place and person
-    (`member_ban_hits`); a rerun or the next day does not repeat it, a
+    (`member_ban_hits`). A Discord account counts once per ban however it was
+    seen (verify, link or in the server); the Meetup group, a pending request
+    and each RSVP are alerts of their own. A rerun or the next day does not repeat it, a
     lifted ban stops alerting, and a re-ban alerts again. A row is written
     before the post and marked posted after it: when the post fails, or the
     bot dies in between, the next daily run posts it (after 10 minutes at
-    the earliest), and two processes never both post. Each claim carries a
+    the earliest), and only the process holding the claim posts. When the
+    post lands but cannot be marked, the mark is tried 4 times. Each claim carries a
     token, so a slow poster whose claim was taken over cannot release or
     mark the other's. One sighting that cannot be recorded is logged and the
     rest of the batch goes on. At most 10 new alerts

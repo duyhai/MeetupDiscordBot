@@ -26,6 +26,9 @@ const fakes = vi.hoisted(() => ({
     unpostedHits: vi.fn(),
     rsvpCursor: vi.fn(),
     setRsvpCursor: vi.fn(),
+    serverCursor: vi.fn(),
+    setServerCursor: vi.fn(),
+    noteRsvpReads: vi.fn(),
   },
   listAll: vi.fn(),
   guildMemberFetch: vi.fn(),
@@ -74,15 +77,19 @@ const member = (id: string): MeetupGroupMember => ({
 type Body = { query: string; variables: Record<string, unknown> };
 
 /** Meetup, answering the two reads the daily check makes and recording all. */
-function fakeMeetup(): { bodies: Body[] } {
+function fakeMeetup(failFor: readonly number[] = []): { bodies: Body[] } {
   const bodies: Body[] = [];
   const pageInfo = { hasNextPage: false, endCursor: null };
   nock(ENDPOINT.origin)
     .post(ENDPOINT.pathname)
-    .times(20)
+    .times(40)
     .reply(200, (_uri, body: Body) => {
       bodies.push(body);
       if (body.query.includes('rsvps')) {
+        const [asked] = body.variables.memberIds as number[];
+        if (failFor.includes(asked)) {
+          return { errors: [{ message: 'meetup said no' }] };
+        }
         return {
           data: {
             groupByUrlname: {
@@ -148,6 +155,9 @@ beforeEach(() => {
   });
   fakes.repo.rsvpCursor.mockResolvedValue(undefined);
   fakes.repo.setRsvpCursor.mockResolvedValue(undefined);
+  fakes.repo.serverCursor.mockResolvedValue(undefined);
+  fakes.repo.setServerCursor.mockResolvedValue(undefined);
+  fakes.repo.noteRsvpReads.mockResolvedValue(new Map());
   fakes.listAll.mockResolvedValue([]);
   // Nobody is in the server unless a test says so.
   fakes.guildMemberFetch.mockRejectedValue(
@@ -342,6 +352,147 @@ describe('defaultBanWatchDailyDeps', () => {
     for (const [options] of fakes.token.mock.calls) {
       expect(options).toEqual({ client });
     }
+  });
+
+  it('skips a member Meetup fails on and reads the ones after it', async () => {
+    fakes.stage = 'leadership';
+    const meetup = fakeMeetup([1001]);
+    const ids = ['1001', '1002', '1003'];
+    fakes.repo.watchList.mockResolvedValue([
+      { banId: 7, meetupIds: ids, discordIds: [], names: [] },
+    ]);
+    const { defaultBanWatchDailyDeps, runBanWatchDaily } = await dailyModule();
+    const result = await runBanWatchDaily(
+      defaultBanWatchDailyDeps(client),
+      ids.map(member),
+    );
+    expect(result).toMatchObject({ rsvp: 2, rsvpRead: 'partial' });
+    expect(
+      meetup.bodies
+        .filter((body) => body.query.includes('rsvps'))
+        .map((body) => body.variables.memberIds),
+    ).toEqual([[1001], [1002], [1003]]);
+    expect(fakes.repo.noteRsvpReads).toHaveBeenCalledWith({
+      candidates: ids,
+      read: ['1002', '1003'],
+      failed: ['1001'],
+    });
+  });
+
+  it('says the RSVP read failed when there is no organizer token, and blames no member', async () => {
+    fakes.stage = 'leadership';
+    const meetup = fakeMeetup();
+    fakes.token.mockResolvedValue(undefined);
+    const { defaultBanWatchDailyDeps, runBanWatchDaily } = await dailyModule();
+    const result = await runBanWatchDaily(defaultBanWatchDailyDeps(client), [
+      member('1001'),
+    ]);
+    expect(result).toMatchObject({
+      roster: 1,
+      rsvpRead: 'failed',
+      pendingRead: 'unavailable',
+    });
+    expect(meetup.bodies).toEqual([]);
+    expect(fakes.repo.noteRsvpReads).not.toHaveBeenCalled();
+    expect(fakes.repo.setRsvpCursor).not.toHaveBeenCalled();
+  });
+
+  it('one Discord error loses only that id', async () => {
+    fakes.stage = 'leadership';
+    fakeMeetup();
+    const three = [DISCORD, '222222222222222222', '333333333333333333'];
+    fakes.repo.watchList.mockResolvedValue([
+      { banId: 7, meetupIds: ['9001'], discordIds: three, names: [] },
+    ]);
+    fakes.guildMemberFetch
+      .mockReset()
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(new Error('discord hiccup'))
+      .mockResolvedValueOnce({});
+    const { defaultBanWatchDailyDeps, runBanWatchDaily } = await dailyModule();
+    const deps = defaultBanWatchDailyDeps(client);
+    const result = await runBanWatchDaily(deps, []);
+    expect(result.server).toBe(2);
+    expect(fakes.repo.setServerCursor).toHaveBeenCalledWith(three[2]);
+
+    fakes.guildMemberFetch
+      .mockReset()
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(new Error('discord hiccup'))
+      .mockResolvedValueOnce({});
+    expect(await deps.inServer(three)).toEqual({
+      found: [three[0], three[2]],
+      asked: three,
+      failed: 1,
+    });
+  });
+
+  it('a Discord read that never answers is given up on, and the walk has a time limit', async () => {
+    vi.useFakeTimers();
+    try {
+      const { BAN_WATCH_SERVER_WALK_MS, defaultBanWatchDailyDeps } =
+        await dailyModule();
+      fakes.guildMemberFetch
+        .mockReset()
+        .mockReturnValue(new Promise(() => undefined));
+      const many = Array.from({ length: 25 }, (_, i) =>
+        String(111111111111111100n + BigInt(i)),
+      );
+      const started = Date.now();
+      const run = defaultBanWatchDailyDeps(client).inServer(many);
+      await vi.runAllTimersAsync();
+      const answer = await run;
+      expect(answer.found).toEqual([]);
+      expect(answer.asked.length).toBeGreaterThan(1);
+      expect(answer.asked.length).toBeLessThan(many.length);
+      expect(answer.failed).toBe(answer.asked.length);
+      expect(Date.now() - started).toBeLessThan(BAN_WATCH_SERVER_WALK_MS * 2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('the RSVP walk stops asking once its time is up, and says who it reached', async () => {
+    fakes.stage = 'leadership';
+    const { BAN_WATCH_RSVP_WALK_MS, defaultBanWatchDailyDeps } =
+      await dailyModule();
+    const meetup = fakeMeetup();
+    const clock = vi.spyOn(Date, 'now');
+    const base = 1_700_000_000_000;
+    try {
+      // Each member takes a little over half of the walk's time.
+      clock.mockImplementation(
+        () =>
+          base +
+          meetup.bodies.length * Math.ceil(BAN_WATCH_RSVP_WALK_MS / 2 + 1),
+      );
+      const answer = await defaultBanWatchDailyDeps(client).upcomingRsvpsOf(
+        ['1001', '1002', '1003', '1004'],
+        new Date(base),
+      );
+      expect(answer.read).toEqual(['1001', '1002']);
+      expect(answer.failed).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('stops posting mid-batch when the run is cancelled', async () => {
+    fakes.stage = 'leadership';
+    fakeMeetup();
+    const cancel = new AbortController();
+    fakes.logAlert.mockImplementation(async () => {
+      cancel.abort();
+      return true;
+    });
+    const { defaultBanWatchDailyDeps, runBanWatchDaily } = await dailyModule();
+    await runBanWatchDaily(
+      defaultBanWatchDailyDeps(client),
+      [member('1001'), member('1002')],
+      cancel.signal,
+    );
+    expect(fakes.logAlert).toHaveBeenCalledTimes(1);
+    expect(fakes.repo.markHitPosted).toHaveBeenCalledTimes(1);
   });
 
   it('sends every alert of a run to the bot alerts channel', async () => {
