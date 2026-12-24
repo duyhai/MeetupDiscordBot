@@ -108,7 +108,7 @@ describe('when the bot is ready', () => {
       .mock.calls.filter(([, schedule]) => schedule === DAILY_POST_SCHEDULE);
     expect(started).toHaveLength(1);
     const [client, , tick] = started[0];
-    expect(() => tick()).toThrow('stop here');
+    await expect(tick()).rejects.toThrow('stop here');
     const [getClient, channelId] = vi.mocked(productionDailyPostDeps).mock
       .calls[0];
     expect(getClient()).toBe(client);

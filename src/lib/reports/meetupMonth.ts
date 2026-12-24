@@ -21,13 +21,22 @@ export const MONTH_RSVP_STATUSES: RsvpFilter['rsvpStatus'] = [
   'NO_SHOW',
 ];
 
+/**
+ * What the month's read asks for when our own marks are merged in: excused
+ * on Meetup does not count, whatever our side says.
+ */
+export const MERGED_MONTH_RSVP_STATUSES: RsvpFilter['rsvpStatus'] = [
+  ...MONTH_RSVP_STATUSES,
+  'EXCUSED_ABSENCE',
+];
+
 /** month 0 = whole year (commands only); a Period is a ReportWindow. */
 export interface ReportWindow {
   year: number;
   month: number;
 }
 
-/** eventId -> RSVPs with MONTH_RSVP_STATUSES. */
+/** eventId -> RSVPs with the statuses that were asked for. */
 export interface MonthData {
   events: Event[];
   rsvps: Map<string, Rsvp[]>;
@@ -64,6 +73,7 @@ export async function getEventsYearMonth(
 export async function fetchMonthData(
   meetupClient: GqlMeetupClient,
   window: ReportWindow,
+  rsvpStatus: RsvpFilter['rsvpStatus'] = MONTH_RSVP_STATUSES,
 ): Promise<MonthData> {
   const events = await getEventsYearMonth(
     meetupClient,
@@ -80,7 +90,7 @@ export async function fetchMonthData(
         const result = await meetupClient.getEventRsvps(
           event.id,
           paginationInput,
-          { rsvpStatus: MONTH_RSVP_STATUSES },
+          { rsvpStatus },
         );
         return result.event.rsvps;
       }),
@@ -104,23 +114,32 @@ export function attendanceCount(rsvps: Rsvp[]): number {
 /**
  * Past (started before asOf), non-cancelled events with a YES RSVP, and the
  * no-shows on them. ATTENDED is ignored: nothing may rely on it.
+ *
+ * `recorded`, when our own marks are merged in: event id -> everyone with a
+ * no-show recorded in either place, waiting and forgiven ones included. It
+ * then replaces Meetup's own, and an event with one is looked at even when
+ * nobody has a YES left on it.
  */
 export function attendanceEvidence(
   data: MonthData,
   asOf: Date,
+  recorded?: ReadonlyMap<string, ReadonlySet<string>>,
 ): AttendanceEvidence {
   const noShowCounts = data.events
     .filter(
       (e) =>
         Date.parse(e.dateTime) < asOf.getTime() &&
         !isCancelledEvent(e) &&
-        (data.rsvps.get(e.id) ?? []).some((r) => r.status === 'YES'),
+        ((data.rsvps.get(e.id) ?? []).some((r) => r.status === 'YES') ||
+          recorded?.has(e.id) === true),
     )
-    .map(
-      (e) =>
-        (data.rsvps.get(e.id) ?? []).filter((r) => r.status === 'NO_SHOW')
-          .length,
-    );
+    .map((e) => {
+      if (recorded) {
+        return recorded.get(e.id)?.size ?? 0;
+      }
+      return (data.rsvps.get(e.id) ?? []).filter((r) => r.status === 'NO_SHOW')
+        .length;
+    });
   return {
     pastEventsWithRsvps: noShowCounts.length,
     eventsWithNoShow: noShowCounts.filter((count) => count > 0).length,

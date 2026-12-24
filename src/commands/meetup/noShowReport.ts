@@ -27,11 +27,17 @@ import {
   withDiscordFileAttachment,
 } from '../../util/discord.js';
 import { withMeetupClient } from '../../util/meetup.js';
-import { fetchMonthData } from '../../lib/reports/meetupMonth.js';
+import { openNoShowSiteFacts } from '../../lib/noShows/facts.js';
+import {
+  MERGED_MONTH_RSVP_STATUSES,
+  MONTH_RSVP_STATUSES,
+  fetchMonthData,
+} from '../../lib/reports/meetupMonth.js';
 import {
   buildNoShowReport,
   toNoShowCases,
 } from '../../lib/reports/noShowReport.js';
+import { waitingDifferencesText } from '../../lib/reports/noShowSources.js';
 
 const logger = new Logger({ name: 'MeetupNoShowReportCommands' });
 
@@ -88,6 +94,7 @@ async function sendReport(
   year: number,
   month: number,
   result: NoShowCases,
+  waiting: string,
 ) {
   const periodLabel = `${year} ${dayjs()
     .month(month - 1)
@@ -100,7 +107,8 @@ async function sendReport(
         ...attachmentArgs,
         content:
           'Report ready — hand this to Melissa. She sends warnings and ' +
-          'applies suspensions; record outcomes with /meetup_record_suspension.',
+          'applies suspensions; record outcomes with /meetup_record_suspension.' +
+          (waiting && `\n${waiting}`),
         ephemeral: true,
       });
     },
@@ -162,6 +170,7 @@ export class MeetupNoShowReportCommands {
       // Connect before the Meetup reads, so a database problem fails
       // straight away rather than after them.
       const repo = await PostgresSuspensionRepository.instance();
+      const siteFacts = await openNoShowSiteFacts();
       await withMeetupClient(interaction, async (meetupClient) => {
         logger.info(`Running no-show report for ${year}-${month}`);
         await interaction.editReply({
@@ -175,7 +184,11 @@ export class MeetupNoShowReportCommands {
             .groupByUrlname.id;
           return groupId;
         };
-        const data = await fetchMonthData(meetupClient, { year, month });
+        const data = await fetchMonthData(
+          meetupClient,
+          { year, month },
+          siteFacts ? MERGED_MONTH_RSVP_STATUSES : MONTH_RSVP_STATUSES,
+        );
         const report = await buildNoShowReport(
           meetupClient,
           { year, month },
@@ -188,11 +201,16 @@ export class MeetupNoShowReportCommands {
             suspensions: repo,
             // The report text never shows it; skip one Meetup call per case.
             includeHostFlag: false,
+            siteFacts,
           },
         );
+        const waiting = waitingDifferencesText(report.differences);
         if (report.summary.members === 0) {
           await interaction.followUp({
-            content: `No no-shows recorded for ${year}-${month}. 🎉`,
+            // Not "none recorded" while some wait for a decision.
+            content: waiting
+              ? `No no-shows count for ${year}-${month} yet. ${waiting}`
+              : `No no-shows recorded for ${year}-${month}. 🎉`,
             ephemeral: true,
           });
           await logModerationAction(interaction, {
@@ -210,7 +228,7 @@ export class MeetupNoShowReportCommands {
           now,
         );
 
-        await sendReport(interaction, year, month, result);
+        await sendReport(interaction, year, month, result, waiting);
         await logModerationAction(interaction, {
           title: 'No Show report run',
           description: `${interaction.user.toString()} ran the ${year}-${month} report.`,

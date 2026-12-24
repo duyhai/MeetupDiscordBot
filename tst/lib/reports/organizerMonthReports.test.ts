@@ -55,6 +55,28 @@ describe('organizerMonthReports', () => {
     });
   });
 
+  it('hands our own side over, and builds nothing when the switch cannot be read', async () => {
+    vi.mocked(buildMonthReports)
+      .mockReset()
+      .mockResolvedValue(monthReports(SEPT));
+    const facts = { since: ASOF } as never;
+    const on = organizer(['tok-1']);
+    await organizerMonthReports(undefined, suspensions, on.deps, () =>
+      Promise.resolve(facts),
+    )(SEPT, ASOF, CUTOFF);
+    expect(vi.mocked(buildMonthReports).mock.calls[0][2].siteFacts).toBe(facts);
+
+    vi.mocked(buildMonthReports).mockClear();
+    const down = organizer(['tok-1']);
+    await expect(
+      organizerMonthReports(undefined, suspensions, down.deps, () =>
+        Promise.reject(new Error('no database')),
+      )(SEPT, ASOF, CUTOFF),
+    ).rejects.toThrow('no database');
+    expect(down.getToken).not.toHaveBeenCalled();
+    expect(buildMonthReports).not.toHaveBeenCalled();
+  });
+
   it('a 401 gets one forced refresh and re-runs the whole read', async () => {
     const reports = monthReports(SEPT);
     vi.mocked(buildMonthReports)

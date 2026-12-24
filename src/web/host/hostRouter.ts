@@ -207,6 +207,8 @@ const firstRequestPath = (path: string): boolean =>
  */
 const CHECKIN_ROUTE =
   /^\/events\/[1-9][0-9]{0,19}\/checkin(\/(mark|note|finish|photo\/[1-9][0-9]{0,19}))?$/;
+/** The check-in page itself, the only one of them to come back to. */
+const CHECKIN_PAGE = /^\/events\/[1-9][0-9]{0,19}\/checkin$/;
 /** Marking one person at one event: the event id is the first group. */
 const CHECKIN_MARK = /^\/events\/([1-9][0-9]{0,19})\/checkin\/mark$/;
 /**
@@ -249,11 +251,13 @@ export const ATTENDEE_PATHS: readonly string[] = ATTENDEE_ROUTES.map(
 /**
  * Where a new session goes: the place the sign-in was started for, when
  * that role can open it, and otherwise its own front page. A member sent
- * to a host page would meet a 403 straight after signing in.
+ * to a host page would meet a 403 straight after signing in. `checkin`: the
+ * check-in flag is on for them, so a check-in page can be a member's too.
  */
 export function landingFor(
   role: HostSession['role'],
   next: string | undefined,
+  checkin = false,
 ): string {
   const home = role === 'attendee' ? `${HOST_BASE}/attendee` : HOST_BASE;
   if (next === undefined) {
@@ -273,6 +277,10 @@ export function landingFor(
   const path = address.slice(HOST_BASE.length) || '/';
   const own = role === 'member' ? MEMBER_PATHS : ATTENDEE_PATHS;
   if (own.includes(path)) {
+    return next;
+  }
+  // Someone hosting for the first time. The page still asks who hosts.
+  if (role === 'member' && checkin && CHECKIN_PAGE.test(path)) {
     return next;
   }
   // A member's first request: the form or a request's page. Never with a
@@ -859,7 +867,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       );
       return;
     }
-    const { sid } = await (
+    const { sid, session } = await (
       await sessions()
     ).create({
       userId: resolution.meetupMemberId,
@@ -897,7 +905,12 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
         );
       }
     }
-    res.redirect(302, landingFor(roleOf(resolution).role, next));
+    const checkin =
+      session.role === 'member' &&
+      next !== undefined &&
+      CHECKIN_PAGE.test(next.split('?')[0].slice(HOST_BASE.length)) &&
+      (await checkinFlag(session)) === 'on';
+    res.redirect(302, landingFor(session.role, next, checkin));
   }
 
   /**

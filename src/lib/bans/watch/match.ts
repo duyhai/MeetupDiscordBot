@@ -341,9 +341,3 @@ export function banMeetupIds(list: readonly BanWatchEntry[]): string[] {
   const ids = list.flatMap((entry) => entry.meetupIds.map(idText));
   return [...new Set(ids.filter((id): id is string => id !== undefined))];
 }
-
-/** Every Discord id on the list, once. */
-export function banDiscordIds(list: readonly BanWatchEntry[]): string[] {
-  const ids = list.flatMap((entry) => entry.discordIds.map(idText));
-  return [...new Set(ids.filter((id): id is string => id !== undefined))];
-}

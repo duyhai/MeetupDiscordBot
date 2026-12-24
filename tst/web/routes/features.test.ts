@@ -759,7 +759,7 @@ describe('one row each, with the form in a pop-up', () => {
     expect(said).not.toContain('<details class="ui-collapsible" open>');
   });
 
-  it('every registered feature has its row and its own form, a new one too', async () => {
+  it('every built feature has its row and its own form, a new one too; one not built has the row only', async () => {
     const added = {
       ...FEATURES,
       'added-later': {
@@ -772,10 +772,16 @@ describe('one row each, with the form in a pop-up', () => {
       registry: added,
     });
     const { text } = await get();
+    const all = Object.entries(added);
+    const built = all.filter(([, info]) => info.built);
     expect(text.match(/<summary class="button ghost"/g)).toHaveLength(
-      Object.keys(added).length,
+      built.length,
     );
-    for (const [key, info] of Object.entries(added)) {
+    for (const [key, info] of all.filter(([, { built: is }]) => !is)) {
+      expect(text).toContain(escapeHtml(info.name));
+      expect(text).not.toContain(`action="${PAGE}/${key}"`);
+    }
+    for (const [key, info] of built) {
       // The page writes ' " & < > as entities: compare with what it writes.
       const name = escapeHtml(info.name);
       const li = popup(text, name);
