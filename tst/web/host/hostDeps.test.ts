@@ -29,7 +29,7 @@ import {
 
 const now = () => new Date('2026-12-01T18:00:00Z');
 /** Routes behind the sign-in that an attendee is refused (see the sweep). */
-const SWEPT_ROUTES = 41;
+const SWEPT_ROUTES = 42;
 
 afterEach(closeServers);
 afterEach(() => vi.restoreAllMocks());
@@ -368,6 +368,7 @@ describe('hostPagesFromEnv (the pages production registers)', () => {
         'GET /fee/tell',
         'POST /fee/handles/delete',
         'GET /leaderboard',
+        'GET /leaderboard/hosts',
         'GET /recheck',
       ]),
     );
