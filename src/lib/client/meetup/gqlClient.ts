@@ -35,6 +35,8 @@ import {
   getGroupMembershipsByIds,
   getHostedEvents,
   getGroupMemberships,
+  groupMembershipsByStatusQuery,
+  PendingMembershipStatus,
   getMemberRsvps,
   getSelfPastRsvpCount,
   getSelfId,
@@ -91,6 +93,7 @@ import {
   GetUserMembershipInfoResponse,
   GroupEventFilter,
   MemberRsvpFilter,
+  MeetupGroupMember,
   PaginatedData,
   PaginationInput,
   PublishEventDraftInput,
@@ -615,17 +618,38 @@ export class GqlMeetupClient {
     memberId: string,
     groupId: string,
     filter: MemberRsvpFilter,
-    { withPaymentInfo = false }: { withPaymentInfo?: boolean } = {},
+    {
+      withPaymentInfo = false,
+      quiet = false,
+      maxPages = Infinity,
+      signal,
+    }: {
+      withPaymentInfo?: boolean;
+      /**
+       * Logs neither the member id nor the request error (which carries
+       * it): only that the call ran, and an error's class.
+       */
+      quiet?: boolean;
+      /** Stops after this many pages and returns what it has. */
+      maxPages?: number;
+      /** Asks for no further page once aborted, and throws. */
+      signal?: AbortSignal;
+    } = {},
   ): Promise<EventSummary[] | undefined> {
     logger.info(
-      `Calling getMemberRsvpEvents with input: ${JSON.stringify({
-        memberId,
-        filter,
-      })}`,
+      quiet
+        ? 'Calling getMemberRsvpEvents'
+        : `Calling getMemberRsvpEvents with input: ${JSON.stringify({
+            memberId,
+            filter,
+          })}`,
     );
     const events: EventSummary[] = [];
     let after: string | undefined;
-    for (;;) {
+    for (let page = 0; page < maxPages; page += 1) {
+      if (signal?.aborted) {
+        throw new Error('getMemberRsvpEvents cancelled');
+      }
       let result: GetMemberRsvpsResponse;
       try {
         // eslint-disable-next-line no-await-in-loop
@@ -643,7 +667,13 @@ export class GqlMeetupClient {
           withPaymentInfo: withPaymentInfo || undefined,
         });
       } catch (error) {
-        logger.error(error);
+        if (quiet) {
+          logger.error(
+            `getMemberRsvpEvents failed: ${error instanceof Error ? error.name : 'Error'}`,
+          );
+        } else {
+          logger.error(error);
+        }
         throw error;
       }
       const membership = result.groupByUrlname.memberships.edges[0];
@@ -657,6 +687,7 @@ export class GqlMeetupClient {
       }
       after = rsvps.pageInfo.endCursor;
     }
+    return events;
   }
 
   // Deliberately NOT wrapped in cachedClientRequest, unlike getGroupEvents
@@ -697,6 +728,39 @@ export class GqlMeetupClient {
       logger.error(error);
       throw error;
     }
+  }
+
+  /**
+   * One page of the people who asked to join the group and are not in yet,
+   * for the daily ban watch. Read-only and never cached. Null when Meetup
+   * answers a null group or no memberships: whether it shows pending
+   * requests to this credential at all is not known, so an unreadable
+   * answer is an ordinary outcome here, not an error. Logs counts only.
+   */
+  public async getGroupMembershipsByStatus(
+    statuses: readonly PendingMembershipStatus[],
+    input: PaginationInput,
+  ): Promise<PaginatedData<MeetupGroupMember> | null> {
+    const query = groupMembershipsByStatusQuery(statuses);
+    logger.info(
+      `Calling getGroupMembershipsByStatus (${statuses.join(',')}) with input: ${JSON.stringify(input)}`,
+    );
+    const result = await this.client.request<
+      GetGroupMembershipsResponse,
+      GetGroupMembershipsInput
+    >(query, {
+      urlname: Configuration.meetup.groupUrlName,
+      ...input,
+    });
+    const memberships = result.groupByUrlname?.memberships;
+    if (!memberships || !Array.isArray(memberships.edges)) {
+      logger.info('getGroupMembershipsByStatus: no memberships in the answer');
+      return null;
+    }
+    logger.info(
+      `getGroupMembershipsByStatus page: ${memberships.edges.length} members, hasNextPage=${memberships.pageInfo.hasNextPage}`,
+    );
+    return memberships;
   }
 
   public async getEventRsvps(

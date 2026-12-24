@@ -2117,7 +2117,10 @@ const suspension = (
         });
 
         it('ensureWorkspaceSchema creates member_bans', async () => {
-          await pool.query('DROP TABLE IF EXISTS member_bans');
+          // Its two ban watch tables reference it, so they go first.
+          await pool.query(
+            'DROP TABLE IF EXISTS member_ban_hits, member_ban_identities, member_bans',
+          );
           await ensureWorkspaceSchema(pool);
           const found = await pool.query<{ t: string | null }>(
             "SELECT to_regclass(quote_ident(current_schema()) || '.member_bans')::text AS t",

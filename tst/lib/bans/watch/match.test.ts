@@ -1,0 +1,296 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  buildBanIndex,
+  matchSubject,
+  namesNearMatch,
+  normaliseName,
+} from '../../../../src/lib/bans/watch/match.js';
+
+const DISCORD = '111111111111111111';
+
+describe('normaliseName', () => {
+  it('lowercases, strips accents and punctuation, and splits into tokens', () => {
+    expect(normaliseName('  Tést   PERSON-Jr. ')).toEqual([
+      'test',
+      'person',
+      'jr',
+    ]);
+    expect(normaliseName('T. Person')).toEqual(['t', 'person']);
+    expect(normaliseName('')).toEqual([]);
+    expect(normaliseName(' .,- ')).toEqual([]);
+  });
+
+  it('folds compatibility forms such as full-width letters', () => {
+    expect(normaliseName('Ｔｅｓｔ Person')).toEqual(['test', 'person']);
+  });
+});
+
+describe('namesNearMatch', () => {
+  it('matches the same tokens in any order and case', () => {
+    expect(namesNearMatch('Test Person', 'person  TEST')).toBe(true);
+    expect(namesNearMatch('Tést Person', 'Test Person')).toBe(true);
+    expect(namesNearMatch('Al Bo', 'bo al')).toBe(true); // short, but exact
+  });
+
+  it('matches one typo in a long word when every other word is equal', () => {
+    expect(namesNearMatch('Test Samantha', 'Test Samanta')).toBe(true); // deletion
+    expect(namesNearMatch('Test Samantha', 'Test Samanthaa')).toBe(true); // insertion
+    expect(namesNearMatch('Test Samantha', 'Test Samanthe')).toBe(true); // substitution
+    expect(namesNearMatch('Samantha Test', 'Test Samanthe')).toBe(true); // any order
+    expect(namesNearMatch('Sample Jessica', 'Sample Jessika')).toBe(true); // 7 letters
+  });
+
+  it('does not match two typos, or an extra word', () => {
+    expect(namesNearMatch('Test Samantha', 'Tost Samanthe')).toBe(false);
+    expect(namesNearMatch('Test Samantha', 'Test Samanthe Jr')).toBe(false);
+    expect(namesNearMatch('Test Person', 'Test Person Jr')).toBe(false);
+    expect(namesNearMatch('Test Samantha', 'Test Semanthe')).toBe(false);
+  });
+
+  it('does not match a typo in a short word', () => {
+    expect(namesNearMatch('Al Bo', 'Al Bu')).toBe(false);
+    expect(namesNearMatch('Li Wei', 'Li Wen')).toBe(false);
+    expect(namesNearMatch('Test Person', 'Test Persn')).toBe(false); // 6 and 5
+    expect(namesNearMatch('Test Maria', 'Test Marie')).toBe(false);
+  });
+
+  it('does not match a typo outside the longest word', () => {
+    // The differing word is long enough, but a longer one sits beside it.
+    expect(namesNearMatch('Jessica Samplename', 'Jessika Samplename')).toBe(
+      false,
+    );
+    expect(namesNearMatch('Test Person', 'Tost Person')).toBe(false);
+  });
+
+  // Many members share a family name and have short given names one letter
+  // apart. None of these may match, whatever the family name's length.
+  it.each([
+    ['Sample Minh', 'Sample Linh'],
+    ['Sample Lan', 'Sample Lam'],
+    ['Sample An', 'Sample Anh'],
+    ['Ab Minh', 'Ab Linh'],
+    ['Ab Lan', 'Ab Lam'],
+    ['Ab An', 'Ab Anh'],
+    ['Minh Sample', 'Linh Sample'],
+    ['Sample Thi Minh', 'Sample Thi Linh'],
+    ['Abcd Thanh', 'Abcd Thang'],
+  ])('does not match %s with %s', (a, b) => {
+    expect(namesNearMatch(a, b)).toBe(false);
+    expect(namesNearMatch(b, a)).toBe(false);
+  });
+
+  it('never matches when only the initials differ or are missing', () => {
+    expect(namesNearMatch('Sample N.', 'Sample M.')).toBe(false);
+    expect(namesNearMatch('Samantha N.', 'Samantha M.')).toBe(false);
+    expect(namesNearMatch('Samantha N.', 'Samantha')).toBe(false);
+    expect(namesNearMatch('Minh N.', 'Minh')).toBe(false);
+    expect(namesNearMatch('T. P.', 'T. B.')).toBe(false);
+  });
+
+  // The very same display name is always worth a look, whatever its length,
+  // its number of words or its script.
+  it.each([
+    ['Minh N.', 'Minh N.'],
+    ['Minh N.', 'minh n'],
+    ['Samantha N.', 'samantha n'],
+    ['Test Person J.', 'J Person Test'],
+    ['Sam', 'Sam'],
+    ['Maria', 'maria'],
+    ['An', 'AN'],
+    ['T. P.', 't p'],
+    ['A B C', 'a b c'],
+    ['\u738b\u5c0f\u660e', '\u738b\u5c0f\u660e'],
+    ['\u738b \u5c0f\u660e', '\u5c0f\u660e \u738b'],
+    ['\ud64d\uae38\ub3d9', '\ud64d\uae38\ub3d9'],
+    ['\u0141ukasz Test', 'Lukasz Test'],
+    ['S\u00f8ren Test', 'Soren Test'],
+    ['M\u00e6land Test', 'Maeland Test'],
+    ['\u00d8rsted', 'orsted'],
+  ])('matches the identical name %s with %s', (a, b) => {
+    expect(namesNearMatch(a, b)).toBe(true);
+    expect(namesNearMatch(b, a)).toBe(true);
+  });
+
+  it('does not match a different name in another script', () => {
+    expect(namesNearMatch('\u738b\u5c0f\u660e', '\u738b\u5c0f\u7ea2')).toBe(
+      false,
+    );
+    expect(namesNearMatch('\u738b\u5c0f\u660e', '\u738b \u5c0f\u660e')).toBe(
+      false,
+    );
+  });
+
+  it('folds D with stroke, sharp s and the other letters accents miss', () => {
+    expect(
+      normaliseName('\u0141\u00f3d\u017a S\u00f8ren \u00c6ble \u0152uvre'),
+    ).toEqual(['lodz', 'soren', 'aeble', 'oeuvre']);
+    expect(normaliseName('Đặng Straße')).toEqual(['dang', 'strasse']);
+    expect(namesNearMatch('Đặng Test', 'Dang Test')).toBe(true);
+    expect(namesNearMatch('đặng test', 'DANG TEST')).toBe(true);
+  });
+
+  it('does not match a look-alike letter from another script', () => {
+    // The second "a" of the first name is Cyrillic.
+    expect(namesNearMatch('Test Sam\u0430ntha', 'Test Samantha')).toBe(false);
+    expect(namesNearMatch('Test Samantha', 'Test Sam\u0430ntha')).toBe(false);
+    // The very same mixed-script name is still the same name.
+    expect(namesNearMatch('Test Sam\u0430ntha', 'Test Sam\u0430ntha')).toBe(
+      true,
+    );
+    // Names in another script match exactly, never by a typo.
+    expect(
+      namesNearMatch(
+        '\u0422\u0435\u0441\u0442\u043e\u0432\u0430 \u041f\u0435\u0440\u0441\u043e\u043d\u0430',
+        '\u0422\u0435\u0441\u0442\u043e\u0432\u0430 \u041f\u0435\u0440\u0441\u043e\u043d\u044b',
+      ),
+    ).toBe(false);
+  });
+
+  it('never matches a first name alone against a full name', () => {
+    expect(namesNearMatch('Test', 'Test Person')).toBe(false);
+    expect(namesNearMatch('Test Person', 'Test')).toBe(false);
+    expect(namesNearMatch('Samantha', 'Samantha Person')).toBe(false);
+    expect(namesNearMatch('Samantha Person', 'Samantha')).toBe(false);
+    // One typo away from the joined name is still one token against two.
+    expect(namesNearMatch('TestPerson', 'Test Person')).toBe(false);
+  });
+
+  it('matches a single word only when it is the same word', () => {
+    expect(namesNearMatch('Samantha', 'samantha')).toBe(true);
+    expect(namesNearMatch('Samantha', 'Samanthe')).toBe(false); // no typos on one word
+    expect(namesNearMatch('Sam', 'San')).toBe(false);
+  });
+
+  it('never matches an empty name', () => {
+    expect(namesNearMatch('', 'Test Person')).toBe(false);
+    expect(namesNearMatch('Test Person', '')).toBe(false);
+    expect(namesNearMatch('', '')).toBe(false);
+    expect(namesNearMatch(' - ', '...')).toBe(false);
+  });
+});
+
+describe('matchSubject', () => {
+  const index = buildBanIndex([
+    {
+      banId: 7,
+      meetupIds: ['1001', '1002'],
+      discordIds: [DISCORD],
+      names: ['Test Person'],
+    },
+  ]);
+
+  it('matches by Meetup id, and does not also report the name', () => {
+    expect(
+      matchSubject(index, { meetupId: '1002', name: 'Test Person' }),
+    ).toEqual([{ banId: 7, reason: 'meetup-id' }]);
+  });
+
+  it('matches by Discord id', () => {
+    expect(matchSubject(index, { discordId: DISCORD })).toEqual([
+      { banId: 7, reason: 'discord-id' },
+    ]);
+  });
+
+  it('reports one match per ban when both ids match', () => {
+    expect(
+      matchSubject(index, { meetupId: '1001', discordId: DISCORD }),
+    ).toEqual([{ banId: 7, reason: 'meetup-id' }]);
+  });
+
+  it('matches by near name when no id matches', () => {
+    expect(matchSubject(index, { meetupId: '9', name: 'person test' })).toEqual(
+      [{ banId: 7, reason: 'name' }],
+    );
+  });
+
+  it('matches nothing without a name or a known id', () => {
+    expect(matchSubject(index, { meetupId: '9', name: null })).toEqual([]);
+    expect(matchSubject(index, { meetupId: '9' })).toEqual([]);
+    expect(matchSubject(index, { meetupId: '9', name: 'Other Human' })).toEqual(
+      [],
+    );
+    expect(matchSubject(index, {})).toEqual([]);
+  });
+
+  it('matches ids whatever their type or padding', () => {
+    const padded = buildBanIndex([
+      {
+        banId: 7,
+        meetupIds: [' 1001 ', 1002 as unknown as string],
+        discordIds: [` ${DISCORD}`],
+        names: [],
+      },
+    ]);
+    expect(
+      matchSubject(padded, { meetupId: 1001 as unknown as string }),
+    ).toEqual([{ banId: 7, reason: 'meetup-id' }]);
+    expect(matchSubject(padded, { meetupId: '1002 ' })).toEqual([
+      { banId: 7, reason: 'meetup-id' },
+    ]);
+    expect(matchSubject(padded, { discordId: `${DISCORD}\n` })).toEqual([
+      { banId: 7, reason: 'discord-id' },
+    ]);
+    expect(matchSubject(padded, { meetupId: ' ', discordId: '' })).toEqual([]);
+  });
+
+  it('matches nothing against an empty ban list', () => {
+    const empty = buildBanIndex([]);
+    expect(
+      matchSubject(empty, {
+        meetupId: '1001',
+        discordId: DISCORD,
+        name: 'Test Person',
+      }),
+    ).toEqual([]);
+  });
+
+  it('a common first name on a ban does not match members who share it', () => {
+    const common = buildBanIndex([
+      { banId: 3, meetupIds: ['1001'], discordIds: [], names: ['Test'] },
+    ]);
+    for (const name of ['Test Person', 'Test Human', 'Test T.', 'Tess']) {
+      expect(matchSubject(common, { meetupId: '9', name })).toEqual([]);
+    }
+    // Someone whose whole display name is that one word is the same name.
+    expect(matchSubject(common, { meetupId: '9', name: 'test' })).toEqual([
+      { banId: 3, reason: 'name' },
+    ]);
+  });
+
+  it('lists id matches before name matches, one per ban', () => {
+    const two = buildBanIndex([
+      { banId: 1, meetupIds: ['1001'], discordIds: [], names: ['Test Person'] },
+      { banId: 2, meetupIds: ['2002'], discordIds: [], names: ['Other Human'] },
+      // A second ban that lists the same id as another account of its own.
+      { banId: 3, meetupIds: ['3003', '2002'], discordIds: [], names: [] },
+    ]);
+    expect(
+      matchSubject(two, { meetupId: '2002', name: 'Test Person' }),
+    ).toEqual([
+      { banId: 2, reason: 'meetup-id' },
+      { banId: 3, reason: 'meetup-id' },
+      { banId: 1, reason: 'name' },
+    ]);
+  });
+
+  it('stays fast for a large roster', () => {
+    const bans = Array.from({ length: 200 }, (_, i) => ({
+      banId: i + 1,
+      meetupIds: [String(500_000 + i)],
+      discordIds: [],
+      names: [`Banned Name${i}`],
+    }));
+    const big = buildBanIndex(bans);
+    const started = Date.now();
+    let hits = 0;
+    for (let i = 0; i < 6000; i += 1) {
+      hits += matchSubject(big, {
+        meetupId: String(i + 1),
+        name: `Member Number${i}`,
+      }).length;
+    }
+    expect(hits).toBe(0);
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+});

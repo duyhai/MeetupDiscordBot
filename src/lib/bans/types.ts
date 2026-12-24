@@ -59,3 +59,77 @@ export type BanImportOutcome =
   | { ok: true; count: number }
   /** `index` is the 0-based input that collided. */
   | { ok: false; reason: 'already-banned'; index: number };
+
+/** What a ban can also be known by: another Meetup id, a Discord id, another name. */
+export type BanIdentityKind = 'meetup' | 'discord' | 'name';
+/** Extra identities one ban may hold. */
+export const BAN_IDENTITIES_MAX = 20;
+
+export interface BanIdentity {
+  id: number;
+  banId: number;
+  kind: BanIdentityKind;
+  value: string;
+  /** Discord id of the staff member who added it. */
+  addedBy: string;
+  createdAt: Date;
+}
+
+export type BanIdentityOutcome =
+  | { ok: true; identity: BanIdentity }
+  | { ok: false; reason: 'not-active' | 'duplicate' | 'too-many' };
+
+/** Everything the ban watch matcher needs for one active ban. No photo, no notes. */
+export interface BanWatchEntry {
+  banId: number;
+  /** The ban's own member id first, then the added ones. */
+  meetupIds: string[];
+  discordIds: string[];
+  /** The ban's own name first (when it has one), then the added ones. */
+  names: string[];
+}
+
+/** Where the ban watch saw someone. */
+export const BAN_HIT_SOURCES = [
+  'roster',
+  'rsvp',
+  'pending',
+  'verify',
+  'link',
+  'server-join',
+] as const;
+export type BanHitSource = (typeof BAN_HIT_SOURCES)[number];
+
+/** What a sighting matched a ban on. */
+export const BAN_HIT_REASONS = ['meetup-id', 'discord-id', 'name'] as const;
+export type BanHitReason = (typeof BAN_HIT_REASONS)[number];
+
+/** One alert's identity: the same key is only ever alerted once. */
+export interface BanHitKey {
+  banId: number;
+  source: BanHitSource;
+  /** `m:<meetupId>` or `d:<discordId>`, plus `:e:<eventId>` for an RSVP. */
+  subjectKey: string;
+}
+
+/**
+ * A hit as it is stored: its key plus what the alert needs to be written
+ * again later (after a post that failed). Ids only, never a name.
+ */
+export interface BanHitClaim extends BanHitKey {
+  reason: BanHitReason;
+  /** The subject's other id (Discord for an `m:` key, Meetup for a `d:` key). */
+  otherId?: string;
+}
+
+/** A hit key as one string, to compare and collect keys. */
+export function banHitId(key: BanHitKey): string {
+  return `${key.banId}|${key.source}|${key.subjectKey}`;
+}
+
+/**
+ * How long a claimed hit is held before another run may post it. Longer
+ * than any one post takes; short enough that an alert whose poster died is
+ * retried by the next daily run.
+ */
+export const BAN_HIT_LEASE_MINUTES = 10;

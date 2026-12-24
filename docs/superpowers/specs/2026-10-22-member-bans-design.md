@@ -27,7 +27,9 @@ Staff keep banned members in a "Banned Members" tab of the no-show tracker workb
 ## Non-goals
 
 - No automatic enforcement: no kicks, no role changes, no Meetup removal.
-- No alert when a banned member links an account or rejoins.
+- ~~No alert when a banned member links an account or rejoins.~~ Reversed on
+  2026-12-23, see the ban watch feature (README, "Ban watch"): the bot alerts
+  leadership and takes no action.
 - No import of the tracker's free-text ban notes.
 - No new runtime dependency.
 
