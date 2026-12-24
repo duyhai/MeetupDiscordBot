@@ -62,10 +62,9 @@ describe('feature flag audience', () => {
     expect(FEATURES['hosting-path'].built).toBe(true);
   });
 
-  it('event fees is not built yet, so the Features page takes no stage but Off', () => {
-    // Sign-in alone is not a feature anyone can use. The PR that adds the
-    // pay page (and its fee and RSVP checks) sets this to true.
-    expect(FEATURES['event-fees'].built).toBe(false);
+  it('event fees is built, so its stage can be changed', () => {
+    // The pay page exists, with its fee and live RSVP checks.
+    expect(FEATURES['event-fees'].built).toBe(true);
     const key: string = 'event-fees' satisfies keyof typeof FEATURES;
     expect(key).not.toBe('testers');
   });
@@ -103,22 +102,28 @@ describe('feature flag audience', () => {
       ).toBe(true);
     });
 
-    it('event fees, as it stands: On is stored, nobody sees it', () => {
-      expect(isBuilt('event-fees')).toBe(false);
-      expect(
-        isInAudience(
-          'event-fees',
-          { stage: 'on', percent: 100 },
-          { meetupMemberId: '4242', leadership: true, betaTester: true },
-        ),
-      ).toBe(false);
+    it('event fees, taken back to not built with On stored: nobody sees it', () => {
+      const fees = FEATURES['event-fees'] as { built: boolean };
+      expect(isBuilt('event-fees')).toBe(true);
+      fees.built = false;
+      try {
+        expect(
+          isInAudience(
+            'event-fees',
+            { stage: 'on', percent: 100 },
+            { meetupMemberId: '4242', leadership: true, betaTester: true },
+          ),
+        ).toBe(false);
+      } finally {
+        fees.built = true;
+      }
     });
 
-    it('every other feature is built, so this changes nothing for them', () => {
+    it('every feature is built today', () => {
       const unbuilt = (
         Object.keys(FEATURES) as (keyof typeof FEATURES)[]
       ).filter((key) => !isBuilt(key));
-      expect(unbuilt).toEqual(['event-fees']);
+      expect(unbuilt).toEqual([]);
     });
   });
 

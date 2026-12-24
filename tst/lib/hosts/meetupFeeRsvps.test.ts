@@ -260,9 +260,46 @@ describe('readMeetupEventRsvps', () => {
       ).toHaveLength(1);
     });
 
+    it.each(['CANCELLED', 'CANCELLED_PERM'])(
+      'status %s: an answer that says cancelled, with the hosts, nobody going and no RSVP read',
+      async (status) => {
+        const meetup = meetupWith(going, event({ status }));
+        const rsvps = await readMeetupEventRsvps(meetup, '312000001');
+        expect(rsvps.cancelled).toBe(true);
+        expect(rsvps.going).toEqual([]);
+        expect(rsvps.waitlist).toEqual([]);
+        expect(rsvps.standingOf('5001')).toEqual({ status: 'none' });
+        expect(rsvps.hostIds).toEqual(['4242']);
+        expect(rsvps.title).toBe('Sample noodle night');
+        expect(meetup.getEventRsvpsForFees).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['CANCELLED', 'CANCELLED_PERM'])(
+      "another group's %s event is still no such event: the group is checked first",
+      async (status) => {
+        const meetup = meetupWith(
+          going,
+          event({ status, group: { id: '999' } }),
+        );
+        await expect(
+          readMeetupEventRsvps(meetup, '312000001'),
+        ).rejects.toBeInstanceOf(EventNotFoundError);
+        await expect(
+          readMeetupEventRsvps(
+            meetupWith(going, event({ status, group: null })),
+            '312000001',
+          ),
+        ).rejects.toBeInstanceOf(EventNotFoundError);
+      },
+    );
+
+    it('an event that is not cancelled says so', async () => {
+      const rsvps = await readMeetupEventRsvps(meetupWith(going), '312000001');
+      expect(rsvps.cancelled).toBe(false);
+    });
+
     it.each([
-      'CANCELLED',
-      'CANCELLED_PERM',
       'DRAFT',
       'AUTOSCHED_DRAFT',
       'AUTOSCHED_CANCELLED',

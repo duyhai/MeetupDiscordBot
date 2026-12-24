@@ -399,5 +399,35 @@ const ask = (over: Partial<NewAsk> = {}): NewAsk => ({
       expect(await repo.about([])).toEqual([]);
       expect(await repo.get('not-a-number')).toBeUndefined();
     });
+
+    describe('answeredSince', () => {
+      it('gives who answered about whom after a moment, without what was said', async () => {
+        await repo.add([
+          ask({ eventId: '910' }),
+          ask({ eventId: '911', aboutId: '222' }),
+          ask({ eventId: '912', aboutId: '333' }),
+        ]);
+        const give = async (aboutId: string, at: Date) => {
+          const [found] = await repo.about([aboutId]);
+          await repo.answer(
+            found.id,
+            found.askedId,
+            found.version,
+            { answer: 'yes', privateNote: 'PRIVATE words', sharedNote: null },
+            at,
+          );
+        };
+        await give('111', days(-3));
+        await give('222', days(-8));
+        const found = await repo.answeredSince(days(-7));
+        // Not 222 (answered before it) and not 333 (never answered); and
+        // only these three fields, so no note can ride along.
+        expect(found).toEqual([
+          { aboutId: '111', askedId: '5151', answeredAt: days(-3) },
+        ]);
+        // Strictly after: an answer at the moment itself is not new.
+        expect(await repo.answeredSince(days(-3))).toEqual([]);
+      });
+    });
   },
 );

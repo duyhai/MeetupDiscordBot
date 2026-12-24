@@ -17,7 +17,12 @@ import {
   makeDeps,
   signIn,
 } from '../dashboardHarness.js';
-import { PAGE_NOW, fakeOrganizerDeps, fakePageDeps } from './pageFakes.js';
+import {
+  PAGE_NOW,
+  emptyNewHostsDeps,
+  fakeOrganizerDeps,
+  fakePageDeps,
+} from './pageFakes.js';
 
 afterEach(closeServers);
 
@@ -38,6 +43,8 @@ function buildRouter(clock: () => number = () => PAGE_NOW.getTime()) {
         pages: fakePageDeps({
           now: () => new Date(clock()),
           isLeadership: vi.fn().mockResolvedValue(true),
+          // The New hosts page is a 404 without these (the feature is off).
+          ...emptyNewHostsDeps(() => new Date(clock())),
         }),
       }),
   });
@@ -117,9 +124,10 @@ const EXPECTED_UNSAFE_ALLOWED: Record<string, number> = {
   'POST /bans/:id/photo': 303,
   // A fake Leadership check says no: refused, back to the queue.
   'POST /hosts/requests/:id/:action': 303,
-  // Past the guard and the Leadership check; this harness has no feedback
-  // store, which is the feature switched off: not found.
-  'POST /hosts/feedback/ask': 404,
+  // Past the guard and the Leadership check; an empty form names no ask:
+  // refused, back to the queue. (With the feature off it is a 404:
+  // hostRequests.test.ts.)
+  'POST /hosts/feedback/ask': 303,
   // A fake Leadership check says no: refused, back to the member's page.
   'POST /hosts/promotion/:memberId': 303,
   // An empty form is 'invalid', back to the Features page.

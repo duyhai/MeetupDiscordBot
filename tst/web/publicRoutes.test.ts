@@ -193,6 +193,42 @@ describe("a request post's Dashboard button", () => {
   });
 });
 
+describe('the pay link in an event description', () => {
+  it('/pay/<slug> goes to the pay page, reading and setting no cookie', async () => {
+    const res = await http
+      .get('/pay/k3x9mm')
+      .set('Host', MAIN_HOST)
+      .set('Cookie', 'dash_sid=x; host_sid=y');
+    expect(res.status).toBe(302);
+    expect(res.headers.location).toBe('/host/pay/k3x9mm');
+    expect(res.headers['set-cookie']).toBeUndefined();
+  });
+
+  it('passes no query on', async () => {
+    const res = await http
+      .get('/pay/k3x9mm?next=https://evil.example')
+      .set('Host', MAIN_HOST);
+    expect(res.headers.location).toBe('/host/pay/k3x9mm');
+  });
+
+  it('anything but a slug is the 404', async () => {
+    for (const path of [
+      '/pay/NOPE',
+      '/pay/K3X9MM',
+      '/pay/k3x9m',
+      '/pay/k3x9mmm',
+      '/pay/k3x9ml',
+      '/pay/%2F%2Fevil.example',
+      '/pay/k3x9mm/x',
+      '/pay',
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- one path at a time
+      const res = await http.get(path).set('Host', MAIN_HOST);
+      expect(res.status, path).toBe(404);
+    }
+  });
+});
+
 describe('the herokuapp address', () => {
   it('302s GET to the same path and query on 1.5genasians.org', async () => {
     const paths = [

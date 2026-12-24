@@ -463,6 +463,18 @@ export function dashboardPageDeps(): DashboardPageDeps {
         (await PostgresLeaderboardRepository.instance()).hostNames(),
     }),
     feedback: () => PostgresFeedbackRepository.instance(),
+    recentEvents: async (since) =>
+      (await PostgresSnapshotRepository.instance()).eventsSince(since),
+    // Every stage but Off includes leadership, whoever they are on Meetup.
+    hostingPathOn: () =>
+      productionFeatures().enabled('hosting-path', {
+        meetupMemberId: '',
+        leadership: true,
+      }),
+    newAnswers: async (since) =>
+      (await PostgresFeedbackRepository.instance()).answeredSince(since),
+    memberNames: async () =>
+      (await PostgresLeaderboardRepository.instance()).hostNames(),
     viewerMeetupId: async (discordUserId) =>
       (
         await (
@@ -653,7 +665,8 @@ export function dashboardRouterFromEnv(
         pages: pageDeps,
       }),
     organizerLoginStatus: organizerDeps.credentialStatus,
-    homeReports: () => renderHomeReports(pageDeps),
+    hostingPathOn: pageDeps.hostingPathOn,
+    homeReports: (viewer) => renderHomeReports(pageDeps, viewer),
     settingsCards: (view) => renderSettingsCards(pageDeps, view),
   });
 }

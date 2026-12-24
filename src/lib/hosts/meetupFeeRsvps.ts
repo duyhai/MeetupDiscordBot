@@ -10,10 +10,16 @@ import {
 
 /**
  * The only states of an event a fee can belong to: published and coming
- * up, or published and over (people still settle up afterwards). Cancelled,
- * draft, pending and anything Meetup adds later are "no such event".
+ * up, or published and over (people still settle up afterwards). Draft,
+ * pending and anything Meetup adds later are "no such event".
  */
 const FEE_EVENT_STATUSES = ['ACTIVE', 'PAST'];
+/**
+ * Cancelled by its host: still an event of ours, answered with `cancelled`
+ * set and no RSVP read, so a fee people already paid does not vanish.
+ * (EventStatus on gql-ext, read from the schema 2026-12-23.)
+ */
+const CANCELLED_STATUSES = ['CANCELLED', 'CANCELLED_PERM'];
 
 const MEETUP_ID = /^[1-9][0-9]{0,19}$/;
 const NAME_MAX = 100;
@@ -33,10 +39,11 @@ const TITLE_MAX = 200;
  * change.
  *
  * `event(id:)` finds any event on Meetup, not only this group's. So the
- * event must say it belongs to `groupId`, and be published and not
- * cancelled; otherwise this rejects with EventNotFoundError, before any
+ * event must say it belongs to `groupId` (checked first), and be published
+ * or cancelled; otherwise this rejects with EventNotFoundError, before any
  * RSVP is read. Being a host of some other group's event gives nobody a
- * fee page here.
+ * fee page here. A cancelled event of ours is answered with `cancelled`
+ * set, its hosts, and nobody going.
  *
  * Any other rejection means Meetup could not answer: a failed read is
  * never "nobody is going" and never "no such event".
@@ -50,9 +57,12 @@ export async function readMeetupEventRsvps(
   if (
     !event ||
     memberIdOf(event.group?.id) !== groupId ||
-    typeof event.status !== 'string' ||
-    !FEE_EVENT_STATUSES.includes(event.status)
+    typeof event.status !== 'string'
   ) {
+    throw new EventNotFoundError();
+  }
+  const cancelled = CANCELLED_STATUSES.includes(event.status);
+  if (!cancelled && !FEE_EVENT_STATUSES.includes(event.status)) {
     throw new EventNotFoundError();
   }
   const startsAt = new Date(
@@ -61,13 +71,7 @@ export async function readMeetupEventRsvps(
   if (Number.isNaN(startsAt.getTime())) {
     throw new Error('Meetup gave no start time for this event');
   }
-  const nodes = await getPaginatedData(async (pagination) => {
-    const page = await meetup.getEventRsvpsForFees(meetupEventId, pagination);
-    if (!page) {
-      throw new Error('Meetup has no RSVPs for this event');
-    }
-    return page;
-  });
+  const nodes = cancelled ? [] : await readRsvpNodes(meetup, meetupEventId);
 
   const rsvps: EventRsvpFacts['rsvps'] = [];
   for (const node of nodes) {
@@ -102,6 +106,20 @@ export async function readMeetupEventRsvps(
         : [{ meetupMemberId: id, name: nameOf(host?.member?.name) }];
     }),
     rsvps,
+    cancelled,
+  });
+}
+
+function readRsvpNodes(
+  meetup: Pick<GqlMeetupClient, 'getEventRsvpsForFees'>,
+  meetupEventId: string,
+) {
+  return getPaginatedData(async (pagination) => {
+    const page = await meetup.getEventRsvpsForFees(meetupEventId, pagination);
+    if (!page) {
+      throw new Error('Meetup has no RSVPs for this event');
+    }
+    return page;
   });
 }
 

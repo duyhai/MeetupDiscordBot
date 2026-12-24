@@ -28,6 +28,7 @@ export const RULES_TEXT =
   'it and this site never connects to your payment account. A fee is for ' +
   'shared costs only, like food or a venue.';
 export const OWNER_ONLY = 'Only the host who set this fee can change it.';
+export const CANCELLED = 'This event was cancelled on Meetup.';
 export const STARTED =
   'This event has already started, so its fee can no longer be set or changed.';
 
@@ -302,8 +303,11 @@ export interface SetFeePageInput {
   /** The viewer's own active fee, when there is one. */
   fee: EventFee | undefined;
   hasSavedHandles: boolean;
-  /** Why there is no form: another host's fee, or the event has started. */
-  closed?: 'not-owner' | 'started';
+  /**
+   * Why there is no form: another host's fee, the event has started, or it
+   * was cancelled on Meetup (then the owner can still remove the fee).
+   */
+  closed?: 'not-owner' | 'started' | 'cancelled';
   notice?: SafeHtml | '';
 }
 
@@ -330,9 +334,50 @@ export function setFeeBody(input: SetFeePageInput): SafeHtml {
   if (input.closed !== undefined) {
     return html`${head(input)}${input.notice ?? ''}
       <div class="card">
-        <p class="note attn">
-          ${input.closed === 'not-owner' ? OWNER_ONLY : STARTED}
-        </p>
+        ${
+          input.closed === 'cancelled'
+            ? html`<p class="note attn">${CANCELLED}</p>
+                ${
+                  fee
+                    ? html`<p>
+                          The fee is still on: people who opened the pay page
+                          see that the event was cancelled, with their code, and
+                          are told to ask you about a refund. It can no longer
+                          be changed.
+                        </p>
+                        <p>
+                          Sort out refunds before you remove the fee. Once it is
+                          removed, people who are signed out can no longer open
+                          the pay page to find their code.
+                        </p>
+                        <form
+                          method="post"
+                          action="${pageLink(`${FEE_PAGE}/remove`)}"
+                        >
+                          <input
+                            type="hidden"
+                            name="_csrf"
+                            value="${csrfToken}"
+                          />
+                          <input
+                            type="hidden"
+                            name="event"
+                            value="${event.id}"
+                          />
+                          <button type="submit" class="ghost">
+                            Remove this fee
+                          </button>
+                        </form>
+                        <p class="fine">
+                          Removing it does not refund anyone. If someone already
+                          paid you, settle that with them directly.
+                        </p>`
+                    : ''
+                }`
+            : html`<p class="note attn">
+                ${input.closed === 'not-owner' ? OWNER_ONLY : STARTED}
+              </p>`
+        }
         ${
           input.closed === 'started' && fee
             ? html`<p>
@@ -413,7 +458,9 @@ export function setFeeBody(input: SetFeePageInput): SafeHtml {
             <h2>Where people pay you</h2>
             <p class="muted">
               Tick the ones you use. The ones you tick are saved to your profile
-              for next time.
+              for next time. Unticking one, or clearing its field, does not
+              remove what is saved: only "Delete my saved payment details" below
+              does.
             </p>
             ${errorText(errors.methods)} ${methodRows}
             <div class="lock">

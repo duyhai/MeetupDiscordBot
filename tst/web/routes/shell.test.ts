@@ -17,6 +17,7 @@ import {
   PAGE_NOW,
   fakeIdentity,
   fakeOrganizerDeps,
+  emptyNewHostsDeps,
   fakePageDeps,
   fakeSnapshots,
   hofPayload,
@@ -25,17 +26,27 @@ import {
   seedRow,
 } from './pageFakes.js';
 
+const PREVIEWS = '/dashboard/storybook/?panel=false';
+
 afterEach(closeServers);
 
 /** The production router with fake data, signed in as a 1.5 Leadership Team member (every control shown). */
 function buildRouter() {
-  const { deps } = makeDeps({ now: () => PAGE_NOW.getTime() });
+  const { deps } = makeDeps({
+    now: () => PAGE_NOW.getTime(),
+    // The New hosts item shows only to leadership, with the feature on.
+    staffRoles: async () => ['leadership'],
+    hostingPathOn: async () => true,
+  });
   return createDashboardRouter({
     ...deps,
     protectedRoutes: (r) =>
       registerAllProtectedRoutes(r, {
         organizer: fakeOrganizerDeps(),
-        pages: fakePageDeps({ isLeadership: vi.fn().mockResolvedValue(true) }),
+        pages: fakePageDeps({
+          isLeadership: vi.fn().mockResolvedValue(true),
+          ...emptyNewHostsDeps(),
+        }),
       }),
   });
 }
@@ -168,6 +179,7 @@ describe('page shell', () => {
       ['/dashboard/bans', 'Banned'],
       ['/dashboard/identity', 'Identity changes'],
       ['/dashboard/hosts/requests', 'Requests'],
+      ['/dashboard/hosts/new', 'New hosts'],
       ['/dashboard/hosts/promotion', 'Promotion'],
       ['/dashboard/hall-of-fame', 'Hall of Fame'],
       ['/dashboard/events', 'Event changes'],
@@ -177,6 +189,8 @@ describe('page shell', () => {
       ['/dashboard/settings', 'General'],
       ['/dashboard/sessions', 'Sessions'],
       ['/dashboard/features', 'Features'],
+      // Leadership only, like New hosts (storybook.test.ts has the rule).
+      ['/dashboard/storybook/?panel=false', 'Page previews (Storybook)'],
     ]);
   });
 
@@ -188,6 +202,7 @@ describe('page shell', () => {
       '/dashboard',
       '/dashboard/no-shows',
       '/dashboard/hosts/requests',
+      '/dashboard/hosts/new',
       '/dashboard/hosts/promotion',
       '/dashboard/hall-of-fame',
       '/dashboard/no-show-history',
@@ -198,7 +213,7 @@ describe('page shell', () => {
       '/dashboard/trends',
       '/dashboard/sessions',
     ];
-    expect(paths).toHaveLength(16);
+    expect(paths).toHaveLength(18);
     // Link progress was removed (Hai, 2026-11-17); Banned is its own page.
     expect([...paths].sort()).toEqual(
       [
@@ -211,12 +226,17 @@ describe('page shell', () => {
         '/dashboard/top-hosts',
         // Features joined Settings on 2026-12-22.
         '/dashboard/features',
+        // The page previews joined Settings on 2026-12-23, leadership only.
+        PREVIEWS,
       ].sort(),
     );
-    // Each one answers.
+    // Each one answers. The previews are files built at deploy time, which
+    // this harness does not have: the plain 404 (storybook.test.ts).
     for (const path of paths) {
       // eslint-disable-next-line no-await-in-loop -- one page at a time
-      expect((await get(path)).status, path).toBe(200);
+      expect((await get(path)).status, path).toBe(
+        path === PREVIEWS ? 404 : 200,
+      );
     }
   });
 
@@ -239,10 +259,13 @@ describe('page shell', () => {
       ],
       [
         'Hosts &amp; events',
-        ['Requests', 'Promotion', 'Hall of Fame', 'Event changes'],
+        ['Requests', 'New hosts', 'Promotion', 'Hall of Fame', 'Event changes'],
       ],
       ['Analytics', ['Trends', 'Retention', 'Top hosts']],
-      ['Settings', ['General', 'Sessions', 'Features']],
+      [
+        'Settings',
+        ['General', 'Sessions', 'Features', 'Page previews (Storybook)'],
+      ],
     ]);
     // Home is a plain link before the first group.
     expect(nav.indexOf('>Home</a>')).toBeLessThan(nav.indexOf('<details'));

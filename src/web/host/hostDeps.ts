@@ -59,16 +59,25 @@ import {
   registerPathPages,
 } from './pathPage.js';
 import {
+  DecidingFeatureService,
   FLAG_DEADLINE_MS,
   productionFeatures,
 } from '../../lib/features/service.js';
-import { PostgresFeatureFlagRepository } from '../../lib/repositories/postgresFeatureFlagRepository.js';
 import { withDeadline } from '../../util/deadline.js';
 import { isPayPath } from './returnTo.js';
-import { eventRsvpReader } from '../../lib/fees/rsvpRead.js';
+import {
+  EventNotFoundError,
+  EventRsvps,
+  eventRsvpReader,
+} from '../../lib/fees/rsvpRead.js';
 import { readMeetupEventRsvps } from '../../lib/hosts/meetupFeeRsvps.js';
 import { PostgresEventFeeRepository } from '../../lib/repositories/postgresEventFeeRepository.js';
 import { FeeRouteDeps, feeHomeLine, registerFeeRoutes } from './feeRoutes.js';
+import {
+  PayRouteDeps,
+  registerPayActions,
+  registerPayPage,
+} from './payRoutes.js';
 import { attendedCount, feedbackOf } from '../../lib/hostingPath/progress.js';
 import { readOrUndefined } from '../../lib/hostingPath/readOrUndefined.js';
 import { PostgresHostingPathRepository } from '../../lib/repositories/postgresHostingPathRepository.js';
@@ -90,7 +99,7 @@ import {
 import { requestLink } from './cohostKit.js';
 import {
   FeedbackPageDeps,
-  feedbackHome,
+  feedbackOnHome,
   registerFeedbackPages,
 } from './feedbackPages.js';
 import { PostgresFeedbackRepository } from '../../lib/repositories/postgresFeedbackRepository.js';
@@ -320,17 +329,29 @@ export function cohostPageDeps(events: HostEventsDeps): CohostPageDeps {
 }
 
 /**
- * Event fees, as production runs them. One RSVP reader for the process, so
- * its 60 seconds per event are shared by every page that asks.
+ * Event fees, as production runs them. One RSVP reader for the process
+ * (feeRsvps), so its 60 seconds per event are shared by the set-fee pages,
+ * the pay page and attendee admission.
  */
+const feeRsvps = eventRsvpReader((meetupEventId) =>
+  withOrganizerMeetup(discordClient, (meetup) =>
+    readMeetupEventRsvps(meetup, meetupEventId),
+  ),
+);
+
+/** The pay page and its two buttons, on the same store and RSVP reader. */
+function payRouteDeps(): PayRouteDeps {
+  return {
+    fees: () => PostgresEventFeeRepository.instance(),
+    rsvps: feeRsvps,
+    features: productionFeatures(),
+  };
+}
+
 function feeRouteDeps(): FeeRouteDeps {
   return {
     fees: () => PostgresEventFeeRepository.instance(),
-    rsvps: eventRsvpReader((meetupEventId) =>
-      withOrganizerMeetup(discordClient, (meetup) =>
-        readMeetupEventRsvps(meetup, meetupEventId),
-      ),
-    ),
+    rsvps: feeRsvps,
     features: productionFeatures(),
     audit: auditActivity,
     // Where a pay link in an event description points: the public address.
@@ -369,13 +390,14 @@ export function hostPagesFromEnv(
     registerHostPages(router, {
       pathCard: (res) => pathCard(path, res),
       cohost: (res, hosting, query) => cohostHome(cohost, res, hosting, query),
-      feedback: (res, query) => feedbackHome(feedback, res, query),
+      feedback: (res, query) => feedbackOnHome(feedback, res, query),
       events,
       requests: () => PostgresEventRequestRepository.instance(),
       announce: productionAnnouncer(() => discordClient, events),
       fees: (res, hosting) => feeHomeLine(fees, res, hosting),
     });
     registerFeeRoutes(router, fees);
+    registerPayActions(router, payRouteDeps());
     registerCreatePages(
       router,
       {
@@ -413,40 +435,91 @@ export function hostPagesFromEnv(
   };
 }
 
+/** The longest an admission waits for Meetup's RSVP list. */
+export const ADMISSION_RSVP_DEADLINE_MS = 8_000;
+
+export interface AttendeeAdmissionDeps {
+  fees: () => Promise<
+    Pick<PostgresEventFeeRepository, 'feeBySlug' | 'paymentOf'>
+  >;
+  /** Live RSVPs. Rejects when it cannot tell. */
+  rsvps: (meetupEventId: string) => Promise<EventRsvps>;
+  /** `decide`, not `enabled`: an unreadable flag must reject, not say no. */
+  features: Pick<DecidingFeatureService, 'decide'>;
+  /** For the fee store and the flag; default FLAG_DEADLINE_MS. */
+  deadlineMs?: number;
+  rsvpDeadlineMs?: number;
+}
+
 /**
- * Who may hold an attendee session, for now: only people on the beta
- * testers list, and only while the event-fees flag is at Beta. Not by
- * percentage and not at Everyone: until a pay address is checked for a
- * real fee and a live RSVP, the flag alone would hand a session to any
- * Meetup account that asks.
+ * Who may hold an attendee session: a Meetup member the host dashboard
+ * refuses, who signed in from a pay address, when ALL of these hold:
  *
- * THE CLAMP IS THIS FUNCTION. There is deliberately no switch to turn it
- * off: the pay page's PR (event fees PR B, plan Task B5) replaces the body
- * with the fee and visibility checks.
+ * 1. the address is a pay address with an active fee behind it;
+ * 2. event fees are on for this person or for the host whose fee it is;
+ * 3. Meetup, read now, lists them as going to that event, on its waitlist
+ *    (they get the "don't pay yet" page), or as one of its hosts; or the
+ *    event is cancelled and they have a payment row for its fee.
  *
- * The flag and the list are read fresh each time (a sign-in, or a session's
- * 10-minute re-check), so turning the flag off or taking a name off the
- * list ends that person's attendee session within ten minutes. Rejects when
- * the store cannot answer in time: the router then admits nobody new and
- * keeps sessions waiting. A later RSVP source of our own replaces this
- * function, not the router.
+ * Asked at sign-in and at every 10-minute re-check, so a fee removed, the
+ * flag turned off or an RSVP changed to no ends the session within ten
+ * minutes. The pay page checks the same things again on every view, so the
+ * session itself never shows anyone a handle.
+ *
+ * Rejects when the fee store, the flag or Meetup cannot answer in time: an
+ * outage is never a "no". The router then admits nobody new and keeps
+ * sessions waiting. An RSVP source of our own would replace `rsvps`, not
+ * this function or the router.
  */
 export function attendeeAdmission(
-  flags: () => Promise<Pick<PostgresFeatureFlagRepository, 'get' | 'isTester'>>,
-  deadlineMs: number = FLAG_DEADLINE_MS,
+  deps: AttendeeAdmissionDeps,
 ): AttendeeAdmission {
+  const deadlineMs = deps.deadlineMs ?? FLAG_DEADLINE_MS;
+  const rsvpDeadlineMs = deps.rsvpDeadlineMs ?? ADMISSION_RSVP_DEADLINE_MS;
+  const on = (meetupMemberId: string) =>
+    deps.features.decide('event-fees', { meetupMemberId, leadership: false });
   return async (meetupMemberId, payPath) => {
     if (!isPayPath(payPath)) {
       return false;
     }
-    return withDeadline(deadlineMs, async () => {
-      const store = await flags();
-      const { stage } = await store.get('event-fees');
-      if (stage !== 'beta') {
+    const slug = payPath.slice(payPath.lastIndexOf('/') + 1);
+    const fee = await withDeadline(deadlineMs, async () =>
+      (await deps.fees()).feeBySlug(slug),
+    );
+    if (!fee || fee.state !== 'active') {
+      return false;
+    }
+    if (!(await on(meetupMemberId)) && !(await on(fee.hostMemberId))) {
+      return false;
+    }
+    let rsvps: EventRsvps;
+    try {
+      rsvps = await withDeadline(rsvpDeadlineMs, () =>
+        deps.rsvps(fee.meetupEventId),
+      );
+    } catch (error: unknown) {
+      // The event is gone from Meetup, cancelled or not this group's: an
+      // answer ("no"), where anything else is an outage.
+      if (error instanceof EventNotFoundError) {
         return false;
       }
-      return store.isTester(meetupMemberId);
-    });
+      throw error;
+    }
+    if (rsvps.cancelled) {
+      // Cancelled on Meetup: nobody is going any more. Someone who opened
+      // the pay page while they were (a payment row) may still sign in,
+      // to see that it was cancelled and their own code.
+      return withDeadline(
+        deadlineMs,
+        async () =>
+          (await (await deps.fees()).paymentOf(fee.id, meetupMemberId)) !==
+          undefined,
+      );
+    }
+    return (
+      rsvps.standingOf(meetupMemberId).status !== 'none' ||
+      rsvps.hostIds.includes(meetupMemberId)
+    );
   };
 }
 
@@ -481,9 +554,13 @@ export function hostRouterFromEnv(
     allowedOrigins: APP_ORIGINS,
     requireHttps: dashboardOrigin().startsWith('https://'),
     audit: auditActivity,
-    attendees: attendeeAdmission(() =>
-      PostgresFeatureFlagRepository.instance(),
-    ),
+    attendees: attendeeAdmission({
+      fees: () => PostgresEventFeeRepository.instance(),
+      rsvps: feeRsvps,
+      features: productionFeatures(),
+    }),
+    publicPages: (router, tools) =>
+      registerPayPage(router, tools, payRouteDeps()),
     alert: alertVia(() => discordClient),
     // The same store Verify writes and resolveHost reads.
     members: () => ApplicationMemberRepository(),
