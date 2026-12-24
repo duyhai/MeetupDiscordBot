@@ -7,14 +7,17 @@ import {
   EVENT_AUDIT_INTERVAL_MS,
   EVENT_AUDIT_TICK_MS,
   EventAuditDeps,
+  defaultEventAuditDeps,
   isEventAuditDue,
   requestEventAudit,
   runEventAuditTick,
   startEventAuditScheduler,
 } from '../../../src/lib/eventAudit/job.js';
+import { dropOutTrackingEnabled } from '../../../src/lib/eventAudit/dropOuts.js';
 import { BACKOFF_KEY } from '../../../src/lib/eventAudit/run.js';
 import { BUILD_LEASE_KEY } from '../../../src/lib/reports/buildLease.js';
 import { identityDigestClaimKey } from '../../../src/lib/helpers/identity/digest.js';
+import { PostgresEventAuditRepository } from '../../../src/lib/repositories/postgresEventAuditRepository.js';
 import { utcDay } from '../../../src/lib/reports/period.js';
 import {
   FakeEventAuditStore,
@@ -245,4 +248,14 @@ describe('startEventAuditScheduler', () => {
       'Event audit tick failed: Error: no pool',
     );
   });
+});
+
+it('the job asks the stored flag whether to track drop-outs', async () => {
+  const instance = vi
+    .spyOn(PostgresEventAuditRepository, 'instance')
+    .mockResolvedValue({} as PostgresEventAuditRepository);
+  const deps = await defaultEventAuditDeps({} as Client);
+  const { dropOuts } = deps;
+  expect(dropOuts).toMatchObject({ enabled: dropOutTrackingEnabled });
+  instance.mockRestore();
 });
