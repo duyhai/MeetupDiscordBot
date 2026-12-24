@@ -23,6 +23,8 @@ import { dashboardLocals } from './dashboardRouter.js';
 import { SafeHtml, SafeUrl, html, localUrl, staticRaw } from './html.js';
 import { discordProfileUrl, discordUserLink } from './links.js';
 import { errorPage, layout, navKeyFor } from './pages.js';
+import { HOF_COPY_SCRIPT } from './routes/hallOfFameScript.js';
+import { FILTER_RESET_SCRIPT } from './routes/hostRequestsScript.js';
 
 const logger = new Logger({ name: 'dashboard' });
 
@@ -74,8 +76,12 @@ export function dashboardPage(
     title: string;
     body: SafeHtml;
     status?: number;
-    /** 'bans': BAN_PHOTO_SCRIPT too, at the end of the body, with the page nonce; 'banReference': BAN_REFERENCE_SCRIPT, the same way. */
-    script?: 'bans' | 'banReference';
+    /**
+     * 'bans': BAN_PHOTO_SCRIPT too, at the end of the body, with the page nonce;
+     * 'banReference': BAN_REFERENCE_SCRIPT, 'hallOfFame': HOF_COPY_SCRIPT and
+     * 'hostRequests': FILTER_RESET_SCRIPT, the same way.
+     */
+    script?: 'bans' | 'banReference' | 'hallOfFame' | 'hostRequests';
     /** A page that answers a POST in place: the address it stands for. Nothing typed may be in it. */
     address?: SafeUrl;
   },
@@ -88,6 +94,10 @@ export function dashboardPage(
   // prettier-ignore
   const banReference = page.script === 'banReference' ? html`<script nonce="${nonce}">${BAN_REFERENCE_SCRIPT}</script>` : '';
   // prettier-ignore
+  const hallOfFame = page.script === 'hallOfFame' ? html`<script nonce="${nonce}">${HOF_COPY_SCRIPT}</script>` : '';
+  // prettier-ignore
+  const hostRequests = page.script === 'hostRequests' ? html`<script nonce="${nonce}">${FILTER_RESET_SCRIPT}</script>` : '';
+  // prettier-ignore
   const address = page.address ? html`<script nonce="${nonce}" data-address="${page.address}">${PAGE_ADDRESS_SCRIPT}</script>` : '';
   res
     .status(page.status ?? 200)
@@ -99,7 +109,7 @@ export function dashboardPage(
         user: pageUser,
         // The route decides the current tab, by comparison with the nav's own paths.
         current: navKeyFor(res.req?.originalUrl),
-        body: html`${page.body}${bans}${banReference}${address}`,
+        body: html`${page.body}${bans}${banReference}${hallOfFame}${hostRequests}${address}`,
       }),
     );
 }
