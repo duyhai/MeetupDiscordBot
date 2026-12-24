@@ -9,7 +9,9 @@ import {
 import {
   COHOST_ID,
   EVENT_ID,
+  EVENT_START,
   HOST_ID,
+  NOW,
   SAMPLE_HANDLES,
   SLUG,
   eventFacts,
@@ -29,6 +31,7 @@ function setup(
     seed?: Parameters<typeof fakeFeeStore>[0];
     rsvps?: PayViewDeps['rsvps'];
     visible?: PayViewDeps['visible'];
+    now?: () => number;
   } = {},
 ) {
   const fake = fakeFeeStore(
@@ -41,6 +44,7 @@ function setup(
     fees: fake.store,
     rsvps: options.rsvps ?? fakeRsvps(),
     visible: options.visible ?? vi.fn(async () => true),
+    now: options.now ?? (() => NOW.getTime()),
   };
   return { ...fake, deps };
 }
@@ -240,6 +244,155 @@ describe('payView', () => {
     // The same code on a second visit.
     const again = await payView(deps, SLUG, ANN);
     expect(again.kind === 'pay' && again.code).toBe('K7Q2');
+  });
+
+  describe('14 days after the event (N26)', () => {
+    const HOUR = 60 * 60 * 1000;
+    const after = (ms: number) => () => EVENT_START.getTime() + ms;
+    const said: FeePayment = {
+      feeId: '1',
+      meetupMemberId: ANN.meetupMemberId,
+      code: 'B9HS',
+      state: 'says_paid',
+      method: 'venmo',
+      people: 1,
+      amountCents: null,
+      openedAt: new Date('2026-12-02T20:00:00Z'),
+      saidAt: new Date('2026-12-03T20:00:00Z'),
+      settledAt: null,
+    };
+    const seed = (payments: FeePayment[] = []) => ({
+      fees: [sampleFee()],
+      handles: { [HOST_ID]: { ...SAMPLE_HANDLES, cashapp: 'samplecash' } },
+      payments,
+    });
+
+    it('13 days 23 hours: still the page to pay from, with handles', async () => {
+      const { deps } = setup({ now: after(14 * 24 * HOUR - HOUR) });
+      const view = await payView(deps, SLUG, ANN);
+      expect(view.kind).toBe('pay');
+      expect(text(view)).toMatch(NO_HANDLE);
+      const { deps: last } = setup({ now: after(14 * 24 * HOUR - 1) });
+      expect((await payView(last, SLUG, ANN)).kind).toBe('pay');
+    });
+
+    it.each([
+      ['exactly 14 days', 14 * 24 * HOUR],
+      ['15 days', 15 * 24 * HOUR],
+      ['89 days', 89 * 24 * HOUR],
+    ])(
+      '%s, going and never opened: closed, nothing read about where to pay, no row made',
+      async (_name, ms) => {
+        const { deps, store, payments } = setup({ now: after(ms) });
+        const view = await payView(deps, SLUG, ANN);
+        expect(view).toMatchObject({
+          kind: 'closed',
+          event: { hostName: 'Sample Dee' },
+          payment: undefined,
+        });
+        expect(Object.keys(view).sort()).toEqual(['event', 'kind', 'payment']);
+        expect(text(view)).not.toMatch(NO_HANDLE);
+        expect(text(view)).not.toMatch(NO_CODE);
+        expect(store.handlesOf).not.toHaveBeenCalled();
+        expect(store.openPayment).not.toHaveBeenCalled();
+        expect(payments).toHaveLength(0);
+      },
+    );
+
+    it.each([
+      ['exactly 14 days', 14 * 24 * HOUR],
+      ['15 days', 15 * 24 * HOUR],
+    ])(
+      '%s, someone who said they paid: closed, with their own row and no handle',
+      async (_name, ms) => {
+        const { deps, store } = setup({ seed: seed([said]), now: after(ms) });
+        const view = await payView(deps, SLUG, ANN);
+        expect(view.kind).toBe('closed');
+        expect(view).toMatchObject({
+          payment: { code: 'B9HS', state: 'says_paid', method: 'venmo' },
+        });
+        expect(view).not.toHaveProperty('handles');
+        expect(text(view)).not.toMatch(NO_HANDLE);
+        expect(store.handlesOf).not.toHaveBeenCalled();
+        // Nobody else's row.
+        const other = await payView(deps, SLUG, BEN);
+        expect(other).toMatchObject({ kind: 'closed', payment: undefined });
+      },
+    );
+
+    it('everyone else is answered as before: the host, a co-host, the waitlist, not going, signed out', async () => {
+      const { deps } = setup({ now: after(30 * 24 * HOUR) });
+      const kinds = [];
+      for (const viewer of [
+        { meetupMemberId: HOST_ID, leadership: false },
+        { meetupMemberId: COHOST_ID, leadership: false },
+        NIA,
+        STRANGER,
+        undefined,
+      ]) {
+        // eslint-disable-next-line no-await-in-loop
+        kinds.push((await payView(deps, SLUG, viewer)).kind);
+      }
+      expect(kinds).toEqual([
+        'host-preview',
+        'host-preview',
+        'waitlist',
+        'not-going',
+        'signed-out',
+      ]);
+      const own = await payView(deps, SLUG, {
+        meetupMemberId: HOST_ID,
+        leadership: false,
+      });
+      expect(own).toMatchObject({ own: true, handles: SAMPLE_HANDLES });
+    });
+
+    it('counts from the start Meetup shows now, not the start saved with the fee', async () => {
+      const DAY = 24 * HOUR;
+      const moved = new Date(EVENT_START.getTime() + 7 * DAY);
+      // Moved a week later on Meetup: 15 days after the OLD date is only 8
+      // after the new one, so the page is still open.
+      const later = setup({
+        seed: seed(),
+        rsvps: fakeRsvps({ [EVENT_ID]: eventFacts({ startsAt: moved }) }),
+        now: after(15 * DAY),
+      });
+      expect((await payView(later.deps, SLUG, ANN)).kind).toBe('pay');
+      // Moved a week earlier on Meetup while the fee still has the old
+      // date: 8 days after the saved start is 15 after the real one.
+      const earlier = setup({
+        seed: {
+          ...seed(),
+          fees: [sampleFee({ eventStart: moved })],
+        },
+        now: () => moved.getTime() + 8 * DAY,
+      });
+      const view = await payView(earlier.deps, SLUG, ANN);
+      expect(view.kind).toBe('closed');
+      expect(earlier.store.handlesOf).not.toHaveBeenCalled();
+    });
+
+    it('a start that cannot be read is unavailable: no handles, no row, never "pay"', async () => {
+      for (const now of [after(0), after(30 * 24 * HOUR)]) {
+        const { deps, store } = setup({
+          rsvps: fakeRsvps({
+            [EVENT_ID]: eventFacts({ startsAt: new Date(NaN) }),
+          }),
+          now,
+        });
+        // eslint-disable-next-line no-await-in-loop
+        const view = await payView(deps, SLUG, ANN);
+        expect(view).toEqual({ kind: 'unavailable' });
+        expect(store.handlesOf).not.toHaveBeenCalled();
+        expect(store.openPayment).not.toHaveBeenCalled();
+      }
+    });
+
+    it('a store that fails after the cut is unavailable, never "pay"', async () => {
+      const { deps, store } = setup({ now: after(15 * 24 * HOUR) });
+      store.paymentOf.mockRejectedValue(new Error('postgres down'));
+      expect((await payView(deps, SLUG, ANN)).kind).toBe('unavailable');
+    });
   });
 
   it('viewer going with one guest: two people, total doubled', async () => {
