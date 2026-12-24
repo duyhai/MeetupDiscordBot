@@ -17,6 +17,7 @@ import {
 import { UpcomingEntry } from '../../../src/lib/workspace/upcoming.js';
 import { escapeHtml } from '../../../src/web/html.js';
 import { KIT_SCRIPT } from '../../../src/web/ui/script.js';
+import { HERE_ROW_SCRIPT } from '../../../src/web/ui/sectionBar.js';
 import {
   DashboardPageDeps,
   registerAllProtectedRoutes,
@@ -329,12 +330,14 @@ describe('GET /dashboard/no-shows/:period (month cards)', () => {
     const scripts = [
       ...res.text.matchAll(/<script nonce="[^"]+">([\s\S]*?)<\/script>/g),
     ];
-    // The theme script in <head>, then the page's own and the account menu's.
-    expect(scripts).toHaveLength(3);
+    // The theme script in <head>, then the page's own, the account menu's
+    // and the phone's "you are here" row.
+    expect(scripts).toHaveLength(4);
+    expect(scripts[3][1]).toBe(HERE_ROW_SCRIPT.value);
     expect(scripts[2][1]).toBe(ACCOUNT_MENU_SCRIPT.value);
     expect(scripts[0][1]).toBe(THEME_SCRIPT.value);
     expect(scripts[1][1]).toBe(KIT_SCRIPT.value);
-    expect(res.raw.match(/<script/g)).toHaveLength(3);
+    expect(res.raw.match(/<script/g)).toHaveLength(4);
     // No message text in any attribute or script.
     expect(res.text).not.toMatch(/data-text=/);
     for (const [, body] of scripts) {

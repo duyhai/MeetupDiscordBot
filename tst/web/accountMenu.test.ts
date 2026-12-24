@@ -552,7 +552,8 @@ describe('header follow-ups', () => {
 
   it('shrinks the bar labels under 360px so five fit at 320', () => {
     expect(css).toContain(
-      '@media (max-width:359.98px){header.site.with-nav nav.site a{font-size:.5625rem;letter-spacing:-.02em;' +
+      '@media (max-width:359.98px){body.has-bar>nav.site.sections .tabs>a,body.has-bar>nav.site.sections summary,\n' +
+        'header.site.with-nav nav.site a{font-size:.5625rem;letter-spacing:-.02em;' +
         'padding-left:0;padding-right:0}}',
     );
   });
