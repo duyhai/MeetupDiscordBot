@@ -67,6 +67,14 @@ const STAFF = '123456789012345678';
     subjectKey = 'm:1001',
   ): BanHitClaim => ({ banId, source, subjectKey, reason: 'meetup-id' });
 
+  /** What unpostedHits offers, without when each was last seen. */
+  async function offered(): Promise<BanHitClaim[]> {
+    return (await repo.unpostedHits(10)).map(({ seenAt, ...claim }) => {
+      expect(seenAt).toBeInstanceOf(Date);
+      return claim;
+    });
+  }
+
   /** Ages a claim past the lease, as if its holder had died mid-post. */
   async function expireClaims(): Promise<void> {
     await pool.query(
@@ -177,9 +185,9 @@ const STAFF = '123456789012345678';
     await repo.lift(lifted, STAFF, 'test lift');
 
     // Held by a live claim: not offered yet.
-    expect(await repo.unpostedHits(10)).toEqual([]);
+    expect(await offered()).toEqual([]);
     await expireClaims();
-    expect(await repo.unpostedHits(10)).toEqual([
+    expect(await offered()).toEqual([
       {
         banId: first,
         source: 'verify',
@@ -346,7 +354,7 @@ const STAFF = '123456789012345678';
       await repo.releaseHit(hit(banId), token ?? '');
       // An id match waiting to be posted is not replaced by a name.
       expect(await repo.claimHit(name(hit(banId)))).toBeUndefined();
-      expect(await repo.unpostedHits(10)).toEqual([hit(banId)]);
+      expect(await offered()).toEqual([hit(banId)]);
     });
   });
 
@@ -362,7 +370,7 @@ const STAFF = '123456789012345678';
       expect(await repo.claimHit(hit(banId))).toBeUndefined(); // still held
       await repo.markHitPosted(hit(banId), token ?? '');
       await repo.storeHits([hit(banId)]);
-      expect(await repo.unpostedHits(10)).toEqual([hit(banId, 'pending')]);
+      expect(await offered()).toEqual([hit(banId, 'pending')]);
       await repo.storeHits([]);
     });
 
@@ -443,6 +451,37 @@ const STAFF = '123456789012345678';
       expect(await repo.claimHit(join)).toBeUndefined();
     });
 
+    it('on Discord: a return whose post failed is offered again, although an older sighting was never posted', async () => {
+      const banId = await recordTestBan('1001');
+      const join = hit(banId, 'server-join', D);
+      const fail = async () =>
+        repo.releaseHit(join, (await repo.claimHit(join)) ?? '');
+      await fail();
+      await post(hit(banId, 'verify', D));
+      await repo.markLeft('server', [STAFF]);
+      expect(await repo.unpostedHits(10)).toEqual([]);
+      await fail();
+      expect(await repo.unpostedHits(10)).toMatchObject([join]);
+      // The same when the daily run stored it and could not post it.
+      await post(join);
+      await repo.markLeft('server', [STAFF]);
+      await repo.storeHits([hit(banId, 'link', D)]);
+      expect(await repo.unpostedHits(10)).toHaveLength(1);
+    });
+
+    it('a join request that is gone re-arms the request, not the group', async () => {
+      const banId = await recordTestBan('1001');
+      await post(hit(banId));
+      await post(hit(banId, 'pending'));
+      await repo.markLeft('pending', ['1001']);
+      expect((await repo.sightings()).map((s) => [s.source, s.left])).toEqual([
+        ['pending', true],
+        ['roster', false],
+      ]);
+      expect(await repo.claimHit(hit(banId, 'pending'))).toBeDefined();
+      expect(await repo.claimHit(hit(banId))).toBeUndefined();
+    });
+
     it('two processes seeing them back at once claim it once', async () => {
       const banId = await recordTestBan('1001');
       await post(hit(banId));
@@ -459,6 +498,88 @@ const STAFF = '123456789012345678';
       await post(hit(banId));
       await repo.lift(banId, STAFF, 'test lift');
       expect(await repo.sightings()).toEqual([]);
+    });
+  });
+
+  describe('a stored hit offered again', () => {
+    const D = `d:${STAFF}`;
+    const age = () =>
+      pool.query(
+        `UPDATE member_ban_hits SET first_at = first_at - interval '3 days'`,
+      );
+    const held = async () => (await repo.unpostedHits(10))[0];
+    const seenDay = async () => (await held())?.seenAt?.getTime() ?? 0;
+    const DAY = 24 * 60 * 60_000;
+
+    it('carries when it was last seen, and keeps that through a failed post', async () => {
+      const banId = await recordTestBan('1001');
+      await repo.storeHits([hit(banId)]);
+      expect(Date.now() - (await seenDay())).toBeLessThan(DAY);
+      await age();
+      const old = await held();
+      expect(Date.now() - (await seenDay())).toBeGreaterThan(2 * DAY);
+      await repo.releaseHit(old, (await repo.claimHit(old)) ?? '');
+      expect(Date.now() - (await seenDay())).toBeGreaterThan(2 * DAY);
+      // Seen again: today's.
+      await repo.storeHits([hit(banId)]);
+      expect(Date.now() - (await seenDay())).toBeLessThan(DAY);
+    });
+
+    it('is not claimed once it was posted, dropped or never stored', async () => {
+      const banId = await recordTestBan('1001');
+      const seenAt = new Date();
+      expect(await repo.claimHit({ ...hit(banId), seenAt })).toBeUndefined();
+      await repo.storeHits([hit(banId)]);
+      const old = await held();
+      await repo.markHitPosted(old, (await repo.claimHit(hit(banId))) ?? '');
+      expect(await repo.claimHit(old)).toBeUndefined();
+      await repo.markLeft('group', ['1001']);
+      expect(await repo.claimHit(old)).toBeUndefined();
+      expect(await repo.claimHit(hit(banId))).toBeDefined();
+    });
+
+    it('storing it again does not free the claim of a run that is posting it', async () => {
+      const banId = await recordTestBan('1001');
+      const token = (await repo.claimHit(hit(banId))) ?? '';
+      await repo.storeHits([hit(banId)]);
+      expect(await repo.claimHit(hit(banId))).toBeUndefined();
+      await repo.markHitPosted(hit(banId), token);
+      expect(await repo.postedHits([hit(banId)])).toHaveLength(1);
+    });
+
+    it('dropped: not offered again, and claimed when it is seen anew', async () => {
+      const banId = await recordTestBan('1001');
+      const all = [
+        hit(banId),
+        hit(banId, 'rsvp', 'm:1001:e:501'),
+        hit(banId, 'verify', D),
+      ];
+      await repo.storeHits(all);
+      const rows = (await repo.unpostedHits(10)).map((row) => ({
+        ...row,
+        seenAt: row.seenAt ?? new Date(0),
+      }));
+      expect(rows).toHaveLength(3);
+      await repo.settleHits(rows);
+      await repo.settleHits([]);
+      expect(await repo.unpostedHits(10)).toEqual([]);
+      expect(await repo.postedHits(all)).toEqual([]);
+      await repo.storeHits(all);
+      expect(await repo.unpostedHits(10)).toHaveLength(3);
+    });
+
+    it('is not dropped while a run holds it, nor when it was seen again since', async () => {
+      const banId = await recordTestBan('1001');
+      await repo.storeHits([hit(banId)]);
+      await age();
+      const old = { ...hit(banId), seenAt: new Date(await seenDay()) };
+      const token = (await repo.claimHit(old)) ?? '';
+      await repo.settleHits([old]);
+      await repo.releaseHit(old, token);
+      expect(await repo.unpostedHits(10)).toHaveLength(1);
+      await repo.storeHits([hit(banId)]);
+      await repo.settleHits([old]);
+      expect(await repo.unpostedHits(10)).toHaveLength(1);
     });
   });
 

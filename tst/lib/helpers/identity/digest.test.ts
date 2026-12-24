@@ -112,7 +112,8 @@ const banWatch = vi.hoisted(() => ({
   rsvpFailures: vi.fn(),
   sightings: vi.fn(),
   markLeft: vi.fn(),
-  stillInGroup: vi.fn(),
+  goneFromGroup: vi.fn(),
+  settle: vi.fn(),
   store: vi.fn(),
   unposted: vi.fn(),
   report: vi.fn(),
@@ -691,7 +692,8 @@ describe('runIdentityDigestOnce', () => {
     banWatch.rsvpFailures.mockResolvedValue([]);
     banWatch.sightings.mockResolvedValue([]);
     banWatch.markLeft.mockResolvedValue(undefined);
-    banWatch.stillInGroup.mockResolvedValue([]);
+    banWatch.goneFromGroup.mockResolvedValue([]);
+    banWatch.settle.mockResolvedValue(undefined);
     banWatch.store.mockResolvedValue(undefined);
     banWatch.noteRsvpReads.mockResolvedValue(new Map());
     banWatch.rsvpCursor.mockResolvedValue(undefined);
