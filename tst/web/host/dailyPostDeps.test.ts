@@ -313,7 +313,7 @@ describe('the hourly failure alert', () => {
       },
     );
     await settle();
-    return { broken, stored, clock, cache, ticks, send, fetch, log };
+    return { broken, stored, clock, cache, query, ticks, send, fetch, log };
   }
 
   describe.each(['flags', 'redis'] as const)('with %s failing', (what) => {
@@ -387,6 +387,13 @@ describe('the hourly failure alert', () => {
       expect(t.fetch).not.toHaveBeenCalled();
     },
   );
+
+  it('a daytime tick reads the switches once, not again at the end', async () => {
+    const t = await start({ [PATH]: 'on', [POST]: 'on' });
+    t.query.mockClear();
+    await t.ticks(1);
+    expect(t.query.mock.calls.map(([, [key]]) => key)).toEqual([PATH, POST]);
+  });
 
   it('a night tick that cannot read the switches is no failure', async () => {
     const t = await start({ [PATH]: 'on', [POST]: 'on' });

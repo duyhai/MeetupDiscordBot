@@ -5,6 +5,7 @@ import {
   runPathTick,
   startPathScheduler,
 } from '../../../src/lib/hostingPath/pathTick.js';
+import { CacheTimeoutError } from '../../../src/web/timedCache.js';
 import { FakeCache } from '../../web/fakeCache.js';
 
 const LEASE = { key: 'sample-claim', ttlSec: 300 };
@@ -142,6 +143,17 @@ describe('a lease with a time limit', () => {
     expect(t.work).not.toHaveBeenCalled();
   });
 
+  it('a late yes gives back its own lease only, not one taken since', async () => {
+    const t = slow('exclusive_set');
+    const get = vi.spyOn(t.cache, 'get').mockResolvedValue('someone-else');
+    const remove = vi.spyOn(t.cache, 'remove');
+    await expect(t.run()).rejects.toThrow('timed out');
+    t.letGo();
+    await later(5);
+    expect(get).toHaveBeenCalledWith(LEASE.key);
+    expect(remove).not.toHaveBeenCalled();
+  });
+
   it('never asks for the lease when the connection itself comes too late', async () => {
     let connect: (cache: FakeCache) => void = () => undefined;
     const t = setup(
@@ -153,7 +165,8 @@ describe('a lease with a time limit', () => {
       },
       20,
     );
-    await expect(t.run()).rejects.toThrow('took over');
+    // The log prints this: it must point at the cache.
+    await expect(t.run()).rejects.toThrow(new CacheTimeoutError('connect', 20));
     const ask = vi.spyOn(t.cache, 'exclusive_set');
     connect(t.cache);
     await later(5);

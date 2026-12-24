@@ -24,7 +24,12 @@ export interface TimedCacheOptions {
   onLateExclusiveSet?: (key: string, value: string) => void;
 }
 
-function race<T>(op: string, ms: number, pending: Promise<T>): Promise<T> {
+/** `pending`, or a CacheTimeoutError naming `op` after `ms`. The work itself goes on. */
+export function race<T>(
+  op: string,
+  ms: number,
+  pending: Promise<T>,
+): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => reject(new CacheTimeoutError(op, ms)), ms);

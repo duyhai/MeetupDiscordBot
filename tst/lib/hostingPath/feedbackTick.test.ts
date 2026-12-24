@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   FEEDBACK_LEASE_KEY,
+  FEEDBACK_PURGE_FAILS_KEY,
   FEEDBACK_PURGE_KEY,
   MAX_MESSAGES_PER_TICK,
   FeedbackNews,
@@ -699,6 +700,54 @@ describe('runFeedbackTick', () => {
       expect(t.purge).not.toHaveBeenCalled();
     });
 
+    it.each<[string, () => Promise<boolean>]>([
+      [
+        'is refused',
+        async () => {
+          throw new Error('redis down');
+        },
+      ],
+      [
+        'comes too late',
+        async () => {
+          await vi.advanceTimersByTimeAsync(LEASE_WAIT_MS + 1);
+          return true;
+        },
+      ],
+    ])(
+      'a daily mark that %s is not a failed delete, however often',
+      async (_how, answer) => {
+        vi.useFakeTimers();
+        try {
+          const t = setup([]);
+          await t.tick();
+          expect(t.purge).toHaveBeenCalledTimes(1);
+          const take = t.cache.exclusive_set.bind(t.cache) as (
+            key: string,
+            value: string,
+            ttlSec?: number,
+          ) => Promise<boolean>;
+          vi.spyOn(t.cache, 'exclusive_set').mockImplementation(
+            async (key, value, ttlSec) => {
+              if (key === FEEDBACK_PURGE_KEY) {
+                return answer();
+              }
+              return take(key, value, ttlSec);
+            },
+          );
+          for (const _tick of [1, 2, 3, 4]) {
+            // eslint-disable-next-line no-await-in-loop -- one tick after another
+            expect((await t.tick()).skipped).toBe(false);
+          }
+          expect(t.alert).not.toHaveBeenCalled();
+          expect(t.cache.values.has(FEEDBACK_PURGE_FAILS_KEY)).toBe(false);
+          expect(t.purge).toHaveBeenCalledTimes(1);
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+
     it('alerts once after 3 failed days in a row, with no ids and no ping', async () => {
       const purge = vi.fn(async (): Promise<number> => {
         throw new Error('row 4242 PRIVATE words');
@@ -969,8 +1018,8 @@ describe('feedback while Redis does not answer', () => {
       return false;
     };
     const run = await t.start();
-    // The once-a-day key, the count of failed days, and the lease each run out of time.
-    await run.wait(4 * LEASE_WAIT_MS);
+    // The once-a-day key and the lease each run out of time.
+    await run.wait(2 * LEASE_WAIT_MS);
     t.deps.active = async () => false;
     expect(t.purge).not.toHaveBeenCalled();
     t.cache.comeBack();

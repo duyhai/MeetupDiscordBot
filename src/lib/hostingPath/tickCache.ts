@@ -1,5 +1,4 @@
-import { withDeadline } from '../../util/deadline.js';
-import { timedCache } from '../../web/timedCache.js';
+import { race, timedCache } from '../../web/timedCache.js';
 import type { KeyValueCache } from '../cache/base.js';
 import { releaseOwnedKey } from '../reports/buildLease.js';
 
@@ -26,7 +25,7 @@ export async function tickCache(
   getCache: () => Promise<KeyValueCache>,
   waitMs = LEASE_WAIT_MS,
 ): Promise<TickCache> {
-  const inner = await withDeadline(waitMs, getCache);
+  const inner = await race('connect', waitMs, getCache());
   return {
     cache: timedCache(inner, waitMs, {
       onLateExclusiveSet: (key, value) => {
@@ -35,6 +34,6 @@ export async function tickCache(
       },
     }),
     release: (key, value) =>
-      withDeadline(waitMs, () => releaseOwnedKey(inner, key, value)),
+      race('release', waitMs, releaseOwnedKey(inner, key, value)),
   };
 }

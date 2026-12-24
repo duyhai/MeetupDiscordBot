@@ -410,7 +410,8 @@ async function countFailedPurge(
 /**
  * Deletes old feedback, once in FEEDBACK_PURGE_EVERY_SEC. Never throws. The
  * day is taken first, so a failed delete is tried again the next day: it
- * goes by age alone, so the next one catches up.
+ * goes by age alone, so the next one catches up. Only a delete that itself
+ * failed counts as a failed day.
  */
 async function purgeOnceADay(
   deps: FeedbackTickDeps,
@@ -426,6 +427,12 @@ async function purgeOnceADay(
     ) {
       return;
     }
+  } catch (error: unknown) {
+    // Redis, not the delete: the day is not taken, so the next tick tries.
+    logger.warn(`Old feedback: today's delete not started: ${nameOf(error)}`);
+    return;
+  }
+  try {
     const gone = await deps.purge(deps.now());
     logger.info(`Old feedback deleted: ${gone} rows`);
   } catch (error: unknown) {

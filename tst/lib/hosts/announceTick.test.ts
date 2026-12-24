@@ -11,6 +11,7 @@ import {
   startAnnounceScheduler,
   stuckAlertKey,
 } from '../../../src/lib/hosts/announceTick.js';
+import { LEASE_WAIT_MS } from '../../../src/lib/hostingPath/tickCache.js';
 import { OrganizerTokenUnavailableError } from '../../../src/lib/reports/organizerMeetup.js';
 import { Announcement } from '../../../src/lib/repositories/postgresEventAnnouncementRepository.js';
 import { FakeCache, OutageCache } from '../../web/fakeCache.js';
@@ -395,5 +396,20 @@ describe('announcements while Redis does not answer', () => {
     expect(cache.values.size).toBe(0);
     await run.ticks(2);
     expect(deps.announce).toHaveBeenCalledTimes(1);
+  });
+
+  it('an announcement that went out counts, also when the lease cannot be given back', async () => {
+    const { deps, rows } = setup({ held: ['1'] });
+    const cache = new OutageCache();
+    deps.cache = async () => cache;
+    deps.announce = vi.fn(async () => cache.goDown());
+    vi.useFakeTimers();
+    const tick = runAnnounceTick(deps);
+    await vi.advanceTimersByTimeAsync(LEASE_WAIT_MS);
+    await expect(tick).resolves.toEqual({ sent: 1, skipped: false });
+    expect(rows.get('1')?.status).toBe('sent');
+    cache.comeBack();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(cache.values.size).toBe(0);
   });
 });
