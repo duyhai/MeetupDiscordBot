@@ -73,6 +73,7 @@ async function setup(
     leader?: boolean | Error;
     roles?: StaffRole[];
     newMembers?: ReturnType<typeof fakeNewMembers>;
+    now?: () => number;
   } = {},
 ) {
   const newMembers =
@@ -84,14 +85,16 @@ async function setup(
     return options.leader ?? true;
   });
   const banWatchOn = vi.fn(async () => options.flag ?? true);
+  const now = options.now ?? (() => PAGE_NOW.getTime());
   const { req } = await makeApp({
-    now: () => PAGE_NOW.getTime(),
+    now,
     staffRoles: async () => options.roles ?? ['leadership'],
     banWatchOn,
     protectedRoutes: (r) =>
       registerAllProtectedRoutes(r, {
         organizer: fakeOrganizerDeps(),
         pages: fakePageDeps({
+          now: () => new Date(now()),
           isLeadership,
           banWatchOn,
           newMembers,
@@ -125,7 +128,7 @@ const noReads = (made: ReturnType<typeof fakeNewMembers>) => {
 };
 
 describe('who may see the New members page and its pictures', () => {
-  const paths = [PAGE, `${PAGE}/7001/photo`];
+  const paths = [PAGE, `${PAGE}/1/photo`];
 
   it.each(paths)(
     '%s: signed out is sent to sign in, with no read',
@@ -161,11 +164,52 @@ describe('who may see the New members page and its pictures', () => {
     noReads(newMembers);
   });
 
-  it.each(paths)('%s: Discord not answering is a refusal', async (path) => {
-    const { get, newMembers } = await setup({ leader: new Error('down') });
-    expect((await get(path)).status).toBe(403);
-    noReads(newMembers);
+  it.each(paths)(
+    '%s: Discord not answering is refused as an outage, not as a lost role',
+    async (path) => {
+      const { get, newMembers } = await setup({ leader: new Error('down') });
+      const res = await get(path);
+      expect(res.status).toBe(503);
+      expect(res.text).toContain(
+        'Discord could not be reached to check your role. Try again in a minute.',
+      );
+      expect(res.text).not.toContain(DENIED);
+      expect(res.headers['cache-control']).toContain('no-store');
+      noReads(newMembers);
+    },
+  );
+
+  it('asks Discord again on every view of the page', async () => {
+    const { get, isLeadership } = await setup();
+    expect((await get(PAGE)).status).toBe(200);
+    expect(isLeadership).toHaveBeenCalledTimes(1);
+    isLeadership.mockResolvedValue(false);
+    expect((await get(PAGE)).status).toBe(403);
+    expect(isLeadership).toHaveBeenCalledTimes(2);
   });
+
+  it('pictures keep an answer for one minute, and no longer', async () => {
+    let at = PAGE_NOW.getTime();
+    const { get, isLeadership } = await setup({ now: () => at });
+    const photo = `${PAGE}/1/photo`;
+    expect((await get(photo)).status).toBe(200);
+    isLeadership.mockResolvedValue(false);
+    at += 59_000;
+    expect((await get(photo)).status).toBe(200);
+    expect(isLeadership).toHaveBeenCalledTimes(1);
+    at += 2_000;
+    expect((await get(photo)).status).toBe(403);
+  });
+
+  it.each([true, false])(
+    'the menu of a real page follows the flag (ban-watch on: %s)',
+    async (flag) => {
+      const { get } = await setup({ flag });
+      const page = (await get('/dashboard/bans')).text;
+      expect(page).toContain('<nav');
+      expect(page.includes(`<a href="${PAGE}"`)).toBe(flag);
+    },
+  );
 
   it.each(paths)(
     '%s: with ban-watch Off it is not found, and the role is not asked',
@@ -219,8 +263,11 @@ describe('the New members page', () => {
     expect(text).toContain(
       'Many people share a name, so this is most likely someone else. Compare first.',
     );
-    expect(text).toContain('Check: same Meetup account as ban #15');
-    expect(text).toContain('The account number is the one on the ban record.');
+    // 7003 is an account staff added to that ban, not its main one.
+    expect(text).toContain('Check: same as another Meetup account on ban #15');
+    expect(text).toContain(
+      'The account number is one of those on the ban record.',
+    );
     expect(text).toContain(`New, first seen ${label(ANN.firstSeenOn)}`);
     expect(text).toContain('Everyone else, newest first (1)');
     // The rest of the list is Ben alone, after both cards.
@@ -236,7 +283,7 @@ describe('the New members page', () => {
     const page = (await get(PAGE)).text;
     expect(page).toContain('href="/dashboard/bans?show=reference#ban-12"');
     expect(page).toContain('src="/dashboard/bans/12/photo"');
-    expect(page).toContain('src="/dashboard/members/new/7001/photo"');
+    expect(page).toContain('src="/dashboard/members/new/1/photo"');
     expect(page).not.toContain('src="/dashboard/bans/15/photo"');
     expect((await get('/dashboard/bans?show=reference')).text).toContain(
       'id="ban-12"',
@@ -248,6 +295,166 @@ describe('the New members page', () => {
     const page = (await get(PAGE)).text;
     const main = page.slice(page.indexOf('<main'), page.indexOf('</main'));
     expect(main).not.toMatch(/<(form|button|input|script)\b/);
+  });
+
+  it("says so when the account is the ban's main one", async () => {
+    const { get } = await setup({
+      sample: {
+        ...LIST,
+        bans: [
+          {
+            id: 15,
+            memberId: '7003',
+            memberName: 'Quite Different',
+            hasPhoto: false,
+          },
+        ],
+      },
+    });
+    const text = textOf((await get(PAGE)).text);
+    expect(text).toContain('Check: same Meetup account as ban #15');
+    expect(text).toContain('The account number is the one on the ban record.');
+  });
+
+  it("names what matched when it is not the ban's main name", async () => {
+    const { get } = await setup({
+      sample: {
+        ...LIST,
+        sightings: [BEN],
+        bans: [
+          {
+            id: 8,
+            memberId: '900',
+            memberName: 'Quite Different',
+            hasPhoto: false,
+            otherNames: ['Someone Else', 'Ben Sample'],
+          },
+        ],
+      },
+    });
+    expect(textOf((await get(PAGE)).text)).toMatch(
+      /Check: name close to another name on ban #8: Ben Sample /,
+    );
+  });
+
+  it('escapes the other name on a ban', async () => {
+    const { get } = await setup({
+      sample: {
+        ...LIST,
+        sightings: [{ ...BEN, name: 'Ben Sample b' }],
+        members: {},
+        bans: [
+          {
+            id: 8,
+            memberId: '900',
+            memberName: 'Quite Different',
+            hasPhoto: false,
+            otherNames: ['Ben Sample <b>'],
+          },
+        ],
+      },
+    });
+    const page = (await get(PAGE)).text;
+    expect(page).toContain('on ban #8');
+    expect(page).toContain('Ben Sample &lt;b&gt;');
+  });
+
+  describe('someone who changed their name since they were first seen', () => {
+    const renamed = (bans: NewMemberSample['bans']) => ({
+      ...LIST,
+      sightings: [{ ...BEN, name: 'Sample Old Name' }],
+      members: { 7002: { name: 'Sample Ben', hasPhoto: false } },
+      bans,
+    });
+    const ban = (id: number, memberName: string, otherNames?: string[]) => ({
+      id,
+      memberId: String(900 + id),
+      memberName,
+      hasPhoto: false,
+      otherNames,
+    });
+
+    it('is still compared by the first name, and both names are shown', async () => {
+      const { get } = await setup({
+        sample: renamed([ban(9, 'Sample Old Name')]),
+      });
+      const text = textOf((await get(PAGE)).text);
+      expect(text).toContain('To check (1)');
+      expect(text).toContain('Check: earlier name close to ban #9');
+      expect(text).toContain('Sample Ben First seen as Sample Old Name');
+      expect(text).not.toContain('is close to a ban');
+    });
+
+    it('names the other name the first name matched', async () => {
+      const { get } = await setup({
+        sample: renamed([ban(9, 'Quite Different', ['Old Sample Name'])]),
+      });
+      expect(textOf((await get(PAGE)).text)).toMatch(
+        /Check: earlier name close to another name on ban #9: Old Sample Name /,
+      );
+    });
+
+    it('gives one label per ban when both names match it', async () => {
+      const { get } = await setup({
+        sample: renamed([ban(9, 'Sample Ben', ['Sample Old Name'])]),
+      });
+      const text = textOf((await get(PAGE)).text);
+      expect(text.match(/Check:/g)).toHaveLength(1);
+      expect(text).toContain('Check: name close to ban #9');
+    });
+
+    it('shows both names in the ordinary list too, and one when they are the same', async () => {
+      const { get } = await setup({
+        sample: {
+          ...renamed([]),
+          sightings: [
+            { ...BEN, name: 'Sample Old Name' },
+            { ...CAM, name: ' Sample Cam ' },
+          ],
+          members: {
+            7002: { name: 'Sample Ben', hasPhoto: false },
+            7003: { name: 'Sample Cam', hasPhoto: false },
+          },
+        },
+      });
+      const text = textOf((await get(PAGE)).text);
+      expect(text.match(/First seen as/g)).toHaveLength(1);
+      expect(text).toContain('First seen as Sample Old Name');
+    });
+  });
+
+  it.each(['', '   ', '\u200b\u200b', '\u3164', '\u2800', '\ufe0f'])(
+    'shows the number of someone whose name has nothing to see (%j)',
+    async (name) => {
+      const { get } = await setup({
+        sample: {
+          ...LIST,
+          sightings: [{ ...BEN, name }],
+          members: { 7002: { name, hasPhoto: false } },
+        },
+      });
+      const page = (await get(PAGE)).text;
+      expect(page).toContain('<bdi>Member 7002</bdi>');
+      expect(page).toContain('aria-label="Open on Meetup: Member 7002"');
+      expect(page).not.toContain('First seen as');
+    },
+  );
+
+  it('keeps Meetup ids out of its own addresses', async () => {
+    const { get } = await setup();
+    const page = (await get(PAGE)).text;
+    const own = [...page.matchAll(/(?:src|href)="(\/[^"]*)"/g)].map(
+      (m) => m[1],
+    );
+    expect(own).toContain('/dashboard/members/new/1/photo');
+    expect(own.join(' ')).not.toMatch(/700[123]/);
+  });
+
+  it('leaves out someone first seen 31 days ago', async () => {
+    const { get } = await setup({
+      sample: { ...LIST, sightings: [{ ...BEN, firstSeenOn: dayOf(31) }] },
+    });
+    expect((await get(PAGE)).text).not.toContain('Sample Ben');
   });
 
   it('gives no label for a ban lifted since the list was read', async () => {
@@ -308,7 +515,7 @@ describe('the New members page', () => {
     });
     const text = textOf((await get(PAGE)).text);
     expect(text).toContain('Check: name close to ban #12');
-    expect(text).not.toContain('Sample Ben');
+    expect(text).toContain('Lee Sample Ann First seen as Sample Ben');
     expect(text).toContain('Sample Cam');
   });
 
@@ -316,7 +523,7 @@ describe('the New members page', () => {
     const { get } = await setup({ sample: { ...LIST, bans: [] } });
     const text = textOf((await get(PAGE)).text);
     expect(text).toContain(
-      'No name or account number here is close to a ban. That does not clear anyone: the bot does not compare photos.',
+      'No name or account number here is close to a ban. That does not clear anyone. This list does not compare photos.',
     );
     expect(text).not.toContain('To check');
     expect(text).toContain('Newest first (3)');
@@ -374,6 +581,10 @@ describe('what an empty or short list means', () => {
       `The bot has seen nobody new. Its last check was on ${label(day)}.`,
     );
     expect(text).toContain(`This list starts on ${label(day)}.`);
+  });
+
+  it('does not say where the list starts once it covers all 30 days', async () => {
+    expect(await shown(LIST)).not.toContain('This list starts on');
   });
 
   it('names a day with too many people at once', async () => {
@@ -448,7 +659,7 @@ describe('what an empty or short list means', () => {
 describe('a new member picture', () => {
   it('serves the stored bytes, typed by what they are, never cached', async () => {
     const { get } = await setup();
-    const res = await get(`${PAGE}/7001/photo`);
+    const res = await get(`${PAGE}/1/photo`);
     expect(res.status).toBe(200);
     expect(res.headers['content-type']).toBe('image/jpeg');
     expect(res.headers['cache-control']).toBe('no-store');
@@ -458,8 +669,9 @@ describe('a new member picture', () => {
 
   it('is not found for someone who is not on the list, without reading a picture', async () => {
     const { get, newMembers } = await setup();
-    // 9999 has a stored picture and is not a new member.
-    expect((await get(`${PAGE}/9999/photo`)).status).toBe(404);
+    // No fourth row; and a Meetup id is not a row number.
+    expect((await get(`${PAGE}/4/photo`)).status).toBe(404);
+    expect((await get(`${PAGE}/7001/photo`)).status).toBe(404);
     expect(newMembers.photo).not.toHaveBeenCalled();
   });
 
@@ -467,10 +679,10 @@ describe('a new member picture', () => {
     const { get } = await setup({
       sample: { ...LIST, sightings: [{ ...ANN, firstSeenOn: dayOf(31) }] },
     });
-    expect((await get(`${PAGE}/7001/photo`)).status).toBe(404);
+    expect((await get(`${PAGE}/1/photo`)).status).toBe(404);
   });
 
-  it.each(['abc', '0', '1%2F2', '123456789012345678901'])(
+  it.each(['abc', '0', '1%2F2', '2147483648', '12345678901'])(
     'refuses the id %s before any read',
     async (id) => {
       const { get, newMembers } = await setup();
@@ -483,6 +695,6 @@ describe('a new member picture', () => {
     const { get } = await setup({
       sample: { ...LIST, photos: { 7001: Buffer.from('<svg onload=x>') } },
     });
-    expect((await get(`${PAGE}/7001/photo`)).status).toBe(404);
+    expect((await get(`${PAGE}/1/photo`)).status).toBe(404);
   });
 });

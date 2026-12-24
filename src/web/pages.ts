@@ -488,6 +488,10 @@ background:var(--surface);border-bottom:2px dashed var(--field);line-height:1.1}
 .nm-list a,.nm-pair a{display:inline-flex;align-items:center;min-height:var(--tap)}
 .nm-face{display:flex;align-items:center;justify-content:center;flex:none;width:56px;height:56px;object-fit:cover;
 border-radius:var(--radius-ctl);background:var(--raised);color:var(--muted);font-size:.75rem;line-height:1.3;text-align:center}
+img.nm-face{position:relative}
+/* Only a picture that did not load draws this, over the browser's broken-picture sign. */
+img.nm-face::after{content:"No photo";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+background:var(--raised);color:var(--muted)}
 .nm-checks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s3);margin:0 0 var(--s4);padding:0;list-style:none}
 .nm-checks>li{border:1px solid var(--line);border-radius:var(--radius);padding:var(--s3)}
 .nm-checks p{margin:var(--s2) 0 0}

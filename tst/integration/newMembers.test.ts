@@ -10,6 +10,7 @@ import { PostgresIdentityRepository } from '../../src/lib/repositories/postgresI
 import {
   ensureNewMemberSchema,
   PostgresNewMemberRepository,
+  purgeLeftoverNewMembers,
 } from '../../src/lib/repositories/postgresNewMemberRepository.js';
 import { useIsolatedSchema } from './isolatedSchema.js';
 
@@ -61,18 +62,36 @@ const people = (from: number, count: number) =>
       skipped: 0,
     });
     expect(await repo.sightingsSince('2026-09-05')).toEqual([
-      { memberId: '3', name: 'Sample 3', firstSeenOn: TODAY },
-      { memberId: '2', name: 'Sample 2', firstSeenOn: '2026-10-04' },
-      { memberId: '1', name: 'Sample 1', firstSeenOn: '2026-10-04' },
+      {
+        id: expect.any(Number) as number,
+        memberId: '3',
+        name: 'Sample 3',
+        firstSeenOn: TODAY,
+      },
+      {
+        id: expect.any(Number) as number,
+        memberId: '2',
+        name: 'Sample 2',
+        firstSeenOn: '2026-10-04',
+      },
+      {
+        id: expect.any(Number) as number,
+        memberId: '1',
+        name: 'Sample 1',
+        firstSeenOn: '2026-10-04',
+      },
     ]);
     expect(await repo.runsSince('2026-09-05')).toEqual([
       { day: '2026-10-04', stored: 2, skipped: 0 },
       { day: TODAY, stored: 1, skipped: 0 },
     ]);
     expect(await repo.sightingsSince(TODAY)).toHaveLength(1);
-    expect(await repo.isListed('1', '2026-10-04')).toBe(true);
-    expect(await repo.isListed('1', TODAY)).toBe(false);
-    expect(await repo.isListed('4', '2026-09-05')).toBe(false);
+    // A picture is asked for by row number: never the Meetup id.
+    const [three, , one] = await repo.sightingsSince('2026-09-05');
+    expect(await repo.listedMemberId(three.id, TODAY)).toBe('3');
+    expect(await repo.listedMemberId(one.id, '2026-10-04')).toBe('1');
+    expect(await repo.listedMemberId(one.id, TODAY)).toBeUndefined();
+    expect(await repo.listedMemberId(2147483647, '2026-09-05')).toBeUndefined();
   });
 
   it('keeps 200 at once, and nobody of 201', async () => {
@@ -113,6 +132,39 @@ const people = (from: number, count: number) =>
     expect(await repo.claimPost(TODAY)).toBeUndefined();
     await repo.releasePost(TODAY);
     expect(await repo.claimPost(TODAY)).toBe(4);
+  });
+
+  it('gives out no post for a day that kept people and then had too many', async () => {
+    await repo.recordRun(TODAY, people(1, 5), 200);
+    await repo.recordRun(TODAY, people(1000, 201), 200);
+    expect(await repo.claimPost(TODAY)).toBeUndefined();
+  });
+
+  it('deletes old rows with the flag Off, and makes no table to do it', async () => {
+    await repo.recordRun('2026-09-04', people(1, 1), 200);
+    await repo.recordRun('2026-09-05', people(2, 1), 200);
+    await purgeLeftoverNewMembers('2026-09-05', async () => pool);
+    expect(await repo.sightingsSince('2026-01-01')).toHaveLength(1);
+    expect(await repo.runsSince('2026-01-01')).toHaveLength(1);
+
+    const before = process.env.DATABASE_URL;
+    const bare = await useIsolatedSchema('newmembersoff');
+    const barePool = new pg.Pool({
+      connectionString: process.env.DATABASE_URL,
+      max: 1,
+    });
+    try {
+      await purgeLeftoverNewMembers('2026-09-05', async () => barePool);
+      const made = await barePool.query(
+        `SELECT 1 FROM information_schema.tables
+          WHERE table_schema = current_schema()`,
+      );
+      expect(made.rows).toEqual([]);
+    } finally {
+      await barePool.end();
+      await bare.drop();
+      process.env.DATABASE_URL = before;
+    }
   });
 
   it('deletes people and runs from before a day, and keeps that day', async () => {

@@ -30,6 +30,7 @@ import {
 } from '../../src/web/dashboardRouter.js';
 import { organizerLoginDeps } from '../../src/web/organizerLoginDeps.js';
 import { closeServers, serve } from './dashboardHarness.js';
+import { PostgresBanRepository } from '../../src/lib/repositories/postgresBanRepository.js';
 import { productionFeatures } from '../../src/lib/features/service.js';
 import { renderHomeReports } from '../../src/web/routes/home.js';
 import { html } from '../../src/web/html.js';
@@ -489,6 +490,22 @@ describe('the New hosts wiring', () => {
       );
     } finally {
       vi.mocked(productionFeatures).mockReset();
+    }
+  });
+
+  it('hands the New members page every ban on the watch list', async () => {
+    const bans = [
+      { banId: 7, meetupIds: ['900'], discordIds: [], names: ['Sample Ann'] },
+    ];
+    const instance = vi
+      .spyOn(PostgresBanRepository, 'instance')
+      .mockResolvedValue({
+        watchList: async () => bans,
+      } as unknown as PostgresBanRepository);
+    try {
+      expect(await dashboardPageDeps().newMembers?.watchList()).toBe(bans);
+    } finally {
+      instance.mockRestore();
     }
   });
 

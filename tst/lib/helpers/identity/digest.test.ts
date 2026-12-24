@@ -136,6 +136,7 @@ const newMembers = vi.hoisted(() => ({
   enabled: vi.fn(),
   seenBefore: vi.fn(),
   store: vi.fn(),
+  purgeLeftover: vi.fn(),
   post: vi.fn(),
   recordRun: vi.fn(),
   purgeBefore: vi.fn(),
@@ -803,8 +804,11 @@ describe('runIdentityDigestOnce', () => {
       { id: '1001', name: 'Sample Ann', username: null, memberPhoto: null },
       { id: '1002', name: 'Sample Ben', username: null, memberPhoto: null },
     ] as MeetupGroupMember[];
+    /** What the sweep was told about storing baselines. */
+    let told: { holdFirstSightings: boolean } | undefined;
 
     beforeEach(() => {
+      newMembers.purgeLeftover.mockResolvedValue(undefined);
       newMembers.enabled.mockResolvedValue(true);
       newMembers.seenBefore.mockResolvedValue(new Set(['1001']));
       newMembers.store.mockResolvedValue(newMembers);
@@ -812,10 +816,11 @@ describe('runIdentityDigestOnce', () => {
       newMembers.purgeBefore.mockResolvedValue(0);
       newMembers.claimPost.mockResolvedValue(1);
       newMembers.post.mockResolvedValue(true);
+      told = undefined;
       // As the real sweep: the roster is handed over before any baseline.
       vi.mocked(runMeetupSweep).mockImplementation(
         async (_source, _client, beforeBaselines) => {
-          await beforeBaselines?.(roster);
+          told = await beforeBaselines?.(roster);
           return { scanned: 2, changed: 0, roster };
         },
       );
@@ -831,6 +836,7 @@ describe('runIdentityDigestOnce', () => {
       expect(newMembers.post).toHaveBeenCalledTimes(1);
       const post = JSON.stringify(newMembers.post.mock.calls[0][0]);
       expect(post).not.toMatch(/Sample|100[12]|<@/);
+      expect(told).toEqual({ holdFirstSightings: false });
       expect(newMembers.claimPost.mock.invocationCallOrder[0]).toBeLessThan(
         repo.maxChangeId.mock.invocationCallOrder[0],
       );
@@ -856,6 +862,8 @@ describe('runIdentityDigestOnce', () => {
     it('a list that cannot be stored or posted does not stop the digest', async () => {
       newMembers.store.mockRejectedValue(new Error('db down'));
       await runIdentityDigestOnce(client);
+      // The sweep hears of it, so that nobody is lost.
+      expect(told).toEqual({ holdFirstSightings: true });
       expect(newMembers.post).not.toHaveBeenCalled();
       expect(identityPosted()).toBe(true);
     });

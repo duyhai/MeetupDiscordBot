@@ -40,6 +40,7 @@ function made(overrides: Partial<NewMembersDeps> = {}) {
     enabled: vi.fn(async () => true),
     seenBefore: vi.fn(async () => new Set(['1', '2'])),
     store: vi.fn(async () => store),
+    purgeLeftover: vi.fn(async (_day: string) => undefined),
     post: vi.fn(async () => true),
     now: () => NOW,
     ...overrides,
@@ -95,15 +96,46 @@ describe('recordNewMembersSafely', () => {
     expect(deps.store).not.toHaveBeenCalled();
   });
 
+  it('lets the sweep store baselines once the people are kept, or with ban-watch Off', async () => {
+    const roster = [person('3')];
+    expect(await recordNewMembersSafely(made().deps, roster)).toEqual({
+      holdFirstSightings: false,
+    });
+    const off = made({ enabled: vi.fn(async () => false) });
+    expect(await recordNewMembersSafely(off.deps, roster)).toEqual({
+      holdFirstSightings: false,
+    });
+  });
+
+  it.each(['enabled', 'seenBefore', 'store'] as const)(
+    'holds first sightings back when %s fails, so a later run still sees them as new',
+    async (which) => {
+      const { deps } = made({
+        [which]: async () => {
+          throw new Error('db down');
+        },
+      });
+      expect(await recordNewMembersSafely(deps, [person('3')])).toEqual({
+        holdFirstSightings: true,
+      });
+    },
+  );
+
+  it('holds first sightings back when the people could not be stored', async () => {
+    const { deps, store } = made();
+    store.recordRun.mockRejectedValue(new Error('db down'));
+    expect(await recordNewMembersSafely(deps, [person('3')])).toEqual({
+      holdFirstSightings: true,
+    });
+  });
+
   it('records no check when who was seen before cannot be read', async () => {
     const { deps } = made({
       seenBefore: async () => {
         throw new Error('db down');
       },
     });
-    await expect(
-      recordNewMembersSafely(deps, [person('3')]),
-    ).resolves.toBeUndefined();
+    await recordNewMembersSafely(deps, [person('3')]);
     expect(deps.store).not.toHaveBeenCalled();
   });
 
@@ -117,7 +149,7 @@ describe('recordNewMembersSafely', () => {
     });
     const run = recordNewMembersSafely(deps, [person('3')]);
     await vi.advanceTimersByTimeAsync(NEW_MEMBER_STEP_MS);
-    await run;
+    expect(await run).toEqual({ holdFirstSightings: true });
     answer(new Set());
     await vi.advanceTimersByTimeAsync(1);
     expect(store.recordRun).not.toHaveBeenCalled();
@@ -156,6 +188,15 @@ describe('finishNewMembersSafely', () => {
     store.purgeBefore.mockRejectedValue(new Error('db down'));
     await finishNewMembersSafely(deps);
     expect(deps.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('with ban-watch Off still deletes what an earlier time left behind', async () => {
+    const { deps } = made({ enabled: vi.fn(async () => false) });
+    await finishNewMembersSafely(deps);
+    expect(deps.purgeLeftover).toHaveBeenCalledWith('2026-09-05');
+    const on = made();
+    await finishNewMembersSafely(on.deps);
+    expect(on.deps.purgeLeftover).not.toHaveBeenCalled();
   });
 
   it('with ban-watch Off opens nothing and posts nothing', async () => {

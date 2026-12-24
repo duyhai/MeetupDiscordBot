@@ -6,7 +6,7 @@
  *
  * What puts someone under "To check" is the ban watch's own matcher
  * (lib/bans/watch/match.ts) over the active bans, asked when the page opens,
- * so a lifted ban gives no label. Pictures are only shown, never compared.
+ * so a lifted ban gives no label. This page only shows pictures.
  */
 import express, { RequestHandler, Response } from 'express';
 
@@ -15,12 +15,14 @@ import {
   BanMatch,
   buildBanIndex,
   matchSubject,
+  namesNearMatch,
 } from '../../lib/bans/watch/match.js';
 import {
   NEW_MEMBER_DAYS,
   NEW_MEMBER_RUN_MAX,
   utcDay,
 } from '../../lib/bans/watch/newMembers.js';
+import { visibleSkeleton } from '../../lib/helpers/identity/names.js';
 import {
   DASHBOARD_PATHS,
   dashboardPath,
@@ -39,7 +41,7 @@ import { PAGE_SIZE, pageNav, parsePage } from '../paging.js';
 import { banPhotoPath, bannedTabPath } from './bannedTab.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
 import { LeadershipDisplayCache } from './workspace.js';
-import { leadershipOf } from './workspaceActions.js';
+import { LeadershipAnswer, leadershipOf } from './workspaceActions.js';
 
 /** What the page and its photo route read, on DashboardPageDeps. */
 export interface NewMembersPageDeps {
@@ -50,7 +52,7 @@ export interface NewMembersPageDeps {
     store: () => Promise<
       Pick<
         PostgresNewMemberRepository,
-        'sightingsSince' | 'runsSince' | 'isListed' | 'activeBans'
+        'sightingsSince' | 'runsSince' | 'listedMemberId' | 'activeBans'
       >
     >;
     /** Every active ban, for the matcher. */
@@ -69,13 +71,18 @@ export interface NewMembersPageDeps {
 /** Why someone is under "To check", with the ban to compare them with. */
 interface Check {
   ban: NewMemberBan;
-  label: string;
+  label: SafeHtml;
   why: string;
 }
 
 interface Person {
+  /** Their row's number, for the picture's address. */
+  id: number;
   memberId: string;
+  /** What to call them: never blank. */
   name: string;
+  /** The name they were first seen with, when it is another one. */
+  earlierName?: string;
   firstSeenOn: string;
   hasPhoto: boolean;
   /** Empty: nothing about them is close to a ban. */
@@ -88,23 +95,89 @@ export interface NewMembersView {
   runs: NewMemberRun[];
 }
 
-/** The label's words, by reason. A reason that is not here gives no label. */
-const CHECK_LABELS: Partial<Record<BanMatch['reason'], string>> = {
-  name: 'name close to',
-  'meetup-id': 'same Meetup account as',
-};
+/** Characters that draw nothing and are not in visibleSkeleton's list. */
+const DRAWS_NOTHING = /[\p{Default_Ignorable_Code_Point}\u2800]/gu;
 
-function checkOf(match: BanMatch, ban: NewMemberBan): Check | undefined {
-  const words = CHECK_LABELS[match.reason];
-  return words === undefined
+/** `name` trimmed, or undefined when a reader would see nothing. */
+function readable(name: string | null | undefined): string | undefined {
+  return visibleSkeleton(name ?? '')
+    .replace(DRAWS_NOTHING, '')
+    .trim() === ''
     ? undefined
-    : {
-        ban,
-        label: `Check: ${words} ban #${ban.id}`,
-        why: isCertainReason(match.reason)
-          ? 'The account number is the one on the ban record.'
-          : 'Many people share a name, so this is most likely someone else. Compare first.',
-      };
+    : name?.trim();
+}
+
+interface Match extends BanMatch {
+  /** The name that was compared. */
+  name: string;
+  /** Whether that is the name they were first seen with, not today's. */
+  earlier: boolean;
+}
+
+/** The bans close to today's name or account, then those close to the first-seen name; one match per ban. */
+function matchesOf(
+  index: ReturnType<typeof buildBanIndex>,
+  meetupId: string,
+  name: string,
+  firstName: string,
+): Match[] {
+  const now = matchSubject(index, { meetupId, name });
+  const found = new Set(now.map((match) => match.banId));
+  const first = matchSubject(index, { name: firstName });
+  return [
+    ...now.map((match) => ({ ...match, name, earlier: false })),
+    ...first
+      .filter((match) => !found.has(match.banId))
+      .map((match) => ({ ...match, name: firstName, earlier: true })),
+  ];
+}
+
+/** The label's words. A reason that is not here gives no label. */
+function labelOf(
+  match: Match,
+  ban: NewMemberBan,
+  entry: BanWatchEntry | undefined,
+  mainAccount: boolean,
+): SafeHtml | undefined {
+  if (match.reason === 'meetup-id') {
+    return mainAccount
+      ? html`Check: same Meetup account as ban #${ban.id}`
+      : html`Check: same as another Meetup account on ban #${ban.id}`;
+  }
+  if (match.reason !== 'name') {
+    return undefined;
+  }
+  // The card shows the ban's main name. When that is not the close one, two
+  // unlike names would stand side by side: say which one it was.
+  const other = namesNearMatch(match.name, ban.memberName)
+    ? undefined
+    : entry?.names.find((name) => namesNearMatch(match.name, name));
+  const whose = match.earlier ? 'earlier name' : 'name';
+  return other === undefined
+    ? html`Check: ${whose} close to ban #${ban.id}`
+    : html`Check: ${whose} close to another name on ban #${ban.id}:
+      ${memberText(other)}`;
+}
+
+function checkOf(
+  match: Match,
+  ban: NewMemberBan,
+  entry: BanWatchEntry | undefined,
+  memberId: string,
+): Check | undefined {
+  const mainAccount = ban.memberId.trim() === memberId;
+  const label = labelOf(match, ban, entry, mainAccount);
+  if (label === undefined) {
+    return undefined;
+  }
+  let why =
+    'Many people share a name, so this is most likely someone else. Compare first.';
+  if (isCertainReason(match.reason)) {
+    why = mainAccount
+      ? 'The account number is the one on the ban record.'
+      : 'The account number is one of those on the ban record.';
+  }
+  return { ban, label, why };
 }
 
 /** Reads the list, then everyone's names and the bans they are close to. */
@@ -117,17 +190,29 @@ export async function readNewMembers(
   // One read after another: the dashboard pool is small.
   const runs = await store.runsSince(since);
   const sightings = await store.sightingsSince(since);
-  const index = buildBanIndex(await deps.watchList());
+  const watched = await deps.watchList();
+  const entries = new Map(watched.map((entry) => [entry.banId, entry]));
+  const index = buildBanIndex(watched);
   const members = await deps.members(sightings.map((s) => s.memberId));
   const found = sightings.map((seen) => {
     const stored = members.get(seen.memberId);
     // The name as of the last sweep: the one the daily alerts compare too.
-    const name = stored?.name || seen.name;
+    const current = readable(stored?.name);
+    const first = readable(seen.name);
     return {
-      ...seen,
-      name,
+      id: seen.id,
+      memberId: seen.memberId,
+      name: current ?? first ?? `Member ${seen.memberId}`,
+      earlierName:
+        current !== undefined && first !== current ? first : undefined,
+      firstSeenOn: seen.firstSeenOn,
       hasPhoto: stored?.hasPhoto === true,
-      matches: matchSubject(index, { meetupId: seen.memberId, name }),
+      matches: matchesOf(
+        index,
+        seen.memberId,
+        stored?.name || seen.name,
+        seen.name,
+      ),
     };
   });
   const bans = new Map(
@@ -143,10 +228,11 @@ export async function readNewMembers(
       ...person,
       // SEAM (safety/reused-picture): one more reason to check goes in this
       // list as another { ban, label, why }. The card below shows however
-      // many there are. NOTHING_CLOSE then needs new words.
+      // many there are. NOTHING_CLOSE's first sentence then needs new words.
       checks: matches.flatMap((match) => {
         const ban = bans.get(match.banId);
-        const check = ban && checkOf(match, ban);
+        const check =
+          ban && checkOf(match, ban, entries.get(match.banId), person.memberId);
         return check ? [check] : [];
       }),
     })),
@@ -170,11 +256,15 @@ const banListUrl = (): SafeUrl =>
 export const banCardUrl = (id: number): SafeUrl =>
   localUrl(`${bannedTabPath({ show: 'reference' })}#ban-${id}`);
 
-function newMemberPhotoPath(memberId: string): string {
-  return dashboardPath(DASHBOARD_PATHS.newMembers).concat(`/${memberId}/photo`);
+function newMemberPhotoPath(id: number): string {
+  return dashboardPath(DASHBOARD_PATHS.newMembers).concat(`/${id}/photo`);
 }
 
-/** A picture (the name is beside it, so it has no text of its own), or "No photo". */
+/**
+ * A picture (the name is beside it, so it has no text of its own), or "No
+ * photo". A picture that does not load says the same: see img.nm-face in
+ * pages.ts.
+ */
 function face(path: string | undefined): SafeHtml {
   return path === undefined
     ? html`<span class="nm-face">No photo</span>`
@@ -189,7 +279,7 @@ function face(path: string | undefined): SafeHtml {
 }
 
 const memberFace = (person: Person): SafeHtml =>
-  face(person.hasPhoto ? newMemberPhotoPath(person.memberId) : undefined);
+  face(person.hasPhoto ? newMemberPhotoPath(person.id) : undefined);
 
 function meetupLink(person: Person): SafeHtml | '' {
   const href = meetupProfileUrl(person.memberId);
@@ -198,14 +288,18 @@ function meetupLink(person: Person): SafeHtml | '' {
         href="${href}"
         rel="noopener noreferrer"
         target="_blank"
-        aria-label="${`Open on Meetup: ${person.name || person.memberId}`}"
+        aria-label="${`Open on Meetup: ${person.name}`}"
         >Open on Meetup</a
       >`
     : '';
 }
 
 const nameOf = (person: Person): SafeHtml =>
-  memberText(person.name || `Member ${person.memberId}`);
+  html`<b>${memberText(person.name)}</b>${
+      person.earlierName === undefined
+        ? ''
+        : html` <small>First seen as ${memberText(person.earlierName)}</small>`
+    }`;
 
 function checkCard(person: Person): SafeHtml {
   const whys = [...new Set(person.checks.map((check) => check.why))];
@@ -217,11 +311,10 @@ function checkCard(person: Person): SafeHtml {
       <div>
         ${memberFace(person)}
         <small>New, first seen ${dayLabel(person.firstSeenOn)}</small>
-        <b>${nameOf(person)}</b>
-        ${meetupLink(person)}
+        ${nameOf(person)} ${meetupLink(person)}
       </div>
       ${person.checks.map(({ ban }) => {
-        const name = ban.memberName.trim() || `Member ${ban.memberId}`;
+        const name = readable(ban.memberName) ?? `Member ${ban.memberId}`;
         return html`<div>
           ${face(ban.hasPhoto ? banPhotoPath(ban.id) : undefined)}
           <small>Ban #${ban.id}</small>
@@ -242,7 +335,7 @@ function personRow(person: Person): SafeHtml {
   return html`<li>
     ${memberFace(person)}
     <div>
-      <b>${nameOf(person)}</b>
+      ${nameOf(person)}
       <small>First seen ${dayLabel(person.firstSeenOn)}</small>
     </div>
     ${meetupLink(person)}
@@ -250,7 +343,7 @@ function personRow(person: Person): SafeHtml {
 }
 
 const NOTHING_CLOSE =
-  'No name or account number here is close to a ban. That does not clear anyone: the bot does not compare photos.';
+  'No name or account number here is close to a ban. That does not clear anyone. This list does not compare photos.';
 
 /** The daily run starts at 18:00 UTC; an hour later today's should be in. */
 const RUN_DUE_UTC_HOUR = 19;
@@ -404,18 +497,31 @@ function unreadable(res: Response): void {
   });
 }
 
-function denied(res: Response): void {
+/** Refused either way; an outage is not told as a lost role. */
+function denied(
+  res: Response,
+  answer: Exclude<LeadershipAnswer, 'leader'>,
+): void {
+  const unreachable = answer === 'unreachable';
   dashboardPage(res, {
     title: 'New members',
-    status: 403,
+    status: unreachable ? 503 : 403,
     body: html`<div class="card">
       <h1>New members</h1>
-      <p>Only the 1.5 Leadership Team can see this page.</p>
+      <p>
+        ${
+          unreachable
+            ? 'Discord could not be reached to check your role. Try again in a minute.'
+            : 'Only the 1.5 Leadership Team can see this page.'
+        }
+      </p>
     </div>`,
   });
 }
 
-const MEMBER_ID = /^[1-9][0-9]{0,19}$/;
+/** A row number: a Postgres integer. */
+const ROW_ID = /^[1-9][0-9]{0,9}$/;
+const ROW_ID_MAX = 2_147_483_647;
 
 /** GET /dashboard/members/new and the pictures on it. There is nothing to post. */
 export function registerNewMemberRoutes(
@@ -438,8 +544,9 @@ export function registerNewMemberRoutes(
       return;
     }
     // Live, and before any read. A check that fails counts as not leadership.
-    if ((await leadershipOf(deps.isLeadership, session.userId)) !== 'leader') {
-      denied(res);
+    const answer = await leadershipOf(deps.isLeadership, session.userId);
+    if (answer !== 'leader') {
+      denied(res, answer);
       return;
     }
     const { newMembers } = deps;
@@ -469,11 +576,11 @@ export function registerNewMemberRoutes(
       leadershipOf(deps.isLeadership, session.userId),
     );
     if (answer !== 'leader') {
-      denied(res);
+      denied(res, answer);
       return;
     }
-    const { memberId } = req.params;
-    if (typeof memberId !== 'string' || !MEMBER_ID.test(memberId)) {
+    const { id } = req.params;
+    if (typeof id !== 'string' || !ROW_ID.test(id) || Number(id) > ROW_ID_MAX) {
       notFound(res);
       return;
     }
@@ -485,9 +592,8 @@ export function registerNewMemberRoutes(
     const since = utcDay(deps.now(), NEW_MEMBER_DAYS);
     const loaded = await load(res, 'The photo', async () => {
       const store = await newMembers.store();
-      return (await store.isListed(memberId, since))
-        ? newMembers.photo(memberId)
-        : undefined;
+      const memberId = await store.listedMemberId(Number(id), since);
+      return memberId === undefined ? undefined : newMembers.photo(memberId);
     });
     if (!loaded.ok) {
       return;

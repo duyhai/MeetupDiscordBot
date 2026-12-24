@@ -30,7 +30,7 @@ export const DASHBOARD_PATHS = {
   banLift: '/bans/:id/lift',
   banPhoto: '/bans/:id/photo',
   newMembers: '/members/new',
-  newMemberPhoto: '/members/new/:memberId/photo',
+  newMemberPhoto: '/members/new/:id/photo',
   identity: '/identity',
   identityThumb: '/identity/changes/:id/thumb/:side',
   trends: '/trends',

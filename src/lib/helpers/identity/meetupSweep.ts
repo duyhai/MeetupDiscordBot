@@ -142,6 +142,12 @@ async function healMeetupPhoto(
   }
 }
 
+/** What the caller of a sweep, given the roster, tells it about baselines. */
+export interface BaselineAdvice {
+  /** Store no baseline for someone who has none: they stay new for the next run. */
+  holdFirstSightings: boolean;
+}
+
 /**
  * Diffs one member against their stored Meetup baseline, persists any
  * changes with thumbnails, and advances the baseline. Returns the number of
@@ -154,12 +160,16 @@ async function recordMeetupMember(
   source: WritableChangeSource,
   withThumbs: boolean,
   healBudget: HealBudget,
+  holdFirstSightings: boolean,
 ): Promise<number> {
   const after = snapshotMeetupMember(member, scopeId);
   const before = await repo.getMeetupSnapshot(scopeId, member.id);
   const changes = diffMeetupIdentity(before, after);
 
   if (!before) {
+    if (holdFirstSightings) {
+      return 0;
+    }
     // No change to record -- the first sighting IS the baseline -- but this
     // is the only moment this photo's URL is in hand, so capture the bytes
     // now or the member's eventual photo change has no before-image.
@@ -214,12 +224,15 @@ async function recordMeetupMember(
  * `beforeBaselines` gets the whole roster once it has been read and before
  * any baseline is stored: the only moment a first sighting can still be told
  * from everyone else. It must not reject. A roster that could not be read
- * never reaches it.
+ * never reaches it. Its answer can hold first sightings back (BaselineAdvice);
+ * everyone who has a baseline is compared as on any day.
  */
 export async function runMeetupSweep(
   source: WritableChangeSource,
   client?: Client,
-  beforeBaselines?: (roster: readonly MeetupGroupMember[]) => Promise<void>,
+  beforeBaselines?: (
+    roster: readonly MeetupGroupMember[],
+  ) => Promise<BaselineAdvice>,
 ): Promise<{
   scanned: number;
   changed: number;
@@ -270,7 +283,11 @@ export async function runMeetupSweep(
     members = await fetchRoster(retryToken);
   }
 
-  await beforeBaselines?.(members);
+  const advice = await beforeBaselines?.(members);
+  const holdFirstSightings = advice?.holdFirstSightings === true;
+  if (holdFirstSightings) {
+    logger.warn('Meetup sweep: first sightings are left for the next run');
+  }
 
   // Thumbnails are fetched one at a time, each with a 5s ceiling. That is
   // fine for the handful of photo changes a normal day produces, and
@@ -310,6 +327,7 @@ export async function runMeetupSweep(
         source,
         !thumbsSkipped,
         healBudget,
+        holdFirstSightings,
       );
       if (changeCount > 0) {
         changed += 1;

@@ -454,15 +454,17 @@ export async function runIdentityDigestOnce(client: Client): Promise<void> {
       runIdentitySweep(client, 'sweep'),
     );
     const meetup = await runSweepOrDegrade('Meetup', client, () =>
-      // Who is new is only known before the sweep stores baselines. Nothing
-      // is read or kept while the `ban-watch` flag is Off.
+      // Who is new is only known before the sweep stores baselines. If they
+      // could not be kept, the answer has the sweep leave them new for the
+      // next run. Nothing is read or kept while the `ban-watch` flag is Off.
       runMeetupSweep('sweep', client, (roster) =>
         recordNewMembersSafely(defaultNewMembersDeps(client), roster),
       ),
     );
 
     // The New members page: old rows out, and one line with today's count.
-    // Its own deadline and catch, and nothing while `ban-watch` is Off.
+    // Its own deadline and catch, and only the deleting while `ban-watch` is
+    // Off.
     await finishNewMembersSafely(defaultNewMembersDeps(client));
 
     // Missing ban photos, from the roster just fetched. A failed Discord

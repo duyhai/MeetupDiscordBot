@@ -999,6 +999,7 @@ export function emptyNewHostsDeps(now: () => Date = () => PAGE_NOW) {
 /** What the New members page reads, for tests: rows, runs, bans and pictures by id. */
 export interface NewMemberSample {
   runs?: { day: string; stored: number; skipped: number }[];
+  /** Numbered 1, 2, 3 in this order: a picture's address has that number. */
   sightings?: { memberId: string; name: string; firstSeenOn: string }[];
   bans?: {
     id: number;
@@ -1017,7 +1018,10 @@ export interface NewMemberSample {
 
 /** The New members reads over made-up rows, as the real queries answer. */
 export function fakeNewMembers(sample: NewMemberSample = {}) {
-  const sightings = sample.sightings ?? [];
+  const sightings = (sample.sightings ?? []).map((s, i) => ({
+    id: i + 1,
+    ...s,
+  }));
   const bans = sample.bans ?? [];
   const store = {
     sightingsSince: vi.fn(async (day: string) =>
@@ -1030,8 +1034,9 @@ export function fakeNewMembers(sample: NewMemberSample = {}) {
         .filter((r) => r.day >= day)
         .sort((a, b) => a.day.localeCompare(b.day)),
     ),
-    isListed: vi.fn(async (memberId: string, day: string) =>
-      sightings.some((s) => s.memberId === memberId && s.firstSeenOn >= day),
+    listedMemberId: vi.fn(
+      async (id: number, day: string) =>
+        sightings.find((s) => s.id === id && s.firstSeenOn >= day)?.memberId,
     ),
     activeBans: vi.fn(async (ids: readonly number[]) =>
       bans.filter((b) => !b.lifted && ids.includes(b.id)),

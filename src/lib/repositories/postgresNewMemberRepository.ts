@@ -17,6 +17,8 @@ export interface NewMember {
 }
 
 export interface NewMemberSighting extends NewMember {
+  /** The row's own number, for addresses: a Meetup id would end up in request logs. */
+  id: number;
   /** 'YYYY-MM-DD': the day the bot first saw them, not the day they joined. */
   firstSeenOn: string;
 }
@@ -49,13 +51,15 @@ const DAY = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
  * member_new_sightings: one row per person, on the day they were first seen.
  * member_new_sighting_runs: one row per day the check had the roster, so an
  * empty list can be told from a day with no check. posted_at is when that
- * day's one channel post was taken. Both are kept NEW_MEMBER_DAYS.
+ * day's one channel post was taken. Both are kept NEW_MEMBER_DAYS, also
+ * after the flag goes back to Off (purgeLeftoverNewMembers).
  */
 export const NEW_MEMBER_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS member_new_sightings (
   member_id     TEXT PRIMARY KEY CHECK (member_id ~ '^[1-9][0-9]{0,19}$'),
   name          TEXT NOT NULL DEFAULT '' CHECK (length(name) <= ${NAME_MAX}),
-  first_seen_on DATE NOT NULL
+  first_seen_on DATE NOT NULL,
+  id            INTEGER GENERATED ALWAYS AS IDENTITY UNIQUE
 );
 CREATE TABLE IF NOT EXISTS member_new_sighting_runs (
   day       DATE PRIMARY KEY,
@@ -92,6 +96,37 @@ function assertDay(day: string): void {
 /** As stored: no NUL (Postgres text cannot hold one), at most NAME_MAX characters. */
 function storedName(name: string): string {
   return [...name.replaceAll('\u0000', '')].slice(0, NAME_MAX).join('');
+}
+
+async function purge(db: pg.Pool, day: string): Promise<number> {
+  assertDay(day);
+  const gone = await db.query(
+    'DELETE FROM member_new_sightings WHERE first_seen_on < $1::date',
+    [day],
+  );
+  await db.query('DELETE FROM member_new_sighting_runs WHERE day < $1::date', [
+    day,
+  ]);
+  return gone.rowCount ?? 0;
+}
+
+/**
+ * purgeBefore for while `ban-watch` is Off: a list made while it was on must
+ * not outlive its 30 days. Makes no table, so a flag that was never on
+ * leaves nothing behind.
+ */
+export async function purgeLeftoverNewMembers(
+  day: string,
+  poolOf: () => Promise<pg.Pool> = dashboardPool,
+): Promise<void> {
+  const pool = await poolOf();
+  // Both tables are made in one transaction: one stands for both.
+  const found = await pool.query<{ there: boolean }>(
+    `SELECT to_regclass('member_new_sightings') IS NOT NULL AS there`,
+  );
+  if (found.rows[0].there) {
+    await purge(pool, day);
+  }
 }
 
 /** The new members list, on the dashboard pool. */
@@ -179,11 +214,12 @@ export class PostgresNewMemberRepository {
   async sightingsSince(day: string): Promise<NewMemberSighting[]> {
     assertDay(day);
     const result = await this.pool.query<{
+      id: number;
       member_id: string;
       name: string;
       first_seen_on: string;
     }>(
-      `SELECT member_id, name,
+      `SELECT id, member_id, name,
               to_char(first_seen_on, 'YYYY-MM-DD') AS first_seen_on
          FROM member_new_sightings
         WHERE first_seen_on >= $1::date
@@ -191,22 +227,22 @@ export class PostgresNewMemberRepository {
       [day],
     );
     return result.rows.map((row) => ({
+      id: row.id,
       memberId: row.member_id,
       name: row.name,
       firstSeenOn: row.first_seen_on,
     }));
   }
 
-  /** Whether this person is on the list, first seen on or after `day`. */
-  async isListed(memberId: string, day: string): Promise<boolean> {
+  /** Whose row this is, if they were first seen on or after `day`. */
+  async listedMemberId(id: number, day: string): Promise<string | undefined> {
     assertDay(day);
-    if (!MEMBER_ID.test(memberId)) return false;
-    const result = await this.pool.query(
-      `SELECT 1 FROM member_new_sightings
-        WHERE member_id = $1 AND first_seen_on >= $2::date`,
-      [memberId, day],
+    const result = await this.pool.query<{ member_id: string }>(
+      `SELECT member_id FROM member_new_sightings
+        WHERE id = $1 AND first_seen_on >= $2::date`,
+      [id, day],
     );
-    return result.rows.length === 1;
+    return result.rows[0]?.member_id;
   }
 
   /** The days the check ran, on or after `day`, oldest first. */
@@ -224,16 +260,7 @@ export class PostgresNewMemberRepository {
 
   /** Deletes the people and the runs from before `day`. */
   async purgeBefore(day: string): Promise<number> {
-    assertDay(day);
-    const gone = await this.pool.query(
-      'DELETE FROM member_new_sightings WHERE first_seen_on < $1::date',
-      [day],
-    );
-    await this.pool.query(
-      'DELETE FROM member_new_sighting_runs WHERE day < $1::date',
-      [day],
-    );
-    return gone.rowCount ?? 0;
+    return purge(this.pool, day);
   }
 
   /**
