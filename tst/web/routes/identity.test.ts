@@ -453,6 +453,39 @@ describe('one change, one sentence', () => {
     ]);
   });
 
+  it('no stored name: the newest change wins, and its new name over its old one', async () => {
+    const rows = await rowsOf([
+      identityChange({ oldValue: 'Sample B', newValue: 'Sample C' }),
+      identityChange({ oldValue: 'Sample A', newValue: 'Sample B' }),
+    ]);
+    expect(rows.map((r) => r[0])).toEqual([
+      'Sample C Discord',
+      'Sample C Discord',
+    ]);
+  });
+
+  it('no stored name: a name is only for the same platform, group and number', async () => {
+    const same = { subjectId: '5555', field: 'user_avatar' } as const;
+    const rows = await rowsOf([
+      identityChange({
+        subjectId: '5555',
+        scopeId: 'g1',
+        newValue: 'Sample D',
+      }),
+      identityChange({ ...same, scopeId: 'g1' }),
+      identityChange({ ...same, scopeId: 'g1', platform: 'meetup' }),
+      identityChange({ ...same, scopeId: 'g2' }),
+      identityChange({ ...same, scopeId: 'g1', subjectId: '65555' }),
+    ]);
+    expect(rows.map((r) => r[0])).toEqual([
+      'Sample D Discord',
+      'Sample D Discord',
+      'Name not known Meetup number ends 5555',
+      'Name not known Discord number ends 5555',
+      'Name not known Discord number ends 5555',
+    ]);
+  });
+
   it('no name anywhere: "Name not known" and the last four digits, still linked', async () => {
     const reader = [
       identityChange({ subjectId: '222222222222210005', field: 'user_avatar' }),
