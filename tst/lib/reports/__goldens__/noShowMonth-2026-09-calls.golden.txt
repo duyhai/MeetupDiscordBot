@@ -1,0 +1,16 @@
+getGroupEvents:group
+getEventRsvps:9005
+getEventRsvps:9019
+getEventRsvps:9022
+getEventRsvps:9026
+getGroupEvents:4242
+getMemberRsvpEvents:1001
+getMemberRsvpEvents:1002
+getMemberRsvpEvents:1006
+getMemberRsvpEvents:1007
+getMemberRsvpEvents:1005
+getMemberRsvpEvents:1008
+getGroupEvents:1001
+getGroupEvents:1002
+getGroupEvents:1005
+getGroupEvents:1008

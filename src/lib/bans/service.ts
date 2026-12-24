@@ -45,6 +45,9 @@ export interface BanServiceDeps {
 /** How long Add ban waits for the Meetup name before recording without it. */
 export const BAN_NAME_LOOKUP_MS = 5_000;
 
+/** How long Add ban then looks for the account on other bans. */
+export const BAN_OTHERS_LOOKUP_MS = 3_000;
+
 export type BanResultCode =
   | 'recorded'
   /** Recorded, and the account is also on another ban as an added one. */
@@ -73,6 +76,8 @@ export type BanResultCode =
   | 'identity-looks-like-discord'
   | 'identity-bad-discord-id'
   | 'identity-bad-name'
+  /** Another name was asked for and this is an id or a profile link. */
+  | 'identity-name-is-account'
   | 'identity-name-too-long'
   | 'identity-duplicate'
   | 'identity-too-many'
@@ -263,13 +268,16 @@ export async function recordBan(
   };
 }
 
-/** Whether another ban lists this ban's account; a failed look is a no, as the ban is recorded. */
+/** Whether another ban lists this ban's account; a failed or slow look is a no, as the ban is recorded. */
 async function alsoElsewhere(
   repo: Pick<PostgresBanRepository, 'bansHolding'>,
   ban: BanRow,
 ): Promise<boolean> {
   try {
-    return (await repo.bansHolding('meetup', ban.memberId, ban.id)).length > 0;
+    const holders = await withDeadline(BAN_OTHERS_LOOKUP_MS, () =>
+      repo.bansHolding('meetup', ban.memberId, ban.id),
+    );
+    return holders.length > 0;
   } catch (error: unknown) {
     logger.warn(`Ban account look-up failed: ${errorClass(error)}`);
     return false;

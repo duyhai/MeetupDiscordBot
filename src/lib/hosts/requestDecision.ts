@@ -104,6 +104,8 @@ export interface StaffRequestStore {
     readLimit?: ReadLimit,
   ) => Promise<EventRequest[]>;
   listDecided: (limit?: number) => Promise<EventRequest[]>;
+  /** Every Meetup member this Discord account sent a request as. */
+  meetupIdsOf: (discordUserId: string) => Promise<string[]>;
   /**
    * How many requests are in each status, for the queue's filter chips.
    * Optional: a store without it shows the chips without counts.

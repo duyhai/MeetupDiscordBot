@@ -1133,6 +1133,13 @@ export function fakeEventRequests(rows: EventRequest[] = [eventRequestRow()]) {
     /** Tests set this to show checklists; absent by default, as a store without them. */
     reviewChecklists: undefined as
       ((ids: string[]) => Promise<Map<string, ChecklistKey[]>>) | undefined,
+    meetupIdsOf: vi.fn(async (discordUserId: string) => [
+      ...new Set(
+        rows
+          .filter((r) => r.discordUserId === discordUserId)
+          .map((r) => r.meetupMemberId),
+      ),
+    ]),
     listByStatus: vi.fn(
       async (statuses: string[], _limit?: number, order?: string) => {
         const found = rows.filter((r) => statuses.includes(r.status));

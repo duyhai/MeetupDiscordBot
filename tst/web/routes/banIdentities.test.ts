@@ -307,6 +307,7 @@ describe('POST add', () => {
     ['identity-looks-like-discord', 'That looks like a Discord id'],
     ['identity-bad-discord-id', 'That is not a Discord id'],
     ['identity-bad-name', 'Type the other name'],
+    ['identity-name-is-account', 'That is an id or a profile link, not a name'],
     ['identity-name-too-long', 'That name is too long'],
     ['identity-duplicate', 'already on this ban'],
     ['identity-too-many', 'already has 20 other accounts and names'],

@@ -11,6 +11,7 @@ import type {
   CheckinNoteKind,
   CheckinNoteRecord,
 } from '../../../src/lib/checkin/types.js';
+import { featureService } from '../../../src/lib/features/service.js';
 import { EventNotFoundError } from '../../../src/lib/fees/rsvpRead.js';
 import type { LogEntry } from '../../../src/lib/helpers/discordLogger.js';
 import type {
@@ -151,6 +152,9 @@ function fakeStore(seed: { marks?: CheckinMark[]; finished?: boolean } = {}) {
         }
         const stands = marks.get(input.memberId) ?? null;
         const old = stands?.answer ?? null;
+        if (old !== null && old === input.answer && !stands?.automatic) {
+          return stands;
+        }
         if (
           input.seen !== undefined &&
           old !== input.seen &&
@@ -287,6 +291,8 @@ async function setup(
   options: {
     who?: Who;
     enabled?: boolean;
+    /** The flag's own answer, in place of `enabled`. */
+    decide?: CheckinRouteDeps['features']['decide'];
     /** The flag cannot be read. */
     flagDown?: boolean;
     event?: CheckinEvent | Error;
@@ -351,7 +357,7 @@ async function setup(
     return options.isLeadership ?? false;
   });
   const deps: CheckinRouteDeps = {
-    features: { decide: enabled },
+    features: { decide: options.decide ?? enabled },
     event,
     store: async () => fake.store,
     photos: async () => ({ facts, thumb }),
@@ -2562,6 +2568,41 @@ describe('someone hosting for the first time', () => {
     }
     const [home, theirs] = await Promise.all([first.get('/'), member.get('/')]);
     expect(home.status).toBe(theirs.status);
+  });
+});
+
+describe('access rules that nothing else would miss', () => {
+  it('at the Leadership stage a leader opens check-in and a plain member does not', async () => {
+    const service = featureService(async () => ({
+      get: async (key) => ({
+        key,
+        stage: 'leadership',
+        percent: 0,
+        version: 1,
+        changedBy: null,
+        changedAt: null,
+      }),
+      isTester: async () => false,
+    }));
+    const decide: typeof service.decide = (key, who) =>
+      service.decide(key, who);
+    const leader = await setup({ who: LEADER, decide, isLeadership: true });
+    expect((await leader.get(PAGE)).status).toBe(200);
+    const host = await setup({ who: hostAs(HOST_ID), decide });
+    expect((await host.get(PAGE)).status).toBe(404);
+  });
+
+  it('a first-time host over the page limit is told to wait (429), not refused (403)', async () => {
+    const app = await setup({
+      who: { ...MEMBER, meetupMemberId: HOST_ID },
+    });
+    const statuses: number[] = [];
+    for (let n = 0; n < 61; n += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      statuses.push((await app.get(PAGE)).status);
+    }
+    expect(statuses.slice(0, 60).every((s) => s === 200)).toBe(true);
+    expect(statuses[60]).toBe(429);
   });
 });
 

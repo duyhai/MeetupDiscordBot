@@ -25,6 +25,7 @@ import {
 } from './checkinFakes.js';
 
 const KEY = 'host-checkin-900-who-1';
+const NOTE = 'host-checkin-900-note-who-1';
 const BAO = idOf('Bao');
 const DAO = idOf('Dao');
 const ANA = idOf('Ana');
@@ -193,6 +194,8 @@ function open(
     query?: string;
     /** Other things kept on this phone. */
     others?: Record<string, string>;
+    /** What this tab kept from the page before. */
+    tab?: Record<string, string>;
   } = {},
 ) {
   const url = `https://site.test/host/events/900/checkin${options.query ?? ''}`;
@@ -204,6 +207,9 @@ function open(
   win.fetch = srv.fetch;
   Object.entries(options.others ?? {}).forEach(([name, value]) =>
     win.localStorage.setItem(name, value),
+  );
+  Object.entries(options.tab ?? {}).forEach(([name, value]) =>
+    win.sessionStorage.setItem(name, value),
   );
   if (options.stored !== undefined) {
     win.localStorage.setItem(KEY, options.stored);
@@ -278,6 +284,22 @@ function open(
     stored,
     words,
     fireTimers: () => fire(false),
+    /** The phone's clock moves on. */
+    pass: (ms: number) =>
+      win.eval(
+        `(function(){var n=Date.now;Date.now=function(){return n()+${ms}}})()`,
+      ),
+    /** What the next page in this tab finds. */
+    kept: () => {
+      const tab: Record<string, string> = {};
+      for (const name of ['host-checkin-900-changed', NOTE]) {
+        const value = win.sessionStorage.getItem(name);
+        if (value !== null) {
+          tab[name] = value;
+        }
+      }
+      return { stored: win.localStorage.getItem(KEY) ?? undefined, tab };
+    },
     /** Ten seconds pass for every request still under way. */
     fireLimits: () => fire(true),
     gets: () => srv.calls.filter((c) => c.method === 'GET'),
@@ -345,6 +367,7 @@ describe('CHECKIN_SCRIPT with a signal', () => {
     expect(undo?.getAttribute('aria-label')).toBe(
       'Undo the mark for Sample Ana',
     );
+    p.pass(3_000);
     undo?.click();
     await p.settle();
     expect(plain(p.posts()[1].body)).toBe(`memberId=${ANA}&answer=`);
@@ -1011,10 +1034,6 @@ describe('CHECKIN_SCRIPT and answers the host has not seen', () => {
     // Not confirmed as if this host had pressed it, with an Undo.
     expect(p.q('[data-ci-confirm]')).toBeNull();
     expect(p.words(p.notice())).toContain('One mark was not saved.');
-    // The next mark clears the line.
-    p.press(DAO, 'here');
-    await p.settle();
-    expect(p.words(p.row(BAO))).not.toContain('was not saved');
   });
 
   it('Undo says which answer it takes away', async () => {
@@ -1023,6 +1042,7 @@ describe('CHECKIN_SCRIPT and answers the host has not seen', () => {
     p.press(BAO, 'here');
     await p.settle();
     srv.marks.set(BAO, cohosts('Bao', 'no-show'));
+    p.pass(3_000);
     p.q('[data-ci-confirm] button')?.click();
     await p.settle();
     const undo = new URLSearchParams(p.posts()[1].body);
@@ -1259,6 +1279,10 @@ describe('CHECKIN_SCRIPT and two sign-ins on one phone', () => {
     await p.settle();
     p.fireTimers();
     await p.settle();
+    // Nor does a tap on the old page, once the other's list has been read.
+    p.press(DAO, 'here');
+    await p.settle();
+    expect(p.posts().length).toBeGreaterThan(1);
     expect(
       p.posts().filter((c) => c.headers['X-CSRF-Token'] !== 'tok-1'),
     ).toEqual([]);
@@ -1289,5 +1313,347 @@ describe('CHECKIN_SCRIPT on a finished page', () => {
     expect(p.notice()?.querySelector('a')?.getAttribute('href')).toBe(
       '/host/events/900/checkin',
     );
+  });
+});
+
+describe('CHECKIN_SCRIPT says every refusal', () => {
+  const REFUSED = 'Your answer was not saved.';
+  const FRESH = `${REFUSED} This is what is saved now.`;
+
+  /** Bao is a co-host's no-show, unseen; the refusal is in, the list is not. */
+  async function refusedBao(status?: number) {
+    const srv = server();
+    srv.state.hold = ['GET'];
+    const p = open(srv);
+    if (status === undefined) {
+      srv.marks.set(BAO, markOf('Bao', 'no-show', COHOST_ID));
+    } else {
+      srv.state.refuses[BAO] = status;
+    }
+    p.press(BAO, 'here');
+    await p.settle();
+    return { srv, p };
+  }
+
+  it('at once, before the list has arrived (400, 404, 409)', async () => {
+    for (const status of [undefined, 400, 404]) {
+      // eslint-disable-next-line no-await-in-loop
+      const { p } = await refusedBao(status);
+      expect(p.gets()).toHaveLength(1);
+      expect(p.words(p.row(BAO))).toContain(REFUSED);
+      expect(p.words(p.row(BAO))).not.toContain('This is what is saved now');
+      expect(p.words(p.row(BAO))).not.toContain('Not saved yet');
+      // The button is not pressed any more: the answer is not kept.
+      expect(
+        p
+          .row(BAO)
+          ?.querySelector('button[value=here]')
+          ?.getAttribute('aria-pressed'),
+      ).toBe('false');
+      expect(p.notice()?.hidden).toBe(false);
+      expect(p.words(p.notice())).toContain(
+        'One mark was not saved. The list below is being updated.',
+      );
+      expect(p.words(p.q('[data-ci-unsaved]'))).toBe('Updating the list');
+    }
+  });
+
+  it('and still, when the host taps somebody else before the list arrives', async () => {
+    const { srv, p } = await refusedBao();
+    p.pass(350);
+    p.press(DAO, 'here');
+    await p.settle();
+    srv.state.hold = [];
+    srv.release();
+    srv.release();
+    await p.settle();
+    expect(srv.marks.get(DAO)?.answer).toBe('here');
+    expect(p.row(BAO)?.querySelector('.badge')?.textContent).toBe('No-show');
+    expect(p.words(p.row(BAO))).toContain(FRESH);
+    expect(p.words(p.notice())).toContain('One mark was not saved.');
+    // And through quick taps after it; later a tap takes it away.
+    p.pass(2_000);
+    p.press(ANA, 'matched');
+    await p.settle();
+    expect(p.words(p.row(BAO))).toContain(FRESH);
+    p.pass(11_000);
+    p.press(idOf('Hana'), 'here');
+    await p.settle();
+    expect(p.words(p.row(BAO))).not.toContain(REFUSED);
+    expect(p.notice()?.hidden).toBe(true);
+  });
+
+  it('until that person is marked again', async () => {
+    const { srv, p } = await refusedBao(400);
+    srv.state.refuses = {};
+    srv.state.hold = [];
+    p.press(BAO, 'here');
+    await p.settle();
+    expect(srv.marks.get(BAO)?.answer).toBe('here');
+    expect(p.words(p.row(BAO))).not.toContain(REFUSED);
+    expect(p.notice()?.hidden).toBe(true);
+  });
+
+  it('beside marks that wait for a signal too', async () => {
+    const { srv, p } = await refusedBao();
+    srv.state.mode = 'offline';
+    p.press(DAO, 'here');
+    await p.settle();
+    expect(p.words(p.notice())).toContain(
+      '1 mark is not saved yet. An earlier mark was not saved. There is no signal.',
+    );
+  });
+
+  it('on the next page too, without a name on the phone', async () => {
+    const { srv, p } = await refusedBao();
+    const kept = p.kept();
+    expect(kept.stored).toContain(BAO);
+    expect(kept.stored).not.toContain('Sample');
+    srv.state.hold = [];
+    const next = open(srv, kept);
+    await next.settle();
+    expect(next.words(next.row(BAO))).toContain(FRESH);
+    expect(next.words(next.notice())).toContain('One mark was not saved.');
+  });
+
+  it('by name for someone who has left the list', async () => {
+    const event = sampleEvent();
+    const srv = server([], { event });
+    srv.state.refuses[BAO] = 400;
+    const p = open(srv);
+    event.going = event.going.filter((g) => g.meetupMemberId !== BAO);
+    p.press(BAO, 'here');
+    await p.settle();
+    expect(p.row(BAO)).toBeNull();
+    expect(p.words(p.notice())).toContain(
+      'One mark was not saved. Sample Bao is no longer on the list.',
+    );
+    // Another page does not know the name, and still says it.
+    const next = open(srv, p.kept());
+    await next.settle();
+    expect(next.words(next.notice())).toContain(
+      'Someone you marked is no longer on the list.',
+    );
+  });
+
+  it('a first-time host who is not let in any more is not told they are signed out', async () => {
+    const srv = server();
+    const p = open(srv);
+    srv.state.mode = 403;
+    srv.state.list = 403;
+    p.press(BAO, 'here');
+    await p.settle();
+    expect(p.words(p.notice())).not.toMatch(/sign/i);
+    expect(p.words(p.notice())).toContain(
+      'The list could not be refreshed. One mark was not saved.',
+    );
+    // Signed out after all, found out at the next try.
+    srv.state.list = 'redirected';
+    p.fireTimers();
+    await p.settle();
+    expect(p.words(p.notice())).toContain('Sign in again.');
+  });
+
+  it('a 403 with no telling which keeps the mark', async () => {
+    const srv = server();
+    const p = open(srv);
+    srv.state.mode = 403;
+    srv.state.list = 'offline';
+    p.press(BAO, 'here');
+    await p.settle();
+    expect(p.stored()).toHaveLength(1);
+    expect(p.words(p.notice())).not.toMatch(/sign in/i);
+  });
+});
+
+describe('CHECKIN_SCRIPT and a second quick tap', () => {
+  it('on No-show does not take the mark away through the Undo that took its place', async () => {
+    const srv = server();
+    const p = open(srv);
+    const undo = () => p.q('[data-ci-confirm] button');
+    p.press(BAO, 'no-show');
+    await p.settle();
+    undo()?.click();
+    await p.settle();
+    p.pass(1_500);
+    undo()?.click();
+    await p.settle();
+    expect(srv.marks.get(BAO)?.answer).toBe('no-show');
+    expect(p.posts()).toHaveLength(1);
+    expect(undo()).not.toBeNull();
+    // Meant: it works.
+    p.pass(600);
+    undo()?.click();
+    await p.settle();
+    expect(srv.marks.has(BAO)).toBe(false);
+  });
+
+  it('nor when the list took long, so Undo has only just appeared', async () => {
+    const srv = server();
+    srv.state.hold = ['GET'];
+    const p = open(srv);
+    p.press(BAO, 'no-show');
+    await p.settle();
+    p.pass(5_000);
+    srv.release();
+    await p.settle();
+    p.pass(900);
+    p.q('[data-ci-confirm] button')?.click();
+    await p.settle();
+    expect(srv.marks.get(BAO)?.answer).toBe('no-show');
+    p.pass(200);
+    p.q('[data-ci-confirm] button')?.click();
+    await p.settle();
+    expect(srv.marks.has(BAO)).toBe(false);
+  });
+});
+
+describe('CHECKIN_SCRIPT and a page that may be old when it opens', () => {
+  const CHANGED = 'host-checkin-900-changed';
+
+  it('asks for the list once when a mark reached the site after the page was asked for', async () => {
+    const srv = server();
+    const p = open(srv, {
+      tab: { [CHANGED]: String(Date.now() + 60_000) },
+    });
+    expect(p.words(p.q('[data-ci-unsaved]'))).toBe('Updating the list');
+    expect(p.q('[data-ci-saved]')?.hidden).toBe(true);
+    await p.settle();
+    expect(p.gets()).toHaveLength(1);
+    expect(p.q('[data-ci-saved]')?.hidden).toBe(false);
+    // Not for a mark from before.
+    const calm = open(srv, { tab: { [CHANGED]: '1000' } });
+    await calm.settle();
+    expect(p.gets()).toHaveLength(1);
+  });
+
+  it('a mark that is saved, or refused, leaves that time for the next page', async () => {
+    for (const status of [undefined, 409]) {
+      const srv = server();
+      if (status) {
+        srv.state.refuses[BAO] = status;
+      }
+      const p = open(srv);
+      p.press(BAO, 'here');
+      // eslint-disable-next-line no-await-in-loop
+      await p.settle();
+      expect(Number(p.kept().tab[CHANGED])).toBeGreaterThanOrEqual(
+        p.win.performance.timeOrigin,
+      );
+    }
+  });
+
+  it('Back to a kept page says "Updating the list", not "Saved", until it is', async () => {
+    const srv = server();
+    srv.state.hold = ['GET'];
+    const p = open(srv);
+    p.say('pageshow', { persisted: true });
+    expect(p.q('[data-ci-saved]')?.hidden).toBe(true);
+    expect(p.words(p.q('[data-ci-unsaved]'))).toBe('Updating the list');
+    await p.settle();
+    srv.release();
+    await p.settle();
+    expect(p.q('[data-ci-saved]')?.hidden).toBe(false);
+  });
+});
+
+describe('CHECKIN_SCRIPT and whose answer waits', () => {
+  it('the row says so after a refresh and a reload, though its buttons are gone', async () => {
+    const srv = server([markOf('Bao', 'no-show')]);
+    srv.state.mode = 503;
+    const p = open(srv, { query: `?change=${BAO}` });
+    p.press(BAO, 'here');
+    await p.settle();
+    p.say('focus');
+    await p.settle();
+    expect(p.row(BAO)?.querySelector('button[name=answer]')).toBeNull();
+    expect(p.words(p.row(BAO))).toContain('Not saved yet: Here');
+    const next = open(srv, p.kept());
+    await next.settle();
+    expect(next.words(next.row(BAO))).toContain('Not saved yet: Here');
+  });
+});
+
+describe('CHECKIN_SCRIPT keeps the words of a note', () => {
+  const type = (p: ReturnType<typeof open>, text: string) => {
+    const field = p.q('input[name=text]');
+    if (!field) {
+      throw new Error('no note field');
+    }
+    field.value = text;
+    field.dispatchEvent(new p.win.Event('input', { bubbles: true }));
+  };
+  const note = { kind: 'not-on-list' as const, memberId: null };
+
+  it("through a co-host's Finish, and the event's last note: shown, with why", async () => {
+    for (const [over, why] of [
+      [
+        { finished: true, now: new Date(END.getTime() + HOUR) },
+        'Check-in is finished.',
+      ],
+      [
+        { notes: [note, note, note, note, note] },
+        'Leadership already has your notes.',
+      ],
+    ] as const) {
+      const view: Parameters<typeof sampleView>[0] = {};
+      const srv = server(ALL_MARKS, view);
+      const p = open(srv, { query: '?noted=1' });
+      type(p, 'Sample <b>words</b>');
+      Object.assign(view, over);
+      p.say('focus');
+      // eslint-disable-next-line no-await-in-loop
+      await p.settle();
+      expect(p.q('input[name=text]')).toBeNull();
+      expect(p.words(p.q('[data-ci-words]'))).toBe(
+        `${why} These words were not sent: Sample <b>words</b>`,
+      );
+      // Once, however often the page is drawn.
+      p.pass(2_000);
+      p.say('focus');
+      // eslint-disable-next-line no-await-in-loop
+      await p.settle();
+      expect([...p.doc.querySelectorAll('[data-ci-words]')]).toHaveLength(1);
+    }
+  });
+
+  it('through Change: put back in the field of the next page', async () => {
+    const srv = server([markOf('Bao', 'here')]);
+    const p = open(srv, { query: '?noted=1' });
+    type(p, 'Sample words');
+    const href = p.q(`[data-ci-change="${BAO}"]`)?.getAttribute('href') ?? '';
+    const next = open(srv, {
+      ...p.kept(),
+      query: /[?][^#]*/.exec(href)?.[0] ?? '',
+    });
+    expect(next.q('input[name=text]')?.value).toBe('Sample words');
+    expect(next.q('[data-ci-words]')).toBeNull();
+  });
+
+  it('until they are sent, emptied, or the host signs out', async () => {
+    const srv = server();
+    const end = [
+      (p: ReturnType<typeof open>) => type(p, ' '),
+      (p: ReturnType<typeof open>) =>
+        p
+          .q('input[name=text]')
+          ?.closest('form')
+          ?.dispatchEvent(
+            new p.win.Event('submit', { bubbles: true, cancelable: true }),
+          ),
+      (p: ReturnType<typeof open>) => {
+        const form = p.doc.createElement('form');
+        form.setAttribute('action', '/host/logout');
+        p.doc.body.appendChild(form);
+        form.dispatchEvent(new p.win.Event('submit', { bubbles: true }));
+      },
+    ];
+    for (const act of end) {
+      const p = open(srv, { query: '?noted=1' });
+      type(p, 'Sample words');
+      expect(p.kept().tab[NOTE]).toBe('Sample words');
+      act(p);
+      expect(p.kept().tab[NOTE]).toBeUndefined();
+    }
   });
 });

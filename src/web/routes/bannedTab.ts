@@ -152,6 +152,8 @@ export const BAN_RESULT_MESSAGES = {
     'That is not a Discord id, a number of 17 to 20 digits. In Discord, right-click the person and pick Copy User ID. Nothing was added.',
   'identity-bad-name':
     'Type the other name as people see it. Nothing was added.',
+  'identity-name-is-account':
+    'That is an id or a profile link, not a name. Pick Meetup id or Discord id under What it is, then add it again. Nothing was added.',
   'identity-name-too-long':
     'That name is too long (up to 500 characters). Nothing was added.',
   'identity-duplicate': 'That is already on this ban. Nothing was added.',
