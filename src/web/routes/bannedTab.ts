@@ -146,7 +146,7 @@ export const BAN_RESULT_MESSAGES = {
   'identity-bad-meetup-id':
     'That is not a Meetup member id. Use the member number (digits only) or the link to their Meetup profile. Nothing was added.',
   'identity-bad-discord-id':
-    'That is not a Meetup member id. Use the number (digits only) or the link to their Meetup profile. Nothing was added.',
+    'That is not a Discord id, a number of 17 to 20 digits. In Discord, right-click the person and pick Copy User ID. Nothing was added.',
   'identity-bad-name':
     'Type the other name as people see it. Nothing was added.',
   'identity-name-too-long':
