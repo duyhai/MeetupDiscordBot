@@ -629,6 +629,12 @@ export function registerFeatureRoutes(
     );
   }) as RequestHandler);
 
+  // Safari reloads a page that answered a POST by sending the form again, to
+  // the address the page gave it: this one. It reads the page, saves nothing.
+  router.post(DASHBOARD_PATHS.features, (_req, res) => {
+    res.redirect(303, PAGE_PATH);
+  });
+
   // Before /features/:key, which would take 'testers' for a feature.
   router.post(DASHBOARD_PATHS.featureTesters, (async (req, res) => {
     if (await refusedPost(res)) {

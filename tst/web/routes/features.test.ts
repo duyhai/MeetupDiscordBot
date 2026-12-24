@@ -856,6 +856,20 @@ describe('a refused form opens again with what was typed', () => {
     expect(again).not.toMatch(/data-modal open|feature-refused|250/);
   });
 
+  it('Safari reloads a refusal by sending the form to the page: it reads the page and saves nothing', async () => {
+    for (const leader of [true, false]) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const { post, store } = await setup({ flag, leader });
+      for (const body of [BAD, { ...BAD, percent: '25' }]) {
+        // eslint-disable-next-line no-await-in-loop -- in order
+        const res = await post(body, PAGE);
+        expect(res.status).toBe(303);
+        expect(res.headers.location).toBe(PAGE);
+      }
+      expect(store.set).not.toHaveBeenCalled();
+    }
+  });
+
   it('an address never fills or opens a form, whatever it holds', async () => {
     const leader = await setup({ flag });
     const plain = popup((await leader.get()).text);
