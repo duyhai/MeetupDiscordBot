@@ -47,6 +47,15 @@ export const FEATURES = {
       'Hosts check people in at an event, confirm first-timers match their photo and mark no-shows on the site.',
     built: true,
   },
+  'no-shows-both-sources': {
+    name: 'No-shows from both places',
+    description:
+      'The staff no-show numbers count marks from Meetup and from host check-in. ' +
+      'Only the last stage counts, for everyone at once, and only while host check-in is not Off.',
+    // Leadership has no page to decide contradictions on yet; the pull
+    // request that adds it sets this to true.
+    built: false,
+  },
   'ban-watch': {
     name: 'Ban watch',
     description:

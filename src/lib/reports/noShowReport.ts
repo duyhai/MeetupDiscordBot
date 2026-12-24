@@ -2,6 +2,7 @@ import dayjs from 'dayjs';
 
 import { GqlMeetupClient } from '../client/meetup/gqlClient.js';
 import { mapWithConcurrency } from '../client/meetup/paginationHelper.js';
+import type { EventSummary } from '../client/meetup/types.js';
 import { countHostedEvents } from '../helpers/countHostedEvents.js';
 import {
   NoShowCases,
@@ -12,6 +13,8 @@ import {
   suspensionHistory,
   tallyNoShows,
 } from '../helpers/noShowReport.js';
+import type { NoShowSiteFacts } from '../noShows/facts.js';
+import { noShowKey } from '../noShows/merge.js';
 import { PostgresSuspensionRepository } from '../repositories/postgresSuspensionRepository.js';
 import {
   MonthData,
@@ -20,6 +23,14 @@ import {
   windowKey,
 } from './meetupMonth.js';
 import {
+  MergedMonth,
+  NoShowSourcesMeetup,
+  OlderNoShows,
+  mergeMonthNoShows,
+  mergeOlderNoShows,
+} from './noShowSources.js';
+import {
+  CountedEventRef,
   NoShowCasePayload,
   NoShowPayload,
   PAYLOAD_VERSION,
@@ -38,7 +49,8 @@ export type SuspensionHistorySource = Pick<
 export type NoShowMeetup = Pick<
   GqlMeetupClient,
   'getMemberRsvpEvents' | 'getGroupEvents'
->;
+> &
+  NoShowSourcesMeetup;
 
 export interface NoShowBuildOptions {
   asOf: Date;
@@ -56,6 +68,13 @@ export interface NoShowBuildOptions {
    * the flag. When false, every case has hostedPastEvent: false.
    */
   includeHostFlag?: boolean;
+  /**
+   * Our own marks and leadership's decisions (openNoShowSiteFacts), merged
+   * into the month and into each person's 12 months. Left out, the report is
+   * Meetup's alone and has none of the fields that say otherwise; `data` was
+   * then read without the excused people.
+   */
+  siteFacts?: NoShowSiteFacts;
 }
 
 /**
@@ -75,15 +94,28 @@ export async function buildNoShowReport(
   const beforeAsOf = (event: { dateTime: string }) =>
     Date.parse(event.dateTime) < asOfMs;
 
+  const month: MergedMonth | undefined = options.siteFacts
+    ? await mergeMonthNoShows(
+        meetupClient,
+        data,
+        options.siteFacts,
+        options.asOf,
+      )
+    : undefined;
   const monthTally = tallyNoShows(
-    data.events.filter(beforeAsOf).map((event) => ({
-      event,
-      rsvps: (data.rsvps.get(event.id) ?? []).filter(
-        (rsvp) => rsvp.status === 'NO_SHOW',
-      ),
-    })),
+    month
+      ? month.counted.map(({ event, member }) => ({
+          event,
+          rsvps: [{ member }],
+        }))
+      : data.events.filter(beforeAsOf).map((event) => ({
+          event,
+          rsvps: (data.rsvps.get(event.id) ?? []).filter(
+            (rsvp) => rsvp.status === 'NO_SHOW',
+          ),
+        })),
   );
-  const attendance = attendanceEvidence(data, options.asOf);
+  const attendance = attendanceEvidence(data, options.asOf, month?.recorded);
   const noShows = [...monthTally.values()].reduce(
     (sum, entry) => sum + entry.events.length,
     0,
@@ -92,6 +124,7 @@ export async function buildNoShowReport(
   let result: NoShowCases = { cases: [], cleared: [], departed: [] };
   let historyByMember = new Map<string, SuspensionHistory>();
   let hosted = new Set<string>();
+  let older: OlderNoShows | undefined;
   if (monthTally.size > 0) {
     const groupId = await options.resolveGroupId();
     const memberIds = [...monthTally.keys()];
@@ -106,9 +139,19 @@ export async function buildNoShowReport(
     ]);
     // undefined (left the group) stays undefined; otherwise only no-shows
     // before asOf.
-    const noShowsByMember = new Map(
+    let noShowsByMember = new Map(
       memberIds.map((id, i) => [id, histories[i]?.filter(beforeAsOf)]),
     );
+    if (options.siteFacts) {
+      older = await mergeOlderNoShows(
+        meetupClient,
+        data,
+        options.siteFacts,
+        options.asOf,
+        noShowsByMember,
+      );
+      noShowsByMember = older.byMember;
+    }
     historyByMember = new Map(
       memberIds.map((id) => [
         id,
@@ -136,12 +179,26 @@ export async function buildNoShowReport(
     hosted = new Set(caseIds.filter((_, i) => hostedCounts[i] > 0));
   }
 
+  // Without our own marks there are no sources, and an event is as before.
+  const sources = new Map(
+    [...(month?.counted ?? []), ...(older?.counted ?? [])].map((c) => [
+      noShowKey({ eventId: c.event.id, memberId: c.member.id }),
+      c.source,
+    ]),
+  );
+  const countedRef =
+    (memberId: string) =>
+    (event: EventSummary): CountedEventRef => {
+      const source = sources.get(noShowKey({ eventId: event.id, memberId }));
+      return { ...toEventRef(event), ...(source && { source }) };
+    };
+
   const cases = result.cases.map((c): NoShowCasePayload => {
     const prior = historyByMember.get(c.member.id)?.priorCount ?? 0;
     return {
       member: toMemberRef(c.member),
       classification: c.classification,
-      counted: c.counted.map(toEventRef),
+      counted: c.counted.map(countedRef(c.member.id)),
       since: { day: c.since.day, reason: c.since.reason },
       priorSuspensions: prior,
       recommendedDays: recommendedSuspensionDays(prior),
@@ -169,9 +226,31 @@ export async function buildNoShowReport(
     cleared: result.cleared.map(({ member, lastSuspendedDay, events }) => ({
       member: toMemberRef(member),
       ...(lastSuspendedDay !== undefined && { lastSuspendedDay }),
-      events: (events ?? []).map(toEventRef),
+      events: (events ?? []).map(countedRef(member.id)),
     })),
     departed: result.departed.map(toMemberRef),
+    ...(month && {
+      // An older difference is shown where it matters: with the case it
+      // could change.
+      differences: [
+        ...month.differences,
+        ...(older?.differences ?? []).filter((d) =>
+          cases.some((c) => c.member.id === d.member.id),
+        ),
+      ].map((d) => ({
+        event: toEventRef(d.event),
+        member: toMemberRef(d.member),
+        meetupSays: d.meetupSays,
+        siteSays: d.siteSays,
+        ...(d.decision && { decision: d.decision }),
+      })),
+      forgiven: month.forgiven.map((f) => ({
+        event: toEventRef(f.event),
+        member: toMemberRef(f.member),
+        by: f.by,
+      })),
+      siteRead: month.read,
+    }),
   };
 }
 

@@ -350,3 +350,59 @@ describe('buildSchedule', () => {
     ]);
   });
 });
+
+describe('what our own side changed', () => {
+  const AUG: Period = { year: 2026, month: 8 };
+  const planned = (
+    now: string,
+    builtAt: string,
+    changed?: { decided?: Period[]; previousMarks?: boolean },
+  ) =>
+    planDueWork({
+      now: new Date(now),
+      builtAt: built([...both(SEPT, builtAt), ...both(OCT, builtAt)]),
+      changed: changed && { decided: [], previousMarks: false, ...changed },
+    }).map((item) => `${item.period.month} ${item.reason}`);
+
+  it('last month is rebuilt once a day, from 16:00, when its marks changed', () => {
+    const marks = { previousMarks: true };
+    const yesterday = '2026-10-11T16:10:00Z';
+    expect(planned('2026-10-12T16:00:00Z', yesterday)).toEqual(['10 current']);
+    expect(planned('2026-10-12T15:59:00Z', yesterday, marks)).toEqual([]);
+    expect(planned('2026-10-12T16:00:00Z', yesterday, marks)).toEqual([
+      '9 previous-marks',
+      '10 current',
+    ]);
+    // Built today already: tomorrow again.
+    expect(
+      planned('2026-10-12T20:00:00Z', '2026-10-12T16:05:00Z', marks),
+    ).toEqual([]);
+    // Days 2 to 7 build it anyway, once.
+    expect(
+      planned('2026-10-05T16:00:00Z', '2026-10-04T16:05:00Z', marks),
+    ).toEqual(['9 previous-daily', '10 current']);
+  });
+
+  it('a decided month is due at any hour but the quiet one, and once', () => {
+    const decided = { decided: [OCT, SEPT, AUG] };
+    const builtToday = '2026-10-12T16:05:00Z';
+    expect(planned('2026-10-13T03:00:00Z', builtToday, decided)).toEqual([
+      '10 decision',
+      '9 decision',
+      '8 decision',
+    ]);
+    expect(planned('2026-10-13T16:00:00Z', builtToday, decided)).toEqual([
+      '10 current',
+      '9 decision',
+      '8 decision',
+    ]);
+    for (const quiet of ['17:45', '18:00', '18:59']) {
+      expect(planned(`2026-10-13T${quiet}:00Z`, builtToday, decided)).toEqual(
+        [],
+      );
+    }
+    expect(planned('2026-10-13T19:00:00Z', builtToday, decided)).toContain(
+      '8 decision',
+    );
+  });
+});

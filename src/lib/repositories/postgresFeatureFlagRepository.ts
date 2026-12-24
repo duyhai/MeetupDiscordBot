@@ -254,6 +254,16 @@ export class PostgresFeatureFlagRepository {
     }));
   }
 
+  /** When the feature was first turned on for everyone; null when it never was. */
+  async firstOnAt(key: FeatureKey): Promise<Date | null> {
+    const { rows } = await this.pool.query<{ at: Date | null }>(
+      `SELECT min(at) AS at FROM feature_flag_events
+        WHERE key = $1 AND stage = 'on'`,
+      [key],
+    );
+    return rows[0]?.at ?? null;
+  }
+
   /** The beta list, most recently added first. */
   async testers(): Promise<BetaTester[]> {
     const { rows } = await this.pool.query<{

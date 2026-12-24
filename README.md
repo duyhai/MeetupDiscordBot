@@ -491,6 +491,24 @@ records the rest of the file.
     the two steps has a 10 s limit and cannot stop the sweep or the digest.
   - *Logs.* The watch logs ban record ids and counts only: no member id, no name, and
     no Meetup request or error body.
+- **No-shows from both places (flag `no-shows-both-sources`, ships Off and
+  cannot be turned on yet).** The staff no-show numbers (reports, the
+  12-month history, both no-show slash commands) can count marks from Meetup
+  and from host check-in together.
+  - *Off* is Meetup alone: none of our tables is read. Only the last stage
+    (on for everyone) turns it on, because a report is the same for everyone
+    who reads it. It does nothing while `check-in` is Off, and it only counts
+    our marks for events that start after it was first turned on.
+  - *Not built.* The page where leadership decides contradictions comes later;
+    until then the Features page refuses to turn this on.
+  - *The rule* is one pure function, `src/lib/noShows/merge.ts`. A person
+    counts once per event. When the two places contradict each other it counts
+    nowhere until leadership decides, and a decision stops applying when
+    either mark changes.
+  - *The reads* go through one file, `src/lib/noShows/facts.ts`. A read that
+    fails also fails the build, so no smaller number is ever saved.
+  - *Tables.* `no_show_decisions` and `no_show_decision_log` (append-only) are
+    created on first use.
 - **Reused picture check (flag `reused-picture`, ships Off).** Asks
   leadership to compare when a group member's Meetup profile picture looks
   like the photo on an active ban record, also when it was resized or

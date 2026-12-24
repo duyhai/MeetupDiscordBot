@@ -2490,3 +2490,90 @@ describe('workspace sync hooks', () => {
     );
   });
 });
+
+describe('rebuilds after a change on our own side', () => {
+  const setup = (
+    iso: string,
+    changed: () => Promise<
+      { decided: Period[]; previousMarks: boolean } | undefined
+    >,
+  ) => {
+    const h = makeDeps({ clock: new Clock(iso) });
+    const looked = vi.fn(changed);
+    h.deps.changedReports = looked;
+    h.snapshots.seedBoth(SEPT, '2026-10-11T16:10:00Z');
+    h.snapshots.seedBoth(OCT, '2026-10-11T16:10:00Z');
+    return { ...h, looked };
+  };
+  const decided = (...periods: Period[]) => ({
+    decided: periods,
+    previousMarks: false,
+  });
+
+  it('before 16:00 a decided month is rebuilt and synced, and nothing else happens', async () => {
+    const h = setup('2026-10-12T03:00:00Z', async () => decided(SEPT));
+    await runBuildTick(h.deps);
+    expect(fetchedPeriods(h)).toEqual(['2026-9']);
+    expect(h.syncWorkspace.mock.calls).toEqual([[SEPT]]);
+    expect(ready(h)).toEqual([]);
+    expect(h.cache.values.has(LEASE_KEY)).toBe(false);
+  });
+
+  it.each([
+    ['nothing changed', async () => decided()],
+    ['the switch is off', async () => undefined],
+    ['only marks changed', async () => ({ decided: [], previousMarks: true })],
+    ['it cannot be read', () => Promise.reject(new Error('down'))],
+  ])('before 16:00 it does nothing when %s', async (_why, changed) => {
+    const h = setup('2026-10-12T03:00:00Z', changed);
+    await runBuildTick(h.deps);
+    expect(h.cacheSpy).not.toHaveBeenCalled();
+    expect(h.fetchMonthReports).not.toHaveBeenCalled();
+    expect(h.alert).not.toHaveBeenCalled();
+  });
+
+  it('does not even look in the quiet hour', async () => {
+    const h = setup('2026-10-12T18:10:00Z', async () => decided(SEPT));
+    await runBuildTick(h.deps);
+    expect(h.looked).not.toHaveBeenCalled();
+    expect(h.fetchMonthReports).not.toHaveBeenCalled();
+  });
+
+  it('a look that fails does not hold up the daily builds', async () => {
+    const h = setup('2026-10-12T16:10:00Z', () =>
+      Promise.reject(new Error('down')),
+    );
+    await runBuildTick(h.deps);
+    expect(fetchedPeriods(h)).toEqual(['2026-10']);
+  });
+
+  it('grown marks rebuild last month with the daily builds', async () => {
+    const h = setup('2026-10-12T16:10:00Z', async () => ({
+      decided: [],
+      previousMarks: true,
+    }));
+    await runBuildTick(h.deps);
+    expect(fetchedPeriods(h)).toEqual(['2026-9', '2026-10']);
+  });
+
+  it('a decision made while the month was being built makes it run again', async () => {
+    let decisions = 1;
+    let inReport = 0;
+    const h = setup('2026-10-12T03:00:00Z', async () => {
+      return decisions > inReport ? decided(SEPT) : decided();
+    });
+    h.fetchMonthReports.mockImplementation(async (period) => {
+      inReport = decisions;
+      if (h.fetchMonthReports.mock.calls.length === 1) {
+        decisions += 1; // after our side was read, before the save
+      }
+      return monthReports(period);
+    });
+    await runBuildTick(h.deps);
+    h.clock.set('2026-10-12T03:15:00Z');
+    await runBuildTick(h.deps);
+    h.clock.set('2026-10-12T03:30:00Z');
+    await runBuildTick(h.deps);
+    expect(fetchedPeriods(h)).toEqual(['2026-9', '2026-9']);
+  });
+});
