@@ -19,6 +19,11 @@ import {
 import { PAGE_SIZE, parsePage } from '../paging.js';
 import { loadStaffNames } from '../staffNames.js';
 import {
+  BAN_REFERENCE_MAX,
+  BAN_REFERENCE_SHOW,
+  banReferenceBody,
+} from './banReference.js';
+import {
   banResultNotice,
   banStaffIds,
   bannedTabBody,
@@ -147,6 +152,68 @@ export async function renderBannedPage(
 }
 
 /**
+ * The Banned page's Reference view (1.5 Leadership Team; the caller has
+ * checked): every active ban, read 50 at a time, one read after another
+ * (the dashboard pool is small), up to BAN_REFERENCE_MAX and stopping at
+ * the first short page; under the page deadline (a failure is the 503
+ * page). Reads only what the Active list reads, takes nothing from the
+ * query string, and logs nothing.
+ */
+export async function renderBanReferencePage(
+  res: Response,
+  deps: Pick<DashboardPageDeps, 'bans'>,
+): Promise<void> {
+  const loaded = await load(res, 'Bans', async () => {
+    const bans = await deps.bans();
+    const page = (offset: number) =>
+      bans.listPage({ state: 'active', offset, limit: PAGE_SIZE });
+    const [banCounts, first] = await Promise.all([
+      bans.countByState(),
+      page(0),
+    ]);
+    const want = Math.min(Number(banCounts.active) || 0, BAN_REFERENCE_MAX);
+    const pages = [first];
+    for (
+      let offset = PAGE_SIZE;
+      offset < want &&
+      Array.isArray(pages[pages.length - 1]) &&
+      pages[pages.length - 1].length === PAGE_SIZE;
+      offset += PAGE_SIZE
+    ) {
+      // eslint-disable-next-line no-await-in-loop -- one read at a time, on purpose
+      pages.push(await page(offset));
+    }
+    return { banCounts, pages };
+  });
+  if (!loaded.ok) {
+    return;
+  }
+  const { banCounts, pages } = loaded.value;
+  if (
+    !pages.every(
+      (rows) =>
+        Array.isArray(rows) && rows.every((row) => isBanRow(row, 'active')),
+    )
+  ) {
+    unavailable(res, 'Bans');
+    return;
+  }
+  // A ban recorded between two reads shifts the rows: keep each ban once.
+  const byId = new Map(pages.flat().map((row) => [row.id, row]));
+  dashboardPage(res, {
+    title: 'Banned members',
+    script: 'banReference',
+    body: html`<div class="card">
+      <h1>Banned members</h1>
+      ${banReferenceBody({
+        rows: [...byId.values()].slice(0, BAN_REFERENCE_MAX),
+        counts: banCounts,
+      })}
+    </div>`,
+  });
+}
+
+/**
  * The ban routes. Routes go on `router` itself (protectedRouteList and the
  * access matrix only see those).
  */
@@ -169,16 +236,26 @@ export function registerBanRoutes(
   // GET /dashboard/bans: the Banned page.
   router.get(DASHBOARD_PATHS.bans, (async (req, res) => {
     const { session } = dashboardLocals(res);
+    // leadershipOf never rejects.
+    const leader = displayLeadership
+      .get(session.userId, () =>
+        leadershipOf(deps.isLeadership, session.userId),
+      )
+      .then((answer) => answer === 'leader');
+    // The Reference view is the 1.5 Leadership Team's, by the same display
+    // check that shows the forms. For anyone else `reference` is one more
+    // unknown show value: the Active list below. Nothing else in the query
+    // is read: the filter is the page's script only, so a typed name is
+    // never in an address.
+    if (req.query.show === BAN_REFERENCE_SHOW && (await leader)) {
+      await renderBanReferencePage(res, deps);
+      return;
+    }
     await renderBannedPage(res, deps, {
       show: parseBanShow(req.query.show),
       page: parsePage(req.query.page),
       notice: banResultNotice(req.query.result),
-      // leadershipOf never rejects.
-      leader: displayLeadership
-        .get(session.userId, () =>
-          leadershipOf(deps.isLeadership, session.userId),
-        )
-        .then((answer) => answer === 'leader'),
+      leader,
     });
   }) as RequestHandler);
 

@@ -276,6 +276,17 @@ member's cards and refuses to record or link a suspension for them, and
 ban (a lifted ban does not block), lists it as "member <id> is banned" and
 records the rest of the file.
 
+- **Reference view.** For the 1.5 Leadership Team only, the Banned page has a
+  third choice beside Active and Lifted (`/dashboard/bans?show=reference`):
+  every active ban as a large photo card, A to Z by name, with its ban number
+  and banned-on date, sized to sit in a narrow window beside Meetup's pending
+  requests. A person compares and decides; nothing there acts on anyone. It
+  shows up to 200 bans (the most recently recorded, and says so past that).
+  The "Filter by name" box works in the browser only: it is not a form, so a
+  typed name is never sent to the server and never appears in an address,
+  browser history or the router's logs. With scripts off there is no box and
+  the page is the full list. For a Moderator the choice is absent and the
+  address shows the Active list, like any unknown `show` value.
 - **Tables.** `member_bans`, `member_ban_identities`, `member_ban_hits` and
   `member_ban_watch_state` are created on first use under the dashboard
   schema lock, whatever the `ban-watch` flag. No migration step is needed on
