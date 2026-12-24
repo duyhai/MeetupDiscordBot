@@ -93,7 +93,7 @@ export function isOpen(
  * upcoming (`event` undefined). Never call it when the events could not be read.
  */
 export function hasLapsed(
-  request: CohostRequest,
+  request: Pick<CohostRequest, 'status'>,
   event: HostEvent | undefined,
   now: Date,
 ): boolean {

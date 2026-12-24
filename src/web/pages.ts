@@ -804,6 +804,18 @@ label.fb-pick small{color:var(--muted);font-size:var(--t-sm)}
 .nh-person .fb-box{margin:var(--s2) 0 0}
 .nh-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--s1) var(--s3)}
 .nh-head strong,.nh-head .muted{display:block}
+.rq{padding:var(--s3) 0;border-top:1px solid var(--line)}.rq h2{margin:0;font-size:inherit;overflow-wrap:anywhere}
+.rq p{margin:var(--s1) 0;overflow-wrap:anywhere}
+.rq-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:var(--s1) var(--s3)}
+.rq-messages{display:inline-flex;align-items:center;min-height:var(--tap)}
+.step-counts{list-style:none;margin:var(--s3) 0;padding:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:var(--s2)}
+.step-counts li{background:var(--raised);border-radius:var(--radius-ctl);padding:var(--s2) var(--s3)}
+.step-counts b{display:block;font-size:var(--t-xl);line-height:1.2}.step-counts strong{display:block;font-size:var(--t-sm)}
+.step-counts span{font-size:var(--t-sm);color:var(--muted)}
+@media (max-width:640px){.step-counts{grid-template-columns:1fr;gap:var(--s1)}
+.step-counts li{display:grid;grid-template-columns:minmax(2.4rem,auto) 1fr;
+align-items:center;column-gap:var(--s2);padding:var(--s1) var(--s3)}
+.step-counts b{grid-row:1/3;font-size:1.25rem}}
 .needs-row .needs-dot{flex:none;width:.6rem;height:.6rem;border-radius:50%;background:var(--accent)}
 .new-host p,.new-host ul{margin:0}.new-host ul{padding-left:1.2rem}.new-host-with{display:block}
 ol.path-steps{padding-left:1.5rem}
@@ -1344,6 +1356,7 @@ export type NavKey =
   | 'bans'
   | 'hostRequests'
   | 'newHosts'
+  | 'cohosting'
   | 'hostPromotion'
   | 'hallOfFame'
   | 'eventChanges'
@@ -1411,6 +1424,11 @@ const NAV: readonly (NavPage | { group: string; pages: readonly NavPage[] })[] =
           'Requests',
         ),
         page('newHosts', dashboardPath(DASHBOARD_PATHS.newHosts), 'New hosts'),
+        page(
+          'cohosting',
+          dashboardPath(DASHBOARD_PATHS.cohosting),
+          'Co-hosting',
+        ),
         page(
           'hostPromotion',
           dashboardPath(DASHBOARD_PATHS.hostPromotion),
@@ -1488,9 +1506,10 @@ export const PAGE_PREVIEWS_LABEL = 'Page previews (Storybook)';
 /** The accordion nav (ui/nav.ts); the current page's group renders open. */
 function siteNav(current: NavKey | undefined, user: PageUser): SafeHtml {
   const leader = user.staffRoles?.includes('leadership') === true;
-  // New hosts is for leadership, and only while its feature is on.
+  // New hosts and Co-hosting are for leadership, and only while their feature is on.
   const shown = (p: NavPage) =>
-    p.key !== 'newHosts' || (user.newHostsNav === true && leader);
+    (p.key !== 'newHosts' && p.key !== 'cohosting') ||
+    (user.newHostsNav === true && leader);
   const link = (p: NavPage) => ({
     key: p.key,
     href: localUrl(p.path),

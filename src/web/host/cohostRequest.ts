@@ -132,12 +132,13 @@ export async function loadRequest(
 }
 
 /** A step-down or removal that still has to be finished: nothing else is offered. */
-export const isLeaving = (request: CohostRequest): boolean =>
-  request.status === 'needs_hand' && request.leaving !== null;
+export const isLeaving = (
+  request: Pick<CohostRequest, 'status' | 'leaving'>,
+): boolean => request.status === 'needs_hand' && request.leaving !== null;
 
 /** A request's status as a pill, and in a sentence. */
 export function statusOf(
-  request: CohostRequest,
+  request: Pick<CohostRequest, 'status' | 'leaving'>,
   lapsed: boolean,
   stuck: boolean,
   own = false,

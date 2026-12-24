@@ -1,0 +1,334 @@
+/**
+ * What leadership's Co-hosting page reads, all of it from our own database:
+ * nothing here writes, and nothing asks Meetup or Discord. Events come from
+ * the event audit, which reads Meetup about once an hour, else from the
+ * daily snapshot. What people wrote is only counted, never read.
+ */
+import pg from 'pg';
+
+import { EventStatus } from '../client/meetup/types.js';
+import { isCancelledStatus } from '../eventAudit/types.js';
+import { countsAsHosted } from '../helpers/countedEvents.js';
+import type {
+  OverviewEvent,
+  OverviewRow,
+  StepGroup,
+} from '../hostingPath/cohostOverview.js';
+import { isOpen } from '../hostingPath/cohostRules.js';
+import { NEW_HOST_UNTIL_HOSTED } from '../hostingPath/newHost.js';
+import { EVENTS_NEEDED, FeedbackStep } from '../hostingPath/progress.js';
+import { classifyEventType } from '../hosts/eventTypes.js';
+import { dashboardPool } from './dashboardPool.js';
+import {
+  CohostRequest,
+  CohostStatus,
+  PostgresCohostRepository,
+} from './postgresCohostRepository.js';
+import {
+  PostgresEventAuditRepository,
+  parseHosts,
+} from './postgresEventAuditRepository.js';
+import { PostgresFeedbackRepository } from './postgresFeedbackRepository.js';
+import { PostgresHostingPathRepository } from './postgresHostingPathRepository.js';
+import { PostgresPromotedHostRepository } from './postgresPromotedHostRepository.js';
+
+/** The newest requests one page load looks at: years of them, in one read. */
+export const MAX_REQUESTS_READ = 5_000;
+/** The step counts are about people who came to an event this recently. */
+export const STEPS_MONTHS = 12;
+
+export interface CohostOverview {
+  /** The database's clock: the page compares every time with it. */
+  now: Date;
+  /** When the event audit last read Meetup; undefined: never. */
+  eventsReadAt: Date | undefined;
+  rows: OverviewRow[];
+  /** There are more requests than MAX_REQUESTS_READ: the oldest are not in `rows`. */
+  more: boolean;
+}
+
+/** What one listed row adds. Counts only, none of the messages. */
+export interface CohostDetails {
+  memberName: string;
+  /** Notes and comments on the request's page. */
+  messages: number;
+  /** The event's hosts as last read; empty when they are not stored. */
+  hosts: { id: string; name: string }[];
+  memberId: string;
+}
+
+export interface StepCounts {
+  groups: StepGroup[];
+  /** When the snapshot behind them last finished. */
+  asOf: Date;
+}
+
+interface EventColumns {
+  event_id: string;
+  title: string | null;
+  start_at: Date | null;
+  event_status: string | null;
+  event_deleted: boolean | null;
+  hosts?: unknown;
+}
+
+function toEvent(r: EventColumns): OverviewEvent | undefined {
+  if (r.title === null || r.start_at === null || r.event_status === null) {
+    return undefined;
+  }
+  return {
+    id: r.event_id,
+    title: r.title,
+    dateTime: r.start_at.toISOString(),
+    eventUrl: '',
+    type: classifyEventType(r.title),
+    hosts: parseHosts(r.hosts),
+    counted: countsAsHosted({
+      title: r.title,
+      status: r.event_status as EventStatus,
+    }),
+    gone: r.event_deleted === true || isCancelledStatus(r.event_status),
+  };
+}
+
+const ATTENDED = `r.status IN ('YES', 'ATTENDED')
+     AND e.status = 'PAST' AND e.deleted_at IS NULL
+     AND e.title !~* 'cancell?ed'`;
+/** countsAsHosted, as PostgresRetentionRepository writes it. */
+const HOSTED = `e.status = 'PAST' AND e.deleted_at IS NULL
+     AND e.title !~* 'cancell?ed'
+     AND e.title !~* '[\\[(]\\s*open\\s+house\\s*[\\])]'`;
+
+/**
+ * Members on the hosting path, grouped. No id leaves the database. Left
+ * out: people with no event in STEPS_MONTHS, and hosts who are past the
+ * path (isNewHost says no, or they were promoted). `feedback` is
+ * feedbackStep, in SQL. Always one row, so "not ready" can be told apart
+ * from "nobody".
+ */
+const STEPS_SQL = `
+WITH att AS (
+  SELECT r.member_id, count(*) AS events,
+         bool_or(e.date_time >= now() - interval '${STEPS_MONTHS} months') AS recent
+    FROM meetup_event_rsvps r JOIN meetup_events e USING (event_id)
+   WHERE ${ATTENDED}
+   GROUP BY r.member_id
+),
+hosted AS (
+  SELECT h.member_id, count(*) AS events, bool_or(h.hosts = 1) AS alone
+    FROM meetup_events e
+   CROSS JOIN LATERAL (
+     SELECT x.member_id, count(*) OVER () AS hosts
+       FROM (SELECT DISTINCT unnest(e.host_ids) AS member_id) x
+   ) h
+   WHERE ${HOSTED}
+   GROUP BY h.member_id
+),
+asked AS (
+  SELECT about_member_id AS member_id,
+         CASE WHEN bool_or(answered_at IS NOT NULL) THEN 'done'
+              WHEN bool_or(closes_at > now()) THEN 'waiting'
+              ELSE 'passed' END AS feedback,
+         bool_or(event_at >= now() - interval '${STEPS_MONTHS} months') AS recent
+    FROM cohost_feedback GROUP BY about_member_id
+),
+people AS (
+  SELECT LEAST(COALESCE(att.events, 0), ${EVENTS_NEEDED})::int AS attended,
+         EXISTS (SELECT 1 FROM hosting_quiz_passes q
+                  WHERE q.meetup_member_id = member_id) AS quiz_passed,
+         hosted.member_id IS NOT NULL AS is_host,
+         COALESCE(asked.feedback, 'none') AS feedback
+    FROM att
+    FULL JOIN asked USING (member_id)
+    LEFT JOIN hosted USING (member_id)
+   WHERE (att.recent OR asked.recent)
+     AND COALESCE(hosted.events, 0) < ${NEW_HOST_UNTIL_HOSTED}
+     AND hosted.alone IS NOT TRUE
+     AND NOT EXISTS (SELECT 1 FROM promoted_hosts p
+                      WHERE p.meetup_member_id = member_id AND p.active)
+),
+groups AS (
+  SELECT attended, quiz_passed, is_host, feedback, count(*)::int AS people
+    FROM people GROUP BY 1, 2, 3, 4
+)
+SELECT (SELECT max(finished_at) FROM meetup_snapshot_runs) AS as_of,
+       EXISTS (SELECT 1 FROM meetup_snapshot_runs
+                WHERE kind = 'full' AND finished_at IS NOT NULL) AS ready,
+       COALESCE((SELECT json_agg(groups) FROM groups), '[]') AS groups`;
+
+export class PostgresCohostOverviewRepository {
+  private static singleton:
+    Promise<PostgresCohostOverviewRepository> | undefined;
+
+  constructor(
+    private readonly pool: pg.Pool,
+    private readonly cohosts: Pick<
+      PostgresCohostRepository,
+      'openings' | 'forEvents'
+    > = new PostgresCohostRepository(pool),
+  ) {}
+
+  static instance(): Promise<PostgresCohostOverviewRepository> {
+    if (this.singleton === undefined) {
+      // Each one makes the tables it owns; this page has none of its own.
+      const pending = Promise.all([
+        dashboardPool(),
+        PostgresCohostRepository.instance(),
+        PostgresEventAuditRepository.instance(),
+        PostgresFeedbackRepository.instance(),
+        PostgresHostingPathRepository.instance(),
+        PostgresPromotedHostRepository.instance(),
+      ]).then(
+        ([pool, cohosts]) =>
+          new PostgresCohostOverviewRepository(pool, cohosts),
+      );
+      this.singleton = pending;
+      // A failed start is retried on the next call.
+      pending.catch(() => {
+        if (this.singleton === pending) {
+          this.singleton = undefined;
+        }
+      });
+    }
+    return this.singleton;
+  }
+
+  /** Every request with its event, in one read, newest first. */
+  async requests(limit = MAX_REQUESTS_READ): Promise<CohostOverview> {
+    const { rows } = await this.pool.query<
+      EventColumns & {
+        now: Date;
+        events_read_at: Date | null;
+        id: string | null;
+        status: CohostStatus;
+        leaving: CohostRequest['leaving'];
+        created_at: Date;
+        updated_at: Date;
+      }
+    >(
+      `SELECT c.now, c.events_read_at,
+              r.id::text AS id, r.meetup_event_id AS event_id, r.status, r.leaving,
+              r.created_at, r.updated_at,
+              COALESCE(s.title, m.title) AS title,
+              COALESCE(s.start_at, m.date_time) AS start_at,
+              COALESCE(s.status, m.status) AS event_status,
+              CASE WHEN st.meetup_event_id IS NULL THEN m.deleted_at
+                   ELSE st.deleted_at END IS NOT NULL AS event_deleted
+         FROM (SELECT now() AS now,
+                      (SELECT max(started_at) FROM event_audit_runs
+                        WHERE outcome = 'saved') AS events_read_at) c
+         LEFT JOIN (SELECT id, meetup_event_id, status, leaving, created_at, updated_at
+                      FROM cohost_requests ORDER BY id DESC LIMIT $1) r ON true
+         LEFT JOIN event_audit_state st ON st.meetup_event_id = r.meetup_event_id
+         LEFT JOIN event_snapshots s ON s.id = st.latest_snapshot_id
+         LEFT JOIN meetup_events m ON m.event_id = r.meetup_event_id
+        ORDER BY r.id DESC`,
+      [limit + 1],
+    );
+    // With no request at all there is one row, with only the clock.
+    const found = rows
+      .filter((r) => r.id !== null)
+      .map((r) => ({
+        id: String(r.id),
+        status: r.status,
+        leaving: r.leaving,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+        event: toEvent(r),
+      }));
+    return {
+      now: rows[0].now,
+      eventsReadAt: rows[0].events_read_at ?? undefined,
+      rows: found.slice(0, limit),
+      more: found.length > limit,
+    };
+  }
+
+  /** The rest of these requests' rows, by request id, in one read. */
+  async details(ids: string[]): Promise<Map<string, CohostDetails>> {
+    if (ids.length === 0) {
+      return new Map();
+    }
+    const { rows } = await this.pool.query<{
+      id: string;
+      member_id: string;
+      member_name: string;
+      messages: number;
+      hosts: unknown;
+    }>(
+      `SELECT r.id::text AS id, r.meetup_member_id AS member_id, r.member_name,
+              (r.note IS NOT NULL)::int + (r.decision_note IS NOT NULL)::int
+                + (SELECT count(*) FROM cohost_comments c
+                    WHERE c.request_id = r.id)::int AS messages,
+              s.hosts
+         FROM cohost_requests r
+         LEFT JOIN event_audit_state st ON st.meetup_event_id = r.meetup_event_id
+         LEFT JOIN event_snapshots s ON s.id = st.latest_snapshot_id
+        WHERE r.id = ANY($1::bigint[])`,
+      [ids],
+    );
+    return new Map(
+      rows.map((r) => [
+        r.id,
+        {
+          memberId: r.member_id,
+          memberName: r.member_name,
+          messages: r.messages,
+          hosts: parseHosts(r.hosts),
+        },
+      ]),
+    );
+  }
+
+  /** How many coming events are open to a co-host, by isOpen. Three reads. */
+  async lookingForCohost(now: Date): Promise<number> {
+    const { rows } = await this.pool.query<EventColumns>(
+      `SELECT st.meetup_event_id AS event_id, s.title, s.start_at,
+              s.status AS event_status, false AS event_deleted, s.hosts
+         FROM event_audit_state st
+         JOIN event_snapshots s ON s.id = st.latest_snapshot_id
+        WHERE st.deleted_at IS NULL AND s.start_at > $1`,
+      [now],
+    );
+    const events = rows
+      .map(toEvent)
+      .filter((e) => e !== undefined)
+      .filter((e) => !e.gone);
+    const ids = events.map((e) => e.id);
+    const [openings, requests] = await Promise.all([
+      this.cohosts.openings(ids),
+      this.cohosts.forEvents(ids),
+    ]);
+    return events.filter((e) => isOpen(e, openings.get(e.id), requests, now))
+      .length;
+  }
+
+  /** Rejects before the snapshot's first full pull: everyone would read as new. */
+  async steps(): Promise<StepCounts> {
+    const { rows } = await this.pool.query<{
+      as_of: Date | null;
+      ready: boolean;
+      groups: {
+        attended: number;
+        quiz_passed: boolean;
+        is_host: boolean;
+        feedback: FeedbackStep;
+        people: number;
+      }[];
+    }>(STEPS_SQL);
+    const [{ as_of: asOf, ready, groups }] = rows;
+    if (!ready || asOf === null) {
+      throw new Error('the event snapshot is not ready');
+    }
+    return {
+      asOf,
+      groups: groups.map((g) => ({
+        attended: g.attended,
+        quizPassed: g.quiz_passed,
+        isHost: g.is_host,
+        feedback: g.feedback,
+        people: g.people,
+      })),
+    };
+  }
+}
