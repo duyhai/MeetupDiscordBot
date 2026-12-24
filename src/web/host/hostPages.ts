@@ -1,6 +1,7 @@
 import dayjs from 'dayjs';
 import express, { RequestHandler, Response } from 'express';
 import { Logger } from 'tslog';
+import { dumpling } from '../ui/dumpling.js';
 
 import {
   EVENT_TYPES,
@@ -127,9 +128,9 @@ const WRAPPED_PAGE = `${HOST_BASE}/wrapped`;
 /** How many of the host's requests the home page lists. */
 const HOME_REQUESTS_SHOWN = 10;
 
-/** How many quiet days the home page suggests. */
 /** Rows of "Needs you" on screen before the rest folds (Hai's call). */
 const NEEDS_SHOWN = 5;
+/** How many quiet days the home page suggests. */
 const QUIET_DAYS_SHOWN = 5;
 const QUIET_WINDOW_DAYS = 14;
 
@@ -404,15 +405,40 @@ export function homeBody(
         ${rows}
       </ul>`;
   }
-  return html`<div class="home-head">
-      <h1>Hi, ${memberText(session.username)}</h1>
-      ${
-        waiting === 0
-          ? ''
-          : html`<p class="muted">
-              ${plural(waiting, 'thing needs you', 'things need you')}
-            </p>`
-      }
+  // "All caught up" only when it is known to be true: nothing in the list,
+  // both reads really happened (a failed read is not "nobody"), no line
+  // about an answer just given or still open to change, and no change of
+  // their own that did not finish. A note left for them is not a task: it
+  // does not hide this.
+  const caughtUp =
+    waiting === 0 &&
+    extra.cohost?.needsRead === true &&
+    extra.cohost.ownClear === true &&
+    feedback.read &&
+    feedback.answered.length === 0 &&
+    isBlank(feedback.top)
+      ? html`<div class="card caught-up with-dumpling">
+          ${dumpling('rest', 64)}
+          <div>
+            <h2>All caught up</h2>
+            <p class="muted">
+              No requests to co-host with you right now. New ones show here.
+            </p>
+          </div>
+        </div>`
+      : '';
+  return html`<div class="home-head with-dumpling tight">
+      ${dumpling('hello', 44)}
+      <div>
+        <h1>Hi, ${memberText(session.username)}</h1>
+        ${
+          waiting === 0
+            ? ''
+            : html`<p class="muted">
+                ${plural(waiting, 'thing needs you', 'things need you')}
+              </p>`
+        }
+      </div>
     </div>
     ${feedback.top}${notice}
     ${
@@ -420,6 +446,7 @@ export function homeBody(
         ? linkNudge
         : ''
     }
+    ${caughtUp}
     ${
       waiting === 0
         ? ''
@@ -461,10 +488,13 @@ export function homeBody(
       ${announceNotice(extra.announceResult)}${extra.cohost?.notice ?? ''}
       ${
         upcoming.length === 0
-          ? html`<p class="muted">
-              You're not hosting any upcoming events. Events you've RSVP'd to
-              aren't listed here.
-            </p>`
+          ? html`<div class="with-dumpling">
+              ${dumpling('point', 64)}
+              <p class="muted">
+                You're not hosting any upcoming events. Events you've RSVP'd to
+                aren't listed here.
+              </p>
+            </div>`
           : html`<ul class="evlist">
                 ${items}
               </ul>
@@ -554,6 +584,10 @@ function agoLabel(then: Date, now: Date): string {
   return days === 1 ? 'asked yesterday' : `asked ${days} days ago`;
 }
 
+/** Nothing to show: '' or markup that is only white space. */
+const isBlank = (part: SafeHtml | ''): boolean =>
+  part === '' || part.value.trim() === '';
+
 /**
  * A member who has never hosted (Wrapped addendum): one card, their Wrapped
  * and their link status, then their hosting path when they can see it. No host features, no Meetup read. A member is
@@ -582,7 +616,10 @@ function memberBody(
       : html`<p class="muted">Your Meetup account is linked to Discord.</p>`;
   return html`${needsYou}
     <div class="card">
-      <h1>Hi, ${memberText(session.username)}</h1>
+      <div class="with-dumpling tight">
+        ${dumpling('hello', 44)}
+        <h1>Hi, ${memberText(session.username)}</h1>
+      </div>
       ${linkResult ? linkNotice(linkResult) : ''}
       <p>
         Your 1.5 Gen Wrapped is your year with the group: your first event,

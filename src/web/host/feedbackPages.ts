@@ -32,7 +32,7 @@ import {
 } from '../html.js';
 import { CHAT_ICON, LOCK_ICON } from '../ui/icons.js';
 import { field, plainText } from './cohostKit.js';
-import { hostPage } from './hostPageKit.js';
+import { dateLabel, hostPage } from './hostPageKit.js';
 import { hostLocals } from './hostRouter.js';
 import { HOST_BASE } from './hostSession.js';
 import { PATH_PAGE } from './pathPage.js';
@@ -94,6 +94,8 @@ export function feedbackRow(
   ask: FeedbackAsk,
   name: string | undefined,
 ): SafeHtml {
+  // The day too: two asks about one co-host at same-titled events differ.
+  const day = dateLabel(ask.eventAt.toISOString());
   return html`<li class="needs-row">
     <div class="needs-what">
       <strong
@@ -104,14 +106,14 @@ export function feedbackRow(
         }</strong
       >
       <span class="muted"
-        >${memberText(ask.eventTitle)} · one question, only leadership sees
-        it</span
+        >${memberText(ask.eventTitle)} · ${day} · one question, only leadership
+        sees it</span
       >
     </div>
     <a class="button" href="${feedbackLink(ask.id)}"
       >Answer<span class="sr-only">
         about ${name === undefined ? 'your co-host' : memberText(name)},
-        ${memberText(ask.eventTitle)}</span
+        ${memberText(ask.eventTitle)}, ${day}</span
       ></a
     >
   </li>`;
