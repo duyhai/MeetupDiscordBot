@@ -372,13 +372,27 @@ class Simulation {
     }
   }
 
+  /** In the server, with a link, and last alerted there on a name. */
+  private knownByName(ban: Ban, p: Person, place: string): boolean {
+    const last = this.told
+      .filter(
+        (told) =>
+          told.banId === ban.id && told.person === p && told.place === place,
+      )
+      .at(-1);
+    return place === 'server' && p.linked && last !== undefined && !last.urgent;
+  }
+
   /** Whoever is there and on a ban, and was not alerted since they came. */
   private missed(): void {
     for (const ban of this.bans) {
       for (const p of this.people) {
         for (const place of this.places(p)) {
           const urgent = this.byId(ban, p, place);
-          const due = urgent || (place === 'group' && this.byName(ban, p));
+          const due =
+            urgent ||
+            (this.byName(ban, p) &&
+              (place === 'group' || this.knownByName(ban, p, place)));
           const since = this.seenAway.get(`${p.meetupId}|${place}`) ?? 0;
           if (
             due &&

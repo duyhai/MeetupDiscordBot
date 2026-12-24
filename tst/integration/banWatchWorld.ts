@@ -36,6 +36,8 @@ export interface Person {
   pending: boolean;
   server: boolean;
   linked: boolean;
+  /** What Meetup called them when the account was linked. */
+  linkedName?: string;
   rsvps: Set<string>;
 }
 
@@ -281,7 +283,11 @@ export class BanWorld {
       linkedAccounts: async () =>
         this.people
           .filter((p) => p.linked)
-          .map((p) => ({ discordId: p.discordId, meetupId: p.meetupId })),
+          .map((p) => ({
+            discordId: p.discordId,
+            meetupId: p.meetupId,
+            meetupName: p.linkedName ?? p.name,
+          })),
       fetchPending: async () => {
         const waiting = this.people.filter((p) => p.pending).map(asMember);
         await this.step('pending');
@@ -328,6 +334,7 @@ export class BanWorld {
   async verify(person: Person): Promise<void> {
     await this.check('verify', person);
     person.linked = true;
+    person.linkedName = person.name;
   }
 
   /** Joins through the site, which checks; an invite does not. */

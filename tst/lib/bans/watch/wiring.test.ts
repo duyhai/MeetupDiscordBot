@@ -882,6 +882,45 @@ describe('defaultBanWatchDailyDeps', () => {
     expect(text).not.toMatch(/Other Human|<@|@everyone|@here/);
   });
 
+  it('compares a held name match with the name stored for the link, and shows or logs it nowhere', async () => {
+    fakes.stage = 'leadership';
+    fakeMeetup();
+    fakes.repo.watchList.mockResolvedValue([
+      { banId: 7, meetupIds: ['1001'], discordIds: [], names: ['Test Person'] },
+    ]);
+    fakes.repo.unpostedHits.mockResolvedValue([
+      {
+        banId: 7,
+        source: 'verify',
+        subjectKey: `d:${DISCORD}`,
+        reason: 'name',
+        otherId: '2002',
+        seenAt: new Date('2026-12-20T12:00:00Z'),
+      },
+    ]);
+    fakes.listAll.mockResolvedValue([
+      { discordUserId: DISCORD, meetupId: '2002', meetupName: 'Test Person' },
+      { discordUserId: '222222222222222222', meetupId: null, meetupName: null },
+    ]);
+    fakes.guildMemberFetch.mockReset().mockResolvedValue({});
+    const { defaultBanWatchDailyDeps, runBanWatchDaily } = await dailyModule();
+    await runBanWatchDaily(defaultBanWatchDailyDeps(client), []);
+    const about = fakes.logAlert.mock.calls
+      .map(([, entry]) => entry)
+      .filter((entry) => entry.description?.includes(DISCORD));
+    expect(about).toHaveLength(1);
+    expect(about[0].title).toMatch(/^Check/);
+    expect(about[0].description).toContain('is in the Discord server');
+    for (const said of [
+      about,
+      fakes.repo.storeHits.mock.calls,
+      fakes.repo.claimHit.mock.calls,
+      fakes.logged,
+    ]) {
+      expect(JSON.stringify(said)).not.toMatch(/Test Person/);
+    }
+  });
+
   it('offers again the stored hits that were never posted', async () => {
     fakes.stage = 'leadership';
     fakeMeetup();

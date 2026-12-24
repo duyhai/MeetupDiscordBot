@@ -170,6 +170,20 @@ const dayAgo = (days: number): string =>
         expect(world.news()).toEqual([`URGENT: ${inServer(p)}`]);
       });
 
+      it('is URGENT, and only that, while they are still in the group', async () => {
+        const p = world.person(1, { server: true, group: true });
+        const banId = await world.ban('1001', p.name);
+        await world.verify(p);
+        await world.kick(p);
+        await world.days(1);
+        await world.list(banId, 'meetup', p.meetupId);
+        await world.days(1);
+        world.news();
+        p.server = true;
+        await world.days(3);
+        expect(world.news()).toEqual([`URGENT: ${inServer(p)}`]);
+      });
+
       it('is matched on the linked Meetup account when the first alert was for a Discord id taken off since', async () => {
         const p = world.person(1, { server: true, linked: true });
         const banId = await world.ban('1001');
@@ -199,6 +213,159 @@ const dayAgo = (days: number): string =>
         await world.kick(p);
         await world.unlist(alias);
         p.server = true;
+        await world.days(2);
+        expect(world.news()).toEqual([]);
+      });
+    });
+
+    describe('known by name only, and no longer in the group', () => {
+      /** Verified and alerted on the name, then removed from both places. */
+      async function removed(over: Partial<Person> = {}) {
+        const p = world.person(1, { server: true, group: true, ...over });
+        const banId = await world.ban('1001', 'Sample Other');
+        const alias = await world.list(banId, 'name', p.name);
+        await world.verify(p);
+        p.group = false;
+        await world.kick(p);
+        await world.days(1);
+        expect(world.news()).toEqual([`Check: ${verified(p)}.`]);
+        return { p, banId, alias };
+      }
+
+      it('back by an invite is alerted, each time and once', async () => {
+        const { p } = await removed();
+        p.server = true;
+        await world.days(3);
+        expect(world.news()).toEqual([`Check: ${inServer(p)}`]);
+        await world.kick(p);
+        await world.days(1);
+        p.server = true;
+        await world.days(2);
+        expect(world.news()).toEqual([`Check: ${inServer(p)}`]);
+      });
+
+      it('back through the site is alerted by the next daily run', async () => {
+        const { p } = await removed();
+        await world.join(p);
+        await world.days(3);
+        expect(world.news()).toEqual([`Check: ${inServer(p)}`]);
+      });
+
+      it('is not alerted when the name was taken off the ban while they were away', async () => {
+        const { p, alias } = await removed();
+        await world.unlist(alias);
+        p.server = true;
+        await world.days(3);
+        expect(world.news()).toEqual([]);
+      });
+
+      it('is alerted on the id, and only on that, when the ban lists it by now', async () => {
+        const { p, banId } = await removed();
+        await world.list(banId, 'meetup', p.meetupId);
+        p.server = true;
+        await world.days(3);
+        expect(world.news()).toEqual([`URGENT: ${inServer(p)}`]);
+      });
+
+      it('a post that failed at the verify is made up for', async () => {
+        const p = world.person(1, { server: true, group: true });
+        await world.ban('1001', p.name);
+        await failing(() => world.verify(p));
+        p.group = false;
+        await world.days(3);
+        expect(world.news()).toEqual([`Check: ${inServer(p)}`]);
+      });
+
+      it('and with its day when Discord does not answer', async () => {
+        const p = world.person(1, { server: true, group: true });
+        await world.ban('1001', p.name);
+        await failing(() => world.verify(p));
+        p.group = false;
+        world.reads.discord = () => false;
+        await world.days(1);
+        expect(world.news()).toEqual([
+          `Check: ${verified(p)} on ${dayAgo(1)}.`,
+        ]);
+      });
+
+      it('a held alert is not posted once that name is off the ban, which has another', async () => {
+        const p = world.person(1, { server: true, group: true });
+        const banId = await world.ban('1001', 'Sample Other');
+        const alias = await world.list(banId, 'name', p.name);
+        await failing(() => world.verify(p));
+        p.group = false;
+        await world.unlist(alias);
+        world.reads.discord = () => false;
+        const [first] = await world.days(1);
+        expect(first).toMatchObject({ retried: 0, dropped: 1 });
+        world.reads.discord = () => true;
+        await world.days(2);
+        expect(world.news()).toEqual([]);
+      });
+
+      it('a name shown today counts, not the one stored with the link', async () => {
+        const { p } = await removed();
+        p.name = 'Sample Renamed';
+        p.group = true;
+        p.server = true;
+        await world.days(2);
+        expect(world.news()).toEqual([]);
+        // Outside the group only the stored one is left to go by.
+        p.group = false;
+        await world.days(2);
+        expect(world.news()).toEqual([`Check: ${inServer(p)}`]);
+      });
+
+      it('a held alert goes by the name on a join request before the stored one', async () => {
+        const p = world.person(1, { server: true });
+        await world.ban('1001', p.name);
+        await failing(() => world.verify(p));
+        p.name = 'Sample Renamed';
+        p.pending = true;
+        world.reads.discord = () => false;
+        const [first] = await world.days(1);
+        expect(first).toMatchObject({ retried: 0, dropped: 1 });
+        expect(world.news()).toEqual([]);
+      });
+
+      it('a join request without a name says nothing: the stored one counts', async () => {
+        const p = world.person(1, { server: true });
+        await world.ban('1001', p.name);
+        await failing(() => world.verify(p));
+        p.name = '';
+        p.pending = true;
+        world.reads.discord = () => false;
+        await world.days(1);
+        expect(world.news()).toEqual([
+          `Check: ${verified(p)} on ${dayAgo(1)}.`,
+        ]);
+      });
+
+      it('an account linked to another person since is judged by that person', async () => {
+        const { p } = await removed();
+        p.linked = false;
+        const other = world.person(2, {
+          discordId: p.discordId,
+          linked: true,
+          server: true,
+        });
+        await world.days(2);
+        expect(world.news()).toEqual([]);
+        // Unless they are called the same.
+        other.name = p.name;
+        await world.days(2);
+        expect(world.news()).toEqual([`Check: ${inServer(p)}`]);
+      });
+
+      it('a Meetup account linked to another Discord account since names nobody else', async () => {
+        const { p } = await removed();
+        p.linked = false;
+        world.person(2, {
+          meetupId: p.meetupId,
+          name: p.name,
+          linked: true,
+          server: true,
+        });
         await world.days(2);
         expect(world.news()).toEqual([]);
       });
@@ -275,6 +442,18 @@ const dayAgo = (days: number): string =>
         world.reads.roster = 'ok';
         await world.days(2);
         expect(world.news()).toEqual([`Check: ${inGroup(p)}`]);
+      });
+
+      it('is URGENT once the id is on the ban, also when Discord does not answer', async () => {
+        const p = world.person(1, { server: true });
+        const banId = await world.ban('1001', p.name);
+        await failing(() => world.verify(p));
+        await world.list(banId, 'meetup', p.meetupId);
+        world.reads.discord = () => false;
+        await world.days(2);
+        expect(world.news()).toEqual([
+          `URGENT: ${verified(p)} on ${dayAgo(1)}.`,
+        ]);
       });
 
       it('for a verify is posted with its day when Discord does not answer and the name still matches', async () => {
@@ -356,6 +535,45 @@ const dayAgo = (days: number): string =>
         await world.days(1);
         expect(world.news()).toEqual([]);
       });
+    });
+
+    it('nobody waits behind the second RSVP of somebody else', async () => {
+      for (let n = 1; n <= 4; n += 1) {
+        const p = world.person(n, { group: true });
+        p.rsvps = new Set(['e1', 'e2', 'e3']);
+        // eslint-disable-next-line no-await-in-loop
+        await world.ban(p.meetupId);
+      }
+      const here = world.person(5, { linked: true, server: true });
+      const asking = world.person(6, { pending: true });
+      await world.ban(here.meetupId);
+      await world.ban(asking.meetupId);
+      await world.daily();
+      const first = world.news();
+      // Four in the group and their first RSVPs, then these two: the cap.
+      expect(first).toHaveLength(11);
+      expect(first).toContain(`URGENT: ${inServer(here)}`);
+      expect(first).toContain(`URGENT: ${asked(asking)}`);
+      expect(first.at(-1)).toMatch(/^Ban watch: 8 more/);
+      await world.days(2);
+      expect(world.news().filter((n) => n.startsWith('URGENT'))).toHaveLength(
+        8,
+      );
+    });
+
+    it('nor behind it when their alert is one held from an earlier run', async () => {
+      const p = world.person(5, { server: true });
+      await world.ban(p.meetupId);
+      await failing(() => world.verify(p));
+      world.reads.discord = () => false;
+      for (let n = 1; n <= 4; n += 1) {
+        const guest = world.person(n, { group: true });
+        guest.rsvps = new Set(['e1', 'e2', 'e3']);
+        // eslint-disable-next-line no-await-in-loop
+        await world.ban(guest.meetupId);
+      }
+      await world.days(1);
+      expect(world.news()).toContain(`URGENT: ${verified(p)} on ${dayAgo(1)}.`);
     });
 
     it('a join request first read on a day without a roster is alerted once', async () => {
