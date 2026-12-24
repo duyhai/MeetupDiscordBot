@@ -33,22 +33,88 @@ describe('namesNearMatch', () => {
     expect(namesNearMatch('Al Bo', 'bo al')).toBe(true); // short, but exact
   });
 
-  it('matches one typo in a name of two or more tokens', () => {
-    expect(namesNearMatch('Test Person', 'Test Persn')).toBe(true); // deletion
-    expect(namesNearMatch('Test Person', 'Test Persons')).toBe(true); // insertion
-    expect(namesNearMatch('Test Person', 'Tost Person')).toBe(true); // substitution
+  it('matches one typo in a long word when every other word is equal', () => {
+    expect(namesNearMatch('Test Samantha', 'Test Samanta')).toBe(true); // deletion
+    expect(namesNearMatch('Test Samantha', 'Test Samanthaa')).toBe(true); // insertion
+    expect(namesNearMatch('Test Samantha', 'Test Samanthe')).toBe(true); // substitution
+    expect(namesNearMatch('Samantha Test', 'Test Samanthe')).toBe(true); // any order
+    expect(namesNearMatch('Sample Jessica', 'Sample Jessika')).toBe(true); // 7 letters
   });
 
   it('does not match two typos, or an extra word', () => {
-    expect(namesNearMatch('Test Person', 'Tost Persn')).toBe(false);
-    expect(namesNearMatch('Test Person', 'Test Parson Jr')).toBe(false);
+    expect(namesNearMatch('Test Samantha', 'Tost Samanthe')).toBe(false);
+    expect(namesNearMatch('Test Samantha', 'Test Samanthe Jr')).toBe(false);
     expect(namesNearMatch('Test Person', 'Test Person Jr')).toBe(false);
+    expect(namesNearMatch('Test Samantha', 'Test Semanthe')).toBe(false);
   });
 
-  it('does not match one typo when the name is short', () => {
-    // "al bo" and "al bu" are under 8 characters joined.
+  it('does not match a typo in a short word', () => {
     expect(namesNearMatch('Al Bo', 'Al Bu')).toBe(false);
     expect(namesNearMatch('Li Wei', 'Li Wen')).toBe(false);
+    expect(namesNearMatch('Test Person', 'Test Persn')).toBe(false); // 6 and 5
+    expect(namesNearMatch('Test Maria', 'Test Marie')).toBe(false);
+  });
+
+  it('does not match a typo outside the longest word', () => {
+    // The differing word is long enough, but a longer one sits beside it.
+    expect(namesNearMatch('Jessica Samplename', 'Jessika Samplename')).toBe(
+      false,
+    );
+    expect(namesNearMatch('Test Person', 'Tost Person')).toBe(false);
+  });
+
+  // Many members share a family name and have short given names one letter
+  // apart. None of these may match, whatever the family name's length.
+  it.each([
+    ['Sample Minh', 'Sample Linh'],
+    ['Sample Lan', 'Sample Lam'],
+    ['Sample An', 'Sample Anh'],
+    ['Ab Minh', 'Ab Linh'],
+    ['Ab Lan', 'Ab Lam'],
+    ['Ab An', 'Ab Anh'],
+    ['Minh Sample', 'Linh Sample'],
+    ['Sample Thi Minh', 'Sample Thi Linh'],
+    ['Abcd Thanh', 'Abcd Thang'],
+  ])('does not match %s with %s', (a, b) => {
+    expect(namesNearMatch(a, b)).toBe(false);
+    expect(namesNearMatch(b, a)).toBe(false);
+  });
+
+  it('never matches on initials alone', () => {
+    expect(namesNearMatch('Sample N.', 'Sample M.')).toBe(false);
+    expect(namesNearMatch('Samantha N.', 'Samantha M.')).toBe(false);
+    expect(namesNearMatch('Minh N.', 'Minh N.')).toBe(false); // one short word
+    expect(namesNearMatch('Samantha N.', 'Samantha')).toBe(false);
+    expect(namesNearMatch('T. P.', 'T. P.')).toBe(false);
+    expect(namesNearMatch('A B C', 'a b c')).toBe(false);
+  });
+
+  it('matches the same full name with the same initial', () => {
+    expect(namesNearMatch('Samantha N.', 'samantha n')).toBe(true);
+    expect(namesNearMatch('Test Person J.', 'J Person Test')).toBe(true);
+  });
+
+  it('folds D with stroke and sharp s', () => {
+    expect(normaliseName('Đặng Straße')).toEqual(['dang', 'strasse']);
+    expect(namesNearMatch('Đặng Test', 'Dang Test')).toBe(true);
+    expect(namesNearMatch('đặng test', 'DANG TEST')).toBe(true);
+  });
+
+  it('does not match a look-alike letter from another script', () => {
+    // The second "a" of the first name is Cyrillic.
+    expect(namesNearMatch('Test Sam\u0430ntha', 'Test Samantha')).toBe(false);
+    expect(namesNearMatch('Test Samantha', 'Test Sam\u0430ntha')).toBe(false);
+    // The very same mixed-script name is still the same name.
+    expect(namesNearMatch('Test Sam\u0430ntha', 'Test Sam\u0430ntha')).toBe(
+      true,
+    );
+    // Names in another script match exactly, never by a typo.
+    expect(
+      namesNearMatch(
+        '\u0422\u0435\u0441\u0442\u043e\u0432\u0430 \u041f\u0435\u0440\u0441\u043e\u043d\u0430',
+        '\u0422\u0435\u0441\u0442\u043e\u0432\u0430 \u041f\u0435\u0440\u0441\u043e\u043d\u044b',
+      ),
+    ).toBe(false);
   });
 
   it('never matches a first name alone against a full name', () => {
@@ -116,6 +182,27 @@ describe('matchSubject', () => {
       [],
     );
     expect(matchSubject(index, {})).toEqual([]);
+  });
+
+  it('matches ids whatever their type or padding', () => {
+    const padded = buildBanIndex([
+      {
+        banId: 7,
+        meetupIds: [' 1001 ', 1002 as unknown as string],
+        discordIds: [` ${DISCORD}`],
+        names: [],
+      },
+    ]);
+    expect(
+      matchSubject(padded, { meetupId: 1001 as unknown as string }),
+    ).toEqual([{ banId: 7, reason: 'meetup-id' }]);
+    expect(matchSubject(padded, { meetupId: '1002 ' })).toEqual([
+      { banId: 7, reason: 'meetup-id' },
+    ]);
+    expect(matchSubject(padded, { discordId: `${DISCORD}\n` })).toEqual([
+      { banId: 7, reason: 'discord-id' },
+    ]);
+    expect(matchSubject(padded, { meetupId: ' ', discordId: '' })).toEqual([]);
   });
 
   it('matches nothing against an empty ban list', () => {
