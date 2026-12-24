@@ -21,25 +21,83 @@ const TYPO_SHORT_MIN = 6;
 
 const LATIN_ONLY = /^[\p{Script=Latin}\p{N}]+$/u;
 
+/** Letters (and one mark) with no decomposition to do it, folded by hand. */
+const FOLDED: Record<string, string> = {
+  '\u0111': 'd', // d with stroke
+  '\u00f0': 'd', // eth
+  '\u0127': 'h', // h with stroke
+  '\u0131': 'i', // dotless i
+  '\u0142': 'l', // l with stroke
+  '\u00f8': 'o', // slashed o
+  '\u00e6': 'ae',
+  '\u0153': 'oe',
+  '\u00df': 'ss',
+  '\u0901': '\u0902', // Devanagari candrabindu, written as anusvara too
+};
+const FOLDED_LETTER = new RegExp(`[${Object.keys(FOLDED).join('')}]`, 'g');
+
+/** Zero-width and other characters that show as nothing. */
+const INVISIBLE = /\p{Default_Ignorable_Code_Point}+/gu;
+/** Of those, the ones that are neither a letter nor a mark. */
+const INVISIBLE_GAP = /(?![\p{L}\p{M}])\p{Default_Ignorable_Code_Point}/gu;
+const INVISIBLE_MARK = /(?=\p{M})\p{Default_Ignorable_Code_Point}/gu;
+/** Scripts whose marks are accents or vowel points, not other letters. */
+const ACCENT_SCRIPTS = [
+  'Latin',
+  'Greek',
+  'Cyrillic',
+  'Arabic',
+  'Hebrew',
+  'Syriac',
+  'Armenian',
+  'Georgian',
+  'Ethiopic',
+  'Nko',
+  'Han',
+  'Hangul',
+];
 /**
- * A name as comparable tokens: accents and compatibility forms folded,
- * lowercased, everything but letters and digits a separator. D and L with
- * stroke, slashed o, ae, oe and sharp s have no decomposition, so they are
- * folded by hand. Letters of
+ * Marks people leave out when they type a name, once decomposed: accents,
+ * the hamza and madda on an Arabic letter, vowel points. By the letter they
+ * sit on (scx: the Arabic tatweel counts as Arabic). Scripts whose marks
+ * make another letter are left out on purpose: kana, Thai and the Indic
+ * scripts.
+ */
+const ACCENTS = new RegExp(
+  `((?=\\p{L})[${ACCENT_SCRIPTS.map((script) => `\\p{scx=${script}}`).join('')}])\\p{M}+`,
+  'gu',
+);
+/**
+ * Marks that are decoration after a letter of any script: the combining
+ * diacritics blocks, and the Indic nukta (the dot often left out).
+ */
+const DECORATION =
+  /[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f\u093c\u09bc\u0a3c\u0abc\u0b3c\u0cbc]/gu;
+/** Marks that sit on no letter: what is left of a keycap or a symbol. */
+const STRAY_MARKS = /(?<![\p{L}\p{M}])\p{M}+/gu;
+
+/**
+ * A name as comparable tokens: invisible characters dropped, compatibility
+ * forms and case folded, everything but letters and digits a separator.
+ * Accents, Arabic hamza and madda, and Arabic and Hebrew vowel points are
+ * ignored. In kana, Thai and Indic scripts a mark makes another letter (the
+ * voicing marks, the vowel signs), so it stays part of the word. Letters of
  * other scripts are kept as they are: a look-alike is a different letter.
  */
 export function normaliseName(raw: string): string[] {
-  return raw
-    .replace(/[\u0110\u0111]/g, 'd')
-    .replace(/[\u00df\u1e9e]/g, 'ss')
-    .replace(/[\u0141\u0142]/g, 'l')
-    .replace(/[\u00d8\u00f8]/g, 'o')
-    .replace(/[\u00c6\u00e6]/g, 'ae')
-    .replace(/[\u0152\u0153]/g, 'oe')
+  return tokensOf(raw.replace(INVISIBLE, ''));
+}
+
+/** normaliseName, for text whose invisible characters are dealt with. */
+function tokensOf(text: string): string[] {
+  return text
     .normalize('NFKD')
-    .replace(/\p{M}+/gu, '')
+    .replace(ACCENTS, '$1')
+    .replace(DECORATION, '')
+    .replace(STRAY_MARKS, '')
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(FOLDED_LETTER, (letter) => FOLDED[letter])
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
     .split(' ')
     .filter((token) => token !== '');
 }
@@ -81,8 +139,8 @@ interface NameKey {
   latin: boolean;
 }
 
-function nameKey(raw: string): NameKey {
-  const tokens = normaliseName(raw).sort();
+function keyOf(unsorted: readonly string[]): NameKey {
+  const tokens = [...unsorted].sort();
   const lengths = tokens.map(lengthOf);
   return {
     tokens,
@@ -91,6 +149,24 @@ function nameKey(raw: string): NameKey {
     longest: Math.max(0, ...lengths),
     latin: tokens.every((token) => LATIN_ONLY.test(token)),
   };
+}
+
+/**
+ * The ways to read a name, those with nothing in them left out. An
+ * invisible character is nothing inside a word but is also typed between
+ * two words, so a name that has one is read both ways. In the second, the
+ * letters that show as nothing (Hangul fillers) stay: a name of only those
+ * is still the same as itself.
+ */
+function nameKeys(raw: string): NameKey[] {
+  const visible = raw.replace(INVISIBLE, '');
+  const readings = [tokensOf(visible)];
+  if (visible !== raw) {
+    readings.push(
+      tokensOf(raw.replace(INVISIBLE_MARK, '').replace(INVISIBLE_GAP, ' ')),
+    );
+  }
+  return readings.filter((tokens) => tokens.length > 0).map(keyOf);
 }
 
 /**
@@ -173,7 +249,8 @@ function keysNearMatch(a: NameKey, b: NameKey): boolean {
  * look-alike letter from another script is a different letter.
  */
 export function namesNearMatch(a: string, b: string): boolean {
-  return keysNearMatch(nameKey(a), nameKey(b));
+  const keysOfB = nameKeys(b);
+  return nameKeys(a).some((x) => keysOfB.some((y) => keysNearMatch(x, y)));
 }
 
 /** An id as comparable text, whatever type it arrived as; undefined when blank. */
@@ -215,9 +292,7 @@ export function buildBanIndex(list: readonly BanWatchEntry[]): BanIndex {
   for (const entry of list) {
     entry.meetupIds.forEach((id) => addTo(index.byMeetupId, id, entry.banId));
     entry.discordIds.forEach((id) => addTo(index.byDiscordId, id, entry.banId));
-    const keys = entry.names
-      .map(nameKey)
-      .filter((key) => key.tokens.length > 0);
+    const keys = entry.names.flatMap(nameKeys);
     if (keys.length > 0) {
       index.names.push({ banId: entry.banId, keys });
     }
@@ -249,10 +324,10 @@ export function matchSubject(index: BanIndex, subject: BanSubject): BanMatch[] {
       ?.forEach((banId) => add(banId, 'discord-id'));
   }
   if (typeof subject.name === 'string' && index.names.length > 0) {
-    const key = nameKey(subject.name);
-    if (key.tokens.length > 0) {
+    const keys = nameKeys(subject.name);
+    if (keys.length > 0) {
       for (const ban of index.names) {
-        if (ban.keys.some((banKey) => keysNearMatch(banKey, key))) {
+        if (ban.keys.some((x) => keys.some((y) => keysNearMatch(x, y)))) {
           add(ban.banId, 'name');
         }
       }

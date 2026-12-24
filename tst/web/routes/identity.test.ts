@@ -588,7 +588,7 @@ describe('identity thumbnail route', () => {
     }
     for (const [id, marker] of [
       ['3', 'GIF89a'],
-      ['4', '<svg'],
+      ['4', '<svg xmlns'],
       ['5', '<!doctype html><p>hi'],
       ['6', '%PDF'],
       ['7', ''],

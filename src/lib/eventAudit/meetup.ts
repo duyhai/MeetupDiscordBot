@@ -121,16 +121,93 @@ export function toObservation(node: unknown): EventObservation | undefined {
   };
 }
 
+/** One answer about who holds or waits for a spot at an event. */
+export interface RsvpList {
+  status: string;
+  startAt: Date;
+  /** Meetup member ids with a spot, whatever attendance says about them since. */
+  going: ReadonlySet<string>;
+  /** Meetup member ids waiting for a spot (waitlist, payment pending). */
+  waiting: ReadonlySet<string>;
+  /**
+   * Every person Meetup counts is in the answer, on every page, each usable
+   * and once. Only a complete list can say that someone is NOT on it.
+   */
+  complete: boolean;
+}
+
+const GOING = new Set(['YES', 'ATTENDED', 'NO_SHOW', 'EXCUSED_ABSENCE']);
+const WAITING = new Set(['WAITLIST', 'YES_PENDING_PAYMENT']);
+const MEMBER_ID = /^[1-9][0-9]{0,19}$/;
+
+async function readRsvpList(
+  meetup: Pick<GqlMeetupClient, 'getEventRsvpsForDropOuts'>,
+  eventId: string,
+  onRequest: () => void,
+): Promise<RsvpList> {
+  // What each page said about the event and the total: all must agree.
+  const said = new Set<string>();
+  let total: unknown;
+  let status: unknown;
+  let dateTime: unknown;
+  const nodes = await getPaginatedData(async (pagination) => {
+    onRequest();
+    const event = await meetup.getEventRsvpsForDropOuts(eventId, pagination);
+    if (event === null || event.id !== eventId) {
+      throw new Error('Meetup has no RSVP list for this event');
+    }
+    ({ status, dateTime } = event);
+    total = event.rsvps.totalCount;
+    said.add(JSON.stringify([status, dateTime, total]));
+    return event.rsvps;
+  });
+  const start = typeof dateTime === 'string' ? dayjs(dateTime) : undefined;
+  if (typeof status !== 'string' || !start?.isValid()) {
+    throw new Error('Meetup gave no status or start for this event');
+  }
+  const going = new Set<string>();
+  const waiting = new Set<string>();
+  for (const node of nodes) {
+    const id = node?.member?.id;
+    if (
+      typeof id === 'string' &&
+      MEMBER_ID.test(id) &&
+      typeof node?.status === 'string'
+    ) {
+      if (GOING.has(node.status)) {
+        going.add(id);
+      } else if (WAITING.has(node.status)) {
+        waiting.add(id);
+      }
+    }
+  }
+  return {
+    status,
+    startAt: start.toDate(),
+    going,
+    waiting,
+    complete:
+      said.size === 1 &&
+      total === nodes.length &&
+      new Set([...going, ...waiting]).size === nodes.length,
+  };
+}
+
 export interface AuditMeetupReader {
   /** Upcoming (ACTIVE, every page) plus PAST within RECENT_PAST_DAYS; one per id, upcoming wins. */
   listEvents(now: Date): Promise<EventObservation[]>;
   /** The event, or null when Meetup has no such event. Throws on an outage. */
   getEvent(eventId: string): Promise<EventObservation | null>;
+  /**
+   * Who holds or waits for a spot, every page; `onRequest` runs before each
+   * request. Throws when any page fails or Meetup has no such event.
+   */
+  listRsvps(eventId: string, onRequest: () => void): Promise<RsvpList>;
 }
 
 type AuditClient = Pick<
   GqlMeetupClient,
-  'getGroupEventsForAudit' | 'getEventForAudit'
+  'getGroupEventsForAudit' | 'getEventForAudit' | 'getEventRsvpsForDropOuts'
 >;
 
 export function gqlAuditReader(meetup: AuditClient): AuditMeetupReader {
@@ -169,6 +246,7 @@ export function gqlAuditReader(meetup: AuditClient): AuditMeetupReader {
       }
       return observation;
     },
+    listRsvps: (eventId, onRequest) => readRsvpList(meetup, eventId, onRequest),
   };
 }
 

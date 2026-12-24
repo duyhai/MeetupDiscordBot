@@ -356,6 +356,7 @@ export async function cohostApp(
     store: async () => memory.store,
     upcoming,
     facts: async (_id, isHost) => ({ ...READY, isHost, ...options.facts }),
+    isSiteHost: async () => true,
     hostedCounts: async (ids) => new Map(ids.map((id) => [id, 6])),
     attended: async () => 11,
     isLeadership: async () => false,

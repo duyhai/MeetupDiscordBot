@@ -23,8 +23,8 @@ import { staticRaw } from '../html.js';
  * summary becomes a real button (same class, text, hover title and
  * aria-label, with aria-haspopup) and the dialog moves out to sit beside
  * it; the details is removed. A details rendered open (the page a failed
- * submit lands back on) has its dialog opened at once. The button opens the dialog with showModal (top layer: the page
- * never reflows). Esc or a [data-modal-close] button closes it; so does a
+ * submit lands back on) has its dialog opened at once. The button opens the
+ * dialog with showModal (top layer: the page never reflows). Esc or a [data-modal-close] button closes it; so does a
  * click on the backdrop, but only when the press began there and was
  * released there too (a text selection dragged out of the dialog, or a press
  * on the backdrop let go inside the box, does not count) and never for a
