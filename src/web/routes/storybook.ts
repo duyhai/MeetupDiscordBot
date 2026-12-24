@@ -39,13 +39,83 @@ export const STORYBOOK_BUILD_DIR = path.resolve(
 
 /**
  * How long a "yes" from the live Leadership check is reused for the same
- * member. Opening the previews asks for about thirty files at once; without
- * this each one would be its own Discord request. Only a yes is kept: a no,
- * a failure or a timeout is asked again on the next request. A leader whose
- * role is removed is refused at most this long after.
+ * member, measured from when Discord was asked. Opening the previews asks
+ * for about thirty files at once; without this each one would be its own
+ * Discord request. A leader whose role is removed is refused at most this
+ * long after.
  */
 export const LEADER_MEMO_MS = 30_000;
-const MAX_MEMO_ENTRIES = 200;
+/**
+ * How long a "no" is reused, so that someone without the role cannot make
+ * one Discord request per request of theirs. Short: a member who has just
+ * been given the role waits at most this long.
+ */
+export const NOT_LEADER_MEMO_MS = 10_000;
+/** Most members remembered at once; past it, answers that ran out go, then all. */
+export const MAX_MEMO_ENTRIES = 200;
+
+export type LeaderAnswer = 'leader' | 'not-leader' | 'unreachable';
+
+/**
+ * The live Leadership check with a short memory. Requests for the same
+ * member that arrive while Discord is being asked share that one ask. A yes
+ * or a no is kept for its time above, counted from the moment of the ask,
+ * not from the answer. A failure or a timeout is never kept: the next
+ * request asks again.
+ */
+export function createLeaderCheck(deps: {
+  isLeadership: AccessCheck;
+  now: () => Date;
+}): { ask(userId: string): Promise<LeaderAnswer>; remembered(): number } {
+  const kept = new Map<string, { leader: boolean; until: number }>();
+  const asking = new Map<string, Promise<LeaderAnswer>>();
+
+  const remember = (userId: string, leader: boolean, askedAt: number) => {
+    if (!kept.has(userId) && kept.size >= MAX_MEMO_ENTRIES) {
+      const now = deps.now().getTime();
+      for (const [id, entry] of kept) {
+        if (now >= entry.until) {
+          kept.delete(id);
+        }
+      }
+      if (kept.size >= MAX_MEMO_ENTRIES) {
+        kept.clear();
+      }
+    }
+    kept.set(userId, {
+      leader,
+      until: askedAt + (leader ? LEADER_MEMO_MS : NOT_LEADER_MEMO_MS),
+    });
+  };
+
+  return {
+    remembered: () => kept.size,
+    ask(userId) {
+      const askedAt = deps.now().getTime();
+      const entry = kept.get(userId);
+      if (entry !== undefined && askedAt < entry.until) {
+        return Promise.resolve(entry.leader ? 'leader' : 'not-leader');
+      }
+      kept.delete(userId);
+      const inFlight = asking.get(userId);
+      if (inFlight !== undefined) {
+        return inFlight;
+      }
+      const check = leadershipOf(deps.isLeadership, userId)
+        .then((answer) => {
+          if (answer !== 'unreachable') {
+            remember(userId, answer === 'leader', askedAt);
+          }
+          return answer;
+        })
+        .finally(() => {
+          asking.delete(userId);
+        });
+      asking.set(userId, check);
+      return check;
+    },
+  };
+}
 
 /** Only these are ever sent; anything else in the folder is a 404. */
 const TYPES: Record<string, string> = {
@@ -164,28 +234,7 @@ export function registerStorybookRoutes(
   router: express.Router,
   deps: StorybookDeps,
 ): void {
-  const leaderUntil = new Map<string, number>();
-
-  const isLeader = async (userId: string): Promise<boolean | 'unreachable'> => {
-    const now = deps.now().getTime();
-    const until = leaderUntil.get(userId);
-    if (until !== undefined && now < until) {
-      return true;
-    }
-    leaderUntil.delete(userId);
-    const answer = await leadershipOf(deps.isLeadership, userId);
-    if (answer === 'unreachable') {
-      return 'unreachable';
-    }
-    if (answer !== 'leader') {
-      return false;
-    }
-    if (leaderUntil.size >= MAX_MEMO_ENTRIES) {
-      leaderUntil.clear();
-    }
-    leaderUntil.set(userId, now + LEADER_MEMO_MS);
-    return true;
-  };
+  const leaders = createLeaderCheck(deps);
 
   const missing = (res: Response) => {
     res
@@ -197,18 +246,26 @@ export function registerStorybookRoutes(
       );
   };
 
-  /** True for a leader; otherwise the refusal has been sent. */
+  /**
+   * True for a leader; otherwise the refusal has been sent. When Discord
+   * cannot answer, only a session that already carries the Leadership badge
+   * is told so (503). Anyone else gets the same page as an address that
+   * does not exist, so an outage does not show a Moderator that this
+   * address is real.
+   */
   const allowed = async (res: Response): Promise<boolean> => {
     const { session, nonce } = dashboardLocals(res);
-    const leader = await isLeader(session.userId);
-    if (leader === true) {
+    const answer = await leaders.ask(session.userId);
+    if (answer === 'leader') {
       return true;
     }
-    if (leader === 'unreachable') {
+    if (
+      answer === 'unreachable' &&
+      session.staffRoles?.includes('leadership') === true
+    ) {
       // The dashboard's own "the access check is unavailable" page.
       res.status(503).type('html').send(errorPage(503, nonce));
     } else {
-      // The same answer as an address that does not exist.
       notFound(res);
     }
     return false;

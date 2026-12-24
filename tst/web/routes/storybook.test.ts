@@ -10,7 +10,10 @@ import { baseSecurityHeaders } from '../../../src/web/dashboardRouter.js';
 import { registerAllProtectedRoutes } from '../../../src/web/routes/dashboardPages.js';
 import {
   LEADER_MEMO_MS,
+  MAX_MEMO_ENTRIES,
+  NOT_LEADER_MEMO_MS,
   PreviewFiles,
+  createLeaderCheck,
   diskPreviewFiles,
   previewCsp,
 } from '../../../src/web/routes/storybook.js';
@@ -96,7 +99,8 @@ async function setup(
         pages: fakePageDeps({
           now: () => new Date(clock),
           isLeadership,
-          previews: options.previews === null ? undefined : files,
+          previews:
+            options.previews === null ? undefined : (options.previews ?? files),
         }),
       }),
   });
@@ -151,8 +155,9 @@ describe('page previews: who gets in', () => {
     expect(reads()).toBe(0);
   });
 
-  it('refuses when the role check throws, and asks again next time', async () => {
+  it('when the role check throws, a session with the Leadership badge is told to try again, and the next request asks again', async () => {
     const { get, reads, isLeadership } = await setup({
+      badges: ['leadership'],
       isLeadership: async () => {
         throw new Error('Discord is down');
       },
@@ -166,8 +171,39 @@ describe('page previews: who gets in', () => {
     expect(reads()).toBe(0);
   });
 
+  it.each([
+    ['a Moderator', ['moderator'] as const],
+    ['a session with no roles read', undefined],
+  ])(
+    'when the role check throws, %s gets exactly what a missing dashboard page gets',
+    async (_who, badges) => {
+      const { get, reads } = await setup({
+        badges: badges ? [...badges] : undefined,
+        isLeadership: async () => {
+          throw new Error('Discord is down');
+        },
+      });
+      const page = (text: string) => text.replace(/nonce="[^"]+"/g, 'nonce');
+      const missing = await get('/dashboard/no-such-page');
+      expect(missing.status).toBe(404);
+      for (const url of [BASE, `${BASE}/`, `${BASE}/sb-manager/runtime.js`]) {
+        // eslint-disable-next-line no-await-in-loop -- one request at a time
+        const res = await get(url);
+        expect(res.status, url).toBe(404);
+        expect(page(res.text), url).toBe(page(missing.text));
+        expect(res.headers['content-type'], url).toBe(
+          missing.headers['content-type'],
+        );
+        expect(res.headers['cache-control'], url).toBe('no-store');
+        expect(res.headers['x-frame-options'], url).toBe('DENY');
+      }
+      expect(reads()).toBe(0);
+    },
+  );
+
   it('refuses when the role check does not answer in time', async () => {
     const { get, reads, isLeadership } = await setup({
+      badges: ['leadership'],
       isLeadership: () => new Promise<boolean>(() => undefined),
     });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -215,6 +251,48 @@ describe('page previews: who gets in', () => {
     await get(`${BASE}/sb-manager/runtime.js`);
     await get(`${BASE}/index.json`);
     expect(isLeadership).toHaveBeenCalledTimes(1);
+  });
+
+  it('thirty files asked for at once, with nothing remembered, are one Discord request', async () => {
+    let answer: (leader: boolean) => void = () => undefined;
+    const { get, isLeadership } = await setup({
+      isLeadership: () =>
+        new Promise<boolean>((resolve) => {
+          answer = resolve;
+        }),
+    });
+    const all = Array.from({ length: 30 }, () =>
+      get(`${BASE}/sb-manager/runtime.js`).then((res) => res.status),
+    );
+    await vi.waitFor(() => expect(isLeadership).toHaveBeenCalledTimes(1));
+    // Give the other 29 time to arrive while Discord has not answered.
+    await new Promise((resolve) => {
+      setTimeout(resolve, 100);
+    });
+    answer(true);
+    expect(await Promise.all(all)).toEqual(Array(30).fill(200));
+    expect(isLeadership).toHaveBeenCalledTimes(1);
+  });
+
+  it('a "no" is kept for ten seconds, so a Moderator cannot cause a Discord request per request', async () => {
+    let leader = false;
+    const { get, isLeadership, advance, reads } = await setup({
+      isLeadership: async () => leader,
+    });
+    for (let i = 0; i < 12; i += 1) {
+      // eslint-disable-next-line no-await-in-loop -- one request at a time
+      expect((await get(`${BASE}/a${i}.js`)).status).toBe(404);
+    }
+    expect(isLeadership).toHaveBeenCalledTimes(1);
+    // Given the role meanwhile: still the kept "no" until the ten seconds end.
+    leader = true;
+    advance(NOT_LEADER_MEMO_MS - 1);
+    expect((await get(`${BASE}/`)).status).toBe(404);
+    expect(isLeadership).toHaveBeenCalledTimes(1);
+    expect(reads()).toBe(0);
+    advance(1);
+    expect((await get(`${BASE}/`)).status).toBe(200);
+    expect(isLeadership).toHaveBeenCalledTimes(2);
   });
 
   it('a leader whose role is removed mid-session is refused within the memo time', async () => {
@@ -319,6 +397,184 @@ describe('page previews: only the built files', () => {
   it('a build folder that does not exist is the same plain 404', async () => {
     const files = diskPreviewFiles(path.join(root, 'never-built'));
     expect(await files.find(['index.html'])).toBeUndefined();
+  });
+});
+
+describe('page previews: each file-name rule on its own', () => {
+  it('the route refuses a bad name before the files are asked, even if they would answer', async () => {
+    let asked = 0;
+    const anything: PreviewFiles = {
+      find: async () => {
+        asked += 1;
+        return {
+          type: 'text/html; charset=utf-8',
+          etag: 'W/"1"',
+          raw: async () => Buffer.from('SECRET page'),
+          load: async () => ({ body: Buffer.from('SECRET page'), br: false }),
+        };
+      },
+    };
+    const { server, cookie } = await setup({ previews: anything });
+    for (const suffix of [
+      '/.hidden.html',
+      '/..%2foutside.html',
+      '/sb-manager%5cruntime.html',
+      '/index.html%00.html',
+      '/a/b/c/d/e/f/g.html',
+      `/${'a'.repeat(152)}.html`,
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- one request at a time
+      const res = await rawRequest(server, 'GET', `${BASE}${suffix}`, {
+        Cookie: cookie,
+      });
+      expect([400, 404], suffix).toContain(res.status);
+      expect(res.body, suffix).not.toContain('SECRET');
+    }
+    expect(asked).toBe(0);
+    // The stand-in does answer a good name, so the refusals above are the route's.
+    const ok = await rawRequest(server, 'GET', `${BASE}/fine.html`, {
+      Cookie: cookie,
+    });
+    expect(ok.status).toBe(200);
+    expect(asked).toBe(1);
+  });
+
+  it('the files refuse a bad name themselves, whatever the route let through', async () => {
+    const disk = diskPreviewFiles(dir);
+    expect(await disk.find(['index.html'])).toBeDefined();
+    expect(await disk.find(['sb-manager', 'runtime.js'])).toBeDefined();
+    for (const segments of [
+      ['.hidden.html'],
+      ['..', 'outside.html'],
+      ['sb-manager', '..', 'index.html'],
+      ['sb-manager/runtime.js'],
+      ['sb-manager\\runtime.js'],
+      ['index.html\0.html'],
+      [''],
+      [],
+      ['linked.html'],
+      ['notes.txt'],
+      ['sb-manager'],
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- one look at a time
+      expect(await disk.find(segments), segments.join('|')).toBeUndefined();
+    }
+  });
+});
+
+describe('page previews: the short memory of the role check', () => {
+  function memo(answerOf: (id: string) => boolean | Promise<boolean>) {
+    let clock = PAGE_NOW.getTime();
+    const isLeadership = vi.fn(async (id: string) => answerOf(id));
+    const check = createLeaderCheck({
+      isLeadership,
+      now: () => new Date(clock),
+    });
+    return {
+      check,
+      isLeadership,
+      advance: (ms: number) => {
+        clock += ms;
+      },
+    };
+  }
+
+  it('counts a "yes" from when Discord was asked, not from when it answered', async () => {
+    let answer: (leader: boolean) => void = () => undefined;
+    const { check, isLeadership, advance } = memo(
+      () =>
+        new Promise<boolean>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const first = check.ask('1');
+    // Discord takes four seconds to say yes.
+    advance(4_000);
+    answer(true);
+    expect(await first).toBe('leader');
+    advance(LEADER_MEMO_MS - 4_000 - 1);
+    expect(await check.ask('1')).toBe('leader');
+    expect(isLeadership).toHaveBeenCalledTimes(1);
+    advance(1);
+    const second = check.ask('1');
+    expect(isLeadership).toHaveBeenCalledTimes(2);
+    answer(false);
+    expect(await second).toBe('not-leader');
+  });
+
+  it('counts a "no" from the ask too, and keeps it a shorter time than a "yes"', async () => {
+    const { check, isLeadership, advance } = memo(() => false);
+    expect(await check.ask('1')).toBe('not-leader');
+    advance(NOT_LEADER_MEMO_MS - 1);
+    expect(await check.ask('1')).toBe('not-leader');
+    expect(isLeadership).toHaveBeenCalledTimes(1);
+    advance(1);
+    expect(await check.ask('1')).toBe('not-leader');
+    expect(isLeadership).toHaveBeenCalledTimes(2);
+    expect(NOT_LEADER_MEMO_MS).toBeLessThan(LEADER_MEMO_MS);
+  });
+
+  it("never keeps a failure, and one member's answer is not another's", async () => {
+    let fail = true;
+    const { check, isLeadership } = memo((id) => {
+      if (fail) {
+        throw new Error('Discord is down');
+      }
+      return id === '1';
+    });
+    expect(await check.ask('1')).toBe('unreachable');
+    expect(check.remembered()).toBe(0);
+    fail = false;
+    expect(await check.ask('1')).toBe('leader');
+    expect(await check.ask('2')).toBe('not-leader');
+    expect(await check.ask('1')).toBe('leader');
+    expect(isLeadership).toHaveBeenCalledTimes(3);
+  });
+
+  it('shares one ask between requests for the same member, and not across members', async () => {
+    const answers = new Map<string, (leader: boolean) => void>();
+    const { check, isLeadership } = memo(
+      (id) =>
+        new Promise<boolean>((resolve) => {
+          answers.set(id, resolve);
+        }),
+    );
+    const asks = [
+      check.ask('1'),
+      check.ask('1'),
+      check.ask('2'),
+      check.ask('1'),
+    ];
+    await vi.waitFor(() => expect(answers.size).toBe(2));
+    expect(isLeadership).toHaveBeenCalledTimes(2);
+    answers.get('1')?.(true);
+    answers.get('2')?.(false);
+    expect(await Promise.all(asks)).toEqual([
+      'leader',
+      'leader',
+      'not-leader',
+      'leader',
+    ]);
+  });
+
+  it('never remembers more members than its limit: answers that ran out go first', async () => {
+    const { check, advance } = memo(() => false);
+    for (let i = 0; i < MAX_MEMO_ENTRIES - 1; i += 1) {
+      // eslint-disable-next-line no-await-in-loop -- one ask at a time
+      await check.ask(`old-${i}`);
+    }
+    // These ran out; one more member arrives later and is still fresh.
+    advance(NOT_LEADER_MEMO_MS);
+    await check.ask('fresh');
+    expect(check.remembered()).toBe(MAX_MEMO_ENTRIES);
+    await check.ask('next');
+    expect(check.remembered()).toBe(2);
+    // With every answer still fresh, the whole memory is dropped instead.
+    for (let i = 0; i < MAX_MEMO_ENTRIES + 50; i += 1) {
+      // eslint-disable-next-line no-await-in-loop -- one ask at a time
+      await check.ask(`busy-${i}`);
+      expect(check.remembered()).toBeLessThanOrEqual(MAX_MEMO_ENTRIES);
+    }
   });
 });
 

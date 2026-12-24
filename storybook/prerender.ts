@@ -4,8 +4,12 @@
  * renders pages on request (pageServer.ts); a built copy has no server of
  * its own, so the pages are rendered once, here, with the same render.ts.
  *
- * Run from the repository root with the app's own tsx:
- *   yarn tsx storybook/prerender.ts
+ * Run from the repository root with the app's own tsx, after the build, with
+ * the build's folder (scripts/build-storybook.sh does both):
+ *   yarn tsx storybook/prerender.ts storybook/storybook-static.building
+ *
+ * Also writes page/pages.json: each story's id and its page's file, which
+ * the build script and CI use to know every story got its page.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,7 +20,9 @@ import { renderPage } from './render.js';
 import { pageFile } from './stories/page.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const out = path.join(here, 'storybook-static');
+const out = path.resolve(
+  process.argv[2] ?? path.join(here, 'storybook-static'),
+);
 
 interface Entry {
   id: string;
@@ -46,6 +52,7 @@ const index = JSON.parse(
 const stories = Object.values(index.entries).filter((e) => e.type === 'story');
 
 const written = new Map<string, string>();
+const pages: Record<string, string> = {};
 for (const entry of stories) {
   const mod = (await import(
     pathToFileURL(path.join(here, entry.importPath)).href
@@ -60,6 +67,7 @@ for (const entry of stories) {
   const name = asked.pathname.replace(/^\/page\//, '');
   const query = Object.fromEntries(asked.searchParams);
   const file = pageFile(name, query);
+  pages[entry.id] = file;
   const same = written.get(file);
   if (same !== undefined && same !== asked.search) {
     throw new Error(`two different pages would be written to ${file}`);
@@ -71,6 +79,11 @@ for (const entry of stories) {
     fs.writeFileSync(target, await renderPage(name, query));
   }
 }
+
+fs.writeFileSync(
+  path.join(out, 'page', 'pages.json'),
+  JSON.stringify(pages, null, 1),
+);
 
 let compressed = 0;
 const walk = (dir: string) => {

@@ -42,7 +42,18 @@ jobs:
     - name: Build the page previews
       run: bash scripts/build-storybook.sh
     - name: Every story has its page
-      run: test "$(find storybook/storybook-static/page -name '*.html' | wc -l)" -ge 23
+      # Counted from the build's own story list, not a number written here.
+      run: |
+        node -e '
+        const fs = require("fs");
+        const out = "storybook/storybook-static/";
+        const stories = Object.values(JSON.parse(fs.readFileSync(out + "index.json", "utf8")).entries)
+          .filter((e) => e.type === "story");
+        const pages = JSON.parse(fs.readFileSync(out + "page/pages.json", "utf8"));
+        const without = stories.filter((s) => !pages[s.id] || !fs.existsSync(out + pages[s.id]));
+        console.log(`${stories.length} stories, ${without.length} without a page`);
+        process.exit(stories.length > 0 && without.length === 0 ? 0 : 1);
+        '
 
   integration:
     runs-on: ubuntu-latest

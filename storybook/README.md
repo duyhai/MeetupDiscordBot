@@ -11,18 +11,42 @@ The 1.5 Leadership Team can open a built copy at
 menu). Nobody else can: signed out goes to the staff sign-in, and a
 Moderator gets the dashboard's "not found" page.
 
-- `scripts/build-storybook.sh` builds it into `storybook/storybook-static/`
-  (not in git): `storybook build`, then `prerender.ts` writes one file per
-  story with the same `render.ts` the dev server uses, plus a Brotli copy of
-  each text file. Locally: `yarn build:storybook` from the repo root.
+- `scripts/build-storybook.sh` builds it (locally: `yarn build:storybook`
+  from the repo root): `storybook build`, then `prerender.ts` writes one
+  file per story with the same `render.ts` the dev server uses, plus a
+  Brotli copy of each text file. It is all or nothing. The work happens in
+  `storybook/storybook-static.building` and is moved to
+  `storybook/storybook-static` (neither is in git) only when every step has
+  finished. If a step fails, or the whole build passes its limit of 300
+  seconds, both folders are removed, an older build included, so the address
+  answers its plain 404 instead of a half-built Storybook.
 - Heroku runs that script after the app's install (`heroku-postbuild` in the
   root `package.json`). Storybook's packages are installed for the build and
-  removed again. If the build fails the deploy still goes ahead, and the
-  address answers 404 until a build succeeds; CI's `previews` job runs the
-  same script and does fail.
+  removed again. A failed or stopped build never fails the deploy; CI's
+  `previews` job runs the same script and does fail.
+- The build needs Node 24 or newer (the pages are rendered by running the
+  app's code with `tsx`, which cannot load it on Node 22). The script prints
+  the Node version and stops with a clear message below 24. The root
+  `package.json` has no `engines` on purpose: adding it would change how
+  Heroku picks the Node version the app itself runs on.
 - `src/web/routes/storybook.ts` serves the folder: the role is asked of
-  Discord (a yes is reused for 30 seconds), only known file types are sent,
-  and this path has its own content security policy.
+  Discord (a yes is reused for 30 seconds, a no for 10), only known file
+  types are sent, and this path has its own content security policy.
+
+### What runs on the dashboard's address
+
+Storybook's own JavaScript, written by other people, runs in a signed-in
+leader's browser on the same address as the staff dashboard. Two things hold
+it in: `package-lock.json` here pins every package to an exact version with
+an integrity hash, and the content security policy for this path lets the
+page load and talk to nothing outside this site. Hai accepted this on
+2026-12-23 with one rule:
+
+**Any change to the pinned versions in `storybook/` (`package.json` or
+`package-lock.json`) gets a full independent review, the same as app code,
+before it merges.** A version bump here is new code on the dashboard's
+address, not a tooling chore.
+
 - To take it down: remove `heroku-postbuild` and `build:storybook` from the
   root `package.json`, the `previews` job in `.github/workflows/node.js.yml`,
   `scripts/build-storybook.sh`, `src/web/routes/storybook.ts` with its two
