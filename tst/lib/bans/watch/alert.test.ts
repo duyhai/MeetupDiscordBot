@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { BANNED_TAB_URL } from '../../../../src/lib/bans/service.js';
 import {
   BAN_ALERT_CAP,
+  BAN_MARK_TRIES,
   BanHit,
   banHitClaim,
   banHitEntry,
@@ -461,6 +462,207 @@ describe('reportBanHits', () => {
     });
     // No summary either.
     expect(second.posted).toHaveLength(1);
+  });
+
+  it('a cancel between the claim and the post posts nothing and frees the claim', async () => {
+    const cancel = new AbortController();
+    const { deps, store } = fakeAlertDeps();
+    deps.claimHit = async (claim) => {
+      const token = await store.claimHit(claim);
+      cancel.abort();
+      return token;
+    };
+    expect(
+      await reportBanHits(
+        deps,
+        [rosterHit('1001'), rosterHit('1002')],
+        10,
+        cancel.signal,
+      ),
+    ).toEqual({ ...NONE, stopped: 2 });
+    expect(deps.post).not.toHaveBeenCalled();
+    // The next run may take it at once, and posts it.
+    const next = fakeAlertDeps({ store });
+    expect(await reportBanHits(next.deps, [rosterHit('1001')])).toEqual({
+      ...NONE,
+      posted: 1,
+    });
+  });
+
+  describe('when the alert landed but marking it posted fails', () => {
+    afterEach(() => vi.useRealTimers());
+
+    it('tries the mark again, so it is never posted a second time', async () => {
+      vi.useFakeTimers();
+      const { deps, store, posted } = fakeAlertDeps();
+      let failures = 2;
+      const markPosted = vi.fn(
+        async (...args: Parameters<typeof store.markPosted>) => {
+          if (failures > 0) {
+            failures -= 1;
+            throw new Error('db hiccup');
+          }
+          await store.markPosted(...args);
+        },
+      );
+      deps.markPosted = markPosted;
+      const run = reportBanHits(deps, [rosterHit('1001')]);
+      await vi.runAllTimersAsync();
+      expect(await run).toEqual({ ...NONE, posted: 1 });
+      expect(markPosted).toHaveBeenCalledTimes(3);
+      expect(store.postedCount()).toBe(1);
+      store.advance(LEASE_MS);
+      await reportBanHits(deps, [rosterHit('1001')]);
+      expect(posted).toHaveLength(1);
+    });
+
+    it('gives up after a few tries, and never releases what was posted', async () => {
+      vi.useFakeTimers();
+      const { deps } = fakeAlertDeps();
+      const markPosted = vi.fn(async () => {
+        throw new Error('db down');
+      });
+      deps.markPosted = markPosted;
+      const run = reportBanHits(deps, [rosterHit('1001')]);
+      await vi.runAllTimersAsync();
+      expect(await run).toEqual({ ...NONE, posted: 1 });
+      expect(markPosted).toHaveBeenCalledTimes(BAN_MARK_TRIES);
+      expect(deps.release).not.toHaveBeenCalled();
+    });
+  });
+
+  it("puts id matches first and one RSVP each before anyone's second", async () => {
+    const { deps, posted } = fakeAlertDeps();
+    const rsvp = (meetupId: string, eventId: string): BanHit => ({
+      match: { banId: 7, reason: 'meetup-id' },
+      source: 'rsvp',
+      subject: { meetupId },
+      eventId,
+    });
+    const counts = await reportBanHits(deps, [
+      nameHit('2001'),
+      ...['501', '502', '503', '504'].map((id) => rsvp('1001', id)),
+      rsvp('1002', '501'),
+      rosterHit('1003'),
+    ]);
+    expect(
+      posted.map((entry) => /member (\d+)/.exec(entry.description ?? '')?.[1]),
+    ).toEqual(['1003', '1001', '1002', '1001', '1001', '2001', undefined]);
+    expect(counts).toEqual({ ...NONE, posted: 6, overCap: 1 });
+  });
+
+  describe('a name alert first, then an id match', () => {
+    const verify = (
+      reason: 'name' | 'meetup-id' | 'discord-id',
+      source: 'verify' | 'link' | 'server-join' = 'verify',
+    ): BanHit => ({
+      source,
+      match: { banId: 7, reason },
+      subject: { discordId: DISCORD, meetupId: '3003' },
+    });
+
+    it.each(['verify', 'link', 'server-join'] as const)(
+      'the id match gets through at %s, once, and no name after it',
+      async (source) => {
+        const { deps, posted } = fakeAlertDeps();
+        await reportBanHits(deps, [verify('name')]);
+        await reportBanHits(deps, [verify('discord-id', source)]);
+        await reportBanHits(deps, [verify('meetup-id')]);
+        await reportBanHits(deps, [verify('name', source)]);
+        await reportBanHits(deps, [verify('name')]);
+        expect(posted.map((entry) => entry.title)).toEqual([
+          'Check: name close to a ban record',
+          'URGENT: possible banned member',
+        ]);
+      },
+    );
+
+    it('both in one batch is one alert, the id match', async () => {
+      const { deps, posted } = fakeAlertDeps();
+      await reportBanHits(deps, [verify('name'), verify('meetup-id', 'link')]);
+      expect(posted.map((entry) => entry.title)).toEqual([
+        'URGENT: possible banned member',
+      ]);
+    });
+  });
+
+  describe('one Discord account seen in different places', () => {
+    const seen = (
+      source: 'verify' | 'link' | 'server-join',
+      banId = 7,
+      discordId = DISCORD,
+    ): BanHit => ({
+      source,
+      match: { banId, reason: 'discord-id' },
+      subject: {
+        discordId,
+        ...(source === 'server-join' ? {} : { meetupId: '3003' }),
+      },
+    });
+
+    it.each([
+      ['server-join', 'verify'],
+      ['verify', 'server-join'],
+      ['link', 'server-join'],
+      ['verify', 'link'],
+    ] as const)('%s one day, %s the next: one alert', async (first, then) => {
+      const { deps, posted } = fakeAlertDeps();
+      await reportBanHits(deps, [seen(first)]);
+      expect(await reportBanHits(deps, [seen(then)])).toEqual({
+        ...NONE,
+        suppressed: 1,
+      });
+      expect(posted).toHaveLength(1);
+    });
+
+    it('both in one batch is one alert, and counts once past the cap', async () => {
+      const { deps, posted } = fakeAlertDeps();
+      const both = [seen('server-join'), seen('verify')];
+      expect(await reportBanHits(deps, both, 0)).toMatchObject({ overCap: 1 });
+      posted.length = 0;
+      expect(await reportBanHits(deps, both)).toEqual({
+        ...NONE,
+        posted: 1,
+        suppressed: 1,
+      });
+      expect(posted).toHaveLength(1);
+    });
+
+    it('two processes seeing them in different places at once post one alert', async () => {
+      const store = fakeHitStore();
+      const a = fakeAlertDeps({ store });
+      const b = fakeAlertDeps({ store });
+      await Promise.all([
+        reportBanHits(a.deps, [seen('server-join')]),
+        reportBanHits(b.deps, [seen('verify')]),
+      ]);
+      expect(a.posted.length + b.posted.length).toBe(1);
+    });
+
+    it('a post that failed in one place is posted from the other, once', async () => {
+      const { deps, posted, state, store } = fakeAlertDeps({ postOk: false });
+      await reportBanHits(deps, [seen('server-join')]);
+      state.postOk = true;
+      await reportBanHits(deps, [seen('verify')]);
+      expect(posted).toHaveLength(1);
+      // The first sighting is not left behind to be offered every day.
+      expect(await store.unposted()).toEqual([]);
+    });
+
+    it('another ban record or another account still alerts', async () => {
+      const { deps, posted } = fakeAlertDeps();
+      await reportBanHits(deps, [seen('server-join')]);
+      await reportBanHits(deps, [seen('verify', 8)]);
+      await reportBanHits(deps, [seen('verify', 7, '222222222222222222')]);
+      expect(posted).toHaveLength(3);
+    });
+
+    it('being in the Meetup group and then verifying are two different alerts', async () => {
+      const { deps, posted } = fakeAlertDeps();
+      await reportBanHits(deps, [rosterHit('3003')]);
+      await reportBanHits(deps, [seen('verify')]);
+      expect(posted).toHaveLength(2);
+    });
   });
 
   it('still posts when the read of what was already posted fails', async () => {

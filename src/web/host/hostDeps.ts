@@ -16,7 +16,7 @@ import {
   SERVER_ROLES,
 } from '../../constants.js';
 import { exchangeMeetupCode } from '../../lib/client/oauth/providers.js';
-import { resolveHost } from '../../lib/hosts/eligibility.js';
+import { isSiteHost, resolveHost } from '../../lib/hosts/eligibility.js';
 import {
   HostEventsDeps,
   organizerGroupEvents,
@@ -88,6 +88,8 @@ import {
   volunteerFacts,
 } from '../../lib/hostingPath/cohostFacts.js';
 import { tellCohosts } from '../../lib/hostingPath/cohostMessages.js';
+import type { ReminderTickDeps } from '../../lib/hostingPath/reminderTick.js';
+import { hostsToTell } from './cohostTell.js';
 import { PostgresBanRepository } from '../../lib/repositories/postgresBanRepository.js';
 import { PostgresCohostRepository } from '../../lib/repositories/postgresCohostRepository.js';
 import { PostgresSuspensionRepository } from '../../lib/repositories/postgresSuspensionRepository.js';
@@ -311,7 +313,9 @@ export function feedbackPageDeps(): FeedbackPageDeps {
 }
 
 export function cohostPageDeps(events: HostEventsDeps): CohostPageDeps {
+  const resolveDeps = hostResolveDeps(() => discordClient);
   return {
+    isSiteHost: (memberId) => isSiteHost(resolveDeps, memberId),
     store: () => PostgresCohostRepository.instance(),
     hosts: {
       ...productionHostChanges(() => discordClient),
@@ -348,6 +352,34 @@ export function cohostPageDeps(events: HostEventsDeps): CohostPageDeps {
       SERVER_ROLES.leadership,
     ),
     now: events.now,
+  };
+}
+
+/**
+ * The reminder tick's production deps. Any stage but Off: the hosts were
+ * asked whatever the flag says about them, and can open the request. The
+ * link is to the request, never Home, which shows them nothing outside the
+ * flag.
+ */
+export function productionReminderTickDeps(): ReminderTickDeps {
+  const cohost = cohostPageDeps({
+    fetchGroupEvents: organizerGroupEvents(() => discordClient),
+    now: () => new Date(),
+  });
+  return {
+    now: cohost.now,
+    cache: () => ApplicationCache(),
+    active: () =>
+      productionFeatures().enabled('hosting-path', {
+        meetupMemberId: '',
+        leadership: true,
+      }),
+    store: () => PostgresCohostRepository.instance(),
+    upcoming: cohost.upcoming,
+    hostsToTell: (event) => hostsToTell(cohost, event),
+    canAccept: (eventId) => cohost.hosts.writesAllowed(eventId),
+    tell: (event, requestId, to) =>
+      cohost.tell('request-reminder', event, requestId, to, ''),
   };
 }
 
