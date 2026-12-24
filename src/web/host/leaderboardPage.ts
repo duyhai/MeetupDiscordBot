@@ -979,7 +979,7 @@ function hallOfFameBody(
         ...data.medals.map((m) => m.memberId),
       ])}
       ${medalsNote(data)} ${lifetimeTable(data, selfId, allHosts)}
-      ${marksLegend()} ${updatedLine(data)}
+      ${marksLegend({ trophy: true })} ${updatedLine(data)}
     </div>
     ${awardsSection(data, nameOfHost)}
     <div class="card">

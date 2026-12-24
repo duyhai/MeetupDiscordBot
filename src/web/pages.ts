@@ -544,21 +544,16 @@ table.award-board th:last-child,table.award-board td:last-child{white-space:nowr
 table.leaderboard tr.phone-only,p.table-toggle.phone-only{display:none}
 table.leaderboard tr.you-row,table.leaderboard tr.you-row td{background:var(--accent-soft)}
 table.leaderboard .c-more,details.all-hosts.phone-only{display:none}
-/* Leaderboard marks. A medal is a small disc with its letter, so colour is never the only clue, then how many; a best
-   streak is a small picture and a number. The medal colours are the same in light and dark: each disc carries its own
-   dark letter. */
+/* Leaderboard marks: a small drawing (ui/marks.ts, one sprite per page) and a number. The drawings carry their own
+   colours, the same in light and dark, and a medal its place, so colour is never the only clue. */
 .marks{display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);font-size:var(--t-sm);
   font-variant-numeric:tabular-nums;vertical-align:middle}
-.marks>b{display:inline-flex;align-items:center;gap:2px;font-weight:600;white-space:nowrap}
-/* The disc and its letter are drawn here, not in the page: a board has hundreds of them. */
-.marks>b::before{box-sizing:border-box;display:inline-grid;place-items:center;width:15px;height:15px;border:1.5px solid;border-radius:50%;
-  font-size:.5625rem;font-weight:800;line-height:1}
-.marks>b.g::before{content:"G";background:#f2c230;border-color:#a87b00;color:#3d2c00}
-.marks>b.s::before{content:"S";background:#cfd4da;border-color:#6d7681;color:#1f2933}
-.marks>b.b::before{content:"B";background:#d99a6c;border-color:#8a4f24;color:#3a1a05}
-.marks>i{display:inline-flex;align-items:center;gap:1px;color:var(--muted);font-style:normal;font-weight:600;white-space:nowrap}
-/* Each is a reference to the page's one sprite (marksLegend). */
-.marks>i svg{flex:none;width:14px;height:14px}
+/* The gap keeps the place drawn on a medal clear of the count beside it. */
+.marks>b,.marks>i{display:inline-flex;align-items:center;gap:3px;font-weight:600;white-space:nowrap}
+.marks>i{color:var(--muted);font-style:normal}
+.marks svg{flex:none;width:18px;height:18px}
+/* One on its own in a line of text: it never makes the line taller. */
+svg.mark{width:20px;height:20px;margin:-3px 0;vertical-align:middle;position:relative;top:-1px}
 .marks-sprite{position:absolute;width:0;height:0}
 /* Leaderboard rows, two lines each. A computer: the name with the medals under it, the streaks running now with the
    best ever under them in words, and the count at the end. These cells are only a phone's: what its opened row says,
@@ -574,7 +569,7 @@ table.leaderboard td.c-host .l2{display:flex;margin-top:3px}
 table.leaderboard td.c-host .l2>i{display:none}
 /* The flame and the gem stay side by side: a long name takes the wrap, never the pair. */
 table.leaderboard td.c-st .marks{flex-wrap:nowrap}
-table.leaderboard td.c-st .marks>i{gap:3px;color:var(--fg)}
+table.leaderboard td.c-st .marks>i{color:var(--fg)}
 table.leaderboard td.c-st .best{display:block;margin-top:3px;font-size:var(--t-sm);color:var(--muted)}
 table.leaderboard td.c-st .none{font-size:var(--t-sm);color:var(--muted)}}
 /* A tablet: the columns keep set widths, so a long name wraps inside its own cell and never squeezes the streaks
@@ -1331,8 +1326,10 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
 .lb-js table.leaderboard:not(.award-board) td.c-host .l1{display:flex;align-items:center;gap:var(--s2);min-width:0}
 /* With the line to itself a name is never cut: a very long one wraps. */
 .lb-js table.leaderboard:not(.award-board) td.c-host .l1 .who bdi{overflow:visible;white-space:normal;overflow-wrap:break-word}
-.lb-js table.leaderboard:not(.award-board) td.c-host .l2{display:flex;justify-self:start;gap:var(--s1) var(--s2);font-size:.75rem}
-.lb-js table.leaderboard:not(.award-board) td.c-host .l2>b::before{width:13px;height:13px;font-size:.5rem}
+.lb-js table.leaderboard:not(.award-board) td.c-host .l2{display:flex;justify-self:start;gap:var(--s1) 6px;font-size:.75rem}
+/* Closer together, so five marks fit on one line: the drawings have some room of their own at the sides. */
+.lb-js table.leaderboard:not(.award-board) td.c-host .l2>*{gap:2px}
+@media (max-width:389.98px){.lb-js table.leaderboard:not(.award-board) td.c-host .l2{column-gap:var(--s1)}}
 /* The opened row says the marks in words: the line of them goes. On paper every row is opened, so it goes there too. */
 .lb-js table.leaderboard:not(.award-board) tr.open td.c-host .l2{display:none}
 /* A host with no medal in an awarded month: no bare "Medal:" line. */

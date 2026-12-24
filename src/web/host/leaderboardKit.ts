@@ -12,14 +12,15 @@ import {
 } from '../../lib/leaderboard/standings.js';
 import { tz } from '../../util/timezone.js';
 import { SafeHtml, SafeUrl, html, localUrl } from '../html.js';
+import { MarkName, marksSprite, namedMark, smallMark } from '../ui/marks.js';
 import { HOST_BASE } from './hostSession.js';
 
 export const LEADERBOARD_PATH = `${HOST_BASE}/leaderboard`;
 
-export const MEDAL_ICON: Record<MedalPlace, string> = {
-  1: '🥇',
-  2: '🥈',
-  3: '🥉',
+const MEDAL_MARK: Record<MedalPlace, MarkName> = {
+  1: 'gold',
+  2: 'silver',
+  3: 'bronze',
 };
 export const MEDAL_NAME: Record<MedalPlace, string> = {
   1: 'Gold',
@@ -33,44 +34,32 @@ export const plural = (n: number, one: string, many = `${one}s`) =>
 export const monthName = (month: string) =>
   dayjs(`${month}-01`).format('MMMM YYYY');
 
-/** An emoji with its words for screen readers and on hover. */
-export function emoji(icon: string, label: string): SafeHtml {
-  return html`<span role="img" aria-label="${label}" title="${label}"
-    >${icon}</span
-  >`;
-}
-
 export function medalBadge(place: MedalPlace, month?: string): SafeHtml {
   const label = month
     ? `${MEDAL_NAME[place]} medal, ${monthName(month)}`
     : `${MEDAL_NAME[place]} medal`;
-  return emoji(MEDAL_ICON[place], label);
+  return namedMark(MEDAL_MARK[place], label);
 }
-
-/** Icons per Hai: weekly is the prestige streak (💎), daily is being on fire (🔥). */
-export const WEEKLY_STREAK_ICON = '💎';
-export const DAILY_STREAK_ICON = '🔥';
-
-const MEDAL_CLASS: Record<MedalPlace, string> = { 1: 'g', 2: 's', 3: 'b' };
 
 /*
  * The marks are small on purpose, in bytes too: a board of 64 hosts draws
  * some 500 of them and the app sends its pages uncompressed. So a mark is
- * one short element, its letter or picture comes from the stylesheet or the
- * one sprite on the page (marksLegend), and what it means is said once, in
- * words, beside each group (never on each mark). Every group of marks is
+ * one short element, its picture comes from the one sprite on the page
+ * (ui/marks.ts, placed by marksLegend), and what it means is said once, in
+ * words, beside each group (never on each mark). Per Hai: weekly is the
+ * prestige streak (gem), daily is being on fire (flame). Every group of marks is
  * hidden from screen readers by whoever places it, with those words next
  * to it.
  */
 
 /**
- * A medal as a small disc, then how many when `count` is given. The
- * stylesheet draws its letter (G, S, B), so colour is never the only clue.
+ * A medal, then how many when `count` is given. The drawing carries its
+ * place (1, 2, 3), so colour is never the only clue.
  * Styled only inside a `.marks` group, like the streak marks.
  */
 export function medalDisc(place: MedalPlace, count?: number): SafeHtml {
   // prettier-ignore
-  return html`<b class="${MEDAL_CLASS[place]}">${count ?? ''}</b>`;
+  return html`<b>${smallMark(MEDAL_MARK[place])}${count ?? ''}</b>`;
 }
 
 /** How many of each medal: gold, silver, bronze. */
@@ -82,7 +71,7 @@ export function medalCounts(medals: Medal[]): Record<MedalPlace, number> {
   return counts;
 }
 
-/** A disc and a count per kind of medal held; nothing for a kind at zero. */
+/** A medal and a count per kind of medal held; nothing for a kind at zero. */
 export function medalDiscs(medals: Medal[]): SafeHtml[] {
   const counts = medalCounts(medals);
   return ([1, 2, 3] as const)
@@ -98,13 +87,12 @@ export function medalWords(medals: Medal[]): string {
     : `${counts[1]} gold, ${counts[2]} silver, ${counts[3]} bronze`;
 }
 
-// Each carries its size: without the stylesheet an svg is 300 by 150.
 // prettier-ignore
 const flame = (text: string | number): SafeHtml =>
-  html`<i><svg width="14" height="14"><use href="#fl"/></svg>${text}</i>`;
+  html`<i>${smallMark('flame')}${text}</i>`;
 // prettier-ignore
 const gem = (text: string | number): SafeHtml =>
-  html`<i><svg width="14" height="14"><use href="#gm"/></svg>${text}</i>`;
+  html`<i>${smallMark('gem')}${text}</i>`;
 
 /**
  * The streaks running now as small marks: a flame and the days in a row, a
@@ -152,45 +140,12 @@ export function bestStreakWords(streaks: HostStreaks): string {
 }
 
 /**
- * The two streak pictures, once per page: every flame and gem on the page
- * is a reference to these. The line and fill are on the drawings, so they
- * are still line drawings without the stylesheet.
- */
-const MARKS_SPRITE = html`<svg
-  class="marks-sprite"
-  width="0"
-  height="0"
-  aria-hidden="true"
-  focusable="false"
->
-  <symbol id="fl" viewBox="0 0 24 24">
-    <path
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.8"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      d="M12 3.5c.5 3.5 4.5 5 4.5 9.5a4.5 4.5 0 0 1-9 0c0-1.8.8-3 1.8-4 .2 1.5 1 2.3 1.7 2.5-.3-3 .2-5.5 1-8z"
-    />
-  </symbol>
-  <symbol id="gm" viewBox="0 0 24 24">
-    <path
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.8"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      d="M6.5 4.5h11l3.5 5-9 10.5-9-10.5zM3 9.5h18M9.5 4.5 8 9.5l4 10.5 4-10.5-1.5-5"
-    />
-  </symbol>
-</svg>`;
-
-/**
  * What the marks mean, and how a streak is counted. It also holds the
- * page's one sprite, so every page with marks must show it.
+ * page's one sprite, so every page with these marks must show it.
+ * `trophy`: the page has award boards.
  */
-export function marksLegend(): SafeHtml {
-  return html`${MARKS_SPRITE}
+export function marksLegend({ trophy = false } = {}): SafeHtml {
+  return html`${marksSprite({ trophy })}
     <p class="marks-legend">
       <span
         ><span class="marks" aria-hidden="true">${medalDisc(1)}</span>

@@ -179,8 +179,19 @@ describe('host profile', () => {
     expect(res.text).toContain('Outdoors: 1 event');
     // Titles are escaped; streaks have text alternatives.
     expect(res.text).not.toContain('<script>alert');
-    expect(res.text).toContain('aria-label="Weekly streak"');
-    expect(res.text).toContain('aria-label="Daily streak"');
+    // Our own drawings, from the page's one sprite, no emoji.
+    const named = (label: string, id: string) =>
+      `<span role="img" aria-label="${label}" title="${label}"><svg class="mark"\n` +
+      `width="20" height="20" aria-hidden="true"><use href="#${id}"/></svg></span>`;
+    expect(res.text).toContain(
+      `<dt>${named('Weekly streak', 'gm')} Weekly streak</dt>`,
+    );
+    expect(res.text).toContain(
+      `<dt>${named('Daily streak', 'fl')} Daily streak</dt>`,
+    );
+    expect(res.text).toContain(named('Gold medal, October 2026', 'md1'));
+    expect(res.text.match(/class="marks-sprite"/g)).toHaveLength(1);
+    expect(res.text).not.toMatch(/[🥇🥈🥉🔥💎🏆]/u);
     // Hosting only: the one read is the host's own hosted events.
     expect(hostedEvents).toHaveBeenCalledWith('1');
   });
