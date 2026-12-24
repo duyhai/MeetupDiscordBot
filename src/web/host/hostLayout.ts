@@ -1,16 +1,21 @@
-import { dumpling } from '../ui/dumpling.js';
 import type { HostTier, StaffRole } from '../../lib/hosts/eligibility.js';
 import { DASHBOARD_BASE } from '../../lib/reports/dashboardPaths.js';
-import { ACCOUNT_MENU_SCRIPT, accountMenu } from '../accountMenu.js';
+import {
+  ACCOUNT_MENU_SCRIPT,
+  APPEARANCE_READY_SCRIPT,
+  accountMenu,
+  appearanceMenu,
+} from '../accountMenu.js';
 import { SafeHtml, SafeUrl, html, localUrl, pageLink } from '../html.js';
 import { hostBadges } from '../roleBadges.js';
 import { PRELOAD_RULES } from '../navPolish.js';
 import { siteStyleHref } from '../siteStyle.js';
+import { dumpling } from '../ui/dumpling.js';
 import { icon } from '../ui/icons.js';
-import { THEME_SCRIPT, themeToggle as themeToggleMarkup } from '../theme.js';
+import { THEME_SCRIPT } from '../theme.js';
 import { CALENDAR_VIEW_SCRIPT } from './hostScripts.js';
 import { HOST_BASE, HostRole } from './hostSession.js';
-import { isPayPath, safeReturnPath } from './returnTo.js';
+import { isMoneyAddress, isPayPath, safeReturnPath } from './returnTo.js';
 
 /** The host site's pages, in order. Links and labels are fixed. */
 export const HOST_NAV_ITEMS = [
@@ -152,6 +157,7 @@ export function hostLayout({
   homeCount,
   mayPreload = false,
   showPath = false,
+  centered = false,
   body,
   script,
   headScript,
@@ -175,6 +181,8 @@ export function hostLayout({
   mayPreload?: boolean;
   /** The Become a host and Co-host nav items. */
   showPath?: boolean;
+  /** One card in the middle and a footer line: the sign-in pages. Signed out only. */
+  centered?: boolean;
   body: SafeHtml;
   /** staticRaw constants, each its own script: the page's progressive enhancement. */
   script?: SafeHtml | readonly SafeHtml[];
@@ -198,15 +206,26 @@ export function hostLayout({
         logoutAction: localUrl(`${HOST_BASE}/logout`),
         csrfToken: user.csrfToken,
       })
-    : themeToggleMarkup();
+    : appearanceMenu();
   const nav = user ? hostNav(current, role, showPath, homeCount) : '';
   const headerClass = user ? 'site with-nav' : 'site';
   const pageScripts: readonly SafeHtml[] =
     script === undefined ? [] : Array.isArray(script) ? script : [script];
   // Signed in: links to the calendar carry its remembered view.
+  // Signed out: the same script closes the Appearance menu.
   const scripts = user
     ? [...pageScripts, CALENDAR_VIEW_SCRIPT, ACCOUNT_MENU_SCRIPT]
-    : pageScripts;
+    : [...pageScripts, ACCOUNT_MENU_SCRIPT];
+  const isCentered = centered && !user;
+  // The Appearance button is hidden until this runs: without scripts it
+  // could open nothing.
+  // prettier-ignore
+  const ready = user ? '' : html`<script nonce="${nonce}">${APPEARANCE_READY_SCRIPT}</script>`;
+  const footer = isCentered
+    ? html`<footer class="signin-foot">
+        Run by volunteers for the 1.5 Gen Asians group
+      </footer>`
+    : '';
   // prettier-ignore
   const scriptTag = scripts.map((s) => html`<script nonce="${nonce}">${s}</script>`);
   const sheetTags = (assets?.stylesheets ?? []).map(
@@ -227,16 +246,16 @@ export function hostLayout({
 <meta name="robots" content="noindex, nofollow">
 <title>${title} · 1.5 Gen Asians hosts</title>
 <link rel="stylesheet" href="${siteStyleHref()}" nonce="${nonce}">
-<script nonce="${nonce}">${THEME_SCRIPT}</script>${
+<script nonce="${nonce}">${THEME_SCRIPT}</script>${ready}${
     headScript ? html`<script nonce="${nonce}">${headScript}</script>` : ''
   }
 ${sheetTags}
 </head>
-${user ? html`<body class="has-bar">` : html`<body>`}
+${user ? html`<body class="has-bar">` : isCentered ? html`<body class="signin-page">` : html`<body>`}
 <a class="skip" href="#main">Skip to main content</a>
 <header class="${headerClass}"><div class="bar"><strong class="brand">1.5 Gen Asians</strong>${nav}${account}</div></header>
 <main id="main" tabindex="-1">${body}</main>
-${assetScripts}${scriptTag}${preload}
+${footer}${assetScripts}${scriptTag}${preload}
 </body>
 </html>`.value;
 }
@@ -248,38 +267,40 @@ export function hostLoginPage(
   next?: string,
 ): string {
   const safeNext = safeReturnPath(next);
-  const start = (provider: 'discord' | 'meetup') =>
-    pageLink(`/host/auth/${provider}/start`, { next: safeNext });
+  // Meetup only: Discord is linked after signing in, or from our server.
+  const start = pageLink('/host/auth/meetup/start', { next: safeNext });
   // From a pay link: someone paying for an event, who may never have
   // hosted and is known by their Meetup account only.
-  if (safeNext !== undefined && isPayPath(safeNext)) {
-    return hostLayout({
-      title: 'Sign in',
-      nonce,
-      body: html`<div class="card">
-        <h1>Sign in</h1>
-        <p>Sign in with Meetup to see how to pay for this event.</p>
-        ${notice ? html`<p class="note">${notice}</p>` : ''}
-        <div class="actions">
-          <a class="button" href="${start('meetup')}">Sign in with Meetup</a>
-        </div>
-      </div>`,
-    });
-  }
+  const paying = safeNext !== undefined && isPayPath(safeNext);
+  // Never the dumpling when the sign-in is for an address about money.
+  const money = safeNext !== undefined && isMoneyAddress(safeNext);
+  const words = paying
+    ? {
+        heading: 'Sign in to see how to pay',
+        lede: 'Sign in with Meetup to see how to pay for this event.',
+        small: html`<strong
+            >You will go straight to the payment page after you sign in.</strong
+          >
+          We ask so that only people going to the event see the payment details.`,
+      }
+    : {
+        heading: 'Welcome back',
+        lede: 'For members who have hosted with us, and for linked members to see their 1.5 Gen Wrapped.',
+        small: html`We use your Meetup account, the one you RSVP with. Hosts can
+        link Discord after signing in. Everyone else links from our Discord
+        server.`,
+      };
   return hostLayout({
     title: 'Sign in',
     nonce,
-    body: html`<div class="card">
-      <h1>Host sign-in</h1>
-      <p>
-        For members who have hosted an event with us, and for linked members to
-        see their 1.5 Gen Wrapped.
-      </p>
+    centered: true,
+    body: html`<div class="card signin-card">
+      ${money ? '' : dumpling('hello')}
+      <h1>${words.heading}</h1>
+      <p class="lede">${words.lede}</p>
       ${notice ? html`<p class="note">${notice}</p>` : ''}
-      <div class="actions">
-        <a class="button" href="${start('discord')}">Sign in with Discord</a>
-        <a class="button" href="${start('meetup')}">Sign in with Meetup</a>
-      </div>
+      <a class="button go" href="${start}">Sign in with Meetup</a>
+      <p class="small">${words.small}</p>
     </div>`,
   });
 }

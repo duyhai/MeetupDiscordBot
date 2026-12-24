@@ -26,6 +26,9 @@ const SHOW_LABELS: Record<BanState, string> = {
   lifted: 'Lifted',
 };
 
+/** What the choices row can mark as current: a state, or the Reference view. */
+export type BanShow = BanState | 'reference';
+
 /** `?show=` when it is one of the two states (a plain string), else active. */
 export function parseBanShow(value: unknown): BanState {
   return BAN_STATES.find((s) => s === value) ?? 'active';
@@ -33,7 +36,7 @@ export function parseBanShow(value: unknown): BanState {
 
 /** '/dashboard/bans' (the Banned page), plus `show` and `result` when given. */
 export function bannedTabPath(
-  params: { show?: BanState; result?: string } = {},
+  params: { show?: BanShow; result?: string } = {},
 ): string {
   const query = new URLSearchParams();
   if (params.show !== undefined) {
@@ -308,17 +311,28 @@ function banRowHtml(
   </tr>`;
 }
 
-function showChoices(
-  current: BanState,
+/**
+ * Active, Lifted and, with `reference` (1.5 Leadership Team, display), the
+ * Reference view. Without it the row is exactly the two states.
+ */
+export function showChoices(
+  current: BanShow,
   counts: Record<BanState, number>,
+  reference: boolean,
 ): SafeHtml {
+  const referenceChoice =
+    current === 'reference'
+      ? html`<strong>Reference view</strong>`
+      : html`<a href="${localUrl(bannedTabPath({ show: 'reference' }))}"
+          >Reference view</a
+        >`;
   return html`<nav class="pager choices" aria-label="Bans">
     ${BAN_STATES.map((show) => {
       const label = `${SHOW_LABELS[show]} (${Number(counts[show]) || 0})`;
       return show === current
         ? html`<strong>${label}</strong>`
         : html`<a href="${localUrl(bannedTabPath({ show }))}">${label}</a>`;
-    })}
+    })}${reference ? referenceChoice : ''}
   </nav>`;
 }
 
@@ -454,5 +468,5 @@ export function bannedTabBody(view: BannedTabView): SafeHtml {
           </p>`
     }
     <h2>Banned members</h2>
-    ${showChoices(view.show, view.counts)} ${bansTable(view)}`;
+    ${showChoices(view.show, view.counts, view.leader)} ${bansTable(view)}`;
 }

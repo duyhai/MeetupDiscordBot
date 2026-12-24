@@ -35,6 +35,12 @@ export const FEATURES = {
       'Hosts check people in at an event, confirm first-timers match their photo and mark no-shows on the site.',
     built: true,
   },
+  'ban-watch': {
+    name: 'Ban watch',
+    description:
+      'Leadership is alerted when someone on the ban list, or a likely second account, shows up.',
+    built: true,
+  },
 } as const satisfies Record<string, FeatureInfo>;
 export type FeatureKey = keyof typeof FEATURES;
 

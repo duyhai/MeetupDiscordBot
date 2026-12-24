@@ -46,14 +46,27 @@ const logger = new Logger({ name: 'dashboard' });
 // eslint-disable-next-line @stylistic/max-len -- one line, so the script text is exactly what runs
 export const BAN_PHOTO_SCRIPT = staticRaw`document.querySelectorAll('form[data-ban-photo]').forEach(function(f){var note=f.querySelector('[data-ban-photo-nojs]'),label=f.querySelector('label'),input=f.querySelector('input[type=file]'),field=f.querySelector('input[name=photo]'),canvas=f.querySelector('canvas'),status=f.querySelector('[data-ban-photo-status]'),button=f.querySelector('button[type=submit]');if(!note||!label||!input||!field||!canvas||!status||!button){return;}note.hidden=true;if(typeof createImageBitmap!=='function'||typeof HTMLCanvasElement==='undefined'||!HTMLCanvasElement.prototype.toBlob){status.textContent='This browser cannot prepare the photo. Use a current Chrome, Edge, Firefox or Safari.';return;}label.hidden=false;var run=0,steps=[0.8,0.7,0.6,0.5];function fail(mine,t){if(mine===run){field.value='';button.disabled=true;status.textContent=t;}}f.addEventListener('submit',function(e){if(button.disabled||!field.value){e.preventDefault();}});function done(mine,blob){blob.arrayBuffer().then(function(buf){if(mine!==run){return;}var b=new Uint8Array(buf),s='';for(var k=0;k<b.length;k+=8192){s+=String.fromCharCode.apply(null,b.subarray(k,k+8192));}field.value=btoa(s).split('+').join('-').split('/').join('_').replace(/=+$/,'');status.textContent='Ready: '+Math.ceil(b.length/1024)+' KB';button.disabled=false;},function(){fail(mine,'That photo could not be prepared. Try another picture.');});}function encode(mine,type,i){canvas.toBlob(function(blob){if(mine!==run){return;}if(!blob){fail(mine,'That photo could not be prepared. Try another picture.');return;}if(type==='image/webp'&&blob.type!=='image/webp'){encode(mine,'image/jpeg',0);return;}if(type==='image/jpeg'&&blob.type!=='image/jpeg'){fail(mine,'This browser could not make a JPEG or WebP photo. Use a current Chrome, Edge, Firefox or Safari.');return;}if(blob.size>153600){if(i+1<steps.length){encode(mine,type,i+1);}else{fail(mine,'That photo is still too large after compressing. Try a smaller picture.');}return;}done(mine,blob);},type,steps[i]);}input.addEventListener('change',function(){run+=1;var mine=run;field.value='';button.disabled=true;var file=input.files&&input.files[0];if(!file){status.textContent='';return;}status.textContent='Preparing the photo.';new Promise(function(ok){ok(createImageBitmap(file,{imageOrientation:'from-image'}));}).catch(function(){return createImageBitmap(file);}).then(function(bmp){if(mine!==run){return;}var w=bmp.width,h=bmp.height,s=Math.min(1,512/Math.max(w,h));canvas.width=Math.max(1,Math.round(w*s));canvas.height=Math.max(1,Math.round(h*s));canvas.getContext('2d').drawImage(bmp,0,0,canvas.width,canvas.height);if(bmp.close){bmp.close();}canvas.hidden=false;encode(mine,'image/webp',0);},function(){fail(mine,'That file could not be read as a picture.');});});});`;
 
+/**
+ * The Banned page's Reference view: the only filter there is. Shows the
+ * filter box (rendered hidden, so with scripts off there is none), folds
+ * what is typed as foldName does (no accents, đ as d, lower case, NUL
+ * dropped, every space `\s` matches a single space), shows the cards whose
+ * data-banref-key holds it and rewrites the count line. The box is not in a
+ * form and has no name: what is typed is never sent and never reaches an
+ * address. Reads no network and writes nothing outside the view. No
+ * backslash here: staticRaw gets the cooked text.
+ */
+// eslint-disable-next-line @stylistic/max-len -- one line, so the script text is exactly what runs
+export const BAN_REFERENCE_SCRIPT = staticRaw`(function(){var box=document.querySelector('label[data-banref-filter]'),list=document.querySelector('[data-banref-list]'),count=document.querySelector('[data-banref-count]'),none=document.querySelector('[data-banref-none]');if(!box||!list||!count||!none){return;}var input=box.querySelector('input');if(!input||typeof ''.normalize!=='function'){return;}var cards=list.querySelectorAll('li[data-banref-key]'),total=cards.length;function space(c){return c<=32||c===160||c===5760||(c>=8192&&c<=8202)||c===8232||c===8233||c===8239||c===8287||c===12288||c===65279;}function fold(s){var n=s.normalize('NFD').toLowerCase(),o='',i,c;for(i=0;i<n.length;i+=1){c=n.charCodeAt(i);if(c===0||(c>=768&&c<=879)){continue;}o+=c===273?'d':space(c)?' ':n.charAt(i);}return o.split(' ').filter(Boolean).join(' ');}function apply(){var q=fold(input.value),shown=0,i,hit;for(i=0;i<total;i+=1){hit=(cards[i].getAttribute('data-banref-key')||'').indexOf(q)!==-1;cards[i].hidden=!hit;if(hit){shown+=1;}}none.hidden=shown!==0;count.textContent=(shown===total?String(total):shown+' of '+total)+(total===1?' banned account':' banned accounts');}box.hidden=false;input.addEventListener('input',apply);apply();})();`;
+
 export function dashboardPage(
   res: Response,
   page: {
     title: string;
     body: SafeHtml;
     status?: number;
-    /** 'bans': BAN_PHOTO_SCRIPT too, at the end of the body, with the page nonce. */
-    script?: 'bans';
+    /** 'bans': BAN_PHOTO_SCRIPT too, at the end of the body, with the page nonce; 'banReference': BAN_REFERENCE_SCRIPT, the same way. */
+    script?: 'bans' | 'banReference';
   },
 ): void {
   const { pageUser, nonce } = dashboardLocals(res);
@@ -61,6 +74,8 @@ export function dashboardPage(
   // photo script does not depend on it.
   // prettier-ignore
   const bans = page.script === 'bans' ? html`<script nonce="${nonce}">${BAN_PHOTO_SCRIPT}</script>` : '';
+  // prettier-ignore
+  const banReference = page.script === 'banReference' ? html`<script nonce="${nonce}">${BAN_REFERENCE_SCRIPT}</script>` : '';
   res
     .status(page.status ?? 200)
     .type('html')
@@ -71,7 +86,7 @@ export function dashboardPage(
         user: pageUser,
         // The route decides the current tab, by comparison with the nav's own paths.
         current: navKeyFor(res.req?.originalUrl),
-        body: html`${page.body}${bans}`,
+        body: html`${page.body}${bans}${banReference}`,
       }),
     );
 }
