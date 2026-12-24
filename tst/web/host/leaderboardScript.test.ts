@@ -227,6 +227,9 @@ describe('the leaderboard script: the "All N hosts" fold', () => {
     expect(
       Array.from(body().querySelectorAll('thead th')).map((h) => h.textContent),
     ).toEqual(['Place', 'Host', 'Streaks running now', 'Events']);
+    Array.from(body().querySelectorAll('thead th')).forEach((h) => {
+      expect(h.getAttribute('scope')).toBe('col');
+    });
     expect(count()).toBe('Getting the first 20 of 64 hosts…');
     expect(button().hidden).toBe(true);
     await toggle(false);

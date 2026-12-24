@@ -38,7 +38,6 @@ import { AWARD_MAX_ROWS } from '../../lib/leaderboard/awards.js';
 import {
   LEADERBOARD_PATH,
   MEDAL_NAME,
-  bestStreakMarks,
   bestStreakWords,
   runningStreakMarks,
   runningStreakWords,
@@ -50,7 +49,6 @@ import {
   namesNote,
   plural,
   profileUrl,
-  runningStreak,
   updatedLine,
 } from './leaderboardKit.js';
 
@@ -242,7 +240,6 @@ export function standingCard(
   const streaks = streaksFor(data, selfId);
   const medals = data.medals.filter((m) => m.memberId === selfId);
   const discs = medalDiscs(medals);
-  const best = bestStreakMarks(streaks, { unit: true, after: ' best' });
   // The nearest host with more events: the one to pass. This walks up and
   // down from the viewer's row, so it counts on `standings` being in order,
   // most events first (as rank() gives them).
@@ -255,7 +252,6 @@ export function standingCard(
   const tied = standings.filter((s) => s.place === me.place).length - 1;
   const need = ahead ? ahead.events - me.events + 1 : 0;
   const aheadName = ahead ? data.names.get(ahead.memberId) : undefined;
-  const running = runningStreak(streaks);
   const lines: (SafeHtml | string)[] = [];
   if (live && ahead) {
     lines.push(
@@ -273,9 +269,6 @@ export function standingCard(
         : `Tied for the lead with ${plural(tied, 'other host')}`,
     );
   }
-  if (live && running) {
-    lines.push(`${running} now`);
-  }
   // Medals that could not be read are not "no medals yet": say nothing.
   let medalPart: SafeHtml | '' = '';
   if (!data.medalsUnavailable) {
@@ -285,13 +278,21 @@ export function standingCard(
         : html`<span class="marks" aria-hidden="true">${discs}</span
             ><span class="sr-only">${medalWords(medals)}</span>`;
   }
-  const streakPart =
-    best.length === 0
-      ? ''
-      : html`<span class="marks" aria-hidden="true">${best}</span
-          ><span class="sr-only"
-            >Best streaks: ${bestStreakWords(streaks)}</span
-          >`;
+  // As in the rows (Hai's call, D58 A): a mark only for a streak running
+  // now, the best in words, and grey words when none is running.
+  const runWords = runningStreakWords(streaks);
+  const bestWords = bestStreakWords(streaks);
+  const runPart =
+    runWords === undefined
+      ? html`<span class="muted">No streak running</span>`
+      : html`<span class="marks" aria-hidden="true"
+            >${runningStreakMarks(streaks, { unit: true })}</span
+          ><span class="sr-only">${runWords}, running now. </span>`;
+  // Never hosted two days or weeks in a row: nothing to say at all.
+  const never = streaks.daily.best === 0 && streaks.weekly.best === 0;
+  const streakPart = never
+    ? ''
+    : html`${runPart}<span class="muted">Best: ${bestWords}</span>`;
   const floor = behind ? behind.events : 0;
   return html`<section class="standing" aria-label="Your standing">
     <p class="standing-top">
@@ -433,12 +434,15 @@ function monthBody(
             No hosted events in ${monthName(month)} yet.
           </p>`
         : html`<table class="stack leaderboard">
+            <caption class="sr-only">
+              Hosts in ${monthName(month)}, most events first
+            </caption>
             <thead>
               <tr>
-                <th>Place</th>
-                <th class="c-host">Host</th>
-                <th>Streaks running now</th>
-                <th class="c-events">Events</th>
+                <th scope="col">Place</th>
+                <th scope="col" class="c-host">Host</th>
+                <th scope="col">Streaks running now</th>
+                <th scope="col" class="c-events">Events</th>
               </tr>
             </thead>
             <tbody>
@@ -816,12 +820,15 @@ function lifetimeParts(
           >
         </p>`;
   }
-  const head = html`<thead>
+  const head = html`<caption class="sr-only">
+      All hosts, most events first
+    </caption>
+    <thead>
       <tr>
-        <th>Place</th>
-        <th class="c-host">Host</th>
-        <th>Streaks running now</th>
-        <th class="c-events">Events</th>
+        <th scope="col">Place</th>
+        <th scope="col" class="c-host">Host</th>
+        <th scope="col">Streaks running now</th>
+        <th scope="col" class="c-events">Events</th>
       </tr>
     </thead>
     <tbody>
@@ -926,7 +933,7 @@ export const LEADERBOARD_READY_SCRIPT = staticRaw`(function(){document.documentE
  */
 // prettier-ignore
 // eslint-disable-next-line @stylistic/max-len -- one line, so the script text is exactly what runs
-export const LEADERBOARD_SCRIPT = staticRaw`(function(){if(window.__hostLeaderboard){return;}window.__hostLeaderboard=1;document.documentElement.classList.add('lb-js');if(!window.__lbRows){window.__lbRows=1;document.addEventListener('click',function(e){var t=e.target;if(!t||!t.closest){return;}var tr=t.closest('table.leaderboard tbody tr');if(!tr){return;}var b=tr.querySelector('button.row-more');if(!b||getComputedStyle(b.parentNode).display==='none'){return;}var hit=t.closest('a,button');if(hit&&hit!==b){return;}var open=!tr.classList.contains('open');tr.classList.toggle('open',open);b.setAttribute('aria-expanded',open?'true':'false');});}Array.prototype.slice.call(document.querySelectorAll('p.table-toggle a[href$="hosts=all"]')).forEach(function(a){var p=a.parentNode;var B=20;function el(tag,cls,text){var n=document.createElement(tag);if(cls){n.className=cls;}if(text){n.textContent=text;}return n;}var d=el('details',p.className.replace('table-toggle','ui-collapsible all-hosts'));var s=el('summary');s.appendChild(el('span','ui-collapsible-title',a.textContent.replace(/^\\s*Show a/,'A').trim()));var live=el('p','sr-only');live.setAttribute('role','status');live.setAttribute('aria-live','polite');var body=el('div','ui-collapsible-body');d.appendChild(s);d.appendChild(live);d.appendChild(body);var total=parseInt((a.textContent.match(/[0-9]+/)||['0'])[0],10)||0;var state=0;var shown=0;var busy=false;var table;var tbody;var count;var btn;var err;var W=['a','b','c','d'];function ph(i){var tr=el('tr','ph');tr.setAttribute('aria-hidden','true');var c1=el('td','c-place');c1.appendChild(el('span','ph-bar n'));var c2=el('td','event c-host');var l1=el('span','l1');l1.appendChild(el('span','ph-bar '+W[i%4]));var l2=el('span','marks l2');l2.appendChild(el('span','ph-bar sm '+W[(i+1)%4]));c2.appendChild(l1);c2.appendChild(l2);var c3=el('td','c-st');c3.appendChild(el('span','ph-bar '+W[(i+2)%4]));var best=el('span','best');best.appendChild(el('span','ph-bar sm c'));c3.appendChild(best);var c4=el('td','c-events');c4.appendChild(el('span','ph-bar n'));[c1,c2,c3,c4,el('td','c-more')].forEach(function(c){tr.appendChild(c);});return tr;}function addPh(n){for(var i=0;i<n;i+=1){tbody.appendChild(ph(i));}}function dropPh(){Array.prototype.slice.call(tbody.querySelectorAll('tr.ph')).forEach(function(r){tbody.removeChild(r);});}function num(t,name,or){var n=parseInt(t.getAttribute(name),10);return n>0?n:or;}function foot(){var left=total-shown;count.textContent=left>0?'Showing '+shown+' of '+total+' hosts':'All '+shown+' hosts shown';btn.hidden=left<=0;btn.removeAttribute('aria-disabled');btn.textContent='Show '+Math.min(B,left)+' more';live.textContent=count.textContent;}function get(from,ok,bad){var ctl=window.AbortController?new AbortController():null;var timer=setTimeout(function(){if(ctl){ctl.abort();}},10000);fetch('/host/leaderboard/hosts'+(from?'?from='+from:''),{credentials:'same-origin',headers:{Accept:'text/html'},signal:ctl?ctl.signal:undefined}).then(function(r){var type=(r.headers&&r.headers.get('content-type'))||'';if(!r.ok||r.redirected||type.toLowerCase().indexOf('text/html')!==0){throw new Error('unavailable');}return r.text();}).then(function(h){if(h.trim().indexOf('\u003ctable class="stack leaderboard"')!==0){throw new Error('unexpected');}var t=document.createElement('template');t.innerHTML=h;var got=t.content.querySelector('table');if(!got||!got.querySelector('tbody tr')){throw new Error('unexpected');}ok(got);}).catch(bad).then(function(){clearTimeout(timer);});}function fail(){state=0;live.textContent='The list could not be loaded.';body.textContent='';var n=el('p','note attn','The list could not be loaded. ');var l=el('a','','Open the full list');l.href=a.href;n.appendChild(l);body.appendChild(n);}function more(){if(busy){return;}busy=true;var n=Math.min(B,total-shown);err.hidden=true;addPh(n);btn.setAttribute('aria-disabled','true');btn.textContent='Getting '+n+' more\u2026';live.textContent='Getting '+n+' more hosts\u2026';get(shown,function(got){busy=false;dropPh();var rows=Array.prototype.slice.call(got.querySelectorAll('tbody tr'));rows.forEach(function(r){tbody.appendChild(r);});total=num(got,'data-total',total);shown=num(got,'data-shown',shown+rows.length);foot();var first=rows[0];var link=first.querySelector('td.c-host a');if(!link){first.setAttribute('tabindex','-1');}(link||first).focus();},function(){busy=false;dropPh();err.hidden=false;btn.removeAttribute('aria-disabled');btn.textContent='Try again';live.textContent='Could not get more hosts.';});}d.addEventListener('toggle',function(){if(!d.open||state){return;}state=1;body.textContent='';table=el('table','stack leaderboard');var head=el('thead');var hr=el('tr');[['','Place'],['c-host','Host'],['','Streaks running now'],['c-events','Events']].forEach(function(h){hr.appendChild(el('th',h[0],h[1]));});head.appendChild(hr);tbody=el('tbody');table.appendChild(head);table.appendChild(tbody);body.appendChild(table);addPh(total>0?Math.min(B,total):B);var box=el('div','more-hosts');err=el('p','more-err','Could not get more hosts.');err.hidden=true;count=el('p','more-count',total>B?'Getting the first '+B+' of '+total+' hosts\u2026':'Getting the list\u2026');btn=el('button','','');btn.type='button';btn.hidden=true;btn.addEventListener('click',more);box.appendChild(err);box.appendChild(count);box.appendChild(btn);body.appendChild(box);live.textContent=count.textContent;get(0,function(got){state=2;body.replaceChild(got,table);table=got;tbody=got.querySelector('tbody');shown=tbody.querySelectorAll('tr').length;total=num(got,'data-total',Math.max(total,shown));shown=num(got,'data-shown',shown);foot();},fail);});p.parentNode.replaceChild(d,p);});})();`;
+export const LEADERBOARD_SCRIPT = staticRaw`(function(){if(window.__hostLeaderboard){return;}window.__hostLeaderboard=1;document.documentElement.classList.add('lb-js');if(!window.__lbRows){window.__lbRows=1;document.addEventListener('click',function(e){var t=e.target;if(!t||!t.closest){return;}var tr=t.closest('table.leaderboard tbody tr');if(!tr){return;}var b=tr.querySelector('button.row-more');if(!b||getComputedStyle(b.parentNode).display==='none'){return;}var hit=t.closest('a,button');if(hit&&hit!==b){return;}var open=!tr.classList.contains('open');tr.classList.toggle('open',open);b.setAttribute('aria-expanded',open?'true':'false');});}Array.prototype.slice.call(document.querySelectorAll('p.table-toggle a[href$="hosts=all"]')).forEach(function(a){var p=a.parentNode;var B=20;function el(tag,cls,text){var n=document.createElement(tag);if(cls){n.className=cls;}if(text){n.textContent=text;}return n;}var d=el('details',p.className.replace('table-toggle','ui-collapsible all-hosts'));var s=el('summary');s.appendChild(el('span','ui-collapsible-title',a.textContent.replace(/^\\s*Show a/,'A').trim()));var live=el('p','sr-only');live.setAttribute('role','status');live.setAttribute('aria-live','polite');var body=el('div','ui-collapsible-body');d.appendChild(s);d.appendChild(live);d.appendChild(body);var total=parseInt((a.textContent.match(/[0-9]+/)||['0'])[0],10)||0;var state=0;var shown=0;var busy=false;var table;var tbody;var count;var btn;var err;var W=['a','b','c','d'];function ph(i){var tr=el('tr','ph');tr.setAttribute('aria-hidden','true');var c1=el('td','c-place');c1.appendChild(el('span','ph-bar n'));var c2=el('td','event c-host');var l1=el('span','l1');l1.appendChild(el('span','ph-bar '+W[i%4]));var l2=el('span','marks l2');l2.appendChild(el('span','ph-bar sm '+W[(i+1)%4]));c2.appendChild(l1);c2.appendChild(l2);var c3=el('td','c-st');c3.appendChild(el('span','ph-bar '+W[(i+2)%4]));var best=el('span','best');best.appendChild(el('span','ph-bar sm c'));c3.appendChild(best);var c4=el('td','c-events');c4.appendChild(el('span','ph-bar n'));[c1,c2,c3,c4,el('td','c-more')].forEach(function(c){tr.appendChild(c);});return tr;}function addPh(n){for(var i=0;i<n;i+=1){tbody.appendChild(ph(i));}}function dropPh(){Array.prototype.slice.call(tbody.querySelectorAll('tr.ph')).forEach(function(r){tbody.removeChild(r);});}function num(t,name,or){var n=parseInt(t.getAttribute(name),10);return n>0?n:or;}function foot(){var left=total-shown;count.textContent=left>0?'Showing '+shown+' of '+total+' hosts':'All '+shown+' hosts shown';btn.hidden=left<=0;btn.removeAttribute('aria-disabled');btn.textContent='Show '+Math.min(B,left)+' more';live.textContent=count.textContent;}function get(from,ok,bad){var ctl=window.AbortController?new AbortController():null;var timer=setTimeout(function(){if(ctl){ctl.abort();}},10000);fetch('/host/leaderboard/hosts'+(from?'?from='+from:''),{credentials:'same-origin',headers:{Accept:'text/html'},signal:ctl?ctl.signal:undefined}).then(function(r){var type=(r.headers&&r.headers.get('content-type'))||'';if(!r.ok||r.redirected||type.toLowerCase().indexOf('text/html')!==0){throw new Error('unavailable');}return r.text();}).then(function(h){if(h.trim().indexOf('\u003ctable class="stack leaderboard"')!==0){throw new Error('unexpected');}var t=document.createElement('template');t.innerHTML=h;var got=t.content.querySelector('table');if(!got||!got.querySelector('tbody tr')){throw new Error('unexpected');}ok(got);}).catch(bad).then(function(){clearTimeout(timer);});}function fail(){state=0;live.textContent='The list could not be loaded.';body.textContent='';var n=el('p','note attn','The list could not be loaded. ');var l=el('a','','Open the full list');l.href=a.href;n.appendChild(l);body.appendChild(n);}function more(){if(busy){return;}busy=true;var n=Math.min(B,total-shown);err.hidden=true;addPh(n);btn.setAttribute('aria-disabled','true');btn.textContent='Getting '+n+' more\u2026';live.textContent='Getting '+n+' more hosts\u2026';get(shown,function(got){busy=false;dropPh();var rows=Array.prototype.slice.call(got.querySelectorAll('tbody tr'));rows.forEach(function(r){tbody.appendChild(r);});total=num(got,'data-total',total);shown=num(got,'data-shown',shown+rows.length);foot();var first=rows[0];var link=first.querySelector('td.c-host a');if(!link){first.setAttribute('tabindex','-1');}(link||first).focus();},function(){busy=false;dropPh();err.hidden=false;btn.removeAttribute('aria-disabled');btn.textContent='Try again';live.textContent='Could not get more hosts.';});}d.addEventListener('toggle',function(){if(!d.open||state){return;}state=1;body.textContent='';table=el('table','stack leaderboard');var head=el('thead');var hr=el('tr');[['','Place'],['c-host','Host'],['','Streaks running now'],['c-events','Events']].forEach(function(h){var th=el('th',h[0],h[1]);th.setAttribute('scope','col');hr.appendChild(th);});head.appendChild(hr);tbody=el('tbody');table.appendChild(head);table.appendChild(tbody);body.appendChild(table);addPh(total>0?Math.min(B,total):B);var box=el('div','more-hosts');err=el('p','more-err','Could not get more hosts.');err.hidden=true;count=el('p','more-count',total>B?'Getting the first '+B+' of '+total+' hosts\u2026':'Getting the list\u2026');btn=el('button','','');btn.type='button';btn.hidden=true;btn.addEventListener('click',more);box.appendChild(err);box.appendChild(count);box.appendChild(btn);body.appendChild(box);live.textContent=count.textContent;get(0,function(got){state=2;body.replaceChild(got,table);table=got;tbody=got.querySelector('tbody');shown=tbody.querySelectorAll('tr').length;total=num(got,'data-total',Math.max(total,shown));shown=num(got,'data-shown',shown);foot();},fail);});p.parentNode.replaceChild(d,p);});})();`;
 
 function hallOfFameBody(
   data: Ready,
