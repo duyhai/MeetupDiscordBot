@@ -550,9 +550,12 @@ records the rest of the file.
     until then the Features page refuses to turn this on.
   - *The rule* is one pure function, `src/lib/noShows/merge.ts`. A person
     counts once per event. When the two places contradict each other it counts
-    nowhere until leadership decides, and a decision stops applying when
-    either mark changes. Leadership can also set aside a no-show that only our
-    site has.
+    nowhere until leadership decides. Leadership can also set aside a no-show
+    that only our site has. Both answers stop applying when either mark
+    changes, or when the host marks the person again after the answer, even
+    with the same mark: leadership is then asked again. Meetup gives no time
+    for its marks, so a mark there that was changed and put back is not
+    noticed.
   - *The reads* go through one file, `src/lib/noShows/facts.ts`. A read that
     fails also fails the build, so no smaller number is ever saved. Once this
     is marked built, a switch that cannot be read also stops the Hall of Fame

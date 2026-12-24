@@ -222,6 +222,25 @@ describe('leadership sets aside a no-show only our site has', () => {
     ).toBe('counts:site');
   });
 
+  it('no longer holds once our mark was made again, though it says the same', () => {
+    const before = { ...AT, beforeMark: true as const };
+    expect(
+      outcome('no-show', 'yes', undefined, [
+        {
+          ...before,
+          counts: false,
+          meetupSaid: 'unmarked',
+          siteSaid: 'no-show',
+        },
+      ]),
+    ).toBe('counts:site');
+    expect(
+      outcome('here', 'no-show', undefined, [
+        { ...before, counts: true, meetupSaid: 'no-show', siteSaid: 'here' },
+      ]),
+    ).toBe('differs:here/no-show');
+  });
+
   it('a decision about a contradiction is not one about an unmarked person', () => {
     expect(
       outcome('no-show', 'yes', undefined, [not({ meetupSaid: 'attended' })]),

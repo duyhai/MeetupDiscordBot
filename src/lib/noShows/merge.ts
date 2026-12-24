@@ -6,7 +6,8 @@
  *
  * - Marked in either place counts, once per person and event.
  * - A clear contradiction counts nowhere until leadership decides it, and a
- *   decision holds only while both places still say what they said then.
+ *   decision holds only while both places still say what they said then, and
+ *   the host has not marked the person again since (decisionHolds).
  * - Forgiven by the host, or excused on Meetup, does not count.
  * - A no-show that only our side has counts until leadership sets it aside:
  *   after a week the host cannot correct it any more.
@@ -56,7 +57,24 @@ export interface NoShowDecision extends AtEvent {
   counts: boolean;
   meetupSaid: MeetupSaid;
   siteSaid: SiteSays;
+  /** Our mark was made after this answer. */
+  beforeMark?: true;
 }
+
+/**
+ * Whether an answer still applies: both sides say what they said then, and
+ * our mark is not a newer one. A host who changed it and put it back looked
+ * again, so leadership is asked again. Meetup gives no time for its marks, so
+ * the same on Meetup's side cannot be seen.
+ */
+export const decisionHolds = (
+  decision: NoShowDecision | undefined,
+  meetupSaid: MeetupSaid,
+  siteSaid: SiteSays,
+): boolean =>
+  decision?.meetupSaid === meetupSaid &&
+  decision.siteSaid === siteSaid &&
+  decision.beforeMark !== true;
 
 const CAME: readonly SiteSays[] = [
   'matched',
@@ -238,12 +256,10 @@ export function mergeNoShows(
   );
   for (const [key, person] of people) {
     const verdict = verdictOf(meetup.get(key), site.get(key), drops.get(key));
-    /** Leadership's answer, if both sides still say what they said then. */
+    /** Leadership's answer, if it still holds. */
     const answerTo = (meetupSaid: MeetupSaid, siteSaid: SiteSays) => {
       const found = decided.get(key);
-      return found?.meetupSaid === meetupSaid && found.siteSaid === siteSaid
-        ? found
-        : undefined;
+      return decisionHolds(found, meetupSaid, siteSaid) ? found : undefined;
     };
     if (verdict?.kind === 'counted') {
       const siteSays = ONLY_OURS[verdict.source];

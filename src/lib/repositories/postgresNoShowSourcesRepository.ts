@@ -168,12 +168,17 @@ interface FactsRow {
     counts: boolean;
     meetup_said: MeetupSaid;
     site_said: SiteSays;
+    before_mark: boolean;
   }[];
   marks_print: string;
   decision_log: number;
   all_decisions: number;
 }
 
+/** Whether our mark is newer than the decision `d` about the same person and event. */
+const BEFORE_MARK_SQL = `EXISTS (SELECT 1 FROM event_checkin_marks k
+    WHERE k.event_id = d.event_id AND k.member_id = d.member_id
+      AND k.marked_at > d.decided_at)`;
 const marksSql = (where: string) => `
   COALESCE((SELECT json_agg(json_build_object(
       'event_id', event_id, 'member_id', member_id, 'answer', answer,
@@ -182,20 +187,25 @@ const marksSql = (where: string) => `
 const decisionsSql = (where: string) => `
   COALESCE((SELECT json_agg(json_build_object(
       'event_id', event_id, 'member_id', member_id, 'counts', counts,
-      'meetup_said', meetup_said, 'site_said', site_said)
-      ORDER BY event_id, member_id)
-    FROM no_show_decisions WHERE ${where}), '[]') AS decisions`;
+      'meetup_said', meetup_said, 'site_said', site_said,
+      'before_mark', ${BEFORE_MARK_SQL}) ORDER BY event_id, member_id)
+    FROM no_show_decisions d WHERE ${where}), '[]') AS decisions`;
 
 /**
  * One value for the marks as they stand: who has which answer at which
  * event. It is taken from the marks and not from their log, so an undo or a
  * mark that waited on a phone changes it, and a log line that changed
- * nothing (a refused mark, say) does not.
+ * nothing (a refused mark, say) does not. A mark newer than leadership's
+ * answer about it is another one, though it says the same: the answer no
+ * longer holds.
  */
 const marksPrintSql = (where: string) => `
-  (SELECT md5(COALESCE(string_agg(event_id || ':' || member_id || ':' || answer,
+  (SELECT md5(COALESCE(string_agg(event_id || ':' || member_id || ':' || answer
+        || CASE WHEN EXISTS (SELECT 1 FROM no_show_decisions n
+             WHERE n.event_id = m.event_id AND n.member_id = m.member_id
+               AND n.decided_at < m.marked_at) THEN ':again' ELSE '' END,
       ',' ORDER BY event_id COLLATE "C", member_id COLLATE "C"), ''))
-    FROM event_checkin_marks WHERE ${where})`;
+    FROM event_checkin_marks m WHERE ${where})`;
 
 const toFacts = (row: Pick<FactsRow, 'marks' | 'decisions'>) => ({
   marks: row.marks.map((m): StoredSiteMark => ({
@@ -210,6 +220,7 @@ const toFacts = (row: Pick<FactsRow, 'marks' | 'decisions'>) => ({
     counts: d.counts,
     meetupSaid: d.meetup_said,
     siteSaid: d.site_said,
+    ...(d.before_mark && { beforeMark: true as const }),
   })),
 });
 
@@ -309,14 +320,20 @@ export class PostgresNoShowSourcesRepository {
       async (client) => {
         // The row's own lock puts two answers at once in one order, and the
         // log in the same one.
+        // Never before the mark it is about: that one's time is the web
+        // server's, which can run a little ahead of the database's.
         await client.query(
           `INSERT INTO no_show_decisions
-             (event_id, member_id, counts, meetup_said, site_said, decided_by)
-           VALUES ($1, $2, $3, $4, $5, $6)
+             (event_id, member_id, counts, meetup_said, site_said, decided_by,
+              decided_at)
+           VALUES ($1, $2, $3, $4, $5, $6, GREATEST(clock_timestamp(),
+             (SELECT marked_at FROM event_checkin_marks
+               WHERE event_id = $1 AND member_id = $2)))
            ON CONFLICT (event_id, member_id) DO UPDATE
              SET counts = EXCLUDED.counts, meetup_said = EXCLUDED.meetup_said,
                  site_said = EXCLUDED.site_said,
-                 decided_by = EXCLUDED.decided_by, decided_at = now()`,
+                 decided_by = EXCLUDED.decided_by,
+                 decided_at = EXCLUDED.decided_at`,
           values,
         );
         await client.query(

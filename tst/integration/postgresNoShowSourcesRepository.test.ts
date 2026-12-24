@@ -151,6 +151,58 @@ const NOV = { year: 2026, month: 11 };
       expect(rows[3].counts).toBe(decisions[0].counts);
     });
 
+    describe('our mark is made again after the answer', () => {
+      const LATER = new Date('2099-01-01T00:00:00Z');
+      const again = async () => {
+        for (const answer of ['no-show', 'here'] as const) {
+          // eslint-disable-next-line no-await-in-loop
+          await checkin.mark({
+            eventId: '9005',
+            memberId: '1001',
+            answer,
+            markedBy: HOST,
+            at: LATER,
+          });
+        }
+      };
+      const read = async () => {
+        const [byEvent, byMember] = [
+          await repo.forEvents(['9005']),
+          await repo.forMembers(['1001']),
+        ];
+        expect(byMember.decisions).toEqual(byEvent.decisions);
+        return { print: byEvent.seen.marks, decision: byEvent.decisions[0] };
+      };
+
+      it('every read says the answer is older, and the marks are not the same', async () => {
+        await checkin.mark({
+          eventId: '9005',
+          memberId: '1001',
+          answer: 'here',
+          markedBy: HOST,
+          at: AT,
+        });
+        await decide();
+        const before = await read();
+        expect(before.decision).not.toHaveProperty('beforeMark');
+        await again();
+        const after = await read();
+        expect(after.decision).toMatchObject({
+          siteSaid: 'here',
+          beforeMark: true,
+        });
+        // So the month is built again.
+        expect(after.print).not.toBe(before.print);
+      });
+
+      it('a new answer holds, also when the clock that made the mark runs ahead', async () => {
+        await again();
+        await decide();
+        await decide({ counts: false });
+        expect((await read()).decision).not.toHaveProperty('beforeMark');
+      });
+    });
+
     it('a table made before a no-show could be set aside takes one after the next start', async () => {
       await pool.query(
         `ALTER TABLE no_show_decisions
