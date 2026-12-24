@@ -373,12 +373,14 @@ async function countFailedPurge(
   cache: KeyValueCache,
 ): Promise<void> {
   // "days:alertedOn": the failed days in a row, and the one staff were last
-  // told on (0 for not yet). Outlives the next day's try.
+  // told on (0 for not yet). Outlives the next day's try. An unreadable part
+  // counts as 0: code from before the second part writes "NaN" over it, and
+  // no comparison with that is ever true.
   const [failed = 0, alertedOn = 0] = (
     (await cache.get(FEEDBACK_PURGE_FAILS_KEY)) ?? '0:0'
   )
     .split(':')
-    .map(Number);
+    .map((part) => Number(part) || 0);
   const days = failed + 1;
   const save = async (toldOn: number) =>
     cache.set(

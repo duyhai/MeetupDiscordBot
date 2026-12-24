@@ -151,7 +151,8 @@ export async function renderBannedPage(
   const address = localUrl(bannedTabPath({ show, page }));
   const withoutList = () => {
     if (kept === undefined) {
-      unavailable(res, 'Bans');
+      // What was just saved is said even when the list cannot be read.
+      unavailable(res, 'Bans', view.notice);
       return;
     }
     dashboardPage(res, {

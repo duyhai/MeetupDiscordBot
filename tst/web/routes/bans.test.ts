@@ -297,6 +297,24 @@ describe('Banned tab', () => {
     expect(suspensions.countByState).not.toHaveBeenCalled();
   });
 
+  it('a failing bans read still says what was just saved', async () => {
+    const { get } = await setup(undefined, undefined, {
+      bans: () => Promise.reject(new Error('down')),
+    });
+    for (const code of ['recorded', 'recorded-others-unknown'] as const) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const { status, text } = await get(`${TAB}?result=${code}`);
+      expect(status).toBe(503);
+      expect(text).toContain(
+        `<p class="note info">${BAN_RESULT_MESSAGES[code]}</p>`,
+      );
+      expect(text).toContain('Bans cannot be loaded right now.');
+    }
+    const { text } = await get(`${TAB}?result=nope`);
+    expect(text).toContain('Bans cannot be loaded right now.');
+    expect(text).not.toContain('class="note');
+  });
+
   it('a failing bans read is the 503 page', async () => {
     const { get } = await setup(undefined, undefined, {
       bans: () => Promise.reject(new Error('down')),
@@ -701,6 +719,9 @@ describe('ban forms on the Banned tab', () => {
       expect.objectContaining({ memberId: '١٢٣<b>' }),
     );
     refusedIn(res, 'bad-member-id', 'add');
+    expect(res.text).toContain(
+      'digits only, not starting with 0, at most 16 digits',
+    );
     expect(res.text).toContain('value="١٢٣&lt;b&gt;"');
     expect(res.text).not.toContain('١٢٣<b>');
   });
@@ -750,7 +771,7 @@ describe('ban forms on the Banned tab', () => {
       'One import takes at most 200 bans. Split the file.',
     );
     expect(text).toContain(
-      'Row 2: member_id must be the Meetup member number, digits only.',
+      'Row 2: member_id must be the Meetup member number: digits only, not starting with 0, at most 16 digits.',
     );
     expect(text).toContain('Row 10:');
     expect(text).not.toContain('Row 11:');
@@ -964,7 +985,7 @@ describe('ban photo upload', () => {
     const res = await post('/dashboard/bans/3/photo', { photo: forged });
     expect(location(res)).toBe(BACK('photo-not-accepted', 'ban-3'));
     expect(location(res)).not.toContain(forged.slice(0, 8));
-    const page = await get(location(res));
+    const page = await get(location(res) ?? '');
     expect(page.text).toContain(BAN_RESULT_MESSAGES['photo-not-accepted']);
     expect(page.text).not.toContain('alert(1)');
     expect(page.text).not.toContain(forged.slice(0, 8));
@@ -1467,6 +1488,43 @@ describe('Banned page: a refused submit keeps what was typed', () => {
     expect(JSON.stringify(res.headers)).not.toContain('First line');
   });
 
+  it('Add a ban with a Discord id: what is wrong, and every field as it was typed', async () => {
+    const { post } = await postSetup({
+      actions: { record: failing('member-id-looks-like-discord') },
+    });
+    const res = await post('/dashboard/bans', {
+      memberId: '333333333333333333',
+      memberName: 'Sample Alder',
+      bannedOn: '2026-01-02',
+      notes: 'Sample note',
+    });
+    expect(res.status).toBe(422);
+    const popup = addPopup(res.text);
+    expect(popup).toContain('That looks like a Discord id');
+    expect(popup).toMatch(/name="memberId"[^>]*value="333333333333333333"/);
+    expect(popup).toMatch(/name="memberName"[^>]*value="Sample Alder"/);
+    expect(popup).toMatch(/name="bannedOn"[^>]*value="2026-01-02"/);
+    expect(popup).toContain('Sample note</textarea>');
+  });
+
+  it('a stored ban with such a number still shows, with its lift form', async () => {
+    const { get } = await postSetup({
+      rows: {
+        active: [
+          banRow({
+            id: 9,
+            memberId: '333333333333333333',
+            memberName: 'Sample Old Row',
+          }),
+        ],
+      },
+    });
+    const res = await get(TAB);
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('Sample Old Row');
+    expect(res.text).toContain('action="/dashboard/bans/9/lift"');
+  });
+
   it('a ban date cleared on purpose stays cleared; a first visit still has today', async () => {
     const { get, post } = await postSetup({
       actions: { record: failing('already-banned') },
@@ -1629,6 +1687,35 @@ describe('Banned page: a refused submit keeps what was typed', () => {
       }
       expect(banActions.record).not.toHaveBeenCalled();
     }
+  });
+
+  it('a valid Add a ban is saved whatever else its address holds', async () => {
+    for (const query of [
+      'page=2',
+      'result=recorded',
+      'Show=lifted',
+      'open=add',
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const { post, banActions } = await postSetup();
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const res = await post(`${TAB}?${query}`, ADD);
+      expect(banActions.record, query).toHaveBeenCalledTimes(1);
+      expect(location(res), query).toBe(BACK('recorded'));
+    }
+  });
+
+  it('a ban recorded without the look at other bans says so on the page', async () => {
+    const { get, post } = await postSetup({
+      actions: { record: failing('recorded-others-unknown') },
+    });
+    const res = await post('/dashboard/bans', ADD);
+    expect(location(res)).toBe(BACK('recorded-others-unknown'));
+    const { text } = await get(location(res) ?? '');
+    expect(text).toContain(
+      '<p class="note info">Ban recorded. We could not check whether this account is on another ban.</p>',
+    );
+    expect(text).not.toContain('data-modal open');
   });
 
   it('only a known list and page number are kept from that address', async () => {
