@@ -279,6 +279,24 @@ const OTHER = Buffer.alloc(PICTURE_HASH_BYTES, 2);
     expect(await bans.claimHit(hit)).toBeUndefined();
   });
 
+  it('a picture hit is not alerted again when the person leaves and comes back', async () => {
+    const banId = await banWithPhoto('1001');
+    const hit: BanHitClaim = {
+      banId,
+      source: 'picture',
+      subjectKey: 'm:3003',
+      reason: 'picture',
+    };
+    const seen: BanHitClaim = { ...hit, source: 'roster', reason: 'name' };
+    for (const claim of [hit, seen]) {
+      // eslint-disable-next-line no-await-in-loop
+      await bans.markHitPosted(claim, (await bans.claimHit(claim)) ?? '');
+    }
+    await bans.markLeft('group', ['3003']);
+    expect(await bans.claimHit(seen)).toBeDefined();
+    expect(await bans.claimHit(hit)).toBeUndefined();
+  });
+
   describe('schema', () => {
     const narrow = async (): Promise<void> => {
       await pool.query(`
