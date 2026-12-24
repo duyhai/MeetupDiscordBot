@@ -303,7 +303,178 @@ const STAFF = '123456789012345678';
     });
   });
 
+  describe('how sure an alert was', () => {
+    const D = `d:${STAFF}`;
+    const name = (h: BanHitClaim): BanHitClaim => ({ ...h, reason: 'name' });
+    const post = async (h: BanHitClaim): Promise<void> => {
+      const token = await repo.claimHit(h);
+      expect(token).toEqual(expect.any(String));
+      await repo.markHitPosted(h, token ?? '');
+    };
+
+    it.each([
+      ['verify', 'verify'],
+      ['verify', 'link'],
+      ['verify', 'server-join'],
+      ['roster', 'roster'],
+    ] as const)(
+      'a name posted by %s does not silence an id at %s; the other way round it does',
+      async (first, then) => {
+        const banId = await recordTestBan('1001');
+        const key = first === 'roster' ? 'm:2001' : D;
+        const weak = name(hit(banId, first, key));
+        const sure = hit(banId, then, key);
+        await post(weak);
+        expect(await repo.postedHits([sure])).toEqual([]);
+        expect(await repo.postedHits([name(sure)])).toHaveLength(1);
+        await post(sure);
+        expect(await repo.postedHits([sure, weak])).toHaveLength(2);
+        expect(await repo.claimHit(weak)).toBeUndefined();
+        expect(await repo.claimHit(sure)).toBeUndefined();
+        await repo.storeHits([weak, sure]);
+        expect(await repo.unpostedHits(10)).toEqual([]);
+      },
+    );
+
+    it('an id match takes over a name claim still held, whose holder can no longer mark it', async () => {
+      const banId = await recordTestBan('1001');
+      const slow = await repo.claimHit(name(hit(banId)));
+      const token = await repo.claimHit(hit(banId));
+      expect(token).toEqual(expect.any(String));
+      await repo.markHitPosted(hit(banId), slow ?? '');
+      expect(await repo.postedHits([hit(banId)])).toEqual([]);
+      await repo.releaseHit(hit(banId), token ?? '');
+      // An id match waiting to be posted is not replaced by a name.
+      expect(await repo.claimHit(name(hit(banId)))).toBeUndefined();
+      expect(await repo.unpostedHits(10)).toEqual([hit(banId)]);
+    });
+  });
+
+  describe('storing hits before they are posted', () => {
+    it('offers them at once, changes nothing the second time, and never undoes a post', async () => {
+      const banId = await recordTestBan('1001');
+      const weak: BanHitClaim = { ...hit(banId), reason: 'name' };
+      await repo.storeHits([weak, hit(banId), hit(banId, 'pending')]);
+      await repo.storeHits([weak, hit(banId)]);
+      expect(await repo.unpostedHits(10)).toHaveLength(2);
+      const token = await repo.claimHit(hit(banId));
+      await repo.storeHits([hit(banId)]);
+      expect(await repo.claimHit(hit(banId))).toBeUndefined(); // still held
+      await repo.markHitPosted(hit(banId), token ?? '');
+      await repo.storeHits([hit(banId)]);
+      expect(await repo.unpostedHits(10)).toEqual([hit(banId, 'pending')]);
+      await repo.storeHits([]);
+    });
+
+    it('stores nothing for a lifted ban or one that is gone', async () => {
+      const banId = await recordTestBan('1001');
+      await repo.lift(banId, STAFF, 'test lift');
+      await repo.storeHits([hit(banId), hit(banId + 1000)]);
+      const rows = await pool.query('SELECT 1 FROM member_ban_hits');
+      expect(rows.rowCount).toBe(0);
+    });
+
+    it('offers id matches first, and one RSVP each before a second', async () => {
+      const banId = await recordTestBan('1001');
+      await repo.storeHits([
+        { ...hit(banId, 'roster', 'm:2001'), reason: 'name' },
+      ]);
+      await repo.storeHits(
+        ['501', '502', '503'].map((e) => hit(banId, 'rsvp', `m:1001:e:${e}`)),
+      );
+      await repo.storeHits([hit(banId, 'rsvp', 'm:1002:e:501')]);
+      await repo.storeHits([hit(banId, 'roster', 'm:1001')]);
+      const keys = (await repo.unpostedHits(10)).map((h) => h.subjectKey);
+      expect(keys.slice(0, 3).sort()).toEqual([
+        'm:1001',
+        'm:1001:e:501',
+        'm:1002:e:501',
+      ]);
+      expect(keys.slice(3)).toEqual(['m:1001:e:502', 'm:1001:e:503', 'm:2001']);
+    });
+  });
+
+  describe('someone who left', () => {
+    const D = `d:${STAFF}`;
+    const post = async (h: BanHitClaim): Promise<void> =>
+      repo.markHitPosted(h, (await repo.claimHit(h)) ?? '');
+
+    it('is alerted once more when they are back, in the place they left only', async () => {
+      const banId = await recordTestBan('1001');
+      const all = [
+        hit(banId, 'roster'),
+        hit(banId, 'pending'),
+        hit(banId, 'rsvp', 'm:1001:e:501'),
+        hit(banId, 'verify', D),
+      ];
+      for (const h of all) {
+        // eslint-disable-next-line no-await-in-loop
+        await post(h);
+      }
+      await repo.markLeft('group', ['1001']);
+      await repo.markLeft('group', []);
+      expect((await repo.sightings()).map((s) => [s.source, s.left])).toEqual([
+        ['pending', true],
+        ['roster', true],
+        ['verify', false],
+      ]);
+      expect(await repo.postedHits(all)).toEqual(
+        [all[2], all[3]].map(banHitId),
+      );
+      await repo.storeHits(all);
+      expect(await repo.unpostedHits(10)).toHaveLength(2);
+      await post(all[0]);
+      expect(await repo.claimHit(all[0])).toBeUndefined();
+      await expect(repo.markLeft('group', ['Test Person'])).rejects.toThrow(
+        RangeError,
+      );
+    });
+
+    it('on Discord: any check may report the return, once, and an old unposted sighting stays settled', async () => {
+      const banId = await recordTestBan('1001');
+      const join = hit(banId, 'server-join', D);
+      const verify = hit(banId, 'verify', D);
+      await repo.releaseHit(join, (await repo.claimHit(join)) ?? '');
+      await post(verify);
+      await repo.markLeft('server', [STAFF]);
+      expect(await repo.unpostedHits(10)).toEqual([]);
+      await post(hit(banId, 'link', D));
+      expect(await repo.claimHit(verify)).toBeUndefined();
+      expect(await repo.claimHit(join)).toBeUndefined();
+    });
+
+    it('two processes seeing them back at once claim it once', async () => {
+      const banId = await recordTestBan('1001');
+      await post(hit(banId));
+      await repo.markLeft('group', ['1001']);
+      const both = await Promise.all([
+        repo.claimHit(hit(banId)),
+        repo.claimHit(hit(banId)),
+      ]);
+      expect(both.filter(Boolean)).toHaveLength(1);
+    });
+
+    it('a lifted ban is no sighting', async () => {
+      const banId = await recordTestBan('1001');
+      await post(hit(banId));
+      await repo.lift(banId, STAFF, 'test lift');
+      expect(await repo.sightings()).toEqual([]);
+    });
+  });
+
   describe('the daily run state', () => {
+    it('lists members whose last read failed, the longest since asked first', async () => {
+      const note = (read: string[], failed: string[]) =>
+        repo.noteRsvpReads({ candidates: ['1', '2'], read, failed });
+      await note([], ['1']);
+      await note([], ['2']);
+      expect(await repo.rsvpFailures()).toEqual(['1', '2']);
+      await note([], ['1']);
+      expect(await repo.rsvpFailures()).toEqual(['2', '1']);
+      await note(['2'], []);
+      expect(await repo.rsvpFailures()).toEqual(['1']);
+    });
+
     it('keeps the server cursor apart from the RSVP cursor', async () => {
       await repo.setRsvpCursor('1025');
       expect(await repo.serverCursor()).toBeUndefined();
@@ -391,10 +562,12 @@ const STAFF = '123456789012345678';
 
   describe('upgrading the state table PR 232 made', () => {
     /** As PR 232 creates it: only the RSVP cursor is allowed. */
-    async function makeOldTable(): Promise<void> {
+    async function makeOldTable(
+      check = `CHECK (name IN ('rsvp-cursor'))`,
+    ): Promise<void> {
       await pool.query('DROP TABLE member_ban_watch_state');
       await pool.query(`CREATE TABLE IF NOT EXISTS member_ban_watch_state (
-        name       TEXT PRIMARY KEY CHECK (name IN ('rsvp-cursor')),
+        name       TEXT PRIMARY KEY ${check},
         value      TEXT NOT NULL CHECK (value ~ '^[0-9]{1,20}$'),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
       )`);
@@ -439,15 +612,34 @@ const STAFF = '123456789012345678';
       ).rejects.toThrow(/check constraint/);
     });
 
-    it('a fresh table ends up with the same checks as an upgraded one', async () => {
-      const shape = (rows: { conname: string; def: string }[]) =>
-        rows.map(({ conname, def }) => [conname, def]);
+    it('finds the check whatever its name, and keeps what it already allowed', async () => {
+      await makeOldTable(
+        `CONSTRAINT "Some other name" CHECK (name IN ('rsvp-cursor', 'another build''s row') OR name ~ '^x:[0-9]{1,3}$')`,
+      );
+      const add = (row: string) =>
+        pool.query(
+          `INSERT INTO member_ban_watch_state (name, value) VALUES ($1, '1')`,
+          [row],
+        );
+      await add(`another build's row`);
+      await ensureBanSchema(pool);
+      const upgraded = await checks();
+      await ensureBanSchema(pool);
+      expect(await checks()).toEqual(upgraded);
+      expect(upgraded).toHaveLength(2);
+      await add('server-cursor');
+      await add('rsvp-fail:1001');
+      await add('x:12');
+      await expect(add('other')).rejects.toThrow(/check constraint/);
+      expect(await repo.rsvpCursor()).toBe('1025');
+    });
+
+    it('does not touch the check of a fresh table', async () => {
       await pool.query('DROP TABLE member_ban_watch_state');
       await ensureBanSchema(pool);
-      const fresh = shape(await checks());
-      await makeOldTable();
+      const fresh = await checks();
       await ensureBanSchema(pool);
-      expect(shape(await checks())).toEqual(fresh);
+      expect(await checks()).toEqual(fresh);
     });
 
     it('survives two processes starting together', async () => {
@@ -482,6 +674,7 @@ const STAFF = '123456789012345678';
       'claim_token',
       'claimed_at',
       'first_at',
+      'left_at',
       'other_id',
       'posted_at',
       'reason',
@@ -527,6 +720,32 @@ const STAFF = '123456789012345678';
       expect(token).not.toBe('');
       await repo.markHitPosted(fresh, token);
       expect(await repo.postedHits([fresh])).toHaveLength(1);
+    });
+
+    it('a table another build allowed more in keeps those values and rows, and this build leaves them be', async () => {
+      const banId = await recordTestBan('1001');
+      for (const column of ['source', 'reason']) {
+        // eslint-disable-next-line no-await-in-loop
+        await pool.query(`ALTER TABLE member_ban_hits
+          DROP CONSTRAINT member_ban_hits_${column}_check,
+          ADD CONSTRAINT member_ban_hits_${column}_check
+            CHECK (${column} IN ('roster', 'meetup-id', 'name', 'another'))`);
+      }
+      await pool.query('ALTER TABLE member_ban_hits DROP COLUMN left_at');
+      const add = (key: string) =>
+        pool.query(
+          `INSERT INTO member_ban_hits (ban_id, source, subject_key, reason, claimed_at)
+           VALUES ($1, 'another', $2, 'another', '-infinity')`,
+          [banId, key],
+        );
+      await add('m:1001');
+      await ensureBanSchema(pool);
+      await ensureBanSchema(pool);
+      expect(await columns()).toEqual(ALL);
+      await add('m:1002');
+      // Not a kind this build can write an alert for: left to the other one.
+      expect(await repo.unpostedHits(10)).toEqual([]);
+      expect(await repo.claimHit(hit(banId))).toEqual(expect.any(String));
     });
 
     it('adds the claim token to a table that already has posted_at, and keeps unposted rows unposted', async () => {

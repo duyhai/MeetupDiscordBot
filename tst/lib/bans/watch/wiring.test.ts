@@ -14,6 +14,7 @@ import type { LogEntry } from '../../../../src/lib/helpers/discordLogger.js';
 // Meetup) fails here.
 
 const fakes = vi.hoisted(() => ({
+  logged: [] as string[],
   stage: 'off',
   flagGet: vi.fn(),
   flagInstance: vi.fn(),
@@ -29,6 +30,10 @@ const fakes = vi.hoisted(() => ({
     serverCursor: vi.fn(),
     setServerCursor: vi.fn(),
     noteRsvpReads: vi.fn(),
+    rsvpFailures: vi.fn(),
+    sightings: vi.fn(),
+    markLeft: vi.fn(),
+    storeHits: vi.fn(),
   },
   listAll: vi.fn(),
   guildMemberFetch: vi.fn(),
@@ -39,6 +44,29 @@ const fakes = vi.hoisted(() => ({
     vi.fn<(client: unknown, entry: LogEntry) => Promise<boolean>>(),
   token: vi.fn(),
 }));
+
+// Every logger in the process writes here, whole errors included, so "no
+// member id in the logs" is checked against all that was logged.
+vi.mock('tslog', () => {
+  const render = (args: unknown[]) =>
+    args
+      .map((arg) => {
+        if (arg instanceof Error) return `${arg.message} ${arg.stack ?? ''}`;
+        return typeof arg === 'string' ? arg : JSON.stringify(arg);
+      })
+      .join(' ');
+  const log = (...args: unknown[]) => fakes.logged.push(render(args));
+  class Logger {
+    debug = log;
+
+    info = log;
+
+    warn = log;
+
+    error = log;
+  }
+  return { Logger };
+});
 
 vi.mock(
   '../../../../src/lib/repositories/postgresFeatureFlagRepository.js',
@@ -157,7 +185,12 @@ beforeEach(() => {
   fakes.repo.setRsvpCursor.mockResolvedValue(undefined);
   fakes.repo.serverCursor.mockResolvedValue(undefined);
   fakes.repo.setServerCursor.mockResolvedValue(undefined);
+  fakes.logged.length = 0;
   fakes.repo.noteRsvpReads.mockResolvedValue(new Map());
+  fakes.repo.rsvpFailures.mockResolvedValue([]);
+  fakes.repo.sightings.mockResolvedValue([]);
+  fakes.repo.markLeft.mockResolvedValue(undefined);
+  fakes.repo.storeHits.mockResolvedValue(undefined);
   fakes.listAll.mockResolvedValue([]);
   // Nobody is in the server unless a test says so.
   fakes.guildMemberFetch.mockRejectedValue(
@@ -379,6 +412,110 @@ describe('defaultBanWatchDailyDeps', () => {
     });
   });
 
+  it('logs no member id when an RSVP read fails, nor when it has for days', async () => {
+    fakes.stage = 'leadership';
+    const id = '918273645';
+    fakeMeetup([Number(id)]);
+    fakes.repo.watchList.mockResolvedValue([
+      { banId: 7, meetupIds: [id], discordIds: [], names: [] },
+    ]);
+    fakes.repo.noteRsvpReads.mockResolvedValue(new Map([[id, 3]]));
+    const { defaultBanWatchDailyDeps, runBanWatchDaily } = await dailyModule();
+    await runBanWatchDaily(defaultBanWatchDailyDeps(client), [member(id)]);
+    expect(fakes.logged).toContainEqual(
+      expect.stringContaining('an RSVP read failed'),
+    );
+    expect(fakes.logged).toContainEqual(
+      expect.stringMatching(/on ban 7 .*3 runs in a row; moving past them/),
+    );
+    expect(fakes.logged.join('\n')).not.toContain(id);
+  });
+
+  it('waits at most 8 seconds for one Meetup request', async () => {
+    fakes.stage = 'leadership';
+    fakeMeetup();
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      const { defaultBanWatchDailyDeps } = await dailyModule();
+      const deps = defaultBanWatchDailyDeps(client);
+      const waits = async (read: () => Promise<unknown>) => {
+        timeout.mockClear();
+        await read().catch(() => undefined);
+        return timeout.mock.calls.map(([ms]) => ms);
+      };
+      expect(
+        await waits(() => deps.upcomingRsvpsOf(['1001'], new Date())),
+      ).toEqual([8000]);
+      expect(await waits(() => deps.fetchPending())).toEqual([8000]);
+      expect(await waits(() => deps.stillInGroup(['1001']))).toEqual([8000]);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it('one member whose RSVPs never come is given up on, and the next is asked', async () => {
+    const { GqlMeetupClient } =
+      await import('../../../../src/lib/client/meetup/gqlClient.js');
+    const read = vi
+      .spyOn(GqlMeetupClient.prototype, 'getMemberRsvpEvents')
+      .mockReturnValueOnce(new Promise(() => undefined))
+      .mockResolvedValue([]);
+    vi.useFakeTimers();
+    try {
+      const { defaultBanWatchDailyDeps } = await dailyModule();
+      const run = defaultBanWatchDailyDeps(client).upcomingRsvpsOf(
+        ['1001', '1002'],
+        new Date(),
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await run).toEqual({
+        rsvps: [],
+        read: ['1002'],
+        failed: ['1001'],
+      });
+      // And told to ask for no further page.
+      expect(read.mock.calls[0][3]?.signal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      read.mockRestore();
+    }
+  });
+
+  it('asks Meetup by id about someone missing from the roster, and marks only who left', async () => {
+    fakes.stage = 'leadership';
+    fakeMeetup();
+    const seen = (id: string) => ({
+      banId: 7,
+      source: 'roster',
+      subjectKey: `m:${id}`,
+      reason: 'meetup-id',
+      left: false,
+    });
+    fakes.repo.sightings.mockResolvedValue(['1001', '1002', '1003'].map(seen));
+    const { GqlMeetupClient } =
+      await import('../../../../src/lib/client/meetup/gqlClient.js');
+    const joinTime = '2020-01-01T00:00:00Z';
+    const byId = vi
+      .spyOn(GqlMeetupClient.prototype, 'getGroupMembershipsByIds')
+      .mockResolvedValue(
+        new Map([
+          ['1001', { status: 'ACTIVE', joinTime }],
+          ['1002', { status: 'REMOVED', joinTime }],
+        ]),
+      );
+    try {
+      const { defaultBanWatchDailyDeps, runBanWatchDaily } =
+        await dailyModule();
+      await runBanWatchDaily(defaultBanWatchDailyDeps(client), [member('5')]);
+      expect(byId).toHaveBeenCalledWith(['1001', '1002', '1003']);
+      expect(fakes.repo.markLeft.mock.calls).toEqual([
+        ['group', ['1002', '1003']],
+      ]);
+    } finally {
+      byId.mockRestore();
+    }
+  });
+
   it('says the RSVP read failed when there is no organizer token, and blames no member', async () => {
     fakes.stage = 'leadership';
     const meetup = fakeMeetup();
@@ -395,6 +532,28 @@ describe('defaultBanWatchDailyDeps', () => {
     expect(meetup.bodies).toEqual([]);
     expect(fakes.repo.noteRsvpReads).not.toHaveBeenCalled();
     expect(fakes.repo.setRsvpCursor).not.toHaveBeenCalled();
+  });
+
+  it('marks as left only someone Discord clearly says is not in the server', async () => {
+    fakes.stage = 'leadership';
+    fakeMeetup();
+    fakes.repo.sightings.mockResolvedValue([
+      {
+        banId: 7,
+        source: 'verify',
+        subjectKey: `d:${DISCORD}`,
+        reason: 'discord-id',
+        left: false,
+      },
+    ]);
+    const { defaultBanWatchDailyDeps, runBanWatchDaily } = await dailyModule();
+    const run = () => runBanWatchDaily(defaultBanWatchDailyDeps(client), []);
+    await run();
+    expect(fakes.repo.markLeft.mock.calls).toEqual([['server', [DISCORD]]]);
+    fakes.repo.markLeft.mockClear();
+    fakes.guildMemberFetch.mockReset().mockRejectedValue(new Error('hiccup'));
+    await run();
+    expect(fakes.repo.markLeft).not.toHaveBeenCalled();
   });
 
   it('one Discord error loses only that id', async () => {
@@ -422,6 +581,8 @@ describe('defaultBanWatchDailyDeps', () => {
       .mockResolvedValueOnce({});
     expect(await deps.inServer(three)).toEqual({
       found: [three[0], three[2]],
+      // An error is not an answer: only a clear "unknown member" is absent.
+      absent: [],
       asked: three,
       failed: 1,
     });
@@ -443,6 +604,7 @@ describe('defaultBanWatchDailyDeps', () => {
       await vi.runAllTimersAsync();
       const answer = await run;
       expect(answer.found).toEqual([]);
+      expect(answer.absent).toEqual([]);
       expect(answer.asked.length).toBeGreaterThan(1);
       expect(answer.asked.length).toBeLessThan(many.length);
       expect(answer.failed).toBe(answer.asked.length);

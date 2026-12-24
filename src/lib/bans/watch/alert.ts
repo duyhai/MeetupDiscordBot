@@ -10,7 +10,9 @@ import {
   banHitId,
   BanHitKey,
   banHitPersonId,
+  BanHitReason,
   BanHitSource,
+  isCertainReason,
   isDiscordSource,
 } from '../types.js';
 import { BanMatch, BanMatchReason, BanSubject } from './match.js';
@@ -31,9 +33,13 @@ export interface BanAlertDeps {
   enabled: () => Promise<boolean>;
   /**
    * Which of these were already alerted, as banHitId: the same sighting, or
-   * the same Discord account by another check (see banHitPersonId).
+   * the same Discord account by another check (see banHitPersonId). An alert
+   * for a name does not count for an id match, nor does one from before the
+   * person left.
    */
-  posted: (keys: readonly BanHitKey[]) => Promise<readonly string[]>;
+  posted: (
+    keys: readonly (BanHitKey & { reason?: BanHitReason })[],
+  ) => Promise<readonly string[]>;
   /**
    * A token when this caller should post now, undefined otherwise (see the
    * repository's claimHit). The token goes back with markPosted or release.
@@ -49,6 +55,37 @@ export interface BanAlertDeps {
 
 /** New alerts one call posts; the rest wait for the next run. */
 export const BAN_ALERT_CAP = 10;
+/** Of those, the most that may be for one person's RSVPs to one ban. */
+export const BAN_RSVP_ALERTS_PER_PERSON = 3;
+
+/**
+ * What several calls of one run share, so that they are held to one cap
+ * and post one summary between them.
+ */
+export interface BanReportRun {
+  readonly cap: number;
+  /** Alerts tried so far, landed or not. */
+  tried: number;
+  /** Hits left for a later run so far. */
+  overCap: number;
+  /** Whether each person offered so far (banHitPersonId) was an id match. */
+  readonly seen: Map<string, boolean>;
+  /** RSVP alerts tried so far, per ban and person. */
+  readonly rsvps: Map<string, number>;
+  /** Set before the last call: that one posts the summary. */
+  last: boolean;
+}
+
+export function banReportRun(cap = BAN_ALERT_CAP, last = true): BanReportRun {
+  return {
+    cap,
+    tried: 0,
+    overCap: 0,
+    seen: new Map(),
+    rsvps: new Map(),
+    last,
+  };
+}
 /** Waits between the tries at marking a hit posted once its alert landed. */
 const MARK_WAITS_MS = [250, 1000, 3000] as const;
 export const BAN_MARK_TRIES = MARK_WAITS_MS.length + 1;
@@ -214,7 +251,7 @@ export interface BanReportCounts {
   posted: number;
   /** Already alerted, or held by another run that is posting it. */
   suppressed: number;
-  /** New, and left for a later run by the cap. */
+  /** New, and left for a later run by the cap or the per-person limit. */
   overCap: number;
   /** Tried and not landed: a later run posts them. */
   failed: number;
@@ -265,18 +302,71 @@ async function markLanded(
   }
 }
 
+/** Whose RSVP this is, for the ban it matched. */
+const rsvpPerson = (claim: BanHitClaim): string =>
+  `${claim.banId}|${claim.subjectKey.split(':e:')[0]}`;
+
+/**
+ * The order hits are tried in: id matches, then the rest. Among the id
+ * matches, everything but RSVPs and everyone's first RSVP come before
+ * anyone's second, and so on.
+ */
+function inTurn<T extends { claim: BanHitClaim }>(todo: readonly T[]): T[] {
+  const rsvps = new Map<string, number>();
+  return todo
+    .map((item) => {
+      let turn = 0;
+      if (item.claim.source === 'rsvp') {
+        const person = rsvpPerson(item.claim);
+        turn = (rsvps.get(person) ?? 0) + 1;
+        rsvps.set(person, turn);
+      }
+      return { item, turn, likeness: !isCertainReason(item.claim.reason) };
+    })
+    .sort((a, b) => Number(a.likeness) - Number(b.likeness) || a.turn - b.turn)
+    .map(({ item }) => item);
+}
+
+/**
+ * Stores hits as still to be posted, before anything is posted: one the cap
+ * leaves over, or a run that stops, is then picked up by the next run. Off:
+ * nothing is stored.
+ */
+export async function storeBanHits(
+  deps: Pick<BanAlertDeps, 'enabled'> & {
+    storeHits: (hits: readonly BanHitClaim[]) => Promise<void>;
+  },
+  hits: readonly BanHit[],
+): Promise<void> {
+  const claims = hits
+    .map(banHitClaim)
+    .filter((claim): claim is BanHitClaim => claim !== undefined);
+  if (claims.length > 0 && (await deps.enabled())) {
+    await deps.storeHits(claims);
+  }
+}
+
 /**
  * Posts each hit once. Off: nothing is read, claimed or posted. A hit is
  * claimed, posted, then marked posted. When the post does not land the claim
  * is released, and a claim whose run died expires, so either way a later run
  * posts it. Only the run holding the claim posts, so two runs at once do not
- * both post; a second alert is possible only when a post outlasts its
- * claim's lease, or lands and every try at marking it fails. A Discord
- * account seen by more than one of the verify, link and server checks is one
- * alert per ban (banHitPersonId). One hit that cannot be claimed (an error)
- * is counted failed and the rest go on. Past `cap` tries in one call, one
- * summary is posted and the rest are left unclaimed for the next run; the
- * summary counts only hits that were never alerted.
+ * both post. A second alert for one sighting is possible only when a post
+ * outlasts its claim's lease; when it lands and every try at marking it
+ * fails; or when Discord accepts the post but its reply is lost, so the post
+ * counts as failed and a later run sends it again.
+ *
+ * A Discord account seen by more than one of the verify, link and server
+ * checks is one alert per ban (banHitPersonId). An id match is still posted
+ * after an alert for a name, never the other way round, and someone who left
+ * and came back is alerted again. One hit that cannot be claimed (an error)
+ * is counted failed and the rest go on.
+ *
+ * Id matches go first (inTurn). Past `cap` tries, or
+ * BAN_RSVP_ALERTS_PER_PERSON for one person's RSVPs, the rest are left
+ * unclaimed for the next run and one summary is posted; it counts only hits
+ * that were never alerted. `run` lets several calls share the cap and the
+ * summary; it replaces `cap`.
  *
  * `signal` is checked before each claim and again before each post. Once it
  * is aborted nothing more is posted, the summary included, and a claim just
@@ -288,6 +378,7 @@ export async function reportBanHits(
   hits: readonly BanHit[],
   cap = BAN_ALERT_CAP,
   signal?: AbortSignal,
+  run: BanReportRun = banReportRun(cap),
 ): Promise<BanReportCounts> {
   const counts: BanReportCounts = {
     posted: 0,
@@ -296,26 +387,32 @@ export async function reportBanHits(
     failed: 0,
     stopped: 0,
   };
-  if (hits.length === 0 || !(await deps.enabled())) {
+  const summaryDue = (): boolean => run.last && run.overCap > 0;
+  if ((hits.length === 0 && !summaryDue()) || !(await deps.enabled())) {
     return counts;
   }
-  const seen = new Set<string>();
   const todo: { hit: BanHit; claim: BanHitClaim }[] = [];
-  for (const hit of hits) {
+  // Id matches first: of two for one person, the surer is the one kept.
+  const surestFirst = [
+    ...hits.filter((hit) => isCertainReason(hit.match.reason)),
+    ...hits.filter((hit) => !isCertainReason(hit.match.reason)),
+  ];
+  for (const hit of surestFirst) {
     const claim = banHitClaim(hit);
+    const certain = isCertainReason(hit.match.reason);
     if (claim === undefined) {
       logger.warn(
         `Ban watch: a ${hit.source} hit on ban ${hit.match.banId} had no usable id`,
       );
-    } else if (seen.has(banHitPersonId(claim))) {
+    } else if (
+      run.seen.has(banHitPersonId(claim)) &&
+      (run.seen.get(banHitPersonId(claim)) || !certain)
+    ) {
       counts.suppressed += 1;
     } else {
-      seen.add(banHitPersonId(claim));
+      run.seen.set(banHitPersonId(claim), certain);
       todo.push({ hit, claim });
     }
-  }
-  if (todo.length === 0) {
-    return counts;
   }
   if (signal?.aborted) {
     counts.stopped = todo.length;
@@ -324,9 +421,13 @@ export async function reportBanHits(
   // One read, so a standing hit costs no write and never counts as new.
   // Should it fail, the claim below still stops a second alert.
   let alerted = new Set<string>();
-  await quietly('the read of posted hits', async () => {
-    alerted = new Set(await deps.posted(todo.map(({ claim }) => claim)));
-  });
+  if (todo.length > 0) {
+    await quietly('the read of posted hits', async () => {
+      alerted = new Set(await deps.posted(todo.map(({ claim }) => claim)));
+    });
+  }
+  const fresh = todo.filter(({ claim }) => !alerted.has(banHitId(claim)));
+  counts.suppressed += todo.length - fresh.length;
 
   /** One hit: claim, post unless cancelled, then mark or release. */
   const attempt = async (hit: BanHit, claim: BanHitClaim): Promise<void> => {
@@ -334,6 +435,7 @@ export async function reportBanHits(
     try {
       token = await deps.claimHit(claim);
     } catch (error: unknown) {
+      run.tried += 1;
       counts.failed += 1;
       logger.warn(
         `Ban watch: claim failed for ban ${claim.banId} (${claim.source}): ` +
@@ -346,6 +448,11 @@ export async function reportBanHits(
       return;
     }
     const held = token;
+    run.tried += 1;
+    if (claim.source === 'rsvp') {
+      const person = rsvpPerson(claim);
+      run.rsvps.set(person, (run.rsvps.get(person) ?? 0) + 1);
+    }
     if (signal?.aborted) {
       counts.stopped += 1;
       await quietly('releasing a hit', () => deps.release(claim, held));
@@ -367,27 +474,28 @@ export async function reportBanHits(
     }
   };
 
-  let tried = 0;
-  for (const { hit, claim } of todo) {
-    if (alerted.has(banHitId(claim))) {
-      counts.suppressed += 1;
-    } else if (signal?.aborted) {
+  for (const { hit, claim } of inTurn(fresh)) {
+    if (signal?.aborted) {
       counts.stopped += 1;
-    } else if (tried >= cap) {
+    } else if (
+      run.tried >= run.cap ||
+      (claim.source === 'rsvp' &&
+        (run.rsvps.get(rsvpPerson(claim)) ?? 0) >= BAN_RSVP_ALERTS_PER_PERSON)
+    ) {
       counts.overCap += 1;
+      run.overCap += 1;
     } else {
       // One at a time, in order: the cap counts what was tried before.
-      tried += 1;
       // eslint-disable-next-line no-await-in-loop
       await attempt(hit, claim);
     }
   }
-  if (counts.overCap > 0 && !signal?.aborted) {
+  if (summaryDue() && !signal?.aborted) {
     await quietly('the summary post', () =>
       deps.post({
         title: 'Ban watch: more hits than usual',
         description:
-          `${counts.overCap} more possible matches were not posted this time. ` +
+          `${run.overCap} more possible matches were not posted this time. ` +
           `They are posted on the next runs.\n${BANNED_TAB_URL}\n${NO_ACTION}`,
       }),
     );

@@ -10,7 +10,7 @@
  */
 import express, { RequestHandler, Response } from 'express';
 
-import type { BanWatchEntry } from '../../lib/bans/types.js';
+import { BanWatchEntry, isCertainReason } from '../../lib/bans/types.js';
 import {
   BanMatch,
   buildBanIndex,
@@ -88,24 +88,23 @@ export interface NewMembersView {
   runs: NewMemberRun[];
 }
 
-/** One Check. Undefined for a match this page has no words for. */
+/** The label's words, by reason. A reason that is not here gives no label. */
+const CHECK_LABELS: Partial<Record<BanMatch['reason'], string>> = {
+  name: 'name close to',
+  'meetup-id': 'same Meetup account as',
+};
+
 function checkOf(match: BanMatch, ban: NewMemberBan): Check | undefined {
-  switch (match.reason) {
-    case 'name':
-      return {
+  const words = CHECK_LABELS[match.reason];
+  return words === undefined
+    ? undefined
+    : {
         ban,
-        label: `Check: name close to ban #${ban.id}`,
-        why: 'Many people share a name, so this is most likely someone else. Compare first.',
+        label: `Check: ${words} ban #${ban.id}`,
+        why: isCertainReason(match.reason)
+          ? 'The account number is the one on the ban record.'
+          : 'Many people share a name, so this is most likely someone else. Compare first.',
       };
-    case 'meetup-id':
-      return {
-        ban,
-        label: `Check: same Meetup account as ban #${ban.id}`,
-        why: 'The account number is the one on the ban record.',
-      };
-    default:
-      return undefined;
-  }
 }
 
 /** Reads the list, then everyone's names and the bans they are close to. */
