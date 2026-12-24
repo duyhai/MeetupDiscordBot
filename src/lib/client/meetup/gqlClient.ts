@@ -25,7 +25,6 @@ import {
   getEventForCopy,
   getEventForHosts,
   getEventRsvps,
-  getEventRsvpsForDropOuts,
   getEventRsvpsForFees,
   getEventRsvpsForSnapshot,
   getGroupEvents,
@@ -44,6 +43,7 @@ import {
   getSelfPastRsvpEvents,
   getUserInfo,
   getUserMembershipInfo,
+  getEventRsvpsForDropOuts,
 } from './queries.js';
 import {
   AnnounceEventInput,
@@ -70,7 +70,6 @@ import {
   GetEventForHostsResponse,
   GetEventResponse,
   GetEventRsvpsInput,
-  GetEventRsvpsForDropOutsResponse,
   GetEventRsvpsForSnapshotResponse,
   GetEventRsvpsResponse,
   GetGroupEventsCountInput,
@@ -101,6 +100,7 @@ import {
   PublishEventDraftInput,
   PublishEventDraftResponse,
   RsvpFilter,
+  GetEventRsvpsForDropOutsResponse,
 } from './types.js';
 
 const logger = new Logger({ name: 'GqlMeetupClient' });
