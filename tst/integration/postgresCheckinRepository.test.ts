@@ -576,10 +576,11 @@ const NOW = new Date('2026-12-12T02:30:00Z');
           });
         }
         expect(await stored()).toBe('no-show');
-        const { rowCount } = await pool.query(
-          'SELECT 1 FROM event_checkin_log',
-        );
-        expect(rowCount).toBe(1);
+        // One change; the refused number is kept, as a line that changes
+        // nothing.
+        expect(
+          (await repo.logOf(EVENT)).filter((l) => l.oldAnswer !== l.newAnswer),
+        ).toHaveLength(1);
         // Seen, it can be.
         await from('here', 'no-show', { client: 'a', seq: 6 });
         expect(await stored()).toBe('here');
@@ -637,6 +638,102 @@ const NOW = new Date('2026-12-12T02:30:00Z');
           'fulfilled',
           'rejected',
         ]);
+      });
+    });
+
+    describe('the same answer again, and a refused one that arrives late', () => {
+      const at = (minutes: number) =>
+        new Date(NOW.getTime() + minutes * 60_000);
+      const send = (
+        client: string,
+        seq: number,
+        answer: 'here' | 'no-show' | null,
+        seen: 'here' | 'no-show' | null,
+        minutes: number,
+      ) =>
+        repo.mark({
+          eventId: EVENT,
+          memberId: ANA,
+          answer,
+          seen,
+          markedBy: client === 'a' ? HOST : COHOST,
+          at: at(minutes),
+          queued: true,
+          sent: { client, seq },
+        });
+      const stored = async () => (await repo.marksOf(EVENT))[0];
+
+      it('a mark that waited is taken when a co-host gave the very same answer since, and changes nothing', async () => {
+        await send('b', 1, 'here', null, 5);
+        const before = await stored();
+        expect(await send('a', 1, 'here', null, 1)).toEqual(before);
+        expect(await stored()).toEqual(before);
+        expect(before).toMatchObject({ markedBy: COHOST, markedAt: at(5) });
+        // An Undo of a mark that a co-host took away since, too.
+        await send('b', 2, null, 'here', 6);
+        expect(await send('a', 2, null, 'here', 2)).toBeNull();
+      });
+
+      it('it still has its place in line: an earlier answer of that phone arriving after it changes nothing', async () => {
+        await send('a', 1, 'here', null, 1);
+        await send('a', 3, 'here', 'here', 3);
+        expect((await send('a', 2, 'no-show', 'here', 2))?.answer).toBe('here');
+      });
+
+      it("it is not a change: it turns away no co-host's waiting mark, and does not make another's answer one's own", async () => {
+        await send('b', 1, 'here', null, 1);
+        await send('a', 1, 'here', null, 9);
+        // Made after the real change, before the repeat of it.
+        expect((await send('c', 1, 'no-show', 'here', 5))?.answer).toBe(
+          'no-show',
+        );
+        await send('a', 2, 'no-show', null, 10);
+        await expect(send('a', 3, 'here', null, 11)).rejects.toBeInstanceOf(
+          CheckinUnseenError,
+        );
+      });
+
+      it('a host counted by opening the page and then marked Here by a co-host is marked by the co-host', async () => {
+        await repo.countHereOnOpening({
+          eventId: EVENT,
+          memberId: ANA,
+          at: NOW,
+        });
+        await send('b', 1, 'here', 'here', 1);
+        expect((await stored()).automatic).toBeUndefined();
+        expect((await stored()).markedBy).toBe(COHOST);
+      });
+
+      it('a refused mark stays refused: its first copy, arriving after the co-host took theirs away, is not stored', async () => {
+        await send('b', 1, 'no-show', null, 5);
+        // Unseen, and too old: both are remembered.
+        await expect(send('a', 7, 'here', null, 6)).rejects.toBeInstanceOf(
+          CheckinUnseenError,
+        );
+        await expect(send('c', 7, 'here', 'no-show', 1)).rejects.toBeInstanceOf(
+          CheckinStaleError,
+        );
+        await send('b', 2, null, 'no-show', 7);
+        for (const client of ['a', 'c']) {
+          // eslint-disable-next-line no-await-in-loop
+          await expect(send(client, 7, 'here', null, 8)).rejects.toThrow();
+          // An older one of that phone is late too, and no error.
+          // eslint-disable-next-line no-await-in-loop
+          expect(await send(client, 6, 'here', null, 8)).toBeNull();
+        }
+        expect(await stored()).toBeUndefined();
+        // A new tap is a new number.
+        expect((await send('a', 8, 'here', null, 9))?.answer).toBe('here');
+      });
+
+      it("a refused mark is nobody's change: the next one from that old page is refused as well", async () => {
+        await send('b', 1, 'no-show', null, 1);
+        await expect(send('a', 1, 'here', null, 2)).rejects.toThrow();
+        await expect(send('a', 2, 'here', null, 3)).rejects.toBeInstanceOf(
+          CheckinUnseenError,
+        );
+        // Nor does it turn away a co-host's mark that waited.
+        expect((await send('c', 1, 'here', 'no-show', 2))?.answer).toBe('here');
       });
     });
 
