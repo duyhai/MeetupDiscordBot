@@ -618,6 +618,24 @@ describe('the beta list', () => {
     expect(store.addTester).not.toHaveBeenCalled();
   });
 
+  it('refuses to add a number as long as a Discord id, and still removes a stored one', async () => {
+    const { get, post, store } = await setup({ testers: [tester(OTHER)] });
+    for (const memberId of [
+      OTHER,
+      '1'.repeat(17),
+      `https://www.meetup.com/members/${OTHER}/`,
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const res = await post({ change: 'add', memberId }, TESTERS);
+      expect(resultOf(res), memberId).toBe('member-id-looks-like-discord');
+    }
+    expect(store.addTester).not.toHaveBeenCalled();
+    const { text } = await get(`${PAGE}?result=member-id-looks-like-discord`);
+    expect(squash(text)).toContain('That looks like a Discord id');
+    await post({ change: 'remove', memberId: OTHER }, TESTERS);
+    expect(store.removeTester).toHaveBeenCalledWith(OTHER, USER.id);
+  });
+
   it.each([
     'https://www.meetup.com/members/4242/',
     'meetup.com/members/4242',
