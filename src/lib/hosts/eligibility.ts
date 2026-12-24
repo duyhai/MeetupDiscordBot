@@ -2,6 +2,7 @@ import {
   GUEST_HOST_BLACKLIST,
   GUEST_HOST_MEETUP_BLACKLIST,
 } from '../../constants.js';
+import type { AccountIds } from './accountIds.js';
 
 export type HostTier = 'regular' | 'promoted';
 
@@ -14,6 +15,8 @@ export type StaffRole = 'leadership' | 'moderator' | 'organizer';
  * again" instead of guessing someone in or out.
  */
 export interface HostResolveDeps {
+  /** Whether an active ban records any of these accounts. */
+  isBanned: (accounts: AccountIds) => Promise<boolean>;
   discordIdForMeetup: (meetupId: string) => Promise<string | undefined>;
   meetupIdForDiscord: (discordId: string) => Promise<string | undefined>;
   /** Holds the Guest Host role, asked of Discord live. */
@@ -41,8 +44,8 @@ export type HostResolution =
       staffRoles?: StaffRole[];
     }
   /**
-   * Linked (both ids), on neither blacklist, but not a host: admitted to the
-   * member area (home and Wrapped) only.
+   * Linked (both ids), not banned, on neither blacklist, but not a host:
+   * admitted to the member area (home and Wrapped) only.
    */
   | {
       kind: 'member';
@@ -50,7 +53,10 @@ export type HostResolution =
       discordUserId: string;
       staffRoles?: StaffRole[];
     }
-  | { kind: 'refused'; reason: 'not-linked' | 'blacklisted' | 'not-a-host' };
+  | {
+      kind: 'refused';
+      reason: 'not-linked' | 'banned' | 'blacklisted' | 'not-a-host';
+    };
 
 export type HostIdentity =
   { meetupMemberId: string } | { discordUserId: string };
@@ -65,7 +71,9 @@ const isBlacklisted = (meetupId: string, discordId: string | undefined) =>
  * member id: a Discord sign-in needs a linked Meetup account (the dashboard
  * is keyed by it); a Meetup sign-in may have no Discord link. A host holds
  * the Guest Host role or has at least one past hosted event, and is on
- * neither blacklist (checked first, before any Meetup read). Promoted is a
+ * neither blacklist (checked first, before any Meetup read). Before even
+ * that, nobody with an active ban on either account gets in, linked or not,
+ * so someone banned is never told to link an account. Promoted is a
  * row in promoted_hosts. A linked member who is not a host is a `member`
  * (Wrapped addendum): the member area only.
  */
@@ -73,18 +81,25 @@ export async function resolveHost(
   deps: HostResolveDeps,
   who: HostIdentity,
 ): Promise<HostResolution> {
-  let meetupMemberId: string;
+  let meetupMemberId: string | undefined;
   let discordUserId: string | undefined;
   if ('discordUserId' in who) {
     discordUserId = who.discordUserId;
-    const linked = await deps.meetupIdForDiscord(discordUserId);
-    if (!linked) {
-      return { kind: 'refused', reason: 'not-linked' };
-    }
-    meetupMemberId = linked;
+    meetupMemberId = await deps.meetupIdForDiscord(discordUserId);
   } else {
     meetupMemberId = who.meetupMemberId;
     discordUserId = await deps.discordIdForMeetup(meetupMemberId);
+  }
+  if (
+    await deps.isBanned({
+      meetupIds: meetupMemberId ? [meetupMemberId] : [],
+      discordIds: discordUserId ? [discordUserId] : [],
+    })
+  ) {
+    return { kind: 'refused', reason: 'banned' };
+  }
+  if (!meetupMemberId) {
+    return { kind: 'refused', reason: 'not-linked' };
   }
   if (isBlacklisted(meetupMemberId, discordUserId)) {
     return { kind: 'refused', reason: 'blacklisted' };
@@ -160,9 +175,10 @@ async function staffRolesOf(
 
 /**
  * The tier a request is published at, from the host's resolution now. A
- * member who is neither blacklisted nor (yet) a host publishes as a regular
- * host: a first-time host's Discord request has no role and no past event,
- * and leadership's approval is the gate. Only a blacklisting refuses.
+ * member who is not banned, blacklisted or (yet) a host publishes as a
+ * regular host: a first-time host's Discord request has no role and no past
+ * event, and leadership's approval is the gate. Only a ban or a blacklisting
+ * refuses.
  */
 export function publishTier(
   resolution: HostResolution,
@@ -173,5 +189,7 @@ export function publishTier(
   if (resolution.kind === 'member') {
     return 'regular';
   }
-  return resolution.reason === 'blacklisted' ? 'not-a-host' : 'regular';
+  return resolution.reason === 'banned' || resolution.reason === 'blacklisted'
+    ? 'not-a-host'
+    : 'regular';
 }

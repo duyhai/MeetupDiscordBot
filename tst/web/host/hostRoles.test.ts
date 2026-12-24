@@ -18,6 +18,7 @@ describe('sharedRoleReads', () => {
     const checks = hostRoleChecks(sharedRoleReads(fetchRoles, 5_000, () => 0));
     const resolution = await resolveHost(
       {
+        isBanned: async () => false,
         discordIdForMeetup: async () => undefined,
         meetupIdForDiscord: async () => '4242',
         pastHostedCount: async () => 0,
@@ -86,6 +87,7 @@ describe('sharedRoleReads', () => {
     });
     const resolution = await resolveHost(
       {
+        isBanned: async () => false,
         discordIdForMeetup: async () => undefined,
         meetupIdForDiscord: async () => '4242',
         hasGuestHostRole: async () => true,
