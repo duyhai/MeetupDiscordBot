@@ -263,7 +263,6 @@ describe('the leaderboard script: the "All N hosts" fold', () => {
   it.each<[string, Reply | 'reject']>([
     ['a failed request', 'reject'],
     ['an error status', { ok: false }],
-    ['a redirected reply (the session ended)', { redirected: true }],
     [
       'a 200 that is the sign-in page',
       { body: '<!doctype html><html><body><h1>Sign in</h1></body></html>' },
@@ -285,6 +284,32 @@ describe('the leaderboard script: the "All N hosts" fold', () => {
     expect(link?.getAttribute('href')).toBe(`https://example.test${FULL_LIST}`);
     expect(status()).toBe('The list could not be loaded.');
   });
+
+  it.each<[string, Reply]>([
+    ['a redirected reply (the session ended)', { redirected: true }],
+    ['a 401', { ok: false, status: 401 }],
+    ['a 403 (the role changed)', { ok: false, status: 403 }],
+  ])(
+    '%s: the first batch, and a list starting over, say why too',
+    async (_name, bad) => {
+      const says =
+        'The list could not be loaded. You may be signed out, or your access may have changed.';
+      const first = setup(bad);
+      await first.toggle(true);
+      expect(first.body().textContent).toBe(`${says} Open the full list`);
+      expect(first.status()).toBe(says);
+      const later = setup();
+      await later.toggle(true);
+      later.answer({ ok: false, status: 400 });
+      later.answer(bad);
+      await later.more();
+      expect(later.body().textContent).toBe(`${says} Open the full list`);
+      expect(later.status()).toBe(says);
+      expect(later.body().querySelector('a')?.getAttribute('href')).toBe(
+        `https://example.test${FULL_LIST}`,
+      );
+    },
+  );
 
   it('takes a web page whatever the case of its content type', async () => {
     const { toggle, body } = setup({ type: 'Text/HTML; Charset=UTF-8' });
@@ -694,12 +719,17 @@ describe('the leaderboard script: "Show 20 more"', () => {
       const at = (top: number) => {
         const page = watched();
         const seen: string[] = [];
+        const how: unknown[] = [];
         const proto = page.window.HTMLElement.prototype;
         proto.getBoundingClientRect = () => ({ top, bottom: top + 20 });
-        proto.scrollIntoView = function scrollIntoView(this: El) {
+        proto.scrollIntoView = function scrollIntoView(
+          this: El,
+          options?: object,
+        ) {
+          how.push(options);
           seen.push(this.textContent ?? '');
         };
-        return { ...page, seen };
+        return { ...page, seen, how };
       };
 
       it.each([-1750, 5000])(
@@ -721,6 +751,26 @@ describe('the leaderboard script: "Show 20 more"', () => {
         answer('reject');
         await press();
         expect(seen).toEqual(['Getting the list again…', 'Open the full list']);
+      });
+
+      it('under the bars at the bottom of a phone counts as off screen, and it goes there at once', async () => {
+        // jsdom's window is 768 high; the bars take up to 130 of it.
+        const { answer, toggle, press, seen, how } = at(768 - 100);
+        await toggle(true);
+        answer({ ok: false, status: 400 });
+        answer({ body: batch(0, 20, 38) });
+        await press();
+        expect(seen).toEqual(['Getting the list again…', 'Show 18 more']);
+        // At once: a page that glides would be measured on its way.
+        const once = { block: 'center', behavior: 'instant' };
+        expect(how).toEqual([once, once]);
+        // Just above the bars is on screen.
+        const clear = at(768 - 130 - 20);
+        await clear.toggle(true);
+        clear.answer({ ok: false, status: 400 });
+        clear.answer({ body: batch(0, 20, 38) });
+        await clear.press();
+        expect(clear.seen).toEqual([]);
       });
 
       it('on screen: the page stays', async () => {
