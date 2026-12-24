@@ -2,6 +2,8 @@ import pg from 'pg';
 
 import {
   BAN_FILL_MAX_PER_RUN,
+  BAN_HIT_LEASE_MINUTES,
+  BAN_HIT_REASONS,
   BAN_HIT_SOURCES,
   BAN_IDENTITIES_MAX,
   BAN_LIFT_REASON_MAX,
@@ -11,7 +13,11 @@ import {
   BanImportOutcome,
   BanInsert,
   BanFillSource,
+  BanHitClaim,
+  banHitId,
   BanHitKey,
+  BanHitReason,
+  BanHitSource,
   BanIdentity,
   BanIdentityKind,
   BanIdentityOutcome,
@@ -34,6 +40,9 @@ const DISCORD_ID = `'^[0-9]{17,20}$'`;
 const HIT_SOURCES_SQL = BAN_HIT_SOURCES.map((source) => `'${source}'`).join(
   ', ',
 );
+const HIT_REASONS_SQL = BAN_HIT_REASONS.map((reason) => `'${reason}'`).join(
+  ', ',
+);
 
 /**
  * Idempotent; runs under the dashboard schema lock. A boot on an existing
@@ -47,9 +56,11 @@ const HIT_SOURCES_SQL = BAN_HIT_SOURCES.map((source) => `'${source}'`).join(
  *
  * member_ban_identities: what else a ban is known by (other Meetup ids,
  * Discord ids, other names), for the ban watch. member_ban_hits: one row per
- * ban watch alert already raised, so the same sighting is never alerted
- * twice. Both tables hold their unique key inline (no separate index to
- * guard), and both go with their ban row.
+ * ban watch sighting, so the same one is never alerted twice. posted_at is
+ * null until its alert has landed; claimed_at is when a run last took it to
+ * post, so a post that failed (or a run that died) is retried and two runs
+ * never post the same one. Both tables hold their unique key inline (no
+ * separate index to guard), and both go with their ban row.
  */
 export const BAN_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS member_bans (
@@ -89,7 +100,8 @@ CREATE TABLE IF NOT EXISTS member_ban_identities (
   value      TEXT NOT NULL CHECK (
                (kind = 'meetup'  AND value ~ '^[1-9][0-9]{0,19}$') OR
                (kind = 'discord' AND value ~ ${DISCORD_ID}) OR
-               (kind = 'name'    AND length(value) BETWEEN 1 AND ${BAN_NAME_MAX})),
+               (kind = 'name'    AND length(value) BETWEEN 1 AND ${BAN_NAME_MAX}
+                                 AND value ~ '[^[:space:]]')),
   added_by   TEXT NOT NULL CHECK (added_by ~ ${DISCORD_ID}),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT member_ban_identities_uniq UNIQUE (ban_id, kind, value)
@@ -98,7 +110,11 @@ CREATE TABLE IF NOT EXISTS member_ban_hits (
   ban_id      INTEGER NOT NULL REFERENCES member_bans(id) ON DELETE CASCADE,
   source      TEXT NOT NULL CHECK (source IN (${HIT_SOURCES_SQL})),
   subject_key TEXT NOT NULL CHECK (subject_key ~ '^[md]:[0-9]{1,20}(:e:[A-Za-z0-9_-]{1,64})?$'),
+  reason      TEXT NOT NULL CHECK (reason IN (${HIT_REASONS_SQL})),
+  other_id    TEXT CHECK (other_id IS NULL OR other_id ~ '^[0-9]{1,20}$'),
   first_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  claimed_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  posted_at   TIMESTAMPTZ,
   PRIMARY KEY (ban_id, source, subject_key)
 );
 `;
@@ -216,11 +232,38 @@ function isIdentityValue(kind: BanIdentityKind, value: unknown): boolean {
       return DISCORD_ID_RE.test(value);
     case 'name': {
       const length = [...value].length;
-      return length >= 1 && length <= BAN_NAME_MAX;
+      return (
+        length >= 1 &&
+        length <= BAN_NAME_MAX &&
+        // Postgres text cannot hold a NUL, and a blank name names nobody.
+        !value.includes('\u0000') &&
+        value.trim() !== ''
+      );
     }
     default:
       return false;
   }
+}
+
+const OTHER_ID = /^[0-9]{1,20}$/;
+
+function assertHitKey(key: BanHitKey): void {
+  if (
+    !isSerialId(key.banId) ||
+    !BAN_HIT_SOURCES.includes(key.source) ||
+    typeof key.subjectKey !== 'string' ||
+    !SUBJECT_KEY.test(key.subjectKey)
+  ) {
+    throw new RangeError('bad ban hit key');
+  }
+}
+
+interface HitDbRow {
+  ban_id: number;
+  source: BanHitSource;
+  subject_key: string;
+  reason: BanHitReason;
+  other_id: string | null;
 }
 
 interface IdentityDbRow {
@@ -666,26 +709,111 @@ export class PostgresBanRepository {
   }
 
   /**
-   * True the first time this ban, source and subject are seen together, and
-   * false ever after: the ban watch alerts once per sighting. A re-ban is a
-   * new row with a new id, so it claims (and alerts) again.
+   * Takes a sighting to post its alert. True when this caller should post
+   * now: the first time the ban, source and subject are seen together, or
+   * when an earlier claim never posted and is no longer held (released, or
+   * older than the lease). False once it is posted, and while another run
+   * holds it: two runs never both post. A re-ban is a new row with a new
+   * id, so it claims (and alerts) again.
    */
-  async claimHit(key: BanHitKey): Promise<boolean> {
+  async claimHit(hit: BanHitClaim): Promise<boolean> {
+    assertHitKey(hit);
     if (
-      !isSerialId(key.banId) ||
-      !BAN_HIT_SOURCES.includes(key.source) ||
-      typeof key.subjectKey !== 'string' ||
-      !SUBJECT_KEY.test(key.subjectKey)
+      !BAN_HIT_REASONS.includes(hit.reason) ||
+      (hit.otherId !== undefined && !OTHER_ID.test(hit.otherId))
     ) {
-      throw new RangeError('bad ban hit key');
+      throw new RangeError('bad ban hit');
     }
     const result = await this.pool.query(
-      `INSERT INTO member_ban_hits (ban_id, source, subject_key)
-       VALUES ($1, $2, $3)
-       ON CONFLICT DO NOTHING`,
-      [key.banId, key.source, key.subjectKey],
+      `INSERT INTO member_ban_hits (ban_id, source, subject_key, reason, other_id)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (ban_id, source, subject_key) DO UPDATE
+         SET claimed_at = now()
+       WHERE member_ban_hits.posted_at IS NULL
+         AND member_ban_hits.claimed_at < now() - make_interval(mins => $6)`,
+      [
+        hit.banId,
+        hit.source,
+        hit.subjectKey,
+        hit.reason,
+        hit.otherId ?? null,
+        BAN_HIT_LEASE_MINUTES,
+      ],
     );
     return result.rowCount === 1;
+  }
+
+  /** The alert landed: this sighting is never claimed again. */
+  async markHitPosted(key: BanHitKey): Promise<void> {
+    assertHitKey(key);
+    await this.pool.query(
+      `UPDATE member_ban_hits SET posted_at = now()
+        WHERE ban_id = $1 AND source = $2 AND subject_key = $3
+          AND posted_at IS NULL`,
+      [key.banId, key.source, key.subjectKey],
+    );
+  }
+
+  /** The post failed: the next run may claim it at once. */
+  async releaseHit(key: BanHitKey): Promise<void> {
+    assertHitKey(key);
+    await this.pool.query(
+      `UPDATE member_ban_hits SET claimed_at = '-infinity'
+        WHERE ban_id = $1 AND source = $2 AND subject_key = $3
+          AND posted_at IS NULL`,
+      [key.banId, key.source, key.subjectKey],
+    );
+  }
+
+  /** Which of these sightings already had their alert posted, as banHitId. */
+  async postedHits(keys: readonly BanHitKey[]): Promise<string[]> {
+    keys.forEach(assertHitKey);
+    if (keys.length === 0) return [];
+    const result = await this.pool.query<HitDbRow>(
+      `SELECT h.ban_id, h.source, h.subject_key
+         FROM member_ban_hits h
+         JOIN unnest($1::int[], $2::text[], $3::text[]) AS k(ban_id, source, subject_key)
+           ON k.ban_id = h.ban_id AND k.source = h.source
+          AND k.subject_key = h.subject_key
+        WHERE h.posted_at IS NOT NULL`,
+      [
+        keys.map((key) => key.banId),
+        keys.map((key) => key.source),
+        keys.map((key) => key.subjectKey),
+      ],
+    );
+    return result.rows.map((row) =>
+      banHitId({
+        banId: row.ban_id,
+        source: row.source,
+        subjectKey: row.subject_key,
+      }),
+    );
+  }
+
+  /**
+   * Sightings of active bans whose alert never landed and that no run holds
+   * now, oldest first: the daily run posts these again.
+   */
+  async unpostedHits(limit: number): Promise<BanHitClaim[]> {
+    const result = await this.pool.query<HitDbRow>(
+      `SELECT h.ban_id, h.source, h.subject_key, h.reason, h.other_id
+         FROM member_ban_hits h
+         JOIN member_bans b ON b.id = h.ban_id
+        WHERE h.posted_at IS NULL
+          AND b.lifted_at IS NULL
+          AND h.claimed_at < now() - make_interval(mins => $1)
+        ORDER BY h.first_at, h.ban_id, h.source, h.subject_key
+        LIMIT $2`,
+      [BAN_HIT_LEASE_MINUTES, Math.max(0, Math.min(Math.trunc(limit), 1000))],
+    );
+    return result.rows.map((row) => ({
+      banId: row.ban_id,
+      source: row.source,
+      subjectKey: row.subject_key,
+      reason: row.reason,
+      ...(row.other_id === null ? {} : { otherId: row.other_id }),
+    }));
   }
 
   async deleteAllForTest(): Promise<void> {

@@ -5,7 +5,7 @@ import { LogEntry, logAlert } from '../../helpers/discordLogger.js';
 import { PostgresBanRepository } from '../../repositories/postgresBanRepository.js';
 import { PostgresFeatureFlagRepository } from '../../repositories/postgresFeatureFlagRepository.js';
 import { BANNED_TAB_URL } from '../service.js';
-import { BanHitKey, BanHitSource } from '../types.js';
+import { BanHitClaim, banHitId, BanHitKey, BanHitSource } from '../types.js';
 import { BanMatch, BanMatchReason, BanSubject } from './match.js';
 
 const logger = new Logger({ name: 'banWatch' });
@@ -22,8 +22,14 @@ export interface BanHit {
 export interface BanAlertDeps {
   /** Whether the stored ban-watch stage is anything but Off. */
   enabled: () => Promise<boolean>;
-  /** True the first time only. */
-  claimHit: (key: BanHitKey) => Promise<boolean>;
+  /** Which of these were already alerted, as banHitId. */
+  posted: (keys: readonly BanHitKey[]) => Promise<readonly string[]>;
+  /** True when this caller should post now (see the repository's claimHit). */
+  claimHit: (hit: BanHitClaim) => Promise<boolean>;
+  /** The alert landed. */
+  markPosted: (key: BanHitKey) => Promise<void>;
+  /** The alert did not land: the next run may take it. */
+  release: (key: BanHitKey) => Promise<void>;
   /** Whether the post landed. */
   post: (entry: LogEntry) => Promise<boolean>;
 }
@@ -51,7 +57,7 @@ const SEEN: Record<BanHitSource, string> = {
   roster: 'is in the Meetup group.',
   rsvp: 'has an RSVP for an upcoming event.',
   pending: 'has asked to join the Meetup group.',
-  verify: 'tried to verify on Discord.',
+  verify: 'tried to verify with a Meetup account.',
   link: 'linked a Meetup account.',
   'server-join': 'joined the Discord server through the site.',
 };
@@ -60,6 +66,9 @@ const SEEN: Record<BanHitSource, string> = {
 const DISCORD_FIRST = new Set<BanHitSource>(['verify', 'link', 'server-join']);
 
 const NO_ACTION = 'The bot has taken no action. A person decides.';
+const LIKELY_SOMEONE_ELSE =
+  'Many members share a name: this is most likely a different person. ' +
+  'Compare with the ban record first.';
 
 /** The subject's ids, only when they are plain digits (never free text). */
 function idsOf(subject: BanSubject): { meetup?: string; discord?: string } {
@@ -110,6 +119,42 @@ export function banHitKey(hit: BanHit): BanHitKey | undefined {
 }
 
 /**
+ * The hit as it is stored: its key, what it matched on and the subject's
+ * other id, so the same alert can be written again after a failed post.
+ */
+export function banHitClaim(hit: BanHit): BanHitClaim | undefined {
+  const key = banHitKey(hit);
+  const named = namedBy(hit);
+  if (key === undefined || named === undefined) {
+    return undefined;
+  }
+  const { meetup, discord } = idsOf(hit.subject);
+  const otherId = named.kind === 'm' ? discord : meetup;
+  return {
+    ...key,
+    reason: hit.match.reason,
+    ...(otherId === undefined ? {} : { otherId }),
+  };
+}
+
+const STORED_SUBJECT = /^([md]):([0-9]+)(?::e:(.+))?$/;
+
+/** A stored hit back as a hit: banHitEntry of it is the alert first written. */
+export function banHitFromClaim(claim: BanHitClaim): BanHit {
+  const [, kind, id, eventId] = STORED_SUBJECT.exec(claim.subjectKey) ?? [];
+  const subject: BanSubject =
+    kind === 'm'
+      ? { meetupId: id, discordId: claim.otherId }
+      : { discordId: id, meetupId: claim.otherId };
+  return {
+    match: { banId: claim.banId, reason: claim.reason },
+    source: claim.source,
+    subject,
+    ...(eventId === undefined ? {} : { eventId }),
+  };
+}
+
+/**
  * The alert for one hit. Ids, the ban record number and a link only: never a
  * name, a photo, a reason or notes, and never a mention (ids are plain text).
  */
@@ -142,61 +187,125 @@ export function banHitEntry(hit: BanHit): LogEntry {
   fields.push({ name: 'Open', value: BANNED_TAB_URL });
   return {
     title: TITLES[hit.match.reason],
-    description: `${who} ${SEEN[hit.source]}\n${NO_ACTION}`,
+    description: [
+      `${who} ${SEEN[hit.source]}`,
+      ...(hit.match.reason === 'name' ? [LIKELY_SOMEONE_ELSE] : []),
+      NO_ACTION,
+    ].join('\n'),
     fields,
   };
 }
 
+export interface BanReportCounts {
+  posted: number;
+  /** Already alerted, or held by another run that is posting it. */
+  suppressed: number;
+  /** New, and left for a later run by the cap. */
+  overCap: number;
+  /** Tried and not landed: a later run posts them. */
+  failed: number;
+}
+
+async function quietly(
+  step: string,
+  run: () => Promise<unknown>,
+): Promise<void> {
+  try {
+    await run();
+  } catch (error: unknown) {
+    logger.warn(
+      `Ban watch: ${step} failed: ${error instanceof Error ? error.name : 'Error'}`,
+    );
+  }
+}
+
 /**
- * Posts each hit once, ever. Off: nothing is read, claimed or posted. Past
- * `cap` new alerts in one call, one summary is posted and the rest are left
- * unclaimed, so they come back on the next run. A post that fails keeps its
- * claim: a lost alert is preferred to the same alert every day.
+ * Posts each hit once. Off: nothing is read, claimed or posted. A hit is
+ * claimed, posted, then marked posted; when the post does not land the claim
+ * is released, and a claim whose run died expires, so either way a later run
+ * posts it, and two runs at once never both do. Past `cap` tries in one
+ * call, one summary is posted and the rest are left unclaimed for the next
+ * run; the summary counts only hits that were never alerted.
  */
 export async function reportBanHits(
   deps: BanAlertDeps,
   hits: readonly BanHit[],
   cap = BAN_ALERT_CAP,
-): Promise<{ posted: number; suppressed: number; overCap: number }> {
-  const counts = { posted: 0, suppressed: 0, overCap: 0 };
+): Promise<BanReportCounts> {
+  const counts: BanReportCounts = {
+    posted: 0,
+    suppressed: 0,
+    overCap: 0,
+    failed: 0,
+  };
   if (hits.length === 0 || !(await deps.enabled())) {
     return counts;
   }
-  let claimed = 0;
+  const seen = new Set<string>();
+  const todo: { hit: BanHit; claim: BanHitClaim }[] = [];
   for (const hit of hits) {
-    const key = banHitKey(hit);
-    if (key === undefined) {
+    const claim = banHitClaim(hit);
+    if (claim === undefined) {
       logger.warn(
         `Ban watch: a ${hit.source} hit on ban ${hit.match.banId} had no usable id`,
       );
-    } else if (claimed >= cap) {
-      counts.overCap += 1;
+    } else if (seen.has(banHitId(claim))) {
+      counts.suppressed += 1;
     } else {
-      // One at a time, in order: the cap counts what was claimed before.
+      seen.add(banHitId(claim));
+      todo.push({ hit, claim });
+    }
+  }
+  if (todo.length === 0) {
+    return counts;
+  }
+  // One read, so a standing hit costs no write and never counts as new.
+  // Should it fail, the claim below still stops a second alert.
+  let alerted = new Set<string>();
+  await quietly('the read of posted hits', async () => {
+    alerted = new Set(await deps.posted(todo.map(({ claim }) => claim)));
+  });
+
+  let tried = 0;
+  for (const { hit, claim } of todo) {
+    if (alerted.has(banHitId(claim))) {
+      counts.suppressed += 1;
+    } else if (tried >= cap) {
+      counts.overCap += 1;
+      // One at a time, in order: the cap counts what was tried before.
       // eslint-disable-next-line no-await-in-loop
-      const first = await deps.claimHit(key);
-      if (!first) {
-        counts.suppressed += 1;
-      } else {
-        claimed += 1;
+    } else if (!(await deps.claimHit(claim))) {
+      counts.suppressed += 1;
+    } else {
+      tried += 1;
+      let landed = false;
+      // eslint-disable-next-line no-await-in-loop
+      await quietly('an alert post', async () => {
+        landed = await deps.post(banHitEntry(hit));
+      });
+      if (landed) {
+        counts.posted += 1;
         // eslint-disable-next-line no-await-in-loop
-        if (await deps.post(banHitEntry(hit))) {
-          counts.posted += 1;
-        } else {
-          logger.warn(
-            `Ban watch: alert not posted for ban ${hit.match.banId} (${hit.source})`,
-          );
-        }
+        await quietly('marking a hit posted', () => deps.markPosted(claim));
+      } else {
+        counts.failed += 1;
+        logger.warn(
+          `Ban watch: alert not posted for ban ${claim.banId} (${claim.source}); a later run posts it`,
+        );
+        // eslint-disable-next-line no-await-in-loop
+        await quietly('releasing a hit', () => deps.release(claim));
       }
     }
   }
   if (counts.overCap > 0) {
-    await deps.post({
-      title: 'Ban watch: more hits than usual',
-      description:
-        `${counts.overCap} more possible matches were not posted this time. ` +
-        `They are checked again on the next run.\n${BANNED_TAB_URL}\n${NO_ACTION}`,
-    });
+    await quietly('the summary post', () =>
+      deps.post({
+        title: 'Ban watch: more hits than usual',
+        description:
+          `${counts.overCap} more possible matches were not posted this time. ` +
+          `They are posted on the next runs.\n${BANNED_TAB_URL}\n${NO_ACTION}`,
+      }),
+    );
   }
   return counts;
 }
@@ -215,10 +324,13 @@ export async function banWatchEnabled(): Promise<boolean> {
 
 /** Production wiring: the stored flag, the hit table, the bot alerts channel. */
 export function productionBanAlertDeps(client: Client): BanAlertDeps {
+  const repo = () => PostgresBanRepository.instance();
   return {
     enabled: banWatchEnabled,
-    claimHit: async (key) =>
-      (await PostgresBanRepository.instance()).claimHit(key),
+    posted: async (keys) => (await repo()).postedHits(keys),
+    claimHit: async (hit) => (await repo()).claimHit(hit),
+    markPosted: async (key) => (await repo()).markHitPosted(key),
+    release: async (key) => (await repo()).releaseHit(key),
     // logAlert parses no mentions and sends no content: nobody is pinged.
     post: (entry) => logAlert(client, entry),
   };

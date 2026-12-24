@@ -100,6 +100,10 @@ export const BAN_HIT_SOURCES = [
 ] as const;
 export type BanHitSource = (typeof BAN_HIT_SOURCES)[number];
 
+/** What a sighting matched a ban on. */
+export const BAN_HIT_REASONS = ['meetup-id', 'discord-id', 'name'] as const;
+export type BanHitReason = (typeof BAN_HIT_REASONS)[number];
+
 /** One alert's identity: the same key is only ever alerted once. */
 export interface BanHitKey {
   banId: number;
@@ -107,3 +111,25 @@ export interface BanHitKey {
   /** `m:<meetupId>` or `d:<discordId>`, plus `:e:<eventId>` for an RSVP. */
   subjectKey: string;
 }
+
+/**
+ * A hit as it is stored: its key plus what the alert needs to be written
+ * again later (after a post that failed). Ids only, never a name.
+ */
+export interface BanHitClaim extends BanHitKey {
+  reason: BanHitReason;
+  /** The subject's other id (Discord for an `m:` key, Meetup for a `d:` key). */
+  otherId?: string;
+}
+
+/** A hit key as one string, to compare and collect keys. */
+export function banHitId(key: BanHitKey): string {
+  return `${key.banId}|${key.source}|${key.subjectKey}`;
+}
+
+/**
+ * How long a claimed hit is held before another run may post it. Longer
+ * than any one post takes; short enough that an alert whose poster died is
+ * retried by the next daily run.
+ */
+export const BAN_HIT_LEASE_MINUTES = 10;

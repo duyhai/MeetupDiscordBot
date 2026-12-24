@@ -188,6 +188,18 @@ const DISCORD = '111111111111111111';
     await expect(
       repo.addIdentity(ban.id, 'discord', '123', STAFF),
     ).rejects.toThrow(RangeError);
+    for (const blank of [
+      ' ',
+      '\t\n ',
+      '\u00a0',
+      'Test\u0000Person',
+      '\u0000',
+    ]) {
+      // eslint-disable-next-line no-await-in-loop
+      await expect(
+        repo.addIdentity(ban.id, 'name', blank, STAFF),
+      ).rejects.toThrow(RangeError);
+    }
     await expect(repo.addIdentity(ban.id, 'name', '', STAFF)).rejects.toThrow(
       RangeError,
     );
