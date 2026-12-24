@@ -282,6 +282,12 @@ describe('the steps', () => {
     const { text } = await (await setup({ attended: 3 })).get('/path');
     expect(text.match(/aria-current="step"/g)).toHaveLength(1);
     expect(text.match(/<li[\s>]/g)).toHaveLength(5);
+    // The small dumpling points at it. It is decoration: aria-current and
+    // the "Now" badge carry the meaning.
+    expect(text.match(/class="dumpling small"/g)).toHaveLength(1);
+    expect(text).toMatch(
+      /<li aria-current="step">\s*<svg\s+class="dumpling small"/,
+    );
   });
 });
 
@@ -336,7 +342,7 @@ describe('step 4: your host tells us how it went', () => {
     expect((await get('/path')).text).toContain(WHO_SEES);
   });
 
-  it('advances a member session too, without a link it cannot open', async () => {
+  it('advances a member session too, with the link now that the gate opens it', async () => {
     const { get } = await setup({
       attended: 3,
       passed: true,
@@ -354,7 +360,8 @@ describe('step 4: your host tells us how it went', () => {
     expect(cohost).toContain('Done');
     expect(feedback).toContain('Now');
     expect(request).toContain('Open');
-    expect(text).not.toContain('href="/host/create"');
+    // Steps 1 to 3 are done, so the request form is theirs (the gate agrees).
+    expect(text).toContain('href="/host/create"');
   });
 
   it('goes on to their own event once a host answered', async () => {
@@ -991,6 +998,15 @@ describe('answering the quiz', () => {
     const { q5: _q5, ...rest } = RIGHT;
     const { text } = await post({ ...rest, q3: wrongFor(3) });
     expect(text).toMatch(/<title>Not passed yet/);
+    // Encouraging, the pointing dumpling: never the "oops" one.
+    expect(text.match(/class="dumpling"/g)).toHaveLength(1);
+    expect(text).toMatch(
+      /<div class="note attn">\s*<div class="with-dumpling">\s*<svg/,
+    );
+    // The pointing arm is drawn; the frown and the drop are not.
+    expect(text).toContain('M59 52h12M67 48l4 4-4 4');
+    expect(text).not.toContain('M54 26c-2 3-2 5 0 6 2-1 2-3 0-6z');
+    expect(text).not.toContain('M21 42l5 2M43 42l-5 2');
     const summary = [
       ...text.matchAll(/<a href="#(q\d)"\s*>([\s\S]*?)<\/a\s*>/g),
     ].map((m) => [m[1], squash(m[2]).trim()]);
@@ -1225,6 +1241,11 @@ describe('the quiz results', () => {
     const main = /<main[\s\S]*<\/main>/.exec(res.text)?.[0] ?? '';
     expect(main).toContain('You passed!');
     expect(main).not.toMatch(/<(form|input|fieldset|button)|disabled/);
+    // Just passed: the cheering dumpling. A later visit is plain.
+    expect(main.match(/class="dumpling"/g)).toHaveLength(1);
+    const later = await get('/path/quiz/results');
+    expect(later.text).toContain('You passed the quiz.');
+    expect(later.text).not.toContain('class="dumpling');
     expect(res.text).not.toMatch(/http-equiv="refresh"/i);
     expect(res.headers).not.toHaveProperty('refresh');
     const page = squash(res.text);
@@ -1309,5 +1330,230 @@ describe('the quiz results', () => {
       // eslint-disable-next-line no-await-in-loop -- in order
       expect((await get('/path?passed=1')).text).not.toContain(RESULTS);
     }
+  });
+});
+
+describe('the way to their own event, for someone who is not a host yet', () => {
+  const squashed = (text: string) => text.replace(/\s+/g, ' ');
+  const NOTE_LINK = /<a href="\/host\/create" ?>Request your own event<\/a ?>/;
+  const BUTTON =
+    /<a class="button" href="\/host\/create" ?>Host an event<\/a ?>/;
+  const done = { attended: 3, passed: true };
+
+  it('links the request form while a host is still asked', async () => {
+    const { get } = await setup({
+      ...done,
+      feedback: async () => ({
+        step: 'waiting',
+        eventTitle: 'Sample noodle night',
+      }),
+    });
+    const text = squashed((await get('/path')).text);
+    expect(text).toContain('You can plan your own event now.');
+    expect(text).toMatch(NOTE_LINK);
+    expect(text).toMatch(BUTTON);
+  });
+
+  it.each(['done', 'passed'] as const)(
+    'shows the button once the feedback step is %s',
+    async (step) => {
+      const { get } = await setup({
+        ...done,
+        feedback: async () => ({ step }),
+      });
+      expect(squashed((await get('/path')).text)).toMatch(BUTTON);
+    },
+  );
+
+  it.each([
+    ['nobody was asked about them', { ...done }],
+    [
+      'the quiz is not passed',
+      {
+        attended: 3,
+        passed: false,
+        feedback: async () => ({ step: 'done' as const }),
+      },
+    ],
+    [
+      'they went to too few events',
+      {
+        attended: 2,
+        passed: true,
+        feedback: async () => ({ step: 'waiting' as const }),
+      },
+    ],
+    [
+      'the events cannot be read',
+      {
+        attended: async () => {
+          throw new Error('snapshot');
+        },
+        passed: true,
+        feedback: async () => ({ step: 'waiting' as const }),
+      },
+    ],
+    [
+      'the quiz cannot be read',
+      {
+        attended: 3,
+        passed: async () => {
+          throw new Error('db');
+        },
+        feedback: async () => ({ step: 'done' as const }),
+      },
+    ],
+  ])('shows no way in when %s', async (_what, options) => {
+    const { get } = await setup(options);
+    const { status, text } = await get('/path');
+    expect(status).toBe(200);
+    expect(text).not.toContain('/host/create');
+  });
+});
+
+describe('steps 4 and 5 never promise what the form would refuse', () => {
+  const steps = (text: string) =>
+    [...text.matchAll(/<li(?: aria-current="step")?>([\s\S]*?)<\/li>/g)].map(
+      (m) =>
+        m[1]
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim(),
+    );
+  const squashed = (text: string) => text.replace(/\s+/g, ' ');
+
+  it.each(['waiting', 'done', 'passed'] as const)(
+    'quiz not passed, a host asked (%s): the quiz is the step to do',
+    async (step) => {
+      const { get } = await setup({
+        attended: 3,
+        passed: false,
+        feedback: async () => ({ step, eventTitle: 'Sample noodle night' }),
+      });
+      const { text } = await get('/path');
+      const [attend, quiz, cohost, , request] = steps(text);
+      expect(attend).toContain('Done');
+      expect(quiz).toContain('Now');
+      expect(quiz).not.toContain('Not needed');
+      expect(cohost).toContain('Done');
+      expect(request).toContain('Later');
+      expect(request).not.toContain('Now');
+      expect(request).not.toContain('Open');
+      expect(currentStep(text)).toContain('Read the guide and pass the quiz');
+      const page = squashed(text);
+      expect(page).not.toContain('You can plan your own event now');
+      expect(page).not.toContain("You don't have to wait");
+      expect(page).not.toContain('Pick a date');
+      expect(page).not.toContain('/host/create');
+    },
+  );
+
+  it('one event attended, the answer in: attending is the step to do', async () => {
+    const { get } = await setup({
+      attended: 1,
+      passed: true,
+      feedback: async () => ({ step: 'done' }),
+    });
+    const { text } = await get('/path');
+    const [attend, quiz, cohost, feedback, request] = steps(text);
+    expect(attend).toContain('1 of 3');
+    expect(attend).toContain('Now');
+    expect(attend).not.toContain('Not needed');
+    expect(quiz).toContain('Done');
+    expect(cohost).toContain('Done');
+    expect(feedback).toContain('Done');
+    expect(request).toContain('Later');
+    expect(currentStep(text)).toContain('Attend 3 events');
+    const page = squashed(text);
+    expect(page).not.toContain('Pick a date');
+    expect(page).not.toContain('/host/create');
+    // Home's card agrees.
+    expect(currentStep((await get('')).text)).toContain('Attend 3 events');
+  });
+
+  it('says so when a step it needs cannot be read, with nothing promised', async () => {
+    const { get } = await setup({
+      attended: 3,
+      passed: async () => {
+        throw new Error('db');
+      },
+      feedback: async () => ({ step: 'waiting' }),
+    });
+    const { text } = await get('/path');
+    const [, quiz, , , request] = steps(text);
+    expect(quiz).toContain('Not available');
+    expect(request).not.toContain('Open');
+    expect(squashed(text)).not.toContain('You can plan your own event now');
+  });
+
+  it('a host keeps every promise as before', async () => {
+    const { get } = await setup({
+      who: hostWith(),
+      attended: 0,
+      passed: false,
+      feedback: async () => ({ step: 'waiting' }),
+    });
+    const { text } = await get('/path');
+    const [attend, quiz, , , request] = steps(text);
+    expect(attend).toContain('Not needed');
+    expect(quiz).toContain('Not needed');
+    expect(request).toContain('Open');
+    expect(squashed(text)).toContain('You can plan your own event now');
+  });
+});
+
+describe("Home's card and the page agree on the way to their own event", () => {
+  const squashed = (text: string) => text.replace(/\s+/g, ' ');
+  const BUTTON =
+    /<a class="button" href="\/host\/create" ?>Host an event<\/a ?>/;
+
+  it.each([
+    [
+      'a member past the three steps, host answered',
+      {
+        attended: 3,
+        passed: true,
+        feedback: async () => ({ step: 'done' as const }),
+      },
+      true,
+    ],
+    [
+      'a member past the three steps, host still asked',
+      {
+        attended: 3,
+        passed: true,
+        feedback: async () => ({ step: 'waiting' as const }),
+      },
+      true,
+    ],
+    [
+      'a member who still owes the quiz',
+      {
+        attended: 3,
+        passed: false,
+        feedback: async () => ({ step: 'done' as const }),
+      },
+      false,
+    ],
+    ['a member nobody was asked about', { attended: 3, passed: true }, false],
+    [
+      'a member whose quiz cannot be read',
+      {
+        attended: 3,
+        passed: async () => {
+          throw new Error('db');
+        },
+        feedback: async () => ({ step: 'done' as const }),
+      },
+      false,
+    ],
+    ['a host', { who: hostWith() }, true],
+  ])('%s', async (_who, options, shown) => {
+    const { get } = await setup(options);
+    const home = squashed((await get('')).text);
+    const page = squashed((await get('/path')).text);
+    expect(BUTTON.test(page)).toBe(shown);
+    expect(BUTTON.test(home)).toBe(shown);
+    expect(home.includes('/host/create')).toBe(page.includes('/host/create'));
   });
 });

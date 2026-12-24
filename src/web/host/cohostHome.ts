@@ -46,6 +46,16 @@ export interface CohostHome {
   cards: SafeHtml | '';
   /** What waits for this host's answer, oldest first: one row each in "Needs you". */
   needs: CohostNeed[];
+  /**
+   * True only when the requests were read. An empty `needs` without it is
+   * "could not tell", and Home must not say that nobody is waiting.
+   */
+  needsRead?: boolean;
+  /**
+   * True only when their own requests were read and none of them shows
+   * "Did not finish". Home does not say "All caught up" above one that does.
+   */
+  ownClear?: boolean;
 }
 
 /** One co-host request that waits for this host. */
@@ -204,7 +214,11 @@ function peopleOf(
   })}`;
 }
 
-/** Their own requests; nothing when there are none. */
+/**
+ * Their own requests; nothing when there are none. Each says what its own
+ * page says to the person who asked (`own`): "Accepted" while a host still
+ * has a change on Meetup to check, never "Needs a hand".
+ */
 function requestsCard(
   rows: { request: CohostRequest; event: HostEvent }[],
   now: Date,
@@ -220,7 +234,7 @@ function requestsCard(
           html`<li>
             <a href="${requestLink(request.id)}">${memberText(event.title)}</a>,
             ${dateLabel(event.dateTime)}
-            ${statusOf(request, false, isStuck(request, now)).badge}
+            ${statusOf(request, false, isStuck(request, now), true).badge}
           </li>`,
       )}
     </ul>
@@ -231,7 +245,7 @@ function requestsCard(
 async function ownRequestsCard(
   deps: CohostPageDeps,
   memberId: string,
-): Promise<SafeHtml | ''> {
+): Promise<{ card: SafeHtml | ''; clear: boolean }> {
   const read = await readOrUndefined(
     'own co-host requests',
     async () => {
@@ -245,24 +259,31 @@ async function ownRequestsCard(
     deps.deadlineMs,
   );
   if (read === undefined) {
-    return html`<div class="card">
-      <h2>Your co-host requests</h2>
-      <p class="note">
-        Your co-host requests can't be loaded right now. Try again in a few
-        minutes.
-      </p>
-    </div>`;
+    return {
+      clear: false,
+      card: html`<div class="card">
+        <h2>Your co-host requests</h2>
+        <p class="note">
+          Your co-host requests can't be loaded right now. Try again in a few
+          minutes.
+        </p>
+      </div>`,
+    };
   }
   const now = deps.now();
-  return requestsCard(
-    read.requests.flatMap((request) => {
-      const event = read.upcoming.find((e) => e.id === request.eventId);
-      return event === undefined || hasLapsed(request, event, now)
-        ? []
-        : [{ request, event }];
-    }),
-    now,
-  );
+  const shown = read.requests.flatMap((request) => {
+    const event = read.upcoming.find((e) => e.id === request.eventId);
+    return event === undefined || hasLapsed(request, event, now)
+      ? []
+      : [{ request, event }];
+  });
+  return {
+    // The two that show "Did not finish" on their card.
+    clear: !shown.some(
+      ({ request }) => isStuck(request, now) || isLeaving(request),
+    ),
+    card: requestsCard(shown, now),
+  };
 }
 
 const openEventsLine = async (deps: CohostPageDeps): Promise<SafeHtml> =>
@@ -342,7 +363,9 @@ export async function cohostHome(
   return {
     greeting: session.role === 'host' ? html`<p>${open}</p>` : '',
     needs: session.role === 'host' ? needs : [],
-    cards: own,
+    needsRead: data !== undefined,
+    cards: own.card,
+    ownClear: own.clear,
     notice: html`${homeNotice((query as Record<string, unknown>).cohosts)}${settingsNote}`,
     strip: (event) => {
       if (data === undefined || !isHostOf(event, session.userId)) {

@@ -6,6 +6,7 @@
 import dayjs from 'dayjs';
 import express, { RequestHandler } from 'express';
 import { Logger } from 'tslog';
+import { dumpling } from '../ui/dumpling.js';
 
 import {
   LeaderboardData,
@@ -101,6 +102,12 @@ function monthNav(month: string, first: string, current: string): SafeHtml {
     ${prevPart}<strong>${monthName(month)}</strong>${nextPart}
   </nav>`;
 }
+
+/** The page's heading, with the dumpling wearing a medal. */
+const HEADING = html`<div class="with-dumpling tight">
+  ${dumpling('medal', 44)}
+  <h1>Leaderboard</h1>
+</div>`;
 
 function medalsNote(data: Ready): SafeHtml | '' {
   return data.medalsUnavailable
@@ -198,8 +205,7 @@ function monthBody(
     </tr>`;
   });
   return html`<div class="card">
-    <h1>Leaderboard</h1>
-    ${viewNav('month', month)} ${monthNav(month, first, current)}
+    ${HEADING} ${viewNav('month', month)} ${monthNav(month, first, current)}
     ${namesNote(
       data.names,
       monthRows(data, month).map((r) => r.memberId),
@@ -657,8 +663,7 @@ function hallOfFameBody(
 ): SafeHtml {
   const nameOfHost = (id: string) => nameCell(data, id, selfId);
   return html`<div class="card">
-      <h1>Leaderboard</h1>
-      ${viewNav('all', data.today.slice(0, 7))}
+      ${HEADING} ${viewNav('all', data.today.slice(0, 7))}
       ${namesNote(data.names, [
         ...data.byHost.keys(),
         ...data.medals.map((m) => m.memberId),
@@ -678,7 +683,7 @@ function hallOfFameBody(
 }
 
 const notReadyBody = html`<div class="card">
-  <h1>Leaderboard</h1>
+  ${HEADING}
   <p>
     The leaderboard is still being built from the group's event history. Please
     check back in a few hours.

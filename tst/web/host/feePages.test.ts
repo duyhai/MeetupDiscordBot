@@ -12,7 +12,7 @@ import {
 } from '../../../src/web/host/feeRoutes.js';
 import { FixedWindowLimiter } from '../../../src/web/rateLimit.js';
 import { clientFor, listen } from '../../setup/loopbackServer.js';
-import { feeTemplates } from '../../../src/web/host/feePages.js';
+import { feeTemplates, tellBody } from '../../../src/web/host/feePages.js';
 import { registerHostPages } from '../../../src/web/host/hostPages.js';
 import {
   COHOST_ID,
@@ -966,10 +966,30 @@ describe('feeTemplates', () => {
         'Venmo: @sample-dee\n' +
         'PayPal: paypal.me/sampledee\n' +
         'Zelle: dee@sample.example\n' +
-        'In the note, write: Sample noodle night + your Meetup name\n\n' +
-        `Or pay with your own code: https://sample.example/pay/${SLUG}`,
+        'In the note, put only your code. Get your code here:\n' +
+        `https://sample.example/pay/${SLUG}`,
     );
+    // The note is the code and nothing else (N29): no event name, no name.
+    expect(texts.everything).not.toContain('Sample noodle night');
+    expect(texts.everything).not.toMatch(/Meetup name|write:/);
     expect(texts.everything).not.toContain('samplecash');
+  });
+
+  it('the page says of "everything" that the code still comes from the link, and no longer that there is none', () => {
+    const page = tellBody({
+      event: {
+        id: EVENT_ID,
+        title: 'Sample noodle night',
+        eventUrl: 'https://www.meetup.com/sample-group/events/1/',
+      },
+      texts,
+      hasHandles: true,
+      saved: false,
+    }).toString();
+    expect(page.replace(/\s+/g, ' ')).toContain(
+      'Your handle becomes public on Meetup. People still open the link to get their code for the note.',
+    );
+    expect(page).not.toContain('no personal code');
   });
 
   it('the reminder: the address, and no name', () => {

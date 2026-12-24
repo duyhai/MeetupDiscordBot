@@ -1,4 +1,5 @@
 import { Logger } from 'tslog';
+import { dumpling } from '../ui/dumpling.js';
 
 import {
   DASHBOARD_PATHS,
@@ -205,7 +206,10 @@ function hostRequestsSection(pending: EventRequest[] | undefined): {
   }
   if (pending.length === 0) {
     return {
-      body: html`<p class="muted">No requests are waiting.</p>
+      body: html`<div class="with-dumpling tight">
+          ${dumpling('rest', 36)}
+          <p class="muted">No requests are waiting.</p>
+        </div>
         ${queue}`,
       meta: 'None waiting',
       open: false,

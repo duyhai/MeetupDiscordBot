@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import net from 'net';
 
 import type express from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -190,6 +191,73 @@ describe('admission as an attendee', () => {
     const { req, sid } = await asAttendee();
     const res = await req.get(PAY).set('Cookie', sid);
     expect(res.status).toBe(403);
+    // An address about money owed: the plain page, never the dumpling.
+    expect(res.text).not.toContain('dumpling');
+  });
+
+  it('every dead end under /host/pay or at /host/recheck is the plain page, for a host too', async () => {
+    const { req, server } = await makeHostApp({
+      resolve: vi.fn().mockResolvedValue(HOST),
+      attendees: vi.fn().mockResolvedValue(true),
+      // No pages at all: every address below is a dead end.
+      pages: () => undefined,
+    });
+    const sid = (await meetupSignIn(req)).sid ?? '';
+    // Elsewhere a dead end has the drawing: the check below means something.
+    const lost = await req.get('/host/nothing-here').set('Cookie', sid);
+    expect(lost.status).toBe(404);
+    expect(lost.text).toContain('class="dumpling');
+    for (const path of [
+      `${PAY}/`,
+      PAY.toUpperCase(),
+      `${PAY}.`,
+      PAY.slice(0, -1),
+      '/host/pay',
+      '/host/pay/said',
+      '/host/pay/unsay',
+      '/host/recheck',
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- one page at a time
+      const res = await req.get(path).set('Cookie', sid);
+      expect(res.status, path).toBeGreaterThanOrEqual(400);
+      expect(res.text, path).not.toContain('dumpling');
+    }
+    // What a pay page posts to, refused: plain too.
+    const posted = await req.post('/host/pay/said').set('Cookie', sid);
+    expect(posted.status).toBeGreaterThanOrEqual(400);
+    expect(posted.text).not.toContain('dumpling');
+    // However the address is written on the request line.
+    const { port } = server.address() as { port: number };
+    const raw = (path: string) =>
+      new Promise<{ status: number; text: string }>((resolve, reject) => {
+        // A socket, so the request line goes out exactly as written.
+        const socket = net.connect(port, '127.0.0.1');
+        let text = '';
+        socket.setEncoding('utf8');
+        socket.on('data', (chunk: string) => {
+          text += chunk;
+        });
+        socket.on('error', reject);
+        socket.on('end', () =>
+          resolve({ status: Number(text.split(' ')[1]), text }),
+        );
+        socket.write(
+          `GET ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: ${sid}\r\nConnection: close\r\n\r\n`,
+        );
+      });
+    expect((await raw('/host/nothing-here')).text).toContain('class="dumpling');
+    for (const path of [
+      'http://anything.example/host/pay/boom',
+      '/host//pay',
+      '/host/%70ay/abc',
+      '/host/re%63heck',
+      '/host/%2e/pay/abc',
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- one page at a time
+      const res = await raw(path);
+      expect(res.status, path).toBeGreaterThanOrEqual(400);
+      expect(res.text, path).not.toContain('dumpling');
+    }
   });
 
   it('a public page is reached without a session, and is handed the session when there is one', async () => {

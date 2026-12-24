@@ -3,7 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { HostResolution } from '../../../src/lib/hosts/eligibility.js';
 import { hostLoginPage } from '../../../src/web/host/hostLayout.js';
-import { HostRouterDeps } from '../../../src/web/host/hostRouter.js';
+import {
+  HostRouterDeps,
+  landingFor,
+} from '../../../src/web/host/hostRouter.js';
 import { sealNext } from '../../../src/web/host/returnTo.js';
 import {
   LoopbackClient,
@@ -445,9 +448,62 @@ describe('where each role may land', () => {
     expect(await landing(PAY)).toBe(PAY);
     // Host pages: Home, not a 403 straight after signing in.
     expect(await landing(CALENDAR)).toBe('/host');
-    expect(await landing('/host/create')).toBe('/host');
+    // Their own request and the form: the gate decides when they arrive.
+    expect(await landing('/host/create')).toBe('/host/create');
+    expect(await landing('/host/create?day=2026-11-20')).toBe(
+      '/host/create?day=2026-11-20',
+    );
+    expect(await landing('/host/requests/12')).toBe('/host/requests/12');
+    expect(await landing('/host/requests/12?resent=changed')).toBe(
+      '/host/requests/12?resent=changed',
+    );
+    // A copy is never theirs: Home, not a 403 straight after signing in.
+    for (const next of [
+      '/host/create?copy=311111111',
+      '/host/create?day=2026-11-20&copy=1',
+      '/host/create?Copy=1',
+      '/host/create?copy%5B%5D=1',
+      '/host/create?copy[]=1',
+      '/host/create?copy',
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      expect(await landing(next), next).toBe('/host');
+      expect(landingFor('member', next), next).toBe('/host');
+      expect(landingFor('host', next), next).toBe(next);
+    }
+    // Nothing near them.
+    for (const next of [
+      '/host/requests/abc',
+      '/host/requests/0',
+      '/host/requests/12/edit',
+      '/host/requests/12/../../calendar',
+      '/host/requests',
+      '/host/create/x',
+      '/host/create/../calendar',
+      '/host/created',
+      '/host/requests/12%2F..%2F..%2Fcalendar',
+      '//evil.example/host/create',
+      'https://evil.example/host/requests/12',
+      '/host/create\\evil.example',
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const to = await landing(next);
+      expect(to === '/host' || to === undefined, next).toBe(true);
+    }
     expect(await landing('/host/wrapped/x')).toBe('/host');
     expect(await landing('/host/attendee')).toBe('/host');
+  });
+
+  it('only a member is sent to the request form or a request page', () => {
+    for (const next of ['/host/create', '/host/requests/12']) {
+      expect(landingFor('member', next), next).toBe(next);
+      expect(landingFor('host', next), next).toBe(next);
+      // An attendee's session only ever starts from a pay address; were
+      // one to carry another, it goes to their own page.
+      expect(landingFor('attendee', next), next).toBe('/host/attendee');
+    }
+    expect(landingFor('attendee', undefined)).toBe('/host/attendee');
+    expect(landingFor('member', undefined)).toBe('/host');
   });
 
   it('an attendee lands on the pay address they came from', async () => {

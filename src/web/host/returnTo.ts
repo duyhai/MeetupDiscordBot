@@ -48,6 +48,32 @@ export function isPayPath(path: string): boolean {
   return PAY_PATH.test(path);
 }
 
+/**
+ * An address about money owed, loosely: anything under /host/pay (a pay
+ * page, what it posts to, a mistyped or cut-off link to one) and
+ * /host/recheck. Only for how a refusal there looks (plain, no drawing):
+ * never a check that a pay page exists. Case is ignored, as the router
+ * ignores it.
+ */
+export function isMoneyPath(path: string): boolean {
+  return /^\/host\/(pay|recheck)(?![a-z0-9])/i.test(path);
+}
+
+/**
+ * The same, for the address a request arrived with, however it was written:
+ * absolute form, a query, an encoded letter, a doubled slash. Decoded once.
+ * When the address cannot be read it counts as money: the plain page.
+ */
+export function isMoneyAddress(address: string): boolean {
+  try {
+    // A leading '//' would read as a host name.
+    const { pathname } = new URL(address.replace(/^\/+/, '/'), 'http://x');
+    return isMoneyPath(decodeURIComponent(pathname).replace(/\/{2,}/g, '/'));
+  } catch {
+    return true;
+  }
+}
+
 const mac = (body: string, state: string, secret: string) =>
   crypto
     .createHmac('sha256', secret)

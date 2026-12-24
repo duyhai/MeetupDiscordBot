@@ -253,8 +253,42 @@ describe('the list, in detail', () => {
     ].map((m) => squash(m[1].replace(/<[^>]*>/g, '')).trim());
     expect(names).toHaveLength(3);
     expect(new Set(names).size).toBe(3);
-    expect(names).toContain('Answer about Sample Dee, Sample noodle night');
-    expect(names).toContain('Answer about your co-host, Sample hike');
+    expect(names).toContain(
+      'Answer about Sample Dee, Sample noodle night, Mon, Dec 21, 2026',
+    );
+    expect(names).toContain(
+      'Answer about your co-host, Sample hike, Mon, Dec 21, 2026',
+    );
+  });
+
+  it('two questions about one co-host at same-titled events differ by the day', async () => {
+    const memory = memoryFeedbackStore(new Date('2026-11-20T00:00:00Z'), [
+      {},
+      { eventId: '901', eventAt: new Date('2026-12-29T03:00:00Z') },
+    ]);
+    const deps: FeedbackPageDeps = {
+      store: async () => memory.store,
+      names: async () => new Map([['111', 'Sample Dee']]),
+      active: async () => true,
+      canRead: async () => true,
+      tellNote: async () => undefined,
+      now: () => new Date('2026-12-30T18:00:00Z'),
+      deadlineMs: 50,
+    };
+    const { list, text } = await home({
+      feedback: (res, query) => feedbackOnHome(deps, res, query),
+    });
+    // Seen: the day sits beside the title.
+    expect(text).toContain('Sample noodle night · Mon, Dec 21, 2026 ·');
+    expect(text).toContain('Sample noodle night · Mon, Dec 28, 2026 ·');
+    // Heard: no two "Answer" buttons read the same.
+    const names = [
+      ...list.matchAll(/<a class="button"[^>]*>([\s\S]*?)<\/a\s*>/g),
+    ].map((m) => squash(m[1].replace(/<[^>]*>/g, '')).trim());
+    expect([...names].sort()).toEqual([
+      'Answer about Sample Dee, Sample noodle night, Mon, Dec 21, 2026',
+      'Answer about Sample Dee, Sample noodle night, Mon, Dec 28, 2026',
+    ]);
   });
 
   it('says whether the feedback read really happened', async () => {
@@ -436,6 +470,16 @@ describe('the fold after five rows', () => {
   it('only the words for its state show on the control', () => {
     expect(STYLE.value).toContain(
       'details.needs-more:not([open]) .when-open,details.needs-more[open] .when-closed{display:none}',
+    );
+    // On paper the folded rows show, without the control that opens them.
+    expect(STYLE.value).toContain(
+      '@media print{details.needs-more::details-content{display:block;content-visibility:visible}',
+    );
+    const print = STYLE.value.slice(
+      STYLE.value.indexOf('@media print{details.needs-more::details-content'),
+    );
+    expect(print.slice(0, print.indexOf('}}') + 2)).toContain(
+      '.card.needs details.needs-more>summary{display:none}}',
     );
   });
 });

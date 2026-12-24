@@ -3,6 +3,8 @@ import type { Preview } from '@storybook/html-vite';
 const preview: Preview = {
   parameters: {
     layout: 'fullscreen',
+    // The built copy has one file per story: no Controls there (manager.ts).
+    controls: { disable: Boolean(import.meta.env?.PROD) },
     viewport: {
       options: {
         phone: {

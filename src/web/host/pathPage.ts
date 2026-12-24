@@ -1,11 +1,13 @@
 import dayjs from 'dayjs';
 import express, { RequestHandler, Response } from 'express';
 import { Logger } from 'tslog';
+import { dumpling } from '../ui/dumpling.js';
 
 import type { FeatureService } from '../../lib/features/service.js';
 import {
   EVENTS_NEEDED,
   FeedbackStep,
+  canRequestOwnEvent,
   PATH_STEPS,
   PathStep,
   pathProgress,
@@ -129,7 +131,7 @@ export const QUIZ_UNAVAILABLE =
   "We can't check your quiz result right now. Try again in a few minutes.";
 
 const orUndefined = <T>(
-  deps: PathPageDeps,
+  deps: Pick<PathPageDeps, 'deadlineMs'>,
   what: string,
   fn: () => Promise<T>,
 ): Promise<T | undefined> => readOrUndefined(what, fn, deps.deadlineMs);
@@ -138,7 +140,10 @@ const isLeader = (session: HostSession) =>
   session.staffRoles?.includes('leadership') === true;
 
 /** Undefined is "could not be read", as in PathStatus. */
-const quizPassedBy = async (deps: PathPageDeps, session: HostSession) =>
+const quizPassedBy = async (
+  deps: Pick<PathPageDeps, 'quiz' | 'deadlineMs'>,
+  session: HostSession,
+) =>
   orUndefined(deps, 'quiz', async () =>
     (await deps.quiz()).hasPassed(session.userId),
   );
@@ -163,12 +168,84 @@ async function statusOf(
   };
 }
 
+/** What a first-timer's own event request needs read: the flag and steps 1 to 3. */
+export type FirstRequestDeps = Pick<
+  PathPageDeps,
+  'features' | 'attended' | 'quiz' | 'feedback' | 'deadlineMs'
+>;
+
+/**
+ * Whether someone who is not a host yet may open the event request page.
+ * off: the hosting path is not on for them. closed: a step that could be
+ * read is not done. unavailable: nothing read says no, and a step could
+ * not be read (failed or too slow), so nobody can say yes. open: all three
+ * read, all done. Read on every request; nothing is kept. Never rejects.
+ */
+export async function firstRequestAccess(
+  deps: FirstRequestDeps,
+  session: HostSession,
+): Promise<'off' | 'closed' | 'unavailable' | 'open'> {
+  // Never rejects: a flag that cannot be read hides the feature.
+  const on = await deps.features.enabled('hosting-path', {
+    meetupMemberId: session.userId,
+    leadership: isLeader(session),
+  });
+  if (!on) {
+    return 'off';
+  }
+  const [attended, quizPassed, feedback] = await Promise.all([
+    orUndefined(deps, 'attendance', async () => deps.attended(session.userId)),
+    quizPassedBy(deps, session),
+    orUndefined(deps, 'feedback step', async () =>
+      deps.feedback(session.userId),
+    ),
+  ]);
+  if (
+    (attended !== undefined && attended < EVENTS_NEEDED) ||
+    quizPassed === false ||
+    feedback?.step === 'none'
+  ) {
+    return 'closed';
+  }
+  if (
+    attended === undefined ||
+    quizPassed === undefined ||
+    feedback === undefined
+  ) {
+    return 'unavailable';
+  }
+  return canRequestOwnEvent({ attended, quizPassed, feedback: feedback.step })
+    ? 'open'
+    : 'closed';
+}
+
+/**
+ * They may ask for their own event: a host, or steps 1 to 3 done. A step
+ * that could not be read is not done here: no link is shown on a guess.
+ */
+function mayRequest(status: PathStatus): boolean {
+  return (
+    status.isHost ||
+    (status.attended !== undefined &&
+      status.quizPassed !== undefined &&
+      status.feedback !== undefined &&
+      canRequestOwnEvent({
+        attended: status.attended,
+        quizPassed: status.quizPassed,
+        feedback: status.feedback.step,
+      }))
+  );
+}
+
 /** The step to mark; undefined when a failed read leaves it unknown. */
 function currentStep(status: PathStatus): PathStep | undefined {
   const { attended, quizPassed, isHost } = status;
   // Unread: the rest stays as it is without the step.
   const feedback = status.feedback?.step ?? 'none';
-  if (isHost || feedback !== 'none') {
+  // A host, or all of steps 1 to 3: on to the feedback step or their own
+  // event. A host asked about someone who still owes step 1 or 2 does not
+  // skip it: the form would refuse them, so that step is the one to do.
+  if (isHost || (feedback !== 'none' && mayRequest(status))) {
     return pathProgress({ attended: 0, quizPassed: false, isHost, feedback })
       .current;
   }
@@ -233,13 +310,16 @@ function stepBadge(
   if (step === 'cohost' && cohosted) {
     return DONE;
   }
-  if (step === 'request' && feedback === 'waiting') {
-    return OPEN;
-  }
+  // Their own event is "Open" or "Now" only when the form would open.
   if (step === 'request') {
-    return isHost || cohosted ? NOW : LATER;
+    if (!mayRequest(status)) {
+      return LATER;
+    }
+    return feedback === 'waiting' ? OPEN : NOW;
   }
-  if (isHost || cohosted) {
+  // A host skipped the early steps. Someone who co-hosted has not: the
+  // form still needs them, so they show as they are.
+  if (isHost) {
     return NOT_NEEDED;
   }
   if (
@@ -304,18 +384,17 @@ function feedbackNote(step: PathStep, status: PathStatus): SafeHtml | '' {
     const title = status.feedback?.eventTitle;
     return html`<br /><span class="step-note"
         >${title === undefined ? '' : html`You co-hosted ${memberText(title)}. `}We
-        asked your host how it went, and leadership will read the answer.
-        <strong>You don't have to wait.</strong> You can plan your own event
-        now.${
-          status.isHost
-            ? html` <a href="${localUrl(CREATE_PAGE)}"
-                >Request your own event</a
-              >`
+        asked your host how it went, and leadership will read the
+        answer.${
+          mayRequest(status)
+            ? html` <strong>You don't have to wait.</strong> You can plan your
+                own event now.
+                <a href="${localUrl(CREATE_PAGE)}">Request your own event</a>`
             : ''
         }</span
       >`;
   }
-  if (step === 'request' && feedback === 'done') {
+  if (step === 'request' && feedback === 'done' && mayRequest(status)) {
     return html`<br /><span class="step-note"
         >Your host has answered. Pick a date and tell us your plan. Leadership
         checks every request.</span
@@ -378,7 +457,9 @@ function stepList(status: PathStatus, cohost: CohostStep): SafeHtml {
         ${stepBadge(step, status, current)}
         ${step === 'cohost' ? cohostNote(cohost) : ''}${feedbackNote(step, status)}`;
         return step === current
-          ? html`<li aria-current="step">${content}</li>`
+          ? html`<li aria-current="step">
+              ${dumpling('point', 36)}${content}
+            </li>`
           : html`<li>${content}</li>`;
       })}
     </ol>
@@ -426,12 +507,19 @@ export async function pathCard(
     <h2>Become a host</h2>
     ${stepList(status, cohost)}
     <div class="actions">
-      ${quizLink(status)} ${guideLink()}
+      ${requestLink(status)} ${quizLink(status)} ${guideLink()}
       <a class="button ghost" href="${localUrl(PATH_PAGE)}"
         >Go to Become a host</a
       >
     </div>
   </div>`;
+}
+
+/** The way to the request form, on the page and on Home's card alike. */
+function requestLink(status: PathStatus): SafeHtml | '' {
+  return mayRequest(status)
+    ? html`<a class="button" href="${localUrl(CREATE_PAGE)}">Host an event</a>`
+    : '';
 }
 
 const resultsLink = () =>
@@ -464,14 +552,7 @@ function pathBody(
           : ''
       }
       <div class="actions">
-        ${
-          status.isHost
-            ? html`<a class="button" href="${localUrl(CREATE_PAGE)}"
-                >Host an event</a
-              >`
-            : ''
-        }
-        ${quizLink(status)} ${guideLink()}
+        ${requestLink(status)} ${quizLink(status)} ${guideLink()}
       </div>
       ${status.quizPassed ? resultsLink() : ''} ${whoSees(status)}
     </div>
@@ -651,11 +732,14 @@ function failedTry(
       quizPassed ? html`<p class="note info">${STILL_PASSED}</p>` : ''
     }
     <div class="note attn">
-      <p>
-        ${quizPassed === false ? 'Not passed yet' : 'This try'}: ${right} of
-        ${QUIZ_QUESTIONS.length} correct. Your answers are still here. Fix these
-        and try again:
-      </p>
+      <div class="with-dumpling">
+        ${dumpling('point', 64)}
+        <p>
+          ${quizPassed === false ? 'Not passed yet' : 'This try'}: ${right} of
+          ${QUIZ_QUESTIONS.length} correct. Your answers are still here. Fix
+          these and try again:
+        </p>
+      </div>
       <ul>
         ${toFix}
       </ul>
@@ -675,13 +759,16 @@ function resultsBody(justPassed: boolean): SafeHtml {
   </div>`;
   return html`<div class="card">
     <h1>Host quiz</h1>
-    <p class="note info">
-      ${
-        justPassed
-          ? `You passed! All ${QUIZ_QUESTIONS.length} correct.`
-          : 'You passed the quiz.'
-      }
-    </p>
+    ${
+      justPassed
+        ? html`<div class="with-dumpling">
+            ${dumpling('cheer', 88)}
+            <p class="note info">
+              You passed! All ${QUIZ_QUESTIONS.length} correct.
+            </p>
+          </div>`
+        : html`<p class="note info">You passed the quiz.</p>`
+    }
     ${onward}
     ${QUIZ_QUESTIONS.map(({ text, answers, correct, link }, i) => {
       const answer = answers[correct];
