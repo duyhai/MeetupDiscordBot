@@ -31,6 +31,7 @@ import { queueRequestTarget } from '../requestLink.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
 import { resultNotice } from './hostRequests.js';
 import { HOW_TO_LINK, newHostBox } from './newHostBox.js';
+import { ViewerMeetupIds, viewerMeetupIds } from './viewerMeetupIds.js';
 import { leadershipOf } from './workspaceActions.js';
 
 const logger = new Logger({ name: 'dashboard' });
@@ -128,12 +129,13 @@ export type NewHostsRead =
 /**
  * The New hosts and what was asked about them, without the viewer. Only
  * for a viewer already known to be in leadership, with the feature on, and
- * with a Meetup id of their own (without one they could not be left out).
+ * with a linked Meetup id (without one they could not be left out). `own`:
+ * every Meetup id of theirs.
  * Never rejects.
  */
 export async function readNewHosts(
   deps: Pick<DashboardPageDeps, 'recentEvents' | 'newHosts' | 'feedback'>,
-  viewerMeetupId: string,
+  own: ReadonlySet<string>,
   now: Date,
 ): Promise<NewHostsRead> {
   if (!deps.recentEvents || !deps.newHosts || !deps.feedback) {
@@ -147,7 +149,7 @@ export async function readNewHosts(
     ).filter((event) => countsAsHosted(event) && event.hostIds.length > 1);
     // Nothing about the viewer themselves is read.
     const ids = [...new Set(events.flatMap((event) => event.hostIds))].filter(
-      (id) => id !== viewerMeetupId,
+      (id) => !own.has(id),
     );
     found = await deps.newHosts(ids);
     if (found === undefined) {
@@ -155,7 +157,7 @@ export async function readNewHosts(
     }
     // And they are never listed, whatever came back.
     rows = newHostRows(events, found.records, []).filter(
-      (row) => row.memberId !== viewerMeetupId,
+      (row) => !own.has(row.memberId),
     );
   } catch (error: unknown) {
     logger.warn(
@@ -200,7 +202,7 @@ type AnsweredRead =
  */
 async function answeredThisWeek(
   deps: Pick<DashboardPageDeps, 'newAnswers' | 'feedback'>,
-  viewerMeetupId: string,
+  own: ReadonlySet<string>,
   listed: ReadonlySet<string>,
   now: Date,
 ): Promise<AnsweredRead> {
@@ -214,8 +216,8 @@ async function answeredThisWeek(
         (await deps.newAnswers(new Date(since)))
           .filter(
             (answer) =>
-              answer.aboutId !== viewerMeetupId &&
-              answer.askedId !== viewerMeetupId &&
+              !own.has(answer.aboutId) &&
+              !own.has(answer.askedId) &&
               !listed.has(answer.aboutId),
           )
           .map((answer) => answer.aboutId),
@@ -229,8 +231,8 @@ async function answeredThisWeek(
         ask.answer !== null &&
         ask.answeredAt !== null &&
         ask.answeredAt.getTime() > since &&
-        ask.aboutId !== viewerMeetupId &&
-        ask.askedId !== viewerMeetupId,
+        !own.has(ask.aboutId) &&
+        !own.has(ask.askedId),
     );
     return {
       kind: 'ok',
@@ -457,10 +459,10 @@ export function registerNewHostRoutes(
       return;
     }
     const now = deps.now();
-    let viewerMeetupId: string | undefined;
+    let viewer: ViewerMeetupIds = { linked: undefined, all: new Set() };
     let read: NewHostsRead;
     try {
-      viewerMeetupId = await deps.viewerMeetupId?.(session.userId);
+      viewer = await viewerMeetupIds(deps, session.userId);
       read = { kind: 'ok', rows: [], found: NO_RECORDS, feedbackRead: true };
     } catch (error: unknown) {
       logger.warn(
@@ -471,7 +473,7 @@ export function registerNewHostRoutes(
     if (read.kind === 'ok') {
       // Without their own Meetup id the viewer could not be left out of
       // the list, so there is no list, and nothing about anyone is read.
-      if (viewerMeetupId === undefined) {
+      if (viewer.linked === undefined) {
         dashboardPage(res, {
           title: 'New hosts',
           body: html`<div class="card">
@@ -483,7 +485,7 @@ export function registerNewHostRoutes(
         });
         return;
       }
-      read = await readNewHosts(deps, viewerMeetupId, now);
+      read = await readNewHosts(deps, viewer.all, now);
     }
     if (read.kind === 'off') {
       notFound(res);
@@ -535,7 +537,7 @@ export function registerNewHostRoutes(
     if (selected === undefined && read.feedbackRead) {
       const answered = await answeredThisWeek(
         deps,
-        viewerMeetupId,
+        viewer.all,
         new Set(read.rows.map((row) => row.memberId)),
         now,
       );
