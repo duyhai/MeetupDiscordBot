@@ -123,6 +123,41 @@ describe('runMeetupSweep', () => {
     expect(result.roster).toBe(roster);
   });
 
+  it('returns the ids it saw for the first time, and only those', async () => {
+    vi.mocked(getPaginatedData).mockResolvedValue([
+      member('known'),
+      member('new-1'),
+      member('new-2'),
+    ]);
+    repo.getMeetupSnapshot.mockImplementation(
+      async (_scope: string, id: string) => {
+        if (id === 'known') {
+          return snapshotFor('known');
+        }
+        return undefined;
+      },
+    );
+
+    const result = await runMeetupSweep('sweep', fakeClient());
+
+    expect([...(result.firstSeenIds ?? [])]).toEqual(['new-1', 'new-2']);
+  });
+
+  it('does not call a member first seen when storing the baseline failed', async () => {
+    vi.mocked(getPaginatedData).mockResolvedValue([member('new-1')]);
+    repo.putMeetupSnapshot.mockRejectedValueOnce(new Error('db down'));
+
+    const result = await runMeetupSweep('sweep', fakeClient());
+
+    expect([...(result.firstSeenIds ?? [])]).toEqual([]);
+  });
+
+  it('returns no first sightings when there is no token', async () => {
+    vi.mocked(getOrganizerAccessToken).mockResolvedValue(undefined);
+
+    expect((await runMeetupSweep('sweep')).firstSeenIds).toBeUndefined();
+  });
+
   it('returns no roster when there is no token', async () => {
     vi.mocked(getOrganizerAccessToken).mockResolvedValue(undefined);
 

@@ -13,6 +13,10 @@ import {
   defaultBanPhotoFillDeps,
   runBanPhotoFillSafely,
 } from '../../bans/photoFill.js';
+import {
+  defaultBanWatchDailyDeps,
+  runBanWatchDailySafely,
+} from '../../bans/watch/daily.js';
 import { LogEntry, logAlert } from '../discordLogger.js';
 import { runMeetupSweep } from './meetupSweep.js';
 import {
@@ -463,6 +467,24 @@ export async function runIdentityDigestOnce(client: Client): Promise<void> {
     } catch (error: unknown) {
       logger.warn(
         `Ban photo fill could not start: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+    }
+
+    // The ban watch: the same roster, upcoming RSVPs and pending join
+    // requests against the ban list. It only reports, and with the
+    // `ban-watch` flag Off it reads nothing. Its own 60 s deadline and
+    // catch, like the fill above: it can neither delay the digest past that
+    // nor break it. A failed Meetup sweep leaves no roster and no first
+    // sightings; the rest of the check still runs.
+    try {
+      await runBanWatchDailySafely(
+        defaultBanWatchDailyDeps(client),
+        meetup?.roster,
+        meetup?.firstSeenIds,
+      );
+    } catch (error: unknown) {
+      logger.warn(
+        `Ban watch could not start: ${error instanceof Error ? error.name : 'Error'}`,
       );
     }
 

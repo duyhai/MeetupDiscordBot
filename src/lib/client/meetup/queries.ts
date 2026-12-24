@@ -363,6 +363,56 @@ export const getGroupMemberships = gql`
   }
 `;
 
+/** The membership statuses of someone who asked to join and is not in yet. */
+export const PENDING_MEMBERSHIP_STATUSES = ['PENDING', 'UNAPPROVED'] as const;
+export type PendingMembershipStatus =
+  (typeof PENDING_MEMBERSHIP_STATUSES)[number];
+
+/**
+ * The group's memberships in the given statuses: people who asked to join.
+ * Read-only. The statuses are written into the query as enum literals (from
+ * the fixed list above, never free text), so the query does not depend on
+ * how the schema declares the filter's list type. No photo URL but the
+ * thumb: nothing here is downloaded.
+ */
+export function groupMembershipsByStatusQuery(
+  statuses: readonly PendingMembershipStatus[],
+): string {
+  if (
+    statuses.length === 0 ||
+    !statuses.every((status) => PENDING_MEMBERSHIP_STATUSES.includes(status))
+  ) {
+    throw new RangeError('unknown membership status');
+  }
+  return gql`
+  query ($urlname: String!, $first: Int, $after: String) {
+    groupByUrlname(urlname: $urlname) {
+      id
+      memberships(first: $first, after: $after, filter: { status: [${statuses.join(', ')}] }) {
+        pageInfo {
+          hasNextPage
+          hasPreviousPage
+          startCursor
+          endCursor
+        }
+        totalCount
+        edges {
+          node {
+            id
+            name
+            username
+            memberPhoto {
+              id
+              thumbUrl
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+}
+
 /**
  * What copying an event needs: its content, settings and hosts (the copy
  * is refused unless the signed-in host is one of them). No RSVPs, no names.

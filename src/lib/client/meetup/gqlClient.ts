@@ -35,6 +35,8 @@ import {
   getGroupMembershipsByIds,
   getHostedEvents,
   getGroupMemberships,
+  groupMembershipsByStatusQuery,
+  PendingMembershipStatus,
   getMemberRsvps,
   getSelfPastRsvpCount,
   getSelfId,
@@ -91,6 +93,7 @@ import {
   GetUserMembershipInfoResponse,
   GroupEventFilter,
   MemberRsvpFilter,
+  MeetupGroupMember,
   PaginatedData,
   PaginationInput,
   PublishEventDraftInput,
@@ -697,6 +700,39 @@ export class GqlMeetupClient {
       logger.error(error);
       throw error;
     }
+  }
+
+  /**
+   * One page of the people who asked to join the group and are not in yet,
+   * for the daily ban watch. Read-only and never cached. Null when Meetup
+   * answers a null group or no memberships: whether it shows pending
+   * requests to this credential at all is not known, so an unreadable
+   * answer is an ordinary outcome here, not an error. Logs counts only.
+   */
+  public async getGroupMembershipsByStatus(
+    statuses: readonly PendingMembershipStatus[],
+    input: PaginationInput,
+  ): Promise<PaginatedData<MeetupGroupMember> | null> {
+    const query = groupMembershipsByStatusQuery(statuses);
+    logger.info(
+      `Calling getGroupMembershipsByStatus (${statuses.join(',')}) with input: ${JSON.stringify(input)}`,
+    );
+    const result = await this.client.request<
+      GetGroupMembershipsResponse,
+      GetGroupMembershipsInput
+    >(query, {
+      urlname: Configuration.meetup.groupUrlName,
+      ...input,
+    });
+    const memberships = result.groupByUrlname?.memberships;
+    if (!memberships || !Array.isArray(memberships.edges)) {
+      logger.info('getGroupMembershipsByStatus: no memberships in the answer');
+      return null;
+    }
+    logger.info(
+      `getGroupMembershipsByStatus page: ${memberships.edges.length} members, hasNextPage=${memberships.pageInfo.hasNextPage}`,
+    );
+    return memberships;
   }
 
   public async getEventRsvps(

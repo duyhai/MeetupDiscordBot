@@ -145,7 +145,8 @@ async function healMeetupPhoto(
 /**
  * Diffs one member against their stored Meetup baseline, persists any
  * changes with thumbnails, and advances the baseline. Returns the number of
- * changes so the caller can tally how many members changed.
+ * changes so the caller can tally how many members changed, and whether this
+ * was the member's first sighting (no baseline before this run).
  */
 async function recordMeetupMember(
   repo: PostgresIdentityRepository,
@@ -154,7 +155,7 @@ async function recordMeetupMember(
   source: WritableChangeSource,
   withThumbs: boolean,
   healBudget: HealBudget,
-): Promise<number> {
+): Promise<{ changes: number; firstSeen: boolean }> {
   const after = snapshotMeetupMember(member, scopeId);
   const before = await repo.getMeetupSnapshot(scopeId, member.id);
   const changes = diffMeetupIdentity(before, after);
@@ -171,11 +172,11 @@ async function recordMeetupMember(
     // entire point -- a backfill is 100% first sightings.
     const photoThumb = await fetchCurrentPhoto(member);
     await repo.putMeetupSnapshot(after, { photoThumb });
-    return 0;
+    return { changes: 0, firstSeen: true };
   }
   if (changes.length === 0) {
     await healMeetupPhoto(repo, member, before, after, healBudget);
-    return 0;
+    return { changes: 0, firstSeen: false };
   }
 
   const { thumbs, baselineThumbs } = withThumbs
@@ -193,7 +194,7 @@ async function recordMeetupMember(
   // snapshot is gone, so the change can't be reconstructed.
   await repo.recordChanges(changes, source, thumbs);
   await repo.putMeetupSnapshot(after, baselineThumbs);
-  return changes.length;
+  return { changes: changes.length, firstSeen: false };
 }
 
 /**
@@ -219,6 +220,12 @@ export async function runMeetupSweep(
   changed: number;
   /** The roster this run fetched, for the ban photo fill. */
   roster?: readonly MeetupGroupMember[];
+  /**
+   * The members with no baseline before this run (their baseline is stored
+   * now): today's new members, or the whole roster on a backfill. For the
+   * ban watch.
+   */
+  firstSeenIds?: ReadonlySet<string>;
 }> {
   // The helper owns the shared credential: it refreshes under the cross-process
   // lock and alerts (once per failure episode) itself, so an undefined token
@@ -289,13 +296,14 @@ export async function runMeetupSweep(
   let scanned = 0;
   let changed = 0;
   let thumbsSkipped = false;
+  const firstSeenIds = new Set<string>();
   for (const member of members) {
     scanned += 1;
     try {
       // Sequential on purpose: ~6,000 concurrent diffs would each want a
       // Postgres connection from a pool of two.
       // eslint-disable-next-line no-await-in-loop
-      const changeCount = await recordMeetupMember(
+      const { changes: changeCount, firstSeen } = await recordMeetupMember(
         repo,
         member,
         scopeId,
@@ -303,6 +311,9 @@ export async function runMeetupSweep(
         !thumbsSkipped,
         healBudget,
       );
+      if (firstSeen) {
+        firstSeenIds.add(member.id);
+      }
       if (changeCount > 0) {
         changed += 1;
       }
@@ -340,5 +351,5 @@ export async function runMeetupSweep(
   logger.info(
     `Meetup identity sweep (${source}): ${scanned} scanned, ${changed} changed`,
   );
-  return { scanned, changed, roster: members };
+  return { scanned, changed, roster: members, firstSeenIds };
 }
