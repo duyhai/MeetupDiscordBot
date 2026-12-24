@@ -253,6 +253,35 @@ describe('a no-show only our site has, set aside by leadership', () => {
     expect(cards(report)).toEqual([`1001 warning: ${A}/site`]);
     expect(listed(report)).toEqual([`1001@${OLD} no-show`]);
   });
+
+  it("someone on none of the month's lists has a name there too", async () => {
+    const report = await build(world().set(A, '1003', null), {
+      marks: [[A, '1003', 'no-show']],
+      decisions: [{ ...setAside(A), memberId: '1003' }],
+      names: { '1003': 'Sample Gone' },
+    });
+    expect(cards(report)).toEqual([]);
+    expect(listed(report)).toEqual([`1003@${A} no-show`]);
+    expect(report.setAside?.[0].member.name).toMatch(/^Sample /);
+  });
+
+  it('an older one is listed only while its event could still count', async () => {
+    const OLDER = '8206';
+    const meetup = world().event(
+      sampleEvent(OLDER, '2025-09-29T19:00:00-07:00'),
+      { '1001': 'YES' },
+    );
+    const report = await build(meetup, {
+      since: new Date('2025-01-01T00:00:00Z'),
+      marks: [
+        [A, '1001', 'no-show'],
+        [OLD, '1001', 'no-show', '2026-04-11T03:00:00Z'],
+        [OLDER, '1001', 'no-show', '2025-09-30T03:00:00Z'],
+      ],
+      decisions: [setAside(OLD), setAside(OLDER)],
+    });
+    expect(listed(report)).toEqual([`1001@${OLD} no-show`]);
+  });
 });
 
 describe('older contradictions', () => {
