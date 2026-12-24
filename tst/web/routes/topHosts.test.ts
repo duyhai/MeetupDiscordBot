@@ -183,6 +183,10 @@ describe('top hosts page', () => {
       ['100', 'year=2026&min=100'],
       ['Other', 'year=2026&other=1'],
     ]);
+    // The names in front are for the eye: each row says its own name already.
+    ['Year', 'Hosts', 'At least'].forEach((name) =>
+      expect(text).toContain(`<span aria-hidden="true">${name}</span>`),
+    );
     // The number box waits behind Other.
     expect(formOf(text)).toBeUndefined();
   });
@@ -197,11 +201,20 @@ describe('top hosts page', () => {
     const form = formOf(text) ?? '';
     expect(words(form)).toBe('At least this many events (1 to 999) Show');
     expect(form).toMatch(/name="min"[\s\S]*value="5"/);
+    expect(form).toMatch(/min="1"\s+max="999"/);
     expect(form).not.toContain('name="other"');
     // The other rows close it again.
     expect(tabs(text, 'Year')[0]).toEqual(['2024', 'year=2024&min=5&new=1']);
     // Only "1" opens it.
     expect(formOf(await get('?other=yes'))).toBeUndefined();
+  });
+
+  it('the way to Other keeps the year, the minimum and first-time hosts', async () => {
+    const text = await get('?year=2025&min=5&new=1');
+    expect(tabs(text, LEAST).at(-1)).toEqual([
+      'Other',
+      'year=2025&min=5&new=1&other=1',
+    ]);
   });
 
   it('an address with any other minimum shows Other in use with that number', async () => {

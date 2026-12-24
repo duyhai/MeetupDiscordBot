@@ -1,3 +1,4 @@
+import { JSDOM } from 'jsdom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -18,6 +19,7 @@ import {
   HOST_REQUEST_RESULT_MESSAGES,
   requestCard,
 } from '../../../src/web/routes/hostRequests.js';
+import { FILTER_RESET_SCRIPT } from '../../../src/web/routes/hostRequestsScript.js';
 import {
   Client,
   ORIGIN,
@@ -663,9 +665,94 @@ describe('queue status filter', () => {
     expect(await line('?status=published')).toEqual([waiting, failed]);
     expect(await line('?status=pending')).toEqual([failed]);
     expect(await line('?status=failed')).toEqual([waiting]);
+    expect(await line('?status=publishing')).toEqual([waiting, failed]);
     // All opens on the waiting list itself; the failed ones sit further down.
     expect(await line('')).toEqual([failed]);
   });
+
+  const minutesAgo = (n: number) => new Date(PAGE_NOW.getTime() - n * 60_000);
+  const STUCK = eventRequestRow({
+    id: '7',
+    title: 'Stuck one',
+    status: 'publishing',
+    updatedAt: minutesAgo(11),
+  });
+  const PUBLISHING_NOW = eventRequestRow({
+    id: '8',
+    title: 'Publishing now',
+    status: 'publishing',
+    updatedAt: minutesAgo(1),
+  });
+
+  it('a stuck publish is named there too, wherever Publishing is not what is shown', async () => {
+    const { get } = await setup({ rows: [...MIXED, STUCK, PUBLISHING_NOW] });
+    const waiting = [`${QUEUE}?status=pending`, '⏳ Waiting (2)'];
+    const failed = [`${QUEUE}?status=failed`, '⚠️ Failed (1)'];
+    // One of the two is stuck: only that one counts here.
+    const stuck = [`${QUEUE}?status=publishing`, '📤 Publishing, stuck (1)'];
+    const line = async (query: string) =>
+      alsoLine((await get(QUEUE + query)).text);
+    expect(await line('')).toEqual([failed, stuck]);
+    expect(await line('?status=pending')).toEqual([failed, stuck]);
+    expect(await line('?status=denied')).toEqual([waiting, failed, stuck]);
+    expect(await line('?status=published')).toEqual([waiting, failed, stuck]);
+    expect(await line('?status=failed')).toEqual([waiting, stuck]);
+    expect(await line('?status=publishing')).toEqual([waiting, failed]);
+  });
+
+  it('a publish that is simply under way is not named', async () => {
+    const { get } = await setup({ rows: [PUBLISHING_NOW] });
+    for (const query of ['', '?status=denied', '?status=publishing']) {
+      // eslint-disable-next-line no-await-in-loop
+      expect(alsoLine((await get(QUEUE + query)).text), query).toEqual([]);
+    }
+  });
+
+  it('when the stuck ones cannot be read, only their mention is missing', async () => {
+    const { get, store } = await setup({ rows: [...MIXED, STUCK] });
+    const answer = store.listByStatus.getMockImplementation();
+    store.listByStatus.mockImplementation(async (statuses, limit, order) => {
+      if (statuses.includes('publishing')) {
+        throw new Error('pg down');
+      }
+      return answer?.(statuses, limit, order) ?? [];
+    });
+    const res = await get(`${QUEUE}?status=denied`);
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('Denied (2)</h2>');
+    expect(alsoLine(res.text)).toEqual([
+      [`${QUEUE}?status=pending`, '⏳ Waiting (2)'],
+      [`${QUEUE}?status=failed`, '⚠️ Failed (1)'],
+    ]);
+  });
+
+  it.each([
+    ['', ''],
+    ['?status=failed', 'failed'],
+  ])(
+    'after Back the drop-down names the list on screen again (%s)',
+    async (query, shown) => {
+      const { get } = await setup({ rows: MIXED });
+      const { text } = await get(QUEUE + query);
+      // Enough for Chromium; WebKit puts the old choice back all the same.
+      expect(text).toMatch(/<select name="status" autocomplete="off"\s*>/);
+      const script = FILTER_RESET_SCRIPT.value;
+      const nonce = /<script nonce="([^"]+)"/.exec(text)?.[1];
+      expect(text).toContain(`<script nonce="${nonce}">${script}</script>`);
+      const window = new JSDOM(text, { runScripts: 'outside-only' }).window as {
+        document: { querySelector(selector: string): { value: string } };
+        Event: new (type: string) => object;
+        dispatchEvent(event: object): void;
+        eval(code: string): unknown;
+      };
+      window.eval(script);
+      const select = window.document.querySelector('select[name="status"]');
+      select.value = 'denied';
+      expect(select.value).toBe('denied');
+      window.dispatchEvent(new window.Event('pageshow'));
+      expect(select.value).toBe(shown);
+    },
+  );
 
   it('with nothing waiting or failed, or no counts, there is no such line', async () => {
     const calm = await setup({
