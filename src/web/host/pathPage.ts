@@ -38,6 +38,7 @@ import {
   quizRadio,
   quizTarget,
   safeHref,
+  staticRaw,
 } from '../html.js';
 import { dateLabel, hostPage } from './hostPageKit.js';
 import { hostLocals } from './hostRouter.js';
@@ -283,53 +284,71 @@ const OPEN = html`<span class="badge info">Open</span>`;
 const NOT_NEEDED = html`<span class="badge neutral">Not needed</span>`;
 const UNKNOWN = html`<span class="badge attn">Not available</span>`;
 
-function stepBadge(
+/** Where a step stands: what its badge says and how its mark is drawn. */
+type StepState = 'done' | 'now' | 'later' | 'open' | 'skip' | 'unknown';
+
+function stepState(
   step: PathStep,
   status: PathStatus,
   current: PathStep | undefined,
-): SafeHtml {
+): StepState {
   const { attended, quizPassed, isHost } = status;
   const feedback = status.feedback?.step;
   // A host was asked about them, so they have co-hosted.
   const cohosted = feedback !== undefined && feedback !== 'none';
   if (step === 'attend' && (attended ?? 0) >= EVENTS_NEEDED) {
-    return DONE;
+    return 'done';
   }
   if (step === 'quiz' && quizPassed) {
-    return DONE;
+    return 'done';
   }
   if (step === 'feedback' && status.feedback === undefined) {
-    return UNKNOWN;
+    return 'unknown';
   }
   if (step === 'feedback' && cohosted) {
     if (feedback === 'waiting') {
-      return NOW;
+      return 'now';
     }
-    return feedback === 'done' ? DONE : NOT_NEEDED;
+    return feedback === 'done' ? 'done' : 'skip';
   }
   if (step === 'cohost' && cohosted) {
-    return DONE;
+    return 'done';
   }
   // Their own event is "Open" or "Now" only when the form would open.
   if (step === 'request') {
     if (!mayRequest(status)) {
-      return LATER;
+      return 'later';
     }
-    return feedback === 'waiting' ? OPEN : NOW;
+    return feedback === 'waiting' ? 'open' : 'now';
   }
   // A host skipped the early steps. Someone who co-hosted has not: the
   // form still needs them, so they show as they are.
   if (isHost) {
-    return NOT_NEEDED;
+    return 'skip';
   }
   if (
     (step === 'attend' && attended === undefined) ||
     (step === 'quiz' && quizPassed === undefined)
   ) {
-    return UNKNOWN;
+    return 'unknown';
   }
-  return step === current ? NOW : LATER;
+  return step === current ? 'now' : 'later';
 }
+
+const STATE_BADGE: Record<StepState, SafeHtml> = {
+  done: DONE,
+  now: NOW,
+  later: LATER,
+  open: OPEN,
+  skip: NOT_NEEDED,
+  unknown: UNKNOWN,
+};
+
+const stepBadge = (
+  step: PathStep,
+  status: PathStatus,
+  current: PathStep | undefined,
+): SafeHtml => STATE_BADGE[stepState(step, status, current)];
 
 /** The link to the open events, with their number; `open` undefined: could not be read. */
 export function openEventsNote(open: number | undefined): SafeHtml {
@@ -403,6 +422,41 @@ function feedbackNote(step: PathStep, status: PathStatus): SafeHtml | '' {
   return '';
 }
 
+// Fixed text, so the apostrophe stays one.
+const CANT_CHECK = html`We can't check this right now.`;
+const FINISH_FIRST = html`Finish the steps before this one first.`;
+
+/** Step 1 or 2 is known to be owed: not merely unread. */
+const owesEarlier = ({ attended, quizPassed }: PathStatus) =>
+  (attended !== undefined && attended < EVENTS_NEEDED) || quizPassed === false;
+
+/**
+ * Why step 3 is not open yet. Only what was read is given as the reason: a
+ * quiz that is passed is not what it waits for, and one that could not be
+ * read is not said to be owed.
+ */
+function cohostLater(status: PathStatus): SafeHtml {
+  if (status.quizPassed === false) {
+    return html`Opens after you pass the quiz.`;
+  }
+  return status.quizPassed && owesEarlier(status) ? FINISH_FIRST : CANT_CHECK;
+}
+
+/**
+ * Why step 5 is not open yet. Someone who co-hosted but still owes an
+ * earlier step is not told to co-host; a step that could not be read is not
+ * said to be owed (the form answers 503 then).
+ */
+function requestLater(status: PathStatus): SafeHtml {
+  if (status.feedback === undefined) {
+    return CANT_CHECK;
+  }
+  if (!asked(status)) {
+    return html`Opens after you co-host an event.`;
+  }
+  return owesEarlier(status) ? FINISH_FIRST : CANT_CHECK;
+}
+
 /** A host was asked about them (and that could be read). */
 function asked(status: PathStatus): boolean {
   const feedback = status.feedback?.step;
@@ -466,6 +520,253 @@ function stepList(status: PathStatus, cohost: CohostStep): SafeHtml {
     ${attended === undefined ? html`<p class="note">${EVENTS_UNAVAILABLE}</p>` : ''}
     ${quizPassed === undefined ? html`<p class="note">${QUIZ_UNAVAILABLE}</p>` : ''}`;
 }
+
+/** What a step's mark shows: a tick, a dash, or its number. */
+function stepMark(state: StepState, index: number): SafeHtml {
+  // The badge beside it says the state in words.
+  const sign = { done: '✓', skip: '–', unknown: '?' }[state as string];
+  return html`<span class="${`mk st-${state}`}" aria-hidden="true"
+    >${sign ?? String(index + 1)}</span
+  >`;
+}
+
+const COUNT_NOTE = html`<p class="muted">
+  We count past events you said you were going to on Meetup. The number updates
+  once a day.
+</p>`;
+
+/** What an opened step says, and what to do there. */
+function stepDetail(
+  step: PathStep,
+  state: StepState,
+  status: PathStatus,
+  cohost: CohostStep,
+): SafeHtml {
+  const { attended, isHost } = status;
+  if (state === 'skip') {
+    if (step === 'feedback' && asked(status)) {
+      // A host was asked and the time to answer ran out: nothing here says
+      // nobody was asked, and planning is offered only when the form opens.
+      return html`${
+        mayRequest(status)
+          ? html`<p>
+              <strong>You don't have to wait.</strong> You can plan your own
+              event now.
+            </p>`
+          : ''
+      }${whoSees(status)}`;
+    }
+    if (step === 'cohost') {
+      return html`<p>You don't need this step.</p>
+        ${cohostLines(cohost)}`;
+    }
+    // A host can still read the guide and take the quiz.
+    return step === 'quiz'
+      ? html`<p>You don't need this step.</p>
+          <p class="actions">${quizLink(status)} ${guideLink()}</p>`
+      : html`<p>You don't need this step.</p>`;
+  }
+  if (step === 'attend') {
+    if (attended === undefined) {
+      return html`<p>${EVENTS_UNAVAILABLE}</p>`;
+    }
+    return state === 'done'
+      ? html`<p>You attended ${EVENTS_NEEDED} events.</p>`
+      : html`<p>
+            <strong
+              >${Math.min(attended, EVENTS_NEEDED)} of ${EVENTS_NEEDED}</strong
+            >
+            attended so far.
+          </p>
+          ${COUNT_NOTE}${lowCount(isHost)}`;
+  }
+  if (step === 'quiz') {
+    if (state === 'unknown') {
+      return html`<p>${QUIZ_UNAVAILABLE}</p>
+        <p>${guideLink()}</p>`;
+    }
+    if (state === 'done') {
+      return html`<p>You passed the quiz.</p>
+        <p class="actions">
+          ${quizLink(status)}
+          <a href="${localUrl(GUIDE_PAGE)}">Read the guide again</a>
+        </p>
+        ${resultsLink()}`;
+    }
+    if (state === 'later') {
+      // With the count unread, the rule beside it would read as the reason;
+      // step 1 says it could not be read, once.
+      return html`${
+          attended === undefined
+            ? ''
+            : html`<p>Opens after you attend ${EVENTS_NEEDED} events.</p>`
+        }
+        <p><a href="${localUrl(GUIDE_PAGE)}">Read the guide any time</a></p>`;
+    }
+    return html`<p>
+        Read the host guide, then answer ${QUIZ_QUESTIONS.length} questions.
+      </p>
+      <p class="actions">${quizLink(status)} ${guideLink()}</p>`;
+  }
+  if (step === 'cohost') {
+    if (state === 'done') {
+      const title = status.feedback?.eventTitle;
+      return html`<p>
+          You co-hosted ${title === undefined ? 'an event' : memberText(title)}.
+        </p>
+        ${cohostLines(cohost)}`;
+    }
+    const { open, cohosting = [] } = cohost;
+    if (state === 'later') {
+      return html`<p>${cohostLater(status)}</p>
+        ${cohostLines(cohost)}`;
+    }
+    return html`${cohostingLines(cohosting)}
+    ${open === undefined ? '' : html`<p>${openEventsWords(open)}</p>`}
+    ${
+      open === 0
+        ? ''
+        : html`<p>
+            <a class="button" href="${localUrl(COHOST_PAGE)}"
+              >Find an event to co-host</a
+            >
+          </p>`
+    }`;
+  }
+  if (step === 'feedback') {
+    if (state === 'unknown') {
+      return html`<p>${CANT_CHECK}</p>`;
+    }
+    if (state === 'done') {
+      return html`<p>Your host has answered.</p>
+        ${whoSees(status)}`;
+    }
+    if (state === 'later') {
+      return html`<p>After you co-host, we ask your host how it went.</p>`;
+    }
+    const title = status.feedback?.eventTitle;
+    return html`<p>
+        ${title === undefined ? '' : html`You co-hosted ${memberText(title)}. `}We
+        asked your host how it went, and leadership will read the
+        answer.${
+          mayRequest(status)
+            ? html` <strong>You don't have to wait.</strong> You can plan your
+                own event now.
+                <a href="${localUrl(CREATE_PAGE)}">Request your own event</a>`
+            : ''
+        }
+      </p>
+      ${whoSees(status)}`;
+  }
+  if (state === 'later') {
+    return html`<p>${requestLater(status)}</p>`;
+  }
+  return html`<p>
+      ${status.feedback?.step === 'done' ? 'Your host has answered. ' : ''}Pick
+      a date and tell us your plan. Leadership checks every request.
+    </p>
+    <p>${requestLink(status)}</p>`;
+}
+
+/** Each event they are down to co-host, with the way to its request. */
+const cohostingLines = (cohosting: CohostedEvent[]) =>
+  html`${cohosting.map(
+    ({ title, dateTime, href }) =>
+      html`<p>
+        You're co-hosting <a href="${href}">${memberText(title)}</a> on
+        ${dateLabel(dateTime)}.
+      </p>`,
+  )}`;
+
+/** What the co-host step always has: their own co-hosting, and the way to the open events. */
+const cohostLines = ({ open, cohosting = [] }: CohostStep) =>
+  html`${cohostingLines(cohosting)}
+    <p>${openEventsNote(open)}</p>`;
+
+/** How many events need a co-host, in words. */
+function openEventsWords(open: number): string {
+  if (open === 0) {
+    return 'No events need a co-host right now.';
+  }
+  return open === 1
+    ? '1 event needs a co-host right now.'
+    : `${open} events need a co-host right now.`;
+}
+
+/**
+ * The five steps on the Become a host page (Hai's call, D41 A). One list:
+ * on a phone every title shows with its mark, the current step open and
+ * any other opening on a tap; on a computer the same list is laid across
+ * as ticks with one step's words under them. Each step is a details, so
+ * it opens with scripting off; the ticks-across layout waits for the
+ * script (PATH_STEPS_READY), which also keeps one step open at a time.
+ */
+function stepper(status: PathStatus, cohost: CohostStep): SafeHtml {
+  const current = currentStep(status);
+  const states = PATH_STEPS.map((step) => stepState(step, status, current));
+  // With no step to mark, the one that could not be read is the one to show.
+  const shown =
+    current ?? PATH_STEPS[states.indexOf('unknown')] ?? PATH_STEPS[0];
+  return html`<ol class="stepper">
+    ${PATH_STEPS.map((step, index) => {
+      const state = states[index];
+      const summary = html`<summary>
+        ${stepMark(state, index)}<span class="t">${STEP_NAMES[step]}</span
+        >${STATE_BADGE[state]}<span class="chev" aria-hidden="true"></span>
+      </summary>`;
+      const detail = html`<div class="d">
+        <p class="k">
+          Step ${index + 1} of ${PATH_STEPS.length} ${STATE_BADGE[state]}
+        </p>
+        <p class="h">${STEP_NAMES[step]}</p>
+        ${stepDetail(step, state, status, cohost)}
+      </div>`;
+      // The open attribute is a literal: two templates, never an interpolation.
+      const fold =
+        step === shown || state === 'open'
+          ? html`<details open>${summary}${detail}</details>`
+          : html`<details>${summary}${detail}</details>`;
+      return step === current
+        ? html`<li class="${`st-${state} cur`}" aria-current="step">
+            ${fold}
+          </li>`
+        : html`<li class="${`st-${state}`}">${fold}</li>`;
+    })}
+  </ol>`;
+}
+
+/** Before the first paint: lets the stylesheet lay the steps across on a computer. */
+export const PATH_STEPS_READY = staticRaw`document.documentElement.classList.add('steps-js');`;
+
+/**
+ * On a computer one step shows at a time: opening one closes the others,
+ * and the open one does not close on a second click (the space under the
+ * ticks would go empty). A phone's list is left alone, and so is a fold
+ * inside a step ("Who sees what your host says?").
+ */
+export const PATH_STEPS_SCRIPT = staticRaw`(function(){
+var list=document.querySelector('ol.stepper');
+if(!list||!window.matchMedia){return;}
+var wide=window.matchMedia('(min-width:768px)');
+var all=list.querySelectorAll('li>details');
+function only(keep){for(var i=0;i!==all.length;i++){if(all[i]!==keep){all[i].open=false;}}}
+function tidy(){
+if(!wide.matches){return;}
+var open=list.querySelectorAll('li>details[open]');
+var keep=(open.length===1&&open[0])||list.querySelector('li[aria-current]>details')||open[0]||all[0];
+if(keep){keep.open=true;only(keep);}
+}
+function step(el){return el.parentNode&&el.parentNode.parentNode===list;}
+list.addEventListener('toggle',function(e){if(wide.matches&&e.target.open&&step(e.target)){only(e.target);}},true);
+list.addEventListener('click',function(e){
+if(!wide.matches){return;}
+var s=e.target.closest&&e.target.closest('summary');
+if(!s||!step(s.parentNode)){return;}
+if(s.parentNode.open){e.preventDefault();}else{only(s.parentNode);}
+});
+if(wide.addEventListener){wide.addEventListener('change',tidy);}
+tidy();
+})();`;
 
 const guideLink = () =>
   html`<a class="button ghost" href="${localUrl(GUIDE_PAGE)}"
@@ -532,8 +833,12 @@ function pathBody(
   cohost: CohostStep,
   notes: PathNote[] | undefined,
 ): SafeHtml {
+  // The dumpling sits by the title, not in the steps (Hai's call, D55).
   return html`<div class="card">
-      <h1>Become a host</h1>
+      <div class="with-dumpling tight">
+        ${dumpling('point', 44)}
+        <h1>Become a host</h1>
+      </div>
       <p>
         ${
           status.isHost && !asked(status)
@@ -541,20 +846,7 @@ function pathBody(
             : 'New hosts are always welcome. Take it one step at a time.'
         }
       </p>
-      ${stepList(status, cohost)}
-      <p class="muted">
-        We count past events you said you were going to on Meetup. The number
-        updates once a day.
-      </p>
-      ${
-        status.attended !== undefined && status.attended < EVENTS_NEEDED
-          ? lowCount(status.isHost)
-          : ''
-      }
-      <div class="actions">
-        ${requestLink(status)} ${quizLink(status)} ${guideLink()}
-      </div>
-      ${status.quizPassed ? resultsLink() : ''} ${whoSees(status)}
+      ${stepper(status, cohost)}
     </div>
     ${noteCards(notes)}`;
 }
@@ -837,6 +1129,8 @@ export function registerPathPages(
       title: 'Become a host',
       current: 'path',
       body: pathBody(status, cohost, notes),
+      headScript: PATH_STEPS_READY,
+      script: PATH_STEPS_SCRIPT,
     });
   }) as RequestHandler);
 
