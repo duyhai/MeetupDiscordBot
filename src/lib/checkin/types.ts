@@ -55,7 +55,13 @@ export interface CheckinEventState {
 }
 
 /** A quiet note to leadership that was sent for an event. */
-export const NOTE_KINDS = ['not-sure', 'not-on-list', 'pass-on'] as const;
+export const NOTE_KINDS = [
+  'not-sure',
+  'not-on-list',
+  /** Words the host added to their newest not-on-the-list note. */
+  'not-on-list-add',
+  'pass-on',
+] as const;
 export type CheckinNoteKind = (typeof NOTE_KINDS)[number];
 
 export interface CheckinNoteRecord {
@@ -66,3 +72,8 @@ export interface CheckinNoteRecord {
 
 /** "Someone is here who is not on the list": at most this many notes an event. */
 export const NOT_ON_LIST_NOTES_MAX = 5;
+/**
+ * "Add to the note": at most this many additions to one note. They are not
+ * notes, so they never count toward NOT_ON_LIST_NOTES_MAX.
+ */
+export const NOTE_ADDITIONS_MAX = 3;

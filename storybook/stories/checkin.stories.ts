@@ -29,6 +29,10 @@ export const NoSignal: Story = { args: { case: 'offline' } };
 export const StillToMark: Story = { args: { case: 'unmarked' } };
 /** After the event, everyone marked: Finish is open. */
 export const ReadyToFinish: Story = { args: { case: 'ready' } };
+/** After the event, the last person just marked: the confirmation sits in their row, clear of Finish. */
+export const LastPersonMarked: Story = { args: { case: 'lastMarked' } };
+/** Words were added to the note three times: no more can be added. */
+export const NoteAddedThreeTimes: Story = { args: { case: 'notedFull' } };
 /** Finished. */
 export const Finished: Story = { args: { case: 'finished' } };
 /** A day before: check-in is not open yet. */

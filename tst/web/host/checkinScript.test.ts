@@ -212,10 +212,15 @@ describe('CHECKIN_SCRIPT with a signal', () => {
     ]);
     expect(srv.marks.get(BAO)?.answer).toBe('here');
     // The row is now the server's: the answer and a Change link, no buttons.
-    expect(p.row(BAO)?.querySelector('form')).toBeNull();
+    expect(p.row(BAO)?.querySelector('button[name=answer]')).toBeNull();
+    expect(p.row(BAO)?.querySelector('form')?.parentElement).toBe(
+      p.row(BAO)?.querySelector('[data-ci-confirm]'),
+    );
     expect(p.row(BAO)?.querySelector('.badge')?.textContent).toBe('Here');
     expect(p.words(p.q('.ci-status'))).toContain('1 of 12 marked');
-    expect(p.words(p.q('.ci-toast'))).toContain('Sample Bao is marked here.');
+    expect(p.words(p.q('[data-ci-confirm]'))).toContain(
+      'Sample Bao is marked here.',
+    );
     expect(p.stored()).toEqual([]);
     expect(p.q('[data-ci-saved]')?.hidden).toBe(false);
     expect(p.notice()?.hidden).toBe(true);
@@ -229,7 +234,7 @@ describe('CHECKIN_SCRIPT with a signal', () => {
     p.press(ANA, 'matched');
     await p.settle();
     expect(srv.marks.get(ANA)?.answer).toBe('matched');
-    const undo = p.q('.ci-toast button');
+    const undo = p.q('[data-ci-confirm] button');
     expect(undo?.getAttribute('aria-label')).toBe(
       'Undo the mark for Sample Ana',
     );
@@ -237,7 +242,7 @@ describe('CHECKIN_SCRIPT with a signal', () => {
     await p.settle();
     expect(p.posts()[1].body).toBe(`memberId=${ANA}&answer=`);
     expect(srv.marks.has(ANA)).toBe(false);
-    expect(p.q('.ci-toast')).toBeNull();
+    expect(p.q('[data-ci-confirm]')).toBeNull();
     expect(p.row(ANA)?.querySelector('button[value="matched"]')).not.toBeNull();
   });
 

@@ -58,6 +58,7 @@ function event(
       ],
     }),
     endsAt: END,
+    venue: null,
   };
 }
 
@@ -307,6 +308,7 @@ describe('canFinish', () => {
           rsvps: [],
         }),
         endsAt: END,
+        venue: null,
       },
       marks: [],
       checked: new Set(),

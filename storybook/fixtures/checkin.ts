@@ -89,6 +89,18 @@ export const CHECKIN_CASES: Record<string, Case> = {
     notes: [{ kind: 'not-on-list', memberId: null }],
     ctx: { noted: 'sent' },
   },
+  // Words were added three times: the field is gone.
+  notedFull: {
+    now: DURING,
+    marks: MID,
+    notes: [
+      { kind: 'not-on-list', memberId: null },
+      { kind: 'not-on-list-add', memberId: null },
+      { kind: 'not-on-list-add', memberId: null },
+      { kind: 'not-on-list-add', memberId: null },
+    ],
+    ctx: { noted: 'sent' },
+  },
   offline: {
     now: DURING,
     marks: MID,
@@ -99,6 +111,8 @@ export const CHECKIN_CASES: Record<string, Case> = {
   },
   unmarked: { now: AFTER, marks: MOST },
   ready: { now: AFTER, marks: ALL },
+  // The last person was just marked: the confirmation and Finish together.
+  lastMarked: { now: AFTER, marks: ALL, ctx: { marked: id('Mei') } },
   finished: { now: AFTER, marks: ALL, finished: true },
   before: { now: new Date(START.getTime() - 26 * HOUR) },
   empty: { now: new Date(START.getTime() - 26 * HOUR), going: [] },
@@ -132,6 +146,7 @@ export function checkinCase(name: string | undefined): {
       })),
     }),
     endsAt: END,
+    venue: 'Sample Noodle House',
   };
   const view = buildCheckinView({
     eventId: CHECKIN_EVENT,

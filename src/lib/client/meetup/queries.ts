@@ -667,6 +667,9 @@ export const getEventForCheckin = gql`
       eventUrl
       dateTime
       duration
+      venue {
+        name
+      }
       status
       group {
         id

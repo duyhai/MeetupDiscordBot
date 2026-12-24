@@ -20,6 +20,8 @@ export const DEFAULT_EVENT_LENGTH_MS = 3 * HOUR_MS;
 /** An event's going list, with when it ends. */
 export interface CheckinEvent extends EventRsvps {
   endsAt: Date;
+  /** Where it is held, as Meetup names it; null when Meetup has none. */
+  venue: string | null;
 }
 
 export interface CheckinPerson {
@@ -42,6 +44,7 @@ export interface CheckinView {
   eventId: string;
   title: string;
   eventUrl: string;
+  venue: string | null;
   startsAt: Date;
   endsAt: Date;
   /** When check-in opens, and when marks can no longer be changed. */
@@ -63,6 +66,8 @@ export interface CheckinView {
   finished: boolean;
   /** "Someone is not on the list" notes sent so far. */
   notOnListNotes: number;
+  /** Times words were added to the newest of those notes. */
+  noteAdditions: number;
 }
 
 const byName = (a: CheckinPerson, b: CheckinPerson) =>
@@ -143,6 +148,8 @@ export function buildCheckinView(input: {
     )
     .sort(byName);
   const unmarked = [...photoCheck, ...others].filter((p) => p.mark === null);
+  // Oldest first, as the store gives them.
+  const kinds = (input.notes ?? []).map((note) => note.kind);
   const answered = everyone
     .map((p) => p.mark?.answer)
     .filter((answer) => answer !== undefined);
@@ -150,6 +157,7 @@ export function buildCheckinView(input: {
     eventId: input.eventId,
     title: event.title,
     eventUrl: event.eventUrl,
+    venue: event.venue,
     startsAt: event.startsAt,
     endsAt: event.endsAt,
     opensAt: new Date(event.startsAt.getTime() - OPENS_BEFORE_START_MS),
@@ -164,8 +172,10 @@ export function buildCheckinView(input: {
     here: answered.filter((a) => CAME_ANSWERS.includes(a)).length,
     noShows: answered.filter((a) => a === 'no-show').length,
     finished: input.state.finishedAt !== null,
-    notOnListNotes: (input.notes ?? []).filter((n) => n.kind === 'not-on-list')
-      .length,
+    notOnListNotes: kinds.filter((kind) => kind === 'not-on-list').length,
+    noteAdditions: kinds
+      .slice(kinds.lastIndexOf('not-on-list') + 1)
+      .filter((kind) => kind === 'not-on-list-add').length,
   };
 }
 

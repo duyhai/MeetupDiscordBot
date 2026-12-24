@@ -14,7 +14,8 @@ export const NOTE_TEXT_MAX = 200;
  */
 export type CheckinNote =
   | {
-      kind: 'not-on-list';
+      /** A note, or words added to the host's newest one. */
+      kind: 'not-on-list' | 'not-on-list-add';
       eventId: string;
       eventTitle: string;
       eventUrl: string;
@@ -33,6 +34,7 @@ export type CheckinNote =
 
 export const NOTE_TITLES: Record<CheckinNoteKind, string> = {
   'not-on-list': 'Check-in: someone not on the list',
+  'not-on-list-add': 'Check-in: more about someone not on the list',
   'not-sure': 'Check-in: host was not sure about a photo',
   'pass-on': 'Check-in: host has something to pass on',
 };
@@ -66,7 +68,7 @@ export function checkinNoteEntry(note: CheckinNote): LogEntry {
     },
     { name: 'Host', value: `Meetup member ${note.hostId}`, inline: true },
   ];
-  if (note.kind === 'not-on-list') {
+  if ('text' in note) {
     const text = plainForDiscord(note.text, NOTE_TEXT_MAX);
     if (text !== '') {
       fields.push({ name: 'What the host saw', value: text });
@@ -95,7 +97,8 @@ export interface CheckinNoteDeps {
 
 /**
  * Sends one note, once. A note about a member goes once per event and kind;
- * not-on-the-list notes stop at the store's limit. A post that fails is
+ * not-on-the-list notes stop at the store's limit, and so do the words
+ * added to one (which are not counted as notes). A post that fails is
  * logged (the error's class only) and still answers `sent`: the host must
  * never be left thinking there is something more for them to do. Rejects
  * only when the store cannot say whether the note may go.
@@ -107,7 +110,8 @@ export async function sendCheckinNote(
   const claimed = await deps.claim({
     eventId: note.eventId,
     kind: note.kind,
-    memberId: note.kind === 'not-on-list' ? null : note.memberId,
+    // A note with the host's words is about someone who is not a member here.
+    memberId: 'text' in note ? null : note.memberId,
     sentBy: note.hostId,
   });
   if (claimed !== 'claimed') {

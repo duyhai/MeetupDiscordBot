@@ -143,7 +143,16 @@ function fakeStore(seed: { marks?: CheckinMark[]; finished?: boolean } = {}) {
         ) {
           return 'already' as const;
         }
-        if (
+        if (input.kind === 'not-on-list-add') {
+          // As the repository: up to three additions to the newest note.
+          const last = notes.map((n) => n.kind).lastIndexOf('not-on-list');
+          const added = notes
+            .slice(last + 1)
+            .filter((n) => n.kind === 'not-on-list-add').length;
+          if (last === -1 || added >= 3) {
+            return 'limit' as const;
+          }
+        } else if (
           input.memberId === null &&
           notes.filter((n) => n.kind === input.kind).length >= 5
         ) {
@@ -552,14 +561,15 @@ describe('the check-in page, served', () => {
 
   it('query parameters are taken only in their shape', async () => {
     const app = await setup({ seed: { marks: [markOf('Bao', 'here')] } });
+    const said = await app.get(`${PAGE}?marked=${BAO}`);
+    expect(squash(said.text)).toContain('Sample Bao is marked here.');
     const ok = await app.get(`${PAGE}?change=${BAO}&marked=${BAO}`);
-    expect(squash(ok.text)).toContain('Sample Bao is marked here.');
     expect(ok.text).toContain('aria-pressed="true"');
     const odd = await app.get(
       `${PAGE}?change=%3Cscript%3E&marked=abc&noted=zzz&edit=yes`,
     );
     expect(odd.status).toBe(200);
-    expect(odd.text).not.toContain('ci-toast');
+    expect(odd.text).not.toContain('data-ci-confirm');
     expect(odd.text).not.toContain('aria-pressed="true"');
   });
 
@@ -798,14 +808,20 @@ describe('quiet notes to leadership', () => {
     expect(page).toContain('You do not need to say anything to the person.');
   });
 
-  it("the host's short note is cut to 200 characters and cannot ping anyone", async () => {
+  it("the host's added words are cut to 200 characters and cannot ping anyone", async () => {
     const app = await setup();
-    await app.post(`${PAGE}/note`, {
+    await app.post(`${PAGE}/note`, { kind: 'not-on-list' });
+    const res = await app.post(`${PAGE}/note`, {
       kind: 'not-on-list',
       add: '1',
       text: `@everyone <@123456789012345678> ${'x'.repeat(300)}`,
     });
-    const saw = entryOf(app).fields?.find(
+    expect(res.headers.location).toBe(
+      '/host/events/900/checkin?noted=1#ci-note',
+    );
+    const entry = entryOf(app, 1);
+    expect(entry.title).toBe('Check-in: more about someone not on the list');
+    const saw = entry.fields?.find(
       (f) => f.name === 'What the host saw',
     )?.value;
     expect(saw).toBeDefined();
@@ -818,7 +834,57 @@ describe('quiet notes to leadership', () => {
       text: '   ',
     });
     expect(empty.status).toBe(303);
-    expect(app.alert).toHaveBeenCalledTimes(1);
+    expect(app.alert).toHaveBeenCalledTimes(2);
+  });
+
+  it('added words never use up the five notes, and stop at three per note', async () => {
+    const app = await setup();
+    const add = (text: string) =>
+      app.post(`${PAGE}/note`, { kind: 'not-on-list', add: '1', text });
+    // Nothing to add to yet: nothing is sent.
+    await add('too early');
+    expect(app.alert).not.toHaveBeenCalled();
+    for (let person = 1; person <= 5; person += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const note = await app.post(`${PAGE}/note`, { kind: 'not-on-list' });
+      expect(note.headers.location).toBe(
+        '/host/events/900/checkin?noted=1#ci-note',
+      );
+      for (let n = 1; n <= 4; n += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        const res = await add(`person ${person}, words ${n}`);
+        expect(res.status).toBe(303);
+        expect(res.headers.location).toBe(
+          '/host/events/900/checkin?noted=1#ci-note',
+        );
+      }
+    }
+    // Five notes, each with three additions; every fourth was dropped.
+    expect(app.alert).toHaveBeenCalledTimes(5 + 15);
+    const said = app.alert.mock.calls.map((call) => JSON.stringify(call[0]));
+    expect(said.filter((text) => text.includes('words 4'))).toEqual([]);
+    expect(
+      said.filter((text) => text.includes('person 5, words 3')),
+    ).toHaveLength(1);
+    // The sixth person is where it stops.
+    const sixth = await app.post(`${PAGE}/note`, { kind: 'not-on-list' });
+    expect(sixth.headers.location).toBe(
+      '/host/events/900/checkin?noted=limit#ci-note',
+    );
+    expect(app.alert).toHaveBeenCalledTimes(20);
+  });
+
+  it('the page stops offering the field after three additions', async () => {
+    const app = await setup();
+    await app.post(`${PAGE}/note`, { kind: 'not-on-list' });
+    const shown = async () =>
+      (await app.get(`${PAGE}?noted=1`)).text.includes('name="text"');
+    expect(await shown()).toBe(true);
+    for (const text of ['one', 'two', 'three']) {
+      // eslint-disable-next-line no-await-in-loop
+      await app.post(`${PAGE}/note`, { kind: 'not-on-list', add: '1', text });
+    }
+    expect(await shown()).toBe(false);
   });
 
   it('stops at five not-on-the-list notes for an event', async () => {

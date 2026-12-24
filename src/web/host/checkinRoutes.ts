@@ -397,13 +397,19 @@ export function registerCheckinRoutes(
         return;
       }
       if (kind === 'not-on-list') {
-        const text = field(req, 'text').trim();
-        if (field(req, 'add') === '1' && text === '') {
-          // "Add to the note" with nothing typed: nothing more to send.
+        if (field(req, 'add') === '1') {
+          // "Add to the note": words for the newest note, which are not a
+          // note themselves and never use up the event's five. Nothing
+          // typed sends nothing; so does a fourth addition, or one with no
+          // note to add to, and the host is not shown an error for it.
+          const text = field(req, 'text').trim();
+          if (text !== '') {
+            await send({ ...noteBase(access), kind: 'not-on-list-add', text });
+          }
           back(res, access.eventId, { noted: '1' }, 'note');
           return;
         }
-        const sent = await send({ ...noteBase(access), kind, text });
+        const sent = await send({ ...noteBase(access), kind, text: '' });
         back(
           res,
           access.eventId,

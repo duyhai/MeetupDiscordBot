@@ -50,6 +50,7 @@ export function sampleEvent(
     hostsGoing?: boolean;
     rename?: Partial<Record<Person, string>>;
     title?: string;
+    venue?: string | null;
   } = {},
 ): CheckinEvent {
   const hosts = [
@@ -75,6 +76,7 @@ export function sampleEvent(
       ],
     }),
     endsAt: END,
+    venue: over.venue === undefined ? 'Sample Noodle House' : over.venue,
   };
 }
 

@@ -4,6 +4,7 @@ import {
   CheckinPageContext,
   checkinBody,
 } from '../../../src/web/host/checkinPage.js';
+import { STYLE } from '../../../src/web/pages.js';
 import {
   ALL_MARKS,
   DAY,
@@ -124,6 +125,23 @@ describe('checkinBody at the door (C2)', () => {
     expect(p.labels()).toContain('Tell leadership quietly about Sample Riya');
   });
 
+  it('the header gives the day, the time and the venue; no venue is left out cleanly', () => {
+    const squash = (el: { textContent: string | null } | null) =>
+      (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
+    expect(squash(page().document.querySelector('.ci-event'))).toBe(
+      'Sample Dumpling NightSat, Dec 12 · 6:00 PM · Sample Noodle House',
+    );
+    const none = page({ event: sampleEvent({ venue: null }) });
+    expect(squash(none.document.querySelector('.ci-event'))).toBe(
+      'Sample Dumpling NightSat, Dec 12 · 6:00 PM',
+    );
+    const odd = page({ event: sampleEvent({ venue: '<b>Hall</b> & co' }) });
+    expect(odd.text).not.toContain('<b>Hall');
+    expect(squash(odd.document.querySelector('.ci-event'))).toContain(
+      '· <b>Hall</b> & co',
+    );
+  });
+
   it('guests are a tag on the member', () => {
     expect(page().card('Dao')?.textContent).toContain('+1 guest');
   });
@@ -239,17 +257,20 @@ describe('checkinBody once people are marked', () => {
     expect(p.card('Bao')?.querySelector('form')).toBeNull();
   });
 
-  it('confirms the last mark, with an Undo that is also a plain form', () => {
+  it("confirms the last mark in that person's own row, with an Undo that is also a plain form", () => {
     const p = page(
       { marks: [markOf('Ana', 'matched')] },
       { marked: idOf('Ana') },
     );
-    const toast = p.document.querySelector('.ci-toast');
-    expect(toast?.getAttribute('role')).toBe('status');
-    expect(toast?.textContent?.replace(/\s+/g, ' ')).toContain(
+    const said = p.all('[data-ci-confirm]');
+    expect(said).toHaveLength(1);
+    // In the flow of the page, inside the row: it can cover nothing.
+    expect(said[0].closest('.ci-card')).toBe(p.card('Ana'));
+    expect(said[0].getAttribute('role')).toBe('status');
+    expect(said[0].textContent?.replace(/\s+/g, ' ')).toContain(
       'Sample Ana is marked here.',
     );
-    const undo = toast?.querySelector('form');
+    const undo = said[0].querySelector('form');
     expect(
       undo?.querySelector('input[name=answer]')?.getAttribute('value'),
     ).toBe('');
@@ -259,15 +280,40 @@ describe('checkinBody once people are marked', () => {
     expect(undo?.querySelector('button')?.getAttribute('aria-label')).toBe(
       'Undo the mark for Sample Ana',
     );
+    const linh = page(
+      { marks: [markOf('Linh', 'no-show')] },
+      { marked: idOf('Linh') },
+    );
+    expect(linh.words).toContain('Sample Linh is marked as a no-show.');
     expect(
-      page({ marks: [markOf('Linh', 'no-show')] }, { marked: idOf('Linh') })
-        .words,
-    ).toContain('Sample Linh is marked as a no-show.');
+      linh.document.querySelector('[data-ci-confirm]')?.closest('li'),
+    ).toBe(linh.card('Linh'));
+  });
+
+  it('nothing on the page floats over it', () => {
+    for (const view of [
+      { marks: MID_MARKS },
+      { marks: ALL_MARKS, now: AFTER },
+      { marks: ALL_MARKS, now: AFTER, finished: true },
+    ]) {
+      const p = page(view, { marked: idOf('Bao'), noted: 'sent' });
+      expect(p.all('.ci-toast')).toHaveLength(0);
+    }
+    // No check-in rule takes anything out of the flow to sit over the page.
+    const rules = STYLE.value.match(/[^{}]*\.ci-[^{}]*\{[^}]*\}/g) ?? [];
+    expect(rules.length).toBeGreaterThan(40);
+    expect(
+      rules.filter((rule) => /position:\s*(fixed|sticky)/.test(rule)),
+    ).toEqual([]);
   });
 
   it('no confirmation for someone who is not marked or not on the list', () => {
-    expect(page({}, { marked: idOf('Ana') }).all('.ci-toast')).toHaveLength(0);
-    expect(page({}, { marked: '7777' }).all('.ci-toast')).toHaveLength(0);
+    expect(
+      page({}, { marked: idOf('Ana') }).all('[data-ci-confirm]'),
+    ).toHaveLength(0);
+    expect(page({}, { marked: '7777' }).all('[data-ci-confirm]')).toHaveLength(
+      0,
+    );
   });
 
   it('a note about a no-photo person is offered once', () => {
@@ -312,6 +358,28 @@ describe('checkinBody: someone not on the list', () => {
     expect(p.all('.ci-extra button').map((b) => b.textContent?.trim())).toEqual(
       ['Add to the note', 'Tell leadership about another person'],
     );
+  });
+
+  it('words can be added to a note three times; then the field is gone', () => {
+    const note = { kind: 'not-on-list' as const, memberId: null };
+    const add = { kind: 'not-on-list-add' as const, memberId: null };
+    const two = page({ notes: [note, add, add] }, { noted: 'sent' });
+    expect(two.all('.ci-extra input[name=text]')).toHaveLength(1);
+    const three = page({ notes: [note, add, add, add] }, { noted: 'sent' });
+    expect(three.all('.ci-extra input[name=text]')).toHaveLength(0);
+    expect(three.words).toContain('Thanks. Leadership has been told.');
+    expect(
+      three.all('.ci-extra button').map((b) => b.textContent?.trim()),
+    ).toEqual(['Tell leadership about another person']);
+    // A new note starts a new count, and additions never use up the five.
+    const next = page(
+      { notes: [note, add, add, add, note] },
+      { noted: 'sent' },
+    );
+    expect(next.all('.ci-extra input[name=text]')).toHaveLength(1);
+    const many = page({ notes: [note, add, add, add, note, add, add, add] });
+    expect(many.words).not.toContain('Leadership already has your notes.');
+    expect(many.all('.ci-extra button')).toHaveLength(1);
   });
 
   it('past the limit it says leadership already has the notes, and offers no button', () => {
@@ -412,7 +480,8 @@ describe('checkinBody once finished', () => {
     });
     expect(changing.card('Bao')?.querySelectorAll('button')).toHaveLength(2);
     // The confirmation has no Undo once finished.
-    expect(changing.all('.ci-toast form')).toHaveLength(0);
+    expect(changing.all('[data-ci-confirm]')).toHaveLength(1);
+    expect(changing.all('[data-ci-confirm] form')).toHaveLength(0);
   });
 
   it('someone who joined the list after Finish is named as not marked', () => {

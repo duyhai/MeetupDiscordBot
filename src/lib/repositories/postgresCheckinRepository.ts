@@ -8,6 +8,7 @@ import {
   CheckinNoteKind,
   CheckinNoteRecord,
   NOTE_KINDS,
+  NOTE_ADDITIONS_MAX,
   NOT_ON_LIST_NOTES_MAX,
 } from '../checkin/types.js';
 import {
@@ -43,7 +44,8 @@ const CHECKIN_LOCK_CLASS = 52081;
  * - event_checkin_log: every change to a mark, append-only.
  * - event_checkin_state: whether the host pressed Finish.
  * - event_checkin_notes: which quiet notes were sent, so one is not sent
- *   twice. It never holds the host's words.
+ *   twice. It never holds the host's words. Its two checks are re-made on
+ *   every run so a table made before a note kind was added accepts it.
  */
 export const CHECKIN_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS member_photo_checks (
@@ -85,8 +87,14 @@ CREATE TABLE IF NOT EXISTS event_checkin_notes (
   member_id TEXT CHECK (member_id ~ ${MEETUP_ID_SQL}),
   sent_by   TEXT NOT NULL CHECK (sent_by ~ ${MEETUP_ID_SQL}),
   sent_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CHECK ((kind = 'not-on-list') = (member_id IS NULL))
+  CHECK ((kind IN ('not-on-list', 'not-on-list-add')) = (member_id IS NULL))
 );
+ALTER TABLE event_checkin_notes DROP CONSTRAINT IF EXISTS event_checkin_notes_kind_check;
+ALTER TABLE event_checkin_notes ADD CONSTRAINT event_checkin_notes_kind_check
+  CHECK (kind IN (${sqlList(NOTE_KINDS)}));
+ALTER TABLE event_checkin_notes DROP CONSTRAINT IF EXISTS event_checkin_notes_check;
+ALTER TABLE event_checkin_notes ADD CONSTRAINT event_checkin_notes_check
+  CHECK ((kind IN ('not-on-list', 'not-on-list-add')) = (member_id IS NULL));
 CREATE UNIQUE INDEX IF NOT EXISTS event_checkin_notes_once
   ON event_checkin_notes (event_id, kind, member_id) WHERE member_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS event_checkin_notes_event ON event_checkin_notes (event_id, id);
@@ -335,7 +343,8 @@ export class PostgresCheckinRepository {
       !EVENT_ID.test(eventId) ||
       !MEETUP_ID.test(sentBy) ||
       !NOTE_KINDS.includes(kind) ||
-      (kind === 'not-on-list') !== (memberId === null) ||
+      (kind === 'not-on-list' || kind === 'not-on-list-add') !==
+        (memberId === null) ||
       (memberId !== null && !MEETUP_ID.test(memberId))
     ) {
       throw new RangeError('not a check-in note');
@@ -357,6 +366,22 @@ export class PostgresCheckinRepository {
           CHECKIN_LOCK_CLASS,
           `notes:${eventId}`,
         ]);
+        if (kind === 'not-on-list-add') {
+          // Up to NOTE_ADDITIONS_MAX after the event's newest note, and
+          // none when there is no note to add to.
+          const added = await client.query(
+            `INSERT INTO event_checkin_notes (event_id, kind, sent_by)
+             SELECT $1, 'not-on-list-add', $2
+               FROM (SELECT max(id) AS id FROM event_checkin_notes
+                      WHERE event_id = $1 AND kind = 'not-on-list') AS newest
+              WHERE newest.id IS NOT NULL
+                AND (SELECT count(*) FROM event_checkin_notes
+                      WHERE event_id = $1 AND kind = 'not-on-list-add'
+                        AND id > newest.id) < $3`,
+            [eventId, sentBy, NOTE_ADDITIONS_MAX],
+          );
+          return (added.rowCount ?? 0) > 0 ? 'claimed' : 'limit';
+        }
         const result = await client.query(
           `INSERT INTO event_checkin_notes (event_id, kind, sent_by)
            SELECT $1, 'not-on-list', $2

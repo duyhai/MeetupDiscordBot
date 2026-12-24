@@ -6,11 +6,11 @@ import {
   allowedAnswers,
   canFinish,
   canUndo,
-  personOf,
 } from '../../lib/checkin/service.js';
 import {
   CheckinAnswer,
   HostAnswer,
+  NOTE_ADDITIONS_MAX,
   NOT_ON_LIST_NOTES_MAX,
 } from '../../lib/checkin/types.js';
 import { NOTE_TEXT_MAX } from '../../lib/checkin/notes.js';
@@ -222,6 +222,41 @@ function asking(d: Draw, p: CheckinPerson): boolean {
     : d.editable && d.ctx.change === p.memberId;
 }
 
+/**
+ * "Sample Ana is marked here." with Undo, after a mark: a line in that
+ * person's own row, in the flow of the page, so it can never sit over a
+ * button. Empty for anyone but the person just marked.
+ */
+function confirmation(d: Draw, p: CheckinPerson): SafeHtml | '' {
+  if (d.ctx.marked !== p.memberId || !p.mark || !d.editable) {
+    return '';
+  }
+  return html`<div class="ci-confirm ci-full" role="status" data-ci-confirm>
+    <span>${p.name} ${MARKED_AS[p.mark.answer]}</span>
+    ${
+      canUndo(d.view, p.memberId)
+        ? html`<form
+            method="post"
+            action="${checkinAction(d.view.eventId, 'mark')}"
+            data-ci-mark
+          >
+            ${hidden(d, p.memberId)}<input
+              type="hidden"
+              name="answer"
+              value=""
+            /><button
+              type="submit"
+              class="ghost"
+              aria-label="${`Undo the mark for ${p.name}`}"
+            >
+              Undo
+            </button>
+          </form>`
+        : ''
+    }
+  </div>`;
+}
+
 const toldLine = staticHtml`<p class="ci-after ci-full">Checked in. Leadership knows you were not sure. Nothing else for you to do.</p>`;
 
 /** One person in the photo check. */
@@ -238,6 +273,7 @@ function photoCard(d: Draw, p: CheckinPerson): SafeHtml {
       </div>
       ${p.mark ? changeLink(d, p) : ''}
       ${p.mark?.answer === 'not-sure' && d.editable ? toldLine : ''}
+      ${confirmation(d, p)}
     </div>`;
   }
   const who = html`${checkinTarget(p.memberId)}${comparePhoto(d, p)}
@@ -317,7 +353,7 @@ function row(d: Draw, p: CheckinPerson): SafeHtml {
           >${p.mark ? ANSWER_BADGE[p.mark.answer] : badge('info', 'Not marked')}${guestTag(p)}</span
         >
       </div>
-      ${p.mark ? changeLink(d, p) : ''}
+      ${p.mark ? changeLink(d, p) : ''}${confirmation(d, p)}
     </li>`;
   }
   const todo = p.mark === null && d.view.phase === 'after';
@@ -350,18 +386,22 @@ function notOnList(d: Draw): SafeHtml {
           Carry on with the event. You do not need to say anything to the
           person.
         </p>
-        <form method="post" action="${action}">
-          ${kind}<input type="hidden" name="add" value="1" />
-          <label class="field"
-            >A short note (optional)
-            <input
-              type="text"
-              name="text"
-              maxlength="${NOTE_TEXT_MAX}"
-              autocomplete="off"
-          /></label>
-          <button type="submit" class="ghost">Add to the note</button>
-        </form>
+        ${
+          d.view.noteAdditions < NOTE_ADDITIONS_MAX
+            ? html`<form method="post" action="${action}">
+                ${kind}<input type="hidden" name="add" value="1" />
+                <label class="field"
+                  >A short note (optional)
+                  <input
+                    type="text"
+                    name="text"
+                    maxlength="${NOTE_TEXT_MAX}"
+                    autocomplete="off"
+                /></label>
+                <button type="submit" class="ghost">Add to the note</button>
+              </form>`
+            : ''
+        }
       </div>
       <form method="post" action="${action}">
         ${kind}<button type="submit" class="ci-quiet">
@@ -506,7 +546,9 @@ const header = (view: CheckinView) =>
   html`<h1>Check-in</h1>
     <p class="ci-event">
       <strong>${view.title}</strong
-      ><span class="muted">${when(view.startsAt)}</span>
+      ><span class="muted"
+        >${when(view.startsAt)}${view.venue ? ` · ${view.venue}` : ''}</span
+      >
     </p>`;
 
 function meetupLink(view: CheckinView): SafeHtml | '' {
@@ -609,38 +651,6 @@ function leftSection(d: Draw): SafeHtml | '' {
   </section>`;
 }
 
-function toast(d: Draw): SafeHtml | '' {
-  const found = d.ctx.marked ? personOf(d.view, d.ctx.marked) : undefined;
-  const mark = found?.person.mark;
-  if (!found || !mark || !d.editable) {
-    return '';
-  }
-  const { person } = found;
-  return html`<div class="ci-toast" role="status">
-    <span>${person.name} ${MARKED_AS[mark.answer]}</span>
-    ${
-      canUndo(d.view, person.memberId)
-        ? html`<form
-            method="post"
-            action="${checkinAction(d.view.eventId, 'mark')}"
-            data-ci-mark
-          >
-            ${hidden(d, person.memberId)}<input
-              type="hidden"
-              name="answer"
-              value=""
-            /><button
-              type="submit"
-              aria-label="${`Undo the mark for ${person.name}`}"
-            >
-              Undo
-            </button>
-          </form>`
-        : ''
-    }
-  </div>`;
-}
-
 /**
  * The check-in page for one event (layout: design card D57, option C2).
  * Every control is a plain form post that comes back to this page; the
@@ -717,6 +727,6 @@ export function checkinBody(
       </ul>
       ${locked ? '' : notOnList(d)}
     </section>
-    ${leftSection(d)}${finishCard(d)}${toast(d)}
+    ${leftSection(d)}${finishCard(d)}
   </div>`;
 }

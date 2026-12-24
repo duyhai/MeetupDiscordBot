@@ -235,5 +235,47 @@ const NOW = new Date('2026-12-12T02:30:00Z');
       expect(results.filter((r) => r === 'limit')).toHaveLength(2);
       expect(await claim()).toBe('limit');
     });
+
+    it('words added to a note: three per note, never counted as notes', async () => {
+      const claim = (
+        kind: 'not-on-list' | 'not-on-list-add',
+        eventId = EVENT,
+      ) => repo.claimNote({ eventId, kind, memberId: null, sentBy: HOST });
+      // Nothing to add to yet.
+      expect(await claim('not-on-list-add')).toBe('limit');
+      for (let note = 1; note <= 5; note += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        expect(await claim('not-on-list')).toBe('claimed');
+        // eslint-disable-next-line no-await-in-loop
+        const adds = await Promise.all(
+          [1, 2, 3, 4, 5].map(() => claim('not-on-list-add')),
+        );
+        expect(adds.filter((r) => r === 'claimed')).toHaveLength(3);
+        expect(adds.filter((r) => r === 'limit')).toHaveLength(2);
+      }
+      // Fifteen additions did not use up the five notes; the sixth note does.
+      expect(await claim('not-on-list')).toBe('limit');
+      expect(await claim('not-on-list-add')).toBe('limit');
+      expect(
+        (await repo.notesOf(EVENT)).map((n) => n.kind).slice(0, 5),
+      ).toEqual([
+        'not-on-list',
+        'not-on-list-add',
+        'not-on-list-add',
+        'not-on-list-add',
+        'not-on-list',
+      ]);
+      // Another event has its own notes.
+      expect(await claim('not-on-list-add', '901')).toBe('limit');
+      // An addition never names a member.
+      await expect(
+        repo.claimNote({
+          eventId: EVENT,
+          kind: 'not-on-list-add',
+          memberId: ANA,
+          sentBy: HOST,
+        }),
+      ).rejects.toThrow(RangeError);
+    });
   },
 );

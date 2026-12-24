@@ -62,6 +62,19 @@ describe('checkinNoteEntry', () => {
     });
   });
 
+  it('added words are their own note: the event, the host and the words', () => {
+    const entry = checkinNoteEntry({
+      ...base,
+      kind: 'not-on-list-add',
+      text: ' red jacket ',
+    });
+    expect(entry.title).toBe('Check-in: more about someone not on the list');
+    expect(entry.fields?.map((f) => [f.name, f.value]).slice(1)).toEqual([
+      ['Host', 'Meetup member 4242'],
+      ['What the host saw', 'red jacket'],
+    ]);
+  });
+
   it('cuts the host words to 200 characters', () => {
     const entry = checkinNoteEntry(notOnList('a'.repeat(300)));
     expect(entry.fields?.[2].value).toBe('a'.repeat(200));
@@ -136,6 +149,21 @@ describe('sendCheckinNote', () => {
       expect.objectContaining({ kind: 'not-on-list', memberId: null }),
     );
     expect(d.post).not.toHaveBeenCalled();
+  });
+
+  it('added words are claimed as an addition, never as a note', async () => {
+    const d = deps();
+    const add: CheckinNote = { ...base, kind: 'not-on-list-add', text: 'x' };
+    expect(await sendCheckinNote(d, add)).toBe('sent');
+    expect(d.claim).toHaveBeenCalledWith({
+      eventId: '900',
+      kind: 'not-on-list-add',
+      memberId: null,
+      sentBy: '4242',
+    });
+    const full = deps('limit');
+    expect(await sendCheckinNote(full, add)).toBe('limit');
+    expect(full.post).not.toHaveBeenCalled();
   });
 
   it('a post that fails or throws is still sent for the host', async () => {

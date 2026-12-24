@@ -16,6 +16,7 @@ const event = (over: Record<string, unknown> = {}) => ({
   eventUrl: 'https://www.meetup.com/sample-group/events/900/',
   dateTime: '2026-12-12T18:00:00-08:00',
   duration: 'PT2H',
+  venue: { name: '  Sample Noodle House ' },
   status: 'PAST',
   group: { id: GROUP },
   eventHosts: [{ member: { id: '4242', name: 'Sample Dee' } }],
@@ -83,6 +84,7 @@ describe('readCheckinEvent', () => {
     expect(read.hostIds).toEqual(['4242']);
     expect(read.title).toBe('Sample Dumpling Night');
     expect(read.endsAt).toEqual(new Date('2026-12-13T04:00:00Z'));
+    expect(read.venue).toBe('Sample Noodle House');
     // Meetup's own attendance mark is not carried anywhere.
     expect(JSON.stringify(read)).not.toMatch(/ATTENDED|NO_SHOW/);
   });
@@ -93,6 +95,34 @@ describe('readCheckinEvent', () => {
       '900',
     );
     expect(read.endsAt).toEqual(new Date('2026-12-13T05:00:00Z'));
+  });
+
+  it.each([
+    [undefined],
+    [null],
+    [{}],
+    [{ name: null }],
+    [{ name: '   ' }],
+    [{ name: 42 }],
+    [{ name: 'Online event' }],
+  ])('no venue to show for %j', async (venue) => {
+    const read = await readCheckinEvent(
+      meetupWith([], event({ venue })),
+      '900',
+    );
+    expect(read.venue).toBeNull();
+  });
+
+  it('a very long venue name is cut, and control characters are spaces', async () => {
+    const read = await readCheckinEvent(
+      meetupWith(
+        [],
+        event({ venue: { name: `Sample\nHall ${'x'.repeat(200)}` } }),
+      ),
+      '900',
+    );
+    expect(read.venue).toHaveLength(80);
+    expect(read.venue?.startsWith('Sample Hall x')).toBe(true);
   });
 
   it("another group's event, a draft or no event at all is EventNotFoundError, before any RSVP is read", async () => {
