@@ -1292,6 +1292,8 @@ padding:10px 0;border-bottom:1px solid var(--line)}
 .ft-list>li:has(>details.ui-modal[open])>details.ui-modal{grid-column:1 / -1}
 /* Identity changes: the member first, the change as one sentence. On a phone each row is four short lines, no labels. */
 .idc-name{font-weight:700}
+/* A long name wraps in its own column; the date and the link keep their line. */
+@media (min-width:640px){table.changes :is(th,td):nth-child(n+3){white-space:nowrap}}
 .idc-sub{display:block;color:var(--muted);font-size:var(--t-sm)}
 .idc-pics{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);margin-top:var(--s1)}
 @media (max-width:639.98px){table.stack.changes tr{display:grid;grid-template-columns:minmax(0,1fr) auto;
