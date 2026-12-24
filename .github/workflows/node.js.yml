@@ -50,8 +50,9 @@ jobs:
         const stories = Object.values(JSON.parse(fs.readFileSync(out + "index.json", "utf8")).entries)
           .filter((e) => e.type === "story");
         const pages = JSON.parse(fs.readFileSync(out + "page/pages.json", "utf8"));
-        const without = stories.filter((s) => !pages[s.id] || !fs.existsSync(out + pages[s.id]));
-        console.log(`${stories.length} stories, ${without.length} without a page`);
+        const has = (file) => fs.existsSync(out + file) && fs.statSync(out + file).size > 0;
+        const without = stories.filter((s) => !pages[s.id] || !has(pages[s.id]));
+        console.log(`${stories.length} stories, ${without.length} without a page (missing or empty)`);
         process.exit(stories.length > 0 && without.length === 0 ? 0 : 1);
         '
 
