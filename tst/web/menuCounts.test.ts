@@ -376,6 +376,43 @@ describe('one read of each count for everyone', () => {
     });
   });
 
+  it('after a change every count is read again, not only one', async () => {
+    const promoted = fakePromotedHosts();
+    const made = setup({
+      promotionReady: () => ({
+        candidates: [candidate('1')],
+        seen: new Map(),
+        uncounted: 0,
+      }),
+      promotedHosts: async () => promoted,
+    });
+    const reads = {
+      workspace: made.workspace.statusCounts,
+      suspensions: made.suspensions.countEndingBy,
+      identity: made.identity.countChangesSince,
+      hostRequests: made.requests.countByStatus,
+      hostPromotion: promoted.list,
+    };
+    const times = () =>
+      Object.fromEntries(
+        Object.entries(reads).map(([key, read]) => [
+          key,
+          (read as { mock: { calls: unknown[] } }).mock.calls.length,
+        ]),
+      );
+    const all = (n: number) =>
+      Object.fromEntries(Object.keys(reads).map((key) => [key, n]));
+    const counts = createMenuCounts(made.deps);
+    expect(Object.keys(await counts.all()).sort()).toEqual(
+      Object.keys(reads).sort(),
+    );
+    await counts.all();
+    expect(times()).toEqual(all(1));
+    counts.changed();
+    await counts.all();
+    expect(times()).toEqual(all(2));
+  });
+
   it('a change during a read drops its number, and still runs one at a time', async () => {
     const made = setup();
     const { read, answers } = held();

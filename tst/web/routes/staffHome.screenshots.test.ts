@@ -47,6 +47,7 @@ const NOW = new Date('2026-12-23T20:00:00Z');
 const NOV = { year: 2026, month: 11 };
 const DEC = { year: 2026, month: 12 };
 const DAY = 86_400_000;
+const LONG_NAME = 'Sample Longfirstname Longsurname';
 const setUp = (period: typeof DEC) => ({
   period,
   snapshotId: 1,
@@ -152,7 +153,19 @@ function pages(state: 'busy' | 'quiet' | 'failed'): DashboardPageDeps {
         seedRow(
           'no_show',
           NOV,
-          noShowPayload({ cases: [0, 1, 2].map((n) => noShowCase(n)) }),
+          noShowPayload({
+            cases: [0, 1, 2, 3].map((n) =>
+              noShowCase(n, {
+                member: { ...noShowCase(n).member, name: LONG_NAME },
+                ...(n > 1 && {
+                  classification: 'suspension' as const,
+                  priorSuspensions: 2,
+                  recommendedDays: 90,
+                  hostedPastEvent: true,
+                }),
+              }),
+            ),
+          }),
         ),
       ]),
     workspace: async () =>
@@ -192,7 +205,29 @@ function pages(state: 'busy' | 'quiet' | 'failed'): DashboardPageDeps {
           : [],
       );
     },
-    promotedHosts: async () => fakePromotedHosts(),
+    promotedHosts: async () =>
+      fakePromotedHosts(
+        ['1', '2'].map((id) => ({
+          meetupMemberId: id,
+          active: true,
+          reason: 'Sample reason for promoting them, long enough to wrap',
+          changedBy: '123456789012345678',
+          changedAt: NOW,
+          version: 1,
+        })),
+      ),
+    promotionCandidates: async () => ({
+      candidates: ['3', '4'].map((id) => ({
+        meetupMemberId: id,
+        name: LONG_NAME,
+        lastHosted: NOW.toISOString(),
+        recentCount: 24,
+        pastCount: 61,
+        memberSince: '2024-02-01T20:00:00Z',
+      })),
+      seen: new Map(),
+      uncounted: 0,
+    }),
     promotionReady: () => ({
       candidates: (busy ? ['1', '2'] : []).map(
         (meetupMemberId) => ({ meetupMemberId }) as never,

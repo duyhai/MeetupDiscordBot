@@ -1574,16 +1574,17 @@ transform:translateY(-2px) rotate(45deg)}
 .pay-foot .fine{margin:0;flex:1 1 auto}
 @media (max-width:639.98px){.pay-date{flex-basis:54px}.signin .button{min-width:0;width:100%}}
 /* The staff side menu (ui/sideNav.ts): from 800px up on a screen, in place of the accordion nav. Under that the
-   phone's bar and row above are the menu. The body is the grid, so the list runs the page's full height. */
+   phone's bar and row above are the menu. The body is the grid, so the list runs the page's full height. Only a
+   page that has the menu is has-side: host pages share has-bar and this stylesheet, and keep their own layout. */
 nav.side{display:none}
 @media screen and (min-width:800px){
-body.has-bar{display:grid;grid-template-columns:minmax(0,1fr) 12.5rem minmax(0,1056px) minmax(0,1fr);
+body.has-side{display:grid;grid-template-columns:minmax(0,1fr) 12.5rem minmax(0,1056px) minmax(0,1fr);
 grid-template-rows:auto 1fr;min-height:100vh}
-body.has-bar>header.site{grid-column:1/-1;min-width:0}
-body.has-bar>nav.site:not(.sections){display:none}
-body.has-bar>nav.side{display:block;grid-column:2;padding:var(--s4) var(--s2);background:var(--surface);
+body.has-side>header.site{grid-column:1/-1;min-width:0}
+body.has-side>nav.site:not(.sections){display:none}
+body.has-side>nav.side{display:block;grid-column:2;padding:var(--s4) var(--s2);background:var(--surface);
 border-right:1px solid var(--line)}
-body.has-bar>main{grid-column:3;width:100%;min-width:0;max-width:none;margin:0;padding:var(--s5) var(--s4) var(--s6)}
+body.has-side>main{grid-column:3;width:100%;min-width:0;max-width:none;margin:0;padding:var(--s5) var(--s4) var(--s6)}
 nav.side a{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);min-height:38px;
 padding:var(--s1) var(--s3);border-radius:var(--radius-ctl);color:var(--fg);font-weight:500;line-height:1.3;text-decoration:none}
 nav.side a:hover{background:var(--raised);color:var(--fg)}
@@ -1601,27 +1602,36 @@ nav.side .count.due{background:var(--attn);color:var(--bg)}}
 /* Beside the menu a table has less room than it had: smaller text and closer columns until the page is wide enough to
 give it back. The room is measured on main itself, in its own text size, so larger text counts as less room. With
 room, headings, months, statuses and other one-word values stay whole; without (much larger text), they may break
-as before. The voided records have eight columns and the bans fixed ones: until those
+as before. The voided records have eight columns, a month's no-shows seven and the bans fixed ones: until those
 fit, each is laid out as on a phone; and with very little room (text at 150% and more) so is every table. */
-@media screen and (min-width:800px){body.has-bar>main{container:staff-main/inline-size}
+@media screen and (min-width:800px){body.has-side>main{container:staff-main/inline-size}
 @container staff-main (max-width:59.98em){nav.side~main table.stack{font-size:var(--t-sm)}
 nav.side~main table.stack :is(th,td){padding-left:var(--s1);padding-right:var(--s1)}}
 @container staff-main (min-width:35em){nav.side~main table.stack th,
 nav.side~main td:is([data-label="Outcome"],[data-label="#"],[data-label="Month"],[data-label="Status"],
 [data-label="RSVPs"]){overflow-wrap:normal}
+nav.side~main td[data-label="By"]{overflow-wrap:break-word}
 nav.side~main td:is([data-label="Member"],[data-label="Event"],[data-label="Title"]){
 min-width:4.5rem}}
 @container staff-main (max-width:34.98em){nav.side~main table.records:not(.voided) :is(th,td){overflow-wrap:anywhere;
 min-width:0;white-space:normal}}
-/* Potluck's headings are the widest: without their spacing they fit, words whole. */
-@container staff-main (max-width:37.98em){:root[data-palette="potluck"] nav.side~main table.stack th{letter-spacing:0}}
-@container staff-main (max-width:43em){nav.side~main table.voided,nav.side~main table.voided tbody{display:block}
+/* The history's eight columns fit when closer still; Potluck's headings, the widest, without their spacing too. */
+@container staff-main (max-width:40.98em){nav.side~main table.stack :is(th,td){padding-left:2px;padding-right:2px}
+:root[data-palette="potluck"] nav.side~main table.stack th{letter-spacing:0}}
+@container staff-main (max-width:46em){nav.side~main table.voided,nav.side~main table.voided tbody{display:block}
 nav.side~main table.voided thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 nav.side~main table.voided tr{display:block;margin:0 0 var(--s3);padding:var(--s2) var(--s3);background:var(--raised);
 border:1px solid var(--line);border-radius:var(--radius-ctl)}
 nav.side~main table.voided td{display:flow-root;width:auto;padding:var(--s1) 0 var(--s1) 9rem;border:0}
 nav.side~main table.voided td::before{content:attr(data-label);float:left;width:8rem;margin-left:-9rem;font-weight:600;
 color:var(--muted)}}
+@container staff-main (max-width:46em){nav.side~main table.cases,nav.side~main table.cases tbody{display:block}
+nav.side~main table.cases thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+nav.side~main table.cases tr{display:block;margin:0 0 var(--s3);padding:var(--s2) var(--s3);background:var(--raised);
+border:1px solid var(--line);border-radius:var(--radius-ctl)}
+nav.side~main table.cases td{display:flow-root;width:auto;min-width:0;padding:var(--s1) 0 var(--s1) 40%;border:0}
+nav.side~main table.cases td::before{content:attr(data-label);float:left;width:calc(66.667% - var(--s3));margin-left:-66.667%;
+padding-right:var(--s3);box-sizing:content-box;font-weight:600;color:var(--muted)}}
 @container staff-main (max-width:50em){nav.side~main .ban-list>li.hd{display:none}
 nav.side~main .ban-list>li{grid-template-columns:minmax(0,1fr) auto;gap:var(--s1) var(--s3);align-items:start;padding:var(--s3) 0}
 nav.side~main .ban-list .c-who{grid-column:1}
@@ -1655,11 +1665,11 @@ nav.side~main h2{font-size:var(--t-lg)}
 nav.side~main :is(p,.stat-note){overflow-wrap:anywhere}
 nav.side~main form.filters:not(.pick) label{flex:1 1 100%}
 nav.side~main form.filters:not(.pick) :is(input,select,button){width:100%}}}
-@media screen and (min-width:1200px){body.has-bar{
+@media screen and (min-width:1200px){body.has-side{
 grid-template-columns:minmax(20px,1fr) 14.5rem minmax(0,1056px) minmax(20px,1fr)}
-body.has-bar>header.site .bar{max-width:min(14.5rem + 1056px,100% - 40px);padding-left:var(--s6);padding-right:var(--s6)}
-body.has-bar>nav.side{padding-left:var(--s3);padding-right:var(--s3)}
-body.has-bar>main{padding-left:var(--s5);padding-right:var(--s2)}}
+body.has-side>header.site .bar{max-width:min(14.5rem + 1056px,100% - 40px);padding-left:var(--s6);padding-right:var(--s6)}
+body.has-side>nav.side{padding-left:var(--s3);padding-right:var(--s3)}
+body.has-side>main{padding-left:var(--s5);padding-right:var(--s2)}}
 /* Staff Home: the greeting, what needs you, the group's numbers, the folded months and lists. */
 .home{max-width:872px}
 .needs-row .needs-dot.now{background:var(--attn)}
@@ -1676,6 +1686,7 @@ body.has-bar>main{padding-left:var(--s5);padding-right:var(--s2)}}
 .home-info p{margin:var(--s2) 0 0;font-size:var(--t-sm)}
 .home-info .i{flex:none;display:grid;place-items:center;width:22px;height:22px;border:1px solid var(--field);border-radius:50%;
 color:var(--muted);font-size:var(--t-sm);font-weight:700}
+.home-group dl.stats{grid-template-columns:repeat(auto-fit,minmax(min(100%,4.5rem),1fr))}
 .home-group .stat{display:flex;flex-direction:column-reverse;justify-content:flex-end}
 .home-group .stat dt{font-weight:400;overflow-wrap:anywhere}
 .home-folds table.stack{font-size:var(--t-sm)}
@@ -2076,7 +2087,7 @@ export function layout({
 <link rel="stylesheet" href="${siteStyleHref()}" nonce="${nonce}">
 <script nonce="${nonce}">${THEME_SCRIPT}</script>${ready}
 </head>
-${user ? html`<body class="has-bar">` : signedOutBody}
+${user ? html`<body class="has-bar has-side">` : signedOutBody}
 <a class="skip" href="#main">Skip to main content</a>
 <header class="site"><div class="bar"><strong class="brand">1.5 Gen Asians <small>staff</small></strong>${account}</div></header>
 ${side}${nav}

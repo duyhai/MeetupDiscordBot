@@ -15,7 +15,11 @@ import {
   identityNameKey,
   sanitizeDisplayText,
 } from '../helpers/identity/names.js';
-import { limitedRead, ReadLimit } from './dashboardPool.js';
+import {
+  DASHBOARD_CONNECTION_TIMEOUT_MS,
+  limitedRead,
+  ReadLimit,
+} from './dashboardPool.js';
 import {
   ChangeSource,
   ChangeThumbMap,
@@ -219,6 +223,8 @@ export class PostgresIdentityRepository {
       max: 2,
       // Heroku Postgres requires TLS but uses certs node rejects by default
       ssl: isLocal ? undefined : { rejectUnauthorized: false },
+      // A connection that opens but never answers gives its place back.
+      connectionTimeoutMillis: DASHBOARD_CONNECTION_TIMEOUT_MS,
       allowExitOnIdle: true, // lets test processes exit cleanly instead of waiting on idle clients
     });
     // Heroku recycles idle connections; pg.Pool is an EventEmitter, so without

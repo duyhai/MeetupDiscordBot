@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { PAGE_PREVIEWS_URL, html } from '../../src/web/html.js';
+import { hostLayout, hostLoginPage } from '../../src/web/host/hostLayout.js';
 import { PageUser, STYLE, layout, loginPage } from '../../src/web/pages.js';
 
 const MOD: PageUser = {
@@ -198,9 +199,9 @@ describe('the staff side list on a computer', () => {
     const wide =
       /@media screen and \(min-width:800px\)\{([\s\S]*?)\}\}/.exec(css)?.[1] ??
       '';
-    expect(wide).toContain('body.has-bar>nav.side{display:block');
+    expect(wide).toContain('body.has-side>nav.side{display:block');
     expect(wide).toContain(
-      'body.has-bar>nav.site:not(.sections){display:none}',
+      'body.has-side>nav.site:not(.sections){display:none}',
     );
   });
 
@@ -219,10 +220,10 @@ describe('the staff side list on a computer', () => {
   it('beside it a table is measured by its own room: voided records are cards until they fit', () => {
     const css = STYLE.value;
     expect(css).toContain(
-      'body.has-bar>main{container:staff-main/inline-size}',
+      'body.has-side>main{container:staff-main/inline-size}',
     );
     expect(css).toContain(
-      '@container staff-main (max-width:43em){nav.side~main table.voided,nav.side~main table.voided tbody{display:block}',
+      '@container staff-main (max-width:46em){nav.side~main table.voided,nav.side~main table.voided tbody{display:block}',
     );
   });
 
@@ -246,9 +247,30 @@ describe('the staff side list on a computer', () => {
     );
   });
 
-  it('Potluck, whose letters are the widest, drops the letter spacing of its headings where room is short', () => {
+  it("where room is short columns come closer, and Potluck's wide headings lose their spacing", () => {
     expect(STYLE.value).toContain(
-      '@container staff-main (max-width:37.98em){:root[data-palette="potluck"] nav.side~main table.stack th{letter-spacing:0}',
+      '@container staff-main (max-width:40.98em){nav.side~main table.stack :is(th,td){padding-left:2px;padding-right:2px}',
+    );
+    expect(STYLE.value).toContain(
+      ':root[data-palette="potluck"] nav.side~main table.stack th{letter-spacing:0}}',
+    );
+  });
+
+  it("a month's no-shows are cards until the widest style's columns fit", () => {
+    expect(STYLE.value).toContain(
+      '@container staff-main (max-width:46em){nav.side~main table.cases,nav.side~main table.cases tbody{display:block}',
+    );
+  });
+
+  it("who did it ('profile') keeps its word whole", () => {
+    expect(STYLE.value).toContain(
+      'nav.side~main td[data-label="By"]{overflow-wrap:break-word}',
+    );
+  });
+
+  it("the group's tiles go under each other when their words do not fit", () => {
+    expect(STYLE.value).toContain(
+      '.home-group dl.stats{grid-template-columns:repeat(auto-fit,minmax(min(100%,4.5rem),1fr))}',
     );
   });
 
@@ -256,5 +278,77 @@ describe('the staff side list on a computer', () => {
     expect(/\n\.ui-dialog\{([^}]*)\}/.exec(STYLE.value)?.[1]).toMatch(
       /(?:^|;)font-size:var\(--t-base\)(?:;|$)/,
     );
+  });
+});
+
+describe('a page without the side menu is not laid out for one', () => {
+  const classes = (doc: string) =>
+    /<body(?: class="([^"]*)")?>/.exec(doc)?.[1]?.split(' ') ?? [];
+  const body = html`<p>x</p>`;
+  const host = (role: 'host' | 'member', staffRoles: PageUser['staffRoles']) =>
+    hostLayout({
+      title: 'T',
+      nonce: 'n',
+      showPath: true,
+      current: 'home',
+      user: { username: 'Sample Host', csrfToken: 't', role, staffRoles },
+      body,
+    });
+
+  it.each([
+    ['a host page', host('host', [])],
+    ['a member page', host('member', [])],
+    ["a leader's host page", host('host', ['leadership'])],
+    ['a signed-out host page', hostLayout({ title: 'T', nonce: 'n', body })],
+    ['the host sign-in page', hostLoginPage('n')],
+    ['the staff sign-in page', loginPage('n')],
+  ])('%s has neither the menu nor its class', (_which, doc) => {
+    expect(doc).not.toContain('class="side"');
+    expect(classes(doc)).not.toContain('has-side');
+  });
+
+  it('every signed-in staff page has both', () => {
+    for (const user of [MOD, LEAD]) {
+      expect(sideOf(page(user))).not.toBe('');
+      expect(classes(page(user))).toEqual(['has-bar', 'has-side']);
+    }
+  });
+
+  it('and every rule for a wide screen is for a page with the menu only', () => {
+    const css = STYLE.value.replace(/\/\*[\s\S]*?\*\//g, '');
+    const selectors: string[] = [];
+    for (const open of css.matchAll(
+      /@media screen and \(min-width:(?:800|1200)px\)\{/g,
+    )) {
+      let depth = 1;
+      let at = open.index + open[0].length;
+      let from = at;
+      for (; depth > 0; at += 1) {
+        if (css[at] === '{') {
+          const before = css.slice(from, at).trim();
+          if (!before.startsWith('@')) {
+            selectors.push(before);
+          }
+          depth += 1;
+          from = at + 1;
+        } else if (css[at] === '}') {
+          depth -= 1;
+          from = at + 1;
+        }
+      }
+    }
+    expect(selectors.length).toBeGreaterThan(50);
+    // A list's parts after the first may start with the same scope only.
+    const parts = selectors.flatMap((s) => s.split(/,(?![^(]*\))/));
+    expect(
+      parts
+        .map((s) => s.trim())
+        .filter(
+          (s) =>
+            !/^(?::root\[data-palette="\w+"\] )?(?:body\.has-side\b|nav\.side\b)/.test(
+              s,
+            ),
+        ),
+    ).toEqual([]);
   });
 });

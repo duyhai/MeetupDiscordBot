@@ -159,7 +159,7 @@ describe('the phone bar adds nothing to a computer, and the side list nothing to
     ['a moderator on Suspensions', MOD, 'suspensions', 'mod'],
     ['leadership on Home', LEAD, 'home', 'lead'],
   ] as const)(
-    'for %s, the markup is as it was before both, but for the two, one body class and one script that acts on a phone only',
+    'for %s, the markup is as it was before both, but for the two, their body classes and one script that acts on a phone only',
     (_who, user, current, key) => {
       const doc = page(user, current);
       const bar = barOf(doc);
@@ -168,14 +168,14 @@ describe('the phone bar adds nothing to a computer, and the side list nothing to
       expect(bar).not.toBe('');
       expect(side).not.toBe('');
       expect(doc).toContain(row);
-      expect(doc).toContain('<body class="has-bar">');
+      expect(doc).toContain('<body class="has-bar has-side">');
       expect(
         blank(
           doc
             .replace(`${bar}\n`, '')
             .replace(side, '')
             .replace(row, '')
-            .replace('<body class="has-bar">', '<body>'),
+            .replace('<body class="has-bar has-side">', '<body>'),
         ),
       ).toBe(before[key]);
     },

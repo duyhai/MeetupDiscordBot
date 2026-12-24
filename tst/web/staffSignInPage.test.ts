@@ -224,7 +224,7 @@ describe('the header of the staff pages without an account', () => {
         centered,
         body: html`<p>x</p>`,
       });
-      expect(page).toContain('<body class="has-bar">');
+      expect(page).toContain('<body class="has-bar has-side">');
       expect(page.match(/<nav class="site sections"/g)).toHaveLength(1);
       expect(page).not.toMatch(/<footer|signin-page/);
     },

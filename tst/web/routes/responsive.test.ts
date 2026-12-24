@@ -241,9 +241,9 @@ describe('tables on narrow screens', () => {
           expect(t.attrs).not.toContain('stack');
           continue;
         }
-        // Suspensions and Identity changes tables add their own classes.
+        // Suspensions, Identity changes and a month's no-shows add their own classes.
         expect(t.attrs).toMatch(
-          /^ class="stack( records( voided)?| changes)?"$/,
+          /^ class="stack( records( voided)?| changes| cases)?"$/,
         );
         expect(t.markup).toMatch(/<td/);
         expect(labelProblems(t.markup)).toEqual([]);
