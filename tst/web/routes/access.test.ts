@@ -31,6 +31,7 @@ const SAMPLE_PARAMS: Record<string, string> = {
   period: '2026-09',
   memberId: '123456',
   id: '1',
+  identityId: '1',
   side: 'old',
   rowId: '1',
   action: 'approve',
@@ -126,6 +127,8 @@ const EXPECTED_UNSAFE_ALLOWED: Record<string, number> = {
   // An empty import is refused in place, in its reopened pop-up.
   'POST /bans/import': 422,
   'POST /bans/:id/lift': 303,
+  'POST /bans/:id/identities': 303,
+  'POST /bans/:id/identities/:identityId/remove': 303,
   // A fake Leadership check says no: refused, back to the records.
   'POST /suspensions/:id/date': 303,
   'POST /suspensions/:id/comments': 303,
@@ -218,6 +221,8 @@ describe('access matrix', () => {
     expect(labels).toContain('GET /bans/:id/photo');
     expect(labels).not.toContain('GET /link-progress');
     expect(labels).toContain('GET /bans');
+    expect(labels).toContain('POST /bans/:id/identities');
+    expect(labels).toContain('POST /bans/:id/identities/:identityId/remove');
     expect(labels).toContain('POST /suspensions/:id/date');
     expect(labels).toContain('POST /suspensions/:id/comments');
     expect(labels).toContain('GET /features');

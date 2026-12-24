@@ -68,6 +68,16 @@ describe('parseMeetupMemberId', () => {
     ).toBe('186893524');
   });
 
+  it('accepts a link copied from a group, and one with more after the number', () => {
+    for (const link of [
+      'https://www.meetup.com/some-group/members/186893524/',
+      'https://www.meetup.com/members/186893524/group/38240635/',
+      'https://www.meetup.com/members/186893524/profile/',
+    ]) {
+      expect(parseMeetupMemberId(link)).toBe('186893524');
+    }
+  });
+
   it('rejects input without a member ID', () => {
     expect(parseMeetupMemberId('hello')).toBeUndefined();
     expect(parseMeetupMemberId('https://www.meetup.com/1-5-gen-asians/')).toBe(

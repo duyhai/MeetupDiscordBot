@@ -27,7 +27,7 @@ export interface BanServiceDeps {
   repository(): Promise<
     Pick<
       PostgresBanRepository,
-      'record' | 'importMany' | 'lift' | 'setUploadedPhoto'
+      'record' | 'bansHolding' | 'importMany' | 'lift' | 'setUploadedPhoto'
     >
   >;
   /** Posts to the moderation log (logModeration: embed only, no pings). */
@@ -47,6 +47,8 @@ export const BAN_NAME_LOOKUP_MS = 5_000;
 
 export type BanResultCode =
   | 'recorded'
+  /** Recorded, and the account is also on another ban as an added one. */
+  | 'recorded-also-elsewhere'
   | 'imported'
   | 'lifted'
   | 'photo-saved'
@@ -64,11 +66,23 @@ export type BanResultCode =
   | 'photo-too-large'
   /** Pixels: wider or taller than BAN_PHOTO_MAX_SIDE (512 px). */
   | 'photo-too-big'
+  | 'identity-added'
+  | 'identity-removed'
+  | 'identity-bad-meetup-id'
+  /** A Meetup id was asked for and the number is as long as a Discord id. */
+  | 'identity-looks-like-discord'
+  | 'identity-bad-discord-id'
+  | 'identity-bad-name'
+  | 'identity-name-too-long'
+  | 'identity-duplicate'
+  | 'identity-too-many'
+  /** Already removed (or never this ban's). */
+  | 'identity-gone'
   | 'not-leadership'
   | 'leadership-unavailable'
   | 'error';
 
-interface Gate {
+export interface Gate {
   /** The signed-in Discord user id. */
   actor: string;
   /**
@@ -92,13 +106,13 @@ const PHOTO_FIELD = /^[A-Za-z0-9_-]{1,204800}$/;
 
 const codePoints = (text: string): number => [...text].length;
 
-const isBanId = (id: unknown): id is number =>
+export const isBanId = (id: unknown): id is number =>
   typeof id === 'number' &&
   Number.isSafeInteger(id) &&
   id >= 1 &&
   id <= MAX_SERIAL;
 
-function errorClass(error: unknown): string {
+export function errorClass(error: unknown): string {
   return error instanceof Error ? error.name : 'Error';
 }
 
@@ -117,8 +131,8 @@ function formText(value: unknown): string | undefined {
  * The live Leadership check, as performWorkspaceAction: skipped when the
  * caller already asked Discord. A refusal posts nothing (D13).
  */
-async function gate(
-  deps: BanServiceDeps,
+export async function gate(
+  deps: Pick<BanServiceDeps, 'isLeadership'>,
   input: Gate,
 ): Promise<'not-leadership' | 'leadership-unavailable' | undefined> {
   if (input.leadershipConfirmed === true) {
@@ -134,7 +148,7 @@ async function gate(
   }
 }
 
-const validActor = (input: Gate): boolean =>
+export const validActor = (input: Gate): boolean =>
   typeof input.actor === 'string' && DISCORD_ID.test(input.actor);
 
 /** Validates an Add-ban form: the insert, or the code to answer. */
@@ -236,12 +250,30 @@ export async function recordBan(
           memberName: await meetupName(deps, checked.insert.memberId),
         }
       : checked.insert;
-  const outcome = await (await deps.repository()).record(insert);
+  const repo = await deps.repository();
+  const outcome = await repo.record(insert);
   if (outcome.ok === false) {
     return { code: 'already-banned' };
   }
   postWithoutWaiting(deps, banEntry('recorded', outcome.ban, input.actor));
-  return { code: 'recorded' };
+  return {
+    code: (await alsoElsewhere(repo, outcome.ban))
+      ? 'recorded-also-elsewhere'
+      : 'recorded',
+  };
+}
+
+/** Whether another ban lists this ban's account; a failed look is a no, as the ban is recorded. */
+async function alsoElsewhere(
+  repo: Pick<PostgresBanRepository, 'bansHolding'>,
+  ban: BanRow,
+): Promise<boolean> {
+  try {
+    return (await repo.bansHolding('meetup', ban.memberId, ban.id)).length > 0;
+  } catch (error: unknown) {
+    logger.warn(`Ban account look-up failed: ${errorClass(error)}`);
+    return false;
+  }
 }
 
 /**
@@ -421,7 +453,7 @@ const ENTRY_VERBS = {
   'photo-replaced': 'replaced a ban photo.',
 } as const;
 
-function actorMention(actor: string): string {
+export function actorMention(actor: string): string {
   return DISCORD_ID.test(actor) ? `<@${actor}>` : 'A staff member';
 }
 
