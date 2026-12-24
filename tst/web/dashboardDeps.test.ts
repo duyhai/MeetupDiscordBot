@@ -454,6 +454,7 @@ describe('the New hosts wiring', () => {
     const enabled = vi.fn().mockResolvedValue(true);
     vi.mocked(productionFeatures).mockReturnValue({
       enabled,
+      decide: vi.fn(),
       forget: vi.fn(),
       decide: vi.fn(),
     });
@@ -475,6 +476,7 @@ describe('the New hosts wiring', () => {
     const enabled = vi.fn().mockResolvedValue(true);
     vi.mocked(productionFeatures).mockReturnValue({
       enabled,
+      decide: vi.fn(),
       forget: vi.fn(),
       decide: vi.fn(),
     });

@@ -368,6 +368,7 @@ describe('hostPagesFromEnv (the pages production registers)', () => {
         'GET /fee/tell',
         'POST /fee/handles/delete',
         'GET /leaderboard',
+        'GET /leaderboard/hosts',
         'GET /recheck',
       ]),
     );
