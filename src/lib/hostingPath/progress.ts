@@ -129,6 +129,23 @@ export function canRequestOwnEvent({
   );
 }
 
+/**
+ * The step someone has to do next: what their own page marks and what
+ * leadership counts. A host, or all of steps 1 to 3 done: the feedback step
+ * or their own event. A host asked about someone who still owes step 1 or 2
+ * does not skip it: the form would refuse them, so that step is the one.
+ */
+export function stepToDo(person: {
+  attended: number;
+  quizPassed: boolean;
+  isHost: boolean;
+  feedback: FeedbackStep;
+}): PathStep {
+  const feedback =
+    person.isHost || canRequestOwnEvent(person) ? person.feedback : 'none';
+  return pathProgress({ ...person, feedback }).current;
+}
+
 export type AttendanceStore = Pick<SnapshotReader, 'isReady' | 'memberEvents'>;
 
 /**

@@ -17,6 +17,7 @@ import { eventLink, meetupProfileUrl } from '../links.js';
 import {
   COHOST_PATHS,
   CohostPageDeps,
+  NOTE_READERS,
   TOO_LONG,
   isHostOf,
   storeUnavailable,
@@ -287,7 +288,7 @@ ${given.note ?? given.keptNote ?? ''}</textarea>
         ${given.note === undefined ? '' : TOO_LONG}
       </label>
       <p class="muted" id="answer-note-hint">
-        The volunteer will see your name with this note.
+        The volunteer will see your name with this note. ${NOTE_READERS}
       </p>
       ${
         canAccept

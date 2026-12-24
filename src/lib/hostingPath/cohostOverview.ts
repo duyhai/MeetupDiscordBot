@@ -6,18 +6,15 @@
 import type { HostEvent } from '../hosts/hostEvents.js';
 import type { CohostRequest } from '../repositories/postgresCohostRepository.js';
 import { isStuck } from './changeHosts.js';
-import { hasLapsed } from './cohostRules.js';
-import {
-  FeedbackStep,
-  PATH_STEPS,
-  PathStep,
-  pathProgress,
-} from './progress.js';
+import { REQUEST_CUTOFF_MS, hasLapsed } from './cohostRules.js';
+import { FeedbackStep, PATH_STEPS, PathStep, stepToDo } from './progress.js';
 
 /** An event as the bot last stored it, never read from Meetup for this. */
 export interface OverviewEvent extends HostEvent {
   /** Cancelled or deleted on Meetup. */
   gone: boolean;
+  /** When it was cancelled, deleted or renamed to say so; undefined: not, or not known. */
+  offAt?: Date;
 }
 
 /** One request, without anything anybody wrote. */
@@ -25,8 +22,10 @@ export interface OverviewRow extends Pick<
   CohostRequest,
   'id' | 'status' | 'leaving' | 'createdAt' | 'updatedAt'
 > {
-  /** undefined: the bot has not stored this event (yet). */
+  /** undefined: the bot has not stored this event. */
   event: OverviewEvent | undefined;
+  /** Not stored, and it should be by now (isMissing). */
+  missing: boolean;
 }
 
 export const REQUEST_LISTS = ['open', 'accepted', 'closed'] as const;
@@ -34,14 +33,30 @@ export type RequestList = (typeof REQUEST_LISTS)[number];
 
 const startOf = (event: OverviewEvent) => new Date(event.dateTime).getTime();
 
-/** Still to happen. An event the bot has not stored counts: it may be new. */
-export const isComing = (event: OverviewEvent | undefined, now: Date) =>
-  event === undefined || (!event.gone && startOf(event) > now.getTime());
+/**
+ * An event that is not stored may be new, but only until the bot reads
+ * Meetup again. A read that began after the request was made, or moved to a
+ * recreated event, would have stored it.
+ */
+export const isMissing = (
+  event: OverviewEvent | undefined,
+  updatedAt: Date,
+  eventsReadAt: Date | undefined,
+): boolean =>
+  event === undefined && eventsReadAt !== undefined && eventsReadAt > updatedAt;
 
-/** Closed on its own (hasLapsed), but never because its event is not stored. */
+/** Still to happen. An event that is not stored, but may be new, counts. */
+export function isComing({ event, missing }: OverviewRow, now: Date): boolean {
+  if (event === undefined) {
+    return !missing;
+  }
+  return !event.gone && startOf(event) > now.getTime();
+}
+
+/** Closed on its own (hasLapsed), but never because its event may be new. */
 export const lapsedHere = (row: OverviewRow, now: Date): boolean =>
-  row.event !== undefined &&
-  hasLapsed(row, row.event.gone ? undefined : row.event, now);
+  (row.event !== undefined || row.missing) &&
+  hasLapsed(row, row.event?.gone ? undefined : row.event, now);
 
 /**
  * open: someone still has to do something. closed: ended, or nothing can be
@@ -56,7 +71,7 @@ export function listOf(row: OverviewRow, now: Date): RequestList {
     case 'needs_hand':
     case 'accepting':
     case 'removing':
-      return isComing(row.event, now) ? 'open' : 'closed';
+      return isComing(row, now) ? 'open' : 'closed';
     default:
       return 'closed';
   }
@@ -96,15 +111,39 @@ export const URGENCY_RULE =
 
 /** Coming events soonest first, then the past and cancelled ones, latest first. */
 const byEvent = (now: Date) => (a: OverviewRow, b: OverviewRow) => {
-  const coming = isComing(a.event, now);
-  if (coming !== isComing(b.event, now)) {
+  const coming = isComing(a, now);
+  if (coming !== isComing(b, now)) {
     return coming ? -1 : 1;
   }
   return (coming ? byStart(a, b) : byStart(b, a)) || byId(a, b);
 };
 
-const byLastChange = (a: OverviewRow, b: OverviewRow) =>
-  b.updatedAt.getTime() - a.updatedAt.getTime() || byId(b, a);
+/**
+ * When a closed request closed. Nothing is written when one runs out of
+ * time: that is 24 hours before its event (for a change that did not
+ * finish, the start), or when the event was called off, if that came first.
+ * Every other one closed with its last change, and so does one whose event
+ * went at a time nobody knows.
+ */
+export function closedAt(row: OverviewRow, now: Date): Date {
+  const { status, event, createdAt, updatedAt } = row;
+  const waited = status === 'pending' || status === 'lapsed';
+  const unfinished =
+    status === 'needs_hand' || status === 'accepting' || status === 'removing';
+  if (event === undefined || !(waited || unfinished)) {
+    return updatedAt;
+  }
+  const ended = Math.min(
+    startOf(event) - (waited ? REQUEST_CUTOFF_MS : 0),
+    event.offAt?.getTime() ?? Infinity,
+  );
+  return ended <= (status === 'lapsed' ? updatedAt : now).getTime()
+    ? new Date(Math.max(ended, createdAt.getTime()))
+    : updatedAt;
+}
+
+const byClosed = (now: Date) => (a: OverviewRow, b: OverviewRow) =>
+  closedAt(b, now).getTime() - closedAt(a, now).getTime() || byId(b, a);
 
 /** Every request in its one list, in the order the page shows. */
 export function listsOf(
@@ -119,7 +158,7 @@ export function listsOf(
   rows.forEach((row) => lists[listOf(row, now)].push(row));
   lists.open.sort(byUrgency(now));
   lists.accepted.sort(byEvent(now));
-  lists.closed.sort(byLastChange);
+  lists.closed.sort(byClosed(now));
   return lists;
 }
 
@@ -133,13 +172,13 @@ export interface StepGroup {
   people: number;
 }
 
-/** How many people are at each step, each placed by pathProgress like on their own page. */
+/** How many people are at each step, each placed as on their own page. */
 export function peopleAtSteps(groups: StepGroup[]): Record<PathStep, number> {
   const steps = Object.fromEntries(
     PATH_STEPS.map((step) => [step, 0]),
   ) as Record<PathStep, number>;
   groups.forEach(({ people, ...person }) => {
-    steps[pathProgress(person).current] += people;
+    steps[stepToDo(person)] += people;
   });
   return steps;
 }

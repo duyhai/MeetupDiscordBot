@@ -80,7 +80,7 @@ import {
   LIST_ICON,
   TILES_ICON,
 } from '../ui/icons.js';
-import { plural } from './cohostKit.js';
+import { askedAgo, plural } from './cohostKit.js';
 import { HOST_BASE, HostSession } from './hostSession.js';
 import type { CohostHome } from './cohostPages.js';
 
@@ -358,7 +358,7 @@ export function homeBody(
         <span class="muted"
           >${title} ·
           ${dateLabel(need.event.dateTime)}${
-            asked ? ` · ${agoLabel(need.askedAt, now)}` : ''
+            asked ? ` · ${askedAgo(need.askedAt, now)}` : ''
           }</span
         >
       </div>
@@ -570,18 +570,6 @@ export function wrappedSeason(today: string): number | undefined {
     return day.year();
   }
   return day.month() === 0 ? day.year() - 1 : undefined;
-}
-
-/** "asked today", "asked yesterday", "asked 3 days ago". */
-function agoLabel(then: Date, now: Date): string {
-  const days = Math.max(
-    0,
-    Math.floor((now.getTime() - then.getTime()) / 86_400_000),
-  );
-  if (days === 0) {
-    return 'asked today';
-  }
-  return days === 1 ? 'asked yesterday' : `asked ${days} days ago`;
 }
 
 /** Nothing to show: '' or markup that is only white space. */

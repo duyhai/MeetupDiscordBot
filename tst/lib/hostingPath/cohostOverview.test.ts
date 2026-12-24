@@ -4,6 +4,8 @@ import {
   OverviewEvent,
   OverviewRow,
   StepGroup,
+  closedAt,
+  isMissing,
   listOf,
   listsOf,
   peopleAtSteps,
@@ -38,6 +40,7 @@ const row = (over: Partial<OverviewRow> = {}): OverviewRow => {
     createdAt: at(-2 * DAY),
     updatedAt: at(-2 * DAY),
     event: event(10 * DAY),
+    missing: false,
     ...over,
   };
 };
@@ -57,6 +60,17 @@ describe('listOf', () => {
     expect(
       listOf(row({ event: event(9 * DAY, { counted: false }) }), NOW),
     ).toBe('closed');
+  });
+
+  it('an event the bot looked for and did not find is not waited for', () => {
+    const missing = { event: undefined, missing: true };
+    expect(listOf(row(missing), NOW)).toBe('closed');
+    for (const status of ['needs_hand', 'accepting', 'removing'] as const) {
+      expect(listOf(row({ ...missing, status }), NOW)).toBe('closed');
+    }
+    expect(listOf(row({ ...missing, status: 'accepted' }), NOW)).toBe(
+      'accepted',
+    );
   });
 
   it('an event the bot has not read is never taken for a closed one', () => {
@@ -89,6 +103,17 @@ describe('listOf', () => {
     ] as const) {
       expect(listOf(row({ status }), NOW)).toBe('closed');
     }
+  });
+});
+
+describe('isMissing', () => {
+  it('only after a read of Meetup that began after the request last moved', () => {
+    const asked = at(-HOUR);
+    expect(isMissing(undefined, asked, undefined)).toBe(false);
+    expect(isMissing(undefined, asked, at(-HOUR - 1))).toBe(false);
+    expect(isMissing(undefined, asked, asked)).toBe(false);
+    expect(isMissing(undefined, asked, at(-HOUR + 1))).toBe(true);
+    expect(isMissing(event(DAY), asked, NOW)).toBe(false);
   });
 });
 
@@ -142,10 +167,71 @@ describe('listsOf: accepted and closed', () => {
     ).toEqual(idsOf([soon, later, cancelled, past, longPast]));
   });
 
-  it('closed: the last changed first', () => {
-    const a = row({ status: 'withdrawn', updatedAt: at(-3 * DAY) });
-    const b = row({ status: 'declined', updatedAt: at(-DAY) });
-    expect(idsOf(listsOf([a, b], NOW).closed)).toEqual(idsOf([b, a]));
+  it('accepted: an event the bot cannot find is not among the coming ones', () => {
+    const status = 'accepted' as const;
+    const missing = row({ status, event: undefined, missing: true });
+    const unread = row({ status, event: undefined });
+    const later = row({ status, event: event(5 * DAY) });
+    expect(idsOf(listsOf([missing, unread, later], NOW).accepted)).toEqual(
+      idsOf([later, unread, missing]),
+    );
+  });
+
+  it('closed: the last one to close first, one that ran out of time among them', () => {
+    const old = at(-20 * DAY);
+    const asked = { createdAt: old, updatedAt: old };
+    const withdrawn = row({ status: 'withdrawn', updatedAt: at(-3 * DAY) });
+    const declined = row({ status: 'declined', updatedAt: at(-DAY) });
+    // Out of time 1 hour ago: 24 hours before an event in 23 hours.
+    const lapsed = row({ ...asked, event: event(23 * HOUR) });
+    const cancelled = row({
+      ...asked,
+      event: event(9 * DAY, { gone: true, offAt: at(-2 * DAY) }),
+    });
+    expect(
+      idsOf(listsOf([withdrawn, cancelled, lapsed, declined], NOW).closed),
+    ).toEqual(idsOf([lapsed, declined, cancelled, withdrawn]));
+  });
+
+  it('closedAt: 24 hours before the event, or its cancellation if that came first', () => {
+    const old = { createdAt: at(-20 * DAY), updatedAt: at(-20 * DAY) };
+    const closed = (over: Partial<OverviewRow>) =>
+      closedAt(row({ ...old, ...over }), NOW);
+    expect(closed({ event: event(-DAY) })).toEqual(at(-2 * DAY));
+    expect(
+      closed({ event: event(-DAY, { gone: true, offAt: at(-HOUR) }) }),
+    ).toEqual(at(-2 * DAY));
+    expect(
+      closed({ event: event(-DAY, { gone: true, offAt: at(-5 * DAY) }) }),
+    ).toEqual(at(-5 * DAY));
+    // Renamed to say it is cancelled.
+    expect(
+      closed({ event: event(9 * DAY, { counted: false, offAt: at(-HOUR) }) }),
+    ).toEqual(at(-HOUR));
+    // Written down as closed later on: still when it ran out of time.
+    expect(
+      closed({ status: 'lapsed', updatedAt: at(-HOUR), event: event(-DAY) }),
+    ).toEqual(at(-2 * DAY));
+    // A change that did not finish could be finished until the start.
+    expect(closed({ status: 'needs_hand', event: event(-DAY) })).toEqual(
+      at(-DAY),
+    );
+  });
+
+  it('closedAt: when nobody knows when the event went, the last change', () => {
+    const updatedAt = at(-6 * DAY);
+    expect(
+      closedAt(row({ updatedAt, event: undefined, missing: true }), NOW),
+    ).toEqual(updatedAt);
+    expect(
+      closedAt(row({ updatedAt, event: event(9 * DAY, { gone: true }) }), NOW),
+    ).toEqual(updatedAt);
+    expect(
+      closedAt(
+        row({ status: 'withdrawn', updatedAt, event: event(-DAY) }),
+        NOW,
+      ),
+    ).toEqual(updatedAt);
   });
 
   it('every request is in exactly one list', () => {
@@ -184,6 +270,15 @@ describe('peopleAtSteps', () => {
         group({ feedback: 'passed', isHost: true, people: 1 }),
       ]),
     ).toEqual({ attend: 6, quiz: 4, cohost: 3, feedback: 2, request: 8 });
+  });
+
+  it('nobody is counted at a step their own page refuses them', () => {
+    expect(
+      peopleAtSteps([
+        group({ attended: 1, quizPassed: false, feedback: 'passed' }),
+        group({ quizPassed: false, feedback: 'waiting', people: 2 }),
+      ]),
+    ).toEqual({ attend: 1, quiz: 2, cohost: 0, feedback: 0, request: 0 });
   });
 
   it('nobody anywhere is five zeros', () => {

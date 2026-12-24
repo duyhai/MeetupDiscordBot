@@ -2,19 +2,21 @@
  * What leadership's Co-hosting page reads, all of it from our own database:
  * nothing here writes, and nothing asks Meetup or Discord. Events come from
  * the event audit, which reads Meetup about once an hour, else from the
- * daily snapshot. What people wrote is read only for the requests asked for.
+ * daily snapshot. What people wrote is read in details() alone, for the
+ * requests the page shows; the lists and the counts never read it.
  */
 import pg from 'pg';
 
 import { EventStatus } from '../client/meetup/types.js';
 import { isCancelledStatus } from '../eventAudit/types.js';
 import { countsAsHosted } from '../helpers/countedEvents.js';
-import type {
+import {
   OverviewEvent,
   OverviewRow,
   StepGroup,
+  isMissing,
 } from '../hostingPath/cohostOverview.js';
-import { isOpen } from '../hostingPath/cohostRules.js';
+import { SpotRequest, isOpen } from '../hostingPath/cohostRules.js';
 import { NEW_HOST_UNTIL_HOSTED } from '../hostingPath/newHost.js';
 import { EVENTS_NEEDED, FeedbackStep } from '../hostingPath/progress.js';
 import { classifyEventType } from '../hosts/eventTypes.js';
@@ -85,6 +87,7 @@ interface EventColumns {
   start_at: Date | null;
   event_status: string | null;
   event_deleted: boolean | null;
+  off_at?: Date | null;
   hosts?: unknown;
 }
 
@@ -92,6 +95,11 @@ function toEvent(r: EventColumns): OverviewEvent | undefined {
   if (r.title === null || r.start_at === null || r.event_status === null) {
     return undefined;
   }
+  const counted = countsAsHosted({
+    title: r.title,
+    status: r.event_status as EventStatus,
+  });
+  const gone = r.event_deleted === true || isCancelledStatus(r.event_status);
   return {
     id: r.event_id,
     title: r.title,
@@ -99,11 +107,9 @@ function toEvent(r: EventColumns): OverviewEvent | undefined {
     eventUrl: '',
     type: classifyEventType(r.title),
     hosts: parseHosts(r.hosts),
-    counted: countsAsHosted({
-      title: r.title,
-      status: r.event_status as EventStatus,
-    }),
-    gone: r.event_deleted === true || isCancelledStatus(r.event_status),
+    counted,
+    gone,
+    offAt: gone || !counted ? (r.off_at ?? undefined) : undefined,
   };
 }
 
@@ -180,7 +186,7 @@ export class PostgresCohostOverviewRepository {
     private readonly pool: pg.Pool,
     private readonly cohosts: Pick<
       PostgresCohostRepository,
-      'openings' | 'forEvents'
+      'openings'
     > = new PostgresCohostRepository(pool),
   ) {}
 
@@ -229,7 +235,8 @@ export class PostgresCohostOverviewRepository {
               COALESCE(s.start_at, m.date_time) AS start_at,
               COALESCE(s.status, m.status) AS event_status,
               CASE WHEN st.meetup_event_id IS NULL THEN m.deleted_at
-                   ELSE st.deleted_at END IS NOT NULL AS event_deleted
+                   ELSE st.deleted_at END IS NOT NULL AS event_deleted,
+              COALESCE(off.at, st.deleted_at, m.deleted_at) AS off_at
          FROM (SELECT now() AS now,
                       (SELECT max(started_at) FROM event_audit_runs
                         WHERE outcome = 'saved') AS events_read_at) c
@@ -238,23 +245,33 @@ export class PostgresCohostOverviewRepository {
          LEFT JOIN event_audit_state st ON st.meetup_event_id = r.meetup_event_id
          LEFT JOIN event_snapshots s ON s.id = st.latest_snapshot_id
          LEFT JOIN meetup_events m ON m.event_id = r.meetup_event_id
+         LEFT JOIN LATERAL (
+           SELECT max(ch.detected_at) AS at FROM event_changes ch
+            WHERE ch.meetup_event_id = r.meetup_event_id
+              AND (ch.kind = 'cancelled' OR (ch.kind = 'title_changed'
+                   AND ch.new_value->>'title' ~* 'cancell?ed'))) off ON true
         ORDER BY r.id DESC`,
       [limit + 1],
     );
+    const eventsReadAt = rows[0].events_read_at ?? undefined;
     // With no request at all there is one row, with only the clock.
     const found = rows
       .filter((r) => r.id !== null)
-      .map((r) => ({
-        id: String(r.id),
-        status: r.status,
-        leaving: r.leaving,
-        createdAt: r.created_at,
-        updatedAt: r.updated_at,
-        event: toEvent(r),
-      }));
+      .map((r) => {
+        const event = toEvent(r);
+        return {
+          id: String(r.id),
+          status: r.status,
+          leaving: r.leaving,
+          createdAt: r.created_at,
+          updatedAt: r.updated_at,
+          event,
+          missing: isMissing(event, r.updated_at, eventsReadAt),
+        };
+      });
     return {
       now: rows[0].now,
-      eventsReadAt: rows[0].events_read_at ?? undefined,
+      eventsReadAt,
       rows: found.slice(0, limit),
       more: found.length > limit,
     };
@@ -355,10 +372,16 @@ export class PostgresCohostOverviewRepository {
     const ids = events.map((e) => e.id);
     const [openings, requests] = await Promise.all([
       this.cohosts.openings(ids),
-      this.cohosts.forEvents(ids),
+      this.pool.query<SpotRequest>(
+        `SELECT meetup_event_id AS "eventId", meetup_member_id AS "meetupMemberId",
+                status
+           FROM cohost_requests WHERE meetup_event_id = ANY($1::text[])`,
+        [ids],
+      ),
     ]);
-    return events.filter((e) => isOpen(e, openings.get(e.id), requests, now))
-      .length;
+    return events.filter((e) =>
+      isOpen(e, openings.get(e.id), requests.rows, now),
+    ).length;
   }
 
   /** Rejects before the snapshot's first full pull: everyone would read as new. */

@@ -19,6 +19,7 @@ import { eventLink } from '../links.js';
 import {
   COHOST_PATHS,
   CohostPageDeps,
+  NOTE_READERS,
   TOO_LONG,
   field,
   plainText,
@@ -208,10 +209,6 @@ const blockFor = (event: HostEvent, viewer: ListViewer) =>
 const hasForm = (event: HostEvent, viewer: ListViewer) =>
   standingRequest(event, viewer) === undefined &&
   blockFor(event, viewer) === undefined;
-
-/** Said at every note box. Whoever writes a note has to know this first. */
-const NOTE_READERS =
-  "The event's hosts and the 1.5 Leadership Team can read this.";
 
 /**
  * Volunteer; or their request, or why not. An id is always a literal, so

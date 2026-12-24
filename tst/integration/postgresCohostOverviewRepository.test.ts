@@ -10,6 +10,7 @@ import {
 } from 'vitest';
 
 import {
+  closedAt,
   listsOf,
   peopleAtSteps,
 } from '../../src/lib/hostingPath/cohostOverview.js';
@@ -138,23 +139,30 @@ const RAJ = { id: '5252', name: 'Sample Raj' };
       daysAgo: number,
       hosts: string[],
       came: string[],
-      over: { title?: string; status?: string } = {},
+      over: {
+        title?: string;
+        status?: string;
+        deleted?: boolean;
+        rsvp?: string;
+      } = {},
     ) {
       await pool.query(
-        `INSERT INTO meetup_events (event_id, title, date_time, status, host_ids, listed_at)
-         VALUES ($1, $2, now() - make_interval(days => $3), $4, $5, now())`,
+        `INSERT INTO meetup_events (event_id, title, date_time, status, host_ids, listed_at, deleted_at)
+         VALUES ($1, $2, now() - make_interval(days => $3), $4, $5, now(),
+                 CASE WHEN $6 THEN now() END)`,
         [
           id,
           over.title ?? 'Sample walk',
           daysAgo,
           over.status ?? 'PAST',
           hosts,
+          over.deleted ?? false,
         ],
       );
       await pool.query(
         `INSERT INTO meetup_event_rsvps (event_id, member_id, status, fetched_at)
-         SELECT $1, m, 'YES', now() FROM unnest($2::text[]) m`,
-        [id, came],
+         SELECT $1, m, $3, now() FROM unnest($2::text[]) m`,
+        [id, came, over.rsvp ?? 'YES'],
       );
     }
     const snapshotDone = () =>
@@ -181,7 +189,7 @@ const RAJ = { id: '5252', name: 'Sample Raj' };
       const deleted = await asked('2', '702');
       const cancelled = await asked('3', '703');
       const over = await asked('4', '704');
-      const unread = await asked('99', '705');
+      const unread = await asked('99', '705', { daysAgo: 0 });
       const { rows, now } = await repo.requests();
       const by = new Map(rows.map((r) => [r.id, r]));
       expect(by.get(coming)?.event).toMatchObject({
@@ -200,13 +208,81 @@ const RAJ = { id: '5252', name: 'Sample Raj' };
       expect(lists.closed).toHaveLength(3);
     });
 
+    it('a read that failed is no read, and finds nothing missing', async () => {
+      await pool.query(
+        `INSERT INTO event_audit_runs (started_at, finished_at, requested_by, outcome)
+         VALUES (now() - interval '9 days', now() - interval '9 days', 'job', 'saved'),
+                (now(), now(), 'job', 'failed')`,
+      );
+      await asked('99', '701');
+      const { eventsReadAt, now, rows } = await repo.requests();
+      const days = (now.getTime() - Number(eventsReadAt)) / 86_400_000;
+      expect(Math.round(days)).toBe(9);
+      expect(rows[0]).toMatchObject({ event: undefined, missing: false });
+    });
+
+    it('an event not found by a later read is missing: its request stops waiting', async () => {
+      await asked('qxkfrtyjcjb', '701', { daysAgo: 60 });
+      await audited('1', 5);
+      const { rows, now } = await repo.requests();
+      expect(rows[0]).toMatchObject({ event: undefined, missing: true });
+      expect(listsOf(rows, now).open).toEqual([]);
+    });
+
+    it('knows when an event was cancelled, renamed to say so, or deleted', async () => {
+      await audited('1', 9, { status: 'CANCELLED' });
+      await audited('2', 9, { title: 'CANCELLED: Sample dinner' });
+      await audited('3', 9, { deleted: true });
+      await audited('4', 9);
+      await pool.query(
+        `INSERT INTO event_changes
+           (run_id, meetup_event_id, detected_at, kind, new_value, title, start_at, hosts)
+         SELECT (SELECT max(id) FROM event_audit_runs), c.event, now() - c.ago, c.kind,
+                c.new_value::jsonb, 'Sample dinner', now(), '[]'
+           FROM (VALUES ('1', interval '2 days', 'cancelled', '{"status":"CANCELLED"}'),
+                        ('1', interval '1 day', 'title_changed', '{"title":"Sample"}'),
+                        ('2', interval '3 days', 'title_changed', '{"title":"CANCELLED: Sample dinner"}'),
+                        ('4', interval '1 day', 'title_changed', '{"title":"Sample dinner"}')
+                ) c (event, ago, kind, new_value)`,
+      );
+      for (const id of ['1', '2', '3', '4']) {
+        // eslint-disable-next-line no-await-in-loop -- a fixture
+        await asked(id, `70${id}`, { daysAgo: 20 });
+      }
+      const { rows, now } = await repo.requests();
+      const closedDaysAgo = rows
+        .filter((r) => r.event?.id !== '4')
+        .map((r) => [
+          r.event?.id,
+          Math.round((now.getTime() - closedAt(r, now).getTime()) / 86_400_000),
+        ]);
+      expect(closedDaysAgo).toEqual([
+        ['3', 0],
+        ['2', 3],
+        ['1', 2],
+      ]);
+      expect(rows.find((r) => r.event?.id === '4')?.event?.offAt).toBe(
+        undefined,
+      );
+    });
+
+    it('a deletion only the daily snapshot knows of counts', async () => {
+      await past('4', -9, ['5252'], [], { status: 'ACTIVE', deleted: true });
+      await asked('4', '701');
+      const { rows, now } = await repo.requests();
+      expect(rows[0].event?.gone).toBe(true);
+      expect(listsOf(rows, now).closed).toHaveLength(1);
+    });
+
     it('a limit keeps the newest and says there are more', async () => {
+      await asked('1', '700');
       await asked('1', '701');
       const newer = await asked('1', '702');
       const read = await repo.requests(1);
       expect(read.rows.map((r) => r.id)).toEqual([newer]);
       expect(read.more).toBe(true);
-      expect((await repo.requests(2)).more).toBe(false);
+      expect((await repo.requests(2)).more).toBe(true);
+      expect((await repo.requests(3)).more).toBe(false);
     });
 
     it('reads the threads of the requests asked for, and of no other, in one query', async () => {
@@ -290,13 +366,33 @@ const RAJ = { id: '5252', name: 'Sample Raj' };
       await audited('3', 1);
       await audited('4', 5, { deleted: true });
       await audited('5', 5);
+      await audited('6', 5, { status: 'CANCELLED' });
       await pool.query(
         `INSERT INTO cohost_openings (meetup_event_id, spots, updated_by)
-         SELECT unnest(ARRAY['1','2','3','4']), 1, '5252'`,
+         SELECT unnest(ARRAY['1','2','3','4','6']), 1, '5252'`,
       );
       await asked('2', '701', { status: 'accepted' });
       const { now } = await repo.requests();
       expect(await repo.lookingForCohost(now)).toBe(1);
+    });
+
+    it('counting those events reads nothing that anybody wrote', async () => {
+      await audited('1', 5);
+      const id = await asked('1', '701', { note: 'Sample private note' });
+      await pool.query(
+        `UPDATE cohost_requests SET decision_note = 'Sample private answer' WHERE id = $1`,
+        [id],
+      );
+      const { now } = await repo.requests();
+      const queries = vi.spyOn(pool, 'query');
+      await repo.lookingForCohost(now);
+      const read = await Promise.all(
+        queries.mock.results.map((r) => r.value as Promise<pg.QueryResult>),
+      );
+      queries.mockRestore();
+      const rows = JSON.stringify(read.flatMap((r) => r.rows as unknown[]));
+      expect(rows).toContain('"701"');
+      expect(rows).not.toContain('Sample private');
     });
 
     describe('steps', () => {
@@ -344,6 +440,50 @@ const RAJ = { id: '5252', name: 'Sample Raj' };
           request: 1,
         });
       });
+    });
+
+    it('counts only who really came, lately, and is still on the path', async () => {
+      await snapshotDone();
+      const three = async (
+        first: number,
+        daysAgo: number,
+        came: string[],
+        over: Parameters<typeof past>[4] = {},
+        hosts: string[] = ['90', '91'],
+      ) => {
+        for (let i = 0; i < 3; i += 1) {
+          // eslint-disable-next-line no-await-in-loop -- a fixture
+          await past(String(first + i), daysAgo + i, hosts, came, over);
+        }
+      };
+      const at = async () => peopleAtSteps((await repo.steps()).groups);
+      const nobody = { attend: 0, quiz: 0, cohost: 0, feedback: 0, request: 0 };
+      // On the waitlist, at deleted events, or more than 12 months ago.
+      await three(1, 10, ['21'], { rsvp: 'WAITLIST' });
+      await three(11, 10, ['22'], { deleted: true });
+      await three(21, 400, ['23']);
+      // Hosted 3 events, never alone: past the path.
+      await three(31, 20, ['24'], {}, ['24', '91']);
+      expect(await at()).toEqual(nobody);
+      // 11 months ago; an Open House hosted alone; no longer promoted.
+      await three(41, 330, ['31']);
+      await three(51, 10, ['32', '33']);
+      await past('61', 10, ['32'], [], { title: 'Sample tea [Open House]' });
+      await pool.query(
+        `INSERT INTO promoted_hosts (meetup_member_id, active, reason, changed_by)
+         VALUES ('33', false, 'Sample', '10000000000000001')`,
+      );
+      expect(await at()).toEqual({ ...nobody, quiz: 3 });
+      // An ask that closed with no answer is not waited for.
+      await pool.query(
+        `INSERT INTO hosting_quiz_passes (meetup_member_id, quiz_version) VALUES ('31', 1)`,
+      );
+      await pool.query(
+        `INSERT INTO cohost_feedback
+           (meetup_event_id, event_title, event_at, about_member_id, asked_member_id, closes_at)
+         VALUES ('41', 'Sample walk', now(), '31', '90', now() - interval '5 days')`,
+      );
+      expect(await at()).toEqual({ ...nobody, quiz: 2, request: 1 });
     });
 
     it('asks the same number of queries for a few requests and for hundreds', async () => {

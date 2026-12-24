@@ -25,6 +25,15 @@ const headings = (page: string) =>
   );
 const cards = (page: string) => page.match(/<div class="card">/g)?.length;
 
+const ANSWER_HINT =
+  'The volunteer will see your name with this note. ' +
+  "The event's hosts and the 1.5 Leadership Team can read this.";
+/** The words the answer box points at. */
+const answerHint = (page: string) =>
+  [...page.matchAll(/id="answer-note-hint">([\s\S]*?)<\/p>/g)].map((m) =>
+    squash(m[1]).trim(),
+  );
+
 describe('the request page is one card', () => {
   it('for a host: the comments, then the answer', async () => {
     const { get } = await cohostApp({
@@ -81,7 +90,23 @@ describe('the request page is one card', () => {
     expect(text).not.toContain('href="#answer"');
   });
 
-  it('says who sees the name, and ties that to the note box', async () => {
+  it('a refused answer keeps the box, its words and who can read them', async () => {
+    const { post } = await cohostApp({
+      who: HOST_ME,
+      events: [mine()],
+      requests: [cohostRequest()],
+    });
+    const { status, text } = await post('/cohost/decline', {
+      id: '7',
+      version: '1',
+      note: 'Sample words. '.repeat(80),
+    });
+    expect(status).toBe(422);
+    expect(text).toContain('aria-describedby="answer-note-hint"');
+    expect(answerHint(text)).toEqual([ANSWER_HINT]);
+  });
+
+  it('says who sees the name and who can read it, tied to the note box', async () => {
     const { get } = await cohostApp({
       who: HOST_ME,
       events: [mine()],
@@ -90,9 +115,7 @@ describe('the request page is one card', () => {
     const { text } = await get(PAGE);
     const box = /<textarea[^>]*name="note"[^>]*>/.exec(text)?.[0];
     expect(box).toContain('aria-describedby="answer-note-hint"');
-    expect(text).toMatch(
-      /id="answer-note-hint">\s*The volunteer will see your name with this note\.\s*<\/p>/,
-    );
+    expect(answerHint(text)).toEqual([ANSWER_HINT]);
   });
 
   it('keeps space under each button', async () => {

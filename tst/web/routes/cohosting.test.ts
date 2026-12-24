@@ -8,7 +8,11 @@ import type {
 import type { StaffRole } from '../../../src/lib/hosts/eligibility.js';
 import type { CohostDetails } from '../../../src/lib/repositories/postgresCohostOverviewRepository.js';
 import { registerAllProtectedRoutes } from '../../../src/web/routes/dashboardPages.js';
-import { COHOSTING_PAGE_SIZE } from '../../../src/web/routes/cohosting.js';
+import {
+  COHOSTING_PAGE_SIZE,
+  EVENTS_STALE_MS,
+} from '../../../src/web/routes/cohosting.js';
+import { STYLE } from '../../../src/web/pages.js';
 import {
   HOST_ME,
   ME,
@@ -89,6 +93,7 @@ const seed = (
   createdAt: at(-2),
   updatedAt: at(-2),
   event: event('Sample dinner', 10),
+  missing: false,
   note: 'Sample note.',
   decisionNote: null,
   comments: [],
@@ -342,6 +347,7 @@ describe('the list', () => {
     const accepted = await get(`${PAGE}?show=accepted`);
     expect(namesIn(accepted.text)).toEqual(['Sample Leo', 'Sample Gia']);
     expect(textOf(accepted.text)).toContain('The event was cancelled.');
+    expect(textOf(accepted.text)).toMatch(/Oct 7 \(cancelled\)/);
     const closed = await get(`${PAGE}?show=closed`);
     expect(namesIn(closed.text).sort()).toEqual([
       'Sample Hal',
@@ -350,7 +356,9 @@ describe('the list', () => {
     ]);
     const text = textOf(closed.text);
     expect(text).toContain('Withdrawn');
-    expect(text).toContain('did not finish before the event was over');
+    expect(text).toContain(
+      'did not finish before the event started or was cancelled.',
+    );
     expect(text).toContain('Nobody answered in time');
     expect(text).not.toContain('Needs a hand');
   });
@@ -369,6 +377,97 @@ describe('the list', () => {
     expect(second.text).not.toContain('page=3');
     expect(textOf((await get(`${PAGE}?page=9`)).text)).toContain(
       'Nothing on this page of the list.',
+    );
+  });
+
+  it('the pages of another list stay in that list', async () => {
+    const seeds = Array.from({ length: COHOSTING_PAGE_SIZE + 1 }, (_, i) =>
+      seed(String(100 + i), `Sample ${i}`, { status: 'withdrawn' }),
+    );
+    const { get } = await setup({ seeds });
+    const linkTo = (page: string, n: string) =>
+      [...mainOf(page).matchAll(/href="([^"]*)"/g)]
+        .map((m) => new URL(m[1].replace(/&amp;/g, '&'), 'http://localhost'))
+        .filter(
+          (u) => u.pathname === PAGE && u.searchParams.get('show') === 'closed',
+        )
+        .some((u) => (u.searchParams.get('page') ?? '1') === n);
+    expect(linkTo((await get(`${PAGE}?show=closed`)).text, '2')).toBe(true);
+    const second = (await get(`${PAGE}?show=closed&page=2`)).text;
+    expect(namesIn(second)).toHaveLength(1);
+    expect(linkTo(second, '1')).toBe(true);
+  });
+
+  it('an event that has started is not called over', async () => {
+    const { get } = await setup({
+      seeds: [
+        seed('6', 'Sample Gia', {
+          status: 'accepted',
+          event: event('Sample tea', -0.02),
+        }),
+      ],
+    });
+    const text = textOf((await get(`${PAGE}?show=accepted`)).text);
+    expect(text).toContain('The event has started.');
+    expect(text).not.toContain('over');
+  });
+
+  it("an event the bot can't find is said to be that, and is not waiting", async () => {
+    const lost = { event: undefined, missing: true, hosts: [] };
+    const { get } = await setup({
+      seeds: [
+        seed('6', 'Sample Gia', lost),
+        seed('7', 'Sample Hal', { ...lost, status: 'needs_hand' }),
+        seed('8', 'Sample Ivy', { ...lost, status: 'accepted' }),
+      ],
+    });
+    expect(textOf((await get()).text)).toContain(
+      'No request is open right now',
+    );
+    const closed = textOf((await get(`${PAGE}?show=closed`)).text);
+    expect(closed.match(/The bot can't find this event/g)).toHaveLength(2);
+    expect(closed).not.toContain('Waiting for');
+    expect(closed).not.toContain('or was cancelled');
+    const accepted = textOf((await get(`${PAGE}?show=accepted`)).text);
+    expect(accepted).toContain("The bot can't find this event");
+    expect(accepted).not.toContain('has started');
+  });
+
+  it('a change that got stuck, and someone who is leaving, are not "being added"', async () => {
+    const { get } = await setup({
+      seeds: [
+        seed('6', 'Sample Gia', { status: 'accepting', updatedAt: at(-0.01) }),
+        seed('7', 'Sample Hal', { status: 'needs_hand', leaving: 'removed' }),
+      ],
+    });
+    const text = textOf((await get()).text);
+    expect(text.match(/Did not finish/g)).toHaveLength(2);
+    expect(text).toContain('A host can try it again.');
+    expect(text).toContain('The volunteer is leaving as a co-host');
+    expect(text).not.toContain('Being added');
+    expect(text).not.toContain('A host said yes');
+  });
+
+  it('days are Pacific days, for the event and for when they asked', async () => {
+    const { get } = await setup({
+      seeds: [
+        seed('6', 'Sample Gia', {
+          // Sunday, 11:45 pm; the page is read on Monday at 9:15 am.
+          createdAt: new Date('2026-10-05T06:45:00Z'),
+          event: event('Sample tea', 5, {
+            dateTime: '2026-10-11T06:00:00.000Z',
+          }),
+        }),
+      ],
+    });
+    expect(textOf((await get()).text)).toMatch(
+      /Sat, Oct 10 ?, asked yesterday/,
+    );
+  });
+
+  it('the name is a link that is tall enough to tap', () => {
+    expect(STYLE.value).toMatch(
+      /\.rq h2 a\{[^}]*display:inline-flex[^}]*min-height:var\(--tap\)/,
     );
   });
 
@@ -454,6 +553,17 @@ describe('the messages', () => {
     const squashed = (part: string) => part.replace(/\s+/g, ' ').trim();
     expect(bodiesIn(thread?.[0] ?? '')).toHaveLength(7);
     expect(squashed(fold)).toContain(squashed(thread?.[0] ?? 'missing'));
+  });
+
+  it('the answer note counts as a message', async () => {
+    const { get } = await setup({
+      seeds: [
+        seed('7', 'Sample Ann', { status: 'declined', decisionNote: 'Sorry' }),
+      ],
+    });
+    const [fold] = foldsIn((await get(`${PAGE}?show=closed`)).text);
+    expect(textOf(`<main>${fold}`)).toContain('Messages (2)');
+    expect(bodiesIn(fold)).toHaveLength(2);
   });
 
   it('past events: whoever answered is not named, as on the request page', async () => {
@@ -589,6 +699,12 @@ describe('quiet, and when something cannot be read', () => {
     expect(textOf((await old.get()).text)).toContain(
       'last read from Meetup on Oct 4, 2026 9:15 AM',
     );
+    expect(EVENTS_STALE_MS).toBe(3 * 60 * 60 * 1000);
+    const minute = 1 / 24 / 60;
+    const almost = await setup({ eventsReadAt: at(-(3 * 60 - 1) * minute) });
+    expect(textOf((await almost.get()).text)).not.toContain('last read');
+    const justOver = await setup({ eventsReadAt: at(-(3 * 60 + 1) * minute) });
+    expect(textOf((await justOver.get()).text)).toContain('last read');
     const never = await setup({ eventsReadAt: null });
     expect(textOf((await never.get()).text)).toContain(
       'have not been read from Meetup yet',

@@ -37,7 +37,7 @@ import {
 } from '../../lib/repositories/postgresCohostOverviewRepository.js';
 import { tz } from '../../util/timezone.js';
 import { dashboardLocals } from '../dashboardRouter.js';
-import { plural, requestLink } from '../host/cohostKit.js';
+import { askedAgo, plural, requestLink } from '../host/cohostKit.js';
 import { statusOf } from '../host/cohostRequest.js';
 import { conversation } from '../host/cohostThread.js';
 import { SafeHtml, html, localUrl, memberText, pageLink } from '../html.js';
@@ -56,7 +56,6 @@ import { leadershipOf } from './workspaceActions.js';
 export const COHOSTING_PAGE_SIZE = 25;
 /** The audit reads Meetup hourly: older than this, the page says so. */
 export const EVENTS_STALE_MS = 3 * 60 * 60 * 1000;
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface CohostingDeps {
   /** Absent in tests without it. Rejects when Postgres cannot answer. */
@@ -79,7 +78,7 @@ const LIST_LABELS: Record<RequestList, string> = {
 const LIST_ORDER: Record<RequestList, string> = {
   open: URGENCY_RULE,
   accepted: 'The next event comes first, past events last.',
-  closed: 'The last one to change comes first.',
+  closed: 'The last one to close comes first.',
 };
 const NOTHING: Record<RequestList, string> = {
   open: 'No request is open right now.',
@@ -114,17 +113,6 @@ function dayOf(value: string, now: Date): string {
   );
 }
 
-function askedAgo(then: Date, now: Date): string {
-  const days = Math.max(
-    0,
-    Math.floor((now.getTime() - then.getTime()) / DAY_MS),
-  );
-  if (days < 2) {
-    return days === 0 ? 'asked today' : 'asked yesterday';
-  }
-  return `asked ${days} days ago`;
-}
-
 /** "Sample Raj", "Sample Raj or Sample Lin", "A, B or C". */
 function whoAnswers({ hosts, request }: CohostDetails): SafeHtml {
   const names = hosts
@@ -147,7 +135,7 @@ function standing(
   details: CohostDetails,
   now: Date,
 ): { badge: SafeHtml; text: SafeHtml } {
-  const coming = isComing(row.event, now);
+  const coming = isComing(row, now);
   const unfinished =
     row.status === 'needs_hand' ||
     row.status === 'accepting' ||
@@ -155,8 +143,10 @@ function standing(
   if (unfinished && !coming) {
     return {
       badge: html`<span class="badge neutral">Closed</span>`,
-      text: html`The change on Meetup did not finish before the event was over
-      or cancelled.`,
+      text: row.missing
+        ? html`The change on Meetup did not finish.`
+        : html`The change on Meetup did not finish before the event started or
+          was cancelled.`,
     };
   }
   const { badge, text } = statusOf(
@@ -174,12 +164,15 @@ function standing(
       host has to check it.`,
     };
   }
+  if (row.status === 'accepted' && row.missing) {
+    return { badge, text: html`A host said yes.` };
+  }
   if (row.status === 'accepted' && !coming) {
     return {
       badge,
       text: row.event?.gone
         ? html`The event was cancelled.`
-        : html`The event is over.`,
+        : html`The event has started.`,
     };
   }
   return { badge, text: html`${text}` };
@@ -201,7 +194,7 @@ function messagesFold(
     return '';
   }
   // That page knows the hosts of a coming event only.
-  const event = isComing(row.event, now) ? { hosts } : undefined;
+  const event = isComing(row, now) ? { hosts } : undefined;
   return collapsible({
     summary: html`Messages (${count})<span class="sr-only">
         with ${memberText(request.memberName)}</span
@@ -242,7 +235,12 @@ function requestRow(
       ${
         event === undefined
           ? html`<span class="muted"
-              >An event the bot has not read yet, ${asked}</span
+              >${
+                row.missing
+                  ? html`The bot can't find this event`
+                  : html`An event the bot has not read yet`
+              },
+              ${asked}</span
             >`
           : html`${memberText(event.title)} ·
               <span class="muted"

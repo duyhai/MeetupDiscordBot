@@ -6,6 +6,7 @@ import {
   attendedCount,
   feedbackStep,
   pathProgress,
+  stepToDo,
 } from '../../../src/lib/hostingPath/progress.js';
 
 const event = (id: string, title = 'Board games') => ({
@@ -13,6 +14,33 @@ const event = (id: string, title = 'Board games') => ({
   title,
   dateTime: '2026-08-01T19:00:00-07:00',
   eventUrl: `https://www.meetup.com/g/events/${id}/`,
+});
+
+describe('stepToDo', () => {
+  it.each([
+    // A host asked about someone who still owes step 1 or 2 does not skip it.
+    ['asked about, but too few events', 1, true, false, 'passed', 'attend'],
+    ['asked about, but no quiz', 3, false, false, 'waiting', 'quiz'],
+    [
+      'steps 1 to 3 done, a host is asked',
+      3,
+      true,
+      false,
+      'waiting',
+      'feedback',
+    ],
+    ['steps 1 to 3 done, the host answered', 3, true, false, 'done', 'request'],
+    ['a host, whatever else is missing', 0, false, true, 'none', 'request'],
+    ['a host who is asked about', 0, false, true, 'waiting', 'feedback'],
+    ['ready to co-host', 3, true, false, 'none', 'cohost'],
+  ] as const)(
+    '%s',
+    (_name, attended, quizPassed, isHost, feedback, expected) => {
+      expect(stepToDo({ attended, quizPassed, isHost, feedback })).toBe(
+        expected,
+      );
+    },
+  );
 });
 
 describe('pathProgress', () => {
