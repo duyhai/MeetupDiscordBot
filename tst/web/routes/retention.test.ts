@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { STYLE } from '../../../src/web/pages.js';
 import type { RetentionData } from '../../../src/lib/retention/retention.js';
 import {
   DashboardPageDeps,
@@ -164,6 +165,60 @@ describe('retention page', () => {
           'No earlier months to compare.',
       ],
     ]);
+  });
+
+  const foldFrom = async (first: string) => {
+    const view = retentionView();
+    const { get } = await setup(
+      retentionView({ cohorts: view.cohorts.filter((c) => c.month >= first) }),
+    );
+    const { text } = await get(PAGE);
+    const fold =
+      /How these are counted[\s\S]*?<\/details>/.exec(text)?.[0] ?? '';
+    return { text, said: words(fold).replace(/ :/g, ':') };
+  };
+
+  it('fewer earlier months than 12: the tile counts them and the fold says only', async () => {
+    // Data from October 2024: nine months before the first two tiles' twelve.
+    const { text, said } = await foldFrom('2024-10');
+    expect(tiles(text).map((t) => t[2])).toEqual([
+      '480 of 1,200 first-timers. The 9 months before: 40%.',
+      '720 of 1,200 first-timers. The 9 months before: 60%.',
+      '360 of 1,200 first-timers. Earlier months than the other two: October 2024 to September 2025. ' +
+        'No earlier months to compare.',
+    ]);
+    expect(said).toContain(
+      'Third event within 90 days: 480 of 1,200 members whose first event was July 2025 to June 2026. ' +
+        'Before that, October 2024 to June 2025 (9 months only): 40% (360 of 900).',
+    );
+  });
+
+  it('fewer than 12 months counted: the fold says only, for every tile', async () => {
+    const { said } = await foldFrom('2025-09');
+    expect(said).toContain(
+      'Second event within 90 days: 600 of 1,000 members whose first event was September 2025 to June 2026 (10 months only). ' +
+        'No earlier months to compare.',
+    );
+    expect(said).toContain(
+      'Still coming a year on: 30 of 100 members whose first event was September 2025 (1 month only).',
+    );
+  });
+
+  it('says what the period buttons choose, and opens its folds on paper', async () => {
+    const { get } = await setup();
+    const { text } = await get(PAGE);
+    expect(text).toMatch(
+      /First event in this period:<\/p>\s*<nav|First event in this period:<\/p>\s*<div/,
+    );
+    expect(text).toContain('<div class="card paper-open">');
+    const sheet = /@media print\{(\.paper-open[^{]*)\{([^}]*)\}\}/.exec(
+      STYLE.value,
+    );
+    expect(sheet?.[1].split(/,\s*/)).toEqual([
+      '.paper-open>details.ui-collapsible::details-content',
+      '.paper-open>.ret-part>details.ui-collapsible::details-content',
+    ]);
+    expect(sheet?.[2]).toBe('display:block;content-visibility:visible');
   });
 
   it("the fold under the tiles names every tile's months and the numbers before", async () => {

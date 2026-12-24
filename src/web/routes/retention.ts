@@ -315,7 +315,7 @@ function body(
   );
   const hosts = hostRows(view);
 
-  return html`<div class="card">
+  return html`<div class="card paper-open">
     <h1>Retention</h1>
     ${
       view.updatedAt

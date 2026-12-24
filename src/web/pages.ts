@@ -1354,7 +1354,7 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
 .lb-js table.leaderboard:not(.award-board) td.c-detail::before{margin-right:.5em}
 .lb-js table.leaderboard:not(.award-board) td.c-host .l2{display:none}
 .lb-js table.leaderboard:not(.award-board) td.c-detail:empty,.lb-js table.leaderboard:not(.award-board) td.c-more{display:none}}}
-/* Staff clean-ups. Features: one short row each, Edit at the end (its form is in a pop-up, ui/formModal). */
+/* Staff clean-ups. Features: one short row each, Edit at the end (its form is in a pop-up, formModal in ui/modal). */
 .ft-list{margin:var(--s4) 0;padding:0;list-style:none;overflow-wrap:anywhere;border-top:1px solid var(--line)}
 .ft-list>li{display:grid;grid-template-columns:minmax(0,1fr) 17rem auto;gap:var(--s1) var(--s4);align-items:center;
 padding:10px 0;border-bottom:1px solid var(--line)}
@@ -1381,6 +1381,9 @@ table.stack.changes td::before{content:none}
 table.stack.changes td:nth-child(-n+2){grid-column:1 / -1}
 table.stack.changes td:nth-child(n+3){color:var(--muted);font-size:var(--t-sm)}
 .idc-sub{display:inline;margin-left:var(--s1)}}
+/* On paper nothing can be opened: these pages' folds show what is in them. */
+@media print{.paper-open>details.ui-collapsible::details-content,
+.paper-open>.ret-part>details.ui-collapsible::details-content{display:block;content-visibility:visible}}
 /* Retention: the explanations are folded under each part. */
 .ret-part{margin-bottom:var(--s5)}
 .ret-part>figure{margin-bottom:var(--s2)}
