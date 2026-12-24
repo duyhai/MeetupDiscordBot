@@ -517,8 +517,14 @@ export class PostgresEventRequestRepository {
    * Every Meetup member this Discord account sent a request as, whatever
    * became of it: tells a person who later used a second Discord account.
    */
-  async meetupIdsOf(discordUserId: string): Promise<string[]> {
-    const { rows } = await this.pool.query<{ id: string }>(
+  async meetupIdsOf(
+    discordUserId: string,
+    limit?: ReadLimit,
+  ): Promise<string[]> {
+    const { rows } = await limitedRead<{ id: string }>(
+      this.pool,
+      'own requests read',
+      limit,
       `SELECT DISTINCT meetup_member_id AS id FROM event_requests
         WHERE discord_user_id = $1`,
       [discordUserId],

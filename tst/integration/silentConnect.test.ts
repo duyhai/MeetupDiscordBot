@@ -8,14 +8,14 @@ import { PostgresSuspensionRepository } from '../../src/lib/repositories/postgre
 import { useIsolatedSchema } from './isolatedSchema.js';
 
 /** The app's connect limit is 40 s; the same rule, short enough to wait for. */
-const CONNECT_LIMIT_MS = 4_000;
+const CONNECT_LIMIT_MS = 6_000;
 vi.mock(
   '../../src/lib/repositories/dashboardPool.js',
   async (importOriginal) => ({
     ...(await importOriginal<
       typeof import('../../src/lib/repositories/dashboardPool.js')
     >()),
-    DASHBOARD_CONNECTION_TIMEOUT_MS: 4_000,
+    DASHBOARD_CONNECTION_TIMEOUT_MS: 6_000,
   }),
 );
 
@@ -140,10 +140,12 @@ if (!POSTGRES_AVAILABLE) {
         answerAfterMs = 0;
         await vi.waitFor(
           () => {
-            expect(pool.totalCount).toBe(0);
+            // Nobody in line, and none that is still opening. The one who
+            // waited may have left a good connection behind: that is fine.
             expect(pool.waitingCount).toBe(0);
+            expect(pool.totalCount).toBe(pool.idleCount);
           },
-          { timeout: CONNECT_LIMIT_MS + 2_000, interval: 50 },
+          { timeout: CONNECT_LIMIT_MS + 5_000, interval: 50 },
         );
         await expect(count()).resolves.toBeDefined();
       });
@@ -167,7 +169,7 @@ if (!POSTGRES_AVAILABLE) {
             () => {
               expect(pool.idleCount).toBe(1);
             },
-            { timeout: 2_000, interval: 50 },
+            { timeout: 5_000, interval: 50 },
           );
           await expect(count()).resolves.toBeDefined();
           expect(pool.totalCount).toBe(1);

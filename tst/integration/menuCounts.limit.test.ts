@@ -12,6 +12,7 @@ import { PostgresIdentityRepository } from '../../src/lib/repositories/postgresI
 import { PostgresNoShowWorkspaceRepository } from '../../src/lib/repositories/postgresNoShowWorkspaceRepository.js';
 import { PostgresPromotedHostRepository } from '../../src/lib/repositories/postgresPromotedHostRepository.js';
 import { PostgresSuspensionRepository } from '../../src/lib/repositories/postgresSuspensionRepository.js';
+import { viewerMeetupIds } from '../../src/web/routes/viewerMeetupIds.js';
 import { useIsolatedSchema } from './isolatedSchema.js';
 
 const POSTGRES_AVAILABLE = Boolean(process.env.DATABASE_URL);
@@ -101,6 +102,15 @@ if (!POSTGRES_AVAILABLE) {
           limit,
         ),
     ],
+    // Who the viewer is, for everything about co-host feedback.
+    [
+      'event_requests',
+      async () =>
+        (await PostgresEventRequestRepository.instance()).meetupIdsOf(
+          '900000000000000001',
+          limit,
+        ),
+    ],
     [
       'member_identity_changes',
       async () => (await identity()).listChangesPage({ limit: 10 }, limit),
@@ -172,6 +182,32 @@ if (!POSTGRES_AVAILABLE) {
         'unknown',
         'unknown',
       ]);
+    } finally {
+      await locker.query('ROLLBACK');
+    }
+  });
+
+  it('asking who three leaders are on a locked table does not keep other pages waiting', async () => {
+    const hosts = await PostgresPromotedHostRepository.instance();
+    await locker.query('BEGIN');
+    await locker.query('LOCK TABLE event_requests IN ACCESS EXCLUSIVE MODE');
+    try {
+      // What New hosts, Host requests and "Ask for feedback" all call.
+      const asked = [1, 2, 3].map((n) =>
+        viewerMeetupIds(
+          {
+            viewerMeetupId: async () => '1010',
+            eventRequests: async () =>
+              PostgresEventRequestRepository.instance(),
+          },
+          `90000000000000000${n}`,
+        ).catch((error: unknown) => (error as { code?: string }).code),
+      );
+      const started = Date.now();
+      await hosts.list();
+      expect(Date.now() - started).toBeLessThan(5_000);
+      // No ids at all, so no caller can take the viewer for someone else.
+      expect(await Promise.all(asked)).toEqual(['57014', '57014', '57014']);
     } finally {
       await locker.query('ROLLBACK');
     }

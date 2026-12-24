@@ -251,6 +251,17 @@ describe('tables on narrow screens', () => {
     },
   );
 
+  // The classes the layout beside the side menu hangs on: see pages.ts.
+  it.each([
+    ['/dashboard/no-show-history/2026-09', 'stack cases'],
+    ['/dashboard/suspensions?state=voided', 'stack records voided'],
+  ])('%s has a table with class="%s"', async (path, classes) => {
+    const { get } = await setup();
+    expect(tables((await get(path)).text).map((t) => t.attrs)).toEqual([
+      ` class="${classes}"`,
+    ]);
+  });
+
   it.each([
     ['/dashboard/trends', 4],
     // Three chart data tables and the two yearly tables.
