@@ -1388,6 +1388,27 @@ describe('what their co-hosts said', () => {
     expect(flat).not.toContain('name="asked" value="5151"');
   });
 
+  it('says feedback is deleted, once per event, for one over 12 months ago', async () => {
+    const { get } = await setup({
+      newHosts: records([{ ...noodle, dateTime: ago(367).toISOString() }]),
+      feedback: [],
+    });
+    const flat = (await get(QUEUE)).text.replace(/\s+/g, ' ');
+    expect(flat.match(/Feedback is deleted after 12 months/g)).toHaveLength(1);
+    expect(flat).not.toContain('Not asked');
+    expect(flat).not.toContain('name="asked"');
+  });
+
+  it('still says Not asked for an event under 12 months ago', async () => {
+    const { get } = await setup({
+      newHosts: records([{ ...noodle, dateTime: ago(360).toISOString() }]),
+      feedback: [],
+    });
+    const flat = (await get(QUEUE)).text.replace(/\s+/g, ' ');
+    expect(flat).toContain('Not asked');
+    expect(flat).not.toContain('Feedback is deleted');
+  });
+
   it('offers Ask for feedback only for an event the tick would still ask about', async () => {
     const week = { ...noodle, dateTime: ago(7).toISOString() };
     const { get } = await setup({

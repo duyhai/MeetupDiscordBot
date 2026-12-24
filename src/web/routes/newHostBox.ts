@@ -1,6 +1,7 @@
 import dayjs from 'dayjs';
 
 import type { EventRequest } from '../../lib/repositories/postgresEventRequestRepository.js';
+import { feedbackGoneBefore } from '../../lib/hostingPath/feedbackKept.js';
 import { ASK_WITHIN_DAYS } from '../../lib/hostingPath/feedbackTick.js';
 import type { HostRecord, NewHosts } from '../../lib/hostingPath/newHost.js';
 import {
@@ -10,6 +11,7 @@ import {
 import {
   ASK_AGAIN_MAX,
   ASK_AGAIN_UNTIL_DAYS,
+  FEEDBACK_KEPT_MONTHS,
   FeedbackAsk,
 } from '../../lib/repositories/postgresFeedbackRepository.js';
 import { tz } from '../../util/timezone.js';
@@ -199,6 +201,13 @@ export function newHostBox(
     </form>`;
   };
 
+  /** Too long ago to say who was asked: those rows are deleted. */
+  const isGone = (event: BoxEvent) =>
+    feedback !== undefined &&
+    new Date(event.dateTime) < feedbackGoneBefore(feedback.now);
+  const wasAsked = (event: BoxEvent, askedId: string) =>
+    asks.some((a) => a.eventId === event.eventId && a.askedId === askedId);
+
   const answerRow = (event: BoxEvent, askedId: string): SafeHtml | '' => {
     if (feedback === undefined || !readable) {
       return '';
@@ -208,7 +217,7 @@ export function newHostBox(
     );
     if (ask === undefined) {
       // Only while they are a new host: after that nobody new is asked.
-      if (record?.newHost !== true) {
+      if (record?.newHost !== true || isGone(event)) {
         return '';
       }
       // The same limit as the automatic ask (ASK_WITHIN_DAYS).
@@ -275,6 +284,16 @@ export function newHostBox(
             >
           </div>
           ${event.others.map((id) => answerRow(event, id))}
+          ${
+            readable &&
+            record?.newHost === true &&
+            isGone(event) &&
+            event.others.some((id) => !wasAsked(event, id))
+              ? html`<p class="muted">
+                  Feedback is deleted after ${FEEDBACK_KEPT_MONTHS} months.
+                </p>`
+              : ''
+          }
         </div>`,
     )}`;
   } else if (record?.newHost === true) {

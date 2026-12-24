@@ -105,6 +105,14 @@ const banWatch = vi.hoisted(() => ({
   inServer: vi.fn(),
   rsvpCursor: vi.fn(),
   saveRsvpCursor: vi.fn(),
+  noteRsvpReads: vi.fn(),
+  serverCursor: vi.fn(),
+  saveServerCursor: vi.fn(),
+  rsvpFailures: vi.fn(),
+  sightings: vi.fn(),
+  markLeft: vi.fn(),
+  stillInGroup: vi.fn(),
+  store: vi.fn(),
   unposted: vi.fn(),
   report: vi.fn(),
 }));
@@ -637,10 +645,23 @@ describe('runIdentityDigestOnce', () => {
     banWatch.upcomingRsvpsOf.mockResolvedValue({
       rsvps: [],
       read: ['1001'],
-      failed: false,
+      failed: [],
     });
     banWatch.linkedAccounts.mockResolvedValue([]);
-    banWatch.inServer.mockResolvedValue([]);
+    banWatch.inServer.mockResolvedValue({
+      found: [],
+      absent: [],
+      asked: [],
+      failed: 0,
+    });
+    banWatch.serverCursor.mockResolvedValue(undefined);
+    banWatch.saveServerCursor.mockResolvedValue(undefined);
+    banWatch.rsvpFailures.mockResolvedValue([]);
+    banWatch.sightings.mockResolvedValue([]);
+    banWatch.markLeft.mockResolvedValue(undefined);
+    banWatch.stillInGroup.mockResolvedValue([]);
+    banWatch.store.mockResolvedValue(undefined);
+    banWatch.noteRsvpReads.mockResolvedValue(new Map());
     banWatch.rsvpCursor.mockResolvedValue(undefined);
     banWatch.saveRsvpCursor.mockResolvedValue(undefined);
     banWatch.fetchPending.mockResolvedValue([]);
