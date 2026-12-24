@@ -226,15 +226,6 @@ export function wrappedPageDeps(): WrappedPageDeps {
 const attendedFromSnapshot = async (meetupId: string) =>
   attendedCount(await PostgresSnapshotRepository.instance(), meetupId);
 
-/** Their hosting record. Rejects when the snapshot cannot answer; never empty instead. */
-const hostedFromSnapshot = async (meetupId: string) => {
-  const store = await PostgresSnapshotRepository.instance();
-  if (!(await store.isReady())) {
-    throw new Error('the event snapshot is not ready');
-  }
-  return store.hostedWith([meetupId]);
-};
-
 /**
  * The flag and the reads of steps 1 to 3, for the path page and for the
  * gate that opens a first-timer's event request: one wiring, so the page
@@ -248,7 +239,6 @@ export function firstRequestDeps(): FirstRequestDeps {
     feedback: async (memberId) =>
       feedbackOf(
         await PostgresFeedbackRepository.instance(),
-        hostedFromSnapshot,
         memberId,
         new Date(),
       ),

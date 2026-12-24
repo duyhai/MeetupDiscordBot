@@ -420,8 +420,9 @@ records the rest of the file.
     match says that shared names are common and it is most likely a different
     person.
   - *Places are a fixed list.* `member_ban_hits.source` only accepts roster,
-    rsvp, pending, verify, link and server-join (a table check). Adding a
-    place later needs that check changed in the database, not just the code.
+    rsvp, pending, verify, link, server-join and picture (a table check).
+    The deploy step widens the check of an older table by itself when the
+    code's list has grown (`pictureHashSchema.ts`).
   - *New members.* `/dashboard/members/new`, for the 1.5 Leadership Team
     only and only while the flag is not Off: everyone the daily sweep saw in
     the Meetup group for the first time in the last 30 days. Anyone whose
@@ -447,5 +448,45 @@ records the rest of the file.
     the two steps has a 10 s limit and cannot stop the sweep or the digest.
   - *Logs.* The watch logs ban record ids and counts only: no member id, no name, and
     no Meetup request or error body.
+- **Reused picture check (flag `reused-picture`, ships Off).** Asks
+  leadership to compare when a group member's Meetup profile picture looks
+  like the photo on an active ban record, also when it was resized or
+  re-compressed. It compares whole pictures, not people or faces, and it only
+  reports: "looks like the same picture as the photo on ban record N. Please
+  compare them yourself." Its flag is separate from `ban-watch`; any stage
+  other than Off is fully on. While the flag was never set it reads,
+  downloads, decodes and writes nothing, and the image library (`sharp`) is
+  not loaded. Switched back to Off, the next daily run empties the hash
+  tables (they can be made again) and does nothing else; a run under way
+  notices within 25 pictures and does the same.
+  - *When.* Once a day, after the identity digest is posted and marked done,
+    on the roster that sweep fetched (`src/lib/bans/pictures/daily.ts`, called
+    from `digest.ts`). At most 500 new pictures and 4 minutes a run, one at a
+    time; a stored cursor carries on the next day until everyone is covered.
+    After that only new and changed pictures are downloaded.
+  - *What is downloaded.* Only `https` addresses under `/photos/` on Meetup's
+    photo host, at most 150 KB. Only JPEG, PNG and WebP are decoded, first
+    frame only, at most 4 million pixels, 2 seconds and (JPEG) 100 scans
+    each. A broken picture is skipped and counted.
+  - *How two pictures are compared.* First 128 light-to-dark steps, then a
+    12 by 12 brightness grid and an 8 by 8 colour grid; both must agree. A
+    picture with a rotation tag is compared both ways up. A cropped,
+    mirrored, edited or very small (50 px) copy is usually missed.
+  - *What is kept.* Those numbers (384 bytes, twice that with a rotation
+    tag), never the picture (`member_ban_picture_hashes`,
+    `member_picture_hashes`, `member_picture_state`, made by the ban schema
+    step). They amount to a very coarse, blurred outline of it. A ban's go
+    when the ban is lifted or its photo changes. A member's go when their
+    stored Meetup record is deleted, and on the next run after they leave the
+    group, change their picture, or no active ban has a photo to compare
+    with. When the way of making them changes, raise `PICTURE_HASH_VERSION`
+    and the next run makes them again.
+  - *What never matches.* Blank, one-colour and nearly plain pictures are not
+    compared.
+  - *Alerts.* The ban watch's own steps: one alert per person and ban record,
+    ever, at most 10 a run, no ping. A post that failed is tried again on the
+    next daily run. Every alert says it may just be a common picture. A ban
+    photo that looks like more than 5 members' is counted in the log and not
+    alerted at all.
 - **Deploys.** Deploys between 18:00 and 19:00 UTC restart the bot during the
   daily identity sweep.

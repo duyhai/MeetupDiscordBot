@@ -2,11 +2,20 @@
  * Made-up hosts, events and co-host requests for the host Home stories.
  * Nothing here is a real person or event.
  */
+import { GAMES, NOODLES } from './pictures.js';
+
 const NOW = new Date('2026-12-01T18:00:00Z');
 const at = (day: number) => new Date(Date.UTC(2026, 11, day, 18)).toISOString();
 const DAY_MS = 86_400_000;
 
-const event = (id: string, title: string, day: number, type = 'food') => ({
+const event = (
+  id: string,
+  title: string,
+  day: number,
+  type = 'food',
+  picture?: string,
+) => ({
+  ...(picture === undefined ? {} : { tilePhotoUrl: picture }),
   id,
   title,
   dateTime: at(day),
@@ -53,8 +62,8 @@ export const HOME_NOW = NOW;
 export const HOME_CASES: Record<string, HomeCase> = {
   busy: {
     events: [
-      event('101', 'Sample noodle night', 11),
-      event('102', 'Sample board games', 17, 'games'),
+      event('101', 'Sample noodle night', 11, 'food', NOODLES),
+      event('102', 'Sample board games', 17, 'games', GAMES),
       event('103', 'Sample winter hike', 20, 'outdoors'),
     ],
     openings: [
@@ -81,8 +90,8 @@ export const HOME_CASES: Record<string, HomeCase> = {
   },
   calm: {
     events: [
-      event('101', 'Sample noodle night', 11),
-      event('102', 'Sample board games', 17, 'games'),
+      event('101', 'Sample noodle night', 11, 'food', NOODLES),
+      event('102', 'Sample board games', 17, 'games', GAMES),
     ],
     openings: [],
     requests: [],

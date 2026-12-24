@@ -15,6 +15,7 @@ import {
   startGroupSnapshotScheduler,
 } from './lib/snapshot/job.js';
 import { startFeePurge } from './lib/fees/feePurge.js';
+import { startDailyPost } from './lib/hostingPath/dailyPost.js';
 import { startAnnounceScheduler } from './lib/hosts/announceTick.js';
 import { PostgresEventFeeRepository } from './lib/repositories/postgresEventFeeRepository.js';
 import { startFeedbackScheduler } from './lib/hostingPath/feedbackTick.js';
@@ -29,9 +30,11 @@ import {
   startWrappedBackfillScheduler,
 } from './lib/wrapped/backfill.js';
 import {
+  cohostFinderChannelId,
   productionAnnounceTickDeps,
   productionFeedbackTickDeps,
 } from './web/host/hostServices.js';
+import { productionDailyPostDeps } from './web/host/dailyPostDeps.js';
 import { setDashboardClient } from './web/dashboardDeps.js';
 import {
   productionReminderTickDeps,
@@ -87,6 +90,9 @@ client.once('clientReady', async () => {
   );
   startFeedbackScheduler(client, () =>
     productionFeedbackTickDeps(() => client),
+  );
+  startDailyPost(client, cohostFinderChannelId(process.env), (channelId) =>
+    productionDailyPostDeps(() => client, channelId),
   );
   startWrappedBackfillScheduler(client, () =>
     productionBackfillDeps(() => client),

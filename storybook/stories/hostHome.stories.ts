@@ -14,7 +14,7 @@ export default meta;
 
 type Story = StoryObj<Args>;
 
-/** Three events, two people waiting for an answer. */
+/** Three events, the last with no picture; two people waiting for an answer. */
 export const Busy: Story = { args: { case: 'busy' } };
 /** Two events, nothing waiting. */
 export const Calm: Story = { args: { case: 'calm' } };

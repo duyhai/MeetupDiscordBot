@@ -9,7 +9,7 @@ import {
   timelineChunk,
   wrappedSeason,
 } from '../../../src/web/host/hostPages.js';
-import { tileDay, tileTime } from '../../../src/web/host/hostPageKit.js';
+import { whenLabel } from '../../../src/web/host/hostPageKit.js';
 import { STYLE } from '../../../src/web/pages.js';
 import { clientFor, listen } from '../../setup/loopbackServer.js';
 import { HostResolution } from '../../../src/lib/hosts/eligibility.js';
@@ -104,7 +104,7 @@ describe('host home', () => {
     expect(res.text).not.toContain('Wed, Nov 4</li>');
     expect(res.text).toContain('Thu, Nov 5');
     expect(res.text).toMatch(/aria-current="page"\s*><svg[^]*?<\/svg>Home/);
-    // One card per event, with a date tile; no table.
+    // One card per event, with its date above the name; no table.
     expect(res.text).toContain(
       '<h2 id="hosting" tabindex="-1">Your upcoming events</h2>',
     );
@@ -113,11 +113,9 @@ describe('host home', () => {
     expect(res.text).not.toContain('<table');
     expect(res.text.split('<li class="ev">')).toHaveLength(3);
     expect(res.text).toMatch(
-      /<div class="ev-date">\s*<span class="mo">Nov<\/span>\s*<span class="d">10<\/span>/,
+      /<p class="ev-when">Tue, Nov 10 · 7 PM<\/p>\s*<h3>/,
     );
-    expect(res.text).toMatch(
-      /<span class="t"\s*><span>Tue<\/span><span>7 PM<\/span><\/span\s*>/,
-    );
+    expect(res.text).not.toContain('ev-date');
     // Nothing is waiting: no "Needs you", no count on Home in the menu.
     expect(res.text).not.toContain('class="card needs"');
     expect(res.text).not.toContain('need you');
@@ -228,32 +226,17 @@ describe('host home', () => {
     expect(wrappedSeason('2026-11-30')).toBeUndefined();
   });
 
-  it('the date tile stacks weekday over time, with room for "11:30 AM" on a phone', () => {
-    const css = STYLE.value;
-    expect(css).toMatch(/\.ev-date \.t\{display:grid;/);
-    expect(css).toMatch(
-      /@media \(max-width:639\.98px\)\{\.ev-date\{width:4rem\}[^@]*\.ev-date \.t\{padding:0 0 4px;font-size:\.6875rem\}/,
+  it("an event's date line: day, date and a short time in the group's zone", () => {
+    expect(whenLabel('2026-11-10T19:00:00-08:00')).toBe('Tue, Nov 10 · 7 PM');
+    // Off the hour the minutes show.
+    expect(whenLabel('2026-11-10T11:30:00-08:00')).toBe(
+      'Tue, Nov 10 · 11:30 AM',
     );
-  });
-
-  it("the date tile: month, day, and a short time in the group's zone", () => {
-    expect(tileDay('2026-11-10T19:00:00-08:00')).toEqual({
-      month: 'Nov',
-      day: '10',
-    });
-    expect(tileTime('2026-11-10T19:00:00-08:00')).toEqual({
-      weekday: 'Tue',
-      time: '7 PM',
-    });
-    // Off the hour the time is longer, so it has a line to itself.
-    expect(tileTime('2026-11-10T11:30:00-08:00').time).toBe('11:30 AM');
-    expect(tileTime('2026-11-10T12:45:00-08:00').time).toBe('12:45 PM');
-    // Stored in another zone: still the group's evening, the day before.
-    expect(tileTime('2026-11-11T03:00:00Z')).toEqual({
-      weekday: 'Tue',
-      time: '7 PM',
-    });
-    expect(tileDay('2026-11-11T03:00:00Z').day).toBe('10');
+    expect(whenLabel('2026-11-10T12:45:00-08:00')).toBe(
+      'Tue, Nov 10 · 12:45 PM',
+    );
+    // Meetup may send UTC: still the evening before in the group's zone.
+    expect(whenLabel('2026-11-11T03:00:00Z')).toBe('Tue, Nov 10 · 7 PM');
   });
 
   it('a linked Meetup sign-in gets "Roles and badges" folded at the bottom', async () => {
@@ -982,6 +965,86 @@ describe('timelineChunk', () => {
     for (const v of [undefined, '', '205', '20255', ['2025'], '2025x']) {
       expect(beforeParam(v)).toBeUndefined();
     }
+  });
+});
+
+describe('event pictures on host home', () => {
+  const standard =
+    'https://secure.meetupstatic.com/photos/event/d/2/2/5/600_536933797.jpeg';
+  const thumb =
+    'https://secure.meetupstatic.com/photos/event/d/2/2/5/thumb_536933797.jpeg';
+
+  /** Home's list with one event that has these picture addresses. */
+  async function listWith(photos: Partial<HostEvent>) {
+    const mine = {
+      ...ev('1', '2026-11-10T19:00:00-08:00', 'Sample dinner'),
+      ...photos,
+    };
+    const req = await pagesApp(async (filter) => {
+      return filter.hostId ? [mine] : [];
+    });
+    const sid = await signInWithDiscord(req);
+    const res = await req.get('/host').set('Cookie', sid);
+    expect(res.status).toBe(200);
+    const list = /<ul class="evlist">[^]*?<\/ul>/.exec(res.text)?.[0] ?? '';
+    return { list, csp: String(res.headers['content-security-policy']) };
+  }
+
+  it('puts the picture before the text: lazy, sized, decorative, no referrer', async () => {
+    const { list, csp } = await listWith({
+      photoUrl: thumb,
+      tilePhotoUrl: standard,
+    });
+    expect(list).toMatch(
+      // eslint-disable-next-line @stylistic/max-len -- one pattern, read as one
+      /<li class="ev">\s*<img\s+class="tile-photo ev-cover"\s+src="https:\/\/secure\.meetupstatic\.com\/photos\/event\/d\/2\/2\/5\/600_536933797\.jpeg"\s+alt=""\s+width="600"\s+height="338"\s+loading="lazy"\s+decoding="async"\s+referrerpolicy="no-referrer"\s*\/>\s*<div class="ev-main">/,
+    );
+    expect(list.match(/<img/g)).toHaveLength(1);
+    expect(list).not.toContain('No picture on Meetup yet');
+    // Pictures may come from Meetup's one picture host, and nowhere else.
+    expect(csp).toContain("img-src 'self' https://secure.meetupstatic.com;");
+  });
+
+  it('says so in a box of the same shape when the event has no picture', async () => {
+    const { list } = await listWith({});
+    expect(list).toMatch(
+      /<li class="ev">\s*<span class="tile-photo ev-cover tile-photo-none"\s*>No picture on Meetup yet<\/span\s*>\s*<div class="ev-main">/,
+    );
+    expect(list).not.toContain('<img');
+  });
+
+  it('shows the small picture at its own size when it is all Meetup gave', async () => {
+    const { list } = await listWith({ photoUrl: thumb });
+    expect(list).toMatch(
+      // eslint-disable-next-line @stylistic/max-len -- one pattern, read as one
+      /<span class="tile-photo ev-cover tile-photo-none"\s*><img\s+class="tile-thumb"\s+src="[^"]+thumb_536933797\.jpeg"\s+alt=""\s+width="80"/,
+    );
+    expect(list).not.toContain('No picture on Meetup yet');
+  });
+
+  it.each([
+    'https://evil.example/x.jpg',
+    'http://secure.meetupstatic.com/x.jpg',
+    'https://secure.meetupstatic.com.evil.example/x.jpg',
+    'https://me@secure.meetupstatic.com/x.jpg',
+    'https://secure.meetupstatic.com:444/x.jpg',
+    'data:image/png;base64,AAAA',
+  ])('takes %s as no picture', async (address) => {
+    const { list } = await listWith({
+      photoUrl: address,
+      tilePhotoUrl: address,
+    });
+    expect(list).toContain('No picture on Meetup yet');
+    expect(list).not.toContain('<img');
+  });
+
+  it('the box keeps its shape whatever loads: fixed beside the text, 16:9 across a phone', () => {
+    const css = STYLE.value;
+    expect(css).toMatch(/\.ev \.ev-cover\{[^}]*width:176px;height:99px;/);
+    expect(css).toMatch(
+      /@media \(max-width:639\.98px\)\{\.ev\{flex-direction:column\}\s*\.ev \.ev-cover\{width:100%;height:auto;aspect-ratio:16\/9\}/,
+    );
+    expect(css).not.toContain('.ev-date');
   });
 });
 

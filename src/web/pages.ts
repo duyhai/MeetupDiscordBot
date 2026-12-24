@@ -740,6 +740,30 @@ box-shadow:0 12px 40px rgb(0 0 0 / .35);overflow:auto;overscroll-behavior:contai
 .ui-dialog-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--s2);margin-top:var(--s4)}
 .ui-dialog button.danger.strong,.ui-dialog button.danger.strong:hover{color:var(--attn-ink);background:var(--attn-soft);
 border-color:var(--attn)}
+/* Staff lists. Host requests: one drop-down and its button on one line at every width (form.filters stacks them on a
+   phone), then the counts it hides. */
+main form.filters.pick{flex-wrap:nowrap;margin:0 0 var(--s3)}
+form.filters.pick label{flex:0 1 260px;min-width:0}
+form.filters.pick select,form.filters.pick input{width:100%;min-width:0}
+form.filters.pick button{flex:none;width:auto}
+.also-open{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--s4)}
+.also-open a{display:inline-flex;align-items:center;gap:var(--s1);min-height:var(--tap)}
+.how-it-works>.ui-collapsible{margin-bottom:0}
+/* Top hosts: rows of box tabs, each with its name in front (above it on a phone, where a row of short ones must fit). */
+.tab-rows{display:grid;gap:var(--s2);margin:var(--s3) 0 var(--s4)}
+.tab-row{display:grid;gap:2px}
+.tab-row>span{font-size:var(--t-sm);font-weight:600;color:var(--muted)}
+.tab-row>nav.pager{margin:0}
+.tab-row>nav.pager.choices a,.tab-row>nav.pager.choices strong{padding:0 9px}
+table+.how-it-works{margin-top:var(--s4)}
+@media (min-width:640px){.tab-row{grid-template-columns:5rem minmax(0,1fr);gap:0;align-items:center}
+.tab-row>nav.pager.choices a,.tab-row>nav.pager.choices strong{padding:0 var(--s3)}}
+/* Hall of Fame, one month: the copy buttons (no use without scripts), what was copied, and both texts in one fold. */
+@media (scripting:none){.copy-post{display:none}}
+.copy-said{margin:0;font-weight:600}
+.copy-said:not(:empty){margin:0 0 var(--s3)}
+.post-texts label{display:block;font-weight:600}
+.post-texts textarea+label{margin-top:var(--s4)}
 /* UI kit: collapsible. A details section: the summary is the heading line, with a chevron and a muted note. */
 details.ui-collapsible{border:1px solid var(--line);border-radius:var(--radius-ctl);margin:0 0 var(--s3)}
 details.ui-collapsible>summary{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s3);min-height:var(--tap);
@@ -951,6 +975,19 @@ label.fb-pick small{color:var(--muted);font-size:var(--t-sm)}
 .nh-person .fb-box{margin:var(--s2) 0 0}
 .nh-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--s1) var(--s3)}
 .nh-head strong,.nh-head .muted{display:block}
+.rq{padding:var(--s1) 0 var(--s3);border-top:1px solid var(--line)}.rq h2{margin:0;font-size:inherit;overflow-wrap:anywhere}
+.rq h2 a,.rq p>a{display:inline-flex;align-items:center;min-height:var(--tap)}
+.rq p{margin:var(--s1) 0;overflow-wrap:anywhere}
+.rq-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:var(--s1) var(--s3)}
+.rq .ui-collapsible{margin:var(--s2) 0 0}
+.step-counts{list-style:none;margin:var(--s3) 0;padding:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:var(--s2)}
+.step-counts li{background:var(--raised);border-radius:var(--radius-ctl);padding:var(--s2) var(--s3)}
+.step-counts b{display:block;font-size:var(--t-xl);line-height:1.2}.step-counts strong{display:block;font-size:var(--t-sm)}
+.step-counts span{font-size:var(--t-sm);color:var(--muted)}
+@media (max-width:640px){.step-counts{grid-template-columns:1fr;gap:var(--s1)}
+.step-counts li{display:grid;grid-template-columns:minmax(2.4rem,auto) 1fr;
+align-items:center;column-gap:var(--s2);padding:var(--s1) var(--s3)}
+.step-counts b{grid-row:1/3;font-size:1.25rem}}
 .needs-row .needs-dot{flex:none;width:.6rem;height:.6rem;border-radius:50%;background:var(--accent)}
 .new-host p,.new-host ul{margin:0}.new-host ul{padding-left:1.2rem}.new-host-with{display:block}
 ol.path-steps{padding-left:1.5rem}
@@ -1112,12 +1149,12 @@ background:var(--attn)}
 .evlist{list-style:none;margin:0 0 var(--s3);padding:0}
 .ev{display:flex;gap:var(--s3);padding:var(--s4) 0;border-top:1px solid var(--line)}
 .ev:first-child{border-top:0;padding-top:0}
-.ev-date{flex:none;width:4.75rem;align-self:flex-start;display:grid;text-align:center;border:1px solid var(--line);
-border-radius:var(--radius-ctl);overflow:hidden;background:var(--surface)}
-.ev-date .mo{background:var(--raised);color:var(--muted);font-size:var(--t-sm);font-weight:700;letter-spacing:.1em;
-text-transform:uppercase;padding:2px 0}
-.ev-date .d{font-size:1.625rem;font-weight:700;line-height:1.25}
-.ev-date .t{display:grid;color:var(--muted);font-size:.75rem;line-height:1.3;padding:0 2px 4px;white-space:nowrap}
+/* The event's picture, a .tile-photo (pattern, crop and broken picture are its rules): beside the text, and across the
+   card on a phone. The box has its shape whatever loads, so nothing moves. */
+.ev .ev-cover{flex:none;width:176px;height:99px;border:1px solid var(--line);border-radius:var(--radius-ctl);
+overflow:hidden;padding:0 var(--s2);color:var(--muted);font-size:.75rem;text-align:center}
+.ev img.ev-cover{padding:0}
+.ev-when{margin:0 0 2px;color:var(--muted);font-size:var(--t-sm);font-weight:600}
 .ev-main{flex:1;min-width:0}
 .ev-main h3{margin:0 0 var(--s1);font-size:var(--t-lg)}
 .ev-tags{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);margin:0 0 var(--s2)}
@@ -1131,8 +1168,8 @@ border-radius:var(--radius-pill);background:var(--surface);color:var(--fg);text-
 .wrapped-strip{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:var(--s1) var(--s3);
 margin:0 0 var(--s4);padding:var(--s3) var(--s4);border-radius:var(--radius);
 background:linear-gradient(90deg,var(--accent-soft),var(--raised))}
-@media (max-width:639.98px){.ev-date{width:4rem}.ev-date .d{font-size:1.375rem}
-.ev-date .t{padding:0 0 4px;font-size:.6875rem}
+@media (max-width:639.98px){.ev{flex-direction:column}
+.ev .ev-cover{width:100%;height:auto;aspect-ratio:16/9}
 .card.needs li>.button{flex:1 0 100%;justify-content:center}}
 .request-comments{margin:var(--s5) 0 var(--s4)}
 .request-actions{margin:var(--s5) 0 var(--s4);padding-top:var(--s4);border-top:1px solid var(--line)}
@@ -1592,6 +1629,7 @@ export type NavKey =
   | 'newMembers'
   | 'hostRequests'
   | 'newHosts'
+  | 'cohosting'
   | 'hostPromotion'
   | 'hallOfFame'
   | 'eventChanges'
@@ -1672,6 +1710,7 @@ const NAV: readonly (
         'Requests',
       ),
       page('newHosts', dashboardPath(DASHBOARD_PATHS.newHosts), 'New hosts'),
+      page('cohosting', dashboardPath(DASHBOARD_PATHS.cohosting), 'Co-hosting'),
       page(
         'hostPromotion',
         dashboardPath(DASHBOARD_PATHS.hostPromotion),
@@ -1752,10 +1791,11 @@ export const PAGE_PREVIEWS_LABEL = 'Page previews (Storybook)';
  */
 function navEntries(user: PageUser): BarEntry<NavKey>[] {
   const leader = user.staffRoles?.includes('leadership') === true;
-  // New hosts and New members are for leadership, and only while their
-  // feature is on.
+  // New hosts, Co-hosting and New members are for leadership, and only while
+  // their feature is on.
   const shown = (p: NavPage) =>
-    (p.key !== 'newHosts' || (user.newHostsNav === true && leader)) &&
+    ((p.key !== 'newHosts' && p.key !== 'cohosting') ||
+      (user.newHostsNav === true && leader)) &&
     (p.key !== 'newMembers' || (user.newMembersNav === true && leader));
   const link = (p: NavPage) => ({
     key: p.key,

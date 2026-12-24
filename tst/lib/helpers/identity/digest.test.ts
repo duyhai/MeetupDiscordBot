@@ -23,6 +23,7 @@ import {
   defaultBanWatchDailyDeps,
   runBanWatchDailySafely,
 } from '../../../../src/lib/bans/watch/daily.js';
+import { runReusedPictureDailySafely } from '../../../../src/lib/bans/pictures/daily.js';
 import { MeetupGroupMember } from '../../../../src/lib/client/meetup/types.js';
 import { runIdentitySweep } from '../../../../src/lib/helpers/identity/sweep.js';
 import { identityNameKey } from '../../../../src/lib/helpers/identity/names.js';
@@ -155,6 +156,12 @@ vi.mock(
     })),
   }),
 );
+
+// The reused-picture check has its own tests; here, only when it is called.
+vi.mock('../../../../src/lib/bans/pictures/daily.js', () => ({
+  defaultReusedPictureDeps: vi.fn(() => ({})),
+  runReusedPictureDailySafely: vi.fn(),
+}));
 
 const at = (iso: string) => new Date(iso);
 
@@ -924,6 +931,29 @@ describe('runIdentityDigestOnce', () => {
       '1',
       expect.any(Number),
     );
+  });
+
+  it('runs the reused-picture check on the roster only once the day is marked done', async () => {
+    const roster: MeetupGroupMember[] = [];
+    vi.mocked(runMeetupSweep).mockResolvedValue({
+      scanned: 0,
+      changed: 0,
+      roster,
+    });
+    vi.mocked(runReusedPictureDailySafely).mockRejectedValueOnce(
+      new Error('unexpected'),
+    );
+
+    await runIdentityDigestOnce(client);
+
+    const check = vi.mocked(runReusedPictureDailySafely);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(check.mock.calls[0][1]).toBe(roster);
+    expect(check.mock.invocationCallOrder[0]).toBeGreaterThan(
+      cache.set.mock.invocationCallOrder[0],
+    );
+    // Its failure does not release the day.
+    expect(cache.remove).not.toHaveBeenCalled();
   });
 
   it('names the members in the digest from the stored baselines', async () => {
