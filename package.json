@@ -17,8 +17,7 @@
     "docker:up": "bash scripts/docker-setup.sh",
     "docker:down": "bash scripts/docker-setup.sh down",
     "prepare": "husky",
-    "build:storybook": "bash scripts/build-storybook.sh",
-    "heroku-postbuild": "bash scripts/build-storybook.sh || echo 'The page previews were not built. The app itself is unaffected: /dashboard/storybook/ answers 404 until a build succeeds.'"
+    "build:storybook": "bash scripts/build-storybook.sh"
   },
   "repository": {
     "type": "git",
@@ -51,7 +50,8 @@
     "typescript": "^5.0.2",
     "typescript-eslint": "^8.64.0",
     "urlpattern-polyfill": "^10.1.0",
-    "vitest": "^4.1.10"
+    "vitest": "^4.1.10",
+    "yaml": "^2.8.2"
   },
   "dependencies": {
     "arctic": "^3.7.0",
