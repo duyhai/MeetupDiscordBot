@@ -220,15 +220,15 @@ four styles.
   register functions (`registerHostPages`, `registerPathPages`,
   `registerCohostPages`, `registerCreatePages`, `registerLeaderboardPage`)
   on a small Express app with made-up data behind them and asks it for the
-  page.
-- Four things are added to each page, and nothing else is changed: its
+  page. `staffRoutes.ts` does the same with the whole staff dashboard.
+- Four things are added to each page: its
   links and forms are pointed inside the previews (above), a small script
   in its head handles the clicks, its own content security policy comes
   first in its head, and a line across the top says the data is made up
   (in the built copy also the day and commit it was built from). That line
   makes a preview about 25 pixels taller than the real page. The map's
-  tile address and the made-up addresses of event pictures are the only
-  other things changed, see "Public".
+  tile address and the addresses of pictures are changed too, see "Public",
+  and on staff pages the made-up Discord ids, see "Staff".
 - Theme and style are saved to the same two browser storage keys a
   visitor's choice uses, then the page's own theme script applies them. The
   frame's address carries them (`?theme=dark&palette=potluck`).
@@ -264,7 +264,48 @@ four styles.
 Not in it yet (their links land on the note page): other calendar months,
 other leaderboard months and other hosts' profiles, a single day or year of
 My hosting, event fees and the pay page, the announce and recreate pages,
-co-host feedback, and the staff dashboard.
+and co-host feedback.
+
+### Staff
+
+Every page of the staff dashboard, under "Staff". Where they see different
+things a page has a Leadership and a Moderator story; most also have one
+with nothing in it (Empty) and one whose data cannot be read (Not
+answering).
+
+| Story group                                           | Page                                                    |
+| ----------------------------------------------------- | ------------------------------------------------------- |
+| Sign-in                                               | sign-in, and "for staff only" once the role is gone     |
+| Home                                                  | `/dashboard`                                            |
+| No-show workspace, its month, No-show suspension      | `/no-shows`, a month, recording a suspension on a card  |
+| No-show history, its month, its member                | `/no-show-history`, a month, a member                   |
+| Suspensions, Check a suspension                       | active, past, voided; the step before one is recorded   |
+| Banned, Ban reference                                 | `/bans` with Add a ban, and the Reference view          |
+| New members                                           | `/members/new` (not on yet, and it says so)             |
+| Identity changes                                      | `/identity`                                             |
+| Host requests                                         | `/hosts/requests`, and the ones that failed             |
+| New hosts, Co-hosting                                 | `/hosts/new`, `/hosts/cohosting` (behind a switch)      |
+| Host promotion, its profile                           | `/hosts/promotion`, one host                            |
+| Hall of Fame, its month                               | `/hall-of-fame`, a month                                |
+| Event changes, Event history                          | `/events`, one event                                    |
+| Trends, Retention, Top hosts                          | `/trends`, `/retention`, `/top-hosts`                   |
+| Settings, Sessions, Features, Meetup organizer login  | `/settings`, `/sessions`, `/features`, `/organizer-login` |
+
+- `staffRoutes.ts` runs the dashboard's own router, sign-in gate included,
+  with a made-up session and the stores in `fixtures/staff.ts`. Every read
+  is answered from there and every change throws.
+- `STAFF_PAGES` in `staffRoutes.ts` lists the pages the stories can ask for,
+  and `NO_STORY` each address without one, with why (pictures, and the hops
+  to and from Discord and Meetup). **A new staff page needs a story or a
+  line there:** `tst/storybook/staff.test.ts` fails otherwise.
+- The menu shows every entry, also the pages behind a switch that is off.
+  Such a page says so on a second line at the top (`notOnLine`). Take a
+  page's line away when its switch goes on.
+- Which stage each feature is at in the Features story is made up.
+- The app turns down a Discord id that is not 17 digits or more, so the
+  fixtures count theirs up from a round number and the page shows a short
+  stand-in for exactly those ids. Any other long number stays as it is and
+  fails the checks.
 
 ## Links for a design card
 
@@ -301,7 +342,7 @@ the stories do not vanish when another checkout switches branch.
   themselves still need the root install, see Run.
 - Not in the root `tsconfig.json` and ignored by the root lint, except
   that the tests in `tst/storybook/` (part of `yarn test`) import
-  `links.ts`, `checks.ts`, `render.ts`, `prerender.ts` and
+  `links.ts`, `checks.ts`, `render.ts`, `prerender.ts`, `staffRoutes.ts` and
   `storyMessage.ts`, so those are type-checked with the app. `checks.ts`
   reads pages with `jsdom` and the workflow test reads YAML with `yaml`,
   both dev dependencies of the root.
@@ -314,7 +355,7 @@ the stories do not vanish when another checkout switches branch.
   renders on request: use `scripts/build-storybook.sh`, which adds them.
 - A story's arguments become its page's file name in the built copy
   (`links.ts` `pageFile`): keep them short, plain values.
-- Pages are rendered without a real session and with the previews' own
+- Pages are rendered without a real person's session and with the previews' own
   content security policy, not the site's, and nothing is saved: a form is
   never sent. Anything that needs those (a form post, the sign-in flow, a
   nonce check) is not exercised here.
@@ -341,3 +382,7 @@ the stories do not vanish when another checkout switches branch.
 3. A stories file of about fifteen lines in `stories/`.
 4. Its real address and story id in `STORY_LINKS` (`links.ts`), so links to
    it open it instead of the note page.
+
+A staff page: its data in `fixtures/staff.ts`, a line in `STAFF_PAGES`
+(`staffRoutes.ts`), a stories file, and its address in `FOR_LEADERSHIP` (and
+`FOR_MODERATOR` when a moderator sees something else) in `links.ts`.

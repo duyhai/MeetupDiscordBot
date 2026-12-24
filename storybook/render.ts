@@ -36,6 +36,7 @@ import {
   Who,
 } from './links.js';
 import { routeFile, routePage } from './routes.js';
+import { StaffData, notOnLine, staffPage } from './staffRoutes.js';
 
 /** Any value: the previews allow each script by its hash (contentPolicy), not by this. */
 const nonce = 'storybook';
@@ -263,6 +264,12 @@ const eventrequest = (q: Query): Promise<string> =>
 /** Home for someone who has not hosted yet. */
 const member = (): Promise<string> => routePage('', { who: 'volunteer' });
 
+/** One page of the staff dashboard, from its own router (staffRoutes.ts). */
+const staff = (q: Query): Promise<string> =>
+  staffPage(q.show ?? 'home', staffWho(q), (q.data ?? 'usual') as StaffData);
+const staffWho = (q: Query) =>
+  q.who === 'moderator' ? 'moderator' : 'leadership';
+
 /** The Wrapped page's own body and script, around a made-up year. */
 function wrapped(): string {
   const session = {
@@ -346,6 +353,7 @@ const PAGES: Record<string, (q: Query) => string | Promise<string>> = {
   create,
   eventrequest,
   wrapped,
+  staff,
   note,
 };
 
@@ -363,8 +371,8 @@ const SEED =
 
 /** The line across the top of every preview: nobody should take it for the site. */
 const BANNER_STYLE =
-  '<style>[data-preview-banner]{margin:0;padding:4px 12px;font:12px/1.4 system-ui,sans-serif;' +
-  'background:#fff3c4;color:#3a2f00;text-align:center}</style>';
+  '<style>[data-preview-banner],[data-preview-off]{margin:0;padding:4px 12px;font:12px/1.4 system-ui,sans-serif;' +
+  'background:#fff3c4;color:#3a2f00;text-align:center}[data-preview-off]{font-weight:600}</style>';
 
 /** `built` is when and from which commit, so an old copy shows its age. */
 function banner(built: string | undefined): string {
@@ -469,6 +477,16 @@ export async function assetFile(asked: string): Promise<Buffer> {
   throw new Error(`no such file in the previews: ${address}`);
 }
 
+/** Whose links the page has. */
+function viewer(name: string, q: Query): Who {
+  if (name === 'staff') {
+    return staffWho(q);
+  }
+  return q.who === 'volunteer' || q.who === 'member' || name === 'member'
+    ? 'member'
+    : 'host';
+}
+
 export async function renderPage(
   name: string,
   q: Query,
@@ -479,10 +497,7 @@ export async function renderPage(
     throw new Error(`no such page: ${name}`);
   }
   const text = await make(q);
-  const who: Who =
-    q.who === 'volunteer' || q.who === 'member' || name === 'member'
-      ? 'member'
-      : 'host';
+  const who = viewer(name, q);
   const noteHref = site.pageHref('note', {});
   const to: LinkTargets = { who, storyHref: site.storyHref, noteHref };
   if (FRAGMENTS.has(name)) {
@@ -506,6 +521,7 @@ export async function renderPage(
     ),
     root: site.root,
   });
+  const off = name === 'staff' ? notOnLine(q.show ?? 'home') : undefined;
   const page = rewriteLinks(text, to)
     .replace(
       /(<link\b[^>]*\shref="|<script\b[^>]*\ssrc=")(\/[^"]+)"/g,
@@ -518,7 +534,11 @@ export async function renderPage(
       HEAD,
       (head) => `${head}${BANNER_STYLE}${SEED}<script>${script}</script>`,
     )
-    .replace(/<body[^>]*>/, (body) => `${body}${banner(site.built)}`);
+    .replace(
+      /<body[^>]*>/,
+      (body) =>
+        `${body}${banner(site.built)}${off ? `<p data-preview-off>${off}</p>` : ''}`,
+    );
   // After everything else: the policy names each script as it finally is.
   // Before every script, and after the charset line if the page starts
   // with one (that line has to stay near the top).

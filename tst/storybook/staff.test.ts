@@ -1,0 +1,234 @@
+/**
+ * The staff dashboard's previews: every page has a story or a written
+ * reason, the menu moves between them, and nothing on them is real or
+ * reaches anything.
+ */
+import type express from 'express';
+import { beforeAll, describe, expect, it } from 'vitest';
+
+import { findLeaks, strayLinks } from '../../storybook/checks.js';
+import { DISCORD_STAND_INS } from '../../storybook/fixtures/staff.js';
+import { STORY_LINKS, pageFile } from '../../storybook/links.js';
+import { Site, renderPage } from '../../storybook/render.js';
+import {
+  NO_STORY,
+  STAFF_PAGES,
+  StaffPage,
+  staffPage,
+  staffRouter,
+  withStandIns,
+} from '../../storybook/staffRoutes.js';
+import { protectedRouteList } from '../../src/web/dashboardRouter.js';
+import { PAGE_PREVIEWS_URL } from '../../src/web/html.js';
+
+import { StoryFile, storyList } from './storyList.js';
+
+const site: Site = {
+  storyHref: (id) => `../stories/${id}.html`,
+  pageHref: (name, query) =>
+    `../${pageFile(name, query).replace(/^page\//, '')}`,
+  assetHref: (address) => `../assets/${address.split('?')[0].split('/').pop()}`,
+  root: '../',
+};
+
+const PAGES = STAFF_PAGES as Record<string, StaffPage>;
+let stories: StoryFile[] = [];
+beforeAll(async () => {
+  stories = Object.values(await storyList()).filter((s) =>
+    s.title.startsWith('Staff/'),
+  );
+});
+
+/** Each address the dashboard answers a GET at, behind the sign-in and before it. */
+function addresses(router: express.Router): string[] {
+  const open = (
+    router as unknown as {
+      stack: {
+        route?: { path: string; methods: Record<string, boolean> };
+      }[];
+    }
+  ).stack
+    .filter((l) => l.route?.methods.get)
+    .map((l) => l.route.path);
+  const gated = protectedRouteList(router)
+    .filter((r) => r.method === 'get')
+    .map((r) => r.path);
+  return [...new Set([...open, ...gated])];
+}
+
+/** The addresses with neither a story nor a reason. */
+function uncovered(router: express.Router): string[] {
+  const shown = new Set(stories.map((s) => PAGES[s.args.show]?.route));
+  return addresses(router).filter(
+    (path) => !shown.has(path) && !Object.hasOwn(NO_STORY, path),
+  );
+}
+
+describe('staff previews: every page is there', () => {
+  it('each page of the staff dashboard has a story, or a reason it has none', () => {
+    expect(
+      addresses(staffRouter('leadership', 'usual')).length,
+    ).toBeGreaterThan(30);
+    expect(uncovered(staffRouter('leadership', 'usual'))).toEqual([]);
+  });
+
+  it('a page added tomorrow without either is named', () => {
+    const router = staffRouter('leadership', 'usual');
+    const gate = (
+      router as unknown as {
+        stack: { name: string; handle: express.Router }[];
+      }
+    ).stack;
+    const inner =
+      gate[gate.findIndex((l) => l.name === 'dashboardSessionGate') + 1].handle;
+    inner.get('/brand-new', (_req, res) => {
+      res.end();
+    });
+    router.get('/brand-new-and-open', (_req, res) => {
+      res.end();
+    });
+    expect(uncovered(router).sort()).toEqual([
+      '/brand-new',
+      '/brand-new-and-open',
+    ]);
+  });
+
+  it('no reason is left over: each names an address there is, with no story', () => {
+    const all = addresses(staffRouter('leadership', 'usual'));
+    const shown = new Set(stories.map((s) => PAGES[s.args.show]?.route));
+    for (const [path, reason] of Object.entries(NO_STORY)) {
+      expect(all, path).toContain(path);
+      expect(shown.has(path), path).toBe(false);
+      expect(reason.length, path).toBeGreaterThan(20);
+    }
+  });
+
+  it('each page this can render is used by a story, and each story names one', () => {
+    expect([...new Set(stories.map((s) => s.args.show))].sort()).toEqual(
+      Object.keys(PAGES).sort(),
+    );
+  });
+});
+
+describe('staff previews: each story, rendered as the build renders it', () => {
+  it('stays inside the previews, holds nothing that looks real, and says it is made up', async () => {
+    expect(stories.length).toBeGreaterThan(80);
+    const pages = await Promise.all(
+      stories.map(async ({ id, args }) => ({
+        id,
+        page: await renderPage('staff', args, site),
+      })),
+    );
+    for (const { id, page } of pages) {
+      expect(
+        strayLinks(page, (file) => file.startsWith('../')),
+        id,
+      ).toEqual([]);
+      expect(findLeaks(page, { own: true, allowed: new Set() }), id).toEqual(
+        [],
+      );
+      expect(page, id).toContain('data-preview-banner');
+      // Every form is the note page's, and no session is in the page.
+      for (const tag of page.match(/<form\b[^>]*>/g) ?? []) {
+        expect(tag, id).toMatch(
+          /method="(dialog"|get" data-preview-form="[^"]+" action="\.\.\/note\/default\.html#kind=form)/,
+        );
+      }
+      for (const [, value] of page.matchAll(
+        /name="_csrf"\s+value="([^"]*)"/g,
+      )) {
+        expect(value, id).toBe('x');
+      }
+      // The pictures the dashboard serves itself are drawn ones here.
+      for (const [, src] of page.matchAll(/<img\b[^>]*\ssrc="([^"]*)"/g)) {
+        expect(src, id).toMatch(/^data:image\/svg\+xml[;,]/);
+      }
+    }
+  }, 120_000);
+
+  it('is the same each time it is built', async () => {
+    const twice = [
+      await staffPage('home', 'leadership', 'usual'),
+      await staffPage('home', 'leadership', 'usual'),
+    ];
+    expect(twice[0]).toBe(twice[1]);
+  });
+
+  it('a page behind a switch says so in plain words, and no other page does', async () => {
+    const line = async (show: string) =>
+      /<p data-preview-off>([^<]*)<\/p>/.exec(
+        await renderPage(
+          'staff',
+          { show, who: 'leadership', data: 'usual' },
+          site,
+        ),
+      )?.[1];
+    expect(await line('newmembers')).toContain('New members is not on yet');
+    expect(await line('newhosts')).toContain('Become a host');
+    expect(await line('cohosting')).toContain('Become a host');
+    expect(await line('home')).toBe(undefined);
+    expect(await line('bans')).toBe(undefined);
+  });
+});
+
+describe('staff previews: the menu and links move between them', () => {
+  const menu = async (who: 'leadership' | 'moderator') => {
+    const page = await renderPage(
+      'staff',
+      { show: 'home', who, data: 'usual' },
+      site,
+    );
+    const nav = (page.match(/<nav\b[\s\S]*?<\/nav>/g) ?? []).join('');
+    expect(nav).toContain('data-preview-story');
+    return {
+      stories: [...nav.matchAll(/data-preview-story="([^"]+)"/g)].map(
+        (m) => m[1],
+      ),
+      notes: [...nav.matchAll(/data-preview-note="[^"]*" href="([^"]*)"/g)].map(
+        (m) => decodeURIComponent(m[1]),
+      ),
+    };
+  };
+
+  it.each(['leadership', 'moderator'] as const)(
+    'every menu entry of %s opens a story; only the link out to the previews does not',
+    async (who) => {
+      const { stories: opened, notes } = await menu(who);
+      expect(opened.length).toBeGreaterThan(15);
+      for (const note of notes) {
+        expect(note).toContain(`kind=out&amp;path=${PAGE_PREVIEWS_URL}`);
+      }
+    },
+  );
+
+  it('a moderator stays on the moderator stories where there is one', async () => {
+    const { stories: opened } = await menu('moderator');
+    expect(opened).toContain('staff-banned--moderator');
+    expect(opened).toContain('staff-home--moderator');
+    expect(opened).not.toContain('staff-banned--leadership');
+    const wrong = Object.entries(STORY_LINKS.moderator).filter(
+      ([, id]) =>
+        id.endsWith('--leadership') &&
+        stories.some((s) => s.id === id.replace(/leadership$/, 'moderator')),
+    );
+    expect(wrong).toEqual([]);
+  });
+});
+
+describe('staff previews: ids', () => {
+  it('only the made-up ids listed in the fixtures get a stand-in', () => {
+    const [[id, shown]] = [...DISCORD_STAND_INS];
+    const other = '9'.repeat(18);
+    expect(shown.length).toBeLessThan(8);
+    const text = withStandIns(`${id} ${other}`);
+    expect(text).toBe(`${shown} ${other}`);
+    // So a real one typed into a fixture reaches the checks, and fails them.
+    expect(findLeaks(text)).toEqual([other]);
+  });
+
+  it('a longer number that starts like one of them is not cut into', () => {
+    const [[id]] = [...DISCORD_STAND_INS];
+    expect(withStandIns(`${id}7`)).toBe(`${id}7`);
+    expect(findLeaks(withStandIns(`${id}7`))).toHaveLength(1);
+  });
+});

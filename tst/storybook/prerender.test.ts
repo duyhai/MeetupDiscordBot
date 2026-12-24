@@ -17,47 +17,9 @@ import { FETCHES, STORY_LINKS, pageFile } from '../../storybook/links.js';
 import { builtStamp, prerender } from '../../storybook/prerender.js';
 import { contentPolicy } from '../../storybook/render.js';
 
-const STORIES = path.resolve('storybook/stories');
+import { storyList } from './storyList.js';
+
 const EMAIL = ['someone', 'example.org'].join('@');
-
-/** `Host/Co-host request` + `VolunteerWaits` → the id Storybook gives it. */
-const kebab = (text: string) =>
-  text
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '');
-const storyId = (title: string, exportName: string) =>
-  `${kebab(title)}--${kebab(exportName.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2'))}`;
-
-/** The story list `storybook build` writes, from the story files. */
-async function storyList(): Promise<Record<string, object>> {
-  const files = fs
-    .readdirSync(STORIES)
-    .filter((f) => f.endsWith('.stories.ts'));
-  const mods = await Promise.all(
-    files.map(
-      (file) =>
-        import(/* @vite-ignore */ path.join(STORIES, file)) as Promise<
-          Record<string, unknown> & { default: { title: string } }
-        >,
-    ),
-  );
-  const entries: Record<string, object> = {};
-  mods.forEach((mod, i) => {
-    for (const exportName of Object.keys(mod)) {
-      if (exportName !== 'default') {
-        const id = storyId(mod.default.title, exportName);
-        entries[id] = {
-          id,
-          type: 'story',
-          importPath: `./stories/${files[i]}`,
-          exportName,
-        };
-      }
-    }
-  });
-  return entries;
-}
 
 /** The little of a parsed page these tests read. */
 interface El {
