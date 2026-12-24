@@ -423,6 +423,29 @@ records the rest of the file.
     rsvp, pending, verify, link, server-join and picture (a table check).
     The deploy step widens the check of an older table by itself when the
     code's list has grown (`pictureHashSchema.ts`).
+  - *New members.* `/dashboard/members/new`, for the 1.5 Leadership Team
+    only and only while the flag is not Off: everyone the daily sweep saw in
+    the Meetup group for the first time in the last 30 days. Anyone whose
+    name (now, or when first seen) or Meetup account matches an active ban
+    comes first, beside that ban, with what matched. It is the same comparison
+    as the alerts, made when the page opens. It only shows: nothing on the
+    page acts on anyone. This list does not compare photos.
+    "First seen" is the day the bot first saw someone, not the day they
+    joined. Pictures are the ones the sweep already stores; their addresses
+    hold a row number, never a Meetup id.
+    The list is `member_new_sightings`, one row per person, written inside
+    the sweep before it stores any baseline; `member_new_sighting_runs` has
+    one row per day the roster was read, so the page can name the days with
+    no check. If the list cannot be written, that day gets no row and the
+    sweep stores no baseline for anyone who has none, so the next run still
+    sees them as new. Both tables are made on first use after the flag leaves
+    Off. Rows over 30 days old are deleted each day, also after the flag is
+    back to Off. This does not touch the name and picture the sweep keeps for
+    every member in `meetup_identity`. More than 200 first sightings in
+    one run is taken for a backfill: nobody is kept or posted that day, and
+    the page says so. After the sweep, at most one post a day in the bot
+    alerts channel, only when someone is new: how many, and a link. Each of
+    the two steps has a 10 s limit and cannot stop the sweep or the digest.
   - *Logs.* The watch logs ban record ids and counts only: no member id, no name, and
     no Meetup request or error body.
 - **Reused picture check (flag `reused-picture`, ships Off).** Asks
