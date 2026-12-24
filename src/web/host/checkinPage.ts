@@ -45,7 +45,7 @@ export interface CheckinPageContext {
   /** The person just marked: a short confirmation with Undo. */
   marked?: string;
   /** What became of the last quiet note. */
-  noted?: 'sent' | 'limit' | 'failed';
+  noted?: 'sent' | 'limit' | 'failed' | 'add-failed';
   /** The person a note that failed was about; none for a not-on-the-list note. */
   about?: string;
   /** Tells this sign-in's kept marks from another's (see queueMarker). */
@@ -220,7 +220,10 @@ function changeLink(d: Draw, p: CheckinPerson): SafeHtml | '' {
       // The note box stays open, with the words the page script kept.
       {
         change: p.memberId,
-        noted: d.ctx.noted === 'sent' ? '1' : undefined,
+        noted:
+          d.ctx.noted === 'sent' || d.ctx.noted === 'add-failed'
+            ? '1'
+            : undefined,
       },
       p.memberId,
     )}"
@@ -348,7 +351,10 @@ const notSentLine = staticHtml`<p class="note attn ci-full" role="alert">The not
 function photoCard(d: Draw, p: CheckinPerson): SafeHtml {
   const answers = allowedAnswers(d.view, p.memberId, d.ctx.viewerId);
   if (!asking(d, p) || answers.length === 0) {
-    return html`<div class="ci-card done">
+    return html`<div
+      class="ci-card done"
+      data-ci-answer="${p.mark?.answer ?? ''}"
+    >
       ${checkinTarget(p.memberId)}${avatar(d, p)}
       <div class="ci-who">
         <span class="ci-name">${p.name}</span>
@@ -375,7 +381,7 @@ function photoCard(d: Draw, p: CheckinPerson): SafeHtml {
       >
     </div>`;
   if (!p.hasPhoto) {
-    return html`<div class="ci-card">
+    return html`<div class="ci-card" data-ci-answer="${p.mark?.answer ?? ''}">
       ${who}${hereNoShow(d, p, answers)}
       ${d.ctx.noted === 'failed' && d.ctx.about === p.memberId ? notSentLine : ''}
       ${
@@ -404,7 +410,7 @@ function photoCard(d: Draw, p: CheckinPerson): SafeHtml {
     </div>`;
   }
   const noShow = answers.includes('no-show');
-  return html`<div class="ci-card">
+  return html`<div class="ci-card" data-ci-answer="${p.mark?.answer ?? ''}">
     ${who}
     <form
       method="post"
@@ -432,7 +438,7 @@ function photoCard(d: Draw, p: CheckinPerson): SafeHtml {
 function row(d: Draw, p: CheckinPerson): SafeHtml {
   const answers = allowedAnswers(d.view, p.memberId, d.ctx.viewerId);
   if (!asking(d, p) || answers.length === 0) {
-    return html`<li>
+    return html`<li data-ci-answer="${p.mark?.answer ?? ''}">
       ${checkinTarget(p.memberId)}${avatar(d, p)}
       <div class="ci-who">
         <span class="ci-name">${p.name}</span>
@@ -444,7 +450,10 @@ function row(d: Draw, p: CheckinPerson): SafeHtml {
     </li>`;
   }
   const todo = p.mark === null && d.view.phase === 'after';
-  return html`<li class="${todo ? 'todo' : ''}">
+  return html`<li
+    class="${todo ? 'todo' : ''}"
+    data-ci-answer="${p.mark?.answer ?? ''}"
+  >
     ${checkinTarget(p.memberId)}${avatar(d, p)}
     <div class="ci-who">
       <span class="ci-name">${p.name}</span>
@@ -464,7 +473,7 @@ function notOnList(d: Draw): SafeHtml {
     /><input type="hidden" name="kind" value="not-on-list" />`;
   const full =
     d.ctx.noted === 'limit' || d.view.notOnListNotes >= NOT_ON_LIST_NOTES_MAX;
-  if (d.ctx.noted === 'sent' && !full) {
+  if ((d.ctx.noted === 'sent' || d.ctx.noted === 'add-failed') && !full) {
     return html`<div class="ci-extra">
       <span id="ci-note" class="ci-target"></span>
       <div class="note ci-note-box" role="status">
@@ -473,6 +482,7 @@ function notOnList(d: Draw): SafeHtml {
           Carry on with the event. You do not need to say anything to the
           person.
         </p>
+        ${d.ctx.noted === 'add-failed' ? notSentLine : ''}
         ${
           d.view.noteAdditions < NOTE_ADDITIONS_MAX
             ? html`<form method="post" action="${action}">
@@ -591,10 +601,28 @@ const sumBadges = (view: CheckinView) =>
  * Ready but hidden, on a finished page too: the page script says here what
  * was not saved, and "Sign in again".
  */
-const offlineBox = staticHtml`<div class="note ci-note-box" role="alert" data-ci-offline hidden>
+const offlineBox = staticHtml`<div class="note ci-note-box" role="alert" data-ci-offline data-ci-own="box" hidden>
+      <span id="ci-not-saved" class="ci-target"></span>
       <p><strong data-ci-offline-title></strong></p>
       <p data-ci-offline-text></p>
       <button type="button" class="ghost" data-ci-retry>Try again</button>
+      <button type="button" class="ghost" data-ci-ok="all">OK</button>
+    </div>`;
+
+/** Ready but hidden: words typed in the note that were not sent. */
+const unsentWords = staticHtml`<div class="note ci-unsent" data-ci-words data-ci-own="words" hidden>
+      <span></span>
+      <button type="button" class="ghost" data-ci-ok="words">OK</button>
+    </div>`;
+
+/**
+ * Ready but hidden: stays in sight while the list scrolls, names the person
+ * whose mark was refused and links to the row. Not read out by itself: the
+ * box at the top is.
+ */
+const toldBar = staticHtml`<div class="ci-told" data-ci-told data-ci-own="told" hidden>
+      <span></span>
+      <button type="button" class="ghost" data-ci-ok="one" aria-label="OK, I have seen this">OK</button>
     </div>`;
 
 /** Under the title: the count and the bar, or what Finish recorded. */
@@ -845,8 +873,8 @@ export function checkinBody(
       <ul class="ci-list ci-cols">
         ${view.others.map((p) => row(d, p))}
       </ul>
-      ${locked ? '' : notOnList(d)}
+      ${locked ? '' : notOnList(d)}${unsentWords}
     </section>
-    ${leftSection(d)}${finishCard(d)}
+    ${leftSection(d)}${finishCard(d)}${toldBar}
   </div>`;
 }

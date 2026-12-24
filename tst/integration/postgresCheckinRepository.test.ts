@@ -680,17 +680,118 @@ const NOW = new Date('2026-12-12T02:30:00Z');
         expect((await send('a', 2, 'no-show', 'here', 2))?.answer).toBe('here');
       });
 
-      it("it is not a change: it turns away no co-host's waiting mark, and does not make another's answer one's own", async () => {
+      it('it counts as the latest answer of whoever gave it: an older waiting mark does not replace it, a newer one does', async () => {
         await send('b', 1, 'here', null, 1);
+        const before = await stored();
         await send('a', 1, 'here', null, 9);
-        // Made after the real change, before the repeat of it.
+        // Made after the first answer, before the second host said the same.
+        await expect(send('c', 1, 'no-show', 'here', 5)).rejects.toBeInstanceOf(
+          CheckinStaleError,
+        );
+        expect(await stored()).toEqual(before);
+        // Truly newer: taken, however late it arrives.
+        expect((await send('c', 2, 'no-show', 'here', 10))?.answer).toBe(
+          'no-show',
+        );
+      });
+
+      it('one that waited itself counts from when it was made, not from when it arrived', async () => {
+        await send('b', 1, 'here', null, 1);
+        await send('a', 1, 'here', null, 3);
         expect((await send('c', 1, 'no-show', 'here', 5))?.answer).toBe(
           'no-show',
         );
-        await send('a', 2, 'no-show', null, 10);
-        await expect(send('a', 3, 'here', null, 11)).rejects.toBeInstanceOf(
-          CheckinUnseenError,
+      });
+
+      it('both hosts who gave it can correct it at once, from the page that showed no mark', async () => {
+        for (const [first, second] of [
+          ['a', 'b'],
+          ['b', 'a'],
+        ]) {
+          // eslint-disable-next-line no-await-in-loop
+          await pool.query(
+            'TRUNCATE event_checkin_marks, event_checkin_log RESTART IDENTITY',
+          );
+          // eslint-disable-next-line no-await-in-loop
+          await send(first, 1, 'here', null, 1);
+          // eslint-disable-next-line no-await-in-loop
+          await send(second, 1, 'here', null, 2);
+          // eslint-disable-next-line no-await-in-loop
+          expect((await send('b', 2, 'no-show', null, 3))?.answer).toBe(
+            'no-show',
+          );
+          // That is a change: the other one has not seen it.
+          // eslint-disable-next-line no-await-in-loop
+          await expect(send('a', 2, 'here', null, 4)).rejects.toBeInstanceOf(
+            CheckinUnseenError,
+          );
+        }
+      });
+
+      it('the same over an automatic Here: the correction is taken, an older waiting mark is not', async () => {
+        const counted = () =>
+          repo.countHereOnOpening({ eventId: EVENT, memberId: ANA, at: NOW });
+        await counted();
+        await send('b', 1, 'here', null, 20);
+        await expect(
+          send('a', 1, 'no-show', 'here', 10),
+        ).rejects.toBeInstanceOf(CheckinStaleError);
+        expect(await stored()).toMatchObject({
+          answer: 'here',
+          markedBy: COHOST,
+        });
+        expect((await send('b', 2, 'no-show', null, 21))?.answer).toBe(
+          'no-show',
         );
+      });
+
+      it('so does one sent by the plain form, which has no number', async () => {
+        await send('b', 1, 'here', null, 1);
+        await mark(ANA, 'here', { at: at(9) });
+        await expect(send('c', 1, 'no-show', 'here', 5)).rejects.toBeInstanceOf(
+          CheckinStaleError,
+        );
+      });
+
+      it('the log tells a refused mark from a repeated answer', async () => {
+        await send('b', 1, 'here', null, 5);
+        await send('a', 1, 'here', null, 6);
+        await expect(send('c', 1, 'no-show', null, 7)).rejects.toThrow();
+        await expect(send('c', 2, 'no-show', 'here', 1)).rejects.toThrow();
+        expect(await repo.logOf(EVENT)).toEqual([
+          { memberId: ANA, oldAnswer: null, newAnswer: 'here', actor: COHOST },
+          { memberId: ANA, oldAnswer: 'here', newAnswer: 'here', actor: HOST },
+          {
+            memberId: ANA,
+            oldAnswer: 'here',
+            newAnswer: 'here',
+            actor: COHOST,
+            refused: true,
+          },
+          {
+            memberId: ANA,
+            oldAnswer: 'here',
+            newAnswer: 'here',
+            actor: COHOST,
+            refused: true,
+          },
+        ]);
+      });
+
+      it('a late copy of a refused mark is no error once a newer one of that phone was taken', async () => {
+        await send('b', 1, 'no-show', null, 5);
+        await expect(send('a', 5, 'here', null, 6)).rejects.toThrow();
+        await send('a', 6, 'here', 'no-show', 7);
+        await send('b', 2, 'no-show', 'here', 8);
+        // Number 5 again: number 6 was the last word of that phone.
+        expect((await send('a', 5, 'here', null, 9))?.answer).toBe('no-show');
+      });
+
+      it('nor once a co-host has given that very answer', async () => {
+        await send('b', 1, 'no-show', null, 5);
+        await expect(send('a', 5, 'here', null, 6)).rejects.toThrow();
+        await send('b', 2, 'here', 'no-show', 7);
+        expect((await send('a', 5, 'here', null, 8))?.answer).toBe('here');
       });
 
       it('a host counted by opening the page and then marked Here by a co-host is marked by the co-host', async () => {

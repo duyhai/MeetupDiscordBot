@@ -139,6 +139,11 @@ function fakeStore(seed: { marks?: CheckinMark[]; finished?: boolean } = {}) {
         if (input.answer === null && finished) {
           throw new CheckinFinishedError();
         }
+        const stands = marks.get(input.memberId) ?? null;
+        const old = stands?.answer ?? null;
+        if (old !== null && old === input.answer && !stands?.automatic) {
+          return stands;
+        }
         const changed = changedAt.get(input.memberId);
         if (
           input.queued &&
@@ -149,11 +154,6 @@ function fakeStore(seed: { marks?: CheckinMark[]; finished?: boolean } = {}) {
           changed > input.at.getTime()
         ) {
           throw new CheckinStaleError();
-        }
-        const stands = marks.get(input.memberId) ?? null;
-        const old = stands?.answer ?? null;
-        if (old !== null && old === input.answer && !stands?.automatic) {
-          return stands;
         }
         if (
           input.seen !== undefined &&
@@ -1063,7 +1063,7 @@ describe('quiet notes to leadership', () => {
       text: `@everyone <@123456789012345678> ${'x'.repeat(300)}`,
     });
     expect(res.headers.location).toBe(
-      '/host/events/900/checkin?noted=1#ci-note',
+      '/host/events/900/checkin?noted=added#ci-note',
     );
     const entry = entryOf(app, 1);
     expect(entry.title).toBe('Check-in: more about someone not on the list');
@@ -1101,7 +1101,7 @@ describe('quiet notes to leadership', () => {
         const res = await add(`person ${person}, words ${n}`);
         expect(res.status).toBe(303);
         expect(res.headers.location).toBe(
-          '/host/events/900/checkin?noted=1#ci-note',
+          `/host/events/900/checkin?noted=${n < 4 ? 'added' : '1'}#ci-note`,
         );
       }
     }
@@ -1948,9 +1948,13 @@ describe('a note that Discord did not take', () => {
       text: 'red jacket',
     });
     expect(res.headers.location).toBe(
-      '/host/events/900/checkin?noted=failed#ci-note',
+      '/host/events/900/checkin?noted=add-failed#ci-note',
     );
     expect(app.notes.map((n) => n.kind)).toEqual(['not-on-list']);
+    // The field is there again for the words.
+    const page = squash((await app.get(`${PAGE}?noted=add-failed`)).text);
+    expect(page).toContain('The note was not sent. Please try again.');
+    expect(page).toContain('name="text"');
   });
 
   it('"something to pass on": told at that person, and the link is offered again', async () => {
@@ -2672,6 +2676,41 @@ describe("a phone's clock put back while a mark waits", () => {
     );
     return { status: res.status, app };
   };
+
+  it('the very answer that is stored is taken all the same, as no newer than the stored one', async () => {
+    const stored = markOf('Bao', 'here', COHOST_ID);
+    const post = async (
+      mark: typeof stored,
+      answer: string,
+      over: Record<string, string>,
+    ) => {
+      const app = await setup({ now: NOW, seed: { marks: [mark] } });
+      const res = await app.post(
+        `${PAGE}/mark`,
+        { memberId: BAO, answer, seen: '', t: String(T), ...over },
+        { json: true },
+      );
+      return { status: res.status, app };
+    };
+    const back = { now: String(T - 1_200_000) };
+    const early = { now: String(T + 86_400_000) };
+    for (const over of [back, early]) {
+      // eslint-disable-next-line no-await-in-loop
+      const { status, app } = await post(stored, 'here', over);
+      expect(status).toBe(204);
+      const call = vi.mocked(app.store.mark).mock.calls[0][0];
+      expect(call.at).toEqual(stored.markedAt);
+      expect(call.queued).toBe(true);
+      // Another answer is still refused, and so is no time at all.
+      // eslint-disable-next-line no-await-in-loop
+      expect((await post(stored, 'no-show', over)).status).toBe(409);
+    }
+    expect((await post(stored, 'here', { now: 'x' })).status).toBe(409);
+    // Nobody gave an automatic one.
+    expect(
+      (await post({ ...stored, automatic: true }, 'here', back)).status,
+    ).toBe(409);
+  });
 
   it('a second or two is taken as no wait at all; more is refused', async () => {
     const near = await send(2_000);

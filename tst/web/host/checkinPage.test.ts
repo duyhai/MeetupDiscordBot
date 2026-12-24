@@ -429,7 +429,7 @@ describe('checkinBody once people are marked', () => {
     ).toBe(linh.card('Linh'));
   });
 
-  it('nothing on the page floats over it', () => {
+  it('nothing on the page floats over it but the line about a refused mark', () => {
     for (const view of [
       { marks: MID_MARKS },
       { marks: ALL_MARKS, now: AFTER },
@@ -438,12 +438,18 @@ describe('checkinBody once people are marked', () => {
       const p = page(view, { marked: idOf('Bao'), noted: 'sent' });
       expect(p.all('.ci-toast')).toHaveLength(0);
     }
-    // No check-in rule takes anything out of the flow to sit over the page.
+    // One check-in rule keeps something in sight while the page scrolls: the
+    // line that names a refused mark, hidden until there is one.
     const rules = STYLE.value.match(/[^{}]*\.ci-[^{}]*\{[^}]*\}/g) ?? [];
     expect(rules.length).toBeGreaterThan(40);
     expect(
-      rules.filter((rule) => /position:\s*(fixed|sticky)/.test(rule)),
-    ).toEqual([]);
+      rules
+        .filter((rule) => /position:\s*(fixed|sticky)/.test(rule))
+        .map((rule) => /[^{]*/.exec(rule)?.[0].trim()),
+    ).toEqual(['.ci-told']);
+    const calm = page({ marks: MID_MARKS }).all('[data-ci-told]');
+    expect(calm).toHaveLength(1);
+    expect(calm[0].hasAttribute('hidden')).toBe(true);
   });
 
   it('no confirmation for someone who is not marked or not on the list', () => {

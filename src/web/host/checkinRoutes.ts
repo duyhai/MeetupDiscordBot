@@ -581,9 +581,9 @@ export function registerCheckinRoutes(
         marked: member('marked'),
         edit: query(req, 'edit') === '1',
         noted:
-          noted === '1'
+          noted === '1' || noted === 'added'
             ? 'sent'
-            : noted === 'limit' || noted === 'failed'
+            : noted === 'limit' || noted === 'failed' || noted === 'add-failed'
               ? noted
               : undefined,
         about: member('about'),
@@ -669,22 +669,31 @@ export function registerCheckinRoutes(
       const seq = field(req, 's');
       const queued = made !== '' || sent !== '';
       let at = new Date(now().getTime() - (Date.now() - arrivedAt));
+      // The very answer that is stored, from a phone whose times cannot be
+      // used: nothing to refuse. It is taken as given together with the
+      // stored one, so it is never newer than anybody's later answer.
+      const { mark: stored } = found.person;
+      const repeats =
+        (stored?.answer ?? '') === answer && stored?.automatic !== true;
       if (queued) {
         const between = Number(sent) - Number(made);
         if (
           !MILLIS.test(made) ||
           !MILLIS.test(sent) ||
-          (seq !== '' && !MILLIS.test(seq)) ||
-          between < -CLOCK_SLACK_MS
+          (seq !== '' && !MILLIS.test(seq))
         ) {
-          // Not a time, or the phone's clock was put back since: how long
-          // the mark waited cannot be told.
+          // Not a time.
           stale();
           return;
         }
         at = new Date(at.getTime() - Math.max(between, 0));
-        if (at.getTime() < view.opensAt.getTime()) {
-          // Made before check-in opened.
+        const usable =
+          between >= -CLOCK_SLACK_MS && at.getTime() >= view.opensAt.getTime();
+        if (!usable && repeats) {
+          at = stored?.markedAt ?? view.opensAt;
+        } else if (!usable) {
+          // The phone's clock was put back since, so how long the mark waited
+          // cannot be told; or it was made before check-in opened.
           stale();
           return;
         }
@@ -795,10 +804,15 @@ export function registerCheckinRoutes(
 
         const noted =
           sent === 'not-sent'
-            ? 'failed'
+            ? add
+              ? 'add-failed'
+              : 'failed'
             : sent === 'limit' && !add
               ? 'limit'
-              : '1';
+              : // The page script forgets the words it kept only for this.
+                add && text !== '' && sent === 'sent'
+                ? 'added'
+                : '1';
         back(res, access.eventId, { noted }, 'note');
         return;
       }
