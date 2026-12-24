@@ -261,6 +261,43 @@ describe('the staff bar on a phone', () => {
     expect(hostBlock).toMatch(/body\.has-bar main\{padding-bottom:calc\(88px/);
   });
 
+  it('shows the bar, with one line above it and none below', () => {
+    expect(block).toMatch(
+      /^body\.has-bar>nav\.site\.sections\{display:flex;border-bottom:0\}/,
+    );
+    // The rule shared with the host site: the line above, and the room for the home indicator.
+    const shared =
+      /body\.has-bar>nav\.site\.sections,header\.site\.with-nav nav\.site\{([^}]*)\}/.exec(
+        hostBlock,
+      )?.[1];
+    expect(shared).toContain('border-top:1px solid var(--line);');
+    expect(shared).toContain(
+      'padding:var(--s1) var(--s1) calc(var(--s1) + env(safe-area-inset-bottom,0px))',
+    );
+  });
+
+  it('opens a list upward from the bar, never taller than the screen has room for', () => {
+    const sheet = /body\.has-bar>nav\.site\.sections \.sheet\{([^}]*)\}/.exec(
+      block,
+    )?.[1];
+    expect(sheet).toMatch(/^position:absolute;left:0;right:0;bottom:100%;/);
+    expect(sheet).toContain('max-height:calc(100dvh - 120px);overflow-y:auto');
+  });
+
+  it('labels stop growing before they touch, and keep their usual size', () => {
+    const cap = /font-size:min\(\.6875rem,([\d.]+)vw\)/.exec(block);
+    // Usual size is 11px from 360px up and 9px below it, so the cap must be above both.
+    expect((Number(cap?.[1]) * 360) / 100).toBeGreaterThan(11);
+    const small = /font-size:min\(\.5625rem,([\d.]+)vw\)/.exec(css);
+    expect((Number(small?.[1]) * 320) / 100).toBeGreaterThan(9);
+  });
+
+  it('a field reached by keyboard stops clear of the bar, on the staff site only', () => {
+    expect(block).toContain(
+      'html:has(body.has-bar>nav.site.sections){scroll-padding-bottom:calc(124px + env(safe-area-inset-bottom,0px))}',
+    );
+  });
+
   it('takes the menu rows away and leaves one row: the pages of the section you are in', () => {
     expect(block).toContain(
       'body.has-bar>nav.site:not(.sections) .tabs>a,body.has-bar>nav.site:not(.sections) summary,',

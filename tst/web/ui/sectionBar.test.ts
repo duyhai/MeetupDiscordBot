@@ -104,6 +104,16 @@ describe('the chart and gear icons', () => {
     },
   );
 
+  it('the chart is two axes and three bars; the gear is a toothed ring round a circle', () => {
+    const chart = icon('chart').value;
+    const gear = icon('gear').value;
+    expect(chart).toContain('d="M4 3.5v17h16.500"');
+    expect(chart).toContain('M8.500 16.500v-4M12.500 16.500V7M16.500 16.500');
+    expect(chart).not.toContain('<circle');
+    expect(gear).toContain('d="M10.3 5.3l.3-2.400h2.800l.3 2.400');
+    expect(gear).toContain('<circle cx="12" cy="12" r="3"');
+  });
+
   it('are two different drawings, and neither is another icon', () => {
     const all = ['home', 'calendar', 'people', 'star', 'clock', 'trophy'].map(
       (n) => icon(n as 'home').value,

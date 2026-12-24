@@ -19,6 +19,7 @@ interface El {
   querySelector(selector: string): El | null;
   querySelectorAll(selector: string): Iterable<El>;
   focus(): void;
+  blur(): void;
   dispatchEvent(event: object): boolean;
 }
 interface Win {
@@ -26,7 +27,9 @@ interface Win {
   eval(code: string): void;
   setTimeout(fn: () => void, ms: number): void;
   matchMedia?: (query: string) => { matches: boolean };
+  Event: new (type: string) => object;
   KeyboardEvent: new (type: string, init: object) => object;
+  dispatchEvent(event: object): boolean;
 }
 
 const page = (current: 'identity' | 'home') =>
@@ -91,6 +94,95 @@ describe('the staff bar with the kit script', () => {
     );
     expect(hosts.open).toBe(false);
     expect(document.activeElement).toBe(hosts.querySelector('summary'));
+  });
+
+  /** The bar with the Hosts list open and the kit script running. */
+  async function hostsOpen() {
+    const { window, document } = load();
+    window.eval(KIT_SCRIPT.value);
+    const [members, hosts] = sheets(document);
+    hosts.open = true;
+    await tick(window);
+    return { window, document, members, hosts };
+  }
+
+  it.each(['summary', 'a'])(
+    'Esc on another button of the bar (%s) closes the list and leaves focus there',
+    async (selector) => {
+      const { window, document, members, hosts } = await hostsOpen();
+      const button =
+        selector === 'a'
+          ? document.querySelector('nav.sections .tabs>a')
+          : members.querySelector('summary');
+      button.focus();
+      // As when a list is opened by touch or by a browser that moves no focus.
+      hosts.open = true;
+      await tick(window);
+      button.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'a', bubbles: true }),
+      );
+      expect(hosts.open).toBe(true);
+      button.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+      expect(hosts.open).toBe(false);
+      expect(document.activeElement).toBe(button);
+    },
+  );
+
+  it('Esc closes the list when nothing has focus, but not from a field on the page', async () => {
+    const { window, document, hosts } = await hostsOpen();
+    const esc = () =>
+      new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true });
+    document.querySelector('main').dispatchEvent(esc());
+    expect(hosts.open).toBe(true);
+    document.querySelector('body').dispatchEvent(esc());
+    expect(hosts.open).toBe(false);
+  });
+
+  it('closes the list when focus moves out of it, and leaves focus where it went', async () => {
+    const { document, members, hosts } = await hostsOpen();
+    hosts.querySelector('summary').focus();
+    hosts.querySelector('.sheet a').focus();
+    expect(hosts.open).toBe(true);
+    const next = members.querySelector('summary');
+    next.focus();
+    expect(hosts.open).toBe(false);
+    expect(document.activeElement).toBe(next);
+  });
+
+  it('keeps the list open when focus goes nowhere, as when the window loses it', async () => {
+    const { document, hosts } = await hostsOpen();
+    const link = hosts.querySelector('.sheet a');
+    link.focus();
+    link.blur();
+    expect(document.activeElement).not.toBe(link);
+    expect(hosts.open).toBe(true);
+  });
+
+  it('the menu a computer shows stays open when focus leaves it, or on Esc elsewhere in it', async () => {
+    const { window, document } = load();
+    window.eval(KIT_SCRIPT.value);
+    const [members, hosts] = rows(document);
+    expect(members.open).toBe(true);
+    members.querySelector('.nav-sub a').focus();
+    const other = hosts.querySelector('summary');
+    other.focus();
+    other.dispatchEvent(
+      new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+    expect(members.open).toBe(true);
+  });
+
+  it('Back to a page the browser kept closes the list, and not the menu row', async () => {
+    const { window, document, hosts } = await hostsOpen();
+    window.dispatchEvent(new window.Event('pageshow'));
+    expect(hosts.open).toBe(true);
+    const restored = new window.Event('pageshow');
+    Object.defineProperty(restored, 'persisted', { value: true });
+    window.dispatchEvent(restored);
+    expect(hosts.open).toBe(false);
+    expect(rows(document)[0].open).toBe(true);
   });
 });
 
