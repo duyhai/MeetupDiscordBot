@@ -432,6 +432,57 @@ table.award-board th:last-child,table.award-board td:last-child{white-space:nowr
 table.leaderboard tr.phone-only,p.table-toggle.phone-only{display:none}
 table.leaderboard tr.you-row,table.leaderboard tr.you-row td{background:var(--accent-soft)}
 table.leaderboard .c-more,details.all-hosts.phone-only{display:none}
+/* Leaderboard marks. A medal is a small disc with its letter, so colour is never the only clue, then how many; a best
+   streak is a small picture and a number. The medal colours are the same in light and dark: each disc carries its own
+   dark letter. */
+.marks{display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);font-size:var(--t-sm);
+  font-variant-numeric:tabular-nums;vertical-align:middle}
+.marks>b{display:inline-flex;align-items:center;gap:2px;font-weight:600;white-space:nowrap}
+/* The disc and its letter are drawn here, not in the page: a board has hundreds of them. */
+.marks>b::before{box-sizing:border-box;display:inline-grid;place-items:center;width:15px;height:15px;border:1.5px solid;border-radius:50%;
+  font-size:.5625rem;font-weight:800;line-height:1}
+.marks>b.g::before{content:"G";background:#f2c230;border-color:#a87b00;color:#3d2c00}
+.marks>b.s::before{content:"S";background:#cfd4da;border-color:#6d7681;color:#1f2933}
+.marks>b.b::before{content:"B";background:#d99a6c;border-color:#8a4f24;color:#3a1a05}
+.marks>i{display:inline-flex;align-items:center;gap:1px;color:var(--muted);font-style:normal;font-weight:600;white-space:nowrap}
+/* Each is a reference to the page's one sprite (marksLegend). */
+.marks>i svg{flex:none;width:14px;height:14px}
+.marks-sprite{position:absolute;width:0;height:0}
+/* A group with no marks holds a dash: quiet. */
+/* Leaderboard rows, two lines each. A computer: the name with the medals under it, the streaks running now with the
+   best ever under them in words, and the count at the end. These cells are only a phone's: what its opened row says,
+   and the link. */
+table.leaderboard td.c-detail,table.leaderboard td.c-link{display:none}
+@media print{table.leaderboard td.c-link{display:none!important}}
+@media (min-width:640px){table.leaderboard:not(.award-board) th{white-space:nowrap}
+table.leaderboard:not(.award-board) td.c-place,table.leaderboard:not(.award-board) td.c-events{padding-top:calc(var(--s2) + 1px)}
+table.leaderboard:not(.award-board) th.c-events,table.leaderboard:not(.award-board) td.c-events{text-align:right;padding-right:var(--s4)}
+table.leaderboard:not(.award-board) td.c-events{font-weight:700;font-variant-numeric:tabular-nums}
+table.leaderboard td.c-host .l2{display:flex;margin-top:3px}
+/* The streaks under a name are a phone's: here they have their own column. */
+table.leaderboard td.c-host .l2>i{display:none}
+/* The flame and the gem stay side by side: a long name takes the wrap, never the pair. */
+table.leaderboard td.c-st .marks{flex-wrap:nowrap}
+table.leaderboard td.c-st .marks>i{gap:3px;color:var(--fg)}
+table.leaderboard td.c-st .best{display:block;margin-top:3px;font-size:var(--t-sm);color:var(--muted)}
+table.leaderboard td.c-st .none{font-size:var(--t-sm);color:var(--muted)}}
+/* With room, the best ever stays on its one line; a tablet lets it wrap, so the name keeps some width. */
+@media (min-width:1024px){table.leaderboard td.c-st .best{white-space:nowrap}}
+.marks-legend{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s4);margin:var(--s3) 0 var(--s2);font-size:var(--t-sm)}
+.marks-legend>span{display:inline-flex;align-items:center;gap:var(--s1)}
+/* "You are 23rd of 64 hosts", above the table. */
+.standing{display:grid;gap:var(--s2);margin:0 0 var(--s3);padding:var(--s3);border-radius:var(--radius-ctl);
+  background:var(--accent-soft)}
+.standing p{margin:0}
+.standing-top{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 var(--s2)}
+.standing-top strong{font-size:1.375rem;line-height:1.2}
+.standing-stats{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s3);font-size:var(--t-sm)}
+.standing-next{font-size:var(--t-sm)}
+progress.standing-bar{appearance:none;display:block;width:100%;height:6px;border:0;border-radius:999px;overflow:hidden;
+  background:color-mix(in srgb,var(--fg) 14%,transparent)}
+progress.standing-bar::-webkit-progress-bar{background:transparent}
+progress.standing-bar::-webkit-progress-value{background:var(--accent);border-radius:999px}
+progress.standing-bar::-moz-progress-bar{background:var(--accent);border-radius:999px}
 details.all-hosts{margin-top:var(--s3)}
 table.stack td.gap-cell{padding:var(--s2) var(--s3);text-align:center;color:var(--muted);font-size:var(--t-sm)}
 table.stack td.gap-cell::before{content:none}
@@ -563,6 +614,11 @@ padding-right:var(--s3);box-sizing:content-box;font-size:var(--t-sm);font-weight
 @media (min-width:640px) and (max-width:1023.98px){table.stack.tl-table td{padding-left:12rem}
 table.stack.tl-table td::before{width:calc(12rem - var(--s3));margin-left:-12rem}}
 @media (max-width:639.98px){table.leaderboard tr.phone-only{display:block}
+/* A phone has no streak column: its rows say the medals and streaks in labelled lines (cards where the script did
+   not run, the opened row where it did), and link the host's page. The medals in words are in those lines. */
+table.leaderboard td.c-st,table.leaderboard td.c-host .hw,table.leaderboard td.c-host .l2{display:none}
+table.leaderboard td.c-detail{display:flow-root}
+table.leaderboard td.c-link{display:block}
 p.table-toggle.phone-only{display:block}
 table.leaderboard tr.desktop-only,p.table-toggle.desktop-only,details.all-hosts.desktop-only{display:none}
 details.all-hosts.phone-only{display:block}
@@ -1119,18 +1175,34 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
 .lb-js table.leaderboard:not(.award-board) td.c-host .who bdi{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lb-js table.leaderboard:not(.award-board) td.c-host .badge{flex:none}
 /* The viewer's own row shares the line with the "You" badge: their name wraps and is never cut. */
-.lb-js table.leaderboard:not(.award-board) tr.you-row td.c-host .who bdi{overflow:visible;white-space:normal;overflow-wrap:break-word}
 /* On the narrowest phones the badge goes under the name, which then has the whole column. */
-@media (max-width:359.98px){.lb-js table.leaderboard:not(.award-board) tr.you-row td.c-host{flex-wrap:wrap;padding:var(--s1) 0}
+@media (max-width:359.98px){.lb-js table.leaderboard:not(.award-board) tr.you-row td.c-host .l1{flex-wrap:wrap}
 .lb-js table.leaderboard:not(.award-board) tr.you-row td.c-host .who{flex:0 0 100%}}
 .lb-js table.leaderboard:not(.award-board) td.c-events{min-width:1.5rem;text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
 .lb-js table.leaderboard:not(.award-board) td.c-more{display:block}
+/* A phone has no streak column: the marks are under the name, the words in the opened row. */
+.lb-js table.leaderboard:not(.award-board) td.c-st{display:none}
 .lb-js table.leaderboard:not(.award-board) td.c-detail{display:none;order:1;flex:0 0 100%;
   padding:0 var(--s2) var(--s1) calc(1.75rem + var(--s2));
   font-size:var(--t-sm)}
-.lb-js table.leaderboard:not(.award-board) td.c-detail::before{content:attr(data-label) ": ";float:none;width:auto;margin:0;padding:0;
-  font-weight:600;color:var(--muted)}
-.lb-js table.leaderboard:not(.award-board) tr.open td.c-detail{display:block}
+.lb-js table.leaderboard:not(.award-board) td.c-detail::before{content:attr(data-label);flex:0 0 5.5rem;float:none;width:auto;
+  margin:0;padding:0;font-weight:600;color:var(--muted)}
+.lb-js table.leaderboard:not(.award-board) tr.open td.c-detail{display:flex;gap:var(--s2)}
+.lb-js table.leaderboard:not(.award-board) tr.open td.c-detail[data-label="Best ever"],
+.lb-js table.leaderboard:not(.award-board) tr.open td.c-link{padding-bottom:var(--s2)}
+:root.lb-js table.leaderboard:not(.award-board) tbody tr.open:not(.you-row){background:var(--raised);
+  border-radius:var(--radius-ctl)}
+/* Two lines per host: the name with the whole width to itself, and under it the small marks (medals, and the streaks
+   running now). The opened row says the same in words. */
+:root.lb-js table.leaderboard:not(.award-board) tbody tr{min-height:52px}
+.lb-js table.leaderboard:not(.award-board) td.c-host{display:grid;gap:1px;padding:var(--s1) 0}
+.lb-js table.leaderboard:not(.award-board) td.c-host .l1{display:flex;align-items:center;gap:var(--s2);min-width:0}
+/* With the line to itself a name is never cut: a very long one wraps. */
+.lb-js table.leaderboard:not(.award-board) td.c-host .l1 .who bdi{overflow:visible;white-space:normal;overflow-wrap:break-word}
+.lb-js table.leaderboard:not(.award-board) td.c-host .l2{display:flex;justify-self:start;gap:var(--s1) var(--s2);font-size:.75rem}
+.lb-js table.leaderboard:not(.award-board) td.c-host .l2>b::before{width:13px;height:13px;font-size:.5rem}
+/* The opened row says the marks in words: the line of them goes. On paper every row is opened, so it goes there too. */
+.lb-js table.leaderboard:not(.award-board) tr.open td.c-host .l2{display:none}
 /* A host with no medal in an awarded month: no bare "Medal:" line. */
 .lb-js table.leaderboard:not(.award-board) tr.open td.c-detail:empty{display:none}
 .lb-js table.leaderboard:not(.award-board) td.gap-cell{flex:1;padding:var(--s2)}
@@ -1147,6 +1219,8 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
 .all-hosts>.ui-collapsible-body{padding:0 0 var(--s2)}
 /* On paper nothing can be opened: every row shows its details, and no arrows. */
 @media print{.lb-js table.leaderboard:not(.award-board) td.c-detail{display:block}
+.lb-js table.leaderboard:not(.award-board) td.c-detail::before{margin-right:.5em}
+.lb-js table.leaderboard:not(.award-board) td.c-host .l2{display:none}
 .lb-js table.leaderboard:not(.award-board) td.c-detail:empty,.lb-js table.leaderboard:not(.award-board) td.c-more{display:none}}}
 /* Event fees: the set-fee page, the text to paste, and Home's fee line. */
 .crumb{font-size:var(--t-sm);color:var(--muted);margin:0 0 var(--s2)}

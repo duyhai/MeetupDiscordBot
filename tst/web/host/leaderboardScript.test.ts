@@ -1,7 +1,10 @@
 import { JSDOM } from 'jsdom';
 import { describe, expect, it, vi } from 'vitest';
 
-import { LEADERBOARD_SCRIPT } from '../../../src/web/host/leaderboardPage.js';
+import {
+  LEADERBOARD_READY_SCRIPT,
+  LEADERBOARD_SCRIPT,
+} from '../../../src/web/host/leaderboardPage.js';
 
 const FULL_LIST = '/host/leaderboard?view=all&hosts=all';
 const TABLE =
@@ -280,6 +283,35 @@ describe('the leaderboard script: a phone row', () => {
     click(button);
     expect(row.classList.contains('open')).toBe(false);
     expect(button.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('the head script alone opens a row: the arrow works before the end of the page arrives', () => {
+    const window = openPage();
+    window.eval(LEADERBOARD_READY_SCRIPT.value);
+    const doc = window.document;
+    expect(doc.documentElement.classList.contains('lb-js')).toBe(true);
+    const row = need(doc.getElementById('row'));
+    const button = need(row.querySelector('button.row-more'));
+    const click = () =>
+      button.dispatchEvent(
+        new window.MouseEvent('click', { bubbles: true, cancelable: true }),
+      );
+    click();
+    expect(row.classList.contains('open')).toBe(true);
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+    // The script at the end of the page then adds no second listener: one
+    // click still changes the row once, and the fold is still built.
+    window.fetch = vi.fn();
+    window.eval(LEADERBOARD_SCRIPT.value);
+    expect(doc.querySelector('details.all-hosts')).not.toBeNull();
+    click();
+    expect(row.classList.contains('open')).toBe(false);
+    click();
+    expect(row.classList.contains('open')).toBe(true);
+    // Run twice (a page that carries it twice): still one listener.
+    window.eval(LEADERBOARD_READY_SCRIPT.value);
+    click();
+    expect(row.classList.contains('open')).toBe(false);
   });
 
   it('a tap anywhere else on the row does the same', () => {
