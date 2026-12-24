@@ -1132,6 +1132,100 @@ describe('host leaderboard', () => {
       return many;
     };
 
+    // 45 hosts: two full batches and one of five.
+    const fortyFive = () => {
+      const many: LeaderboardEvent[] = [];
+      for (let h = 0; h < 45; h += 1) {
+        const id = h === 30 ? '4242' : String(100 + h);
+        for (let n = 0; n < 45 - h; n += 1) {
+          many.push(ev(`2025-0${1 + (n % 9)}-1${n % 9}`, [id]));
+        }
+      }
+      return many;
+    };
+
+    it('serves a batch of twenty rows, alone, and says how many hosts there are', async () => {
+      const { req, sid } = await app(fakeStore(fortyFive(), NAMES));
+      const get = async (query: string) =>
+        req.get(`/host/leaderboard/hosts${query}`).set('Cookie', sid);
+      const first = await get('');
+      expect(first.status).toBe(200);
+      expect(
+        first.text
+          .trim()
+          .startsWith(
+            '<table class="stack leaderboard" data-total="45" data-shown="20">',
+          ),
+      ).toBe(true);
+      expect(rowsOf(first.text).map((r) => r[0])).toEqual(
+        Array.from({ length: 20 }, (_x, i) => String(i + 1)),
+      );
+      // Asked for by name, the first batch is the same.
+      expect((await get('?from=0')).text).toBe(first.text);
+      const second = await get('?from=20');
+      expect(second.text).toContain('data-total="45" data-shown="40"');
+      expect(rowsOf(second.text).map((r) => r[0])).toEqual(
+        Array.from({ length: 20 }, (_x, i) => String(i + 21)),
+      );
+      // The viewer is 31st: their row is marked in the batch it falls in.
+      expect(second.text).toContain('class="you-row"');
+      expect(first.text).not.toContain('class="you-row"');
+      const last = await get('?from=40');
+      expect(last.text).toContain('data-total="45" data-shown="45"');
+      expect(rowsOf(last.text)).toHaveLength(5);
+      // No batch has a gap row or a row for one width only.
+      [first, second, last].forEach((res) => {
+        expect(res.type).toBe('text/html');
+        expect(res.text.trim().endsWith('</table>')).toBe(true);
+        expect(res.text).not.toContain('gap-row');
+        expect(res.text).not.toContain('desktop-only');
+        expect(res.text).not.toContain('phone-only');
+      });
+      // The full page, for where the script did not run, still lists all.
+      const page = await req
+        .get('/host/leaderboard?view=all&hosts=all')
+        .set('Cookie', sid);
+      expect(rowsOf(page.text)).toHaveLength(45);
+      expect(page.text).not.toContain('data-total="');
+    });
+
+    it.each([
+      ['past the end', '?from=60'],
+      ['exactly the end', '?from=45'],
+      ['not a whole batch', '?from=10'],
+      ['negative', '?from=-20'],
+      ['not a number', '?from=abc'],
+      ['a number with more after it', '?from=20abc'],
+      ['a decimal', '?from=20.0'],
+      ['with a leading zero', '?from=020'],
+      ['in another notation', '?from=2e1'],
+      ['empty', '?from='],
+      ['given twice', '?from=20&from=40'],
+      ['far too long', '?from=20000000000000000000'],
+    ])('refuses a start that is %s', async (_what, query) => {
+      const store = fakeStore(fortyFive(), NAMES);
+      const { req, sid } = await app(store);
+      const res = await req
+        .get(`/host/leaderboard/hosts${query}`)
+        .set('Cookie', sid);
+      expect(res.status).toBe(400);
+      expect(res.text).toBe('Bad request');
+      expect(res.text).not.toContain('<table');
+    });
+
+    it('a start is checked before anything is read, and never without signing in', async () => {
+      const store = fakeStore(fortyFive(), NAMES);
+      const { req, sid } = await app(store);
+      const reads = store.mocks.hostedEvents.mock.calls.length;
+      await req.get('/host/leaderboard/hosts?from=abc').set('Cookie', sid);
+      expect(store.mocks.hostedEvents.mock.calls.length).toBe(reads);
+      const out = await req.get('/host/leaderboard/hosts?from=20');
+      expect(out.status).toBe(302);
+      expect(out.text).not.toContain('<table');
+      const outBad = await req.get('/host/leaderboard/hosts?from=abc');
+      expect(outBad.status).toBe(302);
+    });
+
     it('serves every row alone at the address the script fetches', async () => {
       const { req, sid } = await app(
         fakeStore(twenty(), { ...NAMES, '100': HOSTILE }),
@@ -1141,7 +1235,11 @@ describe('host leaderboard', () => {
       expect(res.type).toBe('text/html');
       // The table and nothing else: the script checks this very start.
       expect(
-        res.text.trim().startsWith('<table class="stack leaderboard">'),
+        res.text
+          .trim()
+          .startsWith(
+            '<table class="stack leaderboard" data-total="20" data-shown="20">',
+          ),
       ).toBe(true);
       expect(res.text.trim().endsWith('</table>')).toBe(true);
       expect(res.text).not.toContain('<html');

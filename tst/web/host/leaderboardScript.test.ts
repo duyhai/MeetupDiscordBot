@@ -7,8 +7,19 @@ import {
 } from '../../../src/web/host/leaderboardPage.js';
 
 const FULL_LIST = '/host/leaderboard?view=all&hosts=all';
-const TABLE =
-  '<table class="stack leaderboard"><tbody><tr><td>1</td></tr><tr><td>2</td></tr></tbody></table>';
+/** One batch as the route sends it: hosts `from + 1` up to `to` of `total`. */
+const batch = (from: number, to: number, total = 64, link = true): string => {
+  const rows = Array.from({ length: to - from }, (_x, i) => {
+    const n = from + i + 1;
+    const name = link
+      ? `<a href="/host/hosts/${n}">Host ${n}</a>`
+      : `Host ${n}`;
+    return `<tr><td class="c-place">${n}</td><td class="event c-host">${name}</td></tr>`;
+  }).join('');
+  const open = `<table class="stack leaderboard" data-total="${total}" data-shown="${to}">`;
+  return `${open}<thead><tr><th>Place</th></tr></thead><tbody>${rows}</tbody></table>`;
+};
+const TABLE = batch(0, 20);
 const PAGE = `<body>
   <table class="stack leaderboard"><tbody>
     <tr id="row">
@@ -25,6 +36,8 @@ const PAGE = `<body>
 // The repo has no DOM types (and none for jsdom): only what these tests touch.
 interface El {
   open: boolean;
+  hidden: boolean;
+  click(): void;
   className: string;
   textContent: string | null;
   style: { display: string };
@@ -41,6 +54,7 @@ interface Win {
   clearTimeout: unknown;
   document: El & {
     documentElement: El;
+    activeElement: El | null;
     getElementById(id: string): El | null;
   };
   MouseEvent: new (type: string, init?: object) => object;
@@ -130,7 +144,29 @@ function setup(first: Reply | 'never' | 'reject' = {}) {
   };
   const status = () => fold.querySelector('[role="status"]')?.textContent ?? '';
   const body = () => need(fold.querySelector('.ui-collapsible-body'));
-  return { window, doc, fold, fetch, answer, toggle, status, body };
+  const rows = () => body().querySelectorAll('tbody tr:not(.ph)');
+  const waiting = () => body().querySelectorAll('tbody tr.ph');
+  const button = () => need(body().querySelector('.more-hosts button'));
+  const count = () => body().querySelector('.more-count')?.textContent ?? '';
+  const more = async () => {
+    button().click();
+    await settle();
+  };
+  return {
+    window,
+    doc,
+    fold,
+    fetch,
+    answer,
+    toggle,
+    status,
+    body,
+    rows,
+    waiting,
+    button,
+    count,
+    more,
+  };
 }
 
 describe('the leaderboard script: the "All N hosts" fold', () => {
@@ -158,9 +194,9 @@ describe('the leaderboard script: the "All N hosts" fold', () => {
     expect(init.credentials).toBe('same-origin');
     expect(init.signal).toBeDefined();
     expect(body().querySelectorAll('table.leaderboard tbody tr')).toHaveLength(
-      2,
+      20,
     );
-    expect(status()).toBe('2 hosts listed');
+    expect(status()).toBe('Showing 20 of 64 hosts');
     // Closing and opening again asks nothing more.
     await toggle(false);
     await toggle(true);
@@ -171,10 +207,28 @@ describe('the leaderboard script: the "All N hosts" fold', () => {
   });
 
   it('says it is loading while the reply is on its way, and a second open does not ask twice', async () => {
-    const { fetch, toggle, status, body } = setup('never');
+    const page = setup('never');
+    const { fetch, toggle, status, body } = page;
     await toggle(true);
-    expect(status()).toBe('Getting the list…');
-    expect(body().textContent).toBe('Getting the list…');
+    expect(status()).toBe('Getting the first 20 of 64 hosts…');
+    // Not words in an empty box: a table with its headings and twenty grey
+    // rows in a row's shape, hidden from screen readers.
+    const { waiting, rows, count, button } = page;
+    expect(waiting()).toHaveLength(20);
+    expect(rows()).toHaveLength(0);
+    Array.from(waiting()).forEach((row) => {
+      expect(row.getAttribute('aria-hidden')).toBe('true');
+      expect(row.textContent).toBe('');
+      expect(row.querySelectorAll('td')).toHaveLength(5);
+      expect(row.querySelector('td.c-host .l1 .ph-bar')).not.toBeNull();
+      expect(row.querySelector('td.c-host .l2 .ph-bar')).not.toBeNull();
+      expect(row.querySelector('td.c-st .best .ph-bar')).not.toBeNull();
+    });
+    expect(
+      Array.from(body().querySelectorAll('thead th')).map((h) => h.textContent),
+    ).toEqual(['Place', 'Host', 'Streaks running now', 'Events']);
+    expect(count()).toBe('Getting the first 20 of 64 hosts…');
+    expect(button().hidden).toBe(true);
     await toggle(false);
     await toggle(true);
     expect(fetch).toHaveBeenCalledTimes(1);
@@ -221,7 +275,7 @@ describe('the leaderboard script: the "All N hosts" fold', () => {
     await toggle(true);
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(body().querySelector('table.leaderboard')).not.toBeNull();
-    expect(status()).toBe('2 hosts listed');
+    expect(status()).toBe('Showing 20 of 64 hosts');
   });
 
   it('gives up after ten seconds, with the same message', async () => {
@@ -249,7 +303,7 @@ describe('the leaderboard script: the "All N hosts" fold', () => {
       }
       await vi.advanceTimersByTimeAsync(9_999);
       expect(fold.querySelector('[role="status"]')?.textContent).toBe(
-        'Getting the list…',
+        'Getting the first 20 of 64 hosts…',
       );
       await vi.advanceTimersByTimeAsync(2);
       expect(fold.querySelector('[role="status"]')?.textContent).toBe(
@@ -259,6 +313,189 @@ describe('the leaderboard script: the "All N hosts" fold', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('the leaderboard script: "Show 20 more"', () => {
+  it('the first batch ends with the count and the button', async () => {
+    const { toggle, rows, waiting, count, button, body } = setup();
+    await toggle(true);
+    expect(rows()).toHaveLength(20);
+    expect(waiting()).toHaveLength(0);
+    expect(count()).toBe('Showing 20 of 64 hosts');
+    expect(button().hidden).toBe(false);
+    expect(button().textContent).toBe('Show 20 more');
+    expect(button().getAttribute('type')).toBe('button');
+    expect(button().getAttribute('aria-disabled')).toBeNull();
+    expect(body().querySelector('.more-err')?.hidden).toBe(true);
+  });
+
+  it('asks for the next batch by where it starts, and shows grey rows while it is on its way', async () => {
+    const page = setup();
+    const { fetch, answer, toggle, more, rows, waiting, button, status } = page;
+    await toggle(true);
+    answer('never');
+    await more();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const [url, init] = fetch.mock.calls[1] as [string, FetchInit];
+    expect(url).toBe('/host/leaderboard/hosts?from=20');
+    expect(init.credentials).toBe('same-origin');
+    // The hosts already there stay; twenty grey rows follow them.
+    expect(rows()).toHaveLength(20);
+    expect(waiting()).toHaveLength(20);
+    expect(button().textContent).toBe('Getting 20 more…');
+    // Still a button, so focus stays on it; a second press asks nothing.
+    expect(button().getAttribute('aria-disabled')).toBe('true');
+    expect(status()).toBe('Getting 20 more hosts…');
+    await more();
+    await more();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(waiting()).toHaveLength(20);
+  });
+
+  it('adds the batch after the rows, says how many are shown, and moves focus to its first host', async () => {
+    const page = setup();
+    const { doc, answer, toggle, more, rows, waiting, count, button, status } =
+      page;
+    await toggle(true);
+    answer({ body: batch(20, 40) });
+    await more();
+    expect(waiting()).toHaveLength(0);
+    expect(
+      Array.from(rows()).map((r) => r.querySelector('.c-place')?.textContent),
+    ).toEqual(Array.from({ length: 40 }, (_x, i) => String(i + 1)));
+    expect(count()).toBe('Showing 40 of 64 hosts');
+    expect(status()).toBe('Showing 40 of 64 hosts');
+    expect(button().textContent).toBe('Show 20 more');
+    expect(button().getAttribute('aria-disabled')).toBeNull();
+    expect(doc.activeElement?.textContent).toBe('Host 21');
+    expect(doc.activeElement?.getAttribute('href')).toBe('/host/hosts/21');
+  });
+
+  it('the last batch is as small as what is left, and then the button goes', async () => {
+    const {
+      fetch,
+      answer,
+      toggle,
+      more,
+      rows,
+      waiting,
+      count,
+      button,
+      status,
+    } = setup();
+    await toggle(true);
+    answer({ body: batch(20, 40) });
+    await more();
+    answer({ body: batch(40, 60) });
+    await more();
+    expect(button().textContent).toBe('Show 4 more');
+    answer('never');
+    await more();
+    expect(waiting()).toHaveLength(4);
+    expect(button().textContent).toBe('Getting 4 more…');
+    expect((fetch.mock.calls[3] as [string])[0]).toBe(
+      '/host/leaderboard/hosts?from=60',
+    );
+    // That one never answered; a board of 44 ends on its third batch.
+    const short = setup({ body: batch(0, 20, 44) });
+    await short.toggle(true);
+    short.answer({ body: batch(20, 40, 44) });
+    await short.more();
+    expect(short.button().textContent).toBe('Show 4 more');
+    short.answer({ body: batch(40, 44, 44) });
+    await short.more();
+    expect(short.rows()).toHaveLength(44);
+    expect(short.count()).toBe('All 44 hosts shown');
+    expect(short.status()).toBe('All 44 hosts shown');
+    expect(short.button().hidden).toBe(true);
+    expect(rows()).toHaveLength(60);
+    expect(count()).toBe('Showing 60 of 64 hosts');
+    expect(status()).toBe('Getting 4 more hosts…');
+  });
+
+  it('a host with no page of their own still takes focus: the row does', async () => {
+    const { doc, answer, toggle, more } = setup();
+    await toggle(true);
+    answer({ body: batch(20, 40, 64, false) });
+    await more();
+    expect(doc.activeElement?.getAttribute('tabindex')).toBe('-1');
+    expect(doc.activeElement?.querySelector('.c-place')?.textContent).toBe(
+      '21',
+    );
+  });
+
+  it.each<[string, Reply | 'reject']>([
+    ['a failed request', 'reject'],
+    ['an error status', { ok: false }],
+    ['a redirected reply (the session ended)', { redirected: true }],
+    [
+      'a 200 that is the sign-in page',
+      { body: '<html><h1>Sign in</h1></html>' },
+    ],
+    ['a table with no rows', { body: batch(20, 20) }],
+  ])(
+    '%s: the rows stay, it says so, and "Try again" asks again',
+    async (_name, bad) => {
+      const page = setup();
+      const {
+        fetch,
+        answer,
+        toggle,
+        more,
+        rows,
+        waiting,
+        count,
+        button,
+        status,
+      } = page;
+      await toggle(true);
+      answer(bad);
+      await more();
+      expect(rows()).toHaveLength(20);
+      expect(waiting()).toHaveLength(0);
+      const err = need(page.body().querySelector('.more-err'));
+      expect(err.hidden).toBe(false);
+      expect(err.textContent).toBe('Could not get more hosts.');
+      expect(status()).toBe('Could not get more hosts.');
+      expect(count()).toBe('Showing 20 of 64 hosts');
+      expect(button().textContent).toBe('Try again');
+      expect(button().getAttribute('aria-disabled')).toBeNull();
+      answer({ body: batch(20, 40) });
+      await more();
+      expect((fetch.mock.calls[2] as [string])[0]).toBe(
+        '/host/leaderboard/hosts?from=20',
+      );
+      expect(rows()).toHaveLength(40);
+      expect(err.hidden).toBe(true);
+      expect(button().textContent).toBe('Show 20 more');
+    },
+  );
+
+  it('a board with no number in its link still loads, and counts from the reply', async () => {
+    const window = openPage();
+    const link = need(window.document.querySelector('p.table-toggle a'));
+    link.textContent = 'Show all hosts';
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(reply({ body: batch(0, 20, 31) }));
+    window.fetch = fetch;
+    window.eval(LEADERBOARD_SCRIPT.value);
+    const fold = need(window.document.querySelector('details.all-hosts'));
+    fold.open = true;
+    expect(fold.querySelector('summary')?.textContent).toBe('All hosts');
+    for (let i = 0; i < 5; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
+    }
+    expect(fold.querySelector('.more-count')?.textContent).toBe(
+      'Showing 20 of 31 hosts',
+    );
+    expect(fold.querySelector('.more-hosts button')?.textContent).toBe(
+      'Show 11 more',
+    );
   });
 });
 

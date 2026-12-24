@@ -415,6 +415,24 @@ table.leaderboard td.c-st .best{display:block;margin-top:3px;font-size:var(--t-s
 table.leaderboard td.c-st .none{font-size:var(--t-sm);color:var(--muted)}}
 /* With room, the best ever stays on its one line; a tablet lets it wrap, so the name keeps some width. */
 @media (min-width:1024px){table.leaderboard td.c-st .best{white-space:nowrap}}
+/* "All N hosts", a batch at a time (LEADERBOARD_SCRIPT). While a batch is on its way its rows are grey bars in a
+   row's shape and height, so nothing jumps when the hosts arrive. The bars do not move: nothing to turn off for
+   reduced motion. */
+.ph-bar{display:inline-block;width:8em;max-width:100%;height:.7em;border-radius:4px;vertical-align:middle;
+  background:color-mix(in srgb,var(--muted) 28%,transparent)}
+.ph-bar.sm{height:.55em}
+.ph-bar.n{width:1.4em}
+.ph-bar.a{width:9em}.ph-bar.b{width:6.5em}.ph-bar.c{width:11em}.ph-bar.d{width:7.5em}
+.ph-bar.sm.a{width:5em}.ph-bar.sm.b{width:3.5em}.ph-bar.sm.c{width:12em}.ph-bar.sm.d{width:4.5em}
+@media (min-width:640px){table.leaderboard tr.ph{height:65px}}
+.more-hosts{display:flex;flex-direction:column;align-items:center;gap:var(--s2);margin-top:var(--s3)}
+.more-hosts>p{margin:0;text-align:center}
+.more-hosts>[hidden]{display:none}
+.more-count{font-size:var(--t-sm);color:var(--muted)}
+.more-err{font-weight:600;color:var(--attn-ink)}
+.more-hosts>button{width:100%;max-width:22rem}
+/* Still a button while it waits, so focus stays on it: only quieter. */
+.more-hosts>button[aria-disabled="true"]{opacity:.6;cursor:progress}
 .marks-legend{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s4);margin:var(--s3) 0 var(--s2);font-size:var(--t-sm)}
 .marks-legend>span{display:inline-flex;align-items:center;gap:var(--s1)}
 /* "You are 23rd of 64 hosts", above the table. */
@@ -1072,6 +1090,9 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
 .lb-js table.leaderboard:not(.award-board) tr.you-row td.c-host .who{flex:0 0 100%}}
 .lb-js table.leaderboard:not(.award-board) td.c-events{min-width:1.5rem;text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
 .lb-js table.leaderboard:not(.award-board) td.c-more{display:block}
+/* A placeholder row has no arrow: its cell keeps the arrow's width, so the count sits where it will. */
+.lb-js table.leaderboard:not(.award-board) tr.ph td.c-more{flex:0 0 var(--tap)}
+.lb-js table.leaderboard:not(.award-board) tr.ph td.c-events{text-align:right}
 /* A phone has no streak column: the marks are under the name, the words in the opened row. */
 .lb-js table.leaderboard:not(.award-board) td.c-st{display:none}
 .lb-js table.leaderboard:not(.award-board) td.c-detail{display:none;order:1;flex:0 0 100%;
