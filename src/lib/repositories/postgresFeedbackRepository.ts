@@ -68,7 +68,9 @@ export interface FeedbackAsk extends NewAsk {
  * Idempotent; runs under the dashboard schema lock. One row per (event,
  * person it is about, person asked). cohost_feedback_start holds when the
  * feature first ran here: nothing is asked automatically about an event
- * before it.
+ * before it. cohost_welcomes has one row per person welcomed after their
+ * first co-hosted event, kept for good so nobody is welcomed twice;
+ * cohost_welcome_start is empty until the first tick with the flag on.
  */
 export const FEEDBACK_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS cohost_feedback_start (
@@ -116,6 +118,14 @@ BEGIN
 END $$;
 CREATE INDEX IF NOT EXISTS cohost_feedback_asked ON cohost_feedback (asked_member_id, closes_at);
 CREATE INDEX IF NOT EXISTS cohost_feedback_about ON cohost_feedback (about_member_id);
+CREATE TABLE IF NOT EXISTS cohost_welcome_start (
+  only_row   BOOLEAN PRIMARY KEY DEFAULT true CHECK (only_row),
+  started_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cohost_welcomes (
+  member_id   TEXT PRIMARY KEY CHECK (member_id ~ ${MEETUP_ID_SQL}),
+  welcomed_at TIMESTAMPTZ NOT NULL
+);
 `;
 
 /** FEEDBACK_SCHEMA_SQL in one transaction under the dashboard schema lock. */
@@ -234,6 +244,35 @@ export class PostgresFeedbackRepository {
       'SELECT started_at FROM cohost_feedback_start',
     );
     return rows[0].started_at;
+  }
+
+  /**
+   * When welcomes started: `now` the first time this is called, and that
+   * same moment ever after. Later than startedAt() where feedback ran
+   * first, so nobody is welcomed for an event from before welcomes existed.
+   */
+  async welcomeStartedAt(now: Date): Promise<Date> {
+    await this.pool.query(
+      'INSERT INTO cohost_welcome_start (started_at) VALUES ($1) ON CONFLICT DO NOTHING',
+      [now],
+    );
+    const { rows } = await this.pool.query<{ started_at: Date }>(
+      'SELECT started_at FROM cohost_welcome_start',
+    );
+    return rows[0].started_at;
+  }
+
+  /**
+   * True once per member, ever. Taken before the message goes out: a
+   * restart in between loses that welcome, and never sends it twice.
+   */
+  async claimWelcome(memberId: string, now: Date): Promise<boolean> {
+    const result = await this.pool.query(
+      `INSERT INTO cohost_welcomes (member_id, welcomed_at) VALUES ($1, $2)
+       ON CONFLICT (member_id) DO NOTHING`,
+      [memberId, now],
+    );
+    return result.rowCount === 1;
   }
 
   /** Existing (event, about, asked) rows are left alone. Returns how many were new. */

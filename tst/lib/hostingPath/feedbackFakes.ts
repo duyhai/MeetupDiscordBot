@@ -21,13 +21,23 @@ type Store = Pick<
   | 'askAgain'
   | 'progressOf'
   | 'notesFor'
+  | 'welcomeStartedAt'
+  | 'claimWelcome'
 >;
 
 /** The store's rules, in memory. `rows` is live: tests read and seed it. */
 export function memoryFeedbackStore(
   startedAt: Date,
   seed: Partial<FeedbackAsk>[] = [],
-): { store: Store; rows: FeedbackAsk[]; askedAgain: Map<string, Date> } {
+  welcomesStarted?: Date,
+): {
+  store: Store;
+  rows: FeedbackAsk[];
+  askedAgain: Map<string, Date>;
+  welcomeStart: () => Date | undefined;
+} {
+  let welcomeStart = welcomesStarted;
+  const welcomedIds = new Set<string>();
   const rows: FeedbackAsk[] = [];
   const askedAgain = new Map<string, Date>();
   const open = (a: FeedbackAsk, now: Date) => a.closesAt > now;
@@ -59,6 +69,15 @@ export function memoryFeedbackStore(
   );
   const store: Store = {
     startedAt: async () => startedAt,
+    welcomeStartedAt: async (now) => {
+      welcomeStart ??= now;
+      return welcomeStart;
+    },
+    claimWelcome: async (memberId) => {
+      const first = !welcomedIds.has(memberId);
+      welcomedIds.add(memberId);
+      return first;
+    },
     add: async (asks) => {
       let added = 0;
       asks.forEach((a) => {
@@ -184,5 +203,5 @@ export function memoryFeedbackStore(
       return 'asked';
     },
   };
-  return { store, rows, askedAgain };
+  return { store, rows, askedAgain, welcomeStart: () => welcomeStart };
 }

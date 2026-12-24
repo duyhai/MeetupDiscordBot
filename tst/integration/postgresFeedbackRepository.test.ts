@@ -401,6 +401,48 @@ const ask = (over: Partial<NewAsk> = {}): NewAsk => ({
       expect(await repo.get('not-a-number')).toBeUndefined();
     });
 
+    describe('welcomes', () => {
+      beforeEach(async () => {
+        await pool.query('TRUNCATE cohost_welcomes, cohost_welcome_start');
+      });
+
+      it('gives a claim once per person, ever, and to one of two callers', async () => {
+        const both = await Promise.all([
+          repo.claimWelcome('111', NOW),
+          repo.claimWelcome('111', NOW),
+        ]);
+        expect(both.sort()).toEqual([false, true]);
+        expect(await repo.claimWelcome('111', days(400))).toBe(false);
+        expect(await repo.claimWelcome('222', NOW)).toBe(true);
+        // Still taken after a restart, and after old feedback is deleted.
+        await ensureFeedbackSchema(pool);
+        await repo.purge(days(800));
+        expect(
+          await new PostgresFeedbackRepository(pool).claimWelcome('111', NOW),
+        ).toBe(false);
+        await expect(repo.claimWelcome('not-an-id', NOW)).rejects.toThrow();
+      });
+
+      it('starts the first time it is asked, and never moves', async () => {
+        // Making the tables does not start it.
+        await ensureFeedbackSchema(pool);
+        const { rows } = await pool.query('SELECT 1 FROM cohost_welcome_start');
+        expect(rows).toEqual([]);
+        expect(await repo.welcomeStartedAt(NOW)).toEqual(NOW);
+        expect(await repo.welcomeStartedAt(days(3))).toEqual(NOW);
+        await ensureFeedbackSchema(pool);
+        expect(await repo.welcomeStartedAt(days(4))).toEqual(NOW);
+      });
+
+      it('adds its tables to a database that has only the feedback ones', async () => {
+        await pool.query('DROP TABLE cohost_welcomes, cohost_welcome_start');
+        await repo.add([ask()]);
+        await ensureFeedbackSchema(pool);
+        expect(await repo.claimWelcome('111', NOW)).toBe(true);
+        expect(await only()).toMatchObject({ askedId: '5151' });
+      });
+    });
+
     describe('purge', () => {
       const left = async () => {
         const { rows } = await pool.query<{ meetup_event_id: string }>(

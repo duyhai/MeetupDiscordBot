@@ -14,6 +14,7 @@ import {
   requestsChannelId,
 } from '../../../src/web/host/hostServices.js';
 import { GqlMeetupClient } from '../../../src/lib/client/meetup/gqlClient.js';
+import { InMemoryMemberRepository } from '../../../src/lib/repositories/inMemoryMemberRepository.js';
 import { PostgresCohostRepository } from '../../../src/lib/repositories/postgresCohostRepository.js';
 import { PostgresSnapshotRepository } from '../../../src/lib/repositories/postgresSnapshotRepository.js';
 import { PostgresEventAnnouncementRepository } from '../../../src/lib/repositories/postgresEventAnnouncementRepository.js';
@@ -362,6 +363,31 @@ describe('productionFeedbackTickDeps', () => {
     await expect(
       productionFeedbackTickDeps(() => undefined).records(['1', '3']),
     ).rejects.toThrow('too old or incomplete');
+  });
+
+  it('welcomes by direct message, linking to Become a host and pinging nobody', async () => {
+    vi.spyOn(
+      InMemoryMemberRepository.instance(),
+      'findByMeetupId',
+    ).mockResolvedValue({ discordUserId: '42' } as never);
+    const send = vi.fn(async (_to: string, _message: unknown) => undefined);
+    const client = { users: { send } } as unknown as Client;
+    await productionFeedbackTickDeps(() => client).welcome(
+      '3',
+      { title: 'Sample hike', dateTime: '2026-12-23T03:00:00.000Z' },
+      NOW,
+    );
+    expect(send.mock.calls).toEqual([
+      [
+        '42',
+        {
+          content: expect.stringMatching(
+            /co-hosting Sample hike yesterday\..*\/host\/path\. If/,
+          ) as string,
+          allowedMentions: { parse: [] },
+        },
+      ],
+    ]);
   });
 
   it('reads no records before the first full pull', async () => {

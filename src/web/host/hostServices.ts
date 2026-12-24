@@ -35,6 +35,7 @@ import {
   tellAboutFeedback,
 } from '../../lib/hostingPath/cohostMessages.js';
 import type { FeedbackTickDeps } from '../../lib/hostingPath/feedbackTick.js';
+import { sendWelcome } from '../../lib/hostingPath/welcomeMessage.js';
 import {
   freshHostRecords,
   newHostCheck,
@@ -622,6 +623,8 @@ export function productionFeedbackTickDeps(
         ask: (askId) => `${home}/path/feedback?ask=${askId}`,
         home,
       }),
+    welcome: (memberId, event, now) =>
+      sendWelcome(messages, memberId, event, `${home}/path`, now),
     purge: async (now) =>
       (await PostgresFeedbackRepository.withoutSchema()).purge(now),
   };

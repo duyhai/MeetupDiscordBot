@@ -9,6 +9,7 @@ import {
   asksFor,
   runFeedbackTick,
   startFeedbackScheduler,
+  welcomesFor,
 } from '../../../src/lib/hostingPath/feedbackTick.js';
 import {
   HostRecord,
@@ -137,13 +138,88 @@ describe('asksFor', () => {
   });
 });
 
+describe('welcomesFor', () => {
+  const welcomed = (events: HostedWith[], now = NOW, started = STARTED) =>
+    welcomesFor(
+      events.filter((e) => e.dateTime >= '2026-12-01'),
+      recordsOf(events),
+      started,
+      now,
+    ).map((w) => `${w.memberId} for ${w.event.eventId}`);
+
+  it('picks everyone whose first event it was, and nobody else', () => {
+    const night = event(['1', '3', '4']);
+    expect(welcomed([veteran('1'), night])).toEqual([
+      `3 for ${night.eventId}`,
+      `4 for ${night.eventId}`,
+    ]);
+  });
+
+  it('is for the first event only, also with two in the same week', () => {
+    const first = event(['1', '3'], { dateTime: '2026-12-20T03:00:00.000Z' });
+    const second = event(['1', '3']);
+    // Newest first, as the snapshot lists them, and the other way round.
+    const only = [`3 for ${first.eventId}`];
+    expect(welcomed([veteran('1'), second, first])).toEqual(only);
+    expect(welcomed([veteran('1'), first, second])).toEqual(only);
+    const longAgo = event(['1', '3'], { dateTime: '2026-06-02T03:00:00.000Z' });
+    expect(welcomed([veteran('1'), longAgo, second])).toEqual([]);
+  });
+
+  it('picks one of two first events at the same time', () => {
+    const events = [event(['1', '3']), event(['1', '3'])];
+    expect(welcomed([veteran('1'), ...events])).toHaveLength(1);
+  });
+
+  it('is not for someone who hosted alone, before or since', () => {
+    expect(welcomed([event(['3'])])).toEqual([]);
+    const night = event(['3', '4']);
+    expect(welcomed([veteran('3'), night])).toEqual([`4 for ${night.eventId}`]);
+    const first = event(['1', '3'], { dateTime: '2026-12-20T03:00:00.000Z' });
+    expect(welcomed([veteran('1'), first, event(['3'])])).toEqual([]);
+  });
+
+  it('waits for the next Pacific day, and stops at 7 days', () => {
+    const events = [veteran('1'), event(['1', '3'])];
+    expect(welcomed(events, at('2026-12-23T07:59:00Z'))).toEqual([]);
+    expect(welcomed(events, at('2026-12-23T18:00:00Z'))).toHaveLength(1);
+    const week = at(LAST_NIGHT).getTime() + 7 * DAY;
+    expect(welcomed(events, new Date(week - 1))).toHaveLength(1);
+    expect(welcomed(events, new Date(week))).toEqual([]);
+  });
+
+  it('is not for an event before welcomes started', () => {
+    const events = [veteran('1'), event(['1', '3'])];
+    expect(welcomed(events, NOW, at('2026-12-23T03:00:01Z'))).toEqual([]);
+    expect(welcomed(events, NOW, at(LAST_NIGHT))).toHaveLength(1);
+  });
+
+  it('does not count cancelled events, Open Houses, or someone with no record', () => {
+    expect(
+      welcomed([
+        veteran('1'),
+        event(['1', '3'], { title: 'CANCELLED: Dinner' }),
+        event(['1', '3'], { title: '[Open House] Games' }),
+      ]),
+    ).toEqual([]);
+    expect(welcomesFor([event(['1', '3'])], new Map(), STARTED, NOW)).toEqual(
+      [],
+    );
+  });
+});
+
 describe('runFeedbackTick', () => {
   function setup(
     events: HostedWith[],
-    over: Partial<FeedbackTickDeps> & { seed?: Partial<FeedbackAsk>[] } = {},
+    over: Partial<FeedbackTickDeps> & {
+      seed?: Partial<FeedbackAsk>[];
+      /** When welcomes started here; undefined: they never ran. */
+      welcomesStarted?: Date;
+    } = {},
   ) {
-    const { seed, ...deps } = over;
-    const memory = memoryFeedbackStore(STARTED, seed);
+    const { seed, welcomesStarted, ...deps } = over;
+    const memory = memoryFeedbackStore(STARTED, seed, welcomesStarted);
+    const welcomed: { memberId: string; title: string; now: Date }[] = [];
     let now = NOW;
     const cache = new ClockedCache(() => now.getTime());
     const purge = vi.fn(async (_now: Date) => 0);
@@ -162,12 +238,16 @@ describe('runFeedbackTick', () => {
           told.push({ news, asks });
         },
         purge,
+        welcome: async (memberId, { title }, sentAt) => {
+          welcomed.push({ memberId, title, now: sentAt });
+        },
         ...deps,
       });
     return {
       ...memory,
       cache,
       told,
+      welcomed,
       purge,
       tick,
       at: (date: Date) => {
@@ -179,11 +259,21 @@ describe('runFeedbackTick', () => {
 
   it('asks, tells once, and does neither again on the next tick', async () => {
     const t = setup([veteran('1'), NIGHT()]);
-    expect(await t.tick()).toEqual({ asked: 1, reminded: 0, skipped: false });
+    expect(await t.tick()).toEqual({
+      asked: 1,
+      reminded: 0,
+      welcomed: 0,
+      skipped: false,
+    });
     expect(t.rows).toHaveLength(1);
     expect(t.rows[0].toldAt).toEqual(NOW);
     expect(t.told.map((m) => m.news)).toEqual(['feedback-asked']);
-    expect(await t.tick()).toEqual({ asked: 0, reminded: 0, skipped: false });
+    expect(await t.tick()).toEqual({
+      asked: 0,
+      reminded: 0,
+      welcomed: 0,
+      skipped: false,
+    });
     expect(t.rows).toHaveLength(1);
     expect(t.told).toHaveLength(1);
     expect(t.cache.values.has(FEEDBACK_LEASE_KEY)).toBe(false);
@@ -233,8 +323,18 @@ describe('runFeedbackTick', () => {
     const t = setup([], {
       seed: [...seed, { askedId: '500' }, { askedId: '501' }],
     });
-    expect(await t.tick()).toEqual({ asked: 2, reminded: 18, skipped: false });
-    expect(await t.tick()).toEqual({ asked: 0, reminded: 7, skipped: false });
+    expect(await t.tick()).toEqual({
+      asked: 2,
+      reminded: 18,
+      welcomed: 0,
+      skipped: false,
+    });
+    expect(await t.tick()).toEqual({
+      asked: 0,
+      reminded: 7,
+      welcomed: 0,
+      skipped: false,
+    });
   });
 
   it('sends nothing for a claim that another process took', async () => {
@@ -284,7 +384,12 @@ describe('runFeedbackTick', () => {
   ])('does nothing at %s', async (_what, time) => {
     const t = setup([veteran('1'), NIGHT()]);
     t.at(at(time));
-    expect(await t.tick()).toEqual({ asked: 0, reminded: 0, skipped: false });
+    expect(await t.tick()).toEqual({
+      asked: 0,
+      reminded: 0,
+      welcomed: 0,
+      skipped: false,
+    });
     expect(t.rows).toEqual([]);
   });
 
@@ -305,7 +410,12 @@ describe('runFeedbackTick', () => {
       },
       seed: [{}],
     });
-    expect(await t.tick()).toEqual({ asked: 1, reminded: 0, skipped: false });
+    expect(await t.tick()).toEqual({
+      asked: 1,
+      reminded: 0,
+      welcomed: 0,
+      skipped: false,
+    });
     expect(t.rows).toHaveLength(1);
     expect(t.told).toHaveLength(1);
   });
@@ -313,9 +423,147 @@ describe('runFeedbackTick', () => {
   it('skips while another process holds the lease', async () => {
     const t = setup([veteran('1'), NIGHT()]);
     await t.cache.set(FEEDBACK_LEASE_KEY, 'someone-else');
-    expect(await t.tick()).toEqual({ asked: 0, reminded: 0, skipped: true });
+    expect(await t.tick()).toEqual({
+      asked: 0,
+      reminded: 0,
+      welcomed: 0,
+      skipped: true,
+    });
     expect(t.rows).toEqual([]);
     expect(t.purge).not.toHaveBeenCalled();
+  });
+
+  describe('welcoming a new co-host', () => {
+    const on = { welcomesStarted: STARTED };
+    const ids = (t: { welcomed: { memberId: string }[] }) =>
+      t.welcomed.map((w) => w.memberId);
+
+    it('welcomes once, the day after their first co-hosted event', async () => {
+      const t = setup([veteran('1'), NIGHT()], on);
+      // The same evening: not due yet.
+      t.at(at('2026-12-23T03:59:00Z'));
+      await t.tick();
+      expect(t.welcomed).toEqual([]);
+      const morning = at('2026-12-23T18:00:00Z');
+      t.at(morning);
+      expect((await t.tick()).welcomed).toBe(1);
+      expect(t.welcomed).toEqual([
+        { memberId: '3', title: 'Sample noodle night', now: morning },
+      ]);
+      expect((await t.tick()).welcomed).toBe(0);
+      t.at(new Date(NOW.getTime() + DAY));
+      await t.tick();
+      expect(t.welcomed).toHaveLength(1);
+    });
+
+    it('sends no burst on deploy: people who co-hosted before get nothing, ever', async () => {
+      const before = Array.from({ length: 6 }, (_, i) =>
+        event(['1', String(30 + i)], {
+          dateTime: new Date(NOW.getTime() - (i + 0.7) * DAY).toISOString(),
+        }),
+      );
+      const events = [veteran('1'), ...before];
+      // The feedback started long ago; welcomes start with this tick.
+      const t = setup(events);
+      const first = await t.tick();
+      expect(first.asked).toBeGreaterThan(0);
+      expect(first.welcomed).toBe(0);
+      expect(t.welcomeStart()).toEqual(NOW);
+      // An event tonight, after the start, is welcomed tomorrow.
+      events.push(event(['1', '50'], { dateTime: '2026-12-24T03:00:00.000Z' }));
+      t.at(new Date(NOW.getTime() + DAY));
+      expect((await t.tick()).welcomed).toBe(1);
+      expect(ids(t)).toEqual(['50']);
+      expect(t.welcomeStart()).toEqual(NOW);
+    });
+
+    it('starts with nothing to send, too', async () => {
+      const t = setup([]);
+      await t.tick();
+      expect(t.welcomeStart()).toEqual(NOW);
+    });
+
+    it('starts only once the flag is on', async () => {
+      const t = setup([veteran('1'), NIGHT()], { active: async () => false });
+      await t.tick();
+      expect(t.welcomeStart()).toBeUndefined();
+      expect(t.welcomed).toEqual([]);
+    });
+
+    it('leaves out a host the flag does not include, and does not use up their welcome', async () => {
+      let included = false;
+      const t = setup([veteran('1'), NIGHT()], {
+        ...on,
+        included: async (id) => id !== '3' || included,
+      });
+      expect((await t.tick()).welcomed).toBe(0);
+      included = true;
+      expect((await t.tick()).welcomed).toBe(1);
+    });
+
+    it.each([
+      ['09:59 Pacific', '2026-12-23T17:59:00Z'],
+      ['20:00 Pacific', '2026-12-24T04:00:00Z'],
+    ])('sends nothing at %s', async (_what, time) => {
+      const t = setup([veteran('1'), NIGHT()], on);
+      t.at(at(time));
+      await t.tick();
+      expect(t.welcomed).toEqual([]);
+    });
+
+    it('never sends twice: not after a failed send, nor a claim another process took', async () => {
+      const welcome = vi.fn(async (): Promise<void> => {
+        throw new Error('inbox closed');
+      });
+      const t = setup([veteran('1'), event(['1', '3', '4'])], {
+        ...on,
+        welcome,
+      });
+      expect(await t.store.claimWelcome('4', NOW)).toBe(true);
+      expect((await t.tick()).welcomed).toBe(1);
+      await t.tick();
+      expect(welcome).toHaveBeenCalledTimes(1);
+      expect(t.told.length).toBeGreaterThan(0);
+    });
+
+    it('claims before it sends', async () => {
+      const claimed: boolean[] = [];
+      const t = setup([veteran('1'), NIGHT()], {
+        ...on,
+        welcome: async (memberId) => {
+          claimed.push(await t.store.claimWelcome(memberId, NOW));
+        },
+      });
+      await t.tick();
+      expect(claimed).toEqual([false]);
+    });
+
+    it('shares the cap with the asks and reminders, which go first', async () => {
+      // 25 new hosts, each with the same experienced host at another event.
+      const nights = Array.from({ length: 25 }, (_, i) =>
+        event(['1', String(100 + i)]),
+      );
+      const t = setup([veteran('1'), ...nights], on);
+      expect(await t.tick()).toMatchObject({ asked: 20, welcomed: 0 });
+      expect(await t.tick()).toMatchObject({ asked: 5, welcomed: 15 });
+      expect(await t.tick()).toMatchObject({ asked: 0, welcomed: 10 });
+      expect(new Set(ids(t)).size).toBe(25);
+    });
+
+    it('sends the asks when welcomes cannot be read, and no welcome from an old snapshot', async () => {
+      const t = setup([veteran('1'), NIGHT()], on);
+      t.store.welcomeStartedAt = async () => {
+        throw new Error('database down');
+      };
+      expect(await t.tick()).toMatchObject({ asked: 1, welcomed: 0 });
+      const old = setup([veteran('1'), NIGHT()], {
+        ...on,
+        records: async () => {
+          throw new Error('the event snapshot is too old or incomplete');
+        },
+      });
+      expect((await old.tick()).welcomed).toBe(0);
+    });
   });
 
   describe('deleting old feedback', () => {
