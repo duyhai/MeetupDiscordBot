@@ -10,6 +10,7 @@ import { linkStr } from '../../util/discord.js';
 import { ApplicationMemberRepository } from '../../util/memberRepository.js';
 import { MemberRecord } from '../repositories/types.js';
 import { logActivity } from './discordLogger.js';
+import { memberIdInProfileLink } from './meetupProfileLink.js';
 
 const strings = {
   badMeetupInput:
@@ -109,18 +110,7 @@ export async function whoisByMeetupInput(
  */
 export function parseMeetupMemberId(input: string): string | undefined {
   const trimmed = input.trim();
-  if (/^\d+$/.test(trimmed)) {
-    return trimmed;
-  }
-  // Anchored to the start of the (trimmed) input so the host must actually be
-  // meetup.com — lookalike domains and meetup.com embedded in a hostile URL's
-  // path (evil.com/meetup.com/members/...) are both rejected. The optional
-  // locale segment accepts localized URLs (meetup.com/es/members/...).
-  const match =
-    /^(?:https?:\/\/)?(?:www\.)?meetup\.com\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?members\/(\d+)(?:[/?#]|$)/i.exec(
-      trimmed,
-    );
-  return match ? match[1] : undefined;
+  return /^\d+$/.test(trimmed) ? trimmed : memberIdInProfileLink(trimmed);
 }
 
 const discordDate = (date: Date) =>

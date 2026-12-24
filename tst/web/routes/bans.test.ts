@@ -546,7 +546,7 @@ describe('ban forms on the Banned tab', () => {
     expect(plain.text).not.toContain('action="/dashboard/bans/import"');
     expect(plain.text).not.toContain('/lift"');
     expect(words(plain.text)).toContain(
-      'Only the 1.5 Leadership Team can record, import, upload or lift a ban.',
+      'Only the 1.5 Leadership Team can record, import, upload or lift a ban, or change its other accounts and names.',
     );
 
     const leader = await postSetup({ leader: true });
@@ -589,6 +589,24 @@ describe('ban forms on the Banned tab', () => {
       notes: 'n',
       leadershipConfirmed: true,
     });
+  });
+
+  it('a ban on an account another ban also lists is recorded, and the page says so', async () => {
+    const { get, post } = await postSetup({
+      actions: {
+        record: vi.fn(async () => ({
+          code: 'recorded-also-elsewhere' as const,
+        })),
+      },
+    });
+    const res = await post('/dashboard/bans', ADD);
+    expect(res.status).toBe(303);
+    expect(location(res)).toBe(BACK('recorded-also-elsewhere'));
+    const page = await get(location(res) ?? '');
+    expect(words(page.text)).toContain(
+      'Ban recorded. This Meetup account is also listed on another ban',
+    );
+    expect(page.text).toContain('<p class="note info">Ban recorded.');
   });
 
   it('POST /bans by a Moderator is refused live even with a cached Leader page', async () => {
@@ -761,6 +779,7 @@ describe('ban forms on the Banned tab', () => {
   it('POST /bans/abc/lift is a 404; a missing reason answers reason-required', async () => {
     const repo = {
       record: vi.fn(),
+      bansHolding: vi.fn(),
       importMany: vi.fn(),
       lift: vi.fn(async () => undefined),
       setUploadedPhoto: vi.fn(),
@@ -1170,10 +1189,10 @@ describe('Banned page: slim rows, forms in pop-ups (D-card option A)', () => {
       '<a href="/dashboard/no-show-history/members/100000031">No-show history</a>',
     );
     // Lifting is folded: its own disclosure, closed, holding the reason form.
-    const fold =
-      /<details class="ui-collapsible">[\s\S]*?<\/details>/.exec(popup)?.[0] ??
-      '';
-    expect(words(fold)).toContain('Lift this ban');
+    const folds: string[] =
+      popup.match(/<details class="ui-collapsible">[\s\S]*?<\/details>/g) ?? [];
+    const fold = folds.find((f) => f.includes('Lift this ban')) ?? '';
+    expect(fold).not.toBe('');
     expect(fold).toContain('action="/dashboard/bans/3/lift"');
     expect(fold).toMatch(/<textarea[^>]*name="reason"[^>]*required/);
     expect(fold).toContain('<button type="submit" class="danger">');
