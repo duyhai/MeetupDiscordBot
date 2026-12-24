@@ -38,6 +38,12 @@ describe('page previews: what looks like real data', () => {
       'someone[at]example.org',
       'someone [at] example [dot] org',
       'someone(at)example.org',
+      // As the app's own html helper writes an entity that was typed in.
+      'someone&amp;#64;example.org',
+      'someone&amp;#x40;example.org',
+      'someone&amp;commat;example.org',
+      // The wide at-sign.
+      'someone\uFF20example.org',
     ]) {
       expect(findLeaks(`write to ${text} today`), text).toHaveLength(1);
     }
@@ -48,6 +54,7 @@ describe('page previews: what looks like real data', () => {
     expect(findLeaks(`key ${PAY_KEY}.`)).toEqual([PAY_KEY]);
     expect(findLeaks(`ghp_${'e'.repeat(36)}`)).toHaveLength(1);
     expect(findLeaks(`xoxb-${'1a'.repeat(12)}`)).toHaveLength(1);
+    expect(findLeaks(`github_${'pat'}_${'f1_'.repeat(10)}`)).toHaveLength(1);
   });
 
   it('a Discord-sized number anywhere, listed or not', () => {
@@ -58,6 +65,11 @@ describe('page previews: what looks like real data', () => {
         allowed: new Set([DISCORD_ID]),
       }),
     ).toEqual([DISCORD_ID]);
+    // Glued to letters, after a dot, or longer: the digits are found.
+    expect(findLeaks(`user${DISCORD_ID}x`)).toEqual([DISCORD_ID]);
+    expect(findLeaks(`id.${DISCORD_ID}`)).toEqual([DISCORD_ID]);
+    expect(findLeaks(`n=${'7'.repeat(22)};`)).toEqual(['7'.repeat(22)]);
+    expect(findLeaks(`n=${'7'.repeat(16)}a;`)).toEqual([]);
   });
 
   it('in our own output a number of 9 or more digits, unless it is listed', () => {
@@ -72,12 +84,15 @@ describe('page previews: what looks like real data', () => {
       }),
     ).toEqual([]);
     expect(findLeaks('"+14155550123"', { own: true })).toEqual(['14155550123']);
+    // Eight digits too (a short member id); seven is an ordinary number.
+    expect(findLeaks('member 31234567.', { own: true })).toEqual(['31234567']);
+    expect(findLeaks('member 3123456.', { own: true })).toEqual([]);
   });
 
   it('nothing in ordinary page text and code', () => {
     expect(
       findLeaks(
-        'Sample Ann, id 5001, event 2062, 2026-12-01T18:00:00Z, 12345678, ' +
+        'Sample Ann, id 5001, event 2062, 2026-12-01T18:00:00Z, 1234567, ' +
           'site.0ebfc65fc4247d92.css 0.123456789012 save&&remember(at),at!==null ' +
           'a[at]=b; x(at).y Math.floor.apply',
         { own: true },
@@ -89,7 +104,7 @@ describe('page previews: what looks like real data', () => {
     const allowed = allowedNumbers();
     expect(allowed.size).toBeLessThan(12);
     for (const number of allowed) {
-      expect(number).toMatch(/^[0-9]{9,16}$/);
+      expect(number).toMatch(/^[0-9]{8,16}$/);
     }
   });
 });
@@ -207,6 +222,7 @@ describe('page previews: what leaves the previews', () => {
 /** A small built copy: one page, one story bundle, Storybook's own files. */
 const made: string[] = [];
 function copy(plant?: { file: string; text: string | Buffer }): string {
+  // (a plant may be bytes: a file that is not text)
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'previews-check-'));
   made.push(out);
   const files: Record<string, string | Buffer> = {
@@ -223,7 +239,10 @@ function copy(plant?: { file: string; text: string | Buffer }): string {
     'assets/home.stories-abc.js': 'export const Busy={args:{id:"4242"}};',
     'assets/iframe-abc.js': 'var max=2147483647,seed=2166136261;',
     'sb-manager/runtime.js': 'var big=4294967295,t=1798076183573;',
-    'sb-common-assets/font.woff2': Buffer.concat([
+    'iframe.html': '<!doctype html><script>var z=2147483647;</script>',
+    // Storybook's own font: the one kind of file that is not text.
+    'sb-common-assets/nunito-sans-bold.woff2': Buffer.concat([
+      Buffer.from('wOF2'),
       Buffer.from([0, 1, 2, 0]),
       Buffer.from(` ${EMAIL} ${DISCORD_ID} `),
     ]),
@@ -248,7 +267,7 @@ function step(out: string): { status: number | null; text: string } {
 }
 
 /** What a real leak would look like, and where it would end up. */
-const PLANTS: [string, { file: string; text: string }, string][] = [
+const PLANTS: [string, { file: string; text: string | Buffer }, string][] = [
   [
     'an email and an id written in preview.ts, as Storybook bundles it',
     {
@@ -321,6 +340,119 @@ const PLANTS: [string, { file: string; text: string }, string][] = [
     'b.html',
   ],
   [
+    'an email as the app would escape a typed entity',
+    {
+      file: 'page/home/b.html',
+      text: '<!doctype html><p>someone&amp;#64;example.org</p>',
+    },
+    'b.html',
+  ],
+  [
+    'an email with the wide at-sign',
+    {
+      file: 'assets/home.stories-abc.js',
+      text: 'export const Busy={args:{mail:"someone\uFF20example.org"}};',
+    },
+    'home.stories-abc.js',
+  ],
+  [
+    'a GitHub token of the newer kind',
+    {
+      file: 'sb-manager/runtime.js',
+      text: `var t="github_${'pat'}_${'f1_'.repeat(10)}"`,
+    },
+    'runtime.js',
+  ],
+  [
+    'a Discord-sized id glued to letters',
+    { file: 'sb-manager/runtime.js', text: `var a=user${DISCORD_ID}x` },
+    'runtime.js',
+  ],
+  [
+    'a Discord-sized id after a dot',
+    {
+      file: 'page/home/b.html',
+      text: `<!doctype html><p>id.${DISCORD_ID}</p>`,
+    },
+    'b.html',
+  ],
+  [
+    'a member-sized id in iframe.html',
+    {
+      file: 'iframe.html',
+      text: `<!doctype html><script>var m=${MEMBER_ID};</script>`,
+    },
+    'iframe.html',
+  ],
+  [
+    'an eight digit id in a page',
+    {
+      file: 'page/home/b.html',
+      text: '<!doctype html><p>member 31234567</p>',
+    },
+    'b.html',
+  ],
+  [
+    'an email in a page behind a NUL byte',
+    {
+      file: 'page/home/b.html',
+      text: Buffer.concat([
+        Buffer.from('<!doctype html>'),
+        Buffer.from([0]),
+        Buffer.from(`<p>${EMAIL}</p>`),
+      ]),
+    },
+    'b.html',
+  ],
+  [
+    'an id in a bundle behind a NUL byte',
+    {
+      file: 'assets/iframe-abc.js',
+      text: Buffer.concat([
+        Buffer.from([0, 0]),
+        Buffer.from(`var id="${DISCORD_ID}"`),
+      ]),
+    },
+    'iframe-abc.js',
+  ],
+  [
+    'a clean text file with a NUL byte in it',
+    {
+      file: 'sb-manager/runtime.js',
+      text: Buffer.concat([Buffer.from('var a=1;'), Buffer.from([0])]),
+    },
+    'runtime.js',
+  ],
+  [
+    'a file that is not text and not a known font',
+    {
+      file: 'sb-common-assets/picture.png',
+      text: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 1]),
+    },
+    'picture.png',
+  ],
+  [
+    'a kind of file the previews do not have',
+    { file: 'page/notes.txt', text: 'nothing wrong in here' },
+    'notes.txt',
+  ],
+  [
+    'a font where Storybook has none',
+    {
+      file: 'page/assets/font.woff2',
+      text: Buffer.concat([Buffer.from('wOF2'), Buffer.from([0, 1])]),
+    },
+    'font.woff2',
+  ],
+  [
+    'a file named like a font that is not one',
+    {
+      file: 'sb-common-assets/nunito-sans-bold.woff2',
+      text: `${EMAIL}`,
+    },
+    'nunito-sans-bold.woff2',
+  ],
+  [
     'a compressed copy',
     { file: 'page/home/a.html.br', text: 'x' },
     'a.html.br',
@@ -355,6 +487,24 @@ describe('page previews: the two checks on a built copy', () => {
       '::error title=The previews may hold real data::',
     );
     expect(run.text).toContain(where);
+  });
+
+  it('a NUL byte hides nothing: the file is read all the same, by both', () => {
+    const out = copy({
+      file: 'assets/iframe-abc.js',
+      text: Buffer.concat([
+        Buffer.from([0, 0]),
+        Buffer.from(`var owner="${EMAIL}";\n`),
+        Buffer.from([0]),
+        Buffer.from(`var id="${DISCORD_ID}";`),
+      ]),
+    });
+    const problems = checkPublished(out).join('\n');
+    const run = step(out);
+    for (const leak of [EMAIL, DISCORD_ID]) {
+      expect(problems).toContain(`assets/iframe-abc.js: "${leak}" looks like`);
+      expect(run.text).toContain(leak);
+    }
   });
 
   it('the build check also fails on an address that leaves the previews', () => {

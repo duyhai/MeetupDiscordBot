@@ -78,17 +78,24 @@ does the `previews` job, when:
   (`url()`, `@import`), and addresses written in the page's own scripts
   (the map's tiles);
 - anything in **any file of the folder** looks like real data: an email
-  address (also written with `&#64;`, `%40` or `[at]`), a Discord bot
-  token, a key that says what it is (`sk_live_`, `ghp_`, `xoxb-`), or a
-  number of 17 to 20 digits (a Discord id). Every text file is read, so
-  what Storybook bundles from a story, from `.storybook/preview.ts` or
-  from `stories/page.ts` is looked at too. Only the map library
-  (`leaflet.*`) is passed over: it is not ours and holds no data;
-- in our own output (`page/`, `assets/`, `index.json`) a number of 9 to 16
-  digits is found that is not listed in `made-up-numbers.txt` (a Meetup
-  member id or a phone number looks like that). The list holds five
-  constants of Storybook's own code and no fixture id: fixtures use short
-  ids;
+  address (also written with `&#64;`, `&amp;#64;`, `%40`, `[at]` or the
+  wide at-sign), a Discord bot token, a key that says what it is
+  (`sk_live_`, `ghp_`, `github_pat_`, `xoxb-`), or 17 or more digits in a
+  row (a Discord id), also when glued to letters or after a dot. Every
+  file is read as text, so what Storybook bundles from a story, from
+  `.storybook/preview.ts` or from `stories/page.ts` is looked at too. Only
+  the map library (`leaflet.*`) is passed over: it is not ours and holds
+  no data;
+- a file is not text: anything but `.html`, `.js`, `.json`, `.css` and
+  `.svg` fails, and so does a NUL byte in one of those (it is still read).
+  The one exception is Storybook's own four fonts
+  (`sb-common-assets/nunito-sans-*.woff2`, which must start as a font
+  does); they are not read;
+- in our own output (`page/`, `assets/`, `index.json`, `index.html`,
+  `iframe.html`) a number of 8 to 16 digits is found that is not listed in
+  `made-up-numbers.txt` (a Meetup member id or a phone number without
+  separators looks like that). The list holds six constants of Storybook's
+  own code and no fixture id: fixtures use short ids;
 - a compressed copy or a source map is in the folder, or a published file
   names one.
 
@@ -108,7 +115,9 @@ site; in a preview every tile is one empty picture written into the page,
 so a map asks nobody for anything.
 
 Those checks catch slips, not judgement: a real name typed into a fixture
-passes them. Fixtures use "Sample ..." names, made-up events in
+passes them, and so do an id of seven digits or fewer and a phone number
+written with spaces, dashes or brackets (too many ordinary numbers and
+dates look the same). Fixtures use "Sample ..." names, made-up events in
 "Sampleville", short made-up ids and no photos. Keep it that way. The pages
 do show what the app's own code says to everyone (the group's name, its
 website and Discord invite in the event description template).

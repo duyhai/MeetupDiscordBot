@@ -1,13 +1,13 @@
-# Numbers of 9 to 16 digits that may be in the published previews.
+# Numbers of 8 to 16 digits that may be in the published previews.
 #
 # The previews are public. In our own output (the pages, the stories as
-# Storybook bundles them, the story list) any run of 9 or more digits fails
+# Storybook bundles them, the story list) any run of 8 or more digits fails
 # the build, because that is what a Meetup member id, a phone number or a
 # time stamp from real data looks like. A number listed here is known to be
 # harmless. One a line; `#` starts a note. Read by storybook/checks.ts and by
 # scripts/check-previews-public.sh.
 #
-# A number of 17 to 20 digits (the size of a Discord id) is never allowed,
+# A number of 17 or more digits (the size of a Discord id) is never allowed,
 # listed or not: use a short made-up id in fixtures (4242, 1001).
 
 # Made-up ids in fixtures: none this long today. Add one here, with a note
@@ -16,6 +16,7 @@
 # Constants inside Storybook's own code, bundled next to preview.ts
 # (assets/iframe-*.js): not data.
 0123456789  # the digits, as a string
+16777619    # a hash's multiplier (FNV)
 2147483647  # the largest 32-bit whole number
 2166136261  # a hash's starting value (FNV)
 245830487   # a constant in Storybook's bundled code

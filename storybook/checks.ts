@@ -31,9 +31,10 @@ export function allowedNumbers(
 
 export interface LeakRules {
   /**
-   * Our own output (pages, stories, the story list): a run of 9 or more
-   * digits is a leak too (a Meetup member id, a phone number), unless it is
-   * in `allowed`. Elsewhere only 17 to 20 digits (a Discord id) count.
+   * Our own output (pages, stories, the story list, Storybook's two
+   * pages): a run of 8 to 16 digits standing alone is a leak too (a Meetup
+   * member id, a phone number), unless it is in `allowed`. Elsewhere only
+   * 17 or more digits in a row (a Discord id) count.
    */
   own?: boolean;
   allowed?: ReadonlySet<string>;
@@ -44,7 +45,9 @@ const LEAKS: RegExp[] = [
   // An email address, as written or with its @ spelled another way.
   new RegExp(`[A-Za-z0-9._%+-]+@${EMAIL_END}`, 'g'),
   new RegExp(
-    `[A-Za-z0-9._+-]+(?:&#0*64;|&#[xX]0*40;|&commat;|%40)${EMAIL_END}`,
+    // `&amp;#64;` is what the app's own html helper makes of a typed
+    // `&#64;`; the last is the wide at-sign.
+    `[A-Za-z0-9._+-]+(?:&(?:amp;)?(?:#0*64|#[xX]0*40|commat);|%40|\uFF20)${EMAIL_END}`,
     'g',
   ),
   /[A-Za-z0-9._+-]+\s?(?:\[at\]|\(at\))\s?[A-Za-z0-9-]+\s?(?:\.|\[dot\]|\(dot\))\s?[A-Za-z]{2,}/gi,
@@ -53,23 +56,25 @@ const LEAKS: RegExp[] = [
   // Keys that say what they are.
   /(?:sk|rk)_live_[0-9A-Za-z]{8,}/g,
   /gh[pousr]_[A-Za-z0-9]{30,}/g,
+  /github_pat_[A-Za-z0-9_]{20,}/g,
   /xox[abprs]-[A-Za-z0-9-]{10,}/g,
 ];
 
 /**
- * Things that look like real data in text that will be public: a Discord id
- * (17 to 20 digits in a row), an email address in any spelling, a token or
- * key; and in our own output any run of 9 to 20 digits that is not on the
- * allowed list. Made-up data has none of them.
+ * Things that look like real data in text that will be public: 17 or more
+ * digits in a row wherever they are (a Discord id, also glued to letters or
+ * after a dot), an email address in any spelling, a token or key; and in
+ * our own output any number of 8 to 16 digits that is not on the allowed
+ * list. Made-up data has none of them.
  */
 export function findLeaks(text: string, rules: LeakRules = {}): string[] {
-  const found: string[] = [];
-  const digits = /(?<![0-9A-Za-z.])[0-9]{9,20}(?![0-9A-Za-z])/g;
-  for (const [run] of text.matchAll(digits)) {
-    // A Discord-sized number is never fine; a shorter one only counts in
-    // our own output, and only if nobody listed it as made up.
-    if (run.length >= 17 || (rules.own && !rules.allowed?.has(run))) {
-      found.push(run);
+  const found: string[] = text.match(/[0-9]{17,}/g) ?? [];
+  if (rules.own) {
+    const alone = /(?<![0-9A-Za-z.])[0-9]{8,16}(?![0-9A-Za-z])/g;
+    for (const [run] of text.matchAll(alone)) {
+      if (!rules.allowed?.has(run)) {
+        found.push(run);
+      }
     }
   }
   for (const pattern of LEAKS) {
@@ -230,14 +235,23 @@ export function strayLinks(
   return stray;
 }
 
-/** Files that are not text (a font, a picture): a NUL byte early on. */
-const binary = (bytes: Buffer) => bytes.subarray(0, 8000).includes(0);
+/** What a built copy is made of. Every one of these is read as text. */
+const TEXT = /\.(html|js|json|css|svg)$/;
+
+/**
+ * The only files that are not text: the fonts Storybook's own frame uses.
+ * They are not read (a font holds no data of ours), so nothing else may
+ * pass as one: the name, the folder and the first bytes have to fit.
+ */
+const FONT = /^sb-common-assets\/nunito-sans-[a-z-]+\.woff2$/;
+const isFont = (shown: string, bytes: Buffer) =>
+  FONT.test(shown) && bytes.subarray(0, 4).toString('latin1') === 'wOF2';
 
 /** Not ours and holds no data: the map library, as the app serves it. */
 const MAP_LIBRARY = /^page\/assets\/leaflet\.[a-z.]+$/;
 
 /** Our own output, where the stricter number rule holds. */
-const OWN = /^(page\/|assets\/|index\.json$)/;
+const OWN = /^(page\/|assets\/|(index\.json|index\.html|iframe\.html)$)/;
 
 /**
  * Everything wrong with a built copy, as lines to show: every file in the
@@ -262,8 +276,19 @@ export function checkPublished(
         continue;
       }
       const bytes = fs.readFileSync(full);
-      if (binary(bytes)) {
+      if (isFont(shown, bytes)) {
         continue;
+      }
+      if (!TEXT.test(item.name)) {
+        problems.push(
+          `${shown}: not a kind of file the previews publish (text, or one of Storybook's own fonts)`,
+        );
+        continue;
+      }
+      // A NUL byte has no place in text, and must never be a way to have a
+      // file passed over: said, and the file is read all the same.
+      if (bytes.includes(0)) {
+        problems.push(`${shown}: has a NUL byte in it, which text never has`);
       }
       const text = bytes.toString('utf8');
       const ours = shown.startsWith('page/');

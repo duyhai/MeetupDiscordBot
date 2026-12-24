@@ -244,10 +244,10 @@ describe('page previews: nothing that looks real', () => {
     expect(
       findLeaks('Sample Ann, id 5001, event 2062, 2026-12-01T18:00:00Z'),
     ).toEqual([]);
-    // Too short, too long, or part of a file name or a decimal: not an id.
+    // Too short, or part of a file name: not an id.
     expect(
       findLeaks(
-        '1234567890123456 123456789012345678901 site.0ebfc65fc4247d92.css 0.12345678901234567',
+        '1234567890123456 site.0ebfc65fc4247d92.css 0.1234567890123456',
       ),
     ).toEqual([]);
   });
