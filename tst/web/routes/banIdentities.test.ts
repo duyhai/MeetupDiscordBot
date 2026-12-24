@@ -466,11 +466,12 @@ describe('Reference view', () => {
     const { get } = await setup();
     const { text } = await get(REF);
     const birch = cardOf(text, 4);
-    expect(words(birch)).toContain('Also known as Birchy T (sample)');
-    expect(words(birch)).toContain('2 Meetup accounts on this ban');
+    expect(words(birch)).toContain('Other names Birchy T (sample) #4');
+    // The count comes last, after the date, as drawn.
+    expect(words(birch)).toMatch(/Banned [\d-]+ 2 Meetup accounts on this ban/);
     expect(birch).not.toContain(DISCORD);
     const alder = cardOf(text, 3);
-    expect(words(alder)).not.toContain('Also known as');
+    expect(words(alder)).not.toContain('Other names');
     expect(words(alder)).not.toContain('on this ban');
   });
 

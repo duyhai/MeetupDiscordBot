@@ -433,7 +433,7 @@ background:var(--surface);border-bottom:2px dashed var(--field);line-height:1.1}
 .banref-body{display:grid;gap:var(--s1);min-width:0;padding:var(--s2)}
 .banref-name{font-weight:700;line-height:1.25;overflow-wrap:anywhere}
 .banref-aka,.banref-accounts{color:var(--muted);font-size:var(--t-sm);overflow-wrap:anywhere}
-.banref-aka ul{margin:0;padding:0;list-style:none;color:var(--fg);font-weight:600}
+.banref-aka ul{margin:0;padding:0;list-style:none;color:var(--fg)}
 .banref-meta{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);color:var(--muted);font-size:var(--t-sm)}
 @media (max-width:520px){.banref-count{flex:1 0 100%}}
 @media (min-width:640px){.banref-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s3)}

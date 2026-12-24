@@ -126,24 +126,25 @@ function face(card: BanReferenceCard): SafeHtml {
       >`;
 }
 
-/** The other names, and how many Meetup accounts when there is more than one. */
-function referenceCardExtras(card: BanReferenceCard): SafeHtml | '' {
-  const names =
-    card.otherNames.length === 0
-      ? ''
-      : html`<div class="banref-aka">
-          <span>Also known as</span>
-          <ul>
-            ${card.otherNames.map((name) => html`<li>${memberText(name)}</li>`)}
-          </ul>
-        </div>`;
-  const accounts =
-    card.accountCount < 2
-      ? ''
-      : html`<span class="banref-accounts"
-          >${card.accountCount} Meetup accounts on this ban</span
-        >`;
-  return html`${names}${accounts}`;
+/** The other names on the ban, under the name. */
+function otherNames(card: BanReferenceCard): SafeHtml | '' {
+  return card.otherNames.length === 0
+    ? ''
+    : html`<div class="banref-aka">
+        <span>Other names</span>
+        <ul>
+          ${card.otherNames.map((name) => html`<li>${memberText(name)}</li>`)}
+        </ul>
+      </div>`;
+}
+
+/** How many Meetup accounts the ban holds, when more than its own. */
+function accountCount(card: BanReferenceCard): SafeHtml | '' {
+  return card.accountCount < 2
+    ? ''
+    : html`<span class="banref-accounts"
+        >${card.accountCount} Meetup accounts on this ban</span
+      >`;
 }
 
 function cardHtml(card: BanReferenceCard): SafeHtml {
@@ -151,13 +152,14 @@ function cardHtml(card: BanReferenceCard): SafeHtml {
     ${face(card)}
     <div class="banref-body">
       <span class="banref-name">${memberText(card.name)}</span>
-      ${referenceCardExtras(card)}
+      ${otherNames(card)}
       <span class="banref-meta"
         ><span class="badge neutral">#${card.id}</span>
         <span class="banref-date"
           >${card.bannedOn ? `Banned ${card.bannedOn}` : 'Ban date unknown'}</span
         ></span
       >
+      ${accountCount(card)}
     </div>
   </li>`;
 }
@@ -210,8 +212,9 @@ export function banReferenceBody(view: BanReferenceView): SafeHtml {
       ${meetupMembersLink()}
     </div>
     <p class="muted">
-      Every active ban with its photo, sized to sit in a narrow window beside
-      Meetup's pending requests. A person decides; the bot takes no action.
+      Every active ban with its photo and other names, sized to sit in a narrow
+      window beside Meetup's pending requests. A person decides; the bot takes
+      no action.
     </p>`;
   if (cards.length === 0) {
     return html`${head}
