@@ -115,10 +115,23 @@ const TOP_TYPES = 3;
 export const FIRST_EVENTS_PER_TYPE = 10;
 export const TOP_HOSTED = 5;
 
-/** [1 Jan 00:00, 1 Jan next year 00:00) in the group's timezone. */
+const boundsByYear = new Map<number, { start: Dayjs; end: Dayjs }>();
+
+/**
+ * [1 Jan 00:00, 1 Jan next year 00:00) in the group's timezone. Worked out
+ * once per year: it takes about a millisecond, and isInYear asks for it for
+ * every event of every build. The answer never changes, and callers only
+ * ask for years from FIRST_WRAPPED_YEAR to this one.
+ */
 export function yearBounds(year: number): { start: Dayjs; end: Dayjs } {
+  const known = boundsByYear.get(year);
+  if (known) {
+    return known;
+  }
   const start = tz(dayjs()).year(year).startOf('year');
-  return { start, end: start.add(1, 'year') };
+  const bounds = { start, end: start.add(1, 'year') };
+  boundsByYear.set(year, bounds);
+  return bounds;
 }
 
 export function isInYear(dateTime: string, year: number): boolean {
