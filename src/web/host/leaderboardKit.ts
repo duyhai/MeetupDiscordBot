@@ -107,26 +107,6 @@ const gem = (text: string | number): SafeHtml =>
   html`<i><svg width="14" height="14"><use href="#gm"/></svg>${text}</i>`;
 
 /**
- * The best streaks as small marks: a flame and the most days in a row, a
- * gem and the most weeks in a row. A streak never had is left out. `unit`
- * follows the number with its word ("12 days"), and `after` with one more
- * ("12 days best").
- */
-export function bestStreakMarks(
-  streaks: HostStreaks,
-  { unit = false, after = '' }: { unit?: boolean; after?: string } = {},
-): SafeHtml[] {
-  const text = (n: number, one: string) =>
-    `${unit ? plural(n, one) : String(n)}${after}`;
-  return [
-    ...(streaks.daily.best > 0 ? [flame(text(streaks.daily.best, 'day'))] : []),
-    ...(streaks.weekly.best > 0
-      ? [gem(text(streaks.weekly.best, 'week'))]
-      : []),
-  ];
-}
-
-/**
  * The streaks running now as small marks: a flame and the days in a row, a
  * gem and the weeks in a row. One not running is left out. `unit` follows
  * the number with its word ("12 days").
@@ -169,19 +149,6 @@ export function bestStreakWords(streaks: HostStreaks): string {
       : []),
   ];
   return parts.length === 0 ? 'None yet' : parts.join(', ');
-}
-
-/** The streak a host is on now, weeks first; undefined with none running. */
-export function runningStreak(streaks: HostStreaks): string | undefined {
-  const parts = [
-    ...(streaks.weekly.current > 0
-      ? [plural(streaks.weekly.current, 'week')]
-      : []),
-    ...(streaks.daily.current > 0
-      ? [plural(streaks.daily.current, 'day')]
-      : []),
-  ];
-  return parts.length === 0 ? undefined : `${parts.join(', ')} running`;
 }
 
 /**
