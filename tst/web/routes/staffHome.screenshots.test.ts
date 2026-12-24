@@ -207,7 +207,8 @@ function pages(state: 'busy' | 'quiet' | 'failed'): DashboardPageDeps {
     },
     promotedHosts: async () =>
       fakePromotedHosts(
-        ['1', '2'].map((id) => ({
+        // Not the two who are ready for promotion below.
+        ['5', '6'].map((id) => ({
           meetupMemberId: id,
           active: true,
           reason: 'Sample reason for promoting them, long enough to wrap',

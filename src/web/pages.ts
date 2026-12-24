@@ -1686,7 +1686,8 @@ body.has-side>main{padding-left:var(--s5);padding-right:var(--s2)}}
 .home-info p{margin:var(--s2) 0 0;font-size:var(--t-sm)}
 .home-info .i{flex:none;display:grid;place-items:center;width:22px;height:22px;border:1px solid var(--field);border-radius:50%;
 color:var(--muted);font-size:var(--t-sm);font-weight:700}
-.home-group dl.stats{grid-template-columns:repeat(auto-fit,minmax(min(100%,4.5rem),1fr))}
+/* Three across like every other tile row, fewer where large text leaves no room for three. */
+.home-group dl.stats{grid-template-columns:repeat(auto-fill,minmax(min(100%,max(4.5rem,30%)),1fr))}
 .home-group .stat{display:flex;flex-direction:column-reverse;justify-content:flex-end}
 .home-group .stat dt{font-weight:400;overflow-wrap:anywhere}
 .home-folds table.stack{font-size:var(--t-sm)}

@@ -270,7 +270,7 @@ describe('the staff side list on a computer', () => {
 
   it("the group's tiles go under each other when their words do not fit", () => {
     expect(STYLE.value).toContain(
-      '.home-group dl.stats{grid-template-columns:repeat(auto-fit,minmax(min(100%,4.5rem),1fr))}',
+      '.home-group dl.stats{grid-template-columns:repeat(auto-fill,minmax(min(100%,max(4.5rem,30%)),1fr))}',
     );
   });
 
