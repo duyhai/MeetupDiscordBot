@@ -63,7 +63,8 @@ const RAJ = { id: '5252', name: 'Sample Raj' };
     beforeEach(async () => {
       await pool.query(
         `TRUNCATE cohost_openings, cohost_comments, cohost_request_events,
-                  cohost_requests, cohost_feedback, hosting_quiz_passes,
+                  cohost_requests, cohost_feedback, cohost_steps_done,
+                  hosting_quiz_passes,
                   promoted_hosts, event_audit_runs, event_snapshots,
                   event_audit_state, event_changes, meetup_events,
                   meetup_event_rsvps, meetup_snapshot_runs
@@ -484,6 +485,48 @@ const RAJ = { id: '5252', name: 'Sample Raj' };
          VALUES ('41', 'Sample walk', now(), '31', '90', now() - interval '5 days')`,
       );
       expect(await at()).toEqual({ ...nobody, quiz: 2, request: 1 });
+    });
+
+    it('a finished step still counts after the feedback itself was deleted', async () => {
+      await snapshotDone();
+      const people = ['11', '12', '13', '14', '15'];
+      for (const id of ['1', '2', '3']) {
+        // eslint-disable-next-line no-await-in-loop -- a fixture
+        await past(id, 10 + Number(id), ['90', '91'], people);
+      }
+      await pool.query(
+        `INSERT INTO hosting_quiz_passes (meetup_member_id, quiz_version)
+         SELECT unnest($1::text[]), 1`,
+        [people],
+      );
+      // 'cohost' is about to be allowed: co-hosted, and no host answered.
+      await pool.query(
+        `ALTER TABLE cohost_steps_done DROP CONSTRAINT IF EXISTS cohost_steps_done_step_check`,
+      );
+      // 11 answered about; 12 co-hosted, no answer; 13 both; 14 co-hosted
+      // before and asked about again now; 15 never co-hosted.
+      await pool.query(
+        `INSERT INTO cohost_steps_done (member_id, step)
+         VALUES ('11', 'feedback'), ('12', 'cohost'), ('13', 'cohost'),
+                ('13', 'feedback'), ('14', 'cohost'), ('99', 'feedback')`,
+      );
+      await pool.query(
+        `INSERT INTO cohost_feedback
+           (meetup_event_id, event_title, event_at, about_member_id, asked_member_id, closes_at)
+         VALUES ('1', 'Sample walk', now(), '13', '90', now() + interval '5 days'),
+                ('1', 'Sample walk', now(), '14', '90', now() + interval '5 days')`,
+      );
+      const { groups } = await repo.steps();
+      expect(
+        Object.fromEntries(groups.map((g) => [g.feedback, g.people])),
+      ).toEqual({ done: 2, passed: 1, waiting: 1, none: 1 });
+      expect(peopleAtSteps(groups)).toEqual({
+        attend: 0,
+        quiz: 0,
+        cohost: 1,
+        feedback: 1,
+        request: 3,
+      });
     });
 
     it('asks the same number of queries for a few requests and for hundreds', async () => {

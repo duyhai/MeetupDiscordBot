@@ -928,8 +928,8 @@ label.fb-pick small{color:var(--muted);font-size:var(--t-sm)}
 .nh-person .fb-box{margin:var(--s2) 0 0}
 .nh-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--s1) var(--s3)}
 .nh-head strong,.nh-head .muted{display:block}
-.rq{padding:var(--s3) 0;border-top:1px solid var(--line)}.rq h2{margin:0;font-size:inherit;overflow-wrap:anywhere}
-.rq h2 a{display:inline-flex;align-items:center;min-height:var(--tap)}
+.rq{padding:var(--s1) 0 var(--s3);border-top:1px solid var(--line)}.rq h2{margin:0;font-size:inherit;overflow-wrap:anywhere}
+.rq h2 a,.rq p>a{display:inline-flex;align-items:center;min-height:var(--tap)}
 .rq p{margin:var(--s1) 0;overflow-wrap:anywhere}
 .rq-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:var(--s1) var(--s3)}
 .rq .ui-collapsible{margin:var(--s2) 0 0}

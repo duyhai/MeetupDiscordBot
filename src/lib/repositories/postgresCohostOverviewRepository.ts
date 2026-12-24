@@ -125,7 +125,9 @@ const HOSTED = `e.status = 'PAST' AND e.deleted_at IS NULL
  * Members on the hosting path, grouped. No id leaves the database. Left
  * out: people with no event in STEPS_MONTHS, and hosts who are past the
  * path (isNewHost says no, or they were promoted). `feedback` is
- * feedbackStep, in SQL. Always one row, so "not ready" can be told apart
+ * feedbackStep, in SQL. Feedback is deleted after 12 months; what is left
+ * then is cohost_steps_done: 'feedback' for someone a host answered about,
+ * 'cohost' for someone who co-hosted and got no answer. Always one row, so "not ready" can be told apart
  * from "nobody".
  */
 const STEPS_SQL = `
@@ -154,15 +156,24 @@ asked AS (
          bool_or(event_at >= now() - interval '${STEPS_MONTHS} months') AS recent
     FROM cohost_feedback GROUP BY about_member_id
 ),
+done AS (
+  SELECT member_id, bool_or(step = 'feedback') AS answered
+    FROM cohost_steps_done WHERE step IN ('feedback', 'cohost')
+   GROUP BY member_id
+),
 people AS (
   SELECT LEAST(COALESCE(att.events, 0), ${EVENTS_NEEDED})::int AS attended,
          EXISTS (SELECT 1 FROM hosting_quiz_passes q
                   WHERE q.meetup_member_id = member_id) AS quiz_passed,
          hosted.member_id IS NOT NULL AS is_host,
-         COALESCE(asked.feedback, 'none') AS feedback
+         CASE WHEN done.answered THEN 'done'
+              WHEN asked.feedback IS NOT NULL THEN asked.feedback
+              WHEN done.member_id IS NOT NULL THEN 'passed'
+              ELSE 'none' END AS feedback
     FROM att
     FULL JOIN asked USING (member_id)
     LEFT JOIN hosted USING (member_id)
+    LEFT JOIN done USING (member_id)
    WHERE (att.recent OR asked.recent)
      AND COALESCE(hosted.events, 0) < ${NEW_HOST_UNTIL_HOSTED}
      AND hosted.alone IS NOT TRUE
@@ -365,10 +376,7 @@ export class PostgresCohostOverviewRepository {
         WHERE st.deleted_at IS NULL AND s.start_at > $1`,
       [now],
     );
-    const events = rows
-      .map(toEvent)
-      .filter((e) => e !== undefined)
-      .filter((e) => !e.gone);
+    const events = rows.map(toEvent).filter((e) => e !== undefined);
     const ids = events.map((e) => e.id);
     const [openings, requests] = await Promise.all([
       this.cohosts.openings(ids),

@@ -465,9 +465,9 @@ describe('the list', () => {
     );
   });
 
-  it('the name is a link that is tall enough to tap', () => {
+  it('both links to the request are tall enough to tap', () => {
     expect(STYLE.value).toMatch(
-      /\.rq h2 a\{[^}]*display:inline-flex[^}]*min-height:var\(--tap\)/,
+      /\.rq h2 a,\.rq p>a\{[^}]*display:inline-flex[^}]*min-height:var\(--tap\)/,
     );
   });
 
