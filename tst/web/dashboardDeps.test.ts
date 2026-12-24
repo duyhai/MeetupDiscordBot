@@ -30,11 +30,11 @@ import {
 } from '../../src/web/dashboardRouter.js';
 import { organizerLoginDeps } from '../../src/web/organizerLoginDeps.js';
 import { closeServers, serve } from './dashboardHarness.js';
+import { PostgresBanRepository } from '../../src/lib/repositories/postgresBanRepository.js';
 import { productionFeatures } from '../../src/lib/features/service.js';
 import { renderHomeReports } from '../../src/web/routes/home.js';
 import { html } from '../../src/web/html.js';
 import { withOrganizerMeetup } from '../../src/lib/reports/organizerMeetup.js';
-import { PostgresBanRepository } from '../../src/lib/repositories/postgresBanRepository.js';
 import { PostgresMemberRepository } from '../../src/lib/repositories/postgresMemberRepository.js';
 
 vi.mock('../../src/web/organizerLoginDeps.js', async (importOriginal) => {
@@ -479,6 +479,43 @@ describe('the New hosts wiring', () => {
       });
     } finally {
       vi.mocked(productionFeatures).mockReset();
+    }
+  });
+
+  it('asks the ban-watch flag as leadership, for the pages and the nav', async () => {
+    const enabled = vi.fn().mockResolvedValue(true);
+    vi.mocked(productionFeatures).mockReturnValue({
+      enabled,
+      decide: vi.fn(),
+      forget: vi.fn(),
+    });
+    try {
+      vi.mocked(createDashboardRouter).mockClear();
+      dashboardRouterFromEnv({ DASHBOARD_SESSION_SECRET: 'k'.repeat(48) });
+      const deps = vi.mocked(createDashboardRouter).mock.calls[0][0];
+      expect(await deps.banWatchOn?.()).toBe(true);
+      expect(await dashboardPageDeps().banWatchOn?.()).toBe(true);
+      expect(enabled.mock.calls).toEqual(
+        Array(2).fill(['ban-watch', { meetupMemberId: '', leadership: true }]),
+      );
+    } finally {
+      vi.mocked(productionFeatures).mockReset();
+    }
+  });
+
+  it('hands the New members page every ban on the watch list', async () => {
+    const bans = [
+      { banId: 7, meetupIds: ['900'], discordIds: [], names: ['Sample Ann'] },
+    ];
+    const instance = vi
+      .spyOn(PostgresBanRepository, 'instance')
+      .mockResolvedValue({
+        watchList: async () => bans,
+      } as unknown as PostgresBanRepository);
+    try {
+      expect(await dashboardPageDeps().newMembers?.watchList()).toBe(bans);
+    } finally {
+      instance.mockRestore();
     }
   });
 

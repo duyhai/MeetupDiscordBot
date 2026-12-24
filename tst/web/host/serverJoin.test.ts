@@ -21,6 +21,7 @@ const banLive = vi.hoisted(() => ({
   enabled: vi.fn(),
   watchList: vi.fn(),
   report: vi.fn(),
+  leftServer: vi.fn(),
 }));
 vi.mock('../../../src/lib/bans/watch/live.js', async (importOriginal) => ({
   ...(await importOriginal<
@@ -39,6 +40,7 @@ beforeEach(() => {
       { banId: 7, meetupIds: ['1001'], discordIds: [USER], names: [] },
     ]);
   banLive.report.mockReset().mockResolvedValue(undefined);
+  banLive.leftServer.mockReset().mockResolvedValue(undefined);
 });
 
 const unknownMember = () =>
@@ -152,6 +154,8 @@ describe('ban watch at a server join', () => {
       pending: true,
       member: added,
     });
+    // They were not in the server until now.
+    expect(banLive.leftServer).toHaveBeenCalledExactlyOnceWith(USER);
     expect(banLive.report).toHaveBeenCalledTimes(1);
     expect(banLive.report).toHaveBeenCalledWith([
       {
@@ -178,6 +182,7 @@ describe('ban watch at a server join', () => {
     expect((await ensureServerMember(() => client, USER, 'oauth')).joined).toBe(
       false,
     );
+    expect(banLive.leftServer).not.toHaveBeenCalled();
     expect(banLive.enabled).not.toHaveBeenCalled();
     expect(banLive.report).not.toHaveBeenCalled();
   });
@@ -192,6 +197,7 @@ describe('ban watch at a server join', () => {
       true,
     );
     expect(banLive.watchList).not.toHaveBeenCalled();
+    expect(banLive.leftServer).not.toHaveBeenCalled();
     expect(banLive.report).not.toHaveBeenCalled();
   });
 

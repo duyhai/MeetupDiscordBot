@@ -76,6 +76,7 @@ import { PostgresLeaderboardRepository } from '../lib/repositories/postgresLeade
 import { PostgresRetentionRepository } from '../lib/repositories/postgresRetentionRepository.js';
 import { PostgresCohostOverviewRepository } from '../lib/repositories/postgresCohostOverviewRepository.js';
 import { PostgresFeedbackRepository } from '../lib/repositories/postgresFeedbackRepository.js';
+import { PostgresNewMemberRepository } from '../lib/repositories/postgresNewMemberRepository.js';
 import { PostgresSnapshotRepository } from '../lib/repositories/postgresSnapshotRepository.js';
 import { createRetentionLoader } from '../lib/retention/retention.js';
 import {
@@ -445,6 +446,21 @@ export function dashboardPageDeps(): DashboardPageDeps {
         ),
     },
     bans: () => PostgresBanRepository.instance(),
+    // Every stage but Off includes leadership, the only people it is for.
+    banWatchOn: () =>
+      productionFeatures().enabled('ban-watch', {
+        meetupMemberId: '',
+        leadership: true,
+      }),
+    newMembers: {
+      store: () => PostgresNewMemberRepository.instance(),
+      watchList: async () =>
+        (await PostgresBanRepository.instance()).watchList(),
+      members: async (ids) =>
+        (await PostgresIdentityRepository.instance()).listMeetupMembers(ids),
+      photo: async (id) =>
+        (await PostgresIdentityRepository.instance()).getMeetupPhoto(id),
+    },
     identity: () => PostgresIdentityRepository.instance(),
     memberLinks: () => PostgresMemberRepository.instance(),
     workspace: () => PostgresNoShowWorkspaceRepository.instance(),
@@ -701,6 +717,7 @@ export function dashboardRouterFromEnv(
       }),
     organizerLoginStatus: organizerDeps.credentialStatus,
     hostingPathOn: pageDeps.hostingPathOn,
+    banWatchOn: pageDeps.banWatchOn,
     homeReports: (viewer) => renderHomeReports(pageDeps, viewer),
     settingsCards: (view) => renderSettingsCards(pageDeps, view),
   });

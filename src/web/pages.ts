@@ -48,6 +48,8 @@ export interface PageUser {
    * page checks the role live for itself.
    */
   newHostsNav?: boolean;
+  /** The same for ban-watch and the New members nav item. */
+  newMembersNav?: boolean;
 }
 
 /**
@@ -497,6 +499,27 @@ background:var(--surface);border-bottom:2px dashed var(--field);line-height:1.1}
 @media (min-width:640px){.banref-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s3)}
 .banref-body{padding:var(--s2) var(--s3) var(--s3)}}
 @media (min-width:1024px){.banref-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+/* New members (Leadership): people to check beside the ban, then everyone else as a list. */
+.nm-list{list-style:none;margin:0;padding:0}
+.nm-list li{display:flex;align-items:center;gap:var(--s3);padding:var(--s2) 0;border-top:1px solid var(--line)}
+.nm-list li>div{flex:1;min-width:0}.nm-list b,.nm-list small{display:block;overflow-wrap:anywhere}
+.nm-list small,.nm-pair small{color:var(--muted);font-size:var(--t-sm)}
+.banref-head h1{margin:0}
+.nm-list a,.nm-pair a{display:inline-flex;align-items:center;min-height:var(--tap)}
+.nm-face{display:flex;align-items:center;justify-content:center;flex:none;width:56px;height:56px;object-fit:cover;
+border-radius:var(--radius-ctl);background:var(--raised);color:var(--muted);font-size:.75rem;line-height:1.3;text-align:center}
+img.nm-face{position:relative}
+/* Only a picture that did not load draws this, over the browser's broken-picture sign. */
+img.nm-face::after{content:"No photo";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+background:var(--raised);color:var(--muted)}
+.nm-checks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s3);margin:0 0 var(--s4);padding:0;list-style:none}
+.nm-checks>li{border:1px solid var(--line);border-radius:var(--radius);padding:var(--s3)}
+.nm-checks p{margin:var(--s2) 0 0}
+.nm-pair{display:grid;grid-template-columns:1fr 1fr;gap:var(--s3);margin-top:var(--s2)}
+.nm-pair>div{min-width:0}.nm-pair small,.nm-pair b{display:block;overflow-wrap:anywhere}
+.nm-pair .nm-face{width:100%;max-width:140px;height:auto;aspect-ratio:1;margin-bottom:var(--s2);font-size:var(--t-sm)}
+@media (max-width:899.98px){.nm-checks{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:640px){.nm-checks{grid-template-columns:minmax(0,1fr)}.nm-list a{font-size:var(--t-sm)}}
 table.bans td.ban-date{white-space:nowrap;overflow-wrap:normal}
 table.bans td.ban-fixed{overflow-wrap:normal}
 /* Suspension records: short columns never break mid-word; text columns get room to wrap by words. */
@@ -564,21 +587,17 @@ table.award-board th:last-child,table.award-board td:last-child{white-space:nowr
 table.leaderboard tr.phone-only,p.table-toggle.phone-only{display:none}
 table.leaderboard tr.you-row,table.leaderboard tr.you-row td{background:var(--accent-soft)}
 table.leaderboard .c-more,details.all-hosts.phone-only{display:none}
-/* Leaderboard marks. A medal is a small disc with its letter, so colour is never the only clue, then how many; a best
-   streak is a small picture and a number. The medal colours are the same in light and dark: each disc carries its own
-   dark letter. */
+/* Leaderboard marks: a small drawing (ui/marks.ts, one sprite per page) and a number. The drawings carry their own
+   colours, the same in light and dark, and a medal its place, so colour is never the only clue. */
 .marks{display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);font-size:var(--t-sm);
   font-variant-numeric:tabular-nums;vertical-align:middle}
-.marks>b{display:inline-flex;align-items:center;gap:2px;font-weight:600;white-space:nowrap}
-/* The disc and its letter are drawn here, not in the page: a board has hundreds of them. */
-.marks>b::before{box-sizing:border-box;display:inline-grid;place-items:center;width:15px;height:15px;border:1.5px solid;border-radius:50%;
-  font-size:.5625rem;font-weight:800;line-height:1}
-.marks>b.g::before{content:"G";background:#f2c230;border-color:#a87b00;color:#3d2c00}
-.marks>b.s::before{content:"S";background:#cfd4da;border-color:#6d7681;color:#1f2933}
-.marks>b.b::before{content:"B";background:#d99a6c;border-color:#8a4f24;color:#3a1a05}
-.marks>i{display:inline-flex;align-items:center;gap:1px;color:var(--muted);font-style:normal;font-weight:600;white-space:nowrap}
-/* Each is a reference to the page's one sprite (marksLegend). */
-.marks>i svg{flex:none;width:14px;height:14px}
+/* The gap keeps the place drawn on a medal clear of the count beside it. */
+.marks>b,.marks>i{display:inline-flex;align-items:center;gap:3px;font-weight:600;white-space:nowrap}
+.marks>i{color:var(--muted);font-style:normal}
+/* 18px here and 20px below at the normal text size: in rem, so the marks grow with the words. */
+.marks svg{flex:none;width:1.125rem;height:1.125rem}
+/* One on its own in a line of text: it never makes the line taller. */
+svg.mark{width:1.25rem;height:1.25rem;margin:-.1875rem 0;vertical-align:middle;position:relative;top:-.0625rem}
 .marks-sprite{position:absolute;width:0;height:0}
 /* Leaderboard rows, two lines each. A computer: the name with the medals under it, the streaks running now with the
    best ever under them in words, and the count at the end. These cells are only a phone's: what its opened row says,
@@ -594,7 +613,7 @@ table.leaderboard td.c-host .l2{display:flex;margin-top:3px}
 table.leaderboard td.c-host .l2>i{display:none}
 /* The flame and the gem stay side by side: a long name takes the wrap, never the pair. */
 table.leaderboard td.c-st .marks{flex-wrap:nowrap}
-table.leaderboard td.c-st .marks>i{gap:3px;color:var(--fg)}
+table.leaderboard td.c-st .marks>i{color:var(--fg)}
 table.leaderboard td.c-st .best{display:block;margin-top:3px;font-size:var(--t-sm);color:var(--muted)}
 table.leaderboard td.c-st .none{font-size:var(--t-sm);color:var(--muted)}}
 /* A tablet: the columns keep set widths, so a long name wraps inside its own cell and never squeezes the streaks
@@ -650,7 +669,8 @@ border-radius:var(--radius-ctl);padding:var(--s3) var(--s4);margin:0 0 var(--s3)
 border-left-color:var(--attn)}
 .note.info{color:var(--accent-ink);background:var(--accent-soft);border-color:var(--accent-soft);
 border-left-color:var(--accent)}
-.note a{color:inherit}
+/* A plain link takes the note's ink; one drawn as a button keeps its own. :where() adds no weight to the rule. */
+.note a:where(:not(.button)){color:inherit}
 @keyframes note-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
 textarea.copy{min-height:240px;font-family:var(--mono);font-size:var(--t-sm);line-height:1.5;background:var(--raised)}
 svg.chart{max-width:100%;height:auto}
@@ -1388,8 +1408,10 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
 .lb-js table.leaderboard:not(.award-board) td.c-host .l1{display:flex;align-items:center;gap:var(--s2);min-width:0}
 /* With the line to itself a name is never cut: a very long one wraps. */
 .lb-js table.leaderboard:not(.award-board) td.c-host .l1 .who bdi{overflow:visible;white-space:normal;overflow-wrap:break-word}
-.lb-js table.leaderboard:not(.award-board) td.c-host .l2{display:flex;justify-self:start;gap:var(--s1) var(--s2);font-size:.75rem}
-.lb-js table.leaderboard:not(.award-board) td.c-host .l2>b::before{width:13px;height:13px;font-size:.5rem}
+.lb-js table.leaderboard:not(.award-board) td.c-host .l2{display:flex;justify-self:start;gap:var(--s1) 6px;font-size:.75rem}
+/* Closer together, so five marks fit on one line: the drawings have some room of their own at the sides. */
+.lb-js table.leaderboard:not(.award-board) td.c-host .l2>*{gap:2px}
+@media (max-width:414.98px){.lb-js table.leaderboard:not(.award-board) td.c-host .l2{column-gap:var(--s1)}}
 /* The opened row says the marks in words: the line of them goes. On paper every row is opened, so it goes there too. */
 .lb-js table.leaderboard:not(.award-board) tr.open td.c-host .l2{display:none}
 /* A host with no medal in an awarded month: no bare "Medal:" line. */
@@ -1411,6 +1433,41 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
 .lb-js table.leaderboard:not(.award-board) td.c-detail::before{margin-right:.5em}
 .lb-js table.leaderboard:not(.award-board) td.c-host .l2{display:none}
 .lb-js table.leaderboard:not(.award-board) td.c-detail:empty,.lb-js table.leaderboard:not(.award-board) td.c-more{display:none}}}
+/* Staff clean-ups. Features: one short row each, Edit at the end (its form is in a pop-up, formModal in ui/modal). */
+.ft-list{margin:var(--s4) 0;padding:0;list-style:none;overflow-wrap:anywhere;border-top:1px solid var(--line)}
+.ft-list>li{display:grid;grid-template-columns:minmax(0,1fr) 17rem auto;gap:var(--s1) var(--s4);align-items:center;
+padding:10px 0;border-bottom:1px solid var(--line)}
+.ft-what h2{margin:0;font-size:1rem;line-height:1.5}
+.ft-what p{margin:0}
+.ft-what>.muted,.ft-now>.muted{font-size:var(--t-sm);line-height:1.4}
+.ft-what>.note{margin-top:var(--s1)}
+.ft-now{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);min-width:0}
+@media (max-width:639.98px){.ft-list>li{grid-template-columns:minmax(0,1fr) auto}
+.ft-what{grid-column:1 / -1}}
+/* Without JavaScript the form opens in place: the whole row's width, not the button's column. */
+.ft-list>li:has(>details.ui-modal[open])>details.ui-modal{grid-column:1 / -1}
+/* Identity changes: the member first, the change as one sentence. On a phone each row is four short lines, no labels. */
+.idc-name{font-weight:700}
+/* A long name wraps in its own column; the date and the link keep their line. */
+@media (min-width:640px){table.changes :is(th,td):nth-child(n+3){white-space:nowrap}}
+.idc-sub{display:block;color:var(--muted);font-size:var(--t-sm)}
+.idc-pics{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);margin-top:var(--s1)}
+@media (max-width:639.98px){table.stack.changes tr{display:grid;grid-template-columns:minmax(0,1fr) auto;
+gap:2px var(--s3);margin:0;padding:var(--s3) 0;background:none;border:0;border-bottom:1px solid var(--line);
+border-radius:0}
+table.stack.changes td{display:block;padding:0}
+table.stack.changes td::before{content:none}
+table.stack.changes td:nth-child(-n+2){grid-column:1 / -1}
+table.stack.changes td:nth-child(n+3){color:var(--muted);font-size:var(--t-sm)}
+.idc-sub{display:inline;margin-left:var(--s1)}}
+/* On paper nothing can be opened: these pages' folds show what is in them. */
+@media print{.paper-open>details.ui-collapsible::details-content,
+.paper-open>.ret-part>details.ui-collapsible::details-content{display:block;content-visibility:visible}}
+/* Retention: the explanations are folded under each part. */
+.ret-part{margin-bottom:var(--s5)}
+.ret-part>figure{margin-bottom:var(--s2)}
+.ret-part>.ui-collapsible{margin:var(--s3) 0 0}
+.ret-period{margin-bottom:0}
 /* Event fees: the set-fee page, the text to paste, and Home's fee line. */
 .crumb{font-size:var(--t-sm);color:var(--muted);margin:0 0 var(--s2)}
 .crumb a{color:var(--muted)}
@@ -1623,6 +1680,7 @@ export type NavKey =
   | 'noShowHistory'
   | 'suspensions'
   | 'bans'
+  | 'newMembers'
   | 'hostRequests'
   | 'newHosts'
   | 'cohosting'
@@ -1683,6 +1741,11 @@ const NAV: readonly (
         'Suspensions',
       ),
       page('bans', dashboardPath(DASHBOARD_PATHS.bans), 'Banned'),
+      page(
+        'newMembers',
+        dashboardPath(DASHBOARD_PATHS.newMembers),
+        'New members',
+      ),
       page(
         'identity',
         dashboardPath(DASHBOARD_PATHS.identity),
@@ -1782,10 +1845,12 @@ export const PAGE_PREVIEWS_LABEL = 'Page previews (Storybook)';
  */
 function navEntries(user: PageUser): BarEntry<NavKey>[] {
   const leader = user.staffRoles?.includes('leadership') === true;
-  // New hosts and Co-hosting are for leadership, and only while their feature is on.
+  // New hosts, Co-hosting and New members are for leadership, and only while
+  // their feature is on.
   const shown = (p: NavPage) =>
-    (p.key !== 'newHosts' && p.key !== 'cohosting') ||
-    (user.newHostsNav === true && leader);
+    ((p.key !== 'newHosts' && p.key !== 'cohosting') ||
+      (user.newHostsNav === true && leader)) &&
+    (p.key !== 'newMembers' || (user.newMembersNav === true && leader));
   const link = (p: NavPage) => ({
     key: p.key,
     href: localUrl(p.path),

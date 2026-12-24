@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { STYLE } from '../../../src/web/pages.js';
 import type { RetentionData } from '../../../src/lib/retention/retention.js';
 import {
   DashboardPageDeps,
@@ -119,20 +120,19 @@ describe('retention page', () => {
       [
         'Third event within 90 days',
         '40%',
-        '480 of 1,200 members whose first event was July 2025 to June 2026. ' +
-          'Before that, July 2024 to June 2025: 35% (420 of 1,200).',
+        '480 of 1,200 first-timers. The 12 months before: 35%.',
       ],
       [
         'Second event within 90 days',
         '60%',
-        '720 of 1,200 members whose first event was July 2025 to June 2026. ' +
-          'Before that, July 2024 to June 2025: 60% (720 of 1,200).',
+        '720 of 1,200 first-timers. The 12 months before: 60%.',
       ],
       [
         'Still coming a year on',
         '30%',
-        '360 of 1,200 members whose first event was October 2024 to September 2025. ' +
-          'Before that, October 2023 to September 2024: 30% (360 of 1,200).',
+        '360 of 1,200 first-timers. ' +
+          'Earlier months than the other two: October 2024 to September 2025. ' +
+          'The 12 months before: 30%.',
       ],
     ]);
   });
@@ -149,22 +149,111 @@ describe('retention page', () => {
       [
         'Third event within 90 days',
         '40%',
-        '400 of 1,000 members whose first event was September 2025 to June 2026 (10 months only). ' +
+        '400 of 1,000 first-timers. First events September 2025 to June 2026 (10 months only). ' +
           'No earlier months to compare.',
       ],
       [
         'Second event within 90 days',
         '60%',
-        '600 of 1,000 members whose first event was September 2025 to June 2026 (10 months only). ' +
+        '600 of 1,000 first-timers. First events September 2025 to June 2026 (10 months only). ' +
           'No earlier months to compare.',
       ],
       [
         'Still coming a year on',
         '30%',
-        '30 of 100 members whose first event was September 2025 (1 month only). ' +
+        '30 of 100 first-timers. Earlier months than the other two: September 2025 (1 month only). ' +
           'No earlier months to compare.',
       ],
     ]);
+  });
+
+  const foldFrom = async (first: string) => {
+    const view = retentionView();
+    const { get } = await setup(
+      retentionView({ cohorts: view.cohorts.filter((c) => c.month >= first) }),
+    );
+    const { text } = await get(PAGE);
+    const fold =
+      /How these are counted[\s\S]*?<\/details>/.exec(text)?.[0] ?? '';
+    return { text, said: words(fold).replace(/ :/g, ':') };
+  };
+
+  it('fewer earlier months than 12: the tile counts them and the fold says only', async () => {
+    // Data from October 2024: nine months before the first two tiles' twelve.
+    const { text, said } = await foldFrom('2024-10');
+    expect(tiles(text).map((t) => t[2])).toEqual([
+      '480 of 1,200 first-timers. The 9 months before: 40%.',
+      '720 of 1,200 first-timers. The 9 months before: 60%.',
+      '360 of 1,200 first-timers. Earlier months than the other two: October 2024 to September 2025. ' +
+        'No earlier months to compare.',
+    ]);
+    expect(said).toContain(
+      'Third event within 90 days: 480 of 1,200 members whose first event was July 2025 to June 2026. ' +
+        'Before that, October 2024 to June 2025 (9 months only): 40% (360 of 900).',
+    );
+  });
+
+  it('fewer than 12 months counted: the fold says only, for every tile', async () => {
+    const { said } = await foldFrom('2025-09');
+    expect(said).toContain(
+      'Second event within 90 days: 600 of 1,000 members whose first event was September 2025 to June 2026 (10 months only). ' +
+        'No earlier months to compare.',
+    );
+    expect(said).toContain(
+      'Still coming a year on: 30 of 100 members whose first event was September 2025 (1 month only).',
+    );
+  });
+
+  it('says what the period buttons choose, and opens its folds on paper', async () => {
+    const { get } = await setup();
+    const { text } = await get(PAGE);
+    expect(text).toMatch(
+      /First event in this period:<\/p>\s*<nav|First event in this period:<\/p>\s*<div/,
+    );
+    expect(text).toContain('<div class="card paper-open">');
+    const sheet = /@media print\{(\.paper-open[^{]*)\{([^}]*)\}\}/.exec(
+      STYLE.value,
+    );
+    expect(sheet?.[1].split(/,\s*/)).toEqual([
+      '.paper-open>details.ui-collapsible::details-content',
+      '.paper-open>.ret-part>details.ui-collapsible::details-content',
+    ]);
+    expect(sheet?.[2]).toBe('display:block;content-visibility:visible');
+  });
+
+  it("the fold under the tiles names every tile's months and the numbers before", async () => {
+    const { get } = await setup();
+    const { text } = await get(PAGE);
+    const fold =
+      /How these are counted[\s\S]*?<\/details>/.exec(text)?.[0] ?? '';
+    const said = words(fold);
+    for (const sentence of [
+      'The numbers come from the daily copy of the group’s events.',
+      'Third event within 90 days: 480 of 1,200 members whose first event was July 2025 to June 2026. ' +
+        'Before that, July 2024 to June 2025: 40% (480 of 1,200).',
+      'Second event within 90 days: 720 of 1,200 members whose first event was July 2025 to June 2026. ' +
+        'Before that, July 2024 to June 2025: 60% (720 of 1,200).',
+      'Still coming a year on: 360 of 1,200 members whose first event was October 2024 to September 2025. ' +
+        'Before that, October 2023 to September 2024: 30% (360 of 1,200).',
+    ]) {
+      expect(said.replace(/ :/g, ':')).toContain(sentence);
+    }
+    // The numbers come before any explanation.
+    expect(text.indexOf('class="stat"')).toBeLessThan(text.indexOf(fold));
+  });
+
+  it('every explanation is folded, one under each chart and table', async () => {
+    const { get } = await setup();
+    const { text } = await get(PAGE);
+    expect(text.match(/How to read this/g)).toHaveLength(8);
+    expect(text).not.toContain('<details class="ui-collapsible" open>');
+    const outside = words(
+      text.replace(/<details class="ui-collapsible">[\s\S]*?<\/details>/g, ''),
+    );
+    expect(outside).not.toMatch(/no-show marks|Went dormant: the/);
+    expect(outside).toContain(
+      'Earlier months than the other two: October 2024 to September 2025.',
+    );
   });
 
   it('says what the tiles count', async () => {

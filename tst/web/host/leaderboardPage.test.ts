@@ -192,24 +192,20 @@ describe('host leaderboard', () => {
     // sprite, and hidden from screen readers, which get the words beside
     // them. Ann hosted three days up to yesterday.
     const daily = res.text.indexOf(
-      '<i><svg width="14" height="14"><use href="#fl"/></svg>3 days</i>',
+      '<i><svg width="18" height="18"><use href="#fl"/></svg>3 days</i>',
     );
     const weekly = res.text.indexOf(
-      '<i><svg width="14" height="14"><use href="#gm"/></svg>2 weeks</i>',
+      '<i><svg width="18" height="18"><use href="#gm"/></svg>2 weeks</i>',
     );
     expect(daily).toBeGreaterThan(0);
     expect(weekly).toBeGreaterThan(daily);
     expect(res.text.match(/<symbol id="fl"/g)).toHaveLength(1);
     expect(res.text.match(/<symbol id="gm"/g)).toHaveLength(1);
-    // The two pictures differ: a flame is one curve, a gem has straight cuts.
-    const symbol = (id: string) =>
-      new RegExp(`<symbol id="${id}"[\\s\\S]*?</symbol>`).exec(res.text)?.[0] ??
-      '';
-    expect(symbol('fl')).toContain('d="M12 3.5c.5 3.5 4.5 5 4.5 9.5');
-    expect(symbol('gm')).toContain('d="M6.5 4.5h11l3.5 5-9 10.5-9-10.5z');
+    // No award boards on this page, so no trophy to send.
+    expect(res.text).not.toContain('<symbol id="cup"');
     expect(res.text).toContain(
-      '<td class="c-st"><span class="marks" aria-hidden="true"><i><svg width="14" height="14"><use href="#fl"/></svg>3 days</i>' +
-        '<i><svg width="14" height="14"><use href="#gm"/></svg>2 weeks</i></span>' +
+      '<td class="c-st"><span class="marks" aria-hidden="true"><i><svg width="18" height="18"><use href="#fl"/></svg>3 days</i>' +
+        '<i><svg width="18" height="18"><use href="#gm"/></svg>2 weeks</i></span>' +
         '<span class="sr-only">3 days, 2 weeks in a row, running now. </span>' +
         '<span class="best">Best: 3 days in a row, 2 weeks in a row</span></td>',
     );
@@ -252,9 +248,9 @@ describe('host leaderboard', () => {
       const row = bea.slice(0, bea.indexOf('</tr>'));
       // Gold first with its count, then the flame, then the gem.
       expect(row).toContain(
-        '<span class="marks l2" aria-hidden="true"><b class="g">1</b>' +
-          '<i><svg width="14" height="14"><use href="#fl"/></svg>1</i>' +
-          '<i><svg width="14" height="14"><use href="#gm"/></svg>1</i></span></td>',
+        '<span class="marks l2" aria-hidden="true"><b><svg width="18" height="18"><use href="#md1"/></svg>1</b>' +
+          '<i><svg width="18" height="18"><use href="#fl"/></svg>1</i>' +
+          '<i><svg width="18" height="18"><use href="#gm"/></svg>1</i></span></td>',
       );
       // The medals in words for a screen reader on a computer, and in the
       // cells a phone's opened row shows.
@@ -270,7 +266,7 @@ describe('host leaderboard', () => {
       const cy = all.slice(
         all.indexOf('<bdi>Cy</bdi>', all.indexOf('<tbody>')),
       );
-      expect(cy.slice(0, cy.indexOf('</tr>'))).not.toContain('<use href="#');
+      expect(cy.slice(0, cy.indexOf('</tr>'))).not.toMatch(/href="#(fl|gm)"/);
       expect(cy.slice(0, cy.indexOf('</tr>'))).toContain(
         '<td class="c-detail" data-label="Running now">No streak running</td>',
       );
@@ -279,16 +275,27 @@ describe('host leaderboard', () => {
         all.indexOf('<bdi>Ann</bdi>', all.indexOf('<tbody>')),
       );
       expect(ann.slice(0, ann.indexOf('</tr>'))).toContain(
-        '<span class="marks l2" aria-hidden="true"><i><svg width="14" height="14"><use href="#fl"/></svg>3</i>' +
-          '<i><svg width="14" height="14"><use href="#gm"/></svg>2</i></span></td>',
+        '<span class="marks l2" aria-hidden="true"><i><svg width="18" height="18"><use href="#fl"/></svg>3</i>' +
+          '<i><svg width="18" height="18"><use href="#gm"/></svg>2</i></span></td>',
       );
       expect(ann.slice(0, ann.indexOf('</tr>'))).not.toContain(
         'class="sr-only hw"',
       );
-      // The letter, not the colour alone, says which medal.
-      expect(STYLE.value).toContain('.marks>b.g::before{content:"G";');
-      expect(STYLE.value).toContain('.marks>b.s::before{content:"S";');
-      expect(STYLE.value).toContain('.marks>b.b::before{content:"B";');
+      // The number on a medal keeps clear of the count beside it.
+      expect(STYLE.value).toContain(
+        '.marks>b,.marks>i{display:inline-flex;align-items:center;gap:3px;',
+      );
+      // Closer on a phone, so five marks stay on one line and rows keep
+      // their height.
+      expect(STYLE.value).toContain(
+        'td.c-host .l2{display:flex;justify-self:start;gap:var(--s1) 6px;font-size:.75rem}',
+      );
+      expect(STYLE.value).toContain(
+        '@media (max-width:414.98px){.lb-js table.leaderboard:not(.award-board) td.c-host .l2{column-gap:var(--s1)}}',
+      );
+      expect(STYLE.value).toContain(
+        '\n.lb-js table.leaderboard:not(.award-board) td.c-host .l2>*{gap:2px}\n',
+      );
       // A computer shows the medals under the name, not the streak numbers
       // (those have their own column); the phone-only cells are hidden.
       expect(STYLE.value).toContain(
@@ -362,13 +369,13 @@ describe('host leaderboard', () => {
       expect(said).toContain('You are 3rd of 3 hosts');
       expect(said).toContain('6 events');
       expect(text).toContain(
-        '<span class="marks" aria-hidden="true"><b class="s">1</b></span',
+        '<span class="marks" aria-hidden="true"><b><svg width="18" height="18"><use href="#md2"/></svg>1</b></span',
       );
       expect(said).toContain('0 gold, 1 silver, 0 bronze');
       // As in the rows (D58 A): the mark is the streak running now (2
       // weeks), never the best (4); no flame, since no day streak runs.
       expect(text.replace(/\s+/g, ' ')).toContain(
-        '<span class="marks" aria-hidden="true" ><i><svg width="14" height="14"><use href="#gm"/></svg>2 weeks</i></span >' +
+        '<span class="marks" aria-hidden="true" ><i><svg width="18" height="18"><use href="#gm"/></svg>2 weeks</i></span >' +
           '<span class="sr-only">2 weeks in a row, running now. </span>',
       );
       expect(text).not.toContain('href="#fl"');
@@ -579,11 +586,11 @@ describe('host leaderboard', () => {
         hall.indexOf('<bdi>Dee</bdi>', hall.indexOf('<tbody>')),
       );
       const row = dee.slice(0, dee.indexOf('</tr>'));
-      const GEM = '<i><svg width="14" height="14"><use href="#gm"/></svg>';
+      const GEM = '<i><svg width="18" height="18"><use href="#gm"/></svg>';
       // Under the name and in the streak column: the gem with 2, no flame.
       expect(row).toContain(
         // (Her gold is September's.)
-        `<span class="marks l2" aria-hidden="true"><b class="g">1</b>${GEM}2</i></span>`,
+        `<span class="marks l2" aria-hidden="true"><b><svg width="18" height="18"><use href="#md1"/></svg>1</b>${GEM}2</i></span>`,
       );
       expect(row).toContain(`${GEM}2 weeks</i>`);
       expect(row).not.toContain('href="#fl"');
@@ -655,10 +662,11 @@ describe('host leaderboard', () => {
       expect(hall.match(/<symbol id="fl"/g)).toHaveLength(1);
       expect(hall.match(/<symbol id="gm"/g)).toHaveLength(1);
       const uses =
-        hall.match(/<svg[^>]*><use href="#(fl|gm)"\/><\/svg>/g) ?? [];
+        hall.match(/(?<=<[bi]>)<svg[^>]*><use href="#(md[123]|fl|gm)"\/>/g) ??
+        [];
       expect(uses.length).toBeGreaterThan(2);
       uses.forEach((use) => {
-        expect(use).toContain('<svg width="14" height="14">');
+        expect(use).toContain('<svg width="18" height="18">');
       });
       // A phone on paper opens every row, which says the marks in words:
       // the line of them goes. A computer on paper keeps its medals.
@@ -761,7 +769,9 @@ describe('host leaderboard', () => {
     // Two hosts share gold: each has the disc under its name, the words
     // for a screen reader there, and the word in a phone's opened row.
     const body = /<tbody>[\s\S]*?<\/tbody>/.exec(res.text)?.[0] ?? '';
-    expect(body.match(/<b class="g"><\/b>/g)).toHaveLength(2);
+    expect(
+      body.match(/<b><svg[^>]*><use href="#md1"\/><\/svg><\/b>/g),
+    ).toHaveLength(2);
     expect(
       body.match(/<span class="sr-only hw">, Gold medal<\/span>/g),
     ).toHaveLength(2);
@@ -867,7 +877,7 @@ describe('host leaderboard', () => {
     );
     expect(res.text).toContain('4 hosts, 9 events.');
     expect(res.text).toContain(
-      '<span class="marks l2" aria-hidden="true"><b class="g">1</b></span>',
+      '<span class="marks l2" aria-hidden="true"><b><svg width="18" height="18"><use href="#md1"/></svg>1</b></span>',
     );
     // A host with no medals: no line of marks, "None yet" in the opened row.
     expect(res.text).toContain(
@@ -1132,9 +1142,24 @@ describe('host leaderboard', () => {
     ]) {
       expect(boards).toContain(title);
     }
-    // Emoji with words; names link to profiles; titles escaped.
-    expect(boards).toContain('aria-label="Weekly streak"');
-    expect(boards).toContain('aria-label="Daily streak"');
+    // Drawings with words. Longest ever is a trophy, so a flame or a gem
+    // always means running now.
+    const named = (label: string, id: string) =>
+      `<span role="img" aria-label="${label}" title="${label}"><svg class="mark"\n` +
+      `width="20" height="20" aria-hidden="true"><use href="#${id}"/></svg></span>`;
+    expect(boards).toContain(
+      `${named('Weekly streak', 'cup')} Longest weekly streak`,
+    );
+    expect(boards).toContain(
+      `${named('Daily streak', 'cup')} Longest daily streak`,
+    );
+    expect(boards).toContain(`${named('Gold medal', 'md1')} Most gold medals`);
+    expect(boards).not.toMatch(/href="#(fl|gm)"/);
+    // The archive's medals, and the one sprite they all come from.
+    expect(res.text).toContain(named('Gold medal, October 2026', 'md1'));
+    expect(res.text.match(/class="marks-sprite"/g)).toHaveLength(1);
+    expect(res.text).toContain('<symbol id="cup"');
+    expect(res.text).not.toMatch(/[🥇🥈🥉🔥💎🏆]/u);
     expect(boards).toContain('href="/host/hosts/1"');
     expect(boards).not.toContain('<script>alert');
   });

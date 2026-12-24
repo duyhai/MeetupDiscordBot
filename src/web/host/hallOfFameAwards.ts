@@ -16,12 +16,9 @@ import { MedalPlace } from '../../lib/leaderboard/standings.js';
 import { SafeHtml, html, memberText, pageLink } from '../html.js';
 import { eventLink } from '../links.js';
 import { collapsible } from '../ui/collapsible.js';
+import { MarkName, namedMark } from '../ui/marks.js';
 import {
-  DAILY_STREAK_ICON,
   LEADERBOARD_PATH,
-  MEDAL_ICON,
-  WEEKLY_STREAK_ICON,
-  emoji,
   medalBadge,
   monthName,
   plural,
@@ -44,8 +41,8 @@ export function ordinal(n: number): string {
 
 interface BoardText {
   title: string;
-  /** An emoji and its words, before the title. */
-  icon?: [string, string];
+  /** A mark and its words, before the title (the trophy: longest ever). */
+  icon?: [MarkName, string];
   value: (n: number) => string;
   /** The board ranks events, not hosts. */
   events?: boolean;
@@ -60,17 +57,17 @@ const BOARDS: Record<AwardKey, BoardText> = {
   },
   weeklyStreak: {
     title: 'Longest weekly streak',
-    icon: [WEEKLY_STREAK_ICON, 'Weekly streak'],
+    icon: ['trophy', 'Weekly streak'],
     value: (n) => `${plural(n, 'week')} in a row`,
   },
   dailyStreak: {
     title: 'Longest daily streak',
-    icon: [DAILY_STREAK_ICON, 'Daily streak'],
+    icon: ['trophy', 'Daily streak'],
     value: (n) => `${plural(n, 'day')} in a row`,
   },
   golds: {
     title: 'Most gold medals',
-    icon: [MEDAL_ICON[1], 'Gold medal'],
+    icon: ['gold', 'Gold medal'],
     value: (n) => plural(n, 'gold medal'),
     medals: true,
   },
@@ -196,7 +193,9 @@ export function awardsSection(
 ): SafeHtml {
   const boards = data.awards.map((board, i) => {
     const text = BOARDS[board.key];
-    const icon = text.icon ? html`${emoji(text.icon[0], text.icon[1])} ` : '';
+    const icon = text.icon
+      ? html`${namedMark(text.icon[0], text.icon[1])} `
+      : '';
     const notes: SafeHtml[] = [];
     if (board.key === 'attendees') {
       notes.push(
