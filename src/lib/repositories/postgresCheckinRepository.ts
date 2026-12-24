@@ -192,6 +192,9 @@ export class CheckinUnseenError extends Error {
   }
 }
 
+/** What a mark came to: the one that stands, or why it was refused. */
+type MarkOutcome = CheckinMark | CheckinStaleError | CheckinUnseenError | null;
+
 /** What hosts marked at their events, and who has been photo-checked. */
 export class PostgresCheckinRepository {
   private static singleton: Promise<PostgresCheckinRepository> | undefined;
@@ -269,6 +272,13 @@ export class PostgresCheckinRepository {
    *   the mark. An automatic entry is not somebody's answer, so it never
    *   turns one away.
    *
+   * The answer that is stored already is taken and changes nothing, however
+   * long it waited; only an automatic mark becomes the one who gave it.
+   * That, and a mark refused as too old or unseen, leaves its number in the
+   * log on a line whose old and new answer are the same: no change, so it
+   * counts as nobody's last one. A refused number stays refused when
+   * another copy of it arrives.
+   *
    * Times are only as good as the network, so marks `sent` by one sign-in
    * are ordered by its own numbers instead. One that arrives after a later
    * one of its own, or a second time because its answer was lost, changes
@@ -277,9 +287,8 @@ export class PostgresCheckinRepository {
    *
    * `seen` is the answer the page was showing (null: not marked). When the
    * stored one differs, the mark is refused (CheckinUnseenError), however
-   * the page came to be old. Three differences do not count: the stored
-   * answer is the one being given, so nothing is replaced; the last change
-   * was this sign-in's own; or nobody gave it (an automatic mark).
+   * the page came to be old. Two differences do not count: the last change
+   * was this sign-in's own, or nobody gave it (an automatic mark).
    *
    * Only `matched` records a photo check (source `host`, this event). Any
    * change away from `matched` removes that record again, but only the one
@@ -308,10 +317,11 @@ export class PostgresCheckinRepository {
       throw new RangeError('not a check-in mark');
     }
     const at = input.at ?? new Date();
-    return inDashboardTransaction(
+    // A refusal is given back, not thrown, so that its number is kept.
+    const done = await inDashboardTransaction(
       this.pool,
       'check-in mark transaction',
-      async (client) => {
+      async (client): Promise<MarkOutcome> => {
         await client.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [
           CHECKIN_LOCK_CLASS,
           `${eventId}:${memberId}`,
@@ -347,16 +357,49 @@ export class PostgresCheckinRepository {
             [memberId],
           );
         };
-        if (sent) {
-          const later = await client.query(
-            `SELECT 1 FROM event_checkin_log
-              WHERE event_id = $1 AND member_id = $2
-                AND client = $3 AND client_seq >= $4 LIMIT 1`,
-            [eventId, memberId, sent.client, sent.seq],
+        const old = standing?.answer ?? null;
+        /** The log's line for this mark; `to` is what stands after it. */
+        const log = (to: CheckinAnswer | null) =>
+          client.query(
+            `INSERT INTO event_checkin_log
+               (event_id, member_id, old_answer, new_answer, actor, at, client, client_seq)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+            [
+              eventId,
+              memberId,
+              old,
+              to,
+              markedBy,
+              at,
+              sent?.client ?? null,
+              sent?.seq ?? null,
+            ],
           );
-          if ((later.rowCount ?? 0) > 0) {
-            return standing;
+        /** Leaves everything as it is, and keeps the number. */
+        const unchanged = async <T>(outcome: T): Promise<T> => {
+          if (sent) {
+            await log(old);
           }
+          return outcome;
+        };
+        if (sent) {
+          const later = await client.query<{ refused: boolean }>(
+            `SELECT client_seq = $4 AND new_answer IS DISTINCT FROM $5 AS refused
+               FROM event_checkin_log
+              WHERE event_id = $1 AND member_id = $2
+                AND client = $3 AND client_seq >= $4
+              ORDER BY client_seq DESC LIMIT 1`,
+            [eventId, memberId, sent.client, sent.seq, answer],
+          );
+          if (later.rows.length > 0) {
+            return later.rows[0].refused && old !== answer
+              ? new CheckinUnseenError(standing)
+              : standing;
+          }
+        }
+        if (old === answer && standing?.automatic !== true) {
+          await hostIsNotSure();
+          return unchanged(standing);
         }
         if (answer === null) {
           const state = await client.query(
@@ -372,37 +415,31 @@ export class PostgresCheckinRepository {
           const newer = await client.query(
             `SELECT 1 FROM event_checkin_log
               WHERE event_id = $1 AND member_id = $2 AND at > $3
-                AND NOT automatic
+                AND NOT automatic AND old_answer IS DISTINCT FROM new_answer
                 AND ($4::text IS NULL OR client IS DISTINCT FROM $4)
               LIMIT 1`,
             [eventId, memberId, at, sent?.client ?? null],
           );
           if ((newer.rowCount ?? 0) > 0) {
-            throw new CheckinStaleError();
+            return unchanged(new CheckinStaleError());
           }
         }
-        const old = standing?.answer ?? null;
         if (
           input.seen !== undefined &&
           old !== input.seen &&
-          old !== answer &&
           standing?.automatic !== true
         ) {
           const own = await client.query<{ own: boolean }>(
             `SELECT $3::text IS NOT NULL AND client = $3 AS own
                FROM event_checkin_log
               WHERE event_id = $1 AND member_id = $2
+                AND old_answer IS DISTINCT FROM new_answer
               ORDER BY id DESC LIMIT 1`,
             [eventId, memberId, sent?.client ?? null],
           );
           if (own.rows[0]?.own !== true) {
-            throw new CheckinUnseenError(standing);
+            return unchanged(new CheckinUnseenError(standing));
           }
-        }
-        // An undo of nothing is not a change; one with a place in line is
-        // still logged, so an earlier mark arriving after it stays undone.
-        if (old === null && answer === null && !sent) {
-          return null;
         }
         let made: CheckinMark | null = null;
         if (answer === null) {
@@ -422,21 +459,7 @@ export class PostgresCheckinRepository {
           );
           made = toMark(rows[0]);
         }
-        await client.query(
-          `INSERT INTO event_checkin_log
-             (event_id, member_id, old_answer, new_answer, actor, at, client, client_seq)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-          [
-            eventId,
-            memberId,
-            old,
-            answer,
-            markedBy,
-            at,
-            sent?.client ?? null,
-            sent?.seq ?? null,
-          ],
-        );
+        await log(answer);
         if (answer === 'matched') {
           await client.query(
             `INSERT INTO member_photo_checks (meetup_member_id, checked_at, source, checked_by, event_id)
@@ -455,6 +478,10 @@ export class PostgresCheckinRepository {
         return made;
       },
     );
+    if (done instanceof Error) {
+      throw done;
+    }
+    return done;
   }
 
   /**
