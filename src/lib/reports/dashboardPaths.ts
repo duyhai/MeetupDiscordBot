@@ -29,6 +29,8 @@ export const DASHBOARD_PATHS = {
   banImport: '/bans/import',
   banLift: '/bans/:id/lift',
   banPhoto: '/bans/:id/photo',
+  banIdentities: '/bans/:id/identities',
+  banIdentityRemove: '/bans/:id/identities/:identityId/remove',
   identity: '/identity',
   identityThumb: '/identity/changes/:id/thumb/:side',
   trends: '/trends',

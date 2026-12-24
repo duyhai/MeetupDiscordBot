@@ -64,11 +64,21 @@ export type BanResultCode =
   | 'photo-too-large'
   /** Pixels: wider or taller than BAN_PHOTO_MAX_SIDE (512 px). */
   | 'photo-too-big'
+  | 'identity-added'
+  | 'identity-removed'
+  | 'identity-bad-meetup-id'
+  | 'identity-bad-discord-id'
+  | 'identity-bad-name'
+  | 'identity-name-too-long'
+  | 'identity-duplicate'
+  | 'identity-too-many'
+  /** Already removed (or never this ban's). */
+  | 'identity-gone'
   | 'not-leadership'
   | 'leadership-unavailable'
   | 'error';
 
-interface Gate {
+export interface Gate {
   /** The signed-in Discord user id. */
   actor: string;
   /**
@@ -92,13 +102,13 @@ const PHOTO_FIELD = /^[A-Za-z0-9_-]{1,204800}$/;
 
 const codePoints = (text: string): number => [...text].length;
 
-const isBanId = (id: unknown): id is number =>
+export const isBanId = (id: unknown): id is number =>
   typeof id === 'number' &&
   Number.isSafeInteger(id) &&
   id >= 1 &&
   id <= MAX_SERIAL;
 
-function errorClass(error: unknown): string {
+export function errorClass(error: unknown): string {
   return error instanceof Error ? error.name : 'Error';
 }
 
@@ -117,8 +127,8 @@ function formText(value: unknown): string | undefined {
  * The live Leadership check, as performWorkspaceAction: skipped when the
  * caller already asked Discord. A refusal posts nothing (D13).
  */
-async function gate(
-  deps: BanServiceDeps,
+export async function gate(
+  deps: Pick<BanServiceDeps, 'isLeadership'>,
   input: Gate,
 ): Promise<'not-leadership' | 'leadership-unavailable' | undefined> {
   if (input.leadershipConfirmed === true) {
@@ -134,7 +144,7 @@ async function gate(
   }
 }
 
-const validActor = (input: Gate): boolean =>
+export const validActor = (input: Gate): boolean =>
   typeof input.actor === 'string' && DISCORD_ID.test(input.actor);
 
 /** Validates an Add-ban form: the insert, or the code to answer. */
@@ -421,7 +431,7 @@ const ENTRY_VERBS = {
   'photo-replaced': 'replaced a ban photo.',
 } as const;
 
-function actorMention(actor: string): string {
+export function actorMention(actor: string): string {
   return DISCORD_ID.test(actor) ? `<@${actor}>` : 'A staff member';
 }
 

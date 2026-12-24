@@ -1,6 +1,7 @@
 import Configuration from '../../configuration.js';
 import type { BanRow, BanState } from '../../lib/bans/types.js';
 import { SafeHtml, html, localUrl, memberText, safeHref } from '../html.js';
+import type { BanIdentities } from './banOtherAccounts.js';
 import { banPhotoPath, showChoices } from './bannedTab.js';
 
 /**
@@ -57,34 +58,43 @@ export interface BanReferenceCard {
   name: string;
   bannedOn: string | null;
   hasPhoto: boolean;
+  /** The other names on the ban, as they were added. */
+  otherNames: string[];
+  /** The ban's own Meetup account plus the added ones. */
+  accountCount: number;
   /**
-   * Everything the filter box matches, folded (the card's data-banref-key). Today the name alone.
-   *
-   * SEAM (safety/ban-watch): when a ban carries other names and extra
-   * Meetup accounts, add `otherNames: string[]` and `accountCount: number`
-   * to this card in banReferenceCards, append the folded other names to
-   * `filterKey`, and render them in referenceCardExtras below. Nothing else
-   * in this file needs to change.
+   * Everything the filter box matches, folded (the card's data-banref-key):
+   * the name, then each other name. One per line, which no typed text can
+   * hold, so a match never runs from one name into the next.
    */
   filterKey: string;
 }
 
 /** The cards for these active bans, A to Z by name (then by ban number). */
-export function banReferenceCards(rows: BanRow[]): BanReferenceCard[] {
+export function banReferenceCards(
+  rows: BanRow[],
+  identities: BanIdentities,
+): BanReferenceCard[] {
   return rows
     .map((row) => {
       const name = row.memberName.trim() || row.memberId;
+      const others = identities.get(row.id) ?? [];
+      const otherNames = others
+        .filter((i) => i.kind === 'name')
+        .map((i) => i.value);
       return {
         id: row.id,
         name,
         bannedOn: row.bannedOn,
         hasPhoto: row.hasPhoto,
-        filterKey: foldName(name),
+        otherNames,
+        accountCount: 1 + others.filter((i) => i.kind === 'meetup').length,
+        filterKey: [name, ...otherNames].map(foldName).join('\n'),
       };
     })
     .sort(
       (a, b) =>
-        a.filterKey.localeCompare(b.filterKey, 'en') ||
+        foldName(a.name).localeCompare(foldName(b.name), 'en') ||
         a.name.localeCompare(b.name, 'en') ||
         a.id - b.id,
     );
@@ -116,12 +126,24 @@ function face(card: BanReferenceCard): SafeHtml {
       >`;
 }
 
-/**
- * SEAM (safety/ban-watch): the "Other names" block and the "n Meetup
- * accounts on this ban" line go here, between the name and the ban number.
- */
-function referenceCardExtras(_card: BanReferenceCard): SafeHtml | '' {
-  return '';
+/** The other names, and how many Meetup accounts when there is more than one. */
+function referenceCardExtras(card: BanReferenceCard): SafeHtml | '' {
+  const names =
+    card.otherNames.length === 0
+      ? ''
+      : html`<div class="banref-aka">
+          <span>Also known as</span>
+          <ul>
+            ${card.otherNames.map((name) => html`<li>${memberText(name)}</li>`)}
+          </ul>
+        </div>`;
+  const accounts =
+    card.accountCount < 2
+      ? ''
+      : html`<span class="banref-accounts"
+          >${card.accountCount} Meetup accounts on this ban</span
+        >`;
+  return html`${names}${accounts}`;
 }
 
 function cardHtml(card: BanReferenceCard): SafeHtml {
@@ -163,6 +185,8 @@ export interface BanReferenceView {
   /** The active bans read (at most BAN_REFERENCE_MAX). */
   rows: BanRow[];
   counts: Record<BanState, number>;
+  /** The other accounts and names of those bans. */
+  identities: BanIdentities;
 }
 
 /**
@@ -173,7 +197,7 @@ export interface BanReferenceView {
  * (browser history, router logs).
  */
 export function banReferenceBody(view: BanReferenceView): SafeHtml {
-  const cards = banReferenceCards(view.rows);
+  const cards = banReferenceCards(view.rows, view.identities);
   const active = Number(view.counts.active) || 0;
   const head = html`<p class="muted">
       Bans are recorded here only. Discord and Meetup access are changed by

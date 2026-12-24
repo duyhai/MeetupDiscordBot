@@ -27,6 +27,11 @@ import {
   banReferenceBody,
 } from './banReference.js';
 import {
+  type BanIdentityTyped,
+  identityCheckNotice,
+  isBanIdentities,
+} from './banOtherAccounts.js';
+import {
   type BanOpen,
   banOpenFor,
   banResultNotice,
@@ -99,6 +104,8 @@ export interface BannedPageRender {
   status?: number;
   /** The pop-up the notice belongs to (a refused submit); see BannedTabView.open. */
   open?: BanOpen;
+  /** A refused add of another account or name, to put back in its form. */
+  typed?: BanIdentityTyped;
 }
 
 /**
@@ -123,19 +130,31 @@ export async function renderBannedPage(
           limit: PAGE_SIZE,
         }),
       ]);
-      return { banCounts, rows };
+      return {
+        banCounts,
+        rows,
+        // One read for the whole page of bans.
+        identities: await bans.identitiesOf(rows.map((row) => row.id)),
+      };
     }),
     view.leader,
   ]);
   if (!loaded.ok) {
     return;
   }
-  const { banCounts, rows } = loaded.value;
-  if (!Array.isArray(rows) || !rows.every((row) => isBanRow(row, show))) {
+  const { banCounts, rows, identities } = loaded.value;
+  if (
+    !Array.isArray(rows) ||
+    !rows.every((row) => isBanRow(row, show)) ||
+    !isBanIdentities(identities)
+  ) {
     unavailable(res, 'Bans');
     return;
   }
-  const staffNames = await loadStaffNames(deps.staffNames, banStaffIds(rows));
+  const staffNames = await loadStaffNames(
+    deps.staffNames,
+    banStaffIds(rows, identities),
+  );
   dashboardPage(res, {
     title: 'Banned members',
     ...(view.status !== undefined && { status: view.status }),
@@ -152,6 +171,8 @@ export async function renderBannedPage(
         csrf: dashboardLocals(res).session.csrfToken,
         today,
         staffNames,
+        identities,
+        ...(view.typed !== undefined && { typed: view.typed }),
         ...(view.open !== undefined && { open: view.open }),
       })}
     </div>`,
@@ -190,31 +211,35 @@ export async function renderBanReferencePage(
       // eslint-disable-next-line no-await-in-loop -- one read at a time, on purpose
       pages.push(await page(offset));
     }
-    return { banCounts, pages };
+    // A ban recorded between two reads shifts the rows: keep each ban once.
+    const byId = new Map(pages.flat().map((row) => [row.id, row]));
+    const rows = [...byId.values()].slice(0, BAN_REFERENCE_MAX);
+    return {
+      banCounts,
+      rows,
+      identities: await bans.identitiesOf(rows.map((row) => row.id)),
+    };
   });
   if (!loaded.ok) {
     return;
   }
-  const { banCounts, pages } = loaded.value;
+  const { banCounts, rows, identities } = loaded.value;
   if (
-    !pages.every(
-      (rows) =>
-        Array.isArray(rows) && rows.every((row) => isBanRow(row, 'active')),
-    )
+    !rows.every((row) => isBanRow(row, 'active')) ||
+    !isBanIdentities(identities)
   ) {
     unavailable(res, 'Bans');
     return;
   }
-  // A ban recorded between two reads shifts the rows: keep each ban once.
-  const byId = new Map(pages.flat().map((row) => [row.id, row]));
   dashboardPage(res, {
     title: 'Banned members',
     script: 'banReference',
     body: html`<div class="card">
       <h1>Banned members</h1>
       ${banReferenceBody({
-        rows: [...byId.values()].slice(0, BAN_REFERENCE_MAX),
+        rows,
         counts: banCounts,
+        identities,
       })}
     </div>`,
   });
@@ -445,6 +470,78 @@ export function registerBanRoutes(
         actor: session.userId,
         banId,
         photo: text(body, 'photo'),
+        leadershipConfirmed: true,
+      }),
+    );
+    back(res, result?.code ?? 'error', { kind: 'ban', id: banId });
+  }) as RequestHandler);
+
+  // POST /dashboard/bans/:id/identities: one more account or name. A refusal
+  // is rendered in place, not redirected to: the form comes back with what
+  // was typed, and none of it reaches an address.
+  router.post(DASHBOARD_PATHS.banIdentities, (async (req, res) => {
+    const banId = parseRowId(req.params.id);
+    if (banId === undefined) {
+      notFound(res);
+      return;
+    }
+    if (!(await leaderOrBack(res))) {
+      return;
+    }
+    const body = req.body as Record<string, unknown> | undefined;
+    const { session } = dashboardLocals(res);
+    const result = anyRepeated(body, ['kind', 'value', 'confirm'])
+      ? { code: 'invalid' as const }
+      : ((await call(() =>
+          deps.banActions.addIdentity({
+            actor: session.userId,
+            banId,
+            kind: text(body, 'kind'),
+            value: text(body, 'value'),
+            confirm: text(body, 'confirm'),
+            leadershipConfirmed: true,
+          }),
+        )) ?? { code: 'error' as const });
+    if (result.code === 'identity-added') {
+      back(res, result.code);
+      return;
+    }
+    await renderBannedPage(res, deps, {
+      show: 'active',
+      page: parsePage(text(body, 'page')),
+      notice:
+        'warnings' in result
+          ? identityCheckNotice(result)
+          : banResultNotice(result.code),
+      leader: true,
+      status: result.code === 'error' ? 503 : 422,
+      open: { kind: 'identity', id: banId },
+      typed: {
+        kind: text(body, 'kind') ?? '',
+        value: text(body, 'value') ?? '',
+        ...('confirm' in result && { confirm: result.confirm }),
+      },
+    });
+  }) as RequestHandler);
+
+  // POST /dashboard/bans/:id/identities/:identityId/remove: only through
+  // the ban it is on.
+  router.post(DASHBOARD_PATHS.banIdentityRemove, (async (req, res) => {
+    const banId = parseRowId(req.params.id);
+    const identityId = parseRowId(req.params.identityId);
+    if (banId === undefined || identityId === undefined) {
+      notFound(res);
+      return;
+    }
+    if (!(await leaderOrBack(res))) {
+      return;
+    }
+    const { session } = dashboardLocals(res);
+    const result = await call(() =>
+      deps.banActions.removeIdentity({
+        actor: session.userId,
+        banId,
+        identityId,
         leadershipConfirmed: true,
       }),
     );

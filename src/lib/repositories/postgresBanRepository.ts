@@ -20,9 +20,11 @@ import {
   BanHitKey,
   BanHitReason,
   BanHitSource,
+  BanHolder,
   BanIdentity,
   BanIdentityKind,
   BanIdentityOutcome,
+  BanIdentityRefusal,
   BanPhotoSource,
   BanRecordOutcome,
   BanRow,
@@ -284,6 +286,14 @@ function isIdentityValue(kind: BanIdentityKind, value: unknown): boolean {
   }
 }
 
+/** A name as duplicates compare it: case, spacing and compatibility forms aside. */
+const nameText = (name: string): string =>
+  name.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+
+function sameIdentity(kind: BanIdentityKind, a: string, b: string): boolean {
+  return kind === 'name' ? nameText(a) === nameText(b) : a === b;
+}
+
 const OTHER_ID = /^[0-9]{1,20}$/;
 
 function assertHitKey(key: BanHitKey): void {
@@ -377,6 +387,38 @@ function toBan(row: BanDbRow): BanRow {
     liftedBy: row.lifted_by,
     liftReason: row.lift_reason,
   };
+}
+
+/**
+ * Why this ban cannot take this value, or undefined when it can. A duplicate
+ * is a value the ban already has, its own id or name included. `lock` holds
+ * the ban's row until the caller's transaction ends.
+ */
+async function refusalOf(
+  db: Pick<pg.PoolClient, 'query'>,
+  banId: number,
+  kind: BanIdentityKind,
+  value: string,
+  lock: boolean,
+): Promise<BanIdentityRefusal | undefined> {
+  const ban = await db.query<{ member_id: string; member_name: string }>(
+    `SELECT member_id, member_name FROM member_bans
+      WHERE id = $1 AND lifted_at IS NULL${lock ? ' FOR UPDATE' : ''}`,
+    [banId],
+  );
+  if (ban.rows.length === 0) return 'not-active';
+  const held = await db.query<{ kind: BanIdentityKind; value: string }>(
+    'SELECT kind, value FROM member_ban_identities WHERE ban_id = $1',
+    [banId],
+  );
+  const known = [
+    { kind: 'meetup', value: ban.rows[0].member_id },
+    { kind: 'name', value: ban.rows[0].member_name },
+    ...held.rows,
+  ];
+  if (known.some((k) => k.kind === kind && sameIdentity(kind, k.value, value)))
+    return 'duplicate';
+  return held.rows.length >= BAN_IDENTITIES_MAX ? 'too-many' : undefined;
 }
 
 /** A collision inside record/importMany: rolls the transaction back. */
@@ -643,28 +685,9 @@ export class PostgresBanRepository {
       this.pool,
       'ban identity transaction',
       async (client) => {
-        const ban = await client.query<{ member_id: string }>(
-          `SELECT member_id FROM member_bans
-            WHERE id = $1 AND lifted_at IS NULL FOR UPDATE`,
-          [banId],
-        );
-        if (ban.rows.length === 0) {
-          return { ok: false, reason: 'not-active' } as const;
-        }
-        if (kind === 'meetup' && ban.rows[0].member_id === value) {
-          return { ok: false, reason: 'duplicate' } as const;
-        }
-        const held = await client.query<{ n: number; dup: boolean }>(
-          `SELECT count(*)::int AS n,
-                  coalesce(bool_or(kind = $2 AND value = $3), false) AS dup
-             FROM member_ban_identities WHERE ban_id = $1`,
-          [banId, kind, value],
-        );
-        if (held.rows[0].dup) {
-          return { ok: false, reason: 'duplicate' } as const;
-        }
-        if (held.rows[0].n >= BAN_IDENTITIES_MAX) {
-          return { ok: false, reason: 'too-many' } as const;
+        const reason = await refusalOf(client, banId, kind, value, true);
+        if (reason !== undefined) {
+          return { ok: false, reason } as const;
         }
         const inserted = await client.query<IdentityDbRow>(
           `INSERT INTO member_ban_identities (ban_id, kind, value, added_by)
@@ -678,14 +701,73 @@ export class PostgresBanRepository {
     );
   }
 
-  /** True when this call removed it. */
-  async removeIdentity(identityId: number): Promise<boolean> {
-    if (!isSerialId(identityId)) return false;
-    const result = await this.pool.query(
-      'DELETE FROM member_ban_identities WHERE id = $1',
-      [identityId],
+  /** What addIdentity would refuse this with right now; stores nothing. */
+  async identityRefusal(
+    banId: number,
+    kind: BanIdentityKind,
+    value: string,
+  ): Promise<BanIdentityRefusal | undefined> {
+    if (!isSerialId(banId)) return 'not-active';
+    return refusalOf(this.pool, banId, kind, value, false);
+  }
+
+  /**
+   * The other bans this account is on, as the main id or an added one:
+   * active ones first, at most five. A lifted ban of the same member as
+   * `exceptBanId` is that person's own history, so it is left out.
+   */
+  async bansHolding(
+    kind: Exclude<BanIdentityKind, 'name'>,
+    value: string,
+    exceptBanId: number,
+  ): Promise<BanHolder[]> {
+    const result = await this.pool.query<{
+      id: number;
+      member_id: string;
+      member_name: string;
+      active: boolean;
+    }>(
+      `SELECT b.id, b.member_id, b.member_name, b.lifted_at IS NULL AS active
+         FROM member_bans b
+        WHERE b.id <> $3::int
+          AND (($1::text = 'meetup' AND b.member_id = $2::text)
+               OR EXISTS (SELECT 1 FROM member_ban_identities i
+                           WHERE i.ban_id = b.id AND i.kind = $1::text
+                             AND i.value = $2::text))
+          AND (b.lifted_at IS NULL OR b.member_id IS DISTINCT FROM
+                 (SELECT m.member_id FROM member_bans m WHERE m.id = $3::int))
+        ORDER BY active DESC, b.id
+        LIMIT 5`,
+      [kind, value, exceptBanId],
     );
-    return result.rowCount === 1;
+    return result.rows.map((row) => ({
+      banId: row.id,
+      memberId: row.member_id,
+      memberName: row.member_name,
+      active: row.active,
+    }));
+  }
+
+  /**
+   * What this call removed: undefined when it was already gone, is another
+   * ban's, or the ban is lifted (a lifted ban's record no longer changes).
+   */
+  async removeIdentity(
+    banId: number,
+    identityId: number,
+  ): Promise<BanIdentity | undefined> {
+    if (!isSerialId(banId) || !isSerialId(identityId)) return undefined;
+    const result = await this.pool.query<IdentityDbRow>(
+      `DELETE FROM member_ban_identities i
+        USING member_bans b
+        WHERE i.id = $2 AND i.ban_id = $1
+          AND b.id = i.ban_id AND b.lifted_at IS NULL
+        RETURNING i.id, i.ban_id, i.kind, i.value, i.added_by, i.created_at`,
+      [banId, identityId],
+    );
+    return result.rows[0] === undefined
+      ? undefined
+      : toIdentity(result.rows[0]);
   }
 
   /** The extra identities of these bans, oldest first; a ban with none is absent. */

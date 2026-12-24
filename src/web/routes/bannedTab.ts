@@ -19,6 +19,12 @@ import { pacificDate, pacificDateTime } from '../pageKit.js';
 import { PAGE_SIZE, pageNav } from '../paging.js';
 import { collapsible } from '../ui/collapsible.js';
 import { modal } from '../ui/modal.js';
+import {
+  type BanIdentities,
+  type BanIdentityTyped,
+  otherAccountTags,
+  otherAccountsSection,
+} from './banOtherAccounts.js';
 
 export const BAN_STATES: readonly BanState[] = ['active', 'lifted'];
 
@@ -40,10 +46,12 @@ const MAX_SERIAL = 2 ** 31 - 1;
 /**
  * The pop-up a refused submit lands back in: Add a ban (its Import part
  * unfolded for 'import'), or one ban's Manage pop-up (its Lift part
- * unfolded for 'lift').
+ * unfolded for 'lift', its add-an-account part for 'identity', which only a
+ * page rendered in place uses: what was typed never goes in an address).
  */
 export type BanOpen =
-  { kind: 'add' | 'import' } | { kind: 'ban' | 'lift'; id: number };
+  | { kind: 'add' | 'import' }
+  | { kind: 'ban' | 'lift' | 'identity'; id: number };
 
 const OPEN_BAN = /^(ban|lift)-([1-9][0-9]{0,9})$/;
 
@@ -133,6 +141,20 @@ export const BAN_RESULT_MESSAGES = {
   'photo-too-large': 'That photo is over 150 KB after compression.',
   // Pixels: over 512 px on either side.
   'photo-too-big': 'That photo is over 512 pixels on a side.',
+  'identity-added': 'Added to the ban.',
+  'identity-removed': 'Removed from the ban.',
+  'identity-bad-meetup-id':
+    'That is not a Meetup member id. Use the member number (digits only) or the link to their Meetup profile. Nothing was added.',
+  'identity-bad-discord-id':
+    'That is not a Meetup member id. Use the number (digits only) or the link to their Meetup profile. Nothing was added.',
+  'identity-bad-name':
+    'Type the other name as people see it. Nothing was added.',
+  'identity-name-too-long':
+    'That name is too long (up to 500 characters). Nothing was added.',
+  'identity-duplicate': 'That is already on this ban. Nothing was added.',
+  'identity-too-many':
+    'This ban already has 20 other accounts and names, the most it can hold. Remove one first.',
+  'identity-gone': 'That was already removed from the ban.',
   'not-leadership':
     'Only the 1.5 Leadership Team can record, import, upload or lift a ban. Nothing was changed.',
   'leadership-unavailable':
@@ -149,6 +171,8 @@ const BAN_RESULT_INFO: ReadonlySet<BanResultCode> = new Set([
   'imported',
   'lifted',
   'photo-saved',
+  'identity-added',
+  'identity-removed',
 ]);
 
 /** The refusals that are about the viewer, not a form: no pop-up to go back to. */
@@ -196,6 +220,10 @@ export interface BannedTabView {
   today: string;
   /** Staff display names (loadStaffNames); a missing one is "staff member". */
   staffNames: StaffNames;
+  /** The other accounts and names of the bans in `rows`. */
+  identities: BanIdentities;
+  /** A refused add's form, put back in the pop-up `open` names. */
+  typed?: BanIdentityTyped;
   /**
    * The pop-up to render open, holding the notice (a refused submit). One
    * that is not on this page (another page's ban, a Moderator) opens
@@ -295,9 +323,18 @@ function banFace(row: BanRow, large: boolean): SafeHtml {
 
 type StaffNames = Readonly<Record<string, string>>;
 
-/** The staff ids a page of bans names: who recorded, uploaded and lifted. */
-export function banStaffIds(rows: BanRow[]): (string | null)[] {
-  return rows.flatMap((r) => [r.recordedBy, r.photoUpdatedBy, r.liftedBy]);
+/**
+ * The staff ids a page of bans names: who recorded, uploaded and lifted,
+ * then who added the other accounts and names.
+ */
+export function banStaffIds(
+  rows: BanRow[],
+  identities: BanIdentities,
+): (string | null)[] {
+  return [
+    ...rows.flatMap((r) => [r.recordedBy, r.photoUpdatedBy, r.liftedBy]),
+    ...[...identities.values()].flat().map((i) => i.addedBy),
+  ];
 }
 
 function photoSourceCell(row: BanRow, names: StaffNames): SafeHtml | '' {
@@ -369,27 +406,6 @@ export function banPhotoForm(ban: BanRow, csrf: string): SafeHtml {
 
 const nameOf = (row: BanRow): string => row.memberName || row.memberId;
 
-/**
- * SEAM (safety/ban-watch): the person's other accounts and names, as tags
- * under the name in their list row. Nothing until that branch brings the
- * table they are read from.
- */
-function otherAccountsInRow(_row: BanRow): SafeHtml | '' {
-  return '';
-}
-
-/**
- * SEAM (safety/ban-watch): the "Other accounts and names" part of a ban's
- * pop-up: the tags, and for Leadership the add and remove form. Nothing
- * until that branch brings the table they are read from.
- */
-function otherAccountsInPopup(
-  _row: BanRow,
-  _view: BannedTabView,
-): SafeHtml | '' {
-  return '';
-}
-
 /** The record as it was entered: read-only, the same for everyone who can open the page. */
 function banRecord(row: BanRow, names: StaffNames): SafeHtml {
   const history = memberHistoryLink(row.memberId);
@@ -417,9 +433,9 @@ function banRecord(row: BanRow, names: StaffNames): SafeHtml {
 }
 
 /**
- * One ban's pop-up (ui/modal): the photo, the record and, for Leadership
- * on an active ban, the photo upload and "Lift this ban" folded behind its
- * own disclosure. Leadership's button says Manage; everyone else's (and
+ * One ban's pop-up (ui/modal): the photo, the other accounts and names,
+ * the record and, for Leadership on an active ban, the photo upload, the
+ * add and remove forms and "Lift this ban" folded behind its own disclosure. Leadership's button says Manage; everyone else's (and
  * every lifted ban's) says Details and holds nothing to send.
  */
 function banPopup(
@@ -432,7 +448,7 @@ function banPopup(
   const name = nameOf(row);
   const source = photoSourceCell(row, view.staffNames);
   const lift = canChange
-    ? html`<section class="ban-sec full">
+    ? html`<section class="ban-sec">
         ${collapsible({
           summary: 'Lift this ban',
           body: liftForm(row, view.csrf),
@@ -460,11 +476,24 @@ function banPopup(
             </div>
           </div>
         </section>
+        ${otherAccountsSection({
+          banId: row.id,
+          identities: view.identities.get(row.id) ?? [],
+          staffNames: view.staffNames,
+          ...(canChange && {
+            edit: {
+              csrf: view.csrf,
+              page: view.page,
+              open: mine && open.kind === 'identity',
+              ...(mine && view.typed && { typed: view.typed }),
+            },
+          }),
+        })}
         <section class="ban-sec">
           <h3>Record</h3>
           ${banRecord(row, view.staffNames)}
         </section>
-        ${otherAccountsInPopup(row, view)} ${lift}
+        ${lift}
       </div>`,
   });
 }
@@ -483,7 +512,7 @@ function banRowHtml(
           >${memberLink({ id: row.memberId, name: nameOf(row) })}</span
         >
         <span class="id">(${row.memberId})</span>
-        ${otherAccountsInRow(row)}
+        ${otherAccountTags(view.identities.get(row.id) ?? [])}
       </div>
     </div>
   </div>`;

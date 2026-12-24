@@ -30,6 +30,11 @@ import {
   recordBan,
   uploadBanPhoto,
 } from '../lib/bans/service.js';
+import {
+  BanIdentityDeps,
+  addBanIdentity,
+  removeBanIdentity,
+} from '../lib/bans/identities.js';
 import { PostgresSuspensionRepository } from '../lib/repositories/postgresSuspensionRepository.js';
 import {
   AddSuspensionDeps,
@@ -110,6 +115,7 @@ import {
 } from './host/hostServices.js';
 import { organizerLoginDeps } from './organizerLoginDeps.js';
 import { cachedHostedCounts } from './hostedCounts.js';
+import { staffAccountCheck } from './banStaffAccount.js';
 import { layout } from './pages.js';
 import {
   dashboardRoleChecks,
@@ -263,11 +269,34 @@ function banActions(
     // (current members only; someone already removed stays blank).
     meetupMemberName,
   };
+  const identityDeps: BanIdentityDeps = {
+    now: () => new Date(),
+    repository: () => PostgresBanRepository.instance(),
+    moderationLog: workspaceModerationLog,
+    isLeadership,
+    isStaffAccount: staffAccountCheck({
+      roleIds: discordRoleIds(() => discordClient),
+      linkedDiscordId: async (meetupId) =>
+        (
+          await (
+            await PostgresMemberRepository.instance()
+          ).findByMeetupId(meetupId)
+        )?.discordUserId,
+      meetupStatus: async (meetupId) =>
+        (
+          await withOrganizerMeetup(discordClient, (meetup) =>
+            meetup.getGroupMembershipsByIds([meetupId]),
+          )
+        ).get(meetupId)?.status,
+    }),
+  };
   return {
     record: (input) => recordBan(deps, input),
     import: (input) => importBans(deps, input),
     lift: (input) => liftBan(deps, input),
     uploadPhoto: (input) => uploadBanPhoto(deps, input),
+    addIdentity: (input) => addBanIdentity(identityDeps, input),
+    removeIdentity: (input) => removeBanIdentity(identityDeps, input),
   };
 }
 

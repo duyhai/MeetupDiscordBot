@@ -290,7 +290,7 @@ describe('Reference view: the cards', () => {
       banRow({ memberName: 'Sample Élan' }),
       banRow({ memberName: 'Sample Cedar' }),
     ];
-    expect(banReferenceCards(rows).map((c) => c.name)).toEqual([
+    expect(banReferenceCards(rows, new Map()).map((c) => c.name)).toEqual([
       'Sample Cedar',
       'Sample Đào',
       'Sample Élan',

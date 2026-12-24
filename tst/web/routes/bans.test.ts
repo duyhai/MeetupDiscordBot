@@ -1123,10 +1123,10 @@ describe('Banned page: slim rows, forms in pop-ups (D-card option A)', () => {
       '<a href="/dashboard/no-show-history/members/100000031">No-show history</a>',
     );
     // Lifting is folded: its own disclosure, closed, holding the reason form.
-    const fold =
-      /<details class="ui-collapsible">[\s\S]*?<\/details>/.exec(popup)?.[0] ??
-      '';
-    expect(words(fold)).toContain('Lift this ban');
+    const folds: string[] =
+      popup.match(/<details class="ui-collapsible">[\s\S]*?<\/details>/g) ?? [];
+    const fold = folds.find((f) => f.includes('Lift this ban')) ?? '';
+    expect(fold).not.toBe('');
     expect(fold).toContain('action="/dashboard/bans/3/lift"');
     expect(fold).toMatch(/<textarea[^>]*name="reason"[^>]*required/);
     expect(fold).toContain('<button type="submit" class="danger">');
