@@ -225,7 +225,7 @@ describe('the staff side list on a computer', () => {
       '@container staff-main (max-width:20em){nav.side~main table.stack,nav.side~main table.stack tbody{display:block}',
     );
     expect(css).toContain(
-      'nav.side~main form.filters :is(input,select,button){width:100%}',
+      'nav.side~main form.filters:not(.pick) :is(input,select,button){width:100%}',
     );
   });
 

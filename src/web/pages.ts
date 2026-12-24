@@ -1565,8 +1565,8 @@ nav.side~main table.stack td.no-label::before{content:none}
 nav.side~main h1{font-size:var(--t-xl)}
 nav.side~main h2{font-size:var(--t-lg)}
 nav.side~main :is(p,.stat-note){overflow-wrap:anywhere}
-nav.side~main form.filters label{flex:1 1 100%}
-nav.side~main form.filters :is(input,select,button){width:100%}}}
+nav.side~main form.filters:not(.pick) label{flex:1 1 100%}
+nav.side~main form.filters:not(.pick) :is(input,select,button){width:100%}}}
 @media screen and (min-width:1200px){body.has-bar{
 grid-template-columns:minmax(20px,1fr) 14.5rem minmax(0,1056px) minmax(20px,1fr)}
 body.has-bar>header.site .bar{max-width:min(14.5rem + 1056px,100% - 40px);padding-left:var(--s6);padding-right:var(--s6)}
