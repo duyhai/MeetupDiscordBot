@@ -68,6 +68,24 @@ describe('sectionBar', () => {
     expect(out.match(/aria-current/g)).toHaveLength(1);
   });
 
+  it('a link to another site opens in a new tab, as in the menu, and is never the current page', () => {
+    const out = sectionBar({
+      label: 'Sections',
+      current: 'away',
+      entries: [
+        {
+          group: 'G',
+          icon: 'gear',
+          links: [{ ...link('away', 'Away'), external: true }],
+        },
+      ],
+    }).value;
+    expect(out).toContain(
+      '<a href="/dashboard/x/away" rel="noopener noreferrer" target="_blank">Away</a>',
+    );
+    expect(out).not.toContain('aria-current="page"');
+  });
+
   it('marks nothing on a page outside the menu', () => {
     expect(bar('nowhere')).not.toContain('aria-current');
   });
