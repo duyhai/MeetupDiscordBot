@@ -1,0 +1,41 @@
+import type { Meta, StoryObj } from '@storybook/html-vite';
+
+import { realPage } from './page';
+
+interface Args {
+  case: string;
+}
+
+const meta: Meta<Args> = {
+  title: 'Host/Check-in',
+  render: (args, { globals }) =>
+    realPage('checkin', { case: args.case }, globals),
+};
+export default meta;
+
+type Story = StoryObj<Args>;
+
+/** At the door: nobody marked yet, three people to compare with their photo. */
+export const AtTheDoor: Story = { args: { case: 'door' } };
+/** Mid event: seven of twelve marked, the last mark confirmed with Undo. */
+export const MidEvent: Story = { args: { case: 'mid' } };
+/** Changing one person's mark. */
+export const ChangingAMark: Story = { args: { case: 'change' } };
+/** After "Someone is here who is not on the list". */
+export const NotOnTheList: Story = { args: { case: 'noted' } };
+/** No signal: two marks wait on the phone. */
+export const NoSignal: Story = { args: { case: 'offline' } };
+/** After the event, with three people still to mark. */
+export const StillToMark: Story = { args: { case: 'unmarked' } };
+/** After the event, everyone marked: Finish is open. */
+export const ReadyToFinish: Story = { args: { case: 'ready' } };
+/** Finished. */
+export const Finished: Story = { args: { case: 'finished' } };
+/** A day before: check-in is not open yet. */
+export const NotOpenYet: Story = { args: { case: 'before' } };
+/** Nobody on the list. */
+export const NobodyGoing: Story = { args: { case: 'empty' } };
+/** A week later: read only. */
+export const Closed: Story = { args: { case: 'closed' } };
+/** Opened by leadership, for an event they do not host. */
+export const AsLeadership: Story = { args: { case: 'leadership' } };

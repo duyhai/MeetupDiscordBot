@@ -1,0 +1,179 @@
+/**
+ * Made-up people and one made-up event for the check-in page's stories.
+ * Nobody here is a real member, and the "photos" are drawn, never a real
+ * picture.
+ */
+import {
+  CheckinView,
+  buildCheckinView,
+} from '../../src/lib/checkin/service.js';
+import type {
+  CheckinAnswer,
+  CheckinMark,
+  CheckinNoteRecord,
+} from '../../src/lib/checkin/types.js';
+import { buildEventRsvps } from '../../src/lib/fees/rsvpRead.js';
+import type { CheckinPageContext } from '../../src/web/host/checkinPage.js';
+
+export const CHECKIN_EVENT = '900';
+const HOST = '4242';
+/** Sat, Dec 12 2026, 6:00 PM to 8:00 PM Pacific. */
+const START = new Date('2026-12-13T02:00:00Z');
+const END = new Date('2026-12-13T04:00:00Z');
+const HOUR = 3_600_000;
+
+const PEOPLE = [
+  'Ana',
+  'Bao',
+  'Dao',
+  'Hana',
+  'Jun',
+  'Kai',
+  'Linh',
+  'Mei',
+  'Minh',
+  'Riya',
+  'Theo',
+  'Yuki',
+];
+const id = (name: string) => String(1001 + PEOPLE.indexOf(name));
+/** Not photo-checked yet; Riya has no photo on Meetup. */
+const UNCHECKED = ['Ana', 'Kai', 'Riya'];
+const NO_PHOTO = ['Riya'];
+
+const mark = (name: string, answer: CheckinAnswer): CheckinMark => ({
+  eventId: CHECKIN_EVENT,
+  memberId: id(name),
+  answer,
+  markedBy: HOST,
+  markedAt: START,
+});
+const MID = [
+  mark('Ana', 'matched'),
+  mark('Kai', 'not-sure'),
+  mark('Bao', 'here'),
+  mark('Dao', 'here'),
+  mark('Hana', 'here'),
+  mark('Linh', 'no-show'),
+  mark('Minh', 'here'),
+];
+const MOST = [...MID, mark('Riya', 'here'), mark('Theo', 'no-show')];
+const ALL = [
+  ...MOST,
+  mark('Jun', 'here'),
+  mark('Mei', 'here'),
+  mark('Yuki', 'here'),
+];
+
+interface Case {
+  marks?: CheckinMark[];
+  now?: Date;
+  finished?: boolean;
+  going?: string[];
+  notes?: CheckinNoteRecord[];
+  ctx?: Partial<CheckinPageContext>;
+  /** Marks waiting on the phone, with the site out of reach. */
+  offline?: { m: string; a: string; t: number }[];
+}
+
+const DURING = new Date(START.getTime() + 20 * 60_000);
+const AFTER = new Date(END.getTime() + 20 * 60_000);
+
+export const CHECKIN_CASES: Record<string, Case> = {
+  door: { now: DURING },
+  mid: { now: DURING, marks: MID, ctx: { marked: id('Minh') } },
+  change: { now: DURING, marks: MID, ctx: { change: id('Linh') } },
+  noted: {
+    now: DURING,
+    marks: MID,
+    notes: [{ kind: 'not-on-list', memberId: null }],
+    ctx: { noted: 'sent' },
+  },
+  offline: {
+    now: DURING,
+    marks: MID,
+    offline: [
+      { m: id('Jun'), a: 'here', t: 1 },
+      { m: id('Mei'), a: 'no-show', t: 2 },
+    ],
+  },
+  unmarked: { now: AFTER, marks: MOST },
+  ready: { now: AFTER, marks: ALL },
+  finished: { now: AFTER, marks: ALL, finished: true },
+  before: { now: new Date(START.getTime() - 26 * HOUR) },
+  empty: { now: new Date(START.getTime() - 26 * HOUR), going: [] },
+  closed: {
+    now: new Date(END.getTime() + 8 * 24 * HOUR),
+    marks: ALL,
+    finished: true,
+  },
+  leadership: { now: DURING, marks: MID, ctx: { via: 'leadership' } },
+};
+
+export function checkinCase(name: string | undefined): {
+  view: CheckinView;
+  ctx: Partial<CheckinPageContext>;
+  offline: Case['offline'];
+} {
+  const c = CHECKIN_CASES[name ?? 'door'] ?? CHECKIN_CASES.door;
+  const marks = c.marks ?? [];
+  const going = c.going ?? PEOPLE;
+  const event = {
+    ...buildEventRsvps({
+      title: 'Sample Dumpling Night',
+      startsAt: START,
+      eventUrl: 'https://www.meetup.com/sample-group/events/900/',
+      hosts: [{ meetupMemberId: HOST, name: 'Sample Dee' }],
+      rsvps: going.map((name_) => ({
+        meetupMemberId: id(name_),
+        name: `Sample ${name_}`,
+        status: 'going' as const,
+        guests: name_ === 'Dao' ? 1 : 0,
+      })),
+    }),
+    endsAt: END,
+  };
+  const view = buildCheckinView({
+    eventId: CHECKIN_EVENT,
+    event,
+    marks,
+    checked: new Set([
+      ...PEOPLE.filter((p) => !UNCHECKED.includes(p)).map(id),
+      ...marks.filter((m) => m.answer === 'matched').map((m) => m.memberId),
+    ]),
+    state: {
+      eventId: CHECKIN_EVENT,
+      finishedAt: c.finished ? END : null,
+      finishedBy: c.finished ? HOST : null,
+    },
+    photos: new Set(PEOPLE.filter((p) => !NO_PHOTO.includes(p)).map(id)),
+    notes: c.notes ?? [],
+    now: c.now ?? DURING,
+  });
+  return { view, ctx: c.ctx ?? {}, offline: c.offline };
+}
+
+const BACK = ['#f1b27a', '#93bde0', '#a7cf8c', '#f3d06a', '#c2a5dc', '#f0a3b4'];
+const SKIN = ['#f0c8a0', '#dca679', '#c48a5c', '#f4d6b6'];
+const TOP = ['#3c5a7e', '#79404a', '#2f6d5d', '#69509a', '#875a22'];
+const HAIR = ['#2a2018', '#3b2b1d', '#1d1d23', '#4b3627'];
+
+/**
+ * A drawn stand-in for a member's photo, as a data: address (the previews
+ * allow those). Colours follow the member id, so a person looks the same
+ * in every story.
+ */
+export function drawnPhoto(memberId: string): string {
+  const n = Number(memberId) || 0;
+  const pick = (list: string[], step: number) =>
+    list[Math.floor(n / step) % list.length];
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">` +
+    `<rect width="64" height="64" fill="${pick(BACK, 1)}"/>` +
+    `<ellipse cx="32" cy="64" rx="25" ry="20" fill="${pick(TOP, 1)}"/>` +
+    `<rect x="27" y="35" width="10" height="11" rx="4" fill="${pick(SKIN, 1)}"/>` +
+    `<circle cx="32" cy="27" r="12" fill="${pick(SKIN, 1)}"/>` +
+    `<path d="M19 27a13 13 0 0 1 26 0c-3-6-8-8-13-8s-10 2-13 8z" fill="${pick(HAIR, 1)}"/>` +
+    `</svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}

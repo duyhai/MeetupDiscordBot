@@ -42,9 +42,10 @@ export const NOTE_LAST_LINE = 'The host has been told not to confront anyone.';
 /**
  * Text someone typed, made safe to show in Discord as plain words: one
  * line, no backticks, no markdown that could hide a link or a mention.
- * `@` and `<` get a zero-width space after them, so `@everyone`, `<@id>`
- * and `<#id>` are shown as typed and name nobody. (The alerts channel
- * already sends with no allowed mentions; this is the second lock.)
+ * An at sign and an opening angle bracket get a zero-width space after
+ * them, so a mention of everyone, of a user or of a channel is shown as
+ * typed and names nobody. (The alerts channel already sends with no
+ * mentions allowed; this is the second lock.)
  */
 export function plainForDiscord(text: string, max: number): string {
   return text

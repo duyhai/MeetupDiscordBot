@@ -137,7 +137,8 @@ interface Access {
  *   POST /events/:eventId/checkin/finish            finish
  *   GET  /events/:eventId/checkin/photo/:memberId   a going member's photo
  *
- * Nothing here writes to Meetup, and nothing here reads who is banned.
+ * Nothing here writes to Meetup, and nothing here reads leadership's
+ * records about a member (tst/lib/checkin/isolation.test.ts).
  * CSRF, Origin and the action rate limit are the router's unsafe-method
  * guard. A member's photo is served only through the last route, to
  * someone who passed the checks above, for a member on that event's going

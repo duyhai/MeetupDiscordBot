@@ -6,12 +6,15 @@
  */
 import { createLeaderboardLoader } from '../src/lib/leaderboard/leaderboard.js';
 import { html } from '../src/web/html.js';
+import { checkinBody } from '../src/web/host/checkinPage.js';
 import { cohostHome } from '../src/web/host/cohostHome.js';
 import { hostLayout, hostLoginPage } from '../src/web/host/hostLayout.js';
 import { homeBody } from '../src/web/host/hostPages.js';
+import { CHECKIN_SCRIPT } from '../src/web/host/hostScripts.js';
 import { lifetimeTable } from '../src/web/host/leaderboardPage.js';
 import { STYLE } from '../src/web/pages.js';
 
+import { CHECKIN_EVENT, checkinCase, drawnPhoto } from './fixtures/checkin.js';
 import { HOME_CASES, HOME_NOW } from './fixtures/home.js';
 import {
   LEADERBOARD_NOW,
@@ -208,7 +211,47 @@ const quiz = async (q: Query): Promise<string> => routePage('/path/quiz', q);
 const request = async (q: Query): Promise<string> =>
   routePage(`/path/cohost/request?id=${encodeURIComponent(q.id ?? '1')}`, q);
 
+/**
+ * Host check-in. The page asks its own route for each photo; a preview has
+ * no such route, so every photo address is swapped for a drawn one. The
+ * page script runs as it does on the site, but its requests are made to
+ * fail here, so pressing a button shows the real "not saved yet" notice,
+ * which the no-signal story starts in.
+ */
+function checkin(q: Query): string {
+  const { view, ctx, offline } = checkinCase(q.case);
+  const page = hostLayout({
+    title: `Check-in: ${view.title}`,
+    nonce,
+    user: { username: 'Dee Sample', csrfToken: 'x', role: 'host' },
+    showPath: true,
+    body: checkinBody(view, {
+      csrfToken: 'x',
+      viewerId: '4242',
+      via: 'host',
+      ...ctx,
+    }),
+    script: CHECKIN_SCRIPT,
+  });
+  const key = `host-checkin-${CHECKIN_EVENT}`;
+  // A preview never talks to the site: every request the page script makes
+  // fails, as it does with no signal.
+  const seed =
+    (offline
+      ? `localStorage.setItem(${JSON.stringify(key)},${JSON.stringify(JSON.stringify(offline))});` +
+        "Object.defineProperty(navigator,'onLine',{get:function(){return false}});"
+      : `localStorage.removeItem(${JSON.stringify(key)});`) +
+    "window.fetch=function(){return Promise.reject(new TypeError('preview'))};";
+  return page
+    .replace(
+      /src="\/host\/events\/[0-9]+\/checkin\/photo\/([0-9]+)"/g,
+      (_match, memberId: string) => `src="${drawnPhoto(memberId)}"`,
+    )
+    .replace('<head>', `<head><script>try{${seed}}catch(e){}</script>`);
+}
+
 const PAGES: Record<string, (q: Query) => string | Promise<string>> = {
+  checkin,
   home,
   shell,
   leaderboard,
