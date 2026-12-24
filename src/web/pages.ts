@@ -582,6 +582,15 @@ box-shadow:0 12px 40px rgb(0 0 0 / .35);overflow:auto;overscroll-behavior:contai
 .ui-dialog-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--s2);margin-top:var(--s4)}
 .ui-dialog button.danger.strong,.ui-dialog button.danger.strong:hover{color:var(--attn-ink);background:var(--attn-soft);
 border-color:var(--attn)}
+/* Staff lists. Host requests: one drop-down and its button on one line at every width (form.filters stacks them on a
+   phone), then the counts it hides. */
+main form.filters.pick{flex-wrap:nowrap;margin:0 0 var(--s3)}
+form.filters.pick label{flex:0 1 260px;min-width:0}
+form.filters.pick select,form.filters.pick input{width:100%;min-width:0}
+form.filters.pick button{flex:none;width:auto}
+.also-open{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--s4)}
+.also-open a{display:inline-flex;align-items:center;gap:var(--s1);min-height:var(--tap)}
+.how-it-works>.ui-collapsible{margin-bottom:0}
 /* UI kit: collapsible. A details section: the summary is the heading line, with a chevron and a muted note. */
 details.ui-collapsible{border:1px solid var(--line);border-radius:var(--radius-ctl);margin:0 0 var(--s3)}
 details.ui-collapsible>summary{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s3);min-height:var(--tap);

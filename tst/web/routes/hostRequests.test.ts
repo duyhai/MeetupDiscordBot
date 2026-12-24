@@ -557,34 +557,150 @@ describe('queue status filter', () => {
     }),
   ];
 
-  it('a denied card wears the attention badge', async () => {
+  const EMOJI = {
+    pending: '⏳',
+    publishing: '📤',
+    published: '✅',
+    failed: '⚠️',
+    denied: '🚫',
+  };
+  const NAMES = {
+    pending: 'Waiting',
+    publishing: 'Publishing',
+    published: 'Published',
+    failed: 'Failed',
+    denied: 'Denied',
+  };
+  type Status = keyof typeof EMOJI;
+  const oneLine = (text: string) => text.replace(/\s+/g, ' ');
+  /** The drop-down's options as [value, spoken words, shown words, selected]. */
+  const options = (text: string) =>
+    [
+      ...text.matchAll(
+        /<option\s+value="([^"]*)"\s+aria-label="([^"]*)"(\s+selected)?\s*>([^<]*)<\/option\s*>/g,
+      ),
+    ].map(([, value, spoken, on, shown]) => [
+      value,
+      spoken,
+      shown.trim(),
+      on !== undefined,
+    ]);
+  const selected = (text: string) =>
+    options(text)
+      .filter((o) => o[3])
+      .map((o) => o[0]);
+  /** The line under the drop-down, as its links' [address, words]. */
+  const alsoLine = (text: string) => {
+    const line = /<p class="also-open">([\s\S]*?)<\/p>/.exec(text)?.[1] ?? '';
+    return [...line.matchAll(/<a href="([^"]*)"\s*>([\s\S]*?)<\/a\s*>/g)].map(
+      ([, to, words]) => [
+        to,
+        words
+          .replace(/<[^>]*>/g, '')
+          .replace(/\s+/g, ' ')
+          .trim(),
+      ],
+    );
+  };
+
+  it('a denied card wears the attention badge, its emoji hidden from screen readers', async () => {
     const { get } = await setup({ rows: MIXED });
     const res = await get(`${QUEUE}?status=denied`);
-    expect(res.text).toContain('<span class="badge attn">Denied</span>');
+    expect(oneLine(res.text)).toContain(
+      '<span class="badge attn"><span aria-hidden="true">🚫</span> Denied</span>',
+    );
     expect(res.text).not.toContain('badge neutral">Denied');
   });
 
-  it('the chips carry every status with its count, and mark the current one', async () => {
+  it('one drop-down carries every status with its emoji and count, on a plain form', async () => {
     const { get } = await setup({ rows: MIXED });
     const res = await get(QUEUE);
     expect(res.status).toBe(200);
-    expect(res.text).toContain('<nav class="status-filter"');
-    expect(res.text).toMatch(/aria-current="page"\s*><strong>All<\/strong>/);
-    expect(res.text).toContain(`href="${QUEUE}?status=pending">Waiting (2)<`);
-    expect(res.text).toContain(`href="${QUEUE}?status=denied">Denied (2)<`);
-    expect(res.text).toContain(
-      `href="${QUEUE}?status=published">Published (1)<`,
-    );
-    expect(res.text).toContain(`href="${QUEUE}?status=failed">Failed (1)<`);
-    expect(res.text).toContain(
-      `href="${QUEUE}?status=publishing">Publishing (0)<`,
-    );
+    expect(options(res.text)).toEqual([
+      ['', 'All', '📋 All', true],
+      ['pending', 'Waiting (2)', '⏳ Waiting (2)', false],
+      ['publishing', 'Publishing (0)', '📤 Publishing (0)', false],
+      ['published', 'Published (1)', '✅ Published (1)', false],
+      ['failed', 'Failed (1)', '⚠️ Failed (1)', false],
+      ['denied', 'Denied (2)', '🚫 Denied (2)', false],
+    ]);
+    const form = /<form[^>]*class="filters pick"[\s\S]*?<\/form>/.exec(
+      res.text,
+    )?.[0];
+    expect(form).toContain('method="get"');
+    expect(form).toContain(`action="${QUEUE}"`);
+    expect(form).toMatch(/<label\s*>Show\s*<select name="status"/);
+    expect(form).toMatch(/<button type="submit"[^>]*>Show<\/button>/);
+    expect(res.text).not.toContain('class="status-filter"');
+  });
 
-    const denied = await get(`${QUEUE}?status=denied`);
-    expect(denied.text).toMatch(
-      /href="\/dashboard\/hosts\/requests\?status=denied"\s*aria-current="page"\s*><strong>Denied \(2\)<\/strong>/,
+  it.each(Object.keys(EMOJI) as Status[])(
+    '%s: the drop-down, the list heading and the card say the same emoji and word',
+    async (status) => {
+      const { get } = await setup({
+        rows: [eventRequestRow({ id: '9', status })],
+      });
+      const text = oneLine((await get(`${QUEUE}?status=${status}`)).text);
+      const mark = `<span aria-hidden="true">${EMOJI[status]}</span> ${NAMES[status]}`;
+      expect(selected(text)).toEqual([status]);
+      expect(options(text).find((o) => o[3])?.[2]).toBe(
+        `${EMOJI[status]} ${NAMES[status]} (1)`,
+      );
+      expect(text).toContain(`<h2>${mark} (1)</h2>`);
+      expect(text).toMatch(
+        new RegExp(`<span class="badge (attn|ok|info)">${mark}</span>`),
+      );
+    },
+  );
+
+  it('waiting and failed requests stay in sight while another status is shown', async () => {
+    const { get } = await setup({ rows: MIXED });
+    const waiting = [`${QUEUE}?status=pending`, '⏳ Waiting (2)'];
+    const failed = [`${QUEUE}?status=failed`, '⚠️ Failed (1)'];
+    const line = async (query: string) =>
+      alsoLine((await get(QUEUE + query)).text);
+    expect(await line('?status=denied')).toEqual([waiting, failed]);
+    expect(await line('?status=published')).toEqual([waiting, failed]);
+    expect(await line('?status=pending')).toEqual([failed]);
+    expect(await line('?status=failed')).toEqual([waiting]);
+    // All opens on the waiting list itself; the failed ones sit further down.
+    expect(await line('')).toEqual([failed]);
+  });
+
+  it('with nothing waiting or failed, or no counts, there is no such line', async () => {
+    const calm = await setup({
+      rows: [eventRequestRow({ id: '1', status: 'published' })],
+    });
+    expect((await calm.get(`${QUEUE}?status=denied`)).text).not.toContain(
+      '<p class="also-open"',
     );
-    expect(denied.text).not.toMatch(/aria-current="page"\s*><strong>All</);
+    const bare = await setup({ rows: MIXED });
+    bare.store.countByStatus = undefined;
+    expect((await bare.get(`${QUEUE}?status=denied`)).text).not.toContain(
+      '<p class="also-open"',
+    );
+  });
+
+  it('says the short version first and everything else under "How this works"', async () => {
+    const { get } = await setup({ rows: MIXED });
+    const { text } = await get(QUEUE);
+    const plain = (part: string) =>
+      part
+        .replace(/<[^>]*>/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const fold =
+      /<details class="ui-collapsible"><summary>\s*<span class="ui-collapsible-title">How this works[\s\S]*?<\/details>/.exec(
+        text,
+      )?.[0] ?? '';
+    expect(plain(text.replace(fold, ''))).toContain(
+      'Events hosts asked for. Approving publishes the event on Meetup.',
+    );
+    expect(plain(fold)).toBe(
+      'How this works Hosts ask for these events on the host dashboard. ' +
+        'Approving publishes the event on Meetup with the organizer login, titled "[Guest Host] …". ' +
+        'Community Hosts publish their own; theirs appear here only if publishing failed.',
+    );
   });
 
   it('a filter lists only that status; decided ones newest first', async () => {
@@ -635,7 +751,7 @@ describe('queue status filter', () => {
       expect(res.status, bad).toBe(200);
       expect(res.text, bad).toContain('Waiting (2)</h2>');
       expect(res.text, bad).toContain('Recently decided');
-      expect(res.text, bad).toMatch(/aria-current="page"\s*><strong>All</);
+      expect(selected(res.text), bad).toEqual(['']);
     }
     for (const call of store.listByStatus.mock.calls) {
       expect(call[0].every((s) => typeof s === 'string')).toBe(true);
@@ -643,12 +759,17 @@ describe('queue status filter', () => {
     }
   });
 
-  it('a store without counts, or a count that fails, shows the chips bare', async () => {
+  it('a store without counts, or a count that fails, shows the drop-down without counts', async () => {
     const bare = await setup({ rows: MIXED });
     bare.store.countByStatus = undefined;
     const res = await bare.get(QUEUE);
     expect(res.status).toBe(200);
-    expect(res.text).toContain(`href="${QUEUE}?status=denied">Denied<`);
+    expect(options(res.text)[5]).toEqual([
+      'denied',
+      'Denied',
+      '🚫 Denied',
+      false,
+    ]);
     expect(res.text).not.toContain('Denied (2)');
 
     const down = await setup({ rows: MIXED });
@@ -656,7 +777,7 @@ describe('queue status filter', () => {
     const page = await down.get(QUEUE);
     expect(page.status).toBe(200);
     expect(page.text).toContain('Waiting (2)</h2>');
-    expect(page.text).toContain(`href="${QUEUE}?status=denied">Denied<`);
+    expect(options(page.text)[5][2]).toBe('🚫 Denied');
     expect(page.text).not.toContain('Denied (2)');
   });
 
@@ -681,8 +802,8 @@ describe('queue status filter', () => {
       const page = await get(`${QUEUE}?status=denied`);
       expect(page.status).toBe(200);
       expect(page.text).toContain('Denied (2)</h2>');
-      // Bare chips: the count never arrived.
-      expect(page.text).toContain(`href="${QUEUE}?status=pending">Waiting<`);
+      // No counts in the drop-down: the count never arrived.
+      expect(options(page.text)[1][2]).toBe('⏳ Waiting');
       expect(page.text).not.toContain('Waiting (2)');
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(unhandled).toEqual([]);
@@ -701,7 +822,7 @@ describe('queue status filter', () => {
     );
     const page = await get(`${QUEUE}?status=denied`);
     expect(page.text).toMatch(/Denied\s*\(showing 2 of 250\)\s*<\/h2>/);
-    expect(page.text).toContain('Denied (250)<');
+    expect(options(page.text)[5][2]).toBe('🚫 Denied (250)');
   });
 });
 
