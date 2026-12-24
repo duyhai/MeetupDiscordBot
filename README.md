@@ -116,6 +116,15 @@ It is read on every change, so taking it away stops the next one.
 Declining, and accepting an event as it already is on Meetup, send nothing and
 work either way.
 
+When Meetup did not take a change, the request needs a hand: staff are alerted
+and a host adds the co-host on Meetup. Every 10 minutes between 10 AM and 8 PM
+Pacific, while `hosting-path` is at any stage but Off, the bot looks whether
+Meetup lists them by now. If it does, nothing else about the event changed and
+they are not banned or suspended, the request is finished and the volunteer
+and the event's hosts are told once. This only reads Meetup. Anything else, and
+a removal or step-down that did not finish, waits for a host on the request
+page.
+
 ### Co-host feedback about a leader
 
 Leaders read what co-hosts said about new hosts, but not what was said about
@@ -345,9 +354,10 @@ imported; ones already stored stay as they are and can still be lifted.
   that they checked it, and the other ban is never changed. Adding a ban for
   an account that another ban already lists records it and says so, or says
   that it could not check (a CSV import does neither). Removing an entry
-  deletes it: what it was cannot be looked up afterwards. Nothing but the ban
-  watch reads them: a tag does not block a
-  suspension or mark a card.
+  deletes it: what it was cannot be looked up afterwards. A Meetup account
+  counts as banned like the main one: it can't volunteer or be accepted as a
+  co-host, a suspension for it is refused, and its no-show card says so. A
+  Discord id or a name never does: only the ban watch reads those.
   Each change posts to the moderation log with the ban number and the kind,
   never the id or name.
 - **Tables.** `member_bans`, `member_ban_identities`, `member_ban_hits` and

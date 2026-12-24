@@ -194,8 +194,8 @@ const NOT_ACCEPTED: ReadonlySet<string> = new Set<ChangeCode>([
 ]);
 
 /** Read afresh. Rejects when it can't be told; the reason goes no further. */
-async function mayCohost(
-  deps: CohostPageDeps,
+export async function mayCohost(
+  deps: Pick<CohostPageDeps, 'facts'>,
   memberId: string,
 ): Promise<boolean> {
   const { suspended, banned } = await deps.facts(memberId, true);

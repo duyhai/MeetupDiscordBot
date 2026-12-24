@@ -92,8 +92,10 @@ import {
   volunteerFacts,
 } from '../../lib/hostingPath/cohostFacts.js';
 import { tellCohosts } from '../../lib/hostingPath/cohostMessages.js';
+import type { FinishTickDeps } from '../../lib/hostingPath/finishTick.js';
 import type { ReminderTickDeps } from '../../lib/hostingPath/reminderTick.js';
-import { hostsToTell } from './cohostTell.js';
+import { mayCohost } from './cohostActions.js';
+import { announceNews, hostsToTell } from './cohostTell.js';
 import { PostgresBanRepository } from '../../lib/repositories/postgresBanRepository.js';
 import { PostgresCohostRepository } from '../../lib/repositories/postgresCohostRepository.js';
 import { PostgresSuspensionRepository } from '../../lib/repositories/postgresSuspensionRepository.js';
@@ -383,6 +385,13 @@ export function checkinRouteDeps(): CheckinRouteDeps {
   };
 }
 
+/** Asked as leadership: every stage but Off includes them. */
+const hostingPathNotOff = () =>
+  productionFeatures().enabled('hosting-path', {
+    meetupMemberId: '',
+    leadership: true,
+  });
+
 /**
  * The reminder tick's production deps. Any stage but Off: the hosts were
  * asked whatever the flag says about them, and can open the request. The
@@ -397,17 +406,37 @@ export function productionReminderTickDeps(): ReminderTickDeps {
   return {
     now: cohost.now,
     cache: () => ApplicationCache(),
-    active: () =>
-      productionFeatures().enabled('hosting-path', {
-        meetupMemberId: '',
-        leadership: true,
-      }),
+    active: hostingPathNotOff,
     store: () => PostgresCohostRepository.instance(),
     upcoming: cohost.upcoming,
     hostsToTell: (event) => hostsToTell(cohost, event),
     canAccept: (eventId) => cohost.hosts.writesAllowed(eventId),
     tell: (event, requestId, to) =>
       cohost.tell('request-reminder', event, requestId, to, ''),
+  };
+}
+
+/**
+ * The finish tick's production deps. The volunteer reads what an accepted one
+ * always does; the event's other hosts hear that nothing is left to do.
+ */
+export function productionFinishTickDeps(): FinishTickDeps {
+  const cohost = cohostPageDeps({
+    fetchGroupEvents: organizerGroupEvents(() => discordClient),
+    now: () => new Date(),
+  });
+  return {
+    now: cohost.now,
+    cache: () => ApplicationCache(),
+    active: hostingPathNotOff,
+    store: () => PostgresCohostRepository.instance(),
+    upcoming: cohost.upcoming,
+    read: cohost.hosts.read,
+    mayCohost: (memberId) => mayCohost(cohost, memberId),
+    announce: (request, event) => {
+      announceNews(cohost, 'accepted', request, event, '');
+      announceNews(cohost, 'finished', request, event, request.meetupMemberId);
+    },
   };
 }
 
