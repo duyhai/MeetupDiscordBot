@@ -1564,9 +1564,9 @@ fit, each is laid out as on a phone; and with very little room (text at 150% and
 @container staff-main (max-width:59.98em){nav.side~main table.stack{font-size:var(--t-sm)}
 nav.side~main table.stack :is(th,td){padding-left:var(--s1);padding-right:var(--s1)}}
 @container staff-main (min-width:35em){nav.side~main table.stack th,
-nav.side~main td:is([data-label="Field"],[data-label="Outcome"],[data-label="#"],[data-label="Month"],[data-label="Status"],
+nav.side~main td:is([data-label="Outcome"],[data-label="#"],[data-label="Month"],[data-label="Status"],
 [data-label="RSVPs"]){overflow-wrap:normal}
-nav.side~main td:is([data-label="Member"],[data-label="Before"],[data-label="After"],[data-label="Event"],[data-label="Title"]){
+nav.side~main td:is([data-label="Member"],[data-label="Event"],[data-label="Title"]){
 min-width:4.5rem}}
 @container staff-main (max-width:34.98em){nav.side~main table.records:not(.voided) :is(th,td){overflow-wrap:anywhere;
 min-width:0;white-space:normal}}
@@ -1588,7 +1588,9 @@ padding-left:calc(44px + var(--s3))}
 nav.side~main .ban-list .c-notes:empty,nav.side~main .ban-list .no-date{display:none}
 nav.side~main .ban-list .c-lift .by{display:inline}
 nav.side~main .ban-list .lbl{position:static;width:auto;height:auto;overflow:visible;clip-path:none}}
-@container staff-main (max-width:20em){nav.side~main table.stack,nav.side~main table.stack tbody{display:block}
+@container staff-main (max-width:38em){nav.side~main .ft-list>li{grid-template-columns:minmax(0,1fr) auto}
+nav.side~main .ft-what{grid-column:1 / -1}}
+@container staff-main (max-width:24em){nav.side~main table.stack,nav.side~main table.stack tbody{display:block}
 nav.side~main table.stack thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 nav.side~main table.stack tr{display:block;margin:0 0 var(--s3);padding:var(--s2) var(--s3);background:var(--raised);
 border:1px solid var(--line);border-radius:var(--radius-ctl)}
@@ -1596,6 +1598,13 @@ nav.side~main table.stack td{display:flow-root;width:auto;min-width:0;padding:va
 nav.side~main table.stack td::before{content:attr(data-label);float:left;width:calc(66.667% - var(--s3));margin-left:-66.667%;
 padding-right:var(--s3);box-sizing:content-box;font-weight:600;color:var(--muted)}
 nav.side~main table.stack td.no-label::before{content:none}
+nav.side~main table.changes tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px var(--s3);margin:0;
+padding:var(--s3) 0;background:none;border:0;border-bottom:1px solid var(--line);border-radius:0}
+nav.side~main table.changes td{display:block;padding:0}
+nav.side~main table.changes td::before{content:none}
+nav.side~main table.changes td:nth-child(-n+2){grid-column:1 / -1}
+nav.side~main table.changes td:nth-child(n+3){color:var(--muted);white-space:normal}
+nav.side~main table.changes .idc-sub{display:inline;margin-left:var(--s1)}
 nav.side~main h1{font-size:var(--t-xl)}
 nav.side~main h2{font-size:var(--t-lg)}
 nav.side~main :is(p,.stat-note){overflow-wrap:anywhere}

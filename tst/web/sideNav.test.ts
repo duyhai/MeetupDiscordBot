@@ -63,6 +63,7 @@ describe('the staff side list on a computer', () => {
   const LEADERS = [
     ...SHARED.slice(0, 7),
     '/dashboard/hosts/new',
+    '/dashboard/hosts/cohosting',
     ...SHARED.slice(7),
     PAGE_PREVIEWS_URL,
   ];
@@ -73,7 +74,7 @@ describe('the staff side list on a computer', () => {
     [
       'leadership while New hosts is off',
       { ...LEAD, newHostsNav: false },
-      LEADERS.filter((h) => h !== '/dashboard/hosts/new'),
+      LEADERS.filter((h) => !/\/hosts\/(new|cohosting)$/.test(h)),
     ],
     [
       'someone with no role on record',
@@ -222,8 +223,12 @@ describe('the staff side list on a computer', () => {
       '@container staff-main (max-width:47em){nav.side~main .ban-list>li.hd{display:none}',
     );
     expect(css).toContain(
-      '@container staff-main (max-width:20em){nav.side~main table.stack,nav.side~main table.stack tbody{display:block}',
+      '@container staff-main (max-width:24em){nav.side~main table.stack,nav.side~main table.stack tbody{display:block}',
     );
+    expect(css).toContain(
+      '@container staff-main (max-width:38em){nav.side~main .ft-list>li{grid-template-columns:minmax(0,1fr) auto}',
+    );
+    expect(css).toContain('nav.side~main table.changes tr{display:grid;');
     expect(css).toContain(
       'nav.side~main form.filters:not(.pick) :is(input,select,button){width:100%}',
     );
