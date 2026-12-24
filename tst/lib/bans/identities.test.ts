@@ -174,6 +174,39 @@ describe('parseIdentityValue', () => {
     expect(parse('name', '<b>x</b>')).toEqual({ ok: true, value: '<b>x</b>' });
   });
 
+  it('refuses an id or a profile link given as a name', () => {
+    for (const raw of [
+      DISCORD,
+      ` ${DISCORD}\u200b `,
+      '1'.repeat(17),
+      '9'.repeat(20),
+      '３３３３３３３３３３３３３３３３３３',
+      'https://www.meetup.com/members/9500/',
+      'meetup.com/some-group/members/9500/profile/',
+    ]) {
+      expect(parse('name', raw), raw).toEqual({
+        ok: false,
+        code: 'identity-name-is-account',
+      });
+    }
+  });
+
+  it('keeps ordinary names that hold digits or mention a site', () => {
+    for (const raw of [
+      '1044',
+      'Sample 88',
+      '2 Fast',
+      'sample1234567890123456789',
+      `Sample ${DISCORD}`,
+      '1'.repeat(16),
+      '1'.repeat(21),
+      'members of meetup.com',
+      'https://www.meetup.com/some-group/',
+    ]) {
+      expect(parse('name', raw), raw).toEqual({ ok: true, value: raw });
+    }
+  });
+
   it('refuses a name that draws nothing', () => {
     for (const raw of [
       '\u2800',
