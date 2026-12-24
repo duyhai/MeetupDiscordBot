@@ -61,7 +61,7 @@ function years(counts: Record<number, number>): HostEvent[] {
     .sort((a, b) => b.dateTime.localeCompare(a.dateTime));
 }
 
-async function pages(): Promise<{ first: string; older: string }> {
+async function renderPages(): Promise<{ first: string; older: string }> {
   const events = years({ 2026: 12, 2025: 24, 2024: 5, 2023: 5 });
   const { deps } = makeHostDeps({
     pages: (router) =>
@@ -78,6 +78,13 @@ async function pages(): Promise<{ first: string; older: string }> {
     await req.get('/host/history?year=2026&before=2025').set('Cookie', sid)
   ).text;
   return { first, older };
+}
+
+/** The same two pages for every test, rendered once: they are only read. */
+let rendered: ReturnType<typeof renderPages> | undefined;
+function pages(): ReturnType<typeof renderPages> {
+  rendered ??= renderPages();
+  return rendered;
 }
 
 const HISTORY_URL = 'http://localhost/host/history';
