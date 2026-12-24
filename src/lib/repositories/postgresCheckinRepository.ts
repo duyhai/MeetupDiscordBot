@@ -179,6 +179,18 @@ export class CheckinStaleError extends Error {
   }
 }
 
+/**
+ * A mark was sent from a page that showed another answer than the one
+ * stored: it would replace an answer the host has not seen. `standing` is
+ * the mark that stands.
+ */
+export class CheckinUnseenError extends Error {
+  constructor(readonly standing: CheckinMark | null) {
+    super('another answer is stored than the page showed');
+    this.name = 'CheckinUnseenError';
+  }
+}
+
 /** What hosts marked at their events, and who has been photo-checked. */
 export class PostgresCheckinRepository {
   private static singleton: Promise<PostgresCheckinRepository> | undefined;
@@ -262,6 +274,12 @@ export class PostgresCheckinRepository {
    * nothing and is no error; one that is its newest is never refused
    * because of an earlier one of its own. Gives back the mark that stands.
    *
+   * `seen` is the answer the page was showing (null: not marked). When the
+   * stored one differs, the mark is refused (CheckinUnseenError), however
+   * the page came to be old. Three differences do not count: the stored
+   * answer is the one being given, so nothing is replaced; the last change
+   * was this sign-in's own; or nobody gave it (an automatic mark).
+   *
    * Only `matched` records a photo check (source `host`, this event). Any
    * change away from `matched` removes that record again, but only the one
    * this event made: a backfill's, leadership's or an earlier event's stays.
@@ -276,6 +294,8 @@ export class PostgresCheckinRepository {
     queued?: boolean;
     /** Which sign-in sent it, and its place among that sign-in's marks. */
     sent?: { client: string; seq: number };
+    /** The answer the page was showing; absent when it did not say. */
+    seen?: CheckinAnswer | null;
   }): Promise<CheckinMark | null> {
     const { eventId, memberId, answer, markedBy, sent } = input;
     if (
@@ -341,6 +361,23 @@ export class PostgresCheckinRepository {
           }
         }
         const old = standing?.answer ?? null;
+        if (
+          input.seen !== undefined &&
+          old !== input.seen &&
+          old !== answer &&
+          standing?.automatic !== true
+        ) {
+          const own = await client.query<{ own: boolean }>(
+            `SELECT $3::text IS NOT NULL AND client = $3 AS own
+               FROM event_checkin_log
+              WHERE event_id = $1 AND member_id = $2
+              ORDER BY id DESC LIMIT 1`,
+            [eventId, memberId, sent?.client ?? null],
+          );
+          if (own.rows[0]?.own !== true) {
+            throw new CheckinUnseenError(standing);
+          }
+        }
         // An undo of nothing is not a change; one with a place in line is
         // still logged, so an earlier mark arriving after it stays undone.
         if (old === null && answer === null && !sent) {

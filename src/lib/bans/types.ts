@@ -75,9 +75,22 @@ export interface BanIdentity {
   createdAt: Date;
 }
 
+/** Why a ban cannot take one more identity. */
+export type BanIdentityRefusal = 'not-active' | 'duplicate' | 'too-many';
+
 export type BanIdentityOutcome =
   | { ok: true; identity: BanIdentity }
-  | { ok: false; reason: 'not-active' | 'duplicate' | 'too-many' };
+  | { ok: false; reason: BanIdentityRefusal };
+
+/** Another ban an account is already on, as its main id or an added one. */
+export interface BanHolder {
+  banId: number;
+  /** The ban's own Meetup member id. */
+  memberId: string;
+  memberName: string;
+  /** False when that ban was lifted. */
+  active: boolean;
+}
 
 /** Everything the ban watch matcher needs for one active ban. No photo, no notes. */
 export interface BanWatchEntry {

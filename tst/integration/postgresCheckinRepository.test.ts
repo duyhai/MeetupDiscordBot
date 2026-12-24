@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   CheckinFinishedError,
   CheckinStaleError,
+  CheckinUnseenError,
   PostgresCheckinRepository,
   ensureCheckinSchema,
 } from '../../src/lib/repositories/postgresCheckinRepository.js';
@@ -535,6 +536,125 @@ const NOW = new Date('2026-12-12T02:30:00Z');
         await repo.finish(EVENT, HOST, NOW, [ANA]);
         expect((await send(null, 2, 2))?.answer).toBe('here');
       });
+    });
+
+    describe('an answer the page was not showing', () => {
+      const from = (
+        answer: 'here' | 'no-show' | 'matched' | null,
+        seen: 'here' | 'no-show' | 'matched' | null | undefined,
+        over: { client?: string; seq?: number; by?: string } = {},
+      ) =>
+        repo.mark({
+          eventId: EVENT,
+          memberId: ANA,
+          answer,
+          seen,
+          markedBy: over.by ?? HOST,
+          at: NOW,
+          sent: over.client
+            ? { client: over.client, seq: over.seq ?? 1 }
+            : undefined,
+        });
+      const stored = async () => (await repo.marksOf(EVENT))[0]?.answer ?? null;
+
+      it('is never replaced or taken away: the error carries what stands', async () => {
+        await from('no-show', null, { client: 'b', by: COHOST });
+        for (const [answer, seen] of [
+          ['here', null],
+          ['here', 'matched'],
+          [null, 'here'],
+        ] as const) {
+          // eslint-disable-next-line no-await-in-loop
+          const error: unknown = await from(answer, seen, {
+            client: 'a',
+            seq: 5,
+          }).catch((e: unknown) => e);
+          expect(error).toBeInstanceOf(CheckinUnseenError);
+          expect((error as CheckinUnseenError).standing).toMatchObject({
+            answer: 'no-show',
+            markedBy: COHOST,
+          });
+        }
+        expect(await stored()).toBe('no-show');
+        const { rowCount } = await pool.query(
+          'SELECT 1 FROM event_checkin_log',
+        );
+        expect(rowCount).toBe(1);
+        // Seen, it can be.
+        await from('here', 'no-show', { client: 'a', seq: 6 });
+        expect(await stored()).toBe('here');
+      });
+
+      it('nor is a mark someone took away put back as another', async () => {
+        await from('here', null, { client: 'a', seq: 1 });
+        await from(null, 'here', { client: 'b', by: COHOST });
+        await expect(
+          from('no-show', 'here', { client: 'a', seq: 2 }),
+        ).rejects.toMatchObject({ standing: null });
+        expect(await stored()).toBeNull();
+      });
+
+      it("this sign-in's own last answer, the same answer, and an automatic one do not count", async () => {
+        await from('no-show', null, { client: 'a', seq: 1 });
+        // The list had not been drawn again when they corrected it.
+        await from('here', null, { client: 'a', seq: 2 });
+        expect(await stored()).toBe('here');
+        await from('here', null, { client: 'b', by: COHOST });
+        expect(await stored()).toBe('here');
+        await repo.countHereOnOpening({
+          eventId: EVENT,
+          memberId: COHOST,
+          at: NOW,
+        });
+        const made = await repo.mark({
+          eventId: EVENT,
+          memberId: COHOST,
+          answer: 'no-show',
+          seen: null,
+          markedBy: HOST,
+          at: NOW,
+        });
+        expect(made?.answer).toBe('no-show');
+      });
+
+      it("one's own answer that a co-host changed since does count, and one sent again is still no error", async () => {
+        await from('here', null, { client: 'a', seq: 1 });
+        await from('no-show', 'here', { client: 'b', by: COHOST });
+        await expect(
+          from('matched', 'here', { client: 'a', seq: 2 }),
+        ).rejects.toBeInstanceOf(CheckinUnseenError);
+        expect(await from('here', null, { client: 'a', seq: 1 })).toMatchObject(
+          { answer: 'no-show' },
+        );
+      });
+
+      it('two hosts at once from the same unmarked page: the second is refused', async () => {
+        const results = await Promise.allSettled([
+          from('here', null, { client: 'a' }),
+          from('no-show', null, { client: 'b', by: COHOST }),
+        ]);
+        expect(results.map((r) => r.status).sort()).toEqual([
+          'fulfilled',
+          'rejected',
+        ]);
+      });
+    });
+
+    it('order numbers are compared within one sign-in, and a mark at the very same time is not stale', async () => {
+      const send = (client: string, seq: number, answer: 'here' | 'no-show') =>
+        repo.mark({
+          eventId: EVENT,
+          memberId: ANA,
+          answer,
+          markedBy: client === 'a' ? HOST : COHOST,
+          at: NOW,
+          queued: true,
+          sent: { client, seq },
+        });
+      await send('a', 100, 'here');
+      // A lower number from another phone is not a late one of this phone's.
+      expect((await send('b', 1, 'no-show'))?.answer).toBe('no-show');
+      expect((await repo.marksOf(EVENT))[0].answer).toBe('no-show');
     });
 
     it('an event id has one spelling: no leading zero', async () => {

@@ -146,6 +146,19 @@ export const CHECKIN_CASES: Record<string, Case> = {
     rename: { Minh: 'Sampleabcdefghijklmnopqrstuvwxyzabcdefghijk' },
     ctx: { marked: id('Minh') },
   },
+  // The same name among those still to mark, in the Finish card.
+  longNameLeft: {
+    now: AFTER,
+    marks: MOST,
+    rename: { Jun: 'Sampleabcdefghijklmnopqrstuvwxyzabcdefghijk' },
+  },
+  // A mark that waited on the phone until after Finish.
+  finishedWaiting: {
+    now: AFTER,
+    marks: ALL,
+    finished: true,
+    offline: [{ m: id('Jun'), a: 'no-show', t: 1 }],
+  },
   // The photo store cannot be read: said once, nobody "has no photo".
   photosDown: { now: DURING, photosDown: true },
   // The "not sure" note did not go, and neither did a not-on-the-list one.

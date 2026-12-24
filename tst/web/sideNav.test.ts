@@ -229,7 +229,7 @@ describe('the staff side list on a computer', () => {
   it('with little room the Banned rows, and with very little every table, take their phone layout', () => {
     const css = STYLE.value;
     expect(css).toContain(
-      '@container staff-main (max-width:47em){nav.side~main .ban-list>li.hd{display:none}',
+      '@container staff-main (max-width:50em){nav.side~main .ban-list>li.hd{display:none}',
     );
     expect(css).toContain(
       '@container staff-main (max-width:24em){nav.side~main table.stack,nav.side~main table.stack tbody{display:block}',

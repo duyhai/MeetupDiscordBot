@@ -11,6 +11,7 @@ import { renderHomeReports } from '../../../src/web/routes/home.js';
 import type { SuspensionPageRow } from '../../../src/lib/repositories/postgresSuspensionRepository.js';
 import { closeServers, makeApp, signIn } from '../dashboardHarness.js';
 import {
+  banIdentity,
   banRow,
   eventRequestRow,
   fakeBans,
@@ -94,7 +95,7 @@ function pages(state: 'busy' | 'quiet' | 'failed'): DashboardPageDeps {
       }),
     ),
   });
-  const bans = fakeBans({
+  const banRows = {
     active: [1, 2, 3].map((n) =>
       banRow({
         id: n,
@@ -113,7 +114,13 @@ function pages(state: 'busy' | 'quiet' | 'failed'): DashboardPageDeps {
         liftReason: 'Sample reason for lifting it, long enough to wrap',
       }),
     ),
-  });
+  };
+  const bans = fakeBans(banRows, {}, [
+    banIdentity({ banId: 1, value: '1044' }),
+    banIdentity({ banId: 4, value: '1045' }),
+    banIdentity({ banId: 1, kind: 'name', value: 'Sample Other Longname' }),
+    banIdentity({ banId: 4, kind: 'name', value: 'Sample Other Longname' }),
+  ]);
   suspensions.countEndingBy.mockImplementation(async () => {
     if (state === 'failed') {
       throw new Error('down');

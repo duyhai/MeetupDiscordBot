@@ -454,12 +454,30 @@ padding-left:calc(44px + var(--s3))}
 .ban-record{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--s1) var(--s3);margin:0 0 var(--s2)}
 .ban-record dt{color:var(--muted);font-size:var(--t-sm);padding-top:2px}
 .ban-record dd{margin:0;overflow-wrap:anywhere}
+/* A ban's other accounts and names: tags that wrap, each its own box so a long name breaks inside it. A tag's
+   Remove is a details: the question opens inside the tag, on its own line. */
+.ban-tags{display:flex;flex-direction:column;align-items:flex-start;gap:var(--s1);margin:0 0 var(--s2);padding:0;list-style:none;
+font-size:var(--t-sm)}
+.ban-who .ban-tags{margin:var(--s1) 0 0}
+.ban-tag{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--s2);box-sizing:border-box;max-width:100%;min-width:0;
+padding:2px var(--s2);border-radius:var(--radius-ctl);color:var(--muted);background:var(--raised);font-weight:600;
+line-height:1.4;overflow-wrap:anywhere}
+.ban-tag>span{min-width:0}
+.ban-tag-remove{margin:0}
+.ban-tag-remove>summary{padding:4px;color:var(--attn);cursor:pointer;list-style:none}
+.ban-tag-remove>summary::-webkit-details-marker{display:none}
+.ban-tag-remove>summary:hover{text-decoration:underline}
+.ban-tag-remove[open]{flex:1 0 100%}
+.ban-tag-remove p{margin:0 0 var(--s2);font-weight:400}
+.ban-tag-remove form{margin:0 0 var(--s2)}
+@media (max-width:767px),(pointer:coarse){.ban-tag-remove>summary{display:flex;align-items:center;min-height:44px;padding:0}}
 .ui-dialog-body>.note{margin-top:0}
 .ui-dialog form.ban-add{margin:0 0 var(--s4)}
-.ui-dialog form.ban-add label.field input{max-width:none}
+.ui-dialog form.ban-add label.field input,.ui-dialog form.ban-add label.field select{max-width:none}
+form.ban-add label.check{display:flex;gap:var(--s2);align-items:center;min-height:44px;margin:0 0 var(--s2)}
+form.ban-add label.check input{flex:none}
 @media (min-width:720px){.ban-manage{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:0 var(--s5)}
-.ban-manage>.ban-sec:nth-child(2){margin-top:0;padding-top:0;border-top:0}
-.ban-manage>.ban-sec.full{grid-column:1 / -1}}
+.ban-manage>.ban-sec:nth-child(2){margin-top:0;padding-top:0;border-top:0}}
 /* The Banned page's Reference view (Leadership): big photo cards, two across in a narrow window, four on a computer. */
 .banref-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s3);margin:0 0 var(--s2)}
 .banref-head h2{margin:0}
@@ -479,6 +497,8 @@ background:var(--surface);border-bottom:2px dashed var(--field);line-height:1.1}
 .banref-nophoto small{font-size:.8rem;font-weight:600}
 .banref-body{display:grid;gap:var(--s1);min-width:0;padding:var(--s2)}
 .banref-name{font-weight:700;line-height:1.25;overflow-wrap:anywhere}
+.banref-aka,.banref-accounts{color:var(--muted);font-size:var(--t-sm);overflow-wrap:anywhere}
+.banref-aka ul{margin:0;padding:0;list-style:none;color:var(--fg)}
 .banref-meta{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);color:var(--muted);font-size:var(--t-sm)}
 @media (max-width:520px){.banref-count{flex:1 0 100%}}
 @media (min-width:640px){.banref-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s3)}
@@ -532,7 +552,7 @@ browser shrink Actions below its 24rem.) Below 640px the rows are stacked and no
 @media (min-width:1024px){td.type,td .when{white-space:nowrap}
 table.stack td .when{display:block}}
 form.ban-add label.field{margin:0 0 var(--s3)}
-form.ban-add label.field input{display:block;width:100%;max-width:24rem;margin-top:var(--s1)}
+form.ban-add label.field input,form.ban-add label.field select{display:block;width:100%;max-width:24rem;margin-top:var(--s1)}
 code{overflow-wrap:anywhere}
 [hidden]{display:none!important}
 img.thumb{display:block;width:64px;max-width:100%;height:auto;aspect-ratio:1;object-fit:cover;border-radius:8px;
@@ -1602,7 +1622,7 @@ border:1px solid var(--line);border-radius:var(--radius-ctl)}
 nav.side~main table.voided td{display:flow-root;width:auto;padding:var(--s1) 0 var(--s1) 9rem;border:0}
 nav.side~main table.voided td::before{content:attr(data-label);float:left;width:8rem;margin-left:-9rem;font-weight:600;
 color:var(--muted)}}
-@container staff-main (max-width:47em){nav.side~main .ban-list>li.hd{display:none}
+@container staff-main (max-width:50em){nav.side~main .ban-list>li.hd{display:none}
 nav.side~main .ban-list>li{grid-template-columns:minmax(0,1fr) auto;gap:var(--s1) var(--s3);align-items:start;padding:var(--s3) 0}
 nav.side~main .ban-list .c-who{grid-column:1}
 nav.side~main .ban-list .c-act{grid-column:2;grid-row:1}
@@ -1754,7 +1774,7 @@ button.ci-quiet:hover{color:var(--fg);background:var(--sel);border-color:var(--f
 .ci-finish form{margin:0}
 .ci-finish button,.ci-finish .button{display:flex;width:100%;box-sizing:border-box;min-height:56px}
 ul.ci-names{margin:0;padding-left:1.2rem}
-ul.ci-names a{font-weight:600}
+ul.ci-names a{font-weight:600;overflow-wrap:anywhere}
 .ci-sum{display:flex;flex-wrap:wrap;gap:var(--s2);margin:0 0 var(--s2)}
 .ci-sum .badge{font-size:var(--t-base);padding:var(--s1) var(--s3)}
 .ci-confirm{display:flex;align-items:center;justify-content:space-between;gap:var(--s3);
