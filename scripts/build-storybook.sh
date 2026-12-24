@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# Builds the page previews (storybook/README.md) into storybook/storybook-static,
-# which the app serves to the 1.5 Leadership Team at /dashboard/storybook/.
+# Builds the page previews (storybook/README.md) into storybook/storybook-static:
+# a folder of plain files that works under any address, which CI publishes
+# to GitHub Pages from main (.github/workflows/node.js.yml). Nothing of it
+# is part of the app or of what is deployed to Heroku.
 # Run from the repository root after the app's own install (the pages are
 # rendered with the app's code). Storybook's own packages are installed for
-# the build and removed again, so they are never part of what is deployed.
+# the build and removed again.
 #
 # All or nothing: the build is made in storybook/storybook-static.building
 # and moved into place only when every step has finished. If any step fails,
 # the build takes longer than the limit, or this script is stopped (TERM,
 # INT, HUP), everything it started is stopped and nothing is left behind: no
-# storybook-static (not a half-built one, and not an older one either), so
-# the address answers its plain 404. Exits 0 on success, 1 otherwise.
+# storybook-static (not a half-built one, and not an older one either).
+# Exits 0 on success, 1 otherwise.
 #
 # Only what storybook/package-lock.json pins ever runs: the packages always
 # come from a clean `npm ci`, and the tools are called by their path inside
@@ -27,10 +29,11 @@ if [ "${1:-}" = "--steps" ]; then
   # The steps themselves, run under the limit by the block below.
   set -e
   # Always: `npm ci` removes whatever is in storybook/node_modules first, so
-  # a half-filled folder is never built from. --include=dev: Heroku builds
-  # with NODE_ENV=production, and everything Storybook needs is a
-  # devDependency of its own package. The fetch settings give up on a
-  # registry that does not answer instead of npm's default of minutes a try.
+  # a half-filled folder is never built from. --include=dev: everything
+  # Storybook needs is a devDependency of its own package, and a machine
+  # with NODE_ENV=production would otherwise install none of it. The fetch
+  # settings give up on a registry that does not answer instead of npm's
+  # default of minutes a try.
   (cd storybook && npm ci --include=dev --no-audit --no-fund \
     --fetch-timeout=30000 --fetch-retries=2 \
     --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=10000)
@@ -40,8 +43,8 @@ if [ "${1:-}" = "--steps" ]; then
   exit 0
 fi
 
-# Seconds for everything. Heroku stops a deploy whose build runs too long;
-# a registry that never answers must not get near that.
+# Seconds for everything: a registry that never answers must not keep a CI
+# job (a check Heroku waits for before it deploys the app) busy for long.
 LIMIT="${STORYBOOK_BUILD_LIMIT_S:-300}"
 if ! [[ "$LIMIT" =~ ^[1-9][0-9]{0,4}$ ]]; then
   echo "STORYBOOK_BUILD_LIMIT_S is '$LIMIT', not a whole number of seconds from 1 to 99999: using 300."
@@ -76,7 +79,7 @@ finish() {
   chmod -R u+w "$OUT" "$BUILDING" 2>/dev/null
   rm -rf "$OUT" "$BUILDING" 2>/dev/null
   if [ -e "$OUT" ] || [ -e "$BUILDING" ]; then
-    echo "The page previews build failed (${why:-stopped}), and $OUT or $BUILDING could not be removed: what is in $OUT, if anything, is still served." >&2
+    echo "The page previews build failed (${why:-stopped}), and $OUT or $BUILDING could not be removed: do not publish what is in $OUT." >&2
   else
     echo "The page previews build failed (${why:-stopped}). Nothing was left in $OUT." >&2
   fi

@@ -4,28 +4,39 @@
  * Every page goes through the app's own layout and stylesheet; nothing here
  * copies markup.
  */
-import { createLeaderboardLoader } from '../src/lib/leaderboard/leaderboard.js';
-import { html } from '../src/web/html.js';
+import { createHash } from 'node:crypto';
+
+import { pacificDay } from '../src/lib/hosts/hostEvents.js';
+import { html, staticRaw } from '../src/web/html.js';
 import { cohostHome } from '../src/web/host/cohostHome.js';
 import { hostLayout, hostLoginPage } from '../src/web/host/hostLayout.js';
 import { homeBody } from '../src/web/host/hostPages.js';
-import { lifetimeTable } from '../src/web/host/leaderboardPage.js';
+import { HISTORY_SCRIPT } from '../src/web/host/hostScripts.js';
+import { wrappedBody, yearList } from '../src/web/host/wrappedPage.js';
 import { STYLE } from '../src/web/pages.js';
 
 import { HOME_CASES, HOME_NOW } from './fixtures/home.js';
+import { LEADERBOARD_SELF } from './fixtures/leaderboard.js';
 import {
-  LEADERBOARD_NOW,
-  LEADERBOARD_SELF,
-  leaderboardEvents,
-  leaderboardNames,
-} from './fixtures/leaderboard.js';
-import { routePage } from './routes.js';
+  WRAPPED,
+  WRAPPED_EVENTS,
+  WRAPPED_NAMES,
+  WRAPPED_NOW,
+} from './fixtures/wrapped.js';
+import {
+  FETCHES,
+  LinkTargets,
+  STORY_LINKS,
+  ANY_QUERY,
+  previewScript,
+  rewriteLinks,
+  Who,
+} from './links.js';
+import { routeFile, routePage } from './routes.js';
 
-/** Any value: the preview sends no content security policy. */
+/** Any value: the previews allow each script by its hash (contentPolicy), not by this. */
 const nonce = 'storybook';
 const DAY_MS = 86_400_000;
-
-export const styleText = (): string => STYLE.value;
 
 type Query = Record<string, string | undefined>;
 
@@ -41,7 +52,8 @@ async function home(q: Query): Promise<string> {
     role: 'host',
     tier: 'host',
     via: c.via ?? 'discord',
-    discordUserId: c.linked === false ? null : '123456789012345678',
+    // Made up, and too short to be a real Discord id.
+    discordUserId: c.linked === false ? null : '1001',
     staffRoles: [],
   };
   const store = {
@@ -138,83 +150,144 @@ function shell(q: Query): string {
     : page;
 }
 
-async function leaderboard(q: Query): Promise<string> {
-  const events = leaderboardEvents();
-  const names = leaderboardNames();
-  const run = {
-    id: 1,
-    trigger: 'job',
-    kind: 'incremental',
-    startedAt: new Date(LEADERBOARD_NOW.getTime() - 2 * 3_600_000),
-    finishedAt: new Date(LEADERBOARD_NOW.getTime() - 3_600_000),
-    listedAt: new Date(LEADERBOARD_NOW.getTime() - 2 * 3_600_000),
-    eventsListed: 1,
-    eventsFetched: 1,
-    rsvpsStored: 1,
-    failed: 0,
-    requests: 1,
-    lastError: undefined,
-  };
-  const medals: unknown[] = [];
-  const months = new Set<string>();
-  const store = {
-    hostedEvents: async () => events,
-    hostNames: async () => new Map(Object.entries(names)),
-    medals: async () => [...medals],
-    awardedMonths: async () => new Set(months),
-    award: async (list: { month: string; medals: unknown[] }[]) => {
-      list.forEach((entry) => {
-        if (!months.has(entry.month)) {
-          months.add(entry.month);
-          medals.push(...entry.medals);
-        }
-      });
-    },
-  };
-  const loader = createLeaderboardLoader({
-    store: async () => store as never,
-    snapshot: async () => ({
-      hasFinishedFull: async () => true,
-      lastFinishedRun: async () => run as never,
-      lastCompleteListing: async () => run.listedAt,
-    }),
-    now: () => LEADERBOARD_NOW,
-  });
-  // The first read awards the past months' medals; the second shows them.
-  await loader.load();
-  const data = await loader.load();
-  if (!('ready' in data) || !data.ready) {
-    throw new Error('the made-up leaderboard did not load');
+/**
+ * The real leaderboard routes, seen by a host far down the made-up list:
+ * this month, the hall of fame (`view=all`) and its full list (`hosts=all`).
+ */
+const leaderboard = (q: Query): Promise<string> => {
+  const query = new URLSearchParams();
+  if (q.view === 'all') {
+    query.set('view', 'all');
+    if (q.hosts === 'all') {
+      query.set('hosts', 'all');
+    }
   }
-  return hostLayout({
-    title: 'Leaderboard',
-    nonce,
-    user: { username: 'Sample Leo A.', csrfToken: 'x', role: 'host' },
-    current: 'leaderboard',
-    showPath: true,
-    body: html`<div class="card">
-      <h1>Leaderboard</h1>
-      ${lifetimeTable(data, LEADERBOARD_SELF, q.hosts === 'all')}
-    </div>`,
-  });
-}
+  const text = query.toString();
+  return routePage(
+    `/leaderboard${text ? `?${text}` : ''}`,
+    { who: 'ranked' },
+    '/leaderboard',
+  );
+};
+
+/** What the hall of fame's fold asks the site for: the rows alone. */
+const allhosts = (): Promise<string> =>
+  routePage('/leaderboard/hosts', { who: 'ranked' }, '/leaderboard');
+
+const profile = (): Promise<string> =>
+  routePage(`/hosts/${LEADERBOARD_SELF}`, { who: 'ranked' }, '/leaderboard');
 
 /** The sign-in page as it is today; `next` is where the sign-in should end. */
 const signin = (q: Query): string =>
   hostLoginPage(nonce, q.notice || undefined, q.next || undefined);
 
-const quiz = async (q: Query): Promise<string> => routePage('/path/quiz', q);
+const quiz = async (q: Query): Promise<string> =>
+  routePage(q.results === '1' ? '/path/quiz/results' : '/path/quiz', q);
 
 const request = async (q: Query): Promise<string> =>
   routePage(`/path/cohost/request?id=${encodeURIComponent(q.id ?? '1')}`, q);
 
+const calendar = (q: Query): Promise<string> =>
+  routePage(`/calendar${q.view === 'list' ? '?view=list' : ''}`, {});
+
+const history = (q: Query): Promise<string> =>
+  routePage(
+    `/history${q.type ? `?type=${encodeURIComponent(q.type)}&year=2026` : ''}`,
+    {},
+  );
+
+const path = (q: Query): Promise<string> => routePage('/path', q);
+const guide = (q: Query): Promise<string> => routePage('/path/guide', q);
+const cohost = (q: Query): Promise<string> => routePage('/path/cohost', q);
+const create = (): Promise<string> => routePage('/create', {});
+const eventrequest = (q: Query): Promise<string> =>
+  routePage(`/requests/${encodeURIComponent(q.id ?? '31')}`, {});
+/** Home for someone who has not hosted yet. */
+const member = (): Promise<string> => routePage('', { who: 'volunteer' });
+
+/** The Wrapped page's own body and script, around a made-up year. */
+function wrapped(): string {
+  const session = {
+    userId: '4242',
+    username: 'Dee Sample',
+    csrfToken: 'x',
+    role: 'host',
+    tier: 'host',
+    via: 'discord',
+    discordUserId: '1001',
+    staffRoles: [],
+  };
+  return hostLayout({
+    title: 'Wrapped 2026',
+    nonce,
+    user: session as never,
+    current: 'wrapped',
+    showPath: true,
+    body: wrappedBody({
+      session: session as never,
+      wrapped: WRAPPED as never,
+      years: yearList(2026, WRAPPED as never),
+      displayNames: WRAPPED_NAMES,
+      heat: { events: WRAPPED_EVENTS, today: pacificDay(WRAPPED_NOW) },
+    }),
+    script: HISTORY_SCRIPT,
+  });
+}
+
+/**
+ * Where a link with no story lands, and every form: what it was (read from
+ * the address's fragment in the browser, shown as text) and a way back.
+ */
+function note(): string {
+  return hostLayout({
+    title: 'Not in the previews',
+    nonce,
+    body: html`<div class="card">
+      <h1 data-note-title>This page is not in the previews yet</h1>
+      <p data-note-what>
+        That link goes to a page of the real site that has no preview.
+      </p>
+      <p><code data-note-path></code></p>
+      <p class="muted">
+        Everything in the previews is made up: no real members or events, and
+        nothing is saved or sent.
+      </p>
+      <div class="actions">
+        <button type="button" data-note-back>Back</button>
+        <a class="button" href="/host">Home preview</a>
+      </div>
+    </div>`,
+    script: NOTE_SCRIPT,
+  });
+}
+
+const NOTE_SCRIPT = staticRaw`(function(){var q=new URLSearchParams(location.hash.slice(1)),kind=q.get('kind'),path=q.get('path')||'';
+var title=document.querySelector('[data-note-title]'),what=document.querySelector('[data-note-what]'),code=document.querySelector('[data-note-path]'),back=document.querySelector('[data-note-back]');
+if(kind==='form'){title.textContent='Forms do nothing in the previews';what.textContent='On the real site this form would be sent. Here nothing is saved or sent.';}
+if(kind==='out'){title.textContent='This link leaves the site';what.textContent='On the real site it opens another website. The previews use made-up addresses, so it goes nowhere here.';}
+code.textContent=path;if(!path){code.parentNode.hidden=true;}
+back.addEventListener('click',function(){history.back();});
+if(history.length<2){back.hidden=true;}})();`;
+
 const PAGES: Record<string, (q: Query) => string | Promise<string>> = {
   home,
+  member,
   shell,
+  calendar,
+  history,
   leaderboard,
+  allhosts,
+  profile,
   signin,
+  path,
+  guide,
   quiz,
+  cohost,
   request,
+  create,
+  eventrequest,
+  wrapped,
+  note,
 };
 
 /**
@@ -229,10 +302,167 @@ const SEED =
   "['paper','potluck','quiet'].indexOf(p)>=0?localStorage.setItem('dashboard-palette',p):localStorage.removeItem('dashboard-palette')" +
   '}catch(e){}</script>';
 
-export async function renderPage(name: string, q: Query): Promise<string> {
-  const page = PAGES[name];
-  if (!page) {
+/** The line across the top of every preview: nobody should take it for the site. */
+const BANNER_STYLE =
+  '<style>[data-preview-banner]{margin:0;padding:4px 12px;font:12px/1.4 system-ui,sans-serif;' +
+  'background:#fff3c4;color:#3a2f00;text-align:center}</style>';
+
+/** `built` is when and from which commit, so an old copy shows its age. */
+function banner(built: string | undefined): string {
+  const stamp =
+    built === undefined
+      ? ''
+      : ` <span data-preview-built>Built ${built.replace(/[^A-Za-z0-9 .:+-]/g, '')}.</span>`;
+  return (
+    '<p data-preview-banner>Preview with made-up data: ' +
+    `no real members or events, and nothing here is saved or sent.${stamp}</p>`
+  );
+}
+
+/**
+ * The map's real tiles come from OpenStreetMap. A preview asks nobody
+ * outside itself for anything, so its map gets one empty picture, written
+ * into the page, for every tile: the squares still draw, on nothing.
+ */
+const MAP_TILES = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const NO_TILE =
+  'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+
+/** Where the previews' own lines go: the top of the head, after the charset line. */
+const HEAD = /<head>(\s*<meta charset="[^"]*">)?/;
+
+const sha256 = (text: string) =>
+  `'sha256-${createHash('sha256').update(text, 'utf8').digest('base64')}'`;
+
+/**
+ * The page's own content security policy, as a `<meta>` (a folder of plain
+ * files sends no headers): scripts and styles only from the previews' own
+ * files or written in this very page (each allowed by its hash), pictures
+ * from the previews or written into the page, requests only to the
+ * previews' own address, and no form is ever sent anywhere. So a script
+ * cannot reach another site by any road (fetch, XMLHttpRequest, sendBeacon,
+ * a picture, a form it makes itself), whatever the click and fetch handlers
+ * in links.ts let through.
+ */
+export function contentPolicy(page: string): string {
+  const inline = (tag: string) =>
+    [
+      ...page.matchAll(
+        new RegExp(`<${tag}\\b([^>]*)>([\\s\\S]*?)</${tag}>`, 'g'),
+      ),
+    ]
+      .filter((m) => !/\ssrc=/.test(m[1]))
+      .map((m) => sha256(m[2]));
+  const list = (hashes: string[]) => [...new Set(hashes)].join(' ');
+  return [
+    "default-src 'self'",
+    `script-src 'self' ${list(inline('script'))}`.trim(),
+    `style-src 'self' ${list(inline('style'))}`.trim(),
+    "img-src 'self' data:",
+    "connect-src 'self'",
+    "form-action 'none'",
+    "base-uri 'none'",
+    "object-src 'none'",
+  ].join('; ');
+}
+
+/**
+ * How one copy of the previews links its own files. The dev server renders
+ * pages on request under /page/ and serves the app's files at their real
+ * addresses; the built copy is plain files under any folder, so everything
+ * is relative (prerender.ts).
+ */
+export interface Site {
+  /** The page of a story, from another page; undefined when not known. */
+  storyHref: (id: string) => string | undefined;
+  /** A page by name and choices, from another page. */
+  pageHref: (name: string, query: Record<string, string>) => string;
+  /** The app's own file (`/assets/site.<hash>.css`, `/host/assets/leaflet.js`), from a page. */
+  assetHref: (address: string) => string;
+  /** From a page to the folder all pages are under. */
+  root: string;
+  /** When this copy was built and from which commit ("2026-12-23 18:05 UTC from 4e5be82"); not in the dev server. */
+  built?: string;
+}
+
+const DEV_SITE: Site = {
+  storyHref: () => undefined,
+  pageHref: (name, query) => {
+    const text = new URLSearchParams(query).toString();
+    return `${name}${text ? `?${text}` : ''}`;
+  },
+  assetHref: (address) => address,
+  root: './',
+};
+
+/** Fragments a page script asks for: sent as they are, no shell around them. */
+const FRAGMENTS = new Set(Object.values(FETCHES).map((f) => f.page));
+
+/** The app's own stylesheet or map file, as the app would send it. */
+export async function assetFile(asked: string): Promise<Buffer> {
+  const [address] = asked.split('?');
+  if (/^\/assets\/site\.[0-9a-f]{16}\.css$/.test(address)) {
+    return Buffer.from(STYLE.value);
+  }
+  if (/^\/host\/assets\/[a-z.]+$/.test(address)) {
+    return routeFile(address.replace(/^\/host/, ''), {});
+  }
+  throw new Error(`no such file in the previews: ${address}`);
+}
+
+export async function renderPage(
+  name: string,
+  q: Query,
+  site: Site = DEV_SITE,
+): Promise<string> {
+  const make = PAGES[name];
+  if (!make) {
     throw new Error(`no such page: ${name}`);
   }
-  return (await page(q)).replace('<head>', `<head>${SEED}`);
+  const text = await make(q);
+  const who: Who =
+    q.who === 'volunteer' || q.who === 'member' || name === 'member'
+      ? 'member'
+      : 'host';
+  const noteHref = site.pageHref('note', {});
+  const to: LinkTargets = { who, storyHref: site.storyHref, noteHref };
+  if (FRAGMENTS.has(name)) {
+    // Rows a page script puts into a page that has the script already.
+    return rewriteLinks(text, to);
+  }
+  const script = previewScript({
+    links: Object.fromEntries(
+      Object.entries(STORY_LINKS[who]).map(([address, id]) => [
+        address,
+        [id, site.storyHref(id) ?? ''],
+      ]),
+    ),
+    any: ANY_QUERY,
+    note: noteHref,
+    fetches: Object.fromEntries(
+      Object.entries(FETCHES).map(([address, f]) => [
+        address,
+        site.pageHref(f.page, f.query),
+      ]),
+    ),
+    root: site.root,
+  });
+  const page = rewriteLinks(text, to)
+    .replace(
+      /(<link\b[^>]*\shref="|<script\b[^>]*\ssrc=")(\/[^"]+)"/g,
+      (_whole, before: string, address: string) =>
+        `${before}${site.assetHref(address)}"`,
+    )
+    .split(MAP_TILES)
+    .join(NO_TILE)
+    .replace(
+      HEAD,
+      (head) => `${head}${BANNER_STYLE}${SEED}<script>${script}</script>`,
+    )
+    .replace(/<body[^>]*>/, (body) => `${body}${banner(site.built)}`);
+  // After everything else: the policy names each script as it finally is.
+  // Before every script, and after the charset line if the page starts
+  // with one (that line has to stay near the top).
+  const policy = `<meta http-equiv="Content-Security-Policy" content="${contentPolicy(page)}">`;
+  return page.replace(HEAD, (head) => `${head}${policy}`);
 }
