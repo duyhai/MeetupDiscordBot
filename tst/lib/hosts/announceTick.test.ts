@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { MeetupPayloadError } from '../../../src/lib/client/meetup/payloadErrors.js';
 import { AnnounceEventDetails } from '../../../src/lib/hosts/announceEvent.js';
@@ -13,7 +13,8 @@ import {
 } from '../../../src/lib/hosts/announceTick.js';
 import { OrganizerTokenUnavailableError } from '../../../src/lib/reports/organizerMeetup.js';
 import { Announcement } from '../../../src/lib/repositories/postgresEventAnnouncementRepository.js';
-import { FakeCache } from '../../web/fakeCache.js';
+import { FakeCache, OutageCache } from '../../web/fakeCache.js';
+import { startOnFakeTime } from '../hostingPath/outage.js';
 
 const NOW = new Date('2026-11-11T00:00:00Z');
 const HOST = '12345';
@@ -366,5 +367,33 @@ describe('startAnnounceScheduler', () => {
     });
     expect(makeDeps).not.toHaveBeenCalled();
     expect(setIntervalFn).not.toHaveBeenCalled();
+  });
+});
+
+describe('announcements while Redis does not answer', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('are failed ticks, so the hourly alert goes out, and nothing is sent twice after', async () => {
+    const { deps } = setup({ held: ['1'] });
+    const cache = new OutageCache();
+    deps.cache = async () => cache;
+    cache.goDown();
+    const run = await startOnFakeTime((client, options) =>
+      startAnnounceScheduler(client, () => deps, options),
+    );
+    await run.ticks(58);
+    expect(run.alerts).toEqual([]);
+    await run.ticks(1);
+    expect(run.alerts).toEqual(['Scheduled announcements are not going out']);
+    // The late answers start nothing. In this test every lease has the same
+    // value, so only the first of them wins and is given back.
+    cache.comeBack();
+    await run.wait(1);
+    expect(deps.announce).not.toHaveBeenCalled();
+    expect(cache.values.size).toBe(0);
+    await run.ticks(2);
+    expect(deps.announce).toHaveBeenCalledTimes(1);
   });
 });

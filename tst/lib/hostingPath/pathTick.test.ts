@@ -124,7 +124,7 @@ describe('a lease with a time limit', () => {
   it('fails when the lease is not answered in time, and gives a late one back', async () => {
     const t = slow('exclusive_set');
     const remove = vi.spyOn(t.cache, 'remove');
-    await expect(t.run()).rejects.toThrow('took over 20 ms');
+    await expect(t.run()).rejects.toThrow('timed out after 20 ms');
     t.letGo();
     await later(5);
     expect(remove).toHaveBeenCalledWith(LEASE.key);
@@ -134,7 +134,7 @@ describe('a lease with a time limit', () => {
 
   it('a late no leaves the lease of the process that has it', async () => {
     const t = slow('exclusive_set');
-    await expect(t.run()).rejects.toThrow('took over');
+    await expect(t.run()).rejects.toThrow('timed out');
     await t.cache.set(LEASE.key, 'someone-else');
     t.letGo();
     await later(5);
@@ -169,7 +169,7 @@ describe('a lease with a time limit', () => {
     expect(t.cache.values.size).toBe(0);
   });
 
-  it('without a limit it waits, as before', async () => {
+  it('an answer within the limit is as good as a quick one', async () => {
     const t = setup();
     vi.spyOn(t.cache, 'exclusive_set').mockImplementation(async (...args) => {
       await later(40);

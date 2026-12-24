@@ -20,13 +20,13 @@ import { KeyValueCache } from '../cache/base.js';
 import { countsAsHosted } from '../helpers/countedEvents.js';
 import { LogEntry, logAlert } from '../helpers/discordLogger.js';
 import type { AnnounceSchedulerOptions } from '../hosts/announceTick.js';
-import { releaseOwnedKey } from '../reports/buildLease.js';
 import type {
   FeedbackAsk,
   NewAsk,
   PostgresFeedbackRepository,
 } from '../repositories/postgresFeedbackRepository.js';
 import type { HostRecord, HostedWith } from './newHost.js';
+import { tickCache } from './tickCache.js';
 import type { WelcomeEvent } from './welcomeMessage.js';
 
 const logger = new Logger({ name: 'feedbackTick' });
@@ -449,7 +449,7 @@ async function purgeOnceADay(
 export async function runFeedbackTick(
   deps: FeedbackTickDeps,
 ): Promise<FeedbackTickResult> {
-  const cache = await deps.cache();
+  const { cache, release } = await tickCache(deps.cache);
   const lease = deps.newLeaseValue?.() ?? crypto.randomUUID();
   if (
     !(await cache.exclusive_set(
@@ -516,13 +516,11 @@ export async function runFeedbackTick(
     return { asked, reminded, welcomed, skipped: false };
   } finally {
     await purgeOnceADay(deps, cache);
-    await releaseOwnedKey(cache, FEEDBACK_LEASE_KEY, lease).catch(
-      (error: unknown) => {
-        logger.warn(
-          `Feedback lease release failed: ${error instanceof Error ? error.name : 'Error'}`,
-        );
-      },
-    );
+    await release(FEEDBACK_LEASE_KEY, lease).catch((error: unknown) => {
+      logger.warn(
+        `Feedback lease release failed: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+    });
   }
 }
 

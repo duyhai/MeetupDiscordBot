@@ -133,9 +133,12 @@ work either way.
 - The first post covers events opened in the 24 hours before the first run
   with both features at Everyone. Events open for longer are never in a daily
   post; they are on the co-host page.
-- While the post is Off, or the switches have not been read since the start,
-  failures are only in the process log. While it is On, an hour of failures in
-  a row alerts the staff.
+- An hour of failures in a row alerts the staff only while the post is On.
+  While it is Off, or the switches have not been read since the start,
+  failures are only in the process log. The bot reads the switches at least
+  every 10 minutes, day and night. While they cannot be read it goes by what
+  it read last, so switching the post Off just before the database fails can
+  still bring that alert.
 
 ### Identity monitoring
 
