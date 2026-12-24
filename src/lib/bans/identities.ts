@@ -110,7 +110,8 @@ function isSnowflake(text: string, now: Date): boolean {
 /**
  * What was typed, as it is stored, or the code to answer. A Meetup id may
  * come as the profile link. A name is composed, put on one line and loses
- * control, bidi and invisible characters; one that draws nothing is refused.
+ * control, bidi and invisible characters; one that draws nothing is refused,
+ * and so is an account: a Discord id or a link to a Meetup profile.
  */
 export function parseIdentityValue(
   kind: BanIdentityKind,
@@ -137,6 +138,10 @@ export function parseIdentityValue(
   );
   if (name.replace(DRAWS_NOTHING, '') === '') {
     return { ok: false, code: 'identity-bad-name' };
+  }
+  // Stored as a name it would match nobody and skip the account checks.
+  if (/^[0-9]{17,20}$/.test(name) || memberIdInProfileLink(name)) {
+    return { ok: false, code: 'identity-name-is-account' };
   }
   return [...name].length > BAN_NAME_MAX
     ? { ok: false, code: 'identity-name-too-long' }

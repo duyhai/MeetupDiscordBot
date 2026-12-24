@@ -1,3 +1,5 @@
+import type { MeetupStatus, NoShowSource, SiteSays } from '../noShows/merge.js';
+
 /**
  * Payload types for stored report snapshots. Everything here is JSON-safe and
  * carries only what the dashboard shows: members are `{ id, name, memberUrl }`
@@ -82,11 +84,17 @@ export interface NoShowSummary {
   departed: number;
 }
 
+/** A counted no-show. */
+export interface CountedEventRef extends EventRef {
+  /** Where it was marked. Only in reports that merged our own marks. */
+  source?: NoShowSource;
+}
+
 export interface NoShowCasePayload {
   member: MemberRef;
   classification: 'warning' | 'suspension';
   /** Countable no-shows, oldest first. */
-  counted: EventRef[];
+  counted: CountedEventRef[];
   since: { day: string; reason: 'twelve-months' | 'last-suspension' };
   /** Suspensions on record (as of the build's suspension cutoff). */
   priorSuspensions: number;
@@ -102,7 +110,35 @@ export interface NoShowClearedPayload {
   /** Their most recent suspension; absent when the no-shows are more than 12 months old. */
   lastSuspendedDay?: string;
   /** The month's no-shows, oldest first. Absent from snapshots built before it was stored. */
-  events?: EventRef[];
+  events?: CountedEventRef[];
+}
+
+/** Our site and Meetup say different things about one person at one event. */
+export interface NoShowDifferencePayload {
+  event: EventRef;
+  member: MemberRef;
+  meetupSays: MeetupStatus;
+  siteSays: SiteSays;
+  /** Leadership's answer when the report was built; absent while it waits (and counts nowhere). */
+  decision?: 'count' | 'do-not-count';
+}
+
+export interface NoShowForgivenPayload {
+  event: EventRef;
+  member: MemberRef;
+  /** The host on our site, or an excused absence on Meetup. */
+  by: 'host' | 'meetup';
+}
+
+/** What a report had read from our side, to tell later whether it changed. */
+export interface NoShowSiteRead {
+  /** The month's events. */
+  eventIds: string[];
+  /** One value for all their marks: another one means that a mark changed. */
+  marks: string;
+  /** Leadership's decisions about those events, and about any event. */
+  decisions: number;
+  allDecisions: number;
 }
 
 export interface NoShowPayload {
@@ -115,6 +151,15 @@ export interface NoShowPayload {
   cases: NoShowCasePayload[];
   cleared: NoShowClearedPayload[];
   departed: MemberRef[];
+  /**
+   * The next three only in reports that merged our own marks (the switch
+   * `no-shows-both-sources`). The month's differences, then older ones about
+   * anyone with a case.
+   */
+  differences?: NoShowDifferencePayload[];
+  /** The month's no-shows that were forgiven or excused. */
+  forgiven?: NoShowForgivenPayload[];
+  siteRead?: NoShowSiteRead;
 }
 
 /**

@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  ALERT_AFTER_MS,
   DAILY_POST_LEASE_KEY,
   DailyPostDeps,
+  LEASE_WAIT_MS,
   dailyPostContent,
   runDailyPost,
   startDailyPost,
 } from '../../../src/lib/hostingPath/dailyPost.js';
+import type { LogEntry } from '../../../src/lib/helpers/discordLogger.js';
 import type { HostEvent } from '../../../src/lib/hosts/hostEvents.js';
 import { event } from '../../web/host/cohostFakes.js';
 import { FakeCache } from '../../web/fakeCache.js';
@@ -28,7 +31,12 @@ function setup(
     id: o.id,
     at: new Date(NOON.getTime() - o.hoursAgo * HOUR),
   }));
-  const days: { day: string; seenUntil: Date }[] = [];
+  const days: {
+    day: string;
+    seenUntil: Date;
+    at: Date;
+    settled: boolean;
+  }[] = [];
   const posted = new Set<string>();
   const sent: string[] = [];
   const nonces: string[] = [];
@@ -44,13 +52,28 @@ function setup(
       if (days.some((d) => d.day === day)) {
         return [];
       }
-      days.push({ day, seenUntil });
       const fresh = ids.filter((id) => !posted.has(id));
+      days.push({ day, seenUntil, at: now, settled: fresh.length === 0 });
       fresh.forEach((id) => posted.add(id));
       return fresh;
     }),
+    startLooking: vi.fn(async (day: string, seenUntil: Date) => {
+      if (days.length === 0) {
+        days.push({ day, seenUntil, at: now, settled: true });
+      }
+    }),
+    unsettledPosts: vi.fn(async (before: Date) =>
+      days.filter((d) => !d.settled && d.at <= before).map((d) => d.day),
+    ),
+    settlePost: vi.fn(async (day: string) => {
+      days
+        .filter((d) => d.day === day)
+        .forEach((d) => {
+          d.settled = true;
+        });
+    }),
   };
-  const alert = vi.fn(async () => true);
+  const alert = vi.fn(async (_entry: LogEntry): Promise<unknown> => true);
   const deps: DailyPostDeps = {
     now: () => now,
     cache: async () => cache,
@@ -115,8 +138,11 @@ describe('dailyPostContent', () => {
     dailyPostContent([sample({ title })], LINK).split('\n')[1];
 
   it.each([
-    ['a link', 'Free at https://example.org/x', /:\/\/(?!\u200b)/],
-    ['a masked link', '[Free](http://example.org)', /:\/\/(?!\u200b)/],
+    ['a link', 'Free at https://example.org/x', /:\/\//],
+    ['a link in capitals', 'HTTPS://example.org', /:\/\//],
+    ['a masked link', '[Free](http://example.org)', /:\/\//],
+    ['an invite as a link', 'https://discord.gg/abc', /:\/\/|\.gg/],
+    ['two links', 'http://a.example https://b.example', /:\/\//],
     ['a link in angle brackets', '<https://example.org>', /<(?!\u200b)/],
     ['a channel', 'In <#123456789012345678>', /<(?!\u200b)/],
     ['a time', 'At <t:1700000000:R>', /<(?!\u200b)/],
@@ -179,6 +205,69 @@ describe('runDailyPost', () => {
     expect(t.cache.values.size).toBe(0);
   });
 
+  it('one Pacific day has one post, also when the UTC day changes in between', async () => {
+    const t = setup([{ id: '1', hoursAgo: 3 }]);
+    t.later(3); // 3 PM Pacific, 23:00 UTC
+    expect(await t.tick()).toBe(1);
+    t.rows.push({ id: '2', at: new Date(NOON.getTime() + 4 * HOUR) });
+    t.later(3); // 6 PM Pacific, 02:00 UTC the next day
+    expect(await t.tick()).toBe(0);
+    expect(t.sent).toHaveLength(1);
+    t.later(16); // 10 AM Pacific the next morning
+    expect(await t.tick()).toBe(1);
+    expect(t.sent).toHaveLength(2);
+    expect(t.sent[1]).toContain('Sample 2');
+    expect(t.nonces).toEqual(['cohost-2026-12-23', 'cohost-2026-12-24']);
+  });
+
+  it.each(['openAmong', 'channel'] as const)(
+    'claims and posts nothing when it is switched Off during %s',
+    async (during) => {
+      let on = true;
+      const send = vi.fn(async () => undefined);
+      const t = setup([{ id: '1', hoursAgo: 3 }], {
+        active: async () => on,
+        openAmong: async () => {
+          on = during !== 'openAmong';
+          return [sample()];
+        },
+        channel: async () => {
+          on = false;
+          return send;
+        },
+      });
+      expect(await t.tick()).toBe(0);
+      expect(t.store.claimPost).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+      expect(t.cache.values.size).toBe(0);
+    },
+  );
+
+  it('claims nothing when the switch cannot be read the second time', async () => {
+    const active = vi.fn(async () => true);
+    active.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('db'));
+    const t = setup([{ id: '1', hoursAgo: 3 }], { active });
+    await expect(t.tick()).rejects.toThrow('db');
+    expect(t.store.claimPost).not.toHaveBeenCalled();
+    expect(t.sent).toEqual([]);
+  });
+
+  it('a Redis that never answers is a failed tick', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup([{ id: '1', hoursAgo: 3 }]);
+      vi.spyOn(t.cache, 'exclusive_set').mockReturnValue(
+        new Promise(() => undefined),
+      );
+      const failed = expect(t.tick()).rejects.toThrow('took over');
+      await vi.advanceTimersByTimeAsync(LEASE_WAIT_MS);
+      await failed;
+      expect(t.sent).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('names each post for its Pacific day, so Discord drops a repeated send', async () => {
     const t = setup([{ id: '1', hoursAgo: 3 }]);
     await t.tick();
@@ -207,9 +296,12 @@ describe('runDailyPost', () => {
 
   it('after a weekend without the bot, posts what opened since the last post', async () => {
     const t = setup([{ id: '1', hoursAgo: 50 }]);
+    const seenUntil = new Date(NOON.getTime() - 71 * HOUR);
     t.days.push({
       day: '2026-12-20',
-      seenUntil: new Date(NOON.getTime() - 71 * HOUR),
+      seenUntil,
+      at: seenUntil,
+      settled: true,
     });
     expect(await t.tick()).toBe(1);
   });
@@ -219,9 +311,47 @@ describe('runDailyPost', () => {
       { id: '1', hoursAgo: 71 },
       { id: '2', hoursAgo: 73 },
     ]);
-    t.days.push({ day: '2026-11-20', seenUntil: new Date(0) });
+    t.days.push({
+      day: '2026-11-20',
+      seenUntil: new Date(0),
+      at: new Date(0),
+      settled: true,
+    });
     expect(await t.tick()).toBe(1);
     expect(t.sent[0]).toContain('Sample 1');
+  });
+
+  it('at first launch, keeps its starting point while the channel cannot be used', async () => {
+    let usable = false;
+    const sent: string[] = [];
+    const t = setup([{ id: '1', hoursAgo: 3 }], {
+      channel: async () => {
+        if (!usable) {
+          throw new Error('no access');
+        }
+        return async (content) => sent.push(content);
+      },
+    });
+    await expect(t.tick()).rejects.toThrow('no access');
+    // The next day the event is more than 24 hours old, and still found.
+    t.later(22);
+    await expect(t.tick()).rejects.toThrow('no access');
+    t.later(24);
+    usable = true;
+    expect(await t.tick()).toBe(1);
+    expect(sent[0]).toContain('Sample 1');
+    expect(t.alert).not.toHaveBeenCalled();
+  });
+
+  it('on a quiet day a channel it cannot use is no failure', async () => {
+    const channel = vi.fn(async () => {
+      throw new Error('no access');
+    });
+    const t = setup([], { channel });
+    expect(await t.tick()).toBe(0);
+    expect(channel).not.toHaveBeenCalled();
+    expect(t.days.at(-1)?.day).toBe('2026-12-23');
+    expect(t.alert).not.toHaveBeenCalled();
   });
 
   it('leaves an event opened minutes ago for the next post, and does not lose it', async () => {
@@ -243,6 +373,7 @@ describe('runDailyPost', () => {
     // What the process that died left behind.
     await t.store.claimPost('2026-12-23', NOON, ['1']);
     expect(await t.tick()).toBe(0);
+    expect(t.alert).not.toHaveBeenCalled();
     t.later(24);
     expect(await t.tick()).toBe(0);
     expect(t.sent).toEqual([]);
@@ -267,8 +398,131 @@ describe('runDailyPost', () => {
     expect(JSON.stringify(t.alert.mock.calls)).not.toContain('secret');
     // Also true when the message arrived and only Discord's answer was lost.
     expect(JSON.stringify(t.alert.mock.calls)).toContain(
-      'Discord did not confirm the post in #cohost-finder. Please check the channel',
+      'The bot has no confirmation of the post in #cohost-finder. Please check the channel',
     );
+    // Settled: the next ticks say nothing more.
+    t.later(1);
+    await t.tick();
+    expect(t.alert).toHaveBeenCalledTimes(1);
+  });
+
+  const down = async () => async () => {
+    throw new Error('discord down');
+  };
+  const GRACE_HOURS = ALERT_AFTER_MS / HOUR;
+
+  it.each([
+    ['is not delivered', async () => false],
+    ['answers nothing', async () => undefined],
+    [
+      'fails',
+      async () => {
+        throw new Error('alerts down');
+      },
+    ],
+  ])(
+    'an alert that %s is sent again until it arrives, the post never',
+    async (_how, broken) => {
+      const send = vi.fn(await down());
+      const t = setup([{ id: '1', hoursAgo: 3 }], {
+        channel: async () => send,
+      });
+      t.alert.mockImplementation(broken);
+      expect(await t.tick()).toBe(1);
+      expect(t.alert).toHaveBeenCalledTimes(1);
+      t.later(GRACE_HOURS);
+      await t.tick();
+      expect(t.alert).toHaveBeenCalledTimes(2);
+      t.alert.mockResolvedValue(true);
+      await t.tick();
+      expect(t.alert).toHaveBeenCalledTimes(3);
+      await t.tick();
+      t.later(24);
+      await t.tick();
+      expect(t.alert).toHaveBeenCalledTimes(3);
+      expect(send).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('alerts about a day whose process died after the claim, once, naming the day', async () => {
+    const t = setup([]);
+    await t.store.claimPost('2026-12-23', NOON, ['1']);
+    // It may still be sending.
+    t.later(GRACE_HOURS - 0.01);
+    await t.tick();
+    expect(t.alert).not.toHaveBeenCalled();
+    t.later(0.01);
+    await t.tick();
+    await t.tick();
+    expect(t.alert).toHaveBeenCalledTimes(1);
+    expect(t.alert.mock.calls[0][0].title).toBe(
+      'The co-host post of Wed, Dec 23 may not have gone out',
+    );
+    expect(t.sent).toEqual([]);
+  });
+
+  it('alerts the next day too, and still posts what is new', async () => {
+    const t = setup([{ id: '2', hoursAgo: -5 }]);
+    await t.store.claimPost('2026-12-23', NOON, ['1']);
+    t.later(24);
+    expect(await t.tick()).toBe(1);
+    expect(t.alert.mock.calls.map(([entry]) => entry.title)).toEqual([
+      'The co-host post of Wed, Dec 23 may not have gone out',
+    ]);
+    expect(t.sent).toHaveLength(1);
+    expect(t.sent[0]).toContain('Sample 2');
+  });
+
+  it('alerts when the claim was saved but its answer was lost', async () => {
+    const t = setup([{ id: '1', hoursAgo: 3 }]);
+    const claim = t.store.claimPost.getMockImplementation();
+    t.store.claimPost.mockImplementationOnce(async (...args) => {
+      await claim?.(...args);
+      throw new Error('connection lost');
+    });
+    await expect(t.tick()).rejects.toThrow('connection lost');
+    t.later(GRACE_HOURS);
+    expect(await t.tick()).toBe(0);
+    expect(t.alert).toHaveBeenCalledTimes(1);
+    expect(t.sent).toEqual([]);
+  });
+
+  it('two processes at once send one alert', async () => {
+    const t = setup([]);
+    await t.store.claimPost('2026-12-23', NOON, ['1']);
+    t.later(1);
+    await Promise.all([t.tick(), t.tick()]);
+    expect(t.alert).toHaveBeenCalledTimes(1);
+  });
+
+  it('a slow send that arrives is no reason to alert', async () => {
+    let arrive: () => void = () => undefined;
+    const t = setup([{ id: '1', hoursAgo: 3 }], {
+      channel: async () => () =>
+        new Promise<void>((resolve) => {
+          arrive = resolve;
+        }),
+    });
+    const slow = t.tick();
+    await vi.waitFor(() => expect(t.days.at(-1)?.day).toBe('2026-12-23'));
+    await vi.waitFor(() => expect(t.posted.size).toBe(1));
+    // Its lease has run out, and another process looks.
+    t.cache.values.clear();
+    t.later(0.1);
+    await t.tick();
+    arrive();
+    expect(await slow).toBe(1);
+    t.later(24);
+    await t.tick();
+    expect(t.alert).not.toHaveBeenCalled();
+  });
+
+  it('a post that arrived counts, also when that could not be saved', async () => {
+    const t = setup([{ id: '1', hoursAgo: 3 }]);
+    t.store.settlePost.mockRejectedValueOnce(new Error('db down'));
+    expect(await t.tick()).toBe(1);
+    expect(t.sent).toHaveLength(1);
+    expect(t.alert).not.toHaveBeenCalled();
   });
 
   it('an alert that fails too does not fail the tick', async () => {
@@ -295,7 +549,8 @@ describe('runDailyPost', () => {
       },
     });
     await expect(t.tick()).rejects.toThrow('down');
-    expect(t.days).toEqual([]);
+    expect(t.store.claimPost).not.toHaveBeenCalled();
+    expect(t.days.map((d) => d.day)).not.toContain('2026-12-23');
     expect(t.cache.values.size).toBe(0);
   });
 

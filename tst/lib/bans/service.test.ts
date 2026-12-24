@@ -8,6 +8,7 @@ import {
 import {
   BANNED_TAB_URL,
   BAN_NAME_LOOKUP_MS,
+  BAN_OTHERS_LOOKUP_MS,
   BanServiceDeps,
   banEntry,
   checkBanPhoto,
@@ -219,6 +220,28 @@ describe('recordBan', () => {
     const { deps, repo } = fakeDeps();
     repo.bansHolding.mockRejectedValue(new Error('db down'));
     expect(await recordBan(deps, recordInput())).toEqual({ code: 'recorded' });
+  });
+
+  it('nor does a look that never answers: the ban is recorded within seconds', async () => {
+    vi.useFakeTimers();
+    try {
+      const { deps, repo } = fakeDeps();
+      repo.bansHolding.mockReturnValue(new Promise(() => undefined));
+      let code: string | undefined;
+      const pending = recordBan(deps, recordInput()).then((result) => {
+        code = result.code;
+      });
+      await vi.advanceTimersByTimeAsync(BAN_OTHERS_LOOKUP_MS - 1);
+      expect(repo.record).toHaveBeenCalledTimes(1);
+      expect(code).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(code).toBe('recorded');
+      await pending;
+      // With the name look-up before it, well inside the page's own limit.
+      expect(BAN_NAME_LOOKUP_MS + BAN_OTHERS_LOOKUP_MS).toBeLessThan(10_000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('trims the member id, name and notes and turns CRLF into LF', async () => {
