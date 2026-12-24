@@ -315,6 +315,14 @@ describe('"Needs you" at the top of Home', () => {
     expect(greeting).toContain('asked yesterday');
   });
 
+  it('counts days as Pacific calendar days, not blocks of 24 hours', async () => {
+    // 11:45 pm the evening before; now is 10 am.
+    const { greeting } = await home({
+      requests: [ben({ createdAt: new Date('2026-12-01T07:45:00Z') })],
+    });
+    expect(greeting).toContain('asked yesterday');
+  });
+
   it('does not say that someone who is leaving wants to co-host', async () => {
     const { greeting, page } = await home({
       requests: [ben({ status: 'needs_hand', leaving: 'removed' })],

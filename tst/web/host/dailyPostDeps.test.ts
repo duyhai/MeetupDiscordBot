@@ -16,9 +16,11 @@ import {
   FLAG_STAGES,
   FlagStage,
 } from '../../../src/lib/features/flags.js';
+import { runDailyPost } from '../../../src/lib/hostingPath/dailyPost.js';
 import { PostgresCohostRepository } from '../../../src/lib/repositories/postgresCohostRepository.js';
 import { PostgresFeatureFlagRepository } from '../../../src/lib/repositories/postgresFeatureFlagRepository.js';
 import { productionDailyPostDeps } from '../../../src/web/host/dailyPostDeps.js';
+import { FakeCache } from '../fakeCache.js';
 
 const organizer = vi.hoisted(() => ({ getGroupEvents: vi.fn() }));
 vi.mock(
@@ -78,6 +80,38 @@ describe('productionDailyPostDeps', () => {
       } finally {
         info.built = true;
       }
+    },
+  );
+
+  // The real repository: a flag nobody ever set has no row in the table.
+  it.each([
+    ['never set', []],
+    ['set to Off', [{ key: POST, stage: 'off', percent: 0, version: 2 }]],
+  ])(
+    'touches neither the channel nor the store while its switch is %s, with the path at Everyone and a channel set',
+    async (_name, rows) => {
+      const on = [{ key: PATH, stage: 'on', percent: 100, version: 1 }];
+      const query = vi.fn(async (_sql: string, [key]: string[]) => ({
+        rows: key === PATH ? on : rows,
+      }));
+      vi.spyOn(PostgresFeatureFlagRepository, 'instance').mockResolvedValue(
+        new PostgresFeatureFlagRepository({ query } as never),
+      );
+      const { send, fetch } = connect(true, BOTH);
+      const store = vi.spyOn(PostgresCohostRepository, 'instance');
+      const alert = vi.fn(async () => true);
+      const posted = await runDailyPost({
+        ...production(),
+        // Noon Pacific: inside the hours the post may go out.
+        now: () => new Date('2026-12-23T20:00:00Z'),
+        cache: async () => new FakeCache(),
+        alert,
+      });
+      expect(posted).toBe(0);
+      expect(query.mock.calls.map(([, [key]]) => key)).toEqual([PATH, POST]);
+      [send, fetch, store, alert].forEach((called) =>
+        expect(called).not.toHaveBeenCalled(),
+      );
     },
   );
 

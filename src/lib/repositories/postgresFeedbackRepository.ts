@@ -41,6 +41,12 @@ export interface NewAsk {
   closesAt: Date;
 }
 
+/**
+ * What is kept about someone once feedback is deleted. feedback: a host
+ * answered about them. cohost: they co-hosted, and nobody answered.
+ */
+export type KeptStep = 'feedback' | 'cohost';
+
 /** One answer, without what it said. */
 export interface RecentAnswer {
   aboutId: string;
@@ -71,8 +77,8 @@ export interface FeedbackAsk extends NewAsk {
  * before it. cohost_welcomes has one row per person welcomed after their
  * first co-hosted event, kept for good so nobody is welcomed twice;
  * cohost_welcome_start is empty until the first tick with the flag on.
- * cohost_steps_done is what purge() keeps: that a member's feedback step is
- * done, and nothing about the event, who answered, what they said, or when.
+ * cohost_steps_done is what purge() keeps (KeptStep), and nothing about the
+ * event, who was asked or answered, what they said, or when.
  */
 export const FEEDBACK_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS cohost_feedback_start (
@@ -130,9 +136,24 @@ CREATE TABLE IF NOT EXISTS cohost_welcomes (
 );
 CREATE TABLE IF NOT EXISTS cohost_steps_done (
   member_id TEXT NOT NULL CHECK (member_id ~ ${MEETUP_ID_SQL}),
-  step      TEXT NOT NULL CHECK (step IN ('feedback')),
+  step      TEXT NOT NULL CHECK (step IN ('feedback', 'cohost')),
   PRIMARY KEY (member_id, step)
 );
+-- 'cohost' came after the table. Read first, for the same reason as above.
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'cohost_steps_done'::regclass
+      AND conname = 'cohost_steps_done_step_check'
+      AND pg_get_constraintdef(oid) NOT LIKE '%cohost%'
+  ) THEN
+    ALTER TABLE cohost_steps_done
+      DROP CONSTRAINT cohost_steps_done_step_check,
+      ADD CONSTRAINT cohost_steps_done_step_check
+        CHECK (step IN ('feedback', 'cohost'));
+  END IF;
+END $$;
 `;
 
 /** FEEDBACK_SCHEMA_SQL in one transaction under the dashboard schema lock. */
@@ -567,24 +588,27 @@ export class PostgresFeedbackRepository {
   }
 
   /**
-   * Whether a host's answer about them was deleted by purge(): their
-   * feedback step stays done. Read it after progressOf, so a purge in
-   * between cannot hide both.
+   * What purge() kept about someone. Read it after progressOf, so a purge
+   * in between cannot hide both.
    */
-  async feedbackDone(memberId: string): Promise<boolean> {
-    const { rows } = await this.pool.query(
-      `SELECT 1 FROM cohost_steps_done WHERE member_id = $1 AND step = 'feedback'`,
+  async stepsKept(memberId: string): Promise<KeptStep[]> {
+    const { rows } = await this.pool.query<{ step: KeptStep }>(
+      'SELECT step FROM cohost_steps_done WHERE member_id = $1',
       [memberId],
     );
-    return rows.length > 0;
+    return rows.map((row) => row.step);
   }
 
   /**
    * Deletes every row whose event was more than FEEDBACK_KEPT_MONTHS ago:
    * the answer and both notes, answered or not. In the same statement it
-   * keeps, for someone who was answered about, that their step is done
-   * (cohost_steps_done). Returns how many rows; 0 where the feature never
-   * ran.
+   * keeps a KeptStep about each person (cohost_steps_done), so their steps
+   * do not go back. Returns how many rows; 0 where the feature never ran.
+   *
+   * `coHosts` gives which of these members really co-hosted. It is asked
+   * only about people nobody answered about, and when it rejects nothing is
+   * deleted: the next day tries again. Someone it leaves out (their event
+   * was cancelled, say) has nothing kept about them.
    *
    * Calendar months on the Pacific clock, so noon goes back to noon
    * whatever daylight saving did. On 29 February it goes back to the 28th;
@@ -592,31 +616,57 @@ export class PostgresFeedbackRepository {
    * database's own clock allows, so a fast server clock deletes nothing
    * early. The pages work out the same moment in feedbackGoneBefore.
    */
-  async purge(now: Date): Promise<number> {
+  async purge(
+    now: Date,
+    coHosts: (memberIds: string[]) => Promise<string[]>,
+  ): Promise<number> {
     const { rows: found } = await this.pool.query<{ made: boolean }>(
       `SELECT to_regclass('cohost_feedback') IS NOT NULL AS made`,
     );
     if (!found[0].made) {
       return 0;
     }
-    // The feature ran here, so its start is already recorded: this only adds
-    // a table that is newer than that.
+    // The feature ran here, so its start is already recorded: this only
+    // brings cohost_steps_done up to date.
     await ensureFeedbackSchema(this.pool);
+    const { rows: due } = await this.pool.query<{
+      cutoff: Date;
+      unanswered: string[];
+    }>(
+      `WITH c AS (
+         SELECT ((LEAST($1::timestamptz, now()) AT TIME ZONE 'America/Los_Angeles')
+                 - make_interval(months => $2))
+                AT TIME ZONE 'America/Los_Angeles' AS cutoff
+       )
+       SELECT c.cutoff, ARRAY(
+         SELECT DISTINCT f.about_member_id FROM cohost_feedback f
+          WHERE f.event_at < c.cutoff
+            AND NOT EXISTS (SELECT 1 FROM cohost_feedback a
+                             WHERE a.about_member_id = f.about_member_id
+                               AND a.answer IS NOT NULL)
+            AND NOT EXISTS (SELECT 1 FROM cohost_steps_done k
+                             WHERE k.member_id = f.about_member_id)
+       ) AS unanswered
+         FROM c`,
+      [now, FEEDBACK_KEPT_MONTHS],
+    );
+    const [{ cutoff, unanswered }] = due;
+    const hosted = unanswered.length > 0 ? await coHosts(unanswered) : [];
     const { rows } = await this.pool.query<{ gone: number }>(
       `WITH gone AS (
          DELETE FROM cohost_feedback
-          WHERE event_at < ((LEAST($1::timestamptz, now()) AT TIME ZONE 'America/Los_Angeles')
-                            - make_interval(months => $2))
-                           AT TIME ZONE 'America/Los_Angeles'
+          WHERE event_at < $1
           RETURNING about_member_id, answer
        ), kept AS (
          INSERT INTO cohost_steps_done (member_id, step)
-         SELECT DISTINCT about_member_id, 'feedback' FROM gone
-          WHERE answer IS NOT NULL
+         SELECT about_member_id, 'feedback' FROM gone WHERE answer IS NOT NULL
+         UNION
+         SELECT about_member_id, 'cohost' FROM gone
+          WHERE about_member_id = ANY($2::text[])
          ON CONFLICT DO NOTHING
        )
        SELECT count(*)::int AS gone FROM gone`,
-      [now, FEEDBACK_KEPT_MONTHS],
+      [cutoff, hosted],
     );
     return rows[0].gone;
   }

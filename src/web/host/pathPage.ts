@@ -10,7 +10,7 @@ import {
   canRequestOwnEvent,
   PATH_STEPS,
   PathStep,
-  pathProgress,
+  stepToDo,
 } from '../../lib/hostingPath/progress.js';
 import {
   GUIDE_SECTIONS,
@@ -241,22 +241,15 @@ function mayRequest(status: PathStatus): boolean {
 /** The step to mark; undefined when a failed read leaves it unknown. */
 function currentStep(status: PathStatus): PathStep | undefined {
   const { attended, quizPassed, isHost } = status;
-  // Unread: the rest stays as it is without the step.
-  const feedback = status.feedback?.step ?? 'none';
-  // A host, or all of steps 1 to 3: on to the feedback step or their own
-  // event. A host asked about someone who still owes step 1 or 2 does not
-  // skip it: the form would refuse them, so that step is the one to do.
-  if (isHost || (feedback !== 'none' && mayRequest(status))) {
-    return pathProgress({ attended: 0, quizPassed: false, isHost, feedback })
-      .current;
-  }
-  if (attended === undefined) {
+  if (attended === undefined && !isHost) {
     return undefined;
   }
-  const { current } = pathProgress({
-    attended,
+  const current = stepToDo({
+    attended: attended ?? 0,
     quizPassed: quizPassed ?? false,
     isHost,
+    // Unread: the rest stays as it is without the step.
+    feedback: status.feedback?.step ?? 'none',
   });
   return current === 'quiz' && quizPassed === undefined ? undefined : current;
 }
@@ -475,7 +468,8 @@ function whoSees(status: PathStatus): SafeHtml | '' {
         </p>
         <p>
           We delete what your host says 12 months after the event. After that we
-          only keep your Meetup number and that this step is done.
+          only keep your Meetup number, and that you co-hosted or that this step
+          is done.
         </p>
       </details>`;
 }

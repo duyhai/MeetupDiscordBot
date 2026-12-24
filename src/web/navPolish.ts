@@ -36,7 +36,8 @@ export const PRELOAD_PATHS = [
 // eslint-disable-next-line @stylistic/max-len -- one line, so the block is exactly what the browser reads
 export const PRELOAD_RULES = staticRaw`{"prefetch":[{"where":{"and":[{"selector_matches":"nav.site a"},{"href_matches":["/host/calendar","/host/history","/host/leaderboard"]},{"not":{"selector_matches":"[aria-current]"}}]},"eagerness":"moderate"}]}`;
 
-const isPreload = (purpose: string | undefined) =>
+/** Whether a Sec-Purpose (or older Purpose, X-Moz) header says "fetched ahead". */
+export const isPreload = (purpose: string | undefined) =>
   purpose?.trimStart().toLowerCase().startsWith('prefetch') ?? false;
 
 /**

@@ -726,21 +726,53 @@ describe('runFeedbackTick', () => {
       expect(t.alert).toHaveBeenCalledTimes(2);
     });
 
-    it('still finishes when the alert cannot be posted', async () => {
+    /** The failed days, counted from 1, on which an alert was tried. */
+    const triedOn = async (
+      days: number,
+      alert: (day: number) => Promise<unknown>,
+    ) => {
+      const tried: number[] = [];
+      let day = 0;
       const t = setup([], {
         purge: async () => {
           throw new Error('down');
         },
         alert: async () => {
-          throw new Error('discord down');
+          tried.push(day);
+          return alert(day);
         },
       });
-      for (const n of [0, 1, 2]) {
-        t.at(new Date(NOW.getTime() + n * DAY));
+      for (day = 1; day <= days; day += 1) {
+        t.at(new Date(NOW.getTime() + day * DAY));
         // eslint-disable-next-line no-await-in-loop -- one day at a time
         expect((await t.tick()).skipped).toBe(false);
+        // eslint-disable-next-line no-await-in-loop -- a second tick that day
+        await t.tick();
       }
+      return tried;
+    };
+
+    it('repeats a posted alert every 7th failed day, no sooner', async () => {
+      expect(await triedOn(18, async () => true)).toEqual([3, 10, 17]);
     });
+
+    it.each<[string, () => Promise<unknown>]>([
+      ['is refused', async () => false],
+      ['answers nothing', async () => undefined],
+      [
+        'throws',
+        async () => {
+          throw new Error('discord down');
+        },
+      ],
+    ])(
+      'tries an alert again the next failed day when it %s, until one is posted',
+      async (_what, fail) => {
+        expect(await triedOn(13, async (day) => day >= 5 || fail())).toEqual([
+          3, 4, 5, 12,
+        ]);
+      },
+    );
 
     it('logs no id and no message text when anything fails', async () => {
       const lines: unknown[][] = [];
