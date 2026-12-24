@@ -2,6 +2,10 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { Event, Rsvp } from '../../src/lib/client/meetup/types.js';
+import {
+  buildMonth,
+  organizerMonthReports,
+} from '../../src/lib/reports/buildJob.js';
 import { MonthData } from '../../src/lib/reports/meetupMonth.js';
 import {
   NoShowMeetup,
@@ -15,7 +19,15 @@ import {
   PostgresNoShowWorkspaceRepository,
   ensureWorkspaceSchema,
 } from '../../src/lib/repositories/postgresNoShowWorkspaceRepository.js';
+import { PostgresFeatureFlagRepository } from '../../src/lib/repositories/postgresFeatureFlagRepository.js';
+import { PostgresReportSnapshotRepository } from '../../src/lib/repositories/postgresReportSnapshotRepository.js';
 import { PostgresSuspensionRepository } from '../../src/lib/repositories/postgresSuspensionRepository.js';
+import { fakeSuspensionRepository } from '../fixtures/meetup/fakeSuspensions.js';
+import {
+  PINNED_SUSPENSIONS,
+  SEPTEMBER_2026,
+  pinnedWorld,
+} from '../fixtures/meetup/noShowWorld.js';
 import { useIsolatedSchema } from './isolatedSchema.js';
 
 // The no-show report and the staff workspace, with and without check-in
@@ -28,6 +40,8 @@ const SEPTEMBER = { year: 2026, month: 9 };
 const ASOF = new Date('2026-10-01T07:00:00.000Z');
 const BUILT = new Date('2026-10-01T16:00:00.000Z');
 const HOST = '4242';
+/** Everything a report may only read with the switch on. */
+const OUR_TABLES = /event_checkin_|member_photo_checks|no_show_decision/;
 
 // Invented people and events.
 const member = (id: string) => ({
@@ -194,5 +208,110 @@ const meetup = {
       const after = await numbers();
       expect(after).toEqual(before);
     });
+
+    /**
+     * The whole path a build takes, from the organizer read to the stored
+     * row, and every statement it sent to Postgres on the way.
+     */
+    async function storedReport() {
+      const query = vi.spyOn(pg.Client.prototype, 'query');
+      let sent: string[] = [];
+      const world = pinnedWorld();
+      try {
+        await buildMonth(
+          {
+            now: () => BUILT,
+            snapshots: await PostgresReportSnapshotRepository.instance(),
+            fetchMonthReports: organizerMonthReports(
+              undefined,
+              fakeSuspensionRepository(PINNED_SUSPENSIONS),
+              {
+                getToken: () => Promise.resolve('sample-token'),
+                makeClient: () => world.client(),
+              },
+            ),
+          },
+          SEPTEMBER_2026,
+          'job',
+        );
+      } finally {
+        sent = (query.mock.calls as unknown[][]).map(([first]) => {
+          if (typeof first === 'string') {
+            return first;
+          }
+          return (first as { text?: string } | undefined)?.text ?? '';
+        });
+        query.mockRestore();
+      }
+      const { rows } = await pool.query<{ stored: string }>(
+        `SELECT payload::text AS stored FROM report_snapshots
+          WHERE report_type = 'no_show' AND superseded_by IS NULL`,
+      );
+      expect(rows).toHaveLength(1);
+      return { stored: rows[0].stored, sent, calls: world.calls };
+    }
+
+    async function markPinnedMonth() {
+      await ensureCheckinSchema(pool);
+      // The test above marked the same events.
+      await pool.query('TRUNCATE event_checkin_marks, event_checkin_log');
+      const checkin = new PostgresCheckinRepository(pool);
+      for (const [eventId, memberId, answer] of [
+        ['9005', '1001', 'here'],
+        ['9005', '1003', 'no-show'],
+        ['9019', '1002', 'no-show'],
+        ['9019', '1010', 'no-show'],
+        ['8410', '1002', 'no-show'],
+      ] as const) {
+        // eslint-disable-next-line no-await-in-loop
+        await checkin.mark({
+          eventId,
+          memberId,
+          answer,
+          markedBy: HOST,
+          at: new Date('2026-09-20T03:00:00Z'),
+        });
+      }
+    }
+
+    it('the stored report is the pinned one, and check-in is never read', async () => {
+      await markPinnedMonth();
+      const { stored, sent } = await storedReport();
+      await expect(`${stored}\n`).toMatchFileSnapshot(
+        './__goldens__/storedNoShowReport-2026-09.golden.txt',
+      );
+      // It did see the statements: the save is among them.
+      expect(sent.join('\n')).toContain('INSERT INTO report_snapshots');
+      expect(sent.filter((sql) => OUR_TABLES.test(sql))).toEqual([]);
+    });
+
+    it.each([
+      ['no-shows-both-sources', 'off'],
+      ['no-shows-both-sources', 'leadership'],
+      ['no-shows-both-sources', 'on'],
+    ] as const)(
+      'the same with check-in on for everyone and %s stored as %s',
+      async (key, stage) => {
+        const flags = await PostgresFeatureFlagRepository.instance();
+        const leader = '100000000000000001';
+        const setTo = async (name: string, to: 'off' | 'leadership' | 'on') => {
+          const { version } = await flags.get(name as never);
+          await flags.set(
+            name as never,
+            { stage: to, percent: 0 },
+            version,
+            leader,
+          );
+        };
+        await markPinnedMonth();
+        await setTo('check-in', 'on');
+        await setTo(key, stage);
+        const { stored, sent } = await storedReport();
+        await expect(`${stored}\n`).toMatchFileSnapshot(
+          './__goldens__/storedNoShowReport-2026-09.golden.txt',
+        );
+        expect(sent.filter((sql) => OUR_TABLES.test(sql))).toEqual([]);
+      },
+    );
   },
 );
