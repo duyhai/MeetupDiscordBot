@@ -103,3 +103,50 @@ export const FEE_PREVIEW_SCRIPT = staticRaw`(function(){var f=document.querySele
  */
 // eslint-disable-next-line @stylistic/max-len -- one line, so the script text is exactly what runs
 export const FEE_COPY_SCRIPT = staticRaw`(function(){document.querySelectorAll('button[data-copy-from]').forEach(function(b){var t=document.getElementById(b.getAttribute('data-copy-from'));if(!t||!navigator.clipboard){return;}b.hidden=false;var label=b.textContent;b.addEventListener('click',function(){navigator.clipboard.writeText(t.textContent).then(function(){b.textContent='Copied';setTimeout(function(){b.textContent=label;},2000);},function(){b.textContent='Select the text and copy it';});});});})();`;
+
+/**
+ * The check-in page (checkinPage.ts). Without it every button is a form
+ * post that reloads the page. When it runs (fetch and DOMParser), a mark
+ * (form[data-ci-mark]: the answer buttons and Undo) is saved in place:
+ *   - the mark goes into a queue, one entry per person, the newest answer
+ *     winning, kept in localStorage per event (key host-checkin-<event
+ *     id>: member id, answer, time and number, never a name or the CSRF
+ *     token) and
+ *     in memory when storage is missing or throws;
+ *   - the queue is posted one mark at a time (Accept: application/json;
+ *     the server answers 204), with the CSRF token read from the page at
+ *     that moment. 204 removes the entry; 400, 404 and 409 remove it too
+ *     and say a mark was not saved; anything else keeps it;
+ *   - once the queue is empty the page is fetched again and the list is
+ *     replaced with what the server holds (photos already loaded are kept,
+ *     not fetched again), and focus goes to that person's Change link;
+ *   - with no signal, or when the site does not take a mark, the entry
+ *     stays: the row says "Not saved yet", the count says "N not saved"
+ *     and the notice the page ships hidden ([data-ci-offline]) is shown.
+ *     With no signal it retries every 5 seconds; when the site answers
+ *     but does not take the mark (429, 503, any other error) it waits 5,
+ *     then 15, then 60 seconds between tries, and tries next the mark
+ *     refused least often, so one cannot hold up the rest. It also tries on the
+ *     browser's online event, on "Try again", and when the page is opened
+ *     again (the queue survives a reload). The notice says marks are kept
+ *     on this phone only when storage took them; otherwise it asks to
+ *     keep the page open.
+ *   - every POST carries when the mark was made (t) and the phone's clock
+ *     as it is sent (now), so the site can refuse (409) one that waited
+ *     while the same row was changed again; and a number (s), always
+ *     higher than the last one from this browser (host-checkin-seq), so
+ *     the site puts one host's own marks in the order they were made even
+ *     when they arrive in another, or twice;
+ *   - signed out (401, 403, or a redirect to sign-in): it stops trying and
+ *     says "Sign in again", with a link;
+ *   - the queue is kept with the page's marker for this sign-in
+ *     ([data-ci-who], a hash that names nobody). A queue kept under another
+ *     marker, or in the old shape, is dropped when the page opens and the
+ *     host is told how many marks were not saved. Signing out from this
+ *     page empties every check-in queue on the phone.
+ * Finish, the quiet notes and the Change links are never intercepted.
+ * Re-entry guard (window.__hostCheckin). Tested in
+ * tst/web/host/checkinScript.test.ts.
+ */
+// eslint-disable-next-line @stylistic/max-len -- one line, so the script text is exactly what runs
+export const CHECKIN_SCRIPT = staticRaw`(function(){if(window.__hostCheckin)return;window.__hostCheckin=1;var u=document.querySelector("[data-ci-root]");if(!u||typeof window.fetch!="function"||typeof window.DOMParser!="function")return;var L=u.getAttribute("data-ci-page"),Y=u.getAttribute("data-ci-mark-url"),p="host-checkin-"+u.getAttribute("data-ci-event"),k=u.getAttribute("data-ci-who")||"",$=/^[1-9][0-9]{0,19}$/,j=["","matched","not-sure","here","no-show"],E=[5e3,15e3,6e4],y=null,I=!0,C=!1,N=0,f="",d=0,v=null,q=null,w=0,g=0,x={},M=!1,F="host-checkin-seq";function _(e){return!!e&&typeof e.m=="string"&&$.test(e.m)&&j.indexOf(e.a)!==-1&&typeof e.t=="number"&&isFinite(e.t)&&e.t>=0}function b(){if(y)return y;try{var e=JSON.parse(localStorage.getItem(p)||"null");return e&&e.w===k&&Array.isArray(e.q)?e.q.filter(_):[]}catch(t){return[]}}function R(e){try{e.length?localStorage.setItem(p,JSON.stringify({w:k,q:e})):localStorage.removeItem(p),I=!0,y=null}catch(t){I=!1,y=e}}function H(){try{var e=localStorage.getItem(p);if(e===null)return;var t=null;try{t=JSON.parse(e)}catch(i){t=null}if(t&&t.w===k&&k!==""&&Array.isArray(t.q))return;var r=Array.isArray(t)?t:t&&Array.isArray(t.q)?t.q:[];d+=r.length,localStorage.removeItem(p)}catch(i){return}}function Q(){y=null;try{for(var e=[],t=0;t<localStorage.length;t+=1){var r=localStorage.key(t);r&&r.indexOf("host-checkin-")===0&&e.push(r)}e.forEach(function(i){localStorage.removeItem(i)})}catch(i){return}}function X(){var e=g;try{e=Math.max(e,Number(localStorage.getItem(F))||0)}catch(t){e=g}g=Math.max(e+1,Date.now());try{localStorage.setItem(F,String(g))}catch(t){return g}return g}function S(e){return typeof e.s=="number"&&isFinite(e.s)&&e.s>=0?Math.floor(e.s):Math.floor(e.t)}function z(e){return e.reduce(function(t,r){return(x[r.m+" "+S(r)]||0)<(x[t.m+" "+S(t)]||0)?r:t})}function h(e){return u.querySelector(e)}function U(e){return Array.prototype.slice.call(u.querySelectorAll(e))}function W(e){return e===1?"1 mark is":e+" marks are"}function s(){var e=b(),t=e.length,r=h("[data-ci-saved]"),i=h("[data-ci-unsaved]"),a=h("[data-ci-offline]");if(r&&(r.hidden=t>0),i&&(i.hidden=t===0,i.textContent=t?t+" not saved":""),U(".ci-wait").forEach(function(A){A.parentNode.removeChild(A)}),e.forEach(function(A){var T=h('form[data-ci-member="'+A.m+'"]');if(T){Array.prototype.slice.call(T.querySelectorAll("button[name=answer]")).forEach(function(P){P.setAttribute("aria-pressed",P.value===A.a?"true":"false")});var D=document.createElement("span");D.className="ci-wait",D.textContent="Not saved yet",T.appendChild(D)}}),!!a){var c=t>0&&f!==""||d>0;if(a.hidden=!c,!!c){var o=a.querySelector("[data-ci-offline-title]"),n=a.querySelector("[data-ci-offline-text]"),l=a.querySelector("[data-ci-retry]");if(t>0&&f==="signin"){o.textContent="Sign in again.",n.textContent="You are signed out, so "+W(t).replace(/ (is|are)$/,t===1?" was":" were")+" not saved. After you sign in, check the list and mark again what is missing. ";var O=document.createElement("a");O.setAttribute("href",L),O.textContent="Sign in again",n.appendChild(O),l&&(l.hidden=!0)}else t>0?(o.textContent=W(t)+" not saved yet.",n.textContent=(f==="offline"?"There is no signal. ":"The site did not take them. ")+(I?"Keep going: they are kept on this phone and sent when the signal is back.":"Keep this page open: they are sent when the signal is back."),l&&(l.hidden=!1)):(o.textContent=d===1?"One mark was not saved.":d+" marks were not saved.",n.textContent="The list below shows what is saved. Mark again if something is missing.",l&&(l.hidden=!0))}}}function J(e){clearTimeout(N),N=setTimeout(m,e)}function B(e){var t=new DOMParser().parseFromString(e,"text/html"),r=t.querySelector("[data-ci-root]");if(!r){location.reload();return}var i=u.contains(document.activeElement),a={};U("img[src]").forEach(function(n){n.complete&&n.naturalWidth!==0&&(a[n.className+" "+n.getAttribute("src")]=n)});var c=document.importNode(r,!0);for(Array.prototype.slice.call(c.querySelectorAll("img[src]")).forEach(function(n){var l=a[n.className+" "+n.getAttribute("src")];l&&(delete a[n.className+" "+n.getAttribute("src")],n.parentNode.replaceChild(l,n))});u.firstChild;)u.removeChild(u.firstChild);for(;c.firstChild;)u.appendChild(c.firstChild);if(i&&v){var o=h('[data-ci-change="'+v+'"]')||h('form[data-ci-member="'+v+'"] button');o&&o.focus()}}function K(){var e=L+(v?"?marked="+v:"");return fetch(e,{credentials:"same-origin",headers:{Accept:"text/html"}}).then(function(t){if(!t.ok||t.redirected)throw new Error("status");return M=!1,t.text()}).then(B).catch(function(){}).then(s)}function m(e){if(!C){if(f==="signin"&&e!==!0){s();return}clearTimeout(N);var t=b();if(!t.length){s();return}var r=z(t),i=h("input[name=_csrf]");C=!0,fetch(Y,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/x-www-form-urlencoded",Accept:"application/json","X-CSRF-Token":i?i.value:""},body:"memberId="+encodeURIComponent(r.m)+"&answer="+encodeURIComponent(r.a)+"&t="+Math.floor(r.t)+"&now="+Math.max(Math.floor(r.t),Date.now())+"&s="+S(r)}).then(function(a){C=!1;var c=a.status===400||a.status===404||a.status===409;if(a.redirected||a.status===401||a.status===403){f="signin",s();return}if(a.status!==204&&!c)return f="server",s(),J(E[Math.min(w,E.length-1)]),w+=1,x[r.m+" "+S(r)]=(x[r.m+" "+S(r)]||0)+1,M?K():void 0;w=0,c&&(d+=1);var o=b().filter(function(n){return!(n.m===r.m&&n.a===r.a&&n.t===r.t&&n.s===r.s)});if(R(o),M=!0,f="",o.length){s(),m();return}return K()},function(){C=!1,f="offline",s(),J(E[0])})}}u.addEventListener("click",function(e){var t=e.target&&e.target.closest?e.target.closest("button"):null;if(t&&t.hasAttribute("data-ci-retry")){w=0,m(!0);return}q=t}),u.addEventListener("submit",function(e){var t=e.target;if(!(!t||!t.hasAttribute||!t.hasAttribute("data-ci-mark"))){var r=t.querySelector("input[name=memberId]"),i=e.submitter||(q&&t.contains(q)?q:null),a=t.querySelector("input[name=answer]"),c=i&&i.name==="answer"?i.value:a?a.value:null,o={m:r?r.value:"",a:c,t:Date.now(),s:0};if(_(o)){e.preventDefault(),o.s=X(),d=0,v=o.a===""?null:o.m;var n=b().filter(function(l){return l.m!==o.m});n.push(o),R(n),s(),m(!0)}}}),document.addEventListener("submit",function(e){var t=e.target,r=t&&t.getAttribute&&t.getAttribute("action")||"";r.slice(-7)==="/logout"&&Q()},!0),window.addEventListener("online",function(){w=0,m()}),window.addEventListener("pageshow",function(e){e.persisted&&(s(),m())}),H(),b().length?(f=navigator.onLine===!1?"offline":"",s(),m()):d&&s()})();`;

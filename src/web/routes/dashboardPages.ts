@@ -47,6 +47,7 @@ import {
 } from './hostPromotion.js';
 import { HostRequestDeps, registerHostRequestRoutes } from './hostRequests.js';
 import { NewHostsDeps, registerNewHostRoutes } from './newHosts.js';
+import { CohostingDeps, registerCohostingRoutes } from './cohosting.js';
 import { registerIdentityRoutes } from './identity.js';
 import { registerNoShowHistoryRoutes } from './noShowHistory.js';
 import { registerRefreshRoute } from './refresh.js';
@@ -189,6 +190,7 @@ export interface DashboardPageDeps
   extends
     HostRequestDeps,
     NewHostsDeps,
+    CohostingDeps,
     HostPromotionDeps,
     EventChangesDeps,
     FeatureDeps {
@@ -264,6 +266,7 @@ export function registerDashboardPages(
   registerTopHostsRoutes(router, deps);
   registerHostRequestRoutes(router, deps);
   registerNewHostRoutes(router, deps);
+  registerCohostingRoutes(router, deps);
   registerHostPromotionRoutes(router, deps);
   registerWrappedBackfillRoute(router, deps);
   registerEventChangeRoutes(router, deps);

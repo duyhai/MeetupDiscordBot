@@ -1,6 +1,7 @@
 import { feedbackGoneBefore } from '../../../src/lib/hostingPath/feedbackKept.js';
 import type {
   FeedbackAsk,
+  KeptStep,
   NewAsk,
   PostgresFeedbackRepository,
 } from '../../../src/lib/repositories/postgresFeedbackRepository.js';
@@ -24,7 +25,7 @@ type Store = Pick<
   | 'notesFor'
   | 'welcomeStartedAt'
   | 'claimWelcome'
-  | 'feedbackDone'
+  | 'stepsKept'
   | 'purge'
 >;
 
@@ -41,7 +42,9 @@ export function memoryFeedbackStore(
 } {
   let welcomeStart = welcomesStarted;
   const welcomedIds = new Set<string>();
-  const doneIds = new Set<string>();
+  const kept = new Map<string, Set<KeptStep>>();
+  const keep = (memberId: string, step: KeptStep) =>
+    kept.set(memberId, (kept.get(memberId) ?? new Set()).add(step));
   const rows: FeedbackAsk[] = [];
   const askedAgain = new Map<string, Date>();
   const open = (a: FeedbackAsk, now: Date) => a.closesAt > now;
@@ -73,15 +76,23 @@ export function memoryFeedbackStore(
   );
   const store: Store = {
     startedAt: async () => startedAt,
-    feedbackDone: async (memberId) => doneIds.has(memberId),
-    purge: async (now) => {
+    stepsKept: async (memberId) => [...(kept.get(memberId) ?? [])],
+    purge: async (now, coHosts) => {
       const cutoff = feedbackGoneBefore(now);
       const gone = rows.filter((r) => r.eventAt < cutoff);
+      const answered = new Set(
+        rows.filter((r) => r.answer !== null).map((r) => r.aboutId),
+      );
+      const unanswered = gone
+        .map((r) => r.aboutId)
+        .filter((id) => !answered.has(id) && !kept.has(id));
+      const hosted = unanswered.length > 0 ? await coHosts(unanswered) : [];
       gone
         .filter((r) => r.answer !== null)
-        .forEach((r) => doneIds.add(r.aboutId));
-      const kept = rows.filter((r) => !gone.includes(r));
-      rows.splice(0, rows.length, ...kept);
+        .forEach((r) => keep(r.aboutId, 'feedback'));
+      hosted.forEach((id) => keep(id, 'cohost'));
+      const left = rows.filter((r) => !gone.includes(r));
+      rows.splice(0, rows.length, ...left);
       return gone.length;
     },
     welcomeStartedAt: async (now) => {

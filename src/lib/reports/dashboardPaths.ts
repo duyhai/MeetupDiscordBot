@@ -46,6 +46,7 @@ export const DASHBOARD_PATHS = {
   hostRequestAction: '/hosts/requests/:id/:action',
   feedbackAsk: '/hosts/feedback/ask',
   newHosts: '/hosts/new',
+  cohosting: '/hosts/cohosting',
   hostPromotion: '/hosts/promotion',
   hostMember: '/hosts/promotion/:memberId',
   wrappedBackfill: '/wrapped/backfill/run',

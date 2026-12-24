@@ -42,6 +42,8 @@ const FOR_HOST: Record<string, string> = {
   '/host/calendar': 'host-calendar--tiles',
   '/host/calendar?month=2026-12&view=tiles': 'host-calendar--tiles',
   '/host/calendar?month=2026-12&view=list': 'host-calendar--list',
+  '/host/events/900/checkin': 'host-check-in--at-the-door',
+  '/host/events/900/checkin?change=1007': 'host-check-in--changing-a-mark',
   '/host/history': 'host-my-hosting--this-year',
   '/host/history?year=2026': 'host-my-hosting--this-year',
   '/host/history?type=food&year=2026': 'host-my-hosting--one-type',

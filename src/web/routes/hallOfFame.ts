@@ -32,7 +32,7 @@ import { PAGE_SIZE, pageNav, parsePage } from '../paging.js';
 import { neutralizeMentions } from '../../lib/helpers/neutralizeMentions.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
 import { refreshForm, refreshNotice } from './refresh.js';
-import { copyButton } from '../ui/copy.js';
+import { collapsible } from '../ui/index.js';
 
 const WHAT = 'The Hall of Fame report';
 
@@ -131,33 +131,46 @@ function mentionPost(
 }
 
 const MENTIONS_UNAVAILABLE =
-  'Mentions are unavailable right now; use the text above and add mentions by hand.';
+  'Mentions are unavailable right now; use the plain text and add mentions by hand.';
 
-/** The second copy box, or its fixed fallback line when the lookup failed. */
-function mentionCard(
+/**
+ * The text to post, near the top of the page: a copy button for each
+ * version, a line saying what was copied, and both texts in one fold right
+ * under them, to read first (or to copy by hand). `links` undefined: the
+ * lookup failed, and only the plain text is offered.
+ */
+function postPart(
   payload: HallOfFamePayload,
   period: Period,
+  plain: string,
   links: Map<string, string> | undefined,
 ): SafeHtml {
-  if (links === undefined) {
-    return html`<div class="card">
-      <h2>Ready to post (with mentions)</h2>
-      <p class="muted">${MENTIONS_UNAVAILABLE}</p>
-    </div>`;
+  const mentions = links && mentionPost(payload, period, links);
+  let note: SafeHtml | '' = '';
+  if (!mentions) {
+    note = html`<p class="muted">${MENTIONS_UNAVAILABLE}</p>`;
+  } else if (mentions.unlinked > 0) {
+    note = html`<p class="muted">
+      ${`${mentions.unlinked} of ${mentions.people} people have no linked Discord account and appear by name.`}
+    </p>`;
   }
-  const { post, unlinked, people } = mentionPost(payload, period, links);
-  const note =
-    unlinked === 0
-      ? ''
-      : html`<p class="muted">
-          ${`${unlinked} of ${people} people have no linked Discord account and appear by name.`}
-        </p>`;
-  return html`<div class="card">
-    <h2>Ready to post (with mentions)</h2>
-    <textarea id="hof-post-mentions" class="copy" readonly>${post}</textarea>
+  // One line each, so a button's text is exactly its label.
+  // prettier-ignore
+  const withMentions = html`<button type="button" data-copy-post="hof-post-mentions">Copy the post, with mentions</button>`;
+  // prettier-ignore
+  const buttons = html`${mentions ? withMentions : ''}
+    <button type="button" class="ghost" data-copy-post="hof-post">Copy it as plain text</button>`;
+  // prettier-ignore
+  const texts = html`${mentions ? html`<label for="hof-post-mentions">With mentions</label>
+      <textarea id="hof-post-mentions" class="copy" readonly>${mentions.post}</textarea>` : ''}
+    <label for="hof-post">Plain text</label>
+    <textarea id="hof-post" class="copy" readonly>${plain}</textarea>`;
+  return html`<div class="actions copy-post">${buttons}</div>
+    <p class="copy-said" role="status" data-copy-said></p>
     ${note}
-    <p>${copyButton({ label: 'Copy', target: { id: 'hof-post-mentions' } })}</p>
-  </div>`;
+    <div class="post-texts">
+      ${collapsible({ summary: 'See the text first', body: texts })}
+    </div>`;
 }
 
 function monthPage(
@@ -323,7 +336,7 @@ export function registerHallOfFameRoutes(
       period,
       parsePage(req.query.page),
     );
-    // A failed or slow lookup costs only the mention box: the page is 200.
+    // A failed or slow lookup costs only the text with mentions: the page is 200.
     // This is the page's second read in sequence, each under its own
     // PAGE_LOAD_DEADLINE_MS: about 20 s worst case, under Heroku's 30 s
     // router timeout. Do not add a third read in sequence; run it in
@@ -345,18 +358,14 @@ export function registerHallOfFameRoutes(
             ${count(payload.summary?.hosts)} hosts ·
             ${count(payload.summary?.newHosts)} new hosts
           </p>
+          ${postPart(payload, period, post, links.ok ? links.value : undefined)}
           ${refresh}
         </div>
         <div class="card">
           <h2>Hosts</h2>
           ${hosts}
-        </div>
-        <div class="card">
-          <h2>Ready to post</h2>
-          <textarea id="hof-post" class="copy" readonly>${post}</textarea>
-          <p>${copyButton({ label: 'Copy', target: { id: 'hof-post' } })}</p>
-        </div>
-        ${mentionCard(payload, period, links.ok ? links.value : undefined)}`,
+        </div>`,
+      script: 'hallOfFame',
     });
   }) as RequestHandler);
 }

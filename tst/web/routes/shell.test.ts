@@ -182,6 +182,7 @@ describe('page shell', () => {
       ['/dashboard/identity', 'Identity changes'],
       ['/dashboard/hosts/requests', 'Requests'],
       ['/dashboard/hosts/new', 'New hosts'],
+      ['/dashboard/hosts/cohosting', 'Co-hosting'],
       ['/dashboard/hosts/promotion', 'Promotion'],
       ['/dashboard/hall-of-fame', 'Hall of Fame'],
       ['/dashboard/events', 'Event changes'],
@@ -205,6 +206,8 @@ describe('page shell', () => {
       '/dashboard/no-shows',
       '/dashboard/hosts/requests',
       '/dashboard/hosts/new',
+      // Co-hosting joined Hosts & events on 2026-12-24, leadership only.
+      '/dashboard/hosts/cohosting',
       '/dashboard/hosts/promotion',
       '/dashboard/hall-of-fame',
       '/dashboard/no-show-history',
@@ -215,7 +218,7 @@ describe('page shell', () => {
       '/dashboard/trends',
       '/dashboard/sessions',
     ];
-    expect(paths).toHaveLength(18);
+    expect(paths).toHaveLength(19);
     // Link progress was removed (Hai, 2026-11-17); Banned is its own page.
     expect([...paths].sort()).toEqual(
       [
@@ -259,7 +262,14 @@ describe('page shell', () => {
       ],
       [
         'Hosts &amp; events',
-        ['Requests', 'New hosts', 'Promotion', 'Hall of Fame', 'Event changes'],
+        [
+          'Requests',
+          'New hosts',
+          'Co-hosting',
+          'Promotion',
+          'Hall of Fame',
+          'Event changes',
+        ],
       ],
       ['Analytics', ['Trends', 'Retention', 'Top hosts']],
       [
