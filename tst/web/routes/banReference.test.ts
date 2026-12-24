@@ -10,7 +10,6 @@ import {
   BAN_REFERENCE_QUERY_MAX,
   banReferenceCards,
   foldName,
-  parseReferenceQuery,
 } from '../../../src/web/routes/banReference.js';
 import { registerAllProtectedRoutes } from '../../../src/web/routes/dashboardPages.js';
 import {
@@ -154,6 +153,32 @@ describe('Reference view: who sees it', () => {
       offset: 0,
       limit: 50,
     });
+  });
+
+  it("a Moderator's ?show=reference runs exactly the reads ?show=zzz runs", async () => {
+    const reads = async (path: string) => {
+      const { get, bans } = await setup({ roles: [SERVER_ROLES.moderator] });
+      await get(path);
+      return {
+        list: bans.listPage.mock.calls,
+        count: bans.countByState.mock.calls.length,
+        photo: bans.getPhoto.mock.calls.length,
+      };
+    };
+    const reference = await reads(`${REF}&q=alder`);
+    expect(reference).toEqual(await reads(`${TAB}?show=zzz`));
+    expect(reference.list).toHaveLength(1);
+    expect(reference.count).toBe(1);
+  });
+
+  it("a Moderator's choices row is the markup it was before, to the space", async () => {
+    const { get } = await setup({ roles: [SERVER_ROLES.moderator] });
+    const res = await get(TAB);
+    expect(res.text).toContain(
+      '<nav class="pager choices" aria-label="Bans">\n' +
+        '    <strong>Active (3)</strong><a href="/dashboard/bans?show=lifted">Lifted (0)</a>\n' +
+        '  </nav>',
+    );
   });
 
   it('what a Moderator sees on the Banned page is unchanged', async () => {
@@ -392,6 +417,65 @@ describe('Reference view: every active ban, up to a cap', () => {
     );
   });
 
+  it('1000 bans run at most four list reads, one after another', async () => {
+    const rows = many(1000);
+    const { get, bans } = await setup({ rows: { active: rows } });
+    let running = 0;
+    let most = 0;
+    bans.listPage.mockImplementation(async ({ offset, limit }) => {
+      running += 1;
+      most = Math.max(most, running);
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
+      running -= 1;
+      return rows.slice(offset, offset + Math.min(50, limit));
+    });
+    const res = await get(REF);
+    expect(cards(res.text)).toHaveLength(BAN_REFERENCE_MAX);
+    expect(bans.listPage).toHaveBeenCalledTimes(BAN_REFERENCE_MAX / 50);
+    expect(most).toBe(1);
+    expect(bans.listPage.mock.calls.map(([o]) => o.offset)).toEqual([
+      0, 50, 100, 150,
+    ]);
+  });
+
+  it('stops reading at the first short page', async () => {
+    const { get, bans } = await setup({ rows: { active: many(60) } });
+    // The count is stale (says 200): the second page is short, so no third read.
+    bans.countByState.mockResolvedValue({ active: 200, lifted: 0 });
+    expect(cards((await get(REF)).text)).toHaveLength(60);
+    expect(bans.listPage).toHaveBeenCalledTimes(2);
+  });
+
+  it('a ban lifted between the count and the reads prints no "119 of 120" note', async () => {
+    const { get, bans } = await setup({ rows: { active: many(119) } });
+    bans.countByState.mockResolvedValue({ active: 120, lifted: 0 });
+    const res = await get(REF);
+    expect(cards(res.text)).toHaveLength(119);
+    expect(words(res.text)).not.toContain('Showing the');
+    expect(words(res.text)).toContain('119 banned accounts');
+  });
+
+  it.each([0, 1, 3])(
+    'a lifted row the repository returns on page %i never renders: the 503 page',
+    async (bad) => {
+      const rows = many(200);
+      const { get, bans } = await setup({ rows: { active: rows } });
+      const lifted = banRow({
+        memberName: 'Sample Lifted Person',
+        liftedAt: new Date('2026-09-20T17:00:00Z'),
+      });
+      bans.listPage.mockImplementation(async ({ offset, limit }) => {
+        const page = rows.slice(offset, offset + Math.min(50, limit));
+        return offset === bad * 50 ? [...page.slice(0, 49), lifted] : page;
+      });
+      const res = await get(REF);
+      expect(res.status).toBe(503);
+      expect(res.text).not.toContain('Sample');
+    },
+  );
+
   it('a ban read twice across pages is one card', async () => {
     const rows = many(60);
     const { get, bans } = await setup({ rows: { active: rows } });
@@ -408,30 +492,35 @@ describe('Reference view: every active ban, up to a cap', () => {
 });
 
 describe('Reference view: filter by name', () => {
-  it('is a GET form back to this view, with a capped search box and a button', async () => {
+  const tools = (body: string) =>
+    /<div class="banref-tools"[\s\S]*?<\/div>/.exec(card(body))?.[0] ?? '';
+
+  it('the box is not a form and has no name: nothing typed can be sent or reach an address', async () => {
     const { get } = await setup();
     const res = await get(REF);
-    const form = /<form[^>]*data-banref-filter[\s\S]*?<\/form>/.exec(
-      res.text,
-    )?.[0];
-    expect(form).toMatch(/method="get"/);
-    expect(form).toMatch(/action="\/dashboard\/bans"/);
-    expect(form).toMatch(/<input type="hidden" name="show" value="reference"/);
-    expect(form).toMatch(
+    expect(card(res.text)).not.toContain('<form');
+    expect(card(res.text)).not.toMatch(/\sname="/);
+    expect(tools(res.text)).toMatch(
       new RegExp(
-        `<input[^>]*type="search"[^>]*name="q"[^>]*maxlength="${BAN_REFERENCE_QUERY_MAX}"`,
+        `<input[^>]*type="search"[^>]*maxlength="${BAN_REFERENCE_QUERY_MAX}"[^>]*autocomplete="off"`,
       ),
     );
-    expect(words(form ?? '')).toContain('Filter by name');
-    expect(form).toMatch(/<button type="submit"/);
-    expect(form).not.toContain('_csrf');
+    expect(tools(res.text)).not.toContain('<button');
+    expect(words(tools(res.text))).toContain('Filter by name');
   });
 
-  it('counts the cards: "3 banned accounts", in a status line', async () => {
+  it('with scripts off the box is hidden: the label is rendered hidden for the script to reveal', async () => {
+    const { get } = await setup();
+    expect(tools((await get(REF)).text)).toMatch(
+      /<label data-banref-filter hidden\s*>/,
+    );
+  });
+
+  it('counts the cards: "3 banned accounts", in a status line outside the hidden box', async () => {
     const { get } = await setup();
     const res = await get(REF);
-    expect(res.text).toMatch(
-      /<span class="banref-count" role="status" data-banref-count\s*>\s*3 banned accounts\s*<\/span/,
+    expect(tools(res.text)).toMatch(
+      /<\/label\s*>\s*<span class="banref-count" role="status" data-banref-count\s*>\s*3 banned accounts\s*<\/span/,
     );
   });
 
@@ -440,93 +529,54 @@ describe('Reference view: filter by name', () => {
     expect(words((await get(REF)).text)).toContain('1 banned account ');
   });
 
-  it('?q= shows only the matching cards and counts "1 of 3"', async () => {
+  it('the server never filters: ?q= is ignored like any unknown parameter and is not echoed', async () => {
+    const { get } = await setup();
+    const plain = await get(REF);
+    const noNonce = (t: string) => t.replace(/nonce="[^"]+"/g, '');
+    for (const q of ['birch', 'zzzQ9', 'q=a&q=b']) {
+      const query = q.includes('=') ? q : `q=${q}`;
+      // eslint-disable-next-line no-await-in-loop -- one request at a time
+      const res = await get(`${REF}&${query}`);
+      expect(res.status).toBe(200);
+      expect(cards(res.text)).toHaveLength(3);
+      expect(shown(res.text)).toHaveLength(3);
+      expect(res.text).not.toContain('zzzQ9');
+      expect(noNonce(res.text)).toBe(noNonce(plain.text));
+    }
+  });
+
+  it('no page link carries a q parameter', async () => {
     const { get } = await setup();
     const res = await get(`${REF}&q=birch`);
-    expect(shown(res.text).map((c) => c.text)).toEqual([
-      `${BIRCH} #29 Banned 2026-09-18`,
-    ]);
-    expect(words(res.text)).toContain('1 of 3 banned accounts');
-    expect(res.text).toMatch(/name="q"[^>]*value="birch"/);
+    expect(res.text).not.toMatch(/[?&]q=/);
+    expect(res.text).not.toMatch(/&amp;q=/);
   });
 
-  it('matches without regard to case or accents, either way round', async () => {
-    const { get } = await setup({
-      rows: {
-        active: [
-          banRow({ memberName: 'Sample Élan Đào' }),
-          banRow({ memberName: 'Sample Plain Dao' }),
-          banRow({ memberName: 'Sample Other' }),
-        ],
-      },
-    });
-    const names = async (q: string) =>
-      shown((await get(`${REF}&q=${encodeURIComponent(q)}`)).text).map((c) =>
-        c.text.replace(/^.*No photo /, '').replace(/ #.*$/, ''),
-      );
-    expect(await names('ELAN')).toEqual(['Sample Élan Đào']);
-    expect(await names('dao')).toEqual(['Sample Élan Đào', 'Sample Plain Dao']);
-    expect(await names('ĐÀO')).toEqual(['Sample Élan Đào', 'Sample Plain Dao']);
-    expect(await names('  plain   dao ')).toEqual(['Sample Plain Dao']);
-  });
-
-  it('no match: a plain line and "0 of 3"', async () => {
-    const { get } = await setup();
-    const res = await get(`${REF}&q=zzz`);
-    expect(shown(res.text)).toEqual([]);
-    expect(res.text).toMatch(
-      /<p class="banref-none" data-banref-none\s*>\s*No banned account matches that name\./,
-    );
-    expect(words(res.text)).toContain('0 of 3 banned accounts');
-  });
-
-  it('with a match, the no-match line is there but hidden', async () => {
+  it('the no-match line is in the page, hidden, for the script', async () => {
     const { get } = await setup();
     expect((await get(REF)).text).toMatch(
-      /<p class="banref-none" data-banref-none hidden\s*>/,
+      /<p class="banref-none" data-banref-none hidden\s*>\s*No banned account matches that name\./,
     );
   });
 
-  it('the typed value is escaped wherever it appears', async () => {
-    const { get } = await setup();
-    const q = '"><script>alert(1)</script>';
-    const res = await get(`${REF}&q=${encodeURIComponent(q)}`);
-    expect(res.status).toBe(200);
-    expect(res.text).not.toContain('<script>alert(1)');
-    expect(res.text).toContain(
-      'value="&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;"',
-    );
-  });
-
-  it('a long value is cut to the cap; a repeated one is ignored', async () => {
-    const { get } = await setup();
-    const long = await get(`${REF}&q=${'a'.repeat(500)}`);
-    expect(long.status).toBe(200);
-    expect(long.text).toContain(
-      `value="${'a'.repeat(BAN_REFERENCE_QUERY_MAX)}"`,
-    );
-    expect(long.text).not.toContain('a'.repeat(BAN_REFERENCE_QUERY_MAX + 1));
-
-    const twice = await get(`${REF}&q=birch&q=cedar`);
-    expect(twice.status).toBe(200);
-    expect(shown(twice.text)).toHaveLength(3);
-  });
-
-  it('parseReferenceQuery: strings only, trimmed, spaces collapsed, capped', () => {
-    expect(parseReferenceQuery(undefined)).toBe('');
-    expect(parseReferenceQuery(['a', 'b'])).toBe('');
-    expect(parseReferenceQuery({ a: 'b' })).toBe('');
-    expect(parseReferenceQuery('  Sample\t  Alder ')).toBe('Sample Alder');
-    expect(parseReferenceQuery('x'.repeat(200))).toHaveLength(
-      BAN_REFERENCE_QUERY_MAX,
-    );
-    // Never half of a surrogate pair.
-    const cut = parseReferenceQuery('😀'.repeat(BAN_REFERENCE_QUERY_MAX));
-    expect(cut).toBe('😀'.repeat(BAN_REFERENCE_QUERY_MAX));
+  it('every card is rendered shown, with its folded name as the filter key', async () => {
+    const { get } = await setup({
+      rows: { active: [banRow({ memberName: 'Sample Élan Đào' })] },
+    });
+    const [only] = cards((await get(REF)).text);
+    expect(only.hidden).toBe(false);
+    expect(only.attrs).toContain('data-banref-key="sample elan dao"');
   });
 
   it('foldName: lower case, no accents, đ as d, single spaces', () => {
     expect(foldName('  Sample  ÉLAN Đào\u0301 ')).toBe('sample elan dao');
+  });
+
+  it('foldName: every Unicode space is a space, and NUL is dropped', () => {
+    expect(foldName('a\u00a0b\u3000c\ufeffd\u2003e\u2028f\tg')).toBe(
+      'a b c d e f g',
+    );
+    expect(foldName('sam\u0000ple')).toBe('sample');
   });
 
   it('logs nothing: no name and no filter text reaches the console', async () => {

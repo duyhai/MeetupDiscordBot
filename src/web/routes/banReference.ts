@@ -1,8 +1,4 @@
 import type { BanRow, BanState } from '../../lib/bans/types.js';
-import {
-  DASHBOARD_PATHS,
-  dashboardPath,
-} from '../../lib/reports/dashboardPaths.js';
 import { SafeHtml, html, localUrl, memberText } from '../html.js';
 import { banPhotoPath, showChoices } from './bannedTab.js';
 
@@ -22,32 +18,26 @@ export const BAN_REFERENCE_SHOW = 'reference';
  */
 export const BAN_REFERENCE_MAX = 200;
 
-/** `?q=` is cut to this many characters. */
+/** The filter box takes at most this many characters. */
 export const BAN_REFERENCE_QUERY_MAX = 80;
-
-/** `?q=` as typed: one plain string, spaces collapsed, cut to the cap. */
-export function parseReferenceQuery(value: unknown): string {
-  if (typeof value !== 'string') {
-    return '';
-  }
-  // By code point, so the cut never leaves half a surrogate pair.
-  return [...value.replace(/\s+/g, ' ').trim()]
-    .slice(0, BAN_REFERENCE_QUERY_MAX)
-    .join('');
-}
 
 /**
  * A name as the filter and the sort compare it: no accents, đ as d, lower
- * case, single spaces. BAN_REFERENCE_SCRIPT folds what is typed the same way.
+ * case, NUL dropped, every Unicode space a single space.
+ * BAN_REFERENCE_SCRIPT folds what is typed the same way (its space list is
+ * the one `\s` matches).
  */
 export function foldName(name: string): string {
-  return name
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[đĐ]/g, 'd')
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim();
+  return (
+    name
+      .normalize('NFD')
+      // NUL is dropped with the combining marks.
+      .replace(/[\u0000\u0300-\u036f]/g, '')
+      .replace(/[đĐ]/g, 'd')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim()
+  );
 }
 
 /** What one card shows. */
@@ -59,7 +49,7 @@ export interface BanReferenceCard {
   bannedOn: string | null;
   hasPhoto: boolean;
   /**
-   * Everything the filter matches, folded. Today the name alone.
+   * Everything the filter box matches, folded (the card's data-banref-key). Today the name alone.
    *
    * SEAM (safety/ban-watch): when a ban carries other names and extra
    * Meetup accounts, add `otherNames: string[]` and `accountCount: number`
@@ -89,14 +79,6 @@ export function banReferenceCards(rows: BanRow[]): BanReferenceCard[] {
         a.name.localeCompare(b.name, 'en') ||
         a.id - b.id,
     );
-}
-
-/** True when the card matches the typed text (an empty filter matches all). */
-export function referenceCardMatches(
-  card: BanReferenceCard,
-  query: string,
-): boolean {
-  return card.filterKey.includes(foldName(query));
 }
 
 /** First letters of the first and last words, for the no-photo tile. */
@@ -133,8 +115,9 @@ function referenceCardExtras(_card: BanReferenceCard): SafeHtml | '' {
   return '';
 }
 
-function cardHtml(card: BanReferenceCard, visible: boolean): SafeHtml {
-  const body = html`${face(card)}
+function cardHtml(card: BanReferenceCard): SafeHtml {
+  return html`<li data-banref-key="${card.filterKey}">
+    ${face(card)}
     <div class="banref-body">
       <span class="banref-name">${memberText(card.name)}</span>
       ${referenceCardExtras(card)}
@@ -144,27 +127,28 @@ function cardHtml(card: BanReferenceCard, visible: boolean): SafeHtml {
           >${card.bannedOn ? `Banned ${card.bannedOn}` : 'Ban date unknown'}</span
         ></span
       >
-    </div>`;
-  return visible
-    ? html`<li data-banref-key="${card.filterKey}">${body}</li>`
-    : html`<li data-banref-key="${card.filterKey}" hidden>${body}</li>`;
+    </div>
+  </li>`;
 }
 
-/** "12 banned accounts", or "1 of 12 banned accounts" while a filter hides some. */
-export function referenceCountText(shown: number, total: number): string {
-  const noun = total === 1 ? 'banned account' : 'banned accounts';
-  return shown === total ? `${total} ${noun}` : `${shown} of ${total} ${noun}`;
+/** "12 banned accounts"; BAN_REFERENCE_SCRIPT rewrites it while a filter hides some. */
+export function referenceCountText(total: number): string {
+  return `${total} ${total === 1 ? 'banned account' : 'banned accounts'}`;
 }
 
 export interface BanReferenceView {
   /** The active bans read (at most BAN_REFERENCE_MAX). */
   rows: BanRow[];
   counts: Record<BanState, number>;
-  /** The filter text (parseReferenceQuery). */
-  query: string;
 }
 
-/** The Reference view's content, under the page's h1. */
+/**
+ * The Reference view's content, under the page's h1. The page is the whole
+ * A to Z list; the server never filters it. The filter box is rendered
+ * hidden and only BAN_REFERENCE_SCRIPT shows it: it is not in a form and
+ * has no name, so what is typed is never sent and never reaches an address
+ * (browser history, router logs).
+ */
 export function banReferenceBody(view: BanReferenceView): SafeHtml {
   const cards = banReferenceCards(view.rows);
   const active = Number(view.counts.active) || 0;
@@ -187,49 +171,35 @@ export function banReferenceBody(view: BanReferenceView): SafeHtml {
         No active bans, so there is nobody to compare against.
       </p>`;
   }
-  const visible = cards.map((card) => referenceCardMatches(card, view.query));
-  const shown = visible.filter(Boolean).length;
+  // Only past the cap, and worded from the cards on the page: a ban lifted
+  // between the count and the reads must not read as "119 of 120".
+  const overCap = active > BAN_REFERENCE_MAX && cards.length < active;
   return html`${head}
     ${
-      active > cards.length
+      overCap
         ? html`<p class="note attn">
             Showing the ${cards.length} most recently recorded of ${active}
             active bans.
           </p>`
         : ''
     }
-    <form
-      class="banref-tools"
-      method="get"
-      action="${localUrl(dashboardPath(DASHBOARD_PATHS.bans))}"
-      data-banref-filter
-    >
-      <input type="hidden" name="show" value="reference" />
-      <label
+    <div class="banref-tools">
+      <label data-banref-filter hidden
         >Filter by name
         <input
           type="search"
-          name="q"
-          value="${view.query}"
           maxlength="${BAN_REFERENCE_QUERY_MAX}"
           placeholder="Part of a name"
           autocomplete="off"
       /></label>
-      <button type="submit" class="secondary">Filter</button>
       <span class="banref-count" role="status" data-banref-count
-        >${referenceCountText(shown, cards.length)}</span
+        >${referenceCountText(cards.length)}</span
       >
-    </form>
-    ${
-      shown === 0
-        ? html`<p class="banref-none" data-banref-none>
-            No banned account matches that name.
-          </p>`
-        : html`<p class="banref-none" data-banref-none hidden>
-            No banned account matches that name.
-          </p>`
-    }
+    </div>
+    <p class="banref-none" data-banref-none hidden>
+      No banned account matches that name.
+    </p>
     <ul class="banref-grid" data-banref-list>
-      ${cards.map((card, i) => cardHtml(card, visible[i]))}
+      ${cards.map(cardHtml)}
     </ul>`;
 }

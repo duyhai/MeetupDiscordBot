@@ -16,7 +16,6 @@ function harness(names: string[], typed = '', missing: string[] = []) {
       listeners[name] = fn;
     },
   };
-  const button = { hidden: false };
   const count = { textContent: 'server text' };
   const none = { hidden: true };
   const cards = names.map((name) => ({
@@ -25,13 +24,16 @@ function harness(names: string[], typed = '', missing: string[] = []) {
       return attr === 'data-banref-key' ? foldName(name) : null;
     },
   }));
-  const form = {
-    querySelector: (sel: string) =>
-      ({ 'input[name=q]': input, 'button[type=submit]': button })[sel] ?? null,
+  // Rendered hidden: with scripts off there is no filter box at all.
+  const box = {
+    hidden: true,
+    querySelector: (sel: string) => {
+      return sel === 'input' ? input : null;
+    },
   };
   const list = { querySelectorAll: () => cards };
   const parts: Record<string, unknown> = {
-    'form[data-banref-filter]': form,
+    'label[data-banref-filter]': box,
     '[data-banref-list]': list,
     '[data-banref-count]': count,
     '[data-banref-none]': none,
@@ -51,15 +53,15 @@ function harness(names: string[], typed = '', missing: string[] = []) {
     listeners.input?.();
   };
   const shown = () => names.filter((_, i) => !cards[i].hidden);
-  return { button, count, none, type, shown, listeners };
+  return { box, count, none, type, shown, listeners };
 }
 
 const NAMES = ['Sample Alder Nguyen', 'Sample Élan Đào', 'Sample Plain Dao'];
 
 describe('BAN_REFERENCE_SCRIPT', () => {
-  it('hides the Filter button and keeps what the server rendered', () => {
+  it('reveals the filter box and keeps what the server rendered', () => {
     const page = harness(NAMES);
-    expect(page.button.hidden).toBe(true);
+    expect(page.box.hidden).toBe(false);
     expect(page.shown()).toEqual(NAMES);
     expect(page.count.textContent).toBe('3 banned accounts');
     expect(page.none.hidden).toBe(true);
@@ -103,24 +105,51 @@ describe('BAN_REFERENCE_SCRIPT', () => {
 
   it('agrees with the server about every folded query', () => {
     const page = harness(NAMES);
-    for (const q of ['É', 'Đ', 'NGUYỄN', 'ple  al', '\tdao']) {
+    for (const q of [
+      'É',
+      'Đ',
+      'NGUYỄN',
+      'ple  al',
+      '\tdao',
+      'ple\u00a0al',
+      'ple\u3000al',
+      'ple\u2003\u2028al',
+      '\ufeffdao\ufeff',
+      'ple\u1680al',
+      'sam\u0000ple',
+      '\u0000',
+    ]) {
       page.type(q);
-      expect(page.shown()).toEqual(
+      expect(page.shown(), JSON.stringify(q)).toEqual(
         NAMES.filter((n) => foldName(n).includes(foldName(q))),
       );
     }
   });
 
   it.each([
-    'form[data-banref-filter]',
+    'label[data-banref-filter]',
     '[data-banref-list]',
     '[data-banref-count]',
     '[data-banref-none]',
   ])('does nothing when %s is not on the page (0 bans)', (sel) => {
     const page = harness(NAMES, '', [sel]);
-    expect(page.button.hidden).toBe(false);
+    expect(page.box.hidden).toBe(true);
     expect(page.count.textContent).toBe('server text');
     expect(page.listeners.input).toBeUndefined();
+  });
+
+  it('a space typed as NBSP or an ideographic space still matches', () => {
+    const page = harness(NAMES);
+    page.type('sample\u00a0alder');
+    expect(page.shown()).toEqual(['Sample Alder Nguyen']);
+    page.type('plain\u3000dao');
+    expect(page.shown()).toEqual(['Sample Plain Dao']);
+  });
+
+  it('has no form, no submit and no address: what is typed stays in the box', () => {
+    expect(BAN_REFERENCE_SCRIPT.value).not.toMatch(
+      /form|submit|history|pushState|replaceState|href|URL/,
+    );
   });
 
   it('uses no network, storage, markup writes or timers', () => {

@@ -22,7 +22,6 @@ import {
   BAN_REFERENCE_MAX,
   BAN_REFERENCE_SHOW,
   banReferenceBody,
-  parseReferenceQuery,
 } from './banReference.js';
 import {
   banResultNotice,
@@ -154,14 +153,15 @@ export async function renderBannedPage(
 
 /**
  * The Banned page's Reference view (1.5 Leadership Team; the caller has
- * checked): every active ban, read 50 at a time up to BAN_REFERENCE_MAX,
- * under the page deadline (a failure is the 503 page). Reads only what the
- * Active list reads; logs nothing.
+ * checked): every active ban, read 50 at a time, one read after another
+ * (the dashboard pool is small), up to BAN_REFERENCE_MAX and stopping at
+ * the first short page; under the page deadline (a failure is the 503
+ * page). Reads only what the Active list reads, takes nothing from the
+ * query string, and logs nothing.
  */
 export async function renderBanReferencePage(
   res: Response,
   deps: Pick<DashboardPageDeps, 'bans'>,
-  view: { query: string },
 ): Promise<void> {
   const loaded = await load(res, 'Bans', async () => {
     const bans = await deps.bans();
@@ -172,12 +172,18 @@ export async function renderBanReferencePage(
       page(0),
     ]);
     const want = Math.min(Number(banCounts.active) || 0, BAN_REFERENCE_MAX);
-    const offsets: number[] = [];
-    for (let offset = PAGE_SIZE; offset < want; offset += PAGE_SIZE) {
-      offsets.push(offset);
+    const pages = [first];
+    for (
+      let offset = PAGE_SIZE;
+      offset < want &&
+      Array.isArray(pages[pages.length - 1]) &&
+      pages[pages.length - 1].length === PAGE_SIZE;
+      offset += PAGE_SIZE
+    ) {
+      // eslint-disable-next-line no-await-in-loop -- one read at a time, on purpose
+      pages.push(await page(offset));
     }
-    const rest = await Promise.all(offsets.map(page));
-    return { banCounts, pages: [first, ...rest] };
+    return { banCounts, pages };
   });
   if (!loaded.ok) {
     return;
@@ -202,7 +208,6 @@ export async function renderBanReferencePage(
       ${banReferenceBody({
         rows: [...byId.values()].slice(0, BAN_REFERENCE_MAX),
         counts: banCounts,
-        query: view.query,
       })}
     </div>`,
   });
@@ -239,11 +244,11 @@ export function registerBanRoutes(
       .then((answer) => answer === 'leader');
     // The Reference view is the 1.5 Leadership Team's, by the same display
     // check that shows the forms. For anyone else `reference` is one more
-    // unknown show value: the Active list below.
+    // unknown show value: the Active list below. Nothing else in the query
+    // is read: the filter is the page's script only, so a typed name is
+    // never in an address.
     if (req.query.show === BAN_REFERENCE_SHOW && (await leader)) {
-      await renderBanReferencePage(res, deps, {
-        query: parseReferenceQuery(req.query.q),
-      });
+      await renderBanReferencePage(res, deps);
       return;
     }
     await renderBannedPage(res, deps, {

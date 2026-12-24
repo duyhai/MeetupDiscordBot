@@ -332,8 +332,7 @@ export function showChoices(
       return show === current
         ? html`<strong>${label}</strong>`
         : html`<a href="${localUrl(bannedTabPath({ show }))}">${label}</a>`;
-    })}
-    ${reference ? referenceChoice : ''}
+    })}${reference ? referenceChoice : ''}
   </nav>`;
 }
 
