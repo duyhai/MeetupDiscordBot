@@ -259,7 +259,10 @@ async function lockOutOthers(client: pg.PoolClient): Promise<void> {
   await client.query('LOCK TABLE event_checkin_marks IN SHARE MODE');
 }
 
-/** How long a save waits for a ban being written, and may hold up the next. */
+/**
+ * How long a save waits for a ban being written, and may hold up the next,
+ * all its statements together.
+ */
 const BAN_WAIT_MS = 2_000;
 const BAN_HOLD_MS = 5_000;
 
@@ -270,16 +273,34 @@ const BAN_HOLD_MS = 5_000;
  * save, which fails instead (nothing is saved, and it can be sent again).
  * No ban write touches anything lockOutOthers holds, so the two cannot
  * block each other for good.
+ *
+ * Postgres limits one statement at a time, so the answer is a function to
+ * call before each statement that follows: it gives that statement only
+ * what is left of BAN_HOLD_MS. Postgres does not limit the commit itself,
+ * where nothing is left to do (no deferred constraint on these tables).
  */
-async function holdBans(client: pg.PoolClient): Promise<void> {
-  await client.query(
-    `SELECT set_config('lock_timeout', $1, true),
-            set_config('statement_timeout', $2, true),
-            set_config('idle_in_transaction_session_timeout', $2, true)`,
-    [`${BAN_WAIT_MS}ms`, `${BAN_HOLD_MS}ms`],
-  );
+async function holdBans(client: pg.PoolClient): Promise<() => Promise<void>> {
+  const limit = async (ms: number): Promise<void> => {
+    await client.query(
+      `SELECT set_config('lock_timeout', $1, true),
+              set_config('statement_timeout', $2, true),
+              set_config('idle_in_transaction_session_timeout', $2, true)`,
+      [`${BAN_WAIT_MS}ms`, `${ms}ms`],
+    );
+  };
+  await limit(BAN_HOLD_MS);
   await client.query('LOCK TABLE member_bans IN SHARE MODE');
+  const until = performance.now() + BAN_HOLD_MS;
+  const withinLimit = async (): Promise<void> => {
+    const left = Math.floor(until - performance.now());
+    if (left < 1) {
+      // As Postgres says it: query_canceled.
+      throw new PhotoBackfillStorageError('57014');
+    }
+    await limit(left);
+  };
   await client.query('LOCK TABLE member_ban_identities IN SHARE MODE');
+  return withinLimit;
 }
 
 /** The Meetup id linked to this leader's Discord account, if any. */
@@ -585,7 +606,8 @@ export class PostgresPhotoBackfillRepository {
           memberIds.filter((id) => CHECKIN_ID.test(id)),
         );
         const prints = await this.prints(client, memberIds);
-        await holdBans(client);
+        const withinLimit = await holdBans(client);
+        await withinLimit();
         const facts = new Map(
           (await withBans(client, rows)).map((p) => [p.memberId, p]),
         );
@@ -626,12 +648,14 @@ export class PostgresPhotoBackfillRepository {
         if (marked.length === 0) {
           return { kind: 'nothing-new', alreadyChecked };
         }
+        await withinLimit();
         const batch = await client.query<{ id: number }>(
           `INSERT INTO photo_check_batches (saved_by_discord, saved_by_meetup, saved_at, people)
            VALUES ($1, $2, $3, $4) RETURNING id`,
           [leaderDiscordId, leader, now, marked.length],
         );
         const batchId = batch.rows[0].id;
+        await withinLimit();
         // No ON CONFLICT: with the locks held nobody else can have added
         // one, and if somebody did, the whole save must fail.
         await client.query(
@@ -640,6 +664,7 @@ export class PostgresPhotoBackfillRepository {
            SELECT unnest($1::text[]), $2, 'backfill', $3, $4`,
           [marked, now, leader, batchId],
         );
+        await withinLimit();
         await this.log(client, {
           batchId,
           memberIds: marked,

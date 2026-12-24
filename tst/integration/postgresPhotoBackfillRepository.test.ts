@@ -1045,6 +1045,36 @@ const daysAgo = (days: number) =>
       }
     });
 
+    it.each([
+      ['activePeople', 'meetup_events', () => repo.activePeople(NOW)],
+      ['peopleById', 'meetup_events', () => repo.peopleById([ANA], NOW)],
+      ['photoPrints', 'meetup_identity', () => repo.photoPrints([ANA])],
+      [
+        'savedBatches',
+        'photo_check_batches',
+        () => repo.savedBatches({ offset: 0, limit: 1 }),
+      ],
+      ['savedBatch', 'photo_check_batches', () => repo.savedBatch(1)],
+    ] as [string, string, () => Promise<unknown>][])(
+      'when %s cannot read, the error is its code and nothing else',
+      async (_what, table, read) => {
+        await pool.query(`ALTER TABLE ${table} RENAME TO moved_away`);
+        try {
+          const error: unknown = await read().catch((e: unknown) => e);
+          expect(error).toBeInstanceOf(PhotoBackfillStorageError);
+          expect(error).toMatchObject({
+            code: '42P01',
+            message: 'photo check storage failed (42P01)',
+          });
+          expect(inspect(error, { depth: 9, showHidden: true })).not.toContain(
+            table,
+          );
+        } finally {
+          await pool.query(`ALTER TABLE moved_away RENAME TO ${table}`);
+        }
+      },
+    );
+
     describe('at the same moment', () => {
       /** Runs `during` while every write to `table` waits at its commit. */
       const heldAtCommit = async <T>(
@@ -1218,6 +1248,49 @@ const daysAgo = (days: number) =>
           stuck.release();
         }
       });
+
+      it('a slow save gives up after 5 seconds in all, so a ban is not held up longer', async () => {
+        await regular(ANA);
+        await pool.query(
+          `CREATE OR REPLACE FUNCTION wait_a_while() RETURNS trigger LANGUAGE plpgsql AS
+           $$ BEGIN PERFORM pg_sleep(4); RETURN NULL; END $$`,
+        );
+        // Each step alone is under the limit.
+        await pool.query(
+          `CREATE TRIGGER slow AFTER INSERT ON photo_check_batches
+             FOR EACH ROW EXECUTE FUNCTION wait_a_while();
+           CREATE TRIGGER slow AFTER INSERT ON photo_check_log
+             FOR EACH ROW EXECUTE FUNCTION wait_a_while()`,
+        );
+        try {
+          const outcome = save([ANA]);
+          outcome.catch(() => undefined);
+          await expect
+            .poll(
+              async () =>
+                (
+                  await pool.query(
+                    `SELECT 1 FROM pg_stat_activity
+                      WHERE application_name = $1 AND wait_event = 'PgSleep'`,
+                    [APP],
+                  )
+                ).rowCount,
+              { timeout: 4000, interval: 25 },
+            )
+            .toBe(1);
+          const started = Date.now();
+          expect(await recordBan(ANA)).toMatchObject({ ok: true });
+          expect(Date.now() - started).toBeLessThan(6000);
+          await expect(outcome).rejects.toMatchObject({ code: '57014' });
+          expect(await checks()).toEqual([]);
+          expect(await log()).toEqual([]);
+        } finally {
+          await pool.query(
+            `DROP TRIGGER IF EXISTS slow ON photo_check_batches;
+             DROP TRIGGER IF EXISTS slow ON photo_check_log`,
+          );
+        }
+      }, 20_000);
 
       it("a host's match sent during a save or an undo is kept", async () => {
         await regular(ANA);
