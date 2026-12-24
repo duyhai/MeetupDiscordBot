@@ -416,6 +416,39 @@ const SAVED = { ...BASELINE, lastChange: '0' };
         expect((await repo.lastPost())?.day).toBe('2026-12-24');
       });
 
+      it('one day is one post, also for two processes with different events', async () => {
+        const claims = await Promise.all([
+          repo.claimPost('2026-12-23', ago(0), ['1']),
+          repo.claimPost('2026-12-23', ago(0), ['2']),
+        ]);
+        expect(claims.map((c) => c.length).sort()).toEqual([0, 1]);
+        const { rows } = await pool.query(
+          'SELECT meetup_event_id FROM cohost_posted_events',
+        );
+        // The one that lost is still free for the next day.
+        expect(rows).toHaveLength(1);
+      });
+
+      it('looks no later than it is told: what opened after waits', async () => {
+        await repo.setOpening(EVENT, 1, 0, HOST);
+        await age(EVENT, 2);
+        expect(await repo.openedBetween(ago(5), ago(3))).toEqual([]);
+        expect(await repo.openedBetween(ago(5), ago(1))).toEqual([EVENT]);
+      });
+
+      it('knows one that leadership marked resolved after publishing failed', async () => {
+        await publishedWith(1);
+        const requests = new PostgresEventRequestRepository(pool);
+        const [made] = await requests.listByStatus(['publishing']);
+        const failed = await requests.finish(made.id, made.version, {
+          status: 'failed',
+          failure: 'sample',
+        });
+        expect(await fresh()).toEqual([]);
+        await requests.resolve(made.id, failed?.version ?? 0, '1');
+        expect(await fresh()).toEqual([EVENT]);
+      });
+
       it('keeps a day with nothing to post', async () => {
         expect(await repo.claimPost('2026-12-23', ago(0), [])).toEqual([]);
         expect((await repo.lastPost())?.day).toBe('2026-12-23');

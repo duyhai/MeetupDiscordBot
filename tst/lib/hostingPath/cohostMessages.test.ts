@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   CohostMessageDeps,
   CohostNews,
+  safeTitle,
+  shownTitle,
   tellAboutFeedback,
   tellCohosts,
 } from '../../../src/lib/hostingPath/cohostMessages.js';
@@ -151,6 +153,14 @@ describe('tellCohosts', () => {
     await tellCohosts(deps, 'commented', EVENT, LINK, ['1'], ACTOR);
     await tellCohosts(deps, 'volunteered', EVENT, LINK, ['1'], ACTOR);
     expect(sent).toEqual([]);
+  });
+});
+
+describe('titles', () => {
+  it('safeTitle cuts where it is told, and shownTitle at 200', () => {
+    expect(safeTitle('a'.repeat(300), 100)).toBe('a'.repeat(100));
+    expect(shownTitle('a'.repeat(300))).toBe('a'.repeat(200));
+    expect(shownTitle(`${'a'.repeat(199)}🍜`)).toBe('a'.repeat(199));
   });
 });
 

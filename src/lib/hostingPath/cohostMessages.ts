@@ -62,12 +62,29 @@ const TEXTS: Record<CohostNews, (event: string, link: string) => string> = {
     `A host you worked with left you a note about ${event}. Read it here: ${link}`,
 };
 
+const characters = new Intl.Segmenter('en', { granularity: 'grapheme' });
+
+/** At most `max` long, and never cut inside an emoji. */
+function cutAt(text: string, max: number): string {
+  if (text.length <= max) {
+    return text;
+  }
+  let end = 0;
+  for (const { index, segment } of characters.segment(text)) {
+    if (index + segment.length > max) {
+      break;
+    }
+    end = index + segment.length;
+  }
+  return text.slice(0, end);
+}
+
 /** Hosts type the title: one line, cut at `max`, shown as typed, pinging nobody. */
 export const safeTitle = (title: string, max: number) =>
-  neutralizeMentions(
-    alertText(title.replace(/\s+/g, ' ').trim().slice(0, max)),
-  );
-const quoted = (title: string) => `"${safeTitle(title, 200)}"`;
+  neutralizeMentions(alertText(cutAt(title.replace(/\s+/g, ' ').trim(), max)));
+/** As the direct messages show a title. */
+export const shownTitle = (title: string) => safeTitle(title, 200);
+const quoted = (title: string) => `"${shownTitle(title)}"`;
 
 /**
  * A direct message to each of these members. Never throws and never holds

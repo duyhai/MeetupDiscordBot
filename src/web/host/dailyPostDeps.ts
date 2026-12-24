@@ -60,9 +60,11 @@ export function productionDailyPostDeps(
       ) {
         throw new Error('The co-host channel cannot be posted in');
       }
-      return (content) =>
+      return (content, nonce) =>
         channel.send({
           content,
+          nonce,
+          enforceNonce: true,
           allowedMentions: { parse: [] },
           flags: [MessageFlags.SuppressEmbeds],
         });

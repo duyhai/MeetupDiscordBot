@@ -31,6 +31,7 @@ function setup(
   const days: { day: string; seenUntil: Date }[] = [];
   const posted = new Set<string>();
   const sent: string[] = [];
+  const nonces: string[] = [];
   const cache = new FakeCache();
   const store = {
     lastPost: vi.fn(async () => days.at(-1)),
@@ -57,8 +58,9 @@ function setup(
     store: async () => store,
     openAmong: async (ids) =>
       ids.map((id) => sample({ id, title: `Sample ${id}` })),
-    channel: async () => async (content) => {
+    channel: async () => async (content, nonce) => {
       sent.push(content);
+      nonces.push(nonce);
     },
     alert,
     link: LINK,
@@ -69,6 +71,7 @@ function setup(
     days,
     posted,
     sent,
+    nonces,
     cache,
     store,
     alert,
@@ -108,6 +111,39 @@ describe('dailyPostContent', () => {
     expect(text.split('\n')).toHaveLength(3);
   });
 
+  const lineOf = (title: string) =>
+    dailyPostContent([sample({ title })], LINK).split('\n')[1];
+
+  it.each([
+    ['a link', 'Free at https://example.org/x', /:\/\/(?!\u200b)/],
+    ['a masked link', '[Free](http://example.org)', /:\/\/(?!\u200b)/],
+    ['a link in angle brackets', '<https://example.org>', /<(?!\u200b)/],
+    ['a channel', 'In <#123456789012345678>', /<(?!\u200b)/],
+    ['a time', 'At <t:1700000000:R>', /<(?!\u200b)/],
+    ['an emoji code', '<:sample:123456789012345678>', /<(?!\u200b)/],
+    ['an invite', 'Join discord.gg/abc', /\.gg/],
+    ['an invite in capitals', 'Join DISCORD.GG/abc', /\.GG/],
+    ['the long invite', 'discord.com/invite/abc', /\.com/],
+  ])('makes %s in a title plain text', (_, title, live) => {
+    expect(title).toMatch(live);
+    expect(lineOf(title)).not.toMatch(live);
+  });
+
+  it('keeps an ordinary title as it is, and its own link working', () => {
+    const title = 'Sample tea vs. coffee, 6.30 p.m. and/or later: 1.5 hours';
+    expect(lineOf(title)).toBe(`• **${title}**, Sat, Jan 9`);
+    expect(dailyPostContent([sample()], LINK)).toContain(`<${LINK}>`);
+  });
+
+  it('cuts a title at 100 characters, never inside an emoji', () => {
+    const x = (n: number) => 'x'.repeat(n);
+    expect(lineOf(x(101))).toBe(`• **${x(100)}**, Sat, Jan 9`);
+    expect(lineOf(`${x(98)}🍜y`)).toContain(`${x(98)}🍜**`);
+    expect(lineOf(`${x(99)}🍜`)).toContain(`${x(99)}**`);
+    // One family emoji is several joined ones.
+    expect(lineOf(`${x(95)}👨\u200d👩\u200d👧`)).toContain(`${x(95)}**`);
+  });
+
   it('cuts a long list with the number left out', () => {
     const many = (n: number) =>
       Array.from({ length: n }, (_, i) => sample({ id: String(i) }));
@@ -141,6 +177,14 @@ describe('runDailyPost', () => {
     expect(t.sent[1]).toContain('Sample 2');
     expect(t.sent[1]).not.toContain('Sample 1');
     expect(t.cache.values.size).toBe(0);
+  });
+
+  it('names each post for its Pacific day, so Discord drops a repeated send', async () => {
+    const t = setup([{ id: '1', hoursAgo: 3 }]);
+    await t.tick();
+    expect(t.nonces).toEqual(['cohost-2026-12-23']);
+    // Discord's limit.
+    expect(t.nonces[0].length).toBeLessThanOrEqual(25);
   });
 
   it('posts nothing on a day without new events, and looks once', async () => {
@@ -221,6 +265,24 @@ describe('runDailyPost', () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(t.alert).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(t.alert.mock.calls)).not.toContain('secret');
+    // Also true when the message arrived and only Discord's answer was lost.
+    expect(JSON.stringify(t.alert.mock.calls)).toContain(
+      'Discord did not confirm the post in #cohost-finder. Please check the channel',
+    );
+  });
+
+  it('an alert that fails too does not fail the tick', async () => {
+    const alert = vi.fn(async () => {
+      throw new Error('alerts down');
+    });
+    const t = setup([{ id: '1', hoursAgo: 3 }], {
+      channel: async () => async () => {
+        throw new Error('discord down');
+      },
+      alert,
+    });
+    expect(await t.tick()).toBe(1);
+    expect(alert).toHaveBeenCalledTimes(1);
   });
 
   it.each([

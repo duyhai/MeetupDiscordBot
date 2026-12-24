@@ -48,13 +48,25 @@ export const DAILY_POST_SCHEDULE: PathSchedule = {
   },
 };
 
+/**
+ * A title for the public post: also no link, invite or Discord code
+ * (<#...>, <t:...>) in it works. A zero-width space breaks each: after
+ * "://", after "<", and after the dot of a bare address such as
+ * discord.gg/abc.
+ */
+const plainTitle = (title: string) =>
+  safeTitle(title, TITLE_MAX).replace(
+    /:\/\/|<|\.(?=[a-z][a-z0-9-]+[/:])/gi,
+    '$&\u200b',
+  );
+
 /** Titles, dates and one link: never who hosts. Events in the order given. */
 export function dailyPostContent(events: HostEvent[], link: string): string {
   const lines: string[] = [];
   let length = 0;
   for (const event of events.slice(0, POST_MAX_EVENTS)) {
     const day = tz(dayjs(event.dateTime)).format('ddd, MMM D');
-    const line = `• **${safeTitle(event.title, TITLE_MAX)}**, ${day}`;
+    const line = `• **${plainTitle(event.title)}**, ${day}`;
     if (length + line.length > LIST_MAX_CHARS) {
       break;
     }
@@ -78,8 +90,12 @@ export interface DailyPostDeps extends PathTickDeps {
   >;
   /** Of these events, the ones open to co-hosts now, soonest first; rejects when it cannot tell. */
   openAmong: (eventIds: string[]) => Promise<HostEvent[]>;
-  /** How to post in the channel; rejects when the bot cannot. */
-  channel: () => Promise<(content: string) => Promise<unknown>>;
+  /**
+   * How to post in the channel; rejects when the bot cannot. Discord drops a
+   * second message with the same `nonce`: discord.js repeats a send by itself
+   * after a timeout or a server error, when the first may have arrived.
+   */
+  channel: () => Promise<(content: string, nonce: string) => Promise<unknown>>;
   alert: (entry: LogEntry) => Promise<unknown>;
   link: string;
 }
@@ -122,7 +138,7 @@ export async function runDailyPost(deps: DailyPostDeps): Promise<number> {
         return 0;
       }
       try {
-        await send(dailyPostContent(events, deps.link));
+        await send(dailyPostContent(events, deps.link), `cohost-${day}`);
       } catch (error: unknown) {
         // It may have arrived all the same, so it is not sent again.
         logger.warn(
@@ -132,7 +148,8 @@ export async function runDailyPost(deps: DailyPostDeps): Promise<number> {
           .alert({
             title: "Today's co-host post may not have gone out",
             description:
-              'Sending it to #cohost-finder failed. It is not tried again, so nothing is posted twice. ' +
+              'Discord did not confirm the post in #cohost-finder. Please check the channel: ' +
+              'the bot does not post it again, so nothing is posted twice. ' +
               `The events are still listed at ${deps.link}`,
           })
           .catch(() => undefined);

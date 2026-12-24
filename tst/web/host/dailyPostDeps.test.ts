@@ -2,10 +2,14 @@
  * The production wiring of the daily co-host post: only at Everyone, only in
  * a channel the bot can write in, and without pings.
  */
-import { type Client, MessageFlags } from 'discord.js';
+import { type Client, MessageFlags, PermissionFlagsBits } from 'discord.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { FLAG_STAGES, FlagStage } from '../../../src/lib/features/flags.js';
+import {
+  FEATURES,
+  FLAG_STAGES,
+  FlagStage,
+} from '../../../src/lib/features/flags.js';
 import { PostgresCohostRepository } from '../../../src/lib/repositories/postgresCohostRepository.js';
 import { PostgresFeatureFlagRepository } from '../../../src/lib/repositories/postgresFeatureFlagRepository.js';
 import { productionDailyPostDeps } from '../../../src/web/host/dailyPostDeps.js';
@@ -49,6 +53,19 @@ describe('productionDailyPostDeps', () => {
     expect(get).toHaveBeenCalledWith('hosting-path');
   });
 
+  it('never runs for a feature that is not built, also at Everyone', async () => {
+    vi.spyOn(PostgresFeatureFlagRepository, 'instance').mockResolvedValue({
+      get: async () => ({ stage: 'on', percent: 100 }),
+    } as never);
+    const info = FEATURES['hosting-path'] as { built: boolean };
+    info.built = false;
+    try {
+      expect(await production().active()).toBe(false);
+    } finally {
+      info.built = true;
+    }
+  });
+
   it('knows every stage there is', () => {
     expect(FLAG_STAGES).toHaveLength(5);
   });
@@ -60,11 +77,17 @@ describe('productionDailyPostDeps', () => {
     await expect(production().active()).rejects.toThrow('db down');
   });
 
-  function connect(sendable: boolean, allowed: boolean) {
+  const { ViewChannel, SendMessages, ReadMessageHistory } = PermissionFlagsBits;
+  const BOTH = [ViewChannel, SendMessages];
+
+  /** A channel where the bot holds these permissions. */
+  function connect(sendable: boolean, held: bigint[]) {
     const send = vi.fn(async (_message: unknown) => undefined);
     const fetch = vi.fn(async (_id: string) => ({
       isSendable: () => sendable,
-      permissionsFor: () => ({ has: () => allowed }),
+      permissionsFor: () => ({
+        has: (asked: bigint[]) => asked.every((p) => held.includes(p)),
+      }),
       send,
     }));
     client = {
@@ -75,15 +98,17 @@ describe('productionDailyPostDeps', () => {
   }
 
   it('posts in the channel it is given, pinging nobody', async () => {
-    const { send, fetch } = connect(true, true);
+    const { send, fetch } = connect(true, BOTH);
     await (
       await production().channel()
-    )('hello');
+    )('hello', 'cohost-2026-12-23');
     expect(fetch).toHaveBeenCalledWith(CHANNEL);
     expect(send.mock.calls).toEqual([
       [
         {
           content: 'hello',
+          nonce: 'cohost-2026-12-23',
+          enforceNonce: true,
           allowedMentions: { parse: [] },
           flags: [MessageFlags.SuppressEmbeds],
         },
@@ -94,9 +119,11 @@ describe('productionDailyPostDeps', () => {
   it('says no before anything is claimed when the bot is offline or may not write there', async () => {
     const channel = () => production().channel();
     await expect(channel()).rejects.toThrow('not ready');
-    connect(false, true);
+    connect(false, BOTH);
     await expect(channel()).rejects.toThrow('cannot be posted in');
-    connect(true, false);
+    connect(true, [ViewChannel, ReadMessageHistory]);
+    await expect(channel()).rejects.toThrow('cannot be posted in');
+    connect(true, [SendMessages, ReadMessageHistory]);
     await expect(channel()).rejects.toThrow('cannot be posted in');
   });
 
@@ -130,6 +157,10 @@ describe('productionDailyPostDeps', () => {
     // 3 is too soon to volunteer for; 4 was not asked about; 5 is gone.
     const open = await production().openAmong(['1', '2', '3', '5']);
     expect(open.map((e) => e.id)).toEqual(['2', '1']);
+    // Published events only: a draft is never asked for.
+    expect(JSON.stringify(organizer.getGroupEvents.mock.calls)).toMatch(
+      /"status":\["ACTIVE"\]/,
+    );
   });
 
   it('links to the co-host page', () => {
