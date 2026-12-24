@@ -9,6 +9,7 @@ import {
 import { liftBan } from '../../../src/lib/bans/service.js';
 import { baseSecurityHeaders } from '../../../src/web/dashboardRouter.js';
 import { BAN_PHOTO_SCRIPT } from '../../../src/web/pageKit.js';
+import { STYLE } from '../../../src/web/pages.js';
 import {
   BAN_REQUEST_DEADLINE_MS,
   BAN_RESULT_MESSAGES,
@@ -83,8 +84,9 @@ const words = (body: string) =>
     .replace(/\s+/g, ' ')
     .trim();
 
+/** The list of bans, pop-ups included: from the <ul> to the end of the page's content. */
 const tbody = (body: string) =>
-  /<tbody>([\s\S]*?)<\/tbody>/.exec(body)?.[1] ?? '';
+  /<ul class="ban-list[^"]*">([\s\S]*?)<\/main>/.exec(body)?.[1] ?? '';
 
 describe('Banned tab', () => {
   it('is its own page; the old Suspensions ?state=banned link redirects here (Hai, 2026-11-17)', async () => {
@@ -149,9 +151,9 @@ describe('Banned tab', () => {
     )?.[0];
     expect(img).toBeDefined();
     for (const attr of [
-      'class="ban-photo"',
-      'width="96"',
-      'height="96"',
+      'class="ban-face"',
+      'width="44"',
+      'height="44"',
       'alt="Photo of the banned member"',
       'loading="lazy"',
     ]) {
@@ -170,26 +172,21 @@ describe('Banned tab', () => {
     // Hai, 2026-10-22: a stored identity thumbnail says so.
     expect(text).toContain('From a stored profile thumbnail on Oct 4, 2026');
     expect(body).toContain(`href="https://discord.com/users/${UPLOADER}"`);
-    for (const label of [
-      'Photo',
-      'Member',
-      'Banned',
-      'Recorded by',
-      'Notes',
-      'Photo from',
-    ]) {
-      expect(body).toContain(`data-label="${label}"`);
+    // Recorder and photo source are in each ban's pop-up, with the record.
+    for (const label of ['Banned on', 'Recorded by', 'Notes']) {
+      expect(body).toContain(`<dt>${label}</dt>`);
     }
-    expect(body).not.toContain('data-label="Lifted"');
+    expect(body).not.toContain('<dt>Lifted</dt>');
     expect(words(res.text)).toContain('Active (3)');
     expect(words(res.text)).toContain('Lifted (0)');
   });
 
-  it('a ban without a photo says No photo and has no img', async () => {
+  it('a ban without a photo has a drawn tile named "No photo on file" and no img', async () => {
     const { get } = await setup({ active: [banRow({ hasPhoto: false })] });
     const res = await get(TAB);
     const body = tbody(res.text);
-    expect(words(body)).toContain('No photo');
+    expect(body).toContain('role="img" aria-label="No photo on file"');
+    expect(words(body)).toContain('No photo on file.');
     expect(body).not.toContain('<img');
   });
 
@@ -241,9 +238,9 @@ describe('Banned tab', () => {
     });
     const body = tbody(res.text);
     expect(body).toContain('src="/dashboard/bans/21/photo"');
-    expect(body).toContain('data-label="Lifted"');
-    expect(body).toContain('data-label="Lifted by"');
-    expect(body).toContain('data-label="Reason"');
+    for (const label of ['Lifted', 'Lifted by', 'Reason']) {
+      expect(body).toContain(`<dt>${label}</dt>`);
+    }
     expect(body).toContain(`href="https://discord.com/users/${LIFTER}"`);
     expect(words(body)).toContain('Oct 4, 2026');
     expect(body).toContain('<bdi>Appeal granted</bdi>');
@@ -483,18 +480,20 @@ async function postSetup(
 
 const location = (res: { headers: Record<string, unknown> }) =>
   String(res.headers.location);
-const BACK = (code: string) => `/dashboard/bans?result=${code}`;
+/** The redirect: the code, and for a refusal the pop-up it reopens. */
+const BACK = (code: string, open?: string) =>
+  `/dashboard/bans?result=${code}${open ? `&open=${open}` : ''}`;
 const ADD = { memberId: '424242', memberName: 'Ann', bannedOn: '', notes: '' };
 
 describe('ban forms on the Banned tab', () => {
-  it('the Add ban form sits above the list, Name optional, dated today (Hai, 2026-11-17)', async () => {
+  it('the Add ban form sits behind a button above the list, Name optional, dated today (Hai, 2026-11-17)', async () => {
     const { get } = await postSetup({ leader: true });
     const res = await get(TAB);
     const add =
       /<form\s+class="ban-add"[\s\S]*?<\/form>/.exec(res.text)?.[0] ?? '';
-    expect(res.text.indexOf('<h2>Add a ban</h2>')).toBeLessThan(
-      res.text.indexOf('<table'),
-    );
+    const button = res.text.indexOf('Add a ban</summary>');
+    expect(button).toBeGreaterThan(-1);
+    expect(button).toBeLessThan(res.text.indexOf('<ul class="ban-list'));
     expect(words(add)).toContain(
       'Name (optional: left blank, it is taken from Meetup, and stays blank if Meetup no longer lists them)',
     );
@@ -627,14 +626,16 @@ describe('ban forms on the Banned tab', () => {
     await vi.advanceTimersByTimeAsync(BAN_REQUEST_DEADLINE_MS - 1);
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
-    expect(location(await pending)).toBe(BACK('error'));
+    expect(location(await pending)).toBe(BACK('error', 'add'));
   });
 
   it('a service that throws answers error', async () => {
     const { post } = await postSetup({
       actions: { record: vi.fn(() => Promise.reject(new Error('db down'))) },
     });
-    expect(location(await post('/dashboard/bans', ADD))).toBe(BACK('error'));
+    expect(location(await post('/dashboard/bans', ADD))).toBe(
+      BACK('error', 'add'),
+    );
   });
 
   it('Review Focus 2: a spoofed member id reaches the service as typed and the notice is fixed text', async () => {
@@ -647,7 +648,7 @@ describe('ban forms on the Banned tab', () => {
     expect(banActions.record).toHaveBeenCalledWith(
       expect.objectContaining({ memberId: '١٢٣<b>' }),
     );
-    expect(location(res)).toBe(BACK('bad-member-id'));
+    expect(location(res)).toBe(BACK('bad-member-id', 'add'));
     const page = await get(location(res));
     expect(page.text).toContain(BAN_RESULT_MESSAGES['bad-member-id']);
     expect(page.text).not.toContain('١٢٣');
@@ -714,10 +715,10 @@ describe('ban forms on the Banned tab', () => {
       BACK('imported'),
     );
     expect(location(await post('/dashboard/bans/import', { csv: '' }))).toBe(
-      BACK('invalid'),
+      BACK('invalid', 'import'),
     );
     expect(location(await post('/dashboard/bans/import'))).toBe(
-      BACK('invalid'),
+      BACK('invalid', 'import'),
     );
     expect(banActions.import).toHaveBeenCalledTimes(1);
   });
@@ -744,11 +745,11 @@ describe('ban forms on the Banned tab', () => {
       expect(res.status).toBe(404);
     }
     expect(location(await post('/dashboard/bans/3/lift'))).toBe(
-      BACK('reason-required'),
+      BACK('reason-required', 'lift-3'),
     );
     expect(
       location(await post('/dashboard/bans/3/lift', { reason: 'ok' })),
-    ).toBe(BACK('not-active'));
+    ).toBe(BACK('not-active', 'lift-3'));
     expect(repo.lift).toHaveBeenCalledWith(3, USER.id, 'ok');
     expect(serviceDeps.isLeadership).not.toHaveBeenCalled();
   });
@@ -757,13 +758,13 @@ describe('ban forms on the Banned tab', () => {
     const { postRaw, banActions } = await postSetup();
     expect(
       location(await postRaw('/dashboard/bans', 'memberId=1&memberId=2')),
-    ).toBe(BACK('invalid'));
+    ).toBe(BACK('invalid', 'add'));
     expect(
       location(await postRaw('/dashboard/bans/import', 'csv=a&csv=b')),
-    ).toBe(BACK('invalid'));
+    ).toBe(BACK('invalid', 'import'));
     expect(
       location(await postRaw('/dashboard/bans/3/lift', 'reason=a&reason=b')),
-    ).toBe(BACK('invalid'));
+    ).toBe(BACK('invalid', 'lift-3'));
     expect(banActions.record).not.toHaveBeenCalled();
     expect(banActions.import).not.toHaveBeenCalled();
     expect(banActions.lift).not.toHaveBeenCalled();
@@ -804,28 +805,19 @@ describe('ban photo upload', () => {
     expect(plain.text).not.toContain(BAN_PHOTO_SCRIPT.value);
   });
 
-  it('a Leader gets one Actions column: the photo form, then the lift form, in td.ban-actions of a stack bans table', async () => {
+  it('a Leader’s pop-up holds the photo form, then the lift form; a Moderator’s holds neither', async () => {
     const { get } = await postSetup({ leader: true });
     const page = await get(TAB);
-    expect(page.text).toContain('<table class="stack bans">');
-    const head = /<thead>([\s\S]*?)<\/thead>/.exec(page.text)?.[1] ?? '';
-    expect(head).toMatch(/<th>Actions<\/th>/);
-    expect(head).not.toMatch(/<th>(Lift|Upload photo)<\/th>/);
-    const cell =
-      /<td data-label="Actions" class="ban-actions">([\s\S]*?)<\/td>/.exec(
-        tbody(page.text),
-      )?.[1] ?? '';
-    const photo = cell.indexOf('action="/dashboard/bans/3/photo"');
-    const lift = cell.indexOf('action="/dashboard/bans/3/lift"');
+    expect(page.text).not.toContain('<table');
+    const popup = /<dialog[\s\S]*<\/dialog>/.exec(tbody(page.text))?.[0] ?? '';
+    const photo = popup.indexOf('action="/dashboard/bans/3/photo"');
+    const lift = popup.indexOf('action="/dashboard/bans/3/lift"');
     expect(photo).toBeGreaterThan(-1);
     expect(lift).toBeGreaterThan(photo);
-    expect(tbody(page.text)).not.toMatch(/data-label="(Lift|Upload photo)"/);
-    // A Moderator's table has no Actions column.
     const moderator = await postSetup({ leader: false });
     const plain = await moderator.get(TAB);
-    expect(plain.text).toContain('<table class="stack bans">');
-    expect(plain.text).not.toContain('<th>Actions</th>');
-    expect(plain.text).not.toContain('class="ban-actions"');
+    expect(tbody(plain.text)).toContain('<dialog');
+    expect(tbody(plain.text)).not.toContain('<form');
   });
 
   it('the photo status line is a role="status" live region', async () => {
@@ -909,7 +901,7 @@ describe('ban photo upload', () => {
       'latin1',
     ).toString('base64url');
     const res = await post('/dashboard/bans/3/photo', { photo: forged });
-    expect(location(res)).toBe(BACK('photo-not-accepted'));
+    expect(location(res)).toBe(BACK('photo-not-accepted', 'ban-3'));
     expect(location(res)).not.toContain(forged.slice(0, 8));
     const page = await get(location(res));
     expect(page.text).toContain(BAN_RESULT_MESSAGES['photo-not-accepted']);
@@ -921,7 +913,7 @@ describe('ban photo upload', () => {
     const { post, postRaw, banActions } = await postSetup();
     expect(
       location(await postRaw('/dashboard/bans/3/photo', 'photo=a&photo=b')),
-    ).toBe(BACK('invalid'));
+    ).toBe(BACK('invalid', 'ban-3'));
     expect(banActions.uploadPhoto).not.toHaveBeenCalled();
     // Missing: the service decides (photo-not-accepted in production).
     await post('/dashboard/bans/3/photo');
@@ -978,7 +970,7 @@ describe('ban photo upload', () => {
     await vi.advanceTimersByTimeAsync(BAN_REQUEST_DEADLINE_MS - 1);
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
-    expect(location(await pending)).toBe(BACK('error'));
+    expect(location(await pending)).toBe(BACK('error', 'ban-3'));
   });
 
   it('the CSP header is unchanged on the Banned tab', async () => {
@@ -988,5 +980,387 @@ describe('ban photo upload', () => {
     expect(page.headers['content-security-policy']).toBe(
       baseSecurityHeaders(nonce)['Content-Security-Policy'],
     );
+  });
+});
+
+/** One ban's list row, pop-up included: from its <li data-ban> to the next one. */
+function banItem(body: string, id: number): string {
+  const start = body.indexOf(`<li data-ban="${id}"`);
+  if (start < 0) {
+    return '';
+  }
+  const next = body.indexOf('<li data-ban="', start + 1);
+  return body.slice(start, next < 0 ? body.indexOf('</main>', start) : next);
+}
+
+/** The row without its pop-up: what the list itself shows. */
+const rowOnly = (item: string) => item.replace(/<details[\s\S]*$/, '');
+
+/** The Add a ban pop-up: from its trigger to the choices row under it. */
+const addPopupDetails = (body: string) =>
+  /<details class="ui-modal" data-modal(?: open)?>\s*<summary class="button">Add a ban<[\s\S]*?(?=<nav class="pager choices")/.exec(
+    body,
+  )?.[0] ?? '';
+
+/** The Add a ban pop-up's dialog alone (a notice above the list is not in it). */
+const addPopup = (body: string) =>
+  /<dialog[\s\S]*<\/dialog>/.exec(addPopupDetails(body))?.[0] ?? '';
+
+const LONG_NOTE = `Made-up note. ${'A long made-up sentence about nothing. '.repeat(12)}`;
+
+const SAMPLE_ROWS = () => ({
+  active: [
+    banRow({
+      id: 3,
+      memberId: '100000031',
+      memberName: 'Sample Alder Nguyen',
+      notes: LONG_NOTE,
+    }),
+    banRow({
+      id: 4,
+      memberId: '100000029',
+      memberName: 'Sample Birch Tran',
+      bannedOn: null,
+      hasPhoto: true,
+      photoSource: 'upload',
+      photoUpdatedAt: new Date('2026-10-02T17:00:00Z'),
+      photoUpdatedBy: UPLOADER,
+    }),
+  ],
+  lifted: [
+    banRow({
+      id: 5,
+      memberId: '100000021',
+      memberName: 'Sample Maple Ho',
+      notes: 'Made-up original note.',
+      liftedAt: new Date('2026-10-04T17:00:00Z'),
+      liftedBy: LIFTER,
+      liftReason: 'Made-up reason: appeal accepted.',
+    }),
+  ],
+});
+
+describe('Banned page: slim rows, forms in pop-ups (D-card option A)', () => {
+  it('lists one slim row per ban: photo or initials, linked name, id, date, notes clamped, no table', async () => {
+    const { get } = await postSetup({ leader: true, rows: SAMPLE_ROWS() });
+    const page = await get(TAB);
+    expect(page.text).not.toContain('<table');
+    expect(page.text).toContain('<ul class="ban-list">');
+    expect(page.text.match(/<li data-ban="/g)).toHaveLength(2);
+    const alder = rowOnly(banItem(page.text, 3));
+    expect(alder).toContain('href="https://www.meetup.com/members/100000031/"');
+    expect(alder).toContain('<bdi>Sample Alder Nguyen</bdi>');
+    expect(words(alder)).toContain('(100000031)');
+    expect(words(alder)).toContain('Banned 2026-09-15');
+    // No photo: a drawn tile with the initials, named for screen readers.
+    expect(alder).not.toContain('<img');
+    expect(alder).toMatch(
+      /<span class="ban-face none" role="img" aria-label="No photo on file"\s*>SN<\/span\s*>/,
+    );
+    // The whole note is in the row; the stylesheet shows two lines of it.
+    expect(alder).toMatch(/<span class="ban-notes"><bdi>Made-up note\./);
+    const birch = rowOnly(banItem(page.text, 4));
+    const img = /<img[^>]*>/.exec(birch)?.[0] ?? '';
+    for (const attr of [
+      'class="ban-face"',
+      'src="/dashboard/bans/4/photo"',
+      'width="44"',
+      'height="44"',
+      'alt="Photo of the banned member"',
+      'loading="lazy"',
+    ]) {
+      expect(img).toContain(attr);
+    }
+    expect(words(birch)).toContain('Banned Date unknown');
+    expect(birch).not.toContain('class="ban-notes"');
+  });
+
+  it('the stylesheet clamps a row note to two lines and never lets a long name push the page sideways', () => {
+    const css = STYLE.value;
+    expect(css).toMatch(
+      /\.ban-notes\{[^}]*-webkit-line-clamp:2[^}]*overflow:hidden[^}]*overflow-wrap:anywhere/,
+    );
+    expect(css).toMatch(/\.ban-who \.nm\{[^}]*overflow-wrap:anywhere/);
+    expect(css).toMatch(/\.ban-list>li\{[^}]*grid-template-columns:minmax\(0,/);
+    // On a phone the row is a compact list: no column heads, no labelled cells.
+    const phone =
+      /@media \(max-width:719\.98px\)\{\.ban-list[\s\S]*?\}\}/.exec(css)?.[0] ??
+      '';
+    expect(phone).toMatch(/\.ban-list>li\.hd\{display:none\}/);
+    expect(phone).toMatch(
+      /\.ban-list>li\{[^}]*grid-template-columns:minmax\(0,1fr\) auto/,
+    );
+    expect(css).not.toContain('table.stack.bans');
+    expect(css).not.toContain('td.ban-actions');
+  });
+
+  it('a Leader gets a Manage button per row, named with the person, opening that person’s pop-up', async () => {
+    const { get } = await postSetup({ leader: true, rows: SAMPLE_ROWS() });
+    const page = await get(TAB);
+    const alder = banItem(page.text, 3);
+    expect(alder).toContain(
+      '<summary class="button ghost" aria-label="Manage Sample Alder Nguyen">Manage</summary>',
+    );
+    expect(alder).toMatch(/<dialog class="ui-dialog wide">/);
+    expect(alder).toMatch(
+      /<h2 class="ui-dialog-title" data-modal-title>\s*Sample Alder Nguyen\s*<\/h2>/,
+    );
+    // Closed until asked for.
+    expect(alder).toContain('<details class="ui-modal" data-modal>');
+    const popup = /<dialog[\s\S]*<\/dialog>/.exec(alder)?.[0] ?? '';
+    // The photo part: the drawn tile, large, and the existing upload form.
+    expect(popup).toMatch(/class="ban-face none lg"/);
+    expect(photoForms(popup)).toHaveLength(1);
+    expect(words(popup)).toContain('No photo on file.');
+    expect(words(popup)).toContain('Upload photo');
+    // The record: banned on, recorded by, the whole note.
+    const text = words(popup);
+    expect(text).toContain('Banned on 2026-09-15');
+    expect(text).toContain('Recorded by staff member');
+    expect(text).toContain(LONG_NOTE.trim());
+    expect(popup).toContain(
+      '<a href="/dashboard/no-show-history/members/100000031">No-show history</a>',
+    );
+    // Lifting is folded: its own disclosure, closed, holding the reason form.
+    const fold =
+      /<details class="ui-collapsible">[\s\S]*?<\/details>/.exec(popup)?.[0] ??
+      '';
+    expect(words(fold)).toContain('Lift this ban');
+    expect(fold).toContain('action="/dashboard/bans/3/lift"');
+    expect(fold).toMatch(/<textarea[^>]*name="reason"[^>]*required/);
+    expect(fold).toContain('<button type="submit" class="danger">');
+    expect(popup.indexOf('data-ban-photo')).toBeLessThan(
+      popup.indexOf('/lift"'),
+    );
+    // A photo on file: shown large, with where it came from, and Replace.
+    const birch = banItem(page.text, 4);
+    expect(birch).toContain('aria-label="Manage Sample Birch Tran"');
+    expect(birch).toMatch(
+      /<img[^>]*class="ban-face lg"[^>]*src="\/dashboard\/bans\/4\/photo"[^>]*width="96"/,
+    );
+    expect(words(birch)).toContain('Uploaded by staff member on Oct 2, 2026');
+    expect(words(birch)).toContain('Replace photo');
+    expect(words(birch)).toContain('Banned on Date unknown');
+  });
+
+  it('Add a ban and Import sit behind one Add a ban button, above the list', async () => {
+    const { get } = await postSetup({ leader: true, rows: SAMPLE_ROWS() });
+    const page = await get(TAB);
+    const popup = addPopup(page.text);
+    expect(popup).not.toBe('');
+    expect(popup).toMatch(
+      /<h2 class="ui-dialog-title" data-modal-title>\s*Add a ban\s*<\/h2>/,
+    );
+    expect(popup).toContain('action="/dashboard/bans"');
+    expect(words(popup)).toContain('Add ban');
+    const fold =
+      /<details class="ui-collapsible">[\s\S]*?<\/details>/.exec(popup)?.[0] ??
+      '';
+    expect(words(fold)).toContain('Import bans from CSV');
+    expect(fold).toContain('action="/dashboard/bans/import"');
+    expect(popup).toMatch(/data-modal-close>\s*Cancel\s*<\/button>/);
+    // Nothing of the forms is left in the page outside the pop-ups.
+    expect(page.text).not.toContain('<h2>Add a ban</h2>');
+    const outside = page.text.replace(/<dialog[\s\S]*?<\/dialog>/g, '');
+    expect(outside).not.toMatch(/<form[^>]*action="\/dashboard\/bans/);
+    expect(page.text.indexOf('Add a ban</summary>')).toBeLessThan(
+      page.text.indexOf('<ul class="ban-list">'),
+    );
+    // The Lifted list keeps the button, as it kept the forms.
+    const lifted = await get(`${TAB}?show=lifted`);
+    expect(addPopup(lifted.text)).toContain('action="/dashboard/bans"');
+  });
+
+  it('a Moderator gets Details, not Manage: the same record to read, no form, no Add a ban', async () => {
+    const { get } = await postSetup({ leader: false, rows: SAMPLE_ROWS() });
+    const page = await get(TAB);
+    expect(page.text).not.toContain('Add a ban');
+    expect(page.text).not.toContain('>Manage<');
+    expect(page.text).not.toMatch(/<form[^>]*action="\/dashboard\/bans/);
+    const birch = banItem(page.text, 4);
+    expect(birch).toContain(
+      '<summary class="button ghost" aria-label="Details for Sample Birch Tran">Details</summary>',
+    );
+    const text = words(birch);
+    expect(text).toContain('Recorded by staff member');
+    expect(text).toContain('Uploaded by staff member on Oct 2, 2026');
+    expect(text).not.toContain('Lift this ban');
+    expect(words(banItem(page.text, 3))).toContain(LONG_NOTE.trim());
+  });
+
+  it('the Lifted list has the same slim rows: lifted when, by whom and why, with the record in Details', async () => {
+    const { get } = await postSetup({ leader: true, rows: SAMPLE_ROWS() });
+    const page = await get(`${TAB}?show=lifted`);
+    expect(page.text).toContain('<ul class="ban-list lifted">');
+    const item = banItem(page.text, 5);
+    const row = rowOnly(item);
+    expect(words(row)).toContain('Banned 2026-09-15');
+    expect(words(row)).toContain('Lifted Oct 4, 2026 by staff member');
+    expect(row).toContain(`href="https://discord.com/users/${LIFTER}"`);
+    expect(row).toMatch(
+      /<span class="ban-notes"><bdi>Made-up reason: appeal accepted\.<\/bdi>/,
+    );
+    expect(item).toContain('aria-label="Details for Sample Maple Ho"');
+    expect(item).not.toContain('>Manage<');
+    const text = words(item);
+    expect(text).toContain('Oct 4, 2026 10:00 AM Pacific');
+    expect(text).toContain('Made-up original note.');
+    expect(item).not.toMatch(/<form/);
+  });
+});
+
+describe('Banned page: a failed submit lands back in its pop-up', () => {
+  const failing = (code: string) =>
+    vi.fn(async () => ({ code })) as unknown as never;
+
+  it('each refused POST redirects with its code and the pop-up to reopen; a success names none', async () => {
+    const { post } = await postSetup({
+      actions: {
+        record: failing('bad-date'),
+        lift: failing('reason-required'),
+        uploadPhoto: failing('photo-not-accepted'),
+      },
+    });
+    expect(location(await post('/dashboard/bans', ADD))).toBe(
+      '/dashboard/bans?result=bad-date&open=add',
+    );
+    expect(location(await post('/dashboard/bans/import', { csv: '' }))).toBe(
+      '/dashboard/bans?result=invalid&open=import',
+    );
+    expect(location(await post('/dashboard/bans/3/lift'))).toBe(
+      '/dashboard/bans?result=reason-required&open=lift-3',
+    );
+    expect(
+      location(await post('/dashboard/bans/3/photo', { photo: 'x' })),
+    ).toBe('/dashboard/bans?result=photo-not-accepted&open=ban-3');
+    const fine = await postSetup();
+    expect(
+      location(await fine.post('/dashboard/bans/3/lift', { reason: 'r' })),
+    ).toBe(BACK('lifted'));
+  });
+
+  it('a refusal for not being Leadership names no pop-up (there is none to open)', async () => {
+    const { post } = await postSetup({ leader: false });
+    expect(
+      location(await post('/dashboard/bans/3/lift', { reason: 'r' })),
+    ).toBe(BACK('not-leadership'));
+    const down = await postSetup({ leader: new Error('down') });
+    expect(location(await down.post('/dashboard/bans', ADD))).toBe(
+      BACK('leadership-unavailable'),
+    );
+  });
+
+  it('a ban on a later page goes back to that page (from the Referer, as a page number only)', async () => {
+    const { post } = await postSetup({
+      actions: { lift: failing('reason-required') },
+    });
+    const from = (referer: string) =>
+      post('/dashboard/bans/3/lift').set('Referer', referer);
+    expect(location(await from(`${ORIGIN}/dashboard/bans?page=3`))).toBe(
+      '/dashboard/bans?result=reason-required&open=lift-3&page=3',
+    );
+    for (const junk of [
+      `${ORIGIN}/dashboard/bans?page=%3Cscript%3E`,
+      `${ORIGIN}/dashboard/suspensions?page=3`,
+      'https://elsewhere.example/dashboard/bans?page=3',
+      'not a url',
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- one request at a time
+      expect(location(await from(junk))).toBe(
+        '/dashboard/bans?result=reason-required&open=lift-3',
+      );
+    }
+  });
+
+  it('the page then renders that ban’s pop-up open with the error in it, and the lift part unfolded', async () => {
+    const { get } = await postSetup({ leader: true, rows: SAMPLE_ROWS() });
+    const page = await get(`${TAB}?result=reason-required&open=lift-3`);
+    const alder = banItem(page.text, 3);
+    expect(alder).toContain('<details class="ui-modal" data-modal open>');
+    const popup = /<dialog[\s\S]*<\/dialog>/.exec(alder)?.[0] ?? '';
+    expect(popup).toContain(
+      `<p class="note attn">${BAN_RESULT_MESSAGES['reason-required']}</p>`,
+    );
+    expect(popup).toContain('<details class="ui-collapsible" open>');
+    // Shown once: in the pop-up, not also above the list.
+    expect(
+      page.text.split(BAN_RESULT_MESSAGES['reason-required']),
+    ).toHaveLength(2);
+    // The other rows stay closed.
+    expect(banItem(page.text, 4)).toContain(
+      '<details class="ui-modal" data-modal>',
+    );
+    // A photo error opens the pop-up with the lift part still folded.
+    const photo = await get(`${TAB}?result=photo-not-accepted&open=ban-4`);
+    const birch = banItem(photo.text, 4);
+    expect(birch).toContain('<details class="ui-modal" data-modal open>');
+    expect(birch).toContain(BAN_RESULT_MESSAGES['photo-not-accepted']);
+    expect(birch).toContain('<details class="ui-collapsible">');
+  });
+
+  it('Add and Import errors reopen the Add a ban pop-up; Import comes back unfolded', async () => {
+    const { get } = await postSetup({ leader: true, rows: SAMPLE_ROWS() });
+    const addPage = (await get(`${TAB}?result=bad-date&open=add`)).text;
+    const add = addPopup(addPage);
+    expect(addPopupDetails(addPage)).toContain(
+      '<details class="ui-modal" data-modal open>',
+    );
+    expect(add).toContain(BAN_RESULT_MESSAGES['bad-date']);
+    expect(add).toContain('<details class="ui-collapsible">');
+    const imp = addPopup((await get(`${TAB}?result=invalid&open=import`)).text);
+    expect(imp).toContain(BAN_RESULT_MESSAGES.invalid);
+    expect(imp).toContain('<details class="ui-collapsible" open>');
+  });
+
+  it('with no pop-up to put it in, the message stays above the list, as before', async () => {
+    const rows = SAMPLE_ROWS();
+    const leader = await postSetup({ leader: true, rows });
+    for (const open of [
+      'lift-999',
+      'ban-0',
+      'lift-3x',
+      '%3Cb%3E',
+      'toString',
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- one request at a time
+      const page = await leader.get(`${TAB}?result=not-active&open=${open}`);
+      expect(page.status).toBe(200);
+      expect(page.text).not.toContain('data-modal open');
+      expect(page.text.indexOf(BAN_RESULT_MESSAGES['not-active'])).toBeLessThan(
+        page.text.indexOf('<ul class="ban-list">'),
+      );
+      expect(page.text).not.toContain('<b>');
+    }
+    // A success opens nothing even when asked to.
+    const done = await leader.get(`${TAB}?result=lifted&open=lift-3`);
+    expect(done.text).not.toContain('data-modal open');
+    expect(done.text).toContain('class="note info"');
+    // A Moderator has no forms: nothing opens, the message is above the list.
+    const moderator = await postSetup({ leader: false, rows });
+    const plain = await moderator.get(
+      `${TAB}?result=not-leadership&open=lift-3`,
+    );
+    expect(plain.text).not.toContain('data-modal open');
+    expect(plain.text).toContain(BAN_RESULT_MESSAGES['not-leadership']);
+  });
+
+  it('an import refusal (422) comes back inside the open Add a ban pop-up, Import unfolded', async () => {
+    const { post } = await postSetup({
+      actions: {
+        import: vi.fn(async () => ({
+          code: 'import-refused' as const,
+          errors: [{ row: 2, code: 'member-id' as const }],
+        })),
+      },
+    });
+    const res = await post('/dashboard/bans/import', { csv: 'x' });
+    expect(res.status).toBe(422);
+    const popup = addPopup(res.text);
+    expect(addPopupDetails(res.text)).toContain(
+      '<details class="ui-modal" data-modal open>',
+    );
+    expect(words(popup)).toContain('Nothing was imported.');
+    expect(popup).toContain('<details class="ui-collapsible" open>');
+    expect(res.text.split('Nothing was imported.')).toHaveLength(2);
   });
 });

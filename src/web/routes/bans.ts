@@ -1,9 +1,12 @@
-import express, { RequestHandler, Response } from 'express';
+import express, { Request, RequestHandler, Response } from 'express';
 import { Logger } from 'tslog';
 
 import { BAN_CSV_ERROR_TEXT, BanCsvError } from '../../lib/bans/banCsv.js';
 import type { BanResultCode } from '../../lib/bans/service.js';
-import { DASHBOARD_PATHS } from '../../lib/reports/dashboardPaths.js';
+import {
+  DASHBOARD_PATHS,
+  dashboardPath,
+} from '../../lib/reports/dashboardPaths.js';
 import { dashboardLocals } from '../dashboardRouter.js';
 import { SafeHtml, html } from '../html.js';
 import { sniffImageType } from '../images.js';
@@ -24,6 +27,8 @@ import {
   banReferenceBody,
 } from './banReference.js';
 import {
+  type BanOpen,
+  banOpenFor,
   banResultNotice,
   banStaffIds,
   bannedTabBody,
@@ -92,6 +97,8 @@ export interface BannedPageRender {
   /** Whether to show the forms: a display answer, never the authority. */
   leader: Promise<boolean> | boolean;
   status?: number;
+  /** The pop-up the notice belongs to (a refused submit); see BannedTabView.open. */
+  open?: BanOpen;
 }
 
 /**
@@ -135,7 +142,6 @@ export async function renderBannedPage(
     // The photo forms' script, only where they render (Leadership, display).
     ...(leader && show === 'active' && { script: 'bans' as const }),
     body: html`<div class="card">
-      <h1>Banned members</h1>
       ${bannedTabBody({
         show,
         rows,
@@ -146,6 +152,7 @@ export async function renderBannedPage(
         csrf: dashboardLocals(res).session.csrfToken,
         today,
         staffNames,
+        ...(view.open !== undefined && { open: view.open }),
       })}
     </div>`,
   });
@@ -214,6 +221,24 @@ export async function renderBanReferencePage(
 }
 
 /**
+ * The page of the active list the form was sent from, read from the
+ * Referer as a page number and nothing else: only when it is this site
+ * (the Origin the router's guard already checked) and the Banned page
+ * itself. Anything else is page 1.
+ */
+function refererPage(req: Request): number {
+  try {
+    const from = new URL(req.get('referer') ?? '');
+    return from.origin === req.get('origin') &&
+      from.pathname === dashboardPath(DASHBOARD_PATHS.bans)
+      ? parsePage(from.searchParams.get('page'))
+      : 1;
+  } catch {
+    return 1;
+  }
+}
+
+/**
  * The ban routes. Routes go on `router` itself (protectedRouteList and the
  * access matrix only see those).
  */
@@ -224,8 +249,23 @@ export function registerBanRoutes(
     'now' | 'bans' | 'banActions' | 'isLeadership' | 'staffNames'
   >,
 ): void {
-  const back = (res: Response, code: BanResultCode) =>
-    res.redirect(303, bannedTabPath({ result: code }));
+  /**
+   * Back to the Banned page with the result code. With `open` (the pop-up
+   * the form was sent from) a refusal of what was typed also names that
+   * pop-up, so the page reopens it with the message inside; a success, or
+   * a refusal about the viewer's role, never does.
+   */
+  const back = (res: Response, code: BanResultCode, open?: BanOpen) => {
+    const reopen = open && banOpenFor(code, 'add') ? open : undefined;
+    res.redirect(
+      303,
+      bannedTabPath({
+        result: code,
+        ...(reopen && { open: reopen }),
+        ...(reopen && 'id' in reopen && { page: refererPage(res.req) }),
+      }),
+    );
+  };
 
   // As the workspace month page: a cached live answer (up to 60 s) decides
   // only whether the page shows its forms. Every ban POST asks Discord live.
@@ -256,6 +296,7 @@ export function registerBanRoutes(
       page: parsePage(req.query.page),
       notice: banResultNotice(req.query.result),
       leader,
+      open: banOpenFor(req.query.result, req.query.open),
     });
   }) as RequestHandler);
 
@@ -297,7 +338,7 @@ export function registerBanRoutes(
     }
     const body = req.body as Record<string, unknown> | undefined;
     if (anyRepeated(body, ['memberId', 'memberName', 'bannedOn', 'notes'])) {
-      back(res, 'invalid');
+      back(res, 'invalid', { kind: 'add' });
       return;
     }
     const { session } = dashboardLocals(res);
@@ -312,7 +353,7 @@ export function registerBanRoutes(
         leadershipConfirmed: true,
       }),
     );
-    back(res, result?.code ?? 'error');
+    back(res, result?.code ?? 'error', { kind: 'add' });
   }) as RequestHandler);
 
   // POST /dashboard/bans/import: one CSV, all rows or none.
@@ -323,7 +364,7 @@ export function registerBanRoutes(
     const body = req.body as Record<string, unknown> | undefined;
     const csv = text(body, 'csv');
     if (anyRepeated(body, ['csv']) || csv === undefined || csv.trim() === '') {
-      back(res, 'invalid');
+      back(res, 'invalid', { kind: 'import' });
       return;
     }
     const { session } = dashboardLocals(res);
@@ -335,7 +376,7 @@ export function registerBanRoutes(
       }),
     );
     if (result === undefined) {
-      back(res, 'error');
+      back(res, 'error', { kind: 'import' });
       return;
     }
     if ('errors' in result) {
@@ -347,10 +388,11 @@ export function registerBanRoutes(
         notice: importRefusalNotice(result.errors),
         leader: true,
         status: 422,
+        open: { kind: 'import' },
       });
       return;
     }
-    back(res, result.code);
+    back(res, result.code, { kind: 'import' });
   }) as RequestHandler);
 
   // POST /dashboard/bans/:id/lift: the reason is required.
@@ -365,7 +407,7 @@ export function registerBanRoutes(
     }
     const body = req.body as Record<string, unknown> | undefined;
     if (anyRepeated(body, ['reason'])) {
-      back(res, 'invalid');
+      back(res, 'invalid', { kind: 'lift', id: banId });
       return;
     }
     const { session } = dashboardLocals(res);
@@ -377,7 +419,7 @@ export function registerBanRoutes(
         leadershipConfirmed: true,
       }),
     );
-    back(res, result?.code ?? 'error');
+    back(res, result?.code ?? 'error', { kind: 'lift', id: banId });
   }) as RequestHandler);
 
   // POST /dashboard/bans/:id/photo: the photo field BAN_PHOTO_SCRIPT
@@ -394,7 +436,7 @@ export function registerBanRoutes(
     }
     const body = req.body as Record<string, unknown> | undefined;
     if (anyRepeated(body, ['photo'])) {
-      back(res, 'invalid');
+      back(res, 'invalid', { kind: 'ban', id: banId });
       return;
     }
     const { session } = dashboardLocals(res);
@@ -406,7 +448,7 @@ export function registerBanRoutes(
         leadershipConfirmed: true,
       }),
     );
-    back(res, result?.code ?? 'error');
+    back(res, result?.code ?? 'error', { kind: 'ban', id: banId });
   }) as RequestHandler);
 
   // One photo per request, by ban id only. The type comes from the bytes;

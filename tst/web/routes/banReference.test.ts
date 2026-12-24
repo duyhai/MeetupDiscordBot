@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { BanRow, BanState } from '../../../src/lib/bans/types.js';
+import Configuration from '../../../src/configuration.js';
 import { SERVER_ROLES } from '../../../src/constants.js';
 import { baseSecurityHeaders } from '../../../src/web/dashboardRouter.js';
 import { STYLE } from '../../../src/web/pages.js';
@@ -10,6 +11,7 @@ import {
   BAN_REFERENCE_QUERY_MAX,
   banReferenceCards,
   foldName,
+  MEETUP_MEMBERS_URL,
 } from '../../../src/web/routes/banReference.js';
 import { registerAllProtectedRoutes } from '../../../src/web/routes/dashboardPages.js';
 import {
@@ -132,6 +134,27 @@ describe('Reference view: who sees it', () => {
     expect(words(res.text)).toContain('Leadership only');
   });
 
+  it('Leadership gets one link out, "Open members on Meetup", to the group built from config; a Moderator never does', async () => {
+    const { get } = await setup();
+    const res = await get(REF);
+    const href = `https://www.meetup.com/${Configuration.meetup.groupUrlName}/members/`;
+    expect(MEETUP_MEMBERS_URL).toBe(href);
+    const link =
+      /<a[^>]*>\s*Open members on Meetup\s*<\/a\s*>/.exec(res.text)?.[0] ?? '';
+    expect(link).toContain(`href="${href}"`);
+    expect(link).toContain('target="_blank"');
+    expect(link).toContain('rel="noopener noreferrer"');
+    // Only on the Reference view, and only for Leadership.
+    expect((await get(TAB)).text).not.toContain('Open members on Meetup');
+    const moderator = await setup({ roles: [SERVER_ROLES.moderator] });
+    for (const path of [TAB, REF]) {
+      // eslint-disable-next-line no-await-in-loop -- one request at a time
+      const page = await moderator.get(path);
+      expect(page.text).not.toContain('Open members on Meetup');
+      expect(page.text).not.toContain(href);
+    }
+  });
+
   it('a Moderator has no Reference view choice, and its address answers as an unknown show value does', async () => {
     const { get, bans } = await setup({ roles: [SERVER_ROLES.moderator] });
     const plain = await get(TAB);
@@ -147,7 +170,7 @@ describe('Reference view: who sees it', () => {
     const noNonce = (t: string) => t.replace(/nonce="[^"]+"/g, '');
     expect(noNonce(reference.text)).toBe(noNonce(unknown.text));
     expect(reference.text).not.toContain('data-banref');
-    expect(reference.text).toContain('<table class="stack bans">');
+    expect(reference.text).toContain('<ul class="ban-list">');
     expect(bans.listPage).toHaveBeenLastCalledWith({
       state: 'active',
       offset: 0,
@@ -244,7 +267,7 @@ describe('Reference view: who sees it', () => {
       .set('Cookie', setCookie(cb, 'dash_sid') ?? '');
     expect(res.status).toBe(200);
     expect(res.text).not.toContain('data-banref');
-    expect(res.text).toContain('<table class="stack bans">');
+    expect(res.text).toContain('<ul class="ban-list">');
   });
 });
 
@@ -344,12 +367,13 @@ describe('Reference view: the cards', () => {
     );
   });
 
-  it('has no link to Meetup (the pending requests address is not set yet)', async () => {
+  it('links to Meetup once, the members page, and no card links anywhere (the pending requests address is not known yet)', async () => {
     const { get } = await setup();
     const res = await get(REF);
     const main = card(res.text);
     expect(main).toContain('data-banref-list');
-    expect(main).not.toMatch(/meetup\.com/i);
+    expect(main.match(/meetup\.com/gi)).toHaveLength(1);
+    expect(cards(res.text).join('')).not.toMatch(/meetup\.com|<a /i);
     expect(words(main)).not.toMatch(/pending requests on Meetup/i);
   });
 
