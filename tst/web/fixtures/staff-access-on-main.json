@@ -1,0 +1,362 @@
+{
+  "signed out /dashboard": {
+    "status": 302,
+    "headers": {
+      "x-powered-by": "Express",
+      "cache-control": "no-store",
+      "pragma": "no-cache",
+      "content-security-policy": "default-src 'none'; style-src 'nonce-*'; script-src 'nonce-*'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "strict-transport-security": "max-age=15552000",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "same-origin",
+      "x-robots-tag": "noindex, nofollow",
+      "location": "/dashboard/login",
+      "vary": "Accept",
+      "content-type": "text/plain; charset=utf-8",
+      "connection": "close"
+    }
+  },
+  "moderator /dashboard": {
+    "status": 200,
+    "headers": {
+      "x-powered-by": "Express",
+      "cache-control": "no-store",
+      "pragma": "no-cache",
+      "content-security-policy": "default-src 'none'; style-src 'nonce-*'; script-src 'nonce-*'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "strict-transport-security": "max-age=15552000",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "same-origin",
+      "x-robots-tag": "noindex, nofollow",
+      "content-type": "text/html; charset=utf-8",
+      "connection": "close"
+    }
+  },
+  "leadership /dashboard": {
+    "status": 200,
+    "headers": {
+      "x-powered-by": "Express",
+      "cache-control": "no-store",
+      "pragma": "no-cache",
+      "content-security-policy": "default-src 'none'; style-src 'nonce-*'; script-src 'nonce-*'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "strict-transport-security": "max-age=15552000",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "same-origin",
+      "x-robots-tag": "noindex, nofollow",
+      "content-type": "text/html; charset=utf-8",
+      "connection": "close"
+    }
+  },
+  "no longer staff /dashboard": {
+    "status": 403,
+    "headers": {
+      "x-powered-by": "Express",
+      "cache-control": "no-store",
+      "pragma": "no-cache",
+      "content-security-policy": "default-src 'none'; style-src 'nonce-*'; script-src 'nonce-*'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "strict-transport-security": "max-age=15552000",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "same-origin",
+      "x-robots-tag": "noindex, nofollow",
+      "set-cookie": "dash_sid=; Path=/dashboard; HttpOnly; Secure; SameSite=Lax; Max-Age=0",
+      "content-type": "text/html; charset=utf-8",
+      "connection": "close"
+    }
+  },
+  "signed out /dashboard/suspensions": {
+    "status": 302,
+    "headers": {
+      "x-powered-by": "Express",
+      "cache-control": "no-store",
+      "pragma": "no-cache",
+      "content-security-policy": "default-src 'none'; style-src 'nonce-*'; script-src 'nonce-*'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "strict-transport-security": "max-age=15552000",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "same-origin",
+      "x-robots-tag": "noindex, nofollow",
+      "location": "/dashboard/login",
+      "vary": "Accept",
+      "content-type": "text/plain; charset=utf-8",
+      "connection": "close"
+    }
+  },
+  "moderator /dashboard/suspensions": {
+    "status": 200,
+    "headers": {
+      "x-powered-by": "Express",
+      "cache-control": "no-store",
+      "pragma": "no-cache",
+      "content-security-policy": "default-src 'none'; style-src 'nonce-*'; script-src 'nonce-*'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "strict-transport-security": "max-age=15552000",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "same-origin",
+      "x-robots-tag": "noindex, nofollow",
+      "content-type": "text/html; charset=utf-8",
+      "connection": "close"
+    }
+  },
+  "leadership /dashboard/suspensions": {
+    "status": 200,
+    "headers": {
+      "x-powered-by": "Express",
+      "cache-control": "no-store",
+      "pragma": "no-cache",
+      "content-security-policy": "default-src 'none'; style-src 'nonce-*'; script-src 'nonce-*'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "strict-transport-security": "max-age=15552000",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "same-origin",
+      "x-robots-tag": "noindex, nofollow",
+      "content-type": "text/html; charset=utf-8",
+      "connection": "close"
+    }
+  },
+  "no longer staff /dashboard/suspensions": {
+    "status": 403,
+    "headers": {
+      "x-powered-by": "Express",
+      "cache-control": "no-store",
+      "pragma": "no-cache",
+      "content-security-policy": "default-src 'none'; style-src 'nonce-*'; script-src 'nonce-*'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "strict-transport-security": "max-age=15552000",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "same-origin",
+      "x-robots-tag": "noindex, nofollow",
+      "set-cookie": "dash_sid=; Path=/dashboard; HttpOnly; Secure; SameSite=Lax; Max-Age=0",
+      "content-type": "text/html; charset=utf-8",
+      "connection": "close"
+    }
+  },
+  "signed out /dashboard/settings": {
+    "status": 302,
+    "headers": {
+      "x-powered-by": "Express",
+      "cache-control": "no-store",
+      "pragma": "no-cache",
+      "content-security-policy": "default-src 'none'; style-src 'nonce-*'; script-src 'nonce-*'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "strict-transport-security": "max-age=15552000",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "same-origin",
+      "x-robots-tag": "noindex, nofollow",
+      "location": "/dashboard/login",
+      "vary": "Accept",
+      "content-type": "text/plain; charset=utf-8",
+      "connection": "close"
+    }
+  },
+  "moderator /dashboard/settings": {
+    "status": 200,
+    "headers": {
+      "x-powered-by": "Express",
+      "cache-control": "no-store",
+      "pragma": "no-cache",
+      "content-security-policy": "default-src 'none'; style-src 'nonce-*'; script-src 'nonce-*'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "strict-transport-security": "max-age=15552000",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "same-origin",
+      "x-robots-tag": "noindex, nofollow",
+      "content-type": "text/html; charset=utf-8",
+      "connection": "close"
+    }
+  },
+  "leadership /dashboard/settings": {
+    "status": 200,
+    "headers": {
+      "x-powered-by": "Express",
+      "cache-control": "no-store",
+      "pragma": "no-cache",
+      "content-security-policy": "default-src 'none'; style-src 'nonce-*'; script-src 'nonce-*'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "strict-transport-security": "max-age=15552000",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "same-origin",
+      "x-robots-tag": "noindex, nofollow",
+      "content-type": "text/html; charset=utf-8",
+      "connection": "close"
+    }
+  },
+  "no longer staff /dashboard/settings": {
+    "status": 403,
+    "headers": {
+      "x-powered-by": "Express",
+      "cache-control": "no-store",
+      "pragma": "no-cache",
+      "content-security-policy": "default-src 'none'; style-src 'nonce-*'; script-src 'nonce-*'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "strict-transport-security": "max-age=15552000",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "same-origin",
+      "x-robots-tag": "noindex, nofollow",
+      "set-cookie": "dash_sid=; Path=/dashboard; HttpOnly; Secure; SameSite=Lax; Max-Age=0",
+      "content-type": "text/html; charset=utf-8",
+      "connection": "close"
+    }
+  },
+  "signed out /dashboard/login": {
+    "status": 200,
+    "headers": {
+      "x-powered-by": "Express",
+      "cache-control": "no-store",
+      "pragma": "no-cache",
+      "content-security-policy": "default-src 'none'; style-src 'nonce-*'; script-src 'nonce-*'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "strict-transport-security": "max-age=15552000",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "same-origin",
+      "x-robots-tag": "noindex, nofollow",
+      "content-type": "text/html; charset=utf-8",
+      "connection": "close"
+    }
+  },
+  "moderator /dashboard/login": {
+    "status": 302,
+    "headers": {
+      "x-powered-by": "Express",
+      "cache-control": "no-store",
+      "pragma": "no-cache",
+      "content-security-policy": "default-src 'none'; style-src 'nonce-*'; script-src 'nonce-*'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "strict-transport-security": "max-age=15552000",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "same-origin",
+      "x-robots-tag": "noindex, nofollow",
+      "location": "/dashboard",
+      "vary": "Accept",
+      "content-type": "text/plain; charset=utf-8",
+      "connection": "close"
+    }
+  },
+  "leadership /dashboard/login": {
+    "status": 302,
+    "headers": {
+      "x-powered-by": "Express",
+      "cache-control": "no-store",
+      "pragma": "no-cache",
+      "content-security-policy": "default-src 'none'; style-src 'nonce-*'; script-src 'nonce-*'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "strict-transport-security": "max-age=15552000",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "same-origin",
+      "x-robots-tag": "noindex, nofollow",
+      "location": "/dashboard",
+      "vary": "Accept",
+      "content-type": "text/plain; charset=utf-8",
+      "connection": "close"
+    }
+  },
+  "no longer staff /dashboard/login": {
+    "status": 302,
+    "headers": {
+      "x-powered-by": "Express",
+      "cache-control": "no-store",
+      "pragma": "no-cache",
+      "content-security-policy": "default-src 'none'; style-src 'nonce-*'; script-src 'nonce-*'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "strict-transport-security": "max-age=15552000",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "same-origin",
+      "x-robots-tag": "noindex, nofollow",
+      "location": "/dashboard",
+      "vary": "Accept",
+      "content-type": "text/plain; charset=utf-8",
+      "connection": "close"
+    }
+  },
+  "back from Discord, staff": {
+    "status": 302,
+    "headers": {
+      "x-powered-by": "Express",
+      "cache-control": "no-store",
+      "pragma": "no-cache",
+      "content-security-policy": "default-src 'none'; style-src 'nonce-*'; script-src 'nonce-*'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "strict-transport-security": "max-age=15552000",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "same-origin",
+      "x-robots-tag": "noindex, nofollow",
+      "set-cookie": "dash_oauth=; Path=/dashboard/auth; HttpOnly; Secure; SameSite=Lax; Max-Age=0\ndash_sid=*; Path=/dashboard; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000",
+      "location": "/dashboard",
+      "vary": "Accept",
+      "content-type": "text/plain; charset=utf-8",
+      "connection": "close"
+    }
+  },
+  "back from Discord, not staff": {
+    "status": 403,
+    "headers": {
+      "x-powered-by": "Express",
+      "cache-control": "no-store",
+      "pragma": "no-cache",
+      "content-security-policy": "default-src 'none'; style-src 'nonce-*'; script-src 'nonce-*'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "strict-transport-security": "max-age=15552000",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "same-origin",
+      "x-robots-tag": "noindex, nofollow",
+      "set-cookie": "dash_oauth=; Path=/dashboard/auth; HttpOnly; Secure; SameSite=Lax; Max-Age=0",
+      "content-type": "text/html; charset=utf-8",
+      "connection": "close"
+    }
+  },
+  "back from Discord, cancelled": {
+    "status": 400,
+    "headers": {
+      "x-powered-by": "Express",
+      "cache-control": "no-store",
+      "pragma": "no-cache",
+      "content-security-policy": "default-src 'none'; style-src 'nonce-*'; script-src 'nonce-*'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "strict-transport-security": "max-age=15552000",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "same-origin",
+      "x-robots-tag": "noindex, nofollow",
+      "set-cookie": "dash_oauth=; Path=/dashboard/auth; HttpOnly; Secure; SameSite=Lax; Max-Age=0",
+      "content-type": "text/html; charset=utf-8",
+      "connection": "close"
+    }
+  },
+  "sign-in start": {
+    "status": 302,
+    "headers": {
+      "x-powered-by": "Express",
+      "cache-control": "no-store",
+      "pragma": "no-cache",
+      "content-security-policy": "default-src 'none'; style-src 'nonce-*'; script-src 'nonce-*'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "strict-transport-security": "max-age=15552000",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "same-origin",
+      "x-robots-tag": "noindex, nofollow",
+      "set-cookie": "dash_oauth=*; Path=/dashboard/auth; HttpOnly; Secure; SameSite=Lax; Max-Age=600",
+      "location": "https://discord.com/oauth2/authorize?state=*",
+      "vary": "Accept",
+      "content-type": "text/plain; charset=utf-8",
+      "connection": "close"
+    }
+  },
+  "back from Discord, no cookie": {
+    "status": 400,
+    "headers": {
+      "x-powered-by": "Express",
+      "cache-control": "no-store",
+      "pragma": "no-cache",
+      "content-security-policy": "default-src 'none'; style-src 'nonce-*'; script-src 'nonce-*'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "strict-transport-security": "max-age=15552000",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "same-origin",
+      "x-robots-tag": "noindex, nofollow",
+      "set-cookie": "dash_oauth=; Path=/dashboard/auth; HttpOnly; Secure; SameSite=Lax; Max-Age=0",
+      "content-type": "text/html; charset=utf-8",
+      "connection": "close"
+    }
+  }
+}

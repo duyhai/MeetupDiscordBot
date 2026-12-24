@@ -1,5 +1,5 @@
 import nock from 'nock';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   fetchBaselineThumbs,
@@ -10,7 +10,10 @@ import {
   StoredIdentitySnapshot,
 } from '../../../../src/lib/repositories/identityTypes.js';
 
-afterEach(() => nock.cleanAll());
+afterEach(() => {
+  nock.cleanAll();
+  vi.restoreAllMocks();
+});
 
 /** Not all-ASCII: a byte-preserving round trip is the thing under test. */
 const STORED_OLD = Buffer.from([0x52, 0x49, 0x46, 0x46, 0xff, 0xfe]);
@@ -219,6 +222,12 @@ describe('resolveChangeThumbs', () => {
   });
 
   it('gives up on a stalled CDN instead of hanging', async () => {
+    // The real deadline, five seconds, asked for but not waited out.
+    const asked = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+      const deadline = new AbortController();
+      setTimeout(() => deadline.abort(), 20);
+      return deadline.signal;
+    });
     nock('https://cdn.discordapp.com')
       .get('/avatars/u1/bbb.webp')
       .query({ size: '64' })
@@ -244,7 +253,8 @@ describe('resolveChangeThumbs', () => {
     // hangs the digest without throwing, so the catch never releases the
     // claim: no digest, no error, no retry until a restart.
     expect(thumbs.get('discord:g1:u1:user_avatar')?.newThumb).toBeNull();
-  }, 15_000);
+    expect(asked.mock.calls).toEqual([[5_000]]);
+  });
 });
 
 describe('fetchBaselineThumbs', () => {

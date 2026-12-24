@@ -17,6 +17,7 @@ import {
   LoopbackClient,
   LoopbackResponse,
 } from '../../setup/loopbackServer.js';
+import { untilCalled } from '../../setup/untilCalled.js';
 import {
   DISCORD_USER,
   MEETUP_SELF,
@@ -1068,15 +1069,16 @@ describe('Verify on Discord: joining the server and running Verify', () => {
           .get(`/host/auth/meetup/complete?state=${flow.state}&code=m`)
           .set('Cookie', `${app.sid}; ${flow.cookie}`),
       );
+    // The last thing a request asks for before it runs Verify, or waits on
+    // the run already going.
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- a vi.fn
+    const fetchSelf = vi.mocked(app.deps.meetup.fetchSelf);
     const one = complete(await finish(app));
-    await vi.waitFor(() => {
-      expect(app.runVerify).toHaveBeenCalledTimes(1);
-    });
-    const two = complete(await finish(app));
-    // Let the second request reach the server and wait on the first run.
-    await new Promise((resolve) => {
-      setTimeout(resolve, 100);
-    });
+    await untilCalled(app.runVerify, 1);
+    const again = await finish(app);
+    fetchSelf.mockClear();
+    const two = complete(again);
+    await untilCalled(fetchSelf, 1);
     release?.();
     const [first, second] = await Promise.all([one, two]);
     expect(first.text).toContain('You are verified');
@@ -1086,13 +1088,11 @@ describe('Verify on Discord: joining the server and running Verify', () => {
     app.runVerify.mockClear();
     outcome = new Error('discord 500');
     const three = complete(await finish(app));
-    await vi.waitFor(() => {
-      expect(app.runVerify).toHaveBeenCalledTimes(1);
-    });
-    const four = complete(await finish(app));
-    await new Promise((resolve) => {
-      setTimeout(resolve, 100);
-    });
+    await untilCalled(app.runVerify, 1);
+    const fourth = await finish(app);
+    fetchSelf.mockClear();
+    const four = complete(fourth);
+    await untilCalled(fetchSelf, 1);
     release?.();
     const [failed, waited] = await Promise.all([three, four]);
     expect(failed.text).toContain('Linked, not verified yet');
@@ -1685,13 +1685,14 @@ describe('Verify on Discord: joining the server and running Verify', () => {
           }),
       );
       const one = Promise.resolve(refresh(app));
-      await vi.waitFor(() => {
-        expect(app.runVerify).toHaveBeenCalledTimes(1);
-      });
+      await untilCalled(app.runVerify, 1);
+      // The check of the kept token is the last thing a refresh asks for
+      // before it runs Verify, or waits on the run already going.
+      // eslint-disable-next-line @typescript-eslint/unbound-method -- a vi.fn
+      const fetchSelf = vi.mocked(app.deps.meetup.fetchSelf);
+      fetchSelf.mockClear();
       const two = Promise.resolve(refresh(app));
-      await new Promise((resolve) => {
-        setTimeout(resolve, 100);
-      });
+      await untilCalled(fetchSelf, 1);
       release?.();
       const [first, second] = await Promise.all([one, two]);
       expect(first.text).toContain('You are verified');
