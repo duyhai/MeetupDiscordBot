@@ -379,15 +379,15 @@ records the rest of the file.
     reached, so each has a turn; a member whose read fails is skipped, and
     asked after the others from then on, on up to 5 places of the 25; after 3
     failed runs in a row the log says so), and pending join requests (anyone
-    already on the roster is dropped from that answer). Then, by id only, the
-    stored Discord to Meetup account links and whether each banned Discord id
-    is in the server (at most 25 a run, with a cursor of its own; one lookup
-    that fails loses only that id, until its next turn): this is what catches
-    a verify or join whose own check was skipped, timed out or failed. A link
-    is reported as the verify that made it, so one alerted at the time is not
-    alerted again, and someone both linked and in the server is one alert,
-    also when the two are found on different days. Everyone already alerted on
-    Discord is looked up too, to see who left. The two extra Meetup reads are
+    already on the roster is dropped from that answer). Then, by id only, who
+    is in the server (at most 25 lookups a run, with a cursor of its own; one
+    lookup that fails loses only that id, until its next turn): the Discord
+    ids on a ban, the accounts whose stored link to a Meetup account matches
+    a ban, and everyone already alerted on Discord. This is what catches a
+    verify or join whose own check was skipped, timed out or failed. Whoever
+    is found is reported as in the server, once, also when several checks
+    saw them.
+    The two extra Meetup reads are
     read-only and use the bot's stored organizer credential, like the sweep.
     Whether Meetup shows pending requests to the bot is not known: an empty or
     refused read posts nothing and logs one line with
@@ -425,6 +425,17 @@ records the rest of the file.
     name never matches another one letter away under the same family name, a
     different or missing initial is a different name, and a look-alike letter
     from another alphabet is a different letter.
+  - *What a stored link can tell.* The link between a Discord and a Meetup
+    account is kept after a person leaves. It says who somebody is, never
+    that they are there today or that they verified today. So a link alone
+    never makes an alert: it only adds the Discord account to those the bot
+    looks up in the server. When Discord does not answer, nothing is said
+    about that account until its next turn. With more than 25 accounts to
+    look up it takes several days to get round to everyone.
+    The Meetup name saved with the link is used only when that day's roster
+    and join requests do not say what the person is called: for someone found
+    in the server who was alerted on a name before, and for a held name alert.
+    It may be out of date, and it is never in an alert or a log line.
   - *Alerts.* One post in the bot alerts channel per ban, place and person
     (`member_ban_hits`). A Discord account counts once per ban however it was
     seen (verify, link or in the server); the Meetup group, a pending request
@@ -434,35 +445,70 @@ records the rest of the file.
     round). Someone who left and came back is alerted once again, for the
     Meetup group and for Discord separately: they count as having left the
     group only when a finished, non-empty roster read misses them and Meetup,
-    asked by id, clearly says they are not a member (an answer that leaves
-    them out does not count); and the server when Discord says they are not in
-    it, when they leave or are kicked, or when a join through the site had to
-    add them. A join request that is gone from a non-empty read of the
-    requests and is made again alerts again. A failed, cut short or empty read
-    never counts, so the only request in the list, declined and made again, is
-    not seen as new. RSVP alerts stay once per event. The daily run stores
-    every hit before its cursors move on and before it posts, so one left over
-    by the cap, the 60 s limit or a failed post is held for the next run. A
-    held alert is checked again before it is posted, after that day's own id
-    matches. It is dropped when the ban no longer lists the id, when the
-    roster read that day does not have the person, when their RSVPs were read
-    and the event is not among them, when the join request is gone, or when
-    Discord says they are not in the server. When that cannot be checked, the
-    alert says on which day it was seen. The same goes for what was held
-    before the flag was switched Off. A row is marked posted after its post:
+    asked by id, clearly says they are not a member (an answer that leaves them
+    out does not count); and the server when Discord says they are not in it,
+    when they leave or are kicked, or when a join through the site had to add
+    them. A join request that is gone from a non-empty read of the requests and
+    is made again alerts again. A failed, cut short or empty read never counts,
+    so the only request in the list, declined and made again, is not seen as
+    new. A request is also over once the person is in the group. RSVP alerts
+    stay once per event. The daily run stores every hit before its cursors move
+    on and before it posts, so one left over by the cap, the 60 s limit or a
+    failed post is held for the next run. A held alert is checked again before
+    it is posted, after that day's own id matches. It is dropped when the ban
+    no longer lists the id, when the roster read that day does not have the
+    person, when their RSVPs were read and the event is not among them, when
+    the join request is gone, or when Discord says they are not in the server.
+    When that cannot be checked, the alert says on which day it was seen. A
+    held match on a name is posted only when the person's name is known, from
+    that day's roster or join requests or else from their account link, and is
+    still close to a name on the ban; until then it waits. The same goes for
+    what was held before the
+    flag was switched Off. An alert is not posted, or stored, once the ban is
+    lifted or no longer lists the id. Whatever a run finds counts as seen when
+    the run began, so someone kicked, or joining, while it works is not taken
+    for somebody who came back, or left. A row is marked posted after its post:
     when the post fails, or the bot dies in between, the next daily run posts
     it (after 10 minutes at the earliest), and only the process holding the
     claim posts. When the post lands but cannot be marked, the mark is tried 4
-    times. When Discord takes the post but its reply is lost, the alert is
-    sent again by a later run. Each claim carries a token, so a slow poster
-    whose claim was taken over cannot release or mark the other's. One
-    sighting that cannot be recorded is logged and the rest of the batch goes
-    on. At most 10 new alerts per run, id matches first (of those, at most 3
-    for one person's RSVPs), then one "more hits than usual" post that counts
-    only what was never alerted; the rest come on the next runs. An alert
-    carries ids, the ban record number and a link to the Bans page: no name,
-    photo, reason or notes, and no ping of any kind. A name match says that
-    shared names are common and it is most likely a different person.
+    times. When Discord takes the post but its reply is lost, the alert is sent
+    again by a later run. Each claim carries a token, so a slow poster whose
+    claim was taken over cannot release or mark the other's. One sighting that
+    cannot be recorded is logged and the rest of the batch goes on. At most 10
+    new alerts per run, id matches first (of those, at most 3 for one person's
+    RSVPs, and the second and third only after everyone else's id matches of
+    that run, held ones included), then one "more hits than usual" post that
+    counts only what was
+    never alerted; the rest come on the next runs. An alert carries ids, the
+    ban record number and a link to the Bans page: no name, photo, reason or
+    notes, and no ping of any kind. A name match says that shared names are
+    common and it is most likely a different person.
+  - *What it can still miss or get wrong.* Someone known only by
+    name who verified, was never linked and is not in the group is not alerted
+    again until they verify again or show up in the group or the join requests;
+    a held name alert about them waits just as long. Someone linked who is in
+    the server but not in the group is not found when their name is added to a
+    ban later: names are compared with the group, the join requests and at a
+    verify, and in the server only for people alerted on a name before. Someone
+    outside the group who changed their Meetup name since they were linked is
+    judged by the old one. Someone kicked in the seconds between the lookup and the post
+    is still reported as there. When a person leaves the server and is back
+    within seconds, and the note that they left is saved late, that return can
+    be missed. Someone who leaves and is back between two daily runs is noticed
+    in the server only when the bot was running, and in the Meetup group not at
+    all. When the roster cannot be read, the RSVPs of every banned id are asked
+    for, and those not in the group count as failed reads. A name alert is sent
+    a second time when an id was added to the ban, the alert for that id could
+    not be posted, and the id was taken off again.
+  - *First supervised run.* Before and in the days after switching it on:
+    1. Compare the first alerts with the ban list by hand.
+    2. Look for `pendingRead` in the log. If it is always `empty` or
+       `unavailable`, Meetup does not show the bot the join requests.
+    3. See how many "Check" alerts come from names that many people share.
+    4. After a "more hits than usual" post, expect several days until everyone
+       is reported: at most 10 alerts and 25 server lookups a day.
+    5. When a "Check" turns out to be the banned person, add that second Meetup
+       account to the ban before removing them. Their return is then URGENT.
   - *Places are a fixed list.* `member_ban_hits.source` only accepts roster,
     rsvp, pending, verify, link, server-join and picture (a table check).
     The deploy step widens the check of an older table by itself when the
