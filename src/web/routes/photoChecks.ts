@@ -408,6 +408,11 @@ const STARTS = {
   'as-before': 'Who you unticked before is still not ticked.',
 } as const;
 
+const UNTICK_WORDS =
+  'Untick anyone you have not met, would not recognize, or whose photo is not them.';
+const TICK_WORDS =
+  'Tick the people you have met and would recognize, if the photo is them.';
+
 interface MarkingPage {
   people: ShownPerson[];
   skip: number;
@@ -419,6 +424,8 @@ interface MarkingPage {
   starts?: 'all' | 'left-out' | 'as-before';
   /** After a refusal: the links on the page keep who was unticked. */
   kept: boolean;
+  /** Nobody started ticked, and the leader did not ask for that. */
+  blank: boolean;
   note?: SafeHtml | '';
 }
 
@@ -546,9 +553,9 @@ export function registerPhotoCheckRoutes(
                 }
               </p>`
             : html`<p>
-                  ${page.starts ? STARTS[page.starts] : ''} Untick anyone you
-                  have not met, would not recognize, or whose photo is not them.
-                  Only people ticked on this page are marked.
+                  ${page.starts ? STARTS[page.starts] : ''}
+                  ${page.blank ? TICK_WORDS : UNTICK_WORDS} Only people ticked
+                  on this page are marked.
                 </p>
                 ${range}${goneLine}
                 <div class="kp-tools">
@@ -574,6 +581,11 @@ export function registerPhotoCheckRoutes(
                   <input type="hidden" name="_csrf" value="${leader.csrf}" />
                   <input type="hidden" name="skip" value="${skip}" />
                   <input type="hidden" name="covers" value="${covers}" />
+                  ${
+                    page.blank
+                      ? html`<input type="hidden" name="blank" value="1" />`
+                      : ''
+                  }
                   <ul class="kp-list">
                     ${rows}
                   </ul>
@@ -582,12 +594,14 @@ export function registerPhotoCheckRoutes(
                       <span class="kp-n" data-kp-n></span> of ${rows.length}
                       ticked. <span data-kp-wait>Nothing is saved yet.</span>
                     </p>
+                  </div>
+                  <p class="kp-save">
                     <button type="submit" data-kp-save>
                       <span
                         >Mark these <span class="kp-n" data-kp-n></span
                       ></span>
                     </button>
-                  </div>
+                  </p>
                 </form>`
         }
         ${rows.length === 0 ? goneLine : ''}
@@ -786,10 +800,11 @@ export function registerPhotoCheckRoutes(
     // Not read is not "nobody": then no one is ticked, and the page says so.
     const leftOut = memory.ok === true ? memory.value : undefined;
     const before = unticked.of(userId);
-    const nobody =
-      req.query.ticks === 'none' ||
-      leftOut === undefined ||
-      (kept && before === undefined);
+    const notAsked = leftOut === undefined || (kept && before === undefined);
+    const nobody = req.query.ticks === 'none' || notAsked;
+    const blank =
+      notAsked ||
+      shownIds.some((id) => before?.has(id) && !unticked.chose(userId, id));
     const ticked = (id: string) =>
       !nobody && before?.has(id) !== true && !leftOut?.has(id);
     const keeps = kept || before !== undefined;
@@ -798,7 +813,7 @@ export function registerPhotoCheckRoutes(
       starts = 'all';
     } else if (!nobody && leftOut.size > 0) {
       starts = 'left-out';
-    } else if (leftOut && keeps) {
+    } else if (!blank && keeps) {
       starts = 'as-before';
     }
     marking(res, leader, {
@@ -807,6 +822,7 @@ export function registerPhotoCheckRoutes(
       ticked,
       starts,
       kept: keeps,
+      blank,
       note: leftOut
         ? undefined
         : html`<p class="note attn" role="alert">
@@ -826,6 +842,7 @@ export function registerPhotoCheckRoutes(
       numberOf(values(req.body, 'covers')[0]),
       KNOWN_PEOPLE_PAGE,
     );
+    const blank = values(req.body, 'blank').length > 0;
     const sent = values(req.body, 'known');
     const ticks = sent.flatMap(tickOf);
     const rows = values(req.body, 'shown').flatMap(tickOf);
@@ -848,7 +865,7 @@ export function registerPhotoCheckRoutes(
     ) => {
       const ticked = new Set(ticks.map((tick) => tick.memberId));
       refused.forEach((person) => ticked.delete(person.memberId));
-      unticked.keep(userId, shown, ticked);
+      unticked.keep(userId, shown, ticked, !blank);
       const loaded = await loadOptional('photo check people', async () => {
         const store = await checks.store();
         const [same, facts] = await Promise.all([
@@ -896,6 +913,7 @@ export function registerPhotoCheckRoutes(
           covers: Math.max(0, covers - offTheList),
           gone: 0,
           kept: true,
+          blank,
           ticked: (memberId) => ticked.has(memberId),
           note: note(left, facts),
         },
@@ -947,10 +965,11 @@ export function registerPhotoCheckRoutes(
       return;
     }
     // Only who this leader was really shown: someone whose photo did not load
-    // is unticked too, and nobody chose that.
+    // is unticked too, and nobody chose that. Where nobody started ticked,
+    // only who this leader unticked themselves before.
     const known = new Set(ticks.map((tick) => tick.memberId));
     const leftOut = [...seen.seen(userId, rows).keys()].filter(
-      (id) => !known.has(id),
+      (id) => !known.has(id) && (!blank || unticked.chose(userId, id)),
     );
     let outcome: Awaited<ReturnType<typeof saveKnownPeople>>;
     try {
@@ -982,7 +1001,7 @@ export function registerPhotoCheckRoutes(
       });
     } catch (error: unknown) {
       logger.warn(`Photo check save failed: ${errorName(error)}`);
-      unticked.keep(userId, shown, new Set(ticks.map((t) => t.memberId)));
+      unticked.keep(userId, shown, known, !blank);
       // A save past its time may still go through.
       only(
         res,

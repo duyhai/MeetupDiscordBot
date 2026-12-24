@@ -118,6 +118,7 @@ async function setup(
       _csrf: page.csrf,
       skip: page.skip,
       covers: page.covers,
+      ...(page.blank ? { blank: page.blank } : {}),
       shown: page.rows.map((row) => row.value),
       known: page.rows
         .filter((row) => row.ticked && !without.includes(row.memberId))
@@ -149,6 +150,7 @@ function read(text: string) {
     csrf: field('_csrf'),
     skip: field('skip'),
     covers: field('covers'),
+    blank: field('blank'),
     rows: [...text.matchAll(/<li data-kp-key="[^]*?<\/li>/g)].map(([row]) => {
       const value = /name="shown" value="([^"]*)"/.exec(row)?.[1] ?? '';
       return {
@@ -628,6 +630,13 @@ describe('a save', () => {
     expect(buttons[0]).toContain('tabindex="-1"');
     expect(buttons[0]).not.toMatch(/disabled|hidden(?!=)/);
     expect(buttons[1]).toContain('data-kp-save');
+    // After the last person, and not in the bar that stays in view.
+    const bar = /<div class="kp-foot">.*?<\/div>/.exec(form ?? '')?.[0];
+    expect(bar).toContain('Nothing is saved yet.');
+    expect(bar).not.toContain('<button');
+    expect(form?.indexOf('data-kp-save')).toBeGreaterThan(
+      form?.lastIndexOf('</ul>') ?? Infinity,
+    );
     const res = await app.post(PEOPLE, {
       _csrf: page.csrf,
       enter: '1',
@@ -718,6 +727,8 @@ describe('a save', () => {
 
   describe('people left out of a save', () => {
     const LINE = 'People you left out last time start unticked.';
+    const TICK = 'Tick the people you have met and would recognize';
+    const UNTICK = 'Untick anyone';
     const unticked = (page: Page) =>
       page.rows.filter((row) => !row.ticked).map((row) => row.memberId);
     /** 1001 and 1003 left out of the first page of 120, which was saved. */
@@ -808,7 +819,86 @@ describe('a save', () => {
         'We could not look up who you left out before, so nobody is ticked.',
       );
       expect(page.text).not.toContain('Everyone here starts ticked');
+      expect(page.text).toContain(TICK);
+      expect(page.text).not.toContain(UNTICK);
       expect(logged.join()).not.toContain('1001');
+    });
+
+    describe('on a page where nobody started ticked', () => {
+      /** The look-up failed, and the leader ticked these. */
+      async function blank(app: Awaited<ReturnType<typeof saved>>) {
+        app.store.leftOutBy.mockRejectedValueOnce(new Error('down'));
+        const page = await app.open();
+        page.rows
+          .filter((row) =>
+            ['1001', '1052', '1054', '1055'].includes(row.memberId),
+          )
+          .forEach((row) => {
+            row.ticked = true;
+          });
+        app.store.save.mockClear();
+        return page;
+      }
+      const lastLeftOut = (app: Awaited<ReturnType<typeof saved>>) =>
+        app.store.save.mock.calls.at(-1)?.[0].leftOut;
+
+      it('a save leaves nobody out, and keeps who was left out before', async () => {
+        const app = await saved();
+        expect((await app.save(await blank(app))).status).toBe(303);
+        expect(lastLeftOut(app)).toEqual([]);
+        // 1001 was ticked now; the others are as before.
+        expect([...app.leftOut.values()].map((mine) => [...mine])).toEqual([
+          ['1003'],
+        ]);
+        expect(unticked(await app.open())).toEqual(['1003']);
+      });
+
+      it('also after a refusal, and after that page is opened again', async () => {
+        const app = await saved();
+        const page = await blank(app);
+        app.gone.add('1052');
+        const again = read((await app.save(page)).text);
+        expect(tickedIds(again)).toEqual(['1001', '1054', '1055']);
+        expect(again.text).toContain(TICK);
+        expect(again.text).not.toContain(UNTICK);
+        const reloaded = await app.open();
+        // 1001 was left out of an earlier save, and that stands.
+        expect(tickedIds(reloaded)).toEqual(['1054', '1055']);
+        expect(reloaded.text).toContain(TICK);
+        expect((await app.save(reloaded)).status).toBe(303);
+        expect(lastLeftOut(app)).toEqual([]);
+      });
+
+      it('who the leader unticked themselves before that is still left out', async () => {
+        const app = await saved();
+        const page = await app.open();
+        app.gone.add('1052');
+        expect((await app.save(page, ['1053'])).status).toBe(409);
+        const now = await blank(app);
+        app.gone.add('1054');
+        expect((await app.save(now)).status).toBe(409);
+        expect((await app.save(await app.open())).status).toBe(303);
+        // 1003 by an earlier save, and still unticked on that first page.
+        expect(lastLeftOut(app)).toEqual(['1003', '1053']);
+      });
+
+      it('also when a restart lost who was unticked', async () => {
+        const app = await setup();
+        const page = await app.open(`${PEOPLE}?kept=1`);
+        expect(tickedIds(page)).toEqual([]);
+        expect(page.text).toContain(TICK);
+        page.rows[0].ticked = true;
+        expect((await app.save(page)).status).toBe(303);
+        expect(lastLeftOut(app)).toEqual([]);
+      });
+
+      it('"Untick all" is the choice of the leader: who stays unticked is left out', async () => {
+        const app = await setup();
+        const page = await app.open(`${PEOPLE}?ticks=none`);
+        page.rows[0].ticked = true;
+        expect((await app.save(page)).status).toBe(303);
+        expect(lastLeftOut(app)).toEqual(['1002', '1003']);
+      });
     });
 
     it('ends for someone who left the group; if that fails, the page still opens', async () => {

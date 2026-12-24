@@ -504,7 +504,8 @@ background:var(--surface);border-bottom:2px dashed var(--field);line-height:1.1}
 .banref-body{padding:var(--s2) var(--s3) var(--s3)}}
 @media (min-width:1024px){.banref-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
 /* Photo checks (routes/photoChecks.ts). The number ticked is counted here until the page script writes it, so it is
-   right with scripts off too. The line with the number and the button stays in view, above a phone's bar. */
+   right with scripts off too. The line with the number stays in view, above a phone's bar; the button comes after the
+   last person. */
 .kp-tools{display:flex;flex-wrap:wrap;align-items:end;justify-content:space-between;gap:var(--s2) var(--s4);margin:0 0 var(--s2)}
 .kp-tools label{flex:1 1 14rem;max-width:26rem;min-width:0}
 .kp-tools label input{display:block;box-sizing:border-box;width:100%;margin-top:var(--s1)}
@@ -537,6 +538,8 @@ font-size:.75rem;text-align:center}
 .kp-foot{position:sticky;bottom:0;z-index:2;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;
 gap:var(--s2) var(--s4);padding:var(--s3) 0;background:var(--surface);border-top:1px solid var(--line)}
 .kp-foot p{flex:1 1 9rem;margin:0}
+.kp-save{margin:var(--s4) 0 0}.kp-save button{width:100%}
+@media (min-width:640px){.kp-save button{width:auto;min-width:16rem}}
 html:has(.kp-foot){scroll-padding-bottom:7rem}
 @media screen and (max-width:799.98px){body.has-bar .kp-foot{bottom:calc(60px + env(safe-area-inset-bottom,0px))}
 html:has(body.has-bar>nav.site.sections):has(.kp-foot){scroll-padding-bottom:calc(64px + 9rem + env(safe-area-inset-bottom,0px))}}

@@ -8,27 +8,34 @@ import { SEEN_PHOTO_TTL_MS } from './seenPhotos.js';
  * Kept until a save with these people on its page goes through (who is left
  * out then is stored: photo_check_left_out), in process as SeenPhotos is.
  * After a restart nobody knows any more, which is why `of` says so.
+ *
+ * On a page where nobody started ticked, unticked is not a choice. Those
+ * people stay unticked too, and `chose` tells them apart.
  */
 export class Unticked {
   private readonly byLeader = new Map<
     string,
-    { people: Set<string>; expires: number }
+    { people: Map<string, { chosen: boolean }>; expires: number }
   >();
 
   constructor(private readonly now: () => number = Date.now) {}
 
-  /** The people of one refused form, and which of them are ticked still. */
+  /**
+   * The people of one refused form, and which of them are ticked still.
+   * `chosen` is false when nobody started ticked on that page.
+   */
   keep(
     leaderId: string,
     shown: readonly string[],
     ticked: ReadonlySet<string>,
+    chosen = true,
   ): void {
-    const people = new Set(this.of(leaderId));
+    const people = new Map(this.current(leaderId));
     shown.forEach((id) => {
       if (ticked.has(id)) {
         people.delete(id);
       } else {
-        people.add(id);
+        people.set(id, { chosen: chosen || people.get(id)?.chosen === true });
       }
     });
     this.byLeader.set(leaderId, {
@@ -39,6 +46,16 @@ export class Unticked {
 
   /** Undefined when nothing is known, which is not "nobody". */
   of(leaderId: string): ReadonlySet<string> | undefined {
+    const people = this.current(leaderId);
+    return people && new Set(people.keys());
+  }
+
+  /** Whether the leader unticked this person, not only left them unticked. */
+  chose(leaderId: string, memberId: string): boolean {
+    return this.current(leaderId)?.get(memberId)?.chosen === true;
+  }
+
+  private current(leaderId: string) {
     const kept = this.byLeader.get(leaderId);
     return kept && kept.expires > this.now() ? kept.people : undefined;
   }
