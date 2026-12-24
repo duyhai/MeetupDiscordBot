@@ -738,7 +738,8 @@ ol.stepper .d details.path-who{margin-top:var(--s2)}
 .steps-js ol.stepper li.cur .d{background:var(--raised);color:inherit}
 .steps-js ol.stepper .d .k{display:flex;align-items:center;gap:var(--s2);margin:0 0 4px;font-size:var(--t-sm);color:var(--muted)}
 .steps-js ol.stepper .d .h{display:block;margin:0 0 var(--s2);font-size:var(--t-lg);font-weight:700}}
-@media print{ol.stepper .d{display:block}}
+/* On paper every step's words show, closed or not. */
+@media print{ol.stepper>li>details::details-content{display:block;content-visibility:visible}}
 details.path-who{margin-top:var(--s3);border:1px solid var(--line);border-radius:var(--radius);padding:var(--s2) var(--s3)}
 details.path-who summary{font-weight:600;cursor:pointer}details.path-who p{margin:var(--s2) 0 0}
 .path-note h2{margin:var(--s1) 0 var(--s2)}.path-note p{margin:0}

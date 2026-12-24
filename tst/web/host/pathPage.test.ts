@@ -444,6 +444,10 @@ describe('the steps on the Become a host page', () => {
           (line) => line.startsWith('.steps-js ') || line.startsWith('@media'),
         ),
     ).toBe(true);
+    // On paper every step's words show, closed or not.
+    expect(STYLE.value).toContain(
+      '@media print{ol.stepper>li>details::details-content{display:block;content-visibility:visible}}',
+    );
     // Home's card has no stepper and no script for one.
     const home = (await get('')).text;
     expect(home).not.toContain('class="stepper"');
