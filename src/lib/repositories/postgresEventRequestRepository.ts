@@ -531,8 +531,12 @@ export class PostgresEventRequestRepository {
     statuses: EventRequestStatus[],
     limit = 100,
     order: 'oldest' | 'newest' = 'oldest',
+    readLimit?: ReadLimit,
   ): Promise<EventRequest[]> {
-    const { rows } = await this.pool.query<Row>(
+    const { rows } = await limitedRead<Row>(
+      this.pool,
+      'requests read',
+      readLimit,
       order === 'newest'
         ? `SELECT * FROM event_requests WHERE status = ANY($1::text[])
             ORDER BY updated_at DESC, id DESC LIMIT $2`

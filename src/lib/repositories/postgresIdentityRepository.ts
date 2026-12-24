@@ -359,7 +359,10 @@ export class PostgresIdentityRepository {
    * columns: this runs inside the digest, on a pool of two connections.
    * Subjects with no baseline row, or no stored name, are simply absent.
    */
-  async listIdentityNames(subjects: IdentitySubject[]): Promise<IdentityNames> {
+  async listIdentityNames(
+    subjects: IdentitySubject[],
+    readLimit?: ReadLimit,
+  ): Promise<IdentityNames> {
     const names: IdentityNames = new Map();
     const pairsFor = (platform: IdentityPlatform) => {
       const unique = new Map<string, IdentitySubject>();
@@ -377,13 +380,16 @@ export class PostgresIdentityRepository {
 
     const discord = pairsFor('discord');
     if (discord.subjectIds.length > 0) {
-      const result = await this.pool.query<{
+      const result = await limitedRead<{
         scope_id: string;
         discord_user_id: string;
         username: string | null;
         global_name: string | null;
         nickname: string | null;
       }>(
+        this.pool,
+        'identity names read',
+        readLimit,
         `SELECT scope_id, discord_user_id, username, global_name, nickname
            FROM member_identity
           WHERE (scope_id, discord_user_id) IN (
@@ -407,11 +413,14 @@ export class PostgresIdentityRepository {
 
     const meetup = pairsFor('meetup');
     if (meetup.subjectIds.length > 0) {
-      const result = await this.pool.query<{
+      const result = await limitedRead<{
         scope_id: string;
         meetup_member_id: string;
         name: string | null;
       }>(
+        this.pool,
+        'identity names read',
+        readLimit,
         `SELECT scope_id, meetup_member_id, name
            FROM meetup_identity
           WHERE (scope_id, meetup_member_id) IN (
@@ -502,6 +511,7 @@ export class PostgresIdentityRepository {
    */
   async listChangesPage(
     filter: IdentityChangeFilter,
+    readLimit?: ReadLimit,
   ): Promise<IdentityChangeListItem[]> {
     if (
       (filter.subjectId !== undefined && !SUBJECT_ID.test(filter.subjectId)) ||
@@ -518,9 +528,12 @@ export class PostgresIdentityRepository {
     const limit =
       requested >= 1 && requested <= PAGE_LIMIT ? requested : PAGE_LIMIT;
     const scope = scopeClause(1);
-    const result = await this.pool.query<
+    const result = await limitedRead<
       MetadataRow & { has_old_thumb: boolean; has_new_thumb: boolean }
     >(
+      this.pool,
+      'identity changes read',
+      readLimit,
       `SELECT id::text AS id, platform, scope_id, subject_id, field,
               old_value, new_value, detected_at, source,
               old_thumb IS NOT NULL AS has_old_thumb,

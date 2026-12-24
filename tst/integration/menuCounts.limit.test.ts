@@ -1,7 +1,12 @@
+import net from 'node:net';
+
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { dashboardPool } from '../../src/lib/repositories/dashboardPool.js';
+import {
+  dashboardPool,
+  limitedRead,
+} from '../../src/lib/repositories/dashboardPool.js';
 import { PostgresEventRequestRepository } from '../../src/lib/repositories/postgresEventRequestRepository.js';
 import { PostgresIdentityRepository } from '../../src/lib/repositories/postgresIdentityRepository.js';
 import { PostgresNoShowWorkspaceRepository } from '../../src/lib/repositories/postgresNoShowWorkspaceRepository.js';
@@ -77,6 +82,45 @@ if (!POSTGRES_AVAILABLE) {
       'promoted_hosts',
       async () => (await PostgresPromotedHostRepository.instance()).list(limit),
     ],
+    // Home's own reads.
+    [
+      'noshow_workspace_months',
+      async () =>
+        (await PostgresNoShowWorkspaceRepository.instance()).monthState(
+          OCT,
+          limit,
+        ),
+    ],
+    [
+      'event_requests',
+      async () =>
+        (await PostgresEventRequestRepository.instance()).listByStatus(
+          ['pending'],
+          50,
+          'oldest',
+          limit,
+        ),
+    ],
+    [
+      'member_identity_changes',
+      async () => (await identity()).listChangesPage({ limit: 10 }, limit),
+    ],
+    [
+      'member_identity',
+      async () =>
+        (await identity()).listIdentityNames(
+          [{ platform: 'discord', scopeId: '1', subjectId: '2' }],
+          limit,
+        ),
+    ],
+    [
+      'meetup_identity',
+      async () =>
+        (await identity()).listIdentityNames(
+          [{ platform: 'meetup', scopeId: '1', subjectId: '2' }],
+          limit,
+        ),
+    ],
   ])(
     'a locked %s ends the count, frees its connection, and works again after',
     async (table, count) => {
@@ -107,5 +151,75 @@ if (!POSTGRES_AVAILABLE) {
       'SHOW statement_timeout',
     );
     expect(rows[0].statement_timeout).toBe('30s');
+  });
+
+  it('Home opened three times on a locked table does not keep other pages waiting', async () => {
+    const ws = await PostgresNoShowWorkspaceRepository.instance();
+    const hosts = await PostgresPromotedHostRepository.instance();
+    await locker.query('BEGIN');
+    await locker.query(
+      'LOCK TABLE noshow_workspace_rows IN ACCESS EXCLUSIVE MODE',
+    );
+    try {
+      const homes = [1, 2, 3].map(() =>
+        ws.statusCounts([OCT], limit).catch(() => 'unknown'),
+      );
+      const started = Date.now();
+      await hosts.list();
+      expect(Date.now() - started).toBeLessThan(2_000);
+      expect(await Promise.all(homes)).toEqual([
+        'unknown',
+        'unknown',
+        'unknown',
+      ]);
+    } finally {
+      await locker.query('ROLLBACK');
+    }
+  });
+
+  it('a connection that goes silent is dropped, and the next read gets a new one that works', async () => {
+    const target = new URL(process.env.DATABASE_URL ?? '');
+    const sockets: net.Socket[] = [];
+    const quiet = new Set<net.Socket>();
+    // Between the app and the database: a silenced socket stays open and says nothing.
+    const proxy = net.createServer((app) => {
+      const db = net.connect(Number(target.port), target.hostname);
+      sockets.push(app, db);
+      [app, db].forEach((socket) => socket.on('error', () => undefined));
+      app.on('data', (data) => {
+        if (!quiet.has(app)) {
+          db.write(data);
+        }
+      });
+      db.on('data', (data) => app.write(data));
+      app.on('close', () => db.destroy());
+    });
+    await new Promise<void>((resolve) => {
+      proxy.listen(0, '127.0.0.1', resolve);
+    });
+    const through = new URL(target);
+    through.hostname = '127.0.0.1';
+    through.port = String((proxy.address() as net.AddressInfo).port);
+    const pool = new pg.Pool({ connectionString: through.href, max: 1 });
+    const read = () =>
+      limitedRead<{ one: number }>(pool, 'a read', limit, 'SELECT 1 AS one');
+    try {
+      expect((await read()).rows).toEqual([{ one: 1 }]);
+      quiet.add(sockets[0]);
+      const started = Date.now();
+      await expect(read()).rejects.toMatchObject({
+        name: 'WorkspaceDeadlineError',
+      });
+      expect(Date.now() - started).toBeLessThan(3_000);
+      expect(pool.totalCount).toBe(0);
+      expect((await read()).rows).toEqual([{ one: 1 }]);
+      expect(sockets).toHaveLength(4);
+    } finally {
+      await pool.end();
+      sockets.forEach((socket) => socket.destroy());
+      await new Promise((resolve) => {
+        proxy.close(resolve);
+      });
+    }
   });
 });

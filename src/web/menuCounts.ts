@@ -11,6 +11,7 @@ import {
 import { isWorkspaceMonth } from '../lib/workspace/months.js';
 import { OPEN_STATUSES, WorkspaceStatus } from '../lib/workspace/types.js';
 import { pacificToday } from '../lib/helpers/suspensionList.js';
+import { withDeadline } from '../util/deadline.js';
 import type { NavKey } from './pages.js';
 import type { DashboardPageDeps } from './routes/dashboardPages.js';
 import type { SideCount } from './ui/sideNav.js';
@@ -29,6 +30,13 @@ export const COUNT_KEEP_MS = 30_000;
 export const COUNT_FAILED_KEEP_MS = 15_000;
 /** The database ends a count's query after this long, so it frees its connection. */
 export const COUNT_QUERY_TIMEOUT_MS = 1_000;
+/**
+ * A read with no answer at all by now (its connection went silent, say) is
+ * given up on: a failure, so the next one can start.
+ */
+export const COUNT_GIVE_UP_MS = 2_500;
+/** For a read that is nice to have: the menu's counts, and Home's own reads. */
+export const COUNT_READ_LIMIT = { timeoutMs: COUNT_QUERY_TIMEOUT_MS };
 /** A late or failed count is logged at most once in this long, by its key. */
 const COUNT_LOG_EVERY_MS = 60_000;
 
@@ -126,7 +134,8 @@ type Answer<T> = { value: T } | 'unknown';
 /**
  * One count's read, shared by every request: kept for COUNT_KEEP_MS, and
  * never two at once, so a slow table holds one connection and not one per
- * page. A failure is kept too, for less long. After `changed()` nothing read
+ * page. One with no answer after COUNT_GIVE_UP_MS is a failure. A failure is
+ * kept too, for less long. After `changed()` nothing read
  * before it is given out: a read still running then is waited for, dropped,
  * and followed by a new one.
  */
@@ -146,7 +155,7 @@ function sharedRead<T>(
       running = (async () => {
         let answer: Answer<T>;
         try {
-          answer = { value: await read() };
+          answer = { value: await withDeadline(COUNT_GIVE_UP_MS, read) };
         } catch (error: unknown) {
           failed(error);
           answer = 'unknown';
@@ -196,7 +205,7 @@ export interface SharedCounts {
 }
 
 export function createMenuCounts(deps: MenuCountDeps): SharedCounts {
-  const limit = { timeoutMs: COUNT_QUERY_TIMEOUT_MS };
+  const limit = COUNT_READ_LIMIT;
   const logged = new Map<string, number>();
   const log = (line: string) => {
     const last = logged.get(line);

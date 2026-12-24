@@ -101,6 +101,7 @@ export interface StaffRequestStore {
     statuses: EventRequestStatus[],
     limit?: number,
     order?: 'oldest' | 'newest',
+    readLimit?: ReadLimit,
   ) => Promise<EventRequest[]>;
   listDecided: (limit?: number) => Promise<EventRequest[]>;
   /**

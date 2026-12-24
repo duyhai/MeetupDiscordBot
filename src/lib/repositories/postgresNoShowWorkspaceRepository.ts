@@ -814,8 +814,14 @@ export class PostgresNoShowWorkspaceRepository {
     return result.rows[0]?.old_status;
   }
 
-  async monthState(period: Period): Promise<WorkspaceMonthState | undefined> {
-    const result = await this.pool.query<MonthRecord>(
+  async monthState(
+    period: Period,
+    limit?: ReadLimit,
+  ): Promise<WorkspaceMonthState | undefined> {
+    const result = await limitedRead<MonthRecord>(
+      this.pool,
+      'month state read',
+      limit,
       `SELECT ${MONTH_COLUMNS} FROM noshow_workspace_months WHERE period = $1::date`,
       [periodDate(period)],
     );

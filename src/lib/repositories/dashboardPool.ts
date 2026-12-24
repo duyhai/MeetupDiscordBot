@@ -1,6 +1,8 @@
 import pg from 'pg';
 import { Logger } from 'tslog';
 
+import { withDeadline } from '../../util/deadline.js';
+
 const logger = new Logger({ name: 'dashboardPool' });
 
 /**
@@ -335,6 +337,8 @@ export interface DashboardTransactionOptions {
   lockTimeoutMs?: number;
   /** Ends any statement (a wait for a lock included) after this long; else the pool's own limit. */
   statementTimeoutMs?: number;
+  /** Rejects after this long with no answer, and drops the connection instead of pooling it. */
+  giveUpAfterMs?: number;
 }
 
 /**
@@ -369,8 +373,47 @@ export async function inDashboardTransaction<T>(
   fn: (client: pg.PoolClient) => Promise<T>,
   options: DashboardTransactionOptions = {},
 ): Promise<T> {
+  const { giveUpAfterMs } = options;
+  if (giveUpAfterMs === undefined) {
+    return runTransaction(pool, label, fn, options);
+  }
+  const giveUp = new AbortController();
+  try {
+    return await withDeadline(giveUpAfterMs, () =>
+      runTransaction(pool, label, fn, options, giveUp.signal),
+    );
+  } finally {
+    // After an answer this does nothing: the client is already back.
+    giveUp.abort();
+  }
+}
+
+/** The transaction itself. Once `giveUp` fires, its client is destroyed, whatever it was waiting for. */
+async function runTransaction<T>(
+  pool: pg.Pool,
+  label: string,
+  fn: (client: pg.PoolClient) => Promise<T>,
+  options: DashboardTransactionOptions,
+  giveUp?: AbortSignal,
+): Promise<T> {
   const client = await pool.connect();
+  if (giveUp?.aborted) {
+    client.release(false);
+    throw new Error(`${label} was given up on`);
+  }
   let broken = false;
+  let released = false;
+  const release = (): void => {
+    if (!released) {
+      released = true;
+      client.release(broken);
+    }
+  };
+  const onGiveUp = (): void => {
+    broken = true;
+    release();
+  };
+  giveUp?.addEventListener('abort', onGiveUp, { once: true });
   const onError = (error: Error): void => {
     logger.error(`Postgres connection lost during ${label}: ${error.name}`);
     broken = true;
@@ -406,9 +449,16 @@ export async function inDashboardTransaction<T>(
     throw error;
   } finally {
     client.removeListener('error', onError);
-    client.release(broken);
+    giveUp?.removeEventListener('abort', onGiveUp);
+    release();
   }
 }
+
+/**
+ * A limited read with no answer at all by now is given up on: its connection
+ * went silent, so the database's own limit cannot be heard.
+ */
+export const READ_GIVE_UP_MS = 2_000;
 
 /** For a read that is nice to have: how long the database may spend on it. */
 export interface ReadLimit {
@@ -417,7 +467,8 @@ export interface ReadLimit {
 
 /**
  * One read. With a limit the database itself ends a late one, so it hands
- * its connection back instead of keeping it from the pages.
+ * its connection back instead of keeping it from the pages; and a connection
+ * that says nothing at all is dropped after READ_GIVE_UP_MS.
  */
 export async function limitedRead<R extends pg.QueryResultRow>(
   pool: pg.Pool,
@@ -432,7 +483,7 @@ export async function limitedRead<R extends pg.QueryResultRow>(
         pool,
         label,
         (client) => client.query<R>(sql, params),
-        { statementTimeoutMs: limit.timeoutMs },
+        { statementTimeoutMs: limit.timeoutMs, giveUpAfterMs: READ_GIVE_UP_MS },
       );
 }
 

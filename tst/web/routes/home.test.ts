@@ -5,6 +5,7 @@ import type { EventRequest } from '../../../src/lib/repositories/postgresEventRe
 import type { FeedbackAsk } from '../../../src/lib/repositories/postgresFeedbackRepository.js';
 import { memoryFeedbackStore } from '../../lib/hostingPath/feedbackFakes.js';
 
+import { COUNT_READ_LIMIT } from '../../../src/web/menuCounts.js';
 import { STYLE } from '../../../src/web/pages.js';
 import { DashboardPageDeps } from '../../../src/web/routes/dashboardPages.js';
 import {
@@ -122,7 +123,14 @@ describe('Home report cards', () => {
     );
     const out = await render({ identity: async () => identity });
     expect(identity.listChangesPage).toHaveBeenCalledTimes(1);
-    expect(identity.listChangesPage).toHaveBeenCalledWith({ limit: 10 });
+    expect(identity.listChangesPage).toHaveBeenCalledWith(
+      { limit: 10 },
+      COUNT_READ_LIMIT,
+    );
+    expect(identity.listIdentityNames).toHaveBeenCalledWith(
+      expect.any(Array),
+      COUNT_READ_LIMIT,
+    );
     const card =
       /Latest identity changes<\/span>[\s\S]*?<\/details>/.exec(out)?.[0] ?? '';
     expect(card.match(/<tr>/g)).toHaveLength(11); // the head row and 10 changes
@@ -312,7 +320,12 @@ describe('Home: one card, a collapsible per month (Hai, 2026-11-16)', () => {
     );
     const store = fakeEventRequests(rows);
     const out = await render({ eventRequests: async () => store });
-    expect(store.listByStatus).toHaveBeenCalledWith(['pending'], 50, 'oldest');
+    expect(store.listByStatus).toHaveBeenCalledWith(
+      ['pending'],
+      50,
+      'oldest',
+      COUNT_READ_LIMIT,
+    );
     const section = monthSection(out, 'Host requests');
     expect(section).toMatch(/^<details class="ui-collapsible">/);
     expect(section).toContain(
@@ -396,7 +409,11 @@ describe('Home open workspace items card', () => {
     const ws = seededWorkspace();
     await render({ workspace: async () => ws });
     expect(ws.statusCounts).toHaveBeenCalledTimes(1);
-    expect(ws.statusCounts).toHaveBeenCalledWith([SEPT, OCT]);
+    expect(ws.statusCounts).toHaveBeenCalledWith([SEPT, OCT], COUNT_READ_LIMIT);
+    expect(ws.monthState.mock.calls).toEqual([
+      [SEPT, COUNT_READ_LIMIT],
+      [OCT, COUNT_READ_LIMIT],
+    ]);
     expect(ws.listRows).not.toHaveBeenCalled();
     expect(ws.statusesByMember).not.toHaveBeenCalled();
   });

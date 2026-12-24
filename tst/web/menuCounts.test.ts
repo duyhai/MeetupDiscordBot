@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   COUNT_FAILED_KEEP_MS,
+  COUNT_GIVE_UP_MS,
   COUNT_KEEP_MS,
   COUNT_QUERY_TIMEOUT_MS,
   MENU_COUNTS_DEADLINE_MS,
@@ -66,13 +67,29 @@ function setup(over: Partial<DashboardPageDeps> = {}) {
 
 describe('the menu counts', () => {
   it('each comes from one cheap read', async () => {
-    const made = setup();
+    const promoted = fakePromotedHosts();
+    const made = setup({
+      promotionReady: () => ({
+        candidates: [candidate('1')],
+        seen: new Map(),
+        uncounted: 0,
+      }),
+      promotedHosts: async () => promoted,
+    });
     expect(await createMenuCounts(made.deps).all()).toEqual({
       workspace: 3,
       suspensions: 2,
       identity: 3,
       hostRequests: 1,
+      hostPromotion: 1,
     });
+    // Each with the short limit: a slow one is ended by the database.
+    expect(made.requests.countByStatus.mock.calls).toEqual([
+      [{ timeoutMs: COUNT_QUERY_TIMEOUT_MS }],
+    ]);
+    expect(promoted.list.mock.calls).toEqual([
+      [{ timeoutMs: COUNT_QUERY_TIMEOUT_MS }],
+    ]);
     expect(made.workspace.statusCounts).toHaveBeenCalledTimes(1);
     expect(made.workspace.listRows).not.toHaveBeenCalled();
     expect(made.suspensions.countEndingBy).toHaveBeenCalledWith(
@@ -229,6 +246,9 @@ describe('the menu counts', () => {
         identity: 'unknown',
         workspace: 3,
       });
+      // Only the read's own limit is left, and it ends too.
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(COUNT_GIVE_UP_MS);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
@@ -279,12 +299,35 @@ describe('one read of each count for everyone', () => {
     (await Promise.all(views)).forEach((seen) => {
       expect(seen).toMatchObject({ identity: 'unknown', workspace: 3 });
     });
-    // Still hung, long after every keep time: still the one query.
-    await vi.advanceTimersByTimeAsync(5 * COUNT_KEEP_MS);
+    // Still hung a moment later: still the one query.
     const later = counts.all();
     await vi.advanceTimersByTimeAsync(MENU_COUNTS_DEADLINE_MS);
     expect((await later).identity).toBe('unknown');
     expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('a read that never answers is given up on: a failure, then a new read that works', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockReturnValue(undefined);
+    const made = setup();
+    made.identity.countChangesSince.mockReturnValueOnce(new Promise(() => {}));
+    const counts = createMenuCounts(made.deps);
+    const first = counts.all();
+    await vi.advanceTimersByTimeAsync(MENU_COUNTS_DEADLINE_MS);
+    expect((await first).identity).toBe('unknown');
+    await vi.advanceTimersByTimeAsync(
+      COUNT_GIVE_UP_MS - MENU_COUNTS_DEADLINE_MS,
+    );
+    expect(warn.mock.calls.map(String)).toContain(
+      'Dashboard menu count identity failed: WorkspaceDeadlineError',
+    );
+    // Now a kept failure: answered at once, no 0.8 s wait on every page.
+    expect((await counts.all()).identity).toBe('unknown');
+    expect(made.identity.countChangesSince).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(COUNT_FAILED_KEEP_MS);
+    expect((await counts.all()).identity).toBe(3);
+    expect(COUNT_GIVE_UP_MS).toBeGreaterThanOrEqual(2_000);
+    expect(COUNT_GIVE_UP_MS).toBeLessThanOrEqual(3_000);
   });
 
   it('keeps an answer for its time, then reads again', async () => {

@@ -38,6 +38,7 @@ import {
   countText,
   createMenuCounts,
   workspaceCount,
+  COUNT_READ_LIMIT,
 } from '../menuCounts.js';
 import type { HomeReports } from '../pages.js';
 import type { EventRequest } from '../../lib/repositories/postgresEventRequestRepository.js';
@@ -152,8 +153,8 @@ async function readWorkspace(
   }
   const ws = await deps.workspace();
   const [counts, states] = await Promise.all([
-    ws.statusCounts(months),
-    Promise.all(months.map((p) => ws.monthState(p))),
+    ws.statusCounts(months, COUNT_READ_LIMIT),
+    Promise.all(months.map((p) => ws.monthState(p, COUNT_READ_LIMIT))),
   ]);
   return {
     counts,
@@ -601,7 +602,10 @@ async function identityBody(
   deps: Pick<DashboardPageDeps, 'identity'>,
 ): Promise<SafeHtml> {
   const reader = await deps.identity();
-  const rows = await reader.listChangesPage({ limit: IDENTITY_SHOWN });
+  const rows = await reader.listChangesPage(
+    { limit: IDENTITY_SHOWN },
+    COUNT_READ_LIMIT,
+  );
   if (!Array.isArray(rows) || !rows.every(isListRow)) {
     throw new TypeError('identity rows');
   }
@@ -614,6 +618,7 @@ async function identityBody(
             scopeId: r.scopeId,
             subjectId: r.subjectId,
           })),
+          COUNT_READ_LIMIT,
         );
   if (!(names instanceof Map)) {
     throw new TypeError('identity names');
@@ -935,6 +940,7 @@ export async function renderHomeReports(
           ['pending'],
           PENDING_READ,
           'oldest',
+          COUNT_READ_LIMIT,
         ),
     );
     const [
