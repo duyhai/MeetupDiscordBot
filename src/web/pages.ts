@@ -1281,8 +1281,8 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
 .ft-list{margin:var(--s4) 0;padding:0;list-style:none;overflow-wrap:anywhere;border-top:1px solid var(--line)}
 .ft-list>li{display:grid;grid-template-columns:minmax(0,1fr) 17rem auto;gap:var(--s1) var(--s4);align-items:center;
 padding:10px 0;border-bottom:1px solid var(--line)}
-.ft-list h2{margin:0;font-size:1rem;line-height:1.5}
-.ft-list p{margin:0}
+.ft-what h2{margin:0;font-size:1rem;line-height:1.5}
+.ft-what p{margin:0}
 .ft-what>.muted,.ft-now>.muted{font-size:var(--t-sm);line-height:1.4}
 .ft-what>.note{margin-top:var(--s1)}
 .ft-now{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);min-width:0}
