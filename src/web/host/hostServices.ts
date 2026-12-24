@@ -51,6 +51,7 @@ import { HostEventsDeps, hostedEvents } from '../../lib/hosts/hostEvents.js';
 import { PostgresEventAnnouncementRepository } from '../../lib/repositories/postgresEventAnnouncementRepository.js';
 import type { AnnounceRouteDeps } from './announcePage.js';
 import { PublishDeps, publishRequest } from '../../lib/hosts/publishRequest.js';
+import { readStandings } from '../../lib/hosts/standing.js';
 import { DiscordRequestDeps } from '../../lib/hosts/discordRequests.js';
 import {
   DecisionDeps,
@@ -742,6 +743,17 @@ export function productionDiscordRequestDeps(
         names: async () => new Map<string, string>(),
       }),
     ),
+    standing: async (memberId) =>
+      (
+        await readStandings(
+          {
+            bans: () => PostgresBanRepository.instance(),
+            suspensions: () => PostgresSuspensionRepository.instance(),
+            now: () => new Date(),
+          },
+          [memberId],
+        )
+      ).get(memberId) ?? { banned: false },
     tip: getRandomTip,
     alert: alertVia(getClient),
     origin: dashboardOrigin(),

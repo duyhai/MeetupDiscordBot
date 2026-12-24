@@ -9,6 +9,11 @@ import {
   type NewHosts,
 } from '../../lib/hostingPath/newHost.js';
 import { prefixFor } from '../../lib/hosts/eventRequest.js';
+import {
+  Standing,
+  readStandings,
+  standingLabels,
+} from '../../lib/hosts/standing.js';
 import { TIP_LINE } from '../../lib/hosts/requestPost.js';
 import {
   ExistingEvent,
@@ -56,7 +61,7 @@ import {
   safeHref,
 } from '../html.js';
 import { discordUserLink, memberHistoryLink, memberLink } from '../links.js';
-import { dashboardPage, load, notFound } from '../pageKit.js';
+import { dashboardPage, load, loadOptional, notFound } from '../pageKit.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
 import { collapsible, confirmModal } from '../ui/index.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
@@ -85,6 +90,8 @@ const MEMBER_ID = /^[0-9]{1,20}$/;
 const EVENT_ID = /^[A-Za-z0-9]{1,32}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RECENT_DECIDED = 20;
+/** Less than the page's own deadline: without them the queue still opens. */
+const STANDING_DEADLINE_MS = 3_000;
 /** How many of one status a filtered page lists. */
 const FILTERED_LIMIT = 100;
 
@@ -596,6 +603,8 @@ interface CardContext {
   own?: boolean;
   /** It may be the viewer's own (mayBeOwnRequest): the answers were not read. */
   linkFirst?: boolean;
+  /** Whether they are banned or suspended; undefined: not read (see standingsOf). */
+  standing?: Standing | 'unavailable';
 }
 
 /** Exported for its tests. */
@@ -617,6 +626,11 @@ export function requestCard(
   const asks = reads && !linkFirst ? context.feedback : undefined;
   const feedback = asks === undefined ? undefined : { asks, csrf, now };
   const said = Array.isArray(asks) && asks.length > 0;
+  const standing = reads ? context.standing : undefined;
+  const labels =
+    standing === undefined || standing === 'unavailable'
+      ? []
+      : standingLabels(standing);
   let newHost: SafeHtml | '' = '';
   let marked = false;
   if (record === 'unavailable' || (record?.newHost && !context.asOf)) {
@@ -655,7 +669,18 @@ export function requestCard(
   return html`<div class="card">
     ${requestCardTarget(r.id)}
     <h3>${memberText(r.title)}</h3>
-    <p>${statusBadge(r)} ${marked ? NEW_HOST_BADGE : ''} ${tierBadge(r)}</p>
+    <p>
+      ${statusBadge(r)}
+      ${labels.map((label) => html`<span class="badge attn">${label}</span> `)}
+      ${marked ? NEW_HOST_BADGE : ''} ${tierBadge(r)}
+    </p>
+    ${
+      standing === 'unavailable'
+        ? html`<p class="note">
+            We can't check whether they are banned or suspended right now.
+          </p>`
+        : ''
+    }
     ${hostDetails(r, context.hosted, context.asked)} ${newHost}
     ${linkFirst ? LINK_TO_READ : ''}
     <p>
@@ -717,6 +742,8 @@ type QueueView = {
   own?: Set<string>;
   /** The requests that may be the viewer's own: their answers were not read. */
   linkFirst?: Set<string>;
+  /** By request id, for a leader and never their own; absent: not read. */
+  standings: Map<string, Standing | 'unavailable'>;
   counts: StatusCounts;
   /** Publishes that got stuck; none when they could not be read. */
   stuck: EventRequest[];
@@ -755,6 +782,7 @@ function queueBody(
           : view.feedback,
       own: r.discordUserId === viewerDiscordId || mine.has(r.id),
       linkFirst: view.linkFirst?.has(r.id),
+      standing: view.standings.get(r.id),
     });
   const lists =
     view.kind === 'default'
@@ -848,6 +876,8 @@ export function registerHostRequestRoutes(
     | 'feedback'
     | 'viewerMeetupId'
     | 'hostingPathOn'
+    | 'bans'
+    | 'suspensions'
   >,
 ): void {
   const refusalPosts = new FixedWindowLimiter(1, REFUSAL_AUDIT_WINDOW_MS, () =>
@@ -924,6 +954,46 @@ export function registerHostRequestRoutes(
           } catch {
             return { hosted: new Map<string, number>(), asked };
           }
+        };
+        // Whether someone waiting for an answer is banned or suspended: for a
+        // leader, never about themselves. It refuses nothing, and when it
+        // can't be read the card says so instead of showing nothing.
+        const standingsOf = async (
+          rows: EventRequest[],
+        ): Promise<QueueView['standings']> => {
+          const open = rows.filter(
+            (r) => r.status !== 'published' && r.status !== 'denied',
+          );
+          if (open.length === 0 || (await checking) !== 'leader') {
+            return new Map();
+          }
+          const read = await loadOptional(
+            'bans and suspensions',
+            async () => {
+              const viewer = await viewerMeetupIds(deps, session.userId);
+              const others = open.filter(
+                (r) =>
+                  !isOwnRequest(r, {
+                    discordUserId: session.userId,
+                    meetupIds: viewer.all,
+                  }),
+              );
+              const byMember = await readStandings(
+                deps,
+                others.map((r) => r.meetupMemberId),
+              );
+              return new Map(
+                others.flatMap((r) => {
+                  const standing = byMember.get(r.meetupMemberId);
+                  return standing ? [[r.id, standing] as const] : [];
+                }),
+              );
+            },
+            STANDING_DEADLINE_MS,
+          );
+          return read.ok
+            ? read.value
+            : new Map(open.map((r) => [r.id, 'unavailable'] as const));
         };
         // The new host marks: for a leader, on open requests of guest hosts.
         const newHostsFor = async (
@@ -1067,10 +1137,11 @@ export function registerHostRequestRoutes(
             FILTERED_LIMIT,
             status === 'published' || status === 'denied' ? 'newest' : 'oldest',
           );
-          const [checklists, hosts, newHosts] = await Promise.all([
+          const [checklists, hosts, newHosts, standings] = await Promise.all([
             checklistsOf(listed.filter((r) => r.status !== 'pending')),
             hostedOf(listed),
             newHostsFor(listed),
+            standingsOf(listed),
           ]);
           return {
             kind: 'one',
@@ -1079,6 +1150,7 @@ export function registerHostRequestRoutes(
             checklists,
             ...hosts,
             ...newHosts,
+            standings,
             counts: await counting,
             stuck: await findingStuck,
           };
@@ -1088,10 +1160,11 @@ export function registerHostRequestRoutes(
           store.listByStatus(['failed', 'publishing']),
           store.listDecided(RECENT_DECIDED),
         ]);
-        const [checklists, hosts, newHosts] = await Promise.all([
+        const [checklists, hosts, newHosts, standings] = await Promise.all([
           checklistsOf([...attention, ...decided]),
           hostedOf([...pending, ...attention]),
           newHostsFor([...pending, ...attention]),
+          standingsOf([...pending, ...attention]),
         ]);
         return {
           kind: 'default',
@@ -1101,6 +1174,7 @@ export function registerHostRequestRoutes(
           checklists,
           ...hosts,
           ...newHosts,
+          standings,
           counts: await counting,
           stuck: attention.filter((r) => isStuck(r, deps.now())),
         };

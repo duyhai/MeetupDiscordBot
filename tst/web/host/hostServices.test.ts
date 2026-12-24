@@ -203,6 +203,36 @@ describe('productionDiscordRequestDeps', () => {
       productionDecisionDeps(() => undefined).isLeadership,
     );
   });
+
+  it('reads bans and suspensions for the warning, and rejects when it cannot', async () => {
+    vi.useFakeTimers({ now: new Date('2027-01-05T20:00:00Z') });
+    try {
+      const bans = vi
+        .spyOn(PostgresBanRepository, 'instance')
+        .mockResolvedValue({
+          activeMemberIds: async () => new Set(['3']),
+        } as never);
+      vi.spyOn(PostgresSuspensionRepository, 'instance').mockResolvedValue({
+        listByMemberIds: async () => [
+          {
+            memberId: '3',
+            suspendedAt: new Date('2026-12-14T00:00:00Z'),
+            durationDays: 30,
+          },
+        ],
+      } as never);
+      const { standing } = productionDiscordRequestDeps(() => undefined);
+      expect(await standing('3')).toEqual({
+        banned: true,
+        suspendedUntil: '2027-01-12',
+      });
+      bans.mockRejectedValue(new Error('down'));
+      await expect(standing('3')).rejects.toThrow('down');
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
 });
 
 describe('recreateCancelEnabled', () => {

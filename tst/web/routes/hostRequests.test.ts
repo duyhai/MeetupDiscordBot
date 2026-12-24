@@ -37,9 +37,12 @@ import {
 import {
   PAGE_NOW,
   eventRequestRow,
+  fakeBans,
   fakeEventRequests,
   fakeOrganizerDeps,
   fakePageDeps,
+  fakeSuspensions,
+  suspensionRow,
 } from './pageFakes.js';
 
 afterEach(() => {
@@ -82,6 +85,10 @@ async function setup(
     feedback?: Partial<FeedbackAsk>[] | Error;
     /** The viewer's linked Meetup id; null: none linked; an Error: it cannot be read. Absent: no reader. */
     viewerMeetupId?: string | Error | null;
+    /** Meetup ids with an active ban; an Error: bans cannot be read. */
+    banned?: string[] | Error;
+    /** Live suspension records, by Meetup id: first day and length. */
+    suspended?: Record<string, [string, number]>;
   } = {},
 ) {
   let clock = PAGE_NOW.getTime();
@@ -147,6 +154,24 @@ async function setup(
     }
     return options.viewerMeetupId ?? undefined;
   });
+  const activeMemberIds = vi.fn(async (ids: string[]) => {
+    const { banned = [] } = options;
+    if (banned instanceof Error) {
+      throw banned;
+    }
+    return new Set(banned.filter((id) => ids.includes(id)));
+  });
+  const listByMemberIds = vi.fn(async (ids: string[]) =>
+    Object.entries(options.suspended ?? {})
+      .filter(([id]) => ids.includes(id))
+      .map(([memberId, [day, durationDays]]) =>
+        suspensionRow({
+          memberId,
+          suspendedAt: new Date(`${day}T00:00:00Z`),
+          durationDays,
+        }),
+      ),
+  );
   const { req } = await makeApp({
     now: () => PAGE_NOW.getTime(),
     protectedRoutes: (r) =>
@@ -160,6 +185,11 @@ async function setup(
           findExistingEvent,
           denyCheckDeadlineMs: 30,
           now,
+          bans: async () => ({ ...fakeBans(), activeMemberIds }),
+          suspensions: async () => ({
+            ...fakeSuspensions({}),
+            listByMemberIds,
+          }),
           ...(options.hosted === undefined ? {} : { hostedCounts }),
           ...(options.newHosts === undefined ? {} : { newHosts }),
           ...(options.feedback === undefined ? {} : { feedback }),
@@ -188,6 +218,8 @@ async function setup(
     asks: memory.rows,
     hostedCounts,
     newHosts,
+    activeMemberIds,
+    listByMemberIds,
     get,
     post,
   };
@@ -1285,6 +1317,88 @@ describe('queue actions', () => {
     );
     const odd = await get(`${QUEUE}?result=${encodeURIComponent(HOSTILE)}`);
     expect(odd.text).not.toContain('<script>alert');
+  });
+});
+
+describe('a request from someone banned or suspended', () => {
+  const badge = (text: string) => `<span class="badge attn">${text}</span>`;
+  // The menu has a page called Banned, so only the badges count.
+  const MARKED = /badge attn">(Banned|Suspended until)/;
+  const CANT = "We can't check whether they are banned or suspended";
+  // Four days before the page's clock, for 30 days.
+  const from = dayjs(PAGE_NOW).subtract(4, 'day');
+  const day = from.format('YYYY-MM-DD');
+  const until = `Suspended until ${from.add(29, 'day').format('MMM D, YYYY')}`;
+
+  it('says so to a leader, on every request still to be decided', async () => {
+    const { get, activeMemberIds } = await setup({
+      rows: [
+        eventRequestRow({ id: '1', meetupMemberId: '4242' }),
+        eventRequestRow({ id: '2', meetupMemberId: '4343', status: 'failed' }),
+        eventRequestRow({ id: '3', meetupMemberId: '4444', status: 'denied' }),
+      ],
+      banned: ['4242', '4444'],
+      suspended: { '4343': [day, 30] },
+    });
+    const { text } = await get(QUEUE);
+    expect(activeMemberIds).toHaveBeenCalledWith(['4242', '4343']);
+    expect(text.split(badge('Banned'))).toHaveLength(2);
+    expect(text).toContain(badge(until));
+    // It refuses nothing: a leader still decides.
+    expect(text).toContain('Approve');
+    const one = await get(`${QUEUE}?status=pending`);
+    expect(one.text).toContain(badge('Banned'));
+  });
+
+  it('says nothing about someone with neither, or whose suspension is over', async () => {
+    const { get } = await setup({ suspended: { '4242': ['2025-01-01', 30] } });
+    const { text } = await get(QUEUE);
+    expect(text).not.toMatch(MARKED);
+    expect(text).not.toContain(CANT);
+  });
+
+  it.each([false, new Error('discord down')])(
+    'is not shown, or even read, for a Moderator (%s)',
+    async (leader) => {
+      const { get, activeMemberIds, listByMemberIds } = await setup({
+        leader,
+        banned: ['4242'],
+        suspended: { '4242': [day, 30] },
+      });
+      const { text } = await get(QUEUE);
+      expect(text).toContain('Host requests');
+      expect(text).not.toMatch(MARKED);
+      expect(activeMemberIds).not.toHaveBeenCalled();
+      expect(listByMemberIds).not.toHaveBeenCalled();
+    },
+  );
+
+  it('is not shown to a leader about themselves', async () => {
+    const byDiscord = await setup({
+      rows: [eventRequestRow({ discordUserId: USER.id })],
+      banned: ['4242'],
+    });
+    expect((await byDiscord.get(QUEUE)).text).not.toContain(badge('Banned'));
+    const byMeetup = await setup({
+      viewerMeetupId: '4242',
+      banned: ['4242'],
+    });
+    expect((await byMeetup.get(QUEUE)).text).not.toContain(badge('Banned'));
+  });
+
+  it('says it cannot be checked, never nothing', async () => {
+    const { get } = await setup({ banned: new Error('db down') });
+    const { status, text } = await get(QUEUE);
+    expect(status).toBe(200);
+    expect(text).toContain(CANT);
+    // Nor when it is not known which request is the leader's own.
+    const unknown = await setup({
+      viewerMeetupId: new Error('db down'),
+      banned: ['4242'],
+    });
+    const page = (await unknown.get(QUEUE)).text;
+    expect(page).toContain(CANT);
+    expect(page).not.toContain(badge('Banned'));
   });
 });
 

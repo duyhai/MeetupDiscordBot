@@ -30,6 +30,7 @@ import {
 } from './eventRequest.js';
 import { pacificDay } from './hostEvents.js';
 import { PublishOutcome, startHasPassed } from './publishRequest.js';
+import { Standing, standingLabels } from './standing.js';
 import { withDeadline } from '../../util/deadline.js';
 import {
   DECISION_MESSAGES,
@@ -103,7 +104,16 @@ export interface DiscordRequestDeps {
    * 'off': the feature is off. Rejects when it cannot be read.
    */
   newHost: (meetupMemberId: string) => Promise<'new' | 'not-new' | 'off'>;
+  /**
+   * Whether the host is banned or suspended, for the same private warning.
+   * Rejects when it cannot be read.
+   */
+  standing: (meetupMemberId: string) => Promise<Standing>;
+  /** Tests only: how long that read may take (STANDING_DEADLINE_MS). */
+  standingDeadlineMs?: number;
 }
+
+const STANDING_DEADLINE_MS = 5_000;
 
 export const UNLINKED_NUDGE = (origin: string) =>
   'Your Discord account is not linked to a Meetup account yet, so the request ' +
@@ -275,20 +285,74 @@ export const NEW_HOST_WARNING =
 export const NEW_HOST_UNREADABLE =
   "We can't check whether this is a new host right now. Look at the request before you approve.";
 
+const LOOK_FIRST = 'Look at the request before you approve.';
+export const STANDING_WARNING = (labels: string[]) =>
+  `**${labels.join('. ')}.** ${LOOK_FIRST}`;
+export const STANDING_UNREADABLE = `We can't check whether this person is banned or suspended right now. ${LOOK_FIRST}`;
+
+const readFailed = (what: string, error: unknown) =>
+  logger.warn(
+    `${what} read failed: ${error instanceof Error ? error.name : 'Error'}`,
+  );
+
+/** What to say about a ban or suspension; undefined when there is neither. */
+async function standingWarning(
+  deps: DiscordRequestDeps,
+  request: EventRequest,
+  discordUserId: string,
+): Promise<string | undefined> {
+  // Not to a leader about themselves.
+  if (request.discordUserId === discordUserId) {
+    return undefined;
+  }
+  try {
+    const labels = standingLabels(
+      await withDeadline(
+        deps.standingDeadlineMs ?? STANDING_DEADLINE_MS,
+        async () => deps.standing(request.meetupMemberId),
+      ),
+    );
+    return labels.length === 0 ? undefined : STANDING_WARNING(labels);
+  } catch (error: unknown) {
+    readFailed('Ban and suspension', error);
+    // Never "fine": say it could not be checked.
+    return STANDING_UNREADABLE;
+  }
+}
+
+/** What to say about a new host. Community Hosts are never one. */
+async function newHostWarning(
+  deps: DiscordRequestDeps,
+  request: EventRequest,
+): Promise<string | undefined> {
+  if (request.tier !== 'regular') {
+    return undefined;
+  }
+  try {
+    return (await deps.newHost(request.meetupMemberId)) === 'new'
+      ? NEW_HOST_WARNING
+      : undefined;
+  } catch (error: unknown) {
+    readFailed('New host', error);
+    // Never "not a new host": say it could not be checked.
+    return NEW_HOST_UNREADABLE;
+  }
+}
+
 /**
  * The warning to show instead of approving, or undefined to go on. Only for
- * a waiting request of a guest host, and only to Leadership: for anyone
- * else the record is not even read, and the shared service refuses them.
+ * a waiting request, and only to Leadership: for anyone else nothing about
+ * the person is even read, and the shared service refuses them.
  * 'leadership-unavailable': the check failed or took too long. The press
  * stops there: the service's own check could succeed a moment later, and a
- * leader would approve a new host with no warning.
+ * leader would approve with no warning.
  */
-async function newHostWarning(
+async function warningBefore(
   deps: DiscordRequestDeps,
   request: EventRequest,
   discordUserId: string,
 ): Promise<{ warning: string } | 'leadership-unavailable' | undefined> {
-  if (request.status !== 'pending' || request.tier !== 'regular') {
+  if (request.status !== 'pending') {
     return undefined;
   }
   let leader: boolean;
@@ -306,17 +370,13 @@ async function newHostWarning(
   if (!leader) {
     return undefined;
   }
-  try {
-    return (await deps.newHost(request.meetupMemberId)) === 'new'
-      ? { warning: NEW_HOST_WARNING }
-      : undefined;
-  } catch (error: unknown) {
-    logger.warn(
-      `New host read failed: ${error instanceof Error ? error.name : 'Error'}`,
-    );
-    // Never "not a new host": say it could not be checked.
-    return { warning: NEW_HOST_UNREADABLE };
-  }
+  const warnings = (
+    await Promise.all([
+      standingWarning(deps, request, discordUserId),
+      newHostWarning(deps, request),
+    ])
+  ).filter((text) => text !== undefined);
+  return warnings.length === 0 ? undefined : { warning: warnings.join('\n') };
 }
 
 async function decideFromDiscord(
@@ -348,7 +408,7 @@ async function decideFromDiscord(
     return;
   }
   if (action === 'approve' && warned === undefined) {
-    const checked = await newHostWarning(deps, current, interaction.user.id);
+    const checked = await warningBefore(deps, current, interaction.user.id);
     if (checked === 'leadership-unavailable') {
       await interaction.followUp({
         content: resultText(deps.origin, 'leadership-unavailable'),
