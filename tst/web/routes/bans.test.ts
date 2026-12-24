@@ -1,3 +1,5 @@
+import vm from 'node:vm';
+
 import express from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -8,7 +10,10 @@ import {
 } from '../../../src/web/routes/dashboardPages.js';
 import { liftBan } from '../../../src/lib/bans/service.js';
 import { baseSecurityHeaders } from '../../../src/web/dashboardRouter.js';
-import { BAN_PHOTO_SCRIPT } from '../../../src/web/pageKit.js';
+import {
+  BAN_PHOTO_SCRIPT,
+  PAGE_ADDRESS_SCRIPT,
+} from '../../../src/web/pageKit.js';
 import { STYLE } from '../../../src/web/pages.js';
 import {
   BAN_REQUEST_DEADLINE_MS,
@@ -483,6 +488,36 @@ const location = (res: { headers: Record<string, unknown> }) =>
 /** The redirect: the code, and for a refusal the pop-up it reopens. */
 const BACK = (code: string, open?: string) =>
   `/dashboard/bans?result=${code}${open ? `&open=${open}` : ''}`;
+/** The text of the first textarea with this name, as it is in the markup (escaped). */
+const textareaIn = (body: string, name: string) =>
+  new RegExp(`<textarea[^>]*name="${name}"[^>]*>\\n?([^<]*)</textarea>`).exec(
+    body,
+  )?.[1];
+
+/** A refused submit answered in place: its status, its message once, in the one open pop-up. */
+function refusedIn(
+  res: { status: number; text: string; headers: Record<string, unknown> },
+  code: keyof typeof BAN_RESULT_MESSAGES,
+  kind: 'add' | 'import' | 'lift',
+  status = 422,
+) {
+  expect(res.status).toBe(status);
+  expect(res.headers.location).toBeUndefined();
+  expect(res.headers['cache-control']).toBe('no-store');
+  expect(res.text.split(BAN_RESULT_MESSAGES[code])).toHaveLength(2);
+  const open =
+    /<details class="ui-modal" data-modal open>[\s\S]*?<\/dialog>/.exec(
+      res.text,
+    )?.[0] ?? '';
+  expect(open).toContain(BAN_RESULT_MESSAGES[code]);
+  expect(open).toContain(
+    kind === 'lift' ? '/lift"' : 'action="/dashboard/bans"',
+  );
+  expect(open.includes('<details class="ui-collapsible" open>')).toBe(
+    kind !== 'add',
+  );
+}
+
 const ADD = { memberId: '424242', memberName: 'Ann', bannedOn: '', notes: '' };
 
 describe('ban forms on the Banned tab', () => {
@@ -599,7 +634,8 @@ describe('ban forms on the Banned tab', () => {
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     const res = await pending;
-    expect(location(res)).toBe(BACK('leadership-unavailable'));
+    expect(res.status).toBe(503);
+    expect(res.text).toContain(BAN_RESULT_MESSAGES['leadership-unavailable']);
     expect(banActions.record).not.toHaveBeenCalled();
   });
 
@@ -626,20 +662,18 @@ describe('ban forms on the Banned tab', () => {
     await vi.advanceTimersByTimeAsync(BAN_REQUEST_DEADLINE_MS - 1);
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
-    expect(location(await pending)).toBe(BACK('error', 'add'));
+    refusedIn(await pending, 'error', 'add', 503);
   });
 
   it('a service that throws answers error', async () => {
     const { post } = await postSetup({
       actions: { record: vi.fn(() => Promise.reject(new Error('db down'))) },
     });
-    expect(location(await post('/dashboard/bans', ADD))).toBe(
-      BACK('error', 'add'),
-    );
+    refusedIn(await post('/dashboard/bans', ADD), 'error', 'add', 503);
   });
 
-  it('Review Focus 2: a spoofed member id reaches the service as typed and the notice is fixed text', async () => {
-    const { post, get, banActions } = await postSetup({
+  it('Review Focus 2: a spoofed member id reaches the service as typed and comes back escaped, under fixed text', async () => {
+    const { post, banActions } = await postSetup({
       actions: {
         record: vi.fn(async () => ({ code: 'bad-member-id' as const })),
       },
@@ -648,10 +682,9 @@ describe('ban forms on the Banned tab', () => {
     expect(banActions.record).toHaveBeenCalledWith(
       expect.objectContaining({ memberId: '١٢٣<b>' }),
     );
-    expect(location(res)).toBe(BACK('bad-member-id', 'add'));
-    const page = await get(location(res));
-    expect(page.text).toContain(BAN_RESULT_MESSAGES['bad-member-id']);
-    expect(page.text).not.toContain('١٢٣');
+    refusedIn(res, 'bad-member-id', 'add');
+    expect(res.text).toContain('value="١٢٣&lt;b&gt;"');
+    expect(res.text).not.toContain('١٢٣<b>');
   });
 
   it('?result=<script> and unknown codes render no notice', async () => {
@@ -673,7 +706,7 @@ describe('ban forms on the Banned tab', () => {
     }
   });
 
-  it('an import refusal renders 422 with Row N lines and nothing from the CSV', async () => {
+  it('an import refusal renders 422 with Row N lines, the CSV only in its own box', async () => {
     const errors = Array.from({ length: 12 }, (_, i) => ({
       row: i + 2,
       code: 'member-id' as const,
@@ -704,8 +737,10 @@ describe('ban forms on the Banned tab', () => {
     expect(text).toContain('Row 10:');
     expect(text).not.toContain('Row 11:');
     expect(text).toContain('…and 3 more');
-    expect(res.text).not.toContain('Evil');
-    expect(res.text).not.toMatch(/<textarea[^>]*name="csv"[^>]*>[^<]+</);
+    expect(res.text.split('Evil')).toHaveLength(2);
+    expect(textareaIn(res.text, 'csv')).toBe(
+      'member_id,member_name,banned_on,notes\nx,Evil&lt;b&gt;Name,,',
+    );
     expect(res.text).toContain('<ul');
   });
 
@@ -714,16 +749,16 @@ describe('ban forms on the Banned tab', () => {
     expect(location(await post('/dashboard/bans/import', { csv: 'a,b' }))).toBe(
       BACK('imported'),
     );
-    expect(location(await post('/dashboard/bans/import', { csv: '' }))).toBe(
-      BACK('invalid', 'import'),
+    refusedIn(
+      await post('/dashboard/bans/import', { csv: '' }),
+      'invalid',
+      'import',
     );
-    expect(location(await post('/dashboard/bans/import'))).toBe(
-      BACK('invalid', 'import'),
-    );
+    refusedIn(await post('/dashboard/bans/import'), 'invalid', 'import');
     expect(banActions.import).toHaveBeenCalledTimes(1);
   });
 
-  it('POST /bans/abc/lift is a 404; a missing reason redirects reason-required', async () => {
+  it('POST /bans/abc/lift is a 404; a missing reason answers reason-required', async () => {
     const repo = {
       record: vi.fn(),
       importMany: vi.fn(),
@@ -744,27 +779,34 @@ describe('ban forms on the Banned tab', () => {
       const res = await post(`/dashboard/bans/${id}/lift`, { reason: 'r' });
       expect(res.status).toBe(404);
     }
-    expect(location(await post('/dashboard/bans/3/lift'))).toBe(
-      BACK('reason-required', 'lift-3'),
+    refusedIn(await post('/dashboard/bans/3/lift'), 'reason-required', 'lift');
+    refusedIn(
+      await post('/dashboard/bans/3/lift', { reason: 'ok' }),
+      'not-active',
+      'lift',
     );
-    expect(
-      location(await post('/dashboard/bans/3/lift', { reason: 'ok' })),
-    ).toBe(BACK('not-active', 'lift-3'));
     expect(repo.lift).toHaveBeenCalledWith(3, USER.id, 'ok');
     expect(serviceDeps.isLeadership).not.toHaveBeenCalled();
   });
 
   it('a repeated field is invalid', async () => {
     const { postRaw, banActions } = await postSetup();
-    expect(
-      location(await postRaw('/dashboard/bans', 'memberId=1&memberId=2')),
-    ).toBe(BACK('invalid', 'add'));
-    expect(
-      location(await postRaw('/dashboard/bans/import', 'csv=a&csv=b')),
-    ).toBe(BACK('invalid', 'import'));
-    expect(
-      location(await postRaw('/dashboard/bans/3/lift', 'reason=a&reason=b')),
-    ).toBe(BACK('invalid', 'lift-3'));
+    const twice = await postRaw(
+      '/dashboard/bans',
+      'memberId=1&memberId=2&notes=Kept',
+    );
+    refusedIn(twice, 'invalid', 'add');
+    expect(textareaIn(twice.text, 'notes')).toBe('Kept');
+    refusedIn(
+      await postRaw('/dashboard/bans/import', 'csv=a&csv=b'),
+      'invalid',
+      'import',
+    );
+    refusedIn(
+      await postRaw('/dashboard/bans/3/lift', 'reason=a&reason=b'),
+      'invalid',
+      'lift',
+    );
     expect(banActions.record).not.toHaveBeenCalled();
     expect(banActions.import).not.toHaveBeenCalled();
     expect(banActions.lift).not.toHaveBeenCalled();
@@ -1071,7 +1113,12 @@ describe('Banned page: slim rows, forms in pop-ups (D-card option A)', () => {
     ]) {
       expect(img).toContain(attr);
     }
-    expect(words(birch)).toContain('Banned Date unknown');
+    // On a phone the row reads "Ban date unknown"; under the Banned column, "Date unknown".
+    expect(words(birch)).toContain('Ban date unknown');
+    expect(words(birch)).not.toContain('Banned Date unknown');
+    expect(birch).toContain(
+      '<span class="no-date" aria-hidden="true">Date unknown</span>',
+    );
     expect(birch).not.toContain('class="ban-notes"');
   });
 
@@ -1116,7 +1163,7 @@ describe('Banned page: slim rows, forms in pop-ups (D-card option A)', () => {
     expect(words(popup)).toContain('Upload photo');
     // The record: banned on, recorded by, the whole note.
     const text = words(popup);
-    expect(text).toContain('Banned on 2026-09-15');
+    expect(text).toContain('Meetup id 100000031 Banned on 2026-09-15');
     expect(text).toContain('Recorded by staff member');
     expect(text).toContain(LONG_NOTE.trim());
     expect(popup).toContain(
@@ -1183,6 +1230,8 @@ describe('Banned page: slim rows, forms in pop-ups (D-card option A)', () => {
       '<summary class="button ghost" aria-label="Details for Sample Birch Tran">Details</summary>',
     );
     const text = words(birch);
+    // A Moderator reads the id in the list today; the record repeats it.
+    expect(text).toContain('Record Meetup id 100000029');
     expect(text).toContain('Recorded by staff member');
     expect(text).toContain('Uploaded by staff member on Oct 2, 2026');
     expect(text).not.toContain('Lift this ban');
@@ -1204,6 +1253,7 @@ describe('Banned page: slim rows, forms in pop-ups (D-card option A)', () => {
     expect(item).toContain('aria-label="Details for Sample Maple Ho"');
     expect(item).not.toContain('>Manage<');
     const text = words(item);
+    expect(text).toContain('Record Meetup id 100000021');
     expect(text).toContain('Oct 4, 2026 10:00 AM Pacific');
     expect(text).toContain('Made-up original note.');
     expect(item).not.toMatch(/<form/);
@@ -1214,7 +1264,7 @@ describe('Banned page: a failed submit lands back in its pop-up', () => {
   const failing = (code: string) =>
     vi.fn(async () => ({ code })) as unknown as never;
 
-  it('each refused POST redirects with its code and the pop-up to reopen; a success names none', async () => {
+  it('a refused form answers in place, a refused photo redirects with its pop-up; a success names none', async () => {
     const { post } = await postSetup({
       actions: {
         record: failing('bad-date'),
@@ -1222,15 +1272,13 @@ describe('Banned page: a failed submit lands back in its pop-up', () => {
         uploadPhoto: failing('photo-not-accepted'),
       },
     });
-    expect(location(await post('/dashboard/bans', ADD))).toBe(
-      '/dashboard/bans?result=bad-date&open=add',
+    refusedIn(await post('/dashboard/bans', ADD), 'bad-date', 'add');
+    refusedIn(
+      await post('/dashboard/bans/import', { csv: '' }),
+      'invalid',
+      'import',
     );
-    expect(location(await post('/dashboard/bans/import', { csv: '' }))).toBe(
-      '/dashboard/bans?result=invalid&open=import',
-    );
-    expect(location(await post('/dashboard/bans/3/lift'))).toBe(
-      '/dashboard/bans?result=reason-required&open=lift-3',
-    );
+    refusedIn(await post('/dashboard/bans/3/lift'), 'reason-required', 'lift');
     expect(
       location(await post('/dashboard/bans/3/photo', { photo: 'x' })),
     ).toBe('/dashboard/bans?result=photo-not-accepted&open=ban-3');
@@ -1245,20 +1293,16 @@ describe('Banned page: a failed submit lands back in its pop-up', () => {
     expect(
       location(await post('/dashboard/bans/3/lift', { reason: 'r' })),
     ).toBe(BACK('not-leadership'));
-    const down = await postSetup({ leader: new Error('down') });
-    expect(location(await down.post('/dashboard/bans', ADD))).toBe(
-      BACK('leadership-unavailable'),
-    );
   });
 
   it('a ban on a later page goes back to that page (from the Referer, as a page number only)', async () => {
     const { post } = await postSetup({
-      actions: { lift: failing('reason-required') },
+      actions: { uploadPhoto: failing('photo-not-accepted') },
     });
     const from = (referer: string) =>
-      post('/dashboard/bans/3/lift').set('Referer', referer);
+      post('/dashboard/bans/3/photo', { photo: 'x' }).set('Referer', referer);
     expect(location(await from(`${ORIGIN}/dashboard/bans?page=3`))).toBe(
-      '/dashboard/bans?result=reason-required&open=lift-3&page=3',
+      '/dashboard/bans?result=photo-not-accepted&open=ban-3&page=3',
     );
     for (const junk of [
       `${ORIGIN}/dashboard/bans?page=%3Cscript%3E`,
@@ -1268,7 +1312,7 @@ describe('Banned page: a failed submit lands back in its pop-up', () => {
     ]) {
       // eslint-disable-next-line no-await-in-loop -- one request at a time
       expect(location(await from(junk))).toBe(
-        '/dashboard/bans?result=reason-required&open=lift-3',
+        '/dashboard/bans?result=photo-not-accepted&open=ban-3',
       );
     }
   });
@@ -1363,5 +1407,298 @@ describe('Banned page: a failed submit lands back in its pop-up', () => {
     expect(words(popup)).toContain('Nothing was imported.');
     expect(popup).toContain('<details class="ui-collapsible" open>');
     expect(res.text.split('Nothing was imported.')).toHaveLength(2);
+  });
+});
+
+/** The hidden fields that name the list page a re-rendered form was on. */
+const fromField = (name: string, value: string) =>
+  `<input type="hidden" name="${name}" value="${value}" />`;
+
+describe('Banned page: a refused submit keeps what was typed', () => {
+  const failing = (code: string) =>
+    vi.fn(async () => ({ code })) as unknown as never;
+  const NOTES =
+    '\n  First line </textarea><script>x</script>\nsecond "line" & more';
+  const NOTES_HTML =
+    '\n  First line &lt;/textarea&gt;&lt;script&gt;x&lt;/script&gt;\nsecond &quot;line&quot; &amp; more';
+  const TYPED = {
+    memberId: '42x"><b>',
+    memberName: 'Sample "Quote" <i>',
+    bannedOn: '2012-01-02',
+    notes: NOTES,
+  };
+
+  it('Add a ban: every field comes back, escaped, and nowhere but in the form', async () => {
+    const { post } = await postSetup({
+      actions: { record: failing('bad-member-id') },
+    });
+    const res = await post('/dashboard/bans', TYPED);
+    refusedIn(res, 'bad-member-id', 'add');
+    const popup = addPopup(res.text);
+    expect(popup).toMatch(/name="memberId"[^>]*value="42x&quot;&gt;&lt;b&gt;"/);
+    expect(popup).toMatch(
+      /name="memberName"[^>]*value="Sample &quot;Quote&quot; &lt;i&gt;"/,
+    );
+    expect(popup).toMatch(/name="bannedOn"[^>]*value="2012-01-02"/);
+    // A textarea drops one newline after its tag: the template adds one, so
+    // a note that starts with a blank line keeps it.
+    expect(popup).toMatch(/<textarea[^>]*name="notes"[^>]*>\n/);
+    expect(popup).toContain(`>\n${NOTES_HTML}</textarea>`);
+    expect(res.text.split('First line')).toHaveLength(2);
+    expect(JSON.stringify(res.headers)).not.toContain('First line');
+  });
+
+  it('a ban date cleared on purpose stays cleared; a first visit still has today', async () => {
+    const { get, post } = await postSetup({
+      actions: { record: failing('already-banned') },
+    });
+    const res = await post('/dashboard/bans', { ...ADD, bannedOn: '' });
+    expect(addPopup(res.text)).toMatch(/name="bannedOn"[^>]*value=""/);
+    expect((await get(TAB)).text).toMatch(
+      /name="bannedOn"[^>]*value="2026-10-05"/,
+    );
+  });
+
+  it('the lift reason comes back in that ban’s pop-up only', async () => {
+    const { post } = await postSetup({
+      rows: SAMPLE_ROWS(),
+      actions: { lift: failing('reason-too-long') },
+    });
+    const res = await post('/dashboard/bans/4/lift', { reason: NOTES });
+    refusedIn(res, 'reason-too-long', 'lift');
+    expect(banItem(res.text, 4)).toContain(`>\n${NOTES_HTML}</textarea>`);
+    expect(textareaIn(banItem(res.text, 3), 'reason')).toBe('');
+    expect(res.text.split('First line')).toHaveLength(2);
+  });
+
+  it('the CSV comes back when the import is refused, and when it fails', async () => {
+    const csv = 'member_id,member_name,banned_on,notes\n12x,Sample,,"a <b>"';
+    for (const [answer, status] of [
+      [
+        { code: 'import-refused', errors: [{ row: 2, code: 'member-id' }] },
+        422,
+      ],
+      [undefined, 503],
+    ] as const) {
+      // eslint-disable-next-line no-await-in-loop -- one request at a time
+      const { post } = await postSetup({
+        actions: {
+          import: vi.fn(async () => {
+            if (!answer) {
+              throw new Error('db down');
+            }
+            return answer;
+          }) as unknown as never,
+        },
+      });
+      // eslint-disable-next-line no-await-in-loop -- one request at a time
+      const res = await post('/dashboard/bans/import', { csv });
+      expect(res.status).toBe(status);
+      expect(textareaIn(addPopup(res.text), 'csv')).toBe(
+        'member_id,member_name,banned_on,notes\n12x,Sample,,&quot;a &lt;b&gt;&quot;',
+      );
+    }
+  });
+
+  it('the CSRF token in the answer is the session’s, never one from the request', async () => {
+    const { get, postRaw } = await postSetup({
+      actions: { record: failing('bad-date') },
+    });
+    const tokens = (body: string) =>
+      new Set(
+        [...body.matchAll(/name="_csrf" value="([^"]*)"/g)].map((m) => m[1]),
+      );
+    const own = tokens((await get(TAB)).text);
+    expect(own.size).toBe(1);
+    const res = await postRaw(
+      '/dashboard/bans',
+      'memberId=1&notes=n&csrf=forged-token&csrfToken=forged-token',
+    );
+    refusedIn(res, 'bad-date', 'add');
+    expect(tokens(res.text)).toEqual(own);
+    expect(res.text).not.toContain('forged-token');
+  });
+
+  it('page 2 stays page 2, and still does when the second try is refused too', async () => {
+    const active = Array.from({ length: 52 }, (_, i) =>
+      banRow({ id: 101 + i, memberId: String(100000001 + i) }),
+    );
+    const { post } = await postSetup({
+      rows: { active },
+      actions: {
+        lift: failing('reason-required'),
+        record: failing('bad-date'),
+        uploadPhoto: failing('photo-not-accepted'),
+      },
+    });
+    const first = await post('/dashboard/bans/152/lift', { reason: 'r' }).set(
+      'Referer',
+      `${ORIGIN}/dashboard/bans?page=2`,
+    );
+    refusedIn(first, 'reason-required', 'lift');
+    expect(first.text).toContain('<span>Page 2</span>');
+    // Every form there now says which page it is on: its address no longer does.
+    expect(first.text.split(fromField('page', '2'))).toHaveLength(
+      first.text.split('name="_csrf"').length - 1,
+    );
+    const second = (path: string, body: Record<string, string>) =>
+      post(path, { page: '2', ...body }).set(
+        'Referer',
+        `${ORIGIN}/dashboard/bans/152/lift`,
+      );
+    const again = await second('/dashboard/bans/152/lift', { reason: 'r' });
+    refusedIn(again, 'reason-required', 'lift');
+    expect(again.text).toContain('<span>Page 2</span>');
+    const add = await second('/dashboard/bans', ADD);
+    expect(add.text).toContain('<span>Page 2</span>');
+    expect(
+      location(await second('/dashboard/bans/152/photo', { photo: 'x' })),
+    ).toBe('/dashboard/bans?result=photo-not-accepted&open=ban-152&page=2');
+    // Page 1 needs no such field: the forms stay exactly the first visit's.
+    const plain = await post('/dashboard/bans', ADD);
+    expect(plain.text).not.toMatch(/name="(page|show)"/);
+  });
+
+  it('the answer gives the browser the list’s address, so reload and Back read the list and send nothing', async () => {
+    const active = Array.from({ length: 52 }, (_, i) =>
+      banRow({ id: 101 + i, memberId: String(100000001 + i) }),
+    );
+    const { get, post } = await postSetup({
+      rows: { active },
+      actions: { lift: failing('reason-too-long') },
+    });
+    const res = await post('/dashboard/bans/152/lift', { reason: NOTES }).set(
+      'Referer',
+      `${ORIGIN}/dashboard/bans?page=2`,
+    );
+    const nonce = /'nonce-([^']+)'/.exec(
+      String(res.headers['content-security-policy']),
+    )?.[1];
+    expect(res.text).toContain(
+      `<script nonce="${nonce}" data-address="/dashboard/bans?show=active&amp;page=2">${PAGE_ADDRESS_SCRIPT.value}</script>`,
+    );
+    // Only there: a page that was asked for has its own address.
+    expect((await get(`${TAB}?page=2`)).text).not.toContain('data-address');
+
+    const replaced: unknown[][] = [];
+    vm.runInNewContext(PAGE_ADDRESS_SCRIPT.value, {
+      document: {
+        currentScript: { getAttribute: () => '/dashboard/bans?page=2' },
+      },
+      history: { replaceState: (...args: unknown[]) => replaced.push(args) },
+    });
+    expect(replaced).toEqual([[null, '', '/dashboard/bans?page=2']]);
+  });
+
+  it('Add a ban sent from the Lifted list comes back on the Lifted list, filled in', async () => {
+    const { post } = await postSetup({
+      rows: SAMPLE_ROWS(),
+      actions: { record: failing('bad-date') },
+    });
+    const res = await post('/dashboard/bans', { ...ADD, notes: 'Kept' }).set(
+      'Referer',
+      `${ORIGIN}/dashboard/bans?show=lifted`,
+    );
+    refusedIn(res, 'bad-date', 'add');
+    expect(res.text).toContain('<ul class="ban-list lifted">');
+    expect(textareaIn(res.text, 'notes')).toBe('Kept');
+    expect(res.text).toContain(fromField('show', 'lifted'));
+    const again = await post('/dashboard/bans', { ...ADD, show: 'lifted' });
+    expect(again.text).toContain('<ul class="ban-list lifted">');
+  });
+
+  it('a lift refused because the ban is gone still shows the reason, to copy', async () => {
+    const { post } = await postSetup({
+      actions: { lift: failing('not-active') },
+    });
+    const res = await post('/dashboard/bans/77/lift', { reason: NOTES });
+    expect(res.status).toBe(422);
+    expect(res.text).not.toContain('data-modal open');
+    expect(res.text).toContain(BAN_RESULT_MESSAGES['not-active']);
+    expect(words(res.text)).toContain('What you typed was not saved');
+    expect(res.text).toMatch(/<textarea[^>]*readonly/);
+    expect(res.text).toContain(`>\n${NOTES_HTML}</textarea>`);
+  });
+
+  it('when Discord cannot confirm the role: no form is shown, and the text comes back to copy', async () => {
+    const { post, banActions } = await postSetup({ leader: new Error('down') });
+    const res = await post('/dashboard/bans', TYPED);
+    expect(res.status).toBe(503);
+    expect(res.text).toContain(BAN_RESULT_MESSAGES['leadership-unavailable']);
+    expect(res.text).not.toMatch(/<form[^>]*action="\/dashboard\/bans/);
+    expect(res.text).toContain(`>\n${NOTES_HTML}</textarea>`);
+    expect(banActions.record).not.toHaveBeenCalled();
+    // The photo has no text to keep: it redirects as before.
+    expect(
+      location(await post('/dashboard/bans/3/photo', { photo: 'x' })),
+    ).toBe(BACK('leadership-unavailable'));
+  });
+
+  it('a refusal for the role echoes nothing', async () => {
+    const { post } = await postSetup({ leader: false });
+    const res = await post('/dashboard/bans', TYPED);
+    expect(location(res)).toBe(BACK('not-leadership'));
+    expect(res.text).not.toContain('First line');
+  });
+
+  it('when the list cannot be read either, the text still comes back', async () => {
+    const rows = [
+      { ...banRow({ id: 3 }), memberName: 7 },
+    ] as unknown as BanRow[];
+    const { post } = await postSetup({
+      rows: { active: rows },
+      actions: { record: vi.fn(() => Promise.reject(new Error('db down'))) },
+    });
+    const res = await post('/dashboard/bans', TYPED);
+    expect(res.status).toBe(503);
+    expect(res.text).toContain(BAN_RESULT_MESSAGES.error);
+    expect(res.text).toContain(`>\n${NOTES_HTML}</textarea>`);
+  });
+
+  it('nothing typed reaches a log', async () => {
+    const lines: string[] = [];
+    const keep = (...args: unknown[]) => {
+      lines.push(args.map(String).join(' '));
+    };
+    for (const name of ['log', 'info', 'warn', 'error', 'debug'] as const) {
+      vi.spyOn(console, name).mockImplementation(keep);
+    }
+    const { post } = await postSetup({
+      actions: {
+        record: vi.fn(() => Promise.reject(new Error('First line leaked'))),
+      },
+    });
+    await post('/dashboard/bans', TYPED);
+    expect(lines.join('\n')).toContain('Dashboard ban action failed: Error');
+    expect(lines.join('\n')).not.toContain('First line');
+  });
+
+  it('a refused photo says the browser did not keep it; other pop-ups do not', async () => {
+    const { get } = await postSetup({ rows: SAMPLE_ROWS() });
+    const kept = 'Your browser does not keep a picked photo. Pick it again.';
+    const page = await get(`${TAB}?result=photo-not-accepted&open=ban-3`);
+    expect(words(banItem(page.text, 3))).toContain(kept);
+    expect(words(banItem(page.text, 4))).not.toContain(kept);
+    expect(words((await get(TAB)).text)).not.toContain(kept);
+  });
+});
+
+describe('Banned page: whose ban it is', () => {
+  it('two bans with one name have buttons told apart by the Meetup id; a name of its own stays plain', async () => {
+    const rows = {
+      active: [
+        banRow({ id: 1, memberId: '9001', memberName: 'Sample Same' }),
+        banRow({ id: 2, memberId: '9002', memberName: ' sample  same' }),
+        banRow({ id: 3, memberId: '9003', memberName: 'Sample Other' }),
+      ],
+    };
+    const leader = await (await postSetup({ rows })).get(TAB);
+    expect(leader.text).toContain('aria-label="Manage Sample Same (9001)"');
+    expect(leader.text).toContain('aria-label="Manage  sample  same (9002)"');
+    expect(leader.text).toContain('aria-label="Manage Sample Other"');
+    const moderator = await (await postSetup({ leader: false, rows })).get(TAB);
+    expect(moderator.text).toContain(
+      'aria-label="Details for Sample Same (9001)"',
+    );
   });
 });

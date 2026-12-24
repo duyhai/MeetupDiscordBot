@@ -370,6 +370,7 @@ padding:var(--s3) 0}
 padding-left:calc(44px + var(--s3))}
 .ban-list .c-notes:empty{display:none}
 .ban-list .c-lift .by{display:inline}
+.ban-list .no-date{display:none}
 .ban-list .lbl{position:static;width:auto;height:auto;overflow:visible;clip-path:none}}
 /* Without JavaScript a pop-up opens in place: give it the whole row, not the button's column. */
 .ban-list>li:has(details.ui-modal[open])>.c-act{grid-column:1 / -1;grid-row:auto;justify-self:stretch}

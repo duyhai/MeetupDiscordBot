@@ -180,6 +180,18 @@ export function banResultNotice(code: unknown): SafeHtml | '' {
     : html`<p class="note attn">${BAN_RESULT_MESSAGES[code]}</p>`;
 }
 
+/**
+ * What a refused form held, by field name, put back in that form (escaped)
+ * on the page the POST itself answers with. It is never put in an address,
+ * a cookie, a log or a store: notes and reasons describe incidents.
+ */
+export type BanKept = Partial<
+  Record<
+    'memberId' | 'memberName' | 'bannedOn' | 'notes' | 'reason' | 'csv',
+    string
+  >
+>;
+
 export interface BannedTabView {
   show: BanState;
   rows: BanRow[];
@@ -202,6 +214,11 @@ export interface BannedTabView {
    * nothing: the notice stays above the list.
    */
   open?: BanOpen;
+  /**
+   * Set on a page that answers a refused POST in place: what its form held.
+   * With no pop-up to put it in, it is shown under the notice to copy.
+   */
+  kept?: BanKept;
 }
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -321,9 +338,32 @@ function csrfField(csrf: string): SafeHtml {
   return html`<input type="hidden" name="_csrf" value="${csrf}" />`;
 }
 
-function liftForm(row: BanRow, csrf: string): SafeHtml {
+/**
+ * On a page that answers a POST in place the address is the form's, so each
+ * form there says which list page it is on. Nothing on page 1 of the active
+ * list (the default), and nothing on a page that was asked for by address.
+ */
+function placeFields(view: BannedTabView): SafeHtml | '' {
+  if (view.kept === undefined) {
+    return '';
+  }
+  return html`${
+    view.show === 'active'
+      ? ''
+      : html`<input type="hidden" name="show" value="${view.show}" />`
+  }${
+    view.page > 1
+      ? html`<input type="hidden" name="page" value="${view.page}" />`
+      : ''
+  }`;
+}
+
+function liftForm(row: BanRow, view: BannedTabView, reason: string): SafeHtml {
+  // The newline after a textarea's tag is dropped by the browser: with one
+  // here, text that itself starts with a newline keeps it.
+  // prettier-ignore
   return html`<form method="post" action="${localUrl(banLiftPath(row.id))}">
-    ${csrfField(csrf)}
+    ${csrfField(view.csrf)}${placeFields(view)}
     <label
       >Reason
       <textarea
@@ -331,7 +371,8 @@ function liftForm(row: BanRow, csrf: string): SafeHtml {
         rows="2"
         maxlength="${BAN_LIFT_REASON_MAX}"
         required
-      ></textarea>
+      >
+${reason}</textarea>
     </label>
     <button type="submit" class="danger">Lift ban</button>
   </form>`;
@@ -342,16 +383,26 @@ function liftForm(row: BanRow, csrf: string): SafeHtml {
  * has no name: only the hidden photo field, filled by BAN_PHOTO_SCRIPT,
  * is sent. The no-JavaScript note shows until the script hides it (the
  * html guard refuses <noscript>). Every attribute is literal except the
- * action and the CSRF value.
+ * action and the hidden values. `refused`: the last photo sent was refused,
+ * and a browser never gives a picked file back.
  */
-export function banPhotoForm(ban: BanRow, csrf: string): SafeHtml {
+function banPhotoForm(
+  ban: BanRow,
+  view: BannedTabView,
+  refused: boolean,
+): SafeHtml {
   return html`<form
     method="post"
     action="${localUrl(banPhotoPath(ban.id))}"
     data-ban-photo
   >
-    ${csrfField(csrf)}
+    ${csrfField(view.csrf)}${placeFields(view)}
     <input type="hidden" name="photo" value="" />
+    ${
+      refused
+        ? html`<p>Your browser does not keep a picked photo. Pick it again.</p>`
+        : ''
+    }
     <p class="note attn" data-ban-photo-nojs>
       Turn on JavaScript to upload a photo. The page makes the photo smaller
       before sending it.
@@ -368,6 +419,18 @@ export function banPhotoForm(ban: BanRow, csrf: string): SafeHtml {
 }
 
 const nameOf = (row: BanRow): string => row.memberName || row.memberId;
+
+/** A name as it is heard: case and spacing do not tell two people apart. */
+const heardName = (row: BanRow): string =>
+  nameOf(row).normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
+
+/** The name a row's button is given: with the Meetup id when another ban on the page shares the name. */
+function buttonName(row: BanRow, rows: BanRow[]): string {
+  const heard = heardName(row);
+  return rows.some((other) => other.id !== row.id && heardName(other) === heard)
+    ? `${nameOf(row)} (${row.memberId})`
+    : nameOf(row);
+}
 
 /**
  * SEAM (safety/ban-watch): the person's other accounts and names, as tags
@@ -403,6 +466,8 @@ function banRecord(row: BanRow, names: StaffNames): SafeHtml {
           <dt>Reason</dt>
           <dd>${row.liftReason ? memberText(row.liftReason) : ''}</dd>`;
   return html`<dl class="ban-record">
+      <dt>Meetup id</dt>
+      <dd>${row.memberId}</dd>
       <dt>Banned on</dt>
       <dd>${row.bannedOn ?? 'Date unknown'}</dd>
       <dt>Recorded by</dt>
@@ -430,20 +495,21 @@ function banPopup(
   const canChange = view.leader && view.show === 'active';
   const mine = open !== undefined && 'id' in open && open.id === row.id;
   const name = nameOf(row);
+  const spoken = buttonName(row, view.rows);
   const source = photoSourceCell(row, view.staffNames);
   const lift = canChange
     ? html`<section class="ban-sec full">
         ${collapsible({
           summary: 'Lift this ban',
-          body: liftForm(row, view.csrf),
+          body: liftForm(row, view, (mine && view.kept?.reason) || ''),
           open: mine && open.kind === 'lift',
         })}
       </section>`
     : '';
   return modal({
     trigger: canChange
-      ? { label: 'Manage', name: `Manage ${name}` }
-      : { label: 'Details', name: `Details for ${name}` },
+      ? { label: 'Manage', name: `Manage ${spoken}` }
+      : { label: 'Details', name: `Details for ${spoken}` },
     title: name,
     wide: true,
     focusTitle: true,
@@ -456,7 +522,7 @@ function banPopup(
             ${banFace(row, true)}
             <div>
               <p class="muted">${source || 'No photo on file.'}</p>
-              ${canChange ? banPhotoForm(row, view.csrf) : ''}
+              ${canChange ? banPhotoForm(row, view, mine && open.kind === 'ban') : ''}
             </div>
           </div>
         </section>
@@ -487,9 +553,17 @@ function banRowHtml(
       </div>
     </div>
   </div>`;
-  const banned = html`<div class="c-date">
-    <span class="lbl">Banned </span>${row.bannedOn ?? 'Date unknown'}
-  </div>`;
+  // With no date the phone's line (and a screen reader) says "Ban date
+  // unknown"; under the Banned column the cell shows "Date unknown".
+  const banned =
+    row.bannedOn === null
+      ? html`<div class="c-date">
+          <span class="lbl">Ban date unknown</span>
+          <span class="no-date" aria-hidden="true">Date unknown</span>
+        </div>`
+      : html`<div class="c-date">
+          <span class="lbl">Banned </span>${row.bannedOn}
+        </div>`;
   // One line each: an empty notes cell has no text at all (:empty hides it on a phone).
   // prettier-ignore
   const clamp = (text: string | null) => {
@@ -575,17 +649,21 @@ function bansList(view: BannedTabView, open: BanOpen | undefined): SafeHtml {
 
 /**
  * Add one ban and import a CSV, behind one "Add a ban" button (ui/modal):
- * Leadership only (display). The two forms are as they were.
+ * Leadership only (display). After a refusal the form that was sent holds
+ * what was typed; a date cleared on purpose stays cleared.
  */
 function addBanPopup(view: BannedTabView, open: BanOpen | undefined): SafeHtml {
   const mine = open?.kind === 'add' || open?.kind === 'import';
+  const kept: BanKept = (mine && view.kept) || {};
+  // The newline after each textarea's tag: see liftForm.
+  // prettier-ignore
   const body = html`${mine ? view.notice : ''}
     <form
       class="ban-add"
       method="post"
       action="${localUrl(dashboardPath(DASHBOARD_PATHS.bans))}"
     >
-      ${csrfField(view.csrf)}
+      ${csrfField(view.csrf)}${placeFields(view)}
       <label class="field"
         >Meetup member id
         <input
@@ -593,12 +671,17 @@ function addBanPopup(view: BannedTabView, open: BanOpen | undefined): SafeHtml {
           inputmode="numeric"
           pattern="[1-9][0-9]{0,19}"
           autocomplete="off"
+          value="${kept.memberId ?? ''}"
           required
       /></label>
       <label class="field"
         >Name (optional: left blank, it is taken from Meetup, and stays blank if
         Meetup no longer lists them)
-        <input name="memberName" maxlength="${BAN_NAME_MAX}" autocomplete="off"
+        <input
+          name="memberName"
+          maxlength="${BAN_NAME_MAX}"
+          autocomplete="off"
+          value="${kept.memberName ?? ''}"
       /></label>
       <label class="field"
         >Banned on (today unless changed; clear it if the date is unknown)
@@ -607,11 +690,12 @@ function addBanPopup(view: BannedTabView, open: BanOpen | undefined): SafeHtml {
           name="bannedOn"
           min="2013-03-01"
           max="${view.today}"
-          value="${view.today}"
+          value="${kept.bannedOn ?? view.today}"
       /></label>
       <label class="field"
         >Notes
-        <textarea name="notes" rows="3" maxlength="${BAN_NOTES_MAX}"></textarea>
+        <textarea name="notes" rows="3" maxlength="${BAN_NOTES_MAX}">
+${kept.notes ?? ''}</textarea>
       </label>
       <button type="submit">Add ban</button>
     </form>
@@ -624,7 +708,7 @@ function addBanPopup(view: BannedTabView, open: BanOpen | undefined): SafeHtml {
         method="post"
         action="${localUrl(dashboardPath(DASHBOARD_PATHS.banImport))}"
       >
-        ${csrfField(view.csrf)}
+        ${csrfField(view.csrf)}${placeFields(view)}
         <p class="muted">
           Paste CSV text whose first line is exactly
           <code>${BAN_CSV_HEADER}</code>. banned_on may be blank. If any row is
@@ -632,7 +716,8 @@ function addBanPopup(view: BannedTabView, open: BanOpen | undefined): SafeHtml {
         </p>
         <label class="field"
           >CSV
-          <textarea name="csv" rows="6" required></textarea>
+          <textarea name="csv" rows="6" required>
+${kept.csv ?? ''}</textarea>
         </label>
         <button type="submit">Import bans</button>
       </form>`,
@@ -663,6 +748,33 @@ function openOnThisPage(view: BannedTabView): BanOpen | undefined {
     : undefined;
 }
 
+const KEPT_LABELS: [keyof BanKept, string][] = [
+  ['memberId', 'Meetup member id'],
+  ['memberName', 'Name'],
+  ['bannedOn', 'Banned on'],
+  ['notes', 'Notes'],
+  ['reason', 'Reason'],
+  ['csv', 'CSV'],
+];
+
+/**
+ * What a refused form held when there is no pop-up to put it back in (the
+ * ban is gone from this page, Discord could not confirm the role, or the
+ * list could not be read): read-only boxes to copy from, and no form.
+ */
+export function keptToCopy(kept: BanKept): SafeHtml | '' {
+  const boxes = KEPT_LABELS.filter(([name]) => kept[name]);
+  if (boxes.length === 0) {
+    return '';
+  }
+  // The newline after the textarea's tag: see liftForm.
+  // prettier-ignore
+  return html`<p>What you typed was not saved. Copy it from here to use it again.</p>
+    ${boxes.map(([name, label]) => html`<label class="field">${label}
+      <textarea rows="3" readonly>
+${kept[name] ?? ''}</textarea></label>`)}`;
+}
+
 /**
  * The Banned page's content: the heading with (Leadership) the Add a ban
  * button beside it, the notice, then the list: one slim row per ban, each
@@ -675,7 +787,7 @@ export function bannedTabBody(view: BannedTabView): SafeHtml {
       <h1>Banned members</h1>
       ${view.leader ? addBanPopup(view, open) : ''}
     </div>
-    ${open === undefined ? view.notice : ''}
+    ${open === undefined ? html`${view.notice}${keptToCopy(view.kept ?? {})}` : ''}
     <p class="muted">
       Bans are recorded here only. Discord and Meetup access are changed by
       hand. A lifted ban keeps its photo.

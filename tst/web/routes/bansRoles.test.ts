@@ -121,7 +121,8 @@ function banForms(body: string): FormShape[] {
             tag
               .replace(/\s+/g, ' ')
               .replace(/ \/?>$/, '>')
-              .replace(/name="_csrf" value="[^"]*"/, 'name="_csrf" value="…"'),
+              // A blank token stays blank here, so the snapshot catches it.
+              .replace(/name="_csrf" value="[^"]+"/, 'name="_csrf" value="…"'),
           ),
       };
     })
@@ -242,8 +243,8 @@ describe('Banned page, role by role', () => {
           "action": "/dashboard/bans",
           "controls": [
             "<input type="hidden" name="_csrf" value="…">",
-            "<input name="memberId" inputmode="numeric" pattern="[1-9][0-9]{0,19}" autocomplete="off" required>",
-            "<input name="memberName" maxlength="500" autocomplete="off">",
+            "<input name="memberId" inputmode="numeric" pattern="[1-9][0-9]{0,19}" autocomplete="off" value="" required>",
+            "<input name="memberName" maxlength="500" autocomplete="off" value="">",
             "<input type="date" name="bannedOn" min="2013-03-01" max="2026-10-05" value="2026-10-05">",
             "<textarea name="notes" rows="3" maxlength="2000">",
           ],
