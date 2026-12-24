@@ -311,6 +311,19 @@ const toRequest = (r: Row): CohostRequest => ({
   updatedAt: r.updated_at,
 });
 
+/**
+ * The answer a request's decision note belongs to, from the history: the
+ * "no", or the first try to accept since the request last waited. A Retry by
+ * someone else keeps the note, so it is not the answer. `id` is SQL.
+ */
+export const answerSql = (id: '$1' | 'r.id') =>
+  `SELECT actor, at FROM cohost_request_events
+    WHERE request_id = ${id}
+      AND (status = 'declined' OR (status = 'accepting' AND id > (
+        SELECT COALESCE(max(id), 0) FROM cohost_request_events
+         WHERE request_id = ${id} AND status = 'pending')))
+    ORDER BY status = 'declined' DESC, id LIMIT 1`;
+
 const nameOf = (name: string) =>
   Array.from(name.trim() || 'Member')
     .slice(0, NAME_MAX)
@@ -957,19 +970,10 @@ export class PostgresCohostRepository {
     return rows.map(toComment);
   }
 
-  /**
-   * The answer the decision note belongs to, from the history: the "no", or
-   * the first try to accept since the request last waited. A Retry by someone
-   * else keeps the note, so it is not the answer. undefined without one.
-   */
+  /** See answerSql. undefined without an answer. */
   async answer(requestId: string): Promise<CohostAnswer | undefined> {
     const { rows } = await this.pool.query<{ actor: string; at: Date }>(
-      `SELECT actor, at FROM cohost_request_events
-        WHERE request_id = $1
-          AND (status = 'declined' OR (status = 'accepting' AND id > (
-            SELECT COALESCE(max(id), 0) FROM cohost_request_events
-             WHERE request_id = $1 AND status = 'pending')))
-        ORDER BY status = 'declined' DESC, id LIMIT 1`,
+      answerSql('$1'),
       [requestId],
     );
     return rows[0] === undefined

@@ -25,8 +25,14 @@ const USES_A_SPOT: ReadonlySet<CohostStatus> = new Set<CohostStatus>([
   'removing',
 ]);
 
+/** What the rules about spots need of a request: nothing anybody wrote. */
+export type SpotRequest = Pick<
+  CohostRequest,
+  'eventId' | 'meetupMemberId' | 'status'
+>;
+
 /** Taken on here as a co-host, or about to be. */
-export const isTakenOn = (request: CohostRequest): boolean =>
+export const isTakenOn = (request: SpotRequest): boolean =>
   USES_A_SPOT.has(request.status);
 
 /** An event's id and who hosts it, from any read of it. */
@@ -36,7 +42,7 @@ export interface EventHosts {
 }
 
 /** The event's co-hosts taken on here: how many, and how many Meetup lists already. */
-function taken(event: EventHosts, requests: CohostRequest[]) {
+function taken(event: EventHosts, requests: SpotRequest[]) {
   const ids = requests
     .filter((r) => r.eventId === event.id && isTakenOn(r))
     .map((r) => r.meetupMemberId);
@@ -48,7 +54,7 @@ function taken(event: EventHosts, requests: CohostRequest[]) {
 export function spotsLeft(
   event: EventHosts,
   opening: Opening,
-  requests: CohostRequest[],
+  requests: SpotRequest[],
 ): number {
   const { count, listed } = taken(event, requests);
   const room = MAX_HOSTS - event.hosts.length - (count - listed);
@@ -85,7 +91,7 @@ export const worthReminding = (event: HostEvent, now: Date): boolean =>
 export function isOpen(
   event: HostEvent,
   opening: Opening | undefined,
-  requests: CohostRequest[],
+  requests: SpotRequest[],
   now: Date,
 ): boolean {
   return (
@@ -101,7 +107,7 @@ export function isOpen(
  * upcoming (`event` undefined). Never call it when the events could not be read.
  */
 export function hasLapsed(
-  request: CohostRequest,
+  request: Pick<CohostRequest, 'status'>,
   event: HostEvent | undefined,
   now: Date,
 ): boolean {
