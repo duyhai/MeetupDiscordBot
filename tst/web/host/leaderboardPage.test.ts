@@ -1905,6 +1905,18 @@ describe('the hosts table by width', () => {
       .filter(([name]) => name.trim() === property)
       .pop()?.[1];
   const TABLE = 'table.leaderboard:not(.award-board)';
+  /** The set columns (place, streaks, events) in px, at a root text size. */
+  const columns = (width: number, text: number) =>
+    [1, 3, 4].map((n) => {
+      const value = last(width, `${TABLE} th:nth-child(${n})`, 'width');
+      const m = /^(?:min\()?([\d.]+)rem(?:,([\d.]+)vw(?: - (\d+)px)?\))?$/.exec(
+        value ?? '',
+      );
+      return Math.min(
+        Number(m?.[1]) * text,
+        m?.[2] ? (Number(m[2]) * width) / 100 - Number(m[3] ?? 0) : Infinity,
+      );
+    });
 
   it.each([
     [640, '86px'],
@@ -1924,12 +1936,25 @@ describe('the hosts table by width', () => {
     (width) => {
       expect(last(width, TABLE, 'table-layout')).toBe('fixed');
       expect(last(width, TABLE, 'width')).toBe('100%');
-      expect(last(width, `${TABLE} th:nth-child(1)`, 'width')).toBe('4rem');
-      expect(last(width, `${TABLE} th:nth-child(3)`, 'width')).toBe('12rem');
-      expect(last(width, `${TABLE} th:nth-child(4)`, 'width')).toBe('5rem');
+      // At the normal text size: 4rem, 12rem and 5rem.
+      expect(columns(width, 16)).toEqual([64, 192, 80]);
       expect(last(width, `${TABLE} td.c-host`, 'overflow-wrap')).toBe(
         'anywhere',
       );
+    },
+  );
+
+  it.each([640, 768, 834, 1023])(
+    'at %ipx with text twice as large, the name keeps room beside the other columns',
+    (width) => {
+      const others = columns(width, 32).reduce((sum, px) => sum + px, 0);
+      // The page and its card take up to 98px; two letters are some 40px.
+      expect(width - 98 - others).toBeGreaterThan(130);
+      // What no longer fits its narrower column wraps inside it.
+      expect(last(width, `${TABLE} th:nth-child(3)`, 'white-space')).toBe(
+        'normal',
+      );
+      expect(last(width, `${TABLE} td.c-st .marks`, 'flex-wrap')).toBe('wrap');
     },
   );
 
