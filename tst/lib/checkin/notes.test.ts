@@ -99,7 +99,7 @@ describe('checkinNoteEntry', () => {
       eventTitle: 'Night](https://evil.example) [x',
     });
     expect(entry.fields?.[0].value).toBe(
-      '[Night\\]\\(https://evil.example\\) \\[x](https://www.meetup.com/sample/events/900/)',
+      '[Night\\]\\(https:\u200b//evil.\u200bexample\\) \\[x](https://www.meetup.com/sample/events/900/)',
     );
   });
 });
@@ -109,6 +109,51 @@ describe('plainForDiscord', () => {
     expect(plainForDiscord('@everyone <@123456789012345678> <#42>', 200)).toBe(
       '@\u200beveryone <\u200b@\u200b123456789012345678\\> <\u200b\\#42\\>',
     );
+  });
+
+  it('cuts by whole characters: an emoji at the limit is kept or dropped, never split', () => {
+    const cut = plainForDiscord(`${'x'.repeat(199)}\u{1F600}tail`, 200);
+    expect([...cut]).toHaveLength(200);
+    expect(cut.endsWith('\u{1F600}')).toBe(true);
+    const short = plainForDiscord(`${'x'.repeat(200)}\u{1F600}`, 200);
+    expect(short).toBe('x'.repeat(200));
+    // No half of a pair is ever left at the end.
+    for (let max = 1; max <= 6; max += 1) {
+      const text = plainForDiscord('a\u{1F600}b\u{1F469}c', max);
+      // A high half with no low half after it would be a cut pair.
+      expect(text).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
+    }
+  });
+
+  it('direction overrides, isolates and the byte-order mark are taken out', () => {
+    const text = plainForDiscord(
+      'ab\u202Ecd\u2066ef\u2067gh\u2068ij\u2069kl\uFEFFmn\u061Cop\u202Aqr\u202C',
+      200,
+    );
+    expect(text).not.toMatch(
+      /[\u061c\u202a-\u202e\u2066-\u2069\ufeff\u200e\u200f]/,
+    );
+    expect(text.replace(/\s+/g, '')).toBe('abcdefghijklmnopqr');
+  });
+
+  it('a bare link is broken so Discord shows it as words', () => {
+    const shown = (text: string) => plainForDiscord(text, 200);
+    for (const link of [
+      'https://evil.example/path?a=1',
+      'http://evil.example',
+      'www.evil.example',
+      'discord.gg/abc123',
+      'evil.example/login',
+    ]) {
+      const out = shown(`see ${link} now`);
+      expect(out, link).not.toMatch(/:\/\//);
+      // No dot is followed directly by a letter or digit, so no host name survives.
+      expect(out, link).not.toMatch(/\.[A-Za-z0-9]/);
+      // Nothing is lost to the reader.
+      expect(out.replace(/[\u200b\\]/g, ''), link).toBe(`see ${link} now`);
+    }
+    // Ordinary sentences are untouched.
+    expect(shown('Came late. Red jacket.')).toBe('Came late. Red jacket.');
   });
 
   it('backticks become quotes, new lines become spaces, markdown is escaped', () => {
@@ -122,6 +167,7 @@ describe('sendCheckinNote', () => {
   const deps = (claimed: 'claimed' | 'already' | 'limit' = 'claimed') => ({
     post: vi.fn().mockResolvedValue(true),
     claim: vi.fn().mockResolvedValue(claimed),
+    release: vi.fn().mockResolvedValue(undefined),
   });
 
   it('claims, then posts the entry', async () => {
@@ -166,14 +212,33 @@ describe('sendCheckinNote', () => {
     expect(full.post).not.toHaveBeenCalled();
   });
 
-  it('a post that fails or throws is still sent for the host', async () => {
+  it('a post that fails or throws gives the claim back and says not-sent', async () => {
+    const claimed = {
+      eventId: '900',
+      kind: 'not-sure',
+      memberId: '1002',
+      sentBy: '4242',
+    };
     const failed = { ...deps(), post: vi.fn().mockResolvedValue(false) };
     const threw = {
       ...deps(),
       post: vi.fn().mockRejectedValue(new Error('x')),
     };
-    expect(await sendCheckinNote(failed, notSure)).toBe('sent');
-    expect(await sendCheckinNote(threw, notSure)).toBe('sent');
+    expect(await sendCheckinNote(failed, notSure)).toBe('not-sent');
+    expect(failed.release).toHaveBeenCalledWith(claimed);
+    expect(await sendCheckinNote(threw, notSure)).toBe('not-sent');
+    expect(threw.release).toHaveBeenCalledWith(claimed);
+    // A note that went is never given back.
+    const fine = deps();
+    expect(await sendCheckinNote(fine, notSure)).toBe('sent');
+    expect(fine.release).not.toHaveBeenCalled();
+    // The claim that cannot be given back is still not-sent, never a throw.
+    const stuck = {
+      ...deps(),
+      post: vi.fn().mockResolvedValue(false),
+      release: vi.fn().mockRejectedValue(new Error('down')),
+    };
+    expect(await sendCheckinNote(stuck, notSure)).toBe('not-sent');
   });
 
   it('rejects when the store cannot say', async () => {

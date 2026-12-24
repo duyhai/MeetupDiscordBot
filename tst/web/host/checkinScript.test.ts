@@ -27,6 +27,12 @@ const BAO = idOf('Bao');
 const DAO = idOf('Dao');
 const ANA = idOf('Ana');
 const MARK_URL = '/host/events/900/checkin/mark';
+const WHO = 'who-1';
+/** A queue as this sign-in keeps it. */
+const queue = (entries: unknown[], who = WHO) =>
+  JSON.stringify({ w: who, q: entries });
+/** A mark POST's body without the two times it carries. */
+const plain = (body: string) => body.replace(/&t=[0-9]+&now=[0-9]+$/, '');
 
 interface Call {
   url: string;
@@ -48,8 +54,9 @@ function server(
   const marks = new Map(seed.map((m) => [m.memberId, m]));
   const state = {
     /** 'offline' rejects; a number answers that status to a mark. */
-    mode: 'ok' as 'ok' | 'offline' | number,
+    mode: 'ok' as 'ok' | 'offline' | 'redirected' | number,
     token: 'tok-1',
+    who: WHO,
   };
   const calls: Call[] = [];
   const page = (marked?: string) =>
@@ -58,6 +65,7 @@ function server(
       viewerId: HOST_ID,
       via: 'host',
       marked,
+      queueMarker: state.who,
     }).value;
   const fetch = vi.fn(
     async (
@@ -86,6 +94,10 @@ function server(
           redirected: false,
           text: async () => `<!doctype html><body>${page(marked)}</body>`,
         };
+      }
+      if (state.mode === 'redirected') {
+        // Signed out: the POST was sent on to the sign-in page.
+        return { status: 200, ok: true, redirected: true };
       }
       if (state.mode !== 'ok') {
         return { status: state.mode, ok: false, redirected: false };
@@ -139,9 +151,13 @@ function open(
   if (options.offlineFlag) {
     Object.defineProperty(win.navigator, 'onLine', { value: false });
   }
-  // The retry timer, held so a test can fire it.
+  // The retry timer, held so a test can fire it, with how long it was set for.
   const timers: (() => void)[] = [];
-  win.setTimeout = (fn: () => void) => timers.push(fn);
+  const waits: number[] = [];
+  win.setTimeout = (fn: () => void, ms?: number) => {
+    waits.push(ms ?? 0);
+    return timers.push(fn);
+  };
   win.clearTimeout = (id: number) => {
     if (id > 0) {
       timers[id - 1] = () => undefined;
@@ -170,11 +186,11 @@ function open(
     }
   };
   const stored = () =>
-    JSON.parse(win.localStorage.getItem(KEY) ?? '[]') as {
-      m: string;
-      a: string;
-      t: number;
-    }[];
+    (
+      JSON.parse(win.localStorage.getItem(KEY) ?? '{"q":[]}') as {
+        q: { m: string; a: string; t: number }[];
+      }
+    ).q;
   const words = (el: El | null) =>
     (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
   return {
@@ -187,6 +203,7 @@ function open(
     stored,
     words,
     fireTimers: () => timers.splice(0).forEach((fn) => fn()),
+    waits,
     notice: () => q('[data-ci-offline]'),
     posts: () => srv.calls.filter((c) => c.method === 'POST'),
   };
@@ -207,9 +224,17 @@ describe('CHECKIN_SCRIPT with a signal', () => {
           Accept: 'application/json',
           'X-CSRF-Token': 'tok-1',
         },
-        body: `memberId=${BAO}&answer=here`,
+        body: expect.stringMatching(
+          new RegExp(`^memberId=${BAO}&answer=here&t=[0-9]+&now=[0-9]+$`),
+        ) as string,
       },
     ]);
+    // When it was made, and the phone's clock as it was sent: never before.
+    const sent = new URLSearchParams(p.posts()[0].body);
+    expect(Number(sent.get('now'))).toBeGreaterThanOrEqual(
+      Number(sent.get('t')),
+    );
+    expect(Math.abs(Date.now() - Number(sent.get('t')))).toBeLessThan(60_000);
     expect(srv.marks.get(BAO)?.answer).toBe('here');
     // The row is now the server's: the answer and a Change link, no buttons.
     expect(p.row(BAO)?.querySelector('button[name=answer]')).toBeNull();
@@ -240,7 +265,7 @@ describe('CHECKIN_SCRIPT with a signal', () => {
     );
     undo?.click();
     await p.settle();
-    expect(p.posts()[1].body).toBe(`memberId=${ANA}&answer=`);
+    expect(plain(p.posts()[1].body)).toBe(`memberId=${ANA}&answer=`);
     expect(srv.marks.has(ANA)).toBe(false);
     expect(p.q('[data-ci-confirm]')).toBeNull();
     expect(p.row(ANA)?.querySelector('button[value="matched"]')).not.toBeNull();
@@ -355,7 +380,9 @@ describe('CHECKIN_SCRIPT with no signal', () => {
     first.press(ANA, 'matched');
     await first.settle();
     const kept = first.win.localStorage.getItem(KEY) ?? '';
-    expect(JSON.parse(kept)).toHaveLength(2);
+    expect((JSON.parse(kept) as { q: unknown[] }).q).toHaveLength(2);
+    // Kept with the page's marker for this sign-in, and nothing that names anyone.
+    expect((JSON.parse(kept) as { w: string }).w).toBe(WHO);
 
     // Reloaded while still offline: the page shows them as not saved.
     const second = open(srv, { stored: kept, offlineFlag: true });
@@ -405,18 +432,22 @@ describe('CHECKIN_SCRIPT with no signal', () => {
   it('ignores anything in storage that is not a mark', async () => {
     const srv = server();
     const p = open(srv, {
-      stored: JSON.stringify([
+      stored: queue([
         { m: '<img>', a: 'here', t: 1 },
         { m: BAO, a: 'forgiven', t: 1 },
+        { m: BAO, a: 'here' },
+        { m: BAO, a: 'here', t: '5' },
         'x',
         null,
         { m: DAO, a: 'here', t: 1 },
       ]),
     });
     await p.settle();
-    expect(p.posts().map((c) => c.body)).toEqual([
+    expect(p.posts().map((c) => plain(c.body))).toEqual([
       `memberId=${DAO}&answer=here`,
     ]);
+    // The time a kept mark was made is what is sent as t.
+    expect(new URLSearchParams(p.posts()[0].body).get('t')).toBe('1');
     const junk = open(server(), { stored: '{not json' });
     await junk.settle();
     expect(junk.posts()).toEqual([]);
@@ -444,8 +475,8 @@ describe('CHECKIN_SCRIPT when the site does not take a mark', () => {
     }
   });
 
-  it('anything else (403, 429, 500) keeps the mark and says the site did not take it', async () => {
-    for (const status of [403, 429, 500, 503]) {
+  it('anything else (429, 500, 503) keeps the mark and says the site did not take it', async () => {
+    for (const status of [429, 500, 503]) {
       const srv = server();
       srv.state.mode = status;
       const p = open(srv);
@@ -463,6 +494,160 @@ describe('CHECKIN_SCRIPT when the site does not take a mark', () => {
       expect(srv.marks.get(BAO)?.answer).toBe('here');
       expect(p.stored()).toEqual([]);
     }
+  });
+
+  it('backs off when the site keeps refusing: 5 s, 15 s, then 60 s, and starts over after a save', async () => {
+    for (const status of [429, 503]) {
+      const srv = server();
+      srv.state.mode = status;
+      const p = open(srv);
+      p.press(BAO, 'here');
+      // eslint-disable-next-line no-await-in-loop
+      await p.settle();
+      for (let i = 0; i < 4; i += 1) {
+        p.fireTimers();
+        // eslint-disable-next-line no-await-in-loop
+        await p.settle();
+      }
+      expect(p.waits).toEqual([5000, 15000, 60000, 60000, 60000]);
+      expect(p.posts()).toHaveLength(5);
+      // It went through: the next trouble starts at 5 s again.
+      srv.state.mode = 'ok';
+      p.fireTimers();
+      // eslint-disable-next-line no-await-in-loop
+      await p.settle();
+      expect(srv.marks.get(BAO)?.answer).toBe('here');
+      srv.state.mode = status;
+      p.press(DAO, 'here');
+      // eslint-disable-next-line no-await-in-loop
+      await p.settle();
+      expect(p.waits.slice(-1)).toEqual([5000]);
+    }
+  });
+
+  it('with no signal it keeps trying every 5 s', async () => {
+    const srv = server();
+    srv.state.mode = 'offline';
+    const p = open(srv);
+    p.press(BAO, 'here');
+    await p.settle();
+    p.fireTimers();
+    await p.settle();
+    p.fireTimers();
+    await p.settle();
+    expect(p.waits).toEqual([5000, 5000, 5000]);
+  });
+
+  it('signed out (403, 401 or sent to sign-in): stops trying and says "Sign in again"', async () => {
+    for (const mode of [403, 401, 'redirected'] as const) {
+      const srv = server();
+      srv.state.mode = mode;
+      const p = open(srv);
+      p.press(BAO, 'here');
+      p.press(DAO, 'no-show');
+      // eslint-disable-next-line no-await-in-loop
+      await p.settle();
+      // One try, no timer, and nothing more on the online event.
+      expect(p.posts()).toHaveLength(1);
+      expect(p.waits).toEqual([]);
+      p.win.dispatchEvent(new p.win.Event('online'));
+      p.fireTimers();
+      // eslint-disable-next-line no-await-in-loop
+      await p.settle();
+      expect(p.posts()).toHaveLength(1);
+      expect(p.notice()?.hidden).toBe(false);
+      expect(p.words(p.notice())).toBe(
+        'Sign in again. You are signed out, so 2 marks were not saved. ' +
+          'After you sign in, check the list and mark again what is missing. ' +
+          'Sign in again Try again',
+      );
+      expect(p.q('[data-ci-retry]')?.hidden).toBe(true);
+      const link = p.notice()?.querySelector('a');
+      expect(link?.getAttribute('href')).toBe('/host/events/900/checkin');
+      // Nothing was saved, and the rows still say so.
+      expect(srv.marks.size).toBe(0);
+      expect(p.words(p.row(BAO))).toContain('Not saved yet');
+    }
+  });
+});
+
+describe('CHECKIN_SCRIPT and whose marks are kept on the phone', () => {
+  const kept = [
+    { m: BAO, a: 'no-show', t: 1 },
+    { m: DAO, a: 'here', t: 2 },
+  ];
+
+  it("another sign-in's marks are never sent: they are dropped and the host is told", async () => {
+    for (const stored of [
+      queue(kept, 'who-someone-else'),
+      // The shape kept before there was a marker.
+      JSON.stringify(kept),
+      JSON.stringify({ q: kept }),
+    ]) {
+      const srv = server();
+      const p = open(srv, { stored });
+      // eslint-disable-next-line no-await-in-loop
+      await p.settle();
+      expect(p.posts()).toEqual([]);
+      expect(srv.marks.size).toBe(0);
+      expect(p.win.localStorage.getItem(KEY)).toBeNull();
+      expect(p.words(p.notice())).toBe(
+        '2 marks were not saved. The list below shows what is saved. Mark again if something is missing. Try again',
+      );
+      expect(p.words(p.row(BAO))).not.toContain('Not saved yet');
+    }
+  });
+
+  it('the same sign-in keeps its marks across a reload', async () => {
+    const srv = server();
+    const p = open(srv, { stored: queue(kept) });
+    await p.settle();
+    expect(srv.marks.get(BAO)?.answer).toBe('no-show');
+    expect(srv.marks.get(DAO)?.answer).toBe('here');
+  });
+
+  it('a page with no marker keeps nothing from before', async () => {
+    const srv = server();
+    srv.state.who = '';
+    const p = open(srv, { stored: queue(kept, '') });
+    await p.settle();
+    expect(p.posts()).toEqual([]);
+    expect(p.win.localStorage.getItem(KEY)).toBeNull();
+  });
+
+  it('what is kept names nobody: a marker, member ids, answers and times', async () => {
+    const srv = server();
+    srv.state.mode = 'offline';
+    const p = open(srv);
+    p.press(BAO, 'here');
+    await p.settle();
+    const text = p.win.localStorage.getItem(KEY) ?? '';
+    expect(text).not.toMatch(/Sample|tok-1|4242/);
+    expect(Object.keys(JSON.parse(text) as object).sort()).toEqual(['q', 'w']);
+  });
+
+  it('signing out from the page empties every check-in queue on the phone, and nothing else', async () => {
+    const srv = server();
+    srv.state.mode = 'offline';
+    const p = open(srv);
+    p.press(BAO, 'here');
+    await p.settle();
+    p.win.localStorage.setItem('host-checkin-901', queue(kept));
+    p.win.localStorage.setItem('something-else', 'kept');
+    const form = p.doc.createElement('form');
+    form.setAttribute('method', 'post');
+    form.setAttribute('action', '/host/logout');
+    p.doc.body.appendChild(form);
+    const submit = new p.win.Event('submit', {
+      bubbles: true,
+      cancelable: true,
+    });
+    form.dispatchEvent(submit);
+    expect(p.win.localStorage.getItem(KEY)).toBeNull();
+    expect(p.win.localStorage.getItem('host-checkin-901')).toBeNull();
+    expect(p.win.localStorage.getItem('something-else')).toBe('kept');
+    // The sign-out itself is left to the browser.
+    expect(submit.defaultPrevented).toBe(false);
   });
 });
 

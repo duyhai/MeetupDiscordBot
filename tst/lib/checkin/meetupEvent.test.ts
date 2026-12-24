@@ -85,6 +85,7 @@ describe('readCheckinEvent', () => {
     expect(read.title).toBe('Sample Dumpling Night');
     expect(read.endsAt).toEqual(new Date('2026-12-13T04:00:00Z'));
     expect(read.venue).toBe('Sample Noodle House');
+    expect(read.eventId).toBe('900');
     // Meetup's own attendance mark is not carried anywhere.
     expect(JSON.stringify(read)).not.toMatch(/ATTENDED|NO_SHOW/);
   });
@@ -95,6 +96,28 @@ describe('readCheckinEvent', () => {
       '900',
     );
     expect(read.endsAt).toEqual(new Date('2026-12-13T05:00:00Z'));
+  });
+
+  it('keeps the id Meetup gives back, whatever was asked for', async () => {
+    const read = await readCheckinEvent(
+      meetupWith([], event({ id: '901' })),
+      '900',
+    );
+    expect(read.eventId).toBe('901');
+  });
+
+  it.each([
+    [undefined],
+    [null],
+    [900],
+    [''],
+    ['0900'],
+    ['abc123'],
+    ['9'.repeat(21)],
+  ])('an event whose id comes back as %j is no event of ours', async (id) => {
+    await expect(
+      readCheckinEvent(meetupWith([], event({ id })), '900'),
+    ).rejects.toBeInstanceOf(EventNotFoundError);
   });
 
   it.each([

@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+
 import express, { Request, RequestHandler, Response } from 'express';
 import { Logger } from 'tslog';
 
@@ -10,13 +12,22 @@ import {
   canFinish,
   canUndo,
   personOf,
+  phaseOf,
 } from '../../lib/checkin/service.js';
-import { HostAnswer, isHostAnswer } from '../../lib/checkin/types.js';
+import {
+  CHECKIN_ID,
+  HostAnswer,
+  isHostAnswer,
+} from '../../lib/checkin/types.js';
 import type { FeatureService } from '../../lib/features/service.js';
 import { EventNotFoundError } from '../../lib/fees/rsvpRead.js';
 import type { LogEntry } from '../../lib/helpers/discordLogger.js';
 import { sniffImageType } from '../../lib/helpers/imageBytes.js';
-import type { PostgresCheckinRepository } from '../../lib/repositories/postgresCheckinRepository.js';
+import {
+  CheckinFinishedError,
+  CheckinStaleError,
+  type PostgresCheckinRepository,
+} from '../../lib/repositories/postgresCheckinRepository.js';
 import { html } from '../html.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
 import { CHECKIN_PATHS, checkinPageUrl } from './checkinKit.js';
@@ -28,8 +39,10 @@ import type { HostSession } from './hostSession.js';
 
 const logger = new Logger({ name: 'hostDashboard' });
 
-const EVENT_ID = /^[0-9]{1,20}$/;
-const MEMBER_ID = /^[1-9][0-9]{0,19}$/;
+const EVENT_ID = CHECKIN_ID;
+const MEMBER_ID = CHECKIN_ID;
+/** A time a phone sends, in milliseconds. */
+const MILLIS = /^[0-9]{1,15}$/;
 
 export type CheckinStore = Pick<
   PostgresCheckinRepository,
@@ -39,6 +52,7 @@ export type CheckinStore = Pick<
   | 'mark'
   | 'finish'
   | 'claimNote'
+  | 'releaseNote'
   | 'notesOf'
 >;
 
@@ -52,10 +66,35 @@ export interface CheckinPhotos {
   thumb(memberId: string): Promise<Buffer | undefined>;
 }
 
-/** Check-in pages one person may open in a minute. Each can cost Meetup reads. */
+/**
+ * Check-in pages one person may open in a minute, and with them the events
+ * one person may have looked up in a minute by any route here: each lookup
+ * of an event they were not just let into can cost Meetup reads with the
+ * organizer credential.
+ */
 export const CHECKIN_VIEWS_PER_MINUTE = 60;
 /** Photos one person may load in a minute: a few pages of a large event. */
 export const CHECKIN_PHOTOS_PER_MINUTE = 600;
+/**
+ * Lookups in a minute that turn out not to be this person's to check in
+ * (no such event, a cancelled one, somebody else's). After that every
+ * event they are not already in answers the same 404 without a read.
+ */
+export const CHECKIN_MISSES_PER_MINUTE = 10;
+/** How long someone let into an event is not charged for looking it up again. */
+const ADMITTED_MS = 60_000;
+
+/**
+ * The marker a page hands its script to tell one sign-in from another: a
+ * hash of the session's own random token, so it names nobody and is not
+ * the token. Marks kept on a phone under another marker are dropped.
+ */
+export const queueMarker = (csrfToken: string): string =>
+  crypto
+    .createHash('sha256')
+    .update(`host-checkin-queue:${csrfToken}`)
+    .digest('base64url')
+    .slice(0, 16);
 
 export interface CheckinRouteDeps {
   features: Pick<FeatureService, 'enabled'>;
@@ -73,6 +112,7 @@ export interface CheckinRouteDeps {
   alert: (entry: LogEntry) => Promise<unknown>;
   viewLimiter?: FixedWindowLimiter;
   photoLimiter?: FixedWindowLimiter;
+  missLimiter?: FixedWindowLimiter;
   now?: () => Date;
 }
 
@@ -81,6 +121,15 @@ const undo = (answer: string) => answer === '';
 
 const badge = (session: HostSession) =>
   session.staffRoles?.includes('leadership') === true;
+
+/**
+ * Who may ask at all: a host, or someone whose session carries the
+ * leadership badge and who has never hosted (a member session; the router
+ * lets it reach these paths and no other host page). The badge only lets
+ * them ask: whether they are let in is the live Discord check below.
+ */
+const mayAsk = (session: HostSession) =>
+  session.role === 'host' || (session.role === 'member' && badge(session));
 
 function refuse(res: Response, status: number, message: string): void {
   hostPage(res, {
@@ -115,6 +164,7 @@ const query = (req: Request, name: string): string | undefined => {
 };
 
 interface Access {
+  /** The event's id as Meetup gave it back: what is stored under. */
   eventId: string;
   event: CheckinEvent;
   session: HostSession;
@@ -123,9 +173,10 @@ interface Access {
 
 /**
  * The host check-in routes. Each one checks, in this order: the flag (else
- * the normal 404), that the event id is one, that the event is this
- * group's and published (else 404; 503 when Meetup cannot say), and that
- * the person is one of the event's hosts or co-hosts, or is on the
+ * the normal 404), that the person is a host or carries the leadership
+ * badge, that the event id is one, that the event is this group's,
+ * published and not cancelled (else 404; 503 when Meetup cannot say), and
+ * that the person is one of the event's hosts or co-hosts, or is on the
  * Leadership Team right now (else 404, the same answer as for an event
  * that does not exist). The page and its forms are never the permission:
  * every POST builds the list again and takes only an answer that list
@@ -137,12 +188,20 @@ interface Access {
  *   POST /events/:eventId/checkin/finish            finish
  *   GET  /events/:eventId/checkin/photo/:memberId   a going member's photo
  *
+ * A cancelled event is refused exactly as an unknown one on all five.
+ * Marks made before it was cancelled are left as they are in the store.
+ *
+ * Meetup reads are budgeted per person: a lookup of an event they were not
+ * let into in the last minute comes out of the page's budget whichever
+ * route asked, and lookups that turn out not to be theirs are capped lower
+ * still, after which they get the same 404 with no read.
+ *
  * Nothing here writes to Meetup, and nothing here reads leadership's
  * records about a member (tst/lib/checkin/isolation.test.ts).
  * CSRF, Origin and the action rate limit are the router's unsafe-method
  * guard. A member's photo is served only through the last route, to
  * someone who passed the checks above, for a member on that event's going
- * list.
+ * list, and only once check-in has opened.
  */
 export function registerCheckinRoutes(
   router: express.Router,
@@ -155,45 +214,92 @@ export function registerCheckinRoutes(
   const photoViews =
     deps.photoLimiter ??
     new FixedWindowLimiter(CHECKIN_PHOTOS_PER_MINUTE, 60_000);
+  const misses =
+    deps.missLimiter ??
+    new FixedWindowLimiter(CHECKIN_MISSES_PER_MINUTE, 60_000);
+  /** Who was let into which event, and until when that is remembered. */
+  const admitted = new Map<string, number>();
+  const isAdmitted = (key: string) => (admitted.get(key) ?? 0) > Date.now();
+  const remember = (key: string) => {
+    if (admitted.size >= 5_000) {
+      const at = Date.now();
+      admitted.forEach((until, old) => {
+        if (until <= at) {
+          admitted.delete(old);
+        }
+      });
+      if (admitted.size >= 5_000) {
+        admitted.clear();
+      }
+    }
+    admitted.set(key, Date.now() + ADMITTED_MS);
+  };
+  const tooMany = (res: Response) =>
+    refuse(res, 429, 'Too many requests. Please wait a minute and try again.');
 
   /** Undefined once it has answered (or declined, for the 404). */
   async function admit(
     req: Request,
     res: Response,
     next: express.NextFunction,
-    limiter?: FixedWindowLimiter,
+    route: 'page' | 'photo' | 'action',
   ): Promise<Access | undefined> {
     const { session } = hostLocals(res);
     const shown = await deps.features.enabled('check-in', {
       meetupMemberId: session.userId,
       leadership: badge(session),
     });
-    const { eventId } = req.params;
-    if (!shown || session.role !== 'host' || !EVENT_ID.test(eventId)) {
+    const asked = req.params.eventId;
+    if (!shown || !mayAsk(session) || !EVENT_ID.test(asked)) {
       next('route');
       return undefined;
     }
-    if (limiter && !limiter.take(session.userId)) {
-      refuse(
-        res,
-        429,
-        'Too many requests. Please wait a minute and try again.',
-      );
+    const who = session.userId;
+    const key = `${who}:${asked}`;
+    const known = isAdmitted(key);
+    if (route === 'photo' && !photoViews.take(who)) {
+      tooMany(res);
       return undefined;
     }
+    // Too many lookups that were not theirs: the same 404, and no read.
+    if (!known && misses.isLimited(who)) {
+      next('route');
+      return undefined;
+    }
+    // A page view always counts; any other route counts only when it
+    // would look up an event this person was not just let into.
+    if ((route === 'page' || !known) && !views.take(who)) {
+      tooMany(res);
+      return undefined;
+    }
+    const miss = () => {
+      misses.take(who);
+      next('route');
+    };
     let event: CheckinEvent;
     try {
-      event = await deps.event(eventId);
+      event = await deps.event(asked);
     } catch (error: unknown) {
       if (error instanceof EventNotFoundError) {
-        next('route');
+        miss();
       } else {
         unavailable(res, error);
       }
       return undefined;
     }
-    if (event.hostIds.includes(session.userId)) {
-      return { eventId, event, session, via: 'host' };
+    const hosts = event.hostIds.includes(who);
+    if (event.cancelled || !EVENT_ID.test(event.eventId)) {
+      // A cancelled event has no check-in, for its own hosts too.
+      if (hosts) {
+        next('route');
+      } else {
+        miss();
+      }
+      return undefined;
+    }
+    if (hosts && session.role === 'host') {
+      remember(key);
+      return { eventId: event.eventId, event, session, via: 'host' };
     }
     let leader = false;
     if (badge(session) && session.discordUserId) {
@@ -206,10 +312,11 @@ export function registerCheckinRoutes(
       }
     }
     if (!leader) {
-      next('route');
+      miss();
       return undefined;
     }
-    return { eventId, event, session, via: 'leadership' };
+    remember(key);
+    return { eventId: event.eventId, event, session, via: 'leadership' };
   }
 
   /** The list as it stands. Rejects when the check-in store cannot be read. */
@@ -227,11 +334,13 @@ export function registerCheckinRoutes(
     // compare, so nobody is recorded as photo-checked and they are asked
     // again next time.
     let facts = new Map<string, { name: string | null; hasPhoto: boolean }>();
+    let photosDown = false;
     try {
       facts = await (
         await deps.photos()
       ).facts([...going, ...marks.map((mark) => mark.memberId)]);
     } catch (error: unknown) {
+      photosDown = true;
       logger.warn(
         `Check-in photo facts failed: ${error instanceof Error ? error.name : 'Error'}`,
       );
@@ -255,6 +364,7 @@ export function registerCheckinRoutes(
       photos,
       notes,
       names,
+      photosDown,
       now: now(),
     });
   }
@@ -271,6 +381,7 @@ export function registerCheckinRoutes(
       {
         post: deps.alert,
         claim: async (input) => (await deps.store()).claimNote(input),
+        release: async (input) => (await deps.store()).releaseNote(input),
       },
       note,
     );
@@ -283,7 +394,7 @@ export function registerCheckinRoutes(
   ) => res.redirect(303, checkinPageUrl(eventId, params, at).href);
 
   router.get(CHECKIN_PATHS.page, (async (req, res, next) => {
-    const access = await admit(req, res, next, views);
+    const access = await admit(req, res, next, 'page');
     if (!access) {
       return;
     }
@@ -309,19 +420,31 @@ export function registerCheckinRoutes(
         change: member('change'),
         marked: member('marked'),
         edit: query(req, 'edit') === '1',
-
-        noted: noted === '1' ? 'sent' : noted === 'limit' ? 'limit' : undefined,
+        noted:
+          noted === '1'
+            ? 'sent'
+            : noted === 'limit' || noted === 'failed'
+              ? noted
+              : undefined,
+        about: member('about'),
+        queueMarker: queueMarker(access.session.csrfToken),
       }),
     });
   }) as RequestHandler);
 
   router.post(CHECKIN_PATHS.mark, (async (req, res, next) => {
-    const access = await admit(req, res, next);
+    const access = await admit(req, res, next, 'action');
     if (!access) {
       return;
     }
     const memberId = field(req, 'memberId');
     const answer = field(req, 'answer');
+    const stale = () =>
+      refuse(
+        res,
+        409,
+        'That mark was made a while ago and the list has changed since. Nothing was changed.',
+      );
     try {
       const view = await viewOf(access);
       const found = MEMBER_ID.test(memberId)
@@ -332,7 +455,7 @@ export function registerCheckinRoutes(
         return;
       }
       const allowed = undo(answer)
-        ? canUndo(view, memberId)
+        ? canUndo(view, memberId) && memberId !== access.session.userId
         : isHostAnswer(answer) &&
           allowedAnswers(view, memberId, access.session.userId).includes(
             answer,
@@ -341,11 +464,36 @@ export function registerCheckinRoutes(
         refuse(
           res,
           400,
-          undo(answer)
-            ? 'A mark cannot be removed now. You can change it to another answer.'
-            : 'That answer cannot be recorded for this person now.',
+
+          memberId === access.session.userId
+            ? 'You cannot mark yourself. A co-host or leadership can.'
+            : undo(answer)
+              ? 'A mark cannot be removed now. You can change it to another answer.'
+              : 'That answer cannot be recorded for this person now.',
         );
         return;
+      }
+      // The page script says when the mark was made (`t`) and when it is
+      // sending it (`now`), both by the phone's clock. Only the time
+      // between them is used, so a phone whose clock is wrong changes
+      // nothing: the mark is taken as made that long ago.
+      const made = field(req, 't');
+      const sent = field(req, 'now');
+      const queued = made !== '' || sent !== '';
+      let at = now();
+      if (queued) {
+        const waited = Number(sent) - Number(made);
+        if (!MILLIS.test(made) || !MILLIS.test(sent) || waited < 0) {
+          // Not a time, or made after it was sent.
+          stale();
+          return;
+        }
+        at = new Date(at.getTime() - waited);
+        if (at.getTime() < view.opensAt.getTime()) {
+          // Made before check-in opened.
+          stale();
+          return;
+        }
       }
       await (
         await deps.store()
@@ -354,11 +502,13 @@ export function registerCheckinRoutes(
         memberId,
         answer: undo(answer) ? null : (answer as HostAnswer),
         markedBy: access.session.userId,
-        at: now(),
+        at,
+        queued,
       });
       if (answer === 'not-sure') {
         // Once per event and person. A note that cannot be recorded or
-        // posted never undoes the mark or shows the host an error.
+        // posted never undoes the mark: the person's row then says the
+        // note did not go, and offers to send it again.
         await send({ ...noteBase(access), kind: 'not-sure', memberId }).catch(
           (error: unknown) => {
             logger.warn(
@@ -368,7 +518,17 @@ export function registerCheckinRoutes(
         );
       }
     } catch (error: unknown) {
-      storeDown(res, error);
+      if (error instanceof CheckinStaleError) {
+        stale();
+      } else if (error instanceof CheckinFinishedError) {
+        refuse(
+          res,
+          400,
+          'A mark cannot be removed now. You can change it to another answer.',
+        );
+      } else {
+        storeDown(res, error);
+      }
       return;
     }
     if (req.accepts(['html', 'json']) === 'json') {
@@ -384,7 +544,7 @@ export function registerCheckinRoutes(
   }) as RequestHandler);
 
   router.post(CHECKIN_PATHS.note, (async (req, res, next) => {
-    const access = await admit(req, res, next);
+    const access = await admit(req, res, next, 'action');
     if (!access) {
       return;
     }
@@ -397,34 +557,49 @@ export function registerCheckinRoutes(
         return;
       }
       if (kind === 'not-on-list') {
-        if (field(req, 'add') === '1') {
-          // "Add to the note": words for the newest note, which are not a
-          // note themselves and never use up the event's five. Nothing
-          // typed sends nothing; so does a fourth addition, or one with no
-          // note to add to, and the host is not shown an error for it.
-          const text = field(req, 'text').trim();
-          if (text !== '') {
-            await send({ ...noteBase(access), kind: 'not-on-list-add', text });
-          }
-          back(res, access.eventId, { noted: '1' }, 'note');
-          return;
-        }
-        const sent = await send({ ...noteBase(access), kind, text: '' });
+        // "Add to the note": words for the newest note, which are not a
+        // note themselves and never use up the event's five. Nothing
+        // typed sends nothing; so does a fourth addition, or one with no
+        // note to add to, and the host is not shown an error for it.
+        const add = field(req, 'add') === '1';
+        const text = add ? field(req, 'text').trim() : '';
+
+        const sent = !add
+          ? await send({ ...noteBase(access), kind, text: '' })
+          : text === ''
+            ? 'sent'
+            : await send({
+                ...noteBase(access),
+                kind: 'not-on-list-add',
+                text,
+              });
+
+        const noted =
+          sent === 'not-sent'
+            ? 'failed'
+            : sent === 'limit' && !add
+              ? 'limit'
+              : '1';
+        back(res, access.eventId, { noted }, 'note');
+        return;
+      }
+      const person = MEMBER_ID.test(memberId)
+        ? personOf(view, memberId)?.person
+        : undefined;
+      // "Something to pass on" about anyone on the list; the "not sure"
+      // note again, only for someone marked that way whose note did not go.
+      if (
+        person &&
+        (kind === 'pass-on' ||
+          (kind === 'not-sure' && person.mark?.answer === 'not-sure'))
+      ) {
+        const sent = await send({ ...noteBase(access), kind, memberId });
         back(
           res,
           access.eventId,
-          { noted: sent === 'limit' ? 'limit' : '1' },
-          'note',
+          sent === 'not-sent' ? { noted: 'failed', about: memberId } : {},
+          memberId,
         );
-        return;
-      }
-      if (
-        kind === 'pass-on' &&
-        MEMBER_ID.test(memberId) &&
-        personOf(view, memberId)
-      ) {
-        await send({ ...noteBase(access), kind, memberId });
-        back(res, access.eventId, {}, memberId);
         return;
       }
       refuse(res, 400, 'That note cannot be sent.');
@@ -434,13 +609,13 @@ export function registerCheckinRoutes(
   }) as RequestHandler);
 
   router.post(CHECKIN_PATHS.finish, (async (req, res, next) => {
-    const access = await admit(req, res, next);
+    const access = await admit(req, res, next, 'action');
     if (!access) {
       return;
     }
     try {
       const view = await viewOf(access);
-      const may = canFinish(view);
+      const may = canFinish(view, access.session.userId);
       if (may.ok === false) {
         refuse(
           res,
@@ -451,9 +626,22 @@ export function registerCheckinRoutes(
         );
         return;
       }
-      await (
+      // Everyone marked on the list just read must still be marked when
+      // the store finishes: it checks again, alone, in its transaction.
+      const done = await (
         await deps.store()
-      ).finish(access.eventId, access.session.userId, now());
+      ).finish(
+        access.eventId,
+        access.session.userId,
+        now(),
+        [...view.photoCheck, ...view.others]
+          .filter((p) => p.mark !== null)
+          .map((p) => p.memberId),
+      );
+      if (!done) {
+        refuse(res, 400, 'Check-in can be finished once everyone is marked.');
+        return;
+      }
     } catch (error: unknown) {
       storeDown(res, error);
       return;
@@ -462,12 +650,15 @@ export function registerCheckinRoutes(
   }) as RequestHandler);
 
   router.get(CHECKIN_PATHS.photo, (async (req, res, next) => {
-    const access = await admit(req, res, next, photoViews);
+    const access = await admit(req, res, next, 'photo');
     if (!access) {
       return;
     }
     const { memberId } = req.params;
+    const { event } = access;
     if (
+      // Only while the page shows photos: not before check-in opens.
+      phaseOf(event.startsAt, event.endsAt, now()) === 'before' ||
       !MEMBER_ID.test(memberId) ||
       !access.event.going.some((person) => person.meetupMemberId === memberId)
     ) {
@@ -487,14 +678,17 @@ export function registerCheckinRoutes(
       next('route');
       return;
     }
-    // no-store and nosniff also come from baseSecurityHeaders; restated so
-    // this route cannot lose them. setHeader, not res.type: nothing here
-    // may infer a type or add a charset.
+    // nosniff also comes from baseSecurityHeaders; restated so this route
+    // cannot lose it. setHeader, not res.type: nothing here may infer a
+    // type or add a charset. The browser alone may keep the picture, for
+    // five minutes: a page that is loaded again after each plain form post
+    // (scripts off) then does not ask for every photo again and run into
+    // the photo limit. No shared cache may keep it.
     res.statusCode = 200;
     res.setHeader('Content-Type', type);
     res.setHeader('Content-Length', String(bytes.length));
     res.setHeader('Content-Disposition', 'inline');
-    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Cache-Control', 'private, max-age=300');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.end(bytes);

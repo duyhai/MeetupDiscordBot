@@ -75,6 +75,7 @@ export function sampleEvent(
         })),
       ],
     }),
+    eventId: EVENT_ID,
     endsAt: END,
     venue: over.venue === undefined ? 'Sample Noodle House' : over.venue,
   };

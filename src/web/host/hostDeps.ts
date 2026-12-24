@@ -665,6 +665,12 @@ export function hostRouterFromEnv(
       (await (await PostgresEventRequestRepository.instance()).get(id))
         ?.meetupMemberId,
     firstRequest: (session) => firstRequestAccess(firstRequestDeps(), session),
+    // The same question the check-in routes ask, for the router's gates.
+    checkin: (session) =>
+      productionFeatures().enabled('check-in', {
+        meetupMemberId: session.userId,
+        leadership: session.staffRoles?.includes('leadership') === true,
+      }),
     pages: hostPagesFromEnv(env),
   });
 }

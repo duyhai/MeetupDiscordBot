@@ -33,6 +33,16 @@ export const ReadyToFinish: Story = { args: { case: 'ready' } };
 export const LastPersonMarked: Story = { args: { case: 'lastMarked' } };
 /** Words were added to the note three times: no more can be added. */
 export const NoteAddedThreeTimes: Story = { args: { case: 'notedFull' } };
+/** A 43-letter name with no space, just marked: the name wraps and Undo stays in reach. */
+export const LongName: Story = { args: { case: 'longName' } };
+/** The photo store cannot be read. */
+export const PhotosUnavailable: Story = { args: { case: 'photosDown' } };
+/** Notes that did not reach leadership. */
+export const NoteNotSent: Story = { args: { case: 'noteNotSent' } };
+/** The host is on the going list: their own row has no buttons. */
+export const OwnRow: Story = { args: { case: 'ownRow' } };
+/** Closed, with someone who was marked and then left the list. */
+export const ClosedWithSomeoneWhoLeft: Story = { args: { case: 'closedLeft' } };
 /** Finished. */
 export const Finished: Story = { args: { case: 'finished' } };
 /** A day before: check-in is not open yet. */

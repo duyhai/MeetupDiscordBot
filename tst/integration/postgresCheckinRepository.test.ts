@@ -2,6 +2,8 @@ import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import {
+  CheckinFinishedError,
+  CheckinStaleError,
   PostgresCheckinRepository,
   ensureCheckinSchema,
 } from '../../src/lib/repositories/postgresCheckinRepository.js';
@@ -199,14 +201,175 @@ const NOW = new Date('2026-12-12T02:30:00Z');
         finishedAt: null,
         finishedBy: null,
       });
-      await repo.finish(EVENT, HOST, NOW);
+      expect(await repo.finish(EVENT, HOST, NOW, [])).toBe(true);
       // A second finish keeps the first.
-      await repo.finish(EVENT, COHOST, new Date(NOW.getTime() + 5_000));
+      expect(
+        await repo.finish(EVENT, COHOST, new Date(NOW.getTime() + 5_000), []),
+      ).toBe(true);
       expect(await repo.stateOf(EVENT)).toEqual({
         eventId: EVENT,
         finishedAt: NOW,
         finishedBy: HOST,
       });
+    });
+
+    it('Finish checks again, inside its own transaction, that everyone it was told about is marked', async () => {
+      await mark(ANA, 'here');
+      expect(await repo.finish(EVENT, HOST, NOW, [ANA, KAI])).toBe(false);
+      expect((await repo.stateOf(EVENT)).finishedAt).toBeNull();
+      await mark(KAI, 'no-show');
+      // Another event's marks do not count for this one.
+      await mark('1003', 'here', { eventId: '901' });
+      expect(await repo.finish(EVENT, HOST, NOW, [ANA, KAI, '1003'])).toBe(
+        false,
+      );
+      expect(await repo.finish(EVENT, HOST, NOW, [ANA, KAI])).toBe(true);
+      expect((await repo.stateOf(EVENT)).finishedBy).toBe(HOST);
+    });
+
+    it('after Finish a mark can be changed and never taken away', async () => {
+      await mark(ANA, 'here');
+      await repo.finish(EVENT, HOST, NOW, [ANA]);
+      await expect(mark(ANA, null)).rejects.toBeInstanceOf(
+        CheckinFinishedError,
+      );
+      expect((await repo.marksOf(EVENT)).map((m) => m.answer)).toEqual([
+        'here',
+      ]);
+      expect((await mark(ANA, 'no-show'))?.answer).toBe('no-show');
+      // Another event is not finished.
+      await mark(ANA, 'here', { eventId: '901' });
+      expect(await mark(ANA, null, { eventId: '901' })).toBeNull();
+    });
+
+    it('Finish and Undo at once: never a finished event with someone unmarked', async () => {
+      for (let round = 0; round < 12; round += 1) {
+        const eventId = String(2000 + round);
+        // eslint-disable-next-line no-await-in-loop
+        await mark(ANA, 'here', { eventId });
+        // eslint-disable-next-line no-await-in-loop
+        const [finished, undone] = await Promise.allSettled([
+          repo.finish(eventId, HOST, NOW, [ANA]),
+          mark(ANA, null, { eventId }),
+        ]);
+        // eslint-disable-next-line no-await-in-loop
+        const state = await repo.stateOf(eventId);
+        // eslint-disable-next-line no-await-in-loop
+        const marks = await repo.marksOf(eventId);
+        if (state.finishedAt !== null) {
+          expect(marks).toHaveLength(1);
+          expect(undone.status).toBe('rejected');
+        } else {
+          expect(marks).toHaveLength(0);
+          expect(finished).toEqual({ status: 'fulfilled', value: false });
+        }
+      }
+    });
+
+    it('a mark that waited on a phone is refused when the row changed after it was made', async () => {
+      const at = (minutes: number) =>
+        new Date(NOW.getTime() + minutes * 60_000);
+      const queued = (
+        memberId: string,
+        answer: 'here' | 'no-show' | null,
+        when: Date,
+      ) =>
+        repo.mark({
+          eventId: EVENT,
+          memberId,
+          answer,
+          markedBy: HOST,
+          at: when,
+          queued: true,
+        });
+      // Nothing newer: it is taken, and kept with the time it was made.
+      expect((await queued(ANA, 'here', at(1)))?.markedAt).toEqual(at(1));
+      // The co-host changes it at minute 5; a mark from minute 3 arrives late.
+      await mark(ANA, 'no-show', { markedBy: COHOST, at: at(5) });
+      await expect(queued(ANA, 'here', at(3))).rejects.toBeInstanceOf(
+        CheckinStaleError,
+      );
+      expect((await repo.marksOf(EVENT))[0]).toMatchObject({
+        answer: 'no-show',
+        markedBy: COHOST,
+      });
+      // A later one is taken.
+      expect((await queued(ANA, 'here', at(6)))?.answer).toBe('here');
+      // An undo counts as a change too: an older mark does not come back.
+      await mark(KAI, 'here', { at: at(1) });
+      await mark(KAI, null, { at: at(4) });
+      await expect(queued(KAI, 'no-show', at(2))).rejects.toBeInstanceOf(
+        CheckinStaleError,
+      );
+      expect((await repo.marksOf(EVENT)).map((m) => m.memberId)).toEqual([ANA]);
+      // The refusals wrote nothing to the log.
+      expect(
+        (await repo.logOf(EVENT)).filter((l) => l.memberId === KAI),
+      ).toHaveLength(2);
+      // One not marked as queued is never refused for its time.
+      expect((await mark(ANA, 'no-show', { at: at(0) }))?.answer).toBe(
+        'no-show',
+      );
+    });
+
+    it('an event id has one spelling: no leading zero', async () => {
+      await expect(mark(ANA, 'here', { eventId: '0900' })).rejects.toThrow(
+        RangeError,
+      );
+      await expect(repo.finish('0900', HOST, NOW, [])).rejects.toThrow(
+        RangeError,
+      );
+      await expect(
+        repo.claimNote({
+          eventId: '0',
+          kind: 'not-on-list',
+          memberId: null,
+          sentBy: HOST,
+        }),
+      ).rejects.toThrow(RangeError);
+    });
+
+    it('a claim that is given back can be claimed again', async () => {
+      const about = {
+        eventId: EVENT,
+        kind: 'not-sure' as const,
+        memberId: ANA,
+        sentBy: HOST,
+      };
+      expect(await repo.claimNote(about)).toBe('claimed');
+      expect(await repo.claimNote(about)).toBe('already');
+      await repo.releaseNote(about);
+      expect(await repo.notesOf(EVENT)).toEqual([]);
+      expect(await repo.claimNote(about)).toBe('claimed');
+      // Not-on-the-list notes: only the newest one by that person goes.
+      const note = {
+        eventId: EVENT,
+        kind: 'not-on-list' as const,
+        memberId: null,
+        sentBy: HOST,
+      };
+      const add = { ...note, kind: 'not-on-list-add' as const };
+      await repo.claimNote(note);
+      await repo.claimNote(add);
+      await repo.claimNote(add);
+      await repo.releaseNote(add);
+      expect((await repo.notesOf(EVENT)).map((n) => n.kind)).toEqual([
+        'not-sure',
+        'not-on-list',
+        'not-on-list-add',
+      ]);
+      // Someone else's claim, or another event's, is not theirs to give back.
+      await repo.releaseNote({ ...note, sentBy: COHOST });
+      await repo.releaseNote({ ...note, eventId: '901' });
+      expect(await repo.notesOf(EVENT)).toHaveLength(3);
+      // After five notes one is given back: a sixth can go.
+      for (let n = 0; n < 4; n += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await repo.claimNote(note);
+      }
+      expect(await repo.claimNote(note)).toBe('limit');
+      await repo.releaseNote(note);
+      expect(await repo.claimNote(note)).toBe('claimed');
     });
 
     it('a note about one member is claimed once per event and kind', async () => {

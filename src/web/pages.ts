@@ -1240,6 +1240,9 @@ box-sizing:border-box}
 .ci-tags:empty{display:none}
 .ci-full{grid-column:1/-1}
 p.ci-after{margin:0;font-size:var(--t-sm);color:var(--muted)}
+div.ci-after{display:grid;gap:var(--s2);font-size:var(--t-sm);color:var(--muted)}
+div.ci-after p,div.ci-after form{margin:0}
+div.ci-after button{min-height:var(--tap)}
 a.ci-link,button.ci-link{display:inline-flex;align-items:center;min-height:var(--tap);padding:0 var(--s2);
 color:var(--accent);background:transparent;border:0;font-weight:600;text-decoration:underline}
 button.ci-link:hover{color:var(--accent-ink);background:transparent}

@@ -12,6 +12,8 @@ export interface El {
   textContent: string | null;
   parentElement: El | null;
   getAttribute(name: string): string | null;
+  setAttribute(name: string, value: string): void;
+  appendChild(child: El): El;
   hasAttribute(name: string): boolean;
   closest(selector: string): El | null;
   click(): void;
@@ -24,6 +26,7 @@ export interface Doc extends El {
   body: El;
   activeElement: El | null;
   getElementById(id: string): El | null;
+  createElement(tag: string): El;
 }
 export interface Win {
   document: Doc;
@@ -39,7 +42,7 @@ export interface Win {
     removeItem(key: string): void;
   };
   dispatchEvent(event: object): boolean;
-  Event: new (type: string, init?: object) => object;
+  Event: new (type: string, init?: object) => { defaultPrevented: boolean };
   close(): void;
 }
 

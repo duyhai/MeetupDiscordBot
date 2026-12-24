@@ -1,6 +1,8 @@
 import type { GqlMeetupClient } from '../client/meetup/gqlClient.js';
+import { EventNotFoundError } from '../fees/rsvpRead.js';
 import { readMeetupEventRsvps } from '../hosts/meetupFeeRsvps.js';
 import { CheckinEvent, DEFAULT_EVENT_LENGTH_MS } from './service.js';
+import { CHECKIN_ID } from './types.js';
 
 const MINUTE_MS = 60_000;
 /** Longer than this is not believed: the default length is used instead. */
@@ -60,7 +62,7 @@ export function venueName(venue: unknown): string | null {
  * no-show, so marking attendance on Meetup does not empty the page. Which
  * of the three Meetup says is not kept. And the event's length and its
  * venue's name are read, so the page knows when the event ends and can say
- * where it is.
+ * where it is. The event's own id is kept as Meetup gives it back.
  */
 export async function readCheckinEvent(
   meetup: Pick<
@@ -70,12 +72,14 @@ export async function readCheckinEvent(
   meetupEventId: string,
   groupId?: string,
 ): Promise<CheckinEvent> {
+  let id: unknown;
   let duration: unknown;
   let venue: unknown;
   const rsvps = await readMeetupEventRsvps(
     {
       getEventForFees: async (eventId) => {
         const event = await meetup.getEventForCheckin(eventId);
+        id = event?.id;
         duration = event?.duration;
         venue = event?.venue;
         return event;
@@ -100,8 +104,14 @@ export async function readCheckinEvent(
     meetupEventId,
     groupId,
   );
+  // Check-in stores under the id Meetup gives back, never the one typed
+  // into the address. One that is not plain digits is no event of ours.
+  if (typeof id !== 'string' || !CHECKIN_ID.test(id)) {
+    throw new EventNotFoundError();
+  }
   return {
     ...rsvps,
+    eventId: id,
     endsAt: new Date(rsvps.startsAt.getTime() + eventLengthMs(duration)),
     venue: venueName(venue),
   };

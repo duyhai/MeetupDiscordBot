@@ -5,6 +5,7 @@ import {
   allowedAnswers,
   buildCheckinView,
   canFinish,
+  leftToMark,
   canUndo,
   phaseOf,
 } from '../../../src/lib/checkin/service.js';
@@ -57,6 +58,7 @@ function event(
         },
       ],
     }),
+    eventId: '900',
     endsAt: END,
     venue: null,
   };
@@ -240,9 +242,11 @@ describe('allowedAnswers', () => {
     expect(allowedAnswers(v, id('Bao'), HOST)).toEqual(['here', 'no-show']);
   });
 
-  it('nobody marks themselves a no-show', () => {
-    expect(allowedAnswers(view(), HOST, HOST)).toEqual(['here']);
+  it('nobody marks themself, as here or as a no-show; someone else can', () => {
+    expect(allowedAnswers(view(), HOST, HOST)).toEqual([]);
     expect(allowedAnswers(view(), HOST, '4343')).toEqual(['here', 'no-show']);
+    // The same when their own row is in the photo check.
+    expect(allowedAnswers(view(), id('Ana'), id('Ana'))).toEqual([]);
   });
 
   it('nothing before check-in opens, after it closes, or for someone not on the list', () => {
@@ -275,26 +279,43 @@ describe('canFinish', () => {
   const after = new Date(END.getTime() + HOUR);
 
   it('is too early until the event ends', () => {
-    expect(canFinish(view({ marks: everyone }))).toEqual({
+    expect(canFinish(view({ marks: everyone }), HOST)).toEqual({
       ok: false,
       reason: 'too-early',
     });
   });
 
   it('needs everyone marked', () => {
-    expect(canFinish(view({ marks: everyone.slice(1), now: after }))).toEqual({
+    expect(
+      canFinish(view({ marks: everyone.slice(1), now: after }), HOST),
+    ).toEqual({
       ok: false,
       reason: 'unmarked',
     });
-    expect(canFinish(view({ marks: everyone, now: after }))).toEqual({
+    expect(canFinish(view({ marks: everyone, now: after }), HOST)).toEqual({
       ok: true,
     });
+  });
+
+  it("the viewer's own unmarked row does not hold Finish back; anyone else's does", () => {
+    const allButDee = NAMES.map((n) => mark(n, 'here'));
+    const v = view({ marks: allButDee, now: after });
+    expect(v.unmarked.map((p) => p.memberId)).toEqual([HOST]);
+    expect(canFinish(v, HOST)).toEqual({ ok: true });
+    expect(leftToMark(v, HOST)).toEqual([]);
+    // The co-host can mark the host, so for them it is still to do.
+    expect(canFinish(v, '4343')).toEqual({ ok: false, reason: 'unmarked' });
+    expect(leftToMark(v, '4343').map((p) => p.memberId)).toEqual([HOST]);
+    // And the host is still counted as neither.
+    expect(v.here).toBe(NAMES.length);
+    expect(v.marked).toBe(NAMES.length);
   });
 
   it('is refused once closed, and when nobody is on the list', () => {
     expect(
       canFinish(
         view({ marks: everyone, now: new Date(END.getTime() + 8 * DAY) }),
+        HOST,
       ),
     ).toEqual({ ok: false, reason: 'closed' });
     const empty = buildCheckinView({
@@ -307,6 +328,7 @@ describe('canFinish', () => {
           hosts: [],
           rsvps: [],
         }),
+        eventId: '900',
         endsAt: END,
         venue: null,
       },
@@ -316,6 +338,33 @@ describe('canFinish', () => {
       photos: new Set(),
       now: after,
     });
-    expect(canFinish(empty)).toEqual({ ok: false, reason: 'nobody' });
+    expect(canFinish(empty, HOST)).toEqual({ ok: false, reason: 'nobody' });
+  });
+});
+
+describe('what the view carries for the page', () => {
+  it('knows whose "not sure" note is on record, and when photos cannot be read', () => {
+    const marks = [mark('Ana', 'not-sure'), mark('Kai', 'not-sure')];
+    const v = buildCheckinView({
+      eventId: '900',
+      event: event(),
+      marks,
+      checked: new Set(),
+      state: { eventId: '900', finishedAt: null, finishedBy: null },
+      photos: new Set(),
+      notes: [
+        { kind: 'not-sure', memberId: id('Ana') },
+        { kind: 'pass-on', memberId: id('Kai') },
+      ],
+      photosDown: true,
+      now: START,
+    });
+    const told = (name: string) =>
+      [...v.photoCheck, ...v.others].find((p) => p.memberId === id(name))
+        ?.notSureTold;
+    expect(told('Ana')).toBe(true);
+    expect(told('Kai')).toBe(false);
+    expect(v.photosDown).toBe(true);
+    expect(view().photosDown).toBe(false);
   });
 });

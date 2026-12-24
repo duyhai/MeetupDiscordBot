@@ -9,6 +9,7 @@ import {
   ALL_MARKS,
   DAY,
   END,
+  COHOST_ID,
   HOST_ID,
   HOUR,
   MID_MARKS,
@@ -184,16 +185,43 @@ describe('checkinBody at the door (C2)', () => {
     expect(p.labels()).toContain('Mark <b>"Bao"</b> & co as a no-show');
   });
 
-  it('the viewer cannot mark themselves a no-show', () => {
+  it("the viewer's own row has no buttons at all, and says who can mark them", () => {
     const p = page({ event: sampleEvent({ hostsGoing: true }) });
     const own = p.document.getElementById(`p-${HOST_ID}`)?.parentElement;
+    expect([...(own?.querySelectorAll('button, a') ?? [])]).toEqual([]);
+    expect(own?.textContent?.replace(/\s+/g, ' ')).toContain(
+      'This is you. You cannot mark yourself: a co-host or leadership can.',
+    );
+    // The co-host, on the same page, is marked like anyone else.
+    const other = p.document.getElementById(`p-${COHOST_ID}`)?.parentElement;
     expect(
-      [...(own?.querySelectorAll('button') ?? [])].map((b) =>
+      [...(other?.querySelectorAll('button') ?? [])].map((b) =>
         b.textContent?.trim(),
       ),
-    ).toEqual(['Here']);
+    ).toEqual(['Here', 'No-show']);
     // A host is never on the photo check of their own event.
     expect(p.all('h2')[0].textContent).toContain('Photo check (3)');
+  });
+
+  it('a mark someone else gave the viewer shows with no Change and no Undo', () => {
+    const mine = {
+      ...markOf('Bao', 'here', COHOST_ID),
+      memberId: HOST_ID,
+    };
+    const p = page(
+      { event: sampleEvent({ hostsGoing: true }), marks: [mine] },
+      { marked: HOST_ID, change: HOST_ID },
+    );
+    const own = p.document.getElementById(`p-${HOST_ID}`)?.parentElement;
+    expect(own?.textContent).toContain('Here');
+    expect([...(own?.querySelectorAll('button, a') ?? [])]).toEqual([]);
+  });
+
+  it("someone in the photo check who is the viewer (leadership at another host's event) gets no buttons either", () => {
+    const p = page({}, { viewerId: idOf('Ana'), via: 'leadership' });
+    expect([...(p.card('Ana')?.querySelectorAll('button') ?? [])]).toEqual([]);
+    expect(p.card('Ana')?.textContent).toContain('This is you.');
+    expect(p.card('Kai')?.querySelectorAll('button')).toHaveLength(3);
   });
 
   it('with nobody to photo-check there is one list, called Everyone', () => {
@@ -233,12 +261,66 @@ describe('checkinBody once people are marked', () => {
     }
   });
 
-  it('after "not sure" the host is told there is nothing else to do', () => {
-    const p = page({ marks: MID_MARKS });
+  it('after "not sure" the host is told there is nothing else to do, when the note went', () => {
+    const p = page({
+      marks: MID_MARKS,
+      notes: [{ kind: 'not-sure', memberId: idOf('Kai') }],
+    });
     expect(p.card('Kai')?.textContent).toContain('Here, not sure');
     expect(p.card('Kai')?.textContent?.replace(/\s+/g, ' ')).toContain(
       'Checked in. Leadership knows you were not sure. Nothing else for you to do.',
     );
+    expect(p.card('Kai')?.querySelector('form')).toBeNull();
+  });
+
+  it('after "not sure" whose note did not go, the row says so and offers to send it again', () => {
+    const p = page({ marks: MID_MARKS });
+    const said = p.card('Kai')?.textContent?.replace(/\s+/g, ' ') ?? '';
+    expect(said).toContain('Checked in. The note to leadership was not sent.');
+    expect(said).not.toContain('Leadership knows');
+    const form = p.card('Kai')?.querySelector('form');
+    expect(form?.getAttribute('action')).toBe('/host/events/900/checkin/note');
+    expect(form?.querySelector('input[name=kind]')?.getAttribute('value')).toBe(
+      'not-sure',
+    );
+    expect(
+      form?.querySelector('input[name=memberId]')?.getAttribute('value'),
+    ).toBe(idOf('Kai'));
+    expect(form?.querySelector('input[name=_csrf]')).not.toBeNull();
+    expect(form?.querySelector('button')?.getAttribute('aria-label')).toBe(
+      'Send the note to leadership about Sample Kai again',
+    );
+  });
+
+  it('a long unbroken name cannot push Undo out of reach: the name wraps and Undo keeps its size', () => {
+    // 43 letters and no space.
+    const long = 'Sampleabcdefghijklmnopqrstuvwxyzabcdefghijk';
+    expect(long).toHaveLength(43);
+    const p = page(
+      {
+        event: sampleEvent({ rename: { Bao: long } }),
+        marks: [markOf('Bao', 'here')],
+      },
+      { marked: idOf('Bao') },
+    );
+    const said = p.document.querySelector('[data-ci-confirm]');
+    expect(said?.querySelector('span')?.textContent).toBe(
+      `${long} is marked here.`,
+    );
+    expect(said?.querySelector('form button')?.textContent?.trim()).toBe(
+      'Undo',
+    );
+    // What makes that true in a browser (measured at 320 px in the previews):
+    const css = STYLE.value;
+    const rule = (selector: string) =>
+      new RegExp(`${selector.replace(/[.>]/g, '\\$&')}\\{([^}]*)\\}`).exec(
+        css,
+      )?.[1] ?? '';
+    expect(rule('.ci-confirm')).toContain('display:flex');
+    expect(rule('.ci-confirm>span')).toContain('min-width:0');
+    expect(rule('.ci-confirm>span')).toContain('overflow-wrap:anywhere');
+    expect(rule('.ci-confirm form')).toContain('flex:none');
+    expect(rule('.ci-confirm button')).toContain('min-height:var(--tap)');
   });
 
   it('Change shows the buttons again with the current answer pressed', () => {
@@ -486,9 +568,7 @@ describe('checkinBody once finished', () => {
 
   it('someone who joined the list after Finish is named as not marked', () => {
     const p = page({ ...finished, marks: ALL_MARKS.slice(0, -1) });
-    expect(p.words).toContain(
-      '1 person joined the list after you finished and is not marked:',
-    );
+    expect(p.words).toContain('1 person is on the list and not marked:');
     expect(p.all('.ci-sum .badge').map((b) => b.textContent)).toContain(
       '1 not marked',
     );
@@ -543,6 +623,86 @@ describe('checkinBody: the rest', () => {
     expect(p.words).toContain('No longer on the list (1)');
     expect(p.all(`#p-${idOf('Bao')}`)).toHaveLength(0);
     expect(p.words).toContain('6 of 11 marked');
+  });
+
+  it('the closed page still lists who was marked and then left the list', () => {
+    const p = page({
+      event: sampleEvent({ going: PEOPLE.filter((n) => n !== 'Bao') }),
+      marks: ALL_MARKS,
+      names: new Map([[idOf('Bao'), 'Sample Bao']]),
+      now: CLOSED,
+      finished: true,
+    });
+    expect(p.words).toContain('This check-in is closed.');
+    expect(p.words).toContain('No longer on the list (1)');
+    expect(p.words).toContain(
+      'They were marked, and then left the going list on Meetup. They are not counted above.',
+    );
+    expect(p.words).toContain('Sample Bao');
+    // Read only, like the rest of the closed page.
+    expect(p.all('form')).toHaveLength(0);
+    expect(p.all('button')).toHaveLength(0);
+    // And nothing extra when nobody left.
+    const nobody = page({ marks: ALL_MARKS, now: CLOSED, finished: true });
+    expect(nobody.words).not.toContain('No longer on the list');
+  });
+
+  it('when photos cannot be read it says so once, and never that someone has no photo on Meetup', () => {
+    const down = sampleView({ marks: MID_MARKS });
+    const text = checkinBody(
+      {
+        ...down,
+        photosDown: true,
+        photoCheck: down.photoCheck.map((p) => ({ ...p, hasPhoto: false })),
+        others: down.others.map((p) => ({ ...p, hasPhoto: false })),
+      },
+      ctx(),
+    ).value;
+    const { document } = windowOf(text);
+    const lines = [...document.querySelectorAll('[data-ci-photos-down]')];
+    expect(lines).toHaveLength(1);
+    expect(lines[0].getAttribute('role')).toBe('status');
+    expect(lines[0].textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Photos cannot be shown right now. You can still mark everyone; nobody is recorded as photo-checked until photos are back.',
+    );
+    const words = (document.body.textContent ?? '').replace(/\s+/g, ' ');
+    expect(words).not.toContain('No photo on Meetup');
+    expect(words).not.toContain('There is no photo to compare');
+    expect(words).toContain(
+      'Their photo cannot be shown right now. Mark them like anyone else.',
+    );
+    expect(text).not.toContain('<img');
+    expect(text).toContain('photo not available right now');
+    // Everyone can still be marked.
+    expect(document.querySelectorAll('button[value="here"]')).not.toHaveLength(
+      0,
+    );
+    // Up: no such line.
+    expect(page().all('[data-ci-photos-down]')).toHaveLength(0);
+  });
+
+  it('a note that was not sent is said where the host pressed', () => {
+    const riya = idOf('Riya');
+    const general = page({}, { noted: 'failed' });
+    expect(
+      general.document
+        .querySelector('.ci-extra [role=alert]')
+        ?.textContent?.trim(),
+    ).toBe('The note was not sent. Please try again.');
+    expect(general.card('Riya')?.querySelector('[role=alert]')).toBeNull();
+    const about = page({}, { noted: 'failed', about: riya });
+    expect(
+      about.card('Riya')?.querySelector('[role=alert]')?.textContent?.trim(),
+    ).toBe('The note was not sent. Please try again.');
+    expect(about.all('.ci-extra [role=alert]')).toHaveLength(0);
+    expect(page().all('[role=alert]:not([hidden])')).toHaveLength(0);
+  });
+
+  it('carries the marker the script keeps marks under, and nothing else about the viewer', () => {
+    const p = page({}, { queueMarker: 'who-1' });
+    const root = p.document.querySelector('[data-ci-root]');
+    expect(root?.getAttribute('data-ci-who')).toBe('who-1');
+    expect(p.text).not.toContain(`"${HOST_ID}"`);
   });
 
   it('tells a leadership viewer why they can see it', () => {

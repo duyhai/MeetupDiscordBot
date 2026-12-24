@@ -181,8 +181,8 @@ const meetup = {
         // eslint-disable-next-line no-await-in-loop
         await checkin.mark({ eventId, memberId, answer, markedBy: HOST, at });
       }
-      await checkin.finish(E1.id, HOST, at);
-      await checkin.finish(E2.id, HOST, at);
+      await checkin.finish(E1.id, HOST, at, []);
+      await checkin.finish(E2.id, HOST, at, []);
       await checkin.claimNote({
         eventId: E2.id,
         kind: 'not-sure',

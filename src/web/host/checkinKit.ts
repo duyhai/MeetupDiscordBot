@@ -1,3 +1,4 @@
+import { CHECKIN_ID } from '../../lib/checkin/types.js';
 import { SafeUrl, localUrl, pageLink } from '../html.js';
 import { HOST_BASE } from './hostSession.js';
 
@@ -14,8 +15,8 @@ export const CHECKIN_PATHS = {
   photo: '/events/:eventId/checkin/photo/:memberId',
 } as const;
 
-const EVENT_ID = /^[0-9]{1,20}$/;
-const MEMBER_ID = /^[1-9][0-9]{0,19}$/;
+const EVENT_ID = CHECKIN_ID;
+const MEMBER_ID = CHECKIN_ID;
 
 /** /host/events/<id>/checkin, or one of its actions. */
 export function checkinPath(

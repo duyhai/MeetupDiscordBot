@@ -2,6 +2,7 @@ import pg from 'pg';
 
 import {
   CHECKIN_ANSWERS,
+  CHECKIN_ID,
   CheckinAnswer,
   CheckinEventState,
   CheckinMark,
@@ -19,10 +20,11 @@ import {
   SCHEMA_LOCK_KEY,
 } from './dashboardPool.js';
 
-const MEETUP_ID = /^[1-9][0-9]{0,19}$/;
+const MEETUP_ID = CHECKIN_ID;
 const MEETUP_ID_SQL = `'^[1-9][0-9]{0,19}$'`;
-const EVENT_ID = /^[0-9]{1,20}$/;
-const EVENT_ID_SQL = `'^[0-9]{1,20}$'`;
+// An event id has one spelling too: digits, no leading zero.
+const EVENT_ID = CHECKIN_ID;
+const EVENT_ID_SQL = MEETUP_ID_SQL;
 const sqlList = (values: readonly string[]) =>
   values.map((v) => `'${v}'`).join(', ');
 
@@ -142,6 +144,25 @@ export interface CheckinLogEntry {
   actor: string;
 }
 
+/** A mark was to be taken away at an event whose check-in is finished. */
+export class CheckinFinishedError extends Error {
+  constructor() {
+    super('check-in is finished');
+    this.name = 'CheckinFinishedError';
+  }
+}
+
+/**
+ * A mark that waited (on a phone with no signal) arrived after the same
+ * person's row was changed again: the newer change stands.
+ */
+export class CheckinStaleError extends Error {
+  constructor() {
+    super('a newer mark is stored');
+    this.name = 'CheckinStaleError';
+  }
+}
+
 /** What hosts marked at their events, and who has been photo-checked. */
 export class PostgresCheckinRepository {
   private static singleton: Promise<PostgresCheckinRepository> | undefined;
@@ -208,6 +229,16 @@ export class PostgresCheckinRepository {
    * transaction, one writer per event and member at a time: the later write
    * wins and the log keeps both, each with the answer it replaced.
    *
+   * Two things are decided here, inside the transaction, because the
+   * page's own check can be out of date by the time the write runs:
+   * - a mark is never taken away once the event's check-in is finished
+   *   (CheckinFinishedError). Finish holds the event's lock on its own and
+   *   every mark shares it, so the two cannot pass each other;
+   * - a `queued` mark, made at `at` and sent later, is refused when this
+   *   row was changed after `at` (CheckinStaleError): the log's newest
+   *   entry for the person is newer, whether it set, changed or removed
+   *   the mark.
+   *
    * Only `matched` records a photo check (source `host`, this event). Any
    * change away from `matched` removes that record again, but only the one
    * this event made: a backfill's, leadership's or an earlier event's stays.
@@ -218,6 +249,8 @@ export class PostgresCheckinRepository {
     answer: CheckinAnswer | null;
     markedBy: string;
     at?: Date;
+    /** Made at `at` and sent later: refused when the row changed since. */
+    queued?: boolean;
   }): Promise<CheckinMark | null> {
     const { eventId, memberId, answer, markedBy } = input;
     if (
@@ -237,6 +270,30 @@ export class PostgresCheckinRepository {
           CHECKIN_LOCK_CLASS,
           `${eventId}:${memberId}`,
         ]);
+        await client.query(
+          'SELECT pg_advisory_xact_lock_shared($1, hashtext($2))',
+          [CHECKIN_LOCK_CLASS, `finish:${eventId}`],
+        );
+        if (answer === null) {
+          const state = await client.query(
+            `SELECT 1 FROM event_checkin_state
+              WHERE event_id = $1 AND finished_at IS NOT NULL`,
+            [eventId],
+          );
+          if ((state.rowCount ?? 0) > 0) {
+            throw new CheckinFinishedError();
+          }
+        }
+        if (input.queued === true) {
+          const newer = await client.query(
+            `SELECT 1 FROM event_checkin_log
+              WHERE event_id = $1 AND member_id = $2 AND at > $3 LIMIT 1`,
+            [eventId, memberId, at],
+          );
+          if ((newer.rowCount ?? 0) > 0) {
+            throw new CheckinStaleError();
+          }
+        }
         const before = await client.query<{ answer: CheckinAnswer }>(
           'SELECT answer FROM event_checkin_marks WHERE event_id = $1 AND member_id = $2',
           [eventId, memberId],
@@ -307,22 +364,53 @@ export class PostgresCheckinRepository {
     }));
   }
 
-  /** The first Finish is kept; a later one changes nothing. */
+  /**
+   * Finishes the event's check-in, when every one of `expected` (the people
+   * the caller saw as needing a mark) has a mark at this moment: checked
+   * here, alone under the event's lock, so an Undo sent at the same time
+   * either lands first (and Finish answers false) or is refused. The first
+   * Finish is kept; a later one changes nothing and answers true.
+   */
   async finish(
     eventId: string,
     by: string,
-    at: Date = new Date(),
-  ): Promise<void> {
-    if (!EVENT_ID.test(eventId) || !MEETUP_ID.test(by)) {
+    at: Date,
+    expected: readonly string[],
+  ): Promise<boolean> {
+    if (
+      !EVENT_ID.test(eventId) ||
+      !MEETUP_ID.test(by) ||
+      expected.some((memberId) => !MEETUP_ID.test(memberId))
+    ) {
       throw new RangeError('not a check-in finish');
     }
-    await this.pool.query(
-      `INSERT INTO event_checkin_state (event_id, finished_at, finished_by)
-       VALUES ($1, $2, $3)
-       ON CONFLICT (event_id) DO UPDATE
-         SET finished_at = EXCLUDED.finished_at, finished_by = EXCLUDED.finished_by
-         WHERE event_checkin_state.finished_at IS NULL`,
-      [eventId, at, by],
+    const wanted = [...new Set(expected)];
+    return inDashboardTransaction(
+      this.pool,
+      'check-in finish transaction',
+      async (client) => {
+        await client.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [
+          CHECKIN_LOCK_CLASS,
+          `finish:${eventId}`,
+        ]);
+        const marked = await client.query<{ n: string }>(
+          `SELECT count(*) AS n FROM event_checkin_marks
+            WHERE event_id = $1 AND member_id = ANY($2::text[])`,
+          [eventId, wanted],
+        );
+        if (Number(marked.rows[0]?.n ?? 0) !== wanted.length) {
+          return false;
+        }
+        await client.query(
+          `INSERT INTO event_checkin_state (event_id, finished_at, finished_by)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (event_id) DO UPDATE
+             SET finished_at = EXCLUDED.finished_at, finished_by = EXCLUDED.finished_by
+             WHERE event_checkin_state.finished_at IS NULL`,
+          [eventId, at, by],
+        );
+        return true;
+      },
     );
   }
 
@@ -391,6 +479,35 @@ export class PostgresCheckinRepository {
         );
         return (result.rowCount ?? 0) > 0 ? 'claimed' : 'limit';
       },
+    );
+  }
+
+  /**
+   * Gives a claim back, for a note that was claimed and then did not go:
+   * the newest one of that kind this person made at this event (about that
+   * member, for a note about one). Nobody else's is touched.
+   */
+  async releaseNote(input: {
+    eventId: string;
+    kind: CheckinNoteKind;
+    memberId: string | null;
+    sentBy: string;
+  }): Promise<void> {
+    const { eventId, kind, memberId, sentBy } = input;
+    if (
+      !EVENT_ID.test(eventId) ||
+      !MEETUP_ID.test(sentBy) ||
+      !NOTE_KINDS.includes(kind) ||
+      (memberId !== null && !MEETUP_ID.test(memberId))
+    ) {
+      throw new RangeError('not a check-in note');
+    }
+    await this.pool.query(
+      `DELETE FROM event_checkin_notes
+        WHERE id = (SELECT max(id) FROM event_checkin_notes
+                     WHERE event_id = $1 AND kind = $2 AND sent_by = $3
+                       AND member_id IS NOT DISTINCT FROM $4)`,
+      [eventId, kind, sentBy, memberId],
     );
   }
 

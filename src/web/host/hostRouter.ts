@@ -197,6 +197,24 @@ function firstRequestRoute(req: express.Request): boolean {
 const firstRequestPath = (path: string): boolean =>
   path === '/create' || OWN_REQUEST.test(path);
 
+/**
+ * The check-in routes (checkinKit.ts), as the gates see them. With the
+ * check-in flag on, a member session that carries the leadership badge may
+ * reach these and nothing else of a host's: leadership can open any
+ * check-in, having hosted or not. The badge only opens the gate; the
+ * route's live Discord check is the permission.
+ */
+const CHECKIN_ROUTE =
+  /^\/events\/[1-9][0-9]{0,19}\/checkin(\/(mark|note|finish|photo\/[1-9][0-9]{0,19}))?$/;
+/** Marking one person at one event: the event id is the first group. */
+const CHECKIN_MARK = /^\/events\/([1-9][0-9]{0,19})\/checkin\/mark$/;
+/**
+ * Marks one person may send for one event in a minute. A host at the door
+ * of a 60-person event marks everyone within a minute or two, and corrects
+ * some, so the general action limit (30) would refuse them halfway.
+ */
+export const CHECKIN_MARKS_PER_MINUTE = 240;
+
 /** PAY_RECHECK_PAGE, as the gate sees it. */
 const RECHECK_PATH = PAY_RECHECK_PAGE.slice(HOST_BASE.length);
 
@@ -371,6 +389,14 @@ export interface HostRouterDeps {
   now?: () => number;
   loginLimiter?: FixedWindowLimiter; // default 10 per minute per IP
   actionLimiter?: FixedWindowLimiter; // default 30 per minute per host
+  /**
+   * Host check-in, as the gates need to know it: whether its flag is on
+   * for this session. Absent, false or failing is "off", and then nothing
+   * here treats a check-in path differently from any other.
+   */
+  checkin?: (session: HostSession) => Promise<boolean>;
+  /** Marks per minute, per person and event; default CHECKIN_MARKS_PER_MINUTE. */
+  checkinMarkLimiter?: FixedWindowLimiter;
   /** Caps "sign-in refused" audit posts; default 1 per hour per person. */
   refusedAuditLimiter?: FixedWindowLimiter;
   /**
@@ -504,6 +530,20 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
   const loginLimiter = deps.loginLimiter ?? new FixedWindowLimiter(10, 60_000);
   const actionLimiter =
     deps.actionLimiter ?? new FixedWindowLimiter(30, 60_000);
+  const checkinMarkLimiter =
+    deps.checkinMarkLimiter ??
+    new FixedWindowLimiter(CHECKIN_MARKS_PER_MINUTE, 60_000);
+  /** deps.checkin, failing closed. */
+  const checkinOn = async (session: HostSession): Promise<boolean> => {
+    if (!deps.checkin) {
+      return false;
+    }
+    try {
+      return (await deps.checkin(session)) === true;
+    } catch {
+      return false;
+    }
+  };
   const refusedAuditLimiter =
     deps.refusedAuditLimiter ?? new FixedWindowLimiter(1, 60 * 60 * 1000);
   // One duplicate-link alert per host and kind an hour: retries add nothing.
@@ -1933,17 +1973,22 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
   const protectedRouter = express.Router({ caseSensitive: true });
 
   /** As the staff dashboard's guard: every check stands alone. */
-  protectedRouter.use(function hostUnsafeMethodGuard(req, res, next) {
+  protectedRouter.use(async function hostUnsafeMethodGuard(req, res, next) {
     if (SAFE_METHODS.has(req.method)) {
       next();
       return;
     }
     const { session } = hostLocals(res);
-    if (!actionLimiter.take(session.userId)) {
-      res.set(
-        'Retry-After',
-        String(actionLimiter.retryAfterSec(session.userId)),
-      );
+    // A check-in mark has its own, larger budget, per person and event,
+    // and only while check-in is on for them. Everything else, and every
+    // check-in path with the flag off, is counted as it always was.
+    const marking = req.method === 'POST' ? CHECKIN_MARK.exec(req.path) : null;
+    const [limiter, key] =
+      marking && (await checkinOn(session))
+        ? [checkinMarkLimiter, `${session.userId}:${marking[1]}`]
+        : [actionLimiter, session.userId];
+    if (!limiter.take(key)) {
+      res.set('Retry-After', String(limiter.retryAfterSec(key)));
       fail(res, 429);
       return;
     }
@@ -1963,7 +2008,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       return;
     }
     next();
-  });
+  } as RequestHandler);
 
   /**
    * An attendee's area is smaller still, and checked first: Home sends them
@@ -1999,6 +2044,15 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
   protectedRouter.use(async function hostMemberGate(req, res, next) {
     const { session } = hostLocals(res);
     if (session.role !== 'member' || MEMBER_PATHS.includes(req.path)) {
+      next();
+      return;
+    }
+    // Leadership who never hosted: the check-in routes and nothing more.
+    if (
+      session.staffRoles?.includes('leadership') === true &&
+      CHECKIN_ROUTE.test(req.path) &&
+      (await checkinOn(session))
+    ) {
       next();
       return;
     }

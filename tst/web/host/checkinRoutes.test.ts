@@ -18,8 +18,13 @@ import type {
   StaffRole,
 } from '../../../src/lib/hosts/eligibility.js';
 import {
+  CheckinFinishedError,
+  CheckinStaleError,
+} from '../../../src/lib/repositories/postgresCheckinRepository.js';
+import {
   CheckinRouteDeps,
   CheckinStore,
+  queueMarker,
   registerCheckinRoutes,
 } from '../../../src/web/host/checkinRoutes.js';
 import { FixedWindowLimiter } from '../../../src/web/rateLimit.js';
@@ -31,6 +36,7 @@ import {
   HOST_ID,
   HOUR,
   PEOPLE,
+  ALL_MARKS,
   START,
   UNCHECKED,
   idOf,
@@ -85,6 +91,10 @@ function fakeStore(seed: { marks?: CheckinMark[]; finished?: boolean } = {}) {
     ...PEOPLE.filter((p) => !UNCHECKED.includes(p)).map(idOf),
   ]);
   const notes: (CheckinNoteRecord & { sentBy: string })[] = [];
+  /** When each person's row last changed, as the log would say. */
+  const changedAt = new Map(
+    (seed.marks ?? []).map((m) => [m.memberId, m.markedAt.getTime()]),
+  );
   let finished: { at: Date; by: string } | null = seed.finished
     ? { at: END, by: HOST_ID }
     : null;
@@ -106,7 +116,22 @@ function fakeStore(seed: { marks?: CheckinMark[]; finished?: boolean } = {}) {
         answer: CheckinAnswer | null;
         markedBy: string;
         at?: Date;
+        queued?: boolean;
       }) => {
+        // As the repository decides, inside its transaction.
+        if (input.answer === null && finished) {
+          throw new CheckinFinishedError();
+        }
+        const changed = changedAt.get(input.memberId);
+        if (
+          input.queued &&
+          changed !== undefined &&
+          input.at !== undefined &&
+          changed > input.at.getTime()
+        ) {
+          throw new CheckinStaleError();
+        }
+        changedAt.set(input.memberId, (input.at ?? START).getTime());
         if (input.answer === null) {
           marks.delete(input.memberId);
           return null;
@@ -125,9 +150,39 @@ function fakeStore(seed: { marks?: CheckinMark[]; finished?: boolean } = {}) {
         return mark;
       },
     ),
-    finish: vi.fn(async (_eventId: string, by: string, at?: Date) => {
-      finished = finished ?? { at: at ?? END, by };
-    }),
+    finish: vi.fn(
+      async (
+        _eventId: string,
+        by: string,
+        at: Date,
+        expected: readonly string[],
+      ) => {
+        if (!expected.every((memberId) => marks.has(memberId))) {
+          return false;
+        }
+        finished = finished ?? { at, by };
+        return true;
+      },
+    ),
+    releaseNote: vi.fn(
+      async (input: {
+        kind: CheckinNoteKind;
+        memberId: string | null;
+        sentBy: string;
+      }) => {
+        for (let i = notes.length - 1; i >= 0; i -= 1) {
+          const note = notes[i];
+          if (
+            note.kind === input.kind &&
+            note.memberId === input.memberId &&
+            note.sentBy === input.sentBy
+          ) {
+            notes.splice(i, 1);
+            return;
+          }
+        }
+      },
+    ),
     claimNote: vi.fn(
       async (input: {
         eventId: string;
@@ -186,13 +241,19 @@ async function setup(
     alert?: CheckinRouteDeps['alert'];
     viewLimiter?: FixedWindowLimiter;
     photoLimiter?: FixedWindowLimiter;
+    missLimiter?: FixedWindowLimiter;
+    /** The photo store cannot be read. */
+    photosDown?: boolean;
+    /** What the router's gates are told about the flag; the flag itself by default. */
+    gate?: boolean | 'absent';
+    actionLimiter?: FixedWindowLimiter;
   } = {},
 ) {
   const who = options.who ?? HOST;
   const fake = fakeStore(options.seed);
   const enabled = vi.fn(async () => options.enabled ?? true);
   const alert = vi.fn(options.alert ?? (async () => true));
-  const event = vi.fn(async () => {
+  const event = vi.fn(async (_eventId: string) => {
     const value = options.event ?? sampleEvent();
     if (value instanceof Error) {
       throw value;
@@ -200,6 +261,9 @@ async function setup(
     return value;
   });
   const facts = vi.fn(async (ids: readonly string[]) => {
+    if (options.photosDown) {
+      throw new Error('photo store down');
+    }
     const known = new Map<string, { name: string | null; hasPhoto: boolean }>();
     PEOPLE.forEach((name) => {
       if (ids.includes(idOf(name))) {
@@ -233,7 +297,12 @@ async function setup(
     now: () => options.now ?? START,
     viewLimiter: options.viewLimiter,
     photoLimiter: options.photoLimiter,
+    missLimiter: options.missLimiter,
   };
+  const gate = vi.fn(
+    async () =>
+      (options.gate as boolean | undefined) ?? options.enabled ?? true,
+  );
   const attendee = who === 'attendee';
   const { req, cache } = await makeHostApp({
     resolve: vi
@@ -244,6 +313,8 @@ async function setup(
           : who,
       ),
     ...(attendee ? { attendees: async () => true } : {}),
+    ...(options.gate === 'absent' ? {} : { checkin: gate }),
+    ...(options.actionLimiter ? { actionLimiter: options.actionLimiter } : {}),
     pages: (router) => registerCheckinRoutes(router, deps),
   });
   let sid = '';
@@ -274,6 +345,7 @@ async function setup(
     csrfToken?: string;
     role?: string;
   };
+  const marker = queueMarker(session.csrfToken ?? '');
   const get = (path: string) => req.get(`/host${path}`).set('Cookie', sid);
   const post = (
     path: string,
@@ -305,6 +377,9 @@ async function setup(
     thumb,
     isLeadership,
     role: session.role,
+    marker,
+    gate,
+    csrfToken: session.csrfToken ?? '',
   };
 }
 
@@ -418,7 +493,12 @@ describe('who reaches check-in', () => {
     expect(app.store.mark).toHaveBeenCalledWith(
       expect.objectContaining({ markedBy: COHOST_ID, memberId: BAO }),
     );
-    expect(app.store.finish).toHaveBeenCalledWith(EVENT_ID, COHOST_ID, AFTER);
+    expect(app.store.finish).toHaveBeenCalledWith(
+      EVENT_ID,
+      COHOST_ID,
+      AFTER,
+      expect.any(Array),
+    );
   });
 
   it('leadership may open any event, checked live', async () => {
@@ -579,7 +659,15 @@ describe('the check-in page, served', () => {
     const res = await app.get(PAGE);
     expect(res.status).toBe(200);
     expect(res.text).not.toContain('<img');
-    expect(squash(res.text)).toContain('No photo on Meetup');
+    // Said once, and nobody is said to have no photo on Meetup.
+    expect(res.text.match(/data-ci-photos-down/g)).toHaveLength(1);
+    expect(squash(res.text)).toContain('Photos cannot be shown right now.');
+    expect(squash(res.text)).not.toContain('No photo on Meetup');
+    expect(squash(res.text)).toContain('Photo not available');
+    // With the store up, the one person without a photo is still told so.
+    const up = squash((await (await setup()).get(PAGE)).text);
+    expect(up).toContain('No photo on Meetup');
+    expect(up).not.toContain('Photos cannot be shown right now.');
   });
 
   it('503, never a partial page, when the check-in store is down', async () => {
@@ -608,6 +696,7 @@ describe('POST mark', () => {
       answer: 'here',
       markedBy: HOST_ID,
       at: START,
+      queued: false,
     });
     expect(app.alert).not.toHaveBeenCalled();
   });
@@ -656,16 +745,16 @@ describe('POST mark', () => {
     expect(app.store.mark).not.toHaveBeenCalled();
   });
 
-  it('nobody can mark themselves a no-show', async () => {
-    const app = await setup({ event: sampleEvent({ hostsGoing: true }) });
-    expect(
-      (await app.post(`${PAGE}/mark`, { memberId: HOST_ID, answer: 'no-show' }))
-        .status,
-    ).toBe(400);
-    expect(
-      (await app.post(`${PAGE}/mark`, { memberId: HOST_ID, answer: 'here' }))
-        .status,
-    ).toBe(303);
+  it('nobody can mark themself: not here, not a no-show, not an undo; a co-host can', async () => {
+    const event = sampleEvent({ hostsGoing: true });
+    const app = await setup({ event });
+    for (const answer of ['here', 'no-show', 'matched', 'not-sure']) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await app.post(`${PAGE}/mark`, { memberId: HOST_ID, answer });
+      expect(res.status, answer).toBe(400);
+    }
+    expect(app.store.mark).not.toHaveBeenCalled();
+    // The host marks the co-host; the co-host marks the host.
     expect(
       (
         await app.post(`${PAGE}/mark`, {
@@ -674,6 +763,61 @@ describe('POST mark', () => {
         })
       ).status,
     ).toBe(303);
+    const cohost = await setup({ who: COHOST, event });
+    expect(
+      (await cohost.post(`${PAGE}/mark`, { memberId: HOST_ID, answer: 'here' }))
+        .status,
+    ).toBe(303);
+    expect(
+      (
+        await cohost.post(`${PAGE}/mark`, {
+          memberId: COHOST_ID,
+          answer: 'here',
+        })
+      ).status,
+    ).toBe(400);
+    // A mark someone else gave them is not theirs to take away either.
+    const marked = await setup({
+      event,
+      seed: {
+        marks: [
+          { ...markOf('Bao', 'here'), memberId: HOST_ID, markedBy: COHOST_ID },
+        ],
+      },
+    });
+    const undo = await marked.post(`${PAGE}/mark`, {
+      memberId: HOST_ID,
+      answer: '',
+    });
+    expect(undo.status).toBe(400);
+    expect(squash(undo.text)).toContain('You cannot mark yourself.');
+    expect(marked.marks.has(HOST_ID)).toBe(true);
+  });
+
+  it('leadership cannot mark themself either', async () => {
+    const leaderId = '8001';
+    const base = sampleEvent();
+    const event = {
+      ...base,
+      going: [
+        ...base.going,
+        { meetupMemberId: leaderId, name: 'Sample Lee', people: 1 },
+      ],
+    };
+    const app = await setup({ who: LEADER, isLeadership: true, event });
+    for (const answer of ['here', 'no-show']) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await app.post(`${PAGE}/mark`, {
+        memberId: leaderId,
+        answer,
+      });
+      expect(res.status).toBe(400);
+    }
+    expect(
+      (await app.post(`${PAGE}/mark`, { memberId: BAO, answer: 'here' }))
+        .status,
+    ).toBe(303);
+    expect(app.store.mark).toHaveBeenCalledTimes(1);
   });
 
   it('an empty answer is Undo, until check-in is finished', async () => {
@@ -959,7 +1103,12 @@ describe('POST finish', () => {
     const res = await app.post(`${PAGE}/finish`);
     expect(res.status).toBe(303);
     expect(res.headers.location).toBe('/host/events/900/checkin');
-    expect(app.store.finish).toHaveBeenCalledWith(EVENT_ID, HOST_ID, AFTER);
+    expect(app.store.finish).toHaveBeenCalledWith(
+      EVENT_ID,
+      HOST_ID,
+      AFTER,
+      expect.any(Array),
+    );
     const page = squash((await app.get(PAGE)).text);
     expect(page).toContain('Check-in finished. Thank you.');
     expect(page).toContain('11 here');
@@ -975,7 +1124,8 @@ describe('GET photo', () => {
     const res = await app.get(`${PAGE}/photo/${ANA}`);
     expect(res.status).toBe(200);
     expect(res.headers['content-type']).toBe('image/png');
-    expect(res.headers['cache-control']).toBe('private, no-store');
+    // The browser alone may keep it, for five minutes; no shared cache.
+    expect(res.headers['cache-control']).toBe('private, max-age=300');
     expect(res.headers['x-content-type-options']).toBe('nosniff');
     expect(res.headers['cross-origin-resource-policy']).toBe('same-origin');
     expect(res.headers['content-length']).toBe(String(PNG.length));
@@ -1002,11 +1152,730 @@ describe('GET photo', () => {
     expect((await app.get(`${PAGE}/photo/${ANA}`)).status).toBe(404);
   });
 
+  it('no photo before check-in opens, when the page shows none', async () => {
+    const early = await setup({ now: new Date(START.getTime() - 3 * HOUR) });
+    expect((await early.get(`${PAGE}/photo/${ANA}`)).status).toBe(404);
+    expect(early.thumb).not.toHaveBeenCalled();
+    // From the hour before the start, and on the closed page, it shows them.
+    for (const now of [
+      new Date(START.getTime() - HOUR + 1),
+      new Date(END.getTime() + 8 * DAY),
+    ]) {
+      // eslint-disable-next-line no-await-in-loop
+      const app = await setup({ now });
+      // eslint-disable-next-line no-await-in-loop
+      expect((await app.get(`${PAGE}/photo/${ANA}`)).status).toBe(200);
+    }
+  });
+
   it('is limited per person', async () => {
     const app = await setup({
       photoLimiter: new FixedWindowLimiter(1, 60_000),
     });
     expect((await app.get(`${PAGE}/photo/${ANA}`)).status).toBe(200);
     expect((await app.get(`${PAGE}/photo/${ANA}`)).status).toBe(429);
+  });
+});
+
+const LEADER_NEVER_HOSTED: HostResolution = {
+  kind: 'member',
+  meetupMemberId: '8002',
+  discordUserId: DISCORD_USER.id,
+  staffRoles: ['leadership'],
+};
+
+describe('the Meetup read budget', () => {
+  const pageOf = (id: number | string) => `/events/${id}/checkin`;
+
+  it('100 different events that are not theirs: ten reads, then the same 404 with none', async () => {
+    for (const path of [
+      (id: number) => pageOf(id),
+      (id: number) => `${pageOf(id)}/photo/${ANA}`,
+    ]) {
+      // eslint-disable-next-line no-await-in-loop
+      const app = await setup({ who: OTHER_HOST });
+      // eslint-disable-next-line no-await-in-loop
+      const first = await app.get(path(5000));
+      const answers = new Set<string>();
+      for (let n = 1; n < 100; n += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        const res = await app.get(path(5000 + n));
+        expect(res.status).toBe(404);
+        answers.add(stable(res.text).replace(/events\/[0-9]+/g, 'events/n'));
+      }
+      expect(first.status).toBe(404);
+      // Nothing tells the eleventh from the first.
+      expect([...answers]).toEqual([
+        stable(first.text).replace(/events\/[0-9]+/g, 'events/n'),
+      ]);
+      expect(app.event).toHaveBeenCalledTimes(10);
+      expect(app.thumb).not.toHaveBeenCalled();
+    }
+  });
+
+  it('events that do not exist count the same way, and so do POSTs', async () => {
+    const app = await setup({ event: new EventNotFoundError() });
+    for (let n = 0; n < 40; n += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await app.post(`${pageOf(6000 + n)}/finish`);
+      // The router's own action limit answers first, after thirty.
+      expect([404, 429]).toContain(res.status);
+    }
+    expect(app.event).toHaveBeenCalledTimes(10);
+  });
+
+  it("someone already in their own event keeps it while another's lookups are refused", async () => {
+    const app = await setup({
+      missLimiter: new FixedWindowLimiter(3, 60_000),
+    });
+    expect((await app.get(PAGE)).status).toBe(200);
+    // Somebody else's events, as the reader would answer for them.
+    app.event.mockImplementation(async (eventId: string) => {
+      if (eventId !== EVENT_ID) {
+        throw new EventNotFoundError();
+      }
+      return sampleEvent();
+    });
+    for (let n = 0; n < 20; n += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      expect((await app.get(pageOf(7000 + n))).status).toBe(404);
+    }
+    // One for their own page, three misses, and no more.
+    expect(app.event).toHaveBeenCalledTimes(4);
+    expect((await app.get(`${PAGE}/photo/${ANA}`)).status).toBe(200);
+    expect(
+      (await app.post(`${PAGE}/mark`, { memberId: BAO, answer: 'here' }))
+        .status,
+    ).toBe(303);
+  });
+
+  it("the photo route's lookups come out of the page's budget: leadership cannot read 100 events through it", async () => {
+    const app = await setup({ who: LEADER, isLeadership: true });
+    const statuses: number[] = [];
+    for (let n = 0; n < 100; n += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      statuses.push((await app.get(`${pageOf(8000 + n)}/photo/${ANA}`)).status);
+    }
+    expect(app.event).toHaveBeenCalledTimes(60);
+    expect(statuses.filter((status) => status === 200)).toHaveLength(60);
+    expect(statuses.filter((status) => status === 429)).toHaveLength(40);
+  });
+
+  it('the photos of the event someone is in do not use up page views', async () => {
+    const app = await setup({
+      viewLimiter: new FixedWindowLimiter(2, 60_000),
+    });
+    expect((await app.get(PAGE)).status).toBe(200);
+    for (const name of PEOPLE.filter((n) => n !== 'Riya')) {
+      // eslint-disable-next-line no-await-in-loop
+      expect((await app.get(`${PAGE}/photo/${idOf(name)}`)).status).toBe(200);
+    }
+    expect((await app.get(PAGE)).status).toBe(200);
+    expect((await app.get(PAGE)).status).toBe(429);
+  });
+});
+
+describe('a cancelled event', () => {
+  const cancelled = () => ({ ...sampleEvent(), cancelled: true });
+
+  it('is refused exactly like an unknown event on every route, for its host, a co-host and leadership', async () => {
+    for (const who of [HOST, COHOST, LEADER]) {
+      // eslint-disable-next-line no-await-in-loop
+      const app = await setup({
+        who,
+        isLeadership: true,
+        event: cancelled(),
+        seed: { marks: ALL_MARKS },
+        now: AFTER,
+      });
+      // eslint-disable-next-line no-await-in-loop
+      const unknown = await setup({
+        who,
+        isLeadership: true,
+        event: new EventNotFoundError(),
+        now: AFTER,
+      });
+      for (const path of GETS) {
+        // eslint-disable-next-line no-await-in-loop
+        const [a, b] = await Promise.all([app.get(path), unknown.get(path)]);
+        expect(a.status).toBe(404);
+        expect(stable(a.text)).toBe(stable(b.text));
+      }
+      for (const [path, body] of POSTS) {
+        // eslint-disable-next-line no-await-in-loop
+        const [a, b] = await Promise.all([
+          app.post(path, body),
+          unknown.post(path, body),
+        ]);
+        expect(a.status).toBe(404);
+        expect(stable(a.text)).toBe(stable(b.text));
+      }
+      // Nothing was read from the store or written to it, and what was
+      // marked before the event was cancelled is still there.
+      expect(app.store.marksOf).not.toHaveBeenCalled();
+      expect(app.store.mark).not.toHaveBeenCalled();
+      expect(app.store.finish).not.toHaveBeenCalled();
+      expect(app.thumb).not.toHaveBeenCalled();
+      expect(app.alert).not.toHaveBeenCalled();
+      expect(app.marks.size).toBe(ALL_MARKS.length);
+    }
+  });
+});
+
+describe('marks that waited on a phone', () => {
+  const NOW = new Date(START.getTime() + 30 * 60_000);
+  const sentAt = 1_800_000_000_000;
+  const waited = (minutes: number) => ({
+    t: String(sentAt - minutes * 60_000),
+    now: String(sentAt),
+  });
+
+  it('a mark is stored as made when the phone says it was, by how long it waited', async () => {
+    const app = await setup({ now: NOW });
+    const res = await app.post(
+      `${PAGE}/mark`,
+      { memberId: BAO, answer: 'here', ...waited(10) },
+      { json: true },
+    );
+    expect(res.status).toBe(204);
+    expect(app.store.mark).toHaveBeenCalledWith({
+      eventId: EVENT_ID,
+      memberId: BAO,
+      answer: 'here',
+      markedBy: HOST_ID,
+      at: new Date(NOW.getTime() - 10 * 60_000),
+      queued: true,
+    });
+  });
+
+  it('409 when the row was changed after the mark was made; the newer mark stands', async () => {
+    const newer = {
+      ...markOf('Bao', 'no-show', COHOST_ID),
+      markedAt: new Date(NOW.getTime() - 5 * 60_000),
+    };
+    const app = await setup({ now: NOW, seed: { marks: [newer] } });
+    const late = await app.post(
+      `${PAGE}/mark`,
+      { memberId: BAO, answer: 'here', ...waited(10) },
+      { json: true },
+    );
+    expect(late.status).toBe(409);
+    expect(app.marks.get(BAO)).toEqual(newer);
+    // One made after the change is taken.
+    const fresh = await app.post(
+      `${PAGE}/mark`,
+      { memberId: BAO, answer: 'here', ...waited(1) },
+      { json: true },
+    );
+    expect(fresh.status).toBe(204);
+    expect(app.marks.get(BAO)?.answer).toBe('here');
+    // A plain form post carries no times and is never refused for them.
+    const plain = await app.post(`${PAGE}/mark`, {
+      memberId: BAO,
+      answer: 'no-show',
+    });
+    expect(plain.status).toBe(303);
+  });
+
+  it('409 for a time in the future, one from before check-in opened, or one that is not a time', async () => {
+    const app = await setup({ now: NOW });
+    for (const times of [
+      { t: String(sentAt + 1), now: String(sentAt) },
+      // Check-in opened 90 minutes before NOW.
+      waited(91),
+      waited(60 * 24 * 30),
+      { t: 'abc', now: String(sentAt) },
+      { t: String(sentAt), now: '' },
+      { t: '', now: String(sentAt) },
+      { t: '-5', now: '5' },
+      { t: '1e3', now: '2e3' },
+      { t: `${sentAt}0000`, now: `${sentAt}0000` },
+    ]) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await app.post(
+        `${PAGE}/mark`,
+        { memberId: BAO, answer: 'here', ...times },
+        { json: true },
+      );
+      expect(res.status, JSON.stringify(times)).toBe(409);
+    }
+    expect(app.store.mark).not.toHaveBeenCalled();
+    // Right at the opening it is taken.
+    const edge = await app.post(
+      `${PAGE}/mark`,
+      { memberId: BAO, answer: 'here', ...waited(90) },
+      { json: true },
+    );
+    expect(edge.status).toBe(204);
+  });
+
+  it("the page carries a marker for this sign-in that is neither the token nor anyone's id", async () => {
+    const app = await setup();
+    const res = await app.get(PAGE);
+    expect(res.text).toContain(`data-ci-who="${app.marker}"`);
+    expect(app.marker).toMatch(/^[A-Za-z0-9_-]{16}$/);
+    expect(app.marker).not.toContain(app.csrfToken.slice(0, 8));
+    expect(app.marker).not.toContain(HOST_ID);
+    // Another sign-in by the same person has another marker.
+    const again = await setup();
+    expect(again.marker).not.toBe(app.marker);
+  });
+});
+
+describe('event ids', () => {
+  it('an id with a leading zero is no event: the unknown-path answer, and nothing is read', async () => {
+    const app = await setup();
+    const unknown = await app.get('/no-such-page');
+    for (const id of ['0900', '0', '00', '09']) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await app.get(`/events/${id}/checkin`);
+      expect(res.status).toBe(404);
+      expect(stable(res.text)).toBe(stable(unknown.text));
+      // eslint-disable-next-line no-await-in-loop
+      const post = await app.post(`/events/${id}/checkin/mark`, {
+        memberId: BAO,
+        answer: 'here',
+      });
+      expect(post.status).toBe(404);
+    }
+    expect(app.event).not.toHaveBeenCalled();
+    expect(app.store.mark).not.toHaveBeenCalled();
+  });
+
+  it('everything is stored under the id Meetup gives back', async () => {
+    const app = await setup({
+      event: { ...sampleEvent(), eventId: '901' },
+      now: AFTER,
+      seed: { marks: ALL_MARKS },
+    });
+    await app.get(PAGE);
+    expect(app.store.marksOf).toHaveBeenCalledWith('901');
+    expect(app.store.stateOf).toHaveBeenCalledWith('901');
+    const mark = await app.post(`${PAGE}/mark`, {
+      memberId: BAO,
+      answer: 'no-show',
+    });
+    expect(app.store.mark).toHaveBeenCalledWith(
+      expect.objectContaining({ eventId: '901' }),
+    );
+    expect(mark.headers.location).toBe(
+      `/host/events/901/checkin?marked=${BAO}#p-${BAO}`,
+    );
+    await app.post(`${PAGE}/note`, { kind: 'not-on-list' });
+    expect(app.store.claimNote).toHaveBeenCalledWith(
+      expect.objectContaining({ eventId: '901' }),
+    );
+    await app.post(`${PAGE}/finish`);
+    expect(app.store.finish).toHaveBeenCalledWith(
+      '901',
+      HOST_ID,
+      AFTER,
+      expect.any(Array),
+    );
+  });
+
+  it('an event whose id does not come back as one is refused like an unknown event', async () => {
+    for (const eventId of ['0901', 'abc', '']) {
+      // eslint-disable-next-line no-await-in-loop
+      const app = await setup({ event: { ...sampleEvent(), eventId } });
+      // eslint-disable-next-line no-await-in-loop
+      expect((await app.get(PAGE)).status).toBe(404);
+      expect(app.store.marksOf).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe('a note that Discord did not take', () => {
+  const down = async () => false;
+
+  it('"someone is not on the list": the host is told, the note is not counted, and it can be sent again', async () => {
+    let posts = 0;
+    const app = await setup({
+      alert: async () => {
+        posts += 1;
+        return posts > 1;
+      },
+    });
+    const first = await app.post(`${PAGE}/note`, { kind: 'not-on-list' });
+    expect(first.headers.location).toBe(
+      '/host/events/900/checkin?noted=failed#ci-note',
+    );
+    expect(app.notes).toEqual([]);
+    const page = await app.get(`${PAGE}?noted=failed`);
+    expect(squash(page.text)).toContain(
+      'The note was not sent. Please try again.',
+    );
+    expect(squash(page.text)).not.toContain('Leadership has been told');
+    expect(page.text).toContain('Someone is here who is not on the list');
+    // Again: it goes.
+    const second = await app.post(`${PAGE}/note`, { kind: 'not-on-list' });
+    expect(second.headers.location).toBe(
+      '/host/events/900/checkin?noted=1#ci-note',
+    );
+    expect(app.notes.map((n) => n.kind)).toEqual(['not-on-list']);
+  });
+
+  it('a thrown post is the same as a refused one, and five failures use up none of the five', async () => {
+    const app = await setup({
+      alert: async () => {
+        throw new Error('Discord down');
+      },
+    });
+    for (let n = 0; n < 7; n += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await app.post(`${PAGE}/note`, { kind: 'not-on-list' });
+      expect(res.headers.location).toBe(
+        '/host/events/900/checkin?noted=failed#ci-note',
+      );
+    }
+    expect(app.notes).toEqual([]);
+  });
+
+  it('added words that did not go are not counted as one of the three', async () => {
+    let fail = false;
+    const app = await setup({ alert: async () => !fail });
+    await app.post(`${PAGE}/note`, { kind: 'not-on-list' });
+    fail = true;
+    const res = await app.post(`${PAGE}/note`, {
+      kind: 'not-on-list',
+      add: '1',
+      text: 'red jacket',
+    });
+    expect(res.headers.location).toBe(
+      '/host/events/900/checkin?noted=failed#ci-note',
+    );
+    expect(app.notes.map((n) => n.kind)).toEqual(['not-on-list']);
+  });
+
+  it('"something to pass on": told at that person, and the link is offered again', async () => {
+    const riya = idOf('Riya');
+    const app = await setup({ alert: down });
+    const res = await app.post(`${PAGE}/note`, {
+      kind: 'pass-on',
+      memberId: riya,
+    });
+    expect(res.headers.location).toBe(
+      `/host/events/900/checkin?noted=failed&about=${riya}#p-${riya}`,
+    );
+    expect(app.notes).toEqual([]);
+    const page = squash(
+      (await app.get(`${PAGE}?noted=failed&about=${riya}`)).text,
+    );
+    expect(page).toContain('The note was not sent. Please try again.');
+    expect(page).toContain('Something to pass on? Tell leadership');
+    expect(page).not.toContain('Leadership has been told');
+  });
+
+  it('"not sure": the mark stands, the row says the note did not go, and it can be sent again', async () => {
+    const kai = idOf('Kai');
+    let fail = true;
+    const app = await setup({ alert: async () => !fail });
+    const mark = await app.post(`${PAGE}/mark`, {
+      memberId: kai,
+      answer: 'not-sure',
+    });
+    expect(mark.status).toBe(303);
+    expect(app.marks.get(kai)?.answer).toBe('not-sure');
+    expect(app.notes).toEqual([]);
+    const before = squash((await app.get(PAGE)).text);
+    expect(before).toContain(
+      'Checked in. The note to leadership was not sent.',
+    );
+    expect(before).not.toContain('Leadership knows you were not sure');
+    expect(before).toContain(
+      'aria-label="Send the note to leadership about Sample Kai again"',
+    );
+    // Still down: said at that person.
+    const still = await app.post(`${PAGE}/note`, {
+      kind: 'not-sure',
+      memberId: kai,
+    });
+    expect(still.headers.location).toBe(
+      `/host/events/900/checkin?noted=failed&about=${kai}#p-${kai}`,
+    );
+    fail = false;
+    const again = await app.post(`${PAGE}/note`, {
+      kind: 'not-sure',
+      memberId: kai,
+    });
+    expect(again.headers.location).toBe(`/host/events/900/checkin#p-${kai}`);
+    expect(app.notes).toEqual([
+      { kind: 'not-sure', memberId: kai, sentBy: HOST_ID },
+    ]);
+    const after = squash((await app.get(PAGE)).text);
+    expect(after).toContain('Leadership knows you were not sure');
+    expect(after).not.toContain('was not sent');
+    // Once it has gone, asking again sends nothing more.
+    await app.post(`${PAGE}/note`, { kind: 'not-sure', memberId: kai });
+    expect(app.notes).toHaveLength(1);
+  });
+
+  it('the "not sure" note cannot be sent about someone who was not marked that way', async () => {
+    const app = await setup({ seed: { marks: [markOf('Bao', 'here')] } });
+    for (const memberId of [BAO, ANA, '7777', '']) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await app.post(`${PAGE}/note`, {
+        kind: 'not-sure',
+        memberId,
+      });
+      expect(res.status).toBe(400);
+    }
+    expect(app.alert).not.toHaveBeenCalled();
+  });
+});
+
+describe('Finish, checked again where it is saved', () => {
+  it('400 and not finished when someone was unmarked between the page and the save', async () => {
+    const app = await setup({ seed: { marks: ALL_MARKS }, now: AFTER });
+    // An Undo lands after the list was read and before Finish is saved.
+    vi.mocked(app.store.marksOf).mockImplementationOnce(async () => {
+      const read = [...app.marks.values()];
+      app.marks.delete(BAO);
+      return read;
+    });
+    const res = await app.post(`${PAGE}/finish`);
+    expect(res.status).toBe(400);
+    expect(squash(res.text)).toContain(
+      'Check-in can be finished once everyone is marked.',
+    );
+    expect(app.isFinished()).toBe(false);
+    expect(vi.mocked(app.store.finish).mock.calls[0][3]).toContain(BAO);
+  });
+
+  it('an Undo that the store refuses as finished is a 400, never a 503', async () => {
+    const app = await setup({ seed: { marks: ALL_MARKS }, now: AFTER });
+    vi.mocked(app.store.mark).mockRejectedValueOnce(new CheckinFinishedError());
+    const res = await app.post(`${PAGE}/mark`, { memberId: BAO, answer: '' });
+    expect(res.status).toBe(400);
+    expect(squash(res.text)).toContain('A mark cannot be removed now.');
+  });
+
+  it('a host on the list finishes without their own mark, which stays for someone else to give', async () => {
+    const app = await setup({
+      event: sampleEvent({ hostsGoing: true }),
+      seed: {
+        marks: [
+          ...ALL_MARKS,
+          { ...markOf('Bao', 'here'), memberId: COHOST_ID },
+        ],
+      },
+      now: AFTER,
+    });
+    const page = squash((await app.get(PAGE)).text);
+    expect(page).toContain(
+      'Everyone you can mark is marked. You are not marked yourself: a co-host or leadership can do that, before or after you finish.',
+    );
+    expect(page).toContain(
+      'This is you. You cannot mark yourself: a co-host or leadership can.',
+    );
+    const res = await app.post(`${PAGE}/finish`);
+    expect(res.status).toBe(303);
+    expect(app.isFinished()).toBe(true);
+    const expected = vi.mocked(app.store.finish).mock.calls[0][3];
+    expect(expected).not.toContain(HOST_ID);
+    expect(expected).toHaveLength(ALL_MARKS.length + 1);
+    // Still not counted as here or as a no-show.
+    expect(app.marks.has(HOST_ID)).toBe(false);
+  });
+});
+
+describe('marking a large event in a minute', () => {
+  it('60 marks and their corrections in a minute are not refused; other actions keep the general limit', async () => {
+    const app = await setup();
+    const statuses: number[] = [];
+    for (let n = 0; n < 120; n += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await app.post(
+        `${PAGE}/mark`,
+        { memberId: BAO, answer: n % 2 ? 'here' : 'no-show' },
+        { json: true },
+      );
+      statuses.push(res.status);
+    }
+    expect(new Set(statuses)).toEqual(new Set([204]));
+    // The marks did not use up the notes' budget, which is still thirty.
+    const notes: number[] = [];
+    for (let n = 0; n < 32; n += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await app.post(`${PAGE}/note`, { kind: 'not-on-list' });
+      notes.push(res.status);
+    }
+    expect(notes.filter((status) => status === 303)).toHaveLength(30);
+    expect(notes.slice(30)).toEqual([429, 429]);
+  });
+
+  it('the mark budget is per event and per person, and it has an end', async () => {
+    const app = await setup();
+    const send = (event: string) =>
+      app.post(
+        `/events/${event}/checkin/mark`,
+        { memberId: BAO, answer: 'here' },
+        { json: true },
+      );
+    const statuses: number[] = [];
+    for (let n = 0; n < 242; n += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      statuses.push((await send(EVENT_ID)).status);
+    }
+    expect(statuses.slice(0, 240).every((status) => status === 204)).toBe(true);
+    expect(statuses.slice(240)).toEqual([429, 429]);
+    // Another event has its own count.
+    expect((await send('901')).status).toBe(204);
+  });
+
+  it('with the flag Off a mark is counted like any other action: thirty, as an unknown path', async () => {
+    for (const gate of [false, 'absent'] as const) {
+      // eslint-disable-next-line no-await-in-loop
+      const app = await setup({ enabled: false, gate });
+      const marks: number[] = [];
+      const unknown: number[] = [];
+      for (let n = 0; n < 16; n += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        const res = await app.post(`${PAGE}/mark`, {
+          memberId: BAO,
+          answer: 'here',
+        });
+        marks.push(res.status);
+        // eslint-disable-next-line no-await-in-loop
+        unknown.push((await app.post('/no-such-page', {})).status);
+      }
+      // One budget between them: 30 answers, then 429 for both.
+      expect(marks.slice(0, 15)).toEqual(unknown.slice(0, 15));
+      expect(new Set(marks.slice(0, 15))).toEqual(new Set([404]));
+      expect([marks[15], unknown[15]]).toEqual([429, 429]);
+    }
+  });
+});
+
+describe('leadership who never hosted', () => {
+  const ALL_MARKED = PEOPLE.map((name) => markOf(name, 'here'));
+  const every = async (extra: Parameters<typeof setup>[0]) => {
+    const app = await setup({
+      seed: { marks: ALL_MARKED },
+      now: AFTER,
+      ...extra,
+    });
+    const out: number[] = [];
+    for (const path of GETS) {
+      // eslint-disable-next-line no-await-in-loop
+      out.push((await app.get(path)).status);
+    }
+    for (const [path, body] of POSTS) {
+      // eslint-disable-next-line no-await-in-loop
+      out.push((await app.post(path, body)).status);
+    }
+    return { out, app };
+  };
+
+  it('opens any check-in, with the badge, the flag and the live Discord check', async () => {
+    const { out, app } = await every({
+      who: LEADER_NEVER_HOSTED,
+      isLeadership: true,
+    });
+    expect(app.role).toBe('member');
+    expect(out).toEqual([200, 200, 303, 303, 303]);
+    expect(app.isLeadership).toHaveBeenCalledWith(DISCORD_USER.id);
+    expect(app.store.mark).toHaveBeenCalledWith(
+      expect.objectContaining({ markedBy: '8002', memberId: BAO }),
+    );
+    expect(squash((await app.get(PAGE)).text)).toContain(
+      'You are not a host of this event. You can see and change its check-in as leadership.',
+    );
+  });
+
+  it('the badge alone opens nothing: Discord must say so now', async () => {
+    for (const isLeadership of [false, new Error('Discord down')]) {
+      // eslint-disable-next-line no-await-in-loop
+      const { out, app } = await every({
+        who: LEADER_NEVER_HOSTED,
+        isLeadership,
+      });
+      expect(out).toEqual([404, 404, 404, 404, 404]);
+      expect(app.store.marksOf).not.toHaveBeenCalled();
+      expect(app.store.mark).not.toHaveBeenCalled();
+      expect(app.thumb).not.toHaveBeenCalled();
+    }
+  });
+
+  it('every other host path is still refused, exactly as for a member without the badge', async () => {
+    const leader = await setup({
+      who: LEADER_NEVER_HOSTED,
+      isLeadership: true,
+    });
+    const member = await setup({ who: MEMBER });
+    for (const path of [
+      '/events/900',
+      '/events/900/',
+      '/events/900/checkin/',
+      '/events/900/checkin/other',
+      '/events/900/checkin/photo',
+      '/events/900/checkin/photo/abc',
+      '/events/900/checkin/photo/1001/more',
+      '/events/900/checkin/mark/more',
+      '/events/0900/checkin',
+      '/events/abc/checkin',
+      '/events/900/CHECKIN',
+      '/events/900/fee',
+      '/hosting',
+      '/requests',
+      '/calendar',
+      '/leaderboard',
+      '/no-such-page',
+    ]) {
+      // eslint-disable-next-line no-await-in-loop
+      const [a, b] = await Promise.all([leader.get(path), member.get(path)]);
+      expect(a.status, path).toBe(403);
+      expect(stable(a.text), path).toBe(stable(b.text));
+      // eslint-disable-next-line no-await-in-loop
+      const [c, d] = await Promise.all([
+        leader.post(path, {}),
+        member.post(path, {}),
+      ]);
+      expect(c.status, path).toBe(403);
+      expect(stable(c.text), path).toBe(stable(d.text));
+    }
+    expect(leader.event).not.toHaveBeenCalled();
+    // Their own pages are what they were.
+    expect((await leader.get('/')).status).toBe((await member.get('/')).status);
+  });
+
+  it('with the flag Off they are answered exactly as today: 403 everywhere, nothing read', async () => {
+    for (const gate of [false, 'absent'] as const) {
+      // eslint-disable-next-line no-await-in-loop
+      const { out, app } = await every({
+        who: LEADER_NEVER_HOSTED,
+        isLeadership: true,
+        enabled: false,
+        gate,
+      });
+      // eslint-disable-next-line no-await-in-loop
+      const member = await every({ who: MEMBER, enabled: false, gate });
+      expect(out).toEqual([403, 403, 403, 403, 403]);
+      expect(out).toEqual(member.out);
+      // eslint-disable-next-line no-await-in-loop
+      const [a, b] = await Promise.all([app.get(PAGE), member.app.get(PAGE)]);
+      expect(stable(a.text)).toBe(stable(b.text));
+      expect(app.enabled).not.toHaveBeenCalled();
+      expect(app.event).not.toHaveBeenCalled();
+      expect(app.isLeadership).not.toHaveBeenCalled();
+    }
+  });
+
+  it('a member without the badge is refused as before with the flag on, and a failing flag read is Off', async () => {
+    const plain = await every({ who: MEMBER, isLeadership: true });
+    expect(plain.out).toEqual([403, 403, 403, 403, 403]);
+    expect(plain.app.event).not.toHaveBeenCalled();
+    const app = await setup({
+      who: LEADER_NEVER_HOSTED,
+      isLeadership: true,
+    });
+    app.gate.mockRejectedValue(new Error('flags down'));
+    expect((await app.get(PAGE)).status).toBe(403);
+  });
+
+  it('an attendee is never let through, whatever the flag says', async () => {
+    const { out, app } = await every({ who: 'attendee', isLeadership: true });
+    expect(out).toEqual([403, 403, 403, 403, 403]);
+    expect(app.event).not.toHaveBeenCalled();
   });
 });

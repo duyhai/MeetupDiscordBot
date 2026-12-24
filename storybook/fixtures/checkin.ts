@@ -74,6 +74,14 @@ interface Case {
   ctx?: Partial<CheckinPageContext>;
   /** Marks waiting on the phone, with the site out of reach. */
   offline?: { m: string; a: string; t: number }[];
+  /** Another name for someone on the list. */
+  rename?: Record<string, string>;
+  /** The photo store cannot be read. */
+  photosDown?: boolean;
+  /** The host is on the going list too. */
+  hostGoing?: boolean;
+  /** The "not sure" notes did not reach leadership. */
+  untold?: boolean;
 }
 
 const DURING = new Date(START.getTime() + 20 * 60_000);
@@ -122,6 +130,31 @@ export const CHECKIN_CASES: Record<string, Case> = {
     finished: true,
   },
   leadership: { now: DURING, marks: MID, ctx: { via: 'leadership' } },
+  // A 43-letter name with no space, just marked: Undo must stay in reach.
+  longName: {
+    now: DURING,
+    marks: MID,
+    rename: { Minh: 'Sampleabcdefghijklmnopqrstuvwxyzabcdefghijk' },
+    ctx: { marked: id('Minh') },
+  },
+  // The photo store cannot be read: said once, nobody "has no photo".
+  photosDown: { now: DURING, photosDown: true },
+  // The "not sure" note did not go, and neither did a not-on-the-list one.
+  noteNotSent: {
+    now: DURING,
+    marks: MID,
+    untold: true,
+    ctx: { noted: 'failed' },
+  },
+  // The host is on the list: their own row is for someone else to mark.
+  ownRow: { now: AFTER, marks: ALL, hostGoing: true },
+  // A week later, with someone who was marked and then left the list.
+  closedLeft: {
+    now: new Date(END.getTime() + 8 * 24 * HOUR),
+    marks: ALL,
+    finished: true,
+    going: PEOPLE.filter((p) => p !== 'Bao'),
+  },
 };
 
 export function checkinCase(name: string | undefined): {
@@ -138,13 +171,26 @@ export function checkinCase(name: string | undefined): {
       startsAt: START,
       eventUrl: 'https://www.meetup.com/sample-group/events/900/',
       hosts: [{ meetupMemberId: HOST, name: 'Sample Dee' }],
-      rsvps: going.map((name_) => ({
-        meetupMemberId: id(name_),
-        name: `Sample ${name_}`,
-        status: 'going' as const,
-        guests: name_ === 'Dao' ? 1 : 0,
-      })),
+      rsvps: [
+        ...(c.hostGoing
+          ? [
+              {
+                meetupMemberId: HOST,
+                name: 'Sample Dee',
+                status: 'going' as const,
+                guests: 0,
+              },
+            ]
+          : []),
+        ...going.map((name_) => ({
+          meetupMemberId: id(name_),
+          name: c.rename?.[name_] ?? `Sample ${name_}`,
+          status: 'going' as const,
+          guests: name_ === 'Dao' ? 1 : 0,
+        })),
+      ],
     }),
+    eventId: CHECKIN_EVENT,
     endsAt: END,
     venue: 'Sample Noodle House',
   };
@@ -161,8 +207,20 @@ export function checkinCase(name: string | undefined): {
       finishedAt: c.finished ? END : null,
       finishedBy: c.finished ? HOST : null,
     },
-    photos: new Set(PEOPLE.filter((p) => !NO_PHOTO.includes(p)).map(id)),
-    notes: c.notes ?? [],
+    photos: new Set(
+      c.photosDown ? [] : PEOPLE.filter((p) => !NO_PHOTO.includes(p)).map(id),
+    ),
+    photosDown: c.photosDown,
+    names: new Map(PEOPLE.map((p) => [id(p), `Sample ${p}`])),
+    notes: [
+      ...(c.notes ?? []),
+      // A "not sure" answer told leadership, unless the case says it did not.
+      ...(c.untold
+        ? []
+        : marks
+            .filter((m) => m.answer === 'not-sure')
+            .map((m) => ({ kind: 'not-sure' as const, memberId: m.memberId }))),
+    ],
     now: c.now ?? DURING,
   });
   return { view, ctx: c.ctx ?? {}, offline: c.offline };

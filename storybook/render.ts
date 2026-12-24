@@ -229,6 +229,7 @@ function checkin(q: Query): string {
       csrfToken: 'x',
       viewerId: '4242',
       via: 'host',
+      queueMarker: 'preview',
       ...ctx,
     }),
     script: CHECKIN_SCRIPT,
@@ -238,7 +239,7 @@ function checkin(q: Query): string {
   // fails, as it does with no signal.
   const seed =
     (offline
-      ? `localStorage.setItem(${JSON.stringify(key)},${JSON.stringify(JSON.stringify(offline))});` +
+      ? `localStorage.setItem(${JSON.stringify(key)},${JSON.stringify(JSON.stringify({ w: 'preview', q: offline }))});` +
         "Object.defineProperty(navigator,'onLine',{get:function(){return false}});"
       : `localStorage.removeItem(${JSON.stringify(key)});`) +
     "window.fetch=function(){return Promise.reject(new TypeError('preview'))};";

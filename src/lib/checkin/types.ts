@@ -37,6 +37,12 @@ export const CAME_ANSWERS: readonly CheckinAnswer[] = [
   'came-anyway',
 ];
 
+/**
+ * A Meetup event id or member id as check-in takes one: digits, no leading
+ * zero, so one event or member has exactly one spelling.
+ */
+export const CHECKIN_ID = /^[1-9][0-9]{0,19}$/;
+
 export type PhotoCheckSource = 'host' | 'backfill' | 'leadership';
 
 export interface CheckinMark {
