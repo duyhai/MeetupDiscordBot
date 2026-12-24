@@ -106,7 +106,9 @@ const WRITE_SLOT_INDEX = 'cohost_requests_write_slot_idx';
  * rules: one live request per member and event, and one request per event
  * being written to Meetup. `cohost_openings.opened_at` is when the event
  * last went from closed to open. The daily post claims its day in
- * `cohost_posts` and its events in `cohost_posted_events`.
+ * `cohost_posts` and its events in `cohost_posted_events`;
+ * `cohost_posts.settled_at` is when that post was confirmed, or leadership
+ * was told that it was not.
  */
 export const COHOST_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS cohost_openings (
@@ -134,8 +136,22 @@ $do$;
 CREATE TABLE IF NOT EXISTS cohost_posts (
   day        DATE PRIMARY KEY,
   seen_until TIMESTAMPTZ NOT NULL,
-  at         TIMESTAMPTZ NOT NULL DEFAULT now()
+  at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  settled_at TIMESTAMPTZ
 );
+DO $do$
+BEGIN
+  -- Days from before this column are over: nobody is alerted about them.
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+     WHERE attrelid = to_regclass('cohost_posts') AND attname = 'settled_at'
+       AND NOT attisdropped
+  ) THEN
+    ALTER TABLE cohost_posts ADD COLUMN settled_at TIMESTAMPTZ;
+    UPDATE cohost_posts SET settled_at = at;
+  END IF;
+END
+$do$;
 CREATE TABLE IF NOT EXISTS cohost_posted_events (
   meetup_event_id TEXT PRIMARY KEY CHECK (meetup_event_id ~ ${EVENT_ID_SQL}),
   at              TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -486,7 +502,7 @@ export class PostgresCohostRepository {
     return rows.map((r) => r.event_id);
   }
 
-  /** The last day claimPost took, and up to when it looked. */
+  /** The last day claimPost took (or startLooking kept), and up to when it looked. */
   async lastPost(): Promise<{ day: string; seenUntil: Date } | undefined> {
     const { rows } = await this.pool.query<{ day: string; seen_until: Date }>(
       `SELECT to_char(day, 'YYYY-MM-DD') AS day, seen_until
@@ -498,9 +514,44 @@ export class PostgresCohostRepository {
   }
 
   /**
+   * Keeps where the first post ever starts looking, as a settled day before
+   * it, so that failing ticks do not move that point. Only while there is no
+   * day at all.
+   */
+  async startLooking(day: string, seenUntil: Date): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO cohost_posts (day, seen_until, settled_at)
+       SELECT $1::date, $2::timestamptz, now()
+        WHERE NOT EXISTS (SELECT 1 FROM cohost_posts)
+       ON CONFLICT DO NOTHING`,
+      [day, seenUntil],
+    );
+  }
+
+  /** Days claimed by `before`, with events, whose post nobody has settled; oldest first. */
+  async unsettledPosts(before: Date): Promise<string[]> {
+    const { rows } = await this.pool.query<{ day: string }>(
+      `SELECT to_char(day, 'YYYY-MM-DD') AS day FROM cohost_posts
+        WHERE settled_at IS NULL AND at <= $1 ORDER BY cohost_posts.day`,
+      [before],
+    );
+    return rows.map((r) => r.day);
+  }
+
+  /** The day's post was confirmed, or leadership was told that it was not. */
+  async settlePost(day: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE cohost_posts SET settled_at = now()
+        WHERE day = $1 AND settled_at IS NULL`,
+      [day],
+    );
+  }
+
+  /**
    * Takes a day (YYYY-MM-DD) and these events for its post, before it is
    * sent. Resolves to the events to post: none when the day was taken, and
-   * never one that was in an earlier post.
+   * never one that was in an earlier post. With events, the day stays
+   * unsettled until settlePost.
    */
   async claimPost(
     day: string,
@@ -525,6 +576,12 @@ export class PostgresCohostRepository {
            ON CONFLICT DO NOTHING RETURNING meetup_event_id`,
           [eventIds],
         );
+        if (rows.length === 0) {
+          await client.query(
+            'UPDATE cohost_posts SET settled_at = now() WHERE day = $1',
+            [day],
+          );
+        }
         return rows.map((r) => r.meetup_event_id);
       },
     );

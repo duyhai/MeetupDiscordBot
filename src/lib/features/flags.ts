@@ -29,6 +29,12 @@ export const FEATURES = {
       'The bot notes who leaves an event in its last 2 days. Any stage but Off means every event; no page shows it yet.',
     built: true,
   },
+  'cohost-daily-post': {
+    name: 'Daily co-host post',
+    description:
+      'One post a day in #cohost-finder. Not about who sees it: only Everyone starts it, and Become a host must be at Everyone too.',
+    built: true,
+  },
   'event-fees': {
     name: 'Event fees',
     description:

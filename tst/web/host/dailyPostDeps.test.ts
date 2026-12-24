@@ -2,9 +2,15 @@
  * The production wiring of the daily co-host post: only at Everyone, only in
  * a channel the bot can write in, and without pings.
  */
-import { type Client, MessageFlags, PermissionFlagsBits } from 'discord.js';
+import {
+  type Client,
+  MessageFlags,
+  PermissionFlagsBits,
+  TextChannel,
+} from 'discord.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { BOT_ALERTS_CHANNEL_ID } from '../../../src/constants.js';
 import {
   FEATURES,
   FLAG_STAGES,
@@ -37,33 +43,67 @@ afterEach(() => {
 });
 
 describe('productionDailyPostDeps', () => {
-  it.each<[FlagStage, boolean]>([
-    ['off', false],
-    ['leadership', false],
-    ['beta', false],
-    // Also at 100: Everyone is its own stage.
-    ['percent', false],
-    ['on', true],
-  ])('with the flag at %s, runs: %s', async (stage, runs) => {
-    const get = vi.fn(async () => ({ stage, percent: 100 }));
+  /** The stored stage of each flag; the rest are Off. */
+  function stages(stored: Partial<Record<string, FlagStage>>) {
+    const get = vi.fn(async (key: string) => ({
+      stage: stored[key] ?? 'off',
+      percent: 100,
+    }));
     vi.spyOn(PostgresFeatureFlagRepository, 'instance').mockResolvedValue({
       get,
     } as never);
-    expect(await production().active()).toBe(runs);
-    expect(get).toHaveBeenCalledWith('hosting-path');
+  }
+  const PATH = 'hosting-path';
+  const POST = 'cohost-daily-post';
+
+  // Partial stages never post, also at 100%: Everyone is its own stage.
+  it.each(
+    FLAG_STAGES.flatMap((path) => FLAG_STAGES.map((post) => [path, post])),
+  )(
+    'with the hosting path at %s and the daily post at %s',
+    async (path, post) => {
+      stages({ [PATH]: path, [POST]: post });
+      expect(await production().active()).toBe(path === 'on' && post === 'on');
+    },
+  );
+
+  it.each([PATH, POST] as const)(
+    'never runs while %s is not built, also at Everyone',
+    async (key) => {
+      stages({ [PATH]: 'on', [POST]: 'on' });
+      const info = FEATURES[key] as { built: boolean };
+      info.built = false;
+      try {
+        expect(await production().active()).toBe(false);
+      } finally {
+        info.built = true;
+      }
+    },
+  );
+
+  it('its switch says it is not about who sees it', () => {
+    expect(FEATURES[POST].description).toContain('only Everyone starts it');
   });
 
-  it('never runs for a feature that is not built, also at Everyone', async () => {
-    vi.spyOn(PostgresFeatureFlagRepository, 'instance').mockResolvedValue({
-      get: async () => ({ stage: 'on', percent: 100 }),
-    } as never);
-    const info = FEATURES['hosting-path'] as { built: boolean };
-    info.built = false;
-    try {
-      expect(await production().active()).toBe(false);
-    } finally {
-      info.built = true;
-    }
+  it('alerts in the alerts channel, pinging nobody, and says whether it arrived', async () => {
+    const entry = { title: 'Sample title', description: 'Sample text' };
+    expect(await production().alert(entry)).toBe(false);
+    const send = vi.fn(async (_message: unknown) => undefined);
+    const channel: unknown = Object.assign(
+      Object.create(TextChannel.prototype) as object,
+      { send },
+    );
+    const fetch = vi.fn(async (_id: string) => channel);
+    client = { channels: { fetch } } as unknown as Client;
+    expect(await production().alert(entry)).toBe(true);
+    expect(fetch.mock.calls).toEqual([[BOT_ALERTS_CHANNEL_ID]]);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({ allowedMentions: { parse: [] } }),
+    );
+    expect(JSON.stringify(send.mock.calls)).toContain('Sample text');
+    send.mockRejectedValue(new Error('discord down'));
+    expect(await production().alert(entry)).toBe(false);
   });
 
   it('knows every stage there is', () => {
