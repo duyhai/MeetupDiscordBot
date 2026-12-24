@@ -48,6 +48,8 @@ export interface PageUser {
    * page checks the role live for itself.
    */
   newHostsNav?: boolean;
+  /** The same for check-in and the Photo checks nav item. */
+  photoChecksNav?: boolean;
 }
 
 /**
@@ -477,6 +479,41 @@ background:var(--surface);border-bottom:2px dashed var(--field);line-height:1.1}
 @media (min-width:640px){.banref-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s3)}
 .banref-body{padding:var(--s2) var(--s3) var(--s3)}}
 @media (min-width:1024px){.banref-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+/* Photo checks (routes/photoChecks.ts). The number ticked is counted here until the page script writes it, so it is
+   right with scripts off too. The line with the number and the button stays in view, above a phone's bar. */
+.kp-tools{display:flex;flex-wrap:wrap;align-items:end;justify-content:space-between;gap:var(--s2) var(--s4);margin:0 0 var(--s2)}
+.kp-tools label{flex:1 1 14rem;max-width:26rem;min-width:0}
+.kp-tools label input{display:block;box-sizing:border-box;width:100%;margin-top:var(--s1)}
+.kp-shown{margin:0;font-size:var(--t-sm)}.kp-shown:empty{display:none}
+form[data-kp]{counter-reset:kp;margin:0}
+.kp-tick input:checked{counter-increment:kp}
+.kp-n:empty::before{content:counter(kp)}
+ul.kp-list,ul.kp-saves{list-style:none;margin:0;padding:0}
+ul.kp-list>li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s3);padding:var(--s3) 0;
+border-bottom:1px solid var(--line)}
+ul.kp-list>li[hidden]{display:none}
+ul.kp-list form{margin:0}
+.kp-photo{flex:none;width:64px;height:64px;border-radius:12px;object-fit:cover;background:var(--raised)}
+span.kp-photo{display:grid;place-items:center;box-sizing:border-box;border:1px solid var(--line);color:var(--muted);
+font-size:.75rem;text-align:center}
+.kp-who{flex:1 1 8rem;min-width:0;display:grid;gap:2px;overflow-wrap:anywhere}
+.kp-who strong a{color:inherit}
+.kp-lost{color:var(--attn-ink)}.kp-lost[hidden]{display:none}
+.kp-tick{display:inline-flex;align-items:center;gap:var(--s2);min-height:var(--tap);margin-left:auto;font-weight:600;cursor:pointer}
+.kp-tick input{flex:none;width:24px;height:24px;margin:0}
+.kp-tick input:disabled+span{color:var(--muted)}
+.kp-foot{position:sticky;bottom:0;z-index:2;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;
+gap:var(--s2) var(--s4);padding:var(--s3) 0;background:var(--surface)}
+.kp-foot p{flex:1 1 9rem;margin:0}
+html:has(.kp-foot){scroll-padding-bottom:7rem}
+@media screen and (max-width:799.98px){body.has-bar .kp-foot{bottom:calc(64px + env(safe-area-inset-bottom,0px))}
+html:has(body.has-bar .kp-foot){scroll-padding-bottom:calc(64px + 8rem + env(safe-area-inset-bottom,0px))}}
+@media (max-height:420px){.kp-foot{position:static}}
+.kp-saves>*{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--s2) var(--s4);
+padding:var(--s3) 0;border-bottom:1px solid var(--line)}
+ul.kp-saves>li:last-child{border-bottom:0;padding-bottom:0}
+.kp-saves form{margin:0}.kp-acts{display:flex;flex-wrap:wrap;gap:var(--s2)}
+@media (min-width:800px){ul.kp-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:var(--s5)}}
 table.bans td.ban-date{white-space:nowrap;overflow-wrap:normal}
 table.bans td.ban-fixed{overflow-wrap:normal}
 /* Suspension records: short columns never break mid-word; text columns get room to wrap by words. */
@@ -1610,6 +1647,7 @@ export type NavKey =
   | 'hallOfFame'
   | 'eventChanges'
   | 'identity'
+  | 'photoChecks'
   | 'trends'
   | 'retention'
   | 'topHosts'
@@ -1667,6 +1705,11 @@ const NAV: readonly (
         'identity',
         dashboardPath(DASHBOARD_PATHS.identity),
         'Identity changes',
+      ),
+      page(
+        'photoChecks',
+        dashboardPath(DASHBOARD_PATHS.photoChecks),
+        'Photo checks',
       ),
     ],
   },
@@ -1762,10 +1805,16 @@ export const PAGE_PREVIEWS_LABEL = 'Page previews (Storybook)';
  */
 function navEntries(user: PageUser): BarEntry<NavKey>[] {
   const leader = user.staffRoles?.includes('leadership') === true;
-  // New hosts and Co-hosting are for leadership, and only while their feature is on.
-  const shown = (p: NavPage) =>
-    (p.key !== 'newHosts' && p.key !== 'cohosting') ||
-    (user.newHostsNav === true && leader);
+  // New hosts, Co-hosting and Photo checks are for leadership, and only while their feature is on.
+  const shown = (p: NavPage) => {
+    if (p.key === 'photoChecks') {
+      return user.photoChecksNav === true && leader;
+    }
+    return (
+      (p.key !== 'newHosts' && p.key !== 'cohosting') ||
+      (user.newHostsNav === true && leader)
+    );
+  };
   const link = (p: NavPage) => ({
     key: p.key,
     href: localUrl(p.path),

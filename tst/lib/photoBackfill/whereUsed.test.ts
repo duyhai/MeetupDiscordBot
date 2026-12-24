@@ -1,7 +1,7 @@
 /**
- * Nothing in the app may use the photo backfill yet: no route, page, menu
- * item, job or script. The step that adds the page changes this test on
- * purpose.
+ * Marking people as photo-checked has one way in: the Photo checks page,
+ * which asks Discord about the leader on every request. No job, command or
+ * script may save, undo or list on its own.
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
@@ -22,7 +22,7 @@ function filesUnder(dir: string): string[] {
   });
 }
 
-describe('the photo backfill is not used yet', () => {
+describe('where the photo backfill is used', () => {
   const files = [
     ...filesUnder('src'),
     ...filesUnder('scripts'),
@@ -47,7 +47,10 @@ describe('the photo backfill is not used yet', () => {
     expect(naming.filter((rel) => OWN.test(rel)).length).toBeGreaterThan(1);
   });
 
-  it('no other file names it, its tables or its functions', () => {
-    expect(naming.filter((rel) => !OWN.test(rel))).toEqual([]);
+  it('only by the page and what wires it', () => {
+    expect(naming.filter((rel) => !OWN.test(rel)).sort()).toEqual([
+      'src/web/dashboardDeps.ts',
+      'src/web/routes/photoChecks.ts',
+    ]);
   });
 });

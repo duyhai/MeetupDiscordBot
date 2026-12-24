@@ -12,13 +12,22 @@ import {
 export interface KnownPeopleStore {
   readonly rules: Readonly<KnownPeopleRules>;
   activePeople(now: Date): Promise<PersonFacts[]>;
+  /** The same facts about exactly these people, in the list's order. */
+  peopleById(memberIds: readonly string[], now: Date): Promise<PersonFacts[]>;
+  /** photoPrint of each stored photo that can be shown. */
+  photoPrints(memberIds: readonly string[]): Promise<Map<string, string>>;
   save(input: {
     leaderDiscordId: string;
     memberIds: readonly string[];
     inGroup: ReadonlySet<string>;
+    /** photoPrint of the photo this leader was shown of each person. */
+    seenPhotos: ReadonlyMap<string, string>;
     now: Date;
   }): Promise<SaveOutcome>;
 }
+
+/** People on one page, and the most one save may hold. */
+export const KNOWN_PEOPLE_PAGE = 50;
 
 /**
  * Which of these members are in the Meetup group now (ACTIVE or LEADER).
@@ -71,9 +80,13 @@ export async function saveKnownPeople(deps: {
   membersInGroup: MembersInGroup;
   leaderDiscordId: string;
   memberIds: readonly string[];
+  seenPhotos: ReadonlyMap<string, string>;
   now: Date;
 }): Promise<SaveOutcome> {
   const memberIds = [...new Set(deps.memberIds)];
+  if (memberIds.length > KNOWN_PEOPLE_PAGE) {
+    throw new RangeError('more people than one page shows');
+  }
   const inGroup = await deps.membersInGroup(
     memberIds.filter((id) => CHECKIN_ID.test(id)),
   );
@@ -81,6 +94,114 @@ export async function saveKnownPeople(deps: {
     leaderDiscordId: deps.leaderDiscordId,
     memberIds,
     inGroup,
+    seenPhotos: deps.seenPhotos,
     now: deps.now,
   });
+}
+
+/** Someone on the marking page. */
+export interface ShownPerson extends KnownPerson {
+  /** Null when the stored photo cannot be shown: they cannot be marked. */
+  photo: string | null;
+}
+
+const inOurOwnRecords = (person: PersonFacts, rules: KnownPeopleRules) =>
+  leftOutReasons(person, true, rules);
+
+/**
+ * About how many people wait to be marked, and how many are left off only
+ * for having no photo. From our own records: Meetup is not asked who left.
+ */
+export async function knownPeopleCounts(deps: {
+  store: Pick<KnownPeopleStore, 'activePeople' | 'rules'>;
+  now: Date;
+}): Promise<{ waiting: number; noPhoto: number }> {
+  const reasons = (await deps.store.activePeople(deps.now)).map((person) =>
+    inOurOwnRecords(person, deps.store.rules),
+  );
+  return {
+    waiting: reasons.filter((why) => why.length === 0).length,
+    noPhoto: reasons.filter((why) => why.join() === 'no-photo').length,
+  };
+}
+
+async function withPhotos(
+  store: Pick<KnownPeopleStore, 'photoPrints'>,
+  people: readonly PersonFacts[],
+): Promise<ShownPerson[]> {
+  const prints =
+    people.length === 0
+      ? new Map<string, string>()
+      : await store.photoPrints(people.map((p) => p.memberId));
+  return people.map(({ memberId, name, events, lastEvent }) => ({
+    memberId,
+    name,
+    events,
+    lastEvent,
+    photo: prints.get(memberId) ?? null,
+  }));
+}
+
+export interface KnownPeoplePage {
+  people: ShownPerson[];
+  /** Where this page starts, counted in people on the list. */
+  skip: number;
+  /** How many of the list this page covers, with the people who left. */
+  covers: number;
+  /** Everyone on the list by our own records. */
+  total: number;
+  /** People this page covers who are not in the group any more. */
+  gone: number;
+}
+
+/**
+ * The next people to mark, most events first. Meetup is asked only about
+ * these, and nobody is shown when it cannot say who of them is in the
+ * group. Whoever calls this checks first that a leader is asking.
+ */
+export async function knownPeoplePage(deps: {
+  store: Pick<KnownPeopleStore, 'activePeople' | 'photoPrints' | 'rules'>;
+  membersInGroup: MembersInGroup;
+  skip: number;
+  now: Date;
+}): Promise<KnownPeoplePage> {
+  const { store, skip } = deps;
+  const list = (await store.activePeople(deps.now)).filter(
+    (person) => inOurOwnRecords(person, store.rules).length === 0,
+  );
+  const covered = list.slice(skip, skip + KNOWN_PEOPLE_PAGE);
+  const inGroup =
+    covered.length === 0
+      ? new Set<string>()
+      : await deps.membersInGroup(covered.map((p) => p.memberId));
+  const here = covered.filter((p) => inGroup.has(p.memberId));
+  return {
+    people: await withPhotos(store, here),
+    skip,
+    covers: covered.length,
+    total: list.length,
+    gone: covered.length - here.length,
+  };
+}
+
+/**
+ * The same people again after a save that did not happen, without those who
+ * are off the list by now. Nobody new comes in, since nobody new was looked
+ * at. Meetup is not asked: it was, for the save.
+ */
+export async function samePeopleAgain(deps: {
+  store: Pick<KnownPeopleStore, 'peopleById' | 'photoPrints' | 'rules'>;
+  memberIds: readonly string[];
+  without: ReadonlySet<string>;
+  now: Date;
+}): Promise<ShownPerson[]> {
+  const { store } = deps;
+  const ids = [...new Set(deps.memberIds)]
+    .filter((id) => CHECKIN_ID.test(id) && !deps.without.has(id))
+    .slice(0, KNOWN_PEOPLE_PAGE);
+  const people = ids.length === 0 ? [] : await store.peopleById(ids, deps.now);
+  return withPhotos(
+    store,
+    people.filter((p) => inOurOwnRecords(p, store.rules).length === 0),
+  );
 }

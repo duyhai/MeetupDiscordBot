@@ -4,12 +4,16 @@ import Configuration from '../../configuration.js';
 import { isCertainReason } from '../bans/types.js';
 import { buildBanIndex, matchSubject } from '../bans/watch/match.js';
 import { CHECKIN_ID } from '../checkin/types.js';
+import { sniffImageType } from '../helpers/imageBytes.js';
 import { pacificToday } from '../helpers/suspensionList.js';
 import {
   KNOWN_PEOPLE_RULES,
   KnownPeopleRules,
-  LeftOutPerson,
   PersonFacts,
+  RefusedPerson,
+  SavedBatch,
+  SavedPerson,
+  SavedPersonState,
   SaveOutcome,
   UndoOutcome,
   leftOutReasons,
@@ -201,16 +205,17 @@ async function withBans(
   rows: readonly FactsRow[],
 ): Promise<PersonFacts[]> {
   const index = buildBanIndex(await readBanWatchList(db));
-  return rows.map((row) =>
-    toFacts(
-      row,
-      matchSubject(index, {
-        meetupId: row.member_id,
-        discordId: row.discord_user_id ?? undefined,
-      }).some((match) => isCertainReason(match.reason)),
-    ),
-  );
+  return rows.map((row) => toFacts(row, isBanned(index, row)));
 }
+
+const isBanned = (
+  index: ReturnType<typeof buildBanIndex>,
+  row: { member_id: string; discord_user_id: string | null },
+): boolean =>
+  matchSubject(index, {
+    meetupId: row.member_id,
+    discordId: row.discord_user_id ?? undefined,
+  }).some((match) => isCertainReason(match.reason));
 
 const toFacts = (row: FactsRow, banned: boolean): PersonFacts => ({
   memberId: row.member_id,
@@ -316,6 +321,62 @@ async function withoutDetails<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
+interface BatchRow {
+  id: number;
+  saved_by_discord: string;
+  saved_at: Date;
+  people: number;
+  still_marked: number;
+  undone_at: Date | null;
+  undone_by_discord: string | null;
+}
+
+const BATCHES_SQL = `
+SELECT b.id, b.saved_by_discord, b.saved_at, b.people,
+       (SELECT count(*)::int FROM member_photo_checks c
+         WHERE c.source = 'backfill' AND c.batch_id = b.id) AS still_marked,
+       b.undone_at, b.undone_by_discord
+  FROM photo_check_batches b`;
+
+function undoneBy(at: Date | null, byDiscord: string | null) {
+  return at !== null && byDiscord !== null ? { at, byDiscord } : null;
+}
+
+const toBatch = (row: BatchRow): SavedBatch => ({
+  id: row.id,
+  savedByDiscord: row.saved_by_discord,
+  savedAt: row.saved_at,
+  people: row.people,
+  stillMarked: row.still_marked,
+  undone: undoneBy(row.undone_at, row.undone_by_discord),
+});
+
+interface SavedPersonRow {
+  member_id: string;
+  name: string | null;
+  discord_user_id: string | null;
+  source: string | null;
+  this_save: boolean;
+  undone_at: Date | null;
+  undone_by: string | null;
+}
+
+function stateOf(row: SavedPersonRow): SavedPersonState {
+  if (row.this_save) {
+    return 'marked';
+  }
+  if (row.source === 'host') {
+    return 'host-check';
+  }
+  if (row.source !== null) {
+    return 'other-save';
+  }
+  return row.undone_at !== null ? 'undone' : 'not-sure';
+}
+
+const isBatchId = (id: number) =>
+  Number.isInteger(id) && id >= 1 && id <= MAX_SERIAL;
+
 /** People marked as photo-checked by the Leadership Team, save by save. */
 export class PostgresPhotoBackfillRepository {
   private static singleton:
@@ -355,6 +416,114 @@ export class PostgresPhotoBackfillRepository {
     );
   }
 
+  /** The same facts about exactly these people, in the list's order. */
+  async peopleById(
+    memberIds: readonly string[],
+    now: Date,
+  ): Promise<PersonFacts[]> {
+    return withoutDetails(async () =>
+      withBans(this.pool, await this.facts(this.pool, now, memberIds)),
+    );
+  }
+
+  /**
+   * photoPrint of each stored photo that can be shown. The first bytes say
+   * whether it is a picture, as they do when it is served.
+   */
+  async photoPrints(
+    memberIds: readonly string[],
+  ): Promise<Map<string, string>> {
+    return withoutDetails(() => this.prints(this.pool, memberIds));
+  }
+
+  private async prints(
+    db: pg.Pool | pg.PoolClient,
+    memberIds: readonly string[],
+  ): Promise<Map<string, string>> {
+    const { rows } = await db.query<{
+      id: string;
+      head: Buffer;
+      print: string;
+    }>(
+      `SELECT meetup_member_id AS id, substring(photo_thumb FROM 1 FOR 16) AS head,
+              encode(sha256(photo_thumb), 'hex') AS print
+         FROM meetup_identity
+        WHERE scope_id = $1 AND meetup_member_id = ANY($2::text[])
+          AND octet_length(photo_thumb) BETWEEN 1 AND ${MAX_THUMB_BYTES}`,
+      [Configuration.meetup.groupId, [...memberIds]],
+    );
+    return new Map(
+      rows
+        .filter((row) => sniffImageType(row.head) !== undefined)
+        .map((row) => [row.id, row.print]),
+    );
+  }
+
+  /** The saves, newest first. */
+  async savedBatches(input: {
+    offset: number;
+    limit: number;
+  }): Promise<SavedBatch[]> {
+    return withoutDetails(async () => {
+      const { rows } = await this.pool.query<BatchRow>(
+        `${BATCHES_SQL} ORDER BY b.id DESC OFFSET $1 LIMIT $2`,
+        [input.offset, input.limit],
+      );
+      return rows.map(toBatch);
+    });
+  }
+
+  /**
+   * One save with everyone it marked and what became of them, in the order
+   * they were on the page. A banned person's name is held back.
+   */
+  async savedBatch(
+    batchId: number,
+  ): Promise<{ batch: SavedBatch; people: SavedPerson[] } | undefined> {
+    if (!isBatchId(batchId)) {
+      return undefined;
+    }
+    return withoutDetails(async () => {
+      const batch = await this.pool.query<BatchRow>(
+        `${BATCHES_SQL} WHERE b.id = $1`,
+        [batchId],
+      );
+      if (batch.rows.length === 0) {
+        return undefined;
+      }
+      const { rows } = await this.pool.query<SavedPersonRow>(
+        `SELECT l.member_id, m.name, d.discord_user_id, c.source,
+                COALESCE(c.source = 'backfill' AND c.batch_id = l.batch_id, false) AS this_save,
+                u.at AS undone_at, u.by_discord AS undone_by
+           FROM photo_check_log l
+           LEFT JOIN photo_check_log u
+                  ON u.batch_id = l.batch_id AND u.member_id = l.member_id
+                 AND u.change = 'undone'
+           LEFT JOIN member_photo_checks c ON c.meetup_member_id = l.member_id
+           LEFT JOIN members d ON d.meetup_id = l.member_id
+           LEFT JOIN meetup_identity m
+                  ON m.scope_id = $2 AND m.meetup_member_id = l.member_id
+          WHERE l.batch_id = $1 AND l.change = 'marked'
+          ORDER BY l.id`,
+        [batchId, Configuration.meetup.groupId],
+      );
+      const index = buildBanIndex(await readBanWatchList(this.pool));
+      return {
+        batch: toBatch(batch.rows[0]),
+        people: rows.map((row): SavedPerson => {
+          const nameHidden = isBanned(index, row);
+          return {
+            memberId: row.member_id,
+            name: nameHidden ? null : row.name,
+            nameHidden,
+            state: stateOf(row),
+            undone: undoneBy(row.undone_at, row.undone_by),
+          };
+        }),
+      };
+    });
+  }
+
   private transaction<T>(
     label: string,
     run: (client: pg.PoolClient) => Promise<T>,
@@ -387,14 +556,17 @@ export class PostgresPhotoBackfillRepository {
    * `leaderDiscordId` is how staff sign in. The Meetup id stored as
    * checked_by is looked up here and never taken from the caller. `inGroup`
    * is Meetup's answer, read before this is called (saveKnownPeople).
+   * `seenPhotos` is what the server sent this leader (SeenPhotos): nobody
+   * is marked whose photo they were not shown, or who has another one now.
    */
   async save(input: {
     leaderDiscordId: string;
     memberIds: readonly string[];
     inGroup: ReadonlySet<string>;
+    seenPhotos: ReadonlyMap<string, string>;
     now: Date;
   }): Promise<SaveOutcome> {
-    const { leaderDiscordId, inGroup, now } = input;
+    const { leaderDiscordId, inGroup, seenPhotos, now } = input;
     const memberIds = [...new Set(input.memberIds)];
     if (!DISCORD_ID.test(leaderDiscordId) || memberIds.length === 0) {
       throw new RangeError('not a photo check save');
@@ -412,13 +584,14 @@ export class PostgresPhotoBackfillRepository {
           now,
           memberIds.filter((id) => CHECKIN_ID.test(id)),
         );
+        const prints = await this.prints(client, memberIds);
         await holdBans(client);
         const facts = new Map(
           (await withBans(client, rows)).map((p) => [p.memberId, p]),
         );
         const marked: string[] = [];
         const alreadyChecked: string[] = [];
-        const dropped: LeftOutPerson[] = [];
+        const dropped: RefusedPerson[] = [];
         for (const memberId of memberIds) {
           const person = facts.get(memberId) ?? nobody(memberId);
           const reasons = leftOutReasons(
@@ -426,7 +599,20 @@ export class PostgresPhotoBackfillRepository {
             inGroup.has(memberId),
             this.rules,
           );
-          if (reasons.length === 0) {
+          const seen = seenPhotos.get(memberId);
+          if (reasons.length === 0 && seen === undefined) {
+            dropped.push({
+              memberId,
+              reasons: ['photo-not-seen'],
+              notSureAt: null,
+            });
+          } else if (reasons.length === 0 && seen !== prints.get(memberId)) {
+            dropped.push({
+              memberId,
+              reasons: ['photo-changed'],
+              notSureAt: null,
+            });
+          } else if (reasons.length === 0) {
             marked.push(memberId);
           } else if (reasons[0] === 'already-checked') {
             alreadyChecked.push(memberId);
@@ -502,9 +688,7 @@ export class PostgresPhotoBackfillRepository {
   }): Promise<UndoOutcome> {
     const { batchId, memberId, leaderDiscordId, now } = input;
     if (
-      !Number.isInteger(batchId) ||
-      batchId < 1 ||
-      batchId > MAX_SERIAL ||
+      !isBatchId(batchId) ||
       !DISCORD_ID.test(leaderDiscordId) ||
       (memberId !== null && !CHECKIN_ID.test(memberId))
     ) {

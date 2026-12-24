@@ -9,6 +9,7 @@ import {
   listKnownPeople,
   saveKnownPeople,
 } from '../../src/lib/photoBackfill/service.js';
+import { photoPrint } from '../../src/lib/photoBackfill/seenPhotos.js';
 import {
   KNOWN_PEOPLE_RULES,
   KnownPeopleRules,
@@ -42,6 +43,13 @@ const DOOR = '900';
 const APP = `photo-backfill-test-${process.pid}`;
 /** What the test holds to keep another transaction waiting at its commit. */
 const GATE = 990_001;
+
+/** Begins like a PNG, so it counts as a picture; `drawn` tells them apart. */
+const picture = (drawn: string) =>
+  Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    Buffer.from(drawn),
+  ]);
 
 const daysAgo = (days: number) =>
   new Date(NOW.getTime() - days * 24 * 60 * 60 * 1000);
@@ -86,7 +94,7 @@ const daysAgo = (days: number) =>
     const identity = (
       memberId: string,
       name: string | null = `Sample ${memberId}`,
-      photo: Buffer | null = Buffer.from('drawn'),
+      photo: Buffer | null = picture(`drawn ${memberId}`),
       scope = Configuration.meetup.groupId,
     ) =>
       pool.query(
@@ -146,9 +154,10 @@ const daysAgo = (days: number) =>
       Object.fromEntries(
         (await list(over)).leftOut.map((p) => [p.memberId, p.reasons]),
       );
-    const save = (
+    /** Every photo was shown to the leader as it is now, unless told. */
+    const save = async (
       memberIds: string[],
-      over: { by?: string; gone?: string[] } = {},
+      over: { by?: string; gone?: string[]; seen?: Map<string, string> } = {},
     ) =>
       saveKnownPeople({
         store: repo,
@@ -156,6 +165,7 @@ const daysAgo = (days: number) =>
           new Set(ids.filter((id) => !over.gone?.includes(id))),
         leaderDiscordId: over.by ?? LEADER,
         memberIds,
+        seenPhotos: over.seen ?? (await repo.photoPrints(memberIds)),
         now: NOW,
       });
     /** Saves and gives the batch id; anything but a save fails the test. */
@@ -771,6 +781,154 @@ const daysAgo = (days: number) =>
       });
     });
 
+    describe('what the leader was shown', () => {
+      const photo = (memberId: string, bytes: Buffer) =>
+        pool.query(
+          'UPDATE meetup_identity SET photo_thumb = $2 WHERE meetup_member_id = $1',
+          [memberId, bytes],
+        );
+
+      it('the print is the one of the bytes that are served', async () => {
+        await regular(ANA);
+        expect(await repo.photoPrints([ANA, KAI])).toEqual(
+          new Map([[ANA, photoPrint(picture(`drawn ${ANA}`))]]),
+        );
+      });
+
+      it('bytes that are no picture, or too many, have no print', async () => {
+        await regular(ANA, KAI);
+        await photo(ANA, Buffer.from('<svg>'));
+        await photo(
+          KAI,
+          Buffer.concat([picture(''), Buffer.alloc(MAX_THUMB_BYTES)]),
+        );
+        expect(await repo.photoPrints([ANA, KAI])).toEqual(new Map());
+      });
+
+      it('nobody is marked whose photo was not shown', async () => {
+        await regular(ANA, KAI);
+        const seen = await repo.photoPrints([KAI]);
+        expect(await save([ANA, KAI], { seen })).toEqual({
+          kind: 'dropped-off',
+          people: [
+            { memberId: ANA, reasons: ['photo-not-seen'], notSureAt: null },
+          ],
+        });
+        expect(await checks()).toEqual([]);
+      });
+
+      it('nobody is marked whose photo changed after it was shown', async () => {
+        await regular(ANA, KAI);
+        const seen = await repo.photoPrints([ANA, KAI]);
+        await photo(ANA, picture('someone else'));
+        expect(await save([ANA, KAI], { seen })).toEqual({
+          kind: 'dropped-off',
+          people: [
+            { memberId: ANA, reasons: ['photo-changed'], notSureAt: null },
+          ],
+        });
+        expect(await checks()).toEqual([]);
+        // Shown again, they can be saved.
+        expect(await save([ANA, KAI])).toMatchObject({ kind: 'saved' });
+      });
+
+      it('at most one page of people in a save', async () => {
+        const ids = Array.from({ length: 51 }, (_, i) => String(3000 + i));
+        await expect(save(ids)).rejects.toThrow(RangeError);
+        expect(await countOf('photo_check_batches')).toBe(0);
+      });
+    });
+
+    describe('the saves, read back', () => {
+      it('newest first, with how many each still marks and who undid it', async () => {
+        await regular(ANA, KAI, LEE);
+        const first = await saved(ANA, KAI);
+        const second = await saved(LEE);
+        await undoOne(first, KAI);
+        await undo(second);
+        const row = {
+          savedByDiscord: LEADER,
+          savedAt: NOW,
+          undone: null,
+        };
+        expect(await repo.savedBatches({ offset: 0, limit: 10 })).toEqual([
+          {
+            ...row,
+            id: second,
+            people: 1,
+            stillMarked: 0,
+            undone: { at: NOW, byDiscord: LEADER_2 },
+          },
+          { ...row, id: first, people: 2, stillMarked: 1 },
+        ]);
+        expect(
+          (await repo.savedBatches({ offset: 1, limit: 1 })).map((b) => b.id),
+        ).toEqual([first]);
+      });
+
+      it('says what became of each person', async () => {
+        const [marked, undone, matched, doubted, again] = [
+          ANA,
+          KAI,
+          LEE,
+          '1004',
+          '1005',
+        ];
+        await regular(marked, undone, matched, doubted, again);
+        const batch = await saved(marked, undone, matched, doubted, again);
+        await undoOne(batch, undone);
+        await hostMark(matched, 'matched');
+        await undoOne(batch, matched);
+        await hostMark(doubted, 'not-sure');
+        await undoOne(batch, again);
+        await saved(again);
+        const took = { at: NOW, byDiscord: LEADER_2 };
+        const found = await repo.savedBatch(batch);
+        expect(found?.batch).toMatchObject({ id: batch, stillMarked: 1 });
+        expect(
+          found?.people.map((p) => [p.memberId, p.state, p.undone]),
+        ).toEqual([
+          [marked, 'marked', null],
+          [undone, 'undone', took],
+          [matched, 'host-check', took],
+          [doubted, 'not-sure', null],
+          [again, 'other-save', took],
+        ]);
+        expect(found?.people[0].name).toBe(`Sample ${ANA}`);
+      });
+
+      it('holds back the name of someone banned since', async () => {
+        await regular(ANA, KAI);
+        const batch = await saved(ANA, KAI);
+        await ban(ANA);
+        const people = (await repo.savedBatch(batch))?.people;
+        expect(people?.map((p) => [p.name, p.nameHidden])).toEqual([
+          [null, true],
+          [`Sample ${KAI}`, false],
+        ]);
+      });
+
+      it('there is no save 7, and no save that is not a number', async () => {
+        expect(await repo.savedBatch(7)).toBeUndefined();
+        expect(await repo.savedBatch(NaN)).toBeUndefined();
+        expect(await repo.savedBatch(2 ** 31)).toBeUndefined();
+      });
+    });
+
+    it('gives the facts about exactly the people asked for', async () => {
+      await regular(ANA, KAI);
+      await hostMark(KAI, 'matched');
+      expect(
+        (await repo.peopleById([KAI, ANA], NOW)).map((p) => [
+          p.memberId,
+          p.photoChecked,
+        ]),
+      ).toEqual([
+        [ANA, false],
+        [KAI, true],
+      ]);
+    });
+
     describe("a host's own check", () => {
       it('is never removed by an undo', async () => {
         await regular(ANA, KAI);
@@ -1127,6 +1285,7 @@ const daysAgo = (days: number) =>
         },
         leaderDiscordId: LEADER,
         memberIds: [ANA],
+        seenPhotos: await repo.photoPrints([ANA]),
         now: NOW,
       });
       expect(outcome).toMatchObject({ kind: 'saved' });
