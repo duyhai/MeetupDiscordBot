@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import Configuration from '../../../../src/configuration.js';
 import { BANNED_TAB_URL } from '../../../../src/lib/bans/service.js';
 import {
   BAN_ALERT_CAP,
@@ -16,6 +17,16 @@ import { LogEntry } from '../../../../src/lib/helpers/discordLogger.js';
 import { fakeAlertDeps, fakeHitStore } from './fakeHitStore.js';
 
 const DISCORD = '111111111111111111';
+
+const BAN_LINK =
+  '[Ban record #7](https://1.5genasians.org/dashboard/bans?ban=7)';
+const MEETUP_LINK = '[Meetup profile](https://www.meetup.com/members/1001/)';
+const DISCORD_LINK = `[Discord profile](https://discord.com/users/${DISCORD})`;
+const EVENT_LINK = `[Meetup event](https://www.meetup.com/${Configuration.meetup.groupUrlName}/events/501/)`;
+
+/** What the alert offers to open, line by line. */
+const linksIn = (entry: LogEntry): string[] =>
+  entry.fields?.find((field) => field.name === 'Open')?.value.split('\n') ?? [];
 
 const NONE = { posted: 0, suppressed: 0, overCap: 0, failed: 0, stopped: 0 };
 const LEASE_MS = 11 * 60_000;
@@ -50,7 +61,7 @@ describe('banHitEntry', () => {
     expect(entry.fields).toEqual([
       { name: 'Ban record', value: '#7', inline: true },
       { name: 'Matched on', value: 'Meetup id', inline: true },
-      { name: 'Open', value: BANNED_TAB_URL },
+      { name: 'Open', value: `${BAN_LINK}\n${MEETUP_LINK}` },
     ]);
   });
 
@@ -218,6 +229,67 @@ describe('banHitEntry', () => {
       value: '1001',
       inline: true,
     });
+  });
+
+  it('links the ban, and each profile and event whose id is known', () => {
+    const match = { banId: 7, reason: 'meetup-id' } as const;
+    const both = { meetupId: '1001', discordId: DISCORD };
+    const links = (hit: BanHit) => linksIn(banHitEntry(hit));
+    expect(links({ match, source: 'roster', subject: both })).toEqual([
+      BAN_LINK,
+      MEETUP_LINK,
+      DISCORD_LINK,
+    ]);
+    expect(
+      links({ match, source: 'server-join', subject: { discordId: DISCORD } }),
+    ).toEqual([BAN_LINK, DISCORD_LINK]);
+    expect(
+      links({
+        match,
+        source: 'rsvp',
+        subject: { meetupId: '1001' },
+        eventId: '501',
+      }),
+    ).toEqual([BAN_LINK, MEETUP_LINK, EVENT_LINK]);
+    expect(
+      links({
+        match: { banId: 7, reason: 'picture' },
+        source: 'picture',
+        subject: { meetupId: '1001' },
+      }),
+    ).toEqual([BAN_LINK, MEETUP_LINK]);
+  });
+
+  it('an alert that was stored and is posted later has the same links', () => {
+    const hit: BanHit = {
+      match: { banId: 7, reason: 'name' },
+      source: 'rsvp',
+      subject: { meetupId: '1001', discordId: DISCORD },
+      eventId: '501',
+    };
+    const claim = banHitClaim(hit, new Date('2026-12-21T18:00:00Z'));
+    expect(linksIn(banHitEntry(banHitFromClaim(claim)))).toEqual([
+      BAN_LINK,
+      MEETUP_LINK,
+      DISCORD_LINK,
+      EVENT_LINK,
+    ]);
+  });
+
+  it('puts nothing but digits into a link', () => {
+    const entry = banHitEntry({
+      match: { banId: 7, reason: 'meetup-id' },
+      source: 'rsvp',
+      subject: {
+        meetupId: '1001/../x)[y](https://x.invalid',
+        discordId: `${DISCORD}?x`,
+      },
+      eventId: 'abc_501',
+    });
+    expect(linksIn(entry)).toEqual([BAN_LINK]);
+    // Not a number a ban can have: the plain list instead.
+    const odd = banHitEntry(rosterHit('1001', Number.NaN));
+    expect(linksIn(odd)[0]).toBe(`[Ban list](${BANNED_TAB_URL})`);
   });
 
   it('never mentions anyone and never carries a name', () => {

@@ -91,6 +91,14 @@ describe('PostgresBanRepository SQL', () => {
     expect(calls).toEqual([]);
   });
 
+  it('placeOf skips the query for a number no ban can have', async () => {
+    for (const id of [0, -1, 2 ** 31, 1.5]) {
+      // eslint-disable-next-line no-await-in-loop
+      expect(await repo.placeOf(id)).toBeUndefined();
+    }
+    expect(calls).toEqual([]);
+  });
+
   it('activeMemberIds runs no query when no valid id is left', async () => {
     expect(await repo.activeMemberIds(['12a4', ' 123', '+123', '١٢٣'])).toEqual(
       new Set(),

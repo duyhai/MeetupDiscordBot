@@ -486,8 +486,13 @@ records the rest of the file.
     that run, held ones included), then one "more hits than usual" post that
     counts only what was
     never alerted; the rest come on the next runs. An alert carries ids, the
-    ban record number and a link to the Bans page: no name, photo, reason or
-    notes, and no ping of any kind. A name match says that shared names are
+    ban record number and links: that ban (`/dashboard/bans?ban=12`, which
+    opens it for Moderators and the Leadership Team, also once it is lifted),
+    the person's Meetup and Discord profiles when those ids are known, and the
+    event for an RSVP. Links are made from digits only. No name, photo, reason
+    or notes, and no ping of any kind. Someone who has to sign in first comes
+    back to that ban afterwards (`src/web/dashboardReturn.ts`: only pages under
+    `/dashboard`). A name match says that shared names are
     common and it is most likely a different person.
   - *What it can still miss or get wrong.* Someone known only by name is found
     again in the server only through the link of the Discord account they come
@@ -552,7 +557,8 @@ records the rest of the file.
     every member in `meetup_identity`. More than 200 first sightings in
     one run is taken for a backfill: nobody is kept or posted that day, and
     the page says so. After the sweep, at most one post a day in the bot
-    alerts channel, only when someone is new: how many, and a link. Each of
+    alerts channel, only when someone is new: how many, a link, and that the
+    page is for the Leadership Team only. Each of
     the two steps has a 10 s limit and cannot stop the sweep or the digest.
   - *Logs.* The watch logs ban record ids and counts only: no member id, no name, and
     no Meetup request or error body.

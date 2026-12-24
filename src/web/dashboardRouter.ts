@@ -22,6 +22,7 @@ import {
   parseCookies,
   serializeCookie,
 } from './cookies.js';
+import { dashboardReturnPath, withDashboardReturn } from './dashboardReturn.js';
 import type { SafeHtml } from './html.js';
 import { openOAuthCookie, sealOAuthCookie } from './oauthCookie.js';
 import {
@@ -537,11 +538,12 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
   // ---- Public routes: the only ones reachable without a session. ----
 
   router.get('/login', (async (req, res) => {
+    const next = dashboardReturnPath(req.query.next);
     if ((await readSession(req)).session) {
-      res.redirect(302, DASHBOARD_BASE);
+      res.redirect(302, next ?? DASHBOARD_BASE);
       return;
     }
-    send(res, 200, loginPage(locals(res).nonce));
+    send(res, 200, loginPage(locals(res).nonce, undefined, next));
   }) as RequestHandler);
 
   // A request post's Dashboard button, step 2 (src/web/requestLink.ts): a
@@ -568,11 +570,16 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
 
   // Sign-in state lives in a signed cookie, not Redis: nothing a signed-out
   // request does writes to the cache that holds members' Meetup tokens.
-  router.get('/auth/start', limit(loginLimiter, byIp), (_req, res) => {
+  router.get('/auth/start', limit(loginLimiter, byIp), (req, res) => {
     const state = generateState();
     const verifier = generateCodeVerifier();
     const sealed = sealOAuthCookie(
-      { state, verifier, expiresAt: now() + OAUTH_TTL_SEC * 1000 },
+      {
+        state,
+        verifier,
+        expiresAt: now() + OAUTH_TTL_SEC * 1000,
+        next: dashboardReturnPath(req.query.next),
+      },
       deps.sessionSecret,
     );
     res.append(
@@ -598,8 +605,14 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       return;
     }
     const { verifier } = bound;
+    // From the cookie only: the callback's own query is never read for it.
+    const next = dashboardReturnPath(bound.next);
     if (req.query.error || !req.query.code) {
-      send(res, 400, loginPage(locals(res).nonce, 'Sign-in was cancelled.'));
+      send(
+        res,
+        400,
+        loginPage(locals(res).nonce, 'Sign-in was cancelled.', next),
+      );
       return;
     }
     let identity: { id: string; username: string };
@@ -630,7 +643,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
           description: `<@${identity.id}> tried to sign in without a dashboard role.`,
         });
       }
-      send(res, 403, notStaffPage(locals(res).nonce));
+      send(res, 403, notStaffPage(locals(res).nonce, next));
       return;
     }
     const { sid } = await (
@@ -653,7 +666,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       title: 'Dashboard sign-in',
       description: `<@${identity.id}> signed in to the staff dashboard.`,
     });
-    res.redirect(302, DASHBOARD_BASE);
+    res.redirect(302, next ?? DASHBOARD_BASE);
   }) as RequestHandler);
 
   // ---- The gate: a live session whose role check is current. ----
@@ -726,7 +739,14 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
         );
       }
       if (req.method === 'GET' || req.method === 'HEAD') {
-        res.redirect(302, '/dashboard/login');
+        // Remember the page they were going to, when it is plainly one of ours.
+        res.redirect(
+          302,
+          withDashboardReturn(
+            '/dashboard/login',
+            dashboardReturnPath(req.originalUrl),
+          ),
+        );
       } else {
         fail(res, 403);
       }

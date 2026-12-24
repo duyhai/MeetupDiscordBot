@@ -31,6 +31,7 @@ import { identityCheckNotice, isBanIdentities } from './banOtherAccounts.js';
 import {
   type BanKept,
   type BanOpen,
+  banNotFoundNotice,
   banOpenFor,
   banResultNotice,
   banStaffIds,
@@ -38,6 +39,7 @@ import {
   bannedTabPath,
   isBanRow,
   keptToCopy,
+  parseBanLink,
   parseBanShow,
 } from './bannedTab.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
@@ -111,6 +113,8 @@ export interface BannedPageRender {
   status?: number;
   /** The pop-up the notice belongs to (a refused submit); see BannedTabView.open. */
   open?: BanOpen;
+  /** The ban a link asked for: `show` and `page` are then the ones it is on. */
+  linked?: number;
   /** What a refused form held; see BannedTabView.kept. */
   kept?: BanKept;
   /** See BannedTabView.notActive. */
@@ -128,10 +132,13 @@ export async function renderBannedPage(
   deps: Pick<DashboardPageDeps, 'now' | 'bans' | 'staffNames'>,
   view: BannedPageRender,
 ): Promise<void> {
-  const { show, page, kept } = view;
+  const { kept, linked } = view;
   const today = pacificToday(deps.now());
   const read = async () => {
     const bans = await deps.bans();
+    const place = linked === undefined ? undefined : await bans.placeOf(linked);
+    const show = place?.state ?? view.show;
+    const page = place ? Math.floor(place.index / PAGE_SIZE) + 1 : view.page;
     const [banCounts, rows] = await Promise.all([
       bans.countByState(),
       bans.listPage({
@@ -141,6 +148,8 @@ export async function renderBannedPage(
       }),
     ]);
     return {
+      show,
+      page,
       banCounts,
       rows,
       // One read for the whole page of bans.
@@ -148,7 +157,7 @@ export async function renderBannedPage(
     };
   };
   // This list page, for an answer to a POST: a state and a page number only.
-  const address = localUrl(bannedTabPath({ show, page }));
+  const address = localUrl(bannedTabPath({ show: view.show, page: view.page }));
   const withoutList = () => {
     if (kept === undefined) {
       unavailable(res, 'Bans');
@@ -175,7 +184,7 @@ export async function renderBannedPage(
     withoutList();
     return;
   }
-  const { banCounts, rows, identities } = loaded.value;
+  const { show, page, banCounts, rows, identities } = loaded.value;
   if (
     !Array.isArray(rows) ||
     !rows.every((row) => isBanRow(row, show)) ||
@@ -188,6 +197,8 @@ export async function renderBannedPage(
     deps.staffNames,
     banStaffIds(rows, identities),
   );
+  const missing =
+    linked !== undefined && !rows.some((row) => row.id === linked);
   dashboardPage(res, {
     title: 'Banned members',
     ...(view.status !== undefined && { status: view.status }),
@@ -200,13 +211,14 @@ export async function renderBannedPage(
         rows,
         counts: banCounts,
         page,
-        notice: view.notice,
+        notice: missing ? banNotFoundNotice(linked) : view.notice,
         leader,
         csrf: dashboardLocals(res).session.csrfToken,
         today,
         staffNames,
         identities,
         ...(view.open !== undefined && { open: view.open }),
+        ...(linked !== undefined && { linked }),
         ...(kept !== undefined && { kept }),
         notActive: view.notActive === true,
       })}
@@ -394,6 +406,20 @@ export function registerBanRoutes(
         leadershipOf(deps.isLeadership, session.userId),
       )
       .then((answer) => answer === 'leader');
+    // A link to one ban (`?ban=12`, from an alert or a Reference card) opens
+    // that ban for everyone this page is for; the rest of the query then
+    // says nothing.
+    const linked = parseBanLink(req.query.ban);
+    if (linked !== undefined) {
+      await renderBannedPage(res, deps, {
+        show: 'active',
+        page: 1,
+        notice: '',
+        leader,
+        linked,
+      });
+      return;
+    }
     // The Reference view is the 1.5 Leadership Team's, by the same display
     // check that shows the forms. For anyone else `reference` is one more
     // unknown show value: the Active list below. Nothing else in the query
