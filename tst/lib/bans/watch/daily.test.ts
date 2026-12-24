@@ -107,7 +107,11 @@ function fakeDeps(over: Partial<BanWatchDailyDeps> = {}) {
     rsvpFailures: vi.fn(async () => [...failures.keys()]),
     sightings: vi.fn(async (): Promise<readonly BanSighting[]> => []),
     markLeft: vi.fn(async () => undefined),
-    stillInGroup: vi.fn(async (): Promise<readonly string[]> => []),
+    // Whoever is asked about has left, unless a test says otherwise.
+    goneFromGroup: vi.fn(
+      async (ids: readonly string[]): Promise<readonly string[]> => ids,
+    ),
+    settle: vi.fn(async () => undefined),
     store: vi.fn(async () => undefined),
     rsvpCursor: vi.fn(async () => cursor.value),
     saveRsvpCursor: vi.fn(async (id: string) => {
@@ -760,6 +764,7 @@ describe('runBanWatchDaily', () => {
         enabled: vi.fn(async () => true),
         watchList: vi.fn(async () => [banned]),
         report: (found) => reportBanHits(alerts.deps, found),
+        leftServer: async () => undefined,
         breaker: { until: Date.now() + 60_000 },
       };
       await checkBanLive(live, 'verify', {
@@ -814,6 +819,7 @@ describe('runBanWatchDaily', () => {
         enabled: vi.fn(async () => true),
         watchList: vi.fn(async () => [banned]),
         report: (found) => reportBanHits(alerts.deps, found),
+        leftServer: async () => undefined,
       };
       await checkBanLive(live, 'verify', {
         meetupId: '3003',
@@ -847,17 +853,21 @@ describe('runBanWatchDaily', () => {
       match: { banId: 7, reason: 'meetup-id' },
       subject: { meetupId: '1001', discordId: DISCORD },
     };
-    const { deps, hits } = fakeDeps({ unposted: vi.fn(async () => [stored]) });
+    const seenAt = new Date('2026-12-22T09:00:00Z');
+    const { deps, hits } = fakeDeps({
+      unposted: vi.fn(async () => [{ ...stored, seenAt }]),
+      inServer: vi.fn(serverHas(DISCORD)),
+    });
     const result = await runBanWatchDaily(deps, [
       member('2002', 'Test Person'),
     ]);
     expect(hits()).toEqual([
-      stored,
       {
         source: 'roster',
         match: { banId: 7, reason: 'name' },
         subject: { meetupId: '2002' },
       },
+      { ...stored, seenAt },
     ]);
     expect(result.retried).toBe(1);
   });
@@ -904,13 +914,14 @@ describe('runBanWatchDaily', () => {
       links: 0,
       server: 0,
       retried: 0,
+      dropped: 0,
       bans: 0,
     });
     expect(deps.watchList).not.toHaveBeenCalled();
     expect(deps.unposted).not.toHaveBeenCalled();
     expect(deps.sightings).not.toHaveBeenCalled();
     expect(deps.markLeft).not.toHaveBeenCalled();
-    expect(deps.stillInGroup).not.toHaveBeenCalled();
+    expect(deps.goneFromGroup).not.toHaveBeenCalled();
     expect(deps.rsvpFailures).not.toHaveBeenCalled();
     expect(deps.store).not.toHaveBeenCalled();
     expect(deps.linkedAccounts).not.toHaveBeenCalled();
@@ -1049,6 +1060,7 @@ describe('the daily run with the real reporter', () => {
       ),
       sightings: vi.fn(store.sightings),
       markLeft: vi.fn(store.markLeft),
+      settle: vi.fn(store.settle),
       store: vi.fn((hits: readonly BanHit[]) =>
         storeBanHits({ ...alerts.deps, storeHits: store.storeHits }, hits),
       ),
@@ -1083,7 +1095,7 @@ describe('the daily run with the real reporter', () => {
       await runBanWatchDaily(deps, here);
       expect(news()).toEqual([IN_GROUP]);
       await runBanWatchDaily(deps, gone);
-      expect(deps.stillInGroup).toHaveBeenCalledWith(['1001']);
+      expect(deps.goneFromGroup).toHaveBeenCalledWith(['1001']);
       expect(news()).toEqual([]);
       await runBanWatchDaily(deps, here);
       await runBanWatchDaily(deps, here);
@@ -1101,12 +1113,12 @@ describe('the daily run with the real reporter', () => {
       await runBanWatchDaily(deps, here);
       expect(news()).toEqual([]);
       expect(deps.markLeft).not.toHaveBeenCalled();
-      expect(deps.stillInGroup).not.toHaveBeenCalled();
+      expect(deps.goneFromGroup).not.toHaveBeenCalled();
     });
 
     it('a roster that misses them now and then is not leaving while Meetup says they are in it', async () => {
       const { deps, news } = wired([ban]);
-      deps.stillInGroup = vi.fn(async () => ['1001']);
+      deps.goneFromGroup = vi.fn(async () => []);
       await runBanWatchDaily(deps, here);
       news();
       for (const roster of [gone, here, gone, here]) {
@@ -1118,7 +1130,7 @@ describe('the daily run with the real reporter', () => {
 
     it('no clear answer about someone missing from the roster is not leaving', async () => {
       const { deps, news } = wired([ban]);
-      deps.stillInGroup = vi.fn(async () => {
+      deps.goneFromGroup = vi.fn(async () => {
         throw new Error('meetup said no');
       });
       await runBanWatchDaily(deps, here);
@@ -1126,6 +1138,102 @@ describe('the daily run with the real reporter', () => {
       await runBanWatchDaily(deps, gone);
       await runBanWatchDaily(deps, here);
       expect(news()).toEqual([]);
+    });
+
+    it('someone the by-id answer does not cover has not left, whoever else it covers', async () => {
+      const two = { ...ban, meetupIds: ['1001', '1002'] };
+      const { deps, news } = wired([two]);
+      const both = [...here, member('1002')];
+      await runBanWatchDaily(deps, both);
+      news();
+      deps.goneFromGroup = vi.fn(async () => ['1002']);
+      await runBanWatchDaily(deps, gone);
+      expect(deps.markLeft).toHaveBeenCalledExactlyOnceWith('group', ['1002']);
+      await runBanWatchDaily(deps, both);
+      expect(news()).toEqual(['Meetup member 1002 is in the Meetup group.']);
+    });
+
+    it('a by-id question that is never answered is given up on, and marks nobody', async () => {
+      const { deps, news } = wired([ban]);
+      await runBanWatchDaily(deps, here);
+      news();
+      vi.useFakeTimers();
+      try {
+        deps.goneFromGroup = vi.fn(
+          () => new Promise<string[]>(() => undefined),
+        );
+        const run = runBanWatchDaily(deps, [
+          ...gone,
+          member('1001x', 'Other Human'),
+        ]);
+        await vi.advanceTimersByTimeAsync(BAN_WATCH_PENDING_MS);
+        await run;
+        expect(deps.markLeft).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('someone back in the server is not reported on an id the ban no longer lists', async () => {
+      const { deps, news, state } = wired([ban]);
+      const banned = [{ discordId: DISCORD, meetupId: '1001' }];
+      state.list = [{ ...ban, discordIds: [] }];
+      deps.linkedAccounts = vi.fn(async () => banned);
+      deps.inServer = vi.fn(serverHas(DISCORD));
+      await runBanWatchDaily(deps, []);
+      expect(news()).toHaveLength(1);
+      deps.inServer = vi.fn(serverHas());
+      await runBanWatchDaily(deps, []);
+      state.list = [{ ...ban, meetupIds: ['7007'], discordIds: [] }];
+      deps.inServer = vi.fn(serverHas(DISCORD));
+      await runBanWatchDaily(deps, []);
+      expect(news()).toEqual([]);
+    });
+
+    describe('a join request', () => {
+      const ASKED = 'Meetup member 1001 has asked to join the Meetup group.';
+      const waiting = (...ids: string[]) =>
+        vi.fn(async () => ids.map((id) => member(id)));
+
+      it('that disappeared from a full read and is made again alerts again', async () => {
+        const { deps, news } = wired([ban]);
+        deps.fetchPending = waiting('1001', '6');
+        await runBanWatchDaily(deps, gone);
+        await runBanWatchDaily(deps, gone);
+        expect(news()).toEqual([ASKED]);
+        deps.fetchPending = waiting('6');
+        await runBanWatchDaily(deps, gone);
+        expect(deps.markLeft).toHaveBeenCalledExactlyOnceWith('pending', [
+          '1001',
+        ]);
+        deps.fetchPending = waiting('1001', '6');
+        await runBanWatchDaily(deps, gone);
+        await runBanWatchDaily(deps, gone);
+        expect(news()).toEqual([ASKED]);
+      });
+
+      it.each<[string, BanWatchDailyDeps['fetchPending']]>([
+        ['refused', async () => undefined],
+        ['empty', async () => []],
+        ['only people in the group', async () => gone],
+        [
+          'an error',
+          async () => {
+            throw new Error('meetup said no');
+          },
+        ],
+      ])('is not gone when the read between was %s', async (_what, between) => {
+        const { deps, news } = wired([ban]);
+        deps.fetchPending = waiting('1001', '6');
+        await runBanWatchDaily(deps, gone);
+        news();
+        deps.fetchPending = vi.fn(between);
+        await runBanWatchDaily(deps, gone);
+        deps.fetchPending = waiting('1001', '6');
+        await runBanWatchDaily(deps, gone);
+        expect(news()).toEqual([]);
+        expect(deps.markLeft).not.toHaveBeenCalled();
+      });
     });
 
     it('asking to join again after leaving is a return', async () => {
@@ -1291,6 +1399,398 @@ describe('the daily run with the real reporter', () => {
       await runBanWatchDaily(deps, []);
       await runBanWatchDaily(deps, []);
       expect(titles(alerts.posted)).toEqual([NAME, URGENT]);
+    });
+  });
+
+  describe('an alert held from an earlier run', () => {
+    const ban: BanWatchEntry = {
+      banId: 7,
+      meetupIds: ['1001'],
+      discordIds: [DISCORD],
+      names: ['Test Person'],
+    };
+    const DAY = 24 * 60 * 60_000;
+    const others = [member('5')];
+
+    /** One run whose posts all fail, then a day passes. */
+    async function heldFrom(
+      setup: (deps: ReturnType<typeof wired>['deps']) => void,
+      roster?: MeetupGroupMember[],
+    ) {
+      const made = wired([ban]);
+      setup(made.deps);
+      made.alerts.state.postOk = false;
+      await runBanWatchDaily(made.deps, roster);
+      expect(made.alerts.store.rows.size).toBe(1);
+      made.alerts.state.postOk = true;
+      made.alerts.store.advance(DAY);
+      // The day after: nobody anywhere, and every read answers.
+      const calm = fakeDeps().deps;
+      made.deps.fetchPending = vi.fn(async () => [member('6')]);
+      made.deps.inServer = vi.fn(serverHas());
+      made.deps.upcomingRsvpsOf = calm.upcomingRsvpsOf;
+      return made;
+    }
+    const inGroup = () => heldFrom(() => undefined, [member('1001')]);
+
+    it('is dropped when the ban no longer lists the id, whatever else can be checked', async () => {
+      const { deps, alerts, state } = await inGroup();
+      state.list = [{ ...ban, meetupIds: ['7007'] }];
+      for (const roster of [undefined, [member('1001')], others]) {
+        // eslint-disable-next-line no-await-in-loop
+        await runBanWatchDaily(deps, roster);
+      }
+      expect(alerts.posted).toEqual([]);
+      expect(await alerts.store.unposted()).toEqual([]);
+    });
+
+    it('is dropped when a complete roster does not have the person, and their return alerts', async () => {
+      const { deps, alerts, news } = await inGroup();
+      const result = await runBanWatchDaily(deps, others);
+      expect(result).toMatchObject({ retried: 0, dropped: 1 });
+      expect(news()).toEqual([]);
+      await runBanWatchDaily(deps, undefined);
+      expect(news()).toEqual([]);
+      await runBanWatchDaily(deps, [member('1001')]);
+      await runBanWatchDaily(deps, [member('1001')]);
+      expect(news()).toEqual(['Meetup member 1001 is in the Meetup group.']);
+      expect(alerts.store.postedCount()).toBe(1);
+    });
+
+    it.each([
+      ['failed', undefined],
+      ['empty', []],
+    ])('says when it was seen after a %s roster', async (_what, roster) => {
+      const { deps, alerts } = await inGroup();
+      const result = await runBanWatchDaily(deps, roster);
+      expect(result).toMatchObject({ retried: 1, dropped: 0 });
+      expect(alerts.posted[0].description).toContain(
+        'Meetup member 1001 was in the Meetup group on 20 December 2026 (UTC).',
+      );
+      expect(alerts.posted[0].description).toContain('could not check');
+      await runBanWatchDaily(deps, roster);
+      expect(alerts.posted).toHaveLength(1);
+    });
+
+    it('found again today is today’s alert', async () => {
+      const { deps, news } = await inGroup();
+      const result = await runBanWatchDaily(deps, [member('1001')]);
+      expect(result).toMatchObject({ retried: 0, dropped: 0 });
+      expect(news()).toEqual(['Meetup member 1001 is in the Meetup group.']);
+    });
+
+    describe('for an RSVP', () => {
+      const RSVP = {
+        source: 'rsvp',
+        match: { banId: 7, reason: 'meetup-id' },
+        subject: { meetupId: '1001' },
+        eventId: '501',
+      } as const satisfies BanHit;
+      const heldRsvp = async () => {
+        const made = wired([ban]);
+        await made.deps.store([RSVP]);
+        made.alerts.store.advance(DAY);
+        return made;
+      };
+      const rsvpNews = (news: string[]) =>
+        news.filter((line) => line.includes('RSVP'));
+
+      it('is dropped when their RSVPs were read and it is not among them', async () => {
+        const { deps, news } = await heldRsvp();
+        deps.upcomingRsvpsOf = vi.fn(
+          rsvpsOk([{ eventId: '777', memberId: '1001' }]),
+        );
+        await runBanWatchDaily(deps, [member('1001')]);
+        const RSVPD = 'Meetup member 1001 has an RSVP for an upcoming event.';
+        expect(rsvpNews(news())).toEqual([RSVPD]);
+        expect(await deps.unposted()).toEqual([]);
+        // They take the spot again later: that is news.
+        deps.upcomingRsvpsOf = vi.fn(
+          rsvpsOk([{ eventId: '501', memberId: '1001' }]),
+        );
+        await runBanWatchDaily(deps, [member('1001')]);
+        expect(rsvpNews(news())).toEqual([RSVPD]);
+      });
+
+      it('is dropped when they are not in the group any more', async () => {
+        const { deps, news } = await heldRsvp();
+        await runBanWatchDaily(deps, others);
+        expect(news()).toEqual([]);
+        expect(await deps.unposted()).toEqual([]);
+      });
+
+      it('says when it was seen when their RSVPs could not be read', async () => {
+        const { deps, news } = await heldRsvp();
+        deps.upcomingRsvpsOf = vi.fn(rsvpsFailing('1001'));
+        await runBanWatchDaily(deps, [member('1001')]);
+        expect(rsvpNews(news())).toEqual([
+          'Meetup member 1001 had an RSVP for an upcoming event on 20 December 2026 (UTC).',
+        ]);
+      });
+    });
+
+    describe('for a join request', () => {
+      const asked = () =>
+        heldFrom((deps) => {
+          deps.fetchPending = vi.fn(async () => [member('1001')]);
+        }, others);
+
+      it('is dropped when the requests were read and it is gone, or when they are in the group', async () => {
+        const first = await asked();
+        await runBanWatchDaily(first.deps, others);
+        expect(first.news()).toEqual([]);
+        const second = await asked();
+        second.deps.fetchPending = vi.fn(async () => undefined);
+        await runBanWatchDaily(second.deps, [member('1001')]);
+        expect(second.news()).toEqual([
+          'Meetup member 1001 is in the Meetup group.',
+        ]);
+      });
+
+      it.each<[string, MeetupGroupMember[] | undefined]>([
+        ['refused', undefined],
+        ['empty', []],
+      ])(
+        'says when it was seen when the read of the requests was %s',
+        async (_what, answer) => {
+          const { deps, news } = await asked();
+          deps.fetchPending = vi.fn(async () => answer);
+          await runBanWatchDaily(deps, others);
+          expect(news()).toEqual([
+            'Meetup member 1001 had asked to join the Meetup group on 20 December 2026 (UTC).',
+          ]);
+        },
+      );
+    });
+
+    describe('for Discord', () => {
+      const verify: BanHit = {
+        source: 'verify',
+        match: { banId: 7, reason: 'meetup-id' },
+        subject: { meetupId: '1001', discordId: OTHER_DISCORD },
+      };
+      const heldVerify = async (hit = verify) => {
+        const made = wired([ban]);
+        await made.deps.store([hit]);
+        made.alerts.store.advance(DAY);
+        return made;
+      };
+
+      it('is dropped when Discord says they are not in the server, also with a stored link', async () => {
+        const { deps, news } = await heldVerify();
+        deps.linkedAccounts = vi.fn(async () => [
+          { discordId: OTHER_DISCORD, meetupId: '1001' },
+        ]);
+        await runBanWatchDaily(deps, []);
+        await runBanWatchDaily(deps, []);
+        expect(news()).toEqual([]);
+        deps.inServer = vi.fn(serverHas(OTHER_DISCORD));
+        await runBanWatchDaily(deps, []);
+        await runBanWatchDaily(deps, []);
+        expect(news()).toEqual([
+          `Discord user ${OTHER_DISCORD} is in the Discord server.`,
+        ]);
+      });
+
+      it('says when the verify was while they are in the server', async () => {
+        const { deps, news } = await heldVerify();
+        deps.inServer = vi.fn(serverHas(OTHER_DISCORD));
+        await runBanWatchDaily(deps, []);
+        await runBanWatchDaily(deps, []);
+        expect(news()).toEqual([
+          `Discord user ${OTHER_DISCORD} tried to verify with a Meetup account on 20 December 2026 (UTC).`,
+        ]);
+      });
+
+      it('a name match held at a join is posted as it is now, or with its day when Discord fails', async () => {
+        const join: BanHit = {
+          source: 'server-join',
+          match: { banId: 7, reason: 'name' },
+          subject: { discordId: OTHER_DISCORD },
+        };
+        const seen = await heldVerify(join);
+        seen.deps.inServer = vi.fn(serverHas(OTHER_DISCORD));
+        await runBanWatchDaily(seen.deps, []);
+        expect(seen.news()).toEqual([
+          `Discord user ${OTHER_DISCORD} is in the Discord server.`,
+        ]);
+        const failed = await heldVerify(join);
+        failed.deps.inServer = vi.fn(async (ids: readonly string[]) => ({
+          found: [],
+          absent: [],
+          asked: ids,
+          failed: ids.length,
+        }));
+        await runBanWatchDaily(failed.deps, []);
+        expect(failed.news()).toEqual([
+          `Discord user ${OTHER_DISCORD} was in the Discord server on 20 December 2026 (UTC).`,
+        ]);
+        // And not at all once the ban has no name left to be close to.
+        const unnamed = await heldVerify(join);
+        unnamed.state.list = [{ ...ban, names: [] }];
+        unnamed.deps.inServer = vi.fn(serverHas(OTHER_DISCORD));
+        await runBanWatchDaily(unnamed.deps, []);
+        await runBanWatchDaily(unnamed.deps, []);
+        expect(unnamed.news()).toEqual([]);
+      });
+
+      it('they are asked about first, and do not move the cursor of the others', async () => {
+        const many = Array.from({ length: 30 }, (_, i) =>
+          String(333333333333333000n + BigInt(i)),
+        );
+        const { deps, state } = await heldVerify();
+        state.list = [{ ...ban, discordIds: many }];
+        const asked: (readonly string[])[] = [];
+        deps.inServer = vi.fn(async (ids: readonly string[]) => {
+          asked.push(ids);
+          return serverHas()(ids);
+        });
+        await runBanWatchDaily(deps, []);
+        expect(asked[0]).toEqual([OTHER_DISCORD, ...many.slice(0, 24)]);
+        expect(deps.saveServerCursor).toHaveBeenCalledExactlyOnceWith(many[23]);
+        // Only one was reached: the cursor stays where it was.
+        const other = await heldVerify();
+        other.state.list = [{ ...ban, discordIds: many }];
+        other.deps.inServer = vi.fn(async (ids: readonly string[]) => ({
+          found: [],
+          absent: [],
+          asked: ids.slice(0, 1),
+          failed: 1,
+        }));
+        await runBanWatchDaily(other.deps, []);
+        expect(other.deps.saveServerCursor).not.toHaveBeenCalled();
+      });
+    });
+
+    it('today’s id matches go before held ones, within the one limit', async () => {
+      const { deps, alerts } = wired([
+        { ...ban, banId: 50 },
+        ...tenBans.map((b, i) => ({ ...b, meetupIds: [String(8001 + i)] })),
+      ]);
+      await deps.store([
+        {
+          source: 'verify',
+          match: { banId: 50, reason: 'meetup-id' },
+          subject: { meetupId: '1001', discordId: OTHER_DISCORD },
+        },
+      ]);
+      alerts.store.advance(DAY);
+      // Discord answers for nobody, so the held one cannot be checked. Nine
+      // are in the group, and the last read finds one more waiting to join.
+      deps.inServer = vi.fn(async (ids: readonly string[]) => ({
+        found: [],
+        absent: [],
+        asked: ids,
+        failed: ids.length,
+      }));
+      deps.fetchPending = vi.fn(async () => [member('8010')]);
+      const roster = Array.from({ length: 9 }, (_, i) =>
+        member(String(8001 + i)),
+      );
+      await runBanWatchDaily(deps, roster);
+      const lines = alerts.posted.map((entry) => entry.description ?? '');
+      expect(lines).toHaveLength(11);
+      expect(lines[9]).toContain('Meetup member 8010 has asked to join');
+      expect(lines[10]).toContain('1 more');
+      expect(lines.join()).not.toContain(OTHER_DISCORD);
+      alerts.posted.length = 0;
+      await runBanWatchDaily(deps, roster);
+      expect(alerts.posted).toHaveLength(1);
+      expect(alerts.posted[0].description).toContain(OTHER_DISCORD);
+    });
+
+    it('after the flag was Off for days, nothing old is posted as current', async () => {
+      const { deps, alerts, state } = wired([
+        ban,
+        { ...namedBan, banId: 8, meetupIds: ['1002'] },
+      ]);
+      alerts.state.postOk = false;
+      deps.upcomingRsvpsOf = vi.fn(
+        rsvpsOk([{ eventId: '501', memberId: '1001' }]),
+      );
+      await runBanWatchDaily(deps, [member('1001'), member('1002')]);
+      expect(alerts.store.rows.size).toBe(3);
+      alerts.state.postOk = true;
+      deps.enabled = vi.fn(async () => false);
+      alerts.store.advance(30 * DAY);
+      await runBanWatchDaily(deps, others);
+      expect(alerts.store.rows.size).toBe(3);
+      deps.enabled = vi.fn(async () => true);
+      // Meetup is down on the first day back.
+      deps.upcomingRsvpsOf = vi.fn(async () => {
+        throw new Error('meetup down');
+      });
+      state.list = [ban];
+      await runBanWatchDaily(deps, undefined);
+      const lines = alerts.posted.map((entry) => entry.description ?? '');
+      expect(lines).toHaveLength(2);
+      for (const line of lines) {
+        expect(line).toMatch(/ on 20 December 2026 \(UTC\)\./);
+        expect(line).not.toMatch(/ (is in|has an) /);
+      }
+    });
+
+    it('is left as it is by a run that was cut short', async () => {
+      const { deps, alerts } = await inGroup();
+      const cancel = new AbortController();
+      deps.fetchPending = vi.fn(async () => {
+        cancel.abort();
+        return [];
+      });
+      await runBanWatchDaily(deps, others, cancel.signal);
+      expect(alerts.posted).toEqual([]);
+      expect(await alerts.store.unposted()).toHaveLength(1);
+    });
+
+    it('that cannot be dropped is not posted either', async () => {
+      const { deps, alerts } = await inGroup();
+      deps.settle = vi.fn(async () => {
+        throw new Error('db down');
+      });
+      await runBanWatchDaily(deps, others);
+      expect(alerts.posted).toEqual([]);
+    });
+  });
+
+  describe('hits are stored before their cursor moves and before they are posted', () => {
+    /** What happened, in order, in a run with one hit of each kind. */
+    async function order(over: Partial<BanWatchDailyDeps> = {}) {
+      const steps: string[] = [];
+      const note = (what: string) => (hits: readonly BanHit[]) => {
+        hits.forEach((hit) => steps.push(`${what} ${hit.source}`));
+      };
+      const { deps } = fakeDeps({
+        watchList: vi.fn(async () => [{ ...BAN, discordIds: [DISCORD] }]),
+        inServer: vi.fn(serverHas(DISCORD)),
+        fetchPending: vi.fn(async () => [member('1002')]),
+        saveServerCursor: vi.fn(async () => {
+          steps.push('cursor');
+        }),
+        store: vi.fn(async (hits: readonly BanHit[]) => note('store')(hits)),
+        report: vi.fn(async (hits: readonly BanHit[]) => note('post')(hits)),
+        ...over,
+      });
+      await runBanWatchDaily(deps, [member('5')]);
+      return steps;
+    }
+
+    it('for the server and for join requests', async () => {
+      expect(await order()).toEqual([
+        'store server-join',
+        'cursor',
+        'post server-join',
+        'store pending',
+        'post pending',
+      ]);
+    });
+
+    it('the server cursor stays when its hits could not be stored', async () => {
+      const steps = await order({
+        store: vi.fn(async () => {
+          throw new Error('db down');
+        }),
+      });
+      expect(steps).toEqual(['post server-join', 'post pending']);
     });
   });
 

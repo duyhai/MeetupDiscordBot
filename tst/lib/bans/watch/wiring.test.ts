@@ -34,6 +34,7 @@ const fakes = vi.hoisted(() => ({
     sightings: vi.fn(),
     markLeft: vi.fn(),
     storeHits: vi.fn(),
+    settleHits: vi.fn(),
   },
   listAll: vi.fn(),
   guildMemberFetch: vi.fn(),
@@ -191,6 +192,7 @@ beforeEach(() => {
   fakes.repo.sightings.mockResolvedValue([]);
   fakes.repo.markLeft.mockResolvedValue(undefined);
   fakes.repo.storeHits.mockResolvedValue(undefined);
+  fakes.repo.settleHits.mockResolvedValue(undefined);
   fakes.listAll.mockResolvedValue([]);
   // Nobody is in the server unless a test says so.
   fakes.guildMemberFetch.mockRejectedValue(
@@ -447,7 +449,7 @@ describe('defaultBanWatchDailyDeps', () => {
         await waits(() => deps.upcomingRsvpsOf(['1001'], new Date())),
       ).toEqual([8000]);
       expect(await waits(() => deps.fetchPending())).toEqual([8000]);
-      expect(await waits(() => deps.stillInGroup(['1001']))).toEqual([8000]);
+      expect(await waits(() => deps.goneFromGroup(['1001']))).toEqual([8000]);
     } finally {
       timeout.mockRestore();
     }
@@ -491,7 +493,8 @@ describe('defaultBanWatchDailyDeps', () => {
       reason: 'meetup-id',
       left: false,
     });
-    fakes.repo.sightings.mockResolvedValue(['1001', '1002', '1003'].map(seen));
+    const ids = ['1001', '1002', '1003', '1004'];
+    fakes.repo.sightings.mockResolvedValue(ids.map(seen));
     const { GqlMeetupClient } =
       await import('../../../../src/lib/client/meetup/gqlClient.js');
     const joinTime = '2020-01-01T00:00:00Z';
@@ -501,19 +504,171 @@ describe('defaultBanWatchDailyDeps', () => {
         new Map([
           ['1001', { status: 'ACTIVE', joinTime }],
           ['1002', { status: 'REMOVED', joinTime }],
+          // An organizer, and 1003 is not in the answer at all.
+          ['1004', { status: 'LEADER', joinTime }],
         ]),
       );
     try {
       const { defaultBanWatchDailyDeps, runBanWatchDaily } =
         await dailyModule();
       await runBanWatchDaily(defaultBanWatchDailyDeps(client), [member('5')]);
-      expect(byId).toHaveBeenCalledWith(['1001', '1002', '1003']);
-      expect(fakes.repo.markLeft.mock.calls).toEqual([
-        ['group', ['1002', '1003']],
-      ]);
+      expect(byId).toHaveBeenCalledWith(ids);
+      expect(fakes.repo.markLeft.mock.calls).toEqual([['group', ['1002']]]);
     } finally {
       byId.mockRestore();
     }
+  });
+
+  it('without an organizer token nobody is taken to have left the group', async () => {
+    fakes.stage = 'leadership';
+    fakes.token.mockResolvedValue(undefined);
+    fakes.repo.sightings.mockResolvedValue([
+      {
+        banId: 7,
+        source: 'roster',
+        subjectKey: 'm:1001',
+        reason: 'meetup-id',
+        left: false,
+      },
+    ]);
+    const { defaultBanWatchDailyDeps, runBanWatchDaily } = await dailyModule();
+    const deps = defaultBanWatchDailyDeps(client);
+    await expect(deps.goneFromGroup(['1001'])).rejects.toThrow();
+    await runBanWatchDaily(deps, [member('5')]);
+    expect(fakes.repo.markLeft).not.toHaveBeenCalled();
+  });
+
+  it('an organizer token that never comes ends the RSVP read, after 10 seconds', async () => {
+    fakes.token.mockReturnValue(new Promise(() => undefined));
+    vi.useFakeTimers();
+    try {
+      const { defaultBanWatchDailyDeps } = await dailyModule();
+      const state = { outcome: 'waiting' };
+      defaultBanWatchDailyDeps(client)
+        .upcomingRsvpsOf(['1001'], new Date())
+        .then(
+          () => {
+            state.outcome = 'answered';
+          },
+          () => {
+            state.outcome = 'gave up';
+          },
+        );
+      await vi.advanceTimersByTimeAsync(9999);
+      expect(state.outcome).toBe('waiting');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(state.outcome).toBe('gave up');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads no further page of join requests once it is stopped', async () => {
+    const { GqlMeetupClient } =
+      await import('../../../../src/lib/client/meetup/gqlClient.js');
+    const stop = new AbortController();
+    const page = vi
+      .spyOn(GqlMeetupClient.prototype, 'getGroupMembershipsByStatus')
+      .mockImplementation(async () => {
+        stop.abort();
+        return {
+          pageInfo: {
+            hasNextPage: true,
+            hasPreviousPage: false,
+            startCursor: 'first',
+            endCursor: 'next',
+          },
+          totalCount: 2,
+          edges: [{ node: member('1002') }],
+        };
+      });
+    try {
+      const { defaultBanWatchDailyDeps } = await dailyModule();
+      const deps = defaultBanWatchDailyDeps(client);
+      expect(await deps.fetchPending(stop.signal)).toBeUndefined();
+      expect(page).toHaveBeenCalledTimes(1);
+    } finally {
+      page.mockRestore();
+    }
+  });
+
+  it('stores what it finds before it posts it, ids only, and nothing with the flag Off', async () => {
+    fakes.stage = 'leadership';
+    fakeMeetup();
+    const { defaultBanWatchDailyDeps, runBanWatchDaily } = await dailyModule();
+    const deps = defaultBanWatchDailyDeps(client);
+    await runBanWatchDaily(deps, [member('1001')]);
+    expect(fakes.repo.storeHits.mock.calls.flat(2)).toEqual([
+      {
+        banId: 7,
+        source: 'roster',
+        subjectKey: 'm:1001',
+        reason: 'meetup-id',
+      },
+      {
+        banId: 7,
+        source: 'rsvp',
+        subjectKey: 'm:1001:e:501',
+        reason: 'meetup-id',
+      },
+      {
+        banId: 7,
+        source: 'pending',
+        subjectKey: 'm:1002',
+        reason: 'meetup-id',
+      },
+    ]);
+    expect(fakes.repo.storeHits.mock.invocationCallOrder[0]).toBeLessThan(
+      fakes.logAlert.mock.invocationCallOrder[0],
+    );
+    fakes.repo.storeHits.mockClear();
+    fakes.stage = 'off';
+    await deps.store([
+      {
+        source: 'roster',
+        match: { banId: 7, reason: 'meetup-id' },
+        subject: { meetupId: '1001' },
+      },
+    ]);
+    expect(fakes.repo.storeHits).not.toHaveBeenCalled();
+  });
+
+  it('holds a whole run to one limit of ten alerts and one summary', async () => {
+    fakes.stage = 'leadership';
+    fakeMeetup();
+    const ids = Array.from({ length: 12 }, (_, i) => String(2001 + i));
+    fakes.repo.watchList.mockResolvedValue([
+      { banId: 7, meetupIds: [...ids, '1002'], discordIds: [], names: [] },
+    ]);
+    const { defaultBanWatchDailyDeps, runBanWatchDaily } = await dailyModule();
+    await runBanWatchDaily(defaultBanWatchDailyDeps(client), ids.map(member));
+    const titles = fakes.logAlert.mock.calls.map(([, entry]) => entry.title);
+    expect(titles).toHaveLength(11);
+    expect(titles[10]).toBe('Ban watch: more hits than usual');
+  });
+
+  it('drops a held alert for someone Discord says is not in the server', async () => {
+    fakes.stage = 'leadership';
+    fakeMeetup();
+    const seenAt = new Date('2026-12-20T12:00:00Z');
+    const row = {
+      banId: 7,
+      source: 'verify',
+      subjectKey: `d:${DISCORD}`,
+      reason: 'discord-id',
+      seenAt,
+    };
+    fakes.repo.unpostedHits.mockResolvedValue([row]);
+    const { defaultBanWatchDailyDeps, runBanWatchDaily } = await dailyModule();
+    await runBanWatchDaily(defaultBanWatchDailyDeps(client), []);
+    expect(fakes.repo.settleHits).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining(row),
+    ]);
+    expect(
+      fakes.logAlert.mock.calls.filter(([, entry]) =>
+        entry.description?.includes(DISCORD),
+      ),
+    ).toEqual([]);
   });
 
   it('says the RSVP read failed when there is no organizer token, and blames no member', async () => {
@@ -682,14 +837,17 @@ describe('defaultBanWatchDailyDeps', () => {
         subjectKey: `d:${DISCORD}`,
         reason: 'meetup-id',
         otherId: '1001',
+        seenAt: new Date('2026-12-20T12:00:00Z'),
       },
     ]);
+    fakes.guildMemberFetch.mockReset().mockResolvedValue({});
     const { defaultBanWatchDailyDeps, runBanWatchDaily } = await dailyModule();
     await runBanWatchDaily(defaultBanWatchDailyDeps(client), []);
     const verify = fakes.logAlert.mock.calls
       .map(([, entry]) => entry)
       .find((entry) => entry.description?.includes('tried to verify'));
     expect(verify?.description).toContain(`Discord user ${DISCORD}`);
+    expect(verify?.description).toContain('on 20 December 2026 (UTC)');
     expect(verify?.fields).toContainEqual({
       name: 'Meetup id',
       value: '1001',
@@ -729,5 +887,20 @@ describe('productionBanLiveDeps', () => {
     expect(fakes.logActivity).not.toHaveBeenCalled();
     expect(fakes.logModeration).not.toHaveBeenCalled();
     expect(fakes.repo.watchList).toHaveBeenCalledTimes(1);
+    expect(fakes.repo.markLeft.mock.calls).toEqual([
+      ['server', ['222222222222222222']],
+    ]);
+  });
+
+  it('someone leaving the server touches a ban row only with the flag on', async () => {
+    const off = await liveModule();
+    await off.noteServerLeave(off.productionBanLiveDeps(client), DISCORD);
+    expect(fakes.banInstance).not.toHaveBeenCalled();
+    vi.resetModules();
+    fakes.stage = 'leadership';
+    const on = await liveModule();
+    await on.noteServerLeave(on.productionBanLiveDeps(client), DISCORD);
+    expect(fakes.repo.markLeft.mock.calls).toEqual([['server', [DISCORD]]]);
+    expect(fakes.logged.join('\n')).not.toContain(DISCORD);
   });
 });

@@ -26,6 +26,11 @@ export interface BanHit {
   subject: BanSubject;
   /** The Meetup event, for an RSVP. */
   eventId?: string;
+  /**
+   * Set on a hit held from an earlier run that this run could not check
+   * again: when it was last seen. The alert then says so.
+   */
+  seenAt?: Date;
 }
 
 export interface BanAlertDeps {
@@ -115,6 +120,31 @@ const SEEN: Record<BanHitSource, string> = {
   'server-join': 'is in the Discord server.',
 };
 
+/** The same for a hit that is only known from before (BanHit.seenAt). */
+const WAS_SEEN: Record<BanHitSource, string> = {
+  roster: 'was in the Meetup group',
+  rsvp: 'had an RSVP for an upcoming event',
+  pending: 'had asked to join the Meetup group',
+  verify: 'tried to verify with a Meetup account',
+  link: 'linked a Meetup account',
+  'server-join': 'was in the Discord server',
+};
+const HELD_BACK = 'This alert was held back until now.';
+const NOT_CHECKED = `${HELD_BACK} The bot could not check whether it is still so.`;
+/** Something that happened, where the others may have ended since. */
+const EVENTS: ReadonlySet<BanHitSource> = new Set(['verify', 'link']);
+
+/** `23 December 2026 (UTC)`. */
+function utcDay(at: Date): string {
+  const day = at.toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+  return `${day} (UTC)`;
+}
+
 const NO_ACTION = 'The bot has taken no action. A person decides.';
 const LIKELY_SOMEONE_ELSE =
   'Many members share a name: this is most likely a different person. ' +
@@ -185,12 +215,16 @@ export function banHitClaim(hit: BanHit): BanHitClaim | undefined {
     ...key,
     reason: hit.match.reason,
     ...(otherId === undefined ? {} : { otherId }),
+    ...(hit.seenAt === undefined ? {} : { seenAt: hit.seenAt }),
   };
 }
 
 const STORED_SUBJECT = /^([md]):([0-9]+)(?::e:(.+))?$/;
 
-/** A stored hit back as a hit: banHitEntry of it is the alert first written. */
+/**
+ * A stored hit back as a hit: banHitEntry of it is the alert first written,
+ * told as past when the claim carries when it was seen.
+ */
 export function banHitFromClaim(claim: BanHitClaim): BanHit {
   const [, kind, id, eventId] = STORED_SUBJECT.exec(claim.subjectKey) ?? [];
   const subject: BanSubject =
@@ -202,6 +236,7 @@ export function banHitFromClaim(claim: BanHitClaim): BanHit {
     source: claim.source,
     subject,
     ...(eventId === undefined ? {} : { eventId }),
+    ...(claim.seenAt === undefined ? {} : { seenAt: claim.seenAt }),
   };
 }
 
@@ -239,7 +274,12 @@ export function banHitEntry(hit: BanHit): LogEntry {
   return {
     title: TITLES[hit.match.reason],
     description: [
-      `${who} ${SEEN[hit.source]}`,
+      hit.seenAt === undefined
+        ? `${who} ${SEEN[hit.source]}`
+        : `${who} ${WAS_SEEN[hit.source]} on ${utcDay(hit.seenAt)}.`,
+      ...(hit.seenAt === undefined
+        ? []
+        : [EVENTS.has(hit.source) ? HELD_BACK : NOT_CHECKED]),
       ...(hit.match.reason === 'name' ? [LIKELY_SOMEONE_ELSE] : []),
       NO_ACTION,
     ].join('\n'),

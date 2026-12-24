@@ -136,6 +136,11 @@ export interface BanHitClaim extends BanHitKey {
   reason: BanHitReason;
   /** The subject's other id (Discord for an `m:` key, Meetup for a `d:` key). */
   otherId?: string;
+  /**
+   * Only on a stored hit that is offered again and was not seen since: when
+   * it was last seen. Without it a claim is a sighting of now.
+   */
+  seenAt?: Date;
 }
 
 /** A sighting that was alerted, as stored: who, and whether they left since. */
@@ -143,8 +148,11 @@ export interface BanSighting extends BanHitClaim {
   left: boolean;
 }
 
-/** Where someone can leave: each is watched, and re-armed, on its own. */
-export type BanPlace = 'group' | 'server';
+/**
+ * Where someone can leave: each is watched, and re-armed, on its own.
+ * `pending` is a join request that is gone; leaving the group covers it too.
+ */
+export type BanPlace = 'group' | 'server' | 'pending';
 
 /** A hit key as one string, to compare and collect keys. */
 export function banHitId(key: BanHitKey): string {

@@ -2,6 +2,7 @@ import { Client, GuildMember, PartialGuildMember } from 'discord.js';
 import { Logger } from 'tslog';
 
 import { GUILD_ID } from '../../constants.js';
+import { noteServerLeave, productionBanLiveDeps } from '../bans/watch/live.js';
 import { ApplicationCache } from '../../util/cache.js';
 import { forgetMeetupTokens } from './meetupTokens.js';
 
@@ -42,11 +43,16 @@ export async function forgetConnectionOnLeave(
  * `guildMemberRemove` fires for a leave, a kick and a ban alike.
  *
  * This is NOT the identity monitoring listeners coming back. Those were
- * removed on purpose in favour of the daily sweep; this one records nothing
- * about anyone and exists only to discard a credential.
+ * removed on purpose in favour of the daily sweep; this one keeps no record
+ * of who left. It discards a credential and, with the `ban-watch` flag on,
+ * marks a ban alert already stored for that account as from before they left,
+ * so a return on the same day alerts again.
  */
 export function registerMemberLeaveListener(client: Client): void {
   client.on('guildMemberRemove', (member) => {
     void forgetConnectionOnLeave(member);
+    if (member.guild.id === GUILD_ID && !member.user.bot) {
+      void noteServerLeave(productionBanLiveDeps(client), member.id);
+    }
   });
 }

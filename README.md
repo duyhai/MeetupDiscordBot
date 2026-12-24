@@ -400,25 +400,35 @@ records the rest of the file.
     round). Someone who left and came back is alerted once again, for the
     Meetup group and for Discord separately: they count as having left the
     group only when a finished, non-empty roster read misses them and Meetup,
-    asked by id, does not list them as a member; and the server only when
-    Discord says they are not in it. A failed, cut short or empty read never
-    counts. RSVP alerts stay once per event. The daily run stores every hit
-    before its cursors move on and before it posts, so one left over by the
-    cap or the 60 s limit goes out on the next run. A row is marked posted
-    after its post: when the post fails, or the bot dies in between, the next
-    daily run posts it (after 10 minutes at the earliest), and only the
-    process holding the claim posts. When the post lands but cannot be marked,
-    the mark is tried 4 times. When Discord takes the post but its reply is
-    lost, the alert is sent again by a later run. Each claim carries a token,
-    so a slow poster whose claim was taken over cannot release or mark the
-    other's. One sighting that cannot be recorded is logged and the rest of
-    the batch goes on. At most 10 new alerts per run, id matches first (of
-    those, at most 3 for one person's RSVPs), then one "more hits than usual"
-    post that counts only what was never alerted; the rest come on the next
-    runs. An alert carries ids, the ban record number and a link to the Bans
-    page: no name, photo, reason or notes, and no ping of any kind. A name
-    match says that shared names are common and it is most likely a different
-    person.
+    asked by id, clearly says they are not a member (an answer that leaves
+    them out does not count); and the server when Discord says they are not in
+    it, when they leave or are kicked, or when a join through the site had to
+    add them. A join request that is gone from a non-empty read of the
+    requests and is made again alerts again. A failed, cut short or empty read
+    never counts, so the only request in the list, declined and made again, is
+    not seen as new. RSVP alerts stay once per event. The daily run stores
+    every hit before its cursors move on and before it posts, so one left over
+    by the cap, the 60 s limit or a failed post is held for the next run. A
+    held alert is checked again before it is posted, after that day's own id
+    matches. It is dropped when the ban no longer lists the id, when the
+    roster read that day does not have the person, when their RSVPs were read
+    and the event is not among them, when the join request is gone, or when
+    Discord says they are not in the server. When that cannot be checked, the
+    alert says on which day it was seen. The same goes for what was held
+    before the flag was switched Off. A row is marked posted after its post:
+    when the post fails, or the bot dies in between, the next daily run posts
+    it (after 10 minutes at the earliest), and only the process holding the
+    claim posts. When the post lands but cannot be marked, the mark is tried 4
+    times. When Discord takes the post but its reply is lost, the alert is
+    sent again by a later run. Each claim carries a token, so a slow poster
+    whose claim was taken over cannot release or mark the other's. One
+    sighting that cannot be recorded is logged and the rest of the batch goes
+    on. At most 10 new alerts per run, id matches first (of those, at most 3
+    for one person's RSVPs), then one "more hits than usual" post that counts
+    only what was never alerted; the rest come on the next runs. An alert
+    carries ids, the ban record number and a link to the Bans page: no name,
+    photo, reason or notes, and no ping of any kind. A name match says that
+    shared names are common and it is most likely a different person.
   - *Places are a fixed list.* `member_ban_hits.source` only accepts roster,
     rsvp, pending, verify, link and server-join (a table check). Adding a
     place later needs that check changed in the database, not just the code.
