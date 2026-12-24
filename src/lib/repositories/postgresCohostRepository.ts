@@ -126,6 +126,7 @@ CREATE TABLE IF NOT EXISTS cohost_requests (
   failure          TEXT CHECK (length(failure) BETWEEN 1 AND ${FAILURE_MAX}),
   baseline         JSONB,
   leaving          TEXT CHECK (leaving IN ('stepped_down', 'removed')),
+  reminded_at      TIMESTAMPTZ,
   version          INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -210,6 +211,13 @@ BEGIN
   ) THEN
     ALTER TABLE cohost_requests
       ADD COLUMN leaving TEXT CHECK (leaving IN ('stepped_down', 'removed'));
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+     WHERE attrelid = to_regclass('cohost_requests') AND attname = 'reminded_at'
+       AND NOT attisdropped
+  ) THEN
+    ALTER TABLE cohost_requests ADD COLUMN reminded_at TIMESTAMPTZ;
   END IF;
 END
 $do$;
@@ -528,6 +536,33 @@ export class PostgresCohostRepository {
       [eventIds],
     );
     return rows.map(toRequest);
+  }
+
+  /** Waiting requests made after `after`, up to `until`, with no reminder yet, oldest first. */
+  async unanswered(after: Date, until: Date): Promise<CohostRequest[]> {
+    const { rows } = await this.pool.query<Row>(
+      `SELECT * FROM cohost_requests
+        WHERE status = 'pending' AND reminded_at IS NULL
+          AND created_at > $1 AND created_at <= $2
+        ORDER BY id`,
+      [after, until],
+    );
+    return rows.map(toRequest);
+  }
+
+  /**
+   * Takes a request's one reminder, before it is sent. False when it was
+   * taken, answered, or moved to another event. Not a new version: a page
+   * someone has open still works.
+   */
+  async claimReminder(id: string, eventId: string, at: Date): Promise<boolean> {
+    const { rowCount } = await this.pool.query(
+      `UPDATE cohost_requests SET reminded_at = $3
+        WHERE id = $1 AND meetup_event_id = $2
+          AND status = 'pending' AND reminded_at IS NULL`,
+      [id, eventId, at],
+    );
+    return rowCount === 1;
   }
 
   /**

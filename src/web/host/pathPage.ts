@@ -466,6 +466,10 @@ function whoSees(status: PathStatus): SafeHtml | '' {
           Only the leadership team, unless your host chooses to leave you a
           note. What leadership reads helps them with your first request.
         </p>
+        <p>
+          We delete what your host says 12 months after the event. After that we
+          only keep your Meetup number and that this step is done.
+        </p>
       </details>`;
 }
 

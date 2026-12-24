@@ -80,6 +80,14 @@ export const inTimeToVolunteer = (event: HostEvent, now: Date): boolean =>
 export const inTimeToAnswer = (event: HostEvent, now: Date): boolean =>
   event.counted && startsAtLeast(event, REQUEST_CUTOFF_MS, now);
 
+/** A reminder leaves the hosts at least this long to answer before the request closes. */
+const ANSWER_TIME_MS = 12 * 60 * 60 * 1000;
+
+/** Whether hosts reminded now still have time to answer: not cancelled, 36 hours or more away. */
+export const worthReminding = (event: HostEvent, now: Date): boolean =>
+  event.counted &&
+  startsAtLeast(event, REQUEST_CUTOFF_MS + ANSWER_TIME_MS, now);
+
 export function isOpen(
   event: HostEvent,
   opening: Opening | undefined,
