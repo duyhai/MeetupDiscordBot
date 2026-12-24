@@ -463,15 +463,28 @@ records the rest of the file.
     on the roster that sweep fetched (`src/lib/bans/pictures/daily.ts`, called
     from `digest.ts`). At most 500 new pictures and 4 minutes a run, one at a
     time; a stored cursor carries on the next day until everyone is covered.
+    The cursor is saved, and the member marked as looked at, before each
+    picture is read, so one that takes the process down is not tried again
+    until it changes.
     After that only new and changed pictures are downloaded.
   - *What is downloaded.* Only `https` addresses under `/photos/` on Meetup's
     photo host, at most 150 KB. Only JPEG, PNG and WebP are decoded, first
     frame only, at most 4 million pixels, 2 seconds and (JPEG) 100 scans
-    each. A broken picture is skipped and counted.
+    each. Everything that is not image data (text, colour profile, EXIF) is
+    taken out first, because it can unpack to hundreds of MB, and a WebP with
+    more than 50 KB of lossless data is not decoded for the same reason
+    (`src/lib/bans/pictures/cleanPicture.ts`). A broken picture is skipped
+    and counted.
   - *How two pictures are compared.* First 128 light-to-dark steps, then a
     12 by 12 brightness grid and an 8 by 8 colour grid; both must agree. A
-    picture with a rotation tag is compared both ways up. A cropped,
-    mirrored, edited or very small (50 px) copy is usually missed.
+    picture with a rotation tag is compared both ways up.
+  - *What it misses.* A copy that was mirrored or edited, often one of 50 px
+    or with as little as 3% cut off each side, and a dark one saved at low
+    quality: in the dark the two must be nearer to each other in colour.
+  - *What can match and is not the same.* Pictures that differ only in small
+    details: two avatars from one avatar maker with another mouth or other
+    eyes, or one logo or badge with another small name under it. Rarely, two
+    very dark and simple ones.
   - *What is kept.* Those numbers (384 bytes, twice that with a rotation
     tag), never the picture (`member_ban_picture_hashes`,
     `member_picture_hashes`, `member_picture_state`, made by the ban schema
@@ -485,7 +498,9 @@ records the rest of the file.
     compared.
   - *Alerts.* The ban watch's own steps: one alert per person and ban record,
     ever, at most 10 a run, no ping. A post that failed is tried again on the
-    next daily run. Every alert says it may just be a common picture. A ban
+    next daily run. Right before each one the ban is checked again: lifted,
+    or with another photo, it is not alerted. Every alert says it may just be
+    a common picture. A ban
     photo that looks like more than 5 members' is counted in the log and not
     alerted at all.
 - **Deploys.** Deploys between 18:00 and 19:00 UTC restart the bot during the

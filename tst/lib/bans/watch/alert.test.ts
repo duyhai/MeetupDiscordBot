@@ -300,6 +300,28 @@ describe('reportBanHits', () => {
     expect(posted).toHaveLength(2);
   });
 
+  it('over the cap, picture matches have a summary of their own, with the same caution', async () => {
+    const { deps, posted } = fakeAlertDeps();
+    const hits = Array.from({ length: 12 }, (_, i): BanHit => ({
+      match: { banId: 7 + i, reason: 'picture' },
+      source: 'picture',
+      subject: { meetupId: '1009' },
+    }));
+    expect(await reportBanHits(deps, hits)).toMatchObject({
+      posted: 10,
+      overCap: 2,
+    });
+    const summary = posted[10];
+    expect(summary.title).toBe('Picture check: more look-alikes than usual');
+    expect(summary.description).toContain('2 more');
+    expect(summary.description).toContain(
+      'Each may just be a common one that many people use, and it does not ' +
+        'say who they are.',
+    );
+    expect(summary.description).toContain(BANNED_TAB_URL);
+    expect(textOf(summary)).not.toMatch(/ban watch/i);
+  });
+
   it('stops at the cap, posts one summary, and leaves the rest unclaimed', async () => {
     const { deps, posted, store } = fakeAlertDeps();
     const hits = Array.from({ length: 12 }, (_, i) =>
