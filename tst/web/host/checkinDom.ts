@@ -43,6 +43,11 @@ export interface Win {
     setItem(key: string, value: string): void;
     removeItem(key: string): void;
   };
+  sessionStorage: {
+    getItem(key: string): string | null;
+    setItem(key: string, value: string): void;
+  };
+  performance: { timeOrigin: number };
   dispatchEvent(event: object): boolean;
   Event: new (type: string, init?: object) => { defaultPrevented: boolean };
   close(): void;

@@ -215,7 +215,15 @@ function changeLink(d: Draw, p: CheckinPerson): SafeHtml | '' {
   }
   return html`<a
     class="ci-link"
-    href="${checkinPageUrl(d.view.eventId, { change: p.memberId }, p.memberId)}"
+    href="${checkinPageUrl(
+      d.view.eventId,
+      // The note box stays open, with the words the page script kept.
+      {
+        change: p.memberId,
+        noted: d.ctx.noted === 'sent' ? '1' : undefined,
+      },
+      p.memberId,
+    )}"
     aria-label="${`Change the mark for ${p.name}`}"
     data-ci-change="${p.memberId}"
     >Change</a

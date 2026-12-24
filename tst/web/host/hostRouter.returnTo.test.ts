@@ -494,6 +494,49 @@ describe('where each role may land', () => {
     expect(await landing('/host/attendee')).toBe('/host');
   });
 
+  it('a member goes back to the check-in page they asked for, with check-in on for them', async () => {
+    const CHECKIN = '/host/events/900/checkin';
+    const land = async (next: string, checkin?: HostRouterDeps['checkin']) => {
+      const { req } = await app({
+        resolve: vi.fn().mockResolvedValue(MEMBER),
+        checkin,
+      });
+      return (await signIn(req, 'meetup', next)).done.headers.location;
+    };
+    const on = vi.fn().mockResolvedValue(true);
+    expect(await land(CHECKIN, on)).toBe(CHECKIN);
+    // Asked about the person who just signed in.
+    expect(on.mock.calls[0][0]).toMatchObject({
+      userId: MEETUP_SELF.id,
+      role: 'member',
+    });
+    expect(await land(`${CHECKIN}?edit=1`, on)).toBe(`${CHECKIN}?edit=1`);
+    // Off, unreadable, or not wired: Home, as before.
+    expect(await land(CHECKIN, vi.fn().mockResolvedValue(false))).toBe('/host');
+    expect(await land(CHECKIN, vi.fn().mockRejectedValue(new Error('x')))).toBe(
+      '/host',
+    );
+    expect(await land(CHECKIN)).toBe('/host');
+    // The page only, and nothing near it.
+    for (const next of [
+      `${CHECKIN}/mark`,
+      `${CHECKIN}/finish`,
+      `${CHECKIN}/photo/12`,
+      `${CHECKIN}/`,
+      '/host/events/0900/checkin',
+      '/host/events/900',
+      '/host/events/900/fee',
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      expect(await land(next, on), next).toBe('/host');
+    }
+    // The flag is read for that page only.
+    const unread = vi.fn().mockResolvedValue(true);
+    await land(CALENDAR, unread);
+    expect(unread).not.toHaveBeenCalled();
+    expect(landingFor('attendee', CHECKIN, true)).toBe('/host/attendee');
+  });
+
   it('only a member is sent to the request form or a request page', () => {
     for (const next of ['/host/create', '/host/requests/12']) {
       expect(landingFor('member', next), next).toBe(next);
