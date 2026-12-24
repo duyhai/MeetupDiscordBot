@@ -16,7 +16,9 @@
     "test:all": "yarn test && yarn test:integration",
     "docker:up": "bash scripts/docker-setup.sh",
     "docker:down": "bash scripts/docker-setup.sh down",
-    "prepare": "husky"
+    "prepare": "husky",
+    "build:storybook": "bash scripts/build-storybook.sh",
+    "heroku-postbuild": "bash scripts/build-storybook.sh || echo 'The page previews were not built. The app itself is unaffected: /dashboard/storybook/ answers 404 until a build succeeds.'"
   },
   "repository": {
     "type": "git",

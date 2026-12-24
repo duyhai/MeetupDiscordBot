@@ -14,13 +14,18 @@ import {
   registerPayActions,
   registerPayPage,
 } from '../../../src/web/host/payRoutes.js';
+import { hostLocals } from '../../../src/web/host/hostRouter.js';
 import { FixedWindowLimiter } from '../../../src/web/rateLimit.js';
 import {
   LoopbackClient,
   LoopbackResponse,
+  clientFor,
+  listen,
 } from '../../setup/loopbackServer.js';
 import {
   EVENT_ID,
+  EVENT_START,
+  NOW,
   SAMPLE_HANDLES,
   SLUG,
   eventFacts,
@@ -110,7 +115,11 @@ async function setup(
     limiter?: FixedWindowLimiter;
     attendees?: (memberId: string, payPath: string) => Promise<boolean>;
     now?: () => number;
+    /** The pay page's own clock ("14 days after the event"). */
+    payNow?: () => number;
     pages?: (router: express.Router) => void;
+    /** Behind the gate, ahead of the pay routes. */
+    before?: (router: express.Router) => void;
   } = {},
 ) {
   const fake = fakeFeeStore(
@@ -132,6 +141,7 @@ async function setup(
     rsvps,
     features: { decide: enabled },
     limiter: options.limiter,
+    now: options.payNow ?? (() => NOW.getTime()),
   };
   const resolve = vi.fn().mockResolvedValue(options.who ?? NOT_LINKED);
   const app = await makeHostApp({
@@ -139,6 +149,7 @@ async function setup(
     attendees: options.attendees ?? (async () => true),
     publicPages: (router, tools) => registerPayPage(router, tools, deps),
     pages: (router) => {
+      options.before?.(router);
       registerPayActions(router, deps);
       options.pages?.(router);
     },
@@ -1040,9 +1051,9 @@ describe('leadership on the public page', () => {
     expect(back.headers.location).toBe(PAY);
     expect(back.headers['cache-control']).toBe('no-store');
     expect(resolve).toHaveBeenCalledTimes(1);
-    const guard = guardOf(back) ?? '';
-    expect(guard).toMatch(/^host_rc=1; Path=\/host; HttpOnly; Secure; /);
-    expect(guard).toContain('Max-Age=60');
+    expect(guardOf(back)).toBe(
+      'host_rc=1; Path=/host; HttpOnly; Secure; SameSite=Lax; Max-Age=60',
+    );
     const page = await req.get(PAY).set('Cookie', `${sid}; ${GUARD}=1`);
     expect(page.status).toBe(200);
     expect(page.text).toContain('$15');
@@ -1188,42 +1199,161 @@ describe('leadership on the public page', () => {
     expect(sorry.headers.location).toBeUndefined();
   });
 
-  it('the role check is down: the gated page sends them back to be answered without the role, not a 503', async () => {
-    // On for everyone: a stale leader still gets the page, by either door.
-    const open = await staleLeader({ decide: async () => true });
-    open.resolve.mockRejectedValue(new Error('discord down'));
-    expect((await open.get()).status).toBe(200);
-    const sent = await open.get(RECHECK);
-    expect(sent.status).toBe(303);
-    expect(sent.headers.location).toBe(PAY);
-    expect(guardOf(sent)).toMatch(/^host_rc=1; /);
-    const page = await open.follow(sent);
-    expect(page.status).toBe(200);
-    expect(page.text).toContain('$15');
-    // Leadership only: round once, then the answer without the role.
-    const { get, follow, resolve, enabled } = await staleLeader();
-    resolve.mockRejectedValue(new Error('discord down'));
-    const bounce = await get();
-    expect(bounce.status).toBe(302);
-    const back = await follow(bounce);
-    expect(back.status).toBe(303);
-    expect(back.headers.location).toBe(PAY);
-    enabled.mockClear();
-    const closed = await follow(back);
-    expect(closed.status).toBe(404);
-    expect(closed.headers.location).toBeUndefined();
-    expect(enabled).not.toHaveBeenCalledWith(
-      'event-fees',
-      expect.objectContaining({ leadership: true }),
-    );
-    // Only for a way back to a pay page: anything else is the 503 it was.
-    for (const path of ['/host/recheck', '/host/recheck?next=%2Fhost']) {
-      // eslint-disable-next-line no-await-in-loop
-      const res = await get(path);
-      expect(res.status).toBe(503);
+  describe('the role check is down', () => {
+    const down = async (options: Parameters<typeof setup>[0] = {}) => {
+      const app = await staleLeader(options);
+      app.resolve.mockRejectedValue(new Error('discord down'));
+      return app;
+    };
+
+    it('on for everyone: a stale leader still gets the page, at the pay address and at the gated one, with no redirect', async () => {
+      const { get } = await down({ decide: async () => true });
+      const direct = await get();
+      expect(direct.status).toBe(200);
+      const inPlace = await get(`${RECHECK}&app=zelle&x=1`);
+      expect(inPlace.status).toBe(200);
+      expect(inPlace.headers.location).toBeUndefined();
+      expect(guardOf(inPlace)).toBeUndefined();
+      expect(inPlace.text).toContain('$15');
+      expect(inPlace.text).toContain('dee@sample.example');
+      expect(inPlace.headers['cache-control']).toBe('no-store');
+      expect(inPlace.headers['x-robots-tag']).toBe('noindex, nofollow');
+    });
+
+    it('leadership only: one trip, answered there without the role; a browser that drops the cookie cannot be sent round', async () => {
+      const { get, enabled } = await down();
+      // Every request carries the session cookie and nothing else, as a
+      // browser that refuses host_rc would.
+      const bounce = await get();
+      expect(bounce.status).toBe(302);
+      expect(bounce.headers.location).toBe(RECHECK);
+      enabled.mockClear();
+      const answer = await get(bounce.headers.location);
+      expect(answer.status).toBe(404);
+      expect(answer.headers.location).toBeUndefined();
+      expect(guardOf(answer)).toBeUndefined();
+      expect(answer.text).toContain('No pay page here');
+      expect(answer.text).not.toContain('$15');
+      expect(enabled).not.toHaveBeenCalledWith(
+        'event-fees',
+        expect.objectContaining({ leadership: true }),
+      );
+    });
+
+    it('the session goes on without its staff roles, so nothing before the page can count them; the stored one keeps them', async () => {
+      const seen: unknown[] = [];
+      const { get, follow, resolve } = await down({
+        before: (router) => {
+          router.use((_req, res, next) => {
+            const { session, roleUnchecked } = hostLocals(res);
+            seen.push([roleUnchecked, session.staffRoles, session.userId]);
+            next();
+          });
+        },
+      });
+      expect((await get(RECHECK)).status).toBe(404);
+      expect(seen).toEqual([[true, undefined, ME]]);
+      // The outage over: the same session is checked, and still a leader's.
+      resolve.mockResolvedValue(LEADER);
+      const back = await get(RECHECK);
+      expect(back.status).toBe(303);
+      expect(seen[1]).toEqual([false, ['leadership'], ME]);
+      expect((await follow(back)).status).toBe(200);
+    });
+
+    it('event fees off for them: the gated page is the 404 it always is', async () => {
+      const { get } = await down({ decide: async () => false });
+      const res = await get(RECHECK);
+      expect(res.status).toBe(404);
       expect(res.headers.location).toBeUndefined();
       expect(guardOf(res)).toBeUndefined();
-    }
+    });
+
+    it('it counts against the same page-view limit', async () => {
+      const limiter = new FixedWindowLimiter(1, 60_000);
+      const { get } = await down({ decide: async () => true, limiter });
+      expect((await get(RECHECK)).status).toBe(200);
+      expect((await get(RECHECK)).status).toBe(429);
+      expect((await get()).status).toBe(429);
+    });
+
+    it.each([
+      ['no way back', 'get', '/host/recheck'],
+      [
+        'a way back that is not a pay page',
+        'get',
+        '/host/recheck?next=%2Fhost',
+      ],
+      ['another page', 'get', '/host'],
+      [
+        'a longer path',
+        'get',
+        `/host/recheck/x?next=${encodeURIComponent(PAY)}`,
+      ],
+      ['HEAD', 'head', RECHECK],
+      ['POST', 'post', RECHECK],
+    ] as const)(
+      'only a GET of the gated page with a pay page to answer for: %s is the 503 it was',
+      async (_name, method, path) => {
+        const { req, sid } = await down({ decide: async () => true });
+        const res = await req[method](path)
+          .set('Cookie', sid)
+          .set('Origin', ORIGIN);
+        expect(res.status).toBe(503);
+        expect(res.headers.location).toBeUndefined();
+        expect(guardOf(res)).toBeUndefined();
+        expect(res.text ?? '').not.toContain('$15');
+      },
+    );
+
+    it('an attendee whose admission cannot be asked gets the 503 there too', async () => {
+      let now = 1_000;
+      const attendees = vi.fn(async () => true);
+      const { get, role } = await signedIn({ attendees, now: () => now });
+      expect(role).toBe('attendee');
+      now += TEN_MIN;
+      attendees.mockRejectedValue(new Error('meetup down'));
+      const res = await get(RECHECK);
+      expect(res.status).toBe(503);
+      expect(res.text).not.toContain('$15');
+    });
+  });
+
+  it('the flag cannot be read at the gated page: back to the pay page, which says so', async () => {
+    const { get, follow, enabled } = await staleLeader({
+      who: MEMBER,
+      decide: async () => true,
+    });
+    enabled.mockRejectedValue(new Error('flag store down'));
+    const back = await get(RECHECK);
+    expect(back.status).toBe(303);
+    expect(back.headers.location).toBe(PAY);
+    const page = await follow(back);
+    expect(page.status).toBe(503);
+    expect(page.headers.location).toBeUndefined();
+  });
+
+  it('a leader whose role is current is never sent, whatever the answer', async () => {
+    const { get } = await signedIn({ who: LEADER, decide: leadershipOnly });
+    const res = await get('/host/pay/zzzzzz');
+    expect(res.status).toBe(404);
+    expect(res.headers.location).toBeUndefined();
+  });
+
+  it('the cookie is taken away by every answer of the pay page: too many requests, and an address that is not one', async () => {
+    const limiter = new FixedWindowLimiter(1, 60_000);
+    const { req, sid } = await signedIn({ who: LEADER, limiter });
+    const marked = (path: string) =>
+      req.get(path).set('Cookie', `${sid}; ${GUARD}=1`);
+    const bad = await marked('/host/pay/NOT-A-SLUG');
+    expect(bad.status).toBe(404);
+    expect(guardOf(bad)).toMatch(/^host_rc=; .*Max-Age=0/);
+    const many = await marked(PAY);
+    expect(many.status).toBe(429);
+    expect(guardOf(many)).toMatch(/^host_rc=; .*Max-Age=0/);
+    // Signed out as well.
+    const out = await req.get(PAY).set('Cookie', `${GUARD}=1`);
+    expect(guardOf(out)).toMatch(/^host_rc=; .*Max-Age=0/);
   });
 
   it('the trip keeps which app they picked and the "signed out" note, checked as the page checks them, and nothing else', async () => {
@@ -1355,6 +1485,204 @@ describe('leadership on the public page', () => {
       expect(out.headers.location).toBe('/host/login');
     },
   );
+});
+
+describe('no-store on the pay page, from two places', () => {
+  it('the pay page sets it itself, with nothing around it', async () => {
+    const fake = fakeFeeStore({ fees: [sampleFee({ hostMemberId: DEE })] });
+    const bare = express();
+    const router = express.Router();
+    registerPayPage(
+      router,
+      {
+        session: async () => undefined,
+        nonce: () => 'n',
+        roleIsCurrent: () => false,
+      },
+      {
+        fees: async () => fake.store,
+        rsvps: fakeRsvps({ [EVENT_ID]: facts('going') }),
+        features: { decide: async () => true },
+        now: () => NOW.getTime(),
+      },
+    );
+    bare.use('/host', router);
+    const req = clientFor(await listen(bare));
+    for (const [path, status] of [
+      [PAY, 200],
+      ['/host/pay/zzzzzz', 404],
+      ['/host/pay/NOT-A-SLUG', 404],
+    ] as const) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await req.get(path);
+      expect(res.status).toBe(status);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(res.headers['x-robots-tag']).toBe('noindex, nofollow');
+    }
+  });
+
+  it('the host router sets it on every answer, a public page that says nothing about caching included', async () => {
+    const { req } = await makeHostApp({
+      resolve: vi.fn().mockResolvedValue(NOT_LINKED),
+      publicPages: (router) => {
+        router.get('/pay/:slug', (_req, res) => {
+          res.send('plain');
+        });
+      },
+    });
+    const res = await req.get(PAY);
+    expect(res.status).toBe(200);
+    expect(res.text).toBe('plain');
+    expect(res.headers['cache-control']).toBe('no-store');
+  });
+});
+
+describe('14 days after the event (N26)', () => {
+  const HOUR = 60 * 60 * 1000;
+  const after = (ms: number) => () => EVENT_START.getTime() + ms;
+  const CUT = 14 * 24 * HOUR;
+  const seed = (payments: FeePayment[] = []) => ({
+    fees: [sampleFee({ hostMemberId: DEE })],
+    handles: { [DEE]: { ...SAMPLE_HANDLES, cashapp: 'samplecash' } },
+    payments,
+  });
+  const saidPaid = paid({ state: 'says_paid', settledAt: null });
+  const MESSAGE =
+    /Message your host, <bdi>Sample Dee<\/bdi>, on Meetup about the fee\./;
+
+  it('13 days 23 hours: the page to pay from, for someone going and for someone who said they paid', async () => {
+    const going = await signedIn({ payNow: after(CUT - HOUR) });
+    const res = await going.get();
+    expect(res.status).toBe(200);
+    expect(res.text).toMatch(HANDLE);
+    expect(res.text).toContain('action="/host/pay/said"');
+    expect(squash(res.text)).not.toMatch(MESSAGE);
+    const said = await signedIn({
+      payNow: after(CUT - HOUR),
+      seed: seed([saidPaid]),
+    });
+    const kept = await said.get();
+    expect(kept.status).toBe(200);
+    expect(kept.text).toContain('action="/host/pay/unsay"');
+    expect(squash(kept.text)).not.toMatch(MESSAGE);
+  });
+
+  it.each([
+    ['exactly 14 days', CUT],
+    ['15 days', CUT + 24 * HOUR],
+  ])(
+    '%s, going: no handle anywhere in the page, nothing to press, and it says to message the host',
+    async (_name, ms) => {
+      const { get, store, payments } = await signedIn({ payNow: after(ms) });
+      for (const path of [PAY, `${PAY}?app=venmo`, `${PAY}?app=zelle`]) {
+        // eslint-disable-next-line no-await-in-loop
+        const res = await get(path);
+        expect(res.status).toBe(200);
+        const text = squash(res.text);
+        expect(text).toContain('This page no longer shows how to pay');
+        expect(text).toContain('The event was 14 or more days ago.');
+        expect(text).not.toContain('more than 14 days');
+        expect(text).toMatch(MESSAGE);
+        expect(text).not.toMatch(HANDLE);
+        expect(text).not.toMatch(CODE);
+        expect(text).not.toContain('venmo.com');
+        expect(text).not.toContain('paypal.me');
+        expect(text).not.toContain('action="/host/pay/said"');
+        expect(text).not.toContain('action="/host/pay/unsay"');
+        expect(text).not.toContain('Pick how you pay');
+        expect(text).not.toContain('data-copy');
+      }
+      expect(store.handlesOf).not.toHaveBeenCalled();
+      expect(store.openPayment).not.toHaveBeenCalled();
+      expect(payments).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    ['exactly 14 days', CUT],
+    ['15 days', CUT + 24 * HOUR],
+  ])(
+    '%s, someone who said they paid: their code and what they said, and still no handle',
+    async (_name, ms) => {
+      const { get, store } = await signedIn({
+        payNow: after(ms),
+        seed: seed([saidPaid]),
+      });
+      const res = await get();
+      expect(res.status).toBe(200);
+      const text = squash(res.text);
+      expect(text).toMatch(MESSAGE);
+      expect(text).toContain('1.5GA B9HS');
+      expect(text).toContain('You said you paid with Venmo on Dec 3.');
+      expect(text).not.toMatch(HANDLE);
+      expect(text).not.toContain('venmo.com');
+      expect(text).not.toContain('action="/host/pay/unsay"');
+      expect(store.handlesOf).not.toHaveBeenCalled();
+    },
+  );
+
+  it('someone the host ticked off, and someone who opened the page but never paid: each their own line', async () => {
+    const ticked = await signedIn({
+      payNow: after(CUT),
+      seed: seed([paid()]),
+    });
+    expect(squash((await ticked.get()).text)).toMatch(
+      /<bdi>Sample Dee<\/bdi> marked you as paid on Dec 6\./,
+    );
+    const never = await signedIn({
+      payNow: after(CUT),
+      seed: seed([
+        paid({ state: 'unpaid', method: null, saidAt: null, settledAt: null }),
+      ]),
+    });
+    const text = squash((await never.get()).text);
+    expect(text).toContain('You had not marked this as paid.');
+    expect(text).toContain('1.5GA B9HS');
+    expect(text).not.toMatch(HANDLE);
+  });
+
+  it('both buttons are refused with why, and nothing is written', async () => {
+    const { post, store, payments } = await signedIn({
+      payNow: after(CUT),
+      seed: seed([saidPaid]),
+    });
+    for (const res of [
+      await post('unsay', { slug: SLUG }),
+
+      await post('said', { slug: SLUG, method: 'venmo' }),
+    ]) {
+      expect(res.status).toBe(409);
+      expect(res.text).toContain('This event was 14 or more days ago');
+      expect(res.text).not.toMatch(HANDLE);
+    }
+    expect(store.unsay).not.toHaveBeenCalled();
+    expect(store.sayPaid).not.toHaveBeenCalled();
+    expect(payments[0].state).toBe('says_paid');
+  });
+
+  it('the host still sees their own preview, and a signed-out visitor the same page as before', async () => {
+    const own = await signedIn({
+      who: { ...HOST },
+      payNow: after(CUT + 30 * 24 * HOUR),
+      seed: {
+        fees: [sampleFee({ hostMemberId: ME })],
+        handles: { [ME]: SAMPLE_HANDLES },
+      },
+      rsvps: fakeRsvps({
+        [EVENT_ID]: eventFacts({
+          hosts: [{ meetupMemberId: ME, name: 'Sample Dee' }],
+        }),
+      }),
+      enabledFor: [ME],
+    });
+    const preview = squash((await own.get()).text);
+    expect(preview).toContain('a preview of what people going see');
+    expect(preview).toContain('@sample-dee');
+    const out = await setup({ payNow: after(CUT + 30 * 24 * HOUR) });
+    const res = await out.req.get(PAY);
+    expect(res.status).toBe(200);
+    expect(res.text).not.toMatch(HANDLE);
+  });
 });
 
 describe('an event cancelled on Meetup', () => {

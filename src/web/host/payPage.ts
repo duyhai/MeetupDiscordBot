@@ -1,6 +1,7 @@
 import dayjs from 'dayjs';
 
 import {
+  HANDLES_SHOWN_DAYS,
   METHOD_NAMES,
   PAY_METHODS,
   PayMethod,
@@ -11,7 +12,10 @@ import {
 import { noteFor } from '../../lib/fees/payCode.js';
 import { payLink } from '../../lib/fees/payLinks.js';
 import type { EventHeader, PayView } from '../../lib/fees/payView.js';
-import type { EventFee } from '../../lib/repositories/postgresEventFeeRepository.js';
+import type {
+  EventFee,
+  FeePayment,
+} from '../../lib/repositories/postgresEventFeeRepository.js';
 import { tz } from '../../util/timezone.js';
 import {
   SafeHtml,
@@ -354,31 +358,70 @@ function previewBody(
     ${refundFold(fee, event)}`;
 }
 
+/** What a payment row says, in the person's own words; `unpaid` as given. */
+function saidLine(
+  payment: FeePayment,
+  host: SafeHtml,
+  unpaid: string,
+): SafeHtml | string {
+  const day = (at: Date | null) => {
+    return at ? ` on ${tz(dayjs(at)).format('MMM D')}` : '';
+  };
+  const via = payment.method ? ` with ${METHOD_NAMES[payment.method]}` : '';
+  switch (payment.state) {
+    case 'says_paid':
+      return `You said you paid${via}${day(payment.saidAt)}.`;
+    case 'paid':
+      return html`${host} marked you as paid${day(payment.settledAt)}.`;
+    case 'refunded':
+      return html`${host} marked your payment as
+      refunded${day(payment.settledAt)}.`;
+    default:
+      return unpaid;
+  }
+}
+
+/**
+ * HANDLES_SHOWN_DAYS after the event: no way to pay is shown any more.
+ * Someone who opened the page in time still sees their code and what they
+ * said.
+ */
+function closedBody(view: Extract<PayView, { kind: 'closed' }>): SafeHtml {
+  const { payment, event } = view;
+  const host = memberText(event.hostName);
+  return html`<div class="card">
+    ${statusBox(
+      'This page no longer shows how to pay',
+      html`The event was ${HANDLES_SHOWN_DAYS} or more days ago. Message your
+      host, ${host}, on Meetup about the fee.`,
+    )}
+    ${
+      payment
+        ? html`<div class="kv code">
+              <span class="txt"
+                ><span class="k">Your code</span
+                ><span class="v">${noteFor(payment.code)}</span></span
+              >
+            </div>
+            <p class="muted">
+              ${saidLine(payment, host, 'You had not marked this as paid.')}
+            </p>`
+        : ''
+    }
+  </div>`;
+}
+
 /** What someone with a payment row sees once the event is cancelled. */
 function cancelledBody(
   view: Extract<PayView, { kind: 'cancelled' }>,
 ): SafeHtml {
   const { payment, event } = view;
   const host = memberText(event.hostName);
-  const day = (at: Date | null) => {
-    return at ? ` on ${tz(dayjs(at)).format('MMM D')}` : '';
-  };
-  const via = payment.method ? ` with ${METHOD_NAMES[payment.method]}` : '';
-  let said: SafeHtml | string;
-  switch (payment.state) {
-    case 'says_paid':
-      said = `You said you paid${via}${day(payment.saidAt)}.`;
-      break;
-    case 'paid':
-      said = html`${host} marked you as paid${day(payment.settledAt)}.`;
-      break;
-    case 'refunded':
-      said = html`${host} marked your payment as
-      refunded${day(payment.settledAt)}.`;
-      break;
-    default:
-      said = 'You had not marked this as paid. There is nothing to pay now.';
-  }
+  const said = saidLine(
+    payment,
+    host,
+    'You had not marked this as paid. There is nothing to pay now.',
+  );
   return html`<div class="card">
     ${statusBox(
       'This event was cancelled',
@@ -480,6 +523,9 @@ export function payPageBody(input: PayPageInput): SafeHtml {
           then come back to this link.`,
         )}
       </div>`;
+      break;
+    case 'closed':
+      inner = closedBody(view);
       break;
     case 'cancelled':
       inner = cancelledBody(view);

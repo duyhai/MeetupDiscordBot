@@ -20,6 +20,11 @@ import { isPayPath } from './returnTo.js';
  * ever still be stale on return, is a cookie set on the way back and
  * cleared by the pay page: with it, the page does not send anyone again
  * and does not count the stale role.
+ *
+ * When the role check itself is down, nobody is sent back at all: the gate
+ * lets the request through marked `roleUnchecked`, and PAY_RECHECK_PAGE
+ * answers with the pay page in place, the role uncounted. No redirect, so
+ * nothing can loop whatever the browser does with its cookies.
  */
 export const PAY_RECHECK_PAGE = `${HOST_BASE}/recheck`;
 export const PAY_RECHECK_COOKIE = 'host_rc';
@@ -48,14 +53,20 @@ export function recheckHref(payPath: string, query: Request['query']): string {
  * Where a request for PAY_RECHECK_PAGE goes back to: a pay page and nothing
  * else, or undefined. `path` is the bare pay path, `href` has the extras.
  */
-export function recheckTarget(
-  query: Request['query'],
-): { path: string; href: string } | undefined {
+export function recheckTarget(query: Request['query']):
+  | {
+      path: string;
+      href: string;
+      /** `app` and `again`, validated: the pay page's own query. */
+      query: Record<string, string>;
+    }
+  | undefined {
   const { next } = query;
   if (typeof next !== 'string' || !isPayPath(next)) {
     return undefined;
   }
-  return { path: next, href: pageLink(next, extras(query)).href };
+  const kept = extras(query);
+  return { path: next, href: pageLink(next, kept).href, query: kept };
 }
 
 /** Back to the pay page, with the one-shot guard set. */
