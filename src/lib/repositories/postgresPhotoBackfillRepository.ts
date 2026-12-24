@@ -1,6 +1,8 @@
 import pg from 'pg';
 
 import Configuration from '../../configuration.js';
+import { isCertainReason } from '../bans/types.js';
+import { buildBanIndex, matchSubject } from '../bans/watch/match.js';
 import { CHECKIN_ID } from '../checkin/types.js';
 import { pacificToday } from '../helpers/suspensionList.js';
 import {
@@ -19,7 +21,7 @@ import {
   inDashboardTransaction,
   SCHEMA_LOCK_KEY,
 } from './dashboardPool.js';
-import { ensureBanSchema } from './postgresBanRepository.js';
+import { ensureBanSchema, readBanWatchList } from './postgresBanRepository.js';
 import { ensureCheckinSchema } from './postgresCheckinRepository.js';
 import {
   MAX_THUMB_BYTES,
@@ -117,9 +119,10 @@ export async function ensurePhotoBackfillSchema(
  * An event counts by the attended rule (countsAsAttended; the test holds
  * the title regex to it): PAST, not deleted, not called cancelled. Whoever
  * said yes came, and so did its hosts, who may have no RSVP; Open Houses
- * count for both. WAITLIST never does.
+ * count for both. WAITLIST never does, nor an event where a host marked
+ * the person as a no-show in check-in.
  *
- * Banned includes another Meetup account listed on an active ban.
+ * Bans are not read here (withBans).
  */
 const FACTS_SQL = `
 WITH events AS (
@@ -136,7 +139,11 @@ WITH events AS (
     FROM events e CROSS JOIN LATERAL unnest(e.host_ids) AS h (member_id)
 ), active AS (
   SELECT member_id, count(*)::int AS events, max(date_time) AS last_event
-    FROM came WHERE member_id ~ '${CHECKIN_ID.source}'
+    FROM came c WHERE member_id ~ '${CHECKIN_ID.source}'
+     AND NOT EXISTS (SELECT 1 FROM event_checkin_marks n
+                      WHERE n.event_id = c.event_id
+                        AND n.member_id = c.member_id
+                        AND n.answer = 'no-show')
    GROUP BY member_id
 ), asked AS (
   SELECT member_id FROM active WHERE $4::text[] IS NULL AND events >= $3::int
@@ -148,12 +155,6 @@ WITH events AS (
          max(marked_at) FILTER (WHERE answer = 'matched') AS matched_at
     FROM event_checkin_marks WHERE answer IN ('not-sure', 'matched')
    GROUP BY member_id
-), banned AS (
-  SELECT member_id FROM member_bans WHERE lifted_at IS NULL
-  UNION
-  SELECT i.value FROM member_ban_identities i
-    JOIN member_bans b ON b.id = i.ban_id
-   WHERE b.lifted_at IS NULL AND i.kind = 'meetup'
 )
 SELECT p.member_id, m.name,
        COALESCE(a.events, 0) AS events, a.last_event,
@@ -161,7 +162,7 @@ SELECT p.member_id, m.name,
        COALESCE(octet_length(m.photo_thumb) BETWEEN 1 AND ${MAX_THUMB_BYTES}, false) AS has_photo,
        EXISTS (SELECT 1 FROM member_photo_checks c
                 WHERE c.meetup_member_id = p.member_id) AS photo_checked,
-       EXISTS (SELECT 1 FROM banned b WHERE b.member_id = p.member_id) AS banned,
+       l.discord_user_id,
        EXISTS (SELECT 1 FROM suspension_records s
                 WHERE s.member_id = p.member_id AND s.voided_at IS NULL
                   AND (s.suspended_at AT TIME ZONE 'UTC')::date + s.duration_days - 1
@@ -171,6 +172,7 @@ SELECT p.member_id, m.name,
   FROM asked p
   LEFT JOIN active a USING (member_id)
   LEFT JOIN answers w USING (member_id)
+  LEFT JOIN members l ON l.meetup_id = p.member_id
   LEFT JOIN meetup_identity m
          ON m.scope_id = $5 AND m.meetup_member_id = p.member_id
  ORDER BY events DESC, a.last_event DESC NULLS LAST,
@@ -184,12 +186,33 @@ interface FactsRow {
   on_file: boolean;
   has_photo: boolean;
   photo_checked: boolean;
-  banned: boolean;
+  discord_user_id: string | null;
   suspended: boolean;
   not_sure_at: Date | null;
 }
 
-const toFacts = (row: FactsRow): PersonFacts => ({
+/**
+ * The facts, with bans as the ban watch means them: an active ban that
+ * matches this Meetup id, or the Discord account linked to it, for certain.
+ * Someone who only has a banned person's name is not banned.
+ */
+async function withBans(
+  db: pg.Pool | pg.PoolClient,
+  rows: readonly FactsRow[],
+): Promise<PersonFacts[]> {
+  const index = buildBanIndex(await readBanWatchList(db));
+  return rows.map((row) =>
+    toFacts(
+      row,
+      matchSubject(index, {
+        meetupId: row.member_id,
+        discordId: row.discord_user_id ?? undefined,
+      }).some((match) => isCertainReason(match.reason)),
+    ),
+  );
+}
+
+const toFacts = (row: FactsRow, banned: boolean): PersonFacts => ({
   memberId: row.member_id,
   name: row.name,
   events: row.events,
@@ -197,7 +220,7 @@ const toFacts = (row: FactsRow): PersonFacts => ({
   onFile: row.on_file,
   hasPhoto: row.has_photo,
   photoChecked: row.photo_checked,
-  banned: row.banned,
+  banned,
   suspended: row.suspended,
   notSureAt: row.not_sure_at,
 });
@@ -231,6 +254,29 @@ async function lockOutOthers(client: pg.PoolClient): Promise<void> {
   await client.query('LOCK TABLE event_checkin_marks IN SHARE MODE');
 }
 
+/** How long a save waits for a ban being written, and may hold up the next. */
+const BAN_WAIT_MS = 2_000;
+const BAN_HOLD_MS = 5_000;
+
+/**
+ * No ban is added or lifted from here to the end of the transaction, so a
+ * ban is either seen by this save or recorded after it. Taken as late as
+ * possible, and with short limits: recording a ban matters more than this
+ * save, which fails instead (nothing is saved, and it can be sent again).
+ * No ban write touches anything lockOutOthers holds, so the two cannot
+ * block each other for good.
+ */
+async function holdBans(client: pg.PoolClient): Promise<void> {
+  await client.query(
+    `SELECT set_config('lock_timeout', $1, true),
+            set_config('statement_timeout', $2, true),
+            set_config('idle_in_transaction_session_timeout', $2, true)`,
+    [`${BAN_WAIT_MS}ms`, `${BAN_HOLD_MS}ms`],
+  );
+  await client.query('LOCK TABLE member_bans IN SHARE MODE');
+  await client.query('LOCK TABLE member_ban_identities IN SHARE MODE');
+}
+
 /** The Meetup id linked to this leader's Discord account, if any. */
 async function leaderMeetupId(
   client: pg.PoolClient,
@@ -245,6 +291,29 @@ async function leaderMeetupId(
     throw new Error("a leader's linked id is not a Meetup member id");
   }
   return id;
+}
+
+/**
+ * Postgres refused something. Only its code is kept: the detail of a
+ * Postgres error names the row, member ids included, and whoever catches
+ * this may log it whole.
+ */
+export class PhotoBackfillStorageError extends Error {
+  constructor(readonly code: string | undefined) {
+    super(`photo check storage failed (${code ?? 'no code'})`);
+    this.name = 'PhotoBackfillStorageError';
+  }
+}
+
+async function withoutDetails<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof pg.DatabaseError) {
+      throw new PhotoBackfillStorageError(error.code);
+    }
+    throw error;
+  }
 }
 
 /** People marked as photo-checked by the Leadership Team, save by save. */
@@ -281,14 +350,23 @@ export class PostgresPhotoBackfillRepository {
 
   /** Everyone active by the rules, most events first, left out or not. */
   async activePeople(now: Date): Promise<PersonFacts[]> {
-    return this.facts(this.pool, now, null);
+    return withoutDetails(async () =>
+      withBans(this.pool, await this.facts(this.pool, now, null)),
+    );
+  }
+
+  private transaction<T>(
+    label: string,
+    run: (client: pg.PoolClient) => Promise<T>,
+  ): Promise<T> {
+    return withoutDetails(() => inDashboardTransaction(this.pool, label, run));
   }
 
   private async facts(
     db: pg.Pool | pg.PoolClient,
     now: Date,
     memberIds: readonly string[] | null,
-  ): Promise<PersonFacts[]> {
+  ): Promise<FactsRow[]> {
     const { rows } = await db.query<FactsRow>(FACTS_SQL, [
       now,
       this.rules.activeMonths,
@@ -297,7 +375,7 @@ export class PostgresPhotoBackfillRepository {
       Configuration.meetup.groupId,
       pacificToday(now),
     ]);
-    return rows.map(toFacts);
+    return rows;
   }
 
   /**
@@ -321,8 +399,7 @@ export class PostgresPhotoBackfillRepository {
     if (!DISCORD_ID.test(leaderDiscordId) || memberIds.length === 0) {
       throw new RangeError('not a photo check save');
     }
-    return inDashboardTransaction(
-      this.pool,
+    return this.transaction(
       'photo check save transaction',
       async (client): Promise<SaveOutcome> => {
         await lockOutOthers(client);
@@ -330,14 +407,14 @@ export class PostgresPhotoBackfillRepository {
         if (leader === null) {
           return { kind: 'not-linked' };
         }
+        const rows = await this.facts(
+          client,
+          now,
+          memberIds.filter((id) => CHECKIN_ID.test(id)),
+        );
+        await holdBans(client);
         const facts = new Map(
-          (
-            await this.facts(
-              client,
-              now,
-              memberIds.filter((id) => CHECKIN_ID.test(id)),
-            )
-          ).map((person) => [person.memberId, person]),
+          (await withBans(client, rows)).map((p) => [p.memberId, p]),
         );
         const marked: string[] = [];
         const alreadyChecked: string[] = [];
@@ -412,9 +489,10 @@ export class PostgresPhotoBackfillRepository {
   /**
    * Removes this save's rows and nobody else's. When a host matched the
    * person at the door while the save's row was there, check-in recorded no
-   * check of its own (it keeps the first one), so the row becomes that
-   * host's check, as if the save had never been: the host did compare the
-   * photo.
+   * check of its own (it keeps the first one), so the row becomes the check
+   * of the first host whose match still stands: they did compare the photo.
+   * That holds even when another host was not sure since, so it can differ
+   * from what the same answers would have left without the save.
    */
   private async undo(input: {
     batchId: number;
@@ -432,8 +510,7 @@ export class PostgresPhotoBackfillRepository {
     ) {
       throw new RangeError('not a photo check undo');
     }
-    return inDashboardTransaction(
-      this.pool,
+    return this.transaction(
       'photo check undo transaction',
       async (client): Promise<UndoOutcome> => {
         await lockOutOthers(client);

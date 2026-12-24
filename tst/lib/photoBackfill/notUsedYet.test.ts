@@ -32,6 +32,17 @@ describe('the photo backfill is not used yet', () => {
     NAMED.test(readFileSync(path.join(ROOT, rel), 'utf8')),
   );
 
+  it('its own files write no log lines: errors can name members', () => {
+    for (const rel of naming.filter((file) => OWN.test(file))) {
+      expect(
+        readFileSync(path.join(ROOT, rel), 'utf8').match(
+          /\blogger\b|\bLogger\b|console\./g,
+        ) ?? [],
+        rel,
+      ).toEqual([]);
+    }
+  });
+
   it('its own files are found, so the search works', () => {
     expect(naming.filter((rel) => OWN.test(rel)).length).toBeGreaterThan(1);
   });
