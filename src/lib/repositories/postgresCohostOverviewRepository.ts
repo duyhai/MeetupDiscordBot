@@ -8,7 +8,7 @@
 import pg from 'pg';
 
 import { EventStatus } from '../client/meetup/types.js';
-import { isCancelledStatus } from '../eventAudit/types.js';
+import { CANCELLED_STATUSES, isCancelledStatus } from '../eventAudit/types.js';
 import { countsAsHosted } from '../helpers/countedEvents.js';
 import {
   OverviewEvent,
@@ -257,12 +257,20 @@ export class PostgresCohostOverviewRepository {
          LEFT JOIN event_snapshots s ON s.id = st.latest_snapshot_id
          LEFT JOIN meetup_events m ON m.event_id = r.meetup_event_id
          LEFT JOIN LATERAL (
+           -- The last sign of closing since the event was last seen on. Only
+           -- the reads say it came back: diff.ts records no change for that.
            SELECT max(ch.detected_at) AS at FROM event_changes ch
             WHERE ch.meetup_event_id = r.meetup_event_id
+              AND ch.detected_at > COALESCE((
+                    SELECT seen.taken_at FROM event_snapshots seen
+                     WHERE seen.meetup_event_id = r.meetup_event_id
+                       AND seen.status <> ALL ($2::text[])
+                       AND seen.title !~* 'cancell?ed'
+                     ORDER BY seen.taken_at DESC LIMIT 1), '-infinity')
               AND (ch.kind = 'cancelled' OR (ch.kind = 'title_changed'
                    AND ch.new_value->>'title' ~* 'cancell?ed'))) off ON true
         ORDER BY r.id DESC`,
-      [limit + 1],
+      [limit + 1, [...CANCELLED_STATUSES]],
     );
     const eventsReadAt = rows[0].events_read_at ?? undefined;
     // With no request at all there is one row, with only the clock.

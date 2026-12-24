@@ -1034,8 +1034,12 @@ describe('new answers about co-hosts, for leadership', () => {
     expect(card).toContain(
       'Link your Meetup account to see new answers about co-hosts and requests from new hosts.',
     );
-    // Where: the host site, which is where linking happens.
-    expect(card).toMatch(/<a href="\/host" ?>Host dashboard<\/a/);
+    // How: in Discord, which needs no hosted event, and a way out.
+    expect(card).toContain(
+      'Press Link Meetup Account in our Discord server, then reload this page. ' +
+        'If your Meetup account is linked to another Discord account, sign in with that one or ask the mods.',
+    );
+    expect(card).not.toContain('Host dashboard');
     // The same line whether or not anything is waiting.
     expect(card).not.toMatch(/\d\+? new answers?/);
     expect(card).not.toMatch(/Sample|New host<|event requests? waiting/);
