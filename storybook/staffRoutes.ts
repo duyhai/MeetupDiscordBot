@@ -862,10 +862,14 @@ export function withStandIns(text: string): string {
 const PICTURES =
   /src="\/dashboard\/(?:bans\/([0-9]+)\/photo|members\/new\/([0-9]+)\/photo|identity\/changes\/([0-9]+)\/thumb\/(old|new))[^"]*"/g;
 
+/** The random key a comment form carries, so it is only ever sent once. */
+const ONE_TIME_KEY = /(name="key"\s+value=")[^"]*"/g;
+
 /**
  * One staff page as the dashboard answers it, made ready for a preview: the
- * random nonce becomes a fixed word (each build is then the same), pictures
- * become drawn ones, and each made-up Discord id becomes its stand-in.
+ * random nonce and one-time key become a fixed word (each build is then the
+ * same), pictures become drawn ones, and each made-up Discord id becomes its
+ * stand-in.
  */
 export async function staffPage(
   name: string,
@@ -932,6 +936,7 @@ export async function staffPage(
     const text = (await reply.text())
       .split(nonce)
       .join('storybook')
+      .replace(ONE_TIME_KEY, '$1storybook"')
       .replace(
         PICTURES,
         (_whole, banId, newId, changeId, side) =>

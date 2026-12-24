@@ -147,12 +147,19 @@ describe('staff previews: each story, rendered as the build renders it', () => {
   }, 120_000);
 
   it('is the same each time it is built', async () => {
-    const twice = [
-      await staffPage('home', 'leadership', 'usual'),
-      await staffPage('home', 'leadership', 'usual'),
-    ];
-    expect(twice[0]).toBe(twice[1]);
-  });
+    // A random value (a one-time key) would fail the leak checks now and then.
+    const build = () =>
+      Promise.all(
+        stories.map(async ({ id, args }) => ({
+          id,
+          page: await renderPage('staff', args, site),
+        })),
+      );
+    const [first, second] = [await build(), await build()];
+    expect(
+      first.filter(({ page }, i) => page !== second[i].page).map((s) => s.id),
+    ).toEqual([]);
+  }, 120_000);
 
   it('a page behind a switch says so in plain words, and no other page does', async () => {
     const line = async (show: string) =>
