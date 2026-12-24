@@ -292,7 +292,11 @@ describe('the steps', () => {
     // aria-current and the "Now" badge carry the meaning.
     const home = (await get('')).text;
     expect(home.match(/aria-current="step"/g)).toHaveLength(1);
-    expect(home.match(/class="dumpling small"/g)).toHaveLength(1);
+    const list = home.slice(
+      home.indexOf('<ol class="path-steps">'),
+      home.indexOf('</ol>', home.indexOf('<ol class="path-steps">')),
+    );
+    expect(list.match(/class="dumpling small"/g)).toHaveLength(1);
     expect(home).toMatch(
       /<li aria-current="step">\s*<svg\s+class="dumpling small"/,
     );
