@@ -1,0 +1,383 @@
+import pg from 'pg';
+
+import {
+  CHECKIN_ANSWERS,
+  CheckinAnswer,
+  CheckinEventState,
+  CheckinMark,
+  CheckinNoteKind,
+  CheckinNoteRecord,
+  NOTE_KINDS,
+  NOT_ON_LIST_NOTES_MAX,
+} from '../checkin/types.js';
+import {
+  DASHBOARD_LOCK_CLASS,
+  dashboardPool,
+  DashboardTransactionOptions,
+  inDashboardTransaction,
+  SCHEMA_LOCK_KEY,
+} from './dashboardPool.js';
+
+const MEETUP_ID = /^[1-9][0-9]{0,19}$/;
+const MEETUP_ID_SQL = `'^[1-9][0-9]{0,19}$'`;
+const EVENT_ID = /^[0-9]{1,20}$/;
+const EVENT_ID_SQL = `'^[0-9]{1,20}$'`;
+const sqlList = (values: readonly string[]) =>
+  values.map((v) => `'${v}'`).join(', ');
+
+/**
+ * Advisory lock class for one event's check-in writes (the second key is a
+ * hash of the event, or of the event and member). Its own class, so it never
+ * waits on the dashboard schema lock or a member lock.
+ */
+const CHECKIN_LOCK_CLASS = 52081;
+
+/**
+ * Idempotent; runs under the dashboard schema lock. Nothing here is read by
+ * the no-show report or the staff workspace, and nothing here refers to a
+ * ban table.
+ *
+ * - member_photo_checks: who has been checked against their Meetup photo.
+ *   `source` and `batch_id` leave room for a leadership backfill later.
+ * - event_checkin_marks: the current answer for one person at one event.
+ * - event_checkin_log: every change to a mark, append-only.
+ * - event_checkin_state: whether the host pressed Finish.
+ * - event_checkin_notes: which quiet notes were sent, so one is not sent
+ *   twice. It never holds the host's words.
+ */
+export const CHECKIN_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS member_photo_checks (
+  meetup_member_id TEXT PRIMARY KEY CHECK (meetup_member_id ~ ${MEETUP_ID_SQL}),
+  checked_at       TIMESTAMPTZ NOT NULL,
+  source           TEXT NOT NULL CHECK (source IN ('host', 'backfill', 'leadership')),
+  checked_by       TEXT NOT NULL CHECK (checked_by ~ ${MEETUP_ID_SQL}),
+  event_id         TEXT CHECK (event_id ~ ${EVENT_ID_SQL}),
+  batch_id         INTEGER
+);
+CREATE TABLE IF NOT EXISTS event_checkin_marks (
+  event_id   TEXT NOT NULL CHECK (event_id ~ ${EVENT_ID_SQL}),
+  member_id  TEXT NOT NULL CHECK (member_id ~ ${MEETUP_ID_SQL}),
+  answer     TEXT NOT NULL CHECK (answer IN (${sqlList(CHECKIN_ANSWERS)})),
+  marked_by  TEXT NOT NULL CHECK (marked_by ~ ${MEETUP_ID_SQL}),
+  marked_at  TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (event_id, member_id)
+);
+CREATE TABLE IF NOT EXISTS event_checkin_log (
+  id         BIGSERIAL PRIMARY KEY,
+  event_id   TEXT NOT NULL,
+  member_id  TEXT NOT NULL,
+  old_answer TEXT,
+  new_answer TEXT,
+  actor      TEXT NOT NULL,
+  at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS event_checkin_log_event ON event_checkin_log (event_id, id);
+CREATE TABLE IF NOT EXISTS event_checkin_state (
+  event_id    TEXT PRIMARY KEY CHECK (event_id ~ ${EVENT_ID_SQL}),
+  finished_at TIMESTAMPTZ,
+  finished_by TEXT,
+  CHECK ((finished_at IS NULL) = (finished_by IS NULL))
+);
+CREATE TABLE IF NOT EXISTS event_checkin_notes (
+  id        BIGSERIAL PRIMARY KEY,
+  event_id  TEXT NOT NULL CHECK (event_id ~ ${EVENT_ID_SQL}),
+  kind      TEXT NOT NULL CHECK (kind IN (${sqlList(NOTE_KINDS)})),
+  member_id TEXT CHECK (member_id ~ ${MEETUP_ID_SQL}),
+  sent_by   TEXT NOT NULL CHECK (sent_by ~ ${MEETUP_ID_SQL}),
+  sent_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK ((kind = 'not-on-list') = (member_id IS NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS event_checkin_notes_once
+  ON event_checkin_notes (event_id, kind, member_id) WHERE member_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS event_checkin_notes_event ON event_checkin_notes (event_id, id);
+`;
+
+/** CHECKIN_SCHEMA_SQL in one transaction under the dashboard schema lock. */
+export async function ensureCheckinSchema(
+  pool: pg.Pool,
+  options: DashboardTransactionOptions = {},
+): Promise<void> {
+  await inDashboardTransaction(
+    pool,
+    'check-in schema transaction',
+    async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock($1, $2)', [
+        DASHBOARD_LOCK_CLASS,
+        SCHEMA_LOCK_KEY,
+      ]);
+      await client.query(CHECKIN_SCHEMA_SQL);
+    },
+    options,
+  );
+}
+
+interface MarkRow {
+  event_id: string;
+  member_id: string;
+  answer: CheckinAnswer;
+  marked_by: string;
+  marked_at: Date;
+}
+
+const toMark = (row: MarkRow): CheckinMark => ({
+  eventId: row.event_id,
+  memberId: row.member_id,
+  answer: row.answer,
+  markedBy: row.marked_by,
+  markedAt: row.marked_at,
+});
+
+export interface CheckinLogEntry {
+  memberId: string;
+  oldAnswer: CheckinAnswer | null;
+  newAnswer: CheckinAnswer | null;
+  actor: string;
+}
+
+/** What hosts marked at their events, and who has been photo-checked. */
+export class PostgresCheckinRepository {
+  private static singleton: Promise<PostgresCheckinRepository> | undefined;
+
+  constructor(private readonly pool: pg.Pool) {}
+
+  /** The tables are made on the first call, never at boot. */
+  static instance(): Promise<PostgresCheckinRepository> {
+    if (this.singleton === undefined) {
+      const pending = dashboardPool().then(async (pool) => {
+        await ensureCheckinSchema(pool);
+        return new PostgresCheckinRepository(pool);
+      });
+      this.singleton = pending;
+      // A failed schema ensure is retried on the next call.
+      pending.catch(() => {
+        if (this.singleton === pending) {
+          this.singleton = undefined;
+        }
+      });
+    }
+    return this.singleton;
+  }
+
+  /** Which of these members have been checked against their photo. */
+  async photoChecked(memberIds: readonly string[]): Promise<Set<string>> {
+    if (memberIds.length === 0) {
+      return new Set();
+    }
+    const { rows } = await this.pool.query<{ meetup_member_id: string }>(
+      `SELECT meetup_member_id FROM member_photo_checks
+        WHERE meetup_member_id = ANY($1::text[])`,
+      [[...memberIds]],
+    );
+    return new Set(rows.map((row) => row.meetup_member_id));
+  }
+
+  async marksOf(eventId: string): Promise<CheckinMark[]> {
+    const { rows } = await this.pool.query<MarkRow>(
+      `SELECT event_id, member_id, answer, marked_by, marked_at
+         FROM event_checkin_marks WHERE event_id = $1 ORDER BY member_id`,
+      [eventId],
+    );
+    return rows.map(toMark);
+  }
+
+  async stateOf(eventId: string): Promise<CheckinEventState> {
+    const { rows } = await this.pool.query<{
+      finished_at: Date | null;
+      finished_by: string | null;
+    }>(
+      'SELECT finished_at, finished_by FROM event_checkin_state WHERE event_id = $1',
+      [eventId],
+    );
+    return {
+      eventId,
+      finishedAt: rows[0]?.finished_at ?? null,
+      finishedBy: rows[0]?.finished_by ?? null,
+    };
+  }
+
+  /**
+   * Sets one person's answer, or takes it away (`answer: null`). One
+   * transaction, one writer per event and member at a time: the later write
+   * wins and the log keeps both, each with the answer it replaced.
+   *
+   * Only `matched` records a photo check (source `host`, this event). Any
+   * change away from `matched` removes that record again, but only the one
+   * this event made: a backfill's, leadership's or an earlier event's stays.
+   */
+  async mark(input: {
+    eventId: string;
+    memberId: string;
+    answer: CheckinAnswer | null;
+    markedBy: string;
+    at?: Date;
+  }): Promise<CheckinMark | null> {
+    const { eventId, memberId, answer, markedBy } = input;
+    if (
+      !EVENT_ID.test(eventId) ||
+      !MEETUP_ID.test(memberId) ||
+      !MEETUP_ID.test(markedBy) ||
+      (answer !== null && !CHECKIN_ANSWERS.includes(answer))
+    ) {
+      throw new RangeError('not a check-in mark');
+    }
+    const at = input.at ?? new Date();
+    return inDashboardTransaction(
+      this.pool,
+      'check-in mark transaction',
+      async (client) => {
+        await client.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [
+          CHECKIN_LOCK_CLASS,
+          `${eventId}:${memberId}`,
+        ]);
+        const before = await client.query<{ answer: CheckinAnswer }>(
+          'SELECT answer FROM event_checkin_marks WHERE event_id = $1 AND member_id = $2',
+          [eventId, memberId],
+        );
+        const old = before.rows[0]?.answer ?? null;
+        if (old === null && answer === null) {
+          return null;
+        }
+        let made: CheckinMark | null = null;
+        if (answer === null) {
+          await client.query(
+            'DELETE FROM event_checkin_marks WHERE event_id = $1 AND member_id = $2',
+            [eventId, memberId],
+          );
+        } else {
+          const { rows } = await client.query<MarkRow>(
+            `INSERT INTO event_checkin_marks (event_id, member_id, answer, marked_by, marked_at)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (event_id, member_id) DO UPDATE
+               SET answer = EXCLUDED.answer, marked_by = EXCLUDED.marked_by,
+                   marked_at = EXCLUDED.marked_at
+             RETURNING event_id, member_id, answer, marked_by, marked_at`,
+            [eventId, memberId, answer, markedBy, at],
+          );
+          made = toMark(rows[0]);
+        }
+        await client.query(
+          `INSERT INTO event_checkin_log (event_id, member_id, old_answer, new_answer, actor, at)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [eventId, memberId, old, answer, markedBy, at],
+        );
+        if (answer === 'matched') {
+          await client.query(
+            `INSERT INTO member_photo_checks (meetup_member_id, checked_at, source, checked_by, event_id)
+             VALUES ($1, $2, 'host', $3, $4)
+             ON CONFLICT (meetup_member_id) DO NOTHING`,
+            [memberId, at, markedBy, eventId],
+          );
+        } else if (old === 'matched') {
+          await client.query(
+            `DELETE FROM member_photo_checks
+              WHERE meetup_member_id = $1 AND source = 'host' AND event_id = $2`,
+            [memberId, eventId],
+          );
+        }
+        return made;
+      },
+    );
+  }
+
+  /** Every change to a mark at this event, oldest first. */
+  async logOf(eventId: string): Promise<CheckinLogEntry[]> {
+    const { rows } = await this.pool.query<{
+      member_id: string;
+      old_answer: CheckinAnswer | null;
+      new_answer: CheckinAnswer | null;
+      actor: string;
+    }>(
+      `SELECT member_id, old_answer, new_answer, actor
+         FROM event_checkin_log WHERE event_id = $1 ORDER BY id`,
+      [eventId],
+    );
+    return rows.map((row) => ({
+      memberId: row.member_id,
+      oldAnswer: row.old_answer,
+      newAnswer: row.new_answer,
+      actor: row.actor,
+    }));
+  }
+
+  /** The first Finish is kept; a later one changes nothing. */
+  async finish(
+    eventId: string,
+    by: string,
+    at: Date = new Date(),
+  ): Promise<void> {
+    if (!EVENT_ID.test(eventId) || !MEETUP_ID.test(by)) {
+      throw new RangeError('not a check-in finish');
+    }
+    await this.pool.query(
+      `INSERT INTO event_checkin_state (event_id, finished_at, finished_by)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (event_id) DO UPDATE
+         SET finished_at = EXCLUDED.finished_at, finished_by = EXCLUDED.finished_by
+         WHERE event_checkin_state.finished_at IS NULL`,
+      [eventId, at, by],
+    );
+  }
+
+  /**
+   * Whether a quiet note may be sent now, recorded before it is sent: a
+   * note about a member once per event and kind (`already` after that), a
+   * not-on-the-list note at most NOT_ON_LIST_NOTES_MAX times an event
+   * (`limit` after that).
+   */
+  async claimNote(input: {
+    eventId: string;
+    kind: CheckinNoteKind;
+    memberId: string | null;
+    sentBy: string;
+  }): Promise<'claimed' | 'already' | 'limit'> {
+    const { eventId, kind, memberId, sentBy } = input;
+    if (
+      !EVENT_ID.test(eventId) ||
+      !MEETUP_ID.test(sentBy) ||
+      !NOTE_KINDS.includes(kind) ||
+      (kind === 'not-on-list') !== (memberId === null) ||
+      (memberId !== null && !MEETUP_ID.test(memberId))
+    ) {
+      throw new RangeError('not a check-in note');
+    }
+    if (memberId !== null) {
+      const result = await this.pool.query(
+        `INSERT INTO event_checkin_notes (event_id, kind, member_id, sent_by)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (event_id, kind, member_id) WHERE member_id IS NOT NULL DO NOTHING`,
+        [eventId, kind, memberId, sentBy],
+      );
+      return (result.rowCount ?? 0) > 0 ? 'claimed' : 'already';
+    }
+    return inDashboardTransaction(
+      this.pool,
+      'check-in note transaction',
+      async (client) => {
+        await client.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [
+          CHECKIN_LOCK_CLASS,
+          `notes:${eventId}`,
+        ]);
+        const result = await client.query(
+          `INSERT INTO event_checkin_notes (event_id, kind, sent_by)
+           SELECT $1, 'not-on-list', $2
+            WHERE (SELECT count(*) FROM event_checkin_notes
+                    WHERE event_id = $1 AND kind = 'not-on-list') < $3`,
+          [eventId, sentBy, NOT_ON_LIST_NOTES_MAX],
+        );
+        return (result.rowCount ?? 0) > 0 ? 'claimed' : 'limit';
+      },
+    );
+  }
+
+  /** The notes sent for this event, oldest first. */
+  async notesOf(eventId: string): Promise<CheckinNoteRecord[]> {
+    const { rows } = await this.pool.query<{
+      kind: CheckinNoteKind;
+      member_id: string | null;
+    }>(
+      'SELECT kind, member_id FROM event_checkin_notes WHERE event_id = $1 ORDER BY id',
+      [eventId],
+    );
+    return rows.map((row) => ({ kind: row.kind, memberId: row.member_id }));
+  }
+}
