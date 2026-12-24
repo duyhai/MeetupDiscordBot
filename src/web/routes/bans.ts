@@ -27,6 +27,7 @@ import {
   BAN_REFERENCE_SHOW,
   banReferenceBody,
 } from './banReference.js';
+import { identityCheckNotice, isBanIdentities } from './banOtherAccounts.js';
 import {
   type BanKept,
   type BanOpen,
@@ -139,7 +140,12 @@ export async function renderBannedPage(
         limit: PAGE_SIZE,
       }),
     ]);
-    return { banCounts, rows };
+    return {
+      banCounts,
+      rows,
+      // One read for the whole page of bans.
+      identities: await bans.identitiesOf(rows.map((row) => row.id)),
+    };
   };
   // This list page, for an answer to a POST: a state and a page number only.
   const address = localUrl(bannedTabPath({ show, page }));
@@ -169,12 +175,19 @@ export async function renderBannedPage(
     withoutList();
     return;
   }
-  const { banCounts, rows } = loaded.value;
-  if (!Array.isArray(rows) || !rows.every((row) => isBanRow(row, show))) {
+  const { banCounts, rows, identities } = loaded.value;
+  if (
+    !Array.isArray(rows) ||
+    !rows.every((row) => isBanRow(row, show)) ||
+    !isBanIdentities(identities)
+  ) {
     withoutList();
     return;
   }
-  const staffNames = await loadStaffNames(deps.staffNames, banStaffIds(rows));
+  const staffNames = await loadStaffNames(
+    deps.staffNames,
+    banStaffIds(rows, identities),
+  );
   dashboardPage(res, {
     title: 'Banned members',
     ...(view.status !== undefined && { status: view.status }),
@@ -192,6 +205,7 @@ export async function renderBannedPage(
         csrf: dashboardLocals(res).session.csrfToken,
         today,
         staffNames,
+        identities,
         ...(view.open !== undefined && { open: view.open }),
         ...(kept !== undefined && { kept }),
         notActive: view.notActive === true,
@@ -232,31 +246,35 @@ export async function renderBanReferencePage(
       // eslint-disable-next-line no-await-in-loop -- one read at a time, on purpose
       pages.push(await page(offset));
     }
-    return { banCounts, pages };
+    // A ban recorded between two reads shifts the rows: keep each ban once.
+    const byId = new Map(pages.flat().map((row) => [row.id, row]));
+    const rows = [...byId.values()].slice(0, BAN_REFERENCE_MAX);
+    return {
+      banCounts,
+      rows,
+      identities: await bans.identitiesOf(rows.map((row) => row.id)),
+    };
   });
   if (!loaded.ok) {
     return;
   }
-  const { banCounts, pages } = loaded.value;
+  const { banCounts, rows, identities } = loaded.value;
   if (
-    !pages.every(
-      (rows) =>
-        Array.isArray(rows) && rows.every((row) => isBanRow(row, 'active')),
-    )
+    !rows.every((row) => isBanRow(row, 'active')) ||
+    !isBanIdentities(identities)
   ) {
     unavailable(res, 'Bans');
     return;
   }
-  // A ban recorded between two reads shifts the rows: keep each ban once.
-  const byId = new Map(pages.flat().map((row) => [row.id, row]));
   dashboardPage(res, {
     title: 'Banned members',
     script: 'banReference',
     body: html`<div class="card">
       <h1>Banned members</h1>
       ${banReferenceBody({
-        rows: [...byId.values()].slice(0, BAN_REFERENCE_MAX),
+        rows,
         counts: banCounts,
+        identities,
       })}
     </div>`,
   });
@@ -553,6 +571,67 @@ export function registerBanRoutes(
       }),
     );
     back(res, result?.code ?? 'error', { kind: 'ban', id: banId });
+  }) as RequestHandler);
+
+  // POST /dashboard/bans/:id/identities: one more account or name.
+  router.post(DASHBOARD_PATHS.banIdentities, (async (req, res) => {
+    const banId = parseRowId(req.params.id);
+    if (banId === undefined) {
+      notFound(res);
+      return;
+    }
+    const body = req.body as Record<string, unknown> | undefined;
+    const kept = { kind: text(body, 'kind'), value: text(body, 'value') };
+    const sent: SentForm = { open: { kind: 'identity', id: banId }, kept };
+    if (!(await leaderOrBack(res, sent))) {
+      return;
+    }
+    if (anyRepeated(body, ['kind', 'value', 'confirm'])) {
+      await answerForm(res, 'invalid', sent);
+      return;
+    }
+    const { session } = dashboardLocals(res);
+    const result = await call(() =>
+      deps.banActions.addIdentity({
+        actor: session.userId,
+        banId,
+        ...kept,
+        confirm: text(body, 'confirm'),
+        leadershipConfirmed: true,
+      }),
+    );
+    if (result?.code === 'identity-check') {
+      // Nothing is stored yet: the form comes back with a box to tick.
+      const { confirm } = result;
+      const asked = { ...sent, kept: { ...kept, confirm } };
+      await answerForm(res, 'invalid', asked, identityCheckNotice(result));
+      return;
+    }
+    await answerForm(res, result?.code ?? 'error', sent);
+  }) as RequestHandler);
+
+  // POST /dashboard/bans/:id/identities/:identityId/remove: only through
+  // the ban it is on.
+  router.post(DASHBOARD_PATHS.banIdentityRemove, (async (req, res) => {
+    const banId = parseRowId(req.params.id);
+    const identityId = parseRowId(req.params.identityId);
+    if (banId === undefined || identityId === undefined) {
+      notFound(res);
+      return;
+    }
+    if (!(await leaderOrBack(res))) {
+      return;
+    }
+    const { session } = dashboardLocals(res);
+    const result = await call(() =>
+      deps.banActions.removeIdentity({
+        actor: session.userId,
+        banId,
+        identityId,
+        leadershipConfirmed: true,
+      }),
+    );
+    back(res, result?.code ?? 'error', { kind: 'identity', id: banId });
   }) as RequestHandler);
 
   // One photo per request, by ban id only. The type comes from the bytes;

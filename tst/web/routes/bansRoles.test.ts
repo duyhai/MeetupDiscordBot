@@ -19,6 +19,7 @@ import {
 } from '../dashboardHarness.js';
 import {
   PAGE_NOW,
+  banIdentity,
   banRow,
   fakeBanActions,
   fakeBans,
@@ -67,6 +68,11 @@ const ROWS = () => ({
   ],
 });
 
+const IDENTITIES = () => [
+  banIdentity({ id: 61, banId: 4, value: '9104' }),
+  banIdentity({ id: 62, banId: 5, kind: 'name', value: 'Sample M. Ho' }),
+];
+
 async function app(persona: Persona) {
   const roles: readonly string[] = PERSONAS[persona];
   const banActions = fakeBanActions();
@@ -79,7 +85,7 @@ async function app(persona: Persona) {
         pages: fakePageDeps({
           isLeadership: async () => roles.includes(SERVER_ROLES.leadership),
           banActions,
-          bans: async () => fakeBans(ROWS()),
+          bans: async () => fakeBans(ROWS(), {}, IDENTITIES()),
         }),
       }),
   });
@@ -95,6 +101,8 @@ const POSTS: [string, Record<string, string>][] = [
   ['/dashboard/bans/import', { csv: 'member_id,member_name,banned_on,notes' }],
   ['/dashboard/bans/3/lift', { reason: 'Made-up reason.' }],
   ['/dashboard/bans/3/photo', { photo: 'AAAA' }],
+  ['/dashboard/bans/3/identities', { kind: 'meetup', value: '9103' }],
+  ['/dashboard/bans/4/identities/61/remove', {}],
 ];
 
 interface FormShape {
@@ -173,6 +181,8 @@ describe('Banned page, role by role', () => {
         "/dashboard/bans/import 403",
         "/dashboard/bans/3/lift 403",
         "/dashboard/bans/3/photo 403",
+        "/dashboard/bans/3/identities 403",
+        "/dashboard/bans/4/identities/61/remove 403",
       ]
     `);
     expect(called(banActions)).toBe(0);
@@ -213,10 +223,14 @@ describe('Banned page, role by role', () => {
     expect(active.text).toContain('Sample Birch Tran');
     expect(active.text).toContain('Made-up note.');
     expect(active.text).toContain('src="/dashboard/bans/4/photo"');
+    expect(active.text).toContain('Meetup id: 9104');
+    expect(active.text).not.toContain('>Remove<');
+    expect(active.text).not.toContain('Add another account or name');
     expect(banForms(active.text)).toEqual([]);
     const lifted = await get(`${TAB}?show=lifted`);
     expect(lifted.text).toContain('Sample Maple Ho');
     expect(lifted.text).toContain('Made-up reason.');
+    expect(lifted.text).toContain('Sample M. Ho');
     expect(banForms(lifted.text)).toEqual([]);
     // The Reference view is the Leadership Team's: a Moderator gets the list.
     const reference = await get(`${TAB}?show=reference`);
@@ -251,6 +265,15 @@ describe('Banned page, role by role', () => {
           "method": "post",
         },
         {
+          "action": "/dashboard/bans/3/identities",
+          "controls": [
+            "<input type="hidden" name="_csrf" value="…">",
+            "<select name="kind">",
+            "<input name="value" maxlength="500" autocomplete="off" value="" required>",
+          ],
+          "method": "post",
+        },
+        {
           "action": "/dashboard/bans/3/lift",
           "controls": [
             "<input type="hidden" name="_csrf" value="…">",
@@ -263,6 +286,22 @@ describe('Banned page, role by role', () => {
           "controls": [
             "<input type="hidden" name="_csrf" value="…">",
             "<input type="hidden" name="photo" value="">",
+          ],
+          "method": "post",
+        },
+        {
+          "action": "/dashboard/bans/4/identities",
+          "controls": [
+            "<input type="hidden" name="_csrf" value="…">",
+            "<select name="kind">",
+            "<input name="value" maxlength="500" autocomplete="off" value="" required>",
+          ],
+          "method": "post",
+        },
+        {
+          "action": "/dashboard/bans/4/identities/61/remove",
+          "controls": [
+            "<input type="hidden" name="_csrf" value="…">",
           ],
           "method": "post",
         },
@@ -320,11 +359,15 @@ describe('Banned page, role by role', () => {
       '/dashboard/bans/import 303 /dashboard/bans?result=imported',
       '/dashboard/bans/3/lift 303 /dashboard/bans?result=lifted',
       '/dashboard/bans/3/photo 303 /dashboard/bans?result=photo-saved',
+      '/dashboard/bans/3/identities 303 /dashboard/bans?result=identity-added',
+      '/dashboard/bans/4/identities/61/remove 303 /dashboard/bans?result=identity-removed',
     ]);
     expect(banActions.record).toHaveBeenCalledTimes(1);
     expect(banActions.import).toHaveBeenCalledTimes(1);
     expect(banActions.lift).toHaveBeenCalledTimes(1);
     expect(banActions.uploadPhoto).toHaveBeenCalledTimes(1);
+    expect(banActions.addIdentity).toHaveBeenCalledTimes(1);
+    expect(banActions.removeIdentity).toHaveBeenCalledTimes(1);
     expect(banActions.record.mock.calls[0][0]).toMatchObject({
       memberId: '424242',
       memberName: '',

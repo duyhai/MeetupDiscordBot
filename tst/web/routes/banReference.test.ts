@@ -210,7 +210,7 @@ describe('Reference view: who sees it', () => {
     const nav = /<nav class="pager choices"[\s\S]*?<\/nav>/.exec(res.text)?.[0];
     expect(words(nav ?? '')).toBe('Active (3) Lifted (0)');
     expect(words(res.text)).toContain(
-      'Only the 1.5 Leadership Team can record, import, upload or lift a ban.',
+      'Only the 1.5 Leadership Team can record, import, upload or lift a ban, or change its other accounts and names.',
     );
   });
 
@@ -290,7 +290,7 @@ describe('Reference view: the cards', () => {
       banRow({ memberName: 'Sample Élan' }),
       banRow({ memberName: 'Sample Cedar' }),
     ];
-    expect(banReferenceCards(rows).map((c) => c.name)).toEqual([
+    expect(banReferenceCards(rows, new Map()).map((c) => c.name)).toEqual([
       'Sample Cedar',
       'Sample Đào',
       'Sample Élan',
