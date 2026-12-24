@@ -859,6 +859,17 @@ export class PostgresIdentityRepository {
         'DELETE FROM meetup_identity WHERE scope_id = $1 AND meetup_member_id = $2',
         [scopeId, subjectId],
       );
+      // Their profile picture's hash goes with the record. The table is the
+      // ban repository's, so it may not exist yet.
+      const hashes = await this.pool.query<{ there: boolean }>(
+        `SELECT to_regclass('member_picture_hashes') IS NOT NULL AS there`,
+      );
+      if (hashes.rows[0].there) {
+        await this.pool.query(
+          'DELETE FROM member_picture_hashes WHERE member_id = $1',
+          [subjectId],
+        );
+      }
     }
     return changes.rowCount ?? 0;
   }

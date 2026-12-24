@@ -97,11 +97,18 @@ export const BAN_HIT_SOURCES = [
   'verify',
   'link',
   'server-join',
+  /** The reused-picture check (flag `reused-picture`), never the ban watch. */
+  'picture',
 ] as const;
 export type BanHitSource = (typeof BAN_HIT_SOURCES)[number];
 
 /** What a sighting matched a ban on. */
-export const BAN_HIT_REASONS = ['meetup-id', 'discord-id', 'name'] as const;
+export const BAN_HIT_REASONS = [
+  'meetup-id',
+  'discord-id',
+  'name',
+  'picture',
+] as const;
 export type BanHitReason = (typeof BAN_HIT_REASONS)[number];
 
 /** One alert's identity: the same key is only ever alerted once. */

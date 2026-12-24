@@ -52,6 +52,25 @@ describe('banHitEntry', () => {
     ]);
   });
 
+  it('a picture match says the picture is the same, not who it is', () => {
+    const entry = banHitEntry({
+      match: { banId: 7, reason: 'picture' },
+      source: 'picture',
+      subject: { meetupId: '1009' },
+    });
+    expect(entry.title).toBe('Check: same picture as ban record 7');
+    expect(entry.description).toContain(
+      'Meetup member 1009 is in the Meetup group.',
+    );
+    expect(entry.description).toContain('That does not say who they are');
+    expect(entry.fields).toContainEqual({
+      name: 'Matched on',
+      value: 'Profile picture',
+      inline: true,
+    });
+    expect(textOf(entry)).not.toMatch(/URGENT|likely|second account/i);
+  });
+
   it('uses the check title for a name match', () => {
     const entry = banHitEntry({
       match: { banId: 7, reason: 'name' },

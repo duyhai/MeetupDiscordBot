@@ -389,9 +389,40 @@ records the rest of the file.
     name, photo, reason or notes, and no ping of any kind. A name match says
     that shared names are common and it is most likely a different person.
   - *Places are a fixed list.* `member_ban_hits.source` only accepts roster,
-    rsvp, pending, verify, link and server-join (a table check). Adding a
-    place later needs that check changed in the database, not just the code.
+    rsvp, pending, verify, link, server-join and picture (a table check).
+    The deploy step widens the check of an older table by itself when the
+    code's list has grown (`pictureHashSchema.ts`).
   - *Logs.* The watch logs ban record ids and counts only: no member id, no name, and
     no Meetup request or error body.
+- **Reused picture check (flag `reused-picture`, ships Off).** Tells
+  leadership when a group member's Meetup profile picture is the same picture
+  as the photo on an active ban record, also when it was resized or
+  re-compressed. It compares pictures, not people or faces, and it only
+  reports: "Check: same picture as ban record N". Its flag is separate from
+  `ban-watch`; any stage other than Off is fully on. Off, it reads, downloads,
+  decodes and writes nothing, and the image library (`sharp`) is not loaded.
+  - *When.* Once a day, after the identity digest is posted and marked done,
+    on the roster that sweep fetched (`src/lib/bans/pictures/daily.ts`, called
+    from `digest.ts`). At most 500 new pictures and 4 minutes a run, one at a
+    time; a stored cursor carries on the next day until everyone is covered.
+    After that only new and changed pictures are downloaded. With no ban
+    photo to compare with, nothing is downloaded.
+  - *What is downloaded.* Only `https` addresses under `/photos/` on Meetup's
+    photo host, at most 150 KB. Only JPEG, PNG and WebP are decoded, first
+    frame only, at most 4 million pixels and 2 seconds each. A broken picture
+    is skipped and counted.
+  - *What is kept.* A 48 byte hash, never the picture
+    (`member_ban_picture_hashes`, `member_picture_hashes`,
+    `member_picture_state`, made by the ban schema step). A ban's hash goes
+    when the ban is lifted or its photo changes. A member's goes when their
+    stored Meetup record is deleted, and on the next run after they leave the
+    group or change their picture. Turning the flag Off stops the runs, so
+    that last clean-up waits until it is on again.
+  - *What never matches.* Blank, one-colour and nearly plain pictures get no
+    hash. A ban photo that matches more than 5 members is a picture many
+    people use, and is counted in the log but not alerted.
+  - *Alerts.* The ban watch's own steps: one alert per person and ban record,
+    ever, at most 10 a run, no ping. A post that failed is tried again on the
+    next daily run. A cropped, mirrored or edited copy is usually missed.
 - **Deploys.** Deploys between 18:00 and 19:00 UTC restart the bot during the
   daily identity sweep.

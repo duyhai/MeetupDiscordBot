@@ -37,6 +37,7 @@ import {
   MEMBER_LOCK_CLASS,
   SCHEMA_LOCK_KEY,
 } from './dashboardPool.js';
+import { PICTURE_HASH_SCHEMA_SQL } from './pictureHashSchema.js';
 
 const DISCORD_ID = `'^[0-9]{17,20}$'`;
 const HIT_SOURCES_SQL = BAN_HIT_SOURCES.map((source) => `'${source}'`).join(
@@ -159,7 +160,7 @@ CREATE TABLE IF NOT EXISTS member_ban_watch_state (
 `;
 
 /**
- * BAN_SCHEMA_SQL in one dashboard transaction under the dashboard schema
+ * BAN_SCHEMA_SQL and PICTURE_HASH_SCHEMA_SQL in one dashboard transaction under the dashboard schema
  * advisory lock, with its lock_timeout.
  */
 export async function ensureBanSchema(
@@ -175,6 +176,7 @@ export async function ensureBanSchema(
         SCHEMA_LOCK_KEY,
       ]);
       await client.query(BAN_SCHEMA_SQL);
+      await client.query(PICTURE_HASH_SCHEMA_SQL);
     },
     options,
   );
@@ -218,10 +220,16 @@ SELECT $1::text, $2::text, $3::date, $4::text, $5::text,
 ON CONFLICT (member_id) WHERE lifted_at IS NULL DO NOTHING
 RETURNING ${BAN_COLUMNS}`;
 
-const LIFT_SQL = `UPDATE member_bans
-   SET lifted_at = now(), lifted_by = $2, lift_reason = $3
- WHERE id = $1 AND lifted_at IS NULL
-RETURNING ${BAN_COLUMNS}`;
+/** Lifts the ban and, in the same statement, deletes its photo's hash. */
+const LIFT_SQL = `WITH lifted AS (
+  UPDATE member_bans
+     SET lifted_at = now(), lifted_by = $2, lift_reason = $3
+   WHERE id = $1 AND lifted_at IS NULL
+  RETURNING ${BAN_COLUMNS}
+), unhashed AS (
+  DELETE FROM member_ban_picture_hashes WHERE ban_id IN (SELECT id FROM lifted)
+)
+SELECT * FROM lifted`;
 
 /** A staff upload: active bans only; `had` says whether it replaced a photo. */
 export const UPLOAD_PHOTO_SQL = `WITH old AS (
@@ -863,7 +871,8 @@ export class PostgresBanRepository {
 
   /**
    * Sightings of active bans whose alert never landed and that no run holds
-   * now, oldest first: the daily run posts these again.
+   * now, oldest first: the daily run posts these again. Not the
+   * reused-picture check's: that has its own flag and finds its own again.
    */
   async unpostedHits(limit: number): Promise<BanHitClaim[]> {
     const result = await this.pool.query<HitDbRow>(
@@ -871,6 +880,7 @@ export class PostgresBanRepository {
          FROM member_ban_hits h
          JOIN member_bans b ON b.id = h.ban_id
         WHERE h.posted_at IS NULL
+          AND h.source <> 'picture'
           AND b.lifted_at IS NULL
           AND h.claimed_at < now() - make_interval(mins => $1)
         ORDER BY h.first_at, h.ban_id, h.source, h.subject_key

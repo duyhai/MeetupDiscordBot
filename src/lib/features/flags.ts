@@ -35,6 +35,12 @@ export const FEATURES = {
       'Leadership is alerted when someone on the ban list, or a likely second account, shows up.',
     built: true,
   },
+  'reused-picture': {
+    name: 'Reused picture check',
+    description:
+      'Leadership is told when a group member uses the same profile picture as a ban record.',
+    built: true,
+  },
 } as const satisfies Record<string, FeatureInfo>;
 export type FeatureKey = keyof typeof FEATURES;
 

@@ -48,12 +48,15 @@ const TITLES: Record<BanMatchReason, string> = {
   'meetup-id': 'URGENT: possible banned member',
   'discord-id': 'URGENT: possible banned member',
   name: 'Check: name close to a ban record',
+  // banHitEntry adds the ban record's number.
+  picture: 'Check: same picture as ban record',
 };
 
 const MATCHED_ON: Record<BanMatchReason, string> = {
   'meetup-id': 'Meetup id',
   'discord-id': 'Discord id',
   name: 'Name',
+  picture: 'Profile picture',
 };
 
 const SEEN: Record<BanHitSource, string> = {
@@ -63,6 +66,7 @@ const SEEN: Record<BanHitSource, string> = {
   verify: 'tried to verify with a Meetup account.',
   link: 'linked a Meetup account.',
   'server-join': 'is in the Discord server.',
+  picture: 'is in the Meetup group.',
 };
 
 /** Sightings on Discord or the site name the Discord account first. */
@@ -72,6 +76,9 @@ const NO_ACTION = 'The bot has taken no action. A person decides.';
 const LIKELY_SOMEONE_ELSE =
   'Many members share a name: this is most likely a different person. ' +
   'Compare with the ban record first.';
+const SAME_PICTURE =
+  'Their Meetup profile picture is the same picture as the photo on the ' +
+  'record. That does not say who they are: anyone can use a picture.';
 
 /** The subject's ids, only when they are plain digits (never free text). */
 function idsOf(subject: BanSubject): { meetup?: string; discord?: string } {
@@ -189,10 +196,14 @@ export function banHitEntry(hit: BanHit): LogEntry {
   }
   fields.push({ name: 'Open', value: BANNED_TAB_URL });
   return {
-    title: TITLES[hit.match.reason],
+    title:
+      hit.match.reason === 'picture'
+        ? `${TITLES.picture} ${hit.match.banId}`
+        : TITLES[hit.match.reason],
     description: [
       `${who} ${SEEN[hit.source]}`,
       ...(hit.match.reason === 'name' ? [LIKELY_SOMEONE_ELSE] : []),
+      ...(hit.match.reason === 'picture' ? [SAME_PICTURE] : []),
       NO_ACTION,
     ].join('\n'),
     fields,
