@@ -80,21 +80,18 @@ function fakeMeetup({
     ev('2', '2026-05-10T19:00:00-07:00', 'Trivia Night'),
     ev('3', '2026-06-14T19:00:00-07:00', 'Hot Pot Dinner'),
   ],
-  delayMs = 0,
+  until = Promise.resolve(),
   rsvpsError,
 }: {
   meetupId?: string;
   events?: EventSummary[];
-  delayMs?: number;
+  /** The history read answers once this settles. */
+  until?: Promise<void>;
   rsvpsError?: Error;
 } = {}) {
-  const wait = () =>
-    new Promise((resolve) => {
-      setTimeout(resolve, delayMs);
-    });
   return {
     getSelfPastRsvpEvents: vi.fn(async () => {
-      await wait();
+      await until;
       return { events, meetupId };
     }),
     getHostedEvents: vi.fn(() =>
@@ -629,18 +626,34 @@ describe('GET /host/wrapped', () => {
   });
 
   it('stops waiting at the deadline, and the build still lands in the cache', async () => {
+    // Meetup answers only when told to, so the page is always the first to
+    // finish, however slow the machine is.
+    let answer: () => void = () => undefined;
     const h = await harness({
-      meetup: fakeMeetup({ delayMs: 60 }),
+      meetup: fakeMeetup({
+        until: new Promise((resolve) => {
+          answer = resolve;
+        }),
+      }),
       deadlineMs: 5,
+    });
+    // The build's last step gives its lease back.
+    const finished = new Promise<void>((resolve) => {
+      vi.spyOn(h.wrappedCache, 'remove').mockImplementation(async (key) => {
+        h.wrappedCache.values.delete(key);
+        if (key === buildingKey(USER, 2026)) {
+          resolve();
+        }
+      });
     });
     const sid = await signInWithDiscord(h.req);
     const res = await h.req.get('/host/wrapped?year=2026').set('Cookie', sid);
     expect(res.status).toBe(200);
     expect(res.text).toContain('Still building');
     expect(await readWrapped(h.wrappedCache, USER, 2026)).toBeUndefined();
-    await vi.waitFor(async () => {
-      expect(await readWrapped(h.wrappedCache, USER, 2026, ME)).toBeDefined();
-    });
+    answer();
+    await finished;
+    expect(await readWrapped(h.wrappedCache, USER, 2026, ME)).toBeDefined();
     expect(h.wrappedCache.values.has(buildingKey(USER, 2026))).toBe(false);
   });
 

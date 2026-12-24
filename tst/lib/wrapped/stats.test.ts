@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   FIRST_EVENTS_PER_TYPE,
@@ -53,6 +53,23 @@ describe('isInYear', () => {
     expect(isInYear('2027-01-01T05:00:00Z', 2026)).toBe(true);
     expect(isInYear('2027-01-01T09:00:00Z', 2026)).toBe(false);
     expect(isInYear('2026-01-01T07:59:00Z', 2026)).toBe(false);
+  });
+});
+
+describe('the cost of a year check', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('works out the bounds of a year once, not once per event', () => {
+    isInYear('2024-06-01T12:00:00Z', 2024);
+    // The slow part of every timezone conversion. A count is the same on
+    // every machine, which milliseconds are not.
+    const convert = vi.spyOn(Date.prototype, 'toLocaleString');
+    for (let i = 0; i < 200; i += 1) {
+      isInYear('2024-06-01T12:00:00Z', 2024);
+    }
+    expect(convert).not.toHaveBeenCalled();
   });
 });
 

@@ -3,6 +3,7 @@ import { vi } from 'vitest';
 import {
   AuditMeetupReader,
   ReadMeetup,
+  RsvpList,
 } from '../../../src/lib/eventAudit/meetup.js';
 import {
   EventAuditDeps,
@@ -254,6 +255,11 @@ export function fakeReader(
       }
       return answer;
     }),
+    listRsvps: vi.fn(
+      async (_id: string, _onRequest: () => void): Promise<RsvpList> => {
+        throw new Error('no RSVP list in this fake');
+      },
+    ),
   } satisfies AuditMeetupReader;
   const readMeetup: ReadMeetup = (fn) => fn(reader);
   return { reader, readMeetup };
@@ -280,6 +286,12 @@ export function fakeDeps(
     alert,
     siteHostChanges: async () => [],
     newLeaseValue: () => 'lease-1',
+    dropOuts: {
+      enabled: async () => false,
+      store: async () => {
+        throw new Error('no drop-out store in this fake');
+      },
+    },
     ...overrides,
   };
   return { deps, cache, store, alerts, alert };
