@@ -5,7 +5,14 @@ import { LogEntry, logAlert } from '../../helpers/discordLogger.js';
 import { PostgresBanRepository } from '../../repositories/postgresBanRepository.js';
 import { PostgresFeatureFlagRepository } from '../../repositories/postgresFeatureFlagRepository.js';
 import { BANNED_TAB_URL } from '../service.js';
-import { BanHitClaim, banHitId, BanHitKey, BanHitSource } from '../types.js';
+import {
+  BanHitClaim,
+  banHitId,
+  BanHitKey,
+  banHitPersonId,
+  BanHitSource,
+  isDiscordSource,
+} from '../types.js';
 import { BanMatch, BanMatchReason, BanSubject } from './match.js';
 
 const logger = new Logger({ name: 'banWatch' });
@@ -22,7 +29,10 @@ export interface BanHit {
 export interface BanAlertDeps {
   /** Whether the stored ban-watch stage is anything but Off. */
   enabled: () => Promise<boolean>;
-  /** Which of these were already alerted, as banHitId. */
+  /**
+   * Which of these were already alerted, as banHitId: the same sighting, or
+   * the same Discord account by another check (see banHitPersonId).
+   */
   posted: (keys: readonly BanHitKey[]) => Promise<readonly string[]>;
   /**
    * A token when this caller should post now, undefined otherwise (see the
@@ -39,6 +49,9 @@ export interface BanAlertDeps {
 
 /** New alerts one call posts; the rest wait for the next run. */
 export const BAN_ALERT_CAP = 10;
+/** Waits between the tries at marking a hit posted once its alert landed. */
+const MARK_WAITS_MS = [250, 1000, 3000] as const;
+export const BAN_MARK_TRIES = MARK_WAITS_MS.length + 1;
 
 const MEETUP_ID = /^[1-9][0-9]{0,19}$/;
 const DISCORD_ID = /^[0-9]{17,20}$/;
@@ -65,9 +78,6 @@ const SEEN: Record<BanHitSource, string> = {
   'server-join': 'is in the Discord server.',
 };
 
-/** Sightings on Discord or the site name the Discord account first. */
-const DISCORD_FIRST = new Set<BanHitSource>(['verify', 'link', 'server-join']);
-
 const NO_ACTION = 'The bot has taken no action. A person decides.';
 const LIKELY_SOMEONE_ELSE =
   'Many members share a name: this is most likely a different person. ' +
@@ -90,7 +100,8 @@ function idsOf(subject: BanSubject): { meetup?: string; discord?: string } {
 /** Which id names the subject in the alert and in its dedupe key. */
 function namedBy(hit: BanHit): { kind: 'm' | 'd'; id: string } | undefined {
   const { meetup, discord } = idsOf(hit.subject);
-  if (DISCORD_FIRST.has(hit.source) && discord !== undefined) {
+  // Sightings on Discord or the site name the Discord account first.
+  if (isDiscordSource(hit.source) && discord !== undefined) {
     return { kind: 'd', id: discord };
   }
   if (meetup !== undefined) {
@@ -225,15 +236,52 @@ async function quietly(
 }
 
 /**
+ * Marks a landed alert posted, trying again a few times: a hit left unmarked
+ * would be posted a second time by a later run.
+ */
+async function markLanded(
+  deps: BanAlertDeps,
+  claim: BanHitClaim,
+  token: string,
+): Promise<void> {
+  for (let tried = 0; tried < BAN_MARK_TRIES; tried += 1) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      await deps.markPosted(claim, token);
+      return;
+    } catch (error: unknown) {
+      logger.warn(
+        `Ban watch: marking a hit posted failed for ban ${claim.banId} ` +
+          `(${claim.source}), try ${tried + 1} of ${BAN_MARK_TRIES}: ` +
+          `${error instanceof Error ? error.name : 'Error'}`,
+      );
+    }
+    if (tried < MARK_WAITS_MS.length) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => {
+        setTimeout(resolve, MARK_WAITS_MS[tried]);
+      });
+    }
+  }
+}
+
+/**
  * Posts each hit once. Off: nothing is read, claimed or posted. A hit is
- * claimed, posted, then marked posted; when the post does not land the claim
+ * claimed, posted, then marked posted. When the post does not land the claim
  * is released, and a claim whose run died expires, so either way a later run
- * posts it, and two runs at once never both do. One hit that cannot be
- * claimed (an error) is counted failed and the rest go on. Past `cap` tries
- * in one call, one summary is posted and the rest are left unclaimed for
- * the next run; the summary counts only hits that were never alerted. Once
- * `signal` is aborted nothing more is claimed or posted, the summary
- * included.
+ * posts it. Only the run holding the claim posts, so two runs at once do not
+ * both post; a second alert is possible only when a post outlasts its
+ * claim's lease, or lands and every try at marking it fails. A Discord
+ * account seen by more than one of the verify, link and server checks is one
+ * alert per ban (banHitPersonId). One hit that cannot be claimed (an error)
+ * is counted failed and the rest go on. Past `cap` tries in one call, one
+ * summary is posted and the rest are left unclaimed for the next run; the
+ * summary counts only hits that were never alerted.
+ *
+ * `signal` is checked before each claim and again before each post. Once it
+ * is aborted nothing more is posted, the summary included, and a claim just
+ * taken is released for the next run. A post already under way is finished
+ * and marked.
  */
 export async function reportBanHits(
   deps: BanAlertDeps,
@@ -259,10 +307,10 @@ export async function reportBanHits(
       logger.warn(
         `Ban watch: a ${hit.source} hit on ban ${hit.match.banId} had no usable id`,
       );
-    } else if (seen.has(banHitId(claim))) {
+    } else if (seen.has(banHitPersonId(claim))) {
       counts.suppressed += 1;
     } else {
-      seen.add(banHitId(claim));
+      seen.add(banHitPersonId(claim));
       todo.push({ hit, claim });
     }
   }
@@ -280,7 +328,7 @@ export async function reportBanHits(
     alerted = new Set(await deps.posted(todo.map(({ claim }) => claim)));
   });
 
-  /** One hit: claim, post, then mark or release. */
+  /** One hit: claim, post unless cancelled, then mark or release. */
   const attempt = async (hit: BanHit, claim: BanHitClaim): Promise<void> => {
     let token: string | undefined;
     try {
@@ -298,13 +346,18 @@ export async function reportBanHits(
       return;
     }
     const held = token;
+    if (signal?.aborted) {
+      counts.stopped += 1;
+      await quietly('releasing a hit', () => deps.release(claim, held));
+      return;
+    }
     let landed = false;
     await quietly('an alert post', async () => {
       landed = await deps.post(banHitEntry(hit));
     });
     if (landed) {
       counts.posted += 1;
-      await quietly('marking a hit posted', () => deps.markPosted(claim, held));
+      await markLanded(deps, claim, held);
     } else {
       counts.failed += 1;
       logger.warn(

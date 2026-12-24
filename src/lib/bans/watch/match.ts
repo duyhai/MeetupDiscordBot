@@ -21,25 +21,45 @@ const TYPO_SHORT_MIN = 6;
 
 const LATIN_ONLY = /^[\p{Script=Latin}\p{N}]+$/u;
 
+/** Letters with no decomposition into a plain letter, folded by hand. */
+const FOLDED: Record<string, string> = {
+  '\u0111': 'd', // d with stroke
+  '\u00f0': 'd', // eth
+  '\u0127': 'h', // h with stroke
+  '\u0131': 'i', // dotless i
+  '\u0142': 'l', // l with stroke
+  '\u00f8': 'o', // slashed o
+  '\u00e6': 'ae',
+  '\u0153': 'oe',
+  '\u00df': 'ss',
+};
+const FOLDED_LETTER = new RegExp(`[${Object.keys(FOLDED).join('')}]`, 'g');
+
+/** Zero-width and other characters that show as nothing. */
+const INVISIBLE = /\p{Default_Ignorable_Code_Point}+/gu;
+/** Accents on a Latin, Greek or Cyrillic letter, once decomposed. */
+const ACCENTS =
+  /([\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}])\p{M}+/gu;
+/** Marks that sit on no letter: what is left of a keycap or a symbol. */
+const STRAY_MARKS = /(?<![\p{L}\p{M}])\p{M}+/gu;
+
 /**
- * A name as comparable tokens: accents and compatibility forms folded,
- * lowercased, everything but letters and digits a separator. D and L with
- * stroke, slashed o, ae, oe and sharp s have no decomposition, so they are
- * folded by hand. Letters of
- * other scripts are kept as they are: a look-alike is a different letter.
+ * A name as comparable tokens: invisible characters dropped, compatibility
+ * forms and case folded, everything but letters and digits a separator.
+ * Accents are folded on Latin, Greek and Cyrillic letters only. In other
+ * scripts a mark makes another letter (the voicing marks of kana, the vowel
+ * signs of Indic scripts), so it stays part of the word. Letters of other
+ * scripts are kept as they are: a look-alike is a different letter.
  */
 export function normaliseName(raw: string): string[] {
   return raw
-    .replace(/[\u0110\u0111]/g, 'd')
-    .replace(/[\u00df\u1e9e]/g, 'ss')
-    .replace(/[\u0141\u0142]/g, 'l')
-    .replace(/[\u00d8\u00f8]/g, 'o')
-    .replace(/[\u00c6\u00e6]/g, 'ae')
-    .replace(/[\u0152\u0153]/g, 'oe')
+    .replace(INVISIBLE, '')
     .normalize('NFKD')
-    .replace(/\p{M}+/gu, '')
+    .replace(ACCENTS, '$1')
+    .replace(STRAY_MARKS, '')
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(FOLDED_LETTER, (letter) => FOLDED[letter])
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
     .split(' ')
     .filter((token) => token !== '');
 }

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 
 import {
+  BAN_DISCORD_SOURCES,
   BAN_FILL_MAX_PER_RUN,
   BAN_HIT_LEASE_MINUTES,
   BAN_HIT_REASONS,
@@ -28,6 +29,7 @@ import {
   BanRow,
   BanState,
   BanWatchEntry,
+  isDiscordSource,
 } from '../bans/types.js';
 import {
   DASHBOARD_LOCK_CLASS,
@@ -45,6 +47,11 @@ const HIT_SOURCES_SQL = BAN_HIT_SOURCES.map((source) => `'${source}'`).join(
 const HIT_REASONS_SQL = BAN_HIT_REASONS.map((reason) => `'${reason}'`).join(
   ', ',
 );
+
+/** What member_ban_watch_state may hold: a closed list, ids only. */
+const STATE_NAME_CHECK =
+  `CHECK (name IN ('rsvp-cursor', 'server-cursor') ` +
+  `OR name ~ '^rsvp-fail:[0-9]{1,20}$')`;
 
 /**
  * Idempotent; runs under the dashboard schema lock. A boot on an existing
@@ -64,7 +71,10 @@ const HIT_REASONS_SQL = BAN_HIT_REASONS.map((reason) => `'${reason}'`).join(
  * never post the same one; claim_token names the run holding it, so a run
  * that lost its claim cannot release or mark it. Both tables hold their
  * unique key inline (no separate index to guard), and both go with their ban
- * row. member_ban_watch_state: the one cursor of the daily RSVP lookups.
+ * row. member_ban_watch_state: how far the daily RSVP and server lookups
+ * got, and how many runs in a row a member's RSVPs could not be read
+ * (`rsvp-fail:<Meetup id>`). A table made before the last two were stored
+ * has its name check widened, once, under the same guard on the catalog.
  */
 export const BAN_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS member_bans (
@@ -152,10 +162,27 @@ BEGIN
 END
 $do$;
 CREATE TABLE IF NOT EXISTS member_ban_watch_state (
-  name       TEXT PRIMARY KEY CHECK (name IN ('rsvp-cursor')),
+  name       TEXT PRIMARY KEY
+               CONSTRAINT member_ban_watch_state_name_check ${STATE_NAME_CHECK},
   value      TEXT NOT NULL CHECK (value ~ '^[0-9]{1,20}$'),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+DO $do$
+BEGIN
+  -- The first build allowed 'rsvp-cursor' only. Every row it can hold also
+  -- passes the wider check, so the swap cannot fail on stored rows.
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conrelid = to_regclass(quote_ident(current_schema()) || '.member_ban_watch_state')
+       AND conname = 'member_ban_watch_state_name_check'
+       AND pg_get_constraintdef(oid) NOT LIKE '%server-cursor%'
+  ) THEN
+    ALTER TABLE member_ban_watch_state
+      DROP CONSTRAINT member_ban_watch_state_name_check,
+      ADD CONSTRAINT member_ban_watch_state_name_check ${STATE_NAME_CHECK};
+  END IF;
+END
+$do$;
 `;
 
 /**
@@ -285,6 +312,17 @@ function isIdentityValue(kind: BanIdentityKind, value: unknown): boolean {
 }
 
 const OTHER_ID = /^[0-9]{1,20}$/;
+
+type WatchCursor = 'rsvp-cursor' | 'server-cursor';
+/** member_ban_watch_state: a member's RSVP reads that failed in a row. */
+const RSVP_FAIL = 'rsvp-fail:';
+
+/** Whether another check already posted this Discord account for the ban. */
+const POSTED_ELSEWHERE_SQL = (row: string, sources: string): string =>
+  `(${row}.source = ANY(${sources}::text[]) AND EXISTS (
+     SELECT 1 FROM member_ban_hits o
+      WHERE o.ban_id = ${row}.ban_id AND o.subject_key = ${row}.subject_key
+        AND o.source = ANY(${sources}::text[]) AND o.posted_at IS NOT NULL))`;
 
 function assertHitKey(key: BanHitKey): void {
   if (
@@ -755,6 +793,11 @@ export class PostgresBanRepository {
    * run holds it: two runs never both post. The token goes back with
    * markHitPosted or releaseHit. A re-ban is a new row with a new id, so it
    * claims (and alerts) again.
+   *
+   * The verify, link and server sightings of one Discord account are one
+   * alert per ban: while one is posted or held, the others get undefined.
+   * They are different rows, so claims for one account take turns on an
+   * advisory lock; each statement after it sees what the last one stored.
    */
   async claimHit(hit: BanHitClaim): Promise<string | undefined> {
     assertHitKey(hit);
@@ -765,24 +808,47 @@ export class PostgresBanRepository {
       throw new RangeError('bad ban hit');
     }
     const token = randomUUID();
-    const result = await this.pool.query(
-      `INSERT INTO member_ban_hits
-         (ban_id, source, subject_key, reason, other_id, claim_token)
-       VALUES ($1, $2, $3, $4, $5, $7)
-       ON CONFLICT (ban_id, source, subject_key) DO UPDATE
-         SET claimed_at = now(), claim_token = EXCLUDED.claim_token
-       WHERE member_ban_hits.posted_at IS NULL
-         AND member_ban_hits.claimed_at < now() - make_interval(mins => $6)`,
-      [
-        hit.banId,
-        hit.source,
-        hit.subjectKey,
-        hit.reason,
-        hit.otherId ?? null,
-        BAN_HIT_LEASE_MINUTES,
-        token,
-      ],
-    );
+    const shared = isDiscordSource(hit.source);
+    const claim = (db: pg.Pool | pg.PoolClient) =>
+      db.query(
+        `INSERT INTO member_ban_hits
+           (ban_id, source, subject_key, reason, other_id, claim_token)
+         SELECT $1::int, $2::text, $3::text, $4::text, $5::text, $7::text
+          WHERE NOT EXISTS (
+            SELECT 1 FROM member_ban_hits o
+             WHERE o.ban_id = $1::int AND o.subject_key = $3::text
+               AND o.source = ANY($8::text[]) AND o.source <> $2::text
+               AND (o.posted_at IS NOT NULL
+                 OR o.claimed_at >= now() - make_interval(mins => $6)))
+         ON CONFLICT (ban_id, source, subject_key) DO UPDATE
+           SET claimed_at = now(), claim_token = EXCLUDED.claim_token
+         WHERE member_ban_hits.posted_at IS NULL
+           AND member_ban_hits.claimed_at < now() - make_interval(mins => $6)`,
+        [
+          hit.banId,
+          hit.source,
+          hit.subjectKey,
+          hit.reason,
+          hit.otherId ?? null,
+          BAN_HIT_LEASE_MINUTES,
+          token,
+          shared ? BAN_DISCORD_SOURCES : [],
+        ],
+      );
+    const result = shared
+      ? await inDashboardTransaction(
+          this.pool,
+          'ban hit claim transaction',
+          async (client) => {
+            await client.query(
+              `SELECT pg_advisory_xact_lock($1, hashtext('ban-hit:' || $2::text))`,
+              [MEMBER_LOCK_CLASS, `${hit.banId}:${hit.subjectKey}`],
+            );
+            return claim(client);
+          },
+          this.options,
+        )
+      : await claim(this.pool);
     return result.rowCount === 1 ? token : undefined;
   }
 
@@ -816,40 +882,112 @@ export class PostgresBanRepository {
 
   /** The Meetup id the daily RSVP lookups last got through, if any. */
   async rsvpCursor(): Promise<string | undefined> {
+    return this.cursor('rsvp-cursor');
+  }
+
+  async setRsvpCursor(memberId: string): Promise<void> {
+    await this.setCursor('rsvp-cursor', memberId);
+  }
+
+  /** The Discord id the daily server lookups last got through, if any. */
+  async serverCursor(): Promise<string | undefined> {
+    return this.cursor('server-cursor');
+  }
+
+  async setServerCursor(discordId: string): Promise<void> {
+    await this.setCursor('server-cursor', discordId);
+  }
+
+  private async cursor(name: WatchCursor): Promise<string | undefined> {
     const result = await this.pool.query<{ value: string }>(
-      `SELECT value FROM member_ban_watch_state WHERE name = 'rsvp-cursor'`,
+      'SELECT value FROM member_ban_watch_state WHERE name = $1',
+      [name],
     );
     return result.rows[0]?.value;
   }
 
-  async setRsvpCursor(memberId: string): Promise<void> {
-    if (typeof memberId !== 'string' || !OTHER_ID.test(memberId)) {
-      throw new RangeError('bad rsvp cursor');
+  private async setCursor(name: WatchCursor, id: string): Promise<void> {
+    if (typeof id !== 'string' || !OTHER_ID.test(id)) {
+      throw new RangeError('bad ban watch cursor');
     }
     await this.pool.query(
       `INSERT INTO member_ban_watch_state (name, value)
-       VALUES ('rsvp-cursor', $1)
+       VALUES ($1, $2)
        ON CONFLICT (name) DO UPDATE
          SET value = EXCLUDED.value, updated_at = now()`,
-      [memberId],
+      [name, id],
     );
   }
 
-  /** Which of these sightings already had their alert posted, as banHitId. */
+  /**
+   * Counts, per member, the runs in a row their RSVPs could not be read:
+   * one more for each of `failed`, and back to none for each of `read` and
+   * for anyone no longer among `candidates` (a lifted ban, someone who left
+   * the group). Returns the counts of `failed`.
+   */
+  async noteRsvpReads(run: {
+    candidates: readonly string[];
+    read: readonly string[];
+    failed: readonly string[];
+  }): Promise<Map<string, number>> {
+    const failed = [...new Set(run.failed)];
+    if (!failed.every((id) => OTHER_ID.test(id))) {
+      throw new RangeError('bad rsvp member id');
+    }
+    const read = new Set(run.read);
+    const keep = [...run.candidates, ...failed]
+      .filter((id) => !read.has(id))
+      .map((id) => `${RSVP_FAIL}${id}`);
+    return inDashboardTransaction(
+      this.pool,
+      'ban watch state transaction',
+      async (client) => {
+        await client.query(
+          `DELETE FROM member_ban_watch_state
+            WHERE starts_with(name, $1) AND NOT (name = ANY($2::text[]))`,
+          [RSVP_FAIL, keep],
+        );
+        const result = await client.query<{ name: string; value: string }>(
+          `INSERT INTO member_ban_watch_state AS s (name, value)
+           SELECT f, '1' FROM unnest($1::text[]) f ORDER BY f
+           ON CONFLICT (name) DO UPDATE
+             SET value = (s.value::numeric + 1)::text, updated_at = now()
+           RETURNING name, value`,
+          [failed.map((id) => `${RSVP_FAIL}${id}`)],
+        );
+        return new Map(
+          result.rows.map((row) => [
+            row.name.slice(RSVP_FAIL.length),
+            Number(row.value),
+          ]),
+        );
+      },
+      this.options,
+    );
+  }
+
+  /**
+   * Which of these sightings already had their alert posted, as banHitId:
+   * by the same check, or for a Discord account by another one (see
+   * claimHit).
+   */
   async postedHits(keys: readonly BanHitKey[]): Promise<string[]> {
     keys.forEach(assertHitKey);
     if (keys.length === 0) return [];
     const result = await this.pool.query<HitDbRow>(
-      `SELECT h.ban_id, h.source, h.subject_key
-         FROM member_ban_hits h
-         JOIN unnest($1::int[], $2::text[], $3::text[]) AS k(ban_id, source, subject_key)
-           ON k.ban_id = h.ban_id AND k.source = h.source
-          AND k.subject_key = h.subject_key
-        WHERE h.posted_at IS NOT NULL`,
+      `SELECT k.ban_id, k.source, k.subject_key
+         FROM unnest($1::int[], $2::text[], $3::text[]) AS k(ban_id, source, subject_key)
+        WHERE EXISTS (
+                SELECT 1 FROM member_ban_hits h
+                 WHERE h.ban_id = k.ban_id AND h.source = k.source
+                   AND h.subject_key = k.subject_key
+                   AND h.posted_at IS NOT NULL)
+           OR ${POSTED_ELSEWHERE_SQL('k', '$4')}`,
       [
         keys.map((key) => key.banId),
         keys.map((key) => key.source),
         keys.map((key) => key.subjectKey),
+        BAN_DISCORD_SOURCES,
       ],
     );
     return result.rows.map((row) =>
@@ -863,7 +1001,8 @@ export class PostgresBanRepository {
 
   /**
    * Sightings of active bans whose alert never landed and that no run holds
-   * now, oldest first: the daily run posts these again.
+   * now, oldest first: the daily run posts these again. Not one whose
+   * Discord account was since alerted by another check: it is settled.
    */
   async unpostedHits(limit: number): Promise<BanHitClaim[]> {
     const result = await this.pool.query<HitDbRow>(
@@ -873,9 +1012,14 @@ export class PostgresBanRepository {
         WHERE h.posted_at IS NULL
           AND b.lifted_at IS NULL
           AND h.claimed_at < now() - make_interval(mins => $1)
+          AND NOT ${POSTED_ELSEWHERE_SQL('h', '$3')}
         ORDER BY h.first_at, h.ban_id, h.source, h.subject_key
         LIMIT $2`,
-      [BAN_HIT_LEASE_MINUTES, Math.max(0, Math.min(Math.trunc(limit), 1000))],
+      [
+        BAN_HIT_LEASE_MINUTES,
+        Math.max(0, Math.min(Math.trunc(limit), 1000)),
+        BAN_DISCORD_SOURCES,
+      ],
     );
     return result.rows.map((row) => ({
       banId: row.ban_id,

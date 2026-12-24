@@ -5,6 +5,7 @@ import {
   BanHitClaim,
   banHitId,
   BanHitKey,
+  banHitPersonId,
 } from '../../../../src/lib/bans/types.js';
 import { BanAlertDeps } from '../../../../src/lib/bans/watch/alert.js';
 import { LogEntry } from '../../../../src/lib/helpers/discordLogger.js';
@@ -19,7 +20,9 @@ interface Row {
 /**
  * member_ban_hits in memory, with the repository's rules: a claim is held
  * for the lease, a posted row is never claimed again, a released one is free
- * at once. Time only moves when a test moves it.
+ * at once. A Discord account seen by the verify, link or server check is one
+ * sighting whichever saw it: posted or held in one place, it is not claimed in
+ * another. Time only moves when a test moves it.
  */
 export function fakeHitStore() {
   const rows = new Map<string, Row>();
@@ -30,6 +33,16 @@ export function fakeHitStore() {
     tokens += 1;
     return `token-${tokens}`;
   };
+  /** The other rows for the same person and ban (see banHitPersonId). */
+  const siblings = (key: BanHitKey): Row[] =>
+    [...rows.values()].filter(
+      (row) =>
+        banHitId(row.claim) !== banHitId(key) &&
+        banHitPersonId(row.claim) === banHitPersonId(key),
+    );
+  const isPosted = (key: BanHitKey): boolean =>
+    rows.get(banHitId(key))?.posted === true ||
+    siblings(key).some((row) => row.posted);
   return {
     rows,
     advance(ms: number): void {
@@ -38,6 +51,13 @@ export function fakeHitStore() {
     claimHit: async (claim: BanHitClaim): Promise<string | undefined> => {
       const row = rows.get(banHitId(claim));
       const token = nextToken();
+      if (
+        siblings(claim).some(
+          (other) => other.posted || now - other.claimedAt <= lease,
+        )
+      ) {
+        return undefined;
+      }
       if (row === undefined) {
         rows.set(banHitId(claim), {
           claim,
@@ -63,10 +83,10 @@ export function fakeHitStore() {
       if (row && !row.posted && row.token === token) row.claimedAt = -Infinity;
     },
     posted: async (keys: readonly BanHitKey[]): Promise<string[]> =>
-      keys.map(banHitId).filter((id) => rows.get(id)?.posted === true),
+      keys.filter(isPosted).map(banHitId),
     unposted: async (): Promise<BanHitClaim[]> =>
       [...rows.values()]
-        .filter((row) => !row.posted && now - row.claimedAt > lease)
+        .filter((row) => !isPosted(row.claim) && now - row.claimedAt > lease)
         .map((row) => row.claim),
     postedCount: (): number =>
       [...rows.values()].filter((row) => row.posted).length,

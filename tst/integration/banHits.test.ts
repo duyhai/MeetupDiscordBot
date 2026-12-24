@@ -235,6 +235,130 @@ const STAFF = '123456789012345678';
     ).toBeUndefined();
   });
 
+  describe('one Discord account seen in different places', () => {
+    const D = `d:${STAFF}`;
+
+    it.each([
+      ['server-join', 'verify'],
+      ['verify', 'server-join'],
+      ['link', 'verify'],
+    ] as const)(
+      'posted by %s, it is not claimed again by %s',
+      async (first, then) => {
+        const banId = await recordTestBan('1001');
+        const token = (await repo.claimHit(hit(banId, first, D))) ?? '';
+        // Held: the other place waits. Posted: it never alerts.
+        expect(await repo.claimHit(hit(banId, then, D))).toBeUndefined();
+        await repo.markHitPosted(hit(banId, first, D), token);
+        await expireClaims();
+        expect(await repo.claimHit(hit(banId, then, D))).toBeUndefined();
+        expect(await repo.postedHits([hit(banId, then, D)])).toEqual([
+          banHitId(hit(banId, then, D)),
+        ]);
+      },
+    );
+
+    it('is claimed once when both places race', async () => {
+      const banId = await recordTestBan('1001');
+      for (let round = 0; round < 10; round += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await pool.query('DELETE FROM member_ban_hits');
+        // eslint-disable-next-line no-await-in-loop
+        const all = await Promise.all([
+          repo.claimHit(hit(banId, 'server-join', D)),
+          repo.claimHit(hit(banId, 'verify', D)),
+          repo.claimHit(hit(banId, 'link', D)),
+        ]);
+        expect(all.filter(Boolean)).toHaveLength(1);
+      }
+    });
+
+    it('a released or expired claim leaves the other place free, and is not offered again once that one posted', async () => {
+      const banId = await recordTestBan('1001');
+      const join = hit(banId, 'server-join', D);
+      const verify = hit(banId, 'verify', D);
+      await repo.releaseHit(join, (await repo.claimHit(join)) ?? '');
+      expect(await repo.unpostedHits(10)).toHaveLength(1);
+      const token = await repo.claimHit(verify);
+      expect(token).toEqual(expect.any(String));
+      await repo.markHitPosted(verify, token ?? '');
+      expect(await repo.unpostedHits(10)).toEqual([]);
+      expect(await repo.claimHit(join)).toBeUndefined();
+    });
+
+    it('another ban, another account and the Meetup side are separate', async () => {
+      const banId = await recordTestBan('1001');
+      const other = await recordTestBan('1002');
+      const post = async (h: BanHitClaim) => {
+        const token = await repo.claimHit(h);
+        expect(token).toEqual(expect.any(String));
+        await repo.markHitPosted(h, token ?? '');
+      };
+      await post(hit(banId, 'server-join', D));
+      await post(hit(other, 'verify', D));
+      await post(hit(banId, 'verify', 'd:222222222222222222'));
+      await post(hit(banId, 'roster', 'm:1001'));
+      await post(hit(banId, 'pending', 'm:1001'));
+      await post(hit(banId, 'verify', 'm:1001'));
+    });
+  });
+
+  describe('the daily run state', () => {
+    it('keeps the server cursor apart from the RSVP cursor', async () => {
+      await repo.setRsvpCursor('1025');
+      expect(await repo.serverCursor()).toBeUndefined();
+      await repo.setServerCursor(STAFF);
+      expect(await repo.serverCursor()).toBe(STAFF);
+      expect(await repo.rsvpCursor()).toBe('1025');
+      await expect(repo.setServerCursor('Test Person')).rejects.toThrow(
+        RangeError,
+      );
+    });
+
+    it('counts RSVP failures in a row, starting over after a good read', async () => {
+      const note = (read: string[], failed: string[]) =>
+        repo.noteRsvpReads({ candidates: ['1001', '1002'], read, failed });
+      expect(await note(['1002'], ['1001'])).toEqual(new Map([['1001', 1]]));
+      expect(await note([], ['1001', '1002'])).toEqual(
+        new Map([
+          ['1001', 2],
+          ['1002', 1],
+        ]),
+      );
+      // Not asked: the count stands.
+      expect(await note(['1002'], [])).toEqual(new Map());
+      expect(await note([], ['1001'])).toEqual(new Map([['1001', 3]]));
+      await note(['1001'], []);
+      expect(await note([], ['1001'])).toEqual(new Map([['1001', 1]]));
+    });
+
+    it('forgets the count of an id that is no longer looked up, and keeps the cursors', async () => {
+      await repo.setRsvpCursor('1001');
+      await repo.noteRsvpReads({
+        candidates: ['1001'],
+        read: [],
+        failed: ['1001'],
+      });
+      await repo.noteRsvpReads({
+        candidates: ['1002'],
+        read: ['1002'],
+        failed: [],
+      });
+      const left = await pool.query('SELECT name FROM member_ban_watch_state');
+      expect(left.rows.map((row: { name: string }) => row.name)).not.toContain(
+        'rsvp-fail:1001',
+      );
+      expect(await repo.rsvpCursor()).toBe('1001');
+      await expect(
+        repo.noteRsvpReads({
+          candidates: [],
+          read: [],
+          failed: ['Test Person'],
+        }),
+      ).rejects.toThrow(RangeError);
+    });
+  });
+
   it('a new ban row for the same member claims again', async () => {
     const first = await recordTestBan('1001');
     expect(await repo.claimHit(hit(first))).toEqual(expect.any(String));
@@ -263,6 +387,84 @@ const STAFF = '123456789012345678';
     ).rejects.toThrow(RangeError);
     const stored = await pool.query('SELECT 1 FROM member_ban_hits');
     expect(stored.rowCount).toBe(0);
+  });
+
+  describe('upgrading the state table PR 232 made', () => {
+    /** As PR 232 creates it: only the RSVP cursor is allowed. */
+    async function makeOldTable(): Promise<void> {
+      await pool.query('DROP TABLE member_ban_watch_state');
+      await pool.query(`CREATE TABLE IF NOT EXISTS member_ban_watch_state (
+        name       TEXT PRIMARY KEY CHECK (name IN ('rsvp-cursor')),
+        value      TEXT NOT NULL CHECK (value ~ '^[0-9]{1,20}$'),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`);
+      await pool.query(
+        `INSERT INTO member_ban_watch_state (name, value) VALUES ('rsvp-cursor', '1025')`,
+      );
+    }
+    const checks = async () =>
+      (
+        await pool.query<{ conname: string; oid: string; def: string }>(
+          `SELECT conname, oid::text, pg_get_constraintdef(oid) AS def
+             FROM pg_constraint
+            WHERE conrelid = 'member_ban_watch_state'::regclass
+              AND contype = 'c' ORDER BY conname`,
+        )
+      ).rows;
+
+    afterEach(async () => {
+      await pool.query('DROP TABLE IF EXISTS member_ban_watch_state');
+      await ensureBanSchema(pool);
+    });
+
+    it('lets it hold the new rows, keeps the old one, and changes nothing the second time', async () => {
+      await makeOldTable();
+      await ensureBanSchema(pool);
+      const upgraded = await checks();
+      await ensureBanSchema(pool);
+      expect(await checks()).toEqual(upgraded);
+
+      expect(await repo.rsvpCursor()).toBe('1025');
+      await repo.setServerCursor(STAFF);
+      await repo.noteRsvpReads({
+        candidates: ['1001'],
+        read: [],
+        failed: ['1001'],
+      });
+      // Still a closed list of names.
+      await expect(
+        pool.query(
+          `INSERT INTO member_ban_watch_state (name, value) VALUES ('other', '1')`,
+        ),
+      ).rejects.toThrow(/check constraint/);
+    });
+
+    it('a fresh table ends up with the same checks as an upgraded one', async () => {
+      const shape = (rows: { conname: string; def: string }[]) =>
+        rows.map(({ conname, def }) => [conname, def]);
+      await pool.query('DROP TABLE member_ban_watch_state');
+      await ensureBanSchema(pool);
+      const fresh = shape(await checks());
+      await makeOldTable();
+      await ensureBanSchema(pool);
+      expect(shape(await checks())).toEqual(fresh);
+    });
+
+    it('survives two processes starting together', async () => {
+      await makeOldTable();
+      const others = Array.from(
+        { length: 3 },
+        () => new pg.Pool({ connectionString: process.env.DATABASE_URL }),
+      );
+      try {
+        await Promise.all(others.map((p) => ensureBanSchema(p)));
+      } finally {
+        await Promise.all(others.map((p) => p.end()));
+      }
+      await repo.setServerCursor(STAFF);
+      expect(await repo.rsvpCursor()).toBe('1025');
+      expect(await checks()).toHaveLength(2);
+    });
   });
 
   describe('upgrading a hits table made by an earlier build', () => {

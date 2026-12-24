@@ -130,6 +130,70 @@ describe('namesNearMatch', () => {
     expect(namesNearMatch('đặng test', 'DANG TEST')).toBe(true);
   });
 
+  // In these scripts a mark is part of the letter: dropping it makes a
+  // different name. Only Latin, Greek and Cyrillic accents are folded.
+  it.each([
+    ['\u304c\u304d', '\u304b\u304d'], // hiragana ga-ki, ka-ki
+    ['\u3070\u3070', '\u306f\u306f'], // ba-ba, ha-ha
+    ['\u3071\u3071', '\u306f\u306f'], // pa-pa, ha-ha
+    ['\u30ac\u30ad', '\u30ab\u30ad'], // the same in katakana
+    ['\u0930\u093e\u092e', '\u0930\u094b\u092e'], // Devanagari Ram, Rom
+    ['\u0930\u093e\u092e', '\u0930\u092e'], // a vowel sign and none
+  ])('keeps the marks that make a different letter: %s is not %s', (a, b) => {
+    expect(namesNearMatch(a, b)).toBe(false);
+    expect(namesNearMatch(b, a)).toBe(false);
+    expect(namesNearMatch(a, a)).toBe(true);
+    expect(namesNearMatch(b, b)).toBe(true);
+  });
+
+  it('a name with marks stays one word, however it was typed', () => {
+    expect(normaliseName('\u0930\u093e\u092e Test')).toHaveLength(2);
+    // Composed, decomposed and half-width are the same letter.
+    expect(namesNearMatch('\u304c\u304d', '\u304b\u3099\u304d')).toBe(true);
+    expect(namesNearMatch('\u30ac', '\uff76\uff9e')).toBe(true);
+  });
+
+  it.each([
+    ['Nguy\u1ec5n Test', 'Nguyen Test'],
+    ['Nguye\u0302\u0303n Test', 'Nguyen Test'],
+    ['\u039d\u03af\u03ba\u03b7 Test', '\u039d\u03b9\u03ba\u03b7 Test'], // Greek tonos
+    ['\u0410\u043b\u0451\u043d\u0430', '\u0410\u043b\u0435\u043d\u0430'], // Cyrillic yo, ye
+    ['\u00d0avid Test', 'David Test'], // eth
+    ['Gu\u00f0run Test', 'Gudrun Test'],
+    ['\u0126al Test', 'Hal Test'], // h with stroke
+    ['Ma\u0127a Test', 'Maha Test'],
+    ['Y\u0131ld\u0131z Test', 'Yildiz Test'], // dotless i
+    ['\u0130rem Test', 'irem test'], // I with dot
+    ['\u01feda Test', 'Oda Test'], // slashed o with an accent too
+  ])('folds the letter: %s is %s', (a, b) => {
+    expect(namesNearMatch(a, b)).toBe(true);
+    expect(namesNearMatch(b, a)).toBe(true);
+  });
+
+  it('drops characters nobody sees before splitting into words', () => {
+    for (const hidden of [
+      '\u200b', // zero-width space
+      '\u200c',
+      '\u200d',
+      '\u2060', // word joiner
+      '\ufeff',
+      '\u00ad', // soft hyphen
+      '\u200e',
+    ]) {
+      expect(normaliseName(`Te${hidden}st Person${hidden}`)).toEqual([
+        'test',
+        'person',
+      ]);
+    }
+    expect(normaliseName('\u200b\u200d')).toEqual([]);
+    // An emoji leaves nothing behind, its variation selector included.
+    expect(normaliseName('Test Person \u2764\ufe0f 1\ufe0f\u20e3')).toEqual([
+      'test',
+      'person',
+      '1',
+    ]);
+  });
+
   it('does not match a look-alike letter from another script', () => {
     // The second "a" of the first name is Cyrillic.
     expect(namesNearMatch('Test Sam\u0430ntha', 'Test Samantha')).toBe(false);

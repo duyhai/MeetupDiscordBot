@@ -128,6 +128,31 @@ export function banHitId(key: BanHitKey): string {
 }
 
 /**
+ * Where a Discord account is what was seen. The same account seen in two of
+ * these places is one person arriving in the server, not two sightings: a
+ * verify, the link it stored and the server check all find the same one.
+ */
+export const BAN_DISCORD_SOURCES = [
+  'verify',
+  'link',
+  'server-join',
+] as const satisfies readonly BanHitSource[];
+
+export function isDiscordSource(source: BanHitSource): boolean {
+  return (BAN_DISCORD_SOURCES as readonly BanHitSource[]).includes(source);
+}
+
+/**
+ * Which hits are one alert: banHitId, except that a ban's
+ * BAN_DISCORD_SOURCES hits on the same subject share one.
+ */
+export function banHitPersonId(key: BanHitKey): string {
+  return isDiscordSource(key.source)
+    ? `${key.banId}|discord|${key.subjectKey}`
+    : banHitId(key);
+}
+
+/**
  * How long a claimed hit is held before another run may post it. Longer
  * than any one post takes; short enough that an alert whose poster died is
  * retried by the next daily run.
