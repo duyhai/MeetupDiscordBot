@@ -1640,7 +1640,7 @@ button.ci-quiet:hover{color:var(--fg);background:var(--sel);border-color:var(--f
 .ci-finish form{margin:0}
 .ci-finish button,.ci-finish .button{display:flex;width:100%;box-sizing:border-box;min-height:56px}
 ul.ci-names{margin:0;padding-left:1.2rem}
-ul.ci-names a{font-weight:600}
+ul.ci-names a{font-weight:600;overflow-wrap:anywhere}
 .ci-sum{display:flex;flex-wrap:wrap;gap:var(--s2);margin:0 0 var(--s2)}
 .ci-sum .badge{font-size:var(--t-base);padding:var(--s1) var(--s3)}
 .ci-confirm{display:flex;align-items:center;justify-content:space-between;gap:var(--s3);

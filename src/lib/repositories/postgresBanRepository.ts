@@ -512,6 +512,50 @@ class BanRefusal extends Error {
   }
 }
 
+/**
+ * Every active ban with all it is known by, for the ban watch and whoever
+ * else must mean the same by "banned". Never the photo, the notes or the
+ * reason.
+ */
+export async function readBanWatchList(
+  db: Pick<pg.PoolClient, 'query'>,
+): Promise<BanWatchEntry[]> {
+  const result = await db.query<{
+    id: number;
+    member_id: string;
+    member_name: string;
+    kind: BanIdentityKind | null;
+    value: string | null;
+  }>(
+    `SELECT b.id, b.member_id, b.member_name, i.kind, i.value
+       FROM member_bans b
+       LEFT JOIN member_ban_identities i ON i.ban_id = b.id
+      WHERE b.lifted_at IS NULL
+      ORDER BY b.id, i.id`,
+  );
+  const entries = new Map<number, BanWatchEntry>();
+  for (const row of result.rows) {
+    let entry = entries.get(row.id);
+    if (entry === undefined) {
+      entry = {
+        banId: row.id,
+        meetupIds: [row.member_id],
+        discordIds: [],
+        names: row.member_name === '' ? [] : [row.member_name],
+      };
+      entries.set(row.id, entry);
+    }
+    if (row.kind === 'meetup' && row.value !== null) {
+      entry.meetupIds.push(row.value);
+    } else if (row.kind === 'discord' && row.value !== null) {
+      entry.discordIds.push(row.value);
+    } else if (row.kind === 'name' && row.value !== null) {
+      entry.names.push(row.value);
+    }
+  }
+  return [...entries.values()];
+}
+
 /** member_bans on the dashboard pool. */
 export class PostgresBanRepository {
   private static singleton: Promise<PostgresBanRepository> | undefined;
@@ -847,45 +891,9 @@ export class PostgresBanRepository {
     return byBan;
   }
 
-  /**
-   * Every active ban with all it is known by, for the ban watch. Never the
-   * photo, the notes or the reason.
-   */
+  /** readBanWatchList on the pool. */
   async watchList(): Promise<BanWatchEntry[]> {
-    const result = await this.pool.query<{
-      id: number;
-      member_id: string;
-      member_name: string;
-      kind: BanIdentityKind | null;
-      value: string | null;
-    }>(
-      `SELECT b.id, b.member_id, b.member_name, i.kind, i.value
-         FROM member_bans b
-         LEFT JOIN member_ban_identities i ON i.ban_id = b.id
-        WHERE b.lifted_at IS NULL
-        ORDER BY b.id, i.id`,
-    );
-    const entries = new Map<number, BanWatchEntry>();
-    for (const row of result.rows) {
-      let entry = entries.get(row.id);
-      if (entry === undefined) {
-        entry = {
-          banId: row.id,
-          meetupIds: [row.member_id],
-          discordIds: [],
-          names: row.member_name === '' ? [] : [row.member_name],
-        };
-        entries.set(row.id, entry);
-      }
-      if (row.kind === 'meetup' && row.value !== null) {
-        entry.meetupIds.push(row.value);
-      } else if (row.kind === 'discord' && row.value !== null) {
-        entry.discordIds.push(row.value);
-      } else if (row.kind === 'name' && row.value !== null) {
-        entry.names.push(row.value);
-      }
-    }
-    return [...entries.values()];
+    return readBanWatchList(this.pool);
   }
 
   /**
