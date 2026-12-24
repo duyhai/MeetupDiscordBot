@@ -14,6 +14,9 @@ export default defineConfig({
       DISCORD_SECRET: 'discord-secret',
       MEETUP_KEY: 'meetup-key',
       MEETUP_SECRET: 'meetup-secret',
+      // Never a real Redis, whatever the shell has set: answers kept by one
+      // run would be served to the next, whose tests then see no request.
+      REDISCLOUD_URL: '',
     },
   },
 });
