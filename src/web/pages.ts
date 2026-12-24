@@ -341,6 +341,30 @@ td.ban-actions{width:15rem}
 td.ban-actions form+form{margin-top:var(--s3);padding-top:var(--s3);border-top:1px solid var(--line)}
 form[data-ban-photo] input[type="file"]{width:100%;min-width:0}
 table.bans th{overflow-wrap:normal}
+/* The Banned page's Reference view (Leadership): big photo cards, two across in a narrow window, four on a computer. */
+.banref-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s3);margin:0 0 var(--s2)}
+.banref-head h2{margin:0}
+.banref-tools{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s3);margin:0 0 var(--s3)}
+.banref-tools label{display:flex;align-items:center;gap:var(--s2);flex:1 1 14rem;min-width:0;font-weight:600}
+.banref-tools input[type="search"]{flex:1 1 8rem;min-width:0}
+.banref-count{color:var(--muted);font-size:var(--t-sm)}
+.banref-none,.banref-empty{margin:var(--s3) 0 0}
+.banref-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s2);margin:0;padding:0;list-style:none}
+.banref-grid>li{display:flex;flex-direction:column;min-width:0;background:var(--raised);border:1px solid var(--line);
+border-radius:var(--radius-ctl);overflow:hidden}
+.banref-photo,.banref-nophoto{display:block;width:100%;height:auto;aspect-ratio:1}
+.banref-photo{object-fit:cover}
+.banref-nophoto{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;color:var(--muted);
+background:var(--surface);border-bottom:2px dashed var(--field);line-height:1.1}
+.banref-nophoto b{font-size:2.2rem;letter-spacing:.04em}
+.banref-nophoto small{font-size:.8rem;font-weight:600}
+.banref-body{display:grid;gap:var(--s1);min-width:0;padding:var(--s2)}
+.banref-name{font-weight:700;line-height:1.25;overflow-wrap:anywhere}
+.banref-meta{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);color:var(--muted);font-size:var(--t-sm)}
+@media (max-width:520px){.banref-count{flex:1 0 100%}}
+@media (min-width:640px){.banref-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s3)}
+.banref-body{padding:var(--s2) var(--s3) var(--s3)}}
+@media (min-width:1024px){.banref-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
 table.bans td.ban-date{white-space:nowrap;overflow-wrap:normal}
 table.bans td.ban-fixed{overflow-wrap:normal}
 /* Suspension records: short columns never break mid-word; text columns get room to wrap by words. */
@@ -424,7 +448,6 @@ table.leaderboard .c-more,details.all-hosts.phone-only{display:none}
 /* Each is a reference to the page's one sprite (marksLegend). */
 .marks>i svg{flex:none;width:14px;height:14px}
 .marks-sprite{position:absolute;width:0;height:0}
-/* A group with no marks holds a dash: quiet. */
 /* Leaderboard rows, two lines each. A computer: the name with the medals under it, the streaks running now with the
    best ever under them in words, and the count at the end. These cells are only a phone's: what its opened row says,
    and the link. */
@@ -442,6 +465,13 @@ table.leaderboard td.c-st .marks{flex-wrap:nowrap}
 table.leaderboard td.c-st .marks>i{gap:3px;color:var(--fg)}
 table.leaderboard td.c-st .best{display:block;margin-top:3px;font-size:var(--t-sm);color:var(--muted)}
 table.leaderboard td.c-st .none{font-size:var(--t-sm);color:var(--muted)}}
+/* A tablet: the columns keep set widths, so a long name wraps inside its own cell and never squeezes the streaks
+   into more lines (rows arriving a batch at a time then stay near the height of the bars that stood in for them). */
+@media (min-width:640px) and (max-width:1023.98px){table.leaderboard:not(.award-board){table-layout:fixed;width:100%}
+table.leaderboard:not(.award-board) th:nth-child(1){width:4rem}
+table.leaderboard:not(.award-board) th:nth-child(3){width:12rem}
+table.leaderboard:not(.award-board) th:nth-child(4){width:5rem}
+table.leaderboard:not(.award-board) td.c-host{overflow-wrap:anywhere}}
 /* With room, the best ever stays on its one line; a tablet lets it wrap, so the name keeps some width. */
 @media (min-width:1024px){table.leaderboard td.c-st .best{white-space:nowrap}}
 /* "All N hosts", a batch at a time (LEADERBOARD_SCRIPT). While a batch is on its way its rows are grey bars in a
@@ -453,7 +483,9 @@ table.leaderboard td.c-st .none{font-size:var(--t-sm);color:var(--muted)}}
 .ph-bar.n{width:1.4em}
 .ph-bar.a{width:9em}.ph-bar.b{width:6.5em}.ph-bar.c{width:11em}.ph-bar.d{width:7.5em}
 .ph-bar.sm.a{width:5em}.ph-bar.sm.b{width:3.5em}.ph-bar.sm.c{width:12em}.ph-bar.sm.d{width:4.5em}
-@media (min-width:640px){table.leaderboard tr.ph{height:65px}}
+/* A tablet's rows are a line taller: the best ever takes two there. */
+@media (min-width:640px){table.leaderboard tr.ph{height:86px}}
+@media (min-width:1024px){table.leaderboard tr.ph{height:65px}}
 .more-hosts{display:flex;flex-direction:column;align-items:center;gap:var(--s2);margin-top:var(--s3)}
 .more-hosts>p{margin:0;text-align:center}
 .more-hosts>[hidden]{display:none}
@@ -1168,7 +1200,6 @@ nav.type-filter a,nav.status-filter a{display:inline-flex;align-items:center;min
   min-width:0}
 .lb-js table.leaderboard:not(.award-board) td.c-host .who bdi{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lb-js table.leaderboard:not(.award-board) td.c-host .badge{flex:none}
-/* The viewer's own row shares the line with the "You" badge: their name wraps and is never cut. */
 /* On the narrowest phones the badge goes under the name, which then has the whole column. */
 @media (max-width:359.98px){.lb-js table.leaderboard:not(.award-board) tr.you-row td.c-host .l1{flex-wrap:wrap}
 .lb-js table.leaderboard:not(.award-board) tr.you-row td.c-host .who{flex:0 0 100%}}

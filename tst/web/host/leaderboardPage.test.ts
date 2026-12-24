@@ -673,6 +673,9 @@ describe('host leaderboard', () => {
       ).text;
       expect(squash(month)).toContain(TH_STREAKS);
       expect(month).toMatch(/<td class="c-st">/);
+      expect(month).toMatch(
+        /<caption class="sr-only">\s*Hosts in October 2026, most events first\s*<\/caption>/,
+      );
       // An awarded month has no Medal column: the disc is under the name.
       expect(month).not.toContain('<th>Medal</th>');
     });
@@ -1239,6 +1242,53 @@ describe('host leaderboard', () => {
       }
       return many;
     };
+
+    it('each table says what it lists, for a screen reader, and never "All hosts" for a part or for no one', async () => {
+      const { req, sid } = await app(fakeStore(fortyFive(), NAMES));
+      const get = async (path: string) =>
+        (await req.get(path).set('Cookie', sid)).text;
+      const caption = (text: string) =>
+        Array.from(
+          text.matchAll(/<caption class="sr-only">\s*([^<]*?)\s*<\/caption>/g),
+        ).map((m) => m[1]);
+      // The short list is the top of the board (and the viewer's place).
+      expect(caption(await get('/host/leaderboard?view=all'))).toEqual([
+        'Top hosts, most events first',
+      ]);
+      expect(
+        caption(await get('/host/leaderboard?view=all&hosts=all')),
+      ).toEqual(['All hosts, most events first']);
+      // A batch is part of the whole list the fold is building.
+      expect(caption(await get('/host/leaderboard/hosts?from=20'))).toEqual([
+        'All hosts, most events first',
+      ]);
+      const empty = await app(fakeStore([], NAMES));
+      const none = (
+        await empty.req
+          .get('/host/leaderboard?view=all')
+          .set('Cookie', empty.sid)
+      ).text;
+      expect(none).not.toContain('All hosts, most events first');
+      expect(none).not.toContain('Top hosts, most events first');
+    });
+
+    it("a batch row says whose it is, and the viewer's keeps its mark", async () => {
+      const { req, sid } = await app(fakeStore(fortyFive(), NAMES));
+      const second = (
+        await req.get('/host/leaderboard/hosts?from=20').set('Cookie', sid)
+      ).text;
+      const ids = Array.from(
+        second.matchAll(/<tr(?: class="you-row")? data-host="(\d+)">/g),
+      ).map((m) => m[1]);
+      expect(ids).toHaveLength(20);
+      expect(new Set(ids).size).toBe(20);
+      expect(second).toMatch(/<tr class="you-row" data-host="\d+">/);
+      // The page's own tables are not batches: their rows carry no id.
+      const page = (
+        await req.get('/host/leaderboard?view=all&hosts=all').set('Cookie', sid)
+      ).text;
+      expect(page).not.toContain('data-host=');
+    });
 
     it('serves a batch of twenty rows, alone, and says how many hosts there are', async () => {
       const { req, sid } = await app(fakeStore(fortyFive(), NAMES));

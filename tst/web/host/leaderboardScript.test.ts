@@ -14,7 +14,7 @@ const batch = (from: number, to: number, total = 64, link = true): string => {
     const name = link
       ? `<a href="/host/hosts/${n}">Host ${n}</a>`
       : `Host ${n}`;
-    return `<tr><td class="c-place">${n}</td><td class="event c-host">${name}</td></tr>`;
+    return `<tr data-host="${n}"><td class="c-place">${n}</td><td class="event c-host">${name}</td></tr>`;
   }).join('');
   const open = `<table class="stack leaderboard" data-total="${total}" data-shown="${to}">`;
   return `${open}<thead><tr><th>Place</th></tr></thead><tbody>${rows}</tbody></table>`;
@@ -83,6 +83,7 @@ function need(el: El | null): El {
 }
 
 interface Reply {
+  status?: number;
   ok?: boolean;
   redirected?: boolean;
   type?: string | null;
@@ -91,11 +92,13 @@ interface Reply {
 
 const reply = ({
   ok = true,
+  status = ok ? 200 : 503,
   redirected = false,
   type = 'text/html; charset=utf-8',
   body = TABLE,
 }: Reply = {}) => ({
   ok,
+  status,
   redirected,
   headers: {
     get(name: string) {
@@ -356,7 +359,7 @@ describe('the leaderboard script: "Show 20 more"', () => {
     expect(waiting()).toHaveLength(20);
   });
 
-  it('adds the batch after the rows, says how many are shown, and moves focus to its first host', async () => {
+  it('adds the batch after the rows, says how many are shown, and keeps focus on the button', async () => {
     const page = setup();
     const { doc, answer, toggle, more, rows, waiting, count, button, status } =
       page;
@@ -368,11 +371,11 @@ describe('the leaderboard script: "Show 20 more"', () => {
       Array.from(rows()).map((r) => r.querySelector('.c-place')?.textContent),
     ).toEqual(Array.from({ length: 40 }, (_x, i) => String(i + 1)));
     expect(count()).toBe('Showing 40 of 64 hosts');
-    expect(status()).toBe('Showing 40 of 64 hosts');
+    expect(status()).toBe('20 more hosts shown, 40 of 64');
     expect(button().textContent).toBe('Show 20 more');
     expect(button().getAttribute('aria-disabled')).toBeNull();
-    expect(doc.activeElement?.textContent).toBe('Host 21');
-    expect(doc.activeElement?.getAttribute('href')).toBe('/host/hosts/21');
+    // Focus stays where the host pressed: the next press needs no hunting.
+    expect(doc.activeElement).toBe(button());
   });
 
   it('the last batch is as small as what is left, and then the button goes', async () => {
@@ -410,22 +413,48 @@ describe('the leaderboard script: "Show 20 more"', () => {
     await short.more();
     expect(short.rows()).toHaveLength(44);
     expect(short.count()).toBe('All 44 hosts shown');
-    expect(short.status()).toBe('All 44 hosts shown');
+    expect(short.status()).toBe('4 more hosts shown, all 44 hosts shown');
     expect(short.button().hidden).toBe(true);
+    // The button is gone, so focus goes to the line that says so.
+    expect(short.doc.activeElement?.textContent).toBe('All 44 hosts shown');
+    expect(short.doc.activeElement?.getAttribute('tabindex')).toBe('-1');
     expect(rows()).toHaveLength(60);
     expect(count()).toBe('Showing 60 of 64 hosts');
     expect(status()).toBe('Getting 4 more hosts…');
   });
 
-  it('a host with no page of their own still takes focus: the row does', async () => {
-    const { doc, answer, toggle, more } = setup();
+  it('never shows a host twice when the order changed between batches', async () => {
+    const { answer, toggle, more, rows, count, status } = setup();
     await toggle(true);
-    answer({ body: batch(20, 40, 64, false) });
+    // Hosts 19 and 20 slipped down a place each: the next batch starts
+    // with them again.
+    answer({ body: batch(18, 38) });
     await more();
-    expect(doc.activeElement?.getAttribute('tabindex')).toBe('-1');
-    expect(doc.activeElement?.querySelector('.c-place')?.textContent).toBe(
-      '21',
+    const places = Array.from(rows()).map((r) => r.getAttribute('data-host'));
+    expect(places).toHaveLength(38);
+    expect(new Set(places).size).toBe(38);
+    expect(count()).toBe('Showing 38 of 64 hosts');
+    expect(status()).toBe('18 more hosts shown, 38 of 64');
+  });
+
+  it('starts the list over when the board got shorter than what is out', async () => {
+    const { fetch, answer, toggle, more, rows, count, button, status, body } =
+      setup();
+    await toggle(true);
+    // "Bad request": there is no host at that place any more.
+    answer({ ok: false, status: 400 });
+    answer({ body: batch(0, 12, 12) });
+    await more();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect((fetch.mock.calls[2] as [string])[0]).toBe(
+      '/host/leaderboard/hosts',
     );
+    expect(rows()).toHaveLength(12);
+    expect(count()).toBe('All 12 hosts shown');
+    expect(status()).toBe('All 12 hosts shown');
+    expect(button().hidden).toBe(true);
+    expect(body().textContent).not.toContain('Try again');
+    expect(body().querySelector('.more-err:not([hidden])')).toBeNull();
   });
 
   it.each<[string, Reply | 'reject']>([
