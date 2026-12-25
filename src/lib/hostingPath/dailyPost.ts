@@ -29,8 +29,6 @@ const logger = new Logger({ name: 'dailyPost' });
 const HOUR_MS = 60 * 60 * 1000;
 export const DAILY_POST_LEASE_KEY = 'cohost-daily-post-claim';
 export const DAILY_POST_LEASE_TTL_SEC = 5 * 60;
-/** Redis unreachable for this long is a failed tick. Well under the lease's own time. */
-export const LEASE_WAIT_MS = 30 * 1000;
 /** How far back the first post ever looks. */
 const FIRST_LOOK_MS = 24 * HOUR_MS;
 /** How far back any later one looks, after days without the flag or the bot. */
@@ -151,11 +149,7 @@ async function alertUnconfirmed(
 export async function runDailyPost(deps: DailyPostDeps): Promise<number> {
   const posted = await runPathTick(
     deps,
-    {
-      key: DAILY_POST_LEASE_KEY,
-      ttlSec: DAILY_POST_LEASE_TTL_SEC,
-      waitMs: LEASE_WAIT_MS,
-    },
+    { key: DAILY_POST_LEASE_KEY, ttlSec: DAILY_POST_LEASE_TTL_SEC },
     async (now) => {
       const store = await deps.store();
       const day = pacificDay(now);
@@ -234,16 +228,20 @@ export function startDailyPost(
   let knownOn = false;
   const tick = async () => {
     const deps = makeDeps(channelId);
+    let read = false;
     const active = async () => {
       knownOn = await deps.active();
+      read = true;
       return knownOn;
     };
     try {
       return await runDailyPost({ ...deps, active });
-    } catch (error) {
-      // It may have failed before it read them; unreadable, the last answer stays.
-      await active().catch(() => undefined);
-      throw error;
+    } finally {
+      // At night, without the lease, or after a failure, it may have ended
+      // before it read them. Unreadable, the last answer stays.
+      if (!read) {
+        await active().catch(() => undefined);
+      }
     }
   };
   startPathScheduler(client, DAILY_POST_SCHEDULE, tick, options, () => knownOn);

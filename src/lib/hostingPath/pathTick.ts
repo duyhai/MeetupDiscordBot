@@ -8,13 +8,12 @@ import { Client } from 'discord.js';
 import crypto from 'node:crypto';
 import { Logger } from 'tslog';
 
-import { withDeadline } from '../../util/deadline.js';
 import { tz } from '../../util/timezone.js';
 import { KeyValueCache } from '../cache/base.js';
 import { logAlert } from '../helpers/discordLogger.js';
 import type { AnnounceSchedulerOptions } from '../hosts/announceTick.js';
-import { releaseOwnedKey } from '../reports/buildLease.js';
 import { SEND_HOURS } from './feedbackTick.js';
+import { tickCache } from './tickCache.js';
 
 const logger = new Logger({ name: 'pathTick' });
 
@@ -28,59 +27,24 @@ export interface PathTickDeps {
 export interface PathLease {
   key: string;
   ttlSec: number;
-  /**
-   * How long Redis may take to give the lease, and to take it back. A client
-   * that lost its connection waits instead of failing. Without it a tick
-   * waits as long as Redis does.
-   */
+  /** How long one answer from Redis may take (tickCache); tests use a short one. */
   waitMs?: number;
 }
 
 /**
- * The cache when this process got the lease, undefined when another one has
- * it. Rejects after `waitMs`; an answer after that starts nothing, and a
- * lease it brings is given back.
- */
-async function takeLease(
-  deps: PathTickDeps,
-  lease: PathLease,
-  mine: string,
-): Promise<KeyValueCache | undefined> {
-  let late = false;
-  const take = async () => {
-    const cache = await deps.cache();
-    if (late || !(await cache.exclusive_set(lease.key, mine, lease.ttlSec))) {
-      return undefined;
-    }
-    if (late) {
-      await releaseOwnedKey(cache, lease.key, mine);
-    }
-    return cache;
-  };
-  if (lease.waitMs === undefined) {
-    return take();
-  }
-  try {
-    return await withDeadline(lease.waitMs, take);
-  } catch (error) {
-    late = true;
-    throw error;
-  }
-}
-
-/**
  * Runs `work` under the lease, inside SEND_HOURS, with the flag on.
- * undefined when any of those says no. Every claim is in Postgres, so a
- * lease that runs out early never sends anything twice.
+ * undefined when any of those says no; rejects when Redis does not answer in
+ * time. Every claim is in Postgres, so a lease that runs out early never
+ * sends anything twice.
  */
 export async function runPathTick<T>(
   deps: PathTickDeps,
   lease: PathLease,
   work: (now: Date) => Promise<T>,
 ): Promise<T | undefined> {
+  const { cache, release } = await tickCache(deps.cache, lease.waitMs);
   const mine = crypto.randomUUID();
-  const cache = await takeLease(deps, lease, mine);
-  if (cache === undefined) {
+  if (!(await cache.exclusive_set(lease.key, mine, lease.ttlSec))) {
     return undefined;
   }
   try {
@@ -95,12 +59,7 @@ export async function runPathTick<T>(
     }
     return await work(now);
   } finally {
-    const release = () => releaseOwnedKey(cache, lease.key, mine);
-    await (
-      lease.waitMs === undefined
-        ? release()
-        : withDeadline(lease.waitMs, release)
-    ).catch((error: unknown) => {
+    await release(lease.key, mine).catch((error: unknown) => {
       logger.warn(
         `Lease ${lease.key} not released: ${error instanceof Error ? error.name : 'Error'}`,
       );
