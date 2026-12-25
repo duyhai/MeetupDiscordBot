@@ -892,6 +892,7 @@ svg.heat a.hm-link rect{cursor:pointer}
   background:var(--fg);color:var(--bg);border-radius:8px;font-size:var(--t-sm);box-shadow:0 6px 18px rgb(0 0 0 / .25);
   overflow-wrap:anywhere;pointer-events:none}
 .hm-tip strong,.hm-tip span{display:block}
+@media print{.hm-tip{display:none}}
 nav.year-nav{display:flex;align-items:center;gap:var(--s3);flex-wrap:wrap;margin:var(--s3) 0 0}
 nav.year-nav .disabled{opacity:.45;cursor:default}
 @media (max-width:480px){nav.year-nav{justify-content:space-between}nav.year-nav strong{order:-1;flex-basis:100%}}

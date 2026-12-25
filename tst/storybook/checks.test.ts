@@ -26,6 +26,30 @@ const DISCORD_ID = '1'.repeat(18);
 const BOT_TOKEN = `M${'a'.repeat(23)}.${'b'.repeat(6)}.${'c'.repeat(27)}`;
 const PAY_KEY = `sk_${'live'}_${'d'.repeat(24)}`;
 const MEMBER_ID = '312345678';
+const SIGN_IN_TOKEN = `ey${'J'}hbGciOi.ey${'J'}zdWIiOi.${'g'.repeat(20)}`;
+const PHONE = ['425', '555', '0123'].join('-');
+const MAC_PATH = ['', 'Users', 'sample', 'notes.txt'].join('/');
+const LINUX_PATH = ['', 'home', 'sample', 'notes.txt'].join('/');
+/** An outside link as a page holds it: the note page's, with the address encoded. */
+const noted = (address: string, times = 1) => {
+  let text = address;
+  for (let i = 0; i < times; i += 1) {
+    text = encodeURIComponent(text);
+  }
+  return `<a href="../note/default.html#kind=out&amp;path=${text}">x</a>`;
+};
+const MEMBER_LINK = `https://www.meetup.com/members/${MEMBER_ID}/`;
+const EVENT_LINK = `https://www.meetup.com/sample-group/events/${MEMBER_ID}/`;
+/** Ways a bundle writes a new line, a tab, a slash or a space in a string. */
+const ESCAPES = [
+  ...['n', 't', 'r', 'b', 'f', 'v'].map((letter) => `\\${letter}`),
+  '\\x2F',
+  '\\x20',
+  '\\u002f',
+  '\\u0020',
+  // As in a string inside a string.
+  '\\\\n',
+];
 
 describe('page previews: what looks like real data', () => {
   it('an email address in any spelling', () => {
@@ -89,12 +113,90 @@ describe('page previews: what looks like real data', () => {
     expect(findLeaks('member 3123456.', { own: true })).toEqual([]);
   });
 
+  it('a number inside a link, however often its address was encoded', () => {
+    const own = { own: true, allowed: new Set<string>() };
+    for (const address of [MEMBER_LINK, EVENT_LINK]) {
+      for (const times of [0, 1, 2, 3]) {
+        expect(findLeaks(noted(address, times), own), `${times}`).toEqual([
+          MEMBER_ID,
+        ]);
+      }
+    }
+    // Small letters in the escape, and digits that are escapes themselves.
+    expect(findLeaks(`members%2f${MEMBER_ID}`, own)).toEqual([MEMBER_ID]);
+    expect(findLeaks('%33%31%32%33%34%35%36%37%38', own)).toEqual([MEMBER_ID]);
+    // A letter of a language with its own letters stands before it.
+    expect(findLeaks(`%C3%A9${MEMBER_ID}`, own)).toEqual([MEMBER_ID]);
+    // What is no escape is left alone, and a short id is still fine.
+    expect(findLeaks('100% of %zz and %F', own)).toEqual([]);
+    expect(findLeaks(noted('https://x.example/members/2009/'), own)).toEqual(
+      [],
+    );
+  });
+
+  it('an email or a Discord id hidden the same way, said once', () => {
+    expect(findLeaks(encodeURIComponent(encodeURIComponent(EMAIL)))).toEqual([
+      encodeURIComponent(EMAIL),
+    ]);
+    expect(findLeaks(`path=%2F${DISCORD_ID}`)).toEqual([DISCORD_ID]);
+  });
+
+  it('a phone number with separators', () => {
+    for (const phone of [
+      PHONE,
+      PHONE.replaceAll('-', '.'),
+      PHONE.replaceAll('-', ' '),
+      '(425) 555-0123',
+      '(425)555-0123',
+      `+1 ${PHONE}`,
+      `1-${PHONE}`,
+      '+1.425.555.0123',
+      '425 - 555 - 0123',
+      '+44 20 7946 0958',
+      '+49 (30) 1234 567',
+      '+33 6 12 34 56 78',
+      encodeURIComponent('(425) 555-0123'),
+    ]) {
+      expect(findLeaks(`call ${phone} today`), phone).toHaveLength(1);
+    }
+  });
+
+  it('a login token, and a path on somebody\u2019s computer', () => {
+    expect(findLeaks(`token=${SIGN_IN_TOKEN};`)).toHaveLength(1);
+    for (const where of [
+      MAC_PATH,
+      LINUX_PATH,
+      `file://${LINUX_PATH}`,
+      LINUX_PATH.replace('/notes.txt', ''),
+      encodeURIComponent(MAC_PATH),
+      encodeURIComponent(LINUX_PATH),
+    ]) {
+      expect(findLeaks(`see "${where}"`), where).toHaveLength(1);
+    }
+    // The previews' own folder for Home, and a file name in it.
+    expect(
+      findLeaks('"../home/default.html" "page/home/a.html" "/home" /users/1'),
+    ).toEqual([]);
+  });
+
+  it('a number right after a JavaScript escape, whose last letter is no letter of the text', () => {
+    const rules = { own: true, allowed: new Set(['2147483647']) };
+    for (const escape of ESCAPES) {
+      const text = `x="id${escape}${MEMBER_ID}"`;
+      expect(findLeaks(text, rules), escape).toEqual([MEMBER_ID]);
+      // A listed number stays allowed there, and a short one is no leak.
+      expect(findLeaks(`"${escape}2147483647"`, rules), escape).toEqual([]);
+      expect(findLeaks(`"${escape}3123456"`, rules), escape).toEqual([]);
+    }
+  });
+
   it('nothing in ordinary page text and code', () => {
     expect(
       findLeaks(
         'Sample Ann, id 5001, event 2062, 2026-12-01T18:00:00Z, 1234567, ' +
           'site.0ebfc65fc4247d92.css 0.123456789012 save&&remember(at),at!==null ' +
-          'a[at]=b; x(at).y Math.floor.apply',
+          'a[at]=b; x(at).y Math.floor.apply 2026-12-01 2026 12 01 1000 ' +
+          '10-20-30 1.5.2 M100 200 300 400 +5 10 Dec 1, 2026 7:00 #12345678x %23a1b2c3',
         { own: true },
       ),
     ).toEqual([]);
@@ -112,6 +214,14 @@ describe('page previews: what looks like real data', () => {
 describe('page previews: what leaves the previews', () => {
   const exists = (file: string) => file.startsWith('../');
   const stray = (page: string) => strayLinks(page, exists);
+
+  it('the address a page gives itself in place of its own', () => {
+    expect(
+      stray(
+        '<script data-address="/dashboard/bans">history.replaceState(null,"",1)</script>',
+      ),
+    ).toEqual(['data-address="/dashboard/bans"']);
+  });
 
   it('a button that sends its form somewhere of its own', () => {
     expect(
@@ -269,6 +379,40 @@ function step(
   return { status: run.status, text: `${run.stdout}${run.stderr}` };
 }
 
+/**
+ * The same step with one of its tools breaking (exit 2, nothing said) the
+ * nth time it is called; 0: never. Also how often the tool was called.
+ */
+function brokenStep(
+  out: string,
+  tool: string,
+  nth: number,
+): { status: number | null; text: string; calls: number } {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'previews-tools-'));
+  made.push(bin);
+  const count = path.join(bin, 'calls');
+  fs.writeFileSync(count, '');
+  const real = spawnSync('sh', ['-c', `command -v ${tool}`], {
+    encoding: 'utf8',
+  }).stdout.trim();
+  fs.writeFileSync(
+    path.join(bin, tool),
+    `#!/bin/sh\necho x >> '${count}'\n` +
+      `[ "$(wc -l < '${count}')" -eq ${nth} ] && exit 2\n` +
+      `exec '${real}' "$@"\n`,
+    { mode: 0o755 },
+  );
+  const run = spawnSync('bash', [SCRIPT, out], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+  });
+  return {
+    status: run.status,
+    text: `${run.stdout}${run.stderr}`,
+    calls: fs.readFileSync(count, 'utf8').length / 2,
+  };
+}
+
 /** What a real leak would look like, and where it would end up. */
 const PLANTS: [string, { file: string; text: string | Buffer }, string][] = [
   [
@@ -342,6 +486,74 @@ const PLANTS: [string, { file: string; text: string | Buffer }, string][] = [
     },
     'b.html',
   ],
+  ...[',', ' ', '"', '|', '-'].map((between): (typeof PLANTS)[number] => [
+    `a member id one character (${between}) after a listed number`,
+    {
+      file: 'assets/iframe-abc.js',
+      text: `var list=[2147483647${between}${MEMBER_ID}];`,
+    },
+    MEMBER_ID,
+  ]),
+  [
+    'a member id one character after two short numbers',
+    { file: 'page/home/b.html', text: `<p>12,2009,${MEMBER_ID}</p>` },
+    MEMBER_ID,
+  ],
+  ...ESCAPES.map((escape): (typeof PLANTS)[number] => [
+    `a member id right after ${escape} in a story`,
+    {
+      file: 'assets/home.stories-abc.js',
+      text: `export const Busy={args:{note:"Sample${escape}${MEMBER_ID}"}};`,
+    },
+    `${MEMBER_ID}`,
+  ]),
+  [
+    'a member id in a link that goes to the note page',
+    { file: 'page/home/b.html', text: noted(MEMBER_LINK) },
+    'b.html',
+  ],
+  [
+    'an event id in a link that goes to the note page',
+    { file: 'page/home/b.html', text: noted(EVENT_LINK) },
+    'b.html',
+  ],
+  [
+    'a member id in an address encoded twice',
+    { file: 'page/home/b.html', text: noted(MEMBER_LINK, 2) },
+    'b.html',
+  ],
+  [
+    'an event id in an address encoded three times, in a story',
+    { file: 'assets/home.stories-abc.js', text: noted(EVENT_LINK, 3) },
+    'home.stories-abc.js',
+  ],
+  [
+    'a member id encoded in the story list, and nothing else encoded',
+    { file: 'index.json', text: `{"a":"members%2F${MEMBER_ID}"}` },
+    'index.json',
+  ],
+  [
+    'an email encoded twice',
+    { file: 'page/pages.json', text: '{"a":"someone%2540example.org"}' },
+    'pages.json',
+  ],
+  ...(
+    [
+      ['a phone number with dashes', PHONE],
+      ['a phone number with brackets', '(425) 555-0123'],
+      ['a phone number with dots', PHONE.replaceAll('-', '.')],
+      ['a phone number of another country', '+44 20 7946 0958'],
+      ['a login token', SIGN_IN_TOKEN],
+      ['a path on a Mac', MAC_PATH],
+      ['a path on Linux', LINUX_PATH],
+      ['a home folder and nothing after it', '/home/sample'],
+      ['a path on a Mac in a link', encodeURIComponent(MAC_PATH)],
+    ] as const
+  ).map(([name, leak]): (typeof PLANTS)[number] => [
+    name,
+    { file: 'page/home/b.html', text: `<!doctype html><p>see ${leak}</p>` },
+    'b.html',
+  ]),
   [
     'an email as the app would escape a typed entity',
     {
@@ -521,6 +733,55 @@ describe('page previews: the two checks on a built copy', MANY_PROGRAMS, () => {
     for (const number of near) {
       expect(run.text).toContain(`: ${number}\n`);
     }
+  });
+
+  it('every number on a line is looked up, and named as it is', () => {
+    const run = step(
+      copy({
+        file: 'page/home/b.html',
+        text: '<p>31234567,2147483647,31234568 31234569\\n31234570</p>',
+      }),
+    );
+    expect(run.status).toBe(1);
+    for (const number of ['31234567', '31234568', '31234569', '31234570']) {
+      expect(run.text).toContain(`page/home/b.html:1: ${number}\n`);
+    }
+    expect(run.text).not.toContain('2147483647');
+  });
+
+  // A tool that breaks finds nothing, which must not read as "nothing there".
+  it.each(['grep', 'sed', 'find', 'tr', 'perl', 'mktemp'])(
+    'the step fails when a %s in it breaks, whichever one',
+    (tool) => {
+      // With a harmless encoded address, so the decoded copy is read too.
+      const out = copy({
+        file: 'page/home/b.html',
+        text: noted('https://x.example/members/2009/'),
+      });
+      const clean = brokenStep(out, tool, 0);
+      expect(clean.status, clean.text).toBe(0);
+      expect(clean.calls).toBeGreaterThan(0);
+      // tr runs once a file: the first, and the last ones, are enough.
+      const calls = Array.from({ length: clean.calls }, (_, i) => i + 1);
+      const tried = calls.length > 8 ? [1, ...calls.slice(-4)] : calls;
+      for (const nth of tried) {
+        const run = brokenStep(out, tool, nth);
+        expect(run.status, `${tool} number ${nth}: ${run.text}`).toBe(1);
+        expect(run.text).toContain('::error title=');
+        expect(run.text).not.toContain('looks like real data: no email');
+      }
+    },
+  );
+
+  it('the step fails on a file it cannot read, and on a missing part', () => {
+    const locked = copy();
+    fs.chmodSync(path.join(locked, 'assets/iframe-abc.js'), 0o000);
+    expect(step(locked).status).toBe(1);
+    const part = copy();
+    fs.rmSync(path.join(part, 'iframe.html'));
+    const run = step(part);
+    expect(run.status).toBe(1);
+    expect(run.text).toContain('The previews could not be checked');
   });
 
   it('a NUL byte hides nothing: the file is read all the same, by both', () => {
