@@ -741,6 +741,16 @@ imported; ones already stored stay as they are and can still be lifted.
     anything is looked up about a host and again right before the claim; one
     that cannot be read sends nothing and is tried again. It stops only this
     message: answers about host and co-host requests never look at it.
+- **Who paid for an event (flag `event-fees`, ships Off).** The list a host
+  ticks off by hand (`src/lib/fees/paidList.ts`, `src/web/host/paidListPage.ts`).
+  The site never holds or moves money, and only the host who set the fee can
+  open the list.
+  - *A press counts once.* Each payment row counts its own changes
+    (`version` in `event_fee_payments`; a row made by "Mark paid" starts at
+    1). A press carries the number its page showed, so one from an old page
+    changes nothing, also when the row looks the same again. "Paid how?" is
+    not such a change.
+  - *A sign-in that opens check-in only* never reaches a fee page.
 - **Reused picture check (flag `reused-picture`, ships Off).** Asks
   leadership to compare when a group member's Meetup profile picture looks
   like the photo on an active ban record, also when it was resized or

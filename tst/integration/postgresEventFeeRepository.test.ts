@@ -1107,6 +1107,20 @@ const codes = (...list: string[]) => {
         expect(await press(id, 'undo', 'refunded', refunded)).toBe(false);
       });
 
+      it('marking somebody paid who has no row yet makes one at version 1, not 0', async () => {
+        const { id } = await repo.setFee(fee(), HOST);
+        expect(await repo.paymentOf(id, ANN)).toBeUndefined();
+        expect(await press(id, 'mark-paid', 'unpaid', { version: 0 })).toBe(
+          true,
+        );
+        expect(await repo.paymentOf(id, ANN)).toMatchObject({
+          state: 'paid',
+          version: 1,
+        });
+        // So a second press from the page that showed no row does nothing.
+        expect(await press(id, 'undo', 'paid', { version: 0 })).toBe(false);
+      });
+
       it('each change by the person counts as one too: said, taken back, said again', async () => {
         const id = await said();
         expect(await versionOf(id)).toBe(1);
