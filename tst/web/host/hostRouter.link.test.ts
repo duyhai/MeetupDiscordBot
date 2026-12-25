@@ -1690,7 +1690,9 @@ describe('Link your Discord account: joining the server and running Verify', () 
       const continuePage = await refresh(app);
       expect(continuePage.status).toBe(200);
       // Already linked: this step only adds them to the server.
+      expect(continuePage.text).toContain('<h1>Join our Discord server</h1>');
       expect(continuePage.text).not.toContain('Link your Discord account');
+      expect(continuePage.text).not.toContain('Verify on Discord');
       app.isServerMember.mockResolvedValue(true);
       const ran = await refresh(app);
       expect(ran.text).toContain('You are verified');

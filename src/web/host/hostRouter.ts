@@ -2830,7 +2830,9 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     // A linked host comes here from "Refresh roles and badges" when they are
     // not in the server: nothing is left to link.
     const linking = session.discordUserId === null;
-    const title = linking ? 'Link your Discord account' : 'Verify on Discord';
+    const title = linking
+      ? 'Link your Discord account'
+      : 'Join our Discord server';
     const steps = linking
       ? html`<ol>
           <li>
