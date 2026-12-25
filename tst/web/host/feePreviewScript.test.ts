@@ -59,6 +59,7 @@ function open(
 function setFeePage() {
   const { win, one } = open(
     setFeeBody({
+      today: '2026-12-01',
       event: {
         id: '312000001',
         title: 'Sample noodle night',

@@ -282,7 +282,8 @@ export const DISCORD_RESULT_MESSAGES = (
   origin: string,
 ): Partial<Record<DecisionCode, string>> => ({
   published: '✅ Approved and published on Meetup.',
-  denied: '❌ Denied. The host sees your reason on their dashboard.',
+  denied:
+    '❌ Denied. The host sees your reason on their dashboard, and may also get it as a private Discord message.',
   failed: `⚠️ Approved, but publishing failed. Retry it on the website: <${queueUrl(origin)}>`,
   stale: 'Someone just acted on this request. Nothing was changed.',
   'still-publishing':

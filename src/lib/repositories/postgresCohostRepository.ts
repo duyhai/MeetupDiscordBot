@@ -227,11 +227,13 @@ DO $do$
 DECLARE t TEXT;
 BEGIN
   -- Tables made before 'lapsed' existed; checked first, so later starts take no lock.
+  -- The CASE keeps the server from reading checks of tables in other schemas.
   FOREACH t IN ARRAY ARRAY['cohost_requests', 'cohost_request_events'] LOOP
     IF NOT EXISTS (
       SELECT 1 FROM pg_constraint
        WHERE conrelid = to_regclass(t) AND conname = t || '_status_check'
-         AND pg_get_constraintdef(oid) LIKE '%lapsed%'
+         AND CASE WHEN conrelid = to_regclass(t)
+           THEN pg_get_constraintdef(oid) LIKE '%lapsed%' ELSE false END
     ) THEN
       EXECUTE format('ALTER TABLE %I DROP CONSTRAINT IF EXISTS %I', t, t || '_status_check');
       EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK (status IN ${STATUSES_SQL.replaceAll("'", "''")})',
@@ -729,6 +731,29 @@ export class PostgresCohostRepository {
       [id, eventId, at],
     );
     return rowCount === 1;
+  }
+
+  /**
+   * A waiting request that closed on its own -> lapsed, so it stays closed:
+   * undefined when it was answered, closed, or moved to another event
+   * meanwhile.
+   */
+  async closeUnanswered(
+    id: string,
+    seenVersion: number,
+  ): Promise<CohostRequest | undefined> {
+    if (!REQUEST_ID.test(id)) {
+      return undefined;
+    }
+    return this.change(
+      'co-host request close unanswered',
+      'system',
+      `UPDATE cohost_requests
+          SET status = 'lapsed', version = version + 1, updated_at = now()
+        WHERE id = $1 AND version = $2 AND status = 'pending'
+        RETURNING *`,
+      [id, seenVersion],
+    );
   }
 
   /**
