@@ -108,7 +108,7 @@ const WERE_THERE = 'They were there';
 const CHANGED =
   'The mark on our site has changed since this report. The next report settles it.';
 const UPDATES =
-  'The numbers on this page update in about 15 minutes, or later if a report cannot be built right now.';
+  'The rest of this page updates in about 15 minutes, or later if a report cannot be built right now.';
 
 /** Every code a POST can send back in `?mark=`, with its fixed text. */
 const MARK_MESSAGES = {
@@ -406,7 +406,7 @@ function forgivenSection(
           ? html`<p>These no-shows stay on record and do not count.</p>`
           : html`<p class="muted">Nobody is forgiven this month.</p>`
       }
-      <ul>
+      <ul class="mark-list">
         ${shown.map(
           (e) =>
             html`<li>
@@ -559,7 +559,7 @@ function forgiveButton(
         ${name} has ${n} counted ${n === 1 ? 'no-show' : 'no-shows'}. A forgiven
         one stays on record and no longer counts. Nothing changes on Meetup.
       </p>
-      <ul>
+      <ul class="mark-list">
         ${counted.map(
           ({ entry, source }) =>
             html`<li>

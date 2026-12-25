@@ -929,7 +929,7 @@ function cardHtml(v: CardView): SafeHtml {
     }
     ${caseBody(v)} ${upcomingBody(v.upcoming, v.now)} ${suspensionBody(v)}
     ${outsideBody} ${elsewhereBody} ${message.inline}
-    ${message.modal ? '' : meetupLine(profile)}
+    ${message.modal || v.outdated ? '' : meetupLine(profile)}
     ${
       row.notes.trim()
         ? html`<p class="ws-notes">

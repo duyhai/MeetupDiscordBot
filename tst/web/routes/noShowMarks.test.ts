@@ -694,7 +694,7 @@ describe('sending an answer', () => {
       leadershipConfirmed: true,
     });
     expect(words(section((await get(`${MONTH}?mark=saved`)).raw))).toContain(
-      'Saved. The numbers on this page update in about 15 minutes, or later if a report cannot be built right now.',
+      'Saved. The rest of this page updates in about 15 minutes, or later if a report cannot be built right now.',
     );
     expect((await get(`${MONTH}?mark=<b>`)).raw).not.toContain('<b>');
   });
@@ -875,6 +875,7 @@ describe('forgiving a no-show from a card', () => {
       'With one counted no-show, this is now a warning. The card changes when the report is built again, in about 15 minutes.',
     );
     expect(text).not.toContain('Suspend member');
+    expect(text).not.toContain('send the message');
     expect(text).not.toContain('Record suspension');
     // Nor from a page that was open already.
     const confirm = await get(`${MONTH}/rows/1/suspend`);
