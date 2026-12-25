@@ -5,9 +5,13 @@ import { Logger } from 'tslog';
 import type { FeatureService } from '../../lib/features/service.js';
 import {
   PAY_METHODS,
+  FeeFormErrors,
+  PAY_BY_DAYS,
   dollars,
+  openPayByDays,
   parseFeeForm,
   payByDate,
+  payPageClosed,
 } from '../../lib/fees/feeRules.js';
 import {
   PaidRow,
@@ -300,6 +304,7 @@ export function registerFeeRoutes(
       status: page.status,
       body: setFeeBody({
         event,
+        today: localDay(now()),
         hostName: event.hostName,
         csrfToken: session.csrfToken,
         view: page.view ?? savedView(active, handles),
@@ -363,10 +368,20 @@ export function registerFeeRoutes(
       return;
     }
     const parsed = parseFeeForm(body);
-    if ('errors' in parsed) {
+    const errors: FeeFormErrors = 'errors' in parsed ? parsed.errors : {};
+    // Offered when the page was opened, and over since.
+    const open = openPayByDays(localDay(rsvps.startsAt), localDay(now()));
+    if (
+      PAY_BY_DAYS.some(
+        (days) => String(days) === body.payBy && !open.includes(days),
+      )
+    ) {
+      errors.payByDays = 'That pay-by date is over. Pick another one.';
+    }
+    if ('errors' in parsed || Object.keys(errors).length > 0) {
       setFeePage(res, loaded, {
         status: 422,
-        view: typedView(body, parsed.errors),
+        view: typedView(body, errors),
         notice: html`<p class="note attn">
           Nothing was saved yet. Check the fields marked below.
         </p>`,
@@ -469,6 +484,7 @@ export function registerFeeRoutes(
       payUrl: `${deps.origin}/pay/${active.slug}`,
       payBy: dayLabel(payByDate(localDay(rsvps.startsAt), active.payByDays)),
       title: rsvps.title,
+      payPageClosed: payPageClosed(rsvps.startsAt, now().getTime()),
     });
     hostPage(res, {
       title: 'Tell people about the fee',
@@ -588,6 +604,7 @@ export function registerFeeRoutes(
         payUrl: `${deps.origin}/pay/${fee.slug}`,
         payBy: dayLabel(payByDate(day, fee.payByDays)),
         title,
+        payPageClosed: payPageClosed(startsAt, now().getTime()),
       }).reminder,
       canChange: closed === undefined && startsAt.getTime() > now().getTime(),
       closed,

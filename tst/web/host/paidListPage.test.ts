@@ -261,6 +261,19 @@ describe('the paid list', () => {
     expect(text).toContain(`href="/host/fee/tell?event=${EVENT_ID}"`);
   });
 
+  it.each([
+    ['13 days after the event', '2026-12-25T02:00:00Z', true],
+    ['14 days after', '2026-12-26T02:00:00Z', false],
+  ])('the reminder, %s: pay there is %s', async (_name, now, there) => {
+    const { get } = await setup({ now: new Date(now) });
+    for (const path of [PAGE, PAGE.replace('paid', 'tell')]) {
+      // eslint-disable-next-line no-await-in-loop
+      const { text } = await get(path);
+      expect(text.includes('Pay here: https://')).toBe(there);
+      expect(text.includes('Message me on Meetup to pay it.')).toBe(!there);
+    }
+  });
+
   it('"Change fee" is there until the event starts', async () => {
     const before = await (await setup()).get();
     expect(before.text).toContain('Change fee');

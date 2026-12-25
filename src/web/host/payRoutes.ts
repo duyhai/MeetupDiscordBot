@@ -11,6 +11,7 @@ import {
   HANDLES_SHOWN_DAYS,
   PAY_METHODS,
   PayMethod,
+  dollars,
 } from '../../lib/fees/feeRules.js';
 import { isSlug } from '../../lib/fees/payCode.js';
 import {
@@ -248,6 +249,7 @@ async function showPayPage(
           hasDashboard: session.role !== 'attendee',
         }
       : undefined,
+    now: new Date((deps.now ?? Date.now)()),
     app: typeof ask.query.app === 'string' ? ask.query.app : undefined,
     signedOutAgain: ask.query.again === '1',
   });
@@ -366,6 +368,19 @@ export function registerPayActions(
         if (which === 'said') {
           if (method === undefined || view.handles[method] === undefined) {
             refuse(422, 'Pick how you paid, then try again.');
+            return;
+          }
+          // Only what their page showed is recorded as paid.
+          if (
+            view.payment.state !== 'paid' &&
+            body.amount !== undefined &&
+            body.amount !== String(view.totalCents)
+          ) {
+            refuse(
+              409,
+              `The amount is now ${dollars(view.totalCents)}. Nothing was saved. ` +
+                'Open the pay page again to check it, then try again.',
+            );
             return;
           }
           outcome = await view.store.sayPaid(

@@ -3,12 +3,12 @@ import {
   FeeFormErrors,
   Handles,
   METHOD_NAMES,
-  PAY_BY_DAYS,
   PAY_METHODS,
   PayMethod,
   REFUND_LINES,
   RefundLine,
   dollars,
+  openPayByDays,
   payByDate,
   shownHandle,
 } from '../../lib/fees/feeRules.js';
@@ -121,10 +121,17 @@ function payByLabel(eventDay: string, days: number): string {
   return `${day} (${days} ${days === 1 ? 'day' : 'days'} before)`;
 }
 
-function payByOptions(view: FeeFormView, eventDay: string): SafeHtml[] {
-  return PAY_BY_DAYS.map((days) => {
+/** Only dates that are not over; the latest one when the picked one is. */
+function payByOptions(
+  view: FeeFormView,
+  eventDay: string,
+  today: string,
+): SafeHtml[] {
+  const open = openPayByDays(eventDay, today);
+  const picked = open.find((days) => String(days) === view.payBy) ?? open[0];
+  return open.map((days) => {
     const label = payByLabel(eventDay, days);
-    return String(days) === view.payBy
+    return days === picked
       ? html`<option value="${days}" selected>${label}</option>`
       : html`<option value="${days}">${label}</option>`;
   });
@@ -298,6 +305,8 @@ export interface SetFeePageInput {
     day: string;
     going: number;
   };
+  /** YYYY-MM-DD in the group's timezone. */
+  today: string;
   hostName: string;
   csrfToken: string;
   view: FeeFormView;
@@ -441,7 +450,7 @@ export function setFeeBody(input: SetFeePageInput): SafeHtml {
               <label class="f"
                 ><span>Pay by</span
                 ><select name="payBy">
-                  ${payByOptions(view, event.day)}</select
+                  ${payByOptions(view, event.day, input.today)}</select
                 >${errorText(errors.payByDays)}</label
               >
             </div>
@@ -567,6 +576,8 @@ export function feeTemplates(input: {
   /** As people read it: 'Wed, Dec 9'. */
   payBy: string;
   title: string;
+  /** The pay page no longer shows how to pay (HANDLES_SHOWN_DAYS). */
+  payPageClosed?: boolean;
 }): { linkOnly: string; everything: string; reminder: string } {
   const { fee, handles, payUrl, payBy, title } = input;
   const amount = dollars(fee.amountCents);
@@ -582,7 +593,11 @@ export function feeTemplates(input: {
     everything:
       `${first}\n\n${lines.join('\n')}\n` +
       `In the note, put only your code. Get your code here:\n${payUrl}`,
-    reminder: `Reminder: ${title} has a ${amount} fee, due ${payBy}. Pay here: ${payUrl}`,
+    reminder: `Reminder: ${title} has a ${amount} fee, due ${payBy}. ${
+      input.payPageClosed
+        ? 'Message me on Meetup to pay it.'
+        : `Pay here: ${payUrl}`
+    }`,
   };
 }
 

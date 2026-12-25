@@ -3,7 +3,7 @@ import type {
   FeePayment,
   PostgresEventFeeRepository,
 } from '../repositories/postgresEventFeeRepository.js';
-import { HANDLES_SHOWN_DAYS, Handles, PAY_METHODS } from './feeRules.js';
+import { Handles, PAY_METHODS, payPageClosed } from './feeRules.js';
 import { isSlug } from './payCode.js';
 import { EventNotFoundError, EventRsvps } from './rsvpRead.js';
 
@@ -98,8 +98,6 @@ export interface PayViewDeps {
   /** The clock; Date.now when left out. */
   now?: () => number;
 }
-
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** The fee's ticked ways to pay that the host still has details for. */
 function tickedHandles(fee: EventFee, saved: Handles): Handles {
@@ -207,12 +205,10 @@ export async function payView(
     // start saved with the fee: an event moved to a later date keeps its
     // pay page open for 14 days after the new date. A start that cannot
     // be read is not "still open": nothing about where to pay is shown.
-    const startMs = rsvps.startsAt.getTime();
-    if (!Number.isFinite(startMs)) {
+    if (!Number.isFinite(rsvps.startsAt.getTime())) {
       return { kind: 'unavailable' };
     }
-    const now = (deps.now ?? Date.now)();
-    if (now >= startMs + HANDLES_SHOWN_DAYS * DAY_MS) {
+    if (payPageClosed(rsvps.startsAt, (deps.now ?? Date.now)())) {
       // Long over: no handle is read, and no payment row is made.
       const payment = await deps.fees.paymentOf(fee.id, viewerId);
       return { kind: 'closed', event, payment };
