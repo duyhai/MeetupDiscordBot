@@ -13,10 +13,12 @@ import {
 import { checkinNoteLinks } from '../../../src/lib/checkin/noteLinks.js';
 import type { LogEntry } from '../../../src/lib/helpers/discordLogger.js';
 import { EventNotFoundError } from '../../../src/lib/fees/rsvpRead.js';
+import type { PostgresCheckinRepository } from '../../../src/lib/repositories/postgresCheckinRepository.js';
 import { sampleEvent } from '../../web/host/checkinFakes.js';
 
 const NOW = new Date('2026-12-13T05:00:00Z');
-const waiting = (n: number) =>
+type Waiting = Awaited<ReturnType<PostgresCheckinRepository['waitingDoubts']>>;
+const waiting = (n: number): Waiting =>
   Array.from({ length: n }, (_, i) => ({
     eventId: String(900 + i),
     memberId: String(1001 + i),
