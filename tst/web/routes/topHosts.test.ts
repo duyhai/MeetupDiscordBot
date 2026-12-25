@@ -130,7 +130,9 @@ describe('top hosts page', () => {
     const leaderboard = vi.fn(leaderboardOf(EVENTS, NAMES));
     const out = await (await setup(leaderboard)).req.get(PAGE);
     expect(out.status).toBe(302);
-    expect(out.headers.location).toBe('/dashboard/login');
+    expect(out.headers.location).toBe(
+      '/dashboard/login?next=%2Fdashboard%2Ftop-hosts',
+    );
 
     let staff = true;
     let clock = PAGE_NOW.getTime();

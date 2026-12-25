@@ -1,5 +1,6 @@
 import Configuration from '../../configuration.js';
 import type { BanRow, BanState } from '../../lib/bans/types.js';
+import { banRecordPath } from '../../lib/reports/dashboardPaths.js';
 import {
   SafeHtml,
   banCardTarget,
@@ -154,6 +155,18 @@ function accountCount(card: BanReferenceCard): SafeHtml | '' {
       >`;
 }
 
+/** To the ban's own pop-up on the ordinary list: its ids, notes and forms. */
+function manageLink(card: BanReferenceCard): SafeHtml | '' {
+  const path = banRecordPath(card.id);
+  return path === undefined
+    ? ''
+    : html`<a
+        href="${localUrl(path)}"
+        aria-label="${`Manage ban #${card.id}, ${card.name}`}"
+        >Manage</a
+      >`;
+}
+
 function cardHtml(card: BanReferenceCard): SafeHtml {
   return html`<li data-banref-key="${card.filterKey}">
     ${banCardTarget(card.id)} ${face(card)}
@@ -166,12 +179,12 @@ function cardHtml(card: BanReferenceCard): SafeHtml {
           >${card.bannedOn ? `Banned ${card.bannedOn}` : 'Ban date unknown'}</span
         ></span
       >
-      ${accountCount(card)}
+      ${accountCount(card)} ${manageLink(card)}
     </div>
   </li>`;
 }
 
-/** The one link out of the view (a new tab); nothing if safeHref refuses the address. */
+/** The one link away from this site (a new tab); nothing if safeHref refuses the address. */
 function meetupMembersLink(): SafeHtml | '' {
   const href = safeHref(MEETUP_MEMBERS_URL);
   return href

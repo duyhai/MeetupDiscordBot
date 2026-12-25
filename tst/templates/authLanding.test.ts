@@ -139,3 +139,21 @@ describe('getAuthLandingPage', () => {
     expect(getAuthLandingPage('success', 'Yay!')).toContain('meetupBotHandoff');
   });
 });
+
+describe('getAuthLandingPage on paper', () => {
+  it.each(['success', 'error'] as const)(
+    'prints the %s page black on white: its dark background is left out of a print',
+    (status) => {
+      const page = getAuthLandingPage(status, 'Sample message');
+      const print = page.slice(page.indexOf('@media print {'));
+      expect(page).toContain('@media print {');
+      expect(print).toMatch(
+        /body, \.container, h1, \.secondary, \.secondary a, \.btn, \.btn:hover \{\s*background: #fff;\s*color: #000;/,
+      );
+      // After the screen's colours, so it wins.
+      expect(page.indexOf('.secondary a {')).toBeLessThan(
+        page.indexOf('@media print {'),
+      );
+    },
+  );
+});

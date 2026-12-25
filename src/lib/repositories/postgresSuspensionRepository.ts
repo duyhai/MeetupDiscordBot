@@ -4,11 +4,14 @@ import { Logger } from 'tslog';
 import { recommendedSuspensionDays } from '../helpers/noShowReport.js';
 import { linkWindow } from '../workspace/months.js';
 import {
+  DASHBOARD_CONNECTION_TIMEOUT_MS,
   DASHBOARD_LOCK_CLASS,
   DASHBOARD_LOCK_TIMEOUT_MS,
   MEMBER_LOCK_CLASS,
   DashboardTransactionOptions,
   inDashboardTransaction,
+  limitedRead,
+  ReadLimit,
 } from './dashboardPool.js';
 import {
   InsertManyOptions,
@@ -473,6 +476,8 @@ export class PostgresSuspensionRepository implements SuspensionRepository {
       max: suspensionPoolSize(),
       ssl: isLocal ? undefined : { rejectUnauthorized: false },
       allowExitOnIdle: true,
+      // A connection that opens but never answers gives its place back.
+      connectionTimeoutMillis: DASHBOARD_CONNECTION_TIMEOUT_MS,
     });
     this.pool.on('error', (error) => {
       logger.error(`Postgres pool error: ${String(error)}`);
@@ -1005,6 +1010,35 @@ export class PostgresSuspensionRepository implements SuspensionRepository {
     );
     const row = result.rows[0];
     return { active: row.active, past: row.past, voided: row.voided };
+  }
+
+  /**
+   * The active suspensions whose last day is from `today` through `until`
+   * (both YYYY-MM-DD, group time): how many, and the first of those days.
+   */
+  async countEndingBy(
+    today: string,
+    until: string,
+    limit?: ReadLimit,
+  ): Promise<{ count: number; first: string | undefined }> {
+    if (![today, until].every((d) => typeof d === 'string' && DAY.test(d))) {
+      throw new RangeError('days must be YYYY-MM-DD');
+    }
+    const result = await limitedRead<{
+      count: number;
+      first: string | null;
+    }>(
+      this.pool,
+      'suspension count read',
+      limit,
+      `SELECT count(*)::int AS count,
+              to_char(min(${LAST_DAY}), 'YYYY-MM-DD') AS first
+         FROM suspension_records
+        WHERE ${STATE_WHERE.active} AND ${LAST_DAY} <= $2::date`,
+      [today, until],
+    );
+    const row = result.rows[0];
+    return { count: row.count, first: row.first ?? undefined };
   }
 
   /**

@@ -2,7 +2,8 @@
  * The staff sign-in and "not staff" pages changed how they look, not who
  * gets in. The snapshot was recorded from main before that change: status,
  * Location and every header, for each kind of visitor and address. A change
- * to it is a change to access, not to layout.
+ * to it is a change to access, not to layout. One was made on purpose: a
+ * signed-out visitor's address now names the dashboard page to come back to.
  */
 import path from 'node:path';
 

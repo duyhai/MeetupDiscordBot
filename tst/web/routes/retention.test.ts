@@ -798,7 +798,9 @@ describe('retention page', () => {
     const { retention, req } = await setup();
     const res = await req.get(PAGE);
     expect(res.status).toBe(302);
-    expect(res.headers.location).toBe('/dashboard/login');
+    expect(res.headers.location).toBe(
+      '/dashboard/login?next=%2Fdashboard%2Fretention',
+    );
     expect(retention).not.toHaveBeenCalled();
   });
 });

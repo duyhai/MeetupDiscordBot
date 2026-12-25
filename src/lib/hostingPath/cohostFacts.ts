@@ -11,7 +11,7 @@ export interface FactSources {
   attended: (memberId: string) => Promise<number>;
   quizPassed: (memberId: string) => Promise<boolean>;
   suspensions: () => Promise<Pick<SuspensionRepository, 'listByMemberId'>>;
-  bans: () => Promise<Pick<PostgresBanRepository, 'activeMemberIds'>>;
+  bans: () => Promise<Pick<PostgresBanRepository, 'isBanned'>>;
   now: () => Date;
   /** Tests only. */
   deadlineMs?: number;
@@ -29,7 +29,7 @@ const bannedNow = async (
   sources: Pick<FactSources, 'bans'>,
   memberId: string,
 ): Promise<boolean> =>
-  (await (await sources.bans()).activeMemberIds([memberId])).has(memberId);
+  (await sources.bans()).isBanned({ meetupIds: [memberId], discordIds: [] });
 
 /** An active ban or suspension. Rejects when either cannot be read; never "no" instead. */
 export async function barredNow(

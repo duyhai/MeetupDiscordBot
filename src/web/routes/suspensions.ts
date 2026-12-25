@@ -339,7 +339,11 @@ function recordsTable(
       : html`<p>No ${TAB_LABELS[state].toLowerCase()} suspensions.</p>`;
   }
   const { voided } = view;
-  return html`<table class="stack records">
+  // prettier-ignore
+  const table = voided
+    ? html`<table class="stack records voided">`
+    : html`<table class="stack records">`;
+  return html`${table}
       <thead>
         <tr>
           <th class="rec-short">Record</th>
@@ -536,8 +540,11 @@ export const ADD_SUSPENSION_MESSAGES = {
     'Suspension recorded and posted to the moderation log. It counts and is listed exactly as one recorded from the CSV.',
   invalid:
     'That request could not be understood. Reload the page and try again.',
+  'member-id-looks-like-discord':
+    'That looks like a Discord id: Meetup ids are shorter. Use the number in the link to their Meetup profile. Nothing was recorded.',
   'bad-member-id':
-    'The member id must be the Meetup member number (1 to 20 digits, the number in their Meetup profile link). Nothing was recorded.',
+    'The member id must be the number in their Meetup profile link: ' +
+    'digits only, not starting with 0, at most 16 digits. Nothing was recorded.',
   'bad-duration': `The length must be a whole number of days from 1 to ${SUSPENSION_DAYS_MAX}. Nothing was recorded.`,
   'bad-date': `The date must be a real date from ${FIRST_SUSPENSION_DAY} through today. Nothing was recorded.`,
   'notes-required':

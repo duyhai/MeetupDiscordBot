@@ -169,6 +169,8 @@ describe('checkSuspensionForm', () => {
     [{ memberId: '0123' }, 'bad-member-id'],
     [{ memberId: '12a' }, 'bad-member-id'],
     [{ memberId: '1'.repeat(21) }, 'bad-member-id'],
+    [{ memberId: '1'.repeat(17) }, 'member-id-looks-like-discord'],
+    [{ memberId: '9'.repeat(20) }, 'member-id-looks-like-discord'],
     [{ durationDays: '0' }, 'bad-duration'],
     [{ durationDays: '-5' }, 'bad-duration'],
     [{ durationDays: '1.5' }, 'bad-duration'],
