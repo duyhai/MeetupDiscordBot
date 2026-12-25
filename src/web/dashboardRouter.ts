@@ -629,6 +629,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       fail(res, 503);
       return;
     }
+    // Refused with the same page as no role: a refusal never reveals a ban.
     let banned = false;
     try {
       banned = allowed && (await deps.isBanned(identity.id));
@@ -649,7 +650,6 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
             : `<@${identity.id}> tried to sign in without a dashboard role.`,
         });
       }
-      // The same page for both: a refusal never reveals a ban.
       send(res, 403, notStaffPage(locals(res).nonce));
       return;
     }
