@@ -25,6 +25,7 @@ import {
   CHECKIN_ANSWERS,
   CHECKIN_ID,
   CheckinAnswer,
+  CheckinNoteClaim,
   HostAnswer,
   isHostAnswer,
 } from '../../lib/checkin/types.js';
@@ -110,8 +111,9 @@ const TOO_MANY_MISSES =
 const TRY_AGAIN =
   'Check-in cannot be saved right now. Nothing was changed. Please try again in a minute.';
 /**
- * How long a mark waits for its note to be posted. The phone gives up on a
- * mark after ten seconds, so it is answered before that; the note goes on.
+ * How long a mark, or a report of somebody not on the list, waits for its
+ * note to be posted. The phone gives up on a mark after ten seconds, so it
+ * is answered before that; the note goes on.
  */
 export const NOTE_PATIENCE_MS = 5_000;
 /** How often to look whether the same note, sent by another request, went. */
@@ -575,17 +577,23 @@ export function registerCheckinRoutes(
   /**
    * Sends a note. When another request is sending the very same one (the
    * same form twice, or a phone that asked again), waits a little for what
-   * became of that one and gives the same answer.
+   * became of that one and gives the same answer. `claimed` is told of the
+   * claim before anything is posted.
    */
   const send = async (
     note: CheckinNote,
     form: { noteId?: string; again?: string; once?: string } = {},
+    claimed: (claim: CheckinNoteClaim) => void = () => undefined,
   ): Promise<Sent> => {
     const store = await deps.store();
     const went = await sendCheckinNote(
       {
         post: deps.alert,
-        claim: (input) => store.claimNote({ ...input, ...form }),
+        claim: async (input) => {
+          const claim = await store.claimNote({ ...input, ...form });
+          claimed(claim);
+          return claim;
+        },
         sent: (id) => store.noteSent(id),
         release: (id) => store.releaseNote(id),
       },
@@ -607,6 +615,35 @@ export function registerCheckinRoutes(
       }
     }
     return went;
+  };
+
+  /**
+   * Reports somebody not on the list, and answers after NOTE_PATIENCE_MS at
+   * the latest: the note is then on its way, and the page says what became
+   * of it. A host left waiting would press again, and one person would be
+   * told to leadership as two.
+   */
+  const report = async (
+    note: CheckinNote,
+    form: { again?: string; once?: string },
+  ): Promise<Sent> => {
+    const made: { claim?: CheckinNoteClaim } = {};
+    const went = send(note, form, (claim) => {
+      made.claim = claim;
+    });
+    const first = await Promise.race([
+      went,
+      pause(NOTE_PATIENCE_MS).then((): Sent | undefined => undefined),
+    ]);
+    if (first !== undefined || made.claim?.id === undefined) {
+      // Not even recorded after that long: nothing can be said yet.
+      return first ?? went;
+    }
+    return {
+      sent: 'sending',
+      id: made.claim.id,
+      person: made.claim.person,
+    };
   };
 
   const back = (
@@ -953,7 +990,7 @@ export function registerCheckinRoutes(
         // Without `add`, `note` is the note of theirs that did not go: the
         // person keeps their number.
         const { sent, id }: Sent = !add
-          ? await send(
+          ? await report(
               { ...noteBase(access), kind, text: '' },
               { again: note, once },
             )

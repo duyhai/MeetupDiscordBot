@@ -896,7 +896,9 @@ const NOW = new Date('2026-12-12T02:30:00Z');
       const add = { ...note, kind: 'not-on-list-add' as const, noteId: id };
       await repo.claimNote(add);
       await repo.releaseNote((await repo.claimNote(add)).id ?? '');
-      expect((await repo.notesOf(EVENT)).map((n) => n.kind)).toEqual([
+      const going = async () =>
+        (await repo.notesOf(EVENT)).filter((n) => !n.failed);
+      expect((await going()).map((n) => n.kind)).toEqual([
         'not-sure',
         'not-on-list',
         'not-on-list-add',
@@ -904,7 +906,7 @@ const NOW = new Date('2026-12-12T02:30:00Z');
       // One that was posted stays posted.
       await repo.noteSent(id ?? '');
       await repo.releaseNote(id ?? '');
-      expect(await repo.notesOf(EVENT)).toHaveLength(3);
+      expect(await going()).toHaveLength(3);
       // After five notes one is given back: a sixth can go.
       let last: string | undefined;
       for (let n = 0; n < 4; n += 1) {
@@ -932,8 +934,18 @@ const NOW = new Date('2026-12-12T02:30:00Z');
       expect(await claim('pass-on')).toBe('claimed');
       expect(await claim('not-sure', '901')).toBe('claimed');
       expect(await repo.notesOf(EVENT)).toEqual([
-        { id: expect.any(String) as string, kind: 'not-sure', memberId: ANA },
-        { id: expect.any(String) as string, kind: 'pass-on', memberId: ANA },
+        {
+          id: expect.any(String) as string,
+          kind: 'not-sure',
+          memberId: ANA,
+          by: HOST,
+        },
+        {
+          id: expect.any(String) as string,
+          kind: 'pass-on',
+          memberId: ANA,
+          by: HOST,
+        },
       ]);
     });
 

@@ -106,9 +106,12 @@ const T = Date.parse('2026-12-12T02:30:00Z');
         const failed = await report();
         const other = await report({ sentBy: COHOST });
         await repo.releaseNote(failed.id ?? '');
-        // Not counted, and not the note words go to.
-        expect((await repo.notesOf(EVENT)).map((n) => n.id)).toEqual([
-          other.id,
+        // Said to have failed, and not the note words go to.
+        expect(
+          (await repo.notesOf(EVENT)).map((n) => [n.id, n.failed === true]),
+        ).toEqual([
+          [failed.id, true],
+          [other.id, false],
         ]);
         // Somebody else is reported: a number nobody has read.
         expect((await report({ sentBy: COHOST })).person).toBe(3);
@@ -225,11 +228,99 @@ const T = Date.parse('2026-12-12T02:30:00Z');
       });
     });
 
+    describe('a note cut off by a site stop', () => {
+      const later = (minutes: number) =>
+        pool.query(
+          `UPDATE event_checkin_notes SET sent_at = sent_at - make_interval(mins => $1)
+            WHERE state = 'sending'`,
+          [minutes],
+        );
+
+      it('counts as not sent after five minutes, and not before', async () => {
+        const { id } = await report();
+        await later(4);
+        expect(await repo.notesOf(EVENT)).toEqual([
+          {
+            id,
+            kind: 'not-on-list',
+            memberId: null,
+            person: 1,
+            by: HOST,
+            sending: true,
+          },
+        ]);
+        await later(2);
+        expect(await repo.notesOf(EVENT)).toEqual([
+          {
+            id,
+            kind: 'not-on-list',
+            memberId: null,
+            person: 1,
+            by: HOST,
+            failed: true,
+          },
+        ]);
+        expect(await repo.noteState(id ?? '')).toBe('failed');
+      });
+
+      it('uses up none of the five, takes no words, and can be sent again with its number', async () => {
+        const cut = await report();
+        await later(6);
+        expect((await add(cut.id)).state).toBe('moved');
+        for (let n = 0; n < 4; n += 1) {
+          // eslint-disable-next-line no-await-in-loop
+          expect((await report()).state).toBe('claimed');
+        }
+        expect(await report({ again: cut.id })).toMatchObject({
+          state: 'claimed',
+          person: 1,
+        });
+        expect((await report()).state).toBe('limit');
+        expect((await repo.notesOf(EVENT)).map((n) => n.id)).not.toContain(
+          cut.id,
+        );
+      });
+
+      it('the same form, sent again after that, is the same person', async () => {
+        await report({ once: 'form-one1' });
+        await later(6);
+        expect(await report({ once: 'form-one1' })).toMatchObject({
+          state: 'claimed',
+          person: 1,
+        });
+        expect(await repo.notesOf(EVENT)).toHaveLength(1);
+      });
+
+      it('added words cut off are not counted as one of the three', async () => {
+        const note = await report();
+        await repo.noteSent(note.id ?? '');
+        await add(note.id);
+        await later(6);
+        for (let n = 0; n < 3; n += 1) {
+          // eslint-disable-next-line no-await-in-loop
+          expect((await add(note.id)).state).toBe('claimed');
+        }
+        expect((await add(note.id)).state).toBe('limit');
+      });
+
+      it('is posted after all when that is known late', async () => {
+        const { id } = await report();
+        await later(6);
+        await repo.noteSent(id ?? '');
+        expect(await repo.noteState(id ?? '')).toBe('sent');
+      });
+    });
+
     it('a note is given back by its own id: never the other one its host has under way', async () => {
       const first = await report();
       const second = await report();
       await repo.releaseNote(first.id ?? '');
-      expect((await repo.notesOf(EVENT)).map((n) => n.id)).toEqual([second.id]);
+      expect(
+        (await repo.notesOf(EVENT)).map((n) => [n.id, n.failed === true]),
+      ).toEqual([
+        [first.id, true],
+        [second.id, false],
+      ]);
     });
 
     describe('a "not sure"', () => {
@@ -405,6 +496,23 @@ const T = Date.parse('2026-12-12T02:30:00Z');
           repo.claimNote(about),
         ]);
         expect(both.map((c) => c.state).sort()).toEqual(['claimed', 'sending']);
+      });
+
+      it('leaves out the events it is told to, so newer ones are reached', async () => {
+        await doubt();
+        await repo.doubt({
+          eventId: '901',
+          memberId: ANA,
+          host: HOST,
+          at: new Date(T + 1000),
+        });
+        const events = async (without?: string[]) =>
+          (await repo.waitingDoubts(new Date(0), 1, without)).map(
+            (d) => d.eventId,
+          );
+        expect(await events()).toEqual([EVENT]);
+        expect(await events([EVENT])).toEqual(['901']);
+        expect(await events([EVENT, '901'])).toEqual([]);
       });
 
       it('a note from before this was kept counts as sent', async () => {

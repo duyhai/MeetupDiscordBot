@@ -3,6 +3,7 @@ import dayjs from 'dayjs';
 import {
   CheckinPerson,
   CheckinView,
+  ReportedNote,
   allowedAnswers,
   canFinish,
   leftToMark,
@@ -48,7 +49,7 @@ export interface CheckinPageContext {
   noted?: 'sent' | 'limit' | 'failed' | 'add-failed';
   /**
    * The not-on-the-list note the page is about: what words are added to, or
-   * (`noted: 'failed'`) the one that did not go and can be sent again.
+   * the one that did not go and can be sent again (see noteShown).
    */
   note?: string;
   /** New for every page: the same form sent twice is one note. */
@@ -477,6 +478,26 @@ function row(d: Draw, p: CheckinPerson): SafeHtml {
   </li>`;
 }
 
+/**
+ * The note this page is about: the one its address names, or else the
+ * viewer's own newest one that is on its way or did not go, so a host whose
+ * answer never came (or who went Back) still sees it. What is said of it is
+ * always what the store knows, never what the address claims.
+ */
+function noteShown(d: Draw): (ReportedNote & { id: string }) | undefined {
+  const { reported } = d.view;
+  const { note, noted, viewerId } = d.ctx;
+  const asked =
+    noted !== undefined && note !== undefined ? reported.get(note) : undefined;
+  if (note !== undefined && asked) {
+    return { id: note, ...asked };
+  }
+  const own = [...reported]
+    .filter(([, { by, state }]) => by === viewerId && state !== 'sent')
+    .pop();
+  return own && { id: own[0], ...own[1] };
+}
+
 /** "Someone is here who is not on the list", and what became of the note. */
 function notOnList(d: Draw): SafeHtml {
   const action = checkinAction(d.view.eventId, 'note');
@@ -489,24 +510,40 @@ function notOnList(d: Draw): SafeHtml {
         ? html`<input type="hidden" name="once" value="${d.ctx.once}" />`
         : ''
     }`;
+  const { noted } = d.ctx;
   const full =
-    d.ctx.noted === 'limit' || d.view.notOnListNotes >= NOT_ON_LIST_NOTES_MAX;
-  if ((d.ctx.noted === 'sent' || d.ctx.noted === 'add-failed') && !full) {
-    const { note } = d.ctx;
+    noted === 'limit' || d.view.notOnListNotes >= NOT_ON_LIST_NOTES_MAX;
+  const shown = noteShown(d);
+  const words = shown?.words.get(d.ctx.viewerId);
+  const wordsFailed = words ? words === 'failed' : noted === 'add-failed';
+  const sending = shown?.state === 'sending' || words === 'sending';
+  const failed =
+    shown?.state === 'failed' ||
+    (noted === 'failed' &&
+      d.ctx.about === undefined &&
+      d.ctx.note === undefined);
+  if (full && (failed || wordsFailed)) {
+    return html`<div class="ci-extra">
+      <span id="ci-note" class="ci-target"></span>
+      <p class="note attn" role="alert">
+        The note was not sent. Please message leadership.
+      </p>
+    </div>`;
+  }
+  if (shown && !failed && (!full || sending)) {
     // Words go to the event's newest note only, and never to another one
     // than the host is looking at.
-    const moved = note !== undefined && note !== d.view.newestNote;
+    const moved = shown.id !== d.view.newestNote;
     // Which person: the number leadership reads in Discord. A note from
     // before numbers has none.
-    const known = d.view.reported.get(note ?? '');
-    const person = known?.person ? `person ${known.person}` : undefined;
+    const person = shown.person ? `person ${shown.person}` : undefined;
     return html`<div class="ci-extra">
       <span id="ci-note" class="ci-target"></span>
       <div class="note ci-note-box" role="status">
         <p>
           <strong
             >${
-              known?.sending
+              sending
                 ? `Thanks. The note${person ? ` about ${person}` : ''} is on its way to leadership.`
                 : `Thanks. Leadership has been told${person ? ` about ${person}` : ''}.`
             }</strong
@@ -516,9 +553,9 @@ function notOnList(d: Draw): SafeHtml {
           Carry on with the event. You do not need to say anything to the
           person.
         </p>
-        ${d.ctx.noted === 'add-failed' ? notSentLine : ''}
+        ${wordsFailed ? notSentLine : ''}
         ${
-          moved && d.view.newestNote !== null
+          moved
             ? html`<p>
                 Another person was reported after this one, so no words can be
                 added to this note.
@@ -526,14 +563,12 @@ function notOnList(d: Draw): SafeHtml {
             : ''
         }
         ${
-          note !== undefined &&
-          !moved &&
-          d.view.noteAdditions < NOTE_ADDITIONS_MAX
+          !moved && !full && d.view.noteAdditions < NOTE_ADDITIONS_MAX
             ? html`<form method="post" action="${action}">
                 ${kind}<input type="hidden" name="add" value="1" /><input
                   type="hidden"
                   name="note"
-                  value="${note}"
+                  value="${shown.id}"
                 />
                 <label class="field"
                   >${person ? `A short note about ${person} (optional)` : 'A short note (optional)'}
@@ -548,11 +583,15 @@ function notOnList(d: Draw): SafeHtml {
             : ''
         }
       </div>
-      <form method="post" action="${action}">
-        ${kind}<button type="submit" class="ci-quiet">
-          Tell leadership about another person
-        </button>
-      </form>
+      ${
+        full
+          ? ''
+          : html`<form method="post" action="${action}">
+              ${kind}<button type="submit" class="ci-quiet">
+                Tell leadership about another person
+              </button>
+            </form>`
+      }
     </div>`;
   }
   if (full) {
@@ -563,12 +602,12 @@ function notOnList(d: Draw): SafeHtml {
   }
   return html`<div class="ci-extra">
     <span id="ci-note" class="ci-target"></span>
-    ${d.ctx.noted === 'failed' && d.ctx.about === undefined ? notSentLine : ''}
+    ${failed ? notSentLine : ''}
     <form method="post" action="${action}">
       ${kind}${
         // The one that did not go: the person keeps their number.
-        d.ctx.noted === 'failed' && d.ctx.about === undefined && d.ctx.note
-          ? html`<input type="hidden" name="note" value="${d.ctx.note}" />`
+        failed && shown
+          ? html`<input type="hidden" name="note" value="${shown.id}" />`
           : ''
       }<button type="submit" class="ci-quiet">
         Someone is here who is not on the list
@@ -878,6 +917,12 @@ export function checkinBody(
           as leadership.
         </p>`
       : '';
+  // Whom this viewer was not sure about and leadership knows of: a phone may
+  // still hold "has not gone yet" from when it answered. Only their own.
+  const knows = [...view.doubtsTold]
+    .filter(([, by]) => by === ctx.viewerId)
+    .map(([memberId]) => memberId)
+    .join(' ');
   if (view.phase === 'closed') {
     return html`<div
       data-ci-closed
@@ -886,6 +931,7 @@ export function checkinBody(
       data-ci-page="${checkinPath(view.eventId)}"
       data-ci-mark-url="${checkinPath(view.eventId, 'mark')}"
       data-ci-who="${ctx.queueMarker ?? ''}"
+      data-ci-knows="${knows}"
     >
       ${closedCard(d)}${leftSection(d)}${leader}${toldBar}
     </div>`;
@@ -900,6 +946,7 @@ export function checkinBody(
     data-ci-page="${checkinPath(view.eventId)}"
     data-ci-mark-url="${checkinPath(view.eventId, 'mark')}"
     data-ci-who="${ctx.queueMarker ?? ''}"
+    data-ci-knows="${knows}"
   >
     <section class="card">
       ${header(view)}${top(d)}${photosDownLine(view)}${leader}

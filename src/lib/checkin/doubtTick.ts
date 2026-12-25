@@ -49,6 +49,10 @@ export interface DoubtTickDeps {
  *
  * It only sends notes. It never writes a mark, a match or a no-show.
  *
+ * An event that cannot be read holds up its own notes only: the rest of the
+ * tick goes on without it. When notes wait and none of their events could
+ * be read, the tick fails, so the scheduler's alert goes out.
+ *
  * Runs at every hour, as the notes themselves do. Gives back how many went.
  */
 export async function runDoubtTick(deps: DoubtTickDeps): Promise<number> {
@@ -56,44 +60,79 @@ export async function runDoubtTick(deps: DoubtTickDeps): Promise<number> {
     return 0;
   }
   const store = await deps.store();
-  const waiting = await store.waitingDoubts(
-    new Date(deps.now().getTime() - DOUBT_KEPT_MS),
-    DOUBTS_PER_TICK,
-  );
-  let went = 0;
-  for (const { eventId, memberId, host } of waiting) {
-    let about = {
-      eventTitle: 'An event that is no longer on Meetup',
-      eventUrl: `https://www.meetup.com/${Configuration.meetup.groupUrlName}/events/${eventId}/`,
-    };
+  const since = new Date(deps.now().getTime() - DOUBT_KEPT_MS);
+  /** What each event is called in its notes; null: it could not be read. */
+  const events = new Map<
+    string,
+    { eventTitle: string; eventUrl: string } | null
+  >();
+  const about = async (eventId: string) => {
+    const known = events.get(eventId);
+    if (known !== undefined) {
+      return known;
+    }
+    let found: { eventTitle: string; eventUrl: string } | null;
     try {
-      // eslint-disable-next-line no-await-in-loop -- one note at a time
       const event = await deps.event(eventId);
-      about = { eventTitle: event.title, eventUrl: event.eventUrl };
+      found = { eventTitle: event.title, eventUrl: event.eventUrl };
     } catch (error: unknown) {
-      if (!(error instanceof EventNotFoundError)) {
+      if (error instanceof EventNotFoundError) {
+        found = {
+          eventTitle: 'An event that is no longer on Meetup',
+          eventUrl: `https://www.meetup.com/${Configuration.meetup.groupUrlName}/events/${eventId}/`,
+        };
+      } else {
         // Meetup cannot say which event it is: with the next tick.
         logger.warn(
-          `Check-in note waits, its event could not be read: ${error instanceof Error ? error.name : 'Error'}`,
+          `Check-in notes wait, their event could not be read: ${error instanceof Error ? error.name : 'Error'}`,
         );
-        continue;
+        found = null;
       }
     }
-    // eslint-disable-next-line no-await-in-loop
-    const { sent } = await sendCheckinNote(
-      {
-        post: deps.alert,
-        claim: (input) => store.claimNote(input),
-        sent: (id) => store.noteSent(id),
-        release: (id) => store.releaseNote(id),
-      },
-      { kind: 'not-sure', eventId, ...about, hostId: host, memberId },
-    );
-    if (sent === 'not-sent') {
-      // Discord does not take them now: no use asking for the others.
-      break;
+    events.set(eventId, found);
+    return found;
+  };
+  const unread = () =>
+    [...events].filter(([, found]) => found === null).map(([id]) => id);
+
+  let tried = 0;
+  let went = 0;
+  let more = true;
+  while (more) {
+    const left = unread();
+    // eslint-disable-next-line no-await-in-loop -- one look after the other
+    const waiting = await store.waitingDoubts(since, DOUBTS_PER_TICK, left);
+    for (const { eventId, memberId, host } of waiting) {
+      // eslint-disable-next-line no-await-in-loop -- one note at a time
+      const event = await about(eventId);
+      if (event === null) {
+        continue;
+      }
+      if (tried >= DOUBTS_PER_TICK) {
+        return went;
+      }
+      tried += 1;
+      // eslint-disable-next-line no-await-in-loop
+      const { sent } = await sendCheckinNote(
+        {
+          post: deps.alert,
+          claim: (input) => store.claimNote(input),
+          sent: (id) => store.noteSent(id),
+          release: (id) => store.releaseNote(id),
+        },
+        { kind: 'not-sure', eventId, ...event, hostId: host, memberId },
+      );
+      if (sent === 'not-sent') {
+        // Discord does not take them now: no use asking for the others.
+        return went;
+      }
+      went += sent === 'sent' ? 1 : 0;
     }
-    went += sent === 'sent' ? 1 : 0;
+    // Look again only when unreadable events took places from newer notes.
+    more = waiting.length === DOUBTS_PER_TICK && unread().length > left.length;
+  }
+  if (events.size > 0 && unread().length === events.size) {
+    throw new Error('none of the events with waiting notes could be read');
   }
   return went;
 }

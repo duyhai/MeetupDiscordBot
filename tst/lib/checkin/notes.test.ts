@@ -208,7 +208,10 @@ describe('sendCheckinNote', () => {
       memberId: '1002',
       sentBy: '4242',
     });
-    expect(d.post).toHaveBeenCalledWith(checkinNoteEntry(notSure));
+    expect(d.post).toHaveBeenCalledWith({
+      ...checkinNoteEntry(notSure),
+      nonce: expect.any(String) as string,
+    });
     expect(d.sent).toHaveBeenCalledWith('7');
     expect(d.release).not.toHaveBeenCalled();
   });
@@ -219,6 +222,35 @@ describe('sendCheckinNote', () => {
     expect((d.post.mock.calls[0][0] as { title: string }).title).toBe(
       'Check-in: person 2 is not on the list',
     );
+  });
+
+  it("carries one mark for Discord however often it is sent, and never another note's", async () => {
+    const nonceOf = async (note: CheckinNote, id: string, person?: number) => {
+      const d = deps();
+      d.claim.mockResolvedValue({ state: 'claimed', id, person });
+      await sendCheckinNote(d, note);
+      return (d.post.mock.calls[0][0] as { nonce: string }).nonce;
+    };
+    const add: CheckinNote = { ...base, kind: 'not-on-list-add', text: 'x' };
+    const all = [
+      await nonceOf(notSure, '1'),
+      await nonceOf({ ...notSure, kind: 'pass-on' }, '2'),
+      await nonceOf({ ...notSure, memberId: '1003' }, '3'),
+      await nonceOf({ ...notSure, eventId: '901' }, '4'),
+      await nonceOf(notOnList(), '5', 1),
+      await nonceOf(notOnList(), '6', 2),
+      await nonceOf(add, '7', 1),
+      await nonceOf(add, '8', 1),
+    ];
+    expect(new Set(all).size).toBe(all.length);
+    // Sent again as a new row, the same person's note is the same note.
+    expect(await nonceOf(notOnList(), '9', 1)).toBe(all[4]);
+    expect(await nonceOf(notSure, '1')).toBe(all[0]);
+    // What Discord takes, and nothing readable in it.
+    all.forEach((nonce) => {
+      expect(nonce.length).toBeLessThanOrEqual(25);
+      expect(nonce).not.toContain('1002');
+    });
   });
 
   it.each([

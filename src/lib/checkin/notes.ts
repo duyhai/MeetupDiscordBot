@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+
 import { Logger } from 'tslog';
 
 import type { LogEntry } from '../helpers/discordLogger.js';
@@ -118,6 +120,27 @@ export function checkinNoteEntry(note: CheckinNote): LogEntry {
   return { title: noteTitle(note), description: NOTE_LAST_LINE, fields };
 }
 
+/**
+ * One value for every try of one note, so Discord posts it once when a try
+ * went through and its answer was lost. Discord looks back a few minutes
+ * only. A hash, so nothing can be read in it. A note about somebody not on
+ * the list is known by its number, which a new try keeps; added words by
+ * their own id, as several may be about one person.
+ */
+function nonceOf(note: CheckinNote, id = '', person?: number): string {
+  const which =
+    'memberId' in note
+      ? note.memberId
+      : note.kind === 'not-on-list' && person !== undefined
+        ? `person ${person}`
+        : `note ${id}`;
+  return crypto
+    .createHash('sha256')
+    .update(`checkin:${note.eventId}:${note.kind}:${which}`)
+    .digest('base64url')
+    .slice(0, 22);
+}
+
 export interface CheckinNoteDeps {
   /** The alerts channel: an embed, no content, no mentions. */
   post(entry: LogEntry): Promise<unknown>;
@@ -192,7 +215,11 @@ export async function sendCheckinNote(
   };
   try {
     const numbered = 'text' in note ? { ...note, person } : note;
-    if ((await deps.post(checkinNoteEntry(numbered))) !== false) {
+    const entry = {
+      ...checkinNoteEntry(numbered),
+      nonce: nonceOf(note, id, person),
+    };
+    if ((await deps.post(entry)) !== false) {
       await settle('sent');
       return { sent: 'sent', id, person };
     }

@@ -5,6 +5,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { startRedisWatch } from '../src/lib/cache/redisWatch.js';
+import { DOUBT_SCHEDULE, runDoubtTick } from '../src/lib/checkin/doubtTick.js';
 import { startEventAuditScheduler } from '../src/lib/eventAudit/job.js';
 import {
   FINISH_SCHEDULE,
@@ -85,6 +86,10 @@ vi.mock('../src/lib/hostingPath/finishTick.js', () => ({
   FINISH_SCHEDULE: { name: 'Co-host finish' },
   runFinishTick: vi.fn(),
 }));
+vi.mock('../src/lib/checkin/doubtTick.js', () => ({
+  DOUBT_SCHEDULE: { name: 'Check-in notes' },
+  runDoubtTick: vi.fn(),
+}));
 vi.mock('../src/lib/hostingPath/reminderTick.js', () => ({
   REMINDER_SCHEDULE: { name: 'Co-host reminder' },
   runReminderTick: vi.fn(),
@@ -111,6 +116,7 @@ vi.mock('../src/web/dashboardDeps.js', () => ({
   setDashboardClient: vi.fn(),
 }));
 vi.mock('../src/web/host/hostDeps.js', () => ({
+  productionDoubtTickDeps: () => 'the note deps',
   productionFinishTickDeps: () => 'the finish deps',
   productionReminderTickDeps: () => 'the production deps',
   setHostClient: vi.fn(),
@@ -164,6 +170,20 @@ describe('when the bot is ready', () => {
     expect(finishing[0][0]).toBe(client);
     await finishing[0][2]();
     expect(runFinishTick).toHaveBeenCalledWith('the finish deps');
+  });
+
+  it('starts, once, the job that sends check-in notes later, and its failures are alerted', async () => {
+    await discord.ready?.();
+    const started: Parameters<typeof startPathScheduler>[] = vi
+      .mocked(startPathScheduler)
+      .mock.calls.filter(([, schedule]) => schedule === DOUBT_SCHEDULE);
+    expect(started).toHaveLength(1);
+    const [client, , tick, , mayAlert] = started[0];
+    expect(setHostClient).toHaveBeenCalledWith(client);
+    // Not told otherwise, the scheduler alerts.
+    expect(mayAlert?.() ?? true).toBe(true);
+    await tick();
+    expect(runDoubtTick).toHaveBeenCalledWith('the note deps');
   });
 
   it('starts the Redis watch on the shared cache, before the jobs it speaks for', async () => {

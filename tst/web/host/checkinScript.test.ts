@@ -2411,6 +2411,28 @@ describe('CHECKIN_SCRIPT and a "not sure"', () => {
     expect(p.stored()).toEqual([]);
   });
 
+  it('a note that went later: the closed page says so when it is read again', async () => {
+    const view: Parameters<typeof sampleView>[0] = {
+      now: new Date(END.getTime() + 8 * 24 * HOUR),
+    };
+    const srv = server(
+      ALL_MARKS.filter((m) => m.memberId !== ANA),
+      view,
+    );
+    srv.state.refuses[ANA] = 400;
+    srv.state.told = 'later';
+    const p = open(srv, {
+      stored: queue([{ m: ANA, a: 'not-sure', b: '', t: 1, s: 1 }]),
+    });
+    await p.settle();
+    expect(p.words(p.row(ANA))).toContain(LATER);
+    view.notes = [{ id: '1', kind: 'not-sure', memberId: ANA, by: HOST_ID }];
+    const next = open(srv, p.kept());
+    await next.settle();
+    expect(next.words(next.row(ANA))).toContain(KNOWS);
+    expect(next.words(next.row(ANA))).not.toContain(LATER);
+  });
+
   it('left by an earlier sign-in, it cannot be sent: the host is asked to mark again', () => {
     const p = open(server(), {
       others: {

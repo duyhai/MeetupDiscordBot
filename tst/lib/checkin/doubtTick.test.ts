@@ -48,6 +48,7 @@ describe('runDoubtTick', () => {
     expect(store.waitingDoubts).toHaveBeenCalledWith(
       new Date(NOW.getTime() - DOUBT_KEPT_MS),
       DOUBTS_PER_TICK,
+      [],
     );
     expect(store.claimNote).toHaveBeenCalledWith({
       eventId: '900',
@@ -95,5 +96,69 @@ describe('runDoubtTick', () => {
       'An event that is no longer on Meetup',
     );
     expect(entry.fields?.[0].value).toContain('/events/901/');
+  });
+
+  describe('events that cannot be read', () => {
+    /** As the store: what waits, oldest first, without the events named. */
+    const from = (all: ReturnType<typeof waiting>) => {
+      const app = setup();
+      const gone = new Set<string>();
+      app.store.waitingDoubts.mockImplementation((async (
+        _since: Date,
+        limit: number,
+        without: readonly string[] = [],
+      ) =>
+        all
+          .filter((d) => !gone.has(d.memberId) && !without.includes(d.eventId))
+          .slice(0, limit)) as never);
+      app.store.claimNote.mockImplementation((async (input: {
+        memberId: string;
+      }) => {
+        gone.add(input.memberId);
+        return { state: 'claimed', id: '7' };
+      }) as never);
+      return app;
+    };
+    const unreadable = (ids: (id: string) => boolean) =>
+      vi.fn(async (id: string) => {
+        if (ids(id)) {
+          throw new Error('Meetup down');
+        }
+        return sampleEvent();
+      });
+
+    it('hold up no other note, however many are older, and are asked for once', async () => {
+      const app = from([
+        ...waiting(DOUBTS_PER_TICK + 5).map((d) => ({ ...d, eventId: '900' })),
+        { eventId: '901', memberId: '5001', host: '4242' },
+        { eventId: '901', memberId: '5002', host: '4242' },
+      ]);
+      const event = unreadable((id) => id === '900');
+      expect(await runDoubtTick({ ...app.deps, event })).toBe(2);
+      expect(event.mock.calls).toEqual([['900'], ['901']]);
+    });
+
+    it('also when each of the older ones is another event', async () => {
+      const app = from(waiting(DOUBTS_PER_TICK * 2 + 1));
+      const last = String(900 + DOUBTS_PER_TICK * 2);
+      const event = unreadable((id) => id !== last);
+      expect(await runDoubtTick({ ...app.deps, event })).toBe(1);
+    });
+
+    it('fail the tick when none could be read, so that the alert goes out', async () => {
+      const app = from(waiting(3));
+      const event = unreadable(() => true);
+      await expect(runDoubtTick({ ...app.deps, event })).rejects.toThrow(
+        'none of the events',
+      );
+      expect(app.alert).not.toHaveBeenCalled();
+      // With nothing waiting there is nothing to fail.
+      expect(await runDoubtTick({ ...from([]).deps, event })).toBe(0);
+    });
+
+    it('at most so many notes go in one tick', async () => {
+      const app = from(waiting(DOUBTS_PER_TICK + 3));
+      expect(await runDoubtTick(app.deps)).toBe(DOUBTS_PER_TICK);
+    });
   });
 });

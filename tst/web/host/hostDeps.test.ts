@@ -18,6 +18,7 @@ import {
   hostPublicPagesFromEnv,
   hostRouterFromEnv,
   pathPageDeps,
+  productionDoubtTickDeps,
   wrappedPageDeps,
 } from '../../../src/web/host/hostDeps.js';
 import { clientFor, closeServers, listen } from '../../setup/loopbackServer.js';
@@ -385,6 +386,20 @@ describe('hostPagesFromEnv (the pages production registers)', () => {
     // Every route registered today, counted: a route added later is swept
     // too, and a drop in this number is a page that stopped registering.
     expect(others.length).toBe(SWEPT_ROUTES);
+  });
+
+  it('the job that sends check-in notes later runs at every stage but Off', async () => {
+    const enabled = vi
+      .spyOn(productionFeatures(), 'enabled')
+      .mockImplementation(async (_key, viewer) => viewer.leadership === true);
+    // On for leadership only: it runs.
+    expect(await productionDoubtTickDeps().active()).toBe(true);
+    expect(enabled).toHaveBeenCalledWith('check-in', {
+      meetupMemberId: '',
+      leadership: true,
+    });
+    enabled.mockResolvedValue(false);
+    expect(await productionDoubtTickDeps().active()).toBe(false);
   });
 
   it('check-in is registered in production, and with its flag Off a host gets the unknown-path 404 and no store is opened', async () => {

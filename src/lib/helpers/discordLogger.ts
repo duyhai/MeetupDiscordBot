@@ -13,6 +13,11 @@ const logger = new Logger({ name: 'discordLogger' });
 export interface LogEntry {
   description?: string;
   fields?: { inline?: boolean; name: string; value: string }[];
+  /**
+   * The same for every try of one post (at most 25 characters): Discord then
+   * posts it once, when the tries are within a few minutes.
+   */
+  nonce?: string;
   title: string;
 }
 
@@ -78,6 +83,9 @@ async function postToChannel(
       // Nothing this bot logs ever pings (Hai, 2026-10-16): embeds never
       // ping, nothing here sends content, and no mention type is parsed.
       allowedMentions: { parse: [] },
+      ...(entry.nonce === undefined
+        ? {}
+        : { nonce: entry.nonce, enforceNonce: true }),
     });
     return true;
   } catch (error) {

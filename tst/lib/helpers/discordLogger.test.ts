@@ -107,6 +107,18 @@ describe('discordLogger', () => {
     expect(payload).not.toHaveProperty('content');
   });
 
+  it('asks Discord to post an entry with a nonce once, and changes nothing for others', async () => {
+    const client = makeClient(sendMock);
+    await logAlert(client, { title: 'Sample', nonce: 'abc' });
+    expect(sendMock.mock.calls[0][0]).toMatchObject({
+      nonce: 'abc',
+      enforceNonce: true,
+    });
+    await logAlert(client, { title: 'Sample' });
+    expect(sendMock.mock.calls[1][0]).not.toHaveProperty('nonce');
+    expect(sendMock.mock.calls[1][0]).not.toHaveProperty('enforceNonce');
+  });
+
   it('logAlert includes fields in the embed', async () => {
     const client = makeClient(sendMock);
     await logAlert(client, {

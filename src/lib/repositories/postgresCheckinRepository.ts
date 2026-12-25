@@ -232,6 +232,9 @@ type MarkOutcome = CheckinMark | CheckinStaleError | CheckinUnseenError | null;
 const SAME_FORM = "interval '10 seconds'";
 /** A note still on its way after this long was cut off: it may go again. */
 const CUT_OFF = "interval '5 minutes'";
+/** A note that did not go: it failed, or was cut off (the site stopped). */
+const NOT_GONE = `(state = 'failed' OR
+  (state = 'sending' AND sent_at <= now() - ${CUT_OFF}))`;
 
 /**
  * Whether this sign-in took a "not sure" back after it: a later answer of
@@ -670,11 +673,12 @@ export class PostgresCheckinRepository {
   /**
    * The doubts leadership still has to hear about: not withdrawn, and with
    * no note posted or on its way. One for each person at an event, the
-   * first host's, oldest first.
+   * first host's, oldest first. `without`: events to leave out.
    */
   async waitingDoubts(
     since: Date,
     limit: number,
+    without: readonly string[] = [],
   ): Promise<{ eventId: string; memberId: string; host: string }[]> {
     const { rows } = await this.pool.query<{
       event_id: string;
@@ -686,6 +690,7 @@ export class PostgresCheckinRepository {
                 d.event_id, d.member_id, d.host_id, d.doubted_at
            FROM event_checkin_doubts d
           WHERE NOT d.withdrawn AND d.doubted_at >= $1
+            AND d.event_id <> ALL($3::text[])
             AND NOT EXISTS (
               SELECT 1 FROM event_checkin_notes n
                WHERE n.event_id = d.event_id AND n.member_id = d.member_id
@@ -694,7 +699,7 @@ export class PostgresCheckinRepository {
                       (n.state = 'sending' AND n.sent_at > now() - ${CUT_OFF})))
           ORDER BY d.event_id, d.member_id, d.doubted_at, d.host_id
        ) waiting ORDER BY doubted_at LIMIT $2`,
-      [since, limit],
+      [since, limit, [...without]],
     );
     return rows.map((row) => ({
       eventId: row.event_id,
@@ -854,7 +859,8 @@ export class PostgresCheckinRepository {
    * second gets the first's id, and `sending` or `already`.
    *
    * A claim is answered with noteSent or releaseNote. One that never is
-   * (the site stopped half way) may be made again after a few minutes.
+   * (the site stopped half way) counts as not sent after five minutes: it
+   * may be made again, and uses up no limit.
    */
   async claimNote(input: {
     eventId: string;
@@ -918,9 +924,11 @@ export class PostgresCheckinRepository {
             state: string;
             person_no: number | null;
           }>(
-            `SELECT id::text AS id, state, person_no FROM event_checkin_notes
+            `SELECT id::text AS id, person_no,
+                    CASE WHEN ${NOT_GONE} THEN 'failed' ELSE state END AS state
+               FROM event_checkin_notes
               WHERE event_id = $1 AND kind = $2 AND sent_by = $3 AND once = $4
-                AND sent_at > now() - (CASE state WHEN 'sending' THEN ${CUT_OFF} ELSE ${SAME_FORM} END)
+                AND (state = 'sending' OR sent_at > now() - ${SAME_FORM})
               ORDER BY event_checkin_notes.id DESC LIMIT 1`,
             [eventId, kind, sentBy, input.once],
           );
@@ -956,7 +964,7 @@ export class PostgresCheckinRepository {
             person_no: number | null;
           }>(
             `SELECT id::text AS id, person_no FROM event_checkin_notes
-              WHERE event_id = $1 AND kind = 'not-on-list' AND state <> 'failed'
+              WHERE event_id = $1 AND kind = 'not-on-list' AND NOT ${NOT_GONE}
               ORDER BY event_checkin_notes.id DESC LIMIT 1`,
             [eventId],
           );
@@ -967,7 +975,7 @@ export class PostgresCheckinRepository {
           const added = await client.query<{ n: number }>(
             `SELECT count(*)::int AS n FROM event_checkin_notes
               WHERE event_id = $1 AND kind = 'not-on-list-add'
-                AND state <> 'failed' AND id > $2::bigint`,
+                AND NOT ${NOT_GONE} AND id > $2::bigint`,
             [eventId, note.id],
           );
           return added.rows[0].n < NOTE_ADDITIONS_MAX
@@ -976,7 +984,7 @@ export class PostgresCheckinRepository {
         }
         const so = await client.query<{ kept: number; next: number }>(
           // Notes from before numbers have none, and count as one each.
-          `SELECT (count(*) FILTER (WHERE state <> 'failed'))::int AS kept,
+          `SELECT (count(*) FILTER (WHERE NOT ${NOT_GONE}))::int AS kept,
                   (GREATEST(COALESCE(max(person_no), 0), count(*)) + 1)::int AS next
              FROM event_checkin_notes
             WHERE event_id = $1 AND kind = 'not-on-list'`,
@@ -989,7 +997,7 @@ export class PostgresCheckinRepository {
         const failed = await client.query<{ person_no: number | null }>(
           `DELETE FROM event_checkin_notes
             WHERE id::text = $4 AND event_id = $1 AND kind = $2
-              AND sent_by = $3 AND state = 'failed'
+              AND sent_by = $3 AND ${NOT_GONE}
            RETURNING person_no`,
           [eventId, kind, sentBy, again ?? null],
         );
@@ -1031,21 +1039,31 @@ export class PostgresCheckinRepository {
   ): Promise<'sending' | 'sent' | 'failed' | null> {
     const { rows } = await this.pool.query<{
       state: 'sending' | 'sent' | 'failed';
-    }>('SELECT state FROM event_checkin_notes WHERE id = $1::bigint', [noteId]);
+    }>(
+      `SELECT CASE WHEN ${NOT_GONE} THEN 'failed' ELSE state END AS state
+         FROM event_checkin_notes WHERE id = $1::bigint`,
+      [noteId],
+    );
     return rows[0]?.state ?? null;
   }
 
-  /** The notes sent for this event, or on their way, oldest first. */
+  /**
+   * The notes sent for this event, or on their way, oldest first; and those
+   * about somebody not on the list that did not go, said to have failed.
+   */
   async notesOf(eventId: string): Promise<CheckinNoteRecord[]> {
     const { rows } = await this.pool.query<{
       id: string;
       kind: CheckinNoteKind;
       member_id: string | null;
       person_no: number | null;
+      sent_by: string;
       state: string;
     }>(
-      `SELECT id::text AS id, kind, member_id, person_no, state
-         FROM event_checkin_notes WHERE event_id = $1 AND state <> 'failed'
+      `SELECT id::text AS id, kind, member_id, person_no, sent_by,
+              CASE WHEN ${NOT_GONE} THEN 'failed' ELSE state END AS state
+         FROM event_checkin_notes
+        WHERE event_id = $1 AND (member_id IS NULL OR NOT ${NOT_GONE})
         ORDER BY event_checkin_notes.id`,
       [eventId],
     );
@@ -1053,7 +1071,9 @@ export class PostgresCheckinRepository {
       id: row.id,
       kind: row.kind,
       memberId: row.member_id,
+      by: row.sent_by,
       ...(row.state === 'sending' ? { sending: true as const } : {}),
+      ...(row.state === 'failed' ? { failed: true as const } : {}),
       ...(row.person_no === null ? {} : { person: row.person_no }),
     }));
   }
