@@ -21,6 +21,10 @@ import {
 } from '../../../src/lib/hosts/eligibility.js';
 import type { LogEntry } from '../../../src/lib/helpers/discordLogger.js';
 import {
+  askCheckin,
+  registerCheckinReminders,
+} from '../../../src/web/host/checkinReminders.js';
+import {
   CheckinStore,
   registerCheckinRoutes,
 } from '../../../src/web/host/checkinRoutes.js';
@@ -164,6 +168,7 @@ async function world(over: Partial<HostRouterDeps> = {}) {
     return state.flag;
   };
   const audit = vi.fn(async (_entry: LogEntry) => true);
+  const choose = vi.fn(async () => undefined);
   const alert = vi.fn(async (_entry: LogEntry) => true);
   const fetchIdentity = vi.fn(async () => DISCORD_USER);
   const { req, deps, cache } = await makeHostApp({
@@ -179,6 +184,13 @@ async function world(over: Partial<HostRouterDeps> = {}) {
       fetchIdentity,
     },
     pages: (router) => {
+      // As in production: the menu asks before every page.
+      askCheckin(router, { features: { decide: flag } });
+      registerCheckinReminders(router, {
+        features: { decide: flag },
+        linkedDiscordId: async () => undefined,
+        store: async () => ({ stopped: async () => false, choose }),
+      });
       registerCheckinRoutes(router, {
         features: { decide: flag },
         event: async () => state.event,
@@ -213,6 +225,7 @@ async function world(over: Partial<HostRouterDeps> = {}) {
     marks,
     store,
     alert,
+    choose,
     audits,
     isLeadership,
     fetchIdentity,
@@ -402,13 +415,29 @@ describe('leadership, never hosted, not linked', () => {
   it('opens nothing but check-in, and can sign in again from the sign-in page', async () => {
     const w = await world();
     await signIn(w.phone);
-    for (const path of ['/host', '/host/calendar', '/host/wrapped']) {
+    const page = await w.phone.get(PAGE);
+    expect(page.status).toBe(200);
+    // No line in the menu that this sign-in would be refused on.
+    expect(page.text).not.toContain('/host/checkin-reminders');
+    for (const path of [
+      '/host',
+      '/host/calendar',
+      '/host/history',
+      '/host/wrapped',
+      '/host/checkin-reminders',
+    ]) {
       // eslint-disable-next-line no-await-in-loop -- in order
       const res = await w.phone.get(path);
       expect(res.status, path).toBe(403);
       expect(res.text).toContain('This sign-in opens check-in only.');
       expect(res.text).not.toContain('some other page');
     }
+    const stop = await w.phone.post('/host/checkin-reminders', {
+      _csrf: csrfOf(page),
+      choice: 'stop',
+    });
+    expect(stop.status).toBe(403);
+    expect(w.choose).not.toHaveBeenCalled();
     expect((await w.phone.get('/host/login')).status).toBe(200);
   });
 

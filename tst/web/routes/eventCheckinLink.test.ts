@@ -76,7 +76,13 @@ describe('check-in from the staff page about one event', () => {
     );
     // Two hours long.
     expect((await open({ now: START + 2 * HOUR })).text).toMatch(
-      /Check-in : the event has ended. Marks can be changed until /,
+      /Check-in : the event has ended. Hosts can change marks until /,
+    );
+    // Closed for hosts, not for leadership.
+    const closed = await open({ now: START + 2 * HOUR + 7 * 24 * HOUR });
+    expect(closed.page).toContain(LINK);
+    expect(closed.text).toContain(
+      'Check-in is closed. Leadership can still correct a mark.',
     );
   });
 
@@ -95,12 +101,8 @@ describe('check-in from the staff page about one event', () => {
     }
   });
 
-  it('not for a cancelled or deleted event, nor once marks are closed', async () => {
-    for (const options of [
-      { status: 'CANCELLED' },
-      { deleted: true },
-      { now: START + 2 * HOUR + 7 * 24 * HOUR },
-    ]) {
+  it('not for a cancelled or deleted event', async () => {
+    for (const options of [{ status: 'CANCELLED' }, { deleted: true }]) {
       expect((await open(options)).page).not.toContain('/checkin"');
     }
   });

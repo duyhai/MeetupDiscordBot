@@ -215,7 +215,8 @@ export function hostLayout({
         links: [
           ...menuPages(role, showPath, current),
           ...leadershipLink(user.staffRoles),
-          ...(showCheckin ? [remindersLink(current)] : []),
+          // A leader session is refused there: it opens check-in only.
+          ...(showCheckin && role !== 'leader' ? [remindersLink(current)] : []),
         ],
         logoutAction: localUrl(`${HOST_BASE}/logout`),
         csrfToken: user.csrfToken,

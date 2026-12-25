@@ -425,8 +425,9 @@ function snapshotRow(s: EventSnapshot): SafeHtml {
 
 /**
  * Leadership's way in to an event's check-in, hosting it or not: a line
- * with the link until marks can no longer be changed. The times are as of
- * the last snapshot; the check-in page asks Meetup itself.
+ * with the link, also once it is closed for hosts, because leadership can
+ * still correct a mark then. The times are as of the last snapshot; the
+ * check-in page asks Meetup itself.
  */
 function checkinLine(state: EventState, now: Date): SafeHtml | '' {
   const { latest } = state;
@@ -446,11 +447,13 @@ function checkinLine(state: EventState, now: Date): SafeHtml | '' {
       return html`<p>${link} is open now.</p>`;
     case 'after':
       return html`<p>
-        ${link}: the event has ended. Marks can be changed until
+        ${link}: the event has ended. Hosts can change marks until
         ${shortDate(new Date(endsAt.getTime() + CHANGE_WINDOW_MS))}.
       </p>`;
     default:
-      return '';
+      return html`<p>
+        ${link} is closed. Leadership can still correct a mark.
+      </p>`;
   }
 }
 
