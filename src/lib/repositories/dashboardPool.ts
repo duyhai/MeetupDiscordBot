@@ -543,12 +543,15 @@ function createPool(): pg.Pool {
   return pool;
 }
 
+/** The shared dashboard pool as it is, for a read that must not wait for a schema to be made. */
+export function dashboardPoolOnly(): pg.Pool {
+  sharedPool ??= createPool();
+  return sharedPool;
+}
+
 /** The shared dashboard pool; its schema is ensured once (retried after a failure). */
 export async function dashboardPool(): Promise<pg.Pool> {
-  if (sharedPool === undefined) {
-    sharedPool = createPool();
-  }
-  const pool = sharedPool;
+  const pool = dashboardPoolOnly();
   if (schemaEnsured === undefined) {
     schemaEnsured = ensureDashboardSchema(pool);
   }

@@ -287,9 +287,13 @@ describe('hostPagesFromEnv (the pages production registers)', () => {
       .spyOn(productionFeatures(), 'decide')
       .mockImplementation(async (key) => key === 'event-fees');
     const handlesOf = vi.fn().mockResolvedValue({ venmo: 'sample-dee' });
-    vi.spyOn(PostgresEventFeeRepository, 'instance').mockResolvedValue({
-      handlesOf,
-    } as unknown as PostgresEventFeeRepository);
+    const store = { handlesOf } as unknown as PostgresEventFeeRepository;
+    const instance = vi
+      .spyOn(PostgresEventFeeRepository, 'instance')
+      .mockResolvedValue(store);
+    vi.spyOn(PostgresEventFeeRepository, 'withoutSchema').mockReturnValue(
+      store,
+    );
     const { req } = await makeHostApp({
       resolve: vi.fn().mockResolvedValue(HOST),
       pages: hostPagesFromEnv({}),
@@ -308,8 +312,13 @@ describe('hostPagesFromEnv (the pages production registers)', () => {
     // Something is saved, so the way to delete it stays in the menu.
     expect(off.text).toContain('class="item" href="/host/payment-details"');
     handlesOf.mockResolvedValue({});
-    const none = await req.get('/host').set('Cookie', sid);
+    instance.mockClear();
+    handlesOf.mockClear();
+    const none = await req.get('/host/path/guide').set('Cookie', sid);
     expect(none.text).not.toContain('/host/payment-details');
+    // The menu makes no tables, and its read has a limit.
+    expect(instance).not.toHaveBeenCalled();
+    expect(handlesOf.mock.calls).toEqual([['4242', { timeoutMs: 500 }]]);
   });
 
   it('an attendee is refused every route production registers, but their own', async () => {

@@ -6,6 +6,7 @@ import { hostPage } from '../../../src/web/host/hostPageKit.js';
 import { registerFeeRoutes } from '../../../src/web/host/feeRoutes.js';
 import { registerPayPage } from '../../../src/web/host/payRoutes.js';
 import {
+  MENU_PAUSE_MS,
   askPaymentDetails,
   registerPaymentDetails,
 } from '../../../src/web/host/paymentDetails.js';
@@ -554,7 +555,9 @@ describe('who gets it', () => {
       // eslint-disable-next-line no-await-in-loop
       const { text } = await get('/path/guide');
       expect(squash(text).includes(ITEM)).toBe(seed === saved);
-      expect(store.handlesOf).toHaveBeenCalledWith(HOST_ID);
+      expect(store.handlesOf).toHaveBeenCalledWith(HOST_ID, {
+        timeoutMs: 500,
+      });
     }
   });
 
@@ -608,11 +611,18 @@ describe('who gets it', () => {
         .fn()
         .mockResolvedValue({ kind: 'refused', reason: 'not-linked' }),
       attendees: async () => true,
-      pages: (router) =>
+      pages: (router) => {
+        const fees = async () => fake.store;
+        // Off, so anyone else would be looked up for the menu.
+        askPaymentDetails(router, {
+          fees,
+          features: { decide: async () => false },
+        });
         registerPaymentDetails(router, {
-          fees: async () => fake.store,
+          fees,
           features: { decide: async () => true },
-        }),
+        });
+      },
     });
     const start = await req.get(
       `/host/auth/meetup/start?next=${encodeURIComponent(`/host/pay/${SLUG}`)}`,
@@ -628,6 +638,8 @@ describe('who gets it', () => {
     expect(sid).not.toBe('');
     const res = await req.get(`/host${PAGE}`).set('Cookie', sid);
     expect(res.status).toBe(403);
+    const own = await req.get('/host/attendee').set('Cookie', sid);
+    expect(own.status).toBe(200);
     expect(fake.store.handlesOf).not.toHaveBeenCalled();
   });
 });
@@ -691,7 +703,8 @@ describe('with the switch Off for them', () => {
   it('the menu asks the store once a page, and not for a photo', async () => {
     const { get, store } = await setup({ on: false, seed: saved });
     await get('/path/guide');
-    expect(store.handlesOf.mock.calls).toEqual([[HOST_ID]]);
+    // Under the page's own second, and the database keeps to it.
+    expect(store.handlesOf.mock.calls).toEqual([[HOST_ID, { timeoutMs: 500 }]]);
     await get('/path/guide').set('Sec-Fetch-Dest', 'image');
     expect(store.handlesOf).toHaveBeenCalledTimes(1);
   });
@@ -717,6 +730,47 @@ describe('with the switch Off for them', () => {
       expect(squash(res.text)).not.toContain(ITEM);
     },
   );
+
+  it('many pages at once read one after another, and each gets its answer', async () => {
+    const { get, store, handles } = await setup({ on: false, seed: saved });
+    let open = 0;
+    let most = 0;
+    store.handlesOf.mockImplementation(async (id: string) => {
+      open += 1;
+      most = Math.max(most, open);
+      await new Promise((resolve) => {
+        setTimeout(resolve, 10);
+      });
+      open -= 1;
+      return { ...handles.get(id) };
+    });
+    const pages = await Promise.all(
+      Array.from({ length: 8 }, () => get('/path/guide')),
+    );
+    expect(pages.every(({ text }) => squash(text).includes(ITEM))).toBe(true);
+    expect(store.handlesOf).toHaveBeenCalledTimes(8);
+    expect(most).toBe(1);
+  });
+
+  it('after a read that failed, no page asks again for a while', async () => {
+    const { get, store } = await setup({ on: false, seed: saved });
+    store.handlesOf.mockImplementationOnce(down);
+    const pages = await Promise.all(
+      Array.from({ length: 5 }, () => get('/path/guide')),
+    );
+    expect(pages.map(({ status }) => status)).toEqual([
+      200, 200, 200, 200, 200,
+    ]);
+    expect(store.handlesOf).toHaveBeenCalledTimes(1);
+    const later = Date.now() + MENU_PAUSE_MS;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => later);
+    try {
+      expect(squash((await get('/path/guide')).text)).toContain(ITEM);
+    } finally {
+      clock.mockRestore();
+    }
+    expect(store.handlesOf).toHaveBeenCalledTimes(2);
+  });
 
   it('a switch that cannot be read: no item, and the page opens to delete', async () => {
     const { get, post, handles } = await setup({ on: 'down', seed: saved });

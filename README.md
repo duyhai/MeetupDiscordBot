@@ -853,7 +853,12 @@ imported; ones already stored stay as they are and can still be lifted.
     form and the fee form both carry what their page showed, so an old tab
     never undoes a newer change or brings back a deleted detail. With the
     switch Off for them, the menu item stays only while they have something
-    saved, and the page only deletes.
+    saved, and the page only deletes. That is one small read on every host
+    page, with the switch Off too: the database ends it after half a second,
+    all pages together make one at a time, and after one fails none is made
+    for 5 seconds. The item is then left out, and no page waits more than a
+    second. The menu never creates the tables; a missing one means nothing
+    is saved.
   - *A sign-in that opens check-in only* never reaches a fee page.
   - *After the event.* "Needs you" on Home has one row per event that is over
     or cancelled and not settled (`src/lib/fees/afterEvent.ts`), until

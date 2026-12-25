@@ -674,7 +674,10 @@ export function hostPagesFromEnv(
     // First, all three: they decide whether every page after them shows the menu
     // items, and registerPathPages adds pages of its own.
     askCheckin(router, reminders);
-    askPaymentDetails(router, details);
+    askPaymentDetails(router, {
+      fees: async () => PostgresEventFeeRepository.withoutSchema(),
+      features: details.features,
+    });
     registerPathPages(router, path);
     registerCheckinReminders(router, reminders);
     registerHostPages(router, {

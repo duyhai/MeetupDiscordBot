@@ -11,6 +11,7 @@ import {
   normalizeHandle,
   shownHandle,
 } from '../../lib/fees/feeRules.js';
+import type { ReadLimit } from '../../lib/repositories/dashboardPool.js';
 import type {
   HandleChanges,
   PostgresEventFeeRepository,
@@ -29,6 +30,10 @@ const logger = new Logger({ name: 'hostDashboard' });
 const DELETE_PAGE = `${PAYMENT_DETAILS_PAGE}/delete`;
 /** The longest any page waits to know whether its menu shows the item. */
 const MENU_DEADLINE_MS = 1_000;
+/** The longest the database may spend on that question. */
+const MENU_READ: ReadLimit = { timeoutMs: 500 };
+/** After one that failed, no page asks the database again for this long. */
+export const MENU_PAUSE_MS = 5_000;
 /** Of what was typed, how much is shown again beside its message. */
 const TYPED_MAX = 200;
 
@@ -292,18 +297,56 @@ function storeDown(res: Response, error: unknown): void {
 }
 
 /**
+ * The menu's reads, one after another, whoever asks: together they never
+ * hold more than one database connection, and wait here and not in the
+ * pool's queue. `ask` answers undefined without reading when its turn comes
+ * after `until`, or within MENU_PAUSE_MS of a read that failed.
+ */
+function menuReads() {
+  let last: Promise<unknown> = Promise.resolve();
+  let pausedUntil = 0;
+  return function ask<T>(
+    until: number,
+    read: () => Promise<T>,
+  ): Promise<T | undefined> {
+    const turn = last.then(async () => {
+      if (Date.now() >= until || Date.now() < pausedUntil) {
+        return undefined;
+      }
+      try {
+        return await read();
+      } catch (error: unknown) {
+        pausedUntil = Date.now() + MENU_PAUSE_MS;
+        throw error;
+      }
+    });
+    last = turn.catch(() => undefined);
+    return turn;
+  };
+}
+
+/** `fees` must not make or wait for tables: every page would (withoutSchema). */
+export interface MenuDetailsDeps {
+  fees: () => Promise<Pick<PostgresEventFeeRepository, 'handlesOf'>>;
+  features: PaymentDetailsDeps['features'];
+}
+
+/**
  * Whether the account menu of every page after this one shows the item: to
  * a host while event fees are on for them, and at any time to a host or a
  * member who has details saved, so they can always find where to delete
  * them. Unreadable shows nothing. Register it after askCheckin.
  *
  * It runs on every page, so: one read of one row by its key, none for a
- * host with the switch on, and never longer than MENU_DEADLINE_MS.
+ * host with the switch on. The database ends it after MENU_READ, all pages
+ * together make one at a time and none just after one failed (menuReads),
+ * and no page waits longer than MENU_DEADLINE_MS.
  */
 export function askPaymentDetails(
   router: express.Router,
-  deps: PaymentDetailsDeps,
+  deps: MenuDetailsDeps,
 ): void {
+  const ask = menuReads();
   router.use((async (req, res, next) => {
     const { session, checkinAsked } = hostLocals(res);
     // A photo has no menu, and one page can ask for many.
@@ -318,11 +361,13 @@ export function askPaymentDetails(
               'event-fees',
               audienceOf(session),
             );
-            return (
-              (on && session.role === 'host') ||
-              savedOnes(await (await deps.fees()).handlesOf(session.userId))
-                .length > 0
+            if (on && session.role === 'host') {
+              return true;
+            }
+            const saved = await ask(from + MENU_DEADLINE_MS, async () =>
+              (await deps.fees()).handlesOf(session.userId, MENU_READ),
             );
+            return saved !== undefined && savedOnes(saved).length > 0;
           },
         );
       } catch (error: unknown) {

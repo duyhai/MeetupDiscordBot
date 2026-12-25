@@ -17,8 +17,11 @@ import { isSlug, newPayCode, newSlug } from '../fees/payCode.js';
 import {
   DASHBOARD_LOCK_CLASS,
   dashboardPool,
+  dashboardPoolOnly,
   DashboardTransactionOptions,
   inDashboardTransaction,
+  limitedRead,
+  ReadLimit,
   SCHEMA_LOCK_KEY,
 } from './dashboardPool.js';
 
@@ -645,13 +648,38 @@ export class PostgresEventFeeRepository {
     return this.singleton;
   }
 
-  async handlesOf(hostMemberId: string): Promise<Handles> {
+  /**
+   * On the same pool, for a read that every page asks for: it makes no table
+   * and waits for none. Only for handlesOf with a limit, which reads a
+   * missing table as nothing saved.
+   */
+  static withoutSchema(): PostgresEventFeeRepository {
+    return new PostgresEventFeeRepository(dashboardPoolOnly());
+  }
+
+  /**
+   * With a limit (the menu, on every page) the database ends a late read
+   * itself, so the connection goes back to the pages; and a table that is
+   * not there yet means nothing is saved.
+   */
+  async handlesOf(hostMemberId: string, limit?: ReadLimit): Promise<Handles> {
     memberId(hostMemberId);
-    const { rows } = await this.pool.query<Record<PayMethod, string | null>>(
-      `SELECT venmo, paypal, zelle, cashapp FROM host_pay_handles
-        WHERE host_member_id = $1`,
-      [hostMemberId],
-    );
+    let rows: Record<PayMethod, string | null>[];
+    try {
+      ({ rows } = await limitedRead<Record<PayMethod, string | null>>(
+        this.pool,
+        'payment details read',
+        limit,
+        `SELECT venmo, paypal, zelle, cashapp FROM host_pay_handles
+          WHERE host_member_id = $1`,
+        [hostMemberId],
+      ));
+    } catch (error: unknown) {
+      if (limit && (error as { code?: string }).code === '42P01') {
+        return {};
+      }
+      throw error;
+    }
     const handles: Handles = {};
     for (const method of PAY_METHODS) {
       const value = rows[0]?.[method];
