@@ -39,6 +39,11 @@ export interface Person {
   /** What Meetup called them when the account was linked. */
   linkedName?: string;
   rsvps: Set<string>;
+  /**
+   * What the roster says of them, when not just ACTIVE: 'REMOVED' and the
+   * like keep someone on it who is not in the group, null says nothing.
+   */
+  status?: string | null;
 }
 
 /** One try at an alert. */
@@ -300,12 +305,13 @@ export class BanWorld {
   async daily(): Promise<BanWatchDailyResult> {
     const { roster } = this.reads;
     const members = this.people
-      .filter((p) => p.group && roster === 'ok')
+      .filter((p) => (p.group || p.status) && roster === 'ok')
       .map((p) => ({
         id: p.meetupId,
         name: p.name,
         username: null,
         memberPhoto: null,
+        status: p.status === undefined ? 'ACTIVE' : p.status,
       }));
     return runBanWatchDaily(
       this.dailyDeps(),

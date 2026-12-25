@@ -187,6 +187,23 @@ describe('runReusedPictureDaily', () => {
     );
   });
 
+  it('leaves out who is on the roster and not in the group, and forgets their picture', async () => {
+    const picture = await drawScene(1);
+    const t = setup([{ id: 7, photo: picture, meetupIds: ['1001'] }], {
+      [url('copy')]: picture,
+    });
+    const here = { ...member('2002', 'copy'), status: 'ACTIVE' };
+    const gone = { ...here, status: 'REMOVED' };
+    await runReusedPictureDaily(t.deps, [gone]);
+    expect(t.deps.fetchBytes).not.toHaveBeenCalled();
+    expect(t.alerts.posted).toEqual([]);
+    await runReusedPictureDaily(t.deps, [here]);
+    expect(t.alerts.posted).toHaveLength(1);
+    expect(t.members.size).toBe(1);
+    await runReusedPictureDaily(t.deps, [gone]);
+    expect(t.members.size).toBe(0);
+  });
+
   it('alerts once per person and ban record, however often it runs, and again only after a post that failed', async () => {
     const picture = await drawScene(1);
     const t = setup([{ id: 7, photo: picture, meetupIds: ['1001'] }], {

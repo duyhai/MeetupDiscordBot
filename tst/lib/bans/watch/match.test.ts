@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  buildBanAlertIndex,
+  isOneWord,
   buildBanIndex,
   matchSubject,
   namesNearMatch,
@@ -397,5 +399,71 @@ describe('matchSubject', () => {
     }
     expect(hits).toBe(0);
     expect(Date.now() - started).toBeLessThan(2000);
+  });
+});
+
+describe('isOneWord', () => {
+  it.each([
+    'Sample',
+    ' sample. ',
+    'Sample \u{1F389}',
+    'Sam-ple',
+    'O\u2019Sample',
+    'S',
+    '\u5c0f\u660e',
+    '\ubbfc\uc218',
+    '\u3055\u304f\u3089',
+  ])('%s is', (name) => {
+    expect(isOneWord(name)).toBe(true);
+  });
+
+  it.each([
+    'Sample Person',
+    'Sample K',
+    'K. Sample',
+    'Sample.Person',
+    '\u738b\u5c0f\u660e',
+    '\uae40\ubbfc\uc218',
+    '\u738b \u660e',
+    '',
+  ])('%s is not', (name) => {
+    expect(isOneWord(name)).toBe(false);
+  });
+});
+
+describe('buildBanAlertIndex', () => {
+  const list = [
+    {
+      banId: 3,
+      meetupIds: ['1001'],
+      discordIds: [DISCORD],
+      names: ['Sample', 'Sample K', 'Sample Person'],
+    },
+    { banId: 4, meetupIds: ['1002'], discordIds: [], names: ['Sample'] },
+  ];
+  const alerts = buildBanAlertIndex(list);
+
+  it('leaves out one-word names, and only those', () => {
+    const named = (name: string) => matchSubject(alerts, { name });
+    expect(named('Sample')).toEqual([]);
+    expect(named('sample!')).toEqual([]);
+    expect(named('Sample K.')).toEqual([{ banId: 3, reason: 'name' }]);
+    expect(named('Person Sample')).toEqual([{ banId: 3, reason: 'name' }]);
+  });
+
+  it('keeps every id', () => {
+    expect(matchSubject(alerts, { meetupId: '1002', name: 'Sample' })).toEqual([
+      { banId: 4, reason: 'meetup-id' },
+    ]);
+    expect(matchSubject(alerts, { discordId: DISCORD })).toEqual([
+      { banId: 3, reason: 'discord-id' },
+    ]);
+  });
+
+  it('leaves the index of the pages as it is', () => {
+    expect(matchSubject(buildBanIndex(list), { name: 'Sample' })).toEqual([
+      { banId: 3, reason: 'name' },
+      { banId: 4, reason: 'name' },
+    ]);
   });
 });

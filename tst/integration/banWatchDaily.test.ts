@@ -1,6 +1,7 @@
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
+import { BanHitClaim } from '../../src/lib/bans/types.js';
 import { BanWorld, DAY, Person } from './banWatchWorld.js';
 import { useIsolatedSchema } from './isolatedSchema.js';
 
@@ -63,6 +64,124 @@ const dayAgo = (days: number): string =>
       world.posting = () => 'ok';
       world.news();
     };
+
+    describe('the first run after only members count', () => {
+      /** What the runs before stored and never posted, by their looser rules. */
+      async function waitingFromBefore() {
+        const oneWord = await world.ban('5001', 'Sample');
+        const full = await world.ban('5002', 'Sample Apricot');
+        const claims: BanHitClaim[] = [];
+        let n = 0;
+        const waits = async (
+          reason: 'meetup-id' | 'name',
+          over: Partial<Person>,
+          banId?: number,
+        ): Promise<Person> => {
+          n += 1;
+          const p = world.person(n, { name: 'Sample Apricot', ...over });
+          claims.push({
+            banId: banId ?? (await world.ban(p.meetupId)),
+            source: 'roster',
+            subjectKey: `m:${p.meetupId}`,
+            reason,
+          });
+          return p;
+        };
+        const many = async (count: number, one: () => Promise<Person>) => {
+          const all: Person[] = [];
+          for (let i = 0; i < count; i += 1) {
+            // eslint-disable-next-line no-await-in-loop
+            all.push(await one());
+          }
+          return all;
+        };
+        await many(40, () =>
+          waits('name', { group: true, name: 'Sample' }, oneWord),
+        );
+        const goneNames = await many(6, () =>
+          waits('name', { status: 'REMOVED' }, full),
+        );
+        const goneIds = await many(6, () =>
+          waits('meetup-id', { status: 'BLOCKED', name: 'Sample Walnut' }),
+        );
+        const unsaid = await waits('name', { group: true, status: null }, full);
+        const hereName = await waits('name', { group: true }, full);
+        const hereIds = await many(4, () =>
+          waits('meetup-id', { group: true, name: 'Sample Walnut' }),
+        );
+        await world.repo.storeHits(claims);
+        expect(await world.repo.unpostedHits(1000)).toHaveLength(58);
+        return { goneNames, goneIds, unsaid, hereName, hereIds };
+      }
+
+      it('posts the members, drops the rest at once, and alerts for who comes back', async () => {
+        const { goneNames, goneIds, unsaid, hereName, hereIds } =
+          await waitingFromBefore();
+        const [day] = await world.days(1);
+        expect(day).toMatchObject({ dropped: 52, kept: 1, retried: 0 });
+        const landed = world.news();
+        expect(landed.slice(0, 4).sort()).toEqual(
+          hereIds.map((p) => `URGENT: ${inGroup(p)}`).sort(),
+        );
+        expect(landed.slice(4)).toEqual([`Check: ${inGroup(hereName)}`]);
+        // Only the one whose status Meetup did not say still waits.
+        expect(
+          (await world.repo.unpostedHits(1000)).map((hit) => hit.subjectKey),
+        ).toEqual([`m:${unsaid.meetupId}`]);
+        await world.days(3);
+        expect(world.news()).toEqual([]);
+
+        unsaid.status = 'ACTIVE';
+        for (const p of [goneNames[0], goneIds[0]]) {
+          p.status = 'ACTIVE';
+          p.group = true;
+        }
+        await world.days(3);
+        expect(world.news().sort()).toEqual(
+          [
+            `Check: ${inGroup(unsaid)}`,
+            `Check: ${inGroup(goneNames[0])}`,
+            `URGENT: ${inGroup(goneIds[0])}`,
+          ].sort(),
+        );
+      });
+
+      it.each(['failed', 'empty'] as const)(
+        'on a day the group read is %s posts nothing and loses no one',
+        async (how) => {
+          const { hereName, hereIds } = await waitingFromBefore();
+          world.reads.roster = how;
+          const [day] = await world.days(1);
+          // One word never alerts, whoever is in the group: those can go.
+          expect(day).toMatchObject({ dropped: 40, kept: 18, retried: 0 });
+          expect(world.news()).toEqual([]);
+          world.reads.roster = 'ok';
+          await world.days(2);
+          expect(world.news().sort()).toEqual(
+            [
+              `Check: ${inGroup(hereName)}`,
+              ...hereIds.map((p) => `URGENT: ${inGroup(p)}`),
+            ].sort(),
+          );
+        },
+      );
+    });
+
+    it('someone alerted, then removed, alerts again when back, by the roster alone', async () => {
+      const p = world.person(1, { group: true });
+      await world.ban(p.meetupId);
+      await world.daily();
+      expect(world.news()).toEqual([`URGENT: ${inGroup(p)}`]);
+      world.reads.byId = 'failed';
+      p.group = false;
+      p.status = 'REMOVED';
+      await world.days(2);
+      expect(world.news()).toEqual([]);
+      p.group = true;
+      p.status = 'ACTIVE';
+      await world.days(2);
+      expect(world.news()).toEqual([`URGENT: ${inGroup(p)}`]);
+    });
 
     describe('a stored account link', () => {
       it('of someone who left long ago alerts nobody, also when they are banned again', async () => {

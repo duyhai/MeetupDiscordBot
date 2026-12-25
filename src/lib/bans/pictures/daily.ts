@@ -2,6 +2,7 @@ import { Client } from 'discord.js';
 import { Logger } from 'tslog';
 
 import { fetchBytesCappedOutcome } from '../../../util/boundedFetch.js';
+import { readRoster } from '../../client/meetup/groupRoster.js';
 import { MeetupGroupMember } from '../../client/meetup/types.js';
 import { PostgresFeatureFlagRepository } from '../../repositories/postgresFeatureFlagRepository.js';
 import { PostgresPictureHashRepository } from '../../repositories/postgresPictureHashRepository.js';
@@ -155,16 +156,18 @@ interface MemberPicture {
   urls: string[];
 }
 
-/** Every member's current picture that may be downloaded. */
+/**
+ * Every member's current picture that may be downloaded. Not of people on the
+ * roster who are clearly not in the group: the alert says that they are.
+ */
 function picturesOf(roster: readonly MeetupGroupMember[]): {
   pictures: Map<string, MemberPicture>;
   notAllowed: number;
 } {
   const pictures = new Map<string, MemberPicture>();
   let notAllowed = 0;
-  for (const member of roster) {
-    const memberId = String(member.id).trim();
-    const photo = member.memberPhoto;
+  for (const [memberId, { member, standing }] of readRoster(roster)) {
+    const photo = standing === 'out' ? null : member.memberPhoto;
     if (photo && MEMBER_ID.test(memberId)) {
       const photoId = String(photo.id ?? '');
       const urls = [photo.standardUrl, photo.thumbUrl].filter(isMemberPhotoUrl);

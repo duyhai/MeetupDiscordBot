@@ -137,10 +137,32 @@ interface NameKey {
   longest: number;
   /** Latin letters and digits only: the one case a typo is looked for. */
   latin: boolean;
+  /** See isOneWord. */
+  oneWord: boolean;
 }
 
-function keyOf(unsorted: readonly string[]): NameKey {
-  const tokens = [...unsorted].sort();
+/** An apostrophe or hyphen inside a word. */
+const INSIDE_WORD = /(?<=[\p{L}\p{M}])['\u2018\u2019`\u2010\u2011-](?=\p{L})/gu;
+/** Three or more Chinese characters or Korean syllables. */
+const UNSPACED_FULL_NAME = /^(?:\p{Script=Han}{3,}|\p{Script=Hangul}{3,})$/u;
+
+/**
+ * Whether a name is a single word: most often a given name, which many
+ * people share. Case, punctuation and symbols around it do not count, and an
+ * apostrophe or a hyphen does not make two words of one. A second part, also
+ * an initial, does. A Chinese or Korean name of three or more characters is a
+ * full name, as those are written without a space.
+ */
+export function isOneWord(name: string): boolean {
+  const text = name.normalize('NFKC');
+  return (
+    tokensOf(text.replace(INSIDE_WORD, '')).length === 1 &&
+    !UNSPACED_FULL_NAME.test(text.replace(/[^\p{L}\p{M}]+/gu, ''))
+  );
+}
+
+function keyOf(text: string): NameKey {
+  const tokens = tokensOf(text).sort();
   const lengths = tokens.map(lengthOf);
   return {
     tokens,
@@ -148,6 +170,7 @@ function keyOf(unsorted: readonly string[]): NameKey {
     words: lengths.filter((length) => length >= 2).length,
     longest: Math.max(0, ...lengths),
     latin: tokens.every((token) => LATIN_ONLY.test(token)),
+    oneWord: isOneWord(text),
   };
 }
 
@@ -160,13 +183,11 @@ function keyOf(unsorted: readonly string[]): NameKey {
  */
 function nameKeys(raw: string): NameKey[] {
   const visible = raw.replace(INVISIBLE, '');
-  const readings = [tokensOf(visible)];
+  const readings = [visible];
   if (visible !== raw) {
-    readings.push(
-      tokensOf(raw.replace(INVISIBLE_MARK, '').replace(INVISIBLE_GAP, ' ')),
-    );
+    readings.push(raw.replace(INVISIBLE_MARK, '').replace(INVISIBLE_GAP, ' '));
   }
-  return readings.filter((tokens) => tokens.length > 0).map(keyOf);
+  return readings.map(keyOf).filter(({ tokens }) => tokens.length > 0);
 }
 
 /**
@@ -298,6 +319,25 @@ export function buildBanIndex(list: readonly BanWatchEntry[]): BanIndex {
     }
   }
   return index;
+}
+
+/**
+ * buildBanIndex for alerts: a ban's one-word names (isOneWord) are left out,
+ * so such a name alone never raises one, also when the two are identical.
+ * Ids, and the ban's other names, count as ever. For a page that a person
+ * reads through, use buildBanIndex.
+ */
+export function buildBanAlertIndex(list: readonly BanWatchEntry[]): BanIndex {
+  const index = buildBanIndex(list);
+  return {
+    ...index,
+    names: index.names
+      .map(({ banId, keys }) => ({
+        banId,
+        keys: keys.filter(({ oneWord }) => !oneWord),
+      }))
+      .filter(({ keys }) => keys.length > 0),
+  };
 }
 
 /**

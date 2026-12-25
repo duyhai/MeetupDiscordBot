@@ -12,6 +12,7 @@ import {
   recordNewMembersSafely,
   utcDay,
 } from '../../../../src/lib/bans/watch/newMembers.js';
+import { MEMBERSHIP_STATUSES } from '../../../../src/lib/client/meetup/types.js';
 import { logAlert } from '../../../../src/lib/helpers/discordLogger.js';
 
 vi.mock('../../../../src/lib/helpers/discordLogger.js', () => ({
@@ -24,6 +25,7 @@ const person = (id: string, name: string | null = `Sample ${id}`) => ({
   name,
   username: null,
   memberPhoto: null,
+  status: 'ACTIVE',
 });
 
 function made(overrides: Partial<NewMembersDeps> = {}) {
@@ -75,6 +77,40 @@ describe('recordNewMembersSafely', () => {
     );
     expect(deps.post).not.toHaveBeenCalled();
   });
+
+  it('lists only who is in the group, and has the sweep keep the others new', async () => {
+    const { deps, store } = made();
+    const statuses = [...MEMBERSHIP_STATUSES, null, 'SOMETHING_NEW'];
+    const roster = statuses.map((status, i) => ({
+      ...person(String(10 + i)),
+      status,
+    }));
+    const inGroup = roster.filter((m) =>
+      ['ACTIVE', 'LEADER'].includes(m.status ?? ''),
+    );
+    const others = roster.filter((m) => !inGroup.includes(m));
+    expect(await recordNewMembersSafely(deps, roster)).toEqual({
+      holdFirstSightings: false,
+      holdFirstSightingsOf: new Set(others.map((m) => m.id)),
+    });
+    expect(store.recordRun).toHaveBeenCalledWith(
+      '2026-10-05',
+      inGroup.map((m) => ({ memberId: m.id, name: m.name })),
+      NEW_MEMBER_RUN_MAX,
+    );
+  });
+
+  it.each(['REMOVED', null])(
+    'a roster on which everyone is %s records no check',
+    async (status) => {
+      const { deps } = made();
+      const advice = await recordNewMembersSafely(deps, [
+        { ...person('3'), status },
+      ]);
+      expect(deps.store).not.toHaveBeenCalled();
+      expect(advice.holdFirstSightingsOf).toEqual(new Set(['3']));
+    },
+  );
 
   it('records a check that found nobody', async () => {
     const { deps, store } = made();

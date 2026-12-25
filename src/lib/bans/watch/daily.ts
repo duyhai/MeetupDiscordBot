@@ -3,7 +3,14 @@ import { Logger } from 'tslog';
 
 import Configuration from '../../../configuration.js';
 import { GqlMeetupClient } from '../../client/meetup/gqlClient.js';
+import {
+  countByStatus,
+  readRoster,
+  RosterPerson,
+  standingOf,
+} from '../../client/meetup/groupRoster.js';
 import { getPaginatedData } from '../../client/meetup/paginationHelper.js';
+import { PENDING_MEMBERSHIP_STATUSES } from '../../client/meetup/queries.js';
 import { MeetupGroupMember } from '../../client/meetup/types.js';
 import { getOrganizerAccessToken } from '../../helpers/organizerMeetupClient.js';
 import { PostgresBanRepository } from '../../repositories/postgresBanRepository.js';
@@ -34,7 +41,7 @@ import {
   banMeetupIds,
   BanMatch,
   BanSubject,
-  buildBanIndex,
+  buildBanAlertIndex,
   matchSubject,
 } from './match.js';
 
@@ -70,8 +77,11 @@ const MEMBER_READ_MS = 10_000;
 /** The longest one Meetup request, and one Discord read, is waited for. */
 const MEETUP_REQUEST_MS = 8000;
 const DISCORD_READ_MS = 5000;
-/** Alerts that never landed which one run picks up again. */
-export const BAN_WATCH_RETRY_MAX = 50;
+/**
+ * Alerts that never landed which one run picks up again. Far more than it can
+ * post, so that all that is no longer so is dropped at once.
+ */
+export const BAN_WATCH_RETRY_MAX = 500;
 /** Banned Discord ids one run asks Discord about (one read each). */
 export const BAN_WATCH_SERVER_LOOKUP_MAX = 25;
 /** Of those, places kept for people whose alert was held back. */
@@ -191,6 +201,23 @@ export interface BanWatchDailyResult {
   retried: number;
   /** Alerts held from before and dropped: no longer so. */
   dropped: number;
+  /** Alerts held from before that could not be checked: kept as they are. */
+  kept: number;
+  /** Who was on the roster; undefined when it could not be used. */
+  people?: RosterCounts;
+}
+
+/** Counts only: never a name or an id. */
+export interface RosterCounts {
+  total: number;
+  /** By Meetup's status; UNKNOWN is a missing one or one we do not know. */
+  byStatus: Record<string, number>;
+  /** Clearly not in the group, so not compared as members. */
+  leftOut: number;
+  /** Status not known: alerted for an id, not for a name. */
+  unknown: number;
+  /** Name matches of those: compared again on the next run. */
+  unknownNames: number;
 }
 
 const NOTHING: BanWatchDailyResult = {
@@ -204,6 +231,7 @@ const NOTHING: BanWatchDailyResult = {
   server: 0,
   retried: 0,
   dropped: 0,
+  kept: 0,
 };
 
 function errorName(error: unknown): string {
@@ -225,6 +253,9 @@ export function lookupWindow(
   const start = Math.max(0, after);
   return [...sorted.slice(start), ...sorted.slice(0, start)].slice(0, max);
 }
+
+/** The statuses of someone who asked to join. */
+const ASKING: ReadonlySet<string> = new Set(PENDING_MEMBERSHIP_STATUSES);
 
 const SNOWFLAKE = /^[0-9]{17,20}$/;
 const SNOWFLAKE_MAX = 2n ** 64n - 1n;
@@ -527,8 +558,15 @@ interface RunKnowledge {
   /** banHitPersonId of all found today: reported as today's, not as held. */
   today: ReadonlySet<string>;
   nameOf: NameOf;
-  /** Everyone in the group; empty when the roster was not read. */
+  /**
+   * Everyone in the group, or on its roster with a status that is not known;
+   * empty when the roster was not read.
+   */
   rosterIds: ReadonlySet<string>;
+  /** Of those, the ones whose status is not known. */
+  unknownIds: ReadonlySet<string>;
+  /** On the roster and clearly not in the group, nor waiting to join. */
+  outIds: ReadonlySet<string>;
   /** Members whose upcoming RSVPs were all read. */
   rsvpsRead: ReadonlySet<string>;
   /** Everyone waiting to join; undefined unless that was read. */
@@ -546,7 +584,7 @@ function hasEnded(hit: BanHit, known: RunKnowledge): boolean {
   if (meetupId === undefined) {
     return false;
   }
-  const { rosterIds, rsvpsRead, waiting } = known;
+  const { rosterIds, outIds, rsvpsRead, waiting } = known;
   const roster = rosterIds.size > 0;
   switch (hit.source) {
     case 'roster':
@@ -554,9 +592,27 @@ function hasEnded(hit: BanHit, known: RunKnowledge): boolean {
     case 'rsvp':
       return rsvpsRead.has(meetupId) || (roster && !rosterIds.has(meetupId));
     default:
-      // A join request: answered once they are in the group.
-      return waiting !== undefined || rosterIds.has(meetupId);
+      // A join request: answered once they are in the group, or turned away.
+      return (
+        waiting !== undefined || rosterIds.has(meetupId) || outIds.has(meetupId)
+      );
   }
+}
+
+/**
+ * Whether a held match on a name is about someone who is on the roster with
+ * a status that is not known: it waits for a day on which it is.
+ */
+function standingUnknown(
+  { source, subject }: BanHit,
+  match: BanMatch,
+  { unknownIds }: RunKnowledge,
+): boolean {
+  return (
+    !isDiscordSource(source) &&
+    !isCertainReason(match.reason) &&
+    unknownIds.has(subject.meetupId ?? '')
+  );
 }
 
 /**
@@ -593,13 +649,15 @@ function matchNow(
  * the day they were seen because today's reads do not have them, and which
  * to drop because the ban no longer lists what they matched on or because
  * the person is no longer there. A name match that cannot be compared again
- * is neither: it waits.
+ * is neither, nor is one about the group on a day Meetup did not say who is
+ * in it: those are `kept`, and wait. A hit on Discord is checked there.
  */
 function recheck(
   held: readonly BanHit[],
   known: RunKnowledge,
-): { offer: BanHit[]; drop: (BanHitKey & { seenAt: Date })[] } {
+): { offer: BanHit[]; drop: (BanHitKey & { seenAt: Date })[]; kept: number } {
   const offer: BanHit[] = [];
+  let kept = 0;
   const drop: (BanHitKey & { seenAt: Date })[] = [];
   for (const hit of held) {
     const claim = banHitClaim(hit);
@@ -610,14 +668,20 @@ function recheck(
       !known.today.has(banHitPersonId(claim))
     ) {
       const match = matchNow(hit, known);
-      if (match === 'none' || hasEnded(hit, known)) {
+      const groupUnread =
+        known.rosterIds.size === 0 && !isDiscordSource(hit.source);
+      const waits =
+        typeof match === 'object' && standingUnknown(hit, match, known);
+      if (match === 'none' || (!waits && hasEnded(hit, known))) {
         drop.push({ ...claim, seenAt: hit.seenAt ?? new Date() });
-      } else if (match !== 'unknown') {
+      } else if (match === 'unknown' || waits || groupUnread) {
+        kept += 1;
+      } else {
         offer.push({ ...hit, match });
       }
     }
   }
-  return { offer, drop };
+  return { offer, drop, kept };
 }
 
 /**
@@ -626,6 +690,12 @@ function recheck(
  * every active ban. A stored account link only says whom to look up in the
  * server: it is never a sighting. It only reports. Off, or with no bans,
  * it reads nothing from Meetup.
+ *
+ * Meetup's roster also holds people who are not in the group: only those who
+ * are count as members. Someone whose status is not known is alerted for an
+ * id, since that must never go unseen, and for a name only once it is known.
+ * Whoever the roster has as asking to join is compared as a join request. A
+ * ban's one-word name alone never alerts (buildBanAlertIndex).
  *
  * Every member's id and name are compared on every run. What stops a
  * second alert is the stored hit, not a memory of who was checked: so a
@@ -646,15 +716,16 @@ function recheck(
  *
  * What an earlier run left over is checked against today's reads (recheck)
  * and comes after today's id matches: it is dropped when it is no longer so,
- * and says when it was seen when that cannot be told. A match on a name is
- * only posted once the name can be compared again, with today's or else with
- * the one stored with the account link.
+ * and says when it was seen when that cannot be told. While Meetup does not
+ * say who is in the group it waits, unless it is about Discord. A match on a
+ * name is only posted once the name can be compared again, with today's or
+ * else with the one stored with the account link.
  *
  * Once `signal` is aborted it reads no more and posts nothing.
  */
 export async function runBanWatchDaily(
   deps: BanWatchDailyDeps,
-  roster: readonly MeetupGroupMember[] | undefined,
+  wholeRoster: readonly MeetupGroupMember[] | undefined,
   signal?: AbortSignal,
 ): Promise<BanWatchDailyResult> {
   const picturesUntil = Date.now() + BAN_WATCH_PICTURES_MS;
@@ -665,7 +736,7 @@ export async function runBanWatchDaily(
   if (list.length === 0) {
     return NOTHING;
   }
-  const index = buildBanIndex(list);
+  const index = buildBanAlertIndex(list);
   const result: BanWatchDailyResult = { ...NOTHING, bans: list.length };
 
   // Without the time nothing can be dated, and the database is down anyway.
@@ -716,20 +787,51 @@ export async function runBanWatchDaily(
     undefined,
   );
 
+  // A roster on which nobody at all is in the group says nothing about who is.
+  const everyone = readRoster(wholeRoster ?? []);
+  const usable =
+    everyone.size === 0 ||
+    [...everyone.values()].some(({ standing }) => standing !== 'out');
+  if (!usable) {
+    logger.warn('Ban watch: nobody on the roster is in the group; not used');
+  }
+  const roster = usable ? wholeRoster : undefined;
+  const people: ReadonlyMap<string, RosterPerson> = usable
+    ? everyone
+    : new Map();
+
   const rosterIds = new Set<string>();
+  const unknownIds = new Set<string>();
+  const outIds = new Set<string>();
+  /** On the roster as asking to join. */
+  const askingOnRoster = new Map<string, MeetupGroupMember>();
+  let unknownNames = 0;
   /** What Meetup calls people today, by Meetup id. */
   const namesToday = new Map<string, string | null>();
   const bannedOnRoster = new Set<string>();
   const rosterHits: BanHit[] = [];
-  for (const member of roster ?? []) {
-    rosterIds.add(String(member.id).trim());
-    namesToday.set(String(member.id).trim(), member.name);
-    photosToday.set(String(member.id).trim(), member.memberPhoto);
-    const matches = matchSubject(index, {
-      meetupId: member.id,
-      name: member.name,
-    });
-    for (const match of matches) {
+  for (const [id, { member, standing }] of people) {
+    namesToday.set(id, member.name);
+    photosToday.set(id, member.memberPhoto);
+    if (standing !== 'out') {
+      rosterIds.add(id);
+    } else if (ASKING.has(member.status ?? '')) {
+      askingOnRoster.set(id, member);
+    } else {
+      outIds.add(id);
+    }
+    if (standing === 'unknown') {
+      unknownIds.add(id);
+    }
+    const matches =
+      standing === 'out'
+        ? []
+        : matchSubject(index, { meetupId: member.id, name: member.name });
+    const sure = matches.filter(
+      ({ reason }) => standing === 'in' || isCertainReason(reason),
+    );
+    unknownNames += matches.length - sure.length;
+    for (const match of sure) {
       if (match.reason === 'meetup-id') {
         bannedOnRoster.add(member.id);
       }
@@ -740,6 +842,15 @@ export async function runBanWatchDaily(
       });
       result.roster += 1;
     }
+  }
+  if (roster !== undefined) {
+    result.people = {
+      total: people.size,
+      byStatus: countByStatus(people),
+      leftOut: outIds.size + askingOnRoster.size,
+      unknown: unknownIds.size,
+      unknownNames,
+    };
   }
   await store(rosterHits);
 
@@ -861,7 +972,7 @@ export async function runBanWatchDaily(
         : undefined;
     return namesToday.get(meetupId) || stored || namesToday.get(meetupId);
   };
-  const { people, linked } = serverPeople(
+  const { people: accounts, linked } = serverPeople(
     index,
     sightings ?? [],
     held,
@@ -883,7 +994,7 @@ export async function runBanWatchDaily(
     .slice(0, BAN_WATCH_SERVER_HELD_SLOTS);
   const found = new Set<string>();
   const absent = new Set<string>();
-  const lookups = [...people.keys()].filter(
+  const lookups = [...accounts.keys()].filter(
     (id) => isSnowflake(id) && !first.includes(id),
   );
   /** The cursor may move to here once all server hits are stored. */
@@ -923,7 +1034,7 @@ export async function runBanWatchDaily(
   if (signal?.aborted) {
     return result;
   }
-  const leftServer = [...people.values()]
+  const leftServer = [...accounts.values()]
     .filter((person) => person.alerted && absent.has(person.discordId))
     .map((person) => person.discordId);
   if (leftServer.length > 0) {
@@ -933,7 +1044,7 @@ export async function runBanWatchDaily(
       undefined,
     );
   }
-  const here = [...people.values()].filter(({ discordId }) =>
+  const here = [...accounts.values()].filter(({ discordId }) =>
     found.has(discordId),
   );
   const serverIds = here.flatMap((person) => serverIdMatches(index, person));
@@ -943,10 +1054,10 @@ export async function runBanWatchDaily(
     return result;
   }
 
-  // Alerted as in the group and not on today's roster. The roster walk ends
-  // in an error when it is cut short, but one member missing from it is not
-  // proof, so Meetup is asked about them by id as well.
-  const missing = [
+  // Alerted as in the group and not in it today. The roster may say so. When
+  // they are not on it at all that is not proof (the walk ends in an error
+  // when it is cut short), so Meetup is asked about them by id as well.
+  const notInGroup = [
     ...new Set(
       (rosterIds.size === 0 ? [] : (sightings ?? []))
         .filter((s) => s.source === 'roster' && !s.left)
@@ -954,7 +1065,12 @@ export async function runBanWatchDaily(
         .filter((id): id is string => id !== undefined && !rosterIds.has(id)),
     ),
   ];
+  const missing = notInGroup.filter((id) => !people.has(id));
+  const seenOut = notInGroup.filter((id) => people.has(id));
   const leftGroup = async (): Promise<void> => {
+    if (seenOut.length > 0) {
+      await deps.markLeft('group', seenOut, began);
+    }
     if (missing.length > 0) {
       const gone = new Set(
         await within(BAN_WATCH_PENDING_MS, deps.goneFromGroup(missing)),
@@ -985,17 +1101,22 @@ export async function runBanWatchDaily(
   if (signal?.aborted) {
     return result;
   }
-  // Someone on the roster is not waiting to join: should Meetup ignore the
-  // status filter and answer with the whole group, nobody is reported twice.
-  const waiting = pending?.filter(
-    (member) => !rosterIds.has(String(member.id).trim()),
-  );
+  // Someone on the roster is not waiting to join, unless it says that they
+  // are: should Meetup ignore the status filter and answer with the whole
+  // roster, nobody is reported twice, or as asking when they are not.
+  const waiting = pending?.filter((member) => {
+    const id = String(member.id).trim();
+    return !people.has(id) || askingOnRoster.has(id);
+  });
   // Everyone waiting, when that is known. An empty answer is not: Meetup may
   // answer it to someone who may not see the requests.
   const waitingIds =
     waiting === undefined || waiting.length === 0
       ? undefined
-      : new Set(waiting.map((member) => String(member.id).trim()));
+      : new Set([
+          ...waiting.map((member) => String(member.id).trim()),
+          ...askingOnRoster.keys(),
+        ]);
   waiting?.forEach((member) => {
     photosToday.set(String(member.id).trim(), member.memberPhoto);
     if (member.name) {
@@ -1026,6 +1147,7 @@ export async function runBanWatchDaily(
       (id): id is string =>
         id !== undefined &&
         (rosterIds.has(id) ||
+          outIds.has(id) ||
           (waitingIds !== undefined && !waitingIds.has(id))),
     );
   if (answered.length > 0) {
@@ -1042,19 +1164,25 @@ export async function runBanWatchDaily(
     result.pendingRead = 'empty';
   } else {
     result.pendingRead = 'ok';
-    for (const member of waiting) {
-      const matches = matchSubject(index, {
-        meetupId: member.id,
-        name: member.name,
+  }
+  const asking = new Map([
+    ...askingOnRoster,
+    ...(waiting ?? []).map(
+      (member) => [String(member.id).trim(), member] as const,
+    ),
+  ]);
+  for (const member of asking.values()) {
+    const matches = matchSubject(index, {
+      meetupId: member.id,
+      name: member.name,
+    });
+    for (const match of matches) {
+      pendingHits.push({
+        source: 'pending',
+        match,
+        subject: { meetupId: member.id },
       });
-      for (const match of matches) {
-        pendingHits.push({
-          source: 'pending',
-          match,
-          subject: { meetupId: member.id },
-        });
-        result.pending += 1;
-      }
+      result.pending += 1;
     }
   }
   await store(pendingHits);
@@ -1078,18 +1206,21 @@ export async function runBanWatchDaily(
       today.add(banHitPersonId(claim));
     }
   }
-  const { offer, drop } = recheck(held, {
+  const { offer, drop, kept } = recheck(held, {
     index,
     bans: new Set(list.map((ban) => ban.banId)),
     today,
     nameOf,
     rosterIds,
+    unknownIds,
+    outIds,
     rsvpsRead,
     waiting: waitingIds,
     absent,
   });
   result.retried = offer.length;
   result.dropped = drop.length;
+  result.kept = kept;
   if (drop.length > 0) {
     await attempt('dropping old hits', () => deps.settle(drop), undefined);
   }
@@ -1103,6 +1234,23 @@ export async function runBanWatchDaily(
     await report(rest);
   }
   return result;
+}
+
+/** The roster in counts, for the log. */
+function rosterLine(people: RosterCounts | undefined): string {
+  if (people === undefined) {
+    return 'roster not read';
+  }
+  const byStatus = Object.entries(people.byStatus)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([status, count]) => `${status} ${count}`)
+    .join(', ');
+  return (
+    `roster of ${people.total}${byStatus === '' ? '' : ` (${byStatus})`}, ` +
+    `${people.leftOut} not members left out, ` +
+    `${people.unknown} of unknown status ` +
+    `with ${people.unknownNames} name matches not alerted`
+  );
 }
 
 /**
@@ -1136,7 +1284,8 @@ export async function runBanWatchDailySafely(
           `${outcome.rsvp} rsvp, ${outcome.pending} pending, ` +
           `${outcome.links} link, ${outcome.server} server hits, ` +
           `${outcome.retried} retried, ${outcome.dropped} dropped, ` +
-          `rsvpRead=${outcome.rsvpRead}, pendingRead=${outcome.pendingRead}`,
+          `rsvpRead=${outcome.rsvpRead}, pendingRead=${outcome.pendingRead}, ` +
+          `${outcome.kept} kept waiting; ${rosterLine(outcome.people)}`,
       );
     }
   } catch (error: unknown) {
@@ -1155,9 +1304,6 @@ class NotInAnswer extends Error {
 class NoOrganizerToken extends Error {
   override name = 'NoOrganizerToken';
 }
-
-/** Meetup's statuses of someone who is in the group (LEADER: an organizer). */
-const IN_GROUP: ReadonlySet<string> = new Set(['ACTIVE', 'LEADER']);
 
 /** Thrown inside the pending walk when Meetup answers a null group. */
 class PendingUnreadable extends Error {}
@@ -1243,7 +1389,7 @@ export function defaultBanWatchDailyDeps(client: Client): BanWatchDailyDeps {
         timeoutMs: MEETUP_REQUEST_MS,
       }).getGroupMembershipsByIds([...memberIds]);
       return [...standing]
-        .filter(([, { status }]) => !IN_GROUP.has(status))
+        .filter(([, { status }]) => standingOf(status) === 'out')
         .map(([id]) => id);
     },
     linkedAccounts: async () =>
@@ -1296,7 +1442,7 @@ export function defaultBanWatchDailyDeps(client: Client): BanWatchDailyDeps {
             throw new PendingUnreadable();
           }
           const page = await meetup.getGroupMembershipsByStatus(
-            ['PENDING', 'UNAPPROVED'],
+            PENDING_MEMBERSHIP_STATUSES,
             input,
           );
           if (page === null) {

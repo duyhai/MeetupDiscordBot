@@ -722,7 +722,13 @@ describe('runIdentityDigestOnce', () => {
 
   it('the ban fill runs after both sweeps and before the ceiling is read', async () => {
     const roster = [
-      { id: '1', name: null, username: null, memberPhoto: null },
+      {
+        id: '1',
+        name: null,
+        username: null,
+        memberPhoto: null,
+        status: 'ACTIVE',
+      },
     ] as MeetupGroupMember[];
     vi.mocked(runMeetupSweep).mockResolvedValue({
       scanned: 1,
@@ -795,7 +801,13 @@ describe('runIdentityDigestOnce', () => {
 
   it('the ban watch runs after the fill, with the roster', async () => {
     const roster = [
-      { id: '1001', name: null, username: null, memberPhoto: null },
+      {
+        id: '1001',
+        name: null,
+        username: null,
+        memberPhoto: null,
+        status: 'ACTIVE',
+      },
     ] as MeetupGroupMember[];
     vi.mocked(runMeetupSweep).mockResolvedValue({
       scanned: 1,
@@ -819,8 +831,20 @@ describe('runIdentityDigestOnce', () => {
 
   describe('the new members list', () => {
     const roster = [
-      { id: '1001', name: 'Sample Ann', username: null, memberPhoto: null },
-      { id: '1002', name: 'Sample Ben', username: null, memberPhoto: null },
+      {
+        id: '1001',
+        name: 'Sample Ann',
+        username: null,
+        memberPhoto: null,
+        status: 'ACTIVE',
+      },
+      {
+        id: '1002',
+        name: 'Sample Ben',
+        username: null,
+        memberPhoto: null,
+        status: 'ACTIVE',
+      },
     ] as MeetupGroupMember[];
     /** What the sweep was told about storing baselines. */
     let told: { holdFirstSightings: boolean } | undefined;
