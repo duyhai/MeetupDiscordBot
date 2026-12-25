@@ -29,10 +29,13 @@ export interface PathLease {
   ttlSec: number;
   /** How long one answer from Redis may take (tickCache); tests use a short one. */
   waitMs?: number;
+  /** For news that is only useful now, whatever the hour: SEND_HOURS is not asked. */
+  anyHour?: boolean;
 }
 
 /**
- * Runs `work` under the lease, inside SEND_HOURS, with the flag on.
+ * Runs `work` under the lease, inside SEND_HOURS (but for `anyHour`), with the
+ * flag on.
  * undefined when any of those says no; rejects when Redis does not answer in
  * time. Every claim is in Postgres, so a lease that runs out early never
  * sends anything twice.
@@ -51,8 +54,7 @@ export async function runPathTick<T>(
     const now = deps.now();
     const hour = tz(dayjs(now)).hour();
     if (
-      hour < SEND_HOURS.from ||
-      hour >= SEND_HOURS.to ||
+      (!lease.anyHour && (hour < SEND_HOURS.from || hour >= SEND_HOURS.to)) ||
       !(await deps.active())
     ) {
       return undefined;

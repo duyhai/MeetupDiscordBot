@@ -3,9 +3,10 @@ import { SafeUrl, localUrl, pageLink } from '../html.js';
 import { HOST_BASE } from './hostSession.js';
 
 /**
- * The check-in routes, under /host. There is no link to the page from Home
- * or My hosting yet: it is reached by its address,
- * /host/events/<Meetup event id>/checkin.
+ * The check-in routes, under /host. The ways in are on Home and My hosting
+ * (checkinHome.ts), in a Discord message when check-in opens
+ * (src/lib/hosts/checkinOpeningTick.ts), and for leadership on the staff
+ * page about one event.
  */
 export const CHECKIN_PATHS = {
   page: '/events/:eventId/checkin',
@@ -14,6 +15,10 @@ export const CHECKIN_PATHS = {
   finish: '/events/:eventId/checkin/finish',
   photo: '/events/:eventId/checkin/photo/:memberId',
 } as const;
+
+/** Whether the "check-in is open" message comes (checkinReminders.ts): the page, its title and its line in the account menu. */
+export const REMINDERS_PAGE = `${HOST_BASE}/checkin-reminders`;
+export const REMINDERS_TITLE = 'Check-in reminders';
 
 const EVENT_ID = CHECKIN_ID;
 const MEMBER_ID = CHECKIN_ID;

@@ -1841,6 +1841,13 @@ color:var(--muted);font-size:var(--t-sm);font-weight:700}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;
 transition:none!important}button:active,.button:active{transform:none}}
 /* Host check-in (src/web/host/checkinPage.ts). Existing tokens only. */
+/* The ways in to it (checkinHome.ts): the strip on the day, and the line under an event's buttons. */
+.ci-strip{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--s2) var(--s4);
+margin:0 0 var(--s4)}
+.ci-strip strong{display:block;font-size:var(--t-lg)}
+.ci-strip>div{flex:1 1 14rem;min-width:0;overflow-wrap:anywhere}
+@media (max-width:639.98px){.ci-strip>.button{flex:1 0 100%;justify-content:center;box-sizing:border-box}}
+.ci-when{margin:var(--s2) 0 0;font-size:var(--t-sm);color:var(--muted)}
 .ci-event{margin:0 0 var(--s3)}
 .ci-event strong{display:block;font-size:var(--t-lg)}
 .ci-status{display:flex;justify-content:space-between;align-items:center;gap:var(--s3);margin:0 0 var(--s2);

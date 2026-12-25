@@ -9,6 +9,7 @@ import express, {
 import { generateCodeVerifier, generateState } from 'arctic';
 import { DiscordAPIError, RESTJSONErrorCodes } from 'discord.js';
 import { Logger } from 'tslog';
+import type { CheckinAsked } from '../../lib/checkin/entry.js';
 import { REQUEST_ID_ONLY } from '../../lib/hosts/requestPost.js';
 import {
   REQUEST_LINK_PATH,
@@ -176,6 +177,7 @@ export const MEMBER_PATHS: readonly string[] = [
   '/path/quiz',
   '/path/quiz/results',
   '/wrapped',
+  '/checkin-reminders',
   '/link/discord',
   '/verify/finish',
   '/logout',
@@ -526,6 +528,8 @@ interface Locals {
   sid?: string;
   /** Set by registerPathPages: this person is in the hosting path's audience. */
   showPath?: boolean;
+  /** Set by askCheckin: check-in is on for this person. */
+  checkinAsked?: CheckinAsked;
   /**
    * Set by the gate for GET PAY_RECHECK_PAGE alone, when the role re-check
    * could not answer: the session's role is NOT current.
@@ -550,6 +554,9 @@ export function hostLocals(res: Response): {
   sid: string;
   nonce: string;
   showPath: boolean;
+  showCheckin: boolean;
+  /** Undefined where nothing asked (a test of one page alone). */
+  checkinAsked: CheckinAsked | undefined;
   roleUnchecked: boolean;
   arrivedAt: number;
 } {
@@ -558,13 +565,23 @@ export function hostLocals(res: Response): {
     sid,
     nonce,
     showPath = false,
+    checkinAsked,
     roleUnchecked = false,
     arrivedAt = Date.now(),
   } = locals(res);
   if (!session || !sid) {
     throw new Error('hostLocals read outside the host session gate');
   }
-  return { session, sid, nonce, showPath, roleUnchecked, arrivedAt };
+  return {
+    session,
+    sid,
+    nonce,
+    showPath,
+    showCheckin: checkinAsked?.on === true,
+    checkinAsked,
+    roleUnchecked,
+    arrivedAt,
+  };
 }
 
 function send(res: Response, status: number, body: string) {

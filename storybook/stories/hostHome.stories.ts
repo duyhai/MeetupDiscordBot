@@ -3,7 +3,14 @@ import type { Meta, StoryObj } from '@storybook/html-vite';
 import { realPage } from './page';
 
 interface Args {
-  case: 'busy' | 'calm' | 'none' | 'long';
+  case:
+    | 'busy'
+    | 'calm'
+    | 'none'
+    | 'long'
+    | 'checkinToday'
+    | 'checkinOpen'
+    | 'checkinFinish';
 }
 
 const meta: Meta<Args> = {
@@ -22,3 +29,9 @@ export const Calm: Story = { args: { case: 'calm' } };
 export const NoEvents: Story = { args: { case: 'none' } };
 /** A very long title and name, a change that did not finish, not linked to Discord. */
 export const LongText: Story = { args: { case: 'long' } };
+/** The morning of an event: check-in opens later that day. */
+export const CheckInToday: Story = { args: { case: 'checkinToday' } };
+/** Check-in is open for tonight's event. */
+export const CheckInOpen: Story = { args: { case: 'checkinOpen' } };
+/** The day after: check-in is not finished yet. */
+export const FinishCheckIn: Story = { args: { case: 'checkinFinish' } };

@@ -31,7 +31,7 @@ import {
 
 const now = () => new Date('2026-12-01T18:00:00Z');
 /** Routes behind the sign-in that an attendee is refused (see the sweep). */
-const SWEPT_ROUTES = 49;
+const SWEPT_ROUTES = 51;
 
 afterEach(closeServers);
 afterEach(() => vi.restoreAllMocks());
@@ -374,6 +374,8 @@ describe('hostPagesFromEnv (the pages production registers)', () => {
         'GET /leaderboard',
         'GET /leaderboard/hosts',
         'GET /recheck',
+        'GET /checkin-reminders',
+        'POST /checkin-reminders',
         // Host check-in: the page, its three actions and a member's photo.
         'GET /events/:eventId/checkin',
         'POST /events/:eventId/checkin/mark',
