@@ -118,7 +118,7 @@ export function hasLapsed(
 }
 
 /** Longer than the events list may lag behind Meetup, and behind a recreated event. */
-const SETTLED_MS = 10 * 60 * 1000;
+export const SETTLED_MS = 10 * 60 * 1000;
 
 /**
  * A lapsed request that may be closed for good. One that changed minutes

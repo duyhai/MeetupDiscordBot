@@ -734,6 +734,29 @@ export class PostgresCohostRepository {
   }
 
   /**
+   * A waiting request that closed on its own -> lapsed, so it stays closed:
+   * undefined when it was answered, closed, or moved to another event
+   * meanwhile.
+   */
+  async closeUnanswered(
+    id: string,
+    seenVersion: number,
+  ): Promise<CohostRequest | undefined> {
+    if (!REQUEST_ID.test(id)) {
+      return undefined;
+    }
+    return this.change(
+      'co-host request close unanswered',
+      'system',
+      `UPDATE cohost_requests
+          SET status = 'lapsed', version = version + 1, updated_at = now()
+        WHERE id = $1 AND version = $2 AND status = 'pending'
+        RETURNING *`,
+      [id, seenVersion],
+    );
+  }
+
+  /**
    * To declined or withdrawn; undefined when it moved on. From `needs_hand`
    * only once Meetup is known not to list them (closeUnfinished), and never
    * for someone on their way out: that ends with finish.
