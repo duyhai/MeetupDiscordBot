@@ -233,6 +233,23 @@ describe('dashboardPageDeps', () => {
     }
   });
 
+  it('the check-in link on an event asks the check-in switch, as leadership', async () => {
+    const enabled = vi.spyOn(productionFeatures(), 'enabled');
+    try {
+      for (const on of [false, true]) {
+        enabled.mockResolvedValue(on);
+        // eslint-disable-next-line no-await-in-loop -- one after another
+        expect(await dashboardPageDeps().checkinOn?.()).toBe(on);
+      }
+      expect(enabled).toHaveBeenLastCalledWith('check-in', {
+        meetupMemberId: '',
+        leadership: true,
+      });
+    } finally {
+      enabled.mockRestore();
+    }
+  });
+
   it('registers the Hall of Fame pages and the refresh action behind the gate', () => {
     const router = dashboardRouterFromEnv({
       DASHBOARD_SESSION_SECRET: 'k'.repeat(48),

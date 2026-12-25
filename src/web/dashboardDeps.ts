@@ -562,6 +562,11 @@ export function dashboardPageDeps(): DashboardPageDeps {
     recentEvents: async (since) =>
       (await PostgresSnapshotRepository.instance()).eventsSince(since),
     // Every stage but Off includes leadership, whoever they are on Meetup.
+    checkinOn: () =>
+      productionFeatures().enabled('check-in', {
+        meetupMemberId: '',
+        leadership: true,
+      }),
     hostingPathOn: () =>
       productionFeatures().enabled('hosting-path', {
         meetupMemberId: '',

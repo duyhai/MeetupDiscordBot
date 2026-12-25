@@ -15,3 +15,5 @@ type Story = StoryObj<Args>;
 
 /** Home for someone who has not hosted yet. */
 export const Member: Story = {};
+/** The same, with a first event of their own coming up. */
+export const FirstEvent: Story = { args: { checkin: '1' } };
