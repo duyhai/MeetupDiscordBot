@@ -161,4 +161,52 @@ describe('syncRewardRoles', () => {
       [EVERYONE, REWARD_ROLES.hosting[20]].sort(),
     );
   });
+
+  describe('keep: a level that a no-show on our site would take away', () => {
+    it('stays with someone who has it, with no request', async () => {
+      const { guild, rolesSet } = makeGuild([
+        EVERYONE,
+        REWARD_ROLES.attendance[20],
+      ]);
+      await syncRewardRoles(
+        guild,
+        'discord-1',
+        { attendance: 5 },
+        { attendance: 20 },
+      );
+      expect(rolesSet).not.toHaveBeenCalled();
+    });
+
+    it('is not given to someone who does not', async () => {
+      const { guild, rolesSet } = makeGuild([
+        EVERYONE,
+        REWARD_ROLES.attendance[1],
+      ]);
+      await syncRewardRoles(
+        guild,
+        'discord-1',
+        { attendance: 5 },
+        { attendance: 20 },
+      );
+      expect(setPayload(rolesSet)).toEqual(
+        [EVERYONE, REWARD_ROLES.attendance[5]].sort(),
+      );
+    });
+
+    it('never keeps more than Meetup itself still counts', async () => {
+      const { guild, rolesSet } = makeGuild([
+        EVERYONE,
+        REWARD_ROLES.attendance[50],
+      ]);
+      await syncRewardRoles(
+        guild,
+        'discord-1',
+        { attendance: 5 },
+        { attendance: 20 },
+      );
+      expect(setPayload(rolesSet)).toEqual(
+        [EVERYONE, REWARD_ROLES.attendance[5]].sort(),
+      );
+    });
+  });
 });

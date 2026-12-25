@@ -17,6 +17,7 @@ import {
   shareGuardKey,
   writeWrapped,
 } from '../../../src/lib/wrapped/cache.js';
+import { NotThere } from '../../../src/lib/noShows/attendance.js';
 import { replies, shareCustomId } from '../../../src/lib/wrapped/format.js';
 import { NEXT_TICK_KEY } from '../../../src/lib/wrapped/queue.js';
 import { snapshotWrapped } from '../../../src/lib/snapshot/wrapped.js';
@@ -27,6 +28,12 @@ import {
   runShare,
   runWrapped,
 } from '../../../src/lib/wrapped/handlers.js';
+
+// The no-show switch as it ships: Off.
+vi.mock(
+  '../../../src/lib/repositories/postgresFeatureFlagRepository.js',
+  async () => (await import('../../fixtures/flagsOff.js')).flagsOff(),
+);
 
 class FakeCache implements KeyValueCache {
   readonly data = new Map<string, string>();
@@ -296,6 +303,50 @@ describe('runWrapped', () => {
       (await readWrapped(h.cache, 'u1', 2026, 'me'))?.stats.attendedThisYear,
     ).toBe(1);
     expect(h.withOrganizerMeetup).not.toHaveBeenCalled();
+  });
+
+  const footers = (fn: ReturnType<typeof vi.fn>) =>
+    payloads(fn).flatMap((p) =>
+      (p.embeds ?? []).map(
+        (e) => (e.data as { footer?: { text: string } }).footer?.text,
+      ),
+    );
+  const LEFT_OUT =
+    'Counted from Meetup RSVPs, without events where a host marked you as a no-show.';
+
+  it('our no-show marks unreadable: shown, not stored, and a queued request stays', async () => {
+    await link(h.repo);
+    const queue = new FakeBackfillStore(() => h.clock.now);
+    await queue.enqueue({ discordUserId: 'u1', meetupId: 'me', year: 2026 });
+    h.deps.queue = async () => queue;
+    h.deps.notThere = () => Promise.reject(new Error('marks are down'));
+    const interaction = commandInteraction();
+
+    await runWrapped(interaction, { year: 2026 }, h.deps);
+
+    expect(embedTitles(interaction.followUp)).toEqual([
+      "🎁 Jane's 1.5 Gen Wrapped 2026",
+    ]);
+    expect(footers(interaction.followUp)[0]).toContain('still counts');
+    // Sharing reads the stored copy, and there is none.
+    expect(payloads(interaction.followUp)[0].components).toEqual([]);
+    expect(await readWrapped(h.cache, 'u1', 2026, 'me')).toBeUndefined();
+    expect(await queue.queueLength()).toBe(1);
+  });
+
+  it('the note under it follows the switch, for a new and a stored copy', async () => {
+    await link(h.repo);
+    h.deps.notThere = async () => new NotThere([]);
+    const built = commandInteraction();
+    await runWrapped(built, { year: 2026 }, h.deps);
+    expect(footers(built.followUp)).toEqual([LEFT_OUT]);
+    const stored = commandInteraction();
+    await runWrapped(stored, { year: 2026 }, h.deps);
+    expect(footers(stored.followUp)).toEqual([LEFT_OUT]);
+    h.deps.notThere = async () => undefined;
+    const off = commandInteraction();
+    await runWrapped(off, { year: 2026 }, h.deps);
+    expect(footers(off.followUp)[0]).toContain('still counts');
   });
 
   it('serves a cached Wrapped without building or spending the limiter', async () => {
@@ -729,6 +780,15 @@ describe('runShare', () => {
     });
     expect(embedTitles(send)).toEqual(["🎁 Jane's 1.5 Gen Wrapped 2026"]);
     expect(contents(interaction.followUp)).toContain(replies.shared);
+  });
+
+  it('the shared post has the same note as the private one', async () => {
+    h.deps.notThere = async () => new NotThere([]);
+    const { interaction, send } = buttonInteraction();
+    await runShare(interaction, h.deps);
+    expect(JSON.stringify(send.mock.calls[0][0])).toContain(
+      'without events where a host marked you as a no-show.',
+    );
   });
 
   it('names companions by server display name in the public post, without tags', async () => {

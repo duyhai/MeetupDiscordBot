@@ -335,10 +335,14 @@ function body(
       summary: 'How these are counted',
       body: html`<p>
           The numbers come from the daily copy of the group’s events. A member
-          attended an event when they said yes to it and it has happened:
-          Meetup’s no-show marks are not in this data. Cancelled events do not
-          count. People who joined the group and never attended are not on this
-          page.
+          attended an event when they said yes to it and it has
+          happened${
+            view.withoutNoShows
+              ? '. People marked as a no-show, on Meetup or at check-in, are left out.'
+              : ': Meetup’s no-show marks are not in this data.'
+          }
+          Cancelled events do not count. People who joined the group and never
+          attended are not on this page.
         </p>
         <p>
           Each number is for the latest 12 months of first-timers who have all

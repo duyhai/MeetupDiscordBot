@@ -27,10 +27,12 @@ import {
 } from '../../lib/noShows/facts.js';
 import {
   mergeMonthNoShows,
+  notThereInMonth,
   waitingDifferencesText,
 } from '../../lib/reports/noShowSources.js';
 import {
   MERGED_MONTH_RSVP_STATUSES,
+  MonthData,
   RSVP_FETCH_CONCURRENCY,
   fetchMonthData,
   getEventsYearMonth,
@@ -108,6 +110,22 @@ async function mergedNoShows(
   };
 }
 
+/** Who said yes and was not there, by our own marks. When they cannot be read, Meetup's counts stand. */
+async function notThereOrUndefined(
+  data: MonthData,
+  asOf: Date,
+): Promise<Set<string> | undefined> {
+  try {
+    const siteFacts = await openNoShowSiteFacts();
+    return siteFacts && (await notThereInMonth(data, siteFacts, asOf));
+  } catch (error: unknown) {
+    logger.warn(
+      `Our no-show marks could not be read, counting Meetup's alone: ${error instanceof Error ? error.name : 'Error'}`,
+    );
+    return undefined;
+  }
+}
+
 @Discord()
 export class MeetupGetEventStatsCommands {
   @Slash({
@@ -163,11 +181,13 @@ export class MeetupGetEventStatsCommands {
         await interaction.editReply({ content: 'Sit tight! Fetching data.' });
 
         const data = await fetchMonthData(meetupClient, { year, month });
+        const asOf = new Date();
         const report = await buildHallOfFameReport(
           meetupClient,
           { year, month },
           data,
-          new Date(),
+          asOf,
+          await notThereOrUndefined(data, asOf),
         );
 
         const periodLabel = `${year}${

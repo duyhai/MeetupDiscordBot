@@ -29,7 +29,13 @@ import {
   WrappedMeetup,
   WrappedSources,
   buildWrapped,
+  sourcesWithout,
 } from '../../lib/wrapped/build.js';
+import {
+  NotThere,
+  ReadNotThere,
+  notThereOrNone,
+} from '../../lib/noShows/attendance.js';
 import {
   BUILDING_LEASE_TTL_SEC,
   CachedWrapped,
@@ -155,6 +161,8 @@ export interface WrappedPageDeps {
   snapshot?: () => Promise<SnapshotWrapped>;
   /** The member's stored token's past-RSVP count, the snapshot's cross-check. */
   selfPastCount?: (discordUserId: string) => Promise<number | undefined>;
+  /** Tests only: our own no-shows. */
+  notThere?: ReadNotThere;
 }
 
 type FromSnapshot = { snapshot: SnapshotWrapped; sources: WrappedSources };
@@ -565,6 +573,7 @@ export function wrappedBody({
   displayNames,
   notice: noticeHtml = '',
   heat,
+  withoutNoShows = false,
 }: {
   session: HostSession;
   wrapped: CachedWrapped;
@@ -573,6 +582,8 @@ export function wrappedBody({
   notice?: SafeHtml | '';
   /** Undefined when the snapshot cannot serve the member: no map. */
   heat?: WrappedHeat;
+  /** No-shows marked on our site do not count (the switch is on). */
+  withoutNoShows?: boolean;
 }): SafeHtml {
   const { stats } = wrapped;
   const { year } = stats;
@@ -689,9 +700,13 @@ export function wrappedBody({
       <h2>Went with the most</h2>
       ${companionsSection(wrapped, displayNames)}
       <p class="muted">
-        Counted from Meetup RSVPs, so an event you signed up for but missed
-        still counts. Counts the events you attended or hosted. Only members who
-        have linked their Meetup account are named.
+        ${
+          withoutNoShows
+            ? 'Counted from Meetup RSVPs, without events where a host marked you as a no-show.'
+            : 'Counted from Meetup RSVPs, so an event you signed up for but missed still counts.'
+        }
+        Counts the events you attended or hosted. Only members who have linked
+        their Meetup account are named.
       </p>
     </div>`;
 }
@@ -802,6 +817,7 @@ export function registerWrappedPage(
           findByMeetupId: deps.findByMeetupId,
           isPresent: deps.isPresent,
           now,
+          notThere: deps.notThere,
         };
         let result: BuildResult;
         if (fromSnapshot) {
@@ -828,8 +844,12 @@ export function registerWrappedPage(
           );
         }
         if (result.kind === 'built') {
-          await writeEntry(tiers, discordUserId, year, result.wrapped, now());
-          await dropQueued(discordUserId, year);
+          // With our no-show marks unreadable it is shown, not kept; a
+          // queued request then stays, and stores one that has them.
+          if (!result.wrapped.marksUnread) {
+            await writeEntry(tiers, discordUserId, year, result.wrapped, now());
+            await dropQueued(discordUserId, year);
+          }
         } else if (result.kind === 'account-mismatch') {
           logger.warn(
             `Wrapped (web): token account ${result.tokenMeetupId} is not the linked account for Discord user ${discordUserId}`,
@@ -1063,12 +1083,14 @@ export function registerWrappedPage(
   async function heatEvents(
     meetupId: string,
     year: number,
+    ours: Promise<NotThere | undefined>,
   ): Promise<WrappedHeat['events'] | undefined> {
     if (!deps.snapshot) {
       return undefined;
     }
     try {
-      const sources = await (await deps.snapshot()).sources(meetupId);
+      const read = await (await deps.snapshot()).sources(meetupId);
+      const sources = read && sourcesWithout(read, meetupId, await ours);
       return sources
         ? eventsInYear(sources.events, sources.hosted, year)
         : undefined;
@@ -1094,7 +1116,8 @@ export function registerWrappedPage(
     const thisYear = tz(dayjs(now())).year();
     // Independent reads, so in parallel: this year's copy (the picker),
     // the names, and the heat map's events.
-    const [current, displayNames, events] = await Promise.all([
+    const ours = notThereOrNone(deps.notThere);
+    const [current, displayNames, events, notThere] = await Promise.all([
       year === thisYear
         ? undefined
         : timed(
@@ -1109,7 +1132,8 @@ export function registerWrappedPage(
             ),
           ),
       timed(timing, 'names', namesFor(wrapped, tiers.cache, timing)),
-      timed(timing, 'heat', heatEvents(session.userId, year)),
+      timed(timing, 'heat', heatEvents(session.userId, year, ours)),
+      ours,
     ]);
     hostPage(res, {
       title: `Wrapped ${year}`,
@@ -1124,6 +1148,7 @@ export function registerWrappedPage(
         heat: events
           ? { events, today: pacificDay(now()), day: extra.day }
           : undefined,
+        withoutNoShows: notThere !== undefined && !wrapped.marksUnread,
       }),
       script: events ? HISTORY_SCRIPT : undefined,
     });

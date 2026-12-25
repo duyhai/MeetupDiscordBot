@@ -20,6 +20,12 @@ import {
   streaksFor,
 } from '../../lib/leaderboard/leaderboard.js';
 import { LeaderboardEvent, Medal } from '../../lib/leaderboard/standings.js';
+import {
+  NotThere,
+  ReadNotThere,
+  notThereOrNone,
+  withoutNoShows,
+} from '../../lib/noShows/attendance.js';
 import type { ProfileEvent } from '../../lib/repositories/postgresSnapshotRepository.js';
 import { GUEST_HOST_MEETUP_BLACKLIST } from '../../constants.js';
 import { SafeHtml, html, memberText, pageLink } from '../html.js';
@@ -47,6 +53,8 @@ export interface HostProfileDeps {
    */
   hostedEvents: (meetupId: string) => Promise<ProfileEvent[]>;
   isPromoted: (meetupId: string) => Promise<boolean>;
+  /** Tests only: our own no-shows, out of every event's attendance. */
+  notThere?: ReadNotThere;
 }
 
 /** Top and recent lists' length. */
@@ -179,6 +187,8 @@ export function profileBody(
   selfId: string,
   hosted: ProfileEvent[],
   promoted: boolean | undefined,
+  /** No-shows marked on our site do not count (the switch is on). */
+  noShowsLeftOut = false,
 ): SafeHtml {
   const name = data.names.get(memberId);
   // Counts come from the Leaderboard's own counted events, so the two pages
@@ -248,8 +258,9 @@ export function profileBody(
         </div>
       </dl>
       <p class="muted">
-        Attendees are the RSVPs Meetup lists as going or attended, the number
-        Wrapped uses. Only hosting activity is shown here.
+        Attendees are the RSVPs Meetup lists as going or
+        attended,${noShowsLeftOut ? ' without no-shows marked at check-in,' : ''}
+        the number Wrapped uses. Only hosting activity is shown here.
       </p>
       ${unknownNote(countedEvents.length - known.length)} ${updatedLine(data)}
     </div>
@@ -307,13 +318,18 @@ export function registerHostProfile(
       return;
     }
     let data: LeaderboardData;
-    let hosted: ProfileEvent[];
+    let hosted: ProfileEvent[] = [];
+    let ours: NotThere | undefined;
     try {
       data = await load();
-      hosted =
-        data.ready && data.byHost.has(memberId)
-          ? await deps.hostedEvents(memberId)
-          : [];
+      if (data.ready && data.byHost.has(memberId)) {
+        const [read, notThere] = await Promise.all([
+          deps.hostedEvents(memberId),
+          notThereOrNone(deps.notThere),
+        ]);
+        ours = notThere;
+        hosted = withoutNoShows(read, notThere);
+      }
     } catch (error: unknown) {
       logger.warn(
         `Host profile read failed: ${error instanceof Error ? error.name : 'Error'}`,
@@ -368,7 +384,14 @@ export function registerHostProfile(
     hostPage(res, {
       title: name ? `${name} · Host profile` : 'Host profile',
       current: 'leaderboard',
-      body: profileBody(data, memberId, session.userId, hosted, promoted),
+      body: profileBody(
+        data,
+        memberId,
+        session.userId,
+        hosted,
+        promoted,
+        ours !== undefined,
+      ),
       ...(profileHasMap(memberId) ? MAP_PAGE : {}),
     });
   }) as RequestHandler);

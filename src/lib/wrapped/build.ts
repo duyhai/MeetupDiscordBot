@@ -18,6 +18,12 @@ import {
   RsvpFilter,
   hostedAttendance,
 } from '../client/meetup/types.js';
+import {
+  NotThere,
+  ReadNotThere,
+  tryNotThere,
+  withoutNoShows,
+} from '../noShows/attendance.js';
 import { CachedWrapped, WRAPPED_STATS_VERSION } from './cache.js';
 import { earlyEventIdsToFetch, rankCohort } from './cohort.js';
 import { CompanionDeps, nameCohort, nameCompanions } from './companions.js';
@@ -26,6 +32,7 @@ import {
   WrappedEvent,
   computeWrapped,
   isInYear,
+  yearBounds,
 } from './stats.js';
 
 const logger = new Logger({ name: 'wrappedBuild' });
@@ -69,6 +76,8 @@ export interface BuildDeps extends CompanionDeps {
   claimBuild?(): boolean;
   onProgress?(message: string): Promise<void>;
   now?: () => Date;
+  /** Our own no-shows; the production read when left out. */
+  notThere?: ReadNotThere;
   /** Where the duration line goes (ids only); the module logger by default. */
   log?: (message: string) => void;
 }
@@ -197,8 +206,67 @@ export type AttendeeReader = (
  */
 export type SourceDeps = Pick<
   BuildDeps,
-  'findByMeetupId' | 'isPresent' | 'now' | 'log' | 'onProgress'
+  'findByMeetupId' | 'isPresent' | 'now' | 'log' | 'onProgress' | 'notThere'
 > & { meetup?: WrappedMeetup; attendees?: AttendeeReader };
+
+/**
+ * The member's sources without the events a host marked them as a no-show
+ * at on our site, and their own events without the guests marked so.
+ * Hosting an event is not attending it: that stays.
+ */
+export function sourcesWithout(
+  sources: WrappedSources,
+  meetupId: string,
+  notThere: NotThere | undefined,
+): WrappedSources {
+  return notThere
+    ? {
+        events: sources.events.filter(({ id }) => !notThere.has(id, meetupId)),
+        hosted: withoutNoShows(sources.hosted, notThere),
+      }
+    : sources;
+}
+
+/**
+ * What our own no-shows have to do with this Wrapped, as one short value:
+ * those at the member's events up to the year's end, their own and other
+ * people's. '' for none. `sources` as read, before sourcesWithout.
+ */
+export function noShowPrint(
+  sources: WrappedSources,
+  year: number,
+  notThere: NotThere | undefined,
+): string {
+  if (!notThere) {
+    return '';
+  }
+  const end = yearBounds(year).end.valueOf();
+  return notThere.print(
+    new Set(
+      [...sources.events, ...sources.hosted]
+        .filter((event) => Date.parse(event.dateTime) < end)
+        .map((event) => event.id),
+    ),
+  );
+}
+
+/** `read` without who a host marked as a no-show on our site. */
+const attendeesWithout =
+  (read: AttendeeReader, notThere: NotThere | undefined): AttendeeReader =>
+  async (events, firstPageOnly) => {
+    const { byEvent, partial } = await read(events, firstPageOnly);
+    return {
+      byEvent: notThere
+        ? Object.fromEntries(
+            Object.entries(byEvent).map(([id, members]) => [
+              id,
+              members.filter((member) => !notThere.has(id, member)),
+            ]),
+          )
+        : byEvent,
+      partial,
+    };
+  };
 
 function attendeeReader(deps: SourceDeps): AttendeeReader {
   if (deps.attendees) {
@@ -234,11 +302,14 @@ export async function buildWrappedYear(
   deps: SourceDeps,
   linkedMeetupId: string,
   year: number,
-  sources: WrappedSources,
+  asRead: WrappedSources,
   options: YearBuildOptions = {},
 ): Promise<CachedWrapped> {
   const now = deps.now ?? (() => new Date());
   const startedMs = now().getTime();
+  const { notThere, unread: marksUnread } = await tryNotThere(deps.notThere);
+  const sources = sourcesWithout(asRead, linkedMeetupId, notThere);
+  const noShows = noShowPrint(asRead, year, notThere);
 
   await report(deps, 'Finding who you went with…');
   // Deduped: a hosted event is usually in the RSVP list too, and each
@@ -254,7 +325,7 @@ export async function buildWrappedYear(
   const thisYear = [...everyEvent.values()].filter((event) =>
     isInYear(event.dateTime, year),
   );
-  const attendees = attendeeReader(deps);
+  const attendees = attendeesWithout(attendeeReader(deps), notThere);
   const { byEvent: attendeesByEvent } = await attendees(thisYear, false);
 
   const { stats, companions } = computeWrapped({
@@ -302,6 +373,8 @@ export async function buildWrappedYear(
     builtAt: now().toISOString(),
     statsVersion: WRAPPED_STATS_VERSION,
     ...(deps.attendees ? { builtFrom: 'snapshot' as const } : {}),
+    ...(noShows === '' ? {} : { noShows }),
+    ...(marksUnread ? { marksUnread } : {}),
   };
 }
 

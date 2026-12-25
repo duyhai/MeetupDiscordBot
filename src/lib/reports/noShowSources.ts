@@ -20,6 +20,7 @@ import {
   RsvpFilter,
 } from '../client/meetup/types.js';
 import { isCancelledEvent } from '../helpers/countedEvents.js';
+import { wasNotThere } from '../noShows/attendance.js';
 import type { NoShowSiteFacts } from '../noShows/facts.js';
 import {
   ForgivenNoShow,
@@ -282,6 +283,48 @@ export async function mergeMonthNoShows(
     recorded,
     read: { eventIds, ...seen },
   };
+}
+
+/**
+ * Who said yes in the month and was not there, by our own marks: keys as
+ * noShowKey. For the Hall of Fame's RSVP counts; Meetup's own no-shows have
+ * no yes any more.
+ */
+export async function notThereInMonth(
+  data: MonthData,
+  facts: NoShowSiteFacts,
+  asOf: Date,
+): Promise<Set<string>> {
+  const events = new Map<string, KnownEvent>(
+    data.events
+      .filter((event) => Date.parse(event.dateTime) < asOf.getTime())
+      .map((event) => [event.id, event]),
+  );
+  const ours = usable(
+    facts.since,
+    events,
+    await facts.forEvents([...events.keys()]),
+  );
+  const byKey = <T extends { eventId: string; memberId: string }>(
+    list: readonly T[],
+  ) => new Map(list.map((x) => [noShowKey(x), x]));
+  const marks = byKey(ours.marks);
+  const decisions = byKey(ours.decisions);
+  const forgiveness = byKey(ours.forgiveness);
+  return new Set(
+    [...events.keys()]
+      .flatMap((id) => meetupMarks(id, data.rsvps.get(id) ?? []))
+      .filter((mark) => {
+        const key = noShowKey(mark);
+        return wasNotThere({
+          meetup: mark.status,
+          site: marks.get(key)?.answer,
+          decision: decisions.get(key),
+          forgiveness: forgiveness.get(key),
+        });
+      })
+      .map(noShowKey),
+  );
 }
 
 export interface OlderNoShows {

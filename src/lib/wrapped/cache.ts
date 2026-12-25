@@ -49,6 +49,16 @@ export interface CachedWrapped {
   builtFrom?: 'snapshot';
   /** WRAPPED_STATS_VERSION at build time; absent on every copy built before 2. */
   statsVersion?: number;
+  /**
+   * Our own no-shows this copy was built with (noShowPrint in build.ts);
+   * absent for none. Another value now makes the copy stale.
+   */
+  noShows?: string;
+  /**
+   * Our own no-shows could not be read for this build: shown, never stored,
+   * so a no-show does not count as attended until the next refresh.
+   */
+  marksUnread?: true;
 }
 
 /**

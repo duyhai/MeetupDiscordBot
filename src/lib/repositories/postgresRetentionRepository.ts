@@ -1,5 +1,6 @@
 import pg from 'pg';
 
+import { NO_PAIRS, NotTherePairs } from '../noShows/attendance.js';
 import type {
   ActivityMonth,
   CohortMonth,
@@ -12,18 +13,22 @@ import { dashboardPool } from './dashboardPool.js';
 
 /** What the retention loader reads. */
 export interface RetentionStore {
-  aggregates(): Promise<RetentionAggregates>;
+  /** `notThere`: said yes, but a host marked them as a no-show on our site. */
+  aggregates(notThere?: NotTherePairs): Promise<RetentionAggregates>;
 }
 
 /**
  * The attended rule, as Wrapped's (countsAsAttended in
  * src/lib/helpers/countedEvents.ts): a YES or ATTENDED RSVP at a live PAST
  * event whose title does not say "cancelled". Open Houses count; WAITLIST
- * never does. The regex is CANCELLED_TITLE's.
+ * never does. The regex is CANCELLED_TITLE's. $1 and $2 are the events and
+ * members our own no-shows are about: they did not attend.
  */
 const ATTENDED = `r.status IN ('YES', 'ATTENDED')
      AND e.status = 'PAST' AND e.deleted_at IS NULL
-     AND e.title !~* 'cancell?ed'`;
+     AND e.title !~* 'cancell?ed'
+     AND NOT EXISTS (SELECT 1 FROM unnest($1::text[], $2::text[]) AS n(event_id, member_id)
+                      WHERE n.event_id = r.event_id AND n.member_id = r.member_id)`;
 
 /**
  * The counted hosted event rule, as the host leaderboard's
@@ -52,7 +57,7 @@ const DORMANT_DAYS = 90;
  * (first-event year, active year), one per month with a dormancy or a
  * return, one per first-event year with a host. `hosted` is one pass over
  * the events (a few thousand) for each member's counted hosted events. No
- * member id leaves the database, and the statement takes no parameter: what
+ * member id leaves the database, and the only parameters are ATTENDED's: what
  * counts as matured is decided from these rows by
  * src/lib/retention/retention.ts. That is why `dormancy` has rows for
  * months that are not over (a last event's 90th day may be in the future):
@@ -211,7 +216,10 @@ export class PostgresRetentionRepository implements RetentionStore {
     return this.singleton;
   }
 
-  async aggregates(): Promise<RetentionAggregates> {
+  async aggregates({
+    eventIds,
+    memberIds,
+  }: NotTherePairs = NO_PAIRS): Promise<RetentionAggregates> {
     const result = await this.pool.query<{
       cohorts: CohortMonth[];
       months: ActivityMonth[];
@@ -219,7 +227,7 @@ export class PostgresRetentionRepository implements RetentionStore {
       dormancy: DormancyMonth[];
       hosts: HostCohort[];
       hostsOutside: number;
-    }>(AGGREGATES);
+    }>(AGGREGATES, [eventIds, memberIds]);
     const row = result.rows[0];
     return {
       cohorts: row.cohorts,

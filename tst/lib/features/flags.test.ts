@@ -119,12 +119,11 @@ describe('feature flag audience', () => {
       }
     });
 
-    it('every feature is built today, but the one whose decision page is missing', () => {
+    it('every feature is built today', () => {
       const unbuilt = (
         Object.keys(FEATURES) as (keyof typeof FEATURES)[]
       ).filter((key) => !isBuilt(key));
-      // Its contradictions would wait for ever: see the flag's own note.
-      expect(unbuilt).toEqual(['no-shows-both-sources']);
+      expect(unbuilt).toEqual([]);
     });
   });
 
@@ -149,4 +148,12 @@ describe('feature flag audience', () => {
   it('no feature takes the beta list address (/features/testers)', () => {
     expect(Object.keys(FEATURES)).not.toContain('testers');
   });
+});
+
+it('the no-show switch says that attendance numbers change too', () => {
+  expect(FEATURES['no-shows-both-sources'].description).toBe(
+    'The staff no-show numbers count marks from Meetup and from host check-in, and hosts can forgive a no-show at their own event. ' +
+      'Attendance numbers leave those no-shows out too. ' +
+      'Only the last stage counts, for everyone at once, and only while host check-in is not Off.',
+  );
 });

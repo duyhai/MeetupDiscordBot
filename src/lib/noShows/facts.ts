@@ -25,6 +25,7 @@ import {
   previousPeriod,
 } from '../reports/period.js';
 import type { ReadLimit } from '../repositories/dashboardPool.js';
+import type { AttendanceFact } from './attendance.js';
 import type { NoShowPayload } from '../reports/types.js';
 import {
   WORKSPACE_FIRST_PERIOD,
@@ -77,6 +78,7 @@ export interface NoShowFactsDeps {
       | 'forgive'
       | 'hostForgivenessOutlived'
       | 'storedDifferences'
+      | 'forAttendance'
     >
   >;
   names(): Promise<Pick<PostgresIdentityRepository, 'listIdentityNames'>>;
@@ -93,21 +95,28 @@ const production: NoShowFactsDeps = {
 /**
  * On only at the last stage: a report is the same for everyone who reads it,
  * so "for some people" has no meaning here. And never while check-in is Off.
+ * `limit`: for each read, only for a caller that can do without the answer.
  */
-async function switchedOn(deps: NoShowFactsDeps): Promise<boolean> {
+async function switchedOn(
+  deps: NoShowFactsDeps,
+  limit?: ReadLimit,
+): Promise<boolean> {
   if (!isBuilt(SWITCH)) {
     return false;
   }
   const flags = await deps.flags();
   return (
-    isForEveryone(SWITCH, await flags.get(SWITCH)) &&
+    isForEveryone(SWITCH, await flags.get(SWITCH, limit)) &&
     isBuilt('check-in') &&
-    (await flags.get('check-in')).stage !== 'off'
+    (await flags.get('check-in', limit)).stage !== 'off'
   );
 }
 
-async function firstOnAt(deps: NoShowFactsDeps): Promise<Date> {
-  const since = await (await deps.flags()).firstOnAt(SWITCH);
+async function firstOnAt(
+  deps: NoShowFactsDeps,
+  limit?: ReadLimit,
+): Promise<Date> {
+  const since = await (await deps.flags()).firstOnAt(SWITCH, limit);
   if (since === null) {
     throw new Error('The no-show switch is on but never was turned on');
   }
@@ -175,7 +184,7 @@ export interface ChangedReports {
 }
 
 /**
- * Undefined until the feature is built. While the switch (or check-in) is
+ * Undefined for a feature that is not built. While the switch (or check-in) is
  * off, only last month's own report is looked at, and none of our tables.
  */
 export async function changedNoShowReports(
@@ -330,4 +339,20 @@ export async function waitingNoShowMarks(
     count: waiting.reduce((sum, { count }) => sum + count, 0),
     ...(oldest && { oldest }),
   };
+}
+
+/**
+ * Our side of everyone who may not have been at an event, for the numbers
+ * that count attendance (attendance.ts has the rule); undefined while the
+ * switch is off.
+ */
+export async function openAttendanceFacts(
+  limit?: ReadLimit,
+  deps: NoShowFactsDeps = production,
+): Promise<{ since: Date; about: AttendanceFact[] } | undefined> {
+  if (!(await switchedOn(deps, limit))) {
+    return undefined;
+  }
+  const since = await firstOnAt(deps, limit);
+  return { since, about: await (await deps.sources()).forAttendance(limit) };
 }

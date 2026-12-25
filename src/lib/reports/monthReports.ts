@@ -6,6 +6,7 @@ import {
   MONTH_RSVP_STATUSES,
   fetchMonthData,
 } from './meetupMonth.js';
+import { notThereInMonth } from './noShowSources.js';
 import { SuspensionHistorySource, buildNoShowReport } from './noShowReport.js';
 import { Period } from './period.js';
 import { HallOfFamePayload, NoShowPayload } from './types.js';
@@ -44,6 +45,8 @@ export async function buildMonthReports(
     period,
     data,
     options.asOf,
+    options.siteFacts &&
+      (await notThereInMonth(data, options.siteFacts, options.asOf)),
   );
   const noShow = await buildNoShowReport(meetupClient, period, data, {
     asOf: options.asOf,

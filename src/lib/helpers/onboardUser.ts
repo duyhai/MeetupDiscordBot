@@ -91,11 +91,15 @@ export async function removeServerRole(
  * undefined, and the old code path fetched roles by id without guarding it,
  * which resolved to EVERY role in the guild and produced
  * DiscordAPIError[50013] Missing Permissions.
+ *
+ * `keep`: the highest level of a category the member may keep if they hold
+ * it already. It is never given to someone who does not.
  */
 export async function syncRewardRoles(
   guild: Guild,
   userId: string,
   targets: Partial<Record<RewardRoles, RewardRoleLevels | undefined>>,
+  keep: Partial<Record<RewardRoles, RewardRoleLevels | undefined>> = {},
 ) {
   const member = await guild.members.fetch(userId);
 
@@ -106,7 +110,15 @@ export async function syncRewardRoles(
   );
   const earned = categories
     .map((category) => {
-      const level = targets[category];
+      const held = (
+        Object.keys(REWARD_ROLES[category]).map(Number) as RewardRoleLevels[]
+      ).filter(
+        (kept) =>
+          kept <= (keep[category] ?? 0) &&
+          member.roles.cache.has(REWARD_ROLES[category][kept]),
+      );
+      const highest = Math.max(targets[category] ?? 0, ...held);
+      const level = highest === 0 ? undefined : (highest as RewardRoleLevels);
       return level === undefined ? undefined : REWARD_ROLES[category][level];
     })
     .filter((id): id is string => Boolean(id));

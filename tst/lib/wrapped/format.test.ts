@@ -86,6 +86,13 @@ describe('wrappedEmbed', () => {
     );
   });
 
+  it('says it when no-shows on our site are left out', () => {
+    const embed = wrappedEmbed('Jane', full, { kind: 'private' }, true);
+    expect(embed.data.footer?.text).toBe(
+      'Counted from Meetup RSVPs, without events where a host marked you as a no-show.',
+    );
+  });
+
   it('lays the fields out in order, with hosting only for hosts', () => {
     expect(fieldNames(wrappedEmbed('Jane', full))).toEqual([
       'First event with us',

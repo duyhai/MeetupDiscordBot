@@ -36,6 +36,7 @@ import { keepReplyVisible } from '../../util/discord.js';
 import { withMeetupClient } from '../../util/meetup.js';
 import { ApplicationMemberRepository } from '../../util/memberRepository.js';
 import { FixedWindowLimiter } from '../../web/rateLimit.js';
+import { ReadNotThere, notThereOrNone } from '../noShows/attendance.js';
 import { PostgresSnapshotRepository } from '../repositories/postgresSnapshotRepository.js';
 import {
   SnapshotWrapped,
@@ -92,6 +93,8 @@ export interface WrappedHandlerDeps {
   snapshot?(): Promise<SnapshotWrapped>;
   /** The member's stored token's past-RSVP count, the snapshot's cross-check. */
   selfPastCount?(discordUserId: string): Promise<number | undefined>;
+  /** Tests only: our own no-shows. */
+  notThere?: ReadNotThere;
 }
 
 /** The snapshot's sources for the member, or undefined for the token path. Never throws. */
@@ -180,16 +183,35 @@ async function answerInPlace(
   keepReplyVisible(interaction);
 }
 
-function wrappedPayload(
+/** Whether this copy leaves out the no-shows marked on our site, for its note. */
+async function leavesOutNoShows(
+  deps: WrappedHandlerDeps,
+  wrapped: CachedWrapped,
+): Promise<boolean> {
+  return (
+    !wrapped.marksUnread && (await notThereOrNone(deps.notThere)) !== undefined
+  );
+}
+
+async function wrappedPayload(
   interaction: CommandInteraction,
+  deps: WrappedHandlerDeps,
   wrapped: CachedWrapped,
 ) {
   return {
-    embeds: [wrappedEmbed(displayNameOf(interaction), wrapped)],
-    // Nothing to share to from a DM.
-    components: interaction.inGuild()
-      ? [shareButtonRow(wrapped.stats.year, interaction.channelId)]
-      : [],
+    embeds: [
+      wrappedEmbed(
+        displayNameOf(interaction),
+        wrapped,
+        { kind: 'private' },
+        await leavesOutNoShows(deps, wrapped),
+      ),
+    ],
+    // Nothing to share to from a DM, nor of a copy that is not stored.
+    components:
+      interaction.inGuild() && !wrapped.marksUnread
+        ? [shareButtonRow(wrapped.stats.year, interaction.channelId)]
+        : [],
   };
 }
 
@@ -224,7 +246,7 @@ export async function runWrapped(
   // staff dashboard (the backfill keeps the rest current).
   if (cached) {
     await interaction.followUp({
-      ...wrappedPayload(interaction, cached),
+      ...(await wrappedPayload(interaction, deps, cached)),
       ephemeral: true,
     });
     return;
@@ -293,7 +315,12 @@ export async function runWrapped(
 /** What both build paths share: the slot, naming, progress, the clock. */
 type SharedBuildDeps = Pick<
   BuildDeps,
-  'claimBuild' | 'findByMeetupId' | 'isPresent' | 'onProgress' | 'now'
+  | 'claimBuild'
+  | 'findByMeetupId'
+  | 'isPresent'
+  | 'onProgress'
+  | 'now'
+  | 'notThere'
 >;
 
 interface BuildContext {
@@ -349,6 +376,7 @@ async function buildAndReply(
           }
         },
         now: () => deps.now(),
+        notThere: deps.notThere,
       });
 
       if (result.kind === 'account-mismatch') {
@@ -389,8 +417,11 @@ async function buildAndReply(
         return;
       }
 
-      await writeEntry(tiers, userId, year, result.wrapped, deps.now());
-      if (deps.queue) {
+      const stored = !result.wrapped.marksUnread;
+      if (stored) {
+        await writeEntry(tiers, userId, year, result.wrapped, deps.now());
+      }
+      if (stored && deps.queue) {
         // An on-demand build makes a queued request for this year moot.
         try {
           await (await deps.queue()).complete(userId, year);
@@ -398,7 +429,7 @@ async function buildAndReply(
           // The tick drops it as fresh.
         }
       }
-      const payload = wrappedPayload(interaction, result.wrapped);
+      const payload = await wrappedPayload(interaction, deps, result.wrapped);
       if (slow) {
         try {
           await interaction.user.send(payload);
@@ -561,10 +592,12 @@ export async function runShare(
     await target.channel.send({
       content: sharedPostContent(userId, year),
       embeds: [
-        wrappedEmbed(target.member.displayName, wrapped, {
-          kind: 'shared',
-          displayNames,
-        }),
+        wrappedEmbed(
+          target.member.displayName,
+          wrapped,
+          { kind: 'shared', displayNames },
+          await leavesOutNoShows(deps, wrapped),
+        ),
       ],
       // Mentions render, nobody is notified.
       allowedMentions: { parse: [] },

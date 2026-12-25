@@ -16,6 +16,7 @@ import {
   pinnedWorld,
   sampleEvent,
 } from '../../fixtures/meetup/noShowWorld.js';
+import type { NoShowSiteFacts } from '../../../src/lib/noShows/facts.js';
 import { FakeSide, fakeSiteFacts } from '../../fixtures/meetup/siteFacts.js';
 
 // The September report with our own marks merged in. Invented people only.
@@ -56,6 +57,31 @@ async function build(
   });
   return noShow;
 }
+
+it('the Hall of Fame built with it counts RSVPs without our no-shows', async () => {
+  const attendance = async (siteFacts?: NoShowSiteFacts) => {
+    const { hallOfFame } = await buildMonthReports(
+      world().client(),
+      SEPTEMBER_2026,
+      {
+        asOf: SEPTEMBER_ASOF,
+        suspensionCutoff: SEPTEMBER_CUTOFF,
+        groupId: 'g',
+        suspensions: fakeSuspensionRepository([]),
+        siteFacts,
+      },
+    );
+    return Object.fromEntries(
+      hallOfFame.hosts.flatMap((h) =>
+        h.events.map((e) => [e.id, e.attendance]),
+      ),
+    );
+  };
+  expect(await attendance()).toEqual({ [A]: 3, [B]: 2 });
+  expect(
+    await attendance(fakeSiteFacts({ marks: [[A, '1001', 'no-show']] })),
+  ).toEqual({ [A]: 2, [B]: 2 });
+});
 
 /** `member: event/source event/source`, one line per case. */
 const cards = (report: NoShowPayload) =>

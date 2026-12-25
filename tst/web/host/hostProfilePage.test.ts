@@ -8,6 +8,7 @@ import {
   LeaderboardEvent,
   Medal,
 } from '../../../src/lib/leaderboard/standings.js';
+import { NotThere } from '../../../src/lib/noShows/attendance.js';
 import { LeaderboardStore } from '../../../src/lib/repositories/postgresLeaderboardRepository.js';
 import {
   ProfileEvent,
@@ -160,6 +161,34 @@ const section = (text: string, heading: string) =>
   text.slice(text.indexOf(`<h2>${heading}</h2>`));
 
 describe('host profile', () => {
+  it('a guest marked as a no-show on our site is not an attendee; the event stays hosted', async () => {
+    const { req, sid } = await app({
+      notThere: async () =>
+        new NotThere([
+          { eventId: '101', memberId: '9', onList: true, storedCount: 12 },
+        ]),
+    });
+    const res = await req.get('/host/hosts/1').set('Cookie', sid);
+    expect(res.text).toMatch(/<dt>Events hosted<\/dt>\s*<dd>6<\/dd>/);
+    expect(res.text).toMatch(/<dt>Attendees hosted<\/dt>\s*<dd>58<\/dd>/);
+    expect(res.text.replace(/\s+/g, ' ')).toContain(
+      'Attendees are the RSVPs Meetup lists as going or attended, without no-shows marked at check-in, ' +
+        'the number Wrapped uses. Only hosting activity is shown here.',
+    );
+  });
+
+  it('our marks unreadable: Meetup’s numbers', async () => {
+    const { req, sid } = await app({
+      notThere: () => Promise.reject(new Error('marks are down')),
+    });
+    const res = await req.get('/host/hosts/1').set('Cookie', sid);
+    expect(res.status).toBe(200);
+    expect(res.text).toMatch(/<dt>Attendees hosted<\/dt>\s*<dd>59<\/dd>/);
+    expect(res.text.replace(/\s+/g, ' ')).toContain(
+      'going or attended, the number Wrapped uses.',
+    );
+  });
+
   it('shows a host’s public hosting record: counted events, attendees, medals, types, top and recent events', async () => {
     const { req, sid, hostedEvents } = await app();
     const res = await req.get('/host/hosts/1').set('Cookie', sid);

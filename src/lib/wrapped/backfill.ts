@@ -39,6 +39,7 @@ import {
 import { LogEntry, logAlert } from '../helpers/discordLogger.js';
 import { getUsableMeetupTokens } from '../helpers/meetupTokens.js';
 import { isMeetupUnauthorized } from '../helpers/organizerMeetupClient.js';
+import { NotThere, ReadNotThere, readNotThere } from '../noShows/attendance.js';
 import {
   acquireBuildLease,
   identityDigestInProgress,
@@ -69,6 +70,7 @@ import {
   WrappedMeetup,
   WrappedSources,
   buildWrappedYear,
+  noShowPrint,
   readHostedEvents,
 } from './build.js';
 import {
@@ -180,6 +182,9 @@ export interface OrganizerReads extends WrappedMeetup {
   ): Promise<EventSummary[] | undefined>;
 }
 
+/** Nobody waits for the tick, so our no-shows may take longer than on a page. */
+const BACKFILL_NOT_THERE_MS = 10_000;
+
 type SchedulerLog = Pick<Logger<unknown>, 'info' | 'warn' | 'error'>;
 
 export interface BackfillDeps {
@@ -213,6 +218,8 @@ export interface BackfillDeps {
   alert(entry: LogEntry): Promise<boolean>;
   newLeaseValue(): string;
   groupId: string;
+  /** Tests only: our own no-shows. */
+  notThere?: ReadNotThere;
   log?: SchedulerLog;
 }
 
@@ -254,7 +261,9 @@ export function yearsFor(events: { dateTime: string }[], now: Date): number[] {
  * - on the token path (no `snapshotAt`): a current-year copy keeps for a
  *   week, and a copy built from the snapshot is never fresh (the member was
  *   flagged as undercounted since, so every year is rebuilt from Meetup).
- * A copy built under older stats rules (WRAPPED_STATS_VERSION) is never fresh.
+ * A copy built under older stats rules (WRAPPED_STATS_VERSION) is never fresh,
+ * nor one built with other no-shows of our own than `noShows` (noShowPrint;
+ * left out where the member's events are not known).
  */
 export function isFresh(
   copy: CachedWrapped | undefined,
@@ -262,11 +271,13 @@ export function isFresh(
   year: number,
   now: Date,
   snapshotAt?: Date,
+  noShows?: string,
 ): boolean {
   if (
     !copy ||
     copy.meetupId !== meetupId ||
-    copy.statsVersion !== WRAPPED_STATS_VERSION
+    copy.statsVersion !== WRAPPED_STATS_VERSION ||
+    (noShows !== undefined && (copy.noShows ?? '') !== noShows)
   ) {
     return false;
   }
@@ -502,6 +513,8 @@ interface TickContext {
   snapshot: SnapshotWrapped | undefined;
   /** When the snapshot was last updated: the current year's freshness line. */
   snapshotAt: Date | undefined;
+  /** Our own no-shows, read once a tick. */
+  notThere: NotThere | undefined;
 }
 
 /** Where a build reads attendees from: a Meetup client, or the snapshot. */
@@ -528,7 +541,11 @@ async function buildYear(
   );
   const snapshotAt = 'attendees' in reads ? ctx.snapshotAt : undefined;
   const forced = await isForced(tiers.cache, member.discordUserId, year);
-  if (!forced && isFresh(copy, member.meetupId, year, now, snapshotAt)) {
+  const noShows = noShowPrint(sources, year, ctx.notThere);
+  if (
+    !forced &&
+    isFresh(copy, member.meetupId, year, now, snapshotAt, noShows)
+  ) {
     return 'skipped';
   }
   const lease = buildingKey(member.discordUserId, year);
@@ -548,6 +565,7 @@ async function buildYear(
       isPresent: (id) => deps.isPresent(id),
       now: () => deps.now(),
       log: (message) => ctx.log.info(message),
+      notThere: async () => ctx.notThere,
     };
     const wrapped = await buildWrappedYear(
       sourceDeps,
@@ -943,6 +961,7 @@ export async function runBackfillTick(
     log,
     snapshot,
     snapshotAt,
+    notThere: undefined,
   };
   let runId: number | undefined = openRun?.id;
   let recorded = 0;
@@ -964,6 +983,14 @@ export async function runBackfillTick(
   };
 
   try {
+    try {
+      ctx.notThere = await (
+        deps.notThere ?? (() => readNotThere(BACKFILL_NOT_THERE_MS))
+      )();
+    } catch (error) {
+      // These copies are kept: none is built with someone's no-show back in.
+      return await fatal(error);
+    }
     // The queue first: one claim at a time, so a row is never taken and then
     // handed back for the cap or the budget. A row that fails stays claimed
     // until the tick ends, so it cannot block the rows behind it.
@@ -1023,6 +1050,7 @@ export async function runBackfillTick(
             row.year,
             deps.now(),
             sources ? snapshotAt : undefined,
+            sources && noShowPrint(sources, row.year, ctx.notThere),
           )
         ) {
           // eslint-disable-next-line no-await-in-loop -- one build in flight, by design
@@ -1205,13 +1233,29 @@ export async function runBackfillTick(
       ]);
       const at = sources ? snapshotAt : undefined;
       const now = deps.now();
+      const noShowsIn = (year: number) =>
+        sources && noShowPrint(sources, year, ctx.notThere);
       const noEarlierYear =
         current !== undefined &&
         current.stats.activeYears.every((year) => year >= thisYear);
       if (
-        isFresh(current, member.meetupId, thisYear, now, at) &&
+        isFresh(
+          current,
+          member.meetupId,
+          thisYear,
+          now,
+          at,
+          noShowsIn(thisYear),
+        ) &&
         (noEarlierYear ||
-          isFresh(previous, member.meetupId, thisYear - 1, now, at))
+          isFresh(
+            previous,
+            member.meetupId,
+            thisYear - 1,
+            now,
+            at,
+            noShowsIn(thisYear - 1),
+          ))
       ) {
         // eslint-disable-next-line no-await-in-loop -- one member at a time
         const moved = await store.advanceRun(

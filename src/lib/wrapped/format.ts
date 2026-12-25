@@ -149,6 +149,8 @@ export function wrappedEmbed(
   displayName: string,
   wrapped: CachedWrapped,
   view: EmbedView = { kind: 'private' },
+  /** No-shows marked on our site do not count (the switch is on). */
+  withoutNoShows = false,
 ): EmbedBuilder {
   const { stats } = wrapped;
   const attendedWord = hasCurrentStats(wrapped) ? ' attended' : '';
@@ -156,7 +158,9 @@ export function wrappedEmbed(
     .setTitle(`🎁 ${displayName}'s 1.5 Gen Wrapped ${stats.year}`)
     .setColor(EMBED_COLORS.info)
     .setFooter({
-      text: 'Counted from Meetup RSVPs, so an event you signed up for but missed still counts.',
+      text: withoutNoShows
+        ? 'Counted from Meetup RSVPs, without events where a host marked you as a no-show.'
+        : 'Counted from Meetup RSVPs, so an event you signed up for but missed still counts.',
     });
 
   embed.addFields({

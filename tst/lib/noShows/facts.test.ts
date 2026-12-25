@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { FEATURES } from '../../../src/lib/features/flags.js';
 import {
@@ -76,15 +76,12 @@ function deps(
   };
 }
 
-beforeEach(() => {
-  SWITCH.built = true;
-});
 afterEach(() => {
-  SWITCH.built = false;
+  SWITCH.built = true;
 });
 
 describe('our side of the no-shows', () => {
-  it('until the feature is built, not even the switch is read', async () => {
+  it('taken back to not built with On stored: not even the switch is read', async () => {
     SWITCH.built = false;
     const d = deps({ 'no-shows-both-sources': 'on', 'check-in': 'on' });
     expect(await openNoShowSiteFacts(d.made)).toBeUndefined();

@@ -20,6 +20,7 @@ import { SpotRequest, isOpen } from '../hostingPath/cohostRules.js';
 import { NEW_HOST_UNTIL_HOSTED } from '../hostingPath/newHost.js';
 import { EVENTS_NEEDED, FeedbackStep } from '../hostingPath/progress.js';
 import { classifyEventType } from '../hosts/eventTypes.js';
+import { NO_PAIRS, NotTherePairs } from '../noShows/attendance.js';
 import { dashboardPool } from './dashboardPool.js';
 import {
   CohostAnswer,
@@ -113,9 +114,12 @@ function toEvent(r: EventColumns): OverviewEvent | undefined {
   };
 }
 
+/** As PostgresRetentionRepository writes it, with our own no-shows in $1 and $2. */
 const ATTENDED = `r.status IN ('YES', 'ATTENDED')
      AND e.status = 'PAST' AND e.deleted_at IS NULL
-     AND e.title !~* 'cancell?ed'`;
+     AND e.title !~* 'cancell?ed'
+     AND NOT EXISTS (SELECT 1 FROM unnest($1::text[], $2::text[]) AS n(event_id, member_id)
+                      WHERE n.event_id = r.event_id AND n.member_id = r.member_id)`;
 /** countsAsHosted, as PostgresRetentionRepository writes it. */
 const HOSTED = `e.status = 'PAST' AND e.deleted_at IS NULL
      AND e.title !~* 'cancell?ed'
@@ -401,7 +405,10 @@ export class PostgresCohostOverviewRepository {
   }
 
   /** Rejects before the snapshot's first full pull: everyone would read as new. */
-  async steps(): Promise<StepCounts> {
+  async steps({
+    eventIds,
+    memberIds,
+  }: NotTherePairs = NO_PAIRS): Promise<StepCounts> {
     const { rows } = await this.pool.query<{
       as_of: Date | null;
       ready: boolean;
@@ -412,7 +419,7 @@ export class PostgresCohostOverviewRepository {
         feedback: FeedbackStep;
         people: number;
       }[];
-    }>(STEPS_SQL);
+    }>(STEPS_SQL, [eventIds, memberIds]);
     const [{ as_of: asOf, ready, groups }] = rows;
     if (!ready || asOf === null) {
       throw new Error('the event snapshot is not ready');

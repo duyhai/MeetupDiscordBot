@@ -102,6 +102,9 @@ the other person's attendance:
   instead of one per event, but not yet verified for a requester who isn't an
   organizer, and it doesn't fall back to attendee lists if it fails.
 
+With `no-shows-both-sources` on, an event where a host marked either person as
+a no-show on our site is left out.
+
 ### Co-hosts on Meetup
 
 `COHOST_WRITE_EVENTS` (optional) says which events' hosts the site may change
@@ -674,18 +677,13 @@ imported; ones already stored stay as they are and can still be lifted.
     stops before it is recorded as sent, or when recording that fails. Each
     note carries a fixed Discord nonce, so a second try within a few minutes
     is not posted again; a later one can be.
-- **No-shows from both places (flag `no-shows-both-sources`, ships Off and
-  cannot be turned on yet).** The staff no-show numbers (reports, the
-  12-month history, both no-show slash commands) can count marks from Meetup
-  and from host check-in together.
+- **No-shows from both places (flag `no-shows-both-sources`, ships Off).** The
+  staff no-show numbers (reports, the 12-month history, both no-show slash
+  commands) can count marks from Meetup and from host check-in together.
   - *Off* is Meetup alone: none of our tables is read. Only the last stage
     (on for everyone) turns it on, because a report is the same for everyone
     who reads it. It does nothing while `check-in` is Off, and it only counts
     our marks for events that start after it was first turned on.
-  - *Not built.* Someone whose no-show is on our site must also stop counting
-    as having attended. That is a branch of its own, which unlocks this. Until
-    then the Features page refuses to turn it on, and neither the staff
-    reports nor the slash commands read the switch.
   - *On the check-in page.* A host or co-host of the event can forgive a
     no-show there, or take that back, from when check-in opens until 7 days
     after the event, also after Finish (`src/lib/checkin/forgive.ts`,
@@ -720,6 +718,38 @@ imported; ones already stored stay as they are and can still be lifted.
     a no-show" or "They were there". The decision stands when a mark changes
     afterwards, and leadership is asked again. Meetup gives no time for its
     marks, so a mark there that was changed and put back is not noticed.
+  - *Not attended.* Someone marked as a no-show on our site also does not
+    count as attended (`src/lib/noShows/attendance.ts`), as someone Meetup
+    marks already does not. That covers the three-event bar, the leaderboard's
+    and profiles' attendee numbers, both Halls of Fame, Wrapped, retention, the
+    co-hosting page's steps, Where have we met and new attendance badges. A
+    forgiven no-show is not held against the person, but they were still not
+    there, so it does not count as attended. A mark that contradicts Meetup's
+    "attended" changes nothing until leadership counts it. Hosting an event
+    is not attending it: hosted counts, medals and streaks stay as they are.
+    The notes on Wrapped, host profiles, retention and Where have we met say
+    so while it counts.
+  - *Marks that cannot be read.* A page waits at most a second, then shows
+    Meetup's numbers. Pages that ask at the same time share one read, and
+    the database ends each of its queries (the switches and the marks) after
+    a second, so a stuck table holds one connection of the pool at a time,
+    not all of them. After three seconds without any answer the next page
+    starts a new read. A Wrapped
+    built then is shown but not stored, and a badge sync leaves the
+    attendance badges as they are until one that can read them. The daily
+    Wrapped refresh stops and tries again, and the monthly report is not saved.
+  - *When it shows.* Pages follow a new or corrected mark at once, the
+    leaderboard within a minute, once the daily snapshot has the event as
+    past. A stored Wrapped follows at the member's next daily refresh (within
+    about a week for a member the snapshot cannot serve), the monthly report
+    at its next build. Badges and Where have we met read Meetup live, so for
+    them a mark counts as soon as the event is over; only an event newer than
+    the last daily snapshot is not known yet.
+  - *Badges.* Meetup may have taken the person out of its count itself, so
+    the bot looks at the member's own events before it subtracts anything.
+    If it cannot read them it gives no new badge from that count. A Discord
+    badge someone already has is never taken away for a mark, and nobody
+    loses host status.
   - *Our own record.* "Count as a no-show" also corrects our check-in mark, in
     the same transaction. The check-in log keeps who (`leadership:` and their
     Discord id), when and the old value. Changing the decision to "They were
@@ -735,9 +765,9 @@ imported; ones already stored stay as they are and can still be lifted.
     Until then a card with too few no-shows left, or with none from its own
     month, offers no message and no suspension.
   - *The reads* go through one file, `src/lib/noShows/facts.ts`. A read that
-    fails also fails the build, so no smaller number is ever saved. Once this
-    is marked built, a switch that cannot be read also stops the Hall of Fame
-    report (built in the same run) and both slash commands, even while Off.
+    fails also fails the build, so no smaller number is ever saved. A switch
+    that cannot be read also stops the Hall of Fame report (built in the same
+    run) and both no-show slash commands, even while Off.
   - *Turning it, or `check-in`, Off or On again.* The current month follows at
     its next daily build, and last month is rebuilt once, from 16:00 UTC.
     Older months keep the numbers they were built with: press Refresh on each

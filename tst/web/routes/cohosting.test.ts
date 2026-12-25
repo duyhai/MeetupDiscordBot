@@ -5,6 +5,11 @@ import type {
   OverviewRow,
   StepGroup,
 } from '../../../src/lib/hostingPath/cohostOverview.js';
+import {
+  NotThere,
+  NotTherePairs,
+  notThereOrNone,
+} from '../../../src/lib/noShows/attendance.js';
 import type { StaffRole } from '../../../src/lib/hosts/eligibility.js';
 import type { CohostDetails } from '../../../src/lib/repositories/postgresCohostOverviewRepository.js';
 import { registerAllProtectedRoutes } from '../../../src/web/routes/dashboardPages.js';
@@ -27,6 +32,13 @@ afterEach(() => {
   vi.restoreAllMocks();
   return closeServers();
 });
+
+vi.mock('../../../src/lib/noShows/attendance.js', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('../../../src/lib/noShows/attendance.js')
+  >()),
+  notThereOrNone: vi.fn(),
+}));
 
 const PAGE = '/dashboard/hosts/cohosting';
 const DENIED = 'Only the 1.5 Leadership Team can see this page.';
@@ -203,7 +215,7 @@ async function setup(
       );
     }),
     lookingForCohost: vi.fn(async () => orThrow(options.looking ?? 0)),
-    steps: vi.fn(async () => {
+    steps: vi.fn(async (_notThere?: NotTherePairs) => {
       orThrow(options.steps);
       return { groups: GROUPS, asOf: at(-1) };
     }),
@@ -680,6 +692,22 @@ describe('quiet, and when something cannot be read', () => {
       expect(mainOf(res.text)).not.toContain('dumpling');
     },
   );
+
+  it('the steps are counted without who was marked a no-show on our site', async () => {
+    const { get, store } = await setup();
+    await get();
+    expect(store.steps).toHaveBeenLastCalledWith(undefined);
+    vi.mocked(notThereOrNone).mockResolvedValueOnce(
+      new NotThere([
+        { eventId: 'e1', memberId: '1001', onList: true, storedCount: 3 },
+      ]),
+    );
+    await get();
+    expect(store.steps).toHaveBeenLastCalledWith({
+      eventIds: ['e1'],
+      memberIds: ['1001'],
+    });
+  });
 
   it('a failed step count leaves the list standing', async () => {
     const { get } = await setup({ steps: new Error('down') });

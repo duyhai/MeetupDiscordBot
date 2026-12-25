@@ -200,12 +200,13 @@ describe('check-in isolation', () => {
       'forgiveNoShow',
       'hostForgivenessOutlived',
       'liveNoShowSide',
+      'openAttendanceFacts',
       'openNoShowSiteFacts',
       'waitingNoShowMarks',
     ]);
     for (const name of waysIn) {
       const body = text.slice(text.indexOf(`function ${name}(`));
-      const asks = body.indexOf('await switchedOn(deps)');
+      const asks = body.search(/await switchedOn\(deps(?:, limit)?\)/);
       expect(asks, name).toBeGreaterThan(-1);
       expect(body.indexOf('deps.sources()'), name).toBeGreaterThan(asks);
     }

@@ -1,4 +1,5 @@
 import { countsAsAttended } from '../helpers/countedEvents.js';
+import { ReadNotThere, notThereOrNone } from '../noShows/attendance.js';
 import type { KeptStep } from '../repositories/postgresFeedbackRepository.js';
 import type { SnapshotReader } from '../repositories/postgresSnapshotRepository.js';
 
@@ -166,15 +167,23 @@ export type AttendanceStore = Pick<SnapshotReader, 'isReady' | 'memberEvents'>;
 /**
  * Past events with a YES or ATTENDED RSVP, cancelled ones left out, from the
  * daily snapshot. Rejects when the snapshot cannot answer, including before
- * its first full pull: an empty list then would read as 0 events.
+ * its first full pull: an empty list then would read as 0 events. An event
+ * where a host marked them as a no-show on our site does not count.
  */
 export async function attendedCount(
   store: AttendanceStore,
   meetupMemberId: string,
+  readNotThere?: ReadNotThere,
 ): Promise<number> {
   if (!(await store.isReady())) {
     throw new Error('the event snapshot is not ready');
   }
-  return (await store.memberEvents(meetupMemberId)).filter(countsAsAttended)
-    .length;
+  const [events, notThere] = await Promise.all([
+    store.memberEvents(meetupMemberId),
+    notThereOrNone(readNotThere),
+  ]);
+  return events.filter(
+    (event) =>
+      countsAsAttended(event) && !notThere?.has(event.id, meetupMemberId),
+  ).length;
 }

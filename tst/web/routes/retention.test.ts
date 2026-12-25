@@ -102,6 +102,15 @@ describe('retention page', () => {
     );
   });
 
+  it('says it when no-shows on our site are left out', async () => {
+    const { get } = await setup(retentionView({ withoutNoShows: true }));
+    const text = words((await get(PAGE)).text);
+    expect(text).toContain(
+      'it has happened. People marked as a no-show, on Meetup or at check-in, are left out. Cancelled events do not count.',
+    );
+    expect(text).not.toContain('are not in this data');
+  });
+
   it('headline tiles: the latest 12 matured months, with the 12 before', async () => {
     const { get } = await setup(
       retentionView({

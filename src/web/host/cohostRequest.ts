@@ -487,7 +487,8 @@ export async function requestPage(
     storeUnavailable(res, error);
     return;
   }
-  // Attended and hosted only: no-shows, suspensions and bans are never read here.
+  // Attended and hosted counts only. The attended count leaves out no-shows
+  // without saying so; suspensions and bans are never read here.
   let record: SafeHtml | '' = '';
   if (viewer !== 'volunteer') {
     const [attended, hosted] = await Promise.all([
