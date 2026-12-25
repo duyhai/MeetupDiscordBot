@@ -107,7 +107,8 @@ export class BanWorld {
   reads = {
     roster: 'ok' as 'ok' | 'failed' | 'empty',
     rsvps: 'ok' as 'ok' | 'failed',
-    pending: 'ok' as 'ok' | 'failed',
+    /** `whole`: the filter is ignored, everyone on the roster is in it. */
+    pending: 'ok' as 'ok' | 'failed' | 'whole',
     byId: 'ok' as 'ok' | 'failed' | 'silent',
     discord: ((): boolean => true) as (id: string) => boolean,
   };
@@ -294,7 +295,10 @@ export class BanWorld {
             meetupName: p.linkedName ?? p.name,
           })),
       fetchPending: async () => {
-        const waiting = this.people.filter((p) => p.pending).map(asMember);
+        const whole = this.reads.pending === 'whole';
+        const waiting = this.people
+          .filter((p) => p.pending || (whole && (p.group || p.status)))
+          .map(asMember);
         await this.step('pending');
         return this.reads.pending === 'failed' ? undefined : waiting;
       },

@@ -1171,29 +1171,35 @@ export async function runBanWatchDaily(
   }
   await post(serverNames);
   // Whether a request is gone: accepted, or declined or withdrawn. A missing
-  // status says neither. When the roster has them as out of the group, that
-  // is enough for a match on a name; for an id the read of join requests has
-  // to have gone through as well.
+  // status says neither. Out of the group on the roster is enough, unless the
+  // read of join requests has them. So a day without that read can bring one
+  // alert again; were it left open, a later request could go unseen for good.
   const isAnswered: RunKnowledge['answered'] = (id, reason) => {
     if (unknownIds.has(id)) {
       return false;
     }
     if (outIds.has(id)) {
-      return (
-        !isCertainReason(reason) ||
-        (pending !== undefined && waitingIds?.has(id) !== true)
-      );
+      return !isCertainReason(reason) || waitingIds?.has(id) !== true;
     }
     return (
       rosterIds.has(id) || (waitingIds !== undefined && !waitingIds.has(id))
     );
   };
-  // A new one alerts again.
-  const answered = (sightings ?? [])
+  /** Whether the read of join requests can speak for people on the roster. */
+  const pendingUsable = pending !== undefined && !wholeGroup;
+  // A new one alerts again. That is by person, not by alert: nobody is marked
+  // while any of their open alerts still stands.
+  const openRequests = (sightings ?? [])
     .filter((s) => s.source === 'pending' && !s.left)
-    .map((s) => ({ id: banHitFromClaim(s).subject.meetupId, of: s.reason }))
-    .filter(({ id, of }) => id !== undefined && isAnswered(id, of))
-    .map(({ id }) => id);
+    .map((s) => ({ id: banHitFromClaim(s).subject.meetupId, of: s.reason }));
+  const stillOpen = new Set(
+    openRequests
+      .filter(({ id, of }) => id === undefined || !isAnswered(id, of))
+      .map(({ id }) => id),
+  );
+  const answered = openRequests
+    .map(({ id }) => id)
+    .filter((id) => !stillOpen.has(id));
   if (answered.length > 0) {
     await attempt(
       'marking join requests that are gone',
@@ -1294,7 +1300,10 @@ export async function runBanWatchDaily(
     rosterIds,
     unknownIds,
     rsvpsRead,
-    answered: isAnswered,
+    // One that was never posted is not dropped on the roster's word alone.
+    answered: (id, reason) =>
+      isAnswered(id, reason) &&
+      (pendingUsable || !outIds.has(id) || !isCertainReason(reason)),
     absent,
   });
   result.retried = offer.length;

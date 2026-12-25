@@ -218,14 +218,96 @@ const dayAgo = (days: number): string =>
         ]);
       });
 
-      it('is alerted once when the roster has them as removed, also past a failed read', async () => {
+      // Only the read of join requests says that they ask. A day without it
+      // looks just like a request that is over, and taking it for one that is
+      // not could hide the next request for good. So it is alerted once more.
+      it.each(['failed', 'whole'] as const)(
+        'is alerted once more after a day on which only the roster could be used (%s)',
+        async (how) => {
+          const p = await asks({ status: 'REMOVED', pending: true });
+          await world.daily();
+          await world.days(2);
+          expect(world.news()).toEqual([`URGENT: ${asked(p)}`]);
+          world.reads.pending = how;
+          await world.days(3);
+          expect(world.news()).toEqual([]);
+          world.reads.pending = 'ok';
+          await world.days(3);
+          expect(world.news()).toEqual([`URGENT: ${asked(p)}`]);
+        },
+      );
+
+      it.each(['failed', 'whole', 'ok'] as const)(
+        'with the other read %s every day, each request is alerted, and once',
+        async (how) => {
+          const p = await asks({});
+          world.reads.pending = how;
+          const table: [status: string, alerts: number][] = [
+            ['PENDING', 1],
+            ['PENDING', 0],
+            ['REMOVED', 0],
+            ['REMOVED', 0],
+            ['PENDING', 1],
+            ['PENDING', 0],
+            ['REMOVED', 0],
+            ['PENDING', 1],
+            ['REMOVED', 0],
+            ['REMOVED', 0],
+          ];
+          const seen: [status: string, alerts: number][] = [];
+          for (const [status] of table) {
+            p.status = status;
+            p.pending = status === 'PENDING';
+            // eslint-disable-next-line no-await-in-loop
+            await world.days(1);
+            const news = world.news();
+            expect(news.every((n) => n === `URGENT: ${asked(p)}`)).toBe(true);
+            seen.push([status, news.length]);
+          }
+          expect(seen).toEqual(table);
+        },
+      );
+
+      it.each(['failed', 'whole'] as const)(
+        'that could not be posted is not dropped on a day of a %s read',
+        async (how) => {
+          const p = await asks({ status: 'PENDING', pending: true });
+          await failing(() => world.daily());
+          p.status = 'REMOVED';
+          world.reads.pending = how;
+          await world.days(3);
+          expect(world.news()).toEqual([
+            expect.stringContaining(`${p.meetupId} had asked to join`),
+          ]);
+        },
+      );
+
+      it('of someone who matches two bans is alerted once for each', async () => {
+        const p = await asks({ status: 'PENDING', pending: true });
+        await world.ban('5001', p.name);
+        await world.daily();
+        expect(world.news().sort()).toEqual([
+          `Check: ${asked(p)}`,
+          `URGENT: ${asked(p)}`,
+        ]);
+        p.status = 'REMOVED';
+        await world.days(4);
+        expect(world.news()).toEqual([]);
+        // Over, and then a new one: both again.
+        p.pending = false;
+        await world.days(1);
+        p.pending = true;
+        p.status = 'PENDING';
+        await world.days(2);
+        expect(world.news().sort()).toEqual([
+          `Check: ${asked(p)}`,
+          `URGENT: ${asked(p)}`,
+        ]);
+      });
+
+      it('that is over alerts again when they ask anew', async () => {
         const p = await asks({ status: 'REMOVED', pending: true });
         await world.daily();
-        await world.days(1);
-        world.reads.pending = 'failed';
-        await world.days(1);
-        world.reads.pending = 'ok';
-        await world.days(1);
         expect(world.news()).toEqual([`URGENT: ${asked(p)}`]);
         // Declined, seen by both reads; then they ask again.
         p.pending = false;
