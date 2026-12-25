@@ -61,5 +61,15 @@ export const NotOpenYet: Story = { args: { case: 'before' } };
 export const NobodyGoing: Story = { args: { case: 'empty' } };
 /** A week later: read only. */
 export const Closed: Story = { args: { case: 'closed' } };
+/** Closed, for leadership: they can still correct a mark, and one was. */
+export const ClosedForLeadership: Story = {
+  args: { case: 'closedLeadership' },
+};
+/** Leadership corrects a mark after closing. */
+export const CorrectingAfterClosing: Story = { args: { case: 'closedChange' } };
+/** Leadership corrects the mark of someone who left the list. */
+export const CorrectingSomeoneWhoLeft: Story = {
+  args: { case: 'leftChange' },
+};
 /** Opened by leadership, for an event they do not host. */
 export const AsLeadership: Story = { args: { case: 'leadership' } };

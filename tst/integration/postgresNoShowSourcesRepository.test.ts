@@ -662,13 +662,14 @@ const NOV = { year: 2026, month: 11 };
         eventIds: string[],
         withSiteRead = true,
         lists: Record<string, unknown> = {},
+        builtAt = new Date('2026-11-05T16:00:00Z'),
       ) {
         const { seen: read } = await repo.forEvents(eventIds);
         const snapshots = await PostgresReportSnapshotRepository.instance();
         await snapshots.save({
           reportType: 'no_show',
           period,
-          builtAt: new Date('2026-11-05T16:00:00Z'),
+          builtAt,
           builtBy: 'job',
           sourceComplete: true,
           mode: 'supersede',
@@ -817,6 +818,71 @@ const NOV = { year: 2026, month: 11 };
           at: AT,
         });
         expect(await repo.marksChangedSince(OCT)).toBe(false);
+      });
+
+      it('a mark corrected late makes its own older month due, and last month, once', async () => {
+        const due = () => repo.lateCorrections({ first: SEPT, previous: NOV });
+        const build = async (builtAt?: Date) => {
+          await stored(AUG, ['8001'], true, {}, builtAt);
+          await stored(SEPT, ['9005'], true, {}, builtAt);
+          await stored(OCT, ['9105'], true, {}, builtAt);
+          await stored(NOV, ['9205'], true, {}, builtAt);
+        };
+        await mark('9005', '1001');
+        await mark('8001', '1001');
+        await build();
+        expect(await due()).toEqual({ months: [], previous: false });
+
+        const LATER = new Date('2026-12-10T17:00:00Z');
+        const correct = (eventId: string, at = LATER) =>
+          checkin.mark({
+            eventId,
+            memberId: '1001',
+            answer: 'here',
+            seen: 'no-show',
+            markedBy: '8001',
+            at,
+            late: true,
+          });
+        await correct('9005');
+        expect(await due()).toEqual({ months: [SEPT], previous: true });
+        await build(new Date('2026-12-11T16:00:00Z'));
+        expect(await due()).toEqual({ months: [], previous: false });
+
+        // Last month's own marks are marksChangedSince's to see, this
+        // month's are in no older report, and August is before the first.
+        await mark('9205', '1001', new Date('2026-12-12T17:00:00Z'));
+        await mark('9305', '1001', new Date('2026-12-12T17:00:00Z'));
+        await correct('8001', new Date('2026-12-12T17:00:00Z'));
+        expect(await due()).toEqual({ months: [], previous: false });
+      });
+
+      it('a refused line, or the same answer again, at an older event changes no report', async () => {
+        const event = { id: '9005', title: 'Sample' };
+        const member = { id: '1001', name: 'Sample Casey' };
+        const due = () => repo.lateCorrections({ first: SEPT, previous: NOV });
+        await mark('9005', '1001');
+        await stored(SEPT, ['9005']);
+        // October's report counts the older one too.
+        await stored(OCT, ['9105'], true, {
+          cases: [{ member, counted: [event] }],
+        });
+        await stored(NOV, ['9205']);
+        // Each on its own, after the reports were built.
+        const line = (to: string, refused: boolean) =>
+          pool.query(
+            `INSERT INTO event_checkin_log
+               (event_id, member_id, old_answer, new_answer, actor, at, refused)
+             VALUES ('9005', '1001', 'no-show', $1, '8001', '2026-12-10T17:00:00Z', $2)`,
+            [to, refused],
+          );
+        await line('here', true);
+        expect(await due()).toEqual({ months: [], previous: false });
+        await line('no-show', false);
+        expect(await due()).toEqual({ months: [], previous: false });
+        // The same line about a change that was made does count.
+        await line('here', false);
+        expect(await due()).toEqual({ months: [OCT], previous: true });
       });
 
       it('no report, or one from Meetup alone, has no marks to compare', async () => {
