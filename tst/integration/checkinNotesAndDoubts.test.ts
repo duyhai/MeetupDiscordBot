@@ -1,0 +1,431 @@
+import pg from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+
+import type { CheckinAnswer } from '../../src/lib/checkin/types.js';
+import {
+  PostgresCheckinRepository,
+  ensureCheckinSchema,
+} from '../../src/lib/repositories/postgresCheckinRepository.js';
+import { useIsolatedSchema } from './isolatedSchema.js';
+
+// Requires DATABASE_URL against a throwaway Postgres; skipped otherwise.
+const POSTGRES_AVAILABLE = Boolean(process.env.DATABASE_URL);
+
+// Invented people and one invented event.
+const EVENT = '900';
+const ANA = '1001';
+const HOST = '4242';
+const COHOST = '4343';
+const T = Date.parse('2026-12-12T02:30:00Z');
+
+(POSTGRES_AVAILABLE ? describe : describe.skip)(
+  'check-in notes and doubts',
+  () => {
+    let schema: { drop(): Promise<void> };
+    let pool: pg.Pool;
+    let repo: PostgresCheckinRepository;
+
+    beforeAll(async () => {
+      schema = await useIsolatedSchema('checkin_notes');
+      pool = new pg.Pool({
+        connectionString: process.env.DATABASE_URL,
+        max: 6,
+      });
+      await ensureCheckinSchema(pool);
+    });
+    beforeEach(async () => {
+      await pool.query(
+        `TRUNCATE member_photo_checks, event_checkin_marks, event_checkin_log,
+                  event_checkin_state, event_checkin_doubts, event_checkin_notes
+                  RESTART IDENTITY`,
+      );
+      repo = new PostgresCheckinRepository(pool);
+    });
+    afterAll(async () => {
+      await pool?.end();
+      await schema?.drop();
+    });
+
+    const report = (
+      over: {
+        sentBy?: string;
+        eventId?: string;
+        once?: string;
+        again?: string;
+      } = {},
+    ) =>
+      repo.claimNote({
+        eventId: EVENT,
+        kind: 'not-on-list',
+        memberId: null,
+        sentBy: HOST,
+        ...over,
+      });
+    const add = (noteId: string | undefined, once?: string) =>
+      repo.claimNote({
+        eventId: EVENT,
+        kind: 'not-on-list-add',
+        memberId: null,
+        sentBy: HOST,
+        noteId,
+        once,
+      });
+
+    describe('the number of someone who is not on the list', () => {
+      it('counts up per event, and added words carry the number of their note', async () => {
+        const first = await report();
+        expect(first).toMatchObject({ state: 'claimed', person: 1 });
+        expect(await add(first.id)).toMatchObject({
+          state: 'claimed',
+          person: 1,
+        });
+        const second = await report({ sentBy: COHOST });
+        expect(second.person).toBe(2);
+        expect((await add(second.id)).person).toBe(2);
+        expect((await report({ eventId: '901' })).person).toBe(1);
+        expect(
+          (await repo.notesOf(EVENT)).map((n) => [n.kind, n.person]),
+        ).toEqual([
+          ['not-on-list', 1],
+          ['not-on-list-add', 1],
+          ['not-on-list', 2],
+          ['not-on-list-add', 2],
+        ]);
+      });
+
+      it('two hosts at the same moment never share one', async () => {
+        const all = await Promise.all(
+          [HOST, COHOST, HOST, COHOST, HOST].map((sentBy) =>
+            report({ sentBy }),
+          ),
+        );
+        expect(all.map((n) => n.person).sort()).toEqual([1, 2, 3, 4, 5]);
+      });
+
+      it('is kept for the same person when the note did not go, and never given to another', async () => {
+        const failed = await report();
+        const other = await report({ sentBy: COHOST });
+        await repo.releaseNote(failed.id ?? '');
+        // Not counted, and not the note words go to.
+        expect((await repo.notesOf(EVENT)).map((n) => n.id)).toEqual([
+          other.id,
+        ]);
+        // Somebody else is reported: a number nobody has read.
+        expect((await report({ sentBy: COHOST })).person).toBe(3);
+        // Nobody else can take it up.
+        expect(
+          (await report({ sentBy: COHOST, again: failed.id })).person,
+        ).toBe(4);
+        const again = await report({ again: failed.id });
+        expect(again).toMatchObject({ state: 'claimed', person: 1 });
+        // It is the newest now: words can be added to it.
+        expect(await add(again.id)).toMatchObject({
+          state: 'claimed',
+          person: 1,
+        });
+        // Used once.
+        await repo.releaseNote(again.id ?? '');
+        expect((await report({ again: failed.id })).state).toBe('claimed');
+      });
+
+      it('also when it was the only one: the next person is number 2', async () => {
+        await repo.releaseNote((await report()).id ?? '');
+        expect((await report()).person).toBe(2);
+      });
+
+      it('a failed note uses up none of the five, taken up again or not', async () => {
+        const failed = await report();
+        await repo.releaseNote(failed.id ?? '');
+        for (let n = 0; n < 5; n += 1) {
+          // eslint-disable-next-line no-await-in-loop
+          expect((await report()).state).toBe('claimed');
+        }
+        expect((await report()).state).toBe('limit');
+        expect((await report({ again: failed.id })).state).toBe('limit');
+      });
+
+      it('a note from before numbers has none, and later numbers count it', async () => {
+        await pool.query(
+          `INSERT INTO event_checkin_notes (event_id, kind, sent_by) VALUES ($1, 'not-on-list', $2)`,
+          [EVENT, HOST],
+        );
+        const [old] = await repo.notesOf(EVENT);
+        expect(old.sending).toBeUndefined();
+        expect(old.person).toBeUndefined();
+        expect((await add(old.id)).person).toBeUndefined();
+        expect((await report()).person).toBe(2);
+      });
+    });
+
+    it('notes 9 and 10 are in the right order: 10 is the newest, and takes the words', async () => {
+      await pool.query(
+        `SELECT setval(pg_get_serial_sequence('event_checkin_notes', 'id'), 8)`,
+      );
+      const nine = await report();
+      const ten = await report({ sentBy: COHOST });
+      expect([nine.id, ten.id]).toEqual(['9', '10']);
+      expect((await repo.notesOf(EVENT)).map((n) => n.id)).toEqual(['9', '10']);
+      expect((await add('9')).state).toBe('moved');
+      expect((await add('10')).state).toBe('claimed');
+    });
+
+    describe('the same form sent twice', () => {
+      it('is one note, whichever comes first, and the second is told which', async () => {
+        const [a, b] = await Promise.all([
+          report({ once: 'form-one1' }),
+          report({ once: 'form-one1' }),
+        ]);
+        expect([a.state, b.state].sort()).toEqual(['claimed', 'sending']);
+        expect(a.id).toBe(b.id);
+        expect(a.person).toBe(b.person);
+        await repo.noteSent(a.id ?? '');
+        expect(await report({ once: 'form-one1' })).toMatchObject({
+          state: 'already',
+          id: a.id,
+        });
+        // Another form, or another host's, is another person.
+        expect((await report({ once: 'form-two2' })).person).toBe(2);
+        expect(
+          (await report({ once: 'form-one1', sentBy: COHOST })).person,
+        ).toBe(3);
+      });
+
+      it('added words too, also at the limit of three', async () => {
+        const note = await report();
+        await add(note.id, 'words-001');
+        await add(note.id, 'words-002');
+        const [a, b] = await Promise.all([
+          add(note.id, 'words-003'),
+          add(note.id, 'words-003'),
+        ]);
+        expect([a.state, b.state].sort()).toEqual(['claimed', 'sending']);
+        expect((await add(note.id, 'words-004')).state).toBe('limit');
+      });
+
+      it('but a page the browser kept can report somebody else later', async () => {
+        const first = await report({ once: 'form-one1' });
+        await repo.noteSent(first.id ?? '');
+        await pool.query(
+          `UPDATE event_checkin_notes SET sent_at = sent_at - interval '11 seconds'`,
+        );
+        expect(await report({ once: 'form-one1' })).toMatchObject({
+          state: 'claimed',
+          person: 2,
+        });
+      });
+
+      it('and one that failed goes out again, with its number', async () => {
+        const first = await report({ once: 'form-one1' });
+        await repo.releaseNote(first.id ?? '');
+        expect(await repo.noteState(first.id ?? '')).toBe('failed');
+        expect(await report({ once: 'form-one1' })).toMatchObject({
+          state: 'claimed',
+          person: 1,
+        });
+      });
+    });
+
+    it('a note is given back by its own id: never the other one its host has under way', async () => {
+      const first = await report();
+      const second = await report();
+      await repo.releaseNote(first.id ?? '');
+      expect((await repo.notesOf(EVENT)).map((n) => n.id)).toEqual([second.id]);
+    });
+
+    describe('a "not sure"', () => {
+      const press = (
+        answer: CheckinAnswer | null,
+        seq: number,
+        over: {
+          by?: string;
+          client?: string;
+          seen?: CheckinAnswer | null;
+          at?: number;
+        } = {},
+      ) =>
+        repo
+          .mark({
+            eventId: EVENT,
+            memberId: ANA,
+            answer,
+            markedBy: over.by ?? HOST,
+            at: new Date(T + (over.at ?? seq) * 1000),
+            queued: true,
+            seen: over.seen,
+            sent: { client: over.client ?? 'phone-a', seq },
+          })
+          .catch((error: Error) => error.name);
+      const stands = (host = HOST) =>
+        repo.doubtStands({ eventId: EVENT, memberId: ANA, host });
+      const waiting = async () =>
+        (await repo.waitingDoubts(new Date(0), 10)).map((d) => d.host);
+      const cohost = (answer: CheckinAnswer | null, seq: number) =>
+        press(answer, seq, { by: COHOST, client: 'phone-b' });
+
+      it.each<[string, CheckinAnswer | null]>([
+        ['matched', 'matched'],
+        ['taken away', null],
+      ])(
+        'counts when its own later answer was refused, and a co-host has the person %s',
+        async (_what, answer) => {
+          if (answer === null) {
+            await cohost('here', 1);
+          }
+          await cohost(answer, 2);
+          // The later answer of this phone arrives first, and is refused.
+          expect(
+            await press('no-show', 9, {
+              at: 9,
+              seen: answer === null ? 'here' : null,
+            }),
+          ).toBe('CheckinUnseenError');
+          expect(await stands()).toBe(false);
+          await press('not-sure', 8);
+          expect(await stands()).toBe(true);
+          expect(await waiting()).toEqual([HOST]);
+          // It changed no mark.
+          expect((await repo.marksOf(EVENT)).map((m) => m.answer)).toEqual(
+            answer === null ? [] : [answer],
+          );
+        },
+      );
+
+      it('counts when a co-host settled the person after its own later Here', async () => {
+        await press('here', 9);
+        await cohost('matched', 10);
+        await press('not-sure', 8);
+        expect(await stands()).toBe(true);
+      });
+
+      it('does not count when its own later answer took it back, even if one after that did not', async () => {
+        for (const back of ['matched', null] as const) {
+          // eslint-disable-next-line no-await-in-loop
+          await press(back, 9);
+          // eslint-disable-next-line no-await-in-loop
+          await press('no-show', 10);
+          // eslint-disable-next-line no-await-in-loop
+          await press('not-sure', 8);
+          // eslint-disable-next-line no-await-in-loop
+          expect(await stands()).toBe(false);
+          // eslint-disable-next-line no-await-in-loop
+          await pool.query(
+            'TRUNCATE event_checkin_marks, event_checkin_log, event_checkin_doubts',
+          );
+        }
+      });
+
+      it("its own host's later match takes it back, a co-host's does not", async () => {
+        await press('not-sure', 1);
+        await cohost('matched', 2);
+        expect(await stands()).toBe(true);
+        await press('not-sure', 3, { seen: 'matched' });
+        await press('matched', 4);
+        expect(await stands()).toBe(false);
+        expect(await waiting()).toEqual([]);
+        // Not sure again: it counts again.
+        await press('not-sure', 5);
+        expect(await stands()).toBe(true);
+      });
+
+      it('that cannot be a mark is kept as a doubt, and is never a mark, a match or a no-show', async () => {
+        await repo.doubt({
+          eventId: EVENT,
+          memberId: ANA,
+          host: HOST,
+          at: new Date(T),
+          sent: { client: 'phone-a', seq: 1 },
+        });
+        expect(await stands()).toBe(true);
+        expect(await repo.marksOf(EVENT)).toEqual([]);
+        expect(await repo.photoChecked([ANA])).toEqual(new Set());
+        expect(await repo.logOf(EVENT)).toEqual([]);
+      });
+
+      it('nor is it kept once the same phone has taken it back', async () => {
+        await press('matched', 9);
+        await repo.doubt({
+          eventId: EVENT,
+          memberId: ANA,
+          host: HOST,
+          at: new Date(T),
+          sent: { client: 'phone-a', seq: 8 },
+        });
+        expect(await stands()).toBe(false);
+      });
+    });
+
+    describe('what still has to reach leadership', () => {
+      const about = {
+        eventId: EVENT,
+        kind: 'not-sure' as const,
+        memberId: ANA,
+        sentBy: HOST,
+      };
+      const doubt = (host = HOST) =>
+        repo.doubt({
+          eventId: EVENT,
+          memberId: ANA,
+          host,
+          at: new Date(T),
+        });
+      const waiting = (since = new Date(0)) => repo.waitingDoubts(since, 10);
+
+      it('is a doubt with no note, once per person, until its note is sent', async () => {
+        await doubt();
+        await doubt(COHOST);
+        expect(await waiting()).toEqual([
+          { eventId: EVENT, memberId: ANA, host: HOST },
+        ]);
+        expect(await waiting(new Date(T + 1))).toEqual([]);
+        const claim = await repo.claimNote(about);
+        // Under way: nobody else sends it, and it is not said to be there.
+        expect(await waiting()).toEqual([]);
+        expect((await repo.claimNote(about)).state).toBe('sending');
+        expect((await repo.notesOf(EVENT))[0].sending).toBe(true);
+        await repo.noteSent(claim.id ?? '');
+        expect((await repo.claimNote(about)).state).toBe('already');
+        expect((await repo.notesOf(EVENT))[0].sending).toBeUndefined();
+        expect(await waiting()).toEqual([]);
+      });
+
+      it('comes back when the note did not go, or the site stopped half way', async () => {
+        await doubt();
+        const first = await repo.claimNote(about);
+        await repo.releaseNote(first.id ?? '');
+        expect(await waiting()).toHaveLength(1);
+        const second = await repo.claimNote(about);
+        expect(second.state).toBe('claimed');
+        await pool.query(
+          `UPDATE event_checkin_notes SET sent_at = now() - interval '6 minutes'`,
+        );
+        expect(await waiting()).toHaveLength(1);
+        // Two at once: one takes it over.
+        const both = await Promise.all([
+          repo.claimNote(about),
+          repo.claimNote(about),
+        ]);
+        expect(both.map((c) => c.state).sort()).toEqual(['claimed', 'sending']);
+      });
+
+      it('a note from before this was kept counts as sent', async () => {
+        await doubt();
+        await pool.query(
+          `INSERT INTO event_checkin_notes (event_id, kind, member_id, sent_by)
+           VALUES ($1, 'not-sure', $2, $3)`,
+          [EVENT, ANA, HOST],
+        );
+        expect(await waiting()).toEqual([]);
+        expect((await repo.claimNote(about)).state).toBe('already');
+      });
+    });
+
+    it('tables made before this get the new columns, twice without harm', async () => {
+      await pool.query(
+        `ALTER TABLE event_checkin_notes DROP COLUMN state, DROP COLUMN person_no, DROP COLUMN once;
+         ALTER TABLE event_checkin_doubts DROP COLUMN withdrawn`,
+      );
+      await Promise.all([ensureCheckinSchema(pool), ensureCheckinSchema(pool)]);
+      expect((await report()).person).toBe(1);
+    });
+  },
+);

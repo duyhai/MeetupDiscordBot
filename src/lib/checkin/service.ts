@@ -38,7 +38,7 @@ export interface CheckinPerson {
   mark: CheckinMark | null;
   /** A quiet note about them was sent from this event. */
   noted: boolean;
-  /** The "host was not sure" note about them is on record as sent. */
+  /** The "host was not sure" note about them was posted. */
   notSureTold: boolean;
 }
 
@@ -72,6 +72,8 @@ export interface CheckinView {
   notOnListNotes: number;
   /** The newest of those notes: the only one words can be added to. */
   newestNote: string | null;
+  /** Each of those notes by its id: which person, and whether it is posted. */
+  reported: ReadonlyMap<string, { person?: number; sending?: true }>;
   /** Times words were added to it. */
   noteAdditions: number;
   /** The photo store could not be read: nobody's photo can be shown now. */
@@ -80,6 +82,9 @@ export interface CheckinView {
 
 const byName = (a: CheckinPerson, b: CheckinPerson) =>
   a.name.localeCompare(b.name, 'en') || a.memberId.localeCompare(b.memberId);
+
+export const opensAt = (event: Pick<CheckinEvent, 'startsAt'>): Date =>
+  new Date(event.startsAt.getTime() - OPENS_BEFORE_START_MS);
 
 export function phaseOf(startsAt: Date, endsAt: Date, now: Date): CheckinPhase {
   const at = now.getTime();
@@ -123,12 +128,13 @@ export function buildCheckinView(input: {
   const marks = new Map(input.marks.map((mark) => [mark.memberId, mark]));
   const noted = new Set(
     (input.notes ?? [])
+      .filter((note) => !note.sending)
       .map((note) => note.memberId)
       .filter((memberId): memberId is string => memberId !== null),
   );
   const notSure = new Set(
     (input.notes ?? [])
-      .filter((note) => note.kind === 'not-sure')
+      .filter((note) => note.kind === 'not-sure' && !note.sending)
       .map((note) => note.memberId),
   );
   const hosts = new Set(event.hostIds);
@@ -176,7 +182,7 @@ export function buildCheckinView(input: {
     venue: event.venue,
     startsAt: event.startsAt,
     endsAt: event.endsAt,
-    opensAt: new Date(event.startsAt.getTime() - OPENS_BEFORE_START_MS),
+    opensAt: opensAt(event),
     closesAt: new Date(event.endsAt.getTime() + CHANGE_WINDOW_MS),
     phase: phaseOf(event.startsAt, event.endsAt, now),
     photoCheck,
@@ -190,6 +196,14 @@ export function buildCheckinView(input: {
     finished: input.state.finishedAt !== null,
     notOnListNotes: kinds.filter((kind) => kind === 'not-on-list').length,
     newestNote: input.notes?.[kinds.lastIndexOf('not-on-list')]?.id ?? null,
+    reported: new Map(
+      (input.notes ?? [])
+        .filter((note) => note.kind === 'not-on-list')
+        .map(({ id, person: number, sending }) => [
+          id,
+          { person: number, sending },
+        ]),
+    ),
     noteAdditions: kinds
       .slice(kinds.lastIndexOf('not-on-list') + 1)
       .filter((kind) => kind === 'not-on-list-add').length,

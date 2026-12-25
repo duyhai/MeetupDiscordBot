@@ -625,6 +625,19 @@ imported; ones already stored stay as they are and can still be lifted.
     the two steps has a 10 s limit and cannot stop the sweep or the digest.
   - *Logs.* The watch logs ban record ids and counts only: no member id, no name, and
     no Meetup request or error body.
+- **Notes from host check-in (flag `check-in`, ships Off).** Hosts send quiet
+  notes to the bot alerts channel from the check-in page. Two rules hold for
+  them:
+  - *A "not sure" always arrives, once.* It is kept in `event_checkin_doubts`
+    even when it cannot be a mark (the person left the list, check-in has
+    closed, the photo is gone, another answer stands). When its note does not
+    go at once, a tick sends it later: every 5 minutes, at any hour, for up to
+    30 days, while the flag is not Off (`src/lib/checkin/doubtTick.ts`). It
+    never becomes a match or a no-show. If the site stops in the second
+    between posting a note and recording it, that note can arrive twice.
+  - *People who are not on the list have a number.* The first one reported at
+    an event is person 1. Words added to a note carry its number. A number is
+    never used for somebody else, so one can be missing.
 - **No-shows from both places (flag `no-shows-both-sources`, ships Off and
   cannot be turned on yet).** The staff no-show numbers (reports, the
   12-month history, both no-show slash commands) can count marks from Meetup

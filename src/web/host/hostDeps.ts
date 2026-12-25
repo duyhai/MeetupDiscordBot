@@ -97,6 +97,7 @@ import {
   volunteerFacts,
 } from '../../lib/hostingPath/cohostFacts.js';
 import { tellCohosts } from '../../lib/hostingPath/cohostMessages.js';
+import type { DoubtTickDeps } from '../../lib/checkin/doubtTick.js';
 import type { FinishTickDeps } from '../../lib/hostingPath/finishTick.js';
 import type { ReminderTickDeps } from '../../lib/hostingPath/reminderTick.js';
 import { mayCohost } from './cohostActions.js';
@@ -444,6 +445,23 @@ export function checkinRouteDeps(): CheckinRouteDeps {
       SERVER_ROLES.leadership,
     ),
     alert: alertVia(() => discordClient),
+  };
+}
+
+/** Sends what leadership has not been told yet, on the routes' own deps. */
+export function productionDoubtTickDeps(): DoubtTickDeps {
+  const { event, alert } = checkinRouteDeps();
+  return {
+    now: () => new Date(),
+    // Asked as leadership: every stage but Off includes them.
+    active: () =>
+      productionFeatures().enabled('check-in', {
+        meetupMemberId: '',
+        leadership: true,
+      }),
+    store: () => PostgresCheckinRepository.instance(),
+    event,
+    alert,
   };
 }
 

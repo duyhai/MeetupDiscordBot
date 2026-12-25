@@ -46,8 +46,13 @@ export interface CheckinPageContext {
   marked?: string;
   /** What became of the last quiet note. */
   noted?: 'sent' | 'limit' | 'failed' | 'add-failed';
-  /** The not-on-the-list note the page is about: what words are added to. */
+  /**
+   * The not-on-the-list note the page is about: what words are added to, or
+   * (`noted: 'failed'`) the one that did not go and can be sent again.
+   */
   note?: string;
+  /** New for every page: the same form sent twice is one note. */
+  once?: string;
   /** The person a note that failed was about; none for a not-on-the-list note. */
   about?: string;
   /** Tells this sign-in's kept marks from another's (see queueMarker). */
@@ -106,6 +111,12 @@ export const MARKED_AS: Record<CheckinAnswer, string> = {
   'no-show': 'is marked as a no-show.',
   forgiven: 'is forgiven.',
 };
+
+/** What a host reads about a "not sure" that leadership was told of. */
+export const TOLD_WORDS = 'Leadership knows you were not sure.';
+/** The same before its note was posted (runDoubtTick keeps sending it). */
+export const TOLD_LATER =
+  'The note to leadership has not gone yet. This site keeps trying.';
 
 interface Draw {
   view: CheckinView;
@@ -290,21 +301,21 @@ function confirmation(d: Draw, p: CheckinPerson): SafeHtml | '' {
   </div>`;
 }
 
-const toldLine = staticHtml`<p class="ci-after ci-full">Checked in. Leadership knows you were not sure. Nothing else for you to do.</p>`;
-
 /**
- * Under a "not sure" answer: that leadership knows, or, when the note did
- * not go, that it did not, with a button to send it again.
+ * Under a "not sure" answer: that leadership knows, or, when the note has
+ * not gone, that it has not, with a button to send it again.
  */
 function notSureLine(d: Draw, p: CheckinPerson): SafeHtml | '' {
   if (p.mark?.answer !== 'not-sure' || !d.editable) {
     return '';
   }
   if (p.notSureTold) {
-    return toldLine;
+    return html`<p class="ci-after ci-full">
+      Checked in. ${TOLD_WORDS} Nothing else for you to do.
+    </p>`;
   }
   return html`<div class="ci-after ci-full">
-    <p role="status">Checked in. The note to leadership was not sent.</p>
+    <p role="status">Checked in. ${TOLD_LATER}</p>
     <form method="post" action="${checkinAction(d.view.eventId, 'note')}">
       ${hidden(d, p.memberId)}<input
         type="hidden"
@@ -473,7 +484,11 @@ function notOnList(d: Draw): SafeHtml {
       type="hidden"
       name="_csrf"
       value="${d.ctx.csrfToken}"
-    /><input type="hidden" name="kind" value="not-on-list" />`;
+    /><input type="hidden" name="kind" value="not-on-list" />${
+      d.ctx.once
+        ? html`<input type="hidden" name="once" value="${d.ctx.once}" />`
+        : ''
+    }`;
   const full =
     d.ctx.noted === 'limit' || d.view.notOnListNotes >= NOT_ON_LIST_NOTES_MAX;
   if ((d.ctx.noted === 'sent' || d.ctx.noted === 'add-failed') && !full) {
@@ -481,10 +496,22 @@ function notOnList(d: Draw): SafeHtml {
     // Words go to the event's newest note only, and never to another one
     // than the host is looking at.
     const moved = note !== undefined && note !== d.view.newestNote;
+    // Which person: the number leadership reads in Discord. A note from
+    // before numbers has none.
+    const known = d.view.reported.get(note ?? '');
+    const person = known?.person ? `person ${known.person}` : undefined;
     return html`<div class="ci-extra">
       <span id="ci-note" class="ci-target"></span>
       <div class="note ci-note-box" role="status">
-        <p><strong>Thanks. Leadership has been told.</strong></p>
+        <p>
+          <strong
+            >${
+              known?.sending
+                ? `Thanks. The note${person ? ` about ${person}` : ''} is on its way to leadership.`
+                : `Thanks. Leadership has been told${person ? ` about ${person}` : ''}.`
+            }</strong
+          >
+        </p>
         <p>
           Carry on with the event. You do not need to say anything to the
           person.
@@ -509,7 +536,7 @@ function notOnList(d: Draw): SafeHtml {
                   value="${note}"
                 />
                 <label class="field"
-                  >A short note (optional)
+                  >${person ? `A short note about ${person} (optional)` : 'A short note (optional)'}
                   <input
                     type="text"
                     name="text"
@@ -538,7 +565,12 @@ function notOnList(d: Draw): SafeHtml {
     <span id="ci-note" class="ci-target"></span>
     ${d.ctx.noted === 'failed' && d.ctx.about === undefined ? notSentLine : ''}
     <form method="post" action="${action}">
-      ${kind}<button type="submit" class="ci-quiet">
+      ${kind}${
+        // The one that did not go: the person keeps their number.
+        d.ctx.noted === 'failed' && d.ctx.about === undefined && d.ctx.note
+          ? html`<input type="hidden" name="note" value="${d.ctx.note}" />`
+          : ''
+      }<button type="submit" class="ci-quiet">
         Someone is here who is not on the list
       </button>
     </form>
@@ -749,7 +781,11 @@ function waitingCard(view: CheckinView): SafeHtml {
   </section>`;
 }
 
-/** Past the change window: one read-only list. */
+/**
+ * Past the change window: one read-only list. A phone may still hold marks
+ * from before: the page script sends them (a "not sure" still reaches
+ * leadership) and says here what was not saved.
+ */
 function closedCard(d: Draw): SafeHtml {
   const { view } = d;
   const everyone = [...view.photoCheck, ...view.others].sort(
@@ -759,6 +795,7 @@ function closedCard(d: Draw): SafeHtml {
   );
   return html`<section class="card">
     ${header(view)}
+    <input type="hidden" name="_csrf" value="${d.ctx.csrfToken}" />
     <div class="note ci-note-box" role="status">
       <p><strong>This check-in is closed.</strong></p>
       <p>
@@ -766,12 +803,12 @@ function closedCard(d: Draw): SafeHtml {
         change a mark, message leadership.
       </p>
     </div>
-    ${sumBadges(view)}${photosDownLine(view)}
+    ${offlineBox}${sumBadges(view)}${photosDownLine(view)}
     <ul class="ci-list ci-cols">
       ${everyone.map(
         (p) =>
-          html`<li>
-            ${avatar(d, p)}
+          html`<li data-ci-answer="${p.mark?.answer ?? ''}">
+            ${checkinTarget(p.memberId)}${avatar(d, p)}
             <div class="ci-who">
               <span class="ci-name">${p.name}</span>
               <span class="ci-tags">${guestTag(p)}</span>
@@ -842,8 +879,15 @@ export function checkinBody(
         </p>`
       : '';
   if (view.phase === 'closed') {
-    return html`<div data-ci-closed>
-      ${closedCard(d)}${leftSection(d)}${leader}
+    return html`<div
+      data-ci-closed
+      data-ci-root
+      data-ci-event="${view.eventId}"
+      data-ci-page="${checkinPath(view.eventId)}"
+      data-ci-mark-url="${checkinPath(view.eventId, 'mark')}"
+      data-ci-who="${ctx.queueMarker ?? ''}"
+    >
+      ${closedCard(d)}${leftSection(d)}${leader}${toldBar}
     </div>`;
   }
   if (view.phase === 'before' || view.total === 0) {

@@ -4,6 +4,7 @@ import {
   CheckinPageContext,
   checkinBody,
 } from '../../../src/web/host/checkinPage.js';
+import type { CheckinNoteRecord } from '../../../src/lib/checkin/types.js';
 import { STYLE } from '../../../src/web/pages.js';
 import {
   ALL_MARKS,
@@ -330,10 +331,50 @@ describe('checkinBody once people are marked', () => {
     expect(p.card('Kai')?.querySelector('form')).toBeNull();
   });
 
+  it('a "not sure" note that is still on its way is not said to be there', () => {
+    const p = page({
+      marks: MID_MARKS,
+      notes: [
+        { id: '1', kind: 'not-sure', memberId: idOf('Kai'), sending: true },
+      ],
+    });
+    expect(p.card('Kai')?.textContent).not.toContain('Leadership knows');
+  });
+
+  it('the box about a note says which person, on its way or told', () => {
+    const said = (over: Partial<CheckinNoteRecord>) =>
+      page(
+        {
+          notes: [{ id: '4', kind: 'not-on-list', memberId: null, ...over }],
+        },
+        { noted: 'sent', note: '4' },
+      ).words;
+    expect(said({ person: 2 })).toContain(
+      'Thanks. Leadership has been told about person 2.',
+    );
+    expect(said({ person: 2 })).toContain(
+      'A short note about person 2 (optional)',
+    );
+    expect(said({ person: 2, sending: true })).toContain(
+      'Thanks. The note about person 2 is on its way to leadership.',
+    );
+    // From before numbers were kept.
+    expect(said({})).toContain('Thanks. Leadership has been told. Carry');
+    expect(said({})).toContain('A short note (optional)');
+  });
+
+  it('Try again keeps its room but is not seen or pressed once it is gone', () => {
+    expect(STYLE.value).toContain(
+      '.ci-note-box button[data-ci-gone]{visibility:hidden}',
+    );
+  });
+
   it('after "not sure" whose note did not go, the row says so and offers to send it again', () => {
     const p = page({ marks: MID_MARKS });
     const said = p.card('Kai')?.textContent?.replace(/\s+/g, ' ') ?? '';
-    expect(said).toContain('Checked in. The note to leadership was not sent.');
+    expect(said).toContain(
+      'Checked in. The note to leadership has not gone yet. This site keeps trying.',
+    );
     expect(said).not.toContain('Leadership knows');
     const form = p.card('Kai')?.querySelector('form');
     expect(form?.getAttribute('action')).toBe('/host/events/900/checkin/note');
@@ -738,7 +779,7 @@ describe('checkinBody: the rest', () => {
     expect(p.words).toContain('Sample Bao');
     // Read only, like the rest of the closed page.
     expect(p.all('form')).toHaveLength(0);
-    expect(p.all('button')).toHaveLength(0);
+    expect(p.all('button').filter((b) => !b.closest('[hidden]'))).toEqual([]);
     // And nothing extra when nobody left.
     const nobody = page({ marks: ALL_MARKS, now: CLOSED, finished: true });
     expect(nobody.words).not.toContain('No longer on the list');

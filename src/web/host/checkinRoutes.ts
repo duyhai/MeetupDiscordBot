@@ -3,7 +3,11 @@ import crypto from 'node:crypto';
 import express, { Request, RequestHandler, Response } from 'express';
 import { Logger } from 'tslog';
 
-import { CheckinNote, sendCheckinNote } from '../../lib/checkin/notes.js';
+import {
+  CheckinNote,
+  CheckinNoteOutcome,
+  sendCheckinNote,
+} from '../../lib/checkin/notes.js';
 import {
   CheckinEvent,
   CheckinView,
@@ -13,6 +17,7 @@ import {
   canFinish,
   canUndo,
   countsOnOpening,
+  opensAt,
   personOf,
   phaseOf,
 } from '../../lib/checkin/service.js';
@@ -37,7 +42,12 @@ import { SafeUrl, html } from '../html.js';
 import { isPreload } from '../navPolish.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
 import { CHECKIN_PATHS, checkinPageUrl } from './checkinKit.js';
-import { MARKED_AS, checkinBody } from './checkinPage.js';
+import {
+  MARKED_AS,
+  TOLD_LATER,
+  TOLD_WORDS,
+  checkinBody,
+} from './checkinPage.js';
 import { hostPage, unavailable } from './hostPageKit.js';
 import { hostLocals, refuseMember } from './hostRouter.js';
 import { CHECKIN_SCRIPT } from './hostScripts.js';
@@ -59,10 +69,13 @@ export type CheckinStore = Pick<
   | 'stateOf'
   | 'mark'
   | 'doubt'
+  | 'doubtStands'
   | 'countHereOnOpening'
   | 'finish'
   | 'claimNote'
+  | 'noteSent'
   | 'releaseNote'
+  | 'noteState'
   | 'notesOf'
 >;
 
@@ -96,6 +109,20 @@ const TOO_MANY_MISSES =
   'You asked for several check-ins that you cannot open. Please wait a minute and try again.';
 const TRY_AGAIN =
   'Check-in cannot be saved right now. Nothing was changed. Please try again in a minute.';
+/**
+ * How long a mark waits for its note to be posted. The phone gives up on a
+ * mark after ten seconds, so it is answered before that; the note goes on.
+ */
+export const NOTE_PATIENCE_MS = 5_000;
+/** How often to look whether the same note, sent by another request, went. */
+const NOTE_LOOK_MS = 200;
+/** One form as a page was given it: see `once` in the note route. */
+const ONCE = /^[A-Za-z0-9_-]{8,40}$/;
+/**
+ * On the answer to a refused "not sure": whether leadership was told of it
+ * ('yes'), or will be ('later'). The page script says so in that row.
+ */
+export const TOLD_HEADER = 'X-Checkin-Told';
 /** How long someone let into an event is not charged for looking it up again. */
 const ADMITTED_MS = 60_000;
 
@@ -538,24 +565,48 @@ export function registerCheckinRoutes(
     hostId: access.session.userId,
   });
 
-  /** `noteId`: the note that added words are for. Gives back the new note's id. */
-  const send = async (note: CheckinNote, noteId?: string) => {
-    let id: string | undefined;
-    const sent = await sendCheckinNote(
+  type Sent = { sent: CheckinNoteOutcome; id?: string; person?: number };
+
+  const pause = (ms: number) =>
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, ms).unref();
+    });
+
+  /**
+   * Sends a note. When another request is sending the very same one (the
+   * same form twice, or a phone that asked again), waits a little for what
+   * became of that one and gives the same answer.
+   */
+  const send = async (
+    note: CheckinNote,
+    form: { noteId?: string; again?: string; once?: string } = {},
+  ): Promise<Sent> => {
+    const store = await deps.store();
+    const went = await sendCheckinNote(
       {
         post: deps.alert,
-        claim: async (input) => {
-          const claim = await (
-            await deps.store()
-          ).claimNote({ ...input, noteId });
-          id = claim.id;
-          return claim.state;
-        },
-        release: async (input) => (await deps.store()).releaseNote(input),
+        claim: (input) => store.claimNote({ ...input, ...form }),
+        sent: (id) => store.noteSent(id),
+        release: (id) => store.releaseNote(id),
       },
       note,
     );
-    return { sent, id };
+    if (went.sent !== 'sending' || went.id === undefined) {
+      return went;
+    }
+    for (let left = NOTE_PATIENCE_MS; left > 0; left -= NOTE_LOOK_MS) {
+      // eslint-disable-next-line no-await-in-loop -- looking until it is known
+      await pause(NOTE_LOOK_MS);
+      // eslint-disable-next-line no-await-in-loop
+      const state = await store.noteState(went.id);
+      if (state !== 'sending') {
+        return {
+          ...went,
+          sent: state === 'sent' ? 'already-sent' : 'not-sent',
+        };
+      }
+    }
+    return went;
   };
 
   const back = (
@@ -604,6 +655,7 @@ export function registerCheckinRoutes(
         note: member('note'),
         about: member('about'),
         queueMarker: queueMarker(access.session.csrfToken),
+        once: crypto.randomBytes(12).toString('base64url'),
       }),
     });
   }) as RequestHandler);
@@ -616,27 +668,83 @@ export function registerCheckinRoutes(
     }
     const memberId = field(req, 'memberId');
     const answer = field(req, 'answer');
+    const { eventId } = access;
+    const host = access.session.userId;
+    // The page script says when the mark was made (`t`) and when it is
+    // sending it (`now`), both by the phone's clock. Only the time
+    // between them is used, so a phone whose clock is wrong changes
+    // nothing: the mark is taken as made that long before the request
+    // arrived, however long it then waited for Meetup or the list.
+    // `s` orders this sign-in's own marks among themselves; whose they
+    // are is read from the session, never from the request.
+    const made = field(req, 't');
+    const sentAt = field(req, 'now');
+    const seq = field(req, 's');
+    const queued = made !== '' || sentAt !== '';
+    const timed =
+      MILLIS.test(made) &&
+      MILLIS.test(sentAt) &&
+      (seq === '' || MILLIS.test(seq));
+    const between = Number(sentAt) - Number(made);
+    // Both are set once the list has been read, from when this arrived.
+    let arrived = now();
+    let at = arrived;
+    const sent =
+      queued && MILLIS.test(seq)
+        ? {
+            client: queueMarker(access.session.csrfToken),
+            seq: Number(seq),
+          }
+        : undefined;
     /**
-     * Tells leadership a host was not sure, once per event and person. A
-     * note that cannot be recorded or posted never undoes the mark: the
-     * person's row then says so, and offers to send it again. Gives back
-     * what a refusal adds: a doubt counts though its mark was refused.
+     * Tells leadership a host was not sure, once per event and person, when
+     * the doubt counts (this phone may have taken it back since). A note
+     * that cannot be recorded or posted never undoes the mark: the person's
+     * row then says so and offers to send it again, and runDoubtTick keeps
+     * trying. Gives back what a refusal adds, which the page script reads
+     * from the header: a doubt counts though its mark was refused.
      */
     const tellNotSure = async (): Promise<string> => {
       if (answer !== 'not-sure') {
         return '';
       }
-      const { sent } = await send({
-        ...noteBase(access),
-        kind: 'not-sure',
-        memberId,
-      }).catch((error: unknown) => {
+      const told = (async () => {
+        const store = await deps.store();
+        if (!(await store.doubtStands({ eventId, memberId, host }))) {
+          return undefined;
+        }
+        return (await send({ ...noteBase(access), kind: 'not-sure', memberId }))
+          .sent;
+      })().catch((error: unknown) => {
         logger.warn(
           `Check-in note could not be recorded: ${error instanceof Error ? error.name : 'Error'}`,
         );
-        return { sent: 'not-sent' as const };
+        return 'not-sent' as const;
       });
-      return sent === 'not-sent' ? '' : ' Leadership knows you were not sure.';
+      const outcome = await Promise.race([
+        told,
+        pause(NOTE_PATIENCE_MS).then(() => 'sending' as const),
+      ]);
+      if (outcome === undefined) {
+        return '';
+      }
+      const yes = outcome === 'sent' || outcome === 'already-sent';
+      res.set(TOLD_HEADER, yes ? 'yes' : 'later');
+      return ` ${yes ? TOLD_WORDS : TOLD_LATER}`;
+    };
+    /**
+     * A "not sure" that will be refused as a mark, whatever for: the doubt
+     * is kept all the same, and leadership told. It never becomes a mark.
+     */
+    const keepAndTell = async (): Promise<string> => {
+      if (answer !== 'not-sure' || memberId === host) {
+        return '';
+      }
+      const usable = at.getTime() >= opensAt(access.event).getTime();
+      await (
+        await deps.store()
+      ).doubt({ eventId, memberId, host, at: usable ? at : arrived, sent });
+      return tellNotSure();
     };
     const stale = (told = '') =>
       refuse(
@@ -647,11 +755,34 @@ export function registerCheckinRoutes(
     let name = '';
     try {
       const view = await viewOf(access);
+      arrived = new Date(now().getTime() - (Date.now() - arrivedAt));
+      at =
+        queued && timed
+          ? new Date(arrived.getTime() - Math.max(between, 0))
+          : arrived;
       const found = MEMBER_ID.test(memberId)
         ? personOf(view, memberId)
         : undefined;
       if (!found) {
-        refuse(res, 400, 'That person is not on the going list of this event.');
+        // They left the list after the host saw them. Only for somebody this
+        // site has seen going to an event, as anyone the page offers is.
+        let known = false;
+        if (answer === 'not-sure' && MEMBER_ID.test(memberId)) {
+          try {
+            known =
+              view.leftList.some((p) => p.memberId === memberId) ||
+              (await (await deps.photos()).facts([memberId])).has(memberId);
+          } catch {
+            // Not known just now: the page script keeps the mark on a 503.
+            refuse(res, 503, TRY_AGAIN);
+            return;
+          }
+        }
+        refuse(
+          res,
+          400,
+          `That person is not on the going list of this event.${known ? await keepAndTell() : ''}`,
+        );
         return;
       }
       name = found.person.name;
@@ -662,7 +793,7 @@ export function registerCheckinRoutes(
         shows !== '' &&
         !CHECKIN_ANSWERS.includes(shows as CheckinAnswer)
       ) {
-        stale();
+        stale(await keepAndTell());
         return;
       }
       const allowed = undo(answer)
@@ -678,45 +809,25 @@ export function registerCheckinRoutes(
         (answer === 'matched' || answer === 'not-sure') &&
         allowedAnswers(view, memberId, access.session.userId).length > 0
       ) {
-        // There may well be a photo; it cannot be read just now.
+        // There may well be a photo; it cannot be read just now. The phone
+        // may never ask again, so a doubt is told now, once.
+        await keepAndTell();
         refuse(res, 503, TRY_AGAIN);
         return;
       }
       if (!allowed) {
+        const told = await keepAndTell();
         refuse(
           res,
           400,
-
           memberId === access.session.userId
             ? 'You cannot mark yourself. A co-host or leadership can.'
             : undo(answer)
               ? 'A mark cannot be removed now. You can change it to another answer.'
-              : 'That answer cannot be recorded for this person now.',
+              : `That answer cannot be recorded for this person now.${told}`,
         );
         return;
       }
-      // The page script says when the mark was made (`t`) and when it is
-      // sending it (`now`), both by the phone's clock. Only the time
-      // between them is used, so a phone whose clock is wrong changes
-      // nothing: the mark is taken as made that long before the request
-      // arrived, however long it then waited for Meetup or the list.
-      // `s` orders this sign-in's own marks among themselves; whose they
-      // are is read from the session, never from the request.
-      const made = field(req, 't');
-      const sent = field(req, 'now');
-      const seq = field(req, 's');
-      const queued = made !== '' || sent !== '';
-      const arrived = new Date(now().getTime() - (Date.now() - arrivedAt));
-      let at = arrived;
-      /** No telling when it was made, or before check-in opened. */
-      const timeless = async () => {
-        if (answer === 'not-sure') {
-          const { eventId } = access;
-          const host = access.session.userId;
-          await (await deps.store()).doubt({ eventId, memberId, host, at });
-        }
-        stale(await tellNotSure());
-      };
       // The very answer that is stored, from a phone whose times cannot be
       // used: nothing to refuse. It is taken as given together with the
       // stored one, so it is never newer than anybody's later answer.
@@ -724,17 +835,11 @@ export function registerCheckinRoutes(
       const repeats =
         (stored?.answer ?? '') === answer && stored?.automatic !== true;
       if (queued) {
-        const between = Number(sent) - Number(made);
-        if (
-          !MILLIS.test(made) ||
-          !MILLIS.test(sent) ||
-          (seq !== '' && !MILLIS.test(seq))
-        ) {
+        if (!timed) {
           // Not a time.
-          await timeless();
+          stale(await keepAndTell());
           return;
         }
-        at = new Date(at.getTime() - Math.max(between, 0));
         const usable =
           between >= -CLOCK_SLACK_MS && at.getTime() >= view.opensAt.getTime();
         if (!usable && repeats) {
@@ -743,17 +848,17 @@ export function registerCheckinRoutes(
           // The phone's clock was put back since, so how long the mark waited
           // cannot be told; or it was made before check-in opened.
           at = arrived;
-          await timeless();
+          stale(await keepAndTell());
           return;
         }
       }
-      const stands = await (
+      await (
         await deps.store()
       ).mark({
-        eventId: access.eventId,
+        eventId,
         memberId,
         answer: undo(answer) ? null : (answer as HostAnswer),
-        markedBy: access.session.userId,
+        markedBy: host,
         at,
         queued,
         seen:
@@ -762,19 +867,11 @@ export function registerCheckinRoutes(
             : shows === ''
               ? null
               : (shows as CheckinAnswer),
-        sent:
-          queued && seq !== ''
-            ? {
-                client: queueMarker(access.session.csrfToken),
-                seq: Number(seq),
-              }
-            : undefined,
+        sent,
       });
-      // `stands` is another answer when this one arrived out of order. The
-      // doubt counts unless it was taken back or settled since.
-      if (stands !== null && stands.answer !== 'matched') {
-        await tellNotSure();
-      }
+      // Also when another answer stands, because this one arrived out of
+      // order: the store says whether the doubt counts.
+      await tellNotSure();
     } catch (error: unknown) {
       if (error instanceof CheckinStaleError) {
         stale(await tellNotSure());
@@ -821,6 +918,18 @@ export function registerCheckinRoutes(
     const memberId = field(req, 'memberId');
     const add = kind === 'not-on-list' && field(req, 'add') === '1';
     const text = add ? field(req, 'text').trim() : '';
+    // The page gives every form a value of its own, so the same form sent
+    // twice (two quick taps, with no script to stop the second) is one
+    // note. Only a hash is kept, with the words in it: other words from the
+    // same form are not the same note.
+    const form = field(req, 'once');
+    const once = ONCE.test(form)
+      ? crypto
+          .createHash('sha256')
+          .update(`${form}:${text}`)
+          .digest('base64url')
+          .slice(0, 22)
+      : undefined;
     try {
       const view = await viewOf(access);
       if (view.phase !== 'open' && view.phase !== 'after') {
@@ -841,13 +950,18 @@ export function registerCheckinRoutes(
         // since), are not sent: the host is told, and given the words back.
         const asked = field(req, 'note');
         const note = MEMBER_ID.test(asked) ? asked : undefined;
-        const { sent, id } = !add
-          ? await send({ ...noteBase(access), kind, text: '' })
+        // Without `add`, `note` is the note of theirs that did not go: the
+        // person keeps their number.
+        const { sent, id }: Sent = !add
+          ? await send(
+              { ...noteBase(access), kind, text: '' },
+              { again: note, once },
+            )
           : text === ''
             ? { sent: 'sent', id: undefined }
             : await send(
                 { ...noteBase(access), kind: 'not-on-list-add', text },
-                note,
+                { noteId: note, once },
               );
         if (add && (sent === 'moved' || sent === 'limit')) {
           refuse(
@@ -857,7 +971,7 @@ export function registerCheckinRoutes(
               ? 'It is not known which note these words are for, so they were not sent.'
               : sent === 'moved'
                 ? 'Another person was reported after your note, so your words were not sent.'
-                : 'Words were already added to this note three times, so these were not sent.',
+                : 'Words were added to this note three times, and that is the most. What you sent just now was not added.',
             checkinPageUrl(
               access.eventId,
               { noted: 'not-added', note },
@@ -876,7 +990,9 @@ export function registerCheckinRoutes(
             : sent === 'limit'
               ? 'limit'
               : // The page script forgets the words it kept only for this.
-                add && text !== '' && sent === 'sent'
+                add &&
+                  text !== '' &&
+                  (sent === 'sent' || sent === 'already-sent')
                 ? 'added'
                 : '1';
         back(
@@ -884,7 +1000,8 @@ export function registerCheckinRoutes(
           access.eventId,
           {
             noted,
-            note: add ? note : sent === 'sent' ? id : undefined,
+            // One that is still on its way is shown as that.
+            note: add ? note : id,
           },
           'note',
         );

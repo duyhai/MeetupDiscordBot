@@ -22,6 +22,11 @@ export type CheckinNote =
       hostId: string;
       /** The host's optional words; empty when they gave none. */
       text: string;
+      /**
+       * Which person who is not on the list, counted from 1 at this event:
+       * a number and nothing else about them. The store gives it.
+       */
+      person?: number;
     }
   | {
       kind: 'not-sure' | 'pass-on';
@@ -38,6 +43,20 @@ export const NOTE_TITLES: Record<CheckinNoteKind, string> = {
   'not-sure': 'Check-in: host was not sure about a photo',
   'pass-on': 'Check-in: host has something to pass on',
 };
+
+/**
+ * A note's title. Leadership tells one person who is not on the list from
+ * another by the number, in the first note and in the words added to it;
+ * a note with no number (from before they were kept) says "someone".
+ */
+export function noteTitle(note: CheckinNote): string {
+  if (!('text' in note) || note.person === undefined) {
+    return NOTE_TITLES[note.kind];
+  }
+  return note.kind === 'not-on-list'
+    ? `Check-in: person ${note.person} is not on the list`
+    : `Check-in: more about person ${note.person}, who is not on the list`;
+}
 
 export const NOTE_LAST_LINE = 'The host has been told not to confront anyone.';
 
@@ -96,7 +115,7 @@ export function checkinNoteEntry(note: CheckinNote): LogEntry {
       inline: true,
     });
   }
-  return { title: NOTE_TITLES[note.kind], description: NOTE_LAST_LINE, fields };
+  return { title: noteTitle(note), description: NOTE_LAST_LINE, fields };
 }
 
 export interface CheckinNoteDeps {
@@ -108,14 +127,24 @@ export interface CheckinNoteDeps {
     kind: CheckinNoteKind;
     memberId: string | null;
     sentBy: string;
-  }): Promise<CheckinNoteClaim['state']>;
+  }): Promise<CheckinNoteClaim>;
+  /** Records that the note with this id was posted. */
+  sent(noteId: string): Promise<unknown>;
   /** Gives a claim back when its note did not go, so it can be sent again. */
-  release(input: {
-    eventId: string;
-    kind: CheckinNoteKind;
-    memberId: string | null;
-    sentBy: string;
-  }): Promise<unknown>;
+  release(noteId: string): Promise<unknown>;
+}
+
+export type CheckinNoteOutcome =
+  | 'sent'
+  | 'already-sent'
+  /** The same note is on its way, from another request. */
+  | 'sending'
+  | 'limit'
+  | 'moved'
+  | 'not-sent';
+
+function nameOf(error: unknown): string {
+  return error instanceof Error ? error.name : 'Error';
 }
 
 /**
@@ -128,38 +157,51 @@ export interface CheckinNoteDeps {
  * claim is given back so the note can be sent again, and the answer is
  * `not-sent`: the host is told, never left believing leadership knows.
  * Rejects only when the store cannot say whether the note may go.
+ *
+ * `id` and `person` are the store's: this note's, or for `already-sent`
+ * and `sending` those of the one that went first.
  */
 export async function sendCheckinNote(
   deps: CheckinNoteDeps,
   note: CheckinNote,
-): Promise<'sent' | 'already-sent' | 'limit' | 'moved' | 'not-sent'> {
-  const claim = {
+): Promise<{ sent: CheckinNoteOutcome; id?: string; person?: number }> {
+  const { state, id, person } = await deps.claim({
     eventId: note.eventId,
     kind: note.kind,
     // A note with the host's words is about someone who is not a member here.
     memberId: 'text' in note ? null : note.memberId,
     sentBy: note.hostId,
-  };
-  const claimed = await deps.claim(claim);
-  if (claimed !== 'claimed') {
-    return claimed === 'already' ? 'already-sent' : claimed;
+  });
+  if (state !== 'claimed') {
+    return { sent: state === 'already' ? 'already-sent' : state, id, person };
   }
+  const settle = async (how: 'sent' | 'release') => {
+    // Tried twice: a posted note that is not recorded as posted would be
+    // taken for one that was cut off, and go again minutes later.
+    for (let left = 1; id !== undefined && left >= 0; left -= 1) {
+      try {
+        // eslint-disable-next-line no-await-in-loop -- one after the other
+        await deps[how](id);
+        return;
+      } catch (error: unknown) {
+        logger.warn(
+          `Check-in note (${note.kind}) was not recorded as ${how === 'sent' ? 'posted' : 'not posted'}: ${nameOf(error)}`,
+        );
+      }
+    }
+  };
   try {
-    if ((await deps.post(checkinNoteEntry(note))) !== false) {
-      return 'sent';
+    const numbered = 'text' in note ? { ...note, person } : note;
+    if ((await deps.post(checkinNoteEntry(numbered))) !== false) {
+      await settle('sent');
+      return { sent: 'sent', id, person };
     }
     logger.warn(`Check-in note (${note.kind}) was not posted`);
   } catch (error: unknown) {
     logger.warn(
-      `Check-in note (${note.kind}) failed to post: ${error instanceof Error ? error.name : 'Error'}`,
+      `Check-in note (${note.kind}) failed to post: ${nameOf(error)}`,
     );
   }
-  try {
-    await deps.release(claim);
-  } catch (error: unknown) {
-    logger.warn(
-      `Check-in note (${note.kind}) claim was not given back: ${error instanceof Error ? error.name : 'Error'}`,
-    );
-  }
-  return 'not-sent';
+  await settle('release');
+  return { sent: 'not-sent', id, person };
 }
