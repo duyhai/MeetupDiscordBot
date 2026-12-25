@@ -231,6 +231,25 @@ describe('who reaches Photo checks', () => {
     expect(touched(app)).toBe(before);
   });
 
+  it('a photo address made for a leader gives no picture once Discord does not say they are one', async () => {
+    const app = await setup();
+    // Not saved: a save ends the page's photo addresses for everyone.
+    const [row] = (await app.open()).rows;
+    const photo = () => app.get(row.src ?? '');
+    const shown = await photo();
+    expect(shown.status).toBe(200);
+    expect(shown.headers['content-type']).toMatch(/^image\//);
+    app.checks.photo.mockClear();
+    app.isLeadership.mockResolvedValue(false);
+    expect((await photo()).status).toBe(404);
+    app.isLeadership.mockRejectedValue(new Error('down'));
+    expect((await photo()).status).toBe(404);
+    expect(app.checks.photo).not.toHaveBeenCalled();
+    // It was the answer about the leader, not the address.
+    app.isLeadership.mockResolvedValue(true);
+    expect((await photo()).status).toBe(200);
+  });
+
   it('with check-in Off every route is an unknown address, for leadership too', async () => {
     const app = await setup();
     const routes = await everyRoute(app);

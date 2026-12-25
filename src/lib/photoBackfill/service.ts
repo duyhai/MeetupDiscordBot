@@ -40,7 +40,8 @@ export interface KnownPeopleStore {
   /**
    * Ends it, for every leader, for these people, for whoever is not among
    * `cameWithPhoto` (KnownPeoplePage), and where it is too old. The second
-   * only while `eventsRead` is still the answer to eventsRead.
+   * only while `eventsRead` is still the answer to eventsRead, and never for
+   * someone a host marked as a no-show in the months that count.
    */
   forgetLeftOut(input: {
     goneIds: readonly string[];
@@ -181,8 +182,9 @@ export interface KnownPeoplePage {
   /**
    * Everyone, on any page, who came lately and has a photo on Meetup. Some
    * are off the list, but an undo, a match, a lifted ban or our copy of the
-   * photo arriving can bring them back. Nobody else comes up on a page, so
-   * Meetup is never asked about them.
+   * photo arriving can bring them back. Someone whose only event has a
+   * no-show mark is not here, and comes back when it is corrected. Nobody
+   * else comes up on a page, so Meetup is never asked about them.
    */
   cameWithPhoto: string[];
   /** What the events were, before anyone was looked up in them. */

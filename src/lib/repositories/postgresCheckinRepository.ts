@@ -263,6 +263,36 @@ export class CheckinUnseenError extends Error {
 /** What a mark came to: the one that stands, or why it was refused. */
 type MarkOutcome = CheckinMark | CheckinStaleError | CheckinUnseenError | null;
 
+/**
+ * When a host gave the answer of the mark `m`. A decision about a no-show
+ * that is taken back puts the answer back with the time of that change, but
+ * nobody looked at the photo then. Only `matched` and `not-sure` need it.
+ */
+export const hostSaidAtSql = (m: string) => `COALESCE((
+  SELECT l.at FROM event_checkin_log l
+   WHERE l.event_id = ${m}.event_id AND l.member_id = ${m}.member_id
+     AND l.new_answer = ${m}.answer
+     AND l.old_answer IS DISTINCT FROM l.new_answer
+     AND l.actor NOT LIKE 'leadership:%'
+   ORDER BY l.id DESC LIMIT 1), ${m}.marked_at)`;
+
+/** Before a "not sure" is replaced: its host's doubt is kept, as old as it is. */
+async function keepStandingDoubt(
+  client: pg.PoolClient,
+  eventId: string,
+  memberId: string,
+): Promise<void> {
+  await client.query(
+    `INSERT INTO event_checkin_doubts (event_id, member_id, host_id, doubted_at)
+     SELECT event_id, member_id, marked_by, ${hostSaidAtSql('m')}
+       FROM event_checkin_marks m
+      WHERE event_id = $1 AND member_id = $2 AND answer = 'not-sure'
+     ON CONFLICT (event_id, member_id, host_id) DO UPDATE
+       SET doubted_at = GREATEST(event_checkin_doubts.doubted_at, EXCLUDED.doubted_at)`,
+    [eventId, memberId],
+  );
+}
+
 /** A host's doubt about a photo: kept until a later match. */
 async function keepDoubt(
   client: pg.PoolClient,
@@ -346,6 +376,10 @@ async function followPhotoCheck(
  * id), when, and both answers; `marked_by` stays the host who made the mark.
  * It is a change like any other: a page or a phone that still has the old
  * answer cannot put it back unseen (`mark`).
+ *
+ * It says nothing about a photo. A host's doubt stays when their "not sure"
+ * is changed, and what comes back is as old as when the host said it: a
+ * match brings its photo check back only if no host was not sure since.
  */
 export async function correctCheckinMark(
   client: pg.PoolClient,
@@ -360,6 +394,9 @@ export async function correctCheckinMark(
   },
 ): Promise<void> {
   const { eventId, memberId, from, to, by, at } = change;
+  if (from === 'not-sure') {
+    await keepStandingDoubt(client, eventId, memberId);
+  }
   const { rows } = await client.query<{ marked_by: string }>(
     `UPDATE event_checkin_marks
         SET answer = $3, marked_at = $4, automatic = false
@@ -373,26 +410,27 @@ export async function correctCheckinMark(
      VALUES ($1, $2, $3, $4, $5, $6)`,
     [eventId, memberId, from, to, `leadership:${by}`, at],
   );
-  // One that comes back is as old as the host's own mark.
-  const checked =
-    to === 'matched'
-      ? await client.query<{ at: string }>(
-          `SELECT at::text AS at FROM event_checkin_log
-            WHERE event_id = $1 AND member_id = $2 AND new_answer = 'matched'
-              AND old_answer IS DISTINCT FROM new_answer
-              AND actor NOT LIKE 'leadership:%'
-            ORDER BY id DESC LIMIT 1`,
-          [eventId, memberId],
-        )
-      : undefined;
+  let checkedAt = at;
+  if (to === 'matched') {
+    const said = await client.query<{ at: string; doubted: boolean }>(
+      `SELECT at::text AS at,
+              EXISTS (SELECT 1 FROM event_checkin_doubts d
+                       WHERE d.member_id = $2 AND d.doubted_at >= said.at)
+              OR EXISTS (SELECT 1 FROM event_checkin_marks n
+                          WHERE n.member_id = $2 AND n.answer = 'not-sure'
+                            AND ${hostSaidAtSql('n')} >= said.at) AS doubted
+         FROM (SELECT ${hostSaidAtSql('m')} AS at FROM event_checkin_marks m
+                WHERE event_id = $1 AND member_id = $2) said`,
+      [eventId, memberId],
+    );
+    if (said.rows[0].doubted) {
+      return;
+    }
+    checkedAt = said.rows[0].at;
+  }
   await followPhotoCheck(
     client,
-    {
-      eventId,
-      memberId,
-      markedBy: rows[0].marked_by,
-      at: checked?.rows[0]?.at ?? at,
-    },
+    { eventId, memberId, markedBy: rows[0].marked_by, at: checkedAt },
     from,
     to,
   );
@@ -502,11 +540,14 @@ export class PostgresCheckinRepository {
    * `late`: leadership corrects a mark nobody else can any more
    * (src/lib/checkin/late.ts). There must be a mark to correct, and it can
    * be taken away after Finish: that is only asked for someone who has left
-   * the list, whom Finish does not count.
+   * the list, whom Finish does not count. It is about who came, not about a
+   * photo: every doubt stays, also the corrector's own from the door. A
+   * match that is changed is taken back with its photo check, so an earlier
+   * doubt counts again.
    *
    * Only `matched` records a photo check (source `host`, this event). Any
    * change away from `matched` removes that record again, but only the one
-   * this event made: a backfill's, leadership's or an earlier event's stays.
+   * this event made: leadership's (`backfill`) or an earlier event's stays.
    */
   async mark(input: {
     eventId: string;
@@ -657,6 +698,10 @@ export class PostgresCheckinRepository {
             return refuse(new CheckinUnseenError(standing));
           }
         }
+        // The mark goes, the doubt stays, unless its own host takes it back.
+        if (old === 'not-sure') {
+          await keepStandingDoubt(client, eventId, memberId);
+        }
         let made: CheckinMark | null = null;
         if (answer === null) {
           await client.query(
@@ -682,17 +727,12 @@ export class PostgresCheckinRepository {
           old,
           answer,
         );
-        if (standing?.answer === 'not-sure') {
-          // The mark goes, the doubt stays, unless its own host takes it back.
-          const { markedBy: host, markedAt } = standing;
-          await keepDoubt(client, { eventId, memberId, host, at: markedAt });
-          if (answer === null) {
-            await client.query(
-              `DELETE FROM event_checkin_doubts
-                WHERE event_id = $1 AND member_id = $2 AND host_id = $3`,
-              [eventId, memberId, markedBy],
-            );
-          }
+        if (old === 'not-sure' && answer === null && !input.late) {
+          await client.query(
+            `DELETE FROM event_checkin_doubts
+              WHERE event_id = $1 AND member_id = $2 AND host_id = $3`,
+            [eventId, memberId, markedBy],
+          );
         }
         await hostIsNotSure();
         return made;

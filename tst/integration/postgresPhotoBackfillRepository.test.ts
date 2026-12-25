@@ -26,7 +26,10 @@ import {
   KnownPeopleRules,
 } from '../../src/lib/photoBackfill/types.js';
 import { PostgresBanRepository } from '../../src/lib/repositories/postgresBanRepository.js';
-import { PostgresCheckinRepository } from '../../src/lib/repositories/postgresCheckinRepository.js';
+import {
+  PostgresCheckinRepository,
+  correctCheckinMark,
+} from '../../src/lib/repositories/postgresCheckinRepository.js';
 import {
   PhotoBackfillStorageError,
   LIMITS,
@@ -1074,6 +1077,31 @@ const daysAgo = (days: number) =>
           expect(await kept()).toEqual([LEE, NOEL, ZOE]);
         });
 
+        it('is kept through a no-show at their only event, and stands when a host corrects it', async () => {
+          await regular(...EVERYONE);
+          await save([ANA], { leftOut: [KAI, LEE] });
+          await hostMark(KAI, 'no-show', { eventId: '100' });
+          expect(await onList()).toEqual([LEE]);
+          await open();
+          expect(await kept()).toEqual([KAI, LEE]);
+          // Corrected while the list is being made.
+          await open([], () => hostMark(KAI, 'here', { eventId: '100' }));
+          expect(await onList()).toEqual([KAI, LEE]);
+          expect(await leftOut()).toEqual([KAI, LEE]);
+        });
+
+        it('a no-show 12 months ago keeps it no longer', async () => {
+          await regular(...EVERYONE);
+          await save([ANA], { leftOut: [KAI, LEE] });
+          await pool.query(
+            'DELETE FROM meetup_event_rsvps WHERE member_id = $1',
+            [KAI],
+          );
+          await hostMark(KAI, 'no-show', { at: daysAgo(370) });
+          await open();
+          expect(await kept()).toEqual([LEE]);
+        });
+
         it('is kept while only our copy of the photo is missing, and stands when it is back', async () => {
           await regular(...EVERYONE);
           await save([ANA], { leftOut: [KAI, LEE] });
@@ -1552,6 +1580,21 @@ const daysAgo = (days: number) =>
         expect(await checks()).toEqual([byHost(KAI)]);
       });
 
+      it('nor does it touch an earlier save, or store a doubt, once the same phone matched them', async () => {
+        await regular(ANA);
+        const batch = await saved(ANA);
+        const phone = (seq: number) => ({
+          queued: true,
+          sent: { client: 'phone', seq },
+        });
+        await hostMark(ANA, 'matched', phone(2));
+        await hostMark(ANA, 'not-sure', phone(1));
+        expect(await checks()).toMatchObject([
+          { member: ANA, source: 'backfill', batch_id: batch },
+        ]);
+        expect(await countOf('event_checkin_doubts')).toBe(0);
+      });
+
       it('leaves nothing for an undo of that save to give back', async () => {
         await regular(ANA, KAI);
         const batch = await saved(ANA, KAI);
@@ -1585,6 +1628,153 @@ const daysAgo = (days: number) =>
           },
           byHost(KAI, '901'),
         ]);
+      });
+    });
+
+    // Leadership changes marks in two ways: late, on the check-in page, and
+    // with a decision about a no-show. Neither says anything about a photo.
+    describe('a mark that leadership corrects', () => {
+      const late = (
+        memberId: string,
+        answer: 'here' | 'no-show' | null,
+        seen: 'here' | 'matched' | 'not-sure' | 'no-show',
+        by = LEADER_MEETUP,
+      ) =>
+        checkin.mark({
+          eventId: DOOR,
+          memberId,
+          answer,
+          seen,
+          markedBy: by,
+          at: NOW,
+          late: true,
+        });
+      /** As a decision about a no-show does it, and as it is taken back. */
+      const decide = async (
+        from: 'matched' | 'not-sure' | 'no-show',
+        to: 'matched' | 'not-sure' | 'no-show',
+      ) => {
+        const client = await pool.connect();
+        try {
+          await client.query('BEGIN');
+          await correctCheckinMark(client, {
+            eventId: DOOR,
+            memberId: ANA,
+            from,
+            to,
+            by: LEADER,
+            at: NOW.toISOString(),
+          });
+          await client.query('COMMIT');
+        } finally {
+          client.release();
+        }
+      };
+      const doubtOf = (at: Date) => [
+        { memberId: ANA, reasons: ['not-sure'], notSureAt: at },
+      ];
+
+      it.each(['here', 'no-show', null] as const)(
+        'late, from "not sure" to %s: the doubt stays, with its own date',
+        async (answer) => {
+          await regular(ANA);
+          await hostMark(ANA, 'not-sure', { at: daysAgo(9) });
+          await late(ANA, answer, 'not-sure');
+          expect((await list()).leftOut).toEqual(doubtOf(daysAgo(9)));
+          expect(await save([ANA])).toMatchObject({ kind: 'dropped-off' });
+        },
+      );
+
+      it('late: a leader who was the host with the doubt does not take it back by removing the mark', async () => {
+        await regular(ANA);
+        await hostMark(ANA, 'not-sure', { at: daysAgo(9) });
+        await late(ANA, null, 'not-sure', HOST);
+        expect((await list()).leftOut).toEqual(doubtOf(daysAgo(9)));
+      });
+
+      it('late, from a match: the check goes, and an earlier doubt counts again', async () => {
+        await regular(ANA, KAI);
+        await hostMark(ANA, 'not-sure', { eventId: '901', at: daysAgo(9) });
+        await hostMark(ANA, 'matched', { at: daysAgo(8) });
+        await hostMark(KAI, 'matched', { at: daysAgo(8) });
+        await late(ANA, 'here', 'matched');
+        await late(KAI, 'here', 'matched');
+        expect(await checks()).toEqual([]);
+        expect((await list()).leftOut).toEqual(doubtOf(daysAgo(9)));
+        expect(await onList()).toEqual([KAI]);
+      });
+
+      it("late: leadership's own photo mark of the person stays, whatever the mark was", async () => {
+        await regular(ANA, KAI, LEE);
+        const batch = await saved(ANA, KAI, LEE);
+        await hostMark(ANA, 'matched', { at: daysAgo(1) });
+        await hostMark(KAI, 'here', { at: daysAgo(1) });
+        await hostMark(LEE, 'no-show', { at: daysAgo(1) });
+        await late(ANA, 'no-show', 'matched');
+        await late(KAI, 'no-show', 'here');
+        await late(LEE, null, 'no-show');
+        expect(await checks()).toMatchObject(
+          [ANA, KAI, LEE].map((member) => ({
+            member,
+            source: 'backfill',
+            batch_id: batch,
+          })),
+        );
+        // The match was taken back, so an undo gives no host's check.
+        expect(await undo(batch)).toMatchObject({
+          removed: [ANA, KAI, LEE],
+          keptAsHostCheck: [],
+        });
+      });
+
+      it('a decision keeps a doubt that an earlier version stored as a mark only', async () => {
+        await regular(ANA);
+        await pool.query(
+          `INSERT INTO event_checkin_marks (event_id, member_id, answer, marked_by, marked_at)
+           VALUES ($1, $2, 'not-sure', $3, $4)`,
+          [DOOR, ANA, HOST, daysAgo(9)],
+        );
+        await decide('not-sure', 'no-show');
+        expect((await list()).leftOut).toEqual(doubtOf(daysAgo(9)));
+      });
+
+      it('a decision taken back makes a doubt no newer: a later match still settles it', async () => {
+        await regular(ANA);
+        await hostMark(ANA, 'not-sure', { at: daysAgo(9) });
+        await hostMark(ANA, 'matched', { eventId: '901', at: daysAgo(8) });
+        const settled = { [ANA]: ['already-checked'] };
+        await decide('not-sure', 'no-show');
+        expect(await reasons()).toEqual(settled);
+        await decide('no-show', 'not-sure');
+        expect(await reasons()).toEqual(settled);
+        // Nor when the mark that came back is changed again.
+        await hostMark(ANA, 'here', { by: COHOST });
+        expect(await reasons()).toEqual(settled);
+      });
+
+      it('a decision taken back makes a match no newer: a later doubt still counts', async () => {
+        await regular(ANA);
+        await saved(ANA);
+        await hostMark(ANA, 'matched', { at: daysAgo(9) });
+        await hostMark(ANA, 'not-sure', { eventId: '901', at: daysAgo(8) });
+        expect(await checks()).toEqual([]);
+        await decide('matched', 'no-show');
+        await decide('no-show', 'matched');
+        expect(await checks()).toEqual([]);
+        expect((await list()).leftOut).toEqual(doubtOf(daysAgo(8)));
+      });
+
+      it('a match that came back is given to its host by an undo with the date it was made', async () => {
+        await regular(ANA);
+        const batch = await saved(ANA);
+        await hostMark(ANA, 'matched', { at: daysAgo(9) });
+        await decide('matched', 'no-show');
+        await decide('no-show', 'matched');
+        expect(await undo(batch)).toMatchObject({ keptAsHostCheck: [ANA] });
+        const { rows } = await pool.query(
+          'SELECT checked_at, checked_by FROM member_photo_checks',
+        );
+        expect(rows).toEqual([{ checked_at: daysAgo(9), checked_by: HOST }]);
       });
     });
 
