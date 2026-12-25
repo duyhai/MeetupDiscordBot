@@ -376,14 +376,20 @@ describe('staff previews: no-shows from both places, and bans', () => {
     expect(opened(moderator)).not.toContain('data-preview-form');
   });
 
-  it('a request that was not published because of its host says so, and that nothing was made', async () => {
-    const page = await renderPage(
-      'staff',
-      { show: 'requestsfailed', who: 'leadership', data: 'usual' },
-      site,
-    );
-    expect(page).toContain('Sample Park picnic');
-    expect(page).toContain('The member may not host');
+  it('a request that was not published because of its host says so, and leadership sees why', async () => {
+    const failed = (who: string) =>
+      renderPage('staff', { show: 'requestsfailed', who, data: 'usual' }, site);
+    const [leader, moderator] = await Promise.all([
+      failed('leadership'),
+      failed('moderator'),
+    ]);
+    for (const page of [leader, moderator]) {
+      expect(page).toContain('Sample Park picnic');
+      expect(page).toContain('The member may not host');
+    }
+    const badge = /<span class="badge attn">Banned<\/span>/g;
+    expect(leader.match(badge)).toHaveLength(1);
+    expect(moderator.match(badge)).toBe(null);
   });
 
   it('the page for an account that is not let in gives no reason', async () => {

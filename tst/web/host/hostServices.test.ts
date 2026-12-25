@@ -10,6 +10,7 @@ import {
   productionDiscordRequestDeps,
   productionFeedbackTickDeps,
   productionHostChanges,
+  productionPublishDeps,
   recreateCancelEnabled,
   cohostFinderChannelId,
   requestsChannelId,
@@ -18,6 +19,8 @@ import { BOT_ALERTS_CHANNEL_ID } from '../../../src/constants.js';
 import { GqlMeetupClient } from '../../../src/lib/client/meetup/gqlClient.js';
 import { InMemoryMemberRepository } from '../../../src/lib/repositories/inMemoryMemberRepository.js';
 import { PostgresBanRepository } from '../../../src/lib/repositories/postgresBanRepository.js';
+import { PostgresEventRequestRepository } from '../../../src/lib/repositories/postgresEventRequestRepository.js';
+import { PostgresMemberRepository } from '../../../src/lib/repositories/postgresMemberRepository.js';
 import { PostgresFeedbackRepository } from '../../../src/lib/repositories/postgresFeedbackRepository.js';
 import { PostgresSuspensionRepository } from '../../../src/lib/repositories/postgresSuspensionRepository.js';
 import { PostgresCohostRepository } from '../../../src/lib/repositories/postgresCohostRepository.js';
@@ -196,12 +199,91 @@ describe('productionDecisionDeps', () => {
   });
 });
 
+describe('productionPublishDeps', () => {
+  it('asks the ban list about both accounts on the request', async () => {
+    const isBanned = vi.fn(async () => true);
+    vi.spyOn(PostgresBanRepository, 'instance').mockResolvedValue({
+      isBanned,
+    } as never);
+    vi.spyOn(PostgresMemberRepository, 'instance').mockResolvedValue({
+      findByMeetupId: async () => undefined,
+    } as never);
+    try {
+      expect(
+        await productionPublishDeps(() => undefined).tierOf({
+          meetupMemberId: '4242',
+          discordUserId: '111111111111111111',
+        }),
+      ).toBe('not-a-host');
+      expect(isBanned).toHaveBeenCalledWith({
+        meetupIds: ['4242'],
+        discordIds: ['111111111111111111'],
+      });
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+});
+
 describe('productionDiscordRequestDeps', () => {
   it("asks the decision's own Leadership check before the new host warning", () => {
     // The same function, so the warning can never go to another role.
     expect(productionDiscordRequestDeps(() => undefined).isLeadership).toBe(
       productionDecisionDeps(() => undefined).isLeadership,
     );
+  });
+
+  it('reads bans and suspensions for the warning, and rejects when it cannot', async () => {
+    vi.useFakeTimers({ now: new Date('2027-01-05T20:00:00Z') });
+    try {
+      const bans = vi
+        .spyOn(PostgresBanRepository, 'instance')
+        .mockResolvedValue({
+          bannedAmong: async () => ({ meetupIds: ['3'], discordIds: [] }),
+        } as never);
+      vi.spyOn(PostgresSuspensionRepository, 'instance').mockResolvedValue({
+        listByMemberIds: async () => [
+          {
+            memberId: '3',
+            suspendedAt: new Date('2026-12-14T00:00:00Z'),
+            durationDays: 30,
+          },
+        ],
+      } as never);
+      const { standing } = productionDiscordRequestDeps(() => undefined);
+      const request = { meetupMemberId: '3', discordUserId: null };
+      expect(await standing(request)).toEqual({
+        banned: true,
+        suspendedUntil: '2027-01-12',
+      });
+      bans.mockRejectedValue(new Error('down'));
+      await expect(standing(request)).rejects.toThrow('down');
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('knows the presser by their linked Meetup account and the requests they sent', async () => {
+    vi.spyOn(PostgresMemberRepository, 'instance').mockResolvedValue({
+      findByDiscordId: async () => ({ meetupId: '9001' }),
+    } as never);
+    const sent = vi
+      .spyOn(PostgresEventRequestRepository, 'instance')
+      .mockResolvedValue({ meetupIdsOf: async () => ['4242'] } as never);
+    try {
+      const { viewerMeetupIds } = productionDiscordRequestDeps(() => undefined);
+      expect(await viewerMeetupIds('123456789012345678')).toEqual({
+        linked: '9001',
+        all: new Set(['9001', '4242']),
+      });
+      sent.mockRejectedValue(new Error('down'));
+      await expect(viewerMeetupIds('123456789012345678')).rejects.toThrow(
+        'down',
+      );
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });
 

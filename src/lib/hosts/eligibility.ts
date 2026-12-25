@@ -58,8 +58,14 @@ export type HostResolution =
       reason: 'not-linked' | 'banned' | 'blacklisted' | 'not-a-host';
     };
 
+/**
+ * `alsoDiscordId`: the Discord account a request was sent from. It counts in
+ * the ban check beside the one linked now, which may be another by then, and
+ * decides nothing else.
+ */
 export type HostIdentity =
-  { meetupMemberId: string } | { discordUserId: string };
+  | { meetupMemberId: string; alsoDiscordId?: string }
+  | { discordUserId: string };
 
 const isBlacklisted = (meetupId: string, discordId: string | undefined) =>
   GUEST_HOST_MEETUP_BLACKLIST.includes(meetupId) ||
@@ -83,17 +89,20 @@ export async function resolveHost(
 ): Promise<HostResolution> {
   let meetupMemberId: string | undefined;
   let discordUserId: string | undefined;
+  let alsoDiscordId: string | undefined;
   if ('discordUserId' in who) {
     discordUserId = who.discordUserId;
     meetupMemberId = await deps.meetupIdForDiscord(discordUserId);
   } else {
-    meetupMemberId = who.meetupMemberId;
+    ({ meetupMemberId, alsoDiscordId } = who);
     discordUserId = await deps.discordIdForMeetup(meetupMemberId);
   }
   if (
     await deps.isBanned({
       meetupIds: meetupMemberId ? [meetupMemberId] : [],
-      discordIds: discordUserId ? [discordUserId] : [],
+      discordIds: [...new Set([discordUserId, alsoDiscordId])].filter(
+        (id) => id !== undefined,
+      ),
     })
   ) {
     return { kind: 'refused', reason: 'banned' };
