@@ -14,6 +14,10 @@ import {
   sendCheckinNote,
 } from '../../lib/checkin/notes.js';
 import {
+  forgiveChoice,
+  outlivedForgiveness,
+} from '../../lib/checkin/forgive.js';
+import {
   CheckinEvent,
   CheckinView,
   acceptedAnswers,
@@ -38,6 +42,12 @@ import type { DecidingFeatureService } from '../../lib/features/service.js';
 import { EventNotFoundError } from '../../lib/fees/rsvpRead.js';
 import type { LogEntry } from '../../lib/helpers/discordLogger.js';
 import { sniffImageType } from '../../lib/helpers/imageBytes.js';
+import type {
+  forgiveNoShow,
+  hostForgivenessOutlived,
+  liveNoShowSide,
+} from '../../lib/noShows/facts.js';
+import { FORGIVE_REASON_MAX, reasonOf } from '../../lib/noShows/reason.js';
 import {
   CheckinFinishedError,
   CheckinStaleError,
@@ -47,8 +57,17 @@ import {
 import { SafeUrl, html } from '../html.js';
 import { isPreload } from '../navPolish.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
+import {
+  CHANGED_MEANWHILE,
+  LEADERSHIP_ANSWERED,
+  NOT_FORGIVEN,
+  OWN_NO_SHOW,
+  REASON_TOO_LONG,
+  STILL_FORGIVEN,
+} from './checkinForgive.js';
 import { CHECKIN_PATHS, checkinPageUrl } from './checkinKit.js';
 import {
+  CheckinPageContext,
   MARKED_AS,
   TOLD_LATER,
   TOLD_WORDS,
@@ -56,7 +75,7 @@ import {
 } from './checkinPage.js';
 import { hostPage, unavailable } from './hostPageKit.js';
 import { hostLocals, refuseMember } from './hostRouter.js';
-import { CHECKIN_SCRIPT } from './hostScripts.js';
+import { CHECKIN_SCRIPTS } from './hostScripts.js';
 import type { HostSession } from './hostSession.js';
 
 const logger = new Logger({ name: 'hostDashboard' });
@@ -161,6 +180,28 @@ export interface CheckinRouteDeps {
   isLeadership: (discordUserId: string) => Promise<boolean>;
   /** The alerts channel in Discord: an embed, no pings. */
   alert: (entry: LogEntry) => Promise<unknown>;
+  /**
+   * Forgiving a no-show. Both give undefined while marks from Meetup and from
+   * check-in do not both count, and reject when that cannot be read.
+   */
+  noShows: {
+    live: (
+      eventIds: readonly string[],
+    ) => Promise<
+      | Pick<
+          NonNullable<Awaited<ReturnType<typeof liveNoShowSide>>>,
+          'since' | 'decisions' | 'forgiveness'
+        >
+      | undefined
+    >;
+    forgive: (
+      input: Parameters<typeof forgiveNoShow>[0],
+    ) => ReturnType<typeof forgiveNoShow>;
+    /** Ends a host's forgiveness of a no-show that is gone from Meetup. */
+    outlived: (
+      input: Parameters<typeof hostForgivenessOutlived>[0],
+    ) => Promise<boolean>;
+  };
   viewLimiter?: FixedWindowLimiter;
   photoLimiter?: FixedWindowLimiter;
   missLimiter?: FixedWindowLimiter;
@@ -264,9 +305,10 @@ interface Access {
  *   POST /events/:eventId/checkin/mark              one person's answer, or undo
  *   POST /events/:eventId/checkin/note              a quiet note to leadership
  *   POST /events/:eventId/checkin/finish            finish
+ *   POST /events/:eventId/checkin/forgive           forgive a no-show, or take that back
  *   GET  /events/:eventId/checkin/photo/:memberId   a going member's photo
  *
- * A cancelled event is refused exactly as an unknown one on all five.
+ * A cancelled event is refused exactly as an unknown one on all six.
  * Marks made before it was cancelled are left as they are in the store.
  *
  * Meetup reads are budgeted per person: a lookup of an event they were not
@@ -284,6 +326,11 @@ interface Access {
  * mark can still be corrected by the Leadership Team only (late.ts): asked
  * live, for a host with the badge too. When Discord cannot say, nothing is
  * changed.
+ *
+ * Forgiving is the event's hosts' alone, whatever badge they have: leadership
+ * looking in does it on the staff page. Nobody forgives their own no-show.
+ * The reason a host gives is never put in an address, a log or an error; when
+ * it cannot be saved the page gives it back.
  *
  * Nothing here writes to Meetup, and nothing here reads leadership's
  * records about a member (tst/lib/checkin/isolation.test.ts).
@@ -523,12 +570,31 @@ export function registerCheckinRoutes(
     const { eventId, event } = access;
     const store = await deps.store();
     const going = event.going.map((person) => person.meetupMemberId);
-    const [marks, state, checked, notes] = await Promise.all([
+    const [marks, state, checked, notes, noShows] = await Promise.all([
       store.marksOf(eventId),
       store.stateOf(eventId),
       store.photoChecked(going),
       store.notesOf(eventId),
+      // Without it the page still works: Forgive is hidden, marking is not.
+      deps.noShows.live([eventId]).catch((error: unknown) => {
+        logger.warn(
+          `Check-in no-show answers not read: ${error instanceof Error ? error.name : 'Error'}`,
+        );
+        return 'down' as const;
+      }),
     ]);
+    if (noShows && noShows !== 'down') {
+      // Shown nowhere already; when it cannot be saved, the next look tries.
+      await Promise.all(
+        outlivedForgiveness(event, marks, noShows.forgiveness).map((gone) =>
+          deps.noShows.outlived(gone),
+        ),
+      ).catch((error: unknown) => {
+        logger.warn(
+          `Check-in forgiveness of a no-show that is gone not ended: ${error instanceof Error ? error.name : 'Error'}`,
+        );
+      });
+    }
     // Without the photo store the page still works: nobody has a photo to
     // compare, so nobody is recorded as photo-checked and they are asked
     // again next time.
@@ -564,6 +630,7 @@ export function registerCheckinRoutes(
       notes,
       names,
       photosDown,
+      noShows,
       now: now(),
     });
   }
@@ -693,6 +760,35 @@ export function registerCheckinRoutes(
     at?: string,
   ) => res.redirect(303, checkinPageUrl(eventId, params, at).href);
 
+  /** The page itself, also as the answer to a press that was not saved. */
+  const show = async (
+    res: Response,
+    access: Access,
+    view: CheckinView,
+    ctx: Partial<CheckinPageContext>,
+    status = 200,
+  ) => {
+    // Asked only where the page has something for leadership to correct.
+    const leader =
+      view.phase === 'closed' || view.leftList.length > 0 || ctx.removed
+        ? await leaderNow(access)
+        : 'no';
+    hostPage(res, {
+      title: `Check-in: ${view.title}`,
+      status,
+      script: CHECKIN_SCRIPTS,
+      body: checkinBody(view, {
+        csrfToken: access.session.csrfToken,
+        viewerId: access.session.userId,
+        via: access.via,
+        corrects: leader === 'no' ? undefined : leader,
+        queueMarker: queueMarker(access.session.csrfToken),
+        once: crypto.randomBytes(12).toString('base64url'),
+        ...ctx,
+      }),
+    });
+  };
+
   router.get(CHECKIN_PATHS.page, (async (req, res, next) => {
     const access = await admit(req, res, next, 'page');
     if (!access) {
@@ -713,34 +809,21 @@ export function registerCheckinRoutes(
       return value !== undefined && MEMBER_ID.test(value) ? value : undefined;
     };
     const noted = query(req, 'noted');
-    // Asked only where the page has something for leadership to correct.
-    const leader =
-      view.phase === 'closed' || view.leftList.length > 0 || member('removed')
-        ? await leaderNow(access)
-        : 'no';
-    hostPage(res, {
-      title: `Check-in: ${view.title}`,
-      script: CHECKIN_SCRIPT,
-      body: checkinBody(view, {
-        csrfToken: access.session.csrfToken,
-        viewerId: access.session.userId,
-        via: access.via,
-        change: member('change'),
-        marked: member('marked'),
-        removed: member('removed'),
-        corrects: leader === 'no' ? undefined : leader,
-        edit: query(req, 'edit') === '1',
-        noted:
-          noted === '1' || noted === 'added' || noted === 'not-added'
-            ? 'sent'
-            : noted === 'limit' || noted === 'failed' || noted === 'add-failed'
-              ? noted
-              : undefined,
-        note: member('note'),
-        about: member('about'),
-        queueMarker: queueMarker(access.session.csrfToken),
-        once: crypto.randomBytes(12).toString('base64url'),
-      }),
+    await show(res, access, view, {
+      change: member('change'),
+      marked: member('marked'),
+      removed: member('removed'),
+      forgave: member('forgave'),
+      tookBack: member('tookback'),
+      edit: query(req, 'edit') === '1',
+      noted:
+        noted === '1' || noted === 'added' || noted === 'not-added'
+          ? 'sent'
+          : noted === 'limit' || noted === 'failed' || noted === 'add-failed'
+            ? noted
+            : undefined,
+      note: member('note'),
+      about: member('about'),
     });
   }) as RequestHandler);
 
@@ -1213,6 +1296,159 @@ export function registerCheckinRoutes(
       return;
     }
     back(res, access.eventId);
+  }) as RequestHandler);
+
+  router.post(CHECKIN_PATHS.forgive, (async (req, res, next) => {
+    const access = await admit(req, res, next, 'action');
+    if (!access) {
+      return;
+    }
+    const { eventId } = access;
+    const viewerId = access.session.userId;
+    const memberId = field(req, 'memberId');
+    const forgive = field(req, 'forgive') === 'yes';
+    // As typed: it is given back in full whatever becomes of it.
+    const typed = forgive ? field(req, 'reason').trim() : '';
+    const script = req.accepts(['html', 'json']) === 'json';
+    /** Not saved: the page again, with the words still in the window. */
+    const fail = async (status: number, message: string) => {
+      if (script) {
+        res.status(status).json({ message });
+        return;
+      }
+      let view: CheckinView;
+      try {
+        view = await viewOf(access);
+      } catch {
+        refuse(res, status, message, checkinPageUrl(eventId), typed);
+        return;
+      }
+      if (view.phase === 'before' || view.total === 0) {
+        refuse(res, status, message, checkinPageUrl(eventId), typed);
+        return;
+      }
+      await show(
+        res,
+        access,
+        view,
+        { forgiveFailed: { memberId, forgive, message, reason: typed } },
+        status,
+      );
+    };
+    const unsaved = forgive ? NOT_FORGIVEN : STILL_FORGIVEN;
+    if (access.via !== 'host') {
+      await fail(
+        403,
+        'Only a host of this event can do that here. The Leadership Team does it on the staff no-shows page.',
+      );
+      return;
+    }
+    const siteSaid = [...CHECKIN_ANSWERS, 'unmarked' as const].find(
+      (said) => said === field(req, 'siteSaid'),
+    );
+    const version = field(req, 'version');
+    if (
+      !MEMBER_ID.test(memberId) ||
+      siteSaid === undefined ||
+      !/^[0-9]{1,9}$/.test(version) ||
+      !['yes', 'no'].includes(field(req, 'forgive'))
+    ) {
+      refuse(res, 400, 'That cannot be saved.', checkinPageUrl(eventId), typed);
+      return;
+    }
+    let left: boolean;
+    try {
+      const view = await viewOf(access);
+      if (view.phase !== 'open' && view.phase !== 'after') {
+        await fail(
+          400,
+          view.phase === 'before'
+            ? 'Check-in is not open yet. Nothing was changed.'
+            : 'This check-in is closed, so nothing was changed. To forgive a no-show, message the Leadership Team on Discord.',
+        );
+        return;
+      }
+      if (memberId === viewerId) {
+        await fail(400, OWN_NO_SHOW);
+        return;
+      }
+      if (view.forgiving !== 'on') {
+        await (view.forgiving === 'down'
+          ? fail(503, unsaved)
+          : fail(
+              409,
+              'No-shows cannot be forgiven here right now. Nothing was changed.',
+            ));
+        return;
+      }
+      left = view.leftList.some((p) => p.memberId === memberId);
+      const person = [
+        ...view.photoCheck,
+        ...view.others,
+        ...view.leftList,
+      ].find((p) => p.memberId === memberId);
+      // The store says whether the press is the one before it again, or old.
+      if (!person || !forgiveChoice(view, person, viewerId)) {
+        const { kind, by } = person?.noShow ?? {};
+        await fail(
+          409,
+          by === 'leadership' ||
+            (kind !== undefined &&
+              [
+                'taken-back',
+                'leadership-counted',
+                'counted-before',
+                'were-there',
+              ].includes(kind))
+            ? LEADERSHIP_ANSWERED
+            : CHANGED_MEANWHILE,
+        );
+        return;
+      }
+      const reason = reasonOf(typed);
+      if (reason !== undefined && reason.length > FORGIVE_REASON_MAX) {
+        await fail(400, REASON_TOO_LONG);
+        return;
+      }
+      const outcome = await deps.noShows.forgive({
+        eventId,
+        memberId,
+        siteSaid,
+        version: Number(version),
+        forgiven: forgive,
+        role: 'host',
+        by: viewerId,
+        ...(reason !== undefined && { reason }),
+      });
+      if (outcome === undefined) {
+        await fail(503, unsaved);
+        return;
+      }
+      if (outcome === 'leadership' || outcome === 'stale') {
+        await fail(
+          409,
+          outcome === 'leadership' ? LEADERSHIP_ANSWERED : CHANGED_MEANWHILE,
+        );
+        return;
+      }
+    } catch (error: unknown) {
+      // The name only: an error's text could hold what was typed.
+      logger.warn(
+        `Check-in forgiveness not saved: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+      await fail(503, unsaved);
+      return;
+    }
+    const to = checkinPageUrl(
+      eventId,
+      forgive ? { forgave: memberId } : { tookback: memberId },
+      left ? 'left' : memberId,
+    ).href;
+    if (script) {
+      res.json({ to });
+    } else {
+      res.redirect(303, to);
+    }
   }) as RequestHandler);
 
   router.get(CHECKIN_PATHS.photo, (async (req, res, next) => {

@@ -50,10 +50,10 @@ export const FEATURES = {
   'no-shows-both-sources': {
     name: 'No-shows from both places',
     description:
-      'The staff no-show numbers count marks from Meetup and from host check-in. ' +
+      'The staff no-show numbers count marks from Meetup and from host check-in, and hosts can forgive a no-show at their own event. ' +
       'Only the last stage counts, for everyone at once, and only while host check-in is not Off.',
-    // A host has no button to forgive a no-show yet (the check-in page); the
-    // pull request that adds it sets this to true.
+    // Off for everyone until someone whose no-show our site has also stops
+    // counting as having attended: the branch for that sets this to true.
     built: false,
   },
   'ban-watch': {

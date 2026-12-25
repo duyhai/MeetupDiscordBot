@@ -80,6 +80,12 @@ export interface NoShowMarks {
   /** decideMark and forgiveMark. The route runs the live Leadership check first. */
   decide(input: DecideMarkInput): Promise<MarkAnswerCode>;
   forgive(input: ForgiveMarkInput): Promise<MarkAnswerCode>;
+  /**
+   * The Meetup member id a leader's Discord account is linked to; undefined
+   * for none. Only to keep from them why they were forgiven themselves:
+   * without it, or when it cannot be read, no reason is shown.
+   */
+  memberIdOf?(discordUserId: string): Promise<string | undefined>;
   /** For Home: how many wait. Undefined while the switch is off. */
   waiting(now: Date, limit?: ReadLimit): Promise<WaitingMarks | undefined>;
 }
@@ -194,6 +200,10 @@ interface View {
   csrf: string;
   place: Place;
   staffNames: Readonly<Record<string, string>>;
+  /** Whether this leader may read why a host forgave this one. */
+  mayReadWhy(e: MarkEntry): boolean;
+  /** There are reasons, hidden: without a link the reader could be the person. */
+  linkToRead: boolean;
 }
 
 function yesNo(yes: boolean): string {
@@ -386,6 +396,13 @@ function paged(
   };
 }
 
+/** Why the host forgave it: on this list for leadership, and nowhere else on the staff pages. */
+function whyLine(e: MarkEntry, v: View): SafeHtml | '' {
+  return e.forgivenBy === 'host' && e.forgiveness?.reason && v.mayReadWhy(e)
+    ? html`<p class="mark-why">Reason: <bdi>${e.forgiveness.reason}</bdi></p>`
+    : '';
+}
+
 /** The forgiven no-shows, folded: nothing to do, unless leadership takes one back. */
 function forgivenSection(
   entries: MarkEntry[],
@@ -408,6 +425,13 @@ function forgivenSection(
           ? html`<p>These no-shows stay on record and do not count.</p>`
           : html`<p class="muted">Nobody is forgiven this month.</p>`
       }
+      ${
+        v.linkToRead
+          ? html`<p class="muted">
+              Link your Meetup account to see the reasons.
+            </p>`
+          : ''
+      }
       <ul class="mark-list">
         ${shown.map(
           (e) =>
@@ -416,6 +440,7 @@ function forgivenSection(
               <span class="muted"
                 >${pacificDate(e.event.dateTime)} · ${forgivenWords(e, v)}</span
               >
+              ${whyLine(e, v)}
               ${e.forgivenBy === 'meetup' ? '' : forgiveForm(e, false, v)}
             </li>`,
         )}
@@ -685,7 +710,9 @@ export async function loadPageMarks(
 }
 
 async function pageBody(
-  deps: { staffNames?: StaffNameLookup },
+  deps: Pick<DashboardPageDeps, 'noShowMarks'> & {
+    staffNames?: StaffNameLookup;
+  },
   answer: LeadershipAnswer,
   lists: Record<'marks' | 'forgiven', MarkEntry[]>,
   notice: SafeHtml | '',
@@ -719,10 +746,22 @@ async function pageBody(
     lists[name]
       .slice((place[name] - 1) * PAGE_SIZE, place[name] * PAGE_SIZE)
       .map((e) => (name === 'marks' ? e.decision : e.forgiveness)?.by);
+  const reader = deps.noShowMarks;
+  const self =
+    reader?.memberIdOf && lists.forgiven.some((e) => e.forgiveness?.reason)
+      ? await loadOptional('the reader', async () =>
+          reader.memberIdOf?.(input.userId),
+        )
+      : undefined;
   const v: View = {
     period: input.period,
     csrf: input.csrf,
     place,
+    mayReadWhy: (e) =>
+      self?.ok === true &&
+      self.value !== undefined &&
+      self.value !== e.member.id,
+    linkToRead: self?.ok === true && self.value === undefined,
     staffNames: await loadStaffNames(deps.staffNames, [
       ...shownBy('marks'),
       ...shownBy('forgiven'),

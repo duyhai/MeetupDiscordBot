@@ -118,6 +118,7 @@ export function sampleView(
     marks?: CheckinMark[];
     finished?: boolean;
     now?: Date;
+    noShows?: Parameters<typeof buildCheckinView>[0]['noShows'];
     notes?: CheckinNoteRecord[];
     names?: Map<string, string>;
   } = {},
@@ -144,6 +145,7 @@ export function sampleView(
     photos: new Set(PEOPLE.filter((p) => !NO_PHOTO.includes(p)).map(idOf)),
     notes: over.notes ?? [],
     names: over.names,
+    noShows: over.noShows,
     now: over.now ?? START,
   });
 }

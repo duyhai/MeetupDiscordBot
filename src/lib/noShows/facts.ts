@@ -75,6 +75,7 @@ export interface NoShowFactsDeps {
       | 'liveSide'
       | 'decide'
       | 'forgive'
+      | 'hostForgivenessOutlived'
       | 'storedDifferences'
     >
   >;
@@ -256,6 +257,23 @@ export async function forgiveNoShow(
   return (await switchedOn(deps))
     ? (await deps.sources()).forgive(input)
     : undefined;
+}
+
+/**
+ * Ends a host's forgiveness of a no-show that is gone from Meetup and was
+ * never ours; false while the switch is off. The caller has a whole,
+ * successful read from `readAt` that does not have the no-show.
+ */
+export async function hostForgivenessOutlived(
+  input: Parameters<
+    PostgresNoShowSourcesRepository['hostForgivenessOutlived']
+  >[0],
+  deps: NoShowFactsDeps = production,
+): Promise<boolean> {
+  return (
+    (await switchedOn(deps)) &&
+    (await deps.sources()).hostForgivenessOutlived(input)
+  );
 }
 
 /** Marks that wait for leadership, in this month's and last month's reports. */

@@ -27,7 +27,12 @@ import { LogEntry, logActivity } from '../../lib/helpers/discordLogger.js';
 import { withOrganizerMeetup } from '../../lib/reports/organizerMeetup.js';
 import type { CheckinEntryDeps } from '../../lib/checkin/entry.js';
 import { readCheckinEvent } from '../../lib/checkin/meetupEvent.js';
-import { openNoShowSiteFacts } from '../../lib/noShows/facts.js';
+import {
+  forgiveNoShow,
+  liveNoShowSide,
+  hostForgivenessOutlived,
+  openNoShowSiteFacts,
+} from '../../lib/noShows/facts.js';
 import { PostgresCheckinRepository } from '../../lib/repositories/postgresCheckinRepository.js';
 import { PostgresCheckinReminderRepository } from '../../lib/repositories/postgresCheckinReminderRepository.js';
 import { PostgresHostOutcomeRepository } from '../../lib/repositories/postgresHostOutcomeRepository.js';
@@ -460,6 +465,11 @@ export function checkinRouteDeps(): CheckinRouteDeps {
       SERVER_ROLES.leadership,
     ),
     alert: alertVia(() => discordClient),
+    noShows: {
+      live: (eventIds) => liveNoShowSide(eventIds),
+      forgive: (input) => forgiveNoShow(input),
+      outlived: (input) => hostForgivenessOutlived(input),
+    },
   };
 }
 

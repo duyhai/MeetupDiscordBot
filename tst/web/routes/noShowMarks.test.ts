@@ -146,6 +146,7 @@ interface Options {
   on?: boolean;
   decide?: (input: DecideMarkInput) => Promise<string>;
   forgive?: (input: ForgiveMarkInput) => Promise<string>;
+  memberIdOf?: (discordUserId: string) => Promise<string | undefined>;
   /** false: production before this part existed. */
   wired?: boolean;
 }
@@ -212,6 +213,7 @@ async function setup(options: Options = {}) {
               decide: decide as never,
               forgive: forgive as never,
               waiting: async () => undefined,
+              memberIdOf: options.memberIdOf ?? (async () => undefined),
             },
           }),
         }),
@@ -470,6 +472,67 @@ describe('marks that differ, for leadership', () => {
       text.indexOf('Sample Casey'),
     );
     expect(text).toContain('1 to decide');
+  });
+
+  describe("a host's reason", () => {
+    const WHY = 'The <car> broke down.';
+    const open = async (over: Options = {}) => {
+      const app = await setup({
+        payload: payload({ forgiven: [forgivenRow()] }),
+        live: {
+          marks: [mark('9005', '1002', 'no-show')],
+          forgiveness: [
+            forgiveness({
+              eventId: '9005',
+              memberId: '1002',
+              role: 'host',
+              by: '4242',
+              reason: WHY,
+            }),
+          ],
+        },
+        memberIdOf: async () => '8001',
+        ...over,
+      });
+      return app.get(MONTH);
+    };
+
+    it('is shown to leadership, escaped, in the list of forgiven no-shows', async () => {
+      const { text, raw } = await open();
+      expect(text).toContain('forgiven by the host, Oct 6, 2026 Reason:');
+      expect(raw).toContain('The &lt;car&gt; broke down.');
+      expect(raw).not.toContain('<car>');
+    });
+
+    it.each([
+      ['a moderator', { leader: false }],
+      ['anyone while Discord cannot say', { leader: new Error('down') }],
+      ['the leader it is about', { memberIdOf: async () => '1002' }],
+      [
+        'anyone while it is not known who is reading',
+        {
+          memberIdOf: async () => {
+            throw new Error('down');
+          },
+        },
+      ],
+      ['a leader with no Meetup link', { memberIdOf: async () => undefined }],
+    ] as [string, Options][])('is not shown to %s', async (_who, over) => {
+      const { raw, status } = await open(over);
+      expect(status).toBe(200);
+      expect(raw).not.toContain('broke down');
+    });
+
+    it('a leader with no Meetup link is told how to see it, and nobody else is', async () => {
+      const line = 'Link your Meetup account to see the reasons.';
+      const none = { memberIdOf: async () => undefined };
+      expect((await open(none)).text).toContain(line);
+      expect((await open()).text).not.toContain(line);
+      expect((await open({ ...none, leader: false })).text).not.toContain(line);
+      // With no reason on the page there is nothing to link for.
+      const { text } = await open({ ...none, live: {} });
+      expect(text).not.toContain(line);
+    });
   });
 
   it('who was forgiven, folded, below the marks: who forgave it, and Take back', async () => {

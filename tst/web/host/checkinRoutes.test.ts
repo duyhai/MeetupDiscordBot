@@ -446,6 +446,11 @@ async function setup(
     photos: async () => ({ facts, thumb }),
     isLeadership,
     alert,
+    noShows: {
+      live: async () => undefined,
+      forgive: async () => undefined,
+      outlived: async () => false,
+    },
     now: () =>
       new Date(
         (options.now ?? START).getTime() +
@@ -566,6 +571,11 @@ const POSTS: [string, Record<string, string>][] = [
   [`${PAGE}/mark`, { memberId: BAO, answer: 'here' }],
   [`${PAGE}/note`, { kind: 'not-on-list' }],
   [`${PAGE}/finish`, {}],
+  // Nothing to forgive here: the switch for it is off in these tests.
+  [
+    `${PAGE}/forgive`,
+    { memberId: BAO, siteSaid: 'no-show', version: '0', forgive: 'yes' },
+  ],
 ];
 /** What may differ between two answers that are the same answer. */
 const stable = (text: string) =>
@@ -624,7 +634,7 @@ describe('who reaches check-in', () => {
   it('someone going to the event (attendee): 403 everywhere, nothing read', async () => {
     const { out, app } = await statuses('attendee');
     expect(app.role).toBe('attendee');
-    expect(out).toEqual([403, 403, 403, 403, 403]);
+    expect(out).toEqual([403, 403, 403, 403, 403, 403]);
     expect(app.enabled).not.toHaveBeenCalled();
     expect(app.event).not.toHaveBeenCalled();
     expect(app.thumb).not.toHaveBeenCalled();
@@ -633,7 +643,7 @@ describe('who reaches check-in', () => {
   it("a member who does not host this event: 403 everywhere, and only the event's hosts are looked up", async () => {
     const { out, app } = await statuses(MEMBER);
     expect(app.role).toBe('member');
-    expect(out).toEqual([403, 403, 403, 403, 403]);
+    expect(out).toEqual([403, 403, 403, 403, 403, 403]);
     expect(app.store.marksOf).not.toHaveBeenCalled();
     expect(app.store.mark).not.toHaveBeenCalled();
     expect(app.thumb).not.toHaveBeenCalled();
@@ -643,7 +653,7 @@ describe('who reaches check-in', () => {
 
   it('a host of another event: 404 everywhere, the same as an event that does not exist', async () => {
     const { out, app } = await statuses(OTHER_HOST);
-    expect(out).toEqual([404, 404, 404, 404, 404]);
+    expect(out).toEqual([404, 404, 404, 404, 404, 404]);
     expect(app.store.marksOf).not.toHaveBeenCalled();
     expect(app.store.mark).not.toHaveBeenCalled();
     expect(app.store.finish).not.toHaveBeenCalled();
@@ -662,13 +672,13 @@ describe('who reaches check-in', () => {
 
   it("the event's host: every route", async () => {
     const { out, app } = await statuses(HOST);
-    expect(out).toEqual([200, 200, 303, 303, 303]);
+    expect(out).toEqual([200, 200, 303, 303, 303, 409]);
     expect(app.isFinished()).toBe(true);
   });
 
   it('a co-host may do everything the host may', async () => {
     const { out, app } = await statuses(COHOST);
-    expect(out).toEqual([200, 200, 303, 303, 303]);
+    expect(out).toEqual([200, 200, 303, 303, 303, 409]);
     expect(app.store.mark).toHaveBeenCalledWith(
       expect.objectContaining({ markedBy: COHOST_ID, memberId: BAO }),
     );
@@ -682,7 +692,7 @@ describe('who reaches check-in', () => {
 
   it('leadership may open any event, checked live', async () => {
     const { out, app } = await statuses(LEADER, { isLeadership: true });
-    expect(out).toEqual([200, 200, 303, 303, 303]);
+    expect(out).toEqual([200, 200, 303, 303, 303, 403]);
     expect(app.isLeadership).toHaveBeenCalledWith(DISCORD_USER.id);
     const page = await app.get(PAGE);
     expect(squash(page.text)).toContain(
@@ -699,6 +709,7 @@ describe('who reaches check-in', () => {
         404,
         404,
         isLeadership instanceof Error ? 503 : 404,
+        404,
         404,
         404,
       ]);
@@ -3161,7 +3172,7 @@ describe('leadership who never hosted', () => {
       isLeadership: true,
     });
     expect(app.role).toBe('member');
-    expect(out).toEqual([200, 200, 303, 303, 303]);
+    expect(out).toEqual([200, 200, 303, 303, 303, 403]);
     expect(app.isLeadership).toHaveBeenCalledWith(DISCORD_USER.id);
     expect(app.store.mark).toHaveBeenCalledWith(
       expect.objectContaining({ markedBy: '8002', memberId: BAO }),
@@ -3182,6 +3193,7 @@ describe('leadership who never hosted', () => {
         404,
         404,
         isLeadership instanceof Error ? 503 : 404,
+        404,
         404,
         404,
       ]);
@@ -3244,7 +3256,7 @@ describe('leadership who never hosted', () => {
       });
       // eslint-disable-next-line no-await-in-loop
       const member = await every({ who: MEMBER, enabled: false, gate });
-      expect(out).toEqual([403, 403, 403, 403, 403]);
+      expect(out).toEqual([403, 403, 403, 403, 403, 403]);
       expect(out).toEqual(member.out);
       // eslint-disable-next-line no-await-in-loop
       const [a, b] = await Promise.all([app.get(PAGE), member.app.get(PAGE)]);
@@ -3257,7 +3269,7 @@ describe('leadership who never hosted', () => {
 
   it('a member without the badge is refused as before with the flag on, and a failing flag read is Off', async () => {
     const plain = await every({ who: MEMBER, isLeadership: true });
-    expect(plain.out).toEqual([403, 403, 403, 403, 403]);
+    expect(plain.out).toEqual([403, 403, 403, 403, 403, 403]);
     expect(plain.app.store.marksOf).not.toHaveBeenCalled();
     const app = await setup({
       who: LEADER_NEVER_HOSTED,
@@ -3269,7 +3281,7 @@ describe('leadership who never hosted', () => {
 
   it('an attendee is never let through, whatever the flag says', async () => {
     const { out, app } = await every({ who: 'attendee', isLeadership: true });
-    expect(out).toEqual([403, 403, 403, 403, 403]);
+    expect(out).toEqual([403, 403, 403, 403, 403, 403]);
     expect(app.event).not.toHaveBeenCalled();
   });
 });
@@ -3297,7 +3309,7 @@ describe('someone hosting for the first time', () => {
         // eslint-disable-next-line no-await-in-loop
         out.push((await app.post(path, body)).status);
       }
-      expect(out).toEqual([200, 200, 303, 303, 303]);
+      expect(out).toEqual([200, 200, 303, 303, 303, 409]);
       // Never asked about leadership, nor told they are looking in as it.
       expect(app.isLeadership).not.toHaveBeenCalled();
       // eslint-disable-next-line no-await-in-loop

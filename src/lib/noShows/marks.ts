@@ -35,7 +35,14 @@ interface Answered {
   version: number;
 }
 export type LiveDecision = NoShowDecision & Answered;
-export type LiveForgiveness = NoShowForgiveness & Answered;
+export type LiveForgiveness = NoShowForgiveness &
+  Answered & {
+    /**
+     * Why a host forgave it (reason.ts), while that stands. Only for the
+     * event's hosts and the Leadership Team.
+     */
+    reason?: string;
+  };
 
 /** Our side of some events, as it is now. */
 export interface LiveSide {

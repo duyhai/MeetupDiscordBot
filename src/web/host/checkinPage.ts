@@ -5,6 +5,7 @@ import {
   isLateCorrection,
   lateAnswers,
 } from '../../lib/checkin/late.js';
+import { isMarked, standingOf } from '../../lib/checkin/forgive.js';
 import {
   CheckinPerson,
   CheckinView,
@@ -32,6 +33,15 @@ import {
   staticHtml,
 } from '../html.js';
 import {
+  ForgiveContext,
+  forgiveFailedLine,
+  forgiveHelp,
+  forgivePart,
+  forgivingDownLine,
+  staffForgiveLine,
+  unchangedWords,
+} from './checkinForgive.js';
+import {
   checkinAction,
   checkinPageUrl,
   checkinPath,
@@ -39,11 +49,7 @@ import {
 } from './checkinKit.js';
 
 /** What the page was asked to show on top of the list. */
-export interface CheckinPageContext {
-  csrfToken: string;
-  /** The signed-in person's Meetup member id. */
-  viewerId: string;
-  via: 'host' | 'leadership';
+export interface CheckinPageContext extends ForgiveContext {
   /** The person whose mark is being changed (their buttons show again). */
   change?: string;
   /** After Finish: show the "Change" links again. */
@@ -93,7 +99,7 @@ const ANSWER_BADGE: Record<CheckinAnswer, SafeHtml> = {
   here: badge('ok', 'Here'),
   'came-anyway': badge('ok', 'Here'),
   'no-show': badge('attn', 'No-show'),
-  forgiven: badge('neutral', 'Forgiven, not a no-show'),
+  forgiven: badge('neutral', 'No-show, forgiven'),
 };
 
 const BUTTON: Record<
@@ -143,6 +149,27 @@ function guestTag(p: CheckinPerson): SafeHtml | '' {
   return p.guests > 0
     ? badge('neutral', `+${p.guests} ${p.guests === 1 ? 'guest' : 'guests'}`)
     : '';
+}
+
+/** What the row says they are: the mark, and what became of a no-show. */
+function standBadge(p: CheckinPerson): SafeHtml {
+  switch (standingOf(p)) {
+    case 'unmarked':
+      return badge('info', 'Not marked');
+    case 'forgiven':
+      return ANSWER_BADGE.forgiven;
+    case 'were-there':
+      return badge('neutral', 'They were there');
+    case 'no-show':
+      return ANSWER_BADGE['no-show'];
+    default:
+      return ANSWER_BADGE[p.mark?.answer ?? 'here'];
+  }
+}
+
+/** A no-show that only Meetup has: nobody marked it on this page. */
+function meetupTag(p: CheckinPerson): SafeHtml | '' {
+  return p.noShow?.meetupOnly ? badge('neutral', 'Marked on Meetup') : '';
 }
 
 /** The round picture beside a name; the name is next to it, so it says nothing itself. */
@@ -270,7 +297,7 @@ function todoTag(d: Draw): SafeHtml | '' {
  * for someone who joined the list late), or being changed.
  */
 function asking(d: Draw, p: CheckinPerson): boolean {
-  return p.mark === null
+  return !isMarked(p)
     ? d.view.phase === 'open' || d.view.phase === 'after'
     : d.editable && d.ctx.change === p.memberId;
 }
@@ -288,6 +315,10 @@ function confirmation(d: Draw, p: CheckinPerson): SafeHtml | '' {
     !d.editable
   ) {
     return '';
+  }
+  const unchanged = unchangedWords(d, p);
+  if (unchanged) {
+    return html`<p class="note ci-full" role="status">${unchanged}</p>`;
   }
   return html`<div class="ci-confirm ci-full" role="status" data-ci-confirm>
     <span>${p.name} ${MARKED_AS[p.mark.answer]}</span>
@@ -387,17 +418,19 @@ function photoCard(d: Draw, p: CheckinPerson): SafeHtml {
       <div class="ci-who">
         <span class="ci-name">${p.name}</span>
         <span class="ci-tags"
-          >${p.mark ? ANSWER_BADGE[p.mark.answer] : badge('info', 'Not marked')}${guestTag(p)}</span
+          >${standBadge(p)}${meetupTag(p)}${guestTag(p)}</span
         >
       </div>
-      ${p.mark ? changeLink(d, p) : ''}${notSureLine(d, p)}${ownLine(d, p)}
-      ${confirmation(d, p)}
+      ${isMarked(p) ? changeLink(d, p) : ''}${notSureLine(d, p)}${ownLine(d, p)}
+      ${confirmation(d, p)}${forgivePart(d, p)}
     </div>`;
   }
   const who = html`${checkinTarget(p.memberId)}${comparePhoto(d, p)}
     <div class="ci-who">
       <span class="ci-name big">${p.name}</span>
-      <span class="ci-tags">${p.mark ? '' : todoTag(d)}${guestTag(p)}</span>
+      <span class="ci-tags"
+        >${isMarked(p) ? '' : todoTag(d)}${meetupTag(p)}${guestTag(p)}</span
+      >
       <span class="ci-small muted"
         >${
           p.hasPhoto
@@ -471,13 +504,13 @@ function row(d: Draw, p: CheckinPerson): SafeHtml {
       <div class="ci-who">
         <span class="ci-name">${p.name}</span>
         <span class="ci-tags"
-          >${p.mark ? ANSWER_BADGE[p.mark.answer] : badge('info', 'Not marked')}${guestTag(p)}</span
+          >${standBadge(p)}${meetupTag(p)}${guestTag(p)}</span
         >
       </div>
-      ${p.mark ? changeLink(d, p) : ''}${ownLine(d, p)}${confirmation(d, p)}
+      ${isMarked(p) ? changeLink(d, p) : ''}${ownLine(d, p)}${confirmation(d, p)}${forgivePart(d, p)}
     </li>`;
   }
-  const todo = p.mark === null && d.view.phase === 'after';
+  const todo = !isMarked(p) && d.view.phase === 'after';
   return html`<li
     class="${todo ? 'todo' : ''}"
     data-ci-answer="${p.mark?.answer ?? ''}"
@@ -485,7 +518,9 @@ function row(d: Draw, p: CheckinPerson): SafeHtml {
     ${checkinTarget(p.memberId)}${avatar(d, p)}
     <div class="ci-who">
       <span class="ci-name">${p.name}</span>
-      <span class="ci-tags">${p.mark ? '' : todoTag(d)}${guestTag(p)}</span>
+      <span class="ci-tags"
+        >${isMarked(p) ? '' : todoTag(d)}${meetupTag(p)}${guestTag(p)}</span
+      >
     </div>
     ${hereNoShow(d, p, answers)}
   </li>`;
@@ -695,7 +730,7 @@ const sumBadges = (view: CheckinView) =>
     ${badge('ok', `${view.here} here`)}${badge(
       'attn',
       view.noShows === 1 ? '1 no-show' : `${view.noShows} no-shows`,
-    )}${
+    )}${view.forgiven > 0 ? badge('neutral', `${view.forgiven} forgiven`) : ''}${
       view.unmarked.length > 0
         ? badge('info', `${view.unmarked.length} not marked`)
         : ''
@@ -739,7 +774,8 @@ function top(d: Draw): SafeHtml {
         <p><strong>Check-in finished. Thank you.</strong></p>
         ${sumBadges(view)}
         <p class="ci-small">
-          This is saved on this site. You can change a mark until
+          This is saved on this site. You can change a mark
+          ${ctx.via === 'host' && view.forgiving === 'on' ? 'or forgive a no-show ' : ''}until
           ${dayTime(view.closesAt)}.
         </p>
         ${
@@ -900,7 +936,7 @@ function lateRow(d: Draw, p: CheckinPerson): SafeHtml {
     <div class="ci-who">
       <span class="ci-name">${p.name}</span>
       <span class="ci-tags"
-        >${p.mark ? ANSWER_BADGE[p.mark.answer] : badge('info', 'Not marked')}${lateTag(view, p)}${guestTag(p)}</span
+        >${standBadge(p)}${meetupTag(p)}${lateTag(view, p)}${guestTag(p)}</span
       >
     </div>
     ${may && !changing ? changeAnchor(d, p) : ''}${countedLine(p)}${
@@ -923,7 +959,7 @@ function lateRow(d: Draw, p: CheckinPerson): SafeHtml {
             >
           </div>`
         : ''
-    }
+    }${changing ? '' : forgivePart(d, p)}
   </li>`;
 }
 
@@ -937,12 +973,21 @@ function closedWords(d: Draw): SafeHtml {
       <p>
         It is saved as a late correction, with who changed it, when, and what it
         said before. Someone who was not marked stays that way.
+        ${staffForgiveLine(d.view)}
       </p>`;
   }
   return d.ctx.corrects === 'unsure'
     ? html`<p>${when_}</p>
         <p>${leadershipUnknown}</p>`
-    : html`<p>${when_} To change a mark, message leadership.</p>`;
+    : html`<p>${when_} You can still see what was marked, but not change it.</p>
+        <p>
+          ${
+            d.view.forgiving === 'off'
+              ? 'To correct a mark'
+              : 'To forgive a no-show or correct a mark'
+          },
+          message the Leadership Team on Discord.
+        </p>`;
 }
 
 /**
@@ -964,7 +1009,7 @@ function closedCard(d: Draw): SafeHtml {
       <p><strong>This check-in is closed.</strong></p>
       ${closedWords(d)}
     </div>
-    ${offlineBox}${sumBadges(view)}${photosDownLine(view)}
+    ${forgiveFailedLine(d)}${offlineBox}${sumBadges(view)}${photosDownLine(view)}${forgivingDownLine(view)}
     <ul class="ci-list ci-cols">
       ${everyone.map((p) => {
         return d.ctx.corrects === 'yes'
@@ -973,9 +1018,11 @@ function closedCard(d: Draw): SafeHtml {
               ${checkinTarget(p.memberId)}${avatar(d, p)}
               <div class="ci-who">
                 <span class="ci-name">${p.name}</span>
-                <span class="ci-tags">${lateTag(view, p)}${guestTag(p)}</span>
+                <span class="ci-tags"
+                  >${meetupTag(p)}${lateTag(view, p)}${guestTag(p)}</span
+                >
               </div>
-              ${p.mark ? ANSWER_BADGE[p.mark.answer] : badge('info', 'Not marked')}${countedLine(p)}
+              ${standBadge(p)}${countedLine(p)}${forgivePart(d, p)}
             </li>`;
       })}
     </ul>
@@ -1007,6 +1054,7 @@ function leftSection(d: Draw, closed = false): SafeHtml | '' {
     return gone === '' ? '' : html`<section class="card">${gone}</section>`;
   }
   return html`<section class="card">
+    <span id="ci-left" class="ci-target"></span>
     <h2 class="ci-h">No longer on the list (${view.leftList.length})</h2>
     <p class="ci-help">
       They were marked, and then left the going list on Meetup. They are not
@@ -1033,10 +1081,10 @@ function leftSection(d: Draw, closed = false): SafeHtml | '' {
               <div class="ci-who">
                 <span class="ci-name">${p.name}</span>
                 <span class="ci-tags"
-                  >${p.mark ? ANSWER_BADGE[p.mark.answer] : ''}${lateTag(view, p)}</span
+                  >${standBadge(p)}${meetupTag(p)}${lateTag(view, p)}</span
                 >
               </div>
-              ${countedLine(p)}
+              ${countedLine(p)}${forgivePart(d, p)}
             </li>`;
       })}
     </ul>
@@ -1069,6 +1117,7 @@ export function checkinBody(
       ? html`<p class="ci-small muted">
           You are not a host of this event. You can see and change its check-in
           as leadership.
+          ${view.phase === 'after' || view.phase === 'open' ? staffForgiveLine(view) : ''}
         </p>`
       : '';
   // Whom this viewer was not sure about and leadership knows of: a phone may
@@ -1109,7 +1158,7 @@ export function checkinBody(
     data-ci-knows="${knows}"
   >
     <section class="card">
-      ${header(view)}${top(d)}${photosDownLine(view)}${leader}
+      ${header(view)}${forgiveFailedLine(d)}${top(d)}${photosDownLine(view)}${forgivingDownLine(view)}${leader}
     </section>
     ${
       view.photoCheck.length > 0
@@ -1122,6 +1171,7 @@ export function checkinBody(
                   : 'We have not checked these people against their photo yet. When they arrive, see if they look like it.'
               }
             </p>
+            ${forgiveHelp(d, view.photoCheck)}
             <div class="ci-cards">
               ${view.photoCheck.map((p) => photoCard(d, p))}
             </div>
@@ -1136,12 +1186,13 @@ export function checkinBody(
       <p class="ci-help">
         ${
           locked
-            ? 'What you marked.'
+            ? 'What was marked.'
             : view.phase === 'open' && !view.finished
               ? 'Mark each person Here or No-show. Only a host who opens this page is counted automatically.'
               : 'Mark each person Here or No-show.'
         }
       </p>
+      ${forgiveHelp(d, view.photoCheck) === '' ? forgiveHelp(d, view.others) : ''}
       <ul class="ci-list ci-cols">
         ${view.others.map((p) => row(d, p))}
       </ul>

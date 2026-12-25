@@ -19,7 +19,10 @@ import {
 } from '../src/web/host/hostLayout.js';
 import { homeBody } from '../src/web/host/hostPages.js';
 import { leaderStepPage } from '../src/web/host/leaderSignIn.js';
-import { CHECKIN_SCRIPT, HISTORY_SCRIPT } from '../src/web/host/hostScripts.js';
+import {
+  CHECKIN_SCRIPTS,
+  HISTORY_SCRIPT,
+} from '../src/web/host/hostScripts.js';
 import { wrappedBody, yearList } from '../src/web/host/wrappedPage.js';
 import { STYLE } from '../src/web/pages.js';
 
@@ -239,7 +242,7 @@ const request = async (q: Query): Promise<string> =>
  * saved yet" notice, which the no-signal story starts in.
  */
 function checkin(q: Query): string {
-  const { view, ctx, offline } = checkinCase(q.case);
+  const { view, ctx, offline, asks } = checkinCase(q.case);
   const page = hostLayout({
     title: `Check-in: ${view.title}`,
     nonce,
@@ -253,7 +256,7 @@ function checkin(q: Query): string {
       queueMarker: 'preview',
       ...ctx,
     }),
-    script: CHECKIN_SCRIPT,
+    script: CHECKIN_SCRIPTS,
   });
   const key = `host-checkin-${CHECKIN_EVENT}-preview`;
   // On the site the list is fetched again when the page comes to the front.
@@ -276,6 +279,11 @@ function checkin(q: Query): string {
       HEAD,
       (head) =>
         `${head}<script>(function(){${still}try{${seed}}catch(e){}})();</script>`,
+    )
+    .replace('</body>', (end) =>
+      asks
+        ? `<script>document.querySelector('#p-${asks}~.ci-fg button').click();</script>${end}`
+        : end,
     );
 }
 

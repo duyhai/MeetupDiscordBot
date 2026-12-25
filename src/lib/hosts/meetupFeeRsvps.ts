@@ -140,7 +140,8 @@ function readRsvpNodes(
   });
 }
 
-function memberIdOf(value: unknown): string | undefined {
+/** A member id as we store it, also when Meetup sends a number. */
+export function memberIdOf(value: unknown): string | undefined {
   const id =
     typeof value === 'number' || typeof value === 'string' ? String(value) : '';
   return MEETUP_ID.test(id) ? id : undefined;

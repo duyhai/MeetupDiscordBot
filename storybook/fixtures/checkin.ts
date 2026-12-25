@@ -3,6 +3,7 @@
  * Nobody here is a real member, and the "photos" are drawn, never a real
  * picture.
  */
+import type { NoShowSide } from '../../src/lib/checkin/forgive.js';
 import {
   CheckinView,
   buildCheckinView,
@@ -91,6 +92,12 @@ interface Case {
   hostGoing?: boolean;
   /** The "not sure" notes did not reach leadership. */
   untold?: boolean;
+  /** Marks from Meetup and from here both count: the answers so far. */
+  noShows?: Partial<NoShowSide> | 'down';
+  /** What Meetup itself says of someone, by name. */
+  meetup?: Record<string, 'no-show' | 'attended'>;
+  /** The person whose Forgive window is open. */
+  asks?: string;
 }
 
 const DURING = new Date(START.getTime() + 20 * 60_000);
@@ -113,6 +120,87 @@ const CORRECTED = ALL.map((m) =>
       }
     : m,
 );
+
+const COHOST = '4343';
+type Forgiveness = NoShowSide['forgiveness'][number];
+type Decision = NoShowSide['decisions'][number];
+const forgave = (
+  name: string,
+  over: Partial<Forgiveness> = {},
+): Forgiveness => ({
+  eventId: CHECKIN_EVENT,
+  memberId: id(name),
+  forgiven: true,
+  role: 'host',
+  by: HOST,
+  at: AFTER,
+  version: 1,
+  ...over,
+});
+const counted = (name: string, over: Partial<Decision> = {}): Decision => ({
+  eventId: CHECKIN_EVENT,
+  memberId: id(name),
+  counts: true,
+  meetupSaid: 'no-show',
+  siteSaid: 'here',
+  by: '0',
+  at: AFTER,
+  version: 1,
+  ...over,
+});
+const NEXT_DAY = new Date(END.getTime() + 20 * HOUR);
+const with_ = (over: Record<string, CheckinAnswer | null>) =>
+  ALL.flatMap((m) => {
+    const name = PEOPLE.find((p) => id(p) === m.memberId) ?? '';
+    const answer = name in over ? over[name] : m.answer;
+    return answer === null ? [] : [{ ...m, answer }];
+  });
+/** The day after: one forgiven with a reason, one by a co-host, one only on Meetup. */
+const DAY_LATER: Case = {
+  now: NEXT_DAY,
+  finished: true,
+  marks: with_({ Mei: 'no-show', Jun: null, Ana: 'no-show' }),
+  meetup: { Jun: 'no-show' },
+  noShows: {
+    forgiveness: [
+      forgave('Linh', { reason: 'The car broke down.' }),
+      forgave('Theo', { by: COHOST }),
+    ],
+  },
+};
+/** Everything the Leadership Team or Meetup can have said. */
+const ANSWERED: Case = {
+  now: NEXT_DAY,
+  finished: true,
+  marks: with_({
+    Bao: 'no-show',
+    Dao: 'no-show',
+    Mei: 'no-show',
+    Jun: 'no-show',
+  }),
+  meetup: {
+    Linh: 'no-show',
+    Mei: 'attended',
+    Yuki: 'no-show',
+    Hana: 'no-show',
+    Jun: 'attended',
+  },
+  noShows: {
+    decisions: [
+      counted('Linh'),
+      counted('Hana', { beforeMark: true }),
+      counted('Mei', {
+        counts: false,
+        meetupSaid: 'attended',
+        siteSaid: 'no-show',
+      }),
+    ],
+    forgiveness: [
+      forgave('Theo', { role: 'leadership', by: '0' }),
+      forgave('Dao', { role: 'leadership', by: '0', forgiven: false }),
+    ],
+  },
+};
 
 export const CHECKIN_CASES: Record<string, Case> = {
   door: { now: DURING },
@@ -218,6 +306,70 @@ export const CHECKIN_CASES: Record<string, Case> = {
     finished: true,
     ctx: { ...AS_LEADER, change: id('Linh') },
   },
+  // Forgiving a no-show. Just marked:
+  forgive: {
+    now: DURING,
+    marks: MID,
+    noShows: {},
+    ctx: { marked: id('Linh') },
+  },
+  forgiveWindow: { now: DURING, marks: MID, noShows: {}, asks: id('Linh') },
+  forgiven: {
+    now: DURING,
+    marks: MID,
+    noShows: {
+      forgiveness: [forgave('Linh', { reason: 'The car broke down.' })],
+    },
+    ctx: { forgave: id('Linh') },
+  },
+  forgiveTakenBack: {
+    now: DURING,
+    marks: MID,
+    noShows: { forgiveness: [forgave('Linh', { forgiven: false })] },
+    ctx: { tookBack: id('Linh') },
+  },
+  forgiveNotSaved: {
+    now: DURING,
+    marks: MID,
+    noShows: {},
+    ctx: {
+      forgiveFailed: {
+        memberId: id('Linh'),
+        forgive: true,
+        message:
+          'That did not save. This no-show still counts. Please try again.',
+        reason: 'The car broke down.',
+      },
+    },
+  },
+  forgiveDayLater: DAY_LATER,
+  // The same as their co-host sees it.
+  forgiveDayLaterCohost: { ...DAY_LATER, ctx: { viewerId: COHOST } },
+  forgiveAnswered: ANSWERED,
+  // No-show pressed again on the ones leadership had answered.
+  forgiveSameAnswer: {
+    ...ANSWERED,
+    ctx: { edit: true, marked: id('Mei') },
+  },
+  forgiveClosed: { ...DAY_LATER, now: CLOSED },
+  forgiveLeadership: {
+    ...DAY_LATER,
+    ctx: { viewerId: LEADER, via: 'leadership' },
+  },
+  forgiveOwn: {
+    now: AFTER,
+    hostGoing: true,
+    marks: [
+      ...ALL,
+      {
+        ...mark('Ana', 'no-show'),
+        memberId: HOST,
+        markedBy: COHOST,
+      },
+    ],
+    noShows: {},
+  },
+  forgiveDown: { now: AFTER, marks: ALL, noShows: 'down' },
   // During the event: the mark of someone who left the list.
   leftChange: {
     now: DURING,
@@ -231,6 +383,7 @@ export function checkinCase(name: string | undefined): {
   view: CheckinView;
   ctx: Partial<CheckinPageContext>;
   offline: Case['offline'];
+  asks: Case['asks'];
 } {
   const c = CHECKIN_CASES[name ?? 'door'] ?? CHECKIN_CASES.door;
   const marks = c.marks ?? [];
@@ -240,7 +393,10 @@ export function checkinCase(name: string | undefined): {
       title: 'Sample Dumpling Night',
       startsAt: START,
       eventUrl: 'https://www.meetup.com/sample-group/events/900/',
-      hosts: [{ meetupMemberId: HOST, name: 'Sample Dee' }],
+      hosts: [
+        { meetupMemberId: HOST, name: 'Sample Dee' },
+        { meetupMemberId: COHOST, name: 'Sample Rowan' },
+      ],
       rsvps: [
         ...(c.hostGoing
           ? [
@@ -263,6 +419,9 @@ export function checkinCase(name: string | undefined): {
     eventId: CHECKIN_EVENT,
     endsAt: END,
     venue: 'Sample Noodle House',
+    meetupSays: new Map(
+      Object.entries(c.meetup ?? {}).map(([name_, said]) => [id(name_), said]),
+    ),
   };
   const view = buildCheckinView({
     eventId: CHECKIN_EVENT,
@@ -295,9 +454,18 @@ export function checkinCase(name: string | undefined): {
               memberId: m.memberId,
             }))),
     ],
+    noShows:
+      typeof c.noShows !== 'object'
+        ? c.noShows
+        : {
+            since: new Date(START.getTime() - 24 * HOUR),
+            decisions: [],
+            forgiveness: [],
+            ...c.noShows,
+          },
     now: c.now ?? DURING,
   });
-  return { view, ctx: c.ctx ?? {}, offline: c.offline };
+  return { view, ctx: c.ctx ?? {}, offline: c.offline, asks: c.asks };
 }
 
 const BACK = ['#f1b27a', '#93bde0', '#a7cf8c', '#f3d06a', '#c2a5dc', '#f0a3b4'];

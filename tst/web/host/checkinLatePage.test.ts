@@ -129,7 +129,9 @@ describe('the closed page for leadership', () => {
       { viewerId: HOST_ID, via: 'host', corrects: undefined },
     );
     expect(host.words).toContain('Late correction');
-    expect(host.words).toContain('To change a mark, message leadership.');
+    expect(host.words).toContain(
+      'To correct a mark, message the Leadership Team on Discord.',
+    );
     expect(host.pressable()).toHaveLength(0);
   });
 
