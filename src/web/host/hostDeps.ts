@@ -661,7 +661,7 @@ export function hostPagesFromEnv(
       events,
       requests: () => PostgresEventRequestRepository.instance(),
       announce: productionAnnouncer(() => discordClient, events),
-      fees: (res, hosting) => feesOnHome(fees, res, hosting),
+      fees: (res, hosting, limitMs) => feesOnHome(fees, res, hosting, limitMs),
       paidLists: (res) => paidListLinks(fees, res),
       checkin: checkinEntryDeps(events),
     });

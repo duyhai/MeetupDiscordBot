@@ -751,6 +751,18 @@ imported; ones already stored stay as they are and can still be lifted.
     changes nothing, also when the row looks the same again. "Paid how?" is
     not such a change.
   - *A sign-in that opens check-in only* never reaches a fee page.
+  - *After the event.* "Needs you" on Home has one row per event that is over
+    or cancelled and not settled (`src/lib/fees/afterEvent.ts`), until
+    everyone is settled, the host takes it off, or 30 days have passed. My
+    hosting links to the list until it is deleted, 90 days after the event.
+  - *Home with check-in.* Each shows by its own switch, and a slow or failed
+    read of one never hides the other. Both count from the same moment and
+    share check-in's limit of 4 seconds; of that, fees wait at most 3 for
+    Meetup. Past it, Home shows what is stored. "All caught up" shows only
+    when both were read, no check-in waits to be finished and no money row
+    is there. The two ask Meetup for different lists (check-in leaves out
+    the waitlist and excused people), so an event with both is asked about
+    twice, at most once a minute each.
 - **Reused picture check (flag `reused-picture`, ships Off).** Asks
   leadership to compare when a group member's Meetup profile picture looks
   like the photo on an active ban record, also when it was resized or

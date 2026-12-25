@@ -1,6 +1,7 @@
 import type { Response } from 'express';
 import { vi } from 'vitest';
 
+import type { CheckinEntryDeps } from '../../../src/lib/checkin/entry.js';
 import type { VolunteerFacts } from '../../../src/lib/hostingPath/cohostRules.js';
 import type { CohostNews } from '../../../src/lib/hostingPath/cohostMessages.js';
 import type { LiveEvent } from '../../../src/lib/hostingPath/liveEvent.js';
@@ -338,6 +339,8 @@ export async function cohostApp(
     feedback?: FeedbackOnHome | FeedbackWiring;
     /** What event fees add to Home. */
     fees?: FeesOnHome;
+    /** What check-in reads for Home. */
+    checkin?: CheckinEntryDeps;
   } = {},
 ) {
   const { events = [event()], audience = true } = options;
@@ -402,6 +405,7 @@ export async function cohostApp(
                 cohostHome(deps, res, hosting, query),
             }),
         fees: async () => options.fees,
+        checkin: options.checkin,
         ...(options.feedback === undefined
           ? {}
           : {

@@ -31,8 +31,11 @@ import { CHECKIN_ID, CheckinEventState, CheckinMark } from './types.js';
 const logger = new Logger({ name: 'checkinEntry' });
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** How long a page waits for check-in: all of its reads together. */
-const READ_DEADLINE_MS = 4_000;
+/**
+ * How long a page waits for check-in: all of its reads together. Home gives
+ * event fees what is left of the same time (hostPages.ts).
+ */
+export const READ_DEADLINE_MS = 4_000;
 /**
  * How many days back the group's list goes: the 7 days marks can change,
  * and up to 3 days an event may run (meetupEvent.ts).
@@ -93,6 +96,11 @@ export interface CheckinOnHome {
   toFinish: CheckinToFinish[];
   /** Events known to have ended: no longer "upcoming", whatever a kept list says. */
   over: Set<string>;
+  /**
+   * False when something could not be read in time: nothing to finish is
+   * then no answer. True for someone the switch leaves out.
+   */
+  read: boolean;
 }
 
 export interface CheckinOnHistory {
@@ -105,6 +113,7 @@ const nothing = (): CheckinOnHome => ({
   ahead: new Map(),
   toFinish: [],
   over: new Set(),
+  read: true,
 });
 
 const nowOf = (deps: CheckinEntryDeps) => (deps.now ?? (() => new Date()))();
@@ -117,6 +126,8 @@ const failed = (what: string, error: unknown) =>
 /** True once the page has its answer: nothing more is read for it. */
 interface Look {
   over: boolean;
+  /** Something that decides what waits could not be read. */
+  missed: boolean;
 }
 
 /** The switch's answer for this person, from earlier in the same request. */
@@ -171,7 +182,7 @@ async function inTime(
   deps: CheckinEntryDeps,
   work: (look: Look) => Promise<void>,
 ): Promise<void> {
-  const look: Look = { over: false };
+  const look: Look = { over: false, missed: false };
   try {
     await withDeadline(deps.deadlineMs ?? READ_DEADLINE_MS, () => work(look));
   } catch (error: unknown) {
@@ -253,6 +264,7 @@ async function standingOf(
       return undefined;
     }
     failed('event', error);
+    look.missed = true;
     return listedStanding(event, now);
   }
   if (live.cancelled || !live.hostIds.includes(who.meetupMemberId)) {
@@ -272,6 +284,7 @@ async function standingOf(
       )
     : undefined;
   if (state === undefined || marks === undefined) {
+    look.missed = true;
     return undefined;
   }
   const view = buildCheckinView({
@@ -314,11 +327,14 @@ export async function homeCheckins(
   const known = new Map<string, { event: HostEvent; standing: Standing }>();
   let counts: (event: HostEvent) => boolean = () => false;
   let counting: Promise<void> | undefined;
+  let read = true;
 
   await inTime(deps, async (look) => {
     if (!(await included(deps, look, who))) {
       return;
     }
+    // Until every read is in. Running out of time leaves it so.
+    read = false;
     const lookAt = async (events: HostEvent[]) => {
       const fresh = events.filter(
         (event) =>
@@ -333,6 +349,9 @@ export async function homeCheckins(
       const latestFirst = fresh
         .filter(started)
         .sort((a, b) => startOf(b).getTime() - startOf(a).getTime());
+      if (latestFirst.length > Math.max(0, room)) {
+        look.missed = true;
+      }
       await Promise.all(
         [
           ...latestFirst.slice(0, Math.max(0, room)),
@@ -361,21 +380,25 @@ export async function homeCheckins(
           status: ['ACTIVE', 'PAST'],
           afterDateTime: since.toISOString(),
         }),
-      ).then((group) =>
-        lookAt(
+      ).then((group) => {
+        if (group === undefined) {
+          look.missed = true;
+        }
+        return lookAt(
           (group ?? []).filter((event) =>
             event.hosts.some((host) => host.id === who.meetupMemberId),
           ),
-        ),
-      ),
+        );
+      }),
       // Home itself says so when their own list cannot be read.
       (own ?? Promise.resolve<HostEvent[]>([]))
         .catch((): HostEvent[] => [])
         .then(lookAt),
     ]);
+    read = !look.missed;
   });
 
-  const home = nothing();
+  const home = { ...nothing(), read };
   const soonestFirst = [...known.values()].sort(
     (a, b) => startOf(a.event).getTime() - startOf(b.event).getTime(),
   );

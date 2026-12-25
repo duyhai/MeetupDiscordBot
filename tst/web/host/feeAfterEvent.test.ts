@@ -139,6 +139,14 @@ async function setup(
   return { ...fake, deps, get, post, takeOff, clock };
 }
 
+/** The sign-in behind setup needs the real clock; the test goes on with its own. */
+async function setupWithRealTimers() {
+  vi.useRealTimers();
+  const app = await setup();
+  vi.useFakeTimers();
+  return app;
+}
+
 /** A request of the host's, for feesOnHome without a page around it. */
 const hostRes = {
   locals: { sid: 'sample', session: { userId: HOST_ID, role: 'host' } },
@@ -264,6 +272,101 @@ describe('"Needs you" on Home after an event', () => {
       read: false,
     });
     expect((await homeOf(app)).status).toBe(200);
+  });
+
+  it('less time left on the page: it waits only for that, and still shows what is stored', async () => {
+    const app = await setup({ rsvps: () => new Promise(() => {}) });
+    vi.useFakeTimers();
+    try {
+      for (const [left, waits] of [
+        [2_000, 2_000],
+        // Nothing left: half a second for our own store, none for Meetup.
+        [-5_000, 500],
+      ]) {
+        let home: FeesOnHome | undefined;
+        const done = feesOnHome(app.deps, hostRes, [], left).then((answer) => {
+          home = answer;
+        });
+        // eslint-disable-next-line no-await-in-loop
+        await vi.advanceTimersByTimeAsync(waits);
+        expect(home?.rows).toHaveLength(1);
+        // eslint-disable-next-line no-await-in-loop
+        await done;
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('our own store never answers: given up at the limit, and "not read"', async () => {
+    const never = () => new Promise<never>(() => {});
+    vi.useFakeTimers();
+    try {
+      for (const slow of ['store', 'one fee'] as const) {
+        // eslint-disable-next-line no-await-in-loop
+        const app = await setupWithRealTimers();
+        if (slow === 'store') {
+          app.deps.fees = never;
+        } else {
+          app.store.paymentsOf.mockImplementation(never);
+        }
+        let home: FeesOnHome | undefined;
+        const done = feesOnHome(app.deps, hostRes, [hostEvent()], 1_000).then(
+          (answer) => {
+            home = answer;
+          },
+        );
+        // eslint-disable-next-line no-await-in-loop
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(home).toMatchObject({ rows: [], read: false });
+        // The fee itself is known when only who paid is not.
+        expect(words(String(home?.line(hostEvent()) || ''))).toEqual(
+          slow === 'store' ? '' : expect.stringContaining('$15 fee'),
+        );
+        // eslint-disable-next-line no-await-in-loop
+        await done;
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('Meetup down and nothing stored to show: that is not "nothing waits"', async () => {
+    const rsvps = vi.fn(async () => {
+      throw new Error('meetup down');
+    });
+    const now = new Date('2026-12-07T21:00:00Z');
+    const app = await setup({ rsvps, now, payments: [] });
+    // Before the event it may have been cancelled: we cannot tell.
+    expect(await feesOnHome(app.deps, hostRes, [])).toMatchObject({
+      rows: [],
+      read: false,
+    });
+    // Taken off Home by the host: that is known without Meetup.
+    const off = await setup({
+      rsvps,
+      payments: [],
+      fee: { offHomeAt: LATER },
+    });
+    expect(await feesOnHome(off.deps, hostRes, [])).toMatchObject({
+      rows: [],
+      read: true,
+    });
+  });
+
+  it('a check-in-only or a first-time sign-in gets nothing, and no fee is read', async () => {
+    const app = await setup();
+    for (const role of ['leader', 'member', 'attendee']) {
+      const res = {
+        locals: { sid: 'sample', session: { userId: HOST_ID, role } },
+      } as unknown as Response;
+      // eslint-disable-next-line no-await-in-loop
+      expect(await feesOnHome(app.deps, res, [hostEvent()])).toBeUndefined();
+      // eslint-disable-next-line no-await-in-loop
+      expect((await paidListLinks(app.deps, res)).size).toBe(0);
+    }
+    expect(app.store.feesToSettle).not.toHaveBeenCalled();
+    expect(app.store.feesForEvents).not.toHaveBeenCalled();
   });
 
   it('a name is text, never markup', async () => {

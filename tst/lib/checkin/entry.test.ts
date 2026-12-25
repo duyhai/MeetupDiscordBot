@@ -414,10 +414,14 @@ describe('the one time limit around everything Home reads', () => {
     );
     const event = vi.fn(async (_id: string) => sampleEvent());
     const { deps } = setup(at(0), { event }, many);
-    await homeCheckins(deps, WHO, Promise.resolve(many));
+    const home = await homeCheckins(deps, WHO, Promise.resolve(many));
     expect(event.mock.calls.map(([id]) => id)).toEqual(
       many.slice(0, 8).map((e) => e.id),
     );
+    // The other three may wait to be finished: that is not known.
+    expect(home.read).toBe(false);
+    const eight = setup(at(0), {}, many.slice(0, 8));
+    expect((await homeCheckins(eight.deps, WHO)).read).toBe(true);
   });
 });
 

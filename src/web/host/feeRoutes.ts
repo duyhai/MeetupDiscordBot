@@ -934,6 +934,8 @@ export interface FeesOnHome {
 
 /** The longest Home waits for who is going to one event. */
 export const HOME_RSVP_DEADLINE_MS = 3_000;
+/** Kept back from the time Home gives, for our own store: Meetup gets the rest. */
+const HOME_STORE_MS = 500;
 
 async function mayHaveFees(
   deps: Pick<FeeRouteDeps, 'features'>,
@@ -949,6 +951,8 @@ function nameOf(error: unknown): string {
 interface FeeOnHome {
   standing?: FeeStanding;
   row?: SafeHtml;
+  /** Without Meetup's answer nobody can say that nothing is left. */
+  unsure?: boolean;
 }
 
 /**
@@ -961,12 +965,11 @@ async function feeOnHome(
   fee: EventFee,
   event: HostEvent | undefined,
   now: Date,
+  rsvpMs: number,
 ): Promise<FeeOnHome> {
   let rsvps: EventRsvps | undefined;
   try {
-    rsvps = await withDeadline(HOME_RSVP_DEADLINE_MS, () =>
-      deps.rsvps(fee.meetupEventId),
-    );
+    rsvps = await withDeadline(rsvpMs, () => deps.rsvps(fee.meetupEventId));
   } catch (error: unknown) {
     if (error instanceof EventNotFoundError) {
       return {};
@@ -1002,66 +1005,87 @@ async function feeOnHome(
   }
   return event && saysPaid > 0
     ? { standing, row: saysPaidRow(fee, title, saysPaid) }
-    : { standing };
+    : { standing, unsure: rsvps === undefined };
 }
 
 /**
  * Event fees on Home: the line under each event this person hosts, and a
  * row in "Needs you" for each of their own fees with something to check or
- * settle. Undefined when fees are hidden from them. A failed read never
- * breaks Home.
+ * settle. Undefined when fees are hidden from them. Never rejects: a failed
+ * read never breaks Home. Takes no longer than `limitMs` (at least
+ * HOME_STORE_MS); what is known by then is shown, and `read` is false.
  */
 export async function feesOnHome(
   deps: Pick<FeeRouteDeps, 'fees' | 'features' | 'rsvps' | 'now'>,
   res: Response,
   hosting: HostEvent[],
+  limitMs = HOME_RSVP_DEADLINE_MS + HOME_STORE_MS,
 ): Promise<FeesOnHome | undefined> {
   const { session } = hostLocals(res);
-  if (!(await mayHaveFees(deps, session))) {
-    return undefined;
-  }
+  const limit = Math.max(limitMs, HOME_STORE_MS);
+  const until = Date.now() + limit;
   const now = (deps.now ?? (() => new Date()))();
-  let store: FeeStore;
-  let fees: EventFee[];
-  let own: EventFee[];
-  try {
-    store = await deps.fees();
-    [fees, own] = await Promise.all([
-      store.feesForEvents(hosting.map((e) => e.id)),
-      store.feesToSettle(session.userId),
-    ]);
-  } catch (error: unknown) {
-    logger.warn(`Fees on Home read failed: ${nameOf(error)}`);
-    return { line: () => '', rows: [], read: false };
-  }
   const events = new Map(
     hosting
       .filter((e) => e.hosts.some((host) => host.id === session.userId))
       .map((e) => [e.id, e]),
   );
-  const toSettle = own.filter(
-    (fee) => events.has(fee.meetupEventId) || homeUntil(fee.eventStart) > now,
-  );
-  let read = true;
-  const found = new Map(
-    await Promise.all(
-      toSettle.map(async (fee) => {
-        const event = events.get(fee.meetupEventId);
-        const one = await feeOnHome(deps, store, fee, event, now).catch(
-          (error: unknown): FeeOnHome => {
+  let visible = false;
+  let read = false;
+  let fees: EventFee[] | undefined;
+  /** By event, soonest first; filled in as answers arrive. */
+  const found = new Map<string, FeeOnHome>();
+  try {
+    await withDeadline(limit, async () => {
+      visible = await mayHaveFees(deps, session);
+      if (!visible) {
+        return;
+      }
+      const store = await deps.fees();
+      const [forEvents, own] = await Promise.all([
+        store.feesForEvents(hosting.map((e) => e.id)),
+        store.feesToSettle(session.userId),
+      ]);
+      const toSettle = own.filter(
+        (fee) =>
+          events.has(fee.meetupEventId) || homeUntil(fee.eventStart) > now,
+      );
+      toSettle.forEach((fee) => found.set(fee.meetupEventId, {}));
+      fees = forEvents;
+      const rsvpMs = Math.min(
+        HOME_RSVP_DEADLINE_MS,
+        Math.max(0, until - Date.now() - HOME_STORE_MS),
+      );
+      const known = await Promise.all(
+        toSettle.map(async (fee) => {
+          const event = events.get(fee.meetupEventId);
+          try {
+            const one = await feeOnHome(deps, store, fee, event, now, rsvpMs);
+            found.set(fee.meetupEventId, one);
+            return one.unsure !== true;
+          } catch (error: unknown) {
             logger.warn(`Fee on Home read failed: ${nameOf(error)}`);
-            read = false;
-            return {};
-          },
-        );
-        return [fee.meetupEventId, one] as const;
-      }),
-    ),
-  );
+            return false;
+          }
+        }),
+      );
+      read = known.every(Boolean);
+    });
+  } catch (error: unknown) {
+    logger.warn(`Fees on Home read failed: ${nameOf(error)}`);
+  }
+  if (!visible) {
+    return undefined;
+  }
+  if (fees === undefined) {
+    return { line: () => '', rows: [], read: false };
+  }
+  // As it is now: an answer that comes too late changes nothing on the page.
+  const shown = new Map(found);
   const byEvent = new Map(fees.map((fee) => [fee.meetupEventId, fee]));
   return {
     read,
-    rows: [...found.values()]
+    rows: [...shown.values()]
       .map(({ row }) => row)
       .filter((row) => row !== undefined),
     line: (event) => {
@@ -1074,17 +1098,17 @@ export async function feesOnHome(
         // No fee now. Only the host who may set one is offered to: a fee a
         // co-host removed is still theirs to bring back. Their own removed
         // one keeps its list while somebody paid for it.
-        const kept = found.has(event.id) ? fee : undefined;
+        const kept = shown.has(event.id) ? fee : undefined;
         return mine ? homeFeeLine(event.id, kept, true) : '';
       }
-      return homeFeeLine(event.id, fee, mine, found.get(event.id)?.standing);
+      return homeFeeLine(event.id, fee, mine, shown.get(event.id)?.standing);
     },
   };
 }
 
 /**
  * My hosting: the events whose paid list this person can still open. From
- * the store alone; empty when fees are hidden or cannot be read.
+ * the store alone; empty when fees are hidden, or cannot be read in time.
  */
 export async function paidListLinks(
   deps: Pick<FeeRouteDeps, 'fees' | 'features' | 'now'>,
@@ -1096,7 +1120,9 @@ export async function paidListLinks(
   }
   const now = (deps.now ?? (() => new Date()))();
   try {
-    const own = await (await deps.fees()).feesToSettle(session.userId);
+    const own = await withDeadline(HOME_RSVP_DEADLINE_MS, async () =>
+      (await deps.fees()).feesToSettle(session.userId),
+    );
     return new Set(
       own
         .filter((fee) => listUntil(fee.eventStart) > now)

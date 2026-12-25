@@ -79,6 +79,7 @@ import {
   CheckinEntryDeps,
   CheckinOnHistory,
   CheckinOnHome,
+  READ_DEADLINE_MS,
   alreadyAsked,
   historyCheckins,
   homeCheckins,
@@ -128,11 +129,12 @@ export interface HostPageDeps {
   /**
    * What event fees add to Home: the line under each event this person
    * hosts, and rows for "Needs you". Undefined when fees are hidden from
-   * them. Never rejects.
+   * them. Never rejects, and takes no longer than about `limitMs`.
    */
   fees?: (
     res: Response,
     hosting: HostEvent[],
+    limitMs?: number,
   ) => Promise<FeesOnHome | undefined>;
   /** My hosting: the events whose paid list they can still open. */
   paidLists?: (res: Response) => Promise<ReadonlySet<string>>;
@@ -406,16 +408,18 @@ export function homeBody(
       </ul>`;
   }
   // "All caught up" only when it is known to be true: nothing in the list,
-  // both reads really happened (a failed read is not "nobody"), no line
+  // every read really happened (a failed read is not "nobody"), no line
   // about an answer just given or still open to change, and no change of
-  // their own that did not finish. A note left for them is not a task: it
-  // does not hide this.
+  // their own that did not finish, and no check-in to finish. A note left
+  // for them is not a task: it does not hide this.
   const caughtUp =
     waiting === 0 &&
     extra.cohost?.needsRead === true &&
     extra.cohost.ownClear === true &&
     feedback.read &&
     extra.fees?.read !== false &&
+    extra.checkin?.read !== false &&
+    (extra.checkin?.toFinish ?? []).length === 0 &&
     feedback.answered.length === 0 &&
     isBlank(feedback.top)
       ? html`<div class="card caught-up with-dumpling">
@@ -1607,6 +1611,8 @@ export function registerHostPages(
 
   router.get('/', (async (req, res) => {
     const { session, checkinAsked } = hostLocals(res);
+    // Check-in's own limit counts from the same moment.
+    const began = Date.now() - (checkinAsked?.tookMs ?? 0);
     const entry = deps.checkin && alreadyAsked(deps.checkin, checkinAsked);
     if (session.role === 'member') {
       hostPage(res, {
@@ -1629,6 +1635,13 @@ export function registerHostPages(
     const own = hostedEvents(deps.events, session.userId, 'upcoming');
     // Beside the reads Home waits for anyway. Never rejects.
     const checkin = entry && homeCheckins(entry, checkinWho(session), own);
+    // Beside them too, as soon as their own list is there, with what is left
+    // of the same time: the two together hold Home up no longer than one.
+    const money = own.then(
+      (hosting) =>
+        deps.fees?.(res, hosting, READ_DEADLINE_MS - (Date.now() - began)),
+      (): FeesOnHome | undefined => undefined,
+    );
     try {
       [upcoming, calendar] = await Promise.all([
         own,
@@ -1684,7 +1697,7 @@ export function registerHostPages(
     }
     const cohost = await deps.cohost?.(res, upcoming, req.query);
     const feedback = await deps.feedback?.(res, req.query);
-    const fees = await deps.fees?.(res, upcoming);
+    const fees = await money;
     hostPage(res, {
       title: 'Home',
       current: 'home',
@@ -1752,6 +1765,11 @@ export function registerHostPages(
     const day = dayParam(req.query.day);
     const earliest = earliestYear(shown, current);
     const year = historyYear(req.query.year, day, earliest, current);
+    // Beside each other: neither waits for the other.
+    const [paidLists, checkin] = await Promise.all([
+      deps.paidLists?.(res),
+      entry && historyCheckins(entry, checkinWho(session), past),
+    ]);
     hostPage(res, {
       title: 'My hosting history',
       current: 'history',
@@ -1759,8 +1777,8 @@ export function registerHostPages(
         past,
         { selected, before, year, day, earliest, showExcluded },
         now,
-        (await deps.paidLists?.(res)) ?? new Set(),
-        entry && (await historyCheckins(entry, checkinWho(session), past)),
+        paidLists ?? new Set(),
+        checkin,
       ),
       script: [HISTORY_SCRIPT, TIMELINE_SCRIPT],
     });
