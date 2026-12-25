@@ -127,6 +127,20 @@ const NOW = new Date('2026-12-12T02:30:00Z');
         expect(await repo.marksOf(EVENT)).toEqual([]);
       });
 
+      it('the store alone refuses someone with no mark, also when nothing says what the page showed', async () => {
+        await expect(
+          repo.mark({
+            eventId: EVENT,
+            memberId: ANA,
+            answer: 'here',
+            markedBy: LEADER,
+            at: LATER,
+            late: true,
+          }),
+        ).rejects.toThrow(CheckinUnseenError);
+        expect(await repo.marksOf(EVENT)).toEqual([]);
+      });
+
       it('changes nothing when the page showed another answer', async () => {
         await mark(ANA, 'here');
         await expect(late('no-show', 'matched')).rejects.toThrow(

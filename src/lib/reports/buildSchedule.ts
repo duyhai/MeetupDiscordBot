@@ -98,8 +98,8 @@ export interface DuePlanInput {
  *   built the other way (with our marks while they no longer count, or
  *   without them while they do); its rebuild ends that.
  * - A month a leadership decision about a no-show changed, or one older than
- *   the previous month with a mark leadership corrected late: at the next
- *   look, whatever the hour.
+ *   the previous month that a mark leadership corrected late changed: at the
+ *   next look, whatever the hour.
  * - No month from 17:45 UTC (canStartMonthBuild).
  */
 export function planDueWork({

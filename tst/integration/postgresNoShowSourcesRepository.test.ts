@@ -857,6 +857,34 @@ const NOV = { year: 2026, month: 11 };
         expect(await due()).toEqual({ months: [], previous: false });
       });
 
+      it('a refused line, or the same answer again, at an older event changes no report', async () => {
+        const event = { id: '9005', title: 'Sample' };
+        const member = { id: '1001', name: 'Sample Casey' };
+        const due = () => repo.lateCorrections({ first: SEPT, previous: NOV });
+        await mark('9005', '1001');
+        await stored(SEPT, ['9005']);
+        // October's report counts the older one too.
+        await stored(OCT, ['9105'], true, {
+          cases: [{ member, counted: [event] }],
+        });
+        await stored(NOV, ['9205']);
+        // Each on its own, after the reports were built.
+        const line = (to: string, refused: boolean) =>
+          pool.query(
+            `INSERT INTO event_checkin_log
+               (event_id, member_id, old_answer, new_answer, actor, at, refused)
+             VALUES ('9005', '1001', 'no-show', $1, '8001', '2026-12-10T17:00:00Z', $2)`,
+            [to, refused],
+          );
+        await line('here', true);
+        expect(await due()).toEqual({ months: [], previous: false });
+        await line('no-show', false);
+        expect(await due()).toEqual({ months: [], previous: false });
+        // The same line about a change that was made does count.
+        await line('here', false);
+        expect(await due()).toEqual({ months: [OCT], previous: true });
+      });
+
       it('no report, or one from Meetup alone, has no marks to compare', async () => {
         await mark('9105', '1001');
         expect(await repo.marksChangedSince(OCT)).toBe(false);
