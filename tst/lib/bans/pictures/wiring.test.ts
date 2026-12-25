@@ -112,7 +112,7 @@ describe('the production wiring', () => {
       'Check: looks like the picture on ban record 7',
     );
     const asked = new Set(fakes.flagGet.mock.calls.map(([key]) => String(key)));
-    expect([...asked]).toEqual(['reused-picture']);
+    expect([...asked]).toEqual(['reused-picture', 'alert-photos']);
   });
 
   it('nothing is alerted when the ban or its photo changed just before', async () => {
