@@ -646,7 +646,7 @@ imported; ones already stored stay as they are and can still be lifted.
     the same transaction. The check-in log keeps who (`leadership:` and their
     Discord id), when and the old value. Changing the decision to "They were
     there" puts the old value back, whatever Meetup says by then, unless a
-    host marked the person again since. Nothing is written to Meetup: its API
+    host changed the mark since. Nothing is written to Meetup: its API
     has no way to change attendance.
   - *Forgiving.* A no-show stays on record. One that is forgiven counts
     nowhere, and is listed under Forgiven on the month's page. Leadership has
