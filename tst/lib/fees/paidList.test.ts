@@ -44,7 +44,7 @@ describe('buildPaidList', () => {
     new Map([['6012', 'Sample Pat']]),
   );
 
-  it('puts everyone in one of five groups, in the approved order', () => {
+  it('puts everyone in one of the groups, in the approved order', () => {
     expect(names(list.groups['says-paid'])).toEqual([
       'Sample Jo',
       'Sample Ivy',
@@ -69,6 +69,7 @@ describe('buildPaidList', () => {
       'says-paid',
       'not-paid',
       'paid',
+      'refunded-going',
       'paid-not-going',
       'waitlist',
     ]);
@@ -156,9 +157,10 @@ describe('buildPaidList', () => {
     // Going again, now with a guest: they owe for two, and can be marked paid.
     const back = listOf([refunded], [going('6001', 'Sample Abe', 1)]);
     expect(rowOf(back, '6001')).toMatchObject({
-      group: 'not-paid',
+      group: 'refunded-going',
       pill: 'Refunded',
       action: 'mark-paid',
+      more: ['undo'],
       people: 2,
       amountCents: 3000,
       can: {
@@ -172,11 +174,107 @@ describe('buildPaidList', () => {
 
   it('each row says every press its stored state allows, and what it is about', () => {
     const one = { amountCents: 1500, people: 1 };
-    expect(rowOf(list, '6010')?.can).toEqual({ confirm: one, undo: one });
+    expect(rowOf(list, '6010')?.can).toEqual({
+      confirm: one,
+      'not-received': one,
+    });
     expect(rowOf(list, '6020')?.can).toEqual({ 'mark-paid': one });
-    expect(rowOf(list, '6001')?.can).toEqual({ undo: one, refund: one });
-    expect(rowOf(list, '6012')?.can).toEqual({ undo: one, refund: one });
+    expect(rowOf(list, '6001')?.can).toEqual({
+      undo: one,
+      refund: one,
+      how: one,
+    });
+    expect(rowOf(list, '6012')?.can).toEqual({
+      undo: one,
+      refund: one,
+      how: one,
+    });
     expect(rowOf(list, '6030')?.can).toEqual({});
+  });
+
+  it('behind the name: everything the main button does not do, and nothing for someone unpaid', () => {
+    expect(rowOf(list, '6010')?.more).toEqual(['not-received']);
+    expect(rowOf(list, '6020')?.more).toEqual([]);
+    expect(rowOf(list, '6001')?.more).toEqual(['how', 'refund']);
+    expect(rowOf(list, '6012')?.more).toEqual(['how', 'undo']);
+    expect(rowOf(list, '6030')?.more).toEqual([]);
+  });
+
+  it('someone refunded who still goes is asked again, but not in the reminder count', () => {
+    const back = buildPaidList(
+      fee,
+      changed('6002', { state: 'refunded' }),
+      rsvps,
+    );
+    expect(names(back.groups['refunded-going'])).toEqual(['Sample Ben']);
+    expect(back.groups['not-paid']).toHaveLength(3);
+    expect(back.peopleAsked).toBe(12);
+    expect(back.peoplePaid).toBe(6);
+  });
+
+  it('says what they owe now when that is more than was recorded', () => {
+    const dearer = buildPaidList(
+      { ...fee, amountCents: 2000 },
+      PAID_PAYMENTS,
+      rsvps,
+    );
+    expect(rowOf(dearer, '6001')?.owesNow).toEqual({
+      people: 1,
+      amountCents: 2000,
+    });
+    // Says paid too: Confirm records what they sent.
+    expect(rowOf(dearer, '6010')?.owesNow?.amountCents).toBe(2000);
+    // Not when they left, when nothing changed, or when the fee went down.
+    expect(rowOf(dearer, '6012')?.owesNow).toBeUndefined();
+    expect(rowOf(list, '6001')?.owesNow).toBeUndefined();
+    const cheaper = { ...fee, amountCents: 1000 };
+    expect(
+      rowOf(buildPaidList(cheaper, PAID_PAYMENTS, rsvps), '6001')?.owesNow,
+    ).toBeUndefined();
+    const guest = listOf(
+      [payment('6001', { state: 'paid', amountCents: 1500 })],
+      [going('6001', 'Sample Abe', 1)],
+    );
+    expect(rowOf(guest, '6001')).toMatchObject({
+      amountCents: 1500,
+      owesNow: { people: 2, amountCents: 3000 },
+      can: { undo: { people: 1, amountCents: 1500 } },
+    });
+  });
+
+  it('"not received" stays on an unpaid row until they say they paid again', () => {
+    const at = new Date('2026-12-07T20:00:00Z');
+    const told = (over: Partial<FeePayment>) =>
+      rowOf(
+        listOf(
+          [payment('6001', { notReceivedAt: at, ...over })],
+          [going('6001', 'Sample Abe')],
+        ),
+        '6001',
+      )?.notReceived;
+    expect(told({})).toBe(true);
+    expect(told({ state: 'paid' })).toBe(false);
+    // An older one is not about the refund that came after it.
+    const day = 24 * 60 * 60 * 1000;
+    const refunded = (ms: number) =>
+      told({ state: 'refunded', refundedAt: new Date(at.getTime() + ms) });
+    expect(refunded(day)).toBe(false);
+    expect(refunded(-day)).toBe(true);
+  });
+
+  it('knows where "Not received" takes someone', () => {
+    const where = (
+      over: Partial<FeePayment>,
+      people: ReturnType<typeof going>[],
+    ) =>
+      rowOf(
+        listOf([payment('6001', { state: 'says_paid', ...over })], people),
+        '6001',
+      )?.withoutIt;
+    const abe = [going('6001', 'Sample Abe')];
+    expect(where({}, abe)).toBe('not-paid');
+    expect(where({}, [])).toBe('off-list');
+    expect(where({ refundedBefore: true }, abe)).toBe('refunded');
   });
 
   it('a removed fee: every paid row offers the refund, and a refunded one is not asked to pay', () => {

@@ -209,6 +209,38 @@ async function signedIn(options: Parameters<typeof setup>[0] = {}) {
 /** One space for any run of whitespace, and none before a tag's close. */
 const squash = (text: string) => text.replace(/\s+/g, ' ').replace(/ >/g, '>');
 
+describe('after the host pressed "Not received"', () => {
+  it('the person is told, sees how to pay, and can say it again', async () => {
+    const { get, post, payments } = await signedIn({
+      seed: {
+        fees: [sampleFee({ hostMemberId: DEE })],
+        handles: { [DEE]: SAMPLE_HANDLES },
+        payments: [
+          paid({
+            state: 'unpaid',
+            method: null,
+            people: 1,
+            amountCents: null,
+            saidAt: null,
+            settledAt: null,
+            notReceivedAt: new Date('2026-12-01T19:00:00Z'),
+          }),
+        ],
+      },
+    });
+    const text = squash((await get()).text);
+    expect(text).toContain('did not get your payment yet');
+    expect(text).toContain('Check that it was sent.');
+    expect(text).toContain('sample-dee');
+    const said = { slug: SLUG, method: 'venmo', amount: '1500' };
+    expect((await post('said', said)).status).toBe(303);
+    expect(payments[0].state).toBe('says_paid');
+    const after = squash((await get()).text);
+    expect(after).toContain('You said you paid with Venmo');
+    expect(after).not.toContain('did not get your payment');
+  });
+});
+
 describe('the pay page, signed out', () => {
   it('shows the amount and a way to sign in, and nothing to pay with', async () => {
     const { req, store } = await setup();

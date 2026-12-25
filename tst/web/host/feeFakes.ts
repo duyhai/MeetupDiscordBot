@@ -12,6 +12,7 @@ import {
   FeeOwnerError,
   FeePayment,
   NewEventFee,
+  PaidHow,
   Tick,
 } from '../../../src/lib/repositories/postgresEventFeeRepository.js';
 
@@ -100,7 +101,12 @@ export function fakeFeeStore(
 ) {
   const fees = new Map((seed.fees ?? []).map((fee) => [fee.id, { ...fee }]));
   const handles = new Map(Object.entries(seed.handles ?? {}));
-  const payments = (seed.payments ?? []).map((p) => ({ ...p }));
+  const payments: Array<
+    FeePayment & {
+      /** What they said, once the host has said otherwise. */
+      saidMethod?: FeePayment['method'];
+    }
+  > = (seed.payments ?? []).map((p) => ({ ...p }));
   const trail: Array<{
     feeId: string | null;
     action: FeeAction;
@@ -108,8 +114,9 @@ export function fakeFeeStore(
     meetupMemberId: string | null;
   }> = [];
   /** Refunded payments as they were, while the person pays again. */
-  const earlier = new Map<FeePayment, FeePayment[]>();
-  const keepEarlier = (row: FeePayment) => {
+  type Row = FeePayment & { saidMethod?: FeePayment['method'] };
+  const earlier = new Map<FeePayment, Row[]>();
+  const keepEarlier = (row: Row) => {
     earlier.set(row, [...(earlier.get(row) ?? []), { ...row }]);
   };
   const stepBack = (row: FeePayment) => {
@@ -121,6 +128,7 @@ export function fakeFeeStore(
         method: null,
         amountCents: null,
         saidAt: null,
+        saidMethod: null,
         settledAt: null,
         refundedAt: null,
       },
@@ -270,6 +278,8 @@ export function fakeFeeStore(
         row.settledAt = null;
         row.refundedAt = null;
         row.method = method;
+        row.saidMethod = null;
+        row.notReceivedAt = null;
         row.saidAt = new Date('2026-12-06T20:00:00Z');
         trail.push({
           feeId,
@@ -350,14 +360,20 @@ export function fakeFeeStore(
       ) {
         row.state = 'says_paid';
         row.settledAt = null;
+        row.method = row.saidMethod ?? row.method;
+        row.saidMethod = null;
       } else if (input.action === 'undo') {
         stepBack(row);
+      } else if (input.action === 'not-received') {
+        stepBack(row);
+        row.notReceivedAt = new Date('2026-12-07T21:00:00Z');
       } else {
         if (input.action === 'mark-paid') {
           if (row.state === 'refunded') {
             keepEarlier(row);
           }
           row.method = null;
+          row.saidMethod = null;
           row.saidAt = null;
         }
         row.state = 'paid';
@@ -368,7 +384,41 @@ export function fakeFeeStore(
       }
       trail.push({
         feeId: input.feeId,
-        action: input.action === 'mark-paid' ? 'mark_paid' : input.action,
+        action:
+          input.action === 'mark-paid'
+            ? 'mark_paid'
+            : input.action === 'not-received'
+              ? 'not_received'
+              : input.action,
+        actor: input.actor,
+        meetupMemberId: input.meetupMemberId,
+      });
+      return true;
+    }),
+    setPaidHow: vi.fn(async (input: PaidHow) => {
+      const fee = fees.get(input.feeId);
+      const row = paymentOf(input.feeId, input.meetupMemberId);
+      if (
+        fee?.hostMemberId !== input.actor ||
+        row?.state !== 'paid' ||
+        row.people !== input.people ||
+        (row.amountCents ?? fee.amountCents * row.people) !== input.amountCents
+      ) {
+        return false;
+      }
+      if (row.method === input.method) {
+        return true;
+      }
+      if (row.method !== input.seen) {
+        return false;
+      }
+      if (row.saidAt !== null) {
+        row.saidMethod ??= row.method;
+      }
+      row.method = input.method;
+      trail.push({
+        feeId: input.feeId,
+        action: 'paid_how',
         actor: input.actor,
         meetupMemberId: input.meetupMemberId,
       });

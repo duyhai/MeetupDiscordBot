@@ -3,16 +3,22 @@ import type {
   FeePayment,
   PaymentState,
 } from '../repositories/postgresEventFeeRepository.js';
-import { METHOD_NAMES } from './feeRules.js';
+import { METHOD_NAMES, PayMethod } from './feeRules.js';
 import type { EventRsvps } from './rsvpRead.js';
 
 export type PaidGroup =
-  'says-paid' | 'not-paid' | 'paid' | 'paid-not-going' | 'waitlist';
+  | 'says-paid'
+  | 'not-paid'
+  | 'paid'
+  | 'refunded-going'
+  | 'paid-not-going'
+  | 'waitlist';
 /** Top to bottom: the rows that need the host come first. */
 export const PAID_GROUPS: readonly PaidGroup[] = [
   'says-paid',
   'not-paid',
   'paid',
+  'refunded-going',
   'paid-not-going',
   'waitlist',
 ];
@@ -26,9 +32,22 @@ export type PaidPill =
   | 'Refunded'
   | 'Waitlist';
 
-/** What the host can do to a row: the one button on it. */
-export const TICK_ACTIONS = ['confirm', 'mark-paid', 'undo', 'refund'] as const;
+/** What the host can do to a row: its main button, and behind the name. */
+export const TICK_ACTIONS = [
+  'confirm',
+  'not-received',
+  'how',
+  'mark-paid',
+  'undo',
+  'refund',
+] as const;
 export type TickAction = (typeof TICK_ACTIONS)[number];
+
+/** How someone paid: a way the site knows, or cash. */
+export type PaidWith = PayMethod | 'cash';
+export const paidWithName = (method: PaidWith) => {
+  return method === 'cash' ? 'Cash' : METHOD_NAMES[method];
+};
 
 /** What a press on a row is about: the amount and people it shows. */
 export interface Quote {
@@ -45,8 +64,8 @@ export interface PaidRow {
   people: number;
   /** What they owe now, or what was recorded when they (said they) paid. */
   amountCents: number;
-  /** 'Venmo', 'Cash'; null when nobody said how. */
-  method: string | null;
+  /** Null when nobody said how. */
+  method: PaidWith | null;
   /** When they said they paid, were marked paid, or were refunded. */
   when: Date | null;
   /** Opened the pay page. */
@@ -55,8 +74,16 @@ export interface PaidRow {
   code: string | null;
   /** On the event's going list now; null when Meetup could not say. */
   going: boolean | null;
-  /** The one button on the row. */
+  /** What they owe now, when that is more than was recorded. */
+  owesNow?: Quote;
+  /** The host said the money never came, and nothing was said since. */
+  notReceived: boolean;
+  /** Where "Not received" takes them. */
+  withoutIt: 'not-paid' | 'refunded' | 'off-list';
+  /** The main button on the row. */
   action: TickAction | null;
+  /** The presses behind the name: every other one the state allows. */
+  more: TickAction[];
   /** Every press the stored state allows, and what each is about. */
   can: Partial<Record<TickAction, Quote>>;
   /** Refunded, and going again: what they were given back, and when. */
@@ -90,7 +117,7 @@ function groupOf(
     case 'paid':
       return going === false ? 'paid-not-going' : 'paid';
     case 'refunded':
-      return owesAgain ? 'not-paid' : 'paid-not-going';
+      return owesAgain ? 'refunded-going' : 'paid-not-going';
     default:
       return 'not-paid';
   }
@@ -114,7 +141,7 @@ function pillOf(
 }
 
 /**
- * The likeliest press for the row's one button. A paid row offers the
+ * The likeliest press, for the row's main button. A paid row offers the
  * refund when they left, when nobody is asked to pay any more, and when
  * Meetup cannot say who is going.
  */
@@ -144,9 +171,9 @@ function pressesOf(
 ): PaidRow['can'] {
   switch (state) {
     case 'says_paid':
-      return { confirm: recorded, undo: recorded };
+      return { confirm: recorded, 'not-received': recorded };
     case 'paid':
-      return { undo: recorded, refund: recorded };
+      return { how: recorded, undo: recorded, refund: recorded };
     case 'refunded':
       return { undo: recorded, ...(owed ? { 'mark-paid': owed } : {}) };
     default:
@@ -187,6 +214,7 @@ export function buildPaidList(
     'says-paid': [],
     'not-paid': [],
     paid: [],
+    'refunded-going': [],
     'paid-not-going': [],
     waitlist: [],
   };
@@ -232,7 +260,15 @@ export function buildPaidList(
         guestsUnknown = true;
       }
       const opened = payment?.openedAt != null;
-      const method = payment?.method ?? null;
+      const action = actionOf(state, going, asking, owesAgain);
+      // With Meetup down a refunded person may still be going again.
+      const can = pressesOf(state, recorded, mayOwe ? owed : undefined);
+      const dearer =
+        (state === 'paid' || state === 'says_paid') &&
+        mayOwe &&
+        live !== undefined &&
+        owed.amountCents > recorded.amountCents;
+      const toldAt = payment?.notReceivedAt?.getTime();
       const row: PaidRow = {
         meetupMemberId: id,
         name: live?.name ?? waiting.get(id)?.name ?? names.get(id) ?? NO_NAME,
@@ -240,12 +276,7 @@ export function buildPaidList(
         pill: pillOf(state, going, opened),
         people,
         amountCents,
-        method:
-          method === null
-            ? null
-            : method === 'cash'
-              ? 'Cash'
-              : METHOD_NAMES[method],
+        method: payment?.method ?? null,
         when:
           {
             unpaid: null,
@@ -256,13 +287,22 @@ export function buildPaidList(
         opened,
         code: payment?.code ?? null,
         going,
-        action: actionOf(state, going, asking, owesAgain),
-        can: pressesOf(
-          state,
-          recorded,
-          // With Meetup down a refunded person may still be going again.
-          mayOwe ? owed : undefined,
+        ...(dearer ? { owesNow: owed } : {}),
+        notReceived:
+          toldAt !== undefined &&
+          (state === 'unpaid' ||
+            (state === 'refunded' &&
+              toldAt > (payment?.refundedAt?.getTime() ?? 0))),
+        withoutIt: payment?.refundedBefore
+          ? 'refunded'
+          : mayOwe
+            ? 'not-paid'
+            : 'off-list',
+        action,
+        more: TICK_ACTIONS.filter(
+          (press) => press !== action && can[press] !== undefined,
         ),
+        can,
         state,
         ...(owesAgain
           ? {
@@ -291,7 +331,10 @@ export function buildPaidList(
         opened: false,
         code: null,
         going: false,
+        notReceived: false,
+        withoutIt: 'off-list',
         action: null,
+        more: [],
         can: {},
         state,
       });
@@ -303,6 +346,7 @@ export function buildPaidList(
     (a, b) => Number(b.opened) - Number(a.opened) || byName(a, b),
   );
   groups.paid.sort(byWhen);
+  groups['refunded-going'].sort(byWhen);
   groups['paid-not-going'].sort(byWhen);
   groups.waitlist.sort(byName);
 
@@ -310,6 +354,7 @@ export function buildPaidList(
     ...groups['says-paid'].filter((row) => row.going !== false),
     ...groups['not-paid'],
     ...groups.paid,
+    ...groups['refunded-going'],
   ];
   const sum = (rows: readonly PaidRow[]) =>
     rows.reduce((total, row) => total + row.amountCents, 0);

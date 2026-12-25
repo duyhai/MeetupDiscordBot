@@ -1020,6 +1020,14 @@ export function checkinTarget(id: string): SafeHtml {
 }
 
 /**
+ * Where a page opened after Mark paid scrolls to: inside the closed part of
+ * the person's row on the paid list, which the browser then opens.
+ */
+export function paidHowTarget(id: string): SafeHtml {
+  return mintHtml(`<span id="how-${memberId(id)}" class="pl-target"></span>`);
+}
+
+/**
  * The stylesheet file's address (siteStyle.ts): /assets/site.<hash>.css,
  * the hash 16 lowercase hex digits and nothing else. Minted here, as every
  * SafeUrl is; localUrl stays /dashboard and /host only.
