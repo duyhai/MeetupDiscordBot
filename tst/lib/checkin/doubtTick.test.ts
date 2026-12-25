@@ -10,6 +10,7 @@ import {
   DoubtTickDeps,
   runDoubtTick,
 } from '../../../src/lib/checkin/doubtTick.js';
+import { checkinNoteLinks } from '../../../src/lib/checkin/noteLinks.js';
 import type { LogEntry } from '../../../src/lib/helpers/discordLogger.js';
 import { EventNotFoundError } from '../../../src/lib/fees/rsvpRead.js';
 import { sampleEvent } from '../../web/host/checkinFakes.js';
@@ -20,6 +21,7 @@ const waiting = (n: number) =>
     eventId: String(900 + i),
     memberId: String(1001 + i),
     host: '4242',
+    via: 'host',
   }));
 
 function setup(over: Partial<DoubtTickDeps> = {}, n = 1) {
@@ -60,6 +62,37 @@ describe('runDoubtTick', () => {
     expect(entry.title).toBe('Check-in: host was not sure about a photo');
     expect(JSON.stringify(entry.fields)).toContain('Sample Dumpling Night');
     expect(store.noteSent).toHaveBeenCalledWith('7');
+  });
+
+  it('has the links every note has, and calls leadership looking in what they are', async () => {
+    const { deps, store, alert } = setup();
+    await runDoubtTick(deps);
+    store.waitingDoubts.mockResolvedValue([
+      { ...waiting(1)[0], via: 'leadership' },
+    ]);
+    await runDoubtTick(deps);
+    const [fromHost, fromLeader] = alert.mock.calls.map(([entry]) => entry);
+    const open = (entry: LogEntry) =>
+      entry.fields?.find((f) => f.name === 'Open')?.value;
+    expect(open(fromHost)).toBe(
+      checkinNoteLinks({
+        eventId: '900',
+        memberId: '1001',
+        sentBy: '4242',
+        via: 'host',
+      }),
+    );
+    expect(fromLeader.title).toBe(
+      'Check-in: leadership was not sure about a photo',
+    );
+    expect(fromLeader.fields?.map((f) => f.name)).toEqual([
+      'Event',
+      'Sent by leadership',
+      'Attendee',
+      'Open',
+    ]);
+    expect(open(fromLeader)).toContain("Sender's Meetup profile");
+    expect(JSON.stringify(fromLeader)).not.toMatch(/\bhost\b(?!\/)/i);
   });
 
   it('touches nothing while check-in is Off', async () => {
@@ -130,8 +163,8 @@ describe('runDoubtTick', () => {
     it('hold up no other note, however many are older, and are asked for once', async () => {
       const app = from([
         ...waiting(DOUBTS_PER_TICK + 5).map((d) => ({ ...d, eventId: '900' })),
-        { eventId: '901', memberId: '5001', host: '4242' },
-        { eventId: '901', memberId: '5002', host: '4242' },
+        { eventId: '901', memberId: '5001', host: '4242', via: 'host' },
+        { eventId: '901', memberId: '5002', host: '4242', via: 'host' },
       ]);
       const event = unreadable((id) => id === '900');
       expect(await runDoubtTick({ ...app.deps, event })).toBe(2);

@@ -119,6 +119,23 @@ describe('discordLogger', () => {
     expect(sendMock.mock.calls[1][0]).not.toHaveProperty('enforceNonce');
   });
 
+  it('an entry with a nonce keeps it when it has pictures, also when they are refused', async () => {
+    const client = makeClient(sendMock);
+    sendMock.mockRejectedValueOnce(
+      Object.assign(new Error('too large'), { status: 413 }),
+    );
+    await logAlert(
+      client,
+      { title: 'Sample', nonce: 'abc' },
+      { pictures: [{ jpeg: Buffer.from('x'), alt: 'Sample picture' }] },
+    );
+    expect(
+      sendMock.mock.calls.map(
+        ([payload]) => (payload as { nonce?: string }).nonce,
+      ),
+    ).toEqual(['abc', 'abc']);
+  });
+
   it('logAlert includes fields in the embed', async () => {
     const client = makeClient(sendMock);
     await logAlert(client, {

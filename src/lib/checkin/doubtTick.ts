@@ -102,7 +102,7 @@ export async function runDoubtTick(deps: DoubtTickDeps): Promise<number> {
     const left = unread();
     // eslint-disable-next-line no-await-in-loop -- one look after the other
     const waiting = await store.waitingDoubts(since, DOUBTS_PER_TICK, left);
-    for (const { eventId, memberId, host } of waiting) {
+    for (const { eventId, memberId, host, via } of waiting) {
       // eslint-disable-next-line no-await-in-loop -- one note at a time
       const event = await about(eventId);
       if (event === null) {
@@ -125,7 +125,7 @@ export async function runDoubtTick(deps: DoubtTickDeps): Promise<number> {
           eventId,
           ...event,
           sentBy: host,
-          via: 'host',
+          via,
           memberId,
         },
       );

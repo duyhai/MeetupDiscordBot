@@ -92,6 +92,7 @@ const hostAs = (
 const COHOST = hostAs(COHOST_ID);
 const OTHER_HOST = hostAs('7001');
 const LEADER = hostAs('8001', ['leadership']);
+const LEADER_HOST = hostAs(HOST_ID, ['leadership']);
 
 function fakeStore(seed: { marks?: CheckinMark[]; finished?: boolean } = {}) {
   const marks = new Map((seed.marks ?? []).map((m) => [m.memberId, m]));
@@ -555,6 +556,9 @@ async function setup(
   };
 }
 
+/** The n-th note that went to leadership. */
+const entryOf = (app: { alert: { mock: { calls: unknown[][] } } }, n = 0) =>
+  app.alert.mock.calls[n][0] as LogEntry;
 const ANA = idOf('Ana');
 const BAO = idOf('Bao');
 const GETS = [PAGE, `${PAGE}/photo/${ANA}`];
@@ -877,6 +881,7 @@ describe('POST mark', () => {
       memberId: BAO,
       answer: 'here',
       markedBy: HOST_ID,
+      via: 'host',
       at: expect.any(Date) as Date,
       queued: false,
       sent: undefined,
@@ -1100,9 +1105,6 @@ describe('POST mark', () => {
 });
 
 describe('quiet notes to leadership', () => {
-  const entryOf = (app: { alert: { mock: { calls: unknown[][] } } }, n = 0) =>
-    app.alert.mock.calls[n][0] as LogEntry;
-
   it('"not sure" records the mark and tells leadership once, with ids and no names', async () => {
     const app = await setup();
     const first = await app.post(`${PAGE}/mark`, {
@@ -1999,6 +2001,7 @@ describe('marks that waited on a phone', () => {
       memberId: BAO,
       answer: 'here',
       markedBy: HOST_ID,
+      via: 'host',
       at: expect.any(Date) as Date,
       queued: true,
       sent: undefined,
@@ -2104,6 +2107,7 @@ describe('marks that waited on a phone', () => {
         eventId: EVENT_ID,
         memberId: ANA,
         host: HOST_ID,
+        via: 'host',
         at: expect.any(Date) as Date,
         sent: undefined,
       });
@@ -2307,6 +2311,90 @@ describe('a "not sure" that cannot be a mark still reaches leadership', () => {
       expect(other.headers['x-checkin-told']).toBeUndefined();
     }
     expect(app.store.doubt).toHaveBeenCalledTimes(2);
+  });
+
+  const CLOSED = new Date(END.getTime() + 7 * DAY + 1);
+  it.each([
+    ['leadership looking in', LEADER, true, 'leadership'],
+    ['a host who is also a leader', LEADER_HOST, true, 'host'],
+    [
+      'a host who is also a leader, with Discord down',
+      LEADER_HOST,
+      new Error('Discord down'),
+      'host',
+    ],
+  ] as const)(
+    'from %s it is never a correction, closed or gone from the list, whatever the page showed',
+    async (_who, who, isLeadership, via) => {
+      const markedBy = (who as { meetupMemberId: string }).meetupMemberId;
+      for (const when of [{ now: CLOSED }, { event: LEFT }]) {
+        for (const over of [
+          { seen: 'here' },
+          { seen: '' },
+          {},
+          { seen: 'here', t: '1000', now: '2000', s: '3' },
+        ]) {
+          // eslint-disable-next-line no-await-in-loop
+          const app = await setup({
+            who,
+            isLeadership,
+            seed: { marks: [markOf('Ana', 'here', COHOST_ID)] },
+            ...when,
+          });
+          // eslint-disable-next-line no-await-in-loop
+          const res = await notSure(app, ANA, over);
+          expect(res.status).toBe(400);
+          expect(res.text).toContain(TOLD);
+          expect(res.text).not.toContain('Only Here or No-show');
+          expect(app.store.mark).not.toHaveBeenCalled();
+          expect(app.marks.get(ANA)?.answer).toBe('here');
+          expect(app.store.doubt).toHaveBeenCalledWith(
+            expect.objectContaining({ memberId: ANA, host: markedBy, via }),
+          );
+          const entry = entryOf(app);
+          expect(entry.title).toBe(
+            `Check-in: ${via} was not sure about a photo`,
+          );
+          expect(entry.fields?.at(-1)).toEqual({
+            name: 'Open',
+            value: checkinNoteLinks({
+              eventId: EVENT_ID,
+              memberId: ANA,
+              sentBy: markedBy,
+              via,
+            }),
+          });
+        }
+      }
+    },
+  );
+
+  it('also after leadership took the mark of someone who left away', async () => {
+    const app = await setup({
+      who: LEADER,
+      isLeadership: true,
+      event: LEFT,
+      seed: { marks: [markOf('Ana', 'here')] },
+      now: CLOSED,
+    });
+    const gone = await app.post(`${PAGE}/mark`, {
+      memberId: ANA,
+      answer: '',
+      seen: 'here',
+    });
+    expect(gone.status).toBe(303);
+    const res = await notSure(app, ANA, { seen: 'here' });
+    expect(res.status).toBe(400);
+    expect(res.text).toContain(TOLD);
+    expect(app.marks.has(ANA)).toBe(false);
+  });
+
+  it('an accepted one says who it is from too', async () => {
+    const app = await setup({ who: LEADER, isLeadership: true });
+    expect((await notSure(app)).status).toBe(204);
+    expect(app.store.mark).toHaveBeenCalledWith(
+      expect.objectContaining({ answer: 'not-sure', via: 'leadership' }),
+    );
   });
 
   it('when the photo is gone', async () => {
@@ -2604,6 +2692,52 @@ describe('a note that Discord did not take', () => {
     );
     expect(app.notes.map((n) => n.kind)).toEqual(['not-on-list']);
   });
+
+  it.each([
+    ['a host', HOST, 'host', HOST_ID],
+    ['leadership', LEADER, 'leadership', '8001'],
+  ] as const)(
+    'every kind of note from %s has its links, also when it is sent again',
+    async (_who, who, via, sentBy) => {
+      let up = false;
+      const app = await setup({
+        who,
+        isLeadership: true,
+        alert: async () => up,
+      });
+      const twice = async (path: string, body: Record<string, string>) => {
+        up = false;
+        await app.post(path, body);
+        up = true;
+        await app.post(path, body);
+      };
+      await twice(`${PAGE}/note`, { kind: 'not-on-list' });
+      const note = app.notes[0].id;
+      await twice(`${PAGE}/note`, {
+        kind: 'not-on-list',
+        add: '1',
+        note,
+        text: 'red jacket',
+      });
+      await app.post(`${PAGE}/note`, { kind: 'pass-on', memberId: ANA });
+      up = false;
+      await app.post(`${PAGE}/mark`, { memberId: ANA, answer: 'not-sure' });
+      up = true;
+      await app.post(`${PAGE}/note`, { kind: 'not-sure', memberId: ANA });
+      const about = [undefined, undefined, undefined, undefined, ANA, ANA, ANA];
+      expect(app.alert).toHaveBeenCalledTimes(about.length);
+      about.forEach((memberId, n) => {
+        const { fields } = entryOf(app, n);
+        expect(fields?.at(-1)).toEqual({
+          name: 'Open',
+          value: checkinNoteLinks({ eventId: EVENT_ID, memberId, sentBy, via }),
+        });
+        expect(fields?.map((f) => f.name)).toContain(
+          via === 'host' ? 'Host' : 'Sent by leadership',
+        );
+      });
+    },
+  );
 
   it('a thrown post is the same as a refused one, and five failures use up none of the five', async () => {
     const app = await setup({

@@ -1,11 +1,23 @@
 import pg from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 
+import { runDoubtTick } from '../../src/lib/checkin/doubtTick.js';
+import { checkinNoteLinks } from '../../src/lib/checkin/noteLinks.js';
 import type { CheckinAnswer } from '../../src/lib/checkin/types.js';
+import type { LogEntry } from '../../src/lib/helpers/discordLogger.js';
 import {
   PostgresCheckinRepository,
   ensureCheckinSchema,
 } from '../../src/lib/repositories/postgresCheckinRepository.js';
+import { sampleEvent } from '../web/host/checkinFakes.js';
 import { useIsolatedSchema } from './isolatedSchema.js';
 
 // Requires DATABASE_URL against a throwaway Postgres; skipped otherwise.
@@ -445,6 +457,107 @@ const T = Date.parse('2026-12-12T02:30:00Z');
       });
     });
 
+    describe('a "not sure" that arrives after leadership corrected the mark', () => {
+      const phone = (seq: number) => ({
+        eventId: EVENT,
+        memberId: ANA,
+        host: HOST,
+        at: new Date(T + seq * 1000),
+        sent: { client: 'phone-a', seq },
+      });
+      const mark = (
+        answer: CheckinAnswer | null,
+        over: Partial<Parameters<typeof repo.mark>[0]> = {},
+      ) =>
+        repo.mark({
+          eventId: EVENT,
+          memberId: ANA,
+          answer,
+          markedBy: COHOST,
+          at: new Date(T),
+          ...over,
+        });
+      const correct = (answer: CheckinAnswer | null, seen: CheckinAnswer) =>
+        mark(answer, {
+          markedBy: '8001',
+          at: new Date(T + 60_000),
+          seen,
+          late: true,
+        });
+      const doubts = async () =>
+        (
+          await pool.query<{ doubted_at: Date; withdrawn: boolean }>(
+            'SELECT doubted_at, withdrawn FROM event_checkin_doubts',
+          )
+        ).rows;
+      const waiting = async () =>
+        (await repo.waitingDoubts(new Date(0), 10)).map((d) => d.host);
+
+      it.each(['here', 'no-show', null] as const)(
+        'is kept with its own date and told; the correction to %s stands',
+        async (answer) => {
+          await mark('matched');
+          await correct(answer, 'matched');
+          await repo.doubt(phone(8));
+          expect(await doubts()).toEqual([
+            { doubted_at: new Date(T + 8000), withdrawn: false },
+          ]);
+          expect(await waiting()).toEqual([HOST]);
+          expect((await repo.marksOf(EVENT)).map((m) => m.answer)).toEqual(
+            answer === null ? [] : [answer],
+          );
+          expect(await repo.photoChecked([ANA])).toEqual(new Set());
+        },
+      );
+
+      it('settled by the same phone: counts for the photo again once leadership took that match back, and is no news', async () => {
+        await mark('matched', {
+          markedBy: HOST,
+          at: new Date(T + 9000),
+          queued: true,
+          sent: { client: 'phone-a', seq: 9 },
+        });
+        // While the match stands it stays settled.
+        await repo.doubt(phone(8));
+        expect(await doubts()).toEqual([]);
+        await correct('here', 'matched');
+        await repo.doubt(phone(8));
+        // As when it had arrived before the match.
+        const kept = [{ doubted_at: new Date(T + 8000), withdrawn: true }];
+        expect(await doubts()).toEqual(kept);
+        expect(await waiting()).toEqual([]);
+        // The same when it comes as a mark, before the phone hears of closing.
+        await pool.query('TRUNCATE event_checkin_doubts');
+        await mark('not-sure', {
+          markedBy: HOST,
+          at: phone(8).at,
+          queued: true,
+          sent: phone(8).sent,
+        });
+        expect(await doubts()).toEqual(kept);
+        expect((await repo.marksOf(EVENT))[0].answer).toBe('here');
+        // One of theirs that is newer than the match is news, and stays so.
+        await repo.doubt(phone(12));
+        await repo.doubt(phone(8));
+        expect(await doubts()).toEqual([
+          { doubted_at: new Date(T + 12_000), withdrawn: false },
+        ]);
+        expect(await waiting()).toEqual([HOST]);
+      });
+
+      it('taken back by the same phone removing the mark, it stays gone', async () => {
+        await mark('here');
+        await mark(null, {
+          markedBy: HOST,
+          at: new Date(T + 9000),
+          queued: true,
+          sent: { client: 'phone-a', seq: 9 },
+        });
+        await repo.doubt(phone(8));
+        expect(await doubts()).toEqual([]);
+      });
+    });
+
     describe('what still has to reach leadership', () => {
       const about = {
         eventId: EVENT,
@@ -465,7 +578,7 @@ const T = Date.parse('2026-12-12T02:30:00Z');
         await doubt();
         await doubt(COHOST);
         expect(await waiting()).toEqual([
-          { eventId: EVENT, memberId: ANA, host: HOST },
+          { eventId: EVENT, memberId: ANA, host: HOST, via: 'host' },
         ]);
         expect(await waiting(new Date(T + 1))).toEqual([]);
         const claim = await repo.claimNote(about);
@@ -496,6 +609,83 @@ const T = Date.parse('2026-12-12T02:30:00Z');
           repo.claimNote(about),
         ]);
         expect(both.map((c) => c.state).sort()).toEqual(['claimed', 'sending']);
+      });
+
+      it('says when it is from leadership looking in, a mark or not, as they said it last', async () => {
+        const said = (via: 'host' | 'leadership', at: number) =>
+          repo.doubt({
+            eventId: EVENT,
+            memberId: ANA,
+            host: HOST,
+            via,
+            at: new Date(T + at),
+          });
+        const whose = async () => (await waiting()).map((d) => d.via);
+        await said('leadership', 0);
+        expect(await whose()).toEqual(['leadership']);
+        await said('host', 2000);
+        expect(await whose()).toEqual(['host']);
+        // An older one that arrives later does not change it.
+        await said('leadership', 1000);
+        expect(await whose()).toEqual(['host']);
+        await repo.mark({
+          eventId: EVENT,
+          memberId: ANA,
+          answer: 'not-sure',
+          markedBy: HOST,
+          via: 'leadership',
+          at: new Date(T + 3000),
+        });
+        expect(await whose()).toEqual(['leadership']);
+        // Nor does what becomes of the mark.
+        await repo.mark({
+          eventId: EVENT,
+          memberId: ANA,
+          answer: 'here',
+          markedBy: COHOST,
+          at: new Date(T + 4000),
+        });
+        expect(await whose()).toEqual(['leadership']);
+      });
+
+      it('one cut off half way goes again with the 5-minute job, with its links and who it is from', async () => {
+        await repo.doubt({
+          eventId: EVENT,
+          memberId: ANA,
+          host: HOST,
+          via: 'leadership',
+          at: new Date(),
+        });
+        const alert = vi.fn(async (_entry: LogEntry) => true);
+        const tick = () =>
+          runDoubtTick({
+            now: () => new Date(),
+            active: async () => true,
+            store: async () => repo,
+            event: async () => sampleEvent(),
+            alert,
+          });
+        await repo.claimNote(about);
+        expect(await tick()).toBe(0);
+        await pool.query(
+          `UPDATE event_checkin_notes SET sent_at = now() - interval '6 minutes'`,
+        );
+        expect(await tick()).toBe(1);
+        expect(await tick()).toBe(0);
+        expect(alert).toHaveBeenCalledTimes(1);
+        const [entry] = alert.mock.calls[0];
+        expect(entry.title).toBe(
+          'Check-in: leadership was not sure about a photo',
+        );
+        expect(entry.fields?.at(-1)).toEqual({
+          name: 'Open',
+          value: checkinNoteLinks({
+            eventId: EVENT,
+            memberId: ANA,
+            sentBy: HOST,
+            via: 'leadership',
+          }),
+        });
       });
 
       it('leaves out the events it is told to, so newer ones are reached', async () => {
@@ -530,7 +720,7 @@ const T = Date.parse('2026-12-12T02:30:00Z');
     it('tables made before this get the new columns, twice without harm', async () => {
       await pool.query(
         `ALTER TABLE event_checkin_notes DROP COLUMN state, DROP COLUMN person_no, DROP COLUMN once;
-         ALTER TABLE event_checkin_doubts DROP COLUMN withdrawn`,
+         ALTER TABLE event_checkin_doubts DROP COLUMN withdrawn, DROP COLUMN by_leadership`,
       );
       await Promise.all([ensureCheckinSchema(pool), ensureCheckinSchema(pool)]);
       expect((await report()).person).toBe(1);

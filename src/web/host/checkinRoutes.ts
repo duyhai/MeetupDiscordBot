@@ -827,7 +827,14 @@ export function registerCheckinRoutes(
       const usable = at.getTime() >= opensAt(access.event).getTime();
       await (
         await deps.store()
-      ).doubt({ eventId, memberId, host, at: usable ? at : arrived, sent });
+      ).doubt({
+        eventId,
+        memberId,
+        host,
+        via: access.via,
+        at: usable ? at : arrived,
+        sent,
+      });
       return tellNotSure();
     };
     const stale = (told = '') =>
@@ -987,6 +994,7 @@ export function registerCheckinRoutes(
         memberId,
         answer: undo(answer) ? null : (answer as HostAnswer),
         markedBy: host,
+        via: access.via,
         at,
         ...(late && { late: true as const }),
         queued,

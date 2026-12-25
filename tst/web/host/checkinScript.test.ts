@@ -10,6 +10,7 @@ import type {
   CheckinMark,
 } from '../../../src/lib/checkin/types.js';
 import {
+  CheckinPageContext,
   TOLD_LATER,
   TOLD_WORDS,
   checkinBody,
@@ -60,6 +61,8 @@ afterEach(() => {
 function server(
   seed: CheckinMark[] = [],
   over: Parameters<typeof sampleView>[0] = {},
+  /** Someone else than the host. */
+  viewer: Partial<CheckinPageContext> = {},
 ) {
   const marks = new Map(seed.map((m) => [m.memberId, m]));
   const state = {
@@ -102,6 +105,7 @@ function server(
         : /[?&]noted=add-failed/.test(url)
           ? 'add-failed'
           : undefined,
+      ...viewer,
     }).value;
   const fetch = vi.fn(
     async (
@@ -2409,6 +2413,57 @@ describe('CHECKIN_SCRIPT and a "not sure"', () => {
     p.q('[data-ci-ok="all"]')?.click();
     expect(p.notice()?.hidden).toBe(true);
     expect(p.stored()).toEqual([]);
+  });
+
+  it('the closed page for leadership: says they can change the mark, and leaves their forms alone', async () => {
+    const srv = server(
+      ALL_MARKS,
+      { now: new Date(END.getTime() + 8 * 24 * HOUR) },
+      { viewerId: '8001', via: 'leadership', corrects: 'yes' },
+    );
+    srv.state.refuses[ANA] = 400;
+    srv.state.told = 'yes';
+    const p = open(srv, {
+      stored: queue([{ m: ANA, a: 'not-sure', b: 'matched', t: 1, s: 1 }]),
+      query: `?change=${ANA}`,
+    });
+    await p.settle();
+    expect(p.words(p.notice())).toContain(
+      'As leadership you can change the marks in the list.',
+    );
+    expect(p.words(p.notice())).not.toContain('message leadership');
+    expect(p.words(p.row(ANA))).toContain(KNOWS);
+    const form = p.row(ANA)?.querySelector('form');
+    const event = new p.win.Event('submit', {
+      bubbles: true,
+      cancelable: true,
+    });
+    form?.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(p.stored()).toEqual([]);
+  });
+
+  it('someone marked who left the list: the closed page says it in their row', async () => {
+    const without = sampleEvent({ going: PEOPLE.filter((n) => n !== 'Bao') });
+    const srv = server(ALL_MARKS, {
+      event: without,
+      names: new Map([[BAO, 'Sample Bao']]),
+      now: new Date(END.getTime() + 8 * 24 * HOUR),
+    });
+    srv.state.refuses[BAO] = 400;
+    srv.state.told = 'yes';
+    const p = open(srv, {
+      stored: queue([{ m: BAO, a: 'not-sure', b: 'here', t: 1, s: 1 }]),
+    });
+    await p.settle();
+    expect(p.words(p.row(BAO))).toContain(KNOWS);
+    // An answer that is the one saved needs no words.
+    srv.state.refuses[BAO] = 400;
+    const same = open(srv, {
+      stored: queue([{ m: BAO, a: 'here', b: 'here', t: 2, s: 2 }]),
+    });
+    await same.settle();
+    expect(same.notice()?.hidden).toBe(true);
   });
 
   it('a note that went later: the closed page says so when it is read again', async () => {

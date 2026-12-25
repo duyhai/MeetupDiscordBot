@@ -1028,7 +1028,7 @@ function leftSection(d: Draw, closed = false): SafeHtml | '' {
         const p = { ...left, hasPhoto: false };
         return ctx.corrects === 'yes'
           ? lateRow(d, p)
-          : html`<li>
+          : html`<li data-ci-answer="${p.mark?.answer ?? ''}">
               ${closed ? checkinTarget(p.memberId) : ''}${avatar(d, p)}
               <div class="ci-who">
                 <span class="ci-name">${p.name}</span>
@@ -1079,7 +1079,11 @@ export function checkinBody(
     .join(' ');
   if (view.phase === 'closed') {
     return html`<div
-      data-ci-closed
+      data-ci-closed="${
+        ctx.corrects === 'yes'
+          ? 'As leadership you can change the marks in the list.'
+          : 'To change a mark, message leadership.'
+      }"
       data-ci-root
       data-ci-event="${view.eventId}"
       data-ci-page="${checkinPath(view.eventId)}"

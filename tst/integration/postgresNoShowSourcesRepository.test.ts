@@ -13,6 +13,7 @@ import {
   PostgresNoShowSourcesRepository,
   ensureNoShowDecisionSchema,
 } from '../../src/lib/repositories/postgresNoShowSourcesRepository.js';
+import { ensurePhotoBackfillSchema } from '../../src/lib/repositories/postgresPhotoBackfillRepository.js';
 import { PostgresReportSnapshotRepository } from '../../src/lib/repositories/postgresReportSnapshotRepository.js';
 import { useIsolatedSchema } from './isolatedSchema.js';
 
@@ -550,6 +551,7 @@ const NOV = { year: 2026, month: 11 };
     });
 
     it('tables that are up to date are only read: a start waits for nobody', async () => {
+      await ensurePhotoBackfillSchema(pool);
       const reader = await pool.connect();
       try {
         await reader.query('BEGIN');
@@ -558,10 +560,12 @@ const NOV = { year: 2026, month: 11 };
           `LOCK TABLE no_show_decisions, no_show_decision_log,
              no_show_forgiveness, no_show_forgiveness_log,
              event_checkin_marks, event_checkin_log, event_checkin_state,
-             event_checkin_notes, member_photo_checks
+             event_checkin_notes, event_checkin_doubts, member_photo_checks,
+             photo_check_batches, photo_check_log, photo_check_left_out
              IN ROW EXCLUSIVE MODE`,
         );
         await ensureCheckinSchema(pool, { lockTimeoutMs: 1000 });
+        await ensurePhotoBackfillSchema(pool, { lockTimeoutMs: 1000 });
         await ensureNoShowDecisionSchema(pool, { lockTimeoutMs: 1000 });
       } finally {
         await reader.query('ROLLBACK');

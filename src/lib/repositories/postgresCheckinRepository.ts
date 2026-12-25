@@ -114,6 +114,8 @@ const NOTES_ONCE_INDEX = `UNIQUE INDEX event_checkin_notes_once
  *   `withdrawn`: that host matched the photo after all, so leadership need
  *   not hear of it any more. A doubt that is not withdrawn and has no sent
  *   note is one leadership still has to hear about (waitingDoubts).
+ *   `by_leadership`: not a host of the event but leadership looking in, so
+ *   that a note sent later calls them what they are.
  * - event_checkin_state: whether the host pressed Finish.
  * - event_checkin_notes: which quiet notes were sent, so one is not sent
  *   twice. It never holds the host's words. Its two checks are re-made when
@@ -165,6 +167,7 @@ CREATE TABLE IF NOT EXISTS event_checkin_doubts (
   PRIMARY KEY (event_id, member_id, host_id)
 );
 ${addColumnSql('event_checkin_doubts', 'withdrawn', 'BOOLEAN NOT NULL DEFAULT false')}
+${addColumnSql('event_checkin_doubts', 'by_leadership', 'BOOLEAN NOT NULL DEFAULT false')}
 CREATE TABLE IF NOT EXISTS event_checkin_state (
   event_id    TEXT PRIMARY KEY CHECK (event_id ~ ${EVENT_ID_SQL}),
   finished_at TIMESTAMPTZ,
@@ -282,9 +285,19 @@ const CUT_OFF = "interval '5 minutes'";
 const NOT_GONE = `(state = 'failed' OR
   (state = 'sending' AND sent_at <= now() - ${CUT_OFF}))`;
 
+/** A "not sure" about somebody's photo, and who said it. */
+interface Doubt {
+  eventId: string;
+  memberId: string;
+  host: string;
+  at: Date;
+  /** Whether they are a host of the event (as when absent), or looking in. */
+  via?: 'host' | 'leadership';
+}
+
 /**
  * Whether this sign-in took a "not sure" back after it: a later answer of
- * its own that was accepted, and matched the photo or removed the mark.
+ * its own that was accepted, and removed the mark or matched the photo.
  */
 async function tookBack(
   client: pg.PoolClient,
@@ -293,16 +306,16 @@ async function tookBack(
     memberId: string;
     sent: { client: string; seq: number };
   },
-): Promise<boolean> {
-  const { rowCount } = await client.query(
-    `SELECT 1 FROM event_checkin_log
+): Promise<'removed' | 'matched' | null> {
+  const { rows } = await client.query<{ new_answer: 'matched' | null }>(
+    `SELECT new_answer FROM event_checkin_log
       WHERE event_id = $1 AND member_id = $2
         AND client = $3 AND client_seq > $4 AND NOT refused
         AND (new_answer IS NULL OR new_answer = 'matched')
-      LIMIT 1`,
+      ORDER BY new_answer NULLS FIRST LIMIT 1`,
     [mark.eventId, mark.memberId, mark.sent.client, mark.sent.seq],
   );
-  return (rowCount ?? 0) > 0;
+  return rows.length > 0 ? (rows[0].new_answer ?? 'removed') : null;
 }
 
 /**
@@ -318,6 +331,12 @@ export const hostSaidAtSql = (m: string) => `COALESCE((
      AND l.actor NOT LIKE 'leadership:%'
    ORDER BY l.id DESC LIMIT 1), ${m}.marked_at)`;
 
+/** The same host's doubt again: the newer one counts, withdrawn or not. */
+const NEWER_DOUBT = `
+  doubted_at = GREATEST(event_checkin_doubts.doubted_at, EXCLUDED.doubted_at),
+  withdrawn = event_checkin_doubts.withdrawn
+    AND EXCLUDED.doubted_at <= event_checkin_doubts.doubted_at`;
+
 /** Before a "not sure" is replaced: its host's doubt is kept, as old as it is. */
 async function keepStandingDoubt(
   client: pg.PoolClient,
@@ -329,25 +348,44 @@ async function keepStandingDoubt(
      SELECT event_id, member_id, marked_by, ${hostSaidAtSql('m')}
        FROM event_checkin_marks m
       WHERE event_id = $1 AND member_id = $2 AND answer = 'not-sure'
-     ON CONFLICT (event_id, member_id, host_id) DO UPDATE
-       SET doubted_at = GREATEST(event_checkin_doubts.doubted_at, EXCLUDED.doubted_at)`,
+     ON CONFLICT (event_id, member_id, host_id) DO UPDATE SET ${NEWER_DOUBT}`,
     [eventId, memberId],
   );
 }
 
 /** A host's doubt about a photo: kept until a later match. */
-async function keepDoubt(
+async function keepDoubt(client: pg.PoolClient, doubt: Doubt): Promise<void> {
+  await client.query(
+    `INSERT INTO event_checkin_doubts
+       (event_id, member_id, host_id, doubted_at, by_leadership)
+     VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (event_id, member_id, host_id) DO UPDATE
+       SET ${NEWER_DOUBT},
+           by_leadership = CASE
+             WHEN EXCLUDED.doubted_at >= event_checkin_doubts.doubted_at
+             THEN EXCLUDED.by_leadership
+             ELSE event_checkin_doubts.by_leadership END`,
+    [
+      doubt.eventId,
+      doubt.memberId,
+      doubt.host,
+      doubt.at,
+      doubt.via === 'leadership',
+    ],
+  );
+}
+
+/** That host matched the photo after all, and after `upTo` when given. */
+async function withdrawDoubt(
   client: pg.PoolClient,
-  doubt: { eventId: string; memberId: string; host: string; at: Date },
+  doubt: Pick<Doubt, 'eventId' | 'memberId' | 'host'>,
+  upTo: Date | null = null,
 ): Promise<void> {
   await client.query(
-    `INSERT INTO event_checkin_doubts (event_id, member_id, host_id, doubted_at)
-     VALUES ($1, $2, $3, $4)
-     ON CONFLICT (event_id, member_id, host_id) DO UPDATE
-       SET doubted_at = GREATEST(event_checkin_doubts.doubted_at, EXCLUDED.doubted_at),
-           withdrawn = event_checkin_doubts.withdrawn
-             AND EXCLUDED.doubted_at <= event_checkin_doubts.doubted_at`,
-    [doubt.eventId, doubt.memberId, doubt.host, doubt.at],
+    `UPDATE event_checkin_doubts SET withdrawn = true
+      WHERE event_id = $1 AND member_id = $2 AND host_id = $3
+        AND ($4::timestamptz IS NULL OR doubted_at <= $4)`,
+    [doubt.eventId, doubt.memberId, doubt.host, upTo],
   );
 }
 
@@ -357,10 +395,7 @@ async function keepDoubt(
  * waits for a save under way, which holds this table, so its row is seen
  * here, and the next save sees the doubt.
  */
-async function takeDoubt(
-  client: pg.PoolClient,
-  doubt: { eventId: string; memberId: string; host: string; at: Date },
-): Promise<void> {
+async function takeDoubt(client: pg.PoolClient, doubt: Doubt): Promise<void> {
   await client.query('LOCK TABLE event_checkin_marks IN ROW EXCLUSIVE MODE');
   await client.query(
     `DELETE FROM member_photo_checks
@@ -368,6 +403,39 @@ async function takeDoubt(
     [doubt.memberId],
   );
   await keepDoubt(client, doubt);
+}
+
+/**
+ * A "not sure" that arrives after later answers of the same sign-in, or that
+ * can be no mark. It counts, unless that sign-in has taken it back since.
+ *
+ * Taken back by a match that is not there any more (leadership corrected
+ * it): the doubt counts for the photo again, as one that was stored before
+ * the match does. It is no news for leadership: its host settled it.
+ */
+async function takeLateDoubt(
+  client: pg.PoolClient,
+  doubt: Doubt,
+  sent?: { client: string; seq: number },
+): Promise<void> {
+  const { eventId, memberId } = doubt;
+  const back = sent && (await tookBack(client, { eventId, memberId, sent }));
+  if (!back) {
+    await takeDoubt(client, doubt);
+    return;
+  }
+  if (back === 'removed') {
+    return;
+  }
+  const matched = await client.query(
+    `SELECT 1 FROM event_checkin_marks
+      WHERE event_id = $1 AND member_id = $2 AND answer = 'matched'`,
+    [eventId, memberId],
+  );
+  if (matched.rows.length === 0) {
+    await takeDoubt(client, doubt);
+    await withdrawDoubt(client, doubt, doubt.at);
+  }
 }
 
 /** One writer per event and member at a time, until the transaction ends. */
@@ -609,6 +677,8 @@ export class PostgresCheckinRepository {
     seen?: CheckinAnswer | null;
     /** Leadership corrects a mark that is there. */
     late?: true;
+    /** Whether `markedBy` is a host of the event (as when absent). */
+    via?: 'host' | 'leadership';
   }): Promise<CheckinMark | null> {
     const { eventId, memberId, answer, markedBy, sent } = input;
     if (
@@ -638,16 +708,19 @@ export class PostgresCheckinRepository {
         const standing =
           current.rows.length > 0 ? toMark(current.rows[0]) : null;
         const old = standing?.answer ?? null;
+        const theirs = {
+          eventId,
+          memberId,
+          host: markedBy,
+          at,
+          via: input.via,
+        };
         /** Called once this answer is known to count as what its host saw. */
         const aboutThePhoto = async (): Promise<void> => {
           if (answer === 'not-sure') {
-            await takeDoubt(client, { eventId, memberId, host: markedBy, at });
+            await takeDoubt(client, theirs);
           } else if (answer === 'matched') {
-            await client.query(
-              `UPDATE event_checkin_doubts SET withdrawn = true
-                WHERE event_id = $1 AND member_id = $2 AND host_id = $3`,
-              [eventId, memberId, markedBy],
-            );
+            await withdrawDoubt(client, theirs);
           }
         };
         /** The same for an answer that is refused: only a doubt counts. */
@@ -691,12 +764,9 @@ export class PostgresCheckinRepository {
             [eventId, memberId, sent.client, sent.seq],
           );
           if (later.rows.length > 0) {
-            if (
-              answer === 'not-sure' &&
+            if (answer === 'not-sure') {
               // Whatever stands now, a co-host's match included.
-              !(await tookBack(client, { eventId, memberId, sent }))
-            ) {
-              await aboutThePhoto();
+              await takeLateDoubt(client, theirs, sent);
             }
             return later.rows[0].refused && old !== answer
               ? new CheckinUnseenError(standing)
@@ -811,14 +881,12 @@ export class PostgresCheckinRepository {
    * counts all the same, unless this sign-in has taken it back since. It
    * writes no mark, no photo check and no line in the log.
    */
-  async doubt(input: {
-    eventId: string;
-    memberId: string;
-    host: string;
-    at: Date;
-    /** Which sign-in sent it, and its place among that sign-in's marks. */
-    sent?: { client: string; seq: number };
-  }): Promise<void> {
+  async doubt(
+    input: Doubt & {
+      /** Which sign-in sent it, and its place among that sign-in's marks. */
+      sent?: { client: string; seq: number };
+    },
+  ): Promise<void> {
     if (
       !EVENT_ID.test(input.eventId) ||
       !MEETUP_ID.test(input.memberId) ||
@@ -830,14 +898,8 @@ export class PostgresCheckinRepository {
       this.pool,
       'check-in doubt transaction',
       async (client) => {
-        const { eventId, memberId, sent } = input;
-        await client.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [
-          CHECKIN_LOCK_CLASS,
-          `${eventId}:${memberId}`,
-        ]);
-        if (!sent || !(await tookBack(client, { eventId, memberId, sent }))) {
-          await takeDoubt(client, input);
-        }
+        await lockCheckinMark(client, input.eventId, input.memberId);
+        await takeLateDoubt(client, input, input.sent);
       },
     );
   }
@@ -866,15 +928,23 @@ export class PostgresCheckinRepository {
     since: Date,
     limit: number,
     without: readonly string[] = [],
-  ): Promise<{ eventId: string; memberId: string; host: string }[]> {
+  ): Promise<
+    {
+      eventId: string;
+      memberId: string;
+      host: string;
+      via: 'host' | 'leadership';
+    }[]
+  > {
     const { rows } = await this.pool.query<{
       event_id: string;
       member_id: string;
       host_id: string;
+      by_leadership: boolean;
     }>(
-      `SELECT event_id, member_id, host_id FROM (
+      `SELECT event_id, member_id, host_id, by_leadership FROM (
          SELECT DISTINCT ON (d.event_id, d.member_id)
-                d.event_id, d.member_id, d.host_id, d.doubted_at
+                d.event_id, d.member_id, d.host_id, d.doubted_at, d.by_leadership
            FROM event_checkin_doubts d
           WHERE NOT d.withdrawn AND d.doubted_at >= $1
             AND d.event_id <> ALL($3::text[])
@@ -892,6 +962,7 @@ export class PostgresCheckinRepository {
       eventId: row.event_id,
       memberId: row.member_id,
       host: row.host_id,
+      via: row.by_leadership ? 'leadership' : 'host',
     }));
   }
 
