@@ -96,6 +96,165 @@ export const TIMELINE_SCRIPT = staticRaw`(function(){if(window.__hostTimeline)re
 export const FEE_PREVIEW_SCRIPT = staticRaw`(function(){var f=document.querySelector('form[data-fee-form]'),p=document.querySelector('[data-fee-preview]');if(!f||!p){return;}var M=['venmo','paypal','zelle','cashapp'];function q(s){return p.querySelector(s);}function draw(){var a=f.elements.amount.value.trim().replace(/^[$]/,''),n=q('[data-preview-amount]');if(n&&/^[0-9]{1,3}([.][0-9]{1,2})?$/.test(a)){var parts=a.split('.');n.textContent='$'+String(Number(parts[0]))+(parts[1]&&Number(parts[1])>0?'.'+(parts[1]+'0').slice(0,2):'');}var c=q('[data-preview-covers]');if(c){c.textContent=f.elements.covers.value.trim();}var first=null;M.forEach(function(m){var box=f.elements[m+'_on'],on=!!box&&box.checked,pill=q('[data-preview-method="'+m+'"]');if(pill){pill.hidden=!on;}if(on&&!first){first=m;}});var row=q('[data-preview-handle]');if(row){row.hidden=!first;if(first){var b=f.querySelector('[data-method-name="'+first+'"]');q('[data-preview-handle-name]').textContent=b?b.textContent:'';q('[data-preview-handle-value]').textContent=f.elements[first].value.trim();}}}f.addEventListener('input',draw);f.addEventListener('change',draw);})();`;
 
 /**
+ * The paid list (paidListPage.ts): Confirm, Mark paid, Undo and Mark
+ * refunded without a page load. Each is an ordinary form that works alone;
+ * this, when it runs:
+ *   - sends the press in the background (Accept: application/json). Only the
+ *     pressed button waits, saying Saving; a second press on it does nothing.
+ *     Presses are sent one at a time, in order, so an answer is never older
+ *     than the list on the screen;
+ *   - puts the list in the answer ({ ok, message, undo, list }) in place of
+ *     the old one. A press that worked first turns its row green where it
+ *     is, for a third of a second, then the rows slide to where they belong.
+ *     With reduced motion the list just changes. While the row glows, and
+ *     for 0.7 seconds more, presses on it do nothing: its button has turned
+ *     into Undo under the finger. The focus stays, and is free to move on.
+ *     Holding Enter is one press;
+ *   - for 0.7 seconds after the list changed, takes no tap or click on any
+ *     row: another person may now be where the last tap was. The keyboard
+ *     is free, because its press goes to the row with the focus (the click
+ *     a key makes has a detail of 0);
+ *   - says what happened in the live region, with an Undo where there is one:
+ *     the answer says what that press sends, whatever the row's button is.
+ *     That Undo does nothing for its first 0.7 seconds, for it can appear
+ *     under a finger that is tapping twice. Pressing it takes the message
+ *     away, so the rows then take no tap for as long;
+ *     A press that was refused gives the button back and never says Saved.
+ *     When the answer is anything else, or none in 10 seconds, the button
+ *     comes back and the message says so: with no answer it cannot tell
+ *     whether the press was saved, and says to reload;
+ *   - copies the reminder text; without a clipboard its link opens the page
+ *     that shows the text.
+ * No backslash in it: the template would cook it away. Tested in
+ * tst/web/host/paidListScript.test.ts.
+ */
+export const PAID_LIST_SCRIPT = staticRaw`(function(){
+if(window.__hostPaidList){return;}window.__hostPaidList=1;
+var root=document.querySelector('[data-pl]'),toast=document.querySelector('[data-pl-toast]');
+if(!root||!toast||typeof window.fetch!=='function'||typeof window.DOMParser!=='function'){return;}
+var calm=!!window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+var chain=Promise.resolve(),waiting={},quiet={},still=0,hide=0;
+function rowOf(id){return root.querySelector('[data-pl-row="'+id+'"]');}
+function formOf(id){var r=rowOf(id);return r&&r.querySelector('form[data-pl-tick]');}
+function wait(ms){return new Promise(function(done){setTimeout(done,ms);});}
+function say(text,undoId,undo){
+  clearTimeout(hide);toast.textContent='';
+  var box=document.createElement('span');box.textContent=text;toast.appendChild(box);
+  if(undoId){
+    var b=document.createElement('button'),shown=Date.now();b.type='button';b.textContent='Undo';
+    b.addEventListener('click',function(){
+      if(Date.now()-shown<700){return;}
+      var f=formOf(undoId);toast.textContent='';still=Date.now()+700;
+      if(f){press(f,undoId,undo);}
+    });
+    box.appendChild(b);
+  }
+  hide=setTimeout(function(){toast.textContent='';},undoId?8000:12000);
+}
+function saving(id){
+  var f=formOf(id),b=f&&f.querySelector('button');if(!b){return;}
+  waiting[id]={text:b.textContent,label:b.getAttribute('aria-label')};
+  b.textContent='Saving';b.setAttribute('aria-label','Saving');
+  b.setAttribute('aria-disabled','true');b.classList.add('pl-saving');
+}
+function restore(id){
+  var was=waiting[id],f=formOf(id),b=f&&f.querySelector('button');delete waiting[id];
+  if(!was||!b){return;}
+  b.textContent=was.text;b.setAttribute('aria-label',was.label);
+  b.removeAttribute('aria-disabled');b.classList.remove('pl-saving');
+}
+function focused(){
+  var a=document.activeElement,r=a&&root.contains(a)&&a.closest('[data-pl-row]');
+  return r?r.getAttribute('data-pl-row'):'';
+}
+function refocus(id){
+  var b=id&&formOf(id)&&formOf(id).querySelector('button');
+  if(b){b.focus({preventScroll:true});}
+}
+function swap(fresh){
+  var tops={},at=focused();
+  root.querySelectorAll('[data-pl-row]').forEach(function(r){
+    tops[r.getAttribute('data-pl-row')]=r.getBoundingClientRect().top;});
+  root.replaceChildren.apply(root,Array.prototype.slice.call(fresh.childNodes));
+  still=Date.now()+700;
+  Object.keys(waiting).forEach(saving);
+  refocus(at);
+  if(calm){return;}
+  root.querySelectorAll('[data-pl-row]').forEach(function(r){
+    var from=tops[r.getAttribute('data-pl-row')],by=from===undefined?0:from-r.getBoundingClientRect().top;
+    if(by&&r.animate){r.animate([{transform:'translateY('+by+'px)'},{transform:'none'}],{duration:320,easing:'ease-out'});}
+  });
+}
+function draw(markup,id,worked){
+  var fresh=new DOMParser().parseFromString(markup,'text/html').querySelector('[data-pl]');
+  if(!fresh){return Promise.resolve();}
+  var old=rowOf(id),next=fresh.querySelector('[data-pl-row="'+id+'"]');
+  if(!worked||calm||!old||!next){swap(fresh);return Promise.resolve();}
+  var at=focused(),green=next.cloneNode(true);green.classList.add('pl-flash');
+  old.replaceWith(green);refocus(at===id?id:'');
+  return wait(330).then(function(){swap(fresh);});
+}
+function answered(id,a){
+  if(!a.list){
+    if(a.ok){delete waiting[id];restoreLost(id);}else{restore(id);}
+    say(a.message,'');return undefined;
+  }
+  delete waiting[id];quiet[id]=Date.now()+(calm?700:1030);
+  say(a.message,a.ok&&a.undo?id:'',a.undo);
+  return draw(a.list,id,a.ok);
+}
+function restoreLost(id){
+  var f=formOf(id),b=f&&f.querySelector('button');
+  if(b){b.textContent='Saved';b.setAttribute('aria-label','Saved');b.classList.remove('pl-saving');}
+}
+function refused(id,status){
+  restore(id);
+  say(status===429?'That is a lot at once, so this one was not saved. Wait a minute, then press it again.'
+    :status===401||status===403?'That was not saved. You may be signed out: reload the page, then try again.'
+    :status?'That was not saved. Reload the page, then try again.'
+    :'The site did not answer, so this may not be saved. Reload the page to check.','');
+}
+function send(id,url,body){
+  var stop=window.AbortController?new AbortController():null;
+  var timer=setTimeout(function(){if(stop){stop.abort();}},10000);
+  return fetch(url,{method:'POST',body:body,credentials:'same-origin',signal:stop?stop.signal:undefined,
+    headers:{'Accept':'application/json','Content-Type':'application/x-www-form-urlencoded'}})
+    .then(function(r){
+      if((r.headers.get('content-type')||'').indexOf('application/json')!==0){
+        refused(id,r.redirected?401:r.status);return undefined;}
+      return r.json().then(function(a){return answered(id,a);});
+    })
+    .catch(function(){if(waiting[id]){refused(id,0);}})
+    .then(function(){clearTimeout(timer);});
+}
+function press(f,id,undo){
+  if(waiting[id]||(!undo&&Date.now()<quiet[id])){return;}
+  var url=f.getAttribute('action'),body=new URLSearchParams(new FormData(f));
+  if(undo){body.set('action','undo');Object.keys(undo).forEach(function(k){body.set(k,undo[k]);});}
+  body=body.toString();saving(id);
+  chain=chain.then(function(){return send(id,url,body);});
+}
+root.addEventListener('click',function(e){
+  if(e.detail&&Date.now()<still&&e.target.closest('[data-pl-row]')){e.preventDefault();}
+});
+root.addEventListener('submit',function(e){
+  var f=e.target,r=f.closest('[data-pl-row]');
+  if(!r||!f.hasAttribute('data-pl-tick')){return;}
+  e.preventDefault();press(f,r.getAttribute('data-pl-row'));
+});
+root.addEventListener('keydown',function(e){
+  if(e.repeat&&e.key==='Enter'&&e.target.closest('[data-pl-tick]')){e.preventDefault();}
+});
+root.addEventListener('click',function(e){
+  var link=e.target.closest('[data-pl-copy]'),t=root.querySelector('[data-pl-reminder]');
+  if(!link||!t||!navigator.clipboard){return;}
+  e.preventDefault();
+  navigator.clipboard.writeText(t.textContent).then(function(){say('Reminder copied. It names nobody.','');},
+    function(){window.location.assign(link.href);});
+});
+})();`;
+
+/**
  * Copy buttons on the fee pages: button[data-copy-from="<id>"] copies the
  * text of the element with that id (ids are written in this codebase,
  * never from data). The buttons are rendered hidden and shown only when a
