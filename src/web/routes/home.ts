@@ -53,7 +53,7 @@ import type { DashboardPageDeps } from './dashboardPages.js';
 import { collapsible } from '../ui/index.js';
 import { whenLabel } from './hostRequests.js';
 import { NEW_HOST_BADGE, canBeMarked } from './newHostBox.js';
-import { LinkViewer, linkMeetupPrompt } from './linkMeetup.js';
+import { LinkViewer, linkMeetupRow } from './linkMeetup.js';
 import { requestsFromNewHosts } from './newHosts.js';
 import { viewerMeetupIds } from './viewerMeetupIds.js';
 import { leadershipOf } from './workspaceActions.js';
@@ -296,8 +296,8 @@ interface NeedRow {
 /** A row, or what to say when it could not be read (never a 0). */
 interface Unread {
   unread: SafeHtml;
-  /** What the viewer can press so that it can be read. */
-  fix?: SafeHtml;
+  /** What the viewer can press so that it can be read: a row like the rest. */
+  fix?: (filled: boolean) => { button: SafeHtml; under: SafeHtml };
 }
 type Need = NeedRow | Unread;
 
@@ -312,9 +312,12 @@ const DOTS = {
 /** The first thing to do has the filled button; the rest are quieter. */
 function needRow(need: Need, first: boolean): SafeHtml {
   if (isUnread(need) && need.fix) {
-    return html`<li>
-      <p>${need.unread}</p>
-      ${need.fix}
+    const { button, under } = need.fix(first);
+    return html`<li class="needs-row">
+      ${DOTS.soon}
+      <div class="needs-what">${need.unread}</div>
+      ${button}
+      <div class="needs-under">${under}</div>
     </li>`;
   }
   if (isUnread(need)) {
@@ -354,7 +357,7 @@ function needsYou(
       </div>`,
     };
   }
-  const firstUp = needs.findIndex((n) => !isUnread(n));
+  const firstUp = needs.findIndex((n) => !isUnread(n) || n.fix !== undefined);
   return {
     note: [
       waiting === 0
@@ -384,7 +387,7 @@ const REQUESTS_UNREAD: Need = {
 const linkFirst = (viewer: LinkViewer): Need => ({
   unread: html`Link your Meetup account to see new answers about co-hosts and
   requests from new hosts.`,
-  fix: linkMeetupPrompt(viewer, 'home'),
+  fix: (filled) => linkMeetupRow(viewer, 'home', filled),
 });
 
 type NeedsDeps = Pick<

@@ -1061,13 +1061,29 @@ describe('new answers about co-hosts, for leadership', () => {
       viewerMeetupId: null,
     });
     const line =
-      /<li><p>\s*Link your[\s\S]*?What happens next/.exec(made.out)?.[0] ?? '';
+      /<li class="needs-row">(?:(?!<li)[\s\S])*?Link your Meetup[\s\S]*?What happens next/.exec(
+        made.out,
+      )?.[0] ?? '';
     expect(line).toContain(
       'Link your Meetup account to see new answers about co-hosts and requests from new hosts.',
     );
     // How: one press, here, and back to Home.
     expect(line).toContain('href="/dashboard/link/meetup/start?back=home"');
     expect(line).not.toContain('Host dashboard');
+    // A row like its neighbours: the dot, the text, the button, and the
+    // steps folded under it. Not the first thing to do, so not filled.
+    const parts = [
+      'needs-dot',
+      'class="needs-what"',
+      'class="button ghost" href="/dashboard/link/meetup/start?back=home"',
+      'class="needs-under"',
+      'Signed in to Discord as',
+      '<details',
+    ].map((part) => line.indexOf(part));
+    expect(parts).not.toContain(-1);
+    expect(parts).toEqual([...parts].sort((a, b) => a - b));
+    expect(line).not.toMatch(/<details[^>]* open/);
+    expect(made.out.match(/class="button" /g)).toHaveLength(1);
     expect(made.out).not.toMatch(/\d\+? new answers?|waiting, from/);
     expect(made.newAnswers).not.toHaveBeenCalled();
     expect(made.newHosts).not.toHaveBeenCalled();
@@ -1077,6 +1093,13 @@ describe('new answers about co-hosts, for leadership', () => {
       viewerMeetupId: null,
     });
     expect(quiet.out).toBe(made.out);
+  });
+
+  it('fills the link button when linking is the first thing to do', async () => {
+    const { out } = await page({ viewerMeetupId: null });
+    expect(out).toContain(
+      'class="button" href="/dashboard/link/meetup/start?back=home"',
+    );
   });
 
   it.each([

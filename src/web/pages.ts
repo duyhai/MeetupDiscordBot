@@ -1699,6 +1699,8 @@ body.has-side>main{padding-left:var(--s5);padding-right:var(--s2)}}
 .home .needs-row{padding:var(--s3) 0}
 .home .needs-row .button{margin-left:auto}
 .home .needs-what .muted{font-size:var(--t-sm)}
+.home .needs-under{flex:1 0 100%;min-width:0;padding-left:calc(.6rem + var(--s3))}
+.home .needs-under>:last-child{margin-bottom:0}
 .home-info>summary{min-height:28px;padding:0;display:flex;align-items:center;gap:var(--s2);list-style:none;cursor:pointer}
 .home-info>summary::-webkit-details-marker{display:none}
 .home-info{margin:0 0 var(--s3)}

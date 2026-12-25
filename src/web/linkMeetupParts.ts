@@ -10,6 +10,10 @@ import { collapsible } from './ui/index.js';
  */
 export const LINK_MEETUP = 'Link your Meetup account';
 
+/** What happens after the press, folded away. */
+export const nextSteps = (steps: SafeHtml): SafeHtml =>
+  collapsible({ summary: 'What happens next?', open: false, body: steps });
+
 /** The button, and what happens next one tap away. */
 export function linkButton(
   href: SafeUrl,
@@ -17,15 +21,7 @@ export function linkButton(
   steps?: SafeHtml,
 ): SafeHtml {
   return html`<p><a class="button" href="${href}">${label}</a></p>
-    ${
-      steps
-        ? collapsible({
-            summary: 'What happens next?',
-            open: false,
-            body: steps,
-          })
-        : ''
-    }`;
+    ${steps ? nextSteps(steps) : ''}`;
 }
 
 /** Who they are signed in as, on every page that goes on to Meetup. */

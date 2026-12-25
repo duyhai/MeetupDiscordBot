@@ -23,6 +23,7 @@ import {
   ROLES_FAILED,
   linkButton,
   linkedFacts,
+  nextSteps,
   notLinkedPage,
 } from '../linkMeetupParts.js';
 import { isPreload } from '../navPolish.js';
@@ -119,6 +120,13 @@ const signedInAsStaff = (viewer: LinkViewer): SafeHtml =>
     <button type="submit" class="as-link">Not you?</button>
   </form>`;
 
+const stepsTo = (back: LinkBack): SafeHtml =>
+  html`<ol>
+    <li>Meetup asks you to sign in. Use the account you RSVP with.</li>
+    <li>You see that it worked, then go back to ${wayBack(back).name}.</li>
+    <li>Your roles and badges are updated. Your nickname may change too.</li>
+  </ol>`;
+
 /**
  * Who they are and the button, for a page that needs the viewer's own Meetup
  * account. One press opens Meetup. `steps: false` leaves the fold out.
@@ -128,13 +136,27 @@ export function linkMeetupPrompt(
   back: LinkBack,
   { steps = true }: { steps?: boolean } = {},
 ): SafeHtml {
-  const list = html`<ol>
-    <li>Meetup asks you to sign in. Use the account you RSVP with.</li>
-    <li>You see that it worked, then go back to ${wayBack(back).name}.</li>
-    <li>Your roles and badges are updated. Your nickname may change too.</li>
-  </ol>`;
   return html`${signedInAsStaff(viewer)}
-  ${linkButton(startUrl(back), LINK_MEETUP, steps ? list : undefined)}`;
+  ${linkButton(startUrl(back), LINK_MEETUP, steps ? stepsTo(back) : undefined)}`;
+}
+
+/**
+ * The same parts for a row in a list: the button to put where the other rows
+ * have theirs, and what goes under the row.
+ */
+export function linkMeetupRow(
+  viewer: LinkViewer,
+  back: LinkBack,
+  /** Only one button in a list is filled. */
+  filled: boolean,
+): { button: SafeHtml; under: SafeHtml } {
+  const href = startUrl(back);
+  return {
+    button: filled
+      ? html`<a class="button" href="${href}">${LINK_MEETUP}</a>`
+      : html`<a class="button ghost" href="${href}">${LINK_MEETUP}</a>`,
+    under: html`${signedInAsStaff(viewer)} ${nextSteps(stepsTo(back))}`,
+  };
 }
 
 /**
