@@ -169,7 +169,7 @@ describe('what a daily run gives its alerts for their pictures', () => {
     ).not.toMatch(/http/);
   });
 
-  it('40 s from its start for all of them', async () => {
+  it('30 s from its start for all of them', async () => {
     vi.useFakeTimers({ now: 5_000_000 });
     const runs: (BanReportRun | undefined)[] = [];
     const { deps } = fakeDeps({
@@ -182,7 +182,7 @@ describe('what a daily run gives its alerts for their pictures', () => {
       }),
     });
     await runBanWatchDaily(deps, [member('2001', 'Test Person')]);
-    expect(runs[0]?.picturesUntil).toBe(5_040_000);
+    expect(runs[0]?.picturesUntil).toBe(5_030_000);
   });
 });
 

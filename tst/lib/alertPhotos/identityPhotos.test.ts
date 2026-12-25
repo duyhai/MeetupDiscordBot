@@ -1,6 +1,7 @@
 import sharp from 'sharp';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { drawIdentityPicture } from '../../../src/lib/alertPhotos/draw.js';
 import {
   drawPhotoChanges,
   PhotoChange,
@@ -103,6 +104,26 @@ describe('drawPhotoChanges', () => {
       pictures.map(async ({ jpeg }) => (await sharp(jpeg).metadata()).width),
     );
     expect(sizes).toEqual(widths);
+  });
+
+  it('goes on with the row numbers in the second picture and after', async () => {
+    const shown = await readPhotoChanges(many(14), both, plenty);
+    const pictures = await drawPhotoChanges(shown, plenty);
+    const drawnWith = (numbers: number[]) =>
+      drawIdentityPicture(
+        numbers.map((number) => ({ ...shown[number - 1], number })),
+        plenty,
+      );
+    const expected = [
+      await drawnWith([1, 2, 3, 4, 5, 6]),
+      await drawnWith([7, 8, 9, 10, 11, 12]),
+      await drawnWith([13, 14]),
+    ];
+    expect(pictures.map(({ jpeg }, i) => jpeg.equals(expected[i]))).toEqual([
+      true,
+      true,
+      true,
+    ]);
   });
 
   it('describes each picture by its numbers only', async () => {

@@ -5,7 +5,10 @@ import {
   defaultReusedPictureDeps,
   runReusedPictureDailySafely,
 } from '../../../../src/lib/bans/pictures/daily.js';
-import type { LogEntry } from '../../../../src/lib/helpers/discordLogger.js';
+import type {
+  LogEntry,
+  LogPictures,
+} from '../../../../src/lib/helpers/discordLogger.js';
 import { fakeHitStore } from '../watch/fakeHitStore.js';
 import { drawScene } from './drawnImages.js';
 
@@ -18,7 +21,14 @@ const fakes = vi.hoisted(() => ({
   bans: vi.fn(),
   photoStands: vi.fn(),
   fetchBytes: vi.fn(),
-  logAlert: vi.fn<(client: unknown, entry: LogEntry) => Promise<boolean>>(),
+  logAlert:
+    vi.fn<
+      (
+        client: unknown,
+        entry: LogEntry,
+        shown?: LogPictures,
+      ) => Promise<boolean>
+    >(),
 }));
 vi.mock(
   '../../../../src/lib/repositories/postgresFeatureFlagRepository.js',
@@ -35,6 +45,14 @@ vi.mock(
 vi.mock('../../../../src/lib/repositories/postgresBanRepository.js', () => ({
   PostgresBanRepository: { instance: fakes.bans },
 }));
+vi.mock(
+  '../../../../src/lib/repositories/postgresIdentityRepository.js',
+  () => ({
+    PostgresIdentityRepository: {
+      instance: async () => ({ getMeetupPhoto: async () => undefined }),
+    },
+  }),
+);
 vi.mock('../../../../src/util/boundedFetch.js', async (importOriginal) => ({
   ...(await importOriginal<
     typeof import('../../../../src/util/boundedFetch.js')
@@ -86,6 +104,7 @@ beforeEach(async () => {
     claimHit: store.claimHit,
     markHitPosted: store.markPosted,
     releaseHit: store.release,
+    getPhoto: async () => picture,
   });
   fakes.fetchBytes.mockResolvedValue(picture);
   fakes.logAlert.mockResolvedValue(true);
@@ -113,6 +132,20 @@ describe('the production wiring', () => {
     );
     const asked = new Set(fakes.flagGet.mock.calls.map(([key]) => String(key)));
     expect([...asked]).toEqual(['reused-picture', 'alert-photos']);
+  });
+
+  it("the alert's picture shows the member's own Meetup photo from today", async () => {
+    fakes.flagGet.mockResolvedValue({ stage: 'on', version: 1 });
+    await runReusedPictureDailySafely(defaultReusedPictureDeps(client), roster);
+    // Once to compare it, and once more for the alert.
+    expect(fakes.fetchBytes.mock.calls.map(([url]) => String(url))).toEqual([
+      roster[0].memberPhoto.thumbUrl,
+      roster[0].memberPhoto.thumbUrl,
+    ]);
+    expect(fakes.logAlert).toHaveBeenCalledTimes(1);
+    expect(fakes.logAlert.mock.calls[0][2]?.pictures[0].alt).toBe(
+      "Left: the photo on the ban record. Right: this person's Meetup picture.",
+    );
   });
 
   it('nothing is alerted when the ban or its photo changed just before', async () => {

@@ -730,7 +730,7 @@ imported; ones already stored stay as they are and can still be lifted.
     there is no picture.
   - *The text comes first.* An alert waits at most 3 s for its picture, all
     alerts of a run together 10 s, and none is made once the daily check has
-    run for 40 s; the identity post waits at most 15 s. When a picture fails,
+    run for 30 s; the identity post waits at most 15 s. When a picture fails,
     is late, or is refused by Discord, the text goes out without it. After a
     timeout nobody knows whether Discord took the post, so it is not sent again
     then; as before, a later run posts it.

@@ -45,8 +45,9 @@ export const BAN_WATCH_DEADLINE_MS = 60_000;
 /**
  * Once a run has taken this long its alerts go out without pictures: matches
  * on a name are posted last, and slow pictures would push them to tomorrow.
+ * That leaves the posts themselves half of BAN_WATCH_DEADLINE_MS.
  */
-export const BAN_WATCH_PICTURES_MS = 40_000;
+export const BAN_WATCH_PICTURES_MS = 30_000;
 /** Members whose upcoming RSVPs one run asks Meetup about (one walk each). */
 export const BAN_WATCH_RSVP_LOOKUP_MAX = 25;
 /** Pages one member's RSVP walk may take: far more than anyone has upcoming. */
