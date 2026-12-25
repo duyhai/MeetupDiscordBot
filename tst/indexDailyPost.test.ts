@@ -85,6 +85,7 @@ vi.mock('../src/web/dashboardDeps.js', () => ({
 vi.mock('../src/web/host/hostDeps.js', () => ({
   productionReminderTickDeps: vi.fn(),
   setHostClient: vi.fn(),
+  productionOutcomeTickDeps: vi.fn(),
 }));
 vi.mock('../src/web/host/dailyPostDeps.js', () => ({
   productionDailyPostDeps: vi.fn(() => {

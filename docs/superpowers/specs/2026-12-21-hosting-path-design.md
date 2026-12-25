@@ -178,6 +178,11 @@ volunteer and leadership (Hai). Plain text, 1,000 characters, no edit or delete.
 - Discord direct messages for: a new volunteer, a decision, a new comment, a reminder and
   a feedback request. They name the event and link to the site; they never quote
   notes, comments or feedback.
+- The bot also tells someone what became of their own request: their event was approved
+  or not (with the reason staff wrote for them), their co-host request closed without an
+  answer, or the event of an open one was cancelled. Checked every 10 minutes from 10 AM
+  to 8 PM Pacific, once per outcome, never for one older than 2 days. Someone banned gets
+  nothing; someone suspended is not asked to try again.
 - No linked Discord, or messages turned off: the site's home page shows the same
   items, so nothing depends on a message arriving.
 - One daily post in a Discord channel lists newly opened events, and nothing on days without
