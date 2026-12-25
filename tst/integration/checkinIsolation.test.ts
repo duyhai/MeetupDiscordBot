@@ -389,6 +389,7 @@ const meetup = {
         expect(await changedNoShowReports(now)).toEqual({
           decided: [],
           previousMarks: false,
+          previousSources: false,
         });
         const sources = await PostgresNoShowSourcesRepository.instance();
         await sources.decide({
@@ -402,6 +403,7 @@ const meetup = {
         expect(await changedNoShowReports(now)).toEqual({
           decided: [SEPTEMBER_2026],
           previousMarks: false,
+          previousSources: false,
         });
         const decided = JSON.parse(
           (await storedReport()).stored,
@@ -412,11 +414,32 @@ const meetup = {
         ]);
         expect((await changedNoShowReports(now))?.decided).toEqual([]);
 
+        // Off, or check-in Off: last month is due once, and then not again.
         await setStage('no-shows-both-sources', 'off');
+        const off = { decided: [], previousMarks: false };
+        expect(await changedNoShowReports(now)).toEqual({
+          ...off,
+          previousSources: true,
+        });
+        await setStage('no-shows-both-sources', 'on');
+        await setStage('check-in', 'off');
+        expect((await changedNoShowReports(now))?.previousSources).toBe(true);
         const { stored } = await storedReport();
+        expect(await changedNoShowReports(now)).toEqual({
+          ...off,
+          previousSources: false,
+        });
         await expect(`${stored}\n`).toMatchFileSnapshot(
           './__goldens__/storedNoShowReport-2026-09.golden.txt',
         );
+        // On again: due once more, though no mark and no decision is new.
+        await setStage('check-in', 'on');
+        expect((await changedNoShowReports(now))?.previousSources).toBe(true);
+        await storedReport();
+        expect(await changedNoShowReports(now)).toEqual({
+          ...off,
+          previousSources: false,
+        });
       });
     });
   },

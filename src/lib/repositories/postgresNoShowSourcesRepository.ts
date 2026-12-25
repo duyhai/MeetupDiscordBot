@@ -1,10 +1,11 @@
 import pg from 'pg';
 
-import type {
-  MeetupStatus,
+import {
+  MeetupSaid,
   NoShowDecision,
   SiteAnswer,
   SiteSays,
+  canBeDecided,
 } from '../noShows/merge.js';
 import { Period, parsePeriodKey, periodDate } from '../reports/period.js';
 import {
@@ -20,11 +21,12 @@ const MEETUP_ID = /^[1-9][0-9]{0,19}$/;
 const MEETUP_ID_SQL = `'^[1-9][0-9]{0,19}$'`;
 const DISCORD_ID = /^[0-9]{17,20}$/;
 const DISCORD_ID_SQL = `'^[0-9]{17,20}$'`;
-const MEETUP_SAID: readonly MeetupStatus[] = [
+const MEETUP_SAID: readonly MeetupSaid[] = [
   'no-show',
   'attended',
   'yes',
   'excused',
+  'unmarked',
 ];
 const SITE_SAID: readonly SiteSays[] = [
   'matched',
@@ -48,14 +50,40 @@ const DECISION_COLUMNS = `
   decided_at  TIMESTAMPTZ NOT NULL DEFAULT now()`;
 
 /**
+ * Re-makes the check on what Meetup said when it does not have every value
+ * yet. Behind a catalog read (as in dashboardPool.ts): ALTER TABLE takes a
+ * lock that waits for every reader and holds up the ones after it, so a
+ * table that is up to date must only be read.
+ */
+const widenMeetupSaidSql = (table: string) => `
+DO $do$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = '${table}_meetup_said_check'
+       AND conrelid = to_regclass(quote_ident(current_schema()) || '.${table}')
+       AND pg_get_constraintdef(oid) LIKE ALL (ARRAY[${MEETUP_SAID.map((v) => `'%''${v}''%'`).join(', ')}])
+  ) THEN
+    ALTER TABLE ${table}
+      DROP CONSTRAINT IF EXISTS ${table}_meetup_said_check,
+      ADD CONSTRAINT ${table}_meetup_said_check
+        CHECK (meetup_said IN (${sqlList(MEETUP_SAID)}));
+  END IF;
+END
+$do$;`;
+
+/**
  * Idempotent; runs under the dashboard schema lock, on the first use.
  *
  * - no_show_decisions: leadership's current answer where our site and
- *   Meetup say different things about one person at one event, with what
- *   each side said at the time. When a side changes, the answer no longer
- *   applies (src/lib/noShows/merge.ts).
+ *   Meetup say different things about one person at one event, or only our
+ *   site has a no-show, with what each side said at the time. When a side
+ *   changes, the answer no longer applies (src/lib/noShows/merge.ts).
  * - no_show_decision_log: every answer, append-only. A report keeps how many
  *   entries there were when it was built, so a later one makes it due.
+ *
+ * A table made before `unmarked` was added gets a check that accepts it; one
+ * that has it is only read.
  */
 export const NO_SHOW_DECISION_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS no_show_decisions (${DECISION_COLUMNS},
@@ -64,8 +92,14 @@ CREATE TABLE IF NOT EXISTS no_show_decisions (${DECISION_COLUMNS},
 CREATE TABLE IF NOT EXISTS no_show_decision_log (
   id          BIGSERIAL PRIMARY KEY,${DECISION_COLUMNS}
 );
-CREATE INDEX IF NOT EXISTS no_show_decision_log_event
-  ON no_show_decision_log (event_id, id);
+${['no_show_decisions', 'no_show_decision_log'].map(widenMeetupSaidSql).join('')}
+DO $do$
+BEGIN
+  IF to_regclass(quote_ident(current_schema()) || '.no_show_decision_log_event') IS NULL THEN
+    CREATE INDEX no_show_decision_log_event ON no_show_decision_log (event_id, id);
+  END IF;
+END
+$do$;
 CREATE OR REPLACE FUNCTION no_show_decision_log_append_only() RETURNS trigger
   LANGUAGE plpgsql AS $fn$ BEGIN RAISE EXCEPTION 'no_show_decision_log is append-only'; END $fn$;
 DO $do$
@@ -132,14 +166,19 @@ interface FactsRow {
     event_id: string;
     member_id: string;
     counts: boolean;
-    meetup_said: MeetupStatus;
+    meetup_said: MeetupSaid;
     site_said: SiteSays;
+    before_mark: boolean;
   }[];
   marks_print: string;
   decision_log: number;
   all_decisions: number;
 }
 
+/** Whether our mark is newer than the decision `d` about the same person and event. */
+const BEFORE_MARK_SQL = `EXISTS (SELECT 1 FROM event_checkin_marks k
+    WHERE k.event_id = d.event_id AND k.member_id = d.member_id
+      AND k.marked_at > d.decided_at)`;
 const marksSql = (where: string) => `
   COALESCE((SELECT json_agg(json_build_object(
       'event_id', event_id, 'member_id', member_id, 'answer', answer,
@@ -148,20 +187,25 @@ const marksSql = (where: string) => `
 const decisionsSql = (where: string) => `
   COALESCE((SELECT json_agg(json_build_object(
       'event_id', event_id, 'member_id', member_id, 'counts', counts,
-      'meetup_said', meetup_said, 'site_said', site_said)
-      ORDER BY event_id, member_id)
-    FROM no_show_decisions WHERE ${where}), '[]') AS decisions`;
+      'meetup_said', meetup_said, 'site_said', site_said,
+      'before_mark', ${BEFORE_MARK_SQL}) ORDER BY event_id, member_id)
+    FROM no_show_decisions d WHERE ${where}), '[]') AS decisions`;
 
 /**
  * One value for the marks as they stand: who has which answer at which
  * event. It is taken from the marks and not from their log, so an undo or a
  * mark that waited on a phone changes it, and a log line that changed
- * nothing (a refused mark, say) does not.
+ * nothing (a refused mark, say) does not. A mark newer than leadership's
+ * answer about it is another one, though it says the same: the answer no
+ * longer holds.
  */
 const marksPrintSql = (where: string) => `
-  (SELECT md5(COALESCE(string_agg(event_id || ':' || member_id || ':' || answer,
+  (SELECT md5(COALESCE(string_agg(event_id || ':' || member_id || ':' || answer
+        || CASE WHEN EXISTS (SELECT 1 FROM no_show_decisions n
+             WHERE n.event_id = m.event_id AND n.member_id = m.member_id
+               AND n.decided_at < m.marked_at) THEN ':again' ELSE '' END,
       ',' ORDER BY event_id COLLATE "C", member_id COLLATE "C"), ''))
-    FROM event_checkin_marks WHERE ${where})`;
+    FROM event_checkin_marks m WHERE ${where})`;
 
 const toFacts = (row: Pick<FactsRow, 'marks' | 'decisions'>) => ({
   marks: row.marks.map((m): StoredSiteMark => ({
@@ -176,6 +220,7 @@ const toFacts = (row: Pick<FactsRow, 'marks' | 'decisions'>) => ({
     counts: d.counts,
     meetupSaid: d.meetup_said,
     siteSaid: d.site_said,
+    ...(d.before_mark && { beforeMark: true as const }),
   })),
 });
 
@@ -250,8 +295,10 @@ export class PostgresNoShowSourcesRepository {
   }
 
   /**
-   * Leadership's answer to one difference; a second one replaces it. Both
-   * are kept in the log, in the same transaction.
+   * Leadership's answer to one difference, or to a no-show only our site
+   * has (`unmarked` on Meetup); a second one replaces it. Both are kept in
+   * the log, in the same transaction. Two marks that no answer could ever
+   * apply to (canBeDecided) are refused.
    */
   async decide(
     decision: NoShowDecision & { decidedBy: string },
@@ -262,8 +309,7 @@ export class PostgresNoShowSourcesRepository {
       !MEETUP_ID.test(eventId) ||
       !MEETUP_ID.test(memberId) ||
       !DISCORD_ID.test(decidedBy) ||
-      !MEETUP_SAID.includes(meetupSaid) ||
-      !SITE_SAID.includes(siteSaid)
+      !canBeDecided(meetupSaid, siteSaid)
     ) {
       throw new RangeError('not a no-show decision');
     }
@@ -274,14 +320,20 @@ export class PostgresNoShowSourcesRepository {
       async (client) => {
         // The row's own lock puts two answers at once in one order, and the
         // log in the same one.
+        // Never before the mark it is about: that one's time is the web
+        // server's, which can run a little ahead of the database's.
         await client.query(
           `INSERT INTO no_show_decisions
-             (event_id, member_id, counts, meetup_said, site_said, decided_by)
-           VALUES ($1, $2, $3, $4, $5, $6)
+             (event_id, member_id, counts, meetup_said, site_said, decided_by,
+              decided_at)
+           VALUES ($1, $2, $3, $4, $5, $6, GREATEST(clock_timestamp(),
+             (SELECT marked_at FROM event_checkin_marks
+               WHERE event_id = $1 AND member_id = $2)))
            ON CONFLICT (event_id, member_id) DO UPDATE
              SET counts = EXCLUDED.counts, meetup_said = EXCLUDED.meetup_said,
                  site_said = EXCLUDED.site_said,
-                 decided_by = EXCLUDED.decided_by, decided_at = now()`,
+                 decided_by = EXCLUDED.decided_by,
+                 decided_at = EXCLUDED.decided_at`,
           values,
         );
         await client.query(

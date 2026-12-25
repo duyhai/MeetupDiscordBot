@@ -607,10 +607,20 @@ imported; ones already stored stay as they are and can still be lifted.
     until then the Features page refuses to turn this on.
   - *The rule* is one pure function, `src/lib/noShows/merge.ts`. A person
     counts once per event. When the two places contradict each other it counts
-    nowhere until leadership decides, and a decision stops applying when
-    either mark changes.
+    nowhere until leadership decides. Leadership can also set aside a no-show
+    that only our site has. Both answers stop applying when either mark
+    changes, or when the host changes the mark after the answer and puts it
+    back: leadership is then asked again. Meetup gives no time
+    for its marks, so a mark there that was changed and put back is not
+    noticed.
   - *The reads* go through one file, `src/lib/noShows/facts.ts`. A read that
-    fails also fails the build, so no smaller number is ever saved.
+    fails also fails the build, so no smaller number is ever saved. Once this
+    is marked built, a switch that cannot be read also stops the Hall of Fame
+    report (built in the same run) and both slash commands, even while Off.
+  - *Turning it, or `check-in`, Off or On again.* The current month follows at
+    its next daily build, and last month is rebuilt once, from 16:00 UTC.
+    Older months keep the numbers they were built with: press Refresh on each
+    one that should change.
   - *Tables.* `no_show_decisions` and `no_show_decision_log` (append-only) are
     created on first use.
 - **Reused picture check (flag `reused-picture`, ships Off).** Asks
