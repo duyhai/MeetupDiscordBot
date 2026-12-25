@@ -65,7 +65,8 @@ export const DECISION_MESSAGES: Record<DecisionCode, string> = {
   published: 'Approved and published on Meetup.',
   failed:
     'Approved, but publishing failed. The card says what exists on Meetup; fix it or Retry.',
-  denied: 'Denied. The host sees your reason on their dashboard.',
+  denied:
+    'Denied. The host sees your reason on their dashboard, and may also get it as a private Discord message.',
   resolved: 'Marked resolved. The host sees the event as published.',
   stale: 'Someone just acted on this request. Nothing was changed.',
   'still-publishing':
