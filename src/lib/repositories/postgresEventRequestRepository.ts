@@ -511,6 +511,19 @@ export class PostgresEventRequestRepository {
     return rows.map(toRequest);
   }
 
+  /**
+   * Every Meetup member this Discord account sent a request as, whatever
+   * became of it: tells a person who later used a second Discord account.
+   */
+  async meetupIdsOf(discordUserId: string): Promise<string[]> {
+    const { rows } = await this.pool.query<{ id: string }>(
+      `SELECT DISTINCT meetup_member_id AS id FROM event_requests
+        WHERE discord_user_id = $1`,
+      [discordUserId],
+    );
+    return rows.map((r) => r.id);
+  }
+
   /** How many of a host's requests are waiting for leadership. */
   async countPending(meetupMemberId: string): Promise<number> {
     const { rows } = await this.pool.query<{ n: string }>(

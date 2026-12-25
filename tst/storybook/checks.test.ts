@@ -350,8 +350,11 @@ afterAll(() => {
 });
 
 const SCRIPT = path.resolve('scripts/check-previews-public.sh');
-function step(out: string): { status: number | null; text: string } {
-  const run = spawnSync('bash', [SCRIPT, out], { encoding: 'utf8' });
+function step(
+  out: string,
+  ...list: string[]
+): { status: number | null; text: string } {
+  const run = spawnSync('bash', [SCRIPT, out, ...list], { encoding: 'utf8' });
   return { status: run.status, text: `${run.stdout}${run.stderr}` };
 }
 
@@ -598,7 +601,11 @@ const PLANTS: [string, { file: string; text: string | Buffer }, string][] = [
   ],
 ];
 
-describe('page previews: the two checks on a built copy', () => {
+// Each of these starts the real script, which starts a program or more for
+// every file of the copy: seconds on a busy machine, so more than the usual 5.
+const MANY_PROGRAMS = { timeout: 60_000 };
+
+describe('page previews: the two checks on a built copy', MANY_PROGRAMS, () => {
   it('a copy with only made-up data passes both', () => {
     const out = copy();
     expect(checkPublished(out)).toEqual([]);
@@ -620,18 +627,31 @@ describe('page previews: the two checks on a built copy', () => {
     expect(run.text).toContain(where);
   });
 
-  it('the second look finds an allowed number on the list each time, however long the list', () => {
-    // Asked through a pipe, the answer was now and then "not allowed": grep
-    // stops at its match, and what still writes to it fails. A list longer
-    // than a pipe holds made that happen every time.
-    const out = copy();
-    const list = path.join(out, '..', `${path.basename(out)}.txt`);
-    made.push(list);
+  it('a listed number is found on the list each time, and only a listed one', () => {
+    // Asked through a pipe, the answer was now and then "not listed" on a
+    // busy machine: grep stops at its match, and what still writes to it
+    // fails. A list longer than a pipe holds made that happen every time.
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'previews-list-'));
+    made.push(folder);
+    const list = path.join(folder, 'numbers.txt');
     const others = Array.from({ length: 30_000 }, (_, i) => 30_000_000 + i);
     fs.writeFileSync(list, [2147483647, 2166136261, ...others].join('\n'));
-    const run = spawnSync('bash', [SCRIPT, out, list], { encoding: 'utf8' });
-    expect(`${run.stdout}${run.stderr}`).toContain('looks like real data: no');
-    expect(run.status).toBe(0);
+    const listed = step(copy(), list);
+    expect(listed.text).toContain('looks like real data: no email');
+    expect(listed.status).toBe(0);
+    // The start, the end and the middle of a listed number, and one longer.
+    const near = ['21474836', '47483647', '14748364', '21474836470'];
+    const run = step(
+      copy({
+        file: 'page/home/b.html',
+        text: near.map((number) => `<p>${number}</p>`).join('\n'),
+      }),
+      list,
+    );
+    expect(run.status).toBe(1);
+    for (const number of near) {
+      expect(run.text).toContain(`: ${number}\n`);
+    }
   });
 
   it('a NUL byte hides nothing: the file is read all the same, by both', () => {
