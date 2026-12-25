@@ -8,6 +8,7 @@ import {
   dashboardPath,
 } from '../lib/reports/dashboardPaths.js';
 import { tz } from '../util/timezone.js';
+import { withDashboardReturn } from './dashboardReturn.js';
 import { HOST_BASE } from './host/hostSession.js';
 import {
   SafeHtml,
@@ -2208,7 +2209,12 @@ export function settingsPage(
   });
 }
 
-export function loginPage(nonce: string, notice?: string): string {
+/** `next`: the page to go back to, already checked by dashboardReturnPath. */
+export function loginPage(
+  nonce: string,
+  notice?: string,
+  next?: string,
+): string {
   return layout({
     title: 'Sign in',
     nonce,
@@ -2218,7 +2224,11 @@ export function loginPage(nonce: string, notice?: string): string {
       <h1>Staff sign-in</h1>
       <p class="lede">For Moderators and the 1.5 Leadership Team.</p>
       ${notice ? html`<p class="note">${notice}</p>` : ''}
-      <a class="button go" href="/dashboard/auth/start">Sign in with Discord</a>
+      <a
+        class="button go"
+        href="${localUrl(withDashboardReturn('/dashboard/auth/start', next))}"
+        >Sign in with Discord</a
+      >
       <p class="small">
         We check your role in our Discord server each time. Not staff?
         <a href="${localUrl(HOST_BASE)}">Go to the member and host site</a>.
@@ -2232,7 +2242,7 @@ export function loginPage(nonce: string, notice?: string): string {
  * No link to the dashboard, which would only lead round to sign-in and back
  * here. No dumpling: it is a refusal.
  */
-export function notStaffPage(nonce: string): string {
+export function notStaffPage(nonce: string, next?: string): string {
   return layout({
     title: 'For staff only',
     nonce,
@@ -2246,7 +2256,9 @@ export function notStaffPage(nonce: string): string {
       <a class="button go" href="${localUrl(HOST_BASE)}"
         >Go to the member and host site</a
       >
-      <a class="button ghost go" href="/dashboard/auth/start"
+      <a
+        class="button ghost go"
+        href="${localUrl(withDashboardReturn('/dashboard/auth/start', next))}"
         >Try another Discord account</a
       >
       <p class="small">
@@ -2285,6 +2297,29 @@ export function logoutUnconfirmedPage(nonce: string): string {
         Sessions page.
       </p>
       <p><a href="/dashboard/login">Sign in</a></p>
+    </div>`,
+  });
+}
+
+/**
+ * Discord did not finish a sign-in that started here: try again, for the same
+ * page. `next` is already checked by dashboardReturnPath.
+ */
+export function signInFailedPage(nonce: string, next?: string): string {
+  return layout({
+    title: 'Error',
+    nonce,
+    body: html`<div class="card">
+      <h1>Unable to continue</h1>
+      <p>${ERROR_MESSAGES[502]}</p>
+      <p>
+        <a
+          class="button"
+          href="${localUrl(withDashboardReturn('/dashboard/auth/start', next))}"
+          >Sign in again</a
+        >
+      </p>
+      <p><a href="${localUrl(DASHBOARD_BASE)}">Back to the dashboard</a></p>
     </div>`,
   });
 }
