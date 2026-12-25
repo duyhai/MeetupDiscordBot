@@ -227,6 +227,12 @@ describe('the staff side list on a computer', () => {
     );
   });
 
+  it('a small tablet, which has no side menu, measures its tables the same way', () => {
+    expect(STYLE.value).toContain(
+      '@media screen and (min-width:640px){body.has-side>main{container:staff-main/inline-size}',
+    );
+  });
+
   it('with little room the Banned rows, and with very little every table, take their phone layout', () => {
     const css = STYLE.value;
     expect(css).toContain(
@@ -318,7 +324,7 @@ describe('a page without the side menu is not laid out for one', () => {
     const css = STYLE.value.replace(/\/\*[\s\S]*?\*\//g, '');
     const selectors: string[] = [];
     for (const open of css.matchAll(
-      /@media screen and \(min-width:(?:800|1200)px\)\{/g,
+      /@media screen and \(min-width:(?:640|800|1200)px\)\{/g,
     )) {
       let depth = 1;
       let at = open.index + open[0].length;

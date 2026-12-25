@@ -1612,12 +1612,13 @@ nav.side .count{flex:none;display:grid;place-items:center;min-width:1.25rem;min-
 border-radius:.65rem;background:var(--raised);color:var(--fg);font-size:.75rem;font-weight:700;line-height:1}
 nav.side a:hover .count:not(.due){background:var(--surface)}
 nav.side .count.due{background:var(--attn);color:var(--bg)}}
-/* Beside the menu a table has less room than it had: smaller text and closer columns until the page is wide enough to
-give it back. The room is measured on main itself, in its own text size, so larger text counts as less room. With
-room, headings, months, statuses and other one-word values stay whole; without (much larger text), they may break
-as before. The voided records have eight columns, a month's no-shows seven and the bans fixed ones: until those
-fit, each is laid out as on a phone; and with very little room (text at 150% and more) so is every table. */
-@media screen and (min-width:800px){body.has-side>main{container:staff-main/inline-size}
+/* Beside the menu, and on a small tablet that has no menu beside it (640 to 799px), a table has little room: smaller
+text and closer columns until the page is wide enough to give it back. The room is measured on main itself, in its
+own text size, so larger text counts as less room. With room, headings, months, statuses and other one-word values
+stay whole; without (much larger text), they may break as before. The voided records have eight columns, a month's
+no-shows seven and the bans fixed ones: until those fit, each is laid out as on a phone; and with very little room
+(text at 150% and more) so is every table. */
+@media screen and (min-width:640px){body.has-side>main{container:staff-main/inline-size}
 @container staff-main (max-width:59.98em){nav.side~main table.stack{font-size:var(--t-sm)}
 nav.side~main table.stack :is(th,td){padding-left:var(--s1);padding-right:var(--s1)}}
 @container staff-main (min-width:35em){nav.side~main table.stack th,
