@@ -60,6 +60,7 @@ import {
 } from '../session.js';
 import { CacheTimeoutError } from '../timedCache.js';
 import { attendeeLandingPage } from './attendeePage.js';
+import { atPersonRow } from './checkinReturn.js';
 import {
   HostErrorStatus,
   NOT_LINKED_MEETUP_MESSAGE,
@@ -275,7 +276,7 @@ export function landingFor(
     return home;
   }
   if (role === 'host') {
-    return next;
+    return atPersonRow(next);
   }
   // The owner's words: "when we are coming from a payment link, then we
   // should automatically forward to the payment link after signing in".
@@ -292,7 +293,7 @@ export function landingFor(
   }
   // Someone hosting for the first time. The page still asks who hosts.
   if (role === 'member' && checkin && CHECKIN_PAGE.test(path)) {
-    return next;
+    return atPersonRow(next);
   }
   // A member's first request: the form or a request's page. Never with a
   // copy, which the gate always refuses.

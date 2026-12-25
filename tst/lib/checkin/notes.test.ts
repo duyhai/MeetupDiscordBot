@@ -35,6 +35,8 @@ describe('checkinNoteEntry', () => {
         },
         { name: 'Host', value: 'Meetup member 4242', inline: true },
         { name: 'Attendee', value: 'Meetup member 1002', inline: true },
+        // Its lines are tested in noteLinks.test.ts.
+        { name: 'Open', value: expect.any(String) as string },
       ],
     });
   });
@@ -46,6 +48,7 @@ describe('checkinNoteEntry', () => {
       'Event',
       'Host',
       'Attendee',
+      'Open',
     ]);
   });
 
@@ -53,6 +56,7 @@ describe('checkinNoteEntry', () => {
     expect(checkinNoteEntry(notOnList()).fields?.map((f) => f.name)).toEqual([
       'Event',
       'Host',
+      'Open',
     ]);
     const entry = checkinNoteEntry(notOnList('  red jacket, came with Bao  '));
     expect(entry.title).toBe('Check-in: someone not on the list');
@@ -69,7 +73,7 @@ describe('checkinNoteEntry', () => {
       text: ' red jacket ',
     });
     expect(entry.title).toBe('Check-in: more about someone not on the list');
-    expect(entry.fields?.map((f) => [f.name, f.value]).slice(1)).toEqual([
+    expect(entry.fields?.map((f) => [f.name, f.value]).slice(1, 3)).toEqual([
       ['Host', 'Meetup member 4242'],
       ['What the host saw', 'red jacket'],
     ]);

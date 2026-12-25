@@ -1,6 +1,7 @@
 import { Logger } from 'tslog';
 
 import type { LogEntry } from '../helpers/discordLogger.js';
+import { checkinNoteLinks } from './noteLinks.js';
 import type { CheckinNoteClaim, CheckinNoteKind } from './types.js';
 
 const logger = new Logger({ name: 'checkin' });
@@ -95,6 +96,10 @@ export function checkinNoteEntry(note: CheckinNote): LogEntry {
       value: `Meetup member ${note.memberId}`,
       inline: true,
     });
+  }
+  const open = checkinNoteLinks(note);
+  if (open !== undefined) {
+    fields.push({ name: 'Open', value: open });
   }
   return { title: NOTE_TITLES[note.kind], description: NOTE_LAST_LINE, fields };
 }

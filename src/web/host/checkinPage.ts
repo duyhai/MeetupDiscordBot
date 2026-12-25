@@ -771,7 +771,7 @@ function closedCard(d: Draw): SafeHtml {
       ${everyone.map(
         (p) =>
           html`<li>
-            ${avatar(d, p)}
+            ${checkinTarget(p.memberId)}${avatar(d, p)}
             <div class="ci-who">
               <span class="ci-name">${p.name}</span>
               <span class="ci-tags">${guestTag(p)}</span>
@@ -783,8 +783,12 @@ function closedCard(d: Draw): SafeHtml {
   </section>`;
 }
 
-/** People who were marked and then left the going list: shown, never counted. */
-function leftSection(d: Draw): SafeHtml | '' {
+/**
+ * People who were marked and then left the going list: shown, never counted.
+ * Rows can be landed on only once closed: the page script of an open
+ * check-in takes a row's id to mean the person is still on the list.
+ */
+function leftSection(d: Draw, closed = false): SafeHtml | '' {
   const { view } = d;
   if (view.leftList.length === 0) {
     return '';
@@ -799,7 +803,7 @@ function leftSection(d: Draw): SafeHtml | '' {
       ${view.leftList.map(
         (p) =>
           html`<li>
-            ${avatar(d, { ...p, hasPhoto: false })}
+            ${closed ? checkinTarget(p.memberId) : ''}${avatar(d, { ...p, hasPhoto: false })}
             <div class="ci-who">
               <span class="ci-name">${p.name}</span>
               <span class="ci-tags"
@@ -843,7 +847,7 @@ export function checkinBody(
       : '';
   if (view.phase === 'closed') {
     return html`<div data-ci-closed>
-      ${closedCard(d)}${leftSection(d)}${leader}
+      ${closedCard(d)}${leftSection(d, true)}${leader}
     </div>`;
   }
   if (view.phase === 'before' || view.total === 0) {

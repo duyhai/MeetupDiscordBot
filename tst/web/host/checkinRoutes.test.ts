@@ -4,6 +4,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { checkinNoteLinks } from '../../../src/lib/checkin/noteLinks.js';
 import type { CheckinEvent } from '../../../src/lib/checkin/service.js';
 import type {
   CheckinAnswer,
@@ -1013,6 +1014,14 @@ describe('quiet notes to leadership', () => {
       },
       { name: 'Host', value: `Meetup member ${HOST_ID}`, inline: true },
       { name: 'Attendee', value: `Meetup member ${ANA}`, inline: true },
+      {
+        name: 'Open',
+        value: checkinNoteLinks({
+          eventId: EVENT_ID,
+          hostId: HOST_ID,
+          memberId: ANA,
+        }),
+      },
     ]);
     const text = JSON.stringify(entry);
     expect(text).not.toContain('Sample Ana');
@@ -1056,7 +1065,7 @@ describe('quiet notes to leadership', () => {
     );
     const entry = entryOf(app);
     expect(entry.title).toBe('Check-in: someone not on the list');
-    expect(entry.fields?.map((f) => f.name)).toEqual(['Event', 'Host']);
+    expect(entry.fields?.map((f) => f.name)).toEqual(['Event', 'Host', 'Open']);
     const page = squash((await app.get(`${PAGE}?noted=1&note=1`)).text);
     expect(page).toContain('Thanks. Leadership has been told.');
     expect(page).toContain('You do not need to say anything to the person.');
