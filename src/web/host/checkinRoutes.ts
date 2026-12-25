@@ -3,6 +3,11 @@ import crypto from 'node:crypto';
 import express, { Request, RequestHandler, Response } from 'express';
 import { Logger } from 'tslog';
 
+import {
+  canRemoveLate,
+  lateAnswers,
+  lateMark,
+} from '../../lib/checkin/late.js';
 import { CheckinNote, sendCheckinNote } from '../../lib/checkin/notes.js';
 import {
   CheckinEvent,
@@ -94,6 +99,8 @@ const TOO_MANY_MISSES =
   'You asked for several check-ins that you cannot open. Please wait a minute and try again.';
 const TRY_AGAIN =
   'Check-in cannot be saved right now. Nothing was changed. Please try again in a minute.';
+const LEADERSHIP_UNKNOWN =
+  'Discord did not answer, so we cannot check that you are on the Leadership Team. Nothing was changed. Please try again in a minute.';
 /** How long someone let into an event is not charged for looking it up again. */
 const ADMITTED_MS = 60_000;
 
@@ -239,6 +246,11 @@ interface Access {
  *
  * Opening the page is itself an answer in one case: a host or co-host of
  * the event who is on its going list is counted as here (countedOnOpening).
+ *
+ * Once check-in has closed, and for someone who has left the going list, a
+ * mark can still be corrected by the Leadership Team only (late.ts): asked
+ * live, for a host with the badge too. When Discord cannot say, nothing is
+ * changed.
  *
  * Nothing here writes to Meetup, and nothing here reads leadership's
  * records about a member (tst/lib/checkin/isolation.test.ts).
@@ -448,6 +460,29 @@ export function registerCheckinRoutes(
     return undefined;
   }
 
+  /**
+   * Whether the viewer is on the Leadership Team right now. Someone let in
+   * as leadership was asked about a moment ago (lookUp); a host is asked
+   * about here, and only one who has the badge.
+   */
+  async function leaderNow(access: Access): Promise<'yes' | 'no' | 'unsure'> {
+    const { session, via } = access;
+    if (via === 'leadership') {
+      return 'yes';
+    }
+    if (!badge(session) || !session.discordUserId) {
+      return 'no';
+    }
+    try {
+      return (await deps.isLeadership(session.discordUserId)) ? 'yes' : 'no';
+    } catch (error: unknown) {
+      logger.warn(
+        `Check-in leadership check failed: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+      return 'unsure';
+    }
+  }
+
   /** The list as it stands. Rejects when the check-in store cannot be read. */
   async function viewOf(access: Access): Promise<CheckinView> {
     const { eventId, event } = access;
@@ -583,6 +618,11 @@ export function registerCheckinRoutes(
       return value !== undefined && MEMBER_ID.test(value) ? value : undefined;
     };
     const noted = query(req, 'noted');
+    // Asked only where the page has something for leadership to correct.
+    const leader =
+      view.phase === 'closed' || view.leftList.length > 0 || member('removed')
+        ? await leaderNow(access)
+        : 'no';
     hostPage(res, {
       title: `Check-in: ${view.title}`,
       script: CHECKIN_SCRIPT,
@@ -592,6 +632,8 @@ export function registerCheckinRoutes(
         via: access.via,
         change: member('change'),
         marked: member('marked'),
+        removed: member('removed'),
+        corrects: leader === 'no' ? undefined : leader,
         edit: query(req, 'edit') === '1',
         noted:
           noted === '1' || noted === 'added' || noted === 'not-added'
@@ -621,32 +663,64 @@ export function registerCheckinRoutes(
         'That mark was made a while ago and the list has changed since. Nothing was changed.',
       );
     let name = '';
+    /** Taken away late: they are gone from the page, which then says so. */
+    let removed = false;
     try {
       const view = await viewOf(access);
-      const found = MEMBER_ID.test(memberId)
-        ? personOf(view, memberId)
-        : undefined;
+      // What the page was showing for this person when it was pressed.
+      const shows = (req.body as Record<string, unknown>).seen;
+      const latePerson = lateMark(view, memberId);
+      const leader = latePerson ? await leaderNow(access) : 'no';
+      if (leader === 'unsure') {
+        refuse(res, 503, LEADERSHIP_UNKNOWN);
+        return;
+      }
+      /** A mark only leadership can correct, and this is leadership. */
+      const late = leader === 'yes';
+      const found =
+        late && latePerson
+          ? { person: latePerson, photoCheck: false }
+          : MEMBER_ID.test(memberId)
+            ? personOf(view, memberId)
+            : undefined;
       if (!found) {
+        if (shows && !latePerson) {
+          refuse(
+            res,
+            409,
+            'That person is not on the going list any more, and there is no mark for them. Nothing was changed.',
+            checkinPageUrl(access.eventId),
+          );
+          return;
+        }
         refuse(res, 400, 'That person is not on the going list of this event.');
         return;
       }
       name = found.person.name;
-      // What the page was showing for this person when it was pressed.
-      const shows = (req.body as Record<string, unknown>).seen;
       if (
-        shows !== undefined &&
-        shows !== '' &&
-        !CHECKIN_ANSWERS.includes(shows as CheckinAnswer)
+        // A late correction is made on the page as it is now: one the page
+        // script kept for later was pressed on an older list.
+        (late &&
+          (!shows || field(req, 't') !== '' || field(req, 'now') !== '')) ||
+        (shows !== undefined &&
+          shows !== '' &&
+          !CHECKIN_ANSWERS.includes(shows as CheckinAnswer))
       ) {
         stale();
         return;
       }
-      const allowed = undo(answer)
-        ? canUndo(view, memberId) && memberId !== access.session.userId
-        : isHostAnswer(answer) &&
-          allowedAnswers(view, memberId, access.session.userId).includes(
-            answer,
-          );
+      const viewerId = access.session.userId;
+      const allowed = late
+        ? undo(answer)
+          ? canRemoveLate(view, memberId, viewerId)
+          : isHostAnswer(answer) &&
+            lateAnswers(view, memberId, viewerId).includes(answer)
+        : undo(answer)
+          ? canUndo(view, memberId) && memberId !== access.session.userId
+          : isHostAnswer(answer) &&
+            allowedAnswers(view, memberId, access.session.userId).includes(
+              answer,
+            );
       if (
         !allowed &&
         view.photosDown &&
@@ -664,10 +738,14 @@ export function registerCheckinRoutes(
           400,
 
           memberId === access.session.userId
-            ? 'You cannot mark yourself. A co-host or leadership can.'
+            ? late
+              ? 'You cannot change your own mark. Someone else on the Leadership Team can.'
+              : 'You cannot mark yourself. A co-host or leadership can.'
             : undo(answer)
               ? 'A mark cannot be removed now. You can change it to another answer.'
-              : 'That answer cannot be recorded for this person now.',
+              : late
+                ? 'Only Here or No-show can be recorded for this person now.'
+                : 'That answer cannot be recorded for this person now.',
         );
         return;
       }
@@ -720,6 +798,7 @@ export function registerCheckinRoutes(
         answer: undo(answer) ? null : (answer as HostAnswer),
         markedBy: access.session.userId,
         at,
+        ...(late && { late: true as const }),
         queued,
         seen:
           shows === undefined
@@ -735,6 +814,7 @@ export function registerCheckinRoutes(
               }
             : undefined,
       });
+      removed = late && undo(answer);
       // `stands` is another answer when this one arrived out of order.
       if (answer === 'not-sure' && stands?.answer === 'not-sure') {
         // Once per event and person. A note that cannot be recorded or
@@ -780,7 +860,11 @@ export function registerCheckinRoutes(
     back(
       res,
       access.eventId,
-      undo(answer) ? {} : { marked: memberId },
+      undo(answer)
+        ? removed
+          ? { removed: memberId }
+          : {}
+        : { marked: memberId },
       memberId,
     );
   }) as RequestHandler);

@@ -27,6 +27,10 @@ function deps(
     forMembers: vi.fn(async () => ({ marks: [], decisions: [] })),
     monthsDecidedSince: vi.fn(async () => [{ year: 2026, month: 9 }]),
     marksChangedSince: vi.fn(async () => true),
+    lateCorrections: vi.fn(async () => ({
+      months: [] as { year: number; month: number }[],
+      previous: false,
+    })),
   };
   const made = {
     flags: vi.fn(async () => ({
@@ -143,6 +147,30 @@ describe('our side of the no-shows', () => {
         ?.previousSources;
     expect(await at(end)).toBe(false);
     expect(await at(new Date(end.getTime() - 1))).toBe(true);
+  });
+
+  it('a mark leadership corrected late: its own month is due like a decided one, once, and last month', async () => {
+    const d = deps(BOTH_ON);
+    d.sources.marksChangedSince.mockResolvedValue(false);
+    d.sources.lateCorrections.mockResolvedValue({
+      months: [
+        { year: 2026, month: 9 },
+        { year: 2026, month: 8 },
+      ],
+      previous: true,
+    });
+    expect(await changedNoShowReports(NOW, d.made)).toEqual({
+      decided: [
+        { year: 2026, month: 9 },
+        { year: 2026, month: 8 },
+      ],
+      previousMarks: true,
+      previousSources: false,
+    });
+    expect(d.sources.lateCorrections).toHaveBeenCalledWith({
+      first: { year: 2026, month: 9 },
+      previous: { year: 2026, month: 9 },
+    });
   });
 
   it('a switch that cannot be read is an error, never "off"', async () => {

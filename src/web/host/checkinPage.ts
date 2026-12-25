@@ -1,6 +1,11 @@
 import dayjs from 'dayjs';
 
 import {
+  canRemoveLate,
+  isLateCorrection,
+  lateAnswers,
+} from '../../lib/checkin/late.js';
+import {
   CheckinPerson,
   CheckinView,
   allowedAnswers,
@@ -44,6 +49,13 @@ export interface CheckinPageContext {
   edit?: boolean;
   /** The person just marked: a short confirmation with Undo. */
   marked?: string;
+  /** The person whose mark leadership just removed, after they left the list. */
+  removed?: string;
+  /**
+   * The viewer is on the Leadership Team and may correct what hosts cannot
+   * (late.ts); `unsure` when Discord could not say. Absent for anyone else.
+   */
+  corrects?: 'yes' | 'unsure';
   /** What became of the last quiet note. */
   noted?: 'sent' | 'limit' | 'failed' | 'add-failed';
   /** The not-on-the-list note the page is about: what words are added to. */
@@ -212,9 +224,10 @@ function hereNoShow(
 
 function changeLink(d: Draw, p: CheckinPerson): SafeHtml | '' {
   // Nobody changes their own mark.
-  if (!d.editable || p.memberId === d.ctx.viewerId) {
-    return '';
-  }
+  return d.editable && p.memberId !== d.ctx.viewerId ? changeAnchor(d, p) : '';
+}
+
+function changeAnchor(d: Draw, p: CheckinPerson): SafeHtml {
   return html`<a
     class="ci-link"
     href="${checkinPageUrl(
@@ -749,7 +762,119 @@ function waitingCard(view: CheckinView): SafeHtml {
   </section>`;
 }
 
-/** Past the change window: one read-only list. */
+const leadershipUnknown = html`Discord did not answer, so we cannot check that
+you are on the Leadership Team. You cannot change this now. Please try again in
+a minute.`;
+
+function lateTag(view: CheckinView, p: CheckinPerson): SafeHtml | '' {
+  return isLateCorrection(view, p.mark)
+    ? badge('neutral', 'Late correction')
+    : '';
+}
+
+/** Here and No-show, and for someone who left the list, taking the mark away. */
+function lateForms(d: Draw, p: CheckinPerson): SafeHtml {
+  const action = checkinAction(d.view.eventId, 'mark');
+  // Plain forms, never the page script's: a refusal is a page that says why.
+  return html`<form
+      method="post"
+      action="${action}"
+      class="ci-acts"
+      role="group"
+      aria-label="${p.name}"
+    >
+      ${hidden(d, p.memberId)}${seen(p)}${lateAnswers(
+        d.view,
+        p.memberId,
+        d.ctx.viewerId,
+      ).map((a) => answerButton(p, a))}
+    </form>
+    ${
+      p.mark?.answer === 'matched'
+        ? html`<p class="ci-after ci-full">
+            Either answer takes back the photo match made at this event.
+          </p>`
+        : ''
+    }${
+      canRemoveLate(d.view, p.memberId, d.ctx.viewerId)
+        ? html`<div class="ci-after ci-full">
+            <p>
+              Removing the mark takes them off this page. It cannot be put back.
+            </p>
+            <form method="post" action="${action}">
+              ${hidden(d, p.memberId)}${seen(p)}<input
+                type="hidden"
+                name="answer"
+                value=""
+              /><button
+                type="submit"
+                class="ghost"
+                aria-label="${`Remove the mark for ${p.name}`}"
+              >
+                Remove the mark
+              </button>
+            </form>
+          </div>`
+        : ''
+    }`;
+}
+
+/** One person whose mark is leadership's to correct (late.ts), for leadership. */
+function lateRow(d: Draw, p: CheckinPerson): SafeHtml {
+  const { view, ctx } = d;
+  const may = lateAnswers(view, p.memberId, ctx.viewerId).length > 0;
+  const changing = may && ctx.change === p.memberId;
+  return html`<li data-ci-answer="${p.mark?.answer ?? ''}">
+    ${checkinTarget(p.memberId)}${avatar(d, p)}
+    <div class="ci-who">
+      <span class="ci-name">${p.name}</span>
+      <span class="ci-tags"
+        >${p.mark ? ANSWER_BADGE[p.mark.answer] : badge('info', 'Not marked')}${lateTag(view, p)}${guestTag(p)}</span
+      >
+    </div>
+    ${may && !changing ? changeAnchor(d, p) : ''}${countedLine(p)}${
+      p.mark && p.memberId === ctx.viewerId
+        ? html`<p class="ci-after ci-full">
+            This is you. Someone else on the Leadership Team can change your
+            mark.
+          </p>`
+        : ''
+    }${changing ? lateForms(d, p) : ''}${
+      may && ctx.marked === p.memberId && p.mark
+        ? html`<div class="ci-confirm ci-full" role="status">
+            <span
+              >${p.name}
+              ${MARKED_AS[p.mark.answer]}${
+                isLateCorrection(view, p.mark)
+                  ? ' This is saved as a late correction.'
+                  : ''
+              }</span
+            >
+          </div>`
+        : ''
+    }
+  </li>`;
+}
+
+/** What the closed page says about changing a mark, by who is looking. */
+function closedWords(d: Draw): SafeHtml {
+  const when_ = `It closed on ${dayTime(d.view.closesAt)}, seven days after the event.`;
+  if (d.ctx.corrects === 'yes') {
+    return html`<p>
+        ${when_} Hosts cannot change a mark any more. You can, as leadership.
+      </p>
+      <p>
+        It is saved as a late correction, with who changed it, when, and what it
+        said before. Someone who was not marked stays that way.
+      </p>`;
+  }
+  return d.ctx.corrects === 'unsure'
+    ? html`<p>${when_}</p>
+        <p>${leadershipUnknown}</p>`
+    : html`<p>${when_} To change a mark, message leadership.</p>`;
+}
+
+/** Past the change window: one list, read-only for everyone but leadership. */
 function closedCard(d: Draw): SafeHtml {
   const { view } = d;
   const everyone = [...view.photoCheck, ...view.others].sort(
@@ -761,54 +886,77 @@ function closedCard(d: Draw): SafeHtml {
     ${header(view)}
     <div class="note ci-note-box" role="status">
       <p><strong>This check-in is closed.</strong></p>
-      <p>
-        It closed on ${dayTime(view.closesAt)}, seven days after the event. To
-        change a mark, message leadership.
-      </p>
+      ${closedWords(d)}
     </div>
     ${sumBadges(view)}${photosDownLine(view)}
     <ul class="ci-list ci-cols">
-      ${everyone.map(
-        (p) =>
-          html`<li>
-            ${avatar(d, p)}
-            <div class="ci-who">
-              <span class="ci-name">${p.name}</span>
-              <span class="ci-tags">${guestTag(p)}</span>
-            </div>
-            ${p.mark ? ANSWER_BADGE[p.mark.answer] : badge('info', 'Not marked')}${countedLine(p)}
-          </li>`,
-      )}
+      ${everyone.map((p) => {
+        return d.ctx.corrects === 'yes'
+          ? lateRow(d, p)
+          : html`<li>
+              ${avatar(d, p)}
+              <div class="ci-who">
+                <span class="ci-name">${p.name}</span>
+                <span class="ci-tags">${lateTag(view, p)}${guestTag(p)}</span>
+              </div>
+              ${p.mark ? ANSWER_BADGE[p.mark.answer] : badge('info', 'Not marked')}${countedLine(p)}
+            </li>`;
+      })}
     </ul>
   </section>`;
 }
 
 /** People who were marked and then left the going list: shown, never counted. */
 function leftSection(d: Draw): SafeHtml | '' {
-  const { view } = d;
+  const { view, ctx } = d;
+  const { removed } = ctx;
+  const gone =
+    ctx.corrects === 'yes' &&
+    removed !== undefined &&
+    ![...view.leftList, ...view.photoCheck, ...view.others].some(
+      (p) => p.memberId === removed,
+    )
+      ? html`<div>
+          ${checkinTarget(removed)}
+          <p class="note" role="status">The mark was removed.</p>
+        </div>`
+      : '';
   if (view.leftList.length === 0) {
-    return '';
+    return gone === '' ? '' : html`<section class="card">${gone}</section>`;
   }
   return html`<section class="card">
     <h2 class="ci-h">No longer on the list (${view.leftList.length})</h2>
     <p class="ci-help">
       They were marked, and then left the going list on Meetup. They are not
-      counted above.
+      counted
+      above.${
+        ctx.corrects === 'yes'
+          ? ' You can correct their mark, as leadership.'
+          : ''
+      }
     </p>
+    ${
+      ctx.corrects === 'unsure' && view.phase !== 'closed'
+        ? html`<p class="ci-help">${leadershipUnknown}</p>`
+        : ''
+    }${gone}
     <ul class="ci-list">
-      ${view.leftList.map(
-        (p) =>
-          html`<li>
-            ${avatar(d, { ...p, hasPhoto: false })}
-            <div class="ci-who">
-              <span class="ci-name">${p.name}</span>
-              <span class="ci-tags"
-                >${p.mark ? ANSWER_BADGE[p.mark.answer] : ''}</span
-              >
-            </div>
-            ${countedLine(p)}
-          </li>`,
-      )}
+      ${view.leftList.map((left) => {
+        // The photo route serves only people on the going list.
+        const p = { ...left, hasPhoto: false };
+        return ctx.corrects === 'yes'
+          ? lateRow(d, p)
+          : html`<li>
+              ${avatar(d, p)}
+              <div class="ci-who">
+                <span class="ci-name">${p.name}</span>
+                <span class="ci-tags"
+                  >${p.mark ? ANSWER_BADGE[p.mark.answer] : ''}${lateTag(view, p)}</span
+                >
+              </div>
+              ${countedLine(p)}
+            </li>`;
+      })}
     </ul>
   </section>`;
 }
@@ -847,7 +995,9 @@ export function checkinBody(
     </div>`;
   }
   if (view.phase === 'before' || view.total === 0) {
-    return html`<div>${waitingCard(view)}${leader}</div>`;
+    return html`<div>
+      ${waitingCard(view)}${view.phase === 'before' ? '' : leftSection(d)}${leader}
+    </div>`;
   }
   const locked = !d.editable;
   return html`<div

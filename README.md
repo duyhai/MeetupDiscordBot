@@ -47,21 +47,28 @@ We have two tiers of automated tests: fast unit tests and slower integration tes
 - The pre-push hook only runs unit tests (integration tests need Redis) — CI runs the integration tier separately, so don't expect `git push` locally to catch integration failures.
 
 # Local testing with Docker
+
 The integration suite needs a real Postgres (`DATABASE_URL`) and Redis (`REDISCLOUD_URL`). A `docker-compose.yml` at the repo root spins up both locally so you don't have to install them by hand.
 
 ## Install Docker (macOS, Apple Silicon)
+
 We recommend [Colima](https://github.com/abiosoft/colima), a lightweight Docker runtime:
+
 ```
 brew install colima docker docker-compose
 colima start
 ```
+
 As an alternative, Docker Desktop works too:
+
 ```
 brew install --cask docker
 ```
+
 (then launch Docker Desktop once so the daemon is running).
 
 ## Bring up the stack and run the integration tests
+
 ```
 # Start Postgres + Redis and wait until both are healthy.
 yarn docker:up
@@ -80,9 +87,11 @@ yarn docker:down
 `yarn docker:up` prints the exact `export` lines above after the services are healthy, so you can copy them straight from its output.
 
 For a one-shot run that boots the stack, wires the env vars, and runs the integration tests in a single command:
+
 ```
 yarn test:integration:docker
 ```
+
 (This leaves the containers running; use `yarn docker:down` afterwards.)
 
 **Rare local hang under Colima.** About 1 full integration run in 40 can stop with "Test timed out in 20000ms" or "Hook timed out in 10000ms", in a random file, with a `pool.end()` in `afterAll` hanging after it. That is a Postgres connect that never completes through Colima's port forward: a connect storm against the forwarded port stalled about 2 connects in 36,000, with no error and no server backend, and one suite run opens about 216 connections. The test pools set no `connectionTimeoutMillis`, so the stalled connect waits forever. CI has never shown it (no timeouts in 12 failed integration jobs across 200 runs, as of 2026-11-18). Rerun before blaming the branch.
@@ -194,7 +203,7 @@ consequences:
 **Discord needs no backfill.** Production's ~2,079 Discord baselines survive
 the migration, so existing members are already baselined and will not be
 reported as changed. What they lack is a stored avatar image (the column did
-not exist before), so each sweep also *heals* baselines that have an avatar
+not exist before), so each sweep also _heals_ baselines that have an avatar
 hash but no image -- up to two minutes of fetching per sweep, so the whole
 guild heals over the first few daily sweeps rather than in one. A member
 whose image has not healed yet still has any change recorded; it just lacks a
@@ -269,7 +278,7 @@ So the seed must never be a token whose owner also uses Meetup commands:
 
 #### Replacing the Meetup organizer credential
 
-Which steps you need depends on whether the *stored* credential still works.
+Which steps you need depends on whether the _stored_ credential still works.
 The sweep resolves the stored pair first and only falls back to the config
 var, so the two cases are genuinely different:
 
@@ -425,7 +434,7 @@ imported; ones already stored stay as they are and can still be lifted.
   writes to Meetup. With the flag Off nothing below runs. Any stage other
   than Off means fully on: the watch has no audience, so Leadership, Beta,
   Percent and On all behave the same.
-  - *What a ban is known by.* Besides its Meetup member id and name, a ban
+  - _What a ban is known by._ Besides its Meetup member id and name, a ban
     can hold other Meetup ids, Discord ids and other names
     (`member_ban_identities`, at most 20 per ban), added on the Banned page
     (see "Other accounts and names" above). With none added, the watch still
@@ -433,7 +442,7 @@ imported; ones already stored stay as they are and can still be lifted.
     the ban row: lifting a ban and banning the same member again makes a new
     row, and the old row's extra identities are not carried over. Add them
     again if they still apply.
-  - *Daily, inside the identity digest (18:00 UTC).* After the photo fill: the
+  - _Daily, inside the identity digest (18:00 UTC)._ After the photo fill: the
     roster the sweep just fetched (every member's id and name, every day), the
     upcoming RSVPs of banned ids that are in the group (at most 25 members a
     run and 5 pages each; a stored cursor moves on past the members that were
@@ -461,7 +470,7 @@ imported; ones already stored stay as they are and can still be lifted.
     from there the next day; the read of pending requests comes last and gets
     10 s in all. A 60 s limit, after which the run is cancelled and posts
     nothing more; it cannot delay or break the digest.
-  - *At Discord verify and at a server join through the site.* The same
+  - _At Discord verify and at a server join through the site._ The same
     comparison, bounded to 2 s in all per verify or join. The flow always
     continues. A verify posts one alert ("tried to verify", with the Meetup id
     used); the account link it records is not checked a second time. A link
@@ -472,7 +481,7 @@ imported; ones already stored stay as they are and can still be lifted.
     are cached for 60 s per process: a ban lifted, added or changed can take
     up to 60 s to show in these checks (a lifted ban can still alert for that
     long).
-  - *Near name.* Case, punctuation and invisible (zero-width) characters are
+  - _Near name._ Case, punctuation and invisible (zero-width) characters are
     ignored, and so are accents, the hamza and madda on Arabic letters, and
     Arabic and Hebrew vowel points. A name with an invisible character is read
     both with it as nothing and with it as a space. `Đ` and `Ð` count as `D`,
@@ -488,7 +497,7 @@ imported; ones already stored stay as they are and can still be lifted.
     name never matches another one letter away under the same family name, a
     different or missing initial is a different name, and a look-alike letter
     from another alphabet is a different letter.
-  - *What a stored link can tell.* The link between a Discord and a Meetup
+  - _What a stored link can tell._ The link between a Discord and a Meetup
     account is kept after a person leaves. It says who somebody is, never
     that they are there today or that they verified today. So a link alone
     never makes an alert: it only adds the Discord account to those the bot
@@ -504,7 +513,7 @@ imported; ones already stored stay as they are and can still be lifted.
     it is never in an alert or a log line. Name matches in the server are
     worked out after the join requests are read; only then does the cursor of
     the server lookups move on.
-  - *Alerts.* One post in the bot alerts channel per ban, place and person
+  - _Alerts._ One post in the bot alerts channel per ban, place and person
     (`member_ban_hits`). A Discord account counts once per ban however it was
     seen (verify, link or in the server); the Meetup group, a pending request
     and each RSVP are alerts of their own. A rerun or the next day does not
@@ -555,7 +564,7 @@ imported; ones already stored stay as they are and can still be lifted.
     back to that ban afterwards (`src/web/dashboardReturn.ts`: only pages under
     `/dashboard`). A name match says that shared names are
     common and it is most likely a different person.
-  - *What it can still miss or get wrong.* Someone known only by name is found
+  - _What it can still miss or get wrong._ Someone known only by name is found
     again in the server only through the link of the Discord account they come
     back with. Without one (never linked, link removed, or another Discord
     account) they are not alerted again until they verify again or show up in
@@ -584,7 +593,7 @@ imported; ones already stored stay as they are and can still be lifted.
     for, and those not in the group count as failed reads. A name alert is sent
     a second time when an id was added to the ban, the alert for that id could
     not be posted, and the id was taken off again.
-  - *First supervised run.* Before and in the days after switching it on:
+  - _First supervised run._ Before and in the days after switching it on:
     1. Compare the first alerts with the ban list by hand.
     2. Look for `pendingRead` in the log. If it is always `empty` or
        `unavailable`, Meetup does not show the bot the join requests.
@@ -595,11 +604,11 @@ imported; ones already stored stay as they are and can still be lifted.
        account, and their Discord id if you know it, to the ban before removing
        them. Their return with either account is then URGENT. Going by the name
        alone, a return can be missed (see above).
-  - *Places are a fixed list.* `member_ban_hits.source` only accepts roster,
+  - _Places are a fixed list._ `member_ban_hits.source` only accepts roster,
     rsvp, pending, verify, link, server-join and picture (a table check).
     The deploy step widens the check of an older table by itself when the
     code's list has grown (`pictureHashSchema.ts`).
-  - *New members.* `/dashboard/members/new`, for the 1.5 Leadership Team
+  - _New members._ `/dashboard/members/new`, for the 1.5 Leadership Team
     only and only while the flag is not Off: everyone the daily sweep saw in
     the Meetup group for the first time in the last 30 days. Anyone whose
     name (now, or when first seen) or Meetup account matches an active ban
@@ -623,19 +632,19 @@ imported; ones already stored stay as they are and can still be lifted.
     alerts channel, only when someone is new: how many, a link, and that the
     page is for the Leadership Team only. Each of
     the two steps has a 10 s limit and cannot stop the sweep or the digest.
-  - *Logs.* The watch logs ban record ids and counts only: no member id, no name, and
+  - _Logs._ The watch logs ban record ids and counts only: no member id, no name, and
     no Meetup request or error body.
 - **No-shows from both places (flag `no-shows-both-sources`, ships Off and
   cannot be turned on yet).** The staff no-show numbers (reports, the
   12-month history, both no-show slash commands) can count marks from Meetup
   and from host check-in together.
-  - *Off* is Meetup alone: none of our tables is read. Only the last stage
+  - _Off_ is Meetup alone: none of our tables is read. Only the last stage
     (on for everyone) turns it on, because a report is the same for everyone
     who reads it. It does nothing while `check-in` is Off, and it only counts
     our marks for events that start after it was first turned on.
-  - *Not built.* The page where leadership decides contradictions comes later;
+  - _Not built._ The page where leadership decides contradictions comes later;
     until then the Features page refuses to turn this on.
-  - *The rule* is one pure function, `src/lib/noShows/merge.ts`. A person
+  - _The rule_ is one pure function, `src/lib/noShows/merge.ts`. A person
     counts once per event. When the two places contradict each other it counts
     nowhere until leadership decides. Leadership can also set aside a no-show
     that only our site has. Both answers stop applying when either mark
@@ -643,15 +652,20 @@ imported; ones already stored stay as they are and can still be lifted.
     back: leadership is then asked again. Meetup gives no time
     for its marks, so a mark there that was changed and put back is not
     noticed.
-  - *The reads* go through one file, `src/lib/noShows/facts.ts`. A read that
+  - _The reads_ go through one file, `src/lib/noShows/facts.ts`. A read that
     fails also fails the build, so no smaller number is ever saved. Once this
     is marked built, a switch that cannot be read also stops the Hall of Fame
     report (built in the same run) and both slash commands, even while Off.
-  - *Turning it, or `check-in`, Off or On again.* The current month follows at
+  - _Turning it, or `check-in`, Off or On again._ The current month follows at
     its next daily build, and last month is rebuilt once, from 16:00 UTC.
     Older months keep the numbers they were built with: press Refresh on each
     one that should change.
-  - *Tables.* `no_show_decisions` and `no_show_decision_log` (append-only) are
+  - _A mark corrected late._ Once an event's check-in has closed (7 days after
+    it), only the Leadership Team can still correct a mark, on the check-in
+    page. The month of that event is then built again at the next look, also
+    an old one. So is last month, from 16:00 UTC, because its cards count 12
+    months. A warning or suspension already recorded stays.
+  - _Tables._ `no_show_decisions` and `no_show_decision_log` (append-only) are
     created on first use.
 - **Reused picture check (flag `reused-picture`, ships Off).** Asks
   leadership to compare when a group member's Meetup profile picture looks
@@ -664,7 +678,7 @@ imported; ones already stored stay as they are and can still be lifted.
   not loaded. Switched back to Off, the next daily run empties the hash
   tables (they can be made again) and does nothing else; a run under way
   notices within 25 pictures and does the same.
-  - *When.* Once a day, after the identity digest is posted and marked done,
+  - _When._ Once a day, after the identity digest is posted and marked done,
     on the roster that sweep fetched (`src/lib/bans/pictures/daily.ts`, called
     from `digest.ts`). At most 500 new pictures and 4 minutes a run, one at a
     time; a stored cursor carries on the next day until everyone is covered.
@@ -672,7 +686,7 @@ imported; ones already stored stay as they are and can still be lifted.
     picture is read, so one that takes the process down is not tried again
     until it changes.
     After that only new and changed pictures are downloaded.
-  - *What is downloaded.* Only `https` addresses under `/photos/` on Meetup's
+  - _What is downloaded._ Only `https` addresses under `/photos/` on Meetup's
     photo host, at most 150 KB. Only JPEG, PNG and WebP are decoded, first
     frame only, at most 4 million pixels, 2 seconds and (JPEG) 100 scans
     each. Everything that is not image data (text, colour profile, EXIF) is
@@ -680,17 +694,17 @@ imported; ones already stored stay as they are and can still be lifted.
     more than 50 KB of lossless data is not decoded for the same reason
     (`src/lib/bans/pictures/cleanPicture.ts`). A broken picture is skipped
     and counted.
-  - *How two pictures are compared.* First 128 light-to-dark steps, then a
+  - _How two pictures are compared._ First 128 light-to-dark steps, then a
     12 by 12 brightness grid and an 8 by 8 colour grid; both must agree. A
     picture with a rotation tag is compared both ways up.
-  - *What it misses.* A copy that was mirrored or edited, often one of 50 px
+  - _What it misses._ A copy that was mirrored or edited, often one of 50 px
     or with as little as 3% cut off each side, and a dark one saved at low
     quality: in the dark the two must be nearer to each other in colour.
-  - *What can match and is not the same.* Pictures that differ only in small
+  - _What can match and is not the same._ Pictures that differ only in small
     details: two avatars from one avatar maker with another mouth or other
     eyes, or one logo or badge with another small name under it. Rarely, two
     very dark and simple ones.
-  - *What is kept.* Those numbers (384 bytes, twice that with a rotation
+  - _What is kept._ Those numbers (384 bytes, twice that with a rotation
     tag), never the picture (`member_ban_picture_hashes`,
     `member_picture_hashes`, `member_picture_state`, made by the ban schema
     step). They amount to a very coarse, blurred outline of it. A ban's go
@@ -699,9 +713,9 @@ imported; ones already stored stay as they are and can still be lifted.
     group, change their picture, or no active ban has a photo to compare
     with. When the way of making them changes, raise `PICTURE_HASH_VERSION`
     and the next run makes them again.
-  - *What never matches.* Blank, one-colour and nearly plain pictures are not
+  - _What never matches._ Blank, one-colour and nearly plain pictures are not
     compared.
-  - *Alerts.* The ban watch's own steps: one alert per person and ban record,
+  - _Alerts._ The ban watch's own steps: one alert per person and ban record,
     ever, at most 10 a run, no ping. A post that failed is tried again on the
     next daily run. Right before each one the ban is checked again: lifted,
     or with another photo, it is not alerted. Every alert says it may just be

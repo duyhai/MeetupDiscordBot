@@ -19,6 +19,7 @@ import {
 import { PostgresReportSnapshotRepository } from '../repositories/postgresReportSnapshotRepository.js';
 import {
   Period,
+  comparePeriods,
   periodEnd,
   periodOf,
   previousPeriod,
@@ -54,7 +55,11 @@ export interface NoShowFactsDeps {
   sources(): Promise<
     Pick<
       PostgresNoShowSourcesRepository,
-      'forEvents' | 'forMembers' | 'monthsDecidedSince' | 'marksChangedSince'
+      | 'forEvents'
+      | 'forMembers'
+      | 'monthsDecidedSince'
+      | 'marksChangedSince'
+      | 'lateCorrections'
     >
   >;
   names(): Promise<Pick<PostgresIdentityRepository, 'listIdentityNames'>>;
@@ -134,9 +139,15 @@ export async function openNoShowSiteFacts(
 
 /** Stored reports that are no longer what a build would give now. */
 export interface ChangedReports {
-  /** Months a decision has changed, newest first. */
+  /**
+   * Months leadership has changed, newest first: by a decision, or by
+   * correcting a mark of the month after its check-in had closed.
+   */
   decided: Period[];
-  /** Last month's marks changed after its report was built. */
+  /**
+   * Marks its cards count changed after last month's report was built: its
+   * own, or older ones that leadership corrected late.
+   */
   previousMarks: boolean;
   /**
    * Last month's report was built the other way: with our marks while they
@@ -170,13 +181,21 @@ export async function changedNoShowReports(
   }
   const since = await firstOnAt(deps);
   const sources = await deps.sources();
+  const first = WORKSPACE_FIRST_PERIOD;
+  const decided = await sources.monthsDecidedSince({
+    first,
+    previous,
+    current,
+  });
+  const late = await sources.lateCorrections({ first, previous });
   return {
-    decided: await sources.monthsDecidedSince({
-      first: WORKSPACE_FIRST_PERIOD,
-      previous,
-      current,
-    }),
-    previousMarks: await sources.marksChangedSince(previous),
+    decided: [
+      ...decided,
+      ...late.months.filter(
+        (p) => !decided.some((d) => comparePeriods(d, p) === 0),
+      ),
+    ].sort((a, b) => comparePeriods(b, a)),
+    previousMarks: (await sources.marksChangedSince(previous)) || late.previous,
     // Our marks never count in a month that ended before the first switch-on.
     previousSources: merged === false && since < periodEnd(previous),
   };

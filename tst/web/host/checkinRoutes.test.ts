@@ -131,13 +131,14 @@ function fakeStore(seed: { marks?: CheckinMark[]; finished?: boolean } = {}) {
         queued?: boolean;
         sent?: { client: string; seq: number };
         seen?: CheckinAnswer | null;
+        late?: true;
       }) => {
         // As the repository decides, inside its transaction.
         const line = `${input.sent?.client}:${input.memberId}`;
         if (input.sent && (sentBy.get(line) ?? -1) >= input.sent.seq) {
           return marks.get(input.memberId) ?? null;
         }
-        if (input.answer === null && finished) {
+        if (input.answer === null && finished && !input.late) {
           throw new CheckinFinishedError();
         }
         const stands = marks.get(input.memberId) ?? null;
@@ -2814,5 +2815,211 @@ describe("a phone's clock put back while a mark waits", () => {
     expect(at?.getTime()).toBeLessThanOrEqual(NOW.getTime());
     expect((await send(2_001)).status).toBe(409);
     expect((await send(3_600_000)).status).toBe(409);
+  });
+});
+
+describe('leadership corrects a mark nobody else can', () => {
+  const LATE = new Date(END.getTime() + 8 * DAY);
+  const HOST_LEADER = hostAs(HOST_ID, ['leadership']);
+  const LINH = idOf('Linh');
+  const withoutLinh = sampleEvent({
+    going: PEOPLE.filter((n) => n !== 'Linh'),
+  });
+  const seed = { marks: ALL_MARKS, finished: true };
+  const correct = (
+    app: Awaited<ReturnType<typeof setup>>,
+    answer: string,
+    over: Record<string, string> = {},
+  ) =>
+    app.post(`${PAGE}/mark`, {
+      memberId: LINH,
+      answer,
+      seen: 'no-show',
+      ...over,
+    });
+
+  it.each([
+    ['leadership', LEADER],
+    ['a host who is also a leader', HOST_LEADER],
+  ])('after closing: %s, asked live each time', async (_who, who) => {
+    const app = await setup({ who, isLeadership: true, seed, now: LATE });
+    const page = squash((await app.get(PAGE)).text);
+    expect(page).toContain('You can, as leadership.');
+    app.isLeadership.mockClear();
+    const res = await correct(app, 'here');
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe(
+      `/host/events/900/checkin?marked=${LINH}#p-${LINH}`,
+    );
+    expect(app.isLeadership).toHaveBeenCalledTimes(1);
+    expect(app.store.mark).toHaveBeenCalledWith(
+      expect.objectContaining({
+        answer: 'here',
+        markedBy: who.kind === 'host' ? who.meetupMemberId : '',
+        seen: 'no-show',
+        late: true,
+      }),
+    );
+    expect(app.marks.get(LINH)?.answer).toBe('here');
+    expect(squash((await app.get(`${PAGE}?marked=${LINH}`)).text)).toContain(
+      'This is saved as a late correction.',
+    );
+  });
+
+  it('after closing: not a plain host, and Discord is not asked about one', async () => {
+    const app = await setup({ isLeadership: true, seed, now: LATE });
+    expect((await correct(app, 'here')).status).toBe(400);
+    expect(app.store.mark).not.toHaveBeenCalled();
+    expect(app.isLeadership).not.toHaveBeenCalled();
+    expect(squash((await app.get(PAGE)).text)).toContain(
+      'To change a mark, message leadership.',
+    );
+  });
+
+  it('a host whose badge Discord no longer backs is a plain host; when Discord is down nothing is saved', async () => {
+    const was = await setup({
+      who: HOST_LEADER,
+      isLeadership: false,
+      seed,
+      now: LATE,
+    });
+    expect((await correct(was, 'here')).status).toBe(400);
+    expect(squash((await was.get(PAGE)).text)).toContain(
+      'To change a mark, message leadership.',
+    );
+    const down = await setup({
+      who: HOST_LEADER,
+      isLeadership: new Error('Discord down'),
+      seed,
+      now: LATE,
+    });
+    const res = await correct(down, 'here');
+    expect(res.status).toBe(503);
+    expect(squash(res.text)).toContain(
+      'Discord did not answer, so we cannot check that you are on the Leadership Team. Nothing was changed. Please try again in a minute.',
+    );
+    const page = await down.get(PAGE);
+    expect(page.status).toBe(200);
+    expect(squash(page.text)).toContain('Discord did not answer');
+    for (const app of [was, down]) {
+      expect(app.store.mark).not.toHaveBeenCalled();
+    }
+  });
+
+  it('after closing: no photo answer, no taking away, no first mark, not their own', async () => {
+    const app = await setup({
+      who: hostAs(idOf('Bao'), ['leadership']),
+      isLeadership: true,
+      seed: { marks: ALL_MARKS.filter((m) => m.memberId !== idOf('Jun')) },
+      now: LATE,
+    });
+    const refused = [
+      await correct(app, 'matched'),
+      await correct(app, 'not-sure', {
+        memberId: idOf('Ana'),
+        seen: 'matched',
+      }),
+      await correct(app, ''),
+      await correct(app, 'here', { memberId: idOf('Jun'), seen: '' }),
+      await correct(app, 'no-show', { memberId: BAO, seen: 'here' }),
+    ];
+    expect(refused.map((r) => r.status)).toEqual([400, 400, 400, 400, 400]);
+    expect(squash(refused[0].text)).toContain(
+      'Only Here or No-show can be recorded for this person now.',
+    );
+    expect(squash(refused[4].text)).toContain(
+      'You cannot change your own mark. Someone else on the Leadership Team can.',
+    );
+    expect(app.store.mark).not.toHaveBeenCalled();
+    expect(app.alert).not.toHaveBeenCalled();
+  });
+
+  it('a page that shows an older answer, or does not say what it shows, changes nothing', async () => {
+    const app = await setup({
+      who: LEADER,
+      isLeadership: true,
+      seed,
+      now: LATE,
+    });
+    const old = await correct(app, 'no-show', {
+      memberId: BAO,
+      seen: 'no-show',
+    });
+    expect(old.status).toBe(409);
+    expect(squash(old.text)).toContain(
+      'Sample Bao is marked here. That changed after your page was loaded, so your answer was not saved.',
+    );
+    const silent = await app.post(`${PAGE}/mark`, {
+      memberId: LINH,
+      answer: 'here',
+    });
+    expect(silent.status).toBe(409);
+    // One that waited on a phone since before closing is not a correction.
+    const waited = await correct(app, 'here', { t: '1000', now: '2000' });
+    expect(waited.status).toBe(409);
+    expect(squash(waited.text)).toContain('the list has changed since');
+    expect(app.marks.get(LINH)?.answer).toBe('no-show');
+  });
+
+  it.each([
+    ['during the event', START],
+    ['after Finish', AFTER],
+    ['after closing', LATE],
+  ])(
+    'someone who left the list, %s: changed, then taken away',
+    async (_when, now) => {
+      const app = await setup({
+        who: LEADER,
+        isLeadership: true,
+        event: withoutLinh,
+        seed: { marks: ALL_MARKS, finished: now !== START },
+        now,
+      });
+      expect((await correct(app, 'here')).status).toBe(303);
+      expect(app.marks.get(LINH)?.answer).toBe('here');
+      const gone = await correct(app, '', { seen: 'here' });
+      expect(gone.status).toBe(303);
+      expect(gone.headers.location).toBe(
+        `/host/events/900/checkin?removed=${LINH}#p-${LINH}`,
+      );
+      expect(app.marks.has(LINH)).toBe(false);
+      expect(squash((await app.get(`${PAGE}?removed=${LINH}`)).text)).toContain(
+        'The mark was removed.',
+      );
+      // Nobody new, and no mark that was taken away comes back.
+      for (const answer of ['no-show', '']) {
+        // eslint-disable-next-line no-await-in-loop
+        const again = await correct(app, answer, { seen: 'here' });
+        expect(again.status).toBe(409);
+        expect(squash(again.text)).toContain(
+          'That person is not on the going list any more, and there is no mark for them. Nothing was changed.',
+        );
+      }
+      expect(
+        (await correct(app, 'no-show', { memberId: '1999', seen: '' })).status,
+      ).toBe(400);
+      expect(app.marks.has(LINH)).toBe(false);
+    },
+  );
+
+  it('someone who left the list is not for their host to change', async () => {
+    const app = await setup({ event: withoutLinh, seed, now: AFTER });
+    for (const answer of ['here', '']) {
+      // eslint-disable-next-line no-await-in-loop
+      expect((await correct(app, answer)).status).toBe(400);
+    }
+    expect(app.store.mark).not.toHaveBeenCalled();
+  });
+
+  it('a cancelled event still has no check-in to correct', async () => {
+    const app = await setup({
+      who: LEADER,
+      isLeadership: true,
+      event: { ...sampleEvent(), cancelled: true },
+      seed,
+      now: LATE,
+    });
+    expect((await app.get(PAGE)).status).toBe(404);
+    expect((await correct(app, 'here')).status).toBe(404);
   });
 });

@@ -54,9 +54,10 @@ const OLDER_RSVP_STATUSES: RsvpFilter['rsvpStatus'] = [
 ];
 
 /**
- * A mark carries no event date. It is made between an hour before the start
- * and a week after the end, so one made this far outside the 12 months is
- * not worth asking Meetup about; the event's own date still decides.
+ * A mark carries no event date. It is made an hour before the start at the
+ * earliest, so one made this long before the 12 months is not worth asking
+ * Meetup about; the event's own date still decides. How long after says
+ * nothing: leadership can correct a mark at any time.
  */
 const MARK_MARGIN_DAYS = 30;
 
@@ -363,14 +364,11 @@ export async function mergeOlderNoShows(
     facts.since.getTime(),
   );
   const oldest = dayjs(from).subtract(MARK_MARGIN_DAYS, 'day').valueOf();
-  const newest = dayjs(asOf).add(MARK_MARGIN_DAYS, 'day').valueOf();
   const toRead = new Set(
     [
       ...side.marks.filter(
         ({ answer, markedAt }) =>
-          answer === 'no-show' &&
-          markedAt.getTime() >= oldest &&
-          markedAt.getTime() <= newest,
+          answer === 'no-show' && markedAt.getTime() >= oldest,
       ),
       ...side.lateDrops,
     ]

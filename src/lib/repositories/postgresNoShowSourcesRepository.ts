@@ -397,4 +397,50 @@ export class PostgresNoShowSourcesRepository {
     );
     return rows[0]?.changed === true;
   }
+
+  /**
+   * What marks corrected after their check-in had closed have changed since
+   * the reports were built (only leadership can, src/lib/checkin/late.ts).
+   * `months`: from `first`, older than `previous`, whose own marks are not
+   * the ones the report was built from. `previous`: whether last month's
+   * cards, which count 12 months, were built before such a change; a minute
+   * of doubt counts as before.
+   */
+  async lateCorrections(input: {
+    first: Period;
+    previous: Period;
+  }): Promise<{ months: Period[]; previous: boolean }> {
+    const { rows } = await this.pool.query<{
+      period_key: string;
+      is_previous: boolean;
+    }>(
+      `WITH reports AS (
+         SELECT period, built_at, payload->'siteRead' AS read
+           FROM report_snapshots
+          WHERE report_type = 'no_show' AND superseded_by IS NULL
+            AND period BETWEEN $1::date AND $2::date)
+       SELECT to_char(r.period, 'YYYY-MM') AS period_key,
+              r.period = $2::date AS is_previous
+         FROM reports r
+        WHERE r.read IS NOT NULL
+          AND CASE WHEN r.period < $2::date
+            THEN ${marksPrintSql(`event_id IN (SELECT jsonb_array_elements_text(
+                        r.read->'eventIds'))`)} <> r.read->>'marks'
+            ELSE EXISTS (SELECT 1 FROM event_checkin_log l
+                 JOIN reports o ON o.period < r.period
+                  AND o.read->'eventIds' ? l.event_id
+                WHERE l.at > r.built_at - interval '1 minute'
+                  AND NOT l.refused
+                  AND l.old_answer IS DISTINCT FROM l.new_answer)
+            END
+        ORDER BY r.period DESC`,
+      [periodDate(input.first), periodDate(input.previous)],
+    );
+    return {
+      months: rows
+        .filter((row) => !row.is_previous)
+        .map((row) => parsePeriodKey(row.period_key)),
+      previous: rows.some((row) => row.is_previous),
+    };
+  }
 }
