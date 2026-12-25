@@ -668,8 +668,8 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
    * session of the person has been ended. Read at most once per
    * BAN_CHECK_MS for the same accounts, and shared by requests that arrive
    * together. An answer is never used for a session made after it, whose
-   * sign-in asked for itself, nor is a failed read ever kept. A Discord
-   * link made since the session was is picked up by the ten-minute re-check.
+   * sign-in asked for itself, nor is a failed read ever kept. The
+   * look-up follows the link they have now, also one made since.
    */
   function endedByBan(session: HostSession): Promise<boolean> {
     const at = now();
@@ -1222,8 +1222,9 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     }
     // Still a host, right now: the link is a write.
     try {
-      // Nor may a banned Discord account be linked: resolve, like the
-      // blacklist above, would only see the link they have now.
+      // Nor may a banned Discord account be linked, or one whose own Meetup
+      // account is banned: resolve, like the blacklist above, would only see
+      // the link they have now.
       if (
         await deps.isBanned({
           meetupIds: [meetupId],

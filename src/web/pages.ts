@@ -1865,12 +1865,28 @@ border-radius:var(--radius-ctl);font-weight:600}
 .ci-confirm>span{min-width:0;overflow-wrap:anywhere}
 .ci-confirm form{margin:0;flex:none}
 .ci-confirm button{min-height:var(--tap)}
+.ci-confirm button[aria-disabled="true"],.ci-told button[aria-disabled="true"],
+.ci-note-box button[aria-disabled="true"],.ci-unsent button[aria-disabled="true"]{opacity:.45;cursor:default}
+.ci-note-box button[data-ci-gone]{visibility:hidden}
+.ci-unsent{overflow-wrap:anywhere}
+.ci-unsent button{display:block;margin-top:var(--s2)}
+.ci-told{position:sticky;bottom:var(--s3);z-index:5;display:flex;align-items:center;justify-content:space-between;gap:var(--s3);
+padding:var(--s2) var(--s2) var(--s2) var(--s3);background:var(--surface);border:1px solid var(--attn);
+border-left-width:4px;border-radius:var(--radius-ctl);box-shadow:0 2px 12px rgb(0 0 0/.18);font-weight:600}
+.ci-told[hidden]{display:none}
+.ci-told>span{min-width:0;overflow-wrap:anywhere}
+.ci-told a{display:inline-flex;align-items:center;min-height:var(--tap);color:var(--attn-ink)}
+.ci-told button{flex:none;min-height:var(--tap)}
+@media (max-width:799.98px){body.has-bar .ci-told{bottom:calc(76px + env(safe-area-inset-bottom,0px))}
+html:has(.ci-told:not([hidden])){scroll-padding-bottom:calc(150px + env(safe-area-inset-bottom,0px))}}
 @media (min-width:700px){ul.ci-list>li>form.ci-acts{grid-column:auto;grid-template-columns:132px 96px;gap:var(--s3)}
 ul.ci-list>li>form.ci-acts.solo{grid-template-columns:132px}
 ul.ci-list>li>form.ci-acts .ci-wait{text-align:right}}
 @media (min-width:900px){ul.ci-cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:var(--s6)}
 ul.ci-cols>li:nth-child(2){border-top:0}}
-@media (max-width:359.98px){form.ci-acts{grid-template-columns:minmax(0,1fr) 88px;gap:var(--s2)}
+@media (max-width:359.98px){form.ci-acts{grid-template-columns:minmax(0,1fr) minmax(88px,auto);gap:var(--s2)}
+.ci-card.done{grid-template-columns:auto minmax(0,1fr) auto}
+.ci-card.done>a.ci-link{grid-column:auto;justify-self:auto;padding-left:var(--s2)}
 .ci-photo{width:72px;height:72px}form.ci-photo-acts{grid-template-columns:1fr}}
 `;
 

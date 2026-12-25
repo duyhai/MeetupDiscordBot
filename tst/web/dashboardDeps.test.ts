@@ -661,6 +661,34 @@ describe('the New hosts wiring', () => {
   });
 });
 
+describe('the ban check at the staff door', () => {
+  it("asks the shared ban list with the person's Discord id and linked Meetup id", async () => {
+    const members = vi
+      .spyOn(PostgresMemberRepository, 'instance')
+      .mockResolvedValue({
+        findByDiscordId: async (id: string) => {
+          return { discordUserId: id, meetupId: '1044' };
+        },
+      } as never);
+    const isBanned = vi.fn().mockResolvedValue(true);
+    const bans = vi
+      .spyOn(PostgresBanRepository, 'instance')
+      .mockResolvedValue({ isBanned } as never);
+    try {
+      vi.mocked(createDashboardRouter).mockClear();
+      dashboardRouterFromEnv({ DASHBOARD_SESSION_SECRET: 'k'.repeat(48) });
+      const deps = vi.mocked(createDashboardRouter).mock.calls[0][0];
+      expect(await deps.isBanned('333333333333333333')).toBe(true);
+      expect(isBanned.mock.calls).toEqual([
+        [{ meetupIds: ['1044'], discordIds: ['333333333333333333'] }],
+      ]);
+    } finally {
+      members.mockRestore();
+      bans.mockRestore();
+    }
+  });
+});
+
 describe('the staff check behind Add an account or name', () => {
   const LEAD = '223456789012345678';
   const DISCORD = '333333333333333333';

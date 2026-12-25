@@ -107,6 +107,30 @@ describe('resolveHost', () => {
     expect(d.hasGuestHostRole).not.toHaveBeenCalled();
   });
 
+  it('meetup path: a Discord account named along with it is part of the ban check only', async () => {
+    const alsoDiscordId = '999999999999999999';
+    const d = deps({
+      discordIdForMeetup: vi.fn().mockResolvedValue(DISCORD),
+      isBanned: vi.fn(async ({ discordIds }: { discordIds: string[] }) =>
+        discordIds.includes(alsoDiscordId),
+      ),
+      hasGuestHostRole: vi.fn().mockResolvedValue(true),
+    });
+    await expect(
+      resolveHost(d, { meetupMemberId: MEETUP, alsoDiscordId }),
+    ).resolves.toEqual({ kind: 'refused', reason: 'banned' });
+    expect(d.isBanned).toHaveBeenCalledWith({
+      meetupIds: [MEETUP],
+      discordIds: [DISCORD, alsoDiscordId],
+    });
+    await expect(
+      resolveHost(
+        { ...d, isBanned: vi.fn().mockResolvedValue(false) },
+        { meetupMemberId: MEETUP, alsoDiscordId },
+      ),
+    ).resolves.toMatchObject({ kind: 'host', discordUserId: DISCORD });
+  });
+
   it('meetup path, linked: the Guest Host role counts too', async () => {
     const d = deps({
       discordIdForMeetup: vi.fn().mockResolvedValue(DISCORD),
