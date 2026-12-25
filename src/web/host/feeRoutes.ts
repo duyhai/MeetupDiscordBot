@@ -11,6 +11,7 @@ import {
 } from '../../lib/fees/feeRules.js';
 import {
   PaidRow,
+  Quote,
   TICK_ACTIONS,
   TickAction,
   buildPaidList,
@@ -22,6 +23,7 @@ import type { HostEvent } from '../../lib/hosts/hostEvents.js';
 import {
   EventFee,
   FeeOwnerError,
+  PEOPLE_MAX,
   PostgresEventFeeRepository,
 } from '../../lib/repositories/postgresEventFeeRepository.js';
 import { tz } from '../../util/timezone.js';
@@ -51,6 +53,7 @@ import {
 import { HOST_BASE, HostSession } from './hostSession.js';
 import {
   PaidListPageInput,
+  TICK_NOT_NOW,
   TICK_STALE,
   paidListBody,
   paidListPart,
@@ -158,7 +161,8 @@ function tell(deps: FeeRouteDeps, title: string, description: string): void {
  *   GET  /fee/tell?event=<id>     the text for the event description
  *   GET  /fee/paid?event=<id>     who paid; the fee's own host only
  *   POST /fee/paid/tick           one press on that list; 303 back to it, or
- *                                 { ok, message, undo, list } as JSON
+ *                                 { ok, message, undo, list } as JSON,
+ *                                 undo being the press that takes it back
  *   POST /fee/handles/delete      delete my saved handles
  *
  * CSRF, Origin and the action rate limit are the router's unsafe-method
@@ -583,7 +587,13 @@ export function registerFeeRoutes(
     try {
       input = await paidInput(
         loaded,
-        done === '1' ? 'done' : done === 'stale' ? 'stale' : undefined,
+        done === '1'
+          ? 'done'
+          : done === 'stale'
+            ? 'stale'
+            : done === 'no'
+              ? 'not-now'
+              : undefined,
       );
     } catch (error: unknown) {
       storeDown(res, error);
@@ -602,12 +612,36 @@ export function registerFeeRoutes(
       case 'undo':
         return row.state === 'refunded'
           ? `${row.name} is back to paid`
-          : `${row.name} is no longer marked paid`;
+          : row.state === 'says_paid'
+            ? `${row.name} is back to not paid`
+            : `${row.name} is no longer marked paid`;
       case 'refund':
         return `${row.name} marked refunded`;
       default:
         return `${row.name} marked paid`;
     }
+  };
+
+  /**
+   * What the press would record, or undefined when the row does not allow
+   * it. With Meetup down nobody can count guests: marking someone paid then
+   * goes by the people the host saw, at what the fee is now.
+   */
+  const quoteOf = (
+    row: PaidRow,
+    action: TickAction,
+    fee: EventFee,
+    seenPeople: number,
+  ): Quote | undefined => {
+    const quote = row.can[action];
+    const counted = seenPeople >= 1 && seenPeople <= PEOPLE_MAX;
+    if (quote && action === 'mark-paid' && row.going === null && counted) {
+      return {
+        people: seenPeople,
+        amountCents: fee.amountCents * seenPeople,
+      };
+    }
+    return quote;
   };
 
   router.post('/fee/paid/tick', hostsInAudience, (async (req, res, next) => {
@@ -624,6 +658,7 @@ export function registerFeeRoutes(
     const { session, eventId, store, fee, list } = loaded;
     let row: PaidRow | undefined;
     let done = false;
+    let refused = TICK_STALE;
     try {
       row = rowOf(await list(), String(body.member));
       if (!row) {
@@ -631,16 +666,27 @@ export function registerFeeRoutes(
         next('route');
         return;
       }
+      const people = /^[0-9]{1,2}$/.test(String(body.people))
+        ? Number(body.people)
+        : 0;
+      const quote = quoteOf(row, action, fee, people);
+      if (row.state === body.expect && quote === undefined) {
+        // The row is what they saw: it is the press that does not fit.
+        refused = TICK_NOT_NOW;
+      }
+      // Only what the host saw is recorded: its state, amount and people.
       done =
-        row.action === action &&
         row.state === body.expect &&
+        quote !== undefined &&
+        quote.people === people &&
+        String(quote.amountCents) === body.amount &&
         (await store.tick({
           feeId: fee.id,
           meetupMemberId: row.meetupMemberId,
           actor: session.userId,
           action,
           expect: row.state,
-          people: row.people,
+          ...quote,
         }));
     } catch (error: unknown) {
       storeDown(res, error);
@@ -649,27 +695,37 @@ export function registerFeeRoutes(
     if (req.accepts(['html', 'json']) !== 'json') {
       res.redirect(
         303,
-        pageLink(FEE_PAID_PAGE, { event: eventId, done: done ? '1' : 'stale' })
-          .href,
+        pageLink(FEE_PAID_PAGE, {
+          event: eventId,
+          done: done ? '1' : refused === TICK_STALE ? 'stale' : 'no',
+        }).href,
       );
       return;
     }
-    const said = done ? tickSaid(row, action) : TICK_STALE;
+    const said = done ? tickSaid(row, action) : refused;
     res.set('Cache-Control', 'no-store');
     try {
       const input = await paidInput(loaded);
       const after = rowOf(input.list, row.meetupMemberId);
+      const back = done && action !== 'undo' ? after?.can.undo : undefined;
       res.status(done ? 200 : 409).json({
         ok: done,
         message: said,
-        undo: done && action !== 'undo' && after?.action === 'undo',
+        undo:
+          after && back
+            ? {
+                expect: after.state,
+                amount: String(back.amountCents),
+                people: String(back.people),
+              }
+            : null,
         list: paidListPart(input).value,
       });
     } catch {
       // The press itself is decided: never answer that it was not saved.
       res.status(done ? 200 : 409).json({
         ok: done,
-        message: done ? `${said}. Reload the page to see it.` : TICK_STALE,
+        message: done ? `${said}. Reload the page to see it.` : refused,
       });
     }
   }) as RequestHandler);

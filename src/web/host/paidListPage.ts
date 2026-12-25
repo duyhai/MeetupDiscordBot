@@ -17,6 +17,9 @@ import { HOST_BASE } from './hostSession.js';
 
 export const TICK_STALE =
   'That row had already changed. Nothing was done. This is the list as it is now.';
+/** The row is as it was, but this press does not fit it. */
+export const TICK_NOT_NOW =
+  "That can't be done for this person now. Nothing was done. This is the list as it is now.";
 export const PAID_OFFLINE =
   "We can't reach Meetup right now, so this shows only what is saved here.";
 const PAID_REMOVED =
@@ -78,6 +81,11 @@ function detail(row: PaidRow, now: Date): string {
   if (row.group === 'waitlist') {
     return 'Not asked to pay';
   }
+  if (row.refund) {
+    const { amountCents, at } = row.refund;
+    const on = at === null ? '' : ` on ${tz(dayjs(at)).format('MMM D')}`;
+    return `${dollars(row.amountCents)} · refunded ${dollars(amountCents)}${on}`;
+  }
   const settled = row.state === 'paid' || row.state === 'refunded';
   return [
     dollars(row.amountCents),
@@ -121,11 +129,12 @@ export interface PaidListPageInput {
   /** Meetup could not say who is going. */
   offline: boolean;
   /** After a press without scripts. */
-  notice?: 'done' | 'stale';
+  notice?: 'done' | 'stale' | 'not-now';
 }
 
 function rowItem(input: PaidListPageInput, row: PaidRow): SafeHtml {
   const { action } = row;
+  const quote = action === null ? undefined : row.can[action];
   const guests = row.people > 1 ? ` +${row.people - 1}` : '';
   const paid = row.pill === 'Paid';
   return html`<li
@@ -142,7 +151,7 @@ function rowItem(input: PaidListPageInput, row: PaidRow): SafeHtml {
     <span class="code">${row.code ?? ''}</span>
     <div class="act">
       ${
-        action === null
+        action === null || quote === undefined
           ? ''
           : html`<form
               method="post"
@@ -158,6 +167,8 @@ function rowItem(input: PaidListPageInput, row: PaidRow): SafeHtml {
               />
               <input type="hidden" name="action" value="${action}" />
               <input type="hidden" name="expect" value="${row.state}" />
+              <input type="hidden" name="amount" value="${quote.amountCents}" />
+              <input type="hidden" name="people" value="${quote.people}" />
               <button
                 type="submit"
                 class="${BUTTON_CLASS[action]}"
@@ -171,13 +182,23 @@ function rowItem(input: PaidListPageInput, row: PaidRow): SafeHtml {
   </li>`;
 }
 
+/** Refunded people stay listed there while they go, or Meetup cannot say. */
+function headingOf(group: PaidGroup, rows: readonly PaidRow[]): string {
+  if (group !== 'paid-not-going' || rows.every((row) => row.going === false)) {
+    return HEADINGS[group];
+  }
+  return rows.every((row) => row.state === 'refunded')
+    ? 'Refunded'
+    : 'Refunded or no longer going';
+}
+
 function groupBlock(input: PaidListPageInput, group: PaidGroup): SafeHtml | '' {
   const rows = input.list.groups[group];
   if (rows.length === 0) {
     return '';
   }
   return html`<h2 class="pl-grp">
-      ${HEADINGS[group]}
+      ${headingOf(group, rows)}
       ${
         group === 'says-paid'
           ? html`<span class="count">${rows.length}</span>`
@@ -280,7 +301,9 @@ export function paidListBody(input: PaidListPageInput): SafeHtml {
         ? html`<p class="note info">Saved.</p>`
         : input.notice === 'stale'
           ? html`<p class="note attn">${TICK_STALE}</p>`
-          : ''
+          : input.notice === 'not-now'
+            ? html`<p class="note attn">${TICK_NOT_NOW}</p>`
+            : ''
     }
     ${input.offline ? html`<p class="note attn">${PAID_OFFLINE}</p>` : ''}
     ${

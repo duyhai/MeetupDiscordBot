@@ -20,6 +20,7 @@ export const payment = (
   openedAt: new Date('2026-12-03T20:00:00Z'),
   saidAt: null,
   settledAt: null,
+  refundedAt: null,
   ...over,
 });
 
@@ -45,12 +46,14 @@ export const PAID_PAYMENTS: FeePayment[] = [
     code: 'R5KM',
     state: 'says_paid',
     method: 'venmo',
+    amountCents: 1500,
     saidAt: new Date('2026-12-07T18:00:00Z'),
   }),
   payment('6011', {
     code: 'D4XQ',
     state: 'says_paid',
     method: 'zelle',
+    amountCents: 1500,
     saidAt: new Date('2026-12-06T20:00:00Z'),
   }),
   payment('6020', { code: 'M7WG' }),
@@ -63,6 +66,12 @@ export const PAID_PAYMENTS: FeePayment[] = [
   paid('6007', 'J6TZ', 'venmo', '07'),
   paid('6012', 'N6CJ', 'venmo', '05'),
 ];
+
+/** Those rows, with one person's changed. */
+export const changed = (id: string, over: Partial<FeePayment>): FeePayment[] =>
+  PAID_PAYMENTS.map((p) => {
+    return p.meetupMemberId === id ? { ...p, ...over } : p;
+  });
 
 const rsvp = (
   meetupMemberId: string,

@@ -99,6 +99,7 @@ const paid = (over: Partial<FeePayment> = {}): FeePayment => ({
   openedAt: new Date('2026-12-02T20:00:00Z'),
   saidAt: new Date('2026-12-03T20:00:00Z'),
   settledAt: new Date('2026-12-06T20:00:00Z'),
+  refundedAt: null,
   ...over,
 });
 
@@ -926,7 +927,7 @@ describe("I've paid, and taking it back", () => {
       meetupMemberId: '5001',
       member: '5001',
     });
-    expect(store.sayPaid).toHaveBeenCalledWith('1', ME, 'venmo');
+    expect(store.sayPaid).toHaveBeenCalledWith('1', ME, 'venmo', 1);
   });
 
   it.each([

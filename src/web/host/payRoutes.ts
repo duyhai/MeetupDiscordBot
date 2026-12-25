@@ -372,6 +372,7 @@ export function registerPayActions(
             view.fee.id,
             session.userId,
             method satisfies PayMethod,
+            view.people,
           );
         } else {
           outcome = await view.store.unsay(view.fee.id, session.userId);

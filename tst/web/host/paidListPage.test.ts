@@ -11,6 +11,7 @@ import {
 } from '../../../src/web/host/feeRoutes.js';
 import {
   PAID_OFFLINE,
+  TICK_NOT_NOW,
   TICK_STALE,
   shortWhen,
 } from '../../../src/web/host/paidListPage.js';
@@ -32,7 +33,12 @@ import {
   makeHostApp,
   signInWithDiscord,
 } from './hostHarness.js';
-import { LIST_NOW, PAID_EVENT, PAID_PAYMENTS } from './paidListWorld.js';
+import {
+  LIST_NOW,
+  PAID_EVENT,
+  PAID_PAYMENTS,
+  changed,
+} from './paidListWorld.js';
 
 afterEach(closeServers);
 
@@ -51,12 +57,13 @@ async function setup(
     rsvps?: FeeRouteDeps['rsvps'];
     names?: FeeRouteDeps['names'];
     now?: Date;
+    payments?: typeof PAID_PAYMENTS;
   } = {},
 ) {
   const fake = fakeFeeStore({
     fees: options.fee === null ? [] : [sampleFee(options.fee)],
     handles: { [HOST_ID]: SAMPLE_HANDLES },
-    payments: PAID_PAYMENTS,
+    payments: options.payments ?? PAID_PAYMENTS,
   });
   const names =
     options.names ?? vi.fn(async () => new Map([['6012', 'Sample Pat']]));
@@ -84,7 +91,14 @@ async function setup(
     member: string,
     action: string,
     expected: string,
-    over: { json?: boolean; csrf?: boolean; event?: string } = {},
+    over: {
+      json?: boolean;
+      csrf?: boolean;
+      event?: string;
+      /** What the row showed: cents and people. */
+      amount?: number;
+      people?: number;
+    } = {},
   ) =>
     req
       .post('/host/fee/paid/tick')
@@ -98,6 +112,8 @@ async function setup(
         member,
         action,
         expect: expected,
+        amount: String(over.amount ?? 1500 * (over.people ?? 1)),
+        people: String(over.people ?? 1),
       });
   const stateOf = (id: string) =>
     fake.payments.find((p) => p.meetupMemberId === id)?.state;
@@ -322,8 +338,8 @@ describe('a press on the paid list', () => {
   it('records the guests of the person as they are now', async () => {
     const { tick, store } = await setup();
     await tick('6001', 'undo', 'paid');
-    await tick('6005', 'undo', 'paid');
-    await tick('6005', 'mark-paid', 'unpaid');
+    await tick('6005', 'undo', 'paid', { people: 2 });
+    await tick('6005', 'mark-paid', 'unpaid', { people: 2 });
     expect(store.tick).toHaveBeenLastCalledWith({
       feeId: '1',
       meetupMemberId: '6005',
@@ -331,6 +347,7 @@ describe('a press on the paid list', () => {
       action: 'mark-paid',
       expect: 'unpaid',
       people: 2,
+      amountCents: 3000,
     });
   });
 
@@ -347,6 +364,139 @@ describe('a press on the paid list', () => {
     expect(json.status).toBe(409);
     expect(json.body).toMatchObject({ ok: false, message: TICK_STALE });
     expect(listIn(json)).toContain('Sample Abe');
+  });
+
+  it('each form carries the amount and people its row shows', async () => {
+    const { text } = await (await setup()).get();
+    const row = squash(rowIn(text, '6005'));
+    expect(row).toContain('name="amount" value="3000"');
+    expect(row).toContain('name="people" value="2"');
+  });
+
+  it.each([
+    ['the fee went up', '6020', 'mark-paid', 'unpaid', { amount: 1200 }],
+    ['a guest was added', '6005', 'undo', 'paid', { people: 1 }],
+    [
+      'it was paid again for another amount',
+      '6001',
+      'undo',
+      'paid',
+      { amount: 2000 },
+    ],
+  ])(
+    'when %s since the page was opened: refused as changed',
+    async (_name, id, action, from, over) => {
+      const { tick, store, stateOf } = await setup();
+      const res = await tick(id, action, from, { json: true, ...over });
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ ok: false, message: TICK_STALE });
+      expect(store.tick).not.toHaveBeenCalled();
+      expect(stateOf(id)).toBe(from);
+    },
+  );
+
+  it('they said they paid $15, then the fee went up: the row and the record say $15', async () => {
+    const { get, tick, payments } = await setup({ fee: { amountCents: 2000 } });
+    expect(words(rowIn((await get()).text, '6010'))).toContain('$15 · Venmo');
+    const res = await tick('6010', 'confirm', 'says_paid', { json: true });
+    expect(res.status).toBe(200);
+    expect(payments.find((p) => p.meetupMemberId === '6010')?.amountCents).toBe(
+      1500,
+    );
+  });
+
+  it.each([
+    ['6001', 'refund', 'paid', 'refunded'],
+    ['6012', 'undo', 'paid', 'unpaid'],
+    ['6010', 'undo', 'says_paid', 'unpaid'],
+  ])(
+    'takes a press the row has no button for, when its state allows it (%s: %s)',
+    async (id, action, from, to) => {
+      const { tick, stateOf } = await setup();
+      expect((await tick(id, action, from, { json: true })).status).toBe(200);
+      expect(stateOf(id)).toBe(to);
+    },
+  );
+
+  it('a removed fee: a paid person who still goes can be marked refunded', async () => {
+    const { get, tick, stateOf } = await setup({ fee: { state: 'removed' } });
+    expect(rowIn((await get()).text, '6001')).toContain('Mark refunded');
+    expect((await tick('6001', 'refund', 'paid')).headers.location).toContain(
+      'done=1',
+    );
+    expect(stateOf('6001')).toBe('refunded');
+    const text = words((await get()).text);
+    expect(text).not.toContain('Not paid yet');
+    expect(text).toContain('Refunded or no longer going · 2');
+  });
+
+  it('Meetup stops answering between the page and the press: the refund is still recorded', async () => {
+    const { get, tick, stateOf } = await setup({
+      rsvps: vi.fn().mockRejectedValue(new Error('meetup down')),
+    });
+    const res = await tick('6012', 'refund', 'paid', { json: true });
+    expect(res.status).toBe(200);
+    expect(stateOf('6012')).toBe('refunded');
+    const { text } = await get();
+    expect(rowIn(text, '6001')).toContain('Mark refunded');
+    expect(words(text)).toContain('Refunded · 1');
+    // Mark paid too, for the people the host saw, guests and all.
+    const two = { json: true, people: 2 };
+    expect((await tick('6020', 'mark-paid', 'unpaid', two)).status).toBe(200);
+    expect(stateOf('6020')).toBe('paid');
+  });
+
+  it('refunded and going again: Mark paid with what they owe now, and the refund still shown', async () => {
+    const back = changed('6005', {
+      state: 'refunded',
+      people: 1,
+      amountCents: 1500,
+      refundedAt: new Date('2026-12-07T20:00:00Z'),
+    });
+    const { get, tick, payments } = await setup({
+      payments: back,
+      fee: { amountCents: 2000 },
+    });
+    const row = words(rowIn((await get()).text, '6005'));
+    expect(row).toContain(
+      'Sample Fay +1 Refunded $40 · refunded $15 on Dec 7 P8LC Mark paid',
+    );
+    const over = { json: true, amount: 4000, people: 2 };
+    const res = await tick('6005', 'mark-paid', 'refunded', over);
+    expect(res.body).toMatchObject({
+      ok: true,
+      message: 'Sample Fay marked paid',
+    });
+    expect(payments.find((p) => p.meetupMemberId === '6005')).toMatchObject({
+      state: 'paid',
+      people: 2,
+      amountCents: 4000,
+    });
+  });
+
+  it('a refunded row shows the day of the refund', async () => {
+    const { get, tick } = await setup();
+    const res = await tick('6012', 'refund', 'paid', { json: true });
+    expect(res.body).toMatchObject({
+      undo: { expect: 'refunded', amount: '1500', people: '1' },
+    });
+    // Paid on Dec 5, refunded on Dec 7.
+    expect(words(rowIn((await get()).text, '6012'))).toContain(
+      'Refunded $15 · Venmo · Dec 7',
+    );
+  });
+
+  it('nothing changed, but the press does not fit: it does not say the row changed', async () => {
+    const { get, tick, store } = await setup();
+    const res = await tick('6030', 'mark-paid', 'unpaid', { json: true });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ ok: false, message: TICK_NOT_NOW });
+    const plain = await tick('6030', 'mark-paid', 'unpaid');
+    expect(plain.headers.location).toBe(`/host${PAGE}&done=no`);
+    expect((await get(`${PAGE}&done=no`)).text).toContain(
+      TICK_NOT_NOW.replace("'", '&#39;'),
+    );
+    expect(store.tick).not.toHaveBeenCalled();
   });
 
   it('for someone not on the list, on the waitlist, or an unknown action: nobody is added', async () => {
@@ -376,7 +526,7 @@ describe('a press on the paid list', () => {
     expect(res.body).toMatchObject({
       ok: true,
       message: 'Sample Ivy marked paid',
-      undo: true,
+      undo: { expect: 'paid', amount: '1500', people: '1' },
     });
     const text = words(listIn(res));
     expect(text).toContain('8 of 12 people paid');
@@ -387,7 +537,7 @@ describe('a press on the paid list', () => {
     const back = await tick('6010', 'undo', 'paid', { json: true });
     expect(back.body).toMatchObject({
       message: 'Sample Ivy is no longer marked paid',
-      undo: false,
+      undo: null,
     });
   });
 

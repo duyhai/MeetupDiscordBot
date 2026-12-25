@@ -78,6 +78,29 @@ const codes = (...list: string[]) => {
         )
       ).rows.map((row) => row.action);
 
+    it('a table from before the refund date gets its columns, and an up-to-date one is not locked', async () => {
+      await pool.query(
+        'ALTER TABLE event_fee_payments DROP COLUMN refunded_at, DROP COLUMN earlier',
+      );
+      await ensureEventFeeSchema(pool);
+      const made = await repo.setFee(fee(), HOST);
+      expect((await repo.openPayment(made.id, ANN, 1)).refundedAt).toBeNull();
+      // A reader holds the table; a second start must not wait for it.
+      const reader = await pool.connect();
+      try {
+        await reader.query('BEGIN');
+        await reader.query('SELECT 1 FROM event_fee_payments');
+        const started = ensureEventFeeSchema(pool).then(() => 'done');
+        const slow = new Promise((resolve) => {
+          setTimeout(() => resolve('waited'), 3000);
+        });
+        expect(await Promise.race([started, slow])).toBe('done');
+      } finally {
+        await reader.query('ROLLBACK');
+        reader.release();
+      }
+    });
+
     it('handles round-trip and delete', async () => {
       expect(await repo.handlesOf(HOST)).toEqual({});
       await repo.saveHandles(HOST, {
@@ -420,10 +443,10 @@ const codes = (...list: string[]) => {
       const made = await repo.setFee(fee(), HOST);
       expect(await repo.paymentOf(made.id, ANN)).toBeUndefined();
       // No row yet: nothing to say.
-      expect(await repo.sayPaid(made.id, ANN, 'venmo')).toBe('none');
+      expect(await repo.sayPaid(made.id, ANN, 'venmo', 1)).toBe('none');
       const opened = await repo.openPayment(made.id, ANN, 1);
       expect(await repo.unsay(made.id, ANN)).toBe('already');
-      expect(await repo.sayPaid(made.id, ANN, 'venmo')).toBe('said');
+      expect(await repo.sayPaid(made.id, ANN, 'venmo', 1)).toBe('said');
       const said = await repo.paymentOf(made.id, ANN);
       expect(said).toMatchObject({
         code: opened.code,
@@ -433,7 +456,7 @@ const codes = (...list: string[]) => {
       });
       expect(said?.saidAt).toBeInstanceOf(Date);
       // Twice is once.
-      expect(await repo.sayPaid(made.id, ANN, 'zelle')).toBe('already');
+      expect(await repo.sayPaid(made.id, ANN, 'zelle', 1)).toBe('already');
       expect((await repo.paymentOf(made.id, ANN))?.method).toBe('venmo');
       expect(await repo.unsay(made.id, ANN)).toBe('unsaid');
       expect(await repo.paymentOf(made.id, ANN)).toMatchObject({
@@ -449,20 +472,20 @@ const codes = (...list: string[]) => {
         detail: 'venmo',
       });
       // Nobody else's row moves.
-      expect(await repo.sayPaid(made.id, BEN, 'venmo')).toBe('none');
+      expect(await repo.sayPaid(made.id, BEN, 'venmo', 1)).toBe('none');
     });
 
     it("a row the host has settled is not the attendee's to change", async () => {
       const made = await repo.setFee(fee(), HOST);
       await repo.openPayment(made.id, ANN, 1);
-      await repo.sayPaid(made.id, ANN, 'venmo');
+      await repo.sayPaid(made.id, ANN, 'venmo', 1);
       await pool.query(
         `UPDATE event_fee_payments SET state = 'paid', settled_at = now()
           WHERE fee_id = $1 AND meetup_member_id = $2`,
         [made.id, ANN],
       );
       expect(await repo.unsay(made.id, ANN)).toBe('settled');
-      expect(await repo.sayPaid(made.id, ANN, 'paypal')).toBe('settled');
+      expect(await repo.sayPaid(made.id, ANN, 'paypal', 1)).toBe('settled');
       expect(await repo.paymentOf(made.id, ANN)).toMatchObject({
         state: 'paid',
         method: 'venmo',
@@ -473,11 +496,11 @@ const codes = (...list: string[]) => {
     it('nothing is said on a removed fee, or with a made-up way to pay', async () => {
       const made = await repo.setFee(fee(), HOST);
       await repo.openPayment(made.id, ANN, 1);
-      await expect(repo.sayPaid(made.id, ANN, 'cash' as never)).rejects.toThrow(
-        RangeError,
-      );
+      await expect(
+        repo.sayPaid(made.id, ANN, 'cash' as never, 1),
+      ).rejects.toThrow(RangeError);
       await repo.removeFee(made.id, HOST);
-      expect(await repo.sayPaid(made.id, ANN, 'venmo')).toBe('none');
+      expect(await repo.sayPaid(made.id, ANN, 'venmo', 1)).toBe('none');
       expect(await repo.unsay(made.id, ANN)).toBe('none');
       expect((await repo.paymentOf(made.id, ANN))?.state).toBe('unpaid');
     });
@@ -654,13 +677,14 @@ const codes = (...list: string[]) => {
           action,
           expect: expected,
           people: 1,
+          amountCents: 1500 * (over.people ?? 1),
           ...over,
         });
       /** A fee Ann has opened and says she paid by Venmo. */
-      const said = async () => {
+      const said = async (people = 1) => {
         const { id } = await repo.setFee(fee(), HOST);
-        await repo.openPayment(id, ANN, 2);
-        await repo.sayPaid(id, ANN, 'venmo');
+        await repo.openPayment(id, ANN, people);
+        await repo.sayPaid(id, ANN, 'venmo', people);
         return id;
       };
       const trail = async (feeId: string) =>
@@ -670,7 +694,7 @@ const codes = (...list: string[]) => {
         );
 
       it('confirm records who, when and how much; undo goes back to what they said', async () => {
-        const id = await said();
+        const id = await said(2);
         expect(await press(id, 'confirm', 'says_paid', { people: 2 })).toBe(
           true,
         );
@@ -684,14 +708,17 @@ const codes = (...list: string[]) => {
         expect((await trail(id)).at(-1)).toBe(
           `confirm ${HOST} ${ANN} 3000 cents`,
         );
-        expect(await press(id, 'undo', 'paid')).toBe(true);
+        expect(await press(id, 'undo', 'paid', { people: 2 })).toBe(true);
         expect(await repo.paymentOf(id, ANN)).toMatchObject({
           state: 'says_paid',
           method: 'venmo',
-          amountCents: null,
+          people: 2,
+          amountCents: 3000,
           settledAt: null,
         });
-        expect((await trail(id)).at(-1)).toBe(`undo ${HOST} ${ANN} from paid`);
+        expect((await trail(id)).at(-1)).toBe(
+          `undo ${HOST} ${ANN} from paid, 3000 cents`,
+        );
       });
 
       it('mark paid for someone who opened the page; undo makes them unpaid', async () => {
@@ -720,6 +747,7 @@ const codes = (...list: string[]) => {
             action: 'mark-paid',
             expect: 'unpaid',
             people: 2,
+            amountCents: 3000,
           }),
         ).toBe(true);
         expect(await repo.paymentOf(id, ANN)).toMatchObject({
@@ -747,19 +775,22 @@ const codes = (...list: string[]) => {
       });
 
       it('refund, and undoing it, go between refunded and paid and keep the amount', async () => {
-        const id = await said();
+        const id = await said(2);
         await press(id, 'confirm', 'says_paid', { people: 2 });
         const paid = await repo.paymentOf(id, ANN);
-        expect(await press(id, 'refund', 'paid')).toBe(true);
+        expect(paid?.refundedAt).toBeNull();
+        expect(await press(id, 'refund', 'paid', { people: 2 })).toBe(true);
+        // The day of the payment stays; the refund has its own.
         expect(await repo.paymentOf(id, ANN)).toEqual({
           ...paid,
           state: 'refunded',
+          refundedAt: expect.any(Date) as Date,
         });
-        expect(await press(id, 'undo', 'refunded')).toBe(true);
+        expect(await press(id, 'undo', 'refunded', { people: 2 })).toBe(true);
         expect(await repo.paymentOf(id, ANN)).toEqual(paid);
         expect((await trail(id)).slice(-2)).toEqual([
           `refund ${HOST} ${ANN} 3000 cents`,
-          `undo ${HOST} ${ANN} from refunded`,
+          `undo ${HOST} ${ANN} from refunded, 3000 cents`,
         ]);
       });
 
@@ -814,10 +845,132 @@ const codes = (...list: string[]) => {
       });
 
       it('what was recorded survives a later change of the fee', async () => {
-        const id = await said();
+        const id = await said(2);
         await press(id, 'confirm', 'says_paid', { people: 2 });
         await repo.setFee(fee({ amountCents: 2000 }), HOST);
         expect(await repo.paymentOf(id, ANN)).toMatchObject({
+          amountCents: 3000,
+        });
+      });
+
+      it('saying "I paid" records what was owed then; a dearer fee or a guest added later does not change it', async () => {
+        const id = await said();
+        expect(await repo.paymentOf(id, ANN)).toMatchObject({
+          state: 'says_paid',
+          people: 1,
+          amountCents: 1500,
+        });
+        await repo.setFee(fee({ amountCents: 2000 }), HOST);
+        expect(await repo.openPayment(id, ANN, 2)).toMatchObject({
+          people: 1,
+          amountCents: 1500,
+        });
+        // The amount the host did not see is refused, and nothing is recorded.
+        const before = await trail(id);
+        expect(
+          await press(id, 'confirm', 'says_paid', { amountCents: 2000 }),
+        ).toBe(false);
+        expect(await trail(id)).toEqual(before);
+        expect(await press(id, 'confirm', 'says_paid')).toBe(true);
+        expect(await repo.paymentOf(id, ANN)).toMatchObject({
+          state: 'paid',
+          amountCents: 1500,
+        });
+        expect((await trail(id)).at(-1)).toBe(
+          `confirm ${HOST} ${ANN} 1500 cents`,
+        );
+        // Taking it back forgets the amount: they owe today's again.
+        await press(id, 'undo', 'paid');
+        await repo.unsay(id, ANN);
+        expect(await repo.paymentOf(id, ANN)).toMatchObject({
+          state: 'unpaid',
+          amountCents: null,
+        });
+      });
+
+      it('marking paid with an amount that is no longer the fee does nothing, row or no row', async () => {
+        const { id } = await repo.setFee(fee(), HOST);
+        await repo.openPayment(id, ANN, 1);
+        await repo.setFee(fee({ amountCents: 2000 }), HOST);
+        expect(await press(id, 'mark-paid', 'unpaid')).toBe(false);
+        expect(
+          await press(id, 'mark-paid', 'unpaid', { meetupMemberId: BEN }),
+        ).toBe(false);
+        expect(await repo.paymentsOf(id)).toHaveLength(1);
+        expect(
+          await press(id, 'mark-paid', 'unpaid', { amountCents: 2000 }),
+        ).toBe(true);
+      });
+
+      it('"I never got this": says paid goes back to unpaid, with its own trail line', async () => {
+        const id = await said(2);
+        expect(await press(id, 'undo', 'says_paid', { people: 2 })).toBe(true);
+        expect(await repo.paymentOf(id, ANN)).toMatchObject({
+          state: 'unpaid',
+          method: null,
+          amountCents: null,
+          saidAt: null,
+        });
+        expect((await trail(id)).at(-1)).toBe(
+          `undo ${HOST} ${ANN} from says_paid, 3000 cents`,
+        );
+      });
+
+      it('refunded, then paid again: the new amount and day; undo goes back to the refund as it was', async () => {
+        const id = await said();
+        await press(id, 'confirm', 'says_paid');
+        await press(id, 'refund', 'paid');
+        const refunded = await repo.paymentOf(id, ANN);
+        await repo.setFee(fee({ amountCents: 2000 }), HOST);
+        const again = { people: 2, amountCents: 4000 };
+        expect(await press(id, 'mark-paid', 'refunded', again)).toBe(true);
+        const paid = await repo.paymentOf(id, ANN);
+        expect(paid).toMatchObject({
+          state: 'paid',
+          code: refunded?.code,
+          method: null,
+          people: 2,
+          amountCents: 4000,
+          saidAt: null,
+          refundedAt: null,
+        });
+        expect(paid?.settledAt?.getTime()).toBeGreaterThan(
+          refunded?.settledAt?.getTime() ?? Infinity,
+        );
+        // The first payment and its refund are still in the trail.
+        expect((await trail(id)).slice(-4)).toEqual([
+          `confirm ${HOST} ${ANN} 1500 cents`,
+          `refund ${HOST} ${ANN} 1500 cents`,
+          `change ${HOST} - $20, due 2 days before, until-pay-by, venmo+zelle`,
+          `mark_paid ${HOST} ${ANN} 4000 cents`,
+        ]);
+        expect(await press(id, 'undo', 'paid', again)).toBe(true);
+        expect(await repo.paymentOf(id, ANN)).toEqual(refunded);
+      });
+
+      it('refunded, then they say they paid again, take it back, say it again and are confirmed', async () => {
+        const id = await said();
+        await press(id, 'confirm', 'says_paid');
+        await press(id, 'refund', 'paid');
+        const refunded = await repo.paymentOf(id, ANN);
+        expect(await repo.sayPaid(id, ANN, 'zelle', 2)).toBe('said');
+        expect(await repo.paymentOf(id, ANN)).toMatchObject({
+          state: 'says_paid',
+          method: 'zelle',
+          people: 2,
+          amountCents: 3000,
+          settledAt: null,
+          refundedAt: null,
+        });
+        expect(await repo.unsay(id, ANN)).toBe('unsaid');
+        expect(await repo.paymentOf(id, ANN)).toEqual(refunded);
+        await repo.sayPaid(id, ANN, 'zelle', 2);
+        const two = { people: 2 };
+        expect(await press(id, 'confirm', 'says_paid', two)).toBe(true);
+        expect(await press(id, 'refund', 'paid', two)).toBe(true);
+        expect(await repo.paymentOf(id, ANN)).toMatchObject({
+          state: 'refunded',
+          method: 'zelle',
           amountCents: 3000,
         });
       });

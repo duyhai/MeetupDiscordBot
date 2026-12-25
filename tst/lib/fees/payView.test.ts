@@ -110,6 +110,7 @@ describe('payView', () => {
       openedAt: new Date('2026-12-02T20:00:00Z'),
       saidAt: new Date('2026-12-03T20:00:00Z'),
       settledAt: null,
+      refundedAt: null,
       ...over,
     });
     const seeded = (payments: FeePayment[], state: 'active' | 'removed') =>
@@ -260,6 +261,7 @@ describe('payView', () => {
       openedAt: new Date('2026-12-02T20:00:00Z'),
       saidAt: new Date('2026-12-03T20:00:00Z'),
       settledAt: null,
+      refundedAt: null,
     };
     const seed = (payments: FeePayment[] = []) => ({
       fees: [sampleFee()],
@@ -434,6 +436,7 @@ describe('payView', () => {
             openedAt: new Date('2026-12-02T00:00:00Z'),
             saidAt: new Date('2026-12-03T00:00:00Z'),
             settledAt: new Date('2026-12-06T20:00:00Z'),
+            refundedAt: null,
           },
         ],
       },

@@ -225,15 +225,20 @@ export async function payView(
       standing.people,
     );
     const handles = tickedHandles(fee, await deps.fees.handlesOf(hostId));
+    // Refunded and going (again): what they would pay now, not what they
+    // were given back.
+    const people =
+      payment.state === 'refunded' ? standing.people : payment.people;
+    const recorded = payment.state === 'refunded' ? null : payment.amountCents;
     return {
       kind: 'pay',
       event,
       fee,
       handles,
       code: payment.code,
-      people: payment.people,
+      people,
       guestsKnown: standing.guestsKnown,
-      totalCents: payment.amountCents ?? amountCents * payment.people,
+      totalCents: recorded ?? amountCents * people,
       payment,
     };
   } catch {

@@ -30,6 +30,12 @@ export type PaidPill =
 export const TICK_ACTIONS = ['confirm', 'mark-paid', 'undo', 'refund'] as const;
 export type TickAction = (typeof TICK_ACTIONS)[number];
 
+/** What a press on a row is about: the amount and people it shows. */
+export interface Quote {
+  amountCents: number;
+  people: number;
+}
+
 export interface PaidRow {
   meetupMemberId: string;
   name: string;
@@ -37,11 +43,11 @@ export interface PaidRow {
   pill: PaidPill;
   /** The person and their guests. */
   people: number;
-  /** What they owe now, or what was recorded when they were marked paid. */
+  /** What they owe now, or what was recorded when they (said they) paid. */
   amountCents: number;
   /** 'Venmo', 'Cash'; null when nobody said how. */
   method: string | null;
-  /** When they said they paid, or were marked paid. */
+  /** When they said they paid, were marked paid, or were refunded. */
   when: Date | null;
   /** Opened the pay page. */
   opened: boolean;
@@ -49,7 +55,12 @@ export interface PaidRow {
   code: string | null;
   /** On the event's going list now; null when Meetup could not say. */
   going: boolean | null;
+  /** The one button on the row. */
   action: TickAction | null;
+  /** Every press the stored state allows, and what each is about. */
+  can: Partial<Record<TickAction, Quote>>;
+  /** Refunded, and going again: what they were given back, and when. */
+  refund?: { amountCents: number; at: Date | null };
   /** The state the button acts on: a tick on any other state does nothing. */
   state: PaymentState;
 }
@@ -67,7 +78,11 @@ export interface PaidList {
 
 const NO_NAME = 'A member';
 
-function groupOf(state: PaymentState, going: boolean | null): PaidGroup {
+function groupOf(
+  state: PaymentState,
+  going: boolean | null,
+  owesAgain: boolean,
+): PaidGroup {
   switch (state) {
     case 'says_paid':
       // Still a question for the host when the person has left the event.
@@ -75,8 +90,7 @@ function groupOf(state: PaymentState, going: boolean | null): PaidGroup {
     case 'paid':
       return going === false ? 'paid-not-going' : 'paid';
     case 'refunded':
-      // Refunded and going (again): not paid.
-      return going === true ? 'not-paid' : 'paid-not-going';
+      return owesAgain ? 'not-paid' : 'paid-not-going';
     default:
       return 'not-paid';
   }
@@ -99,16 +113,44 @@ function pillOf(
   }
 }
 
-function actionOf(state: PaymentState, going: boolean | null): TickAction {
+/**
+ * The likeliest press for the row's one button. A paid row offers the
+ * refund when they left, when nobody is asked to pay any more, and when
+ * Meetup cannot say who is going.
+ */
+function actionOf(
+  state: PaymentState,
+  going: boolean | null,
+  asking: boolean,
+  owesAgain: boolean,
+): TickAction {
   switch (state) {
     case 'says_paid':
       return 'confirm';
     case 'paid':
-      return going === false ? 'refund' : 'undo';
+      return going === true && asking ? 'undo' : 'refund';
     case 'refunded':
-      return 'undo';
+      return owesAgain ? 'mark-paid' : 'undo';
     default:
       return 'mark-paid';
+  }
+}
+
+/** `recorded` is what the row stores, `owed` what they would pay now. */
+function pressesOf(
+  state: PaymentState,
+  recorded: Quote,
+  owed: Quote | undefined,
+): PaidRow['can'] {
+  switch (state) {
+    case 'says_paid':
+      return { confirm: recorded, undo: recorded };
+    case 'paid':
+      return { undo: recorded, refund: recorded };
+    case 'refunded':
+      return { undo: recorded, ...(owed ? { 'mark-paid': owed } : {}) };
+    default:
+      return owed ? { 'mark-paid': owed } : {};
   }
 }
 
@@ -165,13 +207,25 @@ export function buildPaidList(
     const skip =
       state === 'unpaid' && (!asking || going === false || hosts.has(id));
     if (!skip) {
-      const settled = state === 'paid' || state === 'refunded';
       const live = goingById.get(id);
-      const people =
-        settled || live === undefined ? (payment?.people ?? 1) : live.people;
+      // Refunded, and going again: they are asked to pay, as anyone is.
+      const mayOwe = asking && going !== false && !hosts.has(id);
+      const owesAgain = state === 'refunded' && mayOwe && live !== undefined;
+      const storedPeople = payment?.people ?? 1;
+      const recorded: Quote = {
+        people: storedPeople,
+        amountCents: payment?.amountCents ?? fee.amountCents * storedPeople,
+      };
+      const nowPeople = live?.people ?? storedPeople;
+      const owed: Quote = {
+        people: nowPeople,
+        amountCents: fee.amountCents * nowPeople,
+      };
+      const { people, amountCents } =
+        state === 'unpaid' || owesAgain ? owed : recorded;
       const standing = rsvps?.standingOf(id);
       if (
-        !settled &&
+        (state === 'unpaid' || state === 'says_paid' || owesAgain) &&
         standing?.status === 'going' &&
         standing.guestsKnown === false
       ) {
@@ -182,11 +236,10 @@ export function buildPaidList(
       const row: PaidRow = {
         meetupMemberId: id,
         name: live?.name ?? waiting.get(id)?.name ?? names.get(id) ?? NO_NAME,
-        group: groupOf(state, going),
+        group: groupOf(state, going, owesAgain),
         pill: pillOf(state, going, opened),
         people,
-        amountCents:
-          (settled ? payment?.amountCents : null) ?? fee.amountCents * people,
+        amountCents,
         method:
           method === null
             ? null
@@ -194,16 +247,31 @@ export function buildPaidList(
               ? 'Cash'
               : METHOD_NAMES[method],
         when:
-          (settled
-            ? payment?.settledAt
-            : state === 'says_paid'
-              ? payment?.saidAt
-              : null) ?? null,
+          {
+            unpaid: null,
+            says_paid: payment?.saidAt,
+            paid: payment?.settledAt,
+            refunded: payment?.refundedAt,
+          }[state] ?? null,
         opened,
         code: payment?.code ?? null,
         going,
-        action: actionOf(state, going),
+        action: actionOf(state, going, asking, owesAgain),
+        can: pressesOf(
+          state,
+          recorded,
+          // With Meetup down a refunded person may still be going again.
+          mayOwe ? owed : undefined,
+        ),
         state,
+        ...(owesAgain
+          ? {
+              refund: {
+                amountCents: recorded.amountCents,
+                at: payment?.refundedAt ?? null,
+              },
+            }
+          : {}),
       };
       groups[row.group].push(row);
     }
@@ -224,6 +292,7 @@ export function buildPaidList(
         code: null,
         going: false,
         action: null,
+        can: {},
         state,
       });
     }

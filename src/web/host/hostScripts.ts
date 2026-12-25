@@ -107,7 +107,8 @@ export const FEE_PREVIEW_SCRIPT = staticRaw`(function(){var f=document.querySele
  *     the old one. A press that worked first turns its row green where it
  *     is, for a third of a second, then the rows slide to where they belong.
  *     With reduced motion the list just changes;
- *   - says what happened in the live region, with an Undo where there is one.
+ *   - says what happened in the live region, with an Undo where there is one:
+ *     the answer says what that press sends, whatever the row's button is;
  *     When the answer is anything else, or none in 10 seconds, the button
  *     comes back and the message says so: with no answer it cannot tell
  *     whether the press was saved, and says to reload;
@@ -125,14 +126,14 @@ var chain=Promise.resolve(),waiting={},hide=0;
 function rowOf(id){return root.querySelector('[data-pl-row="'+id+'"]');}
 function formOf(id){var r=rowOf(id);return r&&r.querySelector('form[data-pl-tick]');}
 function wait(ms){return new Promise(function(done){setTimeout(done,ms);});}
-function say(text,undoId){
+function say(text,undoId,undo){
   clearTimeout(hide);toast.textContent='';
   var box=document.createElement('span');box.textContent=text;toast.appendChild(box);
   if(undoId){
     var b=document.createElement('button');b.type='button';b.textContent='Undo';
     b.addEventListener('click',function(){
       var f=formOf(undoId);toast.textContent='';
-      if(f&&f.elements.action.value==='undo'){press(f,undoId);}
+      if(f){press(f,undoId,undo);}
     });
     box.appendChild(b);
   }
@@ -183,7 +184,7 @@ function draw(markup,id,worked){
 function answered(id,a){
   delete waiting[id];
   if(!a.list){restoreLost(id);say(a.message,'');return undefined;}
-  say(a.message,a.ok&&a.undo?id:'');
+  say(a.message,a.ok&&a.undo?id:'',a.undo);
   return draw(a.list,id,a.ok);
 }
 function restoreLost(id){
@@ -210,10 +211,11 @@ function send(id,url,body){
     .catch(function(){if(waiting[id]){refused(id,0);}})
     .then(function(){clearTimeout(timer);});
 }
-function press(f,id){
+function press(f,id,undo){
   if(waiting[id]){return;}
-  var url=f.getAttribute('action'),body=new URLSearchParams(new FormData(f)).toString();
-  saving(id);
+  var url=f.getAttribute('action'),body=new URLSearchParams(new FormData(f));
+  if(undo){body.set('action','undo');Object.keys(undo).forEach(function(k){body.set(k,undo[k]);});}
+  body=body.toString();saving(id);
   chain=chain.then(function(){return send(id,url,body);});
 }
 root.addEventListener('submit',function(e){

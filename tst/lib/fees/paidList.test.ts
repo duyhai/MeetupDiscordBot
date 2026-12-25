@@ -11,6 +11,7 @@ import { HOST_ID, eventFacts, sampleFee } from '../../web/host/feeFakes.js';
 import {
   PAID_EVENT,
   PAID_PAYMENTS,
+  changed,
   payment,
 } from '../../web/host/paidListWorld.js';
 
@@ -118,8 +119,10 @@ describe('buildPaidList', () => {
       rsvps,
     );
     expect(rowOf(dearer, '6001')?.amountCents).toBe(1500);
-    expect(rowOf(dearer, '6010')?.amountCents).toBe(2000);
-    expect(dearer.expectedCents).toBe(8 * 1500 + 5 * 2000);
+    // And what someone owed when they said they paid.
+    expect(rowOf(dearer, '6010')?.amountCents).toBe(1500);
+    expect(rowOf(dearer, '6020')?.amountCents).toBe(2000);
+    expect(dearer.expectedCents).toBe(10 * 1500 + 3 * 2000);
   });
 
   it('someone who says they paid and then left still waits for the host', () => {
@@ -147,13 +150,47 @@ describe('buildPaidList', () => {
       pill: 'Refunded',
       action: 'undo',
     });
-    const back = listOf([refunded], [going('6001', 'Sample Abe')]);
+    expect(rowOf(listOf([refunded]), '6001')?.can).toEqual({
+      undo: { amountCents: 1500, people: 1 },
+    });
+    // Going again, now with a guest: they owe for two, and can be marked paid.
+    const back = listOf([refunded], [going('6001', 'Sample Abe', 1)]);
     expect(rowOf(back, '6001')).toMatchObject({
       group: 'not-paid',
       pill: 'Refunded',
-      action: 'undo',
+      action: 'mark-paid',
+      people: 2,
+      amountCents: 3000,
+      can: {
+        'mark-paid': { amountCents: 3000, people: 2 },
+        undo: { amountCents: 1500, people: 1 },
+      },
+      refund: { amountCents: 1500 },
     });
     expect(back.peoplePaid).toBe(0);
+  });
+
+  it('each row says every press its stored state allows, and what it is about', () => {
+    const one = { amountCents: 1500, people: 1 };
+    expect(rowOf(list, '6010')?.can).toEqual({ confirm: one, undo: one });
+    expect(rowOf(list, '6020')?.can).toEqual({ 'mark-paid': one });
+    expect(rowOf(list, '6001')?.can).toEqual({ undo: one, refund: one });
+    expect(rowOf(list, '6012')?.can).toEqual({ undo: one, refund: one });
+    expect(rowOf(list, '6030')?.can).toEqual({});
+  });
+
+  it('a removed fee: every paid row offers the refund, and a refunded one is not asked to pay', () => {
+    const removed = buildPaidList(
+      { ...fee, state: 'removed' },
+      changed('6002', { state: 'refunded' }),
+      rsvps,
+    );
+    expect(rowOf(removed, '6001')?.action).toBe('refund');
+    expect(rowOf(removed, '6002')).toMatchObject({
+      group: 'paid-not-going',
+      action: 'undo',
+    });
+    expect(removed.groups['not-paid']).toEqual([]);
   });
 
   it('someone who paid and is on the waitlist now is listed once, to refund', () => {
@@ -181,6 +218,16 @@ describe('buildPaidList', () => {
     ]);
     expect(cohost.groups.paid).toHaveLength(1);
     expect(rowOf(cohost, HOST_ID)).toBeUndefined();
+    // Refunded on becoming one: hosts do not pay, so nothing is asked again.
+    const refunded = listOf(
+      [payment('4243', { state: 'refunded', amountCents: 1500 })],
+      [going('4243', 'Sample Kit')],
+    );
+    expect(rowOf(refunded, '4243')).toMatchObject({
+      group: 'paid-not-going',
+      action: 'undo',
+    });
+    expect(rowOf(refunded, '4243')?.can).not.toHaveProperty('mark-paid');
   });
 
   it('says so when Meetup gave no guest count for someone who has not paid', () => {
@@ -207,7 +254,7 @@ describe('buildPaidList', () => {
     expect(rowOf(stored, '6012')).toMatchObject({
       name: 'Sample Pat',
       pill: 'Paid',
-      action: 'undo',
+      action: 'refund',
       going: null,
     });
   });

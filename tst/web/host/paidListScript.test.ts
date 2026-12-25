@@ -16,6 +16,8 @@ import { LIST_NOW, PAID_EVENT, PAID_PAYMENTS } from './paidListWorld.js';
 
 const IVY = '6010';
 const JO = '6011';
+/** Paid, and no longer going. */
+const PAT = '6012';
 
 const inputOf = (payments: FeePayment[]): PaidListPageInput => ({
   event: { id: EVENT_ID, title: 'Sample noodle night', day: '2026-12-11' },
@@ -54,7 +56,7 @@ const saved = (...ids: string[]) =>
   answer({
     ok: true,
     message: 'Sample marked paid',
-    undo: true,
+    undo: { expect: 'paid', amount: '1500', people: '1' },
     list: paidListPart(inputOf(withPaid(...ids))).value,
   });
 
@@ -121,6 +123,8 @@ describe('PAID_LIST_SCRIPT', () => {
       member: IVY,
       action: 'confirm',
       expect: 'says_paid',
+      amount: '1500',
+      people: '1',
     });
     expect(pageAlive(win)).toBe(true);
   });
@@ -182,7 +186,7 @@ describe('PAID_LIST_SCRIPT', () => {
         {
           ok: false,
           message: 'That row had already changed.',
-          undo: false,
+          undo: null,
           list: paidListPart(inputOf(withPaid(IVY))).value,
         },
         409,
@@ -238,6 +242,34 @@ describe('PAID_LIST_SCRIPT', () => {
       member: IVY,
       action: 'undo',
       expect: 'paid',
+    });
+  });
+
+  it('the message can undo a press whose row now offers something else', async () => {
+    const { answerWith, toast, fetch, button } = open({ calm: true });
+    button(PAT).click();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+    answerWith(
+      answer({
+        ok: true,
+        message: 'Sample marked paid',
+        undo: { expect: 'refunded', amount: '1500', people: '1' },
+        // The row keeps another button than Undo.
+        list: paidListPart(inputOf(PAID_PAYMENTS)).value,
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(toast().querySelector('button')).not.toBeNull(),
+    );
+    toast().querySelector('button')?.click();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(sent(fetch, 1)).toMatchObject({
+      _csrf: 'token',
+      member: PAT,
+      action: 'undo',
+      expect: 'refunded',
+      amount: '1500',
+      people: '1',
     });
   });
 
