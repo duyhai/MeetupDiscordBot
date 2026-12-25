@@ -29,6 +29,7 @@ import {
 import {
   NoShowFactsDeps,
   openAttendanceFacts,
+  openNoShowSiteFacts,
 } from '../../../src/lib/noShows/facts.js';
 import { Known } from '../../../src/lib/noShows/merge.js';
 import { buildHallOfFameReport } from '../../../src/lib/reports/hallOfFameReport.js';
@@ -240,6 +241,33 @@ describe('reading our marks', () => {
       about: [fact()],
     });
     expect(forAttendance).toHaveBeenCalledTimes(1);
+  });
+
+  it('puts its limit on every read; a staff report reads the switches without one', async () => {
+    feature.built = true;
+    const limit = { timeoutMs: 1_000 };
+    const { made, forAttendance } = deps(ON);
+    const flags = await made.flags();
+    const get = vi.spyOn(flags, 'get');
+    const firstOnAt = vi.spyOn(flags, 'firstOnAt');
+    const same = { ...made, flags: async () => flags };
+    await openAttendanceFacts(limit, same);
+    expect(get.mock.calls).toEqual([
+      ['no-shows-both-sources', limit],
+      ['check-in', limit],
+    ]);
+    expect(firstOnAt).toHaveBeenCalledWith('no-shows-both-sources', limit);
+    expect(forAttendance).toHaveBeenCalledWith(limit);
+
+    get.mockClear();
+    firstOnAt.mockClear();
+    expect(await openNoShowSiteFacts(same)).toBeDefined();
+    for (const [, given] of [...get.mock.calls, ...firstOnAt.mock.calls]) {
+      expect(given).toBeUndefined();
+    }
+    // A switch that cannot be read still stops the report.
+    get.mockRejectedValue(new Error('no answer'));
+    await expect(openNoShowSiteFacts(same)).rejects.toThrow('no answer');
   });
 
   describe('shared by the pages', () => {

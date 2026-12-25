@@ -11,6 +11,8 @@ import {
   dashboardPool,
   DashboardTransactionOptions,
   inDashboardTransaction,
+  limitedRead,
+  ReadLimit,
   SCHEMA_LOCK_KEY,
 } from './dashboardPool.js';
 
@@ -166,8 +168,11 @@ export class PostgresFeatureFlagRepository {
     return this.singleton;
   }
 
-  async get(key: FeatureKey): Promise<StoredFlag> {
-    const { rows } = await this.pool.query<FlagRow>(
+  async get(key: FeatureKey, limit?: ReadLimit): Promise<StoredFlag> {
+    const { rows } = await limitedRead<FlagRow>(
+      this.pool,
+      'feature flag read',
+      limit,
       `SELECT ${FLAG_COLUMNS} FROM feature_flags WHERE key = $1`,
       [key],
     );
@@ -255,8 +260,11 @@ export class PostgresFeatureFlagRepository {
   }
 
   /** When the feature was first turned on for everyone; null when it never was. */
-  async firstOnAt(key: FeatureKey): Promise<Date | null> {
-    const { rows } = await this.pool.query<{ at: Date | null }>(
+  async firstOnAt(key: FeatureKey, limit?: ReadLimit): Promise<Date | null> {
+    const { rows } = await limitedRead<{ at: Date | null }>(
+      this.pool,
+      'feature flag first-on read',
+      limit,
       `SELECT min(at) AS at FROM feature_flag_events
         WHERE key = $1 AND stage = 'on'`,
       [key],

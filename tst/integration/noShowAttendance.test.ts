@@ -233,6 +233,62 @@ const NOW = new Date('2026-12-01T20:00:00Z');
       expect(await readNotThere()).toBeUndefined();
     }, 20_000);
 
+    it.each(['feature_flags', 'feature_flag_events'])(
+      '%s hangs: the pages keep their connections',
+      async (table) => {
+        feature.built = true;
+        await setStage('check-in', 'on');
+        await setStage('no-shows-both-sources', 'on');
+        const shared = await dashboardPool();
+        expect(await readNotThere()).toBeDefined();
+        const wait = (ms: number) =>
+          new Promise((resolve) => {
+            setTimeout(resolve, ms);
+          });
+        const locker = new pg.Client({
+          connectionString: process.env.DATABASE_URL,
+        });
+        await locker.connect();
+        let one: Promise<unknown> | undefined;
+        try {
+          await locker.query('BEGIN');
+          await locker.query(`LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE`);
+          // One page a second, for long enough that three reads that kept
+          // their connections would have the whole pool.
+          const pages: Promise<unknown>[] = [];
+          for (let page = 0; page < 7; page += 1) {
+            pages.push(notThereOrNone());
+            // eslint-disable-next-line no-await-in-loop
+            await wait(1_000);
+          }
+          one = shared
+            .query<{ one: number }>('SELECT 1 AS one')
+            .then(({ rows }) => rows);
+          expect(
+            await Promise.race([one, wait(500).then(() => 'no connection')]),
+          ).toEqual([{ one: 1 }]);
+          expect(shared.totalCount - shared.idleCount).toBeLessThanOrEqual(1);
+          expect(await Promise.all(pages)).toEqual(pages.map(() => undefined));
+          await vi.waitFor(
+            () => expect(shared.idleCount).toBe(shared.totalCount),
+            { timeout: 2_500 },
+          );
+          // The daily refresh waits past a page's limit here too.
+          const daily = readNotThere(10_000);
+          await wait(2_500);
+          await locker.query('ROLLBACK');
+          expect(await daily).toBeDefined();
+        } finally {
+          await locker.query('ROLLBACK').catch(() => undefined);
+          await locker.end();
+          await one;
+          await setStage('check-in', 'off');
+          await setStage('no-shows-both-sources', 'off');
+        }
+      },
+      25_000,
+    );
+
     it('off, locked, on, corrected, forgiven, contradicted, and off again', async () => {
       const today = await numbers();
       expect(today).toMatchObject({ ana: 3, bo: 3, attendance: [3, 3, 3] });

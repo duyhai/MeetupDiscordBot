@@ -693,9 +693,11 @@ imported; ones already stored stay as they are and can still be lifted.
     The notes on Wrapped, host profiles, retention and Where have we met say
     so while it counts.
   - *Marks that cannot be read.* A page waits at most a second, then shows
-    Meetup's numbers. Pages that ask at the same time share one read, so a
-    stuck table holds one database connection, not all of them. After three
-    seconds without an answer the next page starts a new read. A Wrapped
+    Meetup's numbers. Pages that ask at the same time share one read, and
+    the database ends each of its queries (the switches and the marks) after
+    a second, so a stuck table holds one connection of the pool at a time,
+    not all of them. After three seconds without any answer the next page
+    starts a new read. A Wrapped
     built then is shown but not stored, and a badge sync leaves the
     attendance badges as they are until one that can read them. The daily
     Wrapped refresh stops and tries again, and the monthly report is not saved.

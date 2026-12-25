@@ -94,21 +94,28 @@ const production: NoShowFactsDeps = {
 /**
  * On only at the last stage: a report is the same for everyone who reads it,
  * so "for some people" has no meaning here. And never while check-in is Off.
+ * `limit`: for each read, only for a caller that can do without the answer.
  */
-async function switchedOn(deps: NoShowFactsDeps): Promise<boolean> {
+async function switchedOn(
+  deps: NoShowFactsDeps,
+  limit?: ReadLimit,
+): Promise<boolean> {
   if (!isBuilt(SWITCH)) {
     return false;
   }
   const flags = await deps.flags();
   return (
-    isForEveryone(SWITCH, await flags.get(SWITCH)) &&
+    isForEveryone(SWITCH, await flags.get(SWITCH, limit)) &&
     isBuilt('check-in') &&
-    (await flags.get('check-in')).stage !== 'off'
+    (await flags.get('check-in', limit)).stage !== 'off'
   );
 }
 
-async function firstOnAt(deps: NoShowFactsDeps): Promise<Date> {
-  const since = await (await deps.flags()).firstOnAt(SWITCH);
+async function firstOnAt(
+  deps: NoShowFactsDeps,
+  limit?: ReadLimit,
+): Promise<Date> {
+  const since = await (await deps.flags()).firstOnAt(SWITCH, limit);
   if (since === null) {
     throw new Error('The no-show switch is on but never was turned on');
   }
@@ -325,9 +332,9 @@ export async function openAttendanceFacts(
   limit?: ReadLimit,
   deps: NoShowFactsDeps = production,
 ): Promise<{ since: Date; about: AttendanceFact[] } | undefined> {
-  if (!(await switchedOn(deps))) {
+  if (!(await switchedOn(deps, limit))) {
     return undefined;
   }
-  const since = await firstOnAt(deps);
+  const since = await firstOnAt(deps, limit);
   return { since, about: await (await deps.sources()).forAttendance(limit) };
 }
