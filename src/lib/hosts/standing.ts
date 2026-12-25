@@ -1,7 +1,9 @@
 /**
  * Whether someone who asked for an event is banned or suspended right now,
  * for the leaders who decide on the request. Never for the person
- * themselves, other members or a public channel, and it refuses nothing.
+ * themselves, other members or a public channel. It decides nothing itself:
+ * publishing refuses someone banned (publishRequest.ts), and a suspension is
+ * the leader's call.
  */
 import dayjs from 'dayjs';
 
@@ -25,8 +27,8 @@ export interface StandingSources {
 }
 
 /**
- * By Meetup id, for everyone asked about. A ban counts under each Meetup
- * account written on it. Rejects when either cannot be read; never "fine"
+ * By Meetup id, for everyone asked about. Who counts as banned is the one
+ * rule publishing uses too (bannedAccounts.ts). Rejects when either cannot be read; never "fine"
  * instead.
  */
 export async function readStandings(

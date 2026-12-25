@@ -95,6 +95,7 @@ import { withDeadline } from '../../util/deadline.js';
 import { getRandomTip } from '../../util/tips.js';
 import { dashboardOrigin } from '../dashboardDeps.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
+import { viewerMeetupIds } from '../routes/viewerMeetupIds.js';
 import { discordRoleCheck, discordRoleIds } from '../roleGate.js';
 import { hostRoleChecks, sharedRoleReads } from './hostRoles.js';
 import { SessionStore } from '../session.js';
@@ -764,6 +765,14 @@ export function productionDiscordRequestDeps(
           [memberId],
         )
       ).get(memberId) ?? { banned: false },
+    viewerMeetupIds: (discordUserId) =>
+      viewerMeetupIds(
+        {
+          viewerMeetupId: resolveDeps.meetupIdForDiscord,
+          eventRequests: () => PostgresEventRequestRepository.instance(),
+        },
+        discordUserId,
+      ),
     tip: getRandomTip,
     alert: alertVia(getClient),
     origin: dashboardOrigin(),

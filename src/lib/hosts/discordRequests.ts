@@ -29,7 +29,16 @@ import {
   parseRequestForm,
 } from './eventRequest.js';
 import { pacificDay } from './hostEvents.js';
-import { PublishOutcome, startHasPassed } from './publishRequest.js';
+import {
+  type ViewerMeetupIds,
+  isOwnRequest,
+  mayBeOwnRequest,
+} from './ownRequest.js';
+import {
+  PUBLISH_FAILURES,
+  PublishOutcome,
+  startHasPassed,
+} from './publishRequest.js';
 import { Standing, standingLabels } from './standing.js';
 import { withDeadline } from '../../util/deadline.js';
 import {
@@ -107,7 +116,12 @@ export interface DiscordRequestDeps {
    * Rejects when it cannot be read.
    */
   standing: (meetupMemberId: string) => Promise<Standing>;
-  /** Tests only: how long that read may take (STANDING_DEADLINE_MS). */
+  /**
+   * Who the presser is on Meetup, so that no leader is told this about
+   * themselves. Rejects when it cannot be read.
+   */
+  viewerMeetupIds: (discordUserId: string) => Promise<ViewerMeetupIds>;
+  /** Tests only: how long those reads may take (STANDING_DEADLINE_MS). */
   standingDeadlineMs?: number;
 }
 
@@ -288,6 +302,13 @@ export const NEW_HOST_UNREADABLE =
 const LOOK_FIRST = 'Look at the request before you approve.';
 export const STANDING_WARNING = (labels: string[]) =>
   `**${labels.join('. ')}.** ${LOOK_FIRST}`;
+/** Publishing refuses someone banned, so this one comes without "Approve anyway". */
+export const STANDING_REFUSED = (labels: string[]) =>
+  `**${labels.join('. ')}.** Their event can't be published while the ban is active, so nothing was approved.`;
+/** To a leader whose own request this may be: the same whatever is true. */
+export const STANDING_LINK_FIRST =
+  'Link your Meetup account to see whether this person is banned or suspended: ' +
+  `press Link Meetup Account in this server. ${LOOK_FIRST}`;
 export const STANDING_UNREADABLE = `We can't check whether this person is banned or suspended right now. ${LOOK_FIRST}`;
 
 const readFailed = (what: string, error: unknown) =>
@@ -295,28 +316,61 @@ const readFailed = (what: string, error: unknown) =>
     `${what} read failed: ${error instanceof Error ? error.name : 'Error'}`,
   );
 
+type RequestHost = Pick<EventRequest, 'discordUserId' | 'meetupMemberId'>;
+
+/** Whether the presser's own request it is. Rejects when that is not known. */
+async function whoseRequest(
+  deps: Pick<DiscordRequestDeps, 'viewerMeetupIds'>,
+  request: RequestHost,
+  discordUserId: string,
+): Promise<'own' | 'maybe-own' | 'other'> {
+  if (request.discordUserId === discordUserId) {
+    return 'own';
+  }
+  const viewer = await deps.viewerMeetupIds(discordUserId);
+  if (isOwnRequest(request, { discordUserId, meetupIds: viewer.all })) {
+    return 'own';
+  }
+  return mayBeOwnRequest(request, { meetupId: viewer.linked })
+    ? 'maybe-own'
+    : 'other';
+}
+
+interface Warning {
+  text: string;
+  /** Approving would be refused, so it is not offered. */
+  refused?: boolean;
+}
+
 /** What to say about a ban or suspension; undefined when there is neither. */
 async function standingWarning(
   deps: DiscordRequestDeps,
   request: EventRequest,
   discordUserId: string,
-): Promise<string | undefined> {
-  // Not to a leader about themselves.
-  if (request.discordUserId === discordUserId) {
-    return undefined;
-  }
+): Promise<Warning | undefined> {
   try {
-    const labels = standingLabels(
-      await withDeadline(
-        deps.standingDeadlineMs ?? STANDING_DEADLINE_MS,
-        async () => deps.standing(request.meetupMemberId),
-      ),
+    return await withDeadline(
+      deps.standingDeadlineMs ?? STANDING_DEADLINE_MS,
+      async () => {
+        // Not to a leader about themselves.
+        const whose = await whoseRequest(deps, request, discordUserId);
+        if (whose !== 'other') {
+          return whose === 'own' ? undefined : { text: STANDING_LINK_FIRST };
+        }
+        const standing = await deps.standing(request.meetupMemberId);
+        const labels = standingLabels(standing);
+        if (standing.banned) {
+          return { text: STANDING_REFUSED(labels), refused: true };
+        }
+        return labels.length === 0
+          ? undefined
+          : { text: STANDING_WARNING(labels) };
+      },
     );
-    return labels.length === 0 ? undefined : STANDING_WARNING(labels);
   } catch (error: unknown) {
     readFailed('Ban and suspension', error);
     // Never "fine": say it could not be checked.
-    return STANDING_UNREADABLE;
+    return { text: STANDING_UNREADABLE };
   }
 }
 
@@ -342,7 +396,8 @@ async function newHostWarning(
 /**
  * The warning to show instead of approving, or undefined to go on. Only for
  * a waiting request, and only to Leadership: for anyone else nothing about
- * the person is even read, and the shared service refuses them.
+ * the person is even read, and the shared service refuses them. After
+ * "Approve anyway" (`warned`) only a ban still stops them.
  * 'leadership-unavailable': the check failed or took too long. The press
  * stops there: the service's own check could succeed a moment later, and a
  * leader would approve with no warning.
@@ -351,7 +406,8 @@ async function warningBefore(
   deps: DiscordRequestDeps,
   request: EventRequest,
   discordUserId: string,
-): Promise<{ warning: string } | 'leadership-unavailable' | undefined> {
+  warned: boolean,
+): Promise<Warning | 'leadership-unavailable' | undefined> {
   if (request.status !== 'pending') {
     return undefined;
   }
@@ -370,13 +426,15 @@ async function warningBefore(
   if (!leader) {
     return undefined;
   }
-  const warnings = (
-    await Promise.all([
-      standingWarning(deps, request, discordUserId),
-      newHostWarning(deps, request),
-    ])
-  ).filter((text) => text !== undefined);
-  return warnings.length === 0 ? undefined : { warning: warnings.join('\n') };
+  const [standing, newHost] = await Promise.all([
+    standingWarning(deps, request, discordUserId),
+    warned ? undefined : newHostWarning(deps, request),
+  ]);
+  if (standing?.refused) {
+    return standing;
+  }
+  const texts = [standing?.text, newHost].filter((text) => text !== undefined);
+  return warned || texts.length === 0 ? undefined : { text: texts.join('\n') };
 }
 
 async function decideFromDiscord(
@@ -407,8 +465,13 @@ async function decideFromDiscord(
     await interaction.followUp({ content: START_PASSED, ephemeral: true });
     return;
   }
-  if (action === 'approve' && warned === undefined) {
-    const checked = await warningBefore(deps, current, interaction.user.id);
+  if (action === 'approve') {
+    const checked = await warningBefore(
+      deps,
+      current,
+      interaction.user.id,
+      warned !== undefined,
+    );
     if (checked === 'leadership-unavailable') {
       await interaction.followUp({
         content: resultText(deps.origin, 'leadership-unavailable'),
@@ -418,7 +481,7 @@ async function decideFromDiscord(
     }
     if (checked !== undefined) {
       await interaction.followUp({
-        content: checked.warning,
+        content: checked.text,
         ephemeral: true,
         allowedMentions: { parse: [] },
         components: [
@@ -427,10 +490,14 @@ async function decideFromDiscord(
               .setLabel('Open the request')
               .setStyle(ButtonStyle.Link)
               .setURL(requestLinkUrl(deps.origin, id)),
-            new ButtonBuilder()
-              .setLabel('Approve anyway')
-              .setStyle(ButtonStyle.Success)
-              .setCustomId(APPROVE_ANYWAY_ID(id, current.version)),
+            ...(checked.refused
+              ? []
+              : [
+                  new ButtonBuilder()
+                    .setLabel('Approve anyway')
+                    .setStyle(ButtonStyle.Success)
+                    .setCustomId(APPROVE_ANYWAY_ID(id, current.version)),
+                ]),
           ),
         ],
       });
@@ -481,7 +548,8 @@ export function handleApprovePress(
 
 /**
  * Approve anyway, on the private warning: approves at the version the
- * warning was made for, with no second warning. Inside discordCommandWrapper.
+ * warning was made for, with no second warning unless they are banned by now.
+ * Inside discordCommandWrapper.
  */
 export function handleApproveAnywayPress(
   deps: DiscordRequestDeps,
@@ -496,6 +564,51 @@ export function handleApproveAnywayPress(
   return decideFromDiscord(deps, interaction, 'approve', {
     warned: { id: match[1], version: Number(match[2]) },
   });
+}
+
+/** To someone who is not told why: not in Leadership, or it may be about them. */
+export const POSTED_REQUEST_REFUSED =
+  "This request can't be approved. Nothing was created on Meetup.";
+
+/**
+ * Approve on a post from before the shared queue, which publishes by itself:
+ * undefined when its host may host now, else what to answer instead. The
+ * check publishing makes (publishTier); the reason only where the warning
+ * above would give it.
+ */
+export async function postedRequestRefusal(
+  deps: Pick<
+    DiscordRequestDeps,
+    'resolve' | 'isLeadership' | 'viewerMeetupIds'
+  >,
+  request: RequestHost,
+  discordUserId: string,
+): Promise<string | undefined> {
+  let resolution: HostResolution;
+  try {
+    resolution = await deps.resolve({ meetupMemberId: request.meetupMemberId });
+  } catch (error: unknown) {
+    readFailed('Host', error);
+    return PUBLISH_FAILURES.tierUnknown;
+  }
+  if (publishTier(resolution) !== 'not-a-host') {
+    return undefined;
+  }
+  try {
+    if (
+      resolution.kind === 'refused' &&
+      resolution.reason === 'banned' &&
+      (await withDeadline(LEADERSHIP_CHECK_DEADLINE_MS, () =>
+        deps.isLeadership(discordUserId),
+      )) &&
+      (await whoseRequest(deps, request, discordUserId)) === 'other'
+    ) {
+      return STANDING_REFUSED(['Banned']);
+    }
+  } catch (error: unknown) {
+    readFailed('Leadership or own request', error);
+  }
+  return POSTED_REQUEST_REFUSED;
 }
 
 /**

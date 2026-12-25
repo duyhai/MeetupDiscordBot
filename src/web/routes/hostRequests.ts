@@ -14,6 +14,11 @@ import {
   readStandings,
   standingLabels,
 } from '../../lib/hosts/standing.js';
+import {
+  type ViewerMeetupIds,
+  isOwnRequest,
+  mayBeOwnRequest,
+} from '../../lib/hosts/ownRequest.js';
 import { TIP_LINE } from '../../lib/hosts/requestPost.js';
 import {
   ExistingEvent,
@@ -72,14 +77,12 @@ import {
   PostgresFeedbackRepository,
 } from '../../lib/repositories/postgresFeedbackRepository.js';
 import {
-  LINK_TO_READ,
   NEW_HOST_BADGE,
   canBeMarked,
-  isOwnRequest,
-  mayBeOwnRequest,
+  linkToRead,
   newHostBox,
 } from './newHostBox.js';
-import { ViewerMeetupIds, viewerMeetupIds } from './viewerMeetupIds.js';
+import { viewerMeetupIds } from './viewerMeetupIds.js';
 import { LeadershipAnswer, leadershipOf } from './workspaceActions.js';
 
 const logger = new Logger({ name: 'dashboard' });
@@ -369,12 +372,16 @@ const isStuck = (r: EventRequest, now: Date): boolean =>
   r.status === 'publishing' &&
   now.getTime() - r.updatedAt.getTime() >= STUCK_PUBLISHING_MS;
 
-/** The leader's buttons for one card; none for a Moderator. */
+/**
+ * The leader's buttons for one card; none for a Moderator. No Approve for
+ * someone known to be banned: publishing refuses it (publishRequest.ts).
+ */
 function cardActions(
   r: EventRequest,
   leader: boolean,
   csrf: string,
   now: Date,
+  banned: boolean,
 ): SafeHtml {
   if (!leader) {
     return html``;
@@ -417,16 +424,17 @@ function cardActions(
   // Publishing refuses a start in the past; offer only Deny for one.
   const started = startHasPassed(r.startLocal, now);
   if (r.status === 'pending') {
-    return html`<div class="actions">
-      ${
-        started
-          ? html`<p class="note attn">
-              The start time has passed, so this can no longer be published.
-            </p>`
-          : approveForm
-      }
-      ${denyForm}
-    </div>`;
+    let approve = approveForm;
+    if (started) {
+      approve = html`<p class="note attn">
+        The start time has passed, so this can no longer be published.
+      </p>`;
+    } else if (banned) {
+      approve = html`<p class="note attn">
+        They are banned, so this can't be published.
+      </p>`;
+    }
+    return html`<div class="actions">${approve} ${denyForm}</div>`;
   }
   if (r.status === 'failed' || isStuck(r, now)) {
     // Deny asks Meetup first (an event may exist that was never recorded);
@@ -587,6 +595,9 @@ function hostDetails(
   </p>`;
 }
 
+/** 'link-first': the request may be the viewer's own, so it was not read. */
+type CardStanding = Standing | 'unavailable' | 'link-first';
+
 interface CardContext {
   checklist: ChecklistKey[] | undefined;
   hosted: number | undefined;
@@ -604,7 +615,7 @@ interface CardContext {
   /** It may be the viewer's own (mayBeOwnRequest): the answers were not read. */
   linkFirst?: boolean;
   /** Whether they are banned or suspended; undefined: not read (see standingsOf). */
-  standing?: Standing | 'unavailable';
+  standing?: CardStanding;
 }
 
 /** Exported for its tests. */
@@ -627,10 +638,8 @@ export function requestCard(
   const feedback = asks === undefined ? undefined : { asks, csrf, now };
   const said = Array.isArray(asks) && asks.length > 0;
   const standing = reads ? context.standing : undefined;
-  const labels =
-    standing === undefined || standing === 'unavailable'
-      ? []
-      : standingLabels(standing);
+  const known = typeof standing === 'object' ? standing : undefined;
+  const labels = known === undefined ? [] : standingLabels(known);
   let newHost: SafeHtml | '' = '';
   let marked = false;
   if (record === 'unavailable' || (record?.newHost && !context.asOf)) {
@@ -682,7 +691,7 @@ export function requestCard(
         : ''
     }
     ${hostDetails(r, context.hosted, context.asked)} ${newHost}
-    ${linkFirst ? LINK_TO_READ : ''}
+    ${linkToRead({ answers: linkFirst, standing: standing === 'link-first' })}
     <p>
       ${whenLabel(r.startLocal)} ·
       ${r.duration.replace(/^PT/, '').toLowerCase()} ·
@@ -705,7 +714,7 @@ export function requestCard(
           </p>`
         : ''
     }
-    ${cardActions(r, leader, csrf, now)}
+    ${cardActions(r, leader, csrf, now, known?.banned === true)}
   </div>`;
 }
 
@@ -743,7 +752,7 @@ type QueueView = {
   /** The requests that may be the viewer's own: their answers were not read. */
   linkFirst?: Set<string>;
   /** By request id, for a leader and never their own; absent: not read. */
-  standings: Map<string, Standing | 'unavailable'>;
+  standings: Map<string, CardStanding>;
   counts: StatusCounts;
   /** Publishes that got stuck; none when they could not be read. */
   stuck: EventRequest[];
@@ -956,8 +965,8 @@ export function registerHostRequestRoutes(
           }
         };
         // Whether someone waiting for an answer is banned or suspended: for a
-        // leader, never about themselves. It refuses nothing, and when it
-        // can't be read the card says so instead of showing nothing.
+        // leader, never about themselves. When it can't be read the card says
+        // so instead of showing nothing, and publishing asks again anyway.
         const standingsOf = async (
           rows: EventRequest[],
         ): Promise<QueueView['standings']> => {
@@ -978,14 +987,22 @@ export function registerHostRequestRoutes(
                     meetupIds: viewer.all,
                   }),
               );
+              const linkFirst = (r: EventRequest) =>
+                deps.viewerMeetupId !== undefined &&
+                mayBeOwnRequest(r, { meetupId: viewer.linked });
               const byMember = await readStandings(
                 deps,
-                others.map((r) => r.meetupMemberId),
+                others
+                  .filter((r) => !linkFirst(r))
+                  .map((r) => r.meetupMemberId),
               );
-              return new Map(
-                others.flatMap((r) => {
+              return new Map<string, CardStanding>(
+                others.flatMap((r): [string, CardStanding][] => {
+                  if (linkFirst(r)) {
+                    return [[r.id, 'link-first']];
+                  }
                   const standing = byMember.get(r.meetupMemberId);
-                  return standing ? [[r.id, standing] as const] : [];
+                  return standing ? [[r.id, standing]] : [];
                 }),
               );
             },

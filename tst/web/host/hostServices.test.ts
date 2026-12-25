@@ -18,6 +18,8 @@ import { BOT_ALERTS_CHANNEL_ID } from '../../../src/constants.js';
 import { GqlMeetupClient } from '../../../src/lib/client/meetup/gqlClient.js';
 import { InMemoryMemberRepository } from '../../../src/lib/repositories/inMemoryMemberRepository.js';
 import { PostgresBanRepository } from '../../../src/lib/repositories/postgresBanRepository.js';
+import { PostgresEventRequestRepository } from '../../../src/lib/repositories/postgresEventRequestRepository.js';
+import { PostgresMemberRepository } from '../../../src/lib/repositories/postgresMemberRepository.js';
 import { PostgresFeedbackRepository } from '../../../src/lib/repositories/postgresFeedbackRepository.js';
 import { PostgresSuspensionRepository } from '../../../src/lib/repositories/postgresSuspensionRepository.js';
 import { PostgresCohostRepository } from '../../../src/lib/repositories/postgresCohostRepository.js';
@@ -230,6 +232,28 @@ describe('productionDiscordRequestDeps', () => {
       await expect(standing('3')).rejects.toThrow('down');
     } finally {
       vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('knows the presser by their linked Meetup account and the requests they sent', async () => {
+    vi.spyOn(PostgresMemberRepository, 'instance').mockResolvedValue({
+      findByDiscordId: async () => ({ meetupId: '9001' }),
+    } as never);
+    const sent = vi
+      .spyOn(PostgresEventRequestRepository, 'instance')
+      .mockResolvedValue({ meetupIdsOf: async () => ['4242'] } as never);
+    try {
+      const { viewerMeetupIds } = productionDiscordRequestDeps(() => undefined);
+      expect(await viewerMeetupIds('123456789012345678')).toEqual({
+        linked: '9001',
+        all: new Set(['9001', '4242']),
+      });
+      sent.mockRejectedValue(new Error('down'));
+      await expect(viewerMeetupIds('123456789012345678')).rejects.toThrow(
+        'down',
+      );
+    } finally {
       vi.restoreAllMocks();
     }
   });

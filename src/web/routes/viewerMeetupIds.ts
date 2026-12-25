@@ -1,18 +1,12 @@
+import type { ViewerMeetupIds } from '../../lib/hosts/ownRequest.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
-
-/** Every Meetup member we know the viewer to be. */
-export interface ViewerMeetupIds {
-  /** The Meetup account linked to their Discord account; undefined: none. */
-  linked: string | undefined;
-  /** That one, and each one they sent a request as with this Discord account. */
-  all: ReadonlySet<string>;
-}
 
 /**
  * Who the viewer is on Meetup, for everything that shows, counts or asks for
- * co-host feedback: none of it may be about them. Someone who has since
- * linked another Meetup account is still known by the requests they sent.
- * Rejects when either cannot be read: then nobody's feedback is read.
+ * co-host feedback, or says who is banned or suspended: none of it may be
+ * about them. Someone who has since linked another Meetup account is still
+ * known by the requests they sent. Rejects when either cannot be read: then
+ * nothing of this is read about anyone.
  */
 export async function viewerMeetupIds(
   deps: Pick<DashboardPageDeps, 'viewerMeetupId' | 'eventRequests'>,

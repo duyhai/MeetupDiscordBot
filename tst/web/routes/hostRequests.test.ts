@@ -1344,10 +1344,30 @@ describe('a request from someone banned or suspended', () => {
     expect(activeMemberIds).toHaveBeenCalledWith(['4242', '4343']);
     expect(text.split(badge('Banned'))).toHaveLength(2);
     expect(text).toContain(badge(until));
-    // It refuses nothing: a leader still decides.
-    expect(text).toContain('Approve');
     const one = await get(`${QUEUE}?status=pending`);
     expect(one.text).toContain(badge('Banned'));
+  });
+
+  const APPROVE = '/approve"';
+  const REFUSED = "They are banned, so this can't be published.";
+
+  it('offers Approve for someone suspended, not for someone banned', async () => {
+    const page = async (over: Parameters<typeof setup>[0]) =>
+      (await (await setup(over)).get(QUEUE)).text;
+    const suspended = await page({ suspended: { '4242': [day, 30] } });
+    expect(suspended).toContain(APPROVE);
+    expect(suspended).not.toContain(REFUSED);
+    const banned = await page({
+      banned: ['4242'],
+      suspended: { '4242': [day, 30] },
+    });
+    expect(banned).toContain(REFUSED);
+    expect(banned).not.toContain(APPROVE);
+    expect(banned).toContain('/deny"');
+    // Not known is not "banned": publishing asks again and refuses by itself.
+    const unknown = await page({ banned: new Error('db down') });
+    expect(unknown).toContain(APPROVE);
+    expect(unknown).not.toContain(REFUSED);
   });
 
   it('says nothing about someone with neither, or whose suspension is over', async () => {
@@ -1384,6 +1404,29 @@ describe('a request from someone banned or suspended', () => {
       banned: ['4242'],
     });
     expect((await byMeetup.get(QUEUE)).text).not.toContain(badge('Banned'));
+  });
+
+  it('asks a leader with no linked account to link it where the request may be their own', async () => {
+    const LINK = 'to see whether they are banned or suspended.';
+    const page = async (discordUserId: string | null, banned: string[]) => {
+      const { get, activeMemberIds } = await setup({
+        rows: [eventRequestRow({ discordUserId })],
+        viewerMeetupId: null,
+        banned,
+      });
+      const { text } = await get(QUEUE);
+      return { text: text.replace(/\s+/g, ' '), activeMemberIds };
+    };
+    // The same words whether or not they are, and it is not even read.
+    const own = await page(null, ['4242']);
+    expect(own.text).toContain(LINK);
+    expect(own.text).toContain(APPROVE);
+    expect(own.text).not.toMatch(MARKED);
+    expect(own.activeMemberIds.mock.calls.flat(2)).not.toContain('4242');
+    expect((await page(null, [])).text).toContain(LINK);
+    const other = await page('323456789012345678', ['4242']);
+    expect(other.text).toContain(badge('Banned'));
+    expect(other.text).not.toContain(LINK);
   });
 
   it('says it cannot be checked, never nothing', async () => {
@@ -1826,7 +1869,7 @@ describe('what their co-hosts said', () => {
     // In Discord: the host site only lets in someone unlinked once they have
     // hosted. Then the way out when Discord refuses.
     const LINE =
-      'Link your Meetup account to see what co-hosts said here. ' +
+      'Link your Meetup account to see what co-hosts said here, and whether they are banned or suspended. ' +
       'Press Link Meetup Account in our Discord server, then reload this page. ' +
       'If your Meetup account is linked to another Discord account, sign in with that one or ask the mods.';
     const flat = (text: string) => text.replace(/\s+/g, ' ');

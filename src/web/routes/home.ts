@@ -26,17 +26,16 @@ import type { EventRequest } from '../../lib/repositories/postgresEventRequestRe
 import { SafeHtml, html, localUrl, memberText } from '../html.js';
 import { pacificDateTime, zeroNoShowNote } from '../pageKit.js';
 import type { StaffRole } from '../../lib/hosts/eligibility.js';
+import {
+  type ViewerMeetupIds,
+  isOwnRequest,
+} from '../../lib/hosts/ownRequest.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
 import { collapsible } from '../ui/index.js';
 import { whenLabel } from './hostRequests.js';
-import {
-  HOW_TO_LINK,
-  NEW_HOST_BADGE,
-  canBeMarked,
-  isOwnRequest,
-} from './newHostBox.js';
+import { HOW_TO_LINK, NEW_HOST_BADGE, canBeMarked } from './newHostBox.js';
 import { requestsFromNewHosts } from './newHosts.js';
-import { ViewerMeetupIds, viewerMeetupIds } from './viewerMeetupIds.js';
+import { viewerMeetupIds } from './viewerMeetupIds.js';
 import { leadershipOf } from './workspaceActions.js';
 import { queueRequestTarget } from '../requestLink.js';
 import { identityChangesTable, isListRow } from './identity.js';
