@@ -384,6 +384,27 @@ export function leadershipRefusalEntry(
   };
 }
 
+/**
+ * A refused answer about a mark that our site and Meetup differ on. It never
+ * says whose mark: moderators read this log and do not see the list.
+ */
+export function markRefusalEntry(
+  period: Period,
+  actor: string,
+  why: LeadershipRefusal,
+): LogEntry {
+  const who = DISCORD_ID.test(actor) ? `<@${actor}>` : 'Someone';
+  const where = `in the ${monthLabel(period)} workspace`;
+  const reason =
+    why === 'not-leadership'
+      ? `${where} without the 1.5 Leadership Team role`
+      : `${where}, but Discord could not confirm their role`;
+  return {
+    title: 'No-show workspace: Leadership-only action refused',
+    description: `${who} tried to decide a no-show mark ${reason}. Nothing was changed.${pageLine(period)}`,
+  };
+}
+
 export type WorkspaceSyncCode =
   'synced' | 'current' | 'older' | 'no-report' | 'malformed' | 'not-eligible';
 

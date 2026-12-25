@@ -49,6 +49,7 @@ export interface PayPageInput {
   slug: string;
   view: Exclude<PayView, { kind: 'not-found' }>;
   viewer?: PayPageViewer;
+  now: Date;
   /** `?app=`: the way to pay the person picked. */
   app?: string;
   /**
@@ -230,17 +231,21 @@ function amountLine(
   view: Extract<PayView, { kind: 'pay' | 'host-preview' }>,
   totalCents: number,
   people: number,
+  /** The day it is, while they still have to pay. */
+  today?: string,
 ): SafeHtml {
   const { fee, event } = view;
-  const payBy = dayLabel(payByDate(localDay(event.startsAt), fee.payByDays));
+  const dueDay = payByDate(localDay(event.startsAt), fee.payByDays);
+  const due =
+    today !== undefined && today > dueDay
+      ? 'due now'
+      : `by ${dayLabel(dueDay)}`;
   const guests = people - 1;
   const who =
     guests > 0 ? ` · you + ${guests} ${guests === 1 ? 'guest' : 'guests'}` : '';
   return html`<div class="amount">
       <span class="n">${dollars(totalCents)}</span
-      ><span class="to"
-        >to ${memberText(event.hostName)}${who} · by ${payBy}</span
-      >
+      ><span class="to">to ${memberText(event.hostName)}${who} · ${due}</span>
     </div>
     <p class="muted">Covers: ${fee.covers}. You pay the host directly.</p>`;
 }
@@ -255,35 +260,10 @@ function payBody(
   const picked =
     PAY_METHODS.find((m) => m === input.app && view.handles[m] !== undefined) ??
     PAY_METHODS.find((m) => view.handles[m] !== undefined);
-  if (payment.state === 'paid' || payment.state === 'refunded') {
-    const on = payment.settledAt
-      ? ` on ${tz(dayjs(payment.settledAt)).format('MMM D')}`
-      : '';
-    return html`<div class="card">
-        ${amountLine(view, view.totalCents, view.people)}
-        ${
-          payment.state === 'paid'
-            ? html`<div class="pay-status ok">
-                <div class="txt">
-                  <strong>Paid. ${host} ticked you off${on}</strong
-                  ><span>Nothing else to do.</span>
-                </div>
-              </div>`
-            : statusBox(
-                `Refunded${on}`,
-                html`${host} marked your payment as refunded.`,
-              )
-        }
-      </div>
-      <details class="acc">
-        <summary>Show the payment details again</summary>
-        <div class="in">
-          ${details(input, view, view.code, view.totalCents)}
-        </div>
-      </details>
-      ${refundFold(fee, event)}`;
-  }
   const said = payment.state === 'says_paid';
+  const saidWith = payment.method
+    ? ` with ${METHOD_NAMES[payment.method]}`
+    : '';
   const saidOn = payment.saidAt
     ? ` on ${tz(dayjs(payment.saidAt)).format('MMM D')}`
     : '';
@@ -299,9 +279,14 @@ function payBody(
             <input type="hidden" name="_csrf" value="${csrf}" />
             <input type="hidden" name="slug" value="${fee.slug}" />
             <input type="hidden" name="method" value="${picked}" />
+            <input type="hidden" name="amount" value="${view.totalCents}" />
             <div class="txt">
               <strong
-                >${said ? `You said you paid${saidOn}` : 'Not marked paid yet'}</strong
+                >${
+                  said
+                    ? `You said you paid${saidWith}${saidOn}`
+                    : 'Not marked paid yet'
+                }</strong
               ><span
                 >${
                   said
@@ -311,11 +296,64 @@ function payBody(
               >
             </div>
             <button type="submit" class="ghost">
-              ${said ? 'Undo' : "I've paid"}
+              ${said ? 'Undo' : `I've paid with ${METHOD_NAMES[picked]}`}
             </button>
           </form>`;
+  if (payment.state === 'refunded') {
+    const on = payment.refundedAt
+      ? ` on ${tz(dayjs(payment.refundedAt)).format('MMM D')}`
+      : '';
+    const how = html`<summary>Pay again</summary>
+      <div class="in">
+        ${details(input, view, view.code, view.totalCents)} ${tell}
+      </div>`;
+    return html`<div class="card">
+        ${amountLine(
+          view,
+          payment.amountCents ?? view.totalCents,
+          payment.people,
+        )}
+        ${statusBox(
+          `Refunded${on}`,
+          html`${host} marked your payment as refunded.`,
+        )}
+      </div>
+      ${
+        // Picking another way to pay reloads the page: keep it open then.
+        input.app === undefined
+          ? html`<details class="acc">${how}</details>`
+          : html`<details class="acc" open>${how}</details>`
+      }
+      ${refundFold(fee, event)}`;
+  }
+  if (payment.state === 'paid') {
+    const on = payment.settledAt
+      ? ` on ${tz(dayjs(payment.settledAt)).format('MMM D')}`
+      : '';
+    return html`<div class="card">
+        ${amountLine(view, view.totalCents, view.people)}
+        <div class="pay-status ok">
+          <div class="txt">
+            <strong>Paid. ${host} ticked you off${on}</strong
+            ><span>Nothing else to do.</span>
+          </div>
+        </div>
+      </div>
+      <details class="acc">
+        <summary>Show the payment details again</summary>
+        <div class="in">
+          ${details(input, view, view.code, view.totalCents)}
+        </div>
+      </details>
+      ${refundFold(fee, event)}`;
+  }
   return html`<div class="card">
-      ${amountLine(view, view.totalCents, view.people)}
+      ${amountLine(
+        view,
+        view.totalCents,
+        view.people,
+        said ? undefined : localDay(input.now),
+      )}
       ${
         view.guestsKnown
           ? ''
@@ -336,7 +374,7 @@ function previewBody(
   const { fee, event } = view;
   if (!view.own) {
     return html`<div class="card">
-      ${amountLine(view, fee.amountCents, 1)}
+      ${amountLine(view, fee.amountCents, 1, localDay(input.now))}
       ${statusBox(
         'Your co-host set this fee',
         html`Hosts do not pay it. People going see where and how to pay
@@ -352,7 +390,7 @@ function previewBody(
       >
     </p>
     <div class="card">
-      ${amountLine(view, fee.amountCents, 1)}
+      ${amountLine(view, fee.amountCents, 1, localDay(input.now))}
       ${details(input, view, SAMPLE_CODE, fee.amountCents)}
     </div>
     ${refundFold(fee, event)}`;
@@ -375,7 +413,7 @@ function saidLine(
       return html`${host} marked you as paid${day(payment.settledAt)}.`;
     case 'refunded':
       return html`${host} marked your payment as
-      refunded${day(payment.settledAt)}.`;
+      refunded${day(payment.refundedAt)}.`;
     default:
       return unpaid;
   }

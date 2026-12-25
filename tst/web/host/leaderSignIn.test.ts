@@ -374,12 +374,10 @@ describe('who does not get in this way', () => {
     return res.text;
   };
 
-  it('someone without the badge, or not in our server: told to link, and logged', async () => {
+  it('someone without the badge, or not in our server: linked here, and logged', async () => {
     const w = await world();
     w.state.leaders.clear();
-    expect(await refused(w)).toContain(
-      'Your Meetup account is not linked to Discord yet.',
-    );
+    expect(await refused(w)).toContain('<h1>Link your Discord account</h1>');
     expect(w.audits().at(-1)?.description).toContain(
       '(not on the Leadership Team)',
     );
@@ -411,7 +409,7 @@ describe('who does not get in this way', () => {
     const [id] = GUEST_HOST_BLACKLIST;
     w.state.leaders.add(id);
     w.fetchIdentity.mockResolvedValue({ id, username: 'x' });
-    expect(await refused(w)).toContain('The host dashboard is for members');
+    expect(await refused(w)).toContain('<h1>Link your Discord account</h1>');
   });
 
   it('a Discord account linked to another Meetup account', async () => {

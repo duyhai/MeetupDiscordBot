@@ -192,7 +192,11 @@ const profile = (): Promise<string> =>
 /** The sign-in page as it is today; `next` is where the sign-in should end. */
 const signin = (q: Query): string =>
   q.step === 'discord'
-    ? leaderStepPage(nonce, localUrl('/host/auth/discord/start'))
+    ? leaderStepPage(
+        nonce,
+        localUrl('/host/auth/discord/start'),
+        '/host/events/900/checkin',
+      )
     : hostLoginPage(nonce, q.notice || undefined, q.next || undefined);
 
 const quiz = async (q: Query): Promise<string> =>

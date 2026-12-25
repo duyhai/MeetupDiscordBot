@@ -861,6 +861,26 @@ describe('departed guard', () => {
     expect(buildSummaryEntry(outcome).description).not.toContain(DEPARTED_NOTE);
   });
 
+  it('counts the marks that wait, only for a report that knows them', async () => {
+    const h = makeDeps({ reportReadyEnabled: false });
+    h.fetchMonthReports.mockImplementation((period: Period) => {
+      const reports = monthReports(period);
+      reports.noShow.differences = [
+        {},
+        { decision: 'count' },
+        { decision: 'were-there' },
+        // Asked again.
+        { decision: 'count', again: true },
+      ] as never;
+      return Promise.resolve(reports);
+    });
+    expect((await buildMonth(h.deps, SEPT, 'job')).waitingMarks).toBe(2);
+    h.fetchMonthReports.mockImplementation(withMembers(0, 0));
+    expect(await buildMonth(h.deps, SEPT, 'job')).not.toHaveProperty(
+      'waitingMarks',
+    );
+  });
+
   it('allowAllDeparted saves a month the guard would refuse', async () => {
     const h = makeDeps({ reportReadyEnabled: false });
     h.fetchMonthReports.mockImplementation(withMembers(5, 5));
@@ -1542,6 +1562,19 @@ describe('buildSummaryEntry', () => {
     },
     attendance: { pastEventsWithRsvps: 6, eventsWithNoShow: 5, noShows: 8 },
     allDeparted: false,
+  });
+
+  it('says how many marks wait for leadership, and nothing without any', () => {
+    const lines = (waitingMarks?: number) =>
+      buildSummaryEntry({ ...outcome('job'), waitingMarks }).description;
+    expect(lines(1)).toContain(
+      '1 mark differs and waits for the Leadership Team.',
+    );
+    expect(lines(2)).toContain(
+      '2 marks differ and wait for the Leadership Team.',
+    );
+    expect(lines(0)).toBe(lines());
+    expect(lines()).toBe(buildSummaryEntry(outcome('job')).description);
   });
 
   it('only renders a user mention for an all-digit builtBy', () => {

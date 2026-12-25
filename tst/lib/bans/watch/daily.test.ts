@@ -128,6 +128,64 @@ function fakeDeps(over: Partial<BanWatchDailyDeps> = {}) {
   return { deps, hits, cursor, serverCursor, failures };
 }
 
+describe('what a daily run gives its alerts for their pictures', () => {
+  afterEach(() => vi.useRealTimers());
+
+  const withPhoto = (id: string, name: string, at: string) => ({
+    ...member(id, name),
+    memberPhoto: { id: 'p', thumbUrl: `${at}/t`, standardUrl: `${at}/s` },
+  });
+
+  it('the photo addresses from the roster and the join requests, not on the hit', async () => {
+    const report = vi.fn(
+      async (
+        _hits: readonly BanHit[],
+        _signal?: AbortSignal,
+        _run?: BanReportRun,
+      ) => undefined,
+    );
+    const waiting = {
+      ...member('3001', 'Test Person'),
+      memberPhoto: { id: 'q', thumbUrl: 'https://b.test/t' },
+    };
+    const { deps } = fakeDeps({
+      report,
+      fetchPending: vi.fn(async () => [waiting]),
+    });
+    await runBanWatchDaily(deps, [
+      withPhoto('2001', 'Test Person', 'https://a.test'),
+      member('2002', 'Test Person'),
+    ]);
+    const [hits, , run] = report.mock.calls[0];
+    expect(run?.photoUrls?.('2001')).toEqual([
+      'https://a.test/s',
+      'https://a.test/t',
+    ]);
+    expect(run?.photoUrls?.('2002')).toEqual([]);
+    expect(run?.photoUrls?.('3001')).toEqual(['https://b.test/t']);
+    expect(run?.photoUrls?.('9')).toEqual([]);
+    expect(
+      JSON.stringify([hits, vi.mocked(deps.store).mock.calls]),
+    ).not.toMatch(/http/);
+  });
+
+  it('30 s from its start for all of them', async () => {
+    vi.useFakeTimers({ now: 5_000_000 });
+    const runs: (BanReportRun | undefined)[] = [];
+    const { deps } = fakeDeps({
+      watchList: vi.fn(async () => {
+        await vi.advanceTimersByTimeAsync(7000);
+        return [BAN];
+      }),
+      report: vi.fn(async (_hits, _signal, run?: BanReportRun) => {
+        runs.push(run);
+      }),
+    });
+    await runBanWatchDaily(deps, [member('2001', 'Test Person')]);
+    expect(runs[0]?.picturesUntil).toBe(5_030_000);
+  });
+});
+
 describe('runBanWatchDaily', () => {
   it('alerts for a banned id on the roster, whatever name it has now', async () => {
     const { deps, hits } = fakeDeps();

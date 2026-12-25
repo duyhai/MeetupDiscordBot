@@ -5,16 +5,29 @@ import { Logger } from 'tslog';
 import type { FeatureService } from '../../lib/features/service.js';
 import {
   PAY_METHODS,
+  FeeFormErrors,
+  PAY_BY_DAYS,
   dollars,
+  openPayByDays,
   parseFeeForm,
   payByDate,
+  payPageClosed,
 } from '../../lib/fees/feeRules.js';
+import {
+  PaidRow,
+  Quote,
+  TICK_ACTIONS,
+  TickAction,
+  buildPaidList,
+  rowOf,
+} from '../../lib/fees/paidList.js';
 import { EventNotFoundError, EventRsvps } from '../../lib/fees/rsvpRead.js';
 import type { LogEntry } from '../../lib/helpers/discordLogger.js';
 import type { HostEvent } from '../../lib/hosts/hostEvents.js';
 import {
   EventFee,
   FeeOwnerError,
+  PEOPLE_MAX,
   PostgresEventFeeRepository,
 } from '../../lib/repositories/postgresEventFeeRepository.js';
 import { tz } from '../../util/timezone.js';
@@ -22,6 +35,7 @@ import { SafeHtml, html, pageLink } from '../html.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
 import {
   FEE_PAGE,
+  FEE_PAID_PAGE,
   FEE_TELL_PAGE,
   CANCELLED,
   OWNER_ONLY,
@@ -34,9 +48,20 @@ import {
   typedView,
 } from './feePages.js';
 import { dayLabel, hostPage, unavailable } from './hostPageKit.js';
-import { hostLocals } from './hostRouter.js';
-import { FEE_COPY_SCRIPT, FEE_PREVIEW_SCRIPT } from './hostScripts.js';
+import { FEE_PRESSES_PER_MINUTE, hostLocals } from './hostRouter.js';
+import {
+  FEE_COPY_SCRIPT,
+  FEE_PREVIEW_SCRIPT,
+  PAID_LIST_SCRIPT,
+} from './hostScripts.js';
 import { HOST_BASE, HostSession } from './hostSession.js';
+import {
+  PaidListPageInput,
+  TICK_NOT_NOW,
+  TICK_STALE,
+  paidListBody,
+  paidListPart,
+} from './paidListPage.js';
 
 const logger = new Logger({ name: 'hostDashboard' });
 
@@ -51,9 +76,15 @@ export type FeeStore = Pick<
   | 'setFee'
   | 'removeFee'
   | 'refreshEventStart'
+  | 'paymentsOf'
+  | 'tick'
 >;
 
-/** Fee pages one host may open in a minute. Each can cost Meetup reads. */
+/**
+ * Fee pages one host may open in a minute. Each can cost Meetup reads. The
+ * paid list has its own, larger limit: it reads Meetup only for an event
+ * whose fee is this host's.
+ */
 export const FEE_VIEWS_PER_MINUTE = 30;
 
 export interface FeeRouteDeps {
@@ -64,6 +95,11 @@ export interface FeeRouteDeps {
    * it cannot tell.
    */
   rsvps: (meetupEventId: string) => Promise<EventRsvps>;
+  /**
+   * Stored names of these Meetup members, for people on a paid list whom
+   * the RSVPs no longer name. Someone unknown is absent.
+   */
+  names: (meetupMemberIds: string[]) => Promise<ReadonlyMap<string, string>>;
   features: Pick<FeatureService, 'enabled'>;
   /** GET /fee and /fee/tell, per host; default FEE_VIEWS_PER_MINUTE. */
   viewLimiter?: FixedWindowLimiter;
@@ -124,13 +160,17 @@ function tell(deps: FeeRouteDeps, title: string, description: string): void {
  * one of its hosts (else 404). The form is never the permission.
  *
  * Every route but the last reads Meetup for an event id of the host's
- * choosing (kept 60 seconds per event). The two GETs are limited per host
- * here; the two POSTs by the router's action limit.
+ * choosing (kept 60 seconds per event). The GETs are limited per host
+ * here; the POSTs by the router's action limit.
  *
  *   GET  /fee?event=<id>          the set-fee page
  *   POST /fee                     save; 303 to /fee/tell?event=<id>
  *   POST /fee/remove              remove
  *   GET  /fee/tell?event=<id>     the text for the event description
+ *   GET  /fee/paid?event=<id>     who paid; the fee's own host only
+ *   POST /fee/paid/tick           one press on that list; 303 back to it, or
+ *                                 { ok, message, undo, list } as JSON,
+ *                                 undo being the press that takes it back
  *   POST /fee/handles/delete      delete my saved handles
  *
  * CSRF, Origin and the action rate limit are the router's unsafe-method
@@ -144,19 +184,27 @@ export function registerFeeRoutes(
   const viewLimiter =
     deps.viewLimiter ?? new FixedWindowLimiter(FEE_VIEWS_PER_MINUTE, 60_000);
 
+  const paidViewLimiter = new FixedWindowLimiter(
+    FEE_PRESSES_PER_MINUTE,
+    60_000,
+  );
+
   /** After hostsInAudience, on the GETs. */
-  const limited: RequestHandler = (_req, res, next) => {
-    if (viewLimiter.take(hostLocals(res).session.userId)) {
-      next();
-      return;
-    }
-    res.set('Retry-After', '60');
-    refuse(
-      res,
-      429,
-      'That is a lot of fee pages in one minute. Please wait a minute, then try again.',
-    );
+  const limitedBy = (limiter: FixedWindowLimiter): RequestHandler => {
+    return (_req, res, next) => {
+      if (limiter.take(hostLocals(res).session.userId)) {
+        next();
+        return;
+      }
+      res.set('Retry-After', '60');
+      refuse(
+        res,
+        429,
+        'That is a lot of fee pages in one minute. Please wait a minute, then try again.',
+      );
+    };
   };
+  const limited = limitedBy(viewLimiter);
 
   /** Outside the audience these addresses do not exist; hosts only inside it. */
   const hostsInAudience: RequestHandler = (async (_req, res, next) => {
@@ -256,6 +304,7 @@ export function registerFeeRoutes(
       status: page.status,
       body: setFeeBody({
         event,
+        today: localDay(now()),
         hostName: event.hostName,
         csrfToken: session.csrfToken,
         view: page.view ?? savedView(active, handles),
@@ -283,6 +332,9 @@ export function registerFeeRoutes(
     if (req.query.removed === '1' && !loaded.active) {
       notice = html`<p class="note info">
         Fee removed. The pay link now says there is no fee for this event.
+        <a href="${pageLink(FEE_PAID_PAGE, { event: loaded.eventId })}"
+          >Who paid</a
+        >
       </p>`;
     } else if (req.query.handles === 'deleted') {
       notice = html`<p class="note info">
@@ -316,10 +368,20 @@ export function registerFeeRoutes(
       return;
     }
     const parsed = parseFeeForm(body);
-    if ('errors' in parsed) {
+    const errors: FeeFormErrors = 'errors' in parsed ? parsed.errors : {};
+    // Offered when the page was opened, and over since.
+    const open = openPayByDays(localDay(rsvps.startsAt), localDay(now()));
+    if (
+      PAY_BY_DAYS.some(
+        (days) => String(days) === body.payBy && !open.includes(days),
+      )
+    ) {
+      errors.payByDays = 'That pay-by date is over. Pick another one.';
+    }
+    if ('errors' in parsed || Object.keys(errors).length > 0) {
       setFeePage(res, loaded, {
         status: 422,
-        view: typedView(body, parsed.errors),
+        view: typedView(body, errors),
         notice: html`<p class="note attn">
           Nothing was saved yet. Check the fields marked below.
         </p>`,
@@ -422,6 +484,7 @@ export function registerFeeRoutes(
       payUrl: `${deps.origin}/pay/${active.slug}`,
       payBy: dayLabel(payByDate(localDay(rsvps.startsAt), active.payByDays)),
       title: rsvps.title,
+      payPageClosed: payPageClosed(rsvps.startsAt, now().getTime()),
     });
     hostPage(res, {
       title: 'Tell people about the fee',
@@ -435,6 +498,276 @@ export function registerFeeRoutes(
       }),
       script: FEE_COPY_SCRIPT,
     });
+  }) as RequestHandler);
+
+  /**
+   * The fee and its paid list, for the host who set it, or undefined once
+   * answered. A co-host, whose fee it is not, gets the normal 404. With
+   * Meetup down the stored rows still answer.
+   */
+  async function loadPaid(
+    eventId: unknown,
+    res: Response,
+    next: express.NextFunction,
+  ) {
+    const { session } = hostLocals(res);
+    if (typeof eventId !== 'string' || !EVENT_ID.test(eventId)) {
+      next('route');
+      return undefined;
+    }
+    let store: FeeStore;
+    let fee: EventFee | undefined;
+    try {
+      store = await deps.fees();
+      fee = await store.feeForEvent(eventId);
+    } catch (error: unknown) {
+      storeDown(res, error);
+      return undefined;
+    }
+    if (!fee || fee.hostMemberId !== session.userId) {
+      next('route');
+      return undefined;
+    }
+    let rsvps: EventRsvps | undefined;
+    try {
+      rsvps = await deps.rsvps(eventId);
+    } catch (error: unknown) {
+      if (error instanceof EventNotFoundError) {
+        next('route');
+        return undefined;
+      }
+      logger.warn(
+        `Paid list without RSVPs: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+    }
+    if (rsvps && !rsvps.hostIds.includes(session.userId)) {
+      next('route');
+      return undefined;
+    }
+    const own = fee;
+    // As load() does, removed or not: the rows are kept from the day the
+    // event is on now.
+    if (rsvps && rsvps.startsAt.getTime() !== fee.eventStart.getTime()) {
+      await store
+        .refreshEventStart(fee.id, rsvps.startsAt)
+        .catch(() => undefined);
+    }
+    const list = async () => {
+      const payments = await store.paymentsOf(own.id);
+      const known = new Set(
+        [...(rsvps?.going ?? []), ...(rsvps?.waitlist ?? [])].map(
+          (person) => person.meetupMemberId,
+        ),
+      );
+      const unnamed = payments
+        .map((payment) => payment.meetupMemberId)
+        .filter((id) => !known.has(id));
+      let names: ReadonlyMap<string, string> | undefined;
+      if (unnamed.length > 0) {
+        try {
+          names = await deps.names(unnamed);
+        } catch (error: unknown) {
+          logger.warn(
+            `Paid list without stored names: ${error instanceof Error ? error.name : 'Error'}`,
+          );
+        }
+      }
+      return buildPaidList(own, payments, rsvps, names);
+    };
+    return { session, eventId, store, fee, rsvps, list };
+  }
+
+  type LoadedPaid = NonNullable<Awaited<ReturnType<typeof loadPaid>>>;
+
+  async function paidInput(
+    { session, eventId, fee, rsvps, list }: LoadedPaid,
+    notice?: PaidListPageInput['notice'],
+  ): Promise<PaidListPageInput> {
+    const startsAt = rsvps?.startsAt ?? fee.eventStart;
+    const title = rsvps?.title ?? 'Your event';
+    const day = localDay(startsAt);
+    const closed =
+      fee.state !== 'active'
+        ? 'removed'
+        : rsvps?.cancelled
+          ? 'cancelled'
+          : undefined;
+    return {
+      event: { id: eventId, title, day },
+      amountCents: fee.amountCents,
+      list: await list(),
+      csrfToken: session.csrfToken,
+      now: now(),
+      reminder: feeTemplates({
+        fee,
+        handles: {},
+        payUrl: `${deps.origin}/pay/${fee.slug}`,
+        payBy: dayLabel(payByDate(day, fee.payByDays)),
+        title,
+        payPageClosed: payPageClosed(startsAt, now().getTime()),
+      }).reminder,
+      canChange: closed === undefined && startsAt.getTime() > now().getTime(),
+      closed,
+      offline: rsvps === undefined,
+      notice,
+    };
+  }
+
+  router.get('/fee/paid', hostsInAudience, limitedBy(paidViewLimiter), (async (
+    req,
+    res,
+    next,
+  ) => {
+    const loaded = await loadPaid(req.query.event, res, next);
+    if (!loaded) {
+      return;
+    }
+    const { done } = req.query;
+    let input: PaidListPageInput;
+    try {
+      input = await paidInput(
+        loaded,
+        done === '1'
+          ? 'done'
+          : done === 'stale'
+            ? 'stale'
+            : done === 'no'
+              ? 'not-now'
+              : undefined,
+      );
+    } catch (error: unknown) {
+      storeDown(res, error);
+      return;
+    }
+    hostPage(res, {
+      title: 'Who paid',
+      body: paidListBody(input),
+      script: PAID_LIST_SCRIPT,
+    });
+  }) as RequestHandler);
+
+  /** What a press did, by the row it was pressed on. */
+  const tickSaid = (row: PaidRow, action: TickAction): string => {
+    switch (action) {
+      case 'undo':
+        return row.state === 'refunded'
+          ? `${row.name} is back to paid`
+          : row.state === 'says_paid'
+            ? `${row.name} is back to not paid`
+            : `${row.name} is no longer marked paid`;
+      case 'refund':
+        return `${row.name} marked refunded`;
+      default:
+        return `${row.name} marked paid`;
+    }
+  };
+
+  /**
+   * What the press would record, or undefined when the row does not allow
+   * it. With Meetup down nobody can count guests: marking someone paid then
+   * goes by the people the host saw, at what the fee is now.
+   */
+  const quoteOf = (
+    row: PaidRow,
+    action: TickAction,
+    fee: EventFee,
+    seenPeople: number,
+  ): Quote | undefined => {
+    const quote = row.can[action];
+    const counted = seenPeople >= 1 && seenPeople <= PEOPLE_MAX;
+    if (quote && action === 'mark-paid' && row.going === null && counted) {
+      return {
+        people: seenPeople,
+        amountCents: fee.amountCents * seenPeople,
+      };
+    }
+    return quote;
+  };
+
+  router.post('/fee/paid/tick', hostsInAudience, (async (req, res, next) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const action = TICK_ACTIONS.find((known) => known === body.action);
+    const loaded = action && (await loadPaid(body.event, res, next));
+    if (!action) {
+      next('route');
+      return;
+    }
+    if (!loaded) {
+      return;
+    }
+    const { session, eventId, store, fee, list } = loaded;
+    let row: PaidRow | undefined;
+    let done = false;
+    let refused = TICK_STALE;
+    try {
+      row = rowOf(await list(), String(body.member));
+      if (!row) {
+        // Not on this list: never a way to add someone to it.
+        next('route');
+        return;
+      }
+      const people = /^[0-9]{1,2}$/.test(String(body.people))
+        ? Number(body.people)
+        : 0;
+      const quote = quoteOf(row, action, fee, people);
+      if (row.state === body.expect && quote === undefined) {
+        // The row is what they saw: it is the press that does not fit.
+        refused = TICK_NOT_NOW;
+      }
+      // Only what the host saw is recorded: its state, amount and people.
+      done =
+        row.state === body.expect &&
+        quote !== undefined &&
+        quote.people === people &&
+        String(quote.amountCents) === body.amount &&
+        (await store.tick({
+          feeId: fee.id,
+          meetupMemberId: row.meetupMemberId,
+          actor: session.userId,
+          action,
+          expect: row.state,
+          ...quote,
+        }));
+    } catch (error: unknown) {
+      storeDown(res, error);
+      return;
+    }
+    if (req.accepts(['html', 'json']) !== 'json') {
+      res.redirect(
+        303,
+        pageLink(FEE_PAID_PAGE, {
+          event: eventId,
+          done: done ? '1' : refused === TICK_STALE ? 'stale' : 'no',
+        }).href,
+      );
+      return;
+    }
+    const said = done ? tickSaid(row, action) : refused;
+    res.set('Cache-Control', 'no-store');
+    try {
+      const input = await paidInput(loaded);
+      const after = rowOf(input.list, row.meetupMemberId);
+      const back = done && action !== 'undo' ? after?.can.undo : undefined;
+      res.status(done ? 200 : 409).json({
+        ok: done,
+        message: said,
+        undo:
+          after && back
+            ? {
+                expect: after.state,
+                amount: String(back.amountCents),
+                people: String(back.people),
+              }
+            : null,
+        list: paidListPart(input).value,
+      });
+    } catch {
+      // The press itself is decided: never answer that it was not saved.
+      res.status(done ? 200 : 409).json({
+        ok: done,
+        message: done ? `${said}. Reload the page to see it.` : refused,
+      });
+    }
   }) as RequestHandler);
 
   // Their own profile: no event is needed, only to know where to go back to.

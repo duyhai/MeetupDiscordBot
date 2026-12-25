@@ -74,6 +74,8 @@ describe('dashboardReturnPath', () => {
     '/dashboard/auth/callback?code=x',
     '/dashboard/request-link/12',
     '/dashboard/organizer-login/complete?code=x',
+    '/dashboard/link/meetup/start?back=home',
+    '/dashboard/link/meetup/complete?state=abc&code=x',
     '/dashboard/bans/12/photo',
     '/dashboard/identity/changes/5/thumb/old',
     `/dashboard/${'a'.repeat(300)}`,

@@ -5,9 +5,10 @@ import type {
   HostIdentity,
   HostResolution,
 } from '../../lib/hosts/eligibility.js';
-import { SafeUrl, html } from '../html.js';
+import { SafeUrl, html, pageLink } from '../html.js';
 import { openOAuthCookie, sealOAuthCookie } from '../oauthCookie.js';
 import { hostLayout } from './hostLayout.js';
+import { HOST_BASE } from './hostSession.js';
 
 /**
  * Check-in for someone on the Leadership Team who has never hosted and has
@@ -83,7 +84,12 @@ export type LeaderCheck =
       kind: 'known';
       resolution: Exclude<HostResolution, { kind: 'refused' }>;
     }
-  | { kind: 'refused'; reason: string };
+  | {
+      kind: 'refused';
+      reason: string;
+      /** On the blocklist, with both accounts linked: linking is no way on. */
+      linked?: boolean;
+    };
 
 export interface LeaderCheckDeps {
   resolve: (who: HostIdentity) => Promise<HostResolution>;
@@ -134,11 +140,18 @@ export async function checkLeader(
 
 /** For a leader session anywhere but check-in. */
 export const LEADER_ONLY_MESSAGE =
-  'This sign-in opens check-in only. To use the other pages, link your Meetup ' +
-  'account in our Discord server, then sign in again.';
+  'This sign-in opens check-in only. To use the other pages, sign in again ' +
+  'and link your accounts.';
 
-/** After the Meetup sign-in: the Discord one, or how to link. */
-export function leaderStepPage(nonce: string, discordHref: SafeUrl): string {
+/**
+ * After the Meetup sign-in: the Discord one, or linking, which starts at the
+ * site's own Discord sign-in and comes back to `next`.
+ */
+export function leaderStepPage(
+  nonce: string,
+  discordHref: SafeUrl,
+  next: string,
+): string {
   return hostLayout({
     title: 'One more step',
     nonce,
@@ -152,8 +165,11 @@ export function leaderStepPage(nonce: string, discordHref: SafeUrl): string {
       </p>
       <p><a class="button" href="${discordHref}">Continue with Discord</a></p>
       <p>
-        <strong>Everyone else:</strong> press Verify (Link Meetup Account) in
-        our Discord server to link it, then sign in again.
+        <strong>Everyone else:</strong> link your Meetup and Discord accounts
+        first.
+        <a href="${pageLink(`${HOST_BASE}/auth/discord/start`, { next })}"
+          >Link your accounts</a
+        >
       </p>
     </div>`,
   });

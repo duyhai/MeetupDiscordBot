@@ -17,14 +17,17 @@ import {
 } from '../../constants.js';
 import { exchangeMeetupCode } from '../../lib/client/oauth/providers.js';
 import { isSiteHost, resolveHost } from '../../lib/hosts/eligibility.js';
+import { linkMeetupAccount } from '../../lib/hosts/linkMeetup.js';
 import {
   HostEventsDeps,
   organizerGroupEvents,
 } from '../../lib/hosts/hostEvents.js';
+import { hostRequestUrl } from '../../lib/hosts/requestPost.js';
 import { LogEntry, logActivity } from '../../lib/helpers/discordLogger.js';
 import { withOrganizerMeetup } from '../../lib/reports/organizerMeetup.js';
 import { readCheckinEvent } from '../../lib/checkin/meetupEvent.js';
 import { PostgresCheckinRepository } from '../../lib/repositories/postgresCheckinRepository.js';
+import { PostgresHostOutcomeRepository } from '../../lib/repositories/postgresHostOutcomeRepository.js';
 import { PostgresIdentityRepository } from '../../lib/repositories/postgresIdentityRepository.js';
 import { PostgresEventRequestRepository } from '../../lib/repositories/postgresEventRequestRepository.js';
 import { getRandomTip } from '../../util/tips.js';
@@ -48,13 +51,15 @@ import {
   hostRedirectUri,
 } from '../discordOAuth.js';
 import { html } from '../html.js';
+import { linkMeetupDeps } from '../linkMeetupDeps.js';
 import { discordRoleCheck } from '../roleGate.js';
 import { timedCacheFactory } from '../timedCache.js';
 import { hostLayout } from './hostLayout.js';
 import { registerHostPages } from './hostPages.js';
 import { AttendeeAdmission, createHostRouter } from './hostRouter.js';
-import { registerCreatePages } from './createPage.js';
+import { CREATE_PATHS, registerCreatePages } from './createPage.js';
 import {
+  COHOST_PAGE,
   PATH_PAGE,
   FirstRequestDeps,
   PathPageDeps,
@@ -84,11 +89,13 @@ import {
   registerPayActions,
   registerPayPage,
 } from './payRoutes.js';
+import type { OutcomeTickDeps } from '../../lib/hostingPath/outcomeTick.js';
 import { attendedCount, feedbackOf } from '../../lib/hostingPath/progress.js';
 import { readOrUndefined } from '../../lib/hostingPath/readOrUndefined.js';
 import { PostgresHostingPathRepository } from '../../lib/repositories/postgresHostingPathRepository.js';
 import {
   hostedCounts,
+  suspendedNow,
   volunteerFacts,
 } from '../../lib/hostingPath/cohostFacts.js';
 import { tellCohosts } from '../../lib/hostingPath/cohostMessages.js';
@@ -351,6 +358,63 @@ export function cohostPageDeps(events: HostEventsDeps): CohostPageDeps {
   };
 }
 
+/** For this process: after a restart the reads start at the oldest again. */
+const outcomeLastRead = { requestId: '0' };
+
+/**
+ * The outcome tick's production deps. Any stage but Off for the tick; each
+ * person is then asked about on their own, and as a leader too, so the
+ * leaders' own trial tells them as well.
+ */
+export function productionOutcomeTickDeps(): OutcomeTickDeps {
+  const cohost = cohostPageDeps({
+    fetchGroupEvents: organizerGroupEvents(() => discordClient),
+    now: () => new Date(),
+  });
+  const { discordIdFor, send } = productionCohostMessages(() => discordClient);
+  const { isBanned } = hostResolveDeps(() => discordClient);
+  const inFlag = (meetupMemberId: string, leadership: boolean) =>
+    productionFeatures().enabled('hosting-path', {
+      meetupMemberId,
+      leadership,
+    });
+  return {
+    now: cohost.now,
+    cache: () => ApplicationCache(),
+    active: () => inFlag('', true),
+    outcomes: () => PostgresHostOutcomeRepository.instance(),
+    cohosts: () => PostgresCohostRepository.instance(),
+    upcoming: cohost.upcoming,
+    read: cohost.hosts.read,
+    discordIdFor,
+    included: async (memberId, discordId) =>
+      (await inFlag(memberId, false)) ||
+      ((await cohost.isLeadership(discordId)) &&
+        (await inFlag(memberId, true))),
+    standing: async (memberId, discordId) => {
+      const [banned, suspended] = await Promise.all([
+        isBanned({ meetupIds: [memberId], discordIds: [discordId] }),
+        suspendedNow(
+          {
+            suspensions: () => PostgresSuspensionRepository.instance(),
+            now: cohost.now,
+          },
+          memberId,
+        ),
+      ]);
+      return { banned, suspended };
+    },
+    send,
+    links: {
+      newEvent: `${dashboardOrigin()}${CREATE_PATHS.create}`,
+      openEvents: `${dashboardOrigin()}${COHOST_PAGE}`,
+      ownEvent: (id) => hostRequestUrl(dashboardOrigin(), id),
+      ownCohost: requestUrl,
+    },
+    lastRead: outcomeLastRead,
+  };
+}
+
 /**
  * One reader of check-in lists for the process, kept 60 seconds per event
  * as the fee reads are, with the same organizer credential. Read only.
@@ -481,6 +545,15 @@ function feeRouteDeps(): FeeRouteDeps {
   return {
     fees: () => PostgresEventFeeRepository.instance(),
     rsvps: feeRsvps,
+    names: async (meetupMemberIds) => {
+      const identity = await PostgresIdentityRepository.instance();
+      const stored = await identity.listMeetupMembers(meetupMemberIds);
+      return new Map(
+        [...stored].flatMap(([id, { name }]): Array<[string, string]> => {
+          return name ? [[id, name]] : [];
+        }),
+      );
+    },
     features: productionFeatures(),
     audit: auditActivity,
     // Where a pay link in an event description points: the public address.
@@ -664,6 +737,7 @@ export function hostRouterFromEnv(
     return notConfiguredRouter();
   }
   const resolveDeps = hostResolveDeps(() => discordClient);
+  const linkDeps = linkMeetupDeps(() => discordClient);
   return createHostRouter({
     cache: hostCache,
     resolve: (who) => resolveHost(resolveDeps, who),
@@ -680,6 +754,8 @@ export function hostRouterFromEnv(
       exchangeCode: exchangeMeetupCode,
       fetchSelf: fetchMeetupSelf,
     },
+    linkMeetup: (input) =>
+      linkMeetupAccount(linkDeps, { ...input, site: 'host' }),
     sessionSecret: secret,
     origin: dashboardOrigin(),
     allowedOrigins: APP_ORIGINS,
@@ -737,6 +813,12 @@ export function hostRouterFromEnv(
       () => discordClient,
       SERVER_ROLES.leadership,
     ),
+    // The same for event fees, for the limit on paid list presses.
+    feePresses: (session) =>
+      productionFeatures().decide('event-fees', {
+        meetupMemberId: session.userId,
+        leadership: session.staffRoles?.includes('leadership') === true,
+      }),
     pages: hostPagesFromEnv(env),
   });
 }

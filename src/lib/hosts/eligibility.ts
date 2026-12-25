@@ -53,10 +53,9 @@ export type HostResolution =
       discordUserId: string;
       staffRoles?: StaffRole[];
     }
-  | {
-      kind: 'refused';
-      reason: 'not-linked' | 'banned' | 'blacklisted' | 'not-a-host';
-    };
+  | { kind: 'refused'; reason: 'not-linked' | 'banned' | 'not-a-host' }
+  /** `linked`: both accounts are known, so linking is not their next step. */
+  | { kind: 'refused'; reason: 'blacklisted'; linked: boolean };
 
 /**
  * `alsoDiscordId`: the Discord account a request was sent from. It counts in
@@ -111,7 +110,11 @@ export async function resolveHost(
     return { kind: 'refused', reason: 'not-linked' };
   }
   if (isBlacklisted(meetupMemberId, discordUserId)) {
-    return { kind: 'refused', reason: 'blacklisted' };
+    return {
+      kind: 'refused',
+      reason: 'blacklisted',
+      linked: discordUserId !== undefined,
+    };
   }
   let hostedCount: number | undefined;
   const hasRole =
