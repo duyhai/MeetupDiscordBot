@@ -19,6 +19,7 @@ import {
   PostgresEventRequestRepository,
 } from '../repositories/postgresEventRequestRepository.js';
 import { LogEntry } from '../helpers/discordLogger.js';
+import { linkMeetupButtonRow } from '../helpers/linkMeetupButton.js';
 import { keepReplyVisible, markActivityLogged } from '../../util/discord.js';
 import { HostIdentity, HostResolution, publishTier } from './eligibility.js';
 import {
@@ -103,10 +104,10 @@ export interface DiscordRequestDeps {
   newHost: (meetupMemberId: string) => Promise<'new' | 'not-new' | 'off'>;
 }
 
-export const UNLINKED_NUDGE = (origin: string) =>
+/** Sent with the Link Meetup Account button. */
+export const UNLINKED_NUDGE =
   'Your Discord account is not linked to a Meetup account yet, so the request ' +
-  'could not be made. Link it first: press **Verify** in the server, or open ' +
-  `<${origin}/host> and use **Verify on Discord**. Then run the command again.`;
+  'could not be made. Link it first, then run the command again.';
 
 const ALREADY_MADE = (origin: string, request: EventRequest) =>
   `This request was already made (a repeated command): <${hostRequestUrl(origin, request.id)}>`;
@@ -140,7 +141,10 @@ export async function handleRequestCommand(
   // account are checked, before anyone is told to link one.
   const resolution = await deps.resolve({ discordUserId: interaction.user.id });
   if (resolution.kind === 'refused' && resolution.reason === 'not-linked') {
-    await interaction.editReply({ content: UNLINKED_NUDGE(deps.origin) });
+    await interaction.editReply({
+      content: UNLINKED_NUDGE,
+      components: [linkMeetupButtonRow()],
+    });
     keepReplyVisible(interaction);
     return;
   }

@@ -312,7 +312,7 @@ describe('/meetup_request_event → the shared request row', () => {
     expect(JSON.stringify(alert.mock.calls[0][0])).not.toContain('<@');
   });
 
-  it('nudges an unlinked member to Verify instead of failing', async () => {
+  it('gives an unlinked member the link button instead of failing', async () => {
     const { deps, store } = setup({
       resolution: { kind: 'refused', reason: 'not-linked' },
     });
@@ -321,17 +321,18 @@ describe('/meetup_request_event → the shared request row', () => {
     expect(store.create).not.toHaveBeenCalled();
     const reply = editReply.mock.calls[0]?.[0] as unknown as {
       content: string;
+      components: unknown[];
     };
-    expect(reply.content).toBe(UNLINKED_NUDGE(ORIGIN));
-    expect(reply.content).toContain('Verify');
-    expect(reply.content).toContain(`${ORIGIN}/host`);
+    expect(reply.content).toBe(UNLINKED_NUDGE);
+    // The button is on the reply itself.
+    expect(JSON.stringify(reply.components)).toContain('sync_meetup_account');
   });
 
   it.each(['blacklisted', 'banned'] as const)(
     'refuses a %s member with no row and no nudge',
     async (reason) => {
       const { deps, store } = setup({
-        resolution: { kind: 'refused', reason },
+        resolution: { kind: 'refused', reason, linked: true },
       });
       const { interaction } = commandInteraction();
       await expect(

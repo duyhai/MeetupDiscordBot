@@ -43,6 +43,7 @@ import {
   httpsRedirectTarget,
 } from '../dashboardRouter.js';
 import { html, localUrl, safeHref } from '../html.js';
+import type { LinkMeetupResult } from '../../lib/hosts/linkMeetup.js';
 import {
   CLEAR_PRELOADS,
   clearPreloadsOnPost,
@@ -62,9 +63,7 @@ import { CacheTimeoutError } from '../timedCache.js';
 import { attendeeLandingPage } from './attendeePage.js';
 import {
   HostErrorStatus,
-  NOT_LINKED_MEETUP_MESSAGE,
   PAY_LINK_REFUSED_MESSAGE,
-  NOT_LINKED_MESSAGE,
   hostErrorPage,
   hostLayout,
   hostLoginPage,
@@ -79,6 +78,18 @@ import {
   HOST_SID_DOMAIN,
   HostSession,
 } from './hostSession.js';
+import {
+  hostLinkedPage,
+  hostNotLinkedPage,
+  linkDiscordPage,
+  linkMeetupPage,
+  linkedSignInPage,
+} from './linkPages.js';
+import {
+  HOST_LINK_COOKIE,
+  linkProofCookie,
+  openLinkProof,
+} from './linkProof.js';
 import { isHostState, newHostState } from './meetupSignIn.js';
 import { PAY_RECHECK_PAGE, recheckTarget } from './payRecheck.js';
 import {
@@ -409,7 +420,16 @@ export interface HostRouterDeps {
     forget: (owner: MeetupTokenOwner) => Promise<void>;
   };
   now?: () => number;
-  loginLimiter?: FixedWindowLimiter; // default 10 per minute per IP
+  loginLimiter?: FixedWindowLimiter; // default 10 per minute per IP, each step its own
+  linkLimiter?: FixedWindowLimiter; // default 5 finished links per hour per Discord account
+  /**
+   * Links a Discord account this browser has proven to the Meetup account
+   * behind `code`, and runs the Verify steps (linkMeetup.ts).
+   */
+  linkMeetup: (input: {
+    discordUserId: string;
+    code: string;
+  }) => Promise<LinkMeetupResult>;
   actionLimiter?: FixedWindowLimiter; // default 30 per minute per host
   /**
    * Host check-in, as the gates need to know it: whether its flag is on
@@ -561,7 +581,14 @@ function who(identity: HostIdentity): string {
 export function createHostRouter(deps: HostRouterDeps): express.Router {
   const now = deps.now ?? Date.now;
   const postOrigins = new Set([deps.origin, ...(deps.allowedOrigins ?? [])]);
-  const loginLimiter = deps.loginLimiter ?? new FixedWindowLimiter(10, 60_000);
+  // Each step of the two sign-ins on its own, so several people on one
+  // Wi-Fi can sign in, or link (which is both), at the same time.
+  const loginLimit = () =>
+    limit(deps.loginLimiter ?? new FixedWindowLimiter(10, 60_000), byIp);
+  // Finishing a link, per Discord account and not per connection: the
+  // browser has proven the account by then.
+  const linkLimiter =
+    deps.linkLimiter ?? new FixedWindowLimiter(5, 60 * 60 * 1000);
   const actionLimiter =
     deps.actionLimiter ?? new FixedWindowLimiter(30, 60_000);
   const checkinMarkLimiter =
@@ -860,6 +887,73 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     }
   }
 
+  /** The bot must know who they are to link them: no page without a real id. */
+  function sendLinkMeetupPage(
+    res: Response,
+    discord: { id: string; name: string },
+    next: string | undefined,
+  ) {
+    const state = newHostState();
+    // Only Meetup's authorize endpoint passes safeHref; anything else is a
+    // wiring fault, refused rather than linked.
+    const href = safeHref(deps.meetup.buildAuthUrl(state));
+    if (!href || !DISCORD_ID.test(discord.id)) {
+      logger.error('Host link page could not be made');
+      fail(res, 500);
+      return;
+    }
+    res.append(
+      'Set-Cookie',
+      linkProofCookie(
+        { state, discordUserId: discord.id, discordName: discord.name, next },
+        deps.sessionSecret,
+        now(),
+      ),
+    );
+    send(res, 403, linkMeetupPage(locals(res).nonce, discord.name, href, next));
+  }
+
+  /**
+   * Starts a session for someone resolveHost let in, and says where it goes:
+   * the checked place this sign-in was started for, when there was one and
+   * they may open it.
+   */
+  async function startSession(
+    res: Response,
+    resolution: Exclude<HostResolution, { kind: 'refused' }>,
+    displayName: string,
+    via: HostSession['via'],
+    next: string | undefined,
+  ): Promise<{ session: HostSession; landing: string }> {
+    const { sid, session } = await (
+      await sessions()
+    ).create({
+      userId: resolution.meetupMemberId,
+      username: displayName,
+      // A malformed id would make a session isExtra can never read back.
+      discordUserId: DISCORD_ID.test(resolution.discordUserId ?? '')
+        ? resolution.discordUserId
+        : null,
+      ...roleOf(resolution),
+      via,
+    });
+    setSessionCookie(res, sid);
+    audit({
+      title: 'Host dashboard sign-in',
+      description: `${
+        resolution.discordUserId
+          ? `<@${resolution.discordUserId}>`
+          : `Meetup member ${resolution.meetupMemberId}`
+      } signed in to the host dashboard with ${via === 'discord' ? 'Discord' : 'Meetup'}.`,
+    });
+    const checkin =
+      session.role === 'member' &&
+      next !== undefined &&
+      CHECKIN_PAGE.test(next.split('?')[0].slice(HOST_BASE.length)) &&
+      (await checkinFlag(session)) === 'on';
+    return { session, landing: landingFor(session.role, next, checkin) };
+  }
+
   /**
    * Resolves the person, then either refuses or starts a session. `next` is
    * the checked place this sign-in was started for, when there was one.
@@ -937,40 +1031,35 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
         fail(res, 403, PAY_LINK_REFUSED_MESSAGE);
         return;
       }
+      // Not linked yet: link here. The same page for someone who may not
+      // host, so nothing on it tells them apart.
+      if (
+        resolution.reason === 'not-linked' ||
+        (resolution.reason === 'blacklisted' && !resolution.linked)
+      ) {
+        if ('meetupMemberId' in identity) {
+          send(res, 403, linkDiscordPage(locals(res).nonce, displayName, next));
+        } else {
+          sendLinkMeetupPage(
+            res,
+            { id: identity.discordUserId, name: displayName },
+            next,
+          );
+        }
+        return;
+      }
       // The same text for banned, blacklisted and not-a-host: a refusal
       // never reveals a ban or a blacklist.
-      fail(
-        res,
-        403,
-        resolution.reason === 'not-linked'
-          ? 'meetupMemberId' in identity
-            ? NOT_LINKED_MEETUP_MESSAGE
-            : NOT_LINKED_MESSAGE
-          : undefined,
-      );
+      fail(res, 403);
       return;
     }
-    const { sid, session } = await (
-      await sessions()
-    ).create({
-      userId: resolution.meetupMemberId,
-      username: displayName,
-      // A malformed id would make a session isExtra can never read back.
-      discordUserId: DISCORD_ID.test(resolution.discordUserId ?? '')
-        ? resolution.discordUserId
-        : null,
-      ...roleOf(resolution),
+    const { landing } = await startSession(
+      res,
+      resolution,
+      displayName,
       via,
-    });
-    setSessionCookie(res, sid);
-    audit({
-      title: 'Host dashboard sign-in',
-      description: `${
-        resolution.discordUserId
-          ? `<@${resolution.discordUserId}>`
-          : `Meetup member ${resolution.meetupMemberId}`
-      } signed in to the host dashboard with ${via === 'discord' ? 'Discord' : 'Meetup'}.`,
-    });
+      next,
+    );
     if (meetupTokens && deps.meetupTokens) {
       // Kept for "Verify on Discord" (and the bot's Verify, under the
       // Discord id when already linked). Sign-out does not forget them:
@@ -988,12 +1077,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
         );
       }
     }
-    const checkin =
-      session.role === 'member' &&
-      next !== undefined &&
-      CHECKIN_PAGE.test(next.split('?')[0].slice(HOST_BASE.length)) &&
-      (await checkinFlag(session)) === 'on';
-    res.redirect(302, landingFor(session.role, next, checkin));
+    res.redirect(302, landing);
   }
 
   /**
@@ -1562,7 +1646,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
           description:
             `<@${discordUserId}> ↔ Meetup member ${session.userId} is linked, but ` +
             `the roles and badges could not be updated (${error instanceof Error ? error.name : 'Error'}). ` +
-            'They were told to press Verify in Discord.',
+            'They were shown a Finish verification button.',
         });
         return { kind: 'roles-failed' };
       }
@@ -1692,7 +1776,11 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       200,
       hostLoginPage(
         locals(res).nonce,
-        undefined,
+        // "Not you?" on the page after a Meetup sign-in: Meetup may
+        // otherwise hand the same account straight back.
+        req.query.switch === 'meetup'
+          ? 'To use another Meetup account, sign out at meetup.com first.'
+          : undefined,
         safeReturnPath(req.query.next),
       ),
     );
@@ -1734,7 +1822,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     );
   }) as RequestHandler);
 
-  router.get('/auth/discord/start', limit(loginLimiter, byIp), (req, res) => {
+  router.get('/auth/discord/start', loginLimit(), (req, res) => {
     const state = generateState();
     const verifier = generateCodeVerifier();
     sealedStart(res, HOST_DISCORD_OAUTH_COOKIE, state, verifier);
@@ -1742,10 +1830,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     res.redirect(302, deps.discord.buildLoginUrl(state, verifier));
   });
 
-  router.get('/auth/discord/callback', limit(loginLimiter, byIp), (async (
-    req,
-    res,
-  ) => {
+  router.get('/auth/discord/callback', loginLimit(), (async (req, res) => {
     const bound = boundStart(req, res, HOST_DISCORD_OAUTH_COOKIE);
     if (!bound || bound.verifier === MEETUP_NO_VERIFIER) {
       fail(res, 400);
@@ -1786,63 +1871,142 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     );
   }) as RequestHandler);
 
-  router.get('/auth/meetup/start', limit(loginLimiter, byIp), (req, res) => {
+  router.get('/auth/meetup/start', loginLimit(), (req, res) => {
     const state = newHostState();
     sealedStart(res, HOST_MEETUP_OAUTH_COOKIE, state, MEETUP_NO_VERIFIER);
     rememberNext(req, res, state);
     res.redirect(302, deps.meetup.buildAuthUrl(state));
   });
 
-  // Reached through /connect/meetup/callback, which forwards host- states
-  // here with only state, code and error.
-  router.get('/auth/meetup/complete', limit(loginLimiter, byIp), (async (
-    req,
-    res,
-  ) => {
-    const bound = boundStart(req, res, HOST_MEETUP_OAUTH_COOKIE);
-    if (bound && isHostState(bound.state) && VERIFY_MARK.test(bound.verifier)) {
-      await verifyCallback(req, res, bound.verifier);
+  /**
+   * Back from Meetup for a link started on linkMeetupPage: links the two
+   * accounts, signs them in and says how it went. Only with that page's own
+   * cookie and the state in it; anything else is a sign-in, below. The
+   * cookie goes on every return, so another try starts at the Discord
+   * sign-in. Checked before the code is used.
+   */
+  async function finishLink(req: Request, res: Response, onward: NextFunction) {
+    const sealed = parseCookies(req.headers.cookie).get(HOST_LINK_COOKIE);
+    if (sealed === undefined) {
+      onward();
       return;
     }
-    if (
-      !bound ||
-      bound.verifier !== MEETUP_NO_VERIFIER ||
-      !isHostState(bound.state)
-    ) {
-      fail(res, 400);
+    res.append('Set-Cookie', clearCookie(HOST_LINK_COOKIE, '/'));
+    const state = typeof req.query.state === 'string' ? req.query.state : '';
+    const proof = openLinkProof(sealed, deps.sessionSecret, now());
+    if (!proof || !isHostState(state) || !safeEqual(state, proof.state)) {
+      onward();
       return;
     }
-    const next = takeNext(req, res, bound.state);
-    if (req.query.error || typeof req.query.code !== 'string') {
-      send(
-        res,
-        400,
-        hostLoginPage(locals(res).nonce, 'Sign-in was cancelled.', next),
+    const { discordUserId, discordName, next } = proof;
+    const { nonce } = locals(res);
+    const { code, error } = req.query;
+    if (error !== undefined || typeof code !== 'string' || !code) {
+      const cancelled = hostNotLinkedPage(
+        nonce,
+        discordName,
+        { kind: 'cancelled' },
+        next,
       );
+      send(res, cancelled.status, cancelled.page);
       return;
     }
-    let self: { id: string; name: string };
-    let tokens: Tokens;
+    if (!linkLimiter.take(discordUserId)) {
+      res.set('Retry-After', String(linkLimiter.retryAfterSec(discordUserId)));
+      fail(res, 429, 'Too many tries. Please wait an hour and try again.');
+      return;
+    }
+    const result = await deps.linkMeetup({ discordUserId, code });
+    if (!('meetupId' in result)) {
+      const refused = hostNotLinkedPage(nonce, discordName, result, next);
+      send(res, refused.status, refused.page);
+      return;
+    }
+    // Who they are now, as at any sign-in.
+    let resolution: HostResolution;
     try {
-      tokens = await deps.meetup.exchangeCode(req.query.code);
-      self = await deps.meetup.fetchSelf(tokens.accessToken);
-    } catch (error: unknown) {
-      // The name only: exchange errors embed Meetup's response body.
+      resolution = await deps.resolve({ meetupMemberId: result.meetupId });
+    } catch (err: unknown) {
       logger.warn(
-        `Host Meetup sign-in exchange failed: ${error instanceof Error ? error.name : 'Error'}`,
+        `Host eligibility check failed after a link: ${err instanceof Error ? err.name : 'Error'}`,
       );
-      fail(res, 502);
+      send(res, 200, linkedSignInPage(nonce, next));
       return;
     }
-    await admit(
+    if (resolution.kind === 'refused') {
+      fail(res, 403);
+      return;
+    }
+    const { session, landing } = await startSession(
       res,
-      { meetupMemberId: self.id },
-      self.name,
+      resolution,
+      result.meetupName,
       'meetup',
-      tokens,
       next,
     );
-  }) as RequestHandler);
+    send(
+      res,
+      200,
+      hostLinkedPage(nonce, session, discordName, result, landing),
+    );
+  }
+
+  // Reached through /connect/meetup/callback, which forwards host- states
+  // here with only state, code and error.
+  router.get(
+    '/auth/meetup/complete',
+    finishLink as RequestHandler,
+    loginLimit(),
+    (async (req, res) => {
+      const bound = boundStart(req, res, HOST_MEETUP_OAUTH_COOKIE);
+      if (
+        bound &&
+        isHostState(bound.state) &&
+        VERIFY_MARK.test(bound.verifier)
+      ) {
+        await verifyCallback(req, res, bound.verifier);
+        return;
+      }
+      if (
+        !bound ||
+        bound.verifier !== MEETUP_NO_VERIFIER ||
+        !isHostState(bound.state)
+      ) {
+        fail(res, 400);
+        return;
+      }
+      const next = takeNext(req, res, bound.state);
+      if (req.query.error || typeof req.query.code !== 'string') {
+        send(
+          res,
+          400,
+          hostLoginPage(locals(res).nonce, 'Sign-in was cancelled.', next),
+        );
+        return;
+      }
+      let self: { id: string; name: string };
+      let tokens: Tokens;
+      try {
+        tokens = await deps.meetup.exchangeCode(req.query.code);
+        self = await deps.meetup.fetchSelf(tokens.accessToken);
+      } catch (error: unknown) {
+        // The name only: exchange errors embed Meetup's response body.
+        logger.warn(
+          `Host Meetup sign-in exchange failed: ${error instanceof Error ? error.name : 'Error'}`,
+        );
+        fail(res, 502);
+        return;
+      }
+      await admit(
+        res,
+        { meetupMemberId: self.id },
+        self.name,
+        'meetup',
+        tokens,
+        next,
+      );
+    }) as RequestHandler,
+  );
 
   // ---- Pages for anyone, with or without a session (the pay page). ----
   if (deps.publicPages) {
