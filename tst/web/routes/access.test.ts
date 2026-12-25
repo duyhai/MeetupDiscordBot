@@ -300,11 +300,12 @@ describe('access matrix', () => {
         const res = await req.get(path);
         expect(res.status).toBe(302);
         // A picture is not a page to come back to, nor is Meetup's way back.
-        const next = /\/(photo|thumb\/[a-z]+|organizer-login\/complete)$/.test(
-          path,
-        )
-          ? ''
-          : `?next=${encodeURIComponent(path)}`;
+        const next =
+          /\/(photo|photo-checks\/photo\/[\w-]+|thumb\/[a-z]+|organizer-login\/complete)$/.test(
+            path,
+          )
+            ? ''
+            : `?next=${encodeURIComponent(path)}`;
         expect(res.headers.location).toBe(
           `/dashboard/login${path === DASHBOARD_BASE ? '' : next}`,
         );

@@ -118,6 +118,7 @@ function fakeStore(people: PersonFacts[]) {
   return {
     rules: KNOWN_PEOPLE_RULES,
     activePeople: vi.fn<KnownPeopleStore['activePeople']>(async () => people),
+    eventsRead: vi.fn<KnownPeopleStore['eventsRead']>(async () => 7),
     peopleById: vi.fn<KnownPeopleStore['peopleById']>(async (ids) =>
       people.filter((p) => ids.includes(p.memberId)),
     ),
@@ -277,6 +278,21 @@ describe('one page of people', () => {
       total: 120,
       goneIds: [],
     });
+  });
+
+  it('looks up which reading of the events it is from before who came', async () => {
+    const store = fakeStore(many(1));
+    const { eventsRead } = await knownPeoplePage({
+      store,
+      membersInGroup: inGroup(),
+      skip: 0,
+      now: NOW,
+    });
+    expect(eventsRead).toBe(7);
+    // Asked at the same time, the older answer could be the list.
+    expect(store.eventsRead.mock.invocationCallOrder[0]).toBeLessThan(
+      store.activePeople.mock.invocationCallOrder[0],
+    );
   });
 
   it('leaves out who left the group and says how many; someone without a usable photo has none', async () => {

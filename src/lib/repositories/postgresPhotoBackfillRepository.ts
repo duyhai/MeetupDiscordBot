@@ -7,6 +7,7 @@ import { CHECKIN_ID } from '../checkin/types.js';
 import { sniffImageType } from '../helpers/imageBytes.js';
 import { pacificToday } from '../helpers/suspensionList.js';
 import { OneAtATime } from '../../util/oneAtATime.js';
+import { sleep } from '../../util/sleep.js';
 import {
   KNOWN_PEOPLE_RULES,
   KnownPeopleRules,
@@ -25,6 +26,7 @@ import {
   dashboardPool,
   DashboardTransactionOptions,
   inDashboardTransaction,
+  limitedRead,
   SCHEMA_LOCK_KEY,
 } from './dashboardPool.js';
 import { ensureBanSchema, readBanWatchList } from './postgresBanRepository.js';
@@ -273,9 +275,16 @@ const nobody = (memberId: string): PersonFacts => ({
  * these two. `workMs` is ours, for a connection that has gone silent, on
  * which Postgres cannot be heard: the whole of the work, after which its
  * connection is dropped and the next one has its turn. Less than
- * MAX_TURN_WAIT_MS, so that one is still waiting.
+ * MAX_TURN_WAIT_MS, so that one is still waiting. `askMs`: for how long
+ * Postgres is asked what became of work that was given up on at its end
+ * (wasStored); nobody waits behind that.
  */
-export const LIMITS = { waitMs: 2_000, holdMs: 5_000, workMs: 7_500 };
+export const LIMITS = {
+  waitMs: 2_000,
+  holdMs: 5_000,
+  workMs: 7_500,
+  askMs: 20_000,
+};
 /**
  * How long a save or undo waits for its turn in this process. Less than the
  * page waits for its answer, so none starts after the page gave up on it.
@@ -486,6 +495,20 @@ export class PostgresPhotoBackfillRepository {
     );
   }
 
+  /**
+   * The newest reading of the group's events, once it and a full one have
+   * ended; null otherwise. A later reading has a higher number.
+   */
+  async eventsRead(): Promise<number | null> {
+    return withoutDetails(async () => {
+      const { rows } = await this.pool.query<{ run: number }>(
+        `SELECT max(id) AS run FROM meetup_snapshot_runs
+         HAVING bool_and(finished_at IS NOT NULL) AND bool_or(kind = 'full')`,
+      );
+      return rows[0]?.run ?? null;
+    });
+  }
+
   /** The same facts about exactly these people, in the list's order. */
   async peopleById(
     memberIds: readonly string[],
@@ -550,14 +573,16 @@ export class PostgresPhotoBackfillRepository {
    * Deletes what is kept about people who left the group, for every leader,
    * about whoever is not among `cameWithPhoto`, and whatever is too old. An
    * empty `cameWithPhoto` says that our records are not there, not that
-   * nobody came, so it deletes nothing; nor does it while the group's events
-   * are being read (someone's last one may not be here yet), or for a save
+   * nobody came, so it deletes nothing; nor does it when the group's events
+   * were being read as that list was made, or have begun to be read again
+   * since (`eventsRead`: someone's last one may not be on it), or for a save
    * made after `now`. A row that a save is writing is passed over, so the two
    * never wait for each other.
    */
   async forgetLeftOut(input: {
     goneIds: readonly string[];
     cameWithPhoto: readonly string[];
+    eventsRead: number | null;
     now: Date;
   }): Promise<void> {
     await withoutDetails(() =>
@@ -568,13 +593,15 @@ export class PostgresPhotoBackfillRepository {
                      OR left_out_at <= $2::timestamptz - make_interval(months => ${LEFT_OUT_MONTHS})
                      OR (cardinality($3::text[]) > 0
                          AND member_id <> ALL ($3::text[]) AND left_out_at <= $2
-                         AND EXISTS (SELECT 1 FROM meetup_snapshot_runs
-                                      WHERE kind = 'full' AND finished_at IS NOT NULL)
-                         AND NOT EXISTS (SELECT 1 FROM meetup_snapshot_runs
-                                          WHERE finished_at IS NULL))
+                         AND $4::int = (SELECT max(id) FROM meetup_snapshot_runs))
                     FOR UPDATE SKIP LOCKED) x
           WHERE o.leader_discord = x.leader_discord AND o.member_id = x.member_id`,
-        [[...input.goneIds], input.now, [...input.cameWithPhoto]],
+        [
+          [...input.goneIds],
+          input.now,
+          [...input.cameWithPhoto],
+          input.eventsRead,
+        ],
       ),
     );
   }
@@ -659,17 +686,72 @@ export class PostgresPhotoBackfillRepository {
     });
   }
 
-  private transaction<T>(
+  /**
+   * When only the answer to its COMMIT is missing, Postgres may have stored
+   * the work or not. It is then asked, so that whoever called does what
+   * belongs to a save that happened, and only then.
+   */
+  private async transaction<T>(
     label: string,
     run: (client: pg.PoolClient) => Promise<T>,
   ): Promise<T> {
-    return withoutDetails(() =>
-      this.turns.run(() =>
-        inDashboardTransaction(this.pool, label, run, {
-          giveUpAfterMs: this.limits.workMs,
-        }),
-      ),
-    );
+    const atItsEnd: { work?: { result: T; id: string } } = {};
+    try {
+      return await withoutDetails(() =>
+        this.turns.run(() =>
+          inDashboardTransaction(
+            this.pool,
+            label,
+            async (client) => {
+              const result = await run(client);
+              // Null when nothing was written.
+              const { rows } = await client.query<{ id: string | null }>(
+                'SELECT txid_current_if_assigned()::text AS id',
+              );
+              const { id } = rows[0];
+              atItsEnd.work = id === null ? undefined : { result, id };
+              return result;
+            },
+            { giveUpAfterMs: this.limits.workMs },
+          ),
+        ),
+      );
+    } catch (error) {
+      const { work } = atItsEnd;
+      if (work !== undefined && (await this.wasStored(work.id))) {
+        return work.result;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Whether this transaction was committed. While Postgres is not done with
+   * it, it is asked again every second; false when it does not say in time.
+   */
+  private async wasStored(transactionId: string): Promise<boolean> {
+    const until = performance.now() + this.limits.askMs;
+    for (;;) {
+      // eslint-disable-next-line no-await-in-loop
+      const status = await limitedRead<{ status: string | null }>(
+        this.pool,
+        'photo check outcome read',
+        { timeoutMs: 1_000 },
+        'SELECT txid_status($1::bigint) AS status',
+        [transactionId],
+      ).then(
+        ({ rows }) => rows[0].status,
+        () => 'not known',
+      );
+      if (status === 'committed' || status === 'aborted') {
+        return status === 'committed';
+      }
+      if (performance.now() + 1_000 > until) {
+        return false;
+      }
+      // eslint-disable-next-line no-await-in-loop
+      await sleep(1_000);
+    }
   }
 
   private async facts(

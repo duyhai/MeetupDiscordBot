@@ -119,6 +119,7 @@ export function photoCheckWorld(
   const store = {
     rules: KNOWN_PEOPLE_RULES,
     activePeople: vi.fn(async () => people),
+    eventsRead: vi.fn<PhotoCheckStore['eventsRead']>(async () => 1),
     peopleById: vi.fn(async (ids: readonly string[]) =>
       people.filter((p) => ids.includes(p.memberId)),
     ),
@@ -191,13 +192,15 @@ export function photoCheckWorld(
         new Set(memberIds.filter((id) => leftOutOf(leaderDiscordId).has(id))),
     ),
     forgetLeftOut: vi.fn<PhotoCheckStore['forgetLeftOut']>(
-      async ({ goneIds, cameWithPhoto }) =>
+      async ({ goneIds, cameWithPhoto, eventsRead }) =>
         leftOut.forEach((mine) =>
           [...mine]
             .filter(
               (id) =>
                 goneIds.includes(id) ||
-                (cameWithPhoto.length > 0 && !cameWithPhoto.includes(id)),
+                (eventsRead === 1 &&
+                  cameWithPhoto.length > 0 &&
+                  !cameWithPhoto.includes(id)),
             )
             .forEach((id) => mine.delete(id)),
         ),

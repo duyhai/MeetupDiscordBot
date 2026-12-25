@@ -784,7 +784,7 @@ export function registerPhotoCheckRoutes(
       });
       return;
     }
-    const { goneIds, cameWithPhoto, ...page } = loaded.value;
+    const { goneIds, cameWithPhoto, eventsRead, ...page } = loaded.value;
     const shownIds = page.people.map((p) => p.memberId);
     const memory = await loadOptional('photo check left out', async () =>
       (await checks.store()).leftOutBy({
@@ -797,7 +797,12 @@ export function registerPhotoCheckRoutes(
     // nobody of the page: that is more likely a bad answer than all gone.
     if (page.covers === 0 || page.people.length > 0) {
       await loadOptional('photo check left out, old', async () =>
-        (await checks.store()).forgetLeftOut({ goneIds, cameWithPhoto, now }),
+        (await checks.store()).forgetLeftOut({
+          goneIds,
+          cameWithPhoto,
+          eventsRead,
+          now,
+        }),
       );
     }
     // Not read is not "nobody": then no one is ticked, and the page says so.

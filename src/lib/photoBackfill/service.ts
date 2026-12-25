@@ -12,6 +12,11 @@ import {
 export interface KnownPeopleStore {
   readonly rules: Readonly<KnownPeopleRules>;
   activePeople(now: Date): Promise<PersonFacts[]>;
+  /**
+   * Which reading of the group's events what is stored comes from; null
+   * while one is under way, or before the first full one ended.
+   */
+  eventsRead(): Promise<number | null>;
   /** The same facts about exactly these people, in the list's order. */
   peopleById(memberIds: readonly string[], now: Date): Promise<PersonFacts[]>;
   /** photoPrint of each stored photo that can be shown. */
@@ -34,11 +39,13 @@ export interface KnownPeopleStore {
   }): Promise<Set<string>>;
   /**
    * Ends it, for every leader, for these people, for whoever is not among
-   * `cameWithPhoto` (KnownPeoplePage), and where it is too old.
+   * `cameWithPhoto` (KnownPeoplePage), and where it is too old. The second
+   * only while `eventsRead` is still the answer to eventsRead.
    */
   forgetLeftOut(input: {
     goneIds: readonly string[];
     cameWithPhoto: readonly string[];
+    eventsRead: number | null;
     now: Date;
   }): Promise<void>;
 }
@@ -178,6 +185,8 @@ export interface KnownPeoplePage {
    * Meetup is never asked about them.
    */
   cameWithPhoto: string[];
+  /** What the events were, before anyone was looked up in them. */
+  eventsRead: number | null;
 }
 
 /**
@@ -186,12 +195,17 @@ export interface KnownPeoplePage {
  * group. Whoever calls this checks first that a leader is asking.
  */
 export async function knownPeoplePage(deps: {
-  store: Pick<KnownPeopleStore, 'activePeople' | 'photoPrints' | 'rules'>;
+  store: Pick<
+    KnownPeopleStore,
+    'activePeople' | 'eventsRead' | 'photoPrints' | 'rules'
+  >;
   membersInGroup: MembersInGroup;
   skip: number;
   now: Date;
 }): Promise<KnownPeoplePage> {
   const { store, skip } = deps;
+  // First, so that a reading that ends from here on shows.
+  const eventsRead = await store.eventsRead();
   const active = (await store.activePeople(deps.now)).map((person) => ({
     ...person,
     reasons: inOurOwnRecords(person, store.rules),
@@ -212,6 +226,7 @@ export async function knownPeoplePage(deps: {
       .filter((p) => !inGroup.has(p.memberId))
       .map((p) => p.memberId),
     cameWithPhoto: active.filter((p) => p.photoOnMeetup).map((p) => p.memberId),
+    eventsRead,
   };
 }
 

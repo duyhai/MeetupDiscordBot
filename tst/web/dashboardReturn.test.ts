@@ -76,6 +76,7 @@ describe('dashboardReturnPath', () => {
     '/dashboard/organizer-login/complete?code=x',
     '/dashboard/bans/12/photo',
     '/dashboard/identity/changes/5/thumb/old',
+    '/dashboard/photo-checks/photo/AbCdEfGhIjKlMnOpQr-_12',
     `/dashboard/${'a'.repeat(300)}`,
   ])('refuses %j', (value) => {
     expect(dashboardReturnPath(value)).toBeUndefined();

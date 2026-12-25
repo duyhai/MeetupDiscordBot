@@ -932,6 +932,19 @@ describe('a save', () => {
       expect(mine()).toEqual(['1001']);
     });
 
+    it('stays for who came to no recent event while the events were being read', async () => {
+      const app = await saved();
+      const people = await app.store.activePeople();
+      const without = people.filter((p) => p.memberId !== '1003');
+      app.store.activePeople.mockResolvedValueOnce(without);
+      app.store.eventsRead.mockResolvedValueOnce(null);
+      expect(unticked(await app.open())).toEqual(['1001']);
+      expect(unticked(await app.open())).toEqual(['1001', '1003']);
+      app.store.activePeople.mockResolvedValueOnce(without);
+      await app.open();
+      expect(unticked(await app.open())).toEqual(['1001']);
+    });
+
     it('stays for someone whose stored photo is missing, until it is back', async () => {
       const app = await saved();
       app.facts.get('1003').hasPhoto = false;

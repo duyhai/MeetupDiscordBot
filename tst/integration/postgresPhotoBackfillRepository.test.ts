@@ -1014,6 +1014,7 @@ const daysAgo = (days: number) =>
         await repo.forgetLeftOut({
           goneIds: [KAI],
           cameWithPhoto: EVERYONE,
+          eventsRead: await repo.eventsRead(),
           now: NOW,
         });
         const { rows } = await pool.query(
@@ -1025,15 +1026,25 @@ const daysAgo = (days: number) =>
       describe('when the list is opened', () => {
         const NOEL = '1004';
         const ZOE = '1005';
-        const open = async (gone: string[] = []) => {
-          const { goneIds, cameWithPhoto } = await knownPeoplePage({
+        const open = async (
+          gone: string[] = [],
+          whileMeetupAnswers: () => Promise<unknown> = async () => undefined,
+        ) => {
+          const { goneIds, cameWithPhoto, eventsRead } = await knownPeoplePage({
             store: repo,
-            membersInGroup: async (ids) =>
-              new Set(ids.filter((id) => !gone.includes(id))),
+            membersInGroup: async (ids) => {
+              await whileMeetupAnswers();
+              return new Set(ids.filter((id) => !gone.includes(id)));
+            },
             skip: 0,
             now: NOW,
           });
-          await repo.forgetLeftOut({ goneIds, cameWithPhoto, now: NOW });
+          await repo.forgetLeftOut({
+            goneIds,
+            cameWithPhoto,
+            eventsRead,
+            now: NOW,
+          });
         };
         const kept = async () =>
           (
@@ -1115,6 +1126,48 @@ const daysAgo = (days: number) =>
           expect(await kept()).toEqual([]);
         });
 
+        it.each([
+          ['the first full reading', 'full', false],
+          ['a daily reading', 'incremental', true],
+        ] as const)(
+          'is kept when %s ends while Meetup is being asked, for it may have found them',
+          async (_which, kind, earlier) => {
+            await regular(...EVERYONE);
+            await save([ANA], { leftOut: [KAI, LEE] });
+            await pool.query(
+              'DELETE FROM meetup_event_rsvps WHERE member_id = $1',
+              [KAI],
+            );
+            await pool.query('TRUNCATE meetup_snapshot_runs');
+            if (earlier) {
+              await snapshotRun('full', true);
+            }
+            await snapshotRun(kind, false);
+            await open([], async () => {
+              await rsvp('100', KAI);
+              await pool.query(
+                'UPDATE meetup_snapshot_runs SET finished_at = now() WHERE finished_at IS NULL',
+              );
+            });
+            expect(await kept()).toEqual([KAI, LEE]);
+            expect(await leftOut()).toEqual([KAI, LEE]);
+          },
+        );
+
+        it('is kept when a whole reading starts and ends while Meetup is being asked', async () => {
+          await regular(...EVERYONE);
+          await save([ANA], { leftOut: [KAI, LEE] });
+          await pool.query(
+            'DELETE FROM meetup_event_rsvps WHERE member_id = $1',
+            [KAI],
+          );
+          await open([], async () => {
+            await rsvp('100', KAI);
+            await snapshotRun('incremental', true);
+          });
+          expect(await kept()).toEqual([KAI, LEE]);
+        });
+
         it('does not wait for a save that is writing one of the rows', async () => {
           await regular(...EVERYONE, NOEL);
           await save([ANA], { leftOut: [KAI, LEE] });
@@ -1150,6 +1203,7 @@ const daysAgo = (days: number) =>
           await repo.forgetLeftOut({
             goneIds: [],
             cameWithPhoto: [LEE],
+            eventsRead: await repo.eventsRead(),
             now: new Date(NOW.getTime() - 1),
           });
           expect(await kept()).toEqual([KAI]);
@@ -1731,6 +1785,7 @@ const daysAgo = (days: number) =>
         await regular(ANA);
         // Room for a slow machine: the save's own limits run meanwhile.
         repo = new PostgresPhotoBackfillRepository(pool, KNOWN_PEOPLE_RULES, {
+          ...LIMITS,
           waitMs: 20_000,
           holdMs: 20_000,
           workMs: 25_000,
@@ -1965,11 +2020,14 @@ const daysAgo = (days: number) =>
       let through: pg.Pool;
       let proxy: net.Server;
       let sockets: net.Socket[];
-      /** Whether the next save that locks the marks hears nothing more. */
-      let silence: boolean;
+      /**
+       * The connection that sends these words next hears nothing more, and
+       * Postgres hears nothing after them; not even them, unless `arrives`.
+       */
+      let silence: { from: string; arrives: boolean } | undefined;
 
       beforeEach(async () => {
-        silence = true;
+        silence = { from: 'LOCK TABLE event_checkin_marks', arrives: true };
         sockets = [];
         const target = new URL(process.env.DATABASE_URL ?? '');
         proxy = net.createServer((app) => {
@@ -1979,12 +2037,13 @@ const daysAgo = (days: number) =>
           app.on('error', () => undefined);
           db.on('error', () => undefined);
           app.on('data', (bytes) => {
-            if (silence && bytes.includes('LOCK TABLE event_checkin_marks')) {
-              // Postgres gets this one, and learns nothing after it, not
-              // even that the connection is closed.
-              silence = false;
+            if (silence && bytes.includes(silence.from)) {
+              // Postgres does not even learn that the connection is closed.
               silent = true;
-              db.write(bytes);
+              if (silence.arrives) {
+                db.write(bytes);
+              }
+              silence = undefined;
             } else if (!silent) {
               db.write(bytes);
             }
@@ -2041,6 +2100,73 @@ const daysAgo = (days: number) =>
         expect(await checks()).toMatchObject([{ member: KAI }]);
         expect(through.waitingCount).toBe(0);
       }, 20_000);
+
+      describe('at the very end', () => {
+        const quick = (over: Partial<typeof LIMITS> = {}) =>
+          new PostgresPhotoBackfillRepository(through, KNOWN_PEOPLE_RULES, {
+            ...LIMITS,
+            holdMs: 1500,
+            workMs: 2500,
+            ...over,
+          });
+
+        it('a save or undo that Postgres did store is answered as stored', async () => {
+          await regular(ANA, KAI);
+          const seen = await repo.photoPrints([ANA, KAI]);
+          repo = quick();
+          silence = { from: 'COMMIT', arrives: true };
+          const outcome = await save([ANA, KAI], { seen });
+          expect(outcome).toMatchObject({ kind: 'saved', marked: [ANA, KAI] });
+          expect(silence).toBeUndefined();
+          expect(await checks()).toHaveLength(2);
+          const batch = outcome.kind === 'saved' ? outcome.batchId : 0;
+          silence = { from: 'COMMIT', arrives: true };
+          expect(await undoOne(batch, ANA)).toMatchObject({ removed: [ANA] });
+          silence = { from: 'COMMIT', arrives: true };
+          expect(await undo(batch)).toMatchObject({ removed: [KAI] });
+          expect(silence).toBeUndefined();
+          expect(await checks()).toEqual([]);
+          expect(await log()).toHaveLength(4);
+        }, 30_000);
+
+        it('one whose end never arrived fails, and nothing is stored', async () => {
+          await regular(ANA);
+          const seen = await repo.photoPrints([ANA]);
+          repo = quick();
+          silence = { from: 'COMMIT', arrives: false };
+          await expect(save([ANA], { seen })).rejects.toThrow(
+            WorkspaceDeadlineError,
+          );
+          expect(await checks()).toEqual([]);
+          expect(await log()).toEqual([]);
+        }, 20_000);
+
+        it('one that Postgres is slow to store is waited for, but not for ever', async () => {
+          await regular(ANA, KAI);
+          const seen = await repo.photoPrints([ANA, KAI]);
+          await pool.query(`
+            CREATE FUNCTION slow_end() RETURNS trigger LANGUAGE plpgsql AS
+              $$ BEGIN PERFORM pg_sleep(3); RETURN NULL; END $$;
+            CREATE CONSTRAINT TRIGGER slow_end AFTER INSERT ON photo_check_batches
+              DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION slow_end()`);
+          try {
+            silence = undefined;
+            const limits = { holdMs: 10_000, workMs: 1000 };
+            repo = quick(limits);
+            expect(await save([ANA], { seen })).toMatchObject({
+              kind: 'saved',
+              marked: [ANA],
+            });
+            repo = quick({ ...limits, askMs: 500 });
+            await expect(save([KAI], { seen })).rejects.toThrow(
+              WorkspaceDeadlineError,
+            );
+            await expect.poll(checks, { timeout: 8000 }).toHaveLength(2);
+          } finally {
+            await pool.query('DROP FUNCTION slow_end CASCADE');
+          }
+        }, 30_000);
+      });
 
       it('the next save still waits in Postgres until that one is over there', async () => {
         await regular(ANA);
