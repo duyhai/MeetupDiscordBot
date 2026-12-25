@@ -95,11 +95,19 @@ export interface FeePayment {
   code: string;
   state: PaymentState;
   method: PayMethod | 'cash' | null;
+  /** Follows their RSVP while unpaid, then fixed with the amount. */
   people: number;
+  /**
+   * What they owed when they said they paid or were marked paid; null while
+   * unpaid. A later change of the fee never alters it.
+   */
   amountCents: number | null;
   openedAt: Date | null;
   saidAt: Date | null;
+  /** When it was marked paid. A refund leaves it and sets refundedAt. */
   settledAt: Date | null;
+  /** Set while the row is refunded. */
+  refundedAt: Date | null;
 }
 
 export interface FeeAuditRow {
@@ -109,6 +117,34 @@ export interface FeeAuditRow {
   detail: string | null;
   at: Date;
 }
+
+/** One press on the paid list. */
+export interface Tick {
+  feeId: string;
+  meetupMemberId: string;
+  /** Who pressed. Only the fee's own host changes anything. */
+  actor: string;
+  action: 'confirm' | 'mark-paid' | 'undo' | 'refund';
+  /** The state the presser saw. On any other state nothing happens. */
+  expect: PaymentState;
+  /**
+   * The person and their guests, and the amount in cents, as the presser
+   * saw them. When they are not what is stored (or, for mark-paid, what the
+   * fee comes to now) nothing happens.
+   */
+  people: number;
+  amountCents: number;
+}
+
+/** What each press may act on. */
+const TICK_FROM: Record<Tick['action'], readonly PaymentState[]> = {
+  confirm: ['says_paid'],
+  // From refunded: they are going again and paid again.
+  'mark-paid': ['unpaid', 'refunded'],
+  // From says_paid: the money never came.
+  undo: ['paid', 'refunded', 'says_paid'],
+  refund: ['paid'],
+};
 
 /** Another host already owns this event's fee. */
 export class FeeOwnerError extends Error {
@@ -127,8 +163,8 @@ const quoted = (values: readonly (string | number)[]) =>
  * - `host_pay_handles`: where a host is paid, one row per host. Text to
  *   show and link; no login, token or account number of any kind.
  * - `event_fees`: one fee per Meetup event. `slug` is its pay address.
- * - `event_fee_payments`: one row per attendee who opened the pay page,
- *   with their own code. Deleted with the fee.
+ * - `event_fee_payments`: one row per attendee who opened the pay page or
+ *   was marked paid by the host, with their own code. Deleted with the fee.
  * - `event_fee_events`: the append-only trail of every change. It never
  *   holds a handle. It has no foreign key to the fee, because it outlives
  *   it; rows can only be deleted by the purge, a year after they were
@@ -179,6 +215,24 @@ CREATE TABLE IF NOT EXISTS event_fee_payments (
   settled_at       TIMESTAMPTZ,
   PRIMARY KEY (fee_id, meetup_member_id)
 );
+-- These came after the table: when it was refunded, and, while someone pays
+-- again after a refund, the refunded payment as it was, so that taking the
+-- new one back can restore it. The catalog read keeps a normal boot to a
+-- read: a bare ADD COLUMN IF NOT EXISTS takes the table lock each time.
+DO $do$
+BEGIN
+  IF (
+    SELECT count(*) FROM information_schema.columns
+     WHERE table_schema = current_schema()
+       AND table_name = 'event_fee_payments'
+       AND column_name IN ('refunded_at', 'earlier')
+  ) < 2 THEN
+    ALTER TABLE event_fee_payments
+      ADD COLUMN IF NOT EXISTS refunded_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS earlier     JSONB;
+  END IF;
+END
+$do$;
 CREATE TABLE IF NOT EXISTS event_fee_events (
   id               BIGSERIAL PRIMARY KEY,
   fee_id           BIGINT,
@@ -261,12 +315,53 @@ interface PaymentRow {
   opened_at: Date | null;
   said_at: Date | null;
   settled_at: Date | null;
+  refunded_at: Date | null;
 }
 
 const FEE_COLUMNS = `id, slug, meetup_event_id, host_member_id, tracker_member_id,
   amount_cents, covers, pay_by_days, refund_line, methods, event_start, state`;
 const PAYMENT_COLUMNS = `fee_id, meetup_member_id, code, state, method, people,
-  amount_cents, opened_at, said_at, settled_at`;
+  amount_cents, opened_at, said_at, settled_at, refunded_at`;
+
+/** What a row stands for: what was recorded, or what they owe now. */
+const ROW_CENTS = 'COALESCE(p.amount_cents, f.amount_cents * p.people)';
+/**
+ * Keeps a refunded payment while the person pays again (STEP_BACK), with
+ * the refund before it inside, so each step back finds the one before.
+ */
+const KEEP_EARLIER = `earlier = CASE WHEN p.state = 'refunded' THEN jsonb_build_object(
+               'people', p.people, 'amount_cents', p.amount_cents,
+               'method', p.method, 'said_at', p.said_at,
+               'settled_at', p.settled_at, 'refunded_at', p.refunded_at,
+               'earlier', p.earlier)
+             ELSE p.earlier END`;
+/** Each column before they paid: unpaid, or the earlier refund as it was. */
+const BEFORE_PAYING = {
+  state: `CASE WHEN p.earlier IS NULL THEN 'unpaid' ELSE 'refunded' END`,
+  people: `COALESCE((p.earlier->>'people')::INTEGER, p.people)`,
+  amount_cents: `(p.earlier->>'amount_cents')::INTEGER`,
+  method: `p.earlier->>'method'`,
+  said_at: `(p.earlier->>'said_at')::TIMESTAMPTZ`,
+  settled_at: `(p.earlier->>'settled_at')::TIMESTAMPTZ`,
+  refunded_at: `(p.earlier->>'refunded_at')::TIMESTAMPTZ`,
+  // With no refund before it this holds JSON's null, not SQL's.
+  earlier: `NULLIF(p.earlier->'earlier', 'null'::JSONB)`,
+};
+const STEP_BACK = Object.entries(BEFORE_PAYING)
+  .map(([column, before]) => `${column} = ${before}`)
+  .join(', ');
+/** Undoing "paid": back to what they said, if they said it, else as above. */
+const UNDO_PAID = Object.entries(BEFORE_PAYING)
+  .map(([column, before]) => {
+    const said =
+      column === 'state'
+        ? `'says_paid'`
+        : column === 'settled_at'
+          ? 'NULL'
+          : `p.${column}`;
+    return `${column} = CASE WHEN p.said_at IS NOT NULL THEN ${said} ELSE ${before} END`;
+  })
+  .join(', ');
 
 function toFee(row: FeeRow): EventFee {
   return {
@@ -298,6 +393,7 @@ function toPayment(row: PaymentRow): FeePayment {
     openedAt: row.opened_at,
     saidAt: row.said_at,
     settledAt: row.settled_at,
+    refundedAt: row.refunded_at,
   };
 }
 
@@ -637,7 +733,7 @@ export class PostgresEventFeeRepository {
   /**
    * The attendee's row, created with a fresh code on first use; 'open' is
    * recorded once, with the row, in one statement. Later calls return the
-   * same code and keep `people` current until the row is settled.
+   * same code and keep `people` current until they say they paid.
    */
   async openPayment(
     feeId: string,
@@ -651,22 +747,25 @@ export class PostgresEventFeeRepository {
     }
     const existing = await this.pool.query<PaymentRow>(
       `UPDATE event_fee_payments p
-          SET people = CASE WHEN p.state IN ('unpaid', 'says_paid') THEN $3 ELSE p.people END
+          SET people = CASE WHEN p.state = 'unpaid' THEN $3 ELSE p.people END
          FROM event_fees f
         WHERE p.fee_id = $1 AND p.meetup_member_id = $2
           AND f.id = p.fee_id AND f.state = 'active'
       RETURNING p.fee_id, p.meetup_member_id, p.code, p.state, p.method, p.people,
-                p.amount_cents, p.opened_at, p.said_at, p.settled_at`,
+                p.amount_cents, p.opened_at, p.said_at, p.settled_at, p.refunded_at`,
       [feeId, meetupMemberId, people],
     );
     if (existing.rows[0]) {
-      return toPayment(existing.rows[0]);
+      const row = existing.rows[0];
+      return toPayment(
+        row.opened_at === null
+          ? { ...row, opened_at: await this.noteOpened(feeId, meetupMemberId) }
+          : row,
+      );
     }
-    for (let attempt = 0; attempt < DRAWS; attempt += 1) {
-      try {
-        // eslint-disable-next-line no-await-in-loop
-        const { rows } = await this.pool.query<PaymentRow>(
-          `WITH made AS (
+    const made = await this.withFreshCode(async (code) => {
+      const { rows } = await this.pool.query<PaymentRow>(
+        `WITH made AS (
              INSERT INTO event_fee_payments (fee_id, meetup_member_id, code, people, opened_at)
              SELECT id, $2, $3, $4, now() FROM event_fees
               WHERE id = $1 AND state = 'active'
@@ -676,20 +775,12 @@ export class PostgresEventFeeRepository {
              INSERT INTO event_fee_events (fee_id, action, actor, meetup_member_id)
              SELECT fee_id, 'open', meetup_member_id, meetup_member_id FROM made)
            SELECT ${PAYMENT_COLUMNS} FROM made`,
-          [feeId, meetupMemberId, this.newPayCode(), people],
-        );
-        if (rows[0]) {
-          return toPayment(rows[0]);
-        }
-        break;
-      } catch (error: unknown) {
-        if (!isUniqueViolation(error, 'event_fee_payments_code_key')) {
-          throw error;
-        }
-        if (attempt === DRAWS - 1) {
-          throw new Error('could not draw a free payment code');
-        }
-      }
+        [feeId, meetupMemberId, code, people],
+      );
+      return rows[0];
+    });
+    if (made) {
+      return toPayment(made);
     }
     // Nothing inserted: another request made the row first, or there is no
     // active fee.
@@ -705,7 +796,145 @@ export class PostgresEventFeeRepository {
     return toPayment(rows[0]);
   }
 
-  /** One attendee's row, if they have opened the pay page. */
+  /**
+   * The first time someone the host had already marked paid opens the page:
+   * recorded once, like any other opening.
+   */
+  private async noteOpened(
+    feeId: string,
+    meetupMemberId: string,
+  ): Promise<Date> {
+    const { rows } = await this.pool.query<{ opened_at: Date }>(
+      `WITH opened AS (
+         UPDATE event_fee_payments SET opened_at = now()
+          WHERE fee_id = $1 AND meetup_member_id = $2 AND opened_at IS NULL
+         RETURNING fee_id, meetup_member_id, opened_at),
+       noted AS (
+         INSERT INTO event_fee_events (fee_id, action, actor, meetup_member_id)
+         SELECT fee_id, 'open', meetup_member_id, meetup_member_id FROM opened)
+       SELECT opened_at FROM opened`,
+      [feeId, meetupMemberId],
+    );
+    return rows[0]?.opened_at ?? new Date();
+  }
+
+  /** Runs `insert` with a new code, again with another while it is taken. */
+  private async withFreshCode<T>(
+    insert: (code: string) => Promise<T>,
+  ): Promise<T> {
+    for (let attempt = 0; attempt < DRAWS; attempt += 1) {
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        return await insert(this.newPayCode());
+      } catch (error: unknown) {
+        if (!isUniqueViolation(error, 'event_fee_payments_code_key')) {
+          throw error;
+        }
+      }
+    }
+    throw new Error('could not draw a free payment code');
+  }
+
+  /**
+   * One press on the paid list, by the fee's own host. True when it changed
+   * the row; false when the row was not as the presser saw it (its state,
+   * amount or people), or the fee is not theirs, and then nothing is
+   * changed or recorded.
+   *
+   * The change and its trail row are one statement that holds only while
+   * the row is still what they saw, so of two presses at once one counts.
+   * The trail row carries the amount.
+   * - confirm keeps the amount recorded when they said they paid.
+   * - mark-paid records what the fee comes to now. Someone who never opened
+   *   the pay page has no row yet: marking them paid makes it, with a code.
+   *   After a refund it is a new payment.
+   * - undo puts back what was there before: a refund goes back to paid;
+   *   paid, to "says paid" with how they said they paid; and otherwise to
+   *   unpaid, or to the refund that came before.
+   *
+   * A removed fee can still be settled; nobody new is added to it.
+   */
+  async tick(input: Tick): Promise<boolean> {
+    const { feeId, meetupMemberId, actor, action, expect } = input;
+    const { people, amountCents } = input;
+    rowId(feeId);
+    memberId(meetupMemberId);
+    memberId(actor);
+    if (!Number.isInteger(people) || people < 1 || people > PEOPLE_MAX) {
+      throw new RangeError('people out of range');
+    }
+    if (!Number.isInteger(amountCents)) {
+      throw new RangeError('not an amount');
+    }
+    if (!TICK_FROM[action].includes(expect)) {
+      return false;
+    }
+    const marking = action === 'mark-paid';
+    const change = {
+      confirm: `state = 'paid', settled_at = now(), amount_cents = ${ROW_CENTS}`,
+      'mark-paid': `state = 'paid', settled_at = now(), people = $6::INTEGER,
+             amount_cents = $7::INTEGER, method = NULL, said_at = NULL,
+             refunded_at = NULL, ${KEEP_EARLIER}`,
+      undo:
+        expect === 'refunded'
+          ? `state = 'paid', refunded_at = NULL`
+          : expect === 'paid'
+            ? UNDO_PAID
+            : STEP_BACK,
+      refund: `state = 'refunded', refunded_at = now()`,
+    }[action];
+    const { rowCount } = await this.pool.query(
+      `WITH ticked AS (
+         UPDATE event_fee_payments p SET ${change}
+           FROM event_fees f
+          WHERE p.fee_id = $1 AND p.meetup_member_id = $2 AND p.state = $4
+            AND f.id = p.fee_id AND f.host_member_id = $3
+            AND ${
+              marking
+                ? 'f.amount_cents * $6::INTEGER = $7::INTEGER'
+                : `p.people = $6::INTEGER AND ${ROW_CENTS} = $7::INTEGER`
+            }
+         RETURNING p.fee_id, p.meetup_member_id)
+       INSERT INTO event_fee_events (fee_id, action, actor, meetup_member_id, detail)
+       SELECT fee_id, $5, $3, meetup_member_id, $8 FROM ticked`,
+      [
+        feeId,
+        meetupMemberId,
+        actor,
+        expect,
+        marking ? 'mark_paid' : action,
+        people,
+        amountCents,
+        `${action === 'undo' ? `from ${expect}, ` : ''}${amountCents} cents`,
+      ],
+    );
+    if (rowCount === 1) {
+      return true;
+    }
+    if (!marking || expect !== 'unpaid') {
+      return false;
+    }
+    return this.withFreshCode(async (code) => {
+      const made = await this.pool.query(
+        `WITH made AS (
+           INSERT INTO event_fee_payments
+             (fee_id, meetup_member_id, code, state, people, amount_cents, settled_at)
+           SELECT id, $2, $5, 'paid', $4::INTEGER, amount_cents * $4::INTEGER, now()
+             FROM event_fees
+            WHERE id = $1 AND host_member_id = $3 AND state = 'active'
+              AND amount_cents * $4::INTEGER = $6::INTEGER
+           ON CONFLICT (fee_id, meetup_member_id) DO NOTHING
+           RETURNING fee_id, meetup_member_id, amount_cents)
+         INSERT INTO event_fee_events (fee_id, action, actor, meetup_member_id, detail)
+         SELECT fee_id, 'mark_paid', $3, meetup_member_id, amount_cents || ' cents'
+           FROM made`,
+        [feeId, meetupMemberId, actor, people, code, amountCents],
+      );
+      return made.rowCount === 1;
+    });
+  }
+
+  /** One attendee's row: they opened the pay page, or were marked paid. */
   async paymentOf(
     feeId: string,
     meetupMemberId: string,
@@ -722,41 +951,72 @@ export class PostgresEventFeeRepository {
 
   /**
    * "I've paid", by the attendee: unpaid becomes says_paid, with how they
-   * paid, and the trail row is written in the same statement. It is their
-   * word only; the host's tick is what makes a row paid. Saying it twice
-   * changes nothing ('already'); a row the host has settled is not touched
-   * ('settled'); no row, or a fee that is removed, is 'none'.
+   * paid and `amountCents`, and the trail row, with both, is written in the
+   * same statement. It is their word only; the host's tick is what makes a
+   * row paid. After a refund they can say it again. Saying it twice changes
+   * nothing ('already'); a row the host has marked paid is not touched
+   * ('settled'); no row, or a fee that is removed, is 'none'. When
+   * `amountCents`, what they saw, is not what `people` owe now, nothing is
+   * changed or recorded ('changed').
    */
   async sayPaid(
     feeId: string,
     meetupMemberId: string,
     method: PayMethod,
-  ): Promise<'said' | 'already' | 'settled' | 'none'> {
+    people: number,
+    amountCents: number,
+  ): Promise<'said' | 'already' | 'settled' | 'changed' | 'none'> {
     rowId(feeId);
     memberId(meetupMemberId);
+    if (!Number.isInteger(people) || people < 1 || people > PEOPLE_MAX) {
+      throw new RangeError('people out of range');
+    }
     if (!PAY_METHODS.includes(method)) {
       throw new RangeError('not a way to pay');
+    }
+    if (!Number.isInteger(amountCents)) {
+      throw new RangeError('not an amount');
     }
     const { rowCount } = await this.pool.query(
       `WITH said AS (
          UPDATE event_fee_payments p
-            SET state = 'says_paid', method = $3, said_at = now()
+            SET state = 'says_paid', method = $3, said_at = now(),
+                people = $4::INTEGER, amount_cents = $5::INTEGER,
+                settled_at = NULL, refunded_at = NULL, ${KEEP_EARLIER}
            FROM event_fees f
-          WHERE p.fee_id = $1 AND p.meetup_member_id = $2 AND p.state = 'unpaid'
+          WHERE p.fee_id = $1 AND p.meetup_member_id = $2
+            AND p.state IN ('unpaid', 'refunded')
             AND f.id = p.fee_id AND f.state = 'active'
+            AND f.amount_cents * $4::INTEGER = $5::INTEGER
          RETURNING p.fee_id, p.meetup_member_id)
        INSERT INTO event_fee_events (fee_id, action, actor, meetup_member_id, detail)
-       SELECT fee_id, 'say_paid', meetup_member_id, meetup_member_id, $3 FROM said`,
-      [feeId, meetupMemberId, method],
+       SELECT fee_id, 'say_paid', meetup_member_id, meetup_member_id, $6 FROM said`,
+      [
+        feeId,
+        meetupMemberId,
+        method,
+        people,
+        amountCents,
+        `${method}, ${amountCents} cents`,
+      ],
     );
     if (rowCount === 1) {
       return 'said';
     }
-    return this.standing(feeId, meetupMemberId, 'says_paid');
+    const state = await this.stateOf(feeId, meetupMemberId);
+    if (state === undefined) {
+      return 'none';
+    }
+    if (state === 'says_paid') {
+      return 'already';
+    }
+    // Still to be paid: only the amount can have stood in the way.
+    return state === 'paid' ? 'settled' : 'changed';
   }
 
   /**
-   * Taking "I've paid" back: says_paid becomes unpaid. Once the host has
+   * Taking "I've paid" back: says_paid becomes unpaid, or the refund that
+   * came before. Once the host has
    * settled the row it is theirs to change, not the attendee's ('settled').
    */
   async unsay(
@@ -768,7 +1028,7 @@ export class PostgresEventFeeRepository {
     const { rowCount } = await this.pool.query(
       `WITH back AS (
          UPDATE event_fee_payments p
-            SET state = 'unpaid', method = NULL, said_at = NULL
+            SET ${STEP_BACK}
            FROM event_fees f
           WHERE p.fee_id = $1 AND p.meetup_member_id = $2 AND p.state = 'says_paid'
             AND f.id = p.fee_id AND f.state = 'active'
@@ -780,28 +1040,24 @@ export class PostgresEventFeeRepository {
     if (rowCount === 1) {
       return 'unsaid';
     }
-    return this.standing(feeId, meetupMemberId, 'unpaid');
+    const state = await this.stateOf(feeId, meetupMemberId);
+    if (state === 'unpaid') {
+      return 'already';
+    }
+    return state === 'paid' || state === 'refunded' ? 'settled' : 'none';
   }
 
-  /** Why a say or unsay changed nothing. */
-  private async standing(
+  /** Why a say or unsay changed nothing: the row's state, on an active fee. */
+  private async stateOf(
     feeId: string,
     meetupMemberId: string,
-    same: PaymentState,
-  ): Promise<'already' | 'settled' | 'none'> {
+  ): Promise<PaymentState | undefined> {
     const { rows } = await this.pool.query<{ state: PaymentState }>(
       `SELECT p.state FROM event_fee_payments p JOIN event_fees f ON f.id = p.fee_id
         WHERE p.fee_id = $1 AND p.meetup_member_id = $2 AND f.state = 'active'`,
       [feeId, meetupMemberId],
     );
-    const state = rows[0]?.state;
-    if (state === undefined) {
-      return 'none';
-    }
-    if (state === same) {
-      return 'already';
-    }
-    return state === 'paid' || state === 'refunded' ? 'settled' : 'none';
+    return rows[0]?.state;
   }
 
   async paymentsOf(feeId: string): Promise<FeePayment[]> {

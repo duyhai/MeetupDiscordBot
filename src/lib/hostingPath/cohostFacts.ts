@@ -17,7 +17,8 @@ export interface FactSources {
   deadlineMs?: number;
 }
 
-const suspendedNow = async (
+/** An active suspension. Rejects when that cannot be read. */
+export const suspendedNow = async (
   sources: Pick<FactSources, 'suspensions' | 'now'>,
   memberId: string,
 ): Promise<boolean> =>

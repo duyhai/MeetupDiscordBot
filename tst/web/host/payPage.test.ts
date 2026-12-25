@@ -99,6 +99,7 @@ const paid = (over: Partial<FeePayment> = {}): FeePayment => ({
   openedAt: new Date('2026-12-02T20:00:00Z'),
   saidAt: new Date('2026-12-03T20:00:00Z'),
   settledAt: new Date('2026-12-06T20:00:00Z'),
+  refundedAt: null,
   ...over,
 });
 
@@ -693,7 +694,146 @@ describe('already paid', () => {
   });
 });
 
+describe('refunded, and still going', () => {
+  const refunded = paid({
+    state: 'refunded',
+    people: 1,
+    amountCents: 1500,
+    settledAt: new Date('2026-12-04T20:00:00Z'),
+    refundedAt: new Date('2026-12-06T20:00:00Z'),
+  });
+  const again = () =>
+    signedIn({
+      me: 'guest',
+      seed: {
+        fees: [sampleFee({ hostMemberId: DEE, amountCents: 2000 })],
+        handles: { [DEE]: SAMPLE_HANDLES },
+        payments: [refunded],
+      },
+    });
+  const foldOf = (text: string) =>
+    /<details class="acc"( open)?> ?<summary>Pay again<\/summary>(.*?)<\/details>/.exec(
+      text,
+    );
+
+  it('says when it was refunded, and folds away how to pay again, at what they owe now', async () => {
+    const { get } = await again();
+    const text = squash((await get()).text);
+    expect(text).toContain('<strong>Refunded on Dec 6</strong>');
+    expect(text).toContain('<span class="n">$15</span>');
+    const fold = foldOf(text);
+    expect(fold?.[1]).toBeUndefined();
+    expect(fold?.[2]).toContain('<span class="v" id="pay-amount">$40</span>');
+    expect(fold?.[2]).toContain('action="/host/pay/said"');
+    // Picking another way to pay reloads the page: the fold stays open.
+    const zelle = foldOf(squash((await get(`${PAY}?app=zelle`)).text));
+    expect(zelle?.[1]).toBe(' open');
+    expect(zelle?.[2]).toContain('paid with Zelle');
+  });
+
+  it('they can say they paid again: a new amount, and the page says so', async () => {
+    const { get, post, payments } = await again();
+    const res = await post('said', {
+      slug: SLUG,
+      method: 'zelle',
+      amount: '4000',
+    });
+    expect(res.status).toBe(303);
+    expect(payments[0]).toMatchObject({
+      state: 'says_paid',
+      method: 'zelle',
+      people: 2,
+      amountCents: 4000,
+    });
+    const text = squash((await get()).text);
+    expect(text).toContain('You said you paid with Zelle on Dec 6');
+    expect(text).toContain('<span class="n">$40</span>');
+  });
+});
+
+describe('the pay-by date', () => {
+  // The event is on Friday, Dec 11; the fee is due on Wednesday, Dec 9.
+  it.each([
+    ['on the day itself', '2026-12-10T07:30:00Z', 'by Wed, Dec 9'],
+    ['the day after', '2026-12-10T08:30:00Z', 'due now'],
+  ])('%s: %s', async (_name, at, says) => {
+    const { get } = await signedIn({ payNow: () => Date.parse(at) });
+    expect(squash((await get()).text)).toContain(
+      `to <bdi>Sample Dee</bdi> · ${says}</span`,
+    );
+  });
+
+  it('someone who paid, or says so, is never told it is due now', async () => {
+    for (const state of ['paid', 'says_paid'] as const) {
+      // eslint-disable-next-line no-await-in-loop
+      const { get } = await signedIn({
+        payNow: () => Date.parse('2026-12-10T20:00:00Z'),
+        seed: {
+          fees: [sampleFee({ hostMemberId: DEE })],
+          handles: { [DEE]: SAMPLE_HANDLES },
+          payments: [paid({ state })],
+        },
+      });
+      // eslint-disable-next-line no-await-in-loop
+      const text = squash((await get()).text);
+      expect(text).toContain('by Wed, Dec 9');
+      expect(text).not.toContain('due now');
+    }
+  });
+});
+
 describe("I've paid, and taking it back", () => {
+  it.each([
+    ['', 'Venmo'],
+    ['?app=zelle', 'Zelle'],
+    ['?app=paypal', 'PayPal'],
+  ])('the button names the app it records (%s)', async (query, name) => {
+    const { get } = await signedIn();
+    const text = squash((await get(`${PAY}${query}`)).text);
+    expect(text).toContain(`I&#39;ve paid with ${name}`);
+    expect(text).toContain('name="amount" value="1500"');
+  });
+
+  it('when the amount changed since the page was opened: refused, nothing saved', async () => {
+    const { get, post, fees, payments } = await signedIn();
+    await get();
+    const fee = fees.get('1');
+    if (fee) {
+      fee.amountCents = 2000;
+    }
+    const res = await post('said', {
+      slug: SLUG,
+      method: 'venmo',
+      amount: '1500',
+    });
+    expect(res.status).toBe(409);
+    expect(res.text).toContain('The amount is now $20');
+    expect(payments[0].state).toBe('unpaid');
+  });
+
+  it('when the amount changes between the check and the save: refused the same way, nothing saved', async () => {
+    const { get, post, fees, payments, store, trail } = await signedIn();
+    await get();
+    const save = store.sayPaid.getMockImplementation();
+    store.sayPaid.mockImplementationOnce(async (...args) => {
+      const fee = fees.get('1');
+      if (fee) {
+        fee.amountCents = 2000;
+      }
+      return save ? save(...args) : ('none' as const);
+    });
+    const res = await post('said', {
+      slug: SLUG,
+      method: 'venmo',
+      amount: '1500',
+    });
+    expect(store.sayPaid).toHaveBeenCalledWith('1', ME, 'venmo', 1, 1500);
+    expect(res.status).toBe(409);
+    expect(res.text).toContain('The amount is now $20. Nothing was saved.');
+    expect(payments[0]).toMatchObject({ state: 'unpaid', amountCents: null });
+    expect(trail.map((row) => row.action)).toEqual(['open']);
+  });
+
   it('sets says_paid with how they paid, writes the trail row, and goes back to the page', async () => {
     const { get, post, payments, trail } = await signedIn();
     const page = squash((await get()).text);
@@ -712,7 +852,7 @@ describe("I've paid, and taking it back", () => {
     ]);
     expect(trail.map((row) => row.action)).toEqual(['open', 'say_paid']);
     const after = squash((await get()).text);
-    expect(after).toContain('You said you paid on Dec 6');
+    expect(after).toContain('You said you paid with Venmo on Dec 6');
     expect(after).toContain('action="/host/pay/unsay"');
   });
 
@@ -926,7 +1066,7 @@ describe("I've paid, and taking it back", () => {
       meetupMemberId: '5001',
       member: '5001',
     });
-    expect(store.sayPaid).toHaveBeenCalledWith('1', ME, 'venmo');
+    expect(store.sayPaid).toHaveBeenCalledWith('1', ME, 'venmo', 1, 1500);
   });
 
   it.each([
