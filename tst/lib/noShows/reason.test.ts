@@ -2,15 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { isReason, reasonOf } from '../../../src/lib/noShows/reason.js';
 
-const HIDDEN = [
-  '\u061c',
-  '\u200b',
-  '\u200c',
-  '\u200d',
-  '\u2060',
-  '\u180e',
-  '\ufeff',
-];
+const HIDDEN = ['\u061c', '\u200b', '\u2060', '\u180e', '\ufeff'];
 
 describe('the reason a host gives', () => {
   it('is one line, without characters nobody can see', () => {
@@ -24,9 +16,21 @@ describe('the reason a host gives', () => {
     expect(reasonOf('Xe bị hỏng ❤️')).toBe('Xe bị hỏng ❤️');
   });
 
+  it('keeps the joiners inside it that some emoji and scripts need', () => {
+    for (const text of [
+      'Sick child 👨\u200d👩\u200d👧 at home',
+      'می\u200cخواهم',
+    ]) {
+      expect(reasonOf(` ${text}\u200d `)).toBe(text);
+      expect(isReason(text)).toBe(true);
+    }
+  });
+
   it('is none when nothing in it can be seen', () => {
     for (const c of [
       ...HIDDEN,
+      '\u200c',
+      '\u200d',
       '',
       ' ',
       '\u00ad',

@@ -5,8 +5,13 @@
  */
 export const FORGIVE_REASON_MAX = 200;
 
-/** Characters of no width: they could hide in a reason, or be all of it. */
-const NO_WIDTH = /[\u061c\u180e\u200b-\u200d\u2060-\u2064\ufeff]+/gu;
+/**
+ * Characters of no width that nothing needs. The two joiners (U+200C, U+200D)
+ * stay inside a reason: some emoji and scripts are written with them.
+ */
+const NO_WIDTH = /[\u061c\u180e\u200b\u2060-\u2064\ufeff]+/gu;
+/** Spaces and joiners at either end. */
+const ENDS = /^(?:\s|\u200c|\u200d)+|(?:\s|\u200c|\u200d)+$/gu;
 
 /**
  * One line: characters of no width go; control characters, line breaks and
@@ -20,7 +25,7 @@ const oneLine = (text: string): string =>
       ' ',
     )
     .replace(/\s+/g, ' ')
-    .trim();
+    .replace(ENDS, '');
 
 /** Whether anything in it can be seen. U+2800 is a blank that is no space. */
 const isVisible = (text: string): boolean =>

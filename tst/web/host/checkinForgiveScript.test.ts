@@ -180,7 +180,7 @@ describe('CHECKIN_FORGIVE_SCRIPT', () => {
     [
       401,
       {},
-      'You are signed out, so that did not save. Copy your reason, sign in again, then forgive them again.',
+      'You are signed out, so that did not save. Copy your reason, sign in again, then close this window and forgive them again.',
     ],
     [429, undefined, 'Please wait a minute'],
     [503, undefined, 'This no-show still counts.'],

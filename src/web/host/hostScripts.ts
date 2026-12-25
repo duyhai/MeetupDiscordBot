@@ -508,7 +508,8 @@ document.addEventListener('submit',function(e){
     if(late){return;}
     if(d.ok&&d.to){go(d.to);return;}
     fail(d.out?'You are signed out, so that did not save. '
-        +(yes?(typed(f)?'Copy your reason, sign in again':'Sign in again')+', then forgive them again.'
+        +(yes?(typed(f)?'Copy your reason, sign in again, then close this window and forgive them again.'
+          :'Sign in again, then forgive them again.')
           :'Sign in again, then take it back again.')
       :d.message?d.message
       :d.status===429?'That did not save. Please wait a minute and try again.'

@@ -698,8 +698,9 @@ imported; ones already stored stay as they are and can still be lifted.
     cannot be read, Forgive is hidden and marking goes on.
   - *A forgiven no-show that is gone from Meetup.* When Meetup alone had it, a
     host's forgiveness ends the next time the event's check-in page is opened
-    after a whole read of Meetup without it; else a later no-show would be
-    forgiven by itself. Never after a read that failed or came back empty,
+    after a complete read of Meetup without it; else a later no-show would be
+    forgiven by itself. Complete: every entry could be read, and there are as
+    many different people as Meetup's own total. Never after another read,
     and never leadership's answer. The report build does not do this: it only
     reads, the slash commands share it, and it starts over after a refused
     sign-in. So nothing ends while nobody opens the page.

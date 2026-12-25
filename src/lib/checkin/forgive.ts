@@ -132,7 +132,8 @@ export function hostNoShow(input: {
 /**
  * Whose no-show at this event a host forgave, though neither place has it
  * any more: Meetup alone had it, and a whole read since does not. A read
- * that does not say, or came back empty, says nothing about anyone.
+ * that may be missing someone (no `readAt`), does not say, or came back
+ * empty, says nothing about anyone.
  */
 export function outlivedForgiveness(
   event: Pick<CheckinEvent, 'eventId' | 'going' | 'meetupSays' | 'readAt'>,
