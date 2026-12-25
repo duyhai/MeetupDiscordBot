@@ -11,6 +11,11 @@
  */
 import { Logger } from 'tslog';
 
+import {
+  ReadNotThere,
+  notThereOrNone,
+  withoutNoShows,
+} from '../noShows/attendance.js';
 import type { SnapshotRun } from '../repositories/postgresSnapshotRepository.js';
 import type { LeaderboardStore } from '../repositories/postgresLeaderboardRepository.js';
 import { AwardBoard, awardBoards } from './awards.js';
@@ -42,6 +47,8 @@ export interface LeaderboardDeps {
     lastCompleteListing(): Promise<Date | undefined>;
   }>;
   now: () => Date;
+  /** Tests only: our own no-shows, out of every event's attendance. */
+  notThere?: ReadNotThere;
   /** Tests: AWARD_BUDGET_MS, CACHE_MS, AWARD_RETRY_MS. */
   awardBudgetMs?: number;
   cacheMs?: number;
@@ -189,12 +196,13 @@ export function createLeaderboardLoader(deps: LeaderboardDeps): {
     nowDate: Date,
   ): Promise<{ view: LeaderboardView; cacheable: boolean }> {
     const store = await deps.store();
-    const [all, names, awarded] = await Promise.all([
+    const [all, names, awarded, notThere] = await Promise.all([
       store.hostedEvents(),
       store.hostNames(),
       awardedOrNone(store),
+      notThereOrNone(deps.notThere),
     ]);
-    const events = countedEvents(all);
+    const events = withoutNoShows(countedEvents(all), notThere);
     const byHost = eventsByHost(events);
     const firstHosted = firstHostedDays(byHost);
     const byMonth = countsByMonth(events);

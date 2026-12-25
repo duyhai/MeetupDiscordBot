@@ -28,8 +28,18 @@
  * aggregate rows; this module only adds those up, and caches the result per
  * snapshot run (the page runs in the bot's process).
  */
+import { Logger } from 'tslog';
+
 import { pacificDayOf } from '../leaderboard/standings.js';
+import {
+  NotThere,
+  NotTherePairs,
+  ReadNotThere,
+  readNotThere,
+} from '../noShows/attendance.js';
 import type { SnapshotRun } from '../repositories/postgresSnapshotRepository.js';
+
+const logger = new Logger({ name: 'retention' });
 
 /** One first-event month (Pacific). Counts of members throughout. */
 export interface CohortMonth {
@@ -525,19 +535,36 @@ export function thirdEventFollowUp(
 
 export interface RetentionDeps {
   store: () => Promise<{
-    aggregates(): Promise<RetentionAggregates>;
+    aggregates(notThere?: NotTherePairs): Promise<RetentionAggregates>;
   }>;
   snapshot: () => Promise<{
     hasFinishedFull(): Promise<boolean>;
     lastFinishedRun(): Promise<SnapshotRun | undefined>;
   }>;
   now: () => Date;
+  /** Tests only: our own no-shows, who did not attend. */
+  notThere?: ReadNotThere;
+}
+
+/** Our own no-shows, `notThere` absent while the switch is off; undefined when they cannot be read. */
+async function ourMarks(
+  deps: RetentionDeps,
+): Promise<{ notThere: NotThere | undefined } | undefined> {
+  try {
+    return { notThere: await (deps.notThere ?? (() => readNotThere()))() };
+  } catch (error: unknown) {
+    logger.warn(
+      `Our no-show marks could not be read: ${error instanceof Error ? error.name : 'Error'}`,
+    );
+    return undefined;
+  }
 }
 
 /**
  * A loader with its own cache: one per process. The aggregates are computed
  * once per snapshot run (keyed by run id and finish time, as the
- * leaderboard's loader) and kept until the next run; concurrent misses
+ * leaderboard's loader) and kept until the next run, or until our own
+ * no-show marks change; concurrent misses
  * share one query. A page view then costs the two small run reads. load()
  * throws when the database cannot be read.
  */
@@ -565,10 +592,19 @@ export function createRetentionLoader(deps: RetentionDeps): {
       if (!(await snapshot.hasFinishedFull())) {
         return { ready: false };
       }
-      const run = await snapshot.lastFinishedRun();
+      const [run, ours] = await Promise.all([
+        snapshot.lastFinishedRun(),
+        ourMarks(deps),
+      ]);
       const order = run?.finishedAt?.getTime() ?? 0;
       const id = run?.id ?? 0;
-      const key = `${run?.id ?? ''}:${run?.finishedAt?.getTime() ?? ''}`;
+      const runKey = `${run?.id ?? ''}:${run?.finishedAt?.getTime() ?? ''}:`;
+      if (ours === undefined && cached?.key.startsWith(runKey)) {
+        // Our marks cannot be read now: the numbers that had them stay.
+        return cached.view;
+      }
+      // A mark made or corrected since makes another key, so new numbers.
+      const key = `${runKey}${ours ? (ours.notThere?.print() ?? '') : 'unread'}`;
       if (cached?.key === key) {
         return cached.view;
       }
@@ -585,7 +621,7 @@ export function createRetentionLoader(deps: RetentionDeps): {
         const asOf = pacificDayOf(run?.finishedAt ?? deps.now());
         const promise = deps
           .store()
-          .then((store) => store.aggregates())
+          .then((store) => store.aggregates(ours?.notThere?.pairs()))
           .then((aggregates): RetentionView => ({
             ready: true,
             updatedAt: run?.finishedAt,

@@ -145,7 +145,13 @@ export function snapshotWrapped(reader: SnapshotReader): SnapshotWrapped {
 
 export type SnapshotBuildDeps = Pick<
   BuildDeps,
-  'claimBuild' | 'findByMeetupId' | 'isPresent' | 'now' | 'log' | 'onProgress'
+  | 'claimBuild'
+  | 'findByMeetupId'
+  | 'isPresent'
+  | 'now'
+  | 'log'
+  | 'onProgress'
+  | 'notThere'
 > & { attendees: AttendeeReader };
 
 /**

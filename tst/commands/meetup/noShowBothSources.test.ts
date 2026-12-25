@@ -169,3 +169,31 @@ describe('/meetup_get_noshow_event_stats with both places', () => {
     expect(world.calls).toEqual([]);
   });
 });
+
+describe('/meetup_get_host_event_stats with both places', () => {
+  const hostStats = async () => {
+    state.events.length = 0;
+    await new MeetupGetEventStatsCommands().meetupGetHostEventStatsHandler(
+      2026,
+      9,
+      undefined,
+      undefined,
+      fakeInteraction(recorder as never),
+    );
+    return attached();
+  };
+
+  it('counts RSVPs without a no-show only our site has', async () => {
+    vi.mocked(openNoShowSiteFacts).mockResolvedValue(undefined);
+    const off = await hostStats();
+    ours([[B, '1002', 'no-show']]);
+    const on = await hostStats();
+    expect(off.match(/\(1\/10\)/g)).toHaveLength(2);
+    expect(on.match(/\(1\/10\)/g)).toHaveLength(1);
+    expect(on.match(/\(0\/10\)/g)).toHaveLength(1);
+
+    // Unreadable: Meetup's counts, not an error.
+    vi.mocked(openNoShowSiteFacts).mockRejectedValue(new Error('no database'));
+    expect(await hostStats()).toBe(off);
+  });
+});

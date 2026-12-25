@@ -25,6 +25,7 @@ import {
   previousPeriod,
 } from '../reports/period.js';
 import type { ReadLimit } from '../repositories/dashboardPool.js';
+import type { AttendanceFact } from './attendance.js';
 import type { NoShowPayload } from '../reports/types.js';
 import {
   WORKSPACE_FIRST_PERIOD,
@@ -76,6 +77,7 @@ export interface NoShowFactsDeps {
       | 'decide'
       | 'forgive'
       | 'storedDifferences'
+      | 'forAttendance'
     >
   >;
   names(): Promise<Pick<PostgresIdentityRepository, 'listIdentityNames'>>;
@@ -312,4 +314,19 @@ export async function waitingNoShowMarks(
     count: waiting.reduce((sum, { count }) => sum + count, 0),
     ...(oldest && { oldest }),
   };
+}
+
+/**
+ * Our side of everyone who may not have been at an event, for the numbers
+ * that count attendance (attendance.ts has the rule); undefined while the
+ * switch is off.
+ */
+export async function openAttendanceFacts(
+  deps: NoShowFactsDeps = production,
+): Promise<{ since: Date; about: AttendanceFact[] } | undefined> {
+  if (!(await switchedOn(deps))) {
+    return undefined;
+  }
+  const since = await firstOnAt(deps);
+  return { since, about: await (await deps.sources()).forAttendance() };
 }

@@ -8,6 +8,7 @@ import {
   collectHostStats,
   formatHallOfFamePost,
 } from '../helpers/hallOfFame.js';
+import { noShowKey } from '../noShows/merge.js';
 import { linkStr } from '../../util/discord.js';
 import { tz } from '../../util/timezone.js';
 import {
@@ -55,6 +56,8 @@ export async function buildHallOfFameReport(
   window: ReportWindow,
   data: MonthData,
   asOf: Date,
+  /** Keys (noShowKey) of who was not there, by our own marks (notThereInMonth). */
+  notThere?: ReadonlySet<string>,
 ): Promise<HallOfFamePayload> {
   const { hostStats, totalEvents } = collectHostStats(
     data.events.filter(countsAsHosted),
@@ -70,7 +73,14 @@ export async function buildHallOfFameReport(
     events: events.map((event) => ({
       ...toEventRef(event),
       maxTickets: event.maxTickets,
-      attendance: attendanceCount(data.rsvps.get(event.id) ?? []),
+      attendance: attendanceCount(
+        (data.rsvps.get(event.id) ?? []).filter(
+          ({ member }) =>
+            !notThere?.has(
+              noShowKey({ eventId: event.id, memberId: member.id }),
+            ),
+        ),
+      ),
       eventHosts: event.eventHosts.map(({ member }) => ({
         member: toMemberRef(member),
       })),

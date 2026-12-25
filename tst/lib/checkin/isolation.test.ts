@@ -199,6 +199,7 @@ describe('check-in isolation', () => {
       'decideNoShow',
       'forgiveNoShow',
       'liveNoShowSide',
+      'openAttendanceFacts',
       'openNoShowSiteFacts',
       'waitingNoShowMarks',
     ]);

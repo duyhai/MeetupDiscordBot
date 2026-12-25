@@ -1,0 +1,261 @@
+import pg from 'pg';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
+
+import type { CheckinAnswer } from '../../src/lib/checkin/types.js';
+import { FEATURES, FeatureKey } from '../../src/lib/features/flags.js';
+import { attendedCount } from '../../src/lib/hostingPath/progress.js';
+import {
+  LeaderboardView,
+  createLeaderboardLoader,
+} from '../../src/lib/leaderboard/leaderboard.js';
+import { notThereOrNone } from '../../src/lib/noShows/attendance.js';
+import { ensureDashboardSchema } from '../../src/lib/repositories/dashboardPool.js';
+import {
+  PostgresCheckinRepository,
+  ensureCheckinSchema,
+} from '../../src/lib/repositories/postgresCheckinRepository.js';
+import { PostgresCohostOverviewRepository } from '../../src/lib/repositories/postgresCohostOverviewRepository.js';
+import { PostgresFeatureFlagRepository } from '../../src/lib/repositories/postgresFeatureFlagRepository.js';
+import { PostgresLeaderboardRepository } from '../../src/lib/repositories/postgresLeaderboardRepository.js';
+import { PostgresNoShowSourcesRepository } from '../../src/lib/repositories/postgresNoShowSourcesRepository.js';
+import { PostgresRetentionRepository } from '../../src/lib/repositories/postgresRetentionRepository.js';
+import { PostgresSnapshotRepository } from '../../src/lib/repositories/postgresSnapshotRepository.js';
+import { createRetentionLoader } from '../../src/lib/retention/retention.js';
+import { snapshotWrapped } from '../../src/lib/snapshot/wrapped.js';
+import { buildWrappedYear } from '../../src/lib/wrapped/build.js';
+import { useIsolatedSchema } from './isolatedSchema.js';
+
+// Every number made from the snapshot, over real Postgres, with a host's
+// no-show marks stored: as today while either switch is off, and without
+// the people who were not there once both are on.
+// Requires DATABASE_URL against a throwaway Postgres; skipped otherwise.
+const POSTGRES_AVAILABLE = Boolean(process.env.DATABASE_URL);
+
+const HOST = '4242';
+const ANA = '1001';
+const BO = '1002';
+const LEAD = '223456789012345678';
+const OUR_TABLES = /event_checkin_|no_show_(?:decision|forgiveness)/;
+const NOW = new Date('2026-12-01T20:00:00Z');
+
+(POSTGRES_AVAILABLE ? describe : describe.skip)(
+  'a no-show marked on our site, in the numbers',
+  () => {
+    let schema: { drop(): Promise<void> };
+    let pool: pg.Pool;
+    let checkin: PostgresCheckinRepository;
+    const feature = FEATURES['no-shows-both-sources'] as { built: boolean };
+
+    beforeAll(async () => {
+      schema = await useIsolatedSchema('no_show_attendance');
+      pool = new pg.Pool({
+        connectionString: process.env.DATABASE_URL,
+        max: 4,
+      });
+      await ensureDashboardSchema(pool);
+      await ensureCheckinSchema(pool);
+      checkin = new PostgresCheckinRepository(pool);
+      const snapshot = new PostgresSnapshotRepository(pool);
+      const event = (eventId: string, day: string) => ({
+        eventId,
+        title: `Sample ${eventId}`,
+        dateTime: new Date(`${day}T20:00:00Z`),
+        eventUrl: null as string | null,
+        status: 'PAST' as const,
+        hostIds: [HOST],
+        yesCount: 3,
+        waitlistCount: 0,
+      });
+      await snapshot.upsertEvents(
+        [
+          event('9001', '2026-09-05'),
+          event('9002', '2026-10-05'),
+          event('9003', '2026-11-05'),
+        ],
+        NOW,
+      );
+      for (const id of ['9001', '9002', '9003']) {
+        // eslint-disable-next-line no-await-in-loop
+        await snapshot.replaceRsvps(
+          id,
+          [
+            { memberId: ANA, status: 'YES' },
+            { memberId: BO, status: id === '9002' ? 'ATTENDED' : 'YES' },
+            { memberId: '1003', status: 'YES' },
+          ],
+          NOW,
+        );
+      }
+      const run = await snapshot.startRun('job', 'full');
+      await snapshot.finishRun(run.id);
+    });
+
+    afterEach(() => {
+      feature.built = false;
+    });
+
+    afterAll(async () => {
+      await pool.end();
+      await schema.drop();
+    });
+
+    async function setStage(key: FeatureKey, stage: 'off' | 'on') {
+      const flags = await PostgresFeatureFlagRepository.instance();
+      const { version } = await flags.get(key);
+      await flags.set(key, { stage, percent: 0 }, version, LEAD);
+    }
+    /** As if the switch had first been on at `at`. */
+    async function onSince(at: string) {
+      await pool.query('ALTER TABLE feature_flag_events DISABLE TRIGGER USER');
+      await pool.query('UPDATE feature_flag_events SET at = $1', [at]);
+      await pool.query('ALTER TABLE feature_flag_events ENABLE TRIGGER USER');
+    }
+    const mark = (
+      eventId: string,
+      memberId: string,
+      answer: CheckinAnswer | null = 'no-show',
+    ) => checkin.mark({ eventId, memberId, answer, markedBy: HOST, at: NOW });
+
+    /** Every reader with its production default, each on a new cache. */
+    async function numbers() {
+      const snapshot = new PostgresSnapshotRepository(pool);
+      const store = async () => snapshot;
+      const now = () => NOW;
+      const board = (await createLeaderboardLoader({
+        store: async () => new PostgresLeaderboardRepository(pool),
+        snapshot: store,
+        now,
+      }).load()) as LeaderboardView;
+      const retention = await createRetentionLoader({
+        store: async () => new PostgresRetentionRepository(pool),
+        snapshot: store,
+        now,
+      }).load();
+      const steps = await (
+        await PostgresCohostOverviewRepository.instance()
+      ).steps((await notThereOrNone())?.pairs());
+      const wrapped = snapshotWrapped(snapshot);
+      const { builtAt: _builtAt, ...ana } = await buildWrappedYear(
+        {
+          attendees: wrapped.attendees,
+          findByMeetupId: async (id) => ({ discordUserId: `d${id}` }) as never,
+          isPresent: async () => true,
+          now,
+        },
+        ANA,
+        2026,
+        await wrapped.sources(ANA),
+      );
+      return {
+        ana: await attendedCount(snapshot, ANA),
+        bo: await attendedCount(snapshot, BO),
+        attendance: board.events.map((e) => e.attendance).sort(),
+        retention,
+        steps,
+        wrapped: ana,
+      };
+    }
+
+    it('off, locked, on, corrected, forgiven, contradicted, and off again', async () => {
+      const today = await numbers();
+      expect(today).toMatchObject({ ana: 3, bo: 3, attendance: [3, 3, 3] });
+      expect(today.wrapped.stats.attendedThisYear).toBe(3);
+
+      await mark('9002', ANA);
+      // Never on Meetup's list: in none of its totals.
+      await mark('9002', '7777');
+      await setStage('check-in', 'on');
+      await setStage('no-shows-both-sources', 'on');
+      await onSince('2026-09-20T00:00:00Z');
+
+      // Locked as it ships: nothing changes and none of our tables is read.
+      const query = vi.spyOn(pg.Client.prototype, 'query');
+      expect(await numbers()).toEqual(today);
+      const sent = (query.mock.calls as unknown[][]).map(([first]) => {
+        return typeof first === 'string'
+          ? first
+          : ((first as { text?: string }).text ?? '');
+      });
+      query.mockRestore();
+      expect(sent.length).toBeGreaterThan(0);
+      expect(sent.filter((sql) => OUR_TABLES.test(sql))).toEqual([]);
+
+      feature.built = true;
+      const marked = await numbers();
+      expect(marked).toMatchObject({ ana: 2, bo: 3, attendance: [2, 3, 3] });
+      expect(marked.wrapped.stats.attendedThisYear).toBe(2);
+      expect(marked.retention).not.toEqual(today.retention);
+      expect(marked.steps).not.toEqual(today.steps);
+
+      // An event before the switch was first on never counts.
+      await mark('9001', ANA);
+      expect(await numbers()).toEqual(marked);
+
+      // Forgiven: not held against them, but they were not there.
+      await mark('9002', ANA, 'forgiven');
+      expect((await numbers()).ana).toBe(2);
+
+      // Meetup has since marked them too: out of its total already.
+      await pool.query(
+        `UPDATE meetup_events SET yes_count = 2 WHERE event_id = '9002'`,
+      );
+      expect((await numbers()).attendance).toEqual([2, 3, 3]);
+      await pool.query(
+        `UPDATE meetup_events SET yes_count = 3 WHERE event_id = '9002'`,
+      );
+
+      // The host corrects it: everything is as before the mark.
+      await mark('9002', ANA, 'here');
+      await mark('9002', '7777', 'here');
+      expect(await numbers()).toEqual(today);
+
+      // Meetup says Bo attended: there, until leadership counts it.
+      await mark('9002', BO);
+      expect(await numbers()).toEqual(today);
+      const sources = await PostgresNoShowSourcesRepository.instance();
+      const decide = async (counts: boolean, version: number) =>
+        sources.decide({
+          eventId: '9002',
+          memberId: BO,
+          counts,
+          meetupSaid: 'attended',
+          siteSaid: 'no-show',
+          version,
+          decidedBy: LEAD,
+        } as unknown as Parameters<typeof sources.decide>[0]);
+      expect(await decide(true, 0)).toBe('saved');
+      expect((await numbers()).bo).toBe(2);
+      const { version } = (await sources.liveSide(['9002'])).decisions[0];
+      expect(await decide(false, version)).toBe('saved');
+      expect(await numbers()).toEqual(today);
+
+      await mark('9003', ANA);
+      expect((await numbers()).ana).toBe(2);
+      // Check-in off again, then the switch: today's numbers, marks and all.
+      await setStage('check-in', 'off');
+      expect(await numbers()).toEqual(today);
+      await setStage('check-in', 'on');
+      await setStage('no-shows-both-sources', 'off');
+      expect(await numbers()).toEqual(today);
+      await setStage('no-shows-both-sources', 'on');
+
+      // Our tables unreadable: Meetup's numbers, no error and no zero.
+      await pool.query(
+        'ALTER TABLE event_checkin_marks RENAME TO event_checkin_marks_gone',
+      );
+      const failed = await numbers();
+      await pool.query(
+        'ALTER TABLE event_checkin_marks_gone RENAME TO event_checkin_marks',
+      );
+      expect(failed).toEqual(today);
+    });
+  },
+);

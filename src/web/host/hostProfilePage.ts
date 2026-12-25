@@ -20,6 +20,11 @@ import {
   streaksFor,
 } from '../../lib/leaderboard/leaderboard.js';
 import { LeaderboardEvent, Medal } from '../../lib/leaderboard/standings.js';
+import {
+  ReadNotThere,
+  notThereOrNone,
+  withoutNoShows,
+} from '../../lib/noShows/attendance.js';
 import type { ProfileEvent } from '../../lib/repositories/postgresSnapshotRepository.js';
 import { GUEST_HOST_MEETUP_BLACKLIST } from '../../constants.js';
 import { SafeHtml, html, memberText, pageLink } from '../html.js';
@@ -47,6 +52,8 @@ export interface HostProfileDeps {
    */
   hostedEvents: (meetupId: string) => Promise<ProfileEvent[]>;
   isPromoted: (meetupId: string) => Promise<boolean>;
+  /** Tests only: our own no-shows, out of every event's attendance. */
+  notThere?: ReadNotThere;
 }
 
 /** Top and recent lists' length. */
@@ -312,7 +319,12 @@ export function registerHostProfile(
       data = await load();
       hosted =
         data.ready && data.byHost.has(memberId)
-          ? await deps.hostedEvents(memberId)
+          ? withoutNoShows(
+              ...(await Promise.all([
+                deps.hostedEvents(memberId),
+                notThereOrNone(deps.notThere),
+              ])),
+            )
           : [];
     } catch (error: unknown) {
       logger.warn(

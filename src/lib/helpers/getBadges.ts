@@ -21,7 +21,8 @@ export async function getBadges(
 ): Promise<BadgeCounts> {
   logger.info(`Getting badges for ${username}`);
 
-  const { hostedCount, attendedCount } = await getBadgeCounts(meetupClient);
+  const { hostedCount, attendedCount, attendedOnMeetup } =
+    await getBadgeCounts(meetupClient);
   logger.info(JSON.stringify({ hostedCount, attendedCount }));
 
   const levels: RewardRoleLevels[] = [500, 100, 50, 20, 5, 1];
@@ -29,10 +30,15 @@ export async function getBadges(
   const attendanceRewards = levels.find((num) => attendedCount >= num);
   logger.info(JSON.stringify({ hostingRewards, attendanceRewards }));
 
-  await syncRewardRoles(guild, userId, {
-    hosting: hostingRewards,
-    attendance: attendanceRewards,
-  });
+  await syncRewardRoles(
+    guild,
+    userId,
+    { hosting: hostingRewards, attendance: attendanceRewards },
+    // A no-show on our site never takes a badge away that they already have.
+    attendedOnMeetup === undefined
+      ? {}
+      : { attendance: levels.find((num) => attendedOnMeetup >= num) },
+  );
 
   return { hostedCount, attendedCount };
 }

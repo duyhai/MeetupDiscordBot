@@ -30,6 +30,7 @@ import {
   startWrappedBackfillScheduler,
   yearsFor,
 } from '../../../src/lib/wrapped/backfill.js';
+import { NotThere } from '../../../src/lib/noShows/attendance.js';
 import { WrappedMeetup } from '../../../src/lib/wrapped/build.js';
 import {
   CachedWrapped,
@@ -1597,6 +1598,58 @@ describe('the backfill over the group snapshot', () => {
       built: 0,
       calls: 0,
     });
+  });
+
+  it('a no-show marked on our site, then taken back, rebuilds only the copies it is in', async () => {
+    const people = crowd(2);
+    const h = await harness({ linked: people });
+    const reader = readerFor(people);
+    reader.finishedAt = new Date(NOW.getTime() - 60_000);
+    h.deps.snapshot = async () => snapshotWrapped(reader);
+    let missed: [string, string][] = [];
+    h.deps.notThere = async () =>
+      new NotThere(
+        missed.map(([eventId, memberId]) => ({
+          eventId,
+          memberId,
+          onList: true,
+          storedCount: 2,
+        })),
+      );
+    const attended = async (i: number) =>
+      (await h.entries.get(people[i].discordUserId, 2026))?.stats
+        .attendedThisYear;
+    const tomorrow = () => {
+      h.clock.now += RUN_INTERVAL_MS + 1;
+      return runBackfillTick(h.deps);
+    };
+    await runBackfillTick(h.deps);
+    expect(await attended(0)).toBe(1);
+
+    // Both were at that event, so both copies hold it; 2025 is left alone.
+    missed = [['x26', 's0']];
+    expect(await tomorrow()).toMatchObject({ built: 2 });
+    expect(await attended(0)).toBe(0);
+    expect(await attended(1)).toBe(1);
+    expect(await tomorrow()).toMatchObject({ built: 0 });
+
+    // Corrected, or the switch turned off again: as before the mark.
+    h.deps.notThere = async () => undefined;
+    expect(await tomorrow()).toMatchObject({ built: 2 });
+    expect(await attended(0)).toBe(1);
+  });
+
+  it('our marks unreadable: the tick ends and every copy stays', async () => {
+    const people = crowd(1);
+    const h = await harness({ linked: people });
+    h.deps.snapshot = async () => snapshotWrapped(readerFor(people));
+    h.deps.notThere = () => Promise.reject(new Error('marks are down'));
+    expect(await runBackfillTick(h.deps)).toMatchObject({
+      built: 0,
+      finishedRun: false,
+    });
+    expect(await cachedYears(h, people[0])).toEqual([]);
+    expect(h.alert).toHaveBeenCalledTimes(1);
   });
 
   it('a failing snapshot leaves every member on the token path', async () => {

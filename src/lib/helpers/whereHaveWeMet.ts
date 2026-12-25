@@ -20,6 +20,7 @@ import {
   mapWithConcurrency,
 } from '../client/meetup/paginationHelper.js';
 import { EventSummary } from '../client/meetup/types.js';
+import { ReadNotThere, notThereOrNone } from '../noShows/attendance.js';
 import { MemberRecord } from '../repositories/types.js';
 import { countsAsAttended } from './countedEvents.js';
 
@@ -91,6 +92,8 @@ export interface WhereHaveWeMetDeps {
    * attended; undefined if they aren't in the group any more.
    */
   theirPastEvents(meetupId: string): Promise<EventSummary[] | undefined>;
+  /** Tests only: who a host marked as a no-show on our site. */
+  notThere?: ReadNotThere;
 }
 
 /** The other person's Meetup ID, or undefined if they haven't linked. */
@@ -106,7 +109,10 @@ export async function resolveTargetMeetupId(
   );
 }
 
-/** The requester's events the other person also went to, oldest first. */
+/**
+ * The requester's events the other person also went to, oldest first. Not
+ * one that a host marked either of them as a no-show at.
+ */
 export async function findSharedEvents(
   deps: WhereHaveWeMetDeps,
   theirMeetupId: string,
@@ -118,9 +124,15 @@ export async function findSharedEvents(
   }
   // Hosts sometimes rename an event "cancelled" instead of cancelling it on
   // the platform; nobody met at those.
+  const notThere = await notThereOrNone(deps.notThere);
   const mine = [
     ...new Map(events.map((event) => [event.id, event])).values(),
-  ].filter(countsAsAttended);
+  ].filter(
+    (event) =>
+      countsAsAttended(event) &&
+      !notThere?.has(event.id, myMeetupId) &&
+      !notThere?.has(event.id, theirMeetupId),
+  );
   let theyWent: (event: EventSummary) => Promise<boolean>;
   if (lookup === 'member-rsvps') {
     const theirs = await deps.theirPastEvents(theirMeetupId);

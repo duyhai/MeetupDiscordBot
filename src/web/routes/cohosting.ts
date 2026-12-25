@@ -35,6 +35,7 @@ import {
   STEPS_MONTHS,
   StepCounts,
 } from '../../lib/repositories/postgresCohostOverviewRepository.js';
+import { notThereOrNone } from '../../lib/noShows/attendance.js';
 import { tz } from '../../util/timezone.js';
 import { dashboardLocals } from '../dashboardRouter.js';
 import { askedAgo, plural, requestLink } from '../host/cohostKit.js';
@@ -360,7 +361,7 @@ export function registerCohostingRoutes(
         };
       }),
       loadOptional('hosting path steps', async () =>
-        (await cohostOverview()).steps(),
+        (await cohostOverview()).steps((await notThereOrNone())?.pairs()),
       ),
     ]);
     if (!read.ok) {

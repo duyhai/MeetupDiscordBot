@@ -1,5 +1,6 @@
 import pg from 'pg';
 
+import type { AttendanceFact } from '../noShows/attendance.js';
 import type { LiveSide } from '../noShows/marks.js';
 import {
   ForgivenessRole,
@@ -467,6 +468,88 @@ export class PostgresNoShowSourcesRepository {
       [[...memberIds]],
     );
     return toFacts(rows[0]);
+  }
+
+  /**
+   * Everyone our side may say was not at an event: marked a no-show here
+   * (forgiven or not), or counted as one by leadership. With what the
+   * snapshot has about them and the event; an event it does not have, or
+   * that was deleted, is left out. One read for everybody: these are few.
+   */
+  async forAttendance(): Promise<AttendanceFact[]> {
+    const { rows } = await this.pool.query<{
+      event_id: string;
+      member_id: string;
+      title: string;
+      status: string;
+      date_time: Date;
+      stored: number;
+      rsvp: string | null;
+      answer: SiteAnswer | null;
+      counts: boolean | null;
+      meetup_said: MeetupSaid | null;
+      site_said: SiteSays | null;
+      before_mark: boolean;
+      forgiven: boolean | null;
+      role: ForgivenessRole | null;
+    }>(
+      `WITH about AS (
+         SELECT event_id, member_id FROM event_checkin_marks
+          WHERE answer IN ('no-show', 'forgiven')
+         UNION
+         SELECT event_id, member_id FROM no_show_decisions WHERE counts
+       ), stored AS (
+         SELECT event_id, count(*)::int AS n FROM meetup_event_rsvps
+          WHERE event_id IN (SELECT event_id FROM about)
+            AND status IN ('YES', 'ATTENDED')
+          GROUP BY event_id
+       )
+       SELECT a.event_id, a.member_id, e.title, e.status, e.date_time,
+              COALESCE(s.n, 0) AS stored, r.status AS rsvp,
+              m.answer, d.counts, d.meetup_said, d.site_said,
+              COALESCE(m.marked_at > d.decided_at, false) AS before_mark,
+              f.forgiven, f.role
+         FROM about a
+         JOIN meetup_events e ON e.event_id = a.event_id AND e.deleted_at IS NULL
+         LEFT JOIN stored s ON s.event_id = a.event_id
+         LEFT JOIN meetup_event_rsvps r
+           ON r.event_id = a.event_id AND r.member_id = a.member_id
+         LEFT JOIN event_checkin_marks m
+           ON m.event_id = a.event_id AND m.member_id = a.member_id
+         LEFT JOIN no_show_decisions d
+           ON d.event_id = a.event_id AND d.member_id = a.member_id
+         LEFT JOIN no_show_forgiveness f
+           ON f.event_id = a.event_id AND f.member_id = a.member_id`,
+    );
+    return rows.map((row): AttendanceFact => {
+      const at = { eventId: row.event_id, memberId: row.member_id };
+      const fact: AttendanceFact = {
+        ...at,
+        title: row.title,
+        status: row.status,
+        dateTime: row.date_time,
+        storedCount: row.stored,
+      };
+      if (row.rsvp === 'YES' || row.rsvp === 'ATTENDED') {
+        fact.meetup = row.rsvp === 'YES' ? 'yes' : 'attended';
+      }
+      if (row.answer !== null) {
+        fact.site = row.answer;
+      }
+      if (row.counts !== null) {
+        fact.decision = {
+          ...at,
+          counts: row.counts,
+          meetupSaid: row.meetup_said,
+          siteSaid: row.site_said,
+          ...(row.before_mark && { beforeMark: true as const }),
+        };
+      }
+      if (row.forgiven !== null) {
+        fact.forgiveness = { ...at, forgiven: row.forgiven, role: row.role };
+      }
+      return fact;
+    });
   }
 
   /** For the staff pages: our side as it is now, with who answered and when. */

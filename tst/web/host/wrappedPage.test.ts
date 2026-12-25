@@ -33,6 +33,7 @@ import {
   signInWithMeetup,
 } from './hostHarness.js';
 import { FakeCache } from '../fakeCache.js';
+import { NotThere } from '../../../src/lib/noShows/attendance.js';
 import { snapshotWrapped } from '../../../src/lib/snapshot/wrapped.js';
 import { FakeSnapshotReader } from '../../lib/snapshot/fakes.js';
 import { NEXT_TICK_KEY } from '../../../src/lib/wrapped/queue.js';
@@ -1271,6 +1272,32 @@ describe('/host/wrapped from the group snapshot', () => {
     expect(res.text).toMatch(/<script nonce="[^"]+">\(function\(\)\{var svg=/);
     expect(selfPastCount).not.toHaveBeenCalled();
     expect(h.meetup.getSelfPastRsvpEvents).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['marked as a no-show on our site: not on the map', true, '1 hosted'],
+    [
+      'our marks unreadable: the map as Meetup has it',
+      false,
+      '1 event attended and 1 hosted',
+    ],
+  ])('%s', async (_name, readable, line) => {
+    const h = await harness();
+    h.deps.snapshot = async () => snapshotWrapped(reader());
+    h.deps.notThere = async () => {
+      if (!readable) {
+        throw new Error('marks are down');
+      }
+      return new NotThere([
+        { eventId: 'g1', memberId: ME, onList: true, storedCount: 3 },
+      ]);
+    };
+    await writeWrapped(h.wrappedCache, USER, 2026, cached, NOW);
+    const sid = await signInWithDiscord(h.req);
+    const res = await h.req.get('/host/wrapped?year=2026').set('Cookie', sid);
+    expect(res.text).toContain('class="heat"');
+    expect(strip(res.text)).toContain(line);
+    expect(res.text.includes('Board game night')).toBe(!readable);
   });
 
   it('a copy built under the old rules keeps the map (new count) and says the totals above are being refreshed', async () => {

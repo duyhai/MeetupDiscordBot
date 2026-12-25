@@ -29,7 +29,9 @@ import {
   WrappedMeetup,
   WrappedSources,
   buildWrapped,
+  sourcesWithout,
 } from '../../lib/wrapped/build.js';
+import { ReadNotThere, notThereOrNone } from '../../lib/noShows/attendance.js';
 import {
   BUILDING_LEASE_TTL_SEC,
   CachedWrapped,
@@ -155,6 +157,8 @@ export interface WrappedPageDeps {
   snapshot?: () => Promise<SnapshotWrapped>;
   /** The member's stored token's past-RSVP count, the snapshot's cross-check. */
   selfPastCount?: (discordUserId: string) => Promise<number | undefined>;
+  /** Tests only: our own no-shows. */
+  notThere?: ReadNotThere;
 }
 
 type FromSnapshot = { snapshot: SnapshotWrapped; sources: WrappedSources };
@@ -802,6 +806,7 @@ export function registerWrappedPage(
           findByMeetupId: deps.findByMeetupId,
           isPresent: deps.isPresent,
           now,
+          notThere: deps.notThere,
         };
         let result: BuildResult;
         if (fromSnapshot) {
@@ -1068,7 +1073,10 @@ export function registerWrappedPage(
       return undefined;
     }
     try {
-      const sources = await (await deps.snapshot()).sources(meetupId);
+      const read = await (await deps.snapshot()).sources(meetupId);
+      const sources =
+        read &&
+        sourcesWithout(read, meetupId, await notThereOrNone(deps.notThere));
       return sources
         ? eventsInYear(sources.events, sources.hosted, year)
         : undefined;
