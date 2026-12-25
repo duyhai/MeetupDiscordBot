@@ -1675,7 +1675,8 @@ border-radius:var(--radius-ctl);font-weight:600}
 .ci-confirm form{margin:0;flex:none}
 .ci-confirm button{min-height:var(--tap)}
 .ci-confirm button[aria-disabled="true"],.ci-told button[aria-disabled="true"],
-.ci-note-box button[aria-disabled="true"]{opacity:.45;cursor:default}
+.ci-note-box button[aria-disabled="true"],.ci-unsent button[aria-disabled="true"]{opacity:.45;cursor:default}
+.ci-note-box button[data-ci-gone]{visibility:hidden}
 .ci-unsent{overflow-wrap:anywhere}
 .ci-unsent button{display:block;margin-top:var(--s2)}
 .ci-told{position:sticky;bottom:var(--s3);z-index:5;display:flex;align-items:center;justify-content:space-between;gap:var(--s3);

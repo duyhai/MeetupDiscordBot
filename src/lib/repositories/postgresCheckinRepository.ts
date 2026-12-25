@@ -6,6 +6,7 @@ import {
   CheckinAnswer,
   CheckinEventState,
   CheckinMark,
+  CheckinNoteClaim,
   CheckinNoteKind,
   CheckinNoteRecord,
   NOTE_KINDS,
@@ -612,14 +613,18 @@ export class PostgresCheckinRepository {
    * Whether a quiet note may be sent now, recorded before it is sent: a
    * note about a member once per event and kind (`already` after that), a
    * not-on-the-list note at most NOT_ON_LIST_NOTES_MAX times an event
-   * (`limit` after that).
+   * (`limit` after that). Words are added to the note `noteId` only: when
+   * that is not the event's newest note, whoever sent a newer one, they are
+   * refused (`moved`), as leadership would read them as about that one.
    */
   async claimNote(input: {
     eventId: string;
     kind: CheckinNoteKind;
     memberId: string | null;
     sentBy: string;
-  }): Promise<'claimed' | 'already' | 'limit'> {
+    /** For added words: the note they were written for. */
+    noteId?: string;
+  }): Promise<CheckinNoteClaim> {
     const { eventId, kind, memberId, sentBy } = input;
     if (
       !EVENT_ID.test(eventId) ||
@@ -632,46 +637,59 @@ export class PostgresCheckinRepository {
       throw new RangeError('not a check-in note');
     }
     if (memberId !== null) {
-      const result = await this.pool.query(
+      const { rows } = await this.pool.query<{ id: string }>(
         `INSERT INTO event_checkin_notes (event_id, kind, member_id, sent_by)
          VALUES ($1, $2, $3, $4)
-         ON CONFLICT (event_id, kind, member_id) WHERE member_id IS NOT NULL DO NOTHING`,
+         ON CONFLICT (event_id, kind, member_id) WHERE member_id IS NOT NULL DO NOTHING
+         RETURNING id::text AS id`,
         [eventId, kind, memberId, sentBy],
       );
-      return (result.rowCount ?? 0) > 0 ? 'claimed' : 'already';
+      return rows.length > 0
+        ? { state: 'claimed', id: rows[0].id }
+        : { state: 'already' };
     }
     return inDashboardTransaction(
       this.pool,
       'check-in note transaction',
-      async (client) => {
+      async (client): Promise<CheckinNoteClaim> => {
         await client.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [
           CHECKIN_LOCK_CLASS,
           `notes:${eventId}`,
         ]);
         if (kind === 'not-on-list-add') {
-          // Up to NOTE_ADDITIONS_MAX after the event's newest note, and
-          // none when there is no note to add to.
-          const added = await client.query(
+          const newest = await client.query<{ id: string | null }>(
+            `SELECT max(id)::text AS id FROM event_checkin_notes
+              WHERE event_id = $1 AND kind = 'not-on-list'`,
+            [eventId],
+          );
+          const note = newest.rows[0]?.id ?? null;
+          if (note === null || note !== input.noteId) {
+            return { state: 'moved' };
+          }
+          const added = await client.query<{ id: string }>(
             `INSERT INTO event_checkin_notes (event_id, kind, sent_by)
              SELECT $1, 'not-on-list-add', $2
-               FROM (SELECT max(id) AS id FROM event_checkin_notes
-                      WHERE event_id = $1 AND kind = 'not-on-list') AS newest
-              WHERE newest.id IS NOT NULL
-                AND (SELECT count(*) FROM event_checkin_notes
+              WHERE (SELECT count(*) FROM event_checkin_notes
                       WHERE event_id = $1 AND kind = 'not-on-list-add'
-                        AND id > newest.id) < $3`,
-            [eventId, sentBy, NOTE_ADDITIONS_MAX],
+                        AND id > $4::bigint) < $3
+             RETURNING id::text AS id`,
+            [eventId, sentBy, NOTE_ADDITIONS_MAX, note],
           );
-          return (added.rowCount ?? 0) > 0 ? 'claimed' : 'limit';
+          return added.rows.length > 0
+            ? { state: 'claimed', id: added.rows[0].id }
+            : { state: 'limit' };
         }
-        const result = await client.query(
+        const { rows } = await client.query<{ id: string }>(
           `INSERT INTO event_checkin_notes (event_id, kind, sent_by)
            SELECT $1, 'not-on-list', $2
             WHERE (SELECT count(*) FROM event_checkin_notes
-                    WHERE event_id = $1 AND kind = 'not-on-list') < $3`,
+                    WHERE event_id = $1 AND kind = 'not-on-list') < $3
+           RETURNING id::text AS id`,
           [eventId, sentBy, NOT_ON_LIST_NOTES_MAX],
         );
-        return (result.rowCount ?? 0) > 0 ? 'claimed' : 'limit';
+        return rows.length > 0
+          ? { state: 'claimed', id: rows[0].id }
+          : { state: 'limit' };
       },
     );
   }
@@ -708,12 +726,18 @@ export class PostgresCheckinRepository {
   /** The notes sent for this event, oldest first. */
   async notesOf(eventId: string): Promise<CheckinNoteRecord[]> {
     const { rows } = await this.pool.query<{
+      id: string;
       kind: CheckinNoteKind;
       member_id: string | null;
     }>(
-      'SELECT kind, member_id FROM event_checkin_notes WHERE event_id = $1 ORDER BY id',
+      `SELECT id::text AS id, kind, member_id
+         FROM event_checkin_notes WHERE event_id = $1 ORDER BY event_checkin_notes.id`,
       [eventId],
     );
-    return rows.map((row) => ({ kind: row.kind, memberId: row.member_id }));
+    return rows.map((row) => ({
+      id: row.id,
+      kind: row.kind,
+      memberId: row.member_id,
+    }));
   }
 }

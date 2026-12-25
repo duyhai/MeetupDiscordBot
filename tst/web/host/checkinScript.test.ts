@@ -88,7 +88,8 @@ function server(
       queueMarker: state.who,
       change: /[?&]change=([0-9]+)/.exec(url)?.[1],
       edit: /[?&]edit=1/.test(url),
-      noted: /[?&]noted=(1|added)/.test(url)
+      note: /[?&]note=([0-9]+)/.exec(url)?.[1],
+      noted: /[?&]noted=(1|added|not-added)/.test(url)
         ? 'sent'
         : /[?&]noted=add-failed/.test(url)
           ? 'add-failed'
@@ -1172,8 +1173,10 @@ describe('CHECKIN_SCRIPT keeps the page still', () => {
   });
 
   it('words being typed in the note stay, with the cursor, through a mark and a refresh', async () => {
-    const srv = server();
-    const p = open(srv, { query: '?noted=1' });
+    const srv = server([], {
+      notes: [{ id: '1', kind: 'not-on-list', memberId: null }],
+    });
+    const p = open(srv, { query: '?noted=1&note=1' });
     const typed = p.q('input[name=text]');
     typed?.focus();
     if (typed) {
@@ -1517,6 +1520,167 @@ describe('CHECKIN_SCRIPT says every refusal', () => {
     expect(p.kept().stored).toBeUndefined();
   });
 
+  it('a second refusal starts the wait of both OKs again', async () => {
+    const { srv, p } = await refusedBao();
+    const ok = (which: string) => p.q(`[data-ci-ok="${which}"]`);
+    srv.state.hold = [];
+    srv.release();
+    await p.settle();
+    p.ready();
+    expect(ok('all')?.hasAttribute('aria-disabled')).toBe(false);
+    // The finger is on its way to OK when Dao's refusal comes in.
+    srv.state.refuses[DAO] = 400;
+    p.press(DAO, 'here');
+    await p.settle();
+    expect(p.words(p.notice())).toContain('2 marks were not saved.');
+    ['all', 'one'].forEach((which) => {
+      expect(ok(which)?.getAttribute('aria-disabled')).toBe('true');
+      ok(which)?.click();
+    });
+    expect(p.holds.at(-1)).toBe(1_000);
+    expect(p.words(p.row(BAO))).toContain(REFUSED);
+    expect(p.words(p.row(DAO))).toContain(REFUSED);
+    // Drawn again with nothing new: the wait is not longer for it.
+    const before = p.holds.length;
+    p.say('focus');
+    await p.settle();
+    expect(p.holds).toHaveLength(before);
+    p.ready();
+    ok('all')?.click();
+    expect(p.notice()?.hidden).toBe(true);
+  });
+
+  it('through a second tap on Try again, and OK does not take its place', async () => {
+    const srv = server();
+    srv.state.mode = 'offline';
+    const p = open(srv);
+    p.press(BAO, 'here');
+    await p.settle();
+    srv.marks.set(BAO, markOf('Bao', 'no-show', COHOST_ID));
+    p.pass(60_000);
+    p.ready();
+    const retry = () => p.q('[data-ci-retry]');
+    const ok = () => p.q('[data-ci-ok="all"]');
+    expect(retry()?.hidden).toBe(false);
+    expect(retry()?.hasAttribute('data-ci-gone')).toBe(false);
+    expect(ok()?.hidden).toBe(true);
+    srv.state.mode = 'ok';
+    retry()?.click();
+    await p.settle();
+    // The box was open all along; OK has only just appeared in it.
+    expect(ok()?.hidden).toBe(false);
+    expect(ok()?.getAttribute('aria-disabled')).toBe('true');
+    ok()?.click();
+    expect(p.words(p.notice())).toContain('One mark was not saved.');
+    expect(p.words(p.row(BAO))).toContain(REFUSED);
+    expect(told(p)?.hidden).toBe(false);
+    // Try again keeps its room, unseen, so OK stands beside that place.
+    expect(retry()?.hidden).toBe(false);
+    expect(retry()?.hasAttribute('data-ci-gone')).toBe(true);
+    p.ready();
+    ok()?.click();
+    expect(p.notice()?.hidden).toBe(true);
+    // The next time the box opens, OK has its usual place.
+    srv.state.refuses[DAO] = 400;
+    p.press(DAO, 'here');
+    await p.settle();
+    expect(ok()?.hidden).toBe(false);
+    expect(retry()?.hidden).toBe(true);
+    expect(retry()?.hasAttribute('data-ci-gone')).toBe(false);
+  });
+
+  it('OK waits whenever it appears, also when no refusal was added', async () => {
+    const srv = server();
+    srv.state.mode = 'offline';
+    const p = open(srv);
+    p.press(BAO, 'here');
+    await p.settle();
+    p.ready();
+    const ok = () => p.q('[data-ci-ok="all"]');
+    expect(ok()?.hidden).toBe(true);
+    // Back in reach, but this host may not open the check-in any more.
+    srv.state.mode = 'ok';
+    srv.state.list = 403;
+    srv.state.hold = ['POST'];
+    p.say('focus');
+    await p.settle();
+    expect(p.words(p.notice())).toContain('You can no longer open');
+    expect(ok()?.hidden).toBe(false);
+    expect(ok()?.getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('though an older list shows the answer the host gave', async () => {
+    // The page shows Here; a co-host's No-show came after it.
+    const srv = server([markOf('Bao', 'here', COHOST_ID)]);
+    srv.state.hold = ['GET'];
+    const p = open(srv, { query: `?change=${BAO}` });
+    srv.marks.set(BAO, markOf('Bao', 'no-show', COHOST_ID));
+    srv.state.refuses[BAO] = 409;
+    p.press(BAO, 'here');
+    await p.settle();
+    // Refused, beside a list that still says Here.
+    expect(p.row(BAO)?.getAttribute('data-ci-answer')).toBe('here');
+    expect(p.words(p.row(BAO))).toContain(REFUSED);
+    expect(told(p)?.hidden).toBe(false);
+    srv.state.hold = [];
+    srv.release();
+    await p.settle();
+    expect(p.row(BAO)?.getAttribute('data-ci-answer')).toBe('no-show');
+    expect(p.words(p.row(BAO))).toContain(FRESH);
+    expect(told(p)?.hidden).toBe(false);
+  });
+
+  it('after the last OK the focus goes to that row, or the title, without scrolling', async () => {
+    const { srv, p } = await refusedBao();
+    srv.state.hold = [];
+    srv.release();
+    srv.state.refuses[DAO] = 400;
+    p.press(DAO, 'here');
+    await p.settle();
+    const ok = (which: string) => p.q(`[data-ci-ok="${which}"]`);
+    const scrolled: unknown[] = [];
+    const proto = p.win.eval('HTMLElement.prototype') as {
+      focus: (o?: { preventScroll?: boolean }) => void;
+    };
+    const { focus } = proto;
+    proto.focus = function watched(this: El, o) {
+      scrolled.push(o?.preventScroll);
+      focus.call(this, o);
+    };
+    p.ready();
+    ok('one')?.focus();
+    scrolled.length = 0;
+    ok('one')?.click();
+    // One more is left: the button stays, and so does the focus.
+    expect(p.doc.activeElement).toBe(ok('one'));
+    p.ready();
+    ok('one')?.click();
+    expect(p.doc.activeElement).toBe(p.row(DAO));
+    // Not on a button: a second press of the key marks nobody.
+    expect(p.doc.activeElement?.getAttribute('tabindex')).toBe('-1');
+    expect(scrolled).toEqual([true]);
+    // It stays there through a refresh.
+    p.say('focus');
+    await p.settle();
+    expect(p.doc.activeElement).toBe(p.row(DAO));
+
+    // At the top, for marks that have no row: the title.
+    const next = open(server(), {
+      stored: JSON.stringify({ w: WHO, q: [], d: 2 }),
+    });
+    next.ready();
+    next.q('[data-ci-ok="all"]')?.focus();
+    next.q('[data-ci-ok="all"]')?.click();
+    expect(next.doc.activeElement).toBe(next.q('h1'));
+    // A tap that did not focus the button (Safari) moves nothing.
+    const safari = open(server(), {
+      stored: JSON.stringify({ w: WHO, q: [], d: 2 }),
+    });
+    safari.ready();
+    safari.q('[data-ci-ok="all"]')?.click();
+    expect(safari.doc.activeElement).toBe(safari.doc.body);
+  });
+
   it('until the list shows the very answer the host gave', async () => {
     const { srv, p } = await refusedBao();
     srv.state.hold = [];
@@ -1790,7 +1954,10 @@ describe('CHECKIN_SCRIPT keeps the words of a note', () => {
     field.value = text;
     field.dispatchEvent(new p.win.Event('input', { bubbles: true }));
   };
-  const note = { kind: 'not-on-list' as const, memberId: null };
+  const note = { id: '1', kind: 'not-on-list' as const, memberId: null };
+  /** The page after a note was sent, with the field for that note. */
+  const SENT = '?noted=1&note=1';
+  const one = () => ({ notes: [note] });
 
   it("through a co-host's Finish, and the event's last note: shown, with why", async () => {
     for (const [over, why] of [
@@ -1803,9 +1970,9 @@ describe('CHECKIN_SCRIPT keeps the words of a note', () => {
         'Leadership already has your notes.',
       ],
     ] as const) {
-      const view: Parameters<typeof sampleView>[0] = {};
+      const view: Parameters<typeof sampleView>[0] = one();
       const srv = server(ALL_MARKS, view);
-      const p = open(srv, { query: '?noted=1' });
+      const p = open(srv, { query: SENT });
       type(p, 'Sample <b>words</b>');
       Object.assign(view, over);
       p.say('focus');
@@ -1825,8 +1992,8 @@ describe('CHECKIN_SCRIPT keeps the words of a note', () => {
   });
 
   it('through Change: put back in the field of the next page', async () => {
-    const srv = server([markOf('Bao', 'here')]);
-    const p = open(srv, { query: '?noted=1' });
+    const srv = server([markOf('Bao', 'here')], one());
+    const p = open(srv, { query: SENT });
     type(p, 'Sample words');
     const href = p.q(`[data-ci-change="${BAO}"]`)?.getAttribute('href') ?? '';
     const next = open(srv, {
@@ -1848,11 +2015,11 @@ describe('CHECKIN_SCRIPT keeps the words of a note', () => {
     (JSON.parse(p.kept().tab[NOTE] ?? '{"t":""}') as { t: string }).t;
 
   it("never into the next person's note: said to be unsent, until OK", async () => {
-    const srv = server();
-    const p = open(srv, { query: '?noted=1' });
+    const srv = server([], one());
+    const p = open(srv, { query: SENT });
     type(p, 'blue hat');
     press(p, 'Tell leadership about another person');
-    const next = open(srv, { ...p.kept(), query: '?noted=1' });
+    const next = open(srv, { ...p.kept(), query: SENT });
     expect(next.q('input[name=text]')?.value).toBe('');
     expect(next.words(next.q('[data-ci-words] span'))).toBe(
       'These words about the person before were not sent: blue hat',
@@ -1863,40 +2030,42 @@ describe('CHECKIN_SCRIPT keeps the words of a note', () => {
     await next.settle();
     expect(next.q('input[name=text]')?.value).toBe('red scarf');
     expect(next.words(next.q('[data-ci-words]'))).toContain('blue hat');
+    next.ready();
     next.q('[data-ci-ok="words"]')?.click();
     expect(next.q('[data-ci-words]')?.hidden).toBe(true);
     expect(saved(next)).toBe('red scarf');
   });
 
   it('when sending fails: in the field again', async () => {
-    const srv = server();
+    const srv = server([], one());
     // Not taken by the alerts channel; and no answer, then opened again.
-    for (const query of ['?noted=add-failed', '?noted=1']) {
-      const p = open(srv, { query: '?noted=1' });
+    for (const query of ['?noted=add-failed&note=1', SENT]) {
+      const p = open(srv, { query: SENT });
       type(p, 'Sample words');
       press(p, 'Add to the note');
       const next = open(srv, { ...p.kept(), query });
       expect(next.q('input[name=text]')?.value).toBe('Sample words');
       expect(saved(next)).toBe('Sample words');
     }
-    const p = open(srv, { query: '?noted=1' });
+    const p = open(srv, { query: SENT });
     type(p, 'Sample words');
     press(p, 'Add to the note');
     const plain = open(srv, p.kept());
     expect(plain.words(plain.q('[data-ci-words]'))).toContain(
-      'These words were not sent: Sample words',
+      // No answer came, so nobody can say.
+      'These words may not have been sent: Sample words',
     );
   });
 
   it('until the site says they were sent; coming back to that page forgets nothing newer', async () => {
-    const srv = server();
-    const p = open(srv, { query: '?noted=1' });
+    const srv = server([], one());
+    const p = open(srv, { query: SENT });
     type(p, 'Sample words');
     press(p, 'Add to the note');
-    const next = open(srv, { ...p.kept(), query: '?noted=added' });
+    const next = open(srv, { ...p.kept(), query: '?noted=added&note=1' });
     expect(next.q('input[name=text]')?.value).toBe('');
     expect(next.kept().tab[NOTE]).toBeUndefined();
-    expect(next.win.location.search).toBe('?noted=1');
+    expect(next.win.location.search).toBe(SENT);
   });
 
   it("another sign-in's words are deleted when the page opens", () => {
@@ -1910,7 +2079,7 @@ describe('CHECKIN_SCRIPT keeps the words of a note', () => {
   });
 
   it('until they are emptied, or the host signs out', async () => {
-    const srv = server();
+    const srv = server([], one());
     const end = [
       (p: ReturnType<typeof open>) => type(p, ' '),
       (p: ReturnType<typeof open>) => {
@@ -1921,11 +2090,122 @@ describe('CHECKIN_SCRIPT keeps the words of a note', () => {
       },
     ];
     for (const act of end) {
-      const p = open(srv, { query: '?noted=1' });
+      const p = open(srv, { query: SENT });
       type(p, 'Sample words');
       expect(saved(p)).toBe('Sample words');
       act(p);
       expect(p.kept().tab[NOTE]).toBeUndefined();
     }
+  });
+
+  /** Submits a form as the button does; false when the page stopped it. */
+  const goes = (p: ReturnType<typeof open>, text: string) => press(p, text);
+  const field = (p: ReturnType<typeof open>) => p.q('input[name=text]');
+  const addButton = (p: ReturnType<typeof open>) =>
+    p.q('input[name=add]')?.closest('form')?.querySelector('button') ?? null;
+  const box = (p: ReturnType<typeof open>) => p.words(p.q('[data-ci-words]'));
+
+  it('the old page takes no more words once another person is reported', async () => {
+    const srv = server([], one());
+    const p = open(srv, { query: SENT });
+    type(p, 'red jacket');
+    expect(goes(p, 'Tell leadership about another person')).toBe(true);
+    // The answer takes seconds; the old page is still there.
+    expect(field(p)?.value).toBe('');
+    expect(addButton(p)?.getAttribute('aria-disabled')).toBe('true');
+    expect(box(p)).toContain(
+      'These words about the person before were not sent: red jacket',
+    );
+    expect(goes(p, 'Add to the note')).toBe(false);
+    // Not after a refresh of the old page either.
+    p.say('focus');
+    await p.settle();
+    expect(field(p)?.value).toBe('');
+    expect(addButton(p)?.getAttribute('aria-disabled')).toBe('true');
+    // Typed ahead: it stops there, and waits in the next page's field.
+    type(p, 'green scarf');
+    expect(goes(p, 'Add to the note')).toBe(false);
+    const next = open(server([], { notes: [note, { ...note, id: '2' }] }), {
+      ...p.kept(),
+      query: '?noted=1&note=2',
+    });
+    expect(field(next)?.value).toBe('green scarf');
+    expect(box(next)).toContain('were not sent: red jacket');
+    expect(goes(next, 'Add to the note')).toBe(true);
+  });
+
+  it('the old page works again when the report never went', async () => {
+    const p = open(server([], one()), { query: SENT });
+    goes(p, 'Tell leadership about another person');
+    p.fireTimers();
+    expect(addButton(p)?.hasAttribute('aria-disabled')).toBe(false);
+    goes(p, 'Tell leadership about another person');
+    p.say('pageshow', { persisted: true });
+    await p.settle();
+    expect(addButton(p)?.hasAttribute('aria-disabled')).toBe(false);
+    expect(goes(p, 'Add to the note')).toBe(true);
+  });
+
+  it('words on their way when another person is reported: they may have been sent', () => {
+    const p = open(server([], one()), { query: SENT });
+    type(p, 'red jacket');
+    goes(p, 'Add to the note');
+    goes(p, 'Tell leadership about another person');
+    expect(box(p)).toContain(
+      'These words about the person before may not have been sent: red jacket',
+    );
+    expect(box(p)).not.toContain('were not sent');
+    const next = open(server([], one()), { ...p.kept(), query: SENT });
+    expect(box(next)).toContain('may not have been sent: red jacket');
+    next.ready();
+    next.q('[data-ci-ok="words"]')?.click();
+    expect(next.kept().tab[NOTE]).toBeUndefined();
+  });
+
+  it('a co-host reported somebody in between: no field, and the refused words are shown as not sent', async () => {
+    const view: Parameters<typeof sampleView>[0] = one();
+    const srv = server([], view);
+    const p = open(srv, { query: SENT });
+    type(p, 'red jacket');
+    view.notes = [note, { ...note, id: '2' }];
+    p.say('focus');
+    await p.settle();
+    expect(field(p)).toBeNull();
+    expect(p.words(p.q('.ci-extra'))).toContain(
+      'Another person was reported after this one',
+    );
+    expect(box(p)).toContain('These words were not sent: red jacket');
+
+    // Sent before the page knew: the site said no, and its link leads here.
+    view.notes = [note];
+    const q = open(srv, { query: SENT });
+    type(q, 'red jacket');
+    goes(q, 'Add to the note');
+    view.notes = [note, { ...note, id: '2' }];
+    const back = open(srv, {
+      ...q.kept(),
+      query: '?noted=not-added&note=1',
+    });
+    expect(box(back)).toContain('These words were not sent: red jacket');
+  });
+
+  it('an old "not sent" says nothing about the next try', () => {
+    const p = open(server([], one()), { query: '?noted=add-failed&note=1' });
+    type(p, 'red jacket');
+    goes(p, 'Add to the note');
+    expect(p.win.location.search).toBe(SENT);
+  });
+
+  it('OK for unsent words waits a second, like the others', () => {
+    const p = open(server(), { tab: { [NOTE]: '{"t":"","o":"red jacket"}' } });
+    const ok = p.q('[data-ci-ok="words"]');
+    expect(ok?.getAttribute('aria-disabled')).toBe('true');
+    ok?.click();
+    expect(box(p)).toContain('red jacket');
+    p.ready();
+    ok?.focus();
+    ok?.click();
+    expect(p.q('[data-ci-words]')?.hidden).toBe(true);
+    expect(p.doc.activeElement).toBe(p.q('.ci-extra'));
   });
 });

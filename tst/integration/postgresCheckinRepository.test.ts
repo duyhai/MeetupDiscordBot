@@ -879,11 +879,11 @@ const NOW = new Date('2026-12-12T02:30:00Z');
         memberId: ANA,
         sentBy: HOST,
       };
-      expect(await repo.claimNote(about)).toBe('claimed');
-      expect(await repo.claimNote(about)).toBe('already');
+      expect((await repo.claimNote(about)).state).toBe('claimed');
+      expect((await repo.claimNote(about)).state).toBe('already');
       await repo.releaseNote(about);
       expect(await repo.notesOf(EVENT)).toEqual([]);
-      expect(await repo.claimNote(about)).toBe('claimed');
+      expect((await repo.claimNote(about)).state).toBe('claimed');
       // Not-on-the-list notes: only the newest one by that person goes.
       const note = {
         eventId: EVENT,
@@ -891,8 +891,8 @@ const NOW = new Date('2026-12-12T02:30:00Z');
         memberId: null,
         sentBy: HOST,
       };
-      const add = { ...note, kind: 'not-on-list-add' as const };
-      await repo.claimNote(note);
+      const { id } = await repo.claimNote(note);
+      const add = { ...note, kind: 'not-on-list-add' as const, noteId: id };
       await repo.claimNote(add);
       await repo.claimNote(add);
       await repo.releaseNote(add);
@@ -910,32 +910,35 @@ const NOW = new Date('2026-12-12T02:30:00Z');
         // eslint-disable-next-line no-await-in-loop
         await repo.claimNote(note);
       }
-      expect(await repo.claimNote(note)).toBe('limit');
+      expect((await repo.claimNote(note)).state).toBe('limit');
       await repo.releaseNote(note);
-      expect(await repo.claimNote(note)).toBe('claimed');
+      expect((await repo.claimNote(note)).state).toBe('claimed');
     });
 
     it('a note about one member is claimed once per event and kind', async () => {
-      const claim = (kind: 'not-sure' | 'pass-on', eventId = EVENT) =>
-        repo.claimNote({ eventId, kind, memberId: ANA, sentBy: HOST });
+      const claim = async (kind: 'not-sure' | 'pass-on', eventId = EVENT) =>
+        (await repo.claimNote({ eventId, kind, memberId: ANA, sentBy: HOST }))
+          .state;
       expect(await claim('not-sure')).toBe('claimed');
       expect(await claim('not-sure')).toBe('already');
       expect(await claim('pass-on')).toBe('claimed');
       expect(await claim('not-sure', '901')).toBe('claimed');
       expect(await repo.notesOf(EVENT)).toEqual([
-        { kind: 'not-sure', memberId: ANA },
-        { kind: 'pass-on', memberId: ANA },
+        { id: expect.any(String) as string, kind: 'not-sure', memberId: ANA },
+        { id: expect.any(String) as string, kind: 'pass-on', memberId: ANA },
       ]);
     });
 
     it('not-on-the-list notes stop at five per event, even sent at once', async () => {
-      const claim = () =>
-        repo.claimNote({
-          eventId: EVENT,
-          kind: 'not-on-list',
-          memberId: null,
-          sentBy: HOST,
-        });
+      const claim = async () =>
+        (
+          await repo.claimNote({
+            eventId: EVENT,
+            kind: 'not-on-list',
+            memberId: null,
+            sentBy: HOST,
+          })
+        ).state;
       const results = await Promise.all([1, 2, 3, 4, 5, 6, 7].map(claim));
       expect(results.filter((r) => r === 'claimed')).toHaveLength(5);
       expect(results.filter((r) => r === 'limit')).toHaveLength(2);
@@ -943,12 +946,23 @@ const NOW = new Date('2026-12-12T02:30:00Z');
     });
 
     it('words added to a note: three per note, never counted as notes', async () => {
-      const claim = (
+      let noteId: string | undefined;
+      const claim = async (
         kind: 'not-on-list' | 'not-on-list-add',
         eventId = EVENT,
-      ) => repo.claimNote({ eventId, kind, memberId: null, sentBy: HOST });
+      ) => {
+        const { state, id } = await repo.claimNote({
+          eventId,
+          kind,
+          memberId: null,
+          sentBy: HOST,
+          noteId,
+        });
+        noteId = kind === 'not-on-list' && id ? id : noteId;
+        return state;
+      };
       // Nothing to add to yet.
-      expect(await claim('not-on-list-add')).toBe('limit');
+      expect(await claim('not-on-list-add')).toBe('moved');
       for (let note = 1; note <= 5; note += 1) {
         // eslint-disable-next-line no-await-in-loop
         expect(await claim('not-on-list')).toBe('claimed');
@@ -972,7 +986,7 @@ const NOW = new Date('2026-12-12T02:30:00Z');
         'not-on-list',
       ]);
       // Another event has its own notes.
-      expect(await claim('not-on-list-add', '901')).toBe('limit');
+      expect(await claim('not-on-list-add', '901')).toBe('moved');
       // An addition never names a member.
       await expect(
         repo.claimNote({
@@ -982,6 +996,78 @@ const NOW = new Date('2026-12-12T02:30:00Z');
           sentBy: HOST,
         }),
       ).rejects.toThrow(RangeError);
+    });
+
+    it("words go only to the note they were written for: refused once anybody's newer note is in", async () => {
+      const report = async (sentBy: string) =>
+        (
+          await repo.claimNote({
+            eventId: EVENT,
+            kind: 'not-on-list',
+            memberId: null,
+            sentBy,
+          })
+        ).id;
+      const add = async (noteId: string | undefined, eventId = EVENT) =>
+        (
+          await repo.claimNote({
+            eventId,
+            kind: 'not-on-list-add',
+            memberId: null,
+            sentBy: HOST,
+            noteId,
+          })
+        ).state;
+      const first = await report(HOST);
+      expect(first).toMatch(/^[1-9][0-9]*$/);
+      expect(await add(first)).toBe('claimed');
+      const second = await report(COHOST);
+      expect(second).not.toBe(first);
+      expect(await add(first)).toBe('moved');
+      // Nothing was used up of the co-host's three.
+      expect((await repo.notesOf(EVENT)).map((n) => [n.id, n.kind])).toEqual([
+        [first, 'not-on-list'],
+        [expect.any(String), 'not-on-list-add'],
+        [second, 'not-on-list'],
+      ]);
+      // No id, another event, an id that is no note's or no number at all.
+      expect(await add(undefined)).toBe('moved');
+      expect(await add(second, '901')).toBe('moved');
+      expect(await add('99999999999999999999')).toBe('moved');
+      expect(await add("1' OR true")).toBe('moved');
+      expect(await add(second)).toBe('claimed');
+      // The newer note did not go after all: the first is the newest again.
+      await repo.releaseNote({
+        eventId: EVENT,
+        kind: 'not-on-list',
+        memberId: null,
+        sentBy: COHOST,
+      });
+      expect(await add(first)).not.toBe('moved');
+    });
+
+    it('words and a new note sent at the same moment: never on the new note', async () => {
+      const base = { eventId: EVENT, memberId: null, sentBy: HOST };
+      for (let i = 0; i < 4; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        const { id } = await repo.claimNote({ ...base, kind: 'not-on-list' });
+        // eslint-disable-next-line no-await-in-loop
+        const [, added] = await Promise.all([
+          repo.claimNote({ ...base, sentBy: COHOST, kind: 'not-on-list' }),
+          repo.claimNote({ ...base, kind: 'not-on-list-add', noteId: id }),
+        ]);
+        // eslint-disable-next-line no-await-in-loop
+        const kinds = (await repo.notesOf(EVENT)).map((n) => n.kind);
+        const at = kinds.lastIndexOf('not-on-list-add');
+        expect(kinds.slice(-2)).toEqual(
+          added.state === 'claimed'
+            ? ['not-on-list-add', 'not-on-list']
+            : ['not-on-list', 'not-on-list'],
+        );
+        expect(at).toBeLessThan(kinds.length - 1);
+        // eslint-disable-next-line no-await-in-loop
+        await pool.query('TRUNCATE event_checkin_notes');
+      }
     });
   },
 );

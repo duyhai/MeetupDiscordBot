@@ -46,6 +46,8 @@ export interface CheckinPageContext {
   marked?: string;
   /** What became of the last quiet note. */
   noted?: 'sent' | 'limit' | 'failed' | 'add-failed';
+  /** The not-on-the-list note the page is about: what words are added to. */
+  note?: string;
   /** The person a note that failed was about; none for a not-on-the-list note. */
   about?: string;
   /** Tells this sign-in's kept marks from another's (see queueMarker). */
@@ -224,6 +226,7 @@ function changeLink(d: Draw, p: CheckinPerson): SafeHtml | '' {
           d.ctx.noted === 'sent' || d.ctx.noted === 'add-failed'
             ? '1'
             : undefined,
+        note: d.ctx.note,
       },
       p.memberId,
     )}"
@@ -474,6 +477,10 @@ function notOnList(d: Draw): SafeHtml {
   const full =
     d.ctx.noted === 'limit' || d.view.notOnListNotes >= NOT_ON_LIST_NOTES_MAX;
   if ((d.ctx.noted === 'sent' || d.ctx.noted === 'add-failed') && !full) {
+    const { note } = d.ctx;
+    // Words go to the event's newest note only, and never to another one
+    // than the host is looking at.
+    const moved = note !== undefined && note !== d.view.newestNote;
     return html`<div class="ci-extra">
       <span id="ci-note" class="ci-target"></span>
       <div class="note ci-note-box" role="status">
@@ -484,9 +491,23 @@ function notOnList(d: Draw): SafeHtml {
         </p>
         ${d.ctx.noted === 'add-failed' ? notSentLine : ''}
         ${
+          moved && d.view.newestNote !== null
+            ? html`<p>
+                Another person was reported after this one, so no words can be
+                added to this note.
+              </p>`
+            : ''
+        }
+        ${
+          note !== undefined &&
+          !moved &&
           d.view.noteAdditions < NOTE_ADDITIONS_MAX
             ? html`<form method="post" action="${action}">
-                ${kind}<input type="hidden" name="add" value="1" />
+                ${kind}<input type="hidden" name="add" value="1" /><input
+                  type="hidden"
+                  name="note"
+                  value="${note}"
+                />
                 <label class="field"
                   >A short note (optional)
                   <input
