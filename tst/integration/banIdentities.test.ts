@@ -432,9 +432,7 @@ const DISCORD = '111111111111111111';
     expect((await repo.identitiesOf([ban.id])).get(ban.id)).toHaveLength(1);
   });
 
-  // Until now only the main id counted: the other accounts were added for the
-  // ban watch alone. A banned person could then volunteer, or be suspended,
-  // with a second account staff had already written on the ban.
+  // The rule for every place that asks is tested in banRule.test.ts.
   it('activeMemberIds (suspensions, co-hosting, the workspace) knows every Meetup account written on an active ban', async () => {
     const ban = await recordTestBan({ memberId: '1001', memberName: 'Test' });
     await repo.addIdentity(ban.id, 'meetup', '1002', STAFF);
@@ -445,7 +443,7 @@ const DISCORD = '111111111111111111';
     expect(await repo.activeMemberIds(['1002'])).toEqual(new Set(['1002']));
   });
 
-  it('activeMemberIds never counts a name or a Discord id, only Meetup accounts', async () => {
+  it('activeMemberIds never counts a name, nor a Discord id as if it were a Meetup one', async () => {
     const ban = await recordTestBan({ memberId: '1001', memberName: '1005' });
     // Digits on purpose: a value that looks like a Meetup id is still a name.
     await repo.addIdentity(ban.id, 'name', '1004', STAFF);

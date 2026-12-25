@@ -551,8 +551,9 @@ export const ADD_SUSPENSION_MESSAGES = {
   overlaps:
     'Those days overlap a later live suspension of this member. Nothing was recorded.',
   banned:
-    'This member has an active ban, so no suspension is recorded. If the ban ' +
-    'was a mistake, lift it on the Banned page first. Nothing was recorded.',
+    'This member has an active ban, maybe under another of their accounts, so ' +
+    'no suspension is recorded. If the ban was a mistake, lift it on the ' +
+    'Banned page first. Nothing was recorded.',
   'lookup-unavailable':
     'Meetup could not be reached to check who that member id is, so nothing was recorded. Try again in a minute.',
   error: 'That did not save. Please try again in a minute.',

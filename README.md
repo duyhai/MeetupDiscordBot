@@ -134,8 +134,9 @@ themselves. The staff site knows a leader's Meetup accounts from two places:
 - the Meetup member on every request sent with that Discord account, so a
   leader who has since linked another Meetup account is still recognised.
 
-Home, New hosts, Host requests and "Ask for feedback" all use both. If either
-can't be read, no answers are shown or counted, and nobody can be asked.
+Home, New hosts, Host requests and "Ask for feedback" all use both, and so do
+the ban and suspension labels on Host requests and the warning in Discord. If
+either can't be read, no answers or labels are shown, and nobody can be asked.
 
 A leader can't be recognised when neither place connects the Discord account
 they signed in with to the Meetup account the answers are about. They can then
@@ -354,17 +355,23 @@ imported; ones already stored stay as they are and can still be lifted.
   that they checked it, and the other ban is never changed. Adding a ban for
   an account that another ban already lists records it and says so, or says
   that it could not check (a CSV import does neither). Removing an entry
-  deletes it: what it was cannot be looked up afterwards. A recorded Meetup or
-  Discord account closes the host site and event requests to whoever uses it,
-  and stops them co-hosting. A recorded Meetup account also refuses a
-  suspension and marks its no-show card. A name never does any of this.
-  Each change posts to the moderation log with the ban number and the kind,
-  never the id or name.
+  deletes it: what it was cannot be looked up afterwards. Each change posts to
+  the moderation log with the ban number and the kind, never the id or name.
+- **Who counts as banned.** One rule for the host site, event requests,
+  co-hosting, suspensions and their CSV import, and the no-show workspace
+  (`src/lib/repositories/bannedAccounts.ts`): the ban's own Meetup id, every
+  other Meetup or Discord account recorded on it, and the account one of those
+  is linked to. A name never counts; only the ban watch compares names. A
+  lifted ban counts for nobody. If the ban list can't be read, nobody new is
+  let in and nothing is published.
 - **An active ban closes the host site.** Signing in, pay links, linking an
   account, `/meetup_request_event` and publishing a waiting request are all
-  refused. A session that is already open is checked at most once a minute,
-  and then ends. The page does not mention a ban. Lifting the ban opens
-  everything again at once. The staff dashboard goes by Discord roles only.
+  refused. So the 1.5 Leadership Team gets no Approve for someone banned, on
+  Host requests or in Discord; someone suspended can still be approved after a
+  warning. Neither is shown to a leader about their own request. A session that
+  is already open is checked at most once a minute, and then ends. The page does
+  not mention a ban. Lifting the ban opens everything again at once. The staff
+  dashboard goes by Discord roles only.
 - **Tables.** `member_bans`, `member_ban_identities`, `member_ban_hits` and
   `member_ban_watch_state` are created on first use under the dashboard schema
   lock, whatever the `ban-watch` flag. No migration step is needed on deploy:
