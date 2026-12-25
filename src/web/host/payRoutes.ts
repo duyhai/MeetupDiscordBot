@@ -268,7 +268,7 @@ async function showPayPage(
  * session gate (HostRouterDeps.publicPages). It reads the session when
  * there is one and decides everything from payView, so a signed-out
  * visitor, someone not going and someone on the waitlist get a page with
- * no handle and no code anywhere in it.
+ * no handle anywhere in it, and no code unless they paid before (theirs).
  */
 export function registerPayPage(
   router: express.Router,
@@ -343,10 +343,10 @@ export function registerPayActions(
         refuse(503, `${RSVP_UNAVAILABLE}. Nothing was changed.`);
         return;
       }
-      if (view.kind === 'cancelled') {
+      if (view.kind === 'cancelled' || view.kind === 'cancelled-public') {
         refuse(
           409,
-          'This event was cancelled, so this can no longer be changed here. Ask your host about a refund.',
+          'This event was cancelled, so this can no longer be changed here.',
         );
         return;
       }

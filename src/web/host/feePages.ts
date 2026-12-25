@@ -358,9 +358,9 @@ export function setFeeBody(input: SetFeePageInput): SafeHtml {
                         </p>
                         <p>
                           The fee is still on: people who opened the pay page
-                          see that the event was cancelled, with their code, and
-                          are told to ask you about a refund. It can no longer
-                          be changed.
+                          see that the event was cancelled, with their code.
+                          Those who paid are told to ask you about a refund. The
+                          fee can no longer be changed.
                         </p>
                         <p>
                           Sort out refunds before you remove the fee. Once it is
