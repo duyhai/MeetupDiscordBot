@@ -16,7 +16,10 @@ type Edge = {
 };
 
 /** Answers each request with the edges for the ids it asked for. */
-function meetupAnswers(edgesFor: (memberIds: number[]) => Edge[] | 'absent'): {
+function meetupAnswers(
+  edgesFor: (memberIds: number[]) => Edge[] | 'absent',
+  hasNextPage: boolean | 'not said' = false,
+): {
   requests: number[][];
 } {
   const requests: number[][] = [];
@@ -28,7 +31,19 @@ function meetupAnswers(edgesFor: (memberIds: number[]) => Edge[] | 'absent'): {
       const edges = edgesFor(body.variables.memberIds);
       return edges === 'absent'
         ? { data: { groupByUrlname: null } }
-        : { data: { groupByUrlname: { id: 'g', memberships: { edges } } } };
+        : {
+            data: {
+              groupByUrlname: {
+                id: 'g',
+                memberships: {
+                  ...(hasNextPage !== 'not said' && {
+                    pageInfo: { hasNextPage },
+                  }),
+                  edges,
+                },
+              },
+            },
+          };
     });
   return { requests };
 }
@@ -72,6 +87,68 @@ describe('GqlMeetupClient.getGroupMembershipsByIds', () => {
     meetupAnswers(() => 'absent');
     await expect(
       new GqlMeetupClient('t').getGroupMembershipsByIds(['1']),
+    ).rejects.toThrow('no memberships');
+  });
+
+  it.each([
+    ['no metadata', { metadata: null, node: { id: '2' } }],
+    ['no status', { metadata: { joinTime: 'x' }, node: { id: '2' } }],
+    ['no member', { metadata: { status: 'ACTIVE' }, node: null }],
+    [
+      'someone who was not asked about',
+      { metadata: { status: 'ACTIVE', joinTime: 'x' }, node: { id: '9' } },
+    ],
+    ['an empty row', null],
+  ])('strict: one row with %s fails the whole answer', async (_what, row) => {
+    meetupAnswers(() => [
+      { metadata: { status: 'ACTIVE', joinTime: 'x' }, node: { id: '1' } },
+      row as unknown as Edge,
+    ]);
+    await expect(
+      new GqlMeetupClient('t').getGroupMembershipsByIds(['1', '2'], {
+        strict: true,
+      }),
+    ).rejects.toThrow('unusable row');
+  });
+
+  it('strict: an answer that says there are more rows, or repeats one, fails', async () => {
+    const row = {
+      metadata: { status: 'ACTIVE', joinTime: 'x' },
+      node: { id: '1' },
+    };
+    const read = (strict: boolean) =>
+      new GqlMeetupClient('t').getGroupMembershipsByIds(['1', '2'], { strict });
+    meetupAnswers(() => [row], true);
+    await expect(read(true)).rejects.toThrow('not the whole answer');
+    expect((await read(false)).size).toBe(1);
+    nock.cleanAll();
+    // Without the word on more rows, nobody can say that this is all.
+    meetupAnswers(() => [row], 'not said');
+    await expect(read(true)).rejects.toThrow('not the whole answer');
+    expect((await read(false)).size).toBe(1);
+    nock.cleanAll();
+    meetupAnswers(() => [row, row]);
+    await expect(read(true)).rejects.toThrow('not the whole answer');
+    nock.cleanAll();
+    // Someone who left is simply not in it.
+    meetupAnswers(() => [row]);
+    expect((await read(true)).size).toBe(1);
+  });
+
+  it('strict: a second page that cannot be read fails the whole answer', async () => {
+    const ids = Array.from({ length: 150 }, (_, i) => String(1000 + i));
+    let page = 0;
+    meetupAnswers((memberIds) => {
+      page += 1;
+      return page === 2
+        ? 'absent'
+        : memberIds.map((id) => ({
+            metadata: { status: 'ACTIVE', joinTime: 'x' },
+            node: { id: String(id) },
+          }));
+    });
+    await expect(
+      new GqlMeetupClient('t').getGroupMembershipsByIds(ids, { strict: true }),
     ).rejects.toThrow('no memberships');
   });
 

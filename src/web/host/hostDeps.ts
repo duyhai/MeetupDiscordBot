@@ -25,8 +25,11 @@ import {
 import { hostRequestUrl } from '../../lib/hosts/requestPost.js';
 import { LogEntry, logActivity } from '../../lib/helpers/discordLogger.js';
 import { withOrganizerMeetup } from '../../lib/reports/organizerMeetup.js';
+import type { CheckinEntryDeps } from '../../lib/checkin/entry.js';
 import { readCheckinEvent } from '../../lib/checkin/meetupEvent.js';
+import { openNoShowSiteFacts } from '../../lib/noShows/facts.js';
 import { PostgresCheckinRepository } from '../../lib/repositories/postgresCheckinRepository.js';
+import { PostgresCheckinReminderRepository } from '../../lib/repositories/postgresCheckinReminderRepository.js';
 import { PostgresHostOutcomeRepository } from '../../lib/repositories/postgresHostOutcomeRepository.js';
 import { PostgresIdentityRepository } from '../../lib/repositories/postgresIdentityRepository.js';
 import { PostgresEventRequestRepository } from '../../lib/repositories/postgresEventRequestRepository.js';
@@ -84,6 +87,11 @@ import { readMeetupEventRsvps } from '../../lib/hosts/meetupFeeRsvps.js';
 import { PostgresEventFeeRepository } from '../../lib/repositories/postgresEventFeeRepository.js';
 import { CheckinRouteDeps, registerCheckinRoutes } from './checkinRoutes.js';
 import {
+  CheckinReminderDeps,
+  askCheckin,
+  registerCheckinReminders,
+} from './checkinReminders.js';
+import {
   FeeRouteDeps,
   feesOnHome,
   paidListLinks,
@@ -104,6 +112,7 @@ import {
   volunteerFacts,
 } from '../../lib/hostingPath/cohostFacts.js';
 import { tellCohosts } from '../../lib/hostingPath/cohostMessages.js';
+import type { DoubtTickDeps } from '../../lib/checkin/doubtTick.js';
 import type { FinishTickDeps } from '../../lib/hostingPath/finishTick.js';
 import type { ReminderTickDeps } from '../../lib/hostingPath/reminderTick.js';
 import { mayCohost } from './cohostActions.js';
@@ -454,6 +463,53 @@ export function checkinRouteDeps(): CheckinRouteDeps {
   };
 }
 
+/** Sends what leadership has not been told yet, on the routes' own deps. */
+export function productionDoubtTickDeps(): DoubtTickDeps {
+  const { event, alert } = checkinRouteDeps();
+  return {
+    now: () => new Date(),
+    // Asked as leadership: every stage but Off includes them.
+    active: () =>
+      productionFeatures().enabled('check-in', {
+        meetupMemberId: '',
+        leadership: true,
+      }),
+    store: () => PostgresCheckinRepository.instance(),
+    event,
+    alert,
+  };
+}
+
+/**
+ * The ways in to check-in on Home and My hosting: the check-in page's own
+ * switch, event reader and store, and Home's kept list of the group's events.
+ */
+export function checkinEntryDeps(events: HostEventsDeps): CheckinEntryDeps {
+  const { features, event, store } = checkinRouteDeps();
+  return {
+    features,
+    event,
+    store,
+    groupEvents: events.fetchGroupEvents,
+    countedSince: async () => (await openNoShowSiteFacts())?.since,
+    now: events.now,
+  };
+}
+
+/** The Check-in reminders page: the check-in switch, the saved choice, the live link. */
+function checkinReminderDeps(): CheckinReminderDeps {
+  return {
+    features: productionFeatures(),
+    store: () => PostgresCheckinReminderRepository.instance(),
+    linkedDiscordId: async (meetupMemberId) =>
+      (
+        await (
+          await ApplicationMemberRepository()
+        ).findByMeetupId(meetupMemberId)
+      )?.discordUserId,
+  };
+}
+
 /** Asked as leadership: every stage but Off includes them. */
 const hostingPathNotOff = () =>
   productionFeatures().enabled('hosting-path', {
@@ -592,8 +648,12 @@ export function hostPagesFromEnv(
     const path = pathPageDeps(cohost);
     const fees = feeRouteDeps();
     const feedback = feedbackPageDeps();
-    // First: it decides whether every page after it shows the nav item.
+    const reminders = checkinReminderDeps();
+    // First, both: they decide whether every page after them shows the menu
+    // items, and registerPathPages adds pages of its own.
+    askCheckin(router, reminders);
     registerPathPages(router, path);
+    registerCheckinReminders(router, reminders);
     registerHostPages(router, {
       pathCard: (res) => pathCard(path, res),
       cohost: (res, hosting, query) => cohostHome(cohost, res, hosting, query),
@@ -603,6 +663,7 @@ export function hostPagesFromEnv(
       announce: productionAnnouncer(() => discordClient, events),
       fees: (res, hosting) => feesOnHome(fees, res, hosting),
       paidLists: (res) => paidListLinks(fees, res),
+      checkin: checkinEntryDeps(events),
     });
     registerFeeRoutes(router, fees);
     registerPayActions(router, payRouteDeps());
@@ -815,6 +876,10 @@ export function hostRouterFromEnv(
         meetupMemberId: session.userId,
         leadership: session.staffRoles?.includes('leadership') === true,
       }),
+    isLeadership: discordRoleCheck(
+      () => discordClient,
+      SERVER_ROLES.leadership,
+    ),
     // The same for event fees, for the limit on paid list presses.
     feePresses: (session) =>
       productionFeatures().decide('event-fees', {

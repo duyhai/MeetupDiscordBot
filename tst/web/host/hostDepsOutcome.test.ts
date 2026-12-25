@@ -9,7 +9,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GUILD_ID, SERVER_ROLES } from '../../../src/constants.js';
 import { productionFeatures } from '../../../src/lib/features/service.js';
 import { PostgresBanRepository } from '../../../src/lib/repositories/postgresBanRepository.js';
+import { PostgresCheckinReminderRepository } from '../../../src/lib/repositories/postgresCheckinReminderRepository.js';
+import { InMemoryMemberRepository } from '../../../src/lib/repositories/inMemoryMemberRepository.js';
 import { PostgresSuspensionRepository } from '../../../src/lib/repositories/postgresSuspensionRepository.js';
+import { productionCohostMessages } from '../../../src/web/host/hostServices.js';
 import {
   productionOutcomeTickDeps,
   setHostClient,
@@ -97,5 +100,27 @@ describe('productionOutcomeTickDeps', () => {
     expect(path(links.openEvents)).toBe('/host/path/cohost');
     expect(path(links.ownEvent('3'))).toBe('/host/requests/3');
     expect(path(links.ownCohost('7'))).toBe('/host/path/cohost/request?id=7');
+  });
+
+  it('answers about requests still reach a host who stopped the check-in reminders', async () => {
+    const stopped = vi.fn(async () => true);
+    const choices = vi
+      .spyOn(PostgresCheckinReminderRepository, 'instance')
+      .mockResolvedValue({ stopped } as never);
+    // Without DATABASE_URL, as in these tests, the links are kept in memory.
+    vi.spyOn(InMemoryMemberRepository, 'instance').mockReturnValue({
+      findByMeetupId: async () => ({ discordUserId: 'd1' }),
+    } as never);
+    const send = vi.fn(async (_to: string, _message: unknown) => undefined);
+    const client = { users: { send } } as unknown as Client;
+    setHostClient(client);
+    // The answer to a request, and every message about a co-host request.
+    await productionOutcomeTickDeps().send('d1', 'Your request was approved');
+    const cohost = productionCohostMessages(() => client);
+    const to = await cohost.discordIdFor('5001');
+    await cohost.send(to ?? '', 'You are a co-host now');
+    expect(send.mock.calls.map(([who]) => who)).toEqual(['d1', 'd1']);
+    // Their check-in choice is not even asked.
+    expect(choices).not.toHaveBeenCalled();
   });
 });

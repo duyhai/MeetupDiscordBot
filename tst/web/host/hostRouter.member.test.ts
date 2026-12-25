@@ -133,6 +133,7 @@ describe('a linked member who is not a host', () => {
       '/path/quiz',
       '/path/quiz/results',
       '/wrapped',
+      '/checkin-reminders',
       '/link/discord',
       '/verify/finish',
       '/logout',

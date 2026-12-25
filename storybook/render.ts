@@ -6,9 +6,11 @@
  */
 import { createHash } from 'node:crypto';
 
+import { homeCheckins } from '../src/lib/checkin/entry.js';
 import { pacificDay } from '../src/lib/hosts/hostEvents.js';
-import { html, staticRaw } from '../src/web/html.js';
+import { html, localUrl, staticRaw } from '../src/web/html.js';
 import { checkinBody } from '../src/web/host/checkinPage.js';
+import { isCheckinPage } from '../src/web/host/checkinReturn.js';
 import { cohostHome } from '../src/web/host/cohostHome.js';
 import {
   hostErrorPage,
@@ -16,11 +18,13 @@ import {
   hostLoginPage,
 } from '../src/web/host/hostLayout.js';
 import { homeBody } from '../src/web/host/hostPages.js';
+import { leaderStepPage } from '../src/web/host/leaderSignIn.js';
 import { CHECKIN_SCRIPT, HISTORY_SCRIPT } from '../src/web/host/hostScripts.js';
 import { wrappedBody, yearList } from '../src/web/host/wrappedPage.js';
 import { STYLE } from '../src/web/pages.js';
 
 import { CHECKIN_EVENT, checkinCase, drawnPhoto } from './fixtures/checkin.js';
+import { checkinEntry } from './fixtures/checkinEntry.js';
 import { HOME_CASES, HOME_NOW } from './fixtures/home.js';
 import { LEADERBOARD_SELF } from './fixtures/leaderboard.js';
 import { DRAWN_PICTURES } from './fixtures/pictures.js';
@@ -51,7 +55,7 @@ type Query = Record<string, string | undefined>;
 async function home(q: Query): Promise<string> {
   const c = HOME_CASES[q.case ?? 'busy'] ?? HOME_CASES.busy;
   const today = c.today ?? '2026-12-01';
-  const now = c.today ? new Date(`${c.today}T18:00:00Z`) : HOME_NOW;
+  const now = c.now ?? (c.today ? new Date(`${c.today}T18:00:00Z`) : HOME_NOW);
   const username = c.name ?? 'Dee Sample';
   const session = {
     userId: '4242',
@@ -109,13 +113,19 @@ async function home(q: Query): Promise<string> {
       },
     ]),
   );
+  const checkin = c.checkin
+    ? await homeCheckins(
+        checkinEntry([...c.events, ...c.checkin.ended] as never, now),
+        { meetupMemberId: '4242', leadership: false },
+      )
+    : undefined;
   const body = homeBody(
     session as never,
     c.events as never,
     calendar as never,
     today,
     [],
-    { announcements: announcements as never, now, cohost },
+    { announcements: announcements as never, now, cohost, checkin },
   );
   const page = hostLayout({
     title: 'Home',
@@ -123,6 +133,7 @@ async function home(q: Query): Promise<string> {
     user: { username, csrfToken: 'x', role: 'host' },
     current: 'home',
     showPath: true,
+    showCheckin: checkin !== undefined,
     homeCount: cohost?.needs.length ?? 0,
     body,
   });
@@ -200,7 +211,19 @@ const profile = (): Promise<string> =>
 const signin = (q: Query): string =>
   q.refused === '1'
     ? hostErrorPage(403, nonce)
-    : hostLoginPage(nonce, q.notice || undefined, q.next || undefined);
+    : q.step === 'discord'
+      ? leaderStepPage(
+          nonce,
+          localUrl('/host/auth/discord/start'),
+          '/host/events/900/checkin',
+        )
+      : hostLoginPage(
+          nonce,
+          q.notice || undefined,
+          q.next || undefined,
+          // As with check-in on: off, the words are the usual ones.
+          isCheckinPage(q.next ?? ''),
+        );
 
 const quiz = async (q: Query): Promise<string> =>
   routePage(q.results === '1' ? '/path/quiz/results' : '/path/quiz', q);
@@ -222,6 +245,7 @@ function checkin(q: Query): string {
     nonce,
     user: { username: 'Dee Sample', csrfToken: 'x', role: 'host' },
     showPath: true,
+    showCheckin: true,
     body: checkinBody(view, {
       csrfToken: 'x',
       viewerId: '4242',
@@ -261,7 +285,7 @@ const calendar = (q: Query): Promise<string> =>
 const history = (q: Query): Promise<string> =>
   routePage(
     `/history${q.type ? `?type=${encodeURIComponent(q.type)}&year=2026` : ''}`,
-    {},
+    { checkin: q.checkin },
   );
 
 const path = (q: Query): Promise<string> => routePage('/path', q);
@@ -271,7 +295,18 @@ const create = (): Promise<string> => routePage('/create', {});
 const eventrequest = (q: Query): Promise<string> =>
   routePage(`/requests/${encodeURIComponent(q.id ?? '31')}`, {});
 /** Home for someone who has not hosted yet. */
-const member = (): Promise<string> => routePage('', { who: 'volunteer' });
+const member = (q: Query): Promise<string> =>
+  routePage('', { who: 'volunteer', checkin: q.checkin });
+
+/** The Check-in reminders page: `reminders` is on, off or unlinked. */
+const reminders = (q: Query): Promise<string> =>
+  routePage(
+    `/checkin-reminders${q.saved ? `?saved=${q.saved}${q.choice ? `&choice=${q.choice}` : ''}` : ''}`,
+    {
+      reminders: 'on',
+      ...q,
+    },
+  );
 
 /** One page of the staff dashboard, from its own router (staffRoutes.ts). */
 const staff = (q: Query): Promise<string> =>
@@ -350,6 +385,7 @@ const PAGES: Record<string, (q: Query) => string | Promise<string>> = {
   shell,
   calendar,
   history,
+  reminders,
   leaderboard,
   allhosts,
   profile,

@@ -9,8 +9,13 @@ import type { AddressInfo } from 'node:net';
 
 import express from 'express';
 
+import {
+  askCheckin,
+  registerCheckinReminders,
+} from '../src/web/host/checkinReminders.js';
 import { registerCohostPages } from '../src/web/host/cohostPages.js';
 import { registerCreatePages } from '../src/web/host/createPage.js';
+import type { HostEvent } from '../src/lib/hosts/hostEvents.js';
 import { registerHostPages } from '../src/web/host/hostPages.js';
 import { registerLeaderboardPage } from '../src/web/host/leaderboardPage.js';
 import { registerPathPages } from '../src/web/host/pathPage.js';
@@ -18,8 +23,10 @@ import { registerPathPages } from '../src/web/host/pathPage.js';
 import {
   EVENT_REQUESTS,
   EVENTS_NOW,
+  GROUP_EVENTS,
   fetchGroupEvents,
 } from './fixtures/events.js';
+import { checkinEntry, checkinNight } from './fixtures/checkinEntry.js';
 import {
   LEADERBOARD_NOW,
   LEADERBOARD_SELF,
@@ -107,15 +114,16 @@ function build(q: Query): express.Express {
     q.who === 'volunteer' || q.who === 'ranked' ? PEOPLE[q.who] : PEOPLE.host;
   const attended = Number(q.attended ?? '5');
   const passed = q.passed === '1';
+  const unlinked = q.reminders === 'unlinked';
   const app = express();
   app.use((_req, res, next) => {
     res.locals.session = {
       ...who,
       tier: who.role,
       csrfToken: 'x',
-      via: 'discord',
+      via: unlinked ? 'meetup' : 'discord',
       // Made up, and too short to be a real Discord id.
-      discordUserId: '1001',
+      discordUserId: unlinked ? null : '1001',
       staffRoles: [],
     };
     res.locals.sid = 's';
@@ -127,6 +135,19 @@ function build(q: Query): express.Express {
   const never = async () => {
     throw new Error('the preview saves nothing');
   };
+  // Only in the stories about check-in: the switch is not on for everyone.
+  const checkin = {
+    features: {
+      decide: async () => q.checkin === '1' || q.reminders !== undefined,
+    },
+    store: async () => ({
+      stopped: async () => q.reminders === 'off',
+      choose: never,
+    }),
+    linkedDiscordId: async () => (unlinked ? undefined : '1001'),
+    deadlineMs: 500,
+  };
+  askCheckin(router, checkin);
   registerPathPages(router, {
     features: { enabled: async () => true } as never,
     attended: async () => attended,
@@ -137,12 +158,26 @@ function build(q: Query): express.Express {
     notes: async () => [],
     deadlineMs: 500,
   } as never);
+  registerCheckinReminders(router, checkin);
   registerHostPages(router, {
     events: { fetchGroupEvents, now: () => EVENTS_NOW },
     requests: async () => ({
       listForMember: async (id: string) =>
         EVENT_REQUESTS.filter((r) => r.meetupMemberId === id),
     }),
+    // Only in the stories about it: the switch is not on for everyone.
+    ...(q.checkin === '1'
+      ? {
+          checkin: checkinEntry(
+            [
+              ...(GROUP_EVENTS as unknown as HostEvent[]),
+              // A first event of their own, for the member's Home.
+              checkinNight({ id: PEOPLE.volunteer.userId, name: 'Ann' }),
+            ],
+            EVENTS_NOW,
+          ),
+        }
+      : {}),
   } as never);
   registerCreatePages(
     router,

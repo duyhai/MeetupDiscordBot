@@ -38,8 +38,21 @@ export interface CheckinPerson {
   mark: CheckinMark | null;
   /** A quiet note about them was sent from this event. */
   noted: boolean;
-  /** The "host was not sure" note about them is on record as sent. */
+  /** The "host was not sure" note about them was posted. */
   notSureTold: boolean;
+}
+
+export type NoteState = 'sending' | 'sent' | 'failed';
+
+/** A note about somebody who is not on the list. */
+export interface ReportedNote {
+  /** Which person; none on a note from before numbers. */
+  person?: number;
+  /** The host it is from. */
+  by?: string;
+  state: NoteState;
+  /** What became of the last words each host added to it. */
+  words: ReadonlyMap<string, NoteState>;
 }
 
 export type CheckinPhase = 'before' | 'open' | 'after' | 'closed';
@@ -72,14 +85,57 @@ export interface CheckinView {
   notOnListNotes: number;
   /** The newest of those notes: the only one words can be added to. */
   newestNote: string | null;
+  /** Each of those notes by its id, oldest first, also those that did not go. */
+  reported: ReadonlyMap<string, ReportedNote>;
+  /** Whose "not sure" note was posted: the member, and the host it is from. */
+  doubtsTold: ReadonlyMap<string, string | undefined>;
   /** Times words were added to it. */
   noteAdditions: number;
   /** The photo store could not be read: nobody's photo can be shown now. */
   photosDown: boolean;
 }
 
+function stateOfNote(note: CheckinNoteRecord): NoteState {
+  if (note.failed) {
+    return 'failed';
+  }
+  return note.sending ? 'sending' : 'sent';
+}
+
+function reportedNotes(
+  notes: readonly CheckinNoteRecord[],
+): Map<string, ReportedNote> {
+  const all = notes.filter((note) => note.memberId === null);
+  return new Map(
+    all
+      .filter((note) => note.kind === 'not-on-list')
+      .map((note) => [
+        note.id,
+        {
+          person: note.person,
+          by: note.by,
+          state: stateOfNote(note),
+          words: new Map(
+            all
+              .slice(all.indexOf(note) + 1)
+              .filter(
+                (added) =>
+                  added.kind === 'not-on-list-add' &&
+                  added.by !== undefined &&
+                  added.person === note.person,
+              )
+              .map((added) => [added.by ?? '', stateOfNote(added)]),
+          ),
+        },
+      ]),
+  );
+}
+
 const byName = (a: CheckinPerson, b: CheckinPerson) =>
   a.name.localeCompare(b.name, 'en') || a.memberId.localeCompare(b.memberId);
+
+export const opensAt = (event: Pick<CheckinEvent, 'startsAt'>): Date =>
+  new Date(event.startsAt.getTime() - OPENS_BEFORE_START_MS);
 
 export function phaseOf(startsAt: Date, endsAt: Date, now: Date): CheckinPhase {
   const at = now.getTime();
@@ -121,15 +177,17 @@ export function buildCheckinView(input: {
 }): CheckinView {
   const { event, now } = input;
   const marks = new Map(input.marks.map((mark) => [mark.memberId, mark]));
+  const notes = (input.notes ?? []).filter((note) => !note.failed);
   const noted = new Set(
-    (input.notes ?? [])
+    notes
+      .filter((note) => !note.sending)
       .map((note) => note.memberId)
       .filter((memberId): memberId is string => memberId !== null),
   );
-  const notSure = new Set(
-    (input.notes ?? [])
-      .filter((note) => note.kind === 'not-sure')
-      .map((note) => note.memberId),
+  const doubtsTold = new Map(
+    notes
+      .filter((note) => note.kind === 'not-sure' && !note.sending)
+      .map((note) => [note.memberId ?? '', note.by]),
   );
   const hosts = new Set(event.hostIds);
   const going = new Set(event.going.map((g) => g.meetupMemberId));
@@ -145,7 +203,7 @@ export function buildCheckinView(input: {
     hasPhoto: input.photos.has(memberId),
     mark: marks.get(memberId) ?? null,
     noted: noted.has(memberId),
-    notSureTold: notSure.has(memberId),
+    notSureTold: doubtsTold.has(memberId),
   });
   const everyone = event.going.map((g) =>
     person(g.meetupMemberId, g.name, g.people),
@@ -165,7 +223,7 @@ export function buildCheckinView(input: {
     .sort(byName);
   const unmarked = [...photoCheck, ...others].filter((p) => p.mark === null);
   // Oldest first, as the store gives them.
-  const kinds = (input.notes ?? []).map((note) => note.kind);
+  const kinds = notes.map((note) => note.kind);
   const answered = everyone
     .map((p) => p.mark?.answer)
     .filter((answer) => answer !== undefined);
@@ -176,7 +234,7 @@ export function buildCheckinView(input: {
     venue: event.venue,
     startsAt: event.startsAt,
     endsAt: event.endsAt,
-    opensAt: new Date(event.startsAt.getTime() - OPENS_BEFORE_START_MS),
+    opensAt: opensAt(event),
     closesAt: new Date(event.endsAt.getTime() + CHANGE_WINDOW_MS),
     phase: phaseOf(event.startsAt, event.endsAt, now),
     photoCheck,
@@ -189,7 +247,9 @@ export function buildCheckinView(input: {
     noShows: answered.filter((a) => a === 'no-show').length,
     finished: input.state.finishedAt !== null,
     notOnListNotes: kinds.filter((kind) => kind === 'not-on-list').length,
-    newestNote: input.notes?.[kinds.lastIndexOf('not-on-list')]?.id ?? null,
+    newestNote: notes[kinds.lastIndexOf('not-on-list')]?.id ?? null,
+    reported: reportedNotes(input.notes ?? []),
+    doubtsTold,
     noteAdditions: kinds
       .slice(kinds.lastIndexOf('not-on-list') + 1)
       .filter((kind) => kind === 'not-on-list-add').length,
@@ -234,6 +294,26 @@ export function allowedAnswers(
   return found.photoCheck && found.person.hasPhoto
     ? ['matched', 'not-sure', 'no-show']
     : ['here', 'no-show'];
+}
+
+/**
+ * The answers a mark may carry: what the page offers now, and what it
+ * offered before someone was photo-checked, or stopped being so, away from
+ * this event. A page or a phone without signal may still hold the old
+ * question, and its answer must not be lost. "Here" records no photo check,
+ * so the next host is still asked. Never a photo answer with no photo, or
+ * about a host of the event.
+ */
+export function acceptedAnswers(
+  view: CheckinView,
+  memberId: string,
+  viewerId: string,
+): HostAnswer[] {
+  const offered = allowedAnswers(view, memberId, viewerId);
+  const person = personOf(view, memberId)?.person;
+  return offered.length === 0 || !person || person.isHost || !person.hasPhoto
+    ? offered
+    : ['here', 'matched', 'not-sure', 'no-show'];
 }
 
 /**

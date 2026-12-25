@@ -14,6 +14,7 @@ import { dumpling } from '../ui/dumpling.js';
 import { icon } from '../ui/icons.js';
 import { SIGNIN_FOOTER } from '../ui/signinFooter.js';
 import { THEME_SCRIPT } from '../theme.js';
+import { REMINDERS_PAGE, REMINDERS_TITLE } from './checkinKit.js';
 import { CALENDAR_VIEW_SCRIPT } from './hostScripts.js';
 import { HOST_BASE, HostRole } from './hostSession.js';
 import { isPayPath, safeReturnPath } from './returnTo.js';
@@ -66,7 +67,7 @@ export const HOST_NAV_ITEMS = [
   },
 ] as const;
 
-export type HostNavKey = (typeof HOST_NAV_ITEMS)[number]['key'];
+export type HostNavKey = (typeof HOST_NAV_ITEMS)[number]['key'] | 'reminders';
 
 /**
  * A member (never hosted) sees only the pages they may reach, and Become
@@ -75,6 +76,7 @@ export type HostNavKey = (typeof HOST_NAV_ITEMS)[number]['key'];
 function shownTo(role: HostRole, showPath: boolean) {
   return HOST_NAV_ITEMS.filter(
     (item) =>
+      role !== 'leader' &&
       (role === 'host' || ('member' in item && item.member)) &&
       (!('audience' in item) || showPath),
   );
@@ -142,6 +144,13 @@ function leadershipLink(staffRoles: readonly StaffRole[] = []) {
     : [];
 }
 
+/** Never on the bar, and only while check-in is on for them. */
+const remindersLink = (current: HostNavKey | undefined) => ({
+  href: localUrl(REMINDERS_PAGE),
+  label: REMINDERS_TITLE,
+  current: current === 'reminders',
+});
+
 /**
  * The host site's page shell: the staff dashboard's stylesheet and
  * structure (skip link, header, tab bar, main), its own brand, nav and
@@ -158,6 +167,7 @@ export function hostLayout({
   homeCount,
   mayPreload = false,
   showPath = false,
+  showCheckin = false,
   centered = false,
   body,
   script,
@@ -182,6 +192,8 @@ export function hostLayout({
   mayPreload?: boolean;
   /** The Become a host and Co-host nav items. */
   showPath?: boolean;
+  /** The Check-in reminders line in the account menu. */
+  showCheckin?: boolean;
   /** One card in the middle and a footer line: the sign-in pages. Signed out only. */
   centered?: boolean;
   body: SafeHtml;
@@ -203,13 +215,17 @@ export function hostLayout({
         links: [
           ...menuPages(role, showPath, current),
           ...leadershipLink(user.staffRoles),
+          // A leader session is refused there: it opens check-in only.
+          ...(showCheckin && role !== 'leader' ? [remindersLink(current)] : []),
         ],
         logoutAction: localUrl(`${HOST_BASE}/logout`),
         csrfToken: user.csrfToken,
       })
     : appearanceMenu();
-  const nav = user ? hostNav(current, role, showPath, homeCount) : '';
-  const headerClass = user ? 'site with-nav' : 'site';
+  // A leader session has one page: no bar to go elsewhere with.
+  const hasNav = user !== undefined && role !== 'leader';
+  const nav = hasNav ? hostNav(current, role, showPath, homeCount) : '';
+  const headerClass = hasNav ? 'site with-nav' : 'site';
   const pageScripts: readonly SafeHtml[] =
     script === undefined ? [] : Array.isArray(script) ? script : [script];
   // Signed in: links to the calendar carry its remembered view.
@@ -248,7 +264,7 @@ export function hostLayout({
   }
 ${sheetTags}
 </head>
-${user ? html`<body class="has-bar">` : isCentered ? html`<body class="signin-page">` : html`<body>`}
+${hasNav ? html`<body class="has-bar">` : isCentered ? html`<body class="signin-page">` : html`<body>`}
 <a class="skip" href="#main">Skip to main content</a>
 <header class="${headerClass}"><div class="bar"><strong class="brand">1.5 Gen Asians</strong>${nav}${account}</div></header>
 <main id="main" tabindex="-1">${body}</main>
@@ -262,6 +278,8 @@ export function hostLoginPage(
   notice?: SafeHtml | string,
   /** Where the sign-in should end; anything safeReturnPath refuses is dropped. */
   next?: string,
+  /** `next` is a check-in page, and check-in is on: the words say so. */
+  fromCheckin = false,
 ): string {
   const safeNext = safeReturnPath(next);
   // Meetup only: Discord is linked after signing in, or from our server.
@@ -281,13 +299,21 @@ export function hostLoginPage(
           >
           We ask so that only people going to the event see the payment details.`,
       }
-    : {
-        pose: 'hello' as const,
-        heading: 'Welcome back',
-        lede: 'For members who have hosted with us, and for linked members to see their 1.5 Gen Wrapped.',
-        small: html`We use your Meetup account, the one you RSVP with. If your
-        accounts are not linked yet, you can link them after you sign in.`,
-      };
+    : fromCheckin
+      ? {
+          pose: 'hello' as const,
+          heading: 'Sign in to open check-in',
+          lede: 'For the hosts of this event and the Leadership Team.',
+          small: html`We use your Meetup account, the one you RSVP with. You
+          will go straight to check-in after you sign in.`,
+        }
+      : {
+          pose: 'hello' as const,
+          heading: 'Welcome back',
+          lede: 'For members who have hosted with us, and for linked members to see their 1.5 Gen Wrapped.',
+          small: html`We use your Meetup account, the one you RSVP with. If your
+          accounts are not linked yet, you can link them after you sign in.`,
+        };
   return hostLayout({
     title: 'Sign in',
     nonce,

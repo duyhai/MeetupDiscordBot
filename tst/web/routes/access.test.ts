@@ -25,6 +25,7 @@ import {
   fakeOrganizerDeps,
   fakePageDeps,
 } from './pageFakes.js';
+import { photoCheckWorld, samplePerson } from './photoCheckFakes.js';
 
 afterEach(closeServers);
 
@@ -38,7 +39,33 @@ const SAMPLE_PARAMS: Record<string, string> = {
   action: 'approve',
   eventId: '311000001',
   key: 'hosting-path',
+  token: 'x'.repeat(22),
 };
+
+/** Photo checks with one save, number 1. */
+function savedPhotoChecks() {
+  const world = photoCheckWorld([samplePerson(1)]);
+  world.batches.push({
+    batch: {
+      id: 1,
+      savedByDiscord: '123456789012345678',
+      savedAt: PAGE_NOW,
+      people: 1,
+      stillMarked: 1,
+      undone: null,
+    },
+    people: [
+      {
+        memberId: '1001',
+        name: 'Sample Person 1',
+        nameHidden: false,
+        state: 'marked',
+        undone: null,
+      },
+    ],
+  });
+  return world.checks;
+}
 
 /**
  * The router production builds: the same protectedRoutes hook, fake data.
@@ -60,6 +87,8 @@ function buildRouter(clock: () => number = () => PAGE_NOW.getTime()) {
           isLeadership: vi.fn().mockResolvedValue(true),
           // The New hosts page is a 404 without these (the feature is off).
           ...emptyNewHostsDeps(() => new Date(clock())),
+          // Nor the Photo checks page without its own.
+          photoChecks: savedPhotoChecks(),
           // So are the New members page and its pictures.
           banWatchOn: async () => true,
           newMembers: fakeNewMembers({
@@ -109,6 +138,8 @@ const UNSAFE = ROUTES.filter((r) => r.method !== 'get' && r.method !== 'head');
 /** Statuses other than 200 that a signed-in, allowed GET is expected to answer. */
 const EXPECTED_ALLOWED: Record<string, number> = {
   'GET /organizer-login/complete': 400,
+  // Photo addresses are made for one page of one leader; this one is not.
+  'GET /photo-checks/photo/:token': 404,
   'GET /link/meetup/complete': 400,
 };
 
@@ -130,6 +161,10 @@ const EXPECTED_UNSAFE_ALLOWED: Record<string, number> = {
   'POST /no-shows/:period/forgive': 404,
   // A fake Leadership check says no: refused, back to the Banned tab.
   'POST /bans': 303,
+  // An empty form ticks nobody: said on the page, nothing saved.
+  'POST /photo-checks/people': 422,
+  // The one made-up save is undone, back to it.
+  'POST /photo-checks/saves/:id/undo': 303,
   // An empty import is refused in place, in its reopened pop-up.
   'POST /bans/import': 422,
   'POST /bans/:id/lift': 303,
@@ -274,7 +309,7 @@ describe('access matrix', () => {
         expect(res.status).toBe(302);
         // A picture is not a page to come back to, nor is a hop to or from Meetup.
         const next =
-          /\/(photo|thumb\/[a-z]+|organizer-login\/complete|link\/meetup\/(start|complete))$/.test(
+          /\/(photo|photo-checks\/photo\/[\w-]+|thumb\/[a-z]+|organizer-login\/complete|link\/meetup\/(start|complete))$/.test(
             path,
           )
             ? ''
