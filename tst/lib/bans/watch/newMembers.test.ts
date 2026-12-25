@@ -165,7 +165,9 @@ describe('finishNewMembersSafely', () => {
     expect(deps.post).toHaveBeenCalledTimes(1);
     expect(deps.post).toHaveBeenCalledWith({
       title: 'New Meetup members today',
-      description: `3 new members. Compare with the ban list: ${NEW_MEMBERS_URL}`,
+      description:
+        `3 new members. Compare with the ban list: ${NEW_MEMBERS_URL}\n` +
+        'That page is for the 1.5 Leadership Team only.',
     });
     expect(store.releasePost).not.toHaveBeenCalled();
   });
@@ -214,8 +216,11 @@ describe('finishNewMembersSafely', () => {
   });
 });
 
-it('the post holds a number and the page link, and nothing else', async () => {
-  expect(newMembersEntry(1).description).toMatch(
+it('the post holds a number, the page link and who that page is for, and nothing else', async () => {
+  const lines = newMembersEntry(1).description.split('\n');
+  expect(lines).toHaveLength(2);
+  expect(lines[1]).toBe('That page is for the 1.5 Leadership Team only.');
+  expect(lines[0]).toMatch(
     /^1 new member\. Compare with the ban list: https:\/\/[^ ]+\/dashboard\/members\/new$/,
   );
   const client = {} as Client;

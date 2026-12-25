@@ -286,7 +286,7 @@ answering).
 | No-show workspace, its month, No-show suspension     | `/no-shows`, a month, recording a suspension on a card    |
 | No-show history, its month, its member               | `/no-show-history`, a month, a member                     |
 | Suspensions, Check a suspension                      | active, past, voided; the step before one is recorded     |
-| Banned, Ban reference                                | `/bans`, Add a ban, one more account; the Reference view  |
+| Banned, Ban reference                                | `/bans`, one ban, Add a ban, one more account; Reference  |
 | New members                                          | `/members/new` (behind a switch)                          |
 | Identity changes                                     | `/identity`                                               |
 | Host requests                                        | `/hosts/requests`, and the ones that failed               |

@@ -127,6 +127,7 @@ export const STAFF_PAGES = {
     },
   },
   bans: { route: '/bans', path: '/bans' },
+  banlink: { route: '/bans', path: '/bans?ban=3' },
   banslifted: { route: '/bans', path: '/bans?show=lifted' },
   banadd: { route: '/bans', path: '/bans?result=already-banned&open=add' },
   bancheck: {
@@ -443,6 +444,13 @@ function suspensions(full: boolean) {
 function bans(full: boolean) {
   const tab = (state: BanState) => (full ? made.BANS[state] : []);
   const store: Awaited<ReturnType<DashboardPageDeps['bans']>> = {
+    placeOf: async (id) =>
+      (['active', 'lifted'] as const)
+        .map((state) => ({
+          state,
+          index: tab(state).findIndex((row) => row.id === id),
+        }))
+        .find(({ index }) => index >= 0),
     listPage: async ({ state, offset, limit }) =>
       tab(state).slice(offset, offset + limit),
     countByState: async () => ({

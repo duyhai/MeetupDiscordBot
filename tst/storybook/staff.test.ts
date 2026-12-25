@@ -359,6 +359,23 @@ describe('staff previews: no-shows from both places, and bans', () => {
     }
   });
 
+  it('a link to one ban has it open, with the forms for leadership only', async () => {
+    const ban = (who: string) =>
+      renderPage('staff', { show: 'banlink', who, data: 'usual' }, site);
+    const [leader, moderator] = await Promise.all([
+      ban('leadership'),
+      ban('moderator'),
+    ]);
+    const opened = (page: string) =>
+      /<details[^>]* data-modal open>[\s\S]*?<\/dialog>/.exec(page)?.[0];
+    for (const page of [leader, moderator]) {
+      expect(page).not.toContain('was not found');
+      expect(opened(page)).toContain('Ban #3');
+    }
+    expect(opened(leader)).toContain('data-preview-form');
+    expect(opened(moderator)).not.toContain('data-preview-form');
+  });
+
   it('a request that was not published because of its host says so, and that nothing was made', async () => {
     const page = await renderPage(
       'staff',

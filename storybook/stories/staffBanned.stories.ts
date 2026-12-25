@@ -17,6 +17,11 @@ type Story = StoryObj<Args>;
 export const Leadership: Story = {};
 /** Reads only. */
 export const Moderator: Story = { args: { who: 'moderator' } };
+/** One ban, open: where an alert’s link and Manage on the Reference go. */
+export const OneBan: Story = { args: { show: 'banlink' } };
+export const OneBanAsAModerator: Story = {
+  args: { show: 'banlink', who: 'moderator' },
+};
 export const Lifted: Story = { args: { show: 'banslifted' } };
 /** Add a ban, open again after a refusal. */
 export const AddRefused: Story = { args: { show: 'banadd' } };

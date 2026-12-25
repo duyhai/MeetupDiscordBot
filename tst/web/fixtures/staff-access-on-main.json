@@ -78,7 +78,7 @@
       "x-frame-options": "DENY",
       "referrer-policy": "same-origin",
       "x-robots-tag": "noindex, nofollow",
-      "location": "/dashboard/login",
+      "location": "/dashboard/login?next=%2Fdashboard%2Fsuspensions",
       "vary": "Accept",
       "content-type": "text/plain; charset=utf-8",
       "connection": "close"
@@ -145,7 +145,7 @@
       "x-frame-options": "DENY",
       "referrer-policy": "same-origin",
       "x-robots-tag": "noindex, nofollow",
-      "location": "/dashboard/login",
+      "location": "/dashboard/login?next=%2Fdashboard%2Fsettings",
       "vary": "Accept",
       "content-type": "text/plain; charset=utf-8",
       "connection": "close"
