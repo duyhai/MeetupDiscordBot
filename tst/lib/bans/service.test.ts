@@ -130,6 +130,27 @@ afterEach(() => {
 });
 
 describe('recordBan', () => {
+  it('refuses a number as long as a Discord id, before the gate and saving nothing', async () => {
+    for (const memberId of [
+      '1'.repeat(17),
+      '333333333333333333',
+      ' 333333333333333333 ',
+      '9'.repeat(20),
+    ]) {
+      const { deps, repo } = fakeDeps();
+      // eslint-disable-next-line no-await-in-loop
+      expect(await recordBan(deps, recordInput({ memberId }))).toEqual({
+        code: 'member-id-looks-like-discord',
+      });
+      expect(deps.isLeadership).not.toHaveBeenCalled();
+      expect(repo.record).not.toHaveBeenCalled();
+    }
+    const { deps } = fakeDeps();
+    expect(
+      await recordBan(deps, recordInput({ memberId: '1'.repeat(16) })),
+    ).toEqual({ code: 'recorded' });
+  });
+
   it('validates before the gate and the gate before the repository', async () => {
     // PR review M4: '0123' would never match member 123 and would slip past
     // the one-active-ban index, so a leading zero is refused.
@@ -216,13 +237,18 @@ describe('recordBan', () => {
     expect(deps.moderationLog).toHaveBeenCalledTimes(1);
   });
 
-  it('a failed look at the other bans never hides that the ban was recorded', async () => {
+  it('a failed look at the other bans says so, and that the ban was recorded', async () => {
     const { deps, repo } = fakeDeps();
     repo.bansHolding.mockRejectedValue(new Error('db down'));
-    expect(await recordBan(deps, recordInput())).toEqual({ code: 'recorded' });
+    expect(await recordBan(deps, recordInput())).toEqual({
+      code: 'recorded-others-unknown',
+    });
+    expect(repo.record).toHaveBeenCalledTimes(1);
+    await settle();
+    expect(deps.moderationLog).toHaveBeenCalledTimes(1);
   });
 
-  it('nor does a look that never answers: the ban is recorded within seconds', async () => {
+  it('so does a look that never answers: the ban is recorded within seconds', async () => {
     vi.useFakeTimers();
     try {
       const { deps, repo } = fakeDeps();
@@ -235,7 +261,7 @@ describe('recordBan', () => {
       expect(repo.record).toHaveBeenCalledTimes(1);
       expect(code).toBeUndefined();
       await vi.advanceTimersByTimeAsync(1);
-      expect(code).toBe('recorded');
+      expect(code).toBe('recorded-others-unknown');
       await pending;
       // With the name look-up before it, well inside the page's own limit.
       expect(BAN_NAME_LOOKUP_MS + BAN_OTHERS_LOOKUP_MS).toBeLessThan(10_000);
@@ -513,6 +539,16 @@ describe('importBans', () => {
 });
 
 describe('liftBan', () => {
+  it('still lifts a stored ban whose member id is as long as a Discord id', async () => {
+    const { deps, repo } = fakeDeps();
+    repo.lift.mockResolvedValueOnce(
+      ban({ id: 7, memberId: '333333333333333333' }),
+    );
+    expect(
+      await liftBan(deps, { actor: LEAD, banId: 7, reason: 'Wrong id' }),
+    ).toEqual({ code: 'lifted' });
+  });
+
   it('requires a reason and maps an unknown or lifted ban to not-active', async () => {
     const { deps, repo } = fakeDeps();
     for (const reason of ['', '   ', undefined, 5]) {

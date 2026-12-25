@@ -400,10 +400,9 @@ const byRecord = <T extends { recordId: number }>(rows: T[], ids: number[]) =>
   );
 
 /**
- * Answers for reads that open pull requests add to the real stores: how many
- * suspensions end soon (#250), and who an account sent requests as (#268).
- * They are spread in, so they do no harm before those are merged; after
- * that they can move into the stores below.
+ * How many suspensions end soon: a read that an open pull request (#250)
+ * adds to the real store. It is spread in, so it does no harm before that
+ * is merged; after that it can move into the store below.
  */
 const endingBy = (active: { lastDay: string }[]) => ({
   countEndingBy: async (today: string, until: string) => {
@@ -414,6 +413,7 @@ const endingBy = (active: { lastDay: string }[]) => ({
     return { count: days.length, first: days.at(0) };
   },
 });
+/** Who an account sent requests as (meetupIdsOf): feedback about them is hidden. */
 const sentAs = (rows: { discordUserId: string; meetupMemberId: string }[]) => ({
   meetupIdsOf: async (discordUserId: string) => [
     ...new Set(
