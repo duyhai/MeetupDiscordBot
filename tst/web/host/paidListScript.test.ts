@@ -1,0 +1,270 @@
+/** PAID_LIST_SCRIPT in jsdom, on the markup the page really renders. */
+import { describe, expect, it, vi } from 'vitest';
+
+import { buildPaidList } from '../../../src/lib/fees/paidList.js';
+import { buildEventRsvps } from '../../../src/lib/fees/rsvpRead.js';
+import type { FeePayment } from '../../../src/lib/repositories/postgresEventFeeRepository.js';
+import { PAID_LIST_SCRIPT } from '../../../src/web/host/hostScripts.js';
+import {
+  PaidListPageInput,
+  paidListBody,
+  paidListPart,
+} from '../../../src/web/host/paidListPage.js';
+import { El, Win, windowOf } from './checkinDom.js';
+import { EVENT_ID, sampleFee } from './feeFakes.js';
+import { LIST_NOW, PAID_EVENT, PAID_PAYMENTS } from './paidListWorld.js';
+
+const IVY = '6010';
+const JO = '6011';
+
+const inputOf = (payments: FeePayment[]): PaidListPageInput => ({
+  event: { id: EVENT_ID, title: 'Sample noodle night', day: '2026-12-11' },
+  amountCents: 1500,
+  list: buildPaidList(sampleFee(), payments, buildEventRsvps(PAID_EVENT)),
+  csrfToken: 'token',
+  now: LIST_NOW,
+  reminder: 'Reminder: pay here',
+  canChange: true,
+  offline: false,
+});
+const withPaid = (...ids: string[]) =>
+  PAID_PAYMENTS.map((p) => {
+    if (!ids.includes(p.meetupMemberId)) {
+      return p;
+    }
+    return {
+      ...p,
+      state: 'paid' as const,
+      amountCents: 1500,
+      settledAt: LIST_NOW,
+    };
+  });
+const answer = (body: object, status = 200) => ({
+  status,
+  redirected: false,
+  headers: { get: () => 'application/json; charset=utf-8' },
+  json: async () => body,
+});
+const page = (status: number, redirected = false) => ({
+  status,
+  redirected,
+  headers: { get: () => 'text/html' },
+});
+const saved = (...ids: string[]) =>
+  answer({
+    ok: true,
+    message: 'Sample marked paid',
+    undo: true,
+    list: paidListPart(inputOf(withPaid(...ids))).value,
+  });
+
+function open(options: { calm?: boolean; clipboard?: object } = {}) {
+  const win = windowOf(
+    paidListBody(inputOf(PAID_PAYMENTS)).value,
+    `https://site.test/host/fee/paid?event=${EVENT_ID}`,
+  );
+  const waiting: Array<(value: unknown) => void> = [];
+  const fetch = vi.fn(
+    (_url: string, _init: { body: string; headers: Record<string, string> }) =>
+      new Promise((resolve) => {
+        waiting.push(resolve);
+      }),
+  );
+  Object.assign(win, {
+    fetch,
+    matchMedia: () => ({ matches: options.calm ?? false }),
+  });
+  if (options.clipboard) {
+    Object.defineProperty(win.navigator, 'clipboard', {
+      value: options.clipboard,
+    });
+  }
+  win.eval(PAID_LIST_SCRIPT.value);
+  const row = (id: string) =>
+    win.document.querySelector(`[data-pl-row="${id}"]`);
+  const button = (id: string) => row(id).querySelector('button');
+  return {
+    win,
+    fetch,
+    row,
+    button,
+    answerWith: (value: unknown) => waiting.shift()?.(value),
+    toast: () => win.document.querySelector('[data-pl-toast]'),
+    /** The heading above a person's row. */
+    groupOf: (id: string) =>
+      (
+        row(id).parentElement as unknown as { previousElementSibling: El }
+      ).previousElementSibling.textContent
+        ?.replace(/\s+/g, ' ')
+        .trim(),
+  };
+}
+const sent = (fetch: { mock: { calls: unknown[][] } }, at: number) =>
+  Object.fromEntries(
+    new URLSearchParams((fetch.mock.calls[at][1] as { body: string }).body),
+  );
+const pageAlive = (win: Win) => win.document.querySelector('h1') !== null;
+
+describe('PAID_LIST_SCRIPT', () => {
+  it('Confirm sends one request; only that button waits; a second press sends nothing', async () => {
+    const { win, fetch, button } = open();
+    button(IVY).click();
+    expect(button(IVY).textContent).toBe('Saving');
+    expect(button(JO).textContent?.trim()).toBe('Confirm');
+    button(IVY).click();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(fetch.mock.calls[0][0]).toBe('/host/fee/paid/tick');
+    expect(fetch.mock.calls[0][1].headers.Accept).toBe('application/json');
+    expect(sent(fetch, 0)).toEqual({
+      _csrf: 'token',
+      event: EVENT_ID,
+      member: IVY,
+      action: 'confirm',
+      expect: 'says_paid',
+    });
+    expect(pageAlive(win)).toBe(true);
+  });
+
+  it('when it worked: the row glows where it is, then moves to Paid with the new counts', async () => {
+    const { win, row, button, groupOf, answerWith, toast, fetch } = open();
+    button(IVY).focus();
+    button(IVY).click();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+    answerWith(saved(IVY));
+    await vi.waitFor(() => expect(row(IVY).className).toContain('pl-flash'));
+    expect(groupOf(IVY)).toBe('Say they paid 2');
+    expect(row(IVY).textContent).toContain('Paid');
+    await vi.waitFor(() => expect(groupOf(IVY)).toBe('Paid · 8'));
+    expect(row(IVY).className).not.toContain('pl-flash');
+    expect(win.document.body.textContent).toContain('8 of 12');
+    expect(toast().textContent).toBe('Sample marked paidUndo');
+    // The keyboard stays with the person who was pressed.
+    expect(win.document.activeElement).toBe(button(IVY));
+  });
+
+  it('with reduced motion nothing glows or slides', async () => {
+    const { win, row, button, groupOf, answerWith, fetch } = open({
+      calm: true,
+    });
+    const animate = vi.fn();
+    (
+      win as unknown as { Element: { prototype: { animate: unknown } } }
+    ).Element.prototype.animate = animate;
+    button(IVY).click();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+    answerWith(saved(IVY));
+    await vi.waitFor(() => expect(groupOf(IVY)).toBe('Paid · 8'));
+    expect(row(IVY).className).not.toContain('pl-flash');
+    expect(animate).not.toHaveBeenCalled();
+  });
+
+  it('two people pressed: sent one after the other, and the second keeps waiting through the first answer', async () => {
+    const { button, groupOf, answerWith, fetch } = open({ calm: true });
+    button(IVY).click();
+    button(JO).click();
+    expect(button(JO).textContent).toBe('Saving');
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    answerWith(saved(IVY));
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(sent(fetch, 1).member).toBe(JO);
+    expect(groupOf(IVY)).toBe('Paid · 8');
+    expect(button(JO).textContent).toBe('Saving');
+    answerWith(saved(IVY, JO));
+    await vi.waitFor(() => expect(groupOf(JO)).toBe('Paid · 9'));
+  });
+
+  it('a row that had changed: the fresh list and the message, no glow, no Undo', async () => {
+    const { row, button, answerWith, toast, fetch } = open();
+    button(IVY).click();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+    answerWith(
+      answer(
+        {
+          ok: false,
+          message: 'That row had already changed.',
+          undo: false,
+          list: paidListPart(inputOf(withPaid(IVY))).value,
+        },
+        409,
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(toast().textContent).toBe('That row had already changed.'),
+    );
+    expect(row(IVY).textContent).toContain('Paid');
+    expect(row(IVY).className).not.toContain('pl-flash');
+  });
+
+  it.each([
+    [page(429), 'Wait a minute'],
+    [page(403), 'You may be signed out'],
+    [page(200, true), 'You may be signed out'],
+    [page(503), 'That was not saved'],
+  ])(
+    'refused (case %#): the button comes back and it says so',
+    async (reply, said) => {
+      const { button, answerWith, toast, fetch } = open();
+      button(IVY).click();
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+      answerWith(reply);
+      await vi.waitFor(() => expect(toast().textContent).toContain(said));
+      expect(button(IVY).textContent?.trim()).toBe('Confirm');
+      button(IVY).click();
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    },
+  );
+
+  it('no answer: never says it was not saved', async () => {
+    const { button, toast, fetch } = open();
+    fetch.mockRejectedValueOnce(new Error('offline'));
+    button(IVY).click();
+    await vi.waitFor(() =>
+      expect(toast().textContent).toContain('may not be saved'),
+    );
+    expect(button(IVY).textContent?.trim()).toBe('Confirm');
+  });
+
+  it("the message's Undo sends that person's undo", async () => {
+    const { button, answerWith, toast, fetch } = open({ calm: true });
+    button(IVY).click();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+    answerWith(saved(IVY));
+    await vi.waitFor(() =>
+      expect(toast().querySelector('button')).not.toBeNull(),
+    );
+    toast().querySelector('button')?.click();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(sent(fetch, 1)).toMatchObject({
+      member: IVY,
+      action: 'undo',
+      expect: 'paid',
+    });
+  });
+
+  it('copies the reminder where there is a clipboard, and leaves the link alone where not', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const { win, toast } = open({ clipboard: { writeText } });
+    win.document.querySelector('[data-pl-copy]')?.click();
+    expect(writeText).toHaveBeenCalledWith('Reminder: pay here');
+    await vi.waitFor(() =>
+      expect(toast().textContent).toContain('Reminder copied'),
+    );
+    const plain = open();
+    const event = new plain.win.Event('click', {
+      bubbles: true,
+      cancelable: true,
+    });
+    // jsdom cannot follow a link; stop it after the script has had its turn.
+    let left = false;
+    (
+      plain.win as unknown as {
+        addEventListener(type: string, fn: (e: Event) => void): void;
+      }
+    ).addEventListener('click', (e) => {
+      left = !e.defaultPrevented;
+      e.preventDefault();
+    });
+    plain.win.document.querySelector('[data-pl-copy]')?.dispatchEvent(event);
+    expect(left).toBe(true);
+  });
+});

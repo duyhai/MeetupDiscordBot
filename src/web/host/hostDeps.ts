@@ -452,6 +452,15 @@ function feeRouteDeps(): FeeRouteDeps {
   return {
     fees: () => PostgresEventFeeRepository.instance(),
     rsvps: feeRsvps,
+    names: async (meetupMemberIds) => {
+      const identity = await PostgresIdentityRepository.instance();
+      const stored = await identity.listMeetupMembers(meetupMemberIds);
+      return new Map(
+        [...stored].flatMap(([id, { name }]): Array<[string, string]> => {
+          return name ? [[id, name]] : [];
+        }),
+      );
+    },
     features: productionFeatures(),
     audit: auditActivity,
     // Where a pay link in an event description points: the public address.

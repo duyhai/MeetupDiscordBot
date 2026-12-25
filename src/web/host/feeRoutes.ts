@@ -9,6 +9,13 @@ import {
   parseFeeForm,
   payByDate,
 } from '../../lib/fees/feeRules.js';
+import {
+  PaidRow,
+  TICK_ACTIONS,
+  TickAction,
+  buildPaidList,
+  rowOf,
+} from '../../lib/fees/paidList.js';
 import { EventNotFoundError, EventRsvps } from '../../lib/fees/rsvpRead.js';
 import type { LogEntry } from '../../lib/helpers/discordLogger.js';
 import type { HostEvent } from '../../lib/hosts/hostEvents.js';
@@ -22,6 +29,7 @@ import { SafeHtml, html, pageLink } from '../html.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
 import {
   FEE_PAGE,
+  FEE_PAID_PAGE,
   FEE_TELL_PAGE,
   CANCELLED,
   OWNER_ONLY,
@@ -35,8 +43,18 @@ import {
 } from './feePages.js';
 import { dayLabel, hostPage, unavailable } from './hostPageKit.js';
 import { hostLocals } from './hostRouter.js';
-import { FEE_COPY_SCRIPT, FEE_PREVIEW_SCRIPT } from './hostScripts.js';
+import {
+  FEE_COPY_SCRIPT,
+  FEE_PREVIEW_SCRIPT,
+  PAID_LIST_SCRIPT,
+} from './hostScripts.js';
 import { HOST_BASE, HostSession } from './hostSession.js';
+import {
+  PaidListPageInput,
+  TICK_STALE,
+  paidListBody,
+  paidListPart,
+} from './paidListPage.js';
 
 const logger = new Logger({ name: 'hostDashboard' });
 
@@ -51,6 +69,8 @@ export type FeeStore = Pick<
   | 'setFee'
   | 'removeFee'
   | 'refreshEventStart'
+  | 'paymentsOf'
+  | 'tick'
 >;
 
 /** Fee pages one host may open in a minute. Each can cost Meetup reads. */
@@ -64,8 +84,13 @@ export interface FeeRouteDeps {
    * it cannot tell.
    */
   rsvps: (meetupEventId: string) => Promise<EventRsvps>;
+  /**
+   * Stored names of these Meetup members, for people on a paid list whom
+   * the RSVPs no longer name. Someone unknown is absent.
+   */
+  names: (meetupMemberIds: string[]) => Promise<ReadonlyMap<string, string>>;
   features: Pick<FeatureService, 'enabled'>;
-  /** GET /fee and /fee/tell, per host; default FEE_VIEWS_PER_MINUTE. */
+  /** GET /fee, /fee/tell and /fee/paid, per host; default FEE_VIEWS_PER_MINUTE. */
   viewLimiter?: FixedWindowLimiter;
   /** The activity log in Discord. Never given a handle. */
   audit: (entry: LogEntry) => Promise<unknown>;
@@ -124,13 +149,16 @@ function tell(deps: FeeRouteDeps, title: string, description: string): void {
  * one of its hosts (else 404). The form is never the permission.
  *
  * Every route but the last reads Meetup for an event id of the host's
- * choosing (kept 60 seconds per event). The two GETs are limited per host
- * here; the two POSTs by the router's action limit.
+ * choosing (kept 60 seconds per event). The GETs are limited per host
+ * here; the POSTs by the router's action limit.
  *
  *   GET  /fee?event=<id>          the set-fee page
  *   POST /fee                     save; 303 to /fee/tell?event=<id>
  *   POST /fee/remove              remove
  *   GET  /fee/tell?event=<id>     the text for the event description
+ *   GET  /fee/paid?event=<id>     who paid; the fee's own host only
+ *   POST /fee/paid/tick           one press on that list; 303 back to it, or
+ *                                 { ok, message, undo, list } as JSON
  *   POST /fee/handles/delete      delete my saved handles
  *
  * CSRF, Origin and the action rate limit are the router's unsafe-method
@@ -283,6 +311,9 @@ export function registerFeeRoutes(
     if (req.query.removed === '1' && !loaded.active) {
       notice = html`<p class="note info">
         Fee removed. The pay link now says there is no fee for this event.
+        <a href="${pageLink(FEE_PAID_PAGE, { event: loaded.eventId })}"
+          >Who paid</a
+        >
       </p>`;
     } else if (req.query.handles === 'deleted') {
       notice = html`<p class="note info">
@@ -435,6 +466,212 @@ export function registerFeeRoutes(
       }),
       script: FEE_COPY_SCRIPT,
     });
+  }) as RequestHandler);
+
+  /**
+   * The fee and its paid list, for the host who set it, or undefined once
+   * answered. A co-host, whose fee it is not, gets the normal 404. With
+   * Meetup down the stored rows still answer.
+   */
+  async function loadPaid(
+    eventId: unknown,
+    res: Response,
+    next: express.NextFunction,
+  ) {
+    const { session } = hostLocals(res);
+    if (typeof eventId !== 'string' || !EVENT_ID.test(eventId)) {
+      next('route');
+      return undefined;
+    }
+    let store: FeeStore;
+    let fee: EventFee | undefined;
+    try {
+      store = await deps.fees();
+      fee = await store.feeForEvent(eventId);
+    } catch (error: unknown) {
+      storeDown(res, error);
+      return undefined;
+    }
+    if (!fee || fee.hostMemberId !== session.userId) {
+      next('route');
+      return undefined;
+    }
+    let rsvps: EventRsvps | undefined;
+    try {
+      rsvps = await deps.rsvps(eventId);
+    } catch (error: unknown) {
+      if (error instanceof EventNotFoundError) {
+        next('route');
+        return undefined;
+      }
+      logger.warn(
+        `Paid list without RSVPs: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+    }
+    if (rsvps && !rsvps.hostIds.includes(session.userId)) {
+      next('route');
+      return undefined;
+    }
+    const own = fee;
+    const list = async () => {
+      const payments = await store.paymentsOf(own.id);
+      const known = new Set(
+        [...(rsvps?.going ?? []), ...(rsvps?.waitlist ?? [])].map(
+          (person) => person.meetupMemberId,
+        ),
+      );
+      const unnamed = payments
+        .map((payment) => payment.meetupMemberId)
+        .filter((id) => !known.has(id));
+      let names: ReadonlyMap<string, string> | undefined;
+      if (unnamed.length > 0) {
+        try {
+          names = await deps.names(unnamed);
+        } catch (error: unknown) {
+          logger.warn(
+            `Paid list without stored names: ${error instanceof Error ? error.name : 'Error'}`,
+          );
+        }
+      }
+      return buildPaidList(own, payments, rsvps, names);
+    };
+    return { session, eventId, store, fee, rsvps, list };
+  }
+
+  type LoadedPaid = NonNullable<Awaited<ReturnType<typeof loadPaid>>>;
+
+  async function paidInput(
+    { session, eventId, fee, rsvps, list }: LoadedPaid,
+    notice?: PaidListPageInput['notice'],
+  ): Promise<PaidListPageInput> {
+    const startsAt = rsvps?.startsAt ?? fee.eventStart;
+    const title = rsvps?.title ?? 'Your event';
+    const day = localDay(startsAt);
+    const closed =
+      fee.state !== 'active'
+        ? 'removed'
+        : rsvps?.cancelled
+          ? 'cancelled'
+          : undefined;
+    return {
+      event: { id: eventId, title, day },
+      amountCents: fee.amountCents,
+      list: await list(),
+      csrfToken: session.csrfToken,
+      now: now(),
+      reminder: feeTemplates({
+        fee,
+        handles: {},
+        payUrl: `${deps.origin}/pay/${fee.slug}`,
+        payBy: dayLabel(payByDate(day, fee.payByDays)),
+        title,
+      }).reminder,
+      canChange: closed === undefined && startsAt.getTime() > now().getTime(),
+      closed,
+      offline: rsvps === undefined,
+      notice,
+    };
+  }
+
+  router.get('/fee/paid', hostsInAudience, limited, (async (req, res, next) => {
+    const loaded = await loadPaid(req.query.event, res, next);
+    if (!loaded) {
+      return;
+    }
+    const { done } = req.query;
+    let input: PaidListPageInput;
+    try {
+      input = await paidInput(
+        loaded,
+        done === '1' ? 'done' : done === 'stale' ? 'stale' : undefined,
+      );
+    } catch (error: unknown) {
+      storeDown(res, error);
+      return;
+    }
+    hostPage(res, {
+      title: 'Who paid',
+      body: paidListBody(input),
+      script: PAID_LIST_SCRIPT,
+    });
+  }) as RequestHandler);
+
+  /** What a press did, by the row it was pressed on. */
+  const tickSaid = (row: PaidRow, action: TickAction): string => {
+    switch (action) {
+      case 'undo':
+        return row.state === 'refunded'
+          ? `${row.name} is back to paid`
+          : `${row.name} is no longer marked paid`;
+      case 'refund':
+        return `${row.name} marked refunded`;
+      default:
+        return `${row.name} marked paid`;
+    }
+  };
+
+  router.post('/fee/paid/tick', hostsInAudience, (async (req, res, next) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const action = TICK_ACTIONS.find((known) => known === body.action);
+    const loaded = action && (await loadPaid(body.event, res, next));
+    if (!action) {
+      next('route');
+      return;
+    }
+    if (!loaded) {
+      return;
+    }
+    const { session, eventId, store, fee, list } = loaded;
+    let row: PaidRow | undefined;
+    let done = false;
+    try {
+      row = rowOf(await list(), String(body.member));
+      if (!row) {
+        // Not on this list: never a way to add someone to it.
+        next('route');
+        return;
+      }
+      done =
+        row.action === action &&
+        row.state === body.expect &&
+        (await store.tick({
+          feeId: fee.id,
+          meetupMemberId: row.meetupMemberId,
+          actor: session.userId,
+          action,
+          expect: row.state,
+          people: row.people,
+        }));
+    } catch (error: unknown) {
+      storeDown(res, error);
+      return;
+    }
+    if (req.accepts(['html', 'json']) !== 'json') {
+      res.redirect(
+        303,
+        pageLink(FEE_PAID_PAGE, { event: eventId, done: done ? '1' : 'stale' })
+          .href,
+      );
+      return;
+    }
+    const said = done ? tickSaid(row, action) : TICK_STALE;
+    res.set('Cache-Control', 'no-store');
+    try {
+      const input = await paidInput(loaded);
+      const after = rowOf(input.list, row.meetupMemberId);
+      res.status(done ? 200 : 409).json({
+        ok: done,
+        message: said,
+        undo: done && action !== 'undo' && after?.action === 'undo',
+        list: paidListPart(input).value,
+      });
+    } catch {
+      // The press itself is decided: never answer that it was not saved.
+      res.status(done ? 200 : 409).json({
+        ok: done,
+        message: done ? `${said}. Reload the page to see it.` : TICK_STALE,
+      });
+    }
   }) as RequestHandler);
 
   // Their own profile: no event is needed, only to know where to go back to.

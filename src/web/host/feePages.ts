@@ -20,6 +20,7 @@ import { HOST_BASE } from './hostSession.js';
 
 export const FEE_PAGE = `${HOST_BASE}/fee`;
 export const FEE_TELL_PAGE = `${HOST_BASE}/fee/tell`;
+export const FEE_PAID_PAGE = `${HOST_BASE}/fee/paid`;
 /** Shown in the host's preview. Never a real attendee's code. */
 const SAMPLE_CODE = 'K7Q2';
 
@@ -340,6 +341,12 @@ export function setFeeBody(input: SetFeePageInput): SafeHtml {
                 ${
                   fee
                     ? html`<p>
+                          <a
+                            href="${pageLink(FEE_PAID_PAGE, { event: event.id })}"
+                            >Who paid</a
+                          >
+                        </p>
+                        <p>
                           The fee is still on: people who opened the pay page
                           see that the event was cancelled, with their code, and
                           are told to ask you about a refund. It can no longer
@@ -381,10 +388,15 @@ export function setFeeBody(input: SetFeePageInput): SafeHtml {
         ${
           input.closed === 'started' && fee
             ? html`<p>
-                <a href="${pageLink(FEE_TELL_PAGE, { event: event.id })}"
-                  >The text you pasted for this fee</a
-                >
-              </p>`
+                  <a href="${pageLink(FEE_PAID_PAGE, { event: event.id })}"
+                    >Who paid</a
+                  >
+                </p>
+                <p>
+                  <a href="${pageLink(FEE_TELL_PAGE, { event: event.id })}"
+                    >The text you pasted for this fee</a
+                  >
+                </p>`
             : ''
         }
         <div class="actions">
@@ -490,6 +502,11 @@ export function setFeeBody(input: SetFeePageInput): SafeHtml {
       fee
         ? html`<div class="card">
             <h2>This fee is on</h2>
+            <p>
+              <a href="${pageLink(FEE_PAID_PAGE, { event: event.id })}"
+                >Who paid</a
+              >
+            </p>
             <p>
               <a href="${pageLink(FEE_TELL_PAGE, { event: event.id })}"
                 >Text to paste into your event description</a
@@ -654,7 +671,7 @@ export function tellBody(input: {
     <p><a href="${feePage}">Change or remove the fee</a></p>`;
 }
 
-/** The line under an event on Home. The paid counts come with the paid list. */
+/** The line under an event on Home. */
 export function homeFeeLine(
   eventId: string,
   fee: EventFee | undefined,
@@ -668,9 +685,10 @@ export function homeFeeLine(
   }
   const tell = pageLink(FEE_TELL_PAGE, { event: eventId });
   const change = pageLink(FEE_PAGE, { event: eventId });
+  const paid = pageLink(FEE_PAID_PAGE, { event: eventId });
   // prettier-ignore
   const links = mine
-    ? html`<span class="links"><a href="${tell}">Text to paste</a> <a href="${change}">Change</a></span>`
+    ? html`<span class="links"><a href="${paid}">Paid list</a> <a href="${tell}">Text to paste</a> <a href="${change}">Change</a></span>`
     : html`<span class="muted">Set by your co-host</span>`;
   return html`<div class="fee-line">
     <span><strong>${dollars(fee.amountCents)} fee</strong></span>

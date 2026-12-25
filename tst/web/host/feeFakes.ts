@@ -12,6 +12,7 @@ import {
   FeeOwnerError,
   FeePayment,
   NewEventFee,
+  Tick,
 } from '../../../src/lib/repositories/postgresEventFeeRepository.js';
 
 export const EVENT_ID = '312000001';
@@ -263,6 +264,53 @@ export function fakeFeeStore(
         meetupMemberId,
       });
       return 'unsaid' as const;
+    }),
+    tick: vi.fn(async (input: Tick) => {
+      const fee = fees.get(input.feeId);
+      if (!fee || fee.hostMemberId !== input.actor) {
+        return false;
+      }
+      let row = paymentOf(input.feeId, input.meetupMemberId);
+      if (!row && input.action === 'mark-paid' && fee.state === 'active') {
+        row = {
+          feeId: input.feeId,
+          meetupMemberId: input.meetupMemberId,
+          code: codes[payments.length % codes.length],
+          state: 'unpaid',
+          method: null,
+          people: input.people,
+          amountCents: null,
+          openedAt: null,
+          saidAt: null,
+          settledAt: null,
+        };
+        payments.push(row);
+      }
+      if (!row || row.state !== input.expect) {
+        return false;
+      }
+      if (input.action === 'refund') {
+        row.state = 'refunded';
+      } else if (input.action === 'undo' && row.state === 'refunded') {
+        row.state = 'paid';
+      } else if (input.action === 'undo') {
+        row.state = row.saidAt === null ? 'unpaid' : 'says_paid';
+        row.method = row.saidAt === null ? null : row.method;
+        row.amountCents = null;
+        row.settledAt = null;
+      } else {
+        row.state = 'paid';
+        row.people = input.people;
+        row.amountCents = fee.amountCents * input.people;
+        row.settledAt = new Date('2026-12-07T21:00:00Z');
+      }
+      trail.push({
+        feeId: input.feeId,
+        action: input.action === 'mark-paid' ? 'mark_paid' : input.action,
+        actor: input.actor,
+        meetupMemberId: input.meetupMemberId,
+      });
+      return true;
     }),
     paymentsOf: vi.fn(async (feeId: string) =>
       payments.filter((p) => p.feeId === feeId).map((p) => ({ ...p })),

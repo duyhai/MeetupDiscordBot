@@ -110,6 +110,27 @@ export interface FeeAuditRow {
   at: Date;
 }
 
+/** One press on the paid list. */
+export interface Tick {
+  feeId: string;
+  meetupMemberId: string;
+  /** Who pressed. Only the fee's own host changes anything. */
+  actor: string;
+  action: 'confirm' | 'mark-paid' | 'undo' | 'refund';
+  /** The state the presser saw. On any other state nothing happens. */
+  expect: PaymentState;
+  /** The person and their guests, recorded with the amount when paid. */
+  people: number;
+}
+
+/** What each press may act on. */
+const TICK_FROM: Record<Tick['action'], readonly PaymentState[]> = {
+  confirm: ['says_paid'],
+  'mark-paid': ['unpaid'],
+  undo: ['paid', 'refunded'],
+  refund: ['paid'],
+};
+
 /** Another host already owns this event's fee. */
 export class FeeOwnerError extends Error {
   constructor() {
@@ -127,8 +148,8 @@ const quoted = (values: readonly (string | number)[]) =>
  * - `host_pay_handles`: where a host is paid, one row per host. Text to
  *   show and link; no login, token or account number of any kind.
  * - `event_fees`: one fee per Meetup event. `slug` is its pay address.
- * - `event_fee_payments`: one row per attendee who opened the pay page,
- *   with their own code. Deleted with the fee.
+ * - `event_fee_payments`: one row per attendee who opened the pay page or
+ *   was marked paid by the host, with their own code. Deleted with the fee.
  * - `event_fee_events`: the append-only trail of every change. It never
  *   holds a handle. It has no foreign key to the fee, because it outlives
  *   it; rows can only be deleted by the purge, a year after they were
@@ -267,6 +288,10 @@ const FEE_COLUMNS = `id, slug, meetup_event_id, host_member_id, tracker_member_i
   amount_cents, covers, pay_by_days, refund_line, methods, event_start, state`;
 const PAYMENT_COLUMNS = `fee_id, meetup_member_id, code, state, method, people,
   amount_cents, opened_at, said_at, settled_at`;
+
+/** What marking someone paid sets; $6 is how many people it is for. */
+const PAY_ROW = `state = 'paid', settled_at = now(), people = $6::INTEGER,
+             amount_cents = f.amount_cents * $6::INTEGER`;
 
 function toFee(row: FeeRow): EventFee {
   return {
@@ -660,13 +685,16 @@ export class PostgresEventFeeRepository {
       [feeId, meetupMemberId, people],
     );
     if (existing.rows[0]) {
-      return toPayment(existing.rows[0]);
+      const row = existing.rows[0];
+      return toPayment(
+        row.opened_at === null
+          ? { ...row, opened_at: await this.noteOpened(feeId, meetupMemberId) }
+          : row,
+      );
     }
-    for (let attempt = 0; attempt < DRAWS; attempt += 1) {
-      try {
-        // eslint-disable-next-line no-await-in-loop
-        const { rows } = await this.pool.query<PaymentRow>(
-          `WITH made AS (
+    const made = await this.withFreshCode(async (code) => {
+      const { rows } = await this.pool.query<PaymentRow>(
+        `WITH made AS (
              INSERT INTO event_fee_payments (fee_id, meetup_member_id, code, people, opened_at)
              SELECT id, $2, $3, $4, now() FROM event_fees
               WHERE id = $1 AND state = 'active'
@@ -676,20 +704,12 @@ export class PostgresEventFeeRepository {
              INSERT INTO event_fee_events (fee_id, action, actor, meetup_member_id)
              SELECT fee_id, 'open', meetup_member_id, meetup_member_id FROM made)
            SELECT ${PAYMENT_COLUMNS} FROM made`,
-          [feeId, meetupMemberId, this.newPayCode(), people],
-        );
-        if (rows[0]) {
-          return toPayment(rows[0]);
-        }
-        break;
-      } catch (error: unknown) {
-        if (!isUniqueViolation(error, 'event_fee_payments_code_key')) {
-          throw error;
-        }
-        if (attempt === DRAWS - 1) {
-          throw new Error('could not draw a free payment code');
-        }
-      }
+        [feeId, meetupMemberId, code, people],
+      );
+      return rows[0];
+    });
+    if (made) {
+      return toPayment(made);
     }
     // Nothing inserted: another request made the row first, or there is no
     // active fee.
@@ -705,7 +725,131 @@ export class PostgresEventFeeRepository {
     return toPayment(rows[0]);
   }
 
-  /** One attendee's row, if they have opened the pay page. */
+  /**
+   * The first time someone the host had already marked paid opens the page:
+   * recorded once, like any other opening.
+   */
+  private async noteOpened(
+    feeId: string,
+    meetupMemberId: string,
+  ): Promise<Date> {
+    const { rows } = await this.pool.query<{ opened_at: Date }>(
+      `WITH opened AS (
+         UPDATE event_fee_payments SET opened_at = now()
+          WHERE fee_id = $1 AND meetup_member_id = $2 AND opened_at IS NULL
+         RETURNING fee_id, meetup_member_id, opened_at),
+       noted AS (
+         INSERT INTO event_fee_events (fee_id, action, actor, meetup_member_id)
+         SELECT fee_id, 'open', meetup_member_id, meetup_member_id FROM opened)
+       SELECT opened_at FROM opened`,
+      [feeId, meetupMemberId],
+    );
+    return rows[0]?.opened_at ?? new Date();
+  }
+
+  /** Runs `insert` with a new code, again with another while it is taken. */
+  private async withFreshCode<T>(
+    insert: (code: string) => Promise<T>,
+  ): Promise<T> {
+    for (let attempt = 0; attempt < DRAWS; attempt += 1) {
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        return await insert(this.newPayCode());
+      } catch (error: unknown) {
+        if (!isUniqueViolation(error, 'event_fee_payments_code_key')) {
+          throw error;
+        }
+      }
+    }
+    throw new Error('could not draw a free payment code');
+  }
+
+  /**
+   * One press on the paid list, by the fee's own host. True when it changed
+   * the row; false when the row was not in the state the presser saw, or
+   * the fee is not theirs, and then nothing is changed or recorded.
+   *
+   * The change and its trail row are one statement that holds only while
+   * the state is still `expect`, so of two presses at once one counts.
+   * - confirm and mark-paid record what was owed at that moment, so a later
+   *   change of the fee does not rewrite it. Someone who never opened the
+   *   pay page has no row yet: marking them paid makes it, with a code.
+   * - undo puts back what was there before: "says paid" with how they said
+   *   they paid, or unpaid; and a refund goes back to paid.
+   *
+   * A removed fee can still be settled; nobody new is added to it.
+   */
+  async tick(input: Tick): Promise<boolean> {
+    const { feeId, meetupMemberId, actor, action, expect, people } = input;
+    rowId(feeId);
+    memberId(meetupMemberId);
+    memberId(actor);
+    if (!Number.isInteger(people) || people < 1 || people > PEOPLE_MAX) {
+      throw new RangeError('people out of range');
+    }
+    if (!TICK_FROM[action].includes(expect)) {
+      return false;
+    }
+    const change = {
+      confirm: PAY_ROW,
+      'mark-paid': PAY_ROW,
+      undo:
+        expect === 'refunded'
+          ? `state = 'paid'`
+          : `state = CASE WHEN p.said_at IS NULL THEN 'unpaid' ELSE 'says_paid' END,
+             method = CASE WHEN p.said_at IS NULL THEN NULL ELSE p.method END,
+             amount_cents = NULL, settled_at = NULL`,
+      refund: `state = 'refunded'`,
+    }[action];
+    const trail = action === 'mark-paid' ? 'mark_paid' : action;
+    const paying = action === 'confirm' || action === 'mark-paid';
+    const { rowCount } = await this.pool.query(
+      `WITH ticked AS (
+         UPDATE event_fee_payments p SET ${change}
+           FROM event_fees f
+          WHERE p.fee_id = $1 AND p.meetup_member_id = $2 AND p.state = $4
+            AND f.id = p.fee_id AND f.host_member_id = $3
+         RETURNING p.fee_id, p.meetup_member_id, p.amount_cents)
+       INSERT INTO event_fee_events (fee_id, action, actor, meetup_member_id, detail)
+       SELECT fee_id, $5, $3, meetup_member_id,
+              CASE WHEN $5 = 'undo' THEN 'from ' || $4
+                   ELSE amount_cents || ' cents' END
+         FROM ticked`,
+      [
+        feeId,
+        meetupMemberId,
+        actor,
+        expect,
+        trail,
+        ...(paying ? [people] : []),
+      ],
+    );
+    if (rowCount === 1) {
+      return true;
+    }
+    if (action !== 'mark-paid') {
+      return false;
+    }
+    return this.withFreshCode(async (code) => {
+      const made = await this.pool.query(
+        `WITH made AS (
+           INSERT INTO event_fee_payments
+             (fee_id, meetup_member_id, code, state, people, amount_cents, settled_at)
+           SELECT id, $2, $5, 'paid', $4::INTEGER, amount_cents * $4::INTEGER, now()
+             FROM event_fees
+            WHERE id = $1 AND host_member_id = $3 AND state = 'active'
+           ON CONFLICT (fee_id, meetup_member_id) DO NOTHING
+           RETURNING fee_id, meetup_member_id, amount_cents)
+         INSERT INTO event_fee_events (fee_id, action, actor, meetup_member_id, detail)
+         SELECT fee_id, 'mark_paid', $3, meetup_member_id, amount_cents || ' cents'
+           FROM made`,
+        [feeId, meetupMemberId, actor, people, code],
+      );
+      return made.rowCount === 1;
+    });
+  }
+
+  /** One attendee's row: they opened the pay page, or were marked paid. */
   async paymentOf(
     feeId: string,
     meetupMemberId: string,

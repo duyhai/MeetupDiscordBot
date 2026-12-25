@@ -86,6 +86,7 @@ async function setup(
   const deps: FeeRouteDeps = {
     fees: async () => fake.store,
     rsvps,
+    names: async () => new Map(),
     features: { enabled },
     audit,
     origin: 'https://sample.example',
@@ -211,6 +212,7 @@ describe('who reaches the fee pages', () => {
     const deps: FeeRouteDeps = {
       fees: async () => fake.store,
       rsvps: fakeRsvps(),
+      names: async () => new Map(),
       features: { enabled: async () => true },
       audit: vi.fn(),
       origin: 'https://sample.example',
@@ -370,6 +372,7 @@ describe('the role check on the fee routes themselves', () => {
     registerFeeRoutes(router, {
       fees: async () => fake.store,
       rsvps,
+      names: async () => new Map(),
       features: { enabled: async () => true },
       audit: vi.fn().mockResolvedValue(true),
       origin: 'https://sample.example',
@@ -561,6 +564,7 @@ describe('the fee page limit, through the routes', () => {
     registerFeeRoutes(router, {
       fees: async () => fake.store,
       rsvps,
+      names: async () => new Map(),
       features: { enabled: async () => true },
       audit: vi.fn().mockResolvedValue(true),
       origin: 'https://sample.example',
@@ -1065,6 +1069,9 @@ describe('the fee line on Home', () => {
       `href="/host/fee/tell?event=${EVENT_ID}">Text to paste</a>`,
     );
     expect(withFee).toContain(`href="/host/fee?event=${EVENT_ID}">Change</a>`);
+    expect(withFee).toContain(
+      `href="/host/fee/paid?event=${EVENT_ID}">Paid list</a>`,
+    );
   });
 
   it("a co-host's fee is shown without links to change it", async () => {
@@ -1075,6 +1082,7 @@ describe('the fee line on Home', () => {
     const home = squash((await get('')).text);
     expect(home).toContain('<strong>$15 fee</strong>');
     expect(home).not.toContain('/host/fee/tell');
+    expect(home).not.toContain('/host/fee/paid');
   });
 
   it('a fee a co-host removed: no offer to add one, since the slot is still theirs', async () => {
