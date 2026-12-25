@@ -5,6 +5,8 @@ import { realPage } from './page';
 interface Args {
   next: string;
   notice: string;
+  /** '1': the page for an account that is not let in. */
+  refused?: string;
 }
 
 const meta: Meta<Args> = {
@@ -23,3 +25,8 @@ export const FromPayLink: Story = { args: { next: '/host/pay/abcdef' } };
 export const WithNotice: Story = {
   args: { notice: 'That sign-in did not finish. Please try again.' },
 };
+/**
+ * An account the host site does not let in, at sign-in or later. The same
+ * page and words whatever the reason, and it does not name one.
+ */
+export const NotLetIn: Story = { args: { refused: '1' } };

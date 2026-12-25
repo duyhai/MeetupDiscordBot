@@ -30,6 +30,7 @@ import {
   WorkspaceStatus,
 } from '../src/lib/workspace/types.js';
 import { createDashboardRouter } from '../src/web/dashboardRouter.js';
+import { createMenuCounts } from '../src/web/menuCounts.js';
 import {
   DashboardPageDeps,
   registerAllProtectedRoutes,
@@ -399,20 +400,6 @@ const byRecord = <T extends { recordId: number }>(rows: T[], ids: number[]) =>
       .filter(([, found]) => found.length > 0),
   );
 
-/**
- * How many suspensions end soon: a read that an open pull request (#250)
- * adds to the real store. It is spread in, so it does no harm before that
- * is merged; after that it can move into the store below.
- */
-const endingBy = (active: { lastDay: string }[]) => ({
-  countEndingBy: async (today: string, until: string) => {
-    const days = active
-      .map((r) => r.lastDay)
-      .filter((day) => day >= today && day <= until)
-      .sort();
-    return { count: days.length, first: days.at(0) };
-  },
-});
 /** Who an account sent requests as (meetupIdsOf): feedback about them is hidden. */
 const sentAs = (rows: { discordUserId: string; meetupMemberId: string }[]) => ({
   meetupIdsOf: async (discordUserId: string) => [
@@ -437,7 +424,13 @@ function suspensions(full: boolean) {
     }),
     countByMonth: async () => (full ? made.SUSPENSIONS_BY_MONTH : []),
     countUndated: async () => 0,
-    ...endingBy(tab('active')),
+    countEndingBy: async (today, until) => {
+      const days = tab('active')
+        .map((r) => r.lastDay)
+        .filter((day) => day >= today && day <= until)
+        .sort();
+      return { count: days.length, first: days.at(0) };
+    },
     listByMemberIds: async (ids) =>
       records.filter((r) => r.voidedAt === null && ids.includes(r.memberId)),
     listByIds: async (ids) => records.filter((r) => ids.includes(r.id)),
@@ -620,7 +613,9 @@ export function pageDeps(
     identity: from(() => ({
       listChangesPage: async () => (full ? made.IDENTITY_CHANGES : []),
       getChangeThumb: async () => undefined,
-      countChangesSince: async () => (full ? made.IDENTITY_CHANGES.length : 0),
+      countChangesSince: async (since) =>
+        (full ? made.IDENTITY_CHANGES : []).filter((c) => c.detectedAt >= since)
+          .length,
       listIdentityNames: async (subjects) =>
         new Map(
           subjects
@@ -651,6 +646,8 @@ export function pageDeps(
         ]),
       ),
     retention: from(() => (full ? made.RETENTION : { ready: false as const })),
+    // What Home and the menu show only when the site has it already.
+    retentionReady: () => (full ? made.RETENTION : undefined),
     leaderboard:
       data === 'down' ? from(() => undefined as never) : leaderboard(full),
     staffNames: async () => made.STAFF_NAMES,
@@ -715,6 +712,7 @@ export function pageDeps(
         ? made.CANDIDATES
         : { candidates: [], seen: new Map(), uncounted: 0 },
     ),
+    promotionReady: () => (full ? made.CANDIDATES : undefined),
     hostPastEvents: from(() => (full ? made.PAST_EVENTS : [])),
     revokeHostSessions: never,
     hostAlert: async () => undefined,
@@ -833,6 +831,7 @@ export function staffRouter(
 ): express.Router {
   const pages = pageDeps(who, data, cache);
   const organizer = organizerDeps(data);
+  const menuCounts = createMenuCounts(pages);
   return createDashboardRouter({
     cache: async () => cache,
     // Asked only about the session that is due a check: its role is gone.
@@ -853,7 +852,8 @@ export function staffRouter(
     organizerLoginStatus: organizer.credentialStatus,
     hostingPathOn: pages.hostingPathOn,
     banWatchOn: pages.banWatchOn,
-    homeReports: (viewer) => renderHomeReports(pages, viewer),
+    homeReports: (viewer) => renderHomeReports(pages, viewer, menuCounts),
+    menuCounts,
     settingsCards: (view) => renderSettingsCards(pages, view),
   });
 }

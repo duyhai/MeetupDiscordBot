@@ -10,7 +10,11 @@ import { pacificDay } from '../src/lib/hosts/hostEvents.js';
 import { html, staticRaw } from '../src/web/html.js';
 import { checkinBody } from '../src/web/host/checkinPage.js';
 import { cohostHome } from '../src/web/host/cohostHome.js';
-import { hostLayout, hostLoginPage } from '../src/web/host/hostLayout.js';
+import {
+  hostErrorPage,
+  hostLayout,
+  hostLoginPage,
+} from '../src/web/host/hostLayout.js';
 import { homeBody } from '../src/web/host/hostPages.js';
 import { CHECKIN_SCRIPT, HISTORY_SCRIPT } from '../src/web/host/hostScripts.js';
 import { wrappedBody, yearList } from '../src/web/host/wrappedPage.js';
@@ -189,9 +193,14 @@ const allhosts = (q: Query): Promise<string> =>
 const profile = (): Promise<string> =>
   routePage(`/hosts/${LEADERBOARD_SELF}`, { who: 'ranked' }, '/leaderboard');
 
-/** The sign-in page as it is today; `next` is where the sign-in should end. */
+/**
+ * The sign-in page as it is today; `next` is where the sign-in should end.
+ * `refused`: the page for an account the host site does not let in.
+ */
 const signin = (q: Query): string =>
-  hostLoginPage(nonce, q.notice || undefined, q.next || undefined);
+  q.refused === '1'
+    ? hostErrorPage(403, nonce)
+    : hostLoginPage(nonce, q.notice || undefined, q.next || undefined);
 
 const quiz = async (q: Query): Promise<string> =>
   routePage(q.results === '1' ? '/path/quiz/results' : '/path/quiz', q);
@@ -369,10 +378,18 @@ const SEED =
   "['paper','potluck','quiet'].indexOf(p)>=0?localStorage.setItem('dashboard-palette',p):localStorage.removeItem('dashboard-palette')" +
   '}catch(e){}</script>';
 
-/** The line across the top of every preview: nobody should take it for the site. */
+/**
+ * The line across the top of every preview: nobody should take it for the
+ * site. On a staff page the body is a grid from 800px up (the side menu), so
+ * each line needs a row of its own there, across the whole width.
+ */
 const BANNER_STYLE =
   '<style>[data-preview-banner],[data-preview-off]{margin:0;padding:4px 12px;font:12px/1.4 system-ui,sans-serif;' +
-  'background:#fff3c4;color:#3a2f00;text-align:center}[data-preview-off]{font-weight:600}</style>';
+  'background:#fff3c4;color:#3a2f00;text-align:center}[data-preview-off]{font-weight:600}' +
+  '@media screen and (min-width:800px){' +
+  'body.has-side>:is([data-preview-banner],[data-preview-off]){grid-column:1/-1}' +
+  'body.has-side:has(>[data-preview-banner]){grid-template-rows:auto auto 1fr}' +
+  'body.has-side:has(>[data-preview-off]){grid-template-rows:auto auto auto 1fr}}</style>';
 
 /** `built` is when and from which commit, so an old copy shows its age. */
 function banner(built: string | undefined): string {

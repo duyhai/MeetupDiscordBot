@@ -698,3 +698,39 @@ describe('a new member picture', () => {
     expect((await get(`${PAGE}/1/photo`)).status).toBe(404);
   });
 });
+
+describe('the New members menu item, on any staff page', () => {
+  const ITEM = 'href="/dashboard/members/new"';
+  async function anyPage(roles: StaffRole[], answer: () => Promise<boolean>) {
+    const banWatchOn = vi.fn(answer);
+    const { req } = await makeApp({
+      staffRoles: async () => roles,
+      banWatchOn,
+    });
+    const cookie = await signIn(req);
+    banWatchOn.mockClear();
+    const res = await req.get('/dashboard/settings').set('Cookie', cookie);
+    expect(res.status).toBe(200);
+    return { text: res.text, asked: banWatchOn.mock.calls.length };
+  }
+
+  it('is there for leadership while ban-watch is on', async () => {
+    const { text, asked } = await anyPage(['leadership'], async () => true);
+    expect(text).toContain(ITEM);
+    expect(asked).toBe(1);
+  });
+
+  it('is hidden, and the page still opens, when ban-watch cannot be read', async () => {
+    const { text, asked } = await anyPage(['leadership'], async () => {
+      throw new Error('down');
+    });
+    expect(text).not.toContain(ITEM);
+    expect(asked).toBe(1);
+  });
+
+  it('is not asked about for a moderator', async () => {
+    const { text, asked } = await anyPage(['moderator'], async () => true);
+    expect(text).not.toContain(ITEM);
+    expect(asked).toBe(0);
+  });
+});

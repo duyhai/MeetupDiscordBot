@@ -2289,6 +2289,7 @@ describe('workspace GETs', () => {
     expect(Object.keys(susp).sort()).toEqual([
       'countByMonth',
       'countByState',
+      'countEndingBy',
       'countUndated',
       'listByIds',
       'listByMemberIds',

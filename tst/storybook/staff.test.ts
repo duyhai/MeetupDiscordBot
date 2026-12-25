@@ -8,6 +8,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 
 import { findLeaks, strayLinks } from '../../storybook/checks.js';
 import {
+  BOTH_PLACES,
   DISCORD_STAND_INS,
   SUSPENSIONS,
   UPCOMING,
@@ -22,6 +23,7 @@ import {
   withStandIns,
 } from '../../storybook/staffRoutes.js';
 import { protectedRouteList } from '../../src/web/dashboardRouter.js';
+import { HOST_ERROR_MESSAGES } from '../../src/web/host/hostLayout.js';
 import { PAGE_PREVIEWS_URL } from '../../src/web/html.js';
 
 import { StoryFile, storyList } from './storyList.js';
@@ -286,6 +288,97 @@ describe('staff previews: the menu and links move between them', () => {
         stories.some((s) => s.id === id.replace(/leadership$/, 'moderator')),
     );
     expect(wrong).toEqual([]);
+  });
+});
+
+describe('staff previews: the counts in the menu', () => {
+  const page = (show: string, who = 'leadership', data = 'usual') =>
+    renderPage('staff', { show, who, data }, site);
+  /** Each count drawn in the side menu, by the page it stands beside. */
+  const counts = (text: string) =>
+    Object.fromEntries(
+      [
+        ...(/<nav class="side"[\s\S]*?<\/nav>/.exec(text)?.[0] ?? '').matchAll(
+          /<span>([^<]*)<\/span><span class="sr-only">, ([^<]*)<\/span>/g,
+        ),
+      ].map(([, name, say]) => [name, say]),
+    );
+  const USUAL = {
+    'No-show workspace': '4 to review, this month and last',
+    Suspensions: '1 ending this week',
+    'Identity changes': '1 since yesterday',
+    Requests: '2 waiting',
+    Promotion: '1 ready',
+  };
+
+  it('are made up, and the same on Home as on every other page', async () => {
+    const all = await Promise.all(
+      ['home', 'suspensions', 'features'].map((show) => page(show)),
+    );
+    expect(all.map(counts)).toEqual([USUAL, USUAL, USUAL]);
+    expect(counts(await page('home', 'moderator'))).toEqual(USUAL);
+  });
+
+  it('are left out when nothing waits, and a "?" when they cannot be read', async () => {
+    expect(counts(await page('home', 'leadership', 'empty'))).toEqual({});
+    const down = counts(await page('suspensions', 'leadership', 'down'));
+    expect(Object.keys(down)).toHaveLength(4);
+    expect([...new Set(Object.values(down))]).toEqual(['count unavailable']);
+  });
+
+  it('agree with what Home says needs you', async () => {
+    const leader = await page('home');
+    expect(leader).toContain('2 event requests waiting');
+    expect(leader).toContain('1 host ready for promotion');
+    expect(leader).toContain('4 no-shows left from November');
+    const moderator = await page('home', 'moderator');
+    expect(moderator).toContain('1 suspension ends this week');
+    expect(moderator).toContain('1 name or photo change since yesterday');
+  });
+});
+
+describe('staff previews: no-shows from both places, and bans', () => {
+  it('a month counted from both places shows its cases, and nobody who is not one', async () => {
+    const page = await renderPage(
+      'staff',
+      { show: 'historymonth', who: 'leadership', data: 'usual' },
+      site,
+    );
+    // Marked on our site only, and left the list late: cases like any other.
+    expect(page).toContain('Sample Dev');
+    expect(page).toContain('Sample Fay');
+    // Undecided, forgiven, or set aside by leadership: no case.
+    const others = [
+      ...BOTH_PLACES.differences,
+      ...BOTH_PLACES.forgiven,
+      ...BOTH_PLACES.setAside,
+    ].map((o) => o.member.name);
+    expect(others).toHaveLength(3);
+    for (const name of others) {
+      expect(page).not.toContain(name);
+    }
+  });
+
+  it('a request that was not published because of its host says so, and that nothing was made', async () => {
+    const page = await renderPage(
+      'staff',
+      { show: 'requestsfailed', who: 'leadership', data: 'usual' },
+      site,
+    );
+    expect(page).toContain('Sample Park picnic');
+    expect(page).toContain('The member may not host');
+  });
+
+  it('the page for an account that is not let in gives no reason', async () => {
+    const page = await renderPage(
+      'signin',
+      { next: '', notice: '', refused: '1' },
+      site,
+    );
+    expect(page).toContain('Unable to continue');
+    expect(page).toContain(HOST_ERROR_MESSAGES[403]);
+    const body = page.slice(page.indexOf('<main'), page.indexOf('</main>'));
+    expect(body).not.toMatch(/\bban|blacklist|suspen/i);
   });
 });
 

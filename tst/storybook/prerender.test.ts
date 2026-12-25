@@ -100,6 +100,53 @@ describe('page previews: the pages as the build writes them', () => {
     expect(pages).toHaveLength(done.pages);
   });
 
+  it('only a staff page has the side menu, and only one with it is laid out for it', () => {
+    const withMenu = pages.filter((file) => {
+      const text = fs.readFileSync(file, 'utf8');
+      const laidOut = /<body class="[^"]*has-side/.test(text);
+      expect(text.includes('<nav class="side"'), file).toBe(laidOut);
+      return laidOut;
+    });
+    const name = (file: string) => path.relative(path.join(out, 'page'), file);
+    expect(withMenu.map(name).filter((f) => !f.startsWith('staff/'))).toEqual(
+      [],
+    );
+    // Every staff page but the two before the sign-in and the plain
+    // not-found ones, which have no menu on the site either.
+    const without = pages
+      .map(name)
+      .filter((f) => f.startsWith('staff/'))
+      .filter((f) => !withMenu.map(name).includes(f));
+    expect(without.sort()).toEqual([
+      'staff/data-empty.show-eventhistory.who-leadership.html',
+      'staff/data-empty.show-promotionhost.who-leadership.html',
+      'staff/data-empty.show-suspend.who-leadership.html',
+      'staff/data-usual.show-login.who-leadership.html',
+      'staff/data-usual.show-notstaff.who-leadership.html',
+    ]);
+    expect(withMenu.length).toBeGreaterThan(80);
+  });
+
+  it('beside the staff menu the lines on top get rows of their own', () => {
+    // The body is a grid there: without these the header would be stretched.
+    const text = fs.readFileSync(
+      path.join(
+        out,
+        pageFile('staff', { show: 'home', who: 'leadership', data: 'usual' }),
+      ),
+      'utf8',
+    );
+    expect(text).toContain(
+      'body.has-side>:is([data-preview-banner],[data-preview-off]){grid-column:1/-1}',
+    );
+    expect(text).toContain(
+      'body.has-side:has(>[data-preview-banner]){grid-template-rows:auto auto 1fr}',
+    );
+    expect(text).toContain(
+      'body.has-side:has(>[data-preview-off]){grid-template-rows:auto auto auto 1fr}',
+    );
+  });
+
   it('no compressed copy and no source map is published, or named', () => {
     const files = all(out).map((f) => path.relative(out, f));
     expect(files.filter((f) => /\.(br|gz|map)$/.test(f))).toEqual([]);

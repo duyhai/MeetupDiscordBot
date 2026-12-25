@@ -264,7 +264,7 @@ four styles.
 | Host an event                       | the request form                         | route `/host/create`              |
 | Event request                       | waiting, published                       | route `/host/requests/:id`        |
 | Wrapped                             | a made-up year                           | `wrappedBody`                     |
-| Sign-in                             | sign-in, and the one from a pay link     | `hostLoginPage`                   |
+| Sign-in                             | sign-in, from a pay link, not let in     | `hostLoginPage`, `hostErrorPage`  |
 | Previews: Not in the previews       | where a link with no story lands         | `render.ts`                       |
 
 Not in it yet (their links land on the note page): other calendar months,
@@ -304,6 +304,9 @@ answering).
   and `NO_STORY` each address without one, with why (pictures, and the hops
   to and from Discord and Meetup). **A new staff page needs a story or a
   line there:** `tst/storybook/staff.test.ts` fails otherwise.
+- The menu's counts, and the ones on Home, are counted from the fixtures by
+  the dashboard's own code (`createMenuCounts`). Not answering shows them as
+  "?".
 - The menu shows every entry, also the pages behind a switch. Such a page
   names its switch on a second line at the top (`notOnLine`). The line does
   not say whether the switch is on today: the previews are public.

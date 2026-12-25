@@ -254,8 +254,8 @@ export interface BuildJobDeps {
    */
   syncWorkspace?(period: Period): Promise<unknown>;
   /**
-   * Stored reports that check-in marks or leadership's decisions changed
-   * since; undefined while the switch `no-shows-both-sources` is off.
+   * Stored reports that check-in marks, leadership's decisions or the switch
+   * `no-shows-both-sources` changed since; undefined until that is built.
    * Optional: without it only the daily builds run.
    */
   changedReports?(now: Date): Promise<ChangedReports | undefined>;

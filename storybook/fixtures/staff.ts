@@ -28,6 +28,7 @@ import type {
   StepGroup,
 } from '../../src/lib/hostingPath/cohostOverview.js';
 import type { LeaderboardEvent } from '../../src/lib/leaderboard/standings.js';
+import { PUBLISH_FAILURES } from '../../src/lib/hosts/publishRequest.js';
 import type { Period } from '../../src/lib/reports/period.js';
 import type {
   HallOfFamePayload,
@@ -173,7 +174,7 @@ const noShowCase = (
   ...over,
 });
 const CASES = {
-  ann: noShowCase('2001', [BOWLING]),
+  ann: noShowCase('2001', [{ ...BOWLING, source: 'both' }]),
   ben: noShowCase('2002', [TRIVIA, HOTPOT]),
   cleo: noShowCase('2003', [BOWLING, HOTPOT], {
     since: { day: '2026-04-02', reason: 'last-suspension' },
@@ -181,9 +182,9 @@ const CASES = {
     recommendedDays: 60,
     hostedPastEvent: true,
   }),
-  dev: noShowCase('2004', [HOTPOT]),
+  dev: noShowCase('2004', [{ ...HOTPOT, source: 'site' }]),
   eli: noShowCase('2005', [HIKE, BOWLING]),
-  fay: noShowCase('2006', [HOTPOT]),
+  fay: noShowCase('2006', [{ ...HOTPOT, source: 'late-drop' }]),
 };
 const noShowReport = (
   period: Period,
@@ -219,7 +220,31 @@ const noShowReport = (
     ...over,
   };
 };
+/**
+ * November as a report that counts marks from Meetup and from check-in: each
+ * no-show says where it was marked, and the lists beside the cases are
+ * filled. The staff pages show the cases only (tst/storybook/staff.test.ts).
+ */
+export const BOTH_PLACES = {
+  differences: [
+    {
+      event: HOTPOT,
+      member: member('3004'),
+      meetupSays: 'no-show',
+      siteSays: 'matched',
+    },
+  ],
+  forgiven: [{ event: BOWLING, member: member('3005'), by: 'host' }],
+  setAside: [{ event: HOTPOT, member: member('3006'), siteSays: 'no-show' }],
+  siteRead: {
+    eventIds: ['501', '502'],
+    marks: 'made-up',
+    decisions: 1,
+    allDecisions: 1,
+  },
+} satisfies Partial<NoShowPayload>;
 const NOVEMBER_NO_SHOWS = noShowReport(NOV, Object.values(CASES), {
+  ...BOTH_PLACES,
   cleared: [
     {
       member: member('2007'),
@@ -462,9 +487,13 @@ export const SUSPENSIONS = {
     suspension(70, '2007', '2026-11-20', '2027-01-18', 60, {
       notes: 'A made-up reason: a second round of no-shows.',
     }),
+    // Ends this week: Home and the menu count it.
+    suspension(68, '2009', '2026-10-06', '2026-12-04', 60, {
+      notes: 'A made-up reason: the third no-show in a row.',
+    }),
   ],
   past: [
-    suspension(68, '2003', '2026-04-02', '2026-05-01', 30),
+    suspension(67, '2003', '2026-04-02', '2026-05-01', 30),
     suspension(65, '2009', '2026-02-10', '2026-03-11', 30, {
       dateEstimated: true,
       notes: null,
@@ -517,6 +546,7 @@ export const SUSPENSIONS_BY_MONTH = [
   { month: '2025-10', count: 1 },
   { month: '2026-02', count: 1 },
   { month: '2026-04', count: 1 },
+  { month: '2026-10', count: 1 },
   { month: '2026-11', count: 1 },
 ];
 
@@ -725,6 +755,17 @@ export const STAFF_REQUESTS: EventRequest[] = [
     decidedAt: at('2026-11-30T21:00:00Z'),
     version: 3,
   }),
+  request('37', '3005', {
+    title: 'Sample Park picnic',
+    startLocal: '2026-12-20T12:00',
+    status: 'failed',
+    // The app's own words for a host who may not host any more.
+    failure: PUBLISH_FAILURES.notAHost,
+    decidedBy: OTHER_LEADER,
+    decidedAt: at('2026-11-26T21:00:00Z'),
+    createdAt: at('2026-11-25T20:00:00Z'),
+    version: 3,
+  }),
   request('39', '3003', {
     title: 'Dumpling night',
     startLocal: '2026-12-06T18:00',
@@ -750,6 +791,7 @@ export const HOSTED_COUNTS: Record<string, number> = {
   '3002': 22,
   '3003': 1,
   '3004': 1,
+  '3005': 1,
   '3006': 0,
 };
 
