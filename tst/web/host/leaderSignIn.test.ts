@@ -546,6 +546,16 @@ describe('who does not get in this way', () => {
     expect(w.isLeadership).not.toHaveBeenCalled();
   });
 
+  it('a Discord account on the blocklist and linked to another Meetup account: the usual refusal', async () => {
+    const w = await world();
+    const [id] = GUEST_HOST_BLACKLIST;
+    w.state.leaders.add(id);
+    w.state.links.set(id, OTHER_MEETUP);
+    w.fetchIdentity.mockResolvedValue({ id, username: 'x' });
+    expect(await refused(w)).not.toContain(LINK_HERE);
+    expect(w.isLeadership).not.toHaveBeenCalled();
+  });
+
   it('a Discord account linked to another Meetup account', async () => {
     const w = await world();
     w.state.links.set(DISCORD_USER.id, OTHER_MEETUP);

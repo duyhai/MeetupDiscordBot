@@ -95,6 +95,24 @@ interface Case {
 
 const DURING = new Date(START.getTime() + 20 * 60_000);
 const AFTER = new Date(END.getTime() + 20 * 60_000);
+const CLOSED = new Date(END.getTime() + 8 * 24 * HOUR);
+const LEADER = '8001';
+const AS_LEADER: Partial<CheckinPageContext> = {
+  viewerId: LEADER,
+  via: 'leadership',
+  corrects: 'yes',
+};
+/** Theo's no-show, corrected by leadership after check-in had closed. */
+const CORRECTED = ALL.map((m) =>
+  m.memberId === id('Theo')
+    ? {
+        ...m,
+        answer: 'here' as const,
+        markedBy: LEADER,
+        markedAt: CLOSED,
+      }
+    : m,
+);
 
 export const CHECKIN_CASES: Record<string, Case> = {
   door: { now: DURING },
@@ -185,6 +203,27 @@ export const CHECKIN_CASES: Record<string, Case> = {
     marks: ALL,
     finished: true,
     going: PEOPLE.filter((p) => p !== 'Bao'),
+  },
+  // The same for leadership, who can still correct a mark: one was, late.
+  closedLeadership: {
+    now: CLOSED,
+    marks: CORRECTED,
+    finished: true,
+    going: PEOPLE.filter((p) => p !== 'Bao'),
+    ctx: { ...AS_LEADER, marked: id('Theo') },
+  },
+  closedChange: {
+    now: CLOSED,
+    marks: ALL,
+    finished: true,
+    ctx: { ...AS_LEADER, change: id('Linh') },
+  },
+  // During the event: the mark of someone who left the list.
+  leftChange: {
+    now: DURING,
+    marks: MID,
+    going: PEOPLE.filter((p) => p !== 'Linh'),
+    ctx: { ...AS_LEADER, change: id('Linh') },
   },
 };
 

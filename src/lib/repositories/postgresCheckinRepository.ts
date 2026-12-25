@@ -448,6 +448,11 @@ export class PostgresCheckinRepository {
    * the page came to be old. Two differences do not count: this sign-in gave
    * the stored answer too, or nobody did (an automatic mark).
    *
+   * `late`: leadership corrects a mark nobody else can any more
+   * (src/lib/checkin/late.ts). There must be a mark to correct, and it can
+   * be taken away after Finish: that is only asked for someone who has left
+   * the list, whom Finish does not count.
+   *
    * Only `matched` records a photo check (source `host`, this event). Any
    * change away from `matched` removes that record again, but only the one
    * this event made: a backfill's, leadership's or an earlier event's stays.
@@ -464,6 +469,8 @@ export class PostgresCheckinRepository {
     sent?: { client: string; seq: number };
     /** The answer the page was showing; absent when it did not say. */
     seen?: CheckinAnswer | null;
+    /** Leadership corrects a mark that is there. */
+    late?: true;
   }): Promise<CheckinMark | null> {
     const { eventId, memberId, answer, markedBy, sent } = input;
     if (
@@ -539,7 +546,10 @@ export class PostgresCheckinRepository {
           }
           return standing;
         }
-        if (answer === null) {
+        if (input.late && old === null) {
+          return refuse(new CheckinUnseenError(null));
+        }
+        if (answer === null && !input.late) {
           const state = await client.query(
             `SELECT 1 FROM event_checkin_state
               WHERE event_id = $1 AND finished_at IS NOT NULL`,
