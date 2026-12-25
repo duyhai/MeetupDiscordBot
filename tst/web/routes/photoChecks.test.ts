@@ -914,6 +914,21 @@ describe('a save', () => {
       expect(unticked(await app.open())).toEqual(['1003']);
     });
 
+    it('ends for someone the list cannot show any more, and never on a failed read', async () => {
+      const app = await saved();
+      const mine = () => [...app.leftOut.values()].flatMap((ids) => [...ids]);
+      app.facts.get('1003').hasPhoto = false;
+      app.store.forgetLeftOut.mockClear();
+      app.store.activePeople.mockRejectedValueOnce(new Error('down'));
+      expect((await app.open()).res.status).toBe(503);
+      app.checks.membersInGroup.mockRejectedValueOnce(new Error('down'));
+      expect((await app.open()).res.status).toBe(503);
+      expect(app.store.forgetLeftOut).not.toHaveBeenCalled();
+      expect(mine()).toEqual(['1001', '1003']);
+      expect(unticked(await app.open())).toEqual(['1001']);
+      expect(mine()).toEqual(['1001']);
+    });
+
     it('is not remembered from a page that was not saved', async () => {
       const app = await setup();
       const page = await app.open();

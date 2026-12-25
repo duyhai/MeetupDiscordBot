@@ -32,9 +32,13 @@ export interface KnownPeopleStore {
     memberIds: readonly string[];
     now: Date;
   }): Promise<Set<string>>;
-  /** Ends it, for every leader, for these people and where it is too old. */
+  /**
+   * Ends it, for every leader, for these people, for whoever is not among
+   * `cameWithPhoto` (KnownPeoplePage), and where it is too old.
+   */
   forgetLeftOut(input: {
     goneIds: readonly string[];
+    cameWithPhoto: readonly string[];
     now: Date;
   }): Promise<void>;
 }
@@ -167,6 +171,12 @@ export interface KnownPeoplePage {
   total: number;
   /** People this page covers who are not in the group any more. */
   goneIds: string[];
+  /**
+   * Everyone, on any page, who came lately and has a photo. Some are off
+   * the list, but an undo, a match or a lifted ban can bring them back.
+   * Nobody else comes up on a page, so Meetup is never asked about them.
+   */
+  cameWithPhoto: string[];
 }
 
 /**
@@ -181,9 +191,11 @@ export async function knownPeoplePage(deps: {
   now: Date;
 }): Promise<KnownPeoplePage> {
   const { store, skip } = deps;
-  const list = (await store.activePeople(deps.now)).filter(
-    (person) => inOurOwnRecords(person, store.rules).length === 0,
-  );
+  const active = (await store.activePeople(deps.now)).map((person) => ({
+    ...person,
+    reasons: inOurOwnRecords(person, store.rules),
+  }));
+  const list = active.filter((person) => person.reasons.length === 0);
   const covered = list.slice(skip, skip + KNOWN_PEOPLE_PAGE);
   const inGroup =
     covered.length === 0
@@ -197,6 +209,9 @@ export async function knownPeoplePage(deps: {
     total: list.length,
     goneIds: covered
       .filter((p) => !inGroup.has(p.memberId))
+      .map((p) => p.memberId),
+    cameWithPhoto: active
+      .filter((p) => !p.reasons.includes('no-photo'))
       .map((p) => p.memberId),
   };
 }

@@ -750,6 +750,7 @@ export function registerPhotoCheckRoutes(
     const { checks, userId } = leader;
     const skip = numberOf(req.query.skip);
     const kept = req.query.kept === '1';
+    const now = deps.now();
     const loaded = await loadOptional('photo check people', async () => {
       if (!(await isLinked(userId))) {
         return undefined;
@@ -758,7 +759,7 @@ export function registerPhotoCheckRoutes(
         store: await checks.store(),
         membersInGroup: checks.membersInGroup,
         skip,
-        now: deps.now(),
+        now,
       });
     });
     if (loaded.ok === false) {
@@ -783,9 +784,8 @@ export function registerPhotoCheckRoutes(
       });
       return;
     }
-    const { goneIds, ...page } = loaded.value;
+    const { goneIds, cameWithPhoto, ...page } = loaded.value;
     const shownIds = page.people.map((p) => p.memberId);
-    const now = deps.now();
     const memory = await loadOptional('photo check left out', async () =>
       (await checks.store()).leftOutBy({
         leaderDiscordId: userId,
@@ -795,7 +795,7 @@ export function registerPhotoCheckRoutes(
     );
     // Only tidying up: the page does not depend on it.
     await loadOptional('photo check left out, old', async () =>
-      (await checks.store()).forgetLeftOut({ goneIds, now }),
+      (await checks.store()).forgetLeftOut({ goneIds, cameWithPhoto, now }),
     );
     // Not read is not "nobody": then no one is ticked, and the page says so.
     const leftOut = memory.ok === true ? memory.value : undefined;

@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import Configuration from '../../src/configuration.js';
 import { countsAsAttended } from '../../src/lib/helpers/countedEvents.js';
 import {
+  knownPeoplePage,
   listKnownPeople,
   saveKnownPeople,
 } from '../../src/lib/photoBackfill/service.js';
@@ -991,11 +992,71 @@ const daysAgo = (days: number) =>
            VALUES ($1, $2, $3), ($1, $4, $5)`,
           [LEADER_2, KAI, NOW, ANA, daysAgo(400)],
         );
-        await repo.forgetLeftOut({ goneIds: [KAI], now: NOW });
+        await repo.forgetLeftOut({
+          goneIds: [KAI],
+          cameWithPhoto: EVERYONE,
+          now: NOW,
+        });
         const { rows } = await pool.query(
           'SELECT leader_discord, member_id FROM photo_check_left_out',
         );
         expect(rows).toEqual([{ leader_discord: LEADER, member_id: LEE }]);
+      });
+
+      describe('when the list is opened', () => {
+        const NOEL = '1004';
+        const ZOE = '1005';
+        const open = async (gone: string[] = []) => {
+          const { goneIds, cameWithPhoto } = await knownPeoplePage({
+            store: repo,
+            membersInGroup: async (ids) =>
+              new Set(ids.filter((id) => !gone.includes(id))),
+            skip: 0,
+            now: NOW,
+          });
+          await repo.forgetLeftOut({ goneIds, cameWithPhoto, now: NOW });
+        };
+        const kept = async () =>
+          (
+            await pool.query<{ member_id: string }>(
+              'SELECT member_id FROM photo_check_left_out ORDER BY member_id',
+            )
+          ).rows.map((row) => row.member_id);
+
+        it('is deleted for who has no photo or no recent event, and kept for who may come back on it', async () => {
+          await regular(...EVERYONE, NOEL, ZOE, '1006');
+          await save(['1006'], { leftOut: [...EVERYONE, NOEL, ZOE] });
+          await open();
+          expect(await kept()).toEqual([...EVERYONE, NOEL, ZOE]);
+          await pool.query(
+            'UPDATE meetup_identity SET photo_thumb = NULL WHERE meetup_member_id = $1',
+            [ANA],
+          );
+          await pool.query(
+            'DELETE FROM meetup_event_rsvps WHERE member_id = $1',
+            [KAI],
+          );
+          // Off the list as well, until an undo, a match or a lifted ban.
+          await save([LEE], { by: LEADER_2 });
+          await hostMark(NOEL, 'not-sure');
+          await ban(ZOE);
+          await open();
+          expect(await kept()).toEqual([LEE, NOEL, ZOE]);
+        });
+
+        it('nothing is deleted while our records name nobody, or for a save made since', async () => {
+          await regular(...EVERYONE);
+          await save([ANA], { leftOut: [KAI] });
+          await pool.query('UPDATE meetup_events SET deleted_at = now()');
+          await open();
+          expect(await kept()).toEqual([KAI]);
+          await repo.forgetLeftOut({
+            goneIds: [],
+            cameWithPhoto: [LEE],
+            now: new Date(NOW.getTime() - 1),
+          });
+          expect(await kept()).toEqual([KAI]);
+        });
       });
     });
 
@@ -1526,6 +1587,11 @@ const daysAgo = (days: number) =>
 
       it('a ban sent while a save is finishing waits for it and is recorded', async () => {
         await regular(ANA);
+        // Room for a slow machine: the save's own limits run meanwhile.
+        repo = new PostgresPhotoBackfillRepository(pool, KNOWN_PEOPLE_RULES, {
+          waitMs: 20_000,
+          holdMs: 20_000,
+        });
         let banned: ReturnType<typeof recordBan> | undefined;
         const outcome = await heldAtCommit(
           'photo_check_log',
@@ -1538,7 +1604,46 @@ const daysAgo = (days: number) =>
         );
         expect(outcome).toMatchObject({ kind: 'saved' });
         expect(await banned).toMatchObject({ ok: true });
-      });
+      }, 30_000);
+
+      it('six saves at once behind a stuck ban write take one connection, and marks go through', async () => {
+        await regular(ANA);
+        const small = new pg.Pool({
+          connectionString: process.env.DATABASE_URL,
+          max: 3,
+          application_name: APP,
+        });
+        const stuck = await pool.connect();
+        const seen = await repo.photoPrints([ANA]);
+        repo = new PostgresPhotoBackfillRepository(small);
+        checkin = new PostgresCheckinRepository(small);
+        try {
+          await stuck.query('BEGIN');
+          await stuck.query('LOCK TABLE member_bans IN ROW EXCLUSIVE MODE');
+          const saves = Array.from({ length: 6 }, () => save([ANA], { seen }));
+          const ended = Promise.allSettled(saves);
+          await waiting(1);
+          expect(small.waitingCount).toBe(0);
+          expect(small.totalCount - small.idleCount).toBe(1);
+          const started = Date.now();
+          await Promise.all([
+            hostMark(KAI, 'here'),
+            hostMark(LEE, 'here', { by: COHOST }),
+          ]);
+          expect(Date.now() - started).toBeLessThan(5000);
+          await stuck.query('ROLLBACK');
+          await ended;
+          // The way is free again.
+          expect((await save([ANA], { seen })).kind).toMatch(
+            /^(saved|nothing-new)$/,
+          );
+          expect(await checks()).toHaveLength(1);
+        } finally {
+          await stuck.query('ROLLBACK');
+          stuck.release();
+          await small.end();
+        }
+      }, 30_000);
 
       it('a save gives up soon behind a stuck ban write, so later bans get through', async () => {
         await regular(ANA);
@@ -1684,8 +1789,11 @@ const daysAgo = (days: number) =>
 
       it('two leaders marking the same people: the first keeps them, nobody is marked twice', async () => {
         await regular(ANA, KAI, LEE);
+        const first = save([ANA, KAI]);
+        // As from another process, which has its own turn.
+        repo = new PostgresPhotoBackfillRepository(pool);
         const outcomes = await Promise.all([
-          save([ANA, KAI]),
+          first,
           save([KAI, ANA, LEE], { by: LEADER_2 }),
         ]);
         const marked = outcomes.flatMap((o) => {
@@ -1698,7 +1806,10 @@ const daysAgo = (days: number) =>
       it('two undos of one save: one does it, the other finds it done', async () => {
         await regular(ANA);
         const batch = await saved(ANA);
-        const outcomes = await Promise.all([undo(batch), undo(batch, LEADER)]);
+        const first = undo(batch);
+        // As from another process, which has its own turn.
+        repo = new PostgresPhotoBackfillRepository(pool);
+        const outcomes = await Promise.all([first, undo(batch, LEADER)]);
         expect(outcomes.map((o) => o.kind).sort()).toEqual([
           'already-undone',
           'undone',

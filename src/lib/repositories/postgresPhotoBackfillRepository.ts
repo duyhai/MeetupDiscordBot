@@ -6,6 +6,7 @@ import { buildBanIndex, matchSubject } from '../bans/watch/match.js';
 import { CHECKIN_ID } from '../checkin/types.js';
 import { sniffImageType } from '../helpers/imageBytes.js';
 import { pacificToday } from '../helpers/suspensionList.js';
+import { OneAtATime } from '../../util/oneAtATime.js';
 import {
   KNOWN_PEOPLE_RULES,
   KnownPeopleRules,
@@ -265,8 +266,12 @@ const nobody = (memberId: string): PersonFacts => ({
  * How long a save or undo waits for one lock, and how long it may hold up
  * hosts' marks and new bans, all its statements together.
  */
-const WAIT_MS = 2_000;
-const HOLD_MS = 5_000;
+const LIMITS = { waitMs: 2_000, holdMs: 5_000 };
+/**
+ * How long a save or undo waits for its turn in this process. Less than the
+ * page waits for its answer, so none starts after the page gave up on it.
+ */
+const MAX_TURN_WAIT_MS = 8_000;
 
 /**
  * One save or undo at a time, and none while a host's mark is half
@@ -281,17 +286,18 @@ const HOLD_MS = 5_000;
  * meets a slow database fails (nothing is changed, and it can be sent
  * again) and the marks go through. Postgres limits one statement at a time,
  * so the answer is a function to call before each statement that follows:
- * it gives that statement only what is left of HOLD_MS. Postgres does not
+ * it gives that statement only what is left of holdMs. Postgres does not
  * limit the commit itself, where nothing is left to do (no deferred
  * constraint on these tables).
  */
 async function lockOutOthers(
   client: pg.PoolClient,
+  { waitMs, holdMs }: typeof LIMITS,
 ): Promise<() => Promise<void>> {
   await client.query('SELECT pg_advisory_xact_lock($1, 0)', [
     PHOTO_BACKFILL_LOCK_CLASS,
   ]);
-  const until = performance.now() + HOLD_MS;
+  const until = performance.now() + holdMs;
   const withinLimit = async (): Promise<void> => {
     const left = Math.floor(until - performance.now());
     if (left < 1) {
@@ -302,7 +308,7 @@ async function lockOutOthers(
       `SELECT set_config('lock_timeout', $1, true),
               set_config('statement_timeout', $2, true),
               set_config('idle_in_transaction_session_timeout', $2, true)`,
-      [`${WAIT_MS}ms`, `${left}ms`],
+      [`${waitMs}ms`, `${left}ms`],
     );
   };
   await withinLimit();
@@ -430,7 +436,16 @@ export class PostgresPhotoBackfillRepository {
   constructor(
     private readonly pool: pg.Pool,
     readonly rules: Readonly<KnownPeopleRules> = KNOWN_PEOPLE_RULES,
+    /** Tests on a slow machine give more room. */
+    private readonly limits: Readonly<typeof LIMITS> = LIMITS,
   ) {}
+
+  /**
+   * Postgres lets one save or undo through at a time anyway
+   * (lockOutOthers). Waiting for that there would keep a connection each,
+   * and the pool has few: hosts' marks need them too.
+   */
+  private readonly turns = new OneAtATime(MAX_TURN_WAIT_MS);
 
   /** The tables are made on the first call, never at boot. */
   static instance(): Promise<PostgresPhotoBackfillRepository> {
@@ -523,11 +538,15 @@ export class PostgresPhotoBackfillRepository {
 
   /**
    * Deletes what is kept about people who left the group, for every leader,
-   * and whatever is too old. A row that a save is writing is passed over,
-   * so the two never wait for each other.
+   * about whoever is not among `cameWithPhoto`, and whatever is too old. An
+   * empty `cameWithPhoto` says that our records are not there, not that
+   * nobody came, so it deletes nothing; nor does it speak for a save made
+   * after `now`. A row that a save is writing is passed over, so the two
+   * never wait for each other.
    */
   async forgetLeftOut(input: {
     goneIds: readonly string[];
+    cameWithPhoto: readonly string[];
     now: Date;
   }): Promise<void> {
     await withoutDetails(() =>
@@ -536,9 +555,11 @@ export class PostgresPhotoBackfillRepository {
           USING (SELECT leader_discord, member_id FROM photo_check_left_out
                   WHERE member_id = ANY($1::text[])
                      OR left_out_at <= $2::timestamptz - make_interval(months => ${LEFT_OUT_MONTHS})
+                     OR (cardinality($3::text[]) > 0
+                         AND member_id <> ALL ($3::text[]) AND left_out_at <= $2)
                     FOR UPDATE SKIP LOCKED) x
           WHERE o.leader_discord = x.leader_discord AND o.member_id = x.member_id`,
-        [[...input.goneIds], input.now],
+        [[...input.goneIds], input.now, [...input.cameWithPhoto]],
       ),
     );
   }
@@ -627,7 +648,9 @@ export class PostgresPhotoBackfillRepository {
     label: string,
     run: (client: pg.PoolClient) => Promise<T>,
   ): Promise<T> {
-    return withoutDetails(() => inDashboardTransaction(this.pool, label, run));
+    return withoutDetails(() =>
+      this.turns.run(() => inDashboardTransaction(this.pool, label, run)),
+    );
   }
 
   private async facts(
@@ -675,7 +698,7 @@ export class PostgresPhotoBackfillRepository {
     return this.transaction(
       'photo check save transaction',
       async (client): Promise<SaveOutcome> => {
-        const withinLimit = await lockOutOthers(client);
+        const withinLimit = await lockOutOthers(client, this.limits);
         await withinLimit();
         const leader = await leaderMeetupId(client, leaderDiscordId);
         if (leader === null) {
@@ -822,7 +845,7 @@ export class PostgresPhotoBackfillRepository {
     return this.transaction(
       'photo check undo transaction',
       async (client): Promise<UndoOutcome> => {
-        const withinLimit = await lockOutOthers(client);
+        const withinLimit = await lockOutOthers(client, this.limits);
         await withinLimit();
         const batch = await client.query<{ undone: boolean }>(
           `SELECT undone_at IS NOT NULL AS undone FROM photo_check_batches b

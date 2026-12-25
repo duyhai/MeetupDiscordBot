@@ -297,6 +297,27 @@ describe('one page of people', () => {
     expect(page).toMatchObject({ covers: 3, total: 3, goneIds: ['1003'] });
   });
 
+  it('names everyone who came lately and has a photo, on any page and also when marked already', async () => {
+    const page = await knownPeoplePage({
+      store: fakeStore([
+        ...many(60),
+        person({ memberId: '9001', photoChecked: true }),
+        person({ memberId: '9002', notSureAt: NOW }),
+        person({ memberId: '9003', banned: true }),
+        person({ memberId: '9004', hasPhoto: false }),
+      ]),
+      membersInGroup: async () => new Set<string>(),
+      skip: 50,
+      now: NOW,
+    });
+    expect(page.cameWithPhoto).toEqual([
+      ...many(60).map((p) => p.memberId),
+      '9001',
+      '9002',
+      '9003',
+    ]);
+  });
+
   it('shows nobody when Meetup cannot be read, and asks nothing past the end', async () => {
     const store = fakeStore(many(3));
     await expect(

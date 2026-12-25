@@ -190,8 +190,16 @@ export function photoCheckWorld(
         new Set(memberIds.filter((id) => leftOutOf(leaderDiscordId).has(id))),
     ),
     forgetLeftOut: vi.fn<PhotoCheckStore['forgetLeftOut']>(
-      async ({ goneIds }) =>
-        leftOut.forEach((mine) => goneIds.forEach((id) => mine.delete(id))),
+      async ({ goneIds, cameWithPhoto }) =>
+        leftOut.forEach((mine) =>
+          [...mine]
+            .filter(
+              (id) =>
+                goneIds.includes(id) ||
+                (cameWithPhoto.length > 0 && !cameWithPhoto.includes(id)),
+            )
+            .forEach((id) => mine.delete(id)),
+        ),
     ),
     savedBatches: vi.fn(
       async ({ offset, limit }: { offset: number; limit: number }) =>
