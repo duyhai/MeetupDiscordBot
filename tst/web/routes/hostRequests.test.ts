@@ -2078,7 +2078,7 @@ describe('what their co-hosts said', () => {
       };
       const text = await page(['4242']);
       expect(text).toBe(await page([]));
-      expect(text).not.toContain('>Banned<');
+      expect(text).not.toContain('badge attn">Banned');
     });
 
     it('shows the same line when nothing was said, so it gives nothing away', async () => {

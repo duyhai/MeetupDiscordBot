@@ -372,7 +372,10 @@ describe('signed in with Meetup, no Discord account linked', () => {
   });
 
   it('two people on one connection can both link inside a minute', async () => {
-    const { req } = await setup();
+    // The limits production has, not the harness's wide one.
+    const { req } = await setup(LINKED, HOST, {
+      loginLimiter: undefined,
+    });
     const statuses: number[] = [];
     for (let person = 0; person < 2; person += 1) {
       for (let round = 0; round < 2; round += 1) {
