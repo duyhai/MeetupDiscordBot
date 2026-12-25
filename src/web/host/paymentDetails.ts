@@ -17,7 +17,7 @@ import type {
 } from '../../lib/repositories/postgresEventFeeRepository.js';
 import { withDeadline } from '../../util/deadline.js';
 import { SafeHtml, html, pageLink } from '../html.js';
-import { METHOD_HELP, errorText, methodField } from './feePages.js';
+import { METHOD_HELP, errorText, hiddenWas, methodField } from './feePages.js';
 import { audienceOf } from './feeRoutes.js';
 import { PAYMENT_DETAILS_PAGE, PAYMENT_DETAILS_TITLE } from './hostLayout.js';
 import { hostPage } from './hostPageKit.js';
@@ -60,19 +60,6 @@ const csrf = (session: HostSession) =>
   html`<input type="hidden" name="_csrf" value="${session.csrfToken}" />`;
 
 // One literal per method: names are never interpolated (html.ts).
-function hiddenWas(method: PayMethod, value: string): SafeHtml {
-  switch (method) {
-    case 'venmo':
-      return html`<input type="hidden" name="was_venmo" value="${value}" />`;
-    case 'paypal':
-      return html`<input type="hidden" name="was_paypal" value="${value}" />`;
-    case 'zelle':
-      return html`<input type="hidden" name="was_zelle" value="${value}" />`;
-    default:
-      return html`<input type="hidden" name="was_cashapp" value="${value}" />`;
-  }
-}
-
 function hiddenTyped(method: PayMethod, value: string): SafeHtml {
   switch (method) {
     case 'venmo':
@@ -392,7 +379,9 @@ export function registerPaymentDetails(
       const handles = await storedOf(session);
       const some = savedOnes(handles).length > 0;
       const { done } = req.query;
-      // Said only while it is so: the address may be an old one.
+      // The address may be an old one, or be reloaded. "Deleted" is said
+      // only while nothing is saved; "Saved." stands by the fields as they
+      // are saved now, so it is true then too.
       const notice =
         done === 'saved'
           ? information('Saved.')

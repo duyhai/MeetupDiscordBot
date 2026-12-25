@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { HostResolution } from '../../../src/lib/hosts/eligibility.js';
+import { html } from '../../../src/web/html.js';
+import { hostPage } from '../../../src/web/host/hostPageKit.js';
 import { registerFeeRoutes } from '../../../src/web/host/feeRoutes.js';
 import { registerPayPage } from '../../../src/web/host/payRoutes.js';
 import {
@@ -90,6 +92,10 @@ async function setup(
     audit,
     pages: (router) => {
       askPaymentDetails(router, { fees, features });
+      // A page a member may open, for its menu.
+      router.get('/path/guide', (_req, res) =>
+        hostPage(res, { title: 'Sample page', body: html`<p>Sample</p>` }),
+      );
       registerFeeRoutes(router, {
         fees,
         rsvps,
@@ -347,7 +353,7 @@ describe('deleting asks once', () => {
     );
   });
 
-  it('"deleted" and "saved" are said only when they are so', async () => {
+  it('"deleted" is said only while nothing is saved, also from an old address', async () => {
     const { get } = await setup({ seed: saved });
     expect((await get(`${PAGE}?done=deleted`)).text).not.toContain(
       'are deleted',
@@ -397,6 +403,128 @@ describe('two tabs', () => {
   });
 });
 
+describe('a fee page opened before a change here', () => {
+  const FEE = {
+    event: EVENT_ID,
+    amount: '20',
+    covers: 'Hot pot and drinks',
+    payBy: '2',
+    refund: 'until-pay-by',
+    venmo_on: 'on',
+    venmo: '@sample-dee',
+    was_venmo: 'sample-dee',
+    paypal: '',
+    was_paypal: '',
+    zelle: '',
+    was_zelle: '',
+    cashapp: '',
+    was_cashapp: '',
+  };
+  const only = { handles: { [HOST_ID]: { venmo: 'sample-dee' } } };
+  const CHANGED =
+    'Your payment details changed after you opened this page. Nothing was saved, not the fee either. ' +
+    'The ones marked below show what is saved now. Check them, then save again.';
+
+  it('the fee form carries what it showed', async () => {
+    const { get } = await setup({ seed: only });
+    const text = squash((await get(`/fee?event=${EVENT_ID}`)).text);
+    expect(text).toContain('name="was_venmo" value="sample-dee"');
+    expect(text).toContain('name="was_paypal" value=""');
+  });
+
+  it('Delete all, then Save there: the detail stays deleted and no fee is set', async () => {
+    const { post, handles, fees, audit } = await setup({ seed: only });
+    await post(DELETE, {});
+    const res = await post('/fee', FEE);
+    expect(res.status).toBe(409);
+    const text = squash(res.text);
+    expect(text).toContain(CHANGED);
+    expect(text).toContain('It is deleted now. Type it again, or untick it.');
+    expect(text).toContain('name="venmo" value=""');
+    expect(text).toContain('name="was_venmo" value=""');
+    // The rest of what they typed is kept.
+    expect(text).toContain('name="amount" value="20"');
+    expect(text).not.toContain('sample-dee');
+    expect(handles.has(HOST_ID)).toBe(false);
+    expect(fees.size).toBe(0);
+    expect(JSON.stringify(audit.mock.calls)).not.toContain('Event fee');
+    // Typed again on the page they got: now it is their choice.
+    expect((await post('/fee', { ...FEE, was_venmo: '' })).status).toBe(303);
+    expect(handles.get(HOST_ID)).toEqual({ venmo: 'sample-dee' });
+  });
+
+  it('a correction, then Save there: the correction stays, and the fee as it was', async () => {
+    const { post, handles, fees } = await setup({
+      seed: { ...only, fees: [sampleFee({ methods: ['venmo'] })] },
+    });
+    await post(PAGE, { venmo: 'sample-right', was_venmo: 'sample-dee' });
+    const res = await post('/fee', FEE);
+    expect(res.status).toBe(409);
+    expect(squash(res.text)).toContain(CHANGED);
+    expect(squash(res.text)).toContain('This is what is saved now.');
+    expect(res.text).toContain('value="@sample-right"');
+    expect(handles.get(HOST_ID)).toEqual({ venmo: 'sample-right' });
+    expect(fees.get('1')?.amountCents).toBe(1500);
+    // Saved from the page they got.
+    const again = await post('/fee', {
+      ...FEE,
+      venmo: '@sample-right',
+      was_venmo: 'sample-right',
+    });
+    expect(again.status).toBe(303);
+    expect(fees.get('1')?.amountCents).toBe(2000);
+  });
+
+  it('a mistake elsewhere on the form does not make an old page a new one', async () => {
+    const { post } = await setup({ seed: only });
+    await post(DELETE, {});
+    const res = await post('/fee', { ...FEE, amount: 'x' });
+    expect(res.status).toBe(422);
+    expect(res.text).toContain('name="was_venmo" value="sample-dee"');
+  });
+
+  it('unticked: it writes nothing there, so the fee is saved', async () => {
+    const { post, handles } = await setup({ seed: only });
+    await post(DELETE, {});
+    const { venmo_on: _on, ...rest } = FEE;
+    const res = await post('/fee', {
+      ...rest,
+      zelle_on: 'on',
+      zelle: 'dee@sample.example',
+    });
+    expect(res.status).toBe(303);
+    expect(handles.get(HOST_ID)).toEqual({ zelle: 'dee@sample.example' });
+  });
+
+  it('the first fee, with nothing saved, and the same press twice', async () => {
+    const { post, handles } = await setup();
+    const first = { ...FEE, was_venmo: '' };
+    expect((await post('/fee', first)).status).toBe(303);
+    expect((await post('/fee', first)).status).toBe(303);
+    expect(handles.get(HOST_ID)).toEqual({ venmo: 'sample-dee' });
+  });
+
+  it('a form without the hidden values: fine when it changes no detail, else refused', async () => {
+    const { was_venmo: _was, ...old } = FEE;
+    const { post, handles, fees } = await setup({ seed: only });
+    const res = await post('/fee', { ...old, venmo: 'sample-older' });
+    expect(res.status).toBe(409);
+    expect(squash(res.text)).toContain(
+      'This page was opened before a change to the site. Nothing was saved, not the fee either. ' +
+        'The ones marked below show what is saved now. Check them, then save again.',
+    );
+    expect(handles.get(HOST_ID)).toEqual({ venmo: 'sample-dee' });
+    expect(fees.size).toBe(0);
+    expect((await post('/fee', old)).status).toBe(303);
+    await post(DELETE, {});
+    expect((await post('/fee', old)).status).toBe(409);
+    expect(handles.has(HOST_ID)).toBe(false);
+    // Still not known after a mistake elsewhere on the form.
+    const wrong = await post('/fee', { ...old, amount: 'x' });
+    expect(wrong.text).not.toContain('was_venmo');
+  });
+});
+
 describe('who gets it', () => {
   it.each([
     ['a host', HOST],
@@ -416,6 +544,18 @@ describe('who gets it', () => {
       (await post(PAGE, { venmo: 'sample-dee', was_venmo: '' })).status,
     ).toBe(403);
     expect(store.changeHandles).not.toHaveBeenCalled();
+  });
+
+  it('a member with nothing saved gets no menu item', async () => {
+    for (const seed of [undefined, saved]) {
+      // eslint-disable-next-line no-await-in-loop
+      const { get, store } = await setup({ who: MEMBER, seed });
+      // Any page of the site that a member may open has the menu.
+      // eslint-disable-next-line no-await-in-loop
+      const { text } = await get('/path/guide');
+      expect(squash(text).includes(ITEM)).toBe(seed === saved);
+      expect(store.handlesOf).toHaveBeenCalledWith(HOST_ID);
+    }
   });
 
   it('a member who still has details saved: the item, and all of the page', async () => {

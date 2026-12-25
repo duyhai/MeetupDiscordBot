@@ -12,6 +12,7 @@ import {
 import {
   PAY_METHODS,
   FeeFormErrors,
+  Handles,
   PAY_BY_DAYS,
   dollars,
   openPayByDays,
@@ -35,6 +36,8 @@ import type { HostEvent } from '../../lib/hosts/hostEvents.js';
 import {
   EventFee,
   FeeOwnerError,
+  HandleChanges,
+  HandlesChangedError,
   PEOPLE_MAX,
   PostgresEventFeeRepository,
 } from '../../lib/repositories/postgresEventFeeRepository.js';
@@ -50,6 +53,7 @@ import {
   OWNER_ONLY,
   STARTED,
   FeeStanding,
+  changedView,
   feeTemplates,
   homeFeeLine,
   savedView,
@@ -430,6 +434,20 @@ export function registerFeeRoutes(
       return;
     }
     const { form } = parsed;
+    // Only the ticked ones, each with what the page showed. A page that did
+    // not say (opened before these were sent) may not change a detail.
+    const changes: HandleChanges = {};
+    let unsaid = false;
+    for (const method of form.methods) {
+      const to = form.handles[method];
+      const was = body[`was_${method}`];
+      if (typeof was === 'string') {
+        changes[method] = { from: was === '' ? undefined : was, to };
+      } else {
+        changes[method] = { from: to, to };
+        unsaid = true;
+      }
+    }
     let fee: EventFee;
     try {
       // One transaction: the fee and the handles it shows are both saved,
@@ -447,9 +465,36 @@ export function registerFeeRoutes(
           eventStart: rsvps.startsAt,
         },
         session.userId,
-        form.handles,
+        changes,
       );
     } catch (error: unknown) {
+      if (error instanceof HandlesChangedError) {
+        let handles: Handles;
+        try {
+          handles = await store.handlesOf(session.userId);
+        } catch (failed: unknown) {
+          storeDown(res, failed);
+          return;
+        }
+        setFeePage(
+          res,
+          { ...loaded, handles },
+          {
+            status: 409,
+            view: changedView(body, error.methods, handles),
+            notice: html`<p class="note attn">
+              ${
+                unsaid
+                  ? 'This page was opened before a change to the site.'
+                  : 'Your payment details changed after you opened this page.'
+              }
+              Nothing was saved, not the fee either. The ones marked below show
+              what is saved now. Check them, then save again.
+            </p>`,
+          },
+        );
+        return;
+      }
       if (error instanceof FeeOwnerError) {
         refuse(res, 403, `${OWNER_ONLY} Nothing was saved.`);
         return;

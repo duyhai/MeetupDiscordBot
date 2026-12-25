@@ -830,10 +830,11 @@ imported; ones already stored stay as they are and can still be lifted.
   - *My payment details* (`/host/payment-details`,
     `src/web/host/paymentDetails.ts`), in the account menu, is where a host
     corrects or deletes their own Venmo, PayPal, Zelle and Cash App details,
-    with or without an event. Pay pages read them each time they open. A
-    change carries what its page showed, so an old tab never undoes a newer
-    one. With the switch Off for them there is no menu item, but at the same
-    address they can still delete what is saved.
+    with or without an event. Pay pages read them each time they open. This
+    form and the fee form both carry what their page showed, so an old tab
+    never undoes a newer change or brings back a deleted detail. With the
+    switch Off for them there is no menu item, but at the same address they
+    can still delete what is saved.
   - *A sign-in that opens check-in only* never reaches a fee page.
   - *After the event.* "Needs you" on Home has one row per event that is over
     or cancelled and not settled (`src/lib/fees/afterEvent.ts`), until

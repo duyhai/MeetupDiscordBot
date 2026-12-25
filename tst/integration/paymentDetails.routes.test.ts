@@ -78,7 +78,7 @@ const HOUR = 60 * 60 * 1000;
           eventStart: EVENT_START,
         },
         HOST_ID,
-        { venmo: 'sample-dee', zelle: 'dee@sample.example' },
+        { venmo: { to: 'sample-dee' }, zelle: { to: 'dee@sample.example' } },
       );
       slug = fee.slug;
       await repo.saveHandles(COHOST_ID, { venmo: 'sample-kit' });

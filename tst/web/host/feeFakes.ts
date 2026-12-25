@@ -16,6 +16,7 @@ import {
   FeeOwnerError,
   FeePayment,
   HandleChanges,
+  HandlesChangedError,
   NewEventFee,
   PaidHow,
   Tick,
@@ -227,35 +228,54 @@ export function fakeFeeStore(
       fee.eventStart = eventStart;
       return true;
     }),
-    setFee: vi.fn(async (input: NewEventFee, actor: string, next?: Handles) => {
-      const existing = [...fees.values()].find(
-        (fee) => fee.meetupEventId === input.meetupEventId,
-      );
-      if (existing && existing.hostMemberId !== input.hostMemberId) {
-        throw new FeeOwnerError();
-      }
-      const fee: EventFee = {
-        id: existing?.id ?? String(fees.size + 1),
-        slug: existing?.slug ?? SLUG,
-        trackerMemberId: existing?.trackerMemberId ?? null,
-        state: 'active',
-        ...input,
-      };
-      fees.set(fee.id, fee);
-      trail.push({
-        feeId: fee.id,
-        action: existing?.state === 'active' ? 'change' : 'set',
-        actor,
-        meetupMemberId: null,
-      });
-      if (next) {
-        handles.set(input.hostMemberId, {
-          ...handles.get(input.hostMemberId),
-          ...next,
+    setFee: vi.fn(
+      async (input: NewEventFee, actor: string, next: HandleChanges = {}) => {
+        const now = handles.get(input.hostMemberId) ?? {};
+        const stale = PAY_METHODS.filter((method) => {
+          const change = next[method];
+          return (
+            change !== undefined &&
+            now[method] !== change.to &&
+            now[method] !== change.from
+          );
         });
-      }
-      return fee;
-    }),
+        if (stale.length > 0) {
+          throw new HandlesChangedError(stale);
+        }
+        const existing = [...fees.values()].find(
+          (fee) => fee.meetupEventId === input.meetupEventId,
+        );
+        if (existing && existing.hostMemberId !== input.hostMemberId) {
+          throw new FeeOwnerError();
+        }
+        const fee: EventFee = {
+          id: existing?.id ?? String(fees.size + 1),
+          slug: existing?.slug ?? SLUG,
+          trackerMemberId: existing?.trackerMemberId ?? null,
+          state: 'active',
+          ...input,
+        };
+        fees.set(fee.id, fee);
+        trail.push({
+          feeId: fee.id,
+          action: existing?.state === 'active' ? 'change' : 'set',
+          actor,
+          meetupMemberId: null,
+        });
+        const after: Handles = { ...now };
+        for (const method of PAY_METHODS) {
+          after[method] = next[method]?.to ?? after[method];
+        }
+        if (PAY_METHODS.some((method) => after[method] !== undefined)) {
+          handles.set(
+            input.hostMemberId,
+            // No key for a method that has none, as the real store answers.
+            JSON.parse(JSON.stringify(after)) as Handles,
+          );
+        }
+        return fee;
+      },
+    ),
     removeFee: vi.fn(async (feeId: string, actor: string) => {
       const fee = fees.get(feeId);
       if (!fee || fee.hostMemberId !== actor || fee.state !== 'active') {
