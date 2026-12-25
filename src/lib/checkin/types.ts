@@ -77,9 +77,20 @@ export const NOTE_KINDS = [
 export type CheckinNoteKind = (typeof NOTE_KINDS)[number];
 
 export interface CheckinNoteRecord {
+  id: string;
   kind: CheckinNoteKind;
   /** Who the note is about; null for someone who is not on the list. */
   memberId: string | null;
+}
+
+/**
+ * Whether a note may be sent. `moved`: words for a note that is not the
+ * event's newest (any more), so they would read as being about somebody
+ * else. `id` is the claimed note's own.
+ */
+export interface CheckinNoteClaim {
+  state: 'claimed' | 'already' | 'limit' | 'moved';
+  id?: string;
 }
 
 /** "Someone is here who is not on the list": at most this many notes an event. */

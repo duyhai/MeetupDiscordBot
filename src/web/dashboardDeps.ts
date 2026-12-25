@@ -124,6 +124,7 @@ import {
 } from './host/hostServices.js';
 import { linkMeetupDeps } from './linkMeetupDeps.js';
 import { organizerLoginDeps } from './organizerLoginDeps.js';
+import { staffBanCheck } from './staffBan.js';
 import { cachedHostedCounts } from './hostedCounts.js';
 import { staffAccountCheck } from './banStaffAccount.js';
 import { layout } from './pages.js';
@@ -712,6 +713,7 @@ export function dashboardRouterFromEnv(
   return createDashboardRouter({
     cache: dashboardCache,
     ...dashboardRoleChecks(discordRoleIds(() => discordClient)),
+    isBanned: staffBanCheck(hostResolveDeps(() => discordClient)),
     oauth: {
       buildLoginUrl: buildDashboardLoginUrl,
       exchangeCode: exchangeDashboardCode,

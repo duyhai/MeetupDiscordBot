@@ -376,7 +376,13 @@ imported; ones already stored stay as they are and can still be lifted.
   it fails for that, their card says only that it can't be published. A session
   that is already open is checked at most once a minute, and then ends. The
   page does not mention a ban. Lifting the ban opens everything again at once.
-  The staff dashboard goes by Discord roles only.
+- **An active ban closes the staff dashboard**, whatever Discord roles the
+  person holds: the Discord account they sign in with and the Meetup account
+  linked to it are both looked up. Sign-in gives the usual "not staff" page.
+  An open session is asked about with its role re-check, about every 10
+  minutes; a ban ends every staff session of that person. If the ban list
+  cannot be read, nobody new can sign in, and staff who are signed in keep
+  working while the bot asks again about once a minute.
 - **Tables.** `member_bans`, `member_ban_identities`, `member_ban_hits` and
   `member_ban_watch_state` are created on first use under the dashboard schema
   lock, whatever the `ban-watch` flag. No migration step is needed on deploy:
