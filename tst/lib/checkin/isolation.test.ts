@@ -198,6 +198,7 @@ describe('check-in isolation', () => {
       'changedNoShowReports',
       'decideNoShow',
       'forgiveNoShow',
+      'hostForgivenessOutlived',
       'liveNoShowSide',
       'openNoShowSiteFacts',
       'waitingNoShowMarks',

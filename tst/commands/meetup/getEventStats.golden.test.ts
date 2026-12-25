@@ -20,10 +20,6 @@ const recorder = vi.hoisted(() => {
   };
 });
 
-// The switch is stored in the database; off, as when these were recorded.
-vi.mock('../../../src/lib/noShows/facts.js', () => ({
-  openNoShowSiteFacts: async () => undefined,
-}));
 vi.mock('../../../src/util/discord.js', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('../../../src/util/discord.js')>();

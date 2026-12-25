@@ -5,9 +5,16 @@
  */
 export const FORGIVE_REASON_MAX = 200;
 
-/** One line: control characters, line breaks and characters that turn the text around are spaces. */
+/** Characters of no width: they could hide in a reason, or be all of it. */
+const NO_WIDTH = /[\u061c\u180e\u200b-\u200d\u2060-\u2064\ufeff]+/gu;
+
+/**
+ * One line: characters of no width go; control characters, line breaks and
+ * characters that turn the text around are spaces.
+ */
 const oneLine = (text: string): string =>
   text
+    .replace(NO_WIDTH, '')
     .replace(
       /[\p{Cc}\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]+/gu,
       ' ',
@@ -15,10 +22,18 @@ const oneLine = (text: string): string =>
     .replace(/\s+/g, ' ')
     .trim();
 
+/** Whether anything in it can be seen. U+2800 is a blank that is no space. */
+const isVisible = (text: string): boolean =>
+  text.replace(/[\p{Default_Ignorable_Code_Point}\s\u2800]+/gu, '') !== '';
+
 /** What was typed, as it is kept: undefined for nothing. It may be too long (isReason). */
-export const reasonOf = (typed: string): string | undefined =>
-  oneLine(typed) || undefined;
+export const reasonOf = (typed: string): string | undefined => {
+  const text = oneLine(typed);
+  return isVisible(text) ? text : undefined;
+};
 
 /** Whether this is a reason as it is kept. */
 export const isReason = (text: string): boolean =>
-  text !== '' && text.length <= FORGIVE_REASON_MAX && oneLine(text) === text;
+  isVisible(text) &&
+  text.length <= FORGIVE_REASON_MAX &&
+  oneLine(text) === text;

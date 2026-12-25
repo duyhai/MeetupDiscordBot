@@ -35,6 +35,8 @@ export interface CheckinEvent extends EventRsvps {
    * both places count; absent when the reader does not say.
    */
   meetupSays?: ReadonlyMap<string, 'no-show' | 'attended'>;
+  /** When this read of Meetup began. */
+  readAt?: Date;
 }
 
 export interface CheckinPerson {

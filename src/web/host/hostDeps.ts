@@ -30,6 +30,7 @@ import { readCheckinEvent } from '../../lib/checkin/meetupEvent.js';
 import {
   forgiveNoShow,
   liveNoShowSide,
+  hostForgivenessOutlived,
   openNoShowSiteFacts,
 } from '../../lib/noShows/facts.js';
 import { PostgresCheckinRepository } from '../../lib/repositories/postgresCheckinRepository.js';
@@ -467,6 +468,7 @@ export function checkinRouteDeps(): CheckinRouteDeps {
     noShows: {
       live: (eventIds) => liveNoShowSide(eventIds),
       forgive: (input) => forgiveNoShow(input),
+      outlived: (input) => hostForgivenessOutlived(input),
     },
   };
 }

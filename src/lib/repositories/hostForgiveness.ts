@@ -41,25 +41,30 @@ export async function hostForgave(
  * Takes a host's forgiveness back because the mark does not say no-show any
  * more; else a later no-show would be forgiven without anyone pressing it.
  * The reason is erased with it. Leadership's own answer is never touched.
- * Under lockNoShowAnswers and the lock for the person.
+ * Under lockNoShowAnswers and the lock for the person. `by` is left out when
+ * nobody pressed anything: the entry keeps the host whose forgiveness ends.
+ * `before`: only one given before then. Says whether there was one.
  */
 export async function takeBackHostForgiveness(
   client: pg.PoolClient,
   eventId: string,
   memberId: string,
-  by: string,
-): Promise<void> {
-  await client.query(
+  { by, before }: { by?: string; before?: Date },
+): Promise<boolean> {
+  const { rowCount } = await client.query(
     `WITH now AS (
        UPDATE no_show_forgiveness
-          SET forgiven = false, changed_by = $3, reason = NULL,
+          SET forgiven = false, changed_by = COALESCE($3, changed_by),
+              reason = NULL,
               changed_at = clock_timestamp()
         WHERE event_id = $1 AND member_id = $2 AND forgiven AND role = 'host'
+          AND ($4::timestamptz IS NULL OR changed_at < $4)
         RETURNING event_id, member_id, forgiven, role, changed_by, changed_at)
      INSERT INTO no_show_forgiveness_log
        (event_id, member_id, forgiven, role, changed_by, changed_at)
      SELECT event_id, member_id, forgiven, role, changed_by, changed_at
        FROM now`,
-    [eventId, memberId, by],
+    [eventId, memberId, by ?? null, before ?? null],
   );
+  return rowCount > 0;
 }

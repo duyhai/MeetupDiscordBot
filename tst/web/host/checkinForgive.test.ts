@@ -114,6 +114,7 @@ async function setup(
     save?: Awaited<ReturnType<CheckinRouteDeps['noShows']['forgive']>> | Error;
     /** The check-in tables cannot be read from the n-th read on. */
     storeDownAfter?: number;
+    outlived?: Error;
   } = {},
 ) {
   let marks =
@@ -156,6 +157,12 @@ async function setup(
       return 'saved' as const;
     },
   );
+  const outlived = vi.fn(async (_input: object) => {
+    if (over.outlived) {
+      throw over.outlived;
+    }
+    return true;
+  });
   const store = {
     marksOf: async () => {
       reads += 1;
@@ -195,7 +202,7 @@ async function setup(
         }),
         isLeadership: async () => true,
         alert: async () => true,
-        noShows: { live, forgive },
+        noShows: { live, forgive, outlived },
         now: () => over.now ?? AFTER,
       }),
   });
@@ -236,6 +243,7 @@ async function setup(
     row,
     said,
     forgive,
+    outlived,
     live,
     store,
     side,
@@ -743,6 +751,71 @@ describe('when it does not save', () => {
     vi.restoreAllMocks();
     expect(res.status).toBe(503);
     expect(lines.join('\n')).not.toContain('car broke');
+  });
+});
+
+describe('a no-show that Meetup alone had, and has no more', () => {
+  const READ = new Date(AFTER.getTime() + HOUR);
+  const others = PEOPLE.filter((name) => name !== 'Linh');
+  const without = others.map((name) => markOf(name, 'here'));
+  const base = {
+    now: READ,
+    marks: without,
+    event: { readAt: READ, meetupSays: new Map() },
+    side: { forgiveness: [forgiven({ reason: CAR })] },
+  };
+
+  it.each([
+    ['a plain yes again', {}],
+    [
+      'marked as attended',
+      { event: { readAt: READ, meetupSays: new Map([[LINH, 'attended']]) } },
+    ],
+    ['off the list', { going: { going: others } }],
+  ] as [string, Parameters<typeof setup>[0]][])(
+    '%s: the host’s forgiveness ends',
+    async (_what, over) => {
+      const app = await setup({ ...base, ...over });
+      const { status, text } = await app.get();
+      expect(status).toBe(200);
+      expect(text).not.toContain('car broke');
+      expect(app.outlived.mock.calls).toEqual([
+        [{ eventId: EVENT_ID, memberId: LINH, readAt: READ }],
+      ]);
+    },
+  );
+
+  it.each([
+    [
+      'Meetup still has it',
+      { event: { readAt: READ, meetupSays: new Map([[LINH, 'no-show']]) } },
+    ],
+    ['our site has a mark', { marks: [...without, markOf('Linh', 'no-show')] }],
+    [
+      'leadership forgave it',
+      { side: { forgiveness: [forgiven({ role: 'leadership' })] } },
+    ],
+    [
+      'it was taken back',
+      { side: { forgiveness: [forgiven({ forgiven: false })] } },
+    ],
+    ['the read does not say', { event: { readAt: READ } }],
+    ['nobody knows when it was read', { event: { meetupSays: new Map() } }],
+    ['the list came back empty', { going: { going: [] } }],
+    ['the switch is off', { side: 'off' }],
+    ['our answers cannot be read', { side: 'down' }],
+  ] as [string, Parameters<typeof setup>[0]][])(
+    '%s: nothing is touched',
+    async (_what, over) => {
+      const app = await setup({ ...base, ...over });
+      expect((await app.get()).status).toBe(200);
+      expect(app.outlived).not.toHaveBeenCalled();
+    },
+  );
+
+  it('when that cannot be saved the page still works', async () => {
+    const app = await setup({ ...base, outlived: new Error('down') });
+    expect((await app.get()).status).toBe(200);
   });
 });
 

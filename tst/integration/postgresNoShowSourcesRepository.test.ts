@@ -599,6 +599,85 @@ const NOV = { year: 2026, month: 11 };
         expect(await standing()).toEqual([`leadership t ${LEAD}`]);
       });
 
+      describe('Meetup alone had the no-show, and has it no more', () => {
+        const soon = () => new Date(Date.now() + 5 * 60_000);
+        const gone = (readAt = soon()) =>
+          repo.hostForgivenessOutlived({
+            eventId: '9005',
+            memberId: '1001',
+            readAt,
+          });
+
+        it('the host’s forgiveness ends, with its reason, once', async () => {
+          await forgiven();
+          expect(await gone()).toBe(true);
+          expect(await gone()).toBe(false);
+          expect(await standing()).toEqual([`host f ${HOST}`]);
+          expect(await logged()).toEqual([`host t ${HOST}`, `host f ${HOST}`]);
+          // Marked there again, it counts until a host forgives it again.
+          expect(await forgiven()).toBe('saved');
+        });
+
+        it('a forgiveness newer than the read stays, also by a clock a little apart', async () => {
+          await forgiven();
+          expect(await gone(new Date(Date.now() - 60_000))).toBe(false);
+          expect(await gone(new Date(Date.now() + 30_000))).toBe(false);
+          expect(await standing()).toEqual([`host t ${HOST} Sample why.`]);
+        });
+
+        it('with a mark of our own it stays', async () => {
+          await mark('9005', '1001');
+          await forgiven();
+          expect(await gone()).toBe(false);
+          expect(await standing()).toEqual([`host t ${HOST} Sample why.`]);
+        });
+
+        it("leadership's answer stays, and with none nothing is made", async () => {
+          expect(await gone()).toBe(false);
+          expect(await standing()).toEqual([]);
+          await forgive();
+          expect(await gone()).toBe(false);
+          expect(await standing()).toEqual([`leadership t ${LEAD}`]);
+        });
+      });
+
+      describe('the version before this one marked them here, and left it', () => {
+        const oldMark = (answer: string) =>
+          pool.query('UPDATE event_checkin_marks SET answer = $1', [answer]);
+
+        it.each(['here', 'matched', 'not-sure', 'came-anyway'])(
+          '%s: the next start takes a host’s forgiveness back, also with two together',
+          async (answer) => {
+            await mark('9005', '1001');
+            await forgiven();
+            await oldMark(answer);
+            await Promise.all([
+              ensureNoShowDecisionSchema(pool),
+              ensureNoShowDecisionSchema(pool),
+            ]);
+            expect(await standing()).toEqual([`host f ${HOST}`]);
+            expect(await logged()).toEqual([
+              `host t ${HOST}`,
+              `host f ${HOST}`,
+            ]);
+          },
+        );
+
+        it('a no-show, no mark of ours, or leadership’s answer: nothing changes', async () => {
+          await mark('9005', '1001');
+          await forgiven();
+          await ensureNoShowDecisionSchema(pool);
+          expect(await standing()).toEqual([`host t ${HOST} Sample why.`]);
+          await pool.query('DELETE FROM event_checkin_marks');
+          await ensureNoShowDecisionSchema(pool);
+          expect(await standing()).toEqual([`host t ${HOST} Sample why.`]);
+          await forgive();
+          await mark('9005', '1001', later(), 'here');
+          await ensureNoShowDecisionSchema(pool);
+          expect(await standing()).toEqual([`leadership t ${LEAD}`]);
+        });
+      });
+
       it('nothing is half saved', async () => {
         await mark('9005', '1001');
         await forgiven();

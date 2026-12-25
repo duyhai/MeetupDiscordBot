@@ -202,6 +202,8 @@ interface View {
   staffNames: Readonly<Record<string, string>>;
   /** Whether this leader may read why a host forgave this one. */
   mayReadWhy(e: MarkEntry): boolean;
+  /** There are reasons, hidden: without a link the reader could be the person. */
+  linkToRead: boolean;
 }
 
 function yesNo(yes: boolean): string {
@@ -422,6 +424,13 @@ function forgivenSection(
         entries.length > 0
           ? html`<p>These no-shows stay on record and do not count.</p>`
           : html`<p class="muted">Nobody is forgiven this month.</p>`
+      }
+      ${
+        v.linkToRead
+          ? html`<p class="muted">
+              Link your Meetup account to see the reasons.
+            </p>`
+          : ''
       }
       <ul class="mark-list">
         ${shown.map(
@@ -748,7 +757,11 @@ async function pageBody(
     period: input.period,
     csrf: input.csrf,
     place,
-    mayReadWhy: (e) => self?.ok === true && self.value !== e.member.id,
+    mayReadWhy: (e) =>
+      self?.ok === true &&
+      self.value !== undefined &&
+      self.value !== e.member.id,
+    linkToRead: self?.ok === true && self.value === undefined,
     staffNames: await loadStaffNames(deps.staffNames, [
       ...shownBy('marks'),
       ...shownBy('forgiven'),

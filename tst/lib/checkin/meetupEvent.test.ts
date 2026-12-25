@@ -94,6 +94,20 @@ describe('readCheckinEvent', () => {
     ]);
   });
 
+  it('says when the read began, before Meetup was asked anything', async () => {
+    const meetup = meetupWith([node('1001', 'Sample Ana', 'YES')]);
+    let asked = 0;
+    meetup.getEventForCheckin.mockImplementation(async () => {
+      asked = Date.now();
+      await new Promise((resolve) => {
+        setTimeout(resolve, 5);
+      });
+      return event();
+    });
+    const read = await readCheckinEvent(meetup, '900');
+    expect(read.readAt?.getTime()).toBeLessThanOrEqual(asked);
+  });
+
   it('an event with no length ends three hours after it starts', async () => {
     const read = await readCheckinEvent(
       meetupWith([], event({ duration: null })),

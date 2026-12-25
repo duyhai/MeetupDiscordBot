@@ -449,6 +449,7 @@ async function setup(
     noShows: {
       live: async () => undefined,
       forgive: async () => undefined,
+      outlived: async () => false,
     },
     now: () =>
       new Date(

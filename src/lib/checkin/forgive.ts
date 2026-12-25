@@ -5,7 +5,7 @@ import {
   isTakenBack,
   settle,
 } from '../noShows/merge.js';
-import type { CheckinPerson, CheckinView } from './service.js';
+import type { CheckinEvent, CheckinPerson, CheckinView } from './service.js';
 import { CAME_ANSWERS, type CheckinAnswer } from './types.js';
 
 /**
@@ -127,6 +127,33 @@ export function hostNoShow(input: {
     ...base,
     kind: settled.meetupSays === 'no-show' ? 'meetup-no-show' : 'meetup-there',
   };
+}
+
+/**
+ * Whose no-show at this event a host forgave, though neither place has it
+ * any more: Meetup alone had it, and a whole read since does not. A read
+ * that does not say, or came back empty, says nothing about anyone.
+ */
+export function outlivedForgiveness(
+  event: Pick<CheckinEvent, 'eventId' | 'going' | 'meetupSays' | 'readAt'>,
+  marks: readonly { memberId: string }[],
+  forgiveness: NoShowSide['forgiveness'],
+): { eventId: string; memberId: string; readAt: Date }[] {
+  const { eventId, going, meetupSays, readAt } = event;
+  if (!meetupSays || !readAt || going.length === 0) {
+    return [];
+  }
+  return forgiveness
+    .filter(
+      (f) =>
+        f.eventId === eventId &&
+        f.forgiven &&
+        f.role === 'host' &&
+        f.at < readAt &&
+        meetupSays.get(f.memberId) !== 'no-show' &&
+        !marks.some((mark) => mark.memberId === f.memberId),
+    )
+    .map(({ memberId }) => ({ eventId, memberId, readAt }));
 }
 
 /** Whether someone has a mark, on our site or, once both count, on Meetup. */

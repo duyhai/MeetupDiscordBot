@@ -76,7 +76,7 @@ const settle = () =>
 function open(markup: string, answer: () => Promise<object>) {
   const win = windowOf(markup);
   windows.push(win);
-  const list = { markup };
+  const list = { markup, signedOut: false };
   const posts: { url: string; init: { body: string; headers: object } }[] = [];
   win.fetch = vi.fn(
     async (url: string, init: { method?: string; body: string }) => {
@@ -87,7 +87,7 @@ function open(markup: string, answer: () => Promise<object>) {
       return {
         ok: true,
         status: 200,
-        redirected: false,
+        redirected: list.signedOut,
         text: async () => `<body>${list.markup}</body>`,
       };
     },
@@ -176,7 +176,12 @@ describe('CHECKIN_FORGIVE_SCRIPT', () => {
 
   it.each([
     [409, { message: 'Sample words.' }, 'Sample words.'],
-    [401, {}, 'You are signed out, so that did not save.'],
+    [403, { message: 'Sample words.' }, 'Sample words.'],
+    [
+      401,
+      {},
+      'You are signed out, so that did not save. Copy your reason, sign in again, then forgive them again.',
+    ],
     [429, undefined, 'Please wait a minute'],
     [503, undefined, 'This no-show still counts.'],
   ])('answered %i: the window says why', async (status, json, text) => {
@@ -242,6 +247,98 @@ describe('CHECKIN_FORGIVE_SCRIPT', () => {
     );
     page.dialog()?.querySelector('[data-modal-close]')?.click();
     expect(page.win.document.querySelector('dialog[open]')).toBeNull();
+  });
+
+  it('the same with nothing typed: the window says so before it goes', async () => {
+    const page = open(body(), offline);
+    page.press(page.row(), 'Forgive');
+    page.list.markup = body([forgiven()]);
+    await refresh(page);
+    expect(page.words(page.dialog()?.querySelector('[role=alert]'))).toBe(
+      'Someone changed this. Nothing was saved. Close this window to see the list as it is now.',
+    );
+    page.dialog()?.querySelector('[data-modal-close]')?.click();
+    expect(page.win.document.querySelector('dialog')).not.toBeNull();
+    expect(page.dialog()).toBeNull();
+  });
+
+  it('a refresh that shows my own Forgive before its answer came says nothing wrong', async () => {
+    const page = open(body(), () => new Promise(() => undefined));
+    page.press(page.row(), 'Forgive');
+    page.submit();
+    page.list.markup = body([forgiven({ by: HOST_ID })]);
+    await refresh(page);
+    expect(page.dialog()?.querySelector('[role=alert]')).toBeNull();
+  });
+
+  it.each([
+    ['Forgive with nothing typed', false, 'forgive them again.'],
+    ['Take back', true, 'take it back again.'],
+  ])('signed out, %s: nothing to copy', async (_what, isBack, then) => {
+    const page = open(body(isBack ? [forgiven()] : []), async () => ({
+      ok: false,
+      status: 401,
+      redirected: false,
+      json: async () => ({}),
+    }));
+    page.press(page.row(), isBack ? 'Take back' : 'Forgive');
+    page.submit();
+    await settle();
+    const box = isBack ? page.row() : page.dialog();
+    expect(page.words(box?.querySelector('[role=alert]'))).toBe(
+      `You are signed out, so that did not save. Sign in again, then ${then}`,
+    );
+  });
+
+  it.each([
+    [true, 'You are signed out, so that did not save. Copy your reason'],
+    [false, 'You may be signed out, or this check-in is not open to you'],
+  ])(
+    'refused, and the page itself asks to sign in (%s): the window knows which',
+    async (signedOut, text) => {
+      const page = open(body(), async () => ({
+        ok: false,
+        status: 403,
+        redirected: false,
+        json: async () => ({}),
+      }));
+      page.press(page.row(), 'Forgive');
+      page.type(CAR);
+      page.list.signedOut = signedOut;
+      page.submit();
+      await settle();
+      expect(
+        page.words(page.dialog()?.querySelector('[role=alert]')),
+      ).toContain(text);
+    },
+  );
+
+  describe('signed in again in another tab, so the list is another one', () => {
+    const again = async (typed: string) => {
+      const page = open(body(), offline);
+      // jsdom cannot reload: it reports that it was asked to.
+      const { reloads } = page.win;
+      page.press(page.row(), 'Forgive');
+      page.type(typed);
+      page.list.markup = body([], { queueMarker: 'who-2' });
+      await refresh(page);
+      return { page, reloads };
+    };
+
+    it('with words in the window the page waits until it is closed', async () => {
+      const { page, reloads } = await again(CAR);
+      await refresh(page);
+      expect(reloads).toHaveLength(0);
+      expect(page.dialog()?.querySelector('input[name=reason]')?.value).toBe(
+        CAR,
+      );
+      page.dialog()?.querySelector('[data-modal-close]')?.click();
+      expect(reloads).toHaveLength(1);
+    });
+
+    it('with none it is loaded again at once', async () => {
+      expect((await again('  ')).reloads).toHaveLength(1);
+    });
   });
 
   it('a window that comes with a fetched list works like the others', async () => {

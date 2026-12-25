@@ -56,6 +56,7 @@ export async function readCheckinEvent(
   meetupEventId: string,
   groupId?: string,
 ): Promise<CheckinEvent> {
+  const readAt = new Date();
   let id: unknown;
   let duration: unknown;
   let venue: unknown;
@@ -101,5 +102,6 @@ export async function readCheckinEvent(
     endsAt: new Date(rsvps.startsAt.getTime() + eventLengthMs(duration)),
     venue: venueName(venue),
     meetupSays,
+    readAt,
   };
 }

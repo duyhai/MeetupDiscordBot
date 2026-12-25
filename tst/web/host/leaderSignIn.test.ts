@@ -216,6 +216,7 @@ async function world(over: Partial<HostRouterDeps> = {}) {
         noShows: {
           live: async () => undefined,
           forgive: async () => undefined,
+          outlived: async () => false,
         },
         alert,
         now: () => state.at,

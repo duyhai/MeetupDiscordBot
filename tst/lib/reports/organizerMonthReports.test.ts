@@ -12,13 +12,6 @@ import {
 } from '../../../src/lib/reports/organizerMeetup.js';
 import { monthReports } from './buildJobFakes.js';
 
-// The switch is stored in the database; off, as in most of these.
-vi.mock('../../../src/lib/noShows/facts.js', async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import('../../../src/lib/noShows/facts.js')
-  >()),
-  openNoShowSiteFacts: vi.fn(async () => undefined),
-}));
 vi.mock('../../../src/lib/reports/monthReports.js', () => ({
   buildMonthReports: vi.fn(),
 }));

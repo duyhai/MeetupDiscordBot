@@ -491,6 +491,7 @@ describe('marks that differ, for leadership', () => {
             }),
           ],
         },
+        memberIdOf: async () => '8001',
         ...over,
       });
       return app.get(MONTH);
@@ -515,10 +516,22 @@ describe('marks that differ, for leadership', () => {
           },
         },
       ],
+      ['a leader with no Meetup link', { memberIdOf: async () => undefined }],
     ] as [string, Options][])('is not shown to %s', async (_who, over) => {
       const { raw, status } = await open(over);
       expect(status).toBe(200);
       expect(raw).not.toContain('broke down');
+    });
+
+    it('a leader with no Meetup link is told how to see it, and nobody else is', async () => {
+      const line = 'Link your Meetup account to see the reasons.';
+      const none = { memberIdOf: async () => undefined };
+      expect((await open(none)).text).toContain(line);
+      expect((await open()).text).not.toContain(line);
+      expect((await open({ ...none, leader: false })).text).not.toContain(line);
+      // With no reason on the page there is nothing to link for.
+      const { text } = await open({ ...none, live: {} });
+      expect(text).not.toContain(line);
     });
   });
 

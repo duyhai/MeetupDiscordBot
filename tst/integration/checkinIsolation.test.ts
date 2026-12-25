@@ -7,7 +7,6 @@ import {
   describe,
   expect,
   it,
-  onTestFinished,
   vi,
 } from 'vitest';
 
@@ -316,12 +315,7 @@ const meetup = {
       );
     }
 
-    it('taken back to not built, a stored "on" changes nothing', async () => {
-      const feature = FEATURES['no-shows-both-sources'] as { built: boolean };
-      feature.built = false;
-      onTestFinished(() => {
-        feature.built = true;
-      });
+    it('until the feature is built, a stored "on" changes nothing', async () => {
       await markPinnedMonth();
       await setStage('check-in', 'on');
       await setStage('no-shows-both-sources', 'on');
@@ -339,7 +333,7 @@ const meetup = {
         feature.built = true;
       });
       afterEach(() => {
-        feature.built = true;
+        feature.built = false;
       });
 
       it.each([

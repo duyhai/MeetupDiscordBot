@@ -906,7 +906,9 @@ export class PostgresCheckinRepository {
             if (!holdsAnswers) {
               throw new ForgivenMeanwhileError();
             }
-            await takeBackHostForgiveness(client, eventId, memberId, markedBy);
+            await takeBackHostForgiveness(client, eventId, memberId, {
+              by: markedBy,
+            });
           }
           return made;
         },

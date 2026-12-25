@@ -13,7 +13,10 @@ import {
   CheckinNoteOutcome,
   sendCheckinNote,
 } from '../../lib/checkin/notes.js';
-import { forgiveChoice } from '../../lib/checkin/forgive.js';
+import {
+  forgiveChoice,
+  outlivedForgiveness,
+} from '../../lib/checkin/forgive.js';
 import {
   CheckinEvent,
   CheckinView,
@@ -39,7 +42,11 @@ import type { DecidingFeatureService } from '../../lib/features/service.js';
 import { EventNotFoundError } from '../../lib/fees/rsvpRead.js';
 import type { LogEntry } from '../../lib/helpers/discordLogger.js';
 import { sniffImageType } from '../../lib/helpers/imageBytes.js';
-import type { forgiveNoShow, liveNoShowSide } from '../../lib/noShows/facts.js';
+import type {
+  forgiveNoShow,
+  hostForgivenessOutlived,
+  liveNoShowSide,
+} from '../../lib/noShows/facts.js';
 import { FORGIVE_REASON_MAX, reasonOf } from '../../lib/noShows/reason.js';
 import {
   CheckinFinishedError,
@@ -190,6 +197,10 @@ export interface CheckinRouteDeps {
     forgive: (
       input: Parameters<typeof forgiveNoShow>[0],
     ) => ReturnType<typeof forgiveNoShow>;
+    /** Ends a host's forgiveness of a no-show that is gone from Meetup. */
+    outlived: (
+      input: Parameters<typeof hostForgivenessOutlived>[0],
+    ) => Promise<boolean>;
   };
   viewLimiter?: FixedWindowLimiter;
   photoLimiter?: FixedWindowLimiter;
@@ -572,6 +583,18 @@ export function registerCheckinRoutes(
         return 'down' as const;
       }),
     ]);
+    if (noShows && noShows !== 'down') {
+      // Shown nowhere already; when it cannot be saved, the next look tries.
+      await Promise.all(
+        outlivedForgiveness(event, marks, noShows.forgiveness).map((gone) =>
+          deps.noShows.outlived(gone),
+        ),
+      ).catch((error: unknown) => {
+        logger.warn(
+          `Check-in forgiveness of a no-show that is gone not ended: ${error instanceof Error ? error.name : 'Error'}`,
+        );
+      });
+    }
     // Without the photo store the page still works: nobody has a photo to
     // compare, so nobody is recorded as photo-checked and they are asked
     // again next time.

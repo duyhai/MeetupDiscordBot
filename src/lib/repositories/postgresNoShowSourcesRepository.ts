@@ -26,7 +26,10 @@ import {
   ReadLimit,
   SCHEMA_LOCK_KEY,
 } from './dashboardPool.js';
-import { lockNoShowAnswers } from './hostForgiveness.js';
+import {
+  lockNoShowAnswers,
+  takeBackHostForgiveness,
+} from './hostForgiveness.js';
 import {
   correctCheckinMark,
   ensureCheckinSchema,
@@ -136,6 +139,39 @@ END
 $do$;`;
 
 /**
+ * A version from before check-in took a host's forgiveness back changed the
+ * mark and left it standing, so a later no-show would be forgiven by itself.
+ * Under the lock every answer takes, and only when there is one: else this
+ * only reads. Check-in's table may not be there yet.
+ */
+const TAKE_BACK_OUTLIVED_SQL = `
+DO $do$
+DECLARE outlived CONSTANT TEXT := $q$
+  SELECT f.event_id, f.member_id FROM no_show_forgiveness f
+    JOIN event_checkin_marks m USING (event_id, member_id)
+   WHERE f.forgiven AND f.role = 'host'
+     AND m.answer NOT IN ('no-show', 'forgiven')$q$;
+  found_one BOOLEAN;
+BEGIN
+  IF to_regclass(quote_ident(current_schema()) || '.event_checkin_marks') IS NULL THEN
+    RETURN;
+  END IF;
+  EXECUTE 'SELECT EXISTS (' || outlived || ')' INTO found_one;
+  IF found_one THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('no_show_answers', 0));
+    EXECUTE 'WITH now AS (
+        UPDATE no_show_forgiveness
+           SET forgiven = false, reason = NULL, changed_at = clock_timestamp()
+         WHERE (event_id, member_id) IN (' || outlived || ')
+        RETURNING event_id, member_id, forgiven, role, changed_by, changed_at)
+      INSERT INTO no_show_forgiveness_log
+        (event_id, member_id, forgiven, role, changed_by, changed_at)
+      SELECT * FROM now';
+  END IF;
+END
+$do$;`;
+
+/**
  * Idempotent; runs under the dashboard schema lock, on the first use.
  *
  * - no_show_decisions: leadership's current answer where our site and
@@ -187,6 +223,7 @@ ${['no_show_decisions', 'no_show_decision_log']
   ])
   .join('')}
 ${['no_show_decision_log', 'no_show_forgiveness_log'].map(logSql).join('')}
+${TAKE_BACK_OUTLIVED_SQL}
 `;
 
 /** NO_SHOW_DECISION_SCHEMA_SQL in one transaction under the dashboard schema lock. */
@@ -402,6 +439,9 @@ function stillSays(answer: SiteAnswer | null, seen: SiteSays): boolean {
     ? seen === 'unmarked' || seen === 'late-drop'
     : answer === seen;
 }
+
+/** How far the web server's clock and the database's may be apart. */
+const CLOCKS_APART_MS = 60_000;
 
 /** `same`: it already was so, and nothing is written. `stale`: not what was seen. */
 export type AnswerOutcome = 'saved' | 'same' | 'stale';
@@ -755,6 +795,34 @@ export class PostgresNoShowSourcesRepository {
           values,
         );
         return 'saved';
+      },
+    );
+  }
+
+  /**
+   * Ends a host's forgiveness of a no-show that only Meetup had and that was
+   * gone from it at `readAt`; the reason is erased with it. Else a later
+   * no-show would be forgiven without anyone pressing it. Nothing happens
+   * while we have a mark of our own, to leadership's answer, or to a
+   * forgiveness that may be newer than the read. Says whether one ended.
+   */
+  async hostForgivenessOutlived(input: {
+    eventId: string;
+    memberId: string;
+    readAt: Date;
+  }): Promise<boolean> {
+    const { eventId, memberId, readAt } = input;
+    return inDashboardTransaction(
+      this.pool,
+      'outlived no-show forgiveness transaction',
+      async (client) => {
+        const { answer } = await lockedStanding(client, eventId, memberId);
+        return (
+          answer === null &&
+          takeBackHostForgiveness(client, eventId, memberId, {
+            before: new Date(readAt.getTime() - CLOCKS_APART_MS),
+          })
+        );
       },
     );
   }
