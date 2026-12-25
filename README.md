@@ -796,7 +796,7 @@ imported; ones already stored stay as they are and can still be lifted.
     one, whatever their order in the file. A row dated before the month of
     the case is taken for an older suspension and is recorded: a mistyped
     early date is not refused. The reply lists it under "dated before their
-    open case: check the date", unless a suspension for that case is on file
+    open case: check the date", unless a suspension for that case or a later one is on file
     or in the same file. A row that is on file already is reported as that.
     Any answer settles it, also one whose marks changed afterwards. Warnings
     do not wait, and neither does Add suspension, which a leader types by
