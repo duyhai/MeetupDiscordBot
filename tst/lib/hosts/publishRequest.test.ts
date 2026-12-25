@@ -404,9 +404,12 @@ describe('publishRequest', () => {
   });
 
   it('a member who is no longer a host is not published', async () => {
-    const { d, meetup, row } = deps(base({ discordUserId: '323456789012345678' }), {
-      tierOf: vi.fn().mockResolvedValue('not-a-host'),
-    });
+    const { d, meetup, row } = deps(
+      base({ discordUserId: '323456789012345678' }),
+      {
+        tierOf: vi.fn().mockResolvedValue('not-a-host'),
+      },
+    );
     expect((await publishRequest(d, '7', 1, LEAD, ['pending'])).code).toBe(
       'failed',
     );
