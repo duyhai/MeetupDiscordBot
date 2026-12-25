@@ -589,6 +589,16 @@ describe('the 12 months from both places', () => {
     expect(meetup.callsTo('getEventForFees')).toEqual([]);
   });
 
+  it('an older no-show that leadership recorded long after the event counts', async () => {
+    const report = await build(world(), {
+      marks: [
+        [A, '1001', 'no-show'],
+        [OLD, '1001', 'no-show', '2026-12-20T00:00:00Z'],
+      ],
+    });
+    expect(cards(report)).toEqual([`1001 suspension: ${OLD}/site ${A}/site`]);
+  });
+
   it('a no-show before a suspension is still used up', async () => {
     const report = await build(
       world(),

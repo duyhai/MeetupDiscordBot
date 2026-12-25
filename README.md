@@ -665,6 +665,14 @@ imported; ones already stored stay as they are and can still be lifted.
     its next daily build, and last month is rebuilt once, from 16:00 UTC.
     Older months keep the numbers they were built with: press Refresh on each
     one that should change.
+  - *A mark corrected late.* Once an event's check-in has closed (7 days after
+    it), only the Leadership Team can still correct a mark, on the check-in
+    page. An older month is then built again at the next look: the event's own
+    and one that names the person at that event. Last month follows once from
+    16:00 UTC, because its cards count 12 months, and this month at its daily
+    build. A decision or forgiveness that leadership already gave stands; if
+    the marks still disagree with a decision, leadership is asked again. A
+    warning or suspension already recorded stays.
   - *Tables.* `no_show_decisions` and `no_show_forgiveness`, each with an
     append-only log, are created on first use.
 - **The ways in to host check-in (flag `check-in`).** Everything here asks the

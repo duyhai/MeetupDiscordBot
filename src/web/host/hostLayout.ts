@@ -76,6 +76,7 @@ export type HostNavKey = (typeof HOST_NAV_ITEMS)[number]['key'] | 'reminders';
 function shownTo(role: HostRole, showPath: boolean) {
   return HOST_NAV_ITEMS.filter(
     (item) =>
+      role !== 'leader' &&
       (role === 'host' || ('member' in item && item.member)) &&
       (!('audience' in item) || showPath),
   );
@@ -220,8 +221,10 @@ export function hostLayout({
         csrfToken: user.csrfToken,
       })
     : appearanceMenu();
-  const nav = user ? hostNav(current, role, showPath, homeCount) : '';
-  const headerClass = user ? 'site with-nav' : 'site';
+  // A leader session has one page: no bar to go elsewhere with.
+  const hasNav = user !== undefined && role !== 'leader';
+  const nav = hasNav ? hostNav(current, role, showPath, homeCount) : '';
+  const headerClass = hasNav ? 'site with-nav' : 'site';
   const pageScripts: readonly SafeHtml[] =
     script === undefined ? [] : Array.isArray(script) ? script : [script];
   // Signed in: links to the calendar carry its remembered view.
@@ -260,7 +263,7 @@ export function hostLayout({
   }
 ${sheetTags}
 </head>
-${user ? html`<body class="has-bar">` : isCentered ? html`<body class="signin-page">` : html`<body>`}
+${hasNav ? html`<body class="has-bar">` : isCentered ? html`<body class="signin-page">` : html`<body>`}
 <a class="skip" href="#main">Skip to main content</a>
 <header class="${headerClass}"><div class="bar"><strong class="brand">1.5 Gen Asians</strong>${nav}${account}</div></header>
 <main id="main" tabindex="-1">${body}</main>
@@ -274,6 +277,8 @@ export function hostLoginPage(
   notice?: SafeHtml | string,
   /** Where the sign-in should end; anything safeReturnPath refuses is dropped. */
   next?: string,
+  /** `next` is a check-in page, and check-in is on: the words say so. */
+  fromCheckin = false,
 ): string {
   const safeNext = safeReturnPath(next);
   // Meetup only: Discord is linked after signing in, or from our server.
@@ -293,13 +298,21 @@ export function hostLoginPage(
           >
           We ask so that only people going to the event see the payment details.`,
       }
-    : {
-        pose: 'hello' as const,
-        heading: 'Welcome back',
-        lede: 'For members who have hosted with us, and for linked members to see their 1.5 Gen Wrapped.',
-        small: html`We use your Meetup account, the one you RSVP with. If your
-        accounts are not linked yet, you can link them after you sign in.`,
-      };
+    : fromCheckin
+      ? {
+          pose: 'hello' as const,
+          heading: 'Sign in to open check-in',
+          lede: 'For the hosts of this event and the Leadership Team.',
+          small: html`We use your Meetup account, the one you RSVP with. You
+          will go straight to check-in after you sign in.`,
+        }
+      : {
+          pose: 'hello' as const,
+          heading: 'Welcome back',
+          lede: 'For members who have hosted with us, and for linked members to see their 1.5 Gen Wrapped.',
+          small: html`We use your Meetup account, the one you RSVP with. If your
+          accounts are not linked yet, you can link them after you sign in.`,
+        };
   return hostLayout({
     title: 'Sign in',
     nonce,

@@ -8,8 +8,9 @@ import { createHash } from 'node:crypto';
 
 import { homeCheckins } from '../src/lib/checkin/entry.js';
 import { pacificDay } from '../src/lib/hosts/hostEvents.js';
-import { html, staticRaw } from '../src/web/html.js';
+import { html, localUrl, staticRaw } from '../src/web/html.js';
 import { checkinBody } from '../src/web/host/checkinPage.js';
+import { isCheckinPage } from '../src/web/host/checkinReturn.js';
 import { cohostHome } from '../src/web/host/cohostHome.js';
 import {
   hostErrorPage,
@@ -17,6 +18,7 @@ import {
   hostLoginPage,
 } from '../src/web/host/hostLayout.js';
 import { homeBody } from '../src/web/host/hostPages.js';
+import { leaderStepPage } from '../src/web/host/leaderSignIn.js';
 import { CHECKIN_SCRIPT, HISTORY_SCRIPT } from '../src/web/host/hostScripts.js';
 import { wrappedBody, yearList } from '../src/web/host/wrappedPage.js';
 import { STYLE } from '../src/web/pages.js';
@@ -209,7 +211,19 @@ const profile = (): Promise<string> =>
 const signin = (q: Query): string =>
   q.refused === '1'
     ? hostErrorPage(403, nonce)
-    : hostLoginPage(nonce, q.notice || undefined, q.next || undefined);
+    : q.step === 'discord'
+      ? leaderStepPage(
+          nonce,
+          localUrl('/host/auth/discord/start'),
+          '/host/events/900/checkin',
+        )
+      : hostLoginPage(
+          nonce,
+          q.notice || undefined,
+          q.next || undefined,
+          // As with check-in on: off, the words are the usual ones.
+          isCheckinPage(q.next ?? ''),
+        );
 
 const quiz = async (q: Query): Promise<string> =>
   routePage(q.results === '1' ? '/path/quiz/results' : '/path/quiz', q);

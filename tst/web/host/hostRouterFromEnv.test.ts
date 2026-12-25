@@ -1,6 +1,7 @@
 import express from 'express';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { SERVER_ROLES } from '../../../src/constants.js';
 import { productionFeatures } from '../../../src/lib/features/service.js';
 import { PostgresFeedbackRepository } from '../../../src/lib/repositories/postgresFeedbackRepository.js';
 import { PostgresHostingPathRepository } from '../../../src/lib/repositories/postgresHostingPathRepository.js';
@@ -8,6 +9,7 @@ import { PostgresSnapshotRepository } from '../../../src/lib/repositories/postgr
 import { registerCreatePages } from '../../../src/web/host/createPage.js';
 import { hostRouterFromEnv } from '../../../src/web/host/hostDeps.js';
 import { createHostRouter } from '../../../src/web/host/hostRouter.js';
+import type * as RoleGate from '../../../src/web/roleGate.js';
 
 vi.mock('../../../src/web/host/hostRouter.js', async (original) => ({
   ...(await original<object>()),
@@ -17,6 +19,15 @@ vi.mock('../../../src/lib/features/service.js', async (original) => ({
   ...(await original<object>()),
   productionFeatures: vi.fn(),
 }));
+/** The real check, with the role it asks for written on it. */
+vi.mock('../../../src/web/roleGate.js', async (original) => {
+  const real = await original<typeof RoleGate>();
+  return {
+    ...real,
+    discordRoleCheck: (...args: Parameters<typeof real.discordRoleCheck>) =>
+      Object.assign(real.discordRoleCheck(...args), { role: args[1] }),
+  };
+});
 vi.mock('../../../src/web/host/createPage.js', async (original) => ({
   ...(await original<object>()),
   registerCreatePages: vi.fn(),
@@ -52,6 +63,13 @@ describe('hostRouterFromEnv gives the router the production pages', () => {
         '/wrapped',
       ]),
     );
+  });
+
+  it('the live Leadership Team check is wired, for leadership not linked yet', () => {
+    registeredPaths({});
+    const { isLeadership } = vi.mocked(createHostRouter).mock.calls[0][0];
+    expect(isLeadership).toBeTypeOf('function');
+    expect(isLeadership).toHaveProperty('role', SERVER_ROLES.leadership);
   });
 
   it("the gate's first-request check is wired, and is off without the flag", async () => {

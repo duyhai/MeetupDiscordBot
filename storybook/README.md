@@ -249,27 +249,27 @@ four styles.
 
 ## What is in it
 
-| Story group                         | Page                                     | How it is rendered                |
-| ----------------------------------- | ---------------------------------------- | --------------------------------- |
-| Header, account menu and bottom bar | any page's frame                         | `hostLayout`                      |
-| Home                                | a host's Home, seven cases               | `homeBody`                        |
-| Home as a member                    | Home before hosting, and a first event   | route `/host`                     |
-| Calendar                            | December as tiles and as a list          | route `/host/calendar`            |
-| Check-in                            | at the door, no signal, finished, closed | `checkinBody`                     |
-| Check-in reminders                  | on, off, after a press, not linked       | route `/host/checkin-reminders`   |
-| Co-host events                      | the list, for a member and for a host    | route `/host/path/cohost`         |
-| Co-host request                     | host's and volunteer's view              | route `/host/path/cohost/request` |
-| My hosting                          | the year, one type picked, check-in      | route `/host/history`             |
-| Leaderboard                         | this month, hall of fame, every host     | route `/host/leaderboard`         |
-| Host profile                        | your own profile                         | route `/host/hosts/:id`           |
-| Become a host                       | three stages, and as a host              | route `/host/path`                |
-| How to host                         | the guide                                | route `/host/path/guide`          |
-| Hosting path quiz                   | questions, not open yet, passed, results | route `/host/path/quiz`           |
-| Host an event                       | the request form                         | route `/host/create`              |
-| Event request                       | waiting, published                       | route `/host/requests/:id`        |
-| Wrapped                             | a made-up year                           | `wrappedBody`                     |
-| Sign-in                             | sign-in, from a pay link, not let in     | `hostLoginPage`, `hostErrorPage`  |
-| Previews: Not in the previews       | where a link with no story lands         | `render.ts`                       |
+| Story group                         | Page                                                               | How it is rendered                                 |
+| ----------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------- |
+| Header, account menu and bottom bar | any page's frame                                                   | `hostLayout`                                       |
+| Home                                | a host's Home, seven cases                                         | `homeBody`                                         |
+| Home as a member                    | Home before hosting, and a first event                             | route `/host`                                      |
+| Calendar                            | December as tiles and as a list                                    | route `/host/calendar`                             |
+| Check-in                            | at the door, no signal, finished, closed                           | `checkinBody`                                      |
+| Check-in reminders                  | on, off, after a press, not linked                                 | route `/host/checkin-reminders`                    |
+| Co-host events                      | the list, for a member and for a host                              | route `/host/path/cohost`                          |
+| Co-host request                     | host's and volunteer's view                                        | route `/host/path/cohost/request`                  |
+| My hosting                          | the year, one type picked, check-in                                | route `/host/history`                              |
+| Leaderboard                         | this month, hall of fame, every host                               | route `/host/leaderboard`                          |
+| Host profile                        | your own profile                                                   | route `/host/hosts/:id`                            |
+| Become a host                       | three stages, and as a host                                        | route `/host/path`                                 |
+| How to host                         | the guide                                                          | route `/host/path/guide`                           |
+| Hosting path quiz                   | questions, not open yet, passed, results                           | route `/host/path/quiz`                            |
+| Host an event                       | the request form                                                   | route `/host/create`                               |
+| Event request                       | waiting, published                                                 | route `/host/requests/:id`                         |
+| Wrapped                             | a made-up year                                                     | `wrappedBody`                                      |
+| Sign-in                             | sign-in, from a pay link, from check-in, one more step, not let in | `hostLoginPage`, `leaderStepPage`, `hostErrorPage` |
+| Previews: Not in the previews       | where a link with no story lands                                   | `render.ts`                                        |
 
 Not in it yet (their links land on the note page): other calendar months,
 other leaderboard months and other hosts' profiles, a single day or year of
