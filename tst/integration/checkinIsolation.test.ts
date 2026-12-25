@@ -1,17 +1,8 @@
 import pg from 'pg';
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { Event, Rsvp } from '../../src/lib/client/meetup/types.js';
-import { FEATURES, FeatureKey } from '../../src/lib/features/flags.js';
+import type { FeatureKey } from '../../src/lib/features/flags.js';
 import { changedNoShowReports } from '../../src/lib/noShows/facts.js';
 import {
   buildMonth,
@@ -315,27 +306,27 @@ const meetup = {
       );
     }
 
-    it('until the feature is built, a stored "on" changes nothing', async () => {
+    it('as it ships, with nothing ever stored for the switch, it changes nothing', async () => {
       await markPinnedMonth();
       await setStage('check-in', 'on');
-      await setStage('no-shows-both-sources', 'on');
+      const flags = await PostgresFeatureFlagRepository.instance();
+      expect(await flags.get('no-shows-both-sources')).toMatchObject({
+        stage: 'off',
+        version: 0,
+      });
       const { stored, sent } = await storedReport();
       await expect(`${stored}\n`).toMatchFileSnapshot(
         './__goldens__/storedNoShowReport-2026-09.golden.txt',
       );
       expect(sent.filter((sql) => OUR_TABLES.test(sql))).toEqual([]);
-      expect(await changedNoShowReports(BUILT)).toBeUndefined();
+      expect(await changedNoShowReports(BUILT)).toEqual({
+        decided: [],
+        previousMarks: false,
+        previousSources: false,
+      });
     });
 
-    describe('once the feature is built', () => {
-      const feature = FEATURES['no-shows-both-sources'] as { built: boolean };
-      beforeEach(() => {
-        feature.built = true;
-      });
-      afterEach(() => {
-        feature.built = false;
-      });
-
+    describe('at a stored stage', () => {
       it.each([
         ['off', 'on'],
         ['leadership', 'on'],

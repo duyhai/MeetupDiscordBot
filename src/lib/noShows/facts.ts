@@ -184,7 +184,7 @@ export interface ChangedReports {
 }
 
 /**
- * Undefined until the feature is built. While the switch (or check-in) is
+ * Undefined for a feature that is not built. While the switch (or check-in) is
  * off, only last month's own report is looked at, and none of our tables.
  */
 export async function changedNoShowReports(

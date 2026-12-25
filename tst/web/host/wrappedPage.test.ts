@@ -42,6 +42,12 @@ import {
   FakeEntryStore,
 } from '../../lib/wrapped/backfillFakes.js';
 
+// The no-show switch as it ships: Off.
+vi.mock(
+  '../../../src/lib/repositories/postgresFeatureFlagRepository.js',
+  async () => (await import('../../fixtures/flagsOff.js')).flagsOff(),
+);
+
 afterEach(closeServers);
 
 const ME = HOST.kind === 'host' ? HOST.meetupMemberId : '';

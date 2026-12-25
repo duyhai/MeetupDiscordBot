@@ -46,6 +46,12 @@ import {
 } from '../../../src/lib/wrapped/build.js';
 import { fakeSiteFacts } from '../../fixtures/meetup/siteFacts.js';
 
+// The no-show switch as it ships: Off.
+vi.mock(
+  '../../../src/lib/repositories/postgresFeatureFlagRepository.js',
+  async () => (await import('../../fixtures/flagsOff.js')).flagsOff(),
+);
+
 const SINCE = new Date('2026-09-01T00:00:00Z');
 const at = { eventId: 'e1', memberId: 'm1' };
 const decided = (counts: boolean, over: object = {}) => ({
@@ -193,7 +199,7 @@ describe('NotThere', () => {
 describe('reading our marks', () => {
   const feature = FEATURES['no-shows-both-sources'] as { built: boolean };
   afterEach(() => {
-    feature.built = false;
+    feature.built = true;
   });
   const deps = (stages: Record<string, string>) => {
     const forAttendance = vi.fn(async () => [fact()]);
@@ -212,7 +218,8 @@ describe('reading our marks', () => {
   };
   const ON = { 'no-shows-both-sources': 'on', 'check-in': 'on' };
 
-  it('is locked: nothing is read, whatever is stored', async () => {
+  it('taken back to not built: nothing is read, whatever is stored', async () => {
+    feature.built = false;
     const { made, sources } = deps(ON);
     expect(await openAttendanceFacts(undefined, made)).toBeUndefined();
     expect(sources).not.toHaveBeenCalled();
@@ -227,14 +234,12 @@ describe('reading our marks', () => {
     ],
     ['check-in off again', { ...ON, 'check-in': 'off' }],
   ])('%s: none of our tables is read', async (_name, stages) => {
-    feature.built = true;
     const { made, sources } = deps(stages);
     expect(await openAttendanceFacts(undefined, made)).toBeUndefined();
     expect(sources).not.toHaveBeenCalled();
   });
 
   it('on: one read, whoever is asked about', async () => {
-    feature.built = true;
     const { made, forAttendance } = deps(ON);
     expect(await openAttendanceFacts(undefined, made)).toEqual({
       since: SINCE,
@@ -244,7 +249,6 @@ describe('reading our marks', () => {
   });
 
   it('puts its limit on every read; a staff report reads the switches without one', async () => {
-    feature.built = true;
     const limit = { timeoutMs: 1_000 };
     const { made, forAttendance } = deps(ON);
     const flags = await made.flags();
@@ -277,7 +281,6 @@ describe('reading our marks', () => {
     });
     /** `flagsRead` answers each time a read asks for the switches. */
     const production = (flagsRead: () => Promise<unknown>) => {
-      feature.built = true;
       vi.useFakeTimers();
       vi.spyOn(PostgresNoShowSourcesRepository, 'instance').mockResolvedValue({
         forAttendance: async () => [fact()],

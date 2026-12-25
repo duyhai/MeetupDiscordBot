@@ -49,6 +49,12 @@ import { snapshotWrapped } from '../../../src/lib/snapshot/wrapped.js';
 import { FakeSnapshotReader } from '../snapshot/fakes.js';
 import { FakeBackfillStore, FakeEntryStore } from './backfillFakes.js';
 
+// The no-show switch as it ships: Off.
+vi.mock(
+  '../../../src/lib/repositories/postgresFeatureFlagRepository.js',
+  async () => (await import('../../fixtures/flagsOff.js')).flagsOff(),
+);
+
 /** 2026-12-10, 12:00 Pacific (20:00 UTC: outside the quiet hour). */
 const NOW = new Date('2026-12-10T20:00:00Z');
 const GROUP = '7595882';

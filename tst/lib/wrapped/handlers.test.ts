@@ -29,6 +29,12 @@ import {
   runWrapped,
 } from '../../../src/lib/wrapped/handlers.js';
 
+// The no-show switch as it ships: Off.
+vi.mock(
+  '../../../src/lib/repositories/postgresFeatureFlagRepository.js',
+  async () => (await import('../../fixtures/flagsOff.js')).flagsOff(),
+);
+
 class FakeCache implements KeyValueCache {
   readonly data = new Map<string, string>();
 

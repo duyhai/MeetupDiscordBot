@@ -677,18 +677,13 @@ imported; ones already stored stay as they are and can still be lifted.
     stops before it is recorded as sent, or when recording that fails. Each
     note carries a fixed Discord nonce, so a second try within a few minutes
     is not posted again; a later one can be.
-- **No-shows from both places (flag `no-shows-both-sources`, ships Off and
-  cannot be turned on yet).** The staff no-show numbers (reports, the
-  12-month history, both no-show slash commands) can count marks from Meetup
-  and from host check-in together.
+- **No-shows from both places (flag `no-shows-both-sources`, ships Off).** The
+  staff no-show numbers (reports, the 12-month history, both no-show slash
+  commands) can count marks from Meetup and from host check-in together.
   - *Off* is Meetup alone: none of our tables is read. Only the last stage
     (on for everyone) turns it on, because a report is the same for everyone
     who reads it. It does nothing while `check-in` is Off, and it only counts
     our marks for events that start after it was first turned on.
-  - *Not built.* Someone whose no-show is on our site must also stop counting
-    as having attended. That is a branch of its own, which unlocks this. Until
-    then the Features page refuses to turn it on, and neither the staff
-    reports nor the slash commands read the switch.
   - *On the check-in page.* A host or co-host of the event can forgive a
     no-show there, or take that back, from when check-in opens until 7 days
     after the event, also after Finish (`src/lib/checkin/forgive.ts`,
@@ -770,9 +765,9 @@ imported; ones already stored stay as they are and can still be lifted.
     Until then a card with too few no-shows left, or with none from its own
     month, offers no message and no suspension.
   - *The reads* go through one file, `src/lib/noShows/facts.ts`. A read that
-    fails also fails the build, so no smaller number is ever saved. Once this
-    is marked built, a switch that cannot be read also stops the Hall of Fame
-    report (built in the same run) and both slash commands, even while Off.
+    fails also fails the build, so no smaller number is ever saved. A switch
+    that cannot be read also stops the Hall of Fame report (built in the same
+    run) and both no-show slash commands, even while Off.
   - *Turning it, or `check-in`, Off or On again.* The current month follows at
     its next daily build, and last month is rebuilt once, from 16:00 UTC.
     Older months keep the numbers they were built with: press Refresh on each

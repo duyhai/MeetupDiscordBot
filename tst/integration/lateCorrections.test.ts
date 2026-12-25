@@ -1,15 +1,7 @@
 import pg from 'pg';
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-} from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-import { FEATURES, FeatureKey } from '../../src/lib/features/flags.js';
+import type { FeatureKey } from '../../src/lib/features/flags.js';
 import { decideMark, forgiveMark } from '../../src/lib/noShows/decide.js';
 import {
   changedNoShowReports,
@@ -64,7 +56,6 @@ type Answer = 'here' | 'no-show';
 (POSTGRES_AVAILABLE ? describe : describe.skip)(
   'a late correction beside decisions and forgiven no-shows',
   () => {
-    const feature = FEATURES['no-shows-both-sources'] as { built: boolean };
     let schema: { drop(): Promise<void> };
     let pool: pg.Pool;
     let checkin: PostgresCheckinRepository;
@@ -104,7 +95,6 @@ type Answer = 'here' | 'no-show';
     });
 
     beforeEach(async () => {
-      feature.built = true;
       await pool.query(
         `TRUNCATE event_checkin_marks, event_checkin_log, no_show_decisions,
            no_show_decision_log, no_show_forgiveness, no_show_forgiveness_log,
@@ -120,10 +110,6 @@ type Answer = 'here' | 'no-show';
         .event(sampleEvent(LAST, '2026-11-14T19:00:00-08:00'), {
           [CASEY]: 'YES',
         });
-    });
-
-    afterEach(() => {
-      feature.built = false;
     });
 
     afterAll(async () => {

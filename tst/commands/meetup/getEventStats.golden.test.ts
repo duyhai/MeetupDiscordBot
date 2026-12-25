@@ -8,6 +8,12 @@ import { installMeetupResponder } from '../../fixtures/meetup/graphqlResponder.j
 import { FakeCache } from '../../web/fakeCache.js';
 import { GoldenEvent, fakeInteraction, transcript } from './goldenHarness.js';
 
+// The no-show switch as it ships: Off.
+vi.mock(
+  '../../../src/lib/repositories/postgresFeatureFlagRepository.js',
+  async () => (await import('../../fixtures/flagsOff.js')).flagsOff(),
+);
+
 const USER_TOKEN = 'golden-user-token';
 
 const recorder = vi.hoisted(() => {

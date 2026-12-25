@@ -119,12 +119,11 @@ describe('feature flag audience', () => {
       }
     });
 
-    it('every feature is built today, but the one whose decision page is missing', () => {
+    it('every feature is built today', () => {
       const unbuilt = (
         Object.keys(FEATURES) as (keyof typeof FEATURES)[]
       ).filter((key) => !isBuilt(key));
-      // Its contradictions would wait for ever: see the flag's own note.
-      expect(unbuilt).toEqual(['no-shows-both-sources']);
+      expect(unbuilt).toEqual([]);
     });
   });
 

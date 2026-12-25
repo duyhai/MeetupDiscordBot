@@ -5,6 +5,12 @@ import { getBadges } from '../../../src/lib/helpers/getBadges.js';
 import { syncRewardRoles } from '../../../src/lib/helpers/onboardUser.js';
 import { NotThere } from '../../../src/lib/noShows/attendance.js';
 
+// The no-show switch as it ships: Off.
+vi.mock(
+  '../../../src/lib/repositories/postgresFeatureFlagRepository.js',
+  async () => (await import('../../fixtures/flagsOff.js')).flagsOff(),
+);
+
 vi.mock('../../../src/lib/helpers/onboardUser.js', () => ({
   syncRewardRoles: vi.fn().mockResolvedValue(undefined),
 }));
@@ -53,7 +59,7 @@ describe('getBadges with a no-show marked on our site', () => {
   });
 
   it('is as before with none', async () => {
-    // Locked, as it ships: the production read answers without a database.
+    // Off, as it ships.
     expect((await getBadges(client, USER)).attendedCount).toBe(5);
     expect(syncRewardRoles).toHaveBeenCalledWith(
       USER.guild,

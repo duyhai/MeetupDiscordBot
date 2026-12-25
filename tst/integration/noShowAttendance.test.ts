@@ -1,18 +1,10 @@
 import type { Guild } from 'discord.js';
 import pg from 'pg';
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  describe,
-  expect,
-  it,
-  vi,
-} from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { REWARD_ROLES } from '../../src/constants.js';
 import type { CheckinAnswer } from '../../src/lib/checkin/types.js';
-import { FEATURES, FeatureKey } from '../../src/lib/features/flags.js';
+import type { FeatureKey } from '../../src/lib/features/flags.js';
 import type { GqlMeetupClient } from '../../src/lib/client/meetup/gqlClient.js';
 import { getBadges } from '../../src/lib/helpers/getBadges.js';
 import { attendedCount } from '../../src/lib/hostingPath/progress.js';
@@ -62,7 +54,6 @@ const NOW = new Date('2026-12-01T20:00:00Z');
     let schema: { drop(): Promise<void> };
     let pool: pg.Pool;
     let checkin: PostgresCheckinRepository;
-    const feature = FEATURES['no-shows-both-sources'] as { built: boolean };
 
     beforeAll(async () => {
       schema = await useIsolatedSchema('no_show_attendance');
@@ -106,10 +97,6 @@ const NOW = new Date('2026-12-01T20:00:00Z');
       }
       const run = await snapshot.startRun('job', 'full');
       await snapshot.finishRun(run.id);
-    });
-
-    afterEach(() => {
-      feature.built = false;
     });
 
     afterAll(async () => {
@@ -175,7 +162,6 @@ const NOW = new Date('2026-12-01T20:00:00Z');
     }
 
     it('a read that hangs keeps no connection from the pages', async () => {
-      feature.built = true;
       await setStage('check-in', 'on');
       await setStage('no-shows-both-sources', 'on');
       const shared = await dashboardPool();
@@ -236,7 +222,6 @@ const NOW = new Date('2026-12-01T20:00:00Z');
     it.each(['feature_flags', 'feature_flag_events'])(
       '%s hangs: the pages keep their connections',
       async (table) => {
-        feature.built = true;
         await setStage('check-in', 'on');
         await setStage('no-shows-both-sources', 'on');
         const shared = await dashboardPool();
@@ -289,7 +274,7 @@ const NOW = new Date('2026-12-01T20:00:00Z');
       25_000,
     );
 
-    it('off, locked, on, corrected, forgiven, contradicted, and off again', async () => {
+    it('off, on, corrected, forgiven, contradicted, and off again', async () => {
       const today = await numbers();
       expect(today).toMatchObject({ ana: 3, bo: 3, attendance: [3, 3, 3] });
       expect(today.wrapped.stats.attendedThisYear).toBe(3);
@@ -298,10 +283,9 @@ const NOW = new Date('2026-12-01T20:00:00Z');
       // Never on Meetup's list: in none of its totals.
       await mark('9002', '7777');
       await setStage('check-in', 'on');
-      await setStage('no-shows-both-sources', 'on');
-      await onSince('2026-09-20T00:00:00Z');
+      await setStage('no-shows-both-sources', 'off');
 
-      // Locked as it ships: nothing changes and none of our tables is read.
+      // Off, as it ships: nothing changes and none of our tables is read.
       const query = vi.spyOn(pg.Client.prototype, 'query');
       expect(await numbers()).toEqual(today);
       const sent = (query.mock.calls as unknown[][]).map(([first]) => {
@@ -313,7 +297,8 @@ const NOW = new Date('2026-12-01T20:00:00Z');
       expect(sent.length).toBeGreaterThan(0);
       expect(sent.filter((sql) => OUR_TABLES.test(sql))).toEqual([]);
 
-      feature.built = true;
+      await setStage('no-shows-both-sources', 'on');
+      await onSince('2026-09-20T00:00:00Z');
       const marked = await numbers();
       expect(marked).toMatchObject({ ana: 2, bo: 3, attendance: [2, 3, 3] });
       expect(marked.wrapped.stats.attendedThisYear).toBe(2);
@@ -451,7 +436,6 @@ const NOW = new Date('2026-12-01T20:00:00Z');
       const MARKS = 'event_checkin_marks';
       const given = [hosting[1], attendance[5]].sort();
 
-      feature.built = true;
       await setStage('check-in', 'on');
       await setStage('no-shows-both-sources', 'on');
       for (const table of [MARKS, 'feature_flags']) {
@@ -468,17 +452,12 @@ const NOW = new Date('2026-12-01T20:00:00Z');
       // Readable again: the next sync gives it.
       expect(await sync([attendance[1]])).toEqual(given);
 
-      // Switch off, check-in off, or locked: as today, without our tables.
+      // Switch off or check-in off: as today, without our tables.
       await setStage('no-shows-both-sources', 'off');
       expect(await without(MARKS, () => sync([]))).toEqual(given);
       await setStage('no-shows-both-sources', 'on');
       await setStage('check-in', 'off');
       expect(await without(MARKS, () => sync([]))).toEqual(given);
-      await setStage('check-in', 'on');
-      feature.built = false;
-      expect(
-        await without(MARKS, () => without('feature_flags', () => sync([]))),
-      ).toEqual(given);
     });
   },
 );

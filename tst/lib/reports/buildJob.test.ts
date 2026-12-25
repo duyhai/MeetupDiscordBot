@@ -58,6 +58,12 @@ import {
   monthReports,
 } from './buildJobFakes.js';
 
+// The no-show switch as it ships: Off.
+vi.mock(
+  '../../../src/lib/repositories/postgresFeatureFlagRepository.js',
+  async () => (await import('../../fixtures/flagsOff.js')).flagsOff(),
+);
+
 // Only defaultBuildJobDeps uses these; the runner tests inject fakes.
 vi.mock(
   '../../../src/lib/reports/organizerMeetup.js',
