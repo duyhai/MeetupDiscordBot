@@ -186,6 +186,8 @@ export interface PageMarks {
   caseNow(noShowCase: NoShowCasePayload): NoShowCasePayload;
   /** "Forgive a no-show" for one card; '' for anyone but leadership. */
   forgiveButton(noShowCase: NoShowCasePayload, rowId: number): SafeHtml | '';
+  /** Where leadership answers about this person's marks; undefined with none open, and for anyone else. */
+  answerUrl(memberId: string): string | undefined;
 }
 
 export const NO_MARKS: PageMarks = {
@@ -193,6 +195,7 @@ export const NO_MARKS: PageMarks = {
   cardLines: () => '',
   caseNow: (noShowCase) => noShowCase,
   forgiveButton: () => '',
+  answerUrl: () => undefined,
 };
 
 interface View {
@@ -726,6 +729,12 @@ export async function loadPageMarks(
             place: { page, marks: 1, forgiven: 1, row },
           })
         : '';
+    },
+    answerUrl: (memberId) => {
+      const open = mine(memberId).find(
+        (e) => e.undecided && e.now === 'counted',
+      );
+      return leader && open ? listOf(open) : undefined;
     },
   };
 }
