@@ -137,6 +137,38 @@ describe('self link', () => {
     });
   });
 
+  it('a caller with its own save uses it, before any role, and no second ban check', async () => {
+    const { interaction, guildMember } = fakeInteraction();
+    const saveLink = vi.fn(async () => {
+      expect(guildMember.roles.add).not.toHaveBeenCalled();
+    });
+    await selfOnboardUser(meetupClient, {
+      ...verifyContextOf(interaction),
+      saveLink,
+      banWatch: false,
+    });
+    expect(saveLink).toHaveBeenCalledWith({
+      meetupId: '300',
+      meetupName: 'jane doe',
+      meetupMemberUrl: 'https://www.meetup.com/members/300/',
+    });
+    expect(recordMeetupLink).not.toHaveBeenCalled();
+    expect(banLive.report).not.toHaveBeenCalled();
+    expect(guildMember.roles.add).toHaveBeenCalledTimes(1);
+  });
+
+  it('a save that throws gives no nickname and no role', async () => {
+    const { interaction, guildMember } = fakeInteraction();
+    await expect(
+      selfOnboardUser(meetupClient, {
+        ...verifyContextOf(interaction),
+        saveLink: () => Promise.reject(new Error('not saved')),
+      }),
+    ).rejects.toThrow('not saved');
+    expect(guildMember.setNickname).not.toHaveBeenCalled();
+    expect(guildMember.roles.add).not.toHaveBeenCalled();
+  });
+
   it('a banned Meetup id at verify is reported once and the verify still completes', async () => {
     const { interaction, guildMember } = fakeInteraction();
 

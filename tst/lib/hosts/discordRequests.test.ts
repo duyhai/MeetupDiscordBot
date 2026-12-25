@@ -342,7 +342,7 @@ describe('/meetup_request_event → the shared request row', () => {
     expect(JSON.stringify(alert.mock.calls[0][0])).not.toContain('<@');
   });
 
-  it('nudges an unlinked member to Verify instead of failing', async () => {
+  it('gives an unlinked member the link button instead of failing', async () => {
     const { deps, store } = setup({
       resolution: { kind: 'refused', reason: 'not-linked' },
     });
@@ -351,17 +351,18 @@ describe('/meetup_request_event → the shared request row', () => {
     expect(store.create).not.toHaveBeenCalled();
     const reply = editReply.mock.calls[0]?.[0] as unknown as {
       content: string;
+      components: unknown[];
     };
-    expect(reply.content).toBe(UNLINKED_NUDGE(ORIGIN));
-    expect(reply.content).toContain('Verify');
-    expect(reply.content).toContain(`${ORIGIN}/host`);
+    expect(reply.content).toBe(UNLINKED_NUDGE);
+    // The button is on the reply itself.
+    expect(JSON.stringify(reply.components)).toContain('sync_meetup_account');
   });
 
   it.each(['blacklisted', 'banned'] as const)(
     'refuses a %s member with no row and no nudge',
     async (reason) => {
       const { deps, store } = setup({
-        resolution: { kind: 'refused', reason },
+        resolution: { kind: 'refused', reason, linked: true },
       });
       const { interaction } = commandInteraction();
       await expect(
@@ -1060,9 +1061,17 @@ describe('Approve on a new host', () => {
         expect(standing).not.toHaveBeenCalled();
         expect(decide).not.toHaveBeenCalled();
         expect(sent[0].content).toBe(
-          `Link your Meetup account to see whether this person is banned or suspended: press Link Meetup Account in this server. ${LOOK}`,
+          `Link your Meetup account to see whether this person is banned or suspended, then press Approve again. ${LOOK}`,
         );
-        expect(sent[0].components[0].toJSON().components).toHaveLength(2);
+        // To link, right here; and still a look first, or going on.
+        const rows = sent[0].components.map((row) => row.toJSON().components);
+        expect(rows).toMatchObject([
+          [
+            { label: 'Open the request' },
+            { custom_id: 'request-approve-anyway:17:2' },
+          ],
+          [{ custom_id: 'sync_meetup_account', label: 'Link Meetup Account' }],
+        ]);
       },
     );
 
@@ -1074,6 +1083,7 @@ describe('Approve on a new host', () => {
         linked: null,
       });
       expect(sent[0].content).toBe(`**Banned.** ${REFUSED}`);
+      expect(sent[0].components).toHaveLength(1);
     });
 
     it('says it cannot be checked when it is not known whose request it is', async () => {

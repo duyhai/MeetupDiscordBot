@@ -387,7 +387,11 @@ describe('Verify on Discord', () => {
   it('a host refused before the write links nothing and loses every session', async () => {
     const { req, sid, session, store, resolve } = await setup();
     const csrf = session().csrfToken;
-    resolve.mockResolvedValue({ kind: 'refused', reason: 'blacklisted' });
+    resolve.mockResolvedValue({
+      kind: 'refused',
+      reason: 'blacklisted',
+      linked: true,
+    });
     const { back } = await link(req, sid, csrf);
     expect(back.status).toBe(403);
     expect(store.linkUnlessLinkedElsewhere).not.toHaveBeenCalled();
@@ -400,9 +404,11 @@ describe('Verify on Discord', () => {
   it('a Discord account that makes the host refused ends the session after the write', async () => {
     const { req, sid, session, store, resolve, deps } = await setup();
     const csrf = session().csrfToken;
-    resolve
-      .mockResolvedValueOnce(UNLINKED)
-      .mockResolvedValueOnce({ kind: 'refused', reason: 'blacklisted' });
+    resolve.mockResolvedValueOnce(UNLINKED).mockResolvedValueOnce({
+      kind: 'refused',
+      reason: 'blacklisted',
+      linked: true,
+    });
     const { back } = await link(req, sid, csrf);
     expect(back.status).toBe(403);
     expect(store.linkUnlessLinkedElsewhere).toHaveBeenCalledOnce();
@@ -950,12 +956,13 @@ describe('Verify on Discord: joining the server and running Verify', () => {
     expect(app.runVerify).not.toHaveBeenCalled();
   });
 
-  it('roles that fail after the link keep the link, alert, and point to Verify in Discord', async () => {
+  it('roles that fail after the link keep the link, alert, and offer it again', async () => {
     const app = await verifySetup({ verify: new Error('discord 500') });
     const page = await verify(app);
     expect(app.store.linkUnlessLinkedElsewhere).toHaveBeenCalledOnce();
     expect(page.text).toContain('Linked, not verified yet');
-    expect(page.text).toContain('press Verify in our Discord server');
+    expect(page.text).toContain('Try again in a minute.');
+    expect(page.text).not.toContain('press Verify');
     expect(page.text).toContain('action="/host/verify/finish"');
     expect(JSON.stringify(app.alert.mock.calls)).toContain(
       'Verify on the host dashboard did not finish',
@@ -1319,7 +1326,11 @@ describe('Verify on Discord: joining the server and running Verify', () => {
   it('a host refused at the Discord step loses the set kept at sign-in', async () => {
     const app = await verifySetup({ tokens: {} });
     expect(app.kept.has(`meetup:${MEETUP_SELF.id}`)).toBe(true);
-    app.resolve.mockResolvedValue({ kind: 'refused', reason: 'blacklisted' });
+    app.resolve.mockResolvedValue({
+      kind: 'refused',
+      reason: 'blacklisted',
+      linked: true,
+    });
     const { back } = await link(app.req, app.sid, app.session().csrfToken);
     expect(back.status).toBe(403);
     expect(app.kept.has(`meetup:${MEETUP_SELF.id}`)).toBe(false);

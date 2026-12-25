@@ -55,7 +55,8 @@ const ASOF = new Date('2026-10-01T07:00:00.000Z');
 const BUILT = new Date('2026-10-01T16:00:00.000Z');
 const HOST = '4242';
 /** Everything a report may only read with the switch on. */
-const OUR_TABLES = /event_checkin_|member_photo_checks|no_show_decision/;
+const OUR_TABLES =
+  /event_checkin_|member_photo_checks|no_show_(?:decision|forgiveness)/;
 
 // Invented people and events.
 const member = (id: string) => ({
@@ -398,20 +399,44 @@ const meetup = {
           counts: true,
           meetupSaid: 'no-show',
           siteSaid: 'here',
+          version: 0,
           decidedBy: '100000000000000001',
         });
         expect(await changedNoShowReports(now)).toEqual({
           decided: [SEPTEMBER_2026],
-          previousMarks: false,
+          // Our own mark was corrected with it.
+          previousMarks: true,
           previousSources: false,
         });
         const decided = JSON.parse(
           (await storedReport()).stored,
         ) as NoShowPayload;
-        expect(counted(decided, '1001')).toEqual([
-          '9005/meetup',
-          '9019/meetup',
+        expect(counted(decided, '1001')).toEqual(['9005/both', '9019/meetup']);
+        expect((await changedNoShowReports(now))?.decided).toEqual([]);
+
+        // Forgiven: the month is due, and it no longer counts.
+        await sources.forgive({
+          eventId: '9005',
+          memberId: '1001',
+          forgiven: true,
+          role: 'leadership',
+          by: '100000000000000001',
+          siteSaid: 'no-show',
+          version: 1,
+        });
+        expect((await changedNoShowReports(now))?.decided).toEqual([
+          SEPTEMBER_2026,
         ]);
+        const forgiven = JSON.parse(
+          (await storedReport()).stored,
+        ) as NoShowPayload;
+        expect(counted(forgiven, '1001')).toEqual(['9019/meetup']);
+        expect(forgiven.forgiven).toContainEqual(
+          expect.objectContaining({
+            by: 'leadership',
+            member: expect.objectContaining({ id: '1001' }) as unknown,
+          }),
+        );
         expect((await changedNoShowReports(now))?.decided).toEqual([]);
 
         // Off, or check-in Off: last month is due once, and then not again.

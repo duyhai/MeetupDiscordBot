@@ -634,16 +634,29 @@ imported; ones already stored stay as they are and can still be lifted.
     (on for everyone) turns it on, because a report is the same for everyone
     who reads it. It does nothing while `check-in` is Off, and it only counts
     our marks for events that start after it was first turned on.
-  - *Not built.* The page where leadership decides contradictions comes later;
-    until then the Features page refuses to turn this on.
+  - *Not built.* A host's own way to forgive a no-show comes with the check-in
+    page. The data and the rules below already know a host's answer. Until
+    then the Features page refuses to turn this on.
   - *The rule* is one pure function, `src/lib/noShows/merge.ts`. A person
     counts once per event. When the two places contradict each other it counts
-    nowhere until leadership decides. Leadership can also set aside a no-show
-    that only our site has. Both answers stop applying when either mark
-    changes, or when the host changes the mark after the answer and puts it
-    back: leadership is then asked again. Meetup gives no time
-    for its marks, so a mark there that was changed and put back is not
-    noticed.
+    nowhere until leadership decides on the month's workspace page: "Count as
+    a no-show" or "They were there". The decision stands when a mark changes
+    afterwards, and leadership is asked again. Meetup gives no time for its
+    marks, so a mark there that was changed and put back is not noticed.
+  - *Our own record.* "Count as a no-show" also corrects our check-in mark, in
+    the same transaction. The check-in log keeps who (`leadership:` and their
+    Discord id), when and the old value. Changing the decision to "They were
+    there" puts the old value back, whatever Meetup says by then, unless a
+    host changed the mark since. Nothing is written to Meetup: its API
+    has no way to change attendance.
+  - *Forgiving.* A no-show stays on record. One that is forgiven counts
+    nowhere, and is listed under Forgiven on the month's page. Leadership has
+    the last word: once they counted, forgave or took one back, a host's
+    answer is refused.
+  - *After an answer* the workspace page shows the new count at once. The
+    stored report, Home and the history follow at the next 15-minute check.
+    Until then a card with too few no-shows left, or with none from its own
+    month, offers no message and no suspension.
   - *The reads* go through one file, `src/lib/noShows/facts.ts`. A read that
     fails also fails the build, so no smaller number is ever saved. Once this
     is marked built, a switch that cannot be read also stops the Hall of Fame
@@ -652,8 +665,8 @@ imported; ones already stored stay as they are and can still be lifted.
     its next daily build, and last month is rebuilt once, from 16:00 UTC.
     Older months keep the numbers they were built with: press Refresh on each
     one that should change.
-  - *Tables.* `no_show_decisions` and `no_show_decision_log` (append-only) are
-    created on first use.
+  - *Tables.* `no_show_decisions` and `no_show_forgiveness`, each with an
+    append-only log, are created on first use.
 - **Reused picture check (flag `reused-picture`, ships Off).** Asks
   leadership to compare when a group member's Meetup profile picture looks
   like the photo on an active ban record, also when it was resized or

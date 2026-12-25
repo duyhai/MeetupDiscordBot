@@ -149,6 +149,7 @@ describe('resolveHost', () => {
     await expect(resolveHost(d, { meetupMemberId: MEETUP })).resolves.toEqual({
       kind: 'refused',
       reason: 'blacklisted',
+      linked: true,
     });
     expect(d.pastHostedCount).not.toHaveBeenCalled();
     expect(d.hasGuestHostRole).not.toHaveBeenCalled();
@@ -158,7 +159,7 @@ describe('resolveHost', () => {
     const d = deps({ hasGuestHostRole: vi.fn().mockResolvedValue(true) });
     await expect(
       resolveHost(d, { discordUserId: GUEST_HOST_BLACKLIST[1] }),
-    ).resolves.toEqual({ kind: 'refused', reason: 'blacklisted' });
+    ).resolves.toMatchObject({ kind: 'refused', reason: 'blacklisted' });
   });
 
   it('a blacklisted Meetup id is refused on both paths', async () => {
@@ -337,7 +338,10 @@ describe('publishTier', () => {
   });
 
   it('a blacklisted member is refused', () => {
-    expect(publishTier({ kind: 'refused', reason: 'blacklisted' })).toBe(
+    expect(
+      publishTier({ kind: 'refused', reason: 'blacklisted', linked: true }),
+    ).toBe('not-a-host');
+    expect(publishTier({ kind: 'refused', reason: 'banned' })).toBe(
       'not-a-host',
     );
     expect(publishTier({ kind: 'refused', reason: 'banned' })).toBe(

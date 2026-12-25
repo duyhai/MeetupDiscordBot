@@ -61,6 +61,13 @@ export const DONE_STATUSES: readonly WorkspaceStatus[] = [
   'voided',
 ];
 
+/** Decided by hand: still counted after a rebuild dropped the member from the report. */
+export const KEPT_WHEN_DROPPED: readonly WorkspaceStatus[] = [
+  'suspended',
+  'voided',
+  'skipped',
+];
+
 export const NOTES_MAX = 2000;
 /** /meetup_void_suspension's maxLength. */
 export const VOID_REASON_MAX = 500;
@@ -82,6 +89,15 @@ export interface WorkspaceRow {
   /** 'sync' or a Discord user id. */
   updatedBy: string | null;
 }
+
+/**
+ * Whether a card is in its month's To do, On hold and Done. The month page
+ * lists its cards by this, and the repository's statusCounts counts by the
+ * same rule in SQL (COUNTED), so a number and its list are the same people.
+ */
+export const countsInMonth = (
+  row: Pick<WorkspaceRow, 'status' | 'inLatestSnapshot'>,
+): boolean => row.inLatestSnapshot || KEPT_WHEN_DROPPED.includes(row.status);
 
 export interface WorkspaceEvent {
   /** BIGSERIAL, read as text. */
