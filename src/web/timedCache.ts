@@ -24,7 +24,12 @@ export interface TimedCacheOptions {
   onLateExclusiveSet?: (key: string, value: string) => void;
 }
 
-function race<T>(op: string, ms: number, pending: Promise<T>): Promise<T> {
+/** `pending`, or a CacheTimeoutError naming `op` after `ms`. The work itself goes on. */
+export function race<T>(
+  op: string,
+  ms: number,
+  pending: Promise<T>,
+): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => reject(new CacheTimeoutError(op, ms)), ms);
@@ -45,6 +50,9 @@ function race<T>(op: string, ms: number, pending: Promise<T>): Promise<T> {
  * a session whose cookie was never sent, a late destroy or revocation lands
  * late, and a late set_existing cannot resurrect anything. A late
  * exclusive_set win is reported through onLateExclusiveSet.
+ *
+ * The hosting path schedulers use it too, through tickCache, with a longer
+ * limit; there any late exclusive key is given back.
  */
 export function timedCache(
   inner: KeyValueCache,

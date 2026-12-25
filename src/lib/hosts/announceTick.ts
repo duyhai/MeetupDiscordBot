@@ -16,7 +16,7 @@ import { Logger } from 'tslog';
 
 import { KeyValueCache } from '../cache/base.js';
 import { LogEntry, alertText, logAlert } from '../helpers/discordLogger.js';
-import { releaseOwnedKey } from '../reports/buildLease.js';
+import { tickCache } from '../hostingPath/tickCache.js';
 import { OrganizerTokenUnavailableError } from '../reports/organizerMeetup.js';
 import { Announcement } from '../repositories/postgresEventAnnouncementRepository.js';
 import {
@@ -79,7 +79,7 @@ export interface TickResult {
 export async function runAnnounceTick(
   deps: AnnounceTickDeps,
 ): Promise<TickResult> {
-  const cache = await deps.cache();
+  const { cache, release } = await tickCache(deps.cache);
   const lease = deps.newLeaseValue?.() ?? crypto.randomUUID();
   if (
     !(await cache.exclusive_set(
@@ -96,13 +96,11 @@ export async function runAnnounceTick(
     const now = deps.now();
     sent = await sendNextDue(deps, cache, store, now);
   } finally {
-    await releaseOwnedKey(cache, ANNOUNCE_LEASE_KEY, lease).catch(
-      (error: unknown) => {
-        logger.warn(
-          `Announce lease release failed: ${error instanceof Error ? error.name : 'Error'}`,
-        );
-      },
-    );
+    await release(ANNOUNCE_LEASE_KEY, lease).catch((error: unknown) => {
+      logger.warn(
+        `Announce lease release failed: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+    });
   }
   return { sent, skipped: false };
 }

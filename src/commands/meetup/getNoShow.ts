@@ -19,8 +19,11 @@ export class MeetupNoShowCommands {
         logger.info(`Fetching no show count for ${interaction.user.username}`);
         const membershipInfo = await meetupClient.getUserMembershipInfo();
 
+        const { noShowCount } =
+          membershipInfo.groupByUrlname.membershipMetadata.rsvpStats;
+
         await interaction.followUp({
-          content: `Your no show count is ${membershipInfo.groupByUrlname.membershipMetadata.rsvpStats.noShowCount}.`,
+          content: `Your no show count is ${noShowCount}. Counts marks on Meetup only.`,
           ephemeral: true,
         });
       });

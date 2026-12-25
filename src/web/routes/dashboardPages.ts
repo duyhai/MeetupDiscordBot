@@ -20,7 +20,11 @@ import type { addSuspensionComment } from '../../lib/suspensions/comment.js';
 import type { editSuspensionDate } from '../../lib/suspensions/dateEdit.js';
 import { RebuildResult } from '../../lib/reports/buildJob.js';
 import { Period } from '../../lib/reports/period.js';
-import type { RetentionData } from '../../lib/retention/retention.js';
+import type { CandidateList } from '../../lib/hosts/promotionCandidates.js';
+import type {
+  RetentionData,
+  RetentionView,
+} from '../../lib/retention/retention.js';
 import type { LeaderboardData } from '../../lib/leaderboard/leaderboard.js';
 import { PostgresBanRepository } from '../../lib/repositories/postgresBanRepository.js';
 import { PostgresIdentityRepository } from '../../lib/repositories/postgresIdentityRepository.js';
@@ -88,6 +92,7 @@ export type SuspensionPageReader = Pick<
   PostgresSuspensionRepository,
   | 'listPage'
   | 'countByState'
+  | 'countEndingBy'
   | 'countByMonth'
   | 'countUndated'
   | 'listByMemberIds'
@@ -243,6 +248,10 @@ export interface DashboardPageDeps
    * snapshot run). `ready: false` before the first full snapshot.
    */
   retention: () => Promise<RetentionData>;
+  /** The same numbers when this process has them already; never reads. */
+  retentionReady?: () => RetentionView | undefined;
+  /** The promotion list when this process has it already; never reads. */
+  promotionReady?: () => CandidateList | undefined;
   /**
    * The host leaderboard's data for the Top hosts page
    * (createReadOnlyLeaderboardLoader). `ready: false` before the first full

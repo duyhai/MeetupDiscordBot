@@ -483,7 +483,7 @@ describe('productionFeedbackTickDeps', () => {
   ])('bars from a welcome with %s: %s', async (_what, banned, days, barred) => {
     vi.useFakeTimers({ now: NOW });
     vi.spyOn(PostgresBanRepository, 'instance').mockResolvedValue({
-      activeMemberIds: async () => new Set(banned),
+      isBanned: async () => banned.length > 0,
     } as never);
     const listByMemberId = vi.fn(async () =>
       days.map((suspendedAt) => ({

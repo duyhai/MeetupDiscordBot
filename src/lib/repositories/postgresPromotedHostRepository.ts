@@ -5,6 +5,8 @@ import {
   dashboardPool,
   DashboardTransactionOptions,
   inDashboardTransaction,
+  limitedRead,
+  ReadLimit,
   SCHEMA_LOCK_KEY,
 } from './dashboardPool.js';
 
@@ -165,8 +167,11 @@ export class PostgresPromotedHostRepository {
   }
 
   /** Every row, active first, then most recently changed. */
-  async list(): Promise<PromotedHost[]> {
-    const { rows } = await this.pool.query<PromotedRow>(
+  async list(limit?: ReadLimit): Promise<PromotedHost[]> {
+    const { rows } = await limitedRead<PromotedRow>(
+      this.pool,
+      'promoted hosts read',
+      limit,
       `SELECT meetup_member_id, active, reason, changed_by, changed_at, version
          FROM promoted_hosts ORDER BY active DESC, changed_at DESC`,
     );

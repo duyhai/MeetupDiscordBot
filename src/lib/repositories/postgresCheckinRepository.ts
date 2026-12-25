@@ -36,8 +36,9 @@ const sqlList = (values: readonly string[]) =>
 const CHECKIN_LOCK_CLASS = 52081;
 
 /**
- * Idempotent; runs under the dashboard schema lock. Nothing here is read by
- * the no-show report or the staff workspace, and nothing here refers to
+ * Idempotent; runs under the dashboard schema lock. The staff no-show
+ * numbers read the marks in one way only, src/lib/noShows/facts.ts, and only
+ * while the switch `no-shows-both-sources` is on. Nothing here refers to
  * leadership's records about a member (tst/lib/checkin/isolation.test.ts).
  *
  * - member_photo_checks: who has been checked against their Meetup photo.

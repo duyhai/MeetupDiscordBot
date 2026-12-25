@@ -88,9 +88,13 @@ numbers=$(grep -rEnoa '(^|[^0-9A-Za-z.])[0-9]{8,16}($|[^0-9A-Za-z])' \
   | sed -E 's/^(.*:[0-9]+):[^0-9]*([0-9]{8,16})[^0-9]*$/\2 \1/' || true)
 if [ -n "$numbers" ]; then
   while IFS=' ' read -r number where; do
-    if ! printf '%s\n' "$allowed" | grep -qxF -- "$number"; then
-      add "$where: $number"
-    fi
+    # Looked up here, not with `printf | grep -q`: grep stops at its match,
+    # and on a busy machine the printf was then cut short, which pipefail
+    # made "not listed" for a number that is.
+    case $'\n'"$allowed"$'\n' in
+      *$'\n'"$number"$'\n'*) ;;
+      *) add "$where: $number" ;;
+    esac
   done <<< "$numbers"
 fi
 

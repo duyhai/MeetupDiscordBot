@@ -1,6 +1,9 @@
 import { Logger } from 'tslog';
 
-import { DASHBOARD_LOCK_TIMEOUT_MS } from '../repositories/dashboardPool.js';
+import {
+  DASHBOARD_LOCK_TIMEOUT_MS,
+  ReadLimit,
+} from '../repositories/dashboardPool.js';
 import {
   DENY_REASON_MAX,
   EventRequest,
@@ -98,15 +101,18 @@ export interface StaffRequestStore {
     statuses: EventRequestStatus[],
     limit?: number,
     order?: 'oldest' | 'newest',
+    readLimit?: ReadLimit,
   ) => Promise<EventRequest[]>;
   listDecided: (limit?: number) => Promise<EventRequest[]>;
   /** Every Meetup member this Discord account sent a request as. */
-  meetupIdsOf: (discordUserId: string) => Promise<string[]>;
+  meetupIdsOf: (discordUserId: string, limit?: ReadLimit) => Promise<string[]>;
   /**
    * How many requests are in each status, for the queue's filter chips.
    * Optional: a store without it shows the chips without counts.
    */
-  countByStatus?: () => Promise<Map<EventRequestStatus, number>>;
+  countByStatus?: (
+    limit?: ReadLimit,
+  ) => Promise<Map<EventRequestStatus, number>>;
   /**
    * The checklist ticked with each request's latest approval, from the
    * history (approvals made 2026-11-10 to 2026-11-17 asked for one; none
