@@ -104,7 +104,7 @@ function setting(state: State, session: HostSession): SafeHtml {
             action="${localUrl(`${HOST_BASE}/link/discord`)}"
           >
             ${csrf(session)}
-            <button type="submit">Verify on Discord</button>
+            <button type="submit">Link your Discord account</button>
           </form>`
         : '';
     return html`<p>

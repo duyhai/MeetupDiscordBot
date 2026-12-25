@@ -252,7 +252,7 @@ four styles.
 | Story group                         | Page                                                               | How it is rendered                                 |
 | ----------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------- |
 | Header, account menu and bottom bar | any page's frame                                                   | `hostLayout`                                       |
-| Home                                | a host's Home, seven cases                                         | `homeBody`                                         |
+| Home                                | a host's Home, eight cases                                         | `homeBody`                                         |
 | Home as a member                    | Home before hosting, and a first event                             | route `/host`                                      |
 | Calendar                            | December as tiles and as a list                                    | route `/host/calendar`                             |
 | Check-in                            | at the door, no signal, finished, closed                           | `checkinBody`                                      |

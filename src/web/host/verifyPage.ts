@@ -15,7 +15,7 @@ export type ServerJoinResult =
   | undefined;
 
 /**
- * The sealed Meetup cookie's marker for "Verify on Discord": this session's
+ * The sealed Meetup cookie's marker for "Link Discord": this session's
  * tag, the Discord account just linked, and the join result as two flags
  * (j/- joined, p/- pending), "f" (failed) or "x" (not attempted); then
  * ".r" when the run is a "Refresh roles and badges" (counted against its
@@ -229,7 +229,7 @@ function resultBody(
   }
 }
 
-/** The page "Verify on Discord" ends on: same-origin, no cross-site form. */
+/** The page "Link Discord" ends on: same-origin, no cross-site form. */
 export function verifyResultPage(
   nonce: string,
   session: HostSession,
@@ -237,7 +237,7 @@ export function verifyResultPage(
   join: ServerJoinResult,
 ): string {
   return hostLayout({
-    title: result.kind === 'verified' ? 'Verified' : 'Verify on Discord',
+    title: result.kind === 'verified' ? 'Verified' : 'Your Discord account',
     nonce,
     user: session,
     current: 'home',

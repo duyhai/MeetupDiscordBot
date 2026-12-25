@@ -335,7 +335,7 @@ export function productionPublisher(getClient: () => Client | undefined) {
 }
 
 /**
- * The Verify button's steps for "Verify on Discord" on the host dashboard:
+ * The Verify button's steps for "Link Discord" on the host dashboard:
  * the same selfOnboardUser → getUserRoles → getBadges, run as the member
  * with their fresh Meetup access token (used here once, never stored), on
  * a context built from the Discord account just linked. `options` is the

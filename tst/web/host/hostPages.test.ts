@@ -137,7 +137,7 @@ describe('host home', () => {
     });
     const sid = await signInWithMeetup(req);
     const res = await req.get('/host').set('Cookie', sid);
-    expect(res.text).toContain('not linked to Discord');
+    expect(res.text).toContain('Link your Discord account');
     expect(res.text).toContain('Community Host');
     expect(res.text).toContain("You're not hosting any upcoming events.");
   });
