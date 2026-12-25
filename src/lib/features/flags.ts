@@ -52,8 +52,8 @@ export const FEATURES = {
     description:
       'The staff no-show numbers count marks from Meetup and from host check-in. ' +
       'Only the last stage counts, for everyone at once, and only while host check-in is not Off.',
-    // Leadership has no page to decide contradictions on yet; the pull
-    // request that adds it sets this to true.
+    // A host has no button to forgive a no-show yet (the check-in page); the
+    // pull request that adds it sets this to true.
     built: false,
   },
   'ban-watch': {

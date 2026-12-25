@@ -13,6 +13,7 @@ import {
   DASHBOARD_PATHS,
   dashboardPath,
   linkableMonthPath,
+  monthPath,
 } from '../../lib/reports/dashboardPaths.js';
 import {
   Period,
@@ -800,6 +801,56 @@ function lastMonthNeed(work: MonthWork, others: boolean, now: Date): Need {
   };
 }
 
+/**
+ * Marks that our site and Meetup differ on. Only while their switch is on,
+ * and only for a leader the live check confirms: a session that says so, or
+ * a check that fails, is not enough. Never rejects.
+ */
+async function marksNeed(
+  deps: Pick<DashboardPageDeps, 'noShowMarks' | 'isLeadership' | 'now'>,
+  viewer: HomeViewer | undefined,
+  deadline: Promise<typeof TIMED_OUT>,
+): Promise<Need | undefined> {
+  const { noShowMarks } = deps;
+  if (!noShowMarks || viewer?.staffRoles?.includes('leadership') !== true) {
+    return undefined;
+  }
+  const allowed = await part('no-show marks switch', deadline, async () => {
+    return (
+      (await noShowMarks.on()) &&
+      (await leadershipOf(deps.isLeadership, viewer.userId)) === 'leader'
+    );
+  });
+  if (allowed !== true) {
+    return undefined;
+  }
+  // `null`: turned off in between. `undefined`: it could not be read.
+  const waiting = await part(
+    'no-show marks',
+    deadline,
+    async () =>
+      (await noShowMarks.waiting(deps.now(), COUNT_READ_LIMIT)) ?? null,
+  );
+  if (waiting === undefined) {
+    return {
+      unread: html`No-show marks to decide can't be counted right now.`,
+    };
+  }
+  if (!waiting?.oldest) {
+    return undefined;
+  }
+  const { count, oldest } = waiting;
+  return {
+    tone: 'soon',
+    title: `${countText(count)} no-show ${count === 1 ? 'mark' : 'marks'} to decide`,
+    about: 'Our site and Meetup say different things',
+    href: localUrl(
+      `${monthPath(DASHBOARD_PATHS.workspaceMonth, oldest)}#marks`,
+    ),
+    label: 'Decide',
+  };
+}
+
 function suspensionsNeed(
   ending: { count: number; first: string | undefined } | 'unknown',
 ): Need | undefined {
@@ -924,6 +975,7 @@ export async function renderHomeReports(
     | 'memberNames'
     | 'viewerMeetupId'
     | 'newHosts'
+    | 'noShowMarks'
   >,
   /** The signed-in staff member; left out, nothing for leadership is shown. */
   viewer?: HomeViewer,
@@ -965,6 +1017,7 @@ export async function renderHomeReports(
       changes,
       ready,
       hosting,
+      marks,
     ] = await Promise.all([
       part('workspace', deadline, () => readWorkspace(deps, workspaceMonths)),
       Promise.all(
@@ -987,6 +1040,7 @@ export async function renderHomeReports(
       // undefined: the list is not here yet, which is no failure.
       shared.hostPromotion(),
       hostingNeeds(deps, viewer, pendingRead, deadline),
+      marksNeed(deps, viewer, deadline),
     ]);
 
     const sections = months.map((p) => {
@@ -1023,6 +1077,7 @@ export async function renderHomeReports(
             ...workspaceUnread,
             // One line on no-shows, both months in it.
             openRow ?? lastRow,
+            marks,
           ]
         : [
             ...workspaceUnread,

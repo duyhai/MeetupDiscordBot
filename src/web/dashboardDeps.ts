@@ -14,6 +14,18 @@ import {
   logModeration,
 } from '../lib/helpers/discordLogger.js';
 import {
+  MarkAnswerDeps,
+  decideMark,
+  forgiveMark,
+} from '../lib/noShows/decide.js';
+import {
+  decideNoShow,
+  forgiveNoShow,
+  liveNoShowSide,
+  noShowMarksOn,
+  waitingNoShowMarks,
+} from '../lib/noShows/facts.js';
+import {
   BuildJobDeps,
   defaultBuildJobDeps,
   requestRebuild,
@@ -402,6 +414,19 @@ const leaderboardLoader = createReadOnlyLeaderboardLoader({
   now: () => new Date(),
 });
 
+/** What leadership's answers about no-shows read and write. */
+const markAnswers: MarkAnswerDeps = {
+  report: async (period) =>
+    (
+      await (
+        await PostgresReportSnapshotRepository.instance()
+      ).getCurrent('no_show', period)
+    )?.payload,
+  side: (eventIds) => liveNoShowSide(eventIds),
+  decide: (input) => decideNoShow(input),
+  forgive: (input) => forgiveNoShow(input),
+};
+
 /** Production page deps, each read wired to its repository's instance(). */
 export function dashboardPageDeps(): DashboardPageDeps {
   const isLeadership = discordRoleCheck(
@@ -488,6 +513,13 @@ export function dashboardPageDeps(): DashboardPageDeps {
           period,
         ),
       moderationLog: workspaceModerationLog,
+    },
+    noShowMarks: {
+      on: () => noShowMarksOn(),
+      live: (eventIds) => liveNoShowSide(eventIds),
+      decide: (input) => decideMark(markAnswers, input),
+      forgive: (input) => forgiveMark(markAnswers, input),
+      waiting: (now, limit) => waitingNoShowMarks(now, limit),
     },
     banActions: banActions(isLeadership),
     upcoming: upcomingLoader,

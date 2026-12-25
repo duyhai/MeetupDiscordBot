@@ -36,6 +36,7 @@ import {
   parseWorkspaceMonth,
 } from '../pageKit.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
+import { suspensionStillStands } from '../suspensionNow.js';
 import type { AccessCheck } from '../roleGate.js';
 import { PAGE_SIZE } from '../paging.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
@@ -106,6 +107,7 @@ export type WorkspaceResultCode =
   | 'leadership-unavailable'
   | 'error'
   | 'day-changed'
+  | 'marks-changed'
   | WorkspaceSyncCode;
 
 /** Fixed text per code. Nothing from the request or the database is ever shown. */
@@ -141,6 +143,9 @@ export const WORKSPACE_RESULT_MESSAGES = {
   error: 'That did not save. Please try again in a minute.',
   'day-changed':
     'The day changed since you opened this; check the length for today. Nothing was recorded.',
+  'marks-changed':
+    'Too few no-shows count now for a suspension: one was forgiven or decided since this report. ' +
+    'Nothing was recorded. The card updates in about 15 minutes.',
   synced: 'The workspace was updated from the stored report.',
   current: 'The workspace already matches the stored report.',
   older: 'A newer report is already in the workspace.',
@@ -329,7 +334,12 @@ export function registerWorkspaceActionRoutes(
   router: express.Router,
   deps: Pick<
     DashboardPageDeps,
-    'now' | 'workspaceActions' | 'isLeadership' | 'workspace'
+    | 'now'
+    | 'workspaceActions'
+    | 'isLeadership'
+    | 'workspace'
+    | 'snapshots'
+    | 'noShowMarks'
   >,
 ): void {
   const refusalPosts = new FixedWindowLimiter(
@@ -425,6 +435,22 @@ export function registerWorkspaceActionRoutes(
     }
     let result: WorkspaceActionResult;
     try {
+      if (action === 'record_suspension' && deps.noShowMarks) {
+        const stands = await withDeadline(
+          WORKSPACE_REQUEST_DEADLINE_MS,
+          async () => {
+            const row = await (await deps.workspace()).getRow(period, rowId);
+            // Without a row, the action itself says so.
+            return (
+              !row || (await suspensionStillStands(deps, period, row.memberId))
+            );
+          },
+        );
+        if (!stands) {
+          await back('marks-changed');
+          return;
+        }
+      }
       result = await withDeadline(WORKSPACE_REQUEST_DEADLINE_MS, () =>
         deps.workspaceActions.perform({
           period,

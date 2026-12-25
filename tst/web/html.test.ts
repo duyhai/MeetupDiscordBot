@@ -1024,6 +1024,20 @@ describe('timeline anchors and Meetup photos', () => {
     }
   });
 
+  it('localUrl takes the anchor of the marks that differ, and nothing like it', () => {
+    expect(localUrl('/dashboard/no-shows/2026-09?marks=2#marks').href).toBe(
+      '/dashboard/no-shows/2026-09?marks=2#marks',
+    );
+    expect(localUrl('/dashboard/no-shows/2026-09#forgiven').href).toBe(
+      '/dashboard/no-shows/2026-09#forgiven',
+    );
+    for (const bad of ['#forgiven-1', '#marks-1', '#Marks', '#marks#marks']) {
+      expect(() => localUrl(`/dashboard/no-shows${bad}`), bad).toThrow(
+        RangeError,
+      );
+    }
+  });
+
   it("localUrl takes a ban card's anchor, a serial number and nothing else", () => {
     expect(localUrl('/dashboard/bans?show=reference#ban-12').href).toBe(
       '/dashboard/bans?show=reference#ban-12',

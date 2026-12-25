@@ -122,6 +122,9 @@ const EXPECTED_UNSAFE_ALLOWED: Record<string, number> = {
   // An empty form has no action: 'invalid', back to the month.
   'POST /no-shows/:period/rows/:rowId': 303,
   'POST /no-shows/:period/sync': 303,
+  // The switch for marks from both places is off: there is no such page.
+  'POST /no-shows/:period/marks': 404,
+  'POST /no-shows/:period/forgive': 404,
   // A fake Leadership check says no: refused, back to the Banned tab.
   'POST /bans': 303,
   // An empty import is refused in place, in its reopened pop-up.
@@ -236,6 +239,8 @@ describe('access matrix', () => {
     expect(labels).toContain('GET /no-shows/:period/rows/:rowId/suspend');
     expect(labels).toContain('POST /no-shows/:period/rows/:rowId');
     expect(labels).toContain('POST /no-shows/:period/sync');
+    expect(labels).toContain('POST /no-shows/:period/marks');
+    expect(labels).toContain('POST /no-shows/:period/forgive');
     expect(UNSAFE.length).toBeGreaterThan(0);
   });
 
