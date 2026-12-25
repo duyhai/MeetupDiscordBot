@@ -150,13 +150,14 @@ type OnMeetup = 'YES' | 'ATTENDED' | 'NO_SHOW';
       await snapshot.finishRun(run.id);
     }
 
-    const mark = (answer: CheckinAnswer) =>
+    const mark = (answer: CheckinAnswer, keepForgiveness = false) =>
       checkin.mark({
         eventId: EVENT,
         memberId: CASEY,
         answer,
         markedBy: HOST,
         at: new Date('2026-09-06T03:00:00Z'),
+        ...(keepForgiveness && { keepForgiveness }),
       });
 
     /** Presses Forgive or Take back on the row as the check-in page has it. */
@@ -345,12 +346,49 @@ type OnMeetup = 'YES' | 'ATTENDED' | 'NO_SHOW';
         },
       );
 
-      it('a forgiven Meetup no-show marked Here afterwards counts again: the forgiveness goes with the change', async () => {
+      it.each([
+        ['our no-show', 'ATTENDED', 'attended', 'no-show'],
+        ['our Here', 'NO_SHOW', 'no-show', 'here'],
+      ] as const)(
+        '%s, Meetup %s: a host forgives it and takes it back',
+        async (_name, status, meetup, answer) => {
+          await meetupSays(status);
+          await mark(answer);
+          expect(await press(true, 'host', meetup)).toBe('saved');
+          expect(await standing()).toEqual(FORGIVEN);
+          expect(await press(false, 'host', meetup)).toBe('saved');
+          expect(await standing()).toEqual({ ...MISSED, asked: 1 });
+          // Once leadership took it back, a host cannot forgive it again.
+          expect(await press(true, 'leadership', meetup)).toBe('saved');
+          expect(await press(false, 'leadership', meetup)).toBe('saved');
+          expect(await press(true, 'host', meetup)).toBe('leadership');
+        },
+      );
+
+      it('forgiven, then marked Here while Meetup still says no-show: it stays forgiven', async () => {
         await meetupSays('NO_SHOW');
         await mark('no-show');
         expect(await press(true, 'host', 'no-show')).toBe('saved');
         expect(await standing()).toEqual(FORGIVEN);
+        await mark('here', true);
+        expect(await standing()).toEqual(FORGIVEN);
+      });
+
+      it('our Here, forgiven, Meetup corrected, then a new no-show there: it counts', async () => {
+        await meetupSays('NO_SHOW');
         await mark('here');
+        expect(await press(true, 'host', 'no-show')).toBe('saved');
+        await meetupSays('ATTENDED');
+        expect(await standing()).toEqual(THERE);
+        // The event's check-in page is opened after a complete read.
+        expect(
+          await hostForgivenessOutlived({
+            eventId: EVENT,
+            memberId: CASEY,
+            readAt: new Date(Date.now() + 3_600_000),
+          }),
+        ).toBe(true);
+        await meetupSays('NO_SHOW');
         expect(await standing()).toEqual({ ...MISSED, asked: 1 });
       });
     });

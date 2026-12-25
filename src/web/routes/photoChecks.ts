@@ -177,7 +177,7 @@ const backLink = () =>
   html`<p><a href="${localUrl(startPath())}">Back to Photo checks</a></p>`;
 
 const intro = html`<p>
-  Hosts compare each person with their Meetup photo once, at the door. Mark the
+  At check-in, hosts compare each person with their Meetup photo once. Mark the
   people you already know, and hosts won't be asked about them.
 </p>`;
 
