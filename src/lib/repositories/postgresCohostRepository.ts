@@ -227,11 +227,13 @@ DO $do$
 DECLARE t TEXT;
 BEGIN
   -- Tables made before 'lapsed' existed; checked first, so later starts take no lock.
+  -- The CASE keeps the server from reading checks of tables in other schemas.
   FOREACH t IN ARRAY ARRAY['cohost_requests', 'cohost_request_events'] LOOP
     IF NOT EXISTS (
       SELECT 1 FROM pg_constraint
        WHERE conrelid = to_regclass(t) AND conname = t || '_status_check'
-         AND pg_get_constraintdef(oid) LIKE '%lapsed%'
+         AND CASE WHEN conrelid = to_regclass(t)
+           THEN pg_get_constraintdef(oid) LIKE '%lapsed%' ELSE false END
     ) THEN
       EXECUTE format('ALTER TABLE %I DROP CONSTRAINT IF EXISTS %I', t, t || '_status_check');
       EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK (status IN ${STATUSES_SQL.replaceAll("'", "''")})',
