@@ -20,6 +20,10 @@ import { startDailyPost } from './lib/hostingPath/dailyPost.js';
 import { startAnnounceScheduler } from './lib/hosts/announceTick.js';
 import { PostgresEventFeeRepository } from './lib/repositories/postgresEventFeeRepository.js';
 import { startFeedbackScheduler } from './lib/hostingPath/feedbackTick.js';
+import {
+  FINISH_SCHEDULE,
+  runFinishTick,
+} from './lib/hostingPath/finishTick.js';
 import { startPathScheduler } from './lib/hostingPath/pathTick.js';
 import {
   REMINDER_SCHEDULE,
@@ -39,6 +43,7 @@ import { productionDailyPostDeps } from './web/host/dailyPostDeps.js';
 import { ApplicationCache } from './util/cache.js';
 import { setDashboardClient } from './web/dashboardDeps.js';
 import {
+  productionFinishTickDeps,
   productionReminderTickDeps,
   setHostClient,
 } from './web/host/hostDeps.js';
@@ -112,6 +117,9 @@ client.once('clientReady', async () => {
   // After setHostClient: its messages go out on that client.
   startPathScheduler(client, REMINDER_SCHEDULE, () =>
     runReminderTick(productionReminderTickDeps()),
+  );
+  startPathScheduler(client, FINISH_SCHEDULE, () =>
+    runFinishTick(productionFinishTickDeps()),
   );
 
   logger.info('Bot started');

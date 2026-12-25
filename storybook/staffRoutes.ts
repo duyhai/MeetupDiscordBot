@@ -458,6 +458,20 @@ function bans(full: boolean) {
       lifted: tab('lifted').length,
     }),
     getPhoto: async () => undefined,
+    // Under the account the ban is about, or another one on it.
+    bannedAmong: async ({ meetupIds, discordIds }) => {
+      const active = tab('active');
+      const known = (kind: BanIdentity['kind']) =>
+        made.BAN_IDENTITIES.filter(
+          (i) => i.kind === kind && active.some((b) => b.id === i.banId),
+        ).map((i) => i.value);
+      const meetup = [...active.map((b) => b.memberId), ...known('meetup')];
+      const discord = known('discord');
+      return {
+        meetupIds: meetupIds.filter((id) => meetup.includes(id)),
+        discordIds: discordIds.filter((id) => discord.includes(id)),
+      };
+    },
     identitiesOf: async (ids) =>
       new Map(
         ids

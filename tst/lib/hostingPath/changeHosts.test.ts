@@ -486,14 +486,17 @@ describe('acceptVolunteer', () => {
   });
 
   it.each([
-    ['cannot be saved', async () => down(), 'done'],
-    ['moved to a copy meanwhile', async () => undefined, 'needs-hand'],
+    ['cannot be saved', async () => down()],
+    ['moved to a copy meanwhile', async () => undefined],
   ] as const)(
-    'added, but the request %s: staff are told, and nobody says it was refused',
-    async (_what, broken, code) => {
+    'added, but the request %s: staff are told, and the volunteer is not told until it is finished',
+    async (_what, broken) => {
       const t = setup();
       t.store.finish.mockImplementation(broken);
-      expect(await acceptVolunteer(t.deps, ask(), HOST, null)).toBe(code);
+      // 'done' would tell them now, and the finish tick again.
+      expect(await acceptVolunteer(t.deps, ask(), HOST, null)).toBe(
+        'needs-hand',
+      );
       expect(t.alerts).toHaveLength(1);
       expect(JSON.stringify(t.alerts)).toContain('added on Meetup');
       expect(t.write).toHaveBeenCalledTimes(1);

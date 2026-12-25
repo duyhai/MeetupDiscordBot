@@ -9,6 +9,7 @@ export type CohostNews =
   | 'volunteered'
   | 'withdrawn'
   | 'accepted'
+  | 'finished'
   | 'declined'
   | 'commented'
   | 'stepped-down'
@@ -47,6 +48,8 @@ const TEXTS: Record<CohostNews, (event: string, link: string) => string> = {
     `Someone took back their request to co-host ${event}. See the request: ${link}`,
   accepted: (event, link) =>
     `You are now a co-host of ${event}. See your request: ${link}`,
+  finished: (event, link) =>
+    `Meetup now lists the new co-host of ${event}, so their request is done. See the request: ${link}`,
   declined: (event, link) =>
     `A host answered your request to co-host ${event}. See the answer: ${link}`,
   commented: (event, link) =>

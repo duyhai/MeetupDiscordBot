@@ -600,16 +600,20 @@ export const BANS = {
   ],
 };
 
-/** The other accounts and names on Sample Zed's ban. */
+/**
+ * The other accounts and names on Sample Zed's ban, and one on Sample Xan's:
+ * the account that sent a request which could not be published.
+ */
 export const BAN_IDENTITIES: BanIdentity[] = (
   [
-    ['meetup', '6103'],
-    ['discord', discordId(41)],
-    ['name', 'Sample Zeddy'],
+    [3, 'meetup', '6103'],
+    [3, 'discord', discordId(41)],
+    [3, 'name', 'Sample Zeddy'],
+    [1, 'meetup', '3005'],
   ] as const
-).map(([kind, value], i) => ({
+).map(([banId, kind, value], i) => ({
   id: i + 1,
-  banId: 3,
+  banId,
   kind,
   value,
   addedBy: LEADER,
