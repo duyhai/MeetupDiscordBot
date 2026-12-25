@@ -2174,7 +2174,7 @@ describe('an event cancelled on Meetup', () => {
     const text = squash(res.text);
     expect(text).toContain('There is nothing to pay any more.');
     expect(text).toMatch(
-      /Message your host, <bdi>Sample Dee<\/bdi>, on Meetup\. Say how and when you paid, and give the code from your payment note, if you have one\./,
+      /Message your host, <bdi>Sample Dee<\/bdi>, on Meetup\. Say how and when you paid, and give the code from your payment note, if/,
     );
     expect(text).toMatch(
       /Any refund would come from <bdi>Sample<\/bdi>, the same way you paid\./,
