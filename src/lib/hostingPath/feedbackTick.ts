@@ -430,7 +430,8 @@ async function purgeOnceADay(
       return;
     }
   } catch (error: unknown) {
-    // Redis, not the delete: the day is not taken, so the next tick tries.
+    // Redis, not the delete: the next tick tries, or the next day if Redis
+    // took the key but its answer was lost.
     logger.warn(`Old feedback: today's delete not started: ${nameOf(error)}`);
     return;
   }

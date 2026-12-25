@@ -50,6 +50,9 @@ export function race<T>(
  * a session whose cookie was never sent, a late destroy or revocation lands
  * late, and a late set_existing cannot resurrect anything. A late
  * exclusive_set win is reported through onLateExclusiveSet.
+ *
+ * The hosting path schedulers use it too, through tickCache, with a longer
+ * limit; there any late exclusive key is given back.
  */
 export function timedCache(
   inner: KeyValueCache,
