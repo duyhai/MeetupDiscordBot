@@ -510,6 +510,26 @@ const T = Date.parse('2026-12-12T02:30:00Z');
         },
       );
 
+      it('an older one that arrives last leaves the newer one waiting for its note', async () => {
+        const press = (answer: CheckinAnswer, seq: number, seconds = seq) =>
+          mark(answer, {
+            markedBy: HOST,
+            at: new Date(T + seconds * 1000),
+            sent: { client: 'phone-a', seq },
+          });
+        await press('matched', 2);
+        await press('not-sure', 3);
+        expect(await waiting()).toEqual([HOST]);
+        const before = await doubts();
+        // Stuck on the way since before the match, so it has its arrival time.
+        await press('not-sure', 1, 8);
+        expect(await waiting()).toEqual([HOST]);
+        expect(await doubts()).toEqual(before);
+        expect((await repo.marksOf(EVENT)).map((m) => m.answer)).toEqual([
+          'not-sure',
+        ]);
+      });
+
       it('settled by the same phone: counts for the photo again once leadership took that match back, and is no news', async () => {
         await mark('matched', {
           markedBy: HOST,

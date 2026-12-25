@@ -432,7 +432,18 @@ async function takeLateDoubt(
       WHERE event_id = $1 AND member_id = $2 AND answer = 'matched'`,
     [eventId, memberId],
   );
-  if (matched.rows.length === 0) {
+  if (matched.rows.length > 0) {
+    return;
+  }
+  // That host was not sure again since: that newer doubt counts, and its
+  // note may still have to go.
+  const newer = await client.query(
+    `SELECT 1 FROM event_checkin_doubts
+      WHERE event_id = $1 AND member_id = $2 AND host_id = $3
+        AND NOT withdrawn`,
+    [eventId, memberId, doubt.host],
+  );
+  if (newer.rows.length === 0) {
     await takeDoubt(client, doubt);
     await withdrawDoubt(client, doubt, doubt.at);
   }
