@@ -32,7 +32,6 @@ export const canBeMarked = (
   r.tier === 'regular' && r.status !== 'published' && r.status !== 'denied';
 
 /**
-/**
  * In place of what a leader may not read on a request that may be their own
  * (mayBeOwnRequest), whether or not there is any: without a linked Meetup
  * account they cannot be told apart from the person it is about. With
