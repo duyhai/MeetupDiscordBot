@@ -87,6 +87,10 @@ and services.
   **1.5 Leadership Team**. The role check result is cached in the session for
   10 minutes; after that it is re-checked, so losing a role locks someone out
   within 10 minutes.
+- An active ban on the person's Discord account or linked Meetup account
+  refuses them like someone without a role (Hai, 2026-12-24). It is asked at
+  sign-in and with each role re-check. An unreadable ban list refuses new
+  sign-ins (503) and leaves open sessions working.
 - Session: signed, `HttpOnly`, `Secure`, `SameSite=Lax` cookie; server-side
   session state in Redis (already available). Lifetime (Hai, 2026-11-02:
   "7 days idle, 30 max"):
