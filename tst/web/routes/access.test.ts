@@ -263,11 +263,19 @@ describe('access matrix', () => {
     (name, route) => {
       const path = concrete(route.path);
 
-      it('signed out → 302 to /dashboard/login', async () => {
+      it('signed out → 302 to /dashboard/login, back to this page after it', async () => {
         const { req } = await setup();
         const res = await req.get(path);
         expect(res.status).toBe(302);
-        expect(res.headers.location).toBe('/dashboard/login');
+        // A picture is not a page to come back to, nor is Meetup's way back.
+        const next = /\/(photo|thumb\/[a-z]+|organizer-login\/complete)$/.test(
+          path,
+        )
+          ? ''
+          : `?next=${encodeURIComponent(path)}`;
+        expect(res.headers.location).toBe(
+          `/dashboard/login${path === DASHBOARD_BASE ? '' : next}`,
+        );
       });
 
       it('role gone at re-check → 403', async () => {
