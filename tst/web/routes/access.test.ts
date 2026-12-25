@@ -267,12 +267,13 @@ describe('access matrix', () => {
         const { req } = await setup();
         const res = await req.get(path);
         expect(res.status).toBe(302);
-        // A picture is not a page to come back to, nor is Meetup's way back.
-        const next = /\/(photo|thumb\/[a-z]+|organizer-login\/complete)$/.test(
-          path,
-        )
-          ? ''
-          : `?next=${encodeURIComponent(path)}`;
+        // A picture is not a page to come back to, nor is a hop to or from Meetup.
+        const next =
+          /\/(photo|thumb\/[a-z]+|organizer-login\/complete|link\/meetup\/(start|complete))$/.test(
+            path,
+          )
+            ? ''
+            : `?next=${encodeURIComponent(path)}`;
         expect(res.headers.location).toBe(
           `/dashboard/login${path === DASHBOARD_BASE ? '' : next}`,
         );
