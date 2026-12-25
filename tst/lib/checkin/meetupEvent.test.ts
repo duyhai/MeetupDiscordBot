@@ -1,11 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import Configuration from '../../../src/configuration.js';
-import {
-  eventLengthMs,
-  readCheckinEvent,
-} from '../../../src/lib/checkin/meetupEvent.js';
+import { readCheckinEvent } from '../../../src/lib/checkin/meetupEvent.js';
 import { EventNotFoundError } from '../../../src/lib/fees/rsvpRead.js';
+import { eventLengthMs } from '../../../src/lib/hosts/eventLength.js';
 
 const GROUP = Configuration.meetup.groupId;
 const HOUR = 60 * 60 * 1000;
@@ -48,6 +46,8 @@ describe('eventLengthMs', () => {
     ['PT90M', 1.5 * HOUR],
     ['PT7200S', 2 * HOUR],
     ['P1DT1H', 25 * HOUR],
+    ['P4D', 96 * HOUR],
+    ['P14D', 14 * 24 * HOUR],
   ])('%s', (duration, ms) => {
     expect(eventLengthMs(duration)).toBe(ms);
   });
@@ -60,6 +60,7 @@ describe('eventLengthMs', () => {
     'P',
     'two hours',
     7200,
+    'P15D',
     'P30D',
     'PT-2H',
   ])('%s is the three-hour default', (duration) => {

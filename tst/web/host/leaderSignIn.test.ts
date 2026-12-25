@@ -216,7 +216,7 @@ async function world(over: Partial<HostRouterDeps> = {}) {
         alert,
         now: () => state.at,
       });
-      router.get(['/', '/calendar', '/wrapped'], ((_req, res) => {
+      router.all(['/', '/calendar', '/wrapped', /^\/fee/], ((_req, res) => {
         res.send('some other page');
       }) as RequestHandler);
     },
@@ -464,12 +464,17 @@ describe('leadership, never hosted, not linked', () => {
     expect(page.status).toBe(200);
     // No line in the menu that this sign-in would be refused on.
     expect(page.text).not.toContain('/host/checkin-reminders');
+    // Nor any way to an event's money.
+    expect(page.text).not.toContain('/host/fee');
     for (const path of [
       '/host',
       '/host/calendar',
       '/host/history',
       '/host/wrapped',
       '/host/checkin-reminders',
+      `/host/fee?event=${EVENT_ID}`,
+      `/host/fee/tell?event=${EVENT_ID}`,
+      `/host/fee/paid?event=${EVENT_ID}`,
     ]) {
       // eslint-disable-next-line no-await-in-loop -- in order
       const res = await w.phone.get(path);
@@ -483,6 +488,15 @@ describe('leadership, never hosted, not linked', () => {
     });
     expect(stop.status).toBe(403);
     expect(w.choose).not.toHaveBeenCalled();
+    for (const path of ['/fee/paid/tick', '/fee/paid/off-home']) {
+      // eslint-disable-next-line no-await-in-loop -- in order
+      const press = await w.phone.post(`/host${path}`, {
+        _csrf: csrfOf(page),
+        event: EVENT_ID,
+      });
+      expect(press.status, path).toBe(403);
+      expect(press.text).toContain('This sign-in opens check-in only.');
+    }
     expect((await w.phone.get('/host/login')).status).toBe(200);
   });
 

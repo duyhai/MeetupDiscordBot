@@ -79,6 +79,7 @@ import {
   CheckinEntryDeps,
   CheckinOnHistory,
   CheckinOnHome,
+  READ_DEADLINE_MS,
   alreadyAsked,
   historyCheckins,
   homeCheckins,
@@ -93,6 +94,8 @@ import {
   ownEventsCard,
 } from './checkinHome.js';
 import { collapsible } from '../ui/collapsible.js';
+import { FEE_PAID_PAGE } from './feePages.js';
+import type { FeesOnHome } from './feeRoutes.js';
 import { FeedbackOnHome, NO_FEEDBACK, feedbackBlock } from './feedbackPages.js';
 import { COPY_ICON, LIST_ICON, TILES_ICON } from '../ui/icons.js';
 import { askedAgo, plural } from './cohostKit.js';
@@ -124,13 +127,17 @@ export interface HostPageDeps {
   /** A member's hosting path card; '' when the feature is hidden from them. */
   pathCard?: (res: Response) => Promise<SafeHtml | ''>;
   /**
-   * The fee line under each event this person hosts; undefined when event
-   * fees are hidden from them or cannot be read.
+   * What event fees add to Home: the line under each event this person
+   * hosts, and rows for "Needs you". Undefined when fees are hidden from
+   * them. Never rejects, and takes no longer than about `limitMs`.
    */
   fees?: (
     res: Response,
     hosting: HostEvent[],
-  ) => Promise<((event: HostEvent) => SafeHtml | '') | undefined>;
+    limitMs?: number,
+  ) => Promise<FeesOnHome | undefined>;
+  /** My hosting: the events whose paid list they can still open. */
+  paidLists?: (res: Response) => Promise<ReadonlySet<string>>;
   /**
    * The ways in to check-in, for someone its switch includes. A read that
    * is slow or fails leaves them out, never the page.
@@ -231,8 +238,8 @@ export function homeBody(
     linkResult?: HostLinkResult;
     /** Each upcoming event's announcement; undefined: no Announce button. */
     announcements?: Map<string, Announcement>;
-    /** The fee line of an event this person hosts; absent when hidden. */
-    feeLine?: (event: HostEvent) => SafeHtml | '';
+    /** Event fees; absent when hidden. */
+    fees?: FeesOnHome;
     announceResult?: unknown;
     /** After a too-late refusal: the event, and whether it may be recreated. */
     tooLate?: { eventId: string; offer: Recreatable | undefined };
@@ -283,7 +290,7 @@ export function homeBody(
   const needs = extra.cohost?.needs ?? [];
   const items = upcoming.map((event) => {
     const strip = extra.cohost?.strip(event) ?? '';
-    const feeLine = extra.feeLine?.(event) ?? '';
+    const feeLine = extra.fees?.line(event) ?? '';
     const sent = announcements?.get(event.id)?.status === 'sent';
     const checkin = checkinOnCard(extra.checkin?.ahead.get(event.id));
     return html`<li class="ev">
@@ -323,7 +330,8 @@ export function homeBody(
   const season = wrappedSeason(today);
   const feedback = extra.feedback ?? NO_FEEDBACK;
   // One list for everything that waits on them, co-host requests first.
-  const waiting = needs.length + feedback.rows.length;
+  const moneyRows = extra.fees?.rows ?? [];
+  const waiting = needs.length + moneyRows.length + feedback.rows.length;
   const cohostRows = needs.map((need) => {
     const who = memberText(need.memberName);
     const what = {
@@ -355,17 +363,23 @@ export function homeBody(
       >
     </li>`;
   });
-  // The first few rows show, co-host requests first; the rest fold away
+  // The first few rows show, co-host requests first (somebody waits for an
+  // answer), then money, then questions; the rest fold away
   // under "Show N more" (a details: it opens with scripting off too). The
   // count beside the greeting and in the nav stays the whole number.
-  const cohostShown = cohostRows.slice(0, NEEDS_SHOWN);
-  const feedbackShown = feedback.rows.slice(
-    0,
-    NEEDS_SHOWN - cohostShown.length,
-  );
-  const cohostFolded = cohostRows.slice(cohostShown.length);
-  const feedbackFolded = feedback.rows.slice(feedbackShown.length);
-  const folded = cohostFolded.length + feedbackFolded.length;
+  let room = NEEDS_SHOWN;
+  const kinds = (
+    [
+      ['Co-host requests', cohostRows],
+      ['Event money', moneyRows],
+      ['Feedback questions', feedback.rows],
+    ] as const
+  ).map(([label, rows]) => {
+    const shown = rows.slice(0, room);
+    room -= shown.length;
+    return { label, shown, rest: rows.slice(shown.length) };
+  });
+  const folded = kinds.reduce((sum, { rest }) => sum + rest.length, 0);
   /**
    * One kind's rows under its heading. The heading always shows, even with
    * one kind (Hai's call). `continued` is the rest of a list whose heading
@@ -394,15 +408,18 @@ export function homeBody(
       </ul>`;
   }
   // "All caught up" only when it is known to be true: nothing in the list,
-  // both reads really happened (a failed read is not "nobody"), no line
+  // every read really happened (a failed read is not "nobody"), no line
   // about an answer just given or still open to change, and no change of
-  // their own that did not finish. A note left for them is not a task: it
-  // does not hide this.
+  // their own that did not finish, and no check-in to finish. A note left
+  // for them is not a task: it does not hide this.
   const caughtUp =
     waiting === 0 &&
     extra.cohost?.needsRead === true &&
     extra.cohost.ownClear === true &&
     feedback.read &&
+    extra.fees?.read !== false &&
+    extra.checkin?.read !== false &&
+    (extra.checkin?.toFinish ?? []).length === 0 &&
     feedback.answered.length === 0 &&
     isBlank(feedback.top)
       ? html`<div class="card caught-up with-dumpling">
@@ -440,8 +457,7 @@ export function homeBody(
         ? ''
         : html`<section class="card needs" aria-labelledby="needs-you">
             <h2 id="needs-you">Needs you</h2>
-            ${group('Co-host requests', cohostShown)}
-            ${group('Feedback questions', feedbackShown)}
+            ${kinds.map(({ label, shown }) => group(label, shown))}
             ${
               folded === 0
                 ? ''
@@ -450,15 +466,8 @@ export function homeBody(
                       <span class="when-closed">Show ${folded} more</span>
                       <span class="when-open">Hide the last ${folded}</span>
                     </summary>
-                    ${group(
-                      'Co-host requests',
-                      cohostFolded,
-                      cohostShown.length > 0,
-                    )}
-                    ${group(
-                      'Feedback questions',
-                      feedbackFolded,
-                      feedbackShown.length > 0,
+                    ${kinds.map(({ label, shown, rest }) =>
+                      group(label, rest, shown.length > 0),
                     )}
                   </details>`
             }
@@ -1304,6 +1313,7 @@ export function timelineChunk(
 /** One timeline row: the day, the event, its type and its actions. */
 function timelineRow(
   event: HostEvent,
+  paidLists: ReadonlySet<string>,
   checkin: CheckinOnHistory | undefined,
 ): SafeHtml {
   const ours = checkinOnRow(checkin, event);
@@ -1313,6 +1323,17 @@ function timelineRow(
     </td>
     <td class="event" data-label="Event">
       ${eventLink(event)}${excludedBadge(event)}
+      ${
+        paidLists.has(event.id)
+          ? html`<span class="row-fee"
+              ><a href="${pageLink(FEE_PAID_PAGE, { event: event.id })}"
+                >Paid list<span class="sr-only">
+                  for ${memberText(event.title)}</span
+                ></a
+              ></span
+            >`
+          : ''
+      }
     </td>
     <td class="type" data-label="Type">${EVENT_TYPE_LABELS[event.type]}</td>
     <td class="buttons" data-label="Actions">
@@ -1333,6 +1354,7 @@ function timelineRow(
 function timelineYear(
   year: number,
   events: HostEvent[],
+  paidLists: ReadonlySet<string>,
   checkin: CheckinOnHistory | undefined,
 ): SafeHtml {
   const months = new Map<string, HostEvent[]>();
@@ -1365,7 +1387,7 @@ function timelineYear(
           </tr>
         </thead>
         <tbody>
-          ${monthEvents.map((event) => timelineRow(event, checkin))}
+          ${monthEvents.map((event) => timelineRow(event, paidLists, checkin))}
         </tbody>
       </table>
     </section>`;
@@ -1415,6 +1437,7 @@ function historyBody(
   everything: HostEvent[],
   view: HistoryView,
   today: string,
+  paidLists: ReadonlySet<string>,
   checkin: CheckinOnHistory | undefined,
 ): SafeHtml {
   const { selected, before, year, day, showExcluded } = view;
@@ -1491,6 +1514,7 @@ function historyBody(
     timelineYear(
       y,
       chunk.events.filter((e) => yearOf(e) === y),
+      paidLists,
       checkin,
     ),
   );
@@ -1587,6 +1611,8 @@ export function registerHostPages(
 
   router.get('/', (async (req, res) => {
     const { session, checkinAsked } = hostLocals(res);
+    // Check-in's own limit counts from the same moment.
+    const began = Date.now() - (checkinAsked?.tookMs ?? 0);
     const entry = deps.checkin && alreadyAsked(deps.checkin, checkinAsked);
     if (session.role === 'member') {
       hostPage(res, {
@@ -1609,6 +1635,13 @@ export function registerHostPages(
     const own = hostedEvents(deps.events, session.userId, 'upcoming');
     // Beside the reads Home waits for anyway. Never rejects.
     const checkin = entry && homeCheckins(entry, checkinWho(session), own);
+    // Beside them too, as soon as their own list is there, with what is left
+    // of the same time: the two together hold Home up no longer than one.
+    const money = own.then(
+      (hosting) =>
+        deps.fees?.(res, hosting, READ_DEADLINE_MS - (Date.now() - began)),
+      (): FeesOnHome | undefined => undefined,
+    );
     try {
       [upcoming, calendar] = await Promise.all([
         own,
@@ -1664,11 +1697,15 @@ export function registerHostPages(
     }
     const cohost = await deps.cohost?.(res, upcoming, req.query);
     const feedback = await deps.feedback?.(res, req.query);
+    const fees = await money;
     hostPage(res, {
       title: 'Home',
       current: 'home',
       // Everything in "Needs you": the nav's number and the list agree.
-      homeCount: (cohost?.needs.length ?? 0) + (feedback?.rows.length ?? 0),
+      homeCount:
+        (cohost?.needs.length ?? 0) +
+        (fees?.rows.length ?? 0) +
+        (feedback?.rows.length ?? 0),
       body: homeBody(session, upcoming, calendar, today(), requests, {
         linkResult: linkResultOf(req.query.link),
         announcements,
@@ -1676,7 +1713,7 @@ export function registerHostPages(
         tooLate,
         now: deps.events.now(),
         cohost,
-        feeLine: await deps.fees?.(res, upcoming),
+        fees,
         feedback,
         checkin: await checkin,
       }),
@@ -1728,6 +1765,11 @@ export function registerHostPages(
     const day = dayParam(req.query.day);
     const earliest = earliestYear(shown, current);
     const year = historyYear(req.query.year, day, earliest, current);
+    // Beside each other: neither waits for the other.
+    const [paidLists, checkin] = await Promise.all([
+      deps.paidLists?.(res),
+      entry && historyCheckins(entry, checkinWho(session), past),
+    ]);
     hostPage(res, {
       title: 'My hosting history',
       current: 'history',
@@ -1735,7 +1777,8 @@ export function registerHostPages(
         past,
         { selected, before, year, day, earliest, showExcluded },
         now,
-        entry && (await historyCheckins(entry, checkinWho(session), past)),
+        paidLists ?? new Set(),
+        checkin,
       ),
       script: [HISTORY_SCRIPT, TIMELINE_SCRIPT],
     });

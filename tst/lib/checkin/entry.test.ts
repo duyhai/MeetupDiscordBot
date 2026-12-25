@@ -373,6 +373,12 @@ describe('the one time limit around everything Home reads', () => {
   it('the switch asked for the menu is not asked again, and its wait counts', async () => {
     const { deps } = setup(at(0), { deadlineMs: undefined, event: never });
     expect(alreadyAsked(deps, { on: false, tookMs: 5 })).toBeUndefined();
+    // No answer is not a no: nothing shows, and Home knows it was not read.
+    const unread = { on: false, unread: true, tookMs: 5 };
+    const lost = alreadyAsked(deps, unread) ?? deps;
+    expect(await homeCheckins(lost, WHO)).toMatchObject({ read: false });
+    expect(await historyCheckins(lost, WHO, [listed()])).toBeUndefined();
+    expect(deps.groupEvents).not.toHaveBeenCalled();
     // Asked by nobody before: the page asks itself.
     expect(alreadyAsked(deps, undefined)).toBe(deps);
     const rest = alreadyAsked(deps, { on: true, tookMs: 900 });
@@ -390,6 +396,7 @@ describe('the one time limit around everything Home reads', () => {
     const home = await inTime(() =>
       homeCheckins(deps, WHO, Promise.resolve([listed()])),
     );
+    expect(home).toMatchObject({ read: false });
     expect(home?.ahead.size).toBe(0);
     expect(deps.groupEvents).not.toHaveBeenCalled();
   });
@@ -414,10 +421,14 @@ describe('the one time limit around everything Home reads', () => {
     );
     const event = vi.fn(async (_id: string) => sampleEvent());
     const { deps } = setup(at(0), { event }, many);
-    await homeCheckins(deps, WHO, Promise.resolve(many));
+    const home = await homeCheckins(deps, WHO, Promise.resolve(many));
     expect(event.mock.calls.map(([id]) => id)).toEqual(
       many.slice(0, 8).map((e) => e.id),
     );
+    // The other three may wait to be finished: that is not known.
+    expect(home.read).toBe(false);
+    const eight = setup(at(0), {}, many.slice(0, 8));
+    expect((await homeCheckins(eight.deps, WHO)).read).toBe(true);
   });
 });
 

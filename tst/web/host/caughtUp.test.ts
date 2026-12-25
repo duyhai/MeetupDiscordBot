@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
+import type { CheckinEntryDeps } from '../../../src/lib/checkin/entry.js';
 import type { FeedbackOnHome } from '../../../src/web/host/feedbackPages.js';
 import { html } from '../../../src/web/html.js';
+import { EVENT_ID, HOUR, sampleEvent } from './checkinFakes.js';
 import {
   HOST_ME,
   MEMBER,
@@ -51,6 +53,84 @@ async function home(options: Parameters<typeof cohostApp>[0] = {}) {
 }
 
 describe('"All caught up" on a host\'s Home', () => {
+  it('not while event money waits, or could not be read', async () => {
+    const fees = (over: object) => ({
+      line: () => '' as const,
+      rows: [],
+      read: true,
+      ...over,
+    });
+    expect((await home({ fees: fees({}) })).caughtUp).toBe(true);
+    expect((await home({ fees: fees({ read: false }) })).caughtUp).toBe(false);
+    expect((await home({ fees: fees({ rows: [row] }) })).caughtUp).toBe(false);
+  });
+
+  it('not while check-in waits to be finished, or could not be read', async () => {
+    const down = async () => Promise.reject(new Error('down'));
+    const ended = mine({
+      id: EVENT_ID,
+      dateTime: new Date(NOW.getTime() - 3 * HOUR).toISOString(),
+    });
+    const checkin = (over: Partial<CheckinEntryDeps> = {}) => ({
+      checkin: {
+        features: { decide: async () => true },
+        groupEvents: async () => [ended],
+        event: async () => ({
+          ...sampleEvent(),
+          startsAt: new Date(NOW.getTime() - 3 * HOUR),
+          endsAt: new Date(NOW.getTime() - HOUR),
+        }),
+        store: async () => ({
+          stateOf: async (eventId: string) => ({
+            eventId,
+            finishedAt: NOW,
+            finishedBy: ME,
+          }),
+          marksOf: async () => [],
+        }),
+        countedSince: async () => undefined,
+        now: () => NOW,
+        deadlineMs: 50,
+        ...over,
+      },
+    });
+    const notFinished = {
+      stateOf: async (eventId: string) => ({
+        eventId,
+        finishedAt: null,
+        finishedBy: null,
+      }),
+      marksOf: async () => [],
+    };
+    // Finished, or the switch leaves them out: nothing waits.
+    expect((await home(checkin())).caughtUp).toBe(true);
+    expect(
+      (
+        await home(
+          checkin({
+            features: { decide: async () => false },
+            groupEvents: down,
+          }),
+        )
+      ).caughtUp,
+    ).toBe(true);
+    const waits = await home(checkin({ store: async () => notFinished }));
+    expect(waits.page).toContain('Finish check-in');
+    expect(waits.caughtUp).toBe(false);
+    for (const over of [
+      { groupEvents: down },
+      { groupEvents: () => new Promise<never>(() => undefined) },
+      { store: down },
+      { store: async () => notFinished, event: down },
+      { store: async () => ({ ...notFinished, marksOf: down }) },
+    ]) {
+      // eslint-disable-next-line no-await-in-loop
+      const { page, caughtUp } = await home(checkin(over));
+      expect(page).not.toContain('Finish check-in');
+      expect(caughtUp).toBe(false);
+    }
+  });
+
   it('shows when nothing waits and everything was read, in these words', async () => {
     const { page, caughtUp } = await home();
     expect(caughtUp).toBe(true);

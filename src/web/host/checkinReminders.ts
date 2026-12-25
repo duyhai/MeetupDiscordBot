@@ -177,14 +177,20 @@ export function askCheckin(
 ): void {
   router.use((async (_req, res, next) => {
     const { session } = hostLocals(res);
-    // Once per request, kept for the menu and for Home. Unreadable is "no".
+    // Once per request, kept for the menu and for Home. Unreadable shows
+    // nothing, and Home is told that it is not a "no".
     const from = Date.now();
-    const on =
-      session.role !== 'attendee' &&
-      (await tried(deps, 'switch not read', () =>
-        deps.features.decide('check-in', checkinWho(session)),
-      )) === true;
-    const asked: CheckinAsked = { on, tookMs: Date.now() - from };
+    const answer =
+      session.role === 'attendee'
+        ? false
+        : await tried(deps, 'switch not read', () =>
+            deps.features.decide('check-in', checkinWho(session)),
+          );
+    const asked: CheckinAsked = {
+      on: answer === true,
+      unread: answer === undefined,
+      tookMs: Date.now() - from,
+    };
     res.locals.checkinAsked = asked;
     next();
   }) as RequestHandler);

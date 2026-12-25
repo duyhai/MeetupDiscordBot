@@ -138,6 +138,7 @@ export const FEE_PREVIEW_SCRIPT = staticRaw`(function(){var f=document.querySele
 export const PAID_LIST_SCRIPT = staticRaw`(function(){
 if(window.__hostPaidList){return;}window.__hostPaidList=1;
 var root=document.querySelector('[data-pl]'),toast=document.querySelector('[data-pl-toast]');
+var note=document.querySelector('[data-pl-note]'),said=null;
 if(!root||!toast||typeof window.fetch!=='function'||typeof window.DOMParser!=='function'){return;}
 var calm=!!window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 var chain=Promise.resolve(),waiting={},quiet={},still=0,hide=0;
@@ -211,6 +212,15 @@ function hold(fresh,id){
   if(!was.querySelector('[data-pl-row]')){was.remove();}
   d.setAttribute('open','');return true;
 }
+/* The same words stay as they are, so they are not read out again. Only the
+   time "Take it off Home" sends moves on: the host has seen the new list. */
+function renote(){
+  if(!note||!said){return;}
+  if(note.textContent!==said.textContent){
+    note.replaceChildren.apply(note,Array.prototype.slice.call(said.childNodes));return;}
+  var was=note.querySelector('input[name="seen"]'),now=said.querySelector('input[name="seen"]');
+  if(was&&now){was.value=now.value;}
+}
 function swap(fresh,closed){
   var tops={},at=focused();
   root.querySelectorAll('[data-pl-row] details[open]').forEach(function(d){
@@ -219,6 +229,8 @@ function swap(fresh,closed){
   root.querySelectorAll('[data-pl-row]').forEach(function(r){
     tops[r.getAttribute('data-pl-row')]=r.getBoundingClientRect().top;});
   root.replaceChildren.apply(root,Array.prototype.slice.call(fresh.childNodes));
+  renote();
+  said=null;
   still=Date.now()+700;
   Object.keys(waiting).forEach(saving);
   refocus(at);
@@ -229,8 +241,9 @@ function swap(fresh,closed){
   });
 }
 function draw(markup,id,worked,asks){
-  var fresh=new DOMParser().parseFromString(markup,'text/html').querySelector('[data-pl]');
+  var doc=new DOMParser().parseFromString(markup,'text/html'),fresh=doc.querySelector('[data-pl]');
   if(!fresh){return Promise.resolve();}
+  said=doc.querySelector('[data-pl-note]');
   var old=rowOf(id),next=fresh.querySelector('[data-pl-row="'+id+'"]');
   if(worked&&asks&&hold(fresh,id)){
     if(!calm){next.classList.add('pl-flash');}

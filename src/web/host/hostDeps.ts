@@ -91,7 +91,12 @@ import {
   askCheckin,
   registerCheckinReminders,
 } from './checkinReminders.js';
-import { FeeRouteDeps, feeHomeLine, registerFeeRoutes } from './feeRoutes.js';
+import {
+  FeeRouteDeps,
+  feesOnHome,
+  paidListLinks,
+  registerFeeRoutes,
+} from './feeRoutes.js';
 import {
   PayRouteDeps,
   registerPayActions,
@@ -656,7 +661,8 @@ export function hostPagesFromEnv(
       events,
       requests: () => PostgresEventRequestRepository.instance(),
       announce: productionAnnouncer(() => discordClient, events),
-      fees: (res, hosting) => feeHomeLine(fees, res, hosting),
+      fees: (res, hosting, limitMs) => feesOnHome(fees, res, hosting, limitMs),
+      paidLists: (res) => paidListLinks(fees, res),
       checkin: checkinEntryDeps(events),
     });
     registerFeeRoutes(router, fees);

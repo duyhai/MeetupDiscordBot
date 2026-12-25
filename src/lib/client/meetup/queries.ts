@@ -480,7 +480,8 @@ export const getEventForAnnounce = gql`
 
 /**
  * What fee pages need to know an event by: that it is this group's, that
- * it is published and not cancelled, when it starts, and who hosts it.
+ * it is published and not cancelled, when it starts and how long it runs,
+ * and who hosts it.
  * Checked against gql-ext without a token on 2026-12-23 (group { id } and
  * status validate). See src/lib/hosts/meetupFeeRsvps.ts.
  */
@@ -491,6 +492,7 @@ export const getEventForFees = gql`
       title
       eventUrl
       dateTime
+      duration
       status
       group {
         id
@@ -759,9 +761,9 @@ export const getEventRsvpsForFees = gql`
 `;
 
 /**
- * The event a host checks people in at: getEventForFees plus its length
- * (Event.duration, an ISO 8601 duration, as getEventForCopy reads it), so
- * the page knows when it ends. No RSVPs, no description, no photos.
+ * The event a host checks people in at: getEventForFees plus its venue.
+ * Its length (Event.duration) is an ISO 8601 duration, as getEventForCopy
+ * reads it. No RSVPs, no description, no photos.
  */
 export const getEventForCheckin = gql`
   query ($eventId: ID!) {

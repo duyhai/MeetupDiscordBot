@@ -443,6 +443,7 @@ export interface GetEventForFeesResponse {
     title?: unknown;
     eventUrl?: unknown;
     dateTime?: unknown;
+    duration?: unknown;
     status?: unknown;
     group?: { id?: unknown } | null;
     eventHosts?:
@@ -450,11 +451,10 @@ export interface GetEventForFeesResponse {
   } | null;
 }
 
-/** getEventForFees plus the event's length and its venue's name; every field is validated by its reader. */
+/** getEventForFees plus the event's venue's name; every field is validated by its reader. */
 export interface GetEventForCheckinResponse {
   event:
     | (NonNullable<GetEventForFeesResponse['event']> & {
-        duration?: unknown;
         venue?: { name?: unknown } | null;
       })
     | null;
