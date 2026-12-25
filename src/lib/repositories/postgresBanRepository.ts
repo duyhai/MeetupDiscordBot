@@ -889,8 +889,8 @@ export class PostgresBanRepository {
   /**
    * Which of these Meetup ids count as banned (the rule: bannedAccounts.ts).
    * Only digit ids count; they are read MAX_ACTIVE_LOOKUP distinct ids per
-   * query, one query at a time, and none left runs no query (PR review M7: a month with more members
-   * than one chunk must not lose its ban status).
+   * query, one query at a time, and none left runs no query (PR review M7: a
+   * month with more members than one chunk must not lose its ban status).
    */
   async activeMemberIds(memberIds: string[]): Promise<Set<string>> {
     const ids = [...new Set(memberIds)].filter((id) => MEMBER_ID.test(id));
@@ -1007,8 +1007,13 @@ export class PostgresBanRepository {
    * bannedAccounts.ts). No query when no id is valid.
    */
   async isBanned(accounts: AccountIds): Promise<boolean> {
-    const { meetupIds, discordIds } = await bannedAmong(this.pool, accounts);
+    const { meetupIds, discordIds } = await this.bannedAmong(accounts);
     return meetupIds.length > 0 || discordIds.length > 0;
+  }
+
+  /** Which of these accounts, of any number of people, count as banned. */
+  async bannedAmong(accounts: AccountIds): Promise<AccountIds> {
+    return bannedAmong(this.pool, accounts);
   }
 
   /**

@@ -365,16 +365,18 @@ imported; ones already stored stay as they are and can still be lifted.
   (`src/lib/repositories/bannedAccounts.ts`): the ban's own Meetup id, every
   other Meetup or Discord account recorded on it, and the account one of those
   is linked to. A name never counts; only the ban watch compares names. A
-  lifted ban counts for nobody. If the ban list can't be read, nobody new is
-  let in and nothing is published.
+  lifted ban counts for nobody. For an event request both accounts on it are
+  asked about, and the Discord account linked now. If the ban list can't be
+  read, nobody new is let in and nothing is published.
 - **An active ban closes the host site.** Signing in, pay links, linking an
   account, `/meetup_request_event` and publishing a waiting request are all
   refused. So the 1.5 Leadership Team gets no Approve for someone banned, on
   Host requests or in Discord; someone suspended can still be approved after a
-  warning. Neither is shown to a leader about their own request. A session that
-  is already open is checked at most once a minute, and then ends. The page does
-  not mention a ban. Lifting the ban opens everything again at once. The staff
-  dashboard goes by Discord roles only.
+  warning. Neither is shown to a leader about their own request; if publishing
+  it fails for that, their card says only that it can't be published. A session
+  that is already open is checked at most once a minute, and then ends. The
+  page does not mention a ban. Lifting the ban opens everything again at once.
+  The staff dashboard goes by Discord roles only.
 - **Tables.** `member_bans`, `member_ban_identities`, `member_ban_hits` and
   `member_ban_watch_state` are created on first use under the dashboard schema
   lock, whatever the `ban-watch` flag. No migration step is needed on deploy:

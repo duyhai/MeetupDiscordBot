@@ -188,7 +188,7 @@ function setup(
     }
     return options.newHost ?? 'not-new';
   });
-  const standing = vi.fn(async (_meetupMemberId: string) => {
+  const standing = vi.fn(async (_request: unknown) => {
     if (options.standing instanceof Error) {
       throw options.standing;
     }
@@ -893,7 +893,12 @@ describe('Approve on a new host', () => {
           leader: true,
           standing,
         });
-        expect(made.standing).toHaveBeenCalledWith('4242');
+        expect(made.standing).toHaveBeenCalledWith(
+          expect.objectContaining({
+            meetupMemberId: '4242',
+            discordUserId: eventRequestRow().discordUserId,
+          }),
+        );
         expect(decide).not.toHaveBeenCalled();
         // The post everyone in the channel can see stays as it was.
         expect(mirror).not.toHaveBeenCalled();

@@ -7,6 +7,7 @@ import {
   PUBLISH_FAILURES,
   PublishOutcome,
 } from '../../../src/lib/hosts/publishRequest.js';
+import type { AccountIds } from '../../../src/lib/hosts/accountIds.js';
 import { NewHosts } from '../../../src/lib/hostingPath/newHost.js';
 import type {
   FeedbackAsk,
@@ -86,7 +87,7 @@ async function setup(
     feedback?: Partial<FeedbackAsk>[] | Error;
     /** The viewer's linked Meetup id; null: none linked; an Error: it cannot be read. Absent: no reader. */
     viewerMeetupId?: string | Error | null;
-    /** Meetup ids with an active ban; an Error: bans cannot be read. */
+    /** Meetup and Discord ids with an active ban; an Error: bans cannot be read. */
     banned?: string[] | Error;
     /** Live suspension records, by Meetup id: first day and length. */
     suspended?: Record<string, [string, number]>;
@@ -155,13 +156,18 @@ async function setup(
     }
     return options.viewerMeetupId ?? undefined;
   });
-  const activeMemberIds = vi.fn(async (ids: string[]) => {
-    const { banned = [] } = options;
-    if (banned instanceof Error) {
-      throw banned;
-    }
-    return new Set(banned.filter((id) => ids.includes(id)));
-  });
+  const bannedAmong = vi.fn(
+    async ({ meetupIds, discordIds }: AccountIds): Promise<AccountIds> => {
+      const { banned = [] } = options;
+      if (banned instanceof Error) {
+        throw banned;
+      }
+      return {
+        meetupIds: banned.filter((id) => meetupIds.includes(id)),
+        discordIds: banned.filter((id) => discordIds.includes(id)),
+      };
+    },
+  );
   const listByMemberIds = vi.fn(async (ids: string[]) =>
     Object.entries(options.suspended ?? {})
       .filter(([id]) => ids.includes(id))
@@ -186,7 +192,7 @@ async function setup(
           findExistingEvent,
           denyCheckDeadlineMs: 30,
           now,
-          bans: async () => ({ ...fakeBans(), activeMemberIds }),
+          bans: async () => ({ ...fakeBans(), bannedAmong }),
           suspensions: async () => ({
             ...fakeSuspensions({}),
             listByMemberIds,
@@ -219,7 +225,7 @@ async function setup(
     asks: memory.rows,
     hostedCounts,
     newHosts,
-    activeMemberIds,
+    bannedAmong,
     listByMemberIds,
     get,
     post,
@@ -1332,7 +1338,7 @@ describe('a request from someone banned or suspended', () => {
   const until = `Suspended until ${from.add(29, 'day').format('MMM D, YYYY')}`;
 
   it('says so to a leader, on every request still to be decided', async () => {
-    const { get, activeMemberIds } = await setup({
+    const { get, bannedAmong } = await setup({
       rows: [
         eventRequestRow({ id: '1', meetupMemberId: '4242' }),
         eventRequestRow({ id: '2', meetupMemberId: '4343', status: 'failed' }),
@@ -1342,7 +1348,9 @@ describe('a request from someone banned or suspended', () => {
       suspended: { '4343': [day, 30] },
     });
     const { text } = await get(QUEUE);
-    expect(activeMemberIds).toHaveBeenCalledWith(['4242', '4343']);
+    expect(bannedAmong).toHaveBeenCalledWith(
+      expect.objectContaining({ meetupIds: ['4242', '4343'] }),
+    );
     expect(text.split(badge('Banned'))).toHaveLength(2);
     expect(text).toContain(badge(until));
     const one = await get(`${QUEUE}?status=pending`);
@@ -1371,6 +1379,99 @@ describe('a request from someone banned or suspended', () => {
     expect(unknown).not.toContain(REFUSED);
   });
 
+  it('knows them by the Discord account on the request too', async () => {
+    const { get } = await setup({
+      rows: [
+        eventRequestRow({ id: '1', discordUserId: '323456789012345678' }),
+        eventRequestRow({ id: '2', discordUserId: null }),
+      ],
+      viewerMeetupId: '9001',
+      banned: ['323456789012345678'],
+    });
+    const { text } = await get(QUEUE);
+    expect(text.split(badge('Banned'))).toHaveLength(2);
+    expect(text).not.toContain(`action="${QUEUE}/1/approve"`);
+    expect(text).toContain(`action="${QUEUE}/2/approve"`);
+  });
+
+  describe('that failed to publish for it', () => {
+    const NEUTRAL = "This request can't be published.";
+    const OTHER = '323456789012345678';
+    const page = async (
+      row: Partial<EventRequest>,
+      over: Parameters<typeof setup>[0] = {},
+      path = QUEUE,
+    ) => {
+      const { get } = await setup({
+        rows: [
+          eventRequestRow({
+            status: 'failed',
+            failure: PUBLISH_FAILURES.notAHost,
+            ...row,
+          }),
+        ],
+        viewerMeetupId: '9001',
+        ...over,
+      });
+      const { text } = await get(path);
+      return text.replace(/&#39;/g, "'").replace(/\s+/g, ' ');
+    };
+    const HINT = /active ban|blacklist/;
+
+    it('gives the reason about someone else', async () => {
+      const text = await page({ discordUserId: OTHER });
+      expect(text).toContain(PUBLISH_FAILURES.notAHost);
+      expect(text).not.toContain(NEUTRAL);
+    });
+
+    it.each<[string, Partial<EventRequest>, Parameters<typeof setup>[0]]>([
+      ['sent from their Discord account', { discordUserId: USER.id }, {}],
+      [
+        'for their linked Meetup account',
+        { discordUserId: null },
+        { viewerMeetupId: '4242' },
+      ],
+      [
+        'that may be theirs: no account is linked',
+        { discordUserId: null },
+        { viewerMeetupId: null },
+      ],
+      [
+        'when who they are cannot be read',
+        { discordUserId: OTHER },
+        { viewerMeetupId: new Error('db down') },
+      ],
+    ])('gives none on a request %s', async (_what, row, over) => {
+      // The same for a Moderator, who reads the page too.
+      for (const leader of [true, false]) {
+        // eslint-disable-next-line no-await-in-loop
+        const text = await page(row, { ...over, leader });
+        expect(text).toContain(NEUTRAL);
+        expect(text).not.toMatch(HINT);
+      }
+    });
+
+    it('gives none once it was denied, or in the list of one status', async () => {
+      const denied = { discordUserId: USER.id, status: 'denied' } as const;
+      expect(await page(denied)).not.toMatch(HINT);
+      expect(await page(denied, {}, `${QUEUE}?status=denied`)).not.toMatch(
+        HINT,
+      );
+      expect(
+        await page({ discordUserId: USER.id }, {}, `${QUEUE}?status=failed`),
+      ).toContain(NEUTRAL);
+    });
+
+    it('leaves every other failure as it is on their own request', async () => {
+      expect(
+        await page({
+          discordUserId: USER.id,
+          failure: PUBLISH_FAILURES.createFailed,
+        }),
+      ).toContain(PUBLISH_FAILURES.createFailed);
+    });
+  });
+
   it('says nothing about someone with neither, or whose suspension is over', async () => {
     const { get } = await setup({ suspended: { '4242': ['2025-01-01', 30] } });
     const { text } = await get(QUEUE);
@@ -1381,7 +1482,7 @@ describe('a request from someone banned or suspended', () => {
   it.each([false, new Error('discord down')])(
     'is not shown, or even read, for a Moderator (%s)',
     async (leader) => {
-      const { get, activeMemberIds, listByMemberIds } = await setup({
+      const { get, bannedAmong, listByMemberIds } = await setup({
         leader,
         banned: ['4242'],
         suspended: { '4242': [day, 30] },
@@ -1389,7 +1490,7 @@ describe('a request from someone banned or suspended', () => {
       const { text } = await get(QUEUE);
       expect(text).toContain('Host requests');
       expect(text).not.toMatch(MARKED);
-      expect(activeMemberIds).not.toHaveBeenCalled();
+      expect(bannedAmong).not.toHaveBeenCalled();
       expect(listByMemberIds).not.toHaveBeenCalled();
     },
   );
@@ -1410,20 +1511,22 @@ describe('a request from someone banned or suspended', () => {
   it('asks a leader with no linked account to link it where the request may be their own', async () => {
     const LINK = 'to see whether they are banned or suspended.';
     const page = async (discordUserId: string | null, banned: string[]) => {
-      const { get, activeMemberIds } = await setup({
+      const { get, bannedAmong } = await setup({
         rows: [eventRequestRow({ discordUserId })],
         viewerMeetupId: null,
         banned,
       });
       const { text } = await get(QUEUE);
-      return { text: text.replace(/\s+/g, ' '), activeMemberIds };
+      return { text: text.replace(/\s+/g, ' '), bannedAmong };
     };
     // The same words whether or not they are, and it is not even read.
     const own = await page(null, ['4242']);
     expect(own.text).toContain(LINK);
     expect(own.text).toContain(APPROVE);
     expect(own.text).not.toMatch(MARKED);
-    expect(own.activeMemberIds.mock.calls.flat(2)).not.toContain('4242');
+    expect(
+      own.bannedAmong.mock.calls.flatMap(([asked]) => asked.meetupIds),
+    ).not.toContain('4242');
     expect((await page(null, [])).text).toContain(LINK);
     const other = await page('323456789012345678', ['4242']);
     expect(other.text).toContain(badge('Banned'));

@@ -90,9 +90,15 @@ vi.mock('../../../src/web/host/hostServices.js', async (importOriginal) => ({
 
 const TIP = 'Arrive 10 minutes early to greet people. 💡';
 
-function requestContent({ withTip }: { withTip: boolean }) {
+function requestContent({
+  withTip,
+  by = 'member-1',
+}: {
+  withTip: boolean;
+  by?: string;
+}) {
   return [
-    `❗<@member-1> is requesting the creation of a new Meetup event.❗`,
+    `❗<@${by}> is requesting the creation of a new Meetup event.❗`,
     `**Meetup User ID**: 238429835`,
     `**Number of hosted events**: 3`,
     `**Event Date**: 2026-11-14`,
@@ -213,6 +219,19 @@ describe('approving a guest-host event request', () => {
       await refusedWith(
         "**Banned.** Their event can't be published while the ban is active, so nothing was approved.",
       );
+    });
+
+    it('asks about the Discord account on the post as well', async () => {
+      refused('banned');
+      const made = approveInteraction(
+        requestContent({ withTip: false, by: '111111111111111111' }),
+      );
+      await handler.meetupRequestApproveEventHandler(made.interaction);
+      expect(REQUEST_DEPS.resolve).toHaveBeenCalledWith({
+        meetupMemberId: '238429835',
+        alsoDiscordId: '111111111111111111',
+      });
+      expect(meetup.createEvent).not.toHaveBeenCalled();
     });
 
     it('gives no reason to an organizer outside Leadership, or when that is not known', async () => {

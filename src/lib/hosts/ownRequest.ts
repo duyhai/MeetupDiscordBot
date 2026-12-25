@@ -1,5 +1,11 @@
 import type { EventRequest } from '../repositories/postgresEventRequestRepository.js';
 
+/** The accounts saved on a request: whose it is, and who the ban check is about. */
+export type RequestHost = Pick<
+  EventRequest,
+  'discordUserId' | 'meetupMemberId'
+>;
+
 /** Every Meetup member we know a leader to be. */
 export interface ViewerMeetupIds {
   /** The Meetup account linked to their Discord account; undefined: none. */
@@ -14,7 +20,7 @@ export interface ViewerMeetupIds {
  * queue, on Home or in Discord.
  */
 export const isOwnRequest = (
-  r: Pick<EventRequest, 'discordUserId' | 'meetupMemberId'>,
+  r: RequestHost,
   viewer: { discordUserId: string; meetupIds: ReadonlySet<string> },
 ): boolean =>
   r.discordUserId === viewer.discordUserId ||

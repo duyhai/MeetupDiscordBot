@@ -412,6 +412,13 @@ describe('publishRequest', () => {
     );
     expect(meetup.createEvent).not.toHaveBeenCalled();
     expect(row().failure).toBe(PUBLISH_FAILURES.notAHost);
+    // Asked about the request, so both accounts on it are known.
+    expect(d.tierOf).toHaveBeenCalledWith(
+      expect.objectContaining({
+        meetupMemberId: row().meetupMemberId,
+        discordUserId: row().discordUserId,
+      }),
+    );
   });
 
   it('an unusable organizer login or tier check fails without a Meetup write', async () => {

@@ -22,6 +22,7 @@ import {
 import { TIP_LINE } from '../../lib/hosts/requestPost.js';
 import {
   ExistingEvent,
+  PUBLISH_FAILURES,
   PublishOutcome,
   STUCK_PUBLISHING_MS,
   canDeny,
@@ -616,7 +617,12 @@ interface CardContext {
   linkFirst?: boolean;
   /** Whether they are banned or suspended; undefined: not read (see standingsOf). */
   standing?: CardStanding;
+  /** Why publishing failed is not for this viewer (see reasonHiddenOf). */
+  reasonHidden?: boolean;
 }
+
+/** In place of a reason that could tell someone about themselves. */
+const REASON_HIDDEN = "This request can't be published.";
 
 /** Exported for its tests. */
 export function requestCard(
@@ -704,7 +710,13 @@ export function requestCard(
     </p>
     ${r.denyReason ? html`<p>Reason: ${memberText(r.denyReason)}</p>` : ''}
     ${checklistRecord(context.checklist)}
-    ${r.failure ? html`<p class="note attn wrap-anywhere">${r.failure}</p>` : ''}
+    ${
+      r.failure
+        ? html`<p class="note attn wrap-anywhere">
+            ${context.reasonHidden ? REASON_HIDDEN : r.failure}
+          </p>`
+        : ''
+    }
     ${
       meetup
         ? html`<p>
@@ -753,6 +765,8 @@ type QueueView = {
   linkFirst?: Set<string>;
   /** By request id, for a leader and never their own; absent: not read. */
   standings: Map<string, CardStanding>;
+  /** By request id: those whose failure is shown without its reason. */
+  reasonHidden: Set<string>;
   counts: StatusCounts;
   /** Publishes that got stuck; none when they could not be read. */
   stuck: EventRequest[];
@@ -792,6 +806,7 @@ function queueBody(
       own: r.discordUserId === viewerDiscordId || mine.has(r.id),
       linkFirst: view.linkFirst?.has(r.id),
       standing: view.standings.get(r.id),
+      reasonHidden: view.reasonHidden.has(r.id),
     });
   const lists =
     view.kind === 'default'
@@ -990,27 +1005,51 @@ export function registerHostRequestRoutes(
               const linkFirst = (r: EventRequest) =>
                 deps.viewerMeetupId !== undefined &&
                 mayBeOwnRequest(r, { meetupId: viewer.linked });
-              const byMember = await readStandings(
-                deps,
-                others
-                  .filter((r) => !linkFirst(r))
-                  .map((r) => r.meetupMemberId),
-              );
-              return new Map<string, CardStanding>(
-                others.flatMap((r): [string, CardStanding][] => {
-                  if (linkFirst(r)) {
-                    return [[r.id, 'link-first']];
-                  }
-                  const standing = byMember.get(r.meetupMemberId);
-                  return standing ? [[r.id, standing]] : [];
-                }),
-              );
+              const asked = others.filter((r) => !linkFirst(r));
+              const standings = await readStandings(deps, asked);
+              return new Map<string, CardStanding>([
+                ...others
+                  .filter(linkFirst)
+                  .map((r) => [r.id, 'link-first'] as const),
+                ...asked.map((r, i) => [r.id, standings[i]] as const),
+              ]);
             },
             STANDING_DEADLINE_MS,
           );
           return read.ok
             ? read.value
             : new Map(open.map((r) => [r.id, 'unavailable'] as const));
+        };
+        // Where the reason a publish failed could tell the viewer about
+        // themselves: a request that is, or may be, their own, also when that
+        // can't be read. For a Moderator too, who sees the same cards.
+        const reasonHiddenOf = async (
+          rows: EventRequest[],
+        ): Promise<QueueView['reasonHidden']> => {
+          const refused = rows.filter(
+            (r) => r.failure === PUBLISH_FAILURES.notAHost,
+          );
+          if (refused.length === 0) {
+            return new Set();
+          }
+          const viewer = await loadOptional(
+            "the viewer's Meetup accounts",
+            () => viewerMeetupIds(deps, session.userId),
+            STANDING_DEADLINE_MS,
+          );
+          return new Set(
+            refused
+              .filter(
+                (r) =>
+                  !viewer.ok ||
+                  isOwnRequest(r, {
+                    discordUserId: session.userId,
+                    meetupIds: viewer.value.all,
+                  }) ||
+                  mayBeOwnRequest(r, { meetupId: viewer.value.linked }),
+              )
+              .map((r) => r.id),
+          );
         };
         // The new host marks: for a leader, on open requests of guest hosts.
         const newHostsFor = async (
@@ -1154,12 +1193,14 @@ export function registerHostRequestRoutes(
             FILTERED_LIMIT,
             status === 'published' || status === 'denied' ? 'newest' : 'oldest',
           );
-          const [checklists, hosts, newHosts, standings] = await Promise.all([
-            checklistsOf(listed.filter((r) => r.status !== 'pending')),
-            hostedOf(listed),
-            newHostsFor(listed),
-            standingsOf(listed),
-          ]);
+          const [checklists, hosts, newHosts, standings, reasonHidden] =
+            await Promise.all([
+              checklistsOf(listed.filter((r) => r.status !== 'pending')),
+              hostedOf(listed),
+              newHostsFor(listed),
+              standingsOf(listed),
+              reasonHiddenOf(listed),
+            ]);
           return {
             kind: 'one',
             status,
@@ -1168,6 +1209,7 @@ export function registerHostRequestRoutes(
             ...hosts,
             ...newHosts,
             standings,
+            reasonHidden,
             counts: await counting,
             stuck: await findingStuck,
           };
@@ -1177,12 +1219,14 @@ export function registerHostRequestRoutes(
           store.listByStatus(['failed', 'publishing']),
           store.listDecided(RECENT_DECIDED),
         ]);
-        const [checklists, hosts, newHosts, standings] = await Promise.all([
-          checklistsOf([...attention, ...decided]),
-          hostedOf([...pending, ...attention]),
-          newHostsFor([...pending, ...attention]),
-          standingsOf([...pending, ...attention]),
-        ]);
+        const [checklists, hosts, newHosts, standings, reasonHidden] =
+          await Promise.all([
+            checklistsOf([...attention, ...decided]),
+            hostedOf([...pending, ...attention]),
+            newHostsFor([...pending, ...attention]),
+            standingsOf([...pending, ...attention]),
+            reasonHiddenOf([...pending, ...attention, ...decided]),
+          ]);
         return {
           kind: 'default',
           pending,
@@ -1192,6 +1236,7 @@ export function registerHostRequestRoutes(
           ...hosts,
           ...newHosts,
           standings,
+          reasonHidden,
           counts: await counting,
           stuck: attention.filter((r) => isStuck(r, deps.now())),
         };

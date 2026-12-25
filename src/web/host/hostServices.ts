@@ -311,8 +311,13 @@ export function productionPublishDeps(
         ? { id: String(match.id), eventUrl: String(match.eventUrl) }
         : undefined;
     },
-    tierOf: async (meetupMemberId) =>
-      publishTier(await resolveHost(resolveDeps, { meetupMemberId })),
+    tierOf: async ({ meetupMemberId, discordUserId }) =>
+      publishTier(
+        await resolveHost(resolveDeps, {
+          meetupMemberId,
+          alsoDiscordId: discordUserId ?? undefined,
+        }),
+      ),
     alert: alertVia(getClient),
     now: () => new Date(),
   };
@@ -754,7 +759,7 @@ export function productionDiscordRequestDeps(
         names: async () => new Map<string, string>(),
       }),
     ),
-    standing: async (memberId) =>
+    standing: async (request) =>
       (
         await readStandings(
           {
@@ -762,9 +767,9 @@ export function productionDiscordRequestDeps(
             suspensions: () => PostgresSuspensionRepository.instance(),
             now: () => new Date(),
           },
-          [memberId],
+          [request],
         )
-      ).get(memberId) ?? { banned: false },
+      )[0],
     viewerMeetupIds: (discordUserId) =>
       viewerMeetupIds(
         {

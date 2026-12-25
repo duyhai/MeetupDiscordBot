@@ -22,9 +22,20 @@ const sources = (
   records: SuspensionRecord[],
   now = NOW,
 ): StandingSources => ({
-  bans: async () => ({ activeMemberIds: async () => new Set(banned) }),
+  bans: async () => ({
+    bannedAmong: async ({ meetupIds, discordIds }) => ({
+      meetupIds: meetupIds.filter((id) => banned.includes(id)),
+      discordIds: discordIds.filter((id) => banned.includes(id)),
+    }),
+  }),
   suspensions: async () => ({ listByMemberIds: async () => records }),
   now: () => now,
+});
+
+const DISCORD = '111111111111111111';
+const by = (meetupMemberId: string, discordUserId: string | null = null) => ({
+  meetupMemberId,
+  discordUserId,
 });
 
 describe('readStandings', () => {
@@ -34,21 +45,28 @@ describe('readStandings', () => {
         ['1', '4'],
         [record('2', '2026-12-14'), record('4', '2027-01-01')],
       ),
-      ['1', '2', '3', '4', '1'],
+      ['1', '2', '3', '4', '1'].map((id) => by(id)),
     );
-    expect(Object.fromEntries(standings)).toEqual({
-      '1': { banned: true },
-      '2': { banned: false, suspendedUntil: '2027-01-12' },
-      '3': { banned: false },
-      '4': { banned: true, suspendedUntil: '2027-01-30' },
-    });
+    expect(standings).toEqual([
+      { banned: true },
+      { banned: false, suspendedUntil: '2027-01-12' },
+      { banned: false },
+      { banned: true, suspendedUntil: '2027-01-30' },
+      { banned: true },
+    ]);
+  });
+
+  it('asks about the Discord account on a request too, for that request only', async () => {
+    expect(
+      await readStandings(sources([DISCORD], []), [by('2', DISCORD), by('2')]),
+    ).toEqual([{ banned: true }, { banned: false }]);
   });
 
   it('counts the last day in full, Pacific time, and nothing after it', async () => {
     // The last day is Jan 5: still on at 11 PM Pacific, over an hour later.
     const until5 = [record('2', '2026-12-07')];
     const at = async (now: string) =>
-      (await readStandings(sources([], until5, new Date(now)), ['2'])).get('2');
+      (await readStandings(sources([], until5, new Date(now)), [by('2')]))[0];
     expect(await at('2027-01-06T07:00:00Z')).toEqual({
       banned: false,
       suspendedUntil: '2027-01-05',
@@ -59,17 +77,17 @@ describe('readStandings', () => {
   it('gives the last day of several suspensions', async () => {
     const both = [record('2', '2027-01-01', 60), record('2', '2026-12-20')];
     expect(
-      (await readStandings(sources([], both), ['2'])).get('2'),
+      (await readStandings(sources([], both), [by('2')]))[0],
     ).toMatchObject({ suspendedUntil: '2027-03-01' });
   });
 
   it('rejects when either cannot be read, never "fine"', async () => {
     const down = async () => Promise.reject(new Error('down'));
     await expect(
-      readStandings({ ...sources([], []), bans: down }, ['1']),
+      readStandings({ ...sources([], []), bans: down }, [by('1')]),
     ).rejects.toThrow('down');
     await expect(
-      readStandings({ ...sources([], []), suspensions: down }, ['1']),
+      readStandings({ ...sources([], []), suspensions: down }, [by('1')]),
     ).rejects.toThrow('down');
   });
 });

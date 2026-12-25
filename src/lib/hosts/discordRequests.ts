@@ -30,6 +30,7 @@ import {
 } from './eventRequest.js';
 import { pacificDay } from './hostEvents.js';
 import {
+  type RequestHost,
   type ViewerMeetupIds,
   isOwnRequest,
   mayBeOwnRequest,
@@ -115,7 +116,7 @@ export interface DiscordRequestDeps {
    * Whether the host is banned or suspended, for the same private warning.
    * Rejects when it cannot be read.
    */
-  standing: (meetupMemberId: string) => Promise<Standing>;
+  standing: (request: RequestHost) => Promise<Standing>;
   /**
    * Who the presser is on Meetup, so that no leader is told this about
    * themselves. Rejects when it cannot be read.
@@ -316,8 +317,6 @@ const readFailed = (what: string, error: unknown) =>
     `${what} read failed: ${error instanceof Error ? error.name : 'Error'}`,
   );
 
-type RequestHost = Pick<EventRequest, 'discordUserId' | 'meetupMemberId'>;
-
 /** Whether the presser's own request it is. Rejects when that is not known. */
 async function whoseRequest(
   deps: Pick<DiscordRequestDeps, 'viewerMeetupIds'>,
@@ -357,7 +356,7 @@ async function standingWarning(
         if (whose !== 'other') {
           return whose === 'own' ? undefined : { text: STANDING_LINK_FIRST };
         }
-        const standing = await deps.standing(request.meetupMemberId);
+        const standing = await deps.standing(request);
         const labels = standingLabels(standing);
         if (standing.banned) {
           return { text: STANDING_REFUSED(labels), refused: true };
@@ -586,7 +585,10 @@ export async function postedRequestRefusal(
 ): Promise<string | undefined> {
   let resolution: HostResolution;
   try {
-    resolution = await deps.resolve({ meetupMemberId: request.meetupMemberId });
+    resolution = await deps.resolve({
+      meetupMemberId: request.meetupMemberId,
+      alsoDiscordId: request.discordUserId ?? undefined,
+    });
   } catch (error: unknown) {
     readFailed('Host', error);
     return PUBLISH_FAILURES.tierUnknown;

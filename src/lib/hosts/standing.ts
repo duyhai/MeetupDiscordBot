@@ -13,6 +13,7 @@ import {
 } from '../helpers/suspensionList.js';
 import type { PostgresBanRepository } from '../repositories/postgresBanRepository.js';
 import type { SuspensionRepository } from '../repositories/types.js';
+import type { RequestHost } from './ownRequest.js';
 
 export interface Standing {
   banned: boolean;
@@ -21,43 +22,46 @@ export interface Standing {
 }
 
 export interface StandingSources {
-  bans: () => Promise<Pick<PostgresBanRepository, 'activeMemberIds'>>;
+  bans: () => Promise<Pick<PostgresBanRepository, 'bannedAmong'>>;
   suspensions: () => Promise<Pick<SuspensionRepository, 'listByMemberIds'>>;
   now: () => Date;
 }
 
 /**
- * By Meetup id, for everyone asked about. Who counts as banned is the one
- * rule publishing uses too (bannedAccounts.ts). Rejects when either cannot be read; never "fine"
- * instead.
+ * One answer for each request, in their order. Who counts as banned is the
+ * one rule publishing uses too (bannedAccounts.ts), asked about both accounts
+ * on the request. A suspension goes by the Meetup account. Rejects when
+ * either cannot be read; never "fine" instead.
  */
 export async function readStandings(
   sources: StandingSources,
-  memberIds: string[],
-): Promise<Map<string, Standing>> {
-  const ids = [...new Set(memberIds)];
+  requests: RequestHost[],
+): Promise<Standing[]> {
+  const ids = [...new Set(requests.map((r) => r.meetupMemberId))];
+  const discordIds = requests
+    .map((r) => r.discordUserId)
+    .filter((id) => id !== null);
   const [banned, records] = await Promise.all([
-    sources.bans().then((repo) => repo.activeMemberIds(ids)),
+    sources
+      .bans()
+      .then((repo) => repo.bannedAmong({ meetupIds: ids, discordIds })),
     sources.suspensions().then((repo) => repo.listByMemberIds(ids)),
   ]);
   const now = sources.now();
-  return new Map(
-    ids.map((id) => {
-      const days = records
-        .filter((r) => r.memberId === id && isSuspensionActive(r, now))
-        .map(lastSuspendedDay)
-        .sort();
-      return [
-        id,
-        {
-          banned: banned.has(id),
-          ...(days.length === 0
-            ? {}
-            : { suspendedUntil: days[days.length - 1] }),
-        },
-      ];
-    }),
-  );
+  return requests.map(({ meetupMemberId, discordUserId }) => {
+    const days = records
+      .filter(
+        (r) => r.memberId === meetupMemberId && isSuspensionActive(r, now),
+      )
+      .map(lastSuspendedDay)
+      .sort();
+    return {
+      banned:
+        banned.meetupIds.includes(meetupMemberId) ||
+        (discordUserId !== null && banned.discordIds.includes(discordUserId)),
+      ...(days.length === 0 ? {} : { suspendedUntil: days[days.length - 1] }),
+    };
+  });
 }
 
 /** "Banned", "Suspended until Jan 12, 2027", both or none. */

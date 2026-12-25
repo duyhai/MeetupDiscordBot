@@ -10,6 +10,7 @@ import {
   productionDiscordRequestDeps,
   productionFeedbackTickDeps,
   productionHostChanges,
+  productionPublishDeps,
   recreateCancelEnabled,
   cohostFinderChannelId,
   requestsChannelId,
@@ -198,6 +199,32 @@ describe('productionDecisionDeps', () => {
   });
 });
 
+describe('productionPublishDeps', () => {
+  it('asks the ban list about both accounts on the request', async () => {
+    const isBanned = vi.fn(async () => true);
+    vi.spyOn(PostgresBanRepository, 'instance').mockResolvedValue({
+      isBanned,
+    } as never);
+    vi.spyOn(PostgresMemberRepository, 'instance').mockResolvedValue({
+      findByMeetupId: async () => undefined,
+    } as never);
+    try {
+      expect(
+        await productionPublishDeps(() => undefined).tierOf({
+          meetupMemberId: '4242',
+          discordUserId: '111111111111111111',
+        }),
+      ).toBe('not-a-host');
+      expect(isBanned).toHaveBeenCalledWith({
+        meetupIds: ['4242'],
+        discordIds: ['111111111111111111'],
+      });
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+});
+
 describe('productionDiscordRequestDeps', () => {
   it("asks the decision's own Leadership check before the new host warning", () => {
     // The same function, so the warning can never go to another role.
@@ -212,7 +239,7 @@ describe('productionDiscordRequestDeps', () => {
       const bans = vi
         .spyOn(PostgresBanRepository, 'instance')
         .mockResolvedValue({
-          activeMemberIds: async () => new Set(['3']),
+          bannedAmong: async () => ({ meetupIds: ['3'], discordIds: [] }),
         } as never);
       vi.spyOn(PostgresSuspensionRepository, 'instance').mockResolvedValue({
         listByMemberIds: async () => [
@@ -224,12 +251,13 @@ describe('productionDiscordRequestDeps', () => {
         ],
       } as never);
       const { standing } = productionDiscordRequestDeps(() => undefined);
-      expect(await standing('3')).toEqual({
+      const request = { meetupMemberId: '3', discordUserId: null };
+      expect(await standing(request)).toEqual({
         banned: true,
         suspendedUntil: '2027-01-12',
       });
       bans.mockRejectedValue(new Error('down'));
-      await expect(standing('3')).rejects.toThrow('down');
+      await expect(standing(request)).rejects.toThrow('down');
     } finally {
       vi.useRealTimers();
       vi.restoreAllMocks();
