@@ -63,7 +63,7 @@ describe('one person at one event, marked in two places', () => {
     ['no-show', 'yes', 'counts:site'],
     ['no-show', NOBODY, 'counts:site'],
     [NOBODY, 'no-show', 'counts:meetup'],
-    ['no-show', 'attended', 'differs:no-show/attended'],
+    ['no-show', 'attended', 'counts:site differs:no-show/attended'],
     ['forgiven', 'no-show', 'forgiven:host'],
     ['forgiven', 'yes', 'forgiven:host'],
     ['forgiven', 'attended', 'forgiven:host'],
@@ -75,8 +75,10 @@ describe('one person at one event, marked in two places', () => {
     expect(outcome(site, meetup)).toBe(expected);
   });
 
-  it.each(CAME)('%s on our site means they came', (answer) => {
-    expect(outcome(answer, 'no-show')).toBe(`differs:${answer}/no-show`);
+  it.each(CAME)('%s on our site: only a no-show on Meetup counts', (answer) => {
+    expect(outcome(answer, 'no-show')).toBe(
+      `counts:meetup differs:${answer}/no-show`,
+    );
     expect(outcome(answer, 'yes')).toBe('nothing');
     expect(outcome(answer, 'attended')).toBe('nothing');
     expect(outcome(answer, NOBODY)).toBe('nothing');
@@ -212,7 +214,7 @@ describe('leadership decides a difference', () => {
         outcome('here', 'no-show', undefined, [
           decision({ ...other, counts: false }),
         ]),
-      ).toBe('differs:here/no-show');
+      ).toBe('counts:meetup differs:here/no-show');
     }
   });
 });
@@ -231,7 +233,7 @@ describe('a no-show is forgiven, or that is taken back', () => {
       expect(outcome('no-show', 'yes', NONE, [], forgive(role))).toBe(by);
       expect(outcome(NOBODY, 'no-show', NONE, [], forgive(role))).toBe(by);
       expect(outcome(NOBODY, 'yes', INSIDE, [], forgive(role))).toBe(by);
-      // Nor does one that waits for leadership.
+      // Nor does one the two places differ about.
       expect(outcome('here', 'no-show', NONE, [], forgive(role))).toBe(by);
     },
   );
@@ -269,20 +271,22 @@ describe('a no-show is forgiven, or that is taken back', () => {
     expect(outcome('forgiven', 'no-show', NONE, [], back)).toBe('counts:both');
     expect(outcome('forgiven', 'yes', NONE, [], back)).toBe('counts:site');
     expect(outcome('no-show', 'excused', NONE, [], back)).toBe('counts:both');
-    // A contradiction waits again.
+    // Leadership is asked again.
     expect(outcome('here', 'no-show', NONE, [], back)).toBe(
-      'differs:here/no-show',
+      'counts:meetup differs:here/no-show',
     );
   });
 
   it('taken back by leadership, then decided: the answer holds', () => {
     const back = forgive('leadership', false);
     // The mark says forgiven, or Meetup says excused: both are a no-show now.
-    for (const [site, meetup, differs, source] of [
-      ['forgiven', 'attended', 'differs:no-show/attended', 'site'],
-      ['here', 'excused', 'differs:here/no-show', 'both'],
+    for (const [site, meetup, differs, source, open] of [
+      ['forgiven', 'attended', 'differs:no-show/attended', 'site', 'site'],
+      ['here', 'excused', 'differs:here/no-show', 'both', 'meetup'],
     ] as const) {
-      expect(outcome(site, meetup, NONE, [], back)).toBe(differs);
+      expect(outcome(site, meetup, NONE, [], back)).toBe(
+        `counts:${open} ${differs}`,
+      );
       expect(
         outcome(
           site,
@@ -368,16 +372,14 @@ describe('what can be decided at all', () => {
   );
 
   it.each(pairs)(
-    'Meetup %s and our site %s: exactly the ones that wait',
+    'Meetup %s and our site %s: exactly the ones leadership is asked about',
     (meetupSaid, siteSaid) => {
       const now = outcome(
         siteSaid === 'late-drop' ? undefined : (siteSaid as SiteAnswer),
         meetupSaid === 'unmarked' ? undefined : meetupSaid,
         siteSaid === 'late-drop' ? INSIDE : undefined,
       );
-      expect(canBeDecided(meetupSaid, siteSaid)).toBe(
-        now.startsWith('differs:'),
-      );
+      expect(canBeDecided(meetupSaid, siteSaid)).toBe(now.includes('differs:'));
     },
   );
 });

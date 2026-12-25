@@ -366,8 +366,8 @@ const meetup = {
           report.cases
             .find((c) => c.member.id === id)
             ?.counted.map((e) => `${e.id}/${e.source}`);
-        // Meetup's no-show at 9005 is contradicted by our "here".
-        expect(counted(on, '1001')).toEqual(['9019/meetup']);
+        // Our "here" at 9005 does not hold Meetup's no-show back.
+        expect(counted(on, '1001')).toEqual(['9005/meetup', '9019/meetup']);
         // Ours in April and at 9019, Meetup's at 9005.
         expect(counted(on, '1002')).toEqual([
           '8410/site',

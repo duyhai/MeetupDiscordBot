@@ -124,7 +124,7 @@ export interface NoShowDifferencePayload {
   member: MemberRef;
   meetupSays: MeetupSaid;
   siteSays: SiteSays;
-  /** Leadership's answer when the report was built; absent while it waits (and counts nowhere). */
+  /** Leadership's answer when the report was built; absent until then (merge.ts says what counts). */
   decision?: 'count' | 'were-there';
   /** A mark changed after that answer: it stands, and leadership is asked again. */
   again?: true;

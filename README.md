@@ -713,11 +713,12 @@ imported; ones already stored stay as they are and can still be lifted.
     the no-show. Otherwise
     it is kept as long as the forgiveness; nothing deletes that by age.
   - *The rule* is one pure function, `src/lib/noShows/merge.ts`. A person
-    counts once per event. When the two places contradict each other it counts
-    nowhere until leadership decides on the month's workspace page: "Count as
-    a no-show" or "They were there". The decision stands when a mark changes
-    afterwards, and leadership is asked again. Meetup gives no time for its
-    marks, so a mark there that was changed and put back is not noticed.
+    counts once per event. A no-show in either place counts at once, also when
+    the other place says they came. Leadership is then asked on the month's
+    workspace page: "Count as a no-show" keeps it, "They were there" clears
+    it. The answer stands when a mark changes afterwards, and leadership is
+    asked again. Meetup gives no time for its marks, so a mark there that was
+    changed and put back is not noticed.
   - *Not attended.* Someone marked as a no-show on our site also does not
     count as attended (`src/lib/noShows/attendance.ts`), as someone Meetup
     marks already does not. That covers the three-event bar, the leaderboard's
@@ -725,11 +726,13 @@ imported; ones already stored stay as they are and can still be lifted.
     co-hosting page's steps, Where have we met, new attendance badges and the
     staff photo check list (who came lately, and to how many events). A
     forgiven no-show is not held against the person, but they were still not
-    there, so it does not count as attended. A mark that contradicts Meetup's
-    "attended" changes nothing until leadership counts it. Hosting an event
-    is not attending it: hosted counts, medals and streaks stay as they are.
-    The notes on Wrapped, host profiles, retention and Where have we met say
-    so while it counts.
+    there, so it does not count as attended. A no-show on our site also stands
+    against Meetup's "attended", until leadership says they were there. Someone
+    Meetup itself has as a no-show stays not attended until Meetup is
+    corrected, whatever our site or leadership says. Hosting an event is not
+    attending it: hosted counts, medals and streaks stay as they are. The notes
+    on Wrapped, host profiles, retention and Where have we met say so while it
+    counts.
   - *Marks that cannot be read.* A page waits at most a second, then shows
     Meetup's numbers. Pages that ask at the same time share one read, and
     the database ends each of its queries (the switches and the marks) after

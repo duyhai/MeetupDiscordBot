@@ -244,7 +244,7 @@ type Answer = 'here' | 'no-show';
       world.set(OLD, CASEY, 'NO_SHOW').set(LAST, CASEY, 'NO_SHOW');
       await mark(OLD, 'here');
       await buildAll();
-      expect(await counted(NOV)).toEqual([`${LAST}/meetup`]);
+      expect(await counted(NOV)).toEqual([`${OLD}/meetup`, `${LAST}/meetup`]);
       expect(await onHome()).toBe(1);
       expect(await decide(true)).toBe('saved');
       expect(await record()).toBe('no-show');
@@ -329,15 +329,15 @@ type Answer = 'here' | 'no-show';
       expect(await asked(SEPT)).toBe(false);
     });
 
-    it('a late no-show that Meetup contradicts counts nowhere, and leadership is asked', async () => {
+    it('a late no-show that Meetup contradicts counts, and leadership is asked', async () => {
       world.set(OLD, CASEY, 'ATTENDED').set(LAST, CASEY, 'NO_SHOW');
       await mark(OLD, 'here');
       await buildAll();
 
       await correct('no-show');
       await rebuild();
-      expect(await counted(SEPT)).toEqual([]);
-      expect(await counted(NOV)).toEqual([`${LAST}/meetup`]);
+      expect(await counted(SEPT)).toEqual([`${OLD}/site`]);
+      expect(await counted(NOV)).toEqual([`${OLD}/site`, `${LAST}/meetup`]);
       expect(await asked(SEPT)).toBe(true);
       // In September's report and in November's, and one to decide.
       expect(await onHome()).toBe(1);

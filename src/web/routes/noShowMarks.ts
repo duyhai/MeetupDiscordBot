@@ -264,7 +264,7 @@ const forgiveForm = (
 };
 
 function badgeOf(e: MarkEntry): SafeHtml {
-  if (e.changed && e.now !== 'waiting') {
+  if (e.changed && !e.undecided) {
     return html`<span class="badge neutral">Not settled</span>`;
   }
   switch (e.now) {
@@ -282,7 +282,7 @@ function badgeOf(e: MarkEntry): SafeHtml {
 function answerButtons(e: MarkEntry, v: View): SafeHtml {
   const action = localUrl(monthPath(DASHBOARD_PATHS.workspaceMarks, v.period));
   const name = nameOf(e);
-  if (e.changed && e.now !== 'waiting') {
+  if (e.changed && !e.undecided) {
     return html`<p class="muted">${CHANGED}</p>`;
   }
   const button = (counts: boolean, label: string) =>
@@ -474,9 +474,9 @@ function differsSection(
     body: html`${
       entries.length > 0
         ? html`<p>
-              Our site and Meetup say different things about these people. They
-              are not counted until someone on the Leadership Team decides.
-              Nothing is changed on Meetup.
+              Our site and Meetup say different things about these people. Each
+              one counts as a no-show unless someone on the Leadership Team
+              decides they were there. Nothing is changed on Meetup.
             </p>
             <p class="muted">
               "${COUNT}" also corrects our own check-in record. A mark on Meetup
@@ -499,6 +499,7 @@ function cardLines(
   mine: MarkEntry[],
   href: ((e: MarkEntry) => string) | undefined,
 ): SafeHtml | '' {
+  const differ = mine.filter((e) => e.undecided && e.now === 'counted');
   const waiting = mine.filter((e) => e.now === 'waiting');
   const forgiven = mine.filter((e) => e.now === 'forgiven');
   // A forgiven one has its line, and is out of the numbers here already.
@@ -510,12 +511,15 @@ function cardLines(
       !(e.now === 'waiting' && e.inReport === 'counted'),
   );
   const changed = mine.filter(
-    (e) => e.changed && e.now !== 'waiting' && e.now !== 'forgiven',
+    (e) => e.changed && !e.undecided && e.now !== 'forgiven',
   );
-  const end =
-    waiting.length > 0 && href
-      ? html`<a href="${localUrl(href(waiting[0]))}">See marks that differ</a>`
-      : 'The Leadership Team is deciding.';
+  const end = (list: MarkEntry[], otherwise: string) => {
+    return href
+      ? html`<a href="${localUrl(href(list[0]))}">See marks that differ</a>`
+      : otherwise;
+  };
+  const canClear = 'The Leadership Team can decide they were there.';
+  const deciding = 'The Leadership Team is deciding.';
   return html`${
     forgiven.length > 0
       ? html`<p class="muted">
@@ -533,10 +537,27 @@ function cardLines(
         </p>`
       : ''
   }${
+    differ.length === 1
+      ? html`<p class="note attn">
+          1 no-show counts though our site and Meetup differ:
+          ${eventDay(differ[0])}. ${bothSay(differ[0])} ${end(differ, canClear)}
+        </p>`
+      : ''
+  }${
+    differ.length > 1
+      ? html`<div class="note attn">
+          ${differ.length} no-shows count though our site and Meetup differ:
+          <ul>
+            ${differ.map((e) => html`<li>${eventDay(e)}. ${bothSay(e)}</li>`)}
+          </ul>
+          ${end(differ, canClear)}
+        </div>`
+      : ''
+  }${
     waiting.length === 1
       ? html`<p class="note attn">
           1 more is not counted yet: ${eventDay(waiting[0])}.
-          ${bothSay(waiting[0])} ${end}
+          ${bothSay(waiting[0])} ${end(waiting, deciding)}
         </p>`
       : ''
   }${
@@ -546,7 +567,7 @@ function cardLines(
           <ul>
             ${waiting.map((e) => html`<li>${eventDay(e)}. ${bothSay(e)}</li>`)}
           </ul>
-          ${end}
+          ${end(waiting, deciding)}
         </div>`
       : ''
   }${pending.map(
@@ -601,18 +622,18 @@ function forgiveButton(
 
 /** The line a moderator sees in place of the list: how many, and nobody's name. */
 function moderatorLine(entries: MarkEntry[]): SafeHtml | '' {
-  const waiting = entries.filter((e) => e.now === 'waiting').length;
-  if (waiting === 0) {
+  const differ = entries.filter((e) => e.undecided).length;
+  if (differ === 0) {
     return '';
   }
-  return waiting === 1
+  return differ === 1
     ? html`<p class="note info">
-        1 mark differs between our site and Meetup. It is not counted yet. The
-        Leadership Team is deciding.
+        1 mark differs between our site and Meetup. It counts as a no-show
+        unless the Leadership Team decides they were there.
       </p>`
     : html`<p class="note info">
-        ${waiting} marks differ between our site and Meetup. They are not
-        counted yet. The Leadership Team is deciding.
+        ${differ} marks differ between our site and Meetup. They count as
+        no-shows unless the Leadership Team decides they were there.
       </p>`;
 }
 
@@ -674,7 +695,7 @@ export async function loadPageMarks(
   const differs = all.filter((e) => e.differs && e.now !== 'forgiven');
   // The ones that waited when the report was built come first, so an answer
   // does not move an entry while someone works through the list.
-  const isWaited = (e: MarkEntry) => e.inReport === 'waiting';
+  const isWaited = (e: MarkEntry) => e.wasUndecided;
   const lists = {
     marks: [
       ...differs.filter(isWaited),
