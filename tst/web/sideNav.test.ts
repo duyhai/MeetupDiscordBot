@@ -233,6 +233,14 @@ describe('the staff side list on a computer', () => {
     );
   });
 
+  it('the suspension records are cards too where their columns do not fit, and no word is broken to squeeze in', () => {
+    const css = STYLE.value;
+    expect(css).toContain(
+      '@container staff-main (max-width:34.98em){nav.side~main table.records,nav.side~main table.records tbody{display:block}',
+    );
+    expect(css).not.toContain('table.records:not(.voided)');
+  });
+
   it('with little room the Banned rows, and with very little every table, take their phone layout', () => {
     const css = STYLE.value;
     expect(css).toContain(
@@ -259,6 +267,12 @@ describe('the staff side list on a computer', () => {
     );
     expect(STYLE.value).toContain(
       ':root[data-palette="potluck"] nav.side~main table.stack th{letter-spacing:0}}',
+    );
+  });
+
+  it("Event changes' Details has room for the word CANCELLED in Potluck, the widest letters", () => {
+    expect(STYLE.value).toContain(
+      ':root[data-palette="potluck"] nav.side~main td[data-label="Details"]{min-width:6rem}',
     );
   });
 
