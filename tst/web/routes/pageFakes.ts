@@ -735,12 +735,20 @@ export const WORKSPACE_SEED = (): WorkspaceSeed => ({
   events: [],
 });
 
-/** listRows' first sort key: 0 to do, 1 on hold, 2 done. */
-const statusGroup = (status: WorkspaceStatus): number => {
-  if (OPEN_STATUSES.includes(status)) {
+/** As the repository: in the latest report, or decided before a rebuild dropped it. */
+const counted = (row: WorkspaceRow): boolean =>
+  row.inLatestSnapshot ||
+  ['suspended', 'voided', 'skipped'].includes(row.status);
+
+/** listRows' first sort key: 0 to do, 1 on hold, 2 done, 3 not counted. */
+const statusGroup = (row: WorkspaceRow): number => {
+  if (!counted(row)) {
+    return 3;
+  }
+  if (OPEN_STATUSES.includes(row.status)) {
     return 0;
   }
-  return PARKED_STATUSES.includes(status) ? 1 : 2;
+  return PARKED_STATUSES.includes(row.status) ? 1 : 2;
 };
 
 const periodMatch = (a: Period, b: Period) =>
@@ -766,13 +774,13 @@ export function fakeWorkspace(seed: WorkspaceSeed = WORKSPACE_SEED()) {
         // As the repository: to do, then on hold, then done (a stable sort,
         // so seed order stands within each group).
         [...inMonth(period)]
-          .sort((a, b) => statusGroup(a.status) - statusGroup(b.status))
+          .sort((a, b) => statusGroup(a) - statusGroup(b))
           .slice(page.offset, page.offset + Math.min(50, page.limit)),
     ),
     rowPosition: vi.fn(
       async (period: Period, rowId: number): Promise<number | undefined> => {
         const ordered = [...inMonth(period)].sort(
-          (a, b) => statusGroup(a.status) - statusGroup(b.status),
+          (a, b) => statusGroup(a) - statusGroup(b),
         );
         const index = ordered.findIndex((r) => r.id === rowId);
         return index === -1 ? undefined : index + 1;
@@ -811,7 +819,7 @@ export function fakeWorkspace(seed: WorkspaceSeed = WORKSPACE_SEED()) {
           Partial<Record<WorkspaceStatus, number>>
         >();
         for (const period of periods) {
-          for (const row of inMonth(period).filter((r) => r.inLatestSnapshot)) {
+          for (const row of inMonth(period).filter(counted)) {
             const key = periodKey(period);
             const month = counts.get(key) ?? {};
             month[row.status] = (month[row.status] ?? 0) + 1;
