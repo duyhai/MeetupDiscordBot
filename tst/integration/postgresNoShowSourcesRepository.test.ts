@@ -2,10 +2,13 @@ import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import type { CheckinAnswer } from '../../src/lib/checkin/types.js';
+import { ensureBanSchema } from '../../src/lib/repositories/postgresBanRepository.js';
 import {
   PostgresCheckinRepository,
   ensureCheckinSchema,
 } from '../../src/lib/repositories/postgresCheckinRepository.js';
+import { ensureCohostSchema } from '../../src/lib/repositories/postgresCohostRepository.js';
+import { ensureFeedbackSchema } from '../../src/lib/repositories/postgresFeedbackRepository.js';
 import {
   PostgresNoShowSourcesRepository,
   ensureNoShowDecisionSchema,
@@ -28,7 +31,7 @@ const NOV = { year: 2026, month: 11 };
 (POSTGRES_AVAILABLE ? describe : describe.skip)(
   'PostgresNoShowSourcesRepository',
   () => {
-    let schema: Awaited<ReturnType<typeof useIsolatedSchema>>;
+    let schema: { name: string; drop(): Promise<void> };
     let pool: pg.Pool;
     let repo: PostgresNoShowSourcesRepository;
     let checkin: PostgresCheckinRepository;
@@ -578,13 +581,18 @@ const NOV = { year: 2026, month: 11 };
           ' -c enable_indexscan=off -c enable_bitmapscan=off',
         )}`,
         max: 1,
+        application_name: other,
       });
       try {
         for (const [ensure, table, column] of [
           [ensureCheckinSchema, 'event_checkin_notes', 'kind'],
           [ensureNoShowDecisionSchema, 'no_show_decisions', 'site_said'],
+          [ensureCohostSchema, 'cohost_requests', 'status'],
+          [ensureFeedbackSchema, 'cohost_steps_done', 'step'],
+          [ensureBanSchema, 'member_ban_watch_state', 'name'],
         ] as const) {
           /* eslint-disable no-await-in-loop */
+          await ensure(pool);
           // The other one has its checks under the same names; ours is from
           // before a value was added, so the start has to look further.
           await pool.query(
@@ -607,8 +615,9 @@ const NOV = { year: 2026, month: 11 };
           const waits = async () =>
             (
               await pool.query(
-                'SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))',
-                [rows[0].pid],
+                `SELECT 1 FROM pg_stat_activity
+                  WHERE $1 = ANY(pg_blocking_pids(pid)) AND application_name = $2`,
+                [rows[0].pid, other],
               )
             ).rowCount;
           while (!done && !(await waits())) {

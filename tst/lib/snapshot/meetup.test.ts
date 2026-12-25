@@ -283,9 +283,10 @@ describe('snapshot queries', () => {
         'Member.id',
         'Member.name',
       ]);
-      // Going and waitlisted only: nobody who said no is read.
+      // Said yes (whatever attendance was marked since) and waitlisted only:
+      // nobody who said no is read.
       expect(String(getEventRsvpsForFees)).toMatch(
-        /rsvpStatus: \[YES, WAITLIST\]/,
+        /rsvpStatus: \[YES, WAITLIST, ATTENDED, NO_SHOW, EXCUSED_ABSENCE\]/,
       );
     });
 

@@ -57,12 +57,12 @@ export function venueName(venue: unknown): string | null {
  * "no such event" is EventNotFoundError while any other rejection is an
  * outage.
  *
- * Two differences from the fee read. The list is everyone who said yes,
- * including those Meetup's attendance screen has since marked attended or
- * no-show, so marking attendance on Meetup does not empty the page. Which
- * of the three Meetup says is not kept. And the event's length and its
- * venue's name are read, so the page knows when the event ends and can say
- * where it is. The event's own id is kept as Meetup gives it back.
+ * As in the fee read, the list is everyone who said yes, including those
+ * Meetup's attendance screen has since marked attended or no-show, so
+ * marking attendance on Meetup does not empty the page. Which of the three
+ * Meetup says is not kept. One difference: the event's length and its
+ * venue's name are read too, so the page knows when the event ends and can
+ * say where it is. The event's own id is kept as Meetup gives it back.
  */
 export async function readCheckinEvent(
   meetup: Pick<
@@ -84,22 +84,8 @@ export async function readCheckinEvent(
         venue = event?.venue;
         return event;
       },
-      getEventRsvpsForFees: async (eventId, pagination) => {
-        const page = await meetup.getEventRsvpsForCheckin(eventId, pagination);
-        return (
-          page && {
-            ...page,
-            edges: page.edges.map((edge) => ({
-              node:
-                edge.node &&
-                (edge.node.status === 'ATTENDED' ||
-                  edge.node.status === 'NO_SHOW')
-                  ? { ...edge.node, status: 'YES' }
-                  : edge.node,
-            })),
-          }
-        );
-      },
+      getEventRsvpsForFees: (eventId, pagination) =>
+        meetup.getEventRsvpsForCheckin(eventId, pagination),
     },
     meetupEventId,
     groupId,
