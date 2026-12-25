@@ -305,7 +305,11 @@ describe('hostPagesFromEnv (the pages production registers)', () => {
     decide.mockResolvedValue(false);
     const off = await req.get('/host/payment-details').set('Cookie', sid);
     expect(off.text).toContain('Event fees are off for you right now');
-    expect(off.text).not.toContain('class="item" href="/host/payment-details"');
+    // Something is saved, so the way to delete it stays in the menu.
+    expect(off.text).toContain('class="item" href="/host/payment-details"');
+    handlesOf.mockResolvedValue({});
+    const none = await req.get('/host').set('Cookie', sid);
+    expect(none.text).not.toContain('/host/payment-details');
   });
 
   it('an attendee is refused every route production registers, but their own', async () => {

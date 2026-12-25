@@ -161,10 +161,18 @@ const savedList = (handles: Handles) =>
     )}
   </ul>`;
 
-/** Event fees are off for them: what is left is to look and to delete. */
-const deleteOnly = (handles: Handles) =>
+/**
+ * Event fees are off for them, or (`on` undefined) that cannot be read:
+ * what is left is to look and to delete.
+ */
+const deleteOnly = (handles: Handles, on: false | undefined) =>
   html`<p>
-      Event fees are off for you right now, so you can only delete these.
+      ${
+        on === false
+          ? 'Event fees are off for you right now'
+          : 'We cannot tell right now if event fees are on for you'
+      },
+      so you can only delete these.
     </p>
     ${savedList(handles)}
     <div class="actions">${deleteAll()}</div>`;
@@ -285,25 +293,37 @@ function storeDown(res: Response, error: unknown): void {
 
 /**
  * Whether the account menu of every page after this one shows the item: to
- * a host, and to a member who still has details saved, while event fees are
- * on for them. Unreadable shows nothing. Register it after askCheckin.
+ * a host while event fees are on for them, and at any time to a host or a
+ * member who has details saved, so they can always find where to delete
+ * them. Unreadable shows nothing. Register it after askCheckin.
+ *
+ * It runs on every page, so: one read of one row by its key, none for a
+ * host with the switch on, and never longer than MENU_DEADLINE_MS.
  */
 export function askPaymentDetails(
   router: express.Router,
   deps: PaymentDetailsDeps,
 ): void {
-  router.use((async (_req, res, next) => {
+  router.use((async (req, res, next) => {
     const { session, checkinAsked } = hostLocals(res);
-    if (session.role === 'host' || session.role === 'member') {
+    // A photo has no menu, and one page can ask for many.
+    const hasMenu = req.get('sec-fetch-dest') !== 'image';
+    if (hasMenu && (session.role === 'host' || session.role === 'member')) {
       const from = Date.now();
       try {
         res.locals.showPaymentDetails = await withDeadline(
           MENU_DEADLINE_MS,
-          async () =>
-            (await deps.features.decide('event-fees', audienceOf(session))) &&
-            (session.role === 'host' ||
+          async () => {
+            const on = await deps.features.decide(
+              'event-fees',
+              audienceOf(session),
+            );
+            return (
+              (on && session.role === 'host') ||
               savedOnes(await (await deps.fees()).handlesOf(session.userId))
-                .length > 0),
+                .length > 0
+            );
+          },
         );
       } catch (error: unknown) {
         logger.warn(
@@ -388,11 +408,19 @@ export function registerPaymentDetails(
           : done === 'deleted' && !some
             ? information('Your payment details are deleted.')
             : '';
-      const on = await deps.features.decide('event-fees', audienceOf(session));
+      let on: boolean | undefined;
+      try {
+        on = await deps.features.decide('event-fees', audienceOf(session));
+      } catch (error: unknown) {
+        // Deleting does not wait for the switch, nor the word that it is done.
+        if (!some && done !== 'deleted') {
+          throw error;
+        }
+      }
       if (on && (some || session.role === 'host')) {
         show(res, form(session, viewOf(handles)), { notice });
       } else if (some) {
-        show(res, deleteOnly(handles));
+        show(res, deleteOnly(handles, on === undefined ? undefined : false));
       } else if (done === 'deleted') {
         // The last thing they could do here is done: say so, once.
         show(
@@ -418,7 +446,7 @@ export function registerPaymentDetails(
       const some = savedOnes(handles).length > 0;
       if (!(await deps.features.decide('event-fees', audienceOf(session)))) {
         if (some) {
-          show(res, deleteOnly(handles), {
+          show(res, deleteOnly(handles, false), {
             status: 403,
             notice: attention('Nothing was saved.'),
           });

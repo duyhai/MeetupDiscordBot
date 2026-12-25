@@ -639,7 +639,7 @@ describe('with the switch Off for them', () => {
     expect((await post(PAGE, { venmo: 'sample-dee' })).status).toBe(404);
   });
 
-  it('something saved: no menu item, nothing to add, and they can still delete', async () => {
+  it('something saved: nothing to add, and they can still delete', async () => {
     const { get, post, handles, store } = await setup({
       on: false,
       seed: saved,
@@ -653,7 +653,6 @@ describe('with the switch Off for them', () => {
     expect(text).toContain('@sample-dee');
     expect(text).toContain('Delete all');
     expect(text).not.toContain('type="text"');
-    expect(text).not.toContain(ITEM);
     const save = await post(PAGE, { ...UNTOUCHED, venmo: 'sample-newer' });
     expect(save.status).toBe(403);
     expect(squash(save.text)).toContain('Nothing was saved.');
@@ -666,12 +665,83 @@ describe('with the switch Off for them', () => {
     expect((await get(`${PAGE}?done=deleted`)).status).toBe(200);
   });
 
-  it('a switch that cannot be read: try again, but deleting works', async () => {
+  it.each([
+    ['a host', HOST],
+    ['a member who hosted before', MEMBER],
+  ])(
+    '%s: the menu item on any page while something is saved, and only then',
+    async (_who, who) => {
+      const { get, post, handles } = await setup({
+        who,
+        on: false,
+        seed: saved,
+      });
+      const has = async (path = '/path/guide') =>
+        squash((await get(path)).text).includes(ITEM);
+      expect(await has()).toBe(true);
+      await post(DELETE, {});
+      expect(await has()).toBe(false);
+      expect(await has(`${PAGE}?done=deleted`)).toBe(false);
+      // Another host's details are no reason.
+      handles.set(COHOST_ID, SAMPLE_HANDLES);
+      expect(await has()).toBe(false);
+    },
+  );
+
+  it('the menu asks the store once a page, and not for a photo', async () => {
+    const { get, store } = await setup({ on: false, seed: saved });
+    await get('/path/guide');
+    expect(store.handlesOf.mock.calls).toEqual([[HOST_ID]]);
+    await get('/path/guide').set('Sec-Fetch-Dest', 'image');
+    expect(store.handlesOf).toHaveBeenCalledTimes(1);
+  });
+
+  it('a host with the switch on is not looked up for the menu', async () => {
+    const { get, store } = await setup({ seed: saved });
+    expect(squash((await get('/path/guide')).text)).toContain(ITEM);
+    expect(store.handlesOf).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['fails', down],
+    ['never answers', () => new Promise<never>(() => {})],
+  ])(
+    'a store that %s: the page comes in time, without the item',
+    async (_how, read) => {
+      const { get, store } = await setup({ on: false, seed: saved });
+      store.handlesOf.mockImplementationOnce(read);
+      const from = Date.now();
+      const res = await get('/path/guide');
+      expect(Date.now() - from).toBeLessThan(2000);
+      expect(res.status).toBe(200);
+      expect(squash(res.text)).not.toContain(ITEM);
+    },
+  );
+
+  it('a switch that cannot be read: no item, and the page opens to delete', async () => {
     const { get, post, handles } = await setup({ on: 'down', seed: saved });
-    expect((await get(PAGE)).status).toBe(503);
+    const res = await get(PAGE);
+    expect(res.status).toBe(200);
+    const text = squash(res.text);
+    expect(text).toContain(
+      'We cannot tell right now if event fees are on for you, so you can only delete these.',
+    );
+    expect(text).toContain('@sample-dee');
+    expect(text).not.toContain('type="text"');
+    expect(text).not.toContain(ITEM);
     expect((await post(PAGE, UNTOUCHED)).status).toBe(503);
     expect((await post(DELETE, {})).status).toBe(303);
     expect(handles.has(HOST_ID)).toBe(false);
+    const done = await get(`${PAGE}?done=deleted`);
+    expect(done.status).toBe(200);
+    expect(done.text).toContain('Your payment details are deleted.');
+  });
+});
+
+describe('a switch that cannot be read, and nothing saved', () => {
+  it('try again', async () => {
+    const { get } = await setup({ on: 'down' });
+    expect((await get(PAGE)).status).toBe(503);
   });
 });
 

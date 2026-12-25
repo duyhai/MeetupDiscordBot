@@ -156,7 +156,7 @@ const remindersLink = (current: HostNavKey | undefined) => ({
   current: current === 'reminders',
 });
 
-/** Only for those who may use it, while event fees are on for them. */
+/** Only for those who may use it (askPaymentDetails). */
 const paymentDetailsLink = (current: HostNavKey | undefined) => ({
   href: localUrl(PAYMENT_DETAILS_PAGE),
   label: PAYMENT_DETAILS_TITLE,
