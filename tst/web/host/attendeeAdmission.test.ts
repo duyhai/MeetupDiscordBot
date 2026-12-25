@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import Configuration from '../../../src/configuration.js';
+import { payView } from '../../../src/lib/fees/payView.js';
 import { EventNotFoundError } from '../../../src/lib/fees/rsvpRead.js';
+import { readMeetupEventRsvps } from '../../../src/lib/hosts/meetupFeeRsvps.js';
 import type { FeePayment } from '../../../src/lib/repositories/postgresEventFeeRepository.js';
 import * as hostDeps from '../../../src/web/host/hostDeps.js';
 import {
@@ -10,9 +13,12 @@ import {
 import {
   COHOST_ID,
   EVENT_ID,
+  EVENT_START,
   HOST_ID,
+  SAMPLE_HANDLES,
   SLUG,
   eventFacts,
+  fakeFeeStore,
   fakeRsvps,
   sampleFee,
 } from './feeFakes.js';
@@ -108,6 +114,63 @@ describe('attendee admission', () => {
   it("someone who has not RSVP'd: not admitted", async () => {
     expect(await setup().admission(STRANGER, PAY)).toBe(false);
   });
+
+  it.each(['ATTENDED', 'NO_SHOW', 'EXCUSED_ABSENCE'])(
+    'marked %s on Meetup after the event: still admitted, and the pay page still opens',
+    async (status) => {
+      const rsvps = (eventId: string) =>
+        readMeetupEventRsvps(
+          {
+            getEventForFees: async () => ({
+              id: eventId,
+              title: 'Sample noodle night',
+              eventUrl: null,
+              dateTime: EVENT_START.toISOString(),
+              status: 'PAST',
+              group: { id: Configuration.meetup.groupId },
+              eventHosts: [{ member: { id: HOST_ID, name: 'Sample Dee' } }],
+            }),
+            getEventRsvpsForFees: async () => ({
+              pageInfo: {
+                hasNextPage: false,
+                hasPreviousPage: false,
+                startCursor: 'a',
+                endCursor: 'b',
+              },
+              totalCount: 1,
+              edges: [
+                {
+                  node: {
+                    status,
+                    guestsCount: 0,
+                    member: { id: ANN, name: 'Sample Ann' },
+                  },
+                },
+              ],
+            }),
+          },
+          eventId,
+        );
+      expect(await setup({ rsvps }).admission(ANN, PAY)).toBe(true);
+      expect(await setup({ rsvps }).admission(STRANGER, PAY)).toBe(false);
+
+      const { store } = fakeFeeStore({
+        fees: [sampleFee()],
+        handles: { [HOST_ID]: SAMPLE_HANDLES },
+      });
+      const view = await payView(
+        {
+          fees: store,
+          rsvps,
+          visible: async () => true,
+          now: () => EVENT_START.getTime() + 24 * 60 * 60 * 1000,
+        },
+        SLUG,
+        { meetupMemberId: ANN, leadership: false },
+      );
+      expect(view.kind).toBe('pay');
+    },
+  );
 
   it('an RSVP changed to no since: not admitted any more', async () => {
     const without = fakeRsvps({

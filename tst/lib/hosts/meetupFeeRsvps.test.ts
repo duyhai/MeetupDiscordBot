@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import Configuration from '../../../src/configuration.js';
+import { getEventRsvpsForFees } from '../../../src/lib/client/meetup/queries.js';
 import { EventNotFoundError } from '../../../src/lib/fees/rsvpRead.js';
 import { readMeetupEventRsvps } from '../../../src/lib/hosts/meetupFeeRsvps.js';
 
@@ -117,7 +118,7 @@ describe('readMeetupEventRsvps', () => {
       meetupWith([
         { status: 'NO', guestsCount: 0, member: { id: '5001', name: 'A' } },
         {
-          status: 'ATTENDED',
+          status: 'YES_PENDING_PAYMENT',
           guestsCount: 0,
           member: { id: '5002', name: 'B' },
         },
@@ -136,6 +137,47 @@ describe('readMeetupEventRsvps', () => {
       { meetupMemberId: '5005', name: 'Sample Eve', people: 1 },
     ]);
     expect(rsvps.standingOf('5001')).toEqual({ status: 'none' });
+    expect(rsvps.standingOf('5002')).toEqual({ status: 'none' });
+  });
+
+  it.each(['ATTENDED', 'NO_SHOW', 'EXCUSED_ABSENCE'])(
+    'someone the host has since marked %s on Meetup is still going, with their guests',
+    async (status) => {
+      const rsvps = await readMeetupEventRsvps(
+        meetupWith(
+          [
+            {
+              status,
+              guestsCount: 1,
+              member: { id: '5001', name: 'Sample Ann' },
+            },
+          ],
+          event({ status: 'PAST' }),
+        ),
+        '312000001',
+      );
+      expect(rsvps.standingOf('5001')).toEqual({
+        status: 'going',
+        people: 2,
+        guestsKnown: true,
+      });
+      expect(rsvps.going).toEqual([
+        { meetupMemberId: '5001', name: 'Sample Ann', people: 2 },
+      ]);
+      // Which mark it was is not carried anywhere.
+      expect(JSON.stringify(rsvps)).not.toContain(status);
+    },
+  );
+
+  it('asks Meetup for the attendance marks too, or it would leave those people out', () => {
+    const asked = /rsvpStatus: \[([^\]]*)\]/.exec(getEventRsvpsForFees)?.[1];
+    expect(asked?.split(/[\s,]+/).filter(Boolean)).toEqual([
+      'YES',
+      'WAITLIST',
+      'ATTENDED',
+      'NO_SHOW',
+      'EXCUSED_ABSENCE',
+    ]);
   });
 
   it('reads every page', async () => {
