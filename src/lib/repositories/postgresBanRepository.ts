@@ -38,6 +38,7 @@ import {
   isDiscordSource,
 } from '../bans/types.js';
 import type { AccountIds } from '../hosts/accountIds.js';
+import { bannedAmong, meetupIdOfAccount } from './bannedAccounts.js';
 import {
   DASHBOARD_LOCK_CLASS,
   dashboardPool,
@@ -886,24 +887,21 @@ export class PostgresBanRepository {
   }
 
   /**
-   * Which of these Meetup ids have an active ban. Only digit ids count; they
-   * are read MAX_ACTIVE_LOOKUP distinct ids per query, one query at a time,
-   * and none left runs no query (PR review M7: a month with more members
-   * than one chunk must not lose its ban status).
+   * Which of these Meetup ids count as banned (the rule: bannedAccounts.ts).
+   * Only digit ids count; they are read MAX_ACTIVE_LOOKUP distinct ids per
+   * query, one query at a time, and none left runs no query (PR review M7: a
+   * month with more members than one chunk must not lose its ban status).
    */
   async activeMemberIds(memberIds: string[]): Promise<Set<string>> {
     const ids = [...new Set(memberIds)].filter((id) => MEMBER_ID.test(id));
     const found = new Set<string>();
     for (let i = 0; i < ids.length; i += MAX_ACTIVE_LOOKUP) {
       // eslint-disable-next-line no-await-in-loop -- one chunk at a time on a small pool
-      const result = await this.pool.query<{ member_id: string }>(
-        `SELECT member_id FROM member_bans
-          WHERE lifted_at IS NULL AND member_id = ANY($1::text[])`,
-        [ids.slice(i, i + MAX_ACTIVE_LOOKUP)],
-      );
-      for (const r of result.rows) {
-        found.add(r.member_id);
-      }
+      const { meetupIds } = await bannedAmong(this.pool, {
+        meetupIds: ids.slice(i, i + MAX_ACTIVE_LOOKUP),
+        discordIds: [],
+      });
+      meetupIds.forEach((id) => found.add(id));
     }
     return found;
   }
@@ -928,6 +926,19 @@ export class PostgresBanRepository {
       this.pool,
       'ban identity transaction',
       async (client) => {
+        // As recording a ban does, and before the ban's row: a suspension
+        // being recorded for this account, or for the Meetup account a
+        // Discord one is linked to, is seen, or sees this.
+        const memberId =
+          kind === 'name'
+            ? undefined
+            : await meetupIdOfAccount(client, kind, value);
+        if (memberId !== undefined) {
+          await client.query(
+            "SELECT pg_advisory_xact_lock($1, hashtext('suspension:' || $2))",
+            [MEMBER_LOCK_CLASS, memberId],
+          );
+        }
         const reason = await refusalOf(client, banId, kind, value, true);
         if (reason !== undefined) {
           return { ok: false, reason } as const;
@@ -992,27 +1003,17 @@ export class PostgresBanRepository {
   }
 
   /**
-   * Whether an active ban records any of these accounts, as its main Meetup
-   * id or as another Meetup or Discord account written on it. Recorded ids
-   * only: never a name or a picture. One query; none when no id is valid.
+   * Whether any of these accounts of one person counts as banned (the rule:
+   * bannedAccounts.ts). No query when no id is valid.
    */
-  async isBanned({ meetupIds, discordIds }: AccountIds): Promise<boolean> {
-    const meetup = meetupIds.filter((id) => MEMBER_ID.test(id));
-    const discord = discordIds.filter((id) => DISCORD_ID_RE.test(id));
-    if (meetup.length === 0 && discord.length === 0) return false;
-    const result = await this.pool.query<{ banned: boolean }>(
-      `SELECT EXISTS (
-         SELECT 1 FROM member_bans b
-          WHERE b.lifted_at IS NULL
-            AND (b.member_id = ANY($1::text[])
-                 OR EXISTS (SELECT 1 FROM member_ban_identities i
-                             WHERE i.ban_id = b.id
-                               AND ((i.kind = 'meetup' AND i.value = ANY($1::text[]))
-                                 OR (i.kind = 'discord' AND i.value = ANY($2::text[])))))
-       ) AS banned`,
-      [meetup, discord],
-    );
-    return result.rows[0].banned;
+  async isBanned(accounts: AccountIds): Promise<boolean> {
+    const { meetupIds, discordIds } = await this.bannedAmong(accounts);
+    return meetupIds.length > 0 || discordIds.length > 0;
+  }
+
+  /** Which of these accounts, of any number of people, count as banned. */
+  async bannedAmong(accounts: AccountIds): Promise<AccountIds> {
+    return bannedAmong(this.pool, accounts);
   }
 
   /**

@@ -32,36 +32,41 @@ export const canBeMarked = (
   r.tier === 'regular' && r.status !== 'published' && r.status !== 'denied';
 
 /**
- * The viewer's own request: by the Discord account on it, or by any Meetup
- * member they are known to be (viewerMeetupIds.ts). Nothing about the viewer
- * is read, in the queue or on Home.
- */
-export const isOwnRequest = (
-  r: Pick<EventRequest, 'discordUserId' | 'meetupMemberId'>,
-  viewer: { discordUserId: string; meetupIds: ReadonlySet<string> },
-): boolean =>
-  r.discordUserId === viewer.discordUserId ||
-  viewer.meetupIds.has(r.meetupMemberId);
-
 /**
- * Whether a request may be the viewer's own without us knowing: they have
- * no linked Meetup account, and no Discord account was saved on it. What
- * was said about its host is then neither read nor shown.
+ * In place of what a leader may not read on a request that may be their own
+ * (mayBeOwnRequest), whether or not there is any: without a linked Meetup
+ * account they cannot be told apart from the person it is about. With
+ * `prompt` the button is here; without it, a way up to the page's one.
  */
-export const mayBeOwnRequest = (
-  r: Pick<EventRequest, 'discordUserId'>,
-  viewer: { meetupId: string | undefined },
-): boolean => viewer.meetupId === undefined && r.discordUserId === null;
+export function linkToRead(
+  hidden: { answers: boolean; standing: boolean },
+  prompt?: SafeHtml,
+): SafeHtml | '' {
+  const what = [
+    ...(hidden.answers ? ['what co-hosts said here'] : []),
+    ...(hidden.standing ? ['whether they are banned or suspended'] : []),
+  ].join(', and ');
+  if (what === '') {
+    return '';
+  }
+  return prompt === undefined
+    ? html`<p class="note">
+        <a href="#link-meetup">Link your Meetup account</a> to see ${what}.
+      </p>`
+    : html`<div class="note">
+        <p>Link your Meetup account to see ${what}.</p>
+        ${prompt}
+      </div>`;
+}
 
-/**
- * In place of the answers on such a request, whether or not there are any:
- * without a linked Meetup account a leader cannot be told apart from the
- * person an answer is about.
- */
-export const linkToRead = (viewer: LinkViewer, requestId: string) =>
-  html`<div class="note">
-    <p>Link your Meetup account to see what co-hosts said here.</p>
-    ${linkMeetupPrompt(viewer, `request-${requestId}`)}
+/** The page's one button, where several requests need it (linkToRead). */
+export const linkForAll = (viewer: LinkViewer): SafeHtml =>
+  html`<div class="card" id="link-meetup">
+    <p>
+      Link your Meetup account to see everything on the requests below that ask
+      for it.
+    </p>
+    ${linkMeetupPrompt(viewer, 'host-requests')}
   </div>`;
 
 export const NEW_HOST_BADGE = html`<span class="badge info">New host</span>`;

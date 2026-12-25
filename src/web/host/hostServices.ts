@@ -51,6 +51,7 @@ import { HostEventsDeps, hostedEvents } from '../../lib/hosts/hostEvents.js';
 import { PostgresEventAnnouncementRepository } from '../../lib/repositories/postgresEventAnnouncementRepository.js';
 import type { AnnounceRouteDeps } from './announcePage.js';
 import { PublishDeps, publishRequest } from '../../lib/hosts/publishRequest.js';
+import { readStandings } from '../../lib/hosts/standing.js';
 import { DiscordRequestDeps } from '../../lib/hosts/discordRequests.js';
 import {
   DecisionDeps,
@@ -95,6 +96,7 @@ import { withDeadline } from '../../util/deadline.js';
 import { getRandomTip } from '../../util/tips.js';
 import { dashboardOrigin } from '../dashboardDeps.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
+import { viewerMeetupIds } from '../routes/viewerMeetupIds.js';
 import { discordRoleCheck, discordRoleIds } from '../roleGate.js';
 import { hostRoleChecks, sharedRoleReads } from './hostRoles.js';
 import { SessionStore } from '../session.js';
@@ -310,8 +312,13 @@ export function productionPublishDeps(
         ? { id: String(match.id), eventUrl: String(match.eventUrl) }
         : undefined;
     },
-    tierOf: async (meetupMemberId) =>
-      publishTier(await resolveHost(resolveDeps, { meetupMemberId })),
+    tierOf: async ({ meetupMemberId, discordUserId }) =>
+      publishTier(
+        await resolveHost(resolveDeps, {
+          meetupMemberId,
+          alsoDiscordId: discordUserId ?? undefined,
+        }),
+      ),
     alert: alertVia(getClient),
     now: () => new Date(),
   };
@@ -756,6 +763,25 @@ export function productionDiscordRequestDeps(
         names: async () => new Map<string, string>(),
       }),
     ),
+    standing: async (request) =>
+      (
+        await readStandings(
+          {
+            bans: () => PostgresBanRepository.instance(),
+            suspensions: () => PostgresSuspensionRepository.instance(),
+            now: () => new Date(),
+          },
+          [request],
+        )
+      )[0],
+    viewerMeetupIds: (discordUserId) =>
+      viewerMeetupIds(
+        {
+          viewerMeetupId: resolveDeps.meetupIdForDiscord,
+          eventRequests: () => PostgresEventRequestRepository.instance(),
+        },
+        discordUserId,
+      ),
     tip: getRandomTip,
     alert: alertVia(getClient),
     origin: dashboardOrigin(),

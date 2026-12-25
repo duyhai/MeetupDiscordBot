@@ -23,6 +23,7 @@ import type {
   FeedbackAsk,
   RecentAnswer,
 } from '../../lib/repositories/postgresFeedbackRepository.js';
+import type { ViewerMeetupIds } from '../../lib/hosts/ownRequest.js';
 import { dashboardLocals } from '../dashboardRouter.js';
 import { SafeHtml, html, localUrl } from '../html.js';
 import { memberLink } from '../links.js';
@@ -32,7 +33,7 @@ import type { DashboardPageDeps } from './dashboardPages.js';
 import { resultNotice } from './hostRequests.js';
 import { LinkViewer, linkMeetupPrompt } from './linkMeetup.js';
 import { newHostBox } from './newHostBox.js';
-import { ViewerMeetupIds, viewerMeetupIds } from './viewerMeetupIds.js';
+import { viewerMeetupIds } from './viewerMeetupIds.js';
 import { leadershipOf } from './workspaceActions.js';
 
 const logger = new Logger({ name: 'dashboard' });

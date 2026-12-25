@@ -31,6 +31,7 @@ import {
   NewEventRequest,
 } from '../../../src/lib/repositories/postgresEventRequestRepository.js';
 import { GUEST_HOST_EVENT_DESCRIPTION } from '../../../src/templates/createEventTemplate.js';
+import type { Standing } from '../../../src/lib/hosts/standing.js';
 import { eventRequestRow } from '../../web/routes/pageFakes.js';
 
 // The real wrapper runs in one test below; only its staff-channel line is stubbed.
@@ -142,6 +143,12 @@ function setup(
     leader?: boolean | Error | 'never';
     /** The New host read; an Error: it cannot be read. Default: not new. */
     newHost?: 'new' | 'not-new' | 'off' | Error;
+    /** Banned or suspended; an Error: it cannot be read; 'never': it hangs. Default: neither. */
+    standing?: Standing | Error | 'never';
+    /** The presser's linked Meetup id; null: none; an Error: it cannot be read. */
+    linked?: string | null | Error;
+    /** Meetup ids the presser sent requests as. */
+    sentAs?: string[];
   } = {},
 ) {
   const store = memoryStore(options.rows);
@@ -181,10 +188,32 @@ function setup(
     }
     return options.newHost ?? 'not-new';
   });
+  const standing = vi.fn(async (_request: unknown) => {
+    if (options.standing instanceof Error) {
+      throw options.standing;
+    }
+    if (options.standing === 'never') {
+      return new Promise<Standing>(() => undefined);
+    }
+    return options.standing ?? { banned: false };
+  });
+  const viewerMeetupIds = vi.fn(async (_discordUserId: string) => {
+    const { linked = '9001', sentAs = [] } = options;
+    if (linked instanceof Error) {
+      throw linked;
+    }
+    return {
+      linked: linked ?? undefined,
+      all: new Set(linked === null ? sentAs : [linked, ...sentAs]),
+    };
+  });
   const deps: DiscordRequestDeps = {
     isLeadership,
     leadershipDeadlineMs: 20,
     newHost,
+    standing,
+    viewerMeetupIds,
+    standingDeadlineMs: 20,
     now: () => NOW,
     resolve: vi.fn(async () => options.resolution ?? HOST),
     store: async () => store,
@@ -204,6 +233,7 @@ function setup(
     publish,
     mirror,
     isLeadership,
+    standing,
     newHost,
   };
 }
@@ -837,6 +867,235 @@ describe('Approve on a new host', () => {
       { url: `${ORIGIN}/requests/17` },
       { custom_id: 'request-approve-anyway:17:2' },
     ]);
+  });
+
+  describe('from someone banned or suspended', () => {
+    const LOOK = 'Look at the request before you approve.';
+    const REFUSED =
+      "Their event can't be published while the ban is active, so nothing was approved.";
+    const until = { banned: false, suspendedUntil: '2027-01-12' };
+
+    it.each<[string, Standing | Error | 'never', string]>([
+      ['suspended', until, `**Suspended until Jan 12, 2027.** ${LOOK}`],
+      [
+        'not known, the read failed',
+        new Error('db down'),
+        `We can't check whether this person is banned or suspended right now. ${LOOK}`,
+      ],
+      [
+        'not known, the read hangs',
+        'never',
+        `We can't check whether this person is banned or suspended right now. ${LOOK}`,
+      ],
+    ])(
+      'warns a leader privately, and decides nothing: %s',
+      async (_what, standing, text) => {
+        const { decide, sent, mirror, ...made } = await press({
+          rows: [
+            eventRequestRow({
+              id: '17',
+              version: 2,
+              discordUserId: '323456789012345678',
+            }),
+          ],
+          leader: true,
+          standing,
+        });
+        expect(made.standing).toHaveBeenCalledWith(
+          expect.objectContaining({
+            meetupMemberId: '4242',
+            discordUserId: '323456789012345678',
+          }),
+        );
+        expect(decide).not.toHaveBeenCalled();
+        // The post everyone in the channel can see stays as it was.
+        expect(mirror).not.toHaveBeenCalled();
+        expect(sent).toHaveLength(1);
+        expect(sent[0]).toMatchObject({
+          content: text,
+          ephemeral: true,
+          allowedMentions: { parse: [] },
+        });
+        expect(sent[0].components[0].toJSON().components).toMatchObject([
+          { label: 'Open the request', url: `${ORIGIN}/requests/17` },
+          { label: 'Approve anyway', custom_id: 'request-approve-anyway:17:2' },
+        ]);
+      },
+    );
+
+    // Publishing refuses someone banned, so nothing may say it could go on.
+    it.each<[string, Standing, 'new' | 'not-new', string]>([
+      ['banned', { banned: true }, 'not-new', `**Banned.** ${REFUSED}`],
+      [
+        'banned and suspended',
+        { ...until, banned: true },
+        'not-new',
+        `**Banned. Suspended until Jan 12, 2027.** ${REFUSED}`,
+      ],
+      ['banned, a new host', { banned: true }, 'new', `**Banned.** ${REFUSED}`],
+    ])(
+      'does not offer Approve anyway to someone %s',
+      async (_what, standing, newHost, text) => {
+        const { decide, sent, mirror } = await press({
+          leader: true,
+          newHost,
+          standing,
+        });
+        expect(decide).not.toHaveBeenCalled();
+        expect(mirror).not.toHaveBeenCalled();
+        expect(sent).toHaveLength(1);
+        expect(sent[0]).toMatchObject({
+          content: text,
+          ephemeral: true,
+          allowedMentions: { parse: [] },
+        });
+        expect(sent[0].components[0].toJSON().components).toMatchObject([
+          { label: 'Open the request', url: `${ORIGIN}/requests/17` },
+        ]);
+        expect(sent[0].components[0].toJSON().components).toHaveLength(1);
+      },
+    );
+
+    it('answers an earlier Approve anyway the same once they are banned', async () => {
+      const again = async (standing: Standing | Error) => {
+        const { deps, decide } = setup({
+          rows: [eventRequestRow({ id: '17', version: 2 })],
+          leader: true,
+          standing,
+        });
+        const { interaction, followUp } = buttonInteraction(
+          'request-approve-anyway:17:2',
+        );
+        await handleApproveAnywayPress(deps, interaction);
+        return { decide, text: replyText(followUp) };
+      };
+      const banned = await again({ banned: true });
+      expect(banned.decide).not.toHaveBeenCalled();
+      expect(banned.text).toBe(`**Banned.** ${REFUSED}`);
+      // Anything else was already warned about: it goes on.
+      expect((await again(until)).decide).toHaveBeenCalledTimes(1);
+      expect((await again(new Error('down'))).decide).toHaveBeenCalledTimes(1);
+    });
+
+    it('says both when they are suspended and a new host', async () => {
+      const { sent } = await press({
+        leader: true,
+        newHost: 'new',
+        standing: until,
+      });
+      expect(sent[0].content).toBe(
+        `**Suspended until Jan 12, 2027.** ${LOOK}\n${NEW}`,
+      );
+    });
+
+    it('is asked for a Community Host as well', async () => {
+      const { decide, sent } = await press({
+        rows: [eventRequestRow({ id: '17', version: 2, tier: 'promoted' })],
+        leader: true,
+        standing: { banned: true },
+      });
+      expect(decide).not.toHaveBeenCalled();
+      expect(sent[0].content).toBe(`**Banned.** ${REFUSED}`);
+    });
+
+    it('is never told or even read for anyone outside Leadership', async () => {
+      const { sent, standing } = await press({
+        leader: false,
+        standing: { banned: true },
+        decide: () => ({ code: 'not-leadership' }),
+      });
+      expect(standing).not.toHaveBeenCalled();
+      expect(JSON.stringify(sent)).not.toMatch(/banned|suspended/i);
+    });
+
+    const fromMeetup = eventRequestRow({
+      id: '17',
+      version: 2,
+      discordUserId: null,
+      meetupMemberId: '4242',
+    });
+
+    it.each<[string, EventRequest, Parameters<typeof setup>[0]]>([
+      [
+        'sent with this Discord account',
+        { ...fromMeetup, discordUserId: LEADER },
+        {},
+      ],
+      [
+        'sent from a Meetup sign-in, their account linked',
+        fromMeetup,
+        { linked: '4242' },
+      ],
+      [
+        'sent as a Meetup account they used before',
+        fromMeetup,
+        { linked: '9001', sentAs: ['4242'] },
+      ],
+    ])(
+      'is not told to a leader about their own request: %s',
+      async (_what, row, viewer) => {
+        const { sent, standing, decide } = await press({
+          rows: [row],
+          leader: true,
+          standing: { ...until, banned: true },
+          ...viewer,
+        });
+        expect(standing).not.toHaveBeenCalled();
+        expect(decide).toHaveBeenCalledTimes(1);
+        expect(JSON.stringify(sent)).not.toMatch(/banned|suspended/i);
+      },
+    );
+
+    it.each<[string, Standing]>([
+      ['banned', { banned: true }],
+      ['neither', { banned: false }],
+    ])(
+      'asks a leader with no linked account to link it when the request may be their own, the same whether they are (%s)',
+      async (_what, answer) => {
+        const { sent, standing, decide } = await press({
+          rows: [fromMeetup],
+          leader: true,
+          standing: answer,
+          linked: null,
+        });
+        expect(standing).not.toHaveBeenCalled();
+        expect(decide).not.toHaveBeenCalled();
+        expect(sent[0].content).toBe(
+          `Link your Meetup account to see whether this person is banned or suspended, then press Approve again. ${LOOK}`,
+        );
+        // To link, right here; and still a look first, or going on.
+        const rows = sent[0].components.map((row) => row.toJSON().components);
+        expect(rows).toMatchObject([
+          [
+            { label: 'Open the request' },
+            { custom_id: 'request-approve-anyway:17:2' },
+          ],
+          [{ custom_id: 'sync_meetup_account', label: 'Link Meetup Account' }],
+        ]);
+      },
+    );
+
+    it('still tells a leader with no linked account about a request that names someone else', async () => {
+      const { sent } = await press({
+        rows: [{ ...fromMeetup, discordUserId: DISCORD }],
+        leader: true,
+        standing: { banned: true },
+        linked: null,
+      });
+      expect(sent[0].content).toBe(`**Banned.** ${REFUSED}`);
+      expect(sent[0].components).toHaveLength(1);
+    });
+
+    it('says it cannot be checked when it is not known whose request it is', async () => {
+      const { sent, standing } = await press({
+        rows: [fromMeetup],
+        leader: true,
+        standing: { banned: true },
+        linked: new Error('db down'),
+      });
+      expect(standing).not.toHaveBeenCalled();
+      expect(sent[0].content).toContain("We can't check whether this person");
+    });
   });
 
   it('leaves Deny as it is', async () => {
