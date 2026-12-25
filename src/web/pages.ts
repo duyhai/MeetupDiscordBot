@@ -1596,7 +1596,7 @@ background:var(--raised)}
 .pl-how{display:flex;flex-wrap:wrap;align-items:center;gap:6px;scroll-margin:8rem 0 11rem}
 .pl-target{position:absolute;scroll-margin-top:8rem}
 .pl-how b{font-size:var(--t-sm)}
-.pl-how button{padding:4px 9px;font-size:var(--t-sm)}
+.pl-how button{gap:0;padding:4px 9px;font-size:var(--t-sm)}
 .pl-how button.on{color:var(--ok-ink);background:var(--ok-soft);border-color:var(--ok-ink)}
 .pl-do{display:flex;align-items:center;gap:var(--s3)}
 .pl-do .why{font-size:var(--t-sm);color:var(--muted)}
