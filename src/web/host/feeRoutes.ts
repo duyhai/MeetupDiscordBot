@@ -44,7 +44,7 @@ import {
   typedView,
 } from './feePages.js';
 import { dayLabel, hostPage, unavailable } from './hostPageKit.js';
-import { hostLocals } from './hostRouter.js';
+import { FEE_PRESSES_PER_MINUTE, hostLocals } from './hostRouter.js';
 import {
   FEE_COPY_SCRIPT,
   FEE_PREVIEW_SCRIPT,
@@ -76,7 +76,11 @@ export type FeeStore = Pick<
   | 'tick'
 >;
 
-/** Fee pages one host may open in a minute. Each can cost Meetup reads. */
+/**
+ * Fee pages one host may open in a minute. Each can cost Meetup reads. The
+ * paid list has its own, larger limit: it reads Meetup only for an event
+ * whose fee is this host's.
+ */
 export const FEE_VIEWS_PER_MINUTE = 30;
 
 export interface FeeRouteDeps {
@@ -93,7 +97,7 @@ export interface FeeRouteDeps {
    */
   names: (meetupMemberIds: string[]) => Promise<ReadonlyMap<string, string>>;
   features: Pick<FeatureService, 'enabled'>;
-  /** GET /fee, /fee/tell and /fee/paid, per host; default FEE_VIEWS_PER_MINUTE. */
+  /** GET /fee and /fee/tell, per host; default FEE_VIEWS_PER_MINUTE. */
   viewLimiter?: FixedWindowLimiter;
   /** The activity log in Discord. Never given a handle. */
   audit: (entry: LogEntry) => Promise<unknown>;
@@ -176,19 +180,27 @@ export function registerFeeRoutes(
   const viewLimiter =
     deps.viewLimiter ?? new FixedWindowLimiter(FEE_VIEWS_PER_MINUTE, 60_000);
 
+  const paidViewLimiter = new FixedWindowLimiter(
+    FEE_PRESSES_PER_MINUTE,
+    60_000,
+  );
+
   /** After hostsInAudience, on the GETs. */
-  const limited: RequestHandler = (_req, res, next) => {
-    if (viewLimiter.take(hostLocals(res).session.userId)) {
-      next();
-      return;
-    }
-    res.set('Retry-After', '60');
-    refuse(
-      res,
-      429,
-      'That is a lot of fee pages in one minute. Please wait a minute, then try again.',
-    );
+  const limitedBy = (limiter: FixedWindowLimiter): RequestHandler => {
+    return (_req, res, next) => {
+      if (limiter.take(hostLocals(res).session.userId)) {
+        next();
+        return;
+      }
+      res.set('Retry-After', '60');
+      refuse(
+        res,
+        429,
+        'That is a lot of fee pages in one minute. Please wait a minute, then try again.',
+      );
+    };
   };
+  const limited = limitedBy(viewLimiter);
 
   /** Outside the audience these addresses do not exist; hosts only inside it. */
   const hostsInAudience: RequestHandler = (async (_req, res, next) => {
@@ -517,6 +529,13 @@ export function registerFeeRoutes(
       return undefined;
     }
     const own = fee;
+    // As load() does, removed or not: the rows are kept from the day the
+    // event is on now.
+    if (rsvps && rsvps.startsAt.getTime() !== fee.eventStart.getTime()) {
+      await store
+        .refreshEventStart(fee.id, rsvps.startsAt)
+        .catch(() => undefined);
+    }
     const list = async () => {
       const payments = await store.paymentsOf(own.id);
       const known = new Set(
@@ -577,7 +596,11 @@ export function registerFeeRoutes(
     };
   }
 
-  router.get('/fee/paid', hostsInAudience, limited, (async (req, res, next) => {
+  router.get('/fee/paid', hostsInAudience, limitedBy(paidViewLimiter), (async (
+    req,
+    res,
+    next,
+  ) => {
     const loaded = await loadPaid(req.query.event, res, next);
     if (!loaded) {
       return;

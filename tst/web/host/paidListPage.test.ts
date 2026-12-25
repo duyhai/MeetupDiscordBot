@@ -5,6 +5,7 @@ import {
   EventNotFoundError,
   EventRsvpFacts,
 } from '../../../src/lib/fees/rsvpRead.js';
+import { FEE_PRESSES_PER_MINUTE } from '../../../src/web/host/hostRouter.js';
 import {
   FeeRouteDeps,
   registerFeeRoutes,
@@ -58,6 +59,8 @@ async function setup(
     names?: FeeRouteDeps['names'];
     now?: Date;
     payments?: typeof PAID_PAYMENTS;
+    /** Whether fees are on, as the router's press limit asks it. */
+    presses?: () => Promise<boolean>;
   } = {},
 ) {
   const fake = fakeFeeStore({
@@ -80,6 +83,7 @@ async function setup(
   const { req, cache } = await makeHostApp({
     resolve: vi.fn().mockResolvedValue(options.who ?? HOST),
     pages: (router) => registerFeeRoutes(router, deps),
+    ...(options.presses ? { feePresses: options.presses } : {}),
   });
   const sid = await signInWithDiscord(req);
   const raw = [...cache.values.entries()].find(([key]) =>
@@ -115,9 +119,16 @@ async function setup(
         amount: String(over.amount ?? 1500 * (over.people ?? 1)),
         people: String(over.people ?? 1),
       });
+  const post = (path: string) =>
+    req
+      .post(`/host${path}`)
+      .set('Cookie', sid)
+      .set('Origin', ORIGIN)
+      .type('form')
+      .send({ _csrf: csrfToken, event: EVENT_ID });
   const stateOf = (id: string) =>
     fake.payments.find((p) => p.meetupMemberId === id)?.state;
-  return { ...fake, get, tick, stateOf, names, deps };
+  return { ...fake, get, tick, post, stateOf, names, deps };
 }
 
 /** The redrawn list in a JSON answer. */
@@ -310,6 +321,27 @@ describe('the paid list', () => {
       expect(text).not.toContain('Copy a reminder');
     }
     expect(rowIn(cancelled.text, '6001')).toContain('Mark refunded');
+  });
+
+  it.each(['active', 'removed'] as const)(
+    'an event moved on Meetup: a %s fee is kept from its new day',
+    async (state) => {
+      const moved = new Date('2027-01-16T02:00:00Z');
+      const { get, fees } = await setup({
+        fee: { state },
+        event: { ...PAID_EVENT, startsAt: moved },
+      });
+      expect((await get()).status).toBe(200);
+      expect(fees.get('1')?.eventStart).toEqual(moved);
+    },
+  );
+
+  it('a moved date that cannot be saved does not take the list away', async () => {
+    const { get, store } = await setup({
+      event: { ...PAID_EVENT, startsAt: new Date('2027-01-16T02:00:00Z') },
+    });
+    store.refreshEventStart.mockRejectedValue(new Error('down'));
+    expect((await get()).status).toBe(200);
   });
 
   it('the store failing is a 503, not an empty list', async () => {
@@ -562,6 +594,46 @@ describe('a press on the paid list', () => {
     const res = await tick('6010', 'confirm', 'says_paid', { json: true });
     expect(res.status).toBe(503);
     expect(stateOf('6010')).toBe('says_paid');
+  });
+});
+
+describe('how many presses a minute', () => {
+  it('a host settling a long list is not stopped at 30, with or without scripts', async () => {
+    const { get, tick } = await setup({ presses: async () => true });
+    for (let i = 0; i < 40; i += 1) {
+      // Alternately paid and not: each is a press that counts.
+      const [action, from] =
+        i % 2 === 0 ? ['undo', 'paid'] : ['mark-paid', 'unpaid'];
+      // eslint-disable-next-line no-await-in-loop
+      expect((await tick('6001', action, from)).status).toBe(303);
+      // eslint-disable-next-line no-await-in-loop
+      expect((await get()).status).toBe(200);
+    }
+  });
+
+  it('stops at its own limit, and then other buttons still have theirs', async () => {
+    const { tick, post } = await setup({ presses: async () => true });
+    const statuses: number[] = [];
+    for (let i = 0; i < FEE_PRESSES_PER_MINUTE + 1; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      statuses.push((await tick('6001', 'confirm', 'says_paid')).status);
+    }
+    expect(statuses.slice(0, -1).every((status) => status === 303)).toBe(true);
+    expect(statuses.at(-1)).toBe(429);
+    expect((await post('/fee/remove')).status).toBe(303);
+  });
+
+  it.each([
+    ['fees are off for them', async () => false],
+    ['the flag cannot be read', () => Promise.reject(new Error('down'))],
+  ])('when %s, the general limit counts as before', async (_name, presses) => {
+    const { tick } = await setup({ presses });
+    const statuses: number[] = [];
+    for (let i = 0; i < 31; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      statuses.push((await tick('6001', 'confirm', 'says_paid')).status);
+    }
+    expect(statuses.at(-1)).toBe(429);
   });
 });
 

@@ -218,6 +218,15 @@ const CHECKIN_MARK = /^\/events\/([1-9][0-9]{0,19})\/checkin\/mark$/;
  */
 export const CHECKIN_MARKS_PER_MINUTE = 240;
 
+/** A press on a fee's paid list (feeRoutes.ts). */
+const FEE_PRESS_PATH = '/fee/paid/tick';
+/**
+ * Presses on paid lists one host may send in a minute, and views of them:
+ * without scripts each press is followed by one. A host settling a long
+ * list after the event passes the general action limit (30).
+ */
+export const FEE_PRESSES_PER_MINUTE = 120;
+
 /** PAY_RECHECK_PAGE, as the gate sees it. */
 const RECHECK_PATH = PAY_RECHECK_PAGE.slice(HOST_BASE.length);
 
@@ -408,6 +417,11 @@ export interface HostRouterDeps {
   checkin?: (session: HostSession) => Promise<boolean>;
   /** Marks per minute, per person and event; default CHECKIN_MARKS_PER_MINUTE. */
   checkinMarkLimiter?: FixedWindowLimiter;
+  /**
+   * Whether event fees are on for this session. Absent, false or failing,
+   * a press on a paid list is counted like any other action.
+   */
+  feePresses?: (session: HostSession) => Promise<boolean>;
   /** Caps "sign-in refused" audit posts; default 1 per hour per person. */
   refusedAuditLimiter?: FixedWindowLimiter;
   /**
@@ -553,6 +567,18 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
   const checkinMarkLimiter =
     deps.checkinMarkLimiter ??
     new FixedWindowLimiter(CHECKIN_MARKS_PER_MINUTE, 60_000);
+  const feePressLimiter = new FixedWindowLimiter(
+    FEE_PRESSES_PER_MINUTE,
+    60_000,
+  );
+  /** deps.feePresses; false when it cannot say. */
+  const feePressesOn = async (session: HostSession): Promise<boolean> => {
+    try {
+      return (await deps.feePresses?.(session)) === true;
+    } catch {
+      return false;
+    }
+  };
   /** deps.checkin; "unknown" when it cannot say, which opens nothing. */
   const checkinFlag = async (
     session: HostSession,
@@ -2005,13 +2031,18 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     }
     const { session } = hostLocals(res);
     // A check-in mark has its own, larger budget, per person and event,
-    // and only while check-in is on for them. Everything else, and every
-    // check-in path with the flag off, is counted as it always was.
+    // and only while check-in is on for them; so has a press on a paid
+    // list, per person, while fees are. Everything else, and each of those
+    // with its flag off, is counted as it always was.
     const marking = req.method === 'POST' ? CHECKIN_MARK.exec(req.path) : null;
     const [limiter, key] =
       marking && (await checkinFlag(session)) === 'on'
         ? [checkinMarkLimiter, `${session.userId}:${marking[1]}`]
-        : [actionLimiter, session.userId];
+        : req.method === 'POST' &&
+            req.path === FEE_PRESS_PATH &&
+            (await feePressesOn(session))
+          ? [feePressLimiter, session.userId]
+          : [actionLimiter, session.userId];
     if (!limiter.take(key)) {
       res.set('Retry-After', String(limiter.retryAfterSec(key)));
       fail(res, 429);
