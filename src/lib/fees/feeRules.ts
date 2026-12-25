@@ -192,9 +192,22 @@ export function payByDate(eventLocalDay: string, payByDays: number): string {
   return day.toISOString().slice(0, 10);
 }
 
+/** The pay-by choices whose day is not over: today still counts. */
+export function openPayByDays(
+  eventLocalDay: string,
+  today: string,
+): PayByDays[] {
+  return PAY_BY_DAYS.filter((days) => payByDate(eventLocalDay, days) >= today);
+}
+
 /**
  * How long after the event its pay page still shows where to pay the host
  * (owner's decision N26). From then on the page shows no handle and says
  * to message the host; the rows themselves go at 90 days.
  */
 export const HANDLES_SHOWN_DAYS = 14;
+
+/** From then on, counted from the event's start as Meetup has it now. */
+export function payPageClosed(startsAt: Date, nowMs: number): boolean {
+  return nowMs >= startsAt.getTime() + HANDLES_SHOWN_DAYS * 24 * 60 * 60 * 1000;
+}
