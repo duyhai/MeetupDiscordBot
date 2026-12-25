@@ -100,6 +100,7 @@ const paid = (over: Partial<FeePayment> = {}): FeePayment => ({
   saidAt: new Date('2026-12-03T20:00:00Z'),
   settledAt: new Date('2026-12-06T20:00:00Z'),
   refundedAt: null,
+  version: 0,
   ...over,
 });
 

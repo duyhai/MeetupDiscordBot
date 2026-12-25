@@ -82,7 +82,7 @@ const codes = (...list: string[]) => {
     it('a table from before the refund date gets its columns, and an up-to-date one is not locked', async () => {
       await pool.query(
         `ALTER TABLE event_fee_payments DROP COLUMN refunded_at, DROP COLUMN earlier,
-           DROP COLUMN not_received_at, DROP COLUMN said_method`,
+           DROP COLUMN not_received_at, DROP COLUMN said_method, DROP COLUMN version`,
       );
       // And a trail from before "not received" and "paid how".
       await pool.query(
@@ -105,7 +105,10 @@ const codes = (...list: string[]) => {
         ),
       ).rejects.toThrow('event_fee_events_action_check');
       const made = await repo.setFee(fee(), HOST);
-      expect((await repo.openPayment(made.id, ANN, 1)).refundedAt).toBeNull();
+      expect(await repo.openPayment(made.id, ANN, 1)).toMatchObject({
+        refundedAt: null,
+        version: 0,
+      });
       // A reader holds the table; a second start must not wait for it.
       const reader = await pool.connect();
       try {
@@ -715,13 +718,22 @@ const codes = (...list: string[]) => {
     });
 
     describe('a press on the paid list', () => {
-      const press = (
+      const versionOf = async (feeId: string, id = ANN) =>
+        (await repo.paymentOf(feeId, id))?.version ?? 0;
+      /** The row without its version, which only ever goes up. */
+      const contentOf = async (feeId: string) => {
+        const row = await repo.paymentOf(feeId, ANN);
+        return row && { ...row, version: undefined };
+      };
+      /** By someone looking at the row as it is now, unless said otherwise. */
+      const press = async (
         feeId: string,
         action: Tick['action'],
         expected: Tick['expect'],
         over: Partial<Tick> = {},
       ) =>
         repo.tick({
+          version: await versionOf(feeId, over.meetupMemberId),
           feeId,
           meetupMemberId: ANN,
           actor: HOST,
@@ -799,6 +811,7 @@ const codes = (...list: string[]) => {
             expect: 'unpaid',
             people: 2,
             amountCents: 3000,
+            version: 0,
           }),
         ).toBe(true);
         expect(await repo.paymentOf(id, ANN)).toMatchObject({
@@ -828,17 +841,17 @@ const codes = (...list: string[]) => {
       it('refund, and undoing it, go between refunded and paid and keep the amount', async () => {
         const id = await said(2);
         await press(id, 'confirm', 'says_paid', { people: 2 });
-        const paid = await repo.paymentOf(id, ANN);
+        const paid = await contentOf(id);
         expect(paid?.refundedAt).toBeNull();
         expect(await press(id, 'refund', 'paid', { people: 2 })).toBe(true);
         // The day of the payment stays; the refund has its own.
-        expect(await repo.paymentOf(id, ANN)).toEqual({
+        expect(await contentOf(id)).toEqual({
           ...paid,
           state: 'refunded',
           refundedAt: expect.any(Date) as Date,
         });
         expect(await press(id, 'undo', 'refunded', { people: 2 })).toBe(true);
-        expect(await repo.paymentOf(id, ANN)).toEqual(paid);
+        expect(await contentOf(id)).toEqual(paid);
         expect((await trail(id)).slice(-2)).toEqual([
           `refund ${HOST} ${ANN} 3000 cents`,
           `undo ${HOST} ${ANN} from refunded, 3000 cents`,
@@ -996,18 +1009,19 @@ const codes = (...list: string[]) => {
         const id = await said();
         await press(id, 'confirm', 'says_paid');
         await press(id, 'refund', 'paid');
-        const refunded = await repo.paymentOf(id, ANN);
+        const refunded = await contentOf(id);
         await repo.sayPaid(id, ANN, 'zelle', 1, 1500);
         expect((await repo.paymentOf(id, ANN))?.refundedBefore).toBe(true);
         await press(id, 'not-received', 'says_paid');
-        expect(await repo.paymentOf(id, ANN)).toEqual({
+        expect(await contentOf(id)).toEqual({
           ...refunded,
           notReceivedAt: expect.any(Date) as Date,
         });
       });
 
-      const how = (feeId: string, over: Partial<PaidHow> = {}) =>
+      const how = async (feeId: string, over: Partial<PaidHow> = {}) =>
         repo.setPaidHow({
+          version: await versionOf(feeId),
           feeId,
           meetupMemberId: ANN,
           actor: HOST,
@@ -1040,6 +1054,83 @@ const codes = (...list: string[]) => {
         expect((await repo.paymentOf(id, ANN))?.method).toBeNull();
       });
 
+      it('"I never got this" acts on "says paid" alone, never on a paid row', async () => {
+        const id = await said();
+        await press(id, 'confirm', 'says_paid');
+        const before = await trail(id);
+        expect(await press(id, 'not-received', 'paid')).toBe(false);
+        expect((await repo.paymentOf(id, ANN))?.state).toBe('paid');
+        expect(await trail(id)).toEqual(before);
+      });
+
+      it('said paid, not received, said paid again: a press from before does nothing', async () => {
+        const id = await said();
+        const old = { version: await versionOf(id) };
+        expect(await press(id, 'not-received', 'says_paid', old)).toBe(true);
+        expect(await repo.sayPaid(id, ANN, 'venmo', 1, 1500)).toBe('said');
+        const row = await repo.paymentOf(id, ANN);
+        const before = await trail(id);
+        expect(await press(id, 'not-received', 'says_paid', old)).toBe(false);
+        expect(await press(id, 'confirm', 'says_paid', old)).toBe(false);
+        expect(await repo.paymentOf(id, ANN)).toEqual(row);
+        // Taken back by the person and said again: another claim too.
+        await repo.unsay(id, ANN);
+        await repo.sayPaid(id, ANN, 'venmo', 1, 1500);
+        const since = { version: row?.version };
+        expect(await press(id, 'not-received', 'says_paid', since)).toBe(false);
+        expect((await trail(id)).slice(0, before.length)).toEqual(before);
+        expect(await trail(id)).toHaveLength(before.length + 2);
+        expect(await press(id, 'not-received', 'says_paid')).toBe(true);
+      });
+
+      it('paid, taken back and paid again for the same amount: a press from before does nothing', async () => {
+        const { id } = await repo.setFee(fee(), HOST);
+        const none = { version: 0 };
+        // No row yet, then one made by the press.
+        expect(await press(id, 'mark-paid', 'unpaid', none)).toBe(true);
+        const old = { version: await versionOf(id) };
+        expect(await press(id, 'undo', 'paid', old)).toBe(true);
+        expect(await press(id, 'mark-paid', 'unpaid', none)).toBe(false);
+        expect(await press(id, 'mark-paid', 'unpaid')).toBe(true);
+        const before = await trail(id);
+        expect(await press(id, 'undo', 'paid', old)).toBe(false);
+        expect(await press(id, 'refund', 'paid', old)).toBe(false);
+        expect(await how(id, old)).toBe(false);
+        expect(await trail(id)).toEqual(before);
+        // A refund undone is another change; so is a refund made again.
+        const paid = { version: await versionOf(id) };
+        await press(id, 'refund', 'paid');
+        const refunded = { version: await versionOf(id) };
+        await press(id, 'undo', 'refunded');
+        expect(await press(id, 'refund', 'paid', paid)).toBe(false);
+        await press(id, 'refund', 'paid');
+        expect(await press(id, 'undo', 'refunded', refunded)).toBe(false);
+      });
+
+      it('each change by the person counts as one too: said, taken back, said again', async () => {
+        const id = await said();
+        expect(await versionOf(id)).toBe(1);
+        // Saying it twice changes nothing.
+        expect(await repo.sayPaid(id, ANN, 'venmo', 1, 1500)).toBe('already');
+        expect(await versionOf(id)).toBe(1);
+        await repo.unsay(id, ANN);
+        expect(await versionOf(id)).toBe(2);
+        await repo.sayPaid(id, ANN, 'venmo', 1, 1500);
+        expect(await versionOf(id)).toBe(3);
+      });
+
+      it('opening the page and answering "Paid how?" leave the version as it is', async () => {
+        const { id } = await repo.setFee(fee(), HOST);
+        await repo.openPayment(id, ANN, 1);
+        expect(await press(id, 'mark-paid', 'unpaid', { version: 0 })).toBe(
+          true,
+        );
+        const paid = { version: await versionOf(id) };
+        expect(await how(id, paid)).toBe(true);
+        expect(await how(id, paid)).toBe(true);
+        expect(await press(id, 'undo', 'paid', paid)).toBe(true);
+      });
+
       it('two different answers at once: one counts', async () => {
         const { id } = await repo.setFee(fee(), HOST);
         await press(id, 'mark-paid', 'unpaid');
@@ -1054,12 +1145,12 @@ const codes = (...list: string[]) => {
         await how(id, { seen: 'venmo' });
         await how(id, { method: 'zelle', seen: 'cash' });
         await press(id, 'refund', 'paid');
-        const refunded = await repo.paymentOf(id, ANN);
+        const refunded = await contentOf(id);
         expect(refunded?.method).toBe('zelle');
         await press(id, 'mark-paid', 'refunded');
         await how(id);
         await press(id, 'undo', 'paid');
-        expect(await repo.paymentOf(id, ANN)).toEqual(refunded);
+        expect(await contentOf(id)).toEqual(refunded);
         await press(id, 'undo', 'refunded');
         await press(id, 'undo', 'paid');
         expect(await repo.paymentOf(id, ANN)).toMatchObject({
@@ -1089,11 +1180,11 @@ const codes = (...list: string[]) => {
         const id = await said();
         await press(id, 'confirm', 'says_paid');
         await press(id, 'refund', 'paid');
-        const refunded = await repo.paymentOf(id, ANN);
+        const refunded = await contentOf(id);
         await repo.setFee(fee({ amountCents: 2000 }), HOST);
         const again = { people: 2, amountCents: 4000 };
         expect(await press(id, 'mark-paid', 'refunded', again)).toBe(true);
-        const paid = await repo.paymentOf(id, ANN);
+        const paid = await contentOf(id);
         expect(paid).toMatchObject({
           state: 'paid',
           code: refunded?.code,
@@ -1114,14 +1205,14 @@ const codes = (...list: string[]) => {
           `mark_paid ${HOST} ${ANN} 4000 cents`,
         ]);
         expect(await press(id, 'undo', 'paid', again)).toBe(true);
-        expect(await repo.paymentOf(id, ANN)).toEqual(refunded);
+        expect(await contentOf(id)).toEqual(refunded);
       });
 
       it('refunded, then they say they paid again, take it back, say it again and are confirmed', async () => {
         const id = await said();
         await press(id, 'confirm', 'says_paid');
         await press(id, 'refund', 'paid');
-        const refunded = await repo.paymentOf(id, ANN);
+        const refunded = await contentOf(id);
         expect(await repo.sayPaid(id, ANN, 'zelle', 2, 3000)).toBe('said');
         expect(await repo.paymentOf(id, ANN)).toMatchObject({
           state: 'says_paid',
@@ -1132,7 +1223,7 @@ const codes = (...list: string[]) => {
           refundedAt: null,
         });
         expect(await repo.unsay(id, ANN)).toBe('unsaid');
-        expect(await repo.paymentOf(id, ANN)).toEqual(refunded);
+        expect(await contentOf(id)).toEqual(refunded);
         await repo.sayPaid(id, ANN, 'zelle', 2, 3000);
         const two = { people: 2 };
         expect(await press(id, 'confirm', 'says_paid', two)).toBe(true);
@@ -1148,39 +1239,39 @@ const codes = (...list: string[]) => {
         const id = await said();
         await press(id, 'confirm', 'says_paid');
         await press(id, 'refund', 'paid');
-        const refunded = await repo.paymentOf(id, ANN);
+        const refunded = await contentOf(id);
         await repo.setFee(fee({ amountCents: 2000 }), HOST);
         expect(await repo.sayPaid(id, ANN, 'zelle', 1, 1500)).toBe('changed');
-        expect(await repo.paymentOf(id, ANN)).toEqual(refunded);
+        expect(await contentOf(id)).toEqual(refunded);
       });
 
       it('two refunds and a third payment: undoing step by step gives back each one as it was', async () => {
         const id = await said();
         await press(id, 'confirm', 'says_paid');
-        const steps = [await repo.paymentOf(id, ANN)];
+        const steps = [await contentOf(id)];
         await press(id, 'refund', 'paid');
-        steps.push(await repo.paymentOf(id, ANN));
+        steps.push(await contentOf(id));
         await repo.setFee(fee({ amountCents: 2000 }), HOST);
         const second = { amountCents: 2000 };
         expect(await press(id, 'mark-paid', 'refunded', second)).toBe(true);
-        steps.push(await repo.paymentOf(id, ANN));
+        steps.push(await contentOf(id));
         await press(id, 'refund', 'paid', second);
-        steps.push(await repo.paymentOf(id, ANN));
+        steps.push(await contentOf(id));
         await repo.setFee(fee({ amountCents: 2500 }), HOST);
         expect(await repo.sayPaid(id, ANN, 'zelle', 1, 2500)).toBe('said');
         expect(await repo.unsay(id, ANN)).toBe('unsaid');
-        expect(await repo.paymentOf(id, ANN)).toEqual(steps[3]);
+        expect(await contentOf(id)).toEqual(steps[3]);
         const third = { amountCents: 2500 };
         expect(await press(id, 'mark-paid', 'refunded', third)).toBe(true);
 
         expect(await press(id, 'undo', 'paid', third)).toBe(true);
-        expect(await repo.paymentOf(id, ANN)).toEqual(steps[3]);
+        expect(await contentOf(id)).toEqual(steps[3]);
         expect(await press(id, 'undo', 'refunded', second)).toBe(true);
-        expect(await repo.paymentOf(id, ANN)).toEqual(steps[2]);
+        expect(await contentOf(id)).toEqual(steps[2]);
         expect(await press(id, 'undo', 'paid', second)).toBe(true);
-        expect(await repo.paymentOf(id, ANN)).toEqual(steps[1]);
+        expect(await contentOf(id)).toEqual(steps[1]);
         expect(await press(id, 'undo', 'refunded')).toBe(true);
-        expect(await repo.paymentOf(id, ANN)).toEqual(steps[0]);
+        expect(await contentOf(id)).toEqual(steps[0]);
         expect(await press(id, 'undo', 'paid')).toBe(true);
         expect(await press(id, 'undo', 'says_paid')).toBe(false);
         expect(await press(id, 'not-received', 'says_paid')).toBe(true);

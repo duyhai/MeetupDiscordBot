@@ -90,6 +90,8 @@ export interface PaidRow {
   refund?: { amountCents: number; at: Date | null };
   /** The state the button acts on: a tick on any other state does nothing. */
   state: PaymentState;
+  /** Which change of the row this is; 0 while nothing is stored. */
+  version: number;
 }
 
 export interface PaidList {
@@ -304,6 +306,7 @@ export function buildPaidList(
         ),
         can,
         state,
+        version: payment?.version ?? 0,
         ...(owesAgain
           ? {
               refund: {
@@ -317,7 +320,8 @@ export function buildPaidList(
     }
   }
   for (const { meetupMemberId, name } of asking ? waiting.values() : []) {
-    const state = stored.get(meetupMemberId)?.state ?? 'unpaid';
+    const payment = stored.get(meetupMemberId);
+    const state = payment?.state ?? 'unpaid';
     if (state === 'unpaid' && !hosts.has(meetupMemberId)) {
       groups.waitlist.push({
         meetupMemberId,
@@ -337,6 +341,7 @@ export function buildPaidList(
         more: [],
         can: {},
         state,
+        version: payment?.version ?? 0,
       });
     }
   }

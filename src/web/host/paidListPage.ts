@@ -256,6 +256,7 @@ function pressForm(
     <input type="hidden" name="expect" value="${row.state}" />
     <input type="hidden" name="amount" value="${quote.amountCents}" />
     <input type="hidden" name="people" value="${quote.people}" />
+    <input type="hidden" name="version" value="${row.version}" />
     ${
       way === undefined
         ? ''

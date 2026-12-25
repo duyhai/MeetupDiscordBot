@@ -121,6 +121,7 @@ export function fakeFeeStore(
   };
   const stepBack = (row: FeePayment) => {
     const was = earlier.get(row)?.pop();
+    const { version } = row;
     Object.assign(
       row,
       was ?? {
@@ -132,6 +133,8 @@ export function fakeFeeStore(
         settledAt: null,
         refundedAt: null,
       },
+      // It only ever goes up, also when the rest goes back.
+      { version },
     );
   };
   const codes = ['K7Q2', 'B9HS', 'M7WG', 'P4XD'];
@@ -229,6 +232,7 @@ export function fakeFeeStore(
             saidAt: null,
             settledAt: null,
             refundedAt: null,
+            version: 0,
           };
           payments.push(row);
           trail.push({
@@ -281,6 +285,7 @@ export function fakeFeeStore(
         row.saidMethod = null;
         row.notReceivedAt = null;
         row.saidAt = new Date('2026-12-06T20:00:00Z');
+        row.version += 1;
         trail.push({
           feeId,
           action: 'say_paid',
@@ -302,6 +307,7 @@ export function fakeFeeStore(
         return 'settled' as const;
       }
       stepBack(row);
+      row.version += 1;
       trail.push({
         feeId,
         action: 'unsay',
@@ -333,10 +339,11 @@ export function fakeFeeStore(
           saidAt: null,
           settledAt: null,
           refundedAt: null,
+          version: 0,
         };
         payments.push(row);
       }
-      if (!row || row.state !== input.expect) {
+      if (!row || row.state !== input.expect || row.version !== input.version) {
         return false;
       }
       if (
@@ -382,6 +389,7 @@ export function fakeFeeStore(
         row.settledAt = new Date('2026-12-07T21:00:00Z');
         row.refundedAt = null;
       }
+      row.version += 1;
       trail.push({
         feeId: input.feeId,
         action:
@@ -401,6 +409,7 @@ export function fakeFeeStore(
       if (
         fee?.hostMemberId !== input.actor ||
         row?.state !== 'paid' ||
+        row.version !== input.version ||
         row.people !== input.people ||
         (row.amountCents ?? fee.amountCents * row.people) !== input.amountCents
       ) {

@@ -62,7 +62,7 @@ const saved = (...ids: string[]) =>
   answer({
     ok: true,
     message: 'Sample marked paid',
-    undo: { expect: 'paid', amount: '1500', people: '1' },
+    undo: { expect: 'paid', amount: '1500', people: '1', version: '1' },
     list: paidListPart(inputOf(withPaid(...ids))).value,
   });
 
@@ -72,7 +72,7 @@ const markedPaid = (over: Partial<FeePayment> = {}, ok = true) =>
   answer({
     ok,
     message: 'Sample Kit marked paid',
-    undo: { expect: 'paid', amount: '1500', people: '1' },
+    undo: { expect: 'paid', amount: '1500', people: '1', version: '1' },
     list: paidListPart(
       inputOf(
         changed(KIT, {
@@ -171,6 +171,7 @@ describe('PAID_LIST_SCRIPT', () => {
       expect: 'says_paid',
       amount: '1500',
       people: '1',
+      version: '0',
     });
     expect(pageAlive(win)).toBe(true);
   });
@@ -300,7 +301,12 @@ describe('PAID_LIST_SCRIPT', () => {
       answer({
         ok: true,
         message: 'Sample marked paid',
-        undo: { expect: 'refunded', amount: '1500', people: '1' },
+        undo: {
+          expect: 'refunded',
+          amount: '1500',
+          people: '1',
+          version: '7',
+        },
         // The row keeps another button than Undo.
         list: paidListPart(inputOf(PAID_PAYMENTS)).value,
       }),
@@ -318,6 +324,7 @@ describe('PAID_LIST_SCRIPT', () => {
       expect: 'refunded',
       amount: '1500',
       people: '1',
+      version: '7',
     });
   });
 

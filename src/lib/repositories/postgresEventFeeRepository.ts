@@ -116,6 +116,11 @@ export interface FeePayment {
   notReceivedAt?: Date | null;
   /** They are paying again after a refund: stepping back goes to it. */
   refundedBefore?: boolean;
+  /**
+   * Goes up by one each time the state changes, and never back: it tells
+   * this claim or payment from an earlier one that looks the same.
+   */
+  version: number;
 }
 
 export interface FeeAuditRow {
@@ -142,6 +147,8 @@ export interface Tick {
    */
   people: number;
   amountCents: number;
+  /** The row's version as the presser saw it; 0 while there is no row. */
+  version: number;
 }
 
 /** How a paid row was paid, as the host says it. It moves no money. */
@@ -232,23 +239,25 @@ CREATE TABLE IF NOT EXISTS event_fee_payments (
 );
 -- These came after the table: when it was refunded, and, while someone pays
 -- again after a refund, the refunded payment as it was, so that taking the
--- new one back can restore it; when the host said it never came; and what
--- the person said they paid with, once the host has said otherwise. The
--- catalog read keeps a normal boot to a
--- read: a bare ADD COLUMN IF NOT EXISTS takes the table lock each time.
+-- new one back can restore it; when the host said it never came; what
+-- the person said they paid with, once the host has said otherwise; and a
+-- count of the changes of state, which a press on the paid list carries. The
+-- catalog read keeps a normal boot to a read: a bare ADD COLUMN IF NOT
+-- EXISTS takes the table lock each time.
 DO $do$
 BEGIN
   IF (
     SELECT count(*) FROM information_schema.columns
      WHERE table_schema = current_schema()
        AND table_name = 'event_fee_payments'
-       AND column_name IN ('refunded_at', 'earlier', 'not_received_at', 'said_method')
-  ) < 4 THEN
+       AND column_name IN ('refunded_at', 'earlier', 'not_received_at', 'said_method', 'version')
+  ) < 5 THEN
     ALTER TABLE event_fee_payments
       ADD COLUMN IF NOT EXISTS refunded_at TIMESTAMPTZ,
       ADD COLUMN IF NOT EXISTS earlier     JSONB,
       ADD COLUMN IF NOT EXISTS not_received_at TIMESTAMPTZ,
-      ADD COLUMN IF NOT EXISTS said_method TEXT CHECK (said_method IN (${quoted(PAY_METHODS)}, 'cash'));
+      ADD COLUMN IF NOT EXISTS said_method TEXT CHECK (said_method IN (${quoted(PAY_METHODS)}, 'cash')),
+      ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 0;
   END IF;
 END
 $do$;
@@ -353,6 +362,7 @@ interface PaymentRow {
   refunded_at: Date | null;
   not_received_at: Date | null;
   refunded_before: boolean;
+  version: number;
 }
 
 const FEE_COLUMNS = `id, slug, meetup_event_id, host_member_id, tracker_member_id,
@@ -360,7 +370,10 @@ const FEE_COLUMNS = `id, slug, meetup_event_id, host_member_id, tracker_member_i
 /** Of the payments table, by the name `p`. */
 const PAYMENT_COLUMNS = `p.fee_id, p.meetup_member_id, p.code, p.state, p.method,
   p.people, p.amount_cents, p.opened_at, p.said_at, p.settled_at, p.refunded_at,
-  p.not_received_at, p.earlier IS NOT NULL AS refunded_before`;
+  p.not_received_at, p.earlier IS NOT NULL AS refunded_before, p.version`;
+
+/** In every statement that changes the state. */
+const NEXT_VERSION = 'version = p.version + 1';
 
 /** What a row stands for: what was recorded, or what they owe now. */
 const ROW_CENTS = 'COALESCE(p.amount_cents, f.amount_cents * p.people)';
@@ -440,6 +453,7 @@ function toPayment(row: PaymentRow): FeePayment {
     refundedAt: row.refunded_at,
     notReceivedAt: row.not_received_at,
     refundedBefore: row.refunded_before,
+    version: row.version,
   };
 }
 
@@ -883,7 +897,7 @@ export class PostgresEventFeeRepository {
   /**
    * One press on the paid list, by the fee's own host. True when it changed
    * the row; false when the row was not as the presser saw it (its state,
-   * amount or people), or the fee is not theirs, and then nothing is
+   * amount, people or version), or the fee is not theirs, and then nothing is
    * changed or recorded.
    *
    * The change and its trail row are one statement that holds only while
@@ -903,7 +917,7 @@ export class PostgresEventFeeRepository {
    */
   async tick(input: Tick): Promise<boolean> {
     const { feeId, meetupMemberId, actor, action, expect } = input;
-    const { people, amountCents } = input;
+    const { people, amountCents, version } = input;
     rowId(feeId);
     memberId(meetupMemberId);
     memberId(actor);
@@ -912,6 +926,9 @@ export class PostgresEventFeeRepository {
     }
     if (!Number.isInteger(amountCents)) {
       throw new RangeError('not an amount');
+    }
+    if (!Number.isInteger(version)) {
+      throw new RangeError('not a version');
     }
     if (!TICK_FROM[action].includes(expect)) {
       return false;
@@ -931,9 +948,10 @@ export class PostgresEventFeeRepository {
     }[action];
     const { rowCount } = await this.pool.query(
       `WITH ticked AS (
-         UPDATE event_fee_payments p SET ${change}
+         UPDATE event_fee_payments p SET ${change}, ${NEXT_VERSION}
            FROM event_fees f
           WHERE p.fee_id = $1 AND p.meetup_member_id = $2 AND p.state = $4
+            AND p.version = $9::INTEGER
             AND f.id = p.fee_id AND f.host_member_id = $3
             AND ${
               marking
@@ -952,20 +970,22 @@ export class PostgresEventFeeRepository {
         people,
         amountCents,
         `${action === 'undo' ? `from ${expect}, ` : ''}${amountCents} cents`,
+        version,
       ],
     );
     if (rowCount === 1) {
       return true;
     }
-    if (!marking || expect !== 'unpaid') {
+    // A row that is not there yet has no change to its name.
+    if (!marking || expect !== 'unpaid' || version !== 0) {
       return false;
     }
     return this.withFreshCode(async (code) => {
       const made = await this.pool.query(
         `WITH made AS (
            INSERT INTO event_fee_payments
-             (fee_id, meetup_member_id, code, state, people, amount_cents, settled_at)
-           SELECT id, $2, $5, 'paid', $4::INTEGER, amount_cents * $4::INTEGER, now()
+             (fee_id, meetup_member_id, code, state, people, amount_cents, settled_at, version)
+           SELECT id, $2, $5, 'paid', $4::INTEGER, amount_cents * $4::INTEGER, now(), 1
              FROM event_fees
             WHERE id = $1 AND host_member_id = $3 AND state = 'active'
               AND amount_cents * $4::INTEGER = $6::INTEGER
@@ -984,11 +1004,12 @@ export class PostgresEventFeeRepository {
    * How a paid row was paid, by the fee's own host: cash, or a way the fee
    * takes. True when the row says so now, also when it already did (then
    * nothing is recorded); false when the row is not as the presser saw it.
-   * What the person said they paid with is kept for undo.
+   * What the person said they paid with is kept for undo. The version stays:
+   * it is the same payment, and `seen` guards the answer.
    */
   async setPaidHow(input: PaidHow): Promise<boolean> {
     const { feeId, meetupMemberId, actor, method, seen } = input;
-    const { people, amountCents } = input;
+    const { people, amountCents, version } = input;
     rowId(feeId);
     memberId(meetupMemberId);
     memberId(actor);
@@ -998,10 +1019,22 @@ export class PostgresEventFeeRepository {
     if (!Number.isInteger(people) || !Number.isInteger(amountCents)) {
       throw new RangeError('not an amount');
     }
+    if (!Number.isInteger(version)) {
+      throw new RangeError('not a version');
+    }
     const asSeen = `p.fee_id = $1 AND p.meetup_member_id = $2 AND p.state = 'paid'
             AND f.id = p.fee_id AND f.host_member_id = $3
-            AND p.people = $4::INTEGER AND ${ROW_CENTS} = $5::INTEGER`;
-    const row = [feeId, meetupMemberId, actor, people, amountCents, method];
+            AND p.people = $4::INTEGER AND ${ROW_CENTS} = $5::INTEGER
+            AND p.version = $7::INTEGER`;
+    const row = [
+      feeId,
+      meetupMemberId,
+      actor,
+      people,
+      amountCents,
+      method,
+      version,
+    ];
     const { rowCount } = await this.pool.query(
       `WITH told AS (
          UPDATE event_fee_payments p
@@ -1009,12 +1042,12 @@ export class PostgresEventFeeRepository {
                 said_method = CASE WHEN p.said_at IS NOT NULL
                   THEN COALESCE(p.said_method, p.method) END
            FROM event_fees f
-          WHERE ${asSeen} AND p.method IS NOT DISTINCT FROM $7
+          WHERE ${asSeen} AND p.method IS NOT DISTINCT FROM $8
             AND p.method IS DISTINCT FROM $6
             AND ($6 = 'cash' OR $6 = ANY (f.methods))
          RETURNING p.fee_id, p.meetup_member_id)
        INSERT INTO event_fee_events (fee_id, action, actor, meetup_member_id, detail)
-       SELECT fee_id, 'paid_how', $3, meetup_member_id, $8 FROM told`,
+       SELECT fee_id, 'paid_how', $3, meetup_member_id, $9 FROM told`,
       [...row, seen, `${seen ?? 'not said'} to ${method}`],
     );
     if (rowCount === 1) {
@@ -1077,7 +1110,8 @@ export class PostgresEventFeeRepository {
             SET state = 'says_paid', method = $3, said_method = NULL,
                 said_at = now(), not_received_at = NULL,
                 people = $4::INTEGER, amount_cents = $5::INTEGER,
-                settled_at = NULL, refunded_at = NULL, ${KEEP_EARLIER}
+                settled_at = NULL, refunded_at = NULL, ${KEEP_EARLIER},
+                ${NEXT_VERSION}
            FROM event_fees f
           WHERE p.fee_id = $1 AND p.meetup_member_id = $2
             AND p.state IN ('unpaid', 'refunded')
@@ -1123,7 +1157,7 @@ export class PostgresEventFeeRepository {
     const { rowCount } = await this.pool.query(
       `WITH back AS (
          UPDATE event_fee_payments p
-            SET ${STEP_BACK}
+            SET ${STEP_BACK}, ${NEXT_VERSION}
            FROM event_fees f
           WHERE p.fee_id = $1 AND p.meetup_member_id = $2 AND p.state = 'says_paid'
             AND f.id = p.fee_id AND f.state = 'active'

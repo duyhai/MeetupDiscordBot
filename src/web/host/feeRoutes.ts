@@ -758,13 +758,16 @@ export function registerFeeRoutes(
         action === 'how' && way === undefined
           ? undefined
           : quoteOf(row, action, fee, people);
-      if (row.state === body.expect && quote === undefined) {
+      // The very claim or payment their page showed, not one like it.
+      const asSeen =
+        row.state === body.expect && String(row.version) === body.version;
+      if (asSeen && quote === undefined) {
         // The row is what they saw: it is the press that does not fit.
         refused = TICK_NOT_NOW;
       }
       // Only what the host saw is recorded: its state, amount and people.
       if (
-        row.state === body.expect &&
+        asSeen &&
         quote !== undefined &&
         quote.people === people &&
         String(quote.amountCents) === body.amount
@@ -774,6 +777,7 @@ export function registerFeeRoutes(
           meetupMemberId: row.meetupMemberId,
           actor: session.userId,
           ...quote,
+          version: row.version,
         };
         if (action !== 'how') {
           done = await store.tick({ ...press, action, expect: row.state });
@@ -814,7 +818,9 @@ export function registerFeeRoutes(
       // Only what this press did: never an Undo that would unpay someone
       // after "Paid how?".
       const undoable = ['confirm', 'mark-paid', 'refund'].includes(action);
-      const back = done && undoable ? after?.can.undo : undefined;
+      // Nor one for a change somebody made since.
+      const own = after?.version === row.version + 1;
+      const back = done && undoable && own ? after?.can.undo : undefined;
       res.status(done ? 200 : 409).json({
         ok: done,
         message: said,
@@ -824,6 +830,7 @@ export function registerFeeRoutes(
                 expect: after.state,
                 amount: String(back.amountCents),
                 people: String(back.people),
+                version: String(after.version),
               }
             : null,
         list: paidListPart(input).value,
