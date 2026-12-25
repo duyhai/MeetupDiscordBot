@@ -47,6 +47,13 @@ export const FEATURES = {
       'Hosts check people in at an event, confirm first-timers match their photo and mark no-shows on the site.',
     built: true,
   },
+  'photo-checks': {
+    name: 'Photo checks',
+    description:
+      'Leadership marks the people they already know, so hosts are not asked to compare their photo at check-in. ' +
+      'Any stage but Off opens the page, to leadership only. Works while host check-in is Off.',
+    built: true,
+  },
   'no-shows-both-sources': {
     name: 'No-shows from both places',
     description:

@@ -52,7 +52,7 @@ export interface PageUser {
    * page checks the role live for itself.
    */
   newHostsNav?: boolean;
-  /** The same for check-in and the Photo checks nav item. */
+  /** The same for photo-checks and the Photo checks nav item. */
   photoChecksNav?: boolean;
   /** The same for ban-watch and the New members nav item. */
   newMembersNav?: boolean;

@@ -243,7 +243,7 @@ describe('staff previews: each story, rendered as the build renders it', () => {
     expect(lines.join('\n')).not.toMatch(/not on|yet|\boff\b/i);
     expect(await line('newhosts')).toContain('Become a host');
     expect(await line('cohosting')).toContain('Become a host');
-    expect(await line('photochecks')).toContain('Host check-in');
+    expect(await line('photochecks')).toContain('Photo checks');
     expect(await line('home')).toBe(undefined);
     expect(await line('bans')).toBe(undefined);
   });
