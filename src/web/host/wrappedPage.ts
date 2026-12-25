@@ -1275,7 +1275,13 @@ export function registerWrappedPage(
               <input type="hidden" name="_csrf" value="${session.csrfToken}" />
               <button type="submit">Verify on Discord</button>
             </form>`
-          : ''
+          : html`<p>
+              <a
+                class="button"
+                href="${pageLink(`${HOST_BASE}/auth/discord/start`, { next: WRAPPED_PATH })}"
+                >Sign in again</a
+              >
+            </p>`
       }
     </div>`;
 

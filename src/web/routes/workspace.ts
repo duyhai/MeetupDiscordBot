@@ -49,6 +49,7 @@ import {
   WorkspaceEvent,
   WorkspaceRow,
   WorkspaceStatus,
+  countsInMonth,
 } from '../../lib/workspace/types.js';
 import { UpcomingEntry, actByFor } from '../../lib/workspace/upcoming.js';
 import { dashboardLocals } from '../dashboardRouter.js';
@@ -1044,13 +1045,16 @@ function statusSummary(
   </dl>`;
 }
 
-type CardGroup = 'todo' | 'hold' | 'done';
+type CardGroup = 'todo' | 'hold' | 'done' | 'dropped';
 
-function groupOf(status: WorkspaceStatus): CardGroup {
-  if (OPEN_STATUSES.includes(status)) {
+function groupOf(row: WorkspaceRow): CardGroup {
+  if (!countsInMonth(row)) {
+    return 'dropped';
+  }
+  if (OPEN_STATUSES.includes(row.status)) {
     return 'todo';
   }
-  return PARKED_STATUSES.includes(status) ? 'hold' : 'done';
+  return PARKED_STATUSES.includes(row.status) ? 'hold' : 'done';
 }
 
 const GROUPS: readonly {
@@ -1061,11 +1065,14 @@ const GROUPS: readonly {
   { group: 'todo', title: 'To do', empty: 'Nothing to do on this page.' },
   { group: 'hold', title: 'On hold', empty: 'Nothing on hold on this page.' },
   { group: 'done', title: 'Done', empty: 'Nothing done on this page yet.' },
+  // Only there when a rebuild dropped someone (cardSections).
+  { group: 'dropped', title: 'No longer in the report', empty: '' },
 ];
 
 /**
- * This page's cards in three folding sections: To do and On hold open, Done
- * closed unless it holds the card just acted on. listRows sorts by the same
+ * This page's cards in folding sections: To do and On hold open, Done
+ * closed unless it holds the card just acted on; then, closed the same way,
+ * the cards the numbers leave out, if any. listRows sorts by the same
  * groups, so undone cards come first across pages too.
  */
 function cardSections(
@@ -1076,8 +1083,14 @@ function cardSections(
   multiPage: boolean,
 ): SafeHtml {
   return html`${GROUPS.map(({ group, title, empty }) => {
-    const inGroup = rows.filter((r) => groupOf(r.status) === group);
-    const open = group !== 'done' || inGroup.some((r) => r.id === actedId);
+    const inGroup = rows.filter((r) => groupOf(r) === group);
+    if (group === 'dropped' && inGroup.length === 0) {
+      return '';
+    }
+    const open =
+      group === 'todo' ||
+      group === 'hold' ||
+      inGroup.some((r) => r.id === actedId);
     return collapsible({
       summary: title,
       // The summary above counts the whole month; these count this page.

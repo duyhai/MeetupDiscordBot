@@ -27,10 +27,14 @@ const NOV = { year: 2026, month: 11 };
 const DEC = { year: 2026, month: 12 };
 const MOD = {
   userId: '123456789012345678',
+  username: 'sample.staff',
+  csrfToken: 'sample-token',
   staffRoles: ['moderator' as const],
 };
 const LEAD = {
   userId: '123456789012345678',
+  username: 'sample.staff',
+  csrfToken: 'sample-token',
   staffRoles: ['leadership' as const],
 };
 const setUp = (period: typeof DEC) => ({

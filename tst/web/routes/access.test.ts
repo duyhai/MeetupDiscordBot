@@ -21,6 +21,7 @@ import {
   PAGE_NOW,
   emptyNewHostsDeps,
   fakeNewMembers,
+  fakeLinkMeetupDeps,
   fakeOrganizerDeps,
   fakePageDeps,
 } from './pageFakes.js';
@@ -51,6 +52,7 @@ function buildRouter(clock: () => number = () => PAGE_NOW.getTime()) {
     protectedRoutes: (r) =>
       registerAllProtectedRoutes(r, {
         organizer: fakeOrganizerDeps(),
+        linkMeetup: fakeLinkMeetupDeps(),
         // A 1.5 Leadership Team member, so the record-suspension confirm
         // page answers 200; a Moderator's refusal is in workspace.test.ts.
         pages: fakePageDeps({
@@ -107,6 +109,7 @@ const UNSAFE = ROUTES.filter((r) => r.method !== 'get' && r.method !== 'head');
 /** Statuses other than 200 that a signed-in, allowed GET is expected to answer. */
 const EXPECTED_ALLOWED: Record<string, number> = {
   'GET /organizer-login/complete': 400,
+  'GET /link/meetup/complete': 400,
 };
 
 /**
@@ -269,12 +272,13 @@ describe('access matrix', () => {
         const { req } = await setup();
         const res = await req.get(path);
         expect(res.status).toBe(302);
-        // A picture is not a page to come back to, nor is Meetup's way back.
-        const next = /\/(photo|thumb\/[a-z]+|organizer-login\/complete)$/.test(
-          path,
-        )
-          ? ''
-          : `?next=${encodeURIComponent(path)}`;
+        // A picture is not a page to come back to, nor is a hop to or from Meetup.
+        const next =
+          /\/(photo|thumb\/[a-z]+|organizer-login\/complete|link\/meetup\/(start|complete))$/.test(
+            path,
+          )
+            ? ''
+            : `?next=${encodeURIComponent(path)}`;
         expect(res.headers.location).toBe(
           `/dashboard/login${path === DASHBOARD_BASE ? '' : next}`,
         );

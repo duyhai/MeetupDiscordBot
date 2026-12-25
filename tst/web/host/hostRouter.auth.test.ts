@@ -129,7 +129,7 @@ describe('host sign-in', () => {
     expect(deps.discord.exchangeCode).not.toHaveBeenCalled();
   });
 
-  it('a Discord account with no Meetup link gets the link copy and no session', async () => {
+  it('a Discord account with no Meetup link gets the link page and no session', async () => {
     const { req, deps } = await makeHostApp({
       resolve: vi
         .fn()
@@ -141,7 +141,7 @@ describe('host sign-in', () => {
       .get(`/host/auth/discord/callback?state=${state}&code=c`)
       .set('Cookie', setCookie(start, 'host_oauth_discord') ?? '');
     expect(res.status).toBe(403);
-    expect(res.text).toContain('Sign in with Meetup instead');
+    expect(res.text).toContain('Link your Meetup account');
     expect(setCookie(res, 'host_sid')).toBeUndefined();
     expect(deps.audit).toHaveBeenCalledWith(
       expect.objectContaining({ title: 'Host dashboard sign-in refused' }),
@@ -153,7 +153,9 @@ describe('host sign-in', () => {
     for (const reason of ['not-a-host', 'blacklisted'] as const) {
       // eslint-disable-next-line no-await-in-loop
       const { req } = await makeHostApp({
-        resolve: vi.fn().mockResolvedValue({ kind: 'refused', reason }),
+        resolve: vi
+          .fn()
+          .mockResolvedValue({ kind: 'refused', reason, linked: true }),
       });
       // eslint-disable-next-line no-await-in-loop
       const { state, cookie } = await startMeetup(req);

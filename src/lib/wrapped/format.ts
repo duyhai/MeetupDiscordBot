@@ -13,7 +13,7 @@ import {
   escapeMarkdown,
 } from 'discord.js';
 
-import { EMBED_COLORS, GET_VERIFIED_CHANNEL_ID } from '../../constants.js';
+import { EMBED_COLORS } from '../../constants.js';
 import { neutralizeMentions } from '../helpers/neutralizeMentions.js';
 import { EVENT_TYPE_LABELS } from '../hosts/eventTypes.js';
 import { tz } from '../../util/timezone.js';
@@ -224,8 +224,7 @@ export function sharedPostContent(sharerUserId: string, year: number): string {
 
 export const replies = {
   notLinked:
-    'Wrapped is for linked members. Press **Link Meetup Account** in ' +
-    `<#${GET_VERIFIED_CHANNEL_ID}> to link your Meetup account, then run ` +
+    'Wrapped is for linked members. Link your Meetup account, then run ' +
     '`/wrapped` again.',
   rateLimited: (minutes: number) =>
     `You built your Wrapped less than an hour ago; try again in ${plural(minutes, 'minute')}.`,

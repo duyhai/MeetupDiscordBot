@@ -19,6 +19,7 @@ import { Logger } from 'tslog';
 import Configuration from '../../configuration.js';
 import { KeyValueCache } from '../cache/base.js';
 import { LogEntry, logAlert } from '../helpers/discordLogger.js';
+import { linkMeetupButtonRow } from '../helpers/linkMeetupButton.js';
 import {
   PostgresWrappedBackfillRepository,
   WrappedBackfillStore,
@@ -169,9 +170,13 @@ function displayNameOf(
 /** Keeps the progress reply as the answer (the wrapper would delete it). */
 async function answerInPlace(
   interaction: CommandInteraction | ButtonInteraction,
-  payload: { content: string; embeds?: ReturnType<typeof wrappedEmbed>[] },
+  payload: {
+    content: string;
+    embeds?: ReturnType<typeof wrappedEmbed>[];
+    components?: ReturnType<typeof linkMeetupButtonRow>[];
+  },
 ) {
-  await interaction.editReply({ ...payload, components: [] });
+  await interaction.editReply({ components: [], ...payload });
   keepReplyVisible(interaction);
 }
 
@@ -198,7 +203,10 @@ export async function runWrapped(
   // Before any Meetup call: nobody signs in just to be told to link.
   const linkedMeetupId = (await members.findByDiscordId(userId))?.meetupId;
   if (!linkedMeetupId) {
-    await answerInPlace(interaction, { content: replies.notLinked });
+    await answerInPlace(interaction, {
+      content: replies.notLinked,
+      components: [linkMeetupButtonRow()],
+    });
     return;
   }
 

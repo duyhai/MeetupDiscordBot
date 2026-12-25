@@ -582,11 +582,11 @@ describe('the New hosts page', () => {
       expect(textOf(res.text)).toContain(
         'Link your Meetup account to see this page.',
       );
-      // How: in Discord, which needs no hosted event, and a way out.
-      expect(textOf(res.text)).toContain(
-        'Press Link Meetup Account in our Discord server, then reload this page. ' +
-          'If your Meetup account is linked to another Discord account, sign in with that one or ask the mods.',
+      // How: one press, here.
+      expect(res.text).toContain(
+        'href="/dashboard/link/meetup/start?back=new-hosts"',
       );
+      expect(textOf(res.text)).not.toContain('our Discord server, then');
       expect(textOf(res.text)).not.toContain('Sign in to the Host dashboard');
       expect(res.text).not.toContain('class="nh-person"');
       expect(res.text).not.toMatch(/Sample (Ben|Gil|Cam|Ann|Dee|Fay|Hoa)/);
@@ -998,14 +998,17 @@ describe('asking with no linked Meetup account', () => {
     }
     expect(asks.find((a) => a.aboutId === CAM)?.askedAgain).toBe(0);
     expect(HOST_REQUEST_RESULT_MESSAGES['feedback-unlinked']).toBe(
-      'Nobody was asked. Link your Meetup account first: press Link Meetup Account in our Discord server. ' +
-        'If your Meetup account is linked to another Discord account, sign in with that one or ask the mods.',
+      'Nobody was asked. Link your Meetup account first.',
     );
     const queue = await get(
       '/dashboard/hosts/requests?result=feedback-unlinked',
     );
     expect(queue.text).toContain(
-      'press Link Meetup Account in our Discord server.',
+      'href="/dashboard/link/meetup/start?back=host-requests"',
+    );
+    const list = await get(`${PAGE}?result=feedback-unlinked`);
+    expect(list.text).toContain(
+      'href="/dashboard/link/meetup/start?back=new-hosts"',
     );
   });
 });
