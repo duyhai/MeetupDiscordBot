@@ -847,6 +847,67 @@ const SAVED = { ...BASELINE, lastChange: '0' };
       });
     });
 
+    it('finishes one Meetup lists, and keeps who said yes', async () => {
+      const at = await claimed(await created());
+      await repo.saveBaseline(at.id, at.version, BASELINE);
+      const hand = await repo.finish(at.id, at.version, 'needs_hand', {
+        failure: 'It broke',
+      });
+      expect((await repo.unfinished(LONG_AGO)).map((r) => r.id)).toEqual([
+        at.id,
+      ]);
+      expect(
+        await repo.acceptListed(at.id, hand.version - 1, LONG_AGO),
+      ).toBeUndefined();
+      expect(
+        await repo.acceptListed(at.id, hand.version, LONG_AGO),
+      ).toMatchObject({
+        status: 'accepted',
+        decidedBy: HOST,
+        failure: null,
+        baseline: null,
+        version: hand.version + 1,
+      });
+      // Only once, so nobody is told twice.
+      expect(
+        await repo.acceptListed(at.id, hand.version + 1, LONG_AGO),
+      ).toBeUndefined();
+      expect(await repo.unfinished(LONG_AGO)).toEqual([]);
+      const last = await pool.query(
+        'SELECT status, actor FROM cohost_request_events ORDER BY id DESC LIMIT 1',
+      );
+      expect(last.rows).toEqual([{ status: 'accepted', actor: 'system' }]);
+    });
+
+    it('finishes one whose process died, never one still being changed', async () => {
+      const at = await claimed(await created());
+      const soon = () => new Date(Date.now() + 60_000);
+      expect(await repo.unfinished(LONG_AGO)).toEqual([]);
+      expect(
+        await repo.acceptListed(at.id, at.version, LONG_AGO),
+      ).toBeUndefined();
+      expect(await repo.unfinished(soon())).toHaveLength(1);
+      expect(await repo.acceptListed(at.id, at.version, soon())).toMatchObject({
+        status: 'accepted',
+        decidedBy: HOST,
+      });
+    });
+
+    it('waits while another change to the hosts of the event is running', async () => {
+      const at = await claimed(await created());
+      const hand = await repo.finish(at.id, at.version, 'needs_hand', {
+        failure: 'It broke',
+      });
+      const other = await claimed(await created({ memberId: BEN }));
+      expect(
+        await repo.acceptListed(hand.id, hand.version, LONG_AGO),
+      ).toBeUndefined();
+      await repo.finish(other.id, other.version, 'pending', {});
+      expect(
+        await repo.acceptListed(hand.id, hand.version, LONG_AGO),
+      ).toMatchObject({ status: 'accepted' });
+    });
+
     it('one on its way out is never accepted, declined or withdrawn', async () => {
       let mine = await leave(await acceptedCohost(), 'stepped_down');
       const hand = { failure: 'It broke' };
@@ -856,6 +917,10 @@ const SAVED = { ...BASELINE, lastChange: '0' };
       ).toBe('stale');
       expect(
         await repo.acceptAsIs(mine.id, mine.version, HOST),
+      ).toBeUndefined();
+      expect(await repo.unfinished(new Date())).toEqual([]);
+      expect(
+        await repo.acceptListed(mine.id, mine.version, new Date()),
       ).toBeUndefined();
       expect(
         await repo.close(

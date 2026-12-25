@@ -24,7 +24,12 @@ const stubPool = {
   query(text: string, values: unknown[] = []) {
     calls.push(text);
     params.push(values);
-    const rows = text.trim().startsWith('SELECT') ? selectRows(values) : [];
+    let rows: unknown[] = [];
+    if (text.includes("to_regclass('member_bans')")) {
+      rows = [{ bans: true, accounts: true, links: true }];
+    } else if (/^\s*(SELECT|WITH)/.test(text)) {
+      rows = selectRows(values);
+    }
     return Promise.resolve({ ...answer(text), rows, rowCount: rows.length });
   },
   connect() {
@@ -112,12 +117,13 @@ describe('PostgresBanRepository SQL', () => {
     selectRows = (values) =>
       (values[0] as string[])
         .filter((id) => Number(id) % 500 === 0 || id === '2001')
-        .map((member_id) => ({ member_id }));
+        .map((value) => ({ kind: 'meetup', value }));
     const found = await repo.activeMemberIds([...ids, '1', '12a4', '0123']);
-    expect(params.map((p) => (p[0] as string[]).length)).toEqual([
+    const asked = params.filter((p) => p.length > 0).map((p) => p[0]);
+    expect(asked.map((chunk) => (chunk as string[]).length)).toEqual([
       1000, 1000, 1,
     ]);
-    expect(new Set(params.flatMap((p) => p[0] as string[]))).toEqual(
+    expect(new Set(asked.flatMap((chunk) => chunk as string[]))).toEqual(
       new Set(ids),
     );
     expect(found).toEqual(new Set(['500', '1000', '1500', '2000', '2001']));
@@ -131,14 +137,14 @@ describe('PostgresBanRepository SQL', () => {
   });
 
   it('isBanned asks once for all ids, and never of a name', async () => {
-    selectRows = () => [{ banned: true }];
+    selectRows = () => [{ kind: 'meetup', value: '1001' }];
     expect(
       await repo.isBanned({
         meetupIds: ['1001'],
         discordIds: ['111111111111111111', 'x'],
       }),
     ).toBe(true);
-    expect(params).toEqual([[['1001'], ['111111111111111111']]]);
-    expect(calls[0]).not.toMatch(/name/);
+    expect(params).toEqual([[], [['1001'], ['111111111111111111']]]);
+    expect(calls[1]).not.toMatch(/name/);
   });
 });

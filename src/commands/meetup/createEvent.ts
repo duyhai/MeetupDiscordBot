@@ -25,6 +25,7 @@ import {
   handleApprovePress,
   handleDenySubmit,
   handleRequestCommand,
+  postedRequestRefusal,
   showDenyModal,
 } from '../../lib/hosts/discordRequests.js';
 import { TITLE_MAX } from '../../lib/hosts/eventRequest.js';
@@ -41,6 +42,7 @@ import {
 import { ApplicationCache } from '../../util/cache.js';
 import {
   discordCommandWrapper,
+  markActivityLogged,
   requireModOrOrganizer,
 } from '../../util/discord.js';
 import { withLock } from '../../util/lock.js';
@@ -169,6 +171,22 @@ export class MeetupCreateEventCommands {
               throw new Error(
                 "Couldn't read the host, date or title from this request, so no event was created.",
               );
+            }
+
+            // Whether they may host is asked before anything is created, as
+            // publishing a request from the queue does.
+            const refusal = await postedRequestRefusal(
+              productionDiscordRequestDeps(() => interaction.client),
+              {
+                meetupMemberId: meetupUserId,
+                discordUserId: /<@!?(\d+)>/.exec(lines[0])?.[1] ?? null,
+              },
+              interaction.user.id,
+            );
+            if (refusal !== undefined) {
+              await interaction.followUp({ content: refusal, ephemeral: true });
+              markActivityLogged(interaction);
+              return;
             }
 
             // Add the tip to the start of the description
