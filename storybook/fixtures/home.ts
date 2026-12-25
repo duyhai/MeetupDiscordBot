@@ -2,6 +2,7 @@
  * Made-up hosts, events and co-host requests for the host Home stories.
  * Nothing here is a real person or event.
  */
+import { checkinNight } from './checkinEntry.js';
 import { GAMES, NOODLES } from './pictures.js';
 
 const NOW = new Date('2026-12-01T18:00:00Z');
@@ -55,11 +56,43 @@ export interface HomeCase {
   name?: string;
   via?: 'discord' | 'meetup';
   linked?: boolean;
+  /** The time on the page, when the day alone is not enough. */
+  now?: Date;
+  /** Host check-in is on for this host, who also hosted these before. */
+  checkin?: { ended: ReturnType<typeof event>[] };
 }
 
 export const HOME_NOW = NOW;
 
+/** Sat, Dec 12: check-in for that evening's event opened at 5 PM. */
+const CHECKIN_DAY = {
+  events: [
+    checkinNight({ id: '4242', name: 'Dee' }),
+    event('102', 'Sample board games', 17, 'games', GAMES),
+  ],
+  openings: [],
+  requests: [],
+  today: '2026-12-12',
+};
+
 export const HOME_CASES: Record<string, HomeCase> = {
+  checkinToday: {
+    ...CHECKIN_DAY,
+    now: new Date('2026-12-12T18:00:00Z'),
+    checkin: { ended: [] },
+  },
+  checkinOpen: {
+    ...CHECKIN_DAY,
+    now: new Date('2026-12-13T01:10:00Z'),
+    checkin: { ended: [] },
+  },
+  checkinFinish: {
+    ...CHECKIN_DAY,
+    events: [event('102', 'Sample board games', 17, 'games', GAMES)],
+    today: '2026-12-13',
+    now: new Date('2026-12-13T18:00:00Z'),
+    checkin: { ended: [checkinNight({ id: '4242', name: 'Dee' })] },
+  },
   busy: {
     events: [
       event('101', 'Sample noodle night', 11, 'food', NOODLES),

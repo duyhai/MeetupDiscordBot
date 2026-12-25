@@ -17,8 +17,10 @@ test('a non-staff session store must name its options', () => {
   new SessionStore<HostSession>(cache, Date.now, DASHBOARD_SESSION_OPTIONS);
 });
 
-test('a host session is a host, a member or an attendee, and nothing else', () => {
+test('a host session is a host, a member, an attendee or a leader, and nothing else', () => {
   expectTypeOf<'attendee'>().toExtend<HostRole>();
-  expectTypeOf<HostRole>().toEqualTypeOf<'host' | 'member' | 'attendee'>();
+  expectTypeOf<HostRole>().toEqualTypeOf<
+    'host' | 'member' | 'attendee' | 'leader'
+  >();
   expectTypeOf<HostSession['role']>().toEqualTypeOf<HostRole>();
 });

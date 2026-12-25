@@ -177,7 +177,7 @@ describe('check-in isolation', () => {
       ).toEqual([]);
       expect(
         text.match(
-          /member_photo_checks|event_checkin_[a-z]+|no_show_decision[a-z_]*|PostgresCheckinRepository/g,
+          /member_photo_checks|event_checkin_[a-z]+|no_show_(?:decision|forgiveness)[a-z_]*|PostgresCheckinRepository/g,
         ) ?? [],
         rel,
       ).toEqual([]);
@@ -190,8 +190,19 @@ describe('check-in isolation', () => {
     );
     expect(readers).toEqual([FACTS]);
     const text = read(FACTS);
-    // Both ways in start with the switch, before any table is touched.
-    for (const name of ['openNoShowSiteFacts', 'changedNoShowReports']) {
+    // Every way in starts with the switch, before any table is touched.
+    const waysIn = [...text.matchAll(/export async function (\w+)\(/g)].map(
+      (match) => match[1],
+    );
+    expect(waysIn.sort()).toEqual([
+      'changedNoShowReports',
+      'decideNoShow',
+      'forgiveNoShow',
+      'liveNoShowSide',
+      'openNoShowSiteFacts',
+      'waitingNoShowMarks',
+    ]);
+    for (const name of waysIn) {
       const body = text.slice(text.indexOf(`function ${name}(`));
       const asks = body.indexOf('await switchedOn(deps)');
       expect(asks, name).toBeGreaterThan(-1);

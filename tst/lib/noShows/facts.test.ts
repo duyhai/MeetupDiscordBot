@@ -4,7 +4,12 @@ import { FEATURES } from '../../../src/lib/features/flags.js';
 import {
   NoShowFactsDeps,
   changedNoShowReports,
+  decideNoShow,
+  forgiveNoShow,
+  liveNoShowSide,
+  noShowMarksOn,
   openNoShowSiteFacts,
+  waitingNoShowMarks,
 } from '../../../src/lib/noShows/facts.js';
 
 const SWITCH = FEATURES['no-shows-both-sources'] as { built: boolean };
@@ -22,11 +27,33 @@ function deps(
     forEvents: vi.fn(async () => ({
       marks: [],
       decisions: [],
-      seen: { marks: '', decisions: 0, allDecisions: 0 },
+      forgiveness: [],
+      seen: { marks: '', allDecisions: 0, allForgiveness: 0 },
     })),
-    forMembers: vi.fn(async () => ({ marks: [], decisions: [] })),
+    forMembers: vi.fn(async () => ({
+      marks: [],
+      decisions: [],
+      forgiveness: [],
+    })),
     monthsDecidedSince: vi.fn(async () => [{ year: 2026, month: 9 }]),
     marksChangedSince: vi.fn(async () => true),
+    lateCorrections: vi.fn(async () => ({
+      months: [] as { year: number; month: number }[],
+      previous: false,
+    })),
+    liveSide: vi.fn(async (_ids: readonly string[]) => ({
+      marks: [
+        { eventId: '9005', memberId: '1001', answer: 'here' },
+        { eventId: '9005', memberId: '1002', answer: 'here' },
+      ],
+      decisions: [] as unknown[],
+      forgiveness: [] as unknown[],
+    })),
+    decide: vi.fn(async () => 'saved'),
+    forgive: vi.fn(async () => 'saved'),
+    storedDifferences: vi.fn(
+      async () => [] as { period: unknown; differences: unknown }[],
+    ),
   };
   const made = {
     flags: vi.fn(async () => ({
@@ -82,6 +109,11 @@ describe('our side of the no-shows', () => {
         previousMarks: false,
         previousSources: false,
       });
+      expect(await noShowMarksOn(d.made)).toBe(false);
+      expect(await liveNoShowSide(['9005'], d.made)).toBeUndefined();
+      expect(await decideNoShow({} as never, d.made)).toBeUndefined();
+      expect(await forgiveNoShow({} as never, d.made)).toBeUndefined();
+      expect(await waitingNoShowMarks(NOW, undefined, d.made)).toBeUndefined();
       expect(d.spies.sources).not.toHaveBeenCalled();
     },
   );
@@ -145,6 +177,30 @@ describe('our side of the no-shows', () => {
     expect(await at(new Date(end.getTime() - 1))).toBe(true);
   });
 
+  it('a mark leadership corrected late: its own month is due like a decided one, once, and last month', async () => {
+    const d = deps(BOTH_ON);
+    d.sources.marksChangedSince.mockResolvedValue(false);
+    d.sources.lateCorrections.mockResolvedValue({
+      months: [
+        { year: 2026, month: 9 },
+        { year: 2026, month: 8 },
+      ],
+      previous: true,
+    });
+    expect(await changedNoShowReports(NOW, d.made)).toEqual({
+      decided: [
+        { year: 2026, month: 9 },
+        { year: 2026, month: 8 },
+      ],
+      previousMarks: true,
+      previousSources: false,
+    });
+    expect(d.sources.lateCorrections).toHaveBeenCalledWith({
+      first: { year: 2026, month: 9 },
+      previous: { year: 2026, month: 9 },
+    });
+  });
+
   it('a switch that cannot be read is an error, never "off"', async () => {
     const d = deps({});
     d.spies.flags.mockRejectedValue(new Error('no database'));
@@ -154,5 +210,60 @@ describe('our side of the no-shows', () => {
   it('on without a time it was turned on is an error', async () => {
     const d = deps({ 'no-shows-both-sources': 'on', 'check-in': 'on' }, null);
     await expect(openNoShowSiteFacts(d.made)).rejects.toThrow('turned on');
+  });
+
+  it('on: answers go to the store, and our side comes with the time of the switch', async () => {
+    const d = deps(BOTH_ON);
+    expect(await noShowMarksOn(d.made)).toBe(true);
+    expect(await liveNoShowSide(['9005'], d.made)).toMatchObject({
+      since: SINCE,
+      forgiveness: [],
+    });
+    expect(await decideNoShow({} as never, d.made)).toBe('saved');
+    expect(await forgiveNoShow({} as never, d.made)).toBe('saved');
+  });
+
+  it('counts what waits in the last two months, each once, as it is now', async () => {
+    const d = deps(BOTH_ON);
+    const difference = (memberId: string, over = {}) => ({
+      event: { id: '9005', dateTime: '2026-09-13T19:00:00-07:00' },
+      member: { id: memberId },
+      meetupSays: 'no-show',
+      siteSays: 'here',
+      ...over,
+    });
+    const SEPT = { year: 2026, month: 9 };
+    const OCT = { year: 2026, month: 10 };
+    const waiting = () => waitingNoShowMarks(NOW, { timeoutMs: 5 }, d.made);
+    expect(await waiting()).toEqual({ count: 0 });
+    expect(d.sources.liveSide).not.toHaveBeenCalled();
+    expect(d.sources.storedDifferences).toHaveBeenCalledWith([SEPT, OCT], {
+      timeoutMs: 5,
+    });
+
+    d.sources.storedDifferences.mockResolvedValue([
+      { period: SEPT, differences: [difference('1001'), difference('1002')] },
+      // The same one again, on a later report about the same person.
+      { period: OCT, differences: [difference('1001'), null] },
+    ]);
+    expect(await waiting()).toEqual({ count: 2, oldest: SEPT });
+
+    // One was forgiven since the report.
+    const live = await d.sources.liveSide(['9005']);
+    d.sources.liveSide.mockResolvedValue({
+      ...live,
+      forgiveness: [
+        {
+          eventId: '9005',
+          memberId: '1002',
+          forgiven: true,
+          role: 'host',
+          by: '4242',
+          at: NOW,
+          version: 1,
+        },
+      ],
+    });
+    expect(await waiting()).toEqual({ count: 1, oldest: SEPT });
   });
 });

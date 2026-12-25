@@ -30,7 +30,10 @@ import {
   SCHEMA_LOCK_KEY,
 } from './dashboardPool.js';
 import { ensureBanSchema, readBanWatchList } from './postgresBanRepository.js';
-import { ensureCheckinSchema } from './postgresCheckinRepository.js';
+import {
+  ensureCheckinSchema,
+  hostSaidAtSql,
+} from './postgresCheckinRepository.js';
 import {
   MAX_THUMB_BYTES,
   PostgresIdentityRepository,
@@ -142,6 +145,7 @@ export async function ensurePhotoBackfillSchema(
  *
  * A host's doubt counts until a later match, whatever else was marked since
  * (event_checkin_doubts, and the marks for one stored before that table).
+ * Leadership correcting a mark is neither: it changes no date of either.
  *
  * Bans are not read here (withBans).
  */
@@ -174,8 +178,9 @@ WITH events AS (
   SELECT member_id,
          max(at) FILTER (WHERE doubt) AS not_sure_at,
          max(at) FILTER (WHERE NOT doubt) AS matched_at
-    FROM (SELECT member_id, marked_at AS at, answer = 'not-sure' AS doubt
-            FROM event_checkin_marks WHERE answer IN ('not-sure', 'matched')
+    FROM (SELECT member_id, ${hostSaidAtSql('m')} AS at,
+                 answer = 'not-sure' AS doubt
+            FROM event_checkin_marks m WHERE answer IN ('not-sure', 'matched')
           UNION ALL
           SELECT member_id, doubted_at, true FROM event_checkin_doubts) said
    GROUP BY member_id
@@ -576,8 +581,10 @@ export class PostgresPhotoBackfillRepository {
    * nobody came, so it deletes nothing; nor does it when the group's events
    * were being read as that list was made, or have begun to be read again
    * since (`eventsRead`: someone's last one may not be on it), or for a save
-   * made after `now`. A row that a save is writing is passed over, so the two
-   * never wait for each other.
+   * made after `now`. Nor about someone marked as a no-show in those months,
+   * though they are not on the list: that mark can be corrected, and may have
+   * been since the list was read. A row that a save is writing is passed
+   * over, so the two never wait for each other.
    */
   async forgetLeftOut(input: {
     goneIds: readonly string[];
@@ -588,12 +595,16 @@ export class PostgresPhotoBackfillRepository {
     await withoutDetails(() =>
       this.pool.query(
         `DELETE FROM photo_check_left_out o
-          USING (SELECT leader_discord, member_id FROM photo_check_left_out
+          USING (SELECT leader_discord, member_id FROM photo_check_left_out l
                   WHERE member_id = ANY($1::text[])
                      OR left_out_at <= $2::timestamptz - make_interval(months => ${LEFT_OUT_MONTHS})
                      OR (cardinality($3::text[]) > 0
                          AND member_id <> ALL ($3::text[]) AND left_out_at <= $2
-                         AND $4::int = (SELECT max(id) FROM meetup_snapshot_runs))
+                         AND $4::int = (SELECT max(id) FROM meetup_snapshot_runs)
+                         AND NOT EXISTS (
+                           SELECT 1 FROM event_checkin_log n
+                            WHERE n.member_id = l.member_id AND n.new_answer = 'no-show'
+                              AND n.at > $2::timestamptz - make_interval(months => ${LEFT_OUT_MONTHS})))
                     FOR UPDATE SKIP LOCKED) x
           WHERE o.leader_discord = x.leader_discord AND o.member_id = x.member_id`,
         [
@@ -970,9 +981,10 @@ export class PostgresPhotoBackfillRepository {
               SET source = 'host', checked_at = h.marked_at,
                   checked_by = h.marked_by, event_id = h.event_id, batch_id = NULL
              FROM (SELECT DISTINCT ON (member_id)
-                          member_id, event_id, marked_by, marked_at
-                     FROM event_checkin_marks WHERE answer = 'matched'
-                    ORDER BY member_id, marked_at, event_id) h
+                          member_id, event_id, marked_by,
+                          ${hostSaidAtSql('m')} AS marked_at
+                     FROM event_checkin_marks m WHERE answer = 'matched'
+                    ORDER BY member_id, 4, event_id) h
             WHERE h.member_id = c.meetup_member_id
               AND c.source = 'backfill' AND c.batch_id = $1
               AND ($2::text IS NULL OR c.meetup_member_id = $2)

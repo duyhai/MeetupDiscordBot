@@ -11,6 +11,10 @@ import {
   FINISH_SCHEDULE,
   runFinishTick,
 } from '../src/lib/hostingPath/finishTick.js';
+import {
+  OPENING_SCHEDULE,
+  runOpeningTick,
+} from '../src/lib/hosts/checkinOpeningTick.js';
 import { startPathScheduler } from '../src/lib/hostingPath/pathTick.js';
 import {
   REMINDER_SCHEDULE,
@@ -98,6 +102,13 @@ vi.mock('../src/lib/hostingPath/outcomeTick.js', () => ({
   OUTCOME_SCHEDULE: { name: 'Host outcome' },
   runOutcomeTick: vi.fn(),
 }));
+vi.mock('../src/lib/hosts/checkinOpeningTick.js', () => ({
+  OPENING_SCHEDULE: { name: 'Check-in opening' },
+  runOpeningTick: vi.fn(),
+}));
+vi.mock('../src/web/host/openingMessageDeps.js', () => ({
+  productionOpeningTickDeps: () => 'the opening deps',
+}));
 vi.mock('../src/lib/reports/buildJob.js', () => ({
   startReportBuildScheduler: vi.fn(),
 }));
@@ -184,6 +195,16 @@ describe('when the bot is ready', () => {
     expect(mayAlert?.() ?? true).toBe(true);
     await tick();
     expect(runDoubtTick).toHaveBeenCalledWith('the note deps');
+  });
+
+  it('starts the "check-in is open" messages once', async () => {
+    await discord.ready?.();
+    const started: Parameters<typeof startPathScheduler>[] = vi
+      .mocked(startPathScheduler)
+      .mock.calls.filter(([, schedule]) => schedule === OPENING_SCHEDULE);
+    expect(started).toHaveLength(1);
+    await started[0][2]();
+    expect(runOpeningTick).toHaveBeenCalledWith('the opening deps');
   });
 
   it('starts the Redis watch on the shared cache, before the jobs it speaks for', async () => {

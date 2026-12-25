@@ -66,6 +66,90 @@ const NOW = new Date('2026-12-12T02:30:00Z');
       await schema?.drop();
     });
 
+    describe('a late correction by leadership', () => {
+      const LEADER = '8001';
+      const LATER = new Date(NOW.getTime() + 9 * 24 * 3_600_000);
+      const late = (
+        answer: 'here' | 'no-show' | null,
+        seen: 'here' | 'no-show' | 'matched',
+        memberId = ANA,
+      ) =>
+        repo.mark({
+          eventId: EVENT,
+          memberId,
+          answer,
+          seen,
+          markedBy: LEADER,
+          at: LATER,
+          late: true,
+        });
+
+      it('keeps who, when and what it said before, and takes back the photo match of this event only', async () => {
+        await mark(ANA, 'matched');
+        expect(await checked(ANA)).toEqual([ANA]);
+        await late('here', 'matched');
+        expect(await repo.marksOf(EVENT)).toEqual([
+          {
+            eventId: EVENT,
+            memberId: ANA,
+            answer: 'here',
+            markedBy: LEADER,
+            markedAt: LATER,
+          },
+        ]);
+        expect(await checked(ANA)).toEqual([]);
+        const { rows } = await pool.query(
+          'SELECT old_answer, new_answer, actor, at FROM event_checkin_log ORDER BY id',
+        );
+        expect(rows[1]).toEqual({
+          old_answer: 'matched',
+          new_answer: 'here',
+          actor: LEADER,
+          at: LATER,
+        });
+        // One made at another event stays.
+        await mark(KAI, 'matched', { eventId: '901' });
+        await mark(KAI, 'matched');
+        await late('no-show', 'matched', KAI);
+        expect(await checked(KAI)).toEqual([KAI]);
+      });
+
+      it('takes a mark away after Finish, and never puts one back', async () => {
+        await mark(ANA, 'no-show');
+        await repo.finish(EVENT, HOST, NOW, [ANA]);
+        await expect(mark(ANA, null)).rejects.toThrow(CheckinFinishedError);
+        await late(null, 'no-show');
+        expect(await repo.marksOf(EVENT)).toEqual([]);
+        // The page was loaded while the mark was there.
+        await expect(late('here', 'no-show')).rejects.toThrow(
+          CheckinUnseenError,
+        );
+        expect(await repo.marksOf(EVENT)).toEqual([]);
+      });
+
+      it('the store alone refuses someone with no mark, also when nothing says what the page showed', async () => {
+        await expect(
+          repo.mark({
+            eventId: EVENT,
+            memberId: ANA,
+            answer: 'here',
+            markedBy: LEADER,
+            at: LATER,
+            late: true,
+          }),
+        ).rejects.toThrow(CheckinUnseenError);
+        expect(await repo.marksOf(EVENT)).toEqual([]);
+      });
+
+      it('changes nothing when the page showed another answer', async () => {
+        await mark(ANA, 'here');
+        await expect(late('no-show', 'matched')).rejects.toThrow(
+          CheckinUnseenError,
+        );
+        expect((await repo.marksOf(EVENT))[0].answer).toBe('here');
+      });
+    });
+
     it('the schema can be made twice and keeps what it holds', async () => {
       await mark(ANA, 'matched');
       await ensureCheckinSchema(pool);

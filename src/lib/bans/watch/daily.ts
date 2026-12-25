@@ -42,6 +42,12 @@ const logger = new Logger({ name: 'banWatchDaily' });
 
 /** The whole daily check gives up after this long; the digest goes on. */
 export const BAN_WATCH_DEADLINE_MS = 60_000;
+/**
+ * Once a run has taken this long its alerts go out without pictures: matches
+ * on a name are posted last, and slow pictures would push them to tomorrow.
+ * That leaves the posts themselves half of BAN_WATCH_DEADLINE_MS.
+ */
+export const BAN_WATCH_PICTURES_MS = 30_000;
 /** Members whose upcoming RSVPs one run asks Meetup about (one walk each). */
 export const BAN_WATCH_RSVP_LOOKUP_MAX = 25;
 /** Pages one member's RSVP walk may take: far more than anyone has upcoming. */
@@ -651,6 +657,7 @@ export async function runBanWatchDaily(
   roster: readonly MeetupGroupMember[] | undefined,
   signal?: AbortSignal,
 ): Promise<BanWatchDailyResult> {
+  const picturesUntil = Date.now() + BAN_WATCH_PICTURES_MS;
   if (!(await deps.enabled())) {
     return NOTHING;
   }
@@ -664,6 +671,14 @@ export async function runBanWatchDaily(
   // Without the time nothing can be dated, and the database is down anyway.
   const began = await deps.clock();
   const run = banReportRun(undefined, false, began);
+  const photosToday = new Map<string, MeetupGroupMember['memberPhoto']>();
+  run.picturesUntil = picturesUntil;
+  run.photoUrls = (meetupId) => {
+    const photo = photosToday.get(meetupId.trim());
+    return [photo?.standardUrl, photo?.thumbUrl].filter(
+      (url): url is string => typeof url === 'string',
+    );
+  };
   const names: BanHit[] = [];
   /** Stores what one part found. False when that failed. */
   const store = async (hits: readonly BanHit[]): Promise<boolean> => {
@@ -709,6 +724,7 @@ export async function runBanWatchDaily(
   for (const member of roster ?? []) {
     rosterIds.add(String(member.id).trim());
     namesToday.set(String(member.id).trim(), member.name);
+    photosToday.set(String(member.id).trim(), member.memberPhoto);
     const matches = matchSubject(index, {
       meetupId: member.id,
       name: member.name,
@@ -981,6 +997,7 @@ export async function runBanWatchDaily(
       ? undefined
       : new Set(waiting.map((member) => String(member.id).trim()));
   waiting?.forEach((member) => {
+    photosToday.set(String(member.id).trim(), member.memberPhoto);
     if (member.name) {
       namesToday.set(String(member.id).trim(), member.name);
     }

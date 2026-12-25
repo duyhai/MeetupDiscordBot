@@ -5,6 +5,7 @@ import type express from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { HostResolution } from '../../../src/lib/hosts/eligibility.js';
+import { askCheckin } from '../../../src/web/host/checkinReminders.js';
 import { registerCohostPages } from '../../../src/web/host/cohostPages.js';
 import { registerCreatePages } from '../../../src/web/host/createPage.js';
 import { registerHostPages } from '../../../src/web/host/hostPages.js';
@@ -293,7 +294,7 @@ describe('admission as an attendee', () => {
     const { req, cache, attendees, deps } = await attendeeApp();
     const { done, sid } = await meetupSignIn(req);
     expect(done.status).toBe(403);
-    expect(done.text).toContain('not linked to Discord yet');
+    expect(done.text).toContain('Link your Discord account');
     expect(sid).toBeUndefined();
     expect(sessionsIn(cache)).toEqual([]);
     expect(attendees).not.toHaveBeenCalled();
@@ -319,7 +320,7 @@ describe('admission as an attendee', () => {
       const { req, cache, attendees } = await attendeeApp();
       const { done, sid } = await meetupSignIn(req, next);
       expect(done.status).toBe(403);
-      expect(done.text).toContain('not linked to Discord yet');
+      expect(done.text).toContain('Link your Discord account');
       expect(sid).toBeUndefined();
       expect(sessionsIn(cache)).toEqual([]);
       expect(attendees).not.toHaveBeenCalled();
@@ -415,7 +416,7 @@ describe('admission as an attendee', () => {
         ].join('; '),
       );
     expect(done.status).toBe(403);
-    expect(done.text).toContain('not linked to Meetup yet');
+    expect(done.text).toContain('Link your Meetup account');
     expect(sessionsIn(cache)).toEqual([]);
     expect(attendees).not.toHaveBeenCalled();
   });
@@ -961,6 +962,29 @@ describe('the attendee gate against the real route table', () => {
     // Every route but the three an attendee has: 33 registered today.
     expect(statuses).toHaveLength(routes.length - 3);
     expect(routes.length).toBeGreaterThanOrEqual(33);
+  });
+});
+
+describe('the check-in switch, asked for the menu', () => {
+  it('is not asked for an attendee, on the one kind of page they reach', async () => {
+    const decide = vi.fn().mockResolvedValue(true);
+    const { req, sid, csrf } = await asAttendee({
+      pages: (router) => {
+        askCheckin(router, { features: { decide } });
+        router.post('/pay/said', (_req, res) => {
+          res.json(res.locals.checkinAsked);
+        });
+      },
+    });
+    const res = await req
+      .post('/host/pay/said')
+      .set('Cookie', sid)
+      .set('Origin', ORIGIN)
+      .type('form')
+      .send({ _csrf: csrf });
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.text)).toMatchObject({ on: false });
+    expect(decide).not.toHaveBeenCalled();
   });
 });
 

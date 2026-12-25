@@ -17,3 +17,5 @@ type Story = StoryObj<Args>;
 export const ThisYear: Story = {};
 /** After picking one type under the heading. */
 export const OneType: Story = { args: { type: 'food' } };
+/** With check-in: our button on yesterday's event, Meetup's beside it. */
+export const WithCheckIn: Story = { args: { checkin: '1' } };

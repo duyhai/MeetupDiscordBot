@@ -62,12 +62,26 @@ export type VerifyResult =
   /** A refresh again within 10 minutes. */
   | { kind: 'too-soon' };
 
-function serverNote(join: ServerJoinResult): SafeHtml | '' {
+/** Discord's step again: it adds them to our server, then runs Verify. */
+function tryJoin(session: HostSession): SafeHtml {
+  return html`<form
+    method="post"
+    action="${localUrl(`${HOST_BASE}/link/discord`)}"
+  >
+    <input type="hidden" name="_csrf" value="${session.csrfToken}" />
+    <button type="submit">Try again</button>
+  </form>`;
+}
+
+function serverNote(
+  join: ServerJoinResult,
+  session: HostSession,
+): SafeHtml | '' {
   if (join === 'failed') {
-    return html`<p class="note attn">
-      We could not add you to our Discord server. Join it from the link on our
-      Meetup group page, then press Verify in our Discord server.
-    </p>`;
+    return html`<div class="note attn">
+      <p>We could not add you to our Discord server.</p>
+      ${tryJoin(session)}
+    </div>`;
   }
   if (join?.pending) {
     return html`<p class="note attn">
@@ -112,7 +126,7 @@ function resultBody(
           You now have access to the members-only channels in our Discord
           server. Pick the ones you want under Browse Channels.
         </p>
-        ${serverNote(join)}
+        ${serverNote(join, session)}
         <dl class="verify-summary">
           <dt>Meetup</dt>
           <dd>
@@ -143,7 +157,8 @@ function resultBody(
       return html`<div class="card">
         <h1>Not verified</h1>
         <p>${result.message}</p>
-        ${serverNote(join)} ${result.retry ? finish(session) : ''} ${home}
+        ${serverNote(join, session)} ${result.retry ? finish(session) : ''}
+        ${home}
       </div>`;
     case 'other-account':
       return html`<div class="card">
@@ -160,9 +175,9 @@ function resultBody(
         <h1>Linked, not verified yet</h1>
         <p>
           Your Meetup and Discord accounts are linked, but your roles could not
-          be updated. Try again, or press Verify in our Discord server.
+          be updated. Try again in a minute.
         </p>
-        ${serverNote(join)} ${finish(session)} ${home}
+        ${serverNote(join, session)} ${finish(session)} ${home}
       </div>`;
     case 'not-in-server':
       return html`<div class="card">
@@ -172,18 +187,14 @@ function resultBody(
             ? html`<p>
                 Your Meetup and Discord accounts are linked, but you are already
                 in as many Discord servers as Discord allows, so we could not
-                add you to ours. Leave a server first, then join ours from the
-                link on our Meetup group page and press Verify in our Discord
-                server.
+                add you to ours. Leave a server first, then try again.
               </p>`
             : html`<p>
                 Your Meetup and Discord accounts are linked, but Discord did not
                 let us add you to our server, so your roles could not be set.
-                Join it from the link on our Meetup group page, then press
-                Verify in our Discord server.
               </p>`
         }
-        ${home}
+        ${tryJoin(session)} ${home}
       </div>`;
     case 'discord-mismatch':
       return html`<div class="card">
@@ -211,10 +222,9 @@ function resultBody(
         <h1>Linked, not verified yet</h1>
         <p>
           Your Meetup and Discord accounts are linked, but Meetup did not
-          confirm your account, so your roles were not updated. Try again, or
-          press Verify in our Discord server.
+          confirm your account, so your roles were not updated. Try again.
         </p>
-        ${serverNote(join)} ${finish(session)} ${home}
+        ${serverNote(join, session)} ${finish(session)} ${home}
       </div>`;
   }
 }

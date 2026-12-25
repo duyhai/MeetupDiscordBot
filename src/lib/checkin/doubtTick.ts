@@ -120,7 +120,14 @@ export async function runDoubtTick(deps: DoubtTickDeps): Promise<number> {
           sent: (id) => store.noteSent(id),
           release: (id) => store.releaseNote(id),
         },
-        { kind: 'not-sure', eventId, ...event, hostId: host, memberId },
+        {
+          kind: 'not-sure',
+          eventId,
+          ...event,
+          sentBy: host,
+          via: 'host',
+          memberId,
+        },
       );
       if (sent === 'not-sent') {
         // Discord does not take them now: no use asking for the others.

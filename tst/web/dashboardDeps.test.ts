@@ -161,6 +161,8 @@ describe('dashboardRouterFromEnv', () => {
         { method: 'get', path: '/organizer-login' },
         { method: 'post', path: '/organizer-login/start' },
         { method: 'get', path: '/organizer-login/complete' },
+        { method: 'get', path: '/link/meetup/start' },
+        { method: 'get', path: '/link/meetup/complete' },
       ]),
     );
   });
@@ -229,6 +231,23 @@ describe('dashboardPageDeps', () => {
       });
     } finally {
       setDashboardClient(undefined);
+    }
+  });
+
+  it('the check-in link on an event asks the check-in switch, as leadership', async () => {
+    const enabled = vi.spyOn(productionFeatures(), 'enabled');
+    try {
+      for (const on of [false, true]) {
+        enabled.mockResolvedValue(on);
+        // eslint-disable-next-line no-await-in-loop -- one after another
+        expect(await dashboardPageDeps().checkinOn?.()).toBe(on);
+      }
+      expect(enabled).toHaveBeenLastCalledWith('check-in', {
+        meetupMemberId: '',
+        leadership: true,
+      });
+    } finally {
+      enabled.mockRestore();
     }
   });
 
@@ -481,6 +500,8 @@ describe('the New hosts wiring', () => {
     const deps = vi.mocked(createDashboardRouter).mock.calls[0][0];
     const viewer = {
       userId: '123456789012345678',
+      username: 'sample.leader',
+      csrfToken: 'sample-token',
       staffRoles: ['leadership' as const],
     };
     await deps.homeReports?.(viewer);
@@ -529,7 +550,11 @@ describe('the New hosts wiring', () => {
       // The Promotion page's list is not here yet, and is not started.
       expect(await deps.menuCounts?.all()).toEqual(others);
       expect(promotionCandidates).not.toHaveBeenCalled();
-      await deps.homeReports?.({ userId: '123456789012345678' });
+      await deps.homeReports?.({
+        userId: '123456789012345678',
+        username: 'sample.staff',
+        csrfToken: 'sample-token',
+      });
       const [pages, , counts] = vi.mocked(renderHomeReports).mock.calls.at(-1);
       expect(counts).toBe(deps.menuCounts);
       expect(pages.promotionReady?.()).toBeUndefined();

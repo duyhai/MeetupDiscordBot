@@ -59,6 +59,25 @@ describe('verifyRunner', () => {
     );
   });
 
+  it('hands the website link its own save, ban check and name for the attempt', async () => {
+    const client = {
+      guilds: { fetch: vi.fn().mockResolvedValue({ id: GUILD_ID }) },
+      users: { fetch: vi.fn().mockResolvedValue({ username: 'ann.n' }) },
+    } as unknown as Client;
+    const saveLink = vi.fn();
+    await verifyRunner(() => client)('t', '123456789012345678', {
+      saveLink,
+      banWatch: false,
+      attempt: 'leadership dashboard',
+    });
+    expect(vi.mocked(selfOnboardUser).mock.lastCall?.[1]).toMatchObject({
+      saveLink,
+      banWatch: false,
+      attempt: 'leadership dashboard',
+      linkMethod: 'web_link',
+    });
+  });
+
   it('refuses to run without a Discord client', async () => {
     await expect(
       verifyRunner(() => undefined)('t', '123456789012345678'),

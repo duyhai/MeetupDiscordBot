@@ -19,12 +19,24 @@ import {
 import { PostgresReportSnapshotRepository } from '../repositories/postgresReportSnapshotRepository.js';
 import {
   Period,
+  comparePeriods,
   periodEnd,
   periodOf,
   previousPeriod,
 } from '../reports/period.js';
-import { WORKSPACE_FIRST_PERIOD } from '../workspace/months.js';
-import { LateDrop, NoShowDecision, SiteMark } from './merge.js';
+import type { ReadLimit } from '../repositories/dashboardPool.js';
+import type { NoShowPayload } from '../reports/types.js';
+import {
+  WORKSPACE_FIRST_PERIOD,
+  isWorkspaceMonth,
+} from '../workspace/months.js';
+import { LiveSide, countToDecide } from './marks.js';
+import {
+  LateDrop,
+  NoShowDecision,
+  NoShowForgiveness,
+  SiteMark,
+} from './merge.js';
 
 const SWITCH = 'no-shows-both-sources';
 
@@ -33,6 +45,7 @@ interface OurSide {
   /** Always empty for now: nothing counts one before a host can forgive it. */
   lateDrops: LateDrop[];
   decisions: NoShowDecision[];
+  forgiveness: NoShowForgiveness[];
 }
 
 export interface NoShowSiteFacts {
@@ -54,7 +67,15 @@ export interface NoShowFactsDeps {
   sources(): Promise<
     Pick<
       PostgresNoShowSourcesRepository,
-      'forEvents' | 'forMembers' | 'monthsDecidedSince' | 'marksChangedSince'
+      | 'forEvents'
+      | 'forMembers'
+      | 'monthsDecidedSince'
+      | 'marksChangedSince'
+      | 'lateCorrections'
+      | 'liveSide'
+      | 'decide'
+      | 'forgive'
+      | 'storedDifferences'
     >
   >;
   names(): Promise<Pick<PostgresIdentityRepository, 'listIdentityNames'>>;
@@ -134,9 +155,16 @@ export async function openNoShowSiteFacts(
 
 /** Stored reports that are no longer what a build would give now. */
 export interface ChangedReports {
-  /** Months a decision has changed, newest first. */
+  /**
+   * Months to build again whatever the hour, newest first: an answer has
+   * changed them (a decision or a forgiveness), or leadership corrected a
+   * mark after its check-in had closed (older than last month only).
+   */
   decided: Period[];
-  /** Last month's marks changed after its report was built. */
+  /**
+   * Marks its cards count changed after last month's report was built: its
+   * own, or older ones that leadership corrected late.
+   */
   previousMarks: boolean;
   /**
    * Last month's report was built the other way: with our marks while they
@@ -170,14 +198,118 @@ export async function changedNoShowReports(
   }
   const since = await firstOnAt(deps);
   const sources = await deps.sources();
+  const first = WORKSPACE_FIRST_PERIOD;
+  const decided = await sources.monthsDecidedSince({
+    first,
+    previous,
+    current,
+  });
+  const late = await sources.lateCorrections({ first, previous });
   return {
-    decided: await sources.monthsDecidedSince({
-      first: WORKSPACE_FIRST_PERIOD,
-      previous,
-      current,
-    }),
-    previousMarks: await sources.marksChangedSince(previous),
+    decided: [
+      ...decided,
+      ...late.months.filter(
+        (p) => !decided.some((d) => comparePeriods(d, p) === 0),
+      ),
+    ].sort((a, b) => comparePeriods(b, a)),
+    previousMarks: (await sources.marksChangedSince(previous)) || late.previous,
     // Our marks never count in a month that ended before the first switch-on.
     previousSources: merged === false && since < periodEnd(previous),
+  };
+}
+
+/** Whether the staff pages may show and take answers about marks. */
+export const noShowMarksOn = (
+  deps: NoShowFactsDeps = production,
+): Promise<boolean> => switchedOn(deps);
+
+/** Our marks and the staff's answers as they are now; undefined while the switch is off. */
+export async function liveNoShowSide(
+  eventIds: readonly string[],
+  deps: NoShowFactsDeps = production,
+): Promise<LiveSide | undefined> {
+  if (!(await switchedOn(deps))) {
+    return undefined;
+  }
+  const since = await firstOnAt(deps);
+  return { since, ...(await (await deps.sources()).liveSide(eventIds)) };
+}
+
+/** Saves leadership's answer about a difference; undefined while the switch is off. */
+export async function decideNoShow(
+  input: Parameters<PostgresNoShowSourcesRepository['decide']>[0],
+  deps: NoShowFactsDeps = production,
+) {
+  return (await switchedOn(deps))
+    ? (await deps.sources()).decide(input)
+    : undefined;
+}
+
+/**
+ * Forgives a no-show or takes that back, for a host or for leadership;
+ * undefined while the switch is off. The caller checks who may speak.
+ */
+export async function forgiveNoShow(
+  input: Parameters<PostgresNoShowSourcesRepository['forgive']>[0],
+  deps: NoShowFactsDeps = production,
+) {
+  return (await switchedOn(deps))
+    ? (await deps.sources()).forgive(input)
+    : undefined;
+}
+
+/** Marks that wait for leadership, in this month's and last month's reports. */
+export interface WaitingMarks {
+  count: number;
+  /** The older of the two months that has one; absent with none. */
+  oldest?: Period;
+}
+
+/** Undefined while the switch is off. */
+export async function waitingNoShowMarks(
+  now: Date,
+  limit?: ReadLimit,
+  deps: NoShowFactsDeps = production,
+): Promise<WaitingMarks | undefined> {
+  if (!(await switchedOn(deps))) {
+    return undefined;
+  }
+  const current = periodOf(now);
+  const months = [previousPeriod(current), current].filter((p) =>
+    isWorkspaceMonth(p, now),
+  );
+  const sources = await deps.sources();
+  const stored = (await sources.storedDifferences(months, limit)).map(
+    ({ period, differences }) => ({
+      period,
+      differences: differences as NoShowPayload['differences'],
+    }),
+  );
+  const eventIds = stored.flatMap(({ differences }) =>
+    differences.map((d) => d?.event?.id).filter(Boolean),
+  );
+  if (eventIds.length === 0) {
+    return { count: 0 };
+  }
+  const since = await firstOnAt(deps);
+  const live = { since, ...(await sources.liveSide(eventIds, limit)) };
+  // An older one about the same person is in both months' reports: once.
+  const seen = new Set<string>();
+  const waiting = stored.map(({ period, differences }) => ({
+    period,
+    count: countToDecide(
+      differences.filter((d) => {
+        const key = `${d?.event?.id}:${d?.member?.id}`;
+        const isNew = !seen.has(key);
+        seen.add(key);
+        return isNew;
+      }),
+      live,
+    ),
+  }));
+  const oldest = waiting.find(({ count }) => count > 0)?.period;
+  return {
+    count: waiting.reduce((sum, { count }) => sum + count, 0),
+    ...(oldest && { oldest }),
   };
 }

@@ -34,6 +34,10 @@ import {
   REMINDER_SCHEDULE,
   runReminderTick,
 } from './lib/hostingPath/reminderTick.js';
+import {
+  OPENING_SCHEDULE,
+  runOpeningTick,
+} from './lib/hosts/checkinOpeningTick.js';
 import { startReportBuildScheduler } from './lib/reports/buildJob.js';
 import {
   productionBackfillDeps,
@@ -45,6 +49,7 @@ import {
   productionFeedbackTickDeps,
 } from './web/host/hostServices.js';
 import { productionDailyPostDeps } from './web/host/dailyPostDeps.js';
+import { productionOpeningTickDeps } from './web/host/openingMessageDeps.js';
 import { ApplicationCache } from './util/cache.js';
 import { setDashboardClient } from './web/dashboardDeps.js';
 import {
@@ -138,6 +143,11 @@ client.once('clientReady', async () => {
   );
   startPathScheduler(client, DOUBT_SCHEDULE, () =>
     runDoubtTick(productionDoubtTickDeps()),
+  );
+  // Made once: it keeps the list of upcoming events between ticks.
+  const openingDeps = productionOpeningTickDeps(() => client);
+  startPathScheduler(client, OPENING_SCHEDULE, () =>
+    runOpeningTick(openingDeps),
   );
 
   logger.info('Bot started');

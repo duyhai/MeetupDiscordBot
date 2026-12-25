@@ -51,7 +51,7 @@ export function staffBadges(
  * roles, and so "none of those", are unknown.
  */
 export function hostBadges(user: {
-  role?: 'host' | 'member' | 'attendee';
+  role?: 'host' | 'member' | 'attendee' | 'leader';
   tier?: HostTier;
   staffRoles?: readonly StaffRole[];
 }): SafeHtml | '' {

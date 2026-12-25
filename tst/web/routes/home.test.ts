@@ -778,6 +778,8 @@ describe('new answers about co-hosts, for leadership', () => {
   const ago = (days: number) => new Date(PAGE_NOW.getTime() - days * DAY);
   const LEADER = {
     userId: '123456789012345678',
+    username: 'sample.leader',
+    csrfToken: 'sample-token',
     staffRoles: ['leadership' as const],
   };
   const answer = (
@@ -1016,7 +1018,7 @@ describe('new answers about co-hosts, for leadership', () => {
       // eslint-disable-next-line no-await-in-loop -- in order
       const made = await page(
         { asks: [answer('4242', '900', ago(1))] },
-        { userId: LEADER.userId, staffRoles },
+        { ...LEADER, staffRoles },
       );
       expect(made.out).not.toMatch(HOSTING);
       expect(made.out).not.toMatch(ROW);
@@ -1059,18 +1061,29 @@ describe('new answers about co-hosts, for leadership', () => {
       viewerMeetupId: null,
     });
     const line =
-      /<li class="needs-row"><span class="muted">Link your.*?<\/li>/.exec(
+      /<li class="needs-row">(?:(?!<li)[\s\S])*?Link your Meetup[\s\S]*?What happens next/.exec(
         made.out,
       )?.[0] ?? '';
     expect(line).toContain(
       'Link your Meetup account to see new answers about co-hosts and requests from new hosts.',
     );
-    // How: in Discord, which needs no hosted event, and a way out.
-    expect(line).toContain(
-      'Press Link Meetup Account in our Discord server, then reload this page. ' +
-        'If your Meetup account is linked to another Discord account, sign in with that one or ask the mods.',
-    );
+    // How: one press, here, and back to Home.
+    expect(line).toContain('href="/dashboard/link/meetup/start?back=home"');
     expect(line).not.toContain('Host dashboard');
+    // A row like its neighbours: the dot, the text, the button, and the
+    // steps folded under it. Not the first thing to do, so not filled.
+    const parts = [
+      'needs-dot',
+      'class="needs-what"',
+      'class="button ghost" href="/dashboard/link/meetup/start?back=home"',
+      'class="needs-under"',
+      'Signed in to Discord as',
+      '<details',
+    ].map((part) => line.indexOf(part));
+    expect(parts).not.toContain(-1);
+    expect(parts).toEqual([...parts].sort((a, b) => a - b));
+    expect(line).not.toMatch(/<details[^>]* open/);
+    expect(made.out.match(/class="button" /g)).toHaveLength(1);
     expect(made.out).not.toMatch(/\d\+? new answers?|waiting, from/);
     expect(made.newAnswers).not.toHaveBeenCalled();
     expect(made.newHosts).not.toHaveBeenCalled();
@@ -1080,6 +1093,13 @@ describe('new answers about co-hosts, for leadership', () => {
       viewerMeetupId: null,
     });
     expect(quiet.out).toBe(made.out);
+  });
+
+  it('fills the link button when linking is the first thing to do', async () => {
+    const { out } = await page({ viewerMeetupId: null });
+    expect(out).toContain(
+      'class="button" href="/dashboard/link/meetup/start?back=home"',
+    );
   });
 
   it.each([
@@ -1326,7 +1346,7 @@ describe('new answers about co-hosts, for leadership', () => {
       [
         'for a moderator session',
         {},
-        { userId: LEADER.userId, staffRoles: ['moderator' as const] },
+        { ...LEADER, staffRoles: ['moderator' as const] },
       ],
       ['for a leader the live check turns down', { leader: false }, LEADER],
       [

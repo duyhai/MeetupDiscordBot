@@ -41,6 +41,7 @@ import { UpcomingEntry } from '../../lib/workspace/upcoming.js';
 import { AccessCheck } from '../roleGate.js';
 import type { StaffNameLookup } from '../staffNames.js';
 import { SessionStore } from '../session.js';
+import { LinkMeetupRouteDeps, registerLinkMeetupRoutes } from './linkMeetup.js';
 import {
   OrganizerLoginDeps,
   registerOrganizerLoginRoutes,
@@ -60,6 +61,7 @@ import { CohostingDeps, registerCohostingRoutes } from './cohosting.js';
 import { registerIdentityRoutes } from './identity.js';
 import { PhotoCheckDeps, registerPhotoCheckRoutes } from './photoChecks.js';
 import { registerNoShowHistoryRoutes } from './noShowHistory.js';
+import { NoShowMarks, registerNoShowMarkRoutes } from './noShowMarks.js';
 import { registerRefreshRoute } from './refresh.js';
 import { registerRetentionRoutes } from './retention.js';
 import { registerSessionRoutes } from './sessions.js';
@@ -247,6 +249,8 @@ export interface DashboardPageDeps
   workspace: () => Promise<WorkspacePageReader>;
   /** The workspace's actions and sync. */
   workspaceActions: WorkspaceActions;
+  /** The marks our site and Meetup differ on, behind their switch. Left out, no page has them. */
+  noShowMarks?: NoShowMarks;
   /** Live upcoming RSVPs for the workspace's suspension cards (createUpcomingLoader). Never rejects. */
   upcoming: (memberIds: string[]) => Promise<Map<string, UpcomingEntry>>;
   /**
@@ -288,6 +292,7 @@ export function registerDashboardPages(
   registerRefreshRoute(router, deps);
   registerWorkspaceRoutes(router, deps);
   registerWorkspaceActionRoutes(router, deps);
+  registerNoShowMarkRoutes(router, deps);
   registerSuspensionRoutes(router, deps);
   registerBanRoutes(router, deps);
   registerNewMemberRoutes(router, deps);
@@ -308,8 +313,16 @@ export function registerDashboardPages(
 /** Production's whole protectedRoutes hook, so the access matrix tests exactly what ships. */
 export function registerAllProtectedRoutes(
   router: express.Router,
-  deps: { organizer: OrganizerLoginDeps; pages: DashboardPageDeps },
+  deps: {
+    organizer: OrganizerLoginDeps;
+    /** "Link your Meetup account". Left out (tests), no such routes. */
+    linkMeetup?: LinkMeetupRouteDeps;
+    pages: DashboardPageDeps;
+  },
 ): void {
   registerOrganizerLoginRoutes(router, deps.organizer);
+  if (deps.linkMeetup) {
+    registerLinkMeetupRoutes(router, deps.linkMeetup);
+  }
   registerDashboardPages(router, deps.pages);
 }
