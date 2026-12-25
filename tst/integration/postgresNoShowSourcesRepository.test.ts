@@ -588,6 +588,63 @@ const NOV = { year: 2026, month: 11 };
         },
       );
 
+      describe('our mark goes from here to no-show', () => {
+        const toNoShow = (keepForgiveness?: true) =>
+          checkin.mark({
+            eventId: '9005',
+            memberId: '1001',
+            answer: 'no-show',
+            markedBy: '4343',
+            at: later(),
+            keepForgiveness,
+          });
+
+        it.each(['here', 'matched', 'not-sure', 'came-anyway'] as const)(
+          'from %s: an older forgiveness is not about this one, and ends',
+          async (answer) => {
+            await mark('9005', '1001', AT, answer);
+            await forgiven();
+            await toNoShow();
+            expect(await standing()).toEqual(['host f 4343']);
+            expect(await logged()).toEqual([`host t ${HOST}`, 'host f 4343']);
+            // Forgiven after that, it is about this one, and stays.
+            expect(await forgiven()).toBe('saved');
+            await toNoShow();
+            expect(await standing()).toEqual([`host t ${HOST} Sample why.`]);
+          },
+        );
+
+        it('Meetup says no-show all along: it stays', async () => {
+          await mark('9005', '1001', AT, 'here');
+          await forgiven();
+          await toNoShow(true);
+          expect(await standing()).toEqual([`host t ${HOST} Sample why.`]);
+        });
+
+        it("leadership's forgiveness stays", async () => {
+          await mark('9005', '1001', AT, 'here');
+          await forgive();
+          await toNoShow();
+          expect(await standing()).toEqual([`leadership t ${LEAD}`]);
+        });
+
+        it('kept through Here while Meetup could not be told: not forgiven again by itself', async () => {
+          await mark('9005', '1001');
+          await forgiven();
+          await checkin.mark({
+            eventId: '9005',
+            memberId: '1001',
+            answer: 'here',
+            markedBy: '4343',
+            at: later(),
+            keepForgiveness: true,
+          });
+          expect(await standing()).toEqual([`host t ${HOST} Sample why.`]);
+          await toNoShow();
+          expect(await standing()).toEqual(['host f 4343']);
+        });
+      });
+
       it('no-show again, or no-show for the first time here: it stays', async () => {
         await forgiven();
         await mark('9005', '1001', later());

@@ -692,8 +692,10 @@ imported; ones already stored stay as they are and can still be lifted.
     forgave. Someone marked as a no-show only on Meetup counts as marked, so
     they do not keep Finish waiting. Changing a forgiven no-show to Here takes
     the forgiveness back in the same transaction, unless Meetup says no-show
-    too or the read of Meetup may be missing someone: then it stays. Nothing
-    about forgiving is kept on the phone for later. With the switch Off, or while our tables
+    too or the read of Meetup may be missing someone: then it stays. Changing
+    Here to No-show also ends a host's older forgiveness, unless Meetup says
+    no-show: a new no-show is not forgiven by itself. Nothing about forgiving
+    is kept on the phone for later. With the switch Off, or while our tables
     cannot be read, Forgive is hidden and marking goes on.
   - *When our mark and Meetup differ*, a host can forgive it as well. Marked
     Here and a no-show on Meetup: the row says to correct Meetup first, with a

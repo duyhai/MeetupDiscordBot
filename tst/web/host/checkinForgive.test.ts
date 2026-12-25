@@ -556,6 +556,42 @@ describe('a forgiven no-show, and the mark is changed to Here', () => {
   );
 });
 
+describe('marked Here, and the mark is changed to No-show', () => {
+  it.each([
+    ['Meetup says no-show', 'no-show', {}, true],
+    [
+      'Meetup says no-show, the switch is Off',
+      'no-show',
+      { side: 'off' },
+      true,
+    ],
+    ['Meetup says attended', 'attended', {}, undefined],
+    ['a read that may miss someone', undefined, {}, undefined],
+  ] as [
+    string,
+    'no-show' | 'attended' | undefined,
+    Parameters<typeof setup>[0],
+    true | undefined,
+  ][])(
+    '%s: whether an older forgiveness may stay',
+    async (_what, says, over, keep) => {
+      const app = await setup({
+        marks: PEOPLE.map((p) => markOf(p, 'here')),
+        side: { forgiveness: [forgiven()] },
+        event: { meetupSays: new Map(says ? [[LINH, says]] : []) },
+        ...over,
+      });
+      expect((await app.postMark('no-show', 'here')).status).toBe(303);
+      expect(app.store.mark).toHaveBeenCalledTimes(1);
+      const [[sent]] = app.store.mark.mock.calls as [
+        [{ answer: string; keepForgiveness?: boolean }],
+      ];
+      expect(sent.answer).toBe('no-show');
+      expect(sent.keepForgiveness).toBe(keep);
+    },
+  );
+});
+
 describe('our site and Meetup differ', () => {
   const marksWith = (answer: CheckinAnswer) =>
     PEOPLE.map((p) => markOf(p, p === 'Linh' ? answer : 'here'));
@@ -751,6 +787,50 @@ describe('our site and Meetup differ', () => {
       expect(first + second).not.toContain('/checkin/forgive"');
     },
   );
+
+  describe('marked Here, no-show on Meetup, taken back by leadership', () => {
+    const takenBack = {
+      ...here,
+      side: {
+        forgiveness: [forgiven({ role: 'leadership', forgiven: false })],
+      },
+    };
+    const HOST_WORDS =
+      'The Leadership Team took the forgiveness back. This no-show counts, and a host cannot forgive it. ' +
+      'If they came, change it on Meetup too. ' +
+      'If there is something the Leadership Team should know, message them on Discord.';
+
+    it.each([
+      ['a host', {}, HOST_WORDS, true],
+      ['a co-host', { who: COHOST }, HOST_WORDS, true],
+      ['a week later', { now: CLOSED, finished: true }, HOST_WORDS, false],
+      [
+        'leadership looking in',
+        { who: LEADER },
+        'The Leadership Team took the forgiveness back. This no-show counts. If they came, change it on Meetup too.',
+        false,
+      ],
+    ] as [string, Parameters<typeof setup>[0], string, boolean][])(
+      '%s: what still helps is said',
+      async (_who, over, words, link) => {
+        const app = await setup({ ...takenBack, ...over });
+        const { text } = await app.get();
+        expect(app.said(text)).toContain(words);
+        const a = app.row(text)?.querySelector('.ci-fg a');
+        expect(a?.textContent?.trim()).toBe(
+          link ? 'Open on Meetup' : undefined,
+        );
+        expect(app.row(text)?.querySelector('dialog')).toBeNull();
+      },
+    );
+
+    it('No-show on our site, attended on Meetup: nothing about Meetup', async () => {
+      const app = await setup({ ...noShow, side: takenBack.side });
+      const words = app.said((await app.get()).text);
+      expect(words).toContain('The Leadership Team took the forgiveness back.');
+      expect(words).not.toContain('Meetup');
+    });
+  });
 
   it('their own row: nobody forgives themself', async () => {
     const app = await setup({

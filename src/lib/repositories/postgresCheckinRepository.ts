@@ -12,6 +12,7 @@ import {
   NOTE_KINDS,
   NOTE_ADDITIONS_MAX,
   NOT_ON_LIST_NOTES_MAX,
+  saysTheyCame,
 } from '../checkin/types.js';
 import {
   DASHBOARD_LOCK_CLASS,
@@ -680,7 +681,8 @@ export class PostgresCheckinRepository {
    *
    * Changed to anything but a no-show, or taken away, it also takes a host's
    * forgiveness of that no-show back, with the reason
-   * (takeBackHostForgiveness), unless `keepForgiveness`.
+   * (takeBackHostForgiveness), unless `keepForgiveness`. So does a no-show
+   * after an answer that they came: what was forgiven before is not this one.
    *
    * Only `matched` records a photo check (source `host`, this event). Any
    * change away from `matched` removes that record again, but only the one
@@ -702,12 +704,11 @@ export class PostgresCheckinRepository {
     late?: true;
     /** Whether `markedBy` is a host of the event (as when absent). */
     via?: 'host' | 'leadership';
-    /** Meetup has the no-show too, or may: a host's forgiveness of it stays. */
+    /** Meetup has the no-show too (forgivenOnMeetupToo): a host's forgiveness stays. */
     keepForgiveness?: boolean;
   }): Promise<CheckinMark | null> {
     const { eventId, memberId, answer, markedBy, sent } = input;
-    const endsForgiveness =
-      answer !== 'no-show' && input.keepForgiveness !== true;
+    const mayEndForgiveness = input.keepForgiveness !== true;
     if (
       !EVENT_ID.test(eventId) ||
       !MEETUP_ID.test(memberId) ||
@@ -727,7 +728,8 @@ export class PostgresCheckinRepository {
           // have nobody's forgiveness to take back and need not wait for them.
           const holdsAnswers =
             withAnswers ||
-            (endsForgiveness && (await hostForgave(client, eventId, memberId)));
+            (mayEndForgiveness &&
+              (await hostForgave(client, eventId, memberId)));
           if (holdsAnswers) {
             await lockNoShowAnswers(client);
           }
@@ -903,7 +905,8 @@ export class PostgresCheckinRepository {
           }
           await aboutThePhoto();
           if (
-            endsForgiveness &&
+            mayEndForgiveness &&
+            (answer !== 'no-show' || (old !== null && saysTheyCame(old))) &&
             (await hostForgave(client, eventId, memberId))
           ) {
             if (!holdsAnswers) {

@@ -99,6 +99,15 @@ function words(d: Draw, p: CheckinPerson): string {
         ? `The Leadership Team counted this no-show, so a host cannot forgive it. ${TELL_THEM}`
         : 'The Leadership Team counted this no-show.';
     case 'taken-back':
+      if (p.noShow.onlyMeetupSays) {
+        return `The Leadership Team took the forgiveness back. This no-show counts${
+          host ? ', and a host cannot forgive it' : ''
+        }. If they came, change it on Meetup too.${
+          host
+            ? ' If there is something the Leadership Team should know, message them on Discord.'
+            : ''
+        }`;
+      }
       return host
         ? `The Leadership Team took the forgiveness back. This no-show counts, and a host cannot forgive it. ${TELL_THEM}`
         : 'The Leadership Team took the forgiveness back. This no-show counts.';
@@ -185,26 +194,28 @@ function forgiveWindow(d: Draw, p: CheckinPerson): SafeHtml {
   </div>`;
 }
 
+function meetupButton(view: CheckinView): SafeHtml | '' {
+  const href = safeHref(view.eventUrl);
+  return href
+    ? html`<a
+        class="button ghost"
+        href="${href}"
+        rel="noopener noreferrer"
+        target="_blank"
+        >Open on Meetup</a
+      >`
+    : '';
+}
+
 /** What to do about a no-show that this host may forgive. */
 function forgiveOffer(d: Draw, p: CheckinPerson): SafeHtml {
   if (p.noShow?.kind === 'meetup-no-show') {
     // Correcting Meetup comes first: only that makes them count as attended.
-    const href = safeHref(d.view.eventUrl);
     return html`<div class="ci-fg ci-fix ci-full">
       <span
         >Meetup says no-show, so this counts as a no-show. If they came, change
         it on Meetup too. The Leadership Team can also clear it.</span
-      >${
-        href
-          ? html`<a
-              class="button ghost"
-              href="${href}"
-              rel="noopener noreferrer"
-              target="_blank"
-              >Open on Meetup</a
-            >`
-          : ''
-      }
+      >${meetupButton(d.view)}
       <div class="ci-else">Can't change it there? ${forgiveWindow(d, p)}</div>
     </div>`;
   }
@@ -237,6 +248,12 @@ export function forgivePart(d: Draw, p: CheckinPerson): SafeHtml {
   const inWindow = failed?.forgive === true && choice === 'forgive';
   const reason = p.memberId === ctx.viewerId ? undefined : p.noShow?.reason;
   const line = words(d, p);
+  // Leadership took it back: correcting Meetup is what a host can still do.
+  const fixable =
+    ctx.via === 'host' &&
+    (view.phase === 'open' || view.phase === 'after') &&
+    p.noShow?.kind === 'taken-back' &&
+    p.noShow.onlyMeetupSays === true;
   return html`${
     said
       ? html`<div class="ci-confirm ci-full" role="status">
@@ -258,10 +275,12 @@ export function forgivePart(d: Draw, p: CheckinPerson): SafeHtml {
       ? forgiveOffer(d, p)
       : line === ''
         ? ''
-        : html`<div class="ci-fg ci-full">
+        : html`<div
+            class="${fixable ? 'ci-fg ci-fix ci-full' : 'ci-fg ci-full'}"
+          >
             <span
               >${line}${reason === undefined ? '' : html` <span class="ci-reason">Reason: <bdi>${reason}</bdi></span>`}</span
-            >${
+            >${fixable ? meetupButton(view) : ''}${
               choice === 'take-back'
                 ? html`<form
                     method="post"

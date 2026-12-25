@@ -48,7 +48,10 @@ export interface HostNoShow {
   byId?: string;
   /** Why, in that host's words: never shown to the person it is about. */
   reason?: string;
-  /** Forgiven, and our mark says they came: only Meetup still says no-show. */
+  /**
+   * Forgiven, or taken back by leadership, and our mark says they came: only
+   * Meetup still says no-show.
+   */
   onlyMeetupSays?: true;
   /** What the page shows and a press sends back, so an old page is refused. */
   siteSaid: SiteSays;
@@ -95,15 +98,16 @@ export function hostNoShow(input: {
     version: (stored?.version ?? 0) + (forgiveness?.version ?? 0),
     ...(decision && !decision.beforeMark && { settled: true as const }),
   };
+  const onlyMeetup = meetup === 'no-show' &&
+    answer !== null &&
+    saysTheyCame(answer) && { onlyMeetupSays: true as const };
   if (settled.kind === 'forgiven') {
     const byHost = settled.by === 'host' && forgiveness?.role === 'host';
     return {
       ...base,
       kind: 'forgiven',
       by: settled.by,
-      ...(meetup === 'no-show' &&
-        answer !== null &&
-        saysTheyCame(answer) && { onlyMeetupSays: true as const }),
+      ...onlyMeetup,
       ...(byHost && { byId: forgiveness.by }),
       ...(byHost &&
         forgiveness.reason !== undefined && { reason: forgiveness.reason }),
@@ -131,7 +135,7 @@ export function hostNoShow(input: {
   }
   if (isTakenBack(forgiveness)) {
     // Leadership has the last word: a host's Forgive would be refused.
-    return { ...base, kind: 'taken-back' };
+    return { ...base, ...onlyMeetup, kind: 'taken-back' };
   }
   return {
     ...base,
@@ -171,10 +175,23 @@ export function outlivedForgiveness(
 }
 
 /**
- * Whether Meetup has them as a no-show, or a read that may be missing someone
- * cannot tell. A host's forgiveness is about that no-show too, so changing
- * our own mark does not end it; outlivedForgiveness does, after a whole read.
+ * Whether a host's forgiveness is about a no-show on Meetup too, so that a
+ * new mark of ours does not end it. With a no-show marked here, only when
+ * Meetup is known to say so: else a new no-show would be forgiven without
+ * anyone pressing it. With any other answer also when a read that may be
+ * missing someone cannot tell; outlivedForgiveness ends it after a whole one.
  */
+export function forgivenOnMeetupToo(
+  event: Pick<CheckinEvent, 'meetupSays' | 'readAt'>,
+  memberId: string,
+  answer: CheckinAnswer | null,
+): boolean {
+  return answer === 'no-show'
+    ? event.meetupSays?.get(memberId) === 'no-show'
+    : meetupMayStillSayNoShow(event, memberId);
+}
+
+/** Whether Meetup has them as a no-show, or the read of it cannot tell. */
 export function meetupMayStillSayNoShow(
   event: Pick<CheckinEvent, 'meetupSays' | 'readAt'>,
   memberId: string,

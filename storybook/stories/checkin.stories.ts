@@ -115,6 +115,10 @@ export const ForgivenMarkedHereAsCohost: Story = {
 export const ForgivenMarkedHereByLeadership: Story = {
   args: { case: 'forgiveHereLeadership' },
 };
+/** The same, and the Leadership Team took the forgiveness back: correcting Meetup is left. */
+export const ForgiveMarkedHereTakenBack: Story = {
+  args: { case: 'forgiveHereTakenBack' },
+};
 /** Marked No-show, but attended on Meetup: when to change it, when to forgive. */
 export const ForgiveMarkedNoShow: Story = { args: { case: 'forgiveNoShow' } };
 /** The same: Forgive asks why. */

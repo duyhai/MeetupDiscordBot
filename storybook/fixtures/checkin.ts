@@ -384,6 +384,12 @@ export const CHECKIN_CASES: Record<string, Case> = {
     ...HERE_DIFFERS,
     noShows: { forgiveness: [forgave('Linh', { role: 'leadership' })] },
   },
+  forgiveHereTakenBack: {
+    ...HERE_DIFFERS,
+    noShows: {
+      forgiveness: [forgave('Linh', { role: 'leadership', forgiven: false })],
+    },
+  },
   forgiveNoShow: NO_SHOW_DIFFERS,
   forgiveNoShowWindow: { ...NO_SHOW_DIFFERS, asks: id('Linh') },
   forgiveNoShowDone: {
