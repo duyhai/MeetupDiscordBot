@@ -292,6 +292,7 @@ answering).
 | Banned, Ban reference                                | `/bans`, one ban, Add a ban, one more account; Reference  |
 | New members                                          | `/members/new` (behind a switch)                          |
 | Identity changes                                     | `/identity`                                               |
+| Photo checks, its list, its save                     | `/photo-checks`, who to mark, one save (behind a switch)  |
 | Host requests                                        | `/hosts/requests`, and the ones that failed               |
 | New hosts, Co-hosting                                | `/hosts/new`, `/hosts/cohosting` (behind a switch)        |
 | Host promotion, its profile                          | `/hosts/promotion`, one host                              |
