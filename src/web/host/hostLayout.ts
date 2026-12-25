@@ -363,11 +363,13 @@ export type HostErrorStatus = keyof typeof HOST_ERROR_MESSAGES;
 
 /**
  * Shown when a sign-in from a pay link is not admitted. One text for every
- * reason, so it says nothing about the event or the person.
+ * reason (no RSVP, no such fee, cancelled, or a check that could not
+ * answer), true for each, so it says nothing about the event or the person.
  */
 export const PAY_LINK_REFUSED_MESSAGE =
-  "We can't show you how to pay for this event yet. If you have not RSVP'd " +
-  'on Meetup, do that first, then open the pay link again.';
+  "We can't open this pay link for you right now. If you are going to the event, check that " +
+  "you signed in with the Meetup account you RSVP'd with, then open the link again. " +
+  'If you have already paid, message the host on Meetup.';
 
 export function hostErrorPage(
   status: HostErrorStatus,

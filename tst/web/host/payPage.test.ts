@@ -770,7 +770,7 @@ describe('paid, and no longer going', () => {
     expect(text).not.toContain('Want your money back?');
     expect(text).not.toContain('refunds you if');
     expect(text).toMatch(
-      /Did it not arrive\? Message <bdi>Sample<\/bdi> on Meetup and give your code\./,
+      /Did the refund not arrive\? Message <bdi>Sample<\/bdi> on Meetup and give your code\./,
     );
     nothingToPayWith(text);
   });
@@ -2084,9 +2084,7 @@ describe('an event cancelled on Meetup', () => {
     const text = squash((await get()).text);
     expect(text).toContain('This event was cancelled');
     expect(text).toContain('1.5GA B9HS');
-    expect(text).toContain(
-      'You had not marked this as paid. There is nothing to pay now.',
-    );
+    expect(text).toContain('You had not marked this as paid.');
     expect(text).not.toMatch(HANDLE);
     expect(text).not.toContain('action="/host/pay/said"');
   });
@@ -2179,7 +2177,7 @@ describe('an event cancelled on Meetup', () => {
       /Message your host, <bdi>Sample Dee<\/bdi>, on Meetup\. Say how and when you paid, and give the code from your payment note\./,
     );
     expect(text).toMatch(
-      /Refunds come from <bdi>Sample<\/bdi>, the same way you paid\./,
+      /Any refund would come from <bdi>Sample<\/bdi>, the same way you paid\./,
     );
     expect(text).toContain('Open the event on Meetup');
     expect(text).not.toContain('auth/meetup/start');
@@ -2198,20 +2196,23 @@ describe('an event cancelled on Meetup', () => {
     expect(res.text).not.toContain('Sample noodle night');
   });
 
-  it('signed in without a payment row: the unchanged 404', async () => {
+  it('signed in without a payment row: that it was cancelled, no sign-in, and nothing about who paid', async () => {
     const { get, post, store, payments } = await signedIn({
       rsvps: cancelled(),
       seed: seed([paid({ meetupMemberId: '5001', state: 'says_paid' })]),
     });
     const res = await get();
-    expect(res.status).toBe(404);
-    expect(res.text).toContain('No pay page here');
-    expect(res.text).not.toContain('cancelled');
-    expect(res.text).not.toContain('Sample noodle night');
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('This event was cancelled');
+    expect(res.text).toContain('Did you already pay?');
+    expect(res.text).not.toContain('auth/meetup/start');
     expect(res.text).not.toMatch(CODE);
-    expect((await post('said', { slug: SLUG, method: 'venmo' })).status).toBe(
-      404,
-    );
+    expect(res.text).not.toMatch(HANDLE);
+    const said = await post('said', { slug: SLUG, method: 'venmo' });
+    expect(said.status).toBe(409);
+    expect(said.text).toContain('This event was cancelled');
+    expect(said.text).not.toContain('refund');
+    expect(store.sayPaid).not.toHaveBeenCalled();
     expect(store.openPayment).not.toHaveBeenCalled();
     expect(payments).toHaveLength(1);
   });

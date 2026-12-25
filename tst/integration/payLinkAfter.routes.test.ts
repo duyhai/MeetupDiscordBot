@@ -331,7 +331,9 @@ const PRIVATE =
         expect(page.text).not.toMatch(PRIVATE);
       }
       const leader = await as(LEADER);
-      expect(leader.page.status).toBe(404);
+      expect(leader.page.status).toBe(200);
+      expect(leader.page.text).toContain('Did you already pay?');
+      expect(leader.page.text).not.toContain('auth/meetup/start');
       expect(leader.page.text).not.toMatch(PRIVATE);
     });
   });

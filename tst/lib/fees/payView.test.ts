@@ -155,8 +155,9 @@ describe('payView', () => {
 
     it("only their own row: someone else's does not open the page", async () => {
       const { deps, store } = seeded([row()], 'active');
-      expect(await payView(deps, SLUG, STRANGER)).toEqual({
-        kind: 'not-found',
+      expect(await payView(deps, SLUG, STRANGER)).toMatchObject({
+        kind: 'cancelled-public',
+        canSignIn: false,
       });
       expect(store.paymentOf).toHaveBeenCalledWith('1', '5999');
     });
@@ -171,7 +172,7 @@ describe('payView', () => {
         const view = await payView(deps, SLUG, undefined);
         // Everything in it is on the event's own Meetup page.
         expect(view).toEqual({
-          kind: 'cancelled-signed-out',
+          kind: 'cancelled-public',
           event: {
             title: 'Sample noodle night',
             startsAt: EVENT_START,
@@ -193,8 +194,9 @@ describe('payView', () => {
         { meetupMemberId: COHOST_ID, leadership: true },
       ]) {
         // eslint-disable-next-line no-await-in-loop
-        expect(await payView(deps, SLUG, viewer)).toEqual({
-          kind: 'not-found',
+        expect(await payView(deps, SLUG, viewer)).toMatchObject({
+          kind: 'cancelled-public',
+          canSignIn: false,
         });
       }
       // No row is made for a cancelled event.

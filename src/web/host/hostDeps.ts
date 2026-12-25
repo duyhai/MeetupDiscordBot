@@ -744,10 +744,11 @@ export interface AttendeeAdmissionDeps {
  *    cancelled or the row says they paid or said so (paidBefore). They see
  *    their own code and payment, never where to pay.
  *
- * Asked at sign-in and at every 10-minute re-check, so a fee removed, the
- * flag turned off or, for someone who never paid, an RSVP changed to no
- * ends the session within ten minutes. The pay page checks the same things again on every view, so the
- * session itself never shows anyone a handle.
+ * Asked at sign-in, and again when the session opens a page behind the gate
+ * and its last check is over ten minutes old: a "no" then ends it. The pay
+ * page is outside the gate and does not ask this. It decides on every view
+ * what to show (payView), from an RSVP answer at most RSVP_TTL_MS old, so
+ * the session itself never shows anyone a handle.
  *
  * Rejects when the fee store, the flag or Meetup cannot answer in time: an
  * outage is never a "no". The router then admits nobody new and keeps

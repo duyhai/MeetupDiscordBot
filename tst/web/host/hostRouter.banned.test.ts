@@ -28,7 +28,7 @@ afterEach(closeServers);
 
 const PAY = '/host/pay/k3x9mm';
 const PLAIN = 'The host dashboard is for members who have hosted an event';
-const PAY_REFUSED = 'show you how to pay for this event yet';
+const PAY_REFUSED = 'open this pay link for you right now';
 const ENDED = 'Host dashboard session ended';
 const REFUSED = 'Host dashboard sign-in refused';
 

@@ -343,10 +343,10 @@ export function registerPayActions(
         refuse(503, `${RSVP_UNAVAILABLE}. Nothing was changed.`);
         return;
       }
-      if (view.kind === 'cancelled') {
+      if (view.kind === 'cancelled' || view.kind === 'cancelled-public') {
         refuse(
           409,
-          'This event was cancelled, so this can no longer be changed here. Ask your host about a refund.',
+          'This event was cancelled, so this can no longer be changed here.',
         );
         return;
       }
