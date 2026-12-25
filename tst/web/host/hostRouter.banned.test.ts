@@ -200,6 +200,10 @@ describe('signing in while on the ban list', () => {
 });
 
 describe('a session already open when the ban is recorded', () => {
+  it('is looked at again within a minute, not later', () => {
+    expect(BAN_CHECK_MS).toBeLessThanOrEqual(60_000);
+  });
+
   it.each([
     ['the Meetup account', MEETUP_SELF.id],
     ['the linked Discord account', DISCORD_USER.id],
