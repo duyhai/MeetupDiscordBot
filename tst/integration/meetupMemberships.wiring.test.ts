@@ -32,6 +32,7 @@ function membershipsPage(_uri: string, _body: unknown) {
           totalCount: 1,
           edges: [
             {
+              metadata: { status: 'ACTIVE' },
               node: {
                 id: 'm1',
                 name: 'Jane D.',
@@ -68,6 +69,42 @@ describe('getGroupMemberships wiring', () => {
     expect(
       result.groupByUrlname.memberships.edges[0].node.memberPhoto?.id,
     ).toBe('p1');
+  });
+
+  it('asks for the status and puts it on each person, null when there is none', async () => {
+    const page = membershipsPage('', '');
+    const { memberships } = page.data.groupByUrlname;
+    const [edge] = memberships.edges;
+    const sent: string[] = [];
+    nock('https://api.meetup.com')
+      .post('/gql-ext')
+      .reply(200, (_uri, body) => {
+        sent.push(JSON.stringify(body));
+        return {
+          data: {
+            groupByUrlname: {
+              memberships: {
+                ...memberships,
+                edges: [
+                  edge,
+                  { ...edge, metadata: { status: 'REMOVED' } },
+                  { ...edge, metadata: null },
+                  { node: edge.node },
+                ],
+              },
+            },
+          },
+        };
+      });
+    const result = await new GqlMeetupClient('token').getGroupMemberships({
+      first: 100,
+    });
+    expect(sent[0]).toMatch(/metadata \{\\n\s+status\\n\s+\}/);
+    // No filter: the other readers of the roster still get everyone.
+    expect(sent[0]).not.toContain('filter');
+    expect(
+      result.groupByUrlname.memberships.edges.map(({ node }) => node.status),
+    ).toEqual(['ACTIVE', 'REMOVED', null, null]);
   });
 
   it('hits the API on every call rather than serving a cached roster', async () => {

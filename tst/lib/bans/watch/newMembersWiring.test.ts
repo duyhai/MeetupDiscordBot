@@ -73,8 +73,20 @@ vi.mock('../../../../src/lib/helpers/discordLogger.js', () => ({
 
 const client = {} as Client;
 const roster = [
-  { id: '7001', name: 'Sample Ann', username: null, memberPhoto: null },
-  { id: '7002', name: 'Sample Ben', username: null, memberPhoto: null },
+  {
+    id: '7001',
+    name: 'Sample Ann',
+    username: null,
+    memberPhoto: null,
+    status: 'ACTIVE',
+  },
+  {
+    id: '7002',
+    name: 'Sample Ben',
+    username: null,
+    memberPhoto: null,
+    status: 'ACTIVE',
+  },
 ];
 
 beforeEach(() => {

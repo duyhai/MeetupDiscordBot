@@ -81,6 +81,19 @@ describe('checkBanLive', () => {
     expect(JSON.stringify(reported)).not.toMatch(/person|TEST/i);
   });
 
+  it.each(['verify', 'link', 'server-join'] as const)(
+    'at a %s names are compared as for the daily alerts, ids as ever',
+    async (source) => {
+      const { deps, reported } = fakeDeps({
+        watchList: vi.fn(async () => [{ ...BAN, names: ['Sample'] }]),
+      });
+      await checkBanLive(deps, source, { meetupId: '3001', name: 'Sample' });
+      expect(reported).toEqual([]);
+      await checkBanLive(deps, source, { meetupId: '1001', name: 'Sample' });
+      expect(reported.flat().map((h) => h.match.reason)).toEqual(['meetup-id']);
+    },
+  );
+
   it('reports nothing for someone who matches no ban', async () => {
     const { deps } = fakeDeps();
     await checkBanLive(deps, 'link', {

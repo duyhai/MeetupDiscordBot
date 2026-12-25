@@ -20,6 +20,7 @@ import Configuration from '../../../configuration.js';
 import { PUBLIC_APP_ORIGIN } from '../../../constants.js';
 import { withDeadline } from '../../../util/deadline.js';
 import { ApplicationIdentityRepository } from '../../../util/identityRepository.js';
+import { readRoster } from '../../client/meetup/groupRoster.js';
 import { MeetupGroupMember } from '../../client/meetup/types.js';
 import { LogEntry, logAlert } from '../../helpers/discordLogger.js';
 import type { BaselineAdvice } from '../../helpers/identity/meetupSweep.js';
@@ -92,8 +93,13 @@ async function safely(
 }
 
 /**
- * Keeps who on this roster the bot never saw before. An empty roster is a
- * read that went wrong, not a group with nobody in it: no run is recorded.
+ * Keeps who on this roster is in the group and was never seen by the bot
+ * before. A roster with nobody in the group is a read that went wrong, not an
+ * empty group: no run is recorded.
+ *
+ * The roster also holds people who are not in the group, or whose status
+ * Meetup did not say. They are not listed, and the sweep is told to store no
+ * first sighting of them: they are new on the day they are in the group.
  *
  * When they could not be kept, or not in time, the sweep is told to hold
  * first sightings back. So it is when the flag itself could not be read: a
@@ -103,6 +109,7 @@ export async function recordNewMembersSafely(
   deps: NewMembersDeps,
   roster: readonly MeetupGroupMember[],
 ): Promise<BaselineAdvice> {
+  let notInGroup: ReadonlySet<string> = new Set();
   const kept = await safely('keeping the list', async (signal) => {
     if (!(await deps.enabled())) {
       return;
@@ -111,12 +118,28 @@ export async function recordNewMembersSafely(
       logger.warn('New members: the roster was empty; nothing recorded');
       return;
     }
-    const people = new Map<string, NewMember>(
-      roster.map((member) => {
-        const memberId = String(member.id).trim();
-        return [memberId, { memberId, name: member.name ?? '' }];
-      }),
-    );
+    const everyone = readRoster(roster);
+    const people = new Map<string, NewMember>();
+    const others = new Set<string>();
+    let unknown = 0;
+    for (const [memberId, { member, standing }] of everyone) {
+      if (standing === 'in') {
+        people.set(memberId, { memberId, name: member.name ?? '' });
+      } else {
+        others.add(memberId);
+        unknown += standing === 'unknown' ? 1 : 0;
+      }
+    }
+    notInGroup = others;
+    if (unknown > 0) {
+      logger.warn(
+        `New members: ${unknown} on the roster have no known status; left for a later run`,
+      );
+    }
+    if (people.size === 0) {
+      logger.warn('New members: nobody on the roster is in the group');
+      return;
+    }
     const seen = await deps.seenBefore([...people.keys()]);
     const fresh = [...people.values()].filter((p) => !seen.has(p.memberId));
     const store = await deps.store();
@@ -135,7 +158,10 @@ export async function recordNewMembersSafely(
         : `New members: ${stored} kept`,
     );
   });
-  return { holdFirstSightings: !kept };
+  return {
+    holdFirstSightings: !kept,
+    ...(notInGroup.size === 0 ? {} : { holdFirstSightingsOf: notInGroup }),
+  };
 }
 
 /** The day's one channel post: how many, and where to look. Nobody's name or id. */
