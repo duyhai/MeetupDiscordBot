@@ -204,7 +204,10 @@ export class MeetupNoShowReportCommands {
             siteFacts,
           },
         );
-        const waiting = waitingDifferencesText(report.differences);
+        const waiting = waitingDifferencesText(
+          report.differences,
+          report.siteRead?.eventIds ?? [],
+        );
         if (report.summary.members === 0) {
           await interaction.followUp({
             // Not "none recorded" while some wait for a decision.

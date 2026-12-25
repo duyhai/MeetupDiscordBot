@@ -841,6 +841,30 @@ export class PostgresBanRepository {
     return result.rows.map(toBan);
   }
 
+  /**
+   * Which list a ban is on and how many bans are listed before it (LIST_ORDER:
+   * a lifted ban is ordered by when it was lifted, an active one by when it
+   * was recorded). Undefined for an unknown id.
+   */
+  async placeOf(
+    id: number,
+  ): Promise<{ state: BanState; index: number } | undefined> {
+    if (!isSerialId(id)) return undefined;
+    const result = await this.pool.query<{ lifted: boolean; before: number }>(
+      `SELECT b.lifted_at IS NOT NULL AS lifted,
+              (SELECT count(*)::int FROM member_bans o
+                WHERE (o.lifted_at IS NULL) = (b.lifted_at IS NULL)
+                  AND (coalesce(o.lifted_at, o.created_at), o.id)
+                    > (coalesce(b.lifted_at, b.created_at), b.id)) AS before
+         FROM member_bans b WHERE b.id = $1`,
+      [id],
+    );
+    const row = result.rows[0];
+    return (
+      row && { state: row.lifted ? 'lifted' : 'active', index: row.before }
+    );
+  }
+
   async countByState(): Promise<Record<BanState, number>> {
     const result = await this.pool.query<{ active: number; lifted: number }>(
       `SELECT count(*) FILTER (WHERE lifted_at IS NULL)::int AS active,

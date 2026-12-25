@@ -25,7 +25,7 @@ function parseTokens(block: string): Tokens {
 export function themeTokens(css: string): { light: Tokens; dark: Tokens } {
   const light = /(?:^|\})\s*:root\{([^}]*)\}/.exec(css)?.[1];
   const dark =
-    /@media \(prefers-color-scheme:\s*dark\)\{:root:not\(\[data-theme="light"\]\)\{([^}]*)\}/.exec(
+    /@media screen and \(prefers-color-scheme:\s*dark\)\{:root:not\(\[data-theme="light"\]\)\{([^}]*)\}/.exec(
       css,
     )?.[1];
   // The same tokens again, for a page that chose dark (the theme toggle).
@@ -55,7 +55,8 @@ export function paletteTokens(
     const name = m[1];
     const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const dark = new RegExp(
-      `@media \\(prefers-color-scheme:\\s*dark\\)\\{:root:not\\(\\[data-theme="light"\\]\\)\\[data-palette="${esc}"\\]\\{([^}]*)\\}`,
+      '@media screen and \\(prefers-color-scheme:\\s*dark\\)\\{' +
+        `:root:not\\(\\[data-theme="light"\\]\\)\\[data-palette="${esc}"\\]\\{([^}]*)\\}`,
     ).exec(css)?.[1];
     const chosenDark = new RegExp(
       `:root\\[data-theme="dark"\\]\\[data-palette="${esc}"\\]\\{([^}]*)\\}`,
@@ -278,7 +279,7 @@ describe('colour tokens', () => {
 
   it('switches to the dark scheme with color-scheme: dark, unless light was chosen', () => {
     expect(STYLE.value).toMatch(
-      /@media \(prefers-color-scheme:\s*dark\)\{:root:not\(\[data-theme="light"\]\)\{[^}]*color-scheme:\s*dark/,
+      /@media screen and \(prefers-color-scheme:\s*dark\)\{:root:not\(\[data-theme="light"\]\)\{[^}]*color-scheme:\s*dark/,
     );
     expect(STYLE.value).toMatch(
       /:root\[data-theme="dark"\]\{[^}]*color-scheme:\s*dark/,

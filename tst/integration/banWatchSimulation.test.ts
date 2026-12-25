@@ -372,15 +372,26 @@ class Simulation {
     }
   }
 
-  /** In the server, with a link, and last alerted there on a name. */
+  /**
+   * In the server, with a link, and last alerted on a name: there, or in the
+   * group or on a join request that the bot saw end since.
+   */
   private knownByName(ban: Ban, p: Person, place: string): boolean {
-    const last = this.told
-      .filter(
-        (told) =>
-          told.banId === ban.id && told.person === p && told.place === place,
-      )
-      .at(-1);
-    return place === 'server' && p.linked && last !== undefined && !last.urgent;
+    if (place !== 'server' || !p.linked) return false;
+    const onName = (where: string, over: boolean): boolean => {
+      const last = this.told
+        .filter(
+          (told) =>
+            told.banId === ban.id && told.person === p && told.place === where,
+        )
+        .at(-1);
+      const seen = this.seenAway.get(`${p.meetupId}|${where}`) ?? 0;
+      return last !== undefined && !last.urgent && (!over || seen > last.at);
+    };
+    return (
+      onName('server', false) ||
+      (!p.group && (onName('group', true) || onName('pending', true)))
+    );
   }
 
   /** Whoever is there and on a ban, and was not alerted since they came. */

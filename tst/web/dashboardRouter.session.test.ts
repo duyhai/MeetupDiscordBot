@@ -836,7 +836,9 @@ describe('Settings organizer status', () => {
     });
     const res = await req.get('/dashboard/settings');
     expect(res.status).toBe(302);
-    expect(res.headers.location).toBe('/dashboard/login');
+    expect(res.headers.location).toBe(
+      '/dashboard/login?next=%2Fdashboard%2Fsettings',
+    );
   });
 });
 

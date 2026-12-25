@@ -1,4 +1,9 @@
-import type { MeetupStatus, NoShowSource, SiteSays } from '../noShows/merge.js';
+import type {
+  MeetupStatus,
+  NoShowSource,
+  SetAsideNoShow,
+  SiteSays,
+} from '../noShows/merge.js';
 
 /**
  * Payload types for stored report snapshots. Everything here is JSON-safe and
@@ -130,6 +135,13 @@ export interface NoShowForgivenPayload {
   by: 'host' | 'meetup';
 }
 
+/** A no-show only our site has, which leadership decided not to count. */
+export interface NoShowSetAsidePayload {
+  event: EventRef;
+  member: MemberRef;
+  siteSays: SetAsideNoShow['siteSays'];
+}
+
 /** What a report had read from our side, to tell later whether it changed. */
 export interface NoShowSiteRead {
   /** The month's events. */
@@ -152,13 +164,15 @@ export interface NoShowPayload {
   cleared: NoShowClearedPayload[];
   departed: MemberRef[];
   /**
-   * The next three only in reports that merged our own marks (the switch
+   * The next four only in reports that merged our own marks (the switch
    * `no-shows-both-sources`). The month's differences, then older ones about
-   * anyone with a case.
+   * anyone with a case, at events that could still count for them.
    */
   differences?: NoShowDifferencePayload[];
   /** The month's no-shows that were forgiven or excused. */
   forgiven?: NoShowForgivenPayload[];
+  /** Chosen like `differences`. */
+  setAside?: NoShowSetAsidePayload[];
   siteRead?: NoShowSiteRead;
 }
 

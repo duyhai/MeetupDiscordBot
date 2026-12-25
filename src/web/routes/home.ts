@@ -1,5 +1,13 @@
+import dayjs from 'dayjs';
 import { Logger } from 'tslog';
 import { dumpling } from '../ui/dumpling.js';
+import { pacificToday } from '../../lib/helpers/suspensionList.js';
+import {
+  CANDIDATE_WINDOW_MONTHS,
+  PROMOTION_MIN_EVENTS,
+} from '../../lib/hosts/promotionCandidates.js';
+import { headlines, percent } from '../../lib/retention/retention.js';
+import { tz } from '../../util/timezone.js';
 
 import {
   DASHBOARD_PATHS,
@@ -22,8 +30,19 @@ import {
   WorkspaceStatus,
 } from '../../lib/workspace/types.js';
 import type { HomeReportsView } from '../dashboardRouter.js';
+import {
+  MANY,
+  MenuCount,
+  MenuCounts,
+  SharedCounts,
+  countText,
+  createMenuCounts,
+  workspaceCount,
+  COUNT_READ_LIMIT,
+} from '../menuCounts.js';
+import type { HomeReports } from '../pages.js';
 import type { EventRequest } from '../../lib/repositories/postgresEventRequestRepository.js';
-import { SafeHtml, html, localUrl, memberText } from '../html.js';
+import { SafeHtml, SafeUrl, html, localUrl, memberText } from '../html.js';
 import { pacificDateTime, zeroNoShowNote } from '../pageKit.js';
 import type { StaffRole } from '../../lib/hosts/eligibility.js';
 import {
@@ -139,8 +158,8 @@ async function readWorkspace(
   }
   const ws = await deps.workspace();
   const [counts, states] = await Promise.all([
-    ws.statusCounts(months),
-    Promise.all(months.map((p) => ws.monthState(p))),
+    ws.statusCounts(months, COUNT_READ_LIMIT),
+    Promise.all(months.map((p) => ws.monthState(p, COUNT_READ_LIMIT))),
   ]);
   return {
     counts,
@@ -152,7 +171,7 @@ async function readWorkspace(
 function workspaceSection(
   period: Period,
   read: WorkspaceRead | undefined,
-): { body: SafeHtml; todo?: number } {
+): { body: SafeHtml; todo?: number; held?: number } {
   // The collapsible's title already names the month.
   const path = linkableMonthPath(DASHBOARD_PATHS.workspaceMonth, period);
   // prettier-ignore
@@ -172,9 +191,11 @@ function workspaceSection(
   const sum = (list: readonly WorkspaceStatus[]) =>
     list.reduce((n, s) => n + num(c, s), 0);
   const todo = sum(OPEN_STATUSES);
+  const held = sum(PARKED_STATUSES);
   // Three tiles. Classes are literals; only the counts are data.
   return {
     todo,
+    held,
     body: html`${heading}
       <dl class="stats">
         <div class="stat todo">
@@ -183,7 +204,7 @@ function workspaceSection(
         </div>
         <div class="stat">
           <dt>On hold</dt>
-          <dd>${sum(PARKED_STATUSES)}</dd>
+          <dd>${held}</dd>
         </div>
         <div class="stat done">
           <dt>Done</dt>
@@ -193,8 +214,8 @@ function workspaceSection(
   };
 }
 
-/** How many waiting requests the home page reads; more shows as "50+". */
-const PENDING_READ = 50;
+/** How many waiting requests the home page reads; as many shows as "50+". */
+const PENDING_READ = MANY;
 /** How many of them it lists. */
 const PENDING_SHOWN = 5;
 
@@ -202,12 +223,11 @@ const PENDING_SHOWN = 5;
 function hostRequestsSection(pending: EventRequest[] | undefined): {
   body: SafeHtml;
   meta: string;
-  open: boolean;
 } {
   // prettier-ignore
   const queue = html`<p><a href="${localUrl(dashboardPath(DASHBOARD_PATHS.hostRequests))}">Open the host requests queue</a></p>`;
   if (pending === undefined) {
-    return { body: html`${UNAVAILABLE}${queue}`, meta: '', open: false };
+    return { body: html`${UNAVAILABLE}${queue}`, meta: 'unavailable' };
   }
   if (pending.length === 0) {
     return {
@@ -217,11 +237,8 @@ function hostRequestsSection(pending: EventRequest[] | undefined): {
         </div>
         ${queue}`,
       meta: 'None waiting',
-      open: false,
     };
   }
-  const count =
-    pending.length >= PENDING_READ ? `${PENDING_READ}+` : `${pending.length}`;
   const items = pending
     .slice(0, PENDING_SHOWN)
     .map(
@@ -246,8 +263,7 @@ function hostRequestsSection(pending: EventRequest[] | undefined): {
         ${items}
       </ul>
       ${more}${queue}`,
-    meta: `${count} waiting`,
-    open: true,
+    meta: `${countText(pending.length)} waiting`,
   };
 }
 
@@ -265,27 +281,98 @@ export interface HomeViewer {
   staffRoles?: readonly StaffRole[];
 }
 
-const needsYou = (rows: SafeHtml): SafeHtml =>
-  html`<div class="card needs-you">
-    <h2>Needs you</h2>
-    <ul class="needs-list">
-      ${rows}
-    </ul>
-  </div>`;
+/** One thing that waits on the viewer. */
+interface NeedRow {
+  /** The dot: 'now' red, 'soon' the accent, 'calm' nothing to do as a rule. */
+  tone: 'now' | 'soon' | 'calm';
+  title: string;
+  about: SafeHtml | string;
+  href: SafeUrl;
+  label: string;
+  /** It names every waiting request, so the plain count would only repeat it. */
+  allRequests?: boolean;
+}
+/** A row, or what to say when it could not be read (never a 0). */
+type Need = NeedRow | { unread: SafeHtml };
 
-const ANSWERS_UNREAD = html`<li class="needs-row">
-  <span class="muted">New answers about co-hosts can't be read right now.</span>
-</li>`;
-const REQUESTS_UNREAD = html`<li class="needs-row">
-  <span class="muted">Requests from new hosts can't be read right now.</span>
-</li>`;
+const isUnread = (need: Need): need is { unread: SafeHtml } => 'unread' in need;
+
+const DOTS = {
+  now: html`<span class="needs-dot now" aria-hidden="true"></span>`,
+  soon: html`<span class="needs-dot soon" aria-hidden="true"></span>`,
+  calm: html`<span class="needs-dot calm" aria-hidden="true"></span>`,
+};
+
+/** The first thing to do has the filled button; the rest are quieter. */
+function needRow(need: Need, first: boolean): SafeHtml {
+  if (isUnread(need)) {
+    return html`<li class="needs-row">
+      <span class="muted">${need.unread}</span>
+    </li>`;
+  }
+  const button = first
+    ? html`<a class="button" href="${need.href}">${need.label}</a>`
+    : html`<a class="button ghost" href="${need.href}">${need.label}</a>`;
+  return html`<li class="needs-row">
+    ${DOTS[need.tone]}
+    <div class="needs-what">
+      <strong>${need.title}</strong>
+      <span class="muted">${need.about}</span>
+    </div>
+    ${button}
+  </li>`;
+}
+
+/** The Needs you card, and the line beside the greeting that sums it up. */
+function needsYou(
+  needs: readonly Need[],
+  more: SafeHtml | '',
+): { card: SafeHtml; note: string } {
+  const waiting = needs.filter((n) => !isUnread(n)).length;
+  const failed = needs.length - waiting;
+  if (needs.length === 0) {
+    return {
+      note: '',
+      card: html`<div class="card">
+        <div class="with-dumpling tight">
+          ${dumpling('rest', 36)}
+          <h2>Nothing needs you right now</h2>
+        </div>
+        ${more}
+      </div>`,
+    };
+  }
+  const firstUp = needs.findIndex((n) => !isUnread(n));
+  return {
+    note: [
+      waiting === 0
+        ? ''
+        : `${waiting} ${waiting === 1 ? 'thing needs' : 'things need'} you`,
+      failed === 0 ? '' : `${failed} could not be checked`,
+    ]
+      .filter((t) => t !== '')
+      .join(' · '),
+    card: html`<div class="card needs-you">
+      <h2>Needs you</h2>
+      <ul class="needs-list">
+        ${needs.map((n, i) => needRow(n, i === firstUp))}
+      </ul>
+      ${more}
+    </div>`,
+  };
+}
+
+const ANSWERS_UNREAD: Need = {
+  unread: html`New answers about co-hosts can't be read right now.`,
+};
+const REQUESTS_UNREAD: Need = {
+  unread: html`Requests from new hosts can't be read right now.`,
+};
 /** The same whether or not anything is waiting: nothing was read. */
-const LINK_FIRST = html`<li class="needs-row">
-  <span class="muted"
-    >Link your Meetup account to see new answers about co-hosts and requests
-    from new hosts. ${HOW_TO_LINK}</span
-  >
-</li>`;
+const LINK_FIRST: Need = {
+  unread: html`Link your Meetup account to see new answers about co-hosts and
+  requests from new hosts. ${HOW_TO_LINK}`,
+};
 
 type NeedsDeps = Pick<
   DashboardPageDeps,
@@ -301,16 +388,16 @@ type NeedsDeps = Pick<
 
 /**
  * The waiting requests from New hosts: how many, their titles, the mark and
- * the way to the request. Never what a co-host said. '' with none.
+ * the way to the request. Never what a co-host said. undefined with none.
  * `pending` is the list Home already read; undefined: it could not be read.
  */
 async function newHostRequestsRow(
   deps: NeedsDeps,
   viewer: { discordUserId: string; meetupIds: ReadonlySet<string> },
   pending: EventRequest[] | undefined,
-): Promise<SafeHtml | ''> {
+): Promise<Need | undefined> {
   if (!deps.newHosts) {
-    return '';
+    return undefined;
   }
   if (pending === undefined) {
     return REQUESTS_UNREAD;
@@ -321,18 +408,18 @@ async function newHostRequestsRow(
     (r) => canBeMarked(r) && !isOwnRequest(r, viewer),
   );
   if (others.length === 0) {
-    return '';
+    return undefined;
   }
   const found = await deps.newHosts([
     ...new Set(others.map((r) => r.meetupMemberId)),
   ]);
   if (found === undefined) {
-    return '';
+    return undefined;
   }
   const marked = requestsFromNewHosts(others, found.records);
   const waiting = others.filter((r) => marked.has(r.id));
   if (waiting.length === 0) {
-    return '';
+    return undefined;
   }
   const SHOWN = 2;
   const more = waiting.length - SHOWN;
@@ -344,48 +431,41 @@ async function newHostRequestsRow(
   // A full read may have left some out: at least this many.
   const full = pending.length >= PENDING_READ;
   const one = waiting.length === 1 && !full;
-  return html`<li class="needs-row">
-    <span class="needs-dot" aria-hidden="true"></span>
-    <div class="needs-what">
-      <strong
-        >${
-          one
-            ? '1 event request waiting, from a new host'
-            : `${waiting.length}${full ? '+' : ''} event requests waiting, from new hosts`
-        }</strong
-      >
-      <span class="muted">${NEW_HOST_BADGE} ${titles}</span>
-    </div>
-    <a
-      class="button ghost"
-      href="${localUrl(
-        one
-          ? queueRequestTarget(waiting[0].id)
-          : `${dashboardPath(DASHBOARD_PATHS.hostRequests)}?status=pending`,
-      )}"
-      >${one ? 'Review request' : 'Review requests'}</a
-    >
-  </li>`;
+  const all = waiting.length === pending.length && !full;
+  return {
+    tone: all ? 'now' : 'soon',
+    allRequests: all,
+    title: one
+      ? '1 event request waiting, from a new host'
+      : `${waiting.length}${full ? '+' : ''} event requests waiting, from new hosts`,
+    about: html`${NEW_HOST_BADGE} ${titles}`,
+    href: localUrl(
+      one
+        ? queueRequestTarget(waiting[0].id)
+        : `${dashboardPath(DASHBOARD_PATHS.hostRequests)}?status=pending`,
+    ),
+    label: one ? 'Review request' : 'Review requests',
+  };
 }
 
 /**
  * How many answers about co-hosts came in this week and who they are about,
  * with the way to the New hosts page. Never what was said, never an answer
- * about the viewer or one they gave. '' with none.
+ * about the viewer or one they gave. undefined with none.
  */
 async function newAnswersRow(
   deps: NeedsDeps,
   own: ReadonlySet<string>,
   now: Date,
-): Promise<SafeHtml | ''> {
+): Promise<Need | undefined> {
   if (!deps.newAnswers) {
-    return '';
+    return undefined;
   }
   const answers = (
     await deps.newAnswers(new Date(now.getTime() - NEW_ANSWER_DAYS * DAY_MS))
   ).filter((ask) => !own.has(ask.aboutId) && !own.has(ask.askedId));
   if (answers.length === 0) {
-    return '';
+    return undefined;
   }
   const people = [...new Set(answers.map((ask) => ask.aboutId))];
   // The names are extra: without them the row still counts.
@@ -412,31 +492,23 @@ async function newAnswersRow(
     who = html`${shown.map((name, i) => html`${i === 0 ? '' : ', '}${name}`)}
     and ${more} more · this week`;
   }
-  return html`<li class="needs-row">
-    <span class="needs-dot" aria-hidden="true"></span>
-    <div class="needs-what">
-      <strong
-        >${
-          answers.length === 1
-            ? '1 new answer about a co-host'
-            : `${answers.length} new answers about co-hosts`
-        }</strong
-      >
-      <span class="muted">${who}</span>
-    </div>
-    <a
-      class="button ghost"
-      href="${localUrl(dashboardPath(DASHBOARD_PATHS.newHosts))}"
-      >Read</a
-    >
-  </li>`;
+  return {
+    tone: 'soon',
+    title:
+      answers.length === 1
+        ? '1 new answer about a co-host'
+        : `${answers.length} new answers about co-hosts`,
+    about: who,
+    href: localUrl(dashboardPath(DASHBOARD_PATHS.newHosts)),
+    label: 'Read',
+  };
 }
 
 /**
- * Leadership's "Needs you" card: a waiting request from a New host, and
- * this week's answers about co-hosts.
+ * Leadership's hosting rows under "Needs you": a waiting request from a New
+ * host, and this week's answers about co-hosts.
  *
- * '' with the feature off (asked first; nothing else is read then), for
+ * None with the feature off (asked first; nothing else is read then), for
  * anyone whose session is not leadership (Discord is not asked, and no
  * hosting record is read), for a leader the live check turns down, and with
  * nothing to show. A leader with no Meetup id of their own could not be left
@@ -444,15 +516,15 @@ async function newAnswersRow(
  * known to be a leader, a failed or slow read says so in its row. Never
  * rejects.
  */
-async function needsYouCard(
+async function hostingNeeds(
   deps: NeedsDeps,
   viewer: HomeViewer | undefined,
   pending: Promise<EventRequest[] | undefined>,
   deadline: Promise<typeof TIMED_OUT>,
-): Promise<SafeHtml | ''> {
+): Promise<Need[]> {
   const { hostingPathOn } = deps;
   if (viewer === undefined || !hostingPathOn) {
-    return '';
+    return [];
   }
   try {
     const leader = await Promise.race([
@@ -464,18 +536,18 @@ async function needsYouCard(
       deadline,
     ]);
     if (leader !== true) {
-      return '';
+      return [];
     }
   } catch {
-    return '';
+    return [];
   }
   const now = deps.now();
   /** One row: a failure or the deadline is its "can't be read" line. */
   const row = async (
     name: string,
-    unread: SafeHtml,
-    run: () => Promise<SafeHtml | ''>,
-  ): Promise<SafeHtml | ''> => {
+    unread: Need,
+    run: () => Promise<Need | undefined>,
+  ): Promise<Need | undefined> => {
     const read = run();
     try {
       const result = await Promise.race([read, deadline]);
@@ -513,17 +585,16 @@ async function needsYouCard(
     ownRead = false;
   }
   if (!ownRead) {
-    return needsYou(
-      html`${deps.newHosts ? REQUESTS_UNREAD : ''}${
-        deps.newAnswers ? ANSWERS_UNREAD : ''
-      }`,
-    );
+    return [
+      ...(deps.newHosts ? [REQUESTS_UNREAD] : []),
+      ...(deps.newAnswers ? [ANSWERS_UNREAD] : []),
+    ];
   }
   if (own?.linked === undefined) {
-    return deps.viewerMeetupId ? needsYou(LINK_FIRST) : '';
+    return deps.viewerMeetupId ? [LINK_FIRST] : [];
   }
   const mine = own.all;
-  const [requests, answers] = await Promise.all([
+  const rows = await Promise.all([
     row('new host requests', REQUESTS_UNREAD, async () =>
       newHostRequestsRow(
         deps,
@@ -533,19 +604,20 @@ async function needsYouCard(
     ),
     row('new answers', ANSWERS_UNREAD, () => newAnswersRow(deps, mine, now)),
   ]);
-  return requests === '' && answers === ''
-    ? ''
-    : needsYou(html`${requests}${answers}`);
+  return rows.filter((r): r is Need => r !== undefined);
 }
 
 /** The latest identity changes, inline: at most IDENTITY_SHOWN rows, newest first. */
 const IDENTITY_SHOWN = 10;
 
-async function identityCard(
+async function identityBody(
   deps: Pick<DashboardPageDeps, 'identity'>,
 ): Promise<SafeHtml> {
   const reader = await deps.identity();
-  const rows = await reader.listChangesPage({ limit: IDENTITY_SHOWN });
+  const rows = await reader.listChangesPage(
+    { limit: IDENTITY_SHOWN },
+    COUNT_READ_LIMIT,
+  );
   if (!Array.isArray(rows) || !rows.every(isListRow)) {
     throw new TypeError('identity rows');
   }
@@ -558,24 +630,22 @@ async function identityCard(
             scopeId: r.scopeId,
             subjectId: r.subjectId,
           })),
+          COUNT_READ_LIMIT,
         );
   if (!(names instanceof Map)) {
     throw new TypeError('identity names');
   }
   // prettier-ignore
   const all = html`<p><a href="${localUrl(dashboardPath(DASHBOARD_PATHS.identity))}">See all identity changes</a></p>`;
-  return html`<div class="card">
-    <h2>Identity changes</h2>
-    ${
-      rows.length === 0
-        ? html`<p class="muted">No identity changes recorded yet.</p>`
-        : html`<p class="muted">
-              The latest ${IDENTITY_SHOWN}, newest first. Dates are Pacific.
-            </p>
-            ${identityChangesTable(rows, names)}`
-    }
-    ${all}
-  </div>`;
+  return html`${
+    rows.length === 0
+      ? html`<p class="muted">No identity changes recorded yet.</p>`
+      : html`<p class="muted">
+            The latest ${IDENTITY_SHOWN}, newest first. Dates are Pacific.
+          </p>
+          ${identityChangesTable(rows, names)}`
+  }
+  ${all}`;
 }
 
 /** Runs one part of a card; a failure or the deadline gives undefined. Logs the class name only. */
@@ -612,13 +682,228 @@ function startDeadline(): {
   return { deadline, stop: () => clearTimeout(timer) };
 }
 
+/** 'December': the open month and the one before need no year. */
+const monthName = (p: Period): string => monthLabel(p).split(' ')[0];
+
+/** Whole days from one group day to another. */
+const daysBetween = (from: string, to: string): number =>
+  dayjs.utc(to).diff(dayjs.utc(from), 'day');
+
+const daysAgo = (days: number): string => {
+  if (days <= 0) {
+    return 'today';
+  }
+  return days === 1 ? 'yesterday' : `${days} days ago`;
+};
+
+/** 'built today 8:03 AM', or with the day once it is older. Pacific. */
+function builtNote(builtAt: Date, now: Date): string {
+  const at = tz(dayjs(builtAt));
+  return pacificToday(builtAt) === pacificToday(now)
+    ? `built today ${at.format('h:mm A')}`
+    : `built ${at.format('MMM D, h:mm A')}`;
+}
+
+/** Every waiting host request; undefined with none. */
+function requestsNeed(
+  pending: EventRequest[] | undefined,
+  now: Date,
+): Need | undefined {
+  if (pending === undefined) {
+    return { unread: html`Event requests can't be counted right now.` };
+  }
+  if (pending.length === 0) {
+    return undefined;
+  }
+  const one = pending.length === 1;
+  // Oldest first, as they were read.
+  const [oldest] = pending;
+  const asked = daysAgo(
+    daysBetween(pacificToday(oldest.createdAt), pacificToday(now)),
+  );
+  return {
+    tone: 'now',
+    title: `${countText(pending.length)} event ${one ? 'request' : 'requests'} waiting`,
+    about: html`${one ? 'Asked' : 'Oldest asked'} ${asked} ·
+    ${memberText(oldest.title)}`,
+    href: localUrl(dashboardPath(DASHBOARD_PATHS.hostRequests)),
+    label: one ? 'Review request' : 'Review requests',
+  };
+}
+
+function promotionNeed(ready: number): Need | undefined {
+  if (ready === 0) {
+    return undefined;
+  }
+  let who = 'All';
+  if (ready <= 2) {
+    who = ready === 1 ? '' : 'Both';
+  }
+  const hosted = `${who === '' ? 'Hosted' : `${who} hosted`} ${PROMOTION_MIN_EVENTS} or more events in ${CANDIDATE_WINDOW_MONTHS} months`;
+  return {
+    tone: 'soon',
+    title: `${countText(ready)} ${ready === 1 ? 'host' : 'hosts'} ready for promotion`,
+    about: hosted,
+    href: localUrl(dashboardPath(DASHBOARD_PATHS.hostPromotion)),
+    label: 'Review',
+  };
+}
+
+/** A month's no-shows still to do. */
+interface MonthWork {
+  period: Period;
+  todo: number;
+  held: number;
+}
+
+const workspaceUrl = (p: Period): SafeUrl =>
+  localUrl(
+    linkableMonthPath(DASHBOARD_PATHS.workspaceMonth, p) ??
+      dashboardPath(DASHBOARD_PATHS.workspace),
+  );
+
+/** `others`: the moderators do this, not the viewer (leadership only). */
+function openMonthNeed(
+  work: MonthWork,
+  others: boolean,
+  /** Last month's, when this one row speaks for both: the menu's number, and how much of it is older. */
+  last?: MonthWork,
+): Need {
+  const todo = work.todo + (last?.todo ?? 0);
+  const onHold = work.held + (last?.held ?? 0);
+  const held = onHold > 0 ? ` · ${onHold} more on hold` : '';
+  const month = monthName(work.period);
+  const from =
+    last === undefined
+      ? `${month} so far`
+      : `${countText(work.todo)} in ${month} so far, ${countText(last.todo)} left from ${monthName(last.period)}`;
+  return {
+    tone: others ? 'soon' : 'now',
+    title: `${countText(todo)} ${todo === 1 ? 'no-show' : 'no-shows'} to review`,
+    about: `${from}${others ? ' · moderators are on it' : held}`,
+    href: workspaceUrl(work.period),
+    label: 'Open workspace',
+  };
+}
+
+function lastMonthNeed(work: MonthWork, others: boolean, now: Date): Need {
+  const month = monthName(work.period);
+  // The month closed on the 1st of this one.
+  const closed = daysAgo(Number(pacificToday(now).slice(8)) - 1);
+  return {
+    tone: others ? 'soon' : 'now',
+    title: `${countText(work.todo)} ${work.todo === 1 ? 'no-show' : 'no-shows'} left from ${month}`,
+    about: `The month closed ${closed}`,
+    href: workspaceUrl(work.period),
+    label: `Finish ${month}`,
+  };
+}
+
+function suspensionsNeed(
+  ending: { count: number; first: string | undefined } | 'unknown',
+): Need | undefined {
+  if (ending === 'unknown') {
+    return {
+      unread: html`Suspensions ending this week can't be counted right now.`,
+    };
+  }
+  if (ending.count === 0) {
+    return undefined;
+  }
+  const one = ending.count === 1;
+  const day =
+    ending.first === undefined
+      ? ''
+      : dayjs.utc(ending.first).format('ddd, MMM D');
+  return {
+    tone: 'soon',
+    title: `${countText(ending.count)} ${one ? 'suspension ends' : 'suspensions end'} this week`,
+    about: `${one ? 'Ends' : 'The first ends'} ${day}`,
+    href: localUrl(dashboardPath(DASHBOARD_PATHS.suspensions)),
+    label: 'View',
+  };
+}
+
+function identityNeed(changes: MenuCount): Need | undefined {
+  if (changes === 'unknown') {
+    return { unread: html`Name and photo changes can't be counted right now.` };
+  }
+  if (changes === 0) {
+    return undefined;
+  }
+  return {
+    tone: 'calm',
+    title: `${countText(changes)} name or photo ${changes === 1 ? 'change' : 'changes'} since yesterday`,
+    about: 'Nothing to do unless one looks wrong',
+    href: localUrl(dashboardPath(DASHBOARD_PATHS.identity)),
+    label: 'Look',
+  };
+}
+
+/** A month's two summaries; undefined when they could not be read. */
+type MonthMetas =
+  { noShow?: SnapshotMeta; hallOfFame?: SnapshotMeta } | undefined;
+
+/** Leadership's three numbers. One that is not there says so, never 0. */
+function groupCard(
+  deps: Pick<DashboardPageDeps, 'retentionReady'>,
+  open: MonthMetas,
+): SafeHtml {
+  const tile = (value: string, label: SafeHtml | string) =>
+    html`<div class="stat">
+      <dt>${label}</dt>
+      <dd>${value}</dd>
+    </div>`;
+  const NONE = '–';
+  const fame = open?.hallOfFame;
+  const missing =
+    open === undefined ? 'unavailable right now' : 'not built yet';
+  const hosts = num(fame?.summary, 'hosts');
+  const events = num(fame?.summary, 'events');
+  const ready = deps.retentionReady?.();
+  const back =
+    ready === undefined ? undefined : percent(headlines(ready).second90.rate);
+  // prettier-ignore
+  const retention = html`<a href="${localUrl(dashboardPath(DASHBOARD_PATHS.retention))}">open Retention</a>`;
+  return html`<div class="card home-group">
+    <details class="home-info">
+      <summary>
+        <h2>The group this month</h2>
+        <span class="i" aria-hidden="true">i</span
+        ><span class="sr-only">What these numbers mean</span>
+      </summary>
+      <p class="muted">
+        Events and hosts are this month so far, as Hall of Fame counts them. A
+        new host is hosting for the first time. Came back is the share of people
+        who attended a second event within 90 days of their first, over the
+        latest 12 months old enough to tell.
+      </p>
+    </details>
+    <dl class="stats">
+      ${
+        fame === undefined
+          ? html`${tile(NONE, `events, ${missing}`)}${tile(NONE, `hosts, ${missing}`)}`
+          : html`${tile(`${events}`, events === 1 ? 'event' : 'events')}${tile(
+              `${hosts}`,
+              `${hosts === 1 ? 'host' : 'hosts'}, ${num(fame.summary, 'newHosts')} new`,
+            )}`
+      }${
+        back === undefined
+          ? tile(NONE, html`came back, ${retention}`)
+          : tile(`${back}%`, 'came back')
+      }
+    </dl>
+  </div>`;
+}
+
 /**
- * The Home page's cards. One card groups what staff work on: each month
- * (the open one first, open; the latest finished one folded) as a
- * collapsible with its workspace counts, its no-show summary and its Hall
- * of Fame summary, then the waiting host requests. Then the latest
- * identity changes, inline. Reads summaries, counts and meta only, never a
- * full report payload. Never rejects: each part degrades on its own.
+ * The Home page: what needs this person, then the group's numbers
+ * (leadership), then the months' reports and the lists, folded. Which
+ * version is shown follows the session's roles, as the header's badges do;
+ * it only picks the order of links every staff member has. The two hosting
+ * rows keep their own live check. Reads summaries, counts and meta only,
+ * never a full report payload. Never rejects: each part degrades on its
+ * own, and a count that failed says so and is never a 0.
  */
 export async function renderHomeReports(
   deps: Pick<
@@ -627,7 +912,11 @@ export async function renderHomeReports(
     | 'snapshots'
     | 'identity'
     | 'workspace'
+    | 'suspensions'
     | 'eventRequests'
+    | 'promotionReady'
+    | 'promotedHosts'
+    | 'retentionReady'
     | 'isLeadership'
     | 'hostingPathOn'
     | 'newAnswers'
@@ -637,10 +926,14 @@ export async function renderHomeReports(
   >,
   /** The signed-in staff member; left out, nothing for leadership is shown. */
   viewer?: HomeViewer,
-): Promise<SafeHtml> {
+  /** The counts every page shares; made here only when Home stands alone. */
+  shared: SharedCounts = createMenuCounts(deps),
+): Promise<HomeReports | undefined> {
   const { deadline, stop } = startDeadline();
   try {
     const now = deps.now();
+    const leader = viewer?.staffRoles?.includes('leadership') === true;
+    const others = leader && viewer?.staffRoles?.includes('moderator') !== true;
     const open = periodOf(now);
     const finished = previousPeriod(open);
     const months = [open, finished];
@@ -651,28 +944,6 @@ export async function renderHomeReports(
     const workspaceMonths = [finished, open].filter((p) =>
       isWorkspaceMonth(p, now),
     );
-    const workspaceRead: Promise<WorkspaceRead | undefined> = part(
-      'workspace',
-      deadline,
-      () => readWorkspace(deps, workspaceMonths),
-    );
-    const reportsRead: Promise<SafeHtml[]> = Promise.all(
-      months.map(async (p) => {
-        const body = await part(
-          `${periodKey(p)} reports`,
-          deadline,
-          async () => {
-            const snapshots = await snapshotsOnce;
-            const [noShow, hallOfFame] = await Promise.all([
-              snapshots.getCurrentMeta('no_show', p),
-              snapshots.getCurrentMeta('hall_of_fame', p),
-            ]);
-            return reportsBody(p, noShow, hallOfFame, now);
-          },
-        );
-        return body ?? UNAVAILABLE;
-      }),
-    );
     const pendingRead: Promise<EventRequest[] | undefined> = part(
       'host requests',
       deadline,
@@ -681,61 +952,159 @@ export async function renderHomeReports(
           ['pending'],
           PENDING_READ,
           'oldest',
+          COUNT_READ_LIMIT,
         ),
     );
-    const identityRead: Promise<SafeHtml | undefined> = part(
-      'identity',
-      deadline,
-      () => identityCard(deps),
-    );
-    const answersRead = needsYouCard(deps, viewer, pendingRead, deadline);
-    const [workspace, reports, pending, identity, answers] = await Promise.all([
-      workspaceRead,
-      reportsRead,
+    const [
+      workspace,
+      metas,
+      pending,
+      identity,
+      ending,
+      changes,
+      ready,
+      hosting,
+    ] = await Promise.all([
+      part('workspace', deadline, () => readWorkspace(deps, workspaceMonths)),
+      Promise.all(
+        months.map((p) =>
+          part(`${periodKey(p)} reports`, deadline, async () => {
+            const snapshots = await snapshotsOnce;
+            const [noShow, hallOfFame] = await Promise.all([
+              snapshots.getCurrentMeta('no_show', p),
+              snapshots.getCurrentMeta('hall_of_fame', p),
+            ]);
+            return { noShow, hallOfFame };
+          }),
+        ),
+      ),
       pendingRead,
-      identityRead,
-      answersRead,
+      part('identity', deadline, () => identityBody(deps)),
+      // Each waits MENU_COUNTS_DEADLINE_MS at most.
+      shared.suspensions(),
+      shared.identity(),
+      // undefined: the list is not here yet, which is no failure.
+      shared.hostPromotion(),
+      hostingNeeds(deps, viewer, pendingRead, deadline),
     ]);
-    const monthSections = months.map((p, i) => {
-      const ws = workspaceMonths.some((m) => periodKey(m) === periodKey(p))
+
+    const sections = months.map((p) => {
+      return workspaceMonths.some((m) => periodKey(m) === periodKey(p))
         ? workspaceSection(p, workspace)
         : undefined;
-      const metaParts = [
-        p === open ? 'So far this month' : '',
-        ws?.todo === undefined ? '' : `${ws.todo} to do`,
-      ].filter((t) => t !== '');
+    });
+    const [openWork, lastWork] = sections.map((ws, i) => {
+      return ws?.todo
+        ? { period: months[i], todo: ws.todo, held: ws.held ?? 0 }
+        : undefined;
+    });
+    const workspaceUnread: Need[] =
+      workspace === undefined && workspaceMonths.length > 0
+        ? [{ unread: html`No-shows to review can't be counted right now.` }]
+        : [];
+    const openRow =
+      openWork &&
+      openMonthNeed(openWork, others, leader ? lastWork : undefined);
+    const lastRow = lastWork && lastMonthNeed(lastWork, others, now);
+    const needs = (
+      leader
+        ? [
+            hosting.some((n) => !isUnread(n) && n.allRequests)
+              ? undefined
+              : requestsNeed(pending, now),
+            ...hosting,
+            ready === 'unknown'
+              ? {
+                  unread: html`Hosts ready for promotion can't be counted right
+                  now.`,
+                }
+              : promotionNeed(ready ?? 0),
+            ...workspaceUnread,
+            // One line on no-shows, both months in it.
+            openRow ?? lastRow,
+          ]
+        : [
+            ...workspaceUnread,
+            openRow,
+            lastRow,
+            suspensionsNeed(ending),
+            identityNeed(changes),
+          ]
+    ).filter((n): n is Need => n !== undefined);
+    // Until the promotion list is there to count, a plain way to it.
+    const promotionUrl = localUrl(dashboardPath(DASHBOARD_PATHS.hostPromotion));
+    // prettier-ignore
+    const promotionLink = leader && ready === undefined
+      ? html`<p class="needs-answered-line"><a href="${promotionUrl}">See who is ready for promotion</a></p>`
+      : '';
+    const { card: needsCard, note } = needsYou(needs, promotionLink);
+
+    const monthSections = months.map((p, i) => {
+      const ws = sections[i];
+      const read = metas[i];
+      const built = read?.noShow;
+      let reportsNote = 'not built yet';
+      if (read === undefined) {
+        reportsNote = 'unavailable';
+      } else if (built && read.hallOfFame) {
+        reportsNote = builtNote(built.builtAt, now);
+      }
       return collapsible({
-        summary: monthLabel(p),
-        meta: metaParts.join(' · '),
-        open: p === open,
+        summary: p === open ? `${monthName(p)} reports` : monthName(p),
+        meta:
+          p === open || ws?.todo === undefined
+            ? reportsNote
+            : `${ws.todo} to do`,
         body: html`${ws ? ws.body : ''}
           <h3>Reports</h3>
-          ${reports[i]}`,
+          ${
+            read === undefined
+              ? UNAVAILABLE
+              : reportsBody(p, read.noShow, read.hallOfFame, now)
+          }`,
       });
     });
     const requests = hostRequestsSection(pending);
-    const overview = html`<div class="card">
-      <h2>This month and last</h2>
-      ${monthSections}
-      ${collapsible({
-        summary: 'Host requests',
-        meta: requests.meta,
-        open: requests.open,
-        body: requests.body,
-      })}
-    </div>`;
-    const identityHtml =
-      identity ??
-      html`<div class="card">
-        <h2>Identity changes</h2>
-        ${UNAVAILABLE}
-      </div>`;
-    return html`${answers}${overview}${identityHtml}`;
+    const counts: MenuCounts = {
+      ...(workspaceMonths.length === 0
+        ? {}
+        : {
+            workspace:
+              workspace === undefined
+                ? 'unknown'
+                : workspaceCount(workspace.counts, open),
+          }),
+      suspensions: ending === 'unknown' ? ending : ending.count,
+      identity: changes,
+      hostRequests: pending?.length ?? 'unknown',
+      ...(ready === undefined ? {} : { hostPromotion: ready }),
+    };
+    return {
+      note,
+      counts,
+      cards: html`${needsCard}${leader ? groupCard(deps, metas[0]) : ''}
+        <div class="card home-folds">
+          <h2>Months</h2>
+          ${monthSections}
+        </div>
+        <div class="card home-folds">
+          <h2>Lists</h2>
+          ${collapsible({
+            summary: 'Host requests',
+            meta: requests.meta,
+            body: requests.body,
+          })}
+          ${collapsible({
+            summary: 'Latest identity changes',
+            body: identity ?? UNAVAILABLE,
+          })}
+        </div>`,
+    };
   } catch (error) {
     logger.warn(
       `Dashboard home reports failed: ${error instanceof Error ? error.name : 'Error'}`,
     );
-    return html``;
+    return undefined;
   } finally {
     stop();
   }

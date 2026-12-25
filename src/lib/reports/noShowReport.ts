@@ -8,6 +8,7 @@ import {
   NoShowCases,
   SuspensionHistory,
   buildNoShowCases,
+  countableNoShows,
   splitCleared,
   recommendedSuspensionDays,
   suspensionHistory,
@@ -148,6 +149,7 @@ export async function buildNoShowReport(
         data,
         options.siteFacts,
         options.asOf,
+        month,
         noShowsByMember,
       );
       noShowsByMember = older.byMember;
@@ -193,6 +195,24 @@ export async function buildNoShowReport(
       return { ...toEventRef(event), ...(source && { source }) };
     };
 
+  // An older line is shown where it matters: with a case it could change. An
+  // event before that person's last suspension, or more than 12 months ago,
+  // counts for nothing whatever leadership says.
+  const withCase = new Set(result.cases.map((c) => c.member.id));
+  const couldCount = ({
+    event,
+    member,
+  }: {
+    event: EventSummary;
+    member: { id: string };
+  }) =>
+    withCase.has(member.id) &&
+    countableNoShows(
+      [event],
+      historyByMember.get(member.id) ?? { priorCount: 0 },
+      dayjs(options.asOf),
+    ).counted.length > 0;
+
   const cases = result.cases.map((c): NoShowCasePayload => {
     const prior = historyByMember.get(c.member.id)?.priorCount ?? 0;
     return {
@@ -230,13 +250,9 @@ export async function buildNoShowReport(
     })),
     departed: result.departed.map(toMemberRef),
     ...(month && {
-      // An older difference is shown where it matters: with the case it
-      // could change.
       differences: [
         ...month.differences,
-        ...(older?.differences ?? []).filter((d) =>
-          cases.some((c) => c.member.id === d.member.id),
-        ),
+        ...(older?.differences ?? []).filter(couldCount),
       ].map((d) => ({
         event: toEventRef(d.event),
         member: toMemberRef(d.member),
@@ -248,6 +264,14 @@ export async function buildNoShowReport(
         event: toEventRef(f.event),
         member: toMemberRef(f.member),
         by: f.by,
+      })),
+      setAside: [
+        ...month.setAside,
+        ...(older?.setAside ?? []).filter(couldCount),
+      ].map((s) => ({
+        event: toEventRef(s.event),
+        member: toMemberRef(s.member),
+        siteSays: s.siteSays,
       })),
       siteRead: month.read,
     }),

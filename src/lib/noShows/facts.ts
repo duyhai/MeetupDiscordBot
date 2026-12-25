@@ -16,7 +16,13 @@ import {
   PostgresNoShowSourcesRepository,
   SeenSide,
 } from '../repositories/postgresNoShowSourcesRepository.js';
-import { Period, periodOf, previousPeriod } from '../reports/period.js';
+import { PostgresReportSnapshotRepository } from '../repositories/postgresReportSnapshotRepository.js';
+import {
+  Period,
+  periodEnd,
+  periodOf,
+  previousPeriod,
+} from '../reports/period.js';
 import { WORKSPACE_FIRST_PERIOD } from '../workspace/months.js';
 import { LateDrop, NoShowDecision, SiteMark } from './merge.js';
 
@@ -52,12 +58,14 @@ export interface NoShowFactsDeps {
     >
   >;
   names(): Promise<Pick<PostgresIdentityRepository, 'listIdentityNames'>>;
+  snapshots(): Promise<Pick<PostgresReportSnapshotRepository, 'usedOurMarks'>>;
 }
 
 const production: NoShowFactsDeps = {
   flags: () => PostgresFeatureFlagRepository.instance(),
   sources: () => PostgresNoShowSourcesRepository.instance(),
   names: () => PostgresIdentityRepository.instance(),
+  snapshots: () => PostgresReportSnapshotRepository.instance(),
 };
 
 /**
@@ -76,6 +84,14 @@ async function switchedOn(deps: NoShowFactsDeps): Promise<boolean> {
   );
 }
 
+async function firstOnAt(deps: NoShowFactsDeps): Promise<Date> {
+  const since = await (await deps.flags()).firstOnAt(SWITCH);
+  if (since === null) {
+    throw new Error('The no-show switch is on but never was turned on');
+  }
+  return since;
+}
+
 /** Our side, or undefined while the switch is off. Rejects when that cannot be read. */
 export async function openNoShowSiteFacts(
   deps: NoShowFactsDeps = production,
@@ -83,10 +99,7 @@ export async function openNoShowSiteFacts(
   if (!(await switchedOn(deps))) {
     return undefined;
   }
-  const since = await (await deps.flags()).firstOnAt(SWITCH);
-  if (since === null) {
-    throw new Error('The no-show switch is on but never was turned on');
-  }
+  const since = await firstOnAt(deps);
   const sources = await deps.sources();
   return {
     since,
@@ -119,25 +132,44 @@ export async function openNoShowSiteFacts(
   };
 }
 
-/** Stored reports that something on our side has changed since. */
+/** Stored reports that are no longer what a build would give now. */
 export interface ChangedReports {
   /** Months a decision has changed, newest first. */
   decided: Period[];
   /** Last month's marks changed after its report was built. */
   previousMarks: boolean;
+  /**
+   * Last month's report was built the other way: with our marks while they
+   * do not count now, or without them while they do.
+   */
+  previousSources: boolean;
 }
 
-/** Undefined while the switch is off: then nothing on our side is in a report. */
+/**
+ * Undefined until the feature is built. While the switch (or check-in) is
+ * off, only last month's own report is looked at, and none of our tables.
+ */
 export async function changedNoShowReports(
   now: Date,
   deps: NoShowFactsDeps = production,
 ): Promise<ChangedReports | undefined> {
-  if (!(await switchedOn(deps))) {
+  if (!isBuilt(SWITCH)) {
     return undefined;
   }
-  const sources = await deps.sources();
+  const on = await switchedOn(deps);
   const current = periodOf(now);
   const previous = previousPeriod(current);
+  // Undefined: no report yet, which the daily builds see to.
+  const merged = await (await deps.snapshots()).usedOurMarks(previous);
+  if (!on) {
+    return {
+      decided: [],
+      previousMarks: false,
+      previousSources: merged === true,
+    };
+  }
+  const since = await firstOnAt(deps);
+  const sources = await deps.sources();
   return {
     decided: await sources.monthsDecidedSince({
       first: WORKSPACE_FIRST_PERIOD,
@@ -145,5 +177,7 @@ export async function changedNoShowReports(
       current,
     }),
     previousMarks: await sources.marksChangedSince(previous),
+    // Our marks never count in a month that ended before the first switch-on.
+    previousSources: merged === false && since < periodEnd(previous),
   };
 }

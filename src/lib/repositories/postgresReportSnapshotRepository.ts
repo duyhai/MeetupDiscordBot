@@ -283,6 +283,20 @@ export class PostgresReportSnapshotRepository {
     return row === undefined ? undefined : toMeta(row);
   }
 
+  /**
+   * Whether the month's current no-show report was built from Meetup and our
+   * own marks together (payload.siteRead); undefined when there is none.
+   */
+  async usedOurMarks(period: Period): Promise<boolean | undefined> {
+    const { rows } = await this.pool.query<{ used: boolean }>(
+      `SELECT payload->'siteRead' IS NOT NULL AS used FROM report_snapshots
+        WHERE report_type = 'no_show' AND period = $1::date
+          AND superseded_by IS NULL`,
+      [periodDate(period)],
+    );
+    return rows[0]?.used;
+  }
+
   /** Current rows only, newest period first, without payloads. `before` pages: periods strictly earlier. */
   async listSummaries(
     reportType: ReportType,

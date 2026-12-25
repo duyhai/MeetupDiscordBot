@@ -339,7 +339,11 @@ function recordsTable(
       : html`<p>No ${TAB_LABELS[state].toLowerCase()} suspensions.</p>`;
   }
   const { voided } = view;
-  return html`<table class="stack records">
+  // prettier-ignore
+  const table = voided
+    ? html`<table class="stack records voided">`
+    : html`<table class="stack records">`;
+  return html`${table}
       <thead>
         <tr>
           <th class="rec-short">Record</th>
