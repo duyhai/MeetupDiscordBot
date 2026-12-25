@@ -1,5 +1,6 @@
 import dayjs from 'dayjs';
 
+import Configuration from '../../configuration.js';
 import {
   HANDLES_SHOWN_DAYS,
   METHOD_NAMES,
@@ -36,6 +37,7 @@ const SAMPLE_CODE = 'K7Q2';
 export const MONEY_NOTE =
   'Only members going to this event can see this page. The group does not hold or handle this money.';
 export const RSVP_UNAVAILABLE = "We can't check your RSVP right now";
+export const PAGE_UNAVAILABLE = "We can't open this page right now";
 
 /** The signed-in person, as the page's foot shows them. */
 export interface PayPageViewer {
@@ -78,8 +80,27 @@ function hostWords(event: EventHeader) {
   return { full, Full: full, first, First: first, your: full };
 }
 
+/** The group's organizers, as Meetup lists them, each with a way to write. */
+const ORGANIZERS_URL = `https://www.meetup.com/${Configuration.meetup.groupUrlName}/members/?op=leaders`;
+
+const organizers = () =>
+  html`<a href="${safeHref(ORGANIZERS_URL) ?? ''}" rel="noopener noreferrer"
+    >the group's organizers</a
+  >`;
+
+/** What to write to someone who does not have the host's paid list. */
+const SAY_HOW = 'say how and when you paid, and give your code.';
+
+/** Who to message: the host by first name, or the group's organizers. */
+function whoToAsk(event: EventHeader): SafeHtml {
+  return event.askOrganizers ? organizers() : hostWords(event).first;
+}
+
 /** "your host, Dee Sample,": `end` is the comma or stop that follows a name. */
 function yourHost(event: EventHeader, end: ',' | '' = ''): SafeHtml {
+  if (event.askOrganizers) {
+    return organizers();
+  }
   const { your } = hostWords(event);
   return your ? html`your host, ${your}${end}` : html`your host`;
 }
@@ -421,11 +442,172 @@ function payBody(
     ${refundFold(fee, event)}`;
 }
 
+/**
+ * Going, while the host cannot settle the fee (EventHeader.askOrganizers):
+ * their code and what is noted, "I've paid" and Undo, and who to message.
+ * Nothing to pay with.
+ */
+function heldBody(
+  input: PayPageInput,
+  view: Extract<PayView, { kind: 'pay' }>,
+): SafeHtml {
+  const { fee, event, payment } = view;
+  const { first: host, First: Host } = hostWords(event);
+  const day = (at: Date | null) => {
+    return at ? ` on ${tz(dayjs(at)).format('MMM D')}` : '';
+  };
+  const cannotPay = statusBox(
+    "You can't pay here right now",
+    html`Message ${organizers()} on Meetup about the fee.`,
+  );
+  const form = (path: 'said' | 'unsay', words: SafeHtml, buttons: SafeHtml) =>
+    html`<form
+      method="post"
+      action="${pageLink(`${PAY_PAGE}/${path}`)}"
+      class="pay-status"
+    >
+      <input
+        type="hidden"
+        name="_csrf"
+        value="${input.viewer?.csrfToken ?? ''}"
+      />
+      <input type="hidden" name="slug" value="${fee.slug}" />
+      <input type="hidden" name="amount" value="${view.totalCents}" />
+      <div class="txt">${words}</div>
+      ${buttons}
+    </form>`;
+  // By name only: how they paid, never where.
+  const sayPaid = (words: SafeHtml) =>
+    form(
+      'said',
+      words,
+      html`<div class="actions">
+        ${PAY_METHODS.filter((m) => fee.methods.includes(m)).map(sayButton)}
+      </div>`,
+    );
+  const via = payment.method ? ` with ${METHOD_NAMES[payment.method]}` : '';
+  let noted: SafeHtml;
+  switch (payment.state) {
+    case 'says_paid':
+      noted = form(
+        'unsay',
+        html`<strong>You said you paid${via}${day(payment.saidAt)}</strong
+          ><span
+            >Nothing else to do here. Questions? Message ${organizers()} on
+            Meetup.</span
+          >`,
+        html`<button type="submit" class="ghost">Undo</button>`,
+      );
+      break;
+    case 'paid':
+      noted = html`<div class="pay-status ok">
+        <div class="txt">
+          <strong>Paid. ${Host} ticked you off${day(payment.settledAt)}</strong
+          ><span>Nothing else to do.</span>
+        </div>
+      </div>`;
+      break;
+    case 'refunded':
+      noted = html`${statusBox(
+        `Refunded${day(payment.refundedAt)}`,
+        html`${Host} marked your payment as
+        refunded.${
+          notReceived(payment)
+            ? html` ${Host} did not get your later payment. ${ifSent(event)}`
+            : ''
+        }`,
+      )}
+      ${cannotPay}
+      ${sayPaid(
+        html`<strong>Already paid again?</strong
+          ><span
+            >If you sent ${dollars(view.totalCents)} again, press the button for
+            how you paid, so it is noted here.</span
+          >`,
+      )}`;
+      break;
+    default:
+      noted = html`${cannotPay}
+      ${sayPaid(
+        notReceived(payment)
+          ? html`<strong>${Host} did not get your payment yet</strong
+              ><span
+                >${ifSent(event)} If you sent it again, press the button for how
+                you paid.</span
+              >`
+          : html`<strong>Already paid?</strong
+              ><span
+                >If you sent ${host} the money, press the button for how you
+                paid, so it is noted here.</span
+              >`,
+      )}`;
+  }
+  // Refunded: what they were given back, as the page always shows it.
+  const refunded = payment.state === 'refunded';
+  const people = refunded ? payment.people : view.people;
+  const amountCents =
+    (refunded ? payment.amountCents : null) ?? view.totalCents;
+  return html`<div class="card">
+      ${heldAmount(fee, amountCents, people)}
+      ${
+        view.guestsKnown
+          ? ''
+          : html`<p class="fine">
+              Bringing guests? The fee is ${dollars(fee.amountCents)} for each
+              of you.
+            </p>`
+      }
+      ${codeBox(view.code)} ${noted}
+    </div>
+    <details class="acc">
+      <summary>If you cancel or the event is cancelled</summary>
+      <div class="in">
+        <p>
+          If you already paid, message ${organizers()} on Meetup about a refund:
+          ${SAY_HOW}
+        </p>
+      </div>
+    </details>`;
+}
+
+const coversLine = (fee: EventFee) =>
+  fee.covers && html`<p class="muted">Covers: ${fee.covers}.</p>`;
+
+/** The amount alone: not who to send it to, nor by when. */
+function heldAmount(
+  fee: EventFee,
+  totalCents: number,
+  people: number,
+): SafeHtml {
+  const guests = people - 1;
+  const who =
+    guests > 0 ? ` + ${guests} ${guests === 1 ? 'guest' : 'guests'}` : '';
+  return html`<div class="amount">
+      <span class="n">${dollars(totalCents)}</span
+      ><span class="to">for you${who}</span>
+    </div>
+    ${coversLine(fee)}`;
+}
+
 function previewBody(
   input: PayPageInput,
   view: Extract<PayView, { kind: 'host-preview' }>,
 ): SafeHtml {
   const { fee, event } = view;
+  if (event.askOrganizers) {
+    return html`<div class="card">
+      <div class="amount">
+        <span class="n">${dollars(fee.amountCents)}</span
+        ><span class="to">per person</span>
+      </div>
+      ${coversLine(fee)}
+      ${statusBox(
+        'Your co-host set this fee',
+        html`Hosts do not pay it. People going can't pay here right now. This
+        page tells them to message ${organizers()} on Meetup.`,
+      )}
+    </div>`;
+  }
   if (!view.own) {
     return html`<div class="card">
       ${amountLine(view, fee.amountCents, 1, localDay(input.now))}
@@ -476,9 +658,12 @@ function saidLine(payment: FeePayment, event: EventHeader): SafeHtml | string {
   }
 }
 
-const ifSent = (event: EventHeader) =>
-  html`If you did send it, message ${hostWords(event).first} on Meetup and give
-  your code.`;
+function ifSent(event: EventHeader): SafeHtml {
+  return event.askOrganizers
+    ? html`If you did send it, message ${organizers()} on Meetup: ${SAY_HOW}`
+    : html`If you did send it, message ${hostWords(event).first} on Meetup and
+      give your code.`;
+}
 
 /** What is left to do about a refund, or about a payment that never came. */
 function askAfter(payment: FeePayment, event: EventHeader): SafeHtml | '' {
@@ -487,8 +672,8 @@ function askAfter(payment: FeePayment, event: EventHeader): SafeHtml | '' {
   }
   return payment.state === 'refunded'
     ? html`<p>
-        Did the refund not arrive? Message ${hostWords(event).first} on Meetup
-        and give your code.
+        Did the refund not arrive? Message ${whoToAsk(event)} on Meetup and give
+        your code.
       </p>`
     : '';
 }
@@ -529,6 +714,12 @@ function closedBody(view: Extract<PayView, { kind: 'closed' }>): SafeHtml {
   </div>`;
 }
 
+function ifSpotOpens(event: EventHeader): string {
+  return event.askOrganizers
+    ? 'If a spot opens for you, come back to this page.'
+    : 'If a spot opens for you, this page will show where and how to pay.';
+}
+
 /** They paid or said so, and are not going any more. Nothing to pay with. */
 function leftBody(
   view: Extract<PayView, { kind: 'left' }>,
@@ -538,7 +729,10 @@ function leftBody(
   const { full: host, first } = hostWords(event);
   const theirs = payment.state === 'says_paid' || payment.state === 'paid';
   let ask = askAfter(payment, event);
-  if (theirs) {
+  if (theirs && event.askOrganizers) {
+    ask = html`<h2>Want your money back?</h2>
+      <p>Message ${organizers()} on Meetup: ${SAY_HOW}</p>`;
+  } else if (theirs) {
     ask = html`<h2>Want your money back?</h2>
       <p>${refundText(fee, event, true)}</p>
       <p>
@@ -567,7 +761,7 @@ function leftBody(
               // The host does not have their money: a spot would cost it.
               theirs
                 ? nothingMore
-                : "Don't pay again yet. If a spot opens for you, this page will show where and how to pay.",
+                : `Don't pay again yet. ${ifSpotOpens(event)}`,
             )
           : statusBox("You're not going to this event any more", nothingMore)
       }
@@ -591,12 +785,13 @@ function cancelledBody(
   // Only the host having their money is something to ask back.
   const theirs = payment.state === 'says_paid' || payment.state === 'paid';
   const ask = askAfter(payment, event);
+  const refund = event.askOrganizers
+    ? html`Message ${organizers()} on Meetup about a refund: ${SAY_HOW}`
+    : html`Ask ${yourHost(event, ',')} about a refund.`;
   return html`<div class="card">
     ${statusBox(
       'This event was cancelled',
-      theirs
-        ? html`Ask ${yourHost(event, ',')} about a refund.`
-        : 'There is nothing to pay any more.',
+      theirs ? refund : 'There is nothing to pay any more.',
     )}
     ${codeBox(view.code)}
     <p class="muted">${saidLine(payment, event)}</p>
@@ -635,12 +830,16 @@ function cancelledPublicBody(
           Message ${yourHost(event, ',')} on Meetup. Say how and when you paid,
           and give the code from your payment note, if you have one.
         </p>
-        <p>
-          Any refund would come from ${hostWords(event).first}, the same way you
-          paid.
-        </p>
         ${
-          href
+          event.askOrganizers
+            ? ''
+            : html`<p>
+                Any refund would come from ${hostWords(event).first}, the same
+                way you paid.
+              </p>`
+        }
+        ${
+          href && !event.askOrganizers
             ? html`<p>
                 <a class="button" href="${href}" rel="noopener noreferrer"
                   >Open the event on Meetup</a
@@ -721,7 +920,9 @@ export function payPageBody(input: PayPageInput): SafeHtml {
   let note = false;
   switch (view.kind) {
     case 'pay':
-      inner = payBody(input, view);
+      inner = view.event.askOrganizers
+        ? heldBody(input, view)
+        : payBody(input, view);
       note = true;
       break;
     case 'host-preview':
@@ -736,7 +937,7 @@ export function payPageBody(input: PayPageInput): SafeHtml {
         ${perPerson(view.amountCents)}
         ${statusBox(
           "You're on the waitlist. Don't pay yet",
-          'If a spot opens for you, this page will show where and how to pay.',
+          ifSpotOpens(view.event),
         )}
       </div>`;
       break;
@@ -766,15 +967,20 @@ export function payPageBody(input: PayPageInput): SafeHtml {
       inner = html`<div class="card">
         ${statusBox(
           'This event has no fee any more',
-          'If you already paid the host, ask them about it directly.',
+          view.event.askOrganizers
+            ? html`If you already paid, message ${organizers()} on Meetup about
+              it.`
+            : 'If you already paid the host, ask them about it directly.',
         )}
       </div>`;
       break;
     default:
       inner = html`<div class="card">
         ${statusBox(
-          RSVP_UNAVAILABLE,
-          'Nothing is wrong on your side, and nothing was changed. Please try again in a few minutes.',
+          view.cannotOpen ? PAGE_UNAVAILABLE : RSVP_UNAVAILABLE,
+          view.cannotOpen
+            ? 'Please try again in a few minutes.'
+            : 'Nothing is wrong on your side, and nothing was changed. Please try again in a few minutes.',
         )}
       </div>`;
   }

@@ -859,6 +859,13 @@ imported; ones already stored stay as they are and can still be lifted.
     for 5 seconds. The item is then left out, and no page waits more than a
     second. The menu never creates the tables; a missing one means nothing
     is saved.
+  - *When a fee's host can't settle it,* the pay page hides how to pay and
+    names the group's organizers, with a link to them on Meetup. Everyone keeps
+    their own code and what is noted about their payment, and "I've paid" and
+    Undo keep working. "What it covers" is left out when it holds one of the
+    host's saved details. Each view that needs to know asks again: views that
+    arrive together share one look-up, and the database ends it within 4
+    seconds. Without an answer the page says it can't be opened right now.
   - *A sign-in that opens check-in only* never reaches a fee page.
   - *After the event.* "Needs you" on Home has one row per event that is over
     or cancelled and not settled (`src/lib/fees/afterEvent.ts`), until

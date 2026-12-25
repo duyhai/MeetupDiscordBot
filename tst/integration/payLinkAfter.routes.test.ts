@@ -172,6 +172,7 @@ const PRIVATE =
       fees: async () => repo,
       rsvps,
       features,
+      hostCannotSettle: async () => false,
       now: () => (over.now ?? new Date('2026-12-08T20:00:00Z')).getTime(),
     };
     return async (memberId?: string) => {

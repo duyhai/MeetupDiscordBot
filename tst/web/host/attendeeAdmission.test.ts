@@ -167,6 +167,7 @@ describe('attendee admission', () => {
           fees: store,
           rsvps,
           visible: async () => true,
+          hostCannotSettle: async () => false,
           now: () => EVENT_START.getTime() + 24 * 60 * 60 * 1000,
         },
         SLUG,
@@ -415,7 +416,7 @@ describe('admission, end to end', () => {
     expect(done.text).toContain(
       'We can&#39;t open this pay link for you right now. If you are going to the event, check that ' +
         'you signed in with the Meetup account you RSVP&#39;d with, then open the link again. ' +
-        'If you have already paid, message the host on Meetup.',
+        'If you have already paid, message the host or the group&#39;s organizers on Meetup.',
     );
     expect(done.text).not.toContain('Sample');
     expect(setCookie(done, 'host_sid')).toBeUndefined();

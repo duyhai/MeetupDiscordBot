@@ -128,6 +128,7 @@ import type { FinishTickDeps } from '../../lib/hostingPath/finishTick.js';
 import type { ReminderTickDeps } from '../../lib/hostingPath/reminderTick.js';
 import { mayCohost } from './cohostActions.js';
 import { announceNews, hostsToTell } from './cohostTell.js';
+import type { ReadLimit } from '../../lib/repositories/dashboardPool.js';
 import { PostgresBanRepository } from '../../lib/repositories/postgresBanRepository.js';
 import { PostgresCohostRepository } from '../../lib/repositories/postgresCohostRepository.js';
 import { PostgresSuspensionRepository } from '../../lib/repositories/postgresSuspensionRepository.js';
@@ -592,6 +593,32 @@ const feeRsvps = eventRsvpReader((meetupEventId) =>
   ),
 );
 
+/** The longest a pay page waits for feeHostCannotSettle. */
+const SETTLE_DEADLINE_MS = 4_500;
+/** The database ends each of its statements after this long. */
+const SETTLE_READ: ReadLimit = { timeoutMs: 2_000 };
+const settleChecks = new Map<string, Promise<boolean>>();
+
+/**
+ * Whether the host of a fee cannot settle it now. Views of the same host that
+ * arrive while one look-up runs share its answer; no answer is kept after
+ * that. Makes no table and waits for none. Rejects when it cannot tell.
+ */
+export function feeHostCannotSettle(hostMemberId: string): Promise<boolean> {
+  const running = settleChecks.get(hostMemberId);
+  if (running !== undefined) {
+    return running;
+  }
+  const check = withDeadline(SETTLE_DEADLINE_MS, async () =>
+    PostgresBanRepository.withoutSchema().isBanned(
+      { meetupIds: [hostMemberId], discordIds: [] },
+      SETTLE_READ,
+    ),
+  ).finally(() => settleChecks.delete(hostMemberId));
+  settleChecks.set(hostMemberId, check);
+  return check;
+}
+
 /**
  * The pay page and its two buttons, on the same store and RSVP reader.
  * ONE object for the process: the page-view limit is kept per deps object
@@ -604,6 +631,7 @@ function payRouteDeps(): PayRouteDeps {
     fees: () => PostgresEventFeeRepository.instance(),
     rsvps: feeRsvps,
     features: productionFeatures(),
+    hostCannotSettle: feeHostCannotSettle,
   };
   return sharedPayRouteDeps;
 }

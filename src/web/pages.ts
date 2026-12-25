@@ -1736,7 +1736,7 @@ form.pay-status{flex-wrap:wrap}
 form.pay-status .txt{flex:1 1 9rem}
 .pay-status .txt span{display:block;font-size:var(--t-sm);color:var(--muted)}
 .pay-status.ok .txt span{color:inherit}
-.pay-status+.kv.code{margin-top:var(--s3)}
+.pay-status+.kv.code{margin-top:var(--s3)}.pay-status+form.pay-status{margin-top:var(--s3)}
 .after-ask{margin:var(--s4) 0 0}
 .after-ask h2{margin:0 0 var(--s1)}
 .after-ask p{margin:0 0 var(--s2)}

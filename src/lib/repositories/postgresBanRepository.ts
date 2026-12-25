@@ -42,9 +42,11 @@ import { bannedAmong, meetupIdOfAccount } from './bannedAccounts.js';
 import {
   DASHBOARD_LOCK_CLASS,
   dashboardPool,
+  dashboardPoolOnly,
   DashboardTransactionOptions,
   inDashboardTransaction,
   MEMBER_LOCK_CLASS,
+  ReadLimit,
   SCHEMA_LOCK_KEY,
 } from './dashboardPool.js';
 import { PICTURE_HASH_SCHEMA_SQL } from './pictureHashSchema.js';
@@ -1006,11 +1008,32 @@ export class PostgresBanRepository {
   }
 
   /**
-   * Whether any of these accounts of one person counts as banned (the rule:
-   * bannedAccounts.ts). No query when no id is valid.
+   * On the same pool, for isBanned with a limit alone: it makes no table and
+   * waits for none. The rule reads a missing table as nothing recorded.
    */
-  async isBanned(accounts: AccountIds): Promise<boolean> {
-    const { meetupIds, discordIds } = await this.bannedAmong(accounts);
+  static withoutSchema(): PostgresBanRepository {
+    return new PostgresBanRepository(dashboardPoolOnly());
+  }
+
+  /**
+   * Whether any of these accounts of one person counts as banned (the rule:
+   * bannedAccounts.ts). No query when no id is valid. With a limit the
+   * database itself ends a late statement, and the connection goes back.
+   */
+  async isBanned(accounts: AccountIds, limit?: ReadLimit): Promise<boolean> {
+    const { meetupIds, discordIds } =
+      limit === undefined
+        ? await this.bannedAmong(accounts)
+        : await inDashboardTransaction(
+            this.pool,
+            'limited account read',
+            (client) => bannedAmong(client, accounts),
+            {
+              statementTimeoutMs: limit.timeoutMs,
+              // Two statements, one after the other.
+              giveUpAfterMs: 2 * limit.timeoutMs,
+            },
+          );
     return meetupIds.length > 0 || discordIds.length > 0;
   }
 

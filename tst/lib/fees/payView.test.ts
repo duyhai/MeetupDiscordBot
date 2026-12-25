@@ -48,6 +48,7 @@ function setup(
     fees: fake.store,
     rsvps: options.rsvps ?? fakeRsvps(),
     visible: options.visible ?? vi.fn(async () => true),
+    hostCannotSettle: vi.fn(async () => false),
     now: options.now ?? (() => NOW.getTime()),
   };
   return { ...fake, deps };

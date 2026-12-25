@@ -14,6 +14,7 @@ import { PostgresSnapshotRepository } from '../../../src/lib/repositories/postgr
 import { wrappedBuildLimiter } from '../../../src/lib/wrapped/cache.js';
 import {
   cohostPageDeps,
+  feeHostCannotSettle,
   hostPagesFromEnv,
   hostPublicPagesFromEnv,
   hostRouterFromEnv,
@@ -500,6 +501,44 @@ describe('hostPagesFromEnv (the pages production registers)', () => {
     }
     expect(feeBySlug).toHaveBeenCalledTimes(2);
     expect(feeBySlug).toHaveBeenCalledWith('k3x9mm');
+  });
+
+  it("whether a fee's host can settle it: one look-up shared while it runs, none kept, 4.5 seconds at most", async () => {
+    const isBanned = vi.fn().mockResolvedValue(true);
+    vi.spyOn(PostgresBanRepository, 'withoutSchema').mockReturnValue({
+      isBanned,
+    } as unknown as PostgresBanRepository);
+    const both = [feeHostCannotSettle('7001'), feeHostCannotSettle('7001')];
+    expect(await Promise.all(both)).toEqual([true, true]);
+    expect(isBanned).toHaveBeenCalledTimes(1);
+    expect(isBanned).toHaveBeenCalledWith(
+      { meetupIds: ['7001'], discordIds: [] },
+      { timeoutMs: 2_000 },
+    );
+    isBanned.mockResolvedValue(false);
+    expect(await feeHostCannotSettle('7001')).toBe(false);
+    // Another host's answer is their own.
+    isBanned.mockImplementation(
+      async ({ meetupIds }: { meetupIds: string[] }) => meetupIds[0] === '7002',
+    );
+    expect(
+      await Promise.all(['7001', '7002'].map((id) => feeHostCannotSettle(id))),
+    ).toEqual([false, true]);
+    isBanned.mockRejectedValue(new Error('postgres down'));
+    await expect(feeHostCannotSettle('7001')).rejects.toThrow('postgres down');
+    vi.useFakeTimers();
+    try {
+      isBanned.mockReturnValue(new Promise(() => undefined));
+      const slow = expect(feeHostCannotSettle('7001')).rejects.toThrow(
+        '4500 ms',
+      );
+      await vi.advanceTimersByTimeAsync(4_500);
+      await slow;
+    } finally {
+      vi.useRealTimers();
+    }
+    isBanned.mockResolvedValue(false);
+    expect(await feeHostCannotSettle('7001')).toBe(false);
   });
 
   it('the pay page has ONE page-view limit in production, by the public address and by the gated one together', async () => {

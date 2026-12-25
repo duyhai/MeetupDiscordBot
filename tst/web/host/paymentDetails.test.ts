@@ -113,6 +113,7 @@ async function setup(
         fees,
         rsvps,
         features,
+        hostCannotSettle: async () => false,
         now: () => now().getTime(),
       }),
   });
