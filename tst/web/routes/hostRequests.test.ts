@@ -14,6 +14,7 @@ import type {
   PostgresFeedbackRepository,
 } from '../../../src/lib/repositories/postgresFeedbackRepository.js';
 import { memoryFeedbackStore } from '../../lib/hostingPath/feedbackFakes.js';
+import { DISCORD_RESULT_MESSAGES } from '../../../src/lib/hosts/discordRequests.js';
 import { ChecklistKey } from '../../../src/lib/hosts/reviewChecklist.js';
 import { EventRequest } from '../../../src/lib/repositories/postgresEventRequestRepository.js';
 import { COUNT_READ_LIMIT } from '../../../src/web/menuCounts.js';
@@ -273,6 +274,17 @@ describe('host request queue', () => {
     );
     const deny = res.text.slice(res.text.indexOf(`action="${QUEUE}/1/deny"`));
     expect(deny.indexOf('Reason (the host sees it)')).toBeGreaterThan(-1);
+    // Staff know where their words go before they write them.
+    expect(res.text.replace(/\s+/g, ' ')).toContain(
+      'The host sees the reason on their dashboard, and may also get it as a private Discord message. ' +
+        "The request's Discord post shows it too, if there is one. Nothing is created on Meetup.",
+    );
+    expect(HOST_REQUEST_RESULT_MESSAGES.denied).toBe(
+      'Denied. The host sees your reason on their dashboard, and may also get it as a private Discord message.',
+    );
+    expect(DISCORD_RESULT_MESSAGES('').denied).toBe(
+      `❌ ${HOST_REQUEST_RESULT_MESSAGES.denied}`,
+    );
     expect(deny.indexOf('Reason (the host sees it)')).toBeLessThan(
       deny.indexOf('</dialog>'),
     );
@@ -317,7 +329,7 @@ describe('host request queue', () => {
     };
     expect(tipOf('Regular one')).toContain('"[Guest Host] …"');
     expect(tipOf('Promoted one')).toContain('"[Community Host] …"');
-    expect(res.text).toContain('Discord post if it has one');
+    expect(res.text).toContain('Discord post shows it too');
   });
 
   it('a host whose count did not come back says so; decided cards ask for none', async () => {
