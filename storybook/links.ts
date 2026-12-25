@@ -29,14 +29,15 @@ export function pageFile(name: string, query: Record<string, string>): string {
   return `page/${name}/${file}`;
 }
 
-/** Who the page was rendered for: a host's links and a member's differ. */
-export type Who = 'host' | 'member';
+/** Who the page was rendered for: their links differ. */
+export type Who = 'host' | 'member' | 'leadership' | 'moderator';
 
 /**
  * The real address (with its query where the query picks the page) and the
  * story that shows it. The build fails if an id here is not a story.
  */
 const FOR_HOST: Record<string, string> = {
+  '/dashboard': 'staff-home--leadership',
   '/host': 'host-home--busy',
   '/host/login': 'host-sign-in--sign-in',
   '/host/calendar': 'host-calendar--tiles',
@@ -73,9 +74,80 @@ const FOR_MEMBER: Record<string, string> = {
   '/host/path/cohost/request?id=3': 'host-co-host-request--declined',
 };
 
+/** The staff dashboard, as the 1.5 Leadership Team opens it. */
+const FOR_LEADERSHIP: Record<string, string> = {
+  '/host': 'host-home--busy',
+  '/dashboard': 'staff-home--leadership',
+  '/dashboard/login': 'staff-sign-in--sign-in',
+  '/dashboard/no-shows': 'staff-no-show-workspace--leadership',
+  '/dashboard/no-shows/2026-11': 'staff-no-show-workspace-month--leadership',
+  '/dashboard/no-shows/2026-11/rows/1/suspend':
+    'staff-no-show-suspension--leadership',
+  '/dashboard/no-show-history': 'staff-no-show-history--leadership',
+  '/dashboard/no-show-history/2026-11':
+    'staff-no-show-history-month--leadership',
+  '/dashboard/no-show-history/members/2002':
+    'staff-no-show-history-member--leadership',
+  '/dashboard/suspensions': 'staff-suspensions--leadership',
+  '/dashboard/suspensions?state=active': 'staff-suspensions--leadership',
+  '/dashboard/suspensions?state=past': 'staff-suspensions--past',
+  '/dashboard/suspensions?state=voided': 'staff-suspensions--voided',
+  '/dashboard/bans': 'staff-banned--leadership',
+  '/dashboard/bans?show=active': 'staff-banned--leadership',
+  '/dashboard/bans?ban=3': 'staff-banned--one-ban',
+  '/dashboard/bans?show=lifted': 'staff-banned--lifted',
+  '/dashboard/bans?show=reference': 'staff-ban-reference--leadership',
+  '/dashboard/members/new': 'staff-new-members--leadership',
+  '/dashboard/identity': 'staff-identity-changes--leadership',
+  '/dashboard/hosts/requests': 'staff-host-requests--leadership',
+  '/dashboard/hosts/requests?status=failed': 'staff-host-requests--failed',
+  '/dashboard/hosts/new': 'staff-new-hosts--leadership',
+  '/dashboard/hosts/cohosting': 'staff-co-hosting--leadership',
+  '/dashboard/hosts/cohosting?show=open': 'staff-co-hosting--leadership',
+  '/dashboard/hosts/cohosting?show=accepted': 'staff-co-hosting--accepted',
+  '/dashboard/hosts/cohosting?show=closed': 'staff-co-hosting--closed',
+  '/dashboard/hosts/promotion': 'staff-host-promotion--leadership',
+  '/dashboard/hosts/promotion/3002': 'staff-host-promotion-profile--leadership',
+  '/dashboard/hall-of-fame': 'staff-hall-of-fame--leadership',
+  '/dashboard/hall-of-fame/2026-11': 'staff-hall-of-fame-month--leadership',
+  '/dashboard/events': 'staff-event-changes--leadership',
+  '/dashboard/events/601': 'staff-event-history--leadership',
+  '/dashboard/trends': 'staff-trends--leadership',
+  '/dashboard/retention': 'staff-retention--leadership',
+  '/dashboard/top-hosts': 'staff-top-hosts--leadership',
+  '/dashboard/top-hosts?year=2026': 'staff-top-hosts--leadership',
+  '/dashboard/top-hosts?year=2026&new=1': 'staff-top-hosts--new-hosts',
+  '/dashboard/settings': 'staff-settings--leadership',
+  '/dashboard/sessions': 'staff-sessions--leadership',
+  '/dashboard/features': 'staff-features--leadership',
+  '/dashboard/organizer-login': 'staff-meetup-organizer-login--leadership',
+};
+
+/** Where a moderator sees something else than leadership does. */
+const FOR_MODERATOR: Record<string, string> = {
+  '/dashboard': 'staff-home--moderator',
+  '/dashboard/no-shows/2026-11': 'staff-no-show-workspace-month--moderator',
+  '/dashboard/no-shows/2026-11/rows/1/suspend':
+    'staff-no-show-suspension--moderator',
+  '/dashboard/suspensions': 'staff-suspensions--moderator',
+  '/dashboard/suspensions?state=active': 'staff-suspensions--moderator',
+  '/dashboard/bans': 'staff-banned--moderator',
+  '/dashboard/bans?show=active': 'staff-banned--moderator',
+  '/dashboard/bans?ban=3': 'staff-banned--one-ban-as-a-moderator',
+  '/dashboard/members/new': 'staff-new-members--moderator',
+  '/dashboard/hosts/requests': 'staff-host-requests--moderator',
+  '/dashboard/hosts/new': 'staff-new-hosts--moderator',
+  '/dashboard/hosts/cohosting': 'staff-co-hosting--moderator',
+  '/dashboard/hosts/cohosting?show=open': 'staff-co-hosting--moderator',
+  '/dashboard/hosts/promotion/3002': 'staff-host-promotion-profile--moderator',
+  '/dashboard/features': 'staff-features--moderator',
+};
+
 export const STORY_LINKS: Record<Who, Record<string, string>> = {
   host: FOR_HOST,
   member: { ...FOR_HOST, ...FOR_MEMBER },
+  leadership: FOR_LEADERSHIP,
+  moderator: { ...FOR_LEADERSHIP, ...FOR_MODERATOR },
 };
 
 /** Pages whose query only fills in a field or picks a year: one story for any. */

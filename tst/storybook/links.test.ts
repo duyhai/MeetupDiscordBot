@@ -73,10 +73,24 @@ describe('page previews: which story a link opens', () => {
     );
   });
 
-  it('nothing outside /host has a story', () => {
-    for (const path of ['/dashboard', '/guest-host', '/', '/hostile', '']) {
-      expect(storyFor('host', path), path).toBe(undefined);
+  it('nothing outside the host pages and the staff dashboard has a story', () => {
+    for (const path of ['/dashboards', '/guest-host', '/', '/hostile', '']) {
+      for (const who of ['host', 'leadership'] as const) {
+        expect(storyFor(who, path), path).toBe(undefined);
+      }
     }
+  });
+
+  it('the host menu opens the staff Home, and the staff menu the host Home', () => {
+    expect(storyFor('host', '/dashboard')).toBe('staff-home--leadership');
+    expect(storyFor('leadership', '/host')).toBe('host-home--busy');
+    expect(storyFor('moderator', '/host')).toBe('host-home--busy');
+    expect(storyFor('leadership', '/dashboard/bans')).toBe(
+      'staff-banned--leadership',
+    );
+    expect(storyFor('moderator', '/dashboard/bans')).toBe(
+      'staff-banned--moderator',
+    );
   });
 });
 
@@ -376,8 +390,12 @@ describe('page previews: the real pages, rendered as the build renders them', ()
   it('every story id in the link table is well formed (the build checks each one exists)', () => {
     for (const table of Object.values(STORY_LINKS)) {
       for (const [path, id] of Object.entries(table)) {
-        expect(path.startsWith('/host'), path).toBe(true);
-        expect(id, path).toMatch(/^host-[a-z0-9-]+--[a-z0-9-]+$/);
+        expect(path, path).toMatch(/^\/(host|dashboard)(\/|\?|$)/);
+        expect(id, path).toMatch(
+          path.startsWith('/host')
+            ? /^host-[a-z0-9-]+--[a-z0-9-]+$/
+            : /^staff-[a-z0-9-]+--[a-z0-9-]+$/,
+        );
       }
     }
     expect(noteLink('n.html', 'out', 'a b')).toBe('n.html#kind=out&path=a%20b');

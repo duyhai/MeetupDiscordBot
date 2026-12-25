@@ -10,7 +10,11 @@ import { pacificDay } from '../src/lib/hosts/hostEvents.js';
 import { html, staticRaw } from '../src/web/html.js';
 import { checkinBody } from '../src/web/host/checkinPage.js';
 import { cohostHome } from '../src/web/host/cohostHome.js';
-import { hostLayout, hostLoginPage } from '../src/web/host/hostLayout.js';
+import {
+  hostErrorPage,
+  hostLayout,
+  hostLoginPage,
+} from '../src/web/host/hostLayout.js';
 import { homeBody } from '../src/web/host/hostPages.js';
 import { CHECKIN_SCRIPT, HISTORY_SCRIPT } from '../src/web/host/hostScripts.js';
 import { wrappedBody, yearList } from '../src/web/host/wrappedPage.js';
@@ -36,6 +40,7 @@ import {
   Who,
 } from './links.js';
 import { routeFile, routePage } from './routes.js';
+import { StaffData, notOnLine, staffPage } from './staffRoutes.js';
 
 /** Any value: the previews allow each script by its hash (contentPolicy), not by this. */
 const nonce = 'storybook';
@@ -188,9 +193,14 @@ const allhosts = (q: Query): Promise<string> =>
 const profile = (): Promise<string> =>
   routePage(`/hosts/${LEADERBOARD_SELF}`, { who: 'ranked' }, '/leaderboard');
 
-/** The sign-in page as it is today; `next` is where the sign-in should end. */
+/**
+ * The sign-in page as it is today; `next` is where the sign-in should end.
+ * `refused`: the page for an account the host site does not let in.
+ */
 const signin = (q: Query): string =>
-  hostLoginPage(nonce, q.notice || undefined, q.next || undefined);
+  q.refused === '1'
+    ? hostErrorPage(403, nonce)
+    : hostLoginPage(nonce, q.notice || undefined, q.next || undefined);
 
 const quiz = async (q: Query): Promise<string> =>
   routePage(q.results === '1' ? '/path/quiz/results' : '/path/quiz', q);
@@ -262,6 +272,12 @@ const eventrequest = (q: Query): Promise<string> =>
   routePage(`/requests/${encodeURIComponent(q.id ?? '31')}`, {});
 /** Home for someone who has not hosted yet. */
 const member = (): Promise<string> => routePage('', { who: 'volunteer' });
+
+/** One page of the staff dashboard, from its own router (staffRoutes.ts). */
+const staff = (q: Query): Promise<string> =>
+  staffPage(q.show ?? 'home', staffWho(q), (q.data ?? 'usual') as StaffData);
+const staffWho = (q: Query) =>
+  q.who === 'moderator' ? 'moderator' : 'leadership';
 
 /** The Wrapped page's own body and script, around a made-up year. */
 function wrapped(): string {
@@ -346,6 +362,7 @@ const PAGES: Record<string, (q: Query) => string | Promise<string>> = {
   create,
   eventrequest,
   wrapped,
+  staff,
   note,
 };
 
@@ -361,10 +378,18 @@ const SEED =
   "['paper','potluck','quiet'].indexOf(p)>=0?localStorage.setItem('dashboard-palette',p):localStorage.removeItem('dashboard-palette')" +
   '}catch(e){}</script>';
 
-/** The line across the top of every preview: nobody should take it for the site. */
+/**
+ * The line across the top of every preview: nobody should take it for the
+ * site. On a staff page the body is a grid from 800px up (the side menu), so
+ * each line needs a row of its own there, across the whole width.
+ */
 const BANNER_STYLE =
-  '<style>[data-preview-banner]{margin:0;padding:4px 12px;font:12px/1.4 system-ui,sans-serif;' +
-  'background:#fff3c4;color:#3a2f00;text-align:center}</style>';
+  '<style>[data-preview-banner],[data-preview-off]{margin:0;padding:4px 12px;font:12px/1.4 system-ui,sans-serif;' +
+  'background:#fff3c4;color:#3a2f00;text-align:center}[data-preview-off]{font-weight:600}' +
+  '@media screen and (min-width:800px){' +
+  'body.has-side>:is([data-preview-banner],[data-preview-off]){grid-column:1/-1}' +
+  'body.has-side:has(>[data-preview-banner]){grid-template-rows:auto auto 1fr}' +
+  'body.has-side:has(>[data-preview-off]){grid-template-rows:auto auto auto 1fr}}</style>';
 
 /** `built` is when and from which commit, so an old copy shows its age. */
 function banner(built: string | undefined): string {
@@ -469,6 +494,16 @@ export async function assetFile(asked: string): Promise<Buffer> {
   throw new Error(`no such file in the previews: ${address}`);
 }
 
+/** Whose links the page has. */
+function viewer(name: string, q: Query): Who {
+  if (name === 'staff') {
+    return staffWho(q);
+  }
+  return q.who === 'volunteer' || q.who === 'member' || name === 'member'
+    ? 'member'
+    : 'host';
+}
+
 export async function renderPage(
   name: string,
   q: Query,
@@ -478,11 +513,13 @@ export async function renderPage(
   if (!make) {
     throw new Error(`no such page: ${name}`);
   }
-  const text = await make(q);
-  const who: Who =
-    q.who === 'volunteer' || q.who === 'member' || name === 'member'
-      ? 'member'
-      : 'host';
+  // A page that answers a form gives itself the address it stands for. That
+  // is one on the real site: here its links would then lead nowhere.
+  const text = (await make(q)).replace(
+    /<script\b[^>]*\sdata-address="[^>]*>[\s\S]*?<\/script>/g,
+    '',
+  );
+  const who = viewer(name, q);
   const noteHref = site.pageHref('note', {});
   const to: LinkTargets = { who, storyHref: site.storyHref, noteHref };
   if (FRAGMENTS.has(name)) {
@@ -506,6 +543,7 @@ export async function renderPage(
     ),
     root: site.root,
   });
+  const off = name === 'staff' ? notOnLine(q.show ?? 'home') : undefined;
   const page = rewriteLinks(text, to)
     .replace(
       /(<link\b[^>]*\shref="|<script\b[^>]*\ssrc=")(\/[^"]+)"/g,
@@ -518,7 +556,11 @@ export async function renderPage(
       HEAD,
       (head) => `${head}${BANNER_STYLE}${SEED}<script>${script}</script>`,
     )
-    .replace(/<body[^>]*>/, (body) => `${body}${banner(site.built)}`);
+    .replace(
+      /<body[^>]*>/,
+      (body) =>
+        `${body}${banner(site.built)}${off ? `<p data-preview-off>${off}</p>` : ''}`,
+    );
   // After everything else: the policy names each script as it finally is.
   // Before every script, and after the charset line if the page starts
   // with one (that line has to stay near the top).
