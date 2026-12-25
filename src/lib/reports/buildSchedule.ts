@@ -68,6 +68,7 @@ export interface DueItem {
     | 'previous-daily'
     | 'previous-catch-up'
     | 'previous-marks'
+    | 'previous-sources'
     | 'current'
     | 'decision';
 }
@@ -93,7 +94,9 @@ export interface DuePlanInput {
  *   it catches up when either type has no build made after the month ended
  *   (bot down on the 2nd–7th, or first deploy mid-month), and it is rebuilt
  *   once a day when its check-in marks changed after its build: a mark can be
- *   changed for 7 days, so past the last daily build.
+ *   changed for 7 days, so past the last daily build. The same once it was
+ *   built the other way (with our marks while they no longer count, or
+ *   without them while they do); its rebuild ends that.
  * - A month a leadership decision about a no-show changed: at the next look,
  *   whatever the hour.
  * - No month from 17:45 UTC (canStartMonthBuild).
@@ -127,6 +130,12 @@ export function planDueWork({
         kind: 'month',
         period: previous,
         reason: 'previous-catch-up',
+      });
+    } else if (changed?.previousSources && anyBuiltBefore(previous, due)) {
+      items.push({
+        kind: 'month',
+        period: previous,
+        reason: 'previous-sources',
       });
     } else if (changed?.previousMarks && anyBuiltBefore(previous, due)) {
       items.push({ kind: 'month', period: previous, reason: 'previous-marks' });

@@ -466,6 +466,15 @@ export function fakeSuspensions(
           options.offset + Math.min(50, options.limit),
         ),
     ),
+    countEndingBy: vi.fn(
+      async (
+        _today: string,
+        _until: string,
+      ): Promise<{ count: number; first: string | undefined }> => ({
+        count: 0,
+        first: undefined,
+      }),
+    ),
     countByState: vi.fn(
       async (_today: string): Promise<Record<SuspensionState, number>> => ({
         active: tab('active').length,
@@ -547,6 +556,15 @@ export function fakeBans(
           options.offset + Math.min(50, options.limit),
         ),
     ),
+    placeOf: vi.fn(async (id: number) => {
+      for (const state of ['active', 'lifted'] as const) {
+        const index = tab(state).findIndex((row) => row.id === id);
+        if (index >= 0) {
+          return { state, index };
+        }
+      }
+      return undefined;
+    }),
     countByState: vi.fn(async (): Promise<Record<BanState, number>> => ({
       active: tab('active').length,
       lifted: tab('lifted').length,

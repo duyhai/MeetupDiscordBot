@@ -124,6 +124,28 @@ describe('/meetup_run_noshow_report with both places', () => {
   });
 });
 
+describe('what waits, in both commands', () => {
+  it('is the same line for the month; the report names older ones apart', async () => {
+    world
+      .event(sampleEvent('8410', '2026-04-10T19:00:00-07:00'), {
+        '1002': 'NO_SHOW',
+      })
+      .set(B, '1002', 'NO_SHOW');
+    ours([
+      [A, '1001', 'here'],
+      ['8410', '1002', 'here'],
+    ]);
+    const month = '1 mark differs between our site and Meetup';
+    await stats();
+    expect(said()).toContain(month);
+    expect(said()).not.toContain('earlier months');
+    state.events.length = 0;
+    await report();
+    expect(said()).toContain(month);
+    expect(said()).toContain('From earlier months: 1 more mark waits');
+  });
+});
+
 describe('/meetup_get_noshow_event_stats with both places', () => {
   it('counts each once, and says what waits', async () => {
     ours([

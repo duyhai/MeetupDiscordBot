@@ -921,6 +921,32 @@ if (!POSTGRES_AVAILABLE) {
         });
       });
 
+      it('countEndingBy counts the active ones ending by a day, and gives the first', async () => {
+        // 30 days from September 1: the last day is September 30.
+        await seed('3201', '2026-09-01', 30);
+        await seed('3202', '2026-09-04', 30); // October 3
+        await seed('3203', '2026-09-07', 30); // October 6
+        await seed('3204', '2026-09-08', 30); // October 7
+        const v = await seed('3205', '2026-09-05', 30);
+        await repo.void(v.id, '123456789012345678', 'dup');
+        // Both ends count: the day itself, and the last day asked for.
+        expect(await repo.countEndingBy('2026-10-03', '2026-10-06')).toEqual({
+          count: 2,
+          first: '2026-10-03',
+        });
+        expect(await repo.countEndingBy('2026-10-04', '2026-10-10')).toEqual({
+          count: 2,
+          first: '2026-10-06',
+        });
+        expect(await repo.countEndingBy('2026-11-01', '2026-11-07')).toEqual({
+          count: 0,
+          first: undefined,
+        });
+        await expect(repo.countEndingBy('2026-11-01', 'soon')).rejects.toThrow(
+          RangeError,
+        );
+      });
+
       it('countByMonth counts live records by month', async () => {
         await seed('3101', '2026-07-31', 30);
         await seed('3102', '2026-08-01', 30);

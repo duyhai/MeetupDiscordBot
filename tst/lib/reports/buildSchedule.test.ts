@@ -356,12 +356,21 @@ describe('what our own side changed', () => {
   const planned = (
     now: string,
     builtAt: string,
-    changed?: { decided?: Period[]; previousMarks?: boolean },
+    changed?: {
+      decided?: Period[];
+      previousMarks?: boolean;
+      previousSources?: boolean;
+    },
   ) =>
     planDueWork({
       now: new Date(now),
       builtAt: built([...both(SEPT, builtAt), ...both(OCT, builtAt)]),
-      changed: changed && { decided: [], previousMarks: false, ...changed },
+      changed: changed && {
+        decided: [],
+        previousMarks: false,
+        previousSources: false,
+        ...changed,
+      },
     }).map((item) => `${item.period.month} ${item.reason}`);
 
   it('last month is rebuilt once a day, from 16:00, when its marks changed', () => {
@@ -380,6 +389,25 @@ describe('what our own side changed', () => {
     // Days 2 to 7 build it anyway, once.
     expect(
       planned('2026-10-05T16:00:00Z', '2026-10-04T16:05:00Z', marks),
+    ).toEqual(['9 previous-daily', '10 current']);
+  });
+
+  it('last month built the other way is due from 16:00, like changed marks', () => {
+    const sources = { previousSources: true };
+    const yesterday = '2026-10-11T16:10:00Z';
+    expect(planned('2026-10-12T15:59:00Z', yesterday, sources)).toEqual([]);
+    expect(
+      planned('2026-10-12T16:00:00Z', yesterday, {
+        ...sources,
+        previousMarks: true,
+      }),
+    ).toEqual(['9 previous-sources', '10 current']);
+    // Once a day at most, whatever the report then says.
+    expect(
+      planned('2026-10-12T16:30:00Z', '2026-10-12T16:05:00Z', sources),
+    ).toEqual([]);
+    expect(
+      planned('2026-10-05T16:00:00Z', '2026-10-04T16:05:00Z', sources),
     ).toEqual(['9 previous-daily', '10 current']);
   });
 

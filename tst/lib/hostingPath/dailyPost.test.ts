@@ -4,11 +4,11 @@ import {
   ALERT_AFTER_MS,
   DAILY_POST_LEASE_KEY,
   DailyPostDeps,
-  LEASE_WAIT_MS,
   dailyPostContent,
   runDailyPost,
   startDailyPost,
 } from '../../../src/lib/hostingPath/dailyPost.js';
+import { LEASE_WAIT_MS } from '../../../src/lib/hostingPath/tickCache.js';
 import type { LogEntry } from '../../../src/lib/helpers/discordLogger.js';
 import type { HostEvent } from '../../../src/lib/hosts/hostEvents.js';
 import { event } from '../../web/host/cohostFakes.js';
@@ -259,7 +259,7 @@ describe('runDailyPost', () => {
       vi.spyOn(t.cache, 'exclusive_set').mockReturnValue(
         new Promise(() => undefined),
       );
-      const failed = expect(t.tick()).rejects.toThrow('took over');
+      const failed = expect(t.tick()).rejects.toThrow('timed out');
       await vi.advanceTimersByTimeAsync(LEASE_WAIT_MS);
       await failed;
       expect(t.sent).toEqual([]);

@@ -1,7 +1,14 @@
 import { Client } from 'discord.js';
 import { Logger } from 'tslog';
 
+import Configuration from '../../../configuration.js';
+import { PUBLIC_APP_ORIGIN } from '../../../constants.js';
 import { LogEntry, logAlert } from '../../helpers/discordLogger.js';
+import {
+  discordProfileUrl,
+  meetupProfileUrl,
+} from '../../helpers/identity/names.js';
+import { banRecordPath } from '../../reports/dashboardPaths.js';
 import { PostgresBanRepository } from '../../repositories/postgresBanRepository.js';
 import { PostgresFeatureFlagRepository } from '../../repositories/postgresFeatureFlagRepository.js';
 import { BANNED_TAB_URL } from '../service.js';
@@ -286,8 +293,41 @@ export function banHitFromClaim(claim: BanHitClaim): BanHit {
   };
 }
 
+const DIGITS = /^[0-9]{1,20}$/;
+
+/** `[label](url)`; the label is always our own words, never typed text. */
+const link = (label: string, url: string): string => `[${label}](${url})`;
+
 /**
- * The alert for one hit. Ids, the ban record number and a link only: never a
+ * What to open to compare the person with the ban, one per line: the ban
+ * itself, their profiles, the event. Every address is made from a number that
+ * was checked to be one. An id that is not known gives no line.
+ */
+function linksOf(hit: BanHit): string {
+  const { meetup, discord } = idsOf(hit.subject);
+  const record = banRecordPath(hit.match.banId);
+  const meetupUrl = meetup && meetupProfileUrl(meetup);
+  const discordUrl = discord && discordProfileUrl(discord);
+  const { eventId } = hit;
+  return [
+    record === undefined
+      ? link('Ban list', BANNED_TAB_URL)
+      : link(`Ban record #${hit.match.banId}`, `${PUBLIC_APP_ORIGIN}${record}`),
+    ...(meetupUrl ? [link('Meetup profile', meetupUrl)] : []),
+    ...(discordUrl ? [link('Discord profile', discordUrl)] : []),
+    ...(hit.source === 'rsvp' && eventId !== undefined && DIGITS.test(eventId)
+      ? [
+          link(
+            'Meetup event',
+            `https://www.meetup.com/${Configuration.meetup.groupUrlName}/events/${eventId}/`,
+          ),
+        ]
+      : []),
+  ].join('\n');
+}
+
+/**
+ * The alert for one hit. Ids, the ban record number and links only: never a
  * name, a photo, a reason or notes, and never a mention (ids are plain text).
  */
 export function banHitEntry(hit: BanHit): LogEntry {
@@ -316,7 +356,7 @@ export function banHitEntry(hit: BanHit): LogEntry {
   ) {
     fields.push({ name: 'Event', value: hit.eventId, inline: true });
   }
-  fields.push({ name: 'Open', value: BANNED_TAB_URL });
+  fields.push({ name: 'Open', value: linksOf(hit) });
   return {
     title:
       hit.match.reason === 'picture'
