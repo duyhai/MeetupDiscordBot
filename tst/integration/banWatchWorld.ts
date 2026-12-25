@@ -39,6 +39,11 @@ export interface Person {
   /** What Meetup called them when the account was linked. */
   linkedName?: string;
   rsvps: Set<string>;
+  /**
+   * What the roster says of them, when not just ACTIVE: 'REMOVED' and the
+   * like keep someone on it who is not in the group, null says nothing.
+   */
+  status?: string | null;
 }
 
 /** One try at an alert. */
@@ -102,7 +107,8 @@ export class BanWorld {
   reads = {
     roster: 'ok' as 'ok' | 'failed' | 'empty',
     rsvps: 'ok' as 'ok' | 'failed',
-    pending: 'ok' as 'ok' | 'failed',
+    /** `whole`: the filter is ignored, everyone on the roster is in it. */
+    pending: 'ok' as 'ok' | 'failed' | 'whole',
     byId: 'ok' as 'ok' | 'failed' | 'silent',
     discord: ((): boolean => true) as (id: string) => boolean,
   };
@@ -289,7 +295,10 @@ export class BanWorld {
             meetupName: p.linkedName ?? p.name,
           })),
       fetchPending: async () => {
-        const waiting = this.people.filter((p) => p.pending).map(asMember);
+        const whole = this.reads.pending === 'whole';
+        const waiting = this.people
+          .filter((p) => p.pending || (whole && (p.group || p.status)))
+          .map(asMember);
         await this.step('pending');
         return this.reads.pending === 'failed' ? undefined : waiting;
       },
@@ -300,12 +309,13 @@ export class BanWorld {
   async daily(): Promise<BanWatchDailyResult> {
     const { roster } = this.reads;
     const members = this.people
-      .filter((p) => p.group && roster === 'ok')
+      .filter((p) => (p.group || p.status) && roster === 'ok')
       .map((p) => ({
         id: p.meetupId,
         name: p.name,
         username: null,
         memberPhoto: null,
+        status: p.status === undefined ? 'ACTIVE' : p.status,
       }));
     return runBanWatchDaily(
       this.dailyDeps(),

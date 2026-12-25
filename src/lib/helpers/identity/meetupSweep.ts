@@ -146,6 +146,11 @@ async function healMeetupPhoto(
 export interface BaselineAdvice {
   /** Store no baseline for someone who has none: they stay new for the next run. */
   holdFirstSightings: boolean;
+  /**
+   * The same for these Meetup ids only: people on the roster who are not in
+   * the group, so that they are new on the day they are.
+   */
+  holdFirstSightingsOf?: ReadonlySet<string>;
 }
 
 /**
@@ -327,7 +332,8 @@ export async function runMeetupSweep(
         source,
         !thumbsSkipped,
         healBudget,
-        holdFirstSightings,
+        holdFirstSightings ||
+          advice?.holdFirstSightingsOf?.has(String(member.id).trim()) === true,
       );
       if (changeCount > 0) {
         changed += 1;

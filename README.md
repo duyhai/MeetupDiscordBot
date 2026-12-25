@@ -434,13 +434,18 @@ imported; ones already stored stay as they are and can still be lifted.
     row, and the old row's extra identities are not carried over. Add them
     again if they still apply.
   - *Daily, inside the identity digest (18:00 UTC).* After the photo fill: the
-    roster the sweep just fetched (every member's id and name, every day), the
+    roster the sweep just fetched (every member's id and name, every day;
+    Meetup's roster also holds people who are not in the group, so only the
+    statuses ACTIVE and LEADER count as members, and someone it lists as
+    asking to join is checked as a join request; one on which nobody is known
+    to be a member counts as not read), the
     upcoming RSVPs of banned ids that are in the group (at most 25 members a
     run and 5 pages each; a stored cursor moves on past the members that were
     reached, so each has a turn; a member whose read fails is skipped, and
     asked after the others from then on, on up to 5 places of the 25; after 3
-    failed runs in a row the log says so), and pending join requests (anyone
-    already on the roster is dropped from that answer). Then, by id only, who
+    failed runs in a row the log says so), and pending join requests (members
+    are dropped from that answer; someone else on the roster is alerted from
+    it for an id only). Then, by id only, who
     is in the server (at most 25 lookups a run, with a cursor of its own; one
     lookup that fails loses only that id, until its next turn): the Discord
     ids on a ban, the accounts whose stored link to a Meetup account matches
@@ -461,6 +466,11 @@ imported; ones already stored stay as they are and can still be lifted.
     from there the next day; the read of pending requests comes last and gets
     10 s in all. A 60 s limit, after which the run is cancelled and posts
     nothing more; it cannot delay or break the digest.
+    An alert that is still waiting is checked again before it is posted: it
+    is dropped when the person is not in the group now, and kept for the next
+    run when the roster could not be read. Someone who comes back alerts
+    again. The log line has the roster's size, how many people have each
+    status, and how many were left out.
   - *At Discord verify and at a server join through the site.* The same
     comparison, bounded to 2 s in all per verify or join. The flow always
     continues. A verify posts one alert ("tried to verify", with the Meetup id
@@ -604,11 +614,14 @@ imported; ones already stored stay as they are and can still be lifted.
     only and only while the flag is not Off: everyone the daily sweep saw in
     the Meetup group for the first time in the last 30 days. Anyone whose
     name (now, or when first seen) or Meetup account matches an active ban
-    comes first, beside that ban, with what matched. It is the same comparison
-    as the alerts, made when the page opens. It only shows: nothing on the
+    comes first, beside that ban, with what matched. The comparison is made
+    when the page opens and may show more than the alerts do. It only shows: nothing on the
     page acts on anyone. This list does not compare photos.
     "First seen" is the day the bot first saw someone, not the day they
-    joined. Pictures are the ones the sweep already stores; their addresses
+    joined. Someone the roster has who is not in the group is not listed until
+    they are; someone who was already on the roster without being a member
+    when this rule came in is not shown as new when they join. Ban alerts do
+    cover them. Pictures are the ones the sweep already stores; their addresses
     hold a row number, never a Meetup id.
     The list is `member_new_sightings`, one row per person, written inside
     the sweep before it stores any baseline; `member_new_sighting_runs` has
@@ -812,8 +825,9 @@ imported; ones already stored stay as they are and can still be lifted.
   notices within 25 pictures and does the same.
   - *When.* Once a day, after the identity digest is posted and marked done,
     on the roster that sweep fetched (`src/lib/bans/pictures/daily.ts`, called
-    from `digest.ts`). At most 500 new pictures and 4 minutes a run, one at a
-    time; a stored cursor carries on the next day until everyone is covered.
+    from `digest.ts`), and only of the people on it who are in the group. Who
+    has no known status that day is left for a later one. At most 500 new
+    pictures and 4 minutes a run, one at a time; a stored cursor carries on the next day until everyone is covered.
     The cursor is saved, and the member marked as looked at, before each
     picture is read, so one that takes the process down is not tried again
     until it changes.

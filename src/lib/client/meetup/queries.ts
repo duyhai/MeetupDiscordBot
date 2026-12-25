@@ -337,6 +337,10 @@ export const getMemberRsvps = gql`
   }
 `;
 
+/**
+ * The whole roster. No status filter: Meetup's answer also holds people who
+ * are not in the group, so each comes with their status.
+ */
 export const getGroupMemberships = gql`
   query ($urlname: String!, $first: Int, $after: String) {
     groupByUrlname(urlname: $urlname) {
@@ -350,6 +354,9 @@ export const getGroupMemberships = gql`
         }
         totalCount
         edges {
+          metadata {
+            status
+          }
           node {
             id
             name
