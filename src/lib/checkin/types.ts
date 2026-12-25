@@ -36,6 +36,8 @@ export const CAME_ANSWERS: readonly CheckinAnswer[] = [
   'here',
   'came-anyway',
 ];
+export const saysTheyCame = (answer: string): boolean =>
+  (CAME_ANSWERS as readonly string[]).includes(answer);
 
 /**
  * A Meetup event id or member id as check-in takes one: digits, no leading

@@ -1,4 +1,4 @@
-import { forgiveChoice } from '../../lib/checkin/forgive.js';
+import { FORGIVABLE, forgiveChoice } from '../../lib/checkin/forgive.js';
 import type { CheckinPerson, CheckinView } from '../../lib/checkin/service.js';
 import { FORGIVE_REASON_MAX } from '../../lib/noShows/reason.js';
 import {
@@ -6,7 +6,7 @@ import {
   linkableMonthPath,
 } from '../../lib/reports/dashboardPaths.js';
 import { periodOf } from '../../lib/reports/period.js';
-import { SafeHtml, checkinAnchor, html, localUrl } from '../html.js';
+import { SafeHtml, checkinAnchor, html, localUrl, safeHref } from '../html.js';
 import { formModal } from '../ui/modal.js';
 import { checkinAction, checkinPageUrl } from './checkinKit.js';
 
@@ -58,14 +58,23 @@ export const CHANGED_MEANWHILE =
 export const REASON_TOO_LONG = `That did not save. The reason can be ${FORGIVE_REASON_MAX} characters at most.`;
 
 const STAYS = 'It stays on record and does not count.';
+const HERE_BUT_MEETUP =
+  'They are marked Here, but Meetup says no-show. If you forgive it, it does not count as a no-show. ' +
+  'They count as attended only once Meetup is changed.';
+const NOT_YET_ATTENDED =
+  'Meetup still says no-show, so they do not count as attended. If they came, change it on Meetup too.';
 const TELL_THEM =
   'If there is something they should know, message them on Discord.';
 
 /** Who forgave it, for this viewer. */
 function forgivenBy(d: Draw, p: CheckinPerson): string {
-  const { by, byId } = p.noShow ?? {};
+  const { by, byId, onlyMeetupSays } = p.noShow ?? {};
+  const rest = onlyMeetupSays
+    ? `, so it does not count as a no-show. ${NOT_YET_ATTENDED}`
+    : `. ${STAYS}`;
+  const line = (who: string) => `Forgiven by ${who}${rest}`;
   if (by === 'leadership') {
-    return `Forgiven by the Leadership Team. ${STAYS}${
+    return `${line('the Leadership Team')}${
       d.ctx.via === 'host' ? ' Only they can take it back.' : ''
     }`;
   }
@@ -75,7 +84,7 @@ function forgivenBy(d: Draw, p: CheckinPerson): string {
       : byId === d.ctx.viewerId
         ? 'you'
         : d.view.hostNames.get(byId);
-  return `${name === undefined ? 'Forgiven by a host.' : `Forgiven by ${name}.`} ${STAYS}`;
+  return line(name ?? 'a host');
 }
 
 /** What is said of a no-show that nobody can press anything about here. */
@@ -107,7 +116,8 @@ function words(d: Draw, p: CheckinPerson): string {
         'If Here is right, change it on Meetup too.'
       );
     case 'meetup-there':
-      return 'Meetup says they were there. This still counts as a no-show unless the Leadership Team decides they were there.';
+      // Not that Meetup says otherwise: the owner's decision.
+      return 'This counts as a no-show unless the Leadership Team decides they were there.';
     default:
       return host && open && p.memberId === d.ctx.viewerId && p.noShow
         ? OWN_NO_SHOW
@@ -135,8 +145,11 @@ function forgiveWindow(d: Draw, p: CheckinPerson): SafeHtml {
   const fields = (typed: string, message: SafeHtml | '') =>
     html`${shown(p, 'yes')}
       <p>
-        They missed it, but had a good reason. The no-show stays on record and
-        does not count.
+        ${
+          p.noShow?.kind === 'meetup-no-show'
+            ? HERE_BUT_MEETUP
+            : 'They missed it, but had a good reason. The no-show stays on record and does not count.'
+        }
       </p>
       ${message}
       <label class="field"
@@ -172,6 +185,40 @@ function forgiveWindow(d: Draw, p: CheckinPerson): SafeHtml {
   </div>`;
 }
 
+/** What to do about a no-show that this host may forgive. */
+function forgiveOffer(d: Draw, p: CheckinPerson): SafeHtml {
+  if (p.noShow?.kind === 'meetup-no-show') {
+    // Correcting Meetup comes first: only that makes them count as attended.
+    const href = safeHref(d.view.eventUrl);
+    return html`<div class="ci-fg ci-fix ci-full">
+      <span
+        >Meetup says no-show, so this counts as a no-show. If they came, change
+        it on Meetup too. The Leadership Team can also clear it.</span
+      >${
+        href
+          ? html`<a
+              class="button ghost"
+              href="${href}"
+              rel="noopener noreferrer"
+              target="_blank"
+              >Open on Meetup</a
+            >`
+          : ''
+      }
+      <div class="ci-else">Can't change it there? ${forgiveWindow(d, p)}</div>
+    </div>`;
+  }
+  return html`<div class="ci-fg ci-full">
+    <span
+      >${
+        p.noShow?.kind === 'meetup-there'
+          ? 'This counts as a no-show. If they came, change the mark to Here. If they had a good reason, forgive it.'
+          : 'Had a good reason?'
+      }</span
+    >${forgiveWindow(d, p)}
+  </div>`;
+}
+
 /** Everything about a no-show in one person's row, under the mark. */
 export function forgivePart(d: Draw, p: CheckinPerson): SafeHtml {
   const { view, ctx } = d;
@@ -182,7 +229,9 @@ export function forgivePart(d: Draw, p: CheckinPerson): SafeHtml {
   const said =
     ctx.forgave === p.memberId && p.noShow?.kind === 'forgiven'
       ? `${p.name} is forgiven.`
-      : ctx.tookBack === p.memberId && p.noShow?.kind === 'counts'
+      : ctx.tookBack === p.memberId &&
+          p.noShow &&
+          FORGIVABLE.includes(p.noShow.kind)
         ? `Taken back. ${p.name}'s no-show counts again.`
         : '';
   const inWindow = failed?.forgive === true && choice === 'forgive';
@@ -206,9 +255,7 @@ export function forgivePart(d: Draw, p: CheckinPerson): SafeHtml {
       : ''
   }${
     choice === 'forgive'
-      ? html`<div class="ci-fg ci-full">
-          <span>Had a good reason?</span>${forgiveWindow(d, p)}
-        </div>`
+      ? forgiveOffer(d, p)
       : line === ''
         ? ''
         : html`<div class="ci-fg ci-full">
@@ -255,13 +302,20 @@ export function unchangedWords(d: Draw, p: CheckinPerson): string | undefined {
     : undefined;
 }
 
-/** Above a list with somebody this viewer can forgive. */
+/**
+ * Above a list with somebody this viewer can forgive. Not for someone marked
+ * here already: "change the mark to Here" is no help, and their row says what is.
+ */
 export function forgiveHelp(
   d: Draw,
   list: readonly CheckinPerson[],
 ): SafeHtml | '' {
   return d.ctx.via === 'host' &&
-    list.some((p) => forgiveChoice(d.view, p, d.ctx.viewerId) === 'forgive')
+    list.some(
+      (p) =>
+        p.noShow?.kind !== 'meetup-no-show' &&
+        forgiveChoice(d.view, p, d.ctx.viewerId) === 'forgive',
+    )
     ? html`<p class="ci-help">
         Forgive a no-show if they had a good reason. If they were there after
         all, change the mark to Here instead.

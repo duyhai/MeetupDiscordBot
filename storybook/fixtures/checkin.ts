@@ -168,6 +168,22 @@ const DAY_LATER: Case = {
     ],
   },
 };
+/** The day after: Linh is Here on our site and a no-show on Meetup. */
+const HERE_DIFFERS: Case = {
+  now: NEXT_DAY,
+  finished: true,
+  marks: with_({ Linh: 'here', Theo: 'here' }),
+  meetup: { Linh: 'no-show' },
+  noShows: {},
+};
+/** The day after: Linh is a no-show on our site, and attended on Meetup. */
+const NO_SHOW_DIFFERS: Case = {
+  now: NEXT_DAY,
+  finished: true,
+  marks: with_({ Linh: 'no-show', Theo: 'here' }),
+  meetup: { Linh: 'attended' },
+  noShows: {},
+};
 /** Everything the Leadership Team or Meetup can have said. */
 const ANSWERED: Case = {
   now: NEXT_DAY,
@@ -350,6 +366,30 @@ export const CHECKIN_CASES: Record<string, Case> = {
   forgiveSameAnswer: {
     ...ANSWERED,
     ctx: { edit: true, marked: id('Mei') },
+  },
+  // Here on our site and a no-show on Meetup, then the other way round.
+  forgiveHere: HERE_DIFFERS,
+  forgiveHereWindow: { ...HERE_DIFFERS, asks: id('Linh') },
+  forgiveHereDone: {
+    ...HERE_DIFFERS,
+    noShows: { forgiveness: [forgave('Linh')] },
+    ctx: { forgave: id('Linh') },
+  },
+  forgiveHereCohost: {
+    ...HERE_DIFFERS,
+    noShows: { forgiveness: [forgave('Linh')] },
+    ctx: { viewerId: COHOST },
+  },
+  forgiveHereLeadership: {
+    ...HERE_DIFFERS,
+    noShows: { forgiveness: [forgave('Linh', { role: 'leadership' })] },
+  },
+  forgiveNoShow: NO_SHOW_DIFFERS,
+  forgiveNoShowWindow: { ...NO_SHOW_DIFFERS, asks: id('Linh') },
+  forgiveNoShowDone: {
+    ...NO_SHOW_DIFFERS,
+    noShows: { forgiveness: [forgave('Linh')] },
+    ctx: { forgave: id('Linh') },
   },
   forgiveClosed: { ...DAY_LATER, now: CLOSED },
   forgiveLeadership: {

@@ -15,6 +15,7 @@ import {
 } from '../../lib/checkin/notes.js';
 import {
   forgiveChoice,
+  meetupMayStillSayNoShow,
   outlivedForgiveness,
 } from '../../lib/checkin/forgive.js';
 import {
@@ -1080,6 +1081,10 @@ export function registerCheckinRoutes(
         via: access.via,
         at,
         ...(late && { late: true as const }),
+        ...(view.forgiving !== 'off' &&
+          meetupMayStillSayNoShow(access.event, memberId) && {
+            keepForgiveness: true,
+          }),
         queued,
         seen:
           shows === undefined

@@ -99,6 +99,32 @@ export const ForgiveLeadershipAnswered: Story = {
 export const ForgiveSameAnswerAgain: Story = {
   args: { case: 'forgiveSameAnswer' },
 };
+/** Marked Here, but a no-show on Meetup: correct Meetup, or forgive it here. */
+export const ForgiveMarkedHere: Story = { args: { case: 'forgiveHere' } };
+/** The same: Forgive says what it does and what it does not. */
+export const ForgiveMarkedHereAsksWhy: Story = {
+  args: { case: 'forgiveHereWindow' },
+};
+/** The same, forgiven: not a no-show, and not attended until Meetup says so. */
+export const ForgivenMarkedHere: Story = { args: { case: 'forgiveHereDone' } };
+/** The same as the co-host sees it. */
+export const ForgivenMarkedHereAsCohost: Story = {
+  args: { case: 'forgiveHereCohost' },
+};
+/** The same, forgiven by the Leadership Team. */
+export const ForgivenMarkedHereByLeadership: Story = {
+  args: { case: 'forgiveHereLeadership' },
+};
+/** Marked No-show, but attended on Meetup: when to change it, when to forgive. */
+export const ForgiveMarkedNoShow: Story = { args: { case: 'forgiveNoShow' } };
+/** The same: Forgive asks why. */
+export const ForgiveMarkedNoShowAsksWhy: Story = {
+  args: { case: 'forgiveNoShowWindow' },
+};
+/** The same, forgiven. */
+export const ForgivenMarkedNoShow: Story = {
+  args: { case: 'forgiveNoShowDone' },
+};
 /** A week later: hosts can only look. */
 export const ForgiveClosed: Story = { args: { case: 'forgiveClosed' } };
 /** Leadership looking in: the reason, and the way to the staff page. */
