@@ -2,6 +2,7 @@
  * The way back to the paid list after an event (D93, answer A), through the
  * routes: Home's "Needs you", My hosting, and the note on the list itself.
  */
+import type { Response } from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { HostResolution } from '../../../src/lib/hosts/eligibility.js';
@@ -9,6 +10,8 @@ import type { HostEvent } from '../../../src/lib/hosts/hostEvents.js';
 import { EventRsvpFacts } from '../../../src/lib/fees/rsvpRead.js';
 import {
   FeeRouteDeps,
+  FeesOnHome,
+  HOME_RSVP_DEADLINE_MS,
   feesOnHome,
   paidListLinks,
   registerFeeRoutes,
@@ -136,6 +139,10 @@ async function setup(
   return { ...fake, deps, get, post, takeOff, clock };
 }
 
+/** A request of the host's, for feesOnHome without a page around it. */
+const hostRes = {
+  locals: { sid: 'sample', session: { userId: HOST_ID, role: 'host' } },
+} as unknown as Response;
 const homeOf = (app: Awaited<ReturnType<typeof setup>>) => app.get('');
 
 describe('"Needs you" on Home after an event', () => {
@@ -220,6 +227,43 @@ describe('"Needs you" on Home after an event', () => {
     expect(down.status).toBe(200);
     expect(down.text).not.toContain('Event money');
     expect((await app.get('/history')).status).toBe(200);
+  });
+
+  it('Meetup never answers: Home waits 3 seconds, then shows what is stored', async () => {
+    const app = await setup({ rsvps: () => new Promise(() => {}) });
+    vi.useFakeTimers();
+    try {
+      let home: FeesOnHome | undefined;
+      const done = feesOnHome(app.deps, hostRes, []).then((answer) => {
+        home = answer;
+      });
+      await vi.advanceTimersByTimeAsync(HOME_RSVP_DEADLINE_MS - 1);
+      expect(home).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(HOME_RSVP_DEADLINE_MS).toBe(3_000);
+      expect(home?.rows.map((row) => words(row.value)).join()).toContain(
+        '2 say they paid',
+      );
+      await done;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('who paid for one fee cannot be read: says so, which hides "All caught up"', async () => {
+    const settled = { payments: [], event: { ...OVER, rsvps: [] } };
+    const known = await setup(settled);
+    expect(await feesOnHome(known.deps, hostRes, [])).toMatchObject({
+      rows: [],
+      read: true,
+    });
+    const app = await setup(settled);
+    app.store.paymentsOf.mockRejectedValue(new Error('postgres down'));
+    expect(await feesOnHome(app.deps, hostRes, [])).toMatchObject({
+      rows: [],
+      read: false,
+    });
+    expect((await homeOf(app)).status).toBe(200);
   });
 
   it('a name is text, never markup', async () => {

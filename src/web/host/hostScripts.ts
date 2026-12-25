@@ -212,6 +212,15 @@ function hold(fresh,id){
   if(!was.querySelector('[data-pl-row]')){was.remove();}
   d.setAttribute('open','');return true;
 }
+/* The same words stay as they are, so they are not read out again. Only the
+   time "Take it off Home" sends moves on: the host has seen the new list. */
+function renote(){
+  if(!note||!said){return;}
+  if(note.textContent!==said.textContent){
+    note.replaceChildren.apply(note,Array.prototype.slice.call(said.childNodes));return;}
+  var was=note.querySelector('input[name="seen"]'),now=said.querySelector('input[name="seen"]');
+  if(was&&now){was.value=now.value;}
+}
 function swap(fresh,closed){
   var tops={},at=focused();
   root.querySelectorAll('[data-pl-row] details[open]').forEach(function(d){
@@ -220,7 +229,7 @@ function swap(fresh,closed){
   root.querySelectorAll('[data-pl-row]').forEach(function(r){
     tops[r.getAttribute('data-pl-row')]=r.getBoundingClientRect().top;});
   root.replaceChildren.apply(root,Array.prototype.slice.call(fresh.childNodes));
-  if(note&&said&&note.textContent!==said.textContent){note.replaceChildren.apply(note,Array.prototype.slice.call(said.childNodes));}
+  renote();
   said=null;
   still=Date.now()+700;
   Object.keys(waiting).forEach(saving);

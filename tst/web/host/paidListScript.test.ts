@@ -685,7 +685,10 @@ describe('PAID_LIST_SCRIPT', () => {
 
 describe('the note above the list, after the event', () => {
   const PEOPLE = ['6001', IVY];
-  const over = (payments: FeePayment[]): PaidListPageInput => {
+  const over = (
+    payments: FeePayment[],
+    now = new Date('2026-12-14T21:00:00Z'),
+  ): PaidListPageInput => {
     const rsvps = buildEventRsvps({
       ...PAID_EVENT,
       ended: true,
@@ -693,7 +696,6 @@ describe('the note above the list, after the event', () => {
     });
     const mine = payments.filter((p) => PEOPLE.includes(p.meetupMemberId));
     const list = buildPaidList(sampleFee(), mine, rsvps);
-    const now = new Date('2026-12-14T21:00:00Z');
     const after = afterEvent({
       fee: sampleFee(),
       payments: mine,
@@ -735,5 +737,31 @@ describe('the note above the list, after the event', () => {
     );
     await vi.waitFor(() => expect(note()).toContain('It stays on your Home'));
     expect(note()).not.toContain('Everyone is settled');
+  });
+
+  it('the same note: "Take it off Home" sends the time of the new list, and nothing is said again', async () => {
+    const later = new Date('2026-12-14T21:10:00Z');
+    const world = open({ calm: true, input: over(PAID_PAYMENTS) });
+    const { document } = world.win;
+    const words = document.querySelector('[data-pl-note] p');
+    const off = document.querySelector('[data-pl-note] button');
+    const seen = () =>
+      document
+        .querySelector('[data-pl-note] input[name="seen"]')
+        ?.getAttribute('value');
+    world.button(IVY)?.click();
+    await vi.waitFor(() => expect(world.fetch).toHaveBeenCalledTimes(1));
+    world.answerWith(
+      answer({
+        ok: false,
+        message: 'That row had already changed.',
+        undo: null,
+        list: paidListAnswer(over(PAID_PAYMENTS, later)).value,
+      }),
+    );
+    await vi.waitFor(() => expect(seen()).toBe(String(later.getTime())));
+    // A new node would be read out again, and would drop the focus.
+    expect(document.querySelector('[data-pl-note] p')).toBe(words);
+    expect(document.querySelector('[data-pl-note] button')).toBe(off);
   });
 });
