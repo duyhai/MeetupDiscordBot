@@ -582,7 +582,7 @@ export function dashboardPageDeps(): DashboardPageDeps {
       }),
     photoChecks: {
       on: () =>
-        productionFeatures().enabled('check-in', {
+        productionFeatures().enabled('photo-checks', {
           meetupMemberId: '',
           leadership: true,
         }),

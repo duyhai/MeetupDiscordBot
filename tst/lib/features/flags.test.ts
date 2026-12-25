@@ -145,6 +145,13 @@ describe('feature flag audience', () => {
     expect(FEATURES['reused-picture'].built).toBe(true);
   });
 
+  it('photo checks says that it does not wait for check-in', () => {
+    expect(FEATURES['photo-checks'].name).toBe('Photo checks');
+    expect(FEATURES['photo-checks'].description).toContain(
+      'Works while host check-in is Off.',
+    );
+  });
+
   it('no feature takes the beta list address (/features/testers)', () => {
     expect(Object.keys(FEATURES)).not.toContain('testers');
   });

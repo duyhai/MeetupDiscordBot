@@ -688,7 +688,7 @@ describe('the New hosts wiring', () => {
 });
 
 describe('the wiring of Photo checks', () => {
-  it('follows the stored check-in switch, as leadership sees it', async () => {
+  it('follows its own stored switch, not check-in, as leadership sees it', async () => {
     const enabled = vi.fn();
     vi.mocked(productionFeatures).mockReturnValue({ enabled } as never);
     try {
@@ -698,10 +698,14 @@ describe('the wiring of Photo checks', () => {
         // eslint-disable-next-line no-await-in-loop
         expect(await photoChecks?.on()).toBe(answer);
       }
-      expect(enabled).toHaveBeenCalledWith('check-in', {
+      expect(enabled).toHaveBeenCalledWith('photo-checks', {
         meetupMemberId: '',
         leadership: true,
       });
+      expect(enabled).not.toHaveBeenCalledWith(
+        'check-in',
+        expect.anything(),
+      );
     } finally {
       vi.mocked(productionFeatures).mockReset();
     }
