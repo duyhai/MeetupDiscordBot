@@ -87,10 +87,12 @@ export interface EventFee {
   methods: PayMethod[];
   eventStart: Date;
   state: 'active' | 'removed';
+  /** When the host took it off Home, after the event; else null. */
+  offHomeAt?: Date | null;
 }
 export type NewEventFee = Omit<
   EventFee,
-  'id' | 'slug' | 'state' | 'trackerMemberId'
+  'id' | 'slug' | 'state' | 'trackerMemberId' | 'offHomeAt'
 >;
 
 export interface FeePayment {
@@ -261,6 +263,19 @@ BEGIN
   END IF;
 END
 $do$;
+-- When the host took the event off Home. It came after the table too.
+DO $do$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+     WHERE table_schema = current_schema()
+       AND table_name = 'event_fees'
+       AND column_name = 'off_home_at'
+  ) THEN
+    ALTER TABLE event_fees ADD COLUMN IF NOT EXISTS off_home_at TIMESTAMPTZ;
+  END IF;
+END
+$do$;
 CREATE TABLE IF NOT EXISTS event_fee_events (
   id               BIGSERIAL PRIMARY KEY,
   fee_id           BIGINT,
@@ -346,6 +361,7 @@ interface FeeRow {
   methods: PayMethod[];
   event_start: Date;
   state: 'active' | 'removed';
+  off_home_at: Date | null;
 }
 
 interface PaymentRow {
@@ -366,7 +382,7 @@ interface PaymentRow {
 }
 
 const FEE_COLUMNS = `id, slug, meetup_event_id, host_member_id, tracker_member_id,
-  amount_cents, covers, pay_by_days, refund_line, methods, event_start, state`;
+  amount_cents, covers, pay_by_days, refund_line, methods, event_start, state, off_home_at`;
 /** Of the payments table, by the name `p`. */
 const PAYMENT_COLUMNS = `p.fee_id, p.meetup_member_id, p.code, p.state, p.method,
   p.people, p.amount_cents, p.opened_at, p.said_at, p.settled_at, p.refunded_at,
@@ -435,6 +451,7 @@ function toFee(row: FeeRow): EventFee {
     methods: PAY_METHODS.filter((method) => row.methods.includes(method)),
     eventStart: row.event_start,
     state: row.state,
+    offHomeAt: row.off_home_at,
   };
 }
 
@@ -648,6 +665,48 @@ export class PostgresEventFeeRepository {
   }
 
   /**
+   * The host's fees that can have something to settle: the active ones, and
+   * removed ones that somebody paid, or says they paid.
+   */
+  async feesToSettle(hostMemberId: string): Promise<EventFee[]> {
+    memberId(hostMemberId);
+    const { rows } = await this.pool.query<FeeRow>(
+      `SELECT ${FEE_COLUMNS} FROM event_fees
+        WHERE host_member_id = $1
+          AND (state = 'active' OR EXISTS (
+            SELECT 1 FROM event_fee_payments p
+             WHERE p.fee_id = event_fees.id AND p.state <> 'unpaid'))
+        ORDER BY event_start, id`,
+      [hostMemberId],
+    );
+    return rows.map(toFee);
+  }
+
+  /**
+   * The host takes an event that is over off Home. `seen` is when the page
+   * they pressed on was made: who says they paid after that brings it back
+   * (afterEvent). Not in the trail: it changes nobody's payment.
+   */
+  async takeOffHome(
+    feeId: string,
+    actor: string,
+    seen: Date,
+  ): Promise<boolean> {
+    rowId(feeId);
+    memberId(actor);
+    if (!(seen instanceof Date) || Number.isNaN(seen.getTime())) {
+      throw new RangeError('not a time');
+    }
+    const { rowCount } = await this.pool.query(
+      `UPDATE event_fees
+          SET off_home_at = GREATEST(off_home_at, LEAST($3::TIMESTAMPTZ, now()))
+        WHERE id = $1 AND host_member_id = $2`,
+      [feeId, actor, seen],
+    );
+    return rowCount === 1;
+  }
+
+  /**
    * Creates or changes the event's fee. Throws FeeOwnerError when another
    * host owns it, removed or not. The caller has already checked that
    * `actor` hosts the event; this only keeps one owner per event.
@@ -706,7 +765,7 @@ export class PostgresEventFeeRepository {
             `UPDATE event_fees
                 SET amount_cents = $2, covers = $3, pay_by_days = $4,
                     refund_line = $5, methods = $6, event_start = $7,
-                    state = 'active', updated_at = now()
+                    state = 'active', off_home_at = NULL, updated_at = now()
               WHERE id = $1
             RETURNING ${FEE_COLUMNS}`,
             [existing.rows[0].id, ...terms],

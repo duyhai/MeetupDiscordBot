@@ -24,6 +24,7 @@ import {
   registerCohostPages,
   upcomingAsCohost,
 } from '../../../src/web/host/cohostPages.js';
+import type { FeesOnHome } from '../../../src/web/host/feeRoutes.js';
 import type { FeedbackOnHome } from '../../../src/web/host/feedbackPages.js';
 import { registerHostPages } from '../../../src/web/host/hostPages.js';
 import { pathCard, registerPathPages } from '../../../src/web/host/pathPage.js';
@@ -335,6 +336,8 @@ export async function cohostApp(
     plainHome?: boolean;
     /** What feedback adds to Home: the parts, or the wiring that reads them. */
     feedback?: FeedbackOnHome | FeedbackWiring;
+    /** What event fees add to Home. */
+    fees?: FeesOnHome;
   } = {},
 ) {
   const { events = [event()], audience = true } = options;
@@ -398,6 +401,7 @@ export async function cohostApp(
               cohost: (res, hosting, query) =>
                 cohostHome(deps, res, hosting, query),
             }),
+        fees: async () => options.fees,
         ...(options.feedback === undefined
           ? {}
           : {

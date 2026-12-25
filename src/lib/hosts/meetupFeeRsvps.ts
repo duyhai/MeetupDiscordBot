@@ -121,6 +121,7 @@ export async function readMeetupEventRsvps(
     }),
     rsvps,
     cancelled,
+    ended: event.status === 'PAST',
   });
 }
 

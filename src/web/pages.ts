@@ -1548,6 +1548,10 @@ table.stack.changes td:nth-child(n+3){color:var(--muted);font-size:var(--t-sm)}
   background:var(--raised);border-radius:10px;padding:var(--s2) var(--s3);margin:0 0 var(--s2)}
 .fee-line .links{display:inline-flex;gap:var(--s3)}
 .ev-main .fee-line{margin:var(--s3) 0 0}
+progress.pl-bar.fee-bar{display:inline-block;width:70px;height:6px;margin:0 var(--s1) 0 var(--s2);vertical-align:middle;
+  background:var(--line)}
+.row-fee{display:block;margin-top:4px;font-size:var(--t-sm)}
+.row-fee a{display:inline-block;min-height:24px}
 @media (max-width:639.98px){.fee-grid,.two,.row2f{grid-template-columns:minmax(0,1fr)}
   .handle{grid-template-columns:22px minmax(0,1fr)}
   .handle input[type=text],.handle small{grid-column:1/-1}
@@ -1582,6 +1586,10 @@ letter-spacing:0;line-height:1}
 .pl .nowrap{white-space:nowrap}
 .pl-ask u{color:var(--accent);text-underline-offset:2px}
 .pl details[open] .pl-ask{display:none}
+/* After the event: on Home until when, and the button to take it off. */
+.pl-over{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s3);align-items:center;justify-content:space-between}
+.pl-over p{margin:0;flex:1 1 16rem}
+.pl-over form{margin:0}
 /* Tap the person: the arrow, and what opens under the row. */
 .pl details{margin:0}
 .pl summary{display:flex;align-items:center;font-weight:400;list-style:none}

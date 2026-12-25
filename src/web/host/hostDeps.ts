@@ -83,7 +83,12 @@ import {
 import { readMeetupEventRsvps } from '../../lib/hosts/meetupFeeRsvps.js';
 import { PostgresEventFeeRepository } from '../../lib/repositories/postgresEventFeeRepository.js';
 import { CheckinRouteDeps, registerCheckinRoutes } from './checkinRoutes.js';
-import { FeeRouteDeps, feeHomeLine, registerFeeRoutes } from './feeRoutes.js';
+import {
+  FeeRouteDeps,
+  feesOnHome,
+  paidListLinks,
+  registerFeeRoutes,
+} from './feeRoutes.js';
 import {
   PayRouteDeps,
   registerPayActions,
@@ -596,7 +601,8 @@ export function hostPagesFromEnv(
       events,
       requests: () => PostgresEventRequestRepository.instance(),
       announce: productionAnnouncer(() => discordClient, events),
-      fees: (res, hosting) => feeHomeLine(fees, res, hosting),
+      fees: (res, hosting) => feesOnHome(fees, res, hosting),
+      paidLists: (res) => paidListLinks(fees, res),
     });
     registerFeeRoutes(router, fees);
     registerPayActions(router, payRouteDeps());

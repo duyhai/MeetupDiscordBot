@@ -90,6 +90,35 @@ describe('one "Needs you" list on a host\'s Home', () => {
     expect(page.indexOf('>Needs you<')).toBeGreaterThan(page.indexOf('Hi, '));
   });
 
+  it('event money: between the two, counted, and in the fold of five', async () => {
+    const money = (title: string) =>
+      html`<li class="needs-row"><strong>Money for ${title}</strong></li>`;
+    const { page, list } = await home({
+      requests: [ben(), cat()],
+      fees: {
+        line: () => '',
+        rows: ['A', 'B', 'C', 'D'].map(money),
+        read: true,
+      },
+      feedback: parts({ rows: [question('Sample Dee', 1)] }),
+    });
+    expect(squash(page)).toContain('7 things need you');
+    expect(page).toMatch(/>7<span class="sr-only"> waiting for you<\/span>/);
+    const [shown, folded] = list.split('<details');
+    const order = [
+      'Sample Ben wants',
+      'Sample Cat wants',
+      'Event money',
+      'Money for A',
+      'Money for C',
+    ].map((text) => squash(shown).indexOf(text));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(squash(folded)).toContain('Show 2 more');
+    expect(folded).toContain('Money for D');
+    expect(folded).toContain('How did Sample Dee do');
+  });
+
   it.each([
     [
       'co-host requests',

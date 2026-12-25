@@ -51,6 +51,18 @@ async function home(options: Parameters<typeof cohostApp>[0] = {}) {
 }
 
 describe('"All caught up" on a host\'s Home', () => {
+  it('not while event money waits, or could not be read', async () => {
+    const fees = (over: object) => ({
+      line: () => '' as const,
+      rows: [],
+      read: true,
+      ...over,
+    });
+    expect((await home({ fees: fees({}) })).caughtUp).toBe(true);
+    expect((await home({ fees: fees({ read: false }) })).caughtUp).toBe(false);
+    expect((await home({ fees: fees({ rows: [row] }) })).caughtUp).toBe(false);
+  });
+
   it('shows when nothing waits and everything was read, in these words', async () => {
     const { page, caughtUp } = await home();
     expect(caughtUp).toBe(true);

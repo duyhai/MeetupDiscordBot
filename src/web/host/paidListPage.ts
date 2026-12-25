@@ -1,5 +1,6 @@
 import dayjs from 'dayjs';
 
+import type { AfterEvent } from '../../lib/fees/afterEvent.js';
 import { PayMethod, dollars } from '../../lib/fees/feeRules.js';
 import {
   PAID_GROUPS,
@@ -224,6 +225,8 @@ export interface PaidListPageInput {
   closed?: 'removed' | 'cancelled';
   /** Meetup could not say who is going. */
   offline: boolean;
+  /** Once the event is over or cancelled: what is left, and until when. */
+  after?: AfterEvent;
   /** After a press without scripts. */
   notice?: 'done' | 'stale' | 'not-now';
 }
@@ -486,6 +489,59 @@ export function paidListPart(input: PaidListPageInput): SafeHtml {
   </div>`;
 }
 
+const TAKE_OFF_PAGE = `${FEE_PAID_PAGE}/off-home`;
+const date = (at: Date) => html`<span class="nowrap">${day(at)}</span>`;
+
+/** Whether the event is on Home, until when, and where the list is then. */
+function afterNote(input: PaidListPageInput): SafeHtml | '' {
+  const { after } = input;
+  if (after === undefined) {
+    return '';
+  }
+  if (after.state === 'open') {
+    // My hosting lists past events only: a cancelled one is not there.
+    return html`<div class="note info pl-over">
+      <p>
+        ${
+          after.cancelled
+            ? 'This event stays on your Home'
+            : 'This event is over. It stays on your Home'
+        }
+        until everyone is settled, or until
+        ${date(after.homeUntil)}.${
+          after.cancelled
+            ? ' After that nothing links to this list, because My hosting leaves out cancelled events.'
+            : ''
+        }
+      </p>
+      <form method="post" action="${pageLink(TAKE_OFF_PAGE)}">
+        <input type="hidden" name="_csrf" value="${input.csrfToken}" />
+        <input type="hidden" name="event" value="${input.event.id}" />
+        <input type="hidden" name="seen" value="${input.now.getTime()}" />
+        <button type="submit" class="ghost">Take it off Home</button>
+      </form>
+    </div>`;
+  }
+  return html`<p class="note">
+    ${after.state === 'settled' ? 'Everyone is settled. ' : ''}This event is off
+    your Home now.
+    ${
+      after.cancelled
+        ? 'Save the address of this page if you still need the list. The site deletes it on'
+        : 'You can still open this list from My hosting until'
+    }
+    ${date(after.listUntil)}.
+  </p>`;
+}
+
+/** The note in its place. PAID_LIST_SCRIPT changes it with the list. */
+const notePart = (input: PaidListPageInput) =>
+  html`<div data-pl-note role="status">${afterNote(input)}</div>`;
+
+/** What a press answers with: every part of the page it can change. */
+export const paidListAnswer = (input: PaidListPageInput): SafeHtml =>
+  html`${notePart(input)}${paidListPart(input)}`;
+
 /** Who paid (mockups fees-05, B grouped, v2, and fees-row, B). */
 export function paidListBody(input: PaidListPageInput): SafeHtml {
   const { event } = input;
@@ -516,6 +572,7 @@ export function paidListBody(input: PaidListPageInput): SafeHtml {
             ${input.closed === 'removed' ? PAID_REMOVED : PAID_CANCELLED}
           </p>`
     }
+    ${notePart(input)}
     <div class="card">${paidListPart(input)}</div>
     <div class="pl-toast" role="status" data-pl-toast></div>`;
 }

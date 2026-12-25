@@ -7,7 +7,7 @@ import type { HostEvent } from '../../../src/lib/hosts/hostEvents.js';
 import {
   FEE_VIEWS_PER_MINUTE,
   FeeRouteDeps,
-  feeHomeLine,
+  feesOnHome,
   registerFeeRoutes,
 } from '../../../src/web/host/feeRoutes.js';
 import { FixedWindowLimiter } from '../../../src/web/rateLimit.js';
@@ -116,7 +116,7 @@ async function setup(
             ],
             now: () => NOW,
           },
-          fees: (res, hosting) => feeHomeLine(deps, res, hosting),
+          fees: (res, hosting) => feesOnHome(deps, res, hosting),
         });
       }
     },
@@ -1168,15 +1168,16 @@ describe('the fee line on Home', () => {
       }) as unknown as HostEvent;
     const lineFor = async (hosts: string[], seed = [sampleFee()]) => {
       const fake = fakeFeeStore({ fees: seed });
-      const line = await feeHomeLine(
+      const found = await feesOnHome(
         {
           fees: async () => fake.store,
+          rsvps: fakeRsvps(),
           features: { enabled: async () => true },
         },
         res,
         [event(hosts)],
       );
-      return String(line?.(event(hosts)) ?? 'undefined');
+      return String(found?.line(event(hosts)) ?? 'undefined');
     };
     return Promise.all([
       lineFor([HOST_ID]),

@@ -12,6 +12,7 @@ import {
   payByDate,
   shownHandle,
 } from '../../lib/fees/feeRules.js';
+import { AfterEvent, leftWords } from '../../lib/fees/afterEvent.js';
 import { noteFor } from '../../lib/fees/payCode.js';
 import type { EventFee } from '../../lib/repositories/postgresEventFeeRepository.js';
 import { SafeHtml, html, memberText, pageLink, safeHref } from '../html.js';
@@ -686,11 +687,52 @@ export function tellBody(input: {
     <p><a href="${feePage}">Change or remove the fee</a></p>`;
 }
 
+/** How the paid list of an event to come stands, for its host. */
+export interface FeeStanding {
+  paid: number;
+  /** Of how many; undefined when Meetup cannot say who is going. */
+  asked: number | undefined;
+  saysPaid: number;
+}
+
+const paidList = (eventId: string) =>
+  pageLink(FEE_PAID_PAGE, { event: eventId });
+
+const sayTheyPaid = (count: number) =>
+  `${count} ${count === 1 ? 'says' : 'say'} they paid`;
+
+/** '7 of 12 paid' with its bar, and '2 say they paid' (mockup fees-02, A). */
+function standingPart({ paid, asked, saysPaid }: FeeStanding): SafeHtml {
+  const bar =
+    asked === undefined || asked === 0
+      ? ''
+      : html`<progress
+          class="pl-bar fee-bar"
+          value="${paid}"
+          max="${asked}"
+          aria-hidden="true"
+        ></progress>`;
+  const count =
+    asked === undefined
+      ? paid === 0
+        ? ''
+        : ` · ${paid} paid`
+      : asked === 0
+        ? ''
+        : ` · ${paid} of ${asked} paid`;
+  return html`${count}${bar}${
+    saysPaid === 0
+      ? ''
+      : html` <span class="badge attn">${sayTheyPaid(saysPaid)}</span>`
+  }`;
+}
+
 /** The line under an event on Home. */
 export function homeFeeLine(
   eventId: string,
   fee: EventFee | undefined,
   mine: boolean,
+  standing?: FeeStanding,
 ): SafeHtml {
   if (!fee) {
     return html`<div class="fee-line">
@@ -698,15 +740,68 @@ export function homeFeeLine(
       <a href="${pageLink(FEE_PAGE, { event: eventId })}">Add a fee</a>
     </div>`;
   }
-  const tell = pageLink(FEE_TELL_PAGE, { event: eventId });
   const change = pageLink(FEE_PAGE, { event: eventId });
-  const paid = pageLink(FEE_PAID_PAGE, { event: eventId });
+  if (fee.state === 'removed') {
+    // prettier-ignore
+    return html`<div class="fee-line">
+      <span>Fee removed</span>
+      <span class="links"><a href="${paidList(eventId)}">Paid list</a> <a href="${change}">Add a fee</a></span>
+    </div>`;
+  }
+  const tell = pageLink(FEE_TELL_PAGE, { event: eventId });
   // prettier-ignore
   const links = mine
-    ? html`<span class="links"><a href="${paid}">Paid list</a> <a href="${tell}">Text to paste</a> <a href="${change}">Change</a></span>`
+    ? html`<span class="links"><a href="${paidList(eventId)}">Paid list</a>
+      <a href="${tell}">Text to paste</a> <a href="${change}">Change</a></span>`
     : html`<span class="muted">Set by your co-host</span>`;
   return html`<div class="fee-line">
-    <span><strong>${dollars(fee.amountCents)} fee</strong></span>
+    <span
+      ><strong>${dollars(fee.amountCents)} fee</strong>${
+        standing ? standingPart(standing) : ''
+      }</span
+    >
     ${links}
   </div>`;
+}
+
+/** "Needs you", before the event: someone's word waits to be checked. */
+export function saysPaidRow(
+  fee: EventFee,
+  title: string,
+  saysPaid: number,
+): SafeHtml {
+  const where = fee.methods.includes('venmo') ? 'Venmo or bank' : 'account';
+  return html`<li class="needs-row">
+    <div class="needs-what">
+      <strong
+        >${saysPaid === 1 ? '1 person says' : `${saysPaid} people say`} they
+        paid for ${memberText(title)}</strong
+      >
+      <span class="muted">Check your ${where}, then tick them off</span>
+    </div>
+    <a class="button" href="${paidList(fee.meetupEventId)}"
+      >Check<span class="sr-only"> who paid for ${memberText(title)}</span></a
+    >
+  </li>`;
+}
+
+/** "Needs you", after the event (D93, answer A). */
+export function settleUpRow(
+  eventId: string,
+  event: { title: string; day: string },
+  after: AfterEvent,
+): SafeHtml {
+  // The date stays in one piece on a small phone.
+  const day = dayLabel(event.day).replaceAll(' ', '\u00a0');
+  return html`<li class="needs-row">
+    <div class="needs-what">
+      <strong>${leftWords(after)}</strong>
+      <span class="muted">${memberText(event.title)} · ${day}</span>
+    </div>
+    <a class="button" href="${paidList(eventId)}"
+      >Open paid list<span class="sr-only">
+        for ${memberText(event.title)}</span
+      ></a
+    >
+  </li>`;
 }

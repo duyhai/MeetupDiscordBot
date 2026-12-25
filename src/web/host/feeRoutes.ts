@@ -3,6 +3,7 @@ import express, { RequestHandler, Response } from 'express';
 import { Logger } from 'tslog';
 
 import type { FeatureService } from '../../lib/features/service.js';
+import { afterEvent, homeUntil, listUntil } from '../../lib/fees/afterEvent.js';
 import {
   PAY_METHODS,
   FeeFormErrors,
@@ -32,6 +33,7 @@ import {
   PEOPLE_MAX,
   PostgresEventFeeRepository,
 } from '../../lib/repositories/postgresEventFeeRepository.js';
+import { withDeadline } from '../../util/deadline.js';
 import { tz } from '../../util/timezone.js';
 import { SafeHtml, html, pageLink } from '../html.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
@@ -42,10 +44,13 @@ import {
   CANCELLED,
   OWNER_ONLY,
   STARTED,
+  FeeStanding,
   feeTemplates,
   homeFeeLine,
   savedView,
+  saysPaidRow,
   setFeeBody,
+  settleUpRow,
   tellBody,
   typedView,
 } from './feePages.js';
@@ -61,8 +66,8 @@ import {
   PaidListPageInput,
   TICK_NOT_NOW,
   TICK_STALE,
+  paidListAnswer,
   paidListBody,
-  paidListPart,
   waysFor,
 } from './paidListPage.js';
 
@@ -82,6 +87,8 @@ export type FeeStore = Pick<
   | 'paymentsOf'
   | 'tick'
   | 'setPaidHow'
+  | 'feesToSettle'
+  | 'takeOffHome'
 >;
 
 /**
@@ -117,7 +124,10 @@ export interface FeeRouteDeps {
 const isLeader = (session: HostSession) =>
   session.staffRoles?.includes('leadership') === true;
 
-const visibleTo = (deps: FeeRouteDeps, session: HostSession) =>
+const visibleTo = (
+  deps: Pick<FeeRouteDeps, 'features'>,
+  session: HostSession,
+) =>
   // Never rejects: a flag that cannot be read hides the feature.
   deps.features.enabled('event-fees', {
     meetupMemberId: session.userId,
@@ -177,6 +187,8 @@ function tell(deps: FeeRouteDeps, title: string, description: string): void {
  *                                 undo being the press that takes it back.
  *                                 Without scripts, Mark paid goes back to
  *                                 #how-<member>, which opens "Paid how?"
+ *   POST /fee/paid/off-home       take an event that is over off Home; 303
+ *                                 back to its list
  *   POST /fee/handles/delete      delete my saved handles
  *
  * CSRF, Origin and the action rate limit are the router's unsafe-method
@@ -272,7 +284,12 @@ export function registerFeeRoutes(
       const mine =
         stored === undefined || stored.hostMemberId === session.userId;
       const handles = mine ? await store.handlesOf(session.userId) : {};
-      return { session, eventId, rsvps, store, active, mine, handles };
+      // Removed, and somebody paid: the list is still theirs to settle.
+      const owing =
+        mine &&
+        stored?.state === 'removed' &&
+        (await store.paymentsOf(stored.id)).some((p) => p.state !== 'unpaid');
+      return { session, eventId, rsvps, store, active, mine, handles, owing };
     } catch (error: unknown) {
       storeDown(res, error);
       return undefined;
@@ -345,6 +362,15 @@ export function registerFeeRoutes(
     } else if (req.query.handles === 'deleted') {
       notice = html`<p class="note info">
         Your saved payment details are deleted.
+      </p>`;
+    } else if (loaded.owing) {
+      notice = html`<p class="note info">
+        You removed the fee for this event.
+        <a
+          class="nowrap"
+          href="${pageLink(FEE_PAID_PAGE, { event: loaded.eventId })}"
+          >Who paid</a
+        >
       </p>`;
     }
     setFeePage(res, loaded, { notice });
@@ -558,7 +584,7 @@ export function registerFeeRoutes(
         .refreshEventStart(fee.id, rsvps.startsAt)
         .catch(() => undefined);
     }
-    const list = async () => {
+    const read = async () => {
       const payments = await store.paymentsOf(own.id);
       const known = new Set(
         [...(rsvps?.going ?? []), ...(rsvps?.waitlist ?? [])].map(
@@ -578,15 +604,18 @@ export function registerFeeRoutes(
           );
         }
       }
-      return buildPaidList(own, payments, rsvps, names);
+      return {
+        payments,
+        list: buildPaidList(own, payments, rsvps, names),
+      };
     };
-    return { session, eventId, store, fee, rsvps, list };
+    return { session, eventId, store, fee, rsvps, read };
   }
 
   type LoadedPaid = NonNullable<Awaited<ReturnType<typeof loadPaid>>>;
 
   async function paidInput(
-    { session, eventId, fee, rsvps, list }: LoadedPaid,
+    { session, eventId, fee, rsvps, read }: LoadedPaid,
     notice?: PaidListPageInput['notice'],
   ): Promise<PaidListPageInput> {
     const startsAt = rsvps?.startsAt ?? fee.eventStart;
@@ -598,13 +627,16 @@ export function registerFeeRoutes(
         : rsvps?.cancelled
           ? 'cancelled'
           : undefined;
+    const at = now();
+    const { payments, list } = await read();
     return {
       event: { id: eventId, title, day },
       amountCents: fee.amountCents,
       methods: fee.methods,
-      list: await list(),
+      list,
+      after: afterEvent({ fee, payments, rsvps, list, now: at }),
       csrfToken: session.csrfToken,
-      now: now(),
+      now: at,
       reminder: feeTemplates({
         fee,
         handles: {},
@@ -710,7 +742,7 @@ export function registerFeeRoutes(
       res.redirect(303, pageLink(FEE_PAID_PAGE, back).href);
       return;
     }
-    const list = paidListPart(await paidInput(loaded)).value;
+    const list = paidListAnswer(await paidInput(loaded)).value;
     res
       .set('Cache-Control', 'no-store')
       .status(409)
@@ -728,13 +760,13 @@ export function registerFeeRoutes(
     if (!loaded) {
       return;
     }
-    const { session, eventId, store, fee, list } = loaded;
+    const { session, eventId, store, fee, read } = loaded;
     let row: PaidRow | undefined;
     let done = false;
     let refused = TICK_STALE;
     let way: PaidWith | undefined;
     try {
-      row = rowOf(await list(), String(body.member));
+      row = rowOf((await read()).list, String(body.member));
       if (!row) {
         const member = String(body.member);
         const stored = await store.paymentsOf(fee.id);
@@ -833,7 +865,7 @@ export function registerFeeRoutes(
                 version: String(after.version),
               }
             : null,
-        list: paidListPart(input).value,
+        list: paidListAnswer(input).value,
       });
     } catch {
       // The press itself is decided: never answer that it was not saved.
@@ -842,6 +874,34 @@ export function registerFeeRoutes(
         message: done ? `${said}. Reload the page to see it.` : refused,
       });
     }
+  }) as RequestHandler);
+
+  router.post('/fee/paid/off-home', hostsInAudience, (async (
+    req,
+    res,
+    next,
+  ) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const loaded = await loadPaid(body.event, res, next);
+    if (!loaded) {
+      return;
+    }
+    const { session, eventId, store, fee } = loaded;
+    try {
+      // On Home only once it is over: before that nothing is taken off.
+      const { after } = await paidInput(loaded);
+      if (after?.state === 'open') {
+        const at = now().getTime();
+        const seen = /^[0-9]{1,15}$/.test(String(body.seen))
+          ? Math.min(Number(body.seen), at)
+          : at;
+        await store.takeOffHome(fee.id, session.userId, new Date(seen));
+      }
+    } catch (error: unknown) {
+      storeDown(res, error);
+      return;
+    }
+    res.redirect(303, pageLink(FEE_PAID_PAGE, { event: eventId }).href);
   }) as RequestHandler);
 
   // Their own profile: no event is needed, only to know where to go back to.
@@ -862,44 +922,188 @@ export function registerFeeRoutes(
   }) as RequestHandler);
 }
 
+/** What event fees add to a host's Home. */
+export interface FeesOnHome {
+  /** The line under an event they host. */
+  line: (event: HostEvent) => SafeHtml | '';
+  /** "Event money" in "Needs you": one row an event. */
+  rows: SafeHtml[];
+  /** False when a fee could not be read: no rows is then no answer. */
+  read: boolean;
+}
+
+/** The longest Home waits for who is going to one event. */
+export const HOME_RSVP_DEADLINE_MS = 3_000;
+
+async function mayHaveFees(
+  deps: Pick<FeeRouteDeps, 'features'>,
+  session: HostSession,
+): Promise<boolean> {
+  return session.role === 'host' && (await visibleTo(deps, session));
+}
+
+function nameOf(error: unknown): string {
+  return error instanceof Error ? error.name : 'Error';
+}
+
+interface FeeOnHome {
+  standing?: FeeStanding;
+  row?: SafeHtml;
+}
+
 /**
- * Home's fee line for each event this person hosts; undefined when fees
- * are hidden from them, or the store cannot answer (the rest of Home still
- * shows).
+ * One of this host's own fees, as Home shows it. An event Meetup no longer
+ * has, or no longer lists them for, has no list to open: no row.
  */
-export async function feeHomeLine(
-  deps: Pick<FeeRouteDeps, 'fees' | 'features'>,
+async function feeOnHome(
+  deps: Pick<FeeRouteDeps, 'rsvps'>,
+  store: FeeStore,
+  fee: EventFee,
+  event: HostEvent | undefined,
+  now: Date,
+): Promise<FeeOnHome> {
+  let rsvps: EventRsvps | undefined;
+  try {
+    rsvps = await withDeadline(HOME_RSVP_DEADLINE_MS, () =>
+      deps.rsvps(fee.meetupEventId),
+    );
+  } catch (error: unknown) {
+    if (error instanceof EventNotFoundError) {
+      return {};
+    }
+    logger.warn(`Fees on Home without RSVPs: ${nameOf(error)}`);
+  }
+  if (rsvps && !rsvps.hostIds.includes(fee.hostMemberId)) {
+    return {};
+  }
+  if (rsvps && rsvps.startsAt.getTime() !== fee.eventStart.getTime()) {
+    await store
+      .refreshEventStart(fee.id, rsvps.startsAt)
+      .catch(() => undefined);
+  }
+  const payments = await store.paymentsOf(fee.id);
+  const list = buildPaidList(fee, payments, rsvps);
+  const saysPaid = list.groups['says-paid'].length;
+  const standing = {
+    paid: list.peoplePaid,
+    asked: rsvps ? list.peopleAsked : undefined,
+    saysPaid,
+  };
+  const title = rsvps?.title ?? event?.title ?? 'Your event';
+  const after = afterEvent({ fee, payments, rsvps, list, now });
+  if (after) {
+    const day = localDay(rsvps?.startsAt ?? fee.eventStart);
+    return after.state === 'open'
+      ? {
+          standing,
+          row: settleUpRow(fee.meetupEventId, { title, day }, after),
+        }
+      : { standing };
+  }
+  return event && saysPaid > 0
+    ? { standing, row: saysPaidRow(fee, title, saysPaid) }
+    : { standing };
+}
+
+/**
+ * Event fees on Home: the line under each event this person hosts, and a
+ * row in "Needs you" for each of their own fees with something to check or
+ * settle. Undefined when fees are hidden from them. A failed read never
+ * breaks Home.
+ */
+export async function feesOnHome(
+  deps: Pick<FeeRouteDeps, 'fees' | 'features' | 'rsvps' | 'now'>,
   res: Response,
   hosting: HostEvent[],
-): Promise<((event: HostEvent) => SafeHtml | '') | undefined> {
+): Promise<FeesOnHome | undefined> {
   const { session } = hostLocals(res);
-  if (
-    session.role !== 'host' ||
-    !(await visibleTo(deps as FeeRouteDeps, session))
-  ) {
+  if (!(await mayHaveFees(deps, session))) {
     return undefined;
   }
+  const now = (deps.now ?? (() => new Date()))();
+  let store: FeeStore;
   let fees: EventFee[];
+  let own: EventFee[];
   try {
-    fees = await (await deps.fees()).feesForEvents(hosting.map((e) => e.id));
+    store = await deps.fees();
+    [fees, own] = await Promise.all([
+      store.feesForEvents(hosting.map((e) => e.id)),
+      store.feesToSettle(session.userId),
+    ]);
   } catch (error: unknown) {
-    logger.warn(
-      `Fee line read failed: ${error instanceof Error ? error.name : 'Error'}`,
-    );
-    return undefined;
+    logger.warn(`Fees on Home read failed: ${nameOf(error)}`);
+    return { line: () => '', rows: [], read: false };
   }
+  const events = new Map(
+    hosting
+      .filter((e) => e.hosts.some((host) => host.id === session.userId))
+      .map((e) => [e.id, e]),
+  );
+  const toSettle = own.filter(
+    (fee) => events.has(fee.meetupEventId) || homeUntil(fee.eventStart) > now,
+  );
+  let read = true;
+  const found = new Map(
+    await Promise.all(
+      toSettle.map(async (fee) => {
+        const event = events.get(fee.meetupEventId);
+        const one = await feeOnHome(deps, store, fee, event, now).catch(
+          (error: unknown): FeeOnHome => {
+            logger.warn(`Fee on Home read failed: ${nameOf(error)}`);
+            read = false;
+            return {};
+          },
+        );
+        return [fee.meetupEventId, one] as const;
+      }),
+    ),
+  );
   const byEvent = new Map(fees.map((fee) => [fee.meetupEventId, fee]));
-  return (event) => {
-    if (!event.hosts.some((host) => host.id === session.userId)) {
-      return '';
-    }
-    const fee = byEvent.get(event.id);
-    const mine = fee === undefined || fee.hostMemberId === session.userId;
-    if (fee?.state !== 'active') {
-      // No fee now. Only the host who may set one is offered to: a fee a
-      // co-host removed is still theirs to bring back.
-      return mine ? homeFeeLine(event.id, undefined, true) : '';
-    }
-    return homeFeeLine(event.id, fee, mine);
+  return {
+    read,
+    rows: [...found.values()]
+      .map(({ row }) => row)
+      .filter((row) => row !== undefined),
+    line: (event) => {
+      if (!events.has(event.id)) {
+        return '';
+      }
+      const fee = byEvent.get(event.id);
+      const mine = fee === undefined || fee.hostMemberId === session.userId;
+      if (fee?.state !== 'active') {
+        // No fee now. Only the host who may set one is offered to: a fee a
+        // co-host removed is still theirs to bring back. Their own removed
+        // one keeps its list while somebody paid for it.
+        const kept = found.has(event.id) ? fee : undefined;
+        return mine ? homeFeeLine(event.id, kept, true) : '';
+      }
+      return homeFeeLine(event.id, fee, mine, found.get(event.id)?.standing);
+    },
   };
+}
+
+/**
+ * My hosting: the events whose paid list this person can still open. From
+ * the store alone; empty when fees are hidden or cannot be read.
+ */
+export async function paidListLinks(
+  deps: Pick<FeeRouteDeps, 'fees' | 'features' | 'now'>,
+  res: Response,
+): Promise<ReadonlySet<string>> {
+  const { session } = hostLocals(res);
+  if (!(await mayHaveFees(deps, session))) {
+    return new Set();
+  }
+  const now = (deps.now ?? (() => new Date()))();
+  try {
+    const own = await (await deps.fees()).feesToSettle(session.userId);
+    return new Set(
+      own
+        .filter((fee) => listUntil(fee.eventStart) > now)
+        .map((fee) => fee.meetupEventId),
+    );
+  } catch (error: unknown) {
+    logger.warn(`Paid list links read failed: ${nameOf(error)}`);
+    return new Set();
+  }
 }

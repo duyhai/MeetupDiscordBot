@@ -45,6 +45,8 @@ export interface EventRsvps {
    * fee that exists for it can be shown as cancelled and removed.
    */
   cancelled: boolean;
+  /** The source says it is over. False for one that was cancelled. */
+  ended: boolean;
 }
 
 /** What a source reports, before it is turned into answers. */
@@ -54,6 +56,8 @@ export interface EventRsvpFacts {
   eventUrl: string;
   /** Cancelled at the source; `rsvps` is then ignored. */
   cancelled?: boolean;
+  /** Over, by the source; not merely started. */
+  ended?: boolean;
   hosts: Array<{ meetupMemberId: string; name: string }>;
   rsvps: Array<{
     meetupMemberId: string;
@@ -111,6 +115,7 @@ export function buildEventRsvps(facts: EventRsvpFacts): EventRsvps {
     startsAt: facts.startsAt,
     eventUrl: facts.eventUrl,
     cancelled,
+    ended: !cancelled && facts.ended === true,
   };
 }
 

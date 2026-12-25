@@ -341,6 +341,19 @@ describe('readMeetupEventRsvps', () => {
       expect(rsvps.cancelled).toBe(false);
     });
 
+    it('an event that is over says so, and only that one', async () => {
+      const endedOf = async (status: string) =>
+        (
+          await readMeetupEventRsvps(
+            meetupWith(going, event({ status })),
+            '312000001',
+          )
+        ).ended;
+      expect(await endedOf('PAST')).toBe(true);
+      expect(await endedOf('ACTIVE')).toBe(false);
+      expect(await endedOf('CANCELLED')).toBe(false);
+    });
+
     it.each([
       'DRAFT',
       'AUTOSCHED_DRAFT',

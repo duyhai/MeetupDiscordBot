@@ -72,6 +72,8 @@ import {
   TIMELINE_SCRIPT,
 } from './hostScripts.js';
 import { collapsible } from '../ui/collapsible.js';
+import { FEE_PAID_PAGE } from './feePages.js';
+import type { FeesOnHome } from './feeRoutes.js';
 import { FeedbackOnHome, NO_FEEDBACK, feedbackBlock } from './feedbackPages.js';
 import {
   COPY_ICON,
@@ -108,13 +110,16 @@ export interface HostPageDeps {
   /** A member's hosting path card; '' when the feature is hidden from them. */
   pathCard?: (res: Response) => Promise<SafeHtml | ''>;
   /**
-   * The fee line under each event this person hosts; undefined when event
-   * fees are hidden from them or cannot be read.
+   * What event fees add to Home: the line under each event this person
+   * hosts, and rows for "Needs you". Undefined when fees are hidden from
+   * them. Never rejects.
    */
   fees?: (
     res: Response,
     hosting: HostEvent[],
-  ) => Promise<((event: HostEvent) => SafeHtml | '') | undefined>;
+  ) => Promise<FeesOnHome | undefined>;
+  /** My hosting: the events whose paid list they can still open. */
+  paidLists?: (res: Response) => Promise<ReadonlySet<string>>;
 }
 
 export const HOST_PATHS = {
@@ -241,8 +246,8 @@ export function homeBody(
     linkResult?: HostLinkResult;
     /** Each upcoming event's announcement; undefined: no Announce button. */
     announcements?: Map<string, Announcement>;
-    /** The fee line of an event this person hosts; absent when hidden. */
-    feeLine?: (event: HostEvent) => SafeHtml | '';
+    /** Event fees; absent when hidden. */
+    fees?: FeesOnHome;
     announceResult?: unknown;
     /** After a too-late refusal: the event, and whether it may be recreated. */
     tooLate?: { eventId: string; offer: Recreatable | undefined };
@@ -288,7 +293,7 @@ export function homeBody(
   const needs = extra.cohost?.needs ?? [];
   const items = upcoming.map((event) => {
     const strip = extra.cohost?.strip(event) ?? '';
-    const feeLine = extra.feeLine?.(event) ?? '';
+    const feeLine = extra.fees?.line(event) ?? '';
     const sent = announcements?.get(event.id)?.status === 'sent';
     return html`<li class="ev">
       ${eventCover(event)}
@@ -327,7 +332,8 @@ export function homeBody(
   const season = wrappedSeason(today);
   const feedback = extra.feedback ?? NO_FEEDBACK;
   // One list for everything that waits on them, co-host requests first.
-  const waiting = needs.length + feedback.rows.length;
+  const moneyRows = extra.fees?.rows ?? [];
+  const waiting = needs.length + moneyRows.length + feedback.rows.length;
   const cohostRows = needs.map((need) => {
     const who = memberText(need.memberName);
     const what = {
@@ -359,17 +365,23 @@ export function homeBody(
       >
     </li>`;
   });
-  // The first few rows show, co-host requests first; the rest fold away
+  // The first few rows show, co-host requests first (somebody waits for an
+  // answer), then money, then questions; the rest fold away
   // under "Show N more" (a details: it opens with scripting off too). The
   // count beside the greeting and in the nav stays the whole number.
-  const cohostShown = cohostRows.slice(0, NEEDS_SHOWN);
-  const feedbackShown = feedback.rows.slice(
-    0,
-    NEEDS_SHOWN - cohostShown.length,
-  );
-  const cohostFolded = cohostRows.slice(cohostShown.length);
-  const feedbackFolded = feedback.rows.slice(feedbackShown.length);
-  const folded = cohostFolded.length + feedbackFolded.length;
+  let room = NEEDS_SHOWN;
+  const kinds = (
+    [
+      ['Co-host requests', cohostRows],
+      ['Event money', moneyRows],
+      ['Feedback questions', feedback.rows],
+    ] as const
+  ).map(([label, rows]) => {
+    const shown = rows.slice(0, room);
+    room -= shown.length;
+    return { label, shown, rest: rows.slice(shown.length) };
+  });
+  const folded = kinds.reduce((sum, { rest }) => sum + rest.length, 0);
   /**
    * One kind's rows under its heading. The heading always shows, even with
    * one kind (Hai's call). `continued` is the rest of a list whose heading
@@ -407,6 +419,7 @@ export function homeBody(
     extra.cohost?.needsRead === true &&
     extra.cohost.ownClear === true &&
     feedback.read &&
+    extra.fees?.read !== false &&
     feedback.answered.length === 0 &&
     isBlank(feedback.top)
       ? html`<div class="card caught-up with-dumpling">
@@ -444,8 +457,7 @@ export function homeBody(
         ? ''
         : html`<section class="card needs" aria-labelledby="needs-you">
             <h2 id="needs-you">Needs you</h2>
-            ${group('Co-host requests', cohostShown)}
-            ${group('Feedback questions', feedbackShown)}
+            ${kinds.map(({ label, shown }) => group(label, shown))}
             ${
               folded === 0
                 ? ''
@@ -454,15 +466,8 @@ export function homeBody(
                       <span class="when-closed">Show ${folded} more</span>
                       <span class="when-open">Hide the last ${folded}</span>
                     </summary>
-                    ${group(
-                      'Co-host requests',
-                      cohostFolded,
-                      cohostShown.length > 0,
-                    )}
-                    ${group(
-                      'Feedback questions',
-                      feedbackFolded,
-                      feedbackShown.length > 0,
+                    ${kinds.map(({ label, shown, rest }) =>
+                      group(label, rest, shown.length > 0),
                     )}
                   </details>`
             }
@@ -1343,13 +1348,27 @@ export function timelineChunk(
 }
 
 /** One timeline row: the day, the event, its type and the three actions. */
-function timelineRow(event: HostEvent): SafeHtml {
+function timelineRow(
+  event: HostEvent,
+  paidLists: ReadonlySet<string>,
+): SafeHtml {
   return html`<tr>
     <td class="tl-date" data-label="Date">
       <span class="when">${dayLabel(pacificDay(event.dateTime))}</span>
     </td>
     <td class="event" data-label="Event">
       ${eventLink(event)}${excludedBadge(event)}
+      ${
+        paidLists.has(event.id)
+          ? html`<span class="row-fee"
+              ><a href="${pageLink(FEE_PAID_PAGE, { event: event.id })}"
+                >Paid list<span class="sr-only">
+                  for ${memberText(event.title)}</span
+                ></a
+              ></span
+            >`
+          : ''
+      }
     </td>
     <td class="type" data-label="Type">${EVENT_TYPE_LABELS[event.type]}</td>
     <td class="buttons" data-label="Actions">
@@ -1366,7 +1385,11 @@ function timelineRow(event: HostEvent): SafeHtml {
  * so they line up as one list; the column names are for screen readers
  * (the month heading says what the rows are).
  */
-function timelineYear(year: number, events: HostEvent[]): SafeHtml {
+function timelineYear(
+  year: number,
+  events: HostEvent[],
+  paidLists: ReadonlySet<string>,
+): SafeHtml {
   const months = new Map<string, HostEvent[]>();
   for (const event of events) {
     const key = pacificDay(event.dateTime).slice(0, 7);
@@ -1397,7 +1420,7 @@ function timelineYear(year: number, events: HostEvent[]): SafeHtml {
           </tr>
         </thead>
         <tbody>
-          ${monthEvents.map(timelineRow)}
+          ${monthEvents.map((event) => timelineRow(event, paidLists))}
         </tbody>
       </table>
     </section>`;
@@ -1447,6 +1470,7 @@ function historyBody(
   everything: HostEvent[],
   view: HistoryView,
   today: string,
+  paidLists: ReadonlySet<string>,
 ): SafeHtml {
   const { selected, before, year, day, showExcluded } = view;
   // Counts, the type filter and the map follow the shared rule; the host
@@ -1522,6 +1546,7 @@ function historyBody(
     timelineYear(
       y,
       chunk.events.filter((e) => yearOf(e) === y),
+      paidLists,
     ),
   );
   // Whenever the list starts part-way, there is a way back to the top.
@@ -1689,11 +1714,15 @@ export function registerHostPages(
     }
     const cohost = await deps.cohost?.(res, upcoming, req.query);
     const feedback = await deps.feedback?.(res, req.query);
+    const fees = await deps.fees?.(res, upcoming);
     hostPage(res, {
       title: 'Home',
       current: 'home',
       // Everything in "Needs you": the nav's number and the list agree.
-      homeCount: (cohost?.needs.length ?? 0) + (feedback?.rows.length ?? 0),
+      homeCount:
+        (cohost?.needs.length ?? 0) +
+        (fees?.rows.length ?? 0) +
+        (feedback?.rows.length ?? 0),
       body: homeBody(session, upcoming, calendar, today(), requests, {
         linkResult: linkResultOf(req.query.link),
         announcements,
@@ -1701,7 +1730,7 @@ export function registerHostPages(
         tooLate,
         now: deps.events.now(),
         cohost,
-        feeLine: await deps.fees?.(res, upcoming),
+        fees,
         feedback,
       }),
     });
@@ -1758,6 +1787,7 @@ export function registerHostPages(
         past,
         { selected, before, year, day, earliest, showExcluded },
         now,
+        (await deps.paidLists?.(res)) ?? new Set(),
       ),
       script: [HISTORY_SCRIPT, TIMELINE_SCRIPT],
     });

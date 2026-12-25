@@ -82,7 +82,8 @@ const codes = (...list: string[]) => {
     it('a table from before the refund date gets its columns, and an up-to-date one is not locked', async () => {
       await pool.query(
         `ALTER TABLE event_fee_payments DROP COLUMN refunded_at, DROP COLUMN earlier,
-           DROP COLUMN not_received_at, DROP COLUMN said_method, DROP COLUMN version`,
+           DROP COLUMN not_received_at, DROP COLUMN said_method, DROP COLUMN version;
+         ALTER TABLE event_fees DROP COLUMN off_home_at`,
       );
       // And a trail from before "not received" and "paid how".
       await pool.query(
@@ -113,6 +114,7 @@ const codes = (...list: string[]) => {
       const reader = await pool.connect();
       try {
         await reader.query('BEGIN');
+        await reader.query('SELECT 1 FROM event_fees');
         await reader.query('SELECT 1 FROM event_fee_payments');
         await reader.query('SELECT 1 FROM event_fee_events');
         const started = ensureEventFeeSchema(pool).then(() => 'done');
@@ -358,6 +360,49 @@ const codes = (...list: string[]) => {
       ).rejects.toThrow(RangeError);
       // Not a change of terms: nothing is added to the trail.
       expect(await actions()).toEqual(['set']);
+    });
+
+    it('fees to settle: active ones, and removed ones somebody paid for', async () => {
+      const set = (meetupEventId: string, over: Partial<NewEventFee> = {}) =>
+        repo.setFee(fee({ meetupEventId, ...over }), over.hostMemberId ?? HOST);
+      const active = await set('1');
+      const paid = await set('2');
+      const opened = await set('3');
+      await set('4', { hostMemberId: OTHER_HOST });
+      await repo.openPayment(paid.id, ANN, 1);
+      await repo.sayPaid(paid.id, ANN, 'venmo', 1, 1500);
+      await repo.openPayment(opened.id, ANN, 1);
+      await repo.removeFee(paid.id, HOST);
+      await repo.removeFee(opened.id, HOST);
+      expect((await repo.feesToSettle(HOST)).map((f) => f.id)).toEqual([
+        active.id,
+        paid.id,
+      ]);
+      await expect(repo.feesToSettle('x')).rejects.toThrow(RangeError);
+    });
+
+    it('taking a fee off Home: by its host alone, never moved back or past now', async () => {
+      const made = await repo.setFee(fee(), HOST);
+      expect(made.offHomeAt).toBeNull();
+      const seen = new Date(Date.now() - 60_000);
+      const stored = async () =>
+        (await repo.feeForEvent('312000001'))?.offHomeAt?.getTime() ?? 0;
+      expect(await repo.takeOffHome(made.id, OTHER_HOST, seen)).toBe(false);
+      expect(await stored()).toBe(0);
+      expect(await repo.takeOffHome(made.id, HOST, seen)).toBe(true);
+      expect(await stored()).toBe(seen.getTime());
+      // An older page pressed later.
+      await repo.takeOffHome(made.id, HOST, new Date(seen.getTime() - DAY));
+      expect(await stored()).toBe(seen.getTime());
+      await repo.takeOffHome(made.id, HOST, new Date(Date.now() + DAY));
+      expect(await stored()).toBeLessThanOrEqual(Date.now() + 5_000);
+      await expect(
+        repo.takeOffHome(made.id, HOST, new Date('nope')),
+      ).rejects.toThrow(RangeError);
+      // Not a change of money or terms: nothing is added to the trail.
+      expect(await actions()).toEqual(['set']);
+      // Set anew, for an event that is on again: it starts afresh.
+      expect((await repo.setFee(fee(), HOST)).offHomeAt).toBeNull();
     });
 
     it('another host cannot take over a fee', async () => {

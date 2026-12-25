@@ -1,12 +1,14 @@
 /** PAID_LIST_SCRIPT in jsdom, on the markup the page really renders. */
 import { describe, expect, it, vi } from 'vitest';
 
+import { afterEvent } from '../../../src/lib/fees/afterEvent.js';
 import { buildPaidList } from '../../../src/lib/fees/paidList.js';
 import { buildEventRsvps } from '../../../src/lib/fees/rsvpRead.js';
 import type { FeePayment } from '../../../src/lib/repositories/postgresEventFeeRepository.js';
 import { PAID_LIST_SCRIPT } from '../../../src/web/host/hostScripts.js';
 import {
   PaidListPageInput,
+  paidListAnswer,
   paidListBody,
   paidListPart,
 } from '../../../src/web/host/paidListPage.js';
@@ -85,9 +87,15 @@ const markedPaid = (over: Partial<FeePayment> = {}, ok = true) =>
     ).value,
   });
 
-function open(options: { calm?: boolean; clipboard?: object } = {}) {
+function open(
+  options: {
+    calm?: boolean;
+    clipboard?: object;
+    input?: PaidListPageInput;
+  } = {},
+) {
   const win = windowOf(
-    paidListBody(inputOf(PAID_PAYMENTS)).value,
+    paidListBody(options.input ?? inputOf(PAID_PAYMENTS)).value,
     `https://site.test/host/fee/paid?event=${EVENT_ID}`,
   );
   const waiting: Array<(value: unknown) => void> = [];
@@ -672,5 +680,60 @@ describe('PAID_LIST_SCRIPT', () => {
     });
     plain.win.document.querySelector('[data-pl-copy]')?.dispatchEvent(event);
     expect(left).toBe(true);
+  });
+});
+
+describe('the note above the list, after the event', () => {
+  const PEOPLE = ['6001', IVY];
+  const over = (payments: FeePayment[]): PaidListPageInput => {
+    const rsvps = buildEventRsvps({
+      ...PAID_EVENT,
+      ended: true,
+      rsvps: PAID_EVENT.rsvps.filter((r) => PEOPLE.includes(r.meetupMemberId)),
+    });
+    const mine = payments.filter((p) => PEOPLE.includes(p.meetupMemberId));
+    const list = buildPaidList(sampleFee(), mine, rsvps);
+    const now = new Date('2026-12-14T21:00:00Z');
+    const after = afterEvent({
+      fee: sampleFee(),
+      payments: mine,
+      rsvps,
+      list,
+      now,
+    });
+    return { ...inputOf(mine), list, now, after };
+  };
+
+  it('the last Confirm says everyone is settled, and Undo takes that away', async () => {
+    const world = open({ input: over(PAID_PAYMENTS) });
+    const note = () =>
+      world.win.document.querySelector('[data-pl-note]')?.textContent ?? '';
+    expect(note()).toContain('It stays on your Home');
+    world.button(IVY)?.click();
+    await vi.waitFor(() => expect(world.fetch).toHaveBeenCalledTimes(1));
+    world.answerWith(
+      answer({
+        ok: true,
+        message: 'Sample Ivy marked paid',
+        undo: null,
+        list: paidListAnswer(over(withPaid(IVY))).value,
+      }),
+    );
+    await vi.waitFor(() => expect(note()).toContain('Everyone is settled'));
+    await new Promise((done) => {
+      setTimeout(done, 1100);
+    });
+    world.button(IVY)?.click();
+    await vi.waitFor(() => expect(world.fetch).toHaveBeenCalledTimes(2));
+    world.answerWith(
+      answer({
+        ok: true,
+        message: 'Sample Ivy is no longer marked paid',
+        undo: null,
+        list: paidListAnswer(over(PAID_PAYMENTS)).value,
+      }),
+    );
+    await vi.waitFor(() => expect(note()).toContain('It stays on your Home'));
+    expect(note()).not.toContain('Everyone is settled');
   });
 });

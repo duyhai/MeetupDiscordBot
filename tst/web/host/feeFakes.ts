@@ -166,6 +166,22 @@ export function fakeFeeStore(
     feesForEvents: vi.fn(async (ids: string[]) =>
       [...fees.values()].filter((fee) => ids.includes(fee.meetupEventId)),
     ),
+    feesToSettle: vi.fn(async (hostMemberId: string) =>
+      [...fees.values()].filter(
+        (fee) =>
+          fee.hostMemberId === hostMemberId &&
+          (fee.state === 'active' ||
+            payments.some((p) => p.feeId === fee.id && p.state !== 'unpaid')),
+      ),
+    ),
+    takeOffHome: vi.fn(async (feeId: string, actor: string, seen: Date) => {
+      const fee = fees.get(feeId);
+      if (fee?.hostMemberId !== actor) {
+        return false;
+      }
+      fee.offHomeAt = seen;
+      return true;
+    }),
     refreshEventStart: vi.fn(async (feeId: string, eventStart: Date) => {
       const fee = fees.get(feeId);
       if (!fee || fee.eventStart.getTime() === eventStart.getTime()) {
