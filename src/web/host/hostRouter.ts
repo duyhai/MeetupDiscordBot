@@ -137,7 +137,7 @@ const MAX_SESSION_COOKIE_CANDIDATES = 20;
 const SAFE_METHODS = new Set(['GET', 'HEAD']);
 const DISCORD_ID = /^[0-9]{17,20}$/;
 /**
- * A Discord sign-in started by "Verify on Discord": the same
+ * A Discord sign-in started by "Link Discord": the same
  * redirect URI and cookie as a sign-in, told apart by this prefix (a
  * sign-in state is base64url, so it never has a dot). It ends with a tag of
  * the session that started it, so a callback reaching a different session
@@ -398,12 +398,12 @@ export interface HostRouterDeps {
   /** #meetup-bot-alerts, plain (no mentions); falls back to `audit`. */
   alert?: (entry: LogEntry) => Promise<unknown>;
   /**
-   * The member links, for "Verify on Discord". Without it the
+   * The member links, for "Link Discord". Without it the
    * link routes answer 404. Rejects when Postgres cannot answer.
    */
   members?: () => Promise<WebLinkStore>;
   /**
-   * "Verify on Discord"'s authorize URL: identify plus guilds.join, so the
+   * "Link Discord"'s authorize URL: identify plus guilds.join, so the
    * member can be added to our server. Falls back to discord.buildLoginUrl.
    */
   discordVerifyUrl?: (state: string, codeVerifier: string) => string;
@@ -1168,7 +1168,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       next,
     );
     if (meetupTokens && deps.meetupTokens) {
-      // Kept for "Verify on Discord" (and the bot's Verify, under the
+      // Kept for "Link Discord" (and the bot's Verify, under the
       // Discord id when already linked). Sign-out does not forget them:
       // retention is the store's TTL, as for the bot.
       const owner: MeetupTokenOwner = DISCORD_ID.test(
@@ -1402,7 +1402,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
   }
 
   /**
-   * The Discord step of "Verify on Discord": the signed-in host proved they
+   * The Discord step of "Link Discord": the signed-in host proved they
    * own this Discord account, so link it to their Meetup account (the same
    * duplicate rules as Verify), take it into the session, add them to our
    * server, and go on to the Verify steps (onToVerify). A banned or
@@ -1744,7 +1744,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
   }
 
   /**
-   * The end of "Verify on Discord": back from Meetup with the member's own
+   * The end of "Link Discord": back from Meetup with the member's own
    * token. It must be the Meetup account this session signed in with; then
    * the Verify button's steps run with it and the page shows their summary.
    * The link itself is already saved, so a failure here never undoes it.
@@ -1911,7 +1911,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
   }
 
   /**
-   * The Meetup step of "Verify on Discord" again, for a host already linked
+   * The Meetup step of "Link Discord" again, for a host already linked
    * (they backed out at Meetup, or the roles step failed): no new Discord
    * step. Answers with a page that LINKS to Meetup, not a redirect, for the
    * same `form-action 'self'` reason as the Discord start.
@@ -2747,7 +2747,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     );
   });
 
-  // "Verify on Discord": a POST (CSRF-checked by the guard), then
+  // "Link Discord": a POST (CSRF-checked by the guard), then
   // Discord's sign-in, back to the Discord callback with a link. state.
   // Answers with a page that LINKS to Discord rather than a redirect:
   // browsers apply the host pages' `form-action 'self'` to every redirect
@@ -2809,7 +2809,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     meetupHopPage(res, discordUserId, true);
   }
 
-  /** Discord's sign-in for "Verify on Discord": a page that LINKS to it. */
+  /** Discord's sign-in for "Link Discord": a page that LINKS to it. */
   function discordContinuePage(res: Response) {
     const { session, sid, nonce } = hostLocals(res);
     const state = `link.${generateState()}.${sessionTag(sid)}`;
@@ -2827,22 +2827,36 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       return;
     }
     sealedStart(res, HOST_DISCORD_OAUTH_COOKIE, state, verifier);
+    // A linked host comes here from "Refresh roles and badges" when they are
+    // not in the server: nothing is left to link.
+    const linking = session.discordUserId === null;
+    const title = linking ? 'Link your Discord account' : 'Verify on Discord';
+    const steps = linking
+      ? html`<ol>
+          <li>
+            Discord asks you to sign in, and to let us see which account is
+            yours and add you to our server.
+          </li>
+          <li>Meetup confirms your account.</li>
+          <li>You come back here, with your roles and badges updated.</li>
+        </ol>`
+      : html`<p>
+          Discord will ask you to sign in, and to let us see which account is
+          yours and add you to our server. Then Meetup confirms your account,
+          and you get the same roles and badges as pressing Verify in our
+          Discord server.
+        </p>`;
     send(
       res,
       200,
       hostLayout({
-        title: 'Verify on Discord',
+        title,
         nonce,
         user: session,
         current: 'home',
         body: html`<div class="card">
-          <h1>Verify on Discord</h1>
-          <p>
-            Discord will ask you to sign in, and to let us see which account is
-            yours and add you to our server. Then Meetup confirms your account,
-            and you get the same roles and badges as pressing Verify in our
-            Discord server.
-          </p>
+          <h1>${title}</h1>
+          ${steps}
           <p><a class="button" href="${href}">Continue to Discord</a></p>
           <p><a href="${localUrl(HOST_BASE)}">Back to home</a></p>
         </div>`,

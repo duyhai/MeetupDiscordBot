@@ -374,7 +374,7 @@ describe('a session already open when the ban is recorded', () => {
   });
 });
 
-describe('Verify on Discord while on the ban list', () => {
+describe('Link your Discord account while on the ban list', () => {
   const linkWorld = () => {
     const linkDiscord = vi.fn();
     const runVerify = vi.fn();

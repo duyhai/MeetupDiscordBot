@@ -232,7 +232,7 @@ function patchStoredSession(
 const csrfOnPage = (text: string) =>
   /name="_csrf" value="([^"]+)"/.exec(text)?.[1] ?? '';
 
-describe('Verify on Discord', () => {
+describe('Link your Discord account', () => {
   it('the start needs the CSRF token and sends a link. state to Discord', async () => {
     const { req, sid, session } = await setup();
     const refused = await req
@@ -251,7 +251,10 @@ describe('Verify on Discord', () => {
     // A 200 page in the host layout that links to Discord (see continueHref).
     const state = continueHref(start).searchParams.get('state') ?? '';
     expect(start.text).toContain('Signed in as');
-    expect(start.text).toContain('Discord will ask you to sign in');
+    expect(start.text).toContain('<h1>Link your Discord account</h1>');
+    expect(start.text).toMatch(
+      /<ol>\s*<li>\s*Discord asks you to sign in, and to let us see which account is\s+yours and add you to our server\.\s*<\/li>/,
+    );
     expect(setCookie(start, 'host_oauth_discord')).toBeTruthy();
     // A random part, then a tag of the session that started it.
     expect(state).toMatch(/^link\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{22}$/);
@@ -287,7 +290,8 @@ describe('Verify on Discord', () => {
     expect(home.text).toContain(
       'Your Meetup and Discord accounts are now linked.',
     );
-    expect(home.text).not.toContain('Verify on Discord');
+    expect(home.text).not.toContain('Link Discord');
+    expect(home.text).not.toContain('Link your Discord account');
   });
 
   it('a cancelled or failed Discord sign-in changes nothing', async () => {
@@ -494,7 +498,8 @@ describe('Verify on Discord', () => {
     const viaDiscord = await signInWithDiscord(req);
     const home = await req.get('/host').set('Cookie', viaDiscord);
     expect(home.status).toBe(200);
-    expect(home.text).not.toContain('Verify on Discord');
+    expect(home.text).not.toContain('Link Discord');
+    expect(home.text).not.toContain('Link your Discord account');
     const start = await req
       .post('/host/link/discord')
       .set('Cookie', viaDiscord)
@@ -630,10 +635,15 @@ describe('Verify on Discord', () => {
       new RegExp(
         '<form method="post" action="/host/link/discord">\\s*' +
           '<input type="hidden" name="_csrf" value="[^"]+" />\\s*' +
-          '<button type="submit">Verify on Discord</button>',
+          '<button type="submit">Link Discord</button>',
       ),
     );
+    expect(home.text).toContain('<strong>Link your Discord account</strong>');
+    expect(home.text).toMatch(
+      /Get your roles and badges, and a place in our Discord\s+server\./,
+    );
     // No more sending hosts to Verify in the server for this.
+    expect(home.text).not.toContain('Verify on Discord');
     expect(home.text).not.toContain('<strong>Verify</strong>');
     const odd = await req
       .get(`/host?link=${encodeURIComponent('<script>x</script>')}`)
@@ -648,7 +658,7 @@ describe('Verify on Discord', () => {
   });
 });
 
-describe('Verify on Discord: joining the server and running Verify', () => {
+describe('Link your Discord account: joining the server and running Verify', () => {
   const SUMMARY = {
     meetupName: 'Ann <b>Nguyen</b>',
     meetupMemberUrl: 'https://www.meetup.com/members/4242/',
@@ -1498,10 +1508,10 @@ describe('Verify on Discord: joining the server and running Verify', () => {
       expect(home.text).toContain(
         'Re-run Verify to update your Guest Host role',
       );
-      expect(home.text).not.toContain('>Verify on Discord<');
+      expect(home.text).not.toContain('>Link Discord<');
       const unlinked = await setup();
       const first = await unlinked.req.get('/host').set('Cookie', unlinked.sid);
-      expect(first.text).toContain('Verify on Discord');
+      expect(first.text).toContain('>Link Discord<');
       expect(first.text).not.toContain('Refresh roles and badges');
     });
 
@@ -1678,6 +1688,8 @@ describe('Verify on Discord: joining the server and running Verify', () => {
       app.isServerMember.mockResolvedValue(false);
       const continuePage = await refresh(app);
       expect(continuePage.status).toBe(200);
+      // Already linked: this step only adds them to the server.
+      expect(continuePage.text).not.toContain('Link your Discord account');
       app.isServerMember.mockResolvedValue(true);
       const ran = await refresh(app);
       expect(ran.text).toContain('You are verified');

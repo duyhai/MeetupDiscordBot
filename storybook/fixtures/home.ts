@@ -131,6 +131,13 @@ export const HOME_CASES: Record<string, HomeCase> = {
     announced: ['102'],
   },
   none: { events: [], openings: [], requests: [], today: '2026-06-01' },
+  notLinked: {
+    events: [event('101', 'Sample noodle night', 11, 'food', NOODLES)],
+    openings: [],
+    requests: [],
+    via: 'meetup',
+    linked: false,
+  },
   long: {
     events: [
       event(

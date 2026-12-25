@@ -7,6 +7,7 @@ interface Args {
     | 'busy'
     | 'calm'
     | 'none'
+    | 'notLinked'
     | 'long'
     | 'checkinToday'
     | 'checkinOpen'
@@ -27,6 +28,8 @@ export const Busy: Story = { args: { case: 'busy' } };
 export const Calm: Story = { args: { case: 'calm' } };
 /** No upcoming events, in June (no Wrapped strip). */
 export const NoEvents: Story = { args: { case: 'none' } };
+/** Signed in with Meetup, no Discord account linked yet. */
+export const NotLinked: Story = { args: { case: 'notLinked' } };
 /** A very long title and name, a change that did not finish, not linked to Discord. */
 export const LongText: Story = { args: { case: 'long' } };
 /** The morning of an event: check-in opens later that day. */

@@ -31,7 +31,7 @@ const provider = (redirectUri: string) =>
 
 /**
  * Sign-ins ask only to see who you are (identify). The host dashboard's
- * "Verify on Discord" also asks guilds.join, so it can add the member to
+ * "Link Discord" also asks guilds.join, so it can add the member to
  * our server; no sign-in ever asks for that.
  */
 export function buildDashboardLoginUrl(

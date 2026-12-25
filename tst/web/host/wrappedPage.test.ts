@@ -716,6 +716,7 @@ describe('GET /host/wrapped', () => {
     expect(res.status).toBe(200);
     expect(res.text).toContain('linked members');
     expect(res.text).toContain('action="/host/link/discord"');
+    expect(res.text).toContain('>Link your Discord account</button>');
     expect(h.deps.memberToken).not.toHaveBeenCalled();
   });
 });
