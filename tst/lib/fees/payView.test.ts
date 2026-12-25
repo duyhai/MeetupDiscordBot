@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { PayViewDeps, payView } from '../../../src/lib/fees/payView.js';
+import {
+  PayViewDeps,
+  payView,
+  paidBefore,
+} from '../../../src/lib/fees/payView.js';
 import type { FeePayment } from '../../../src/lib/repositories/postgresEventFeeRepository.js';
 import {
   EventNotFoundError,
@@ -157,10 +161,33 @@ describe('payView', () => {
       expect(store.paymentOf).toHaveBeenCalledWith('1', '5999');
     });
 
-    it('nobody else: signed out, never opened the page, the host, a co-host', async () => {
+    it.each([
+      ['active', true],
+      ['removed', false],
+    ] as const)(
+      'signed out, fee %s: only that it was cancelled, with sign-in %s; no payment is read',
+      async (state, canSignIn) => {
+        const { deps, store } = seeded([row()], state);
+        const view = await payView(deps, SLUG, undefined);
+        // Everything in it is on the event's own Meetup page.
+        expect(view).toEqual({
+          kind: 'cancelled-signed-out',
+          event: {
+            title: 'Sample noodle night',
+            startsAt: EVENT_START,
+            hostName: 'Sample Dee',
+            eventUrl: eventFacts().eventUrl,
+          },
+          canSignIn,
+        });
+        expect(store.paymentOf).not.toHaveBeenCalled();
+        expect(store.handlesOf).not.toHaveBeenCalled();
+      },
+    );
+
+    it('nobody else signed in: never opened the page, the host, a co-host', async () => {
       const { deps, store } = seeded([], 'active');
       for (const viewer of [
-        undefined,
         ANN,
         { meetupMemberId: HOST_ID, leadership: false },
         { meetupMemberId: COHOST_ID, leadership: true },
@@ -181,7 +208,12 @@ describe('payView', () => {
         seed: { fees: [sampleFee()], payments: [row()] },
         visible: vi.fn(async () => false),
       });
-      expect(await payView(deps, SLUG, ANN)).toEqual({ kind: 'not-found' });
+      for (const viewer of [ANN, undefined]) {
+        // eslint-disable-next-line no-await-in-loop
+        expect(await payView(deps, SLUG, viewer)).toEqual({
+          kind: 'not-found',
+        });
+      }
     });
 
     it('the store failing is unavailable, not "not found"', async () => {
@@ -515,6 +547,114 @@ describe('payView', () => {
     expect(view.kind).toBe('not-going');
     expect(text(view)).not.toMatch(NO_HANDLE);
     expect(text(view)).not.toMatch(NO_CODE);
+  });
+
+  describe('paid, and no longer going', () => {
+    const LEFT = 'left' as const;
+    const row = (over: Partial<FeePayment> = {}): FeePayment => ({
+      feeId: '1',
+      meetupMemberId: STRANGER.meetupMemberId,
+      code: 'B9HS',
+      state: 'paid',
+      method: 'venmo',
+      people: 1,
+      amountCents: 1500,
+      openedAt: new Date('2026-12-02T20:00:00Z'),
+      saidAt: new Date('2026-12-03T20:00:00Z'),
+      settledAt: new Date('2026-12-04T20:00:00Z'),
+      refundedAt: null,
+      version: 1,
+      ...over,
+    });
+    const seeded = (payment: FeePayment, now?: () => number) =>
+      setup({
+        now,
+        seed: {
+          fees: [sampleFee()],
+          handles: { [HOST_ID]: SAMPLE_HANDLES },
+          payments: [payment],
+        },
+      });
+    const never = {
+      state: 'unpaid',
+      method: null,
+      amountCents: null,
+      saidAt: null,
+      settledAt: null,
+    } as const;
+
+    it.each([
+      ['paid', {}],
+      ['said they paid', { state: 'says_paid', settledAt: null }],
+      ['refunded', { state: 'refunded', refundedAt: NOW }],
+      ['not received', { ...never, notReceivedAt: NOW }],
+    ] as Array<[string, Partial<FeePayment>]>)(
+      '%s: their own row, no handle read, no row opened',
+      async (_name, over) => {
+        const payment = row(over);
+        const { deps, store } = seeded(payment);
+        const view = await payView(deps, SLUG, STRANGER);
+        expect(view).toMatchObject({
+          kind: LEFT,
+          payment: { code: 'B9HS', state: payment.state },
+        });
+        expect(text(view)).not.toMatch(NO_HANDLE);
+        expect(view).not.toHaveProperty('handles');
+        expect(store.handlesOf).not.toHaveBeenCalled();
+        expect(store.openPayment).not.toHaveBeenCalled();
+        // Nobody else's address, signed in or out, shows it.
+        for (const other of [
+          { meetupMemberId: '5998', leadership: true },
+          undefined,
+        ]) {
+          // eslint-disable-next-line no-await-in-loop
+          expect(text(await payView(deps, SLUG, other))).not.toMatch(NO_CODE);
+        }
+      },
+    );
+
+    it('only opened the page: not going, as before, without a code', async () => {
+      const { deps } = seeded(row(never));
+      const view = await payView(deps, SLUG, STRANGER);
+      expect(view.kind).toBe('not-going');
+      expect(text(view)).not.toMatch(NO_CODE);
+    });
+
+    it('the same long after the event, until the fee is deleted', async () => {
+      const { deps } = seeded(
+        row(),
+        () => EVENT_START.getTime() + 60 * 24 * 60 * 60 * 1000,
+      );
+      expect((await payView(deps, SLUG, STRANGER)).kind).toBe(LEFT);
+    });
+
+    it('now on the waitlist: the same, and it says which', async () => {
+      const { deps } = seeded(row({ meetupMemberId: NIA.meetupMemberId }));
+      expect(await payView(deps, SLUG, NIA)).toMatchObject({
+        kind: LEFT,
+        waitlisted: true,
+      });
+    });
+
+    it('a start that cannot be read is unavailable: the refund rule needs the day', async () => {
+      const { deps } = seeded(row());
+      deps.rsvps = fakeRsvps({
+        [EVENT_ID]: eventFacts({ startsAt: new Date(NaN) }),
+      });
+      expect((await payView(deps, SLUG, STRANGER)).kind).toBe('unavailable');
+    });
+
+    it('a store that cannot say is unavailable, never "not going"', async () => {
+      const { deps, store } = seeded(row());
+      store.paymentOf.mockRejectedValue(new Error('postgres down'));
+      expect((await payView(deps, SLUG, STRANGER)).kind).toBe('unavailable');
+    });
+
+    it('paidBefore: any state but one that was only opened', () => {
+      expect(paidBefore(undefined)).toBe(false);
+      expect(paidBefore(row(never))).toBe(false);
+      expect(paidBefore(row())).toBe(true);
+    });
   });
 
   it('Meetup read rejects: unavailable, never "not going"; no handles, no payment', async () => {

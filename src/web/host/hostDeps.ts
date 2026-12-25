@@ -83,6 +83,7 @@ import {
 } from '../../lib/features/service.js';
 import { withDeadline } from '../../util/deadline.js';
 import { isPayPath } from './returnTo.js';
+import { paidBefore } from '../../lib/fees/payView.js';
 import {
   EventNotFoundError,
   EventRsvps,
@@ -738,12 +739,14 @@ export interface AttendeeAdmissionDeps {
  * 1. the address is a pay address with an active fee behind it;
  * 2. event fees are on for this person or for the host whose fee it is;
  * 3. Meetup, read now, lists them as going to that event, on its waitlist
- *    (they get the "don't pay yet" page), or as one of its hosts; or the
- *    event is cancelled and they have a payment row for its fee.
+ *    (they get the "don't pay yet" page), or as one of its hosts; or they
+ *    have a payment row of their own for this fee, and either the event is
+ *    cancelled or the row says they paid or said so (paidBefore). They see
+ *    their own code and payment, never where to pay.
  *
  * Asked at sign-in and at every 10-minute re-check, so a fee removed, the
- * flag turned off or an RSVP changed to no ends the session within ten
- * minutes. The pay page checks the same things again on every view, so the
+ * flag turned off or, for someone who never paid, an RSVP changed to no
+ * ends the session within ten minutes. The pay page checks the same things again on every view, so the
  * session itself never shows anyone a handle.
  *
  * Rejects when the fee store, the flag or Meetup cannot answer in time: an
@@ -785,21 +788,20 @@ export function attendeeAdmission(
       }
       throw error;
     }
-    if (rsvps.cancelled) {
-      // Cancelled on Meetup: nobody is going any more. Someone who opened
-      // the pay page while they were (a payment row) may still sign in,
-      // to see that it was cancelled and their own code.
-      return withDeadline(
-        deadlineMs,
-        async () =>
-          (await (await deps.fees()).paymentOf(fee.id, meetupMemberId)) !==
-          undefined,
-      );
+    if (
+      !rsvps.cancelled &&
+      (rsvps.standingOf(meetupMemberId).status !== 'none' ||
+        rsvps.hostIds.includes(meetupMemberId))
+    ) {
+      return true;
     }
-    return (
-      rsvps.standingOf(meetupMemberId).status !== 'none' ||
-      rsvps.hostIds.includes(meetupMemberId)
+    const payment = await withDeadline(deadlineMs, async () =>
+      (await deps.fees()).paymentOf(fee.id, meetupMemberId),
     );
+    // Cancelled on Meetup: nobody is going any more, so having opened the
+    // pay page while they were (any row) is enough. Otherwise they left,
+    // and only someone who paid or said so has anything to see.
+    return rsvps.cancelled ? payment !== undefined : paidBefore(payment);
   };
 }
 

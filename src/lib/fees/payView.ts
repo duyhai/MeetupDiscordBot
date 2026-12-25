@@ -22,8 +22,8 @@ export interface PayViewer {
 
 /**
  * Everything a pay page may show, decided in one place. ONLY the `pay` and
- * `host-preview` kinds have a `handles` key, and only `pay`, `cancelled`
- * and `closed` have a code (the viewer's own, in their payment row): the
+ * `host-preview` kinds have a `handles` key, and only `pay`, `cancelled`,
+ * `closed` and `left` have a code (the viewer's own, in their payment row): the
  * page is drawn from one of these, so no other state can print where a
  * host is paid. `unavailable` is its own answer: a read that failed is
  * never "not going" and never "no fee".
@@ -41,6 +41,28 @@ export type PayView =
       event: EventHeader;
       code: string;
       payment: FeePayment;
+    }
+  | {
+      /**
+       * The event was cancelled, and nobody is signed in: only what the
+       * event's own Meetup page shows. The same whoever paid, or nobody.
+       */
+      kind: 'cancelled-signed-out';
+      event: EventHeader;
+      /** False once the fee is removed: nobody is let in from here then. */
+      canSignIn: boolean;
+    }
+  | {
+      /**
+       * They paid, or said they did (paidBefore), and are not going any
+       * more. Their own payment and the fee's refund rule. No handles.
+       */
+      kind: 'left';
+      event: EventHeader;
+      fee: EventFee;
+      payment: FeePayment;
+      /** Meetup has them on the waitlist now. */
+      waitlisted: boolean;
     }
   | {
       /**
@@ -97,6 +119,19 @@ export interface PayViewDeps {
   visible: (viewer: PayViewer | undefined, hostId: string) => Promise<boolean>;
   /** The clock; Date.now when left out. */
   now?: () => number;
+}
+
+/**
+ * They paid or said they did, whatever came of it: refunded, or the host
+ * never got it. Not someone who only opened the page, whose row is unpaid.
+ */
+export function paidBefore(
+  payment: FeePayment | undefined,
+): payment is FeePayment {
+  return (
+    payment !== undefined &&
+    (payment.state !== 'unpaid' || payment.notReceivedAt instanceof Date)
+  );
 }
 
 /** The fee's ticked ways to pay that the host still has details for. */
@@ -158,10 +193,15 @@ export async function payView(
   };
   if (rsvps.cancelled) {
     // Cancelled on Meetup: there is nothing to pay any more. Someone who
-    // has a payment row sees that, with their code; for everyone else the
-    // page is gone, as for any cancelled event. Removed or not, the same.
+    // has a payment row sees that, with their code, whether or not the fee
+    // was removed. Signed out: that it was cancelled, and a sign-in while
+    // attendeeAdmission would let them in. For everyone else no page.
     if (!viewer) {
-      return { kind: 'not-found' };
+      return {
+        kind: 'cancelled-signed-out',
+        event,
+        canSignIn: fee.state === 'active',
+      };
     }
     try {
       const payment = await deps.fees.paymentOf(fee.id, viewer.meetupMemberId);
@@ -195,6 +235,21 @@ export async function payView(
       return { kind: 'host-preview', event, fee, own: false, handles: {} };
     }
     const standing = rsvps.standingOf(viewerId);
+    if (standing.status !== 'going') {
+      const payment = await deps.fees.paymentOf(fee.id, viewerId);
+      if (paidBefore(payment)) {
+        // The refund rule names a day, counted from the event's start.
+        return Number.isFinite(rsvps.startsAt.getTime())
+          ? {
+              kind: 'left',
+              event,
+              fee,
+              payment,
+              waitlisted: standing.status === 'waitlist',
+            }
+          : { kind: 'unavailable' };
+      }
+    }
     if (standing.status === 'waitlist') {
       return { kind: 'waitlist', event, amountCents };
     }

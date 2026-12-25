@@ -268,7 +268,7 @@ async function showPayPage(
  * session gate (HostRouterDeps.publicPages). It reads the session when
  * there is one and decides everything from payView, so a signed-out
  * visitor, someone not going and someone on the waitlist get a page with
- * no handle and no code anywhere in it.
+ * no handle anywhere in it, and no code unless they paid before (theirs).
  */
 export function registerPayPage(
   router: express.Router,

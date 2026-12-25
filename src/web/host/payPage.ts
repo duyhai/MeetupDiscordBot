@@ -408,7 +408,7 @@ function previewBody(
 function saidLine(
   payment: FeePayment,
   host: SafeHtml,
-  unpaid: string,
+  unpaid: SafeHtml | string,
 ): SafeHtml | string {
   const day = (at: Date | null) => {
     return at ? ` on ${tz(dayjs(at)).format('MMM D')}` : '';
@@ -427,6 +427,14 @@ function saidLine(
   }
 }
 
+const codeBox = (code: string) =>
+  html`<div class="kv code">
+    <span class="txt"
+      ><span class="k">Your code</span
+      ><span class="v">${noteFor(code)}</span></span
+    >
+  </div>`;
+
 /**
  * HANDLES_SHOWN_DAYS after the event: no way to pay is shown any more.
  * Someone who opened the page in time still sees their code and what they
@@ -443,18 +451,79 @@ function closedBody(view: Extract<PayView, { kind: 'closed' }>): SafeHtml {
     )}
     ${
       payment
-        ? html`<div class="kv code">
-              <span class="txt"
-                ><span class="k">Your code</span
-                ><span class="v">${noteFor(payment.code)}</span></span
-              >
-            </div>
+        ? html`${codeBox(payment.code)}
             <p class="muted">
               ${saidLine(payment, host, 'You had not marked this as paid.')}
             </p>`
         : ''
     }
   </div>`;
+}
+
+/** They paid or said so, and are not going any more. Nothing to pay with. */
+function leftBody(
+  view: Extract<PayView, { kind: 'left' }>,
+  now: Date,
+): SafeHtml {
+  const { payment, event, fee, waitlisted } = view;
+  const host = memberText(event.hostName);
+  const first = memberText(firstName(event.hostName));
+  const refunded = payment.state === 'refunded';
+  let ask: SafeHtml;
+  if (refunded) {
+    ask = html`<p>
+      Did it not arrive? Message ${first} on Meetup and give your code.
+    </p>`;
+  } else if (payment.state === 'unpaid') {
+    // Only a payment the host did not get comes here unpaid.
+    ask = html`<p>
+      If you did send it, message ${first} on Meetup and give your code.
+    </p>`;
+  } else {
+    ask = html`<h2>Want your money back?</h2>
+      <p>${refundText(fee, event)}</p>
+      <p>
+        ${fee.refundLine === 'none' ? 'Questions? ' : ''}Message ${first} on
+        Meetup and give your code.
+      </p>`;
+  }
+  const rsvp = meetupLink(event, 'RSVP on Meetup');
+  const nothingMore = 'There is nothing more to pay.';
+  return html`<div class="card">
+      ${
+        // An unpaid row can still hold an old amount (see payView).
+        payment.state === 'unpaid' || payment.amountCents === null
+          ? ''
+          : html`<div class="amount">
+              <span class="n">${dollars(payment.amountCents)}</span
+              ><span class="to">to ${host}</span>
+            </div>`
+      }
+      ${codeBox(payment.code)}
+      <p class="muted">
+        ${saidLine(payment, host, html`${host} did not get your payment.`)}
+      </p>
+      ${
+        waitlisted
+          ? statusBox(
+              "You're on the waitlist now",
+              // The host does not have their money: a spot would cost it.
+              refunded || payment.state === 'unpaid'
+                ? "Don't pay again yet. If a spot opens for you, this page will show where and how to pay."
+                : nothingMore,
+            )
+          : statusBox("You're not going to this event any more", nothingMore)
+      }
+      <div class="after-ask">${ask}</div>
+    </div>
+    ${
+      waitlisted || now >= event.startsAt
+        ? ''
+        : html`<p class="fine">
+            Coming after all? ${rsvp || 'RSVP on Meetup'}, then come back to
+            this link.
+          </p>`
+    }`;
 }
 
 /** What someone with a payment row sees once the event is cancelled. */
@@ -473,32 +542,87 @@ function cancelledBody(
       'This event was cancelled',
       html`Ask your host, ${host}, about a refund.`,
     )}
-    <div class="kv code">
-      <span class="txt"
-        ><span class="k">Your code</span
-        ><span class="v">${noteFor(view.code)}</span></span
-      >
-    </div>
+    ${codeBox(view.code)}
     <p class="muted">${said}</p>
   </div>`;
+}
+
+const signInLink = (slug: string) =>
+  pageLink(`${HOST_BASE}/auth/meetup/start`, { next: `${PAY_PAGE}/${slug}` });
+
+function signedOutNote(input: PayPageInput): SafeHtml | '' {
+  return input.signedOutAgain
+    ? html`<p class="note attn">
+        You were signed out, and nothing was changed. Sign in again to carry on.
+      </p>`
+    : '';
+}
+
+/** A cancelled event, nobody signed in. Says nothing about any payment. */
+function cancelledSignedOutBody(
+  input: PayPageInput,
+  view: Extract<PayView, { kind: 'cancelled-signed-out' }>,
+): SafeHtml {
+  const { event } = view;
+  const host = memberText(event.hostName);
+  const nothing = statusBox(
+    'This event was cancelled',
+    'There is nothing to pay any more.',
+  );
+  if (!view.canSignIn) {
+    const href = safeHref(event.eventUrl);
+    return html`<div class="card">
+      ${nothing}
+      <div class="after-ask">
+        <h2>Did you already pay?</h2>
+        <p>
+          Message your host, ${host}, on Meetup. Say how and when you paid, and
+          give the code from your payment note.
+        </p>
+        <p>
+          Refunds come from ${memberText(firstName(event.hostName))}, the same
+          way you paid.
+        </p>
+        ${
+          href
+            ? html`<p>
+                <a class="button" href="${href}" rel="noopener noreferrer"
+                  >Open the event on Meetup</a
+                >
+              </p>`
+            : ''
+        }
+      </div>
+    </div>`;
+  }
+  return html`${signedOutNote(input)}
+    <div class="card">
+      ${nothing}
+      <div class="after-ask">
+        <h2>Did you already pay?</h2>
+        <p>
+          Sign in to see your code and what is noted about your payment. Then
+          ask your host, ${host}, about a refund.
+        </p>
+      </div>
+      <div class="signin">
+        <a class="button" href="${signInLink(input.slug)}"
+          >Sign in with Meetup to see your code</a
+        >
+        <p class="fine">
+          This works if you opened this page while you were going. We never post
+          or change anything on your Meetup account.
+        </p>
+      </div>
+    </div>`;
 }
 
 function signedOutBody(
   input: PayPageInput,
   view: Extract<PayView, { kind: 'signed-out' }>,
 ): SafeHtml {
-  const signIn = pageLink(`${HOST_BASE}/auth/meetup/start`, {
-    next: `${PAY_PAGE}/${input.slug}`,
-  });
   const rsvp = meetupLink(view.event, 'RSVP on Meetup first');
-  return html`${
-      input.signedOutAgain
-        ? html`<p class="note attn">
-            You were signed out, and nothing was changed. Sign in again to carry
-            on.
-          </p>`
-        : ''
-    }
+  return html`${signedOutNote(input)}
     <div class="card">
       ${perPerson(view.amountCents)}
       <p class="muted">Covers: ${view.covers}.</p>
@@ -509,7 +633,7 @@ function signedOutBody(
         <span>Your code</span><span class="bar"></span><span>hidden</span>
       </div>
       <div class="signin">
-        <a class="button" href="${signIn}"
+        <a class="button" href="${signInLink(input.slug)}"
           >Sign in with Meetup to see how to pay</a
         >
         <p class="fine">
@@ -572,6 +696,12 @@ export function payPageBody(input: PayPageInput): SafeHtml {
       break;
     case 'closed':
       inner = closedBody(view);
+      break;
+    case 'left':
+      inner = leftBody(view, input.now);
+      break;
+    case 'cancelled-signed-out':
+      inner = cancelledSignedOutBody(input, view);
       break;
     case 'cancelled':
       inner = cancelledBody(view);

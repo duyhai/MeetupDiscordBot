@@ -354,7 +354,7 @@ describe('the pay page, signed out', () => {
     expect(rsvps).not.toHaveBeenCalled();
   });
 
-  it('an event Meetup no longer has, or cancelled: no pay page, for anyone', async () => {
+  it('an event Meetup no longer has: no pay page, for anyone', async () => {
     const { req } = await setup({
       rsvps: vi.fn().mockRejectedValue(new EventNotFoundError()),
     });
@@ -694,6 +694,187 @@ describe('the pay page, signed in but not going', () => {
     expect(res.text).not.toMatch(HANDLE);
     expect(res.text).not.toMatch(CODE);
     expect(res.text).not.toContain('not on the list');
+  });
+});
+
+describe('paid, and no longer going', () => {
+  const left = (
+    over: Partial<FeePayment> = {},
+    more: Parameters<typeof setup>[0] & {
+      fee?: Parameters<typeof sampleFee>[0];
+    } = {},
+  ) =>
+    signedIn({
+      me: 'none',
+      seed: {
+        fees: [sampleFee({ hostMemberId: DEE, ...more.fee })],
+        handles: { [DEE]: { ...SAMPLE_HANDLES, cashapp: 'samplecash' } },
+        payments: [paid({ people: 1, amountCents: 1500, ...over })],
+      },
+      ...more,
+    });
+  const nothingToPayWith = (text: string) => {
+    expect(text).not.toMatch(HANDLE);
+    expect(text).not.toContain('venmo.com');
+    expect(text).not.toContain('action="/host/pay/said"');
+    expect(text).not.toContain('action="/host/pay/unsay"');
+  };
+
+  it('ticked off: what they paid, their code, the refund rule and who to ask', async () => {
+    const { get, store } = await left();
+    const res = await get();
+    expect(res.status).toBe(200);
+    const text = squash(res.text);
+    expect(text).toContain('<span class="n">$15</span>');
+    expect(text).toContain('to <bdi>Sample Dee</bdi>');
+    expect(text).toContain('1.5GA B9HS');
+    expect(text).toMatch(
+      /<bdi>Sample Dee<\/bdi> marked you as paid on Dec 6\./,
+    );
+    expect(text).toContain('You&#39;re not going to this event any more');
+    expect(text).toContain('There is nothing more to pay.');
+    expect(text).toContain('Want your money back?');
+    expect(text).toMatch(
+      /<bdi>Sample<\/bdi> refunds you if you cancel before Wed, Dec 9\. Refunds come from <bdi>Sample<\/bdi>, the same way you paid\./,
+    );
+    expect(text).toMatch(
+      /Message <bdi>Sample<\/bdi> on Meetup and give your code\./,
+    );
+    expect(text).toMatch(
+      /Coming after all\? <a [^>]+>RSVP on Meetup<\/a>, then come back to this link\./,
+    );
+    nothingToPayWith(text);
+    expect(store.handlesOf).not.toHaveBeenCalled();
+    expect(store.openPayment).not.toHaveBeenCalled();
+  });
+
+  it('said they paid: says so', async () => {
+    const text = squash(
+      (await (await left({ state: 'says_paid', settledAt: null })).get()).text,
+    );
+    expect(text).toContain('You said you paid with Venmo on Dec 3.');
+    expect(text).toContain('Want your money back?');
+    nothingToPayWith(text);
+  });
+
+  it('refunded: says when, and does not ask whether they want their money back', async () => {
+    const { get } = await left({
+      state: 'refunded',
+      refundedAt: new Date('2026-12-08T20:00:00Z'),
+    });
+    const text = squash((await get()).text);
+    expect(text).toMatch(
+      /<bdi>Sample Dee<\/bdi> marked your payment as refunded on Dec 8\./,
+    );
+    expect(text).toContain('1.5GA B9HS');
+    expect(text).not.toContain('Want your money back?');
+    expect(text).not.toContain('refunds you if');
+    expect(text).toMatch(
+      /Did it not arrive\? Message <bdi>Sample<\/bdi> on Meetup and give your code\./,
+    );
+    nothingToPayWith(text);
+  });
+
+  it('said they paid and the host did not get it: says that, not "refund"', async () => {
+    const { get } = await left({
+      state: 'unpaid',
+      method: null,
+      // An old amount can stay on an unpaid row.
+      amountCents: 1500,
+      saidAt: null,
+      settledAt: null,
+      notReceivedAt: new Date('2026-12-05T20:00:00Z'),
+    });
+    const text = squash((await get()).text);
+    expect(text).toMatch(/<bdi>Sample Dee<\/bdi> did not get your payment\./);
+    expect(text).toMatch(
+      /If you did send it, message <bdi>Sample<\/bdi> on Meetup and give your code\./,
+    );
+    expect(text).not.toContain('$15');
+    expect(text).not.toContain('Want your money back?');
+    nothingToPayWith(text);
+  });
+
+  it('a host who gives no refunds: the rule, and who to ask', async () => {
+    const { get } = await left({}, { fee: { refundLine: 'none' } });
+    const text = squash((await get()).text);
+    expect(text).toContain('does not give refunds if you cancel');
+    expect(text).toMatch(
+      /Questions\? Message <bdi>Sample<\/bdi> on Meetup and give your code\./,
+    );
+  });
+
+  it("only opened the page: today's page, with no code", async () => {
+    const { get } = await left({
+      state: 'unpaid',
+      method: null,
+      amountCents: null,
+      saidAt: null,
+      settledAt: null,
+    });
+    const text = squash((await get()).text);
+    expect(text).toContain('You&#39;re not on the list for this event');
+    expect(text).not.toMatch(CODE);
+  });
+
+  it('now on the waitlist: their payment, and not told to RSVP', async () => {
+    const paidWaiting = squash(
+      (await (await left({}, { me: 'waitlist' })).get()).text,
+    );
+    expect(paidWaiting).toContain('You&#39;re on the waitlist now');
+    expect(paidWaiting).toContain('There is nothing more to pay.');
+    expect(paidWaiting).toContain('1.5GA B9HS');
+    expect(paidWaiting).not.toContain('Coming after all?');
+    for (const over of [
+      { state: 'refunded' },
+      { state: 'unpaid', notReceivedAt: new Date('2026-12-05T20:00:00Z') },
+    ] as Array<Partial<FeePayment>>) {
+      // eslint-disable-next-line no-await-in-loop
+      const { get } = await left(over, { me: 'waitlist' });
+      // eslint-disable-next-line no-await-in-loop
+      const text = squash((await get()).text);
+      expect(text).toContain(
+        'Don&#39;t pay again yet. If a spot opens for you, this page will show where and how to pay.',
+      );
+      expect(text).not.toContain('There is nothing more to pay.');
+      nothingToPayWith(text);
+    }
+  });
+
+  it('after the event: the same, without "Coming after all?"', async () => {
+    for (const days of [1, 15, 60]) {
+      // eslint-disable-next-line no-await-in-loop
+      const { get } = await left(
+        {},
+        { payNow: () => EVENT_START.getTime() + days * 24 * 60 * 60 * 1000 },
+      );
+      // eslint-disable-next-line no-await-in-loop
+      const text = squash((await get()).text);
+      expect(text).toContain('1.5GA B9HS');
+      expect(text).toContain('Want your money back?');
+      expect(text).not.toContain('Coming after all?');
+    }
+  });
+
+  it('nobody else sees any of it: signed out, and someone else not going', async () => {
+    const { req, get } = await left({ meetupMemberId: '5001' });
+    for (const res of [await req.get(PAY), await get()]) {
+      expect(res.status).toBe(200);
+      expect(res.text).not.toMatch(CODE);
+      expect(res.text).not.toContain('marked you');
+      expect(res.text).not.toContain('Want your money back?');
+    }
+  });
+
+  it('both buttons are refused, and nothing is written', async () => {
+    const { post, store, payments } = await left();
+    expect((await post('said', { slug: SLUG, method: 'venmo' })).status).toBe(
+      403,
+    );
+    expect((await post('unsay', { slug: SLUG })).status).toBe(403);
+    expect(store.sayPaid).not.toHaveBeenCalled();
+    expect(store.unsay).not.toHaveBeenCalled();
+    expect(payments[0].state).toBe('paid');
   });
 });
 
@@ -1948,18 +2129,86 @@ describe('an event cancelled on Meetup', () => {
     expect(payments[0].state).toBe('says_paid');
   });
 
-  it('everyone else gets the unchanged 404: signed out, and signed in without a payment row', async () => {
-    const { req, get, post, store, payments } = await signedIn({
+  it('signed out: that it was cancelled, and a sign-in to see their code; nothing about any payment', async () => {
+    const { req, store } = await setup({
+      rsvps: cancelled(),
+      seed: seed([paid({ state: 'says_paid', settledAt: null })]),
+    });
+    const res = await req.get(PAY);
+    expect(res.status).toBe(200);
+    const text = squash(res.text);
+    expect(text).toContain('<h1><bdi>Sample noodle night</bdi></h1>');
+    expect(text).toContain('This event was cancelled');
+    expect(text).toContain('There is nothing to pay any more.');
+    expect(text).toContain('Did you already pay?');
+    expect(text).toMatch(
+      /Sign in to see your code and what is noted about your payment\. Then ask your host, <bdi>Sample Dee<\/bdi>, about a refund\./,
+    );
+    expect(text).toContain(
+      'href="/host/auth/meetup/start?next=%2Fhost%2Fpay%2Fk3x9mm"',
+    );
+    expect(text).toContain('Sign in with Meetup to see your code');
+    expect(text).toContain(
+      'This works if you opened this page while you were going. We never post or change anything on your Meetup account.',
+    );
+    expect(text).not.toMatch(HANDLE);
+    expect(text).not.toMatch(CODE);
+    expect(text).not.toContain('$');
+    expect(text).not.toMatch(/you said|marked you|venmo|paypal|zelle/i);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.headers['x-robots-tag']).toContain('noindex');
+    expect(res.headers['referrer-policy']).toBe('no-referrer');
+    expect(store.paymentOf).not.toHaveBeenCalled();
+    expect(store.handlesOf).not.toHaveBeenCalled();
+    // The same page whoever paid, or nobody.
+    const none = await setup({ rsvps: cancelled(), seed: seed([]) });
+    const plain = (page: string) => page.replace(/nonce="[^"]*"/g, '');
+    expect(plain((await none.req.get(PAY)).text)).toBe(plain(res.text));
+  });
+
+  it('signed out after the host removed the fee: what to do, and no sign-in that would be refused', async () => {
+    const { req } = await setup({
+      rsvps: cancelled(),
+      seed: seed([paid()], 'removed'),
+    });
+    const res = await req.get(PAY);
+    expect(res.status).toBe(200);
+    const text = squash(res.text);
+    expect(text).toContain('There is nothing to pay any more.');
+    expect(text).toMatch(
+      /Message your host, <bdi>Sample Dee<\/bdi>, on Meetup\. Say how and when you paid, and give the code from your payment note\./,
+    );
+    expect(text).toMatch(
+      /Refunds come from <bdi>Sample<\/bdi>, the same way you paid\./,
+    );
+    expect(text).toContain('Open the event on Meetup');
+    expect(text).not.toContain('auth/meetup/start');
+    expect(text).not.toMatch(HANDLE);
+    expect(text).not.toMatch(CODE);
+  });
+
+  it('fees hidden for the host: signed out, the address does not exist', async () => {
+    const { req } = await setup({
+      rsvps: cancelled(),
+      seed: seed([paid()]),
+      enabledFor: [],
+    });
+    const res = await req.get(PAY);
+    expect(res.status).toBe(404);
+    expect(res.text).not.toContain('Sample noodle night');
+  });
+
+  it('signed in without a payment row: the unchanged 404', async () => {
+    const { get, post, store, payments } = await signedIn({
       rsvps: cancelled(),
       seed: seed([paid({ meetupMemberId: '5001', state: 'says_paid' })]),
     });
-    for (const res of [await req.get(PAY), await get()]) {
-      expect(res.status).toBe(404);
-      expect(res.text).toContain('No pay page here');
-      expect(res.text).not.toContain('cancelled');
-      expect(res.text).not.toContain('Sample noodle night');
-      expect(res.text).not.toMatch(CODE);
-    }
+    const res = await get();
+    expect(res.status).toBe(404);
+    expect(res.text).toContain('No pay page here');
+    expect(res.text).not.toContain('cancelled');
+    expect(res.text).not.toContain('Sample noodle night');
+    expect(res.text).not.toMatch(CODE);
     expect((await post('said', { slug: SLUG, method: 'venmo' })).status).toBe(
       404,
     );

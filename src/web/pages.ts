@@ -1731,6 +1731,10 @@ form.pay-status{flex-wrap:wrap}
 form.pay-status .txt{flex:1 1 9rem}
 .pay-status .txt span{display:block;font-size:var(--t-sm);color:var(--muted)}
 .pay-status.ok .txt span{color:inherit}
+.after-ask{margin:var(--s4) 0 0}
+.after-ask h2{margin:0 0 var(--s1)}
+.after-ask p{margin:0 0 var(--s2)}
+.after-ask>:last-child{margin-bottom:0}
 .signin{text-align:center;padding:var(--s4) 0 var(--s2)}
 .signin .button{min-width:240px;justify-content:center}
 .lockrow{display:flex;gap:var(--s3);align-items:center;padding:10px var(--s3);border:1px dashed var(--field);
