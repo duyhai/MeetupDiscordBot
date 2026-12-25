@@ -323,6 +323,43 @@ describe('leadership, never hosted, not linked', () => {
     );
   });
 
+  it('corrects a mark after closing, asked live, and never their own', async () => {
+    const w = await world();
+    const marked = (memberId: string): CheckinMark => ({
+      eventId: EVENT_ID,
+      memberId,
+      answer: 'no-show',
+      markedBy: COHOST_ID,
+      markedAt: START,
+    });
+    w.marks.set(KAI, marked(KAI));
+    w.marks.set(ME, marked(ME));
+    w.state.at = new Date(END.getTime() + 8 * 24 * HOUR);
+    await signIn(w.phone);
+    const page = await w.phone.get(FROM_NOTE);
+    expect(page.text).toContain(`data-ci-change="${KAI}"`);
+    expect(page.text).not.toContain(`data-ci-change="${ME}"`);
+    const correct = (memberId: string) =>
+      w.phone.post(`${PAGE}/mark`, {
+        _csrf: csrfOf(page),
+        memberId,
+        answer: 'here',
+        seen: 'no-show',
+      });
+
+    expect((await correct(ME)).status).toBe(400);
+    expect(w.mark).not.toHaveBeenCalled();
+    expect((await correct(KAI)).status).toBe(303);
+    expect(w.mark).toHaveBeenCalledWith(
+      expect.objectContaining({ memberId: KAI, markedBy: ME, late: true }),
+    );
+
+    // The role is gone: the next press is refused.
+    w.state.leaders.clear();
+    expect((await correct(KAI)).status).toBe(404);
+    expect(w.mark).toHaveBeenCalledTimes(1);
+  });
+
   it('cannot mark themself, and can still finish', async () => {
     const w = await world();
     w.state.event = {

@@ -908,8 +908,10 @@ function closedCard(d: Draw): SafeHtml {
 
 /**
  * People who were marked and then left the going list: shown, never counted.
- * Rows can be landed on only once closed: the page script of an open
- * check-in takes a row's id to mean the person is still on the list.
+ * For a host, rows can be landed on only once closed: in an open check-in the
+ * page script takes a row's id to mean the person is still on the list.
+ * Leadership's rows (`lateRow`) always can: a mark that was refused is then
+ * told in the row, where they can correct it.
  */
 function leftSection(d: Draw, closed = false): SafeHtml | '' {
   const { view, ctx } = d;
