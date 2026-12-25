@@ -28,7 +28,7 @@ const NOV = { year: 2026, month: 11 };
 (POSTGRES_AVAILABLE ? describe : describe.skip)(
   'PostgresNoShowSourcesRepository',
   () => {
-    let schema: { drop(): Promise<void> };
+    let schema: Awaited<ReturnType<typeof useIsolatedSchema>>;
     let pool: pg.Pool;
     let repo: PostgresNoShowSourcesRepository;
     let checkin: PostgresCheckinRepository;
@@ -204,6 +204,85 @@ const NOV = { year: 2026, month: 11 };
           { counts: false, site_said: 'matched', by: LEAD_2 },
         ]);
       });
+
+      it.each(['attended', 'unmarked', 'excused'] as const)(
+        'Meetup says %s since: "They were there" still puts it back',
+        async (meetupSaid) => {
+          await mark('9005', '1001', AT, 'here');
+          await decide();
+          expect(await decide({ counts: false, meetupSaid })).toBe('saved');
+          const { mark: now, log } = await record();
+          expect(now.answer).toBe('here');
+          expect(log.at(-1)).toBe(`leadership:${LEAD} no-show > here`);
+          expect((await repo.forEvents(['9005'])).decisions).toEqual([
+            expect.objectContaining({
+              counts: false,
+              meetupSaid,
+              siteSaid: 'here',
+            }),
+          ]);
+        },
+      );
+
+      it('counted once more after Meetup changed: the old value is not lost', async () => {
+        await mark('9005', '1001', AT, 'here');
+        await decide();
+        expect(await decide({ meetupSaid: 'attended' })).toBe('saved');
+        expect((await record()).log).toHaveLength(2);
+        await decide({ counts: false, meetupSaid: 'attended' });
+        expect((await record()).mark.answer).toBe('here');
+      });
+
+      it('a host said no-show again after it was counted: that stays', async () => {
+        await mark('9005', '1001', AT, 'here');
+        await decide();
+        const later = (seconds: number) =>
+          new Date(Date.now() + seconds * 1000);
+        await mark('9005', '1001', later(60), 'here');
+        await mark('9005', '1001', later(61), 'no-show');
+        expect(await decide({ counts: false, meetupSaid: 'attended' })).toBe(
+          'saved',
+        );
+        expect((await record()).mark.answer).toBe('no-show');
+      });
+
+      it('a photo check that comes back keeps the day the host made it', async () => {
+        const check = async () =>
+          (
+            await pool.query<{ checked_at: Date; checked_by: string }>(
+              'SELECT checked_at, checked_by FROM member_photo_checks',
+            )
+          ).rows;
+        await mark('9005', '1001', AT, 'matched');
+        for (const _again of [1, 2]) {
+          /* eslint-disable no-await-in-loop */
+          await decide();
+          expect(await check()).toEqual([]);
+          await decide({ counts: false });
+          expect(await check()).toEqual([{ checked_at: AT, checked_by: HOST }]);
+          /* eslint-enable no-await-in-loop */
+        }
+      });
+
+      it.each([
+        ['forgiven', 'attended'],
+        ['here', 'excused'],
+      ] as const)(
+        'a forgiveness taken back, %s here and %s on Meetup: both answers are taken',
+        async (answer, meetupSaid) => {
+          await mark('9005', '1001', AT, answer);
+          // Without that there is nothing to decide.
+          await expect(decide({ meetupSaid })).rejects.toThrow(RangeError);
+          await forgive();
+          await forgive({ forgiven: false });
+          expect(await decide({ meetupSaid, counts: false })).toBe('saved');
+          expect((await record()).mark.answer).toBe(answer);
+          expect(await decide({ meetupSaid })).toBe('saved');
+          expect((await record()).mark.answer).toBe('no-show');
+          expect(await decide({ meetupSaid, counts: false })).toBe('saved');
+          expect((await record()).mark.answer).toBe(answer);
+        },
+      );
 
       it('"They were there" alone changes no mark, and a late drop has none', async () => {
         await mark('9005', '1001', AT, 'here');
@@ -484,6 +563,68 @@ const NOV = { year: 2026, month: 11 };
       } finally {
         await reader.query('ROLLBACK');
         reader.release();
+      }
+    });
+
+    it('a start does not look at tables of the same name that are being dropped', async () => {
+      const other = `${schema.name}_other`;
+      await pool.query(`CREATE SCHEMA ${other}`);
+      const dropping = await pool.connect();
+      // Without an index the server tries the cheaper condition first, for
+      // every table that has a check of that name. Which way it reads
+      // otherwise changes with its statistics.
+      const starting = new pg.Pool({
+        connectionString: `${process.env.DATABASE_URL}${encodeURIComponent(
+          ' -c enable_indexscan=off -c enable_bitmapscan=off',
+        )}`,
+        max: 1,
+      });
+      try {
+        for (const [ensure, table, column] of [
+          [ensureCheckinSchema, 'event_checkin_notes', 'kind'],
+          [ensureNoShowDecisionSchema, 'no_show_decisions', 'site_said'],
+        ] as const) {
+          /* eslint-disable no-await-in-loop */
+          // The other one has its checks under the same names; ours is from
+          // before a value was added, so the start has to look further.
+          await pool.query(
+            `CREATE TABLE ${other}.${table} (LIKE ${table} INCLUDING CONSTRAINTS);
+             ALTER TABLE ${table}
+               DROP CONSTRAINT ${table}_${column}_check,
+               ADD CONSTRAINT ${table}_${column}_check CHECK (${column} <> '')`,
+          );
+          await dropping.query('BEGIN');
+          await dropping.query(`DROP TABLE ${other}.${table}`);
+          let done = false;
+          const start = ensure(starting).finally(() => {
+            done = true;
+          });
+          // Handled below; the drop ends first.
+          start.catch(() => undefined);
+          const { rows } = await dropping.query<{ pid: number }>(
+            'SELECT pg_backend_pid() AS pid',
+          );
+          const waits = async () =>
+            (
+              await pool.query(
+                'SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))',
+                [rows[0].pid],
+              )
+            ).rowCount;
+          while (!done && !(await waits())) {
+            await new Promise((resolve) => {
+              setTimeout(resolve, 20);
+            });
+          }
+          await dropping.query('COMMIT');
+          await start;
+          /* eslint-enable no-await-in-loop */
+        }
+      } finally {
+        await dropping.query('ROLLBACK');
+        dropping.release();
+        await starting.end();
+        await pool.query(`DROP SCHEMA ${other} CASCADE`);
       }
     });
 

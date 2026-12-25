@@ -405,11 +405,12 @@ function caseBody(v: CardView): SafeHtml | '' {
         ? html`<p class="note info">
             ${
               c.counted.length === 0
-                ? 'No no-show counts here any more.'
-                : 'With one counted no-show, this is now a warning.'
+                ? html`No no-show from this month counts any more. The card
+                  leaves this month's report when it is built again, in about 15
+                  minutes.`
+                : html`With one counted no-show, this is now a warning. The card
+                  changes when the report is built again, in about 15 minutes.`
             }
-            The card changes when the report is built again, in about 15
-            minutes.
           </p>`
         : ''
     }

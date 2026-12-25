@@ -645,16 +645,17 @@ imported; ones already stored stay as they are and can still be lifted.
   - *Our own record.* "Count as a no-show" also corrects our check-in mark, in
     the same transaction. The check-in log keeps who (`leadership:` and their
     Discord id), when and the old value. Changing the decision to "They were
-    there" puts the old value back. Nothing is written to Meetup: its API has
-    no way to change attendance.
+    there" puts the old value back, whatever Meetup says by then, unless a
+    host marked the person again since. Nothing is written to Meetup: its API
+    has no way to change attendance.
   - *Forgiving.* A no-show stays on record. One that is forgiven counts
     nowhere, and is listed under Forgiven on the month's page. Leadership has
     the last word: once they counted, forgave or took one back, a host's
     answer is refused.
   - *After an answer* the workspace page shows the new count at once. The
     stored report, Home and the history follow at the next 15-minute check.
-    Until then a card with too few no-shows left offers no message and no
-    suspension.
+    Until then a card with too few no-shows left, or with none from its own
+    month, offers no message and no suspension.
   - *The reads* go through one file, `src/lib/noShows/facts.ts`. A read that
     fails also fails the build, so no smaller number is ever saved. Once this
     is marked built, a switch that cannot be read also stops the Hall of Fame

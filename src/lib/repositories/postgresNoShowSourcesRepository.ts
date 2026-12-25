@@ -10,8 +10,10 @@ import {
   SiteSays,
   canBeDecided,
   decisionHolds,
+  isTakenBack,
   leadershipSpoke,
   recordAfter,
+  withoutForgiveness,
 } from '../noShows/merge.js';
 import { Period, parsePeriodKey, periodDate } from '../reports/period.js';
 import {
@@ -75,7 +77,9 @@ const FORGIVENESS_COLUMNS = `
  * Re-makes a column's check when it does not have every value yet. Behind a
  * catalog read (as in dashboardPool.ts): ALTER TABLE takes a lock that waits
  * for every reader and holds up the ones after it, so a table that is up to
- * date must only be read.
+ * date must only be read. The CASE keeps the server from reading a check of
+ * the same name in another schema: it picks the order of conditions itself,
+ * and that read fails when the other table is being dropped.
  */
 const widenCheckSql = (
   table: string,
@@ -88,7 +92,9 @@ BEGIN
     SELECT 1 FROM pg_constraint
      WHERE conname = '${table}_${column}_check'
        AND conrelid = to_regclass(quote_ident(current_schema()) || '.${table}')
-       AND pg_get_constraintdef(oid) LIKE ALL (ARRAY[${values.map((v) => `'%''${v}''%'`).join(', ')}])
+       AND CASE WHEN conrelid = to_regclass(quote_ident(current_schema()) || '.${table}')
+         THEN pg_get_constraintdef(oid) LIKE ALL (ARRAY[${values.map((v) => `'%''${v}''%'`).join(', ')}])
+         ELSE false END
   ) THEN
     ALTER TABLE ${table}
       DROP CONSTRAINT IF EXISTS ${table}_${column}_check,
@@ -511,7 +517,8 @@ export class PostgresNoShowSourcesRepository {
    * Leadership's answer to one difference; a second one replaces it, and the
    * log keeps both. Counting it also corrects our own check-in mark to a
    * no-show, and answering that they were there puts back what that had
-   * replaced, all in one transaction. The decision keeps what our mark said
+   * replaced, whatever Meetup says by then, unless a host marked it again
+   * since; all in one transaction. The decision keeps what our mark said
    * before, and check-in's log who changed it, when, and both answers.
    *
    * Nothing is saved when our mark or the last answer is not the one the
@@ -555,11 +562,19 @@ export class PostgresNoShowSourcesRepository {
         ) {
           return 'stale';
         }
-        if (!before && !canBeDecided(meetupSaid, input.siteSaid)) {
+        const said = isTakenBack(now.forgiveness)
+          ? withoutForgiveness(meetupSaid, input.siteSaid)
+          : { meetupSays: meetupSaid, siteSays: input.siteSaid };
+        if (!before && !canBeDecided(said.meetupSays, said.siteSays)) {
           throw new RangeError('not a no-show decision');
         }
+        // Our mark is the one the last answer left, whatever Meetup says now.
+        const isOurs =
+          before !== undefined &&
+          now.answer !== null &&
+          decisionHolds(before, before.meetupSaid, now.answer);
         /** What our mark said before leadership changed it, if it did. */
-        const siteSaid = stands ? before.siteSaid : input.siteSaid;
+        const siteSaid = stands || isOurs ? before.siteSaid : input.siteSaid;
         const values = [
           eventId,
           memberId,

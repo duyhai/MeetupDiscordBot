@@ -71,7 +71,7 @@ const difference = (
   ...over,
 });
 const siteRead = {
-  eventIds: ['9005', '9019'],
+  eventIds: ['9005', '9019', '9026'],
   marks: 'x',
   allDecisions: 0,
   allForgiveness: 0,
@@ -174,6 +174,18 @@ async function setup(options: Options = {}) {
     classification: 'warning',
     ...options.row,
   });
+  const workspace = fakeWorkspace({
+    rows: [row],
+    months: [
+      {
+        period: SEPT,
+        snapshotId: 41,
+        snapshotBuiltAt: BUILT_AT,
+        syncedAt: BUILT_AT,
+      },
+    ],
+    events: [],
+  });
   const { req } = await makeApp({
     now: () => PAGE_NOW.getTime(),
     protectedRoutes: (r) =>
@@ -182,19 +194,7 @@ async function setup(options: Options = {}) {
         pages: fakePageDeps({
           isLeadership,
           workspaceActions: actions,
-          workspace: async () =>
-            fakeWorkspace({
-              rows: [row],
-              months: [
-                {
-                  period: SEPT,
-                  snapshotId: 41,
-                  snapshotBuiltAt: BUILT_AT,
-                  syncedAt: BUILT_AT,
-                },
-              ],
-              events: [],
-            }),
+          workspace: async () => workspace,
           snapshots: async () =>
             fakeSnapshots([
               seedRow('no_show', SEPT, options.payload ?? payload(), {
@@ -234,7 +234,7 @@ async function setup(options: Options = {}) {
         ...body,
       });
   };
-  return { get, post, live, decide, forgive, isLeadership, actions };
+  return { get, post, live, decide, forgive, isLeadership, actions, workspace };
 }
 
 /** What a reader sees of a page, on one line. */
@@ -389,6 +389,19 @@ describe('marks that differ, for leadership', () => {
       );
     },
   );
+
+  it('the host said no-show again after it was counted: no word that our record goes back', async () => {
+    const { get } = await setup({
+      payload: payload({ differences: [difference({ decision: 'count' })] }),
+      live: {
+        marks: [mark('9005', '1001', 'no-show')],
+        decisions: [decision({ beforeMark: true })],
+      },
+    });
+    const text = words(section((await get(MONTH)).raw));
+    expect(text).toContain('If you change it, it no longer counts.');
+    expect(text).not.toContain('goes back to what it was');
+  });
 
   it('a mark changed after the decision: it stands, and both answers are there again', async () => {
     const { get } = await setup({
@@ -891,6 +904,63 @@ describe('forgiving a no-show from a card', () => {
     expect(actions.perform).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [2, [ONE, TWO, THREE]],
+    [1, [TWO, THREE]],
+  ])(
+    "the month's only no-show is forgiven, %i older left: nothing to send or record",
+    async (_older, counted) => {
+      const { get, post, actions } = await setupCard({
+        payload: {
+          ...suspension(counted),
+          siteRead: { ...siteRead, eventIds: ['9026'] },
+        },
+        live: { marks, forgiveness: [at('9026')] },
+      });
+      const text = words(cardOf((await get(MONTH)).raw));
+      expect(text).toContain(
+        "No no-show from this month counts any more. The card leaves this month's report when it is built again, in about 15 minutes.",
+      );
+      expect(text).toContain('Counted no-shows: 0');
+      expect(text).not.toContain('this is now a warning');
+      expect(text).not.toContain('Suspend member');
+      expect(text).not.toContain('Send warning');
+      expect(text).not.toContain('Record suspension');
+      const confirm = await get(`${MONTH}/rows/1/suspend`);
+      expect(confirm.text).toContain('Too few no-shows count now');
+      expect(confirm.raw).not.toContain('value="record_suspension"');
+      const res = await post(`${MONTH}/rows/1`, {
+        action: 'record_suspension',
+        confirm: 'yes',
+        version: '1',
+        date: '2026-09-15',
+      });
+      expect(res.headers.location).toContain('result=marks-changed');
+      expect(actions.perform).not.toHaveBeenCalled();
+    },
+  );
+
+  it('the switch off: recording a suspension reads nothing more than before', async () => {
+    const { post, actions, workspace } = await setupCard({
+      on: false,
+      live: undefined,
+    });
+    // Whatever the page itself reads to come back to the card, unwired.
+    const plain = await setupCard({ wired: false });
+    for (const one of [post, plain.post]) {
+      // eslint-disable-next-line no-await-in-loop
+      await one(`${MONTH}/rows/1`, {
+        action: 'record_suspension',
+        confirm: 'yes',
+        version: '1',
+        date: '2026-09-15',
+      });
+    }
+    expect(actions.perform).toHaveBeenCalledOnce();
+    const reads = (of: typeof workspace) => vi.mocked(of).getRow.mock.calls;
+    expect(reads(workspace)).toEqual(reads(plain.workspace));
+  });
+
   it('two left, or the switch off: the suspension is recorded as before', async () => {
     for (const options of [
       { live: { marks, forgiveness: [at('9005')] } },
@@ -928,7 +998,7 @@ describe('forgiving a no-show from a card', () => {
     });
     const text = words(cardOf((await get(MONTH)).raw));
     expect(text).toContain('Counted no-shows: 0');
-    expect(text).toContain('No no-show counts here any more.');
+    expect(text).toContain('No no-show from this month counts any more.');
     expect(text).not.toContain('Send warning');
     expect(text).not.toContain('Forgive a no-show');
   });

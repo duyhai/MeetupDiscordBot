@@ -302,9 +302,11 @@ function answerButtons(e: MarkEntry, v: View): SafeHtml {
       ${both}`;
   }
   const corrected = recordAfter(e.decision) !== siteSaid;
-  const undone = corrected
-    ? ' and our check-in record goes back to what it was'
-    : '';
+  // A host who marked it again since had the last word on our record.
+  const undone =
+    corrected && !e.decision.beforeMark
+      ? ' and our check-in record goes back to what it was'
+      : '';
   return html`${decided}
     ${
       corrected
@@ -668,7 +670,8 @@ export async function loadPageMarks(
     body: await pageBody(deps, answer, lists, notice, input),
     cardLines: (memberId) =>
       cardLines(mine(memberId), leader ? listOf : undefined),
-    caseNow: (noShowCase) => caseNow(noShowCase, all),
+    caseNow: (noShowCase) =>
+      caseNow(noShowCase, all, payload.siteRead.eventIds),
     forgiveButton: (noShowCase, row) => {
       return leader
         ? forgiveButton(noShowCase, mine(noShowCase.member.id), {

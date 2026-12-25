@@ -38,6 +38,7 @@ export async function suspensionStillStands(
   const live = await noShowMarks.live(markEventIds(mine));
   return (
     live === undefined ||
-    caseNow(noShowCase, markEntries(mine, live)).classification === 'suspension'
+    caseNow(noShowCase, markEntries(mine, live), payload.siteRead.eventIds)
+      .classification === 'suspension'
   );
 }

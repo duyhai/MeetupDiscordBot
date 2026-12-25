@@ -144,7 +144,7 @@ export const WORKSPACE_RESULT_MESSAGES = {
   'day-changed':
     'The day changed since you opened this; check the length for today. Nothing was recorded.',
   'marks-changed':
-    'Too few no-shows count now for a suspension: one was forgiven or decided since this report. ' +
+    'Too few no-shows count now for a suspension from this month: one was forgiven or decided since this report. ' +
     'Nothing was recorded. The card updates in about 15 minutes.',
   synced: 'The workspace was updated from the stored report.',
   current: 'The workspace already matches the stored report.',
@@ -435,10 +435,15 @@ export function registerWorkspaceActionRoutes(
     }
     let result: WorkspaceActionResult;
     try {
-      if (action === 'record_suspension' && deps.noShowMarks) {
+      const { noShowMarks } = deps;
+      if (action === 'record_suspension' && noShowMarks) {
         const stands = await withDeadline(
           WORKSPACE_REQUEST_DEADLINE_MS,
           async () => {
+            // Off: nothing more is read than before.
+            if (!(await noShowMarks.on())) {
+              return true;
+            }
             const row = await (await deps.workspace()).getRow(period, rowId);
             // Without a row, the action itself says so.
             return (

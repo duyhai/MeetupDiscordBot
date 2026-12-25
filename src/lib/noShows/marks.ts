@@ -258,10 +258,15 @@ export const countToDecide = (
 /**
  * A case without what stopped counting since its report was built. Never
  * with more: what counts now and did not then waits for the next report.
+ *
+ * Like the report, a month has a case only for someone with a no-show that
+ * counts at one of its own events (`monthEventIds`). Without one, none is
+ * left, however many older ones they have.
  */
 export function caseNow(
   noShowCase: NoShowCasePayload,
   entries: readonly MarkEntry[],
+  monthEventIds: readonly string[],
 ): NoShowCasePayload {
   const gone = new Set(
     entries
@@ -270,12 +275,16 @@ export function caseNow(
       )
       .map((e) => e.event.id),
   );
-  const counted = noShowCase.counted.filter((event) => !gone.has(event.id));
-  return counted.length === noShowCase.counted.length
-    ? noShowCase
-    : {
-        ...noShowCase,
-        counted,
-        classification: counted.length > 1 ? 'suspension' : 'warning',
-      };
+  const left = noShowCase.counted.filter((event) => !gone.has(event.id));
+  if (left.length === noShowCase.counted.length) {
+    return noShowCase;
+  }
+  const counted = left.some((event) => monthEventIds.includes(event.id))
+    ? left
+    : [];
+  return {
+    ...noShowCase,
+    counted,
+    classification: counted.length > 1 ? 'suspension' : 'warning',
+  };
 }

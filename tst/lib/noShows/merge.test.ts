@@ -275,6 +275,36 @@ describe('a no-show is forgiven, or that is taken back', () => {
     );
   });
 
+  it('taken back by leadership, then decided: the answer holds', () => {
+    const back = forgive('leadership', false);
+    // The mark says forgiven, or Meetup says excused: both are a no-show now.
+    for (const [site, meetup, differs, source] of [
+      ['forgiven', 'attended', 'differs:no-show/attended', 'site'],
+      ['here', 'excused', 'differs:here/no-show', 'both'],
+    ] as const) {
+      expect(outcome(site, meetup, NONE, [], back)).toBe(differs);
+      expect(
+        outcome(
+          site,
+          meetup,
+          NONE,
+          [{ ...AT, counts: false, meetupSaid: meetup, siteSaid: site }],
+          back,
+        ),
+      ).toBe(`${differs}:were-there`);
+      // Counting it made our record a no-show.
+      expect(
+        outcome(
+          'no-show',
+          meetup,
+          NONE,
+          [{ ...AT, counts: true, meetupSaid: meetup, siteSaid: site }],
+          back,
+        ),
+      ).toBe(`counts:${source} ${differs}:count`);
+    }
+  });
+
   it('taken back by the host: as if nobody had forgiven it', () => {
     const back = forgive('host', false);
     ANSWERS.forEach((answer) =>

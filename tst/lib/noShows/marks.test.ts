@@ -336,6 +336,8 @@ describe('a case, as it is now', () => {
       source: 'meetup' as const,
     })),
   });
+  /** The report's own month has all three events, unless told otherwise. */
+  let month = ['9005', '9019', '9026'];
   const after = (...ids: string[]) =>
     caseNow(
       three,
@@ -345,6 +347,7 @@ describe('a case, as it is now', () => {
           forgiveness: ids.map((eventId) => forgiveness({ eventId })),
         }),
       ),
+      month,
     );
 
   it('loses what is forgiven, and is a warning with fewer than two', () => {
@@ -360,12 +363,22 @@ describe('a case, as it is now', () => {
     expect(after('9005', '9019', '9026').counted).toEqual([]);
   });
 
+  it('is gone when nothing of the month itself counts, however many older ones do', () => {
+    month = ['9026'];
+    expect(after('9005').counted).toHaveLength(2);
+    expect(after('9026')).toMatchObject({
+      classification: 'warning',
+      counted: [],
+    });
+    expect(after('9005', '9026').counted).toEqual([]);
+  });
+
   it('is only about that person', () => {
     const other = { ...three, member: member('1002') };
     const entries = markEntries(
       report({ cases: [three] }),
       live(null, { forgiveness: [forgiveness()] }),
     );
-    expect(caseNow(other, entries)).toBe(other);
+    expect(caseNow(other, entries, ['9005'])).toBe(other);
   });
 });

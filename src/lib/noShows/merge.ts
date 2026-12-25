@@ -102,6 +102,25 @@ export const decisionHolds = (
   recordAfter(decision) === siteSays &&
   decision.beforeMark !== true;
 
+/**
+ * What both sides say once leadership took a forgiveness back: an excuse on
+ * Meetup or a host's forgiveness is the no-show it was about.
+ */
+export function withoutForgiveness<M extends MeetupSaid, S extends SiteSays>(
+  meetupSays: M,
+  siteSays: S,
+): { meetupSays: M | 'no-show'; siteSays: S | 'no-show' } {
+  return {
+    meetupSays: meetupSays === 'excused' ? 'no-show' : meetupSays,
+    siteSays: siteSays === 'forgiven' ? 'no-show' : siteSays,
+  };
+}
+
+/** Whether leadership took a forgiveness back, and nobody forgave it since. */
+export const isTakenBack = (
+  forgiveness: Pick<NoShowForgiveness, 'forgiven' | 'role'> | null | undefined,
+): boolean => forgiveness?.role === 'leadership' && !forgiveness.forgiven;
+
 /** Whether these two marks contradict each other: what a first answer is about. */
 export function canBeDecided(
   meetupSaid: MeetupSaid,
@@ -241,7 +260,8 @@ function settleMarks(
 
 /** The rule for one person at one event. */
 export function settle(known: Known): Settled {
-  const { decision, forgiveness } = known;
+  const { forgiveness } = known;
+  let { decision } = known;
   // A yes and nobody on the list are one thing: Meetup has no mark.
   let meetupSays: MeetupSaid =
     known.meetup === undefined || known.meetup === 'yes'
@@ -250,10 +270,18 @@ export function settle(known: Known): Settled {
   let siteSays: SiteSays =
     known.site ??
     (known.drop && isSureDrop(known.drop) ? 'late-drop' : 'unmarked');
-  if (forgiveness?.role === 'leadership' && !forgiveness.forgiven) {
-    // Taken back by leadership: no host's forgiveness undoes that.
-    meetupSays = meetupSays === 'excused' ? 'no-show' : meetupSays;
-    siteSays = siteSays === 'forgiven' ? 'no-show' : siteSays;
+  if (isTakenBack(forgiveness)) {
+    // No host's forgiveness undoes that. The decision keeps the marks as
+    // they were, so it is read in the same way.
+    ({ meetupSays, siteSays } = withoutForgiveness(meetupSays, siteSays));
+    if (decision) {
+      const said = withoutForgiveness(decision.meetupSaid, decision.siteSaid);
+      decision = {
+        ...decision,
+        meetupSaid: said.meetupSays,
+        siteSaid: said.siteSays,
+      };
+    }
   }
   const settled = settleMarks(meetupSays, siteSays, decision);
   if (!forgiveness?.forgiven) {

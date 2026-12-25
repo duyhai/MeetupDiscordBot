@@ -60,7 +60,12 @@ const addIndexSql = (name: string, index: string) =>
     `SELECT 1 WHERE to_regclass(quote_ident(current_schema()) || '.${name}') IS NOT NULL`,
     `CREATE ${index}`,
   );
-/** Re-makes a check that does not name every one of `values` yet. */
+/**
+ * Re-makes a check that does not name every one of `values` yet. The CASE
+ * keeps the server from reading a check of the same name in another schema:
+ * it picks the order of conditions itself, and that read fails when the
+ * other table is being dropped.
+ */
 const renewCheckSql = (
   table: string,
   name: string,
@@ -71,7 +76,9 @@ const renewCheckSql = (
     `SELECT 1 FROM pg_constraint
       WHERE conname = '${name}'
         AND conrelid = to_regclass(quote_ident(current_schema()) || '.${table}')
-        AND pg_get_constraintdef(oid) LIKE ALL (ARRAY[${values.map((v) => `'%''${v}''%'`).join(', ')}])`,
+        AND CASE WHEN conrelid = to_regclass(quote_ident(current_schema()) || '.${table}')
+          THEN pg_get_constraintdef(oid) LIKE ALL (ARRAY[${values.map((v) => `'%''${v}''%'`).join(', ')}])
+          ELSE false END`,
     `ALTER TABLE ${table}
       DROP CONSTRAINT IF EXISTS ${name},
       ADD CONSTRAINT ${name} CHECK (${check})`,
@@ -258,6 +265,7 @@ export async function lockCheckinMark(
 /**
  * The photo check that belongs to a mark: `matched` records one, and any
  * change away from it removes the one this event made (see `mark`).
+ * `mark.at`: when the photo was checked.
  */
 async function followPhotoCheck(
   client: pg.PoolClient,
@@ -319,9 +327,26 @@ export async function correctCheckinMark(
      VALUES ($1, $2, $3, $4, $5, $6)`,
     [eventId, memberId, from, to, `leadership:${by}`, at],
   );
+  // One that comes back is as old as the host's own mark.
+  const checked =
+    to === 'matched'
+      ? await client.query<{ at: string }>(
+          `SELECT at::text AS at FROM event_checkin_log
+            WHERE event_id = $1 AND member_id = $2 AND new_answer = 'matched'
+              AND old_answer IS DISTINCT FROM new_answer
+              AND actor NOT LIKE 'leadership:%'
+            ORDER BY id DESC LIMIT 1`,
+          [eventId, memberId],
+        )
+      : undefined;
   await followPhotoCheck(
     client,
-    { eventId, memberId, markedBy: rows[0].marked_by, at },
+    {
+      eventId,
+      memberId,
+      markedBy: rows[0].marked_by,
+      at: checked?.rows[0]?.at ?? at,
+    },
     from,
     to,
   );

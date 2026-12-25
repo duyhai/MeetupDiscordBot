@@ -313,6 +313,16 @@ function pages(
         },
       ],
       [
+        // Drew's only no-show of the month itself; the other two are older.
+        'none-this-month',
+        '?mark=forgiven&row=2',
+        {
+          ...base(),
+          siteRead: { ...base().siteRead, eventIds: ['9026'] },
+        },
+        { forgiveness: [KAIS, forgave('1002', '9026')] },
+      ],
+      [
         'taken-back',
         '?mark=taken-back',
         base(undefined, true),
