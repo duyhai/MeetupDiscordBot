@@ -1,6 +1,7 @@
 import { Logger } from 'tslog';
 import { RewardRoleLevels } from '../../constants.js';
 import { GqlMeetupClient } from '../client/meetup/gqlClient.js';
+import { ReadNotThere } from '../noShows/attendance.js';
 import { BadgeCounts, getBadgeCounts } from './badgeCounts.js';
 import { syncRewardRoles } from './onboardUser.js';
 import { VerifyContext } from './verifyContext.js';
@@ -18,11 +19,13 @@ export async function getBadges(
     userId,
     username,
   }: Pick<VerifyContext, 'guild' | 'userId' | 'username'>,
+  /** Tests only: our own no-shows. */
+  readNotThere?: ReadNotThere,
 ): Promise<BadgeCounts> {
   logger.info(`Getting badges for ${username}`);
 
-  const { hostedCount, attendedCount, attendedOnMeetup } =
-    await getBadgeCounts(meetupClient);
+  const { hostedCount, attendedCount, attendedOnMeetup, marksUnread } =
+    await getBadgeCounts(meetupClient, readNotThere);
   logger.info(JSON.stringify({ hostedCount, attendedCount }));
 
   const levels: RewardRoleLevels[] = [500, 100, 50, 20, 5, 1];
@@ -33,7 +36,11 @@ export async function getBadges(
   await syncRewardRoles(
     guild,
     userId,
-    { hosting: hostingRewards, attendance: attendanceRewards },
+    // With our no-shows unreadable the attendance badges stay as they are,
+    // none given and none taken: the next sync that can read them decides.
+    marksUnread
+      ? { hosting: hostingRewards }
+      : { hosting: hostingRewards, attendance: attendanceRewards },
     // A no-show on our site never takes a badge away that they already have.
     attendedOnMeetup === undefined
       ? {}

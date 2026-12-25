@@ -28,6 +28,8 @@ const logger = new Logger({ name: 'noShowAttendance' });
 
 /** The longest a page waits for this before it shows Meetup's numbers alone. */
 export const NOT_THERE_DEADLINE_MS = 1_000;
+/** A read the pages share is no longer shared after this long without an answer. */
+export const SHARED_READ_GIVE_UP_MS = 3_000;
 
 /** Our side of one person at one event of the snapshot, as stored. */
 export interface AttendanceFact {
@@ -195,11 +197,16 @@ let pageRead: Promise<NotThere | undefined> | undefined;
 /**
  * Pages that ask at the same time share one read, so a slow or stuck
  * database costs them one connection of the small pool together, not one
- * each. Kept until it really ends, also after the pages stopped waiting.
+ * each. It stays shared after the pages stopped waiting, but not for ever:
+ * past SHARED_READ_GIVE_UP_MS the next page starts a new one, so one read
+ * that never answers does not turn our marks off, and a database that hangs
+ * gets one more read per that time at most. A late answer goes nowhere.
  */
 function sharedPageRead(): Promise<NotThere | undefined> {
   if (pageRead === undefined) {
-    const mine = read(NOT_THERE_DEADLINE_MS);
+    const mine = withDeadline(SHARED_READ_GIVE_UP_MS, () =>
+      read(NOT_THERE_DEADLINE_MS),
+    );
     pageRead = mine;
     const done = () => {
       pageRead = undefined;
@@ -226,21 +233,31 @@ export function readNotThere(
 export type ReadNotThere = () => Promise<NotThere | undefined>;
 
 /**
+ * Never rejects. `unread`: the switch counts, or cannot be read, and our
+ * marks could not be read; for whoever keeps or gives something for good.
+ */
+export async function tryNotThere(
+  ask: ReadNotThere = () => readNotThere(),
+): Promise<{ notThere?: NotThere; unread: boolean }> {
+  try {
+    return { notThere: await ask(), unread: false };
+  } catch (error: unknown) {
+    logger.warn(
+      `Our no-show marks could not be read, counting Meetup's alone: ${error instanceof Error ? error.name : 'Error'}`,
+    );
+    return { unread: true };
+  }
+}
+
+/**
  * For a page: when our marks cannot be read, Meetup's numbers stand, as with
  * the switch off. A person keeps the credit rather than losing a real one,
  * and no page breaks or shows 0.
  */
 export async function notThereOrNone(
-  read: ReadNotThere = () => readNotThere(),
+  ask?: ReadNotThere,
 ): Promise<NotThere | undefined> {
-  try {
-    return await read();
-  } catch (error: unknown) {
-    logger.warn(
-      `Our no-show marks could not be read, counting Meetup's alone: ${error instanceof Error ? error.name : 'Error'}`,
-    );
-    return undefined;
-  }
+  return (await tryNotThere(ask)).notThere;
 }
 
 /** The same events with our no-shows out of their attendance; an unknown one stays unknown. */

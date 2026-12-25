@@ -2,7 +2,7 @@ import { Logger } from 'tslog';
 
 import Configuration from '../../configuration.js';
 import { GqlMeetupClient } from '../client/meetup/gqlClient.js';
-import { ReadNotThere, notThereOrNone } from '../noShows/attendance.js';
+import { ReadNotThere, tryNotThere } from '../noShows/attendance.js';
 import { countHostedEvents } from './countHostedEvents.js';
 
 const logger = new Logger({ name: 'badgeCounts' });
@@ -12,6 +12,11 @@ export interface BadgeCounts {
   hostedCount: number;
   /** Meetup's own count, when a no-show on our site made it smaller. */
   attendedOnMeetup?: number;
+  /**
+   * Our no-shows could not be read, so attendedCount may hold one: no badge
+   * may be given for it, as a badge stays.
+   */
+  marksUnread?: true;
 }
 
 /**
@@ -70,10 +75,11 @@ export async function getBadgeCounts(
   const userInfo = await meetupClient.getUserInfo();
 
   const onMeetup = await meetupClient.getSelfPastRsvpCount(groupId);
+  const { notThere, unread } = await tryNotThere(readNotThere);
   const missed = await stillCounted(
     meetupClient,
     groupId,
-    (await notThereOrNone(readNotThere))?.missedBy(userInfo.self.id) ?? [],
+    notThere?.missedBy(userInfo.self.id) ?? [],
   );
 
   // Server-filtered by hostId, so this pages over the member's own hosted
@@ -84,6 +90,7 @@ export async function getBadgeCounts(
     hostedCount: await countHostedEvents(meetupClient, userInfo.self.id),
     attendedCount: Math.max(0, onMeetup - missed),
     ...(missed > 0 && { attendedOnMeetup: onMeetup }),
+    ...(unread && { marksUnread: true as const }),
   };
   logger.info(`Badge counts: ${JSON.stringify(counts)}`);
   return counts;

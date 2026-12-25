@@ -1,3 +1,4 @@
+import type { Guild } from 'discord.js';
 import pg from 'pg';
 import {
   afterAll,
@@ -9,8 +10,11 @@ import {
   vi,
 } from 'vitest';
 
+import { REWARD_ROLES } from '../../src/constants.js';
 import type { CheckinAnswer } from '../../src/lib/checkin/types.js';
 import { FEATURES, FeatureKey } from '../../src/lib/features/flags.js';
+import type { GqlMeetupClient } from '../../src/lib/client/meetup/gqlClient.js';
+import { getBadges } from '../../src/lib/helpers/getBadges.js';
 import { attendedCount } from '../../src/lib/hostingPath/progress.js';
 import {
   LeaderboardView,
@@ -342,6 +346,83 @@ const NOW = new Date('2026-12-01T20:00:00Z');
         ...today,
         wrapped: { ...today.wrapped, marksUnread: true },
       });
+    });
+
+    it('badges: none is given or taken while our marks cannot be read, and the next sync gives it', async () => {
+      const { attendance, hosting } = REWARD_ROLES;
+      /** The member's roles after a sync; Meetup counts five events for them. */
+      const sync = async (held: string[]) => {
+        let roles = held;
+        const guild = {
+          members: {
+            fetch: async () => ({
+              roles: {
+                cache: new Map(held.map((id) => [id, { id }])),
+                set: async (ids: string[]) => {
+                  roles = ids;
+                },
+              },
+            }),
+          },
+        } as unknown as Guild;
+        const meetup = {
+          getUserInfo: async () => ({ self: { id: '1003' } }),
+          getSelfPastRsvpCount: async () => 5,
+          getGroupEvents: async () => ({
+            groupByUrlname: {
+              id: 'g',
+              events: {
+                edges: [
+                  { node: { id: 'h1', title: 'Sample', status: 'PAST' } },
+                ],
+                pageInfo: { hasNextPage: false, endCursor: null },
+                totalCount: 1,
+              },
+            },
+          }),
+        } as unknown as GqlMeetupClient;
+        await getBadges(meetup, { guild, userId: LEAD, username: 'Sample' });
+        return [...roles].sort();
+      };
+      const without = async <T>(table: string, run: () => Promise<T>) => {
+        await pool.query(`ALTER TABLE ${table} RENAME TO ${table}_gone`);
+        try {
+          return await run();
+        } finally {
+          await pool.query(`ALTER TABLE ${table}_gone RENAME TO ${table}`);
+        }
+      };
+      const MARKS = 'event_checkin_marks';
+      const given = [hosting[1], attendance[5]].sort();
+
+      feature.built = true;
+      await setStage('check-in', 'on');
+      await setStage('no-shows-both-sources', 'on');
+      for (const table of [MARKS, 'feature_flags']) {
+        // No new attendance badge, the hosting one as always.
+        // eslint-disable-next-line no-await-in-loop
+        expect(await without(table, () => sync([])), table).toEqual([
+          hosting[1],
+        ]);
+        // One they have stays as it is: not raised and not taken.
+        // eslint-disable-next-line no-await-in-loop
+        const kept = await without(table, () => sync([attendance[1]]));
+        expect(kept, table).toEqual([hosting[1], attendance[1]].sort());
+      }
+      // Readable again: the next sync gives it.
+      expect(await sync([attendance[1]])).toEqual(given);
+
+      // Switch off, check-in off, or locked: as today, without our tables.
+      await setStage('no-shows-both-sources', 'off');
+      expect(await without(MARKS, () => sync([]))).toEqual(given);
+      await setStage('no-shows-both-sources', 'on');
+      await setStage('check-in', 'off');
+      expect(await without(MARKS, () => sync([]))).toEqual(given);
+      await setStage('check-in', 'on');
+      feature.built = false;
+      expect(
+        await without(MARKS, () => without('feature_flags', () => sync([]))),
+      ).toEqual(given);
     });
   },
 );

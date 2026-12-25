@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GqlMeetupClient } from '../../../src/lib/client/meetup/gqlClient.js';
 import { Event, Rsvp } from '../../../src/lib/client/meetup/types.js';
 import { FEATURES } from '../../../src/lib/features/flags.js';
+import { PostgresFeatureFlagRepository } from '../../../src/lib/repositories/postgresFeatureFlagRepository.js';
+import { PostgresNoShowSourcesRepository } from '../../../src/lib/repositories/postgresNoShowSourcesRepository.js';
 import { getBadgeCounts } from '../../../src/lib/helpers/badgeCounts.js';
 import {
   WhereHaveWeMetDeps,
@@ -15,7 +17,9 @@ import {
 } from '../../../src/lib/leaderboard/leaderboard.js';
 import {
   AttendanceFact,
+  NOT_THERE_DEADLINE_MS,
   NotThere,
+  SHARED_READ_GIVE_UP_MS,
   notThereFrom,
   notThereOrNone,
   readNotThere,
@@ -238,6 +242,69 @@ describe('reading our marks', () => {
     expect(forAttendance).toHaveBeenCalledTimes(1);
   });
 
+  describe('shared by the pages', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+    /** `flagsRead` answers each time a read asks for the switches. */
+    const production = (flagsRead: () => Promise<unknown>) => {
+      feature.built = true;
+      vi.useFakeTimers();
+      vi.spyOn(PostgresNoShowSourcesRepository, 'instance').mockResolvedValue({
+        forAttendance: async () => [fact()],
+      } as unknown as PostgresNoShowSourcesRepository);
+      return vi
+        .spyOn(PostgresFeatureFlagRepository, 'instance')
+        .mockImplementation(
+          flagsRead as () => Promise<PostgresFeatureFlagRepository>,
+        );
+    };
+    const flags = {
+      get: async () => ({ stage: 'on', percent: 100 }),
+      firstOnAt: async () => SINCE,
+    };
+    /** One page: it stops waiting after its own second. */
+    const page = async () => {
+      const answer = notThereOrNone();
+      await vi.advanceTimersByTimeAsync(NOT_THERE_DEADLINE_MS);
+      return answer;
+    };
+
+    it('a read that never answers is given up on, and a later page gets our marks', async () => {
+      let late: (value: unknown) => void = () => undefined;
+      const asked = production(() => Promise.resolve(flags));
+      asked.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            late = resolve;
+          }),
+      );
+      expect(await page()).toBeUndefined();
+      // Still the same read: nobody starts another one yet.
+      expect(await page()).toBeUndefined();
+      expect(asked).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(SHARED_READ_GIVE_UP_MS);
+      expect((await page())?.has('e1', 'm1')).toBe(true);
+      // Its late answer changes nothing for the pages after it.
+      late({ ...flags, get: async () => ({ stage: 'off', percent: 0 }) });
+      expect((await page())?.has('e1', 'm1')).toBe(true);
+    });
+
+    it('while nothing answers, at most one new read starts per give-up', async () => {
+      const asked = production(() => new Promise(() => {}));
+      const pages: Promise<unknown>[] = [];
+      for (let ms = 0; ms < 3 * SHARED_READ_GIVE_UP_MS; ms += 100) {
+        pages.push(notThereOrNone());
+        // eslint-disable-next-line no-await-in-loop
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      expect(asked).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(SHARED_READ_GIVE_UP_MS);
+      await Promise.all(pages);
+    });
+  });
+
   it('a failed read leaves a page with Meetup’s numbers', async () => {
     expect(await notThereOrNone(down)).toBeUndefined();
   });
@@ -353,12 +420,23 @@ describe('badges', () => {
   it('asks Meetup nothing more for someone without a mark, or with the switch off', async () => {
     const { client, listed } = setup(FIVE);
     const others = missing(['e1', 'm2']);
-    for (const read of [reads(others), undefined, down]) {
+    for (const read of [reads(others), undefined]) {
       // eslint-disable-next-line no-await-in-loop
       const counts = await getBadgeCounts(client, read);
       expect(counts.attendedCount).toBe(5);
       expect(counts).not.toHaveProperty('attendedOnMeetup');
+      expect(counts).not.toHaveProperty('marksUnread');
     }
+    expect(listed).not.toHaveBeenCalled();
+  });
+
+  it('our marks unreadable: Meetup’s count, and it says that it is not checked', async () => {
+    const { client, listed } = setup(FIVE);
+    expect(await getBadgeCounts(client, down)).toEqual({
+      attendedCount: 5,
+      hostedCount: 0,
+      marksUnread: true,
+    });
     expect(listed).not.toHaveBeenCalled();
   });
 

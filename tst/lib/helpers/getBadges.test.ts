@@ -3,19 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { GqlMeetupClient } from '../../../src/lib/client/meetup/gqlClient.js';
 import { getBadges } from '../../../src/lib/helpers/getBadges.js';
 import { syncRewardRoles } from '../../../src/lib/helpers/onboardUser.js';
-import {
-  NotThere,
-  notThereOrNone,
-} from '../../../src/lib/noShows/attendance.js';
+import { NotThere } from '../../../src/lib/noShows/attendance.js';
 
 vi.mock('../../../src/lib/helpers/onboardUser.js', () => ({
   syncRewardRoles: vi.fn().mockResolvedValue(undefined),
-}));
-vi.mock('../../../src/lib/noShows/attendance.js', async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import('../../../src/lib/noShows/attendance.js')
-  >()),
-  notThereOrNone: vi.fn(),
 }));
 
 const USER = {
@@ -47,12 +38,12 @@ describe('getBadges with a no-show marked on our site', () => {
   beforeEach(() => vi.mocked(syncRewardRoles).mockClear());
 
   it('the badge follows the smaller count, and one they already have may stay', async () => {
-    vi.mocked(notThereOrNone).mockResolvedValue(
-      new NotThere([
-        { eventId: 'e1', memberId: '1001', onList: true, storedCount: 9 },
-      ]),
-    );
-    expect((await getBadges(client, USER)).attendedCount).toBe(4);
+    const marks = new NotThere([
+      { eventId: 'e1', memberId: '1001', onList: true, storedCount: 9 },
+    ]);
+    expect(
+      (await getBadges(client, USER, async () => marks)).attendedCount,
+    ).toBe(4);
     expect(syncRewardRoles).toHaveBeenCalledWith(
       USER.guild,
       USER.userId,
@@ -62,12 +53,23 @@ describe('getBadges with a no-show marked on our site', () => {
   });
 
   it('is as before with none', async () => {
-    vi.mocked(notThereOrNone).mockResolvedValue(undefined);
+    // Locked, as it ships: the production read answers without a database.
     expect((await getBadges(client, USER)).attendedCount).toBe(5);
     expect(syncRewardRoles).toHaveBeenCalledWith(
       USER.guild,
       USER.userId,
       { hosting: undefined, attendance: 5 },
+      {},
+    );
+  });
+
+  it('our marks unreadable: attendance badges are left alone, hosting ones are not', async () => {
+    const down = () => Promise.reject(new Error('marks are down'));
+    expect((await getBadges(client, USER, down)).attendedCount).toBe(5);
+    expect(syncRewardRoles).toHaveBeenCalledWith(
+      USER.guild,
+      USER.userId,
+      { hosting: undefined },
       {},
     );
   });

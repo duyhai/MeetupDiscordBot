@@ -21,8 +21,7 @@ import {
 import {
   NotThere,
   ReadNotThere,
-  notThereOrNone,
-  readNotThere,
+  tryNotThere,
   withoutNoShows,
 } from '../noShows/attendance.js';
 import { CachedWrapped, WRAPPED_STATS_VERSION } from './cache.js';
@@ -308,15 +307,7 @@ export async function buildWrappedYear(
 ): Promise<CachedWrapped> {
   const now = deps.now ?? (() => new Date());
   const startedMs = now().getTime();
-  let marksUnread = false;
-  const notThere = await notThereOrNone(async () => {
-    try {
-      return await (deps.notThere ?? (() => readNotThere()))();
-    } catch (error: unknown) {
-      marksUnread = true;
-      throw error;
-    }
-  });
+  const { notThere, unread: marksUnread } = await tryNotThere(deps.notThere);
   const sources = sourcesWithout(asRead, linkedMeetupId, notThere);
   const noShows = noShowPrint(asRead, year, notThere);
 
