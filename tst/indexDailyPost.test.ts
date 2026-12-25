@@ -86,6 +86,7 @@ vi.mock('../src/web/dashboardDeps.js', () => ({
   setDashboardClient: vi.fn(),
 }));
 vi.mock('../src/web/host/hostDeps.js', () => ({
+  productionFinishTickDeps: vi.fn(),
   productionReminderTickDeps: vi.fn(),
   setHostClient: vi.fn(),
 }));

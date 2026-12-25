@@ -12,6 +12,7 @@ import type {
   StoredFlag,
 } from '../../../src/lib/repositories/postgresFeatureFlagRepository.js';
 
+import type { AccountIds } from '../../../src/lib/hosts/accountIds.js';
 import { ChecklistKey } from '../../../src/lib/hosts/reviewChecklist.js';
 
 import { BanIdentity, BanRow, BanState } from '../../../src/lib/bans/types.js';
@@ -579,6 +580,14 @@ export function fakeBans(
             .map((r) => r.memberId)
             .filter((id) => memberIds.includes(id)),
         ),
+    ),
+    bannedAmong: vi.fn(
+      async ({ meetupIds }: AccountIds): Promise<AccountIds> => ({
+        meetupIds: tab('active')
+          .map((r) => r.memberId)
+          .filter((id) => meetupIds.includes(id)),
+        discordIds: [],
+      }),
     ),
     identitiesOf: vi.fn(
       async (banIds: number[]): Promise<Map<number, BanIdentity[]>> => {

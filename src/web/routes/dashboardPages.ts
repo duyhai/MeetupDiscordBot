@@ -131,6 +131,7 @@ export type BanPageReader = Pick<
   | 'countByState'
   | 'getPhoto'
   | 'activeMemberIds'
+  | 'bannedAmong'
   | 'identitiesOf'
 >;
 

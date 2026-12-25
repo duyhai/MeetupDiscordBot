@@ -3,6 +3,7 @@ import { Logger } from 'tslog';
 
 import { recommendedSuspensionDays } from '../helpers/noShowReport.js';
 import { linkWindow } from '../workspace/months.js';
+import { bannedAmong } from './bannedAccounts.js';
 import {
   DASHBOARD_CONNECTION_TIMEOUT_MS,
   DASHBOARD_LOCK_CLASS,
@@ -190,16 +191,6 @@ export const MEMBER_LOCK_KEYS_SQL = `SELECT DISTINCT hashtext('suspension:' || m
 
 /** insertMany's lock_timeout: the dashboard transactions' value. */
 export const INSERT_MANY_LOCK_TIMEOUT_SQL = `SET LOCAL lock_timeout = '${DASHBOARD_LOCK_TIMEOUT_MS}ms'`;
-
-/**
- * Whether member_bans exists where an unqualified name resolves: a database
- * whose dashboard never ran has no bans, and the command must still work.
- */
-export const BANS_TABLE_PRESENT_SQL = `SELECT to_regclass('member_bans') IS NOT NULL AS present`;
-
-/** The batch's members with an active (unlifted) ban; a lifted ban does not block. */
-export const ACTIVE_BANNED_SQL = `SELECT DISTINCT member_id FROM member_bans
-  WHERE lifted_at IS NULL AND member_id = ANY($1::text[]) ORDER BY member_id`;
 
 /**
  * The member's earliest live record sharing a day with $2 (UTC midnight)
@@ -533,17 +524,10 @@ export class PostgresSuspensionRepository implements SuspensionRepository {
           k,
         ]);
       }
-      const present = await client.query<{ present: boolean }>(
-        BANS_TABLE_PRESENT_SQL,
-      );
-      const banned =
-        present.rows[0]?.present === true
-          ? (
-              await client.query<{ member_id: string }>(ACTIVE_BANNED_SQL, [
-                memberIds,
-              ])
-            ).rows.map((r) => r.member_id)
-          : [];
+      const { meetupIds: banned } = await bannedAmong(client, {
+        meetupIds: memberIds,
+        discordIds: [],
+      });
       const refused = new Set(banned);
       const inserted: SuspensionRecord[] = [];
       const overlapping: NonNullable<InsertManyResult['overlapping']> = [];
