@@ -435,7 +435,7 @@ export interface HostRouterDeps {
   ) => Promise<VerificationSummary>;
   /**
    * The bot's member Meetup token store (30-day sliding TTL, silent
-   * refresh): a host Meetup sign-in keeps its set here, so "Verify on
+   * refresh): a host Meetup sign-in keeps its set here, so "Link
    * Discord" can run without a second Meetup step. Owners as in
    * meetupTokens: a Discord id, or { meetup } before a Discord link.
    */

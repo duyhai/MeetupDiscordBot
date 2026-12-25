@@ -237,7 +237,7 @@ export function verifyResultPage(
   join: ServerJoinResult,
 ): string {
   return hostLayout({
-    title: result.kind === 'verified' ? 'Verified' : 'Verify on Discord',
+    title: result.kind === 'verified' ? 'Verified' : 'Your Discord account',
     nonce,
     user: session,
     current: 'home',

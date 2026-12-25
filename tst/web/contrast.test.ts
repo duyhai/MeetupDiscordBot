@@ -97,7 +97,11 @@ const TEXT_PAIRS: [string, string][] = [
     'fg',
     bg,
   ]),
-  ...['bg', 'surface', 'raised'].map((bg): [string, string] => ['muted', bg]),
+  // On --accent-soft: the line on Home's Link Discord row.
+  ...['bg', 'surface', 'raised', 'accent-soft'].map((bg): [string, string] => [
+    'muted',
+    bg,
+  ]),
   // Links and ghost buttons, at rest, on hover and as the current tab.
   // The calendar's plain + also sits on the busy shadings.
   ...[

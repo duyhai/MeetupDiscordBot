@@ -830,6 +830,7 @@ describe('Link your Discord account: joining the server and running Verify', () 
     leaderOnceLinked(app);
     const refused = await link(app.req, app.sid, app.session().csrfToken);
     expect(refused.back.text).toContain('Linked, not in our server yet');
+    expect(refused.back.text).toContain('<title>Your Discord account');
     expectLeaderHeader(refused.back.text);
   });
 
