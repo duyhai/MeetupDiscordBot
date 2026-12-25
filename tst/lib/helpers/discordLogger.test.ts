@@ -131,7 +131,7 @@ describe('discordLogger', () => {
     );
     expect(
       sendMock.mock.calls.map(
-        ([payload]) => (payload as { nonce?: string }).nonce,
+        (call) => (call as unknown as [{ nonce?: string }])[0].nonce,
       ),
     ).toEqual(['abc', 'abc']);
   });
