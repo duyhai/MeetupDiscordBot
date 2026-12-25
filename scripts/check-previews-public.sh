@@ -27,6 +27,9 @@
 # text are Storybook's own fonts (sb-common-assets/nunito-sans-*.woff2);
 # any other kind of file, a NUL byte in a text file, and a .br, .gz or .map
 # file each fail: nothing publishes those.
+#
+# A look that breaks (a tool that stops, a file or folder that cannot be
+# read) fails too: it found nothing because it did not look.
 set -uo pipefail
 # Bytes, not a language's letters: the same answer on every machine.
 export LC_ALL=C
@@ -49,10 +52,21 @@ OUT_FULL="$PWD"
 END='[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
 problems=""
 add() { problems="${problems}${1}"$'\n'; }
+broken() {
+  echo "::error title=The previews could not be checked::$1 did not work, so nobody knows whether the built previews hold real data. They are not published like this."
+  exit 1
+}
+# grep, without NUL bytes in its answer. It says 0 for "found" and 1 for
+# "nothing there"; anything else means that it did not look everywhere.
+# Always used as `x=$(scan ...) || broken "..."` (pipefail is on).
+scan() { { grep "$@"; [ $? -le 1 ]; } | tr -d '\000'; }
 
 # What the folder may hold: text, and Storybook's own fonts. A font is not
 # read, so nothing else may pass as one (name, folder and first bytes).
+files=$(find . -type f) || broken "Listing the files"
+count=0
 while IFS= read -r file; do
+  count=$((count + 1))
   case "$file" in
     ./sb-common-assets/nunito-sans-*.woff2)
       [ "$(head -c 4 "$file")" = "wOF2" ] || add "$file: named like a font but is not one"
@@ -68,17 +82,25 @@ while IFS= read -r file; do
       add "$file: not a kind of file the previews publish (text, or one of Storybook's own fonts)"
       ;;
   esac
-done < <(find . -type f)
+done <<< "$files"
 
 # The patterns, for anywhere in the folder. -a: every file is text, whatever
 # is in it.
 AT='(&(amp;)?(#0*64|#[xX]0*40|commat);|%40|'$'\357\274\240'')'
-allowed=$(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$ALLOWED" | grep -E '^[0-9]+$' || true)
+allowed=$(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$ALLOWED" | scan -E '^[0-9]+$') || broken "Reading the list of allowed numbers"
+
+# grep gives every number with all the letters and digits glued to its end,
+# and what stands before it; sed keeps those of 8 to 16 digits and nothing
+# else. What comes after a number is not part of the find: it may be what
+# stands before the next one ("2147483647,312345678").
+# A JavaScript escape (\n, \x2F, \u002F) ends in a letter or a digit that is
+# not one of the text, so a number may follow it directly.
+ESCAPE='\\[bfnrtv]|\\x[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}'
 
 # Looks through the folder it stands in. $1: said after each find.
 look() {
-  local found numbers number where
-  found=$(grep -rEnoa \
+  local found numbers number where part own
+  found=$(scan -rEnoa \
     -e '[0-9]{17,}' \
     -e "[A-Za-z0-9._%+-]+@$END" \
     -e "[A-Za-z0-9._+-]+$AT$END" \
@@ -94,14 +116,24 @@ look() {
     -e '/Users/[A-Za-z0-9._-]+' \
     -e '/home/[A-Za-z0-9._-]+/' \
     -e '(^|[^A-Za-z0-9._/-])/home/[A-Za-z0-9._-]+' \
-    --exclude='leaflet.*' --exclude='*.woff2' . | tr -d '\000' || true)
+    --exclude='leaflet.*' --exclude='*.woff2' .) || broken "The search for ids, addresses and keys"
   [ -n "$found" ] && add "$found$1"
 
   # In our own output: any other long number that nobody listed as made up.
-  numbers=$(grep -rEnoa '(^|[^0-9A-Za-z.])[0-9]{8,16}($|[^0-9A-Za-z])' \
-    --exclude='leaflet.*' --exclude='*.woff2' page assets index.json index.html iframe.html 2>/dev/null \
-    | tr -d '\000' \
-    | sed -E 's/^(.*:[0-9]+):[^0-9]*([0-9]{8,16})[^0-9]*$/\2 \1/' || true)
+  # The folder itself has every part of it (grep breaks on a missing one); a
+  # decoded copy has only what was changed. -H: the file's name, also when
+  # there is only one to read.
+  own=(page assets index.json index.html iframe.html)
+  if [ -n "$1" ]; then
+    own=()
+    for part in page assets index.json index.html iframe.html; do
+      [ -e "$part" ] && own+=("$part")
+    done
+    [ ${#own[@]} -gt 0 ] || return 0
+  fi
+  numbers=$(scan -rHEnoa "(^|[^0-9A-Za-z.]|$ESCAPE)[0-9]+[0-9A-Za-z]*" \
+    --exclude='leaflet.*' --exclude='*.woff2' "${own[@]}" \
+    | sed -nE "s/^(.*:[0-9]+):([^0-9A-Za-z.]|$ESCAPE)?([0-9]{8,16})\$/\\3 \\1/p") || broken "The search for long numbers"
   if [ -n "$numbers" ]; then
     while IFS=' ' read -r number where; do
       # Looked up here, not with `printf | grep -q`: grep stops at its match,
@@ -122,7 +154,7 @@ look ''
 # again until none is left: an outside link holds its address encoded, and
 # there the F of %2F stands right before a member's number. Each round is a
 # copy of the files it changed, in a folder of its own (1, 2, ...).
-decoded=$(mktemp -d) || exit 1
+decoded=$(mktemp -d) || broken "Making a folder for the decoded text"
 trap 'rm -rf "$decoded"' EXIT
 if ! find . -type f ! -name '*.woff2' ! -name 'leaflet.*' -print0 | perl -0ne '
   BEGIN { use File::Path qw(make_path); use File::Basename qw(dirname); $to = shift @ARGV; }
@@ -137,7 +169,7 @@ if ! find . -type f ! -name '*.woff2' ! -name 'leaflet.*' -print0 | perl -0ne '
     print $out $text;
     close($out) or die "cannot write $copy\n";
   }' "$decoded"; then
-  add "the percent escapes could not be decoded, so nothing in them was looked at"
+  broken "Decoding the percent escapes"
 fi
 for round in "$decoded"/*/; do
   [ -d "$round" ] || continue
@@ -147,9 +179,9 @@ done
 cd "$OUT_FULL" || exit 1
 
 # Files nothing publishes.
-extra=$(find . -type f \( -name '*.br' -o -name '*.gz' -o -name '*.map' \) | head -20)
+extra=$(find . -type f \( -name '*.br' -o -name '*.gz' -o -name '*.map' \)) || broken "The search for files nothing publishes"
 [ -n "$extra" ] && add "$extra (a compressed copy or a source map: not published)"
-maps=$(grep -rlI 'sourceMappingURL=' page 2>/dev/null || true)
+maps=$(scan -rlI 'sourceMappingURL=' page) || broken "The search for source maps"
 [ -n "$maps" ] && add "$maps (names a source map that is not published)"
 
 if [ -n "$problems" ]; then
@@ -157,4 +189,4 @@ if [ -n "$problems" ]; then
   printf '%s' "$problems" | cut -c1-200 | head -40
   exit 1
 fi
-echo "Nothing in $(find . -type f | wc -l | tr -d ' ') files looks like real data: no email address, token, key or Discord-sized number anywhere, and no unlisted number of 8 or more digits in the pages, stories and story list."
+echo "Nothing in $count files looks like real data: no email address, token, key or Discord-sized number anywhere, and no unlisted number of 8 or more digits in the pages, stories and story list."

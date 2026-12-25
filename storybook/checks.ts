@@ -93,6 +93,14 @@ function readings(text: string): string[] {
 }
 
 /**
+ * A number of 8 to 16 digits standing alone. A JavaScript escape before it
+ * (`\n`, `\x2F`, `\u002F`) ends in a letter or a digit that is not one of the
+ * text, so a number right after it stands alone too.
+ */
+const ALONE =
+  /(?<=(?<![0-9A-Za-z.])|\\(?:[bfnrtv]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}))[0-9]{8,16}(?![0-9A-Za-z])/g;
+
+/**
  * Things that look like real data in text that will be public: 17 or more
  * digits in a row wherever they are (a Discord id, also glued to letters or
  * after a dot), an email address in any spelling, a token or key, a phone
@@ -120,8 +128,7 @@ export function findLeaks(text: string, rules: LeakRules = {}): string[] {
 function leaksIn(text: string, rules: LeakRules): string[] {
   const found: string[] = text.match(/[0-9]{17,}/g) ?? [];
   if (rules.own) {
-    const alone = /(?<![0-9A-Za-z.])[0-9]{8,16}(?![0-9A-Za-z])/g;
-    for (const [run] of text.matchAll(alone)) {
+    for (const [run] of text.matchAll(ALONE)) {
       if (!rules.allowed?.has(run)) {
         found.push(run);
       }

@@ -31,10 +31,11 @@ signed out.
   seconds, both folders are removed, an older build included.
 - CI (`.github/workflows/node.js.yml`) runs that script on every push, in
   the `previews` job. On `main` the `publish-previews` job then publishes
-  the folder to GitHub Pages. Only that job may write to Pages (every other
-  job's token can only read), one publish runs at a time, and every action
-  in the workflow is named by its full commit
-  (`tst/storybook/workflow.test.ts` fails otherwise).
+  the folder to GitHub Pages, once that job and the `build` job (lint and
+  the unit tests) are green; otherwise it is skipped. Only the publish job
+  may write to Pages (every other job's token can only read), one publish
+  runs at a time, and every action in the workflow is named by its full
+  commit (`tst/storybook/workflow.test.ts` fails otherwise).
 - **A failed publish is quiet.** Heroku deploys a commit on `main` only
   when every check on it has passed, and the publish job is one of those
   checks. So that the previews can never hold back a deploy of the app, the
@@ -96,8 +97,9 @@ does the `previews` job, when:
 - in our own output (`page/`, `assets/`, `index.json`, `index.html`,
   `iframe.html`) a number of 8 to 16 digits is found that is not listed in
   `made-up-numbers.txt` (a Meetup member id or a phone number without
-  separators looks like that). The list holds six constants of Storybook's
-  own code and no fixture id: fixtures use short ids;
+  separators looks like that), also right after a JavaScript escape such as
+  `\n` or `\u002F`. The list holds six constants of Storybook's own code and
+  no fixture id: fixtures use short ids;
 - any of these is found once the text's percent escapes are decoded, also
   what was encoded more than once. An outside link becomes one to the note
   page with its address encoded, so a member's number stands right after
@@ -108,7 +110,8 @@ does the `previews` job, when:
 CI then looks a second time with other code
 (`scripts/check-previews-public.sh`, `grep` over the whole folder, and over
 a copy with the percent escapes decoded),
-so a mistake in one of the two is caught by the other.
+so a mistake in one of the two is caught by the other. A look that breaks
+(a tool that stops, a file that cannot be read) fails the job as well.
 
 Each page also carries its own content security policy (a `<meta>`, since
 a folder of files sends no headers; `render.ts` `contentPolicy`): scripts
