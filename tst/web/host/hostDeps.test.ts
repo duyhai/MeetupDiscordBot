@@ -169,7 +169,7 @@ describe('cohostPageDeps (the production wiring of co-hosting)', () => {
       listByMemberId: async () => [],
     } as unknown as PostgresSuspensionRepository);
     vi.spyOn(PostgresBanRepository, 'instance').mockResolvedValue({
-      activeMemberIds: async () => new Set(['4242']),
+      isBanned: async () => true,
     } as unknown as PostgresBanRepository);
     const fetchGroupEvents = vi.fn().mockResolvedValue([]);
 

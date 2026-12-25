@@ -135,7 +135,6 @@ function memoryStore(seed: EventRequest[] = []) {
 
 function setup(
   options: {
-    meetupId?: string | undefined;
     resolution?: HostResolution;
     rows?: EventRequest[];
     decide?: (calls: number) => DecisionOutcome;
@@ -187,10 +186,6 @@ function setup(
     leadershipDeadlineMs: 20,
     newHost,
     now: () => NOW,
-    meetupIdForDiscord: vi.fn(async () => {
-      await Promise.resolve();
-      return 'meetupId' in options ? options.meetupId : MEETUP;
-    }),
     resolve: vi.fn(async () => options.resolution ?? HOST),
     store: async () => store,
     pastHostedCount: async () => 3,
@@ -318,7 +313,9 @@ describe('/meetup_request_event → the shared request row', () => {
   });
 
   it('nudges an unlinked member to Verify instead of failing', async () => {
-    const { deps, store } = setup({ meetupId: undefined });
+    const { deps, store } = setup({
+      resolution: { kind: 'refused', reason: 'not-linked' },
+    });
     const { interaction, editReply } = commandInteraction();
     await handleRequestCommand(deps, interaction, GOOD);
     expect(store.create).not.toHaveBeenCalled();
@@ -330,20 +327,27 @@ describe('/meetup_request_event → the shared request row', () => {
     expect(reply.content).toContain(`${ORIGIN}/host`);
   });
 
-  it('refuses a blacklisted member with no row', async () => {
-    const { deps, store } = setup({
-      resolution: { kind: 'refused', reason: 'blacklisted' },
-    });
-    const { interaction } = commandInteraction();
-    await expect(handleRequestCommand(deps, interaction, GOOD)).rejects.toThrow(
-      /cannot request/,
-    );
-    expect(store.create).not.toHaveBeenCalled();
-  });
+  it.each(['blacklisted', 'banned'] as const)(
+    'refuses a %s member with no row and no nudge',
+    async (reason) => {
+      const { deps, store } = setup({
+        resolution: { kind: 'refused', reason },
+      });
+      const { interaction } = commandInteraction();
+      await expect(
+        handleRequestCommand(deps, interaction, GOOD),
+      ).rejects.toThrow(/cannot request/);
+      expect(store.create).not.toHaveBeenCalled();
+    },
+  );
 
   it('lets a first-time host (no role, no events) request as a regular host', async () => {
     const { deps, store } = setup({
-      resolution: { kind: 'refused', reason: 'not-a-host' },
+      resolution: {
+        kind: 'member',
+        meetupMemberId: MEETUP,
+        discordUserId: DISCORD,
+      },
     });
     const { interaction } = commandInteraction();
     await handleRequestCommand(deps, interaction, GOOD);

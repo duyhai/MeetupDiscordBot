@@ -38,6 +38,7 @@ export function makeHostDeps(overrides: Partial<HostRouterDeps> = {}): {
   const deps: HostRouterDeps = {
     cache: async () => cache,
     resolve: vi.fn().mockResolvedValue(HOST),
+    isBanned: vi.fn().mockResolvedValue(false),
     discord: {
       buildLoginUrl: vi.fn(
         (state: string) =>

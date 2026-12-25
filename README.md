@@ -345,11 +345,17 @@ imported; ones already stored stay as they are and can still be lifted.
   that they checked it, and the other ban is never changed. Adding a ban for
   an account that another ban already lists records it and says so, or says
   that it could not check (a CSV import does neither). Removing an entry
-  deletes it: what it was cannot be looked up afterwards. Nothing but the ban
-  watch reads them: a tag does not block a
-  suspension or mark a card.
+  deletes it: what it was cannot be looked up afterwards. A recorded Meetup or
+  Discord account closes the host site and event requests to whoever uses it,
+  and stops them co-hosting; a name never does. Suspensions and no-show cards
+  ignore all of these.
   Each change posts to the moderation log with the ban number and the kind,
   never the id or name.
+- **An active ban closes the host site.** Signing in, pay links, linking an
+  account, `/meetup_request_event` and publishing a waiting request are all
+  refused. A session that is already open is checked at most once a minute,
+  and then ends. The page does not mention a ban. Lifting the ban opens
+  everything again at once. The staff dashboard goes by Discord roles only.
 - **Tables.** `member_bans`, `member_ban_identities`, `member_ban_hits` and
   `member_ban_watch_state` are created on first use under the dashboard schema
   lock, whatever the `ban-watch` flag. No migration step is needed on deploy:
