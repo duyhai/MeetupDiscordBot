@@ -1018,7 +1018,8 @@ describe('quiet notes to leadership', () => {
         name: 'Open',
         value: checkinNoteLinks({
           eventId: EVENT_ID,
-          hostId: HOST_ID,
+          sentBy: HOST_ID,
+          via: 'host',
           memberId: ANA,
         }),
       },
@@ -1035,6 +1036,26 @@ describe('quiet notes to leadership', () => {
     expect(squash((await app.get(PAGE)).text)).toContain(
       'Checked in. Leadership knows you were not sure. Nothing else for you to do.',
     );
+  });
+
+  it('one from leadership looking in never calls them the host', async () => {
+    const app = await setup({ who: LEADER_NEVER_HOSTED, isLeadership: true });
+    await app.post(`${PAGE}/mark`, { memberId: ANA, answer: 'not-sure' });
+    await app.post(`${PAGE}/note`, { kind: 'not-on-list' });
+    for (const n of [0, 1]) {
+      const entry = entryOf(app, n);
+      expect(JSON.stringify(entry).replaceAll('/host/', '/')).not.toMatch(
+        /\bhost\b/i,
+      );
+      expect(entry.fields).toContainEqual({
+        name: 'Sent by leadership',
+        value: 'Meetup member 8002',
+        inline: true,
+      });
+      expect(entry.fields?.at(-1)?.value).toContain(
+        "[Sender's Meetup profile](https://www.meetup.com/members/8002/)",
+      );
+    }
   });
 
   it('the mark stands and the host sees no error when the alert cannot be posted', async () => {

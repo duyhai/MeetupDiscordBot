@@ -16,7 +16,6 @@ import { SIGNIN_FOOTER } from '../ui/signinFooter.js';
 import { THEME_SCRIPT } from '../theme.js';
 import { CALENDAR_VIEW_SCRIPT } from './hostScripts.js';
 import { HOST_BASE, HostRole } from './hostSession.js';
-import { isCheckinPage } from './checkinReturn.js';
 import { isPayPath, safeReturnPath } from './returnTo.js';
 
 /** The host site's pages, in order. Links and labels are fixed. */
@@ -266,6 +265,8 @@ export function hostLoginPage(
   notice?: SafeHtml | string,
   /** Where the sign-in should end; anything safeReturnPath refuses is dropped. */
   next?: string,
+  /** `next` is a check-in page, and check-in is on: the words say so. */
+  fromCheckin = false,
 ): string {
   const safeNext = safeReturnPath(next);
   // Meetup only: Discord is linked after signing in, or from our server.
@@ -285,7 +286,7 @@ export function hostLoginPage(
           >
           We ask so that only people going to the event see the payment details.`,
       }
-    : safeNext !== undefined && isCheckinPage(safeNext)
+    : fromCheckin
       ? {
           pose: 'hello' as const,
           heading: 'Sign in to open check-in',

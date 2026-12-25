@@ -18,13 +18,14 @@ const checkinAddress = (eventId: string, memberId?: string): string =>
 
 /**
  * What to open from a note to leadership, one link per line: check-in, and
- * the Meetup profiles of the person and the host. Every address is made from
- * a number that was checked to be one; an id that is not gives no line.
- * Undefined when there is nothing to open.
+ * the Meetup profiles of the person and of whoever sent the note. Every
+ * address is made from a number that was checked to be one; an id that is
+ * not gives no line. Undefined when there is nothing to open.
  */
 export function checkinNoteLinks(ids: {
   eventId: string;
-  hostId: string;
+  sentBy: string;
+  via: 'host' | 'leadership';
   /** Left out for someone who is not on the list: no row, no profile. */
   memberId?: string;
 }): string | undefined {
@@ -33,9 +34,9 @@ export function checkinNoteLinks(ids: {
   };
   const eventId = known(ids.eventId);
   const memberId = known(ids.memberId);
-  const hostId = known(ids.hostId);
+  const sentBy = known(ids.sentBy);
   const person = memberId && meetupProfileUrl(memberId);
-  const host = hostId && meetupProfileUrl(hostId);
+  const sender = sentBy && meetupProfileUrl(sentBy);
   const lines = [
     ...(eventId
       ? [
@@ -46,7 +47,16 @@ export function checkinNoteLinks(ids: {
         ]
       : []),
     ...(person ? [link("Attendee's Meetup profile", person)] : []),
-    ...(host ? [link("Host's Meetup profile", host)] : []),
+    ...(sender
+      ? [
+          link(
+            ids.via === 'host'
+              ? "Host's Meetup profile"
+              : "Sender's Meetup profile",
+            sender,
+          ),
+        ]
+      : []),
   ];
   return lines.length > 0 ? lines.join('\n') : undefined;
 }

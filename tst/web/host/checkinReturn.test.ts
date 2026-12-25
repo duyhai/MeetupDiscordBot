@@ -65,9 +65,20 @@ describe('atPersonRow', () => {
 });
 
 describe('a link from a note, opened signed out', () => {
-  it('ends at the same row: the browser keeps no #row through a sign-in, the address does', async () => {
+  it.each([
+    ['with check-in on, at the same row', async () => true, '#p-1002'],
+    ['with it off, at the address as given', async () => false, ''],
+    [
+      'with its switch unreadable, the same',
+      async () => {
+        throw new Error('down');
+      },
+      '',
+    ],
+  ])('a host ends there %s', async (_name, checkin, row) => {
     const { req } = await makeHostApp({
       resolve: vi.fn().mockResolvedValue(HOST),
+      checkin,
     });
     const out = locationOf(await req.get(`${PAGE}?person=1002`));
     const next = out.searchParams.get('next') ?? '';
@@ -84,7 +95,7 @@ describe('a link from a note, opened signed out', () => {
           .map((name) => setCookie(start, name))
           .join('; '),
       );
-    expect(done.headers.location).toBe(`${PAGE}?person=1002#p-1002`);
+    expect(done.headers.location).toBe(`${PAGE}?person=1002${row}`);
   });
 });
 

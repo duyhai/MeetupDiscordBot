@@ -11,7 +11,8 @@ const base = {
   eventId: '900',
   eventTitle: 'Sample Dumpling Night',
   eventUrl: 'https://www.meetup.com/sample/events/900/',
-  hostId: '4242',
+  sentBy: '4242',
+  via: 'host' as const,
 };
 const openOf = (note: CheckinNote) =>
   checkinNoteEntry(note).fields?.find((field) => field.name === 'Open')?.value;
@@ -48,6 +49,19 @@ describe('the links in a check-in note', () => {
     },
   );
 
+  it("leadership's own note opens the sender's profile, not a host's", () => {
+    const [, , last] = linksOf({
+      ...base,
+      via: 'leadership',
+      kind: 'not-sure',
+      memberId: '1002',
+    });
+    expect(last).toEqual([
+      "Sender's Meetup profile",
+      'https://www.meetup.com/members/4242/',
+    ]);
+  });
+
   it('the addresses are the ones the site itself uses', () => {
     const [[, person]] = linksOf({
       ...base,
@@ -75,7 +89,7 @@ describe('the links in a check-in note', () => {
       openOf({
         ...base,
         eventId: 'x',
-        hostId: '../x',
+        sentBy: '../x',
         kind: 'not-on-list',
         text: '',
       }),
@@ -88,7 +102,8 @@ describe('the links in a check-in note', () => {
       eventId: id,
       eventTitle: '@'.repeat(400),
       eventUrl: `https://www.meetup.com/${'g'.repeat(100)}/events/${id}/`,
-      hostId: id,
+      sentBy: id,
+      via: 'leadership' as const,
     };
     for (const note of [
       { ...worst, kind: 'pass-on', memberId: id },

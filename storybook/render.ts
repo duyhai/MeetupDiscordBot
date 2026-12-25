@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { pacificDay } from '../src/lib/hosts/hostEvents.js';
 import { html, localUrl, staticRaw } from '../src/web/html.js';
 import { checkinBody } from '../src/web/host/checkinPage.js';
+import { isCheckinPage } from '../src/web/host/checkinReturn.js';
 import { cohostHome } from '../src/web/host/cohostHome.js';
 import { hostLayout, hostLoginPage } from '../src/web/host/hostLayout.js';
 import { homeBody } from '../src/web/host/hostPages.js';
@@ -197,7 +198,13 @@ const signin = (q: Query): string =>
         localUrl('/host/auth/discord/start'),
         '/host/events/900/checkin',
       )
-    : hostLoginPage(nonce, q.notice || undefined, q.next || undefined);
+    : hostLoginPage(
+        nonce,
+        q.notice || undefined,
+        q.next || undefined,
+        // As with check-in on: off, the words are the usual ones.
+        isCheckinPage(q.next ?? ''),
+      );
 
 const quiz = async (q: Query): Promise<string> =>
   routePage(q.results === '1' ? '/path/quiz/results' : '/path/quiz', q);

@@ -6,41 +6,74 @@ import type { CheckinNoteClaim, CheckinNoteKind } from './types.js';
 
 const logger = new Logger({ name: 'checkin' });
 
-/** The host's own words in a note: at most this many characters. */
+/** The sender's own words in a note: at most this many characters. */
 export const NOTE_TEXT_MAX = 200;
 
-/**
- * A quiet note from a host to leadership. It carries ids, never an
- * attendee's name, and nothing in it says why anyone is checked.
- */
-export type CheckinNote =
-  | {
-      /** A note, or words added to the host's newest one. */
-      kind: 'not-on-list' | 'not-on-list-add';
-      eventId: string;
-      eventTitle: string;
-      eventUrl: string;
-      hostId: string;
-      /** The host's optional words; empty when they gave none. */
-      text: string;
-    }
-  | {
-      kind: 'not-sure' | 'pass-on';
-      eventId: string;
-      eventTitle: string;
-      eventUrl: string;
-      hostId: string;
-      memberId: string;
-    };
+/** Who sent a note: a host of the event, or leadership looking in. */
+export interface NoteSender {
+  /** Their Meetup member id. */
+  sentBy: string;
+  via: 'host' | 'leadership';
+}
 
-export const NOTE_TITLES: Record<CheckinNoteKind, string> = {
+/**
+ * A quiet note to leadership. It carries ids, never an attendee's name, and
+ * nothing in it says why anyone is checked.
+ */
+export type CheckinNote = NoteSender &
+  (
+    | {
+        /** A note, or words added to the sender's newest one. */
+        kind: 'not-on-list' | 'not-on-list-add';
+        eventId: string;
+        eventTitle: string;
+        eventUrl: string;
+        /** The sender's optional words; empty when they gave none. */
+        text: string;
+      }
+    | {
+        kind: 'not-sure' | 'pass-on';
+        eventId: string;
+        eventTitle: string;
+        eventUrl: string;
+        memberId: string;
+      }
+  );
+
+const TITLES: Record<CheckinNoteKind, string> = {
   'not-on-list': 'Check-in: someone not on the list',
   'not-on-list-add': 'Check-in: more about someone not on the list',
   'not-sure': 'Check-in: host was not sure about a photo',
   'pass-on': 'Check-in: host has something to pass on',
 };
 
-export const NOTE_LAST_LINE = 'The host has been told not to confront anyone.';
+/** A note's words, by who sent it: leadership is never called the host. */
+const WORDS: Record<
+  NoteSender['via'],
+  {
+    titles: Record<CheckinNoteKind, string>;
+    sender: string;
+    saw: string;
+    lastLine: string;
+  }
+> = {
+  host: {
+    titles: TITLES,
+    sender: 'Host',
+    saw: 'What the host saw',
+    lastLine: 'The host has been told not to confront anyone.',
+  },
+  leadership: {
+    titles: {
+      ...TITLES,
+      'not-sure': 'Check-in: leadership was not sure about a photo',
+      'pass-on': 'Check-in: leadership has something to pass on',
+    },
+    sender: 'Sent by leadership',
+    saw: 'What they saw',
+    lastLine: 'They have been told not to confront anyone.',
+  },
+};
 
 /**
  * Text someone typed, made safe to show in Discord as plain words:
@@ -78,17 +111,22 @@ export function plainForDiscord(text: string, max: number): string {
 }
 
 export function checkinNoteEntry(note: CheckinNote): LogEntry {
+  const words = WORDS[note.via];
   const fields = [
     {
       name: 'Event',
       value: `[${plainForDiscord(note.eventTitle, 200)}](${note.eventUrl})`,
     },
-    { name: 'Host', value: `Meetup member ${note.hostId}`, inline: true },
+    {
+      name: words.sender,
+      value: `Meetup member ${note.sentBy}`,
+      inline: true,
+    },
   ];
   if ('text' in note) {
     const text = plainForDiscord(note.text, NOTE_TEXT_MAX);
     if (text !== '') {
-      fields.push({ name: 'What the host saw', value: text });
+      fields.push({ name: words.saw, value: text });
     }
   } else {
     fields.push({
@@ -101,7 +139,11 @@ export function checkinNoteEntry(note: CheckinNote): LogEntry {
   if (open !== undefined) {
     fields.push({ name: 'Open', value: open });
   }
-  return { title: NOTE_TITLES[note.kind], description: NOTE_LAST_LINE, fields };
+  return {
+    title: words.titles[note.kind],
+    description: words.lastLine,
+    fields,
+  };
 }
 
 export interface CheckinNoteDeps {
@@ -141,9 +183,9 @@ export async function sendCheckinNote(
   const claim = {
     eventId: note.eventId,
     kind: note.kind,
-    // A note with the host's words is about someone who is not a member here.
+    // A note with the sender's words is about someone who is not a member here.
     memberId: 'text' in note ? null : note.memberId,
-    sentBy: note.hostId,
+    sentBy: note.sentBy,
   };
   const claimed = await deps.claim(claim);
   if (claimed !== 'claimed') {

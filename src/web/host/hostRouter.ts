@@ -307,7 +307,7 @@ export function landingFor(
     return home;
   }
   if (role === 'host') {
-    return atPersonRow(next);
+    return checkin ? atPersonRow(next) : next;
   }
   if (role === 'leader') {
     return isCheckinPage(next) ? atPersonRow(next) : home;
@@ -656,7 +656,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
    * Whether check-in is on for leadership, so that someone not linked who
    * asked for a check-in page is offered the Discord step.
    */
-  const leadersMayAsk = async (userId: string): Promise<boolean> =>
+  const leadersMayAsk = async (userId = ''): Promise<boolean> =>
     deps.isLeadership !== undefined &&
     (await checkinFlag({
       userId,
@@ -670,6 +670,14 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       staffRoles: ['leadership'],
       via: 'meetup',
     })) === 'on';
+  /**
+   * Whether this address is a check-in page while check-in is on. Off, or
+   * when that cannot be read, a check-in address is like any other.
+   */
+  const toOpenCheckin = async (address?: string): Promise<boolean> =>
+    address !== undefined && isCheckinPage(address) && (await leadersMayAsk());
+  const loginPage = async (res: Response, notice?: string, next?: string) =>
+    hostLoginPage(locals(res).nonce, notice, next, await toOpenCheckin(next));
   const refusedAuditLimiter =
     deps.refusedAuditLimiter ?? new FixedWindowLimiter(1, 60 * 60 * 1000);
   // One duplicate-link alert per host and kind an hour: retries add nothing.
@@ -1013,7 +1021,6 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       } signed in to the host dashboard with ${via === 'discord' ? 'Discord' : 'Meetup'}.`,
     });
     const checkin =
-      session.role === 'member' &&
       next !== undefined &&
       CHECKIN_PAGE.test(next.split('?')[0].slice(HOST_BASE.length)) &&
       (await checkinFlag(session)) === 'on';
@@ -1084,6 +1091,22 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       const mayLink =
         resolution.reason === 'not-linked' ||
         (resolution.reason === 'blacklisted' && !resolution.linked);
+      // On the way to check-in, leadership may go on with Discord. Nobody is
+      // refused yet: leaderCallback logs it when they are.
+      if (
+        mayLink &&
+        'meetupMemberId' in identity &&
+        next !== undefined &&
+        isCheckinPage(next) &&
+        (await leadersMayAsk(identity.meetupMemberId))
+      ) {
+        leaderStep(
+          res,
+          { meetupMemberId: identity.meetupMemberId, name: displayName },
+          next,
+        );
+        return;
+      }
       const key = who(identity);
       if (refusedAuditLimiter.take(key)) {
         audit({
@@ -1100,21 +1123,6 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
         isPayPath(next)
       ) {
         fail(res, 403, PAY_LINK_REFUSED_MESSAGE);
-        return;
-      }
-      // On the way to check-in, leadership may go on with Discord.
-      if (
-        mayLink &&
-        'meetupMemberId' in identity &&
-        next !== undefined &&
-        isCheckinPage(next) &&
-        (await leadersMayAsk(identity.meetupMemberId))
-      ) {
-        leaderStep(
-          res,
-          { meetupMemberId: identity.meetupMemberId, name: displayName },
-          next,
-        );
         return;
       }
       // Not linked yet: link here.
@@ -1226,11 +1234,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       return;
     }
     if (req.query.error || typeof req.query.code !== 'string') {
-      send(
-        res,
-        400,
-        hostLoginPage(locals(res).nonce, 'Sign-in was cancelled.', next),
-      );
+      send(res, 400, await loginPage(res, 'Sign-in was cancelled.', next));
       return;
     }
     let discordUserId: string;
@@ -1295,7 +1299,11 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       via: 'meetup',
     });
     setSessionCookie(res, sid);
-    // Marks are logged under the Meetup id: this says whose it is.
+    // Marks are logged under the Meetup id: these say whose it is. The first
+    // is kept when the post fails. Ids only.
+    logger.info(
+      `Leader sign-in: Discord user ${discordUserId}, Meetup member ${meetupMemberId}`,
+    );
     audit({
       title: 'Check-in sign-in, leadership',
       description:
@@ -1999,9 +2007,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     // open check-in: both may sign in again from here.
     const again =
       session?.role === 'leader' ||
-      (session?.role === 'attendee' &&
-        next !== undefined &&
-        isCheckinPage(next));
+      (session?.role === 'attendee' && (await toOpenCheckin(next)));
     if (session && !again) {
       res.redirect(302, HOST_BASE);
       return;
@@ -2009,8 +2015,8 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     send(
       res,
       200,
-      hostLoginPage(
-        locals(res).nonce,
+      await loginPage(
+        res,
         // "Not you?" on the page after a Meetup sign-in: Meetup may
         // otherwise hand the same account straight back.
         req.query.switch === 'meetup'
@@ -2081,11 +2087,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     }
     const next = takeNext(req, res, bound.state);
     if (req.query.error || typeof req.query.code !== 'string') {
-      send(
-        res,
-        400,
-        hostLoginPage(locals(res).nonce, 'Sign-in was cancelled.', next),
-      );
+      send(res, 400, await loginPage(res, 'Sign-in was cancelled.', next));
       return;
     }
     let identity: { id: string; username: string };
@@ -2216,11 +2218,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       }
       const next = takeNext(req, res, bound.state);
       if (req.query.error || typeof req.query.code !== 'string') {
-        send(
-          res,
-          400,
-          hostLoginPage(locals(res).nonce, 'Sign-in was cancelled.', next),
-        );
+        send(res, 400, await loginPage(res, 'Sign-in was cancelled.', next));
         return;
       }
       let self: { id: string; name: string };

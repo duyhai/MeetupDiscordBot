@@ -3,10 +3,16 @@
  * in a note to a mark, behind the real host router, the real resolveHost and
  * the real check-in routes. Invented people; Meetup and Discord are fakes.
  */
+import crypto from 'crypto';
+
 import type { RequestHandler } from 'express';
+import { Logger } from 'tslog';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { GUEST_HOST_BLACKLIST } from '../../../src/constants.js';
+import {
+  GUEST_HOST_BLACKLIST,
+  GUEST_HOST_MEETUP_BLACKLIST,
+} from '../../../src/constants.js';
 import type { CheckinMark } from '../../../src/lib/checkin/types.js';
 import {
   HostIdentity,
@@ -22,6 +28,12 @@ import {
   BAN_CHECK_MS,
   HostRouterDeps,
 } from '../../../src/web/host/hostRouter.js';
+import {
+  HOST_OAUTH_DOMAIN,
+  HOST_SESSION_OPTIONS,
+} from '../../../src/web/host/hostSession.js';
+import { newHostState } from '../../../src/web/host/meetupSignIn.js';
+import { sealOAuthCookie } from '../../../src/web/oauthCookie.js';
 import { ROLE_RECHECK_MS } from '../../../src/web/session.js';
 import { LoopbackResponse } from '../../setup/loopbackServer.js';
 import {
@@ -38,11 +50,15 @@ import {
   DISCORD_USER,
   MEETUP_SELF,
   ORIGIN,
+  SECRET,
   closeServers,
   makeHostApp,
 } from './hostHarness.js';
 
-afterEach(closeServers);
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await closeServers();
+});
 
 const KAI = idOf('Kai');
 const PAGE = `/host/events/${EVENT_ID}/checkin`;
@@ -150,7 +166,7 @@ async function world(over: Partial<HostRouterDeps> = {}) {
   const audit = vi.fn(async (_entry: LogEntry) => true);
   const alert = vi.fn(async (_entry: LogEntry) => true);
   const fetchIdentity = vi.fn(async () => DISCORD_USER);
-  const { req, deps } = await makeHostApp({
+  const { req, deps, cache } = await makeHostApp({
     now: () => state.t,
     isBanned,
     resolve: (who: HostIdentity) => resolveHost(sources, who),
@@ -192,6 +208,7 @@ async function world(over: Partial<HostRouterDeps> = {}) {
     state,
     req,
     deps,
+    cache,
     mark,
     marks,
     store,
@@ -205,6 +222,11 @@ async function world(over: Partial<HostRouterDeps> = {}) {
 type World = Awaited<ReturnType<typeof world>>;
 type Browser = World['phone'];
 
+/** Back from Meetup, after the redirect `away` to it. */
+function meetupBack(phone: Browser, away: LoopbackResponse, query = '&code=m') {
+  const state = new URL(away.headers.location).searchParams.get('state');
+  return phone.get(`/host/auth/meetup/complete?state=${state}${query}`);
+}
 /** From a check-in address, signed out, to where the Meetup sign-in ends. */
 async function meetupStep(phone: Browser, address = FROM_NOTE) {
   const out = await phone.get(address);
@@ -213,8 +235,7 @@ async function meetupStep(phone: Browser, address = FROM_NOTE) {
     login.text,
   ) ?? [undefined, ''];
   const away = await phone.get(start.replaceAll('&amp;', '&'));
-  const meetupState = new URL(away.headers.location).searchParams.get('state');
-  return phone.get(`/host/auth/meetup/complete?state=${meetupState}&code=m`);
+  return meetupBack(phone, away);
 }
 const discordState = (page: LoopbackResponse) =>
   /https:\/\/discord\.com\/oauth2\/authorize\?state=([^"&]+)/.exec(
@@ -263,13 +284,16 @@ describe('leadership, never hosted, not linked', () => {
     expect(w.mark).toHaveBeenCalledWith(
       expect.objectContaining({ memberId: KAI, markedBy: ME }),
     );
-    // The staff log says whose Meetup id that is.
-    expect(w.audits()).toContainEqual({
-      title: 'Check-in sign-in, leadership',
-      description:
-        `<@${DISCORD_USER.id}> signed in to check-in with Meetup member ${ME}. ` +
-        'The two accounts are not linked.',
-    });
+    // The staff log says whose Meetup id that is, and never that they were
+    // refused on the way.
+    expect(w.audits()).toEqual([
+      {
+        title: 'Check-in sign-in, leadership',
+        description:
+          `<@${DISCORD_USER.id}> signed in to check-in with Meetup member ${ME}. ` +
+          'The two accounts are not linked.',
+      },
+    ]);
     // A photo, a note and signing out work as well.
     expect((await phone.get(`${PAGE}/photo/${KAI}`)).status).toBe(200);
     const noted = await phone.post(`${PAGE}/note`, {
@@ -282,6 +306,21 @@ describe('leadership, never hosted, not linked', () => {
     const out = await phone.post('/host/logout', { _csrf: csrfOf(page) });
     expect(out.headers.location).toBe('/host/login');
     expect((await phone.get(PAGE)).status).toBe(302);
+  });
+
+  it('leaves both ids in our own log, and no name, also when the staff post fails', async () => {
+    const info = vi.spyOn(Logger.prototype, 'info').mockReturnValue(undefined);
+    const w = await world({
+      audit: vi.fn().mockRejectedValue(new Error('discord down')),
+    });
+    expect((await signIn(w.phone)).status).toBe(302);
+    const lines = info.mock.calls.map(([line]) => String(line));
+    expect(lines.filter((line) => line.startsWith('Leader sign-in'))).toEqual([
+      `Leader sign-in: Discord user ${DISCORD_USER.id}, Meetup member ${ME}`,
+    ]);
+    expect(lines.join()).not.toMatch(
+      new RegExp(`\\b(${DISCORD_USER.username}|${MEETUP_SELF.name})\\b`),
+    );
   });
 
   it('cannot mark themself, and can still finish', async () => {
@@ -336,6 +375,58 @@ describe('leadership, never hosted, not linked', () => {
     expect((await w.phone.get('/host/login')).status).toBe(200);
   });
 
+  it('links and verifies nothing, even with a start cookie made for their session', async () => {
+    // As for an attendee: built with the server's own secret, to prove that
+    // the callbacks refuse on the role alone.
+    const members = vi.fn();
+    const runVerify = vi.fn();
+    const w = await world({ members, runVerify });
+    await signIn(w.phone);
+    const signed = decodeURIComponent(w.phone.jar.get('host_sid') ?? '');
+    const tag = crypto
+      .createHmac('sha256', SECRET)
+      .update(`host-link:${signed.split('.')[0]}`)
+      .digest('base64url')
+      .slice(0, 22);
+    const seal = (state: string, verifier: string) =>
+      encodeURIComponent(
+        sealOAuthCookie(
+          { state, verifier, expiresAt: w.state.t + 60_000 },
+          SECRET,
+          HOST_OAUTH_DOMAIN,
+        ),
+      );
+    const linkState = `link.${'a'.repeat(32)}.${tag}`;
+    w.phone.jar.set('host_oauth_discord', seal(linkState, 'v'));
+    const link = await w.phone.get(
+      `/host/auth/discord/callback?state=${linkState}&code=c`,
+    );
+    expect(link.status).toBe(403);
+    const verifyState = newHostState();
+    w.phone.jar.set(
+      'host_oauth_meetup',
+      seal(verifyState, `verify.${tag}.${DISCORD_USER.id}.x`),
+    );
+    const verify = await w.phone.get(
+      `/host/auth/meetup/complete?state=${verifyState}&code=m`,
+    );
+    expect(verify.status).toBe(403);
+    expect(members).not.toHaveBeenCalled();
+    expect(runVerify).not.toHaveBeenCalled();
+  });
+
+  it('a stored session with no Discord account is not one', async () => {
+    const w = await world();
+    await signIn(w.phone);
+    const stored = [...w.cache.values.values()]
+      .map((value) => JSON.parse(String(value)) as Record<string, unknown>)
+      .find((value) => value.role === 'leader');
+    expect(HOST_SESSION_OPTIONS.isExtra(stored ?? {})).toBe(true);
+    expect(
+      HOST_SESSION_OPTIONS.isExtra({ ...stored, discordUserId: null }),
+    ).toBe(false);
+  });
+
   it('a pay page sees nobody signed in', async () => {
     let seen: unknown = 'not asked';
     const w = await world({
@@ -356,8 +447,7 @@ describe('leadership, never hosted, not linked', () => {
     const start = await w.phone.get(
       '/host/auth/meetup/start?next=%2Fhost%2Fpay%2Fk3x9mm',
     );
-    const s = new URL(start.headers.location).searchParams.get('state');
-    await w.phone.get(`/host/auth/meetup/complete?state=${s}&code=m`);
+    await meetupBack(w.phone, start);
     expect((await w.phone.get('/host/calendar')).status).toBe(403);
     expect((await signIn(w.phone)).headers.location).toBe(
       `${FROM_NOTE}#p-${KAI}`,
@@ -371,13 +461,29 @@ describe('who does not get in this way', () => {
     const res = await signIn(w.phone);
     expect(res.status).toBe(403);
     expect(w.phone.jar.has('host_sid')).toBe(false);
+    // Logged once, with both accounts.
+    expect(w.audits()).toEqual([
+      {
+        title: 'Host dashboard sign-in refused',
+        description: expect.stringContaining(
+          `> and Meetup member ${ME} (not linked) tried to open check-in as leadership`,
+        ) as string,
+      },
+    ]);
     return res.text;
   };
+  const LINK_HERE = '<h1>Link your Discord account</h1>';
 
   it('someone without the badge, or not in our server: linked here, and logged', async () => {
     const w = await world();
     w.state.leaders.clear();
-    expect(await refused(w)).toContain('<h1>Link your Discord account</h1>');
+    const page = await refused(w);
+    expect(page).toContain(LINK_HERE);
+    // The way on still ends at check-in, and is on our site.
+    expect(page).toContain(
+      `/host/auth/discord/start?next=${encodeURIComponent(FROM_NOTE)}`,
+    );
+    expect(page).not.toMatch(/press Verify|in our Discord server/);
     expect(w.audits().at(-1)?.description).toContain(
       '(not on the Leadership Team)',
     );
@@ -396,6 +502,10 @@ describe('who does not get in this way', () => {
     expect(res.text).not.toMatch(/\bban|leadership/i);
     expect(w.phone.jar.has('host_sid')).toBe(false);
     expect(w.isLeadership).not.toHaveBeenCalled();
+    expect(w.audits()).toHaveLength(1);
+    expect(w.audits()[0].description).toBe(
+      `<@${DISCORD_USER.id}> and Meetup member ${ME} (not linked) tried to open check-in as leadership (banned).`,
+    );
   });
 
   it('a Meetup account that is banned is never offered the step', async () => {
@@ -404,12 +514,36 @@ describe('who does not get in this way', () => {
     expect((await meetupStep(w.phone)).text).not.toContain(STEP);
   });
 
-  it('a Discord account on the blocklist', async () => {
+  it('a Meetup account on the blocklist: the same pages as anyone not linked', async () => {
+    const [id] = GUEST_HOST_MEETUP_BLACKLIST;
+    const w = await world({
+      meetup: {
+        buildAuthUrl: (s) =>
+          `https://secure.meetup.com/oauth2/authorize?state=${s}`,
+        exchangeCode: async () => ({
+          accessToken: 'meetup-access',
+          refreshToken: 'meetup-refresh',
+          expiresAt: Date.now() + HOUR,
+        }),
+        fetchSelf: async () => ({ id, name: 'Ann' }),
+      },
+    });
+    const step = await meetupStep(w.phone);
+    expect(step.text).toContain(STEP);
+    const res = await discordStep(w.phone, step);
+    expect(res.status).toBe(403);
+    expect(res.text).toContain(LINK_HERE);
+    expect(w.phone.jar.has('host_sid')).toBe(false);
+    expect(w.isLeadership).not.toHaveBeenCalled();
+  });
+
+  it('a Discord account on the blocklist: the same page too', async () => {
     const w = await world();
     const [id] = GUEST_HOST_BLACKLIST;
     w.state.leaders.add(id);
     w.fetchIdentity.mockResolvedValue({ id, username: 'x' });
-    expect(await refused(w)).toContain('<h1>Link your Discord account</h1>');
+    expect(await refused(w)).toContain(LINK_HERE);
+    expect(w.isLeadership).not.toHaveBeenCalled();
   });
 
   it('a Discord account linked to another Meetup account', async () => {
@@ -555,14 +689,28 @@ describe('a session already open', () => {
     expect((await w.phone.get('/host/calendar')).status).toBe(403);
   });
 
+  it('a mark while the switch cannot be read is answered 503, which a phone keeps', async () => {
+    const w = await world();
+    await signIn(w.phone);
+    const body = {
+      _csrf: csrfOf(await w.phone.get(PAGE)),
+      memberId: KAI,
+      answer: 'matched',
+    };
+    w.state.flag = new Error('down');
+    expect((await w.phone.post(`${PAGE}/mark`, body)).status).toBe(503);
+    // Only a mark: a page says what this sign-in is for.
+    expect((await w.phone.get(PAGE)).status).toBe(403);
+    w.state.flag = false;
+    expect((await w.phone.post(`${PAGE}/mark`, body)).status).toBe(403);
+    expect(w.mark).not.toHaveBeenCalled();
+  });
+
   it('with check-in turned off, nothing is open', async () => {
     const w = await world();
     await signIn(w.phone);
     w.state.flag = false;
     expect((await w.phone.get(PAGE)).status).toBe(403);
-    // A phone keeps a mark that was answered 503.
-    w.state.flag = new Error('down');
-    expect((await w.phone.post(`${PAGE}/mark`, {})).status).toBe(403);
   });
 });
 
@@ -573,5 +721,105 @@ describe('leadership who is linked', () => {
     const done = await meetupStep(w.phone);
     expect(done.headers.location).toBe(`${FROM_NOTE}#p-${KAI}`);
     expect((await w.phone.get(PAGE)).status).toBe(200);
+  });
+});
+
+describe('linking on our site, from the same step', () => {
+  it('links both accounts and goes on to the same row', async () => {
+    const w = await world({
+      linkMeetup: async ({ discordUserId }) => {
+        w.state.links.set(discordUserId, ME);
+        return {
+          kind: 'not-in-server',
+          meetupId: ME,
+          meetupName: MEETUP_SELF.name,
+        };
+      },
+    });
+    const step = await meetupStep(w.phone);
+    expect(step.text).not.toMatch(/press Verify|in our Discord server/);
+    const [, link] = /href="([^"]+)"\s*>Link your accounts</.exec(
+      step.text,
+    ) ?? [undefined, ''];
+    const away = await w.phone.get(link.replaceAll('&amp;', '&'));
+    const state = new URL(away.headers.location).searchParams.get('state');
+    const confirm = await w.phone.get(
+      `/host/auth/discord/callback?state=${state}&code=d`,
+    );
+    expect(confirm.text).toContain('<h1>Link your Meetup account</h1>');
+    const [, meetupState] =
+      /secure\.meetup\.com[^"]*state=([^"&]+)/.exec(confirm.text) ?? [];
+    const done = await w.phone.get(
+      `/host/auth/meetup/complete?state=${meetupState}&code=m`,
+    );
+    expect(done.status).toBe(200);
+    expect(done.text).toContain(`href="${FROM_NOTE}#p-${KAI}"`);
+    expect((await w.phone.get(PAGE)).status).toBe(200);
+  });
+
+  it('a leader session can go back and link, without check-in in the way', async () => {
+    const w = await world();
+    await signIn(w.phone);
+    expect((await w.phone.get('/host')).text).toContain(
+      'To use the other pages, sign in again and link your accounts.',
+    );
+    const page = await meetupBack(
+      w.phone,
+      await w.phone.get('/host/auth/meetup/start'),
+    );
+    expect(page.text).toContain('<h1>Link your Discord account</h1>');
+  });
+});
+
+describe('the switch and the sign-in page', () => {
+  const LOGIN = `/host/login?next=${encodeURIComponent(FROM_NOTE)}`;
+  const plain = (res: LoopbackResponse) =>
+    res.text.replace(/nonce="[^"]*"/g, '').replace(/\s+/g, ' ');
+  /** Signed in from a pay link, as an attendee. */
+  const fromPayLink = async (flag: boolean | Error) => {
+    const w = await world({ attendees: async () => true });
+    w.state.flag = flag;
+    const start = await w.phone.get(
+      '/host/auth/meetup/start?next=%2Fhost%2Fpay%2Fk3x9mm',
+    );
+    await meetupBack(w.phone, start);
+    return w;
+  };
+
+  it('on: the words are about check-in, and an attendee may sign in for it', async () => {
+    const w = await world();
+    expect(plain(await w.phone.get(LOGIN))).toContain(
+      '<h1>Sign in to open check-in</h1>',
+    );
+    const attendee = await fromPayLink(true);
+    expect((await attendee.phone.get(LOGIN)).status).toBe(200);
+  });
+
+  it.each([
+    ['off', false],
+    ['unreadable', new Error('down')],
+  ])('%s: a check-in address is like any other', async (_name, flag) => {
+    const w = await world();
+    w.state.flag = flag;
+    const other = '/host/calendar';
+    const page = plain(await w.phone.get(LOGIN));
+    expect(page).toContain('<h1>Welcome back</h1>');
+    expect(page.replace(encodeURIComponent(FROM_NOTE), '')).toBe(
+      plain(
+        await w.phone.get(`/host/login?next=${encodeURIComponent(other)}`),
+      ).replace(encodeURIComponent(other), ''),
+    );
+    // Cancelled at Meetup: the same page again.
+    const start = await w.phone.get(
+      `/host/auth/meetup/start?next=${encodeURIComponent(FROM_NOTE)}`,
+    );
+    const cancelled = await meetupBack(w.phone, start, '&error=access_denied');
+    expect(cancelled.text).toContain('<h1>Welcome back</h1>');
+
+    const attendee = await fromPayLink(flag);
+    const sent = await attendee.phone.get(LOGIN);
+    expect(sent.status).toBe(302);
+    expect(sent.headers.location).toBe('/host');
+    expect((await attendee.phone.get(FROM_NOTE)).status).toBe(403);
   });
 });

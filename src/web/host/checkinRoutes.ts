@@ -537,7 +537,8 @@ export function registerCheckinRoutes(
     eventId: access.eventId,
     eventTitle: access.event.title,
     eventUrl: access.event.eventUrl,
-    hostId: access.session.userId,
+    sentBy: access.session.userId,
+    via: access.via,
   });
 
   /** `noteId`: the note that added words are for. Gives back the new note's id. */
