@@ -37,6 +37,7 @@ import {
   isCertainReason,
   isDiscordSource,
 } from '../bans/types.js';
+import type { AccountIds } from '../hosts/accountIds.js';
 import {
   DASHBOARD_LOCK_CLASS,
   dashboardPool,
@@ -988,6 +989,30 @@ export class PostgresBanRepository {
       memberName: row.member_name,
       active: row.active,
     }));
+  }
+
+  /**
+   * Whether an active ban records any of these accounts, as its main Meetup
+   * id or as another Meetup or Discord account written on it. Recorded ids
+   * only: never a name or a picture. One query; none when no id is valid.
+   */
+  async isBanned({ meetupIds, discordIds }: AccountIds): Promise<boolean> {
+    const meetup = meetupIds.filter((id) => MEMBER_ID.test(id));
+    const discord = discordIds.filter((id) => DISCORD_ID_RE.test(id));
+    if (meetup.length === 0 && discord.length === 0) return false;
+    const result = await this.pool.query<{ banned: boolean }>(
+      `SELECT EXISTS (
+         SELECT 1 FROM member_bans b
+          WHERE b.lifted_at IS NULL
+            AND (b.member_id = ANY($1::text[])
+                 OR EXISTS (SELECT 1 FROM member_ban_identities i
+                             WHERE i.ban_id = b.id
+                               AND ((i.kind = 'meetup' AND i.value = ANY($1::text[]))
+                                 OR (i.kind = 'discord' AND i.value = ANY($2::text[])))))
+       ) AS banned`,
+      [meetup, discord],
+    );
+    return result.rows[0].banned;
   }
 
   /**

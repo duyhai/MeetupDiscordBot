@@ -24,11 +24,13 @@ import {
 } from './cookies.js';
 import { dashboardReturnPath, withDashboardReturn } from './dashboardReturn.js';
 import type { SafeHtml } from './html.js';
+import { MenuCounts, SharedCounts, UNKNOWN_COUNTS } from './menuCounts.js';
 import { openOAuthCookie, sealOAuthCookie } from './oauthCookie.js';
 import {
   HomeOrganizerStatus,
   errorPage,
   homePage,
+  type HomeReports,
   settingsPage,
   loginPage,
   logoutUnconfirmedPage,
@@ -150,11 +152,17 @@ export interface DashboardDeps {
   hostingPathOn?: () => Promise<boolean>;
   /** The same for ban-watch and the nav's New members item. */
   banWatchOn?: () => Promise<boolean>;
+  /**
+   * The side list's counts, for every page but Home (which counts for
+   * itself), and the way to say a form changed something. Must answer fast
+   * and never reject; left out, no counts.
+   */
+  menuCounts?: Pick<SharedCounts, 'all' | 'changed'>;
   homeReports?: (viewer: {
     userId: string;
     /** The session's kept roles: a hint only, never an access decision. */
     staffRoles?: readonly StaffRole[];
-  }) => Promise<SafeHtml>;
+  }) => Promise<HomeReports | undefined>;
   /**
    * The Settings page's job card (Wrapped backfill), given the session's
    * CSRF token (for the card's own forms) and the `?backfill=` notice code.
@@ -178,9 +186,19 @@ interface Locals {
   newHostsNav?: boolean;
   /** See PageUser.newMembersNav. */
   newMembersNav?: boolean;
+  menuCounts?: MenuCounts;
 }
 
 const locals = (res: Response) => res.locals as Locals;
+
+/**
+ * Whether a request is for a page whose menu shows counts: a browser opening
+ * a page or sending a form, not a picture or a file on one. Home reads its
+ * own.
+ */
+function showsMenuCounts(req: Request): boolean {
+  return req.path !== '/' && (req.headers.accept ?? '').includes('text/html');
+}
 
 async function organizerStatus(
   deps: DashboardDeps,
@@ -217,7 +235,8 @@ export function dashboardLocals(res: Response): {
   /** The session, as the page shell wants it (the nav's New hosts item). */
   pageUser: PageUser;
 } {
-  const { session, sid, nonce, newHostsNav, newMembersNav } = locals(res);
+  const { session, sid, nonce, newHostsNav, newMembersNav, menuCounts } =
+    locals(res);
   if (!session || !sid) {
     throw new Error('dashboardLocals read outside the dashboard session gate');
   }
@@ -229,6 +248,7 @@ export function dashboardLocals(res: Response): {
       ...session,
       newHostsNav: newHostsNav === true,
       newMembersNav: newMembersNav === true,
+      menuCounts,
     },
   };
 }
@@ -813,14 +833,22 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
     locals(res).sid = sid;
     // For the nav only, and asked only for a session that says leadership.
     // enabled() never rejects; a flag that cannot be read hides the item.
-    locals(res).newHostsNav =
+    const newHostsNav =
       current.staffRoles?.includes('leadership') === true &&
       deps.hostingPathOn !== undefined &&
-      (await deps.hostingPathOn().catch(() => false));
-    locals(res).newMembersNav =
+      deps.hostingPathOn().catch(() => false);
+    const newMembersNav =
       current.staffRoles?.includes('leadership') === true &&
       deps.banWatchOn !== undefined &&
-      (await deps.banWatchOn().catch(() => false));
+      deps.banWatchOn().catch(() => false);
+    // The menu's counts, at the same time. Without them it says so.
+    const menuCounts =
+      deps.menuCounts !== undefined && showsMenuCounts(req)
+        ? deps.menuCounts.all().catch(() => UNKNOWN_COUNTS)
+        : deps.menuCounts && UNKNOWN_COUNTS;
+    locals(res).newHostsNav = await newHostsNav;
+    locals(res).newMembersNav = await newMembersNav;
+    locals(res).menuCounts = await menuCounts;
     next();
   };
 
@@ -865,12 +893,22 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       fail(res, 403);
       return;
     }
+    // The form's work is done when its answer goes out. The counts are
+    // dropped just before that, so the next page cannot show an old one.
+    const { menuCounts } = deps;
+    if (menuCounts !== undefined) {
+      const end = res.end.bind(res) as (...args: unknown[]) => Response;
+      res.end = ((...args: unknown[]) => {
+        menuCounts.changed();
+        return end(...args);
+      }) as typeof res.end;
+    }
     next();
   });
 
   protectedRouter.get('/', (async (req, res) => {
     const { session, nonce } = locals(res);
-    let reports: SafeHtml | undefined;
+    let reports: HomeReports | undefined;
     try {
       reports = deps.homeReports
         ? await deps.homeReports({
@@ -882,7 +920,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       logger.warn(
         `Dashboard home reports failed: ${error instanceof Error ? error.name : 'Error'}`,
       );
-      // The cards are extra: the welcome card still renders.
+      // The cards are extra: the welcome card still renders without them.
       reports = undefined;
     }
     send(res, 200, homePage(dashboardLocals(res).pageUser, nonce, reports));

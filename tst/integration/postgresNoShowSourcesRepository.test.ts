@@ -151,11 +151,112 @@ const NOV = { year: 2026, month: 11 };
       expect(rows[3].counts).toBe(decisions[0].counts);
     });
 
+    describe('our mark is made again after the answer', () => {
+      const LATER = new Date('2099-01-01T00:00:00Z');
+      const again = async () => {
+        for (const answer of ['no-show', 'here'] as const) {
+          // eslint-disable-next-line no-await-in-loop
+          await checkin.mark({
+            eventId: '9005',
+            memberId: '1001',
+            answer,
+            markedBy: HOST,
+            at: LATER,
+          });
+        }
+      };
+      const read = async () => {
+        const [byEvent, byMember] = [
+          await repo.forEvents(['9005']),
+          await repo.forMembers(['1001']),
+        ];
+        expect(byMember.decisions).toEqual(byEvent.decisions);
+        return { print: byEvent.seen.marks, decision: byEvent.decisions[0] };
+      };
+
+      it('every read says the answer is older, and the marks are not the same', async () => {
+        await checkin.mark({
+          eventId: '9005',
+          memberId: '1001',
+          answer: 'here',
+          markedBy: HOST,
+          at: AT,
+        });
+        await decide();
+        const before = await read();
+        expect(before.decision).not.toHaveProperty('beforeMark');
+        await again();
+        const after = await read();
+        expect(after.decision).toMatchObject({
+          siteSaid: 'here',
+          beforeMark: true,
+        });
+        // So the month is built again.
+        expect(after.print).not.toBe(before.print);
+      });
+
+      it('a new answer holds, also when the clock that made the mark runs ahead', async () => {
+        await again();
+        await decide();
+        await decide({ counts: false });
+        expect((await read()).decision).not.toHaveProperty('beforeMark');
+      });
+    });
+
+    it('a table made before a no-show could be set aside takes one after the next start', async () => {
+      await pool.query(
+        `ALTER TABLE no_show_decisions
+           DROP CONSTRAINT no_show_decisions_meetup_said_check,
+           ADD CONSTRAINT no_show_decisions_meetup_said_check
+             CHECK (meetup_said IN ('no-show', 'attended', 'yes', 'excused'));
+         ALTER TABLE no_show_decision_log
+           DROP CONSTRAINT no_show_decision_log_meetup_said_check,
+           ADD CONSTRAINT no_show_decision_log_meetup_said_check
+             CHECK (meetup_said IN ('no-show', 'attended', 'yes', 'excused'))`,
+      );
+      const setAside = () =>
+        decide({ counts: false, meetupSaid: 'unmarked', siteSaid: 'no-show' });
+      await expect(setAside()).rejects.toThrow('meetup_said_check');
+      await Promise.all([
+        ensureNoShowDecisionSchema(pool),
+        ensureNoShowDecisionSchema(pool),
+      ]);
+      await setAside();
+      expect((await repo.forEvents(['9005'])).decisions).toEqual([
+        expect.objectContaining({ counts: false, meetupSaid: 'unmarked' }),
+      ]);
+    });
+
+    it('tables that are up to date are only read: a start waits for nobody', async () => {
+      const reader = await pool.connect();
+      try {
+        await reader.query('BEGIN');
+        await reader.query(
+          'SELECT (SELECT count(*) FROM no_show_decisions), (SELECT count(*) FROM no_show_decision_log)',
+        );
+        // Someone in the middle of saving holds this one.
+        await reader.query(
+          'LOCK TABLE no_show_decisions, no_show_decision_log IN ROW EXCLUSIVE MODE',
+        );
+        await ensureNoShowDecisionSchema(pool, { lockTimeoutMs: 1000 });
+      } finally {
+        await reader.query('ROLLBACK');
+        reader.release();
+      }
+    });
+
     it('refuses what is not a decision', async () => {
       await expect(decide({ eventId: 'x' })).rejects.toThrow(RangeError);
       await expect(decide({ siteSaid: 'maybe' as never })).rejects.toThrow(
         RangeError,
       );
+      // Saved, these would look settled and never apply.
+      for (const meetupSaid of ['yes', 'no-show', 'excused'] as const) {
+        // eslint-disable-next-line no-await-in-loop
+        await expect(
+          decide({ siteSaid: 'no-show', meetupSaid, counts: false }),
+        ).rejects.toThrow(RangeError);
+      }
       expect((await repo.forEvents(['9005'])).seen.allDecisions).toBe(0);
     });
 

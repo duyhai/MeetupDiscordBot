@@ -122,4 +122,23 @@ describe('PostgresBanRepository SQL', () => {
     );
     expect(found).toEqual(new Set(['500', '1000', '1500', '2000', '2001']));
   });
+
+  it('isBanned runs no query when no valid id is left', async () => {
+    expect(
+      await repo.isBanned({ meetupIds: ['12a4', ''], discordIds: ['123'] }),
+    ).toBe(false);
+    expect(calls).toEqual([]);
+  });
+
+  it('isBanned asks once for all ids, and never of a name', async () => {
+    selectRows = () => [{ banned: true }];
+    expect(
+      await repo.isBanned({
+        meetupIds: ['1001'],
+        discordIds: ['111111111111111111', 'x'],
+      }),
+    ).toBe(true);
+    expect(params).toEqual([[['1001'], ['111111111111111111']]]);
+    expect(calls[0]).not.toMatch(/name/);
+  });
 });

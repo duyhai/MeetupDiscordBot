@@ -39,10 +39,13 @@ describe('page previews: the nav link', () => {
     expect(settings.indexOf(link)).toBeGreaterThan(
       settings.indexOf('>Features</a>'),
     );
-    // Once in the menu and once in the phone bar's list, the same link, and
-    // nothing else on the page names the previews' site.
+    // Once in the menu and once in the phone bar's list, the same link; once
+    // in a computer's side list; and nothing else on the page names the
+    // previews' site.
     expect(text.split(link)).toHaveLength(3);
-    expect(text.split('duyhai.github.io')).toHaveLength(3);
+    const side = `<a href="${PAGE_PREVIEWS_URL}" rel="noopener noreferrer" target="_blank"><span>Page previews (Storybook)</span></a>`;
+    expect(text.split(side)).toHaveLength(2);
+    expect(text.split('duyhai.github.io')).toHaveLength(4);
   });
 
   it.each([
