@@ -691,12 +691,21 @@ imported; ones already stored stay as they are and can still be lifted.
     has answered. Any host of the event may take back what another host
     forgave. Someone marked as a no-show only on Meetup counts as marked, so
     they do not keep Finish waiting. Changing a forgiven no-show to Here takes
-    the forgiveness back in the same transaction. Nothing about forgiving is
-    kept on the phone for later. With the switch Off, or while our tables
+    the forgiveness back in the same transaction, unless Meetup says no-show
+    too or the read of Meetup may be missing someone: then it stays. Changing
+    Here to No-show also ends a host's older forgiveness, unless Meetup says
+    no-show: a new no-show is not forgiven by itself. Nothing about forgiving
+    is kept on the phone for later. With the switch Off, or while our tables
     cannot be read, Forgive is hidden and marking goes on.
-  - *A forgiven no-show that is gone from Meetup.* When Meetup alone had it, a
-    host's forgiveness ends the next time the event's check-in page is opened
-    after a complete read of Meetup without it; else a later no-show would be
+  - *When our mark and Meetup differ*, a host can forgive it as well. Marked
+    Here and a no-show on Meetup: the row says to correct Meetup first, with a
+    link to the event. Forgiven, it is not a no-show, and they count as
+    attended only once Meetup is corrected. Marked No-show and attended on
+    Meetup: the row says when to change the mark and when to forgive, and does
+    not mention Meetup.
+  - *A forgiven no-show that is gone from Meetup.* When Meetup alone had it (we
+    have no mark, or one that says they came), a host's forgiveness ends the
+    next time the event's check-in page is opened after a complete read of Meetup without it; else a later no-show would be
     forgiven by itself. Complete: every entry could be read, and there are as
     many different people as Meetup's own total. Never after another read,
     and never leadership's answer. The report build does not do this: it only
@@ -931,6 +940,12 @@ imported; ones already stored stay as they are and can still be lifted.
     a common picture. A ban
     photo that looks like more than 5 members' is counted in the log and not
     alerted at all.
+- **Photo checks (flag `photo-checks`, ships Off).** `/dashboard/photo-checks`,
+  under Member moderation, for the Leadership Team only: leaders mark the
+  people they already know, so hosts are not asked to compare those people
+  with their Meetup photo at check-in. Any stage other than Off opens it. It
+  does not need host check-in to be on: what is marked is kept and used once
+  check-in starts. Turning host check-in on does not open this page.
 - **Photos in the alerts (flag `alert-photos`, ships Off).** Puts photos into
   two posts in the bot alerts channel, so staff can compare without opening
   anything. Any stage other than Off is fully on. With it Off both posts are

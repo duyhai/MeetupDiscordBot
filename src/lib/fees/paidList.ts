@@ -4,7 +4,7 @@ import type {
   PaymentState,
 } from '../repositories/postgresEventFeeRepository.js';
 import { METHOD_NAMES, PayMethod } from './feeRules.js';
-import type { EventRsvps } from './rsvpRead.js';
+import { EventRsvps, NO_NAME } from './rsvpRead.js';
 
 export type PaidGroup =
   | 'says-paid'
@@ -104,8 +104,6 @@ export interface PaidList {
   /** Someone's guests are unknown, so their amount is for one person. */
   guestsUnknown: boolean;
 }
-
-const NO_NAME = 'A member';
 
 function groupOf(
   state: PaymentState,

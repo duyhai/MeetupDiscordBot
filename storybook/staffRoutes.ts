@@ -76,7 +76,7 @@ export interface StaffPage {
   /** What it is about is not there when the stores are empty: a not-found. */
   goneWhenEmpty?: true;
   /** The feature the page waits for. */
-  feature?: 'ban-watch' | 'hosting-path' | 'check-in';
+  feature?: 'ban-watch' | 'hosting-path' | 'photo-checks';
 }
 
 /** Every page there is a story of, by the short name the stories use. */
@@ -150,20 +150,20 @@ export const STAFF_PAGES = {
     route: '/photo-checks',
     path: '/photo-checks',
     leadershipOnly: true,
-    feature: 'check-in',
+    feature: 'photo-checks',
   },
   photocheckpeople: {
     route: '/photo-checks/people',
     path: '/photo-checks/people',
     leadershipOnly: true,
-    feature: 'check-in',
+    feature: 'photo-checks',
   },
   photochecksave: {
     route: '/photo-checks/saves/:id',
     path: '/photo-checks/saves/1',
     leadershipOnly: true,
     goneWhenEmpty: true,
-    feature: 'check-in',
+    feature: 'photo-checks',
   },
   requests: { route: '/hosts/requests', path: '/hosts/requests' },
   requestsfailed: {
@@ -253,8 +253,8 @@ const NOT_ON: Record<NonNullable<StaffPage['feature']>, string> = {
     'The site shows this page only while “Ban watch” is switched on under Features.',
   'hosting-path':
     'This page belongs to “Become a host”. The site shows it only while that is switched on under Features.',
-  'check-in':
-    'This page belongs to “Host check-in”. The site shows it only while that is switched on under Features.',
+  'photo-checks':
+    'The site shows this page only while “Photo checks” is switched on under Features.',
 };
 
 /** The line for a story of a page behind a switch; undefined for the others. */

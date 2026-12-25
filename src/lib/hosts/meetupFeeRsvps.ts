@@ -5,6 +5,7 @@ import {
   EventNotFoundError,
   EventRsvpFacts,
   EventRsvps,
+  NO_NAME,
   buildEventRsvps,
 } from '../fees/rsvpRead.js';
 import { eventLengthMs } from './eventLength.js';
@@ -149,7 +150,7 @@ export function memberIdOf(value: unknown): string | undefined {
 
 function nameOf(value: unknown): string {
   const name = typeof value === 'string' ? value.trim().slice(0, NAME_MAX) : '';
-  return name || 'A member';
+  return name || NO_NAME;
 }
 
 /** Only an https address on meetup.com is linked; otherwise the event's own. */

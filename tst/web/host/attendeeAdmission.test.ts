@@ -46,6 +46,8 @@ function setup(
     rsvps?: AttendeeAdmissionDeps['rsvps'];
     /** Member ids with a payment row for the fee. */
     paid?: string[];
+    /** What those rows say; says_paid when left out. */
+    row?: Partial<FeePayment>;
   } = {},
 ) {
   const fee = options.fee === undefined ? sampleFee() : options.fee;
@@ -55,7 +57,9 @@ function setup(
   });
   const paymentOf = vi.fn(async (_feeId: string, memberId: string) => {
     const has = (options.paid ?? []).includes(memberId);
-    return has ? ({ code: 'B9HS' } as FeePayment) : undefined;
+    return has
+      ? ({ code: 'B9HS', state: 'says_paid', ...options.row } as FeePayment)
+      : undefined;
   });
   const on = options.on ?? [HOST_ID];
   const decide = vi.fn(
@@ -181,7 +185,57 @@ describe('attendee admission', () => {
     expect(await setup({ rsvps: without }).admission(ANN, PAY)).toBe(false);
   });
 
-  it('an event Meetup no longer has, or cancelled: not admitted, and not an outage', async () => {
+  describe('paid, and no longer going', () => {
+    it.each([
+      ['paid', { state: 'paid' }, true],
+      ['said they paid', { state: 'says_paid' }, true],
+      ['refunded', { state: 'refunded' }, true],
+      [
+        'said they paid, not received',
+        { state: 'unpaid', notReceivedAt: EVENT_START },
+        true,
+      ],
+      ['only opened the page', { state: 'unpaid', notReceivedAt: null }, false],
+    ] as Array<[string, Partial<FeePayment>, boolean]>)(
+      '%s: admitted %#',
+      async (_name, row, admitted) => {
+        const { admission, paymentOf } = setup({ paid: [STRANGER], row });
+        expect(await admission(STRANGER, PAY)).toBe(admitted);
+        expect(paymentOf).toHaveBeenCalledWith('1', STRANGER);
+        // Someone else's payment admits nobody.
+        expect(await admission('5998', PAY)).toBe(false);
+      },
+    );
+
+    it('someone going, waiting or hosting is admitted without a payment being read', async () => {
+      const { admission, paymentOf } = setup();
+      for (const id of [ANN, NIA, HOST_ID, COHOST_ID]) {
+        // eslint-disable-next-line no-await-in-loop
+        expect(await admission(id, PAY)).toBe(true);
+      }
+      expect(paymentOf).not.toHaveBeenCalled();
+    });
+
+    it('fees off for them and the host, or the fee removed: not admitted', async () => {
+      const off = setup({ paid: [STRANGER], on: [] });
+      expect(await off.admission(STRANGER, PAY)).toBe(false);
+      const removed = setup({
+        paid: [STRANGER],
+        fee: sampleFee({ state: 'removed' }),
+      });
+      expect(await removed.admission(STRANGER, PAY)).toBe(false);
+    });
+
+    it('a store that cannot say, or never does, rejects', async () => {
+      const { admission, paymentOf } = setup();
+      paymentOf.mockRejectedValueOnce(new Error('postgres down'));
+      await expect(admission(STRANGER, PAY)).rejects.toThrow();
+      paymentOf.mockReturnValueOnce(new Promise<never>(() => undefined));
+      await expect(admission(STRANGER, PAY)).rejects.toThrow();
+    });
+  });
+
+  it('an event Meetup no longer has: not admitted, and not an outage', async () => {
     const gone = vi.fn().mockRejectedValue(new EventNotFoundError());
     await expect(setup({ rsvps: gone }).admission(ANN, PAY)).resolves.toBe(
       false,
@@ -222,10 +276,13 @@ describe('attendee admission', () => {
       ).toBe(false);
     });
 
-    it('a row is only looked for when the event is cancelled', async () => {
-      const { admission, paymentOf } = setup({ paid: [STRANGER] });
-      expect(await admission(STRANGER, PAY)).toBe(false);
-      expect(paymentOf).not.toHaveBeenCalled();
+    it('someone who only opened the page may sign in too', async () => {
+      const { admission } = setup({
+        rsvps: cancelled(),
+        paid: [ANN],
+        row: { state: 'unpaid' },
+      });
+      expect(await admission(ANN, PAY)).toBe(true);
     });
 
     it('a store that cannot say rejects: an outage is not "no"', async () => {
@@ -356,8 +413,9 @@ describe('admission, end to end', () => {
     expect(done.status).toBe(403);
     // What to do about it, and nothing about the event or the reason.
     expect(done.text).toContain(
-      'We can&#39;t show you how to pay for this event yet. If you have not RSVP&#39;d ' +
-        'on Meetup, do that first, then open the pay link again.',
+      'We can&#39;t open this pay link for you right now. If you are going to the event, check that ' +
+        'you signed in with the Meetup account you RSVP&#39;d with, then open the link again. ' +
+        'If you have already paid, message the host on Meetup.',
     );
     expect(done.text).not.toContain('Sample');
     expect(setCookie(done, 'host_sid')).toBeUndefined();
@@ -383,6 +441,20 @@ describe('admission, end to end', () => {
         setup({ fee, on: [], rsvps: going([MEETUP_SELF.id]) }).admission,
       ),
     );
+  });
+
+  it('paid and no longer going: an attendee session, sent on to the pay page', async () => {
+    const { done, sessions } = await signInFromPayLink(
+      setup({
+        fee,
+        on: ['7001'],
+        rsvps: going(['9999']),
+        paid: [MEETUP_SELF.id],
+      }).admission,
+    );
+    expect(done.status).toBe(302);
+    expect(done.headers.location).toBe(PAY);
+    expect(sessions).toHaveLength(1);
   });
 
   it("not RSVP'd: refused", async () => {

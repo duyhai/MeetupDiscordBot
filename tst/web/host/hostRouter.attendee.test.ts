@@ -48,8 +48,9 @@ const MEMBER: HostResolution = {
   discordUserId: DISCORD_USER.id,
 };
 const PAY_REFUSED =
-  'We can&#39;t show you how to pay for this event yet. If you have not RSVP&#39;d ' +
-  'on Meetup, do that first, then open the pay link again.';
+  'We can&#39;t open this pay link for you right now. If you are going to the event, check that ' +
+  'you signed in with the Meetup account you RSVP&#39;d with, then open the link again. ' +
+  'If you have already paid, message the host on Meetup.';
 const SIGN_IN = 'Host dashboard sign-in';
 const REFUSED = 'Host dashboard sign-in refused';
 

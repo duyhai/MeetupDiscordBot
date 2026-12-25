@@ -156,7 +156,7 @@ export interface DashboardDeps {
    * item. Never rejects. Absent: the item is hidden.
    */
   hostingPathOn?: () => Promise<boolean>;
-  /** The same for check-in and the nav's Photo checks item. */
+  /** The same for photo-checks and the nav's Photo checks item. */
   photoChecksOn?: () => Promise<boolean>;
   /** The same for ban-watch and the nav's New members item. */
   banWatchOn?: () => Promise<boolean>;
