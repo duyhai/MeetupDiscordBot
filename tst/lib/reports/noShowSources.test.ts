@@ -84,14 +84,7 @@ describe('the month from both places', () => {
         suspensions: fakeSuspensionRepository(PINNED_SUSPENSIONS),
       },
     );
-    const {
-      differences: d,
-      setAside,
-      forgiven,
-      siteRead,
-      attendance,
-      ...rest
-    } = both;
+    const { differences: d, forgiven, siteRead, attendance, ...rest } = both;
     const { attendance: attendanceAlone, ...aloneRest } = alone;
     expect(
       JSON.parse(
@@ -101,7 +94,6 @@ describe('the month from both places', () => {
       ),
     ).toEqual(aloneRest);
     expect(d).toEqual([]);
-    expect(setAside).toEqual([]);
     expect(forgiven).toEqual([
       expect.objectContaining({
         by: 'meetup',
@@ -111,8 +103,8 @@ describe('the month from both places', () => {
     expect(siteRead).toEqual({
       eventIds: [A, B, '9022', '9026'],
       marks: '0 marks',
-      decisions: 0,
       allDecisions: 0,
+      allForgiveness: 0,
     });
     // The excused person is a recorded one for the attendance warning.
     expect(attendanceAlone.noShows).toBe(6);
@@ -150,7 +142,8 @@ describe('the month from both places', () => {
     ]);
 
     const decided = await build(meetup(), {
-      marks,
+      // Counting it corrected our record.
+      marks: [[A, '1001', 'no-show'], marks[1]],
       decisions: [
         {
           eventId: A,
@@ -168,10 +161,10 @@ describe('the month from both places', () => {
         },
       ],
     });
-    expect(cards(decided)).toEqual([`1001 warning: ${A}/meetup`]);
+    expect(cards(decided)).toEqual([`1001 warning: ${A}/both`]);
     expect(differences(decided)).toEqual([
       `1001@${A} here/no-show count`,
-      `1002@${B} no-show/attended do-not-count`,
+      `1002@${B} no-show/attended were-there`,
     ]);
   });
 
@@ -196,6 +189,8 @@ describe('the month from both places', () => {
     expect(report.forgiven?.map((f) => `${f.member.id} ${f.by}`)).toEqual([
       '1001 host',
       '1002 meetup',
+      // Nobody marked them on Meetup: listed all the same.
+      '1003 host',
     ]);
     // All three were recorded, so no "were they marked?" warning.
     expect(report.attendance).toMatchObject({
@@ -219,50 +214,64 @@ describe('the month from both places', () => {
   });
 });
 
-describe('a no-show only our site has, set aside by leadership', () => {
-  const setAside = (eventId: string) => ({
-    eventId,
-    memberId: '1001',
-    counts: false,
-    meetupSaid: 'unmarked' as const,
-    siteSaid: 'no-show' as const,
-  });
+describe('a no-show that was forgiven', () => {
+  const forgive = (
+    eventId: string,
+    role: 'host' | 'leadership' = 'leadership',
+    memberId = '1001',
+  ) => ({ eventId, memberId, forgiven: true, role });
   const listed = (report: NoShowPayload) =>
-    report.setAside?.map((s) => `${s.member.id}@${s.event.id} ${s.siteSays}`);
+    report.forgiven?.map(
+      (f) =>
+        `${f.member.id}@${f.event.id} ${f.by} ${f.siteSays}/${f.meetupSays}`,
+    );
 
   it('does not count in the month, is listed, and is still a recorded one', async () => {
-    const report = await build(world(), {
+    const report = await build(world().set(A, '1002', 'NO_SHOW'), {
       marks: [[A, '1001', 'no-show']],
-      decisions: [setAside(A)],
+      forgiveness: [forgive(A), forgive(A, 'host', '1002')],
     });
     expect(cards(report)).toEqual([]);
-    expect(report.summary.noShows).toBe(0);
-    expect(listed(report)).toEqual([`1001@${A} no-show`]);
+    expect(report.summary).toMatchObject({ noShows: 0, members: 0 });
+    expect(listed(report)?.sort()).toEqual([
+      `1001@${A} leadership no-show/unmarked`,
+      `1002@${A} host unmarked/no-show`,
+    ]);
     expect(report.differences).toEqual([]);
-    expect(report.attendance.noShows).toBe(1);
+    expect(report.attendance.noShows).toBe(2);
+  });
+
+  it('two no-shows with one forgiven are a warning, not a suspension', async () => {
+    const meetup = () =>
+      world().set(A, '1001', 'NO_SHOW').set(B, '1001', 'NO_SHOW');
+    expect(cards(await build(meetup(), {}))).toEqual([
+      `1001 suspension: ${A}/meetup ${B}/meetup`,
+    ]);
+    expect(cards(await build(meetup(), { forgiveness: [forgive(A)] }))).toEqual(
+      [`1001 warning: ${B}/meetup`],
+    );
   });
 
   it('does not count in the 12 months either, and is listed with the case', async () => {
-    const report = await build(world(), {
-      marks: [
-        [A, '1001', 'no-show'],
-        [OLD, '1001', 'no-show', '2026-04-11T03:00:00Z'],
-      ],
-      decisions: [setAside(OLD)],
+    const report = await build(world().set(OLD, '1001', 'NO_SHOW'), {
+      // Also a no-show on Meetup from before the switch was first on.
+      since: new Date('2026-06-01T00:00:00Z'),
+      marks: [[A, '1001', 'no-show']],
+      forgiveness: [forgive(OLD)],
     });
     expect(cards(report)).toEqual([`1001 warning: ${A}/site`]);
-    expect(listed(report)).toEqual([`1001@${OLD} no-show`]);
+    expect(listed(report)).toEqual([`1001@${OLD} leadership unmarked/no-show`]);
   });
 
   it("someone on none of the month's lists has a name there too", async () => {
     const report = await build(world().set(A, '1003', null), {
       marks: [[A, '1003', 'no-show']],
-      decisions: [{ ...setAside(A), memberId: '1003' }],
+      forgiveness: [forgive(A, 'host', '1003')],
       names: { '1003': 'Sample Gone' },
     });
     expect(cards(report)).toEqual([]);
-    expect(listed(report)).toEqual([`1003@${A} no-show`]);
-    expect(report.setAside?.[0].member.name).toMatch(/^Sample /);
+    expect(listed(report)).toEqual([`1003@${A} host no-show/unmarked`]);
+    expect(report.forgiven?.[0].member.name).toMatch(/^Sample /);
   });
 
   it('an older one is listed only while its event could still count', async () => {
@@ -278,9 +287,30 @@ describe('a no-show only our site has, set aside by leadership', () => {
         [OLD, '1001', 'no-show', '2026-04-11T03:00:00Z'],
         [OLDER, '1001', 'no-show', '2025-09-30T03:00:00Z'],
       ],
-      decisions: [setAside(OLD), setAside(OLDER)],
+      forgiveness: [forgive(OLD), forgive(OLDER)],
     });
-    expect(listed(report)).toEqual([`1001@${OLD} no-show`]);
+    expect(listed(report)).toEqual([`1001@${OLD} leadership no-show/unmarked`]);
+  });
+
+  it('counted by leadership and changed by the host since: it counts, and is asked again', async () => {
+    const report = await build(world().set(A, '1001', 'NO_SHOW'), {
+      marks: [[A, '1001', 'here']],
+      decisions: [
+        {
+          eventId: A,
+          memberId: '1001',
+          counts: true,
+          meetupSaid: 'no-show',
+          siteSaid: 'here',
+        },
+      ],
+      forgiveness: [forgive(A, 'host')],
+    });
+    expect(cards(report)).toEqual([`1001 warning: ${A}/meetup`]);
+    expect(report.differences).toEqual([
+      expect.objectContaining({ decision: 'count', again: true }),
+    ]);
+    expect(report.forgiven).toEqual([]);
   });
 });
 
@@ -289,7 +319,7 @@ describe('older contradictions', () => {
   const held = (counts?: boolean): FakeSide => ({
     marks: [
       [A, '1001', 'no-show'],
-      [OLD, '1001', 'here', '2026-04-11T03:00:00Z'],
+      [OLD, '1001', counts ? 'no-show' : 'here', '2026-04-11T03:00:00Z'],
     ],
     decisions:
       counts === undefined
@@ -307,8 +337,8 @@ describe('older contradictions', () => {
 
   it.each<[boolean | undefined, string, string[]]>([
     [undefined, 'waits', [`1001 warning: ${A}/site`]],
-    [false, 'do-not-count', [`1001 warning: ${A}/site`]],
-    [true, 'count', [`1001 suspension: ${OLD}/meetup ${A}/site`]],
+    [false, 'were-there', [`1001 warning: ${A}/site`]],
+    [true, 'count', [`1001 suspension: ${OLD}/both ${A}/site`]],
   ])(
     "someone on none of the month's lists has a name there too (decided: %s)",
     async (counts, says, expected) => {
@@ -559,6 +589,16 @@ describe('the 12 months from both places', () => {
     expect(meetup.callsTo('getEventForFees')).toEqual([]);
   });
 
+  it('an older no-show that leadership recorded long after the event counts', async () => {
+    const report = await build(world(), {
+      marks: [
+        [A, '1001', 'no-show'],
+        [OLD, '1001', 'no-show', '2026-12-20T00:00:00Z'],
+      ],
+    });
+    expect(cards(report)).toEqual([`1001 suspension: ${OLD}/site ${A}/site`]);
+  });
+
   it('a no-show before a suspension is still used up', async () => {
     const report = await build(
       world(),
@@ -634,5 +674,11 @@ it('says how many marks wait, and nothing when none does', () => {
   );
   expect(waitingDifferencesText([on(OLD), on(OLD)], [A])).toBe(
     'From earlier months: 2 more marks wait, about people in this report.',
+  );
+  // Decided, and a mark is newer: it stands, and is no longer one that waits.
+  expect(
+    waitingDifferencesText([{ ...on(A, 'count'), again: true }], [A]),
+  ).toBe(
+    '1 mark changed after the Leadership Team decided. Their decision stands until they look again.',
   );
 });

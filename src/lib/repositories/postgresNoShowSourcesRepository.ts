@@ -1,11 +1,19 @@
 import pg from 'pg';
 
+import type { LiveSide } from '../noShows/marks.js';
 import {
+  ForgivenessRole,
   MeetupSaid,
   NoShowDecision,
+  NoShowForgiveness,
   SiteAnswer,
   SiteSays,
   canBeDecided,
+  decisionHolds,
+  isTakenBack,
+  leadershipSpoke,
+  recordAfter,
+  withoutForgiveness,
 } from '../noShows/merge.js';
 import { Period, parsePeriodKey, periodDate } from '../reports/period.js';
 import {
@@ -13,9 +21,15 @@ import {
   dashboardPool,
   DashboardTransactionOptions,
   inDashboardTransaction,
+  limitedRead,
+  ReadLimit,
   SCHEMA_LOCK_KEY,
 } from './dashboardPool.js';
-import { ensureCheckinSchema } from './postgresCheckinRepository.js';
+import {
+  correctCheckinMark,
+  ensureCheckinSchema,
+  lockCheckinMark,
+} from './postgresCheckinRepository.js';
 
 const MEETUP_ID = /^[1-9][0-9]{0,19}$/;
 const MEETUP_ID_SQL = `'^[1-9][0-9]{0,19}$'`;
@@ -36,6 +50,7 @@ const SITE_SAID: readonly SiteSays[] = [
   'forgiven',
   'came-anyway',
   'late-drop',
+  'unmarked',
 ];
 const sqlList = (values: readonly string[]) =>
   values.map((v) => `'${v}'`).join(', ');
@@ -49,30 +64,68 @@ const DECISION_COLUMNS = `
   decided_by  TEXT NOT NULL CHECK (decided_by ~ ${DISCORD_ID_SQL}),
   decided_at  TIMESTAMPTZ NOT NULL DEFAULT now()`;
 
+/** Who changed a forgiveness: a host by Meetup member id, leadership by Discord id. */
+const FORGIVENESS_COLUMNS = `
+  event_id   TEXT NOT NULL CHECK (event_id ~ ${MEETUP_ID_SQL}),
+  member_id  TEXT NOT NULL CHECK (member_id ~ ${MEETUP_ID_SQL}),
+  forgiven   BOOLEAN NOT NULL,
+  role       TEXT NOT NULL CHECK (role IN ('host', 'leadership')),
+  changed_by TEXT NOT NULL CHECK (changed_by ~ ${MEETUP_ID_SQL}),
+  changed_at TIMESTAMPTZ NOT NULL DEFAULT now()`;
+
 /**
- * Re-makes the check on what Meetup said when it does not have every value
- * yet. Behind a catalog read (as in dashboardPool.ts): ALTER TABLE takes a
- * lock that waits for every reader and holds up the ones after it, so a
- * table that is up to date must only be read. The CASE keeps the server from
- * reading a check of the same name in another schema: it picks the order of
- * conditions itself, and that read fails when the other table is being
- * dropped.
+ * Re-makes a column's check when it does not have every value yet. Behind a
+ * catalog read (as in dashboardPool.ts): ALTER TABLE takes a lock that waits
+ * for every reader and holds up the ones after it, so a table that is up to
+ * date must only be read. The CASE keeps the server from reading a check of
+ * the same name in another schema: it picks the order of conditions itself,
+ * and that read fails when the other table is being dropped.
  */
-const widenMeetupSaidSql = (table: string) => `
+const widenCheckSql = (
+  table: string,
+  column: string,
+  values: readonly string[],
+) => `
 DO $do$
 BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_constraint
-     WHERE conname = '${table}_meetup_said_check'
+     WHERE conname = '${table}_${column}_check'
        AND conrelid = to_regclass(quote_ident(current_schema()) || '.${table}')
        AND CASE WHEN conrelid = to_regclass(quote_ident(current_schema()) || '.${table}')
-         THEN pg_get_constraintdef(oid) LIKE ALL (ARRAY[${MEETUP_SAID.map((v) => `'%''${v}''%'`).join(', ')}])
+         THEN pg_get_constraintdef(oid) LIKE ALL (ARRAY[${values.map((v) => `'%''${v}''%'`).join(', ')}])
          ELSE false END
   ) THEN
     ALTER TABLE ${table}
-      DROP CONSTRAINT IF EXISTS ${table}_meetup_said_check,
-      ADD CONSTRAINT ${table}_meetup_said_check
-        CHECK (meetup_said IN (${sqlList(MEETUP_SAID)}));
+      DROP CONSTRAINT IF EXISTS ${table}_${column}_check,
+      ADD CONSTRAINT ${table}_${column}_check
+        CHECK (${column} IN (${sqlList(values)}));
+  END IF;
+END
+$do$;`;
+
+/** A log's index by event, and the trigger that keeps it append-only. */
+const logSql = (table: string) => `
+DO $do$
+BEGIN
+  IF to_regclass(quote_ident(current_schema()) || '.${table}_event') IS NULL THEN
+    CREATE INDEX ${table}_event ON ${table} (event_id, id);
+  END IF;
+END
+$do$;
+CREATE OR REPLACE FUNCTION ${table}_append_only() RETURNS trigger
+  LANGUAGE plpgsql AS $fn$ BEGIN RAISE EXCEPTION '${table} is append-only'; END $fn$;
+DO $do$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+     WHERE t.tgname = '${table}_append_only'
+       AND c.relname = '${table}'
+       AND c.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema())
+  ) THEN
+    CREATE TRIGGER ${table}_append_only
+      BEFORE UPDATE OR DELETE ON ${table}
+      FOR EACH ROW EXECUTE FUNCTION ${table}_append_only();
   END IF;
 END
 $do$;`;
@@ -81,14 +134,15 @@ $do$;`;
  * Idempotent; runs under the dashboard schema lock, on the first use.
  *
  * - no_show_decisions: leadership's current answer where our site and
- *   Meetup say different things about one person at one event, or only our
- *   site has a no-show, with what each side said at the time. When a side
- *   changes, the answer no longer applies (src/lib/noShows/merge.ts).
- * - no_show_decision_log: every answer, append-only. A report keeps how many
+ *   Meetup say different things about one person at one event, with what
+ *   each side said before it (src/lib/noShows/merge.ts).
+ * - no_show_forgiveness: whether that person's no-show at that event is
+ *   forgiven, by a host or by leadership, or that it was taken back.
+ * - Each has a log of every change, append-only. A report keeps how many
  *   entries there were when it was built, so a later one makes it due.
  *
- * A table made before `unmarked` was added gets a check that accepts it; one
- * that has it is only read.
+ * A table made before a value was added to a check gets one that accepts
+ * it; tables that are up to date are only read.
  */
 export const NO_SHOW_DECISION_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS no_show_decisions (${DECISION_COLUMNS},
@@ -97,30 +151,19 @@ CREATE TABLE IF NOT EXISTS no_show_decisions (${DECISION_COLUMNS},
 CREATE TABLE IF NOT EXISTS no_show_decision_log (
   id          BIGSERIAL PRIMARY KEY,${DECISION_COLUMNS}
 );
-${['no_show_decisions', 'no_show_decision_log'].map(widenMeetupSaidSql).join('')}
-DO $do$
-BEGIN
-  IF to_regclass(quote_ident(current_schema()) || '.no_show_decision_log_event') IS NULL THEN
-    CREATE INDEX no_show_decision_log_event ON no_show_decision_log (event_id, id);
-  END IF;
-END
-$do$;
-CREATE OR REPLACE FUNCTION no_show_decision_log_append_only() RETURNS trigger
-  LANGUAGE plpgsql AS $fn$ BEGIN RAISE EXCEPTION 'no_show_decision_log is append-only'; END $fn$;
-DO $do$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
-     WHERE t.tgname = 'no_show_decision_log_append_only'
-       AND c.relname = 'no_show_decision_log'
-       AND c.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema())
-  ) THEN
-    CREATE TRIGGER no_show_decision_log_append_only
-      BEFORE UPDATE OR DELETE ON no_show_decision_log
-      FOR EACH ROW EXECUTE FUNCTION no_show_decision_log_append_only();
-  END IF;
-END
-$do$;
+CREATE TABLE IF NOT EXISTS no_show_forgiveness (${FORGIVENESS_COLUMNS},
+  PRIMARY KEY (event_id, member_id)
+);
+CREATE TABLE IF NOT EXISTS no_show_forgiveness_log (
+  id         BIGSERIAL PRIMARY KEY,${FORGIVENESS_COLUMNS}
+);
+${['no_show_decisions', 'no_show_decision_log']
+  .flatMap((table) => [
+    widenCheckSql(table, 'meetup_said', MEETUP_SAID),
+    widenCheckSql(table, 'site_said', SITE_SAID),
+  ])
+  .join('')}
+${['no_show_decision_log', 'no_show_forgiveness_log'].map(logSql).join('')}
 `;
 
 /** NO_SHOW_DECISION_SCHEMA_SQL in one transaction under the dashboard schema lock. */
@@ -154,10 +197,10 @@ export interface StoredSiteMark {
 export interface SeenSide {
   /** Changes when any mark of the events asked for does (marksPrintSql). */
   marks: string;
-  /** Entries in the log of decisions about the events asked for. */
-  decisions: number;
-  /** The same about any event. */
+  /** Entries in the log of decisions, about any event. */
   allDecisions: number;
+  /** Entries in the log of no-shows forgiven or taken back, about any event. */
+  allForgiveness: number;
 }
 
 interface FactsRow {
@@ -175,9 +218,15 @@ interface FactsRow {
     site_said: SiteSays;
     before_mark: boolean;
   }[];
+  forgiveness: {
+    event_id: string;
+    member_id: string;
+    forgiven: boolean;
+    role: ForgivenessRole;
+  }[];
   marks_print: string;
-  decision_log: number;
   all_decisions: number;
+  all_forgiveness: number;
 }
 
 /** Whether our mark is newer than the decision `d` about the same person and event. */
@@ -195,6 +244,11 @@ const decisionsSql = (where: string) => `
       'meetup_said', meetup_said, 'site_said', site_said,
       'before_mark', ${BEFORE_MARK_SQL}) ORDER BY event_id, member_id)
     FROM no_show_decisions d WHERE ${where}), '[]') AS decisions`;
+const forgivenessSql = (where: string) => `
+  COALESCE((SELECT json_agg(json_build_object(
+      'event_id', event_id, 'member_id', member_id, 'forgiven', forgiven,
+      'role', role) ORDER BY event_id, member_id)
+    FROM no_show_forgiveness WHERE ${where}), '[]') AS forgiveness`;
 
 /**
  * One value for the marks as they stand: who has which answer at which
@@ -212,7 +266,20 @@ const marksPrintSql = (where: string) => `
       ',' ORDER BY event_id COLLATE "C", member_id COLLATE "C"), ''))
     FROM event_checkin_marks m WHERE ${where})`;
 
-const toFacts = (row: Pick<FactsRow, 'marks' | 'decisions'>) => ({
+/** Whether the stored report `r` names the person of `a` at that event. */
+const namesSql = (a: string) => {
+  const event = `jsonb_build_object('id', ${a}.event_id)`;
+  const member = `jsonb_build_object('id', ${a}.member_id)`;
+  const entry = `jsonb_build_array(jsonb_build_object('event', ${event}, 'member', ${member}))`;
+  return `(r.payload->'differences' @> ${entry}
+    OR r.payload->'forgiven' @> ${entry}
+    OR r.payload->'cases' @> jsonb_build_array(jsonb_build_object(
+      'member', ${member}, 'counted', jsonb_build_array(${event}))))`;
+};
+
+const toFacts = (
+  row: Pick<FactsRow, 'marks' | 'decisions' | 'forgiveness'>,
+) => ({
   marks: row.marks.map((m): StoredSiteMark => ({
     eventId: m.event_id,
     memberId: m.member_id,
@@ -227,7 +294,107 @@ const toFacts = (row: Pick<FactsRow, 'marks' | 'decisions'>) => ({
     siteSaid: d.site_said,
     ...(d.before_mark && { beforeMark: true as const }),
   })),
+  forgiveness: row.forgiveness.map((f): NoShowForgiveness => ({
+    eventId: f.event_id,
+    memberId: f.member_id,
+    forgiven: f.forgiven,
+    role: f.role,
+  })),
 });
+
+/** An answer's log entries so far: 0 before the first. */
+const lastEntrySql = (log: string, eventId: string, memberId: string) =>
+  `COALESCE((SELECT max(id) FROM ${log} l
+     WHERE l.event_id = ${eventId} AND l.member_id = ${memberId}), 0)::int`;
+
+/** Everything stored about one person at one event, read under its lock. */
+interface Standing {
+  /** Our mark now, with its exact time. */
+  answer: SiteAnswer | null;
+  marked_at: string | null;
+  decision:
+    | (Pick<FactsRow['decisions'][number], 'counts' | 'before_mark'> & {
+        meetup_said: MeetupSaid;
+        site_said: SiteSays;
+      })
+    | null;
+  forgiveness: { forgiven: boolean; role: ForgivenessRole } | null;
+  version: number;
+}
+
+/**
+ * Every answer waits for the one before it, whoever it is about: the logs'
+ * numbers are then in the order the answers became visible, which a report
+ * counts on to tell which ones it has seen. Check-in's own lock for the
+ * person is taken second, so a host's mark cannot land in between.
+ */
+async function lockedStanding(
+  client: pg.PoolClient,
+  eventId: string,
+  memberId: string,
+): Promise<Standing & { before: NoShowDecision | undefined }> {
+  await client.query(
+    `SELECT pg_advisory_xact_lock(hashtextextended('no_show_answers', 0))`,
+  );
+  await lockCheckinMark(client, eventId, memberId);
+  const { rows } = await client.query<Standing>(
+    `SELECT m.answer, m.marked_at::text AS marked_at,
+            (SELECT json_build_object('counts', counts,
+                'meetup_said', meetup_said, 'site_said', site_said,
+                'before_mark', ${BEFORE_MARK_SQL})
+               FROM no_show_decisions d
+              WHERE event_id = $1 AND member_id = $2) AS decision,
+            (SELECT json_build_object('forgiven', forgiven, 'role', role)
+               FROM no_show_forgiveness
+              WHERE event_id = $1 AND member_id = $2) AS forgiveness,
+            ${lastEntrySql('no_show_decision_log', '$1', '$2')}
+              + ${lastEntrySql('no_show_forgiveness_log', '$1', '$2')} AS version
+       FROM (SELECT 1) one
+       LEFT JOIN event_checkin_marks m
+         ON m.event_id = $1 AND m.member_id = $2`,
+    [eventId, memberId],
+  );
+  const { decision } = rows[0];
+  return {
+    ...rows[0],
+    before: decision
+      ? {
+          eventId,
+          memberId,
+          counts: decision.counts,
+          meetupSaid: decision.meetup_said,
+          siteSaid: decision.site_said,
+          ...(decision.before_mark && { beforeMark: true as const }),
+        }
+      : undefined,
+  };
+}
+
+/** Whether our side is still what the person saw; a late drop has no mark. */
+function stillSays(answer: SiteAnswer | null, seen: SiteSays): boolean {
+  return answer === null
+    ? seen === 'unmarked' || seen === 'late-drop'
+    : answer === seen;
+}
+
+/** `same`: it already was so, and nothing is written. `stale`: not what was seen. */
+export type AnswerOutcome = 'saved' | 'same' | 'stale';
+
+interface Seen {
+  eventId: string;
+  memberId: string;
+  /** What our site said on the page. */
+  siteSaid: SiteSays;
+  /** LiveSide's versions, added up. */
+  version: number;
+}
+
+const isSeen = (seen: Seen): boolean =>
+  MEETUP_ID.test(seen.eventId) &&
+  MEETUP_ID.test(seen.memberId) &&
+  SITE_SAID.includes(seen.siteSaid) &&
+  Number.isSafeInteger(seen.version) &&
+  seen.version >= 0;
 
 /**
  * What the staff no-show numbers read from our own side: check-in's marks in
@@ -265,23 +432,24 @@ export class PostgresNoShowSourcesRepository {
   async forEvents(eventIds: readonly string[]): Promise<{
     marks: StoredSiteMark[];
     decisions: NoShowDecision[];
+    forgiveness: NoShowForgiveness[];
     seen: SeenSide;
   }> {
     const { rows } = await this.pool.query<FactsRow>(
       `SELECT ${marksSql('event_id = ANY($1::text[])')},
               ${decisionsSql('event_id = ANY($1::text[])')},
+              ${forgivenessSql('event_id = ANY($1::text[])')},
               ${marksPrintSql('event_id = ANY($1::text[])')} AS marks_print,
-              (SELECT count(*)::int FROM no_show_decision_log
-                WHERE event_id = ANY($1::text[])) AS decision_log,
-              (SELECT count(*)::int FROM no_show_decision_log) AS all_decisions`,
+              (SELECT count(*)::int FROM no_show_decision_log) AS all_decisions,
+              (SELECT count(*)::int FROM no_show_forgiveness_log) AS all_forgiveness`,
       [[...eventIds]],
     );
     return {
       ...toFacts(rows[0]),
       seen: {
         marks: rows[0].marks_print,
-        decisions: rows[0].decision_log,
         allDecisions: rows[0].all_decisions,
+        allForgiveness: rows[0].all_forgiveness,
       },
     };
   }
@@ -290,73 +458,284 @@ export class PostgresNoShowSourcesRepository {
   async forMembers(memberIds: readonly string[]): Promise<{
     marks: StoredSiteMark[];
     decisions: NoShowDecision[];
+    forgiveness: NoShowForgiveness[];
   }> {
     const { rows } = await this.pool.query<FactsRow>(
       `SELECT ${marksSql('member_id = ANY($1::text[])')},
-              ${decisionsSql('member_id = ANY($1::text[])')}`,
+              ${decisionsSql('member_id = ANY($1::text[])')},
+              ${forgivenessSql('member_id = ANY($1::text[])')}`,
       [[...memberIds]],
     );
     return toFacts(rows[0]);
   }
 
+  /** For the staff pages: our side as it is now, with who answered and when. */
+  async liveSide(
+    eventIds: readonly string[],
+    limit?: ReadLimit,
+  ): Promise<Omit<LiveSide, 'since'>> {
+    const about = 'event_id = ANY($1::text[])';
+    const { rows } = await limitedRead<
+      Pick<FactsRow, 'marks'> & {
+        decisions: (FactsRow['decisions'][number] & {
+          decided_by: string;
+          decided_at: string;
+          version: number;
+        })[];
+        forgiveness: (FactsRow['forgiveness'][number] & {
+          changed_by: string;
+          changed_at: string;
+          version: number;
+        })[];
+      }
+    >(
+      this.pool,
+      'live no-show side read',
+      limit,
+      `SELECT ${marksSql(about)},
+              COALESCE((SELECT json_agg(to_jsonb(d) || jsonb_build_object(
+                  'before_mark', ${BEFORE_MARK_SQL},
+                  'version', ${lastEntrySql('no_show_decision_log', 'd.event_id', 'd.member_id')}))
+                FROM no_show_decisions d WHERE ${about}), '[]') AS decisions,
+              COALESCE((SELECT json_agg(to_jsonb(f) || jsonb_build_object(
+                  'version', ${lastEntrySql('no_show_forgiveness_log', 'f.event_id', 'f.member_id')}))
+                FROM no_show_forgiveness f WHERE ${about}), '[]') AS forgiveness`,
+      [[...eventIds]],
+    );
+    const { marks, decisions, forgiveness } = toFacts(rows[0]);
+    return {
+      marks: marks.map(({ eventId, memberId, answer }) => ({
+        eventId,
+        memberId,
+        answer,
+      })),
+      decisions: decisions.map((decision, i) => ({
+        ...decision,
+        by: rows[0].decisions[i].decided_by,
+        at: new Date(rows[0].decisions[i].decided_at),
+        version: rows[0].decisions[i].version,
+      })),
+      forgiveness: forgiveness.map((entry, i) => ({
+        ...entry,
+        by: rows[0].forgiveness[i].changed_by,
+        at: new Date(rows[0].forgiveness[i].changed_at),
+        version: rows[0].forgiveness[i].version,
+      })),
+    };
+  }
+
   /**
-   * Leadership's answer to one difference, or to a no-show only our site
-   * has (`unmarked` on Meetup); a second one replaces it. Both are kept in
-   * the log, in the same transaction. Two marks that no answer could ever
-   * apply to (canBeDecided) are refused.
+   * Leadership's answer to one difference; a second one replaces it, and the
+   * log keeps both. Counting it also corrects our own check-in mark to a
+   * no-show, and answering that they were there puts back what that had
+   * replaced, whatever Meetup says by then, unless a host marked it again
+   * since; all in one transaction. The decision keeps what our mark said
+   * before, and check-in's log who changed it, when, and both answers.
+   *
+   * Nothing is saved when our mark or the last answer is not the one the
+   * person saw. A first answer is only about two marks that contradict each
+   * other (canBeDecided).
    */
   async decide(
-    decision: NoShowDecision & { decidedBy: string },
-  ): Promise<void> {
-    const { eventId, memberId, counts, meetupSaid, siteSaid, decidedBy } =
-      decision;
+    input: Seen & {
+      counts: boolean;
+      meetupSaid: MeetupSaid;
+      decidedBy: string;
+    },
+  ): Promise<AnswerOutcome> {
+    const { eventId, memberId, counts, meetupSaid, decidedBy } = input;
     if (
-      !MEETUP_ID.test(eventId) ||
-      !MEETUP_ID.test(memberId) ||
+      !isSeen(input) ||
       !DISCORD_ID.test(decidedBy) ||
-      !canBeDecided(meetupSaid, siteSaid)
+      !MEETUP_SAID.includes(meetupSaid)
     ) {
       throw new RangeError('not a no-show decision');
     }
-    const values = [eventId, memberId, counts, meetupSaid, siteSaid, decidedBy];
-    await inDashboardTransaction(
+    return inDashboardTransaction(
       this.pool,
       'no-show decision transaction',
-      async (client) => {
-        // The row's own lock puts two answers at once in one order, and the
-        // log in the same one.
+      async (client): Promise<AnswerOutcome> => {
+        const now = await lockedStanding(client, eventId, memberId);
+        const { before } = now;
+        const siteNow = now.answer ?? 'unmarked';
+        const stands =
+          before !== undefined &&
+          (decisionHolds(before, meetupSaid, siteNow) ||
+            // A late drop has no mark of its own.
+            (now.answer === null &&
+              decisionHolds(before, meetupSaid, 'late-drop')));
+        if (stands && before.counts === counts) {
+          return 'same';
+        }
+        if (
+          now.version !== input.version ||
+          !stillSays(now.answer, input.siteSaid)
+        ) {
+          return 'stale';
+        }
+        const said = isTakenBack(now.forgiveness)
+          ? withoutForgiveness(meetupSaid, input.siteSaid)
+          : { meetupSays: meetupSaid, siteSays: input.siteSaid };
+        if (!before && !canBeDecided(said.meetupSays, said.siteSays)) {
+          throw new RangeError('not a no-show decision');
+        }
+        // Our mark is the one the last answer left, whatever Meetup says now.
+        const isOurs =
+          before !== undefined &&
+          now.answer !== null &&
+          decisionHolds(before, before.meetupSaid, now.answer);
+        /** What our mark said before leadership changed it, if it did. */
+        const siteSaid = stands || isOurs ? before.siteSaid : input.siteSaid;
+        const values = [
+          eventId,
+          memberId,
+          counts,
+          meetupSaid,
+          siteSaid,
+          decidedBy,
+        ];
         // Never before the mark it is about: that one's time is the web
         // server's, which can run a little ahead of the database's.
-        await client.query(
+        const saved = await client.query<{ at: string }>(
           `INSERT INTO no_show_decisions
              (event_id, member_id, counts, meetup_said, site_said, decided_by,
               decided_at)
-           VALUES ($1, $2, $3, $4, $5, $6, GREATEST(clock_timestamp(),
-             (SELECT marked_at FROM event_checkin_marks
-               WHERE event_id = $1 AND member_id = $2)))
+           VALUES ($1, $2, $3, $4, $5, $6,
+             GREATEST(clock_timestamp(), $7::timestamptz))
            ON CONFLICT (event_id, member_id) DO UPDATE
              SET counts = EXCLUDED.counts, meetup_said = EXCLUDED.meetup_said,
                  site_said = EXCLUDED.site_said,
                  decided_by = EXCLUDED.decided_by,
-                 decided_at = EXCLUDED.decided_at`,
-          values,
+                 decided_at = EXCLUDED.decided_at
+           RETURNING decided_at::text AS at`,
+          [...values, now.marked_at],
         );
+        const { at } = saved.rows[0];
         await client.query(
           `INSERT INTO no_show_decision_log
-             (event_id, member_id, counts, meetup_said, site_said, decided_by)
-           VALUES ($1, $2, $3, $4, $5, $6)`,
-          values,
+             (event_id, member_id, counts, meetup_said, site_said, decided_by,
+              decided_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [...values, at],
         );
+        const record = recordAfter({ counts, siteSaid });
+        if (
+          now.answer !== null &&
+          record !== now.answer &&
+          record !== 'late-drop' &&
+          record !== 'unmarked'
+        ) {
+          await correctCheckinMark(client, {
+            eventId,
+            memberId,
+            from: now.answer,
+            to: record,
+            by: decidedBy,
+            at,
+          });
+        }
+        return 'saved';
       },
     );
   }
 
   /**
-   * The stored months from `first` to `current` that a decision has changed
-   * since they were built: `previous` and `current` by any decision (their
-   * cards count 12 months), an older month by one about its own events.
-   * A report without the counts was built from Meetup alone: only the last
-   * two months are looked at then, as if they had seen no decision.
+   * Forgives one no-show, or takes that back. Leadership has the last word:
+   * once it counted this one, forgave it or took a forgiveness back, a host
+   * gets `leadership` and nothing is saved. Whether a host may speak for
+   * this event is the caller's to check.
+   */
+  async forgive(
+    input: Seen & { forgiven: boolean; role: ForgivenessRole; by: string },
+  ): Promise<AnswerOutcome | 'leadership'> {
+    const { eventId, memberId, forgiven, role, by } = input;
+    if (
+      !isSeen(input) ||
+      !(role === 'host' ? MEETUP_ID : DISCORD_ID).test(by)
+    ) {
+      throw new RangeError('not a no-show to forgive');
+    }
+    return inDashboardTransaction(
+      this.pool,
+      'no-show forgiveness transaction',
+      async (client): Promise<AnswerOutcome | 'leadership'> => {
+        const now = await lockedStanding(client, eventId, memberId);
+        const last = now.forgiveness;
+        if (
+          role === 'host' &&
+          leadershipSpoke({
+            decision: now.before,
+            ...(last && { forgiveness: { eventId, memberId, ...last } }),
+          })
+        ) {
+          return 'leadership';
+        }
+        if (last?.forgiven === forgiven && last.role === role) {
+          return 'same';
+        }
+        if (
+          now.version !== input.version ||
+          !stillSays(now.answer, input.siteSaid) ||
+          // Nothing of a host's to take back.
+          (role === 'host' && !forgiven && !last)
+        ) {
+          return 'stale';
+        }
+        const values = [eventId, memberId, forgiven, role, by];
+        await client.query(
+          `WITH now AS (
+             INSERT INTO no_show_forgiveness
+               (event_id, member_id, forgiven, role, changed_by, changed_at)
+             VALUES ($1, $2, $3, $4, $5, clock_timestamp())
+             ON CONFLICT (event_id, member_id) DO UPDATE
+               SET forgiven = EXCLUDED.forgiven, role = EXCLUDED.role,
+                   changed_by = EXCLUDED.changed_by,
+                   changed_at = EXCLUDED.changed_at
+             RETURNING *)
+           INSERT INTO no_show_forgiveness_log
+             (event_id, member_id, forgiven, role, changed_by, changed_at)
+           SELECT event_id, member_id, forgiven, role, changed_by, changed_at
+             FROM now`,
+          values,
+        );
+        return 'saved';
+      },
+    );
+  }
+
+  /** The differences in these months' stored reports, as stored. */
+  async storedDifferences(
+    periods: readonly Period[],
+    limit?: ReadLimit,
+  ): Promise<{ period: Period; differences: unknown }[]> {
+    const { rows } = await limitedRead<{
+      period_key: string;
+      differences: unknown;
+    }>(
+      this.pool,
+      'stored no-show differences read',
+      limit,
+      `SELECT to_char(period, 'YYYY-MM') AS period_key,
+              payload->'differences' AS differences
+         FROM report_snapshots
+        WHERE report_type = 'no_show' AND superseded_by IS NULL
+          AND period = ANY($1::date[])
+          AND jsonb_array_length(payload->'differences') > 0
+        ORDER BY period`,
+      [periods.map(periodDate)],
+    );
+    return rows.map((row) => ({
+      period: parsePeriodKey(row.period_key),
+      differences: row.differences,
+    }));
+  }
+
+  /**
+   * The stored months from `first` to `current` that an answer has changed
+   * since they were built, a decision or a forgiveness: `previous` and
+   * `current` by any (their cards count 12 months), an older month by one
+   * about its own events or about someone it names at that event. A report
+   * built from Meetup alone had seen no answer.
    */
   async monthsDecidedSince(input: {
     first: Period;
@@ -364,18 +743,23 @@ export class PostgresNoShowSourcesRepository {
     current: Period;
   }): Promise<Period[]> {
     const { rows } = await this.pool.query<{ period_key: string }>(
-      `SELECT to_char(r.period, 'YYYY-MM') AS period_key
+      `WITH answers AS (
+         SELECT 'allDecisions' AS log, event_id, member_id,
+                row_number() OVER (ORDER BY id) AS nth
+           FROM no_show_decision_log
+         UNION ALL
+         SELECT 'allForgiveness', event_id, member_id,
+                row_number() OVER (ORDER BY id)
+           FROM no_show_forgiveness_log)
+       SELECT to_char(r.period, 'YYYY-MM') AS period_key
          FROM report_snapshots r
         WHERE r.report_type = 'no_show' AND r.superseded_by IS NULL
           AND r.period BETWEEN $1::date AND $3::date
-          AND CASE WHEN r.period >= $2::date
-            THEN (SELECT count(*) FROM no_show_decision_log)
-                 > COALESCE((r.payload->'siteRead'->>'allDecisions')::int, 0)
-            ELSE (SELECT count(*) FROM no_show_decision_log d
-                   WHERE d.event_id IN (SELECT jsonb_array_elements_text(
-                           r.payload->'siteRead'->'eventIds')))
-                 > (r.payload->'siteRead'->>'decisions')::int
-            END
+          AND EXISTS (SELECT 1 FROM answers a
+            WHERE a.nth > COALESCE((r.payload->'siteRead'->>a.log)::int, 0)
+              AND (r.period >= $2::date
+                OR r.payload->'siteRead'->'eventIds' ? a.event_id
+                OR ${namesSql('a')}))
         ORDER BY r.period DESC`,
       [
         periodDate(input.first),
@@ -401,5 +785,56 @@ export class PostgresNoShowSourcesRepository {
       [periodDate(period)],
     );
     return rows[0]?.changed === true;
+  }
+
+  /**
+   * What marks corrected after their check-in had closed have changed since
+   * the reports were built (only leadership can, src/lib/checkin/late.ts).
+   * `months`: from `first`, older than `previous`, whose own marks are not
+   * the ones the report was built from, or that name someone at an event
+   * where their mark has changed since (as monthsDecidedSince does for an
+   * answer). `previous`: whether last month's cards, which count 12 months,
+   * were built before such a change. A minute of doubt counts as before.
+   */
+  async lateCorrections(input: {
+    first: Period;
+    previous: Period;
+  }): Promise<{ months: Period[]; previous: boolean }> {
+    const { rows } = await this.pool.query<{
+      period_key: string;
+      is_previous: boolean;
+    }>(
+      `WITH reports AS (
+         SELECT period, built_at, payload, payload->'siteRead' AS read
+           FROM report_snapshots
+          WHERE report_type = 'no_show' AND superseded_by IS NULL
+            AND period BETWEEN $1::date AND $2::date),
+       changes AS (
+         SELECT event_id, member_id, at FROM event_checkin_log
+          WHERE NOT refused AND old_answer IS DISTINCT FROM new_answer)
+       SELECT to_char(r.period, 'YYYY-MM') AS period_key,
+              r.period = $2::date AS is_previous
+         FROM reports r
+        WHERE r.read IS NOT NULL
+          AND CASE WHEN r.period < $2::date
+            THEN ${marksPrintSql(`event_id IN (SELECT jsonb_array_elements_text(
+                        r.read->'eventIds'))`)} <> r.read->>'marks'
+              OR EXISTS (SELECT 1 FROM changes l
+                WHERE l.at > r.built_at - interval '1 minute'
+                  AND ${namesSql('l')})
+            ELSE EXISTS (SELECT 1 FROM changes l
+                 JOIN reports o ON o.period < r.period
+                  AND o.read->'eventIds' ? l.event_id
+                WHERE l.at > r.built_at - interval '1 minute')
+            END
+        ORDER BY r.period DESC`,
+      [periodDate(input.first), periodDate(input.previous)],
+    );
+    return {
+      months: rows
+        .filter((row) => !row.is_previous)
+        .map((row) => parsePeriodKey(row.period_key)),
+      previous: rows.some((row) => row.is_previous),
+    };
   }
 }

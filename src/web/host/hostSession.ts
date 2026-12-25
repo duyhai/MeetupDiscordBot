@@ -23,7 +23,9 @@ export interface HostSession extends DashboardSession {
    * Wrapped. Sessions written before roles existed carry none and are read
    * as hosts: only hosts were admitted then. An attendee (a plain Meetup
    * member who signed in from a pay link) has the pay pages, a small
-   * landing page and sign-out, and nothing a host or member has.
+   * landing page and sign-out, and nothing a host or member has. A leader
+   * (Leadership Team, never hosted, accounts not linked: leaderSignIn.ts) has
+   * the check-in routes and sign-out, and nothing else.
    */
   role: HostRole;
   via: 'discord' | 'meetup';
@@ -41,7 +43,7 @@ export interface HostSession extends DashboardSession {
   staffRoles?: StaffRole[];
 }
 
-export type HostRole = 'host' | 'member' | 'attendee';
+export type HostRole = 'host' | 'member' | 'attendee' | 'leader';
 
 const DISCORD_ID = /^[0-9]{17,20}$/;
 
@@ -64,7 +66,9 @@ export const HOST_SESSION_OPTIONS: SessionStoreOptions<HostSession> =
       (v.role === undefined ||
         v.role === 'host' ||
         v.role === 'member' ||
-        v.role === 'attendee') &&
+        v.role === 'attendee' ||
+        // Always known by both accounts.
+        (v.role === 'leader' && v.discordUserId !== null)) &&
       // An attendee always carries a real pay address; nobody else has one.
       (v.role === 'attendee'
         ? typeof v.payPath === 'string' && isPayPath(v.payPath)

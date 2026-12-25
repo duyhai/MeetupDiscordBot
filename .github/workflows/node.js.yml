@@ -101,7 +101,10 @@ jobs:
   # pages (storybook/README.md).
   publish-previews:
     if: github.ref == 'refs/heads/main'
-    needs: previews
+    # The build of the previews, and the unit tests: some of what keeps real
+    # data out is a unit test (tst/storybook). When one of the two is red
+    # this job is skipped, and the last copy that worked stays published.
+    needs: [previews, build]
     runs-on: ubuntu-latest
     # More than the steps' limits together, so it is the steps that stop.
     timeout-minutes: 30

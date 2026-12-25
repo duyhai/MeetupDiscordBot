@@ -235,6 +235,20 @@ describe('the staff side list on a computer', () => {
     );
   });
 
+  it('a small tablet, which has no side menu, measures its tables the same way', () => {
+    expect(STYLE.value).toContain(
+      '@media screen and (min-width:640px){body.has-side>main{container:staff-main/inline-size}',
+    );
+  });
+
+  it('the suspension records are cards too where their columns do not fit, and no word is broken to squeeze in', () => {
+    const css = STYLE.value;
+    expect(css).toContain(
+      '@container staff-main (max-width:34.98em){nav.side~main table.records,nav.side~main table.records tbody{display:block}',
+    );
+    expect(css).not.toContain('table.records:not(.voided)');
+  });
+
   it('with little room the Banned rows, and with very little every table, take their phone layout', () => {
     const css = STYLE.value;
     expect(css).toContain(
@@ -261,6 +275,12 @@ describe('the staff side list on a computer', () => {
     );
     expect(STYLE.value).toContain(
       ':root[data-palette="potluck"] nav.side~main table.stack th{letter-spacing:0}}',
+    );
+  });
+
+  it("Event changes' Details has room for the word CANCELLED in Potluck, the widest letters", () => {
+    expect(STYLE.value).toContain(
+      ':root[data-palette="potluck"] nav.side~main td[data-label="Details"]{min-width:6rem}',
     );
   });
 
@@ -326,7 +346,7 @@ describe('a page without the side menu is not laid out for one', () => {
     const css = STYLE.value.replace(/\/\*[\s\S]*?\*\//g, '');
     const selectors: string[] = [];
     for (const open of css.matchAll(
-      /@media screen and \(min-width:(?:800|1200)px\)\{/g,
+      /@media screen and \(min-width:(?:640|800|1200)px\)\{/g,
     )) {
       let depth = 1;
       let at = open.index + open[0].length;

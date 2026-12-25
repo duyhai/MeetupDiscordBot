@@ -550,8 +550,9 @@ imported; ones already stored stay as they are and can still be lifted.
     ban record number and links: that ban (`/dashboard/bans?ban=12`, which
     opens it for Moderators and the Leadership Team, also once it is lifted),
     the person's Meetup and Discord profiles when those ids are known, and the
-    event for an RSVP. Links are made from digits only. No name, photo, reason
-    or notes, and no ping of any kind. Someone who has to sign in first comes
+    event for an RSVP. Links are made from digits only. No name, reason or
+    notes, and no ping of any kind; photos only with the `alert-photos` flag
+    (see "Photos in the alerts"). Someone who has to sign in first comes
     back to that ban afterwards (`src/web/dashboardReturn.ts`: only pages under
     `/dashboard`). A name match says that shared names are
     common and it is most likely a different person.
@@ -633,16 +634,29 @@ imported; ones already stored stay as they are and can still be lifted.
     (on for everyone) turns it on, because a report is the same for everyone
     who reads it. It does nothing while `check-in` is Off, and it only counts
     our marks for events that start after it was first turned on.
-  - *Not built.* The page where leadership decides contradictions comes later;
-    until then the Features page refuses to turn this on.
+  - *Not built.* A host's own way to forgive a no-show comes with the check-in
+    page. The data and the rules below already know a host's answer. Until
+    then the Features page refuses to turn this on.
   - *The rule* is one pure function, `src/lib/noShows/merge.ts`. A person
     counts once per event. When the two places contradict each other it counts
-    nowhere until leadership decides. Leadership can also set aside a no-show
-    that only our site has. Both answers stop applying when either mark
-    changes, or when the host changes the mark after the answer and puts it
-    back: leadership is then asked again. Meetup gives no time
-    for its marks, so a mark there that was changed and put back is not
-    noticed.
+    nowhere until leadership decides on the month's workspace page: "Count as
+    a no-show" or "They were there". The decision stands when a mark changes
+    afterwards, and leadership is asked again. Meetup gives no time for its
+    marks, so a mark there that was changed and put back is not noticed.
+  - *Our own record.* "Count as a no-show" also corrects our check-in mark, in
+    the same transaction. The check-in log keeps who (`leadership:` and their
+    Discord id), when and the old value. Changing the decision to "They were
+    there" puts the old value back, whatever Meetup says by then, unless a
+    host changed the mark since. Nothing is written to Meetup: its API
+    has no way to change attendance.
+  - *Forgiving.* A no-show stays on record. One that is forgiven counts
+    nowhere, and is listed under Forgiven on the month's page. Leadership has
+    the last word: once they counted, forgave or took one back, a host's
+    answer is refused.
+  - *After an answer* the workspace page shows the new count at once. The
+    stored report, Home and the history follow at the next 15-minute check.
+    Until then a card with too few no-shows left, or with none from its own
+    month, offers no message and no suspension.
   - *The reads* go through one file, `src/lib/noShows/facts.ts`. A read that
     fails also fails the build, so no smaller number is ever saved. Once this
     is marked built, a switch that cannot be read also stops the Hall of Fame
@@ -651,8 +665,16 @@ imported; ones already stored stay as they are and can still be lifted.
     its next daily build, and last month is rebuilt once, from 16:00 UTC.
     Older months keep the numbers they were built with: press Refresh on each
     one that should change.
-  - *Tables.* `no_show_decisions` and `no_show_decision_log` (append-only) are
-    created on first use.
+  - *A mark corrected late.* Once an event's check-in has closed (7 days after
+    it), only the Leadership Team can still correct a mark, on the check-in
+    page. An older month is then built again at the next look: the event's own
+    and one that names the person at that event. Last month follows once from
+    16:00 UTC, because its cards count 12 months, and this month at its daily
+    build. A decision or forgiveness that leadership already gave stands; if
+    the marks still disagree with a decision, leadership is asked again. A
+    warning or suspension already recorded stays.
+  - *Tables.* `no_show_decisions` and `no_show_forgiveness`, each with an
+    append-only log, are created on first use.
 - **Reused picture check (flag `reused-picture`, ships Off).** Asks
   leadership to compare when a group member's Meetup profile picture looks
   like the photo on an active ban record, also when it was resized or
@@ -708,5 +730,45 @@ imported; ones already stored stay as they are and can still be lifted.
     a common picture. A ban
     photo that looks like more than 5 members' is counted in the log and not
     alerted at all.
+- **Photos in the alerts (flag `alert-photos`, ships Off).** Puts photos into
+  two posts in the bot alerts channel, so staff can compare without opening
+  anything. Any stage other than Off is fully on. With it Off both posts are
+  exactly as before, no photo is read and `sharp` is not loaded for it. Turn
+  it on or off on the Features page; it applies from the next post.
+  - *Ban alerts* (a close name, an id and a reused picture alike): one picture
+    under the text, the ban record's photo on the left and the person's current
+    one on the right. The person's is today's Meetup photo, else the small copy
+    on file, else their Discord picture. The bot does not compare them and
+    never says that they match; a name alert still says it is most likely a
+    different person.
+  - *The daily identity post:* a numbered before and after row for each photo
+    change, from the copies on file (nothing is downloaded). Up to 24 photo
+    changes in up to 4 pictures, all in the one message; the others stay as
+    text lines. The number is at the end of the change's line. On a day so full
+    that the numbers do not fit, the lines stay as they are and a note above
+    each picture says whose photos are in it. A number never pushes a line out.
+  - *A missing photo* is a grey square with a few words. With nothing to show,
+    there is no picture.
+  - *The text comes first.* An alert waits at most 3 s for its picture, all
+    alerts of a run together 10 s, and none is made once the daily check has
+    run for 30 s; the identity post waits at most 15 s. When a picture fails,
+    is late, or is refused by Discord, the text goes out without it. After a
+    timeout nobody knows whether Discord took the post, so it is not sent again
+    then; as before, a later run posts it.
+  - *What Discord then stores, and for how long.* The finished picture is
+    uploaded to the alerts channel and belongs to that message. **Discord keeps
+    it until someone deletes the message. The bot never deletes it:** not when
+    the ban is lifted, not when the person changes or removes their photo,
+    leaves, or has their stored record deleted. To remove a photo, delete the
+    message. Everyone who can open the channel sees the photos, also those who
+    cannot open ban photos on the site, so check who that is before turning it
+    on. Each picture is a new JPEG made from pixels alone: no location, camera
+    data or other hidden data, no name, reason or note in it, and a file name
+    that is only a number. The bot itself stores nothing new.
+  - *Limits.* The same as for the reused-picture check: JPEG, PNG and WebP
+    only, at most 150 KB and 4 million pixels, and downloads only from Meetup's
+    and Discord's picture hosts. The words are ready-made pictures
+    (`src/lib/alertPhotos/words`, made by `scripts/makeAlertPhotoWords.ts`),
+    because the server has no fonts.
 - **Deploys.** Deploys between 18:00 and 19:00 UTC restart the bot during the
   daily identity sweep.

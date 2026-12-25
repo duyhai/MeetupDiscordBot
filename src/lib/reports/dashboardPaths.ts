@@ -51,6 +51,8 @@ export const DASHBOARD_PATHS = {
   workspaceRow: '/no-shows/:period/rows/:rowId',
   workspaceSuspend: '/no-shows/:period/rows/:rowId/suspend',
   workspaceSync: '/no-shows/:period/sync',
+  workspaceMarks: '/no-shows/:period/marks',
+  workspaceForgive: '/no-shows/:period/forgive',
   hostRequests: '/hosts/requests',
   hostRequestAction: '/hosts/requests/:id/:action',
   feedbackAsk: '/hosts/feedback/ask',
@@ -64,6 +66,8 @@ export const DASHBOARD_PATHS = {
   eventChanges: '/events',
   eventHistory: '/events/:eventId',
   eventSnapshot: '/events/snapshot',
+  linkMeetupStart: '/link/meetup/start',
+  linkMeetupComplete: '/link/meetup/complete',
   settings: '/settings',
   features: '/features',
   featureTesters: '/features/testers',
@@ -77,7 +81,9 @@ export type MonthPathTemplate =
   | typeof DASHBOARD_PATHS.noShowHistoryMonth
   | typeof DASHBOARD_PATHS.refresh
   | typeof DASHBOARD_PATHS.workspaceMonth
-  | typeof DASHBOARD_PATHS.workspaceSync;
+  | typeof DASHBOARD_PATHS.workspaceSync
+  | typeof DASHBOARD_PATHS.workspaceMarks
+  | typeof DASHBOARD_PATHS.workspaceForgive;
 
 const MEMBER_ID = /^[0-9]{1,20}$/;
 

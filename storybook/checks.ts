@@ -58,20 +58,77 @@ const LEAKS: RegExp[] = [
   /gh[pousr]_[A-Za-z0-9]{30,}/g,
   /github_pat_[A-Za-z0-9_]{20,}/g,
   /xox[abprs]-[A-Za-z0-9-]{10,}/g,
+  // A login token (a JWT): it starts with an encoded `{"`.
+  /eyJ[A-Za-z0-9_-]{5,}(?:\.[A-Za-z0-9_-]+)*/g,
+  // A phone number with separators: as in North America, and with a `+` and
+  // a country's number in front.
+  /(?<![0-9A-Za-z.])(?:\+?1[-. ]{1,3})?(?:\([0-9]{3}\)[-. ]{0,3}|[0-9]{3}[-. ]{1,3})[0-9]{3}[-. ]{1,3}[0-9]{4}(?![0-9A-Za-z])/g,
+  /\+[0-9]{1,3}[-. ]{1,3}\(?[0-9]{1,4}\)?(?:[-. ]{1,3}[0-9]{2,4}){2,5}(?![0-9A-Za-z])/g,
+  // A path on somebody's computer. `../home/` is the previews' own folder.
+  /\/Users\/[A-Za-z0-9._-]+/g,
+  /\/home\/[A-Za-z0-9._-]+\/|(?<![A-Za-z0-9._/-])\/home\/[A-Za-z0-9._-]+/g,
 ];
+
+/** `%2F` is `/`: every run of percent escapes becomes what it stands for. */
+const decoded = (text: string) =>
+  text.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) =>
+    Buffer.from(run.replaceAll('%', ''), 'hex').toString('utf8'),
+  );
+
+/**
+ * The text as it is, then with its percent escapes decoded, again and again
+ * until none is left. An outside link holds its address encoded, some of
+ * them twice; there `%2F` puts a letter right before a member's number.
+ */
+function readings(text: string): string[] {
+  const all = [text];
+  for (;;) {
+    const last = all[all.length - 1];
+    const next = decoded(last);
+    if (next === last) {
+      return all;
+    }
+    all.push(next);
+  }
+}
+
+/**
+ * A number of 8 to 16 digits standing alone. A JavaScript escape before it
+ * (`\n`, `\x2F`, `\u002F`) ends in a letter or a digit that is not one of the
+ * text, so a number right after it stands alone too.
+ */
+const ALONE =
+  /(?<=(?<![0-9A-Za-z.])|\\(?:[bfnrtv]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}))[0-9]{8,16}(?![0-9A-Za-z])/g;
 
 /**
  * Things that look like real data in text that will be public: 17 or more
  * digits in a row wherever they are (a Discord id, also glued to letters or
- * after a dot), an email address in any spelling, a token or key; and in
- * our own output any number of 8 to 16 digits that is not on the allowed
- * list. Made-up data has none of them.
+ * after a dot), an email address in any spelling, a token or key, a phone
+ * number with separators, a path on somebody's computer; and in our own
+ * output any number of 8 to 16 digits that is not on the allowed list. Each
+ * is looked for in the text as it is and with its percent escapes decoded.
+ * Made-up data has none of them.
  */
 export function findLeaks(text: string, rules: LeakRules = {}): string[] {
+  const found = new Set<string>();
+  const known = new Set<string>();
+  for (const reading of readings(text)) {
+    for (const leak of leaksIn(reading, rules)) {
+      // The same thing, only decoded a little further, is said once.
+      const plain = readings(leak).at(-1) ?? leak;
+      if (!known.has(plain)) {
+        found.add(leak);
+      }
+    }
+    found.forEach((leak) => known.add(readings(leak).at(-1) ?? leak));
+  }
+  return [...found];
+}
+
+function leaksIn(text: string, rules: LeakRules): string[] {
   const found: string[] = text.match(/[0-9]{17,}/g) ?? [];
   if (rules.own) {
-    const alone = /(?<![0-9A-Za-z.])[0-9]{8,16}(?![0-9A-Za-z])/g;
-    for (const [run] of text.matchAll(alone)) {
+    for (const [run] of text.matchAll(ALONE)) {
       if (!rules.allowed?.has(run)) {
         found.push(run);
       }
@@ -80,7 +137,7 @@ export function findLeaks(text: string, rules: LeakRules = {}): string[] {
   for (const pattern of LEAKS) {
     found.push(...(text.match(pattern) ?? []));
   }
-  return [...new Set(found)];
+  return found;
 }
 
 /** The little of a parsed page that is used here (no DOM types in this project). */
@@ -121,6 +178,8 @@ const ADDRESSES = [
   'codebase',
   'archive',
   'icon',
+  // The dashboard's own: the address a page gives itself (pageKit.ts).
+  'data-address',
 ];
 
 /** `data:` is a picture written into the page: fine where pictures go. */

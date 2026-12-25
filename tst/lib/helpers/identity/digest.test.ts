@@ -28,6 +28,7 @@ import { MeetupGroupMember } from '../../../../src/lib/client/meetup/types.js';
 import { runIdentitySweep } from '../../../../src/lib/helpers/identity/sweep.js';
 import { identityNameKey } from '../../../../src/lib/helpers/identity/names.js';
 import { IdentityChangeRecord } from '../../../../src/lib/repositories/identityTypes.js';
+import { drawScene } from '../../bans/pictures/drawnImages.js';
 
 const repo = vi.hoisted(() => ({
   listChangesMetadataAfterId: vi.fn(),
@@ -37,7 +38,13 @@ const repo = vi.hoisted(() => ({
   setDigestCursor: vi.fn(),
   storageStats: vi.fn(),
   listIdentityNames: vi.fn(),
+  getChangeThumb: vi.fn(),
 }));
+const flags = vi.hoisted(() => ({ get: vi.fn() }));
+vi.mock(
+  '../../../../src/lib/repositories/postgresFeatureFlagRepository.js',
+  () => ({ PostgresFeatureFlagRepository: { instance: async () => flags } }),
+);
 const cache = vi.hoisted(() => ({
   exclusive_set: vi.fn(),
   get: vi.fn(),
@@ -1449,6 +1456,121 @@ describe('runIdentityDigestOnce', () => {
     await runIdentityDigestOnce(client);
 
     expect(logAlert).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the photos in the identity post (flag alert-photos)', () => {
+  const client = {} as Client;
+  let photo: Buffer;
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    vi.stubEnv('DATABASE_URL', 'postgres://alert-photos.invalid/none');
+    photo = await drawScene(1, 64);
+    flags.get.mockResolvedValue({ stage: 'on', version: 1 });
+    cache.exclusive_set.mockResolvedValue(true);
+    cache.get.mockResolvedValue(undefined);
+    repo.getDigestCursor.mockResolvedValue('100');
+    repo.maxChangeId.mockResolvedValue('140');
+    repo.storageStats.mockResolvedValue(stats);
+    repo.listIdentityNames.mockResolvedValue(new Map());
+    repo.getChangeThumb.mockResolvedValue(photo);
+    repo.listChangesMetadataAfterId.mockResolvedValue(photoChanges(3));
+    memberRepo.listAll.mockResolvedValue([]);
+    banWatch.enabled.mockResolvedValue(false);
+    newMembers.enabled.mockResolvedValue(false);
+    vi.mocked(logAlert).mockResolvedValue(true);
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  const photoChanges = (count: number) =>
+    Array.from({ length: count }, (_, i) =>
+      change({ id: String(101 + i), subjectId: `u${i}` }),
+    );
+  const posts = () =>
+    vi
+      .mocked(logAlert)
+      .mock.calls.filter(([, { title }]) =>
+        title.startsWith('Identity changes'),
+      );
+  const asToday = (count: number) =>
+    formatIdentityDigest(photoChanges(count), stats, new Map());
+
+  it('Off: the call is the same as before, and no photo is read', async () => {
+    flags.get.mockResolvedValue({ stage: 'off', version: 0 });
+    await runIdentityDigestOnce(client);
+    expect(flags.get).toHaveBeenCalledWith('alert-photos');
+    expect(repo.getChangeThumb).not.toHaveBeenCalled();
+    expect(posts()).toEqual([[client, asToday(3)]]);
+  });
+
+  it('no photo changes: the same as before, whatever the flag', async () => {
+    repo.listChangesMetadataAfterId.mockResolvedValue([
+      change({ field: 'nickname' }),
+    ]);
+    await runIdentityDigestOnce(client);
+    expect(posts()[0]).toHaveLength(2);
+    expect(flags.get).not.toHaveBeenCalledWith('alert-photos');
+  });
+
+  it.each([
+    [1, 1],
+    [3, 1],
+    [10, 2],
+    [24, 4],
+    [100, 4],
+  ])('%i photo changes: one post with %i pictures', async (count, pictures) => {
+    repo.listChangesMetadataAfterId.mockResolvedValue(photoChanges(count));
+    await runIdentityDigestOnce(client);
+    expect(posts()).toHaveLength(1);
+    const [, , shown] = posts()[0];
+    expect(shown?.pictures).toHaveLength(pictures);
+    expect(shown?.without).toEqual(asToday(count));
+    expect(repo.getChangeThumb).toHaveBeenCalledTimes(Math.min(count, 24) * 2);
+    expect(repo.setDigestCursor).toHaveBeenCalledWith(String(100 + count));
+  });
+
+  it.each([
+    ['every photo missing', async () => undefined],
+    ['every photo broken', async () => Buffer.from('broken')],
+    [
+      'the reads failing',
+      async () => {
+        throw new Error('db down');
+      },
+    ],
+  ])('%s: the post goes out once, as before', async (_what, read) => {
+    repo.getChangeThumb.mockImplementation(read);
+    await runIdentityDigestOnce(client);
+    expect(posts()).toEqual([[client, asToday(3)]]);
+    expect(repo.setDigestCursor).toHaveBeenCalledWith('103');
+    expect(cache.set).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads that hang: the post goes out as before after 15 s', async () => {
+    vi.useFakeTimers();
+    try {
+      repo.getChangeThumb.mockImplementation(
+        () => new Promise(() => undefined),
+      );
+      const run = runIdentityDigestOnce(client);
+      await vi.advanceTimersByTimeAsync(14_900);
+      expect(posts()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(200);
+      await run;
+      expect(posts()).toEqual([[client, asToday(3)]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a post that did not land moves no mark and leaves the day open', async () => {
+    vi.mocked(logAlert).mockResolvedValue(false);
+    await expect(runIdentityDigestOnce(client)).rejects.toThrow();
+    expect(posts()).toHaveLength(1);
+    expect(repo.setDigestCursor).not.toHaveBeenCalled();
+    expect(cache.set).not.toHaveBeenCalled();
+    expect(cache.remove).toHaveBeenCalledTimes(1);
   });
 });
 

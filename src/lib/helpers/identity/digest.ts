@@ -1,6 +1,17 @@
 import { Client } from 'discord.js';
 import { Logger } from 'tslog';
 
+import {
+  drawPhotoChanges,
+  IDENTITY_PICTURES_MS,
+  ReadThumb,
+  readPhotoChanges,
+} from '../../alertPhotos/identityPhotos.js';
+import { ROWS_PER_PICTURE } from '../../alertPhotos/draw.js';
+import {
+  alertPhotosEnabled,
+  withinPictureTime,
+} from '../../alertPhotos/time.js';
 import { ApplicationCache } from '../../../util/cache.js';
 import { ApplicationIdentityRepository } from '../../../util/identityRepository.js';
 import { ApplicationMemberRepository } from '../../../util/memberRepository.js';
@@ -26,7 +37,7 @@ import {
   finishNewMembersSafely,
   recordNewMembersSafely,
 } from '../../bans/watch/newMembers.js';
-import { LogEntry, logAlert } from '../discordLogger.js';
+import { LogEntry, LogPictures, logAlert } from '../discordLogger.js';
 import { runMeetupSweep } from './meetupSweep.js';
 import {
   IdentityNames,
@@ -89,6 +100,7 @@ const CLAIM_TTL_SEC = 30 * 60;
 const DONE_TTL_SEC = 12 * 60 * 60;
 
 const MAX_DESCRIPTION = 4096; // Discord's hard embed description limit
+const MAX_EMBED_TEXT = 6000; // and over all embeds of one message together
 
 /**
  * Caps how many rows a single digest run will read.
@@ -298,13 +310,22 @@ function line(
 
 const stamp = (date: Date) => date.toISOString().slice(0, 16).replace('T', ' ');
 
-export function formatIdentityDigest(
+/** The identity post, with its lines still apart. */
+export interface DigestLayout {
+  title: string;
+  /** The changes that fit, in order; each text ends in a line break. */
+  lines: { change: IdentityChangeMetadata; text: string }[];
+  /** What follows them: how many did not fit, and the storage. */
+  tail: string;
+}
+
+export function layOutIdentityDigest(
   changes: IdentityChangeMetadata[],
   stats: { changeCount: number; totalBytes: number },
   meetupToDiscord: Map<string, string>,
   // Defaulted so a caller with no names still renders mentions and ids.
   names: IdentityNames = new Map(),
-): LogEntry | undefined {
+): DigestLayout | undefined {
   if (changes.length === 0) {
     return undefined;
   }
@@ -312,9 +333,8 @@ export function formatIdentityDigest(
     'en-US',
   )} changes on record, ${Math.round(stats.totalBytes / 1_000_000)} MB`;
 
-  const lines: string[] = [];
+  const lines: DigestLayout['lines'] = [];
   let used = footer.length;
-  let shown = 0;
   for (const change of changes) {
     const next = `${line(change, meetupToDiscord, names)}\n`;
     // Reserve room for the overflow note (comfortably above its longest
@@ -324,11 +344,10 @@ export function formatIdentityDigest(
     if (used + next.length > MAX_DESCRIPTION - 80) {
       break;
     }
-    lines.push(next);
+    lines.push({ change, text: next });
     used += next.length;
-    shown += 1;
   }
-  const overflow = changes.length - shown;
+  const overflow = changes.length - lines.length;
   // The high-water mark still advances past these rows -- they are never
   // shown by a later digest -- so the note points at the one place they are
   // still visible.
@@ -361,8 +380,111 @@ export function formatIdentityDigest(
 
   return {
     title: `Identity changes: ${changes.length} ${range}`,
-    description: `${lines.join('')}${overflowNote}${footer}`,
+    lines,
+    tail: `${overflowNote}${footer}`,
   };
+}
+
+const digestEntry = ({ title, lines, tail }: DigestLayout): LogEntry => ({
+  title,
+  description: `${lines.map(({ text }) => text).join('')}${tail}`,
+});
+
+export function formatIdentityDigest(
+  ...args: Parameters<typeof layOutIdentityDigest>
+): LogEntry | undefined {
+  const layout = layOutIdentityDigest(...args);
+  return layout && digestEntry(layout);
+}
+
+/**
+ * The post with picture numbers for these changes, 1 and up. The lines are
+ * those of the post without pictures, every one of them. When all the numbers
+ * fit, each is at the end of its line. When the post is too full for that,
+ * the text stays as it is and a note above each picture says whose photos
+ * are in it. `count` is how many got a number: what the notes have no room
+ * for either is not shown.
+ */
+export function numberIdentityDigest(
+  layout: DigestLayout,
+  ids: readonly string[],
+  names: IdentityNames = new Map(),
+): { entry: LogEntry; notes: string[]; count: number } {
+  const numbers = new Map(ids.map((id, i) => [id, i + 1]));
+  const lines = layout.lines.map(({ change, text }) => {
+    const number = numbers.get(change.id);
+    return number === undefined
+      ? { change, text }
+      : {
+          change,
+          text: `${text.trimEnd()}, **picture ${number}**\n`,
+        };
+  });
+  const entry = digestEntry({ ...layout, lines });
+  if (entry.description.length <= MAX_DESCRIPTION) {
+    return { entry, notes: [], count: ids.length };
+  }
+  const plain = digestEntry(layout);
+  const byId = new Map(layout.lines.map(({ change }) => [change.id, change]));
+  const notes: string[] = [];
+  // Roomy enough for the title of each note ("In this picture").
+  let room =
+    MAX_EMBED_TEXT - plain.title.length - plain.description.length - 100;
+  let count = 0;
+  for (const id of ids) {
+    const change = byId.get(id);
+    const name =
+      change.platform === 'discord'
+        ? displayNameFor(change, names)
+        : meetupDisplayNameFor(change, names);
+    const text = `**${count + 1}** ${escapeDiscordText(name ?? change.subjectId)}, ${FIELD_LABELS[change.field]}\n`;
+    room -= text.length;
+    if (room < 0) {
+      break;
+    }
+    const page = Math.floor(count / ROWS_PER_PICTURE);
+    notes[page] = `${notes[page] ?? ''}${text}`;
+    count += 1;
+  }
+  return { entry: plain, notes, count };
+}
+
+/**
+ * The post with the before and after photos of its photo changes, or
+ * undefined: the `alert-photos` flag is Off, there are none, or they took
+ * over IDENTITY_PICTURES_MS or failed. Then the post goes out as it is.
+ */
+async function picturesFor(
+  layout: DigestLayout,
+  names: IdentityNames,
+  readThumb: ReadThumb,
+): Promise<{ entry: LogEntry; shown: LogPictures } | undefined> {
+  const photoChanges = layout.lines
+    .map(({ change }) => change)
+    .filter(({ field }) => PHOTO_LIKE_FIELDS.has(field));
+  if (photoChanges.length === 0) {
+    return undefined;
+  }
+  return withinPictureTime(IDENTITY_PICTURES_MS, async (time) => {
+    if (!(await alertPhotosEnabled())) {
+      return undefined;
+    }
+    const read = await readPhotoChanges(photoChanges, readThumb, time);
+    const { entry, notes, count } = numberIdentityDigest(
+      layout,
+      read.map(({ id }) => id),
+      names,
+    );
+    if (count === 0) {
+      return undefined;
+    }
+    const drawn = await drawPhotoChanges(read.slice(0, count), time);
+    const pictures = drawn.map((picture, i) => ({
+      ...picture,
+      ...(notes[i] === undefined ? {} : { note: notes[i].trimEnd() }),
+    }));
+    return { entry, shown: { pictures, without: digestEntry(layout) } };
+  });
 }
 
 /**
@@ -544,12 +666,17 @@ export async function runIdentityDigestOnce(client: Client): Promise<void> {
       logger.error(`Identity name lookup failed: ${String(error)}`);
     }
 
-    const entry = formatIdentityDigest(changes, stats, meetupToDiscord, names);
-    if (entry) {
+    const layout = layOutIdentityDigest(changes, stats, meetupToDiscord, names);
+    if (layout) {
+      const pictured = await picturesFor(layout, names, (id, side) =>
+        repo.getChangeThumb(id, side),
+      );
       // logAlert swallows every error by design, so an outage or a permission
       // change would otherwise leave the claim consumed, a success logged, no
       // digest, and no retry. Verify the post landed.
-      const posted = await logAlert(client, entry);
+      const posted = await (pictured
+        ? logAlert(client, pictured.entry, pictured.shown)
+        : logAlert(client, digestEntry(layout)));
       if (!posted) {
         throw new Error(
           'identity digest could not be posted to the alerts channel',

@@ -31,10 +31,11 @@ signed out.
   seconds, both folders are removed, an older build included.
 - CI (`.github/workflows/node.js.yml`) runs that script on every push, in
   the `previews` job. On `main` the `publish-previews` job then publishes
-  the folder to GitHub Pages. Only that job may write to Pages (every other
-  job's token can only read), one publish runs at a time, and every action
-  in the workflow is named by its full commit
-  (`tst/storybook/workflow.test.ts` fails otherwise).
+  the folder to GitHub Pages, once that job and the `build` job (lint and
+  the unit tests) are green; otherwise it is skipped. Only the publish job
+  may write to Pages (every other job's token can only read), one publish
+  runs at a time, and every action in the workflow is named by its full
+  commit (`tst/storybook/workflow.test.ts` fails otherwise).
 - **A failed publish is quiet.** Heroku deploys a commit on `main` only
   when every check on it has passed, and the publish job is one of those
   checks. So that the previews can never hold back a deploy of the app, the
@@ -80,8 +81,10 @@ does the `previews` job, when:
 - anything in **any file of the folder** looks like real data: an email
   address (also written with `&#64;`, `&amp;#64;`, `%40`, `[at]` or the
   wide at-sign), a Discord bot token, a key that says what it is
-  (`sk_live_`, `ghp_`, `github_pat_`, `xoxb-`), or 17 or more digits in a
-  row (a Discord id), also when glued to letters or after a dot. Every
+  (`sk_live_`, `ghp_`, `github_pat_`, `xoxb-`), a login token (`eyJ...`), a
+  phone number with dashes, dots, spaces or brackets, a path under
+  `/Users/` or `/home/`, or 17 or more digits in a row (a Discord id), also
+  when glued to letters or after a dot. Every
   file is read as text, so what Storybook bundles from a story, from
   `.storybook/preview.ts` or from `stories/page.ts` is looked at too. Only
   the map library (`leaflet.*`) is passed over: it is not ours and holds
@@ -94,14 +97,21 @@ does the `previews` job, when:
 - in our own output (`page/`, `assets/`, `index.json`, `index.html`,
   `iframe.html`) a number of 8 to 16 digits is found that is not listed in
   `made-up-numbers.txt` (a Meetup member id or a phone number without
-  separators looks like that). The list holds six constants of Storybook's
-  own code and no fixture id: fixtures use short ids;
+  separators looks like that), also right after a JavaScript escape such as
+  `\n` or `\u002F`. The list holds six constants of Storybook's own code and
+  no fixture id: fixtures use short ids;
+- any of these is found once the text's percent escapes are decoded, also
+  what was encoded more than once. An outside link becomes one to the note
+  page with its address encoded, so a member's number stands right after
+  `%2F` there;
 - a compressed copy or a source map is in the folder, or a published file
   names one.
 
 CI then looks a second time with other code
-(`scripts/check-previews-public.sh`, plain `grep` over the whole folder),
-so a mistake in one of the two is caught by the other.
+(`scripts/check-previews-public.sh`, `grep` over the whole folder, and over
+a copy with the percent escapes decoded),
+so a mistake in one of the two is caught by the other. A look that breaks
+(a tool that stops, a file that cannot be read) fails the job as well.
 
 Each page also carries its own content security policy (a `<meta>`, since
 a folder of files sends no headers; `render.ts` `contentPolicy`): scripts
@@ -116,10 +126,9 @@ so a map asks nobody for anything. Event pictures are drawings in
 `fixtures/pictures.ts`, written into the page the same way; never use a real
 event's picture.
 
-Those checks catch slips, not judgement: a real name typed into a fixture
-passes them, and so do an id of seven digits or fewer and a phone number
-written with spaces, dashes or brackets (too many ordinary numbers and
-dates look the same). Fixtures use "Sample ..." names, made-up events in
+Those checks catch slips, not judgement. They do not see a real name typed
+into a fixture, a street address, a handle (a Discord or Instagram name), a
+host name, or an id of seven digits or fewer. Fixtures use "Sample ..." names, made-up events in
 "Sampleville", short made-up ids and no photos. Keep it that way. The pages
 do show what the app's own code says to everyone (the group's name, its
 website and Discord invite in the event description template).
@@ -220,15 +229,15 @@ four styles.
   register functions (`registerHostPages`, `registerPathPages`,
   `registerCohostPages`, `registerCreatePages`, `registerLeaderboardPage`)
   on a small Express app with made-up data behind them and asks it for the
-  page.
-- Four things are added to each page, and nothing else is changed: its
+  page. `staffRoutes.ts` does the same with the whole staff dashboard.
+- Four things are added to each page: its
   links and forms are pointed inside the previews (above), a small script
   in its head handles the clicks, its own content security policy comes
   first in its head, and a line across the top says the data is made up
   (in the built copy also the day and commit it was built from). That line
   makes a preview about 25 pixels taller than the real page. The map's
-  tile address and the made-up addresses of event pictures are the only
-  other things changed, see "Public".
+  tile address and the addresses of pictures are changed too, see "Public",
+  and on staff pages the made-up Discord ids, see "Staff".
 - Theme and style are saved to the same two browser storage keys a
   visitor's choice uses, then the page's own theme script applies them. The
   frame's address carries them (`?theme=dark&palette=potluck`).
@@ -240,31 +249,80 @@ four styles.
 
 ## What is in it
 
-| Story group                         | Page                                     | How it is rendered                |
-| ----------------------------------- | ---------------------------------------- | --------------------------------- |
-| Header, account menu and bottom bar | any page's frame                         | `hostLayout`                      |
-| Home                                | a host's Home, four cases                | `homeBody`                        |
-| Home as a member                    | Home before hosting                      | route `/host`                     |
-| Calendar                            | December as tiles and as a list          | route `/host/calendar`            |
-| Check-in                            | at the door, no signal, finished, closed | `checkinBody`                     |
-| Co-host events                      | the list, for a member and for a host    | route `/host/path/cohost`         |
-| Co-host request                     | host's and volunteer's view              | route `/host/path/cohost/request` |
-| My hosting                          | the year, and one type picked            | route `/host/history`             |
-| Leaderboard                         | this month, hall of fame, every host     | route `/host/leaderboard`         |
-| Host profile                        | your own profile                         | route `/host/hosts/:id`           |
-| Become a host                       | three stages, and as a host              | route `/host/path`                |
-| How to host                         | the guide                                | route `/host/path/guide`          |
-| Hosting path quiz                   | questions, not open yet, passed, results | route `/host/path/quiz`           |
-| Host an event                       | the request form                         | route `/host/create`              |
-| Event request                       | waiting, published                       | route `/host/requests/:id`        |
-| Wrapped                             | a made-up year                           | `wrappedBody`                     |
-| Sign-in                             | sign-in, and the one from a pay link     | `hostLoginPage`                   |
-| Previews: Not in the previews       | where a link with no story lands         | `render.ts`                       |
+| Story group                         | Page                                                               | How it is rendered                                 |
+| ----------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------- |
+| Header, account menu and bottom bar | any page's frame                                                   | `hostLayout`                                       |
+| Home                                | a host's Home, four cases                                          | `homeBody`                                         |
+| Home as a member                    | Home before hosting                                                | route `/host`                                      |
+| Calendar                            | December as tiles and as a list                                    | route `/host/calendar`                             |
+| Check-in                            | at the door, no signal, finished, closed                           | `checkinBody`                                      |
+| Co-host events                      | the list, for a member and for a host                              | route `/host/path/cohost`                          |
+| Co-host request                     | host's and volunteer's view                                        | route `/host/path/cohost/request`                  |
+| My hosting                          | the year, and one type picked                                      | route `/host/history`                              |
+| Leaderboard                         | this month, hall of fame, every host                               | route `/host/leaderboard`                          |
+| Host profile                        | your own profile                                                   | route `/host/hosts/:id`                            |
+| Become a host                       | three stages, and as a host                                        | route `/host/path`                                 |
+| How to host                         | the guide                                                          | route `/host/path/guide`                           |
+| Hosting path quiz                   | questions, not open yet, passed, results                           | route `/host/path/quiz`                            |
+| Host an event                       | the request form                                                   | route `/host/create`                               |
+| Event request                       | waiting, published                                                 | route `/host/requests/:id`                         |
+| Wrapped                             | a made-up year                                                     | `wrappedBody`                                      |
+| Sign-in                             | sign-in, from a pay link, from check-in, one more step, not let in | `hostLoginPage`, `leaderStepPage`, `hostErrorPage` |
+| Previews: Not in the previews       | where a link with no story lands                                   | `render.ts`                                        |
 
 Not in it yet (their links land on the note page): other calendar months,
 other leaderboard months and other hosts' profiles, a single day or year of
 My hosting, event fees and the pay page, the announce and recreate pages,
-co-host feedback, and the staff dashboard.
+and co-host feedback.
+
+### Staff
+
+Every page of the staff dashboard, under "Staff". Where they see different
+things a page has a Leadership and a Moderator story; most also have one
+with nothing in it (Empty) and one whose data cannot be read (Not
+answering).
+
+| Story group                                          | Page                                                      |
+| ---------------------------------------------------- | --------------------------------------------------------- |
+| Sign-in                                              | sign-in, and "for staff only" once the role is gone       |
+| Home                                                 | `/dashboard`                                              |
+| No-show workspace, its month, No-show suspension     | `/no-shows`, a month, recording a suspension on a card    |
+| No-show history, its month, its member               | `/no-show-history`, a month, a member                     |
+| Suspensions, Check a suspension                      | active, past, voided; the step before one is recorded     |
+| Banned, Ban reference                                | `/bans`, one ban, Add a ban, one more account; Reference  |
+| New members                                          | `/members/new` (behind a switch)                          |
+| Identity changes                                     | `/identity`                                               |
+| Host requests                                        | `/hosts/requests`, and the ones that failed               |
+| New hosts, Co-hosting                                | `/hosts/new`, `/hosts/cohosting` (behind a switch)        |
+| Host promotion, its profile                          | `/hosts/promotion`, one host                              |
+| Hall of Fame, its month                              | `/hall-of-fame`, a month                                  |
+| Event changes, Event history                         | `/events`, one event                                      |
+| Trends, Retention, Top hosts                         | `/trends`, `/retention`, `/top-hosts`                     |
+| Settings, Sessions, Features, Meetup organizer login | `/settings`, `/sessions`, `/features`, `/organizer-login` |
+
+- `staffRoutes.ts` runs the dashboard's own router, sign-in gate included,
+  with a made-up session and the stores in `fixtures/staff.ts`. Every read
+  is answered from there and every change throws.
+- `STAFF_PAGES` in `staffRoutes.ts` lists the pages the stories can ask for,
+  and `NO_STORY` each address without one, with why (pictures, and the hops
+  to and from Discord and Meetup). **A new staff page needs a story or a
+  line there:** `tst/storybook/staff.test.ts` fails otherwise.
+- The menu's counts, and the ones on Home, are counted from the fixtures by
+  the dashboard's own code (`createMenuCounts`). Not answering shows them as
+  "?".
+- The menu shows every entry, also the pages behind a switch. Such a page
+  names its switch on a second line at the top (`notOnLine`). The line does
+  not say whether the switch is on today: the previews are public.
+- A page that answers a form gives itself the address it stands for on the
+  real site. The previews leave that script out (`render.ts`), and a test
+  runs every page and sees that it stays in the folder.
+- A made-up store that lacks an answer makes a page say "unavailable". A
+  test fails when a story with the usual data says so.
+- Which stage each feature is at in the Features story is made up.
+- The app turns down a Discord id that is not 17 digits or more, so the
+  fixtures count theirs up from a round number and the page shows a short
+  stand-in for exactly those ids. Any other long number stays as it is and
+  fails the checks.
 
 ## Links for a design card
 
@@ -301,7 +359,7 @@ the stories do not vanish when another checkout switches branch.
   themselves still need the root install, see Run.
 - Not in the root `tsconfig.json` and ignored by the root lint, except
   that the tests in `tst/storybook/` (part of `yarn test`) import
-  `links.ts`, `checks.ts`, `render.ts`, `prerender.ts` and
+  `links.ts`, `checks.ts`, `render.ts`, `prerender.ts`, `staffRoutes.ts` and
   `storyMessage.ts`, so those are type-checked with the app. `checks.ts`
   reads pages with `jsdom` and the workflow test reads YAML with `yaml`,
   both dev dependencies of the root.
@@ -314,7 +372,7 @@ the stories do not vanish when another checkout switches branch.
   renders on request: use `scripts/build-storybook.sh`, which adds them.
 - A story's arguments become its page's file name in the built copy
   (`links.ts` `pageFile`): keep them short, plain values.
-- Pages are rendered without a real session and with the previews' own
+- Pages are rendered without a real person's session and with the previews' own
   content security policy, not the site's, and nothing is saved: a form is
   never sent. Anything that needs those (a form post, the sign-in flow, a
   nonce check) is not exercised here.
@@ -341,3 +399,7 @@ the stories do not vanish when another checkout switches branch.
 3. A stories file of about fifteen lines in `stories/`.
 4. Its real address and story id in `STORY_LINKS` (`links.ts`), so links to
    it open it instead of the note page.
+
+A staff page: its data in `fixtures/staff.ts`, a line in `STAFF_PAGES`
+(`staffRoutes.ts`), a stories file, and its address in `FOR_LEADERSHIP` (and
+`FOR_MODERATOR` when a moderator sees something else) in `links.ts`.

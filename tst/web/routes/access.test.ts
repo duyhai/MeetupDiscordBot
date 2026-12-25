@@ -21,6 +21,7 @@ import {
   PAGE_NOW,
   emptyNewHostsDeps,
   fakeNewMembers,
+  fakeLinkMeetupDeps,
   fakeOrganizerDeps,
   fakePageDeps,
 } from './pageFakes.js';
@@ -78,6 +79,7 @@ function buildRouter(clock: () => number = () => PAGE_NOW.getTime()) {
     protectedRoutes: (r) =>
       registerAllProtectedRoutes(r, {
         organizer: fakeOrganizerDeps(),
+        linkMeetup: fakeLinkMeetupDeps(),
         // A 1.5 Leadership Team member, so the record-suspension confirm
         // page answers 200; a Moderator's refusal is in workspace.test.ts.
         pages: fakePageDeps({
@@ -138,6 +140,7 @@ const EXPECTED_ALLOWED: Record<string, number> = {
   'GET /organizer-login/complete': 400,
   // Photo addresses are made for one page of one leader; this one is not.
   'GET /photo-checks/photo/:token': 404,
+  'GET /link/meetup/complete': 400,
 };
 
 /**
@@ -153,6 +156,9 @@ const EXPECTED_UNSAFE_ALLOWED: Record<string, number> = {
   // An empty form has no action: 'invalid', back to the month.
   'POST /no-shows/:period/rows/:rowId': 303,
   'POST /no-shows/:period/sync': 303,
+  // The switch for marks from both places is off: there is no such page.
+  'POST /no-shows/:period/marks': 404,
+  'POST /no-shows/:period/forgive': 404,
   // A fake Leadership check says no: refused, back to the Banned tab.
   'POST /bans': 303,
   // An empty form ticks nobody: said on the page, nothing saved.
@@ -271,6 +277,8 @@ describe('access matrix', () => {
     expect(labels).toContain('GET /no-shows/:period/rows/:rowId/suspend');
     expect(labels).toContain('POST /no-shows/:period/rows/:rowId');
     expect(labels).toContain('POST /no-shows/:period/sync');
+    expect(labels).toContain('POST /no-shows/:period/marks');
+    expect(labels).toContain('POST /no-shows/:period/forgive');
     expect(UNSAFE.length).toBeGreaterThan(0);
   });
 
@@ -299,9 +307,9 @@ describe('access matrix', () => {
         const { req } = await setup();
         const res = await req.get(path);
         expect(res.status).toBe(302);
-        // A picture is not a page to come back to, nor is Meetup's way back.
+        // A picture is not a page to come back to, nor is a hop to or from Meetup.
         const next =
-          /\/(photo|photo-checks\/photo\/[\w-]+|thumb\/[a-z]+|organizer-login\/complete)$/.test(
+          /\/(photo|photo-checks\/photo\/[\w-]+|thumb\/[a-z]+|organizer-login\/complete|link\/meetup\/(start|complete))$/.test(
             path,
           )
             ? ''

@@ -14,11 +14,14 @@ export interface OAuthStateRecord {
   /**
    * Set only on a state the staff dashboard issued to renew the shared
    * Meetup organizer login. The Meetup callback hands such a state to the
-   * dashboard instead of linking a member account. Absent: member link.
+   * dashboard instead of linking a member account. 'staff-link' is a staff
+   * member linking their own Meetup account there. Absent: member link.
    */
-  purpose?: 'organizer-renew';
-  /** sha256 (hex) of the dashboard session id that started the renewal. */
+  purpose?: 'organizer-renew' | 'staff-link';
+  /** sha256 (hex) of the dashboard session id that started it. */
   sessionHash?: string;
+  /** staff-link only: a fixed code for the page they came from. */
+  back?: string;
 }
 
 const stateKey = (state: string) => `${STATE_KEY_PREFIX}${state}`;
@@ -62,6 +65,26 @@ export async function createOrganizerRenewState(
   return state;
 }
 
+/**
+ * A state for "Link your Meetup account" on the staff dashboard, bound like
+ * the renewal's to the Discord user and the session that started it. `back`
+ * is one of the dashboard's own codes, never an address.
+ */
+export async function createStaffLinkState(
+  discordUserId: string,
+  sessionHash: string,
+  back: string,
+): Promise<string> {
+  const state = uuidv4();
+  await writeState(state, {
+    discordUserId,
+    purpose: 'staff-link',
+    sessionHash,
+    back,
+  });
+  return state;
+}
+
 export async function resolveOAuthState(
   state: string,
 ): Promise<OAuthStateRecord | undefined> {
@@ -83,17 +106,20 @@ export async function resolveOAuthState(
     }
     // Fail closed: a record that claims a purpose but is malformed is not
     // quietly downgraded to a member link.
-    if (
-      parsed.purpose !== 'organizer-renew' ||
-      typeof parsed.sessionHash !== 'string'
-    ) {
+    if (typeof parsed.sessionHash !== 'string') {
       return undefined;
     }
-    return {
+    const bound = {
       discordUserId: parsed.discordUserId,
-      purpose: parsed.purpose,
       sessionHash: parsed.sessionHash,
     };
+    if (parsed.purpose === 'organizer-renew') {
+      return { ...bound, purpose: parsed.purpose };
+    }
+    if (parsed.purpose === 'staff-link' && typeof parsed.back === 'string') {
+      return { ...bound, purpose: parsed.purpose, back: parsed.back };
+    }
+    return undefined;
   } catch {
     // States issued before this shape existed are the bare Discord ID, from
     // flows still in flight across a deploy.

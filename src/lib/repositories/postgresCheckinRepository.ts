@@ -37,6 +37,60 @@ const sqlList = (values: readonly string[]) =>
 const CHECKIN_LOCK_CLASS = 52081;
 
 /**
+ * What changes a table that is there already, each behind a catalog read:
+ * ALTER TABLE and CREATE INDEX take a lock even when there is nothing to do,
+ * and hold up everyone who is marking.
+ */
+const unless = (found: string, change: string) => `DO $do$
+BEGIN
+  IF NOT EXISTS (${found}) THEN
+    ${change};
+  END IF;
+END
+$do$;`;
+const addColumnSql = (table: string, column: string, type: string) =>
+  unless(
+    `SELECT 1 FROM information_schema.columns
+      WHERE table_schema = current_schema()
+        AND table_name = '${table}' AND column_name = '${column}'`,
+    `ALTER TABLE ${table} ADD COLUMN ${column} ${type}`,
+  );
+const addIndexSql = (name: string, index: string) =>
+  unless(
+    `SELECT 1 WHERE to_regclass(quote_ident(current_schema()) || '.${name}') IS NOT NULL`,
+    `CREATE ${index}`,
+  );
+/**
+ * Re-makes a check that does not name every one of `values` yet. The CASE
+ * keeps the server from reading a check of the same name in another schema:
+ * it picks the order of conditions itself, and that read fails when the
+ * other table is being dropped.
+ */
+const renewCheckSql = (
+  table: string,
+  name: string,
+  values: readonly string[],
+  check: string,
+) =>
+  unless(
+    `SELECT 1 FROM pg_constraint
+      WHERE conname = '${name}'
+        AND conrelid = to_regclass(quote_ident(current_schema()) || '.${table}')
+        AND CASE WHEN conrelid = to_regclass(quote_ident(current_schema()) || '.${table}')
+          THEN pg_get_constraintdef(oid) LIKE ALL (ARRAY[${values.map((v) => `'%''${v}''%'`).join(', ')}])
+          ELSE false END`,
+    `ALTER TABLE ${table}
+      DROP CONSTRAINT IF EXISTS ${name},
+      ADD CONSTRAINT ${name} CHECK (${check})`,
+  );
+
+/** The notes about someone who is not on the list: they name nobody. */
+const NAMELESS_KINDS = ['not-on-list', 'not-on-list-add'] as const;
+const NAMELESS_CHECK = `(kind IN (${sqlList(NAMELESS_KINDS)})) = (member_id IS NULL)`;
+const NOTES_ONCE_INDEX = `UNIQUE INDEX event_checkin_notes_once
+  ON event_checkin_notes (event_id, kind, member_id) WHERE member_id IS NOT NULL`;
+
+/**
  * Idempotent; runs under the dashboard schema lock. The staff no-show
  * numbers read the marks in one way only, src/lib/noShows/facts.ts, and only
  * while the switch `no-shows-both-sources` is on. Nothing here refers to
@@ -59,8 +113,10 @@ const CHECKIN_LOCK_CLASS = 52081;
  *   the marks too, which an earlier version stored without a line here.
  * - event_checkin_state: whether the host pressed Finish.
  * - event_checkin_notes: which quiet notes were sent, so one is not sent
- *   twice. It never holds the host's words. Its two checks are re-made on
- *   every run so a table made before a note kind was added accepts it.
+ *   twice. It never holds the host's words. Its two checks are re-made when
+ *   they lack a note kind, so a table made before one was added accepts it.
+ *
+ * Tables that are up to date are only read (addColumnSql and the two after it).
  */
 export const CHECKIN_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS member_photo_checks (
@@ -79,8 +135,7 @@ CREATE TABLE IF NOT EXISTS event_checkin_marks (
   marked_at  TIMESTAMPTZ NOT NULL,
   PRIMARY KEY (event_id, member_id)
 );
-ALTER TABLE event_checkin_marks
-  ADD COLUMN IF NOT EXISTS automatic BOOLEAN NOT NULL DEFAULT false;
+${addColumnSql('event_checkin_marks', 'automatic', 'BOOLEAN NOT NULL DEFAULT false')}
 CREATE TABLE IF NOT EXISTS event_checkin_log (
   id         BIGSERIAL PRIMARY KEY,
   event_id   TEXT NOT NULL,
@@ -90,12 +145,11 @@ CREATE TABLE IF NOT EXISTS event_checkin_log (
   actor      TEXT NOT NULL,
   at         TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-ALTER TABLE event_checkin_log
-  ADD COLUMN IF NOT EXISTS automatic BOOLEAN NOT NULL DEFAULT false,
-  ADD COLUMN IF NOT EXISTS client TEXT,
-  ADD COLUMN IF NOT EXISTS client_seq BIGINT,
-  ADD COLUMN IF NOT EXISTS refused BOOLEAN NOT NULL DEFAULT false;
-CREATE INDEX IF NOT EXISTS event_checkin_log_event ON event_checkin_log (event_id, id);
+${addColumnSql('event_checkin_log', 'automatic', 'BOOLEAN NOT NULL DEFAULT false')}
+${addColumnSql('event_checkin_log', 'client', 'TEXT')}
+${addColumnSql('event_checkin_log', 'client_seq', 'BIGINT')}
+${addColumnSql('event_checkin_log', 'refused', 'BOOLEAN NOT NULL DEFAULT false')}
+${addIndexSql('event_checkin_log_event', 'INDEX event_checkin_log_event ON event_checkin_log (event_id, id)')}
 CREATE TABLE IF NOT EXISTS event_checkin_doubts (
   event_id   TEXT NOT NULL CHECK (event_id ~ ${EVENT_ID_SQL}),
   member_id  TEXT NOT NULL CHECK (member_id ~ ${MEETUP_ID_SQL}),
@@ -116,17 +170,12 @@ CREATE TABLE IF NOT EXISTS event_checkin_notes (
   member_id TEXT CHECK (member_id ~ ${MEETUP_ID_SQL}),
   sent_by   TEXT NOT NULL CHECK (sent_by ~ ${MEETUP_ID_SQL}),
   sent_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CHECK ((kind IN ('not-on-list', 'not-on-list-add')) = (member_id IS NULL))
+  CHECK (${NAMELESS_CHECK})
 );
-ALTER TABLE event_checkin_notes DROP CONSTRAINT IF EXISTS event_checkin_notes_kind_check;
-ALTER TABLE event_checkin_notes ADD CONSTRAINT event_checkin_notes_kind_check
-  CHECK (kind IN (${sqlList(NOTE_KINDS)}));
-ALTER TABLE event_checkin_notes DROP CONSTRAINT IF EXISTS event_checkin_notes_check;
-ALTER TABLE event_checkin_notes ADD CONSTRAINT event_checkin_notes_check
-  CHECK ((kind IN ('not-on-list', 'not-on-list-add')) = (member_id IS NULL));
-CREATE UNIQUE INDEX IF NOT EXISTS event_checkin_notes_once
-  ON event_checkin_notes (event_id, kind, member_id) WHERE member_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS event_checkin_notes_event ON event_checkin_notes (event_id, id);
+${renewCheckSql('event_checkin_notes', 'event_checkin_notes_kind_check', NOTE_KINDS, `kind IN (${sqlList(NOTE_KINDS)})`)}
+${renewCheckSql('event_checkin_notes', 'event_checkin_notes_check', NAMELESS_KINDS, NAMELESS_CHECK)}
+${addIndexSql('event_checkin_notes_once', NOTES_ONCE_INDEX)}
+${addIndexSql('event_checkin_notes_event', 'INDEX event_checkin_notes_event ON event_checkin_notes (event_id, id)')}
 `;
 
 /** CHECKIN_SCHEMA_SQL in one transaction under the dashboard schema lock. */
@@ -247,6 +296,108 @@ async function takeDoubt(
   await keepDoubt(client, doubt);
 }
 
+/** One writer per event and member at a time, until the transaction ends. */
+export async function lockCheckinMark(
+  client: pg.PoolClient,
+  eventId: string,
+  memberId: string,
+): Promise<void> {
+  await client.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [
+    CHECKIN_LOCK_CLASS,
+    `${eventId}:${memberId}`,
+  ]);
+}
+
+/**
+ * The photo check that belongs to a mark: `matched` records one, and any
+ * change away from it removes the one this event made (see `mark`).
+ * `mark.at`: when the photo was checked.
+ */
+async function followPhotoCheck(
+  client: pg.PoolClient,
+  mark: {
+    eventId: string;
+    memberId: string;
+    markedBy: string;
+    at: Date | string;
+  },
+  old: CheckinAnswer | null,
+  answer: CheckinAnswer | null,
+): Promise<void> {
+  if (answer === 'matched') {
+    await client.query(
+      `INSERT INTO member_photo_checks (meetup_member_id, checked_at, source, checked_by, event_id)
+       VALUES ($1, $2, 'host', $3, $4)
+       ON CONFLICT (meetup_member_id) DO NOTHING`,
+      [mark.memberId, mark.at, mark.markedBy, mark.eventId],
+    );
+  } else if (old === 'matched') {
+    await client.query(
+      `DELETE FROM member_photo_checks
+        WHERE meetup_member_id = $1 AND source = 'host' AND event_id = $2`,
+      [mark.memberId, mark.eventId],
+    );
+  }
+}
+
+/**
+ * Leadership corrects a mark that is there, in the caller's transaction and
+ * under lockCheckinMark. The log keeps who (`leadership:` and their Discord
+ * id), when, and both answers; `marked_by` stays the host who made the mark.
+ * It is a change like any other: a page or a phone that still has the old
+ * answer cannot put it back unseen (`mark`).
+ */
+export async function correctCheckinMark(
+  client: pg.PoolClient,
+  change: {
+    eventId: string;
+    memberId: string;
+    from: CheckinAnswer;
+    to: CheckinAnswer;
+    by: string;
+    /** As the database wrote it, to the microsecond. */
+    at: string;
+  },
+): Promise<void> {
+  const { eventId, memberId, from, to, by, at } = change;
+  const { rows } = await client.query<{ marked_by: string }>(
+    `UPDATE event_checkin_marks
+        SET answer = $3, marked_at = $4, automatic = false
+      WHERE event_id = $1 AND member_id = $2
+      RETURNING marked_by`,
+    [eventId, memberId, to, at],
+  );
+  await client.query(
+    `INSERT INTO event_checkin_log
+       (event_id, member_id, old_answer, new_answer, actor, at)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [eventId, memberId, from, to, `leadership:${by}`, at],
+  );
+  // One that comes back is as old as the host's own mark.
+  const checked =
+    to === 'matched'
+      ? await client.query<{ at: string }>(
+          `SELECT at::text AS at FROM event_checkin_log
+            WHERE event_id = $1 AND member_id = $2 AND new_answer = 'matched'
+              AND old_answer IS DISTINCT FROM new_answer
+              AND actor NOT LIKE 'leadership:%'
+            ORDER BY id DESC LIMIT 1`,
+          [eventId, memberId],
+        )
+      : undefined;
+  await followPhotoCheck(
+    client,
+    {
+      eventId,
+      memberId,
+      markedBy: rows[0].marked_by,
+      at: checked?.rows[0]?.at ?? at,
+    },
+    from,
+    to,
+  );
+}
+
 /** What hosts marked at their events, and who has been photo-checked. */
 export class PostgresCheckinRepository {
   private static singleton: Promise<PostgresCheckinRepository> | undefined;
@@ -348,6 +499,11 @@ export class PostgresCheckinRepository {
    * (event_checkin_doubts). Only taking the mark away again ends it, and
    * only for the host who does so.
    *
+   * `late`: leadership corrects a mark nobody else can any more
+   * (src/lib/checkin/late.ts). There must be a mark to correct, and it can
+   * be taken away after Finish: that is only asked for someone who has left
+   * the list, whom Finish does not count.
+   *
    * Only `matched` records a photo check (source `host`, this event). Any
    * change away from `matched` removes that record again, but only the one
    * this event made: a backfill's, leadership's or an earlier event's stays.
@@ -364,6 +520,8 @@ export class PostgresCheckinRepository {
     sent?: { client: string; seq: number };
     /** The answer the page was showing; absent when it did not say. */
     seen?: CheckinAnswer | null;
+    /** Leadership corrects a mark that is there. */
+    late?: true;
   }): Promise<CheckinMark | null> {
     const { eventId, memberId, answer, markedBy, sent } = input;
     if (
@@ -380,10 +538,7 @@ export class PostgresCheckinRepository {
       this.pool,
       'check-in mark transaction',
       async (client): Promise<MarkOutcome> => {
-        await client.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [
-          CHECKIN_LOCK_CLASS,
-          `${eventId}:${memberId}`,
-        ]);
+        await lockCheckinMark(client, eventId, memberId);
         await client.query(
           'SELECT pg_advisory_xact_lock_shared($1, hashtext($2))',
           [CHECKIN_LOCK_CLASS, `finish:${eventId}`],
@@ -453,7 +608,10 @@ export class PostgresCheckinRepository {
           }
           return standing;
         }
-        if (answer === null) {
+        if (input.late && old === null) {
+          return refuse(new CheckinUnseenError(null));
+        }
+        if (answer === null && !input.late) {
           const state = await client.query(
             `SELECT 1 FROM event_checkin_state
               WHERE event_id = $1 AND finished_at IS NOT NULL`,
@@ -518,20 +676,12 @@ export class PostgresCheckinRepository {
           made = toMark(rows[0]);
         }
         await log(answer);
-        if (answer === 'matched') {
-          await client.query(
-            `INSERT INTO member_photo_checks (meetup_member_id, checked_at, source, checked_by, event_id)
-             VALUES ($1, $2, 'host', $3, $4)
-             ON CONFLICT (meetup_member_id) DO NOTHING`,
-            [memberId, at, markedBy, eventId],
-          );
-        } else if (old === 'matched') {
-          await client.query(
-            `DELETE FROM member_photo_checks
-              WHERE meetup_member_id = $1 AND source = 'host' AND event_id = $2`,
-            [memberId, eventId],
-          );
-        }
+        await followPhotoCheck(
+          client,
+          { eventId, memberId, markedBy, at },
+          old,
+          answer,
+        );
         if (standing?.answer === 'not-sure') {
           // The mark goes, the doubt stays, unless its own host takes it back.
           const { markedBy: host, markedAt } = standing;

@@ -122,6 +122,112 @@ describe.each(PALETTES.map((p) => p.id))('%s on paper', (palette) => {
   });
 });
 
+const DARK_DEVICE = /prefers-color-scheme\s*:\s*dark/i;
+/** A page that chose dark, or one that did not choose light. */
+const DARK_PAGE =
+  /\[\s*data-theme\s*[~|^$*]?=\s*["']?dark|:not\(\s*\[\s*data-theme\s*=\s*["']?light/i;
+
+/** Every part of the query (`a, b`) is about a screen, so it never prints. */
+const screenOnly = (query: string) =>
+  query.split(',').every((part) => /^\s*(only\s+)?screen\b/i.test(part));
+
+/**
+ * The rules, on any element, that are there for dark and also hold on
+ * paper. Dark may hang on the device, on the page's own choice or on
+ * `color-scheme`; the only way out is a media query for the screen.
+ */
+function darkOnPaper(css: string): string[] {
+  const { document } = new JSDOM(`<style>${css}</style>`).window as Win;
+  const found: string[] = [];
+  let devices = 0;
+  let pages = 0;
+  const walk = (rules: Iterable<Rule>, dark: boolean, screen: boolean) => {
+    for (const rule of rules) {
+      const query = rule.media?.mediaText ?? '';
+      const selector = rule.selectorText ?? '';
+      devices += DARK_DEVICE.test(query) ? 1 : 0;
+      pages += DARK_PAGE.test(selector) ? 1 : 0;
+      const isDark =
+        dark ||
+        DARK_DEVICE.test(query) ||
+        DARK_PAGE.test(selector) ||
+        /\bdark\b/.test(rule.style?.getPropertyValue('color-scheme') ?? '');
+      const onScreen = screen || (query !== '' && screenOnly(query));
+      if (rule.selectorText !== undefined && isDark && !onScreen) {
+        found.push(selector);
+      }
+      walk(rule.cssRules ?? [], isDark, onScreen);
+    }
+  };
+  walk(document.styleSheets[0].cssRules, false, false);
+  // A rule the parser here does not know is left out of its list: then say
+  // so, rather than pass over it.
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const written = (what: RegExp) =>
+    [...plain.matchAll(/[^{}]+(?=\{)/g)].filter(([head]) => what.test(head))
+      .length;
+  if (written(DARK_DEVICE) !== devices || written(DARK_PAGE) !== pages) {
+    found.push('a dark rule that could not be read');
+  }
+  return found;
+}
+
+describe('dark rules on paper', () => {
+  it('no element has one: each is for the screen only', () => {
+    expect(darkOnPaper(STYLE.value)).toEqual([]);
+  });
+
+  it.each([
+    [
+      'for a device set to dark',
+      '@media (prefers-color-scheme:dark){.card{color:#eee}}',
+      '.card',
+    ],
+    [
+      'for a page that chose dark',
+      ':root[data-theme="dark"] .card{color:#eee}',
+      ':root[data-theme="dark"] .card',
+    ],
+    [
+      'for a page that did not choose light',
+      ':root:not([data-theme="light"]) .card{color:#eee}',
+      ':root:not([data-theme="light"]) .card',
+    ],
+    [
+      'for the screen and for paper',
+      '@media screen and (prefers-color-scheme:dark),print and (prefers-color-scheme:dark){.card{color:#eee}}',
+      '.card',
+    ],
+    [
+      'inside another media query',
+      '@media (min-width:1px){@media (prefers-color-scheme:dark){.card{color:#eee}}}',
+      '.card',
+    ],
+    ['by the browser itself', '.card{color-scheme:dark}', '.card'],
+  ])('one %s would be caught', (_name, rule, selector) => {
+    expect(darkOnPaper(`${STYLE.value}\n${rule}`)).toEqual([selector]);
+  });
+
+  it('one for the screen only is fine', () => {
+    expect(
+      darkOnPaper(
+        `${STYLE.value}\n@media screen and (prefers-color-scheme:dark){.card{color:#eee}}` +
+          '@media screen{:root[data-theme="dark"] .card{color:#eee}}',
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe('the heat map on paper', () => {
+  it('leaves out the label of the day pointed at, which would cover the map', () => {
+    expect(STYLE.value).toContain('@media print{.hm-tip{display:none}}');
+    // After the label's own rule, so nothing there wins over it.
+    expect(STYLE.value.indexOf('@media print{.hm-tip{')).toBeGreaterThan(
+      STYLE.value.indexOf('\n.hm-tip{position:fixed'),
+    );
+  });
+});
+
 describe('number circles on paper', () => {
   const PAPER = '{color:#000;background:#fff;border-color:#000}}';
 

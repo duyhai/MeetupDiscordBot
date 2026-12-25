@@ -293,7 +293,7 @@ describe('admission as an attendee', () => {
     const { req, cache, attendees, deps } = await attendeeApp();
     const { done, sid } = await meetupSignIn(req);
     expect(done.status).toBe(403);
-    expect(done.text).toContain('not linked to Discord yet');
+    expect(done.text).toContain('Link your Discord account');
     expect(sid).toBeUndefined();
     expect(sessionsIn(cache)).toEqual([]);
     expect(attendees).not.toHaveBeenCalled();
@@ -319,7 +319,7 @@ describe('admission as an attendee', () => {
       const { req, cache, attendees } = await attendeeApp();
       const { done, sid } = await meetupSignIn(req, next);
       expect(done.status).toBe(403);
-      expect(done.text).toContain('not linked to Discord yet');
+      expect(done.text).toContain('Link your Discord account');
       expect(sid).toBeUndefined();
       expect(sessionsIn(cache)).toEqual([]);
       expect(attendees).not.toHaveBeenCalled();
@@ -415,7 +415,7 @@ describe('admission as an attendee', () => {
         ].join('; '),
       );
     expect(done.status).toBe(403);
-    expect(done.text).toContain('not linked to Meetup yet');
+    expect(done.text).toContain('Link your Meetup account');
     expect(sessionsIn(cache)).toEqual([]);
     expect(attendees).not.toHaveBeenCalled();
   });

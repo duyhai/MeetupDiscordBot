@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   CheckinNote,
-  NOTE_LAST_LINE,
   checkinNoteEntry,
   plainForDiscord,
   sendCheckinNote,
@@ -12,7 +11,8 @@ const base = {
   eventId: '900',
   eventTitle: 'Sample Dumpling Night',
   eventUrl: 'https://www.meetup.com/sample/events/900/',
-  hostId: '4242',
+  sentBy: '4242',
+  via: 'host' as const,
 };
 const notSure: CheckinNote = { ...base, kind: 'not-sure', memberId: '1002' };
 const notOnList = (text = ''): CheckinNote => ({
@@ -26,7 +26,7 @@ describe('checkinNoteEntry', () => {
     const entry = checkinNoteEntry(notSure);
     expect(entry).toEqual({
       title: 'Check-in: host was not sure about a photo',
-      description: NOTE_LAST_LINE,
+      description: 'The host has been told not to confront anyone.',
       fields: [
         {
           name: 'Event',
@@ -35,6 +35,8 @@ describe('checkinNoteEntry', () => {
         },
         { name: 'Host', value: 'Meetup member 4242', inline: true },
         { name: 'Attendee', value: 'Meetup member 1002', inline: true },
+        // Its lines are tested in noteLinks.test.ts.
+        { name: 'Open', value: expect.any(String) as string },
       ],
     });
   });
@@ -46,6 +48,7 @@ describe('checkinNoteEntry', () => {
       'Event',
       'Host',
       'Attendee',
+      'Open',
     ]);
   });
 
@@ -53,6 +56,7 @@ describe('checkinNoteEntry', () => {
     expect(checkinNoteEntry(notOnList()).fields?.map((f) => f.name)).toEqual([
       'Event',
       'Host',
+      'Open',
     ]);
     const entry = checkinNoteEntry(notOnList('  red jacket, came with Bao  '));
     expect(entry.title).toBe('Check-in: someone not on the list');
@@ -62,6 +66,32 @@ describe('checkinNoteEntry', () => {
     });
   });
 
+  it('a note from leadership says so, and calls nobody the host', () => {
+    const from = { via: 'leadership' as const };
+    const entry = checkinNoteEntry({ ...notSure, ...from });
+    expect(entry.title).toBe('Check-in: leadership was not sure about a photo');
+    expect(entry.description).toBe(
+      'They have been told not to confront anyone.',
+    );
+    expect(entry.fields?.[1]).toEqual({
+      name: 'Sent by leadership',
+      value: 'Meetup member 4242',
+      inline: true,
+    });
+    for (const note of [
+      { ...notSure, ...from },
+      { ...notSure, ...from, kind: 'pass-on' as const },
+      { ...notOnList('red jacket'), ...from },
+      { ...notOnList('red jacket'), ...from, kind: 'not-on-list-add' as const },
+    ] as CheckinNote[]) {
+      const shown = checkinNoteEntry(note);
+      // The address of the page has "/host/" in it; the words do not.
+      expect(JSON.stringify(shown).replaceAll('/host/', '/')).not.toMatch(
+        /\bhost\b/i,
+      );
+    }
+  });
+
   it('added words are their own note: the event, the host and the words', () => {
     const entry = checkinNoteEntry({
       ...base,
@@ -69,7 +99,7 @@ describe('checkinNoteEntry', () => {
       text: ' red jacket ',
     });
     expect(entry.title).toBe('Check-in: more about someone not on the list');
-    expect(entry.fields?.map((f) => [f.name, f.value]).slice(1)).toEqual([
+    expect(entry.fields?.map((f) => [f.name, f.value]).slice(1, 3)).toEqual([
       ['Host', 'Meetup member 4242'],
       ['What the host saw', 'red jacket'],
     ]);

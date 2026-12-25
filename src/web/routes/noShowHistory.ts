@@ -24,7 +24,7 @@ import {
 } from '../../lib/reports/period.js';
 import {
   AttendanceEvidence,
-  EventRef,
+  CountedEventRef,
   MemberRef,
   NoShowCasePayload,
   NoShowClearedPayload,
@@ -50,6 +50,7 @@ import {
   unavailable,
   zeroNoShowNote,
 } from '../pageKit.js';
+import { sourceTags } from '../noShowSource.js';
 import { PAGE_SIZE, pageNav, parsePage } from '../paging.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
 import { refreshForm, refreshNotice } from './refresh.js';
@@ -126,13 +127,14 @@ const SINCE_LABELS = {
 } as const;
 
 /** Counted no-shows, oldest first: each event linked only if safeHref accepts its URL. */
-function countedList(counted: EventRef[]): SafeHtml {
+function countedList(counted: CountedEventRef[]): SafeHtml {
   return html`<ul>
     ${counted.map(
       (e) =>
         html`<li>
           ${eventLink(e)}
-          <span class="muted">${pacificDate(e.dateTime)}</span>
+          <span class="muted">${pacificDate(e.dateTime)}</span
+          >${sourceTags(e.source, { inTable: true })}
         </li>`,
     )}
   </ul>`;
@@ -283,11 +285,12 @@ function shortList<T>(
 }
 
 /** No-shows on one line, each as the cases list them: "<event> (<date>), ...". */
-function inlineEvents(events: EventRef[]): SafeHtml {
+function inlineEvents(events: CountedEventRef[]): SafeHtml {
   return html`${events.map(
     (e, i) =>
       html`${i > 0 ? ', ' : ''}${eventLink(e)}
-        <span class="muted">(${pacificDate(e.dateTime)})</span>`,
+        <span class="muted">(${pacificDate(e.dateTime)})</span
+        >${sourceTags(e.source, { inTable: true })}`,
   )}`;
 }
 
@@ -296,7 +299,9 @@ function inlineEvents(events: EventRef[]): SafeHtml {
  * stored. The History page reads the entry unchecked, so an event without a
  * string date is dropped rather than shown with a wrong one.
  */
-function clearedEvents(c: Pick<NoShowClearedPayload, 'events'>): EventRef[] {
+function clearedEvents(
+  c: Pick<NoShowClearedPayload, 'events'>,
+): CountedEventRef[] {
   return Array.isArray(c.events) ? c.events.filter(isCountedEvent) : [];
 }
 
@@ -364,7 +369,7 @@ function memberStatus(row: MemberNoShowMonth): SafeHtml {
   return html`${labels.map((label, i) => html`${i > 0 ? '; ' : ''}${label}`)}`;
 }
 
-function memberCounted(row: MemberNoShowMonth): EventRef[] {
+function memberCounted(row: MemberNoShowMonth): CountedEventRef[] {
   return isObject(row.noShowCase) && Array.isArray(row.noShowCase.counted)
     ? row.noShowCase.counted.filter(isObject)
     : [];
