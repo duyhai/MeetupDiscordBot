@@ -596,6 +596,7 @@ ul.rec-edits{margin:var(--s1) 0;font-size:var(--t-sm)}
 /* No-shows with a button under each: room around the button. */
 ul.mark-list>li{margin:0 0 var(--s3)}ul.mark-list form{margin:var(--s2) 0 0}
 .mark-ask>:last-child{margin-bottom:0}
+.mark-ask button.ghost{border-color:var(--field)}
 .mark-why{margin:var(--s1) 0 0;overflow-wrap:anywhere}
 /* Staff comments under a record's notes: one per block, its line breaks kept, long words broken. */
 ul.rec-comments{list-style:none;margin:var(--s2) 0 0;padding:0;font-size:var(--t-sm)}

@@ -777,16 +777,17 @@ imported; ones already stored stay as they are and can still be lifted.
     it, and leadership answers there with the same two buttons as under
     "Marks that differ", where the answer can be changed. Moderators, and
     everyone while Discord cannot confirm the role, read the question without
-    buttons. The workspace card, its confirm page and `/meetup_record_suspension` all check this when they
-    save. The command leaves out only those rows, says which, and records the
-    rest. It also leaves out a row when too few no-shows count now, as the card
-    does. The date in a file is typed by hand, so the command checks the
-    month it is in, the month before, and the newest report with a suspension
-    case for that person. A row dated before the month of the case is an
-    older suspension and is recorded; one that is on file already is reported
-    as that. Any answer settles it, also one whose marks changed afterwards.
-    Warnings do not wait, and neither does Add suspension, which a leader
-    types by hand. If the marks cannot be read, nothing is recorded.
+    buttons. The workspace card, its confirm page and
+    `/meetup_record_suspension` all check this when they save. The command
+    leaves out only those rows, says which, and records the rest. It also
+    leaves out a row when too few no-shows count now, as the card does. The
+    date in a file is typed by hand, so the command checks the month it is in,
+    the month before, and the newest report with a suspension case for that
+    person. A row dated before the month of the case is an older suspension
+    and is recorded; one that is on file already is reported as that. Any
+    answer settles it, also one whose marks changed afterwards. Warnings do
+    not wait, and neither does Add suspension, which a leader types by hand.
+    If the marks cannot be read, nothing is recorded.
   - *The reads* go through one file, `src/lib/noShows/facts.ts`. A read that
     fails also fails the build, so no smaller number is ever saved. A switch
     that cannot be read also stops the Hall of Fame report (built in the same
