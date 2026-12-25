@@ -9,9 +9,13 @@ import {
   APPROVE_ANYWAY_ID_PATTERN,
   APPROVE_ID_PATTERN,
 } from '../../../src/lib/hosts/requestPost.js';
+import { PUBLISH_FAILURES } from '../../../src/lib/hosts/publishRequest.js';
 import { SERVER_ROLES } from '../../../src/constants.js';
 import { MeetupCreateEventCommands } from '../../../src/commands/meetup/createEvent.js';
-import { logAlert } from '../../../src/lib/helpers/discordLogger.js';
+import {
+  logActivity,
+  logAlert,
+} from '../../../src/lib/helpers/discordLogger.js';
 import {
   GUEST_HOST_EVENT_DESCRIPTION,
   createEventTemplate,
@@ -73,7 +77,12 @@ vi.mock(
     ...requestHandlers,
   }),
 );
-const REQUEST_DEPS = vi.hoisted(() => ({ made: 'for this client' }));
+const REQUEST_DEPS = vi.hoisted(() => ({
+  made: 'for this client',
+  resolve: vi.fn(),
+  isLeadership: vi.fn(),
+  viewerMeetupIds: vi.fn(),
+}));
 vi.mock('../../../src/web/host/hostServices.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   productionDiscordRequestDeps: () => REQUEST_DEPS,
@@ -81,9 +90,15 @@ vi.mock('../../../src/web/host/hostServices.js', async (importOriginal) => ({
 
 const TIP = 'Arrive 10 minutes early to greet people. 💡';
 
-function requestContent({ withTip }: { withTip: boolean }) {
+function requestContent({
+  withTip,
+  by = 'member-1',
+}: {
+  withTip: boolean;
+  by?: string;
+}) {
   return [
-    `❗<@member-1> is requesting the creation of a new Meetup event.❗`,
+    `❗<@${by}> is requesting the creation of a new Meetup event.❗`,
     `**Meetup User ID**: 238429835`,
     `**Number of hosted events**: 3`,
     `**Event Date**: 2026-11-14`,
@@ -159,6 +174,105 @@ describe('approving a guest-host event request', () => {
     });
     meetup.closeEventRsvps.mockResolvedValue({});
     meetup.editEvent.mockResolvedValue({});
+    REQUEST_DEPS.resolve.mockResolvedValue({
+      kind: 'host',
+      meetupMemberId: '238429835',
+      tier: 'regular',
+    });
+    REQUEST_DEPS.isLeadership.mockResolvedValue(true);
+    REQUEST_DEPS.viewerMeetupIds.mockResolvedValue({
+      linked: '9001',
+      all: new Set(['9001']),
+    });
+  });
+
+  describe('asks whether the host may host, as Approve on newer posts does', () => {
+    const NEUTRAL =
+      "This request can't be approved. Nothing was created on Meetup.";
+    const press = async () => {
+      const made = approveInteraction(requestContent({ withTip: false }));
+      await handler.meetupRequestApproveEventHandler(made.interaction);
+      return made;
+    };
+    const refusedWith = async (text: string) => {
+      const { raw, messageEdit } = await press();
+      expect(REQUEST_DEPS.resolve).toHaveBeenCalledWith({
+        meetupMemberId: '238429835',
+      });
+      expect(meetup.createEvent).not.toHaveBeenCalled();
+      // The post everyone in the channel can see stays as it was.
+      expect(messageEdit).not.toHaveBeenCalled();
+      expect(raw.followUp).toHaveBeenCalledTimes(1);
+      expect(raw.followUp).toHaveBeenCalledWith({
+        content: text,
+        ephemeral: true,
+      });
+      expect(vi.mocked(logAlert)).not.toHaveBeenCalled();
+      expect(vi.mocked(logActivity)).not.toHaveBeenCalled();
+      expect(fakeCache.data.size).toBe(0);
+    };
+    const refused = (reason: string) =>
+      REQUEST_DEPS.resolve.mockResolvedValue({ kind: 'refused', reason });
+
+    it('answers a leader the same for someone banned', async () => {
+      refused('banned');
+      await refusedWith(
+        "**Banned.** Their event can't be published while the ban is active, so nothing was approved.",
+      );
+    });
+
+    it('asks about the Discord account on the post as well', async () => {
+      refused('banned');
+      const made = approveInteraction(
+        requestContent({ withTip: false, by: '111111111111111111' }),
+      );
+      await handler.meetupRequestApproveEventHandler(made.interaction);
+      expect(REQUEST_DEPS.resolve).toHaveBeenCalledWith({
+        meetupMemberId: '238429835',
+        alsoDiscordId: '111111111111111111',
+      });
+      expect(meetup.createEvent).not.toHaveBeenCalled();
+    });
+
+    it('gives no reason to an organizer outside Leadership, or when that is not known', async () => {
+      refused('banned');
+      REQUEST_DEPS.isLeadership.mockResolvedValue(false);
+      await refusedWith(NEUTRAL);
+      vi.clearAllMocks();
+      REQUEST_DEPS.isLeadership.mockRejectedValue(new Error('discord down'));
+      await refusedWith(NEUTRAL);
+    });
+
+    it('gives no reason to a leader whose own request it is, or may be', async () => {
+      refused('banned');
+      REQUEST_DEPS.viewerMeetupIds.mockResolvedValue({
+        linked: '238429835',
+        all: new Set(['238429835']),
+      });
+      await refusedWith(NEUTRAL);
+      vi.clearAllMocks();
+      REQUEST_DEPS.viewerMeetupIds.mockResolvedValue({
+        linked: undefined,
+        all: new Set(),
+      });
+      await refusedWith(NEUTRAL);
+    });
+
+    it('refuses the host blacklist too, without a reason', async () => {
+      refused('blacklisted');
+      await refusedWith(NEUTRAL);
+    });
+
+    it('creates nothing when it cannot be checked', async () => {
+      REQUEST_DEPS.resolve.mockRejectedValue(new Error('db down'));
+      await refusedWith(PUBLISH_FAILURES.tierUnknown);
+    });
+
+    it('still approves a first-time host', async () => {
+      refused('not-a-host');
+      await press();
+      expect(meetup.createEvent).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('uses the in-code description when the request has no Host Tip', async () => {

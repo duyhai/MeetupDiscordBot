@@ -14,10 +14,11 @@ import { PostgresMemberRepository } from '../../../src/lib/repositories/postgres
 import { PostgresPromotedHostRepository } from '../../../src/lib/repositories/postgresPromotedHostRepository.js';
 import * as memberRepository from '../../../src/util/memberRepository.js';
 import {
+  productionFinishTickDeps,
   productionReminderTickDeps,
   setHostClient,
 } from '../../../src/web/host/hostDeps.js';
-import { event } from './cohostFakes.js';
+import { cohostRequest, event } from './cohostFakes.js';
 
 vi.mock('../../../src/util/memberRepository.js', () => ({
   ApplicationMemberRepository: vi.fn(),
@@ -120,5 +121,53 @@ describe('productionReminderTickDeps', () => {
     vi.stubEnv('COHOST_WRITE_EVENTS', 'all');
     expect(canAccept('1')).toBe(true);
     vi.unstubAllEnvs();
+  });
+});
+
+describe('productionFinishTickDeps', () => {
+  it('runs at any stage but Off: it asks the flag as leadership', async () => {
+    const enabled = vi
+      .spyOn(productionFeatures(), 'enabled')
+      .mockResolvedValue(false);
+    expect(await productionFinishTickDeps().active()).toBe(false);
+    expect(enabled.mock.calls).toEqual([
+      ['hosting-path', { meetupMemberId: '', leadership: true }],
+    ]);
+  });
+
+  it('tells the volunteer and the other hosts, each once, pinging nobody', async () => {
+    vi.mocked(memberRepository.ApplicationMemberRepository).mockResolvedValue({
+      findByMeetupId: async (id: string) => ({ discordUserId: `d${id}` }),
+    } as never);
+    // Who counts as a host here cannot be read: they are told all the same.
+    vi.mocked(withOrganizerMeetup).mockRejectedValue(new Error('down'));
+    vi.spyOn(PostgresMemberRepository, 'instance').mockRejectedValue(
+      new Error('down'),
+    );
+    vi.spyOn(PostgresPromotedHostRepository, 'instance').mockRejectedValue(
+      new Error('down'),
+    );
+    const send = vi.fn(async (_to: string, _message: unknown) => undefined);
+    setHostClient({ users: { send } } as unknown as Client);
+    const hosts = ['900', '901', '5001'].map((id) => ({
+      id,
+      name: `Sample ${id}`,
+    }));
+    productionFinishTickDeps().announce(cohostRequest(), event({ hosts }));
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(3));
+    const sent = new Map(send.mock.calls);
+    expect([...sent.keys()].sort()).toEqual(['d5001', 'd900', 'd901']);
+    expect(sent.get('d5001')).toEqual({
+      content: expect.stringMatching(
+        /^You are now a co-host of "Sample dinner"\. See your request: \S+\?id=7$/,
+      ) as string,
+      allowedMentions: { parse: [] },
+    });
+    expect(sent.get('d900')).toEqual({
+      content: expect.stringMatching(
+        /^Meetup now lists the new co-host of "Sample dinner", so their request is done\. See the request: \S+\?id=7$/,
+      ) as string,
+      allowedMentions: { parse: [] },
+    });
   });
 });

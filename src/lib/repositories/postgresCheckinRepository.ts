@@ -6,6 +6,7 @@ import {
   CheckinAnswer,
   CheckinEventState,
   CheckinMark,
+  CheckinNoteClaim,
   CheckinNoteKind,
   CheckinNoteRecord,
   NOTE_KINDS,
@@ -45,7 +46,9 @@ const CHECKIN_LOCK_CLASS = 52081;
  *   `source` 'backfill' and `batch_id`: marked by leadership from their list
  *   of people they know, until a host is not sure about them.
  * - event_checkin_marks: the current answer for one person at one event.
- * - event_checkin_log: every change to a mark, append-only.
+ * - event_checkin_log: every change to a mark, and every answer given
+ *   again (old and new the same), append-only. `refused`: a mark that was
+ *   turned away; old and new are what stood.
  *   `automatic` on either: nobody pressed anything, a host was counted as
  *   here when they opened check-in. `client` and `client_seq` say which
  *   sign-in (a marker that names nobody) sent a change and in what order.
@@ -90,7 +93,8 @@ CREATE TABLE IF NOT EXISTS event_checkin_log (
 ALTER TABLE event_checkin_log
   ADD COLUMN IF NOT EXISTS automatic BOOLEAN NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS client TEXT,
-  ADD COLUMN IF NOT EXISTS client_seq BIGINT;
+  ADD COLUMN IF NOT EXISTS client_seq BIGINT,
+  ADD COLUMN IF NOT EXISTS refused BOOLEAN NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS event_checkin_log_event ON event_checkin_log (event_id, id);
 CREATE TABLE IF NOT EXISTS event_checkin_doubts (
   event_id   TEXT NOT NULL CHECK (event_id ~ ${EVENT_ID_SQL}),
@@ -172,6 +176,8 @@ export interface CheckinLogEntry {
   actor: string;
   /** Counted as here when they opened check-in; absent when a person marked. */
   automatic?: true;
+  /** Turned away: too old, or its page showed another answer. */
+  refused?: true;
 }
 
 /** A mark was to be taken away at an event whose check-in is finished. */
@@ -318,12 +324,13 @@ export class PostgresCheckinRepository {
    *   the mark. An automatic entry is not somebody's answer, so it never
    *   turns one away.
    *
-   * The answer that is stored already is taken and changes nothing, however
-   * long it waited; only an automatic mark becomes the one who gave it.
-   * That, and a mark refused as too old or unseen, leaves its number in the
-   * log on a line whose old and new answer are the same: no change, so it
-   * counts as nobody's last one. A refused number stays refused when
-   * another copy of it arrives.
+   * The answer that is stored already is taken and leaves the mark as it
+   * is, however long it waited; only an automatic mark becomes the one who
+   * gave it. It is still that host's latest answer, from the moment it was
+   * made: it is logged, a mark made before it does not replace it, and the
+   * same sign-in can correct it without having seen the list again. A mark
+   * refused as too old or unseen is logged as refused: nobody's answer, and
+   * another copy of it stays refused.
    *
    * Times are only as good as the network, so marks `sent` by one sign-in
    * are ordered by its own numbers instead. One that arrives after a later
@@ -333,8 +340,8 @@ export class PostgresCheckinRepository {
    *
    * `seen` is the answer the page was showing (null: not marked). When the
    * stored one differs, the mark is refused (CheckinUnseenError), however
-   * the page came to be old. Two differences do not count: the last change
-   * was this sign-in's own, or nobody gave it (an automatic mark).
+   * the page came to be old. Two differences do not count: this sign-in gave
+   * the stored answer too, or nobody did (an automatic mark).
    *
    * A `not-sure` counts even when it is refused as a mark, or changes
    * nothing: leadership's mark of the person goes and the doubt is kept
@@ -396,11 +403,11 @@ export class PostgresCheckinRepository {
           }
         };
         /** The log's line for this mark; `to` is what stands after it. */
-        const log = (to: CheckinAnswer | null) =>
+        const log = (to: CheckinAnswer | null, refused = false) =>
           client.query(
             `INSERT INTO event_checkin_log
-               (event_id, member_id, old_answer, new_answer, actor, at, client, client_seq)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+               (event_id, member_id, old_answer, new_answer, actor, at, client, client_seq, refused)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
             [
               eventId,
               memberId,
@@ -410,23 +417,24 @@ export class PostgresCheckinRepository {
               at,
               sent?.client ?? null,
               sent?.seq ?? null,
+              refused,
             ],
           );
         /** Leaves everything as it is, and keeps the number. */
-        const unchanged = async <T>(outcome: T): Promise<T> => {
+        const refuse = async <T>(why: T): Promise<T> => {
           if (sent) {
-            await log(old);
+            await log(old, true);
           }
-          return outcome;
+          return why;
         };
         if (sent) {
           const later = await client.query<{ refused: boolean }>(
-            `SELECT client_seq = $4 AND new_answer IS DISTINCT FROM $5 AS refused
+            `SELECT client_seq = $4 AND refused AS refused
                FROM event_checkin_log
               WHERE event_id = $1 AND member_id = $2
                 AND client = $3 AND client_seq >= $4
               ORDER BY client_seq DESC LIMIT 1`,
-            [eventId, memberId, sent.client, sent.seq, answer],
+            [eventId, memberId, sent.client, sent.seq],
           );
           if (later.rows.length > 0) {
             if (old !== null && old !== 'matched') {
@@ -440,7 +448,10 @@ export class PostgresCheckinRepository {
         }
         if (old === answer && standing?.automatic !== true) {
           await hostIsNotSure();
-          return unchanged(standing);
+          if (sent || answer !== null) {
+            await log(answer);
+          }
+          return standing;
         }
         if (answer === null) {
           const state = await client.query(
@@ -456,14 +467,14 @@ export class PostgresCheckinRepository {
           const newer = await client.query(
             `SELECT 1 FROM event_checkin_log
               WHERE event_id = $1 AND member_id = $2 AND at > $3
-                AND NOT automatic AND old_answer IS DISTINCT FROM new_answer
+                AND NOT automatic AND NOT refused
                 AND ($4::text IS NULL OR client IS DISTINCT FROM $4)
               LIMIT 1`,
             [eventId, memberId, at, sent?.client ?? null],
           );
           if ((newer.rowCount ?? 0) > 0) {
             await hostIsNotSure();
-            return unchanged(new CheckinStaleError());
+            return refuse(new CheckinStaleError());
           }
         }
         if (
@@ -472,16 +483,20 @@ export class PostgresCheckinRepository {
           standing?.automatic !== true
         ) {
           const own = await client.query<{ own: boolean }>(
-            `SELECT $3::text IS NOT NULL AND client = $3 AS own
-               FROM event_checkin_log
-              WHERE event_id = $1 AND member_id = $2
-                AND old_answer IS DISTINCT FROM new_answer
-              ORDER BY id DESC LIMIT 1`,
+            // Made the last change, or gave the same answer since.
+            `SELECT EXISTS (
+               SELECT 1 FROM event_checkin_log
+                WHERE event_id = $1 AND member_id = $2
+                  AND client = $3 AND NOT refused
+                  AND id >= (SELECT max(id) FROM event_checkin_log
+                              WHERE event_id = $1 AND member_id = $2
+                                AND old_answer IS DISTINCT FROM new_answer)
+             ) AS own`,
             [eventId, memberId, sent?.client ?? null],
           );
           if (own.rows[0]?.own !== true) {
             await hostIsNotSure();
-            return unchanged(new CheckinUnseenError(standing));
+            return refuse(new CheckinUnseenError(standing));
           }
         }
         let made: CheckinMark | null = null;
@@ -622,7 +637,7 @@ export class PostgresCheckinRepository {
     );
   }
 
-  /** Every change to a mark at this event, oldest first. */
+  /** Every line of this event's log, oldest first. */
   async logOf(eventId: string): Promise<CheckinLogEntry[]> {
     const { rows } = await this.pool.query<{
       member_id: string;
@@ -630,8 +645,9 @@ export class PostgresCheckinRepository {
       new_answer: CheckinAnswer | null;
       actor: string;
       automatic: boolean;
+      refused: boolean;
     }>(
-      `SELECT member_id, old_answer, new_answer, actor, automatic
+      `SELECT member_id, old_answer, new_answer, actor, automatic, refused
          FROM event_checkin_log WHERE event_id = $1 ORDER BY id`,
       [eventId],
     );
@@ -641,6 +657,7 @@ export class PostgresCheckinRepository {
       newAnswer: row.new_answer,
       actor: row.actor,
       ...(row.automatic ? { automatic: true as const } : {}),
+      ...(row.refused ? { refused: true as const } : {}),
     }));
   }
 
@@ -698,14 +715,18 @@ export class PostgresCheckinRepository {
    * Whether a quiet note may be sent now, recorded before it is sent: a
    * note about a member once per event and kind (`already` after that), a
    * not-on-the-list note at most NOT_ON_LIST_NOTES_MAX times an event
-   * (`limit` after that).
+   * (`limit` after that). Words are added to the note `noteId` only: when
+   * that is not the event's newest note, whoever sent a newer one, they are
+   * refused (`moved`), as leadership would read them as about that one.
    */
   async claimNote(input: {
     eventId: string;
     kind: CheckinNoteKind;
     memberId: string | null;
     sentBy: string;
-  }): Promise<'claimed' | 'already' | 'limit'> {
+    /** For added words: the note they were written for. */
+    noteId?: string;
+  }): Promise<CheckinNoteClaim> {
     const { eventId, kind, memberId, sentBy } = input;
     if (
       !EVENT_ID.test(eventId) ||
@@ -718,46 +739,59 @@ export class PostgresCheckinRepository {
       throw new RangeError('not a check-in note');
     }
     if (memberId !== null) {
-      const result = await this.pool.query(
+      const { rows } = await this.pool.query<{ id: string }>(
         `INSERT INTO event_checkin_notes (event_id, kind, member_id, sent_by)
          VALUES ($1, $2, $3, $4)
-         ON CONFLICT (event_id, kind, member_id) WHERE member_id IS NOT NULL DO NOTHING`,
+         ON CONFLICT (event_id, kind, member_id) WHERE member_id IS NOT NULL DO NOTHING
+         RETURNING id::text AS id`,
         [eventId, kind, memberId, sentBy],
       );
-      return (result.rowCount ?? 0) > 0 ? 'claimed' : 'already';
+      return rows.length > 0
+        ? { state: 'claimed', id: rows[0].id }
+        : { state: 'already' };
     }
     return inDashboardTransaction(
       this.pool,
       'check-in note transaction',
-      async (client) => {
+      async (client): Promise<CheckinNoteClaim> => {
         await client.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [
           CHECKIN_LOCK_CLASS,
           `notes:${eventId}`,
         ]);
         if (kind === 'not-on-list-add') {
-          // Up to NOTE_ADDITIONS_MAX after the event's newest note, and
-          // none when there is no note to add to.
-          const added = await client.query(
+          const newest = await client.query<{ id: string | null }>(
+            `SELECT max(id)::text AS id FROM event_checkin_notes
+              WHERE event_id = $1 AND kind = 'not-on-list'`,
+            [eventId],
+          );
+          const note = newest.rows[0]?.id ?? null;
+          if (note === null || note !== input.noteId) {
+            return { state: 'moved' };
+          }
+          const added = await client.query<{ id: string }>(
             `INSERT INTO event_checkin_notes (event_id, kind, sent_by)
              SELECT $1, 'not-on-list-add', $2
-               FROM (SELECT max(id) AS id FROM event_checkin_notes
-                      WHERE event_id = $1 AND kind = 'not-on-list') AS newest
-              WHERE newest.id IS NOT NULL
-                AND (SELECT count(*) FROM event_checkin_notes
+              WHERE (SELECT count(*) FROM event_checkin_notes
                       WHERE event_id = $1 AND kind = 'not-on-list-add'
-                        AND id > newest.id) < $3`,
-            [eventId, sentBy, NOTE_ADDITIONS_MAX],
+                        AND id > $4::bigint) < $3
+             RETURNING id::text AS id`,
+            [eventId, sentBy, NOTE_ADDITIONS_MAX, note],
           );
-          return (added.rowCount ?? 0) > 0 ? 'claimed' : 'limit';
+          return added.rows.length > 0
+            ? { state: 'claimed', id: added.rows[0].id }
+            : { state: 'limit' };
         }
-        const result = await client.query(
+        const { rows } = await client.query<{ id: string }>(
           `INSERT INTO event_checkin_notes (event_id, kind, sent_by)
            SELECT $1, 'not-on-list', $2
             WHERE (SELECT count(*) FROM event_checkin_notes
-                    WHERE event_id = $1 AND kind = 'not-on-list') < $3`,
+                    WHERE event_id = $1 AND kind = 'not-on-list') < $3
+           RETURNING id::text AS id`,
           [eventId, sentBy, NOT_ON_LIST_NOTES_MAX],
         );
-        return (result.rowCount ?? 0) > 0 ? 'claimed' : 'limit';
+        return rows.length > 0
+          ? { state: 'claimed', id: rows[0].id }
+          : { state: 'limit' };
       },
     );
   }
@@ -794,12 +828,18 @@ export class PostgresCheckinRepository {
   /** The notes sent for this event, oldest first. */
   async notesOf(eventId: string): Promise<CheckinNoteRecord[]> {
     const { rows } = await this.pool.query<{
+      id: string;
       kind: CheckinNoteKind;
       member_id: string | null;
     }>(
-      'SELECT kind, member_id FROM event_checkin_notes WHERE event_id = $1 ORDER BY id',
+      `SELECT id::text AS id, kind, member_id
+         FROM event_checkin_notes WHERE event_id = $1 ORDER BY event_checkin_notes.id`,
       [eventId],
     );
-    return rows.map((row) => ({ kind: row.kind, memberId: row.member_id }));
+    return rows.map((row) => ({
+      id: row.id,
+      kind: row.kind,
+      memberId: row.member_id,
+    }));
   }
 }

@@ -215,9 +215,10 @@ describe('buildCheckinView', () => {
     const v = view({
       noPhoto: ['Mei'],
       notes: [
-        { kind: 'not-sure', memberId: id('Kai') },
-        { kind: 'not-on-list', memberId: null },
-        { kind: 'not-on-list', memberId: null },
+        { id: '1', kind: 'not-sure', memberId: id('Kai') },
+        { id: '2', kind: 'not-on-list', memberId: null },
+        { id: '3', kind: 'not-on-list', memberId: null },
+        { id: '4', kind: 'not-on-list-add', memberId: null },
       ],
     });
     expect(v.photoCheck.map((p) => [p.name, p.hasPhoto, p.noted])).toEqual([
@@ -226,6 +227,9 @@ describe('buildCheckinView', () => {
       ['Sample Mei', false, false],
     ]);
     expect(v.notOnListNotes).toBe(2);
+    // The only one words can be added to.
+    expect(v.newestNote).toBe('3');
+    expect(view().newestNote).toBeNull();
   });
 });
 
@@ -405,8 +409,8 @@ describe('what the view carries for the page', () => {
       state: { eventId: '900', finishedAt: null, finishedBy: null },
       photos: new Set(),
       notes: [
-        { kind: 'not-sure', memberId: id('Ana') },
-        { kind: 'pass-on', memberId: id('Kai') },
+        { id: '1', kind: 'not-sure', memberId: id('Ana') },
+        { id: '2', kind: 'pass-on', memberId: id('Kai') },
       ],
       photosDown: true,
       now: START,

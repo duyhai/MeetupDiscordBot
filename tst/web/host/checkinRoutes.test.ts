@@ -99,6 +99,7 @@ function fakeStore(seed: { marks?: CheckinMark[]; finished?: boolean } = {}) {
     ...PEOPLE.filter((p) => !UNCHECKED.includes(p)).map(idOf),
   ]);
   const notes: (CheckinNoteRecord & { sentBy: string })[] = [];
+  let noteIds = 0;
   /** When each person's row last changed, as the log would say. */
   const changedAt = new Map(
     (seed.marks ?? []).map((m) => [m.memberId, m.markedAt.getTime()]),
@@ -139,6 +140,11 @@ function fakeStore(seed: { marks?: CheckinMark[]; finished?: boolean } = {}) {
         if (input.answer === null && finished) {
           throw new CheckinFinishedError();
         }
+        const stands = marks.get(input.memberId) ?? null;
+        const old = stands?.answer ?? null;
+        if (old !== null && old === input.answer && !stands?.automatic) {
+          return stands;
+        }
         const changed = changedAt.get(input.memberId);
         if (
           input.queued &&
@@ -149,11 +155,6 @@ function fakeStore(seed: { marks?: CheckinMark[]; finished?: boolean } = {}) {
           changed > input.at.getTime()
         ) {
           throw new CheckinStaleError();
-        }
-        const stands = marks.get(input.memberId) ?? null;
-        const old = stands?.answer ?? null;
-        if (old !== null && old === input.answer && !stands?.automatic) {
-          return stands;
         }
         if (
           input.seen !== undefined &&
@@ -247,6 +248,7 @@ function fakeStore(seed: { marks?: CheckinMark[]; finished?: boolean } = {}) {
         kind: CheckinNoteKind;
         memberId: string | null;
         sentBy: string;
+        noteId?: string;
       }) => {
         if (
           input.memberId !== null &&
@@ -254,33 +256,39 @@ function fakeStore(seed: { marks?: CheckinMark[]; finished?: boolean } = {}) {
             (n) => n.kind === input.kind && n.memberId === input.memberId,
           )
         ) {
-          return 'already' as const;
+          return { state: 'already' as const };
         }
         if (input.kind === 'not-on-list-add') {
-          // As the repository: up to three additions to the newest note.
+          // As the repository: up to three additions to the newest note,
+          // and only when the words were written for that one.
           const last = notes.map((n) => n.kind).lastIndexOf('not-on-list');
           const added = notes
             .slice(last + 1)
             .filter((n) => n.kind === 'not-on-list-add').length;
-          if (last === -1 || added >= 3) {
-            return 'limit' as const;
+          if (last === -1 || notes[last].id !== input.noteId) {
+            return { state: 'moved' as const };
+          }
+          if (added >= 3) {
+            return { state: 'limit' as const };
           }
         } else if (
           input.memberId === null &&
           notes.filter((n) => n.kind === input.kind).length >= 5
         ) {
-          return 'limit' as const;
+          return { state: 'limit' as const };
         }
+        noteIds += 1;
         notes.push({
+          id: String(noteIds),
           kind: input.kind,
           memberId: input.memberId,
           sentBy: input.sentBy,
         });
-        return 'claimed' as const;
+        return { state: 'claimed' as const, id: String(noteIds) };
       },
     ),
     notesOf: vi.fn(async () =>
-      notes.map(({ kind, memberId }) => ({ kind, memberId })),
+      notes.map(({ id, kind, memberId }) => ({ id, kind, memberId })),
     ),
   };
   return { store, marks, notes, isFinished: () => finished !== null };
@@ -1083,12 +1091,12 @@ describe('quiet notes to leadership', () => {
     const res = await app.post(`${PAGE}/note`, { kind: 'not-on-list' });
     expect(res.status).toBe(303);
     expect(res.headers.location).toBe(
-      '/host/events/900/checkin?noted=1#ci-note',
+      '/host/events/900/checkin?noted=1&note=1#ci-note',
     );
     const entry = entryOf(app);
     expect(entry.title).toBe('Check-in: someone not on the list');
     expect(entry.fields?.map((f) => f.name)).toEqual(['Event', 'Host']);
-    const page = squash((await app.get(`${PAGE}?noted=1`)).text);
+    const page = squash((await app.get(`${PAGE}?noted=1&note=1`)).text);
     expect(page).toContain('Thanks. Leadership has been told.');
     expect(page).toContain('You do not need to say anything to the person.');
   });
@@ -1099,10 +1107,11 @@ describe('quiet notes to leadership', () => {
     const res = await app.post(`${PAGE}/note`, {
       kind: 'not-on-list',
       add: '1',
+      note: '1',
       text: `@everyone <@123456789012345678> ${'x'.repeat(300)}`,
     });
     expect(res.headers.location).toBe(
-      '/host/events/900/checkin?noted=1#ci-note',
+      '/host/events/900/checkin?noted=added&note=1#ci-note',
     );
     const entry = entryOf(app, 1);
     expect(entry.title).toBe('Check-in: more about someone not on the list');
@@ -1116,33 +1125,49 @@ describe('quiet notes to leadership', () => {
     const empty = await app.post(`${PAGE}/note`, {
       kind: 'not-on-list',
       add: '1',
+      note: '1',
       text: '   ',
     });
-    expect(empty.status).toBe(303);
+    expect(empty.headers.location).toBe(
+      '/host/events/900/checkin?noted=1&note=1#ci-note',
+    );
     expect(app.alert).toHaveBeenCalledTimes(2);
   });
 
   it('added words never use up the five notes, and stop at three per note', async () => {
     const app = await setup();
-    const add = (text: string) =>
-      app.post(`${PAGE}/note`, { kind: 'not-on-list', add: '1', text });
-    // Nothing to add to yet: nothing is sent.
-    await add('too early');
+    const noteOf = (location: string) =>
+      /[?&]note=([0-9]+)/.exec(location)?.[1] ?? '';
+    const add = (text: string, note: string) =>
+      app.post(`${PAGE}/note`, { kind: 'not-on-list', add: '1', text, note });
+    // Nothing to add to yet: nothing is sent, and the host is told.
+    const early = await add('too early', '1');
+    expect(early.status).toBe(409);
+    expect(early.text).toContain('It is not known which note');
+    expect(early.text).toContain('Your words: too early');
     expect(app.alert).not.toHaveBeenCalled();
     for (let person = 1; person <= 5; person += 1) {
       // eslint-disable-next-line no-await-in-loop
-      const note = await app.post(`${PAGE}/note`, { kind: 'not-on-list' });
-      expect(note.headers.location).toBe(
-        '/host/events/900/checkin?noted=1#ci-note',
+      const sent = await app.post(`${PAGE}/note`, { kind: 'not-on-list' });
+      const note = noteOf(sent.headers.location);
+      expect(sent.headers.location).toBe(
+        `/host/events/900/checkin?noted=1&note=${note}#ci-note`,
       );
-      for (let n = 1; n <= 4; n += 1) {
+      for (let n = 1; n <= 3; n += 1) {
         // eslint-disable-next-line no-await-in-loop
-        const res = await add(`person ${person}, words ${n}`);
+        const res = await add(`person ${person}, words ${n}`, note);
         expect(res.status).toBe(303);
         expect(res.headers.location).toBe(
-          '/host/events/900/checkin?noted=1#ci-note',
+          `/host/events/900/checkin?noted=added&note=${note}#ci-note`,
         );
       }
+      // eslint-disable-next-line no-await-in-loop
+      const fourth = await add(`person ${person}, words 4`, note);
+      expect(fourth.status).toBe(409);
+      expect(squash(fourth.text)).toContain(
+        'Words were already added to this note three times, so these were not sent.',
+      );
+      expect(fourth.text).toContain(`person ${person}, words 4`);
     }
     // Five notes, each with three additions; every fourth was dropped.
     expect(app.alert).toHaveBeenCalledTimes(5 + 15);
@@ -1159,15 +1184,77 @@ describe('quiet notes to leadership', () => {
     expect(app.alert).toHaveBeenCalledTimes(20);
   });
 
+  it("words for one note are never added to another person's: refused, said, and given back", async () => {
+    const app = await setup();
+    await app.post(`${PAGE}/note`, { kind: 'not-on-list' });
+    // A co-host reports somebody else; the first host's page is still open.
+    await app.store.claimNote({
+      eventId: EVENT_ID,
+      kind: 'not-on-list',
+      memberId: null,
+      sentBy: COHOST_ID,
+    });
+    for (const note of ['1', '', 'abc', '99', undefined]) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await app.post(`${PAGE}/note`, {
+        kind: 'not-on-list',
+        add: '1',
+        text: 'red <b>jacket</b>',
+        ...(note === undefined ? {} : { note }),
+      });
+      expect(res.status).toBe(409);
+      const text = squash(res.text);
+      expect(text).toContain(
+        note === '1' || note === '99'
+          ? 'Another person was reported after your note, so your words were not sent.'
+          : 'It is not known which note these words are for, so they were not sent.',
+      );
+      expect(text).toContain('Your words: red &lt;b&gt;jacket&lt;/b&gt;');
+      // The page it leads back to knows they were not sent.
+      expect(res.text).toContain(
+        note === '1' || note === '99'
+          ? `href="/host/events/900/checkin?noted=not-added&amp;note=${note}#ci-note"`
+          : 'href="/host/events/900/checkin?noted=not-added#ci-note"',
+      );
+    }
+    expect(app.alert).toHaveBeenCalledTimes(1);
+    expect(app.notes.map((n) => n.kind)).toEqual([
+      'not-on-list',
+      'not-on-list',
+    ]);
+    const back = await app.get(`${PAGE}?noted=not-added&note=1`);
+    expect(back.text).not.toContain('name="text"');
+    expect(squash(back.text)).toContain(
+      'Another person was reported after this one, so no words can be added to this note.',
+    );
+  });
+
+  it('words sent after check-in has closed are given back too', async () => {
+    const app = await setup({ now: new Date(END.getTime() + 8 * DAY) });
+    const res = await app.post(`${PAGE}/note`, {
+      kind: 'not-on-list',
+      add: '1',
+      note: '1',
+      text: 'red jacket',
+    });
+    expect(res.status).toBe(400);
+    expect(res.text).toContain('Your words: red jacket');
+  });
+
   it('the page stops offering the field after three additions', async () => {
     const app = await setup();
     await app.post(`${PAGE}/note`, { kind: 'not-on-list' });
     const shown = async () =>
-      (await app.get(`${PAGE}?noted=1`)).text.includes('name="text"');
+      (await app.get(`${PAGE}?noted=1&note=1`)).text.includes('name="text"');
     expect(await shown()).toBe(true);
     for (const text of ['one', 'two', 'three']) {
       // eslint-disable-next-line no-await-in-loop
-      await app.post(`${PAGE}/note`, { kind: 'not-on-list', add: '1', text });
+      await app.post(`${PAGE}/note`, {
+        kind: 'not-on-list',
+        add: '1',
+        note: '1',
+        text,
+      });
     }
     expect(await shown()).toBe(false);
   });
@@ -1879,7 +1966,7 @@ describe('marks that waited on a phone', () => {
       expect(res.status).toBe(409);
       expect(res.text).toContain(TOLD);
       expect(app.marks.get(ANA)?.answer).toBe('here');
-      expect(app.notes).toEqual([
+      expect(app.notes).toMatchObject([
         { kind: 'not-sure', memberId: ANA, sentBy: HOST_ID },
       ]);
       expect(app.alert).toHaveBeenCalledTimes(1);
@@ -1915,6 +2002,25 @@ describe('marks that waited on a phone', () => {
         at: expect.any(Date) as Date,
       });
       expect(app.store.mark).not.toHaveBeenCalled();
+      expect(app.alert).toHaveBeenCalledTimes(1);
+    });
+
+    it('but the stored "not sure" given again is taken, though its times are no use', async () => {
+      const mark = {
+        ...markOf('Ana', 'not-sure', COHOST_ID),
+        markedAt: new Date(NOW.getTime() - 5 * 60_000),
+      };
+      const app = await setup({ now: NOW, seed: { marks: [mark] } });
+      const res = await app.post(
+        `${PAGE}/mark`,
+        { memberId: ANA, answer: 'not-sure', ...waited(91) },
+        { json: true },
+      );
+      expect(res.status).toBe(204);
+      expect(app.store.doubt).not.toHaveBeenCalled();
+      expect(app.store.mark).toHaveBeenCalledWith(
+        expect.objectContaining({ answer: 'not-sure', at: mark.markedAt }),
+      );
       expect(app.alert).toHaveBeenCalledTimes(1);
     });
 
@@ -2064,7 +2170,7 @@ describe('a note that Discord did not take', () => {
     // Again: it goes.
     const second = await app.post(`${PAGE}/note`, { kind: 'not-on-list' });
     expect(second.headers.location).toBe(
-      '/host/events/900/checkin?noted=1#ci-note',
+      '/host/events/900/checkin?noted=1&note=2#ci-note',
     );
     expect(app.notes.map((n) => n.kind)).toEqual(['not-on-list']);
   });
@@ -2093,12 +2199,19 @@ describe('a note that Discord did not take', () => {
     const res = await app.post(`${PAGE}/note`, {
       kind: 'not-on-list',
       add: '1',
+      note: '1',
       text: 'red jacket',
     });
     expect(res.headers.location).toBe(
-      '/host/events/900/checkin?noted=failed#ci-note',
+      '/host/events/900/checkin?noted=add-failed&note=1#ci-note',
     );
     expect(app.notes.map((n) => n.kind)).toEqual(['not-on-list']);
+    // The field is there again for the words.
+    const page = squash(
+      (await app.get(`${PAGE}?noted=add-failed&note=1`)).text,
+    );
+    expect(page).toContain('The note was not sent. Please try again.');
+    expect(page).toContain('name="text"');
   });
 
   it('"something to pass on": told at that person, and the link is offered again', async () => {
@@ -2154,7 +2267,12 @@ describe('a note that Discord did not take', () => {
     });
     expect(again.headers.location).toBe(`/host/events/900/checkin#p-${kai}`);
     expect(app.notes).toEqual([
-      { kind: 'not-sure', memberId: kai, sentBy: HOST_ID },
+      {
+        id: expect.any(String) as string,
+        kind: 'not-sure',
+        memberId: kai,
+        sentBy: HOST_ID,
+      },
     ]);
     const after = squash((await app.get(PAGE)).text);
     expect(after).toContain('Leadership knows you were not sure');
@@ -2820,6 +2938,41 @@ describe("a phone's clock put back while a mark waits", () => {
     );
     return { status: res.status, app };
   };
+
+  it('the very answer that is stored is taken all the same, as no newer than the stored one', async () => {
+    const stored = markOf('Bao', 'here', COHOST_ID);
+    const post = async (
+      mark: typeof stored,
+      answer: string,
+      over: Record<string, string>,
+    ) => {
+      const app = await setup({ now: NOW, seed: { marks: [mark] } });
+      const res = await app.post(
+        `${PAGE}/mark`,
+        { memberId: BAO, answer, seen: '', t: String(T), ...over },
+        { json: true },
+      );
+      return { status: res.status, app };
+    };
+    const back = { now: String(T - 1_200_000) };
+    const early = { now: String(T + 86_400_000) };
+    for (const over of [back, early]) {
+      // eslint-disable-next-line no-await-in-loop
+      const { status, app } = await post(stored, 'here', over);
+      expect(status).toBe(204);
+      const call = vi.mocked(app.store.mark).mock.calls[0][0];
+      expect(call.at).toEqual(stored.markedAt);
+      expect(call.queued).toBe(true);
+      // Another answer is still refused, and so is no time at all.
+      // eslint-disable-next-line no-await-in-loop
+      expect((await post(stored, 'no-show', over)).status).toBe(409);
+    }
+    expect((await post(stored, 'here', { now: 'x' })).status).toBe(409);
+    // Nobody gave an automatic one.
+    expect(
+      (await post({ ...stored, automatic: true }, 'here', back)).status,
+    ).toBe(409);
+  });
 
   it('a second or two is taken as no wait at all; more is refused', async () => {
     const near = await send(2_000);

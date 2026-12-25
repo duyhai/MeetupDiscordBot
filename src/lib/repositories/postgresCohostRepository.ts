@@ -784,6 +784,52 @@ export class PostgresCohostRepository {
   }
 
   /**
+   * Requests someone said yes to that are not finished: they need a hand, or
+   * their process died (last changed before `stuckBefore`). Not those on
+   * their way out. Newest first.
+   */
+  async unfinished(stuckBefore: Date): Promise<CohostRequest[]> {
+    const { rows } = await this.pool.query<Row>(
+      `SELECT * FROM cohost_requests
+        WHERE leaving IS NULL
+          AND (status = 'needs_hand' OR (status = 'accepting' AND updated_at < $1))
+        ORDER BY id DESC`,
+      [stuckBefore],
+    );
+    return rows.map(toRequest);
+  }
+
+  /**
+   * An unfinished request -> accepted, because Meetup lists them now. The
+   * host who said yes stays the one who decided. undefined when it moved on,
+   * or while another change to the event's hosts is running.
+   */
+  async acceptListed(
+    id: string,
+    seenVersion: number,
+    stuckBefore: Date,
+  ): Promise<CohostRequest | undefined> {
+    if (!REQUEST_ID.test(id)) {
+      return undefined;
+    }
+    return this.change(
+      'co-host request accept listed',
+      'system',
+      `UPDATE cohost_requests r
+          SET status = 'accepted', failure = NULL, baseline = NULL,
+              version = version + 1, updated_at = now()
+        WHERE id = $1 AND version = $2 AND leaving IS NULL
+          AND (status = 'needs_hand' OR (status = 'accepting' AND updated_at < $3))
+          AND NOT EXISTS (
+            SELECT 1 FROM cohost_requests o
+             WHERE o.meetup_event_id = r.meetup_event_id AND o.id <> r.id
+               AND o.status IN ('accepting', 'removing') AND o.updated_at >= $3)
+        RETURNING *`,
+      [id, seenVersion, stuckBefore],
+    );
+  }
+
+  /**
    * Keeps what the event was, for a claim that still owns the row. False when
    * it does not (the event was recreated, say): then nothing may be sent.
    * A new one also notes the last host change the site made before it.

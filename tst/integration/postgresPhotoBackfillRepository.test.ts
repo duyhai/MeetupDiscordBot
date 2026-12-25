@@ -1411,6 +1411,51 @@ const daysAgo = (days: number) =>
         },
       );
 
+      it('wins though the mark is refused or a repeat, and the check-in log tells the two apart', async () => {
+        await regular(ANA, KAI);
+        await saved(ANA, KAI);
+        const phone = (seq: number) => ({
+          at: daysAgo(1),
+          queued: true,
+          sent: { client: 'phone', seq },
+        });
+        await hostMark(ANA, 'here', { by: COHOST });
+        for (let copy = 0; copy < 2; copy += 1) {
+          // The second one is the same mark, sent again.
+          // eslint-disable-next-line no-await-in-loop
+          await expect(
+            hostMark(ANA, 'not-sure', phone(1)),
+          ).rejects.toMatchObject({
+            name: copy === 0 ? 'CheckinStaleError' : 'CheckinUnseenError',
+          });
+        }
+        await hostMark(KAI, 'not-sure', { by: COHOST });
+        await hostMark(KAI, 'not-sure', phone(2));
+        const logged = await pool.query(
+          `SELECT member_id, old_answer AS old, new_answer AS new, actor, refused
+             FROM event_checkin_log ORDER BY id`,
+        );
+        expect(
+          logged.rows.map((row: Record<string, unknown>) =>
+            Object.values(row).join(' '),
+          ),
+        ).toEqual([
+          `${ANA}  here ${COHOST} false`,
+          `${ANA} here here ${HOST} true`,
+          `${KAI}  not-sure ${COHOST} false`,
+          `${KAI} not-sure not-sure ${HOST} false`,
+        ]);
+        expect(await checks()).toEqual([]);
+        const doubts = await pool.query(
+          'SELECT member_id, host_id FROM event_checkin_doubts ORDER BY member_id, host_id',
+        );
+        expect(doubts.rows).toEqual([
+          { member_id: ANA, host_id: HOST },
+          { member_id: KAI, host_id: HOST },
+          { member_id: KAI, host_id: COHOST },
+        ]);
+      });
+
       it('wins though nobody can tell when it was made', async () => {
         await regular(ANA);
         await saved(ANA);
