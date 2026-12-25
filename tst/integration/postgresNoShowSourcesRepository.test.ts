@@ -564,9 +564,11 @@ const NOV = { year: 2026, month: 11 };
              photo_check_batches, photo_check_log, photo_check_left_out
              IN ROW EXCLUSIVE MODE`,
         );
-        await ensureCheckinSchema(pool, { lockTimeoutMs: 1000 });
-        await ensurePhotoBackfillSchema(pool, { lockTimeoutMs: 1000 });
-        await ensureNoShowDecisionSchema(pool, { lockTimeoutMs: 1000 });
+        // The schema lock is database-wide: other test files may hold it for a
+        // moment. A wait for the tables themselves would still run into this.
+        await ensureCheckinSchema(pool, { lockTimeoutMs: 10_000 });
+        await ensurePhotoBackfillSchema(pool, { lockTimeoutMs: 10_000 });
+        await ensureNoShowDecisionSchema(pool, { lockTimeoutMs: 10_000 });
       } finally {
         await reader.query('ROLLBACK');
         reader.release();
