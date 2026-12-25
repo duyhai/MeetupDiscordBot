@@ -580,8 +580,8 @@ imported; ones already stored stay as they are and can still be lifted.
     counts once per event. When the two places contradict each other it counts
     nowhere until leadership decides. Leadership can also set aside a no-show
     that only our site has. Both answers stop applying when either mark
-    changes, or when the host marks the person again after the answer, even
-    with the same mark: leadership is then asked again. Meetup gives no time
+    changes, or when the host changes the mark after the answer and puts it
+    back: leadership is then asked again. Meetup gives no time
     for its marks, so a mark there that was changed and put back is not
     noticed.
   - *The reads* go through one file, `src/lib/noShows/facts.ts`. A read that
