@@ -127,7 +127,13 @@ export interface SuspensionActions {
  */
 export type BanPageReader = Pick<
   PostgresBanRepository,
-  'listPage' | 'countByState' | 'getPhoto' | 'activeMemberIds' | 'identitiesOf'
+  | 'listPage'
+  | 'placeOf'
+  | 'countByState'
+  | 'getPhoto'
+  | 'activeMemberIds'
+  | 'bannedAmong'
+  | 'identitiesOf'
 >;
 
 /** The Discord link lookup the Hall of Fame mention text uses: never upsert or remove. */

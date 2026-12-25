@@ -13,6 +13,7 @@ const READERS: Record<RequestNews, { volunteer: boolean; hosts: boolean }> = {
   withdrawn: { volunteer: false, hosts: true },
   'stepped-down': { volunteer: false, hosts: true },
   accepted: { volunteer: true, hosts: false },
+  finished: { volunteer: false, hosts: true },
   declined: { volunteer: true, hosts: false },
   removed: { volunteer: true, hosts: false },
   commented: { volunteer: true, hosts: true },

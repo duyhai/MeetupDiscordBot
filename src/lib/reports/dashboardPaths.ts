@@ -194,6 +194,18 @@ export function dashboardPath(path: ParamFreeDashboardPath): string {
 }
 
 /**
+ * '/dashboard/bans?ban=12': the Banned page with that ban's pop-up open, for
+ * Moderators and the Leadership Team alike. The number is in the query, not
+ * after a '#': that part is lost when the reader has to sign in first.
+ * Undefined for anything but a whole number from 1 to 2^31-1.
+ */
+export function banRecordPath(banId: number): string | undefined {
+  return Number.isSafeInteger(banId) && banId >= 1 && banId <= MAX_ROW_ID
+    ? `${dashboardPath(DASHBOARD_PATHS.bans)}?ban=${banId}`
+    : undefined;
+}
+
+/**
  * '/dashboard/events/311000001': one event's audit history. Only from an
  * all-digit id (1-20 digits); anything else is undefined, so a link is never
  * built from other text.
