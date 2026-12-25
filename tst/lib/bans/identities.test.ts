@@ -114,6 +114,7 @@ describe('parseIdentityValue', () => {
       'https://www.meetup.com/members/',
       'https://www.meetup.com/members/1044x/',
       `https://www.meetup.com/members/${DISCORD}/`,
+      '<https://www.meetup.com/members/81/> <https://www.meetup.com/members/82/>',
       '1044\u0000',
     ]) {
       expect(parse('meetup', raw), raw).toEqual({
@@ -122,6 +123,31 @@ describe('parseIdentityValue', () => {
       });
     }
     expect(parse('meetup', '9'.repeat(16))).toMatchObject({ ok: true });
+  });
+
+  it('reads the number from a phone link and one in angle brackets', () => {
+    for (const raw of [
+      'm.meetup.com/members/1044',
+      'https://m.meetup.com/some-group/members/1044/',
+      '<https://www.meetup.com/members/1044/>',
+      '<https://www.meetup.com/members/1044>',
+    ]) {
+      expect(parse('meetup', raw), raw).toEqual({ ok: true, value: '1044' });
+    }
+  });
+
+  it('says so when a Discord mention or profile link is given as a Meetup id', () => {
+    for (const raw of [
+      `<@${DISCORD}>`,
+      `<@!${DISCORD}>`,
+      `@${DISCORD}`,
+      `https://discord.com/users/${DISCORD}`,
+    ]) {
+      expect(parse('meetup', raw), raw).toEqual({
+        ok: false,
+        code: 'identity-looks-like-discord',
+      });
+    }
   });
 
   it('says so when a Meetup id looks like a Discord id', () => {
@@ -153,7 +179,10 @@ describe('parseIdentityValue', () => {
       '99999999999999999999',
       // Inside 64 bits, but made after today.
       '18446744073709551615',
-      `<@${DISCORD}>`,
+      '<@123>',
+      `<@${DISCORD}> <@${DISCORD}>`,
+      `https://example.com/users/${DISCORD}`,
+      '<@18446744073709551615>',
       '3333333333333333.3',
       '٣٣٣٣٣٣٣٣٣٣٣٣٣٣٣٣٣٣',
     ]) {
@@ -161,6 +190,20 @@ describe('parseIdentityValue', () => {
         ok: false,
         code: 'identity-bad-discord-id',
       });
+    }
+  });
+
+  it('reads the Discord id from a mention or a profile link', () => {
+    for (const raw of [
+      `<@${DISCORD}>`,
+      ` <@!${DISCORD}> `,
+      `@${DISCORD}`,
+      `https://discord.com/users/${DISCORD}`,
+      `<https://discord.com/users/${DISCORD}>`,
+      `https://discordapp.com/users/${DISCORD}/`,
+      `discord://-/users/${DISCORD}`,
+    ]) {
+      expect(parse('discord', raw), raw).toEqual({ ok: true, value: DISCORD });
     }
   });
 
@@ -183,6 +226,23 @@ describe('parseIdentityValue', () => {
       '３３３３３３３３３３３３３３３３３３',
       'https://www.meetup.com/members/9500/',
       'meetup.com/some-group/members/9500/profile/',
+      '<https://www.meetup.com/members/9500/>',
+      '<https://www.meetup.com/members/9500>',
+      'm.meetup.com/members/9500',
+      `<@${DISCORD}>`,
+      ` <@!${DISCORD}> `,
+      `@${DISCORD}`,
+      `https://discord.com/users/${DISCORD}`,
+      `discord.com/users/${DISCORD}/`,
+      `<https://discord.com/users/${DISCORD}>`,
+      `https://www.discord.com/users/${DISCORD}?x=1`,
+      `https://discordapp.com/users/${DISCORD}`,
+      `https://ptb.discord.com/users/${DISCORD}`,
+      `canary.discord.com/users/${DISCORD}`,
+      `discord://-/users/${DISCORD}`,
+      `discord://discord.com/users/${DISCORD}`,
+      '<https://www.meetup.com/members/81/> <https://www.meetup.com/members/82/>',
+      `<@${DISCORD}> <@${DISCORD}>`,
     ]) {
       expect(parse('name', raw), raw).toEqual({
         ok: false,
@@ -202,6 +262,18 @@ describe('parseIdentityValue', () => {
       '1'.repeat(21),
       'members of meetup.com',
       'https://www.meetup.com/some-group/',
+      '@sample.birch',
+      '@1044',
+      '<3 Sample',
+      '<Sample>',
+      `Sample <@${DISCORD}>`,
+      `<@${DISCORD}> Sample`,
+      `@${DISCORD} Sample`,
+      `notdiscord.com/users/${DISCORD}`,
+      `ptbxdiscord.com/users/${DISCORD}`,
+      `discord.com.example.com/users/${DISCORD}`,
+      'discord.com/users/sample',
+      'xm.meetup.com/members/9500',
     ]) {
       expect(parse('name', raw), raw).toEqual({ ok: true, value: raw });
     }
