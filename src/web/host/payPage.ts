@@ -617,7 +617,7 @@ function cancelledPublicBody(
         <h2>Did you already pay?</h2>
         <p>
           Message ${yourHost(event, ',')} on Meetup. Say how and when you paid,
-          and give the code from your payment note.
+          and give the code from your payment note, if you have one.
         </p>
         <p>
           Any refund would come from ${hostWords(event).first}, the same way you
