@@ -38,7 +38,7 @@ const EXPIRY_SKEW_MS = 60 * 1000;
  * is linked, the set moves under the Discord id (moveMeetupTokens).
  *
  * Member tokens serve the Verify steps only: the bot's commands and, on the
- * host dashboard, "Verify on Discord". Everything else on the dashboards
+ * host dashboard, "Link Discord". Everything else on the dashboards
  * reads Meetup with the organizer token.
  */
 export type MeetupTokenOwner = string | { meetup: string };

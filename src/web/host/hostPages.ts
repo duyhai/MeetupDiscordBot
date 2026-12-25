@@ -257,7 +257,7 @@ export function homeBody(
   const upcoming = listed.filter((e) => !extra.checkin?.over.has(e.id));
   const now = extra.now ?? new Date();
   const quiet = quietDays(calendar, today).slice(0, QUIET_DAYS_SHOWN);
-  // "Verify on Discord": the same Verify as the button in the server, and
+  // "Link Discord": the same Verify as the button in the server, and
   // once linked, "Refresh roles and badges" runs it again. Only for a
   // Meetup sign-in: a Discord sign-in whose link was removed since carries
   // a Discord name, not a Meetup one.
@@ -268,14 +268,14 @@ export function homeBody(
     </form>`;
   let linkNudge: SafeHtml | '' = '';
   if (session.via === 'meetup' && session.discordUserId === null) {
-    linkNudge = html`<div class="note info">
+    linkNudge = html`<div class="note info link-row">
       <p>
-        Your Meetup account is not linked to Discord yet. Verifying is optional:
-        it links the two, adds you to our Discord server if you are not in it,
-        and gives you the same roles and badges as pressing Verify in our
-        Discord server.
+        <strong>Link your Discord account</strong>
+        <span class="muted"
+          >Get your roles and badges, and a place in our Discord server.</span
+        >
       </p>
-      ${verifyForm('Verify on Discord')}
+      ${verifyForm('Link Discord')}
     </div>`;
   } else if (session.via === 'meetup') {
     linkNudge = html`<div class="note info">

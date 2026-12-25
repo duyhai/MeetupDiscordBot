@@ -742,6 +742,11 @@ border-left-color:var(--attn)}
 border-left-color:var(--accent)}
 /* A plain link takes the note's ink; one drawn as a button keeps its own. :where() adds no weight to the rule. */
 .note a:where(:not(.button)){color:inherit}
+/* Words, then a button: side by side, the button under them when there is no room. */
+.link-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--s2) var(--s4)}
+.link-row>p{flex:1 1 15rem;margin:0}
+.link-row strong,.link-row .muted{display:block}
+.link-row>form{margin:0}
 @keyframes note-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
 textarea.copy{min-height:240px;font-family:var(--mono);font-size:var(--t-sm);line-height:1.5;background:var(--raised)}
 svg.chart{max-width:100%;height:auto}
