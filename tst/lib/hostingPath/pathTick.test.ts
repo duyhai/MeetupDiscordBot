@@ -5,6 +5,7 @@ import {
   runPathTick,
   startPathScheduler,
 } from '../../../src/lib/hostingPath/pathTick.js';
+import { CacheTimeoutError } from '../../../src/web/timedCache.js';
 import { FakeCache } from '../../web/fakeCache.js';
 
 const LEASE = { key: 'sample-claim', ttlSec: 300 };
@@ -124,7 +125,7 @@ describe('a lease with a time limit', () => {
   it('fails when the lease is not answered in time, and gives a late one back', async () => {
     const t = slow('exclusive_set');
     const remove = vi.spyOn(t.cache, 'remove');
-    await expect(t.run()).rejects.toThrow('took over 20 ms');
+    await expect(t.run()).rejects.toThrow('timed out after 20 ms');
     t.letGo();
     await later(5);
     expect(remove).toHaveBeenCalledWith(LEASE.key);
@@ -134,12 +135,23 @@ describe('a lease with a time limit', () => {
 
   it('a late no leaves the lease of the process that has it', async () => {
     const t = slow('exclusive_set');
-    await expect(t.run()).rejects.toThrow('took over');
+    await expect(t.run()).rejects.toThrow('timed out');
     await t.cache.set(LEASE.key, 'someone-else');
     t.letGo();
     await later(5);
     expect(t.cache.values.get(LEASE.key)).toBe('someone-else');
     expect(t.work).not.toHaveBeenCalled();
+  });
+
+  it('a late yes gives back its own lease only, not one taken since', async () => {
+    const t = slow('exclusive_set');
+    const get = vi.spyOn(t.cache, 'get').mockResolvedValue('someone-else');
+    const remove = vi.spyOn(t.cache, 'remove');
+    await expect(t.run()).rejects.toThrow('timed out');
+    t.letGo();
+    await later(5);
+    expect(get).toHaveBeenCalledWith(LEASE.key);
+    expect(remove).not.toHaveBeenCalled();
   });
 
   it('never asks for the lease when the connection itself comes too late', async () => {
@@ -153,7 +165,8 @@ describe('a lease with a time limit', () => {
       },
       20,
     );
-    await expect(t.run()).rejects.toThrow('took over');
+    // The log prints this: it must point at the cache.
+    await expect(t.run()).rejects.toThrow(new CacheTimeoutError('connect', 20));
     const ask = vi.spyOn(t.cache, 'exclusive_set');
     connect(t.cache);
     await later(5);
@@ -169,7 +182,7 @@ describe('a lease with a time limit', () => {
     expect(t.cache.values.size).toBe(0);
   });
 
-  it('without a limit it waits, as before', async () => {
+  it('an answer within the limit is as good as a quick one', async () => {
     const t = setup();
     vi.spyOn(t.cache, 'exclusive_set').mockImplementation(async (...args) => {
       await later(40);

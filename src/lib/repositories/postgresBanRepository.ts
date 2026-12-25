@@ -37,6 +37,7 @@ import {
   isCertainReason,
   isDiscordSource,
 } from '../bans/types.js';
+import type { AccountIds } from '../hosts/accountIds.js';
 import {
   DASHBOARD_LOCK_CLASS,
   dashboardPool,
@@ -839,6 +840,30 @@ export class PostgresBanRepository {
     return result.rows.map(toBan);
   }
 
+  /**
+   * Which list a ban is on and how many bans are listed before it (LIST_ORDER:
+   * a lifted ban is ordered by when it was lifted, an active one by when it
+   * was recorded). Undefined for an unknown id.
+   */
+  async placeOf(
+    id: number,
+  ): Promise<{ state: BanState; index: number } | undefined> {
+    if (!isSerialId(id)) return undefined;
+    const result = await this.pool.query<{ lifted: boolean; before: number }>(
+      `SELECT b.lifted_at IS NOT NULL AS lifted,
+              (SELECT count(*)::int FROM member_bans o
+                WHERE (o.lifted_at IS NULL) = (b.lifted_at IS NULL)
+                  AND (coalesce(o.lifted_at, o.created_at), o.id)
+                    > (coalesce(b.lifted_at, b.created_at), b.id)) AS before
+         FROM member_bans b WHERE b.id = $1`,
+      [id],
+    );
+    const row = result.rows[0];
+    return (
+      row && { state: row.lifted ? 'lifted' : 'active', index: row.before }
+    );
+  }
+
   async countByState(): Promise<Record<BanState, number>> {
     const result = await this.pool.query<{ active: number; lifted: number }>(
       `SELECT count(*) FILTER (WHERE lifted_at IS NULL)::int AS active,
@@ -964,6 +989,30 @@ export class PostgresBanRepository {
       memberName: row.member_name,
       active: row.active,
     }));
+  }
+
+  /**
+   * Whether an active ban records any of these accounts, as its main Meetup
+   * id or as another Meetup or Discord account written on it. Recorded ids
+   * only: never a name or a picture. One query; none when no id is valid.
+   */
+  async isBanned({ meetupIds, discordIds }: AccountIds): Promise<boolean> {
+    const meetup = meetupIds.filter((id) => MEMBER_ID.test(id));
+    const discord = discordIds.filter((id) => DISCORD_ID_RE.test(id));
+    if (meetup.length === 0 && discord.length === 0) return false;
+    const result = await this.pool.query<{ banned: boolean }>(
+      `SELECT EXISTS (
+         SELECT 1 FROM member_bans b
+          WHERE b.lifted_at IS NULL
+            AND (b.member_id = ANY($1::text[])
+                 OR EXISTS (SELECT 1 FROM member_ban_identities i
+                             WHERE i.ban_id = b.id
+                               AND ((i.kind = 'meetup' AND i.value = ANY($1::text[]))
+                                 OR (i.kind = 'discord' AND i.value = ANY($2::text[])))))
+       ) AS banned`,
+      [meetup, discord],
+    );
+    return result.rows[0].banned;
   }
 
   /**

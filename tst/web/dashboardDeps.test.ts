@@ -34,8 +34,18 @@ import { PostgresBanRepository } from '../../src/lib/repositories/postgresBanRep
 import { productionFeatures } from '../../src/lib/features/service.js';
 import { renderHomeReports } from '../../src/web/routes/home.js';
 import { html } from '../../src/web/html.js';
+import { promotionCandidates } from '../../src/lib/hosts/promotionCandidates.js';
 import { withOrganizerMeetup } from '../../src/lib/reports/organizerMeetup.js';
+import { Period, periodKey } from '../../src/lib/reports/period.js';
+import { PostgresEventRequestRepository } from '../../src/lib/repositories/postgresEventRequestRepository.js';
+import { PostgresIdentityRepository } from '../../src/lib/repositories/postgresIdentityRepository.js';
 import { PostgresMemberRepository } from '../../src/lib/repositories/postgresMemberRepository.js';
+import { PostgresNoShowWorkspaceRepository } from '../../src/lib/repositories/postgresNoShowWorkspaceRepository.js';
+import { PostgresPromotedHostRepository } from '../../src/lib/repositories/postgresPromotedHostRepository.js';
+import { PostgresRetentionRepository } from '../../src/lib/repositories/postgresRetentionRepository.js';
+import { PostgresSnapshotRepository } from '../../src/lib/repositories/postgresSnapshotRepository.js';
+import { PostgresSuspensionRepository } from '../../src/lib/repositories/postgresSuspensionRepository.js';
+import type { DashboardPageDeps } from '../../src/web/routes/dashboardPages.js';
 
 vi.mock('../../src/web/organizerLoginDeps.js', async (importOriginal) => {
   const actual =
@@ -83,6 +93,17 @@ vi.mock('../../src/web/routes/home.js', async (importOriginal) => {
     await importOriginal<typeof import('../../src/web/routes/home.js')>();
   return { ...actual, renderHomeReports: vi.fn(actual.renderHomeReports) };
 });
+
+vi.mock(
+  '../../src/lib/hosts/promotionCandidates.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('../../src/lib/hosts/promotionCandidates.js')
+      >();
+    return { ...actual, promotionCandidates: vi.fn() };
+  },
+);
 
 vi.mock('../../src/lib/features/service.js', async (importOriginal) => {
   const actual =
@@ -450,7 +471,11 @@ describe('dashboardDisabledReason', () => {
 describe('the New hosts wiring', () => {
   it('hands Home the viewer the router gives it, roles and all', async () => {
     vi.mocked(createDashboardRouter).mockClear();
-    vi.mocked(renderHomeReports).mockResolvedValueOnce(html`<p>cards</p>`);
+    vi.mocked(renderHomeReports).mockResolvedValueOnce({
+      note: '',
+      cards: html`<p>cards</p>`,
+      counts: {},
+    });
     dashboardRouterFromEnv({ DASHBOARD_SESSION_SECRET: 'k'.repeat(48) });
     const deps = vi.mocked(createDashboardRouter).mock.calls[0][0];
     const viewer = {
@@ -459,6 +484,102 @@ describe('the New hosts wiring', () => {
     };
     await deps.homeReports?.(viewer);
     expect(vi.mocked(renderHomeReports).mock.calls.at(-1)?.[1]).toEqual(viewer);
+  });
+
+  it('the menu and Home share one set of counts, read from the right tables', async () => {
+    const instance = (store: { instance: unknown }, made: object) =>
+      vi
+        .spyOn(store as { instance: () => unknown }, 'instance')
+        .mockReturnValue(Promise.resolve(made));
+    const countChangesSince = vi.fn().mockResolvedValue(3);
+    const spies = [
+      instance(PostgresNoShowWorkspaceRepository, {
+        statusCounts: async (months: Period[]) =>
+          new Map([[periodKey(months[months.length - 1]), { new: 4 }]]),
+      }),
+      instance(PostgresSuspensionRepository, {
+        countEndingBy: async () => ({ count: 1, first: undefined }),
+      }),
+      instance(PostgresIdentityRepository, { countChangesSince }),
+      instance(PostgresEventRequestRepository, {
+        countByStatus: async () => new Map([['pending', 2]]),
+      }),
+      instance(PostgresPromotedHostRepository, {
+        list: async () => [{ meetupMemberId: '7', active: true }],
+      }),
+    ];
+    const list = {
+      candidates: [{ meetupMemberId: '7' }, { meetupMemberId: '8' }],
+      seen: new Map(),
+      uncounted: 0,
+    };
+    vi.mocked(promotionCandidates).mockResolvedValue(list as never);
+    try {
+      vi.mocked(createDashboardRouter).mockClear();
+      vi.mocked(renderHomeReports).mockResolvedValue(undefined);
+      dashboardRouterFromEnv({ DASHBOARD_SESSION_SECRET: 'k'.repeat(48) });
+      const deps = vi.mocked(createDashboardRouter).mock.calls[0][0];
+      const others = {
+        workspace: 4,
+        suspensions: 1,
+        identity: 3,
+        hostRequests: 2,
+      };
+      // The Promotion page's list is not here yet, and is not started.
+      expect(await deps.menuCounts?.all()).toEqual(others);
+      expect(promotionCandidates).not.toHaveBeenCalled();
+      await deps.homeReports?.({ userId: '123456789012345678' });
+      const [pages, , counts] = vi.mocked(renderHomeReports).mock.calls.at(-1);
+      expect(counts).toBe(deps.menuCounts);
+      expect(pages.promotionReady?.()).toBeUndefined();
+      // Once that page has read it, both count from it.
+      await (pages as DashboardPageDeps).promotionCandidates();
+      expect(pages.promotionReady?.()).toBe(list);
+      expect(await deps.menuCounts?.all()).toEqual({
+        ...others,
+        hostPromotion: 1,
+      });
+      expect(countChangesSince).toHaveBeenCalledTimes(1);
+      deps.menuCounts?.changed();
+      await deps.menuCounts?.all();
+      expect(countChangesSince).toHaveBeenCalledTimes(2);
+    } finally {
+      spies.forEach((spy) => {
+        spy.mockRestore();
+      });
+      vi.mocked(renderHomeReports).mockReset();
+      vi.mocked(promotionCandidates).mockReset();
+    }
+  });
+
+  it("Home's came-back number is the Retention page's own list", async () => {
+    const aggregates = vi.fn(async () => ({
+      cohorts: [],
+      months: [],
+      years: [],
+      dormancy: [],
+      hosts: [],
+      hostsOutside: 0,
+    }));
+    const store = vi
+      .spyOn(PostgresRetentionRepository, 'instance')
+      .mockResolvedValue({ aggregates } as never);
+    const snapshot = vi
+      .spyOn(PostgresSnapshotRepository, 'instance')
+      .mockResolvedValue({
+        hasFinishedFull: async () => true,
+        lastFinishedRun: async () => undefined,
+      } as never);
+    try {
+      const pages = dashboardPageDeps();
+      expect(pages.retentionReady?.()).toBeUndefined();
+      expect(aggregates).not.toHaveBeenCalled();
+      const view = await pages.retention();
+      expect(pages.retentionReady?.()).toBe(view);
+    } finally {
+      store.mockRestore();
+      snapshot.mockRestore();
+    }
   });
 
   it("hands the router the pages' own flag read, for the nav", async () => {
