@@ -86,3 +86,50 @@ export class ClockedCache extends FakeCache {
     await super.remove(key);
   }
 }
+
+/**
+ * A FakeCache whose server can stop answering. As with the real client,
+ * commands then wait, and run in order once it is back.
+ */
+export class OutageCache extends FakeCache {
+  private waiting: (() => void)[] | undefined;
+
+  goDown(): void {
+    this.waiting ??= [];
+  }
+
+  comeBack(): void {
+    const { waiting = [] } = this;
+    this.waiting = undefined;
+    waiting.forEach((run) => run());
+  }
+
+  private async answered(): Promise<void> {
+    const { waiting } = this;
+    if (waiting !== undefined) {
+      await new Promise<void>((resolve) => {
+        waiting.push(resolve);
+      });
+    }
+  }
+
+  override async get(key: string) {
+    await this.answered();
+    return super.get(key);
+  }
+
+  override async set(key: string, value: string, ttlSec?: number) {
+    await this.answered();
+    await super.set(key, value, ttlSec);
+  }
+
+  override async exclusive_set(key: string, value: string, ttlSec?: number) {
+    await this.answered();
+    return super.exclusive_set(key, value, ttlSec);
+  }
+
+  override async remove(key: string) {
+    await this.answered();
+    await super.remove(key);
+  }
+}

@@ -138,6 +138,14 @@ describe('page previews: the pages as the build writes them', () => {
     expect(pages).toHaveLength(done.pages);
   });
 
+  it('no page here has the staff side menu, so none is laid out for one', () => {
+    for (const file of pages) {
+      const text = fs.readFileSync(file, 'utf8');
+      expect(text, file).not.toMatch(/<body class="[^"]*has-side/);
+      expect(text, file).not.toContain('<nav class="side"');
+    }
+  });
+
   it('no compressed copy and no source map is published, or named', () => {
     const files = all(out).map((f) => path.relative(out, f));
     expect(files.filter((f) => /\.(br|gz|map)$/.test(f))).toEqual([]);

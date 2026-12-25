@@ -154,6 +154,15 @@ accepts entries from any source, and there's a write path for flags.
 
 A leader who is also a host sees both sides.
 
+**Bans (2026-12-24).** An active ban closes the whole host site, whatever the
+person's tier. Both of their accounts are checked (Meetup and Discord), against
+every account recorded on the ban, before any session is made, a pay-link one
+included. An open session is checked at most once a minute and ends with every
+other session of that person. The answer is the plain 403 page. If the ban list
+cannot be read the answer is "try again": nobody new gets in and open sessions
+are kept. A lifted ban opens the site again at the next sign-in. A Discord event
+request goes through the same check.
+
 *Builder's call:* whether "promoted" is also mirrored as a Discord role. The
 source of truth is the table either way.
 

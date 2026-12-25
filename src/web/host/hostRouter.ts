@@ -21,6 +21,7 @@ import { KeyValueCache } from '../../lib/cache/base.js';
 import type {
   HostIdentity,
   HostResolution,
+  HostResolveDeps,
 } from '../../lib/hosts/eligibility.js';
 import { Tokens } from '../../lib/client/discord/types.js';
 import { LogEntry } from '../../lib/helpers/discordLogger.js';
@@ -233,6 +234,16 @@ const RECHECK_PATH = PAY_RECHECK_PAGE.slice(HOST_BASE.length);
 /** The pay page's two POSTs, which carry the page's slug in their body. */
 const PAY_ACTION_PATHS: readonly string[] = ['/pay/said', '/pay/unsay'];
 
+/**
+ * How long an open session goes on after a ban is recorded on one of its
+ * accounts, at most. The ban list is asked this often per signed-in person,
+ * not on every request: a page with many pictures costs one read.
+ */
+export const BAN_CHECK_MS = 60_000;
+
+/** The ban list could not be read: answer "try again", and keep the session. */
+class BanListUnreadableError extends Error {}
+
 /** How long an attendee admission that could not answer is not asked again. */
 export const ADMISSION_BACKOFF_MS = 5_000;
 
@@ -339,6 +350,8 @@ export interface HostRouterDeps {
   cache: () => Promise<KeyValueCache>;
   /** Throws when Discord, Postgres or Meetup cannot answer. */
   resolve: (who: HostIdentity) => Promise<HostResolution>;
+  /** The same ban look-up `resolve` makes, for sessions already open. */
+  isBanned: HostResolveDeps['isBanned'];
   /** The staff dashboard's Discord OAuth, on the host redirect URI. */
   discord: DashboardOAuth;
   meetup: HostMeetupOAuth;
@@ -447,9 +460,10 @@ export interface HostRouterDeps {
 /** What a public page may ask the router. */
 export interface HostPublicTools {
   /**
-   * The live session this request carries, if any. Not re-checked against
-   * the 10-minute rule: a public page decides what to show from its own
-   * live reads, never from the session's role alone.
+   * The live session this request carries, if any; none once its person is
+   * banned (BAN_CHECK_MS). Not re-checked against the 10-minute rule: a
+   * public page decides what to show from its own live reads, never from
+   * the session's role alone.
    */
   session: (req: Request) => Promise<HostSession | undefined>;
   /** The CSP nonce of this response. */
@@ -648,14 +662,79 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     return { ...session, role: session.role ?? 'host' };
   }
 
-  /** As the staff dashboard's readSession, on host_sid and the host MAC domain. */
-  async function readSession(
-    req: Request,
-  ): Promise<
-    | { sid: string; session: HostSession; stale?: undefined }
-    | { sid?: undefined; session?: undefined; stale: boolean }
+  const banChecks = new Map<string, { at: number; banned: Promise<boolean> }>();
+  /**
+   * Whether a ban records one of this session's accounts; if so, every
+   * session of the person has been ended. Read at most once per
+   * BAN_CHECK_MS for the same accounts, and shared by requests that arrive
+   * together. An answer is never used for a session made after it, whose
+   * sign-in asked for itself, nor is a failed read ever kept. A Discord
+   * link made since the session was is picked up by the ten-minute re-check.
+   */
+  function endedByBan(session: HostSession): Promise<boolean> {
+    const at = now();
+    for (const [key, check] of banChecks) {
+      if (at - check.at >= BAN_CHECK_MS) {
+        banChecks.delete(key);
+      }
+    }
+    const { userId, discordUserId } = session;
+    const key = `${userId}:${discordUserId ?? ''}`;
+    const known = banChecks.get(key);
+    if (known && session.createdAt <= known.at) {
+      return known.banned;
+    }
+    const banned = (async () => {
+      let listed: boolean;
+      try {
+        listed = await deps.isBanned({
+          meetupIds: [userId],
+          discordIds: discordUserId === null ? [] : [discordUserId],
+        });
+      } catch (error: unknown) {
+        logger.warn(
+          `Ban check of an open session failed: ${error instanceof Error ? error.name : 'Error'}`,
+        );
+        throw new BanListUnreadableError();
+      }
+      if (listed) {
+        await endSessions(userId, 'banned');
+      }
+      return listed;
+    })();
+    const check = { at, banned };
+    banChecks.set(key, check);
+    banned.catch(() => {
+      if (banChecks.get(key) === check) {
+        banChecks.delete(key);
+      }
+    });
+    return banned;
+  }
+
+  /**
+   * As the staff dashboard's readSession, on host_sid and the host MAC
+   * domain, and never the session of someone banned: every way a session is
+   * used, inside the gate or outside it, reads it here. Signing out is let
+   * through unasked, since it can only end the session.
+   */
+  async function readSession(req: Request): Promise<
+    | {
+        sid: string;
+        session: HostSession;
+        stale?: undefined;
+        banned?: undefined;
+      }
+    | {
+        sid?: undefined;
+        session?: undefined;
+        stale: boolean;
+        banned: boolean;
+      }
   > {
     let stale = false;
+    let banned = false;
+    const signingOut = req.method === 'POST' && req.path === '/logout';
     const verified = [
       ...new Set(parseCookieValues(req.headers.cookie, HOST_SESSION_COOKIE)),
     ]
@@ -668,12 +747,14 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     for (const sid of verified) {
       // eslint-disable-next-line no-await-in-loop
       const session = await liveSession(sid);
-      if (session) {
+      // eslint-disable-next-line no-await-in-loop
+      if (session && (signingOut || !(await endedByBan(session)))) {
         return { sid, session };
       }
+      banned ||= session !== undefined;
       stale = true;
     }
-    return { stale };
+    return { stale, banned };
   }
 
   function limit(
@@ -834,8 +915,10 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
         // Not a host or member, but they came from a pay link: an attendee
         // session, when deps.attendees says so. Never from the login page,
         // never for a Discord identity (an attendee is known by Meetup id),
-        // and for any refusal reason: the blacklist is about hosting.
+        // and for any refusal reason but a ban: the blacklist is about
+        // hosting, a ban about everything.
         if (
+          resolution.reason !== 'banned' &&
           next !== undefined &&
           isPayPath(next) &&
           (await admitsAttendee(identity.meetupMemberId, next))
@@ -880,8 +963,8 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
         fail(res, 403, PAY_LINK_REFUSED_MESSAGE);
         return;
       }
-      // The same text for blacklisted and not-a-host: a refusal never
-      // reveals a blacklist.
+      // The same text for banned, blacklisted and not-a-host: a refusal
+      // never reveals a ban or a blacklist.
       fail(
         res,
         403,
@@ -1014,9 +1097,10 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
    * The Discord step of "Verify on Discord": the signed-in host proved they
    * own this Discord account, so link it to their Meetup account (the same
    * duplicate rules as Verify), take it into the session, add them to our
-   * server, and go on to the Verify steps (onToVerify). A blacklisted Discord account
-   * is refused before anything is written (the eligibility check reads the
-   * current link, so it cannot see the one about to be made). Eligibility
+   * server, and go on to the Verify steps (onToVerify). A banned or
+   * blacklisted Discord account is refused before anything is written (the
+   * eligibility check reads the current link, so it cannot see the one
+   * about to be made). Eligibility
    * is checked live before the write (this route is outside the session
    * gate) and again after it, to read the tier through the new link; a
    * refusal ends every session of the host, and an outage changes nothing.
@@ -1138,6 +1222,17 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     }
     // Still a host, right now: the link is a write.
     try {
+      // Nor may a banned Discord account be linked: resolve, like the
+      // blacklist above, would only see the link they have now.
+      if (
+        await deps.isBanned({
+          meetupIds: [meetupId],
+          discordIds: [identity.id],
+        })
+      ) {
+        await refused(meetupId, sid, 'banned');
+        return;
+      }
       const before = await deps.resolve({ meetupMemberId: meetupId });
       if (before.kind === 'refused') {
         await refused(meetupId, sid, before.reason);
@@ -1794,7 +1889,8 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
    * by Meetup member id, so a Discord link added or removed since sign-in is
    * picked up. Ineligible: every session of the host is revoked. Not so for
    * an attendee session (`attendee`): it was admitted while ineligible, so
-   * a refusal changes nothing, and the caller keeps it. The two kinds of
+   * a refusal changes nothing, and the caller keeps it, unless they are
+   * banned, which ends every session of anyone. The two kinds of
    * check are kept apart, so a host's check is never answered by one that
    * revoked nothing.
    *
@@ -1839,15 +1935,12 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
         );
         return 'unreachable';
       }
-      if (resolution.kind === 'refused' && !attendee) {
-        await (await sessions()).revokeUser(memberId);
-        await forgetSignInTokens(memberId);
-        audit({
-          title: 'Host dashboard session ended',
-          description: `Meetup member ${memberId} is no longer eligible for the host dashboard (${resolution.reason}).`,
-        });
+      const banned =
+        resolution.kind === 'refused' && resolution.reason === 'banned';
+      if (resolution.kind === 'refused' && (!attendee || banned)) {
+        await endSessions(memberId, resolution.reason);
       }
-      if (resolution.kind !== 'refused' || !attendee) {
+      if (resolution.kind !== 'refused' || !attendee || banned) {
         return { resolution, admitted: false };
       }
       const { payPath } = attendee;
@@ -1912,7 +2005,13 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
         fail(res, 403);
       }
     };
-    const { sid, session, stale } = await readSession(req);
+    const { sid, session, stale, banned } = await readSession(req);
+    if (banned) {
+      // As the re-check below answers someone no longer eligible.
+      forgetSession(res);
+      fail(res, 403);
+      return;
+    }
     if (!session) {
       signedOut(stale);
       return;
@@ -2296,6 +2395,11 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     }
     if (error instanceof CacheTimeoutError) {
       logger.warn('Host dashboard cache timed out');
+      fail(res, 503);
+      return;
+    }
+    if (error instanceof BanListUnreadableError) {
+      // Logged where it was read.
       fail(res, 503);
       return;
     }

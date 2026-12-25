@@ -66,6 +66,24 @@ export function parseBanOpen(value: unknown): BanOpen | undefined {
     : undefined;
 }
 
+/** What a page can have open: a refused form's pop-up, or one a link names. */
+type BanShown = BanOpen | { kind: 'link'; id: number };
+
+/** `?ban=12` (an alert's link, a Reference card's Manage); anything else is undefined. */
+export function parseBanLink(value: unknown): number | undefined {
+  const id =
+    typeof value === 'string' && /^[1-9][0-9]{0,9}$/.test(value)
+      ? Number(value)
+      : 0;
+  return id >= 1 && id <= MAX_SERIAL ? id : undefined;
+}
+
+/** For a link to a ban that is not on the page it should be on, or not there at all. */
+export const banNotFoundNotice = (id: number): SafeHtml =>
+  html`<p class="note attn">
+    Ban #${id} was not found. Look for it in the Active and Lifted lists below.
+  </p>`;
+
 function banOpenParam(open: BanOpen): string {
   return 'id' in open ? `${open.kind}-${open.id}` : open.kind;
 }
@@ -261,6 +279,11 @@ export interface BannedTabView {
    */
   open?: BanOpen;
   /**
+   * The ban a link asked for: its pop-up is open, for a Moderator too, on
+   * whichever list it is.
+   */
+  linked?: number;
+  /**
    * Set on a page that answers a refused POST in place: what its form held.
    * With no pop-up to put it in, it is shown under the notice to copy.
    */
@@ -397,11 +420,13 @@ function csrfField(csrf: string): SafeHtml {
 
 /**
  * On a page that answers a POST in place the address is the form's, so each
- * form there says which list page it is on. Nothing on page 1 of the active
- * list (the default), and nothing on a page that was asked for by address.
+ * form there says which list page it is on. So it does on a page a link to
+ * one ban opened, whose address names the ban and not the page. Nothing on
+ * page 1 of the active list (the default), and nothing on any other page that
+ * was asked for by address.
  */
 function placeFields(view: BannedTabView): SafeHtml | '' {
-  if (view.kept === undefined) {
+  if (view.kept === undefined && view.linked === undefined) {
     return '';
   }
   return html`${
@@ -526,7 +551,7 @@ function banRecord(row: BanRow, names: StaffNames): SafeHtml {
 function banPopup(
   row: BanRow,
   view: BannedTabView,
-  open: BanOpen | undefined,
+  open: BanShown | undefined,
 ): SafeHtml {
   const canChange = view.leader && view.show === 'active';
   const mine = open !== undefined && 'id' in open && open.id === row.id;
@@ -551,6 +576,9 @@ function banPopup(
     focusTitle: true,
     open: mine,
     body: html`${mine ? view.notice : ''}
+      <p class="muted">
+        Ban #${row.id}${row.liftedAt === null ? '' : ' (lifted)'}
+      </p>
       <div class="ban-manage">
         <section class="ban-sec">
           <h3>Photo</h3>
@@ -590,7 +618,7 @@ function banPopup(
 function banRowHtml(
   row: BanRow,
   view: BannedTabView,
-  open: BanOpen | undefined,
+  open: BanShown | undefined,
 ): SafeHtml {
   const who = html`<div class="c-who">
     <div class="ban-who">
@@ -600,6 +628,7 @@ function banRowHtml(
           >${memberLink({ id: row.memberId, name: nameOf(row) })}</span
         >
         <span class="id">(${row.memberId})</span>
+        <span class="id">Ban #${row.id}</span>
         ${otherAccountTags(view.identities.get(row.id) ?? [])}
       </div>
     </div>
@@ -663,7 +692,7 @@ export function showChoices(
   </nav>`;
 }
 
-function bansList(view: BannedTabView, open: BanOpen | undefined): SafeHtml {
+function bansList(view: BannedTabView, open: BanShown | undefined): SafeHtml {
   const pager = pageNav(
     dashboardPath(DASHBOARD_PATHS.bans),
     view.page,
@@ -703,7 +732,10 @@ function bansList(view: BannedTabView, open: BanOpen | undefined): SafeHtml {
  * Leadership only (display). After a refusal the form that was sent holds
  * what was typed; a date cleared on purpose stays cleared.
  */
-function addBanPopup(view: BannedTabView, open: BanOpen | undefined): SafeHtml {
+function addBanPopup(
+  view: BannedTabView,
+  open: BanShown | undefined,
+): SafeHtml {
   const mine = open?.kind === 'add' || open?.kind === 'import';
   const kept: BanKept = (mine && view.kept) || {};
   // The newline after each textarea's tag: see liftForm.
@@ -784,10 +816,16 @@ ${kept.csv ?? ''}</textarea>
 
 /**
  * The pop-up that is on this page for `view.open`, if any: Add a ban for
- * Leadership, or the Manage pop-up of an active ban listed here.
+ * Leadership, or the Manage pop-up of an active ban listed here. A ban a
+ * link asked for opens for everyone who can read the page, lifted or not.
  */
-function openOnThisPage(view: BannedTabView): BanOpen | undefined {
-  const { open } = view;
+function openOnThisPage(view: BannedTabView): BanShown | undefined {
+  const { open, linked } = view;
+  if (linked !== undefined) {
+    return view.rows.some((row) => row.id === linked)
+      ? { kind: 'link', id: linked }
+      : undefined;
+  }
   if (open === undefined || !view.leader || view.notice === '') {
     return undefined;
   }

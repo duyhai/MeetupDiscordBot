@@ -647,6 +647,7 @@ export function hostRouterFromEnv(
   return createHostRouter({
     cache: hostCache,
     resolve: (who) => resolveHost(resolveDeps, who),
+    isBanned: resolveDeps.isBanned,
     discord: {
       buildLoginUrl: (state, verifier) =>
         buildDashboardLoginUrl(state, verifier, hostRedirectUri()),

@@ -543,6 +543,8 @@ export interface RetentionDeps {
  */
 export function createRetentionLoader(deps: RetentionDeps): {
   load(): Promise<RetentionData>;
+  /** The numbers already computed, if any; never reads. */
+  peek(): RetentionView | undefined;
 } {
   type Entry<T> = { key: string; order: number; id: number } & T;
   let cached: Entry<{ view: RetentionView }> | undefined;
@@ -557,6 +559,7 @@ export function createRetentionLoader(deps: RetentionDeps): {
     (order < entry.order || (order === entry.order && id < entry.id));
 
   return {
+    peek: () => cached?.view,
     async load(): Promise<RetentionData> {
       const snapshot = await deps.snapshot();
       if (!(await snapshot.hasFinishedFull())) {

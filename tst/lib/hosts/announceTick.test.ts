@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { MeetupPayloadError } from '../../../src/lib/client/meetup/payloadErrors.js';
 import { AnnounceEventDetails } from '../../../src/lib/hosts/announceEvent.js';
@@ -11,9 +11,11 @@ import {
   startAnnounceScheduler,
   stuckAlertKey,
 } from '../../../src/lib/hosts/announceTick.js';
+import { LEASE_WAIT_MS } from '../../../src/lib/hostingPath/tickCache.js';
 import { OrganizerTokenUnavailableError } from '../../../src/lib/reports/organizerMeetup.js';
 import { Announcement } from '../../../src/lib/repositories/postgresEventAnnouncementRepository.js';
-import { FakeCache } from '../../web/fakeCache.js';
+import { FakeCache, OutageCache } from '../../web/fakeCache.js';
+import { startOnFakeTime } from '../hostingPath/outage.js';
 
 const NOW = new Date('2026-11-11T00:00:00Z');
 const HOST = '12345';
@@ -366,5 +368,48 @@ describe('startAnnounceScheduler', () => {
     });
     expect(makeDeps).not.toHaveBeenCalled();
     expect(setIntervalFn).not.toHaveBeenCalled();
+  });
+});
+
+describe('announcements while Redis does not answer', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('are failed ticks, so the hourly alert goes out, and nothing is sent twice after', async () => {
+    const { deps } = setup({ held: ['1'] });
+    const cache = new OutageCache();
+    deps.cache = async () => cache;
+    cache.goDown();
+    const run = await startOnFakeTime((client, options) =>
+      startAnnounceScheduler(client, () => deps, options),
+    );
+    await run.ticks(58);
+    expect(run.alerts).toEqual([]);
+    await run.ticks(1);
+    expect(run.alerts).toEqual(['Scheduled announcements are not going out']);
+    // The late answers start nothing. In this test every lease has the same
+    // value, so only the first of them wins and is given back.
+    cache.comeBack();
+    await run.wait(1);
+    expect(deps.announce).not.toHaveBeenCalled();
+    expect(cache.values.size).toBe(0);
+    await run.ticks(2);
+    expect(deps.announce).toHaveBeenCalledTimes(1);
+  });
+
+  it('an announcement that went out counts, also when the lease cannot be given back', async () => {
+    const { deps, rows } = setup({ held: ['1'] });
+    const cache = new OutageCache();
+    deps.cache = async () => cache;
+    deps.announce = vi.fn(async () => cache.goDown());
+    vi.useFakeTimers();
+    const tick = runAnnounceTick(deps);
+    await vi.advanceTimersByTimeAsync(LEASE_WAIT_MS);
+    await expect(tick).resolves.toEqual({ sent: 1, skipped: false });
+    expect(rows.get('1')?.status).toBe('sent');
+    cache.comeBack();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(cache.values.size).toBe(0);
   });
 });

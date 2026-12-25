@@ -7,6 +7,7 @@ import './contextMenu';
 import './commands';
 import app, { setOAuthAlertClient } from './app.js';
 import Configuration from './configuration.js';
+import { startRedisWatch } from './lib/cache/redisWatch.js';
 import { startIdentityDigestScheduler } from './lib/helpers/identity/digest.js';
 import { registerMemberLeaveListener } from './lib/helpers/memberLeave.js';
 import { startEventAuditScheduler } from './lib/eventAudit/job.js';
@@ -35,6 +36,7 @@ import {
   productionFeedbackTickDeps,
 } from './web/host/hostServices.js';
 import { productionDailyPostDeps } from './web/host/dailyPostDeps.js';
+import { ApplicationCache } from './util/cache.js';
 import { setDashboardClient } from './web/dashboardDeps.js';
 import {
   productionReminderTickDeps,
@@ -82,6 +84,7 @@ client.once('clientReady', async () => {
   // init all application commands
   await client.initApplicationCommands();
 
+  startRedisWatch(client, ApplicationCache);
   startIdentityDigestScheduler(client);
   startReportBuildScheduler(client);
   startEventAuditScheduler(client);

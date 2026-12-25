@@ -904,7 +904,7 @@ describe('defaultBanWatchDailyDeps', () => {
     ]);
     fakes.guildMemberFetch.mockReset().mockResolvedValue({});
     const { defaultBanWatchDailyDeps, runBanWatchDaily } = await dailyModule();
-    await runBanWatchDaily(defaultBanWatchDailyDeps(client), []);
+    await runBanWatchDaily(defaultBanWatchDailyDeps(client), [member('5')]);
     const about = fakes.logAlert.mock.calls
       .map(([, entry]) => entry)
       .filter((entry) => entry.description?.includes(DISCORD));
