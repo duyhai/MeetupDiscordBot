@@ -29,6 +29,7 @@ import type { CheckinEntryDeps } from '../../lib/checkin/entry.js';
 import { readCheckinEvent } from '../../lib/checkin/meetupEvent.js';
 import { openNoShowSiteFacts } from '../../lib/noShows/facts.js';
 import { PostgresCheckinRepository } from '../../lib/repositories/postgresCheckinRepository.js';
+import { PostgresCheckinReminderRepository } from '../../lib/repositories/postgresCheckinReminderRepository.js';
 import { PostgresHostOutcomeRepository } from '../../lib/repositories/postgresHostOutcomeRepository.js';
 import { PostgresIdentityRepository } from '../../lib/repositories/postgresIdentityRepository.js';
 import { PostgresEventRequestRepository } from '../../lib/repositories/postgresEventRequestRepository.js';
@@ -85,6 +86,10 @@ import {
 import { readMeetupEventRsvps } from '../../lib/hosts/meetupFeeRsvps.js';
 import { PostgresEventFeeRepository } from '../../lib/repositories/postgresEventFeeRepository.js';
 import { CheckinRouteDeps, registerCheckinRoutes } from './checkinRoutes.js';
+import {
+  CheckinReminderDeps,
+  registerCheckinReminders,
+} from './checkinReminders.js';
 import { FeeRouteDeps, feeHomeLine, registerFeeRoutes } from './feeRoutes.js';
 import {
   PayRouteDeps,
@@ -467,6 +472,20 @@ export function checkinEntryDeps(events: HostEventsDeps): CheckinEntryDeps {
   };
 }
 
+/** The Check-in reminders page: the check-in switch, the saved choice, the live link. */
+function checkinReminderDeps(): CheckinReminderDeps {
+  return {
+    features: productionFeatures(),
+    store: () => PostgresCheckinReminderRepository.instance(),
+    linkedDiscordId: async (meetupMemberId) =>
+      (
+        await (
+          await ApplicationMemberRepository()
+        ).findByMeetupId(meetupMemberId)
+      )?.discordUserId,
+  };
+}
+
 /** Asked as leadership: every stage but Off includes them. */
 const hostingPathNotOff = () =>
   productionFeatures().enabled('hosting-path', {
@@ -605,8 +624,9 @@ export function hostPagesFromEnv(
     const path = pathPageDeps(cohost);
     const fees = feeRouteDeps();
     const feedback = feedbackPageDeps();
-    // First: it decides whether every page after it shows the nav item.
+    // First: they decide whether every page after them shows the menu items.
     registerPathPages(router, path);
+    registerCheckinReminders(router, checkinReminderDeps());
     registerHostPages(router, {
       pathCard: (res) => pathCard(path, res),
       cohost: (res, hosting, query) => cohostHome(cohost, res, hosting, query),

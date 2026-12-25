@@ -1,8 +1,9 @@
 /* eslint-disable no-await-in-loop -- one case after another */
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   CheckinEntryDeps,
+  alreadyAsked,
   historyCheckins,
   homeCheckins,
 } from '../../../src/lib/checkin/entry.js';
@@ -53,7 +54,7 @@ function setup(
   const deps = {
     features: { decide: vi.fn(async () => true) },
     groupEvents: vi.fn(async () => events),
-    event: vi.fn(async () => sampleEvent()),
+    event: vi.fn(async (_id: string) => sampleEvent()),
     store: async () => store,
     countedSince: vi.fn(async (): Promise<Date | undefined> => undefined),
     now: () => now,
@@ -262,6 +263,160 @@ describe('homeCheckins', () => {
     });
     expect((await homeCheckins(down.deps, WHO)).toFinish[0].countsHere).toBe(
       false,
+    );
+  });
+});
+
+describe('the one time limit around everything Home reads', () => {
+  const LIMIT_MS = 4_000;
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** `value` after 3.9 seconds, as from a very slow Meetup or database. */
+  const slow =
+    <T>(value: T) =>
+    () =>
+      new Promise<T>((resolve) => {
+        setTimeout(() => resolve(value), 3_900);
+      });
+
+  /** What `run` gave after exactly LIMIT_MS; undefined when it still waits. */
+  async function inTime<T>(run: () => Promise<T>): Promise<T | undefined> {
+    vi.useFakeTimers();
+    let answer: T | undefined;
+    const done = run().then((value) => {
+      answer = value;
+    });
+    await vi.advanceTimersByTimeAsync(LIMIT_MS);
+    const seen = answer;
+    await vi.advanceTimersByTimeAsync(60_000);
+    await done;
+    return seen;
+  }
+
+  it('every read slow: it answers at the limit, with what is known by then', async () => {
+    const store = {
+      stateOf: vi.fn(
+        slow({ eventId: EVENT_ID, finishedAt: null, finishedBy: null }),
+      ),
+      marksOf: vi.fn(slow(MID_MARKS)),
+    };
+    const { deps } = setup(at(HOUR), {
+      deadlineMs: undefined,
+      features: { decide: slow(true) },
+      groupEvents: vi.fn(slow([listed()])),
+      event: vi.fn(slow(sampleEvent())),
+      store: async () => store,
+      countedSince: vi.fn(slow(undefined)),
+    });
+    const home = await inTime(() =>
+      homeCheckins(deps, WHO, Promise.resolve([listed()])),
+    );
+    // The person is included and their own list is known: open, as listed.
+    expect(home?.ahead.get(EVENT_ID)?.phase).toBe('open');
+    // And nothing more is read for a page that has gone out already.
+    expect(deps.event).not.toHaveBeenCalled();
+  });
+
+  it('every read but the switch slow: the same', async () => {
+    const { deps } = setup(at(-HOUR / 2), {
+      deadlineMs: undefined,
+      groupEvents: slow([listed()]),
+      event: slow(sampleEvent()),
+    });
+    const home = await inTime(() =>
+      homeCheckins(deps, WHO, slow([listed()])()),
+    );
+    expect(home?.ahead.get(EVENT_ID)?.phase).toBe('open');
+  });
+
+  it('a group list that hangs does not hold back their own events', async () => {
+    const { deps } = setup(END, {
+      deadlineMs: undefined,
+      groupEvents: never,
+      countedSince: slow(at(-DAY)),
+    });
+    const home = await inTime(() =>
+      homeCheckins(deps, WHO, Promise.resolve([listed()])),
+    );
+    expect(home?.over).toEqual(new Set([EVENT_ID]));
+    expect(home?.toFinish).toMatchObject([{ left: 5, countsHere: true }]);
+  });
+
+  it('one event that hangs does not take the others with it', async () => {
+    const two = [
+      listed({ id: '901', dateTime: at(-DAY).toISOString() }),
+      listed(),
+    ];
+    const { deps } = setup(
+      END,
+      {
+        deadlineMs: undefined,
+        event: vi.fn(async (id: string) => {
+          if (id === '901') {
+            await never();
+          }
+          return sampleEvent();
+        }),
+        countedSince: never,
+      },
+      two,
+    );
+    const home = await inTime(() => homeCheckins(deps, WHO));
+    expect(home?.toFinish).toMatchObject([
+      { event: { id: EVENT_ID }, countsHere: false },
+    ]);
+    expect(home?.over.has('901')).toBe(false);
+  });
+
+  it('the switch asked for the menu is not asked again, and its wait counts', async () => {
+    const { deps } = setup(at(0), { deadlineMs: undefined, event: never });
+    expect(alreadyAsked(deps, { on: false, tookMs: 5 })).toBeUndefined();
+    // Asked by nobody before: the page asks itself.
+    expect(alreadyAsked(deps, undefined)).toBe(deps);
+    const rest = alreadyAsked(deps, { on: true, tookMs: 900 });
+    expect(rest?.deadlineMs).toBe(LIMIT_MS - 900);
+    expect(alreadyAsked(deps, { on: true, tookMs: 9_000 })?.deadlineMs).toBe(0);
+    await inTime(() => homeCheckins(rest ?? deps, WHO));
+    expect(deps.features.decide).not.toHaveBeenCalled();
+  });
+
+  it('a switch that hangs shows nothing, at the limit', async () => {
+    const { deps } = setup(at(0), {
+      deadlineMs: undefined,
+      features: { decide: never },
+    });
+    const home = await inTime(() =>
+      homeCheckins(deps, WHO, Promise.resolve([listed()])),
+    );
+    expect(home?.ahead.size).toBe(0);
+    expect(deps.groupEvents).not.toHaveBeenCalled();
+  });
+
+  it('My hosting has the same limit: the button stays, the count is "no"', async () => {
+    const { deps } = setup(at(DAY), {
+      deadlineMs: undefined,
+      features: { decide: slow(true) },
+      countedSince: slow(at(-DAY)),
+    });
+    const history = await inTime(() => historyCheckins(deps, WHO, [listed()]));
+    expect(history?.open).toEqual(new Set([EVENT_ID]));
+    expect(history?.countsHere(listed())).toBe(false);
+  });
+
+  it('looks up at most 8 started events, the latest ones', async () => {
+    const many = Array.from({ length: 11 }, (_, i) =>
+      listed({
+        id: String(910 + i),
+        dateTime: at(-(i + 1) * HOUR).toISOString(),
+      }),
+    );
+    const event = vi.fn(async (_id: string) => sampleEvent());
+    const { deps } = setup(at(0), { event }, many);
+    await homeCheckins(deps, WHO, Promise.resolve(many));
+    expect(event.mock.calls.map(([id]) => id)).toEqual(
+      many.slice(0, 8).map((e) => e.id),
     );
   });
 });

@@ -3,46 +3,23 @@
  * check-in pages' own files: it asks who the host site turns away, which
  * those must not know about (tst/lib/checkin/isolation.test.ts).
  */
-import {
-  ActionRowBuilder,
-  ButtonBuilder,
-  ButtonStyle,
-  Client,
-  MessageCreateOptions,
-} from 'discord.js';
+import type { Client } from 'discord.js';
 
 import { readCheckinEvent } from '../../lib/checkin/meetupEvent.js';
 import { pacificMidnight } from '../../lib/checkin/when.js';
 import { productionFeatures } from '../../lib/features/service.js';
-import type {
-  OpeningMessage,
-  OpeningTickDeps,
-} from '../../lib/hosts/checkinOpeningTick.js';
+import type { OpeningTickDeps } from '../../lib/hosts/checkinOpeningTick.js';
+import { reminderPayload } from '../../lib/hosts/checkinReminders.js';
 import { resolveHost } from '../../lib/hosts/eligibility.js';
 import { organizerGroupEvents } from '../../lib/hosts/hostEvents.js';
 import { withOrganizerMeetup } from '../../lib/reports/organizerMeetup.js';
 import { PostgresCheckinOpeningRepository } from '../../lib/repositories/postgresCheckinOpeningRepository.js';
+import { PostgresCheckinReminderRepository } from '../../lib/repositories/postgresCheckinReminderRepository.js';
 import { ApplicationCache } from '../../util/cache.js';
 import { dashboardOrigin } from '../dashboardDeps.js';
-import { hostResolveDeps } from './hostServices.js';
+import { alertVia, hostResolveDeps } from './hostServices.js';
 
 const TWO_DAYS_MS = 2 * 24 * 60 * 60 * 1000;
-
-/** What Discord is sent: the words, one link button, and nobody pinged. */
-export function openingPayload(message: OpeningMessage): MessageCreateOptions {
-  return {
-    content: message.content,
-    components: [
-      new ActionRowBuilder<ButtonBuilder>().addComponents(
-        new ButtonBuilder()
-          .setStyle(ButtonStyle.Link)
-          .setLabel(message.button)
-          .setURL(`${dashboardOrigin()}${message.path}`),
-      ),
-    ],
-    allowedMentions: { parse: [] },
-  };
-}
 
 /**
  * Made once and kept: the list of upcoming events in it is read from Meetup
@@ -92,13 +69,21 @@ export function productionOpeningTickDeps(
           };
     },
     includes: (who) => features.decide('check-in', who),
+    stopped: async (meetupMemberId) =>
+      (await PostgresCheckinReminderRepository.instance()).stopped(
+        meetupMemberId,
+      ),
     store: () => PostgresCheckinOpeningRepository.instance(),
-    send: async (discordId, message) => {
+    send: async (discordId, message, whose) => {
       const client = getClient();
       if (!client) {
         throw new Error('Discord client is not ready');
       }
-      return client.users.send(discordId, openingPayload(message));
+      return client.users.send(
+        discordId,
+        reminderPayload(message, whose, false, dashboardOrigin()),
+      );
     },
+    alert: alertVia(getClient),
   };
 }

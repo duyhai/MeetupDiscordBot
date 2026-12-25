@@ -675,7 +675,9 @@ imported; ones already stored stay as they are and can still be lifted.
     (Pacific) of the day check-in opens until the event ends; then a "Finish
     check-in" card until it is finished or 7 days have passed. A first-time
     host sees the same on the member's Home. The group's events are one shared
-    read, kept 5 minutes. A slow or failed read leaves its part out.
+    read, kept 5 minutes. One limit of 4 seconds goes around everything read
+    for check-in; then Home shows what is known by then. A failed read
+    leaves its part out.
   - *My hosting.* Our button for 7 days, before "Attendance on Meetup". While
     no-shows marked on our site do not count in the staff numbers, both pages
     ask for them on Meetup too.
@@ -687,6 +689,15 @@ imported; ones already stored stay as they are and can still be lifted.
     `event_checkin_opening_messages` (created on first use) before it is
     sent, so it never goes out twice, also when Discord refuses it. The
     event is read again right before, so a cancelled or moved one gets none.
+    When Discord fails, or takes none of several messages, one alert says so.
+  - *Stopping that message.* Each host can, with the button under it
+    (`src/buttonMenu/checkinReminders.ts`) or on Check-in reminders in the
+    account menu (`/host/checkin-reminders`), and turn it back on in the same
+    two places. One row per Meetup member id in `checkin_reminder_choices`
+    (created on first use); no row means On. The choice is read before
+    anything is looked up about a host and again right before the claim; one
+    that cannot be read sends nothing and is tried again. It stops only this
+    message: answers about host and co-host requests never look at it.
 - **Reused picture check (flag `reused-picture`, ships Off).** Asks
   leadership to compare when a group member's Meetup profile picture looks
   like the photo on an active ban record, also when it was resized or

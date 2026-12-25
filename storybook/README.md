@@ -256,6 +256,7 @@ four styles.
 | Home as a member                    | Home before hosting, and a first event   | route `/host`                     |
 | Calendar                            | December as tiles and as a list          | route `/host/calendar`            |
 | Check-in                            | at the door, no signal, finished, closed | `checkinBody`                     |
+| Check-in reminders                  | on, off, after a press, not linked       | route `/host/checkin-reminders`   |
 | Co-host events                      | the list, for a member and for a host    | route `/host/path/cohost`         |
 | Co-host request                     | host's and volunteer's view              | route `/host/path/cohost/request` |
 | My hosting                          | the year, one type picked, check-in      | route `/host/history`             |

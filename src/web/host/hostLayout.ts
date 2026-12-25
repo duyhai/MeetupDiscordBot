@@ -14,6 +14,7 @@ import { dumpling } from '../ui/dumpling.js';
 import { icon } from '../ui/icons.js';
 import { SIGNIN_FOOTER } from '../ui/signinFooter.js';
 import { THEME_SCRIPT } from '../theme.js';
+import { REMINDERS_PAGE, REMINDERS_TITLE } from './checkinKit.js';
 import { CALENDAR_VIEW_SCRIPT } from './hostScripts.js';
 import { HOST_BASE, HostRole } from './hostSession.js';
 import { isPayPath, safeReturnPath } from './returnTo.js';
@@ -66,7 +67,7 @@ export const HOST_NAV_ITEMS = [
   },
 ] as const;
 
-export type HostNavKey = (typeof HOST_NAV_ITEMS)[number]['key'];
+export type HostNavKey = (typeof HOST_NAV_ITEMS)[number]['key'] | 'reminders';
 
 /**
  * A member (never hosted) sees only the pages they may reach, and Become
@@ -142,6 +143,13 @@ function leadershipLink(staffRoles: readonly StaffRole[] = []) {
     : [];
 }
 
+/** Never on the bar, and only while check-in is on for them. */
+const remindersLink = (current: HostNavKey | undefined) => ({
+  href: localUrl(REMINDERS_PAGE),
+  label: REMINDERS_TITLE,
+  current: current === 'reminders',
+});
+
 /**
  * The host site's page shell: the staff dashboard's stylesheet and
  * structure (skip link, header, tab bar, main), its own brand, nav and
@@ -158,6 +166,7 @@ export function hostLayout({
   homeCount,
   mayPreload = false,
   showPath = false,
+  showCheckin = false,
   centered = false,
   body,
   script,
@@ -182,6 +191,8 @@ export function hostLayout({
   mayPreload?: boolean;
   /** The Become a host and Co-host nav items. */
   showPath?: boolean;
+  /** The Check-in reminders line in the account menu. */
+  showCheckin?: boolean;
   /** One card in the middle and a footer line: the sign-in pages. Signed out only. */
   centered?: boolean;
   body: SafeHtml;
@@ -203,6 +214,7 @@ export function hostLayout({
         links: [
           ...menuPages(role, showPath, current),
           ...leadershipLink(user.staffRoles),
+          ...(showCheckin ? [remindersLink(current)] : []),
         ],
         logoutAction: localUrl(`${HOST_BASE}/logout`),
         csrfToken: user.csrfToken,

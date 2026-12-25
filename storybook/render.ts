@@ -131,6 +131,7 @@ async function home(q: Query): Promise<string> {
     user: { username, csrfToken: 'x', role: 'host' },
     current: 'home',
     showPath: true,
+    showCheckin: checkin !== undefined,
     homeCount: cohost?.needs.length ?? 0,
     body,
   });
@@ -230,6 +231,7 @@ function checkin(q: Query): string {
     nonce,
     user: { username: 'Dee Sample', csrfToken: 'x', role: 'host' },
     showPath: true,
+    showCheckin: true,
     body: checkinBody(view, {
       csrfToken: 'x',
       viewerId: '4242',
@@ -281,6 +283,13 @@ const eventrequest = (q: Query): Promise<string> =>
 /** Home for someone who has not hosted yet. */
 const member = (q: Query): Promise<string> =>
   routePage('', { who: 'volunteer', checkin: q.checkin });
+
+/** The Check-in reminders page: `reminders` is on, off or unlinked. */
+const reminders = (q: Query): Promise<string> =>
+  routePage(`/checkin-reminders${q.saved ? `?saved=${q.saved}` : ''}`, {
+    reminders: 'on',
+    ...q,
+  });
 
 /** One page of the staff dashboard, from its own router (staffRoutes.ts). */
 const staff = (q: Query): Promise<string> =>
@@ -359,6 +368,7 @@ const PAGES: Record<string, (q: Query) => string | Promise<string>> = {
   shell,
   calendar,
   history,
+  reminders,
   leaderboard,
   allhosts,
   profile,

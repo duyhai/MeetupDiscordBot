@@ -630,8 +630,9 @@ export function registerEventChangeRoutes(
     const mayCheckIn =
       line !== '' &&
       deps.checkinOn !== undefined &&
-      (await leadershipOf(deps.isLeadership, session.userId)) === 'leader' &&
-      (await deps.checkinOn().catch(() => false));
+      // First: with check-in Off, Discord is not asked about anybody.
+      (await deps.checkinOn().catch(() => false)) &&
+      (await leadershipOf(deps.isLeadership, session.userId)) === 'leader';
     dashboardPage(res, {
       title: 'Event history',
       body: historyBody(loaded.value, mayCheckIn ? line : ''),

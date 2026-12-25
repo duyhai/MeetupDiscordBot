@@ -7,6 +7,7 @@ import { productionFeatures } from '../../../src/lib/features/service.js';
 import { countHostedEvents } from '../../../src/lib/helpers/countHostedEvents.js';
 import { withOrganizerMeetup } from '../../../src/lib/reports/organizerMeetup.js';
 import { PostgresBanRepository } from '../../../src/lib/repositories/postgresBanRepository.js';
+import { PostgresCheckinReminderRepository } from '../../../src/lib/repositories/postgresCheckinReminderRepository.js';
 import { PostgresMemberRepository } from '../../../src/lib/repositories/postgresMemberRepository.js';
 import { productionOpeningTickDeps } from '../../../src/web/host/openingMessageDeps.js';
 
@@ -47,7 +48,7 @@ function people(links: Record<string, string>, banned = false) {
 }
 
 describe('productionOpeningTickDeps', () => {
-  it('sends the words with one link button and pings nobody', async () => {
+  it('sends the words with the link and the Stop button, and pings nobody', async () => {
     const send = vi.fn(async (_to: string, _payload: unknown) => undefined);
     await productionOpeningTickDeps(() => client([], send as never)).send(
       'd1',
@@ -56,6 +57,7 @@ describe('productionOpeningTickDeps', () => {
         button: 'Open check-in',
         path: '/host/events/9/checkin',
       },
+      { memberId: '5001', eventId: '9' },
     );
     const [to, payload] = send.mock.calls[0];
     expect(to).toBe('d1');
@@ -76,8 +78,31 @@ describe('productionOpeningTickDeps', () => {
             },
           ],
         },
+        {
+          type: 1,
+          components: [
+            {
+              type: 2,
+              style: 2,
+              label: 'Stop these reminders',
+              custom_id: 'checkin-reminders:stop:5001:9',
+            },
+          ],
+        },
       ],
     });
+  });
+
+  it('asks the saved choice of the member, and passes a failure on', async () => {
+    const stopped = vi.fn(async (id: string) => id === '5001');
+    const instance = vi
+      .spyOn(PostgresCheckinReminderRepository, 'instance')
+      .mockResolvedValue({ stopped } as never);
+    const deps = productionOpeningTickDeps(() => undefined);
+    expect(await deps.stopped('5001')).toBe(true);
+    expect(await deps.stopped('5002')).toBe(false);
+    instance.mockRejectedValue(new Error('Postgres is down'));
+    await expect(deps.stopped('5001')).rejects.toThrow('down');
   });
 
   it('reaches a first-time host too, without a Meetup read about them', async () => {

@@ -59,7 +59,10 @@ function setup(now: Date, over: Partial<OpeningTickDeps> = {}) {
   let clock = now;
   const store = claims();
   const cache = new FakeCache();
-  const send = vi.fn(async (_to: string, _words: unknown) => undefined);
+  const send = vi.fn(
+    async (_to: string, _words: unknown, _whose: unknown) => undefined,
+  );
+  const alert = vi.fn(async (_entry: unknown) => true);
   const deps: OpeningTickDeps = {
     now: () => clock,
     cache: async () => cache,
@@ -71,8 +74,10 @@ function setup(now: Date, over: Partial<OpeningTickDeps> = {}) {
       leadership: false,
     })),
     includes: vi.fn(async () => true),
+    stopped: vi.fn(async () => false),
     store: async () => store,
     send,
+    alert,
     ...over,
   };
   return {
@@ -80,6 +85,7 @@ function setup(now: Date, over: Partial<OpeningTickDeps> = {}) {
     store,
     cache,
     send,
+    alert,
     to: () => send.mock.calls.map(([to]) => to),
     set: (next: Date) => {
       clock = next;
@@ -261,6 +267,27 @@ describe('runOpeningTick', () => {
     expect(a.send).toHaveBeenCalledTimes(2);
   });
 
+  it('the event starting between two messages: the second does not go out', async () => {
+    const t = setup(at(-60_000));
+    t.send.mockImplementationOnce(async () => {
+      t.set(at(0));
+      return undefined;
+    });
+    expect(await t.tick()).toBe(1);
+    expect(t.to()).toEqual([`d${HOST_ID}`]);
+    expect(t.store.rows).toEqual(new Set([`${EVENT_ID}/${HOST_ID}`]));
+  });
+
+  it('carries whose message it is, for the button that stops them', async () => {
+    const t = setup(at(-HOUR));
+    await t.tick();
+    expect(t.send).toHaveBeenCalledWith(
+      `d${HOST_ID}`,
+      openingWords(sampleEvent()),
+      { memberId: HOST_ID, eventId: EVENT_ID },
+    );
+  });
+
   it('does nothing while another process holds the lease, or while the switch is off', async () => {
     const t = setup(at(-HOUR));
     await t.cache.set(OPENING_LEASE_KEY, 'other');
@@ -268,5 +295,139 @@ describe('runOpeningTick', () => {
     const off = setup(at(-HOUR), { active: async () => false });
     expect(await off.tick()).toBeUndefined();
     expect(off.deps.upcoming).not.toHaveBeenCalled();
+  });
+});
+
+describe('a host who stopped the reminders', () => {
+  const only = (stopped: string) => vi.fn(async (id: string) => id === stopped);
+
+  it('gets none, is not claimed, and the other host still does', async () => {
+    const t = setup(at(-HOUR), { stopped: only(HOST_ID) });
+    expect(await t.tick()).toBe(1);
+    expect(t.to()).toEqual([`d${COHOST_ID}`]);
+    expect(t.store.rows).toEqual(new Set([`${EVENT_ID}/${COHOST_ID}`]));
+    // Asked before anything else is looked up about them.
+    expect(t.deps.reach).not.toHaveBeenCalledWith(HOST_ID);
+  });
+
+  it('when all of them stopped, the event is not read from Meetup', async () => {
+    const t = setup(at(-HOUR), { stopped: async () => true });
+    expect(await t.tick()).toBe(0);
+    expect(t.deps.freshEvent).not.toHaveBeenCalled();
+    expect(t.store.claim).not.toHaveBeenCalled();
+  });
+
+  it('turning them back on before the start still brings this one', async () => {
+    let off = true;
+    const t = setup(at(-HOUR), {
+      stopped: async (id) => off && id === HOST_ID,
+    });
+    await t.tick();
+    off = false;
+    expect(await t.tick()).toBe(1);
+    expect(t.to()).toEqual([`d${COHOST_ID}`, `d${HOST_ID}`]);
+  });
+
+  it('is asked again right before the claim: a stop pressed meanwhile counts', async () => {
+    let pressed = false;
+    const t = setup(at(-HOUR), {
+      stopped: vi.fn(async (id: string) => pressed && id === HOST_ID),
+      reach: async (id) => ({ discordId: `d${id}`, leadership: false }),
+    });
+    // The last thing looked up before the claim.
+    t.deps.includes = async (who) => {
+      pressed ||=
+        who.meetupMemberId === HOST_ID &&
+        vi.mocked(t.deps.freshEvent).mock.calls.length > 0;
+      return true;
+    };
+    expect(await t.tick()).toBe(1);
+    expect(t.to()).toEqual([`d${COHOST_ID}`]);
+    expect(t.store.rows.has(`${EVENT_ID}/${HOST_ID}`)).toBe(false);
+  });
+
+  it('a choice that cannot be read sends nothing, claims nothing, and is tried again', async () => {
+    let down = true;
+    const t = setup(at(-HOUR), {
+      stopped: async (id) => {
+        if (down && id === HOST_ID) {
+          throw new Error('Postgres is down');
+        }
+        return false;
+      },
+    });
+    await expect(t.tick()).rejects.toThrow('1 host');
+    expect(t.to()).toEqual([`d${COHOST_ID}`]);
+    expect(t.store.rows.has(`${EVENT_ID}/${HOST_ID}`)).toBe(false);
+    down = false;
+    expect(await t.tick()).toBe(1);
+  });
+
+  it('unreadable only at the last look: still nothing sent, nothing claimed', async () => {
+    const stopped = vi.fn(async (_id: string) => false);
+    const t = setup(at(-HOUR), {
+      stopped,
+      upcoming: async () => [
+        listed({ hosts: [{ id: HOST_ID, name: 'Sample Dee' }] }),
+      ],
+      freshEvent: async () => ({ ...sampleEvent(), hostIds: [HOST_ID] }),
+    });
+    stopped
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error('Postgres is down'));
+    await expect(t.tick()).rejects.toThrow('1 host');
+    expect(t.send).not.toHaveBeenCalled();
+    expect(t.store.claim).not.toHaveBeenCalled();
+  });
+});
+
+describe('when Discord does not take the messages', () => {
+  /** Discord's own answer for an inbox closed to the bot. */
+  const closed = () =>
+    Object.assign(new Error('Cannot send messages to this user'), {
+      code: 50007,
+    });
+
+  it('every one refused: staff hear once, and none is sent again', async () => {
+    const t = setup(at(-HOUR));
+    t.send.mockRejectedValue(closed());
+    expect(await t.tick()).toBe(0);
+    expect(t.alert).toHaveBeenCalledTimes(1);
+    const words = JSON.stringify(t.alert.mock.calls[0]);
+    expect(words).toContain('2 of 2');
+    expect(words).not.toContain(HOST_ID);
+    await t.tick();
+    expect(t.send).toHaveBeenCalledTimes(2);
+    expect(t.alert).toHaveBeenCalledTimes(1);
+  });
+
+  it('one closed inbox is no news, alone or among others', async () => {
+    const t = setup(at(-HOUR));
+    t.send.mockRejectedValueOnce(closed());
+    expect(await t.tick()).toBe(1);
+    const alone = setup(at(-HOUR), {
+      freshEvent: async () => ({ ...sampleEvent(), hostIds: [HOST_ID] }),
+    });
+    alone.send.mockRejectedValue(closed());
+    expect(await alone.tick()).toBe(0);
+    expect([t.alert, alone.alert].map((a) => a.mock.calls.length)).toEqual([
+      0, 0,
+    ]);
+  });
+
+  it('any other failure is told, even when the rest went out', async () => {
+    const t = setup(at(-HOUR));
+    t.send.mockRejectedValueOnce(new Error('Service Unavailable'));
+    expect(await t.tick()).toBe(1);
+    expect(t.alert).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(t.alert.mock.calls[0])).toContain('1 of 2');
+  });
+
+  it('an alert that fails does not break the tick', async () => {
+    const t = setup(at(-HOUR));
+    t.send.mockRejectedValue(new Error('down'));
+    t.alert.mockRejectedValue(new Error('down too'));
+    expect(await t.tick()).toBe(0);
   });
 });

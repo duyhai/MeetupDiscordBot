@@ -45,7 +45,7 @@ export function hostPage(
     mapTiles?: boolean;
   },
 ) {
-  const { session, nonce, showPath } = hostLocals(res);
+  const { session, nonce, showPath, showCheckin } = hostLocals(res);
   if (page.mapTiles) {
     res.set('Content-Security-Policy', mapContentSecurityPolicy(nonce));
   }
@@ -58,6 +58,7 @@ export function hostPage(
         nonce,
         user: session,
         showPath,
+        showCheckin,
         current: page.current,
         homeCount: page.homeCount,
         mayPreload: mayPreload(res.req),

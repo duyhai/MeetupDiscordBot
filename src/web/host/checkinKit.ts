@@ -16,6 +16,10 @@ export const CHECKIN_PATHS = {
   photo: '/events/:eventId/checkin/photo/:memberId',
 } as const;
 
+/** Whether the "check-in is open" message comes (checkinReminders.ts): the page, its title and its line in the account menu. */
+export const REMINDERS_PAGE = `${HOST_BASE}/checkin-reminders`;
+export const REMINDERS_TITLE = 'Check-in reminders';
+
 const EVENT_ID = CHECKIN_ID;
 const MEMBER_ID = CHECKIN_ID;
 

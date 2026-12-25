@@ -37,6 +37,7 @@ async function open(
   history.state.latest.status = options.status ?? 'ACTIVE';
   history.state.deletedAt = options.deleted ? new Date() : null;
   const checkinOn = vi.fn(answer(options.on ?? true));
+  const isLeadership = vi.fn(answer(options.leader ?? true));
   const now = options.now ?? START - 2 * HOUR;
   const { req } = await makeApp({
     now: () => now,
@@ -45,7 +46,7 @@ async function open(
         organizer: fakeOrganizerDeps(),
         pages: fakePageDeps({
           now: () => new Date(now),
-          isLeadership: answer(options.leader ?? true),
+          isLeadership,
           eventAudit: async () => fakeEventAudit([], { '311000001': history }),
           ...(options.on === null ? {} : { checkinOn }),
         }),
@@ -59,7 +60,7 @@ async function open(
   return {
     page: res.text,
     text: res.text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' '),
-    checkinOn,
+    isLeadership,
   };
 }
 
@@ -81,15 +82,16 @@ describe('check-in from the staff page about one event', () => {
 
   it('nobody else sees it, and nobody when Discord cannot say who leads', async () => {
     for (const leader of [false, new Error('down')]) {
-      const { page, checkinOn } = await open({ leader });
-      expect(page).not.toContain('/checkin"');
-      expect(checkinOn).not.toHaveBeenCalled();
+      expect((await open({ leader })).page).not.toContain('/checkin"');
     }
   });
 
   it('not while the switch is off or cannot be read', async () => {
     for (const on of [false, new Error('down'), null]) {
-      expect((await open({ on })).page).not.toContain('/checkin"');
+      const { page, isLeadership } = await open({ on });
+      expect(page).not.toContain('/checkin"');
+      // And with it Off, Discord is not asked about the viewer.
+      expect(isLeadership).not.toHaveBeenCalled();
     }
   });
 

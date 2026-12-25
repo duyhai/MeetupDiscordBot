@@ -79,6 +79,7 @@ import {
   CheckinEntryDeps,
   CheckinOnHistory,
   CheckinOnHome,
+  alreadyAsked,
   historyCheckins,
   homeCheckins,
 } from '../../lib/checkin/entry.js';
@@ -1585,7 +1586,8 @@ export function registerHostPages(
   }
 
   router.get('/', (async (req, res) => {
-    const { session } = hostLocals(res);
+    const { session, checkinAsked } = hostLocals(res);
+    const entry = deps.checkin && alreadyAsked(deps.checkin, checkinAsked);
     if (session.role === 'member') {
       hostPage(res, {
         title: 'Home',
@@ -1596,8 +1598,7 @@ export function registerHostPages(
           (await deps.pathCard?.(res)) ?? '',
           await deps.cohost?.(res, [], req.query),
           feedbackBlock((await deps.feedback?.(res, req.query)) ?? NO_FEEDBACK),
-          deps.checkin &&
-            (await homeCheckins(deps.checkin, checkinWho(session))),
+          entry && (await homeCheckins(entry, checkinWho(session))),
           deps.events.now(),
         ),
       });
@@ -1607,8 +1608,7 @@ export function registerHostPages(
     let calendar: CalendarDay[];
     const own = hostedEvents(deps.events, session.userId, 'upcoming');
     // Beside the reads Home waits for anyway. Never rejects.
-    const checkin =
-      deps.checkin && homeCheckins(deps.checkin, checkinWho(session), own);
+    const checkin = entry && homeCheckins(entry, checkinWho(session), own);
     try {
       [upcoming, calendar] = await Promise.all([
         own,
@@ -1707,7 +1707,8 @@ export function registerHostPages(
   }) as RequestHandler);
 
   router.get('/history', (async (req, res) => {
-    const { session } = hostLocals(res);
+    const { session, checkinAsked } = hostLocals(res);
+    const entry = deps.checkin && alreadyAsked(deps.checkin, checkinAsked);
     // An unknown type, year or day is ignored: the page falls back to all
     // types, this year and every day.
     const selected = isEventType(req.query.type) ? req.query.type : undefined;
@@ -1734,8 +1735,7 @@ export function registerHostPages(
         past,
         { selected, before, year, day, earliest, showExcluded },
         now,
-        deps.checkin &&
-          (await historyCheckins(deps.checkin, checkinWho(session), past)),
+        entry && (await historyCheckins(entry, checkinWho(session), past)),
       ),
       script: [HISTORY_SCRIPT, TIMELINE_SCRIPT],
     });
