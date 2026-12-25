@@ -36,7 +36,7 @@ import {
   parseWorkspaceMonth,
 } from '../pageKit.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
-import { suspensionStillStands } from '../suspensionNow.js';
+import { suspensionRefusal } from '../suspensionNow.js';
 import type { AccessCheck } from '../roleGate.js';
 import { PAGE_SIZE } from '../paging.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
@@ -108,6 +108,7 @@ export type WorkspaceResultCode =
   | 'error'
   | 'day-changed'
   | 'marks-changed'
+  | 'needs-answer'
   | WorkspaceSyncCode;
 
 /** Fixed text per code. Nothing from the request or the database is ever shown. */
@@ -146,6 +147,9 @@ export const WORKSPACE_RESULT_MESSAGES = {
   'marks-changed':
     'Too few no-shows count now for a suspension from this month: one was forgiven or decided since this report. ' +
     'Nothing was recorded. The card updates in about 15 minutes.',
+  'needs-answer':
+    'Our site and Meetup disagree about a no-show this suspension depends on. ' +
+    'The Leadership Team needs to answer that first. Nothing was recorded.',
   synced: 'The workspace was updated from the stored report.',
   current: 'The workspace already matches the stored report.',
   older: 'A newer report is already in the workspace.',
@@ -167,10 +171,23 @@ const WORKSPACE_RESULT_INFO: ReadonlySet<WorkspaceResultCode> = new Set([
   'older',
 ]);
 
-/** Fixed text for a known code; anything else in the query renders nothing (never echoed). */
-export function workspaceResultNotice(code: unknown): SafeHtml | '' {
+/**
+ * Fixed text for a known code; anything else in the query renders nothing
+ * (never echoed). `answerUrl`: where the reader can answer a no-show that
+ * 'needs-answer' is about, for leadership only.
+ */
+export function workspaceResultNotice(
+  code: unknown,
+  answerUrl?: string,
+): SafeHtml | '' {
   if (!isResultCode(code)) {
     return '';
+  }
+  if (code === 'needs-answer' && answerUrl !== undefined) {
+    return html`<p class="note attn">
+      ${WORKSPACE_RESULT_MESSAGES[code]}
+      <a href="${localUrl(answerUrl)}">See marks that differ</a>
+    </p>`;
   }
   return WORKSPACE_RESULT_INFO.has(code)
     ? html`<p class="note info">${WORKSPACE_RESULT_MESSAGES[code]}</p>`
@@ -437,22 +454,20 @@ export function registerWorkspaceActionRoutes(
     try {
       const { noShowMarks } = deps;
       if (action === 'record_suspension' && noShowMarks) {
-        const stands = await withDeadline(
+        const refused = await withDeadline(
           WORKSPACE_REQUEST_DEADLINE_MS,
           async () => {
             // Off: nothing more is read than before.
             if (!(await noShowMarks.on())) {
-              return true;
+              return undefined;
             }
             const row = await (await deps.workspace()).getRow(period, rowId);
             // Without a row, the action itself says so.
-            return (
-              !row || (await suspensionStillStands(deps, period, row.memberId))
-            );
+            return row && suspensionRefusal(deps, period, row.memberId);
           },
         );
-        if (!stands) {
-          await back('marks-changed');
+        if (refused) {
+          await back(refused);
           return;
         }
       }

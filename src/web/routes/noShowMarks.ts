@@ -10,6 +10,7 @@
 import dayjs from 'dayjs';
 import express, { RequestHandler, Response } from 'express';
 import { Logger } from 'tslog';
+import { waitingDifferencesText } from '../../lib/reports/noShowSources.js';
 
 import type {
   DecideMarkInput,
@@ -186,6 +187,8 @@ export interface PageMarks {
   caseNow(noShowCase: NoShowCasePayload): NoShowCasePayload;
   /** "Forgive a no-show" for one card; '' for anyone but leadership. */
   forgiveButton(noShowCase: NoShowCasePayload, rowId: number): SafeHtml | '';
+  /** Where leadership answers about this person's marks; undefined with none open, and for anyone else. */
+  answerUrl(memberId: string): string | undefined;
 }
 
 export const NO_MARKS: PageMarks = {
@@ -193,6 +196,7 @@ export const NO_MARKS: PageMarks = {
   cardLines: () => '',
   caseNow: (noShowCase) => noShowCase,
   forgiveButton: () => '',
+  answerUrl: () => undefined,
 };
 
 interface View {
@@ -476,7 +480,13 @@ function differsSection(
         ? html`<p>
               Our site and Meetup say different things about these people. Each
               one counts as a no-show unless someone on the Leadership Team
-              decides they were there. Nothing is changed on Meetup.
+              decides they were
+              there.${
+                entries.some((e) => e.now === 'waiting')
+                  ? ' A late drop-out is the other way round: it is not counted until they decide.'
+                  : ''
+              }
+              Nothing is changed on Meetup.
             </p>
             <p class="muted">
               "${COUNT}" also corrects our own check-in record. A mark on Meetup
@@ -499,7 +509,20 @@ function cardLines(
   mine: MarkEntry[],
   href: ((e: MarkEntry) => string) | undefined,
 ): SafeHtml | '' {
-  const differ = mine.filter((e) => e.undecided && e.now === 'counted');
+  const open = mine.filter((e) => e.undecided && e.now === 'counted');
+  const differ = [
+    {
+      list: open.filter((e) => !e.behind),
+      one: 'counts',
+      more: 'count',
+    },
+    // The card's number is the report's, and does not have these.
+    {
+      list: open.filter((e) => e.behind),
+      one: 'will count when the report is built again,',
+      more: 'will count when the report is built again,',
+    },
+  ];
   const waiting = mine.filter((e) => e.now === 'waiting');
   const forgiven = mine.filter((e) => e.now === 'forgiven');
   // A forgiven one has its line, and is out of the numbers here already.
@@ -536,24 +559,23 @@ function cardLines(
           }
         </p>`
       : ''
-  }${
-    differ.length === 1
+  }${differ.map(({ list, one, more }) => {
+    if (list.length === 0) {
+      return '';
+    }
+    return list.length === 1
       ? html`<p class="note attn">
-          1 no-show counts though our site and Meetup differ:
-          ${eventDay(differ[0])}. ${bothSay(differ[0])} ${end(differ, canClear)}
+          1 no-show ${one} though our site and Meetup differ:
+          ${eventDay(list[0])}. ${bothSay(list[0])} ${end(list, canClear)}
         </p>`
-      : ''
-  }${
-    differ.length > 1
-      ? html`<div class="note attn">
-          ${differ.length} no-shows count though our site and Meetup differ:
+      : html`<div class="note attn">
+          ${list.length} no-shows ${more} though our site and Meetup differ:
           <ul>
-            ${differ.map((e) => html`<li>${eventDay(e)}. ${bothSay(e)}</li>`)}
+            ${list.map((e) => html`<li>${eventDay(e)}. ${bothSay(e)}</li>`)}
           </ul>
-          ${end(differ, canClear)}
-        </div>`
-      : ''
-  }${
+          ${end(list, canClear)}
+        </div>`;
+  })}${
     waiting.length === 1
       ? html`<p class="note attn">
           1 more is not counted yet: ${eventDay(waiting[0])}.
@@ -622,19 +644,16 @@ function forgiveButton(
 
 /** The line a moderator sees in place of the list: how many, and nobody's name. */
 function moderatorLine(entries: MarkEntry[]): SafeHtml | '' {
-  const differ = entries.filter((e) => e.undecided).length;
-  if (differ === 0) {
-    return '';
-  }
-  return differ === 1
-    ? html`<p class="note info">
-        1 mark differs between our site and Meetup. It counts as a no-show
-        unless the Leadership Team decides they were there.
-      </p>`
-    : html`<p class="note info">
-        ${differ} marks differ between our site and Meetup. They count as
-        no-shows unless the Leadership Team decides they were there.
-      </p>`;
+  // The slash commands' own words, which keep late drop-outs apart.
+  const text = waitingDifferencesText(
+    entries
+      .filter((e) => e.undecided)
+      .map(({ event, siteSays }) => ({ event, siteSays })),
+    entries.map(({ event }) => event.id),
+  );
+  return text === ''
+    ? ''
+    : html`${text.split('\n').map((line) => html`<p class="note info">${line}</p>`)}`;
 }
 
 const at = (body: SafeHtml): SafeHtml => html`<div id="marks">${body}</div>`;
@@ -726,6 +745,12 @@ export async function loadPageMarks(
             place: { page, marks: 1, forgiven: 1, row },
           })
         : '';
+    },
+    answerUrl: (memberId) => {
+      const open = mine(memberId).find(
+        (e) => e.undecided && e.now === 'counted',
+      );
+      return leader && open ? listOf(open) : undefined;
     },
   };
 }
