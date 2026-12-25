@@ -12,6 +12,7 @@ const MEETUP = '4242';
 
 function deps(over: Partial<HostResolveDeps> = {}): HostResolveDeps {
   return {
+    isBanned: vi.fn().mockResolvedValue(false),
     discordIdForMeetup: vi.fn().mockResolvedValue(undefined),
     meetupIdForDiscord: vi.fn().mockResolvedValue(MEETUP),
     hasGuestHostRole: vi.fn().mockResolvedValue(false),
@@ -216,6 +217,62 @@ describe('resolveHost', () => {
     });
   });
 
+  it.each([
+    ['linked', DISCORD, [DISCORD]],
+    ['unlinked', undefined, []],
+  ])(
+    'meetup path, %s, on the ban list: refused before any other read',
+    async (_what, linked, discordIds) => {
+      const d = deps({
+        isBanned: vi.fn().mockResolvedValue(true),
+        discordIdForMeetup: vi.fn().mockResolvedValue(linked),
+      });
+      await expect(resolveHost(d, { meetupMemberId: MEETUP })).resolves.toEqual(
+        { kind: 'refused', reason: 'banned' },
+      );
+      expect(d.isBanned).toHaveBeenCalledWith({
+        meetupIds: [MEETUP],
+        discordIds,
+      });
+      expect(d.hasGuestHostRole).not.toHaveBeenCalled();
+      expect(d.pastHostedCount).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['linked', MEETUP, [MEETUP]],
+    ['unlinked', undefined, []],
+  ])(
+    'discord path, %s, on the ban list: refused, never "not linked"',
+    async (_what, linked, meetupIds) => {
+      const d = deps({
+        isBanned: vi.fn().mockResolvedValue(true),
+        meetupIdForDiscord: vi.fn().mockResolvedValue(linked),
+      });
+      await expect(resolveHost(d, { discordUserId: DISCORD })).resolves.toEqual(
+        { kind: 'refused', reason: 'banned' },
+      );
+      expect(d.isBanned).toHaveBeenCalledWith({
+        meetupIds,
+        discordIds: [DISCORD],
+      });
+    },
+  );
+
+  it('a ban list that cannot be read is never "not banned"', async () => {
+    const d = deps({
+      isBanned: vi.fn().mockRejectedValue(new Error('ban list down')),
+      hasGuestHostRole: vi.fn().mockResolvedValue(true),
+    });
+    for (const who of [
+      { meetupMemberId: MEETUP },
+      { discordUserId: DISCORD },
+    ]) {
+      // eslint-disable-next-line no-await-in-loop
+      await expect(resolveHost(d, who)).rejects.toThrow('ban list down');
+    }
+  });
+
   it('a lookup that throws propagates', async () => {
     const d = deps({
       pastHostedCount: vi.fn().mockRejectedValue(new Error('meetup down')),
@@ -257,6 +314,9 @@ describe('publishTier', () => {
 
   it('a blacklisted member is refused', () => {
     expect(publishTier({ kind: 'refused', reason: 'blacklisted' })).toBe(
+      'not-a-host',
+    );
+    expect(publishTier({ kind: 'refused', reason: 'banned' })).toBe(
       'not-a-host',
     );
   });

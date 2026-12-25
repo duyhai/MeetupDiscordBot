@@ -7,12 +7,11 @@ import {
 const successIcon =
   // eslint-disable-next-line @stylistic/max-len
   '<svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>';
-const failIcon =
+const noticeIcon =
   // eslint-disable-next-line @stylistic/max-len
   '<svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>';
 
-// All current callers pass constants, but escape defensively so a future
-// caller that threads through user-controlled text can't reintroduce XSS.
+// Messages can carry a Discord display name, so they are always escaped.
 const escapeHtml = (input: string): string =>
   input
     .replace(/&/g, '&amp;')
@@ -51,21 +50,18 @@ var meetupBotHandoff = (function () {
 })();
 `;
 
-export const getAuthLandingPage = (
-  status: 'success' | 'error',
-  message: string,
-) => {
-  const isSuccess = status === 'success';
-  const title = isSuccess ? 'Success!' : 'Something went wrong';
-  const color = isSuccess ? '#5865F2' : '#ED4245'; // Discord Blurple or Red
-  const icon = isSuccess ? successIcon : failIcon;
-  const targetChannelId = isSuccess
-    ? WELCOME_CHANNEL_ID
-    : GET_VERIFIED_CHANNEL_ID;
-  const deepLink = `discord://-/channels/${GUILD_ID}/${targetChannelId}`;
-  const webLink = `https://discord.com/channels/${GUILD_ID}/${targetChannelId}`;
+interface PageParts {
+  /** Trusted markup: the button and the small line under it. */
+  actions: string;
+  color: string;
+  icon: string;
+  message: string;
+  /** Trusted code, run once the page is shown. */
+  script?: string;
+  title: string;
+}
 
-  return `
+const page = ({ actions, color, icon, message, script, title }: PageParts) => `
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -125,6 +121,19 @@ export const getAuthLandingPage = (
         .secondary a {
             color: #a3a6aa;
         }
+        /* Paper is white, and browsers leave the dark background out of a print. */
+        @media print {
+            body, .container, h1, .secondary, .secondary a, .btn, .btn:hover {
+                background: #fff;
+                color: #000;
+            }
+            .container {
+                box-shadow: none;
+            }
+            .btn {
+                border: 1px solid #000;
+            }
+        }
     </style>
 </head>
 <body>
@@ -134,15 +143,52 @@ export const getAuthLandingPage = (
         </div>
         <h1>${title}</h1>
         <p>${escapeHtml(message)}</p>
-        <a href="${deepLink}" class="btn">Back to Discord</a>
-        <p class="secondary">or <a href="${webLink}">open Discord in your browser</a></p>
+        ${actions}
     </div>
-    ${
-      isSuccess
-        ? `<script>${buildHandoffScript(deepLink, webLink)}</script>`
-        : ''
-    }
+    ${script ? `<script>${script}</script>` : ''}
 </body>
 </html>
   `;
+
+/**
+ * Shown between Meetup's approval and saving the connection: the member
+ * signs in to Discord as the account that asked. A button to press, not a
+ * redirect: phones only hand a link to the Discord app when it is tapped.
+ */
+export const getDiscordConfirmPage = (
+  signInUrl: string,
+  { title, message }: { message: string; title: string },
+) =>
+  page({
+    actions: `<a href="${escapeHtml(signInUrl)}" class="btn">Continue with Discord</a>
+        <p class="secondary">Did someone else send you this link? Close this page.</p>`,
+    color: '#5865F2',
+    icon: noticeIcon,
+    message,
+    title,
+  });
+
+export const getAuthLandingPage = (
+  status: 'success' | 'error',
+  message: string,
+) => {
+  const isSuccess = status === 'success';
+  const title = isSuccess ? 'Success!' : 'Something went wrong';
+  const color = isSuccess ? '#5865F2' : '#ED4245'; // Discord Blurple or Red
+  const icon = isSuccess ? successIcon : noticeIcon;
+  const targetChannelId = isSuccess
+    ? WELCOME_CHANNEL_ID
+    : GET_VERIFIED_CHANNEL_ID;
+  const deepLink = `discord://-/channels/${GUILD_ID}/${targetChannelId}`;
+  const webLink = `https://discord.com/channels/${GUILD_ID}/${targetChannelId}`;
+
+  return page({
+    actions: `<a href="${deepLink}" class="btn">Back to Discord</a>
+        <p class="secondary">or <a href="${webLink}">open Discord in your browser</a></p>`,
+    color,
+    icon,
+    message,
+    script: isSuccess ? buildHandoffScript(deepLink, webLink) : undefined,
+    title,
+  });
 };

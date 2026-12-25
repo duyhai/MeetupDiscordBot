@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { FlagStage, isInAudience } from '../../../src/lib/features/flags.js';
+import { startPathScheduler } from '../../../src/lib/hostingPath/pathTick.js';
 import {
   MAX_REMINDERS_PER_TICK,
   REMINDER_LEASE_KEY,
@@ -11,7 +12,8 @@ import {
 import type { HostEvent } from '../../../src/lib/hosts/hostEvents.js';
 import type { CohostRequest } from '../../../src/lib/repositories/postgresCohostRepository.js';
 import { cohostRequest, event } from '../../web/host/cohostFakes.js';
-import { FakeCache } from '../../web/fakeCache.js';
+import { FakeCache, OutageCache } from '../../web/fakeCache.js';
+import { startOnFakeTime } from './outage.js';
 
 const HOUR = 60 * 60 * 1000;
 // Wednesday 2026-12-23, noon Pacific.
@@ -313,5 +315,33 @@ describe('runReminderTick', () => {
         ),
     });
     expect(await t.tick()).toBe(sent);
+  });
+});
+
+describe('reminders while Redis does not answer', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('are failed ticks, so the hourly alert goes out, and nothing is sent twice after', async () => {
+    const cache = new OutageCache();
+    const t = setup([asked(48)], [starting(240)], { cache: async () => cache });
+    cache.goDown();
+    const run = await startOnFakeTime((client, options) =>
+      startPathScheduler(client, REMINDER_SCHEDULE, t.tick, options),
+    );
+    await run.ticks(4);
+    expect(run.alerts).toEqual([]);
+    await run.ticks(1);
+    expect(run.alerts).toEqual([REMINDER_SCHEDULE.failing.title]);
+    expect(run.log.error).toHaveBeenCalledTimes(6);
+    // The late answers start nothing and leave no lease.
+    cache.comeBack();
+    await run.wait(1);
+    expect(t.told).toEqual([]);
+    expect(cache.values.size).toBe(0);
+    await run.ticks(2);
+    expect(t.told).toHaveLength(1);
+    expect(cache.values.size).toBe(0);
   });
 });

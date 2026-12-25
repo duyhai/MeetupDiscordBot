@@ -104,6 +104,31 @@ describe('parseSuspensionCsv', () => {
       );
     });
 
+    it('rejects a leading zero and a number that is too long, and says why', () => {
+      for (const id of ['0123', '0', '1'.repeat(21), '0333333333333333333']) {
+        expect(
+          () =>
+            parseSuspensionCsv(
+              `${HEADER}\n123,30,2026-01-01,\n${id},30,2026-01-01,`,
+            ),
+          id,
+        ).toThrow(/row 3: member_id .*not starting with 0, at most 16 digits/i);
+      }
+    });
+
+    it('rejects a number as long as a Discord id with the row number', () => {
+      for (const id of ['1'.repeat(17), '9'.repeat(20)]) {
+        expect(() =>
+          parseSuspensionCsv(
+            `${HEADER}\n123,30,2026-01-01,\n${id},30,2026-01-01,`,
+          ),
+        ).toThrow(/row 3.*looks like a Discord id/i);
+      }
+      expect(
+        parseSuspensionCsv(`${HEADER}\n${'1'.repeat(16)},30,2026-01-01,`),
+      ).toHaveLength(1);
+    });
+
     it('rejects a duration written in exponent form', () => {
       // Number('1e1') is 10, which would quietly record a 10-day suspension.
       expect(() =>

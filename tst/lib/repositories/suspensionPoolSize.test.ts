@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const poolOptions = vi.hoisted(() => [] as { max?: number }[]);
+const poolOptions = vi.hoisted(
+  () => [] as { max?: number; connectionTimeoutMillis?: number }[],
+);
 
 // No database: the repository only needs a pool it can call query on, and
 // a client for the schema transaction.
@@ -69,6 +71,12 @@ describe('the suspension pool', () => {
     const { PostgresSuspensionRepository } = await freshModule();
     await PostgresSuspensionRepository.instance();
     expect(poolOptions.map((o) => o.max)).toEqual([5]);
+  });
+
+  it('stops waiting for a connection that never opens', async () => {
+    const { PostgresSuspensionRepository } = await freshModule();
+    await PostgresSuspensionRepository.instance();
+    expect(poolOptions.map((o) => o.connectionTimeoutMillis)).toEqual([40_000]);
   });
 
   it('honours PG_POOL_MAX=1 (the backfill dyno)', async () => {

@@ -157,9 +157,12 @@ read answers about themselves. For example:
 - The first post covers events opened in the 24 hours before the first run
   with both features at Everyone. Events open for longer are never in a daily
   post; they are on the co-host page.
-- While the post is Off, or the switches have not been read since the start,
-  failures are only in the process log. While it is On, an hour of failures in
-  a row alerts the staff.
+- An hour of failures in a row alerts the staff only while the post is On.
+  While it is Off, or the switches have not been read since the start,
+  failures are only in the process log. The bot reads the switches at least
+  every 10 minutes, day and night. While they cannot be read it goes by what
+  it read last, so switching the post Off just before the database fails can
+  still bring that alert.
 
 ### Identity monitoring
 
@@ -319,7 +322,9 @@ live with Discord on every action. The no-show workspace marks a banned
 member's cards and refuses to record or link a suspension for them, and
 `/meetup_record_suspension` refuses a CSV row for a member with an active
 ban (a lifted ban does not block), lists it as "member <id> is banned" and
-records the rest of the file.
+records the rest of the file. A number as long as a Discord id (17 to 20
+digits) is refused as a Meetup member id when a ban or a suspension is typed or
+imported; ones already stored stay as they are and can still be lifted.
 
 - **Reference view.** For the 1.5 Leadership Team only, the Banned page has a
   third choice beside Active and Lifted (`/dashboard/bans?show=reference`):
@@ -335,17 +340,25 @@ records the rest of the file.
 - **Other accounts and names.** An active ban can hold more Meetup ids (or
   profile links), Discord ids and names for the same person. They show as
   tags on the row, in the Manage pop-up and, for the names, on the Reference
-  card, where the filter finds them too. A Discord id or a profile link is
-  refused as a name: it has a kind of its own. The 1.5 Leadership Team adds and
-  removes them; Moderators only read them. An account that is a staff
+  card, where the filter finds them too. A Discord id or mention, or a link
+  to a Discord or Meetup profile, is refused as a name: it has a kind of its
+  own, which takes the same forms. The 1.5 Leadership Team adds and removes
+  them; Moderators only read them. An account that is a staff
   member's, or already on another ban, is not added until the person ticks
   that they checked it, and the other ban is never changed. Adding a ban for
-  an account that another ban already lists records it and says so (a CSV
-  import does not). Removing an entry deletes it: what it was cannot be looked
-  up afterwards. Nothing but the ban watch reads them: a tag does not block a
-  suspension or mark a card.
+  an account that another ban already lists records it and says so, or says
+  that it could not check (a CSV import does neither). Removing an entry
+  deletes it: what it was cannot be looked up afterwards. A recorded Meetup or
+  Discord account closes the host site and event requests to whoever uses it,
+  and stops them co-hosting; a name never does. Suspensions and no-show cards
+  ignore all of these.
   Each change posts to the moderation log with the ban number and the kind,
   never the id or name.
+- **An active ban closes the host site.** Signing in, pay links, linking an
+  account, `/meetup_request_event` and publishing a waiting request are all
+  refused. A session that is already open is checked at most once a minute,
+  and then ends. The page does not mention a ban. Lifting the ban opens
+  everything again at once. The staff dashboard goes by Discord roles only.
 - **Tables.** `member_bans`, `member_ban_identities`, `member_ban_hits` and
   `member_ban_watch_state` are created on first use under the dashboard schema
   lock, whatever the `ban-watch` flag. No migration step is needed on deploy:
@@ -407,7 +420,9 @@ records the rest of the file.
     is in the server (at most 25 lookups a run, with a cursor of its own; one
     lookup that fails loses only that id, until its next turn): the Discord
     ids on a ban, the accounts whose stored link to a Meetup account matches
-    a ban, and everyone already alerted on Discord. This is what catches a
+    a ban, everyone already alerted on Discord, and the linked accounts of
+    people who were alerted on a name in the group or on a join request and
+    are gone from there. This is what catches a
     verify or join whose own check was skipped, timed out or failed. Whoever
     is found is reported as in the server, once, also when several checks
     saw them.
@@ -457,9 +472,14 @@ records the rest of the file.
     about that account until its next turn. With more than 25 accounts to
     look up it takes several days to get round to everyone.
     The Meetup name saved with the link is used only when that day's roster
-    and join requests do not say what the person is called: for someone found
-    in the server who was alerted on a name before, and for a held name alert.
-    It may be out of date, and it is never in an alert or a log line.
+    was read, and neither it nor the join requests say what the person is
+    called; and only for the Discord account of that same link. It serves for
+    someone found in the server who was alerted on a name before (in the
+    server, or in the group or on a join request before they left it), and
+    for a held name alert about a Discord account. It may be out of date, and
+    it is never in an alert or a log line. Name matches in the server are
+    worked out after the join requests are read; only then does the cursor of
+    the server lookups move on.
   - *Alerts.* One post in the bot alerts channel per ban, place and person
     (`member_ban_hits`). A Discord account counts once per ban however it was
     seen (verify, link or in the server); the Meetup group, a pending request
@@ -485,10 +505,9 @@ records the rest of the file.
     the join request is gone, or when Discord says they are not in the server.
     When that cannot be checked, the alert says on which day it was seen. A
     held match on a name is posted only when the person's name is known, from
-    that day's roster or join requests or else from their account link, and is
-    still close to a name on the ban; until then it waits. The same goes for
-    what was held before the
-    flag was switched Off. An alert is not posted, or stored, once the ban is
+    that day's roster or join requests or else from the account link as said
+    above, and is still close to a name on the ban; until then it waits. The
+    same goes for what was held before the flag was switched Off. An alert is not posted, or stored, once the ban is
     lifted or no longer lists the id. Whatever a run finds counts as seen when
     the run began, so someone kicked, or joining, while it works is not taken
     for somebody who came back, or left. A row is marked posted after its post:
@@ -507,19 +526,31 @@ records the rest of the file.
     ban record number and a link to the Bans page: no name, photo, reason or
     notes, and no ping of any kind. A name match says that shared names are
     common and it is most likely a different person.
-  - *What it can still miss or get wrong.* Someone known only by
-    name who verified, was never linked and is not in the group is not alerted
-    again until they verify again or show up in the group or the join requests;
-    a held name alert about them waits just as long. Someone linked who is in
-    the server but not in the group is not found when their name is added to a
-    ban later: names are compared with the group, the join requests and at a
-    verify, and in the server only for people alerted on a name before. Someone
-    outside the group who changed their Meetup name since they were linked is
-    judged by the old one. Someone kicked in the seconds between the lookup and the post
-    is still reported as there. When a person leaves the server and is back
-    within seconds, and the note that they left is saved late, that return can
-    be missed. Someone who leaves and is back between two daily runs is noticed
-    in the server only when the bot was running, and in the Meetup group not at
+  - *What it can still miss or get wrong.* Someone known only by name is found
+    again in the server only through the link of the Discord account they come
+    back with. Without one (never linked, link removed, or another Discord
+    account) they are not alerted again until they verify again or show up in
+    the group or the join requests; a held name alert about them waits just as
+    long. Someone alerted on a name in the group or on a join request is looked
+    for in the server only once the bot has seen them leave there, so a day or
+    more later; who is back in the group too is alerted for the group only, and
+    who was first alerted on a join request and has one open again, usually for
+    the request only (for both if they came back to both between two runs). If
+    the roster misses someone for a day, a person first alerted on a join
+    request can get a "Check" for the server although they never left. That also means one "Check" for someone who left only the
+    group and is still in the server. Names are compared in the server only for
+    the ban a person was alerted for on a name: someone linked who is in the
+    server but not in the group is not found when their name is added to a ban
+    later, nor when their alert was on an id that was taken off the ban since.
+    Someone who changed their Meetup name since they were linked is judged by
+    the old one while neither the roster nor a join request shows the new one.
+    On a day the roster cannot be read, people outside the join requests are
+    not compared by name in the server; that comes with the next roster.
+    Someone kicked in the seconds between the lookup and the post is still
+    reported as there. When a person leaves the server and is back within
+    seconds, and the note that they left is saved late, that return can be
+    missed. Someone who leaves and is back between two daily runs is noticed in
+    the server only when the bot was running, and in the Meetup group not at
     all. When the roster cannot be read, the RSVPs of every banned id are asked
     for, and those not in the group count as failed reads. A name alert is sent
     a second time when an id was added to the ban, the alert for that id could
@@ -532,7 +563,9 @@ records the rest of the file.
     4. After a "more hits than usual" post, expect several days until everyone
        is reported: at most 10 alerts and 25 server lookups a day.
     5. When a "Check" turns out to be the banned person, add that second Meetup
-       account to the ban before removing them. Their return is then URGENT.
+       account, and their Discord id if you know it, to the ban before removing
+       them. Their return with either account is then URGENT. Going by the name
+       alone, a return can be missed (see above).
   - *Places are a fixed list.* `member_ban_hits.source` only accepts roster,
     rsvp, pending, verify, link, server-join and picture (a table check).
     The deploy step widens the check of an older table by itself when the
@@ -574,10 +607,20 @@ records the rest of the file.
     until then the Features page refuses to turn this on.
   - *The rule* is one pure function, `src/lib/noShows/merge.ts`. A person
     counts once per event. When the two places contradict each other it counts
-    nowhere until leadership decides, and a decision stops applying when
-    either mark changes.
+    nowhere until leadership decides. Leadership can also set aside a no-show
+    that only our site has. Both answers stop applying when either mark
+    changes, or when the host changes the mark after the answer and puts it
+    back: leadership is then asked again. Meetup gives no time
+    for its marks, so a mark there that was changed and put back is not
+    noticed.
   - *The reads* go through one file, `src/lib/noShows/facts.ts`. A read that
-    fails also fails the build, so no smaller number is ever saved.
+    fails also fails the build, so no smaller number is ever saved. Once this
+    is marked built, a switch that cannot be read also stops the Hall of Fame
+    report (built in the same run) and both slash commands, even while Off.
+  - *Turning it, or `check-in`, Off or On again.* The current month follows at
+    its next daily build, and last month is rebuilt once, from 16:00 UTC.
+    Older months keep the numbers they were built with: press Refresh on each
+    one that should change.
   - *Tables.* `no_show_decisions` and `no_show_decision_log` (append-only) are
     created on first use.
 - **Reused picture check (flag `reused-picture`, ships Off).** Asks
