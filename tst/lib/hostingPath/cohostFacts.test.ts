@@ -16,7 +16,7 @@ const sources = (over: Partial<FactSources> = {}): FactSources => ({
   attended: async () => 5,
   quizPassed: async () => true,
   suspensions: async () => ({ listByMemberId: async () => [] }),
-  bans: async () => ({ activeMemberIds: async () => new Set<string>() }),
+  bans: async () => ({ isBanned: async () => false }),
   now: () => NOW,
   deadlineMs: 30,
   ...over,
@@ -34,7 +34,9 @@ describe('volunteerFacts', () => {
     expect(await volunteerFacts(sources(), '1', false)).toEqual(GOOD);
     const banned = await volunteerFacts(
       sources({
-        bans: async () => ({ activeMemberIds: async () => new Set(['1']) }),
+        bans: async () => ({
+          isBanned: async ({ meetupIds }) => meetupIds.includes('1'),
+        }),
       }),
       '1',
       true,
