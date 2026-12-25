@@ -768,6 +768,16 @@ imported; ones already stored stay as they are and can still be lifted.
     stored report, Home and the history follow at the next 15-minute check.
     Until then a card with too few no-shows left, or with none from its own
     month, offers no message and no suspension.
+  - *Suspending waits for the answer* (`src/lib/noShows/suspension.ts`). While
+    our site and Meetup disagree and leadership has not answered, nobody is
+    suspended if the suspension depends on it: without the open ones it would
+    be less than two, or none from the card's own month. The workspace card,
+    its confirm page and `/meetup_record_suspension` all check this when they
+    save. The command leaves out only those rows, says which, and records the
+    rest. It looks at the reports of the month a row is dated in and the month
+    before. Any answer settles it, also one whose marks changed afterwards.
+    Warnings do not wait, and neither does Add suspension, which a leader
+    types by hand. If the marks cannot be read, nothing is recorded.
   - *The reads* go through one file, `src/lib/noShows/facts.ts`. A read that
     fails also fails the build, so no smaller number is ever saved. A switch
     that cannot be read also stops the Hall of Fame report (built in the same

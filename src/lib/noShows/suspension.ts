@@ -1,4 +1,6 @@
+import { Period, periodKey, previousPeriod } from '../reports/period.js';
 import type { NoShowPayload } from '../reports/types.js';
+import { isWorkspaceMonth } from '../workspace/months.js';
 import {
   LiveSide,
   MarkEntry,
@@ -54,8 +56,72 @@ export async function suspensionStanding(
     return 'too-few';
   }
   // An answer that stands though a mark changed since (`again`) is an answer.
-  const withoutOpen = entries.map((e): MarkEntry =>
-    e.undecided ? { ...e, now: 'none' } : e,
-  );
+  const withoutOpen = entries.map((e): MarkEntry => {
+    return e.undecided ? { ...e, now: 'none' } : e;
+  });
   return isSuspension(withoutOpen) ? 'stands' : 'needs-answer';
+}
+
+export interface RowsNeedingAnswerDeps {
+  now: Date;
+  /** noShowMarksOn. */
+  on(): Promise<boolean>;
+  /** The month's stored no-show report; undefined without one. */
+  report(period: Period): Promise<unknown>;
+  /** liveNoShowSide. */
+  live(eventIds: string[]): Promise<LiveSide | undefined>;
+}
+
+/**
+ * The rows of a suspension file that wait for leadership's answer, by row
+ * number. A file does not say which month a row is for, so it is about the
+ * cases whose card could link it (linkWindow): the month it is dated in and
+ * the one before. A case that stands without an open no-show is enough.
+ * Rejects when that cannot be read.
+ */
+export async function rowsNeedingAnswer(
+  rows: readonly { rowNumber: number; memberId: string; suspendedAt: Date }[],
+  deps: RowsNeedingAnswerDeps,
+): Promise<Set<number>> {
+  if (!(await deps.on())) {
+    return new Set();
+  }
+  const reports = new Map<string, Promise<NoShowPayload | undefined>>();
+  const reportOf = (period: Period) => {
+    const key = periodKey(period);
+    const read =
+      reports.get(key) ??
+      deps.report(period).then((payload) => {
+        const report = payload as NoShowPayload | undefined;
+        return Array.isArray(report?.cases) ? report : undefined;
+      });
+    reports.set(key, read);
+    return read;
+  };
+  const waiting = new Set<number>();
+  for (const { rowNumber, memberId, suspendedAt } of rows) {
+    // A stored date is its UTC midnight.
+    const dated: Period = {
+      year: suspendedAt.getUTCFullYear(),
+      month: suspendedAt.getUTCMonth() + 1,
+    };
+    const standings: SuspensionStanding[] = [];
+    for (const period of [dated, previousPeriod(dated)]) {
+      if (isWorkspaceMonth(period, deps.now)) {
+        // One at a time: a file has few rows, and most need no read of marks.
+        // eslint-disable-next-line no-await-in-loop
+        const report = await reportOf(period);
+        if (report) {
+          standings.push(
+            // eslint-disable-next-line no-await-in-loop
+            await suspensionStanding(report, memberId, (ids) => deps.live(ids)),
+          );
+        }
+      }
+    }
+    if (standings.includes('needs-answer') && !standings.includes('stands')) {
+      waiting.add(rowNumber);
+    }
+  }
+  return waiting;
 }
