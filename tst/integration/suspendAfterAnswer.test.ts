@@ -263,7 +263,7 @@ const event = (id: string, day: string) => ({
             }),
           answer: (
             counts: 'yes' | 'no',
-            seen = { siteSaid: 'here', version: '0' },
+            seen: Record<string, string> = { siteSaid: 'here', version: '0' },
           ) =>
             post(`${MONTH}/marks`, {
               event: '9005',
@@ -300,6 +300,41 @@ const event = (id: string, day: string) => ({
       // The same press, from the page that was open all along.
       expect(await one.suspend()).toContain('result=done');
       expect(await suspended()).toBe(1);
+    });
+
+    it('answered on the card: counted, then suspended; a second leader is told it was answered', async () => {
+      const { one, other } = await setup();
+      const card = await one.get(MONTH);
+      expect(card).toContain('Count as a no-show, Sample Casey, Sample 9005');
+      expect(card).not.toContain('Suspend member');
+      const onCard = { siteSaid: 'here', version: '0', row: '1' };
+      expect(await one.answer('yes', onCard)).toBe(
+        `${MONTH}?mark=counted&row=1#acted`,
+      );
+      // From the page the other leader had open: 409, no redirect.
+      expect(await other.answer('no', onCard)).toBeUndefined();
+      const after = await one.get(`${MONTH}?mark=counted&row=1`);
+      expect(after).toContain('Saved. It counts as a no-show.');
+      expect(after).toContain('Suspend member');
+      expect(await one.suspend()).toContain('result=done');
+      expect(await suspended()).toBe(1);
+    });
+
+    it('answered on the card: they were there; it is a warning now, and can be changed back', async () => {
+      const { one } = await setup();
+      expect(
+        await one.answer('no', { siteSaid: 'here', version: '0', row: '1' }),
+      ).toBe(`${MONTH}?mark=were-there&row=1#acted`);
+      const after = await one.get(`${MONTH}?mark=were-there&row=1`);
+      expect(after).toContain('Saved. They were there, so it does not count.');
+      expect(after).toContain('this is now a warning');
+      expect(after).not.toContain('Suspend member');
+      expect(await one.suspend()).toContain('result=marks-changed');
+      // Change, under Marks that differ.
+      expect(
+        await one.answer('yes', { siteSaid: 'here', version: '1' }),
+      ).toContain('mark=saved');
+      expect(await one.get(MONTH)).toContain('Suspend member');
     });
 
     it('"They were there" comes in while the suspend page is open: refused', async () => {

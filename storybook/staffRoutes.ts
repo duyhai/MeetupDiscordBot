@@ -86,6 +86,7 @@ export const STAFF_PAGES = {
   home: { route: '/', path: '' },
   workspace: { route: '/no-shows', path: '/no-shows' },
   workspacemonth: { route: '/no-shows/:period', path: '/no-shows/2026-11' },
+  workspacewaits: { route: '/no-shows/:period', path: '/no-shows/2026-09' },
   suspend: {
     route: '/no-shows/:period/rows/:rowId/suspend',
     path: '/no-shows/2026-11/rows/1/suspend',
@@ -703,6 +704,13 @@ export function pageDeps(
         ),
     })),
     workspace: from(() => workspace(full)),
+    noShowMarks: {
+      on: async () => true,
+      live: async (ids) => made.liveMarks(ids),
+      decide: never,
+      forgive: never,
+      waiting: async () => undefined,
+    },
     workspaceActions: {
       perform: never,
       sync: async () => 'synced',

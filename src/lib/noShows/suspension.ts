@@ -37,10 +37,12 @@ function aboutMember(payload: NoShowPayload, memberId: string): NoShowPayload {
   };
 }
 
-/** The standing, and which of the case's counted no-shows wait for an answer. */
 export interface SuspensionNow {
   standing: SuspensionStanding;
+  /** Which of the case's counted no-shows wait for an answer. */
   open: MarkEntry[];
+  /** Those of them that can decide it, while it 'needs-answer'. */
+  asked: MarkEntry[];
 }
 
 /** The same rule for every way to record one, on marks that were read already. */
@@ -51,7 +53,7 @@ export function suspensionNow(
 ): SuspensionNow {
   const noShowCase = payload.cases.find((c) => c?.member?.id === memberId);
   if (!payload.siteRead || noShowCase?.classification !== 'suspension') {
-    return { standing: 'no-case', open: [] };
+    return { standing: 'no-case', open: [], asked: [] };
   }
   const isSuspension = (list: readonly MarkEntry[]) =>
     caseNow(noShowCase, list, payload.siteRead.eventIds).classification ===
@@ -64,16 +66,29 @@ export function suspensionNow(
       noShowCase.counted.some(({ id }) => id === e.event.id),
   );
   if (!isSuspension(entries)) {
-    return { standing: 'too-few', open };
+    return { standing: 'too-few', open, asked: [] };
   }
-  // An answer that stands though a mark changed since (`again`) is an answer.
-  const withoutOpen = entries.map((e): MarkEntry => {
-    return e.undecided ? { ...e, now: 'none' } : e;
-  });
-  return {
-    standing: isSuspension(withoutOpen) ? 'stands' : 'needs-answer',
-    open,
-  };
+  /**
+   * With only these of the open ones. An answer that stands though a mark
+   * changed since (`again`) is an answer.
+   */
+  const standsWith = (kept: readonly MarkEntry[]) =>
+    isSuspension(
+      entries.map((e): MarkEntry => {
+        return e.undecided && !kept.includes(e) ? { ...e, now: 'none' } : e;
+      }),
+    );
+  if (standsWith([])) {
+    return { standing: 'stands', open, asked: [] };
+  }
+  // Two no-shows make a suspension, so one matters if it tips the scale by
+  // itself or beside one other.
+  const asked = open.filter((e) =>
+    [[], ...open.filter((o) => o !== e).map((o) => [o])].some(
+      (others) => !standsWith(others) && standsWith([...others, e]),
+    ),
+  );
+  return { standing: 'needs-answer', open, asked };
 }
 
 /** The same, reading our side for this one person. Rejects when `read` does. */
@@ -85,11 +100,11 @@ export async function readSuspensionNow(
 ): Promise<SuspensionNow> {
   const mine = aboutMember(payload, memberId);
   if (!payload.siteRead || mine.cases[0]?.classification !== 'suspension') {
-    return { standing: 'no-case', open: [] };
+    return { standing: 'no-case', open: [], asked: [] };
   }
   const live = await read(markEventIds(mine));
   return live === undefined
-    ? { standing: 'stands', open: [] }
+    ? { standing: 'stands', open: [], asked: [] }
     : suspensionNow(mine, memberId, markEntries(mine, live));
 }
 

@@ -173,21 +173,11 @@ const WORKSPACE_RESULT_INFO: ReadonlySet<WorkspaceResultCode> = new Set([
 
 /**
  * Fixed text for a known code; anything else in the query renders nothing
- * (never echoed). `answerUrl`: where the reader can answer a no-show that
- * 'needs-answer' is about, for leadership only.
+ * (never echoed).
  */
-export function workspaceResultNotice(
-  code: unknown,
-  answerUrl?: string,
-): SafeHtml | '' {
+export function workspaceResultNotice(code: unknown): SafeHtml | '' {
   if (!isResultCode(code)) {
     return '';
-  }
-  if (code === 'needs-answer' && answerUrl !== undefined) {
-    return html`<p class="note attn">
-      ${WORKSPACE_RESULT_MESSAGES[code]}
-      <a href="${localUrl(answerUrl)}">See marks that differ</a>
-    </p>`;
   }
   return WORKSPACE_RESULT_INFO.has(code)
     ? html`<p class="note info">${WORKSPACE_RESULT_MESSAGES[code]}</p>`

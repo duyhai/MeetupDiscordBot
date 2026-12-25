@@ -34,6 +34,7 @@ import type {
   SavedBatch,
   SavedPerson,
 } from '../../src/lib/photoBackfill/types.js';
+import type { LiveSide } from '../../src/lib/noShows/marks.js';
 import type { Period } from '../../src/lib/reports/period.js';
 import type {
   HallOfFamePayload,
@@ -307,12 +308,86 @@ const hallOfFame = (period: Period): HallOfFamePayload => ({
   })),
 });
 
+const SWIM = noShow(
+  '511',
+  'Swimming at Sample Beach',
+  '2026-09-12T18:00:00.000Z',
+);
+const CHESS = noShow(
+  '512',
+  'Chess at the Sample Cafe',
+  '2026-09-18T02:00:00.000Z',
+);
+const PICNIC = noShow(
+  '513',
+  'Picnic in Sampleville',
+  '2026-09-26T19:00:00.000Z',
+);
+const WAIT_IDS = [SWIM, CHESS, PICNIC].map((e) => e.id);
+/** Our site has them here, Meetup has a no-show. */
+const OPEN_MARKS: [typeof SWIM, string][] = [
+  [CHESS, '2009'],
+  [SWIM, '2007'],
+  [CHESS, '2007'],
+];
+/**
+ * September: two people whose suspension waits for an answer, one with one
+ * question and one with two.
+ */
+const SEPTEMBER_NO_SHOWS = noShowReport(
+  SEPT,
+  [
+    noShowCase('2009', [
+      { ...SWIM, source: 'both' },
+      { ...CHESS, source: 'meetup' },
+    ]),
+    noShowCase('2007', [
+      { ...SWIM, source: 'meetup' },
+      { ...CHESS, source: 'meetup' },
+      { ...PICNIC, source: 'both' },
+    ]),
+  ],
+  {
+    differences: OPEN_MARKS.map(([event, id]) => ({
+      event,
+      member: member(id),
+      meetupSays: 'no-show',
+      siteSays: 'here',
+    })),
+    forgiven: [],
+    siteRead: {
+      eventIds: WAIT_IDS,
+      marks: 'made-up',
+      allDecisions: 0,
+      allForgiveness: 0,
+    },
+  },
+);
+/** Our side of September's events; the other months are shown without. */
+export const liveMarks = (eventIds: string[]): LiveSide | undefined =>
+  eventIds.some((id) => WAIT_IDS.includes(id))
+    ? {
+        since: at('2026-01-01T00:00:00Z'),
+        marks: [
+          ...OPEN_MARKS.map(([event, memberId]) => ({
+            eventId: event.id,
+            memberId,
+            answer: 'here' as const,
+          })),
+          { eventId: SWIM.id, memberId: '2009', answer: 'no-show' as const },
+          { eventId: PICNIC.id, memberId: '2007', answer: 'no-show' as const },
+        ],
+        decisions: [],
+        forgiveness: [],
+      }
+    : undefined;
+
 /** The stored reports: three months of each, newest last. */
 export const REPORTS = [
   {
     type: 'no_show' as const,
     period: SEPT,
-    payload: noShowReport(SEPT, [CASES.ann]),
+    payload: SEPTEMBER_NO_SHOWS,
   },
   {
     type: 'no_show' as const,
@@ -404,11 +479,13 @@ export const WORKSPACE_ROWS: WorkspaceRow[] = [
     version: 2,
   }),
   row(7, '2001', { period: OCT, status: 'warning_sent', updatedBy: MODERATOR }),
+  row(8, '2009', { period: SEPT, classification: 'suspension' }),
+  row(9, '2007', { period: SEPT, classification: 'suspension' }),
 ];
-export const WORKSPACE_MONTHS = [OCT, NOV].map((period, i) => ({
+export const WORKSPACE_MONTHS = [SEPT, OCT, NOV].map((period, i) => ({
   period,
   // The stored report's own number (staffRoutes.ts numbers REPORTS from 1).
-  snapshotId: i + 2,
+  snapshotId: i + 1,
   snapshotBuiltAt: at('2026-12-01T15:00:00Z'),
   syncedAt: at('2026-12-01T16:00:00Z'),
 }));
@@ -463,6 +540,8 @@ export const UPCOMING = new Map<string, UpcomingEntry>([
   ],
   ['2003', { state: 'ok', fetchedAt: '2026-12-01T17:00:00.000Z', events: [] }],
   ['2005', { state: 'left', fetchedAt: '2026-12-01T17:00:00.000Z' }],
+  ['2007', { state: 'ok', fetchedAt: '2026-12-01T17:00:00.000Z', events: [] }],
+  ['2009', { state: 'ok', fetchedAt: '2026-12-01T17:00:00.000Z', events: [] }],
 ]);
 
 // ---- Suspensions ----

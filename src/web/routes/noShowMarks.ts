@@ -37,6 +37,7 @@ import type {
   NoShowPayload,
 } from '../../lib/reports/types.js';
 import type { ReadLimit } from '../../lib/repositories/dashboardPool.js';
+import { suspensionNow } from '../../lib/noShows/suspension.js';
 import {
   markRefusalEntry,
   postWithoutWaiting,
@@ -120,6 +121,9 @@ const UPDATES =
 /** Every code a POST can send back in `?mark=`, with its fixed text. */
 const MARK_MESSAGES = {
   saved: `Saved. ${UPDATES}`,
+  // An answer given on a card, which says what comes of it itself.
+  counted: 'Saved. It counts as a no-show.',
+  'were-there': 'Saved. They were there, so it does not count.',
   forgiven: `Forgiven. It stays on record and does not count. ${UPDATES}`,
   'taken-back': `Taken back. This no-show is no longer forgiven. ${UPDATES}`,
   invalid:
@@ -133,17 +137,32 @@ const MARK_MESSAGES = {
 type MarkCode = keyof typeof MARK_MESSAGES;
 const DONE: ReadonlySet<MarkCode> = new Set<MarkCode>([
   'saved',
+  'counted',
+  'were-there',
   'forgiven',
   'taken-back',
 ]);
 
+const isMarkCode = (code: unknown): code is MarkCode =>
+  typeof code === 'string' && Object.hasOwn(MARK_MESSAGES, code);
+
+/** The address of a card with the word about an answer kept; it has a query already. */
+export const withMark = (url: string, code: unknown): string => {
+  return isMarkCode(code) ? url.replace('?', `?mark=${code}&`) : url;
+};
+
 /** Fixed text for a known code; anything else in the query renders nothing. */
 export function markNotice(code: unknown): SafeHtml | '' {
-  if (typeof code !== 'string' || !Object.hasOwn(MARK_MESSAGES, code)) {
+  if (!isMarkCode(code)) {
     return '';
   }
-  const text = MARK_MESSAGES[code as MarkCode];
-  return DONE.has(code as MarkCode)
+  const text = MARK_MESSAGES[code];
+  if (code === 'counted' || code === 'were-there') {
+    return html`<p class="note info">
+      ${text} To change that, <a href="#marks">see marks that differ</a>.
+    </p>`;
+  }
+  return DONE.has(code)
     ? html`<p class="note info">${text}</p>`
     : html`<p class="note attn">${text}</p>`;
 }
@@ -181,22 +200,29 @@ function placeUrl(
 export interface PageMarks {
   /** The sections or the line, for above To do; '' with nothing to say. */
   body: SafeHtml | '';
-  /** The lines for one person's card. */
-  cardLines(memberId: string): SafeHtml | '';
+  /**
+   * The no-shows a person's suspension waits for: it cannot be recorded
+   * until leadership answers.
+   */
+  asked(memberId: string): MarkEntry[];
+  /** The lines for one person's card; about the `asked` ones, the question. */
+  cardLines(
+    memberId: string,
+    asked: readonly MarkEntry[],
+    rowId: number,
+  ): SafeHtml | '';
   /** The case without what stopped counting since the report. */
   caseNow(noShowCase: NoShowCasePayload): NoShowCasePayload;
   /** "Forgive a no-show" for one card; '' for anyone but leadership. */
   forgiveButton(noShowCase: NoShowCasePayload, rowId: number): SafeHtml | '';
-  /** Where leadership answers about this person's marks; undefined with none open, and for anyone else. */
-  answerUrl(memberId: string): string | undefined;
 }
 
 export const NO_MARKS: PageMarks = {
   body: '',
+  asked: () => [],
   cardLines: () => '',
   caseNow: (noShowCase) => noShowCase,
   forgiveButton: () => '',
-  answerUrl: () => undefined,
 };
 
 interface View {
@@ -283,22 +309,34 @@ function badgeOf(e: MarkEntry): SafeHtml {
   }
 }
 
+/** Count as a no-show, or They were there. `name`: what a button is about, for a screen reader. */
+const bothAnswers = (
+  e: MarkEntry,
+  name: string,
+  v: Pick<View, 'period' | 'csrf' | 'place'>,
+): SafeHtml => {
+  const button = (counts: boolean, label: string) =>
+    html`<form
+      method="post"
+      action="${localUrl(monthPath(DASHBOARD_PATHS.workspaceMarks, v.period))}"
+    >
+      ${fieldsOf(e, { name: 'counts', yes: counts }, v)}
+      <button type="submit" class="ghost" aria-label="${`${label}, ${name}`}">
+        ${label}
+      </button>
+    </form>`;
+  return html`<div class="actions">
+    ${button(true, COUNT)} ${button(false, WERE_THERE)}
+  </div>`;
+};
+
 function answerButtons(e: MarkEntry, v: View): SafeHtml {
   const action = localUrl(monthPath(DASHBOARD_PATHS.workspaceMarks, v.period));
   const name = nameOf(e);
   if (e.changed && !e.undecided) {
     return html`<p class="muted">${CHANGED}</p>`;
   }
-  const button = (counts: boolean, label: string) =>
-    html`<form method="post" action="${action}">
-      ${fieldsOf(e, { name: 'counts', yes: counts }, v)}
-      <button type="submit" class="ghost" aria-label="${`${label}, ${name}`}">
-        ${label}
-      </button>
-    </form>`;
-  const both = html`<div class="actions">
-    ${button(true, COUNT)} ${button(false, WERE_THERE)}
-  </div>`;
+  const both = bothAnswers(e, name, v);
   if (!e.decision) {
     return both;
   }
@@ -503,6 +541,44 @@ const eventDay = (e: MarkEntry): SafeHtml =>
   html`${eventLink(e.event)}, ${tz(dayjs(e.event.dateTime)).format('MMM D')}`;
 const bothSay = (e: MarkEntry): string =>
   `Our site says ${lower(SITE_WORDS[e.siteSays])}, Meetup says ${lower(MEETUP_WORDS[e.meetupSays])}.`;
+
+/**
+ * What a suspension waits for, asked on its card. With `v`, leadership
+ * answers there; anyone else reads who does.
+ */
+function askedLines(
+  asked: readonly MarkEntry[],
+  v: Pick<View, 'period' | 'csrf' | 'place'> | undefined,
+): SafeHtml | '' {
+  if (asked.length === 0) {
+    return '';
+  }
+  const until = v ? 'until you answer' : 'until the Leadership Team answers';
+  const question = (e: MarkEntry) =>
+    html`Was ${nameOf(e)} at ${eventDay(e)}? ${bothSay(e)}`;
+  const answers = (e: MarkEntry) => {
+    return v ? bothAnswers(e, `${nameOf(e)}, ${String(e.event.title)}`, v) : '';
+  };
+  const [first] = asked;
+  return asked.length === 1
+    ? html`<div class="note attn mark-ask">
+        <p>
+          ${question(first)} It counts as a no-show for now, and they can't be
+          suspended ${until}.
+        </p>
+        ${answers(first)}
+      </div>`
+    : html`<div class="note attn mark-ask">
+        <p>
+          ${asked.length} no-shows need an answer. They count for now, and
+          ${nameOf(first)} can't be suspended ${until}.
+        </p>
+        ${asked.map((e) => {
+          return html`<p>${question(e)}</p>
+            ${answers(e)}`;
+        })}
+      </div>`;
+}
 
 /** What one person's card says about their marks. `href`: leadership's way to a list. */
 function cardLines(
@@ -731,26 +807,26 @@ export async function loadPageMarks(
     const at = Math.floor(lists[name].indexOf(e) / PAGE_SIZE) + 1;
     return placeUrl(period, { page, [name]: at }, `#${name}`);
   };
+  /** An answer given on a card comes back to it. */
+  const onCard = (row: number) => ({
+    period,
+    csrf,
+    place: { page, marks: 1, forgiven: 1, row },
+  });
   return {
     body: await pageBody(deps, answer, lists, notice, input),
-    cardLines: (memberId) =>
-      cardLines(mine(memberId), leader ? listOf : undefined),
+    asked: (memberId) => suspensionNow(payload, memberId, all).asked,
+    cardLines: (memberId, asked, row) =>
+      html`${askedLines(asked, leader ? onCard(row) : undefined)}${cardLines(
+        mine(memberId).filter((e) => !asked.includes(e)),
+        leader ? listOf : undefined,
+      )}`,
     caseNow: (noShowCase) =>
       caseNow(noShowCase, all, payload.siteRead.eventIds),
     forgiveButton: (noShowCase, row) => {
       return leader
-        ? forgiveButton(noShowCase, mine(noShowCase.member.id), {
-            period,
-            csrf,
-            place: { page, marks: 1, forgiven: 1, row },
-          })
+        ? forgiveButton(noShowCase, mine(noShowCase.member.id), onCard(row))
         : '';
-    },
-    answerUrl: (memberId) => {
-      const open = mine(memberId).find(
-        (e) => e.undecided && e.now === 'counted',
-      );
-      return leader && open ? listOf(open) : undefined;
     },
   };
 }
@@ -919,7 +995,7 @@ export function registerNoShowMarkRoutes(
         answer: Answer,
         who: Pick<ForgiveMarkInput, 'period' | 'by' | 'leadershipConfirmed'>,
       ) => Promise<MarkAnswerCode>,
-      saved: (yes: boolean) => MarkCode,
+      saved: (yes: boolean, isOnCard: boolean) => MarkCode,
     ): RequestHandler =>
     async (req, res) => {
       const period = parseWorkspaceMonth(req.params.period, deps.now());
@@ -1000,7 +1076,9 @@ export function registerNoShowMarkRoutes(
         } else {
           res.redirect(
             303,
-            await back(code === 'saved' ? saved(answer.yes) : code),
+            await back(
+              code === 'saved' ? saved(answer.yes, row !== undefined) : code,
+            ),
           );
         }
       } catch (error: unknown) {
@@ -1016,7 +1094,12 @@ export function registerNoShowMarkRoutes(
       'counts',
       (marks, { yes, ...answer }, who) =>
         marks.decide({ ...answer, ...who, counts: yes }),
-      () => 'saved',
+      (yes, isOnCard) => {
+        if (!isOnCard) {
+          return 'saved';
+        }
+        return yes ? 'counted' : 'were-there';
+      },
     ),
   );
   router.post(

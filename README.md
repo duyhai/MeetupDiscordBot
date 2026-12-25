@@ -683,11 +683,7 @@ imported; ones already stored stay as they are and can still be lifted.
   - *Off* is Meetup alone: none of our tables is read. Only the last stage
     (on for everyone) turns it on, because a report is the same for everyone
     who reads it. It does nothing while `check-in` is Off, and it only counts
-    our marks for events that start after it was first turned on. After
-    turning it or `check-in` On, build the current month's report and last
-    month's again first (Refresh from Meetup): a report built while either
-    was Off knows no marks of ours, so until then nothing in it waits for an
-    answer.
+    our marks for events that start after it was first turned on.
   - *On the check-in page.* A host or co-host of the event can forgive a
     no-show there, or take that back, from when check-in opens until 7 days
     after the event, also after Finish (`src/lib/checkin/forgive.ts`,
@@ -775,8 +771,13 @@ imported; ones already stored stay as they are and can still be lifted.
   - *Suspending waits for the answer* (`src/lib/noShows/suspension.ts`). While
     our site and Meetup disagree and leadership has not answered, nobody is
     suspended if the suspension depends on it: without the open ones it would
-    be less than two, or none from the card's own month. The workspace card,
-    its confirm page and `/meetup_record_suspension` all check this when they
+    be less than two, or none from the card's own month. Until then the card
+    has no "Suspend member" button and no message to copy. It asks the
+    question instead ("Was ... at ...?"), one for each no-show that can decide
+    it, and leadership answers there with the same two buttons as under
+    "Marks that differ", where the answer can be changed. Moderators, and
+    everyone while Discord cannot confirm the role, read the question without
+    buttons. The workspace card, its confirm page and `/meetup_record_suspension` all check this when they
     save. The command leaves out only those rows, says which, and records the
     rest. It also leaves out a row when too few no-shows count now, as the card
     does. The date in a file is typed by hand, so the command checks the
@@ -793,7 +794,9 @@ imported; ones already stored stay as they are and can still be lifted.
   - *Turning it, or `check-in`, Off or On again.* The current month follows at
     its next daily build, and last month is rebuilt once, from 16:00 UTC.
     Older months keep the numbers they were built with: press Refresh on each
-    one that should change.
+    one that should change. After turning either On, build the current and
+    last month's reports again first ("Refresh from Meetup"): one built while
+    it was Off knows no marks of ours, so nobody in it waits for an answer.
   - *A mark corrected late.* Once an event's check-in has closed (7 days after
     it), only the Leadership Team can still correct a mark, on the check-in
     page. An older month is then built again at the next look: the event's own

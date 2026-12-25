@@ -86,7 +86,7 @@ import { suspensionRefusal } from '../suspensionNow.js';
 import { PAGE_SIZE, pageNav, parsePage } from '../paging.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
 import { isNoShowPayload } from './noShowHistory.js';
-import { loadPageMarks, markNotice } from './noShowMarks.js';
+import { loadPageMarks, markNotice, withMark } from './noShowMarks.js';
 import { refreshForm, refreshNotice } from './refresh.js';
 import { copyBox, copyButton, copyText } from '../ui/copy.js';
 import { linkButton } from '../ui/linkButton.js';
@@ -352,6 +352,11 @@ interface CardView {
    * now. No message or record until the next report has sorted the card.
    */
   outdated: boolean;
+  /**
+   * The suspension depends on a no-show leadership has yet to answer, asked
+   * in `marks`. No message, and nothing to record it with, until then.
+   */
+  waits: boolean;
 }
 
 const STAYS = 'The suspension stays unless the Leadership Team voids it.';
@@ -668,7 +673,7 @@ function messagePart(
     };
   }
   const c = v.noShowCase;
-  if (!c || !v.row.inLatestSnapshot || v.outdated) {
+  if (!c || !v.row.inLatestSnapshot || v.outdated || v.waits) {
     return NO_MESSAGE;
   }
   const s = cardSuspension(v);
@@ -794,7 +799,8 @@ function cardHtml(v: CardView): SafeHtml {
       (a) =>
         (v.leader || !LEADERSHIP_ONLY_ACTIONS.includes(a)) &&
         !((v.banned || !v.banStatusKnown) && BAN_BLOCKED_ACTIONS.includes(a)) &&
-        !(v.outdated && OUTDATED_ACTIONS.includes(a)),
+        !(v.outdated && OUTDATED_ACTIONS.includes(a)) &&
+        !(v.waits && a === 'record_suspension'),
     ),
   );
   const rowUrl = localUrl(workspaceRowPath(row.period, row.id));
@@ -930,7 +936,7 @@ function cardHtml(v: CardView): SafeHtml {
     }
     ${caseBody(v)} ${upcomingBody(v.upcoming, v.now)} ${suspensionBody(v)}
     ${outsideBody} ${elsewhereBody} ${message.inline}
-    ${message.modal || v.outdated ? '' : meetupLine(profile)}
+    ${message.modal || v.outdated || v.waits ? '' : meetupLine(profile)}
     ${
       row.notes.trim()
         ? html`<p class="ws-notes">
@@ -1198,30 +1204,6 @@ function refusedConfirm(res: Response, answer: LeadershipAnswer): void {
   });
 }
 
-/** PageMarks.answerUrl on a page that shows no marks itself. */
-async function answerUrlFor(
-  deps: Parameters<typeof loadPageMarks>[0] &
-    Pick<DashboardPageDeps, 'snapshots'>,
-  period: Period,
-  session: { userId: string; csrfToken: string },
-  memberId: string,
-): Promise<string | undefined> {
-  const loaded = await loadOptional('the marks that differ', async () => {
-    const payload = (
-      await (await deps.snapshots()).getCurrent('no_show', period)
-    )?.payload;
-    return loadPageMarks(deps, {
-      payload: isNoShowPayload(payload) ? payload : undefined,
-      period,
-      userId: session.userId,
-      csrf: session.csrfToken,
-      page: 1,
-      query: {},
-    });
-  });
-  return loaded.ok ? loaded.value.answerUrl(memberId) : undefined;
-}
-
 /**
  * GET /dashboard/no-shows (the months), /dashboard/no-shows/:period (the
  * month's member cards) and /dashboard/no-shows/:period/rows/:rowId/suspend
@@ -1329,7 +1311,10 @@ export function registerWorkspaceRoutes(
     ) {
       res.redirect(
         303,
-        actedCardUrl(period, actedId, actedAt, req.query.result),
+        withMark(
+          actedCardUrl(period, actedId, actedAt, req.query.result),
+          req.query.mark,
+        ),
       );
       return;
     }
@@ -1508,16 +1493,19 @@ export function registerWorkspaceRoutes(
       actedId !== undefined &&
       actedAt !== 'unknown' &&
       !rows.some((r) => r.id === actedId);
-    const actedOn = rows.find((r) => r.id === actedId);
-    const result = workspaceResultNotice(
-      req.query.result,
-      actedOn && marks.answerUrl(actedOn.memberId),
-    );
+    const result = workspaceResultNotice(req.query.result);
     const cardOf = (row: WorkspaceRow) => {
       const stored = row.inLatestSnapshot
         ? caseById.get(row.memberId)
         : undefined;
       const noShowCase = stored && marks.caseNow(stored);
+      // Once suspended, or for a warning, nothing waits for the answer.
+      const asked =
+        stored &&
+        row.classification === 'suspension' &&
+        row.status !== 'suspended'
+          ? marks.asked(row.memberId)
+          : [];
       return cardHtml({
         row,
         csrf,
@@ -1535,7 +1523,8 @@ export function registerWorkspaceRoutes(
         acted: row.id === actedId,
         notice: result || markNotice(req.query.mark),
         merged: payload?.siteRead !== undefined,
-        marks: marks.cardLines(row.memberId),
+        marks: marks.cardLines(row.memberId, asked, row.id),
+        waits: asked.length > 0,
         forgive: noShowCase ? marks.forgiveButton(noShowCase, row.id) : '',
         outdated:
           noShowCase !== stored &&
@@ -1551,15 +1540,19 @@ export function registerWorkspaceRoutes(
           ${result}
           ${
             actedLost
-              ? html`<p class="note attn">
-                  The card you just acted on is not on this page.
-                  <a
-                    href="${localUrl(
-                      actedCardUrl(period, actedId, page, req.query.result),
-                    )}"
-                    >Find it</a
-                  >
-                </p>`
+              ? html`${markNotice(req.query.mark)}
+                  <p class="note attn">
+                    The card you just acted on is not on this page.
+                    <a
+                      href="${localUrl(
+                        withMark(
+                          actedCardUrl(period, actedId, page, req.query.result),
+                          req.query.mark,
+                        ),
+                      )}"
+                      >Find it</a
+                    >
+                  </p>`
               : ''
           }
           ${refreshNotice(req.query.refresh)} ${leadershipNote(answer)}
@@ -1636,10 +1629,6 @@ export function registerWorkspaceRoutes(
     if (banned || refusal) {
       // The POST refuses all of these too (a ban in applyAction, after the member lock).
       const code = banned ? 'banned' : refusal;
-      const answerUrl =
-        code === 'needs-answer'
-          ? await answerUrlFor(deps, period, session, row.memberId)
-          : undefined;
       dashboardPage(res, {
         title: 'Record suspension',
         body: html`<div class="card" data-keep-place-for="${row.id}">
@@ -1647,8 +1636,16 @@ export function registerWorkspaceRoutes(
             Record suspension —
             ${memberLink({ id: row.memberId, name: row.memberName })}
           </h1>
-          ${workspaceResultNotice(code, answerUrl)}
-          <p><a href="${back}">Back to the workspace</a></p>
+          ${workspaceResultNotice(code)}
+          <p>
+            <a href="${back}"
+              >${
+                code === 'needs-answer'
+                  ? 'Answer on the card'
+                  : 'Back to the workspace'
+              }</a
+            >
+          </p>
         </div>`,
       });
       return;
