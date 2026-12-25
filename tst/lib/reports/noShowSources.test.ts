@@ -84,7 +84,14 @@ describe('the month from both places', () => {
         suspensions: fakeSuspensionRepository(PINNED_SUSPENSIONS),
       },
     );
-    const { differences: d, forgiven, siteRead, attendance, ...rest } = both;
+    const {
+      differences: d,
+      setAside,
+      forgiven,
+      siteRead,
+      attendance,
+      ...rest
+    } = both;
     const { attendance: attendanceAlone, ...aloneRest } = alone;
     expect(
       JSON.parse(
@@ -94,6 +101,7 @@ describe('the month from both places', () => {
       ),
     ).toEqual(aloneRest);
     expect(d).toEqual([]);
+    expect(setAside).toEqual([]);
     expect(forgiven).toEqual([
       expect.objectContaining({
         by: 'meetup',
@@ -208,6 +216,135 @@ describe('the month from both places', () => {
       eventsWithNoShow: 2,
       noShows: 2,
     });
+  });
+});
+
+describe('a no-show only our site has, set aside by leadership', () => {
+  const setAside = (eventId: string) => ({
+    eventId,
+    memberId: '1001',
+    counts: false,
+    meetupSaid: 'unmarked' as const,
+    siteSaid: 'no-show' as const,
+  });
+  const listed = (report: NoShowPayload) =>
+    report.setAside?.map((s) => `${s.member.id}@${s.event.id} ${s.siteSays}`);
+
+  it('does not count in the month, is listed, and is still a recorded one', async () => {
+    const report = await build(world(), {
+      marks: [[A, '1001', 'no-show']],
+      decisions: [setAside(A)],
+    });
+    expect(cards(report)).toEqual([]);
+    expect(report.summary.noShows).toBe(0);
+    expect(listed(report)).toEqual([`1001@${A} no-show`]);
+    expect(report.differences).toEqual([]);
+    expect(report.attendance.noShows).toBe(1);
+  });
+
+  it('does not count in the 12 months either, and is listed with the case', async () => {
+    const report = await build(world(), {
+      marks: [
+        [A, '1001', 'no-show'],
+        [OLD, '1001', 'no-show', '2026-04-11T03:00:00Z'],
+      ],
+      decisions: [setAside(OLD)],
+    });
+    expect(cards(report)).toEqual([`1001 warning: ${A}/site`]);
+    expect(listed(report)).toEqual([`1001@${OLD} no-show`]);
+  });
+
+  it("someone on none of the month's lists has a name there too", async () => {
+    const report = await build(world().set(A, '1003', null), {
+      marks: [[A, '1003', 'no-show']],
+      decisions: [{ ...setAside(A), memberId: '1003' }],
+      names: { '1003': 'Sample Gone' },
+    });
+    expect(cards(report)).toEqual([]);
+    expect(listed(report)).toEqual([`1003@${A} no-show`]);
+    expect(report.setAside?.[0].member.name).toMatch(/^Sample /);
+  });
+
+  it('an older one is listed only while its event could still count', async () => {
+    const OLDER = '8206';
+    const meetup = world().event(
+      sampleEvent(OLDER, '2025-09-29T19:00:00-07:00'),
+      { '1001': 'YES' },
+    );
+    const report = await build(meetup, {
+      since: new Date('2025-01-01T00:00:00Z'),
+      marks: [
+        [A, '1001', 'no-show'],
+        [OLD, '1001', 'no-show', '2026-04-11T03:00:00Z'],
+        [OLDER, '1001', 'no-show', '2025-09-30T03:00:00Z'],
+      ],
+      decisions: [setAside(OLD), setAside(OLDER)],
+    });
+    expect(listed(report)).toEqual([`1001@${OLD} no-show`]);
+  });
+});
+
+describe('older contradictions', () => {
+  const OLDER = '8206';
+  const held = (counts?: boolean): FakeSide => ({
+    marks: [
+      [A, '1001', 'no-show'],
+      [OLD, '1001', 'here', '2026-04-11T03:00:00Z'],
+    ],
+    decisions:
+      counts === undefined
+        ? []
+        : [
+            {
+              eventId: OLD,
+              memberId: '1001',
+              counts,
+              meetupSaid: 'no-show',
+              siteSaid: 'here',
+            },
+          ],
+  });
+
+  it.each<[boolean | undefined, string, string[]]>([
+    [undefined, 'waits', [`1001 warning: ${A}/site`]],
+    [false, 'do-not-count', [`1001 warning: ${A}/site`]],
+    [true, 'count', [`1001 suspension: ${OLD}/meetup ${A}/site`]],
+  ])(
+    "someone on none of the month's lists has a name there too (decided: %s)",
+    async (counts, says, expected) => {
+      const meetup = world()
+        .set(OLD, '1001', 'NO_SHOW')
+        .set(A, '1001', null)
+        .set(B, '1001', null);
+      const report = await build(meetup, held(counts));
+      expect(cards(report)).toEqual(expected);
+      expect(differences(report)).toEqual([`1001@${OLD} here/no-show ${says}`]);
+      expect(report.differences?.[0].member.name).toBe('Sample 1001');
+    },
+  );
+
+  it('are listed only while their event could still count for that person', async () => {
+    const meetup = () =>
+      world()
+        .event(sampleEvent(OLDER, '2025-09-29T19:00:00-07:00'), {
+          '1001': 'NO_SHOW',
+        })
+        .set(OLD, '1001', 'NO_SHOW');
+    const side: FakeSide = {
+      ...held(),
+      since: new Date('2025-01-01T00:00:00Z'),
+    };
+    side.marks?.push([OLDER, '1001', 'here', '2025-09-30T03:00:00Z']);
+    // More than 12 months ago: gone. The other one stays.
+    expect(differences(await build(meetup(), side))).toEqual([
+      `1001@${OLD} here/no-show waits`,
+    ]);
+    // Used up by a suspension: gone too.
+    const suspended = await build(meetup(), side, [
+      { memberId: '1001', suspendedDay: '2026-05-01', durationDays: 30 },
+    ]);
+    expect(cards(suspended)).toEqual([`1001 warning: ${A}/site`]);
+    expect(differences(suspended)).toEqual([]);
   });
 });
 
@@ -480,10 +617,22 @@ describe('a read that fails fails the report', () => {
 });
 
 it('says how many marks wait, and nothing when none does', () => {
-  expect(waitingDifferencesText(undefined)).toBe('');
-  expect(waitingDifferencesText([{ decision: 'count' }])).toBe('');
-  expect(waitingDifferencesText([{}, { decision: 'count' }])).toMatch(
-    /^1 mark differs /,
+  const on = (id: string, decision?: 'count') => ({
+    event: { id },
+    ...(decision && { decision }),
+  });
+  expect(waitingDifferencesText(undefined, [])).toBe('');
+  expect(waitingDifferencesText([on(A, 'count')], [A])).toBe('');
+  expect(waitingDifferencesText([on(A), on(A, 'count')], [A])).toMatch(
+    /^1 mark differs [^\n]*$/,
   );
-  expect(waitingDifferencesText([{}, {}])).toMatch(/^2 marks differ /);
+  const month = waitingDifferencesText([on(A), on(B)], [A, B]);
+  expect(month).toMatch(/^2 marks differ [^\n]*$/);
+  // Older ones have a line of their own, after the same first line.
+  expect(waitingDifferencesText([on(A), on(B), on(OLD)], [A, B])).toBe(
+    `${month}\nFrom earlier months: 1 more mark waits, about someone in this report.`,
+  );
+  expect(waitingDifferencesText([on(OLD), on(OLD)], [A])).toBe(
+    'From earlier months: 2 more marks wait, about people in this report.',
+  );
 });

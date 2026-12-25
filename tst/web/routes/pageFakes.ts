@@ -467,6 +467,15 @@ export function fakeSuspensions(
           options.offset + Math.min(50, options.limit),
         ),
     ),
+    countEndingBy: vi.fn(
+      async (
+        _today: string,
+        _until: string,
+      ): Promise<{ count: number; first: string | undefined }> => ({
+        count: 0,
+        first: undefined,
+      }),
+    ),
     countByState: vi.fn(
       async (_today: string): Promise<Record<SuspensionState, number>> => ({
         active: tab('active').length,

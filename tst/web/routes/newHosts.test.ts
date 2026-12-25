@@ -13,6 +13,7 @@ import type {
 import type { StaffRole } from '../../../src/lib/hosts/eligibility.js';
 import { EventRequest } from '../../../src/lib/repositories/postgresEventRequestRepository.js';
 import { html } from '../../../src/web/html.js';
+import { COUNT_READ_LIMIT } from '../../../src/web/menuCounts.js';
 import { layout } from '../../../src/web/pages.js';
 import { registerAllProtectedRoutes } from '../../../src/web/routes/dashboardPages.js';
 import { HOST_REQUEST_RESULT_MESSAGES } from '../../../src/web/routes/hostRequests.js';
@@ -699,6 +700,23 @@ describe('the New hosts page', () => {
     );
     expect(personOf(res.text, 'Sample Gil')).toContain('No request waiting');
     expect(personOf(res.text, 'Sample Gil')).not.toContain('See their request');
+  });
+
+  it("shows nobody when the viewer's earlier requests cannot be read in time", async () => {
+    const { get, store, newHosts, feedback, newAnswers } = await setup();
+    store.meetupIdsOf.mockRejectedValue(
+      Object.assign(new Error('statement timeout'), { code: '57014' }),
+    );
+    const res = await get(PAGE);
+    expect(store.meetupIdsOf).toHaveBeenCalledWith(USER.id, COUNT_READ_LIMIT);
+    expect(res.status).toBe(503);
+    expect(textOf(res.text)).toContain(
+      "The New hosts list can't be read right now. Try again in a few minutes.",
+    );
+    expect(res.text).not.toMatch(/nh-person|Sample Ben|Sample Gil/);
+    expect(newHosts).not.toHaveBeenCalled();
+    expect(feedback).not.toHaveBeenCalled();
+    expect(newAnswers).not.toHaveBeenCalled();
   });
 
   it('says nothing about requests when they cannot be read', async () => {

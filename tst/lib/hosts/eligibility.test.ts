@@ -320,5 +320,8 @@ describe('publishTier', () => {
     expect(publishTier({ kind: 'refused', reason: 'banned' })).toBe(
       'not-a-host',
     );
+    expect(publishTier({ kind: 'refused', reason: 'banned' })).toBe(
+      'not-a-host',
+    );
   });
 });

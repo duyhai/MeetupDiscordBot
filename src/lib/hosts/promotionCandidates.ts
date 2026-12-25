@@ -206,11 +206,14 @@ export function singleFlight<T>(
     timeoutMs?: number;
     keep?: (value: T) => boolean;
   } = {},
-): () => Promise<T> {
+): (() => Promise<T>) & {
+  /** The last value kept, however old; undefined with none. Never reads. */
+  peek(): T | undefined;
+} {
   const now = options.now ?? Date.now;
   let kept: { at: number; value: T } | undefined;
   let inFlight: Promise<T> | undefined;
-  return async () => {
+  const get = async () => {
     if (kept !== undefined && now() - kept.at < ttlMs) {
       return kept.value;
     }
@@ -250,4 +253,5 @@ export function singleFlight<T>(
     }
     return inFlight;
   };
+  return Object.assign(get, { peek: () => kept?.value });
 }

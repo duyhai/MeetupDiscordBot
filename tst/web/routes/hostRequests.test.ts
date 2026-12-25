@@ -15,6 +15,7 @@ import type {
 import { memoryFeedbackStore } from '../../lib/hostingPath/feedbackFakes.js';
 import { ChecklistKey } from '../../../src/lib/hosts/reviewChecklist.js';
 import { EventRequest } from '../../../src/lib/repositories/postgresEventRequestRepository.js';
+import { COUNT_READ_LIMIT } from '../../../src/web/menuCounts.js';
 import { registerAllProtectedRoutes } from '../../../src/web/routes/dashboardPages.js';
 import {
   HOST_REQUEST_RESULT_MESSAGES,
@@ -1821,6 +1822,7 @@ describe('what their co-hosts said', () => {
       expect(newHosts).not.toHaveBeenCalled();
       expect(feedback).not.toHaveBeenCalled();
       expect(res.text).not.toContain('Ran check-in alone.');
+      expect(store.meetupIdsOf).toHaveBeenCalledWith(USER.id, COUNT_READ_LIMIT);
     });
 
     it('shows nothing at all on a request with their own Discord account', async () => {
@@ -2238,6 +2240,7 @@ describe('what their co-hosts said', () => {
       const res = await post(ASK, body);
       expect(res.headers.location).toBe(`${QUEUE}?result=feedback-failed`);
       expect(asks).toEqual([]);
+      expect(store.meetupIdsOf).toHaveBeenCalledWith(USER.id, COUNT_READ_LIMIT);
       expect(newHosts).not.toHaveBeenCalled();
     });
 
