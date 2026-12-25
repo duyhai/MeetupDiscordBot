@@ -507,3 +507,77 @@ describe('Home, both roles', () => {
     expect(res.text).toContain('Organizer login and the Wrapped jobs');
   });
 });
+
+describe('Home, no-show marks to decide', () => {
+  const marks = (over: Record<string, unknown> = {}) => ({
+    on: vi.fn(async () => true),
+    live: vi.fn(),
+    decide: vi.fn(),
+    forgive: vi.fn(),
+    waiting: vi.fn(async () => ({ count: 2, oldest: NOV })),
+    ...over,
+  });
+  const at = (noShowMarks: unknown, over: Partial<DashboardPageDeps> = {}) =>
+    busy({
+      noShowMarks: noShowMarks as DashboardPageDeps['noShowMarks'],
+      isLeadership: async () => true,
+      ...over,
+    });
+  const line = (rows: string[]) => rows.filter((r) => r.includes('to decide'));
+
+  it('leadership has one line more, to the oldest month; the menu number stays', async () => {
+    const before = await home(busy(), LEAD);
+    const { rows, counts, note, out } = await home(at(marks()), LEAD);
+    // Nothing is lost by waiting a day: not the red dot.
+    expect(out).toMatch(/dot soon[^>]*>(?:(?!needs-row).)*2 no-show marks/);
+    expect(line(rows)).toEqual([
+      '2 no-show marks to decide / Our site and Meetup say different things / Decide / /dashboard/no-shows/2026-11#marks',
+    ]);
+    expect(rows).toHaveLength(before.rows.length + 1);
+    expect(counts).toEqual(before.counts);
+    expect(note).not.toBe(before.note);
+  });
+
+  it('one', async () => {
+    const { rows } = await home(
+      at(marks({ waiting: async () => ({ count: 1, oldest: DEC }) })),
+      LEAD,
+    );
+    expect(line(rows)[0]).toContain('1 no-show mark to decide');
+  });
+
+  it.each([
+    ['a moderator', marks(), MOD, {}],
+    ['no longer a leader', marks(), LEAD, { isLeadership: async () => false }],
+    ['the switch off', marks({ on: vi.fn(async () => false) }), LEAD, {}],
+  ])('nothing, and nothing counted: %s', async (_n, m, viewer, over) => {
+    const { out } = await home(at(m, over), viewer);
+    expect(out).not.toContain('to decide');
+    expect(m.waiting).not.toHaveBeenCalled();
+  });
+
+  it('none waiting: no line; a failed count says so and is never 0', async () => {
+    const none = await home(
+      at(marks({ waiting: async () => ({ count: 0 }) })),
+      LEAD,
+    );
+    expect(none.out).not.toContain('to decide');
+    const failed = await home(
+      at(
+        marks({
+          waiting: async () => {
+            throw new Error('down');
+          },
+        }),
+      ),
+      LEAD,
+    );
+    expect(failed.out).toContain(
+      'No-show marks to decide can&#39;t be counted right now.'.replace(
+        '&#39;',
+        "'",
+      ),
+    );
+    expect(line(failed.rows)).toEqual([]);
+  });
+});

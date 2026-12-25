@@ -81,9 +81,12 @@ import {
   parseRowId,
   parseWorkspaceMonth,
 } from '../pageKit.js';
+import { sourceTags } from '../noShowSource.js';
+import { suspensionStillStands } from '../suspensionNow.js';
 import { PAGE_SIZE, pageNav, parsePage } from '../paging.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
 import { isNoShowPayload } from './noShowHistory.js';
+import { loadPageMarks, markNotice } from './noShowMarks.js';
 import { refreshForm, refreshNotice } from './refresh.js';
 import { copyBox, copyButton, copyText } from '../ui/copy.js';
 import { linkButton } from '../ui/linkButton.js';
@@ -339,12 +342,47 @@ interface CardView {
   acted: boolean;
   /** On the acted card: the result notice again, where the reader now is. */
   notice: SafeHtml | '';
+  /** The report merged our own marks with Meetup's. */
+  merged: boolean;
+  /** The lines about this person's marks (loadPageMarks). */
+  marks: SafeHtml | '';
+  /** "Forgive a no-show", for leadership (loadPageMarks). */
+  forgive: SafeHtml | '';
+  /**
+   * What the case is for is gone since the report: too few no-shows count
+   * now. No message or record until the next report has sorted the card.
+   */
+  outdated: boolean;
+}
+
+const STAYS = 'The suspension stays unless the Leadership Team voids it.';
+
+/**
+ * A suspended card whose marks would only be a warning now. Not for a count
+ * that starts from this same suspension (or a later one): that is a new
+ * no-show after it, not marks that were taken away.
+ */
+function suspensionStays(v: CardView): SafeHtml | '' {
+  const { row, linked, noShowCase } = v;
+  return v.merged &&
+    row.status === 'suspended' &&
+    linked?.voidedAt === null &&
+    noShowCase?.classification === 'warning' &&
+    noShowCase.counted.length > 0 &&
+    !(
+      noShowCase.since.reason === 'last-suspension' &&
+      noShowCase.since.day >= dayjs.utc(linked.suspendedAt).format('YYYY-MM-DD')
+    )
+    ? html`<p class="note attn">
+        With the marks as they are now, this would be a warning. ${STAYS}
+      </p>`
+    : '';
 }
 
 function caseBody(v: CardView): SafeHtml | '' {
   const c = v.noShowCase;
   if (!c) {
-    return '';
+    return v.marks;
   }
   const s = cardSuspension(v);
   const fee =
@@ -357,10 +395,26 @@ function caseBody(v: CardView): SafeHtml | '' {
         (e) =>
           html`<li>
             ${eventLink(e)}
-            <span class="muted">${pacificDate(e.dateTime)}</span>
+            <span class="muted">${pacificDate(e.dateTime)}</span
+            >${sourceTags(e.source)}
           </li>`,
       )}
     </ul>
+    ${v.marks} ${suspensionStays(v)}
+    ${
+      v.outdated && v.row.status !== 'suspended'
+        ? html`<p class="note info">
+            ${
+              c.counted.length === 0
+                ? html`No no-show from this month counts any more. The card
+                  leaves this month's report when it is built again, in about 15
+                  minutes.`
+                : html`With one counted no-show, this is now a warning. The card
+                  changes when the report is built again, in about 15 minutes.`
+            }
+          </p>`
+        : ''
+    }
     <p>
       Earlier suspensions: ${s.prior} ·
       ${s.recorded ? 'This suspension' : 'Next suspension'}: ${s.days} days
@@ -615,7 +669,7 @@ function messagePart(
     };
   }
   const c = v.noShowCase;
-  if (!c || !v.row.inLatestSnapshot) {
+  if (!c || !v.row.inLatestSnapshot || v.outdated) {
     return NO_MESSAGE;
   }
   const s = cardSuspension(v);
@@ -723,6 +777,12 @@ const NOTES_TIP =
   'For staff only: shown on this card. Each save is kept in the card ' +
   'history and posted to the moderation log.';
 
+/** Not offered while a card waits for its report: what they say or record is old. */
+const OUTDATED_ACTIONS: readonly WorkspaceAction[] = [
+  'copy_warning',
+  'record_suspension',
+];
+
 /** One member card: a pure function of what the page read for this row. */
 function cardHtml(v: CardView): SafeHtml {
   const { row } = v;
@@ -734,7 +794,8 @@ function cardHtml(v: CardView): SafeHtml {
       // Nor does any card while the ban status is unknown.
       (a) =>
         (v.leader || !LEADERSHIP_ONLY_ACTIONS.includes(a)) &&
-        !((v.banned || !v.banStatusKnown) && BAN_BLOCKED_ACTIONS.includes(a)),
+        !((v.banned || !v.banStatusKnown) && BAN_BLOCKED_ACTIONS.includes(a)) &&
+        !(v.outdated && OUTDATED_ACTIONS.includes(a)),
     ),
   );
   const rowUrl = localUrl(workspaceRowPath(row.period, row.id));
@@ -864,12 +925,13 @@ function cardHtml(v: CardView): SafeHtml {
       row.inLatestSnapshot
         ? ''
         : html`<p class="note attn">
-            No longer in the latest report for this month.
+            No longer in the latest report for this
+            month.${v.merged && row.status === 'suspended' ? ` ${STAYS}` : ''}
           </p>`
     }
     ${caseBody(v)} ${upcomingBody(v.upcoming, v.now)} ${suspensionBody(v)}
     ${outsideBody} ${elsewhereBody} ${message.inline}
-    ${message.modal ? '' : meetupLine(profile)}
+    ${message.modal || v.outdated ? '' : meetupLine(profile)}
     ${
       row.notes.trim()
         ? html`<p class="ws-notes">
@@ -946,6 +1008,7 @@ function cardHtml(v: CardView): SafeHtml {
         confirmLabel: 'Save notes',
         tone: 'primary',
       })}
+      ${v.forgive}
     </div>
     <details>
       <summary>History</summary>
@@ -1155,6 +1218,7 @@ export function registerWorkspaceRoutes(
     | 'isLeadership'
     | 'bans'
     | 'staffNames'
+    | 'noShowMarks'
   >,
 ): void {
   const displayLeadership = new LeadershipDisplayCache(() =>
@@ -1405,6 +1469,14 @@ export function registerWorkspaceRoutes(
             The build alerts have the details.
           </p>`
         : '';
+    const marks = await loadPageMarks(deps, {
+      payload,
+      period,
+      userId: session.userId,
+      csrf,
+      page,
+      query: req.query,
+    });
     const names = await staffNames;
     // Looked up and still not here (the read failed, or the card moved
     // between the look-up and the list): say so at the top, with a link
@@ -1413,14 +1485,16 @@ export function registerWorkspaceRoutes(
       actedId !== undefined &&
       actedAt !== 'unknown' &&
       !rows.some((r) => r.id === actedId);
-    const cardOf = (row: WorkspaceRow) =>
-      cardHtml({
+    const cardOf = (row: WorkspaceRow) => {
+      const stored = row.inLatestSnapshot
+        ? caseById.get(row.memberId)
+        : undefined;
+      const noShowCase = stored && marks.caseNow(stored);
+      return cardHtml({
         row,
         csrf,
         now,
-        noShowCase: row.inLatestSnapshot
-          ? caseById.get(row.memberId)
-          : undefined,
+        noShowCase,
         records: records.filter((r) => r.memberId === row.memberId),
         linked: linked.find((r) => r.id === row.suspensionRecordId),
         upcoming: upcoming.get(row.memberId),
@@ -1431,8 +1505,17 @@ export function registerWorkspaceRoutes(
         banStatusKnown,
         staffNames: names,
         acted: row.id === actedId,
-        notice: workspaceResultNotice(req.query.result),
+        notice:
+          workspaceResultNotice(req.query.result) || markNotice(req.query.mark),
+        merged: payload?.siteRead !== undefined,
+        marks: marks.cardLines(row.memberId),
+        forgive: noShowCase ? marks.forgiveButton(noShowCase, row.id) : '',
+        outdated:
+          noShowCase !== stored &&
+          (noShowCase.counted.length === 0 ||
+            noShowCase.classification !== stored.classification),
       });
+    };
     const monthCounts = statusCounts.get(periodKey(period));
     dashboardPage(res, {
       title: `No-show workspace ${label}`,
@@ -1470,6 +1553,7 @@ export function registerWorkspaceRoutes(
             ? html`<div class="card"><p>No cards on this page.</p></div>`
             : ''
         }
+        ${marks.body}
         ${rows.length > 0 ? cardSections(rows, actedId, cardOf, counts.total > PAGE_SIZE) : ''}
         ${pageNav(
           monthPath(DASHBOARD_PATHS.workspaceMonth, period),
@@ -1506,12 +1590,14 @@ export function registerWorkspaceRoutes(
         row,
         records,
         banned: row ? bannedIds.has(row.memberId) : false,
+        stands:
+          !row || (await suspensionStillStands(deps, period, row.memberId)),
       };
     });
     if (!loaded.ok) {
       return;
     }
-    const { row, records, banned } = loaded.value;
+    const { row, records, banned, stands } = loaded.value;
     if (!row) {
       notFound(res);
       return;
@@ -1521,8 +1607,8 @@ export function registerWorkspaceRoutes(
     // keeps the place saved for this row while the page is read
     // (KIT_SCRIPT), so Cancel or recording puts the card back there.
     const back = localUrl(await actedCardPath(deps.workspace, period, row.id));
-    if (banned) {
-      // The POST refuses too (applyAction, after the member lock).
+    if (banned || !stands) {
+      // The POST refuses both too (a ban in applyAction, after the member lock).
       dashboardPage(res, {
         title: 'Record suspension',
         body: html`<div class="card" data-keep-place-for="${row.id}">
@@ -1530,7 +1616,9 @@ export function registerWorkspaceRoutes(
             Record suspension —
             ${memberLink({ id: row.memberId, name: row.memberName })}
           </h1>
-          <p class="note attn">${WORKSPACE_RESULT_MESSAGES.banned}</p>
+          <p class="note attn">
+            ${WORKSPACE_RESULT_MESSAGES[banned ? 'banned' : 'marks-changed']}
+          </p>
           <p><a href="${back}">Back to the workspace</a></p>
         </div>`,
       });

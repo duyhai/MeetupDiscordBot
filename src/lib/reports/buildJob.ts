@@ -214,6 +214,8 @@ export interface MonthBuildOutcome {
   attendance: AttendanceEvidence;
   /** A finished month whose no-show members (one or more) all look departed. */
   allDeparted: boolean;
+  /** Marks that differ and wait for leadership; absent for a report from Meetup alone. */
+  waitingMarks?: number;
 }
 
 export interface BuildJobDeps {
@@ -350,6 +352,11 @@ export async function buildMonth(
     noShow: reports.noShow.summary,
     attendance: reports.noShow.attendance,
     allDeparted,
+    ...(reports.noShow.differences && {
+      waitingMarks: reports.noShow.differences.filter(
+        (d) => !d.decision || d.again,
+      ).length,
+    }),
   };
 }
 
@@ -436,6 +443,13 @@ export function buildSummaryEntry(o: MonthBuildOutcome): LogEntry {
     `No-shows: ${o.noShow.noShows} no-show RSVPs; ${o.noShow.warnings} warnings, ${o.noShow.suspensionCandidates} suspension candidates.`,
     `Took ${seconds(o.durationMs)} s. Built by ${builtByText(o.builtBy)}.`,
   ];
+  if (o.waitingMarks > 0) {
+    lines.push(
+      o.waitingMarks === 1
+        ? '1 mark differs and waits for the Leadership Team.'
+        : `${o.waitingMarks} marks differ and wait for the Leadership Team.`,
+    );
+  }
   lines.push(...monthLinkLines(o.period));
   // Hosts mark no-shows only; a finished month with none at all is worth a
   // look, but it is not incomplete and does not hold back report-ready.

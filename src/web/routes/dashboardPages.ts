@@ -60,6 +60,7 @@ import { NewMembersPageDeps, registerNewMemberRoutes } from './newMembers.js';
 import { CohostingDeps, registerCohostingRoutes } from './cohosting.js';
 import { registerIdentityRoutes } from './identity.js';
 import { registerNoShowHistoryRoutes } from './noShowHistory.js';
+import { NoShowMarks, registerNoShowMarkRoutes } from './noShowMarks.js';
 import { registerRefreshRoute } from './refresh.js';
 import { registerRetentionRoutes } from './retention.js';
 import { registerSessionRoutes } from './sessions.js';
@@ -246,6 +247,8 @@ export interface DashboardPageDeps
   workspace: () => Promise<WorkspacePageReader>;
   /** The workspace's actions and sync. */
   workspaceActions: WorkspaceActions;
+  /** The marks our site and Meetup differ on, behind their switch. Left out, no page has them. */
+  noShowMarks?: NoShowMarks;
   /** Live upcoming RSVPs for the workspace's suspension cards (createUpcomingLoader). Never rejects. */
   upcoming: (memberIds: string[]) => Promise<Map<string, UpcomingEntry>>;
   /**
@@ -287,6 +290,7 @@ export function registerDashboardPages(
   registerRefreshRoute(router, deps);
   registerWorkspaceRoutes(router, deps);
   registerWorkspaceActionRoutes(router, deps);
+  registerNoShowMarkRoutes(router, deps);
   registerSuspensionRoutes(router, deps);
   registerBanRoutes(router, deps);
   registerNewMemberRoutes(router, deps);

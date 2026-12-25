@@ -898,7 +898,8 @@ export function staticRaw(strings: TemplateStringsArray): SafeHtml {
 }
 
 // The fragments allowed are the literal #acted (the workspace card a
-// redirect returns to), the literal #by-year (the Retention page's
+// redirect returns to), the literals #marks and #forgiven (the marks that
+// differ and the forgiven no-shows, on the same page), the literal #by-year (the Retention page's
 // calendar-year table) and #y plus four digits (a year on the history
 // timeline), #request- plus a request id, #p- plus a Meetup member id (a
 // person's row on the check-in page), the literal #ci-note and #ban- plus a
@@ -906,7 +907,7 @@ export function staticRaw(strings: TemplateStringsArray): SafeHtml {
 // data ever reaches a fragment.
 const LOCAL_PATH =
   // eslint-disable-next-line @stylistic/max-len -- one pattern, read whole
-  /^\/(?:dashboard|host)(\/[A-Za-z0-9._~%-]+)*\/?(\?[A-Za-z0-9._~%&=+-]*)?(#acted|#by-year|#y[0-9]{4}|#request-[1-9][0-9]{0,17}|#p-[1-9][0-9]{0,19}|#ci-note|#ban-[1-9][0-9]{0,9})?$/;
+  /^\/(?:dashboard|host)(\/[A-Za-z0-9._~%-]+)*\/?(\?[A-Za-z0-9._~%&=+-]*)?(#acted|#marks|#forgiven|#by-year|#y[0-9]{4}|#request-[1-9][0-9]{0,17}|#p-[1-9][0-9]{0,19}|#ci-note|#ban-[1-9][0-9]{0,9})?$/;
 
 /** A request id, the event_requests key: as REQUEST_ID in requestPost.ts. */
 const REQUEST_ID_SHAPE = /^[1-9][0-9]{0,17}$/;
@@ -1067,6 +1068,7 @@ export function localUrl(pathAndQuery: string): SafeUrl {
 export function pageLink(
   path: string,
   params: Record<string, string | undefined> = {},
+  hash = '',
 ): SafeUrl {
   const query = new URLSearchParams();
   Object.entries(params).forEach(([key, value]) => {
@@ -1075,7 +1077,7 @@ export function pageLink(
     }
   });
   const qs = query.toString().replace(/\*/g, '%2A');
-  return localUrl(qs ? `${path}?${qs}` : path);
+  return localUrl(`${path}${qs ? `?${qs}` : ''}${hash}`);
 }
 
 /**
