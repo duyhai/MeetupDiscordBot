@@ -116,6 +116,15 @@ It is read on every change, so taking it away stops the next one.
 Declining, and accepting an event as it already is on Meetup, send nothing and
 work either way.
 
+When Meetup did not take a change, the request needs a hand: staff are alerted
+and a host adds the co-host on Meetup. Every 10 minutes between 10 AM and 8 PM
+Pacific, while `hosting-path` is at any stage but Off, the bot looks whether
+Meetup lists them by now. If it does, nothing else about the event changed and
+they are not banned or suspended, the request is finished and the volunteer
+and the event's hosts are told once. This only reads Meetup. Anything else, and
+a removal or step-down that did not finish, waits for a host on the request
+page.
+
 ### Co-host feedback about a leader
 
 Leaders read what co-hosts said about new hosts, but not what was said about
@@ -125,8 +134,9 @@ themselves. The staff site knows a leader's Meetup accounts from two places:
 - the Meetup member on every request sent with that Discord account, so a
   leader who has since linked another Meetup account is still recognised.
 
-Home, New hosts, Host requests and "Ask for feedback" all use both. If either
-can't be read, no answers are shown or counted, and nobody can be asked.
+Home, New hosts, Host requests and "Ask for feedback" all use both, and so do
+the ban and suspension labels on Host requests and the warning in Discord. If
+either can't be read, no answers or labels are shown, and nobody can be asked.
 
 A leader can't be recognised when neither place connects the Discord account
 they signed in with to the Meetup account the answers are about. They can then
@@ -348,17 +358,24 @@ imported; ones already stored stay as they are and can still be lifted.
   that they checked it, and the other ban is never changed. Adding a ban for
   an account that another ban already lists records it and says so, or says
   that it could not check (a CSV import does neither). Removing an entry
-  deletes it: what it was cannot be looked up afterwards. A recorded Meetup or
-  Discord account closes the host site and event requests to whoever uses it,
-  and stops them co-hosting; a name never does. Suspensions and no-show cards
-  ignore all of these.
-  Each change posts to the moderation log with the ban number and the kind,
-  never the id or name.
+  deletes it: what it was cannot be looked up afterwards. Each change posts to
+  the moderation log with the ban number and the kind, never the id or name.
+- **Who counts as banned.** One rule for the host site, event requests,
+  co-hosting, suspensions and their CSV import, and the no-show workspace
+  (`src/lib/repositories/bannedAccounts.ts`): the ban's own Meetup id, every
+  other Meetup or Discord account recorded on it, and the account one of those
+  is linked to. A name never counts; only the ban watch compares names. A
+  lifted ban counts for nobody. For an event request both accounts on it are
+  asked about, and the Discord account linked now. If the ban list can't be
+  read, nobody new is let in and nothing is published.
 - **An active ban closes the host site.** Signing in, pay links, linking an
   account, `/meetup_request_event` and publishing a waiting request are all
-  refused. A session that is already open is checked at most once a minute,
-  and then ends. The page does not mention a ban. Lifting the ban opens
-  everything again at once.
+  refused. So the 1.5 Leadership Team gets no Approve for someone banned, on
+  Host requests or in Discord; someone suspended can still be approved after a
+  warning. Neither is shown to a leader about their own request; if publishing
+  it fails for that, their card says only that it can't be published. A session
+  that is already open is checked at most once a minute, and then ends. The
+  page does not mention a ban. Lifting the ban opens everything again at once.
 - **An active ban closes the staff dashboard**, whatever Discord roles the
   person holds: the Discord account they sign in with and the Meetup account
   linked to it are both looked up. Sign-in gives the usual "not staff" page.
