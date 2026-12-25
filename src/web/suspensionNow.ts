@@ -1,4 +1,4 @@
-import { suspensionStanding } from '../lib/noShows/suspension.js';
+import { readSuspensionNow } from '../lib/noShows/suspension.js';
 import type { Period } from '../lib/reports/period.js';
 import type { DashboardPageDeps } from './routes/dashboardPages.js';
 import { isNoShowPayload } from './routes/noShowHistory.js';
@@ -25,7 +25,7 @@ export async function suspensionRefusal(
   if (!isNoShowPayload(payload)) {
     return undefined;
   }
-  const standing = await suspensionStanding(payload, memberId, (ids) =>
+  const { standing } = await readSuspensionNow(payload, memberId, (ids) =>
     noShowMarks.live(ids),
   );
   if (standing === 'needs-answer') {

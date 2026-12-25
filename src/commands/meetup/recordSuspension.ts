@@ -14,7 +14,7 @@ import {
 } from '../../lib/helpers/recordSuspensions.js';
 import { parseSuspensionCsv } from '../../lib/helpers/suspensionCsv.js';
 import { liveNoShowSide, noShowMarksOn } from '../../lib/noShows/facts.js';
-import { rowsNeedingAnswer } from '../../lib/noShows/suspension.js';
+import { refusedRows } from '../../lib/noShows/suspension.js';
 import { PostgresReportSnapshotRepository } from '../../lib/repositories/postgresReportSnapshotRepository.js';
 import { PostgresSuspensionRepository } from '../../lib/repositories/postgresSuspensionRepository.js';
 import {
@@ -84,10 +84,11 @@ export class MeetupRecordSuspensionCommands {
           ]),
         );
         // Right before the save: an answer given meanwhile counts.
-        const needsAnswer = await rowsNeedingAnswer(csvRows, {
+        const refused = await refusedRows(csvRows, {
           now: new Date(),
           on: () => noShowMarksOn(),
           live: (eventIds) => liveNoShowSide(eventIds),
+          onFile: (ids) => repo.listByMemberIds(ids),
           report: async (period) =>
             (
               await (
@@ -103,7 +104,7 @@ export class MeetupRecordSuspensionCommands {
           );
         });
         const outcome = await recordCsvRows(repo, csvRows, knownMembers, {
-          needsAnswer,
+          refused,
         });
 
         logger.info(
@@ -115,7 +116,9 @@ export class MeetupRecordSuspensionCommands {
             outcome.banned.length
           } refused: member is banned, ${
             outcome.needsAnswer.length
-          } refused: needs an answer first)`,
+          } refused: needs an answer first, ${
+            outcome.tooFew.length
+          } refused: too few count now)`,
         );
         const summary = formatRecordSummary(outcome);
         keepReplyVisible(interaction);

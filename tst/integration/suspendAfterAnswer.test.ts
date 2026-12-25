@@ -345,12 +345,12 @@ const event = (id: string, day: string) => ({
     );
 
     describe('/meetup_record_suspension', () => {
-      const upload = async () => {
+      const upload = async (day = '2026-10-02') => {
         vi.stubGlobal('fetch', async () => ({
           ok: true,
           text: async () =>
             'member_id,member_name,duration_days,suspended_at,notes\n' +
-            `${CASEY},Sample Casey,30,2026-10-02,\n1002,Sample Drew,30,2026-10-02,`,
+            `${CASEY},Sample Casey,30,${day},\n1002,Sample Drew,30,2026-10-02,`,
         }));
         const editReply = vi.fn(async (_reply: { content: string }) => null);
         await new MeetupRecordSuspensionCommands().recordSuspensionHandler(
@@ -373,6 +373,67 @@ const event = (id: string, day: string) => ({
           );
           expect(await other.answer('yes')).toContain('mark=saved');
           expect(await upload()).toContain('Recorded 1 suspension(s)');
+          expect(await suspended()).toBe(2);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('too few count now: left out like on the card, also with a mark still open', async () => {
+        vi.useFakeTimers({ now: PAGE_NOW, toFake: ['Date'] });
+        try {
+          const { one, other } = await setup();
+          expect(await other.answer('no')).toContain('mark=saved');
+          expect(await one.suspend()).toContain('result=marks-changed');
+          const few = '1 refused: too few no-shows count now';
+          expect(await upload()).toContain(few);
+          await new PostgresCheckinRepository(pool).mark({
+            eventId: '9019',
+            memberId: CASEY,
+            answer: 'here',
+            markedBy: HOST,
+            at: PAGE_NOW,
+          });
+          expect(await one.suspend()).toContain('result=marks-changed');
+          expect(await upload()).toContain(few);
+          // The other row, once.
+          expect(await suspended()).toBe(1);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('whatever later day is typed; one from before the case is recorded', async () => {
+        vi.useFakeTimers({ now: PAGE_NOW, toFake: ['Date'] });
+        try {
+          await setup();
+          for (const day of ['2026-11-01', '2026-12-01']) {
+            // eslint-disable-next-line no-await-in-loop
+            expect(await upload(day)).toContain('needs an answer first');
+          }
+          expect(await suspended()).toBe(1);
+          for (const day of ['2026-08-31', '2020-01-01']) {
+            // eslint-disable-next-line no-await-in-loop
+            expect(await upload(day)).toContain('Recorded 1 suspension(s)');
+          }
+          expect(await suspended()).toBe(3);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('the same file again after a mark changed: already on file, not refused', async () => {
+        vi.useFakeTimers({ now: PAGE_NOW, toFake: ['Date'] });
+        try {
+          const { other } = await setup();
+          await other.answer('yes');
+          expect(await upload()).toContain('Recorded 2 suspension(s)');
+          await other.answer('no', { siteSaid: 'no-show', version: '1' });
+          const again = await upload();
+          expect(again).toContain(
+            'Recorded 0 suspension(s) (2 already on file',
+          );
+          expect(again).not.toContain('refused');
           expect(await suspended()).toBe(2);
         } finally {
           vi.useRealTimers();

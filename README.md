@@ -683,7 +683,11 @@ imported; ones already stored stay as they are and can still be lifted.
   - *Off* is Meetup alone: none of our tables is read. Only the last stage
     (on for everyone) turns it on, because a report is the same for everyone
     who reads it. It does nothing while `check-in` is Off, and it only counts
-    our marks for events that start after it was first turned on.
+    our marks for events that start after it was first turned on. After
+    turning it or `check-in` On, build the current month's report and last
+    month's again first (Refresh from Meetup): a report built while either
+    was Off knows no marks of ours, so until then nothing in it waits for an
+    answer.
   - *On the check-in page.* A host or co-host of the event can forgive a
     no-show there, or take that back, from when check-in opens until 7 days
     after the event, also after Finish (`src/lib/checkin/forgive.ts`,
@@ -774,8 +778,12 @@ imported; ones already stored stay as they are and can still be lifted.
     be less than two, or none from the card's own month. The workspace card,
     its confirm page and `/meetup_record_suspension` all check this when they
     save. The command leaves out only those rows, says which, and records the
-    rest. It looks at the reports of the month a row is dated in and the month
-    before. Any answer settles it, also one whose marks changed afterwards.
+    rest. It also leaves out a row when too few no-shows count now, as the card
+    does. The date in a file is typed by hand, so the command checks the
+    month it is in, the month before, and the newest report with a suspension
+    case for that person. A row dated before the month of the case is an
+    older suspension and is recorded; one that is on file already is reported
+    as that. Any answer settles it, also one whose marks changed afterwards.
     Warnings do not wait, and neither does Add suspension, which a leader
     types by hand. If the marks cannot be read, nothing is recorded.
   - *The reads* go through one file, `src/lib/noShows/facts.ts`. A read that

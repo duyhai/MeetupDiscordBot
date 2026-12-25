@@ -106,7 +106,7 @@ describe('recordCsvRows', () => {
         ['100', 'Sample Ana'],
         ['200', 'Sample Bo'],
       ]),
-      { needsAnswer: new Set([2]) },
+      { refused: new Map([[2, { why: 'needs-answer' as const }]]) },
     );
 
     expect(repo.records.map((r) => r.memberId)).toEqual(['200']);
@@ -123,6 +123,35 @@ describe('recordCsvRows', () => {
         "month's no-show workspace page. Then upload the row again (1):\n" +
         '- 100 (Sample Ana) [row 2]',
     );
+  });
+
+  it('leaves out a row with too few no-shows left, in its own words', async () => {
+    const outcome = await recordCsvRows(
+      repo,
+      [
+        row({ memberId: '100', memberName: 'Sample Ana', rowNumber: 2 }),
+        row({ memberId: '200', memberName: 'Sample Bo', rowNumber: 3 }),
+      ],
+      new Map(),
+      {
+        refused: new Map([
+          [2, { why: 'too-few' as const, open: false }],
+          [3, { why: 'too-few' as const, open: true }],
+        ]),
+      },
+    );
+
+    expect(repo.records).toEqual([]);
+    const { result, body } = formatRecordSummary(outcome);
+    expect(result).toBe(
+      'Recorded 0 suspension(s) (2 refused: too few no-shows count now).',
+    );
+    expect(body).toContain(
+      'Refused — too few no-shows count now for a suspension: one was forgiven, decided or changed since the report (2):\n' +
+        '- 100 (Sample Ana) [row 2]\n' +
+        '- 200 (Sample Bo) [row 3] — another one still waits for an answer; even if it counts, that is too few',
+    );
+    expect(body).not.toContain('upload the row again');
   });
 
   it('records rows for members no longer in the group, flagging them', async () => {
@@ -346,6 +375,7 @@ describe('formatRecordSummary', () => {
       durationMismatches: [{ ...alice, expectedDays: 60, priorCount: 1 }],
       banned: [],
       needsAnswer: [],
+      tooFew: [],
       overlapping: [],
     });
 
@@ -370,6 +400,7 @@ describe('formatRecordSummary', () => {
       durationMismatches: [],
       banned: [],
       needsAnswer: [],
+      tooFew: [],
       overlapping: [],
     });
 
