@@ -54,6 +54,12 @@ describe('hostRouterFromEnv gives the router the production pages', () => {
     );
   });
 
+  it('the live Leadership Team check is wired, for leadership not linked yet', () => {
+    registeredPaths({});
+    const { isLeadership } = vi.mocked(createHostRouter).mock.calls[0][0];
+    expect(isLeadership).toBeTypeOf('function');
+  });
+
   it("the gate's first-request check is wired, and is off without the flag", async () => {
     registeredPaths({});
     const { firstRequest } = vi.mocked(createHostRouter).mock.calls[0][0];

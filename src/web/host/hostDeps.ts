@@ -733,6 +733,10 @@ export function hostRouterFromEnv(
         meetupMemberId: session.userId,
         leadership: session.staffRoles?.includes('leadership') === true,
       }),
+    isLeadership: discordRoleCheck(
+      () => discordClient,
+      SERVER_ROLES.leadership,
+    ),
     pages: hostPagesFromEnv(env),
   });
 }

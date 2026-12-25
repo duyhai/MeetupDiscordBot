@@ -149,7 +149,9 @@ const badge = (session: HostSession) =>
  * that is the event's own list of hosts, or the live Discord check, below.
  */
 const mayAsk = (session: HostSession) =>
-  session.role === 'host' || session.role === 'member';
+  session.role === 'host' ||
+  session.role === 'member' ||
+  session.role === 'leader';
 
 /**
  * A member with no badge: here only for an event they host or co-host, and
@@ -303,7 +305,9 @@ export function registerCheckinRoutes(
       // A cancelled event has no check-in, for its own hosts too.
       return { kind: 'miss' };
     }
-    const hosts = event.hostIds.includes(session.userId);
+    // A leader session is leadership's only, never a host's.
+    const hosts =
+      session.role !== 'leader' && event.hostIds.includes(session.userId);
     if (hosts) {
       return { kind: 'in', event, via: 'host' };
     }
@@ -509,7 +513,7 @@ export function registerCheckinRoutes(
     view: CheckinView,
   ): Promise<CheckinView> {
     const viewerId = access.session.userId;
-    if (!countsOnOpening(view, viewerId)) {
+    if (access.via !== 'host' || !countsOnOpening(view, viewerId)) {
       return view;
     }
     try {

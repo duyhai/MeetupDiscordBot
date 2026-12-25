@@ -60,7 +60,7 @@ import {
 } from '../session.js';
 import { CacheTimeoutError } from '../timedCache.js';
 import { attendeeLandingPage } from './attendeePage.js';
-import { atPersonRow } from './checkinReturn.js';
+import { atPersonRow, isCheckinPage } from './checkinReturn.js';
 import {
   HostErrorStatus,
   NOT_LINKED_MEETUP_MESSAGE,
@@ -80,6 +80,17 @@ import {
   HOST_SID_DOMAIN,
   HostSession,
 } from './hostSession.js';
+import type { LeaderCheck, MeetupProof } from './leaderSignIn.js';
+import {
+  HOST_LEADER_COOKIE,
+  LEADER_ONLY_MESSAGE,
+  checkLeader,
+  isLeaderState,
+  leaderStepPage,
+  newLeaderState,
+  openMeetupProof,
+  sealMeetupProof,
+} from './leaderSignIn.js';
 import { isHostState, newHostState } from './meetupSignIn.js';
 import { PAY_RECHECK_PAGE, recheckTarget } from './payRecheck.js';
 import {
@@ -278,6 +289,9 @@ export function landingFor(
   if (role === 'host') {
     return atPersonRow(next);
   }
+  if (role === 'leader') {
+    return isCheckinPage(next) ? atPersonRow(next) : home;
+  }
   // The owner's words: "when we are coming from a payment link, then we
   // should automatically forward to the payment link after signing in".
   // The pay page is outside the gate and does its own checks, so every
@@ -420,6 +434,13 @@ export interface HostRouterDeps {
    * told to try again (503) so a phone does not take it for refused.
    */
   checkin?: (session: HostSession) => Promise<boolean>;
+  /**
+   * The live Leadership Team check, by Discord user id; no for someone not
+   * in our server, and rejects when Discord cannot answer. For leadership
+   * whose accounts are not linked (leaderSignIn.ts); absent, they are
+   * refused as everyone not linked is.
+   */
+  isLeadership?: (discordUserId: string) => Promise<boolean>;
   /** Marks per minute, per person and event; default CHECKIN_MARKS_PER_MINUTE. */
   checkinMarkLimiter?: FixedWindowLimiter;
   /** Caps "sign-in refused" audit posts; default 1 per hour per person. */
@@ -578,6 +599,24 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       return 'unknown';
     }
   };
+  /**
+   * Whether check-in is on for leadership, so that someone not linked who
+   * asked for a check-in page is offered the Discord step.
+   */
+  const leadersMayAsk = async (userId: string): Promise<boolean> =>
+    deps.isLeadership !== undefined &&
+    (await checkinFlag({
+      userId,
+      username: '',
+      csrfToken: '',
+      createdAt: 0,
+      roleCheckedAt: 0,
+      discordUserId: null,
+      tier: 'regular',
+      role: 'leader',
+      staffRoles: ['leadership'],
+      via: 'meetup',
+    })) === 'on';
   const refusedAuditLimiter =
     deps.refusedAuditLimiter ?? new FixedWindowLimiter(1, 60 * 60 * 1000);
   // One duplicate-link alert per host and kind an hour: retries add nothing.
@@ -938,6 +977,20 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
         fail(res, 403, PAY_LINK_REFUSED_MESSAGE);
         return;
       }
+      if (
+        resolution.reason === 'not-linked' &&
+        'meetupMemberId' in identity &&
+        next !== undefined &&
+        isCheckinPage(next) &&
+        (await leadersMayAsk(identity.meetupMemberId))
+      ) {
+        leaderStep(
+          res,
+          { meetupMemberId: identity.meetupMemberId, name: displayName },
+          next,
+        );
+        return;
+      }
       // The same text for banned, blacklisted and not-a-host: a refusal
       // never reveals a ban or a blacklist.
       fail(
@@ -995,6 +1048,145 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       CHECKIN_PAGE.test(next.split('?')[0].slice(HOST_BASE.length)) &&
       (await checkinFlag(session)) === 'on';
     res.redirect(302, landingFor(session.role, next, checkin));
+  }
+
+  /**
+   * The Discord step for leadership not linked yet: a page that links to
+   * Discord's sign-in, with the Meetup account just signed in with and the
+   * check-in page asked for sealed to that sign-in.
+   */
+  function leaderStep(res: Response, proof: MeetupProof, next: string) {
+    const state = newLeaderState();
+    const verifier = generateCodeVerifier();
+    const href = safeHref(deps.discord.buildLoginUrl(state, verifier));
+    if (!href) {
+      logger.error('Host leader step built a sign-in URL safeHref refused');
+      fail(res, 500);
+      return;
+    }
+    sealedStart(res, HOST_DISCORD_OAUTH_COOKIE, state, verifier);
+    const options = { path: OAUTH_COOKIE_PATH, maxAgeSec: OAUTH_TTL_SEC };
+    res.append('Set-Cookie', [
+      serializeCookie(
+        HOST_LEADER_COOKIE,
+        sealMeetupProof(
+          proof,
+          state,
+          now() + OAUTH_TTL_SEC * 1000,
+          deps.sessionSecret,
+        ),
+        options,
+      ),
+      serializeCookie(
+        HOST_NEXT_COOKIE,
+        sealNext(next, state, deps.sessionSecret),
+        options,
+      ),
+    ]);
+    send(res, 403, leaderStepPage(locals(res).nonce, href));
+  }
+
+  /**
+   * Back from that step's Discord sign-in: a leader session when checkLeader
+   * says so, and otherwise the refusal they would have had without it.
+   */
+  async function leaderCallback(
+    req: Request,
+    res: Response,
+    state: string,
+    verifier: string,
+  ) {
+    const next = takeNext(req, res, state);
+    const sealed = parseCookies(req.headers.cookie).get(HOST_LEADER_COOKIE);
+    res.append(
+      'Set-Cookie',
+      clearCookie(HOST_LEADER_COOKIE, OAUTH_COOKIE_PATH),
+    );
+    const proof = openMeetupProof(
+      sealed ?? '',
+      state,
+      now(),
+      deps.sessionSecret,
+    );
+    if (!proof || !deps.isLeadership) {
+      fail(res, 400);
+      return;
+    }
+    if (req.query.error || typeof req.query.code !== 'string') {
+      send(
+        res,
+        400,
+        hostLoginPage(locals(res).nonce, 'Sign-in was cancelled.', next),
+      );
+      return;
+    }
+    let discordUserId: string;
+    try {
+      const accessToken = await deps.discord.exchangeCode(
+        req.query.code,
+        verifier,
+      );
+      discordUserId = (await deps.discord.fetchIdentity(accessToken)).id;
+    } catch (error: unknown) {
+      logger.warn(
+        `Host leader sign-in exchange failed: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+      fail(res, 502);
+      return;
+    }
+    const { meetupMemberId, name } = proof;
+    let checked: LeaderCheck;
+    try {
+      checked = await checkLeader(
+        { resolve: deps.resolve, isLeadership: deps.isLeadership },
+        { meetupMemberId, discordUserId },
+      );
+    } catch (error: unknown) {
+      logger.warn(
+        `Host leader check failed at sign-in: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+      fail(res, 503);
+      return;
+    }
+    if (checked.kind === 'known') {
+      // Linked, or became a host, since the Meetup step.
+      await admit(res, { meetupMemberId }, name, 'meetup', undefined, next);
+      return;
+    }
+    const pair = `<@${discordUserId}> and Meetup member ${meetupMemberId}`;
+    if (checked.kind === 'refused') {
+      if (refusedAuditLimiter.take(`leader:${pair}`)) {
+        audit({
+          title: 'Host dashboard sign-in refused',
+          description: `${pair} (not linked) tried to open check-in as leadership (${checked.reason}).`,
+        });
+      }
+      // A ban or a blocklist entry reads as it does everywhere else.
+      const plain =
+        checked.reason === 'banned' || checked.reason === 'blacklisted';
+      fail(res, 403, plain ? undefined : NOT_LINKED_MEETUP_MESSAGE);
+      return;
+    }
+    const { sid } = await (
+      await sessions()
+    ).create({
+      userId: meetupMemberId,
+      username: name,
+      discordUserId,
+      tier: 'regular',
+      role: 'leader',
+      staffRoles: ['leadership'],
+      via: 'meetup',
+    });
+    setSessionCookie(res, sid);
+    // Marks are logged under the Meetup id: this says whose it is.
+    audit({
+      title: 'Check-in sign-in, leadership',
+      description:
+        `<@${discordUserId}> signed in to check-in with Meetup member ` +
+        `${meetupMemberId}. The two accounts are not linked.`,
+    });
+    res.redirect(302, landingFor('leader', next));
   }
 
   /**
@@ -1111,7 +1303,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     }
     // An attendee cannot start a link (their gate refuses the button's
     // POST); one that arrives here all the same links nothing.
-    if (session.role === 'attendee') {
+    if (session.role === 'attendee' || session.role === 'leader') {
       fail(res, 403);
       return;
     }
@@ -1440,7 +1632,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       return;
     }
     // As in linkCallback: Verify is never run for an attendee session.
-    if (session.role === 'attendee') {
+    if (session.role === 'attendee' || session.role === 'leader') {
       fail(res, 403);
       return;
     }
@@ -1685,19 +1877,20 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
   // ---- Public routes. ----
 
   router.get('/login', (async (req, res) => {
-    if ((await readSession(req)).session) {
+    const { session } = await readSession(req);
+    const next = safeReturnPath(req.query.next);
+    // A leader session has no home to go to, and an attendee one does not
+    // open check-in: both may sign in again from here.
+    const again =
+      session?.role === 'leader' ||
+      (session?.role === 'attendee' &&
+        next !== undefined &&
+        isCheckinPage(next));
+    if (session && !again) {
       res.redirect(302, HOST_BASE);
       return;
     }
-    send(
-      res,
-      200,
-      hostLoginPage(
-        locals(res).nonce,
-        undefined,
-        safeReturnPath(req.query.next),
-      ),
-    );
+    send(res, 200, hostLoginPage(locals(res).nonce, undefined, next));
   }) as RequestHandler);
 
   // A request post's Dashboard button, step 3 (src/web/requestLink.ts):
@@ -1755,6 +1948,10 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     }
     if (LINK_STATE.test(bound.state)) {
       await linkCallback(req, res, bound.state, bound.verifier);
+      return;
+    }
+    if (isLeaderState(bound.state)) {
+      await leaderCallback(req, res, bound.state, bound.verifier);
       return;
     }
     const next = takeNext(req, res, bound.state);
@@ -1850,7 +2047,11 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
   if (deps.publicPages) {
     const open = express.Router({ caseSensitive: true });
     deps.publicPages(open, {
-      session: async (req) => (await readSession(req)).session,
+      // A leader session is for check-in: a pay page sees nobody signed in.
+      session: async (req) => {
+        const { session } = await readSession(req);
+        return session?.role === 'leader' ? undefined : session;
+      },
       roleIsCurrent: (session) =>
         now() - session.roleCheckedAt < ROLE_RECHECK_MS,
       nonce: (res) => locals(res).nonce,
@@ -1943,6 +2144,48 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     return check;
   };
 
+  /**
+   * The same for a leader session: checkLeader over its two accounts, once
+   * for requests that arrive together. `admitted`: still a leader.
+   */
+  const recheckLeader = (session: HostSession): Promise<Recheck> => {
+    const { userId: meetupMemberId, discordUserId } = session;
+    const flight = `leader:${meetupMemberId}:${discordUserId}`;
+    const inFlight = checks.get(flight);
+    if (inFlight !== undefined) {
+      return inFlight;
+    }
+    const check = (async (): Promise<Recheck> => {
+      const gone: HostResolution = { kind: 'refused', reason: 'not-linked' };
+      try {
+        const checked: LeaderCheck =
+          deps.isLeadership && discordUserId !== null
+            ? await checkLeader(
+                { resolve: deps.resolve, isLeadership: deps.isLeadership },
+                { meetupMemberId, discordUserId },
+              )
+            : { kind: 'refused', reason: 'not on the Leadership Team' };
+        if (checked.kind === 'known') {
+          return { resolution: checked.resolution, admitted: false };
+        }
+        // Any other refusal ends only the session that asked.
+        if (checked.kind === 'refused' && checked.reason === 'banned') {
+          await endSessions(meetupMemberId, checked.reason);
+        }
+        return { resolution: gone, admitted: checked.kind === 'leader' };
+      } catch (error: unknown) {
+        logger.warn(
+          `Host leader re-check failed: ${error instanceof Error ? error.name : 'Error'}`,
+        );
+        return 'unreachable';
+      }
+    })().finally(() => {
+      checks.delete(flight);
+    });
+    checks.set(flight, check);
+    return check;
+  };
+
   /** The pay page a "said"/"unsay" POST names in its body, if it names one. */
   const payPageOfPost = (req: Request): string | undefined => {
     if (req.method !== 'POST' || !PAY_ACTION_PATHS.includes(req.path)) {
@@ -2001,10 +2244,13 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
     const signingOut =
       attendee && req.method === 'POST' && req.path === '/logout';
     if (!signingOut && now() - session.roleCheckedAt >= ROLE_RECHECK_MS) {
-      const checked = await recheck(
-        session.userId,
-        attendee ? { payPath: session.payPath } : false,
-      );
+      const checked =
+        session.role === 'leader'
+          ? await recheckLeader(session)
+          : await recheck(
+              session.userId,
+              attendee ? { payPath: session.payPath } : false,
+            );
       if (checked === 'unreachable') {
         // On the way through for a pay page: the role cannot be checked,
         // so that one page answers in place without it (payRecheck.ts),
@@ -2031,7 +2277,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
       }
       const outcome = checked.resolution;
       const store = await sessions();
-      if (outcome.kind === 'refused' && !attendee) {
+      if (outcome.kind === 'refused' && !attendee && !checked.admitted) {
         await store.destroy(sid);
         forgetSession(res);
         fail(res, 403);
@@ -2141,7 +2387,7 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
    * to their landing page, and anything not on their own list is refused
    * before the member gate or any page sees the request.
    */
-  protectedRouter.use(function hostAttendeeGate(req, res, next) {
+  protectedRouter.use(async function hostAttendeeGate(req, res, next) {
     const { session } = hostLocals(res);
     if (session.role !== 'attendee') {
       next();
@@ -2160,11 +2406,47 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
         (route) => route.method === method && route.path === req.path,
       )
     ) {
+      // Leadership who once signed in from a pay link: check-in needs its
+      // own sign-in.
+      if (
+        safe &&
+        isCheckinPage(req.originalUrl) &&
+        (await leadersMayAsk(session.userId))
+      ) {
+        const address = encodeURIComponent(req.originalUrl);
+        res.redirect(302, `${HOST_BASE}/login?next=${address}`);
+        return;
+      }
       fail(res, 403);
       return;
     }
     next();
-  });
+  } as RequestHandler);
+
+  /** A leader session: the check-in routes, which ask Discord again, and sign-out. */
+  protectedRouter.use(async function hostLeaderGate(req, res, next) {
+    const { session } = hostLocals(res);
+    if (
+      session.role !== 'leader' ||
+      (req.method === 'POST' && req.path === '/logout')
+    ) {
+      next();
+      return;
+    }
+    const flag = CHECKIN_ROUTE.test(req.path)
+      ? await checkinFlag(session)
+      : 'off';
+    if (flag === 'on') {
+      next();
+      return;
+    }
+    // As for a member: a phone keeps a mark answered 503.
+    const wait =
+      flag === 'unknown' &&
+      req.method === 'POST' &&
+      CHECKIN_MARK.test(req.path);
+    fail(res, wait ? 503 : 403, wait ? undefined : LEADER_ONLY_MESSAGE);
+  } as RequestHandler);
 
   /** A member's area is small: anything else is a host page, refused as today. */
   protectedRouter.use(async function hostMemberGate(req, res, next) {

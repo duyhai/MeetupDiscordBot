@@ -258,7 +258,7 @@ four styles.
 | Host an event                       | the request form                         | route `/host/create`              |
 | Event request                       | waiting, published                       | route `/host/requests/:id`        |
 | Wrapped                             | a made-up year                           | `wrappedBody`                     |
-| Sign-in                             | sign-in, and the one from a pay link     | `hostLoginPage`                   |
+| Sign-in                             | sign-in, from a pay link, from check-in  | `hostLoginPage`, `leaderStepPage` |
 | Previews: Not in the previews       | where a link with no story lands         | `render.ts`                       |
 
 Not in it yet (their links land on the note page): other calendar months,
