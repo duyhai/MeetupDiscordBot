@@ -62,6 +62,7 @@ import {
   mirrorDecision,
   postRequest,
 } from '../../lib/hosts/requestPost.js';
+import type { WebVerifyOptions } from '../../lib/hosts/linkMeetup.js';
 import {
   LogEntry,
   logActivity,
@@ -330,15 +331,17 @@ export function productionPublisher(getClient: () => Client | undefined) {
  * The Verify button's steps for "Verify on Discord" on the host dashboard:
  * the same selfOnboardUser → getUserRoles → getBadges, run as the member
  * with their fresh Meetup access token (used here once, never stored), on
- * a context built from the Discord account just linked.
+ * a context built from the Discord account just linked. `options` is the
+ * website's link button (linkMeetup.ts), which saves the link itself.
  */
 export function verifyRunner(
   getClient: () => Client | undefined,
 ): (
   meetupAccessToken: string,
   discordUserId: string,
+  options?: WebVerifyOptions,
 ) => Promise<VerificationSummary> {
-  return async (meetupAccessToken, discordUserId) => {
+  return async (meetupAccessToken, discordUserId, options) => {
     const client = getClient();
     if (!client) {
       throw new Error('Discord client is not ready');
@@ -352,6 +355,7 @@ export function verifyRunner(
       username: user.username,
       attempt: 'host dashboard',
       linkMethod: 'web_link',
+      ...options,
     };
     const meetupClient = new GqlMeetupClient(meetupAccessToken, {
       bypassCache: true,
