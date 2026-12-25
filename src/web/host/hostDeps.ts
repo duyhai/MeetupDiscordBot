@@ -543,6 +543,15 @@ function feeRouteDeps(): FeeRouteDeps {
   return {
     fees: () => PostgresEventFeeRepository.instance(),
     rsvps: feeRsvps,
+    names: async (meetupMemberIds) => {
+      const identity = await PostgresIdentityRepository.instance();
+      const stored = await identity.listMeetupMembers(meetupMemberIds);
+      return new Map(
+        [...stored].flatMap(([id, { name }]): Array<[string, string]> => {
+          return name ? [[id, name]] : [];
+        }),
+      );
+    },
     features: productionFeatures(),
     audit: auditActivity,
     // Where a pay link in an event description points: the public address.
@@ -792,6 +801,12 @@ export function hostRouterFromEnv(
     // The same question the check-in routes ask, for the router's gates.
     checkin: (session) =>
       productionFeatures().decide('check-in', {
+        meetupMemberId: session.userId,
+        leadership: session.staffRoles?.includes('leadership') === true,
+      }),
+    // The same for event fees, for the limit on paid list presses.
+    feePresses: (session) =>
+      productionFeatures().decide('event-fees', {
         meetupMemberId: session.userId,
         leadership: session.staffRoles?.includes('leadership') === true,
       }),

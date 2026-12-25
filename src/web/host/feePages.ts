@@ -3,12 +3,12 @@ import {
   FeeFormErrors,
   Handles,
   METHOD_NAMES,
-  PAY_BY_DAYS,
   PAY_METHODS,
   PayMethod,
   REFUND_LINES,
   RefundLine,
   dollars,
+  openPayByDays,
   payByDate,
   shownHandle,
 } from '../../lib/fees/feeRules.js';
@@ -20,6 +20,7 @@ import { HOST_BASE } from './hostSession.js';
 
 export const FEE_PAGE = `${HOST_BASE}/fee`;
 export const FEE_TELL_PAGE = `${HOST_BASE}/fee/tell`;
+export const FEE_PAID_PAGE = `${HOST_BASE}/fee/paid`;
 /** Shown in the host's preview. Never a real attendee's code. */
 const SAMPLE_CODE = 'K7Q2';
 
@@ -120,10 +121,17 @@ function payByLabel(eventDay: string, days: number): string {
   return `${day} (${days} ${days === 1 ? 'day' : 'days'} before)`;
 }
 
-function payByOptions(view: FeeFormView, eventDay: string): SafeHtml[] {
-  return PAY_BY_DAYS.map((days) => {
+/** Only dates that are not over; the latest one when the picked one is. */
+function payByOptions(
+  view: FeeFormView,
+  eventDay: string,
+  today: string,
+): SafeHtml[] {
+  const open = openPayByDays(eventDay, today);
+  const picked = open.find((days) => String(days) === view.payBy) ?? open[0];
+  return open.map((days) => {
     const label = payByLabel(eventDay, days);
-    return String(days) === view.payBy
+    return days === picked
       ? html`<option value="${days}" selected>${label}</option>`
       : html`<option value="${days}">${label}</option>`;
   });
@@ -297,6 +305,8 @@ export interface SetFeePageInput {
     day: string;
     going: number;
   };
+  /** YYYY-MM-DD in the group's timezone. */
+  today: string;
   hostName: string;
   csrfToken: string;
   view: FeeFormView;
@@ -340,6 +350,12 @@ export function setFeeBody(input: SetFeePageInput): SafeHtml {
                 ${
                   fee
                     ? html`<p>
+                          <a
+                            href="${pageLink(FEE_PAID_PAGE, { event: event.id })}"
+                            >Who paid</a
+                          >
+                        </p>
+                        <p>
                           The fee is still on: people who opened the pay page
                           see that the event was cancelled, with their code, and
                           are told to ask you about a refund. It can no longer
@@ -381,10 +397,15 @@ export function setFeeBody(input: SetFeePageInput): SafeHtml {
         ${
           input.closed === 'started' && fee
             ? html`<p>
-                <a href="${pageLink(FEE_TELL_PAGE, { event: event.id })}"
-                  >The text you pasted for this fee</a
-                >
-              </p>`
+                  <a href="${pageLink(FEE_PAID_PAGE, { event: event.id })}"
+                    >Who paid</a
+                  >
+                </p>
+                <p>
+                  <a href="${pageLink(FEE_TELL_PAGE, { event: event.id })}"
+                    >The text you pasted for this fee</a
+                  >
+                </p>`
             : ''
         }
         <div class="actions">
@@ -429,7 +450,7 @@ export function setFeeBody(input: SetFeePageInput): SafeHtml {
               <label class="f"
                 ><span>Pay by</span
                 ><select name="payBy">
-                  ${payByOptions(view, event.day)}</select
+                  ${payByOptions(view, event.day, input.today)}</select
                 >${errorText(errors.payByDays)}</label
               >
             </div>
@@ -491,6 +512,11 @@ export function setFeeBody(input: SetFeePageInput): SafeHtml {
         ? html`<div class="card">
             <h2>This fee is on</h2>
             <p>
+              <a href="${pageLink(FEE_PAID_PAGE, { event: event.id })}"
+                >Who paid</a
+              >
+            </p>
+            <p>
               <a href="${pageLink(FEE_TELL_PAGE, { event: event.id })}"
                 >Text to paste into your event description</a
               >
@@ -550,6 +576,8 @@ export function feeTemplates(input: {
   /** As people read it: 'Wed, Dec 9'. */
   payBy: string;
   title: string;
+  /** The pay page no longer shows how to pay (HANDLES_SHOWN_DAYS). */
+  payPageClosed?: boolean;
 }): { linkOnly: string; everything: string; reminder: string } {
   const { fee, handles, payUrl, payBy, title } = input;
   const amount = dollars(fee.amountCents);
@@ -565,7 +593,11 @@ export function feeTemplates(input: {
     everything:
       `${first}\n\n${lines.join('\n')}\n` +
       `In the note, put only your code. Get your code here:\n${payUrl}`,
-    reminder: `Reminder: ${title} has a ${amount} fee, due ${payBy}. Pay here: ${payUrl}`,
+    reminder: `Reminder: ${title} has a ${amount} fee, due ${payBy}. ${
+      input.payPageClosed
+        ? 'Message me on Meetup to pay it.'
+        : `Pay here: ${payUrl}`
+    }`,
   };
 }
 
@@ -654,7 +686,7 @@ export function tellBody(input: {
     <p><a href="${feePage}">Change or remove the fee</a></p>`;
 }
 
-/** The line under an event on Home. The paid counts come with the paid list. */
+/** The line under an event on Home. */
 export function homeFeeLine(
   eventId: string,
   fee: EventFee | undefined,
@@ -668,9 +700,10 @@ export function homeFeeLine(
   }
   const tell = pageLink(FEE_TELL_PAGE, { event: eventId });
   const change = pageLink(FEE_PAGE, { event: eventId });
+  const paid = pageLink(FEE_PAID_PAGE, { event: eventId });
   // prettier-ignore
   const links = mine
-    ? html`<span class="links"><a href="${tell}">Text to paste</a> <a href="${change}">Change</a></span>`
+    ? html`<span class="links"><a href="${paid}">Paid list</a> <a href="${tell}">Text to paste</a> <a href="${change}">Change</a></span>`
     : html`<span class="muted">Set by your co-host</span>`;
   return html`<div class="fee-line">
     <span><strong>${dollars(fee.amountCents)} fee</strong></span>
