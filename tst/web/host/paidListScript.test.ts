@@ -12,7 +12,12 @@ import {
 } from '../../../src/web/host/paidListPage.js';
 import { El, Win, windowOf } from './checkinDom.js';
 import { EVENT_ID, sampleFee } from './feeFakes.js';
-import { LIST_NOW, PAID_EVENT, PAID_PAYMENTS } from './paidListWorld.js';
+import {
+  LIST_NOW,
+  PAID_EVENT,
+  PAID_PAYMENTS,
+  changed,
+} from './paidListWorld.js';
 
 const IVY = '6010';
 const JO = '6011';
@@ -20,6 +25,7 @@ const JO = '6011';
 const PAT = '6012';
 
 const inputOf = (payments: FeePayment[]): PaidListPageInput => ({
+  methods: sampleFee().methods,
   event: { id: EVENT_ID, title: 'Sample noodle night', day: '2026-12-11' },
   amountCents: 1500,
   list: buildPaidList(sampleFee(), payments, buildEventRsvps(PAID_EVENT)),
@@ -56,8 +62,27 @@ const saved = (...ids: string[]) =>
   answer({
     ok: true,
     message: 'Sample marked paid',
-    undo: { expect: 'paid', amount: '1500', people: '1' },
+    undo: { expect: 'paid', amount: '1500', people: '1', version: '1' },
     list: paidListPart(inputOf(withPaid(...ids))).value,
+  });
+
+/** The answer to Mark paid for Kit, with `more` changed too. */
+const KIT = '6020';
+const markedPaid = (over: Partial<FeePayment> = {}, ok = true) =>
+  answer({
+    ok,
+    message: 'Sample Kit marked paid',
+    undo: { expect: 'paid', amount: '1500', people: '1', version: '1' },
+    list: paidListPart(
+      inputOf(
+        changed(KIT, {
+          state: 'paid',
+          amountCents: 1500,
+          settledAt: LIST_NOW,
+          ...over,
+        }),
+      ),
+    ).value,
   });
 
 function open(options: { calm?: boolean; clipboard?: object } = {}) {
@@ -84,20 +109,27 @@ function open(options: { calm?: boolean; clipboard?: object } = {}) {
   win.eval(PAID_LIST_SCRIPT.value);
   const row = (id: string) =>
     win.document.querySelector(`[data-pl-row="${id}"]`);
-  const button = (id: string) => row(id).querySelector('button');
+  /** The main button of a row. */
+  const button = (id: string) => row(id).querySelector('.act button');
+  /** What tapping the name opens, and a button in it by its key. */
+  const panel = (id: string) => row(id).querySelector('details');
+  const inner = (id: string, key: string) =>
+    row(id).querySelector(`form[data-pl-tick="${key}"] button`);
   return {
     win,
     fetch,
     row,
     button,
+    panel,
+    inner,
     answerWith: (value: unknown) => waiting.shift()?.(value),
     toast: () => win.document.querySelector('[data-pl-toast]'),
     /** The heading above a person's row. */
     groupOf: (id: string) =>
-      (
-        row(id).parentElement as unknown as { previousElementSibling: El }
-      ).previousElementSibling.textContent
-        ?.replace(/\s+/g, ' ')
+      row(id)
+        .closest('[data-pl-group]')
+        .querySelector('h2')
+        .textContent?.replace(/\s+/g, ' ')
         .trim(),
   };
 }
@@ -139,6 +171,7 @@ describe('PAID_LIST_SCRIPT', () => {
       expect: 'says_paid',
       amount: '1500',
       people: '1',
+      version: '0',
     });
     expect(pageAlive(win)).toBe(true);
   });
@@ -268,7 +301,12 @@ describe('PAID_LIST_SCRIPT', () => {
       answer({
         ok: true,
         message: 'Sample marked paid',
-        undo: { expect: 'refunded', amount: '1500', people: '1' },
+        undo: {
+          expect: 'refunded',
+          amount: '1500',
+          people: '1',
+          version: '7',
+        },
         // The row keeps another button than Undo.
         list: paidListPart(inputOf(PAID_PAYMENTS)).value,
       }),
@@ -286,6 +324,7 @@ describe('PAID_LIST_SCRIPT', () => {
       expect: 'refunded',
       amount: '1500',
       people: '1',
+      version: '7',
     });
   });
 
@@ -463,6 +502,149 @@ describe('PAID_LIST_SCRIPT', () => {
     expect(button(IVY).textContent?.trim()).toBe('Confirm');
     button(IVY).click();
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  });
+
+  it('Mark paid: the row stays where it is, opens and asks how; the answer moves it', async () => {
+    const { win, row, button, panel, inner, groupOf, answerWith, fetch } = open(
+      { calm: true },
+    );
+    button(KIT).focus();
+    button(KIT).click();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+    answerWith(markedPaid());
+    await vi.waitFor(() => expect(row(KIT).textContent).toContain('Paid'));
+    // Still first under Not paid yet, whose count is right already.
+    expect(groupOf(KIT)).toBe('Not paid yet · 2');
+    expect(panel(KIT)?.hasAttribute('open')).toBe(true);
+    expect(win.document.body.textContent).toContain('8 of 12');
+    expect(win.document.activeElement).toBe(button(KIT));
+    // The second press of a double press does nothing here either.
+    inner(KIT, 'how-cash')?.click();
+    await after(50);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await after(750);
+    inner(KIT, 'how-cash')?.focus();
+    inner(KIT, 'how-cash')?.click();
+    expect(inner(KIT, 'how-cash')?.textContent).toBe('Saving');
+    expect(button(KIT).textContent?.trim()).toBe('Undo');
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(sent(fetch, 1)).toMatchObject({
+      member: KIT,
+      action: 'how',
+      expect: 'paid',
+      method: 'cash',
+      seen: '',
+    });
+    answerWith(
+      answer({
+        ok: true,
+        message: 'Saved',
+        undo: null,
+        list: paidListPart(
+          inputOf(
+            changed(KIT, {
+              state: 'paid',
+              amountCents: 1500,
+              settledAt: LIST_NOW,
+              method: 'cash',
+            }),
+          ),
+        ).value,
+      }),
+    );
+    await vi.waitFor(() => expect(groupOf(KIT)).toBe('Paid · 8'));
+    expect(panel(KIT)?.hasAttribute('open')).toBe(false);
+    // The button they pressed is folded away: the name has the focus.
+    expect(win.document.activeElement).toBe(row(KIT).querySelector('summary'));
+  });
+
+  it('skipping "Paid how?": the next press on somebody else moves the row', async () => {
+    const { button, groupOf, answerWith, fetch } = open({ calm: true });
+    button(KIT).click();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+    answerWith(markedPaid());
+    await vi.waitFor(() => expect(groupOf(KIT)).toBe('Not paid yet · 2'));
+    button(IVY).click();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    answerWith(markedPaid());
+    await vi.waitFor(() => expect(groupOf(KIT)).toBe('Paid · 8'));
+  });
+
+  it('the last unpaid person stays in place too', async () => {
+    const { button, groupOf, answerWith, fetch } = open({ calm: true });
+    button(KIT).click();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+    const list = paidListPart(
+      inputOf(
+        changed(KIT, {
+          state: 'paid',
+          amountCents: 1500,
+          settledAt: LIST_NOW,
+        }),
+      ),
+    ).value.replace(/<div data-pl-group="not-paid".*?<\/ul>\s*<\/div>/s, '');
+    expect(list).not.toContain('data-pl-group="not-paid"');
+    answerWith(answer({ ok: true, message: 'Saved', undo: null, list }));
+    await vi.waitFor(() => expect(groupOf(KIT)).toMatch(/^Not paid yet/));
+  });
+
+  it('a press behind the name keeps other open rows open, and closes its own', async () => {
+    const { button, panel, inner, answerWith, fetch } = open({ calm: true });
+    panel(JO)?.setAttribute('open', '');
+    panel(IVY)?.setAttribute('open', '');
+    inner(IVY, 'not-received')?.click();
+    expect(inner(IVY, 'not-received')?.textContent).toBe('Saving');
+    // One press per person at a time.
+    button(IVY).click();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(sent(fetch, 0)).toMatchObject({
+      member: IVY,
+      action: 'not-received',
+      expect: 'says_paid',
+    });
+    answerWith(saved(IVY));
+    await vi.waitFor(() =>
+      expect(button(IVY).textContent?.trim()).toBe('Undo'),
+    );
+    expect(panel(JO)?.hasAttribute('open')).toBe(true);
+    expect(panel(IVY)?.hasAttribute('open')).toBe(false);
+    await after(50);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('refused behind the name: that button comes back as it was', async () => {
+    const { panel, inner, answerWith, toast, fetch } = open();
+    panel('6001')?.setAttribute('open', '');
+    const before = inner('6001', 'how-venmo')?.querySelectorAll('svg');
+    expect([...(before ?? [])]).toHaveLength(1);
+    inner('6001', 'how-venmo')?.click();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+    answerWith(page(503));
+    await vi.waitFor(() => expect(toast().textContent).toContain('not saved'));
+    expect(inner('6001', 'how-venmo')?.textContent?.trim()).toBe('Venmo');
+    const now = inner('6001', 'how-venmo')?.querySelectorAll('svg');
+    expect([...(now ?? [])]).toHaveLength(1);
+    expect(panel('6001')?.hasAttribute('open')).toBe(true);
+  });
+
+  it('the row is gone: the focus stays on the list, on nobody', async () => {
+    const { win, panel, inner, row, answerWith, fetch } = open({ calm: true });
+    panel(PAT)?.setAttribute('open', '');
+    inner(PAT, 'undo')?.focus();
+    inner(PAT, 'undo')?.click();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+    answerWith(
+      answer({
+        ok: true,
+        message: 'Off the list',
+        undo: null,
+        list: paidListPart(
+          inputOf(changed(PAT, { state: 'unpaid', amountCents: null })),
+        ).value,
+      }),
+    );
+    await vi.waitFor(() => expect(row(PAT)).toBeNull());
+    expect(win.document.activeElement?.hasAttribute('data-pl')).toBe(true);
   });
 
   it('copies the reminder where there is a clipboard, and leaves the link alone where not', async () => {

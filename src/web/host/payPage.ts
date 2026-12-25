@@ -261,6 +261,9 @@ function payBody(
     PAY_METHODS.find((m) => m === input.app && view.handles[m] !== undefined) ??
     PAY_METHODS.find((m) => view.handles[m] !== undefined);
   const said = payment.state === 'says_paid';
+  // The host looked, and it was not there.
+  const missing =
+    payment.state === 'unpaid' && payment.notReceivedAt instanceof Date;
   const saidWith = payment.method
     ? ` with ${METHOD_NAMES[payment.method]}`
     : '';
@@ -285,13 +288,18 @@ function payBody(
                 >${
                   said
                     ? `You said you paid${saidWith}${saidOn}`
-                    : 'Not marked paid yet'
+                    : missing
+                      ? html`${host} did not get your payment yet`
+                      : 'Not marked paid yet'
                 }</strong
               ><span
                 >${
                   said
                     ? html`${host} still has to check and tick you off.`
-                    : html`${host} ticks you off after checking.`
+                    : missing
+                      ? html`Check that it was sent. If it was, message ${host}.
+                        If you send it again, press the button.`
+                      : html`${host} ticks you off after checking.`
                 }</span
               >
             </div>

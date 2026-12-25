@@ -1,16 +1,24 @@
 import dayjs from 'dayjs';
 
-import { dollars } from '../../lib/fees/feeRules.js';
+import { PayMethod, dollars } from '../../lib/fees/feeRules.js';
 import {
   PAID_GROUPS,
   PaidGroup,
   PaidList,
   PaidPill,
   PaidRow,
+  PaidWith,
   TickAction,
+  paidWithName,
 } from '../../lib/fees/paidList.js';
 import { tz } from '../../util/timezone.js';
-import { SafeHtml, html, memberText, pageLink } from '../html.js';
+import {
+  SafeHtml,
+  html,
+  memberText,
+  pageLink,
+  paidHowTarget,
+} from '../html.js';
 import { FEE_PAGE, FEE_PAID_PAGE, FEE_TELL_PAGE } from './feePages.js';
 import { dayLabel } from './hostPageKit.js';
 import { HOST_BASE } from './hostSession.js';
@@ -31,17 +39,22 @@ const HEADINGS: Record<PaidGroup, string> = {
   'says-paid': 'Say they paid',
   'not-paid': 'Not paid yet',
   paid: 'Paid',
+  'refunded-going': 'Refunded, still going',
   'paid-not-going': 'Paid, no longer going',
   waitlist: 'Waitlist',
 };
-const BUTTONS: Record<TickAction, string> = {
+type PlainAction = Exclude<TickAction, 'how'>;
+const BUTTONS: Record<PlainAction, string> = {
   confirm: 'Confirm',
+  'not-received': 'Not received',
   'mark-paid': 'Mark paid',
   undo: 'Undo',
   refund: 'Mark refunded',
 };
-const BUTTON_CLASS: Record<TickAction, string> = {
+/** The class of the main button; behind the name all are ghost buttons. */
+const BUTTON_CLASS: Record<PlainAction, string> = {
   confirm: '',
+  'not-received': 'ghost',
   'mark-paid': 'ghost',
   undo: 'undo',
   refund: 'ghost',
@@ -76,38 +89,119 @@ export function shortWhen(when: Date, now: Date): string {
   return then.format('MMM D');
 }
 
-/** '$15 · Venmo · Dec 4', the app by its name alone. */
-function detail(row: PaidRow, now: Date): string {
-  if (row.group === 'waitlist') {
-    return 'Not asked to pay';
+/** The choices for "Paid how?", in the order they are offered. */
+const WAYS: readonly PaidWith[] = [
+  'cash',
+  'venmo',
+  'zelle',
+  'paypal',
+  'cashapp',
+];
+
+/** What the host may answer to "Paid how?" for this row. */
+export const waysFor = (
+  row: Pick<PaidRow, 'method'>,
+  methods: readonly PayMethod[],
+): PaidWith[] =>
+  WAYS.filter(
+    (way) =>
+      way === 'cash' ||
+      methods.includes(way) ||
+      // Already recorded, though the fee no longer takes it.
+      way === row.method,
+  );
+
+const day = (at: Date) => tz(dayjs(at)).format('MMM D');
+
+/** '$15', and what they owe now when that is more. */
+function money(row: PaidRow): string {
+  const was = dollars(row.amountCents);
+  if (row.owesNow === undefined) {
+    return was;
   }
-  if (row.refund) {
-    const { amountCents, at } = row.refund;
-    const on = at === null ? '' : ` on ${tz(dayjs(at)).format('MMM D')}`;
-    return `${dollars(row.amountCents)} · refunded ${dollars(amountCents)}${on}`;
+  const { people, amountCents } = row.owesNow;
+  return people > 1
+    ? `${was}, now ${dollars(amountCents)} for ${people}`
+    : `${was}, fee is now ${dollars(amountCents)}`;
+}
+
+function refunded(row: PaidRow): string | undefined {
+  if (!row.refund) {
+    return undefined;
+  }
+  const { amountCents, at } = row.refund;
+  if (amountCents === row.amountCents) {
+    return `refunded${at === null ? '' : ` ${day(at)}`}`;
+  }
+  return `refunded ${dollars(amountCents)}${at === null ? '' : ` on ${day(at)}`}`;
+}
+
+/** '$15 · Venmo · Dec 4 · K7Q2', the app by its name alone. */
+function detail(row: PaidRow, now: Date): SafeHtml {
+  if (row.group === 'waitlist') {
+    return html`Not asked to pay`;
   }
   const settled = row.state === 'paid' || row.state === 'refunded';
-  return [
-    dollars(row.amountCents),
-    row.state === 'unpaid' && row.opened ? 'opened the page' : undefined,
-    row.method ?? undefined,
-    row.when === null
+  const again = refunded(row);
+  const after = [
+    again,
+    row.notReceived
+      ? 'not received'
+      : row.state === 'unpaid' && row.opened
+        ? 'opened the page'
+        : undefined,
+    again === undefined && row.method !== null
+      ? paidWithName(row.method)
+      : undefined,
+    again !== undefined || row.when === null
       ? undefined
       : settled
-        ? tz(dayjs(row.when)).format('MMM D')
+        ? day(row.when)
         : shortWhen(row.when, now),
     row.state === 'says_paid' && row.going === false
       ? 'no longer going'
       : undefined,
-  ]
-    .filter((part) => part !== undefined)
-    .join(' · ');
+  ].filter((part) => part !== undefined);
+  // Words, not a button: tapping the person opens the question.
+  const ask =
+    row.state === 'paid' && row.method === null
+      ? html`<span class="pl-ask"> · <u>Paid how?</u></span>`
+      : '';
+  const code =
+    row.code === null
+      ? html` <span class="nowrap">· no code yet</span>`
+      : html` <span class="nowrap"
+          >· <span class="code">${row.code}</span></span
+        >`;
+  return html`${money(row)}${ask}${after.map((part) => ` · ${part}`)}${code}`;
 }
 
 const tick = () =>
   html`<svg class="pl-tick" viewBox="0 0 12 12" aria-hidden="true">
     <path d="M2 6.5 4.8 9.3 10 3" />
   </svg>`;
+
+/** What each button behind the name does, in a line beside it. */
+function why(row: PaidRow, action: PlainAction): string {
+  switch (action) {
+    case 'not-received':
+      return `You looked and the money is not there. ${
+        {
+          'not-paid': 'Goes back to Not paid yet.',
+          refunded: 'Goes back to Refunded.',
+          'off-list': 'Takes them off this list.',
+        }[row.withoutIt]
+      }`;
+    case 'refund':
+      return 'You gave the money back.';
+    case 'undo':
+      return row.state === 'refunded'
+        ? 'You marked this refunded by mistake. Goes back to Paid.'
+        : 'You marked this paid by mistake. The money never came.';
+    default:
+      return 'They paid you again.';
+  }
+}
 
 export interface PaidListPageInput {
   event: {
@@ -117,6 +211,8 @@ export interface PaidListPageInput {
     day: string;
   };
   amountCents: number;
+  /** The ways to pay this fee takes. */
+  methods: readonly PayMethod[];
   list: PaidList;
   csrfToken: string;
   now: Date;
@@ -132,51 +228,148 @@ export interface PaidListPageInput {
   notice?: 'done' | 'stale' | 'not-now';
 }
 
+/**
+ * One press as an ordinary form, so it works without scripts. `key` names
+ * the button within its row, for PAID_LIST_SCRIPT.
+ */
+function pressForm(
+  input: PaidListPageInput,
+  row: PaidRow,
+  action: TickAction,
+  key: string,
+  button: SafeHtml,
+  way?: PaidWith,
+): SafeHtml | '' {
+  const quote = row.can[action];
+  if (quote === undefined) {
+    return '';
+  }
+  return html`<form
+    method="post"
+    action="${pageLink(`${FEE_PAID_PAGE}/tick`)}"
+    data-pl-tick="${key}"
+  >
+    <input type="hidden" name="_csrf" value="${input.csrfToken}" />
+    <input type="hidden" name="event" value="${input.event.id}" />
+    <input type="hidden" name="member" value="${row.meetupMemberId}" />
+    <input type="hidden" name="action" value="${action}" />
+    <input type="hidden" name="expect" value="${row.state}" />
+    <input type="hidden" name="amount" value="${quote.amountCents}" />
+    <input type="hidden" name="people" value="${quote.people}" />
+    <input type="hidden" name="version" value="${row.version}" />
+    ${
+      way === undefined
+        ? ''
+        : html`<input type="hidden" name="method" value="${way}" />
+            <input type="hidden" name="seen" value="${row.method ?? ''}" />`
+    }
+    ${button}
+  </form>`;
+}
+
+/** "Paid how?": saved as paid already, so it can be left alone. */
+function howPart(input: PaidListPageInput, row: PaidRow): SafeHtml {
+  return html`<div
+    class="pl-how"
+    role="group"
+    aria-label="Paid how? ${row.name}"
+    data-pl-how
+  >
+    ${paidHowTarget(row.meetupMemberId)}<b>Paid how?</b>
+    ${waysFor(row, input.methods).map((way) => {
+      const on = way === row.method;
+      return pressForm(
+        input,
+        row,
+        'how',
+        `how-${way}`,
+        html`<button
+          type="submit"
+          class="ghost${on ? ' on' : ''}"
+          aria-pressed="${on ? 'true' : 'false'}"
+        >
+          ${on ? tick() : ''}${paidWithName(way)}
+        </button>`,
+        way,
+      );
+    })}
+  </div>`;
+}
+
+/** What tapping the person opens: every press but the main one. */
+function panel(input: PaidListPageInput, row: PaidRow): SafeHtml {
+  return html`<div class="pl-panel">
+    ${row.more.map((action) => {
+      if (action === 'how') {
+        return howPart(input, row);
+      }
+      return html`<div class="pl-do">
+        ${pressForm(
+          input,
+          row,
+          action,
+          action,
+          html`<button
+            type="submit"
+            class="ghost"
+            aria-label="${BUTTONS[action]}: ${row.name}. ${why(row, action)}"
+          >
+            ${BUTTONS[action]}
+          </button>`,
+        )}<span class="why" aria-hidden="true">${why(row, action)}</span>
+      </div>`;
+    })}
+  </div>`;
+}
+
 function rowItem(input: PaidListPageInput, row: PaidRow): SafeHtml {
   const { action } = row;
-  const quote = action === null ? undefined : row.can[action];
-  const guests = row.people > 1 ? ` +${row.people - 1}` : '';
-  const paid = row.pill === 'Paid';
-  return html`<li
-    class="${row.group === 'waitlist' ? 'waiting' : ''}"
-    data-pl-row="${row.meetupMemberId}"
-  >
-    <div class="who">
-      <strong>${memberText(row.name)}${guests}</strong>
-      <span class="${PILL_CLASS[row.pill]}"
-        >${paid ? tick() : ''}${row.pill}</span
-      >
-      <span class="sub">${detail(row, input.now)}</span>
-    </div>
-    <span class="code">${row.code ?? ''}</span>
+  const people = row.owesNow?.people ?? row.people;
+  const guests = people > 1 ? ` +${people - 1}` : '';
+  const opens = row.more.length > 0;
+  // No block element: this is also what a <summary> may hold.
+  const who = html`<span class="who">
+    <strong>${memberText(row.name)}${guests}</strong>
+    <span class="${PILL_CLASS[row.pill]}"
+      >${row.pill === 'Paid' ? tick() : ''}${row.pill}</span
+    >
+    ${opens ? html`<span class="chev" aria-hidden="true"></span>` : ''}
+    <span class="sub">${detail(row, input.now)}</span>
+  </span>`;
+  const classes = [
+    row.group === 'waitlist' ? 'waiting' : '',
+    // How much room the button on the right needs.
+    action === 'refund' ? 'wide' : '',
+    action === 'undo' ? 'slim' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return html`<li class="${classes}" data-pl-row="${row.meetupMemberId}">
+    ${
+      opens
+        ? html`<details>
+            <summary>${who}</summary>
+            ${panel(input, row)}
+          </details>`
+        : who
+    }
     <div class="act">
       ${
-        action === null || quote === undefined
+        action === null || action === 'how'
           ? ''
-          : html`<form
-              method="post"
-              action="${pageLink(`${FEE_PAID_PAGE}/tick`)}"
-              data-pl-tick
-            >
-              <input type="hidden" name="_csrf" value="${input.csrfToken}" />
-              <input type="hidden" name="event" value="${input.event.id}" />
-              <input
-                type="hidden"
-                name="member"
-                value="${row.meetupMemberId}"
-              />
-              <input type="hidden" name="action" value="${action}" />
-              <input type="hidden" name="expect" value="${row.state}" />
-              <input type="hidden" name="amount" value="${quote.amountCents}" />
-              <input type="hidden" name="people" value="${quote.people}" />
-              <button
+          : pressForm(
+              input,
+              row,
+              action,
+              action,
+              html`<button
                 type="submit"
                 class="${BUTTON_CLASS[action]}"
                 aria-label="${BUTTONS[action]}: ${row.name}"
               >
                 ${BUTTONS[action]}
-              </button>
-            </form>`
+              </button>`,
+            )
       }
     </div>
   </li>`;
@@ -197,7 +390,9 @@ function groupBlock(input: PaidListPageInput, group: PaidGroup): SafeHtml | '' {
   if (rows.length === 0) {
     return '';
   }
-  return html`<h2 class="pl-grp">
+  const noCode = group === 'not-paid' && rows.some((row) => row.code === null);
+  return html`<div data-pl-group="${group}">
+    <h2 class="pl-grp">
       ${headingOf(group, rows)}
       ${
         group === 'says-paid'
@@ -205,9 +400,17 @@ function groupBlock(input: PaidListPageInput, group: PaidGroup): SafeHtml | '' {
           : `· ${rows.length}`
       }
     </h2>
+    ${
+      noCode
+        ? html`<p class="pl-hint">
+            People get a code when they open the pay link.
+          </p>`
+        : ''
+    }
     <ul class="pl">
       ${rows.map((row) => rowItem(input, row))}
-    </ul>`;
+    </ul>
+  </div>`;
 }
 
 /**
@@ -283,7 +486,7 @@ export function paidListPart(input: PaidListPageInput): SafeHtml {
   </div>`;
 }
 
-/** Who paid (mockup fees-05, B grouped, v2). */
+/** Who paid (mockups fees-05, B grouped, v2, and fees-row, B). */
 export function paidListBody(input: PaidListPageInput): SafeHtml {
   const { event } = input;
   return html`<p class="crumb">

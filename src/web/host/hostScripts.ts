@@ -96,8 +96,8 @@ export const TIMELINE_SCRIPT = staticRaw`(function(){if(window.__hostTimeline)re
 export const FEE_PREVIEW_SCRIPT = staticRaw`(function(){var f=document.querySelector('form[data-fee-form]'),p=document.querySelector('[data-fee-preview]');if(!f||!p){return;}var M=['venmo','paypal','zelle','cashapp'];function q(s){return p.querySelector(s);}function draw(){var a=f.elements.amount.value.trim().replace(/^[$]/,''),n=q('[data-preview-amount]');if(n&&/^[0-9]{1,3}([.][0-9]{1,2})?$/.test(a)){var parts=a.split('.');n.textContent='$'+String(Number(parts[0]))+(parts[1]&&Number(parts[1])>0?'.'+(parts[1]+'0').slice(0,2):'');}var c=q('[data-preview-covers]');if(c){c.textContent=f.elements.covers.value.trim();}var first=null;M.forEach(function(m){var box=f.elements[m+'_on'],on=!!box&&box.checked,pill=q('[data-preview-method="'+m+'"]');if(pill){pill.hidden=!on;}if(on&&!first){first=m;}});var row=q('[data-preview-handle]');if(row){row.hidden=!first;if(first){var b=f.querySelector('[data-method-name="'+first+'"]');q('[data-preview-handle-name]').textContent=b?b.textContent:'';q('[data-preview-handle-value]').textContent=f.elements[first].value.trim();}}}f.addEventListener('input',draw);f.addEventListener('change',draw);})();`;
 
 /**
- * The paid list (paidListPage.ts): Confirm, Mark paid, Undo and Mark
- * refunded without a page load. Each is an ordinary form that works alone;
+ * The paid list (paidListPage.ts): its presses, on the row and behind the
+ * name, without a page load. Each is an ordinary form that works alone;
  * this, when it runs:
  *   - sends the press in the background (Accept: application/json). Only the
  *     pressed button waits, saying Saving; a second press on it does nothing.
@@ -110,6 +110,13 @@ export const FEE_PREVIEW_SCRIPT = staticRaw`(function(){var f=document.querySele
  *     for 0.7 seconds more, presses on it do nothing: its button has turned
  *     into Undo under the finger. The focus stays, and is free to move on.
  *     Holding Enter is one press;
+ *   - after Mark paid the row stays where it is, opened, because it now asks
+ *     "Paid how?". That is saved as paid already: the next answer, to that
+ *     question or to a press on somebody else, moves the row to Paid;
+ *   - people whose name was opened stay open through a new list, except the
+ *     one just pressed. The focus stays on the same button, or goes to the
+ *     name when that button is folded away, or to the list when the person
+ *     is no longer on it;
  *   - for 0.7 seconds after the list changed, takes no tap or click on any
  *     row: another person may now be where the last tap was. The keyboard
  *     is free, because its press goes to the row with the focus (the click
@@ -135,7 +142,10 @@ if(!root||!toast||typeof window.fetch!=='function'||typeof window.DOMParser!=='f
 var calm=!!window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 var chain=Promise.resolve(),waiting={},quiet={},still=0,hide=0;
 function rowOf(id){return root.querySelector('[data-pl-row="'+id+'"]');}
-function formOf(id){var r=rowOf(id);return r&&r.querySelector('form[data-pl-tick]');}
+function formOf(id,key){var r=rowOf(id);
+  return r&&r.querySelector(key?'form[data-pl-tick="'+key+'"]':'.act form[data-pl-tick]');}
+function buttonOf(id,key){var f=formOf(id,key);return f&&f.querySelector('button');}
+function idOf(r){return r.getAttribute('data-pl-row');}
 function wait(ms){return new Promise(function(done){setTimeout(done,ms);});}
 function say(text,undoId,undo){
   clearTimeout(hide);toast.textContent='';
@@ -152,27 +162,60 @@ function say(text,undoId,undo){
   hide=setTimeout(function(){toast.textContent='';},undoId?8000:12000);
 }
 function saving(id){
-  var f=formOf(id),b=f&&f.querySelector('button');if(!b){return;}
-  waiting[id]={text:b.textContent,label:b.getAttribute('aria-label')};
+  var w=waiting[id],b=buttonOf(id,w.key);if(!b){return;}
+  w.kept=Array.prototype.slice.call(b.childNodes);w.label=b.getAttribute('aria-label');
   b.textContent='Saving';b.setAttribute('aria-label','Saving');
   b.setAttribute('aria-disabled','true');b.classList.add('pl-saving');
 }
 function restore(id){
-  var was=waiting[id],f=formOf(id),b=f&&f.querySelector('button');delete waiting[id];
-  if(!was||!b){return;}
-  b.textContent=was.text;b.setAttribute('aria-label',was.label);
+  var was=waiting[id],b=was&&buttonOf(id,was.key);delete waiting[id];
+  if(!b||!was.kept){return;}
+  b.replaceChildren.apply(b,was.kept);
+  if(was.label===null){b.removeAttribute('aria-label');}else{b.setAttribute('aria-label',was.label);}
   b.removeAttribute('aria-disabled');b.classList.remove('pl-saving');
 }
 function focused(){
   var a=document.activeElement,r=a&&root.contains(a)&&a.closest('[data-pl-row]');
-  return r?r.getAttribute('data-pl-row'):'';
+  if(!r){return null;}
+  var f=a.closest('form[data-pl-tick]');
+  return {id:idOf(r),key:!f?'name':f.closest('.act')?'':f.getAttribute('data-pl-tick')};
 }
-function refocus(id){
-  var b=id&&formOf(id)&&formOf(id).querySelector('button');
-  if(b){b.focus({preventScroll:true});}
+function refocus(at){
+  if(!at){return;}
+  var r=rowOf(at.id),b=null;
+  if(r&&at.key!=='name'){b=buttonOf(at.id,at.key);if(b&&b.closest('details:not([open])')){b=null;}}
+  b=b||(r&&(r.querySelector('summary')||r.querySelector('button')));
+  if(!b){root.setAttribute('tabindex','-1');b=root;}
+  b.focus({preventScroll:true});
 }
-function swap(fresh){
+/* The new row of someone just marked paid, back where the old one is. */
+function hold(fresh,id){
+  var old=rowOf(id),row=fresh.querySelector('[data-pl-row="'+id+'"]');
+  var from=old&&old.closest('[data-pl-group]'),d=row&&row.querySelector('details');
+  if(!from||!d){return false;}
+  var was=row.closest('[data-pl-group]'),name=from.getAttribute('data-pl-group');
+  if(was.getAttribute('data-pl-group')===name){d.setAttribute('open','');return true;}
+  var to=fresh.querySelector('[data-pl-group="'+name+'"]');
+  if(!to){
+    to=from.cloneNode(true);to.querySelector('ul').replaceChildren();
+    var next=from.nextElementSibling,before=null;
+    while(next&&!before){
+      before=next.hasAttribute('data-pl-group')&&fresh.querySelector('[data-pl-group="'+next.getAttribute('data-pl-group')+'"]');
+      next=next.nextElementSibling;}
+    if(!before){before=was;}
+    before.before(to);
+  }
+  var list=to.querySelector('ul'),prev=old.previousElementSibling,after=null;
+  while(prev&&!after){after=list.querySelector('[data-pl-row="'+idOf(prev)+'"]');prev=prev.previousElementSibling;}
+  if(after){after.after(row);}else{list.prepend(row);}
+  if(!was.querySelector('[data-pl-row]')){was.remove();}
+  d.setAttribute('open','');return true;
+}
+function swap(fresh,closed){
   var tops={},at=focused();
+  root.querySelectorAll('[data-pl-row] details[open]').forEach(function(d){
+    var id=idOf(d.closest('[data-pl-row]')),same=fresh.querySelector('[data-pl-row="'+id+'"] details');
+    if(same&&id!==closed){same.setAttribute('open','');}});
   root.querySelectorAll('[data-pl-row]').forEach(function(r){
     tops[r.getAttribute('data-pl-row')]=r.getBoundingClientRect().top;});
   root.replaceChildren.apply(root,Array.prototype.slice.call(fresh.childNodes));
@@ -185,26 +228,32 @@ function swap(fresh){
     if(by&&r.animate){r.animate([{transform:'translateY('+by+'px)'},{transform:'none'}],{duration:320,easing:'ease-out'});}
   });
 }
-function draw(markup,id,worked){
+function draw(markup,id,worked,asks){
   var fresh=new DOMParser().parseFromString(markup,'text/html').querySelector('[data-pl]');
   if(!fresh){return Promise.resolve();}
   var old=rowOf(id),next=fresh.querySelector('[data-pl-row="'+id+'"]');
-  if(!worked||calm||!old||!next){swap(fresh);return Promise.resolve();}
+  if(worked&&asks&&hold(fresh,id)){
+    if(!calm){next.classList.add('pl-flash');}
+    swap(fresh,'');
+    var how=next.querySelector('[data-pl-how]');
+    if(how&&how.scrollIntoView){how.scrollIntoView({block:'nearest'});}
+    return Promise.resolve();}
+  if(!worked||calm||!old||!next){swap(fresh,worked?id:'');return Promise.resolve();}
   var at=focused(),green=next.cloneNode(true);green.classList.add('pl-flash');
-  old.replaceWith(green);refocus(at===id?id:'');
-  return wait(330).then(function(){swap(fresh);});
+  old.replaceWith(green);refocus(at&&at.id===id?at:null);
+  return wait(330).then(function(){swap(fresh,id);});
 }
 function answered(id,a){
   if(!a.list){
-    if(a.ok){delete waiting[id];restoreLost(id);}else{restore(id);}
+    if(a.ok){restoreLost(id);delete waiting[id];}else{restore(id);}
     say(a.message,'');return undefined;
   }
-  delete waiting[id];quiet[id]=Date.now()+(calm?700:1030);
+  var asks=waiting[id]&&waiting[id].asks;delete waiting[id];quiet[id]=Date.now()+(calm?700:1030);
   say(a.message,a.ok&&a.undo?id:'',a.undo);
-  return draw(a.list,id,a.ok);
+  return draw(a.list,id,a.ok,asks);
 }
 function restoreLost(id){
-  var f=formOf(id),b=f&&f.querySelector('button');
+  var b=buttonOf(id,waiting[id].key);
   if(b){b.textContent='Saved';b.setAttribute('aria-label','Saved');b.classList.remove('pl-saving');}
 }
 function refused(id,status){
@@ -231,6 +280,7 @@ function press(f,id,undo){
   if(waiting[id]||(!undo&&Date.now()<quiet[id])){return;}
   var url=f.getAttribute('action'),body=new URLSearchParams(new FormData(f));
   if(undo){body.set('action','undo');Object.keys(undo).forEach(function(k){body.set(k,undo[k]);});}
+  waiting[id]={key:undo||f.closest('.act')?'':f.getAttribute('data-pl-tick'),asks:body.get('action')==='mark-paid'};
   body=body.toString();saving(id);
   chain=chain.then(function(){return send(id,url,body);});
 }
@@ -243,7 +293,7 @@ root.addEventListener('submit',function(e){
   e.preventDefault();press(f,r.getAttribute('data-pl-row'));
 });
 root.addEventListener('keydown',function(e){
-  if(e.repeat&&e.key==='Enter'&&e.target.closest('[data-pl-tick]')){e.preventDefault();}
+  if(e.repeat&&e.key==='Enter'&&e.target.closest('[data-pl-tick],summary')){e.preventDefault();}
 });
 root.addEventListener('click',function(e){
   var link=e.target.closest('[data-pl-copy]'),t=root.querySelector('[data-pl-reminder]');

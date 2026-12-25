@@ -21,6 +21,7 @@ export const payment = (
   saidAt: null,
   settledAt: null,
   refundedAt: null,
+  version: 0,
   ...over,
 });
 

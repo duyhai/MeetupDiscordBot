@@ -15,10 +15,12 @@ import {
 } from '../../lib/fees/feeRules.js';
 import {
   PaidRow,
+  PaidWith,
   Quote,
   TICK_ACTIONS,
   TickAction,
   buildPaidList,
+  paidWithName,
   rowOf,
 } from '../../lib/fees/paidList.js';
 import { EventNotFoundError, EventRsvps } from '../../lib/fees/rsvpRead.js';
@@ -61,6 +63,7 @@ import {
   TICK_STALE,
   paidListBody,
   paidListPart,
+  waysFor,
 } from './paidListPage.js';
 
 const logger = new Logger({ name: 'hostDashboard' });
@@ -78,6 +81,7 @@ export type FeeStore = Pick<
   | 'refreshEventStart'
   | 'paymentsOf'
   | 'tick'
+  | 'setPaidHow'
 >;
 
 /**
@@ -170,7 +174,9 @@ function tell(deps: FeeRouteDeps, title: string, description: string): void {
  *   GET  /fee/paid?event=<id>     who paid; the fee's own host only
  *   POST /fee/paid/tick           one press on that list; 303 back to it, or
  *                                 { ok, message, undo, list } as JSON,
- *                                 undo being the press that takes it back
+ *                                 undo being the press that takes it back.
+ *                                 Without scripts, Mark paid goes back to
+ *                                 #how-<member>, which opens "Paid how?"
  *   POST /fee/handles/delete      delete my saved handles
  *
  * CSRF, Origin and the action rate limit are the router's unsafe-method
@@ -595,6 +601,7 @@ export function registerFeeRoutes(
     return {
       event: { id: eventId, title, day },
       amountCents: fee.amountCents,
+      methods: fee.methods,
       list: await list(),
       csrfToken: session.csrfToken,
       now: now(),
@@ -647,14 +654,22 @@ export function registerFeeRoutes(
   }) as RequestHandler);
 
   /** What a press did, by the row it was pressed on. */
-  const tickSaid = (row: PaidRow, action: TickAction): string => {
+  const tickSaid = (
+    row: PaidRow,
+    action: TickAction,
+    way?: PaidWith,
+  ): string => {
     switch (action) {
+      case 'how':
+        return `Saved: ${row.name} paid with ${way ? paidWithName(way) : ''}`;
       case 'undo':
         return row.state === 'refunded'
           ? `${row.name} is back to paid`
-          : row.state === 'says_paid'
-            ? `${row.name} is back to not paid`
-            : `${row.name} is no longer marked paid`;
+          : `${row.name} is no longer marked paid`;
+      case 'not-received':
+        return row.withoutIt === 'refunded'
+          ? `${row.name} is back to refunded`
+          : `${row.name} is back to not paid`;
       case 'refund':
         return `${row.name} marked refunded`;
       default:
@@ -684,6 +699,24 @@ export function registerFeeRoutes(
     return quote;
   };
 
+  /** A press for someone who is no longer on the list. */
+  async function gone(
+    res: Response,
+    req: express.Request,
+    loaded: LoadedPaid,
+  ): Promise<void> {
+    if (req.accepts(['html', 'json']) !== 'json') {
+      const back = { event: loaded.eventId, done: 'stale' };
+      res.redirect(303, pageLink(FEE_PAID_PAGE, back).href);
+      return;
+    }
+    const list = paidListPart(await paidInput(loaded)).value;
+    res
+      .set('Cache-Control', 'no-store')
+      .status(409)
+      .json({ ok: false, message: TICK_STALE, undo: null, list });
+  }
+
   router.post('/fee/paid/tick', hostsInAudience, (async (req, res, next) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const action = TICK_ACTIONS.find((known) => known === body.action);
@@ -699,9 +732,17 @@ export function registerFeeRoutes(
     let row: PaidRow | undefined;
     let done = false;
     let refused = TICK_STALE;
+    let way: PaidWith | undefined;
     try {
       row = rowOf(await list(), String(body.member));
       if (!row) {
+        const member = String(body.member);
+        const stored = await store.paymentsOf(fee.id);
+        if (stored.some((payment) => payment.meetupMemberId === member)) {
+          // They left the list since, for instance by this press's twin.
+          await gone(res, req, loaded);
+          return;
+        }
         // Not on this list: never a way to add someone to it.
         next('route');
         return;
@@ -709,45 +750,77 @@ export function registerFeeRoutes(
       const people = /^[0-9]{1,2}$/.test(String(body.people))
         ? Number(body.people)
         : 0;
-      const quote = quoteOf(row, action, fee, people);
-      if (row.state === body.expect && quote === undefined) {
+      way =
+        action === 'how'
+          ? waysFor(row, fee.methods).find((known) => known === body.method)
+          : undefined;
+      const quote =
+        action === 'how' && way === undefined
+          ? undefined
+          : quoteOf(row, action, fee, people);
+      // The very claim or payment their page showed, not one like it.
+      const asSeen =
+        row.state === body.expect && String(row.version) === body.version;
+      if (asSeen && quote === undefined) {
         // The row is what they saw: it is the press that does not fit.
         refused = TICK_NOT_NOW;
       }
       // Only what the host saw is recorded: its state, amount and people.
-      done =
-        row.state === body.expect &&
+      if (
+        asSeen &&
         quote !== undefined &&
         quote.people === people &&
-        String(quote.amountCents) === body.amount &&
-        (await store.tick({
+        String(quote.amountCents) === body.amount
+      ) {
+        const press = {
           feeId: fee.id,
           meetupMemberId: row.meetupMemberId,
           actor: session.userId,
-          action,
-          expect: row.state,
           ...quote,
-        }));
+          version: row.version,
+        };
+        if (action !== 'how') {
+          done = await store.tick({ ...press, action, expect: row.state });
+        } else if (
+          way !== undefined &&
+          // Over the answer their page showed: a newer one is not replaced.
+          (body.seen === (row.method ?? '') || row.method === way)
+        ) {
+          done = await store.setPaidHow({
+            ...press,
+            method: way,
+            seen: row.method,
+          });
+        }
+      }
     } catch (error: unknown) {
       storeDown(res, error);
       return;
     }
     if (req.accepts(['html', 'json']) !== 'json') {
-      res.redirect(
-        303,
-        pageLink(FEE_PAID_PAGE, {
-          event: eventId,
-          done: done ? '1' : refused === TICK_STALE ? 'stale' : 'no',
-        }).href,
-      );
+      const { href } = pageLink(FEE_PAID_PAGE, {
+        event: eventId,
+        done: done ? '1' : refused === TICK_STALE ? 'stale' : 'no',
+      });
+      // A browser opens the closed part that holds the place it goes to.
+      const ask = done && action === 'mark-paid';
+      res.redirect(303, ask ? `${href}#how-${row.meetupMemberId}` : href);
       return;
     }
-    const said = done ? tickSaid(row, action) : refused;
+    let said = done ? tickSaid(row, action, way) : refused;
     res.set('Cache-Control', 'no-store');
     try {
       const input = await paidInput(loaded);
       const after = rowOf(input.list, row.meetupMemberId);
-      const back = done && action !== 'undo' ? after?.can.undo : undefined;
+      if (done && !after) {
+        said += '. Nothing is left to settle, so they are off this list';
+      }
+      // Only what this press did: never an Undo that would unpay someone
+      // after "Paid how?".
+      const undoable = ['confirm', 'mark-paid', 'refund'].includes(action);
+      // Nor one for a change somebody made since.
+      const own = after?.version === row.version + 1;
+      const back = done && undoable && own ? after?.can.undo : undefined;
       res.status(done ? 200 : 409).json({
         ok: done,
         message: said,
@@ -757,6 +830,7 @@ export function registerFeeRoutes(
                 expect: after.state,
                 amount: String(back.amountCents),
                 people: String(back.people),
+                version: String(after.version),
               }
             : null,
         list: paidListPart(input).value,

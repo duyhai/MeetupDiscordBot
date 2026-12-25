@@ -1612,19 +1612,45 @@ progress.pl-bar::-webkit-progress-value{background:var(--btn);border-radius:999p
 progress.pl-bar::-moz-progress-bar{background:var(--btn);border-radius:999px}
 .pl-grp{display:flex;align-items:center;gap:var(--s1);margin:var(--s4) 0 var(--s1);font-size:var(--t-sm);font-weight:700;
 letter-spacing:.05em;text-transform:uppercase;color:var(--muted)}
-.pl-sum+.pl-grp{margin-top:var(--s2)}
+.pl-sum+div>.pl-grp{margin-top:var(--s2)}
 .pl-grp .count{display:inline-grid;place-items:center;min-width:1.35rem;height:1.35rem;margin-left:var(--s1);
 padding:0 .3rem;border-radius:var(--radius-pill);background:var(--attn);color:var(--attn-soft);font-size:.75rem;
 letter-spacing:0;line-height:1}
 .pl{list-style:none;margin:0;padding:0}
-.pl li{display:grid;grid-template-columns:minmax(0,1fr) 4rem minmax(6.5rem,auto);gap:var(--s3);align-items:center;
-min-height:49px;padding:6px 0;border-top:1px solid var(--line)}
+.pl li{position:relative;border-top:1px solid var(--line)}
 .pl li:first-child{border-top:0}
 .pl .who{display:flex;flex-wrap:wrap;align-items:center;gap:2px var(--s2);min-width:0}
+.pl li>.who,.pl summary{box-sizing:border-box;min-height:49px;padding:6px 6.6rem 6px 0}
+.pl li.wide>.who,.pl li.wide summary{padding-right:8.2rem}
+.pl li.slim summary{padding-right:3.4rem}
+.pl li.waiting>.who{padding-right:0}
 .pl .who strong{overflow-wrap:anywhere}
 .pl .sub{font-size:var(--t-sm);color:var(--muted)}
-.pl .code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--t-sm);color:var(--muted)}
-.pl .act{justify-self:end}
+.pl .code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--fg)}
+.pl .nowrap{white-space:nowrap}
+.pl-ask u{color:var(--accent);text-underline-offset:2px}
+.pl details[open] .pl-ask{display:none}
+/* Tap the person: the arrow, and what opens under the row. */
+.pl details{margin:0}
+.pl summary{display:flex;align-items:center;font-weight:400;list-style:none}
+.pl summary::-webkit-details-marker{display:none}
+.pl .chev{order:3;width:.5em;height:.5em;margin:-4px 0 0 2px;border:solid var(--muted);border-width:0 2px 2px 0;
+transform:rotate(45deg)}
+.pl details[open] .chev{margin-top:4px;transform:rotate(-135deg)}
+.pl-panel{display:grid;gap:var(--s3);margin:0 0 var(--s3);padding:var(--s3);border-radius:var(--radius-ctl);
+background:var(--raised)}
+.pl-panel form{margin:0}
+.pl-panel button{min-height:44px;background:var(--surface)}
+.pl-how{display:flex;flex-wrap:wrap;align-items:center;gap:6px;scroll-margin:8rem 0 11rem}
+.pl-target{position:absolute;scroll-margin-top:8rem}
+.pl-how b{font-size:var(--t-sm)}
+.pl-how button{gap:0;padding:4px 9px;font-size:var(--t-sm)}
+.pl-how button.on{color:var(--ok-ink);background:var(--ok-soft);border-color:var(--ok-ink)}
+.pl-do{display:flex;align-items:center;gap:var(--s3)}
+.pl-do .why{font-size:var(--t-sm);color:var(--muted)}
+.pl-hint{margin:0 0 var(--s1);font-size:var(--t-sm);color:var(--muted)}
+[data-pl]:focus{outline:none}
+.pl .act{position:absolute;top:3px;right:0;display:flex;align-items:center;min-height:44px}
 .pl .act form{margin:0}
 .pl .act button{min-height:36px;padding:4px 12px;white-space:nowrap}
 .pl .act button.undo,.pl .act button.undo:hover{padding:4px 0;border-color:transparent;background:transparent;
@@ -1633,8 +1659,8 @@ color:var(--muted);font-size:var(--t-sm);font-weight:400;text-decoration:underli
 .pl li.waiting strong{color:var(--muted)}
 .pl-tick{width:.8em;height:.8em;margin-right:4px;vertical-align:-.05em;fill:none;stroke:currentColor;stroke-width:2;
 stroke-linecap:round;stroke-linejoin:round}
-.pl .act button.pl-saving{opacity:.75;cursor:progress}
-.pl .act button.pl-saving::before{content:"";width:.7em;height:.7em;border:2px solid currentColor;
+.pl button.pl-saving{opacity:.75;cursor:progress}
+.pl button.pl-saving::before{content:"";width:.7em;height:.7em;border:2px solid currentColor;
 border-right-color:transparent;border-radius:50%;animation:pl-spin .8s linear infinite}
 .pl li.pl-flash{animation:pl-glow .33s ease-out both}
 .pl li.pl-flash .pl-tick path{stroke-dasharray:14;animation:pl-draw .3s ease-out both}
@@ -1649,10 +1675,18 @@ background:var(--fg);color:var(--bg);font-weight:600;box-shadow:0 8px 24px rgb(0
 .pl-toast button,.pl-toast button:hover{min-height:28px;padding:0 var(--s1);border:0;background:transparent;color:inherit;
 text-decoration:underline;text-underline-offset:2px}
 @media (max-width:799.98px){.pl-toast{bottom:calc(76px + env(safe-area-inset-bottom,0px))}}
-@media (max-width:639.98px){.pl li{grid-template-columns:minmax(0,1fr) auto;gap:var(--s2);min-height:58px}
+@media (max-width:639.98px){.pl li>.who,.pl summary{min-height:58px}
+.pl .act{top:7px}
+.pl .act button{min-height:44px}
 .pl .act button:not(.undo){padding:4px 10px}
-.pl .code{display:none}
-.pl .sub{flex:1 0 100%}}
+.pl .chev{order:0}
+.pl-how b{flex:1 0 100%}
+.pl-do{flex-direction:column;align-items:flex-start;gap:2px}
+.pl .sub{flex:1 0 100%}
+.pl li.wide strong{flex:1 0 100%}
+.pl li.wide .sub{flex-basis:calc(100% + 8.2rem);margin-right:-8.2rem}}
+@media (max-width:359.98px){.pl li.wide strong{order:-2;flex:0 1 auto;max-width:calc(100% - 1.2rem)}
+.pl li.wide .chev{order:-1}}
 @media (max-width:359.98px){.pl .act button:not(.undo){padding:4px 8px}}
 /* Event fees: the pay page. */
 .pay{max-width:600px;margin:0 auto}

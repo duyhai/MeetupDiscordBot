@@ -362,6 +362,11 @@ const NOW = new Date();
           ...(listed ? [event({ id: EVENT, dateTime: inHours(20) })] : []),
           event({ id: '322222222', dateTime: inHours(240) }),
         ];
+        // The first event stopped taking answers 4 hours before `at`. That has
+        // to be after this began, whatever hour of the day the test runs.
+        await pool.query(
+          `UPDATE host_outcome_start SET started_at = now() - interval '1 day'`,
+        );
         const first = await volunteer();
         await elsewhere(first.id);
         const cache = new FakeCache();
