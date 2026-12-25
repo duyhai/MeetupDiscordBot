@@ -801,6 +801,57 @@ const suspension = (
         });
       });
 
+      it('statusCounts and listRows agree after a rebuild dropped people: whom it does not count comes last', async () => {
+        const status = (id: string, to: string) =>
+          pool.query(
+            `UPDATE noshow_workspace_rows SET status = $2 WHERE meetup_member_id = $1`,
+            [id, to],
+          );
+        // In the report (1xx) and dropped from it (2xx), in every status that can be.
+        await sync(
+          ['101', '102', '103', '104', '201', '202', '203', '204', '205'].map(
+            (id) => warning(id, `Sample ${id}`),
+          ),
+        );
+        await status('102', 'on_hold');
+        await status('103', 'warning_sent');
+        await status('104', 'skipped');
+        await status('202', 'warning_copied');
+        await status('203', 'on_hold');
+        await status('204', 'warning_sent');
+        await status('205', 'skipped');
+        await sync(
+          ['101', '102', '103', '104'].map((id) => warning(id, `Sample ${id}`)),
+          T2,
+        );
+        const rows = await repo.listRows(SEPTEMBER, { offset: 0, limit: 50 });
+        expect(rows.map((r) => r.memberId)).toEqual([
+          '101',
+          '102',
+          '103',
+          '104',
+          '205',
+          '201',
+          '202',
+          '203',
+          '204',
+        ]);
+        const listed: Record<string, number> = {};
+        rows.slice(0, 5).forEach((r) => {
+          listed[r.status] = (listed[r.status] ?? 0) + 1;
+        });
+        expect((await repo.statusCounts([SEPTEMBER])).get('2026-09')).toEqual(
+          listed,
+        );
+        expect(listed).toEqual({
+          new: 1,
+          on_hold: 1,
+          warning_sent: 1,
+          skipped: 2,
+        });
+        expect(await repo.rowPosition(SEPTEMBER, rows[5].id)).toBe(6);
+      });
+
       it('a rebuild that reclassifies or drops a suspended row never changes its status', async () => {
         await sync([suspension('111')]);
         const record = (

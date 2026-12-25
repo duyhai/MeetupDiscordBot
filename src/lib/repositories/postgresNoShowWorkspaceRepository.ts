@@ -15,6 +15,7 @@ import {
   ActionRequest,
   BAN_BLOCKED_ACTIONS,
   Classification,
+  KEPT_WHEN_DROPPED,
   MEMBER_NAME_MAX,
   NOTES_MAX,
   OPEN_STATUSES,
@@ -170,11 +171,13 @@ const EVENT_COLUMNS = `id::text AS id, row_id, actor, action, old_status, new_st
 const MONTH_COLUMNS = `to_char(period, 'YYYY-MM') AS period_key, snapshot_id, snapshot_built_at, synced_at`;
 
 const MAX_PAGE_ROWS = 50;
-/** listRows' first sort key: 0 to do, 1 on hold, 2 done. Built from fixed status constants only. */
 const sqlList = (statuses: readonly string[]) =>
   statuses.map((st) => `'${st}'`).join(',');
+/** countsInMonth (workspace/types.ts) in SQL. */
+const COUNTED = `(in_latest_snapshot OR status IN (${sqlList(KEPT_WHEN_DROPPED)}))`;
+/** listRows' first sort key: 0 to do, 1 on hold, 2 done, 3 not counted. Built from fixed status constants only. */
 const STATUS_GROUP_ORDER =
-  `CASE WHEN status IN (${sqlList(OPEN_STATUSES)}) THEN 0 ` +
+  `CASE WHEN NOT ${COUNTED} THEN 3 WHEN status IN (${sqlList(OPEN_STATUSES)}) THEN 0 ` +
   `WHEN status IN (${sqlList(PARKED_STATUSES)}) THEN 1 ELSE 2 END`;
 /** listRows' whole order; rowPosition ranks by the same one. */
 const LIST_ROWS_ORDER = `${STATUS_GROUP_ORDER}, in_latest_snapshot DESC, (classification = 'suspension') DESC, lower(member_name), id`;
@@ -838,8 +841,9 @@ export class PostgresNoShowWorkspaceRepository {
 
   /**
    * One page (at most 50): to do first (OPEN_STATUSES), then on hold
-   * (PARKED_STATUSES), then done, so undone cards lead every page; within
-   * each, in-report rows first, suspension candidates first, then by name.
+   * (PARKED_STATUSES), then done, so undone cards lead every page, then
+   * the rows statusCounts leaves out; within each, in-report rows first,
+   * suspension candidates first, then by name.
    */
   async listRows(
     period: Period,
@@ -996,7 +1000,7 @@ export class PostgresNoShowWorkspaceRepository {
       `SELECT to_char(period, 'YYYY-MM') AS period_key, status, count(*)::int AS count
          FROM noshow_workspace_rows
         WHERE period = ANY($1::date[])
-          AND (in_latest_snapshot OR status IN ('suspended', 'voided', 'skipped'))
+          AND ${COUNTED}
         GROUP BY 1, 2`,
       [periods.map(periodDate)],
     );

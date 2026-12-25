@@ -1518,6 +1518,42 @@ describe('month page sections, summary and position (Hai, 2026-11-17)', () => {
     );
   });
 
+  it('after a rebuild dropped people, each number is how many cards its section lists', async () => {
+    const dropped = { inLatestSnapshot: false };
+    const { get } = await setup({
+      seed: seed([
+        ...rowsInEveryGroup(),
+        workspaceRow({ id: 5, memberId: '2004', status: 'new', ...dropped }),
+        suspensionCardRow({ id: 6, status: 'on_hold', ...dropped }),
+        warningRow({ id: 7, status: 'warning_sent', ...dropped }),
+        // Decided by hand: still counted, so still under Done.
+        workspaceRow({
+          id: 8,
+          memberId: '2007',
+          status: 'skipped',
+          ...dropped,
+        }),
+      ]),
+    });
+    const { text } = await get(MONTH);
+    const summary =
+      /<dl class="stats ws-summary">[\s\S]*?<\/dl>/.exec(text)?.[0] ?? '';
+    expect(words(summary)).toBe('To do 1 On hold 1 Done 3');
+    expect(idsIn(text, 'To do')).toEqual(['3']);
+    expect(idsIn(text, 'On hold')).toEqual(['2']);
+    expect(idsIn(text, 'Done')).toEqual(['1', '4', '8']);
+    // Nobody is hidden: the rest are in a section of their own, last.
+    expect(idsIn(text, 'No longer in the report')).toEqual(['5', '6', '7']);
+    expect(sections(text).at(-1)).toEqual(['No longer in the report', false]);
+    // Opened by the card just acted on, as Done is.
+    expect(sections((await get(`${MONTH}?result=done&row=6`)).text)).toEqual([
+      ['To do', true],
+      ['On hold', true],
+      ['Done', false],
+      ['No longer in the report', true],
+    ]);
+  });
+
   it('no summary before the month is set up', async () => {
     const { get } = await setup({ seed: seed([], { months: [] }) });
     expect((await get(MONTH)).text).not.toContain(
