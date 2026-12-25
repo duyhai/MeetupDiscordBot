@@ -19,6 +19,7 @@ import { createHash } from 'node:crypto';
 import { Logger } from 'tslog';
 
 import { withDeadline } from '../../util/deadline.js';
+import type { EventStatus } from '../client/meetup/types.js';
 import { isCancelledEvent } from '../helpers/countedEvents.js';
 import { openAttendanceFacts } from './facts.js';
 import { Known, noShowKey, settle } from './merge.js';
@@ -100,17 +101,25 @@ export class NotThere {
     return this.byKey.has(noShowKey({ eventId, memberId }));
   }
 
-  /** Events Meetup counts for this member that they were not at. */
-  missedBy(memberId: string): number {
-    return [...this.byKey.values()].filter(
-      (m) => m.onList && m.memberId === memberId,
-    ).length;
+  /**
+   * Events this member was not at. Meetup may have taken them off some of
+   * these itself, so this is not what to subtract from its live count.
+   */
+  missedBy(memberId: string): string[] {
+    return [...this.byKey.values()]
+      .filter((m) => m.memberId === memberId)
+      .map((m) => m.eventId);
   }
 
   /**
    * Meetup's total for an event without these people. The stored list can be
    * older than the total: whoever has left Meetup's list since (marked there
    * too, say) is already out of the total and is not taken out twice.
+   *
+   * Two numbers cannot say who left. When someone else cancelled since the
+   * stored list, a no-show is taken for the one who left and the total is one
+   * too high; when someone was added since, it can be one too low. Both are
+   * rare and end with the next daily snapshot.
    */
   countAt(eventId: string, meetupCount: number): number {
     const missed = this.onListAt.get(eventId) ?? [];
@@ -144,7 +153,13 @@ export class NotThere {
   }
 }
 
-/** Only events that started after the switch was first on, are over and were held. */
+/**
+ * Only events that started after the switch was first on and were not
+ * cancelled. One the daily snapshot still has as upcoming is included: a
+ * badge or a lookup right after the event reads Meetup live, where it is past
+ * already. Numbers from the snapshot count past events only, so there it
+ * changes nothing.
+ */
 export function notThereFrom(
   since: Date,
   facts: readonly AttendanceFact[],
@@ -154,8 +169,10 @@ export function notThereFrom(
       .filter(
         (f) =>
           f.dateTime > since &&
-          f.status === 'PAST' &&
-          !isCancelledEvent({ title: f.title, status: 'PAST' }) &&
+          !isCancelledEvent({
+            title: f.title,
+            status: f.status as EventStatus,
+          }) &&
           wasNotThere(f),
       )
       .map(({ eventId, memberId, meetup, storedCount }) => ({
@@ -167,13 +184,42 @@ export function notThereFrom(
   );
 }
 
-/** Undefined while the switch is off. Rejects when it cannot be read in time. */
+async function read(timeoutMs: number): Promise<NotThere | undefined> {
+  const facts = await openAttendanceFacts({ timeoutMs });
+  return facts && notThereFrom(facts.since, facts.about);
+}
+
+/** The pages' read that has no answer yet, if any. */
+let pageRead: Promise<NotThere | undefined> | undefined;
+
+/**
+ * Pages that ask at the same time share one read, so a slow or stuck
+ * database costs them one connection of the small pool together, not one
+ * each. Kept until it really ends, also after the pages stopped waiting.
+ */
+function sharedPageRead(): Promise<NotThere | undefined> {
+  if (pageRead === undefined) {
+    const mine = read(NOT_THERE_DEADLINE_MS);
+    pageRead = mine;
+    const done = () => {
+      pageRead = undefined;
+    };
+    mine.then(done, done);
+  }
+  return pageRead;
+}
+
+/**
+ * Undefined while the switch is off. Rejects when it cannot be read in time.
+ * Only a job that nobody waits for asks for longer than a page's limit; it
+ * gets a read of its own.
+ */
 export function readNotThere(
   deadlineMs: number = NOT_THERE_DEADLINE_MS,
 ): Promise<NotThere | undefined> {
+  const own = deadlineMs > NOT_THERE_DEADLINE_MS;
   return withDeadline(deadlineMs, async () => {
-    const facts = await openAttendanceFacts();
-    return facts && notThereFrom(facts.since, facts.about);
+    return own ? read(deadlineMs) : sharedPageRead();
   });
 }
 

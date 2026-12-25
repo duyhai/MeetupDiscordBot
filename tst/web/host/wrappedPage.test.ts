@@ -1274,6 +1274,36 @@ describe('/host/wrapped from the group snapshot', () => {
     expect(h.meetup.getSelfPastRsvpEvents).not.toHaveBeenCalled();
   });
 
+  it('our no-show marks unreadable: shown, not stored', async () => {
+    const h = await harness({ hasToken: false });
+    h.deps.snapshot = async () => snapshotWrapped(reader());
+    h.deps.notThere = () => Promise.reject(new Error('marks are down'));
+    const sid = await signInWithDiscord(h.req);
+    const res = await h.req.get('/host/wrapped?year=2026').set('Cookie', sid);
+    expect(res.status).toBe(200);
+    expect(strip(res.text)).toContain('Attended in 2026</dt> <dd>1</dd>');
+    expect(await readWrapped(h.wrappedCache, USER, 2026, ME)).toBeUndefined();
+  });
+
+  it('the note on how it is counted follows the switch', async () => {
+    const h = await harness();
+    await writeWrapped(h.wrappedCache, USER, 2026, cached, NOW);
+    const sid = await signInWithDiscord(h.req);
+    const text = async () =>
+      strip(
+        (await h.req.get('/host/wrapped?year=2026').set('Cookie', sid)).text,
+      );
+    const old =
+      'Counted from Meetup RSVPs, so an event you signed up for but missed still counts. Counts the events you attended or hosted.';
+    expect(await text()).toContain(old);
+    h.deps.notThere = async () => new NotThere([]);
+    expect(await text()).toContain(
+      'Counted from Meetup RSVPs, without events where a host marked you as a no-show. Counts the events you attended or hosted.',
+    );
+    h.deps.notThere = () => Promise.reject(new Error('marks are down'));
+    expect(await text()).toContain(old);
+  });
+
   it.each([
     ['marked as a no-show on our site: not on the map', true, '1 hosted'],
     [

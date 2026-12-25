@@ -690,13 +690,25 @@ imported; ones already stored stay as they are and can still be lifted.
     there, so it does not count as attended. A mark that contradicts Meetup's
     "attended" changes nothing until leadership counts it. Hosting an event
     is not attending it: hosted counts, medals and streaks stay as they are.
-    When our marks cannot be read, a page shows Meetup's numbers. The daily
-    Wrapped refresh waits instead, and the stored monthly report is not saved.
+    The notes on Wrapped, host profiles, retention and Where have we met say
+    so while it counts.
+  - *Marks that cannot be read.* A page waits at most a second, then shows
+    Meetup's numbers. Pages that ask at the same time share one read, so a
+    stuck table holds one database connection, not all of them. A Wrapped
+    built then is shown but not stored. The daily Wrapped refresh stops and
+    tries again, and the monthly report is not saved.
   - *When it shows.* Pages follow a new or corrected mark at once, the
     leaderboard within a minute, once the daily snapshot has the event as
-    past. A stored Wrapped follows at the member's next daily refresh, the
-    monthly report at its next build. A Discord badge someone already has is
-    never taken away for it, and nobody loses host status.
+    past. A stored Wrapped follows at the member's next daily refresh (within
+    about a week for a member the snapshot cannot serve), the monthly report
+    at its next build. Badges and Where have we met read Meetup live, so for
+    them a mark counts as soon as the event is over; only an event newer than
+    the last daily snapshot is not known yet.
+  - *Badges.* Meetup may have taken the person out of its count itself, so
+    the bot looks at the member's own events before it subtracts anything.
+    If it cannot read them it gives no new badge from that count. A Discord
+    badge someone already has is never taken away for a mark, and nobody
+    loses host status.
   - *Our own record.* "Count as a no-show" also corrects our check-in mark, in
     the same transaction. The check-in log keeps who (`leadership:` and their
     Discord id), when and the old value. Changing the decision to "They were

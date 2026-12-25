@@ -322,11 +322,12 @@ export async function waitingNoShowMarks(
  * switch is off.
  */
 export async function openAttendanceFacts(
+  limit?: ReadLimit,
   deps: NoShowFactsDeps = production,
 ): Promise<{ since: Date; about: AttendanceFact[] } | undefined> {
   if (!(await switchedOn(deps))) {
     return undefined;
   }
   const since = await firstOnAt(deps);
-  return { since, about: await (await deps.sources()).forAttendance() };
+  return { since, about: await (await deps.sources()).forAttendance(limit) };
 }

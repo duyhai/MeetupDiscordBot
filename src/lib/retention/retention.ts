@@ -3,8 +3,9 @@
  *
  * Definitions (the page states them too):
  * - Attended: said yes (YES or ATTENDED) to a live PAST event whose title
- *   does not say "cancelled": Wrapped's rule (countsAsAttended). Meetup's
- *   no-show marks are not in the snapshot, so a yes to a past event counts.
+ *   does not say "cancelled": Wrapped's rule (countsAsAttended). Someone
+ *   Meetup has as a no-show is on no list in the snapshot. A no-show marked
+ *   on our own site is left out while that switch is on, else it counts.
  * - A member's events are ordered by start time. Their cohort is the
  *   Pacific month (or year) of the first one. Someone who joined and never
  *   attended is not here at all.
@@ -129,6 +130,8 @@ export interface RetentionView extends RetentionAggregates {
   updatedAt: Date | undefined;
   /** The Pacific day of `updatedAt`: YYYY-MM-DD. */
   asOf: string;
+  /** Set when no-shows marked on our site are left out. */
+  withoutNoShows?: true;
 }
 
 export type RetentionData = { ready: false } | RetentionView;
@@ -604,7 +607,9 @@ export function createRetentionLoader(deps: RetentionDeps): {
         return cached.view;
       }
       // A mark made or corrected since makes another key, so new numbers.
-      const key = `${runKey}${ours ? (ours.notThere?.print() ?? '') : 'unread'}`;
+      // So does the switch, with nobody marked: the page's text follows it.
+      const marks = ours?.notThere && `on:${ours.notThere.print()}`;
+      const key = `${runKey}${ours ? (marks ?? '') : 'unread'}`;
       if (cached?.key === key) {
         return cached.view;
       }
@@ -626,6 +631,7 @@ export function createRetentionLoader(deps: RetentionDeps): {
             ready: true,
             updatedAt: run?.finishedAt,
             asOf,
+            ...(ours?.notThere && { withoutNoShows: true }),
             ...aggregates,
           }));
         const mine = { key, order, id, promise };

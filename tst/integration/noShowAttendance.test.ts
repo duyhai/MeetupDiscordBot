@@ -16,8 +16,14 @@ import {
   LeaderboardView,
   createLeaderboardLoader,
 } from '../../src/lib/leaderboard/leaderboard.js';
-import { notThereOrNone } from '../../src/lib/noShows/attendance.js';
-import { ensureDashboardSchema } from '../../src/lib/repositories/dashboardPool.js';
+import {
+  notThereOrNone,
+  readNotThere,
+} from '../../src/lib/noShows/attendance.js';
+import {
+  dashboardPool,
+  ensureDashboardSchema,
+} from '../../src/lib/repositories/dashboardPool.js';
 import {
   PostgresCheckinRepository,
   ensureCheckinSchema,
@@ -164,6 +170,65 @@ const NOW = new Date('2026-12-01T20:00:00Z');
       };
     }
 
+    it('a read that hangs keeps no connection from the pages', async () => {
+      feature.built = true;
+      await setStage('check-in', 'on');
+      await setStage('no-shows-both-sources', 'on');
+      const shared = await dashboardPool();
+      // Once, so that every table is there before the lock.
+      expect(await readNotThere()).toBeDefined();
+      const locker = new pg.Client({
+        connectionString: process.env.DATABASE_URL,
+      });
+      await locker.connect();
+      try {
+        await locker.query('BEGIN');
+        await locker.query(
+          'LOCK TABLE event_checkin_marks IN ACCESS EXCLUSIVE MODE',
+        );
+        const query = vi.spyOn(pg.Client.prototype, 'query');
+        const pages = Array.from({ length: 12 }, () => notThereOrNone());
+        await new Promise((resolve) => {
+          setTimeout(resolve, 200);
+        });
+        const marksReads = query.mock.calls.filter(([first]) => {
+          const sql =
+            typeof first === 'string'
+              ? first
+              : ((first as { text?: string }).text ?? '');
+          return sql.includes('FROM event_checkin_marks');
+        }).length;
+        query.mockRestore();
+        const asked = Date.now();
+        expect((await shared.query('SELECT 1 AS one')).rows).toEqual([
+          { one: 1 },
+        ]);
+        expect(Date.now() - asked).toBeLessThan(500);
+        expect(marksReads).toBe(1);
+        expect(await Promise.all(pages)).toEqual(
+          Array.from({ length: 12 }, () => undefined),
+        );
+        // Given back by the database's own limit, not after its 30 seconds.
+        await vi.waitFor(
+          () => expect(shared.idleCount).toBe(shared.totalCount),
+          { timeout: 2_500 },
+        );
+        // The daily refresh may wait past a page's limit.
+        const daily = readNotThere(10_000);
+        await new Promise((resolve) => {
+          setTimeout(resolve, 2_500);
+        });
+        await locker.query('ROLLBACK');
+        expect(await daily).toBeDefined();
+      } finally {
+        await locker.query('ROLLBACK').catch(() => undefined);
+        await locker.end();
+        await setStage('check-in', 'off');
+        await setStage('no-shows-both-sources', 'off');
+      }
+      expect(await readNotThere()).toBeUndefined();
+    }, 20_000);
+
     it('off, locked, on, corrected, forgiven, contradicted, and off again', async () => {
       const today = await numbers();
       expect(today).toMatchObject({ ana: 3, bo: 3, attendance: [3, 3, 3] });
@@ -212,14 +277,31 @@ const NOW = new Date('2026-12-01T20:00:00Z');
         `UPDATE meetup_events SET yes_count = 3 WHERE event_id = '9002'`,
       );
 
+      // An event of today, still ACTIVE in the snapshot: known already, for
+      // a badge or a lookup right after it.
+      await pool.query(
+        `INSERT INTO meetup_events (event_id, title, date_time, status, host_ids, listed_at)
+         VALUES ('9004', 'Sample 9004', '2026-12-01T19:00:00Z', 'ACTIVE', '{}', now())`,
+      );
+      const before = await numbers();
+      await mark('9004', ANA);
+      expect((await readNotThere())?.has('9004', ANA)).toBe(true);
+      expect(await numbers()).toEqual(before);
+      await mark('9004', ANA, 'here');
+
       // The host corrects it: everything is as before the mark.
       await mark('9002', ANA, 'here');
       await mark('9002', '7777', 'here');
-      expect(await numbers()).toEqual(today);
+      // Only the page's text knows that the switch is on.
+      const todayOn = {
+        ...today,
+        retention: { ...today.retention, withoutNoShows: true },
+      };
+      expect(await numbers()).toEqual(todayOn);
 
       // Meetup says Bo attended: there, until leadership counts it.
       await mark('9002', BO);
-      expect(await numbers()).toEqual(today);
+      expect(await numbers()).toEqual(todayOn);
       const sources = await PostgresNoShowSourcesRepository.instance();
       const decide = async (counts: boolean, version: number) =>
         sources.decide({
@@ -235,7 +317,7 @@ const NOW = new Date('2026-12-01T20:00:00Z');
       expect((await numbers()).bo).toBe(2);
       const { version } = (await sources.liveSide(['9002'])).decisions[0];
       expect(await decide(false, version)).toBe('saved');
-      expect(await numbers()).toEqual(today);
+      expect(await numbers()).toEqual(todayOn);
 
       await mark('9003', ANA);
       expect((await numbers()).ana).toBe(2);
@@ -255,7 +337,11 @@ const NOW = new Date('2026-12-01T20:00:00Z');
       await pool.query(
         'ALTER TABLE event_checkin_marks_gone RENAME TO event_checkin_marks',
       );
-      expect(failed).toEqual(today);
+      // Same numbers; the Wrapped is marked as one not to store.
+      expect(failed).toEqual({
+        ...today,
+        wrapped: { ...today.wrapped, marksUnread: true },
+      });
     });
   },
 );

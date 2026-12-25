@@ -51,6 +51,7 @@ export const FEATURES = {
     name: 'No-shows from both places',
     description:
       'The staff no-show numbers count marks from Meetup and from host check-in. ' +
+      'Attendance numbers leave those no-shows out too. ' +
       'Only the last stage counts, for everyone at once, and only while host check-in is not Off.',
     // A host has no button to forgive a no-show yet (the check-in page); the
     // pull request that adds it sets this to true.

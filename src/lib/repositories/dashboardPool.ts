@@ -456,9 +456,11 @@ async function runTransaction<T>(
 
 /**
  * A limited read with no answer at all by now is given up on: its connection
- * went silent, so the database's own limit cannot be heard.
+ * went silent, so the database's own limit cannot be heard. A read with a
+ * longer limit gets that and GIVE_UP_MARGIN_MS.
  */
 export const READ_GIVE_UP_MS = 2_000;
+const GIVE_UP_MARGIN_MS = 500;
 
 /** For a read that is nice to have: how long the database may spend on it. */
 export interface ReadLimit {
@@ -468,7 +470,7 @@ export interface ReadLimit {
 /**
  * One read. With a limit the database itself ends a late one, so it hands
  * its connection back instead of keeping it from the pages; and a connection
- * that says nothing at all is dropped after READ_GIVE_UP_MS.
+ * that says nothing at all is dropped (READ_GIVE_UP_MS).
  */
 export async function limitedRead<R extends pg.QueryResultRow>(
   pool: pg.Pool,
@@ -483,7 +485,13 @@ export async function limitedRead<R extends pg.QueryResultRow>(
         pool,
         label,
         (client) => client.query<R>(sql, params),
-        { statementTimeoutMs: limit.timeoutMs, giveUpAfterMs: READ_GIVE_UP_MS },
+        {
+          statementTimeoutMs: limit.timeoutMs,
+          giveUpAfterMs: Math.max(
+            READ_GIVE_UP_MS,
+            limit.timeoutMs + GIVE_UP_MARGIN_MS,
+          ),
+        },
       );
 }
 

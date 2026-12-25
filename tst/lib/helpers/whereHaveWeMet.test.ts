@@ -256,6 +256,14 @@ describe('configuredLookup', () => {
 });
 
 describe('formatWhereHaveWeMet', () => {
+  it('says it when events with a no-show on our site are left out', () => {
+    const text = formatWhereHaveWeMet('Jane', [trivia], true);
+    expect(text).toContain(
+      'Counted from Meetup RSVPs, without events a host marked one of you as missing.',
+    );
+    expect(text).not.toContain('still counts');
+  });
+
   const caveat =
     'Counted from Meetup RSVPs, so an event one of you signed up for but missed still counts.';
 

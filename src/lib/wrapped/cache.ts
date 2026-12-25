@@ -54,6 +54,11 @@ export interface CachedWrapped {
    * absent for none. Another value now makes the copy stale.
    */
   noShows?: string;
+  /**
+   * Our own no-shows could not be read for this build: shown, never stored,
+   * so a no-show does not count as attended until the next refresh.
+   */
+  marksUnread?: true;
 }
 
 /**

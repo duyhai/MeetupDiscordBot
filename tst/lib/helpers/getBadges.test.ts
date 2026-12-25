@@ -27,6 +27,10 @@ const USER = {
 const client = {
   getUserInfo: async () => ({ self: { id: '1001' } }),
   getSelfPastRsvpCount: async () => 5,
+  getSelfPastRsvpEvents: async () => ({
+    meetupId: '1001',
+    events: ['e1', 'e2', 'e3', 'e4', 'e5'].map((id) => ({ id })),
+  }),
   getGroupEvents: async () => ({
     groupByUrlname: {
       id: 'g',

@@ -171,6 +171,10 @@ describe('host profile', () => {
     const res = await req.get('/host/hosts/1').set('Cookie', sid);
     expect(res.text).toMatch(/<dt>Events hosted<\/dt>\s*<dd>6<\/dd>/);
     expect(res.text).toMatch(/<dt>Attendees hosted<\/dt>\s*<dd>58<\/dd>/);
+    expect(res.text.replace(/\s+/g, ' ')).toContain(
+      'Attendees are the RSVPs Meetup lists as going or attended, without no-shows marked at check-in, ' +
+        'the number Wrapped uses. Only hosting activity is shown here.',
+    );
   });
 
   it('our marks unreadable: Meetup’s numbers', async () => {
@@ -180,6 +184,9 @@ describe('host profile', () => {
     const res = await req.get('/host/hosts/1').set('Cookie', sid);
     expect(res.status).toBe(200);
     expect(res.text).toMatch(/<dt>Attendees hosted<\/dt>\s*<dd>59<\/dd>/);
+    expect(res.text.replace(/\s+/g, ' ')).toContain(
+      'going or attended, the number Wrapped uses.',
+    );
   });
 
   it('shows a host’s public hosting record: counted events, attendees, medals, types, top and recent events', async () => {

@@ -150,3 +150,11 @@ describe('feature flag audience', () => {
     expect(Object.keys(FEATURES)).not.toContain('testers');
   });
 });
+
+it('the no-show switch says that attendance numbers change too', () => {
+  expect(FEATURES['no-shows-both-sources'].description).toBe(
+    'The staff no-show numbers count marks from Meetup and from host check-in. ' +
+      'Attendance numbers leave those no-shows out too. ' +
+      'Only the last stage counts, for everyone at once, and only while host check-in is not Off.',
+  );
+});

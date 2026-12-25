@@ -134,7 +134,12 @@ describe('notThereFrom', () => {
   it.each<[string, Partial<AttendanceFact>, boolean]>([
     ['a held event after the switch', {}, true],
     ['before the switch was first on', { dateTime: SINCE }, false],
-    ['not over yet', { status: 'ACTIVE' }, false],
+    [
+      'held, but not past in the daily snapshot yet',
+      { status: 'ACTIVE' },
+      true,
+    ],
+    ['cancelled on Meetup', { status: 'CANCELLED' }, false],
     ['renamed cancelled', { title: 'CANCELLED: Hike' }, false],
   ])('%s', (_name, over, expected) => {
     expect(notThereFrom(SINCE, [fact(over)]).has('e1', 'm1')).toBe(expected);
@@ -158,8 +163,8 @@ describe('NotThere', () => {
     expect(two.countAt('e1', 6)).toBe(4);
     expect(two.countAt('e1', 0)).toBe(0);
     expect(two.countAt('other', 7)).toBe(7);
-    expect(two.missedBy('m1')).toBe(1);
-    expect(two.missedBy('m3')).toBe(0);
+    expect(two.missedBy('m1')).toEqual(['e1']);
+    expect(two.missedBy('m9')).toEqual([]);
   });
 
   it('prints another value whenever who is out changes, in any order, and nothing for nobody', () => {
@@ -204,7 +209,7 @@ describe('reading our marks', () => {
 
   it('is locked: nothing is read, whatever is stored', async () => {
     const { made, sources } = deps(ON);
-    expect(await openAttendanceFacts(made)).toBeUndefined();
+    expect(await openAttendanceFacts(undefined, made)).toBeUndefined();
     expect(sources).not.toHaveBeenCalled();
     expect(await readNotThere()).toBeUndefined();
   });
@@ -219,14 +224,14 @@ describe('reading our marks', () => {
   ])('%s: none of our tables is read', async (_name, stages) => {
     feature.built = true;
     const { made, sources } = deps(stages);
-    expect(await openAttendanceFacts(made)).toBeUndefined();
+    expect(await openAttendanceFacts(undefined, made)).toBeUndefined();
     expect(sources).not.toHaveBeenCalled();
   });
 
   it('on: one read, whoever is asked about', async () => {
     feature.built = true;
     const { made, forAttendance } = deps(ON);
-    expect(await openAttendanceFacts(made)).toEqual({
+    expect(await openAttendanceFacts(undefined, made)).toEqual({
       since: SINCE,
       about: [fact()],
     });
@@ -278,32 +283,91 @@ describe('where have we met', () => {
     expect(await ids()).toEqual(['e1', 'e2', 'e3']);
     expect(await ids(down)).toEqual(['e1', 'e2', 'e3']);
   });
+
+  it('says so only when it did: not with the switch off, nor when it cannot be read', async () => {
+    const found = (read?: () => Promise<NotThere | undefined>) =>
+      findSharedEvents(deps(read), 'm2');
+    expect(await found(reads(missing()))).toHaveProperty(
+      'withoutNoShows',
+      true,
+    );
+    expect(await found()).not.toHaveProperty('withoutNoShows');
+    expect(await found(down)).not.toHaveProperty('withoutNoShows');
+  });
 });
 
 describe('badges', () => {
-  const client = {
-    getUserInfo: async () => ({ self: { id: 'm1' } }),
-    getSelfPastRsvpCount: async () => 5,
-    getGroupEvents: async () => ({
-      groupByUrlname: {
-        id: 'g',
-        events: {
-          edges: [],
-          pageInfo: { hasNextPage: false, endCursor: null },
-          totalCount: 0,
-        },
+  /** `live`: the member's own past events as Meetup has them now. */
+  const setup = (live: string[] | Error) => {
+    const listed = vi.fn(async () => {
+      if (live instanceof Error) {
+        throw live;
+      }
+      return { meetupId: 'm1', events: live.map((id) => ev(id)) };
+    });
+    const client = {
+      getUserInfo: async () => ({ self: { id: 'm1' } }),
+      getSelfPastRsvpCount: async () => {
+        return live instanceof Error ? 5 : live.length;
       },
-    }),
-  } as unknown as GqlMeetupClient;
+      getSelfPastRsvpEvents: listed,
+      getGroupEvents: async () => ({
+        groupByUrlname: {
+          id: 'g',
+          events: {
+            edges: [],
+            pageInfo: { hasNextPage: false, endCursor: null },
+            totalCount: 0,
+          },
+        },
+      }),
+    } as unknown as GqlMeetupClient;
+    return { client, listed };
+  };
+  const FIVE = ['e1', 'e2', 'e3', 'e4', 'e5'];
+  const out = missing(['e1', 'm1'], ['e2', 'm2']);
 
-  it('subtracts their own no-shows, and says what Meetup counts', async () => {
-    expect(
-      await getBadgeCounts(client, reads(missing(['e1', 'm1'], ['e2', 'm2']))),
-    ).toMatchObject({ attendedCount: 4, attendedOnMeetup: 5 });
-    const off = await getBadgeCounts(client);
-    expect(off.attendedCount).toBe(5);
-    expect(off).not.toHaveProperty('attendedOnMeetup');
-    expect((await getBadgeCounts(client, down)).attendedCount).toBe(5);
+  it('leaves out their own no-shows, and says what Meetup counts', async () => {
+    const { client } = setup(FIVE);
+    expect(await getBadgeCounts(client, reads(out))).toMatchObject({
+      attendedCount: 4,
+      attendedOnMeetup: 5,
+    });
+  });
+
+  it('takes nobody out twice when Meetup already did', async () => {
+    const { client } = setup(FIVE.slice(1));
+    const counts = await getBadgeCounts(client, reads(out));
+    expect(counts.attendedCount).toBe(4);
+    expect(counts).not.toHaveProperty('attendedOnMeetup');
+  });
+
+  it('counts a mark at an event the daily snapshot does not have as past yet', async () => {
+    const { client } = setup(FIVE);
+    const early = notThereFrom(SINCE, [
+      fact({ status: 'ACTIVE', meetup: undefined, storedCount: 0 }),
+    ]);
+    expect((await getBadgeCounts(client, reads(early))).attendedCount).toBe(4);
+  });
+
+  it('asks Meetup nothing more for someone without a mark, or with the switch off', async () => {
+    const { client, listed } = setup(FIVE);
+    const others = missing(['e1', 'm2']);
+    for (const read of [reads(others), undefined, down]) {
+      // eslint-disable-next-line no-await-in-loop
+      const counts = await getBadgeCounts(client, read);
+      expect(counts.attendedCount).toBe(5);
+      expect(counts).not.toHaveProperty('attendedOnMeetup');
+    }
+    expect(listed).not.toHaveBeenCalled();
+  });
+
+  it('their events unreadable: the lowest it can be, so no badge is given, and none is taken', async () => {
+    const { client } = setup(new Error('Meetup is down'));
+    expect(await getBadgeCounts(client, reads(out))).toMatchObject({
+      attendedCount: 4,
+      attendedOnMeetup: 5,
+    });
   });
 });
 
@@ -400,6 +464,19 @@ describe('retention', () => {
     });
   });
 
+  it('says whether our no-shows are left out, also when nobody is marked', async () => {
+    const { state, loader } = setup();
+    expect(await loader.load()).not.toHaveProperty('withoutNoShows');
+    state.read = reads(missing());
+    expect(await loader.load()).toHaveProperty('withoutNoShows', true);
+    state.read = reads(undefined);
+    expect(await loader.load()).not.toHaveProperty('withoutNoShows');
+
+    const unread = setup();
+    unread.state.read = down;
+    expect(await unread.loader.load()).not.toHaveProperty('withoutNoShows');
+  });
+
   it('when our marks cannot be read, the page keeps its last numbers, or shows Meetup’s', async () => {
     const { state, aggregates, loader } = setup();
     state.read = reads(missing(['e1', 'm1']));
@@ -468,7 +545,10 @@ describe('Wrapped', () => {
     expect(on.stats.hosting?.topThisYear[0].attendance).toBe(4);
     expect(on.noShows).toBe(noShowPrint(sources, 2026, out));
 
-    expect(await build(down)).toEqual(off);
+    // Shown, but marked as not to be stored.
+    expect(off).not.toHaveProperty('marksUnread');
+    expect(on).not.toHaveProperty('marksUnread');
+    expect(await build(down)).toEqual({ ...off, marksUnread: true });
   });
 
   it('a year’s copy does not depend on later no-shows, nor on other people’s events', () => {

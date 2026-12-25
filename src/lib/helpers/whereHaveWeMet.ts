@@ -76,7 +76,12 @@ export type WhereHaveWeMetTarget =
   { discordUserId: string } | { meetupId: string };
 
 export type WhereHaveWeMetResult =
-  | { kind: 'found'; shared: EventSummary[] }
+  | {
+      kind: 'found';
+      shared: EventSummary[];
+      /** Set when our own no-shows were left out, so the reply says so. */
+      withoutNoShows?: true;
+    }
   | { kind: 'target-unlinked' }
   | { kind: 'target-not-in-group' }
   | { kind: 'self' };
@@ -153,7 +158,7 @@ export async function findSharedEvents(
   const shared = mine
     .filter((_, index) => wentToo[index])
     .sort((a, b) => dayjs(a.dateTime).valueOf() - dayjs(b.dateTime).valueOf());
-  return { kind: 'found', shared };
+  return { kind: 'found', shared, ...(notThere && { withoutNoShows: true }) };
 }
 
 function eventDay(event: EventSummary): string {
@@ -175,17 +180,20 @@ function eventLine(event: EventSummary): string {
 /**
  * The lead says "first met" because that's what members mean by the lookup
  * (Hai's call, 2026-10-05); the closing caveat carries the honesty, since a
- * yes RSVP proves a sign-up, not attendance.
+ * yes RSVP proves a sign-up, not attendance. `withoutNoShows`: events a host
+ * marked one of them as missing are not in `shared`.
  */
 export function formatWhereHaveWeMet(
   theirName: string,
   shared: EventSummary[],
+  withoutNoShows = false,
 ): string {
   if (shared.length === 0) {
     return `You and ${theirName} haven't been to the same event yet. Maybe the next one!`;
   }
-  const caveat =
-    'Counted from Meetup RSVPs, so an event one of you signed up for but missed still counts.';
+  const caveat = withoutNoShows
+    ? 'Counted from Meetup RSVPs, without events a host marked one of you as missing.'
+    : 'Counted from Meetup RSVPs, so an event one of you signed up for but missed still counts.';
   const [first] = shared;
   const lead = `You and ${theirName} first met at ${quietLink(
     first.title,
@@ -291,7 +299,9 @@ export async function replyWhereHaveWeMet(
       configuredLookup(),
     );
     if (result.kind === 'found') {
-      await reply(formatWhereHaveWeMet(theirName, result.shared));
+      await reply(
+        formatWhereHaveWeMet(theirName, result.shared, result.withoutNoShows),
+      );
     } else if (result.kind === 'target-not-in-group') {
       await reply(replies.targetNotInGroup(theirName));
     } else {

@@ -21,6 +21,7 @@ import {
 } from '../../lib/leaderboard/leaderboard.js';
 import { LeaderboardEvent, Medal } from '../../lib/leaderboard/standings.js';
 import {
+  NotThere,
   ReadNotThere,
   notThereOrNone,
   withoutNoShows,
@@ -186,6 +187,8 @@ export function profileBody(
   selfId: string,
   hosted: ProfileEvent[],
   promoted: boolean | undefined,
+  /** No-shows marked on our site do not count (the switch is on). */
+  noShowsLeftOut = false,
 ): SafeHtml {
   const name = data.names.get(memberId);
   // Counts come from the Leaderboard's own counted events, so the two pages
@@ -255,8 +258,9 @@ export function profileBody(
         </div>
       </dl>
       <p class="muted">
-        Attendees are the RSVPs Meetup lists as going or attended, the number
-        Wrapped uses. Only hosting activity is shown here.
+        Attendees are the RSVPs Meetup lists as going or
+        attended,${noShowsLeftOut ? ' without no-shows marked at check-in,' : ''}
+        the number Wrapped uses. Only hosting activity is shown here.
       </p>
       ${unknownNote(countedEvents.length - known.length)} ${updatedLine(data)}
     </div>
@@ -314,18 +318,18 @@ export function registerHostProfile(
       return;
     }
     let data: LeaderboardData;
-    let hosted: ProfileEvent[];
+    let hosted: ProfileEvent[] = [];
+    let ours: NotThere | undefined;
     try {
       data = await load();
-      hosted =
-        data.ready && data.byHost.has(memberId)
-          ? withoutNoShows(
-              ...(await Promise.all([
-                deps.hostedEvents(memberId),
-                notThereOrNone(deps.notThere),
-              ])),
-            )
-          : [];
+      if (data.ready && data.byHost.has(memberId)) {
+        const [read, notThere] = await Promise.all([
+          deps.hostedEvents(memberId),
+          notThereOrNone(deps.notThere),
+        ]);
+        ours = notThere;
+        hosted = withoutNoShows(read, notThere);
+      }
     } catch (error: unknown) {
       logger.warn(
         `Host profile read failed: ${error instanceof Error ? error.name : 'Error'}`,
@@ -380,7 +384,14 @@ export function registerHostProfile(
     hostPage(res, {
       title: name ? `${name} · Host profile` : 'Host profile',
       current: 'leaderboard',
-      body: profileBody(data, memberId, session.userId, hosted, promoted),
+      body: profileBody(
+        data,
+        memberId,
+        session.userId,
+        hosted,
+        promoted,
+        ours !== undefined,
+      ),
       ...(profileHasMap(memberId) ? MAP_PAGE : {}),
     });
   }) as RequestHandler);

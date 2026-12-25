@@ -476,8 +476,8 @@ export class PostgresNoShowSourcesRepository {
    * snapshot has about them and the event; an event it does not have, or
    * that was deleted, is left out. One read for everybody: these are few.
    */
-  async forAttendance(): Promise<AttendanceFact[]> {
-    const { rows } = await this.pool.query<{
+  async forAttendance(limit?: ReadLimit): Promise<AttendanceFact[]> {
+    const { rows } = await limitedRead<{
       event_id: string;
       member_id: string;
       title: string;
@@ -493,6 +493,9 @@ export class PostgresNoShowSourcesRepository {
       forgiven: boolean | null;
       role: ForgivenessRole | null;
     }>(
+      this.pool,
+      'no-shows for attendance',
+      limit,
       `WITH about AS (
          SELECT event_id, member_id FROM event_checkin_marks
           WHERE answer IN ('no-show', 'forgiven')
