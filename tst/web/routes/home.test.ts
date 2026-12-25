@@ -756,6 +756,8 @@ describe('new answers about co-hosts, for leadership', () => {
   const ago = (days: number) => new Date(PAGE_NOW.getTime() - days * DAY);
   const LEADER = {
     userId: '123456789012345678',
+    username: 'sample.leader',
+    csrfToken: 'sample-token',
     staffRoles: ['leadership' as const],
   };
   const answer = (
@@ -987,7 +989,7 @@ describe('new answers about co-hosts, for leadership', () => {
       // eslint-disable-next-line no-await-in-loop -- in order
       const made = await page(
         { asks: [answer('4242', '900', ago(1))] },
-        { userId: LEADER.userId, staffRoles },
+        { ...LEADER, staffRoles },
       );
       expect(made.out).not.toContain('Needs you');
       expect(made.out).not.toMatch(ROW);
@@ -1034,11 +1036,8 @@ describe('new answers about co-hosts, for leadership', () => {
     expect(card).toContain(
       'Link your Meetup account to see new answers about co-hosts and requests from new hosts.',
     );
-    // How: in Discord, which needs no hosted event, and a way out.
-    expect(card).toContain(
-      'Press Link Meetup Account in our Discord server, then reload this page. ' +
-        'If your Meetup account is linked to another Discord account, sign in with that one or ask the mods.',
-    );
+    // How: one press, here, and back to Home.
+    expect(card).toContain('href="/dashboard/link/meetup/start?back=home"');
     expect(card).not.toContain('Host dashboard');
     // The same line whether or not anything is waiting.
     expect(card).not.toMatch(/\d\+? new answers?/);
@@ -1298,7 +1297,7 @@ describe('new answers about co-hosts, for leadership', () => {
       [
         'for a moderator session',
         {},
-        { userId: LEADER.userId, staffRoles: ['moderator' as const] },
+        { ...LEADER, staffRoles: ['moderator' as const] },
       ],
       ['for a leader the live check turns down', { leader: false }, LEADER],
       [

@@ -220,6 +220,16 @@ export const meetupConnectCallbackHandler: RequestHandler = (async (
       state,
     );
   }
+  if (record.purpose === 'staff-link') {
+    // A staff member linking their own account on the dashboard, which does
+    // the same checks as for the renewal. Before anything is stored.
+    return forwardMeetupCallback(
+      req,
+      res,
+      '/dashboard/link/meetup/complete',
+      state,
+    );
+  }
   const userId = record.discordUserId;
   if (req.query.error || !req.query.code) {
     logger.warn(`Meetup authorize denied: ${String(req.query.error)}`);

@@ -8,6 +8,13 @@ import {
   BASE_DISCORD_BOT_URL,
   SERVER_ROLES,
 } from '../constants.js';
+import { buildMeetupAuthUrl } from '../lib/client/oauth/providers.js';
+import {
+  claimOAuthState,
+  createStaffLinkState,
+  resolveOAuthState,
+} from '../lib/client/oauth/state.js';
+import { linkMeetupAccount } from '../lib/hosts/linkMeetup.js';
 import {
   LogEntry,
   logActivity,
@@ -115,6 +122,7 @@ import {
   productionPublisher,
   revokeHostSessions,
 } from './host/hostServices.js';
+import { linkMeetupDeps } from './linkMeetupDeps.js';
 import { organizerLoginDeps } from './organizerLoginDeps.js';
 import { cachedHostedCounts } from './hostedCounts.js';
 import { staffAccountCheck } from './banStaffAccount.js';
@@ -694,6 +702,7 @@ export function dashboardRouterFromEnv(
     return notConfiguredRouter();
   }
   const organizerDeps = organizerLoginDeps(() => discordClient);
+  const linkDeps = linkMeetupDeps(() => discordClient);
   const pageDeps = dashboardPageDeps();
   return createDashboardRouter({
     cache: dashboardCache,
@@ -713,6 +722,14 @@ export function dashboardRouterFromEnv(
     protectedRoutes: (router) =>
       registerAllProtectedRoutes(router, {
         organizer: organizerDeps,
+        linkMeetup: {
+          createState: createStaffLinkState,
+          resolveState: resolveOAuthState,
+          claimState: claimOAuthState,
+          buildAuthUrl: buildMeetupAuthUrl,
+          link: (input) =>
+            linkMeetupAccount(linkDeps, { ...input, site: 'staff' }),
+        },
         pages: pageDeps,
       }),
     organizerLoginStatus: organizerDeps.credentialStatus,

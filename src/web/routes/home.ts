@@ -29,12 +29,8 @@ import type { StaffRole } from '../../lib/hosts/eligibility.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
 import { collapsible } from '../ui/index.js';
 import { whenLabel } from './hostRequests.js';
-import {
-  HOW_TO_LINK,
-  NEW_HOST_BADGE,
-  canBeMarked,
-  isOwnRequest,
-} from './newHostBox.js';
+import { NEW_HOST_BADGE, canBeMarked, isOwnRequest } from './newHostBox.js';
+import { LinkViewer, linkMeetupPrompt } from './linkMeetup.js';
 import { requestsFromNewHosts } from './newHosts.js';
 import { ViewerMeetupIds, viewerMeetupIds } from './viewerMeetupIds.js';
 import { leadershipOf } from './workspaceActions.js';
@@ -257,7 +253,7 @@ export const NEW_ANSWER_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** What Home is told about who is looking. */
-export interface HomeViewer {
+export interface HomeViewer extends LinkViewer {
   userId: string;
   /**
    * The roles kept in their session: only a reason not to ask Discord. The
@@ -281,12 +277,14 @@ const REQUESTS_UNREAD = html`<li class="needs-row">
   <span class="muted">Requests from new hosts can't be read right now.</span>
 </li>`;
 /** The same whether or not anything is waiting: nothing was read. */
-const LINK_FIRST = html`<li class="needs-row">
-  <span class="muted"
-    >Link your Meetup account to see new answers about co-hosts and requests
-    from new hosts. ${HOW_TO_LINK}</span
-  >
-</li>`;
+const linkFirst = (viewer: LinkViewer) =>
+  html`<li>
+    <p>
+      Link your Meetup account to see new answers about co-hosts and requests
+      from new hosts.
+    </p>
+    ${linkMeetupPrompt(viewer, 'home')}
+  </li>`;
 
 type NeedsDeps = Pick<
   DashboardPageDeps,
@@ -521,7 +519,7 @@ async function needsYouCard(
     );
   }
   if (own?.linked === undefined) {
-    return deps.viewerMeetupId ? needsYou(LINK_FIRST) : '';
+    return deps.viewerMeetupId ? needsYou(linkFirst(viewer)) : '';
   }
   const mine = own.all;
   const [requests, answers] = await Promise.all([

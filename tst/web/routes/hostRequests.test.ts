@@ -1709,12 +1709,7 @@ describe('what their co-hosts said', () => {
   });
 
   describe('for a leader with no linked Meetup account', () => {
-    // In Discord: the host site only lets in someone unlinked once they have
-    // hosted. Then the way out when Discord refuses.
-    const LINE =
-      'Link your Meetup account to see what co-hosts said here. ' +
-      'Press Link Meetup Account in our Discord server, then reload this page. ' +
-      'If your Meetup account is linked to another Discord account, sign in with that one or ask the mods.';
+    const LINE = 'Link your Meetup account to see what co-hosts said here.';
     const flat = (text: string) => text.replace(/\s+/g, ' ');
     const SOMEONE = '999999999999999999';
 
@@ -1728,6 +1723,10 @@ describe('what their co-hosts said', () => {
       const text = flat((await get(QUEUE)).text);
       expect(about).not.toHaveBeenCalled();
       expect(text).toContain(LINE);
+      // One press, and back to this request.
+      expect(text).toMatch(
+        /href="\/dashboard\/link\/meetup\/start\?back=request-\d+"/,
+      );
       for (const said of [
         'Ran check-in alone.',
         'Thanks for greeting everyone!',

@@ -76,6 +76,7 @@ import {
   WorkspaceRow,
   WorkspaceStatus,
 } from '../../../src/lib/workspace/types.js';
+import type { LinkMeetupRouteDeps } from '../../../src/web/routes/linkMeetup.js';
 import { OrganizerLoginDeps } from '../../../src/web/routes/organizerLogin.js';
 import { SessionStore } from '../../../src/web/session.js';
 import { FakeCache } from '../fakeCache.js';
@@ -1658,6 +1659,20 @@ export function fakeOrganizerDeps(
     fetchMeetupMemberId: vi.fn().mockResolvedValue(ORGANIZER_ID),
     saveRenewedCredential: vi.fn().mockResolvedValue(undefined),
     audit: vi.fn().mockResolvedValue(true),
+    ...overrides,
+  };
+}
+
+/** Link-Meetup deps that link nothing: enough for the routes to answer. */
+export function fakeLinkMeetupDeps(
+  overrides: Partial<LinkMeetupRouteDeps> = {},
+): LinkMeetupRouteDeps {
+  return {
+    createState: vi.fn().mockResolvedValue('sample-state'),
+    resolveState: vi.fn().mockResolvedValue(undefined),
+    claimState: vi.fn().mockResolvedValue(false),
+    buildAuthUrl: (state) => `${MEETUP_AUTHORIZE}?state=${state}&client_id=k`,
+    link: vi.fn().mockResolvedValue({ kind: 'unavailable' }),
     ...overrides,
   };
 }

@@ -21,6 +21,7 @@ import {
   PAGE_NOW,
   emptyNewHostsDeps,
   fakeNewMembers,
+  fakeLinkMeetupDeps,
   fakeOrganizerDeps,
   fakePageDeps,
 } from './pageFakes.js';
@@ -51,6 +52,7 @@ function buildRouter(clock: () => number = () => PAGE_NOW.getTime()) {
     protectedRoutes: (r) =>
       registerAllProtectedRoutes(r, {
         organizer: fakeOrganizerDeps(),
+        linkMeetup: fakeLinkMeetupDeps(),
         // A 1.5 Leadership Team member, so the record-suspension confirm
         // page answers 200; a Moderator's refusal is in workspace.test.ts.
         pages: fakePageDeps({
@@ -107,6 +109,7 @@ const UNSAFE = ROUTES.filter((r) => r.method !== 'get' && r.method !== 'head');
 /** Statuses other than 200 that a signed-in, allowed GET is expected to answer. */
 const EXPECTED_ALLOWED: Record<string, number> = {
   'GET /organizer-login/complete': 400,
+  'GET /link/meetup/complete': 400,
 };
 
 /**

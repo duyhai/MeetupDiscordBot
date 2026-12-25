@@ -67,13 +67,14 @@ import {
   PostgresFeedbackRepository,
 } from '../../lib/repositories/postgresFeedbackRepository.js';
 import {
-  LINK_TO_READ,
   NEW_HOST_BADGE,
   canBeMarked,
   isOwnRequest,
+  linkToRead,
   mayBeOwnRequest,
   newHostBox,
 } from './newHostBox.js';
+import { LinkViewer, linkMeetupPrompt } from './linkMeetup.js';
 import { ViewerMeetupIds, viewerMeetupIds } from './viewerMeetupIds.js';
 import { LeadershipAnswer, leadershipOf } from './workspaceActions.js';
 
@@ -168,9 +169,7 @@ export const HOST_REQUEST_RESULT_MESSAGES = {
   'feedback-not-new': 'Nobody was asked. They are no longer a New host.',
   'feedback-too-old': `Nobody was asked. That event was ${ASK_WITHIN_DAYS} days ago or more.`,
   'feedback-over': `Nobody was asked again. That event was ${ASK_AGAIN_UNTIL_DAYS} days ago or more.`,
-  'feedback-unlinked':
-    'Nobody was asked. Link your Meetup account first: press Link Meetup Account in our Discord server. ' +
-    'If your Meetup account is linked to another Discord account, sign in with that one or ask the mods.',
+  'feedback-unlinked': 'Nobody was asked. Link your Meetup account first.',
   'feedback-own':
     'Nobody was asked. You cannot ask for feedback about yourself.',
   'feedback-failed':
@@ -188,9 +187,20 @@ const DONE: ReadonlySet<HostRequestResultCode> = new Set([
 const isResultCode = (code: unknown): code is HostRequestResultCode =>
   typeof code === 'string' && Object.hasOwn(HOST_REQUEST_RESULT_MESSAGES, code);
 
-export function resultNotice(code: unknown): SafeHtml | '' {
+export function resultNotice(
+  code: unknown,
+  /** Who is looking, and the page the notice is on. */
+  viewer: LinkViewer,
+  back: 'host-requests' | 'new-hosts' = 'host-requests',
+): SafeHtml | '' {
   if (!isResultCode(code)) {
     return '';
+  }
+  if (code === 'feedback-unlinked') {
+    return html`<div class="note attn">
+      <p>${HOST_REQUEST_RESULT_MESSAGES[code]}</p>
+      ${linkMeetupPrompt(viewer, back, { steps: false })}
+    </div>`;
   }
   return DONE.has(code)
     ? html`<p class="note info">${HOST_REQUEST_RESULT_MESSAGES[code]}</p>`
@@ -594,8 +604,8 @@ interface CardContext {
   feedback?: FeedbackAsk[] | 'unavailable';
   /** The request is the viewer's own: nothing said about them is shown. */
   own?: boolean;
-  /** It may be the viewer's own (mayBeOwnRequest): the answers were not read. */
-  linkFirst?: boolean;
+  /** It may be the viewer's own (mayBeOwnRequest), so the answers were not read: who to ask to link. */
+  linkFirst?: LinkViewer;
 }
 
 /** Exported for its tests. */
@@ -613,7 +623,7 @@ export function requestCard(
   // they are about.
   const reads = leader && context.own !== true;
   const record = reads ? context.record : undefined;
-  const linkFirst = reads && context.linkFirst === true;
+  const linkFirst = reads ? context.linkFirst : undefined;
   const asks = reads && !linkFirst ? context.feedback : undefined;
   const feedback = asks === undefined ? undefined : { asks, csrf, now };
   const said = Array.isArray(asks) && asks.length > 0;
@@ -657,7 +667,7 @@ export function requestCard(
     <h3>${memberText(r.title)}</h3>
     <p>${statusBadge(r)} ${marked ? NEW_HOST_BADGE : ''} ${tierBadge(r)}</p>
     ${hostDetails(r, context.hosted, context.asked)} ${newHost}
-    ${linkFirst ? LINK_TO_READ : ''}
+    ${linkFirst ? linkToRead(linkFirst, r.id) : ''}
     <p>
       ${whenLabel(r.startLocal)} ·
       ${r.duration.replace(/^PT/, '').toLowerCase()} ·
@@ -733,7 +743,7 @@ type QueueView = {
 function queueBody(
   view: QueueView,
   leadership: LeadershipAnswer,
-  csrf: string,
+  viewer: LinkViewer,
   now: Date,
   notice: SafeHtml | '',
   viewerDiscordId: string,
@@ -742,7 +752,7 @@ function queueBody(
   const leader = leadership === 'leader';
   const shown = view.kind === 'one' ? view.status : undefined;
   const card = (r: EventRequest) =>
-    requestCard(r, leader, csrf, now, {
+    requestCard(r, leader, viewer.csrfToken, now, {
       checklist: view.checklists.get(r.id),
       hosted: view.hosted.get(r.meetupMemberId),
       asked: view.asked.has(r.id),
@@ -754,7 +764,7 @@ function queueBody(
           ? (view.feedback.get(r.meetupMemberId) ?? [])
           : view.feedback,
       own: r.discordUserId === viewerDiscordId || mine.has(r.id),
-      linkFirst: view.linkFirst?.has(r.id),
+      linkFirst: view.linkFirst?.has(r.id) ? viewer : undefined,
     });
   const lists =
     view.kind === 'default'
@@ -1115,9 +1125,9 @@ export function registerHostRequestRoutes(
       body: queueBody(
         loaded.value,
         leadership,
-        session.csrfToken,
+        session,
         deps.now(),
-        resultNotice(req.query.result),
+        resultNotice(req.query.result, session),
         session.userId,
       ),
       script: 'hostRequests',

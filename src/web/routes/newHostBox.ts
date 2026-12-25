@@ -20,6 +20,7 @@ import { askedAgo } from '../host/cohostKit.js';
 import { SafeHtml, html, localUrl, memberText } from '../html.js';
 import { memberLink } from '../links.js';
 import { pacificDate } from '../pageKit.js';
+import { LinkViewer, linkMeetupPrompt } from './linkMeetup.js';
 
 /**
  * A request that can carry the New host mark: a guest host's (regular
@@ -53,19 +54,15 @@ export const mayBeOwnRequest = (
 ): boolean => viewer.meetupId === undefined && r.discordUserId === null;
 
 /**
- * How a leader with no linked Meetup account links one. Without it they
- * cannot be told apart from the person an answer is about. Only the way in
- * Discord: the host site refuses an unlinked person who never hosted. Discord
- * refuses a Meetup account linked to another Discord account: hence the rest.
+ * In place of the answers on such a request, whether or not there are any:
+ * without a linked Meetup account a leader cannot be told apart from the
+ * person an answer is about.
  */
-export const HOW_TO_LINK = html`Press Link Meetup Account in our Discord server,
-then reload this page. If your Meetup account is linked to another Discord
-account, sign in with that one or ask the mods.`;
-
-/** In place of the answers on such a request, whether or not there are any. */
-export const LINK_TO_READ = html`<p class="note">
-  Link your Meetup account to see what co-hosts said here. ${HOW_TO_LINK}
-</p>`;
+export const linkToRead = (viewer: LinkViewer, requestId: string) =>
+  html`<div class="note">
+    <p>Link your Meetup account to see what co-hosts said here.</p>
+    ${linkMeetupPrompt(viewer, `request-${requestId}`)}
+  </div>`;
 
 export const NEW_HOST_BADGE = html`<span class="badge info">New host</span>`;
 

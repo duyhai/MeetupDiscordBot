@@ -139,6 +139,8 @@ describe('dashboardRouterFromEnv', () => {
         { method: 'get', path: '/organizer-login' },
         { method: 'post', path: '/organizer-login/start' },
         { method: 'get', path: '/organizer-login/complete' },
+        { method: 'get', path: '/link/meetup/start' },
+        { method: 'get', path: '/link/meetup/complete' },
       ]),
     );
   });
@@ -455,6 +457,8 @@ describe('the New hosts wiring', () => {
     const deps = vi.mocked(createDashboardRouter).mock.calls[0][0];
     const viewer = {
       userId: '123456789012345678',
+      username: 'sample.leader',
+      csrfToken: 'sample-token',
       staffRoles: ['leadership' as const],
     };
     await deps.homeReports?.(viewer);

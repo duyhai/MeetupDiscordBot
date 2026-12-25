@@ -30,7 +30,8 @@ import { dashboardPage, notFound, pacificDate } from '../pageKit.js';
 import { queueRequestTarget } from '../requestLink.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
 import { resultNotice } from './hostRequests.js';
-import { HOW_TO_LINK, newHostBox } from './newHostBox.js';
+import { LinkViewer, linkMeetupPrompt } from './linkMeetup.js';
+import { newHostBox } from './newHostBox.js';
 import { ViewerMeetupIds, viewerMeetupIds } from './viewerMeetupIds.js';
 import { leadershipOf } from './workspaceActions.js';
 
@@ -252,13 +253,13 @@ async function answeredThisWeek(
 }
 
 /** The `?result=` codes the Ask buttons on this page can come back with. */
-function pageNotice(code: unknown): SafeHtml | '' {
+function pageNotice(code: unknown, viewer: LinkViewer): SafeHtml | '' {
   return typeof code === 'string' &&
     (code.startsWith('feedback-') ||
       code === 'not-leadership' ||
       code === 'leadership-unavailable' ||
       code === 'invalid')
-    ? resultNotice(code)
+    ? resultNotice(code, viewer, 'new-hosts')
     : '';
 }
 
@@ -478,9 +479,8 @@ export function registerNewHostRoutes(
           title: 'New hosts',
           body: html`<div class="card">
             <h1>New hosts</h1>
-            <p class="note">
-              Link your Meetup account to see this page. ${HOW_TO_LINK}
-            </p>
+            <p>Link your Meetup account to see this page.</p>
+            ${linkMeetupPrompt(session, 'new-hosts')}
           </div>`,
         });
         return;
@@ -576,7 +576,7 @@ export function registerNewHostRoutes(
             events, and none on their own
           </p>
         </div>
-        ${pageNotice((req.query as Record<string, unknown>).result)}
+        ${pageNotice((req.query as Record<string, unknown>).result, session)}
         ${filterChips(read, selected)}
         <div class="card">
           <h2>What their co-hosts said</h2>
