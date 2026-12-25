@@ -89,7 +89,7 @@ describe('the staff side list on a computer', () => {
       LEADERS.filter((h) => h !== '/dashboard/members/new'),
     ],
     [
-      'leadership while check-in is off',
+      'leadership while photo-checks is off',
       { ...LEAD, photoChecksNav: false },
       LEADERS.filter((h) => h !== '/dashboard/photo-checks'),
     ],

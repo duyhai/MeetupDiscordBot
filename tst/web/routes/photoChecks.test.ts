@@ -250,7 +250,7 @@ describe('who reaches Photo checks', () => {
     expect((await photo()).status).toBe(200);
   });
 
-  it('with check-in Off every route is an unknown address, for leadership too', async () => {
+  it('with its switch Off every route is an unknown address, for leadership too', async () => {
     const app = await setup();
     const routes = await everyRoute(app);
     app.checks.on.mockResolvedValue(false);
@@ -263,7 +263,7 @@ describe('who reaches Photo checks', () => {
     expect(app.isLeadership).not.toHaveBeenCalled();
   });
 
-  it('is in the menu under Member moderation, for leadership while check-in is on', () => {
+  it('is in the menu under Member moderation, for leadership while its switch is on', () => {
     const menu = (user: Partial<PageUser>) =>
       layout({
         title: 'T',
@@ -461,7 +461,7 @@ describe('a photo', () => {
     expect((await app.get(page.rows[1].src ?? '')).status).toBe(404);
   });
 
-  it('is an unknown address while check-in is Off, however often it is asked for', async () => {
+  it('is an unknown address while its switch is Off, however often it is asked for', async () => {
     const app = await setup();
     app.checks.on.mockResolvedValue(false);
     const answers = new Set<number>();

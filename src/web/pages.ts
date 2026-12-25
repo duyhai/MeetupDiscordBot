@@ -52,7 +52,7 @@ export interface PageUser {
    * page checks the role live for itself.
    */
   newHostsNav?: boolean;
-  /** The same for check-in and the Photo checks nav item. */
+  /** The same for photo-checks and the Photo checks nav item. */
   photoChecksNav?: boolean;
   /** The same for ban-watch and the New members nav item. */
   newMembersNav?: boolean;
@@ -2006,6 +2006,10 @@ font-size:var(--t-sm);color:var(--muted)}
 .ci-why:has(>details[open]){flex-basis:100%}
 .ci-fg button,.ci-fg summary{min-height:var(--tap)}
 .ci-fg>.note{flex-basis:100%;margin:0}
+.ci-fix>span{flex-basis:100%}
+.ci-else{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--s1)}
+.ci-else .ui-modal>summary,.ci-else .ui-modal>button,.ci-else .ci-why>button{display:inline-flex;align-items:center;
+padding:0 var(--s1);color:var(--accent);background:none;border:0;box-shadow:none;font-size:inherit;text-decoration:underline}
 .ci-why .ui-dialog{color:var(--fg);font-weight:400}
 .ci-why form>.note{margin-top:var(--s3)}
 ul.ci-list>li{align-content:start}

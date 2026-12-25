@@ -5,6 +5,8 @@ import {
   NoShowSide,
   forgiveChoice,
   hostNoShow,
+  meetupMayStillSayNoShow,
+  outlivedForgiveness,
 } from '../../../src/lib/checkin/forgive.js';
 import { leftToMark } from '../../../src/lib/checkin/service.js';
 import type { CheckinAnswer } from '../../../src/lib/checkin/types.js';
@@ -128,6 +130,27 @@ describe('hostNoShow: what a no-show comes to, for the event’s hosts', () => {
       'were-there',
     ],
     [
+      'here, Meetup no-show, taken back by leadership',
+      'here',
+      'no-show',
+      { forgiveness: [forgiveness({ forgiven: false, role: 'leadership' })] },
+      'taken-back',
+    ],
+    [
+      'no-show, Meetup attended, taken back by leadership',
+      'no-show',
+      'attended',
+      { forgiveness: [forgiveness({ forgiven: false, role: 'leadership' })] },
+      'taken-back',
+    ],
+    [
+      'here, Meetup no-show, taken back by a host',
+      'here',
+      'no-show',
+      { forgiveness: [forgiveness({ forgiven: false })] },
+      'meetup-no-show',
+    ],
+    [
       'forgiven by a host, then counted by leadership',
       'no-show',
       'no-show',
@@ -171,6 +194,22 @@ describe('hostNoShow: what a no-show comes to, for the event’s hosts', () => {
       version: 4,
     });
   });
+
+  it.each([
+    ['here', 'no-show', true],
+    ['matched', 'no-show', true],
+    ['came-anyway', 'no-show', true],
+    ['no-show', 'no-show', undefined],
+    [null, 'no-show', undefined],
+    ['no-show', 'attended', undefined],
+  ] as [CheckinAnswer | null, 'no-show' | 'attended', true | undefined][])(
+    'forgiven, our mark %s and Meetup %s: whether only Meetup still says so',
+    (answer, meetup, still) => {
+      const shown = look(answer, meetup, { forgiveness: [forgiveness()] });
+      expect(shown?.kind).toBe('forgiven');
+      expect(shown?.onlyMeetupSays).toBe(still);
+    },
+  );
 
   it('never names the leader, whose answer has no reason either', () => {
     const shown = look('no-show', 'yes', {
@@ -263,6 +302,37 @@ describe('on the check-in list', () => {
     expect(choice(now, LINH)).toBeUndefined();
     expect(choice(new Date(END.getTime() + 7 * DAY), HOST_ID)).toBeUndefined();
     const forgiven = { forgiveness: [forgiveness()] };
+    for (const [answer, says] of [
+      ['here', 'no-show'],
+      ['matched', 'no-show'],
+      ['no-show', 'attended'],
+    ] as const) {
+      const differs = (viewer: string, over: Partial<NoShowSide> = {}) => {
+        const view = sampleView({
+          event: event([[LINH, says]]),
+          marks: [markOf('Linh', answer)],
+          now,
+          noShows: side(over),
+        });
+        return forgiveChoice(
+          view,
+          [...view.photoCheck, ...view.others].find((p) => p.memberId === LINH),
+          viewer,
+        );
+      };
+      expect(differs(HOST_ID)).toBe('forgive');
+      expect(differs(COHOST_ID)).toBe('forgive');
+      expect(differs(LINH)).toBeUndefined();
+      expect(differs(COHOST_ID, { forgiveness: [forgiveness()] })).toBe(
+        'take-back',
+      );
+      // The store would refuse it: leadership has the last word.
+      expect(
+        differs(HOST_ID, {
+          forgiveness: [forgiveness({ role: 'leadership', forgiven: false })],
+        }),
+      ).toBeUndefined();
+    }
     expect(choice(now, HOST_ID, forgiven)).toBe('take-back');
     expect(choice(now, COHOST_ID, forgiven)).toBe('take-back');
     expect(choice(now, LINH, forgiven)).toBeUndefined();
@@ -271,5 +341,60 @@ describe('on the check-in list', () => {
         forgiveness: [forgiveness({ role: 'leadership' })],
       }),
     ).toBeUndefined();
+  });
+});
+
+describe('a host’s forgiveness, while Meetup is read again', () => {
+  const READ = new Date(AT.getTime() + DAY);
+  const read = (
+    says?: 'no-show' | 'attended',
+    over: { readAt?: Date | undefined; meetupSays?: undefined } = {},
+  ) => ({
+    ...sampleEvent({ going: ['Bao', 'Linh'] }),
+    meetupSays: new Map(says ? [[LINH, says]] : []),
+    readAt: READ,
+    ...over,
+  });
+  const ends = (
+    event: ReturnType<typeof read>,
+    answer: CheckinAnswer | null,
+    over: Partial<Forgiveness> = {},
+  ) =>
+    outlivedForgiveness(event, answer ? [markOf('Linh', answer)] : [], [
+      forgiveness(over),
+    ]).length === 1;
+
+  it.each(['here', 'matched', 'not-sure', 'came-anyway', null] as const)(
+    'our mark %s: it ends once a whole read has no no-show there',
+    (answer) => {
+      expect(ends(read(), answer)).toBe(true);
+      expect(ends(read('attended'), answer)).toBe(true);
+      expect(ends(read('no-show'), answer)).toBe(false);
+      expect(ends(read(undefined, { readAt: undefined }), answer)).toBe(false);
+      expect(ends(read(undefined, { meetupSays: undefined }), answer)).toBe(
+        false,
+      );
+      expect(ends(read(), answer, { role: 'leadership' })).toBe(false);
+      expect(ends(read(), answer, { at: READ })).toBe(false);
+    },
+  );
+
+  it.each(['no-show', 'forgiven'] as const)(
+    'our mark %s: it is about that one too, and stays',
+    (answer) => {
+      expect(ends(read(), answer)).toBe(false);
+    },
+  );
+
+  it('a changed mark ends it only when a whole read has no no-show there', () => {
+    expect(meetupMayStillSayNoShow(read('no-show'), LINH)).toBe(true);
+    expect(meetupMayStillSayNoShow(read('attended'), LINH)).toBe(false);
+    expect(meetupMayStillSayNoShow(read(), LINH)).toBe(false);
+    expect(
+      meetupMayStillSayNoShow(read(undefined, { readAt: undefined }), LINH),
+    ).toBe(true);
+    expect(
+      meetupMayStillSayNoShow(read(undefined, { meetupSays: undefined }), LINH),
+    ).toBe(true);
   });
 });

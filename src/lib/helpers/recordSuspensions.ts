@@ -75,6 +75,12 @@ export interface RecordOutcome {
     durationDays: number;
     existing: SuspensionRecord;
   })[];
+  /**
+   * Not recorded: the suspension depends on a no-show that our site and
+   * Meetup disagree about, and leadership has not answered. Only for the
+   * CSV import; Add suspension is a person's own decision.
+   */
+  needsAnswer: FlaggedMember[];
 }
 
 const rowKey = (memberId: string, suspendedAt: Date) =>
@@ -85,6 +91,8 @@ const rowKey = (memberId: string, suspendedAt: Date) =>
  * group-membership lookup (id -> name): it fills in missing names and flags
  * IDs that aren't current members, but never blocks a row.
  *
+ * `needsAnswer`: the numbers of the rows to leave out (rowsNeedingAnswer).
+ *
  * Durations are checked against the policy only after inserting, so prior
  * suspensions from earlier-dated rows in the same file count too.
  */
@@ -92,7 +100,10 @@ export async function recordCsvRows(
   repo: RecorderRepository,
   rows: ParsedSuspensionRow[],
   knownMembers: Map<string, string>,
-  options: InsertManyOptions = {},
+  {
+    needsAnswer = new Set(),
+    ...options
+  }: InsertManyOptions & { needsAnswer?: ReadonlySet<number> } = {},
 ): Promise<RecordOutcome> {
   const outcome: RecordOutcome = {
     recorded: [],
@@ -101,11 +112,20 @@ export async function recordCsvRows(
     durationMismatches: [],
     banned: [],
     overlapping: [],
+    needsAnswer: [],
   };
-  const withNames = rows.map((row) => ({
+  const allNamed = rows.map((row) => ({
     ...row,
     memberName: row.memberName ?? knownMembers.get(row.memberId) ?? null,
   }));
+  const withNames = allNamed.filter((row) => !needsAnswer.has(row.rowNumber));
+  outcome.needsAnswer = allNamed
+    .filter((row) => needsAnswer.has(row.rowNumber))
+    .map(({ memberId, memberName, rowNumber }) => ({
+      memberId,
+      memberName,
+      rowNumber,
+    }));
 
   const { inserted, banned, overlapping } = await repo.insertMany(
     withNames,
@@ -275,6 +295,7 @@ export function formatRecordSummary(outcome: RecordOutcome): {
     durationMismatches,
     banned,
     overlapping,
+    needsAnswer,
   } = outcome;
   const differing = duplicates.filter(differsFromFile).length;
   const repeats = duplicates.filter((d) => d.repeatsRow !== undefined).length;
@@ -291,6 +312,9 @@ export function formatRecordSummary(outcome: RecordOutcome): {
     banned.length ? `${banned.length} refused: member is banned` : '',
     overlapping.length
       ? `${overlapping.length} refused: overlaps a live suspension`
+      : '',
+    needsAnswer.length
+      ? `${needsAnswer.length} refused: a no-show needs an answer first`
       : '',
   ].filter(Boolean);
   const result = `Recorded ${recorded.length} suspension(s)${
@@ -366,6 +390,18 @@ export function formatRecordSummary(outcome: RecordOutcome): {
           } (${utcDateOnly(o.existing.suspendedAt)}, ${
             o.existing.durationDays
           } days)${rowSuffix(o.rowNumber)}`,
+      ),
+    );
+  }
+  if (needsAnswer.length) {
+    sections.push(
+      '',
+      'Refused — our site and Meetup disagree about a no-show this suspension depends on. ' +
+        'The Leadership Team needs to answer that first, under "Marks that differ" on the ' +
+        `month's no-show workspace page. Then upload the row again (${needsAnswer.length}):`,
+      ...needsAnswer.map(
+        (n) =>
+          `- ${n.memberId}${nameSuffix(n.memberName)}${rowSuffix(n.rowNumber)}`,
       ),
     );
   }

@@ -95,6 +95,36 @@ describe('recordCsvRows', () => {
     repo = new FakeSuspensionRepository();
   });
 
+  it('leaves out a row that waits for an answer, says why, and records the rest', async () => {
+    const outcome = await recordCsvRows(
+      repo,
+      [
+        row({ memberId: '100', memberName: 'Sample Ana', rowNumber: 2 }),
+        row({ memberId: '200', rowNumber: 3 }),
+      ],
+      new Map([
+        ['100', 'Sample Ana'],
+        ['200', 'Sample Bo'],
+      ]),
+      { needsAnswer: new Set([2]) },
+    );
+
+    expect(repo.records.map((r) => r.memberId)).toEqual(['200']);
+    expect(outcome.needsAnswer).toEqual([
+      { memberId: '100', memberName: 'Sample Ana', rowNumber: 2 },
+    ]);
+    const { result, body } = formatRecordSummary(outcome);
+    expect(result).toBe(
+      'Recorded 1 suspension(s) (1 refused: a no-show needs an answer first).',
+    );
+    expect(body).toContain(
+      'Refused — our site and Meetup disagree about a no-show this suspension depends on. ' +
+        'The Leadership Team needs to answer that first, under "Marks that differ" on the ' +
+        "month's no-show workspace page. Then upload the row again (1):\n" +
+        '- 100 (Sample Ana) [row 2]',
+    );
+  });
+
   it('records rows for members no longer in the group, flagging them', async () => {
     const outcome = await recordCsvRows(
       repo,
@@ -315,6 +345,7 @@ describe('formatRecordSummary', () => {
       notInGroup: [{ memberId: '999', memberName: null, rowNumber: 7 }],
       durationMismatches: [{ ...alice, expectedDays: 60, priorCount: 1 }],
       banned: [],
+      needsAnswer: [],
       overlapping: [],
     });
 
@@ -338,6 +369,7 @@ describe('formatRecordSummary', () => {
       notInGroup: [],
       durationMismatches: [],
       banned: [],
+      needsAnswer: [],
       overlapping: [],
     });
 
