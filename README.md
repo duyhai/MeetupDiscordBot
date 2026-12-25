@@ -756,8 +756,9 @@ imported; ones already stored stay as they are and can still be lifted.
     everyone is settled, the host takes it off, or 30 days have passed. My
     hosting links to the list until it is deleted, 90 days after the event.
     It is over once Meetup says so or its end time has passed (start plus
-    length, three hours when Meetup gives none), the same time check-in goes
-    by. When Meetup does not answer, it counts as over a day after the start;
+    length; three hours when Meetup gives none, or one above two weeks), the
+    same time check-in goes by. While it is still on but gone from the
+    upcoming list, "say they paid" shows. When Meetup does not answer, it counts as over a day after the start;
     before that, once it left the upcoming list, only "say they paid" shows.
   - *Home with check-in.* Each shows by its own switch, and a slow or failed
     read of one never hides the other. Both count from the same moment and

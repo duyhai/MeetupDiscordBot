@@ -1004,7 +1004,10 @@ async function feeOnHome(
         }
       : { standing };
   }
-  if (event && saysPaid > 0) {
+  // Also when it started and Meetup's upcoming list let go of it early: its
+  // card, and with it the way to the list, is gone.
+  const isOn = rsvps !== undefined && rsvps.startsAt <= now;
+  if ((event || isOn) && saysPaid > 0) {
     return { standing, row: saysPaidRow(fee, title, saysPaid) };
   }
   // It started and left their upcoming list, and Meetup cannot say whether

@@ -185,6 +185,33 @@ describe('just after the end, while Meetup does not say so yet', () => {
   });
 });
 
+describe('started and still on, but no longer in the upcoming list', () => {
+  const gone = { upcoming: false, started: 1.9, checkin: off };
+
+  it('someone said they paid: the row says so, with the list', async () => {
+    const { page, text, caughtUp } = await home({
+      ...gone,
+      payments: PAID_PAYMENTS,
+    });
+    expect(text).toContain(
+      'Event money 2 people say they paid for Sample noodle night',
+    );
+    expect(text).not.toContain('not paid yet');
+    expect(page).toContain(LIST);
+    expect(caughtUp).toBe(false);
+  });
+
+  it('nobody did, or it did not start yet: no row', async () => {
+    expect((await home(gone)).text).not.toContain('Event money');
+    const { text } = await home({
+      ...gone,
+      started: -1,
+      payments: PAID_PAYMENTS,
+    });
+    expect(text).not.toContain('Event money');
+  });
+});
+
 describe('Meetup not answering on the first day, the event no longer upcoming', () => {
   const gone = { upcoming: false, rsvps: down, checkin: off };
 

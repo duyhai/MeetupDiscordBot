@@ -189,11 +189,12 @@ describe('"Needs you" on Home after an event', () => {
     expect(none.text).not.toContain('Event money');
   });
 
-  it('gone when all are settled, after 30 days, and for an event that is still on', async () => {
+  it('gone when all are settled, after 30 days, and for one still on that nobody says they paid for', async () => {
     const gone = async (options: Parameters<typeof setup>[0]) =>
       (await homeOf(await setup(options))).text.includes('Event money');
     expect(await gone({ now: new Date('2027-01-11T02:00:01Z') })).toBe(false);
-    expect(await gone({ event: PAID_EVENT })).toBe(false);
+    // Still on, and nobody says they paid.
+    expect(await gone({ event: PAID_EVENT, payments: [] })).toBe(false);
     expect(
       await gone({
         payments: [],

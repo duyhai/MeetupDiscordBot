@@ -46,6 +46,8 @@ describe('eventLengthMs', () => {
     ['PT90M', 1.5 * HOUR],
     ['PT7200S', 2 * HOUR],
     ['P1DT1H', 25 * HOUR],
+    ['P4D', 96 * HOUR],
+    ['P14D', 14 * 24 * HOUR],
   ])('%s', (duration, ms) => {
     expect(eventLengthMs(duration)).toBe(ms);
   });
@@ -58,6 +60,7 @@ describe('eventLengthMs', () => {
     'P',
     'two hours',
     7200,
+    'P15D',
     'P30D',
     'PT-2H',
   ])('%s is the three-hour default', (duration) => {
