@@ -53,8 +53,8 @@ broken() {
 }
 # grep, without NUL bytes in its answer. It says 0 for "found" and 1 for
 # "nothing there"; anything else means that it did not look everywhere.
-# Always used as `x=$(look ...) || broken "..."` (pipefail is on).
-look() { { grep "$@"; [ $? -le 1 ]; } | tr -d '\000'; }
+# Always used as `x=$(scan ...) || broken "..."` (pipefail is on).
+scan() { { grep "$@"; [ $? -le 1 ]; } | tr -d '\000'; }
 
 # What the folder may hold: text, and Storybook's own fonts. A font is not
 # read, so nothing else may pass as one (name, folder and first bytes).
@@ -81,7 +81,7 @@ done <<< "$files"
 
 # Anywhere in the folder. -a: every file is text, whatever is in it.
 AT='(&(amp;)?(#0*64|#[xX]0*40|commat);|%40|'$'\357\274\240'')'
-found=$(look -rEnoa \
+found=$(scan -rEnoa \
   -e '[0-9]{17,}' \
   -e "[A-Za-z0-9._%+-]+@$END" \
   -e "[A-Za-z0-9._+-]+$AT$END" \
@@ -95,7 +95,7 @@ found=$(look -rEnoa \
 [ -n "$found" ] && add "$found"
 
 # In our own output: any other long number that nobody listed as made up.
-allowed=$(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$ALLOWED" | look -E '^[0-9]+$') || broken "Reading the list of allowed numbers"
+allowed=$(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$ALLOWED" | scan -E '^[0-9]+$') || broken "Reading the list of allowed numbers"
 # grep gives every number with all the letters and digits glued to its end,
 # and what stands before it; sed keeps those of 8 to 16 digits and nothing
 # else. What comes after a number is not part of the find: it may be what
@@ -103,7 +103,7 @@ allowed=$(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$ALLOWED" | look -E '^[0-9]+$'
 # A JavaScript escape (\n, \x2F, \u002F) ends in a letter or a digit that is
 # not one of the text, so a number may follow it directly.
 ESCAPE='\\[bfnrtv]|\\x[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}'
-numbers=$(look -rEnoa "(^|[^0-9A-Za-z.]|$ESCAPE)[0-9]+[0-9A-Za-z]*" \
+numbers=$(scan -rEnoa "(^|[^0-9A-Za-z.]|$ESCAPE)[0-9]+[0-9A-Za-z]*" \
   --exclude='leaflet.*' --exclude='*.woff2' page assets index.json index.html iframe.html \
   | sed -nE "s/^(.*:[0-9]+):([^0-9A-Za-z.]|$ESCAPE)?([0-9]{8,16})\$/\\3 \\1/p") || broken "The search for long numbers"
 if [ -n "$numbers" ]; then
@@ -121,7 +121,7 @@ fi
 # Files nothing publishes.
 extra=$(find . -type f \( -name '*.br' -o -name '*.gz' -o -name '*.map' \)) || broken "The search for files nothing publishes"
 [ -n "$extra" ] && add "$extra (a compressed copy or a source map: not published)"
-maps=$(look -rlI 'sourceMappingURL=' page) || broken "The search for source maps"
+maps=$(scan -rlI 'sourceMappingURL=' page) || broken "The search for source maps"
 [ -n "$maps" ] && add "$maps (names a source map that is not published)"
 
 if [ -n "$problems" ]; then

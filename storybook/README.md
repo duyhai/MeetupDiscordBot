@@ -32,10 +32,10 @@ signed out.
 - CI (`.github/workflows/node.js.yml`) runs that script on every push, in
   the `previews` job. On `main` the `publish-previews` job then publishes
   the folder to GitHub Pages, once that job and the `build` job (lint and
-  the unit tests) are green; otherwise it is skipped. Only that job may write to Pages (every other
-  job's token can only read), one publish runs at a time, and every action
-  in the workflow is named by its full commit
-  (`tst/storybook/workflow.test.ts` fails otherwise).
+  the unit tests) are green; otherwise it is skipped. Only the publish job
+  may write to Pages (every other job's token can only read), one publish
+  runs at a time, and every action in the workflow is named by its full
+  commit (`tst/storybook/workflow.test.ts` fails otherwise).
 - **A failed publish is quiet.** Heroku deploys a commit on `main` only
   when every check on it has passed, and the publish job is one of those
   checks. So that the previews can never hold back a deploy of the app, the
@@ -96,8 +96,7 @@ does the `previews` job, when:
   `iframe.html`) a number of 8 to 16 digits is found that is not listed in
   `made-up-numbers.txt` (a Meetup member id or a phone number without
   separators looks like that), also right after a JavaScript escape such as
-  `\n` or `\u002F`. The list holds six constants of Storybook's
-  own code and no fixture id: fixtures use short ids;
+  `\n` or `\u002F`. The list holds six constants of Storybook's own code and no fixture id: fixtures use short ids;
 - a compressed copy or a source map is in the folder, or a published file
   names one.
 
