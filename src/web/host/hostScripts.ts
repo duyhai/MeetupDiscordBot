@@ -106,9 +106,13 @@ export const FEE_PREVIEW_SCRIPT = staticRaw`(function(){var f=document.querySele
  *   - puts the list in the answer ({ ok, message, undo, list }) in place of
  *     the old one. A press that worked first turns its row green where it
  *     is, for a third of a second, then the rows slide to where they belong.
- *     With reduced motion the list just changes;
+ *     With reduced motion the list just changes. While the row glows, and
+ *     for 0.7 seconds more, presses on it do nothing: its button has turned
+ *     into Undo under the finger. The focus stays, and is free to move on.
+ *     Holding Enter is one press;
  *   - says what happened in the live region, with an Undo where there is one:
- *     the answer says what that press sends, whatever the row's button is;
+ *     the answer says what that press sends, whatever the row's button is.
+ *     A press that was refused gives the button back and never says Saved.
  *     When the answer is anything else, or none in 10 seconds, the button
  *     comes back and the message says so: with no answer it cannot tell
  *     whether the press was saved, and says to reload;
@@ -122,7 +126,7 @@ if(window.__hostPaidList){return;}window.__hostPaidList=1;
 var root=document.querySelector('[data-pl]'),toast=document.querySelector('[data-pl-toast]');
 if(!root||!toast||typeof window.fetch!=='function'||typeof window.DOMParser!=='function'){return;}
 var calm=!!window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-var chain=Promise.resolve(),waiting={},hide=0;
+var chain=Promise.resolve(),waiting={},quiet={},hide=0;
 function rowOf(id){return root.querySelector('[data-pl-row="'+id+'"]');}
 function formOf(id){var r=rowOf(id);return r&&r.querySelector('form[data-pl-tick]');}
 function wait(ms){return new Promise(function(done){setTimeout(done,ms);});}
@@ -182,8 +186,11 @@ function draw(markup,id,worked){
   return wait(330).then(function(){swap(fresh);});
 }
 function answered(id,a){
-  delete waiting[id];
-  if(!a.list){restoreLost(id);say(a.message,'');return undefined;}
+  if(!a.list){
+    if(a.ok){delete waiting[id];restoreLost(id);}else{restore(id);}
+    say(a.message,'');return undefined;
+  }
+  delete waiting[id];quiet[id]=Date.now()+(calm?700:1030);
   say(a.message,a.ok&&a.undo?id:'',a.undo);
   return draw(a.list,id,a.ok);
 }
@@ -212,7 +219,7 @@ function send(id,url,body){
     .then(function(){clearTimeout(timer);});
 }
 function press(f,id,undo){
-  if(waiting[id]){return;}
+  if(waiting[id]||(!undo&&Date.now()<quiet[id])){return;}
   var url=f.getAttribute('action'),body=new URLSearchParams(new FormData(f));
   if(undo){body.set('action','undo');Object.keys(undo).forEach(function(k){body.set(k,undo[k]);});}
   body=body.toString();saving(id);
@@ -222,6 +229,9 @@ root.addEventListener('submit',function(e){
   var f=e.target,r=f.closest('[data-pl-row]');
   if(!r||!f.hasAttribute('data-pl-tick')){return;}
   e.preventDefault();press(f,r.getAttribute('data-pl-row'));
+});
+root.addEventListener('keydown',function(e){
+  if(e.repeat&&e.key==='Enter'&&e.target.closest('[data-pl-tick]')){e.preventDefault();}
 });
 root.addEventListener('click',function(e){
   var link=e.target.closest('[data-pl-copy]'),t=root.querySelector('[data-pl-reminder]');

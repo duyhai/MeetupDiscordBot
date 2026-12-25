@@ -273,6 +273,85 @@ describe('PAID_LIST_SCRIPT', () => {
     });
   });
 
+  it.each([
+    ['while the row glows', false, 0],
+    ['just after its button changed', true, 0],
+    ['just after the row moved', false, 400],
+  ])(
+    'the second press of a double press, %s, does not undo the first',
+    async (_name, calm, later) => {
+      const { win, row, button, answerWith, fetch } = open({ calm });
+      button(IVY).focus();
+      button(IVY).click();
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+      answerWith(saved(IVY));
+      await vi.waitFor(() =>
+        expect(button(IVY).textContent?.trim()).toBe('Undo'),
+      );
+      await new Promise((resolve) => {
+        setTimeout(resolve, later);
+      });
+      // Enter on the focused button is a click too: the same way in.
+      expect(win.document.activeElement).toBe(button(IVY));
+      button(IVY).click();
+      expect(button(IVY).textContent?.trim()).toBe('Undo');
+      expect(row(IVY).textContent).toContain('Paid');
+      await new Promise((resolve) => {
+        setTimeout(resolve, 50);
+      });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      // Other rows are not held up, and the focus is free to go there.
+      button(JO).focus();
+      expect(win.document.activeElement).toBe(button(JO));
+      button(JO).click();
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+      expect(sent(fetch, 1).member).toBe(JO);
+    },
+  );
+
+  it('a moment later Undo works, by the row and at once by the message', async () => {
+    const { button, answerWith, fetch } = open({ calm: true });
+    button(IVY).click();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+    answerWith(saved(IVY));
+    await vi.waitFor(() =>
+      expect(button(IVY).textContent?.trim()).toBe('Undo'),
+    );
+    await new Promise((resolve) => {
+      setTimeout(resolve, 900);
+    });
+    button(IVY).click();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(sent(fetch, 1)).toMatchObject({ member: IVY, action: 'undo' });
+  });
+
+  it('holding Enter down is one press', () => {
+    const { win, button } = open();
+    const keydown = (key: string, repeat: boolean) => {
+      const event = Object.assign(
+        new win.Event('keydown', { bubbles: true, cancelable: true }),
+        { key, repeat },
+      );
+      button(IVY).dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(keydown('Enter', false)).toBe(false);
+    expect(keydown('Enter', true)).toBe(true);
+    // Never the keys that move on.
+    expect(keydown('Tab', true)).toBe(false);
+  });
+
+  it('refused and the list cannot be read: the button comes back, never "Saved"', async () => {
+    const { button, answerWith, toast, fetch } = open();
+    button(IVY).click();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+    answerWith(answer({ ok: false, message: 'It had changed.' }, 409));
+    await vi.waitFor(() => expect(toast().textContent).toBe('It had changed.'));
+    expect(button(IVY).textContent?.trim()).toBe('Confirm');
+    button(IVY).click();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  });
+
   it('copies the reminder where there is a clipboard, and leaves the link alone where not', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     const { win, toast } = open({ clipboard: { writeText } });
