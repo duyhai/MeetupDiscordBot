@@ -59,6 +59,7 @@ import { NewHostsDeps, registerNewHostRoutes } from './newHosts.js';
 import { NewMembersPageDeps, registerNewMemberRoutes } from './newMembers.js';
 import { CohostingDeps, registerCohostingRoutes } from './cohosting.js';
 import { registerIdentityRoutes } from './identity.js';
+import { PhotoCheckDeps, registerPhotoCheckRoutes } from './photoChecks.js';
 import { registerNoShowHistoryRoutes } from './noShowHistory.js';
 import { NoShowMarks, registerNoShowMarkRoutes } from './noShowMarks.js';
 import { registerRefreshRoute } from './refresh.js';
@@ -218,6 +219,7 @@ export interface DashboardPageDeps
     CohostingDeps,
     HostPromotionDeps,
     EventChangesDeps,
+    PhotoCheckDeps,
     NewMembersPageDeps,
     FeatureDeps {
   now: () => Date;
@@ -295,6 +297,7 @@ export function registerDashboardPages(
   registerBanRoutes(router, deps);
   registerNewMemberRoutes(router, deps);
   registerIdentityRoutes(router, deps);
+  registerPhotoCheckRoutes(router, deps);
   registerTrendsRoutes(router, deps);
   registerRetentionRoutes(router, deps);
   registerTopHostsRoutes(router, deps);

@@ -15,8 +15,10 @@ const MAX_LENGTH = 200;
  */
 const PAGE_PATH = /^\/dashboard(\/[A-Za-z0-9_-]+)*$/;
 /** Signing in and out, the request hop, Meetup's way back, and pictures: not pages to come back to. */
-const NEVER =
-  /^\/dashboard\/(login$|logout$|auth(\/|$)|request-link(\/|$)|organizer-login\/|link\/)|\/(photo|thumb\/[a-z]+)$/i;
+const NEVER = [
+  /^\/dashboard\/(login$|logout$|auth(\/|$)|request-link(\/|$)|organizer-login\/|link\/)/i,
+  /\/(photo|photo-checks\/photo\/[^/]+|thumb\/[a-z]+)$/i,
+];
 
 /** The query fields that say which list, page or ban; any other is dropped. */
 const KEPT_FIELDS = ['ban', 'show', 'state', 'page'] as const;
@@ -36,7 +38,7 @@ export function dashboardReturnPath(value: unknown): string | undefined {
     path.length > MAX_LENGTH ||
     path === DASHBOARD_BASE ||
     !PAGE_PATH.test(path) ||
-    NEVER.test(path)
+    NEVER.some((page) => page.test(path))
   ) {
     return undefined;
   }

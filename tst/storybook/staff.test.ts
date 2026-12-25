@@ -203,7 +203,8 @@ describe('staff previews: each story, rendered as the build renders it', () => {
     // A made-up store without an answer the page asks for does not fail: the
     // page says it could not read that part. These are the words it uses.
     const missing = (page: string) =>
-      /unavailable|can(?:'|\u2019|&#0?39;|&rsquo;)t be read|cannot be (?:read|loaded)|could not be (?:read|loaded|checked)/i.exec(
+      // eslint-disable-next-line @stylistic/max-len -- one list of words
+      /unavailable|can(?:'|\u2019|&#0?39;|&rsquo;)t be (?:read|shown right now)|cannot be (?:read|loaded)|could not be (?:read|loaded|checked)/i.exec(
         page
           .replace(/<(script|style)\b[\s\S]*?<\/\1>/g, '')
           .replace(/<[^>]*>/g, ' ')
@@ -237,11 +238,12 @@ describe('staff previews: each story, rendered as the build renders it', () => {
     );
     // Whether a switch is on today is nobody's business here.
     const lines = await Promise.all(
-      ['newmembers', 'newhosts', 'cohosting'].map(line),
+      ['newmembers', 'newhosts', 'cohosting', 'photochecks'].map(line),
     );
     expect(lines.join('\n')).not.toMatch(/not on|yet|\boff\b/i);
     expect(await line('newhosts')).toContain('Become a host');
     expect(await line('cohosting')).toContain('Become a host');
+    expect(await line('photochecks')).toContain('Host check-in');
     expect(await line('home')).toBe(undefined);
     expect(await line('bans')).toBe(undefined);
   });

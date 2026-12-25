@@ -38,6 +38,8 @@ import {
   requestRebuild,
 } from '../lib/reports/buildJob.js';
 import { PostgresReportSnapshotRepository } from '../lib/repositories/postgresReportSnapshotRepository.js';
+import { PostgresPhotoBackfillRepository } from '../lib/repositories/postgresPhotoBackfillRepository.js';
+import { membersInGroupFrom } from '../lib/photoBackfill/inGroup.js';
 import { PostgresIdentityRepository } from '../lib/repositories/postgresIdentityRepository.js';
 import { PostgresMemberRepository } from '../lib/repositories/postgresMemberRepository.js';
 import { PostgresNoShowWorkspaceRepository } from '../lib/repositories/postgresNoShowWorkspaceRepository.js';
@@ -572,6 +574,26 @@ export function dashboardPageDeps(): DashboardPageDeps {
         meetupMemberId: '',
         leadership: true,
       }),
+    photoChecks: {
+      on: () =>
+        productionFeatures().enabled('check-in', {
+          meetupMemberId: '',
+          leadership: true,
+        }),
+      store: () => PostgresPhotoBackfillRepository.instance(),
+      // Strict: an answer that cannot be used whole fails, so nobody is
+      // taken to have left because Meetup's answer was broken.
+      membersInGroup: membersInGroupFrom((ids) =>
+        withOrganizerMeetup(discordClient, (meetup) =>
+          meetup.getGroupMembershipsByIds(ids, { strict: true }),
+        ),
+      ),
+      photo: async (memberId) =>
+        (await PostgresIdentityRepository.instance()).meetupPhotoThumb(
+          memberId,
+        ),
+      moderationLog: workspaceModerationLog,
+    },
     newAnswers: async (since) =>
       (await PostgresFeedbackRepository.instance()).answeredSince(since),
     memberNames: async () =>
@@ -778,6 +800,7 @@ export function dashboardRouterFromEnv(
       }),
     organizerLoginStatus: organizerDeps.credentialStatus,
     hostingPathOn: pageDeps.hostingPathOn,
+    photoChecksOn: pageDeps.photoChecks?.on,
     banWatchOn: pageDeps.banWatchOn,
     homeReports: (viewer) => renderHomeReports(pageDeps, viewer, menuCounts),
     menuCounts,

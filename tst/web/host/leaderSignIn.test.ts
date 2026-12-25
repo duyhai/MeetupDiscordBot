@@ -160,6 +160,7 @@ async function world(over: Partial<HostRouterDeps> = {}) {
     finish: vi.fn(async () => true),
     releaseNote: async () => undefined,
     mark,
+    doubt: async () => undefined,
     countHereOnOpening,
     claimNote,
   } satisfies CheckinStore;

@@ -237,6 +237,26 @@ export function allowedAnswers(
 }
 
 /**
+ * The answers a mark may carry: what the page offers now, and what it
+ * offered before someone was photo-checked, or stopped being so, away from
+ * this event. A page or a phone without signal may still hold the old
+ * question, and its answer must not be lost. "Here" records no photo check,
+ * so the next host is still asked. Never a photo answer with no photo, or
+ * about a host of the event.
+ */
+export function acceptedAnswers(
+  view: CheckinView,
+  memberId: string,
+  viewerId: string,
+): HostAnswer[] {
+  const offered = allowedAnswers(view, memberId, viewerId);
+  const person = personOf(view, memberId)?.person;
+  return offered.length === 0 || !person || person.isHost || !person.hasPhoto
+    ? offered
+    : ['here', 'matched', 'not-sure', 'no-show'];
+}
+
+/**
  * Whether opening the page counts this viewer as here: their own row on the
  * going list, as a host or co-host of the event, with no mark yet, while
  * check-in is open. Opening it after the end is not proof of having been

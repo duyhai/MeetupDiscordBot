@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   CheckinEvent,
+  acceptedAnswers,
   allowedAnswers,
   buildCheckinView,
   canFinish,
@@ -265,6 +266,31 @@ describe('allowedAnswers', () => {
   it('the same answers after the event, until it closes', () => {
     const after = view({ now: new Date(END.getTime() + DAY) });
     expect(allowedAnswers(after, id('Bao'), HOST)).toEqual(['here', 'no-show']);
+  });
+});
+
+describe('acceptedAnswers', () => {
+  const all = ['here', 'matched', 'not-sure', 'no-show'];
+
+  it('takes the other answers too for someone with a photo: the page may be older than their photo check', () => {
+    expect(acceptedAnswers(view(), id('Bao'), HOST)).toEqual(all);
+    expect(acceptedAnswers(view(), id('Ana'), HOST)).toEqual(all);
+  });
+
+  it('never a photo answer with no photo, or about a host of the event', () => {
+    const v = view({ noPhoto: ['Mei', 'Bao'] });
+    expect(acceptedAnswers(v, id('Mei'), HOST)).toEqual(['here', 'no-show']);
+    expect(acceptedAnswers(v, id('Bao'), HOST)).toEqual(['here', 'no-show']);
+    expect(acceptedAnswers(view(), HOST, '4343')).toEqual(['here', 'no-show']);
+  });
+
+  it('nothing where the page offers nothing: themself, too early, closed, not on the list', () => {
+    const early = view({ now: new Date(START.getTime() - 2 * HOUR) });
+    const late = view({ now: new Date(END.getTime() + 8 * DAY) });
+    expect(acceptedAnswers(view(), id('Ana'), id('Ana'))).toEqual([]);
+    expect(acceptedAnswers(early, id('Ana'), HOST)).toEqual([]);
+    expect(acceptedAnswers(late, id('Ana'), HOST)).toEqual([]);
+    expect(acceptedAnswers(view(), '1999', HOST)).toEqual([]);
   });
 });
 

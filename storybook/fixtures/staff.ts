@@ -29,6 +29,11 @@ import type {
 } from '../../src/lib/hostingPath/cohostOverview.js';
 import type { LeaderboardEvent } from '../../src/lib/leaderboard/standings.js';
 import { PUBLISH_FAILURES } from '../../src/lib/hosts/publishRequest.js';
+import type {
+  PersonFacts,
+  SavedBatch,
+  SavedPerson,
+} from '../../src/lib/photoBackfill/types.js';
 import type { Period } from '../../src/lib/reports/period.js';
 import type {
   HallOfFamePayload,
@@ -658,6 +663,75 @@ export const WATCH_LIST: BanWatchEntry[] = BANS.active.map((b) => ({
   discordIds: [],
   names: [b.memberName],
 }));
+
+// ---- Photo checks ----
+
+/** Who a leader may know: made-up counts, and one person with no photo. */
+export const PHOTO_CHECK_PEOPLE: PersonFacts[] = [
+  '2001',
+  '2002',
+  '2003',
+  '2004',
+  '2005',
+  '2006',
+  '2007',
+  '2008',
+].map((memberId, i) => ({
+  memberId,
+  name: PEOPLE[memberId],
+  events: 9 - i,
+  lastEvent: at(`2026-11-${28 - i}T03:00:00Z`),
+  onFile: true,
+  hasPhoto: memberId !== '2008',
+  photoOnMeetup: memberId !== '2008',
+  photoChecked: false,
+  banned: false,
+  suspended: false,
+  notSureAt: null,
+}));
+/** The leader left this one out the last time: starts unticked. */
+export const PHOTO_CHECK_LEFT_OUT = '2004';
+/** Who came but left the group since. */
+export const PHOTO_CHECK_GONE = '2007';
+const SAVED_PEOPLE: SavedPerson[] = [
+  { memberId: '3001', state: 'marked' as const },
+  { memberId: '3002', state: 'undone' as const },
+  { memberId: '3003', state: 'host-check' as const },
+  { memberId: '3004', state: 'not-sure' as const },
+].map(({ memberId, state }) => ({
+  memberId,
+  name: PEOPLE[memberId],
+  nameHidden: false,
+  state,
+  undone:
+    state === 'undone'
+      ? { at: at('2026-11-29T19:00:00Z'), byDiscord: OTHER_LEADER }
+      : null,
+}));
+const photoSave = (over: Partial<SavedBatch>): SavedBatch => ({
+  id: 1,
+  savedByDiscord: LEADER,
+  savedAt: at('2026-11-28T18:30:00Z'),
+  people: SAVED_PEOPLE.length,
+  stillMarked: 1,
+  undone: null,
+  ...over,
+});
+/** The saves, newest first; the first made has its people. */
+export const PHOTO_CHECK_SAVES = [
+  {
+    batch: photoSave({
+      id: 2,
+      savedByDiscord: OTHER_LEADER,
+      savedAt: at('2026-11-30T18:00:00Z'),
+      people: 3,
+      stillMarked: 0,
+      undone: { at: at('2026-11-30T18:10:00Z'), byDiscord: OTHER_LEADER },
+    }),
+    people: [],
+  },
+  { batch: photoSave({}), people: SAVED_PEOPLE },
+];
 
 // ---- Name and picture changes ----
 
