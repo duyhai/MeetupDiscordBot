@@ -639,6 +639,37 @@ describe('marks that differ, for a moderator', () => {
     expect((await none.get(MONTH)).raw).not.toContain('id="marks"');
   });
 
+  it.each([
+    [
+      1,
+      '1 late drop-out differs from Meetup. It is not counted until the Leadership Team decides.',
+    ],
+    [
+      2,
+      '2 late drop-outs differ from Meetup. They are not counted until the Leadership Team decides.',
+    ],
+  ])('%i late drop-out(s): apart from a mark that counts', async (n, line) => {
+    const drops = [HIKE, event('9026', 'Sample Tea Tasting', '26')]
+      .slice(0, n)
+      .map((e) =>
+        difference({ event: e, meetupSays: 'attended', siteSays: 'late-drop' }),
+      );
+    const live = { marks: [mark('9005', '1001', 'here')] };
+    const report = payload({
+      cases: [],
+      differences: [difference(), ...drops],
+    });
+    const { get } = await setup({ leader: false, payload: report, live });
+    expect(words(section((await get(MONTH)).raw)).trim()).toBe(
+      `1 mark differs between our site and Meetup. It counts as a no-show unless the Leadership Team decides they were there. ${line}`,
+    );
+    const lead = await setup({ payload: report, live });
+    expect(words(section((await lead.get(MONTH)).raw))).toContain(
+      'Each one counts as a no-show unless someone on the Leadership Team decides they were there. ' +
+        'A late drop-out is the other way round: it is not counted until they decide. Nothing is changed on Meetup.',
+    );
+  });
+
   it('Discord cannot say who is asking: what a moderator sees, and why', async () => {
     const { get } = await setup({ leader: new Error('down') });
     const part = section((await get(MONTH)).raw);
@@ -660,6 +691,77 @@ describe("a person's card", () => {
       `1 no-show counts though our site and Meetup differ: Sample Board Games, Sep 13. Our site says here, Meetup says no-show. ${end}`,
     );
     expect(card.includes('#marks"')).toBe(leader);
+  });
+
+  it('one that counts and is not in the number yet: it will count', async () => {
+    // Leadership took its forgiveness back after the report was built.
+    const forgiven = [GAMES, event('9026', 'Sample Tea Tasting', '26')].map(
+      (e) =>
+        forgivenRow({
+          event: e,
+          member: CASEY,
+          by: 'leadership',
+          siteSays: 'here',
+        }),
+    );
+    const live = {
+      marks: [mark('9005', '1001', 'here'), mark('9026', '1001', 'here')],
+      forgiveness: ['9005', '9026'].map((eventId) =>
+        forgiveness({ eventId, forgiven: false }),
+      ),
+    };
+    const textWith = async (n: number) => {
+      const { get } = await setup({
+        leader: false,
+        payload: payload({ differences: [], forgiven: forgiven.slice(0, n) }),
+        live,
+      });
+      return words(cardOf((await get(MONTH)).raw));
+    };
+    const one = await textWith(1);
+    expect(one).toContain('Counted no-shows: 1 Sample Hike');
+    expect(one).toContain(
+      '1 no-show will count when the report is built again, though our site and Meetup differ: ' +
+        'Sample Board Games, Sep 13. Our site says here, Meetup says no-show. The Leadership Team can decide they were there.',
+    );
+    expect(one).not.toContain('no-show counts though');
+    const two = await textWith(2);
+    expect(two).toContain(
+      '2 no-shows will count when the report is built again, though our site and Meetup differ:',
+    );
+    expect(two).not.toContain('no-shows count though');
+  });
+
+  it('one in the number and one that is not yet: each is said for itself', async () => {
+    const { get } = await setup({
+      payload: payload({
+        forgiven: [
+          forgivenRow({
+            event: HIKE,
+            member: CASEY,
+            by: 'leadership',
+            siteSays: 'here',
+          }),
+        ],
+        cases: [
+          noShowCase(1, {
+            member: CASEY,
+            counted: [{ ...GAMES, source: 'meetup' }],
+          }),
+        ],
+      }),
+      live: {
+        marks: [mark('9005', '1001', 'here'), mark('9019', '1001', 'here')],
+        forgiveness: [forgiveness({ forgiven: false })],
+      },
+    });
+    const text = words(cardOf((await get(MONTH)).raw));
+    expect(text).toContain(
+      '1 no-show counts though our site and Meetup differ: Sample Board Games,',
+    );
+    expect(text).toContain(
+      '1 no-show will count when the report is built again, though our site and Meetup differ: Sample Hike,',
+    );
   });
 
   it('they were there: the card says its numbers do not have the answer yet, until the report does', async () => {
@@ -1065,6 +1167,187 @@ describe('forgiving a no-show from a card', () => {
     });
     expect(res.headers.location).toContain('result=error');
     expect(actions.perform).not.toHaveBeenCalled();
+  });
+
+  describe('while a no-show it depends on waits for an answer', () => {
+    const SUSPEND = `${MONTH}/rows/1/suspend`;
+    const TEXT =
+      'Our site and Meetup disagree about a no-show this suspension depends on. ' +
+      'The Leadership Team needs to answer that first. Nothing was recorded.';
+    const record = {
+      action: 'record_suspension',
+      confirm: 'yes',
+      version: '1',
+      date: '2026-09-15',
+    };
+    /** Meetup has a no-show at the board games, and our site says they came. */
+    const here = [mark('9005', '1001', 'here'), ...marks];
+    /** The board games differ, and one more counts beyond doubt. */
+    const two = {
+      ...suspension([ONE, TWO]),
+      differences: [difference()],
+    };
+
+    it('nobody is suspended from here, and leadership gets the way to the answer', async () => {
+      const { get, post, actions } = await setupCard({
+        payload: two,
+        live: { marks: here },
+      });
+      const confirm = await get(SUSPEND);
+      expect(confirm.text).toContain(TEXT);
+      expect(confirm.raw).toContain(`href="${MONTH}#marks"`);
+      expect(confirm.raw).not.toContain('value="record_suspension"');
+      const res = await post(`${MONTH}/rows/1`, record);
+      expect(res.headers.location).toBe(
+        `${MONTH}?result=needs-answer&row=1#acted`,
+      );
+      expect(actions.perform).not.toHaveBeenCalled();
+      const card = cardOf(
+        (await get(`${MONTH}?result=needs-answer&row=1`)).raw,
+      );
+      expect(words(card)).toContain(`${TEXT} See marks that differ`);
+      // It counts all the same.
+      expect(words(card)).toContain('Counted no-shows: 2');
+    });
+
+    it('a moderator who opens that address reads it without the link', async () => {
+      const { get } = await setupCard({
+        payload: two,
+        live: { marks: here },
+        leader: false,
+      });
+      const page = await get(`${MONTH}?result=needs-answer&row=1`);
+      expect(page.text).toContain(TEXT);
+      expect(page.raw).not.toContain('#marks"');
+    });
+
+    it('the same from the pop-up on the card', async () => {
+      const { post, actions } = await setupCard({
+        payload: two,
+        live: { marks: here },
+      });
+      const res = await post(`${MONTH}/rows/1`, {
+        ...record,
+        from: 'popup',
+        date: '2026-10-05',
+      });
+      expect(res.headers.location).toContain('result=needs-answer');
+      expect(actions.perform).not.toHaveBeenCalled();
+    });
+
+    it('also when the marks came to differ after the report', async () => {
+      const { post, actions } = await setupCard({
+        payload: suspension([ONE, TWO]),
+        live: { marks: here },
+      });
+      const res = await post(`${MONTH}/rows/1`, record);
+      expect(res.headers.location).toContain('result=needs-answer');
+      expect(actions.perform).not.toHaveBeenCalled();
+    });
+
+    it('two of three wait: refused', async () => {
+      const { post, actions } = await setupCard({
+        payload: {
+          ...suspension([ONE, { ...HIKE, source: 'meetup' }, THREE]),
+          differences: [difference(), difference({ event: HIKE })],
+        },
+        live: {
+          marks: [
+            mark('9005', '1001', 'here'),
+            mark('9019', '1001', 'here'),
+            mark('9026', '1001', 'no-show'),
+          ],
+        },
+      });
+      const res = await post(`${MONTH}/rows/1`, record);
+      expect(res.headers.location).toContain('result=needs-answer');
+      expect(actions.perform).not.toHaveBeenCalled();
+    });
+
+    it("the month's only no-show waits, two older ones do not: refused", async () => {
+      // Without it this month has no case, whatever the older ones are.
+      const { post, actions } = await setupCard({
+        payload: {
+          ...suspension(),
+          differences: [difference()],
+          siteRead: { ...siteRead, eventIds: ['9005'] },
+        },
+        live: { marks: here },
+      });
+      const res = await post(`${MONTH}/rows/1`, record);
+      expect(res.headers.location).toContain('result=needs-answer');
+      expect(actions.perform).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, NoShowPayload, Partial<LiveSide>]>([
+      [
+        'two others count beyond doubt',
+        { ...suspension(), differences: [difference()] },
+        { marks: here },
+      ],
+      ['leadership counted it', two, { marks: here, decisions: [decision()] }],
+      [
+        'leadership counted it and a mark changed since',
+        two,
+        {
+          marks: [mark('9005', '1001', 'came-anyway'), ...marks],
+          decisions: [decision()],
+        },
+      ],
+      [
+        'it was forgiven, and two others count',
+        { ...suspension(), differences: [difference()] },
+        { marks: here, forgiveness: [at('9005')] },
+      ],
+      [
+        'they were there, and two others count',
+        { ...suspension(), differences: [difference()] },
+        { marks: here, decisions: [decision({ counts: false })] },
+      ],
+      [
+        "someone else's waits",
+        {
+          ...suspension([ONE, TWO]),
+          differences: [difference({ member: DREW })],
+        },
+        { marks: [mark('9005', '1002', 'here'), ...marks] },
+      ],
+    ])('%s: the suspension is recorded', async (_why, report, live) => {
+      const { get, post, actions } = await setupCard({ payload: report, live });
+      expect((await get(SUSPEND)).raw).toContain('value="record_suspension"');
+      await post(`${MONTH}/rows/1`, record);
+      expect(actions.perform).toHaveBeenCalledOnce();
+    });
+
+    it('they were there, and one is left: too few, as before', async () => {
+      const { post, actions } = await setupCard({
+        payload: two,
+        live: { marks: here, decisions: [decision({ counts: false })] },
+      });
+      const res = await post(`${MONTH}/rows/1`, record);
+      expect(res.headers.location).toContain('result=marks-changed');
+      expect(actions.perform).not.toHaveBeenCalled();
+    });
+
+    it('a warning, a hold and a skip do not wait', async () => {
+      const { post, actions } = await setup({ live: {} });
+      for (const action of ['copy_warning', 'mark_sent', 'hold', 'skip']) {
+        // eslint-disable-next-line no-await-in-loop
+        await post(`${MONTH}/rows/1`, { action, version: '1', note: 'x' });
+      }
+      expect(actions.perform).toHaveBeenCalledTimes(4);
+    });
+
+    it('the switch or check-in Off: recorded as before', async () => {
+      const { post, actions, live } = await setupCard({
+        payload: two,
+        on: false,
+        live: undefined,
+      });
+      await post(`${MONTH}/rows/1`, record);
+      expect(actions.perform).toHaveBeenCalledOnce();
+      expect(live).not.toHaveBeenCalled();
+    });
   });
 
   it('none left: no message, and it says so', async () => {

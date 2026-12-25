@@ -2,6 +2,8 @@
 const GUESTS_MAX = 10;
 export const RSVP_TTL_MS = 60_000;
 const KEPT_EVENTS_MAX = 200;
+/** What a person is called when the source gives no name for them. */
+export const NO_NAME = 'A member';
 const EVENT_ID = /^[0-9]{1,20}$/;
 
 /**

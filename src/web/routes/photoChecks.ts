@@ -3,7 +3,7 @@
  * hosts are not asked to compare them with their Meetup photo at the door.
  *
  * 1.5 Leadership Team only, checked live on every request, photos and undo
- * included, before anything is read. Behind `check-in`: while it is Off
+ * included, before anything is read. Behind `photo-checks`: while it is Off
  * every route answers as an unknown path does.
  *
  * Boxes start ticked, so what a save may hold is decided here and in the
@@ -93,7 +93,7 @@ export interface PhotoCheckStore extends KnownPeopleStore {
 /** On DashboardPageDeps. Without it the page is not there. */
 export interface PhotoCheckDeps {
   photoChecks?: {
-    /** Whether check-in is not Off. Never rejects. */
+    /** Whether `photo-checks` is not Off. Never rejects. */
     on: () => Promise<boolean>;
     store(): Promise<PhotoCheckStore>;
     /** Rejects when Meetup cannot say, never a partial answer. */
@@ -177,7 +177,7 @@ const backLink = () =>
   html`<p><a href="${localUrl(startPath())}">Back to Photo checks</a></p>`;
 
 const intro = html`<p>
-  Hosts compare each person with their Meetup photo once, at the door. Mark the
+  At check-in, hosts compare each person with their Meetup photo once. Mark the
   people you already know, and hosts won't be asked about them.
 </p>`;
 
