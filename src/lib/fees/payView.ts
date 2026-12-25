@@ -225,7 +225,12 @@ export async function payView(
     // were given back.
     const people =
       payment.state === 'refunded' ? standing.people : payment.people;
-    const recorded = payment.state === 'refunded' ? null : payment.amountCents;
+    // Only these two states have an amount of their own. An unpaid row can
+    // still hold an old one, from an older version's "take it back".
+    const recorded =
+      payment.state === 'says_paid' || payment.state === 'paid'
+        ? payment.amountCents
+        : null;
     return {
       kind: 'pay',
       event,

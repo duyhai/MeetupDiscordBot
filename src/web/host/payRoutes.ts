@@ -362,6 +362,13 @@ export function registerPayActions(
         refuse(403, 'Only people going to this event can do that.');
         return;
       }
+      const amountChanged = (nowCents: number) => {
+        refuse(
+          409,
+          `The amount is now ${dollars(nowCents)}. Nothing was saved. ` +
+            'Open the pay page again to check it, then try again.',
+        );
+      };
       const method = PAY_METHODS.find((m) => m === body.method);
       let outcome: string;
       try {
@@ -376,11 +383,7 @@ export function registerPayActions(
             body.amount !== undefined &&
             body.amount !== String(view.totalCents)
           ) {
-            refuse(
-              409,
-              `The amount is now ${dollars(view.totalCents)}. Nothing was saved. ` +
-                'Open the pay page again to check it, then try again.',
-            );
+            amountChanged(view.totalCents);
             return;
           }
           outcome = await view.store.sayPaid(
@@ -388,7 +391,14 @@ export function registerPayActions(
             session.userId,
             method satisfies PayMethod,
             view.people,
+            view.totalCents,
           );
+          if (outcome === 'changed') {
+            // The fee was changed after the check above.
+            const now = await view.store.feeBySlug(slug);
+            amountChanged((now ?? view.fee).amountCents * view.people);
+            return;
+          }
         } else {
           outcome = await view.store.unsay(view.fee.id, session.userId);
         }

@@ -811,6 +811,29 @@ describe("I've paid, and taking it back", () => {
     expect(payments[0].state).toBe('unpaid');
   });
 
+  it('when the amount changes between the check and the save: refused the same way, nothing saved', async () => {
+    const { get, post, fees, payments, store, trail } = await signedIn();
+    await get();
+    const save = store.sayPaid.getMockImplementation();
+    store.sayPaid.mockImplementationOnce(async (...args) => {
+      const fee = fees.get('1');
+      if (fee) {
+        fee.amountCents = 2000;
+      }
+      return save ? save(...args) : ('none' as const);
+    });
+    const res = await post('said', {
+      slug: SLUG,
+      method: 'venmo',
+      amount: '1500',
+    });
+    expect(store.sayPaid).toHaveBeenCalledWith('1', ME, 'venmo', 1, 1500);
+    expect(res.status).toBe(409);
+    expect(res.text).toContain('The amount is now $20. Nothing was saved.');
+    expect(payments[0]).toMatchObject({ state: 'unpaid', amountCents: null });
+    expect(trail.map((row) => row.action)).toEqual(['open']);
+  });
+
   it('sets says_paid with how they paid, writes the trail row, and goes back to the page', async () => {
     const { get, post, payments, trail } = await signedIn();
     const page = squash((await get()).text);
@@ -1043,7 +1066,7 @@ describe("I've paid, and taking it back", () => {
       meetupMemberId: '5001',
       member: '5001',
     });
-    expect(store.sayPaid).toHaveBeenCalledWith('1', ME, 'venmo', 1);
+    expect(store.sayPaid).toHaveBeenCalledWith('1', ME, 'venmo', 1, 1500);
   });
 
   it.each([

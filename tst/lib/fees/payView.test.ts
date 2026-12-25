@@ -450,6 +450,36 @@ describe('payView', () => {
     });
   });
 
+  it('an unpaid row that still holds an old amount: they owe what the fee is now', async () => {
+    // What an older version's "take it back" leaves of a row this one wrote.
+    const { deps } = setup({
+      seed: {
+        fees: [sampleFee({ amountCents: 2000 })],
+        handles: { [HOST_ID]: SAMPLE_HANDLES },
+        payments: [
+          {
+            feeId: '1',
+            meetupMemberId: BEN.meetupMemberId,
+            code: 'B9HS',
+            state: 'unpaid',
+            method: null,
+            people: 2,
+            amountCents: 3000,
+            openedAt: new Date('2026-12-02T20:00:00Z'),
+            saidAt: null,
+            settledAt: null,
+            refundedAt: null,
+          },
+        ],
+      },
+    });
+    expect(await payView(deps, SLUG, BEN)).toMatchObject({
+      kind: 'pay',
+      people: 2,
+      totalCents: 4000,
+    });
+  });
+
   it('viewer on the waitlist: waitlist, no payment opened, nothing to pay with', async () => {
     const { deps, store } = setup();
     const view = await payView(deps, SLUG, NIA);

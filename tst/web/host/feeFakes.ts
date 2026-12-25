@@ -107,11 +107,13 @@ export function fakeFeeStore(
     actor: string;
     meetupMemberId: string | null;
   }> = [];
-  /** A refunded payment as it was, while the person pays again. */
-  const earlier = new Map<FeePayment, FeePayment>();
+  /** Refunded payments as they were, while the person pays again. */
+  const earlier = new Map<FeePayment, FeePayment[]>();
+  const keepEarlier = (row: FeePayment) => {
+    earlier.set(row, [...(earlier.get(row) ?? []), { ...row }]);
+  };
   const stepBack = (row: FeePayment) => {
-    const was = earlier.get(row);
-    earlier.delete(row);
+    const was = earlier.get(row)?.pop();
     Object.assign(
       row,
       was ?? {
@@ -243,6 +245,7 @@ export function fakeFeeStore(
         meetupMemberId: string,
         method: PayMethod,
         people: number,
+        amountCents: number,
       ) => {
         const row = paymentOf(feeId, meetupMemberId);
         const fee = fees.get(feeId);
@@ -255,12 +258,15 @@ export function fakeFeeStore(
         if (row.state === 'paid') {
           return 'settled' as const;
         }
+        if (fee.amountCents * people !== amountCents) {
+          return 'changed' as const;
+        }
         if (row.state === 'refunded') {
-          earlier.set(row, { ...row });
+          keepEarlier(row);
         }
         row.state = 'says_paid';
         row.people = people;
-        row.amountCents = fee.amountCents * people;
+        row.amountCents = amountCents;
         row.settledAt = null;
         row.refundedAt = null;
         row.method = method;
@@ -349,7 +355,7 @@ export function fakeFeeStore(
       } else {
         if (input.action === 'mark-paid') {
           if (row.state === 'refunded') {
-            earlier.set(row, { ...row });
+            keepEarlier(row);
           }
           row.method = null;
           row.saidAt = null;

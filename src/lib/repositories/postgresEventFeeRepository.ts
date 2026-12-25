@@ -325,11 +325,15 @@ const PAYMENT_COLUMNS = `fee_id, meetup_member_id, code, state, method, people,
 
 /** What a row stands for: what was recorded, or what they owe now. */
 const ROW_CENTS = 'COALESCE(p.amount_cents, f.amount_cents * p.people)';
-/** Keeps a refunded payment while the person pays again (STEP_BACK). */
+/**
+ * Keeps a refunded payment while the person pays again (STEP_BACK), with
+ * the refund before it inside, so each step back finds the one before.
+ */
 const KEEP_EARLIER = `earlier = CASE WHEN p.state = 'refunded' THEN jsonb_build_object(
                'people', p.people, 'amount_cents', p.amount_cents,
                'method', p.method, 'said_at', p.said_at,
-               'settled_at', p.settled_at, 'refunded_at', p.refunded_at)
+               'settled_at', p.settled_at, 'refunded_at', p.refunded_at,
+               'earlier', p.earlier)
              ELSE p.earlier END`;
 /** Each column before they paid: unpaid, or the earlier refund as it was. */
 const BEFORE_PAYING = {
@@ -340,7 +344,8 @@ const BEFORE_PAYING = {
   said_at: `(p.earlier->>'said_at')::TIMESTAMPTZ`,
   settled_at: `(p.earlier->>'settled_at')::TIMESTAMPTZ`,
   refunded_at: `(p.earlier->>'refunded_at')::TIMESTAMPTZ`,
-  earlier: 'NULL',
+  // With no refund before it this holds JSON's null, not SQL's.
+  earlier: `NULLIF(p.earlier->'earlier', 'null'::JSONB)`,
 };
 const STEP_BACK = Object.entries(BEFORE_PAYING)
   .map(([column, before]) => `${column} = ${before}`)
@@ -946,18 +951,21 @@ export class PostgresEventFeeRepository {
 
   /**
    * "I've paid", by the attendee: unpaid becomes says_paid, with how they
-   * paid and what `people` owe now, and the trail row is written in the same
-   * statement. It is their word only; the host's tick is what makes a row
-   * paid. After a refund they can say it again. Saying it twice changes
+   * paid and `amountCents`, and the trail row, with both, is written in the
+   * same statement. It is their word only; the host's tick is what makes a
+   * row paid. After a refund they can say it again. Saying it twice changes
    * nothing ('already'); a row the host has marked paid is not touched
-   * ('settled'); no row, or a fee that is removed, is 'none'.
+   * ('settled'); no row, or a fee that is removed, is 'none'. When
+   * `amountCents`, what they saw, is not what `people` owe now, nothing is
+   * changed or recorded ('changed').
    */
   async sayPaid(
     feeId: string,
     meetupMemberId: string,
     method: PayMethod,
     people: number,
-  ): Promise<'said' | 'already' | 'settled' | 'none'> {
+    amountCents: number,
+  ): Promise<'said' | 'already' | 'settled' | 'changed' | 'none'> {
     rowId(feeId);
     memberId(meetupMemberId);
     if (!Number.isInteger(people) || people < 1 || people > PEOPLE_MAX) {
@@ -966,25 +974,44 @@ export class PostgresEventFeeRepository {
     if (!PAY_METHODS.includes(method)) {
       throw new RangeError('not a way to pay');
     }
+    if (!Number.isInteger(amountCents)) {
+      throw new RangeError('not an amount');
+    }
     const { rowCount } = await this.pool.query(
       `WITH said AS (
          UPDATE event_fee_payments p
             SET state = 'says_paid', method = $3, said_at = now(),
-                people = $4::INTEGER, amount_cents = f.amount_cents * $4::INTEGER,
+                people = $4::INTEGER, amount_cents = $5::INTEGER,
                 settled_at = NULL, refunded_at = NULL, ${KEEP_EARLIER}
            FROM event_fees f
           WHERE p.fee_id = $1 AND p.meetup_member_id = $2
             AND p.state IN ('unpaid', 'refunded')
             AND f.id = p.fee_id AND f.state = 'active'
+            AND f.amount_cents * $4::INTEGER = $5::INTEGER
          RETURNING p.fee_id, p.meetup_member_id)
        INSERT INTO event_fee_events (fee_id, action, actor, meetup_member_id, detail)
-       SELECT fee_id, 'say_paid', meetup_member_id, meetup_member_id, $3 FROM said`,
-      [feeId, meetupMemberId, method, people],
+       SELECT fee_id, 'say_paid', meetup_member_id, meetup_member_id, $6 FROM said`,
+      [
+        feeId,
+        meetupMemberId,
+        method,
+        people,
+        amountCents,
+        `${method}, ${amountCents} cents`,
+      ],
     );
     if (rowCount === 1) {
       return 'said';
     }
-    return this.standing(feeId, meetupMemberId, 'says_paid');
+    const state = await this.stateOf(feeId, meetupMemberId);
+    if (state === undefined) {
+      return 'none';
+    }
+    if (state === 'says_paid') {
+      return 'already';
+    }
+    // Still to be paid: only the amount can have stood in the way.
+    return state === 'paid' ? 'settled' : 'changed';
   }
 
   /**
@@ -1013,28 +1040,24 @@ export class PostgresEventFeeRepository {
     if (rowCount === 1) {
       return 'unsaid';
     }
-    return this.standing(feeId, meetupMemberId, 'unpaid');
+    const state = await this.stateOf(feeId, meetupMemberId);
+    if (state === 'unpaid') {
+      return 'already';
+    }
+    return state === 'paid' || state === 'refunded' ? 'settled' : 'none';
   }
 
-  /** Why a say or unsay changed nothing. */
-  private async standing(
+  /** Why a say or unsay changed nothing: the row's state, on an active fee. */
+  private async stateOf(
     feeId: string,
     meetupMemberId: string,
-    same: PaymentState,
-  ): Promise<'already' | 'settled' | 'none'> {
+  ): Promise<PaymentState | undefined> {
     const { rows } = await this.pool.query<{ state: PaymentState }>(
       `SELECT p.state FROM event_fee_payments p JOIN event_fees f ON f.id = p.fee_id
         WHERE p.fee_id = $1 AND p.meetup_member_id = $2 AND f.state = 'active'`,
       [feeId, meetupMemberId],
     );
-    const state = rows[0]?.state;
-    if (state === undefined) {
-      return 'none';
-    }
-    if (state === same) {
-      return 'already';
-    }
-    return state === 'paid' || state === 'refunded' ? 'settled' : 'none';
+    return rows[0]?.state;
   }
 
   async paymentsOf(feeId: string): Promise<FeePayment[]> {
