@@ -17,6 +17,10 @@ import {
 } from '../src/lib/hostingPath/reminderTick.js';
 import { ApplicationCache } from '../src/util/cache.js';
 import { setHostClient } from '../src/web/host/hostDeps.js';
+import {
+  OUTCOME_SCHEDULE,
+  runOutcomeTick,
+} from '../src/lib/hostingPath/outcomeTick.js';
 
 const discord: { ready?: () => Promise<void> } = vi.hoisted(() => ({}));
 
@@ -85,6 +89,10 @@ vi.mock('../src/lib/hostingPath/reminderTick.js', () => ({
   REMINDER_SCHEDULE: { name: 'Co-host reminder' },
   runReminderTick: vi.fn(),
 }));
+vi.mock('../src/lib/hostingPath/outcomeTick.js', () => ({
+  OUTCOME_SCHEDULE: { name: 'Host outcome' },
+  runOutcomeTick: vi.fn(),
+}));
 vi.mock('../src/lib/reports/buildJob.js', () => ({
   startReportBuildScheduler: vi.fn(),
 }));
@@ -106,6 +114,7 @@ vi.mock('../src/web/host/hostDeps.js', () => ({
   productionFinishTickDeps: () => 'the finish deps',
   productionReminderTickDeps: () => 'the production deps',
   setHostClient: vi.fn(),
+  productionOutcomeTickDeps: () => 'the outcome deps',
 }));
 
 // The first import is slow on a busy machine; the tests keep their own limit.
@@ -117,6 +126,21 @@ afterEach(() => {
 });
 
 describe('when the bot is ready', () => {
+  it('starts the outcome messages once, and their failures post nowhere', async () => {
+    // Nothing starts on import, before Discord is ready.
+    expect(startPathScheduler).not.toHaveBeenCalled();
+    await discord.ready?.();
+    const started: Parameters<typeof startPathScheduler>[] = vi
+      .mocked(startPathScheduler)
+      .mock.calls.filter(([, schedule]) => schedule === OUTCOME_SCHEDULE);
+    expect(started).toHaveLength(1);
+    const [client, , tick, , mayAlert] = started[0];
+    expect(setHostClient).toHaveBeenCalledWith(client);
+    expect(mayAlert?.()).toBe(false);
+    await tick();
+    expect(runOutcomeTick).toHaveBeenCalledWith('the outcome deps');
+  });
+
   it('starts the co-host reminders, after the client they are sent on is set', async () => {
     expect(startPathScheduler).not.toHaveBeenCalled();
     await discord.ready?.();

@@ -86,6 +86,7 @@ async function setup(
   const deps: FeeRouteDeps = {
     fees: async () => fake.store,
     rsvps,
+    names: async () => new Map(),
     features: { enabled },
     audit,
     origin: 'https://sample.example',
@@ -211,6 +212,7 @@ describe('who reaches the fee pages', () => {
     const deps: FeeRouteDeps = {
       fees: async () => fake.store,
       rsvps: fakeRsvps(),
+      names: async () => new Map(),
       features: { enabled: async () => true },
       audit: vi.fn(),
       origin: 'https://sample.example',
@@ -370,6 +372,7 @@ describe('the role check on the fee routes themselves', () => {
     registerFeeRoutes(router, {
       fees: async () => fake.store,
       rsvps,
+      names: async () => new Map(),
       features: { enabled: async () => true },
       audit: vi.fn().mockResolvedValue(true),
       origin: 'https://sample.example',
@@ -561,6 +564,7 @@ describe('the fee page limit, through the routes', () => {
     registerFeeRoutes(router, {
       fees: async () => fake.store,
       rsvps,
+      names: async () => new Map(),
       features: { enabled: async () => true },
       audit: vi.fn().mockResolvedValue(true),
       origin: 'https://sample.example',
@@ -635,6 +639,38 @@ describe('the set-fee page', () => {
     // No fee yet: nothing to remove or tell.
     expect(text).not.toContain('/host/fee/remove');
     expect(text).not.toContain('/host/fee/tell');
+  });
+
+  it('a pay-by date that is over is not offered, and the latest one is picked instead', async () => {
+    // Thursday, Dec 10, the day before the event: "2 days before" is over.
+    const now = new Date('2026-12-10T20:00:00Z');
+    const { get } = await setup({ now });
+    const text = squash((await get(`/fee?event=${EVENT_ID}`)).text);
+    expect(text).toContain(
+      '<option value="0" selected>Fri, Dec 11 (the day of the event)</option>',
+    );
+    // Today still counts.
+    expect(text).toContain('<option value="1">Thu, Dec 10 (1 day before)');
+    expect(text).not.toMatch(/<option value="[237]"/);
+    // The same for a fee whose own date has passed.
+    const saved = await setup({ now, seed: { fees: [sampleFee()] } });
+    expect(squash((await saved.get(`/fee?event=${EVENT_ID}`)).text)).toContain(
+      '<option value="0" selected>',
+    );
+  });
+
+  it('a pay-by date that ended while the form was open is not saved', async () => {
+    const { post, store } = await setup({
+      now: new Date('2026-12-10T20:00:00Z'),
+    });
+    const res = await post('/fee', { ...GOOD, amount: '18' });
+    expect(res.status).toBe(422);
+    expect(squash(res.text)).toContain(
+      'That pay-by date is over. Pick another one.',
+    );
+    expect(res.text).toContain('value="18"');
+    expect(store.setFee).not.toHaveBeenCalled();
+    expect((await post('/fee', { ...GOOD, payBy: '1' })).status).toBe(303);
   });
 
   it('pre-fills saved handles, ticked', async () => {
@@ -999,6 +1035,20 @@ describe('feeTemplates', () => {
     expect(texts.reminder).not.toMatch(/Dee|sample-dee/);
   });
 
+  it('once the pay page shows no way to pay, the reminder does not send people there', () => {
+    const late = feeTemplates({
+      fee: sampleFee(),
+      handles: {},
+      payUrl: `https://sample.example/pay/${SLUG}`,
+      payBy: 'Wed, Dec 9',
+      title: 'Sample noodle night',
+      payPageClosed: true,
+    });
+    expect(late.reminder).toBe(
+      'Reminder: Sample noodle night has a $15 fee, due Wed, Dec 9. Message me on Meetup to pay it.',
+    );
+  });
+
   it('keeps a first word that is all capitals', () => {
     expect(
       feeTemplates({
@@ -1065,6 +1115,9 @@ describe('the fee line on Home', () => {
       `href="/host/fee/tell?event=${EVENT_ID}">Text to paste</a>`,
     );
     expect(withFee).toContain(`href="/host/fee?event=${EVENT_ID}">Change</a>`);
+    expect(withFee).toContain(
+      `href="/host/fee/paid?event=${EVENT_ID}">Paid list</a>`,
+    );
   });
 
   it("a co-host's fee is shown without links to change it", async () => {
@@ -1075,6 +1128,7 @@ describe('the fee line on Home', () => {
     const home = squash((await get('')).text);
     expect(home).toContain('<strong>$15 fee</strong>');
     expect(home).not.toContain('/host/fee/tell');
+    expect(home).not.toContain('/host/fee/paid');
   });
 
   it('a fee a co-host removed: no offer to add one, since the slot is still theirs', async () => {
