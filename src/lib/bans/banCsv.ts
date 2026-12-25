@@ -3,6 +3,7 @@
  * rules as the suspension import (readCsvRecords). Errors are a fixed code
  * and a row number only: nothing from the file is ever echoed back.
  */
+import { looksLikeDiscordId } from '../helpers/discordIdShape.js';
 import {
   parseUtcDateStrict,
   readCsvRecords,
@@ -18,6 +19,7 @@ export type BanCsvErrorCode =
   | 'no-rows'
   | 'too-many-rows'
   | 'member-id'
+  | 'member-id-looks-like-discord'
   | 'name-too-long'
   | 'date'
   | 'date-out-of-range'
@@ -33,7 +35,10 @@ export const BAN_CSV_ERROR_TEXT: Readonly<Record<BanCsvErrorCode, string>> = {
   header: `The first line must be exactly: ${BAN_CSV_HEADER}`,
   'no-rows': 'The CSV has a header but no bans.',
   'too-many-rows': `One import takes at most ${BAN_IMPORT_MAX_ROWS} bans. Split the file.`,
-  'member-id': 'member_id must be the Meetup member number, digits only.',
+  'member-id':
+    'member_id must be the Meetup member number: digits only, not starting with 0, at most 16 digits.',
+  'member-id-looks-like-discord':
+    'member_id looks like a Discord id: Meetup ids are shorter. Use the number in the link to their Meetup profile.',
   'name-too-long': `member_name must be at most ${BAN_NAME_MAX} characters.`,
   date: 'banned_on must be blank or a real date written as YYYY-MM-DD.',
   'date-out-of-range':
@@ -112,8 +117,9 @@ export function parseBanCsv(
     // Untrimmed join, so an unquoted "late, again" keeps its space.
     const notes = record.slice(3).join(',').replace(/\r\n/g, '\n').trim();
 
-    const idOk = MEMBER_ID.test(memberId);
-    if (!idOk) fail('member-id');
+    const isDiscordId = looksLikeDiscordId(memberId);
+    const idOk = MEMBER_ID.test(memberId) && !isDiscordId;
+    if (!idOk) fail(isDiscordId ? 'member-id-looks-like-discord' : 'member-id');
     if (codePoints(memberName) > BAN_NAME_MAX) fail('name-too-long');
     let bannedOn: string | null = null;
     if (day !== '') {
