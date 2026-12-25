@@ -9,6 +9,7 @@ import { SERVER_ROLES } from '../../../src/constants.js';
 import { productionFeatures } from '../../../src/lib/features/service.js';
 import { countHostedEvents } from '../../../src/lib/helpers/countHostedEvents.js';
 import { withOrganizerMeetup } from '../../../src/lib/reports/organizerMeetup.js';
+import { PostgresBanRepository } from '../../../src/lib/repositories/postgresBanRepository.js';
 import { PostgresMemberRepository } from '../../../src/lib/repositories/postgresMemberRepository.js';
 import { PostgresPromotedHostRepository } from '../../../src/lib/repositories/postgresPromotedHostRepository.js';
 import * as memberRepository from '../../../src/util/memberRepository.js';
@@ -71,6 +72,10 @@ describe('productionReminderTickDeps', () => {
     vi.spyOn(PostgresMemberRepository, 'instance').mockResolvedValue({
       findByMeetupId: async (id: string) => ({ discordUserId: discordOf[id] }),
     } as never);
+    const isBanned = vi.fn(async () => false);
+    vi.spyOn(PostgresBanRepository, 'instance').mockResolvedValue({
+      isBanned,
+    } as never);
     vi.spyOn(PostgresPromotedHostRepository, 'instance').mockResolvedValue({
       isPromoted: async () => false,
     } as never);
@@ -98,6 +103,15 @@ describe('productionReminderTickDeps', () => {
     expect(
       await productionReminderTickDeps().hostsToTell(event({ hosts })),
     ).toEqual(['900', '901']);
+    expect(isBanned).toHaveBeenCalledWith({
+      meetupIds: ['901'],
+      discordIds: ['d-guest-host'],
+    });
+    // The host site is closed to someone banned, so no link is sent.
+    isBanned.mockResolvedValue(true);
+    expect(
+      await productionReminderTickDeps().hostsToTell(event({ hosts })),
+    ).toEqual([]);
   });
 
   it('asks COHOST_WRITE_EVENTS whether a host could accept', () => {

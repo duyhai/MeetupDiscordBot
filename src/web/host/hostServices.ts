@@ -91,6 +91,7 @@ import { PostgresMemberRepository } from '../../lib/repositories/postgresMemberR
 import { PostgresPromotedHostRepository } from '../../lib/repositories/postgresPromotedHostRepository.js';
 import { ApplicationCache } from '../../util/cache.js';
 import { ApplicationMemberRepository } from '../../util/memberRepository.js';
+import { withDeadline } from '../../util/deadline.js';
 import { getRandomTip } from '../../util/tips.js';
 import { dashboardOrigin } from '../dashboardDeps.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
@@ -211,6 +212,12 @@ export function productionRequestPostDeps(
   };
 }
 
+/**
+ * The longest a ban look-up may take. Open sessions wait for one too, and
+ * the pool alone would hold them for up to 40 seconds.
+ */
+const BAN_READ_DEADLINE_MS = 5_000;
+
 /** Production lookups for resolveHost. Each throws when its source is down. */
 export function hostResolveDeps(
   getClient: () => Client | undefined,
@@ -219,6 +226,10 @@ export function hostResolveDeps(
   // roles of the same resolve.
   const roleChecks = hostRoleChecks(sharedRoleReads(discordRoleIds(getClient)));
   return {
+    isBanned: (accounts) =>
+      withDeadline(BAN_READ_DEADLINE_MS, async () =>
+        (await PostgresBanRepository.instance()).isBanned(accounts),
+      ),
     discordIdForMeetup: async (meetupId) =>
       (
         await (
@@ -728,7 +739,6 @@ export function productionDiscordRequestDeps(
   const publish = productionPublisher(getClient);
   return {
     now: () => new Date(),
-    meetupIdForDiscord: resolveDeps.meetupIdForDiscord,
     resolve: (who) => resolveHost(resolveDeps, who),
     store: () => PostgresEventRequestRepository.instance(),
     pastHostedCount: resolveDeps.pastHostedCount,
