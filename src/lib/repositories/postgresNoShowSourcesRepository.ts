@@ -53,7 +53,10 @@ const DECISION_COLUMNS = `
  * Re-makes the check on what Meetup said when it does not have every value
  * yet. Behind a catalog read (as in dashboardPool.ts): ALTER TABLE takes a
  * lock that waits for every reader and holds up the ones after it, so a
- * table that is up to date must only be read.
+ * table that is up to date must only be read. The CASE keeps the server from
+ * reading a check of the same name in another schema: it picks the order of
+ * conditions itself, and that read fails when the other table is being
+ * dropped.
  */
 const widenMeetupSaidSql = (table: string) => `
 DO $do$
@@ -62,7 +65,9 @@ BEGIN
     SELECT 1 FROM pg_constraint
      WHERE conname = '${table}_meetup_said_check'
        AND conrelid = to_regclass(quote_ident(current_schema()) || '.${table}')
-       AND pg_get_constraintdef(oid) LIKE ALL (ARRAY[${MEETUP_SAID.map((v) => `'%''${v}''%'`).join(', ')}])
+       AND CASE WHEN conrelid = to_regclass(quote_ident(current_schema()) || '.${table}')
+         THEN pg_get_constraintdef(oid) LIKE ALL (ARRAY[${MEETUP_SAID.map((v) => `'%''${v}''%'`).join(', ')}])
+         ELSE false END
   ) THEN
     ALTER TABLE ${table}
       DROP CONSTRAINT IF EXISTS ${table}_meetup_said_check,

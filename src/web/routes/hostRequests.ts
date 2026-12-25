@@ -394,8 +394,9 @@ function cardActions(
   const denyForm = confirmModal({
     trigger: { label: 'Deny', tone: 'danger' },
     title: 'Deny this request',
-    tip: html`The host sees the reason on their dashboard, and so does the
-    request's Discord post if it has one. Nothing is created on Meetup.`,
+    tip: html`The host sees the reason on their dashboard, and may also get it
+    as a private Discord message. The request's Discord post shows it too, if
+    there is one. Nothing is created on Meetup.`,
     action: localUrl(actionPath(r.id, 'deny')),
     fields: html`${csrfField}
       <label class="field"

@@ -2,10 +2,13 @@ import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import type { NoShowDecision } from '../../src/lib/noShows/merge.js';
+import { ensureBanSchema } from '../../src/lib/repositories/postgresBanRepository.js';
 import {
   PostgresCheckinRepository,
   ensureCheckinSchema,
 } from '../../src/lib/repositories/postgresCheckinRepository.js';
+import { ensureCohostSchema } from '../../src/lib/repositories/postgresCohostRepository.js';
+import { ensureFeedbackSchema } from '../../src/lib/repositories/postgresFeedbackRepository.js';
 import {
   PostgresNoShowSourcesRepository,
   ensureNoShowDecisionSchema,
@@ -27,7 +30,7 @@ const NOV = { year: 2026, month: 11 };
 (POSTGRES_AVAILABLE ? describe : describe.skip)(
   'PostgresNoShowSourcesRepository',
   () => {
-    let schema: { drop(): Promise<void> };
+    let schema: { name: string; drop(): Promise<void> };
     let pool: pg.Pool;
     let repo: PostgresNoShowSourcesRepository;
     let checkin: PostgresCheckinRepository;
@@ -242,6 +245,73 @@ const NOV = { year: 2026, month: 11 };
       } finally {
         await reader.query('ROLLBACK');
         reader.release();
+      }
+    });
+
+    it('a start does not look at tables of the same name that are being dropped', async () => {
+      const other = `${schema.name}_other`;
+      await pool.query(`CREATE SCHEMA ${other}`);
+      const dropping = await pool.connect();
+      // Without an index the server tries the cheaper condition first, for
+      // every table that has a check of that name. Which way it reads
+      // otherwise changes with its statistics.
+      const starting = new pg.Pool({
+        connectionString: `${process.env.DATABASE_URL}${encodeURIComponent(
+          ' -c enable_indexscan=off -c enable_bitmapscan=off',
+        )}`,
+        max: 1,
+        application_name: other,
+      });
+      try {
+        for (const [ensure, table, column] of [
+          [ensureNoShowDecisionSchema, 'no_show_decisions', 'meetup_said'],
+          [ensureCohostSchema, 'cohost_requests', 'status'],
+          [ensureFeedbackSchema, 'cohost_steps_done', 'step'],
+          [ensureBanSchema, 'member_ban_watch_state', 'name'],
+        ] as const) {
+          /* eslint-disable no-await-in-loop */
+          await ensure(pool);
+          // The other one has its checks under the same names; ours is from
+          // before a value was added, so the start has to look further.
+          await pool.query(
+            `CREATE TABLE ${other}.${table} (LIKE ${table} INCLUDING CONSTRAINTS);
+             ALTER TABLE ${table}
+               DROP CONSTRAINT ${table}_${column}_check,
+               ADD CONSTRAINT ${table}_${column}_check CHECK (${column} <> '')`,
+          );
+          await dropping.query('BEGIN');
+          await dropping.query(`DROP TABLE ${other}.${table}`);
+          let done = false;
+          const start = ensure(starting).finally(() => {
+            done = true;
+          });
+          // Handled below; the drop ends first.
+          start.catch(() => undefined);
+          const { rows } = await dropping.query<{ pid: number }>(
+            'SELECT pg_backend_pid() AS pid',
+          );
+          const waits = async () =>
+            (
+              await pool.query(
+                `SELECT 1 FROM pg_stat_activity
+                  WHERE $1 = ANY(pg_blocking_pids(pid)) AND application_name = $2`,
+                [rows[0].pid, other],
+              )
+            ).rowCount;
+          while (!done && !(await waits())) {
+            await new Promise((resolve) => {
+              setTimeout(resolve, 20);
+            });
+          }
+          await dropping.query('COMMIT');
+          await start;
+          /* eslint-enable no-await-in-loop */
+        }
+      } finally {
+        await dropping.query('ROLLBACK');
+        dropping.release();
+        await starting.end();
+        await pool.query(`DROP SCHEMA ${other} CASCADE`);
       }
     });
 
