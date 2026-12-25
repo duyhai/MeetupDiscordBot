@@ -8,11 +8,30 @@ import {
   BASE_DISCORD_BOT_URL,
   SERVER_ROLES,
 } from '../constants.js';
+import { buildMeetupAuthUrl } from '../lib/client/oauth/providers.js';
+import {
+  claimOAuthState,
+  createStaffLinkState,
+  resolveOAuthState,
+} from '../lib/client/oauth/state.js';
+import { linkMeetupAccount } from '../lib/hosts/linkMeetup.js';
 import {
   LogEntry,
   logActivity,
   logModeration,
 } from '../lib/helpers/discordLogger.js';
+import {
+  MarkAnswerDeps,
+  decideMark,
+  forgiveMark,
+} from '../lib/noShows/decide.js';
+import {
+  decideNoShow,
+  forgiveNoShow,
+  liveNoShowSide,
+  noShowMarksOn,
+  waitingNoShowMarks,
+} from '../lib/noShows/facts.js';
 import {
   BuildJobDeps,
   defaultBuildJobDeps,
@@ -115,6 +134,7 @@ import {
   productionPublisher,
   revokeHostSessions,
 } from './host/hostServices.js';
+import { linkMeetupDeps } from './linkMeetupDeps.js';
 import { organizerLoginDeps } from './organizerLoginDeps.js';
 import { staffBanCheck } from './staffBan.js';
 import { cachedHostedCounts } from './hostedCounts.js';
@@ -403,6 +423,19 @@ const leaderboardLoader = createReadOnlyLeaderboardLoader({
   now: () => new Date(),
 });
 
+/** What leadership's answers about no-shows read and write. */
+const markAnswers: MarkAnswerDeps = {
+  report: async (period) =>
+    (
+      await (
+        await PostgresReportSnapshotRepository.instance()
+      ).getCurrent('no_show', period)
+    )?.payload,
+  side: (eventIds) => liveNoShowSide(eventIds),
+  decide: (input) => decideNoShow(input),
+  forgive: (input) => forgiveNoShow(input),
+};
+
 /** Production page deps, each read wired to its repository's instance(). */
 export function dashboardPageDeps(): DashboardPageDeps {
   const isLeadership = discordRoleCheck(
@@ -489,6 +522,13 @@ export function dashboardPageDeps(): DashboardPageDeps {
           period,
         ),
       moderationLog: workspaceModerationLog,
+    },
+    noShowMarks: {
+      on: () => noShowMarksOn(),
+      live: (eventIds) => liveNoShowSide(eventIds),
+      decide: (input) => decideMark(markAnswers, input),
+      forgive: (input) => forgiveMark(markAnswers, input),
+      waiting: (now, limit) => waitingNoShowMarks(now, limit),
     },
     banActions: banActions(isLeadership),
     upcoming: upcomingLoader,
@@ -704,6 +744,7 @@ export function dashboardRouterFromEnv(
     return notConfiguredRouter();
   }
   const organizerDeps = organizerLoginDeps(() => discordClient);
+  const linkDeps = linkMeetupDeps(() => discordClient);
   const pageDeps = dashboardPageDeps();
   const menuCounts = createMenuCounts(pageDeps);
   return createDashboardRouter({
@@ -725,6 +766,14 @@ export function dashboardRouterFromEnv(
     protectedRoutes: (router) =>
       registerAllProtectedRoutes(router, {
         organizer: organizerDeps,
+        linkMeetup: {
+          createState: createStaffLinkState,
+          resolveState: resolveOAuthState,
+          claimState: claimOAuthState,
+          buildAuthUrl: buildMeetupAuthUrl,
+          link: (input) =>
+            linkMeetupAccount(linkDeps, { ...input, site: 'staff' }),
+        },
         pages: pageDeps,
       }),
     organizerLoginStatus: organizerDeps.credentialStatus,

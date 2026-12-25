@@ -26,6 +26,10 @@ import {
 } from './lib/hostingPath/finishTick.js';
 import { startPathScheduler } from './lib/hostingPath/pathTick.js';
 import {
+  OUTCOME_SCHEDULE,
+  runOutcomeTick,
+} from './lib/hostingPath/outcomeTick.js';
+import {
   REMINDER_SCHEDULE,
   runReminderTick,
 } from './lib/hostingPath/reminderTick.js';
@@ -51,6 +55,7 @@ import {
   productionFinishTickDeps,
   productionReminderTickDeps,
   setHostClient,
+  productionOutcomeTickDeps,
 } from './web/host/hostDeps.js';
 
 const logger = new Logger({ name: 'MeetupBot' });
@@ -119,6 +124,14 @@ client.once('clientReady', async () => {
   setOAuthAlertClient(client);
   setDashboardClient(client);
   setHostClient(client);
+  // After it: its messages go out on that client. Failures stay in the log.
+  startPathScheduler(
+    client,
+    OUTCOME_SCHEDULE,
+    () => runOutcomeTick(productionOutcomeTickDeps()),
+    {},
+    () => false,
+  );
   // After setHostClient: its messages go out on that client.
   startPathScheduler(client, REMINDER_SCHEDULE, () =>
     runReminderTick(productionReminderTickDeps()),

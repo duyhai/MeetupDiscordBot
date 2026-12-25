@@ -13,6 +13,10 @@ import { LGBTQ_CHANNEL_ID } from '../../constants.js';
 import { addToChannel } from '../../lib/helpers/channel.js';
 import { getBadges } from '../../lib/helpers/getBadges.js';
 import { getUserRoles } from '../../lib/helpers/getUserRoles.js';
+import {
+  LINK_MEETUP_BUTTON_ID,
+  linkMeetupButtonRow,
+} from '../../lib/helpers/linkMeetupButton.js';
 import { selfOnboardUser } from '../../lib/helpers/onboardUser.js';
 import { buildVerificationSummary } from '../../lib/helpers/verificationSummary.js';
 import { verifyContextOf } from '../../lib/helpers/verifyContext.js';
@@ -21,26 +25,11 @@ import { withMeetupClient } from '../../util/meetup.js';
 
 const logger = new Logger({ name: 'MeetupSyncAccount' });
 
-const SYNC_ACCOUNT_BUTTON_ID = 'sync_meetup_account';
 const LGBTQ_BUTTON_ID = 'lgbtq';
 
 @Discord()
 export class MeetupSyncAccountCommands {
-  syncAccountButton() {
-    const syncAccountButton = new ButtonBuilder()
-      .setLabel('Link Meetup Account')
-      .setEmoji('🔗')
-      .setStyle(ButtonStyle.Danger)
-      .setCustomId(SYNC_ACCOUNT_BUTTON_ID);
-
-    const buttonRow =
-      new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
-        syncAccountButton,
-      );
-    return buttonRow;
-  }
-
-  @ButtonComponent({ id: SYNC_ACCOUNT_BUTTON_ID })
+  @ButtonComponent({ id: LINK_MEETUP_BUTTON_ID })
   async meetupSyncAccountEventHandler(interaction: ButtonInteraction) {
     await discordCommandWrapper(interaction, async () => {
       await withMeetupClient(interaction, async (meetupClient) => {
@@ -117,7 +106,7 @@ Those are only available for verified Meetup group members. Please read the veri
       ];
       await interaction.channel.send({
         content: replyContent.join('\n'),
-        components: [this.syncAccountButton()],
+        components: [linkMeetupButtonRow()],
       });
       logger.info(`Created sync account button`);
     });

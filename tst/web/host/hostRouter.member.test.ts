@@ -208,7 +208,7 @@ describe('a linked member who is not a host', () => {
 });
 
 describe('an unlinked Meetup sign-in who is not a host', () => {
-  it('is refused with a nudge to link in Discord, and no session', async () => {
+  it('is refused with a way to link here, and no session', async () => {
     const { req } = await makeHostApp({
       resolve: vi
         .fn()
@@ -219,9 +219,8 @@ describe('an unlinked Meetup sign-in who is not a host', () => {
       .get(`/host/auth/meetup/complete?state=${state}&code=m`)
       .set('Cookie', cookie);
     expect(res.status).toBe(403);
-    expect(res.text).toContain('not linked to Discord yet');
-    expect(res.text).toContain('Verify');
-    expect(res.text).not.toContain('Sign in with Meetup instead');
+    expect(res.text).toContain('Link your Discord account');
+    expect(res.text).toContain('Continue with Discord');
     expect(res.headers['set-cookie'] ?? []).not.toContainEqual(
       expect.stringContaining('host_sid='),
     );

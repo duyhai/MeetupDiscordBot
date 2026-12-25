@@ -5,6 +5,7 @@ import {
   MeetupSaid,
   MeetupStatus,
   NoShowDecision,
+  NoShowForgiveness,
   SiteAnswer,
   SiteSays,
   canBeDecided,
@@ -25,22 +26,23 @@ function outcome(
   meetup: MeetupStatus | undefined,
   drop?: LateDrop,
   decisions: NoShowDecision[] = [],
+  forgiveness: NoShowForgiveness[] = [],
 ): string {
   const merged = mergeNoShows(
     meetup ? [{ ...AT, status: meetup }] : [],
     site ? [{ ...AT, answer: site }] : [],
     drop ? [drop] : [],
     decisions,
+    forgiveness,
   );
   return (
     [
       ...merged.counted.map((c) => `counts:${c.source}`),
       ...merged.differences.map(
         (d) =>
-          `differs:${d.siteSays}/${d.meetupSays}${d.decision ? `:${d.decision}` : ''}`,
+          `differs:${d.siteSays}/${d.meetupSays}${d.decision ? `:${d.decision}` : ''}${d.again ? ':again' : ''}`,
       ),
       ...merged.forgiven.map((f) => `forgiven:${f.by}`),
-      ...merged.setAside.map((s) => `set-aside:${s.siteSays}`),
     ].join(' ') || 'nothing'
   );
 }
@@ -49,6 +51,8 @@ type Site = SiteAnswer | undefined;
 type Meetup = MeetupStatus | undefined;
 /** Nobody marked them there. */
 const NOBODY: Site & Meetup = undefined;
+/** They did not drop out. */
+const NONE: LateDrop | undefined = undefined;
 const CAME = ['here', 'matched', 'not-sure', 'came-anyway'] as const;
 const ANSWERS = [...CAME, 'no-show', 'forgiven'] as const;
 
@@ -61,9 +65,9 @@ describe('one person at one event, marked in two places', () => {
     [NOBODY, 'no-show', 'counts:meetup'],
     ['no-show', 'attended', 'differs:no-show/attended'],
     ['forgiven', 'no-show', 'forgiven:host'],
-    ['forgiven', 'yes', 'nothing'],
-    ['forgiven', 'attended', 'nothing'],
-    ['forgiven', NOBODY, 'nothing'],
+    ['forgiven', 'yes', 'forgiven:host'],
+    ['forgiven', 'attended', 'forgiven:host'],
+    ['forgiven', NOBODY, 'forgiven:host'],
     [NOBODY, 'yes', 'nothing'],
     [NOBODY, 'attended', 'nothing'],
     [NOBODY, NOBODY, 'nothing'],
@@ -124,24 +128,26 @@ describe('someone who dropped out late', () => {
   );
 });
 
-describe('leadership decides a difference', () => {
-  const decision = (over: Partial<NoShowDecision> = {}): NoShowDecision => ({
-    ...AT,
-    counts: true,
-    meetupSaid: 'no-show',
-    siteSaid: 'here',
-    ...over,
-  });
+const decision = (over: Partial<NoShowDecision> = {}): NoShowDecision => ({
+  ...AT,
+  counts: true,
+  meetupSaid: 'no-show',
+  siteSaid: 'here',
+  ...over,
+});
 
-  it('count: it counts once, and stays on the list', () => {
-    expect(outcome('here', 'no-show', undefined, [decision()])).toBe(
-      'counts:meetup differs:here/no-show:count',
+describe('leadership decides a difference', () => {
+  it('count: it counts once, and our record says no-show from then on', () => {
+    // Shown with what our site said before it was corrected.
+    expect(outcome('no-show', 'no-show', undefined, [decision()])).toBe(
+      'counts:both differs:here/no-show:count',
     );
     expect(
       outcome('no-show', 'attended', undefined, [
         decision({ meetupSaid: 'attended', siteSaid: 'no-show' }),
       ]),
     ).toBe('counts:site differs:no-show/attended:count');
+    // A late drop has no record to correct.
     expect(
       outcome(undefined, 'attended', INSIDE, [
         decision({ meetupSaid: 'attended', siteSaid: 'late-drop' }),
@@ -149,110 +155,178 @@ describe('leadership decides a difference', () => {
     ).toBe('counts:late-drop differs:late-drop/attended:count');
   });
 
-  it('do not count: it does not, and stays on the list', () => {
+  it('they were there: it does not count, and stays on the list', () => {
     expect(
       outcome('here', 'no-show', undefined, [decision({ counts: false })]),
-    ).toBe('differs:here/no-show:do-not-count');
+    ).toBe('differs:here/no-show:were-there');
   });
 
-  it('a mark that changed since brings the difference back, undecided', () => {
-    // Our side changed.
-    expect(outcome('matched', 'no-show', undefined, [decision()])).toBe(
-      'differs:matched/no-show',
+  it('a host changes our mark after leadership counted it: it still counts, and is asked again', () => {
+    for (const answer of [...CAME, 'forgiven'] as const) {
+      expect(outcome(answer, 'no-show', undefined, [decision()]), answer).toBe(
+        `counts:meetup differs:${answer}/no-show:count:again`,
+      );
+    }
+    expect(outcome(NOBODY, 'excused', undefined, [decision()])).toBe(
+      'counts:site differs:unmarked/excused:count:again',
     );
-    // Both changed.
-    expect(outcome('no-show', 'attended', undefined, [decision()])).toBe(
-      'differs:no-show/attended',
+    expect(outcome('here', 'attended', undefined, [decision()])).toBe(
+      'counts:site differs:here/attended:count:again',
     );
-    // Our mark was taken away: nothing differs, and Meetup's counts.
+  });
+
+  it('a host marks the same no-show again: nothing to ask', () => {
     expect(
-      outcome(undefined, 'no-show', undefined, [decision({ counts: false })]),
-    ).toBe('counts:meetup');
+      outcome('no-show', 'no-show', undefined, [
+        decision({ beforeMark: true }),
+      ]),
+    ).toBe('counts:both differs:no-show/no-show:count');
+  });
+
+  it('a mark changes after "they were there": it still does not count, and is asked again', () => {
+    const were = decision({ counts: false });
+    expect(outcome('no-show', 'no-show', undefined, [were])).toBe(
+      'differs:no-show/no-show:were-there:again',
+    );
+    expect(outcome('matched', 'no-show', undefined, [were])).toBe(
+      'differs:matched/no-show:were-there:again',
+    );
+    // Our mark was taken away: Meetup's no-show does not come back by itself.
+    expect(outcome(undefined, 'no-show', undefined, [were])).toBe(
+      'differs:unmarked/no-show:were-there:again',
+    );
+    // The same mark, made again after the answer.
+    expect(
+      outcome('here', 'no-show', undefined, [{ ...were, beforeMark: true }]),
+    ).toBe('differs:here/no-show:were-there:again');
+    // Nobody says they missed it any more.
+    expect(outcome('here', 'attended', undefined, [were])).toBe('nothing');
+    expect(outcome('here', 'excused', undefined, [were])).toBe(
+      'forgiven:meetup',
+    );
   });
 
   it('is only about that person at that event', () => {
     for (const other of [{ eventId: '9019' }, { memberId: '1002' }]) {
-      expect(outcome('here', 'no-show', undefined, [decision(other)])).toBe(
-        'differs:here/no-show',
-      );
+      expect(
+        outcome('here', 'no-show', undefined, [
+          decision({ ...other, counts: false }),
+        ]),
+      ).toBe('differs:here/no-show');
     }
   });
 });
 
-describe('leadership sets aside a no-show only our site has', () => {
-  const not = (over: Partial<NoShowDecision> = {}): NoShowDecision => ({
-    ...AT,
-    counts: false,
-    meetupSaid: 'unmarked',
-    siteSaid: 'no-show',
-    ...over,
-  });
+describe('a no-show is forgiven, or that is taken back', () => {
+  const forgive = (
+    role: NoShowForgiveness['role'],
+    forgiven = true,
+  ): NoShowForgiveness[] => [{ ...AT, role, forgiven }];
 
-  it.each<Meetup>([NOBODY, 'yes'])(
-    'it does not count, and is listed as set aside (Meetup %s)',
-    (meetup) => {
-      // A yes and nobody on the list are both "not marked": someone who
-      // leaves the list later does not bring the no-show back.
-      expect(outcome('no-show', meetup, undefined, [not()])).toBe(
-        'set-aside:no-show',
-      );
-      expect(
-        outcome(NOBODY, meetup, INSIDE, [not({ siteSaid: 'late-drop' })]),
-      ).toBe('set-aside:late-drop');
+  it.each(['host', 'leadership'] as const)(
+    'by %s: no no-show counts, wherever it was marked',
+    (role) => {
+      const by = `forgiven:${role}`;
+      expect(outcome('no-show', 'no-show', NONE, [], forgive(role))).toBe(by);
+      expect(outcome('no-show', 'yes', NONE, [], forgive(role))).toBe(by);
+      expect(outcome(NOBODY, 'no-show', NONE, [], forgive(role))).toBe(by);
+      expect(outcome(NOBODY, 'yes', INSIDE, [], forgive(role))).toBe(by);
+      // Nor does one that waits for leadership.
+      expect(outcome('here', 'no-show', NONE, [], forgive(role))).toBe(by);
     },
   );
 
-  it('changed back to count, it counts again', () => {
-    expect(outcome('no-show', 'yes', undefined, [not({ counts: true })])).toBe(
-      'counts:site',
-    );
-  });
-
-  it('no longer holds once either mark changed', () => {
-    // Meetup marks it too, or says they came.
-    expect(outcome('no-show', 'no-show', undefined, [not()])).toBe(
-      'counts:both',
-    );
-    expect(outcome('no-show', 'attended', undefined, [not()])).toBe(
-      'differs:no-show/attended',
-    );
-    // A late drop was set aside, then the host marked a no-show.
-    expect(
-      outcome('no-show', NOBODY, INSIDE, [not({ siteSaid: 'late-drop' })]),
-    ).toBe('counts:site');
-  });
-
-  it('no longer holds once our mark was made again, though it says the same', () => {
-    const before = { ...AT, beforeMark: true as const };
-    expect(
-      outcome('no-show', 'yes', undefined, [
-        {
-          ...before,
-          counts: false,
-          meetupSaid: 'unmarked',
-          siteSaid: 'no-show',
-        },
-      ]),
-    ).toBe('counts:site');
-    expect(
-      outcome('here', 'no-show', undefined, [
-        { ...before, counts: true, meetupSaid: 'no-show', siteSaid: 'here' },
-      ]),
-    ).toBe('differs:here/no-show');
-  });
-
-  it('a decision about a contradiction is not one about an unmarked person', () => {
-    expect(
-      outcome('no-show', 'yes', undefined, [not({ meetupSaid: 'attended' })]),
-    ).toBe('counts:site');
-  });
-
-  it('never takes away a no-show Meetup has', () => {
-    for (const site of [NOBODY, 'no-show'] as Site[]) {
+  it('there is nothing to forgive without a no-show, or when they were there', () => {
+    for (const role of ['host', 'leadership'] as const) {
+      expect(outcome('here', 'attended', NONE, [], forgive(role))).toBe(
+        'nothing',
+      );
       expect(
-        outcome(site, 'no-show', undefined, [not({ meetupSaid: 'no-show' })]),
-      ).toBe(site ? 'counts:both' : 'counts:meetup');
+        outcome(
+          'here',
+          'no-show',
+          NONE,
+          [decision({ counts: false })],
+          forgive(role),
+        ),
+      ).toBe('differs:here/no-show:were-there');
     }
+  });
+
+  it('counted by leadership: a host cannot forgive it, leadership can', () => {
+    const counted = [decision()];
+    expect(outcome('no-show', 'no-show', NONE, counted, forgive('host'))).toBe(
+      'counts:both differs:here/no-show:count',
+    );
+    expect(
+      outcome('no-show', 'no-show', NONE, counted, forgive('leadership')),
+    ).toBe('forgiven:leadership');
+  });
+
+  it('taken back by leadership: it counts, and no host mark undoes that', () => {
+    const back = forgive('leadership', false);
+    expect(outcome('no-show', 'yes', NONE, [], back)).toBe('counts:site');
+    expect(outcome('forgiven', 'no-show', NONE, [], back)).toBe('counts:both');
+    expect(outcome('forgiven', 'yes', NONE, [], back)).toBe('counts:site');
+    expect(outcome('no-show', 'excused', NONE, [], back)).toBe('counts:both');
+    // A contradiction waits again.
+    expect(outcome('here', 'no-show', NONE, [], back)).toBe(
+      'differs:here/no-show',
+    );
+  });
+
+  it('taken back by leadership, then decided: the answer holds', () => {
+    const back = forgive('leadership', false);
+    // The mark says forgiven, or Meetup says excused: both are a no-show now.
+    for (const [site, meetup, differs, source] of [
+      ['forgiven', 'attended', 'differs:no-show/attended', 'site'],
+      ['here', 'excused', 'differs:here/no-show', 'both'],
+    ] as const) {
+      expect(outcome(site, meetup, NONE, [], back)).toBe(differs);
+      expect(
+        outcome(
+          site,
+          meetup,
+          NONE,
+          [{ ...AT, counts: false, meetupSaid: meetup, siteSaid: site }],
+          back,
+        ),
+      ).toBe(`${differs}:were-there`);
+      // Counting it made our record a no-show.
+      expect(
+        outcome(
+          'no-show',
+          meetup,
+          NONE,
+          [{ ...AT, counts: true, meetupSaid: meetup, siteSaid: site }],
+          back,
+        ),
+      ).toBe(`counts:${source} ${differs}:count`);
+    }
+  });
+
+  it('taken back by the host: as if nobody had forgiven it', () => {
+    const back = forgive('host', false);
+    ANSWERS.forEach((answer) =>
+      expect(outcome(answer, 'no-show', NONE, [], back), answer).toBe(
+        outcome(answer, 'no-show'),
+      ),
+    );
+  });
+
+  it('is only about that person at that event', () => {
+    expect(
+      outcome(
+        'no-show',
+        'yes',
+        NONE,
+        [],
+        [
+          { ...forgive('host')[0], memberId: '1002' },
+          { ...forgive('host')[0], eventId: '9019' },
+        ],
+      ),
+    ).toBe('counts:site');
   });
 });
 
@@ -281,7 +355,6 @@ describe('many people and events', () => {
       ],
       differences: [],
       forgiven: [],
-      setAside: [],
     });
   });
 });
@@ -295,17 +368,15 @@ describe('what can be decided at all', () => {
   );
 
   it.each(pairs)(
-    'Meetup %s and our site %s: allowed only when an answer changes something',
+    'Meetup %s and our site %s: exactly the ones that wait',
     (meetupSaid, siteSaid) => {
-      const said = (counts: boolean) =>
-        outcome(
-          siteSaid === 'late-drop' ? undefined : siteSaid,
-          meetupSaid === 'unmarked' ? undefined : meetupSaid,
-          siteSaid === 'late-drop' ? INSIDE : undefined,
-          [{ ...AT, counts, meetupSaid, siteSaid }],
-        );
+      const now = outcome(
+        siteSaid === 'late-drop' ? undefined : (siteSaid as SiteAnswer),
+        meetupSaid === 'unmarked' ? undefined : meetupSaid,
+        siteSaid === 'late-drop' ? INSIDE : undefined,
+      );
       expect(canBeDecided(meetupSaid, siteSaid)).toBe(
-        said(true) !== said(false),
+        now.startsWith('differs:'),
       );
     },
   );

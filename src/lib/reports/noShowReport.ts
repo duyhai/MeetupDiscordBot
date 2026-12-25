@@ -259,19 +259,17 @@ export async function buildNoShowReport(
         meetupSays: d.meetupSays,
         siteSays: d.siteSays,
         ...(d.decision && { decision: d.decision }),
+        ...(d.again && { again: d.again }),
       })),
-      forgiven: month.forgiven.map((f) => ({
+      forgiven: [
+        ...month.forgiven,
+        ...(older?.forgiven ?? []).filter(couldCount),
+      ].map((f) => ({
         event: toEventRef(f.event),
         member: toMemberRef(f.member),
         by: f.by,
-      })),
-      setAside: [
-        ...month.setAside,
-        ...(older?.setAside ?? []).filter(couldCount),
-      ].map((s) => ({
-        event: toEventRef(s.event),
-        member: toMemberRef(s.member),
-        siteSays: s.siteSays,
+        meetupSays: f.meetupSays,
+        siteSays: f.siteSays,
       })),
       siteRead: month.read,
     }),

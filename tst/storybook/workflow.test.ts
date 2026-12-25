@@ -136,9 +136,24 @@ function wrong(flow: Workflow): string[] {
     step('deploy')?.if === "steps.configure.outcome == 'success'",
     'publish-previews: Publish runs when the step before it did not work',
   );
+  const waitsFor = [publish.needs ?? []].flat();
   say(
-    publish.needs === 'previews',
+    waitsFor.includes('previews'),
     'publish-previews does not wait for the build',
+  );
+  // The unit tests hold checks the build does not (every staff page has a
+  // story, the leak checks catch what they should), so a red one stops the
+  // publish too.
+  const tests = flow.jobs.build;
+  const unit = tests?.steps.find((s) => s.with?.cmd === 'test');
+  say(
+    waitsFor.includes('build') &&
+      unit !== undefined &&
+      unit.if === undefined &&
+      unit['continue-on-error'] === undefined &&
+      tests.if === undefined &&
+      tests['continue-on-error'] === undefined,
+    'publish-previews does not wait for the unit tests',
   );
   say(
     JSON.stringify(publish.permissions) ===
@@ -499,6 +514,25 @@ describe('CI: publishing the page previews', () => {
           '      if: always()\n',
         ),
       'Set up Pages runs without Pages on and a build handed over',
+    ],
+    [
+      'a publish that does not wait for the unit tests',
+      (t) => t.replace('needs: [previews, build]', 'needs: previews'),
+      'does not wait for the unit tests',
+    ],
+    [
+      'a publish that does not wait for the build of the previews',
+      (t) => t.replace('needs: [previews, build]', 'needs: [build]'),
+      'does not wait for the build',
+    ],
+    [
+      'unit tests that cannot fail',
+      (t) =>
+        t.replace(
+          '    - name: Unit tests\n',
+          '    - name: Unit tests\n      continue-on-error: true\n',
+        ),
+      'does not wait for the unit tests',
     ],
     [
       'more permissions for the publish job',

@@ -21,6 +21,7 @@ import {
   PAGE_NOW,
   emptyNewHostsDeps,
   fakeNewMembers,
+  fakeLinkMeetupDeps,
   fakeOrganizerDeps,
   fakePageDeps,
 } from './pageFakes.js';
@@ -51,6 +52,7 @@ function buildRouter(clock: () => number = () => PAGE_NOW.getTime()) {
     protectedRoutes: (r) =>
       registerAllProtectedRoutes(r, {
         organizer: fakeOrganizerDeps(),
+        linkMeetup: fakeLinkMeetupDeps(),
         // A 1.5 Leadership Team member, so the record-suspension confirm
         // page answers 200; a Moderator's refusal is in workspace.test.ts.
         pages: fakePageDeps({
@@ -107,6 +109,7 @@ const UNSAFE = ROUTES.filter((r) => r.method !== 'get' && r.method !== 'head');
 /** Statuses other than 200 that a signed-in, allowed GET is expected to answer. */
 const EXPECTED_ALLOWED: Record<string, number> = {
   'GET /organizer-login/complete': 400,
+  'GET /link/meetup/complete': 400,
 };
 
 /**
@@ -122,6 +125,9 @@ const EXPECTED_UNSAFE_ALLOWED: Record<string, number> = {
   // An empty form has no action: 'invalid', back to the month.
   'POST /no-shows/:period/rows/:rowId': 303,
   'POST /no-shows/:period/sync': 303,
+  // The switch for marks from both places is off: there is no such page.
+  'POST /no-shows/:period/marks': 404,
+  'POST /no-shows/:period/forgive': 404,
   // A fake Leadership check says no: refused, back to the Banned tab.
   'POST /bans': 303,
   // An empty import is refused in place, in its reopened pop-up.
@@ -236,6 +242,8 @@ describe('access matrix', () => {
     expect(labels).toContain('GET /no-shows/:period/rows/:rowId/suspend');
     expect(labels).toContain('POST /no-shows/:period/rows/:rowId');
     expect(labels).toContain('POST /no-shows/:period/sync');
+    expect(labels).toContain('POST /no-shows/:period/marks');
+    expect(labels).toContain('POST /no-shows/:period/forgive');
     expect(UNSAFE.length).toBeGreaterThan(0);
   });
 
@@ -264,12 +272,13 @@ describe('access matrix', () => {
         const { req } = await setup();
         const res = await req.get(path);
         expect(res.status).toBe(302);
-        // A picture is not a page to come back to, nor is Meetup's way back.
-        const next = /\/(photo|thumb\/[a-z]+|organizer-login\/complete)$/.test(
-          path,
-        )
-          ? ''
-          : `?next=${encodeURIComponent(path)}`;
+        // A picture is not a page to come back to, nor is a hop to or from Meetup.
+        const next =
+          /\/(photo|thumb\/[a-z]+|organizer-login\/complete|link\/meetup\/(start|complete))$/.test(
+            path,
+          )
+            ? ''
+            : `?next=${encodeURIComponent(path)}`;
         expect(res.headers.location).toBe(
           `/dashboard/login${path === DASHBOARD_BASE ? '' : next}`,
         );

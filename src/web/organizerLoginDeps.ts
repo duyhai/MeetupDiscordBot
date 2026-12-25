@@ -72,6 +72,19 @@ async function requireStore(): Promise<PostgresCredentialRepository> {
   return repo;
 }
 
+/**
+ * The shared organizer account's Meetup id. Hai's bootstrap rule: the
+ * recorded id, else MEETUP_ORGANIZER_MEMBER_ID, else nothing (the caller
+ * refuses). An empty config var counts as unset. Throws when the store
+ * cannot answer.
+ */
+export async function organizerMemberId(): Promise<string | undefined> {
+  const { memberId } = await (
+    await requireStore()
+  ).getMeta(MEETUP_ORGANIZER_CREDENTIAL_KEY);
+  return memberId ?? (Configuration.meetup.organizerMemberId || undefined);
+}
+
 /** Production wiring for the "Renew organizer login" routes. */
 export function organizerLoginDeps(
   getClient: () => Client | undefined,
@@ -89,14 +102,7 @@ export function organizerLoginDeps(
         (await repo.get(MEETUP_ORGANIZER_CREDENTIAL_KEY)) !== undefined;
       return { ...meta, stored };
     },
-    // Hai's bootstrap rule: the recorded id, else MEETUP_ORGANIZER_MEMBER_ID,
-    // else nothing (the route refuses). An empty config var counts as unset.
-    expectedMemberId: async () => {
-      const { memberId } = await (
-        await requireStore()
-      ).getMeta(MEETUP_ORGANIZER_CREDENTIAL_KEY);
-      return memberId ?? (Configuration.meetup.organizerMemberId || undefined);
-    },
+    expectedMemberId: organizerMemberId,
     createState: createOrganizerRenewState,
     resolveState: resolveOAuthState,
     claimState: claimOAuthState,

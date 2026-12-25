@@ -19,6 +19,7 @@ import {
   PostgresEventRequestRepository,
 } from '../repositories/postgresEventRequestRepository.js';
 import { LogEntry } from '../helpers/discordLogger.js';
+import { linkMeetupButtonRow } from '../helpers/linkMeetupButton.js';
 import { keepReplyVisible, markActivityLogged } from '../../util/discord.js';
 import { HostIdentity, HostResolution, publishTier } from './eligibility.js';
 import {
@@ -128,10 +129,10 @@ export interface DiscordRequestDeps {
 
 const STANDING_DEADLINE_MS = 5_000;
 
-export const UNLINKED_NUDGE = (origin: string) =>
+/** Sent with the Link Meetup Account button. */
+export const UNLINKED_NUDGE =
   'Your Discord account is not linked to a Meetup account yet, so the request ' +
-  'could not be made. Link it first: press **Verify** in the server, or open ' +
-  `<${origin}/host> and use **Verify on Discord**. Then run the command again.`;
+  'could not be made. Link it first, then run the command again.';
 
 const ALREADY_MADE = (origin: string, request: EventRequest) =>
   `This request was already made (a repeated command): <${hostRequestUrl(origin, request.id)}>`;
@@ -165,7 +166,10 @@ export async function handleRequestCommand(
   // account are checked, before anyone is told to link one.
   const resolution = await deps.resolve({ discordUserId: interaction.user.id });
   if (resolution.kind === 'refused' && resolution.reason === 'not-linked') {
-    await interaction.editReply({ content: UNLINKED_NUDGE(deps.origin) });
+    await interaction.editReply({
+      content: UNLINKED_NUDGE,
+      components: [linkMeetupButtonRow()],
+    });
     keepReplyVisible(interaction);
     return;
   }
@@ -278,7 +282,8 @@ export const DISCORD_RESULT_MESSAGES = (
   origin: string,
 ): Partial<Record<DecisionCode, string>> => ({
   published: '✅ Approved and published on Meetup.',
-  denied: '❌ Denied. The host sees your reason on their dashboard.',
+  denied:
+    '❌ Denied. The host sees your reason on their dashboard, and may also get it as a private Discord message.',
   failed: `⚠️ Approved, but publishing failed. Retry it on the website: <${queueUrl(origin)}>`,
   stale: 'Someone just acted on this request. Nothing was changed.',
   'still-publishing':
@@ -306,10 +311,13 @@ export const STANDING_WARNING = (labels: string[]) =>
 /** Publishing refuses someone banned, so this one comes without "Approve anyway". */
 export const STANDING_REFUSED = (labels: string[]) =>
   `**${labels.join('. ')}.** Their event can't be published while the ban is active, so nothing was approved.`;
-/** To a leader whose own request this may be: the same whatever is true. */
+/**
+ * To a leader whose own request this may be: the same whatever is true. Sent
+ * with the Link Meetup Account button.
+ */
 export const STANDING_LINK_FIRST =
-  'Link your Meetup account to see whether this person is banned or suspended: ' +
-  `press Link Meetup Account in this server. ${LOOK_FIRST}`;
+  'Link your Meetup account to see whether this person is banned or suspended, ' +
+  `then press Approve again. ${LOOK_FIRST}`;
 export const STANDING_UNREADABLE = `We can't check whether this person is banned or suspended right now. ${LOOK_FIRST}`;
 
 const readFailed = (what: string, error: unknown) =>
@@ -339,6 +347,8 @@ interface Warning {
   text: string;
   /** Approving would be refused, so it is not offered. */
   refused?: boolean;
+  /** It asks them to link their Meetup account: the button comes with it. */
+  link?: boolean;
 }
 
 /** What to say about a ban or suspension; undefined when there is neither. */
@@ -354,7 +364,9 @@ async function standingWarning(
         // Not to a leader about themselves.
         const whose = await whoseRequest(deps, request, discordUserId);
         if (whose !== 'other') {
-          return whose === 'own' ? undefined : { text: STANDING_LINK_FIRST };
+          return whose === 'own'
+            ? undefined
+            : { text: STANDING_LINK_FIRST, link: true };
         }
         const standing = await deps.standing(request);
         const labels = standingLabels(standing);
@@ -433,7 +445,9 @@ async function warningBefore(
     return standing;
   }
   const texts = [standing?.text, newHost].filter((text) => text !== undefined);
-  return warned || texts.length === 0 ? undefined : { text: texts.join('\n') };
+  return warned || texts.length === 0
+    ? undefined
+    : { text: texts.join('\n'), link: standing?.link };
 }
 
 async function decideFromDiscord(
@@ -498,6 +512,7 @@ async function decideFromDiscord(
                     .setCustomId(APPROVE_ANYWAY_ID(id, current.version)),
                 ]),
           ),
+          ...(checked.link ? [linkMeetupButtonRow()] : []),
         ],
       });
       // Nothing was decided, so there is nothing for the activity log.

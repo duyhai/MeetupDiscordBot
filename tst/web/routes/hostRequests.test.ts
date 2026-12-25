@@ -14,6 +14,7 @@ import type {
   PostgresFeedbackRepository,
 } from '../../../src/lib/repositories/postgresFeedbackRepository.js';
 import { memoryFeedbackStore } from '../../lib/hostingPath/feedbackFakes.js';
+import { DISCORD_RESULT_MESSAGES } from '../../../src/lib/hosts/discordRequests.js';
 import { ChecklistKey } from '../../../src/lib/hosts/reviewChecklist.js';
 import { EventRequest } from '../../../src/lib/repositories/postgresEventRequestRepository.js';
 import { COUNT_READ_LIMIT } from '../../../src/web/menuCounts.js';
@@ -273,6 +274,17 @@ describe('host request queue', () => {
     );
     const deny = res.text.slice(res.text.indexOf(`action="${QUEUE}/1/deny"`));
     expect(deny.indexOf('Reason (the host sees it)')).toBeGreaterThan(-1);
+    // Staff know where their words go before they write them.
+    expect(res.text.replace(/\s+/g, ' ')).toContain(
+      'The host sees the reason on their dashboard, and may also get it as a private Discord message. ' +
+        "The request's Discord post shows it too, if there is one. Nothing is created on Meetup.",
+    );
+    expect(HOST_REQUEST_RESULT_MESSAGES.denied).toBe(
+      'Denied. The host sees your reason on their dashboard, and may also get it as a private Discord message.',
+    );
+    expect(DISCORD_RESULT_MESSAGES('').denied).toBe(
+      `❌ ${HOST_REQUEST_RESULT_MESSAGES.denied}`,
+    );
     expect(deny.indexOf('Reason (the host sees it)')).toBeLessThan(
       deny.indexOf('</dialog>'),
     );
@@ -317,7 +329,7 @@ describe('host request queue', () => {
     };
     expect(tipOf('Regular one')).toContain('"[Guest Host] …"');
     expect(tipOf('Promoted one')).toContain('"[Community Host] …"');
-    expect(res.text).toContain('Discord post if it has one');
+    expect(res.text).toContain('Discord post shows it too');
   });
 
   it('a host whose count did not come back says so; decided cards ask for none', async () => {
@@ -1970,12 +1982,8 @@ describe('what their co-hosts said', () => {
   });
 
   describe('for a leader with no linked Meetup account', () => {
-    // In Discord: the host site only lets in someone unlinked once they have
-    // hosted. Then the way out when Discord refuses.
     const LINE =
-      'Link your Meetup account to see what co-hosts said here, and whether they are banned or suspended. ' +
-      'Press Link Meetup Account in our Discord server, then reload this page. ' +
-      'If your Meetup account is linked to another Discord account, sign in with that one or ask the mods.';
+      'Link your Meetup account to see what co-hosts said here, and whether they are banned or suspended.';
     const flat = (text: string) => text.replace(/\s+/g, ' ');
     const SOMEONE = '999999999999999999';
 
@@ -1989,6 +1997,10 @@ describe('what their co-hosts said', () => {
       const text = flat((await get(QUEUE)).text);
       expect(about).not.toHaveBeenCalled();
       expect(text).toContain(LINE);
+      // One press, and back to this request.
+      expect(text).toMatch(
+        /href="\/dashboard\/link\/meetup\/start\?back=request-\d+"/,
+      );
       for (const said of [
         'Ran check-in alone.',
         'Thanks for greeting everyone!',
@@ -2002,6 +2014,83 @@ describe('what their co-hosts said', () => {
       expect(text).toContain(MARK);
       expect(text).toContain('Events they co-hosted');
       expect(text).toContain('Approve and publish</button>');
+    });
+
+    const ROW = { discordUserId: null };
+    const linkButtons = (text: string) =>
+      [...text.matchAll(/class="button" href="[^"]*back=([^"]+)"/g)].map(
+        (m) => m[1],
+      );
+
+    it('offers the button once for several such requests, and a short line on each', async () => {
+      const { get } = await setup({
+        rows: [
+          eventRequestRow({ id: '1', ...ROW }),
+          eventRequestRow({ id: '2', meetupMemberId: '4343', ...ROW }),
+          eventRequestRow({ id: '3', status: 'failed', ...ROW }),
+        ],
+        newHosts: records(),
+        feedback: three,
+        viewerMeetupId: null,
+      });
+      const { text } = await get(QUEUE);
+      expect(linkButtons(text)).toEqual(['host-requests']);
+      expect(text.split('What happens next?')).toHaveLength(2);
+      expect(text.split('Signed in to Discord as')).toHaveLength(2);
+      expect(text.split('id="link-meetup"')).toHaveLength(2);
+      // Above the first request, and one tap away from each.
+      expect(text.indexOf('id="link-meetup"')).toBeLessThan(
+        text.indexOf('id="request-1"'),
+      );
+      expect(text.split('href="#link-meetup"')).toHaveLength(4);
+      expect(flat(text)).toContain(
+        '>Link your Meetup account</a> to see what co-hosts said here, and whether they are banned or suspended.',
+      );
+      // Still theirs to look at and decide.
+      expect(text.split('Approve and publish</button>')).toHaveLength(3);
+    });
+
+    it('offers the button on the card when it is the only one', async () => {
+      const { get } = await setup({
+        rows: [eventRequestRow({ id: '7', ...ROW })],
+        newHosts: records(),
+        feedback: three,
+        viewerMeetupId: null,
+      });
+      const { text } = await get(QUEUE);
+      expect(linkButtons(text)).toEqual(['request-7']);
+      expect(text).not.toContain('link-meetup"');
+    });
+
+    it('offers it once too after an Ask that needs a linked account', async () => {
+      const { get } = await setup({
+        rows: [eventRequestRow({ id: '7', ...ROW })],
+        newHosts: records(),
+        feedback: three,
+        viewerMeetupId: null,
+      });
+      const { text } = await get(`${QUEUE}?result=feedback-unlinked`);
+      expect(text).toContain('Nobody was asked. Link your Meetup account');
+      expect(linkButtons(text)).toEqual(['host-requests']);
+    });
+
+    it('never says it is hidden for a ban: the same page for someone banned and someone not', async () => {
+      const page = async (banned: string[]) => {
+        const { get } = await setup({
+          rows: [eventRequestRow({ id: '7', ...ROW })],
+          newHosts: records(),
+          feedback: three,
+          viewerMeetupId: null,
+          banned,
+        });
+        return (await get(QUEUE)).text.replace(
+          /(name="_csrf" value|nonce)="[^"]*"/g,
+          '',
+        );
+      };
+      const text = await page(['4242']);
+      expect(text).toBe(await page([]));
+      expect(text).not.toContain('badge attn">Banned');
     });
 
     it('shows the same line when nothing was said, so it gives nothing away', async () => {
