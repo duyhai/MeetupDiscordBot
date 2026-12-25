@@ -1612,6 +1612,9 @@ a.method{text-decoration:none}
   background:var(--raised);margin:var(--s3) 0 0}
 .pay-status.ok{background:var(--ok-soft);color:var(--ok-ink)}
 .pay-status .txt{flex:1;min-width:0}
+/* On a phone a long button (I've paid with Cash App) goes under the words. */
+form.pay-status{flex-wrap:wrap}
+form.pay-status .txt{flex:1 1 9rem}
 .pay-status .txt span{display:block;font-size:var(--t-sm);color:var(--muted)}
 .pay-status.ok .txt span{color:inherit}
 .signin{text-align:center;padding:var(--s4) 0 var(--s2)}
