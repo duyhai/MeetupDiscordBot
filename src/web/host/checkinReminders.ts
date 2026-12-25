@@ -5,7 +5,7 @@
  * is no menu line and no page. The same choice as the button under the
  * message itself (src/buttonMenu/checkinReminders.ts).
  */
-import express, { RequestHandler, Response } from 'express';
+import express, { Request, RequestHandler, Response } from 'express';
 import { Logger } from 'tslog';
 
 import type { CheckinAsked } from '../../lib/checkin/entry.js';
@@ -41,7 +41,7 @@ export interface CheckinReminderDeps {
 
 /** `fn`'s answer, or undefined, and one line in the log, when it fails. */
 async function tried<T>(
-  deps: CheckinReminderDeps,
+  deps: Pick<CheckinReminderDeps, 'deadlineMs'>,
   what: string,
   fn: () => Promise<T>,
 ): Promise<T | undefined> {
@@ -61,8 +61,17 @@ type State = 'on' | 'off' | 'unlinked';
 const DONE = { stopped: 'off', on: 'on' } as const;
 const FAILED = 'error';
 
-function notice(saved: unknown, state: State | undefined): SafeHtml | '' {
-  if (saved === FAILED) {
+function notice(
+  { saved, choice }: Request['query'],
+  state: State | undefined,
+): SafeHtml | '' {
+  // A save that was given up on may still have landed: only the other state,
+  // read now, says that it did not.
+  if (
+    saved === FAILED &&
+    ((choice === 'stop' && state === 'on') ||
+      (choice === 'on' && state === 'off'))
+  ) {
     return html`<div class="note attn">
       That did not save, so nothing changed. Please try again.
     </div>`;
@@ -133,7 +142,11 @@ function setting(state: State, session: HostSession): SafeHtml {
         ${ONLY_CHECKIN}`;
 }
 
-function showPage(res: Response, state: State | undefined, saved: unknown) {
+function showPage(
+  res: Response,
+  state: State | undefined,
+  query: Request['query'],
+) {
   const { session } = hostLocals(res);
   hostPage(res, {
     title: REMINDERS_TITLE,
@@ -141,7 +154,7 @@ function showPage(res: Response, state: State | undefined, saved: unknown) {
     status: state === undefined ? 503 : 200,
     body: html`<div class="card">
       <h1>${REMINDERS_TITLE}</h1>
-      ${notice(saved, state)}
+      ${notice(query, state)}
       ${
         state === undefined
           ? html`<p>
@@ -155,12 +168,12 @@ function showPage(res: Response, state: State | undefined, saved: unknown) {
 }
 
 /**
- * The page, and what the menu on every page after this one asks: whether to
- * show its line. Register it before the pages that show the menu.
+ * What the menu on every page after this one asks: whether to show the
+ * line. Register it before every page that shows the menu.
  */
-export function registerCheckinReminders(
+export function askCheckin(
   router: express.Router,
-  deps: CheckinReminderDeps,
+  deps: Pick<CheckinReminderDeps, 'features' | 'deadlineMs'>,
 ): void {
   router.use((async (_req, res, next) => {
     const { session } = hostLocals(res);
@@ -175,7 +188,13 @@ export function registerCheckinReminders(
     res.locals.checkinAsked = asked;
     next();
   }) as RequestHandler);
+}
 
+/** The page itself. Needs askCheckin before it: without it there is no page. */
+export function registerCheckinReminders(
+  router: express.Router,
+  deps: CheckinReminderDeps,
+): void {
   /** For anyone check-in is Off for, this address does not exist. */
   const included: RequestHandler = (_req, res, next) => {
     next(hostLocals(res).showCheckin ? undefined : 'route');
@@ -198,7 +217,7 @@ export function registerCheckinReminders(
         return stopped ? 'off' : 'on';
       },
     );
-    showPage(res, state, req.query.saved);
+    showPage(res, state, req.query);
   }) as RequestHandler);
 
   router.post(PATH, included, (async (req, res) => {
@@ -214,7 +233,10 @@ export function registerCheckinReminders(
     });
     res.redirect(
       303,
-      pageLink(REMINDERS_PAGE, { saved: saved ?? FAILED }).href,
+      pageLink(
+        REMINDERS_PAGE,
+        saved === undefined ? { saved: FAILED, choice } : { saved },
+      ).href,
     );
   }) as RequestHandler);
 }

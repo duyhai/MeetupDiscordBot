@@ -88,6 +88,7 @@ import { PostgresEventFeeRepository } from '../../lib/repositories/postgresEvent
 import { CheckinRouteDeps, registerCheckinRoutes } from './checkinRoutes.js';
 import {
   CheckinReminderDeps,
+  askCheckin,
   registerCheckinReminders,
 } from './checkinReminders.js';
 import { FeeRouteDeps, feeHomeLine, registerFeeRoutes } from './feeRoutes.js';
@@ -624,9 +625,12 @@ export function hostPagesFromEnv(
     const path = pathPageDeps(cohost);
     const fees = feeRouteDeps();
     const feedback = feedbackPageDeps();
-    // First: they decide whether every page after them shows the menu items.
+    const reminders = checkinReminderDeps();
+    // First, both: they decide whether every page after them shows the menu
+    // items, and registerPathPages adds pages of its own.
+    askCheckin(router, reminders);
     registerPathPages(router, path);
-    registerCheckinReminders(router, checkinReminderDeps());
+    registerCheckinReminders(router, reminders);
     registerHostPages(router, {
       pathCard: (res) => pathCard(path, res),
       cohost: (res, hosting, query) => cohostHome(cohost, res, hosting, query),

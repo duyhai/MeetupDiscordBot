@@ -2,6 +2,10 @@ import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import {
+  DASHBOARD_LOCK_CLASS,
+  SCHEMA_LOCK_KEY,
+} from '../../src/lib/repositories/dashboardPool.js';
+import {
   PostgresCheckinOpeningRepository,
   ensureCheckinOpeningSchema,
 } from '../../src/lib/repositories/postgresCheckinOpeningRepository.js';
@@ -62,6 +66,30 @@ const POSTGRES_AVAILABLE = Boolean(process.env.DATABASE_URL);
     it('takes only Meetup ids', async () => {
       await expect(repo.claim('900', 'x')).rejects.toThrow(RangeError);
       await expect(repo.claim('', '4242')).rejects.toThrow(RangeError);
+    });
+
+    it('when the table is there, set-up waits for no lock', async () => {
+      const busy = await pool.connect();
+      try {
+        await busy.query('BEGIN');
+        await busy.query('SELECT pg_advisory_xact_lock($1, $2)', [
+          DASHBOARD_LOCK_CLASS,
+          SCHEMA_LOCK_KEY,
+        ]);
+        await busy.query(
+          'LOCK TABLE event_checkin_opening_messages IN ACCESS EXCLUSIVE MODE',
+        );
+        const done = await Promise.race([
+          ensureCheckinOpeningSchema(pool).then(() => 'done'),
+          new Promise((resolve) => {
+            setTimeout(() => resolve('waiting'), 2_000);
+          }),
+        ]);
+        expect(done).toBe('done');
+      } finally {
+        await busy.query('ROLLBACK');
+        busy.release();
+      }
     });
   },
 );

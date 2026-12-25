@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   CheckinReminderDeps,
+  askCheckin,
   registerCheckinReminders,
 } from '../../../src/web/host/checkinReminders.js';
 import { hostPage } from '../../../src/web/host/hostPageKit.js';
@@ -50,13 +51,15 @@ async function setup(
   const app = await makeHostApp({
     resolve: vi.fn().mockResolvedValue(options.who ?? HOST),
     pages: (router) => {
-      registerCheckinReminders(router, {
+      const deps = {
         features: { decide },
         store: async () => store,
         linkedDiscordId: async () => DISCORD_USER.id,
         deadlineMs: 50,
         ...options.deps,
-      });
+      };
+      askCheckin(router, deps);
+      registerCheckinReminders(router, deps);
       router.get('/', (_req, res) => {
         hostPage(res, { title: 'Home', current: 'home', body: html`<p>x</p>` });
       });
@@ -173,6 +176,38 @@ describe('the Check-in reminders page', () => {
       ),
     );
     expect(after.main).toContain('class="note attn"');
+  });
+
+  it('a save that lands after the wait is not called unsaved', async () => {
+    const t = await setup();
+    t.store.choose.mockImplementation(async (id, stopped) => {
+      t.rows.set(id, stopped);
+      return never();
+    });
+    const res = await t.post({ choice: 'stop' });
+    expect(res.headers.location).toBe(`${PAGE}?saved=error&choice=stop`);
+    expect((await t.get(res.headers.location)).text).toBe(OFF);
+  });
+
+  it('an old or made-up address does not claim a failed save', async () => {
+    const t = await setup();
+    for (const query of [
+      'saved=error',
+      'saved=error&choice=on',
+      'saved=error&choice=maybe',
+      'saved=error&choice=stop&choice=stop',
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- one after another
+      expect((await t.get(`${PAGE}?${query}`)).text).toBe(ON);
+    }
+  });
+
+  it('after a failed save, a state that cannot be read claims nothing either way', async () => {
+    const t = await setup({ deps: { store: down } });
+    const res = await t.post({ choice: 'stop' });
+    expect((await t.get(res.headers.location)).text).toBe(
+      'Check-in reminders We cannot see your choice right now. Please try again in a few minutes.',
+    );
   });
 
   it('a choice or a link that cannot be read is never shown as On or Off', async () => {

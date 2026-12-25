@@ -286,10 +286,13 @@ const member = (q: Query): Promise<string> =>
 
 /** The Check-in reminders page: `reminders` is on, off or unlinked. */
 const reminders = (q: Query): Promise<string> =>
-  routePage(`/checkin-reminders${q.saved ? `?saved=${q.saved}` : ''}`, {
-    reminders: 'on',
-    ...q,
-  });
+  routePage(
+    `/checkin-reminders${q.saved ? `?saved=${q.saved}${q.choice ? `&choice=${q.choice}` : ''}` : ''}`,
+    {
+      reminders: 'on',
+      ...q,
+    },
+  );
 
 /** One page of the staff dashboard, from its own router (staffRoutes.ts). */
 const staff = (q: Query): Promise<string> =>

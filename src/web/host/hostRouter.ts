@@ -506,7 +506,7 @@ interface Locals {
   sid?: string;
   /** Set by registerPathPages: this person is in the hosting path's audience. */
   showPath?: boolean;
-  /** Set by registerCheckinReminders: check-in is on for this person. */
+  /** Set by askCheckin: check-in is on for this person. */
   checkinAsked?: CheckinAsked;
   /**
    * Set by the gate for GET PAY_RECHECK_PAGE alone, when the role re-check

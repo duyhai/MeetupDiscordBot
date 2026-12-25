@@ -12,9 +12,8 @@ import {
 const MEETUP_ID = /^[0-9]{1,20}$/;
 
 /**
- * Additive and idempotent; runs under the dashboard schema lock. One row
- * per event and host once their "check-in is open" message was decided on:
- * ids and a time, never whether it arrived.
+ * Additive and idempotent. One row per event and host once their "check-in
+ * is open" message was decided on: ids and a time, never whether it arrived.
  */
 export const CHECKIN_OPENING_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS event_checkin_opening_messages (
@@ -25,11 +24,20 @@ CREATE TABLE IF NOT EXISTS event_checkin_opening_messages (
 );
 `;
 
-/** CHECKIN_OPENING_SCHEMA_SQL in one transaction under the dashboard schema lock. */
+/**
+ * Makes the table when it is missing. When it is there, one look at the
+ * catalog says so, and no lock is taken or waited for.
+ */
 export async function ensureCheckinOpeningSchema(
   pool: pg.Pool,
   options: DashboardTransactionOptions = {},
 ): Promise<void> {
+  const { rows } = await pool.query<{ there: boolean }>(
+    `SELECT to_regclass(quote_ident(current_schema()) || '.event_checkin_opening_messages') IS NOT NULL AS there`,
+  );
+  if (rows[0].there) {
+    return;
+  }
   await inDashboardTransaction(
     pool,
     'check-in opening schema transaction',

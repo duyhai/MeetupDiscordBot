@@ -24,7 +24,9 @@ export const JustStopped: Story = {
 /** Right after turning them back on. */
 export const JustTurnedOn: Story = { args: { saved: 'on' } };
 /** The save failed: the state stays as it was. */
-export const NotSaved: Story = { args: { reminders: 'off', saved: 'error' } };
+export const NotSaved: Story = {
+  args: { reminders: 'off', saved: 'error', choice: 'on' },
+};
 /** Signed in with Meetup, with no Discord account to send it to. */
 export const NotLinked: Story = { args: { reminders: 'unlinked' } };
 /** The same page for someone hosting for the first time. */

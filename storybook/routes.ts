@@ -9,7 +9,10 @@ import type { AddressInfo } from 'node:net';
 
 import express from 'express';
 
-import { registerCheckinReminders } from '../src/web/host/checkinReminders.js';
+import {
+  askCheckin,
+  registerCheckinReminders,
+} from '../src/web/host/checkinReminders.js';
 import { registerCohostPages } from '../src/web/host/cohostPages.js';
 import { registerCreatePages } from '../src/web/host/createPage.js';
 import type { HostEvent } from '../src/lib/hosts/hostEvents.js';
@@ -132,6 +135,19 @@ function build(q: Query): express.Express {
   const never = async () => {
     throw new Error('the preview saves nothing');
   };
+  // Only in the stories about check-in: the switch is not on for everyone.
+  const checkin = {
+    features: {
+      decide: async () => q.checkin === '1' || q.reminders !== undefined,
+    },
+    store: async () => ({
+      stopped: async () => q.reminders === 'off',
+      choose: never,
+    }),
+    linkedDiscordId: async () => (unlinked ? undefined : '1001'),
+    deadlineMs: 500,
+  };
+  askCheckin(router, checkin);
   registerPathPages(router, {
     features: { enabled: async () => true } as never,
     attended: async () => attended,
@@ -142,18 +158,7 @@ function build(q: Query): express.Express {
     notes: async () => [],
     deadlineMs: 500,
   } as never);
-  // Only in the stories about check-in: the switch is not on for everyone.
-  registerCheckinReminders(router, {
-    features: {
-      decide: async () => q.checkin === '1' || q.reminders !== undefined,
-    },
-    store: async () => ({
-      stopped: async () => q.reminders === 'off',
-      choose: never,
-    }),
-    linkedDiscordId: async () => (unlinked ? undefined : '1001'),
-    deadlineMs: 500,
-  });
+  registerCheckinReminders(router, checkin);
   registerHostPages(router, {
     events: { fetchGroupEvents, now: () => EVENTS_NOW },
     requests: async () => ({
