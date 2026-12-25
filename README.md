@@ -550,8 +550,9 @@ imported; ones already stored stay as they are and can still be lifted.
     ban record number and links: that ban (`/dashboard/bans?ban=12`, which
     opens it for Moderators and the Leadership Team, also once it is lifted),
     the person's Meetup and Discord profiles when those ids are known, and the
-    event for an RSVP. Links are made from digits only. No name, photo, reason
-    or notes, and no ping of any kind. Someone who has to sign in first comes
+    event for an RSVP. Links are made from digits only. No name, reason or
+    notes, and no ping of any kind; photos only with the `alert-photos` flag
+    (see "Photos in the alerts"). Someone who has to sign in first comes
     back to that ban afterwards (`src/web/dashboardReturn.ts`: only pages under
     `/dashboard`). A name match says that shared names are
     common and it is most likely a different person.
@@ -721,5 +722,45 @@ imported; ones already stored stay as they are and can still be lifted.
     a common picture. A ban
     photo that looks like more than 5 members' is counted in the log and not
     alerted at all.
+- **Photos in the alerts (flag `alert-photos`, ships Off).** Puts photos into
+  two posts in the bot alerts channel, so staff can compare without opening
+  anything. Any stage other than Off is fully on. With it Off both posts are
+  exactly as before, no photo is read and `sharp` is not loaded for it. Turn
+  it on or off on the Features page; it applies from the next post.
+  - *Ban alerts* (a close name, an id and a reused picture alike): one picture
+    under the text, the ban record's photo on the left and the person's current
+    one on the right. The person's is today's Meetup photo, else the small copy
+    on file, else their Discord picture. The bot does not compare them and
+    never says that they match; a name alert still says it is most likely a
+    different person.
+  - *The daily identity post:* a numbered before and after row for each photo
+    change, from the copies on file (nothing is downloaded). Up to 24 photo
+    changes in up to 4 pictures, all in the one message; the others stay as
+    text lines. The number is at the end of the change's line. On a day so full
+    that the numbers do not fit, the lines stay as they are and a note above
+    each picture says whose photos are in it. A number never pushes a line out.
+  - *A missing photo* is a grey square with a few words. With nothing to show,
+    there is no picture.
+  - *The text comes first.* An alert waits at most 3 s for its picture, all
+    alerts of a run together 10 s, and none is made once the daily check has
+    run for 30 s; the identity post waits at most 15 s. When a picture fails,
+    is late, or is refused by Discord, the text goes out without it. After a
+    timeout nobody knows whether Discord took the post, so it is not sent again
+    then; as before, a later run posts it.
+  - *What Discord then stores, and for how long.* The finished picture is
+    uploaded to the alerts channel and belongs to that message. **Discord keeps
+    it until someone deletes the message. The bot never deletes it:** not when
+    the ban is lifted, not when the person changes or removes their photo,
+    leaves, or has their stored record deleted. To remove a photo, delete the
+    message. Everyone who can open the channel sees the photos, also those who
+    cannot open ban photos on the site, so check who that is before turning it
+    on. Each picture is a new JPEG made from pixels alone: no location, camera
+    data or other hidden data, no name, reason or note in it, and a file name
+    that is only a number. The bot itself stores nothing new.
+  - *Limits.* The same as for the reused-picture check: JPEG, PNG and WebP
+    only, at most 150 KB and 4 million pixels, and downloads only from Meetup's
+    and Discord's picture hosts. The words are ready-made pictures
+    (`src/lib/alertPhotos/words`, made by `scripts/makeAlertPhotoWords.ts`),
+    because the server has no fonts.
 - **Deploys.** Deploys between 18:00 and 19:00 UTC restart the bot during the
   daily identity sweep.

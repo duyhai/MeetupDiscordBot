@@ -3,7 +3,12 @@ import { Logger } from 'tslog';
 
 import Configuration from '../../../configuration.js';
 import { PUBLIC_APP_ORIGIN } from '../../../constants.js';
-import { LogEntry, logAlert } from '../../helpers/discordLogger.js';
+import {
+  banAlertPicture,
+  defaultBanPhotoDeps,
+} from '../../alertPhotos/banPhotos.js';
+import { PictureTime, withinPictureTime } from '../../alertPhotos/time.js';
+import { LogEntry, LogPicture, logAlert } from '../../helpers/discordLogger.js';
 import {
   discordProfileUrl,
   meetupProfileUrl,
@@ -61,8 +66,18 @@ export interface BanAlertDeps {
   markPosted: (key: BanHitKey, token: string) => Promise<void>;
   /** The alert did not land: the next run may take it. */
   release: (key: BanHitKey, token: string) => Promise<void>;
-  /** Whether the post landed. */
-  post: (entry: LogEntry) => Promise<boolean>;
+  /** Whether the post landed. The picture, if any, goes under the text. */
+  post: (entry: LogEntry, picture?: LogPicture) => Promise<boolean>;
+  /**
+   * The picture for one alert, when given; undefined when there is none.
+   * `photoUrls` are the person's Meetup photo addresses this run knows. It is
+   * given up on once its time is over, and the text is posted without it.
+   */
+  picture?: (
+    hit: BanHit,
+    photoUrls: readonly string[],
+    time: PictureTime,
+  ) => Promise<LogPicture | undefined>;
   /**
    * Asked right before each post, when given: whether what the hit was found
    * on is still so. No: it is not posted, and may be claimed again.
@@ -74,6 +89,10 @@ export interface BanAlertDeps {
 export const BAN_ALERT_CAP = 10;
 /** Of those, the most that may be for one person's RSVPs to one ban. */
 export const BAN_RSVP_ALERTS_PER_PERSON = 3;
+/** How long an alert's text waits for its picture. */
+export const BAN_PICTURE_MS = 3000;
+/** The same for all alerts of one run together. */
+export const BAN_PICTURES_RUN_MS = 10_000;
 
 /**
  * What several calls of one run share, so that they are held to one cap
@@ -93,6 +112,15 @@ export interface BanReportRun {
   last: boolean;
   /** When what the run reports was seen, but for hits with their own time. */
   readonly seenAt?: Date;
+  /** Time its alerts have waited for pictures so far. */
+  pictureMs: number;
+  /** No picture is made after this (epoch ms). */
+  picturesUntil?: number;
+  /**
+   * Where Meetup says a member's current photo is, best first. Kept here, in
+   * memory, and never on a hit: hits are stored.
+   */
+  photoUrls?: (meetupId: string) => readonly string[];
 }
 
 export function banReportRun(
@@ -108,6 +136,7 @@ export function banReportRun(
     seen: new Map(),
     rsvps: new Map(),
     last,
+    pictureMs: 0,
   };
 }
 /** Waits between the tries at marking a hit posted once its alert landed. */
@@ -327,8 +356,10 @@ function linksOf(hit: BanHit): string {
 }
 
 /**
- * The alert for one hit. Ids, the ban record number and links only: never a
- * name, a photo, a reason or notes, and never a mention (ids are plain text).
+ * The text of the alert for one hit. Ids, the ban record number and links
+ * only: never a name, a reason or notes, and never a mention (ids are plain
+ * text). The two photos may go under it (flag `alert-photos`, see
+ * alertPhotos/banPhotos.ts), and the same goes for that picture.
  */
 export function banHitEntry(hit: BanHit): LogEntry {
   const { meetup, discord } = idsOf(hit.subject);
@@ -504,6 +535,9 @@ export async function storeBanHits(
  * that were never alerted. `run` lets several calls share the cap and the
  * summary; it replaces `cap`.
  *
+ * An alert waits for its picture for BAN_PICTURE_MS at most, and goes out
+ * without it when there is none: no claim, mark or release depends on it.
+ *
  * `signal` is checked before each claim and again before each post. Once it
  * is aborted nothing more is posted, the summary included, and a claim just
  * taken is released for the next run. A post already under way is finished
@@ -565,6 +599,26 @@ export async function reportBanHits(
   const fresh = todo.filter(({ claim }) => !alerted.has(banHitId(claim)));
   counts.suppressed += todo.length - fresh.length;
 
+  /** The alert's picture, within what the run has left for pictures. */
+  const pictureOf = async (hit: BanHit): Promise<LogPicture | undefined> => {
+    const { picture } = deps;
+    if (picture === undefined) {
+      return undefined;
+    }
+    const startedAt = Date.now();
+    const urls = run.photoUrls?.(hit.subject.meetupId ?? '') ?? [];
+    const made = await withinPictureTime(
+      Math.min(
+        BAN_PICTURE_MS,
+        BAN_PICTURES_RUN_MS - run.pictureMs,
+        (run.picturesUntil ?? Infinity) - startedAt,
+      ),
+      (time) => picture(hit, urls, time),
+    );
+    run.pictureMs += Date.now() - startedAt;
+    return made;
+  };
+
   /** One hit: claim, post unless cancelled, then mark or release. */
   const attempt = async (hit: BanHit, claim: BanHitClaim): Promise<void> => {
     let token: string | undefined;
@@ -589,6 +643,8 @@ export async function reportBanHits(
       const person = rsvpPerson(claim);
       run.rsvps.set(person, (run.rsvps.get(person) ?? 0) + 1);
     }
+    // Before `stands`, which stays the last thing asked before the post.
+    const picture = signal?.aborted ? undefined : await pictureOf(hit);
     if (signal?.aborted) {
       counts.stopped += 1;
       await quietly('releasing a hit', () => deps.release(claim, held));
@@ -598,7 +654,11 @@ export async function reportBanHits(
     let stands = true;
     await quietly('an alert post', async () => {
       stands = (await deps.stands?.(hit)) ?? true;
-      landed = stands && (await deps.post(banHitEntry(hit)));
+      landed =
+        stands &&
+        (await (picture === undefined
+          ? deps.post(banHitEntry(hit))
+          : deps.post(banHitEntry(hit), picture)));
     });
     if (!stands) {
       counts.suppressed += 1;
@@ -660,6 +720,7 @@ export async function banWatchEnabled(): Promise<boolean> {
 /** Production wiring: the stored flag, the hit table, the bot alerts channel. */
 export function productionBanAlertDeps(client: Client): BanAlertDeps {
   const repo = () => PostgresBanRepository.instance();
+  const photos = defaultBanPhotoDeps(client);
   return {
     enabled: banWatchEnabled,
     posted: async (keys) => (await repo()).postedHits(keys),
@@ -667,6 +728,15 @@ export function productionBanAlertDeps(client: Client): BanAlertDeps {
     markPosted: async (key, token) => (await repo()).markHitPosted(key, token),
     release: async (key, token) => (await repo()).releaseHit(key, token),
     // logAlert parses no mentions and sends no content: nobody is pinged.
-    post: (entry) => logAlert(client, entry),
+    post: (entry, picture) => {
+      return picture === undefined
+        ? logAlert(client, entry)
+        : logAlert(client, entry, { pictures: [picture] });
+    },
+    picture: ({ match, subject }, photoUrls, time) => {
+      const { meetup, discord } = idsOf(subject);
+      const ids = { meetupId: meetup, discordId: discord };
+      return banAlertPicture(photos, match.banId, ids, photoUrls, time);
+    },
   };
 }

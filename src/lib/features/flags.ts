@@ -68,6 +68,13 @@ export const FEATURES = {
       "Leadership is asked to compare when a group member's profile picture looks like the photo on a ban record.",
     built: true,
   },
+  'alert-photos': {
+    name: 'Photos in the alerts',
+    description:
+      'Ban alerts and the daily identity post show the photos to compare. ' +
+      'Any stage but Off means every alert. Posted photos stay in Discord until someone deletes the message.',
+    built: true,
+  },
 } as const satisfies Record<string, FeatureInfo>;
 export type FeatureKey = keyof typeof FEATURES;
 
