@@ -25,12 +25,15 @@ export interface DecidedEvent {
   decidedBy: string;
 }
 
-/** A co-host request nobody has finished, with when its event was last seen on Meetup. */
+/**
+ * A co-host request nobody has finished, or one that closed on its own
+ * ('lapsed'), with when its event was last seen on Meetup.
+ */
 export interface OpenCohostRequest {
   id: string;
   eventId: string;
   meetupMemberId: string;
-  status: 'pending' | 'accepting' | 'needs_hand';
+  status: 'pending' | 'accepting' | 'needs_hand' | 'lapsed';
   version: number;
   createdAt: Date;
   updatedAt: Date;
@@ -44,13 +47,14 @@ export interface SeenEvent {
   startsAt: Date;
 }
 
-const OPEN_SQL = `('pending', 'accepting', 'needs_hand')`;
+const TELLABLE_SQL = `('pending', 'accepting', 'needs_hand', 'lapsed')`;
 
 /**
  * Idempotent; runs under the dashboard schema lock. `host_outcome_start` is
  * when this first ran: nothing that ended before it is ever told.
  * `host_outcomes_told` has one row per outcome someone was told of, taken
- * before the message goes out. `cohost_events_seen` is when each open
+ * before the message goes out; a co-host request gets one in all, whatever
+ * the outcome. `cohost_events_seen` is when each open
  * co-host request's event was last seen coming up, so an event that went
  * long ago is not news. No names and nothing anybody wrote but the title.
  */
@@ -63,10 +67,12 @@ INSERT INTO host_outcome_start DEFAULT VALUES ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS host_outcomes_told (
   kind       TEXT NOT NULL CHECK (kind IN ('event', 'cohost')),
   request_id BIGINT NOT NULL,
-  outcome    TEXT NOT NULL CHECK (outcome IN ('published', 'denied', 'cancelled')),
+  outcome    TEXT NOT NULL CHECK (outcome IN ('published', 'denied', 'lapsed', 'cancelled')),
   told_at    TIMESTAMPTZ NOT NULL,
   PRIMARY KEY (kind, request_id, outcome)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS host_outcomes_told_cohost_idx
+  ON host_outcomes_told (request_id) WHERE kind = 'cohost';
 CREATE TABLE IF NOT EXISTS cohost_events_seen (
   request_id BIGINT PRIMARY KEY REFERENCES cohost_requests (id),
   seen_at    TIMESTAMPTZ NOT NULL,
@@ -197,10 +203,13 @@ export class PostgresHostOutcomeRepository {
   }
 
   /**
-   * Open co-host requests, oldest first, but not those on their way out or
-   * whose person was told that the event was cancelled.
+   * Co-host requests whose person may still have something to hear, oldest
+   * first: open ones, and those that closed on their own after `after` (and
+   * after startedAt). The site also closes one when its person volunteers
+   * for another event, before any check has seen it. Not those on their way
+   * out, told already, or asked again for the same event.
    */
-  async open(): Promise<OpenCohostRequest[]> {
+  async open(after: Date): Promise<OpenCohostRequest[]> {
     const { rows } = await this.pool.query<{
       id: string;
       meetup_event_id: string;
@@ -217,11 +226,19 @@ export class PostgresHostOutcomeRepository {
               r.created_at, r.updated_at, s.seen_at, s.title, s.starts_at
          FROM cohost_requests r
          LEFT JOIN cohost_events_seen s ON s.request_id = r.id
-        WHERE r.status IN ${OPEN_SQL} AND r.leaving IS NULL
+        WHERE r.status IN ${TELLABLE_SQL} AND r.leaving IS NULL
+          AND (r.status <> 'lapsed' OR (
+            r.updated_at > $1
+            AND r.updated_at > (SELECT started_at FROM host_outcome_start)
+            AND NOT EXISTS (
+              SELECT 1 FROM cohost_requests o
+               WHERE o.meetup_member_id = r.meetup_member_id
+                 AND o.meetup_event_id = r.meetup_event_id AND o.id > r.id)))
           AND NOT EXISTS (
             SELECT 1 FROM host_outcomes_told t
              WHERE t.kind = 'cohost' AND t.request_id = r.id)
         ORDER BY r.id`,
+      [after],
     );
     return rows.map((r) => ({
       id: String(r.id),
@@ -260,21 +277,22 @@ export class PostgresHostOutcomeRepository {
   }
 
   /**
-   * Takes the one message that says the event was cancelled, for a request
-   * someone said yes to; the request itself stays as it is. False when it
-   * was taken, or the request moved on.
+   * Takes the one message about a co-host request; the request itself stays
+   * as it is. False when one was taken, whatever it said, or the request
+   * moved on.
    */
-  async claimCancelled(
+  async claimCohost(
     id: string,
     seenVersion: number,
+    outcome: 'lapsed' | 'cancelled',
     at: Date,
   ): Promise<boolean> {
     const { rowCount } = await this.pool.query(
       `INSERT INTO host_outcomes_told (kind, request_id, outcome, told_at)
-       SELECT 'cohost', id, 'cancelled', $3 FROM cohost_requests
-        WHERE id = $1 AND version = $2 AND status IN ${OPEN_SQL} AND leaving IS NULL
+       SELECT 'cohost', id, $3, $4 FROM cohost_requests
+        WHERE id = $1 AND version = $2 AND status IN ${TELLABLE_SQL} AND leaving IS NULL
        ON CONFLICT DO NOTHING`,
-      [id, seenVersion, at],
+      [id, seenVersion, outcome, at],
     );
     return rowCount === 1;
   }

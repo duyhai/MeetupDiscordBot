@@ -65,10 +65,14 @@ export interface OutcomeTickDeps extends PathTickDeps {
       | 'claimEvent'
       | 'open'
       | 'markSeen'
-      | 'claimCancelled'
+      | 'claimCohost'
     >
   >;
-  cohosts: () => Promise<Pick<PostgresCohostRepository, 'closeUnanswered'>>;
+  cohosts: () => Promise<{
+    closeUnanswered: (
+      ...args: Parameters<PostgresCohostRepository['closeUnanswered']>
+    ) => Promise<{ version: number } | undefined>;
+  }>;
   /** The group's upcoming events; rejects when they cannot be read. */
   upcoming: () => Promise<HostEvent[]>;
   /** One event, read fresh; undefined when Meetup has none. Rejects when it cannot tell. */
@@ -84,6 +88,12 @@ export interface OutcomeTickDeps extends PathTickDeps {
   ) => Promise<{ banned: boolean; suspended: boolean }>;
   send: (discordId: string, text: string) => Promise<unknown>;
   links: OutcomeLinks;
+  /**
+   * The request whose event was read last, kept from one tick to the next:
+   * the reads go on after it, so requests with nothing to tell hold back no
+   * other. Ids only grow; '0' starts at the oldest.
+   */
+  lastRead: { requestId: string };
   /** Tests only. */
   readMs?: number;
 }
@@ -113,10 +123,11 @@ async function readerOf(
 }
 
 /**
- * An open request that may have news, by what is known without a fresh read
- * of its event: nobody answered it in time, or its event is not coming up
- * any more though it was a short while ago. One that changed minutes ago
- * waits: its event may have been recreated, or the list be behind.
+ * A request that may have news, by what is known without a fresh read of its
+ * event: nobody answered it in time, it was closed already, or its event is
+ * not coming up any more though it was a short while ago. An open one that
+ * changed minutes ago waits: its event may have been recreated, or the list
+ * be behind.
  */
 function mayHaveNews(
   request: OpenCohostRequest,
@@ -124,11 +135,19 @@ function mayHaveNews(
   startedAt: Date,
   now: Date,
 ): boolean {
-  if (now.getTime() - request.updatedAt.getTime() < SETTLED_MS) {
+  const { status } = request;
+  if (
+    status !== 'lapsed' &&
+    now.getTime() - request.updatedAt.getTime() < SETTLED_MS
+  ) {
     return false;
   }
   if (listed !== undefined) {
-    return request.status === 'pending' && !inTimeToAnswer(listed, now);
+    return (
+      (status === 'lapsed' ||
+        (status === 'pending' && !inTimeToAnswer(listed, now))) &&
+      !listed.hosts.some((host) => host.id === request.meetupMemberId)
+    );
   }
   const { seen, createdAt } = request;
   if (seen !== null && seen.startsAt <= now) {
@@ -143,27 +162,33 @@ function mayHaveNews(
   return last > now.getTime() - OUTCOME_NEWS_MS;
 }
 
-/** What became of it, by its event as Meetup has it right now; undefined: nothing to tell. */
+/**
+ * What became of it, by its event as Meetup has it right now; undefined:
+ * nothing to tell. While the group's list still has the event it is not
+ * called cancelled: one of the two is wrong, and the list is soon read again.
+ */
 function outcomeOf(
   request: OpenCohostRequest,
   event: LiveEvent | undefined,
+  isListed: boolean,
   startedAt: Date,
   now: Date,
 ): CohostOutcome | undefined {
+  const cancelled = isListed ? undefined : 'cancelled';
   if (event === undefined) {
-    return 'cancelled';
+    return cancelled;
   }
   const start = new Date(event.dateTime).getTime();
   if (start <= now.getTime()) {
     return undefined;
   }
   if (isCancelledStatus(event.status)) {
-    return 'cancelled';
+    return cancelled;
   }
   const closed = start - REQUEST_CUTOFF_MS;
-  return request.status === 'pending' &&
+  return (request.status === 'lapsed' ||
+    (request.status === 'pending' && closed < now.getTime())) &&
     event.status === 'ACTIVE' &&
-    closed < now.getTime() &&
     closed >= startedAt.getTime() &&
     // Already a host on Meetup: they need no answer.
     !event.hostIds.includes(request.meetupMemberId)
@@ -243,13 +268,12 @@ export async function runOutcomeTick(deps: OutcomeTickDeps): Promise<number> {
       }
     };
 
-    const decided = await outcomes.decided(
-      new Date(now.getTime() - OUTCOME_NEWS_MS),
-    );
+    const since = new Date(now.getTime() - OUTCOME_NEWS_MS);
+    const decided = await outcomes.decided(since);
     // A "no" needs nothing from Meetup, so it goes out even while that is down.
     await tellEvents(decided.filter((r) => r.outcome === 'denied'));
     const published = decided.filter((r) => r.outcome === 'published');
-    const open = await outcomes.open();
+    const open = await outcomes.open(since);
     if (full() || published.length + open.length === 0) {
       return messages;
     }
@@ -274,23 +298,46 @@ export async function runOutcomeTick(deps: OutcomeTickDeps): Promise<number> {
 
     const startedAt = await outcomes.startedAt();
     const cohosts = await deps.cohosts();
-    let reads = 0;
-    for (const request of open) {
-      if (full() || reads >= MAX_READS_PER_TICK) {
+    // One read of an event is for all its requests.
+    const reads = new Map<string, Promise<LiveEvent | undefined>>();
+    const readOnce = (request: OpenCohostRequest) => {
+      const { id, eventId } = request;
+      const read = reads.get(eventId) ?? inTime(() => deps.read(eventId));
+      if (!reads.has(eventId)) {
+        reads.set(eventId, read);
+        deps.lastRead.requestId = id;
+      }
+      return read;
+    };
+    const last = BigInt(deps.lastRead.requestId);
+    const isNext = (request: OpenCohostRequest) => BigInt(request.id) > last;
+    for (const request of [
+      ...open.filter(isNext),
+      ...open.filter((r) => !isNext(r)),
+    ]) {
+      if (full()) {
         break;
       }
       const { id, eventId, version, status } = request;
       const listed = upcoming.get(eventId);
-      if (mayHaveNews(request, listed, startedAt, now)) {
+      if (
+        (reads.has(eventId) || reads.size < MAX_READS_PER_TICK) &&
+        mayHaveNews(request, listed, startedAt, now)
+      ) {
         // eslint-disable-next-line no-await-in-loop -- one by one
         await tellOne(async () => {
           const to = await readerOf(deps, request.meetupMemberId);
           if (to === undefined) {
             return undefined;
           }
-          reads += 1;
-          const event = await inTime(() => deps.read(eventId));
-          const outcome = outcomeOf(request, event, startedAt, now);
+          const event = await readOnce(request);
+          const outcome = outcomeOf(
+            request,
+            event,
+            listed !== undefined,
+            startedAt,
+            now,
+          );
           if (outcome === undefined) {
             return undefined;
           }
@@ -304,13 +351,18 @@ export async function runOutcomeTick(deps: OutcomeTickDeps): Promise<number> {
               to.mayInvite,
               deps.links,
             ),
-            // One that waits is closed for good with it, so it cannot open
-            // again after they read that it closed.
+            // One that waits is closed for good first, so it cannot open
+            // again after they read that it closed. If this process stops in
+            // between, a later check finds it closed and tells them.
             claim: async () => {
-              if (status === 'pending') {
-                return cohosts.closeUnanswered(id, version);
-              }
-              return outcomes.claimCancelled(id, version, now);
+              const closed =
+                status === 'pending'
+                  ? await cohosts.closeUnanswered(id, version)
+                  : request;
+              return (
+                closed !== undefined &&
+                outcomes.claimCohost(id, closed.version, outcome, now)
+              );
             },
           };
         });

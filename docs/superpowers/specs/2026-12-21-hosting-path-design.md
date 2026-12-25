@@ -181,8 +181,10 @@ volunteer and leadership (Hai). Plain text, 1,000 characters, no edit or delete.
 - The bot also tells someone what became of their own request: their event was approved
   or not (with the reason staff wrote for them), their co-host request closed without an
   answer, or the event of an open one was cancelled. Checked every 10 minutes from 10 AM
-  to 8 PM Pacific, once per outcome, never for one older than 2 days. Someone banned gets
-  nothing; someone suspended is not asked to try again.
+  to 8 PM Pacific, once per outcome, never for one older than 2 days. A co-host request
+  brings one such message at most, also when it closed because they volunteered for another
+  event. Nothing is called cancelled while the group's list still has the event. Someone
+  banned gets nothing; someone suspended is not asked to try again.
 - No linked Discord, or messages turned off: the site's home page shows the same
   items, so nothing depends on a message arriving.
 - One daily post in a Discord channel lists newly opened events, and nothing on days without

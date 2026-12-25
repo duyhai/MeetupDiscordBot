@@ -356,6 +356,9 @@ export function cohostPageDeps(events: HostEventsDeps): CohostPageDeps {
   };
 }
 
+/** For this process: after a restart the reads start at the oldest again. */
+const outcomeLastRead = { requestId: '0' };
+
 /**
  * The outcome tick's production deps. Any stage but Off for the tick; each
  * person is then asked about on their own, and as a leader too, so the
@@ -406,6 +409,7 @@ export function productionOutcomeTickDeps(): OutcomeTickDeps {
       ownEvent: (id) => hostRequestUrl(dashboardOrigin(), id),
       ownCohost: requestUrl,
     },
+    lastRead: outcomeLastRead,
   };
 }
 

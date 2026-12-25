@@ -116,12 +116,20 @@ function setup(
         Object.assign(row, { seen: { at, title, startsAt } });
       });
     }),
-    claimCancelled: vi.fn(async (id: string) => take(`cohost ${id}`)),
+    claimCohost: vi.fn(
+      async (id: string, version: number, _outcome: string) =>
+        world_.open.some((r) => r.id === id && r.version === version) &&
+        take(`cohost ${id}`),
+    ),
   };
   const cohosts = {
     closeUnanswered: vi.fn(async (id: string, version: number) => {
       const row = world_.open.find((r) => r.id === id);
-      return row?.version === version && take(`cohost ${id}`);
+      if (row?.status !== 'pending' || row.version !== version) {
+        return undefined;
+      }
+      Object.assign(row, { status: 'lapsed', version: version + 1 });
+      return { version: version + 1 };
     }),
   };
   const deps: OutcomeTickDeps = {
@@ -144,6 +152,7 @@ function setup(
       ownEvent: (id) => `https://example.org/event/${id}`,
       ownCohost: (id) => `https://example.org/cohost/${id}`,
     },
+    lastRead: { requestId: '0' },
     ...over,
   };
   return {
@@ -286,7 +295,7 @@ describe('a co-host request nobody answered', () => {
 
   it('says nothing when a host answered at the same moment', async () => {
     const t = closing(23);
-    t.cohosts.closeUnanswered.mockResolvedValue(false);
+    t.cohosts.closeUnanswered.mockResolvedValue(undefined);
     expect(await t.tick()).toBe(0);
     expect(t.sent).toEqual([]);
   });
@@ -326,7 +335,12 @@ describe('the event of an open co-host request was cancelled', () => {
       const t = gone({ status }, live(240, { status: 'CANCELLED' }));
       expect(await t.tick()).toBe(1);
       expect(await t.tick()).toBe(0);
-      expect(t.outcomes.claimCancelled).toHaveBeenCalledWith('7', 1, NOW);
+      expect(t.outcomes.claimCohost).toHaveBeenCalledWith(
+        '7',
+        1,
+        'cancelled',
+        NOW,
+      );
       expect(t.cohosts.closeUnanswered).not.toHaveBeenCalled();
     },
   );
@@ -341,6 +355,29 @@ describe('the event of an open co-host request was cancelled', () => {
     expect(await t.tick()).toBe(0);
     expect(t.told.size).toBe(0);
   });
+
+  it.each([
+    ['none', undefined],
+    ['a cancelled one', live(20, { status: 'CANCELLED' })],
+  ])(
+    'waits while the list still has the event, though a fresh read finds %s',
+    async (_, on) => {
+      const t = setup({
+        open: [waiting(), waiting({ id: '8', status: 'lapsed' })],
+        events: [starting(20)],
+        live: on === undefined ? [] : [on],
+      });
+      expect(await t.tick()).toBe(0);
+      expect(t.told.size).toBe(0);
+      expect(t.cohosts.closeUnanswered).not.toHaveBeenCalled();
+      // The list has caught up.
+      t.world.events = [];
+      expect(await t.tick()).toBe(2);
+      t.sent.forEach(({ text }) => {
+        expect(text).toContain('was cancelled');
+      });
+    },
+  );
 
   it('restored before anyone was told: nobody hears of it', async () => {
     const t = setup(
@@ -417,6 +454,55 @@ describe('the event of an open co-host request was cancelled', () => {
       [{ requestId: '7', title: 'Sample dinner', startsAt: fromNow(240) }],
       NOW,
     );
+  });
+});
+
+describe('a request that closed when they volunteered for another event', () => {
+  const closed = (over: Partial<OpenCohostRequest> = {}) =>
+    waiting({ status: 'lapsed', version: 2, updatedAt: fromNow(-14), ...over });
+
+  it('nobody answered: they still hear, once', async () => {
+    const t = setup({
+      open: [closed({ updatedAt: fromNow(0) })],
+      events: [starting(10)],
+      live: [live(10)],
+    });
+    expect(await t.tick()).toBe(1);
+    expect(await t.tick()).toBe(0);
+    expect(t.sent[0].text).toContain('because no host answered in time');
+    expect(t.outcomes.claimCohost.mock.calls).toEqual([
+      ['7', 2, 'lapsed', NOW],
+    ]);
+    // It is closed already.
+    expect(t.cohosts.closeUnanswered).not.toHaveBeenCalled();
+  });
+
+  it('the event was cancelled: they still hear, once', async () => {
+    const t = setup({ open: [closed({ seen: seenAlive(15) })] });
+    expect(await t.tick()).toBe(1);
+    expect(await t.tick()).toBe(0);
+    expect(t.sent[0].text).toMatch(/^The event "Sample dinner" was cancelled/);
+  });
+
+  it('the event is back or later now: the request stays closed, so they hear', async () => {
+    const t = setup({
+      open: [closed()],
+      events: [starting(200)],
+      live: [live(200)],
+    });
+    expect(await t.tick()).toBe(1);
+    expect(t.sent[0].text).toContain('because no host answered in time');
+  });
+
+  it('says nothing about an event that is over, or once they are its host', async () => {
+    const over = setup({ open: [closed({ seen: seenAlive(30, -2) })] });
+    const host = setup({
+      open: [closed()],
+      events: [starting(10)],
+      live: [live(10, { hostIds: ['900', '5001'] })],
+    });
+    expect(await over.tick()).toBe(0);
+    expect(await host.tick()).toBe(0);
   });
 });
 
@@ -616,12 +702,59 @@ describe('the run itself', () => {
     expect(await t.tick()).toBe(3);
   });
 
-  it('reads at most a few events afresh in one run', async () => {
-    const many = Array.from({ length: MAX_READS_PER_TICK + 2 }, (_, i) =>
-      waiting({ id: String(100 + i), seen: seenAlive(1) }),
+  const gone = (n: number, over: Partial<OpenCohostRequest> = {}) =>
+    Array.from({ length: n }, (_, i) =>
+      waiting({
+        id: String(100 + i),
+        eventId: String(100 + i),
+        seen: seenAlive(1),
+        ...over,
+      }),
     );
-    const t = setup({ open: many });
+
+  it('reads at most a few events afresh in one run', async () => {
+    const t = setup({ open: gone(MAX_READS_PER_TICK + 2) });
     expect(await t.tick()).toBe(MAX_READS_PER_TICK);
     expect(await t.tick()).toBe(2);
+  });
+
+  it('reads an event once for all its requests', async () => {
+    const t = setup({ open: gone(MAX_READS_PER_TICK + 2, { eventId: '1' }) });
+    expect(await t.tick()).toBe(MAX_READS_PER_TICK + 2);
+    expect(t.deps.read).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads nothing for people Meetup lists as hosts already', async () => {
+    const t = setup({
+      open: [waiting()],
+      events: [starting(20, { hosts: [{ id: '5001', name: 'Sample Ann' }] })],
+      live: [live(20)],
+    });
+    expect(await t.tick()).toBe(0);
+    expect(t.deps.read).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['lead to no message', false],
+    ['cannot be read', true],
+  ])('requests that %s hold back no newer one', async (_, broken) => {
+    const quiet = gone(2 * MAX_READS_PER_TICK);
+    const news = waiting({ id: '900', eventId: '900', seen: seenAlive(1) });
+    const lastRead = { requestId: '0' };
+    const read = vi.fn(async (id: string) => {
+      if (broken && id !== '900') {
+        throw new Error('incomplete');
+      }
+      return id === '900' ? undefined : live(240, { id });
+    });
+    const t = setup({ open: [...quiet, news] }, { read, lastRead });
+    expect(await t.tick()).toBe(0);
+    expect(await t.tick()).toBe(0);
+    // Each check goes on where the last one stopped.
+    expect(await t.tick()).toBe(1);
+    expect(t.sent.map((m) => m.to)).toEqual(['d5001']);
+    expect(new Set(read.mock.calls.map(([id]) => id)).size).toBe(21);
+    // And round again to the oldest.
+    expect(read.mock.calls[21][0]).toBe('100');
   });
 });

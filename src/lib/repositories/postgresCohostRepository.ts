@@ -732,15 +732,18 @@ export class PostgresCohostRepository {
   }
 
   /**
-   * A waiting request that closed on its own -> lapsed, so it stays closed
-   * and its person is told once: false when it was answered, closed, or
-   * moved to another event meanwhile.
+   * A waiting request that closed on its own -> lapsed, so it stays closed:
+   * undefined when it was answered, closed, or moved to another event
+   * meanwhile.
    */
-  async closeUnanswered(id: string, seenVersion: number): Promise<boolean> {
+  async closeUnanswered(
+    id: string,
+    seenVersion: number,
+  ): Promise<CohostRequest | undefined> {
     if (!REQUEST_ID.test(id)) {
-      return false;
+      return undefined;
     }
-    const closed = await this.change(
+    return this.change(
       'co-host request close unanswered',
       'system',
       `UPDATE cohost_requests
@@ -749,7 +752,6 @@ export class PostgresCohostRepository {
         RETURNING *`,
       [id, seenVersion],
     );
-    return closed !== undefined;
   }
 
   /**

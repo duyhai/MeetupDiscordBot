@@ -14,6 +14,10 @@ import {
   PostgresHostOutcomeRepository,
   ensureHostOutcomeSchema,
 } from '../../src/lib/repositories/postgresHostOutcomeRepository.js';
+import { runOutcomeTick } from '../../src/lib/hostingPath/outcomeTick.js';
+import type { HostEvent } from '../../src/lib/hosts/hostEvents.js';
+import { FakeCache } from '../web/fakeCache.js';
+import { event } from '../web/host/cohostFakes.js';
 import { useIsolatedSchema } from './isolatedSchema.js';
 
 // Requires DATABASE_URL against a throwaway Postgres; skipped otherwise.
@@ -223,7 +227,7 @@ const NOW = new Date();
 
     it('lists open co-host requests, with when their event was last seen', async () => {
       const request = await volunteer();
-      expect(await repo.open()).toEqual([
+      expect(await repo.open(LONG_AGO)).toEqual([
         {
           id: '1',
           eventId: EVENT,
@@ -241,7 +245,7 @@ const NOW = new Date();
       await repo.markSeen([seen], later);
       await repo.markSeen([{ ...seen, title: 'Sample supper' }], NOW);
       await repo.markSeen([], NOW);
-      expect((await repo.open())[0].seen).toEqual({
+      expect((await repo.open(LONG_AGO))[0].seen).toEqual({
         at: later,
         title: 'Sample supper',
         startsAt,
@@ -253,12 +257,16 @@ const NOW = new Date();
       const taken = await Promise.all(
         [1, 2, 3].map(() => cohosts.closeUnanswered(request.id, 1)),
       );
-      expect(taken.filter(Boolean)).toHaveLength(1);
+      expect(taken.filter(Boolean)).toMatchObject([{ version: 2 }]);
       expect(await cohosts.get(request.id)).toMatchObject({
         status: 'lapsed',
         version: 2,
       });
-      expect(await repo.open()).toEqual([]);
+      // Until the message is taken: a process that stops in between loses none.
+      expect(await repo.open(LONG_AGO)).toMatchObject([{ status: 'lapsed' }]);
+      expect(await repo.claimCohost(request.id, 1, 'lapsed', NOW)).toBe(false);
+      expect(await repo.claimCohost(request.id, 2, 'lapsed', NOW)).toBe(true);
+      expect(await repo.open(LONG_AGO)).toEqual([]);
       const { rows } = await pool.query(
         'SELECT status, actor FROM cohost_request_events ORDER BY id',
       );
@@ -273,10 +281,10 @@ const NOW = new Date();
     it('closes nothing that was answered or moved meanwhile', async () => {
       const request = await volunteer();
       await cohosts.moveEvent(EVENT, '322222222', HOST, [HOST], NOW);
-      expect(await cohosts.closeUnanswered(request.id, 1)).toBe(false);
+      expect(await cohosts.closeUnanswered(request.id, 1)).toBeUndefined();
       await cohosts.close(request.id, 2, 'declined', HOST, null);
-      expect(await cohosts.closeUnanswered(request.id, 3)).toBe(false);
-      expect(await cohosts.closeUnanswered('nope', 1)).toBe(false);
+      expect(await cohosts.closeUnanswered(request.id, 3)).toBeUndefined();
+      expect(await cohosts.closeUnanswered('nope', 1)).toBeUndefined();
       expect((await cohosts.get(request.id))?.status).toBe('declined');
     });
 
@@ -295,23 +303,149 @@ const NOW = new Date();
       await cohosts.finish(request.id, claim.version, 'needs_hand', {
         failure: 'Sample failure',
       });
-      expect(await repo.open()).toMatchObject([
+      expect(await repo.open(LONG_AGO)).toMatchObject([
         { status: 'needs_hand', version: 3 },
       ]);
-      expect(await repo.claimCancelled(request.id, 2, NOW)).toBe(false);
+      expect(await repo.claimCohost(request.id, 2, 'cancelled', NOW)).toBe(
+        false,
+      );
       const taken = await Promise.all(
-        [1, 2, 3].map(() => repo.claimCancelled(request.id, 3, NOW)),
+        [1, 2, 3].map(() => repo.claimCohost(request.id, 3, 'cancelled', NOW)),
       );
       expect(taken.filter(Boolean)).toHaveLength(1);
-      expect(await repo.open()).toEqual([]);
+      expect(await repo.open(LONG_AGO)).toEqual([]);
       expect((await cohosts.get(request.id))?.status).toBe('needs_hand');
+    });
+
+    /** They volunteer elsewhere, and the request `id` had closed on its own. */
+    const elsewhere = (id: string, eventId = '322222222') =>
+      cohosts.volunteer({
+        eventId,
+        memberId: ANN,
+        memberName: 'Sample Ann',
+        note: null,
+        lapsedIds: [id],
+      });
+
+    it('lists one that closed when they volunteered elsewhere, until it is told', async () => {
+      const first = await volunteer();
+      await elsewhere(first.id);
+      expect(await repo.open(LONG_AGO)).toMatchObject([
+        { id: '1', status: 'lapsed', version: 2, eventId: EVENT },
+        { id: '2', status: 'pending' },
+      ]);
+      // Two processes that read it differently still send one message.
+      const taken = await Promise.all(
+        (['lapsed', 'cancelled', 'lapsed', 'cancelled'] as const).map(
+          (outcome) => repo.claimCohost('1', 2, outcome, NOW),
+        ),
+      );
+      expect(taken.filter(Boolean)).toHaveLength(1);
+      expect(await repo.open(LONG_AGO)).toMatchObject([{ id: '2' }]);
+    });
+
+    it.each([
+      ['nobody answered', true, 'because no host answered in time'],
+      ['the event was cancelled', false, 'was cancelled'],
+    ])(
+      'closed, then volunteered elsewhere before any check (%s): one message',
+      async (_, listed, words) => {
+        // The next 8 PM UTC: inside the hours messages go out.
+        const at = new Date();
+        at.setUTCHours(20, 0, 0, 0);
+        if (at < new Date()) {
+          at.setUTCDate(at.getUTCDate() + 1);
+        }
+        const inHours = (hours: number) =>
+          new Date(at.getTime() + hours * 60 * 60 * 1000).toISOString();
+        const upcoming: HostEvent[] = [
+          ...(listed ? [event({ id: EVENT, dateTime: inHours(20) })] : []),
+          event({ id: '322222222', dateTime: inHours(240) }),
+        ];
+        const first = await volunteer();
+        await elsewhere(first.id);
+        const cache = new FakeCache();
+        const sent: string[] = [];
+        const tick = () =>
+          runOutcomeTick({
+            now: () => at,
+            cache: async () => cache,
+            active: async () => true,
+            outcomes: async () => repo,
+            cohosts: async () => cohosts,
+            upcoming: async () => upcoming,
+            read: async (id) => {
+              const found = upcoming.find((e) => e.id === id);
+              return (
+                found && {
+                  id,
+                  title: found.title,
+                  status: 'ACTIVE',
+                  dateTime: found.dateTime,
+                  hostIds: [HOST],
+                  rsvp: '{}',
+                }
+              );
+            },
+            discordIdFor: async (id) => `d${id}`,
+            included: async () => true,
+            standing: async () => ({ banned: false, suspended: false }),
+            send: async (_to, text) => {
+              sent.push(text);
+            },
+            links: {
+              newEvent: '/new',
+              openEvents: '/open',
+              ownEvent: (id) => `/event/${id}`,
+              ownCohost: (id) => `/cohost/${id}`,
+            },
+            lastRead: { requestId: '0' },
+          });
+        await tick();
+        await tick();
+        expect(sent).toEqual([expect.stringContaining(words)]);
+      },
+    );
+
+    it('leaves out one that closed before this began or over 2 days ago, or was asked again', async () => {
+      const first = await volunteer();
+      await elsewhere(first.id);
+      const ids = async () => (await repo.open(LONG_AGO)).map((r) => r.id);
+      await pool.query('UPDATE host_outcome_start SET started_at = now()');
+      expect(await ids()).toEqual(['2']);
+      await pool.query(
+        `UPDATE host_outcome_start SET started_at = now() - interval '9 days'`,
+      );
+      expect(await ids()).toEqual(['1', '2']);
+      expect(
+        (await repo.open(new Date(Date.now() + 60_000))).map((r) => r.id),
+      ).toEqual(['2']);
+      // Its event came back and they asked for it again: that one counts.
+      await volunteer();
+      expect(await ids()).toEqual(['2', '3']);
+    });
+
+    it('one that finished by itself is not told of here, and one told is not finished twice', async () => {
+      const request = await volunteer();
+      await cohosts.claim(request.id, 1, 'accepting', HOST, LONG_AGO);
+      await cohosts.finish(request.id, 2, 'needs_hand', { failure: 'x' });
+      const [finished, told] = await Promise.all([
+        cohosts.acceptListed(request.id, 3, LONG_AGO),
+        repo.claimCohost(request.id, 2, 'cancelled', NOW),
+      ]);
+      expect(finished?.status).toBe('accepted');
+      expect(told).toBe(false);
+      expect(await repo.open(LONG_AGO)).toEqual([]);
+      expect(await repo.claimCohost(request.id, 3, 'cancelled', NOW)).toBe(
+        false,
+      );
     });
 
     it('leaves out someone on their way out, and an accepted one', async () => {
       const request = await volunteer();
       await cohosts.claim(request.id, 1, 'accepting', HOST, LONG_AGO);
       await cohosts.finish(request.id, 2, 'accepted', {});
-      expect(await repo.open()).toEqual([]);
+      expect(await repo.open(LONG_AGO)).toEqual([]);
       await cohosts.claim(
         request.id,
         3,
@@ -321,8 +455,10 @@ const NOW = new Date();
         'stepped_down',
       );
       await cohosts.finish(request.id, 4, 'needs_hand', { failure: 'x' });
-      expect(await repo.open()).toEqual([]);
-      expect(await repo.claimCancelled(request.id, 5, NOW)).toBe(false);
+      expect(await repo.open(LONG_AGO)).toEqual([]);
+      expect(await repo.claimCohost(request.id, 5, 'cancelled', NOW)).toBe(
+        false,
+      );
     });
   },
 );
