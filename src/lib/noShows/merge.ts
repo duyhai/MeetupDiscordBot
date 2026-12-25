@@ -5,9 +5,12 @@
  * and late drops of events that are over and not cancelled.
  *
  * - Marked in either place counts, once per person and event.
- * - A clear contradiction counts nowhere until leadership decides it.
- *   Leadership has the last word: when a mark changes after its answer, the
- *   answer still stands, and leadership is asked again (`again`).
+ * - It counts at once, also when the other place says they came. Leadership
+ *   is then asked, and can say that they were there. It has the last word:
+ *   when a mark changes after its answer, the answer still stands, and
+ *   leadership is asked again (`again`).
+ * - A late drop-out is nobody's mark: against Meetup's "attended" it counts
+ *   nowhere until leadership decides.
  * - A no-show stays on record. Forgiven by a host or by leadership, or
  *   excused on Meetup, it does not count. Once leadership counted one, or
  *   took a forgiveness back, only leadership can forgive it.
@@ -132,6 +135,20 @@ export function canBeDecided(
         (siteSaid === 'no-show' || siteSaid === 'late-drop');
 }
 
+/**
+ * Whether a difference counts as a no-show: leadership's answer, and before
+ * that a mark on either side. A late drop-out waits for the answer.
+ */
+export const differenceCounts = (d: {
+  siteSays: SiteSays;
+  decision?: 'count' | 'were-there';
+}): boolean => {
+  if (d.decision) {
+    return d.decision === 'count';
+  }
+  return d.siteSays !== 'late-drop';
+};
+
 /** Where a counted no-show was marked. */
 export type NoShowSource = 'meetup' | 'site' | 'both' | 'late-drop';
 
@@ -142,7 +159,7 @@ export interface CountedNoShow extends AtEvent {
 export interface NoShowDifference extends AtEvent {
   meetupSays: MeetupSaid;
   siteSays: SiteSays;
-  /** Absent while it waits: it then counts nowhere. */
+  /** Absent until leadership answers; differenceCounts says what holds then. */
   decision?: 'count' | 'were-there';
   /** A mark changed after the decision: it still stands, and leadership is asked again. */
   again?: true;
@@ -192,7 +209,7 @@ export type Settled =
   | { kind: 'counted'; source: NoShowSource }
   | ({
       kind: 'difference';
-      /** Where the no-show in it is marked, for when leadership counts it. */
+      /** Where the no-show in it is marked, for when it counts. */
       source: NoShowSource;
     } & Omit<NoShowDifference, keyof AtEvent>)
   | ({ kind: 'forgiven' } & Omit<ForgivenNoShow, keyof AtEvent>)
@@ -363,7 +380,7 @@ export function mergeNoShows(
     } else if (settled?.kind === 'difference') {
       const { kind: _kind, source, ...difference } = settled;
       merged.differences.push({ ...person, ...difference });
-      if (difference.decision === 'count') {
+      if (differenceCounts(difference)) {
         merged.counted.push({ ...person, source });
       }
     }

@@ -23,6 +23,7 @@ import {
   Settled,
   SiteMark,
   SiteSays,
+  differenceCounts,
   noShowKey,
   settle,
 } from './merge.js';
@@ -53,7 +54,11 @@ export interface LiveSide {
   forgiveness: LiveForgiveness[];
 }
 
-/** What a no-show comes to. `none`: nobody has one there any more. */
+/**
+ * What a no-show comes to. `none`: nobody has one there any more. `waiting`:
+ * a late drop-out against Meetup's "attended", which counts only once
+ * leadership says so.
+ */
 export type MarkOutcome =
   'waiting' | 'counted' | 'were-there' | 'forgiven' | 'none';
 
@@ -65,7 +70,14 @@ export interface MarkEntry {
   inReport: MarkOutcome;
   /** The report's numbers do not have the present outcome. */
   behind: boolean;
-  /** Behind because our mark changed, not because of an answer. */
+  /** Our site and Meetup differ, and leadership has not answered. */
+  undecided: boolean;
+  /** The same, when the report was built. */
+  wasUndecided: boolean;
+  /**
+   * Our mark changed since the report, not because of an answer: its
+   * numbers are behind, or the two places no longer differ.
+   */
   changed: boolean;
   meetupSays: MeetupSaid;
   /** What our site says; under a decision, what it said before that. */
@@ -94,6 +106,7 @@ interface Reported {
   siteSays: SiteSays;
   inReport: MarkOutcome;
   differs: boolean;
+  undecided: boolean;
 }
 
 /** A stored entry is data from the database: one without its ids is left out. */
@@ -121,13 +134,13 @@ const SAID = {
   'late-drop': { meetupSays: 'unmarked', siteSays: 'late-drop' },
 } as const;
 
-const decidedAs = (
-  decision: NoShowDifferencePayload['decision'],
+const outcomeOfDifference = (
+  d: Pick<NoShowDifferencePayload, 'siteSays' | 'decision'>,
 ): MarkOutcome => {
-  if (!decision) {
-    return 'waiting';
+  if (differenceCounts(d)) {
+    return 'counted';
   }
-  return decision === 'count' ? 'counted' : 'were-there';
+  return d.decision ? 'were-there' : 'waiting';
 };
 
 const reportedDifferences = (
@@ -138,8 +151,9 @@ const reportedDifferences = (
     member: d.member,
     meetupSays: d.meetupSays,
     siteSays: d.siteSays,
-    inReport: decidedAs(d.decision),
+    inReport: outcomeOfDifference(d),
     differs: true,
+    undecided: !d.decision,
   }));
 
 /** Differences first, then the forgiven and the counted ones; each once. */
@@ -153,12 +167,21 @@ function reported(payload: NoShowPayload): Reported[] {
       siteSays: f.siteSays,
       inReport: 'forgiven',
       differs: false,
+      undecided: false,
     })),
     ...payload.cases.flatMap(({ member, counted }) =>
       counted.flatMap(({ source, ...event }): Reported[] => {
         const entry = { event, member };
         return source && Object.hasOwn(SAID, source) && isNamed(entry)
-          ? [{ ...entry, ...SAID[source], inReport: 'counted', differs: false }]
+          ? [
+              {
+                ...entry,
+                ...SAID[source],
+                inReport: 'counted',
+                differs: false,
+                undecided: false,
+              },
+            ]
           : [];
       }),
     ),
@@ -189,7 +212,7 @@ const sureDrop = (eventId: string, memberId: string): LateDrop => ({
 
 function outcomeOf(settled: Settled): MarkOutcome {
   if (settled?.kind === 'difference') {
-    return decidedAs(settled.decision);
+    return outcomeOfDifference(settled);
   }
   return settled?.kind ?? 'none';
 }
@@ -220,6 +243,7 @@ function entriesOf(all: readonly Reported[], live: LiveSide): MarkEntry[] {
     const unmarked = isDrop ? 'late-drop' : 'unmarked';
     const difference = settled?.kind === 'difference' ? settled : undefined;
     const behind = now !== inReport;
+    const undecided = difference !== undefined && !difference.decision;
     // An answer on a staff page explains it; anything else is a new mark.
     const answered =
       difference?.decision !== undefined ||
@@ -231,7 +255,9 @@ function entriesOf(all: readonly Reported[], live: LiveSide): MarkEntry[] {
       now,
       inReport,
       behind,
-      changed: behind && !answered,
+      undecided,
+      wasUndecided: entry.undecided,
+      changed: !answered && (behind || (entry.undecided && !undecided)),
       meetupSays,
       siteSays: difference?.siteSays ?? site ?? unmarked,
       siteNow: mark ?? unmarked,
@@ -252,8 +278,9 @@ export const markEntries = (
 ): MarkEntry[] => entriesOf(reported(payload), live);
 
 /** Whether leadership has something to say: no answer yet, or a newer mark. */
-export const isToDecide = (entry: Pick<MarkEntry, 'now' | 'again'>): boolean =>
-  entry.now === 'waiting' || entry.again;
+export const isToDecide = (
+  entry: Pick<MarkEntry, 'undecided' | 'again'>,
+): boolean => entry.undecided || entry.again;
 
 /** How many of a report's stored differences wait for leadership now. */
 export const countToDecide = (

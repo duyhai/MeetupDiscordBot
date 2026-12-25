@@ -249,6 +249,19 @@ describe('forgiving a no-show', () => {
     },
   );
 
+  it('one the two places differ about, without deciding it first', async () => {
+    const deps = made(waiting(), side('here'));
+    expect(await forgiveMark(deps, input({ siteSaid: 'here' }))).toBe('saved');
+    expect(deps.forgive).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        ...who,
+        forgiven: true,
+        role: 'leadership',
+        siteSaid: 'here',
+      }),
+    );
+  });
+
   it('pressed twice: saved, and written once', async () => {
     for (const forgiven of [true, false]) {
       const deps = made(counted(), given({ forgiven }));
@@ -259,12 +272,6 @@ describe('forgiving a no-show', () => {
   });
 
   it.each<[string, unknown, LiveSide, Partial<ForgiveMarkInput>]>([
-    [
-      'one that does not count yet',
-      waiting(),
-      side('here'),
-      { siteSaid: 'here' },
-    ],
     ['our mark changed', counted(), side('no-show'), {}],
     ['answered in between', counted(), given({ forgiven: false }), {}],
     [

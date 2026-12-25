@@ -285,7 +285,7 @@ export async function hostForgivenessOutlived(
   );
 }
 
-/** Marks that wait for leadership, in this month's and last month's reports. */
+/** Marks that wait for leadership's answer, in this month's and last month's reports. */
 export interface WaitingMarks {
   count: number;
   /** The older of the two months that has one; absent with none. */

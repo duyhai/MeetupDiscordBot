@@ -140,24 +140,28 @@ const NOW = new Date('2026-12-01T20:00:00Z');
         await PostgresCohostOverviewRepository.instance()
       ).steps((await notThereOrNone())?.pairs());
       const wrapped = snapshotWrapped(snapshot);
-      const { builtAt: _builtAt, ...ana } = await buildWrappedYear(
-        {
-          attendees: wrapped.attendees,
-          findByMeetupId: async (id) => ({ discordUserId: `d${id}` }) as never,
-          isPresent: async () => true,
-          now,
-        },
-        ANA,
-        2026,
-        await wrapped.sources(ANA),
-      );
+      const wrappedOf = async (id: string) => {
+        const { builtAt: _builtAt, ...year } = await buildWrappedYear(
+          {
+            attendees: wrapped.attendees,
+            findByMeetupId: async (m) => ({ discordUserId: `d${m}` }) as never,
+            isPresent: async () => true,
+            now,
+          },
+          id,
+          2026,
+          await wrapped.sources(id),
+        );
+        return year;
+      };
       return {
         ana: await attendedCount(snapshot, ANA),
         bo: await attendedCount(snapshot, BO),
         attendance: board.events.map((e) => e.attendance).sort(),
         retention,
         steps,
-        wrapped: ana,
+        wrapped: await wrappedOf(ANA),
+        wrappedBo: await wrappedOf(BO),
       };
     }
 
@@ -344,9 +348,14 @@ const NOW = new Date('2026-12-01T20:00:00Z');
       };
       expect(await numbers()).toEqual(todayOn);
 
-      // Meetup says Bo attended: there, until leadership counts it.
+      // Meetup says Bo attended: ours stands, until leadership says otherwise.
       await mark('9002', BO);
-      expect(await numbers()).toEqual(todayOn);
+      const contradicted = await numbers();
+      expect(contradicted).toMatchObject({ ana: 3, bo: 2 });
+      expect(contradicted.attendance).not.toEqual(todayOn.attendance);
+      expect(contradicted.wrappedBo.stats.attendedThisYear).toBe(2);
+      expect(contradicted.retention).not.toEqual(todayOn.retention);
+      expect(contradicted.steps).not.toEqual(todayOn.steps);
       const sources = await PostgresNoShowSourcesRepository.instance();
       const decide = async (counts: boolean, version: number) =>
         sources.decide({
@@ -359,7 +368,7 @@ const NOW = new Date('2026-12-01T20:00:00Z');
           decidedBy: LEAD,
         } as unknown as Parameters<typeof sources.decide>[0]);
       expect(await decide(true, 0)).toBe('saved');
-      expect((await numbers()).bo).toBe(2);
+      expect(await numbers()).toEqual(contradicted);
       const { version } = (await sources.liveSide(['9002'])).decisions[0];
       expect(await decide(false, version)).toBe('saved');
       expect(await numbers()).toEqual(todayOn);
@@ -386,6 +395,7 @@ const NOW = new Date('2026-12-01T20:00:00Z');
       expect(failed).toEqual({
         ...today,
         wrapped: { ...today.wrapped, marksUnread: true },
+        wrappedBo: { ...today.wrappedBo, marksUnread: true },
       });
     });
 
@@ -451,6 +461,26 @@ const NOW = new Date('2026-12-01T20:00:00Z');
       }
       // Readable again: the next sync gives it.
       expect(await sync([attendance[1]])).toEqual(given);
+
+      // Our no-show against Meetup's "attended": one event fewer at once, and
+      // back when leadership says they were there.
+      await pool.query(
+        `UPDATE meetup_event_rsvps SET status = 'ATTENDED'
+          WHERE event_id = '9003' AND member_id = '1003'`,
+      );
+      await mark('9003', '1003');
+      expect(await sync([])).not.toContain(attendance[5]);
+      const sources = await PostgresNoShowSourcesRepository.instance();
+      await sources.decide({
+        eventId: '9003',
+        memberId: '1003',
+        counts: false,
+        meetupSaid: 'attended',
+        siteSaid: 'no-show',
+        version: 0,
+        decidedBy: LEAD,
+      });
+      expect(await sync([])).toEqual(given);
 
       // Switch off or check-in off: as today, without our tables.
       await setStage('no-shows-both-sources', 'off');

@@ -95,7 +95,7 @@ export async function decideMark(
   }
   if (
     // Forgiven or settled since: there is nothing to decide.
-    (entry.now !== 'waiting' && !entry.decision) ||
+    (!entry.undecided && !entry.decision) ||
     entry.meetupSays !== input.meetupSaid ||
     entry.siteNow !== input.siteSaid ||
     entry.version !== input.version

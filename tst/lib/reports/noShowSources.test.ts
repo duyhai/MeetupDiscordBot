@@ -152,7 +152,7 @@ describe('the month from both places', () => {
     expect(report.summary).toMatchObject({ noShows: 3, members: 2 });
   });
 
-  it('a contradiction counts nowhere until it is decided', async () => {
+  it('a no-show on either side counts at once, and leadership is asked', async () => {
     const meetup = () =>
       world().set(A, '1001', 'NO_SHOW').set(B, '1002', 'ATTENDED');
     const marks: FakeSide['marks'] = [
@@ -160,8 +160,11 @@ describe('the month from both places', () => {
       [B, '1002', 'no-show'],
     ];
     const waiting = await build(meetup(), { marks });
-    expect(cards(waiting)).toEqual([]);
-    expect(waiting.summary).toMatchObject({ noShows: 0, members: 0 });
+    expect(cards(waiting)).toEqual([
+      `1001 warning: ${A}/meetup`,
+      `1002 warning: ${B}/site`,
+    ]);
+    expect(waiting.summary).toMatchObject({ noShows: 2, members: 2 });
     expect(differences(waiting)).toEqual([
       `1001@${A} here/no-show waits`,
       `1002@${B} no-show/attended waits`,
@@ -194,9 +197,20 @@ describe('the month from both places', () => {
     ]);
   });
 
-  it('a no-show held in the month is not let back in through the 12-month history', async () => {
+  it('a no-show cleared in the month is not let back in through the 12-month history', async () => {
     const meetup = world().set(A, '1001', 'NO_SHOW').set(B, '1001', 'NO_SHOW');
-    const report = await build(meetup, { marks: [[A, '1001', 'here']] });
+    const report = await build(meetup, {
+      marks: [[A, '1001', 'here']],
+      decisions: [
+        {
+          eventId: A,
+          memberId: '1001',
+          counts: false,
+          meetupSaid: 'no-show',
+          siteSaid: 'here',
+        },
+      ],
+    });
     expect(cards(report)).toEqual([`1001 warning: ${B}/meetup`]);
   });
 
@@ -225,7 +239,7 @@ describe('the month from both places', () => {
     });
   });
 
-  it('the attendance warning counts what waits for a decision', async () => {
+  it('the attendance warning counts what leadership is asked about', async () => {
     const report = await build(world().set(A, '1001', 'NO_SHOW'), {
       marks: [
         [A, '1001', 'here'],
@@ -362,7 +376,7 @@ describe('older contradictions', () => {
   });
 
   it.each<[boolean | undefined, string, string[]]>([
-    [undefined, 'waits', [`1001 warning: ${A}/site`]],
+    [undefined, 'waits', [`1001 suspension: ${OLD}/meetup ${A}/site`]],
     [false, 'were-there', [`1001 warning: ${A}/site`]],
     [true, 'count', [`1001 suspension: ${OLD}/both ${A}/site`]],
   ])(
@@ -533,18 +547,20 @@ describe('the 12 months from both places', () => {
   });
 
   it.each([
-    ['here', 'NO_SHOW', 'here/no-show'],
-    ['no-show', 'ATTENDED', 'no-show/attended'],
+    ['here', 'NO_SHOW', 'here/no-show', 'meetup'],
+    ['no-show', 'ATTENDED', 'no-show/attended', 'site'],
   ] as const)(
-    'an older contradiction (%s, Meetup %s) is held, and listed with the case',
-    async (answer, status, said) => {
+    'an older contradiction (%s, Meetup %s) counts, and is listed with the case',
+    async (answer, status, said, source) => {
       const report = await build(world().set(OLD, '1001', status), {
         marks: [
           [A, '1001', 'no-show'],
           [OLD, '1001', answer, IN_APRIL],
         ],
       });
-      expect(cards(report)).toEqual([`1001 warning: ${A}/site`]);
+      expect(cards(report)).toEqual([
+        `1001 suspension: ${OLD}/${source} ${A}/site`,
+      ]);
       expect(differences(report)).toEqual([`1001@${OLD} ${said} waits`]);
     },
   );
@@ -682,21 +698,28 @@ describe('a read that fails fails the report', () => {
   );
 });
 
-it('says how many marks wait, and nothing when none does', () => {
+it('says how many marks differ and what holds until then, and nothing when none does', () => {
   const on = (id: string, decision?: 'count') => ({
     event: { id },
+    siteSays: 'here' as const,
     ...(decision && { decision }),
   });
+  const drop = { event: { id: A }, siteSays: 'late-drop' as const };
+  const one =
+    '1 mark differs between our site and Meetup. It counts as a no-show unless the Leadership Team decides they were there.';
+  const two =
+    '2 marks differ between our site and Meetup. They count as no-shows unless the Leadership Team decides they were there.';
   expect(waitingDifferencesText(undefined, [])).toBe('');
   expect(waitingDifferencesText([on(A, 'count')], [A])).toBe('');
-  expect(waitingDifferencesText([on(A), on(A, 'count')], [A])).toMatch(
-    /^1 mark differs [^\n]*$/,
+  expect(waitingDifferencesText([on(A), on(A, 'count')], [A])).toBe(one);
+  expect(waitingDifferencesText([on(A), on(B)], [A, B])).toBe(two);
+  // A late drop-out is nobody's mark: that one waits.
+  expect(waitingDifferencesText([on(A), drop], [A])).toBe(
+    `${one}\n1 late drop-out differs from Meetup. It is not counted until the Leadership Team decides.`,
   );
-  const month = waitingDifferencesText([on(A), on(B)], [A, B]);
-  expect(month).toMatch(/^2 marks differ [^\n]*$/);
   // Older ones have a line of their own, after the same first line.
   expect(waitingDifferencesText([on(A), on(B), on(OLD)], [A, B])).toBe(
-    `${month}\nFrom earlier months: 1 more mark waits, about someone in this report.`,
+    `${two}\nFrom earlier months: 1 more mark waits, about someone in this report.`,
   );
   expect(waitingDifferencesText([on(OLD), on(OLD)], [A])).toBe(
     'From earlier months: 2 more marks wait, about people in this report.',

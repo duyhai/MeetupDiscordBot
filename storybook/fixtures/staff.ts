@@ -237,6 +237,7 @@ export const BOTH_PLACES = {
       member: member('3004'),
       meetupSays: 'no-show',
       siteSays: 'matched',
+      decision: 'were-there',
     },
   ],
   forgiven: [

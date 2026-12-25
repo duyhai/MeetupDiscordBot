@@ -103,11 +103,11 @@ function words(d: Draw, p: CheckinPerson): string {
       return 'This was marked as a no-show. The Leadership Team found that they were there, so it does not count.';
     case 'meetup-no-show':
       return (
-        'Meetup says no-show. It does not count unless the Leadership Team decides it does. ' +
+        'Meetup says no-show, so this counts as a no-show unless the Leadership Team decides they were there. ' +
         'If Here is right, change it on Meetup too.'
       );
     case 'meetup-there':
-      return 'Meetup says they were there. This does not count unless the Leadership Team decides it does.';
+      return 'Meetup says they were there. This still counts as a no-show unless the Leadership Team decides they were there.';
     default:
       return host && open && p.memberId === d.ctx.viewerId && p.noShow
         ? OWN_NO_SHOW
