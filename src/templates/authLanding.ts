@@ -125,6 +125,19 @@ export const getAuthLandingPage = (
         .secondary a {
             color: #a3a6aa;
         }
+        /* Paper is white, and browsers leave the dark background out of a print. */
+        @media print {
+            body, .container, h1, .secondary, .secondary a, .btn, .btn:hover {
+                background: #fff;
+                color: #000;
+            }
+            .container {
+                box-shadow: none;
+            }
+            .btn {
+                border: 1px solid #000;
+            }
+        }
     </style>
 </head>
 <body>
