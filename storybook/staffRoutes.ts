@@ -14,6 +14,7 @@ import express from 'express';
 import type { BanIdentity, BanState } from '../src/lib/bans/types.js';
 import type { KeyValueCache } from '../src/lib/cache/base.js';
 import type { FeatureKey } from '../src/lib/features/flags.js';
+import { KNOWN_PEOPLE_RULES } from '../src/lib/photoBackfill/types.js';
 import { identityNameKey } from '../src/lib/helpers/identity/names.js';
 import type { StaffRole } from '../src/lib/hosts/eligibility.js';
 import { createReadOnlyLeaderboardLoader } from '../src/lib/leaderboard/leaderboard.js';
@@ -75,7 +76,7 @@ export interface StaffPage {
   /** What it is about is not there when the stores are empty: a not-found. */
   goneWhenEmpty?: true;
   /** The feature the page waits for. */
-  feature?: 'ban-watch' | 'hosting-path';
+  feature?: 'ban-watch' | 'hosting-path' | 'check-in';
 }
 
 /** Every page there is a story of, by the short name the stories use. */
@@ -144,6 +145,25 @@ export const STAFF_PAGES = {
     feature: 'ban-watch',
   },
   identity: { route: '/identity', path: '/identity' },
+  photochecks: {
+    route: '/photo-checks',
+    path: '/photo-checks',
+    leadershipOnly: true,
+    feature: 'check-in',
+  },
+  photocheckpeople: {
+    route: '/photo-checks/people',
+    path: '/photo-checks/people',
+    leadershipOnly: true,
+    feature: 'check-in',
+  },
+  photochecksave: {
+    route: '/photo-checks/saves/:id',
+    path: '/photo-checks/saves/1',
+    leadershipOnly: true,
+    goneWhenEmpty: true,
+    feature: 'check-in',
+  },
   requests: { route: '/hosts/requests', path: '/hosts/requests' },
   requestsfailed: {
     route: '/hosts/requests',
@@ -217,6 +237,8 @@ export const NO_STORY: Record<string, string> = {
   '/bans/:id/photo': 'A picture, not a page: drawn ones stand in for it.',
   '/members/new/:id/photo':
     'A picture, not a page: drawn ones stand in for it.',
+  '/photo-checks/photo/:token':
+    'A picture, not a page: drawn ones stand in for it.',
   '/identity/changes/:id/thumb/:side':
     'A picture, not a page: drawn ones stand in for it.',
 };
@@ -225,11 +247,13 @@ export const NO_STORY: Record<string, string> = {
  * What a page behind a switch says on top of itself, in the previews only.
  * It never says whether the switch is on today: the previews are public.
  */
-const NOT_ON: Record<'ban-watch' | 'hosting-path', string> = {
+const NOT_ON: Record<NonNullable<StaffPage['feature']>, string> = {
   'ban-watch':
     'The site shows this page only while “Ban watch” is switched on under Features.',
   'hosting-path':
     'This page belongs to “Become a host”. The site shows it only while that is switched on under Features.',
+  'check-in':
+    'This page belongs to “Host check-in”. The site shows it only while that is switched on under Features.',
 };
 
 /** The line for a story of a page behind a switch; undefined for the others. */
@@ -546,6 +570,30 @@ function leaderboard(full: boolean) {
   return () => loader.load();
 }
 
+function photoChecks(full: boolean) {
+  const people = full ? made.PHOTO_CHECK_PEOPLE : [];
+  const saves = full ? made.PHOTO_CHECK_SAVES : [];
+  const store: Awaited<
+    ReturnType<NonNullable<DashboardPageDeps['photoChecks']>['store']>
+  > = {
+    rules: KNOWN_PEOPLE_RULES,
+    activePeople: async () => people,
+    eventsRead: async () => 1,
+    peopleById: async (ids) => people.filter((p) => ids.includes(p.memberId)),
+    // Any word does: no photo is served here, a drawn one takes its place.
+    photoPrints: async (ids) => new Map(ids.map((id) => [id, `drawn ${id}`])),
+    leftOutBy: async () => new Set([made.PHOTO_CHECK_LEFT_OUT]),
+    forgetLeftOut: async () => undefined,
+    savedBatches: async ({ offset, limit }) =>
+      saves.map((s) => s.batch).slice(offset, offset + limit),
+    savedBatch: async (id) => saves.find((s) => s.batch.id === id),
+    save: never,
+    undoSave: never,
+    undoPerson: never,
+  };
+  return store;
+}
+
 /** Every read the staff pages make, answered from the fixtures. */
 export function pageDeps(
   who: StaffWho,
@@ -747,6 +795,15 @@ export function pageDeps(
     })),
     snapshotNow: never,
 
+    photoChecks: {
+      on: async () => true,
+      store: from(() => photoChecks(full)),
+      membersInGroup: async (ids) =>
+        new Set(ids.filter((id) => id !== made.PHOTO_CHECK_GONE)),
+      photo: async () => undefined,
+      moderationLog: never,
+    },
+
     banWatchOn: async () => true,
     newMembers: {
       store: from(() => ({
@@ -874,6 +931,7 @@ export function staffRouter(
       registerAllProtectedRoutes(router, { organizer, pages }),
     organizerLoginStatus: organizer.credentialStatus,
     hostingPathOn: pages.hostingPathOn,
+    photoChecksOn: pages.photoChecks?.on,
     banWatchOn: pages.banWatchOn,
     homeReports: (viewer) => renderHomeReports(pages, viewer, menuCounts),
     menuCounts,
@@ -914,6 +972,25 @@ export function withStandIns(text: string): string {
 /** The addresses of the three pictures the dashboard serves itself. */
 const PICTURES =
   /src="\/dashboard\/(?:bans\/([0-9]+)\/photo|members\/new\/([0-9]+)\/photo|identity\/changes\/([0-9]+)\/thumb\/(old|new))[^"]*"/g;
+
+/** A photo's address on the Photo checks page: a random token, no member id. */
+const TOKEN_PICTURE =
+  /src="\/dashboard\/photo-checks\/photo\/([A-Za-z0-9_-]{22})"/g;
+/** A row's fields there: the member id and the same token. */
+const TOKEN_FIELD = /value="([0-9]+)\.([A-Za-z0-9_-]{22})"/g;
+
+/** The person's drawn picture for each token, and a fixed word for the token. */
+function withoutTokens(text: string): string {
+  const memberOf = new Map(
+    [...text.matchAll(TOKEN_FIELD)].map((m) => [m[2], m[1]]),
+  );
+  return text
+    .replace(TOKEN_PICTURE, (whole, token: string) => {
+      const memberId = memberOf.get(token);
+      return memberId === undefined ? whole : `src="${drawnPhoto(memberId)}"`;
+    })
+    .replace(TOKEN_FIELD, 'value="$1.storybook"');
+}
 
 /** The random key a comment form carries, so it is only ever sent once. */
 const ONE_TIME_KEY = /(name="key"\s+value=")[^"]*"/g;
@@ -1005,7 +1082,7 @@ export async function staffPage(
             ),
           )}"`,
       );
-    return withStandIns(text);
+    return withStandIns(withoutTokens(text));
   } finally {
     server.closeAllConnections();
     server.close();

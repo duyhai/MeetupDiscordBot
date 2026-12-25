@@ -12,6 +12,7 @@ import {
   EventChangeKind,
   EventHost,
   EventSnapshot,
+  isCancelledStatus,
   isEventChangeKind,
 } from '../../lib/eventAudit/types.js';
 import {
@@ -28,7 +29,15 @@ import {
   PostgresEventAuditRepository,
   parseHosts,
 } from '../../lib/repositories/postgresEventAuditRepository.js';
+import { eventLengthMs } from '../../lib/checkin/meetupEvent.js';
+import {
+  CHANGE_WINDOW_MS,
+  OPENS_BEFORE_START_MS,
+  phaseOf,
+} from '../../lib/checkin/service.js';
+import { shortDate, shortTime } from '../../lib/checkin/when.js';
 import { dashboardLocals } from '../dashboardRouter.js';
+import { checkinPageUrl } from '../host/checkinKit.js';
 import {
   SafeHtml,
   html,
@@ -40,7 +49,9 @@ import {
 import { eventLink, memberLink } from '../links.js';
 import { dashboardPage, load, notFound, pacificDateTime } from '../pageKit.js';
 import { PAGE_SIZE } from '../paging.js';
+import type { AccessCheck } from '../roleGate.js';
 import { CacheTimeoutError } from '../timedCache.js';
+import { leadershipOf } from './workspaceActions.js';
 
 const logger = new Logger({ name: 'dashboard' });
 
@@ -66,6 +77,8 @@ export interface EventChangesDeps {
   snapshotNow: (
     requestedBy: string,
   ) => Promise<EventAuditRequestResult | { status: 'unavailable' }>;
+  /** Whether check-in is open to leadership: every stage but Off. Without it, no link. */
+  checkinOn?: () => Promise<boolean>;
 }
 
 export const KIND_LABELS: Record<EventChangeKind, string> = {
@@ -410,7 +423,41 @@ function snapshotRow(s: EventSnapshot): SafeHtml {
   </tr>`;
 }
 
-function historyBody(history: EventHistory): SafeHtml {
+/**
+ * Leadership's way in to an event's check-in, hosting it or not: a line
+ * with the link, also once it is closed for hosts, because leadership can
+ * still correct a mark then. The times are as of the last snapshot; the
+ * check-in page asks Meetup itself.
+ */
+function checkinLine(state: EventState, now: Date): SafeHtml | '' {
+  const { latest } = state;
+  if (state.deletedAt !== null || isCancelledStatus(latest.status)) {
+    return '';
+  }
+  const start = latest.startAt.getTime();
+  const endsAt = new Date(start + eventLengthMs(latest.duration));
+  const opensAt = new Date(start - OPENS_BEFORE_START_MS);
+  const link = html`<a href="${checkinPageUrl(latest.eventId)}">Check-in</a>`;
+  switch (phaseOf(latest.startAt, endsAt, now)) {
+    case 'before':
+      return html`<p>
+        ${link} opens ${shortDate(opensAt)} at ${shortTime(opensAt)}.
+      </p>`;
+    case 'open':
+      return html`<p>${link} is open now.</p>`;
+    case 'after':
+      return html`<p>
+        ${link}: the event has ended. Hosts can change marks until
+        ${shortDate(new Date(endsAt.getTime() + CHANGE_WINDOW_MS))}.
+      </p>`;
+    default:
+      return html`<p>
+        ${link} is closed. Leadership can still correct a mark.
+      </p>`;
+  }
+}
+
+function historyBody(history: EventHistory, checkin: SafeHtml | ''): SafeHtml {
   const { state } = history;
   const { latest } = state;
   const meetup =
@@ -442,6 +489,7 @@ function historyBody(history: EventHistory): SafeHtml {
         }
         <a href="${localUrl(PATH)}">All event changes</a>
       </p>
+      ${checkin}
     </div>
     <div class="card">
       <h2>Changes</h2>
@@ -494,8 +542,10 @@ function historyBody(history: EventHistory): SafeHtml {
  */
 export function registerEventChangeRoutes(
   router: express.Router,
-  deps: Pick<EventChangesDeps, 'eventAudit' | 'snapshotNow'> & {
+  deps: EventChangesDeps & {
     now: () => Date;
+    /** The live check: only leadership may check in an event they do not host. */
+    isLeadership: AccessCheck;
   },
 ): void {
   router.get(DASHBOARD_PATHS.eventChanges, (async (req, res) => {
@@ -578,9 +628,17 @@ export function registerEventChangeRoutes(
       notFound(res);
       return;
     }
+    const line = checkinLine(loaded.value.state, deps.now());
+    const { session } = dashboardLocals(res);
+    const mayCheckIn =
+      line !== '' &&
+      deps.checkinOn !== undefined &&
+      // First: with check-in Off, Discord is not asked about anybody.
+      (await deps.checkinOn().catch(() => false)) &&
+      (await leadershipOf(deps.isLeadership, session.userId)) === 'leader';
     dashboardPage(res, {
       title: 'Event history',
-      body: historyBody(loaded.value),
+      body: historyBody(loaded.value, mayCheckIn ? line : ''),
     });
   }) as RequestHandler);
 }

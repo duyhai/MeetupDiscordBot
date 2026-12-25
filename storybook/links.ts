@@ -43,6 +43,7 @@ const FOR_HOST: Record<string, string> = {
   '/host/calendar': 'host-calendar--tiles',
   '/host/calendar?month=2026-12&view=tiles': 'host-calendar--tiles',
   '/host/calendar?month=2026-12&view=list': 'host-calendar--list',
+  '/host/checkin-reminders': 'host-check-in-reminders--on',
   '/host/events/900/checkin': 'host-check-in--at-the-door',
   '/host/events/900/checkin?change=1007': 'host-check-in--changing-a-mark',
   '/host/history': 'host-my-hosting--this-year',
@@ -68,6 +69,7 @@ const FOR_HOST: Record<string, string> = {
 
 const FOR_MEMBER: Record<string, string> = {
   '/host': 'host-home-as-a-member--member',
+  '/host/checkin-reminders': 'host-check-in-reminders--first-time-host',
   '/host/path': 'host-become-a-host--quiz-next',
   '/host/path/cohost': 'host-co-host-events--as-a-member',
   '/host/path/cohost/request?id=1': 'host-co-host-request--volunteer-waits',
@@ -99,6 +101,9 @@ const FOR_LEADERSHIP: Record<string, string> = {
   '/dashboard/bans?show=reference': 'staff-ban-reference--leadership',
   '/dashboard/members/new': 'staff-new-members--leadership',
   '/dashboard/identity': 'staff-identity-changes--leadership',
+  '/dashboard/photo-checks': 'staff-photo-checks--leadership',
+  '/dashboard/photo-checks/people': 'staff-photo-checks-list--leadership',
+  '/dashboard/photo-checks/saves/1': 'staff-photo-checks-save--leadership',
   '/dashboard/hosts/requests': 'staff-host-requests--leadership',
   '/dashboard/hosts/requests?status=failed': 'staff-host-requests--failed',
   '/dashboard/hosts/new': 'staff-new-hosts--leadership',
@@ -135,6 +140,7 @@ const FOR_MODERATOR: Record<string, string> = {
   '/dashboard/bans?show=active': 'staff-banned--moderator',
   '/dashboard/bans?ban=3': 'staff-banned--one-ban-as-a-moderator',
   '/dashboard/members/new': 'staff-new-members--moderator',
+  '/dashboard/photo-checks': 'staff-photo-checks--moderator',
   '/dashboard/hosts/requests': 'staff-host-requests--moderator',
   '/dashboard/hosts/new': 'staff-new-hosts--moderator',
   '/dashboard/hosts/cohosting': 'staff-co-hosting--moderator',

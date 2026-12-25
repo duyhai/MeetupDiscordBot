@@ -279,6 +279,7 @@ export interface GetGroupMembershipsByIdsResponse {
   groupByUrlname: {
     id: string;
     memberships: {
+      pageInfo?: { hasNextPage: boolean };
       edges: {
         metadata: { status: string; joinTime: string } | null;
         node: { id: string };

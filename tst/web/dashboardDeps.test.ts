@@ -36,6 +36,7 @@ import { renderHomeReports } from '../../src/web/routes/home.js';
 import { html } from '../../src/web/html.js';
 import { promotionCandidates } from '../../src/lib/hosts/promotionCandidates.js';
 import { withOrganizerMeetup } from '../../src/lib/reports/organizerMeetup.js';
+import { GqlMeetupClient } from '../../src/lib/client/meetup/gqlClient.js';
 import { Period, periodKey } from '../../src/lib/reports/period.js';
 import { PostgresEventRequestRepository } from '../../src/lib/repositories/postgresEventRequestRepository.js';
 import { PostgresIdentityRepository } from '../../src/lib/repositories/postgresIdentityRepository.js';
@@ -230,6 +231,23 @@ describe('dashboardPageDeps', () => {
       });
     } finally {
       setDashboardClient(undefined);
+    }
+  });
+
+  it('the check-in link on an event asks the check-in switch, as leadership', async () => {
+    const enabled = vi.spyOn(productionFeatures(), 'enabled');
+    try {
+      for (const on of [false, true]) {
+        enabled.mockResolvedValue(on);
+        // eslint-disable-next-line no-await-in-loop -- one after another
+        expect(await dashboardPageDeps().checkinOn?.()).toBe(on);
+      }
+      expect(enabled).toHaveBeenLastCalledWith('check-in', {
+        meetupMemberId: '',
+        leadership: true,
+      });
+    } finally {
+      enabled.mockRestore();
     }
   });
 
@@ -665,6 +683,58 @@ describe('the New hosts wiring', () => {
       expect(await dashboardPageDeps().hostingPathOn?.()).toBe(false);
     } finally {
       vi.mocked(productionFeatures).mockReset();
+    }
+  });
+});
+
+describe('the wiring of Photo checks', () => {
+  it('follows the stored check-in switch, as leadership sees it', async () => {
+    const enabled = vi.fn();
+    vi.mocked(productionFeatures).mockReturnValue({ enabled } as never);
+    try {
+      const { photoChecks } = dashboardPageDeps();
+      for (const answer of [false, true]) {
+        enabled.mockResolvedValue(answer);
+        // eslint-disable-next-line no-await-in-loop
+        expect(await photoChecks?.on()).toBe(answer);
+      }
+      expect(enabled).toHaveBeenCalledWith('check-in', {
+        meetupMemberId: '',
+        leadership: true,
+      });
+    } finally {
+      vi.mocked(productionFeatures).mockReset();
+    }
+  });
+
+  it('takes nobody to have left when a row of the answer from Meetup is broken', async () => {
+    // The real client, handed a made-up answer instead of Meetup's.
+    const meetup = new GqlMeetupClient('made-up');
+    const answer = (metadata: { status: string } | null) => ({
+      groupByUrlname: {
+        memberships: {
+          pageInfo: { hasNextPage: false },
+          edges: [
+            { metadata: { status: 'ACTIVE' }, node: { id: '1001' } },
+            { metadata, node: { id: '1002' } },
+          ],
+        },
+      },
+    });
+    const request = vi.fn();
+    (meetup as unknown as { client: unknown }).client = { request };
+    vi.mocked(withOrganizerMeetup).mockImplementation(async (_client, run) =>
+      run(meetup),
+    );
+    try {
+      const { photoChecks } = dashboardPageDeps();
+      const ask = () => photoChecks?.membersInGroup(['1001', '1002', '1003']);
+      request.mockResolvedValue(answer({ status: 'BLOCKED' }));
+      expect(await ask()).toEqual(new Set(['1001']));
+      request.mockResolvedValue(answer(null));
+      await expect(ask()).rejects.toThrow('unusable row');
+    } finally {
+      vi.mocked(withOrganizerMeetup).mockReset();
     }
   });
 });

@@ -9,7 +9,12 @@ import type {
   CheckinAnswer,
   CheckinMark,
 } from '../../../src/lib/checkin/types.js';
-import { checkinBody } from '../../../src/web/host/checkinPage.js';
+import {
+  CheckinPageContext,
+  TOLD_LATER,
+  TOLD_WORDS,
+  checkinBody,
+} from '../../../src/web/host/checkinPage.js';
 import { CHECKIN_SCRIPT } from '../../../src/web/host/hostScripts.js';
 import { El, Win, windowOf } from './checkinDom.js';
 import {
@@ -18,6 +23,8 @@ import {
   END,
   HOST_ID,
   HOUR,
+  PEOPLE,
+  START,
   idOf,
   markOf,
   sampleEvent,
@@ -54,6 +61,8 @@ afterEach(() => {
 function server(
   seed: CheckinMark[] = [],
   over: Parameters<typeof sampleView>[0] = {},
+  /** Someone else than the host. */
+  viewer: Partial<CheckinPageContext> = {},
 ) {
   const marks = new Map(seed.map((m) => [m.memberId, m]));
   const state = {
@@ -61,6 +70,8 @@ function server(
     mode: 'ok' as 'ok' | 'offline' | 'redirected' | number,
     /** Answers this status to a mark for one person only. */
     refuses: {} as Record<string, number>,
+    /** What the site says of a "not sure" it refuses as a mark. */
+    told: '' as '' | 'yes' | 'later',
     token: 'tok-1',
     who: WHO,
     /** What a GET of the list answers: as `mode`, but for the list alone. */
@@ -94,6 +105,7 @@ function server(
         : /[?&]noted=add-failed/.test(url)
           ? 'add-failed'
           : undefined,
+      ...viewer,
     }).value;
   const fetch = vi.fn(
     async (
@@ -154,6 +166,12 @@ function server(
           status: state.refuses[memberId],
           ok: false,
           redirected: false,
+          headers: {
+            get: (name: string) => {
+              const says = name === 'X-Checkin-Told' && answer === 'not-sure';
+              return says ? state.told || null : null;
+            },
+          },
         };
       }
       if (call.headers['X-CSRF-Token'] !== state.token) {
@@ -862,11 +880,18 @@ describe('CHECKIN_SCRIPT where it cannot run', () => {
     expect(win.localStorage.getItem(KEY)).toBeNull();
   });
 
-  it('does nothing on the closed and not-open-yet pages', () => {
-    const srv = server([], { now: new Date(END.getTime() + 8 * 24 * HOUR) });
-    const p = open(srv);
-    expect(p.q('[data-ci-root]')).toBeNull();
-    expect(srv.fetch).not.toHaveBeenCalled();
+  it('does nothing on the closed and not-open-yet pages, with nothing kept', () => {
+    for (const at of [
+      END.getTime() + 8 * 24 * HOUR,
+      START.getTime() - 26 * HOUR,
+    ]) {
+      const srv = server([], { now: new Date(at) });
+      const p = open(srv);
+      expect(
+        p.q('[data-ci-offline]:not([hidden]), [data-ci-told]:not([hidden])'),
+      ).toBeNull();
+      expect(srv.fetch).not.toHaveBeenCalled();
+    }
   });
 
   it('is one line, with nothing that could end its script element', () => {
@@ -2189,11 +2214,67 @@ describe('CHECKIN_SCRIPT keeps the words of a note', () => {
     expect(box(back)).toContain('These words were not sent: red jacket');
   });
 
-  it('an old "not sent" says nothing about the next try', () => {
-    const p = open(server([], one()), { query: '?noted=add-failed&note=1' });
+  it.each(['add-failed', 'not-added'])(
+    'an old "not sent" (%s) says nothing about the next try',
+    (noted) => {
+      const p = open(server([], one()), { query: `?noted=${noted}&note=1` });
+      type(p, 'red jacket');
+      goes(p, 'Add to the note');
+      expect(p.win.location.search).toBe(SENT);
+    },
+  );
+
+  const other = (p: ReturnType<typeof open>) =>
+    [...p.doc.querySelectorAll('.ci-extra button')].find((b) =>
+      /another person|not on the list/.test(p.words(b)),
+    );
+
+  it('a second tap on "Add to the note" sends nothing while the first is on its way', async () => {
+    const p = open(server([], one()), { query: SENT });
+    type(p, 'red jacket');
+    expect(goes(p, 'Add to the note')).toBe(true);
+    expect(addButton(p)?.getAttribute('aria-disabled')).toBe('true');
+    expect(goes(p, 'Add to the note')).toBe(false);
+    // The browser shows the page again: it can be sent once more.
+    p.say('pageshow', { persisted: true });
+    await p.settle();
+    expect(addButton(p)?.hasAttribute('aria-disabled')).toBe(false);
+    expect(goes(p, 'Add to the note')).toBe(true);
+    // Or no answer ever came.
+    p.fireTimers();
+    expect(goes(p, 'Add to the note')).toBe(true);
+  });
+
+  it.each([
+    ['Someone is here who is not on the list', ''],
+    ['Tell leadership about another person', SENT],
+  ])('nor does a second tap on "%s"', async (text, query) => {
+    const p = open(server([], query ? one() : {}), { query });
+    expect(goes(p, text)).toBe(true);
+    expect(other(p)?.getAttribute('aria-disabled')).toBe('true');
+    expect(goes(p, text)).toBe(false);
+    // A refresh of the old page meanwhile does not free it.
+    p.say('focus');
+    await p.settle();
+    expect(goes(p, text)).toBe(false);
+    p.say('pageshow', { persisted: true });
+    await p.settle();
+    expect(other(p)?.hasAttribute('aria-disabled')).toBe(false);
+    expect(goes(p, text)).toBe(true);
+  });
+
+  it('words sent twice with one answer: they may have been sent', () => {
+    const p = open(server([], one()), { query: SENT });
     type(p, 'red jacket');
     goes(p, 'Add to the note');
-    expect(p.win.location.search).toBe(SENT);
+    p.fireTimers();
+    goes(p, 'Add to the note');
+    const full = { ...note, kind: 'not-on-list-add' as const };
+    const back = open(server([], { notes: [note, full, full, full] }), {
+      ...p.kept(),
+      query: '?noted=not-added&note=1',
+    });
+    expect(box(back)).toContain('may not have been sent: red jacket');
   });
 
   it('OK for unsent words waits a second, like the others', () => {
@@ -2207,5 +2288,282 @@ describe('CHECKIN_SCRIPT keeps the words of a note', () => {
     ok?.click();
     expect(p.q('[data-ci-words]')?.hidden).toBe(true);
     expect(p.doc.activeElement).toBe(p.q('.ci-extra'));
+  });
+});
+
+describe('CHECKIN_SCRIPT and a "not sure"', () => {
+  const KNOWS = 'Leadership knows you were not sure.';
+  const LATER =
+    'The note to leadership has not gone yet. This site keeps trying.';
+  const answers = (p: ReturnType<typeof open>) =>
+    p.posts().map((c) => new URLSearchParams(c.body).get('answer'));
+
+  it('says the very words the page itself says', () => {
+    expect(TOLD_WORDS).toBe(KNOWS);
+    expect(TOLD_LATER).toBe(LATER);
+    expect(CHECKIN_SCRIPT.value).toContain(` ${KNOWS}`);
+    expect(CHECKIN_SCRIPT.value).toContain(` ${LATER}`);
+  });
+
+  it.each([
+    ['yes', KNOWS, LATER],
+    ['later', LATER, KNOWS],
+  ] as const)(
+    'refused as a mark: the row says whether leadership was told (%s)',
+    async (told, says, not) => {
+      const srv = server();
+      srv.state.refuses[ANA] = 409;
+      srv.state.told = told;
+      const p = open(srv);
+      p.press(ANA, 'not-sure');
+      await p.settle();
+      expect(p.words(p.row(ANA))).toContain(
+        `Your answer was not saved. This is what is saved now. ${says}`,
+      );
+      expect(p.words(p.row(ANA))).not.toContain(not);
+      // The next page still says so, until OK.
+      const next = open(srv, p.kept());
+      await next.settle();
+      expect(next.words(next.row(ANA))).toContain(says);
+      // Another answer refused says nothing about a doubt.
+      next.press(ANA, 'no-show');
+      await next.settle();
+      expect(next.words(next.row(ANA))).not.toContain(says);
+    },
+  );
+
+  it('about somebody who has left the list, the box at the top says it', async () => {
+    const view: Parameters<typeof sampleView>[0] = {};
+    const srv = server([], view);
+    srv.state.refuses[ANA] = 400;
+    srv.state.told = 'yes';
+    const p = open(srv);
+    view.event = sampleEvent({
+      going: PEOPLE.filter((name) => name !== 'Ana'),
+    });
+    p.press(ANA, 'not-sure');
+    await p.settle();
+    expect(p.words(p.notice())).toContain(
+      `Sample Ana is no longer on the list. ${KNOWS}`,
+    );
+  });
+
+  it('waits behind no later Here: both are sent, in order, and counted as one person', async () => {
+    const srv = server();
+    srv.state.mode = 'offline';
+    const p = open(srv);
+    p.press(ANA, 'not-sure');
+    await p.settle();
+    const at = p.stored().length;
+    expect(at).toBe(1);
+    p.press(ANA, 'no-show');
+    await p.settle();
+    expect(p.stored().map((e) => e.a)).toEqual(['not-sure', 'no-show']);
+    expect(p.words(p.q('[data-ci-unsaved]'))).toBe('1 not saved');
+    expect(p.words(p.notice())).toContain('1 mark is not saved yet.');
+    const before = p.posts().length;
+    srv.state.mode = 'ok';
+    p.say('online');
+    await p.settle();
+    expect(answers(p).slice(before)).toEqual(['not-sure', 'no-show']);
+    expect(srv.marks.get(ANA)?.answer).toBe('no-show');
+  });
+
+  it('but a match, made while it waits, takes it back', async () => {
+    const srv = server();
+    srv.state.mode = 'offline';
+    const p = open(srv);
+    p.press(ANA, 'not-sure');
+    await p.settle();
+    p.press(ANA, 'matched');
+    await p.settle();
+    expect(p.stored().map((e) => e.a)).toEqual(['matched']);
+  });
+
+  it('is sent on when the page is left while it is on its way', async () => {
+    const srv = server();
+    const p = open(srv);
+    p.press(ANA, 'not-sure');
+    await p.settle();
+    const [, init] = srv.fetch.mock.calls.find(([, i]) => i?.method === 'POST');
+    expect((init as { keepalive?: boolean }).keepalive).toBe(true);
+  });
+
+  it('kept on the phone until check-in has closed: still sent, and the closed page says what came of it', async () => {
+    const srv = server(
+      ALL_MARKS.filter((m) => m.memberId !== ANA),
+      {
+        now: new Date(END.getTime() + 8 * 24 * HOUR),
+      },
+    );
+    srv.state.refuses[ANA] = 400;
+    srv.state.told = 'yes';
+    const p = open(srv, {
+      stored: queue([{ m: ANA, a: 'not-sure', b: '', t: 1, s: 1 }]),
+    });
+    await p.settle();
+    expect(answers(p)).toEqual(['not-sure']);
+    expect(p.words(p.notice())).toContain('One mark was not saved.');
+    expect(p.words(p.notice())).toContain(
+      'To change a mark, message leadership.',
+    );
+    expect(p.words(p.notice())).not.toContain('mark again');
+    expect(p.words(p.row(ANA))).toContain(KNOWS);
+    p.ready();
+    p.q('[data-ci-ok="all"]')?.click();
+    expect(p.notice()?.hidden).toBe(true);
+    expect(p.stored()).toEqual([]);
+  });
+
+  it('the closed page for leadership: says they can change the mark, and leaves their forms alone', async () => {
+    const srv = server(
+      ALL_MARKS,
+      { now: new Date(END.getTime() + 8 * 24 * HOUR) },
+      { viewerId: '8001', via: 'leadership', corrects: 'yes' },
+    );
+    srv.state.refuses[ANA] = 400;
+    srv.state.told = 'yes';
+    const p = open(srv, {
+      stored: queue([{ m: ANA, a: 'not-sure', b: 'matched', t: 1, s: 1 }]),
+      query: `?change=${ANA}`,
+    });
+    await p.settle();
+    expect(p.words(p.notice())).toContain(
+      'As leadership you can change the marks in the list.',
+    );
+    expect(p.words(p.notice())).not.toContain('message leadership');
+    expect(p.words(p.row(ANA))).toContain(KNOWS);
+    const form = p.row(ANA)?.querySelector('form');
+    const event = new p.win.Event('submit', {
+      bubbles: true,
+      cancelable: true,
+    });
+    form?.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(p.stored()).toEqual([]);
+  });
+
+  it('someone marked who left the list: the closed page says it in their row', async () => {
+    const without = sampleEvent({ going: PEOPLE.filter((n) => n !== 'Bao') });
+    const srv = server(ALL_MARKS, {
+      event: without,
+      names: new Map([[BAO, 'Sample Bao']]),
+      now: new Date(END.getTime() + 8 * 24 * HOUR),
+    });
+    srv.state.refuses[BAO] = 400;
+    srv.state.told = 'yes';
+    const p = open(srv, {
+      stored: queue([{ m: BAO, a: 'not-sure', b: 'here', t: 1, s: 1 }]),
+    });
+    await p.settle();
+    expect(p.words(p.row(BAO))).toContain(KNOWS);
+    // An answer that is the one saved needs no words.
+    srv.state.refuses[BAO] = 400;
+    const same = open(srv, {
+      stored: queue([{ m: BAO, a: 'here', b: 'here', t: 2, s: 2 }]),
+    });
+    await same.settle();
+    expect(same.notice()?.hidden).toBe(true);
+  });
+
+  it('a note that went later: the closed page says so when it is read again', async () => {
+    const view: Parameters<typeof sampleView>[0] = {
+      now: new Date(END.getTime() + 8 * 24 * HOUR),
+    };
+    const srv = server(
+      ALL_MARKS.filter((m) => m.memberId !== ANA),
+      view,
+    );
+    srv.state.refuses[ANA] = 400;
+    srv.state.told = 'later';
+    const p = open(srv, {
+      stored: queue([{ m: ANA, a: 'not-sure', b: '', t: 1, s: 1 }]),
+    });
+    await p.settle();
+    expect(p.words(p.row(ANA))).toContain(LATER);
+    view.notes = [{ id: '1', kind: 'not-sure', memberId: ANA, by: HOST_ID }];
+    const next = open(srv, p.kept());
+    await next.settle();
+    expect(next.words(next.row(ANA))).toContain(KNOWS);
+    expect(next.words(next.row(ANA))).not.toContain(LATER);
+  });
+
+  it('left by an earlier sign-in, it cannot be sent: the host is asked to mark again', () => {
+    const p = open(server(), {
+      others: {
+        'host-checkin-900-who-0': queue(
+          [{ m: ANA, a: 'not-sure', t: 1, s: 1 }],
+          'who-0',
+        ),
+      },
+    });
+    const ask =
+      'If you were not sure about someone, leadership may not know: mark them again.';
+    expect(p.words(p.notice())).toContain(ask);
+    const here = open(server(), {
+      others: {
+        'host-checkin-900-who-0': queue(
+          [{ m: ANA, a: 'here', t: 1, s: 1 }],
+          'who-0',
+        ),
+      },
+    });
+    expect(here.words(here.notice())).toContain('before the last sign-in');
+    expect(here.words(here.notice())).not.toContain(ask);
+  });
+});
+
+describe('CHECKIN_SCRIPT when Try again goes away under the keyboard', () => {
+  const offline = async () => {
+    const srv = server();
+    srv.state.mode = 'offline';
+    const p = open(srv);
+    p.press(BAO, 'here');
+    await p.settle();
+    const scrolled: unknown[] = [];
+    const proto = p.win.eval('HTMLElement.prototype') as {
+      focus: (o?: { preventScroll?: boolean }) => void;
+    };
+    const { focus } = proto;
+    proto.focus = function watched(this: El, o) {
+      scrolled.push(o?.preventScroll);
+      focus.call(this, o);
+    };
+    const retry = p.q('[data-ci-retry]');
+    retry?.focus();
+    scrolled.length = 0;
+    srv.state.mode = 'ok';
+    return { srv, p, retry, scrolled };
+  };
+
+  it('to the title of the box while that stays open, never to OK', async () => {
+    const { srv, p, retry, scrolled } = await offline();
+    srv.marks.set(BAO, markOf('Bao', 'no-show', COHOST_ID));
+    retry?.click();
+    await p.settle();
+    expect(retry?.hasAttribute('data-ci-gone')).toBe(true);
+    const title = p.q('[data-ci-offline-title]');
+    expect(p.doc.activeElement).toBe(title);
+    expect(title?.getAttribute('tabindex')).toBe('-1');
+    expect(scrolled).toEqual([true]);
+  });
+
+  it("to that person's row once the box has closed", async () => {
+    const { p, retry, scrolled } = await offline();
+    retry?.click();
+    await p.settle();
+    expect(p.notice()?.hidden).toBe(true);
+    expect(p.doc.activeElement).toBe(p.row(BAO));
+    expect(scrolled).toEqual([true]);
+  });
+
+  it('and stays where it is when it was not on Try again', async () => {
+    const { p, retry } = await offline();
+    const link = p.q(`form[data-ci-member="${DAO}"] button`);
+    expect(link).not.toBeNull();
+    link?.focus();
+    retry?.click();
+    await p.settle();
+    expect(p.doc.activeElement).toBe(link);
   });
 });

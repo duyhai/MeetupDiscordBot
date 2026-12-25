@@ -626,6 +626,41 @@ imported; ones already stored stay as they are and can still be lifted.
     the two steps has a 10 s limit and cannot stop the sweep or the digest.
   - *Logs.* The watch logs ban record ids and counts only: no member id, no name, and
     no Meetup request or error body.
+- **Notes from host check-in (flag `check-in`, ships Off).** Hosts, and
+  leadership looking in, send quiet notes to the bot alerts channel from the
+  check-in page. These rules hold for them:
+  - *A "not sure" is kept and sent once, except for the limits below.* It is
+    kept in `event_checkin_doubts` even when it cannot be a mark (the person
+    left the list, check-in has closed, the photo is gone, another answer
+    stands). When its note does not go at once, a tick sends it later: every
+    5 minutes, at any hour, for up to 30 days, while the flag is not Off
+    (`src/lib/checkin/doubtTick.ts`). It never becomes a match or a no-show.
+    An event Meetup cannot read holds up only its own notes; when none can be
+    read the tick fails, and an hour of that posts an alert.
+  - *Beside a late correction.* After closing, and for someone who left the
+    list, leadership can correct a mark. A "not sure" never is a correction,
+    also from someone on the Leadership Team: it is kept and told before
+    those rules are asked, and Discord need not answer first. A correction
+    leaves every stored doubt as it is. When it takes back a match, an earlier
+    doubt of that same host counts for the photo again, but no note is sent
+    about it: they had settled it themselves (`withdrawn`).
+  - *Every note has its links* (`src/lib/checkin/noteLinks.ts`): check-in at
+    that person or for the event, and the Meetup profiles. Also one that the
+    tick sends, or that is sent again. `by_leadership` in
+    `event_checkin_doubts` keeps whether it is from a host of the event or
+    from leadership looking in, so a late note says it right.
+  - *People who are not on the list have a number.* The first one reported at
+    an event is person 1. Words added to a note carry its number. A number is
+    never used for somebody else, so one can be missing. The page answers
+    after about 5 seconds; a note still on its way after 5 minutes counts as
+    not sent, uses up none of the event's five, and its host is asked to send
+    it again. The 5-minute tick does not send these.
+  - *Limits.* An answer that is only on a phone is lost when the host signs
+    out, the sign-in runs out, or the page is never opened again. A note can
+    arrive twice: when Discord takes it but its answer is lost, when the site
+    stops before it is recorded as sent, or when recording that fails. Each
+    note carries a fixed Discord nonce, so a second try within a few minutes
+    is not posted again; a later one can be.
 - **No-shows from both places (flag `no-shows-both-sources`, ships Off and
   cannot be turned on yet).** The staff no-show numbers (reports, the
   12-month history, both no-show slash commands) can count marks from Meetup
@@ -665,8 +700,47 @@ imported; ones already stored stay as they are and can still be lifted.
     its next daily build, and last month is rebuilt once, from 16:00 UTC.
     Older months keep the numbers they were built with: press Refresh on each
     one that should change.
+  - *A mark corrected late.* Once an event's check-in has closed (7 days after
+    it), only the Leadership Team can still correct a mark, on the check-in
+    page. An older month is then built again at the next look: the event's own
+    and one that names the person at that event. Last month follows once from
+    16:00 UTC, because its cards count 12 months, and this month at its daily
+    build. A decision or forgiveness that leadership already gave stands; if
+    the marks still disagree with a decision, leadership is asked again. A
+    warning or suspension already recorded stays.
   - *Tables.* `no_show_decisions` and `no_show_forgiveness`, each with an
     append-only log, are created on first use.
+- **The ways in to host check-in (flag `check-in`).** Everything here asks the
+  same switch as the check-in page (`decide`), for the person looking; when it
+  says no or cannot be read, nothing is shown or sent.
+  - *Home* (`src/lib/checkin/entry.ts`, `src/web/host/checkinHome.ts`). A Check-in
+    button on each of the person's own events; a strip at the top from midnight
+    (Pacific) of the day check-in opens until the event ends; then a "Finish
+    check-in" card until it is finished or 7 days have passed. A first-time
+    host sees the same on the member's Home. The group's events are one shared
+    read, kept 5 minutes. One limit of 4 seconds goes around everything read
+    for check-in; then Home shows what is known by then. A failed read
+    leaves its part out.
+  - *My hosting.* Our button for 7 days, before "Attendance on Meetup". While
+    no-shows marked on our site do not count in the staff numbers, both pages
+    ask for them on Meetup too.
+  - *Staff.* Leadership has a Check-in link on an event's page under Event
+    changes, whether they host it or not.
+  - *The Discord message* (`src/lib/hosts/checkinOpeningTick.ts`, every 2
+    minutes). One private message to each host and co-host, from one hour
+    before the start until the start. Each is claimed in
+    `event_checkin_opening_messages` (created on first use) before it is
+    sent, so it never goes out twice, also when Discord refuses it. The
+    event is read again right before, so a cancelled or moved one gets none.
+    When Discord fails, or takes none of several messages, one alert says so.
+  - *Stopping that message.* Each host can, with the button under it
+    (`src/buttonMenu/checkinReminders.ts`) or on Check-in reminders in the
+    account menu (`/host/checkin-reminders`), and turn it back on in the same
+    two places. One row per Meetup member id in `checkin_reminder_choices`
+    (created on first use); no row means On. The choice is read before
+    anything is looked up about a host and again right before the claim; one
+    that cannot be read sends nothing and is tried again. It stops only this
+    message: answers about host and co-host requests never look at it.
 - **Reused picture check (flag `reused-picture`, ships Off).** Asks
   leadership to compare when a group member's Meetup profile picture looks
   like the photo on an active ban record, also when it was resized or

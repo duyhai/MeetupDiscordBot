@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   CheckinNote,
-  NOTE_LAST_LINE,
   checkinNoteEntry,
   plainForDiscord,
   sendCheckinNote,
@@ -12,7 +11,8 @@ const base = {
   eventId: '900',
   eventTitle: 'Sample Dumpling Night',
   eventUrl: 'https://www.meetup.com/sample/events/900/',
-  hostId: '4242',
+  sentBy: '4242',
+  via: 'host' as const,
 };
 const notSure: CheckinNote = { ...base, kind: 'not-sure', memberId: '1002' };
 const notOnList = (text = ''): CheckinNote => ({
@@ -26,7 +26,7 @@ describe('checkinNoteEntry', () => {
     const entry = checkinNoteEntry(notSure);
     expect(entry).toEqual({
       title: 'Check-in: host was not sure about a photo',
-      description: NOTE_LAST_LINE,
+      description: 'The host has been told not to confront anyone.',
       fields: [
         {
           name: 'Event',
@@ -35,6 +35,8 @@ describe('checkinNoteEntry', () => {
         },
         { name: 'Host', value: 'Meetup member 4242', inline: true },
         { name: 'Attendee', value: 'Meetup member 1002', inline: true },
+        // Its lines are tested in noteLinks.test.ts.
+        { name: 'Open', value: expect.any(String) as string },
       ],
     });
   });
@@ -46,6 +48,7 @@ describe('checkinNoteEntry', () => {
       'Event',
       'Host',
       'Attendee',
+      'Open',
     ]);
   });
 
@@ -53,6 +56,7 @@ describe('checkinNoteEntry', () => {
     expect(checkinNoteEntry(notOnList()).fields?.map((f) => f.name)).toEqual([
       'Event',
       'Host',
+      'Open',
     ]);
     const entry = checkinNoteEntry(notOnList('  red jacket, came with Bao  '));
     expect(entry.title).toBe('Check-in: someone not on the list');
@@ -62,6 +66,32 @@ describe('checkinNoteEntry', () => {
     });
   });
 
+  it('a note from leadership says so, and calls nobody the host', () => {
+    const from = { via: 'leadership' as const };
+    const entry = checkinNoteEntry({ ...notSure, ...from });
+    expect(entry.title).toBe('Check-in: leadership was not sure about a photo');
+    expect(entry.description).toBe(
+      'They have been told not to confront anyone.',
+    );
+    expect(entry.fields?.[1]).toEqual({
+      name: 'Sent by leadership',
+      value: 'Meetup member 4242',
+      inline: true,
+    });
+    for (const note of [
+      { ...notSure, ...from },
+      { ...notSure, ...from, kind: 'pass-on' as const },
+      { ...notOnList('red jacket'), ...from },
+      { ...notOnList('red jacket'), ...from, kind: 'not-on-list-add' as const },
+    ] as CheckinNote[]) {
+      const shown = checkinNoteEntry(note);
+      // The address of the page has "/host/" in it; the words do not.
+      expect(JSON.stringify(shown).replaceAll('/host/', '/')).not.toMatch(
+        /\bhost\b/i,
+      );
+    }
+  });
+
   it('added words are their own note: the event, the host and the words', () => {
     const entry = checkinNoteEntry({
       ...base,
@@ -69,7 +99,7 @@ describe('checkinNoteEntry', () => {
       text: ' red jacket ',
     });
     expect(entry.title).toBe('Check-in: more about someone not on the list');
-    expect(entry.fields?.map((f) => [f.name, f.value]).slice(1)).toEqual([
+    expect(entry.fields?.map((f) => [f.name, f.value]).slice(1, 3)).toEqual([
       ['Host', 'Meetup member 4242'],
       ['What the host saw', 'red jacket'],
     ]);
@@ -163,82 +193,160 @@ describe('plainForDiscord', () => {
   });
 });
 
+it('a note says which person who is not on the list, and so do words added to it', () => {
+  const title = (kind: 'not-on-list' | 'not-on-list-add', person?: number) =>
+    checkinNoteEntry({ ...base, kind, text: 'red jacket', person }).title;
+  expect(title('not-on-list', 2)).toBe('Check-in: person 2 is not on the list');
+  expect(title('not-on-list-add', 2)).toBe(
+    'Check-in: more about person 2, who is not on the list',
+  );
+  // From before numbers were kept.
+  expect(title('not-on-list')).toBe('Check-in: someone not on the list');
+  expect(title('not-on-list-add')).toBe(
+    'Check-in: more about someone not on the list',
+  );
+  // A number and nothing else about them: the fields are the same.
+  expect(
+    checkinNoteEntry({
+      ...base,
+      kind: 'not-on-list',
+      text: '',
+      person: 2,
+    }).fields?.map((f) => f.name),
+  ).toEqual(['Event', 'Host', 'Open']);
+});
+
 describe('sendCheckinNote', () => {
-  const deps = (claimed: 'claimed' | 'already' | 'limit' = 'claimed') => ({
+  const deps = (
+    state: 'claimed' | 'already' | 'sending' | 'limit' | 'moved' = 'claimed',
+  ) => ({
     post: vi.fn().mockResolvedValue(true),
-    claim: vi.fn().mockResolvedValue(claimed),
+    claim: vi.fn().mockResolvedValue({ state, id: '7', person: 2 }),
+    sent: vi.fn().mockResolvedValue(undefined),
     release: vi.fn().mockResolvedValue(undefined),
   });
 
-  it('claims, then posts the entry', async () => {
+  it('claims, posts the entry, then records that it went', async () => {
     const d = deps();
-    expect(await sendCheckinNote(d, notSure)).toBe('sent');
+    expect(await sendCheckinNote(d, notSure)).toMatchObject({
+      sent: 'sent',
+      id: '7',
+    });
     expect(d.claim).toHaveBeenCalledWith({
       eventId: '900',
       kind: 'not-sure',
       memberId: '1002',
       sentBy: '4242',
     });
-    expect(d.post).toHaveBeenCalledWith(checkinNoteEntry(notSure));
+    expect(d.post).toHaveBeenCalledWith({
+      ...checkinNoteEntry(notSure),
+      nonce: expect.any(String) as string,
+    });
+    expect(d.sent).toHaveBeenCalledWith('7');
+    expect(d.release).not.toHaveBeenCalled();
   });
 
-  it('a second not-sure for the same member is already-sent and posts nothing', async () => {
-    const d = deps('already');
-    expect(await sendCheckinNote(d, notSure)).toBe('already-sent');
-    expect(d.post).not.toHaveBeenCalled();
-  });
-
-  it('a not-on-the-list note past the limit is limit and posts nothing', async () => {
-    const d = deps('limit');
-    expect(await sendCheckinNote(d, notOnList('x'))).toBe('limit');
-    expect(d.claim).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: 'not-on-list', memberId: null }),
+  it('posts the number the store gave, never one it was handed', async () => {
+    const d = deps();
+    await sendCheckinNote(d, { ...notOnList('x'), person: 9 } as CheckinNote);
+    expect((d.post.mock.calls[0][0] as { title: string }).title).toBe(
+      'Check-in: person 2 is not on the list',
     );
-    expect(d.post).not.toHaveBeenCalled();
   });
+
+  it("carries one mark for Discord however often it is sent, and never another note's", async () => {
+    const nonceOf = async (note: CheckinNote, id: string, person?: number) => {
+      const d = deps();
+      d.claim.mockResolvedValue({ state: 'claimed', id, person });
+      await sendCheckinNote(d, note);
+      return (d.post.mock.calls[0][0] as { nonce: string }).nonce;
+    };
+    const add: CheckinNote = { ...base, kind: 'not-on-list-add', text: 'x' };
+    const all = [
+      await nonceOf(notSure, '1'),
+      await nonceOf({ ...notSure, kind: 'pass-on' }, '2'),
+      await nonceOf({ ...notSure, memberId: '1003' }, '3'),
+      await nonceOf({ ...notSure, eventId: '901' }, '4'),
+      await nonceOf(notOnList(), '5', 1),
+      await nonceOf(notOnList(), '6', 2),
+      await nonceOf(add, '7', 1),
+      await nonceOf(add, '8', 1),
+    ];
+    expect(new Set(all).size).toBe(all.length);
+    // Sent again as a new row, the same person's note is the same note.
+    expect(await nonceOf(notOnList(), '9', 1)).toBe(all[4]);
+    expect(await nonceOf(notSure, '1')).toBe(all[0]);
+    // What Discord takes, and nothing readable in it.
+    all.forEach((nonce) => {
+      expect(nonce.length).toBeLessThanOrEqual(25);
+      expect(nonce).not.toContain('1002');
+    });
+  });
+
+  it.each([
+    ['already', 'already-sent'],
+    ['sending', 'sending'],
+    ['limit', 'limit'],
+    ['moved', 'moved'],
+  ] as const)(
+    'a claim that is %s is %s and posts nothing',
+    async (state, sent) => {
+      const d = deps(state);
+      expect(await sendCheckinNote(d, notOnList('x'))).toEqual({
+        sent,
+        id: '7',
+        person: 2,
+      });
+      expect(d.claim).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'not-on-list', memberId: null }),
+      );
+      expect(d.post).not.toHaveBeenCalled();
+    },
+  );
 
   it('added words are claimed as an addition, never as a note', async () => {
     const d = deps();
     const add: CheckinNote = { ...base, kind: 'not-on-list-add', text: 'x' };
-    expect(await sendCheckinNote(d, add)).toBe('sent');
+    expect((await sendCheckinNote(d, add)).sent).toBe('sent');
     expect(d.claim).toHaveBeenCalledWith({
       eventId: '900',
       kind: 'not-on-list-add',
       memberId: null,
       sentBy: '4242',
     });
-    const full = deps('limit');
-    expect(await sendCheckinNote(full, add)).toBe('limit');
-    expect(full.post).not.toHaveBeenCalled();
   });
 
   it('a post that fails or throws gives the claim back and says not-sent', async () => {
-    const claimed = {
-      eventId: '900',
-      kind: 'not-sure',
-      memberId: '1002',
-      sentBy: '4242',
-    };
     const failed = { ...deps(), post: vi.fn().mockResolvedValue(false) };
     const threw = {
       ...deps(),
       post: vi.fn().mockRejectedValue(new Error('x')),
     };
-    expect(await sendCheckinNote(failed, notSure)).toBe('not-sent');
-    expect(failed.release).toHaveBeenCalledWith(claimed);
-    expect(await sendCheckinNote(threw, notSure)).toBe('not-sent');
-    expect(threw.release).toHaveBeenCalledWith(claimed);
-    // A note that went is never given back.
-    const fine = deps();
-    expect(await sendCheckinNote(fine, notSure)).toBe('sent');
-    expect(fine.release).not.toHaveBeenCalled();
+    for (const d of [failed, threw]) {
+      // eslint-disable-next-line no-await-in-loop
+      expect((await sendCheckinNote(d, notSure)).sent).toBe('not-sent');
+      expect(d.release).toHaveBeenCalledWith('7');
+      expect(d.sent).not.toHaveBeenCalled();
+    }
     // The claim that cannot be given back is still not-sent, never a throw.
     const stuck = {
       ...deps(),
       post: vi.fn().mockResolvedValue(false),
       release: vi.fn().mockRejectedValue(new Error('down')),
     };
-    expect(await sendCheckinNote(stuck, notSure)).toBe('not-sent');
+    expect((await sendCheckinNote(stuck, notSure)).sent).toBe('not-sent');
+  });
+
+  it('a posted note is recorded as posted, tried twice, and is sent whatever comes of that', async () => {
+    const d = {
+      ...deps(),
+      sent: vi.fn().mockRejectedValueOnce(new Error('x')),
+    };
+    expect((await sendCheckinNote(d, notSure)).sent).toBe('sent');
+    expect(d.sent).toHaveBeenCalledTimes(2);
+    const down = { ...deps(), sent: vi.fn().mockRejectedValue(new Error('x')) };
+    expect((await sendCheckinNote(down, notSure)).sent).toBe('sent');
+    expect(down.release).not.toHaveBeenCalled();
   });
 
   it('rejects when the store cannot say', async () => {

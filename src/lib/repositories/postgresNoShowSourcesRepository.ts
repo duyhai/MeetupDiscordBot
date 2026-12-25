@@ -266,6 +266,17 @@ const marksPrintSql = (where: string) => `
       ',' ORDER BY event_id COLLATE "C", member_id COLLATE "C"), ''))
     FROM event_checkin_marks m WHERE ${where})`;
 
+/** Whether the stored report `r` names the person of `a` at that event. */
+const namesSql = (a: string) => {
+  const event = `jsonb_build_object('id', ${a}.event_id)`;
+  const member = `jsonb_build_object('id', ${a}.member_id)`;
+  const entry = `jsonb_build_array(jsonb_build_object('event', ${event}, 'member', ${member}))`;
+  return `(r.payload->'differences' @> ${entry}
+    OR r.payload->'forgiven' @> ${entry}
+    OR r.payload->'cases' @> jsonb_build_array(jsonb_build_object(
+      'member', ${member}, 'counted', jsonb_build_array(${event}))))`;
+};
+
 const toFacts = (
   row: Pick<FactsRow, 'marks' | 'decisions' | 'forgiveness'>,
 ) => ({
@@ -744,19 +755,11 @@ export class PostgresNoShowSourcesRepository {
          FROM report_snapshots r
         WHERE r.report_type = 'no_show' AND r.superseded_by IS NULL
           AND r.period BETWEEN $1::date AND $3::date
-          AND EXISTS (SELECT 1 FROM answers a,
-              LATERAL (SELECT jsonb_build_array(jsonb_build_object(
-                  'event', jsonb_build_object('id', a.event_id),
-                  'member', jsonb_build_object('id', a.member_id))) AS entry) e
+          AND EXISTS (SELECT 1 FROM answers a
             WHERE a.nth > COALESCE((r.payload->'siteRead'->>a.log)::int, 0)
               AND (r.period >= $2::date
                 OR r.payload->'siteRead'->'eventIds' ? a.event_id
-                OR r.payload->'differences' @> e.entry
-                OR r.payload->'forgiven' @> e.entry
-                OR r.payload->'cases' @> jsonb_build_array(jsonb_build_object(
-                  'member', jsonb_build_object('id', a.member_id),
-                  'counted', jsonb_build_array(
-                    jsonb_build_object('id', a.event_id))))))
+                OR ${namesSql('a')}))
         ORDER BY r.period DESC`,
       [
         periodDate(input.first),
@@ -782,5 +785,56 @@ export class PostgresNoShowSourcesRepository {
       [periodDate(period)],
     );
     return rows[0]?.changed === true;
+  }
+
+  /**
+   * What marks corrected after their check-in had closed have changed since
+   * the reports were built (only leadership can, src/lib/checkin/late.ts).
+   * `months`: from `first`, older than `previous`, whose own marks are not
+   * the ones the report was built from, or that name someone at an event
+   * where their mark has changed since (as monthsDecidedSince does for an
+   * answer). `previous`: whether last month's cards, which count 12 months,
+   * were built before such a change. A minute of doubt counts as before.
+   */
+  async lateCorrections(input: {
+    first: Period;
+    previous: Period;
+  }): Promise<{ months: Period[]; previous: boolean }> {
+    const { rows } = await this.pool.query<{
+      period_key: string;
+      is_previous: boolean;
+    }>(
+      `WITH reports AS (
+         SELECT period, built_at, payload, payload->'siteRead' AS read
+           FROM report_snapshots
+          WHERE report_type = 'no_show' AND superseded_by IS NULL
+            AND period BETWEEN $1::date AND $2::date),
+       changes AS (
+         SELECT event_id, member_id, at FROM event_checkin_log
+          WHERE NOT refused AND old_answer IS DISTINCT FROM new_answer)
+       SELECT to_char(r.period, 'YYYY-MM') AS period_key,
+              r.period = $2::date AS is_previous
+         FROM reports r
+        WHERE r.read IS NOT NULL
+          AND CASE WHEN r.period < $2::date
+            THEN ${marksPrintSql(`event_id IN (SELECT jsonb_array_elements_text(
+                        r.read->'eventIds'))`)} <> r.read->>'marks'
+              OR EXISTS (SELECT 1 FROM changes l
+                WHERE l.at > r.built_at - interval '1 minute'
+                  AND ${namesSql('l')})
+            ELSE EXISTS (SELECT 1 FROM changes l
+                 JOIN reports o ON o.period < r.period
+                  AND o.read->'eventIds' ? l.event_id
+                WHERE l.at > r.built_at - interval '1 minute')
+            END
+        ORDER BY r.period DESC`,
+      [periodDate(input.first), periodDate(input.previous)],
+    );
+    return {
+      months: rows
+        .filter((row) => !row.is_previous)
+        .map((row) => parsePeriodKey(row.period_key)),
+      previous: rows.some((row) => row.is_previous),
+    };
   }
 }

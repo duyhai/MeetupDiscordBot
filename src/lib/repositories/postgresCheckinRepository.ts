@@ -97,7 +97,8 @@ const NOTES_ONCE_INDEX = `UNIQUE INDEX event_checkin_notes_once
  * leadership's records about a member (tst/lib/checkin/isolation.test.ts).
  *
  * - member_photo_checks: who has been checked against their Meetup photo.
- *   `source` and `batch_id` leave room for a leadership backfill later.
+ *   `source` 'backfill' and `batch_id`: marked by leadership from their list
+ *   of people they know, until a host is not sure about them.
  * - event_checkin_marks: the current answer for one person at one event.
  * - event_checkin_log: every change to a mark, and every answer given
  *   again (old and new the same), append-only. `refused`: a mark that was
@@ -105,10 +106,24 @@ const NOTES_ONCE_INDEX = `UNIQUE INDEX event_checkin_notes_once
  *   `automatic` on either: nobody pressed anything, a host was counted as
  *   here when they opened check-in. `client` and `client_seq` say which
  *   sign-in (a marker that names nobody) sent a change and in what order.
+ * - event_checkin_doubts: which host was not sure about whose photo, and
+ *   when. Kept apart from the marks, because the doubt outlives them: a
+ *   later "here" or "no-show" does not answer it, and a "not sure" that was
+ *   refused as a mark is still one. Whoever reads it counts a "not-sure" in
+ *   the marks too, which an earlier version stored without a line here.
+ *   `withdrawn`: that host matched the photo after all, so leadership need
+ *   not hear of it any more. A doubt that is not withdrawn and has no sent
+ *   note is one leadership still has to hear about (waitingDoubts).
+ *   `by_leadership`: not a host of the event but leadership looking in, so
+ *   that a note sent later calls them what they are.
  * - event_checkin_state: whether the host pressed Finish.
  * - event_checkin_notes: which quiet notes were sent, so one is not sent
  *   twice. It never holds the host's words. Its two checks are re-made when
  *   they lack a note kind, so a table made before one was added accepts it.
+ *   `state`: on its way, posted, or not posted (kept, so its number is never
+ *   given to somebody else). `person_no`: which person who is not on the
+ *   list, counted from 1 at each event; empty on notes from before it.
+ *   `once`: the form it came from, so the same form sent twice is one note.
  *
  * Tables that are up to date are only read (addColumnSql and the two after it).
  */
@@ -144,6 +159,15 @@ ${addColumnSql('event_checkin_log', 'client', 'TEXT')}
 ${addColumnSql('event_checkin_log', 'client_seq', 'BIGINT')}
 ${addColumnSql('event_checkin_log', 'refused', 'BOOLEAN NOT NULL DEFAULT false')}
 ${addIndexSql('event_checkin_log_event', 'INDEX event_checkin_log_event ON event_checkin_log (event_id, id)')}
+CREATE TABLE IF NOT EXISTS event_checkin_doubts (
+  event_id   TEXT NOT NULL CHECK (event_id ~ ${EVENT_ID_SQL}),
+  member_id  TEXT NOT NULL CHECK (member_id ~ ${MEETUP_ID_SQL}),
+  host_id    TEXT NOT NULL CHECK (host_id ~ ${MEETUP_ID_SQL}),
+  doubted_at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (event_id, member_id, host_id)
+);
+${addColumnSql('event_checkin_doubts', 'withdrawn', 'BOOLEAN NOT NULL DEFAULT false')}
+${addColumnSql('event_checkin_doubts', 'by_leadership', 'BOOLEAN NOT NULL DEFAULT false')}
 CREATE TABLE IF NOT EXISTS event_checkin_state (
   event_id    TEXT PRIMARY KEY CHECK (event_id ~ ${EVENT_ID_SQL}),
   finished_at TIMESTAMPTZ,
@@ -159,6 +183,9 @@ CREATE TABLE IF NOT EXISTS event_checkin_notes (
   sent_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
   CHECK (${NAMELESS_CHECK})
 );
+${addColumnSql('event_checkin_notes', 'state', "TEXT NOT NULL DEFAULT 'sent' CHECK (state IN ('sending', 'sent', 'failed'))")}
+${addColumnSql('event_checkin_notes', 'person_no', 'INTEGER')}
+${addColumnSql('event_checkin_notes', 'once', 'TEXT')}
 ${renewCheckSql('event_checkin_notes', 'event_checkin_notes_kind_check', NOTE_KINDS, `kind IN (${sqlList(NOTE_KINDS)})`)}
 ${renewCheckSql('event_checkin_notes', 'event_checkin_notes_check', NAMELESS_KINDS, NAMELESS_CHECK)}
 ${addIndexSql('event_checkin_notes_once', NOTES_ONCE_INDEX)}
@@ -250,6 +277,178 @@ export class CheckinUnseenError extends Error {
 /** What a mark came to: the one that stands, or why it was refused. */
 type MarkOutcome = CheckinMark | CheckinStaleError | CheckinUnseenError | null;
 
+/** The same form sent again within this long is the same note. */
+const SAME_FORM = "interval '10 seconds'";
+/** A note still on its way after this long was cut off: it may go again. */
+const CUT_OFF = "interval '5 minutes'";
+/** A note that did not go: it failed, or was cut off (the site stopped). */
+const NOT_GONE = `(state = 'failed' OR
+  (state = 'sending' AND sent_at <= now() - ${CUT_OFF}))`;
+
+/** A "not sure" about somebody's photo, and who said it. */
+interface Doubt {
+  eventId: string;
+  memberId: string;
+  host: string;
+  at: Date;
+  /** Whether they are a host of the event (as when absent), or looking in. */
+  via?: 'host' | 'leadership';
+}
+
+/**
+ * Whether this sign-in took a "not sure" back after it: a later answer of
+ * its own that was accepted, and removed the mark or matched the photo.
+ */
+async function tookBack(
+  client: pg.PoolClient,
+  mark: {
+    eventId: string;
+    memberId: string;
+    sent: { client: string; seq: number };
+  },
+): Promise<'removed' | 'matched' | null> {
+  const { rows } = await client.query<{ new_answer: 'matched' | null }>(
+    `SELECT new_answer FROM event_checkin_log
+      WHERE event_id = $1 AND member_id = $2
+        AND client = $3 AND client_seq > $4 AND NOT refused
+        AND (new_answer IS NULL OR new_answer = 'matched')
+      ORDER BY new_answer NULLS FIRST LIMIT 1`,
+    [mark.eventId, mark.memberId, mark.sent.client, mark.sent.seq],
+  );
+  return rows.length > 0 ? (rows[0].new_answer ?? 'removed') : null;
+}
+
+/**
+ * When a host gave the answer of the mark `m`. A decision about a no-show
+ * that is taken back puts the answer back with the time of that change, but
+ * nobody looked at the photo then. Only `matched` and `not-sure` need it.
+ */
+export const hostSaidAtSql = (m: string) => `COALESCE((
+  SELECT l.at FROM event_checkin_log l
+   WHERE l.event_id = ${m}.event_id AND l.member_id = ${m}.member_id
+     AND l.new_answer = ${m}.answer
+     AND l.old_answer IS DISTINCT FROM l.new_answer
+     AND l.actor NOT LIKE 'leadership:%'
+   ORDER BY l.id DESC LIMIT 1), ${m}.marked_at)`;
+
+/** The same host's doubt again: the newer one counts, withdrawn or not. */
+const NEWER_DOUBT = `
+  doubted_at = GREATEST(event_checkin_doubts.doubted_at, EXCLUDED.doubted_at),
+  withdrawn = event_checkin_doubts.withdrawn
+    AND EXCLUDED.doubted_at <= event_checkin_doubts.doubted_at`;
+
+/** Before a "not sure" is replaced: its host's doubt is kept, as old as it is. */
+async function keepStandingDoubt(
+  client: pg.PoolClient,
+  eventId: string,
+  memberId: string,
+): Promise<void> {
+  await client.query(
+    `INSERT INTO event_checkin_doubts (event_id, member_id, host_id, doubted_at)
+     SELECT event_id, member_id, marked_by, ${hostSaidAtSql('m')}
+       FROM event_checkin_marks m
+      WHERE event_id = $1 AND member_id = $2 AND answer = 'not-sure'
+     ON CONFLICT (event_id, member_id, host_id) DO UPDATE SET ${NEWER_DOUBT}`,
+    [eventId, memberId],
+  );
+}
+
+/** A host's doubt about a photo: kept until a later match. */
+async function keepDoubt(client: pg.PoolClient, doubt: Doubt): Promise<void> {
+  await client.query(
+    `INSERT INTO event_checkin_doubts
+       (event_id, member_id, host_id, doubted_at, by_leadership)
+     VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (event_id, member_id, host_id) DO UPDATE
+       SET ${NEWER_DOUBT},
+           by_leadership = CASE
+             WHEN EXCLUDED.doubted_at >= event_checkin_doubts.doubted_at
+             THEN EXCLUDED.by_leadership
+             ELSE event_checkin_doubts.by_leadership END`,
+    [
+      doubt.eventId,
+      doubt.memberId,
+      doubt.host,
+      doubt.at,
+      doubt.via === 'leadership',
+    ],
+  );
+}
+
+/** That host matched the photo after all, and after `upTo` when given. */
+async function withdrawDoubt(
+  client: pg.PoolClient,
+  doubt: Pick<Doubt, 'eventId' | 'memberId' | 'host'>,
+  upTo: Date | null = null,
+): Promise<void> {
+  await client.query(
+    `UPDATE event_checkin_doubts SET withdrawn = true
+      WHERE event_id = $1 AND member_id = $2 AND host_id = $3
+        AND ($4::timestamptz IS NULL OR doubted_at <= $4)`,
+    [doubt.eventId, doubt.memberId, doubt.host, upTo],
+  );
+}
+
+/**
+ * A host was not sure. It overrules leadership's list ('backfill'), so the
+ * next host is asked again, and keeps the person off that list. The lock
+ * waits for a save under way, which holds this table, so its row is seen
+ * here, and the next save sees the doubt.
+ */
+async function takeDoubt(client: pg.PoolClient, doubt: Doubt): Promise<void> {
+  await client.query('LOCK TABLE event_checkin_marks IN ROW EXCLUSIVE MODE');
+  await client.query(
+    `DELETE FROM member_photo_checks
+      WHERE meetup_member_id = $1 AND source = 'backfill'`,
+    [doubt.memberId],
+  );
+  await keepDoubt(client, doubt);
+}
+
+/**
+ * A "not sure" that arrives after later answers of the same sign-in, or that
+ * can be no mark. It counts, unless that sign-in has taken it back since.
+ *
+ * Taken back by a match that is not there any more (leadership corrected
+ * it): the doubt counts for the photo again, as one that was stored before
+ * the match does. It is no news for leadership: its host settled it.
+ */
+async function takeLateDoubt(
+  client: pg.PoolClient,
+  doubt: Doubt,
+  sent?: { client: string; seq: number },
+): Promise<void> {
+  const { eventId, memberId } = doubt;
+  const back = sent && (await tookBack(client, { eventId, memberId, sent }));
+  if (!back) {
+    await takeDoubt(client, doubt);
+    return;
+  }
+  if (back === 'removed') {
+    return;
+  }
+  const matched = await client.query(
+    `SELECT 1 FROM event_checkin_marks
+      WHERE event_id = $1 AND member_id = $2 AND answer = 'matched'`,
+    [eventId, memberId],
+  );
+  if (matched.rows.length > 0) {
+    return;
+  }
+  // That host was not sure again since: that newer doubt counts, and its
+  // note may still have to go.
+  const newer = await client.query(
+    `SELECT 1 FROM event_checkin_doubts
+      WHERE event_id = $1 AND member_id = $2 AND host_id = $3
+        AND NOT withdrawn`,
+    [eventId, memberId, doubt.host],
+  );
+  if (newer.rows.length === 0) {
+    await takeDoubt(client, doubt);
+    await withdrawDoubt(client, doubt, doubt.at);
+  }
+}
+
 /** One writer per event and member at a time, until the transaction ends. */
 export async function lockCheckinMark(
   client: pg.PoolClient,
@@ -300,6 +499,10 @@ async function followPhotoCheck(
  * id), when, and both answers; `marked_by` stays the host who made the mark.
  * It is a change like any other: a page or a phone that still has the old
  * answer cannot put it back unseen (`mark`).
+ *
+ * It says nothing about a photo. A host's doubt stays when their "not sure"
+ * is changed, and what comes back is as old as when the host said it: a
+ * match brings its photo check back only if no host was not sure since.
  */
 export async function correctCheckinMark(
   client: pg.PoolClient,
@@ -314,6 +517,9 @@ export async function correctCheckinMark(
   },
 ): Promise<void> {
   const { eventId, memberId, from, to, by, at } = change;
+  if (from === 'not-sure') {
+    await keepStandingDoubt(client, eventId, memberId);
+  }
   const { rows } = await client.query<{ marked_by: string }>(
     `UPDATE event_checkin_marks
         SET answer = $3, marked_at = $4, automatic = false
@@ -327,26 +533,27 @@ export async function correctCheckinMark(
      VALUES ($1, $2, $3, $4, $5, $6)`,
     [eventId, memberId, from, to, `leadership:${by}`, at],
   );
-  // One that comes back is as old as the host's own mark.
-  const checked =
-    to === 'matched'
-      ? await client.query<{ at: string }>(
-          `SELECT at::text AS at FROM event_checkin_log
-            WHERE event_id = $1 AND member_id = $2 AND new_answer = 'matched'
-              AND old_answer IS DISTINCT FROM new_answer
-              AND actor NOT LIKE 'leadership:%'
-            ORDER BY id DESC LIMIT 1`,
-          [eventId, memberId],
-        )
-      : undefined;
+  let checkedAt = at;
+  if (to === 'matched') {
+    const said = await client.query<{ at: string; doubted: boolean }>(
+      `SELECT at::text AS at,
+              EXISTS (SELECT 1 FROM event_checkin_doubts d
+                       WHERE d.member_id = $2 AND d.doubted_at >= said.at)
+              OR EXISTS (SELECT 1 FROM event_checkin_marks n
+                          WHERE n.member_id = $2 AND n.answer = 'not-sure'
+                            AND ${hostSaidAtSql('n')} >= said.at) AS doubted
+         FROM (SELECT ${hostSaidAtSql('m')} AS at FROM event_checkin_marks m
+                WHERE event_id = $1 AND member_id = $2) said`,
+      [eventId, memberId],
+    );
+    if (said.rows[0].doubted) {
+      return;
+    }
+    checkedAt = said.rows[0].at;
+  }
   await followPhotoCheck(
     client,
-    {
-      eventId,
-      memberId,
-      markedBy: rows[0].marked_by,
-      at: checked?.rows[0]?.at ?? at,
-    },
+    { eventId, memberId, markedBy: rows[0].marked_by, at: checkedAt },
     from,
     to,
   );
@@ -448,9 +655,24 @@ export class PostgresCheckinRepository {
    * the page came to be old. Two differences do not count: this sign-in gave
    * the stored answer too, or nobody did (an automatic mark).
    *
+   * A `not-sure` counts even when it is refused as a mark, or changes
+   * nothing: leadership's mark of the person goes and the doubt is kept
+   * (event_checkin_doubts). Only taking the mark away again ends it, and
+   * only for the host who does so. One that arrives after a later answer of
+   * the same sign-in counts too, unless that answer was accepted and took it
+   * back (tookBack): one that was refused answers nothing.
+   *
+   * `late`: leadership corrects a mark nobody else can any more
+   * (src/lib/checkin/late.ts). There must be a mark to correct, and it can
+   * be taken away after Finish: that is only asked for someone who has left
+   * the list, whom Finish does not count. It is about who came, not about a
+   * photo: every doubt stays, also the corrector's own from the door. A
+   * match that is changed is taken back with its photo check, so an earlier
+   * doubt counts again.
+   *
    * Only `matched` records a photo check (source `host`, this event). Any
    * change away from `matched` removes that record again, but only the one
-   * this event made: a backfill's, leadership's or an earlier event's stays.
+   * this event made: leadership's (`backfill`) or an earlier event's stays.
    */
   async mark(input: {
     eventId: string;
@@ -464,6 +686,10 @@ export class PostgresCheckinRepository {
     sent?: { client: string; seq: number };
     /** The answer the page was showing; absent when it did not say. */
     seen?: CheckinAnswer | null;
+    /** Leadership corrects a mark that is there. */
+    late?: true;
+    /** Whether `markedBy` is a host of the event (as when absent). */
+    via?: 'host' | 'leadership';
   }): Promise<CheckinMark | null> {
     const { eventId, memberId, answer, markedBy, sent } = input;
     if (
@@ -493,6 +719,27 @@ export class PostgresCheckinRepository {
         const standing =
           current.rows.length > 0 ? toMark(current.rows[0]) : null;
         const old = standing?.answer ?? null;
+        const theirs = {
+          eventId,
+          memberId,
+          host: markedBy,
+          at,
+          via: input.via,
+        };
+        /** Called once this answer is known to count as what its host saw. */
+        const aboutThePhoto = async (): Promise<void> => {
+          if (answer === 'not-sure') {
+            await takeDoubt(client, theirs);
+          } else if (answer === 'matched') {
+            await withdrawDoubt(client, theirs);
+          }
+        };
+        /** The same for an answer that is refused: only a doubt counts. */
+        const doubtOnly = async (): Promise<void> => {
+          if (answer === 'not-sure') {
+            await aboutThePhoto();
+          }
+        };
         /** The log's line for this mark; `to` is what stands after it. */
         const log = (to: CheckinAnswer | null, refused = false) =>
           client.query(
@@ -528,18 +775,26 @@ export class PostgresCheckinRepository {
             [eventId, memberId, sent.client, sent.seq],
           );
           if (later.rows.length > 0) {
+            if (answer === 'not-sure') {
+              // Whatever stands now, a co-host's match included.
+              await takeLateDoubt(client, theirs, sent);
+            }
             return later.rows[0].refused && old !== answer
               ? new CheckinUnseenError(standing)
               : standing;
           }
         }
         if (old === answer && standing?.automatic !== true) {
+          await aboutThePhoto();
           if (sent || answer !== null) {
             await log(answer);
           }
           return standing;
         }
-        if (answer === null) {
+        if (input.late && old === null) {
+          return refuse(new CheckinUnseenError(null));
+        }
+        if (answer === null && !input.late) {
           const state = await client.query(
             `SELECT 1 FROM event_checkin_state
               WHERE event_id = $1 AND finished_at IS NOT NULL`,
@@ -559,6 +814,7 @@ export class PostgresCheckinRepository {
             [eventId, memberId, at, sent?.client ?? null],
           );
           if ((newer.rowCount ?? 0) > 0) {
+            await doubtOnly();
             return refuse(new CheckinStaleError());
           }
         }
@@ -580,8 +836,13 @@ export class PostgresCheckinRepository {
             [eventId, memberId, sent?.client ?? null],
           );
           if (own.rows[0]?.own !== true) {
+            await doubtOnly();
             return refuse(new CheckinUnseenError(standing));
           }
+        }
+        // The mark goes, the doubt stays, unless its own host takes it back.
+        if (old === 'not-sure') {
+          await keepStandingDoubt(client, eventId, memberId);
         }
         let made: CheckinMark | null = null;
         if (answer === null) {
@@ -608,6 +869,14 @@ export class PostgresCheckinRepository {
           old,
           answer,
         );
+        if (old === 'not-sure' && answer === null && !input.late) {
+          await client.query(
+            `DELETE FROM event_checkin_doubts
+              WHERE event_id = $1 AND member_id = $2 AND host_id = $3`,
+            [eventId, memberId, markedBy],
+          );
+        }
+        await aboutThePhoto();
         return made;
       },
     );
@@ -615,6 +884,97 @@ export class PostgresCheckinRepository {
       throw done;
     }
     return done;
+  }
+
+  /**
+   * A "not sure" that cannot be stored as a mark (nobody can tell when it
+   * was made, the person left the list, check-in has closed): the doubt
+   * counts all the same, unless this sign-in has taken it back since. It
+   * writes no mark, no photo check and no line in the log.
+   */
+  async doubt(
+    input: Doubt & {
+      /** Which sign-in sent it, and its place among that sign-in's marks. */
+      sent?: { client: string; seq: number };
+    },
+  ): Promise<void> {
+    if (
+      !EVENT_ID.test(input.eventId) ||
+      !MEETUP_ID.test(input.memberId) ||
+      !MEETUP_ID.test(input.host)
+    ) {
+      throw new RangeError('not a check-in doubt');
+    }
+    await inDashboardTransaction(
+      this.pool,
+      'check-in doubt transaction',
+      async (client) => {
+        await lockCheckinMark(client, input.eventId, input.memberId);
+        await takeLateDoubt(client, input, input.sent);
+      },
+    );
+  }
+
+  /** Whether this host's "not sure" about them counts, and is not withdrawn. */
+  async doubtStands(input: {
+    eventId: string;
+    memberId: string;
+    host: string;
+  }): Promise<boolean> {
+    const { rowCount } = await this.pool.query(
+      `SELECT 1 FROM event_checkin_doubts
+        WHERE event_id = $1 AND member_id = $2 AND host_id = $3
+          AND NOT withdrawn`,
+      [input.eventId, input.memberId, input.host],
+    );
+    return (rowCount ?? 0) > 0;
+  }
+
+  /**
+   * The doubts leadership still has to hear about: not withdrawn, and with
+   * no note posted or on its way. One for each person at an event, the
+   * first host's, oldest first. `without`: events to leave out.
+   */
+  async waitingDoubts(
+    since: Date,
+    limit: number,
+    without: readonly string[] = [],
+  ): Promise<
+    {
+      eventId: string;
+      memberId: string;
+      host: string;
+      via: 'host' | 'leadership';
+    }[]
+  > {
+    const { rows } = await this.pool.query<{
+      event_id: string;
+      member_id: string;
+      host_id: string;
+      by_leadership: boolean;
+    }>(
+      `SELECT event_id, member_id, host_id, by_leadership FROM (
+         SELECT DISTINCT ON (d.event_id, d.member_id)
+                d.event_id, d.member_id, d.host_id, d.doubted_at, d.by_leadership
+           FROM event_checkin_doubts d
+          WHERE NOT d.withdrawn AND d.doubted_at >= $1
+            AND d.event_id <> ALL($3::text[])
+            AND NOT EXISTS (
+              SELECT 1 FROM event_checkin_notes n
+               WHERE n.event_id = d.event_id AND n.member_id = d.member_id
+                 AND n.kind = 'not-sure'
+                 AND (n.state = 'sent' OR
+                      (n.state = 'sending' AND n.sent_at > now() - ${CUT_OFF})))
+          ORDER BY d.event_id, d.member_id, d.doubted_at, d.host_id
+       ) waiting ORDER BY doubted_at LIMIT $2`,
+      [since, limit, [...without]],
+    );
+    return rows.map((row) => ({
+      eventId: row.event_id,
+      memberId: row.member_id,
+      host: row.host_id,
+      via: row.by_leadership ? 'leadership' : 'host',
+    }));
   }
 
   /**
@@ -752,11 +1112,24 @@ export class PostgresCheckinRepository {
 
   /**
    * Whether a quiet note may be sent now, recorded before it is sent: a
-   * note about a member once per event and kind (`already` after that), a
-   * not-on-the-list note at most NOT_ON_LIST_NOTES_MAX times an event
-   * (`limit` after that). Words are added to the note `noteId` only: when
-   * that is not the event's newest note, whoever sent a newer one, they are
-   * refused (`moved`), as leadership would read them as about that one.
+   * note about a member once per event and kind (`already` after that,
+   * `sending` while the first is on its way), a not-on-the-list note at
+   * most NOT_ON_LIST_NOTES_MAX times an event (`limit` after that). Words
+   * are added to the note `noteId` only: when that is not the event's newest
+   * note, whoever sent a newer one, they are refused (`moved`), as
+   * leadership would read them as about that one.
+   *
+   * Someone who is not on the list gets the event's next number, decided
+   * alone under the event's note lock, so two hosts never share one. A
+   * number is never used for somebody else, also when its note did not go:
+   * `again` (that note's id, from its own host) takes it up.
+   *
+   * The same form (`once`) sent twice within seconds is one note: the
+   * second gets the first's id, and `sending` or `already`.
+   *
+   * A claim is answered with noteSent or releaseNote. One that never is
+   * (the site stopped half way) counts as not sent after five minutes: it
+   * may be made again, and uses up no limit.
    */
   async claimNote(input: {
     eventId: string;
@@ -765,6 +1138,10 @@ export class PostgresCheckinRepository {
     sentBy: string;
     /** For added words: the note they were written for. */
     noteId?: string;
+    /** For someone not on the list: their note that did not go. */
+    again?: string;
+    /** The form it came from. */
+    once?: string;
   }): Promise<CheckinNoteClaim> {
     const { eventId, kind, memberId, sentBy } = input;
     if (
@@ -779,15 +1156,27 @@ export class PostgresCheckinRepository {
     }
     if (memberId !== null) {
       const { rows } = await this.pool.query<{ id: string }>(
-        `INSERT INTO event_checkin_notes (event_id, kind, member_id, sent_by)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (event_id, kind, member_id) WHERE member_id IS NOT NULL DO NOTHING
+        `INSERT INTO event_checkin_notes AS n (event_id, kind, member_id, sent_by, state)
+         VALUES ($1, $2, $3, $4, 'sending')
+         ON CONFLICT (event_id, kind, member_id) WHERE member_id IS NOT NULL
+         DO UPDATE SET state = 'sending', sent_by = EXCLUDED.sent_by, sent_at = now()
+           WHERE n.state = 'failed'
+              OR (n.state = 'sending' AND n.sent_at <= now() - ${CUT_OFF})
          RETURNING id::text AS id`,
         [eventId, kind, memberId, sentBy],
       );
-      return rows.length > 0
-        ? { state: 'claimed', id: rows[0].id }
-        : { state: 'already' };
+      if (rows.length > 0) {
+        return { state: 'claimed', id: rows[0].id };
+      }
+      const first = await this.pool.query<{ id: string; state: string }>(
+        `SELECT id::text AS id, state FROM event_checkin_notes
+          WHERE event_id = $1 AND kind = $2 AND member_id = $3`,
+        [eventId, kind, memberId],
+      );
+      return {
+        state: first.rows[0]?.state === 'sent' ? 'already' : 'sending',
+        id: first.rows[0]?.id,
+      };
     }
     return inDashboardTransaction(
       this.pool,
@@ -797,88 +1186,164 @@ export class PostgresCheckinRepository {
           CHECKIN_LOCK_CLASS,
           `notes:${eventId}`,
         ]);
+        let again = input.again;
+        if (input.once !== undefined) {
+          const same = await client.query<{
+            id: string;
+            state: string;
+            person_no: number | null;
+          }>(
+            `SELECT id::text AS id, person_no,
+                    CASE WHEN ${NOT_GONE} THEN 'failed' ELSE state END AS state
+               FROM event_checkin_notes
+              WHERE event_id = $1 AND kind = $2 AND sent_by = $3 AND once = $4
+                AND (state = 'sending' OR sent_at > now() - ${SAME_FORM})
+              ORDER BY event_checkin_notes.id DESC LIMIT 1`,
+            [eventId, kind, sentBy, input.once],
+          );
+          const first = same.rows[0];
+          if (first?.state === 'failed') {
+            again = first.id;
+          } else if (first) {
+            return {
+              state: first.state === 'sent' ? 'already' : 'sending',
+              id: first.id,
+              person: first.person_no ?? undefined,
+            };
+          }
+        }
+        const insert = async (
+          person: number | null,
+        ): Promise<CheckinNoteClaim> => {
+          const { rows } = await client.query<{ id: string }>(
+            `INSERT INTO event_checkin_notes (event_id, kind, sent_by, state, person_no, once)
+             VALUES ($1, $2, $3, 'sending', $4, $5)
+             RETURNING id::text AS id`,
+            [eventId, kind, sentBy, person, input.once ?? null],
+          );
+          return {
+            state: 'claimed',
+            id: rows[0].id,
+            person: person ?? undefined,
+          };
+        };
         if (kind === 'not-on-list-add') {
-          const newest = await client.query<{ id: string | null }>(
-            `SELECT max(id)::text AS id FROM event_checkin_notes
-              WHERE event_id = $1 AND kind = 'not-on-list'`,
+          const newest = await client.query<{
+            id: string;
+            person_no: number | null;
+          }>(
+            `SELECT id::text AS id, person_no FROM event_checkin_notes
+              WHERE event_id = $1 AND kind = 'not-on-list' AND NOT ${NOT_GONE}
+              ORDER BY event_checkin_notes.id DESC LIMIT 1`,
             [eventId],
           );
-          const note = newest.rows[0]?.id ?? null;
-          if (note === null || note !== input.noteId) {
+          const note = newest.rows[0];
+          if (!note || note.id !== input.noteId) {
             return { state: 'moved' };
           }
-          const added = await client.query<{ id: string }>(
-            `INSERT INTO event_checkin_notes (event_id, kind, sent_by)
-             SELECT $1, 'not-on-list-add', $2
-              WHERE (SELECT count(*) FROM event_checkin_notes
-                      WHERE event_id = $1 AND kind = 'not-on-list-add'
-                        AND id > $4::bigint) < $3
-             RETURNING id::text AS id`,
-            [eventId, sentBy, NOTE_ADDITIONS_MAX, note],
+          const added = await client.query<{ n: number }>(
+            `SELECT count(*)::int AS n FROM event_checkin_notes
+              WHERE event_id = $1 AND kind = 'not-on-list-add'
+                AND NOT ${NOT_GONE} AND id > $2::bigint`,
+            [eventId, note.id],
           );
-          return added.rows.length > 0
-            ? { state: 'claimed', id: added.rows[0].id }
+          return added.rows[0].n < NOTE_ADDITIONS_MAX
+            ? insert(note.person_no)
             : { state: 'limit' };
         }
-        const { rows } = await client.query<{ id: string }>(
-          `INSERT INTO event_checkin_notes (event_id, kind, sent_by)
-           SELECT $1, 'not-on-list', $2
-            WHERE (SELECT count(*) FROM event_checkin_notes
-                    WHERE event_id = $1 AND kind = 'not-on-list') < $3
-           RETURNING id::text AS id`,
-          [eventId, sentBy, NOT_ON_LIST_NOTES_MAX],
+        const so = await client.query<{ kept: number; next: number }>(
+          // Notes from before numbers have none, and count as one each.
+          `SELECT (count(*) FILTER (WHERE NOT ${NOT_GONE}))::int AS kept,
+                  (GREATEST(COALESCE(max(person_no), 0), count(*)) + 1)::int AS next
+             FROM event_checkin_notes
+            WHERE event_id = $1 AND kind = 'not-on-list'`,
+          [eventId],
         );
-        return rows.length > 0
-          ? { state: 'claimed', id: rows[0].id }
-          : { state: 'limit' };
+        if (so.rows[0].kept >= NOT_ON_LIST_NOTES_MAX) {
+          return { state: 'limit' };
+        }
+        // The note that did not go makes way for the new try, number and all.
+        const failed = await client.query<{ person_no: number | null }>(
+          `DELETE FROM event_checkin_notes
+            WHERE id::text = $4 AND event_id = $1 AND kind = $2
+              AND sent_by = $3 AND ${NOT_GONE}
+           RETURNING person_no`,
+          [eventId, kind, sentBy, again ?? null],
+        );
+        return insert(failed.rows[0]?.person_no ?? so.rows[0].next);
       },
     );
   }
 
-  /**
-   * Gives a claim back, for a note that was claimed and then did not go:
-   * the newest one of that kind this person made at this event (about that
-   * member, for a note about one). Nobody else's is touched.
-   */
-  async releaseNote(input: {
-    eventId: string;
-    kind: CheckinNoteKind;
-    memberId: string | null;
-    sentBy: string;
-  }): Promise<void> {
-    const { eventId, kind, memberId, sentBy } = input;
-    if (
-      !EVENT_ID.test(eventId) ||
-      !MEETUP_ID.test(sentBy) ||
-      !NOTE_KINDS.includes(kind) ||
-      (memberId !== null && !MEETUP_ID.test(memberId))
-    ) {
+  private async settleNote(
+    noteId: string,
+    state: 'sent' | 'failed',
+  ): Promise<void> {
+    if (!CHECKIN_ID.test(noteId)) {
       throw new RangeError('not a check-in note');
     }
     await this.pool.query(
-      `DELETE FROM event_checkin_notes
-        WHERE id = (SELECT max(id) FROM event_checkin_notes
-                     WHERE event_id = $1 AND kind = $2 AND sent_by = $3
-                       AND member_id IS NOT DISTINCT FROM $4)`,
-      [eventId, kind, sentBy, memberId],
+      `UPDATE event_checkin_notes SET state = $2, sent_at = now()
+        WHERE id = $1::bigint AND state = 'sending'`,
+      [noteId, state],
     );
   }
 
-  /** The notes sent for this event, oldest first. */
+  /** A claimed note was posted. */
+  async noteSent(noteId: string): Promise<void> {
+    await this.settleNote(noteId, 'sent');
+  }
+
+  /**
+   * A claimed note did not go: it may be sent again, and counts toward no
+   * limit. Only that note, by its own id.
+   */
+  async releaseNote(noteId: string): Promise<void> {
+    await this.settleNote(noteId, 'failed');
+  }
+
+  /** What became of a claimed note; null when there is no such note. */
+  async noteState(
+    noteId: string,
+  ): Promise<'sending' | 'sent' | 'failed' | null> {
+    const { rows } = await this.pool.query<{
+      state: 'sending' | 'sent' | 'failed';
+    }>(
+      `SELECT CASE WHEN ${NOT_GONE} THEN 'failed' ELSE state END AS state
+         FROM event_checkin_notes WHERE id = $1::bigint`,
+      [noteId],
+    );
+    return rows[0]?.state ?? null;
+  }
+
+  /**
+   * The notes sent for this event, or on their way, oldest first; and those
+   * about somebody not on the list that did not go, said to have failed.
+   */
   async notesOf(eventId: string): Promise<CheckinNoteRecord[]> {
     const { rows } = await this.pool.query<{
       id: string;
       kind: CheckinNoteKind;
       member_id: string | null;
+      person_no: number | null;
+      sent_by: string;
+      state: string;
     }>(
-      `SELECT id::text AS id, kind, member_id
-         FROM event_checkin_notes WHERE event_id = $1 ORDER BY event_checkin_notes.id`,
+      `SELECT id::text AS id, kind, member_id, person_no, sent_by,
+              CASE WHEN ${NOT_GONE} THEN 'failed' ELSE state END AS state
+         FROM event_checkin_notes
+        WHERE event_id = $1 AND (member_id IS NULL OR NOT ${NOT_GONE})
+        ORDER BY event_checkin_notes.id`,
       [eventId],
     );
     return rows.map((row) => ({
       id: row.id,
       kind: row.kind,
       memberId: row.member_id,
+      by: row.sent_by,
+      ...(row.state === 'sending' ? { sending: true as const } : {}),
+      ...(row.state === 'failed' ? { failed: true as const } : {}),
+      ...(row.person_no === null ? {} : { person: row.person_no }),
     }));
   }
 }

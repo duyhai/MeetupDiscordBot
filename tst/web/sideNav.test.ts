@@ -15,6 +15,7 @@ const LEAD: PageUser = {
   staffRoles: ['leadership'],
   newHostsNav: true,
   newMembersNav: true,
+  photoChecksNav: true,
 };
 
 const page = (
@@ -65,7 +66,9 @@ describe('the staff side list on a computer', () => {
   const LEADERS = [
     ...SHARED.slice(0, 5),
     '/dashboard/members/new',
-    ...SHARED.slice(5, 7),
+    '/dashboard/identity',
+    '/dashboard/photo-checks',
+    '/dashboard/hosts/requests',
     '/dashboard/hosts/new',
     '/dashboard/hosts/cohosting',
     ...SHARED.slice(7),
@@ -85,7 +88,12 @@ describe('the staff side list on a computer', () => {
       { ...LEAD, newMembersNav: false },
       LEADERS.filter((h) => h !== '/dashboard/members/new'),
     ],
-    ['a moderator while both are on', { ...LEAD, ...MOD }, SHARED],
+    [
+      'leadership while check-in is off',
+      { ...LEAD, photoChecksNav: false },
+      LEADERS.filter((h) => h !== '/dashboard/photo-checks'),
+    ],
+    ['a moderator while all are on', { ...LEAD, ...MOD }, SHARED],
     [
       'someone with no role on record',
       { username: 'Sample', csrfToken: 't' },

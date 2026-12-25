@@ -534,6 +534,7 @@ export class GqlMeetupClient {
    */
   public async getGroupMembershipsByIds(
     memberIds: string[],
+    { strict = false }: { strict?: boolean } = {},
   ): Promise<Map<string, { status: string; joinTime: string }>> {
     const out = new Map<string, { status: string; joinTime: string }>();
     for (
@@ -560,7 +561,24 @@ export class GqlMeetupClient {
         // candidates page must say so rather than list no one.
         throw new Error('getGroupMembershipsByIds returned no memberships');
       }
+      const ids = edges.map((edge) => edge?.node?.id);
+      if (
+        strict &&
+        (result.groupByUrlname.memberships.pageInfo?.hasNextPage !== false ||
+          new Set(ids).size < ids.length)
+      ) {
+        throw new Error('getGroupMembershipsByIds: not the whole answer');
+      }
       for (const edge of edges) {
+        if (
+          strict &&
+          (!edge?.metadata?.status ||
+            edge.node?.id === undefined ||
+            !page.includes(String(edge.node.id)))
+        ) {
+          // For callers who take "not in the answer" as "has left".
+          throw new Error('getGroupMembershipsByIds returned an unusable row');
+        }
         if (edge.metadata && edge.node?.id !== undefined) {
           out.set(String(edge.node.id), {
             status: String(edge.metadata.status),

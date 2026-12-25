@@ -156,6 +156,8 @@ export interface DashboardDeps {
    * item. Never rejects. Absent: the item is hidden.
    */
   hostingPathOn?: () => Promise<boolean>;
+  /** The same for check-in and the nav's Photo checks item. */
+  photoChecksOn?: () => Promise<boolean>;
   /** The same for ban-watch and the nav's New members item. */
   banWatchOn?: () => Promise<boolean>;
   /**
@@ -193,6 +195,8 @@ interface Locals {
   sid?: string;
   /** See PageUser.newHostsNav. */
   newHostsNav?: boolean;
+  /** See PageUser.photoChecksNav. */
+  photoChecksNav?: boolean;
   /** See PageUser.newMembersNav. */
   newMembersNav?: boolean;
   menuCounts?: MenuCounts;
@@ -244,8 +248,15 @@ export function dashboardLocals(res: Response): {
   /** The session, as the page shell wants it (the nav's New hosts item). */
   pageUser: PageUser;
 } {
-  const { session, sid, nonce, newHostsNav, newMembersNav, menuCounts } =
-    locals(res);
+  const {
+    session,
+    sid,
+    nonce,
+    newHostsNav,
+    photoChecksNav,
+    newMembersNav,
+    menuCounts,
+  } = locals(res);
   if (!session || !sid) {
     throw new Error('dashboardLocals read outside the dashboard session gate');
   }
@@ -256,6 +267,7 @@ export function dashboardLocals(res: Response): {
     pageUser: {
       ...session,
       newHostsNav: newHostsNav === true,
+      photoChecksNav: photoChecksNav === true,
       newMembersNav: newMembersNav === true,
       menuCounts,
     },
@@ -884,21 +896,22 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
     locals(res).sid = sid;
     // For the nav only, and asked only for a session that says leadership.
     // enabled() never rejects; a flag that cannot be read hides the item.
-    const newHostsNav =
-      current.staffRoles?.includes('leadership') === true &&
-      deps.hostingPathOn !== undefined &&
-      deps.hostingPathOn().catch(() => false);
-    const newMembersNav =
-      current.staffRoles?.includes('leadership') === true &&
-      deps.banWatchOn !== undefined &&
-      deps.banWatchOn().catch(() => false);
+    const leader = current.staffRoles?.includes('leadership') === true;
+    const navOn = Promise.all(
+      [deps.hostingPathOn, deps.photoChecksOn, deps.banWatchOn].map(
+        async (on) =>
+          leader && on !== undefined && (await on().catch(() => false)),
+      ),
+    );
     // The menu's counts, at the same time. Without them it says so.
     const menuCounts =
       deps.menuCounts !== undefined && showsMenuCounts(req)
         ? deps.menuCounts.all().catch(() => UNKNOWN_COUNTS)
         : deps.menuCounts && UNKNOWN_COUNTS;
-    locals(res).newHostsNav = await newHostsNav;
-    locals(res).newMembersNav = await newMembersNav;
+    const [newHostsNav, photoChecksNav, newMembersNav] = await navOn;
+    locals(res).newHostsNav = newHostsNav;
+    locals(res).photoChecksNav = photoChecksNav;
+    locals(res).newMembersNav = newMembersNav;
     locals(res).menuCounts = await menuCounts;
     next();
   };
