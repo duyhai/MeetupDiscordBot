@@ -8,6 +8,7 @@ import {
   SuspensionRecord,
   SuspensionRepository,
 } from '../repositories/types.js';
+import type { RowRefusal } from '../noShows/suspension.js';
 import { recommendedSuspensionDays } from './noShowReport.js';
 import { ParsedSuspensionRow } from './suspensionCsv.js';
 import { utcDateOnly } from './suspensionList.js';
@@ -81,6 +82,16 @@ export interface RecordOutcome {
    * CSV import; Add suspension is a person's own decision.
    */
   needsAnswer: FlaggedMember[];
+  /**
+   * Not recorded: too few no-shows count now for a suspension. `open`: one
+   * of those that do still waits for an answer.
+   */
+  tooFew: (FlaggedMember & { open: boolean })[];
+  /**
+   * Recorded, but dated before a suspension case of theirs that is still
+   * open: an older suspension, or a mistyped date.
+   */
+  beforeCase: RecordedSuspension[];
 }
 
 const rowKey = (memberId: string, suspendedAt: Date) =>
@@ -91,7 +102,8 @@ const rowKey = (memberId: string, suspendedAt: Date) =>
  * group-membership lookup (id -> name): it fills in missing names and flags
  * IDs that aren't current members, but never blocks a row.
  *
- * `needsAnswer`: the numbers of the rows to leave out (rowsNeedingAnswer).
+ * `refused`: the rows to leave out, by number; `beforeCase`: the ones to
+ * name if they are recorded (both from checkRows).
  *
  * Durations are checked against the policy only after inserting, so prior
  * suspensions from earlier-dated rows in the same file count too.
@@ -101,9 +113,13 @@ export async function recordCsvRows(
   rows: ParsedSuspensionRow[],
   knownMembers: Map<string, string>,
   {
-    needsAnswer = new Set(),
+    refused = new Map(),
+    beforeCase = new Set(),
     ...options
-  }: InsertManyOptions & { needsAnswer?: ReadonlySet<number> } = {},
+  }: InsertManyOptions & {
+    refused?: ReadonlyMap<number, RowRefusal>;
+    beforeCase?: ReadonlySet<number>;
+  } = {},
 ): Promise<RecordOutcome> {
   const outcome: RecordOutcome = {
     recorded: [],
@@ -113,19 +129,23 @@ export async function recordCsvRows(
     banned: [],
     overlapping: [],
     needsAnswer: [],
+    tooFew: [],
+    beforeCase: [],
   };
   const allNamed = rows.map((row) => ({
     ...row,
     memberName: row.memberName ?? knownMembers.get(row.memberId) ?? null,
   }));
-  const withNames = allNamed.filter((row) => !needsAnswer.has(row.rowNumber));
-  outcome.needsAnswer = allNamed
-    .filter((row) => needsAnswer.has(row.rowNumber))
-    .map(({ memberId, memberName, rowNumber }) => ({
-      memberId,
-      memberName,
-      rowNumber,
-    }));
+  const withNames = allNamed.filter((row) => !refused.has(row.rowNumber));
+  for (const { memberId, memberName, rowNumber } of allNamed) {
+    const refusal = refused.get(rowNumber);
+    const flagged = { memberId, memberName, rowNumber };
+    if (refusal?.why === 'needs-answer') {
+      outcome.needsAnswer.push(flagged);
+    } else if (refusal?.why === 'too-few') {
+      outcome.tooFew.push({ ...flagged, open: refusal.open });
+    }
+  }
 
   const { inserted, banned, overlapping } = await repo.insertMany(
     withNames,
@@ -194,6 +214,9 @@ export async function recordCsvRows(
       durationDays: row.durationDays,
     });
     outcome.recorded.push({ ...row, id: insertedId });
+    if (beforeCase.has(row.rowNumber)) {
+      outcome.beforeCase.push({ ...row, id: insertedId });
+    }
     if (!knownMembers.has(row.memberId)) {
       outcome.notInGroup.push({
         memberId: row.memberId,
@@ -296,6 +319,8 @@ export function formatRecordSummary(outcome: RecordOutcome): {
     banned,
     overlapping,
     needsAnswer,
+    tooFew,
+    beforeCase,
   } = outcome;
   const differing = duplicates.filter(differsFromFile).length;
   const repeats = duplicates.filter((d) => d.repeatsRow !== undefined).length;
@@ -309,6 +334,9 @@ export function formatRecordSummary(outcome: RecordOutcome): {
           durationMismatches.length === 1 ? '' : 's'
         } to check`
       : '',
+    beforeCase.length
+      ? `${beforeCase.length} dated before their open case: check the date`
+      : '',
     banned.length ? `${banned.length} refused: member is banned` : '',
     overlapping.length
       ? `${overlapping.length} refused: overlaps a live suspension`
@@ -316,6 +344,7 @@ export function formatRecordSummary(outcome: RecordOutcome): {
     needsAnswer.length
       ? `${needsAnswer.length} refused: a no-show needs an answer first`
       : '',
+    tooFew.length ? `${tooFew.length} refused: too few no-shows count now` : '',
   ].filter(Boolean);
   const result = `Recorded ${recorded.length} suspension(s)${
     counts.length ? ` (${counts.join(', ')})` : ''
@@ -354,6 +383,18 @@ export function formatRecordSummary(outcome: RecordOutcome): {
       ...notInGroup.map(
         (u) =>
           `- ${u.memberId}${nameSuffix(u.memberName)}${rowSuffix(u.rowNumber)}`,
+      ),
+    );
+  }
+  if (beforeCase.length) {
+    sections.push(
+      '',
+      `Recorded, but dated before their open case: check the date (${beforeCase.length}):`,
+      ...beforeCase.map(
+        (b) =>
+          `- ${b.memberId}${nameSuffix(b.memberName)}: ${utcDateOnly(
+            b.suspendedAt,
+          )}${rowSuffix(b.rowNumber)}`,
       ),
     );
   }
@@ -402,6 +443,21 @@ export function formatRecordSummary(outcome: RecordOutcome): {
       ...needsAnswer.map(
         (n) =>
           `- ${n.memberId}${nameSuffix(n.memberName)}${rowSuffix(n.rowNumber)}`,
+      ),
+    );
+  }
+  if (tooFew.length) {
+    sections.push(
+      '',
+      'Refused — too few no-shows count now for a suspension: one was forgiven, ' +
+        `decided or changed since the report (${tooFew.length}):`,
+      ...tooFew.map(
+        (t) =>
+          `- ${t.memberId}${nameSuffix(t.memberName)}${rowSuffix(t.rowNumber)}${
+            t.open
+              ? ' — another one still waits for an answer; even if it counts, that is too few'
+              : ''
+          }`,
       ),
     );
   }
