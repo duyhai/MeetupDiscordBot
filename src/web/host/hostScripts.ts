@@ -110,8 +110,15 @@ export const FEE_PREVIEW_SCRIPT = staticRaw`(function(){var f=document.querySele
  *     for 0.7 seconds more, presses on it do nothing: its button has turned
  *     into Undo under the finger. The focus stays, and is free to move on.
  *     Holding Enter is one press;
+ *   - for 0.7 seconds after the list changed, takes no tap or click on any
+ *     row: another person may now be where the last tap was. The keyboard
+ *     is free, because its press goes to the row with the focus (the click
+ *     a key makes has a detail of 0);
  *   - says what happened in the live region, with an Undo where there is one:
  *     the answer says what that press sends, whatever the row's button is.
+ *     That Undo does nothing for its first 0.7 seconds, for it can appear
+ *     under a finger that is tapping twice. Pressing it takes the message
+ *     away, so the rows then take no tap for as long;
  *     A press that was refused gives the button back and never says Saved.
  *     When the answer is anything else, or none in 10 seconds, the button
  *     comes back and the message says so: with no answer it cannot tell
@@ -126,7 +133,7 @@ if(window.__hostPaidList){return;}window.__hostPaidList=1;
 var root=document.querySelector('[data-pl]'),toast=document.querySelector('[data-pl-toast]');
 if(!root||!toast||typeof window.fetch!=='function'||typeof window.DOMParser!=='function'){return;}
 var calm=!!window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-var chain=Promise.resolve(),waiting={},quiet={},hide=0;
+var chain=Promise.resolve(),waiting={},quiet={},still=0,hide=0;
 function rowOf(id){return root.querySelector('[data-pl-row="'+id+'"]');}
 function formOf(id){var r=rowOf(id);return r&&r.querySelector('form[data-pl-tick]');}
 function wait(ms){return new Promise(function(done){setTimeout(done,ms);});}
@@ -134,9 +141,10 @@ function say(text,undoId,undo){
   clearTimeout(hide);toast.textContent='';
   var box=document.createElement('span');box.textContent=text;toast.appendChild(box);
   if(undoId){
-    var b=document.createElement('button');b.type='button';b.textContent='Undo';
+    var b=document.createElement('button'),shown=Date.now();b.type='button';b.textContent='Undo';
     b.addEventListener('click',function(){
-      var f=formOf(undoId);toast.textContent='';
+      if(Date.now()-shown<700){return;}
+      var f=formOf(undoId);toast.textContent='';still=Date.now()+700;
       if(f){press(f,undoId,undo);}
     });
     box.appendChild(b);
@@ -168,6 +176,7 @@ function swap(fresh){
   root.querySelectorAll('[data-pl-row]').forEach(function(r){
     tops[r.getAttribute('data-pl-row')]=r.getBoundingClientRect().top;});
   root.replaceChildren.apply(root,Array.prototype.slice.call(fresh.childNodes));
+  still=Date.now()+700;
   Object.keys(waiting).forEach(saving);
   refocus(at);
   if(calm){return;}
@@ -225,6 +234,9 @@ function press(f,id,undo){
   body=body.toString();saving(id);
   chain=chain.then(function(){return send(id,url,body);});
 }
+root.addEventListener('click',function(e){
+  if(e.detail&&Date.now()<still&&e.target.closest('[data-pl-row]')){e.preventDefault();}
+});
 root.addEventListener('submit',function(e){
   var f=e.target,r=f.closest('[data-pl-row]');
   if(!r||!f.hasAttribute('data-pl-tick')){return;}

@@ -105,6 +105,20 @@ const sent = (fetch: { mock: { calls: unknown[][] } }, at: number) =>
   Object.fromEntries(
     new URLSearchParams((fetch.mock.calls[at][1] as { body: string }).body),
   );
+const after = (ms: number) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+/**
+ * A press by finger or mouse. el.click() is the keyboard's: a browser gives
+ * the click that Enter or Space makes a detail of 0.
+ */
+const tap = (win: Win, el: El | null) => {
+  const { MouseEvent } = win as unknown as { MouseEvent: Win['Event'] };
+  el?.dispatchEvent(
+    new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }),
+  );
+};
 const pageAlive = (win: Win) => win.document.querySelector('h1') !== null;
 
 describe('PAID_LIST_SCRIPT', () => {
@@ -236,6 +250,7 @@ describe('PAID_LIST_SCRIPT', () => {
     await vi.waitFor(() =>
       expect(toast().querySelector('button')).not.toBeNull(),
     );
+    await after(750);
     toast().querySelector('button')?.click();
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
     expect(sent(fetch, 1)).toMatchObject({
@@ -261,6 +276,7 @@ describe('PAID_LIST_SCRIPT', () => {
     await vi.waitFor(() =>
       expect(toast().querySelector('button')).not.toBeNull(),
     );
+    await after(750);
     toast().querySelector('button')?.click();
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
     expect(sent(fetch, 1)).toMatchObject({
@@ -309,7 +325,104 @@ describe('PAID_LIST_SCRIPT', () => {
     },
   );
 
-  it('a moment later Undo works, by the row and at once by the message', async () => {
+  it.each([
+    ['with motion', false],
+    ['with reduced motion', true],
+  ])(
+    "%s: the message's Undo does nothing as it appears, stays, and works a moment later",
+    async (_name, calm) => {
+      const { win, button, answerWith, toast, fetch } = open({ calm });
+      tap(win, button(IVY));
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+      answerWith(saved(IVY));
+      await vi.waitFor(() =>
+        expect(toast().querySelector('button')).not.toBeNull(),
+      );
+      const undo = toast().querySelector('button');
+      tap(win, undo);
+      await after(400);
+      tap(win, undo);
+      undo?.click();
+      await after(50);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(toast().textContent).toBe('Sample marked paidUndo');
+      await after(400);
+      tap(win, undo);
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+      expect(sent(fetch, 1)).toMatchObject({ member: IVY, action: 'undo' });
+    },
+  );
+
+  it("the second tap on the message's Undo does not press the row under it", async () => {
+    const { win, button, answerWith, toast, fetch } = open({ calm: true });
+    tap(win, button(IVY));
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+    answerWith(saved(IVY));
+    await vi.waitFor(() =>
+      expect(toast().querySelector('button')).not.toBeNull(),
+    );
+    await after(750);
+    tap(win, toast().querySelector('button'));
+    // The message is gone, so the same spot is now a row.
+    tap(win, button(JO));
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    await after(50);
+    expect(sent(fetch, 1)).toMatchObject({ member: IVY, action: 'undo' });
+    expect(button(JO).textContent?.trim()).toBe('Confirm');
+  });
+
+  it.each([
+    ['with motion', false],
+    ['with reduced motion', true],
+  ])(
+    '%s: after the list changed, a tap on any row does nothing for a moment; the keyboard is free',
+    async (_name, calm) => {
+      const { win, button, groupOf, answerWith, fetch } = open({ calm });
+      tap(win, button(IVY));
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+      answerWith(saved(IVY));
+      await vi.waitFor(() => expect(groupOf(IVY)).toBe('Paid · 8'));
+      // Jo's row is now where Ivy's was: the second tap lands on it.
+      tap(win, button(JO));
+      await after(400);
+      tap(win, button(JO));
+      tap(win, button('6020'));
+      await after(50);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(button(JO).textContent?.trim()).toBe('Confirm');
+      button(JO).click();
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+      expect(sent(fetch, 1).member).toBe(JO);
+      await after(400);
+      tap(win, button('6020'));
+      answerWith(saved(IVY, JO));
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+      expect(sent(fetch, 2).member).toBe('6020');
+    },
+  );
+
+  it('the list also holds taps after a refused press that changed it', async () => {
+    const { win, button, answerWith, toast, fetch } = open();
+    tap(win, button(IVY));
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+    answerWith(
+      answer(
+        {
+          ok: false,
+          message: 'That row had already changed.',
+          undo: null,
+          list: paidListPart(inputOf(withPaid(IVY))).value,
+        },
+        409,
+      ),
+    );
+    await vi.waitFor(() => expect(toast().textContent).toContain('already'));
+    tap(win, button(JO));
+    await after(50);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('a moment later Undo works by the row', async () => {
     const { button, answerWith, fetch } = open({ calm: true });
     button(IVY).click();
     await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
