@@ -1,7 +1,5 @@
+import { standingOf } from '../client/meetup/groupRoster.js';
 import type { MembersInGroup } from './service.js';
-
-/** Meetup's statuses of someone who is in the group (LEADER: an organizer). */
-const IN_GROUP: ReadonlySet<string> = new Set(['ACTIVE', 'LEADER']);
 
 /**
  * Who of the asked people is in the group now. `read` must fail on any
@@ -19,7 +17,7 @@ export function membersInGroupFrom(
     }
     const found = await read([...memberIds]);
     return new Set(
-      memberIds.filter((id) => IN_GROUP.has(found.get(id)?.status ?? '')),
+      memberIds.filter((id) => standingOf(found.get(id)?.status) === 'in'),
     );
   };
 }

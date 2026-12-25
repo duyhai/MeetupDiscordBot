@@ -746,7 +746,19 @@ export class GqlMeetupClient {
       logger.info(
         `getGroupMemberships page: ${edges.length} members, hasNextPage=${pageInfo.hasNextPage}`,
       );
-      return result;
+      // The status is on the edge, and pagination keeps only the node.
+      return {
+        ...result,
+        groupByUrlname: {
+          ...result.groupByUrlname,
+          memberships: {
+            ...result.groupByUrlname.memberships,
+            edges: edges.map(({ metadata, node }) => ({
+              node: node && { ...node, status: metadata?.status ?? null },
+            })),
+          },
+        },
+      };
     } catch (error) {
       logger.error(error);
       throw error;

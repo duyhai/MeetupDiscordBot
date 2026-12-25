@@ -116,6 +116,24 @@ describe('homeCheckins', () => {
     expect(JSON.stringify(first)).not.toContain(HOST_ID);
   });
 
+  it('someone marked only on Meetup needs no mark here, once both count', async () => {
+    const marked = MID_MARKS.map((m) => m.memberId);
+    const [first] = sampleEvent().going.filter(
+      (g) => !marked.includes(g.meetupMemberId),
+    );
+    const event = async () => ({
+      ...sampleEvent(),
+      meetupSays: new Map([[first.meetupMemberId, 'no-show' as const]]),
+    });
+    const left = async (countedSince: () => Promise<Date | undefined>) =>
+      (await homeCheckins(setup(END, { event, countedSince }).deps, WHO))
+        .toFinish[0].left;
+    expect(await left(async () => at(-DAY))).toBe(4);
+    // Off, or not readable just now: they are asked for.
+    expect(await left(async () => undefined)).toBe(5);
+    expect(await left(() => Promise.reject(new Error('down')))).toBe(5);
+  });
+
   it('an event past midnight stays until it ends', async () => {
     const late = sampleEvent();
     late.endsAt = at(8 * HOUR); // 2 AM the next day

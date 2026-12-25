@@ -408,6 +408,325 @@ const NOV = { year: 2026, month: 11 };
       });
     });
 
+    describe("a host's reason", () => {
+      const CAR = 'The car broke down.';
+      const stored = async () =>
+        (
+          await pool.query<{ reason: string | null; standing: string }>(
+            `SELECT reason, concat_ws(' ', role, forgiven) AS standing
+               FROM no_show_forgiveness`,
+          )
+        ).rows[0];
+      const forgiveWhy = (reason?: string) =>
+        forgive({ role: 'host', ...(reason !== undefined && { reason }) });
+
+      it('is kept with the forgiveness, and given only to the live pages', async () => {
+        await mark('9005', '1001');
+        expect(await forgiveWhy(CAR)).toBe('saved');
+        const live = await repo.liveSide(['9005']);
+        expect(live.forgiveness[0]).toMatchObject({
+          role: 'host',
+          forgiven: true,
+          by: HOST,
+          reason: CAR,
+        });
+        // Neither what a report is built from nor the log has it.
+        const reads = [
+          await repo.forEvents(['9005']),
+          await repo.forMembers(['1001']),
+          (await pool.query('SELECT * FROM no_show_forgiveness_log')).rows,
+          (await pool.query('SELECT * FROM event_checkin_log')).rows,
+        ];
+        expect(JSON.stringify(reads)).not.toContain('car broke');
+      });
+
+      it('is optional, and the same press twice is one', async () => {
+        await mark('9005', '1001');
+        const page = await seen();
+        const press = { ...page, role: 'host' as const, reason: CAR };
+        expect(await forgive(press)).toBe('saved');
+        expect(await forgive(press)).toBe('same');
+        // Another reason, from an old page, is never dropped without a word.
+        expect(await forgive({ ...press, reason: 'A sick cat.' })).toBe(
+          'stale',
+        );
+        expect(await forgive({ ...page, role: 'host' })).toBe('same');
+        expect((await stored()).reason).toBe(CAR);
+        await forgive({ role: 'host', forgiven: false });
+        expect(await forgiveWhy()).toBe('saved');
+        const live = await repo.liveSide(['9005']);
+        expect(live.forgiveness[0].reason).toBeUndefined();
+      });
+
+      it.each([
+        [
+          'a host takes it back',
+          () => forgive({ role: 'host', forgiven: false }),
+        ],
+        ['leadership takes it back', () => forgive({ forgiven: false })],
+        ['leadership forgives it too', () => forgive()],
+      ])('is erased at once when %s', async (_what, act) => {
+        await mark('9005', '1001');
+        await forgiveWhy(CAR);
+        expect(await act()).toBe('saved');
+        expect((await stored()).reason).toBeNull();
+      });
+
+      it('is erased when leadership counts the no-show', async () => {
+        await mark('9005', '1001', AT, 'here');
+        await forgiveWhy(CAR);
+        expect(await decide()).toBe('saved');
+        expect((await stored()).reason).toBeNull();
+      });
+
+      it('one that is too long, not one line, or not a host’s is refused', async () => {
+        await mark('9005', '1001');
+        for (const over of [
+          { role: 'host' as const, reason: 'x'.repeat(201) },
+          { role: 'host' as const, reason: 'a\nb' },
+          { role: 'host' as const, reason: '' },
+          { role: 'host' as const, forgiven: false, reason: CAR },
+          { role: 'leadership' as const, reason: CAR },
+        ]) {
+          // eslint-disable-next-line no-await-in-loop
+          await expect(forgive(over)).rejects.toThrow(RangeError);
+        }
+        expect(await stored()).toBeUndefined();
+      });
+
+      it('an earlier version still writes the table, and a reason it left behind is neither shown nor kept', async () => {
+        await mark('9005', '1001');
+        await forgiveWhy(CAR);
+        // As the version before this one takes it back.
+        await pool.query(
+          `INSERT INTO no_show_forgiveness
+             (event_id, member_id, forgiven, role, changed_by, changed_at)
+           VALUES ('9005', '1001', false, 'leadership', '${LEAD}', now())
+           ON CONFLICT (event_id, member_id) DO UPDATE
+             SET forgiven = EXCLUDED.forgiven, role = EXCLUDED.role,
+                 changed_by = EXCLUDED.changed_by`,
+        );
+        const live = await repo.liveSide(['9005']);
+        expect(JSON.stringify(live)).not.toContain('car broke');
+        await ensureNoShowDecisionSchema(pool);
+        expect((await stored()).reason).toBeNull();
+      });
+
+      it('a table made before reasons gets the column, also with two starts together', async () => {
+        await mark('9005', '1001');
+        await pool.query('ALTER TABLE no_show_forgiveness DROP COLUMN reason');
+        await Promise.all([
+          ensureNoShowDecisionSchema(pool),
+          ensureNoShowDecisionSchema(pool),
+        ]);
+        expect(await forgiveWhy(CAR)).toBe('saved');
+      });
+    });
+
+    describe('a forgiven no-show whose mark changes', () => {
+      const standing = async () =>
+        (
+          await pool.query<{ entry: string }>(
+            `SELECT concat_ws(' ', role, forgiven, changed_by, reason) AS entry
+               FROM no_show_forgiveness`,
+          )
+        ).rows.map((r) => r.entry);
+      const logged = async () =>
+        (
+          await pool.query<{ entry: string }>(
+            `SELECT concat_ws(' ', role, forgiven, changed_by) AS entry
+               FROM no_show_forgiveness_log ORDER BY id`,
+          )
+        ).rows.map((r) => r.entry);
+      const forgiven = () => forgive({ role: 'host', reason: 'Sample why.' });
+      const later = () => new Date();
+
+      it.each(['here', 'matched', 'not-sure', null] as const)(
+        'to %s: the forgiveness goes in the same step, with its reason',
+        async (answer) => {
+          await mark('9005', '1001');
+          await forgiven();
+          await checkin.mark({
+            eventId: '9005',
+            memberId: '1001',
+            answer,
+            markedBy: '4343',
+            at: later(),
+          });
+          expect(await standing()).toEqual(['host f 4343']);
+          expect(await logged()).toEqual([`host t ${HOST}`, 'host f 4343']);
+          // A no-show marked after that counts: nobody forgave it.
+          await mark('9005', '1001', later());
+          expect(await standing()).toEqual(['host f 4343']);
+        },
+      );
+
+      it('marked only on Meetup, then here on our site: it goes too', async () => {
+        await forgiven();
+        await mark('9005', '1001', later(), 'here');
+        expect(await standing()).toEqual([`host f ${HOST}`]);
+      });
+
+      it('no-show again, or no-show for the first time here: it stays', async () => {
+        await forgiven();
+        await mark('9005', '1001', later());
+        await mark('9005', '1001', later());
+        expect(await standing()).toEqual([`host t ${HOST} Sample why.`]);
+      });
+
+      it('a mark that is refused, or about someone else, changes nothing', async () => {
+        await mark('9005', '1001');
+        await forgiven();
+        await expect(
+          checkin.mark({
+            eventId: '9005',
+            memberId: '1001',
+            answer: 'here',
+            markedBy: HOST,
+            at: later(),
+            seen: null,
+          }),
+        ).rejects.toThrow();
+        await mark('9005', '1002', later(), 'here');
+        await mark('9019', '1001', later(), 'here');
+        expect(await standing()).toEqual([`host t ${HOST} Sample why.`]);
+      });
+
+      it("leadership's forgiveness stays: only they change it", async () => {
+        await mark('9005', '1001');
+        await forgive();
+        await mark('9005', '1001', later(), 'here');
+        expect(await standing()).toEqual([`leadership t ${LEAD}`]);
+      });
+
+      describe('Meetup alone had the no-show, and has it no more', () => {
+        const soon = () => new Date(Date.now() + 5 * 60_000);
+        const gone = (readAt = soon()) =>
+          repo.hostForgivenessOutlived({
+            eventId: '9005',
+            memberId: '1001',
+            readAt,
+          });
+
+        it('the host’s forgiveness ends, with its reason, once', async () => {
+          await forgiven();
+          expect(await gone()).toBe(true);
+          expect(await gone()).toBe(false);
+          expect(await standing()).toEqual([`host f ${HOST}`]);
+          expect(await logged()).toEqual([`host t ${HOST}`, `host f ${HOST}`]);
+          // Marked there again, it counts until a host forgives it again.
+          expect(await forgiven()).toBe('saved');
+        });
+
+        it('a forgiveness newer than the read stays, also by a clock a little apart', async () => {
+          await forgiven();
+          expect(await gone(new Date(Date.now() - 60_000))).toBe(false);
+          expect(await gone(new Date(Date.now() + 30_000))).toBe(false);
+          expect(await standing()).toEqual([`host t ${HOST} Sample why.`]);
+        });
+
+        it('with a mark of our own it stays', async () => {
+          await mark('9005', '1001');
+          await forgiven();
+          expect(await gone()).toBe(false);
+          expect(await standing()).toEqual([`host t ${HOST} Sample why.`]);
+        });
+
+        it("leadership's answer stays, and with none nothing is made", async () => {
+          expect(await gone()).toBe(false);
+          expect(await standing()).toEqual([]);
+          await forgive();
+          expect(await gone()).toBe(false);
+          expect(await standing()).toEqual([`leadership t ${LEAD}`]);
+        });
+      });
+
+      describe('the version before this one marked them here, and left it', () => {
+        const oldMark = (answer: string) =>
+          pool.query('UPDATE event_checkin_marks SET answer = $1', [answer]);
+
+        it.each(['here', 'matched', 'not-sure', 'came-anyway'])(
+          '%s: the next start takes a host’s forgiveness back, also with two together',
+          async (answer) => {
+            await mark('9005', '1001');
+            await forgiven();
+            await oldMark(answer);
+            await Promise.all([
+              ensureNoShowDecisionSchema(pool),
+              ensureNoShowDecisionSchema(pool),
+            ]);
+            expect(await standing()).toEqual([`host f ${HOST}`]);
+            expect(await logged()).toEqual([
+              `host t ${HOST}`,
+              `host f ${HOST}`,
+            ]);
+          },
+        );
+
+        it('a no-show, no mark of ours, or leadership’s answer: nothing changes', async () => {
+          await mark('9005', '1001');
+          await forgiven();
+          await ensureNoShowDecisionSchema(pool);
+          expect(await standing()).toEqual([`host t ${HOST} Sample why.`]);
+          await pool.query('DELETE FROM event_checkin_marks');
+          await ensureNoShowDecisionSchema(pool);
+          expect(await standing()).toEqual([`host t ${HOST} Sample why.`]);
+          await forgive();
+          await mark('9005', '1001', later(), 'here');
+          await ensureNoShowDecisionSchema(pool);
+          expect(await standing()).toEqual([`leadership t ${LEAD}`]);
+        });
+      });
+
+      it('nothing is half saved', async () => {
+        await mark('9005', '1001');
+        await forgiven();
+        await pool.query(
+          `ALTER TABLE no_show_forgiveness_log ADD CONSTRAINT sample_stop CHECK (forgiven) NOT VALID`,
+        );
+        try {
+          await expect(mark('9005', '1001', later(), 'here')).rejects.toThrow();
+          expect((await record()).mark.answer).toBe('no-show');
+          expect(await standing()).toEqual([`host t ${HOST} Sample why.`]);
+        } finally {
+          await pool.query(
+            'ALTER TABLE no_show_forgiveness_log DROP CONSTRAINT sample_stop',
+          );
+        }
+      });
+
+      it('forgiven and marked here at the same moment: never both, and nobody waits for ever', async () => {
+        for (let round = 0; round < 15; round += 1) {
+          /* eslint-disable no-await-in-loop */
+          await pool.query(
+            'TRUNCATE event_checkin_marks, event_checkin_log, no_show_forgiveness, no_show_forgiveness_log',
+          );
+          await mark('9005', '1001');
+          const page = await seen();
+          await Promise.all([
+            forgive({ ...page, role: 'host' }),
+            mark('9005', '1001', later(), 'here'),
+          ]);
+          const now = (await standing())[0];
+          expect([undefined, `host f ${HOST}`]).toContain(now);
+          /* eslint-enable no-await-in-loop */
+        }
+      });
+
+      it('before the no-show tables were ever made, marking works', async () => {
+        await pool.query(
+          'DROP TABLE no_show_forgiveness, no_show_forgiveness_log',
+        );
+        try {
+          await mark('9005', '1001');
+          await mark('9005', '1001', later(), 'here');
+          expect((await record()).mark.answer).toBe('here');
+        } finally {
+          await ensureNoShowDecisionSchema(pool);
+        }
+      });
+    });
+
     describe('two people at once', () => {
       it.each([
         ['the same answer', [true, true], 'same'],

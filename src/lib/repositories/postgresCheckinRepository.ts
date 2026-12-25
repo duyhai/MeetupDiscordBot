@@ -20,6 +20,11 @@ import {
   inDashboardTransaction,
   SCHEMA_LOCK_KEY,
 } from './dashboardPool.js';
+import {
+  hostForgave,
+  lockNoShowAnswers,
+  takeBackHostForgiveness,
+} from './hostForgiveness.js';
 
 const MEETUP_ID = CHECKIN_ID;
 const MEETUP_ID_SQL = `'^[1-9][0-9]{0,19}$'`;
@@ -559,6 +564,9 @@ export async function correctCheckinMark(
   );
 }
 
+/** Forgiven while the mark waited for its turn: the mark is made again, in the right order of locks. */
+class ForgivenMeanwhileError extends Error {}
+
 /** What hosts marked at their events, and who has been photo-checked. */
 export class PostgresCheckinRepository {
   private static singleton: Promise<PostgresCheckinRepository> | undefined;
@@ -670,6 +678,10 @@ export class PostgresCheckinRepository {
    * match that is changed is taken back with its photo check, so an earlier
    * doubt counts again.
    *
+   * Changed to anything but a no-show, or taken away, it also takes a host's
+   * forgiveness of that no-show back, with the reason
+   * (takeBackHostForgiveness).
+   *
    * Only `matched` records a photo check (source `host`, this event). Any
    * change away from `matched` removes that record again, but only the one
    * this event made: leadership's (`backfill`) or an earlier event's stays.
@@ -702,130 +714,140 @@ export class PostgresCheckinRepository {
     }
     const at = input.at ?? new Date();
     // A refusal is given back, not thrown, so that its number is kept.
-    const done = await inDashboardTransaction(
-      this.pool,
-      'check-in mark transaction',
-      async (client): Promise<MarkOutcome> => {
-        await lockCheckinMark(client, eventId, memberId);
-        await client.query(
-          'SELECT pg_advisory_xact_lock_shared($1, hashtext($2))',
-          [CHECKIN_LOCK_CLASS, `finish:${eventId}`],
-        );
-        const current = await client.query<MarkRow>(
-          `SELECT ${MARK_COLUMNS} FROM event_checkin_marks
+    const attempt = (withAnswers: boolean) =>
+      inDashboardTransaction(
+        this.pool,
+        'check-in mark transaction',
+        async (client): Promise<MarkOutcome> => {
+          // Answers about no-shows are locked first, everywhere; most marks
+          // have nobody's forgiveness to take back and need not wait for them.
+          const holdsAnswers =
+            withAnswers ||
+            (answer !== 'no-show' &&
+              (await hostForgave(client, eventId, memberId)));
+          if (holdsAnswers) {
+            await lockNoShowAnswers(client);
+          }
+          await lockCheckinMark(client, eventId, memberId);
+          await client.query(
+            'SELECT pg_advisory_xact_lock_shared($1, hashtext($2))',
+            [CHECKIN_LOCK_CLASS, `finish:${eventId}`],
+          );
+          const current = await client.query<MarkRow>(
+            `SELECT ${MARK_COLUMNS} FROM event_checkin_marks
             WHERE event_id = $1 AND member_id = $2`,
-          [eventId, memberId],
-        );
-        const standing =
-          current.rows.length > 0 ? toMark(current.rows[0]) : null;
-        const old = standing?.answer ?? null;
-        const theirs = {
-          eventId,
-          memberId,
-          host: markedBy,
-          at,
-          via: input.via,
-        };
-        /** Called once this answer is known to count as what its host saw. */
-        const aboutThePhoto = async (): Promise<void> => {
-          if (answer === 'not-sure') {
-            await takeDoubt(client, theirs);
-          } else if (answer === 'matched') {
-            await withdrawDoubt(client, theirs);
-          }
-        };
-        /** The same for an answer that is refused: only a doubt counts. */
-        const doubtOnly = async (): Promise<void> => {
-          if (answer === 'not-sure') {
-            await aboutThePhoto();
-          }
-        };
-        /** The log's line for this mark; `to` is what stands after it. */
-        const log = (to: CheckinAnswer | null, refused = false) =>
-          client.query(
-            `INSERT INTO event_checkin_log
+            [eventId, memberId],
+          );
+          const standing =
+            current.rows.length > 0 ? toMark(current.rows[0]) : null;
+          const old = standing?.answer ?? null;
+          const theirs = {
+            eventId,
+            memberId,
+            host: markedBy,
+            at,
+            via: input.via,
+          };
+          /** Called once this answer is known to count as what its host saw. */
+          const aboutThePhoto = async (): Promise<void> => {
+            if (answer === 'not-sure') {
+              await takeDoubt(client, theirs);
+            } else if (answer === 'matched') {
+              await withdrawDoubt(client, theirs);
+            }
+          };
+          /** The same for an answer that is refused: only a doubt counts. */
+          const doubtOnly = async (): Promise<void> => {
+            if (answer === 'not-sure') {
+              await aboutThePhoto();
+            }
+          };
+          /** The log's line for this mark; `to` is what stands after it. */
+          const log = (to: CheckinAnswer | null, refused = false) =>
+            client.query(
+              `INSERT INTO event_checkin_log
                (event_id, member_id, old_answer, new_answer, actor, at, client, client_seq, refused)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-            [
-              eventId,
-              memberId,
-              old,
-              to,
-              markedBy,
-              at,
-              sent?.client ?? null,
-              sent?.seq ?? null,
-              refused,
-            ],
-          );
-        /** Leaves everything as it is, and keeps the number. */
-        const refuse = async <T>(why: T): Promise<T> => {
+              [
+                eventId,
+                memberId,
+                old,
+                to,
+                markedBy,
+                at,
+                sent?.client ?? null,
+                sent?.seq ?? null,
+                refused,
+              ],
+            );
+          /** Leaves everything as it is, and keeps the number. */
+          const refuse = async <T>(why: T): Promise<T> => {
+            if (sent) {
+              await log(old, true);
+            }
+            return why;
+          };
           if (sent) {
-            await log(old, true);
-          }
-          return why;
-        };
-        if (sent) {
-          const later = await client.query<{ refused: boolean }>(
-            `SELECT client_seq = $4 AND refused AS refused
+            const later = await client.query<{ refused: boolean }>(
+              `SELECT client_seq = $4 AND refused AS refused
                FROM event_checkin_log
               WHERE event_id = $1 AND member_id = $2
                 AND client = $3 AND client_seq >= $4
               ORDER BY client_seq DESC LIMIT 1`,
-            [eventId, memberId, sent.client, sent.seq],
-          );
-          if (later.rows.length > 0) {
-            if (answer === 'not-sure') {
-              // Whatever stands now, a co-host's match included.
-              await takeLateDoubt(client, theirs, sent);
+              [eventId, memberId, sent.client, sent.seq],
+            );
+            if (later.rows.length > 0) {
+              if (answer === 'not-sure') {
+                // Whatever stands now, a co-host's match included.
+                await takeLateDoubt(client, theirs, sent);
+              }
+              return later.rows[0].refused && old !== answer
+                ? new CheckinUnseenError(standing)
+                : standing;
             }
-            return later.rows[0].refused && old !== answer
-              ? new CheckinUnseenError(standing)
-              : standing;
           }
-        }
-        if (old === answer && standing?.automatic !== true) {
-          await aboutThePhoto();
-          if (sent || answer !== null) {
-            await log(answer);
+          if (old === answer && standing?.automatic !== true) {
+            await aboutThePhoto();
+            if (sent || answer !== null) {
+              await log(answer);
+            }
+            return standing;
           }
-          return standing;
-        }
-        if (input.late && old === null) {
-          return refuse(new CheckinUnseenError(null));
-        }
-        if (answer === null && !input.late) {
-          const state = await client.query(
-            `SELECT 1 FROM event_checkin_state
+          if (input.late && old === null) {
+            return refuse(new CheckinUnseenError(null));
+          }
+          if (answer === null && !input.late) {
+            const state = await client.query(
+              `SELECT 1 FROM event_checkin_state
               WHERE event_id = $1 AND finished_at IS NOT NULL`,
-            [eventId],
-          );
-          if ((state.rowCount ?? 0) > 0) {
-            throw new CheckinFinishedError();
+              [eventId],
+            );
+            if ((state.rowCount ?? 0) > 0) {
+              throw new CheckinFinishedError();
+            }
           }
-        }
-        if (input.queued === true) {
-          const newer = await client.query(
-            `SELECT 1 FROM event_checkin_log
+          if (input.queued === true) {
+            const newer = await client.query(
+              `SELECT 1 FROM event_checkin_log
               WHERE event_id = $1 AND member_id = $2 AND at > $3
                 AND NOT automatic AND NOT refused
                 AND ($4::text IS NULL OR client IS DISTINCT FROM $4)
               LIMIT 1`,
-            [eventId, memberId, at, sent?.client ?? null],
-          );
-          if ((newer.rowCount ?? 0) > 0) {
-            await doubtOnly();
-            return refuse(new CheckinStaleError());
+              [eventId, memberId, at, sent?.client ?? null],
+            );
+            if ((newer.rowCount ?? 0) > 0) {
+              await doubtOnly();
+              return refuse(new CheckinStaleError());
+            }
           }
-        }
-        if (
-          input.seen !== undefined &&
-          old !== input.seen &&
-          standing?.automatic !== true
-        ) {
-          const own = await client.query<{ own: boolean }>(
-            // Made the last change, or gave the same answer since.
-            `SELECT EXISTS (
+          if (
+            input.seen !== undefined &&
+            old !== input.seen &&
+            standing?.automatic !== true
+          ) {
+            const own = await client.query<{ own: boolean }>(
+              // Made the last change, or gave the same answer since.
+              `SELECT EXISTS (
                SELECT 1 FROM event_checkin_log
                 WHERE event_id = $1 AND member_id = $2
                   AND client = $3 AND NOT refused
@@ -833,53 +855,70 @@ export class PostgresCheckinRepository {
                               WHERE event_id = $1 AND member_id = $2
                                 AND old_answer IS DISTINCT FROM new_answer)
              ) AS own`,
-            [eventId, memberId, sent?.client ?? null],
-          );
-          if (own.rows[0]?.own !== true) {
-            await doubtOnly();
-            return refuse(new CheckinUnseenError(standing));
+              [eventId, memberId, sent?.client ?? null],
+            );
+            if (own.rows[0]?.own !== true) {
+              await doubtOnly();
+              return refuse(new CheckinUnseenError(standing));
+            }
           }
-        }
-        // The mark goes, the doubt stays, unless its own host takes it back.
-        if (old === 'not-sure') {
-          await keepStandingDoubt(client, eventId, memberId);
-        }
-        let made: CheckinMark | null = null;
-        if (answer === null) {
-          await client.query(
-            'DELETE FROM event_checkin_marks WHERE event_id = $1 AND member_id = $2',
-            [eventId, memberId],
-          );
-        } else {
-          const { rows } = await client.query<MarkRow>(
-            `INSERT INTO event_checkin_marks (event_id, member_id, answer, marked_by, marked_at)
+          // The mark goes, the doubt stays, unless its own host takes it back.
+          if (old === 'not-sure') {
+            await keepStandingDoubt(client, eventId, memberId);
+          }
+          let made: CheckinMark | null = null;
+          if (answer === null) {
+            await client.query(
+              'DELETE FROM event_checkin_marks WHERE event_id = $1 AND member_id = $2',
+              [eventId, memberId],
+            );
+          } else {
+            const { rows } = await client.query<MarkRow>(
+              `INSERT INTO event_checkin_marks (event_id, member_id, answer, marked_by, marked_at)
              VALUES ($1, $2, $3, $4, $5)
              ON CONFLICT (event_id, member_id) DO UPDATE
                SET answer = EXCLUDED.answer, marked_by = EXCLUDED.marked_by,
                    marked_at = EXCLUDED.marked_at, automatic = false
              RETURNING ${MARK_COLUMNS}`,
-            [eventId, memberId, answer, markedBy, at],
+              [eventId, memberId, answer, markedBy, at],
+            );
+            made = toMark(rows[0]);
+          }
+          await log(answer);
+          await followPhotoCheck(
+            client,
+            { eventId, memberId, markedBy, at },
+            old,
+            answer,
           );
-          made = toMark(rows[0]);
-        }
-        await log(answer);
-        await followPhotoCheck(
-          client,
-          { eventId, memberId, markedBy, at },
-          old,
-          answer,
-        );
-        if (old === 'not-sure' && answer === null && !input.late) {
-          await client.query(
-            `DELETE FROM event_checkin_doubts
+          if (old === 'not-sure' && answer === null && !input.late) {
+            await client.query(
+              `DELETE FROM event_checkin_doubts
               WHERE event_id = $1 AND member_id = $2 AND host_id = $3`,
-            [eventId, memberId, markedBy],
-          );
-        }
-        await aboutThePhoto();
-        return made;
-      },
-    );
+              [eventId, memberId, markedBy],
+            );
+          }
+          await aboutThePhoto();
+          if (
+            answer !== 'no-show' &&
+            (await hostForgave(client, eventId, memberId))
+          ) {
+            if (!holdsAnswers) {
+              throw new ForgivenMeanwhileError();
+            }
+            await takeBackHostForgiveness(client, eventId, memberId, {
+              by: markedBy,
+            });
+          }
+          return made;
+        },
+      );
+    const done = await attempt(false).catch((error: unknown) => {
+      if (error instanceof ForgivenMeanwhileError) {
+        return attempt(true);
+      }
+      throw error;
+    });
     if (done instanceof Error) {
       throw done;
     }

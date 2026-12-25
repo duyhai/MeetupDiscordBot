@@ -230,14 +230,14 @@ describe('the Check-in reminders page', () => {
 describe('someone whose Meetup account has no Discord account', () => {
   const linkedDiscordId = async () => undefined;
 
-  it('signed in with Meetup: told so, with Verify on Discord', async () => {
+  it('signed in with Meetup: told so, with the button that links it', async () => {
     const t = await setup({
       who: { ...HOST, discordUserId: undefined },
       meetup: true,
       deps: { linkedDiscordId },
     });
     const { text, main } = await t.get();
-    expect(text).toBe(`${UNLINKED} Verify on Discord`);
+    expect(text).toBe(`${UNLINKED} Link your Discord account`);
     expect(main).toMatch(/method="post"\s+action="\/host\/link\/discord"/);
   });
 

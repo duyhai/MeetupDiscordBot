@@ -9,7 +9,7 @@ import {
   productionBanAlertDeps,
   reportBanHits,
 } from './alert.js';
-import { BanSubject, buildBanIndex, matchSubject } from './match.js';
+import { BanSubject, buildBanAlertIndex, matchSubject } from './match.js';
 
 const logger = new Logger({ name: 'banWatchLive' });
 
@@ -74,7 +74,7 @@ async function check(
     // about an earlier stay, whether or not anyone saw them leave.
     await noteServerLeave(deps, subject.discordId);
   }
-  const matches = matchSubject(buildBanIndex(list), subject);
+  const matches = matchSubject(buildBanAlertIndex(list), subject);
   if (matches.length === 0) {
     return 'done';
   }

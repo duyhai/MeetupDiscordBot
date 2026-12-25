@@ -1,3 +1,4 @@
+import { Logger } from 'tslog';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { BanSighting, BanWatchEntry } from '../../../../src/lib/bans/types.js';
@@ -19,7 +20,10 @@ import {
   runBanWatchDailySafely,
   StoredLink,
 } from '../../../../src/lib/bans/watch/daily.js';
-import { MeetupGroupMember } from '../../../../src/lib/client/meetup/types.js';
+import {
+  MEMBERSHIP_STATUSES,
+  MeetupGroupMember,
+} from '../../../../src/lib/client/meetup/types.js';
 import {
   BanLiveDeps,
   checkBanLive,
@@ -35,6 +39,7 @@ const member = (id: string, name: string | null = null): MeetupGroupMember => ({
   name,
   username: null,
   memberPhoto: null,
+  status: 'ACTIVE',
 });
 
 const BAN: BanWatchEntry = {
@@ -992,6 +997,7 @@ describe('runBanWatchDaily', () => {
       server: 0,
       retried: 0,
       dropped: 0,
+      kept: 0,
       bans: 0,
     });
     expect(deps.watchList).not.toHaveBeenCalled();
@@ -1546,17 +1552,20 @@ describe('the daily run with the real reporter', () => {
     it.each([
       ['failed', undefined],
       ['empty', []],
-    ])('says when it was seen after a %s roster', async (_what, roster) => {
-      const { deps, alerts } = await inGroup();
-      const result = await runBanWatchDaily(deps, roster);
-      expect(result).toMatchObject({ retried: 1, dropped: 0 });
-      expect(alerts.posted[0].description).toContain(
-        'Meetup member 1001 was in the Meetup group on 20 December 2026 (UTC).',
-      );
-      expect(alerts.posted[0].description).toContain('could not check');
-      await runBanWatchDaily(deps, roster);
-      expect(alerts.posted).toHaveLength(1);
-    });
+      ['nobody-in-it', [{ ...member('5'), status: 'REMOVED' }]],
+    ])(
+      'waits, neither posted nor dropped, on a day of a %s roster',
+      async (_what, roster) => {
+        const { deps, alerts, news } = await inGroup();
+        const result = await runBanWatchDaily(deps, roster);
+        expect(result).toMatchObject({ retried: 0, dropped: 0, kept: 1 });
+        expect(result.people === undefined).toBe(roster?.length !== 0);
+        expect(alerts.posted).toEqual([]);
+        // Not lost: posted on the first day the group is read again.
+        await runBanWatchDaily(deps, [member('1001')]);
+        expect(news()).toEqual(['Meetup member 1001 is in the Meetup group.']);
+      },
+    );
 
     it('found again today is today’s alert', async () => {
       const { deps, news } = await inGroup();
@@ -1977,13 +1986,17 @@ describe('the daily run with the real reporter', () => {
         throw new Error('meetup down');
       });
       state.list = [ban];
-      await runBanWatchDaily(deps, undefined);
+      expect(await runBanWatchDaily(deps, undefined)).toMatchObject({
+        retried: 0,
+        kept: 2,
+      });
+      expect(alerts.posted).toEqual([]);
+      // Then the group is read, and only their RSVPs are not: that one says so.
+      await runBanWatchDaily(deps, [member('1001')]);
       const lines = alerts.posted.map((entry) => entry.description ?? '');
       expect(lines).toHaveLength(2);
-      for (const line of lines) {
-        expect(line).toMatch(/ on 20 December 2026 \(UTC\)\./);
-        expect(line).not.toMatch(/ (is in|has an) /);
-      }
+      expect(lines[0]).toContain('is in the Meetup group.');
+      expect(lines[1]).toMatch(/had an RSVP .* on 20 December 2026 \(UTC\)\./);
     });
 
     it('of a ban that is not in this run’s list waits for the next run', async () => {
@@ -1998,7 +2011,7 @@ describe('the daily run with the real reporter', () => {
       expect(await alerts.store.unposted()).toHaveLength(1);
       state.list = [ban];
       expect(await runBanWatchDaily(deps, undefined)).toMatchObject({
-        retried: 1,
+        kept: 1,
       });
     });
 
@@ -2158,7 +2171,7 @@ describe('the daily run with the real reporter', () => {
     await runBanWatchDaily(deps, [member('9001')], cancel.signal);
     expect(alerts.posted).toEqual([]);
     deps.upcomingRsvpsOf = rsvps;
-    await runBanWatchDaily(deps, undefined);
+    await runBanWatchDaily(deps, [member('9001')]);
     expect(alerts.posted).toHaveLength(1);
   });
 
@@ -2208,6 +2221,227 @@ describe('the daily run with the real reporter', () => {
     await runBanWatchDaily(deps, [member('9001')]);
     expect(alerts.posted).toHaveLength(1);
     expect(alerts.store.rows.get('99|roster|m:9001')?.posted).toBe(true);
+  });
+});
+
+describe('who counts as in the group', () => {
+  const as = (
+    id: string,
+    status: string | null | undefined,
+    name: string | null = null,
+  ): MeetupGroupMember => ({ ...member(id, name), status });
+  const OUT = MEMBERSHIP_STATUSES.filter(
+    (s) => !['ACTIVE', 'LEADER', 'PENDING', 'UNAPPROVED'].includes(s),
+  );
+
+  it.each(['ACTIVE', 'LEADER'])(
+    'a member who is %s alerts, by id and by name',
+    async (status) => {
+      const { deps, hits } = fakeDeps();
+      const result = await runBanWatchDaily(deps, [
+        as('1001', status),
+        as('2001', status, 'Test Person'),
+      ]);
+      expect(hits().map((h) => [h.source, h.match.reason])).toEqual([
+        ['roster', 'meetup-id'],
+        ['roster', 'name'],
+      ]);
+      expect(result.people).toMatchObject({ total: 2, leftOut: 0, unknown: 0 });
+    },
+  );
+
+  it.each(OUT)(
+    'someone on the roster who is %s does not, nor are their RSVPs read',
+    async (status) => {
+      const { deps, hits } = fakeDeps();
+      const roster = [
+        member('5'),
+        as('1001', status),
+        as('2001', status, 'Test Person'),
+      ];
+      // Also when Meetup answers the read of join requests with everyone.
+      deps.fetchPending = vi.fn(async () => roster);
+      const result = await runBanWatchDaily(deps, roster);
+      expect(hits()).toEqual([]);
+      expect(deps.store).not.toHaveBeenCalled();
+      expect(deps.upcomingRsvpsOf).not.toHaveBeenCalled();
+      expect(result.people).toEqual({
+        total: 3,
+        byStatus: { ACTIVE: 1, [status]: 2 },
+        leftOut: 2,
+        unknown: 0,
+        unknownNames: 0,
+      });
+    },
+  );
+
+  it.each(['PENDING', 'UNAPPROVED'])(
+    'someone the roster has as %s has asked to join, once, whatever the other read says',
+    async (status) => {
+      const asking = as('1001', status);
+      for (const answer of [undefined, [], [asking]]) {
+        const { deps, hits } = fakeDeps({
+          fetchPending: vi.fn(async () => answer),
+        });
+        // eslint-disable-next-line no-await-in-loop
+        const result = await runBanWatchDaily(deps, [member('5'), asking]);
+        expect(hits()).toEqual([
+          {
+            source: 'pending',
+            match: { banId: 7, reason: 'meetup-id' },
+            subject: { meetupId: '1001' },
+          },
+        ]);
+        expect(result).toMatchObject({ roster: 0, pending: 1 });
+      }
+    },
+  );
+
+  it.each([undefined, null, '', 'active', 'SOMETHING_NEW'])(
+    'with the status %j an id still alerts, a name waits, and both are counted',
+    async (status) => {
+      const { deps, hits } = fakeDeps();
+      const result = await runBanWatchDaily(deps, [
+        member('5'),
+        as('1001', status),
+        as('2001', status, 'Test Person'),
+      ]);
+      expect(hits().map((h) => [h.match.reason, h.subject.meetupId])).toEqual([
+        ['meetup-id', '1001'],
+      ]);
+      expect(deps.upcomingRsvpsOf).toHaveBeenCalledWith(
+        ['1001'],
+        NOW,
+        undefined,
+      );
+      expect(result.people).toEqual({
+        total: 3,
+        byStatus: { ACTIVE: 1, UNKNOWN: 2 },
+        leftOut: 0,
+        unknown: 2,
+        unknownNames: 1,
+      });
+    },
+  );
+
+  it('should Meetup give nobody a status, every banned id still alerts', async () => {
+    const { deps, hits } = fakeDeps();
+    await runBanWatchDaily(deps, [as('1001', null), as('1002', undefined)]);
+    expect(hits().map((h) => h.subject.meetupId)).toEqual(['1001', '1002']);
+  });
+
+  it.each([
+    ['REMOVED only', ['REMOVED']],
+    ['one unknown among them', ['REMOVED', null]],
+    ['one asking among them', ['REMOVED', 'PENDING']],
+    ['nothing but unknown', [null, 'SOMETHING_NEW']],
+  ])('a roster of %s counts as not read', async (_what, statuses) => {
+    const waits: BanHit = {
+      source: 'roster',
+      match: { banId: 7, reason: 'meetup-id' },
+      subject: { meetupId: '1002' },
+      seenAt: new Date('2026-12-22T09:00:00Z'),
+    };
+    const { deps } = fakeDeps({
+      unposted: vi.fn(async () => [waits]),
+      sightings: vi.fn(async () => [
+        {
+          banId: 7,
+          source: 'roster' as const,
+          subjectKey: 'm:1001',
+          reason: 'meetup-id' as const,
+          left: false,
+        },
+      ]),
+    });
+    const result = await runBanWatchDaily(
+      deps,
+      statuses.map((status, i) => as(String(5001 + i), status)),
+    );
+    // As on a day without a roster: RSVPs are asked for every banned id, what
+    // waits is kept, and nobody has left.
+    expect(deps.upcomingRsvpsOf).toHaveBeenCalledWith(
+      ['1001', '1002'],
+      NOW,
+      undefined,
+    );
+    expect(result).toMatchObject({ dropped: 0, kept: 1 });
+    expect(result.people).toBeUndefined();
+    expect(deps.goneFromGroup).not.toHaveBeenCalled();
+    expect(deps.markLeft).not.toHaveBeenCalled();
+  });
+
+  describe('when the join requests say otherwise than the roster', () => {
+    const PENDING_HIT = {
+      source: 'pending',
+      match: { banId: 7, reason: 'meetup-id' },
+      subject: { meetupId: '1001' },
+    };
+    const members = [member('5'), member('6'), member('7')];
+
+    it.each([...OUT, null, 'SOMETHING_NEW'])(
+      'a banned id the roster has as %s and that asks to join is alerted for that, once',
+      async (status) => {
+        const { deps, hits } = fakeDeps({
+          fetchPending: vi.fn(async () => [
+            member('1001'),
+            member('2001', 'Test Person'),
+          ]),
+        });
+        const result = await runBanWatchDaily(deps, [
+          ...members,
+          as('1001', status),
+          as('2001', status, 'Test Person'),
+        ]);
+        // For the name the roster is believed.
+        expect(hits()).toEqual([PENDING_HIT]);
+        expect(result).toMatchObject({ roster: 0, pending: 1 });
+      },
+    );
+
+    it('an answer that has the group itself in it says nothing about who asks', async () => {
+      const { deps, hits } = fakeDeps({
+        fetchPending: vi.fn(async () => [...members, member('1001')]),
+      });
+      await runBanWatchDaily(deps, [...members, as('1001', 'REMOVED')]);
+      expect(hits()).toEqual([]);
+    });
+  });
+
+  it('compares names by the index for alerts, and ids as ever', async () => {
+    const { deps, hits } = fakeDeps({
+      watchList: vi.fn(async () => [
+        { banId: 3, meetupIds: ['1001'], discordIds: [], names: ['Sample'] },
+      ]),
+      fetchPending: vi.fn(async () => [member('3001', 'Sample')]),
+    });
+    await runBanWatchDaily(deps, [
+      member('2001', 'Sample'),
+      member('1001', 'Sample'),
+    ]);
+    expect(hits().map((h) => [h.match.reason, h.subject.meetupId])).toEqual([
+      ['meetup-id', '1001'],
+    ]);
+  });
+
+  it('logs counts by status and what was left out, and no name or id', async () => {
+    const info = vi.spyOn(Logger.prototype, 'info').mockReturnValue(undefined);
+    try {
+      const { deps } = fakeDeps();
+      await runBanWatchDailySafely(deps, [
+        member('5'),
+        as('1001', 'BLOCKED', 'Test Person'),
+        as('2001', 'SOMETHING_NEW', 'Test Person'),
+      ]);
+      const line = info.mock.calls.map(([text]) => String(text)).at(-1);
+      expect(line).toContain(
+        'roster of 3 (ACTIVE 1, BLOCKED 1, UNKNOWN 1), 1 not members left out, ' +
+          '1 of unknown status with 1 name matches not alerted',
+      );
+      expect(line).not.toMatch(/1001|2001|Test|SOMETHING/);
+    } finally {
+      info.mockRestore();
+    }
   });
 });
 

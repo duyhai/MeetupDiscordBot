@@ -137,10 +137,34 @@ interface NameKey {
   longest: number;
   /** Latin letters and digits only: the one case a typo is looked for. */
   latin: boolean;
+  /** See isCommonName. */
+  common: boolean;
 }
 
-function keyOf(unsorted: readonly string[]): NameKey {
-  const tokens = [...unsorted].sort();
+/** An apostrophe or hyphen inside a word. */
+const INSIDE_WORD = /(?<=[\p{L}\p{M}])['\u2018\u2019`\u2010\u2011-](?=\p{L})/gu;
+/** Full names in scripts that put no space in one: Chinese, Korean, Japanese. */
+const UNSPACED_FULL_NAMES = [
+  /^\p{Script=Han}{2,}$/u,
+  /^[\uac00-\ud7a3]{2,}$/u,
+  /^(?=.*\p{Script=Han})[\p{Script=Han}\p{scx=Hiragana}\p{scx=Katakana}]{2,}$/u,
+];
+
+/**
+ * Whether a ban's name says too little about who somebody is to alert on it.
+ * Which names those are, script by script, is in the tests of this function.
+ */
+export function isCommonName(name: string): boolean {
+  const text = name.normalize('NFKC');
+  const letters = text.replace(/[^\p{L}\p{M}]+/gu, '');
+  return (
+    tokensOf(text.replace(INSIDE_WORD, '')).length === 1 &&
+    !UNSPACED_FULL_NAMES.some((full) => full.test(letters))
+  );
+}
+
+function keyOf(text: string): NameKey {
+  const tokens = tokensOf(text).sort();
   const lengths = tokens.map(lengthOf);
   return {
     tokens,
@@ -148,6 +172,7 @@ function keyOf(unsorted: readonly string[]): NameKey {
     words: lengths.filter((length) => length >= 2).length,
     longest: Math.max(0, ...lengths),
     latin: tokens.every((token) => LATIN_ONLY.test(token)),
+    common: isCommonName(text),
   };
 }
 
@@ -160,13 +185,11 @@ function keyOf(unsorted: readonly string[]): NameKey {
  */
 function nameKeys(raw: string): NameKey[] {
   const visible = raw.replace(INVISIBLE, '');
-  const readings = [tokensOf(visible)];
+  const readings = [visible];
   if (visible !== raw) {
-    readings.push(
-      tokensOf(raw.replace(INVISIBLE_MARK, '').replace(INVISIBLE_GAP, ' ')),
-    );
+    readings.push(raw.replace(INVISIBLE_MARK, '').replace(INVISIBLE_GAP, ' '));
   }
-  return readings.filter((tokens) => tokens.length > 0).map(keyOf);
+  return readings.map(keyOf).filter(({ tokens }) => tokens.length > 0);
 }
 
 /**
@@ -298,6 +321,24 @@ export function buildBanIndex(list: readonly BanWatchEntry[]): BanIndex {
     }
   }
   return index;
+}
+
+/**
+ * buildBanIndex for alerts: names too common to alert on are left out
+ * (isCommonName; the tests say which). Ids, and a ban's other names, count as
+ * ever. For a page that a person reads through, use buildBanIndex.
+ */
+export function buildBanAlertIndex(list: readonly BanWatchEntry[]): BanIndex {
+  const index = buildBanIndex(list);
+  return {
+    ...index,
+    names: index.names
+      .map(({ banId, keys }) => ({
+        banId,
+        keys: keys.filter(({ common }) => !common),
+      }))
+      .filter(({ keys }) => keys.length > 0),
+  };
 }
 
 /**

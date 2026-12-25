@@ -1298,7 +1298,7 @@ export function registerWrappedPage(
         session.via === 'meetup'
           ? html`<form method="post" action="${localUrl(LINK_DISCORD_PATH)}">
               <input type="hidden" name="_csrf" value="${session.csrfToken}" />
-              <button type="submit">Verify on Discord</button>
+              <button type="submit">Link your Discord account</button>
             </form>`
           : html`<p>
               <a

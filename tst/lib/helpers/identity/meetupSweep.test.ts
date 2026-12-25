@@ -13,7 +13,10 @@ import {
 } from 'vitest';
 
 import Configuration from '../../../../src/configuration.js';
-import { MeetupGroupMember } from '../../../../src/lib/client/meetup/types.js';
+import {
+  MEMBERSHIP_STATUSES,
+  MeetupGroupMember,
+} from '../../../../src/lib/client/meetup/types.js';
 import { getPaginatedData } from '../../../../src/lib/client/meetup/paginationHelper.js';
 import { GqlMeetupClient } from '../../../../src/lib/client/meetup/gqlClient.js';
 import { logAlert } from '../../../../src/lib/helpers/discordLogger.js';
@@ -162,6 +165,40 @@ describe('runMeetupSweep', () => {
       meetupMemberId: 'known',
     });
     expect(photo.isDone()).toBe(false);
+  });
+
+  it('holds back only the first sightings it was told to', async () => {
+    vi.mocked(getPaginatedData).mockResolvedValue([
+      member('asking', { status: 'PENDING' }),
+      member('new', { status: 'ACTIVE' }),
+    ]);
+    await runMeetupSweep('sweep', undefined, async () => ({
+      holdFirstSightings: false,
+      holdFirstSightingsOf: new Set(['asking']),
+    }));
+    expect(
+      repo.putMeetupSnapshot.mock.calls.map(
+        ([s]) => (s as { meetupMemberId: string }).meetupMemberId,
+      ),
+    ).toEqual(['new']);
+  });
+
+  it('a status is no identity change, whatever it is: nobody leaves or changes', async () => {
+    vi.mocked(getPaginatedData).mockResolvedValue(
+      [...MEMBERSHIP_STATUSES, null].map((status) =>
+        member(`m-${status}`, { status }),
+      ),
+    );
+    repo.getMeetupSnapshot.mockImplementation(
+      async (_scope: string, id: string) => snapshotFor(id),
+    );
+    const result = await runMeetupSweep('sweep');
+    expect(result).toMatchObject({
+      scanned: MEMBERSHIP_STATUSES.length + 1,
+      changed: 0,
+    });
+    expect(repo.recordChanges).not.toHaveBeenCalled();
+    expect(repo.putMeetupSnapshot).not.toHaveBeenCalled();
   });
 
   it('hands over nothing when the roster could not be read', async () => {

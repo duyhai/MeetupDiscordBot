@@ -104,6 +104,7 @@ const member = (id: string): MeetupGroupMember => ({
   name: 'Other Human',
   username: null,
   memberPhoto: null,
+  status: 'ACTIVE',
 });
 
 type Body = { query: string; variables: Record<string, unknown> };

@@ -87,8 +87,96 @@ describe('readCheckinEvent', () => {
     expect(read.endsAt).toEqual(new Date('2026-12-13T04:00:00Z'));
     expect(read.venue).toBe('Sample Noodle House');
     expect(read.eventId).toBe('900');
-    // Meetup's own attendance mark is not carried anywhere.
-    expect(JSON.stringify(read)).not.toMatch(/ATTENDED|NO_SHOW/);
+    // Whom Meetup itself has marked is kept apart from the list.
+    expect([...(read.meetupSays ?? [])]).toEqual([
+      ['1002', 'attended'],
+      ['1003', 'no-show'],
+    ]);
+  });
+
+  it('says when the read began, before Meetup was asked anything', async () => {
+    const meetup = meetupWith([node('1001', 'Sample Ana', 'YES')]);
+    let asked = 0;
+    meetup.getEventForCheckin.mockImplementation(async () => {
+      asked = Date.now();
+      await new Promise((resolve) => {
+        setTimeout(resolve, 5);
+      });
+      return event();
+    });
+    const read = await readCheckinEvent(meetup, '900');
+    expect(read.readAt?.getTime()).toBeLessThanOrEqual(asked);
+  });
+
+  describe('a read that may be missing someone has no time, and still lists the rest', () => {
+    const ana = node('1001', 'Sample Ana', 'YES');
+    const linh = node('1003', 'Sample Linh', 'NO_SHOW');
+    const page = (nodes: unknown[], totalCount: unknown, next = false) => ({
+      pageInfo: {
+        hasNextPage: next,
+        hasPreviousPage: false,
+        startCursor: 'a',
+        endCursor: next ? 'more' : 'end',
+      },
+      totalCount,
+      edges: nodes.map((n) => ({ node: n })),
+    });
+    const readOf = async (...pages: ReturnType<typeof page>[]) => {
+      const meetup = meetupWith([]);
+      pages.forEach((p) =>
+        meetup.getEventRsvpsForCheckin.mockResolvedValueOnce(p),
+      );
+      const read = await readCheckinEvent(meetup, '900');
+      return { ids: read.going.map((p) => p.meetupMemberId), read };
+    };
+
+    it.each([
+      [
+        'three people, two of them over two pages',
+        [page([ana], 3, true), page([linh], 3)],
+        ['1001', '1003'],
+      ],
+      [
+        'one entry without its member',
+        [page([ana, { ...linh, member: null }], 2)],
+        ['1001'],
+      ],
+      ['an empty entry', [page([ana, null], 2)], ['1001']],
+      [
+        'one listed twice in place of another',
+        [page([ana], 2, true), page([ana], 2)],
+        ['1001'],
+      ],
+      [
+        'a mark it does not know',
+        [page([ana, { ...linh, status: 'NEW' }], 2)],
+        ['1001'],
+      ],
+      [
+        'a total that changed on the way',
+        [page([ana], 3, true), page([linh], 2)],
+        ['1001', '1003'],
+      ],
+      ['no total', [page([ana, linh], undefined)], ['1001', '1003']],
+    ])('%s', async (_what, pages, ids) => {
+      const got = await readOf(...pages);
+      expect(got.ids).toEqual(ids);
+      expect(got.read.readAt).toBeUndefined();
+    });
+
+    it('everyone over two pages, one listed twice: it has', async () => {
+      const got = await readOf(page([ana, linh], 2, true), page([linh], 2));
+      expect(got.ids).toEqual(['1001', '1003']);
+      expect(got.read.readAt).toBeInstanceOf(Date);
+    });
+
+    it('a member id that comes as a number is the same person, no-show too', async () => {
+      const { read } = await readOf(
+        page([ana, node(1003 as never, 'Sample Linh', 'NO_SHOW')], 2),
+      );
+      expect(read.meetupSays?.get('1003')).toBe('no-show');
+      expect(read.readAt).toBeInstanceOf(Date);
+    });
   });
 
   it('an event with no length ends three hours after it starts', async () => {

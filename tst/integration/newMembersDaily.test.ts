@@ -37,13 +37,17 @@ vi.mock('../../src/lib/helpers/discordLogger.js', () => ({
 }));
 
 const client = {} as Client;
+/** `63:PENDING` is someone on the roster with that status. */
 const roster = (...ids: string[]) =>
-  ids.map((id) => ({
-    id,
-    name: `Sample ${id}`,
-    username: null,
-    memberPhoto: null,
-  }));
+  ids
+    .map((entry) => entry.split(':'))
+    .map(([id, status = 'ACTIVE']) => ({
+      id,
+      name: `Sample ${id}`,
+      username: null,
+      memberPhoto: null,
+      status,
+    }));
 
 // Requires DATABASE_URL against a throwaway Postgres; skipped otherwise.
 (process.env.DATABASE_URL ? describe : describe.skip)(
@@ -112,6 +116,25 @@ const roster = (...ids: string[]) =>
         { day: '2026-10-21', stored: 1, skipped: 0 },
       ]);
       expect(logAlert).toHaveBeenCalledTimes(1);
+    });
+
+    it('someone on the roster who is not in the group is new on the day they are', async () => {
+      await run('2026-10-21', ['60', '61:PENDING', '62:REMOVED', '63:']);
+      expect(await listed()).toEqual(['60 2026-10-20']);
+      expect(logAlert).not.toHaveBeenCalled();
+      await run('2026-10-22', ['60', '61', '62:REMOVED', '63']);
+      await run('2026-10-23', ['60', '61', '62:REMOVED', '63']);
+      expect(await listed()).toEqual([
+        '63 2026-10-22',
+        '61 2026-10-22',
+        '60 2026-10-20',
+      ]);
+    });
+
+    it('someone who has a baseline and leaves is no news, nor when they are back', async () => {
+      await run('2026-10-21', ['60:REMOVED', '61']);
+      await run('2026-10-22', ['60', '61']);
+      expect(await listed()).toEqual(['61 2026-10-21', '60 2026-10-20']);
     });
 
     it('a normal day after a failed one lists the people of both', async () => {

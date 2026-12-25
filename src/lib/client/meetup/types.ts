@@ -55,25 +55,27 @@ export interface MembershipRsvpStats {
   noShowCount: number;
 }
 
-type MembershipStatus =
-  | 'ABANDONED'
-  | 'ACTIVE'
+export const MEMBERSHIP_STATUSES = [
+  'ABANDONED',
+  'ACTIVE',
   // Active member that is not part of the Group's leadership team
-  | 'BLOCKED'
-  | 'BOOTED'
-  | 'BOUNCED'
-  | 'DEAD'
-  | 'GROUP_BLOCKED'
-  | 'GROUP_BLOCKED_ORG'
-  | 'INCOMPLETE'
-  | 'LEADER'
+  'BLOCKED',
+  'BOOTED',
+  'BOUNCED',
+  'DEAD',
+  'GROUP_BLOCKED',
+  'GROUP_BLOCKED_ORG',
+  'INCOMPLETE',
+  'LEADER',
   // Leaders are Organizers, Co-Organizers, Assistant Organizers, OR Event Organizers
-  | 'PENDING'
+  'PENDING',
   // Pending organizer join approval
-  | 'PENDING_PAYMENT'
+  'PENDING_PAYMENT',
   // Pending membership dues payment
-  | 'REMOVED'
-  | 'UNAPPROVED';
+  'REMOVED',
+  'UNAPPROVED',
+] as const;
+type MembershipStatus = (typeof MEMBERSHIP_STATUSES)[number];
 
 export type EventStatus =
   | 'ACTIVE'
@@ -357,6 +359,11 @@ export interface MeetupGroupMember {
   } | null;
   name: string | null;
   username: string | null;
+  /**
+   * Their membership status, on the roster (getGroupMemberships) only. Free
+   * text from Meetup and may be missing: read it with standingOf.
+   */
+  status?: string | null;
 }
 
 export interface GetGroupMembershipsResponse {
@@ -367,7 +374,12 @@ export interface GetGroupMembershipsResponse {
   // TypeError at the top of the roster walk.
   groupByUrlname: {
     id: string;
-    memberships: PaginatedData<MeetupGroupMember>;
+    memberships: Omit<PaginatedData<MeetupGroupMember>, 'edges'> & {
+      edges: {
+        metadata?: { status?: string | null } | null;
+        node: MeetupGroupMember;
+      }[];
+    };
   } | null;
 }
 

@@ -6,6 +6,7 @@ import {
   changedNoShowReports,
   decideNoShow,
   forgiveNoShow,
+  hostForgivenessOutlived,
   liveNoShowSide,
   noShowMarksOn,
   openNoShowSiteFacts,
@@ -113,6 +114,7 @@ describe('our side of the no-shows', () => {
       expect(await liveNoShowSide(['9005'], d.made)).toBeUndefined();
       expect(await decideNoShow({} as never, d.made)).toBeUndefined();
       expect(await forgiveNoShow({} as never, d.made)).toBeUndefined();
+      expect(await hostForgivenessOutlived({} as never, d.made)).toBe(false);
       expect(await waitingNoShowMarks(NOW, undefined, d.made)).toBeUndefined();
       expect(d.spies.sources).not.toHaveBeenCalled();
     },

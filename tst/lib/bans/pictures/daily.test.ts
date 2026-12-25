@@ -1,4 +1,5 @@
 import sharp from 'sharp';
+import { Logger } from 'tslog';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -35,6 +36,7 @@ const member = (id: string, photo: string | null): MeetupGroupMember => ({
   id,
   name: 'Sample Person',
   username: null,
+  status: 'ACTIVE',
   memberPhoto:
     photo === null
       ? null
@@ -186,6 +188,78 @@ describe('runReusedPictureDaily', () => {
       /Sample Person|URGENT|<@|meetupstatic|%/,
     );
   });
+
+  it('leaves out who is on the roster and not in the group, and forgets their picture', async () => {
+    const picture = await drawScene(1);
+    const t = setup([{ id: 7, photo: picture, meetupIds: ['1001'] }], {
+      [url('copy')]: picture,
+    });
+    const here = member('2002', 'copy');
+    const gone = { ...here, status: 'REMOVED' };
+    const other = member('3003', null);
+    await runReusedPictureDaily(t.deps, [gone, other]);
+    expect(t.deps.fetchBytes).not.toHaveBeenCalled();
+    expect(t.alerts.posted).toEqual([]);
+    await runReusedPictureDaily(t.deps, [here]);
+    expect(t.alerts.posted).toHaveLength(1);
+    expect(t.members.size).toBe(1);
+    await runReusedPictureDaily(t.deps, [gone, other]);
+    expect(t.members.size).toBe(0);
+  });
+
+  it.each([null, undefined, 'SOMETHING_NEW'])(
+    'leaves someone whose status is %j for a later day, and keeps what it knows',
+    async (status) => {
+      const picture = await drawScene(1);
+      const t = setup([{ id: 7, photo: picture, meetupIds: ['1001'] }], {
+        [url('copy')]: picture,
+      });
+      const here = member('2002', 'copy');
+      const unsaid = { ...here, status };
+      const other = member('3003', null);
+      const first = await runReusedPictureDaily(t.deps, [unsaid, other]);
+      expect(first).toMatchObject({ checked: 0, unknown: 1, matches: 0 });
+      expect(t.deps.fetchBytes).not.toHaveBeenCalled();
+      expect(t.members.size).toBe(0);
+      t.alerts.state.postOk = false;
+      await runReusedPictureDaily(t.deps, [here, other]);
+      t.alerts.state.postOk = true;
+      expect(t.members.size).toBe(1);
+      await runReusedPictureDaily(t.deps, [unsaid, other]);
+      expect(t.alerts.posted).toEqual([]);
+      expect(t.members.size).toBe(1);
+      await runReusedPictureDaily(t.deps, [here, other]);
+      expect(t.alerts.posted).toHaveLength(1);
+      expect(t.deps.fetchBytes).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([null, 'REMOVED'])(
+    'does nothing when everybody is %s, and logs how many are unknown',
+    async (status) => {
+      const picture = await drawScene(1);
+      const t = setup([{ id: 7, photo: picture, meetupIds: ['1001'] }], {
+        [url('copy')]: picture,
+      });
+      await runReusedPictureDaily(t.deps, [member('2002', 'copy')]);
+      const info = vi
+        .spyOn(Logger.prototype, 'info')
+        .mockReturnValue(undefined);
+      try {
+        await runReusedPictureDailySafely(t.deps, [
+          { ...member('2002', 'copy'), status },
+        ]);
+        expect(String(info.mock.calls.at(-1)?.[0])).toContain(
+          `${status === null ? 1 : 0} of unknown status`,
+        );
+      } finally {
+        info.mockRestore();
+      }
+      expect(t.members.size).toBe(1);
+      expect(t.alerts.posted).toHaveLength(1);
+      expect(t.deps.fetchBytes).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('alerts once per person and ban record, however often it runs, and again only after a post that failed', async () => {
     const picture = await drawScene(1);

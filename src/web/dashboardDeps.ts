@@ -530,6 +530,12 @@ export function dashboardPageDeps(): DashboardPageDeps {
       live: (eventIds) => liveNoShowSide(eventIds),
       decide: (input) => decideMark(markAnswers, input),
       forgive: (input) => forgiveMark(markAnswers, input),
+      memberIdOf: async (discordUserId) =>
+        (
+          await (
+            await PostgresMemberRepository.instance()
+          ).findByDiscordId(discordUserId)
+        )?.meetupId ?? undefined,
       waiting: (now, limit) => waitingNoShowMarks(now, limit),
     },
     banActions: banActions(isLeadership),
