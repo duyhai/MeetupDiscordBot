@@ -4,6 +4,7 @@ import {
   CheckinPageContext,
   checkinBody,
 } from '../../../src/web/host/checkinPage.js';
+import type { CheckinNoteRecord } from '../../../src/lib/checkin/types.js';
 import { STYLE } from '../../../src/web/pages.js';
 import {
   ALL_MARKS,
@@ -330,10 +331,156 @@ describe('checkinBody once people are marked', () => {
     expect(p.card('Kai')?.querySelector('form')).toBeNull();
   });
 
+  it('a "not sure" note that is still on its way is not said to be there', () => {
+    const p = page({
+      marks: MID_MARKS,
+      notes: [
+        { id: '1', kind: 'not-sure', memberId: idOf('Kai'), sending: true },
+      ],
+    });
+    expect(p.card('Kai')?.textContent).not.toContain('Leadership knows');
+  });
+
+  it('the box about a note says which person, on its way or told', () => {
+    const said = (over: Partial<CheckinNoteRecord>) =>
+      page(
+        {
+          notes: [{ id: '4', kind: 'not-on-list', memberId: null, ...over }],
+        },
+        { noted: 'sent', note: '4' },
+      ).words;
+    expect(said({ person: 2 })).toContain(
+      'Thanks. Leadership has been told about person 2.',
+    );
+    expect(said({ person: 2 })).toContain(
+      'A short note about person 2 (optional)',
+    );
+    expect(said({ person: 2, sending: true })).toContain(
+      'Thanks. The note about person 2 is on its way to leadership.',
+    );
+    // From before numbers were kept.
+    expect(said({})).toContain('Thanks. Leadership has been told. Carry');
+    expect(said({})).toContain('A short note (optional)');
+  });
+
+  describe('a note that did not go', () => {
+    const NOT_SENT = 'The note was not sent. Please try again.';
+    const TOLD = 'Leadership has been told';
+    const mine = (id: string, over: Partial<CheckinNoteRecord> = {}) => ({
+      id,
+      kind: 'not-on-list' as const,
+      memberId: null,
+      person: Number(id),
+      by: HOST_ID,
+      ...over,
+    });
+    const failed = { failed: true as const };
+    const sending = { sending: true as const };
+
+    it.each(['sent', 'failed', undefined] as const)(
+      'is never said to be there, whatever the address says (%s)',
+      (noted) => {
+        const p = page({ notes: [mine('4', failed)] }, { noted, note: '4' });
+        expect(p.words).toContain(NOT_SENT);
+        expect(p.words).not.toContain(TOLD);
+        expect(
+          p.document
+            .querySelector('.ci-extra input[name=note]')
+            ?.getAttribute('value'),
+        ).toBe('4');
+      },
+    );
+
+    it('is not hidden by one its host sent later, nor said of another note', () => {
+      const notes = [mine('1', failed), mine('2')];
+      expect(page({ notes }).words).toContain(NOT_SENT);
+      expect(page({ notes }, { noted: 'sent', note: '2' }).words).toContain(
+        'Thanks. Leadership has been told about person 2.',
+      );
+    });
+
+    it('an address with a note nobody knows says neither', () => {
+      for (const noted of ['sent', 'failed'] as const) {
+        const p = page({}, { noted, note: '4' });
+        expect(p.words).not.toContain(TOLD);
+        expect(p.words).not.toContain(NOT_SENT);
+        expect(p.words).toContain('Someone is here who is not on the list');
+      }
+    });
+
+    it('with five others there, says so and does not offer to send it again', () => {
+      const five = ['1', '2', '3', '4', '5'].map((id) => mine(id));
+      const p = page({ notes: [...five, mine('6', failed)] });
+      expect(p.words).toContain(
+        'The note was not sent. Please message leadership.',
+      );
+      expect(p.words).not.toContain('Leadership already has your notes.');
+      const last = page(
+        { notes: [...five.slice(0, 4), mine('5', sending)] },
+        { noted: 'sent', note: '5' },
+      );
+      expect(last.words).toContain(
+        'Thanks. The note about person 5 is on its way to leadership.',
+      );
+      expect(last.words).not.toContain('Leadership already has your notes.');
+      expect(last.all('.ci-extra form')).toHaveLength(0);
+    });
+
+    it('added words too: on their way, or not sent', () => {
+      const words = (over: Partial<CheckinNoteRecord>) =>
+        page(
+          {
+            notes: [
+              mine('4', { person: 1 }),
+              mine('5', { kind: 'not-on-list-add', person: 1, ...over }),
+            ],
+          },
+          { noted: 'sent', note: '4' },
+        ).words;
+      expect(words(sending)).toContain(
+        'Thanks. The note about person 1 is on its way to leadership.',
+      );
+      expect(words(failed)).toContain(NOT_SENT);
+      expect(words({})).not.toContain(NOT_SENT);
+      // Somebody else's words are theirs.
+      expect(words({ ...failed, by: '4343' })).not.toContain(NOT_SENT);
+    });
+  });
+
+  it('names, for its script, only those this host was not sure about and whose note went', () => {
+    const told = (over: Partial<CheckinNoteRecord>) =>
+      page({
+        now: new Date(END.getTime() + 8 * 24 * 60 * 60 * 1000),
+        notes: [
+          {
+            id: '1',
+            kind: 'not-sure',
+            memberId: idOf('Kai'),
+            by: HOST_ID,
+            ...over,
+          },
+        ],
+      })
+        .document.querySelector('[data-ci-root]')
+        ?.getAttribute('data-ci-knows');
+    expect(told({})).toBe(idOf('Kai'));
+    expect(told({ sending: true })).toBe('');
+    expect(told({ by: '4343' })).toBe('');
+    expect(told({ kind: 'pass-on' })).toBe('');
+  });
+
+  it('Try again keeps its room but is not seen or pressed once it is gone', () => {
+    expect(STYLE.value).toContain(
+      '.ci-note-box button[data-ci-gone]{visibility:hidden}',
+    );
+  });
+
   it('after "not sure" whose note did not go, the row says so and offers to send it again', () => {
     const p = page({ marks: MID_MARKS });
     const said = p.card('Kai')?.textContent?.replace(/\s+/g, ' ') ?? '';
-    expect(said).toContain('Checked in. The note to leadership was not sent.');
+    expect(said).toContain(
+      'Checked in. The note to leadership has not gone yet. This site keeps trying.',
+    );
     expect(said).not.toContain('Leadership knows');
     const form = p.card('Kai')?.querySelector('form');
     expect(form?.getAttribute('action')).toBe('/host/events/900/checkin/note');
@@ -738,7 +885,7 @@ describe('checkinBody: the rest', () => {
     expect(p.words).toContain('Sample Bao');
     // Read only, like the rest of the closed page.
     expect(p.all('form')).toHaveLength(0);
-    expect(p.all('button')).toHaveLength(0);
+    expect(p.all('button').filter((b) => !b.closest('[hidden]'))).toEqual([]);
     // And nothing extra when nobody left.
     const nobody = page({ marks: ALL_MARKS, now: CLOSED, finished: true });
     expect(nobody.words).not.toContain('No longer on the list');

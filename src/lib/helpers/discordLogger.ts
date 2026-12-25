@@ -21,6 +21,11 @@ const logger = new Logger({ name: 'discordLogger' });
 export interface LogEntry {
   description?: string;
   fields?: { inline?: boolean; name: string; value: string }[];
+  /**
+   * The same for every try of one post (at most 25 characters): Discord then
+   * posts it once, when the tries are within a few minutes.
+   */
+  nonce?: string;
   title: string;
 }
 
@@ -142,12 +147,18 @@ async function postToChannel(
       return false;
     }
     let text = entry;
-    let once: { nonce?: string; enforceNonce?: boolean } = {};
+    let once: { nonce?: string; enforceNonce?: boolean } =
+      entry.nonce === undefined
+        ? {}
+        : { nonce: entry.nonce, enforceNonce: true };
     if (shown !== undefined && shown.pictures.length > 0) {
       text = shown.without ?? entry;
       // discord.js sends again by itself after a timeout or a 5xx. With one
       // number for all tries Discord answers a repeat with the first message.
-      once = { nonce: randomBytes(12).toString('hex'), enforceNonce: true };
+      once = {
+        nonce: entry.nonce ?? randomBytes(12).toString('hex'),
+        enforceNonce: true,
+      };
       let made: ReturnType<typeof withPictures> | undefined;
       try {
         made = withPictures(color, entry, shown.pictures);

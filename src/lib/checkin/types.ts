@@ -81,16 +81,34 @@ export interface CheckinNoteRecord {
   kind: CheckinNoteKind;
   /** Who the note is about; null for someone who is not on the list. */
   memberId: string | null;
+  /** The host it is from. */
+  by?: string;
+  /** On its way; absent once it is posted. */
+  sending?: true;
+  /**
+   * It did not go, or was cut off on its way. Only notes about somebody not
+   * on the list are given back like this: they count toward no limit, and
+   * their host is asked to send them again.
+   */
+  failed?: true;
+  /**
+   * Someone not on the list: which one, counted from 1 at this event. Words
+   * added carry their note's. Absent on notes from before it was kept.
+   */
+  person?: number;
 }
 
 /**
- * Whether a note may be sent. `moved`: words for a note that is not the
- * event's newest (any more), so they would read as being about somebody
- * else. `id` is the claimed note's own.
+ * Whether a note may be sent. `sending`: the same note is on its way
+ * already. `moved`: words for a note that is not the event's newest (any
+ * more), so they would read as being about somebody else. `id` is the
+ * note's own, the first one's when it was sent already.
  */
 export interface CheckinNoteClaim {
-  state: 'claimed' | 'already' | 'limit' | 'moved';
+  state: 'claimed' | 'sending' | 'already' | 'limit' | 'moved';
   id?: string;
+  /** Someone not on the list: which one at this event. */
+  person?: number;
 }
 
 /** "Someone is here who is not on the list": at most this many notes an event. */

@@ -146,6 +146,9 @@ async function world(over: Partial<HostRouterDeps> = {}) {
     marks.set(input.memberId, made);
     return made;
   });
+  const doubt = vi.fn(
+    async (_input: Parameters<CheckinStore['doubt']>[0]) => undefined,
+  );
   const countHereOnOpening = vi.fn(async () => null);
   const claimNote = vi.fn(async () => ({ state: 'claimed' as const, id: '1' }));
   const store = {
@@ -158,9 +161,12 @@ async function world(over: Partial<HostRouterDeps> = {}) {
     }),
     notesOf: async () => [],
     finish: vi.fn(async () => true),
+    noteSent: async () => undefined,
     releaseNote: async () => undefined,
+    noteState: async () => null,
     mark,
-    doubt: async () => undefined,
+    doubt,
+    doubtStands: async () => true,
     countHereOnOpening,
     claimNote,
   } satisfies CheckinStore;
@@ -225,6 +231,7 @@ async function world(over: Partial<HostRouterDeps> = {}) {
     mark,
     marks,
     store,
+    doubt,
     alert,
     choose,
     audits,
@@ -372,6 +379,43 @@ describe('leadership, never hosted, not linked', () => {
     w.state.leaders.clear();
     expect((await correct(KAI)).status).toBe(404);
     expect(w.mark).toHaveBeenCalledTimes(1);
+  });
+
+  it('is told as leadership when not sure, at the door and after closing', async () => {
+    const w = await world();
+    await signIn(w.phone);
+    const page = await w.phone.get(PAGE);
+    const notSure = () =>
+      w.phone.post(`${PAGE}/mark`, {
+        _csrf: csrfOf(page),
+        memberId: KAI,
+        answer: 'not-sure',
+        seen: '',
+      });
+    expect((await notSure()).status).toBe(303);
+    expect(w.mark).toHaveBeenCalledWith(
+      expect.objectContaining({ markedBy: ME, via: 'leadership' }),
+    );
+    w.state.at = new Date(END.getTime() + 8 * 24 * HOUR);
+    const late = await notSure();
+    expect(late.status).toBe(400);
+    expect(late.text).toContain('Leadership knows you were not sure.');
+    expect(w.mark).toHaveBeenCalledTimes(1);
+    expect(w.doubt).toHaveBeenCalledWith(
+      expect.objectContaining({ memberId: KAI, host: ME, via: 'leadership' }),
+    );
+    expect(w.alert).toHaveBeenCalledTimes(2);
+    for (const [entry] of w.alert.mock.calls) {
+      expect(entry.title).toBe(
+        'Check-in: leadership was not sure about a photo',
+      );
+      expect(entry.fields?.map((f) => f.name)).toEqual([
+        'Event',
+        'Sent by leadership',
+        'Attendee',
+        'Open',
+      ]);
+    }
   });
 
   it('cannot mark themself, and can still finish', async () => {

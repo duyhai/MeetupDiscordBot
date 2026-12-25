@@ -626,6 +626,41 @@ imported; ones already stored stay as they are and can still be lifted.
     the two steps has a 10 s limit and cannot stop the sweep or the digest.
   - *Logs.* The watch logs ban record ids and counts only: no member id, no name, and
     no Meetup request or error body.
+- **Notes from host check-in (flag `check-in`, ships Off).** Hosts, and
+  leadership looking in, send quiet notes to the bot alerts channel from the
+  check-in page. These rules hold for them:
+  - *A "not sure" is kept and sent once, except for the limits below.* It is
+    kept in `event_checkin_doubts` even when it cannot be a mark (the person
+    left the list, check-in has closed, the photo is gone, another answer
+    stands). When its note does not go at once, a tick sends it later: every
+    5 minutes, at any hour, for up to 30 days, while the flag is not Off
+    (`src/lib/checkin/doubtTick.ts`). It never becomes a match or a no-show.
+    An event Meetup cannot read holds up only its own notes; when none can be
+    read the tick fails, and an hour of that posts an alert.
+  - *Beside a late correction.* After closing, and for someone who left the
+    list, leadership can correct a mark. A "not sure" never is a correction,
+    also from someone on the Leadership Team: it is kept and told before
+    those rules are asked, and Discord need not answer first. A correction
+    leaves every stored doubt as it is. When it takes back a match, an earlier
+    doubt of that same host counts for the photo again, but no note is sent
+    about it: they had settled it themselves (`withdrawn`).
+  - *Every note has its links* (`src/lib/checkin/noteLinks.ts`): check-in at
+    that person or for the event, and the Meetup profiles. Also one that the
+    tick sends, or that is sent again. `by_leadership` in
+    `event_checkin_doubts` keeps whether it is from a host of the event or
+    from leadership looking in, so a late note says it right.
+  - *People who are not on the list have a number.* The first one reported at
+    an event is person 1. Words added to a note carry its number. A number is
+    never used for somebody else, so one can be missing. The page answers
+    after about 5 seconds; a note still on its way after 5 minutes counts as
+    not sent, uses up none of the event's five, and its host is asked to send
+    it again. The 5-minute tick does not send these.
+  - *Limits.* An answer that is only on a phone is lost when the host signs
+    out, the sign-in runs out, or the page is never opened again. A note can
+    arrive twice: when Discord takes it but its answer is lost, when the site
+    stops before it is recorded as sent, or when recording that fails. Each
+    note carries a fixed Discord nonce, so a second try within a few minutes
+    is not posted again; a later one can be.
 - **No-shows from both places (flag `no-shows-both-sources`, ships Off and
   cannot be turned on yet).** The staff no-show numbers (reports, the
   12-month history, both no-show slash commands) can count marks from Meetup

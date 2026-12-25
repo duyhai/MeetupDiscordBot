@@ -121,7 +121,7 @@ export const CHECKIN_CASES: Record<string, Case> = {
   noted: {
     now: DURING,
     marks: MID,
-    notes: [{ id: '1', kind: 'not-on-list', memberId: null }],
+    notes: [{ id: '1', kind: 'not-on-list', memberId: null, person: 1 }],
     ctx: { noted: 'sent', note: '1' },
   },
   // Words were added three times: the field is gone.
@@ -129,10 +129,10 @@ export const CHECKIN_CASES: Record<string, Case> = {
     now: DURING,
     marks: MID,
     notes: [
-      { id: '1', kind: 'not-on-list', memberId: null },
-      { id: '2', kind: 'not-on-list-add', memberId: null },
-      { id: '3', kind: 'not-on-list-add', memberId: null },
-      { id: '4', kind: 'not-on-list-add', memberId: null },
+      { id: '1', kind: 'not-on-list', memberId: null, person: 1 },
+      { id: '2', kind: 'not-on-list-add', memberId: null, person: 1 },
+      { id: '3', kind: 'not-on-list-add', memberId: null, person: 1 },
+      { id: '4', kind: 'not-on-list-add', memberId: null, person: 1 },
     ],
     ctx: { noted: 'sent', note: '1' },
   },

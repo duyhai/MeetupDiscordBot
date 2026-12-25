@@ -963,12 +963,13 @@ const NOW = new Date('2026-12-12T02:30:00Z');
         memberId: ANA,
         sentBy: HOST,
       };
-      expect((await repo.claimNote(about)).state).toBe('claimed');
-      expect((await repo.claimNote(about)).state).toBe('already');
-      await repo.releaseNote(about);
+      const first = await repo.claimNote(about);
+      expect(first.state).toBe('claimed');
+      expect((await repo.claimNote(about)).state).toBe('sending');
+      await repo.releaseNote(first.id ?? '');
       expect(await repo.notesOf(EVENT)).toEqual([]);
       expect((await repo.claimNote(about)).state).toBe('claimed');
-      // Not-on-the-list notes: only the newest one by that person goes.
+      // Not-on-the-list notes: only the one that did not go is given back.
       const note = {
         eventId: EVENT,
         kind: 'not-on-list' as const,
@@ -978,38 +979,57 @@ const NOW = new Date('2026-12-12T02:30:00Z');
       const { id } = await repo.claimNote(note);
       const add = { ...note, kind: 'not-on-list-add' as const, noteId: id };
       await repo.claimNote(add);
-      await repo.claimNote(add);
-      await repo.releaseNote(add);
-      expect((await repo.notesOf(EVENT)).map((n) => n.kind)).toEqual([
+      await repo.releaseNote((await repo.claimNote(add)).id ?? '');
+      const going = async () =>
+        (await repo.notesOf(EVENT)).filter((n) => !n.failed);
+      expect((await going()).map((n) => n.kind)).toEqual([
         'not-sure',
         'not-on-list',
         'not-on-list-add',
       ]);
-      // Someone else's claim, or another event's, is not theirs to give back.
-      await repo.releaseNote({ ...note, sentBy: COHOST });
-      await repo.releaseNote({ ...note, eventId: '901' });
-      expect(await repo.notesOf(EVENT)).toHaveLength(3);
+      // One that was posted stays posted.
+      await repo.noteSent(id ?? '');
+      await repo.releaseNote(id ?? '');
+      expect(await going()).toHaveLength(3);
       // After five notes one is given back: a sixth can go.
+      let last: string | undefined;
       for (let n = 0; n < 4; n += 1) {
         // eslint-disable-next-line no-await-in-loop
-        await repo.claimNote(note);
+        last = (await repo.claimNote(note)).id;
       }
       expect((await repo.claimNote(note)).state).toBe('limit');
-      await repo.releaseNote(note);
+      await repo.releaseNote(last ?? '');
       expect((await repo.claimNote(note)).state).toBe('claimed');
     });
 
     it('a note about one member is claimed once per event and kind', async () => {
-      const claim = async (kind: 'not-sure' | 'pass-on', eventId = EVENT) =>
-        (await repo.claimNote({ eventId, kind, memberId: ANA, sentBy: HOST }))
-          .state;
+      const claim = async (kind: 'not-sure' | 'pass-on', eventId = EVENT) => {
+        const { state, id } = await repo.claimNote({
+          eventId,
+          kind,
+          memberId: ANA,
+          sentBy: HOST,
+        });
+        await repo.noteSent(id ?? '');
+        return state;
+      };
       expect(await claim('not-sure')).toBe('claimed');
       expect(await claim('not-sure')).toBe('already');
       expect(await claim('pass-on')).toBe('claimed');
       expect(await claim('not-sure', '901')).toBe('claimed');
       expect(await repo.notesOf(EVENT)).toEqual([
-        { id: expect.any(String) as string, kind: 'not-sure', memberId: ANA },
-        { id: expect.any(String) as string, kind: 'pass-on', memberId: ANA },
+        {
+          id: expect.any(String) as string,
+          kind: 'not-sure',
+          memberId: ANA,
+          by: HOST,
+        },
+        {
+          id: expect.any(String) as string,
+          kind: 'pass-on',
+          memberId: ANA,
+          by: HOST,
+        },
       ]);
     });
 
@@ -1121,12 +1141,7 @@ const NOW = new Date('2026-12-12T02:30:00Z');
       expect(await add("1' OR true")).toBe('moved');
       expect(await add(second)).toBe('claimed');
       // The newer note did not go after all: the first is the newest again.
-      await repo.releaseNote({
-        eventId: EVENT,
-        kind: 'not-on-list',
-        memberId: null,
-        sentBy: COHOST,
-      });
+      await repo.releaseNote(second ?? '');
       expect(await add(first)).not.toBe('moved');
     });
 

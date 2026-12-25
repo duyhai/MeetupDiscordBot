@@ -51,6 +51,11 @@ function page(
   return {
     row,
     all: (selector: string) => [...document.querySelectorAll(selector)],
+    /** Not the boxes only the page script opens. */
+    pressable: () =>
+      [...document.querySelectorAll('form, a, button')].filter(
+        (el) => !el.closest('[hidden]'),
+      ),
     words: squash(document.body),
     buttons: (name: Person) =>
       [...(row(name)?.querySelectorAll('button') ?? [])].map(squash),
@@ -125,7 +130,7 @@ describe('the closed page for leadership', () => {
     );
     expect(host.words).toContain('Late correction');
     expect(host.words).toContain('To change a mark, message leadership.');
-    expect(host.all('form, a, button')).toHaveLength(0);
+    expect(host.pressable()).toHaveLength(0);
   });
 
   it("their own mark is somebody else's to correct", () => {
@@ -151,7 +156,7 @@ describe('the closed page for leadership', () => {
     expect(p.words).toContain(
       'You cannot change this now. Please try again in a minute.',
     );
-    expect(p.all('form, a, button')).toHaveLength(0);
+    expect(p.pressable()).toHaveLength(0);
   });
 });
 

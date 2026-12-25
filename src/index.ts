@@ -15,6 +15,7 @@ import {
   productionSnapshotDeps,
   startGroupSnapshotScheduler,
 } from './lib/snapshot/job.js';
+import { DOUBT_SCHEDULE, runDoubtTick } from './lib/checkin/doubtTick.js';
 import { startFeePurge } from './lib/fees/feePurge.js';
 import { startDailyPost } from './lib/hostingPath/dailyPost.js';
 import { startAnnounceScheduler } from './lib/hosts/announceTick.js';
@@ -52,6 +53,7 @@ import { productionOpeningTickDeps } from './web/host/openingMessageDeps.js';
 import { ApplicationCache } from './util/cache.js';
 import { setDashboardClient } from './web/dashboardDeps.js';
 import {
+  productionDoubtTickDeps,
   productionFinishTickDeps,
   productionReminderTickDeps,
   setHostClient,
@@ -138,6 +140,9 @@ client.once('clientReady', async () => {
   );
   startPathScheduler(client, FINISH_SCHEDULE, () =>
     runFinishTick(productionFinishTickDeps()),
+  );
+  startPathScheduler(client, DOUBT_SCHEDULE, () =>
+    runDoubtTick(productionDoubtTickDeps()),
   );
   // Made once: it keeps the list of upcoming events between ticks.
   const openingDeps = productionOpeningTickDeps(() => client);
