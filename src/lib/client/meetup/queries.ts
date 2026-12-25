@@ -718,10 +718,12 @@ export const getGroupEventsForSnapshot = gql`
 
 /**
  * One page of an event's going and waitlisted RSVPs, with each one's guest
- * count, for event fees. Its own query, so that nothing else depends on
- * Rsvp.guestsCount: the field passes schema validation on gql-ext (checked
- * token-free on 2026-12-23), but whether it carries real numbers for the
- * organizer credential is not known. See src/lib/hosts/meetupFeeRsvps.ts.
+ * count, for event fees. Asks for the three attendance marks as well, which
+ * take the place of YES once a host marks someone on Meetup. Its own query,
+ * so that nothing else depends on Rsvp.guestsCount: the field passes schema
+ * validation on gql-ext (checked token-free on 2026-12-23), but whether it
+ * carries real numbers for the organizer credential is not known. See
+ * src/lib/hosts/meetupFeeRsvps.ts.
  */
 export const getEventRsvpsForFees = gql`
   query ($eventId: ID!, $first: Int!, $after: String) {
@@ -730,7 +732,9 @@ export const getEventRsvpsForFees = gql`
       rsvps(
         first: $first
         after: $after
-        filter: { rsvpStatus: [YES, WAITLIST] }
+        filter: {
+          rsvpStatus: [YES, WAITLIST, ATTENDED, NO_SHOW, EXCUSED_ABSENCE]
+        }
       ) {
         pageInfo {
           hasNextPage

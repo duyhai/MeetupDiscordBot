@@ -10,7 +10,7 @@ import pg from 'pg';
  */
 export async function useIsolatedSchema(
   prefix: string,
-): Promise<{ drop(): Promise<void> }> {
+): Promise<{ name: string; drop(): Promise<void> }> {
   const original = process.env.DATABASE_URL ?? '';
   const schema = `${prefix}_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
   const admin = new pg.Client({ connectionString: original });
@@ -23,6 +23,7 @@ export async function useIsolatedSchema(
   const separator = original.includes('?') ? '&' : '?';
   process.env.DATABASE_URL = `${original}${separator}options=${encodeURIComponent(`-c search_path=${schema}`)}`;
   return {
+    name: schema,
     drop: async () => {
       process.env.DATABASE_URL = original;
       const cleanup = new pg.Client({ connectionString: original });

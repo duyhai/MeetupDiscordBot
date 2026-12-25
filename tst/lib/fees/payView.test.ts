@@ -110,6 +110,7 @@ describe('payView', () => {
       openedAt: new Date('2026-12-02T20:00:00Z'),
       saidAt: new Date('2026-12-03T20:00:00Z'),
       settledAt: null,
+      refundedAt: null,
       ...over,
     });
     const seeded = (payments: FeePayment[], state: 'active' | 'removed') =>
@@ -260,6 +261,7 @@ describe('payView', () => {
       openedAt: new Date('2026-12-02T20:00:00Z'),
       saidAt: new Date('2026-12-03T20:00:00Z'),
       settledAt: null,
+      refundedAt: null,
     };
     const seed = (payments: FeePayment[] = []) => ({
       fees: [sampleFee()],
@@ -434,6 +436,7 @@ describe('payView', () => {
             openedAt: new Date('2026-12-02T00:00:00Z'),
             saidAt: new Date('2026-12-03T00:00:00Z'),
             settledAt: new Date('2026-12-06T20:00:00Z'),
+            refundedAt: null,
           },
         ],
       },
@@ -444,6 +447,36 @@ describe('payView', () => {
       people: 2,
       totalCents: 3000,
       payment: { state: 'paid' },
+    });
+  });
+
+  it('an unpaid row that still holds an old amount: they owe what the fee is now', async () => {
+    // What an older version's "take it back" leaves of a row this one wrote.
+    const { deps } = setup({
+      seed: {
+        fees: [sampleFee({ amountCents: 2000 })],
+        handles: { [HOST_ID]: SAMPLE_HANDLES },
+        payments: [
+          {
+            feeId: '1',
+            meetupMemberId: BEN.meetupMemberId,
+            code: 'B9HS',
+            state: 'unpaid',
+            method: null,
+            people: 2,
+            amountCents: 3000,
+            openedAt: new Date('2026-12-02T20:00:00Z'),
+            saidAt: null,
+            settledAt: null,
+            refundedAt: null,
+          },
+        ],
+      },
+    });
+    expect(await payView(deps, SLUG, BEN)).toMatchObject({
+      kind: 'pay',
+      people: 2,
+      totalCents: 4000,
     });
   });
 
