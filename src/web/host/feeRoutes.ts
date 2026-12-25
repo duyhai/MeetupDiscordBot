@@ -130,7 +130,8 @@ export interface FeeRouteDeps {
 const isLeader = (session: HostSession) =>
   session.staffRoles?.includes('leadership') === true;
 
-const audienceOf = (session: HostSession) => ({
+/** Who a session is, for the event fees switch. */
+export const audienceOf = (session: HostSession) => ({
   meetupMemberId: session.userId,
   leadership: isLeader(session),
 });

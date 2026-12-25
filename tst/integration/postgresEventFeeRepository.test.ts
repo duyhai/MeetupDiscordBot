@@ -235,6 +235,108 @@ const codes = (...list: string[]) => {
       });
     });
 
+    describe('changing own details (My payment details)', () => {
+      const trail = async () =>
+        (
+          await pool.query<{ action: string; detail: string | null }>(
+            'SELECT action, detail FROM event_fee_events ORDER BY id',
+          )
+        ).rows;
+      const rows = async () =>
+        (await pool.query('SELECT 1 FROM host_pay_handles')).rowCount;
+
+      it('corrects one, adds one and deletes one, and leaves the rest', async () => {
+        await repo.saveHandles(HOST, {
+          venmo: 'sample-dee',
+          paypal: 'sampledee',
+          zelle: 'dee@sample.example',
+        });
+        await repo.saveHandles(OTHER_HOST, { venmo: 'sample-kit' });
+        expect(
+          await repo.changeHandles(HOST, {
+            venmo: { from: 'sample-dee', to: 'sample-dee-2' },
+            zelle: { from: 'dee@sample.example' },
+            cashapp: { to: 'sampledee' },
+          }),
+        ).toBe('saved');
+        expect(await repo.handlesOf(HOST)).toEqual({
+          venmo: 'sample-dee-2',
+          paypal: 'sampledee',
+          cashapp: 'sampledee',
+        });
+        expect(await repo.handlesOf(OTHER_HOST)).toEqual({
+          venmo: 'sample-kit',
+        });
+        // The trail names the way to pay, never the detail itself.
+        expect(await trail()).toEqual([
+          { action: 'handles_delete', detail: 'zelle' },
+        ]);
+      });
+
+      it('the last one deleted leaves no row behind', async () => {
+        await repo.saveHandles(HOST, { venmo: 'sample-dee' });
+        expect(
+          await repo.changeHandles(HOST, { venmo: { from: 'sample-dee' } }),
+        ).toBe('saved');
+        expect(await rows()).toBe(0);
+      });
+
+      it('a first one needs no row; nothing to change makes none', async () => {
+        expect(await repo.changeHandles(HOST, {})).toBe('saved');
+        expect(await rows()).toBe(0);
+        expect(
+          await repo.changeHandles(HOST, { venmo: { to: 'sample-dee' } }),
+        ).toBe('saved');
+        expect(await repo.handlesOf(HOST)).toEqual({ venmo: 'sample-dee' });
+      });
+
+      it('an old page changes nothing, and the same press twice is fine', async () => {
+        await repo.saveHandles(HOST, { venmo: 'sample-dee' });
+        const change = { venmo: { from: 'sample-dee', to: 'sample-two' } };
+        expect(await repo.changeHandles(HOST, change)).toBe('saved');
+        expect(await repo.changeHandles(HOST, change)).toBe('saved');
+        expect(
+          await repo.changeHandles(HOST, {
+            venmo: { from: 'sample-dee', to: 'sample-three' },
+            paypal: { to: 'sampledee' },
+          }),
+        ).toBe('changed');
+        expect(await repo.handlesOf(HOST)).toEqual({ venmo: 'sample-two' });
+        // Deleted in the other tab: the old page does not bring it back.
+        await repo.deleteHandles(HOST);
+        expect(
+          await repo.changeHandles(HOST, {
+            venmo: { from: 'sample-two', to: 'sample-three' },
+          }),
+        ).toBe('changed');
+        expect(await rows()).toBe(0);
+      });
+
+      it('two tabs at the same moment: one is saved, the other is told', async () => {
+        await repo.saveHandles(HOST, { venmo: 'sample-dee' });
+        const answers = await Promise.all(
+          ['sample-one', 'sample-two'].map((to) =>
+            repo.changeHandles(HOST, { venmo: { from: 'sample-dee', to } }),
+          ),
+        );
+        expect([...answers].sort()).toEqual(['changed', 'saved']);
+        const first = await Promise.all(
+          ['sample-one', 'sample-two'].map((to) =>
+            repo.changeHandles(OTHER_HOST, { venmo: { to } }),
+          ),
+        );
+        expect([...first].sort()).toEqual(['changed', 'saved']);
+      });
+
+      it('refuses what is not in its stored form', async () => {
+        await expect(
+          repo.changeHandles(HOST, { venmo: { to: '@sample-dee' } }),
+        ).rejects.toThrow(RangeError);
+        await expect(repo.changeHandles('x', {})).rejects.toThrow(RangeError);
+        expect(await rows()).toBe(0);
+      });
+    });
+
     it('a fee and its handles are saved together or not at all', async () => {
       await repo.saveHandles(HOST, { zelle: 'dee@sample.example' });
       // A handle the store refuses: the fee is not left behind without it.

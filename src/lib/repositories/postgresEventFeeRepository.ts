@@ -133,6 +133,15 @@ export interface FeeAuditRow {
   at: Date;
 }
 
+/**
+ * A host's changes to their own handles, one per way to pay: from what
+ * their page showed to what they want. Undefined is "none saved". Each in
+ * its stored form.
+ */
+export type HandleChanges = Partial<
+  Record<PayMethod, { from?: string; to?: string }>
+>;
+
 /** One press on the paid list. */
 export interface Tick {
   feeId: string;
@@ -497,6 +506,19 @@ function termsDetail(fee: NewEventFee): string {
   return `${dollars(fee.amountCents)}, due ${fee.payByDays} days before, ${fee.refundLine}, ${fee.methods.join('+')}`;
 }
 
+function storedHandle(
+  method: PayMethod,
+  handle: string | undefined,
+): string | null {
+  if (handle === undefined) {
+    return null;
+  }
+  if (normalizeHandle(method, handle) !== handle) {
+    throw new RangeError(`not a stored ${method} handle`);
+  }
+  return handle;
+}
+
 export interface EventFeeRepositoryOptions {
   newPayCode?: () => string;
   newSlug?: () => string;
@@ -510,16 +532,9 @@ async function mergeHandles(
   handles: Handles,
 ): Promise<void> {
   memberId(hostMemberId);
-  const values = PAY_METHODS.map((method) => {
-    const handle = handles[method];
-    if (handle === undefined) {
-      return null;
-    }
-    if (normalizeHandle(method, handle) !== handle) {
-      throw new RangeError(`not a stored ${method} handle`);
-    }
-    return handle;
-  });
+  const values = PAY_METHODS.map((method) =>
+    storedHandle(method, handles[method]),
+  );
   if (values.every((value) => value === null)) {
     return;
   }
@@ -588,11 +603,89 @@ export class PostgresEventFeeRepository {
   /**
    * Adds or replaces the handles given, and leaves every other one as it
    * is: a method that is not in `handles` is never blanked, so saving one
-   * fee cannot strip a handle another fee of this host shows. The only way
-   * to remove a handle is deleteHandles. Each must be in its stored form.
+   * fee cannot strip a handle another fee of this host shows. Only
+   * changeHandles and deleteHandles remove one. Each must be in its stored
+   * form.
    */
   async saveHandles(hostMemberId: string, handles: Handles): Promise<void> {
     await mergeHandles(this.pool, hostMemberId, handles);
+  }
+
+  /**
+   * The host changes their own handles: corrects, adds or deletes the ones
+   * named in `changes`, and leaves the others. All or nothing: 'changed',
+   * and nothing is stored, when one of them is no longer what their page
+   * showed (another tab). One that already is what they want is fine, so
+   * the same press twice is. The trail names a deleted way to pay, never
+   * the handle.
+   */
+  async changeHandles(
+    hostMemberId: string,
+    changes: HandleChanges,
+  ): Promise<'saved' | 'changed'> {
+    memberId(hostMemberId);
+    const wanted = PAY_METHODS.flatMap((method) => {
+      const change = changes[method];
+      return change === undefined
+        ? []
+        : [
+            {
+              method,
+              from: change.from ?? null,
+              to: storedHandle(method, change.to),
+            },
+          ];
+    });
+    if (wanted.length === 0) {
+      return 'saved';
+    }
+    return inDashboardTransaction(
+      this.pool,
+      'own payment details transaction',
+      async (client) => {
+        // Takes the row, or makes an empty one, so that two tabs, or this
+        // and a fee being saved, go one after the other.
+        const {
+          rows: [row],
+        } = await client.query<Record<PayMethod, string | null>>(
+          `INSERT INTO host_pay_handles AS h (host_member_id) VALUES ($1)
+           ON CONFLICT (host_member_id) DO UPDATE SET updated_at = h.updated_at
+           RETURNING venmo, paypal, zelle, cashapp`,
+          [hostMemberId],
+        );
+        const open = wanted.filter(({ method, to }) => row[method] !== to);
+        const stale = open.some(({ method, from }) => row[method] !== from);
+        const next = { ...row };
+        if (!stale) {
+          open.forEach(({ method, to }) => {
+            next[method] = to;
+          });
+        }
+        if (PAY_METHODS.every((method) => next[method] === null)) {
+          await client.query(
+            'DELETE FROM host_pay_handles WHERE host_member_id = $1',
+            [hostMemberId],
+          );
+        } else if (!stale && open.length > 0) {
+          await client.query(
+            `UPDATE host_pay_handles
+                SET venmo = $2, paypal = $3, zelle = $4, cashapp = $5,
+                    updated_at = now()
+              WHERE host_member_id = $1`,
+            [hostMemberId, ...PAY_METHODS.map((method) => next[method])],
+          );
+        }
+        const gone = open.filter(({ to }) => to === null);
+        if (!stale && gone.length > 0) {
+          await client.query(
+            `INSERT INTO event_fee_events (action, actor, detail)
+             VALUES ('handles_delete', $1, $2)`,
+            [hostMemberId, gone.map(({ method }) => method).join('+')],
+          );
+        }
+        return stale ? 'changed' : 'saved';
+      },
+    );
   }
 
   /** Recorded once, and only when there was something to delete. */

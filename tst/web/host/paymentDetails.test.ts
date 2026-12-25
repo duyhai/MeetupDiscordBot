@@ -1,0 +1,592 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import type { HostResolution } from '../../../src/lib/hosts/eligibility.js';
+import { registerFeeRoutes } from '../../../src/web/host/feeRoutes.js';
+import { registerPayPage } from '../../../src/web/host/payRoutes.js';
+import {
+  askPaymentDetails,
+  registerPaymentDetails,
+} from '../../../src/web/host/paymentDetails.js';
+import {
+  COHOST_ID,
+  EVENT_ID,
+  EVENT_START,
+  HOST_ID,
+  NOW,
+  SAMPLE_HANDLES,
+  SLUG,
+  eventFacts,
+  fakeFeeStore,
+  fakeRsvps,
+  sampleFee,
+} from './feeFakes.js';
+import {
+  DISCORD_USER,
+  HOST,
+  ORIGIN,
+  closeServers,
+  locationOf,
+  makeHostApp,
+  setCookie,
+  signInWithDiscord,
+} from './hostHarness.js';
+
+afterEach(closeServers);
+
+const PAGE = '/payment-details';
+const DELETE = `${PAGE}/delete`;
+const ITEM = 'href="/host/payment-details">My payment details</a';
+const DAY = 24 * 60 * 60 * 1000;
+const STARTED = new Date(EVENT_START.getTime() + DAY);
+
+const MEMBER: HostResolution = {
+  kind: 'member',
+  meetupMemberId: HOST_ID,
+  discordUserId: DISCORD_USER.id,
+  staffRoles: [],
+};
+const LEADER_HOST = {
+  ...HOST,
+  staffRoles: ['leadership'],
+} as HostResolution;
+
+const squash = (text: string) => text.replace(/\s+/g, ' ');
+const down = async () => {
+  throw new Error('down for sample-dee');
+};
+
+async function setup(
+  options: {
+    who?: HostResolution;
+    on?: boolean | 'down';
+    seed?: Parameters<typeof fakeFeeStore>[0];
+    facts?: Parameters<typeof eventFacts>[0];
+    now?: Date;
+    signedOut?: boolean;
+    banned?: () => boolean;
+    clock?: () => number;
+  } = {},
+) {
+  const fake = fakeFeeStore(options.seed);
+  const flag = { on: options.on ?? true };
+  const decide = vi.fn(async () => {
+    if (flag.on === 'down') {
+      throw new Error('flag down');
+    }
+    return flag.on;
+  });
+  const audit = vi.fn().mockResolvedValue(true);
+  const now = () => options.now ?? NOW;
+  const rsvps = fakeRsvps({ [EVENT_ID]: eventFacts(options.facts) });
+  const features = {
+    decide,
+    enabled: async () => decide().catch(() => false),
+  };
+  const fees = async () => fake.store;
+  const { req, cache } = await makeHostApp({
+    resolve: vi.fn().mockResolvedValue(options.who ?? HOST),
+    isBanned: vi.fn(async () => options.banned?.() ?? false),
+    now: options.clock,
+    audit,
+    pages: (router) => {
+      askPaymentDetails(router, { fees, features });
+      registerFeeRoutes(router, {
+        fees,
+        rsvps,
+        names: async () => new Map(),
+        features,
+        audit,
+        origin: 'https://sample.example',
+        now,
+      });
+      registerPaymentDetails(router, { fees, features });
+    },
+    publicPages: (router, tools) =>
+      registerPayPage(router, tools, {
+        fees,
+        rsvps,
+        features,
+        now: () => now().getTime(),
+      }),
+  });
+  const sid = options.signedOut ? '' : await signInWithDiscord(req);
+  const raw = [...cache.values.entries()].find(([key]) =>
+    key.startsWith('host-session-'),
+  )?.[1];
+  const { csrfToken = '' } = JSON.parse(raw ?? '{}') as { csrfToken?: string };
+  const get = (path: string) => req.get(`/host${path}`).set('Cookie', sid);
+  const post = (path: string, body: Record<string, string>, csrf = true) =>
+    req
+      .post(`/host${path}`)
+      .set('Cookie', sid)
+      .set('Origin', ORIGIN)
+      .type('form')
+      .send(csrf ? { _csrf: csrfToken, ...body } : body);
+  return { ...fake, req, get, post, flag, audit, decide };
+}
+
+const saved = { handles: { [HOST_ID]: SAMPLE_HANDLES } };
+/** What the page sends when nothing on it was touched. */
+const UNTOUCHED = {
+  venmo: '@sample-dee',
+  was_venmo: 'sample-dee',
+  paypal: 'paypal.me/sampledee',
+  was_paypal: 'sampledee',
+  zelle: 'dee@sample.example',
+  was_zelle: 'dee@sample.example',
+  cashapp: '',
+  was_cashapp: '',
+};
+
+describe('My payment details: the page', () => {
+  it('shows what is saved, in the agreed words, with no event at all', async () => {
+    const { get } = await setup({ seed: saved });
+    const res = await get(PAGE);
+    expect(res.status).toBe(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+    const text = squash(res.text);
+    expect(text).toContain('<h1>My payment details</h1>');
+    expect(text).toContain(
+      'Where people pay you when your event has a fee. A change shows right away on the pay pages that use it.',
+    );
+    expect(text).toContain(
+      'Empty a field to delete that one. A new one here is not added to a fee you already set, unless you ticked it there.',
+    );
+    expect(text).toContain(
+      '<b>Who sees these:</b> only signed-in members going to your event, until 14 days after it. Never on a public page.',
+    );
+    expect(text).toContain('value="@sample-dee"');
+    expect(text).toContain('value="paypal.me/sampledee"');
+    expect(text).toContain('value="dee@sample.example"');
+    expect(text).toMatch(/<button type="submit">Save<\/button>/);
+    expect(text).toMatch(
+      /href="\/host\/payment-details\/delete"\s*>Delete all</,
+    );
+    expect(text).not.toContain('dumpling');
+    // "You are here", in the account menu.
+    expect(text).toMatch(
+      /href="\/host\/payment-details" aria-current="page"\s*>My payment details</,
+    );
+  });
+
+  it('a host with nothing saved gets empty fields and nothing to delete', async () => {
+    const { get } = await setup();
+    const res = await get(PAGE);
+    expect(res.status).toBe(200);
+    expect(res.text).not.toContain('Delete all');
+    expect((await get(DELETE)).status).toBe(303);
+  });
+
+  it('never shows or changes another host', async () => {
+    const { get, post, handles, store } = await setup({
+      seed: { handles: { [COHOST_ID]: SAMPLE_HANDLES } },
+    });
+    const { text } = await get(`${PAGE}?host=${COHOST_ID}&member=${COHOST_ID}`);
+    expect(text).not.toContain('sample-dee');
+    await post(PAGE, { venmo: 'sample-own', was_venmo: '', host: COHOST_ID });
+    await post(DELETE, { host: COHOST_ID });
+    expect(handles.get(COHOST_ID)).toEqual(SAMPLE_HANDLES);
+    const asked = [
+      ...store.handlesOf.mock.calls,
+      ...store.changeHandles.mock.calls,
+      ...store.deleteHandles.mock.calls,
+    ].map(([id]) => id);
+    expect(new Set(asked)).toEqual(new Set([HOST_ID]));
+  });
+});
+
+describe('saving', () => {
+  it('a correction is saved at once and the pay page uses it, after the start too', async () => {
+    const { get, post, handles, audit } = await setup({
+      now: STARTED,
+      seed: { ...saved, fees: [sampleFee()] },
+    });
+    const res = await post(PAGE, { ...UNTOUCHED, venmo: '@sample-fixed' });
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe('/host/payment-details?done=saved');
+    expect(handles.get(HOST_ID)).toEqual({
+      ...SAMPLE_HANDLES,
+      venmo: 'sample-fixed',
+    });
+    expect(squash((await get(`${PAGE}?done=saved`)).text)).toContain('Saved.');
+    // The host's own look at the pay page reads the same details.
+    expect((await get(`/pay/${SLUG}`)).text).toContain('sample-fixed');
+    expect(JSON.stringify(audit.mock.calls)).not.toContain('sample-fixed');
+  });
+
+  it('a new one is not added to a fee that did not tick it, and comes back to one that did', async () => {
+    const { get, post } = await setup({
+      seed: {
+        handles: { [HOST_ID]: { venmo: 'sample-dee' } },
+        fees: [sampleFee({ methods: ['venmo', 'zelle'] })],
+      },
+    });
+    await post(PAGE, {
+      paypal: 'samplenew',
+      was_paypal: '',
+      zelle: 'new@sample.example',
+      was_zelle: '',
+    });
+    const { text } = await get(`/pay/${SLUG}?app=zelle`);
+    expect(text).not.toContain('samplenew');
+    expect(text).toContain('new@sample.example');
+  });
+
+  it('the same checks as the fee page: nothing is saved, and the words stay', async () => {
+    const { post, store } = await setup({ seed: saved });
+    const res = await post(PAGE, {
+      ...UNTOUCHED,
+      venmo: 'x"><script>',
+      zelle: 'not an email',
+      paypal: 'p'.repeat(5000),
+    });
+    expect(res.status).toBe(422);
+    const text = squash(res.text);
+    expect(text).toContain('That does not look like a Venmo name.');
+    expect(text).toContain(
+      'That does not look like a Zelle email or US phone number.',
+    );
+    expect(text).toContain('Nothing was saved yet.');
+    expect(text).toContain('value="not an email"');
+    expect(text).not.toContain('x"><script>');
+    expect(text).not.toContain('p'.repeat(201));
+    expect(store.changeHandles).not.toHaveBeenCalled();
+    const huge = await post(PAGE, { ...UNTOUCHED, venmo: 'v'.repeat(40_000) });
+    expect(huge.status).toBe(400);
+  });
+
+  it('a field that was not sent is left alone', async () => {
+    const { post, handles } = await setup({ seed: saved });
+    expect((await post(PAGE, {})).status).toBe(303);
+    expect(handles.get(HOST_ID)).toEqual(SAMPLE_HANDLES);
+  });
+
+  it('without the token, or from another site, nothing changes', async () => {
+    const { post, handles } = await setup({ seed: saved });
+    const body = { ...UNTOUCHED, venmo: 'sample-evil' };
+    expect((await post(PAGE, body, false)).status).toBe(403);
+    expect((await post(DELETE, {}, false)).status).toBe(403);
+    expect(
+      (await post(PAGE, body).set('Origin', 'https://evil.example')).status,
+    ).toBe(403);
+    expect(handles.get(HOST_ID)).toEqual(SAMPLE_HANDLES);
+  });
+});
+
+describe('deleting asks once', () => {
+  it('an emptied field: asked first, then only that one goes', async () => {
+    const { get, post, handles, trail } = await setup({
+      seed: { ...saved, fees: [sampleFee({ methods: ['venmo'] })] },
+    });
+    const body = { ...UNTOUCHED, venmo: ' ', paypal: 'samplenew' };
+    const ask = await post(PAGE, body);
+    expect(ask.status).toBe(200);
+    const text = squash(ask.text);
+    expect(text).toContain('Delete your Venmo?');
+    expect(text).toContain('Nothing is saved yet.');
+    expect(text).toContain(
+      'Pay pages that use it stop showing it. A pay page with no other way to pay says that you have not added one yet.',
+    );
+    expect(text).toContain(
+      'If you pasted it into an event description on Meetup, change that too.',
+    );
+    expect(handles.get(HOST_ID)).toEqual(SAMPLE_HANDLES);
+    // Exactly what the page's own form sends.
+    const again = Object.fromEntries(
+      [
+        ...ask.text
+          .slice(ask.text.indexOf('<main'))
+          .matchAll(/name="([a-z_]+)"\s+value="([^"]*)"/g),
+      ].map((m) => [m[1], m[2]]),
+    );
+    const res = await post(PAGE, again);
+    expect(res.headers.location).toBe('/host/payment-details?done=saved');
+    expect(handles.get(HOST_ID)).toEqual({
+      paypal: 'samplenew',
+      zelle: 'dee@sample.example',
+    });
+    expect(trail.map((t) => t.action)).toEqual(['handles_delete']);
+    // And the sentence is what the pay page really says.
+    expect(squash((await get(`/pay/${SLUG}`)).text)).toContain(
+      'has not added a way to pay yet',
+    );
+  });
+
+  it('a yes for one is not a yes for another', async () => {
+    const { post, handles } = await setup({ seed: saved });
+    const res = await post(PAGE, {
+      ...UNTOUCHED,
+      venmo: '',
+      zelle: '',
+      sure: 'venmo',
+    });
+    expect(squash(res.text)).toContain('Delete your Venmo and Zelle?');
+    expect(handles.get(HOST_ID)).toEqual(SAMPLE_HANDLES);
+  });
+
+  it('Delete all: a page that asks, then all go, and a second press is calm', async () => {
+    const { get, post, handles } = await setup({ seed: saved });
+    const ask = await get(DELETE);
+    const text = squash(ask.text);
+    expect(ask.status).toBe(200);
+    expect(text).toContain('Delete all your payment details?');
+    expect(text).toContain('@sample-dee');
+    expect(text).toContain(
+      'Pay pages that use these will then say that you have not added a way to pay yet.',
+    );
+    expect(handles.has(HOST_ID)).toBe(true);
+    for (let i = 0; i < 2; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await post(DELETE, {});
+      expect(res.status).toBe(303);
+      expect(res.headers.location).toBe('/host/payment-details?done=deleted');
+    }
+    expect(handles.has(HOST_ID)).toBe(false);
+    expect((await get(`${PAGE}?done=deleted`)).text).toContain(
+      'Your payment details are deleted.',
+    );
+  });
+
+  it('"deleted" and "saved" are said only when they are so', async () => {
+    const { get } = await setup({ seed: saved });
+    expect((await get(`${PAGE}?done=deleted`)).text).not.toContain(
+      'are deleted',
+    );
+  });
+});
+
+describe('two tabs', () => {
+  it('an old tab changes only what was changed in it', async () => {
+    const { post, handles } = await setup({ seed: saved });
+    await post(PAGE, { ...UNTOUCHED, venmo: 'sample-newer' });
+    await post(PAGE, { ...UNTOUCHED, cashapp: '$sampledee' });
+    expect(handles.get(HOST_ID)).toEqual({
+      ...SAMPLE_HANDLES,
+      venmo: 'sample-newer',
+      cashapp: 'sampledee',
+    });
+  });
+
+  it('the same field in both: the second is told, and sees what is saved', async () => {
+    const { post, handles } = await setup({ seed: saved });
+    await post(PAGE, { ...UNTOUCHED, venmo: 'sample-newer' });
+    for (const venmo of ['sample-older', '']) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await post(PAGE, { ...UNTOUCHED, venmo });
+      expect(res.status).toBe(409);
+      expect(squash(res.text)).toContain(
+        'Your details changed after you opened this page. Nothing was saved. This is how they are now.',
+      );
+      expect(res.text).toContain('value="@sample-newer"');
+    }
+    expect(handles.get(HOST_ID)?.venmo).toBe('sample-newer');
+  });
+
+  it('an old tab does not bring back what was deleted', async () => {
+    const { post, handles } = await setup({ seed: saved });
+    await post(DELETE, {});
+    await post(PAGE, UNTOUCHED);
+    expect(handles.has(HOST_ID)).toBe(false);
+  });
+
+  it('changed between the check and the save: told as well', async () => {
+    const { post, store } = await setup({ seed: saved });
+    store.changeHandles.mockResolvedValueOnce('changed');
+    const res = await post(PAGE, { ...UNTOUCHED, venmo: 'sample-newer' });
+    expect(res.status).toBe(409);
+  });
+});
+
+describe('who gets it', () => {
+  it.each([
+    ['a host', HOST],
+    ['leadership who hosts', LEADER_HOST],
+  ])('%s: the menu item and the page', async (_who, who) => {
+    const { get } = await setup({ who });
+    expect((await get(PAGE)).status).toBe(200);
+    const fee = await get(`/fee?event=${EVENT_ID}`);
+    expect(squash(fee.text)).toContain(ITEM);
+  });
+
+  it('a member, also one hosting for the first time: no', async () => {
+    const { get, post, store } = await setup({ who: MEMBER });
+    expect((await get(PAGE)).status).toBe(403);
+    expect((await get(DELETE)).status).toBe(403);
+    expect(
+      (await post(PAGE, { venmo: 'sample-dee', was_venmo: '' })).status,
+    ).toBe(403);
+    expect(store.changeHandles).not.toHaveBeenCalled();
+  });
+
+  it('a member who still has details saved: the item, and all of the page', async () => {
+    const { get, post, handles } = await setup({ who: MEMBER, seed: saved });
+    const res = await get(PAGE);
+    expect(res.status).toBe(200);
+    expect(squash(res.text)).toContain('My payment details</a');
+    await post(PAGE, { ...UNTOUCHED, venmo: 'sample-newer' });
+    expect(handles.get(HOST_ID)?.venmo).toBe('sample-newer');
+    await post(DELETE, {});
+    expect(handles.has(HOST_ID)).toBe(false);
+    // Nothing is left for them here but the word that it is done.
+    expect((await get(`${PAGE}?done=deleted`)).status).toBe(200);
+    expect((await get(PAGE)).status).toBe(403);
+  });
+
+  it('signed out: to sign-in and back, and nothing is read', async () => {
+    const { req, store } = await setup({ signedOut: true, seed: saved });
+    const res = await req.get(`/host${PAGE}`);
+    expect(res.status).toBe(302);
+    expect(res.headers.location).toBe(
+      '/host/login?next=%2Fhost%2Fpayment-details',
+    );
+    expect((await req.post(`/host${DELETE}`)).status).toBe(403);
+    expect(store.handlesOf).not.toHaveBeenCalled();
+    expect(store.deleteHandles).not.toHaveBeenCalled();
+  });
+
+  it('banned: out, and nothing is read or changed', async () => {
+    let banned = false;
+    let at = Date.now();
+    const { get, post, store } = await setup({
+      seed: saved,
+      banned: () => banned,
+      clock: () => at,
+    });
+    banned = true;
+    at += 2 * 60_000;
+    store.handlesOf.mockClear();
+    expect((await get(PAGE)).status).toBe(403);
+    expect((await post(DELETE, {})).status).toBe(403);
+    expect(store.handlesOf).not.toHaveBeenCalled();
+    expect(store.deleteHandles).not.toHaveBeenCalled();
+  });
+
+  it('someone who signed in from a pay link only: no', async () => {
+    const fake = fakeFeeStore(saved);
+    const { req } = await makeHostApp({
+      resolve: vi
+        .fn()
+        .mockResolvedValue({ kind: 'refused', reason: 'not-linked' }),
+      attendees: async () => true,
+      pages: (router) =>
+        registerPaymentDetails(router, {
+          fees: async () => fake.store,
+          features: { decide: async () => true },
+        }),
+    });
+    const start = await req.get(
+      `/host/auth/meetup/start?next=${encodeURIComponent(`/host/pay/${SLUG}`)}`,
+    );
+    const state = locationOf(start).searchParams.get('state') ?? '';
+    const cookies = ['host_oauth_meetup', 'host_next'].map((name) =>
+      setCookie(start, name),
+    );
+    const done = await req
+      .get(`/host/auth/meetup/complete?state=${state}&code=m`)
+      .set('Cookie', cookies.join('; '));
+    const sid = setCookie(done, 'host_sid') ?? '';
+    expect(sid).not.toBe('');
+    const res = await req.get(`/host${PAGE}`).set('Cookie', sid);
+    expect(res.status).toBe(403);
+    expect(fake.store.handlesOf).not.toHaveBeenCalled();
+  });
+});
+
+describe('with the switch Off for them', () => {
+  it('nothing saved: the address does not exist and no menu item', async () => {
+    const { get, post } = await setup({ on: false });
+    expect((await get(PAGE)).status).toBe(404);
+    expect((await post(PAGE, { venmo: 'sample-dee' })).status).toBe(404);
+  });
+
+  it('something saved: no menu item, nothing to add, and they can still delete', async () => {
+    const { get, post, handles, store } = await setup({
+      on: false,
+      seed: saved,
+    });
+    const res = await get(PAGE);
+    expect(res.status).toBe(200);
+    const text = squash(res.text);
+    expect(text).toContain(
+      'Event fees are off for you right now, so you can only delete these.',
+    );
+    expect(text).toContain('@sample-dee');
+    expect(text).toContain('Delete all');
+    expect(text).not.toContain('type="text"');
+    expect(text).not.toContain(ITEM);
+    const save = await post(PAGE, { ...UNTOUCHED, venmo: 'sample-newer' });
+    expect(save.status).toBe(403);
+    expect(squash(save.text)).toContain('Nothing was saved.');
+    expect(store.changeHandles).not.toHaveBeenCalled();
+    expect((await get(DELETE)).status).toBe(200);
+    expect((await post(DELETE, {})).headers.location).toBe(
+      '/host/payment-details?done=deleted',
+    );
+    expect(handles.has(HOST_ID)).toBe(false);
+    expect((await get(`${PAGE}?done=deleted`)).status).toBe(200);
+  });
+
+  it('a switch that cannot be read: try again, but deleting works', async () => {
+    const { get, post, handles } = await setup({ on: 'down', seed: saved });
+    expect((await get(PAGE)).status).toBe(503);
+    expect((await post(PAGE, UNTOUCHED)).status).toBe(503);
+    expect((await post(DELETE, {})).status).toBe(303);
+    expect(handles.has(HOST_ID)).toBe(false);
+  });
+});
+
+describe('the ways in', () => {
+  const link = 'Change or delete my payment details';
+
+  it.each([
+    ['started', { now: STARTED }],
+    ['past, two weeks on', { now: new Date(EVENT_START.getTime() + 20 * DAY) }],
+    ['cancelled', { facts: { cancelled: true } }],
+  ])('the closed fee page of an event that is %s', async (_what, over) => {
+    const { get } = await setup({
+      ...over,
+      seed: { ...saved, fees: [sampleFee()] },
+    });
+    const { text } = await get(`/fee?event=${EVENT_ID}`);
+    expect(text).toContain(link);
+    expect((await get(`/fee/paid?event=${EVENT_ID}`)).text).toContain(link);
+  });
+
+  it('a co-host sees no such link on a fee that is not theirs', async () => {
+    const { get } = await setup({
+      seed: {
+        handles: { [COHOST_ID]: SAMPLE_HANDLES },
+        fees: [sampleFee({ hostMemberId: COHOST_ID })],
+      },
+    });
+    const { text } = await get(`/fee?event=${EVENT_ID}`);
+    expect(text).not.toContain(link);
+    expect(text).not.toContain('sample-dee');
+  });
+
+  it('the open fee page says what emptying a field there does, and where to delete', async () => {
+    const { get } = await setup({ seed: saved });
+    const text = squash((await get(`/fee?event=${EVENT_ID}`)).text);
+    expect(text).toContain(
+      'Unticking one, or clearing its field, does not delete what is saved. To change or delete what is saved, open',
+    );
+    expect(text).toMatch(
+      /href="\/host\/payment-details"\s*>My payment details</,
+    );
+  });
+});
+
+describe('when the store is down', () => {
+  it('says so, saves nothing and logs no detail', async () => {
+    const { get, post, store } = await setup({ seed: saved });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    store.handlesOf.mockImplementation(down);
+    store.deleteHandles.mockImplementation(down);
+    expect((await get(PAGE)).status).toBe(503);
+    expect((await get(DELETE)).status).toBe(503);
+    expect((await post(PAGE, UNTOUCHED)).status).toBe(503);
+    expect((await post(DELETE, {})).status).toBe(503);
+    expect(JSON.stringify(log.mock.calls)).not.toContain('sample-dee');
+    log.mockRestore();
+  });
+});

@@ -1,6 +1,10 @@
 import { vi } from 'vitest';
 
-import type { Handles, PayMethod } from '../../../src/lib/fees/feeRules.js';
+import {
+  Handles,
+  PAY_METHODS,
+  PayMethod,
+} from '../../../src/lib/fees/feeRules.js';
 import {
   EventNotFoundError,
   EventRsvpFacts,
@@ -11,6 +15,7 @@ import {
   FeeAction,
   FeeOwnerError,
   FeePayment,
+  HandleChanges,
   NewEventFee,
   PaidHow,
   Tick,
@@ -146,6 +151,38 @@ export function fakeFeeStore(
     })),
     saveHandles: vi.fn(async (hostMemberId: string, next: Handles) => {
       handles.set(hostMemberId, { ...handles.get(hostMemberId), ...next });
+    }),
+    changeHandles: vi.fn(async (hostMemberId: string, next: HandleChanges) => {
+      const now: Handles = { ...handles.get(hostMemberId) };
+      const gone: PayMethod[] = [];
+      for (const method of PAY_METHODS) {
+        const change = next[method];
+        if (change && now[method] !== change.to) {
+          if (now[method] !== change.from) {
+            return 'changed' as const;
+          }
+          if (change.to === undefined) {
+            delete now[method];
+            gone.push(method);
+          } else {
+            now[method] = change.to;
+          }
+        }
+      }
+      if (Object.keys(now).length > 0) {
+        handles.set(hostMemberId, now);
+      } else {
+        handles.delete(hostMemberId);
+      }
+      if (gone.length > 0) {
+        trail.push({
+          feeId: null,
+          action: 'handles_delete',
+          actor: hostMemberId,
+          meetupMemberId: null,
+        });
+      }
+      return 'saved' as const;
     }),
     deleteHandles: vi.fn(async (hostMemberId: string) => {
       if (handles.delete(hostMemberId)) {

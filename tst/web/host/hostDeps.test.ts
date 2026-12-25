@@ -32,7 +32,7 @@ import {
 
 const now = () => new Date('2026-12-01T18:00:00Z');
 /** Routes behind the sign-in that an attendee is refused (see the sweep). */
-const SWEPT_ROUTES = 53;
+const SWEPT_ROUTES = 57;
 
 afterEach(closeServers);
 afterEach(() => vi.restoreAllMocks());
@@ -280,6 +280,32 @@ describe('hostPagesFromEnv (the pages production registers)', () => {
     enabled.mockResolvedValue(false);
     expect((await post()).status).toBe(404);
     expect(deleteHandles).toHaveBeenCalledTimes(1);
+  });
+
+  it('My payment details is registered, on the switch and the fee store, and in the menu', async () => {
+    const decide = vi
+      .spyOn(productionFeatures(), 'decide')
+      .mockImplementation(async (key) => key === 'event-fees');
+    const handlesOf = vi.fn().mockResolvedValue({ venmo: 'sample-dee' });
+    vi.spyOn(PostgresEventFeeRepository, 'instance').mockResolvedValue({
+      handlesOf,
+    } as unknown as PostgresEventFeeRepository);
+    const { req } = await makeHostApp({
+      resolve: vi.fn().mockResolvedValue(HOST),
+      pages: hostPagesFromEnv({}),
+    });
+    const sid = await signInWithDiscord(req);
+    const page = await req.get('/host/payment-details').set('Cookie', sid);
+    expect(page.status).toBe(200);
+    expect(page.text).toContain('value="@sample-dee"');
+    expect(page.text).toMatch(
+      /<a class="item" href="\/host\/payment-details" aria-current="page"/,
+    );
+    expect(handlesOf).toHaveBeenCalledWith('4242');
+    decide.mockResolvedValue(false);
+    const off = await req.get('/host/payment-details').set('Cookie', sid);
+    expect(off.text).toContain('Event fees are off for you right now');
+    expect(off.text).not.toContain('class="item" href="/host/payment-details"');
   });
 
   it('an attendee is refused every route production registers, but their own', async () => {

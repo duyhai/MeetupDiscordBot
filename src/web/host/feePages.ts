@@ -17,6 +17,7 @@ import { noteFor } from '../../lib/fees/payCode.js';
 import type { EventFee } from '../../lib/repositories/postgresEventFeeRepository.js';
 import { SafeHtml, html, memberText, pageLink, safeHref } from '../html.js';
 import { dayLabel } from './hostPageKit.js';
+import { PAYMENT_DETAILS_PAGE, PAYMENT_DETAILS_TITLE } from './hostLayout.js';
 import { HOST_BASE } from './hostSession.js';
 
 export const FEE_PAGE = `${HOST_BASE}/fee`;
@@ -45,7 +46,7 @@ export interface FeeFormView {
   errors: FeeFormErrors;
 }
 
-const METHOD_HELP: Record<PayMethod, string> = {
+export const METHOD_HELP: Record<PayMethod, string> = {
   venmo: "Opens with the amount and each person's code filled in.",
   paypal: 'Opens with the amount filled in. They paste the code.',
   zelle: 'No link exists for Zelle. People copy this into their bank app.',
@@ -110,7 +111,7 @@ export function typedView(
   };
 }
 
-function errorText(message: string | undefined): SafeHtml | '' {
+export function errorText(message: string | undefined): SafeHtml | '' {
   return message ? html`<span class="field-error">${message}</span>` : '';
 }
 
@@ -193,7 +194,7 @@ function methodBox(method: PayMethod, checked: boolean): SafeHtml {
   }
 }
 
-function methodField(method: PayMethod, value: string): SafeHtml {
+export function methodField(method: PayMethod, value: string): SafeHtml {
   const hint = METHOD_PLACEHOLDER[method];
   const label = `Your ${METHOD_NAMES[method]} details`;
   switch (method) {
@@ -333,6 +334,14 @@ function head(input: SetFeePageInput): SafeHtml {
     </div>`;
 }
 
+/** From a page of a fee that can no longer be changed. */
+export const detailsLink = () =>
+  html`<p>
+    <a href="${pageLink(PAYMENT_DETAILS_PAGE)}"
+      >Change or delete my payment details</a
+    >
+  </p>`;
+
 const rulesCard = () =>
   html`<div class="card">
     <h2>Good to know</h2>
@@ -409,6 +418,7 @@ export function setFeeBody(input: SetFeePageInput): SafeHtml {
                 </p>`
             : ''
         }
+        ${fee || input.hasSavedHandles ? detailsLink() : ''}
         <div class="actions">
           <a class="button ghost" href="${pageLink(HOST_BASE)}">Back to Home</a>
         </div>
@@ -481,8 +491,10 @@ export function setFeeBody(input: SetFeePageInput): SafeHtml {
             <p class="muted">
               Tick the ones you use. The ones you tick are saved to your profile
               for next time. Unticking one, or clearing its field, does not
-              remove what is saved: only "Delete my saved payment details" below
-              does.
+              delete what is saved. To change or delete what is saved, open
+              <a href="${pageLink(PAYMENT_DETAILS_PAGE)}"
+                >${PAYMENT_DETAILS_TITLE}</a
+              >.
             </p>
             ${errorText(errors.methods)} ${methodRows}
             <div class="lock">

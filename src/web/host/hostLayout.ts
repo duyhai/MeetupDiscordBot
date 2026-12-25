@@ -67,7 +67,12 @@ export const HOST_NAV_ITEMS = [
   },
 ] as const;
 
-export type HostNavKey = (typeof HOST_NAV_ITEMS)[number]['key'] | 'reminders';
+export type HostNavKey =
+  (typeof HOST_NAV_ITEMS)[number]['key'] | 'reminders' | 'payment-details';
+
+/** Where a host changes or deletes where they are paid (paymentDetails.ts). */
+export const PAYMENT_DETAILS_PAGE = `${HOST_BASE}/payment-details`;
+export const PAYMENT_DETAILS_TITLE = 'My payment details';
 
 /**
  * A member (never hosted) sees only the pages they may reach, and Become
@@ -151,6 +156,13 @@ const remindersLink = (current: HostNavKey | undefined) => ({
   current: current === 'reminders',
 });
 
+/** Only for those who may use it, while event fees are on for them. */
+const paymentDetailsLink = (current: HostNavKey | undefined) => ({
+  href: localUrl(PAYMENT_DETAILS_PAGE),
+  label: PAYMENT_DETAILS_TITLE,
+  current: current === 'payment-details',
+});
+
 /**
  * The host site's page shell: the staff dashboard's stylesheet and
  * structure (skip link, header, tab bar, main), its own brand, nav and
@@ -168,6 +180,7 @@ export function hostLayout({
   mayPreload = false,
   showPath = false,
   showCheckin = false,
+  showPaymentDetails = false,
   centered = false,
   body,
   script,
@@ -194,6 +207,8 @@ export function hostLayout({
   showPath?: boolean;
   /** The Check-in reminders line in the account menu. */
   showCheckin?: boolean;
+  /** The My payment details line in the account menu. */
+  showPaymentDetails?: boolean;
   /** One card in the middle and a footer line: the sign-in pages. Signed out only. */
   centered?: boolean;
   body: SafeHtml;
@@ -214,6 +229,7 @@ export function hostLayout({
         badges: hostBadges(user),
         links: [
           ...menuPages(role, showPath, current),
+          ...(showPaymentDetails ? [paymentDetailsLink(current)] : []),
           ...leadershipLink(user.staffRoles),
           // A leader session is refused there: it opens check-in only.
           ...(showCheckin && role !== 'leader' ? [remindersLink(current)] : []),

@@ -1572,6 +1572,10 @@ table.stack.changes td:nth-child(n+3){color:var(--muted);font-size:var(--t-sm)}
 .handle input[type=text]{width:100%;box-sizing:border-box}
 .handle.off b,.handle.off input[type=text]{color:var(--muted)}
 .handle small{grid-column:3;color:var(--muted);font-size:var(--t-sm);margin-top:-4px}
+/* My payment details: the same rows without a box to tick. */
+.handle.plain{grid-template-columns:92px minmax(0,1fr)}
+.handle.plain small{grid-column:2}
+.card.narrow{max-width:640px;box-sizing:border-box}
 .lock{background:var(--raised);border-radius:10px;padding:var(--s3);font-size:var(--t-sm);color:var(--muted);
   margin:var(--s3) 0}
 .lock b{color:var(--fg)}
@@ -1608,7 +1612,8 @@ progress.pl-bar.fee-bar{display:inline-block;width:70px;height:6px;margin:0 var(
 .row-fee a{display:inline-block;min-height:24px}
 @media (max-width:639.98px){.fee-grid,.two,.row2f{grid-template-columns:minmax(0,1fr)}
   .handle{grid-template-columns:22px minmax(0,1fr)}
-  .handle input[type=text],.handle small{grid-column:1/-1}
+  .handle.plain{grid-template-columns:minmax(0,1fr)}
+  .handle input[type=text],.handle small,.handle.plain small{grid-column:1/-1}
   .amount .n{font-size:2.2rem}
   .fee-line{background:transparent;border-top:1px solid var(--line);border-radius:0;padding:var(--s2) 0}}
 /* Event fees: the paid list (src/web/host/paidListPage.ts). */
