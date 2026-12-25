@@ -182,8 +182,8 @@ export interface KnownPeoplePage {
   /**
    * Everyone, on any page, who came lately and has a photo on Meetup. Some
    * are off the list, but an undo, a match, a lifted ban or our copy of the
-   * photo arriving can bring them back. Someone whose only event has a
-   * no-show mark is not here, and comes back when it is corrected. Nobody
+   * photo arriving can bring them back. Someone whose only event is a
+   * no-show that counts is not here, and comes back when it is corrected. Nobody
    * else comes up on a page, so Meetup is never asked about them.
    */
   cameWithPhoto: string[];
