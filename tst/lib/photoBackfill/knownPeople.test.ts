@@ -26,6 +26,7 @@ const person = (over: Partial<PersonFacts> = {}): PersonFacts => ({
   lastEvent: new Date('2026-11-01T02:00:00Z'),
   onFile: true,
   hasPhoto: true,
+  photoOnMeetup: true,
   photoChecked: false,
   banned: false,
   suspended: false,
@@ -297,14 +298,15 @@ describe('one page of people', () => {
     expect(page).toMatchObject({ covers: 3, total: 3, goneIds: ['1003'] });
   });
 
-  it('names everyone who came lately and has a photo, on any page and also when marked already', async () => {
+  it('names everyone who came lately and has a photo on Meetup, on any page, also when marked or when we hold no copy', async () => {
     const page = await knownPeoplePage({
       store: fakeStore([
         ...many(60),
         person({ memberId: '9001', photoChecked: true }),
         person({ memberId: '9002', notSureAt: NOW }),
         person({ memberId: '9003', banned: true }),
-        person({ memberId: '9004', hasPhoto: false }),
+        person({ memberId: '9004', hasPhoto: false, photoOnMeetup: false }),
+        person({ memberId: '9005', hasPhoto: false }),
       ]),
       membersInGroup: async () => new Set<string>(),
       skip: 50,
@@ -315,6 +317,7 @@ describe('one page of people', () => {
       '9001',
       '9002',
       '9003',
+      '9005',
     ]);
   });
 

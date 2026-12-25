@@ -793,10 +793,13 @@ export function registerPhotoCheckRoutes(
         now,
       }),
     );
-    // Only tidying up: the page does not depend on it.
-    await loadOptional('photo check left out, old', async () =>
-      (await checks.store()).forgetLeftOut({ goneIds, cameWithPhoto, now }),
-    );
+    // Only tidying up: the page does not depend on it. Not when Meetup found
+    // nobody of the page: that is more likely a bad answer than all gone.
+    if (page.covers === 0 || page.people.length > 0) {
+      await loadOptional('photo check left out, old', async () =>
+        (await checks.store()).forgetLeftOut({ goneIds, cameWithPhoto, now }),
+      );
+    }
     // Not read is not "nobody": then no one is ticked, and the page says so.
     const leftOut = memory.ok === true ? memory.value : undefined;
     const before = unticked.of(userId);

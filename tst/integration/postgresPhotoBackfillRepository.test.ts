@@ -1,9 +1,19 @@
+import net from 'node:net';
 import { inspect } from 'node:util';
 
 import pg from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from 'vitest';
 
 import Configuration from '../../src/configuration.js';
+import { WorkspaceDeadlineError } from '../../src/util/deadline.js';
 import { countsAsAttended } from '../../src/lib/helpers/countedEvents.js';
 import {
   knownPeoplePage,
@@ -19,6 +29,7 @@ import { PostgresBanRepository } from '../../src/lib/repositories/postgresBanRep
 import { PostgresCheckinRepository } from '../../src/lib/repositories/postgresCheckinRepository.js';
 import {
   PhotoBackfillStorageError,
+  LIMITS,
   PostgresPhotoBackfillRepository,
   ensurePhotoBackfillSchema,
 } from '../../src/lib/repositories/postgresPhotoBackfillRepository.js';
@@ -100,9 +111,16 @@ const daysAgo = (days: number) =>
       scope = Configuration.meetup.groupId,
     ) =>
       pool.query(
-        `INSERT INTO meetup_identity (scope_id, meetup_member_id, name, photo_thumb)
-         VALUES ($1, $2, $3, $4)`,
-        [scope, memberId, name, photo],
+        `INSERT INTO meetup_identity (scope_id, meetup_member_id, name, photo_id, photo_thumb)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [scope, memberId, name, photo && `p${memberId}`, photo],
+      );
+    /** A reading of the group's events; once a full one ended, all are here. */
+    const snapshotRun = (kind: 'full' | 'incremental', finished: boolean) =>
+      pool.query(
+        `INSERT INTO meetup_snapshot_runs (trigger, kind, finished_at)
+         VALUES ('job', $1, $2)`,
+        [kind, finished ? NOW : null],
       );
     /** Someone who belongs on the list. */
     const regular = async (...ids: string[]) => {
@@ -251,13 +269,14 @@ const daysAgo = (days: number) =>
                   event_checkin_marks, event_checkin_log, event_checkin_state,
                   event_checkin_notes, event_checkin_doubts, meetup_events, meetup_event_rsvps,
                   meetup_identity, members, member_bans, member_ban_identities,
-                  suspension_records RESTART IDENTITY CASCADE`,
+                  meetup_snapshot_runs, suspension_records RESTART IDENTITY CASCADE`,
       );
       await pool.query(
         `INSERT INTO members (discord_user_id, meetup_id, onboard_method)
          VALUES ($1, $2, 'manual'), ($3, $4, 'manual'), ($5, NULL, 'manual')`,
         [LEADER, LEADER_MEETUP, LEADER_2, LEADER_2_MEETUP, UNLINKED],
       );
+      await snapshotRun('full', true);
       repo = new PostgresPhotoBackfillRepository(pool);
       checkin = new PostgresCheckinRepository(pool);
       bans = new PostgresBanRepository(pool);
@@ -1029,7 +1048,7 @@ const daysAgo = (days: number) =>
           await open();
           expect(await kept()).toEqual([...EVERYONE, NOEL, ZOE]);
           await pool.query(
-            'UPDATE meetup_identity SET photo_thumb = NULL WHERE meetup_member_id = $1',
+            'UPDATE meetup_identity SET photo_id = NULL, photo_thumb = NULL WHERE meetup_member_id = $1',
             [ANA],
           );
           await pool.query(
@@ -1043,6 +1062,84 @@ const daysAgo = (days: number) =>
           await open();
           expect(await kept()).toEqual([LEE, NOEL, ZOE]);
         });
+
+        it('is kept while only our copy of the photo is missing, and stands when it is back', async () => {
+          await regular(...EVERYONE);
+          await save([ANA], { leftOut: [KAI, LEE] });
+          const stored = (photo: Buffer | null) =>
+            pool.query(
+              'UPDATE meetup_identity SET photo_thumb = $2 WHERE meetup_member_id = $1',
+              [KAI, photo],
+            );
+          await stored(null);
+          expect(await onList()).toEqual([LEE]);
+          await open();
+          await stored(picture('back'));
+          await open();
+          expect(await onList()).toEqual([KAI, LEE]);
+          expect(await leftOut()).toEqual([KAI, LEE]);
+        });
+
+        it('is kept for someone our records of the group do not hold', async () => {
+          await regular(...EVERYONE);
+          await save([ANA], { leftOut: [KAI] });
+          await pool.query(
+            'DELETE FROM meetup_identity WHERE meetup_member_id = $1',
+            [KAI],
+          );
+          await open();
+          expect(await kept()).toEqual([KAI]);
+        });
+
+        it('"no recent event" deletes nothing while the events are still being read', async () => {
+          await regular(...EVERYONE);
+          await save([ANA], { leftOut: [KAI, LEE] });
+          await pool.query(
+            'DELETE FROM meetup_event_rsvps WHERE member_id = $1',
+            [KAI],
+          );
+          // A later run is under way.
+          await snapshotRun('incremental', false);
+          await open([LEE]);
+          // Who left is another matter: Meetup itself said so.
+          expect(await kept()).toEqual([KAI]);
+          // The first full reading has not ended.
+          await pool.query('TRUNCATE meetup_snapshot_runs');
+          await snapshotRun('full', false);
+          await open();
+          expect(await kept()).toEqual([KAI]);
+          await pool.query(
+            'UPDATE meetup_snapshot_runs SET finished_at = now()',
+          );
+          await open();
+          expect(await kept()).toEqual([]);
+        });
+
+        it('does not wait for a save that is writing one of the rows', async () => {
+          await regular(...EVERYONE, NOEL);
+          await save([ANA], { leftOut: [KAI, LEE] });
+          const writing = await pool.connect();
+          try {
+            await writing.query('BEGIN');
+            await writing.query(
+              'UPDATE photo_check_left_out SET left_out_at = left_out_at WHERE member_id = $1',
+              [KAI],
+            );
+            const opened = open([KAI, LEE]).then(() => 'opened');
+            opened.catch(() => undefined);
+            const late = new Promise((resolve) => {
+              setTimeout(resolve, 5000, 'waited').unref();
+            });
+            expect(await Promise.race([opened, late])).toBe('opened');
+            // The row being written is passed over, the other one is gone.
+            expect(await kept()).toEqual([KAI]);
+          } finally {
+            await writing.query('ROLLBACK');
+            writing.release();
+          }
+          await open([KAI, LEE]);
+          expect(await kept()).toEqual([]);
+        }, 15_000);
 
         it('nothing is deleted while our records name nobody, or for a save made since', async () => {
           await regular(...EVERYONE);
@@ -1591,6 +1688,7 @@ const daysAgo = (days: number) =>
         repo = new PostgresPhotoBackfillRepository(pool, KNOWN_PEOPLE_RULES, {
           waitMs: 20_000,
           holdMs: 20_000,
+          workMs: 25_000,
         });
         let banned: ReturnType<typeof recordBan> | undefined;
         const outcome = await heldAtCommit(
@@ -1816,6 +1914,122 @@ const daysAgo = (days: number) =>
         ]);
         expect(await log()).toHaveLength(2);
       });
+    });
+
+    describe('when the connection of a save goes silent', () => {
+      let through: pg.Pool;
+      let proxy: net.Server;
+      let sockets: net.Socket[];
+      /** Whether the next save that locks the marks hears nothing more. */
+      let silence: boolean;
+
+      beforeEach(async () => {
+        silence = true;
+        sockets = [];
+        const target = new URL(process.env.DATABASE_URL ?? '');
+        proxy = net.createServer((app) => {
+          const db = net.connect(Number(target.port), target.hostname);
+          sockets.push(app, db);
+          let silent = false;
+          app.on('error', () => undefined);
+          db.on('error', () => undefined);
+          app.on('data', (bytes) => {
+            if (silence && bytes.includes('LOCK TABLE event_checkin_marks')) {
+              // Postgres gets this one, and learns nothing after it, not
+              // even that the connection is closed.
+              silence = false;
+              silent = true;
+              db.write(bytes);
+            } else if (!silent) {
+              db.write(bytes);
+            }
+          });
+          db.on('data', (bytes) => {
+            if (!silent) {
+              app.write(bytes);
+            }
+          });
+          app.on('close', () => {
+            if (!silent) {
+              db.destroy();
+            }
+          });
+        });
+        await new Promise<void>((resolve) => {
+          proxy.listen(0, '127.0.0.1', resolve);
+        });
+        const address = new URL(target);
+        address.hostname = '127.0.0.1';
+        address.port = String((proxy.address() as net.AddressInfo).port);
+        through = new pg.Pool({ connectionString: address.href, max: 3 });
+        through.on('error', () => undefined);
+      });
+
+      afterEach(async () => {
+        sockets.forEach((socket) => socket.destroy());
+        await through.end();
+        await new Promise((resolve) => {
+          proxy.close(resolve);
+        });
+      });
+
+      it('it is given up on, and the save behind it has its turn', async () => {
+        await regular(ANA, KAI);
+        const seen = await repo.photoPrints([ANA, KAI]);
+        repo = new PostgresPhotoBackfillRepository(
+          through,
+          KNOWN_PEOPLE_RULES,
+          { ...LIMITS, holdMs: 2500, workMs: 4000 },
+        );
+        const [first, second] = await Promise.allSettled([
+          save([ANA], { seen }),
+          save([KAI], { seen }),
+        ]);
+        expect(first).toMatchObject({
+          status: 'rejected',
+          reason: expect.any(WorkspaceDeadlineError) as unknown,
+        });
+        expect(second).toMatchObject({
+          status: 'fulfilled',
+          value: { kind: 'saved', marked: [KAI] },
+        });
+        expect(await checks()).toMatchObject([{ member: KAI }]);
+        expect(through.waitingCount).toBe(0);
+      }, 20_000);
+
+      it('the next save still waits in Postgres until that one is over there', async () => {
+        await regular(ANA);
+        const seen = await repo.photoPrints([ANA]);
+        const quick = new PostgresPhotoBackfillRepository(
+          through,
+          KNOWN_PEOPLE_RULES,
+          { ...LIMITS, holdMs: 4000, workMs: 1000 },
+        );
+        const roomy = repo;
+        repo = quick;
+        await expect(save([ANA], { seen })).rejects.toThrow(
+          WorkspaceDeadlineError,
+        );
+        repo = roomy;
+        const next = save([ANA], { seen });
+        next.catch(() => undefined);
+        const locks = async () =>
+          (
+            await pool.query(
+              `SELECT l.granted FROM pg_locks l
+                WHERE l.locktype = 'advisory' AND l.classid = 52082
+                  AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                ORDER BY l.granted`,
+            )
+          ).rows.map((row: { granted: boolean }) => row.granted);
+        await expect
+          .poll(locks, { timeout: 2500, interval: 25 })
+          .toEqual([false, true]);
+        // Postgres ends the silent one by itself, with nothing saved.
+        expect(await next).toMatchObject({ kind: 'saved', marked: [ANA] });
+        expect(await checks()).toHaveLength(1);
+        expect(await log()).toHaveLength(1);
+      }, 20_000);
     });
 
     it('the reader given to a save is asked before any lock is taken', async () => {

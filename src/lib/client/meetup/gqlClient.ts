@@ -564,7 +564,7 @@ export class GqlMeetupClient {
       const ids = edges.map((edge) => edge?.node?.id);
       if (
         strict &&
-        (result.groupByUrlname.memberships.pageInfo?.hasNextPage === true ||
+        (result.groupByUrlname.memberships.pageInfo?.hasNextPage !== false ||
           new Set(ids).size < ids.length)
       ) {
         throw new Error('getGroupMembershipsByIds: not the whole answer');

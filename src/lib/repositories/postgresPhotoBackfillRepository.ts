@@ -182,6 +182,8 @@ SELECT p.member_id, m.name,
        COALESCE(a.events, 0) AS events, a.last_event,
        m.meetup_member_id IS NOT NULL AS on_file,
        COALESCE(octet_length(m.photo_thumb) BETWEEN 1 AND ${MAX_THUMB_BYTES}, false) AS has_photo,
+       (m.meetup_member_id IS NULL OR m.photo_id IS NOT NULL
+         OR m.photo_thumb IS NOT NULL) AS photo_on_meetup,
        EXISTS (SELECT 1 FROM member_photo_checks c
                 WHERE c.meetup_member_id = p.member_id) AS photo_checked,
        l.discord_user_id,
@@ -207,6 +209,7 @@ interface FactsRow {
   last_event: Date | null;
   on_file: boolean;
   has_photo: boolean;
+  photo_on_meetup: boolean;
   photo_checked: boolean;
   discord_user_id: string | null;
   suspended: boolean;
@@ -242,6 +245,7 @@ const toFacts = (row: FactsRow, banned: boolean): PersonFacts => ({
   lastEvent: row.last_event,
   onFile: row.on_file,
   hasPhoto: row.has_photo,
+  photoOnMeetup: row.photo_on_meetup,
   photoChecked: row.photo_checked,
   banned,
   suspended: row.suspended,
@@ -256,6 +260,7 @@ const nobody = (memberId: string): PersonFacts => ({
   lastEvent: null,
   onFile: false,
   hasPhoto: false,
+  photoOnMeetup: true,
   photoChecked: false,
   banned: false,
   suspended: false,
@@ -264,14 +269,18 @@ const nobody = (memberId: string): PersonFacts => ({
 
 /**
  * How long a save or undo waits for one lock, and how long it may hold up
- * hosts' marks and new bans, all its statements together.
+ * hosts' marks and new bans, all its statements together. Postgres keeps
+ * these two. `workMs` is ours, for a connection that has gone silent, on
+ * which Postgres cannot be heard: the whole of the work, after which its
+ * connection is dropped and the next one has its turn. Less than
+ * MAX_TURN_WAIT_MS, so that one is still waiting.
  */
-const LIMITS = { waitMs: 2_000, holdMs: 5_000 };
+export const LIMITS = { waitMs: 2_000, holdMs: 5_000, workMs: 7_500 };
 /**
  * How long a save or undo waits for its turn in this process. Less than the
  * page waits for its answer, so none starts after the page gave up on it.
  */
-const MAX_TURN_WAIT_MS = 8_000;
+export const MAX_TURN_WAIT_MS = 8_000;
 
 /**
  * One save or undo at a time, and none while a host's mark is half
@@ -442,7 +451,8 @@ export class PostgresPhotoBackfillRepository {
 
   /**
    * Postgres lets one save or undo through at a time anyway
-   * (lockOutOthers). Waiting for that there would keep a connection each,
+   * (lockOutOthers), also behind one that was given up on here and is not
+   * over there. Waiting for that there would keep a connection each,
    * and the pool has few: hosts' marks need them too.
    */
   private readonly turns = new OneAtATime(MAX_TURN_WAIT_MS);
@@ -540,8 +550,9 @@ export class PostgresPhotoBackfillRepository {
    * Deletes what is kept about people who left the group, for every leader,
    * about whoever is not among `cameWithPhoto`, and whatever is too old. An
    * empty `cameWithPhoto` says that our records are not there, not that
-   * nobody came, so it deletes nothing; nor does it speak for a save made
-   * after `now`. A row that a save is writing is passed over, so the two
+   * nobody came, so it deletes nothing; nor does it while the group's events
+   * are being read (someone's last one may not be here yet), or for a save
+   * made after `now`. A row that a save is writing is passed over, so the two
    * never wait for each other.
    */
   async forgetLeftOut(input: {
@@ -556,7 +567,11 @@ export class PostgresPhotoBackfillRepository {
                   WHERE member_id = ANY($1::text[])
                      OR left_out_at <= $2::timestamptz - make_interval(months => ${LEFT_OUT_MONTHS})
                      OR (cardinality($3::text[]) > 0
-                         AND member_id <> ALL ($3::text[]) AND left_out_at <= $2)
+                         AND member_id <> ALL ($3::text[]) AND left_out_at <= $2
+                         AND EXISTS (SELECT 1 FROM meetup_snapshot_runs
+                                      WHERE kind = 'full' AND finished_at IS NOT NULL)
+                         AND NOT EXISTS (SELECT 1 FROM meetup_snapshot_runs
+                                          WHERE finished_at IS NULL))
                     FOR UPDATE SKIP LOCKED) x
           WHERE o.leader_discord = x.leader_discord AND o.member_id = x.member_id`,
         [[...input.goneIds], input.now, [...input.cameWithPhoto]],
@@ -649,7 +664,11 @@ export class PostgresPhotoBackfillRepository {
     run: (client: pg.PoolClient) => Promise<T>,
   ): Promise<T> {
     return withoutDetails(() =>
-      this.turns.run(() => inDashboardTransaction(this.pool, label, run)),
+      this.turns.run(() =>
+        inDashboardTransaction(this.pool, label, run, {
+          giveUpAfterMs: this.limits.workMs,
+        }),
+      ),
     );
   }
 

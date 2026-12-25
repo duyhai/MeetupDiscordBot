@@ -32,6 +32,7 @@ export const samplePerson = (
   lastEvent: new Date('2026-09-13T02:00:00Z'),
   onFile: true,
   hasPhoto: true,
+  photoOnMeetup: true,
   photoChecked: false,
   banned: false,
   suspended: false,

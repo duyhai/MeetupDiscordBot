@@ -18,7 +18,7 @@ type Edge = {
 /** Answers each request with the edges for the ids it asked for. */
 function meetupAnswers(
   edgesFor: (memberIds: number[]) => Edge[] | 'absent',
-  hasNextPage = false,
+  hasNextPage: boolean | 'not said' = false,
 ): {
   requests: number[][];
 } {
@@ -35,7 +35,12 @@ function meetupAnswers(
             data: {
               groupByUrlname: {
                 id: 'g',
-                memberships: { pageInfo: { hasNextPage }, edges },
+                memberships: {
+                  ...(hasNextPage !== 'not said' && {
+                    pageInfo: { hasNextPage },
+                  }),
+                  edges,
+                },
               },
             },
           };
@@ -114,6 +119,11 @@ describe('GqlMeetupClient.getGroupMembershipsByIds', () => {
     const read = (strict: boolean) =>
       new GqlMeetupClient('t').getGroupMembershipsByIds(['1', '2'], { strict });
     meetupAnswers(() => [row], true);
+    await expect(read(true)).rejects.toThrow('not the whole answer');
+    expect((await read(false)).size).toBe(1);
+    nock.cleanAll();
+    // Without the word on more rows, nobody can say that this is all.
+    meetupAnswers(() => [row], 'not said');
     await expect(read(true)).rejects.toThrow('not the whole answer');
     expect((await read(false)).size).toBe(1);
     nock.cleanAll();

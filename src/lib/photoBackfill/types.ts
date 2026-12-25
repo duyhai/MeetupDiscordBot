@@ -44,7 +44,13 @@ export interface PersonFacts {
   lastEvent: Date | null;
   /** The group's member pass has stored them at some time. */
   onFile: boolean;
+  /** We hold a photo of them that can be shown. */
   hasPhoto: boolean;
+  /**
+   * False only when we know that Meetup has no photo of them. Our copy can
+   * be missing (a download that failed) while Meetup has one.
+   */
+  photoOnMeetup: boolean;
   photoChecked: boolean;
   banned: boolean;
   suspended: boolean;

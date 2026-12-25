@@ -172,9 +172,10 @@ export interface KnownPeoplePage {
   /** People this page covers who are not in the group any more. */
   goneIds: string[];
   /**
-   * Everyone, on any page, who came lately and has a photo. Some are off
-   * the list, but an undo, a match or a lifted ban can bring them back.
-   * Nobody else comes up on a page, so Meetup is never asked about them.
+   * Everyone, on any page, who came lately and has a photo on Meetup. Some
+   * are off the list, but an undo, a match, a lifted ban or our copy of the
+   * photo arriving can bring them back. Nobody else comes up on a page, so
+   * Meetup is never asked about them.
    */
   cameWithPhoto: string[];
 }
@@ -210,9 +211,7 @@ export async function knownPeoplePage(deps: {
     goneIds: covered
       .filter((p) => !inGroup.has(p.memberId))
       .map((p) => p.memberId),
-    cameWithPhoto: active
-      .filter((p) => !p.reasons.includes('no-photo'))
-      .map((p) => p.memberId),
+    cameWithPhoto: active.filter((p) => p.photoOnMeetup).map((p) => p.memberId),
   };
 }
 
