@@ -41,6 +41,7 @@ import { UpcomingEntry } from '../../lib/workspace/upcoming.js';
 import { AccessCheck } from '../roleGate.js';
 import type { StaffNameLookup } from '../staffNames.js';
 import { SessionStore } from '../session.js';
+import { LinkMeetupRouteDeps, registerLinkMeetupRoutes } from './linkMeetup.js';
 import {
   OrganizerLoginDeps,
   registerOrganizerLoginRoutes,
@@ -305,8 +306,16 @@ export function registerDashboardPages(
 /** Production's whole protectedRoutes hook, so the access matrix tests exactly what ships. */
 export function registerAllProtectedRoutes(
   router: express.Router,
-  deps: { organizer: OrganizerLoginDeps; pages: DashboardPageDeps },
+  deps: {
+    organizer: OrganizerLoginDeps;
+    /** "Link your Meetup account". Left out (tests), no such routes. */
+    linkMeetup?: LinkMeetupRouteDeps;
+    pages: DashboardPageDeps;
+  },
 ): void {
   registerOrganizerLoginRoutes(router, deps.organizer);
+  if (deps.linkMeetup) {
+    registerLinkMeetupRoutes(router, deps.linkMeetup);
+  }
   registerDashboardPages(router, deps.pages);
 }

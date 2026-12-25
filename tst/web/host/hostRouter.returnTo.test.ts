@@ -226,7 +226,7 @@ describe('the login page', () => {
       expect(res.text).not.toContain('/host/auth/discord/start');
       expect(res.text.match(/class="button go"/g)).toHaveLength(1);
       expect(res.text.replace(/\s+/g, ' ')).toContain(
-        'Hosts can link Discord after signing in. Everyone else links from our Discord server.',
+        'We use your Meetup account, the one you RSVP with. If your accounts are not linked yet, you can link them after you sign in.',
       );
     }
   });

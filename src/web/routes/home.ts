@@ -52,7 +52,8 @@ import {
 import type { DashboardPageDeps } from './dashboardPages.js';
 import { collapsible } from '../ui/index.js';
 import { whenLabel } from './hostRequests.js';
-import { HOW_TO_LINK, NEW_HOST_BADGE, canBeMarked } from './newHostBox.js';
+import { NEW_HOST_BADGE, canBeMarked } from './newHostBox.js';
+import { LinkViewer, linkMeetupRow } from './linkMeetup.js';
 import { requestsFromNewHosts } from './newHosts.js';
 import { viewerMeetupIds } from './viewerMeetupIds.js';
 import { leadershipOf } from './workspaceActions.js';
@@ -272,7 +273,7 @@ export const NEW_ANSWER_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** What Home is told about who is looking. */
-export interface HomeViewer {
+export interface HomeViewer extends LinkViewer {
   userId: string;
   /**
    * The roles kept in their session: only a reason not to ask Discord. The
@@ -293,9 +294,14 @@ interface NeedRow {
   allRequests?: boolean;
 }
 /** A row, or what to say when it could not be read (never a 0). */
-type Need = NeedRow | { unread: SafeHtml };
+interface Unread {
+  unread: SafeHtml;
+  /** What the viewer can press so that it can be read: a row like the rest. */
+  fix?: (filled: boolean) => { button: SafeHtml; under: SafeHtml };
+}
+type Need = NeedRow | Unread;
 
-const isUnread = (need: Need): need is { unread: SafeHtml } => 'unread' in need;
+const isUnread = (need: Need): need is Unread => 'unread' in need;
 
 const DOTS = {
   now: html`<span class="needs-dot now" aria-hidden="true"></span>`,
@@ -305,6 +311,15 @@ const DOTS = {
 
 /** The first thing to do has the filled button; the rest are quieter. */
 function needRow(need: Need, first: boolean): SafeHtml {
+  if (isUnread(need) && need.fix) {
+    const { button, under } = need.fix(first);
+    return html`<li class="needs-row">
+      ${DOTS.soon}
+      <div class="needs-what">${need.unread}</div>
+      ${button}
+      <div class="needs-under">${under}</div>
+    </li>`;
+  }
   if (isUnread(need)) {
     return html`<li class="needs-row">
       <span class="muted">${need.unread}</span>
@@ -342,7 +357,7 @@ function needsYou(
       </div>`,
     };
   }
-  const firstUp = needs.findIndex((n) => !isUnread(n));
+  const firstUp = needs.findIndex((n) => !isUnread(n) || n.fix !== undefined);
   return {
     note: [
       waiting === 0
@@ -369,10 +384,11 @@ const REQUESTS_UNREAD: Need = {
   unread: html`Requests from new hosts can't be read right now.`,
 };
 /** The same whether or not anything is waiting: nothing was read. */
-const LINK_FIRST: Need = {
+const linkFirst = (viewer: LinkViewer): Need => ({
   unread: html`Link your Meetup account to see new answers about co-hosts and
-  requests from new hosts. ${HOW_TO_LINK}`,
-};
+  requests from new hosts.`,
+  fix: (filled) => linkMeetupRow(viewer, 'home', filled),
+});
 
 type NeedsDeps = Pick<
   DashboardPageDeps,
@@ -591,7 +607,7 @@ async function hostingNeeds(
     ];
   }
   if (own?.linked === undefined) {
-    return deps.viewerMeetupId ? [LINK_FIRST] : [];
+    return deps.viewerMeetupId ? [linkFirst(viewer)] : [];
   }
   const mine = own.all;
   const rows = await Promise.all([

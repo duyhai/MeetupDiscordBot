@@ -20,6 +20,7 @@ import { askedAgo } from '../host/cohostKit.js';
 import { SafeHtml, html, localUrl, memberText } from '../html.js';
 import { memberLink } from '../links.js';
 import { pacificDate } from '../pageKit.js';
+import { LinkViewer, linkMeetupPrompt } from './linkMeetup.js';
 
 /**
  * A request that can carry the New host mark: a guest host's (regular
@@ -31,33 +32,41 @@ export const canBeMarked = (
   r.tier === 'regular' && r.status !== 'published' && r.status !== 'denied';
 
 /**
- * How a leader with no linked Meetup account links one. Without it they
- * cannot be told apart from the person an answer is about. Only the way in
- * Discord: the host site refuses an unlinked person who never hosted. Discord
- * refuses a Meetup account linked to another Discord account: hence the rest.
- */
-export const HOW_TO_LINK = html`Press Link Meetup Account in our Discord server,
-then reload this page. If your Meetup account is linked to another Discord
-account, sign in with that one or ask the mods.`;
-
-/**
  * In place of what a leader may not read on a request that may be their own
- * (mayBeOwnRequest), whether or not there is any.
+ * (mayBeOwnRequest), whether or not there is any: without a linked Meetup
+ * account they cannot be told apart from the person it is about. With
+ * `prompt` the button is here; without it, a way up to the page's one.
  */
-export function linkToRead(hidden: {
-  answers: boolean;
-  standing: boolean;
-}): SafeHtml | '' {
+export function linkToRead(
+  hidden: { answers: boolean; standing: boolean },
+  prompt?: SafeHtml,
+): SafeHtml | '' {
   const what = [
     ...(hidden.answers ? ['what co-hosts said here'] : []),
     ...(hidden.standing ? ['whether they are banned or suspended'] : []),
-  ];
-  return what.length === 0
-    ? ''
-    : html`<p class="note">
-        Link your Meetup account to see ${what.join(', and ')}. ${HOW_TO_LINK}
-      </p>`;
+  ].join(', and ');
+  if (what === '') {
+    return '';
+  }
+  return prompt === undefined
+    ? html`<p class="note">
+        <a href="#link-meetup">Link your Meetup account</a> to see ${what}.
+      </p>`
+    : html`<div class="note">
+        <p>Link your Meetup account to see ${what}.</p>
+        ${prompt}
+      </div>`;
 }
+
+/** The page's one button, where several requests need it (linkToRead). */
+export const linkForAll = (viewer: LinkViewer): SafeHtml =>
+  html`<div class="card" id="link-meetup">
+    <p>
+      Link your Meetup account to see everything on the requests below that ask
+      for it.
+    </p>
+    ${linkMeetupPrompt(viewer, 'host-requests')}
+  </div>`;
 
 export const NEW_HOST_BADGE = html`<span class="badge info">New host</span>`;
 

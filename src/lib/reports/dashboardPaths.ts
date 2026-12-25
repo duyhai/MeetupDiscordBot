@@ -59,6 +59,8 @@ export const DASHBOARD_PATHS = {
   eventChanges: '/events',
   eventHistory: '/events/:eventId',
   eventSnapshot: '/events/snapshot',
+  linkMeetupStart: '/link/meetup/start',
+  linkMeetupComplete: '/link/meetup/complete',
   settings: '/settings',
   features: '/features',
   featureTesters: '/features/testers',

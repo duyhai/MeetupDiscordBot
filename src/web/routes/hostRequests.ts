@@ -80,9 +80,11 @@ import {
 import {
   NEW_HOST_BADGE,
   canBeMarked,
+  linkForAll,
   linkToRead,
   newHostBox,
 } from './newHostBox.js';
+import { LinkViewer, linkMeetupPrompt } from './linkMeetup.js';
 import { viewerMeetupIds } from './viewerMeetupIds.js';
 import { LeadershipAnswer, leadershipOf } from './workspaceActions.js';
 
@@ -179,9 +181,7 @@ export const HOST_REQUEST_RESULT_MESSAGES = {
   'feedback-not-new': 'Nobody was asked. They are no longer a New host.',
   'feedback-too-old': `Nobody was asked. That event was ${ASK_WITHIN_DAYS} days ago or more.`,
   'feedback-over': `Nobody was asked again. That event was ${ASK_AGAIN_UNTIL_DAYS} days ago or more.`,
-  'feedback-unlinked':
-    'Nobody was asked. Link your Meetup account first: press Link Meetup Account in our Discord server. ' +
-    'If your Meetup account is linked to another Discord account, sign in with that one or ask the mods.',
+  'feedback-unlinked': 'Nobody was asked. Link your Meetup account first.',
   'feedback-own':
     'Nobody was asked. You cannot ask for feedback about yourself.',
   'feedback-failed':
@@ -199,9 +199,20 @@ const DONE: ReadonlySet<HostRequestResultCode> = new Set([
 const isResultCode = (code: unknown): code is HostRequestResultCode =>
   typeof code === 'string' && Object.hasOwn(HOST_REQUEST_RESULT_MESSAGES, code);
 
-export function resultNotice(code: unknown): SafeHtml | '' {
+export function resultNotice(
+  code: unknown,
+  /** Who is looking, and the page it is on; without them, no link button. */
+  viewer?: LinkViewer,
+  back: 'host-requests' | 'new-hosts' = 'host-requests',
+): SafeHtml | '' {
   if (!isResultCode(code)) {
     return '';
+  }
+  if (code === 'feedback-unlinked' && viewer) {
+    return html`<div class="note attn">
+      <p>${HOST_REQUEST_RESULT_MESSAGES[code]}</p>
+      ${linkMeetupPrompt(viewer, back, { steps: false })}
+    </div>`;
   }
   return DONE.has(code)
     ? html`<p class="note info">${HOST_REQUEST_RESULT_MESSAGES[code]}</p>`
@@ -620,6 +631,8 @@ interface CardContext {
   standing?: CardStanding;
   /** Why publishing failed is not for this viewer (see reasonHiddenOf). */
   reasonHidden?: boolean;
+  /** The link button, when this is the one card that asks for it. */
+  linkPrompt?: SafeHtml;
 }
 
 /** In place of a reason that could tell someone about themselves. */
@@ -698,7 +711,10 @@ export function requestCard(
         : ''
     }
     ${hostDetails(r, context.hosted, context.asked)} ${newHost}
-    ${linkToRead({ answers: linkFirst, standing: standing === 'link-first' })}
+    ${linkToRead(
+      { answers: linkFirst, standing: standing === 'link-first' },
+      context.linkPrompt,
+    )}
     <p>
       ${whenLabel(r.startLocal)} ·
       ${r.duration.replace(/^PT/, '').toLowerCase()} ·
@@ -784,16 +800,27 @@ type QueueView = {
 function queueBody(
   view: QueueView,
   leadership: LeadershipAnswer,
-  csrf: string,
+  viewer: LinkViewer,
   now: Date,
-  notice: SafeHtml | '',
+  result: unknown,
   viewerDiscordId: string,
 ): SafeHtml {
   const mine = view.own ?? new Set<string>();
   const leader = leadership === 'leader';
   const shown = view.kind === 'one' ? view.status : undefined;
+  // One button on the page: on the only card that asks for a linked account,
+  // else above them all. An Ask that needed one asks for it up there too.
+  const asking = new Set([
+    ...(view.linkFirst ?? []),
+    ...[...view.standings]
+      .filter(([, standing]) => standing === 'link-first')
+      .map(([id]) => id),
+  ]).size;
+  const linkAtTop =
+    asking > 1 || (asking === 1 && result === 'feedback-unlinked');
+  const notice = resultNotice(result, linkAtTop ? undefined : viewer);
   const card = (r: EventRequest) =>
-    requestCard(r, leader, csrf, now, {
+    requestCard(r, leader, viewer.csrfToken, now, {
       checklist: view.checklists.get(r.id),
       hosted: view.hosted.get(r.meetupMemberId),
       asked: view.asked.has(r.id),
@@ -808,6 +835,9 @@ function queueBody(
       linkFirst: view.linkFirst?.has(r.id),
       standing: view.standings.get(r.id),
       reasonHidden: view.reasonHidden.has(r.id),
+      linkPrompt: linkAtTop
+        ? undefined
+        : linkMeetupPrompt(viewer, `request-${r.id}`),
     });
   const lists =
     view.kind === 'default'
@@ -863,7 +893,7 @@ function queueBody(
         })}
       </div>
     </div>
-    ${lists}`;
+    ${linkAtTop ? linkForAll(viewer) : ''} ${lists}`;
 }
 
 function stalePage(res: Response): void {
@@ -1252,9 +1282,9 @@ export function registerHostRequestRoutes(
       body: queueBody(
         loaded.value,
         leadership,
-        session.csrfToken,
+        session,
         deps.now(),
-        resultNotice(req.query.result),
+        req.query.result,
         session.userId,
       ),
       script: 'hostRequests',

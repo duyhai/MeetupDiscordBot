@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-import { GET_VERIFIED_CHANNEL_ID } from '../../../src/constants.js';
 import {
   CachedWrapped,
   WRAPPED_STATS_VERSION,
@@ -278,10 +277,9 @@ describe('share button', () => {
 });
 
 describe('replies', () => {
-  it('nudges unlinked members to the verification channel', () => {
+  it('nudges unlinked members to link', () => {
     expect(replies.notLinked).toBe(
-      'Wrapped is for linked members. Press **Link Meetup Account** in ' +
-        `<#${GET_VERIFIED_CHANNEL_ID}> to link your Meetup account, then run ` +
+      'Wrapped is for linked members. Link your Meetup account, then run ' +
         '`/wrapped` again.',
     );
   });
