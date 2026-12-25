@@ -4,6 +4,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { checkinNoteLinks } from '../../../src/lib/checkin/noteLinks.js';
 import type { CheckinEvent } from '../../../src/lib/checkin/service.js';
 import type {
   CheckinAnswer,
@@ -1014,6 +1015,15 @@ describe('quiet notes to leadership', () => {
       },
       { name: 'Host', value: `Meetup member ${HOST_ID}`, inline: true },
       { name: 'Attendee', value: `Meetup member ${ANA}`, inline: true },
+      {
+        name: 'Open',
+        value: checkinNoteLinks({
+          eventId: EVENT_ID,
+          sentBy: HOST_ID,
+          via: 'host',
+          memberId: ANA,
+        }),
+      },
     ]);
     const text = JSON.stringify(entry);
     expect(text).not.toContain('Sample Ana');
@@ -1027,6 +1037,26 @@ describe('quiet notes to leadership', () => {
     expect(squash((await app.get(PAGE)).text)).toContain(
       'Checked in. Leadership knows you were not sure. Nothing else for you to do.',
     );
+  });
+
+  it('one from leadership looking in never calls them the host', async () => {
+    const app = await setup({ who: LEADER_NEVER_HOSTED, isLeadership: true });
+    await app.post(`${PAGE}/mark`, { memberId: ANA, answer: 'not-sure' });
+    await app.post(`${PAGE}/note`, { kind: 'not-on-list' });
+    for (const n of [0, 1]) {
+      const entry = entryOf(app, n);
+      expect(JSON.stringify(entry).replaceAll('/host/', '/')).not.toMatch(
+        /\bhost\b/i,
+      );
+      expect(entry.fields).toContainEqual({
+        name: 'Sent by leadership',
+        value: 'Meetup member 8002',
+        inline: true,
+      });
+      expect(entry.fields?.at(-1)?.value).toContain(
+        "[Sender's Meetup profile](https://www.meetup.com/members/8002/)",
+      );
+    }
   });
 
   it('the mark stands and the host sees no error when the alert cannot be posted', async () => {
@@ -1057,7 +1087,7 @@ describe('quiet notes to leadership', () => {
     );
     const entry = entryOf(app);
     expect(entry.title).toBe('Check-in: someone not on the list');
-    expect(entry.fields?.map((f) => f.name)).toEqual(['Event', 'Host']);
+    expect(entry.fields?.map((f) => f.name)).toEqual(['Event', 'Host', 'Open']);
     const page = squash((await app.get(`${PAGE}?noted=1&note=1`)).text);
     expect(page).toContain('Thanks. Leadership has been told.');
     expect(page).toContain('You do not need to say anything to the person.');

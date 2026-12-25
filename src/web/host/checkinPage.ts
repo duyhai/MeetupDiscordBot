@@ -894,7 +894,7 @@ function closedCard(d: Draw): SafeHtml {
         return d.ctx.corrects === 'yes'
           ? lateRow(d, p)
           : html`<li>
-              ${avatar(d, p)}
+              ${checkinTarget(p.memberId)}${avatar(d, p)}
               <div class="ci-who">
                 <span class="ci-name">${p.name}</span>
                 <span class="ci-tags">${lateTag(view, p)}${guestTag(p)}</span>
@@ -906,8 +906,14 @@ function closedCard(d: Draw): SafeHtml {
   </section>`;
 }
 
-/** People who were marked and then left the going list: shown, never counted. */
-function leftSection(d: Draw): SafeHtml | '' {
+/**
+ * People who were marked and then left the going list: shown, never counted.
+ * For a host, rows can be landed on only once closed: in an open check-in the
+ * page script takes a row's id to mean the person is still on the list.
+ * Leadership's rows (`lateRow`) always can: a mark that was refused is then
+ * told in the row, where they can correct it.
+ */
+function leftSection(d: Draw, closed = false): SafeHtml | '' {
   const { view, ctx } = d;
   const { removed } = ctx;
   const gone =
@@ -947,7 +953,7 @@ function leftSection(d: Draw): SafeHtml | '' {
         return ctx.corrects === 'yes'
           ? lateRow(d, p)
           : html`<li>
-              ${avatar(d, p)}
+              ${closed ? checkinTarget(p.memberId) : ''}${avatar(d, p)}
               <div class="ci-who">
                 <span class="ci-name">${p.name}</span>
                 <span class="ci-tags"
@@ -991,7 +997,7 @@ export function checkinBody(
       : '';
   if (view.phase === 'closed') {
     return html`<div data-ci-closed>
-      ${closedCard(d)}${leftSection(d)}${leader}
+      ${closedCard(d)}${leftSection(d, true)}${leader}
     </div>`;
   }
   if (view.phase === 'before' || view.total === 0) {

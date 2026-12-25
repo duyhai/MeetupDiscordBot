@@ -809,6 +809,10 @@ export function hostRouterFromEnv(
         meetupMemberId: session.userId,
         leadership: session.staffRoles?.includes('leadership') === true,
       }),
+    isLeadership: discordRoleCheck(
+      () => discordClient,
+      SERVER_ROLES.leadership,
+    ),
     // The same for event fees, for the limit on paid list presses.
     feePresses: (session) =>
       productionFeatures().decide('event-fees', {
