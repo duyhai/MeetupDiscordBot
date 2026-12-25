@@ -129,12 +129,17 @@ export function notFound(res: Response): void {
 }
 
 /** A data outage: errorPage's 503 text is about the access check, so this has its own page. */
-export function unavailable(res: Response, what: string): void {
+export function unavailable(
+  res: Response,
+  what: string,
+  notice: SafeHtml | '' = '',
+): void {
   dashboardPage(res, {
     title: 'Unavailable',
     status: 503,
     body: html`<div class="card">
       <h1>Unavailable</h1>
+      ${notice}
       <p>
         ${what} cannot be loaded right now. Please try again in a few minutes.
       </p>

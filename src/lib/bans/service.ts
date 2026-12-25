@@ -1,6 +1,7 @@
 import { Logger } from 'tslog';
 
 import { PUBLIC_APP_ORIGIN } from '../../constants.js';
+import { looksLikeDiscordId } from '../helpers/discordIdShape.js';
 import type { LogEntry } from '../helpers/discordLogger.js';
 import { readImageSize, stripImageMetadata } from '../helpers/imageBytes.js';
 import { parseUtcDateStrict } from '../helpers/suspensionCsv.js';
@@ -52,11 +53,15 @@ export type BanResultCode =
   | 'recorded'
   /** Recorded, and the account is also on another ban as an added one. */
   | 'recorded-also-elsewhere'
+  /** Recorded, but the look for the account on other bans failed or was too slow. */
+  | 'recorded-others-unknown'
   | 'imported'
   | 'lifted'
   | 'photo-saved'
   | 'invalid'
   | 'bad-member-id'
+  /** Digits, but as long as a Discord id. */
+  | 'member-id-looks-like-discord'
   | 'bad-date'
   | 'name-too-long'
   | 'notes-too-long'
@@ -171,6 +176,9 @@ function banInsertOf(
   if (!MEMBER_ID.test(memberId)) {
     return { ok: false, code: 'bad-member-id' };
   }
+  if (looksLikeDiscordId(memberId)) {
+    return { ok: false, code: 'member-id-looks-like-discord' };
+  }
   const memberName = formText(input.memberName);
   const day = formText(input.bannedOn);
   const notes = formText(input.notes);
@@ -261,26 +269,25 @@ export async function recordBan(
     return { code: 'already-banned' };
   }
   postWithoutWaiting(deps, banEntry('recorded', outcome.ban, input.actor));
-  return {
-    code: (await alsoElsewhere(repo, outcome.ban))
-      ? 'recorded-also-elsewhere'
-      : 'recorded',
-  };
+  return { code: await recordedCode(repo, outcome.ban) };
 }
 
-/** Whether another ban lists this ban's account; a failed or slow look is a no, as the ban is recorded. */
-async function alsoElsewhere(
+/**
+ * The answer for a recorded ban: whether another ban lists its account too.
+ * A failed or slow look says so; the ban is recorded either way.
+ */
+async function recordedCode(
   repo: Pick<PostgresBanRepository, 'bansHolding'>,
   ban: BanRow,
-): Promise<boolean> {
+): Promise<'recorded' | 'recorded-also-elsewhere' | 'recorded-others-unknown'> {
   try {
     const holders = await withDeadline(BAN_OTHERS_LOOKUP_MS, () =>
       repo.bansHolding('meetup', ban.memberId, ban.id),
     );
-    return holders.length > 0;
+    return holders.length > 0 ? 'recorded-also-elsewhere' : 'recorded';
   } catch (error: unknown) {
     logger.warn(`Ban account look-up failed: ${errorClass(error)}`);
-    return false;
+    return 'recorded-others-unknown';
   }
 }
 
