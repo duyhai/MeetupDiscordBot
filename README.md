@@ -116,6 +116,30 @@ It is read on every change, so taking it away stops the next one.
 Declining, and accepting an event as it already is on Meetup, send nothing and
 work either way.
 
+### Co-host feedback about a leader
+
+Leaders read what co-hosts said about new hosts, but not what was said about
+themselves. The staff site knows a leader's Meetup accounts from two places:
+
+- the Meetup account linked to the Discord account they signed in with;
+- the Meetup member on every request sent with that Discord account, so a
+  leader who has since linked another Meetup account is still recognised.
+
+Home, New hosts, Host requests and "Ask for feedback" all use both. If either
+can't be read, no answers are shown or counted, and nobody can be asked.
+
+A leader can't be recognised when neither place connects the Discord account
+they signed in with to the Meetup account the answers are about. They can then
+read answers about themselves. For example:
+
+- Their Discord account isn't linked and never sent a request, and the request
+  came from their other Discord account. Only Host requests shows them the
+  answers: Home and New hosts show none to a leader with no linked account.
+- Their second Discord account is linked to a second Meetup account, and never
+  sent a request as the first one.
+- They linked another Meetup account, and never sent a request as the old one
+  with this Discord account.
+
 ### Daily co-host post
 
 `COHOST_FINDER_CHANNEL_ID` (optional) is the Discord channel id of
@@ -295,7 +319,9 @@ live with Discord on every action. The no-show workspace marks a banned
 member's cards and refuses to record or link a suspension for them, and
 `/meetup_record_suspension` refuses a CSV row for a member with an active
 ban (a lifted ban does not block), lists it as "member <id> is banned" and
-records the rest of the file.
+records the rest of the file. A number as long as a Discord id (17 to 20
+digits) is refused as a Meetup member id when a ban or a suspension is typed or
+imported; ones already stored stay as they are and can still be lifted.
 
 - **Reference view.** For the 1.5 Leadership Team only, the Banned page has a
   third choice beside Active and Lifted (`/dashboard/bans?show=reference`):
@@ -311,14 +337,16 @@ records the rest of the file.
 - **Other accounts and names.** An active ban can hold more Meetup ids (or
   profile links), Discord ids and names for the same person. They show as
   tags on the row, in the Manage pop-up and, for the names, on the Reference
-  card, where the filter finds them too. A Discord id or a profile link is
-  refused as a name: it has a kind of its own. The 1.5 Leadership Team adds and
-  removes them; Moderators only read them. An account that is a staff
+  card, where the filter finds them too. A Discord id or mention, or a link
+  to a Discord or Meetup profile, is refused as a name: it has a kind of its
+  own, which takes the same forms. The 1.5 Leadership Team adds and removes
+  them; Moderators only read them. An account that is a staff
   member's, or already on another ban, is not added until the person ticks
   that they checked it, and the other ban is never changed. Adding a ban for
-  an account that another ban already lists records it and says so (a CSV
-  import does not). Removing an entry deletes it: what it was cannot be looked
-  up afterwards. Nothing but the ban watch reads them: a tag does not block a
+  an account that another ban already lists records it and says so, or says
+  that it could not check (a CSV import does neither). Removing an entry
+  deletes it: what it was cannot be looked up afterwards. Nothing but the ban
+  watch reads them: a tag does not block a
   suspension or mark a card.
   Each change posts to the moderation log with the ban number and the kind,
   never the id or name.
@@ -502,8 +530,10 @@ records the rest of the file.
     long. Someone alerted on a name in the group or on a join request is looked
     for in the server only once the bot has seen them leave there, so a day or
     more later; who is back in the group too is alerted for the group only, and
-    who was first alerted on a join request and has one open again, for the
-    request only. That also means one "Check" for someone who left only the
+    who was first alerted on a join request and has one open again, usually for
+    the request only (for both if they came back to both between two runs). If
+    the roster misses someone for a day, a person first alerted on a join
+    request can get a "Check" for the server although they never left. That also means one "Check" for someone who left only the
     group and is still in the server. Names are compared in the server only for
     the ban a person was alerted for on a name: someone linked who is in the
     server but not in the group is not found when their name is added to a ban

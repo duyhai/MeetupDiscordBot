@@ -36,6 +36,7 @@ import {
   isOwnRequest,
 } from './newHostBox.js';
 import { requestsFromNewHosts } from './newHosts.js';
+import { ViewerMeetupIds, viewerMeetupIds } from './viewerMeetupIds.js';
 import { leadershipOf } from './workspaceActions.js';
 import { queueRequestTarget } from '../requestLink.js';
 import { identityChangesTable, isListRow } from './identity.js';
@@ -295,6 +296,7 @@ type NeedsDeps = Pick<
   | 'newAnswers'
   | 'memberNames'
   | 'viewerMeetupId'
+  | 'eventRequests'
   | 'newHosts'
 >;
 
@@ -305,7 +307,7 @@ type NeedsDeps = Pick<
  */
 async function newHostRequestsRow(
   deps: NeedsDeps,
-  viewer: { discordUserId: string; meetupId: string },
+  viewer: { discordUserId: string; meetupIds: ReadonlySet<string> },
   pending: EventRequest[] | undefined,
 ): Promise<SafeHtml | ''> {
   if (!deps.newHosts) {
@@ -374,7 +376,7 @@ async function newHostRequestsRow(
  */
 async function newAnswersRow(
   deps: NeedsDeps,
-  own: string,
+  own: ReadonlySet<string>,
   now: Date,
 ): Promise<SafeHtml | ''> {
   if (!deps.newAnswers) {
@@ -382,7 +384,7 @@ async function newAnswersRow(
   }
   const answers = (
     await deps.newAnswers(new Date(now.getTime() - NEW_ANSWER_DAYS * DAY_MS))
-  ).filter((ask) => ask.aboutId !== own && ask.askedId !== own);
+  ).filter((ask) => !own.has(ask.aboutId) && !own.has(ask.askedId));
   if (answers.length === 0) {
     return '';
   }
@@ -492,12 +494,12 @@ async function needsYouCard(
       return unread;
     }
   };
-  // Their own Meetup id, once for both rows. Without one, nothing.
-  let own: string | undefined;
+  // Their own Meetup ids, once for both rows. With none linked, nothing.
+  let own: ViewerMeetupIds | undefined;
   let ownRead = true;
   try {
     const found = await Promise.race([
-      Promise.resolve(deps.viewerMeetupId?.(viewer.userId)),
+      viewerMeetupIds(deps, viewer.userId),
       deadline,
     ]);
     if (found === TIMED_OUT) {
@@ -518,15 +520,15 @@ async function needsYouCard(
       }`,
     );
   }
-  if (own === undefined) {
+  if (own?.linked === undefined) {
     return deps.viewerMeetupId ? needsYou(LINK_FIRST) : '';
   }
-  const mine = own;
+  const mine = own.all;
   const [requests, answers] = await Promise.all([
     row('new host requests', REQUESTS_UNREAD, async () =>
       newHostRequestsRow(
         deps,
-        { discordUserId: viewer.userId, meetupId: mine },
+        { discordUserId: viewer.userId, meetupIds: mine },
         await pending,
       ),
     ),
