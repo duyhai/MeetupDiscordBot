@@ -6,6 +6,7 @@ import {
 } from 'discord.js';
 
 import { describeInteraction } from '../../util/discord.js';
+import type { MeetupLinkInfo } from './memberLink.js';
 
 /**
  * Who is being verified, and where: what the Verify steps used to read off
@@ -28,6 +29,14 @@ export interface VerifyContext {
    * step stays quiet).
    */
   linkMethod?: 'self_onboard' | 'web_link';
+  /**
+   * Saves the link instead of recordMeetupLink, once Meetup says they are in
+   * the group and before any nickname or role. Throwing stops the steps
+   * there (the website's link button, linkMeetup.ts).
+   */
+  saveLink?: (info: MeetupLinkInfo) => Promise<void>;
+  /** false: the caller has already asked ban watch about this pair. */
+  banWatch?: false;
 }
 
 export function verifyContextOf(

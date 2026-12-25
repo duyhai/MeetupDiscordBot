@@ -1,6 +1,6 @@
 import { sniffImageType } from '../../helpers/imageBytes.js';
 import { BAN_PHOTO_MAX_BYTES } from '../types.js';
-import { cleanPicture } from './cleanPicture.js';
+import { CleanPicture, cleanPicture } from './cleanPicture.js';
 import {
   COLOUR_CELLS,
   GREY_CELLS,
@@ -102,7 +102,7 @@ let loading: Promise<Sharp> | undefined;
  * native library never enters the process. One thread, no cache, and only
  * the three decoders used here: every other one libvips has is blocked.
  */
-function loadSharp(): Promise<Sharp> {
+export function loadSharp(): Promise<Sharp> {
   loading ??= import('sharp').then(
     ({ default: sharp }) => {
       sharp.cache(false);
@@ -205,11 +205,11 @@ function hashOfPixels(rgb: Buffer): Buffer | undefined {
 }
 
 /** The square as its rotation tag (EXIF orientation 2 to 8) says to show it. */
-function turned(rgb: Buffer, orientation: number): Buffer {
+export function turned(rgb: Buffer, orientation: number, side = SIDE): Buffer {
   const out = Buffer.alloc(rgb.length);
-  const end = SIDE - 1;
-  for (let y = 0; y < SIDE; y += 1) {
-    for (let x = 0; x < SIDE; x += 1) {
+  const end = side - 1;
+  for (let y = 0; y < side; y += 1) {
+    for (let x = 0; x < side; x += 1) {
       const [fromX, fromY] = [
         [end - x, y],
         [end - x, end - y],
@@ -219,8 +219,8 @@ function turned(rgb: Buffer, orientation: number): Buffer {
         [end - y, end - x],
         [end - y, x],
       ][orientation - 2];
-      const from = (fromY * SIDE + fromX) * 3;
-      rgb.copy(out, (y * SIDE + x) * 3, from, from + 3);
+      const from = (fromY * side + fromX) * 3;
+      rgb.copy(out, (y * side + x) * 3, from, from + 3);
     }
   }
   return out;
@@ -241,6 +241,31 @@ function scansIn(jpeg: Buffer): number {
 }
 
 /**
+ * What of a file may go to the decoder: a JPEG, PNG or WebP within the byte
+ * and scan limits, as image data only (cleanPicture). Undefined otherwise.
+ */
+export function decodable(bytes: Buffer): CleanPicture | undefined {
+  if (!Buffer.isBuffer(bytes) || bytes.length > PICTURE_MAX_BYTES) {
+    return undefined;
+  }
+  const type = sniffImageType(bytes);
+  if (
+    type === undefined ||
+    (type === 'image/jpeg' && scansIn(bytes) > PICTURE_MAX_SCANS)
+  ) {
+    return undefined;
+  }
+  return cleanPicture(bytes, type);
+}
+
+/** How every untrusted picture is opened: first frame, never a broken one. */
+export const DECODE_INPUT = {
+  limitInputPixels: PICTURE_MAX_PIXELS,
+  failOn: 'error',
+  pages: 1,
+} as const;
+
+/**
  * The hash of a downloaded or stored picture. The type is read from the
  * first bytes and the size checked before anything is decoded, and the
  * decoder is given the image data only (cleanPicture); an animated file is
@@ -251,30 +276,15 @@ function scansIn(jpeg: Buffer): number {
  * turned upright by the browser first, one filled in from Meetup was not.
  */
 export async function hashPicture(bytes: Buffer): Promise<PictureHashResult> {
-  if (!Buffer.isBuffer(bytes) || bytes.length > PICTURE_MAX_BYTES) {
-    return { ok: false, reason: 'unreadable' };
-  }
-  const type = sniffImageType(bytes);
-  if (
-    type === undefined ||
-    (type === 'image/jpeg' && scansIn(bytes) > PICTURE_MAX_SCANS)
-  ) {
-    return { ok: false, reason: 'unreadable' };
-  }
-  const clean = cleanPicture(bytes, type);
+  const clean = decodable(bytes);
   if (clean === undefined) {
     return { ok: false, reason: 'unreadable' };
   }
   const { orientation } = clean;
   const sharp = await loadSharp();
-  const input = {
-    limitInputPixels: PICTURE_MAX_PIXELS,
-    failOn: 'error',
-    pages: 1,
-  } as const;
   let rgb: Buffer;
   try {
-    rgb = await sharp(clean.bytes, input)
+    rgb = await sharp(clean.bytes, DECODE_INPUT)
       .timeout({ seconds: PICTURE_TIME_LIMIT_S })
       .flatten({ background: '#ffffff' })
       .toColourspace('srgb')

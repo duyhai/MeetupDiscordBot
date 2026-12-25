@@ -166,6 +166,9 @@ export interface DashboardDeps {
   menuCounts?: Pick<SharedCounts, 'all' | 'changed'>;
   homeReports?: (viewer: {
     userId: string;
+    /** For "Signed in to Discord as NAME. Not you?". */
+    username: string;
+    csrfToken: string;
     /** The session's kept roles: a hint only, never an access decision. */
     staffRoles?: readonly StaffRole[];
   }) => Promise<HomeReports | undefined>;
@@ -961,6 +964,8 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       reports = deps.homeReports
         ? await deps.homeReports({
             userId: session.userId,
+            username: session.username,
+            csrfToken: session.csrfToken,
             staffRoles: session.staffRoles,
           })
         : undefined;

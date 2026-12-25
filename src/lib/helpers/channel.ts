@@ -6,7 +6,8 @@ import {
 } from 'discord.js';
 import { Logger } from 'tslog';
 
-import { GET_VERIFIED_CHANNEL_ID, SERVER_ROLES } from '../../constants.js';
+import { SERVER_ROLES } from '../../constants.js';
+import { linkMeetupButtonRow } from './linkMeetupButton.js';
 
 const logger = new Logger({ name: 'channelHelper' });
 
@@ -14,8 +15,8 @@ const strings = {
   replyAddedToChannel: (channel: Channel) =>
     `You have been added to ${channel.toString()}. Have fun!`,
   replyFinishVerifyingFirst:
-    `This is for verified members only. Please link your Meetup account in ` +
-    `<#${GET_VERIFIED_CHANNEL_ID}> first, then try again.`,
+    'This is for verified members only. Link your Meetup account first, then ' +
+    'try again.',
 };
 
 /**
@@ -45,6 +46,7 @@ export async function addToChannel(
     );
     await interaction.followUp({
       content: strings.replyFinishVerifyingFirst,
+      components: [linkMeetupButtonRow()],
       ephemeral: true,
     });
     return;

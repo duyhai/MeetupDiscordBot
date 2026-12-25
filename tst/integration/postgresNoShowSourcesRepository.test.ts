@@ -1,7 +1,7 @@
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-import type { NoShowDecision } from '../../src/lib/noShows/merge.js';
+import type { CheckinAnswer } from '../../src/lib/checkin/types.js';
 import { ensureBanSchema } from '../../src/lib/repositories/postgresBanRepository.js';
 import {
   PostgresCheckinRepository,
@@ -21,6 +21,7 @@ const POSTGRES_AVAILABLE = Boolean(process.env.DATABASE_URL);
 
 const HOST = '4242';
 const LEAD = '223456789012345678';
+const LEAD_2 = '323456789012345678';
 const AT = new Date('2026-09-06T03:00:00Z');
 const AUG = { year: 2026, month: 8 };
 const SEPT = { year: 2026, month: 9 };
@@ -35,24 +36,54 @@ const NOV = { year: 2026, month: 11 };
     let repo: PostgresNoShowSourcesRepository;
     let checkin: PostgresCheckinRepository;
 
-    const mark = (eventId: string, memberId: string, at = AT) =>
-      checkin.mark({
+    const mark = (
+      eventId: string,
+      memberId: string,
+      at = AT,
+      answer: CheckinAnswer | null = 'no-show',
+    ) => checkin.mark({ eventId, memberId, answer, markedBy: HOST, at });
+    /** Casey (1001) at 9005, unless told otherwise, seen as it is now. */
+    const seen = async (eventId = '9005', memberId = '1001') => {
+      const side = await repo.liveSide([eventId]);
+      const theirs = <T extends { memberId: string }>(list: T[]) =>
+        list.find((entry) => entry.memberId === memberId);
+      return {
         eventId,
         memberId,
-        answer: 'no-show',
-        markedBy: HOST,
-        at,
-      });
-    const decide = (over: Partial<NoShowDecision> = {}) =>
+        siteSaid: theirs(side.marks)?.answer ?? ('unmarked' as const),
+        version:
+          (theirs(side.decisions)?.version ?? 0) +
+          (theirs(side.forgiveness)?.version ?? 0),
+      };
+    };
+    type Decide = Parameters<PostgresNoShowSourcesRepository['decide']>[0];
+    type Forgive = Parameters<PostgresNoShowSourcesRepository['forgive']>[0];
+    const decide = async (over: Partial<Decide> = {}) =>
       repo.decide({
-        eventId: '9005',
-        memberId: '1001',
         counts: true,
         meetupSaid: 'no-show',
-        siteSaid: 'here',
         decidedBy: LEAD,
+        ...(await seen(over.eventId, over.memberId)),
         ...over,
       });
+    const forgive = async (over: Partial<Forgive> = {}) =>
+      repo.forgive({
+        forgiven: true,
+        role: 'leadership',
+        by: over.role === 'host' ? HOST : LEAD,
+        ...(await seen(over.eventId, over.memberId)),
+        ...over,
+      });
+    /** Our mark for Casey at 9005, and everything that ever changed it. */
+    const record = async () => ({
+      mark: (await checkin.marksOf('9005'))[0],
+      log: (
+        await pool.query<{ entry: string }>(
+          `SELECT concat_ws(' ', actor, old_answer, '>', new_answer) AS entry
+             FROM event_checkin_log WHERE event_id = '9005' ORDER BY id`,
+        )
+      ).rows.map((row) => row.entry),
+    });
 
     beforeAll(async () => {
       schema = await useIsolatedSchema('noshowsources');
@@ -73,7 +104,8 @@ const NOV = { year: 2026, month: 11 };
     beforeEach(async () => {
       await pool.query(
         `TRUNCATE event_checkin_marks, event_checkin_log, event_checkin_state,
-           no_show_decisions, no_show_decision_log, report_snapshots
+           no_show_decisions, no_show_decision_log, no_show_forgiveness,
+           no_show_forgiveness_log, member_photo_checks, report_snapshots
            RESTART IDENTITY CASCADE`,
       );
       repo = new PostgresNoShowSourcesRepository(pool);
@@ -85,16 +117,22 @@ const NOV = { year: 2026, month: 11 };
       await schema?.drop();
     });
 
-    it('reads marks and decisions for many events, or many members', async () => {
-      await mark('9005', '1001');
+    it('reads marks and answers for many events, or many members', async () => {
+      await mark('9005', '1001', AT, 'here');
       await mark('9019', '1001');
-      await mark('9026', '1002');
-      await decide();
+      await mark('9026', '1002', AT, 'here');
+      expect(await decide()).toBe('saved');
       await decide({ eventId: '9026', memberId: '1002', counts: false });
+      expect(await forgive({ eventId: '9019' })).toBe('saved');
 
       const events = await repo.forEvents(['9005', '9019']);
       expect(events.marks).toEqual([
-        { eventId: '9005', memberId: '1001', answer: 'no-show', markedAt: AT },
+        {
+          eventId: '9005',
+          memberId: '1001',
+          answer: 'no-show',
+          markedAt: expect.any(Date) as unknown,
+        },
         { eventId: '9019', memberId: '1001', answer: 'no-show', markedAt: AT },
       ]);
       expect(events.decisions).toEqual([
@@ -106,67 +144,352 @@ const NOV = { year: 2026, month: 11 };
           siteSaid: 'here',
         },
       ]);
+      expect(events.forgiveness).toEqual([
+        {
+          eventId: '9019',
+          memberId: '1001',
+          forgiven: true,
+          role: 'leadership',
+        },
+      ]);
       expect(events.seen).toEqual({
         marks: expect.stringMatching(/^[0-9a-f]{32}$/) as unknown,
-        decisions: 1,
         allDecisions: 2,
+        allForgiveness: 1,
       });
 
       const members = await repo.forMembers(['1002']);
       expect(members.marks.map((m) => m.eventId)).toEqual(['9026']);
       expect(members.decisions.map((d) => d.counts)).toEqual([false]);
+      expect(members.forgiveness).toEqual([]);
 
       const none = await repo.forEvents([]);
       expect(none.marks).toEqual([]);
       expect(none.seen.allDecisions).toBe(2);
+
+      expect(await repo.liveSide(['9005', '9019'])).toMatchObject({
+        decisions: [{ by: LEAD, at: expect.any(Date) as unknown, version: 1 }],
+        forgiveness: [{ by: LEAD, role: 'leadership', version: 1 }],
+      });
     });
 
-    it('a second answer replaces the first, and the log keeps both and cannot be changed', async () => {
+    describe('counting a no-show corrects our own check-in record', () => {
+      it('keeps who, when and the old value; "They were there" puts it back', async () => {
+        await mark('9005', '1001', AT, 'matched');
+        expect(await checkin.photoChecked(['1001'])).toEqual(new Set(['1001']));
+        expect(await decide()).toBe('saved');
+
+        const after = await record();
+        // The host who marked is still named; the log says who corrected it.
+        expect(after.mark).toMatchObject({ answer: 'no-show', markedBy: HOST });
+        expect(after.mark.markedAt.getTime()).toBeGreaterThan(AT.getTime());
+        expect(after.log).toEqual([
+          `${HOST} > matched`,
+          `leadership:${LEAD} matched > no-show`,
+        ]);
+        expect(await checkin.photoChecked(['1001'])).toEqual(new Set());
+        expect((await repo.forEvents(['9005'])).decisions).toEqual([
+          expect.objectContaining({ siteSaid: 'matched' }),
+        ]);
+
+        expect(await decide({ counts: false, decidedBy: LEAD_2 })).toBe(
+          'saved',
+        );
+        const back = await record();
+        expect(back.mark.answer).toBe('matched');
+        expect(back.log[2]).toBe(`leadership:${LEAD_2} no-show > matched`);
+        expect(await checkin.photoChecked(['1001'])).toEqual(new Set(['1001']));
+        const { rows } = await pool.query<{ counts: boolean; by: string }>(
+          'SELECT counts, site_said, decided_by AS by FROM no_show_decision_log ORDER BY id',
+        );
+        expect(rows).toEqual([
+          { counts: true, site_said: 'matched', by: LEAD },
+          { counts: false, site_said: 'matched', by: LEAD_2 },
+        ]);
+      });
+
+      it.each(['attended', 'unmarked', 'excused'] as const)(
+        'Meetup says %s since: "They were there" still puts it back',
+        async (meetupSaid) => {
+          await mark('9005', '1001', AT, 'here');
+          await decide();
+          expect(await decide({ counts: false, meetupSaid })).toBe('saved');
+          const { mark: now, log } = await record();
+          expect(now.answer).toBe('here');
+          expect(log.at(-1)).toBe(`leadership:${LEAD} no-show > here`);
+          expect((await repo.forEvents(['9005'])).decisions).toEqual([
+            expect.objectContaining({
+              counts: false,
+              meetupSaid,
+              siteSaid: 'here',
+            }),
+          ]);
+        },
+      );
+
+      it('counted once more after Meetup changed: the old value is not lost', async () => {
+        await mark('9005', '1001', AT, 'here');
+        await decide();
+        expect(await decide({ meetupSaid: 'attended' })).toBe('saved');
+        expect((await record()).log).toHaveLength(2);
+        await decide({ counts: false, meetupSaid: 'attended' });
+        expect((await record()).mark.answer).toBe('here');
+      });
+
+      it('a host said no-show again after it was counted: that stays', async () => {
+        await mark('9005', '1001', AT, 'here');
+        await decide();
+        const later = (seconds: number) =>
+          new Date(Date.now() + seconds * 1000);
+        await mark('9005', '1001', later(60), 'here');
+        await mark('9005', '1001', later(61), 'no-show');
+        expect(await decide({ counts: false, meetupSaid: 'attended' })).toBe(
+          'saved',
+        );
+        expect((await record()).mark.answer).toBe('no-show');
+      });
+
+      it('a photo check that comes back keeps the day the host made it', async () => {
+        const check = async () =>
+          (
+            await pool.query<{ checked_at: Date; checked_by: string }>(
+              'SELECT checked_at, checked_by FROM member_photo_checks',
+            )
+          ).rows;
+        await mark('9005', '1001', AT, 'matched');
+        for (const _again of [1, 2]) {
+          /* eslint-disable no-await-in-loop */
+          await decide();
+          expect(await check()).toEqual([]);
+          await decide({ counts: false });
+          expect(await check()).toEqual([{ checked_at: AT, checked_by: HOST }]);
+          /* eslint-enable no-await-in-loop */
+        }
+      });
+
+      it.each([
+        ['forgiven', 'attended'],
+        ['here', 'excused'],
+      ] as const)(
+        'a forgiveness taken back, %s here and %s on Meetup: both answers are taken',
+        async (answer, meetupSaid) => {
+          await mark('9005', '1001', AT, answer);
+          // Without that there is nothing to decide.
+          await expect(decide({ meetupSaid })).rejects.toThrow(RangeError);
+          await forgive();
+          await forgive({ forgiven: false });
+          expect(await decide({ meetupSaid, counts: false })).toBe('saved');
+          expect((await record()).mark.answer).toBe(answer);
+          expect(await decide({ meetupSaid })).toBe('saved');
+          expect((await record()).mark.answer).toBe('no-show');
+          expect(await decide({ meetupSaid, counts: false })).toBe('saved');
+          expect((await record()).mark.answer).toBe(answer);
+        },
+      );
+
+      it('"They were there" alone changes no mark, and a late drop has none', async () => {
+        await mark('9005', '1001', AT, 'here');
+        await decide({ counts: false });
+        expect((await record()).log).toHaveLength(1);
+        const late = {
+          eventId: '9019',
+          siteSaid: 'late-drop',
+          meetupSaid: 'attended',
+        } as const;
+        expect(await decide(late)).toBe('saved');
+        expect(await decide({ ...late, version: 0 })).toBe('same');
+        expect((await repo.forEvents(['9019'])).marks).toEqual([]);
+      });
+
+      it('a host changes the mark afterwards: the answer stays, and can be given again', async () => {
+        await mark('9005', '1001', AT, 'here');
+        await decide();
+        // The database's clock can be a little ahead of this one.
+        await mark('9005', '1001', new Date(Date.now() + 60_000), 'here');
+        const { decisions } = await repo.forEvents(['9005']);
+        expect(decisions).toEqual([
+          expect.objectContaining({ counts: true, beforeMark: true }),
+        ]);
+        expect(await decide()).toBe('saved');
+        const { mark: now, log } = await record();
+        expect(now.answer).toBe('no-show');
+        expect(log).toHaveLength(4);
+      });
+
+      it('nothing is half saved when the mark cannot be corrected', async () => {
+        await mark('9005', '1001', AT, 'here');
+        await pool.query(
+          `ALTER TABLE event_checkin_log ADD CONSTRAINT refuse_it
+             CHECK (actor NOT LIKE 'leadership:%')`,
+        );
+        try {
+          await expect(decide()).rejects.toThrow('refuse_it');
+        } finally {
+          await pool.query(
+            'ALTER TABLE event_checkin_log DROP CONSTRAINT refuse_it',
+          );
+        }
+        expect((await record()).mark.answer).toBe('here');
+        const { seen: read, decisions } = await repo.forEvents(['9005']);
+        expect(decisions).toEqual([]);
+        expect(read.allDecisions).toBe(0);
+      });
+    });
+
+    describe('forgiving', () => {
+      const standing = async () =>
+        (await repo.forEvents(['9005'])).forgiveness.map(
+          (f) => `${f.role} ${f.forgiven ? 'forgiven' : 'taken back'}`,
+        );
+
+      it('leadership forgives and takes back; each is kept, our mark is not touched', async () => {
+        await mark('9005', '1001');
+        expect(await forgive()).toBe('saved');
+        // Pressed twice.
+        expect(await forgive()).toBe('same');
+        expect(await standing()).toEqual(['leadership forgiven']);
+        expect(await forgive({ forgiven: false, by: LEAD_2 })).toBe('saved');
+        expect(await standing()).toEqual(['leadership taken back']);
+        expect((await record()).log).toHaveLength(1);
+        const { rows } = await pool.query<{ entry: string }>(
+          `SELECT concat_ws(' ', role, forgiven, changed_by) AS entry
+             FROM no_show_forgiveness_log ORDER BY id`,
+        );
+        expect(rows.map((r) => r.entry)).toEqual([
+          `leadership t ${LEAD}`,
+          `leadership f ${LEAD_2}`,
+        ]);
+      });
+
+      it('a host may forgive and change their mind, until leadership speaks', async () => {
+        await mark('9005', '1001');
+        expect(await forgive({ role: 'host', forgiven: false })).toBe('stale');
+        expect(await forgive({ role: 'host' })).toBe('saved');
+        expect(await forgive({ role: 'host', forgiven: false })).toBe('saved');
+        expect(await forgive({ role: 'host' })).toBe('saved');
+        expect(await forgive({ forgiven: false })).toBe('saved');
+        expect(await forgive({ role: 'host' })).toBe('leadership');
+        expect(await standing()).toEqual(['leadership taken back']);
+      });
+
+      it('leadership counted it: a host cannot forgive it, leadership can', async () => {
+        await mark('9005', '1001', AT, 'here');
+        await decide();
+        expect(await forgive({ role: 'host' })).toBe('leadership');
+        // Not after changing the mark either.
+        await mark('9005', '1001', new Date(), 'forgiven');
+        expect(await forgive({ role: 'host' })).toBe('leadership');
+        expect(await standing()).toEqual([]);
+        expect(await forgive()).toBe('saved');
+      });
+
+      it('refuses what is not one', async () => {
+        for (const bad of [
+          { eventId: 'x' },
+          { by: '12' },
+          { version: -1 },
+          { siteSaid: 'maybe' as never },
+        ]) {
+          // eslint-disable-next-line no-await-in-loop
+          await expect(
+            repo.forgive({
+              eventId: '9005',
+              memberId: '1001',
+              siteSaid: 'no-show',
+              version: 0,
+              forgiven: true,
+              role: 'leadership',
+              by: LEAD,
+              ...bad,
+            }),
+          ).rejects.toThrow(RangeError);
+        }
+      });
+    });
+
+    describe('two people at once', () => {
+      it.each([
+        ['the same answer', [true, true], 'same'],
+        ['two answers', [true, false], 'stale'],
+      ])('%s: one is saved, once', async (_what, answers, other) => {
+        await mark('9005', '1001', AT, 'here');
+        const page = await seen();
+        const outcomes = await Promise.all(
+          answers.map((counts, i) =>
+            decide({ ...page, counts, decidedBy: i ? LEAD_2 : LEAD }),
+          ),
+        );
+        expect([...outcomes].sort()).toEqual([other, 'saved'].sort());
+        const { decisions, seen: read } = await repo.forEvents(['9005']);
+        expect(read.allDecisions).toBe(1);
+        expect(decisions[0].counts).toBe(answers[outcomes.indexOf('saved')]);
+      });
+
+      it('one forgives while the other counts: only the first is saved', async () => {
+        await mark('9005', '1001', AT, 'here');
+        await decide();
+        const page = await seen();
+        const outcomes = await Promise.all([
+          forgive(page),
+          decide({ ...page, counts: false }),
+        ]);
+        expect([...outcomes].sort()).toEqual(['saved', 'stale']);
+      });
+
+      it('a host marks while leadership answers: the answer is about what was seen', async () => {
+        await mark('9005', '1001', AT, 'here');
+        const page = await seen();
+        await mark('9005', '1001', new Date(), 'not-sure');
+        expect(await decide(page)).toBe('stale');
+        expect(await forgive(page)).toBe('stale');
+        expect((await record()).mark.answer).toBe('not-sure');
+        // Together, in either order: never an answer on a mark nobody saw.
+        const again = await seen();
+        const [outcome] = await Promise.all([
+          decide(again),
+          mark('9005', '1001', new Date(Date.now() + 1000), 'matched'),
+        ]);
+        const { decisions } = await repo.forEvents(['9005']);
+        expect(decisions.map((d) => d.siteSaid)).toEqual(
+          outcome === 'saved' ? ['not-sure'] : [],
+        );
+      });
+
+      it('two different people do not get in each other’s way', async () => {
+        for (const id of ['1001', '1002']) {
+          // eslint-disable-next-line no-await-in-loop
+          await mark('9005', id, AT, 'here');
+        }
+        expect(
+          await Promise.all([
+            decide(),
+            decide({ memberId: '1002' }),
+            forgive({ eventId: '9019' }),
+          ]),
+        ).toEqual(['saved', 'saved', 'saved']);
+      });
+    });
+
+    it('the logs cannot be changed', async () => {
+      await mark('9005', '1001', AT, 'here');
       await decide();
-      await decide({ counts: false });
-      const { decisions, seen } = await repo.forEvents(['9005']);
-      expect(decisions.map((d) => d.counts)).toEqual([false]);
-      expect(seen.decisions).toBe(2);
-      const { rows } = await pool.query<{ counts: boolean; by: string }>(
-        'SELECT counts, decided_by AS by FROM no_show_decision_log ORDER BY id',
-      );
-      expect(rows).toEqual([
-        { counts: true, by: LEAD },
-        { counts: false, by: LEAD },
-      ]);
-      await expect(
-        pool.query('UPDATE no_show_decision_log SET counts = true'),
-      ).rejects.toThrow('append-only');
-      await expect(
-        pool.query('DELETE FROM no_show_decision_log'),
-      ).rejects.toThrow('append-only');
-    });
-
-    it('two answers at once: the log ends with the one that stands', async () => {
-      await Promise.all(
-        [true, false, true, false].map((counts) => decide({ counts })),
-      );
-      const { decisions } = await repo.forEvents(['9005']);
-      const { rows } = await pool.query<{ counts: boolean }>(
-        'SELECT counts FROM no_show_decision_log ORDER BY id',
-      );
-      expect(rows).toHaveLength(4);
-      expect(rows[3].counts).toBe(decisions[0].counts);
+      await forgive();
+      for (const log of ['no_show_decision_log', 'no_show_forgiveness_log']) {
+        for (const change of [
+          `UPDATE ${log} SET member_id = '1'`,
+          `DELETE FROM ${log}`,
+        ]) {
+          // eslint-disable-next-line no-await-in-loop
+          await expect(pool.query(change)).rejects.toThrow('append-only');
+        }
+      }
     });
 
     describe('our mark is made again after the answer', () => {
       const LATER = new Date('2099-01-01T00:00:00Z');
       const again = async () => {
-        for (const answer of ['no-show', 'here'] as const) {
-          // eslint-disable-next-line no-await-in-loop
-          await checkin.mark({
-            eventId: '9005',
-            memberId: '1001',
-            answer,
-            markedBy: HOST,
-            at: LATER,
-          });
-        }
+        await mark('9005', '1001', LATER);
+        await mark('9005', '1001', LATER, 'here');
       };
       const read = async () => {
         const [byEvent, byMember] = [
@@ -178,14 +501,8 @@ const NOV = { year: 2026, month: 11 };
       };
 
       it('every read says the answer is older, and the marks are not the same', async () => {
-        await checkin.mark({
-          eventId: '9005',
-          memberId: '1001',
-          answer: 'here',
-          markedBy: HOST,
-          at: AT,
-        });
-        await decide();
+        await mark('9005', '1001', AT, 'here');
+        await decide({ counts: false });
         const before = await read();
         expect(before.decision).not.toHaveProperty('beforeMark');
         await again();
@@ -200,47 +517,51 @@ const NOV = { year: 2026, month: 11 };
 
       it('a new answer holds, also when the clock that made the mark runs ahead', async () => {
         await again();
-        await decide();
         await decide({ counts: false });
         expect((await read()).decision).not.toHaveProperty('beforeMark');
       });
     });
 
-    it('a table made before a no-show could be set aside takes one after the next start', async () => {
+    it('tables made by an earlier version take every answer after the next start', async () => {
       await pool.query(
         `ALTER TABLE no_show_decisions
-           DROP CONSTRAINT no_show_decisions_meetup_said_check,
-           ADD CONSTRAINT no_show_decisions_meetup_said_check
-             CHECK (meetup_said IN ('no-show', 'attended', 'yes', 'excused'));
+           DROP CONSTRAINT no_show_decisions_site_said_check,
+           ADD CONSTRAINT no_show_decisions_site_said_check
+             CHECK (site_said IN ('matched', 'not-sure', 'no-show', 'forgiven', 'here', 'came-anyway', 'late-drop'));
          ALTER TABLE no_show_decision_log
-           DROP CONSTRAINT no_show_decision_log_meetup_said_check,
-           ADD CONSTRAINT no_show_decision_log_meetup_said_check
-             CHECK (meetup_said IN ('no-show', 'attended', 'yes', 'excused'))`,
+           DROP CONSTRAINT no_show_decision_log_site_said_check,
+           ADD CONSTRAINT no_show_decision_log_site_said_check
+             CHECK (site_said IN ('matched', 'not-sure', 'no-show', 'forgiven', 'here', 'came-anyway', 'late-drop'));
+         DROP TABLE no_show_forgiveness, no_show_forgiveness_log`,
       );
-      const setAside = () =>
-        decide({ counts: false, meetupSaid: 'unmarked', siteSaid: 'no-show' });
-      await expect(setAside()).rejects.toThrow('meetup_said_check');
       await Promise.all([
         ensureNoShowDecisionSchema(pool),
         ensureNoShowDecisionSchema(pool),
       ]);
-      await setAside();
+      // Decided, our mark taken away since, and answered again.
+      await mark('9005', '1001', AT, 'here');
+      await decide({ counts: false });
+      await mark('9005', '1001', new Date(), null);
+      expect(await decide()).toBe('saved');
       expect((await repo.forEvents(['9005'])).decisions).toEqual([
-        expect.objectContaining({ counts: false, meetupSaid: 'unmarked' }),
+        expect.objectContaining({ counts: true, siteSaid: 'unmarked' }),
       ]);
+      expect(await forgive()).toBe('saved');
     });
 
     it('tables that are up to date are only read: a start waits for nobody', async () => {
       const reader = await pool.connect();
       try {
         await reader.query('BEGIN');
+        // Someone in the middle of saving holds these.
         await reader.query(
-          'SELECT (SELECT count(*) FROM no_show_decisions), (SELECT count(*) FROM no_show_decision_log)',
+          `LOCK TABLE no_show_decisions, no_show_decision_log,
+             no_show_forgiveness, no_show_forgiveness_log,
+             event_checkin_marks, event_checkin_log, event_checkin_state,
+             event_checkin_notes, member_photo_checks
+             IN ROW EXCLUSIVE MODE`,
         );
-        // Someone in the middle of saving holds this one.
-        await reader.query(
-          'LOCK TABLE no_show_decisions, no_show_decision_log IN ROW EXCLUSIVE MODE',
-        );
+        await ensureCheckinSchema(pool, { lockTimeoutMs: 1000 });
         await ensureNoShowDecisionSchema(pool, { lockTimeoutMs: 1000 });
       } finally {
         await reader.query('ROLLBACK');
@@ -264,7 +585,8 @@ const NOV = { year: 2026, month: 11 };
       });
       try {
         for (const [ensure, table, column] of [
-          [ensureNoShowDecisionSchema, 'no_show_decisions', 'meetup_said'],
+          [ensureCheckinSchema, 'event_checkin_notes', 'kind'],
+          [ensureNoShowDecisionSchema, 'no_show_decisions', 'site_said'],
           [ensureCohostSchema, 'cohost_requests', 'status'],
           [ensureFeedbackSchema, 'cohost_steps_done', 'step'],
           [ensureBanSchema, 'member_ban_watch_state', 'name'],
@@ -316,16 +638,19 @@ const NOV = { year: 2026, month: 11 };
     });
 
     it('refuses what is not a decision', async () => {
-      await expect(decide({ eventId: 'x' })).rejects.toThrow(RangeError);
+      await expect(
+        decide({ eventId: 'x', siteSaid: 'here', version: 0 }),
+      ).rejects.toThrow(RangeError);
       await expect(decide({ siteSaid: 'maybe' as never })).rejects.toThrow(
         RangeError,
       );
-      // Saved, these would look settled and never apply.
+      // Two marks that do not contradict each other.
+      await mark('9005', '1001');
       for (const meetupSaid of ['yes', 'no-show', 'excused'] as const) {
         // eslint-disable-next-line no-await-in-loop
-        await expect(
-          decide({ siteSaid: 'no-show', meetupSaid, counts: false }),
-        ).rejects.toThrow(RangeError);
+        await expect(decide({ meetupSaid, counts: false })).rejects.toThrow(
+          RangeError,
+        );
       }
       expect((await repo.forEvents(['9005'])).seen.allDecisions).toBe(0);
     });
@@ -336,9 +661,10 @@ const NOV = { year: 2026, month: 11 };
         period: typeof SEPT,
         eventIds: string[],
         withSiteRead = true,
+        lists: Record<string, unknown> = {},
         builtAt = new Date('2026-11-05T16:00:00Z'),
       ) {
-        const { seen } = await repo.forEvents(eventIds);
+        const { seen: read } = await repo.forEvents(eventIds);
         const snapshots = await PostgresReportSnapshotRepository.instance();
         await snapshots.save({
           reportType: 'no_show',
@@ -350,10 +676,12 @@ const NOV = { year: 2026, month: 11 };
           payload: {
             reportType: 'no_show',
             summary: {},
-            ...(withSiteRead && { siteRead: { eventIds, ...seen } }),
+            ...(withSiteRead && { siteRead: { eventIds, ...read } }),
+            ...lists,
           } as never,
         });
       }
+      const differ = (eventId: string) => mark(eventId, '1001', AT, 'here');
       const decided = async () =>
         (
           await repo.monthsDecidedSince({
@@ -375,6 +703,7 @@ const NOV = { year: 2026, month: 11 };
           await stored(period, [id]);
         }
         expect(await decided()).toEqual([]);
+        await differ('9005');
         await decide();
         expect(await decided()).toEqual([11, 10, 9]);
         for (const [period, id] of months.slice(1)) {
@@ -383,10 +712,10 @@ const NOV = { year: 2026, month: 11 };
         }
         expect(await decided()).toEqual([]);
         // About another month's event: September's own report is untouched.
-        await decide({ eventId: '9105' });
+        await forgive({ eventId: '9105' });
         expect(await decided()).toEqual([11, 10]);
         // August is before the first workspace month.
-        await decide({ eventId: '8001' });
+        await forgive({ eventId: '8001' });
         expect(await decided()).toEqual([11, 10]);
       });
 
@@ -394,8 +723,41 @@ const NOV = { year: 2026, month: 11 };
         await stored(SEPT, ['9005'], false);
         await stored(OCT, ['9105'], false);
         expect(await decided()).toEqual([]);
-        await decide();
+        await forgive();
         expect(await decided()).toEqual([10]);
+      });
+
+      it('an older month that names the person at that event is due too', async () => {
+        const event = { id: '8001', title: 'Sample' };
+        const about = { event, member: { id: '1001', name: 'Sample Casey' } };
+        for (const lists of [
+          { differences: [about] },
+          { forgiven: [about] },
+          { cases: [{ member: about.member, counted: [event] }] },
+        ]) {
+          /* eslint-disable no-await-in-loop */
+          await stored(SEPT, ['9005'], true, lists);
+          expect(await decided()).toEqual([]);
+          // Somebody else there, then the person elsewhere.
+          await forgive({ eventId: '8001', memberId: '1002' });
+          await forgive({ eventId: '8002' });
+          expect(await decided()).toEqual([]);
+          const { forgiven } = (await repo.liveSide(['8001'])).forgiveness.find(
+            (f) => f.memberId === '1001',
+          ) ?? { forgiven: false };
+          await forgive({ eventId: '8001', forgiven: !forgiven });
+          expect(await decided()).toEqual([9]);
+          /* eslint-enable no-await-in-loop */
+        }
+      });
+
+      it('gives back the differences as they were stored', async () => {
+        const differences = [{ event: { id: '9005' }, member: { id: '1001' } }];
+        await stored(SEPT, ['9005'], true, { differences });
+        await stored(OCT, ['9105'], true, { differences: [] });
+        expect(await repo.storedDifferences([SEPT, OCT, NOV])).toEqual([
+          { period: SEPT, differences },
+        ]);
       });
 
       it('a mark, an undo, a changed answer and a late mark each make the month due; another month does not', async () => {
@@ -461,10 +823,10 @@ const NOV = { year: 2026, month: 11 };
       it('a mark corrected late makes its own older month due, and last month, once', async () => {
         const due = () => repo.lateCorrections({ first: SEPT, previous: NOV });
         const build = async (builtAt?: Date) => {
-          await stored(AUG, ['8001'], true, builtAt);
-          await stored(SEPT, ['9005'], true, builtAt);
-          await stored(OCT, ['9105'], true, builtAt);
-          await stored(NOV, ['9205'], true, builtAt);
+          await stored(AUG, ['8001'], true, {}, builtAt);
+          await stored(SEPT, ['9005'], true, {}, builtAt);
+          await stored(OCT, ['9105'], true, {}, builtAt);
+          await stored(NOV, ['9205'], true, {}, builtAt);
         };
         await mark('9005', '1001');
         await mark('8001', '1001');

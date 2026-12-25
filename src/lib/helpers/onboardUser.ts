@@ -230,11 +230,13 @@ export async function selfOnboardUser(
   // Ban watch, before the member check so a banned account that is not in
   // the group is seen too. It only reports: verification goes on whatever
   // it finds (the non-member alert below still fires), and it never throws.
-  await checkBanLive(productionBanLiveDeps(member.client), 'verify', {
-    meetupId: userInfo.self.id,
-    discordId: member.userId,
-    name: userInfo.self.name,
-  });
+  if (member.banWatch !== false) {
+    await checkBanLive(productionBanLiveDeps(member.client), 'verify', {
+      meetupId: userInfo.self.id,
+      discordId: member.userId,
+      name: userInfo.self.name,
+    });
+  }
 
   const isMeetupGroupMember = membershipInfo.groupByUrlname.isMember;
 
@@ -291,18 +293,23 @@ export async function selfOnboardUser(
   logger.info(
     `Updating ${discordUser.username}'s display name to ${cleanedName} (Meetup name: ${name}).`,
   );
-  await recordMeetupLink(
-    member,
-    {
-      meetupId: userInfo.self.id,
-      meetupName: userInfo.self.name,
-      meetupMemberUrl: userInfo.self.memberUrl,
-    },
-    member.linkMethod ?? 'self_onboard',
-    // The verify check above already compared this account: one check, one
-    // alert and one wait per verify.
-    { banWatch: false },
-  );
+  const link = {
+    meetupId: userInfo.self.id,
+    meetupName: userInfo.self.name,
+    meetupMemberUrl: userInfo.self.memberUrl,
+  };
+  if (member.saveLink) {
+    await member.saveLink(link);
+  } else {
+    await recordMeetupLink(
+      member,
+      link,
+      member.linkMethod ?? 'self_onboard',
+      // The verify check above already compared this account: one check, one
+      // alert and one wait per verify.
+      { banWatch: false },
+    );
+  }
   await onboardUserCommon(
     member,
     discordUser.id,

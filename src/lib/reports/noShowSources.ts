@@ -26,9 +26,10 @@ import {
   LateDrop,
   MeetupMark,
   MeetupStatus,
+  NoShowDecision,
   NoShowDifference,
+  NoShowForgiveness,
   NoShowSource,
-  SetAsideNoShow,
   SiteMark,
   mergeNoShows,
   noShowKey,
@@ -80,13 +81,12 @@ type WithNames<T> = Omit<T, 'eventId' | 'memberId'> & {
   member: MemberRef;
 };
 export type NamedDifference = WithNames<NoShowDifference>;
-export type NamedSetAside = WithNames<SetAsideNoShow>;
+export type NamedForgiven = WithNames<ForgivenNoShow>;
 
 export interface MergedMonth {
   counted: SourcedNoShow[];
   differences: NamedDifference[];
-  forgiven: WithNames<ForgivenNoShow>[];
-  setAside: NamedSetAside[];
+  forgiven: NamedForgiven[];
   /** Event id -> everyone with a no-show recorded in either place, counted or not. */
   recorded: Map<string, Set<string>>;
   read: NoShowSiteRead;
@@ -100,7 +100,8 @@ export interface MergedMonth {
  */
 export function waitingDifferencesText(
   differences:
-    readonly { event: { id: string }; decision?: unknown }[] | undefined,
+    | readonly { event: { id: string }; decision?: unknown; again?: true }[]
+    | undefined,
   monthEventIds: readonly string[],
 ): string {
   const waiting = (differences ?? []).filter((d) => !d.decision);
@@ -123,6 +124,14 @@ export function waitingDifferencesText(
         : `From earlier months: ${older} more marks wait, about people in this report.`,
     );
   }
+  const again = (differences ?? []).filter((d) => d.again).length;
+  if (again > 0) {
+    lines.push(
+      again === 1
+        ? '1 mark changed after the Leadership Team decided. Their decision stands until they look again.'
+        : `${again} marks changed after the Leadership Team decided. Their decisions stand until they look again.`,
+    );
+  }
   return lines.join('\n');
 }
 
@@ -137,13 +146,25 @@ const meetupMarks = (eventId: string, rsvps: readonly Rsvp[]): MeetupMark[] =>
  * event. Nothing for an event before the switch was first on, or one that is
  * not in `events`. Our no-shows and late drops also wait until Meetup says
  * the event is past, and never count for a cancelled one. "Here" and
- * "forgiven" do not wait: they can only hold a no-show back.
+ * "forgiven" do not wait: they can only hold a no-show back. Leadership's
+ * "count" waits like a no-show does; forgiving works for any of the events,
+ * also for a no-show on Meetup from before the switch.
  */
 function usable(
   since: Date,
   events: ReadonlyMap<string, KnownEvent>,
-  side: { marks: readonly SiteMark[]; lateDrops: readonly LateDrop[] },
-): { marks: SiteMark[]; lateDrops: LateDrop[] } {
+  side: {
+    marks: readonly SiteMark[];
+    lateDrops: readonly LateDrop[];
+    decisions: readonly NoShowDecision[];
+    forgiveness: readonly NoShowForgiveness[];
+  },
+): {
+  marks: SiteMark[];
+  lateDrops: LateDrop[];
+  decisions: NoShowDecision[];
+  forgiveness: NoShowForgiveness[];
+} {
   const inUse = (eventId: string) => {
     const event = events.get(eventId);
     return event !== undefined && Date.parse(event.dateTime) > since.getTime();
@@ -155,6 +176,10 @@ function usable(
       return answer === 'no-show' ? mayAccuse(eventId) : inUse(eventId);
     }),
     lateDrops: side.lateDrops.filter((d) => mayAccuse(d.eventId)),
+    decisions: side.decisions.filter(({ counts, eventId }) => {
+      return counts ? mayAccuse(eventId) : inUse(eventId);
+    }),
+    forgiveness: side.forgiveness.filter((f) => events.has(f.eventId)),
   };
 }
 
@@ -214,7 +239,8 @@ export async function mergeMonthNoShows(
     ),
     ours.marks,
     ours.lateDrops,
-    side.decisions,
+    ours.decisions,
+    ours.forgiveness,
   );
 
   const listed = new Map<string, MemberRef>(
@@ -224,12 +250,9 @@ export async function mergeMonthNoShows(
     meetup,
     facts,
     listed,
-    [
-      ...merged.counted,
-      ...merged.differences,
-      ...merged.forgiven,
-      ...merged.setAside,
-    ].map(({ memberId }) => memberId),
+    [...merged.counted, ...merged.differences, ...merged.forgiven].map(
+      ({ memberId }) => memberId,
+    ),
   );
   const named = <T extends { eventId: string; memberId: string }>({
     eventId,
@@ -246,8 +269,6 @@ export async function mergeMonthNoShows(
     ...merged.counted,
     ...merged.differences,
     ...merged.forgiven,
-    ...merged.setAside,
-    ...ours.marks.filter((mark) => mark.answer === 'forgiven'),
   ]) {
     recorded.set(
       eventId,
@@ -258,7 +279,6 @@ export async function mergeMonthNoShows(
     counted: merged.counted.map(named),
     differences: merged.differences.map(named),
     forgiven: merged.forgiven.map(named),
-    setAside: merged.setAside.map(named),
     recorded,
     read: { eventIds, ...seen },
   };
@@ -276,7 +296,7 @@ export interface OlderNoShows {
     source: NoShowSource;
   }[];
   differences: NamedDifference[];
-  setAside: NamedSetAside[];
+  forgiven: NamedForgiven[];
 }
 
 /** One older event as Meetup has it now; undefined when Meetup no longer has it. */
@@ -371,6 +391,8 @@ export async function mergeOlderNoShows(
           answer === 'no-show' && markedAt.getTime() >= oldest,
       ),
       ...side.lateDrops,
+      // Counted by leadership: that stands when the marks have changed since.
+      ...side.decisions.filter(({ counts }) => counts),
     ]
       .filter(
         (mark) =>
@@ -405,7 +427,8 @@ export async function mergeOlderNoShows(
     onMeetup,
     ours.marks,
     ours.lateDrops,
-    side.decisions,
+    ours.decisions,
+    ours.forgiveness,
   );
   // Not from Meetup's lists of the month: only our side may have them there.
   const members = new Map<string, MemberRef>(
@@ -435,6 +458,6 @@ export async function mergeOlderNoShows(
     ),
     counted,
     differences: merged.differences.map(named),
-    setAside: merged.setAside.map(named),
+    forgiven: merged.forgiven.map(named),
   };
 }
