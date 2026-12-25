@@ -25,6 +25,7 @@ import {
   registerCohostPages,
   upcomingAsCohost,
 } from '../../../src/web/host/cohostPages.js';
+import { askCheckin } from '../../../src/web/host/checkinReminders.js';
 import type { FeesOnHome } from '../../../src/web/host/feeRoutes.js';
 import type { FeedbackOnHome } from '../../../src/web/host/feedbackPages.js';
 import { registerHostPages } from '../../../src/web/host/hostPages.js';
@@ -41,6 +42,7 @@ type FeedbackWiring = (
   res: Response,
   query: unknown,
 ) => Promise<FeedbackOnHome>;
+type FeesWiring = NonNullable<Parameters<typeof registerHostPages>[1]['fees']>;
 
 export const NOW = new Date('2026-12-01T18:00:00Z');
 const HOUR = 60 * 60 * 1000;
@@ -337,10 +339,12 @@ export async function cohostApp(
     plainHome?: boolean;
     /** What feedback adds to Home: the parts, or the wiring that reads them. */
     feedback?: FeedbackOnHome | FeedbackWiring;
-    /** What event fees add to Home. */
-    fees?: FeesOnHome;
+    /** What event fees add to Home: the parts, or the wiring that reads them. */
+    fees?: FeesOnHome | FeesWiring;
     /** What check-in reads for Home. */
     checkin?: CheckinEntryDeps;
+    /** Asks the check-in switch for the menu first, as production does. */
+    menu?: boolean;
   } = {},
 ) {
   const { events = [event()], audience = true } = options;
@@ -386,6 +390,9 @@ export async function cohostApp(
   const { req, cache } = await makeHostApp({
     resolve: vi.fn().mockResolvedValue(options.who ?? MEMBER),
     pages: (router) => {
+      if (options.menu && options.checkin) {
+        askCheckin(router, options.checkin);
+      }
       registerPathPages(router, path);
       registerHostPages(router, {
         events: {
@@ -404,7 +411,12 @@ export async function cohostApp(
               cohost: (res, hosting, query) =>
                 cohostHome(deps, res, hosting, query),
             }),
-        fees: async () => options.fees,
+        fees: async (res, hosting, limitMs) => {
+          const given = options.fees;
+          return typeof given === 'function'
+            ? given(res, hosting, limitMs)
+            : given;
+        },
         checkin: options.checkin,
         ...(options.feedback === undefined
           ? {}

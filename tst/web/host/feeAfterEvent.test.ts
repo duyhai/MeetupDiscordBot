@@ -89,7 +89,10 @@ async function setup(
     fees: async () => fake.store,
     rsvps: options.rsvps ?? fakeRsvps({ [EVENT_ID]: options.event ?? OVER }),
     names: async () => new Map([['6012', 'Sample Pat']]),
-    features: { enabled: vi.fn(async () => options.enabled ?? true) },
+    features: {
+      enabled: vi.fn(async () => options.enabled ?? true),
+      decide: vi.fn(async () => options.enabled ?? true),
+    },
     audit: vi.fn().mockResolvedValue(true),
     origin: 'https://sample.example',
     now: () => clock.now,
@@ -462,6 +465,25 @@ describe('My hosting', () => {
     expect(text.match(/>Paid list</g)).toHaveLength(1);
     app.clock.now = new Date('2027-03-12T02:00:01Z');
     expect((await app.get('/history?year=2026')).text).not.toContain(LINK);
+  });
+
+  it('our own store never answers: no links after 3 seconds, and the page goes on', async () => {
+    const app = await setup();
+    app.deps.fees = () => new Promise(() => {});
+    vi.useFakeTimers();
+    try {
+      let links: ReadonlySet<string> | undefined;
+      const done = paidListLinks(app.deps, hostRes).then((answer) => {
+        links = answer;
+      });
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(links).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(links).toEqual(new Set());
+      await done;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('settled or taken off Home, the link stays; reads no RSVPs', async () => {

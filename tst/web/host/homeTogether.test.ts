@@ -100,7 +100,10 @@ async function open(
       [TODAY]: eventFacts({ title: 'Sample Dumpling Night', startsAt: START }),
     }),
     names: async () => new Map(),
-    features: { enabled: async () => options.feesOn ?? true },
+    features: {
+      enabled: async () => options.feesOn ?? true,
+      decide: async () => options.feesOn ?? true,
+    },
     audit: async () => true,
     origin: 'https://sample.example',
     now: () => NOW,

@@ -75,7 +75,10 @@ async function setup(
     rsvps:
       options.rsvps ?? fakeRsvps({ [EVENT_ID]: options.event ?? PAID_EVENT }),
     names,
-    features: { enabled: vi.fn(async () => options.enabled ?? true) },
+    features: {
+      enabled: vi.fn(async () => options.enabled ?? true),
+      decide: async () => options.enabled ?? true,
+    },
     audit: vi.fn().mockResolvedValue(true),
     origin: 'https://sample.example',
     now: () => options.now ?? LIST_NOW,

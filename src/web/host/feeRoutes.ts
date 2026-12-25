@@ -2,8 +2,13 @@ import dayjs from 'dayjs';
 import express, { RequestHandler, Response } from 'express';
 import { Logger } from 'tslog';
 
-import type { FeatureService } from '../../lib/features/service.js';
-import { afterEvent, homeUntil, listUntil } from '../../lib/fees/afterEvent.js';
+import type { DecidingFeatureService } from '../../lib/features/service.js';
+import {
+  afterEvent,
+  homeUntil,
+  listUntil,
+  takenOffHome,
+} from '../../lib/fees/afterEvent.js';
 import {
   PAY_METHODS,
   FeeFormErrors,
@@ -111,7 +116,8 @@ export interface FeeRouteDeps {
    * the RSVPs no longer name. Someone unknown is absent.
    */
   names: (meetupMemberIds: string[]) => Promise<ReadonlyMap<string, string>>;
-  features: Pick<FeatureService, 'enabled'>;
+  /** `decide` for Home, which must tell "no" from "cannot tell". */
+  features: Pick<DecidingFeatureService, 'enabled' | 'decide'>;
   /** GET /fee and /fee/tell, per host; default FEE_VIEWS_PER_MINUTE. */
   viewLimiter?: FixedWindowLimiter;
   /** The activity log in Discord. Never given a handle. */
@@ -124,15 +130,17 @@ export interface FeeRouteDeps {
 const isLeader = (session: HostSession) =>
   session.staffRoles?.includes('leadership') === true;
 
+const audienceOf = (session: HostSession) => ({
+  meetupMemberId: session.userId,
+  leadership: isLeader(session),
+});
+
 const visibleTo = (
   deps: Pick<FeeRouteDeps, 'features'>,
   session: HostSession,
 ) =>
   // Never rejects: a flag that cannot be read hides the feature.
-  deps.features.enabled('event-fees', {
-    meetupMemberId: session.userId,
-    leadership: isLeader(session),
-  });
+  deps.features.enabled('event-fees', audienceOf(session));
 
 const localDay = (at: Date) => tz(dayjs(at)).format('YYYY-MM-DD');
 
@@ -928,7 +936,7 @@ export interface FeesOnHome {
   line: (event: HostEvent) => SafeHtml | '';
   /** "Event money" in "Needs you": one row an event. */
   rows: SafeHtml[];
-  /** False when a fee could not be read: no rows is then no answer. */
+  /** False when a fee, or the switch, could not be read: no rows is then no answer. */
   read: boolean;
 }
 
@@ -936,13 +944,6 @@ export interface FeesOnHome {
 export const HOME_RSVP_DEADLINE_MS = 3_000;
 /** Kept back from the time Home gives, for our own store: Meetup gets the rest. */
 const HOME_STORE_MS = 500;
-
-async function mayHaveFees(
-  deps: Pick<FeeRouteDeps, 'features'>,
-  session: HostSession,
-): Promise<boolean> {
-  return session.role === 'host' && (await visibleTo(deps, session));
-}
 
 function nameOf(error: unknown): string {
   return error instanceof Error ? error.name : 'Error';
@@ -1003,15 +1004,36 @@ async function feeOnHome(
         }
       : { standing };
   }
-  return event && saysPaid > 0
-    ? { standing, row: saysPaidRow(fee, title, saysPaid) }
-    : { standing, unsure: rsvps === undefined };
+  if (event && saysPaid > 0) {
+    return { standing, row: saysPaidRow(fee, title, saysPaid) };
+  }
+  // It started and left their upcoming list, and Meetup cannot say whether
+  // it is over: what is stored is all there is, and the only way to the list.
+  if (
+    rsvps === undefined &&
+    saysPaid > 0 &&
+    fee.eventStart <= now &&
+    !takenOffHome(fee, payments)
+  ) {
+    const day = localDay(fee.eventStart);
+    return {
+      standing,
+      row: settleUpRow(
+        fee.meetupEventId,
+        { title, day },
+        { saysPaid, notPaid: null, toRefund: 0, cancelled: false },
+      ),
+      unsure: true,
+    };
+  }
+  return { standing, unsure: rsvps === undefined };
 }
 
 /**
  * Event fees on Home: the line under each event this person hosts, and a
  * row in "Needs you" for each of their own fees with something to check or
- * settle. Undefined when fees are hidden from them. Never rejects: a failed
+ * settle. Undefined when fees are hidden from them; with a switch that
+ * cannot be read nothing shows, and `read` is false. Never rejects: a failed
  * read never breaks Home. Takes no longer than `limitMs` (at least
  * HOME_STORE_MS); what is known by then is shown, and `read` is false.
  */
@@ -1030,14 +1052,18 @@ export async function feesOnHome(
       .filter((e) => e.hosts.some((host) => host.id === session.userId))
       .map((e) => [e.id, e]),
   );
-  let visible = false;
+  if (session.role !== 'host') {
+    return undefined;
+  }
+  /** Undefined until the switch has answered. */
+  let visible: boolean | undefined;
   let read = false;
   let fees: EventFee[] | undefined;
   /** By event, soonest first; filled in as answers arrive. */
   const found = new Map<string, FeeOnHome>();
   try {
     await withDeadline(limit, async () => {
-      visible = await mayHaveFees(deps, session);
+      visible = await deps.features.decide('event-fees', audienceOf(session));
       if (!visible) {
         return;
       }
@@ -1074,7 +1100,7 @@ export async function feesOnHome(
   } catch (error: unknown) {
     logger.warn(`Fees on Home read failed: ${nameOf(error)}`);
   }
-  if (!visible) {
+  if (visible === false) {
     return undefined;
   }
   if (fees === undefined) {
@@ -1115,7 +1141,7 @@ export async function paidListLinks(
   res: Response,
 ): Promise<ReadonlySet<string>> {
   const { session } = hostLocals(res);
-  if (!(await mayHaveFees(deps, session))) {
+  if (session.role !== 'host' || !(await visibleTo(deps, session))) {
     return new Set();
   }
   const now = (deps.now ?? (() => new Date()))();

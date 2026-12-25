@@ -755,12 +755,18 @@ imported; ones already stored stay as they are and can still be lifted.
     or cancelled and not settled (`src/lib/fees/afterEvent.ts`), until
     everyone is settled, the host takes it off, or 30 days have passed. My
     hosting links to the list until it is deleted, 90 days after the event.
+    It is over once Meetup says so or its end time has passed (start plus
+    length, three hours when Meetup gives none), the same time check-in goes
+    by. When Meetup does not answer, it counts as over a day after the start;
+    before that, once it left the upcoming list, only "say they paid" shows.
   - *Home with check-in.* Each shows by its own switch, and a slow or failed
     read of one never hides the other. Both count from the same moment and
     share check-in's limit of 4 seconds; of that, fees wait at most 3 for
     Meetup. Past it, Home shows what is stored. "All caught up" shows only
     when both were read, no check-in waits to be finished and no money row
-    is there. The two ask Meetup for different lists (check-in leaves out
+    is there. A switch that is Off counts as read; one that cannot be read,
+    or not in time, hides its part and "All caught up" for that page load.
+    The two ask Meetup for different lists (check-in leaves out
     the waitlist and excused people), so an event with both is asked about
     twice, at most once a minute each.
 - **Reused picture check (flag `reused-picture`, ships Off).** Asks

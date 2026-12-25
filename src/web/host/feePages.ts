@@ -12,7 +12,7 @@ import {
   payByDate,
   shownHandle,
 } from '../../lib/fees/feeRules.js';
-import { AfterEvent, leftWords } from '../../lib/fees/afterEvent.js';
+import { LeftToSettle, leftWords } from '../../lib/fees/afterEvent.js';
 import { noteFor } from '../../lib/fees/payCode.js';
 import type { EventFee } from '../../lib/repositories/postgresEventFeeRepository.js';
 import { SafeHtml, html, memberText, pageLink, safeHref } from '../html.js';
@@ -789,7 +789,7 @@ export function saysPaidRow(
 export function settleUpRow(
   eventId: string,
   event: { title: string; day: string },
-  after: AfterEvent,
+  after: LeftToSettle,
 ): SafeHtml {
   // The date stays in one piece on a small phone.
   const day = dayLabel(event.day).replaceAll(' ', '\u00a0');

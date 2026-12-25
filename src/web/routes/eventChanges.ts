@@ -29,7 +29,7 @@ import {
   PostgresEventAuditRepository,
   parseHosts,
 } from '../../lib/repositories/postgresEventAuditRepository.js';
-import { eventLengthMs } from '../../lib/checkin/meetupEvent.js';
+import { eventLengthMs } from '../../lib/hosts/eventLength.js';
 import {
   CHANGE_WINDOW_MS,
   OPENS_BEFORE_START_MS,

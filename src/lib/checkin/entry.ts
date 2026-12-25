@@ -7,7 +7,8 @@
  * everything read for it. When it runs out, what is known by then is shown.
  * A read that fails leaves its part out. The switch is asked first, for this very
  * person, with the same question the check-in page asks; a "no", or a
- * switch that cannot be read, reads nothing else and shows nothing.
+ * switch that cannot be read, reads nothing else and shows nothing. Only
+ * the second is "not read" to Home.
  */
 import { Logger } from 'tslog';
 
@@ -133,13 +134,16 @@ interface Look {
 /** The switch's answer for this person, from earlier in the same request. */
 export interface CheckinAsked {
   on: boolean;
+  /** It could not be read: `on` is then false, and no answer. */
+  unread?: boolean;
   /** How long that took: it counts towards the page's one time limit. */
   tookMs: number;
 }
 
 /**
  * The deps for a page that has the switch's answer already: it is not asked
- * twice, and its wait is part of the limit. Undefined when the answer was no.
+ * twice, and its wait is part of the limit. Undefined when the answer was no;
+ * a switch that could not be read stays unreadable.
  */
 export function alreadyAsked(
   deps: CheckinEntryDeps,
@@ -148,10 +152,17 @@ export function alreadyAsked(
   if (asked === undefined) {
     return deps;
   }
-  return asked.on
+  return asked.on || asked.unread
     ? {
         ...deps,
-        features: { decide: async () => true },
+        features: {
+          decide: async () => {
+            if (asked.unread) {
+              throw new Error('the switch was not read');
+            }
+            return true;
+          },
+        },
         deadlineMs: Math.max(
           0,
           (deps.deadlineMs ?? READ_DEADLINE_MS) - asked.tookMs,
@@ -192,10 +203,9 @@ async function inTime(
   }
 }
 
-const included = async (deps: CheckinEntryDeps, look: Look, who: CheckinWho) =>
-  (await quietly(look, 'switch', () =>
-    deps.features.decide('check-in', who),
-  )) === true;
+/** The switch's answer; undefined when it cannot be read. */
+const included = (deps: CheckinEntryDeps, look: Look, who: CheckinWho) =>
+  quietly(look, 'switch', () => deps.features.decide('check-in', who));
 
 const startOf = (event: HostEvent) => new Date(event.dateTime);
 
@@ -327,14 +337,15 @@ export async function homeCheckins(
   const known = new Map<string, { event: HostEvent; standing: Standing }>();
   let counts: (event: HostEvent) => boolean = () => false;
   let counting: Promise<void> | undefined;
-  let read = true;
+  // Until every read is in, the switch first. Running out of time leaves it so.
+  let read = false;
 
   await inTime(deps, async (look) => {
-    if (!(await included(deps, look, who))) {
+    const on = await included(deps, look, who);
+    if (!on) {
+      read = on === false;
       return;
     }
-    // Until every read is in. Running out of time leaves it so.
-    read = false;
     const lookAt = async (events: HostEvent[]) => {
       const fresh = events.filter(
         (event) =>

@@ -1,11 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import Configuration from '../../../src/configuration.js';
-import {
-  eventLengthMs,
-  readCheckinEvent,
-} from '../../../src/lib/checkin/meetupEvent.js';
+import { readCheckinEvent } from '../../../src/lib/checkin/meetupEvent.js';
 import { EventNotFoundError } from '../../../src/lib/fees/rsvpRead.js';
+import { eventLengthMs } from '../../../src/lib/hosts/eventLength.js';
 
 const GROUP = Configuration.meetup.groupId;
 const HOUR = 60 * 60 * 1000;

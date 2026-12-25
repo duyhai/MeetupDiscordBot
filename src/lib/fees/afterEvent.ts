@@ -34,11 +34,28 @@ export interface AfterEvent {
   listUntil: Date;
 }
 
-/** Without Meetup only the start is known: a day later it is surely over. */
+/**
+ * Over from the event's end on: Meetup may say so only later, and check-in
+ * goes by the same time. Without Meetup only the start is known: a day
+ * later it is surely over.
+ */
 function isOver(fee: EventFee, rsvps: EventRsvps | undefined, now: Date) {
   return rsvps
-    ? rsvps.cancelled || rsvps.ended
+    ? rsvps.cancelled ||
+        rsvps.ended ||
+        (rsvps.endsAt !== undefined && rsvps.endsAt <= now)
     : daysAfter(fee.eventStart, 1) <= now;
+}
+
+/** The host took it off Home, and nobody has said they paid since. */
+export function takenOffHome(fee: EventFee, payments: readonly FeePayment[]) {
+  const offAt = fee.offHomeAt?.getTime();
+  return (
+    offAt !== undefined &&
+    !payments.some(
+      (p) => p.state === 'says_paid' && (p.saidAt?.getTime() ?? 0) > offAt,
+    )
+  );
 }
 
 /**
@@ -80,17 +97,10 @@ export function afterEvent(input: {
   const asked = fee.state === 'active';
   const notPaid = rsvps || !asked ? list.groups['not-paid'].length : null;
   const toRefund = refundsLeft(fee, list, cancelled);
-  const offAt = fee.offHomeAt?.getTime();
-  const saidSince = payments.some(
-    (p) => p.state === 'says_paid' && (p.saidAt?.getTime() ?? 0) > (offAt ?? 0),
-  );
   let state: AfterEvent['state'] = 'open';
   if (saysPaid === 0 && notPaid === 0 && toRefund === 0) {
     state = 'settled';
-  } else if (
-    now >= homeUntil(startsAt) ||
-    (offAt !== undefined && !saidSince)
-  ) {
+  } else if (now >= homeUntil(startsAt) || takenOffHome(fee, payments)) {
     state = 'off';
   }
   return {
@@ -104,8 +114,14 @@ export function afterEvent(input: {
   };
 }
 
+/** What the row in "Needs you" says is left. */
+export type LeftToSettle = Pick<
+  AfterEvent,
+  'saysPaid' | 'notPaid' | 'toRefund' | 'cancelled'
+>;
+
 /** '2 say they paid, 3 not paid yet, 1 may need a refund'. */
-export function leftWords(after: AfterEvent): string {
+export function leftWords(after: LeftToSettle): string {
   const { saysPaid, notPaid, toRefund, cancelled } = after;
   const parts = [
     saysPaid === 0

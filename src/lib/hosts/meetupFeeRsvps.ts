@@ -7,6 +7,7 @@ import {
   EventRsvps,
   buildEventRsvps,
 } from '../fees/rsvpRead.js';
+import { eventLengthMs } from './eventLength.js';
 
 /**
  * Everyone who said yes. Once a host marks attendance on Meetup, the mark
@@ -112,6 +113,7 @@ export async function readMeetupEventRsvps(
         .trim()
         .slice(0, TITLE_MAX) || 'This event',
     startsAt,
+    endsAt: new Date(startsAt.getTime() + eventLengthMs(event.duration)),
     eventUrl: meetupUrl(event.eventUrl, meetupEventId),
     hosts: (event.eventHosts ?? []).flatMap((host) => {
       const id = memberIdOf(host?.member?.id);

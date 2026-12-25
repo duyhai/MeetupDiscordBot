@@ -341,6 +341,19 @@ describe('readMeetupEventRsvps', () => {
       expect(rsvps.cancelled).toBe(false);
     });
 
+    it('says when it ends, by its length; three hours when Meetup gives none', async () => {
+      const lengthOf = async (duration: unknown) => {
+        const { startsAt, endsAt } = await readMeetupEventRsvps(
+          meetupWith(going, event({ duration })),
+          '312000001',
+        );
+        return ((endsAt?.getTime() ?? 0) - startsAt.getTime()) / 60_000;
+      };
+      expect(await lengthOf('PT5H30M')).toBe(330);
+      expect(await lengthOf(undefined)).toBe(180);
+      expect(await lengthOf('soon')).toBe(180);
+    });
+
     it('an event that is over says so, and only that one', async () => {
       const endedOf = async (status: string) =>
         (

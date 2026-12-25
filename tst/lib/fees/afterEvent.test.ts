@@ -63,6 +63,19 @@ describe('what is left to settle after an event', () => {
     expect(after({ event: PAID_EVENT })).toBeUndefined();
   });
 
+  it('over from its end on, also while Meetup does not say so', () => {
+    const endsAt = new Date('2026-12-12T05:00:00Z');
+    const at = (now: string, event: Partial<EventRsvpFacts> = {}) =>
+      after({ event: { ...PAID_EVENT, endsAt, ...event }, now: new Date(now) });
+    expect(at('2026-12-12T04:59:59Z')).toBeUndefined();
+    expect(at('2026-12-12T05:00:00Z')).toMatchObject({
+      state: 'open',
+      cancelled: false,
+    });
+    // Meetup's own word is enough, before that time too.
+    expect(at('2026-12-12T04:00:00Z', { ended: true })?.state).toBe('open');
+  });
+
   it('the words of the approved picture, zero parts left out', () => {
     expect(say()).toBe(
       'open: 2 say they paid, 3 not paid yet, 1 may need a refund',

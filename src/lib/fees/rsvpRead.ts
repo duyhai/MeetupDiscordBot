@@ -38,6 +38,8 @@ export interface EventRsvps {
   hosts: Array<{ meetupMemberId: string; name: string }>;
   title: string;
   startsAt: Date;
+  /** When it ends, by its length; undefined when the source cannot say. */
+  endsAt?: Date;
   eventUrl: string;
   /**
    * The event was cancelled at the source. Nobody is going or waiting (the
@@ -53,6 +55,7 @@ export interface EventRsvps {
 export interface EventRsvpFacts {
   title: string;
   startsAt: Date;
+  endsAt?: Date;
   eventUrl: string;
   /** Cancelled at the source; `rsvps` is then ignored. */
   cancelled?: boolean;
@@ -113,6 +116,7 @@ export function buildEventRsvps(facts: EventRsvpFacts): EventRsvps {
     hosts: facts.hosts,
     title: facts.title,
     startsAt: facts.startsAt,
+    endsAt: facts.endsAt,
     eventUrl: facts.eventUrl,
     cancelled,
     ended: !cancelled && facts.ended === true,

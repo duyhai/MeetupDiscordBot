@@ -295,6 +295,7 @@ describe('snapshot queries', () => {
       expect(q).toMatch(/group \{\s*id\s*\}/);
       expect(q).toMatch(/\bstatus\b/);
       expect(q).toMatch(/\bdateTime\b/);
+      expect(q).toMatch(/\bduration\b/);
       expect(q).toMatch(/eventHosts \{\s*member \{\s*id\s*name\s*\}\s*\}/);
       // No description, no RSVPs, nothing about anyone but the hosts.
       expect(q).not.toMatch(/description|rsvps|email/);
