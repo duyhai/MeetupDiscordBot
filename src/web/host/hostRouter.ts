@@ -232,7 +232,7 @@ const firstRequestPath = (path: string): boolean =>
  * who is leadership, and answer any other member with refuseMember.
  */
 const CHECKIN_ROUTE =
-  /^\/events\/[1-9][0-9]{0,19}\/checkin(\/(mark|note|finish|photo\/[1-9][0-9]{0,19}))?$/;
+  /^\/events\/[1-9][0-9]{0,19}\/checkin(\/(mark|note|finish|forgive|photo\/[1-9][0-9]{0,19}))?$/;
 /** The check-in page itself, the only one of them to come back to. */
 const CHECKIN_PAGE = /^\/events\/[1-9][0-9]{0,19}\/checkin$/;
 /** Marking one person at one event: the event id is the first group. */

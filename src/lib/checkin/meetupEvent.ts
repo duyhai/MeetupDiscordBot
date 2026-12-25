@@ -5,6 +5,12 @@ import { readMeetupEventRsvps } from '../hosts/meetupFeeRsvps.js';
 import type { CheckinEvent } from './service.js';
 import { CHECKIN_ID } from './types.js';
 
+/** What Meetup's attendance screen has made of a yes. */
+const SAYS = new Map([
+  ['NO_SHOW', 'no-show'],
+  ['ATTENDED', 'attended'],
+] as const) as ReadonlyMap<string, 'no-show' | 'attended'>;
+
 /** A venue name longer than this is cut. */
 const VENUE_MAX = 80;
 
@@ -36,8 +42,9 @@ export function venueName(venue: unknown): string | null {
  *
  * As in the fee read, the list is everyone who said yes, including those
  * Meetup's attendance screen has since marked attended or no-show, so
- * marking attendance on Meetup does not empty the page. Which of the three
- * Meetup says is not kept. One difference: the event's length and its
+ * marking attendance on Meetup does not empty the page. Whom Meetup has
+ * marked is kept apart (meetupSays), for when marks from both places count.
+ * One difference: the event's length and its
  * venue's name are read too, so the page knows when the event ends and can
  * say where it is. The event's own id is kept as Meetup gives it back.
  */
@@ -52,6 +59,7 @@ export async function readCheckinEvent(
   let id: unknown;
   let duration: unknown;
   let venue: unknown;
+  const meetupSays = new Map<string, 'no-show' | 'attended'>();
   const rsvps = await readMeetupEventRsvps(
     {
       getEventForFees: async (eventId) => {
@@ -61,8 +69,23 @@ export async function readCheckinEvent(
         venue = event?.venue;
         return event;
       },
-      getEventRsvpsForFees: (eventId, pagination) =>
-        meetup.getEventRsvpsForCheckin(eventId, pagination),
+      getEventRsvpsForFees: async (eventId, pagination) => {
+        const page = await meetup.getEventRsvpsForCheckin(eventId, pagination);
+        for (const edge of page?.edges ?? []) {
+          const memberId: unknown = edge?.node?.member?.id;
+          const said = SAYS.get(String(edge?.node?.status));
+          // Listed twice, when the list changes while it is read: a no-show
+          // stands, as in the staff numbers (merge.ts).
+          if (
+            said !== undefined &&
+            typeof memberId === 'string' &&
+            meetupSays.get(memberId) !== 'no-show'
+          ) {
+            meetupSays.set(memberId, said);
+          }
+        }
+        return page;
+      },
     },
     meetupEventId,
     groupId,
@@ -77,5 +100,6 @@ export async function readCheckinEvent(
     eventId: id,
     endsAt: new Date(rsvps.startsAt.getTime() + eventLengthMs(duration)),
     venue: venueName(venue),
+    meetupSays,
   };
 }

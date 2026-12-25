@@ -661,17 +661,31 @@ imported; ones already stored stay as they are and can still be lifted.
     stops before it is recorded as sent, or when recording that fails. Each
     note carries a fixed Discord nonce, so a second try within a few minutes
     is not posted again; a later one can be.
-- **No-shows from both places (flag `no-shows-both-sources`, ships Off and
-  cannot be turned on yet).** The staff no-show numbers (reports, the
-  12-month history, both no-show slash commands) can count marks from Meetup
-  and from host check-in together.
+- **No-shows from both places (flag `no-shows-both-sources`, ships Off).** The staff
+  no-show numbers (reports, the 12-month history, both no-show slash commands)
+  can count marks from Meetup and from host check-in together.
   - *Off* is Meetup alone: none of our tables is read. Only the last stage
     (on for everyone) turns it on, because a report is the same for everyone
     who reads it. It does nothing while `check-in` is Off, and it only counts
     our marks for events that start after it was first turned on.
-  - *Not built.* A host's own way to forgive a no-show comes with the check-in
-    page. The data and the rules below already know a host's answer. Until
-    then the Features page refuses to turn this on.
+  - *On the check-in page.* A host or co-host of the event can forgive a
+    no-show there, or take that back, from when check-in opens until 7 days
+    after the event, also after Finish (`src/lib/checkin/forgive.ts`,
+    `src/web/host/checkinForgive.ts`). Not their own, and not once leadership
+    has answered. Any host of the event may take back what another host
+    forgave. Someone marked as a no-show only on Meetup counts as marked, so
+    they do not keep Finish waiting. Changing a forgiven no-show to Here takes
+    the forgiveness back in the same transaction. Nothing about forgiving is
+    kept on the phone for later. With the switch Off, or while our tables
+    cannot be read, Forgive is hidden and marking goes on.
+  - *The reason.* Forgive asks why: optional, plain text, one line, at most
+    200 characters. The event's hosts read it on the check-in page and the
+    Leadership Team there and under Forgiven on the month's page. The person
+    it is about never does, also when they are a host or a leader, and
+    moderators do not. It is never in a log, a report, an address, an error
+    or Discord. It is erased at once when the forgiveness is taken back,
+    replaced by leadership, or overruled by "Count as a no-show". Otherwise
+    it is kept as long as the forgiveness; nothing deletes that by age.
   - *The rule* is one pure function, `src/lib/noShows/merge.ts`. A person
     counts once per event. When the two places contradict each other it counts
     nowhere until leadership decides on the month's workspace page: "Count as
@@ -693,9 +707,9 @@ imported; ones already stored stay as they are and can still be lifted.
     Until then a card with too few no-shows left, or with none from its own
     month, offers no message and no suspension.
   - *The reads* go through one file, `src/lib/noShows/facts.ts`. A read that
-    fails also fails the build, so no smaller number is ever saved. Once this
-    is marked built, a switch that cannot be read also stops the Hall of Fame
-    report (built in the same run) and both slash commands, even while Off.
+    fails also fails the build, so no smaller number is ever saved. A
+    switch that cannot be read also stops the Hall of Fame report (built in
+    the same run) and both slash commands, even while Off.
   - *Turning it, or `check-in`, Off or On again.* The current month follows at
     its next daily build, and last month is rebuilt once, from 16:00 UTC.
     Older months keep the numbers they were built with: press Refresh on each
@@ -709,7 +723,8 @@ imported; ones already stored stay as they are and can still be lifted.
     the marks still disagree with a decision, leadership is asked again. A
     warning or suspension already recorded stays.
   - *Tables.* `no_show_decisions` and `no_show_forgiveness`, each with an
-    append-only log, are created on first use.
+    append-only log, are created on first use. A host's reason is a column of
+    `no_show_forgiveness` alone, never of the log.
 - **The ways in to host check-in (flag `check-in`).** Everything here asks the
   same switch as the check-in page (`decide`), for the person looking; when it
   says no or cannot be read, nothing is shown or sent.

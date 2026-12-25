@@ -1,6 +1,12 @@
 import type { EventRsvps } from '../fees/rsvpRead.js';
 import {
-  CAME_ANSWERS,
+  HostNoShow,
+  NoShowSide,
+  hostNoShow,
+  isMarked,
+  standingOf,
+} from './forgive.js';
+import {
   CheckinEventState,
   CheckinMark,
   CheckinNoteRecord,
@@ -24,6 +30,11 @@ export interface CheckinEvent extends EventRsvps {
   endsAt: Date;
   /** Where it is held, as Meetup names it; null when Meetup has none. */
   venue: string | null;
+  /**
+   * Who Meetup itself has marked, by member id. Used only while marks from
+   * both places count; absent when the reader does not say.
+   */
+  meetupSays?: ReadonlyMap<string, 'no-show' | 'attended'>;
 }
 
 export interface CheckinPerson {
@@ -40,6 +51,11 @@ export interface CheckinPerson {
   noted: boolean;
   /** The "host was not sure" note about them was posted. */
   notSureTold: boolean;
+  /**
+   * What a no-show of theirs comes to. Absent with none, and always while
+   * marks from both places do not count or cannot be read.
+   */
+  noShow?: HostNoShow;
 }
 
 export type NoteState = 'sending' | 'sent' | 'failed';
@@ -79,7 +95,13 @@ export interface CheckinView {
   marked: number;
   unmarked: CheckinPerson[];
   here: number;
+  /** No-shows that are not forgiven. */
   noShows: number;
+  forgiven: number;
+  /** The event's hosts by member id, to say who forgave a no-show. */
+  hostNames: ReadonlyMap<string, string>;
+  /** Whether no-shows can be forgiven here: `down` when that cannot be read. */
+  forgiving: 'on' | 'off' | 'down';
   finished: boolean;
   /** "Someone is not on the list" notes sent so far. */
   notOnListNotes: number;
@@ -157,7 +179,8 @@ export function phaseOf(startsAt: Date, endsAt: Date, now: Date): CheckinPhase {
  *   stays in the section, so the host sees their own answer where they
  *   gave it.
  * - Everyone else: the rest of the going list, hosts included.
- * - Nobody is counted as here or as a no-show without a mark.
+ * - Nobody is counted as here or as a no-show without a mark. Once marks
+ *   from both places count, a no-show on Meetup is one too.
  */
 export function buildCheckinView(input: {
   eventId: string;
@@ -173,9 +196,15 @@ export function buildCheckinView(input: {
   names?: ReadonlyMap<string, string>;
   /** The photo store could not be read just now. */
   photosDown?: boolean;
+  /**
+   * The answers about this event's no-shows; absent while marks from both
+   * places do not count, `down` when that cannot be read just now.
+   */
+  noShows?: NoShowSide | 'down';
   now: Date;
 }): CheckinView {
   const { event, now } = input;
+  const side = input.noShows === 'down' ? undefined : input.noShows;
   const marks = new Map(input.marks.map((mark) => [mark.memberId, mark]));
   const notes = (input.notes ?? []).filter((note) => !note.failed);
   const noted = new Set(
@@ -195,16 +224,30 @@ export function buildCheckinView(input: {
     memberId: string,
     name: string,
     people: number,
-  ): CheckinPerson => ({
-    memberId,
-    name,
-    guests: Math.max(0, people - 1),
-    isHost: hosts.has(memberId),
-    hasPhoto: input.photos.has(memberId),
-    mark: marks.get(memberId) ?? null,
-    noted: noted.has(memberId),
-    notSureTold: doubtsTold.has(memberId),
-  });
+  ): CheckinPerson => {
+    const mark = marks.get(memberId) ?? null;
+    const noShow =
+      side &&
+      hostNoShow({
+        eventId: input.eventId,
+        memberId,
+        startsAt: event.startsAt,
+        answer: mark?.answer ?? null,
+        meetup: event.meetupSays?.get(memberId),
+        side,
+      });
+    return {
+      memberId,
+      name,
+      guests: Math.max(0, people - 1),
+      isHost: hosts.has(memberId),
+      hasPhoto: input.photos.has(memberId),
+      mark,
+      noted: noted.has(memberId),
+      notSureTold: doubtsTold.has(memberId),
+      ...(noShow && { noShow }),
+    };
+  };
   const everyone = event.going.map((g) =>
     person(g.meetupMemberId, g.name, g.people),
   );
@@ -221,12 +264,12 @@ export function buildCheckinView(input: {
       person(mark.memberId, input.names?.get(mark.memberId) ?? 'A member', 1),
     )
     .sort(byName);
-  const unmarked = [...photoCheck, ...others].filter((p) => p.mark === null);
+  const unmarked = [...photoCheck, ...others].filter((p) => !isMarked(p));
   // Oldest first, as the store gives them.
   const kinds = notes.map((note) => note.kind);
-  const answered = everyone
-    .map((p) => p.mark?.answer)
-    .filter((answer) => answer !== undefined);
+  const standings = everyone.map(standingOf);
+  const howMany = (...which: ReturnType<typeof standingOf>[]) =>
+    standings.filter((standing) => which.includes(standing)).length;
   return {
     eventId: input.eventId,
     title: event.title,
@@ -243,8 +286,11 @@ export function buildCheckinView(input: {
     total: everyone.length,
     marked: everyone.length - unmarked.length,
     unmarked,
-    here: answered.filter((a) => CAME_ANSWERS.includes(a)).length,
-    noShows: answered.filter((a) => a === 'no-show').length,
+    here: howMany('here', 'were-there'),
+    noShows: howMany('no-show'),
+    forgiven: howMany('forgiven'),
+    hostNames: new Map(event.hosts.map((h) => [h.meetupMemberId, h.name])),
+    forgiving: input.noShows === 'down' ? 'down' : input.noShows ? 'on' : 'off',
     finished: input.state.finishedAt !== null,
     notOnListNotes: kinds.filter((kind) => kind === 'not-on-list').length,
     newestNote: notes[kinds.lastIndexOf('not-on-list')]?.id ?? null,
@@ -330,7 +376,7 @@ export function countsOnOpening(view: CheckinView, viewerId: string): boolean {
     !view.finished &&
     own !== undefined &&
     own.isHost &&
-    own.mark === null
+    !isMarked(own)
   );
 }
 

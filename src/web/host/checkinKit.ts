@@ -13,6 +13,7 @@ export const CHECKIN_PATHS = {
   mark: '/events/:eventId/checkin/mark',
   note: '/events/:eventId/checkin/note',
   finish: '/events/:eventId/checkin/finish',
+  forgive: '/events/:eventId/checkin/forgive',
   photo: '/events/:eventId/checkin/photo/:memberId',
 } as const;
 
@@ -20,14 +21,13 @@ export const CHECKIN_PATHS = {
 export const REMINDERS_PAGE = `${HOST_BASE}/checkin-reminders`;
 export const REMINDERS_TITLE = 'Check-in reminders';
 
+type CheckinAction = 'mark' | 'note' | 'finish' | 'forgive';
+
 const EVENT_ID = CHECKIN_ID;
 const MEMBER_ID = CHECKIN_ID;
 
 /** /host/events/<id>/checkin, or one of its actions. */
-export function checkinPath(
-  eventId: string,
-  action?: 'mark' | 'note' | 'finish',
-): string {
+export function checkinPath(eventId: string, action?: CheckinAction): string {
   if (!EVENT_ID.test(eventId)) {
     throw new RangeError('not a Meetup event id');
   }
@@ -37,12 +37,13 @@ export function checkinPath(
 /** Where a form posts to. */
 export const checkinAction = (
   eventId: string,
-  action: 'mark' | 'note' | 'finish',
+  action: CheckinAction,
 ): SafeUrl => localUrl(checkinPath(eventId, action));
 
 /**
  * The page, with what it should show after an action, at one person's row
- * (`at`) or at the not-on-the-list note (`at: 'note'`).
+ * (`at`), at the not-on-the-list note (`at: 'note'`) or at the people who
+ * left the list (`at: 'left'`), whose rows a host cannot land on.
  */
 export function checkinPageUrl(
   eventId: string,
@@ -53,10 +54,12 @@ export function checkinPageUrl(
   if (at === undefined) {
     return localUrl(href);
   }
-  if (at !== 'note' && !MEMBER_ID.test(at)) {
+  if (at !== 'note' && at !== 'left' && !MEMBER_ID.test(at)) {
     throw new RangeError('not a Meetup member id');
   }
-  return localUrl(`${href}${at === 'note' ? '#ci-note' : `#p-${at}`}`);
+  return localUrl(
+    `${href}#${at === 'note' || at === 'left' ? `ci-${at}` : `p-${at}`}`,
+  );
 }
 
 /** One going member's photo, served only to someone who may check in that event. */

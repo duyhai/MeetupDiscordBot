@@ -249,6 +249,7 @@ async function standingOf(
   who: CheckinWho,
   event: HostEvent,
   now: Date,
+  countedSince: () => Promise<Date | undefined>,
 ): Promise<Standing> {
   const listedStart = startOf(event);
   if (now.getTime() < listedStart.getTime() - OPENS_BEFORE_START_MS) {
@@ -297,6 +298,11 @@ async function standingOf(
     look.missed = true;
     return undefined;
   }
+  // A no-show on Meetup is as good as a mark here, once both count: asked
+  // only when there is one.
+  const since = [...(live.meetupSays?.values() ?? [])].includes('no-show')
+    ? await countedSince()
+    : undefined;
   const view = buildCheckinView({
     eventId: event.id,
     event: live,
@@ -306,6 +312,7 @@ async function standingOf(
     // they still need a mark.
     checked: new Set(),
     photos: new Set(),
+    noShows: since && { since, decisions: [], forgiveness: [] },
     now,
   });
   return view.total === 0
@@ -336,7 +343,7 @@ export async function homeCheckins(
   /** Everything looked at, filled in as answers arrive. */
   const known = new Map<string, { event: HostEvent; standing: Standing }>();
   let counts: (event: HostEvent) => boolean = () => false;
-  let counting: Promise<void> | undefined;
+  let counted: Promise<Date | undefined> | undefined;
   // Until every read is in, the switch first. Running out of time leaves it so.
   let read = false;
 
@@ -346,6 +353,11 @@ export async function homeCheckins(
       read = on === false;
       return;
     }
+    /** Asked once, and only when something on Home depends on it. */
+    const countedSince = () => {
+      counted ??= quietly(look, 'no-show switch', deps.countedSince);
+      return counted;
+    };
     const lookAt = async (events: HostEvent[]) => {
       const fresh = events.filter(
         (event) =>
@@ -371,13 +383,16 @@ export async function homeCheckins(
           // The list's word, until the event itself is read.
           const one = { event, standing: listedStanding(event, now) };
           known.set(event.id, one);
-          one.standing = await standingOf(deps, look, who, event, now);
+          one.standing = await standingOf(
+            deps,
+            look,
+            who,
+            event,
+            now,
+            countedSince,
+          );
           if (one.standing && 'toFinish' in one.standing) {
-            // Asked once, and only when there is a card that says it.
-            counting ??= countsHereOf(deps, look).then((answer) => {
-              counts = answer;
-            });
-            await counting;
+            counts = countsHereOf(await countedSince());
           }
         }),
       );
@@ -430,13 +445,10 @@ export async function homeCheckins(
 }
 
 /** Unreadable is "not counted": the note asking for both marks stays. */
-async function countsHereOf(
-  deps: CheckinEntryDeps,
-  look: Look,
-): Promise<(event: HostEvent) => boolean> {
-  const since = await quietly(look, 'no-show switch', deps.countedSince);
-  return (event) => since !== undefined && startOf(event) > since;
-}
+const countsHereOf =
+  (since: Date | undefined) =>
+  (event: HostEvent): boolean =>
+    since !== undefined && startOf(event) > since;
 
 /**
  * What check-in adds to My hosting; undefined when it is not for this
@@ -468,7 +480,8 @@ export async function historyCheckins(
         .map((event) => event.id),
     );
     answer = { open, countsHere: () => false };
-    answer = { open, countsHere: await countsHereOf(deps, look) };
+    const since = await quietly(look, 'no-show switch', deps.countedSince);
+    answer = { open, countsHere: countsHereOf(since) };
   });
   return answer;
 }

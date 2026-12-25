@@ -213,6 +213,10 @@ async function world(over: Partial<HostRouterDeps> = {}) {
           thumb: async () => PNG,
         }),
         isLeadership,
+        noShows: {
+          live: async () => undefined,
+          forgive: async () => undefined,
+        },
         alert,
         now: () => state.at,
       });

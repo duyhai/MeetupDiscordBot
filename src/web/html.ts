@@ -902,12 +902,13 @@ export function staticRaw(strings: TemplateStringsArray): SafeHtml {
 // differ and the forgiven no-shows, on the same page), the literal #by-year (the Retention page's
 // calendar-year table) and #y plus four digits (a year on the history
 // timeline), #request- plus a request id, #p- plus a Meetup member id (a
-// person's row on the check-in page), the literal #ci-note and #ban- plus a
+// person's row on the check-in page), the literals #ci-note and #ci-left (the
+// people who left the list, on the same page) and #ban- plus a
 // ban number (its card in the Reference view): fixed shapes, so no text from
 // data ever reaches a fragment.
 const LOCAL_PATH =
   // eslint-disable-next-line @stylistic/max-len -- one pattern, read whole
-  /^\/(?:dashboard|host)(\/[A-Za-z0-9._~%-]+)*\/?(\?[A-Za-z0-9._~%&=+-]*)?(#acted|#marks|#forgiven|#by-year|#y[0-9]{4}|#request-[1-9][0-9]{0,17}|#p-[1-9][0-9]{0,19}|#ci-note|#ban-[1-9][0-9]{0,9})?$/;
+  /^\/(?:dashboard|host)(\/[A-Za-z0-9._~%-]+)*\/?(\?[A-Za-z0-9._~%&=+-]*)?(#acted|#marks|#forgiven|#by-year|#y[0-9]{4}|#request-[1-9][0-9]{0,17}|#p-[1-9][0-9]{0,19}|#ci-note|#ci-left|#ban-[1-9][0-9]{0,9})?$/;
 
 /** A request id, the event_requests key: as REQUEST_ID in requestPost.ts. */
 const REQUEST_ID_SHAPE = /^[1-9][0-9]{0,17}$/;

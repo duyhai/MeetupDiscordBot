@@ -87,8 +87,11 @@ describe('readCheckinEvent', () => {
     expect(read.endsAt).toEqual(new Date('2026-12-13T04:00:00Z'));
     expect(read.venue).toBe('Sample Noodle House');
     expect(read.eventId).toBe('900');
-    // Meetup's own attendance mark is not carried anywhere.
-    expect(JSON.stringify(read)).not.toMatch(/ATTENDED|NO_SHOW/);
+    // Whom Meetup itself has marked is kept apart from the list.
+    expect([...(read.meetupSays ?? [])]).toEqual([
+      ['1002', 'attended'],
+      ['1003', 'no-show'],
+    ]);
   });
 
   it('an event with no length ends three hours after it starts', async () => {

@@ -73,3 +73,39 @@ export const CorrectingSomeoneWhoLeft: Story = {
 };
 /** Opened by leadership, for an event they do not host. */
 export const AsLeadership: Story = { args: { case: 'leadership' } };
+/** Just marked as a no-show: Undo, and Forgive for someone who had a good reason. */
+export const ForgiveJustMarked: Story = { args: { case: 'forgive' } };
+/** Forgive asks why, and the answer is optional. */
+export const ForgiveAsksWhy: Story = { args: { case: 'forgiveWindow' } };
+/** Forgiven, with a reason that the event's hosts and leadership can read. */
+export const Forgiven: Story = { args: { case: 'forgiven' } };
+/** The forgiveness was taken back: the no-show counts again and the reason is gone. */
+export const ForgivenessTakenBack: Story = {
+  args: { case: 'forgiveTakenBack' },
+};
+/** Forgive did not save: the window is open again with the words still in it. */
+export const ForgiveNotSaved: Story = { args: { case: 'forgiveNotSaved' } };
+/** The day after, finished: forgiven by this host, by a co-host, and one marked only on Meetup. */
+export const ForgiveADayLater: Story = { args: { case: 'forgiveDayLater' } };
+/** The same day as the co-host sees it. */
+export const ForgiveAsCohost: Story = {
+  args: { case: 'forgiveDayLaterCohost' },
+};
+/** What a host reads once the Leadership Team or Meetup said something else. */
+export const ForgiveLeadershipAnswered: Story = {
+  args: { case: 'forgiveAnswered' },
+};
+/** No-show pressed again on one the Leadership Team had answered: nothing changed. */
+export const ForgiveSameAnswerAgain: Story = {
+  args: { case: 'forgiveSameAnswer' },
+};
+/** A week later: hosts can only look. */
+export const ForgiveClosed: Story = { args: { case: 'forgiveClosed' } };
+/** Leadership looking in: the reason, and the way to the staff page. */
+export const ForgiveForLeadership: Story = {
+  args: { case: 'forgiveLeadership' },
+};
+/** A host's own no-show: somebody else forgives it. */
+export const ForgiveOwnRow: Story = { args: { case: 'forgiveOwn' } };
+/** Our records about no-shows cannot be read: Forgive is hidden, marking goes on. */
+export const ForgiveUnavailable: Story = { args: { case: 'forgiveDown' } };

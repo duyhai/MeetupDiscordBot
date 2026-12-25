@@ -595,6 +595,7 @@ white-space:nowrap;text-decoration:underline;text-decoration-thickness:1px;text-
 ul.rec-edits{margin:var(--s1) 0;font-size:var(--t-sm)}
 /* No-shows with a button under each: room around the button. */
 ul.mark-list>li{margin:0 0 var(--s3)}ul.mark-list form{margin:var(--s2) 0 0}
+.mark-why{margin:var(--s1) 0 0;overflow-wrap:anywhere}
 /* Staff comments under a record's notes: one per block, its line breaks kept, long words broken. */
 ul.rec-comments{list-style:none;margin:var(--s2) 0 0;padding:0;font-size:var(--t-sm)}
 ul.rec-comments>li{margin:0 0 var(--s2);padding-left:var(--s2);border-left:2px solid var(--line);overflow-wrap:anywhere}
@@ -1974,6 +1975,7 @@ ul.ci-names{margin:0;padding-left:1.2rem}
 ul.ci-names a{font-weight:600;overflow-wrap:anywhere}
 .ci-sum{display:flex;flex-wrap:wrap;gap:var(--s2);margin:0 0 var(--s2)}
 .ci-sum .badge{font-size:var(--t-base);padding:var(--s1) var(--s3)}
+.note .ci-sum .badge.neutral{background:var(--surface)}
 .ci-confirm{display:flex;align-items:center;justify-content:space-between;gap:var(--s3);
 padding:var(--s2) var(--s2) var(--s2) var(--s3);background:var(--ok-soft);color:var(--ok-ink);
 border-radius:var(--radius-ctl);font-weight:600}
@@ -1985,6 +1987,19 @@ border-radius:var(--radius-ctl);font-weight:600}
 .ci-note-box button[data-ci-gone]{visibility:hidden}
 .ci-unsent{overflow-wrap:anywhere}
 .ci-unsent button{display:block;margin-top:var(--s2)}
+.ci-fg{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--s2) var(--s3);
+font-size:var(--t-sm);color:var(--muted)}
+.ci-fg>span{flex:1 1 0;min-width:0;overflow-wrap:anywhere}
+.ci-reason{display:block}
+.ci-fg>form{margin:0;flex:none}
+.ci-why{flex:none;max-width:100%}
+.ci-why:has(>details[open]){flex-basis:100%}
+.ci-fg button,.ci-fg summary{min-height:var(--tap)}
+.ci-fg>.note{flex-basis:100%;margin:0}
+.ci-why .ui-dialog{color:var(--fg);font-weight:400}
+.ci-why form>.note{margin-top:var(--s3)}
+ul.ci-list>li{align-content:start}
+ul.ci-list>li>.note,.ci-card>.note{margin:0;font-size:var(--t-sm);overflow-wrap:anywhere}
 .ci-told{position:sticky;bottom:var(--s3);z-index:5;display:flex;align-items:center;justify-content:space-between;gap:var(--s3);
 padding:var(--s2) var(--s2) var(--s2) var(--s3);background:var(--surface);border:1px solid var(--attn);
 border-left-width:4px;border-radius:var(--radius-ctl);box-shadow:0 2px 12px rgb(0 0 0/.18);font-weight:600}

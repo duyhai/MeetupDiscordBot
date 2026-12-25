@@ -1,6 +1,7 @@
 import pg from 'pg';
 
 import type { LiveSide } from '../noShows/marks.js';
+import { isReason } from '../noShows/reason.js';
 import {
   ForgivenessRole,
   MeetupSaid,
@@ -25,6 +26,7 @@ import {
   ReadLimit,
   SCHEMA_LOCK_KEY,
 } from './dashboardPool.js';
+import { lockNoShowAnswers } from './hostForgiveness.js';
 import {
   correctCheckinMark,
   ensureCheckinSchema,
@@ -72,6 +74,9 @@ const FORGIVENESS_COLUMNS = `
   role       TEXT NOT NULL CHECK (role IN ('host', 'leadership')),
   changed_by TEXT NOT NULL CHECK (changed_by ~ ${MEETUP_ID_SQL}),
   changed_at TIMESTAMPTZ NOT NULL DEFAULT now()`;
+
+/** A reason is a host's, and is there only while their forgiveness stands. */
+const REASON_STANDS = `(forgiven AND role = 'host')`;
 
 /**
  * Re-makes a column's check when it does not have every value yet. Behind a
@@ -138,6 +143,10 @@ $do$;`;
  *   each side said before it (src/lib/noShows/merge.ts).
  * - no_show_forgiveness: whether that person's no-show at that event is
  *   forgiven, by a host or by leadership, or that it was taken back.
+ *   `reason`: a host's own words for why, only while their forgiveness
+ *   stands. The log never has it, because a log cannot be erased. An earlier
+ *   version that still runs leaves one behind when an answer replaces it: it
+ *   is not read, and erased at the next start.
  * - Each has a log of every change, append-only. A report keeps how many
  *   entries there were when it was built, so a later one makes it due.
  *
@@ -152,8 +161,22 @@ CREATE TABLE IF NOT EXISTS no_show_decision_log (
   id          BIGSERIAL PRIMARY KEY,${DECISION_COLUMNS}
 );
 CREATE TABLE IF NOT EXISTS no_show_forgiveness (${FORGIVENESS_COLUMNS},
+  reason     TEXT,
   PRIMARY KEY (event_id, member_id)
 );
+DO $do$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+     WHERE table_schema = current_schema()
+       AND table_name = 'no_show_forgiveness' AND column_name = 'reason'
+  ) THEN
+    ALTER TABLE no_show_forgiveness ADD COLUMN reason TEXT;
+  END IF;
+END
+$do$;
+UPDATE no_show_forgiveness SET reason = NULL
+ WHERE reason IS NOT NULL AND NOT ${REASON_STANDS};
 CREATE TABLE IF NOT EXISTS no_show_forgiveness_log (
   id         BIGSERIAL PRIMARY KEY,${FORGIVENESS_COLUMNS}
 );
@@ -318,7 +341,11 @@ interface Standing {
         site_said: SiteSays;
       })
     | null;
-  forgiveness: { forgiven: boolean; role: ForgivenessRole } | null;
+  forgiveness: {
+    forgiven: boolean;
+    role: ForgivenessRole;
+    reason: string | null;
+  } | null;
   version: number;
 }
 
@@ -333,9 +360,7 @@ async function lockedStanding(
   eventId: string,
   memberId: string,
 ): Promise<Standing & { before: NoShowDecision | undefined }> {
-  await client.query(
-    `SELECT pg_advisory_xact_lock(hashtextextended('no_show_answers', 0))`,
-  );
+  await lockNoShowAnswers(client);
   await lockCheckinMark(client, eventId, memberId);
   const { rows } = await client.query<Standing>(
     `SELECT m.answer, m.marked_at::text AS marked_at,
@@ -344,7 +369,8 @@ async function lockedStanding(
                 'before_mark', ${BEFORE_MARK_SQL})
                FROM no_show_decisions d
               WHERE event_id = $1 AND member_id = $2) AS decision,
-            (SELECT json_build_object('forgiven', forgiven, 'role', role)
+            (SELECT json_build_object('forgiven', forgiven, 'role', role,
+                'reason', reason)
                FROM no_show_forgiveness
               WHERE event_id = $1 AND member_id = $2) AS forgiveness,
             ${lastEntrySql('no_show_decision_log', '$1', '$2')}
@@ -485,6 +511,7 @@ export class PostgresNoShowSourcesRepository {
         forgiveness: (FactsRow['forgiveness'][number] & {
           changed_by: string;
           changed_at: string;
+          reason?: string | null;
           version: number;
         })[];
       }
@@ -520,6 +547,11 @@ export class PostgresNoShowSourcesRepository {
         by: rows[0].forgiveness[i].changed_by,
         at: new Date(rows[0].forgiveness[i].changed_at),
         version: rows[0].forgiveness[i].version,
+        ...(entry.forgiven &&
+          entry.role === 'host' &&
+          rows[0].forgiveness[i].reason && {
+            reason: rows[0].forgiveness[i].reason,
+          }),
       })),
     };
   }
@@ -618,6 +650,14 @@ export class PostgresNoShowSourcesRepository {
            VALUES ($1, $2, $3, $4, $5, $6, $7)`,
           [...values, at],
         );
+        if (counts) {
+          // A host's forgiveness is over then, and nobody is shown why.
+          await client.query(
+            `UPDATE no_show_forgiveness SET reason = NULL
+              WHERE event_id = $1 AND member_id = $2 AND reason IS NOT NULL`,
+            [eventId, memberId],
+          );
+        }
         const record = recordAfter({ counts, siteSaid });
         if (
           now.answer !== null &&
@@ -644,14 +684,26 @@ export class PostgresNoShowSourcesRepository {
    * once it counted this one, forgave it or took a forgiveness back, a host
    * gets `leadership` and nothing is saved. Whether a host may speak for
    * this event is the caller's to check.
+   *
+   * `reason`: why a host forgave it, saved in the same statement. Whatever
+   * replaces that forgiveness erases it. The same press twice is `same`, but
+   * another reason for one that is forgiven already is `stale`: it is not
+   * saved, and the host is told.
    */
   async forgive(
-    input: Seen & { forgiven: boolean; role: ForgivenessRole; by: string },
+    input: Seen & {
+      forgiven: boolean;
+      role: ForgivenessRole;
+      by: string;
+      reason?: string;
+    },
   ): Promise<AnswerOutcome | 'leadership'> {
-    const { eventId, memberId, forgiven, role, by } = input;
+    const { eventId, memberId, forgiven, role, by, reason } = input;
     if (
       !isSeen(input) ||
-      !(role === 'host' ? MEETUP_ID : DISCORD_ID).test(by)
+      !(role === 'host' ? MEETUP_ID : DISCORD_ID).test(by) ||
+      (reason !== undefined &&
+        !(role === 'host' && forgiven && isReason(reason)))
     ) {
       throw new RangeError('not a no-show to forgive');
     }
@@ -671,7 +723,9 @@ export class PostgresNoShowSourcesRepository {
           return 'leadership';
         }
         if (last?.forgiven === forgiven && last.role === role) {
-          return 'same';
+          return reason === undefined || reason === last.reason
+            ? 'same'
+            : 'stale';
         }
         if (
           now.version !== input.version ||
@@ -681,15 +735,17 @@ export class PostgresNoShowSourcesRepository {
         ) {
           return 'stale';
         }
-        const values = [eventId, memberId, forgiven, role, by];
+        const values = [eventId, memberId, forgiven, role, by, reason ?? null];
         await client.query(
           `WITH now AS (
              INSERT INTO no_show_forgiveness
-               (event_id, member_id, forgiven, role, changed_by, changed_at)
-             VALUES ($1, $2, $3, $4, $5, clock_timestamp())
+               (event_id, member_id, forgiven, role, changed_by, reason,
+                changed_at)
+             VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp())
              ON CONFLICT (event_id, member_id) DO UPDATE
                SET forgiven = EXCLUDED.forgiven, role = EXCLUDED.role,
                    changed_by = EXCLUDED.changed_by,
+                   reason = EXCLUDED.reason,
                    changed_at = EXCLUDED.changed_at
              RETURNING *)
            INSERT INTO no_show_forgiveness_log

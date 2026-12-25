@@ -782,7 +782,7 @@ describe('checkinBody once finished', () => {
     );
     expect(p.words).not.toContain('Meetup for you');
     expect(p.words).toContain('What you answered.');
-    expect(p.words).toContain('What you marked.');
+    expect(p.words).toContain('What was marked.');
   });
 
   it('is locked: no mark forms, no notes, no Finish; one way back in', () => {
@@ -845,7 +845,9 @@ describe('checkinBody: nothing to mark', () => {
     const p = page({ marks: ALL_MARKS, now: CLOSED, finished: true });
     expect(p.words).toContain('This check-in is closed.');
     expect(p.words).toContain(
-      'It closed on Sat, Dec 19 at 8:00 PM, seven days after the event. To change a mark, message leadership.',
+      'It closed on Sat, Dec 19 at 8:00 PM, seven days after the event. You ' +
+        'can still see what was marked, but not change it. To correct a mark, ' +
+        'message the Leadership Team on Discord.',
     );
     expect(p.all('form')).toHaveLength(0);
     expect(p.all('a')).toHaveLength(0);
