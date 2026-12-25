@@ -109,7 +109,7 @@ describe('wasNotThere', () => {
     [
       'Meetup says they came, undecided',
       { meetup: 'attended', site: 'no-show' },
-      false,
+      true,
     ],
     [
       'Meetup says they came, leadership counts it',
@@ -124,7 +124,7 @@ describe('wasNotThere', () => {
     [
       'Meetup says they came, forgiven but never counted',
       { meetup: 'attended', site: 'forgiven' },
-      false,
+      true,
     ],
     [
       'Meetup says they came, counted and then forgiven',
@@ -135,6 +135,20 @@ describe('wasNotThere', () => {
         forgiveness: forgiveness(true),
       },
       true,
+    ],
+    [
+      'Meetup says they came, they were there, then forgiven at check-in',
+      { meetup: 'attended', site: 'forgiven', decision: decided(false) },
+      false,
+    ],
+    [
+      'only a late drop-out, Meetup says they came, forgiven',
+      {
+        meetup: 'attended',
+        drop: { ...at, timing: 'inside', eventMoved: false, isHost: false },
+        forgiveness: forgiveness(true),
+      },
+      false,
     ],
   ])('%s', (_name, known, expected) => {
     expect(wasNotThere(known)).toBe(expected);
@@ -721,12 +735,12 @@ describe('the staff Hall of Fame', () => {
       fakeSiteFacts({
         marks: [
           ['e1', 'm1', 'no-show'],
-          // Meetup says attended: one undecided, one counted by leadership.
+          // Meetup says attended: one undecided, one leadership cleared.
           ['e1', 'm2', 'no-show'],
           ['e1', 'm3', 'no-show'],
           ['e1', 'm4', 'no-show'],
         ],
-        decisions: [decided(true, { memberId: 'm3' })],
+        decisions: [decided(false, { memberId: 'm3' })],
       }),
       asOf,
     );

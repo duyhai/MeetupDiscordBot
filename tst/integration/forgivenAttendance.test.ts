@@ -163,7 +163,7 @@ type OnMeetup = 'YES' | 'ATTENDED' | 'NO_SHOW';
     async function press(
       forgiven: boolean,
       role: 'host' | 'leadership',
-      meetup: 'no-show' | 'yes' = 'yes',
+      meetup: 'no-show' | 'yes' | 'attended' = 'yes',
     ) {
       const side = await liveNoShowSide([EVENT]);
       const row =
@@ -184,6 +184,25 @@ type OnMeetup = 'YES' | 'ATTENDED' | 'NO_SHOW';
         by: role === 'host' ? HOST : LEADER,
         siteSaid: row?.siteSaid ?? 'unmarked',
         version: row?.version ?? 0,
+      });
+    }
+
+    /** Leadership's answer about Casey's two marks, on the staff page. */
+    async function decide(
+      counts: boolean,
+      meetupSaid: 'attended' | 'no-show',
+      siteSaid: 'no-show' | 'here',
+    ) {
+      const sources = await PostgresNoShowSourcesRepository.instance();
+      const [last] = (await sources.liveSide([EVENT])).decisions;
+      return sources.decide({
+        eventId: EVENT,
+        memberId: CASEY,
+        counts,
+        meetupSaid,
+        siteSaid,
+        version: last?.version ?? 0,
+        decidedBy: LEADER,
       });
     }
 
@@ -218,12 +237,31 @@ type OnMeetup = 'YES' | 'ATTENDED' | 'NO_SHOW';
         noShows:
           report.cases.find((c) => c.member.id === CASEY)?.counted.length ?? 0,
         forgiven: report.forgiven?.length ?? 0,
+        asked: (report.differences ?? []).filter((d) => !d.decision).length,
       };
     }
 
-    const THERE = { attended: 1, attendees: 2, noShows: 0, forgiven: 0 };
-    const MISSED = { attended: 0, attendees: 1, noShows: 1, forgiven: 0 };
-    const FORGIVEN = { attended: 0, attendees: 1, noShows: 0, forgiven: 1 };
+    const THERE = {
+      attended: 1,
+      attendees: 2,
+      noShows: 0,
+      forgiven: 0,
+      asked: 0,
+    };
+    const MISSED = {
+      attended: 0,
+      attendees: 1,
+      noShows: 1,
+      forgiven: 0,
+      asked: 0,
+    };
+    const FORGIVEN = {
+      attended: 0,
+      attendees: 1,
+      noShows: 0,
+      forgiven: 1,
+      asked: 0,
+    };
 
     it.each(['host', 'leadership'] as const)(
       'forgiven by %s: not a no-show, and still not attended; taken back, a no-show again',
@@ -268,6 +306,53 @@ type OnMeetup = 'YES' | 'ATTENDED' | 'NO_SHOW';
       expect(await standing()).toEqual(THERE);
       await meetupSays('NO_SHOW');
       expect(await standing()).toEqual(MISSED);
+    });
+
+    describe('the two places differ', () => {
+      it('our no-show, Meetup attended: a no-show at once, and leadership clears or keeps it', async () => {
+        await meetupSays('ATTENDED');
+        expect(await standing()).toEqual(THERE);
+        await mark('no-show');
+        expect(await standing()).toEqual({ ...MISSED, asked: 1 });
+        expect(await decide(false, 'attended', 'no-show')).toBe('saved');
+        expect(await standing()).toEqual(THERE);
+        expect(await decide(true, 'attended', 'no-show')).toBe('saved');
+        expect(await standing()).toEqual(MISSED);
+      });
+
+      it('Meetup no-show, our Here: a no-show at once; cleared, not one, but attended only once Meetup is corrected', async () => {
+        await meetupSays('NO_SHOW');
+        await mark('here');
+        expect(await standing()).toEqual({ ...MISSED, asked: 1 });
+        expect(await decide(false, 'no-show', 'here')).toBe('saved');
+        expect(await standing()).toEqual({ ...MISSED, noShows: 0 });
+        await meetupSays('ATTENDED');
+        expect(await standing()).toEqual(THERE);
+      });
+
+      it.each([
+        ['our no-show', 'ATTENDED', 'attended', 'no-show'],
+        ['our Here', 'NO_SHOW', 'no-show', 'here'],
+      ] as const)(
+        '%s, Meetup %s: forgiven by leadership without an answer, not a no-show and not attended',
+        async (_name, status, meetup, answer) => {
+          await meetupSays(status);
+          await mark(answer);
+          expect(await press(true, 'leadership', meetup)).toBe('saved');
+          expect(await standing()).toEqual(FORGIVEN);
+          expect(await press(false, 'leadership', meetup)).toBe('saved');
+          expect(await standing()).toEqual({ ...MISSED, asked: 1 });
+        },
+      );
+
+      it('a forgiven Meetup no-show marked Here afterwards counts again: the forgiveness goes with the change', async () => {
+        await meetupSays('NO_SHOW');
+        await mark('no-show');
+        expect(await press(true, 'host', 'no-show')).toBe('saved');
+        expect(await standing()).toEqual(FORGIVEN);
+        await mark('here');
+        expect(await standing()).toEqual({ ...MISSED, asked: 1 });
+      });
     });
 
     it.each([

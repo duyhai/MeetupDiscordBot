@@ -101,14 +101,22 @@ const base = (decision?: Decided, forgiven = false): NoShowPayload =>
         member: CASEY,
         counted: [
           { ...HIKE, source: 'both' },
-          ...(decision === 'count'
-            ? [{ ...GAMES, source: 'both' as const }]
-            : []),
+          ...(decision === 'were-there'
+            ? []
+            : [
+                {
+                  ...GAMES,
+                  source: decision ? ('both' as const) : ('meetup' as const),
+                },
+              ]),
         ],
-        ...(decision === 'count' && { classification: 'suspension' as const }),
+        ...(decision !== 'were-there' && {
+          classification: 'suspension' as const,
+        }),
       }),
       drew(forgiven),
       noShowCase(3, { member: FRAN, counted: [{ ...TEA, source: 'site' }] }),
+      noShowCase(4, { member: EDEN, counted: [{ ...TEA, source: 'site' }] }),
     ],
     cleared: [],
     departed: [],
@@ -182,12 +190,12 @@ function pages(
       suspendedAt: new Date('2026-10-02T00:00:00Z'),
     }),
   );
-  const rows = [CASEY, DREW, FRAN, GRAY].map((m, i) =>
+  const rows = [CASEY, DREW, FRAN, GRAY, EDEN].map((m, i) =>
     workspaceRow({
       id: i + 1,
       memberId: m.id,
       memberName: m.name,
-      classification: m === DREW ? 'suspension' : 'warning',
+      classification: m === DREW || m === CASEY ? 'suspension' : 'warning',
       ...(m === FRAN || m === GRAY
         ? { status: 'suspended' as const, suspensionRecordId: Number(m.id) }
         : {}),

@@ -540,12 +540,13 @@ describe('what leadership and Meetup said', () => {
     [
       'nothing yet, and Meetup says attended',
       { meetup: 'attended' },
-      'Meetup says they were there. This does not count unless the Leadership Team decides it does.',
+      'Meetup says they were there. This still counts as a no-show unless the Leadership Team decides they were there.',
     ],
     [
       'nothing yet: here on our site, no-show on Meetup',
       { answer: 'here', meetup: 'no-show' },
-      'Meetup says no-show. It does not count unless the Leadership Team decides it does. If Here is right, change it on Meetup too.',
+      'Meetup says no-show, so this counts as a no-show unless the Leadership Team decides they were there. ' +
+        'If Here is right, change it on Meetup too.',
     ],
     [
       'counted before the mark was changed',

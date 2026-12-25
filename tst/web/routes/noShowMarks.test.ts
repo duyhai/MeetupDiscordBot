@@ -327,10 +327,10 @@ describe('marks that differ, for leadership', () => {
     expect(live).toHaveBeenCalledExactlyOnceWith(['9005', '9019']);
     const part = section(page.raw);
     expect(words(part)).toContain(
-      'Marks that differ 1 to decide Our site and Meetup say different things about these people. They are not counted ' +
-        'until someone on the Leadership Team decides. Nothing is changed on Meetup. ' +
+      'Marks that differ 1 to decide Our site and Meetup say different things about these people. Each one counts as a no-show ' +
+        'unless someone on the Leadership Team decides they were there. Nothing is changed on Meetup. ' +
         '"Count as a no-show" also corrects our own check-in record. A mark on Meetup can only be changed on Meetup. ' +
-        'Sample Casey Not counted yet Sample Board Games Sep 13, 2026 ' +
+        'Sample Casey Counted Sample Board Games Sep 13, 2026 ' +
         'Our site: Here · Meetup: No-show Count as a no-show They were there',
     );
     expect(part).toContain('<details class="ui-collapsible" open>');
@@ -353,7 +353,7 @@ describe('marks that differ, for leadership', () => {
   });
 
   it.each([
-    [true, undefined, 'Will count', 'They were there'],
+    [true, undefined, 'Counted', 'They were there'],
     [false, undefined, 'They were there', 'Count as a no-show'],
     [true, 'count', 'Counted', 'They were there'],
     [false, 'were-there', 'They were there', 'Count as a no-show'],
@@ -441,16 +441,16 @@ describe('marks that differ, for leadership', () => {
       },
     });
     const first = section((await get(MONTH)).raw);
-    expect(first.match(/Not counted yet/g)).toHaveLength(50);
+    expect(first.match(/>Counted</g)).toHaveLength(50);
     expect(words(first)).toContain('53 to decide');
     expect(first).toContain(`href="${MONTH}?marks=2#marks"`);
     const second = section((await get(`${MONTH}?marks=2`)).raw);
-    expect(second.match(/Not counted yet/g)).toHaveLength(3);
+    expect(second.match(/>Counted</g)).toHaveLength(3);
     expect(words(second)).toContain('Previous Page 2');
     expect(second).toContain('name="marks" value="2"');
     // Past the end is the last page, never an empty one.
     expect(
-      section((await get(`${MONTH}?marks=9`)).raw).match(/Not counted yet/g),
+      section((await get(`${MONTH}?marks=9`)).raw).match(/>Counted</g),
     ).toHaveLength(3);
   });
 
@@ -612,7 +612,7 @@ describe('marks that differ, for a moderator', () => {
     const page = await get(MONTH);
     const part = section(page.raw);
     expect(words(part).trim()).toBe(
-      '1 mark differs between our site and Meetup. It is not counted yet. The Leadership Team is deciding.',
+      '1 mark differs between our site and Meetup. It counts as a no-show unless the Leadership Team decides they were there.',
     );
     expect(part).not.toMatch(/<a |<form|<button/);
     expect(page.text).not.toContain('Sample Drew');
@@ -627,7 +627,7 @@ describe('marks that differ, for a moderator', () => {
       live: { marks },
     });
     expect(words(section((await two.get(MONTH)).raw))).toContain(
-      '2 marks differ between our site and Meetup. They are not counted yet. The Leadership Team is deciding.',
+      '2 marks differ between our site and Meetup. They count as no-shows unless the Leadership Team decides they were there.',
     );
     const none = await setup({
       leader: false,
@@ -652,30 +652,43 @@ describe('marks that differ, for a moderator', () => {
 describe("a person's card", () => {
   it.each([
     [true, 'See marks that differ'],
-    [false, 'The Leadership Team is deciding.'],
-  ])('leadership %s: names the mark that waits', async (leader, end) => {
+    [false, 'The Leadership Team can decide they were there.'],
+  ])('leadership %s: names the mark that differs', async (leader, end) => {
     const { get } = await setup({ leader });
     const card = cardOf((await get(MONTH)).raw);
     expect(words(card)).toContain(
-      `1 more is not counted yet: Sample Board Games, Sep 13. Our site says here, Meetup says no-show. ${end}`,
+      `1 no-show counts though our site and Meetup differ: Sample Board Games, Sep 13. Our site says here, Meetup says no-show. ${end}`,
     );
     expect(card.includes('#marks"')).toBe(leader);
   });
 
-  it('says a decision is not in its numbers until the report has it', async () => {
-    const live = {
-      marks: [mark('9005', '1001', 'no-show'), mark('9019', '1001', 'no-show')],
-      decisions: [decision()],
-    };
-    const { get } = await setup({ live, leader: false });
+  it('they were there: the card says its numbers do not have the answer yet, until the report does', async () => {
+    const both = noShowCase(1, {
+      member: CASEY,
+      classification: 'suspension',
+      counted: [
+        { ...GAMES, source: 'meetup' },
+        { ...HIKE, source: 'both' },
+      ],
+    });
+    const row = { classification: 'suspension' as const };
+    const live = { decisions: [decision({ counts: false })] };
+    const { get } = await setup({
+      live,
+      leader: false,
+      row,
+      payload: payload({ cases: [both] }),
+    });
     const text = words(cardOf((await get(MONTH)).raw));
     expect(text).toContain(
       'An answer about Sample Board Games, Sep 13 is not in the report yet.',
     );
-    expect(text).not.toContain('not counted yet');
+    expect(text).not.toContain('counts though');
     const after = await setup({
       live,
-      payload: payload({ differences: [difference({ decision: 'count' })] }),
+      payload: payload({
+        differences: [difference({ decision: 'were-there' })],
+      }),
     });
     expect(words(cardOf((await after.get(MONTH)).raw))).not.toContain(
       'in the report yet',

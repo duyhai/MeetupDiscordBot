@@ -8,8 +8,8 @@
  * The rule is the report's own (merge.ts), read the other way round:
  * - a no-show that counts: not there;
  * - forgiven: it does not count against them, but they were still not there;
- * - our site and Meetup contradict each other: there, until leadership
- *   counts it. "They were there": there.
+ * - our no-show against Meetup's "attended": not there either, unless
+ *   leadership says "They were there".
  *
  * Nothing is taken out, and none of our tables is read, while the switch
  * `no-shows-both-sources` or check-in is off (facts.ts).
@@ -22,7 +22,7 @@ import { withDeadline } from '../../util/deadline.js';
 import type { EventStatus } from '../client/meetup/types.js';
 import { isCancelledEvent } from '../helpers/countedEvents.js';
 import { openAttendanceFacts } from './facts.js';
-import { Known, noShowKey, settle } from './merge.js';
+import { Known, differenceCounts, noShowKey, settle } from './merge.js';
 
 const logger = new Logger({ name: 'noShowAttendance' });
 
@@ -54,13 +54,15 @@ export function wasNotThere(known: Known): boolean {
     return true;
   }
   if (settled?.kind === 'difference') {
-    return settled.decision === 'count';
+    return differenceCounts(settled);
   }
-  // Forgiving settles whether it counts against them, not whether Meetup's
-  // "attended" was right: only leadership's count does that.
+  // Forgiving settles whether it counts against them, not whether they came.
+  // Against Meetup's "attended", leadership's answer does, and without one
+  // our mark; a late drop-out is no mark.
   return (
     settled?.kind === 'forgiven' &&
-    (known.meetup !== 'attended' || known.decision?.counts === true)
+    (known.meetup !== 'attended' ||
+      (known.decision?.counts ?? settled.siteSays !== 'late-drop'))
   );
 }
 

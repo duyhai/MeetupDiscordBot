@@ -97,12 +97,14 @@ const only = (payload: NoShowPayload, side: LiveSide): MarkEntry => {
 };
 
 describe('a difference, as it is now', () => {
-  it('nobody decided it: it waits', () => {
+  it('nobody decided it: it counts, and leadership is asked', () => {
     expect(only(report({ differences: [difference()] }), live())).toEqual({
       event: event('9005'),
       member: member('1001'),
-      now: 'waiting',
-      inReport: 'waiting',
+      now: 'counted',
+      inReport: 'counted',
+      undecided: true,
+      wasUndecided: true,
       behind: false,
       changed: false,
       meetupSays: 'no-show',
@@ -115,7 +117,7 @@ describe('a difference, as it is now', () => {
   });
 
   it.each([
-    [undefined, true, 'counted', true],
+    [undefined, true, 'counted', false],
     [undefined, false, 'were-there', true],
     ['count', true, 'counted', false],
     ['count', false, 'were-there', true],
@@ -134,6 +136,7 @@ describe('a difference, as it is now', () => {
       expect(entry).toMatchObject({
         now,
         behind,
+        undecided: false,
         changed: false,
         again: false,
         siteSays: 'here',
@@ -153,21 +156,23 @@ describe('a difference, as it is now', () => {
     ).toMatchObject({ now: 'counted', again: true, siteSays: 'matched' });
   });
 
-  it('our mark changed since the report: settled without anybody, or still waiting', () => {
+  it('our mark changed since the report: settled without anybody, or still asked', () => {
     const payload = report({ differences: [difference()] });
     expect(only(payload, live('no-show'))).toMatchObject({
       now: 'counted',
-      behind: true,
+      behind: false,
+      undecided: false,
       changed: true,
     });
     expect(only(payload, live('not-sure'))).toMatchObject({
-      now: 'waiting',
+      now: 'counted',
+      undecided: true,
       changed: false,
       siteSays: 'not-sure',
     });
   });
 
-  it('one that dropped out late still differs from Meetup', () => {
+  it('one that dropped out late still differs from Meetup, and waits', () => {
     expect(
       only(
         report({
@@ -177,7 +182,7 @@ describe('a difference, as it is now', () => {
         }),
         live(null),
       ),
-    ).toMatchObject({ now: 'waiting', siteNow: 'late-drop' });
+    ).toMatchObject({ now: 'waiting', undecided: true, siteNow: 'late-drop' });
   });
 });
 
@@ -214,11 +219,13 @@ describe('a counted one, as it is now', () => {
     },
   );
 
-  it('the host marked them here since: it waits for leadership', () => {
+  it('the host marked them here since: it still counts, and leadership is asked', () => {
     expect(only(counted('meetup'), live('here'))).toMatchObject({
-      now: 'waiting',
+      now: 'counted',
       differs: true,
-      changed: true,
+      undecided: true,
+      behind: false,
+      changed: false,
     });
   });
 

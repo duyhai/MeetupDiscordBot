@@ -99,21 +99,22 @@ describe('/meetup_run_noshow_report with both places', () => {
     expect(said()).not.toContain('differ');
   });
 
-  it('never says "none recorded" while one waits for a decision', async () => {
+  it('lists a no-show on Meetup that our site has as here, and says so', async () => {
     ours([[A, '1001', 'here']]);
     await report();
-    expect(attached()).toBe('');
+    expect(attached()).toContain('Sample 1001');
     expect(said()).not.toContain('No no-shows recorded');
     expect(said()).toContain('1 mark differs between our site and Meetup');
   });
 
-  it('says beside the report that some wait', async () => {
+  it('lists it beside our own no-show, and says how many differ', async () => {
     ours([
       [A, '1001', 'here'],
       [B, '1002', 'no-show'],
     ]);
     await report();
-    expect(attached()).not.toContain('Sample 1001');
+    expect(attached()).toContain('Sample 1001');
+    expect(attached()).toContain('Sample 1002');
     expect(said()).toContain('1 mark differs between our site and Meetup');
   });
 
@@ -147,7 +148,7 @@ describe('what waits, in both commands', () => {
 });
 
 describe('/meetup_get_noshow_event_stats with both places', () => {
-  it('counts each once, and says what waits', async () => {
+  it('counts each once, and says what differs', async () => {
     ours([
       [A, '1001', 'no-show'],
       [B, '1002', 'no-show'],
@@ -159,7 +160,7 @@ describe('/meetup_get_noshow_event_stats with both places', () => {
     state.events.length = 0;
     ours([[A, '1001', 'here']]);
     await stats();
-    expect(attached()).toContain('**Total: 0**');
+    expect(attached()).toContain('**Total: 1**');
     expect(attached()).toContain('1 mark differs between our site and Meetup');
   });
 

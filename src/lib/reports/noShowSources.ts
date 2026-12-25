@@ -32,6 +32,8 @@ import {
   NoShowForgiveness,
   NoShowSource,
   SiteMark,
+  SiteSays,
+  differenceCounts,
   mergeNoShows,
   noShowKey,
 } from '../noShows/merge.js';
@@ -101,7 +103,12 @@ export interface MergedMonth {
  */
 export function waitingDifferencesText(
   differences:
-    | readonly { event: { id: string }; decision?: unknown; again?: true }[]
+    | readonly {
+        event: { id: string };
+        siteSays: SiteSays;
+        decision?: 'count' | 'were-there';
+        again?: true;
+      }[]
     | undefined,
   monthEventIds: readonly string[],
 ): string {
@@ -109,13 +116,21 @@ export function waitingDifferencesText(
   const month = waiting.filter((d) => monthEventIds.includes(d.event.id));
   const older = waiting.length - month.length;
   const lines: string[] = [];
-  if (month.length === 1) {
+  const counting = month.filter(differenceCounts).length;
+  if (counting > 0) {
     lines.push(
-      '1 mark differs between our site and Meetup. It is not counted until the Leadership Team decides.',
+      counting === 1
+        ? '1 mark differs between our site and Meetup. It counts as a no-show unless the Leadership Team decides they were there.'
+        : `${counting} marks differ between our site and Meetup. ` +
+            'They count as no-shows unless the Leadership Team decides they were there.',
     );
-  } else if (month.length > 1) {
+  }
+  const dropped = month.length - counting;
+  if (dropped > 0) {
     lines.push(
-      `${month.length} marks differ between our site and Meetup. They are not counted until the Leadership Team decides.`,
+      dropped === 1
+        ? '1 late drop-out differs from Meetup. It is not counted until the Leadership Team decides.'
+        : `${dropped} late drop-outs differ from Meetup. They are not counted until the Leadership Team decides.`,
     );
   }
   if (older > 0) {
@@ -147,7 +162,7 @@ const meetupMarks = (eventId: string, rsvps: readonly Rsvp[]): MeetupMark[] =>
  * event. Nothing for an event before the switch was first on, or one that is
  * not in `events`. Our no-shows and late drops also wait until Meetup says
  * the event is past, and never count for a cancelled one. "Here" and
- * "forgiven" do not wait: they can only hold a no-show back. Leadership's
+ * "forgiven" do not wait: neither makes anyone a no-show. Leadership's
  * "count" waits like a no-show does; forgiving works for any of the events,
  * also for a no-show on Meetup from before the switch.
  */

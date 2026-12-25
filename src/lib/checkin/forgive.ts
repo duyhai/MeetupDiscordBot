@@ -25,7 +25,7 @@ export type NoShowSide = Pick<LiveSide, 'since' | 'decisions' | 'forgiveness'>;
  * - `counted-before`: the same, and our mark was changed to here since.
  * - `were-there`: leadership found that they were there.
  * - `meetup-no-show`, `meetup-there`: Meetup says that, our mark the
- *   opposite, and it counts nowhere until leadership decides.
+ *   opposite. It counts, unless leadership decides that they were there.
  */
 export type HostNoShowKind =
   | 'counts'
