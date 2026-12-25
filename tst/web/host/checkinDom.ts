@@ -10,6 +10,7 @@ export interface El {
   hidden: boolean;
   className: string;
   textContent: string | null;
+  firstChild: object | null;
   parentElement: El | null;
   getAttribute(name: string): string | null;
   setAttribute(name: string, value: string): void;
@@ -38,6 +39,7 @@ export interface Win {
   setTimeout: unknown;
   clearTimeout: unknown;
   navigator: object;
+  location: { search: string };
   localStorage: {
     getItem(key: string): string | null;
     setItem(key: string, value: string): void;

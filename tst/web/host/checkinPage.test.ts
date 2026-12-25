@@ -321,7 +321,7 @@ describe('checkinBody once people are marked', () => {
   it('after "not sure" the host is told there is nothing else to do, when the note went', () => {
     const p = page({
       marks: MID_MARKS,
-      notes: [{ kind: 'not-sure', memberId: idOf('Kai') }],
+      notes: [{ id: '1', kind: 'not-sure', memberId: idOf('Kai') }],
     });
     expect(p.card('Kai')?.textContent).toContain('Here, not sure');
     expect(p.card('Kai')?.textContent?.replace(/\s+/g, ' ')).toContain(
@@ -429,7 +429,7 @@ describe('checkinBody once people are marked', () => {
     ).toBe(linh.card('Linh'));
   });
 
-  it('nothing on the page floats over it', () => {
+  it('nothing on the page floats over it but the line about a refused mark', () => {
     for (const view of [
       { marks: MID_MARKS },
       { marks: ALL_MARKS, now: AFTER },
@@ -438,12 +438,18 @@ describe('checkinBody once people are marked', () => {
       const p = page(view, { marked: idOf('Bao'), noted: 'sent' });
       expect(p.all('.ci-toast')).toHaveLength(0);
     }
-    // No check-in rule takes anything out of the flow to sit over the page.
+    // One check-in rule keeps something in sight while the page scrolls: the
+    // line that names a refused mark, hidden until there is one.
     const rules = STYLE.value.match(/[^{}]*\.ci-[^{}]*\{[^}]*\}/g) ?? [];
     expect(rules.length).toBeGreaterThan(40);
     expect(
-      rules.filter((rule) => /position:\s*(fixed|sticky)/.test(rule)),
-    ).toEqual([]);
+      rules
+        .filter((rule) => /position:\s*(fixed|sticky)/.test(rule))
+        .map((rule) => /[^{]*/.exec(rule)?.[0].trim()),
+    ).toEqual(['.ci-told']);
+    const calm = page({ marks: MID_MARKS }).all('[data-ci-told]');
+    expect(calm).toHaveLength(1);
+    expect(calm[0].hasAttribute('hidden')).toBe(true);
   });
 
   it('no confirmation for someone who is not marked or not on the list', () => {
@@ -456,7 +462,9 @@ describe('checkinBody once people are marked', () => {
   });
 
   it('a note about a no-photo person is offered once', () => {
-    const p = page({ notes: [{ kind: 'pass-on', memberId: idOf('Riya') }] });
+    const p = page({
+      notes: [{ id: '1', kind: 'pass-on', memberId: idOf('Riya') }],
+    });
     expect(p.labels()).not.toContain(
       'Tell leadership quietly about Sample Riya',
     );
@@ -480,11 +488,11 @@ describe('checkinBody: someone not on the list', () => {
     );
   });
 
+  const note = { id: '7', kind: 'not-on-list' as const, memberId: null };
+  const add = { id: '8', kind: 'not-on-list-add' as const, memberId: null };
+
   it('after sending: thanks, an optional short note, and another person', () => {
-    const p = page(
-      { notes: [{ kind: 'not-on-list', memberId: null }] },
-      { noted: 'sent' },
-    );
+    const p = page({ notes: [note] }, { noted: 'sent', note: '7' });
     expect(p.words).toContain('Thanks. Leadership has been told.');
     expect(p.words).toContain(
       'Carry on with the event. You do not need to say anything to the person.',
@@ -494,17 +502,23 @@ describe('checkinBody: someone not on the list', () => {
     expect(input?.closest('label')?.textContent).toContain(
       'A short note (optional)',
     );
+    // The words say which note they are for.
+    expect(
+      input
+        ?.closest('form')
+        ?.querySelector('input[name=note]')
+        ?.getAttribute('value'),
+    ).toBe('7');
     expect(p.all('.ci-extra button').map((b) => b.textContent?.trim())).toEqual(
       ['Add to the note', 'Tell leadership about another person'],
     );
   });
 
   it('words can be added to a note three times; then the field is gone', () => {
-    const note = { kind: 'not-on-list' as const, memberId: null };
-    const add = { kind: 'not-on-list-add' as const, memberId: null };
-    const two = page({ notes: [note, add, add] }, { noted: 'sent' });
+    const sent = { noted: 'sent' as const, note: '7' };
+    const two = page({ notes: [note, add, add] }, sent);
     expect(two.all('.ci-extra input[name=text]')).toHaveLength(1);
-    const three = page({ notes: [note, add, add, add] }, { noted: 'sent' });
+    const three = page({ notes: [note, add, add, add] }, sent);
     expect(three.all('.ci-extra input[name=text]')).toHaveLength(0);
     expect(three.words).toContain('Thanks. Leadership has been told.');
     expect(
@@ -512,8 +526,8 @@ describe('checkinBody: someone not on the list', () => {
     ).toEqual(['Tell leadership about another person']);
     // A new note starts a new count, and additions never use up the five.
     const next = page(
-      { notes: [note, add, add, add, note] },
-      { noted: 'sent' },
+      { notes: [note, add, add, add, { ...note, id: '9' }] },
+      { noted: 'sent', note: '9' },
     );
     expect(next.all('.ci-extra input[name=text]')).toHaveLength(1);
     const many = page({ notes: [note, add, add, add, note, add, add, add] });
@@ -521,8 +535,34 @@ describe('checkinBody: someone not on the list', () => {
     expect(many.all('.ci-extra button')).toHaveLength(1);
   });
 
+  it("no field when somebody else's note came after this one, or it is not known which note this is", () => {
+    const notes = [note, { ...note, id: '9' }];
+    const older = page({ notes }, { noted: 'sent', note: '7' });
+    expect(older.all('.ci-extra input[name=text]')).toHaveLength(0);
+    expect(older.words).toContain(
+      'Another person was reported after this one, so no words can be added to this note.',
+    );
+    expect(
+      older.all('.ci-extra button').map((b) => b.textContent?.trim()),
+    ).toEqual(['Tell leadership about another person']);
+    const unknown = page({ notes }, { noted: 'sent' });
+    expect(unknown.all('.ci-extra input[name=text]')).toHaveLength(0);
+    expect(unknown.words).not.toContain('Another person was reported');
+  });
+
+  it('Change keeps the note the page is about', () => {
+    const p = page(
+      { notes: [note], marks: MID_MARKS },
+      { noted: 'sent', note: '7' },
+    );
+    expect(
+      p.document.querySelector('[data-ci-change]')?.getAttribute('href'),
+    ).toContain('noted=1&note=7');
+  });
+
   it('past the limit it says leadership already has the notes, and offers no button', () => {
-    const five = Array.from({ length: 5 }, () => ({
+    const five = Array.from({ length: 5 }, (_, i) => ({
+      id: String(i + 1),
       kind: 'not-on-list' as const,
       memberId: null,
     }));
