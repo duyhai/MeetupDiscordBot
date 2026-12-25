@@ -285,9 +285,8 @@ export function hostLoginPage(
         pose: 'hello' as const,
         heading: 'Welcome back',
         lede: 'For members who have hosted with us, and for linked members to see their 1.5 Gen Wrapped.',
-        small: html`We use your Meetup account, the one you RSVP with. Hosts can
-        link Discord after signing in. Everyone else links from our Discord
-        server.`,
+        small: html`We use your Meetup account, the one you RSVP with. If your
+        accounts are not linked yet, you can link them after you sign in.`,
       };
   return hostLayout({
     title: 'Sign in',
@@ -336,11 +335,6 @@ export const HOST_ERROR_MESSAGES = {
 
 export type HostErrorStatus = keyof typeof HOST_ERROR_MESSAGES;
 
-/** Shown instead of the 403 text when a Meetup sign-in has no Discord link. */
-export const NOT_LINKED_MEETUP_MESSAGE =
-  'Your Meetup account is not linked to Discord yet. Press Verify (Link Meetup ' +
-  'Account) in our Discord server to link it, then sign in again.';
-
 /**
  * Shown when a sign-in from a pay link is not admitted. One text for every
  * reason, so it says nothing about the event or the person.
@@ -348,10 +342,6 @@ export const NOT_LINKED_MEETUP_MESSAGE =
 export const PAY_LINK_REFUSED_MESSAGE =
   "We can't show you how to pay for this event yet. If you have not RSVP'd " +
   'on Meetup, do that first, then open the pay link again.';
-
-/** Shown instead of the 403 text when a Discord sign-in has no Meetup link. */
-export const NOT_LINKED_MESSAGE =
-  'Your Discord account is not linked to Meetup yet. Sign in with Meetup instead, or press Verify in our Discord server to link it.';
 
 export function hostErrorPage(
   status: HostErrorStatus,

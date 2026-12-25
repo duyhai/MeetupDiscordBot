@@ -59,6 +59,7 @@ export function makeHostDeps(overrides: Partial<HostRouterDeps> = {}): {
       }),
       fetchSelf: vi.fn().mockResolvedValue(MEETUP_SELF),
     },
+    linkMeetup: vi.fn().mockResolvedValue({ kind: 'unavailable' }),
     sessionSecret: SECRET,
     origin: ORIGIN,
     audit: vi.fn().mockResolvedValue(true),

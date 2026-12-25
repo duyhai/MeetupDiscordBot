@@ -538,6 +538,12 @@ table.records td.rec-text,table.records td.rec-member,table.records td.rec-dates
 table.records th.rec-text{min-width:7rem}table.records th.rec-member{min-width:6rem}}
 table.records .rec-actions{margin-top:var(--s2)}
 .nowrap{white-space:nowrap}
+/* "Signed in to Discord as NAME. Not you?" on staff pages: a form, for its sign-out button drawn as a link. */
+form.signed-in-as{margin:0 0 var(--s3);color:var(--muted)}form.signed-in-as strong{overflow-wrap:anywhere}
+:root:root button.as-link,:root:root button.as-link:hover,:root:root button.as-link:active{display:inline;min-height:0;padding:0;
+border:0;border-radius:0;box-shadow:none;transform:none;background:transparent;color:var(--accent);font-weight:inherit;
+white-space:nowrap;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:2px}
+:root:root .note button.as-link{color:inherit}
 ul.rec-edits{margin:var(--s1) 0;font-size:var(--t-sm)}
 /* Staff comments under a record's notes: one per block, its line breaks kept, long words broken. */
 ul.rec-comments{list-style:none;margin:var(--s2) 0 0;padding:0;font-size:var(--t-sm)}
@@ -1756,6 +1762,8 @@ body.has-side>main{padding-left:var(--s5);padding-right:var(--s2)}}
 .home .needs-row{padding:var(--s3) 0}
 .home .needs-row .button{margin-left:auto}
 .home .needs-what .muted{font-size:var(--t-sm)}
+.home .needs-under{flex:1 0 100%;min-width:0;padding-left:calc(.6rem + var(--s3))}
+.home .needs-under>:last-child{margin-bottom:0}
 .home-info>summary{min-height:28px;padding:0;display:flex;align-items:center;gap:var(--s2);list-style:none;cursor:pointer}
 .home-info>summary::-webkit-details-marker{display:none}
 .home-info{margin:0 0 var(--s3)}

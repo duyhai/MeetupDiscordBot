@@ -170,6 +170,7 @@ describe('host tier re-check', () => {
     resolve.mockResolvedValue({
       kind: 'refused',
       reason: 'blacklisted',
+      linked: true,
     });
     now = TEN_MIN;
     expect((await req.get('/host').set('Cookie', first)).status).toBe(403);
