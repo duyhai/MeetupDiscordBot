@@ -101,6 +101,8 @@ export interface ReusedPictureResult {
   plain: number;
   /** Not a profile photo on Meetup's photo host: never downloaded. */
   notAllowed: number;
+  /** People on the roster whose status is not known: left for a later day. */
+  unknown: number;
   matches: number;
   /** Ban photos that matched too many members to mean anything. */
   shared: number;
@@ -115,6 +117,7 @@ const nothing = (): ReusedPictureResult => ({
   unreadable: 0,
   plain: 0,
   notAllowed: 0,
+  unknown: 0,
   matches: 0,
   shared: 0,
   posted: 0,
@@ -157,17 +160,26 @@ interface MemberPicture {
 }
 
 /**
- * Every member's current picture that may be downloaded. Not of people on the
- * roster who are clearly not in the group: the alert says that they are.
+ * Every member's current picture that may be downloaded. Only of people who
+ * are in the group: the alert says that they are. `unknown` are those whose
+ * status Meetup did not say, `members` how many are in the group.
  */
 function picturesOf(roster: readonly MeetupGroupMember[]): {
   pictures: Map<string, MemberPicture>;
   notAllowed: number;
+  unknown: Set<string>;
+  members: number;
 } {
   const pictures = new Map<string, MemberPicture>();
+  const unknown = new Set<string>();
+  let members = 0;
   let notAllowed = 0;
   for (const [memberId, { member, standing }] of readRoster(roster)) {
-    const photo = standing === 'out' ? null : member.memberPhoto;
+    if (standing === 'unknown') {
+      unknown.add(memberId);
+    }
+    members += standing === 'in' ? 1 : 0;
+    const photo = standing === 'in' ? member.memberPhoto : null;
     if (photo && MEMBER_ID.test(memberId)) {
       const photoId = String(photo.id ?? '');
       const urls = [photo.standardUrl, photo.thumbUrl].filter(isMemberPhotoUrl);
@@ -182,7 +194,7 @@ function picturesOf(roster: readonly MeetupGroupMember[]): {
       }
     }
   }
-  return { pictures, notAllowed };
+  return { pictures, notAllowed, unknown, members };
 }
 
 /** The first size within the byte cap, 'too-large' when none is, null on a failure. */
@@ -263,9 +275,16 @@ export async function runReusedPictureDaily(
   if (roster === undefined || roster.length === 0 || signal?.aborted) {
     return result;
   }
-  const { pictures, notAllowed } = picturesOf(roster);
+  const { pictures, notAllowed, unknown, members } = picturesOf(roster);
+  result.unknown = unknown.size;
+  // Nor does one on which nobody is known to be in the group.
+  if (members === 0) {
+    return result;
+  }
   result.notAllowed = notAllowed;
   const stored = await repo.memberHashes();
+  // Left as they are for a day on which their status is known.
+  unknown.forEach((id) => stored.delete(id));
   const outdated = [...stored]
     .filter(([id, { photoId }]) => pictures.get(id)?.photoId !== photoId)
     .map(([id]) => id);
@@ -398,7 +417,8 @@ export async function runReusedPictureDailySafely(
         `Reused picture check: ${r.bans} ban photos, ${r.checked} pictures ` +
           `checked, ${r.waiting} waiting, ${r.failed} failed, ` +
           `${r.unreadable} unreadable, ${r.plain} plain, ` +
-          `${r.notAllowed} not allowed, ${r.matches} matches, ` +
+          `${r.notAllowed} not allowed, ${r.unknown} of unknown status, ` +
+          `${r.matches} matches, ` +
           `${r.shared} shared by many, ${r.posted} posted`,
       );
     }

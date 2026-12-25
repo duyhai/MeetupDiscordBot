@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   buildBanAlertIndex,
-  isOneWord,
+  isCommonName,
   buildBanIndex,
   matchSubject,
   namesNearMatch,
@@ -402,7 +402,7 @@ describe('matchSubject', () => {
   });
 });
 
-describe('isOneWord', () => {
+describe('isCommonName', () => {
   it.each([
     'Sample',
     ' sample. ',
@@ -410,11 +410,15 @@ describe('isOneWord', () => {
     'Sam-ple',
     'O\u2019Sample',
     'S',
-    '\u5c0f\u660e',
-    '\ubbfc\uc218',
+    'Samplekay',
+    '\u660e',
+    '\ubbfc',
     '\u3055\u304f\u3089',
+    '\u30b5\u30af\u30e9',
+    // Letters that show as nothing are no full name.
+    '\u3164\u3164',
   ])('%s is', (name) => {
-    expect(isOneWord(name)).toBe(true);
+    expect(isCommonName(name)).toBe(true);
   });
 
   it.each([
@@ -422,12 +426,19 @@ describe('isOneWord', () => {
     'Sample K',
     'K. Sample',
     'Sample.Person',
+    // Full names of scripts that put no space in one.
+    '\u5c0f\u660e',
     '\u738b\u5c0f\u660e',
+    '\u4f50\u3005\u6728',
+    '\u5c71\u7530\u3055\u304f\u3089',
+    '\u5c71\u7530\u30b5\u30af\u30e9',
+    ' \u5c71\u7530\u3055\u304f\u3089\u{1F338}',
+    '\ubbfc\uc218',
     '\uae40\ubbfc\uc218',
     '\u738b \u660e',
     '',
   ])('%s is not', (name) => {
-    expect(isOneWord(name)).toBe(false);
+    expect(isCommonName(name)).toBe(false);
   });
 });
 
@@ -443,13 +454,25 @@ describe('buildBanAlertIndex', () => {
   ];
   const alerts = buildBanAlertIndex(list);
 
-  it('leaves out one-word names, and only those', () => {
+  it('leaves out the names that are too common, and only those', () => {
     const named = (name: string) => matchSubject(alerts, { name });
     expect(named('Sample')).toEqual([]);
     expect(named('sample!')).toEqual([]);
     expect(named('Sample K.')).toEqual([{ banId: 3, reason: 'name' }]);
     expect(named('Person Sample')).toEqual([{ banId: 3, reason: 'name' }]);
   });
+
+  it.each(['\u5c0f\u660e', '\ubbfc\uc218', '\u5c71\u7530\u3055\u304f\u3089'])(
+    'keeps the full name %s',
+    (name) => {
+      const index = buildBanAlertIndex([
+        { banId: 5, meetupIds: ['1003'], discordIds: [], names: [name] },
+      ]);
+      expect(matchSubject(index, { name })).toEqual([
+        { banId: 5, reason: 'name' },
+      ]);
+    },
+  );
 
   it('keeps every id', () => {
     expect(matchSubject(alerts, { meetupId: '1002', name: 'Sample' })).toEqual([

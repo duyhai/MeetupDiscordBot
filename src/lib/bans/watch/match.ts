@@ -137,27 +137,29 @@ interface NameKey {
   longest: number;
   /** Latin letters and digits only: the one case a typo is looked for. */
   latin: boolean;
-  /** See isOneWord. */
-  oneWord: boolean;
+  /** See isCommonName. */
+  common: boolean;
 }
 
 /** An apostrophe or hyphen inside a word. */
 const INSIDE_WORD = /(?<=[\p{L}\p{M}])['\u2018\u2019`\u2010\u2011-](?=\p{L})/gu;
-/** Three or more Chinese characters or Korean syllables. */
-const UNSPACED_FULL_NAME = /^(?:\p{Script=Han}{3,}|\p{Script=Hangul}{3,})$/u;
+/** Full names in scripts that put no space in one: Chinese, Korean, Japanese. */
+const UNSPACED_FULL_NAMES = [
+  /^\p{Script=Han}{2,}$/u,
+  /^[\uac00-\ud7a3]{2,}$/u,
+  /^(?=.*\p{Script=Han})[\p{Script=Han}\p{scx=Hiragana}\p{scx=Katakana}]{2,}$/u,
+];
 
 /**
- * Whether a name is a single word: most often a given name, which many
- * people share. Case, punctuation and symbols around it do not count, and an
- * apostrophe or a hyphen does not make two words of one. A second part, also
- * an initial, does. A Chinese or Korean name of three or more characters is a
- * full name, as those are written without a space.
+ * Whether a ban's name says too little about who somebody is to alert on it.
+ * Which names those are, script by script, is in the tests of this function.
  */
-export function isOneWord(name: string): boolean {
+export function isCommonName(name: string): boolean {
   const text = name.normalize('NFKC');
+  const letters = text.replace(/[^\p{L}\p{M}]+/gu, '');
   return (
     tokensOf(text.replace(INSIDE_WORD, '')).length === 1 &&
-    !UNSPACED_FULL_NAME.test(text.replace(/[^\p{L}\p{M}]+/gu, ''))
+    !UNSPACED_FULL_NAMES.some((full) => full.test(letters))
   );
 }
 
@@ -170,7 +172,7 @@ function keyOf(text: string): NameKey {
     words: lengths.filter((length) => length >= 2).length,
     longest: Math.max(0, ...lengths),
     latin: tokens.every((token) => LATIN_ONLY.test(token)),
-    oneWord: isOneWord(text),
+    common: isCommonName(text),
   };
 }
 
@@ -322,10 +324,9 @@ export function buildBanIndex(list: readonly BanWatchEntry[]): BanIndex {
 }
 
 /**
- * buildBanIndex for alerts: a ban's one-word names (isOneWord) are left out,
- * so such a name alone never raises one, also when the two are identical.
- * Ids, and the ban's other names, count as ever. For a page that a person
- * reads through, use buildBanIndex.
+ * buildBanIndex for alerts: names too common to alert on are left out
+ * (isCommonName; the tests say which). Ids, and a ban's other names, count as
+ * ever. For a page that a person reads through, use buildBanIndex.
  */
 export function buildBanAlertIndex(list: readonly BanWatchEntry[]): BanIndex {
   const index = buildBanIndex(list);
@@ -334,7 +335,7 @@ export function buildBanAlertIndex(list: readonly BanWatchEntry[]): BanIndex {
     names: index.names
       .map(({ banId, keys }) => ({
         banId,
-        keys: keys.filter(({ oneWord }) => !oneWord),
+        keys: keys.filter(({ common }) => !common),
       }))
       .filter(({ keys }) => keys.length > 0),
   };

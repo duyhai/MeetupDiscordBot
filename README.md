@@ -437,13 +437,15 @@ imported; ones already stored stay as they are and can still be lifted.
     roster the sweep just fetched (every member's id and name, every day;
     Meetup's roster also holds people who are not in the group, so only the
     statuses ACTIVE and LEADER count as members, and someone it lists as
-    asking to join is checked as a join request), the
+    asking to join is checked as a join request; one on which nobody is known
+    to be a member counts as not read), the
     upcoming RSVPs of banned ids that are in the group (at most 25 members a
     run and 5 pages each; a stored cursor moves on past the members that were
     reached, so each has a turn; a member whose read fails is skipped, and
     asked after the others from then on, on up to 5 places of the 25; after 3
-    failed runs in a row the log says so), and pending join requests (anyone
-    already on the roster is dropped from that answer). Then, by id only, who
+    failed runs in a row the log says so), and pending join requests (members
+    are dropped from that answer; someone else on the roster is alerted from
+    it for an id only). Then, by id only, who
     is in the server (at most 25 lookups a run, with a cursor of its own; one
     lookup that fails loses only that id, until its next turn): the Discord
     ids on a ban, the accounts whose stored link to a Meetup account matches
@@ -617,7 +619,9 @@ imported; ones already stored stay as they are and can still be lifted.
     page acts on anyone. This list does not compare photos.
     "First seen" is the day the bot first saw someone, not the day they
     joined. Someone the roster has who is not in the group is not listed until
-    they are. Pictures are the ones the sweep already stores; their addresses
+    they are; someone who was already on the roster without being a member
+    when this rule came in is not shown as new when they join. Ban alerts do
+    cover them. Pictures are the ones the sweep already stores; their addresses
     hold a row number, never a Meetup id.
     The list is `member_new_sightings`, one row per person, written inside
     the sweep before it stores any baseline; `member_new_sighting_runs` has
@@ -792,8 +796,9 @@ imported; ones already stored stay as they are and can still be lifted.
   notices within 25 pictures and does the same.
   - *When.* Once a day, after the identity digest is posted and marked done,
     on the roster that sweep fetched (`src/lib/bans/pictures/daily.ts`, called
-    from `digest.ts`), without the people on it who are not in the group. At most 500 new pictures and 4 minutes a run, one at a
-    time; a stored cursor carries on the next day until everyone is covered.
+    from `digest.ts`), and only of the people on it who are in the group. Who
+    has no known status that day is left for a later one. At most 500 new
+    pictures and 4 minutes a run, one at a time; a stored cursor carries on the next day until everyone is covered.
     The cursor is saved, and the member marked as looked at, before each
     picture is read, so one that takes the process down is not tried again
     until it changes.

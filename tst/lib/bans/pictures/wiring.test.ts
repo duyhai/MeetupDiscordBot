@@ -69,6 +69,7 @@ const roster = [
     id: '2002',
     name: 'Sample Person',
     username: null,
+    status: 'ACTIVE',
     memberPhoto: {
       id: 'p1',
       thumbUrl: 'https://secure.meetupstatic.com/photos/member/a/thumb.jpeg',

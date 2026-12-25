@@ -82,7 +82,7 @@ describe('checkBanLive', () => {
   });
 
   it.each(['verify', 'link', 'server-join'] as const)(
-    'at a %s a one-word name on a ban says nothing, an id still does',
+    'at a %s names are compared as for the daily alerts, ids as ever',
     async (source) => {
       const { deps, reported } = fakeDeps({
         watchList: vi.fn(async () => [{ ...BAN, names: ['Sample'] }]),
