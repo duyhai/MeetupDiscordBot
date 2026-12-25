@@ -409,8 +409,9 @@ function actionFor(
   if (unfinished) {
     return html`${retry}
       <p>
-        If Meetup lists them and the event is right as it is now, you can accept
-        it without another try.
+        If Meetup lists them and nothing else changed, this finishes by itself,
+        usually within 15 minutes (10 AM to 8 PM Pacific). If the event is right
+        as it is now, you can also accept it without another try.
       </p>
       ${buttonForm(
         COHOST_PATHS.confirm,

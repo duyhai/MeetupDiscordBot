@@ -163,6 +163,8 @@ function refuse(
   status: number,
   message: string,
   list?: SafeUrl,
+  /** What the host typed and was not sent, so it is not lost with the page. */
+  words?: string,
 ): void {
   hostPage(res, {
     title: 'Check-in',
@@ -170,6 +172,7 @@ function refuse(
     body: html`<div class="card">
       <h1>Check-in</h1>
       <p class="note attn">${message}</p>
+      ${words ? html`<p class="ci-unsent">Your words: ${words}</p>` : ''}
       ${list ? html`<a class="button ghost" href="${list}">Back to check-in</a>` : ''}
     </div>`,
   });
@@ -533,15 +536,25 @@ export function registerCheckinRoutes(
     hostId: access.session.userId,
   });
 
-  const send = async (note: CheckinNote) =>
-    sendCheckinNote(
+  /** `noteId`: the note that added words are for. Gives back the new note's id. */
+  const send = async (note: CheckinNote, noteId?: string) => {
+    let id: string | undefined;
+    const sent = await sendCheckinNote(
       {
         post: deps.alert,
-        claim: async (input) => (await deps.store()).claimNote(input),
+        claim: async (input) => {
+          const claim = await (
+            await deps.store()
+          ).claimNote({ ...input, noteId });
+          id = claim.id;
+          return claim.state;
+        },
         release: async (input) => (await deps.store()).releaseNote(input),
       },
       note,
     );
+    return { sent, id };
+  };
 
   const back = (
     res: Response,
@@ -581,11 +594,12 @@ export function registerCheckinRoutes(
         marked: member('marked'),
         edit: query(req, 'edit') === '1',
         noted:
-          noted === '1'
+          noted === '1' || noted === 'added' || noted === 'not-added'
             ? 'sent'
-            : noted === 'limit' || noted === 'failed'
+            : noted === 'limit' || noted === 'failed' || noted === 'add-failed'
               ? noted
               : undefined,
+        note: member('note'),
         about: member('about'),
         queueMarker: queueMarker(access.session.csrfToken),
       }),
@@ -669,22 +683,31 @@ export function registerCheckinRoutes(
       const seq = field(req, 's');
       const queued = made !== '' || sent !== '';
       let at = new Date(now().getTime() - (Date.now() - arrivedAt));
+      // The very answer that is stored, from a phone whose times cannot be
+      // used: nothing to refuse. It is taken as given together with the
+      // stored one, so it is never newer than anybody's later answer.
+      const { mark: stored } = found.person;
+      const repeats =
+        (stored?.answer ?? '') === answer && stored?.automatic !== true;
       if (queued) {
         const between = Number(sent) - Number(made);
         if (
           !MILLIS.test(made) ||
           !MILLIS.test(sent) ||
-          (seq !== '' && !MILLIS.test(seq)) ||
-          between < -CLOCK_SLACK_MS
+          (seq !== '' && !MILLIS.test(seq))
         ) {
-          // Not a time, or the phone's clock was put back since: how long
-          // the mark waited cannot be told.
+          // Not a time.
           stale();
           return;
         }
         at = new Date(at.getTime() - Math.max(between, 0));
-        if (at.getTime() < view.opensAt.getTime()) {
-          // Made before check-in opened.
+        const usable =
+          between >= -CLOCK_SLACK_MS && at.getTime() >= view.opensAt.getTime();
+        if (!usable && repeats) {
+          at = stored?.markedAt ?? view.opensAt;
+        } else if (!usable) {
+          // The phone's clock was put back since, so how long the mark waited
+          // cannot be told; or it was made before check-in opened.
           stale();
           return;
         }
@@ -769,37 +792,75 @@ export function registerCheckinRoutes(
     }
     const kind = field(req, 'kind');
     const memberId = field(req, 'memberId');
+    const add = kind === 'not-on-list' && field(req, 'add') === '1';
+    const text = add ? field(req, 'text').trim() : '';
     try {
       const view = await viewOf(access);
       if (view.phase !== 'open' && view.phase !== 'after') {
-        refuse(res, 400, 'Notes can be sent while check-in is open.');
+        refuse(
+          res,
+          400,
+          'Notes can be sent while check-in is open.',
+          undefined,
+          text,
+        );
         return;
       }
       if (kind === 'not-on-list') {
-        // "Add to the note": words for the newest note, which are not a
-        // note themselves and never use up the event's five. Nothing
-        // typed sends nothing; so does a fourth addition, or one with no
-        // note to add to, and the host is not shown an error for it.
-        const add = field(req, 'add') === '1';
-        const text = add ? field(req, 'text').trim() : '';
-
-        const sent = !add
+        // "Add to the note": words for the note the page showed, which are
+        // not a note themselves and never use up the event's five. Nothing
+        // typed sends nothing. A fourth addition, or words for a note that
+        // is not the newest any more (a co-host may have reported somebody
+        // since), are not sent: the host is told, and given the words back.
+        const asked = field(req, 'note');
+        const note = MEMBER_ID.test(asked) ? asked : undefined;
+        const { sent, id } = !add
           ? await send({ ...noteBase(access), kind, text: '' })
           : text === ''
-            ? 'sent'
-            : await send({
-                ...noteBase(access),
-                kind: 'not-on-list-add',
-                text,
-              });
+            ? { sent: 'sent', id: undefined }
+            : await send(
+                { ...noteBase(access), kind: 'not-on-list-add', text },
+                note,
+              );
+        if (add && (sent === 'moved' || sent === 'limit')) {
+          refuse(
+            res,
+            409,
+            sent === 'moved' && (note === undefined || !view.newestNote)
+              ? 'It is not known which note these words are for, so they were not sent.'
+              : sent === 'moved'
+                ? 'Another person was reported after your note, so your words were not sent.'
+                : 'Words were already added to this note three times, so these were not sent.',
+            checkinPageUrl(
+              access.eventId,
+              { noted: 'not-added', note },
+              'note',
+            ),
+            text,
+          );
+          return;
+        }
 
         const noted =
           sent === 'not-sent'
-            ? 'failed'
-            : sent === 'limit' && !add
+            ? add
+              ? 'add-failed'
+              : 'failed'
+            : sent === 'limit'
               ? 'limit'
-              : '1';
-        back(res, access.eventId, { noted }, 'note');
+              : // The page script forgets the words it kept only for this.
+                add && text !== '' && sent === 'sent'
+                ? 'added'
+                : '1';
+        back(
+          res,
+          access.eventId,
+          {
+            noted,
+            note: add ? note : sent === 'sent' ? id : undefined,
+          },
+          'note',
+        );
         return;
       }
       const person = MEMBER_ID.test(memberId)
@@ -812,7 +873,7 @@ export function registerCheckinRoutes(
         (kind === 'pass-on' ||
           (kind === 'not-sure' && person.mark?.answer === 'not-sure'))
       ) {
-        const sent = await send({ ...noteBase(access), kind, memberId });
+        const { sent } = await send({ ...noteBase(access), kind, memberId });
         back(
           res,
           access.eventId,

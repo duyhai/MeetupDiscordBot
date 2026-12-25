@@ -8,6 +8,7 @@ import {
   dashboardPath,
 } from '../lib/reports/dashboardPaths.js';
 import { tz } from '../util/timezone.js';
+import { withDashboardReturn } from './dashboardReturn.js';
 import { HOST_BASE } from './host/hostSession.js';
 import {
   SafeHtml,
@@ -1808,12 +1809,28 @@ border-radius:var(--radius-ctl);font-weight:600}
 .ci-confirm>span{min-width:0;overflow-wrap:anywhere}
 .ci-confirm form{margin:0;flex:none}
 .ci-confirm button{min-height:var(--tap)}
+.ci-confirm button[aria-disabled="true"],.ci-told button[aria-disabled="true"],
+.ci-note-box button[aria-disabled="true"],.ci-unsent button[aria-disabled="true"]{opacity:.45;cursor:default}
+.ci-note-box button[data-ci-gone]{visibility:hidden}
+.ci-unsent{overflow-wrap:anywhere}
+.ci-unsent button{display:block;margin-top:var(--s2)}
+.ci-told{position:sticky;bottom:var(--s3);z-index:5;display:flex;align-items:center;justify-content:space-between;gap:var(--s3);
+padding:var(--s2) var(--s2) var(--s2) var(--s3);background:var(--surface);border:1px solid var(--attn);
+border-left-width:4px;border-radius:var(--radius-ctl);box-shadow:0 2px 12px rgb(0 0 0/.18);font-weight:600}
+.ci-told[hidden]{display:none}
+.ci-told>span{min-width:0;overflow-wrap:anywhere}
+.ci-told a{display:inline-flex;align-items:center;min-height:var(--tap);color:var(--attn-ink)}
+.ci-told button{flex:none;min-height:var(--tap)}
+@media (max-width:799.98px){body.has-bar .ci-told{bottom:calc(76px + env(safe-area-inset-bottom,0px))}
+html:has(.ci-told:not([hidden])){scroll-padding-bottom:calc(150px + env(safe-area-inset-bottom,0px))}}
 @media (min-width:700px){ul.ci-list>li>form.ci-acts{grid-column:auto;grid-template-columns:132px 96px;gap:var(--s3)}
 ul.ci-list>li>form.ci-acts.solo{grid-template-columns:132px}
 ul.ci-list>li>form.ci-acts .ci-wait{text-align:right}}
 @media (min-width:900px){ul.ci-cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:var(--s6)}
 ul.ci-cols>li:nth-child(2){border-top:0}}
-@media (max-width:359.98px){form.ci-acts{grid-template-columns:minmax(0,1fr) 88px;gap:var(--s2)}
+@media (max-width:359.98px){form.ci-acts{grid-template-columns:minmax(0,1fr) minmax(88px,auto);gap:var(--s2)}
+.ci-card.done{grid-template-columns:auto minmax(0,1fr) auto}
+.ci-card.done>a.ci-link{grid-column:auto;justify-self:auto;padding-left:var(--s2)}
 .ci-photo{width:72px;height:72px}form.ci-photo-acts{grid-template-columns:1fr}}
 `;
 
@@ -2208,7 +2225,12 @@ export function settingsPage(
   });
 }
 
-export function loginPage(nonce: string, notice?: string): string {
+/** `next`: the page to go back to, already checked by dashboardReturnPath. */
+export function loginPage(
+  nonce: string,
+  notice?: string,
+  next?: string,
+): string {
   return layout({
     title: 'Sign in',
     nonce,
@@ -2218,7 +2240,11 @@ export function loginPage(nonce: string, notice?: string): string {
       <h1>Staff sign-in</h1>
       <p class="lede">For Moderators and the 1.5 Leadership Team.</p>
       ${notice ? html`<p class="note">${notice}</p>` : ''}
-      <a class="button go" href="/dashboard/auth/start">Sign in with Discord</a>
+      <a
+        class="button go"
+        href="${localUrl(withDashboardReturn('/dashboard/auth/start', next))}"
+        >Sign in with Discord</a
+      >
       <p class="small">
         We check your role in our Discord server each time. Not staff?
         <a href="${localUrl(HOST_BASE)}">Go to the member and host site</a>.
@@ -2232,7 +2258,7 @@ export function loginPage(nonce: string, notice?: string): string {
  * No link to the dashboard, which would only lead round to sign-in and back
  * here. No dumpling: it is a refusal.
  */
-export function notStaffPage(nonce: string): string {
+export function notStaffPage(nonce: string, next?: string): string {
   return layout({
     title: 'For staff only',
     nonce,
@@ -2246,7 +2272,9 @@ export function notStaffPage(nonce: string): string {
       <a class="button go" href="${localUrl(HOST_BASE)}"
         >Go to the member and host site</a
       >
-      <a class="button ghost go" href="/dashboard/auth/start"
+      <a
+        class="button ghost go"
+        href="${localUrl(withDashboardReturn('/dashboard/auth/start', next))}"
         >Try another Discord account</a
       >
       <p class="small">
@@ -2285,6 +2313,29 @@ export function logoutUnconfirmedPage(nonce: string): string {
         Sessions page.
       </p>
       <p><a href="/dashboard/login">Sign in</a></p>
+    </div>`,
+  });
+}
+
+/**
+ * Discord did not finish a sign-in that started here: try again, for the same
+ * page. `next` is already checked by dashboardReturnPath.
+ */
+export function signInFailedPage(nonce: string, next?: string): string {
+  return layout({
+    title: 'Error',
+    nonce,
+    body: html`<div class="card">
+      <h1>Unable to continue</h1>
+      <p>${ERROR_MESSAGES[502]}</p>
+      <p>
+        <a
+          class="button"
+          href="${localUrl(withDashboardReturn('/dashboard/auth/start', next))}"
+          >Sign in again</a
+        >
+      </p>
+      <p><a href="${localUrl(DASHBOARD_BASE)}">Back to the dashboard</a></p>
     </div>`,
   });
 }

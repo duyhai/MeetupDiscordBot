@@ -22,6 +22,7 @@ import {
   parseCookies,
   serializeCookie,
 } from './cookies.js';
+import { dashboardReturnPath, withDashboardReturn } from './dashboardReturn.js';
 import type { SafeHtml } from './html.js';
 import { MenuCounts, SharedCounts, UNKNOWN_COUNTS } from './menuCounts.js';
 import { openOAuthCookie, sealOAuthCookie } from './oauthCookie.js';
@@ -34,6 +35,7 @@ import {
   loginPage,
   logoutUnconfirmedPage,
   notStaffPage,
+  signInFailedPage,
   type PageUser,
 } from './pages.js';
 import type { OrganizerCredentialStatus } from './routes/organizerLogin.js';
@@ -75,10 +77,10 @@ const OAUTH_TTL_SEC = 10 * 60;
 const MAX_SESSION_COOKIES = 3;
 /**
  * While the session write (roleCheckedAt plus the idle slide) keeps
- * failing, a role check that passed is trusted for this long, per member,
- * so a page of thumbnails does not make one forced Discord fetch per
- * request. Only used on that failure path: a lost role still ends the
- * session within ROLE_RECHECK_MS plus this.
+ * failing, or the ban list cannot be read, a role check that passed is
+ * trusted for this long, per member, so a page of thumbnails does not make
+ * one forced Discord fetch per request. Only used on those failure paths: a
+ * lost role still ends the session within ROLE_RECHECK_MS plus this.
  */
 export const FAILED_WRITE_RECHECK_MS = 60_000;
 /** Bounds the map above; past it, expired entries go, then the oldest. */
@@ -98,6 +100,12 @@ export interface DashboardDeps {
   /** Sessions only: nothing writes here before a member has authenticated. */
   cache: () => Promise<KeyValueCache>;
   checkAccess: AccessCheck;
+  /**
+   * Whether an active ban records one of the member's accounts (see
+   * staffBanCheck): asked at sign-in and with every role re-check. Rejects
+   * when it cannot be read.
+   */
+  isBanned: (discordUserId: string) => Promise<boolean>;
   /**
    * The member's staff roles for the header badges, asked right after
    * checkAccess passes (see dashboardRoleChecks). Never decides anything: a
@@ -418,7 +426,8 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
   };
 
   /**
-   * Member id -> when a role check passed whose session write then failed.
+   * Member id -> when a role check passed whose session write then failed,
+   * or whose ban check could not be read.
    * Never extends a session: expiry and revocation are still read from
    * Redis on every request, before this is consulted.
    */
@@ -557,11 +566,12 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
   // ---- Public routes: the only ones reachable without a session. ----
 
   router.get('/login', (async (req, res) => {
+    const next = dashboardReturnPath(req.query.next);
     if ((await readSession(req)).session) {
-      res.redirect(302, DASHBOARD_BASE);
+      res.redirect(302, next ?? DASHBOARD_BASE);
       return;
     }
-    send(res, 200, loginPage(locals(res).nonce));
+    send(res, 200, loginPage(locals(res).nonce, undefined, next));
   }) as RequestHandler);
 
   // A request post's Dashboard button, step 2 (src/web/requestLink.ts): a
@@ -588,11 +598,16 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
 
   // Sign-in state lives in a signed cookie, not Redis: nothing a signed-out
   // request does writes to the cache that holds members' Meetup tokens.
-  router.get('/auth/start', limit(loginLimiter, byIp), (_req, res) => {
+  router.get('/auth/start', limit(loginLimiter, byIp), (req, res) => {
     const state = generateState();
     const verifier = generateCodeVerifier();
     const sealed = sealOAuthCookie(
-      { state, verifier, expiresAt: now() + OAUTH_TTL_SEC * 1000 },
+      {
+        state,
+        verifier,
+        expiresAt: now() + OAUTH_TTL_SEC * 1000,
+        next: dashboardReturnPath(req.query.next),
+      },
       deps.sessionSecret,
     );
     res.append(
@@ -618,8 +633,14 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       return;
     }
     const { verifier } = bound;
+    // From the cookie only: the callback's own query is never read for it.
+    const next = dashboardReturnPath(bound.next);
     if (req.query.error || !req.query.code) {
-      send(res, 400, loginPage(locals(res).nonce, 'Sign-in was cancelled.'));
+      send(
+        res,
+        400,
+        loginPage(locals(res).nonce, 'Sign-in was cancelled.', next),
+      );
       return;
     }
     let identity: { id: string; username: string };
@@ -631,7 +652,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       identity = await deps.oauth.fetchIdentity(accessToken);
     } catch (error: unknown) {
       logger.warn(`Dashboard sign-in exchange failed: ${String(error)}`);
-      fail(res, 502);
+      send(res, 502, signInFailedPage(locals(res).nonce, next));
       return;
     }
     let allowed: boolean;
@@ -642,15 +663,28 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       fail(res, 503);
       return;
     }
-    if (!allowed) {
+    // Refused with the same page as no role: a refusal never reveals a ban.
+    let banned = false;
+    try {
+      banned = allowed && (await deps.isBanned(identity.id));
+    } catch (error: unknown) {
+      logger.warn(
+        `Dashboard ban check failed at sign-in: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+      fail(res, 503);
+      return;
+    }
+    if (!allowed || banned) {
       // Once per user per hour, so a non-member cannot flood the channel.
       if (refusedAuditLimiter.take(identity.id)) {
         audit({
           title: 'Dashboard sign-in refused',
-          description: `<@${identity.id}> tried to sign in without a dashboard role.`,
+          description: banned
+            ? `<@${identity.id}> tried to sign in to the staff dashboard (banned).`
+            : `<@${identity.id}> tried to sign in without a dashboard role.`,
         });
       }
-      send(res, 403, notStaffPage(locals(res).nonce));
+      send(res, 403, notStaffPage(locals(res).nonce, next));
       return;
     }
     const { sid } = await (
@@ -673,21 +707,27 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       title: 'Dashboard sign-in',
       description: `<@${identity.id}> signed in to the staff dashboard.`,
     });
-    res.redirect(302, DASHBOARD_BASE);
+    res.redirect(302, next ?? DASHBOARD_BASE);
   }) as RequestHandler);
 
   // ---- The gate: a live session whose role check is current. ----
 
   /**
-   * One role re-check per member at a time. A page with many lazy thumbnails
-   * reaches the 10-minute mark with many requests at once; they all await
-   * the same Discord fetch, and its result applies to all of them. On a lost
-   * role the revocation (every session of the member) and the audit post
-   * happen once, inside the shared check. Cleared when it settles, so the
-   * next stale request checks again.
+   * One role and ban re-check per member at a time. A page with many lazy
+   * thumbnails reaches the 10-minute mark with many requests at once; they
+   * all await the same answers. On a lost role or a ban the revocation (every
+   * session of the member) and the audit post happen once, inside the shared
+   * check. Cleared when it settles, so the next stale request checks again.
    */
   type RoleOutcome =
-    { allowed: true; staffRoles?: StaffRole[] } | 'denied' | 'unreachable';
+    | {
+        allowed: true;
+        staffRoles?: StaffRole[];
+        /** False: the ban list could not be read. */
+        banChecked: boolean;
+      }
+    | 'denied'
+    | 'unreachable';
   const roleChecks = new Map<string, Promise<RoleOutcome>>();
   const recheckRole = (userId: string) => {
     const inFlight = roleChecks.get(userId);
@@ -695,17 +735,31 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       return inFlight;
     }
     const check = (async (): Promise<RoleOutcome> => {
-      let allowed: boolean;
-      try {
-        allowed = await deps.checkAccess(userId);
-      } catch (error: unknown) {
+      const [access, ban] = await Promise.allSettled([
+        deps.checkAccess(userId),
+        deps.isBanned(userId),
+      ]);
+      if (ban.status === 'rejected') {
+        logger.warn(
+          `Dashboard ban re-check failed: ${ban.reason instanceof Error ? ban.reason.name : 'Error'}`,
+        );
+      }
+      // Known to be banned: that ends it, whatever Discord says.
+      const banned = ban.status === 'fulfilled' && ban.value;
+      if (!banned && access.status === 'rejected') {
         // Fail closed, but keep the session: Discord being down is not the
         // member losing their role.
-        logger.warn(`Dashboard role re-check failed: ${String(error)}`);
+        logger.warn(`Dashboard role re-check failed: ${String(access.reason)}`);
         return 'unreachable';
       }
-      if (allowed) {
-        return { allowed: true, staffRoles: await badgeRoles(userId) };
+      if (!banned && access.status === 'fulfilled' && access.value) {
+        // An unreadable ban list shuts nobody out who is already in: that
+        // would close the dashboard to the whole team.
+        return {
+          allowed: true,
+          staffRoles: await badgeRoles(userId),
+          banChecked: ban.status === 'fulfilled',
+        };
       }
       checkedDespiteFailedWrite.delete(userId);
       // Every browser this member signed in from, not just this one. A
@@ -716,12 +770,14 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
         await (await sessions()).revokeUser(userId);
       } catch (error: unknown) {
         logger.warn(
-          `Dashboard revocation after a lost role failed: ${error instanceof Error ? error.name : 'Error'}`,
+          `Dashboard revocation after a refused re-check failed: ${error instanceof Error ? error.name : 'Error'}`,
         );
       }
       audit({
         title: 'Dashboard session ended',
-        description: `<@${userId}> no longer holds a dashboard role.`,
+        description: banned
+          ? `<@${userId}> may no longer use the staff dashboard (banned).`
+          : `<@${userId}> no longer holds a dashboard role.`,
       });
       return 'denied';
     })().finally(() => {
@@ -736,6 +792,12 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
     res: Response,
     next: NextFunction,
   ) {
+    // The page they were going to, when it is plainly one of ours. A sent
+    // form's address is not a page to come back to.
+    const goingTo =
+      req.method === 'GET' || req.method === 'HEAD'
+        ? dashboardReturnPath(req.originalUrl)
+        : undefined;
     // Clears the cookie only when it verified, so a forged cookie or a
     // wrong-case URL (whose request carries no cookie) cannot log anyone out.
     const signedOut = (clear: boolean) => {
@@ -746,7 +808,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
         );
       }
       if (req.method === 'GET' || req.method === 'HEAD') {
-        res.redirect(302, '/dashboard/login');
+        res.redirect(302, withDashboardReturn('/dashboard/login', goingTo));
       } else {
         fail(res, 403);
       }
@@ -769,40 +831,46 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       }
       const store = await sessions();
       if (outcome === 'denied') {
-        // recheckRole already revoked every session of this member and
-        // audited it once; this request ends its own. The answer is 403
-        // even if Redis cannot delete it.
+        // A lost role or a ban. recheckRole already revoked every session of
+        // this member and audited it once; this request ends its own. The
+        // answer is 403 even if Redis cannot delete it.
         try {
           await store.destroy(sid);
         } catch (error: unknown) {
           logger.warn(
-            `Dashboard session delete after a lost role failed: ${error instanceof Error ? error.name : 'Error'}`,
+            `Dashboard session delete after a refused re-check failed: ${error instanceof Error ? error.name : 'Error'}`,
           );
         }
         res.append(
           'Set-Cookie',
           clearCookie(SESSION_COOKIE, SESSION_COOKIE_PATH),
         );
-        send(res, 403, notStaffPage(locals(res).nonce));
+        send(res, 403, notStaffPage(locals(res).nonce, goingTo));
         return;
       }
-      const { staffRoles } = outcome;
+      const { staffRoles, banChecked } = outcome;
       current = { ...session, staffRoles };
       // Also slides the 7-day idle window. The role check just passed, so
       // a failed write is no reason to refuse this request: the session
       // keeps its current expiry, and since roleCheckedAt was not written
       // the role is re-checked live, at most once per
       // FAILED_WRITE_RECHECK_MS per member, until a write succeeds.
+      // The same without a write when the ban list could not be read: the
+      // re-check stays due, so a ban is noticed soon after it can be.
       let kept = true;
-      try {
-        kept = await store.markRoleChecked(sid, session, { staffRoles });
-        checkedDespiteFailedWrite.delete(session.userId);
-      } catch (error: unknown) {
+      if (!banChecked) {
         rememberCheckDespiteFailedWrite(session.userId);
-        const errorClass = error instanceof Error ? error.name : 'Error';
-        logger.warn(
-          `Dashboard session extension failed: ${errorClass}; roles are re-checked live until a write succeeds`,
-        );
+      } else {
+        try {
+          kept = await store.markRoleChecked(sid, session, { staffRoles });
+          checkedDespiteFailedWrite.delete(session.userId);
+        } catch (error: unknown) {
+          rememberCheckDespiteFailedWrite(session.userId);
+          const errorClass = error instanceof Error ? error.name : 'Error';
+          logger.warn(
+            `Dashboard session extension failed: ${errorClass}; roles are re-checked live until a write succeeds`,
+          );
+        }
       }
       if (!kept) {
         signedOut(true);

@@ -219,6 +219,10 @@ export function otherAccountsSection(options: {
         </ul>`;
   return html`<section class="ban-sec">
     <h3>Other accounts and names</h3>
+    <p class="muted">
+      Another Meetup or Discord account counts as banned here too. A name is
+      only for the ban watch.
+    </p>
     ${tags}
     ${
       edit

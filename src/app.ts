@@ -1,16 +1,9 @@
 import { Client } from 'discord.js';
-import { generateCodeVerifier } from 'arctic';
 import express, { ErrorRequestHandler, RequestHandler } from 'express';
 import { Logger } from 'tslog';
 
 import { logActivity, logAlert } from './lib/helpers/discordLogger.js';
 import { storeMeetupTokens } from './lib/helpers/meetupTokens.js';
-import {
-  dropConnection,
-  findConnection,
-  isConnectConfirmState,
-  parkConnection,
-} from './lib/client/oauth/connectConfirm.js';
 import {
   buildMeetupAuthUrl,
   exchangeMeetupCode,
@@ -20,19 +13,10 @@ import {
   resolveOAuthState,
 } from './lib/client/oauth/state.js';
 import { DASHBOARD_BASE } from './lib/reports/dashboardPaths.js';
-import {
-  getAuthLandingPage,
-  getDiscordConfirmPage,
-} from './templates/authLanding.js';
+import { getAuthLandingPage } from './templates/authLanding.js';
 import { ApplicationCache } from './util/cache.js';
 import { allowedRedirectTarget } from './util/redirectTarget.js';
 import { dashboardRouterFromEnv } from './web/dashboardDeps.js';
-import {
-  buildDashboardLoginUrl,
-  exchangeDashboardCode,
-  fetchDiscordIdentity,
-  hostRedirectUri,
-} from './web/discordOAuth.js';
 import { hostRouterFromEnv } from './web/host/hostDeps.js';
 import { HOST_BASE } from './web/host/hostSession.js';
 import {
@@ -64,17 +48,6 @@ const strings = {
   exchangeFailed:
     'Could not complete the connection. Please go back to Discord and try again.',
   meetupSuccess: 'Connected to Meetup. Heading back to Discord…',
-  confirmTitle: 'One more step',
-  confirm:
-    'Meetup is approved. Now sign in with the Discord account you started from, so we connect the right person.',
-  confirmCancelled:
-    'The Discord sign-in was cancelled, so nothing was connected yet. You can try again.',
-  confirmFailed:
-    'Discord did not answer, so nothing was connected yet. Please try again.',
-  confirmOtherTitle: 'Different Discord account',
-  confirmOther: (name: string) =>
-    `You are signed in to Discord as ${name}, but this link was made for another Discord account. ` +
-    'Nothing was connected. If the other account is yours too, switch to it and try again.',
   unexpected:
     'Something went wrong on our end. Please go back to Discord and try again in a moment.',
   badRedirect:
@@ -130,25 +103,6 @@ async function reportOAuthNotice({ description, title }: OAuthReport) {
     title: `Meetup OAuth: ${title}`,
     description,
   });
-}
-
-/** The Discord sign-in button. Never cached: its address is one person's. */
-function sendConfirmPage(
-  res: Parameters<RequestHandler>[1],
-  status: number,
-  link: { codeVerifier: string; state: string },
-  message: string,
-  title: string = strings.confirmTitle,
-) {
-  const signInUrl = buildDashboardLoginUrl(
-    link.state,
-    link.codeVerifier,
-    hostRedirectUri(),
-  );
-  return res
-    .status(status)
-    .set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' })
-    .send(getDiscordConfirmPage(signInUrl, { message, title }));
 }
 
 export const meetupConnectHandler: RequestHandler = (async (req, res) => {
@@ -234,20 +188,10 @@ export const meetupConnectCallbackHandler: RequestHandler = (async (
   }
   try {
     const tokens = await exchangeMeetupCode(String(req.query.code));
-    // Saved once the member confirms with Discord (confirmConnectionHandler).
-    const codeVerifier = generateCodeVerifier();
-    const confirmState = await parkConnection({
-      codeVerifier,
-      discordUserId: userId,
-      tokens,
-    });
+    const cache = await ApplicationCache();
+    await storeMeetupTokens(cache, userId, tokens);
     await consumeOAuthState(state);
-    return sendConfirmPage(
-      res,
-      200,
-      { codeVerifier, state: confirmState },
-      strings.confirm,
-    );
+    return res.send(getAuthLandingPage('success', strings.meetupSuccess));
   } catch (error) {
     logger.error(`Meetup token exchange failed: ${String(error)}`);
     await reportOAuthFault({
@@ -258,69 +202,8 @@ export const meetupConnectCallbackHandler: RequestHandler = (async (
   }
 }) as RequestHandler;
 
-/**
- * The last hop of "Connect to Meetup": Discord says who is at the browser
- * that approved on Meetup, and the connection is saved only when that is the
- * member the link was made for. It shares the host site's registered Discord
- * redirect URI and leaves every state that is not its own to the host router.
- */
-export const confirmConnectionHandler: RequestHandler = (async (
-  req,
-  res,
-  next,
-) => {
-  const { code, state } = req.query;
-  if (!isConnectConfirmState(state)) {
-    next();
-    return undefined;
-  }
-  const pending = await findConnection(state);
-  if (!pending) {
-    await reportOAuthNotice({
-      title: 'expired or unknown link',
-      description: 'A Discord confirmation arrived that is no longer live.',
-    });
-    return errorPage(res, 400, strings.expiredState);
-  }
-  const { codeVerifier, discordUserId } = pending;
-  const link = { codeVerifier, state };
-  if (req.query.error || typeof code !== 'string') {
-    return sendConfirmPage(res, 400, link, strings.confirmCancelled);
-  }
-  let identity: { id: string; username: string };
-  try {
-    identity = await fetchDiscordIdentity(
-      await exchangeDashboardCode(code, codeVerifier, hostRedirectUri()),
-    );
-  } catch (error) {
-    logger.warn(`Discord confirmation failed: ${String(error)}`);
-    return sendConfirmPage(res, 502, link, strings.confirmFailed);
-  }
-  if (identity.id !== discordUserId) {
-    await reportOAuthNotice({
-      title: 'different Discord account',
-      description:
-        `A Meetup connection started by <@${discordUserId}> was not saved: ` +
-        `the browser is signed in to Discord as <@${identity.id}>.`,
-    });
-    return sendConfirmPage(
-      res,
-      403,
-      link,
-      strings.confirmOther(identity.username),
-      strings.confirmOtherTitle,
-    );
-  }
-  const cache = await ApplicationCache();
-  await storeMeetupTokens(cache, discordUserId, pending.tokens);
-  await dropConnection(state);
-  return res.send(getAuthLandingPage('success', strings.meetupSuccess));
-}) as RequestHandler;
-
 app.get('/connect/meetup', meetupConnectHandler);
 app.get('/connect/meetup/callback', meetupConnectCallbackHandler);
-// Before the host router, which owns this path for its own sign-ins.
-app.get(`${HOST_BASE}/auth/discord/callback`, confirmConnectionHandler);
 
 app.get('/redirect/:url', (req, res) => {
   const decoded = Buffer.from(req.params.url ?? '', 'base64').toString('utf-8');

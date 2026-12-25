@@ -96,6 +96,28 @@ async function pollUntil(
       expect(await suspensionsOf('600')).toBe(1);
     });
 
+    it('another Meetup account written on an active ban is refused too; a name never is', async () => {
+      await pool.query(banSql, ['500', MOD]);
+      await pool.query(liftedBanSql, ['600', MOD]);
+      await pool.query(
+        `INSERT INTO member_ban_identities (ban_id, kind, value, added_by)
+         SELECT b.id, x.kind, x.value, $1
+           FROM member_bans b
+           JOIN (VALUES ('500', 'meetup', '501'), ('500', 'name', '502'),
+                        ('600', 'meetup', '601')) x (main, kind, value)
+             ON x.main = b.member_id`,
+        [MOD],
+      );
+      const { inserted, banned } = await repo.insertMany([
+        row('501'),
+        row('502'),
+        row('601'),
+      ]);
+      expect(banned).toEqual(['501']);
+      expect(inserted.map((r) => r.memberId)).toEqual(['502', '601']);
+      expect(await suspensionsOf('501')).toBe(0);
+    });
+
     it('the historical import (CSV, recordCsvRows, summary) reports the banned member instead of dropping it', async () => {
       await pool.query(banSql, ['500', MOD]);
       const csv = [

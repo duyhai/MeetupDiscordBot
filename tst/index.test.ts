@@ -4,11 +4,18 @@
  */
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { startRedisWatch } from '../src/lib/cache/redisWatch.js';
+import { startEventAuditScheduler } from '../src/lib/eventAudit/job.js';
+import {
+  FINISH_SCHEDULE,
+  runFinishTick,
+} from '../src/lib/hostingPath/finishTick.js';
 import { startPathScheduler } from '../src/lib/hostingPath/pathTick.js';
 import {
   REMINDER_SCHEDULE,
   runReminderTick,
 } from '../src/lib/hostingPath/reminderTick.js';
+import { ApplicationCache } from '../src/util/cache.js';
 import { setHostClient } from '../src/web/host/hostDeps.js';
 import {
   OUTCOME_SCHEDULE,
@@ -45,6 +52,9 @@ vi.mock('../src/app.js', () => ({
 vi.mock('../src/configuration.js', () => ({
   default: { discord: { apiKey: 'sample' } },
 }));
+vi.mock('../src/lib/cache/redisWatch.js', () => ({
+  startRedisWatch: vi.fn(),
+}));
 vi.mock('../src/lib/helpers/identity/digest.js', () => ({
   startIdentityDigestScheduler: vi.fn(),
 }));
@@ -70,6 +80,10 @@ vi.mock('../src/lib/hostingPath/feedbackTick.js', () => ({
 }));
 vi.mock('../src/lib/hostingPath/pathTick.js', () => ({
   startPathScheduler: vi.fn(),
+}));
+vi.mock('../src/lib/hostingPath/finishTick.js', () => ({
+  FINISH_SCHEDULE: { name: 'Co-host finish' },
+  runFinishTick: vi.fn(),
 }));
 vi.mock('../src/lib/hostingPath/reminderTick.js', () => ({
   REMINDER_SCHEDULE: { name: 'Co-host reminder' },
@@ -97,6 +111,7 @@ vi.mock('../src/web/dashboardDeps.js', () => ({
   setDashboardClient: vi.fn(),
 }));
 vi.mock('../src/web/host/hostDeps.js', () => ({
+  productionFinishTickDeps: () => 'the finish deps',
   productionReminderTickDeps: () => 'the production deps',
   setHostClient: vi.fn(),
   productionOutcomeTickDeps: () => 'the outcome deps',
@@ -140,5 +155,23 @@ describe('when the bot is ready', () => {
     );
     await tick();
     expect(runReminderTick).toHaveBeenCalledWith('the production deps');
+
+    // And, once, the check that finishes requests Meetup already shows.
+    const finishing: Parameters<typeof startPathScheduler>[] = vi
+      .mocked(startPathScheduler)
+      .mock.calls.filter(([, schedule]) => schedule === FINISH_SCHEDULE);
+    expect(finishing).toHaveLength(1);
+    expect(finishing[0][0]).toBe(client);
+    await finishing[0][2]();
+    expect(runFinishTick).toHaveBeenCalledWith('the finish deps');
+  });
+
+  it('starts the Redis watch on the shared cache, before the jobs it speaks for', async () => {
+    await discord.ready?.();
+    const watch = vi.mocked(startRedisWatch).mock;
+    expect(watch.calls).toEqual([[expect.anything(), ApplicationCache]]);
+    expect(watch.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(startEventAuditScheduler).mock.invocationCallOrder[0],
+    );
   });
 });

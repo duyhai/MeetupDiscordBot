@@ -7,6 +7,7 @@ import './contextMenu';
 import './commands';
 import app, { setOAuthAlertClient } from './app.js';
 import Configuration from './configuration.js';
+import { startRedisWatch } from './lib/cache/redisWatch.js';
 import { startIdentityDigestScheduler } from './lib/helpers/identity/digest.js';
 import { registerMemberLeaveListener } from './lib/helpers/memberLeave.js';
 import { startEventAuditScheduler } from './lib/eventAudit/job.js';
@@ -19,6 +20,10 @@ import { startDailyPost } from './lib/hostingPath/dailyPost.js';
 import { startAnnounceScheduler } from './lib/hosts/announceTick.js';
 import { PostgresEventFeeRepository } from './lib/repositories/postgresEventFeeRepository.js';
 import { startFeedbackScheduler } from './lib/hostingPath/feedbackTick.js';
+import {
+  FINISH_SCHEDULE,
+  runFinishTick,
+} from './lib/hostingPath/finishTick.js';
 import { startPathScheduler } from './lib/hostingPath/pathTick.js';
 import {
   OUTCOME_SCHEDULE,
@@ -39,8 +44,10 @@ import {
   productionFeedbackTickDeps,
 } from './web/host/hostServices.js';
 import { productionDailyPostDeps } from './web/host/dailyPostDeps.js';
+import { ApplicationCache } from './util/cache.js';
 import { setDashboardClient } from './web/dashboardDeps.js';
 import {
+  productionFinishTickDeps,
   productionReminderTickDeps,
   setHostClient,
   productionOutcomeTickDeps,
@@ -87,6 +94,7 @@ client.once('clientReady', async () => {
   // init all application commands
   await client.initApplicationCommands();
 
+  startRedisWatch(client, ApplicationCache);
   startIdentityDigestScheduler(client);
   startReportBuildScheduler(client);
   startEventAuditScheduler(client);
@@ -122,6 +130,9 @@ client.once('clientReady', async () => {
   // After setHostClient: its messages go out on that client.
   startPathScheduler(client, REMINDER_SCHEDULE, () =>
     runReminderTick(productionReminderTickDeps()),
+  );
+  startPathScheduler(client, FINISH_SCHEDULE, () =>
+    runFinishTick(productionFinishTickDeps()),
   );
 
   logger.info('Bot started');

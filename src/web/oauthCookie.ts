@@ -5,7 +5,7 @@ import { safeEqual } from './session.js';
 /**
  * Sign-in state kept in the browser instead of Redis, so an unauthenticated
  * request never writes to the shared cache. The cookie is
- * `base64url(JSON {s, v, e}).HMAC-SHA256(secret, 'oauth:' + that part)`.
+ * `base64url(JSON {s, v, e, n?}).HMAC-SHA256(secret, 'oauth:' + that part)`.
  * Single use comes from the callback always clearing it, the 10-minute
  * expiry, and Discord codes being single-use.
  */
@@ -14,6 +14,8 @@ export interface OAuthCookiePayload {
   verifier: string;
   /** Epoch ms after which the cookie is refused. */
   expiresAt: number;
+  /** The page to go back to; whoever opens the cookie checks it again. */
+  next?: string;
 }
 
 /**
@@ -28,12 +30,12 @@ const mac = (body: string, secret: string, domain: string) =>
     .digest('base64url');
 
 export function sealOAuthCookie(
-  { state, verifier, expiresAt }: OAuthCookiePayload,
+  { state, verifier, expiresAt, next }: OAuthCookiePayload,
   secret: string,
   domain = 'oauth',
 ): string {
   const body = Buffer.from(
-    JSON.stringify({ s: state, v: verifier, e: expiresAt }),
+    JSON.stringify({ s: state, v: verifier, e: expiresAt, n: next }),
   ).toString('base64url');
   return `${body}.${mac(body, secret, domain)}`;
 }
@@ -44,7 +46,7 @@ export function openOAuthCookie(
   secret: string,
   now: number,
   domain = 'oauth',
-): { state: string; verifier: string } | undefined {
+): { state: string; verifier: string; next?: string } | undefined {
   const dot = value.lastIndexOf('.');
   if (dot <= 0) {
     return undefined;
@@ -59,7 +61,7 @@ export function openOAuthCookie(
   } catch {
     return undefined;
   }
-  const { s, v, e } = (parsed ?? {}) as Record<string, unknown>;
+  const { s, v, e, n } = (parsed ?? {}) as Record<string, unknown>;
   if (
     typeof s !== 'string' ||
     typeof v !== 'string' ||
@@ -70,5 +72,9 @@ export function openOAuthCookie(
   ) {
     return undefined;
   }
-  return { state: s, verifier: v };
+  return {
+    state: s,
+    verifier: v,
+    ...(typeof n === 'string' && { next: n }),
+  };
 }

@@ -26,6 +26,7 @@ import {
   WorkspaceRow,
   WorkspaceStatus,
 } from '../workspace/types.js';
+import { bannedAmong } from './bannedAccounts.js';
 import { ensureBanSchema } from './postgresBanRepository.js';
 import {
   DASHBOARD_LOCK_CLASS,
@@ -619,11 +620,11 @@ export class PostgresNoShowWorkspaceRepository {
           // After the member lock, which recording a ban also takes (D9): a
           // ban committed while this action waited is seen here.
           if (BAN_BLOCKED_ACTIONS.includes(req.action)) {
-            const banned = await client.query(
-              'SELECT 1 FROM member_bans WHERE member_id = $1 AND lifted_at IS NULL',
-              [row.memberId],
-            );
-            if ((banned.rowCount ?? 0) > 0) {
+            const banned = await bannedAmong(client, {
+              meetupIds: [row.memberId],
+              discordIds: [],
+            });
+            if (banned.meetupIds.length > 0) {
               throw refuse('banned');
             }
           }
