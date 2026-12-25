@@ -11,6 +11,7 @@ import {
   HANDLES_SHOWN_DAYS,
   PAY_METHODS,
   PayMethod,
+  dollars,
 } from '../../lib/fees/feeRules.js';
 import { isSlug } from '../../lib/fees/payCode.js';
 import {
@@ -248,6 +249,7 @@ async function showPayPage(
           hasDashboard: session.role !== 'attendee',
         }
       : undefined,
+    now: new Date((deps.now ?? Date.now)()),
     app: typeof ask.query.app === 'string' ? ask.query.app : undefined,
     signedOutAgain: ask.query.again === '1',
   });
@@ -360,6 +362,13 @@ export function registerPayActions(
         refuse(403, 'Only people going to this event can do that.');
         return;
       }
+      const amountChanged = (nowCents: number) => {
+        refuse(
+          409,
+          `The amount is now ${dollars(nowCents)}. Nothing was saved. ` +
+            'Open the pay page again to check it, then try again.',
+        );
+      };
       const method = PAY_METHODS.find((m) => m === body.method);
       let outcome: string;
       try {
@@ -368,11 +377,28 @@ export function registerPayActions(
             refuse(422, 'Pick how you paid, then try again.');
             return;
           }
+          // Only what their page showed is recorded as paid.
+          if (
+            view.payment.state !== 'paid' &&
+            body.amount !== undefined &&
+            body.amount !== String(view.totalCents)
+          ) {
+            amountChanged(view.totalCents);
+            return;
+          }
           outcome = await view.store.sayPaid(
             view.fee.id,
             session.userId,
             method satisfies PayMethod,
+            view.people,
+            view.totalCents,
           );
+          if (outcome === 'changed') {
+            // The fee was changed after the check above.
+            const now = await view.store.feeBySlug(slug);
+            amountChanged((now ?? view.fee).amountCents * view.people);
+            return;
+          }
         } else {
           outcome = await view.store.unsay(view.fee.id, session.userId);
         }

@@ -27,8 +27,10 @@ import {
 
 /**
  * A ban's other accounts and names, added and removed by the 1.5 Leadership
- * Team on the Banned page. They are read by that page and, when its flag is
- * on, by the ban watch; nothing else looks at them.
+ * Team on the Banned page. A Meetup or Discord account counts as banned like
+ * the ban's own Meetup id, everywhere that asks (the rule is in
+ * repositories/bannedAccounts.ts). A name never does: the Banned page shows it
+ * and, when its flag is on, the ban watch compares it.
  */
 
 const logger = new Logger({ name: 'banIdentities' });

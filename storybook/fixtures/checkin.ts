@@ -103,20 +103,20 @@ export const CHECKIN_CASES: Record<string, Case> = {
   noted: {
     now: DURING,
     marks: MID,
-    notes: [{ kind: 'not-on-list', memberId: null }],
-    ctx: { noted: 'sent' },
+    notes: [{ id: '1', kind: 'not-on-list', memberId: null }],
+    ctx: { noted: 'sent', note: '1' },
   },
   // Words were added three times: the field is gone.
   notedFull: {
     now: DURING,
     marks: MID,
     notes: [
-      { kind: 'not-on-list', memberId: null },
-      { kind: 'not-on-list-add', memberId: null },
-      { kind: 'not-on-list-add', memberId: null },
-      { kind: 'not-on-list-add', memberId: null },
+      { id: '1', kind: 'not-on-list', memberId: null },
+      { id: '2', kind: 'not-on-list-add', memberId: null },
+      { id: '3', kind: 'not-on-list-add', memberId: null },
+      { id: '4', kind: 'not-on-list-add', memberId: null },
     ],
-    ctx: { noted: 'sent' },
+    ctx: { noted: 'sent', note: '1' },
   },
   offline: {
     now: DURING,
@@ -250,7 +250,11 @@ export function checkinCase(name: string | undefined): {
         ? []
         : marks
             .filter((m) => m.answer === 'not-sure')
-            .map((m) => ({ kind: 'not-sure' as const, memberId: m.memberId }))),
+            .map((m, i) => ({
+              id: String(101 + i),
+              kind: 'not-sure' as const,
+              memberId: m.memberId,
+            }))),
     ],
     now: c.now ?? DURING,
   });

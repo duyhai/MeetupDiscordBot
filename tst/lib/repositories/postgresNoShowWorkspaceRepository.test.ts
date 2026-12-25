@@ -43,8 +43,11 @@ function answer(text: string) {
   if (text.startsWith('UPDATE noshow_workspace_rows SET version')) {
     return result([ROW], 'UPDATE');
   }
+  if (text.includes("to_regclass('member_bans')")) {
+    return result([{ bans: true, accounts: true, links: true }]);
+  }
   if (text.includes('FROM member_bans')) {
-    return result(banned ? [{ '?column?': 1 }] : []);
+    return result(banned ? [{ kind: 'meetup', value: '123' }] : []);
   }
   return result([], text.trim().split(/\s+/)[0].toUpperCase());
 }

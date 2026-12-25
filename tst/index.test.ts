@@ -6,6 +6,10 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { startRedisWatch } from '../src/lib/cache/redisWatch.js';
 import { startEventAuditScheduler } from '../src/lib/eventAudit/job.js';
+import {
+  FINISH_SCHEDULE,
+  runFinishTick,
+} from '../src/lib/hostingPath/finishTick.js';
 import { startPathScheduler } from '../src/lib/hostingPath/pathTick.js';
 import {
   REMINDER_SCHEDULE,
@@ -13,6 +17,10 @@ import {
 } from '../src/lib/hostingPath/reminderTick.js';
 import { ApplicationCache } from '../src/util/cache.js';
 import { setHostClient } from '../src/web/host/hostDeps.js';
+import {
+  OUTCOME_SCHEDULE,
+  runOutcomeTick,
+} from '../src/lib/hostingPath/outcomeTick.js';
 
 const discord: { ready?: () => Promise<void> } = vi.hoisted(() => ({}));
 
@@ -73,9 +81,17 @@ vi.mock('../src/lib/hostingPath/feedbackTick.js', () => ({
 vi.mock('../src/lib/hostingPath/pathTick.js', () => ({
   startPathScheduler: vi.fn(),
 }));
+vi.mock('../src/lib/hostingPath/finishTick.js', () => ({
+  FINISH_SCHEDULE: { name: 'Co-host finish' },
+  runFinishTick: vi.fn(),
+}));
 vi.mock('../src/lib/hostingPath/reminderTick.js', () => ({
   REMINDER_SCHEDULE: { name: 'Co-host reminder' },
   runReminderTick: vi.fn(),
+}));
+vi.mock('../src/lib/hostingPath/outcomeTick.js', () => ({
+  OUTCOME_SCHEDULE: { name: 'Host outcome' },
+  runOutcomeTick: vi.fn(),
 }));
 vi.mock('../src/lib/reports/buildJob.js', () => ({
   startReportBuildScheduler: vi.fn(),
@@ -95,8 +111,10 @@ vi.mock('../src/web/dashboardDeps.js', () => ({
   setDashboardClient: vi.fn(),
 }));
 vi.mock('../src/web/host/hostDeps.js', () => ({
+  productionFinishTickDeps: () => 'the finish deps',
   productionReminderTickDeps: () => 'the production deps',
   setHostClient: vi.fn(),
+  productionOutcomeTickDeps: () => 'the outcome deps',
 }));
 
 // The first import is slow on a busy machine; the tests keep their own limit.
@@ -108,6 +126,21 @@ afterEach(() => {
 });
 
 describe('when the bot is ready', () => {
+  it('starts the outcome messages once, and their failures post nowhere', async () => {
+    // Nothing starts on import, before Discord is ready.
+    expect(startPathScheduler).not.toHaveBeenCalled();
+    await discord.ready?.();
+    const started: Parameters<typeof startPathScheduler>[] = vi
+      .mocked(startPathScheduler)
+      .mock.calls.filter(([, schedule]) => schedule === OUTCOME_SCHEDULE);
+    expect(started).toHaveLength(1);
+    const [client, , tick, , mayAlert] = started[0];
+    expect(setHostClient).toHaveBeenCalledWith(client);
+    expect(mayAlert?.()).toBe(false);
+    await tick();
+    expect(runOutcomeTick).toHaveBeenCalledWith('the outcome deps');
+  });
+
   it('starts the co-host reminders, after the client they are sent on is set', async () => {
     expect(startPathScheduler).not.toHaveBeenCalled();
     await discord.ready?.();
@@ -122,6 +155,15 @@ describe('when the bot is ready', () => {
     );
     await tick();
     expect(runReminderTick).toHaveBeenCalledWith('the production deps');
+
+    // And, once, the check that finishes requests Meetup already shows.
+    const finishing: Parameters<typeof startPathScheduler>[] = vi
+      .mocked(startPathScheduler)
+      .mock.calls.filter(([, schedule]) => schedule === FINISH_SCHEDULE);
+    expect(finishing).toHaveLength(1);
+    expect(finishing[0][0]).toBe(client);
+    await finishing[0][2]();
+    expect(runFinishTick).toHaveBeenCalledWith('the finish deps');
   });
 
   it('starts the Redis watch on the shared cache, before the jobs it speaks for', async () => {

@@ -227,11 +227,13 @@ DO $do$
 DECLARE t TEXT;
 BEGIN
   -- Tables made before 'lapsed' existed; checked first, so later starts take no lock.
+  -- The CASE keeps the server from reading checks of tables in other schemas.
   FOREACH t IN ARRAY ARRAY['cohost_requests', 'cohost_request_events'] LOOP
     IF NOT EXISTS (
       SELECT 1 FROM pg_constraint
        WHERE conrelid = to_regclass(t) AND conname = t || '_status_check'
-         AND pg_get_constraintdef(oid) LIKE '%lapsed%'
+         AND CASE WHEN conrelid = to_regclass(t)
+           THEN pg_get_constraintdef(oid) LIKE '%lapsed%' ELSE false END
     ) THEN
       EXECUTE format('ALTER TABLE %I DROP CONSTRAINT IF EXISTS %I', t, t || '_status_check');
       EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK (status IN ${STATUSES_SQL.replaceAll("'", "''")})',
@@ -732,6 +734,29 @@ export class PostgresCohostRepository {
   }
 
   /**
+   * A waiting request that closed on its own -> lapsed, so it stays closed:
+   * undefined when it was answered, closed, or moved to another event
+   * meanwhile.
+   */
+  async closeUnanswered(
+    id: string,
+    seenVersion: number,
+  ): Promise<CohostRequest | undefined> {
+    if (!REQUEST_ID.test(id)) {
+      return undefined;
+    }
+    return this.change(
+      'co-host request close unanswered',
+      'system',
+      `UPDATE cohost_requests
+          SET status = 'lapsed', version = version + 1, updated_at = now()
+        WHERE id = $1 AND version = $2 AND status = 'pending'
+        RETURNING *`,
+      [id, seenVersion],
+    );
+  }
+
+  /**
    * To declined or withdrawn; undefined when it moved on. From `needs_hand`
    * only once Meetup is known not to list them (closeUnfinished), and never
    * for someone on their way out: that ends with finish.
@@ -780,6 +805,52 @@ export class PostgresCohostRepository {
           AND leaving IS NULL
         RETURNING *`,
       [id, seenVersion, actor],
+    );
+  }
+
+  /**
+   * Requests someone said yes to that are not finished: they need a hand, or
+   * their process died (last changed before `stuckBefore`). Not those on
+   * their way out. Newest first.
+   */
+  async unfinished(stuckBefore: Date): Promise<CohostRequest[]> {
+    const { rows } = await this.pool.query<Row>(
+      `SELECT * FROM cohost_requests
+        WHERE leaving IS NULL
+          AND (status = 'needs_hand' OR (status = 'accepting' AND updated_at < $1))
+        ORDER BY id DESC`,
+      [stuckBefore],
+    );
+    return rows.map(toRequest);
+  }
+
+  /**
+   * An unfinished request -> accepted, because Meetup lists them now. The
+   * host who said yes stays the one who decided. undefined when it moved on,
+   * or while another change to the event's hosts is running.
+   */
+  async acceptListed(
+    id: string,
+    seenVersion: number,
+    stuckBefore: Date,
+  ): Promise<CohostRequest | undefined> {
+    if (!REQUEST_ID.test(id)) {
+      return undefined;
+    }
+    return this.change(
+      'co-host request accept listed',
+      'system',
+      `UPDATE cohost_requests r
+          SET status = 'accepted', failure = NULL, baseline = NULL,
+              version = version + 1, updated_at = now()
+        WHERE id = $1 AND version = $2 AND leaving IS NULL
+          AND (status = 'needs_hand' OR (status = 'accepting' AND updated_at < $3))
+          AND NOT EXISTS (
+            SELECT 1 FROM cohost_requests o
+             WHERE o.meetup_event_id = r.meetup_event_id AND o.id <> r.id
+               AND o.status IN ('accepting', 'removing') AND o.updated_at >= $3)
+        RETURNING *`,
+      [id, seenVersion, stuckBefore],
     );
   }
 

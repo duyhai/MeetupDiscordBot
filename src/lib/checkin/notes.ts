@@ -1,7 +1,7 @@
 import { Logger } from 'tslog';
 
 import type { LogEntry } from '../helpers/discordLogger.js';
-import type { CheckinNoteKind } from './types.js';
+import type { CheckinNoteClaim, CheckinNoteKind } from './types.js';
 
 const logger = new Logger({ name: 'checkin' });
 
@@ -108,7 +108,7 @@ export interface CheckinNoteDeps {
     kind: CheckinNoteKind;
     memberId: string | null;
     sentBy: string;
-  }): Promise<'claimed' | 'already' | 'limit'>;
+  }): Promise<CheckinNoteClaim['state']>;
   /** Gives a claim back when its note did not go, so it can be sent again. */
   release(input: {
     eventId: string;
@@ -121,7 +121,8 @@ export interface CheckinNoteDeps {
 /**
  * Sends one note, once. A note about a member goes once per event and kind;
  * not-on-the-list notes stop at the store's limit, and so do the words
- * added to one (which are not counted as notes).
+ * added to one (which are not counted as notes). Words for a note that is
+ * not the newest are `moved`, and are not posted.
  *
  * A post that fails or throws is logged (the error's class only), its
  * claim is given back so the note can be sent again, and the answer is
@@ -131,7 +132,7 @@ export interface CheckinNoteDeps {
 export async function sendCheckinNote(
   deps: CheckinNoteDeps,
   note: CheckinNote,
-): Promise<'sent' | 'already-sent' | 'limit' | 'not-sent'> {
+): Promise<'sent' | 'already-sent' | 'limit' | 'moved' | 'not-sent'> {
   const claim = {
     eventId: note.eventId,
     kind: note.kind,
@@ -141,7 +142,7 @@ export async function sendCheckinNote(
   };
   const claimed = await deps.claim(claim);
   if (claimed !== 'claimed') {
-    return claimed === 'already' ? 'already-sent' : 'limit';
+    return claimed === 'already' ? 'already-sent' : claimed;
   }
   try {
     if ((await deps.post(checkinNoteEntry(note))) !== false) {

@@ -9,9 +9,20 @@ import {
   type NewHosts,
 } from '../../lib/hostingPath/newHost.js';
 import { prefixFor } from '../../lib/hosts/eventRequest.js';
+import {
+  Standing,
+  readStandings,
+  standingLabels,
+} from '../../lib/hosts/standing.js';
+import {
+  type ViewerMeetupIds,
+  isOwnRequest,
+  mayBeOwnRequest,
+} from '../../lib/hosts/ownRequest.js';
 import { TIP_LINE } from '../../lib/hosts/requestPost.js';
 import {
   ExistingEvent,
+  PUBLISH_FAILURES,
   PublishOutcome,
   STUCK_PUBLISHING_MS,
   canDeny,
@@ -56,7 +67,7 @@ import {
   safeHref,
 } from '../html.js';
 import { discordUserLink, memberHistoryLink, memberLink } from '../links.js';
-import { dashboardPage, load, notFound } from '../pageKit.js';
+import { dashboardPage, load, loadOptional, notFound } from '../pageKit.js';
 import { FixedWindowLimiter } from '../rateLimit.js';
 import { collapsible, confirmModal } from '../ui/index.js';
 import type { DashboardPageDeps } from './dashboardPages.js';
@@ -67,14 +78,12 @@ import {
   PostgresFeedbackRepository,
 } from '../../lib/repositories/postgresFeedbackRepository.js';
 import {
-  LINK_TO_READ,
   NEW_HOST_BADGE,
   canBeMarked,
-  isOwnRequest,
-  mayBeOwnRequest,
+  linkToRead,
   newHostBox,
 } from './newHostBox.js';
-import { ViewerMeetupIds, viewerMeetupIds } from './viewerMeetupIds.js';
+import { viewerMeetupIds } from './viewerMeetupIds.js';
 import { LeadershipAnswer, leadershipOf } from './workspaceActions.js';
 
 const logger = new Logger({ name: 'dashboard' });
@@ -85,6 +94,8 @@ const MEMBER_ID = /^[0-9]{1,20}$/;
 const EVENT_ID = /^[A-Za-z0-9]{1,32}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RECENT_DECIDED = 20;
+/** Less than the page's own deadline: without them the queue still opens. */
+const STANDING_DEADLINE_MS = 3_000;
 /** How many of one status a filtered page lists. */
 const FILTERED_LIMIT = 100;
 
@@ -362,12 +373,16 @@ const isStuck = (r: EventRequest, now: Date): boolean =>
   r.status === 'publishing' &&
   now.getTime() - r.updatedAt.getTime() >= STUCK_PUBLISHING_MS;
 
-/** The leader's buttons for one card; none for a Moderator. */
+/**
+ * The leader's buttons for one card; none for a Moderator. No Approve for
+ * someone known to be banned: publishing refuses it (publishRequest.ts).
+ */
 function cardActions(
   r: EventRequest,
   leader: boolean,
   csrf: string,
   now: Date,
+  banned: boolean,
 ): SafeHtml {
   if (!leader) {
     return html``;
@@ -379,8 +394,9 @@ function cardActions(
   const denyForm = confirmModal({
     trigger: { label: 'Deny', tone: 'danger' },
     title: 'Deny this request',
-    tip: html`The host sees the reason on their dashboard, and so does the
-    request's Discord post if it has one. Nothing is created on Meetup.`,
+    tip: html`The host sees the reason on their dashboard, and may also get it
+    as a private Discord message. The request's Discord post shows it too, if
+    there is one. Nothing is created on Meetup.`,
     action: localUrl(actionPath(r.id, 'deny')),
     fields: html`${csrfField}
       <label class="field"
@@ -410,16 +426,17 @@ function cardActions(
   // Publishing refuses a start in the past; offer only Deny for one.
   const started = startHasPassed(r.startLocal, now);
   if (r.status === 'pending') {
-    return html`<div class="actions">
-      ${
-        started
-          ? html`<p class="note attn">
-              The start time has passed, so this can no longer be published.
-            </p>`
-          : approveForm
-      }
-      ${denyForm}
-    </div>`;
+    let approve = approveForm;
+    if (started) {
+      approve = html`<p class="note attn">
+        The start time has passed, so this can no longer be published.
+      </p>`;
+    } else if (banned) {
+      approve = html`<p class="note attn">
+        They are banned, so this can't be published.
+      </p>`;
+    }
+    return html`<div class="actions">${approve} ${denyForm}</div>`;
   }
   if (r.status === 'failed' || isStuck(r, now)) {
     // Deny asks Meetup first (an event may exist that was never recorded);
@@ -580,6 +597,9 @@ function hostDetails(
   </p>`;
 }
 
+/** 'link-first': the request may be the viewer's own, so it was not read. */
+type CardStanding = Standing | 'unavailable' | 'link-first';
+
 interface CardContext {
   checklist: ChecklistKey[] | undefined;
   hosted: number | undefined;
@@ -596,7 +616,14 @@ interface CardContext {
   own?: boolean;
   /** It may be the viewer's own (mayBeOwnRequest): the answers were not read. */
   linkFirst?: boolean;
+  /** Whether they are banned or suspended; undefined: not read (see standingsOf). */
+  standing?: CardStanding;
+  /** Why publishing failed is not for this viewer (see reasonHiddenOf). */
+  reasonHidden?: boolean;
 }
+
+/** In place of a reason that could tell someone about themselves. */
+const REASON_HIDDEN = "This request can't be published.";
 
 /** Exported for its tests. */
 export function requestCard(
@@ -617,6 +644,9 @@ export function requestCard(
   const asks = reads && !linkFirst ? context.feedback : undefined;
   const feedback = asks === undefined ? undefined : { asks, csrf, now };
   const said = Array.isArray(asks) && asks.length > 0;
+  const standing = reads ? context.standing : undefined;
+  const known = typeof standing === 'object' ? standing : undefined;
+  const labels = known === undefined ? [] : standingLabels(known);
   let newHost: SafeHtml | '' = '';
   let marked = false;
   if (record === 'unavailable' || (record?.newHost && !context.asOf)) {
@@ -655,9 +685,20 @@ export function requestCard(
   return html`<div class="card">
     ${requestCardTarget(r.id)}
     <h3>${memberText(r.title)}</h3>
-    <p>${statusBadge(r)} ${marked ? NEW_HOST_BADGE : ''} ${tierBadge(r)}</p>
+    <p>
+      ${statusBadge(r)}
+      ${labels.map((label) => html`<span class="badge attn">${label}</span> `)}
+      ${marked ? NEW_HOST_BADGE : ''} ${tierBadge(r)}
+    </p>
+    ${
+      standing === 'unavailable'
+        ? html`<p class="note">
+            We can't check whether they are banned or suspended right now.
+          </p>`
+        : ''
+    }
     ${hostDetails(r, context.hosted, context.asked)} ${newHost}
-    ${linkFirst ? LINK_TO_READ : ''}
+    ${linkToRead({ answers: linkFirst, standing: standing === 'link-first' })}
     <p>
       ${whenLabel(r.startLocal)} ·
       ${r.duration.replace(/^PT/, '').toLowerCase()} ·
@@ -670,7 +711,13 @@ export function requestCard(
     </p>
     ${r.denyReason ? html`<p>Reason: ${memberText(r.denyReason)}</p>` : ''}
     ${checklistRecord(context.checklist)}
-    ${r.failure ? html`<p class="note attn wrap-anywhere">${r.failure}</p>` : ''}
+    ${
+      r.failure
+        ? html`<p class="note attn wrap-anywhere">
+            ${context.reasonHidden ? REASON_HIDDEN : r.failure}
+          </p>`
+        : ''
+    }
     ${
       meetup
         ? html`<p>
@@ -680,7 +727,7 @@ export function requestCard(
           </p>`
         : ''
     }
-    ${cardActions(r, leader, csrf, now)}
+    ${cardActions(r, leader, csrf, now, known?.banned === true)}
   </div>`;
 }
 
@@ -717,6 +764,10 @@ type QueueView = {
   own?: Set<string>;
   /** The requests that may be the viewer's own: their answers were not read. */
   linkFirst?: Set<string>;
+  /** By request id, for a leader and never their own; absent: not read. */
+  standings: Map<string, CardStanding>;
+  /** By request id: those whose failure is shown without its reason. */
+  reasonHidden: Set<string>;
   counts: StatusCounts;
   /** Publishes that got stuck; none when they could not be read. */
   stuck: EventRequest[];
@@ -755,6 +806,8 @@ function queueBody(
           : view.feedback,
       own: r.discordUserId === viewerDiscordId || mine.has(r.id),
       linkFirst: view.linkFirst?.has(r.id),
+      standing: view.standings.get(r.id),
+      reasonHidden: view.reasonHidden.has(r.id),
     });
   const lists =
     view.kind === 'default'
@@ -848,6 +901,8 @@ export function registerHostRequestRoutes(
     | 'feedback'
     | 'viewerMeetupId'
     | 'hostingPathOn'
+    | 'bans'
+    | 'suspensions'
   >,
 ): void {
   const refusalPosts = new FixedWindowLimiter(1, REFUSAL_AUDIT_WINDOW_MS, () =>
@@ -924,6 +979,78 @@ export function registerHostRequestRoutes(
           } catch {
             return { hosted: new Map<string, number>(), asked };
           }
+        };
+        // Whether someone waiting for an answer is banned or suspended: for a
+        // leader, never about themselves. When it can't be read the card says
+        // so instead of showing nothing, and publishing asks again anyway.
+        const standingsOf = async (
+          rows: EventRequest[],
+        ): Promise<QueueView['standings']> => {
+          const open = rows.filter(
+            (r) => r.status !== 'published' && r.status !== 'denied',
+          );
+          if (open.length === 0 || (await checking) !== 'leader') {
+            return new Map();
+          }
+          const read = await loadOptional(
+            'bans and suspensions',
+            async () => {
+              const viewer = await viewerMeetupIds(deps, session.userId);
+              const others = open.filter(
+                (r) =>
+                  !isOwnRequest(r, {
+                    discordUserId: session.userId,
+                    meetupIds: viewer.all,
+                  }),
+              );
+              const linkFirst = (r: EventRequest) =>
+                deps.viewerMeetupId !== undefined &&
+                mayBeOwnRequest(r, { meetupId: viewer.linked });
+              const asked = others.filter((r) => !linkFirst(r));
+              const standings = await readStandings(deps, asked);
+              return new Map<string, CardStanding>([
+                ...others
+                  .filter(linkFirst)
+                  .map((r) => [r.id, 'link-first'] as const),
+                ...asked.map((r, i) => [r.id, standings[i]] as const),
+              ]);
+            },
+            STANDING_DEADLINE_MS,
+          );
+          return read.ok
+            ? read.value
+            : new Map(open.map((r) => [r.id, 'unavailable'] as const));
+        };
+        // Where the reason a publish failed could tell the viewer about
+        // themselves: a request that is, or may be, their own, also when that
+        // can't be read. For a Moderator too, who sees the same cards.
+        const reasonHiddenOf = async (
+          rows: EventRequest[],
+        ): Promise<QueueView['reasonHidden']> => {
+          const refused = rows.filter(
+            (r) => r.failure === PUBLISH_FAILURES.notAHost,
+          );
+          if (refused.length === 0) {
+            return new Set();
+          }
+          const viewer = await loadOptional(
+            "the viewer's Meetup accounts",
+            () => viewerMeetupIds(deps, session.userId),
+            STANDING_DEADLINE_MS,
+          );
+          return new Set(
+            refused
+              .filter(
+                (r) =>
+                  !viewer.ok ||
+                  isOwnRequest(r, {
+                    discordUserId: session.userId,
+                    meetupIds: viewer.value.all,
+                  }) ||
+                  mayBeOwnRequest(r, { meetupId: viewer.value.linked }),
+              )
+              .map((r) => r.id),
+          );
         };
         // The new host marks: for a leader, on open requests of guest hosts.
         const newHostsFor = async (
@@ -1067,11 +1194,14 @@ export function registerHostRequestRoutes(
             FILTERED_LIMIT,
             status === 'published' || status === 'denied' ? 'newest' : 'oldest',
           );
-          const [checklists, hosts, newHosts] = await Promise.all([
-            checklistsOf(listed.filter((r) => r.status !== 'pending')),
-            hostedOf(listed),
-            newHostsFor(listed),
-          ]);
+          const [checklists, hosts, newHosts, standings, reasonHidden] =
+            await Promise.all([
+              checklistsOf(listed.filter((r) => r.status !== 'pending')),
+              hostedOf(listed),
+              newHostsFor(listed),
+              standingsOf(listed),
+              reasonHiddenOf(listed),
+            ]);
           return {
             kind: 'one',
             status,
@@ -1079,6 +1209,8 @@ export function registerHostRequestRoutes(
             checklists,
             ...hosts,
             ...newHosts,
+            standings,
+            reasonHidden,
             counts: await counting,
             stuck: await findingStuck,
           };
@@ -1088,11 +1220,14 @@ export function registerHostRequestRoutes(
           store.listByStatus(['failed', 'publishing']),
           store.listDecided(RECENT_DECIDED),
         ]);
-        const [checklists, hosts, newHosts] = await Promise.all([
-          checklistsOf([...attention, ...decided]),
-          hostedOf([...pending, ...attention]),
-          newHostsFor([...pending, ...attention]),
-        ]);
+        const [checklists, hosts, newHosts, standings, reasonHidden] =
+          await Promise.all([
+            checklistsOf([...attention, ...decided]),
+            hostedOf([...pending, ...attention]),
+            newHostsFor([...pending, ...attention]),
+            standingsOf([...pending, ...attention]),
+            reasonHiddenOf([...pending, ...attention, ...decided]),
+          ]);
         return {
           kind: 'default',
           pending,
@@ -1101,6 +1236,8 @@ export function registerHostRequestRoutes(
           checklists,
           ...hosts,
           ...newHosts,
+          standings,
+          reasonHidden,
           counts: await counting,
           stuck: attention.filter((r) => isStuck(r, deps.now())),
         };

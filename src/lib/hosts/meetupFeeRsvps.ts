@@ -9,6 +9,21 @@ import {
 } from '../fees/rsvpRead.js';
 
 /**
+ * Everyone who said yes. Once a host marks attendance on Meetup, the mark
+ * takes the place of YES, so attended and no-show people are still going
+ * as far as a fee is concerned: they keep their pay page and their code.
+ * So does someone the host excused: that is a mark about coming, not a
+ * changed RSVP, and they may have paid and need their code for a refund.
+ * Someone Meetup itself still waits on (YES_PENDING_PAYMENT) is not going.
+ */
+const GOING_STATUSES: readonly string[] = [
+  'YES',
+  'ATTENDED',
+  'NO_SHOW',
+  'EXCUSED_ABSENCE',
+];
+
+/**
  * The only states of an event a fee can belong to: published and coming
  * up, or published and over (people still settle up afterwards). Draft,
  * pending and anything Meetup adds later are "no such event".
@@ -76,12 +91,11 @@ export async function readMeetupEventRsvps(
   const rsvps: EventRsvpFacts['rsvps'] = [];
   for (const node of nodes) {
     const id = memberIdOf(node?.member?.id);
-    const status =
-      node?.status === 'YES'
-        ? 'going'
-        : node?.status === 'WAITLIST'
-          ? 'waitlist'
-          : undefined;
+    const status = GOING_STATUSES.includes(String(node?.status))
+      ? 'going'
+      : node?.status === 'WAITLIST'
+        ? 'waitlist'
+        : undefined;
     if (id !== undefined && status !== undefined) {
       rsvps.push({
         meetupMemberId: id,

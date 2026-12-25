@@ -197,7 +197,7 @@ const baselineOf = ({ hostIds, title, rsvp }: LiveEvent): HostBaseline => ({
  * other change is running.
  */
 async function knownBaseline(
-  deps: ChangeHostsDeps,
+  deps: { store: Pick<Store, 'hostChangesAfter' | 'forEvents'> },
   { baseline, eventId }: CohostRequest,
 ): Promise<HostBaseline | null> {
   if (baseline === null) {
@@ -440,9 +440,11 @@ export async function acceptVolunteer(
       event,
       'A co-host was added, but not saved here',
       'They were added on Meetup, but the request could not be saved as accepted. ' +
-        'A host can press Retry on the request in 10 minutes. It will not add them twice.',
+        'It finishes by itself (checked every 10 minutes, 10 AM to 8 PM Pacific), or a host ' +
+        'can press Retry on the request in 10 minutes. It will not add them twice.',
     );
-    return saved === 'moved' ? 'needs-hand' : 'done';
+    // Not 'done': the volunteer is told once, when the request is finished.
+    return 'needs-hand';
   };
   const needsHand = async (
     event: LiveEvent,
@@ -457,7 +459,9 @@ export async function acceptVolunteer(
         event,
         'A co-host needs to be added by hand',
         `${failure} Check the event's hosts, title and RSVP settings on Meetup, and add ` +
-          'the co-host there if they are missing. A host can then finish it on the request.',
+          'the co-host there if they are missing. Once Meetup lists them and the rest is as it ' +
+          'was before, the request finishes by itself (checked every 10 minutes, 10 AM to 8 PM ' +
+          'Pacific). If something else changed on purpose, a host can finish it on the request.',
       );
     }
     return 'needs-hand';
@@ -551,6 +555,41 @@ export async function acceptAsItIs(
   return (await deps.store.acceptAsIs(request.id, request.version, actor))
     ? 'done'
     : 'stale';
+}
+
+export interface CheckListedDeps extends Pick<
+  ChangeHostsDeps,
+  'read' | 'mayCohost' | 'now'
+> {
+  store: Pick<Store, 'hostChangesAfter' | 'forEvents'>;
+}
+
+/**
+ * Whether an unfinished request can end as accepted with nobody looking: a
+ * fresh read lists the volunteer on an event still to come, they may
+ * co-host, and nothing else is different from before the first try, the same
+ * comparison as Retry. Sends nothing. Rejects when it can't be told.
+ */
+export async function rightAsItIs(
+  deps: CheckListedDeps,
+  request: CohostRequest,
+): Promise<boolean> {
+  const volunteer = request.meetupMemberId;
+  if (!(await deps.mayCohost(volunteer))) {
+    return false;
+  }
+  const event = await deps.read(request.eventId);
+  if (
+    event === undefined ||
+    isCancelled(event) ||
+    hasStarted(event, deps.now()) ||
+    !event.hostIds.includes(volunteer)
+  ) {
+    return false;
+  }
+  // After the event, so a change the site made meanwhile is known.
+  const before = await knownBaseline(deps, request);
+  return before === null || sideEffects(before, event, volunteer).length === 0;
 }
 
 export type CloseCode =
