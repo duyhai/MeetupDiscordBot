@@ -702,10 +702,7 @@ describe('the wiring of Photo checks', () => {
         meetupMemberId: '',
         leadership: true,
       });
-      expect(enabled).not.toHaveBeenCalledWith(
-        'check-in',
-        expect.anything(),
-      );
+      expect(enabled).not.toHaveBeenCalledWith('check-in', expect.anything());
     } finally {
       vi.mocked(productionFeatures).mockReset();
     }
