@@ -31,7 +31,8 @@ signed out.
   seconds, both folders are removed, an older build included.
 - CI (`.github/workflows/node.js.yml`) runs that script on every push, in
   the `previews` job. On `main` the `publish-previews` job then publishes
-  the folder to GitHub Pages. Only that job may write to Pages (every other
+  the folder to GitHub Pages, once that job and the `build` job (lint and
+  the unit tests) are green; otherwise it is skipped. Only that job may write to Pages (every other
   job's token can only read), one publish runs at a time, and every action
   in the workflow is named by its full commit
   (`tst/storybook/workflow.test.ts` fails otherwise).
@@ -94,14 +95,16 @@ does the `previews` job, when:
 - in our own output (`page/`, `assets/`, `index.json`, `index.html`,
   `iframe.html`) a number of 8 to 16 digits is found that is not listed in
   `made-up-numbers.txt` (a Meetup member id or a phone number without
-  separators looks like that). The list holds six constants of Storybook's
+  separators looks like that), also right after a JavaScript escape such as
+  `\n` or `\u002F`. The list holds six constants of Storybook's
   own code and no fixture id: fixtures use short ids;
 - a compressed copy or a source map is in the folder, or a published file
   names one.
 
 CI then looks a second time with other code
 (`scripts/check-previews-public.sh`, plain `grep` over the whole folder),
-so a mistake in one of the two is caught by the other.
+so a mistake in one of the two is caught by the other. A look that breaks
+(a tool that stops, a file that cannot be read) fails the job as well.
 
 Each page also carries its own content security policy (a `<meta>`, since
 a folder of files sends no headers; `render.ts` `contentPolicy`): scripts

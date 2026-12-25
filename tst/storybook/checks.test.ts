@@ -26,6 +26,16 @@ const DISCORD_ID = '1'.repeat(18);
 const BOT_TOKEN = `M${'a'.repeat(23)}.${'b'.repeat(6)}.${'c'.repeat(27)}`;
 const PAY_KEY = `sk_${'live'}_${'d'.repeat(24)}`;
 const MEMBER_ID = '312345678';
+/** Ways a bundle writes a new line, a tab, a slash or a space in a string. */
+const ESCAPES = [
+  ...['n', 't', 'r', 'b', 'f', 'v'].map((letter) => `\\${letter}`),
+  '\\x2F',
+  '\\x20',
+  '\\u002f',
+  '\\u0020',
+  // As in a string inside a string.
+  '\\\\n',
+];
 
 describe('page previews: what looks like real data', () => {
   it('an email address in any spelling', () => {
@@ -87,6 +97,17 @@ describe('page previews: what looks like real data', () => {
     // Eight digits too (a short member id); seven is an ordinary number.
     expect(findLeaks('member 31234567.', { own: true })).toEqual(['31234567']);
     expect(findLeaks('member 3123456.', { own: true })).toEqual([]);
+  });
+
+  it('a number right after a JavaScript escape, whose last letter is no letter of the text', () => {
+    const rules = { own: true, allowed: new Set(['2147483647']) };
+    for (const escape of ESCAPES) {
+      const text = `x="id${escape}${MEMBER_ID}"`;
+      expect(findLeaks(text, rules), escape).toEqual([MEMBER_ID]);
+      // A listed number stays allowed there, and a short one is no leak.
+      expect(findLeaks(`"${escape}2147483647"`, rules), escape).toEqual([]);
+      expect(findLeaks(`"${escape}3123456"`, rules), escape).toEqual([]);
+    }
   });
 
   it('nothing in ordinary page text and code', () => {
@@ -269,6 +290,40 @@ function step(
   return { status: run.status, text: `${run.stdout}${run.stderr}` };
 }
 
+/**
+ * The same step with one of its tools breaking (exit 2, nothing said) the
+ * nth time it is called; 0: never. Also how often the tool was called.
+ */
+function brokenStep(
+  out: string,
+  tool: string,
+  nth: number,
+): { status: number | null; text: string; calls: number } {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'previews-tools-'));
+  made.push(bin);
+  const count = path.join(bin, 'calls');
+  fs.writeFileSync(count, '');
+  const real = spawnSync('sh', ['-c', `command -v ${tool}`], {
+    encoding: 'utf8',
+  }).stdout.trim();
+  fs.writeFileSync(
+    path.join(bin, tool),
+    `#!/bin/sh\necho x >> '${count}'\n` +
+      `[ "$(wc -l < '${count}')" -eq ${nth} ] && exit 2\n` +
+      `exec '${real}' "$@"\n`,
+    { mode: 0o755 },
+  );
+  const run = spawnSync('bash', [SCRIPT, out], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+  });
+  return {
+    status: run.status,
+    text: `${run.stdout}${run.stderr}`,
+    calls: fs.readFileSync(count, 'utf8').length / 2,
+  };
+}
+
 /** What a real leak would look like, and where it would end up. */
 const PLANTS: [string, { file: string; text: string | Buffer }, string][] = [
   [
@@ -342,6 +397,27 @@ const PLANTS: [string, { file: string; text: string | Buffer }, string][] = [
     },
     'b.html',
   ],
+  ...[',', ' ', '"', '|', '-'].map((between): (typeof PLANTS)[number] => [
+    `a member id one character (${between}) after a listed number`,
+    {
+      file: 'assets/iframe-abc.js',
+      text: `var list=[2147483647${between}${MEMBER_ID}];`,
+    },
+    MEMBER_ID,
+  ]),
+  [
+    'a member id one character after two short numbers',
+    { file: 'page/home/b.html', text: `<p>12,2009,${MEMBER_ID}</p>` },
+    MEMBER_ID,
+  ],
+  ...ESCAPES.map((escape): (typeof PLANTS)[number] => [
+    `a member id right after ${escape} in a story`,
+    {
+      file: 'assets/home.stories-abc.js',
+      text: `export const Busy={args:{note:"Sample${escape}${MEMBER_ID}"}};`,
+    },
+    `${MEMBER_ID}`,
+  ]),
   [
     'an email as the app would escape a typed entity',
     {
@@ -521,6 +597,51 @@ describe('page previews: the two checks on a built copy', MANY_PROGRAMS, () => {
     for (const number of near) {
       expect(run.text).toContain(`: ${number}\n`);
     }
+  });
+
+  it('every number on a line is looked up, and named as it is', () => {
+    const run = step(
+      copy({
+        file: 'page/home/b.html',
+        text: '<p>31234567,2147483647,31234568 31234569\\n31234570</p>',
+      }),
+    );
+    expect(run.status).toBe(1);
+    for (const number of ['31234567', '31234568', '31234569', '31234570']) {
+      expect(run.text).toContain(`page/home/b.html:1: ${number}\n`);
+    }
+    expect(run.text).not.toContain('2147483647');
+  });
+
+  // A tool that breaks finds nothing, which must not read as "nothing there".
+  it.each(['grep', 'sed', 'find', 'tr'])(
+    'the step fails when a %s in it breaks, whichever one',
+    (tool) => {
+      const out = copy();
+      const clean = brokenStep(out, tool, 0);
+      expect(clean.status, clean.text).toBe(0);
+      expect(clean.calls).toBeGreaterThan(0);
+      // tr runs once a file: the first, and the last ones, are enough.
+      const calls = Array.from({ length: clean.calls }, (_, i) => i + 1);
+      const tried = calls.length > 8 ? [1, ...calls.slice(-4)] : calls;
+      for (const nth of tried) {
+        const run = brokenStep(out, tool, nth);
+        expect(run.status, `${tool} number ${nth}: ${run.text}`).toBe(1);
+        expect(run.text).toContain('::error title=');
+        expect(run.text).not.toContain('looks like real data: no email');
+      }
+    },
+  );
+
+  it('the step fails on a file it cannot read, and on a missing part', () => {
+    const locked = copy();
+    fs.chmodSync(path.join(locked, 'assets/iframe-abc.js'), 0o000);
+    expect(step(locked).status).toBe(1);
+    const part = copy();
+    fs.rmSync(path.join(part, 'iframe.html'));
+    const run = step(part);
+    expect(run.status).toBe(1);
+    expect(run.text).toContain('The previews could not be checked');
   });
 
   it('a NUL byte hides nothing: the file is read all the same, by both', () => {
