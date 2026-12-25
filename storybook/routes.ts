@@ -11,6 +11,7 @@ import express from 'express';
 
 import { registerCohostPages } from '../src/web/host/cohostPages.js';
 import { registerCreatePages } from '../src/web/host/createPage.js';
+import type { HostEvent } from '../src/lib/hosts/hostEvents.js';
 import { registerHostPages } from '../src/web/host/hostPages.js';
 import { registerLeaderboardPage } from '../src/web/host/leaderboardPage.js';
 import { registerPathPages } from '../src/web/host/pathPage.js';
@@ -18,8 +19,10 @@ import { registerPathPages } from '../src/web/host/pathPage.js';
 import {
   EVENT_REQUESTS,
   EVENTS_NOW,
+  GROUP_EVENTS,
   fetchGroupEvents,
 } from './fixtures/events.js';
+import { checkinEntry, checkinNight } from './fixtures/checkinEntry.js';
 import {
   LEADERBOARD_NOW,
   LEADERBOARD_SELF,
@@ -143,6 +146,19 @@ function build(q: Query): express.Express {
       listForMember: async (id: string) =>
         EVENT_REQUESTS.filter((r) => r.meetupMemberId === id),
     }),
+    // Only in the stories about it: the switch is not on for everyone.
+    ...(q.checkin === '1'
+      ? {
+          checkin: checkinEntry(
+            [
+              ...(GROUP_EVENTS as unknown as HostEvent[]),
+              // A first event of their own, for the member's Home.
+              checkinNight({ id: PEOPLE.volunteer.userId, name: 'Ann' }),
+            ],
+            EVENTS_NOW,
+          ),
+        }
+      : {}),
   } as never);
   registerCreatePages(
     router,

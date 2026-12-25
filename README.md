@@ -653,6 +653,26 @@ imported; ones already stored stay as they are and can still be lifted.
     one that should change.
   - *Tables.* `no_show_decisions` and `no_show_decision_log` (append-only) are
     created on first use.
+- **The ways in to host check-in (flag `check-in`).** Everything here asks the
+  same switch as the check-in page (`decide`), for the person looking; when it
+  says no or cannot be read, nothing is shown or sent.
+  - *Home* (`src/lib/checkin/entry.ts`, `src/web/host/checkinHome.ts`). A Check-in
+    button on each of the person's own events; a strip at the top from midnight
+    (Pacific) of the day check-in opens until the event ends; then a "Finish
+    check-in" card until it is finished or 7 days have passed. A first-time
+    host sees the same on the member's Home. The group's events are one shared
+    read, kept 5 minutes. A slow or failed read leaves its part out.
+  - *My hosting.* Our button for 7 days, before "Attendance on Meetup". While
+    no-shows marked on our site do not count in the staff numbers, both pages
+    ask for them on Meetup too.
+  - *Staff.* Leadership has a Check-in link on an event's page under Event
+    changes, whether they host it or not.
+  - *The Discord message* (`src/lib/hosts/checkinOpeningTick.ts`, every 2
+    minutes). One private message to each host and co-host, from one hour
+    before the start until the start. Each is claimed in
+    `event_checkin_opening_messages` (created on first use) before it is
+    sent, so it never goes out twice, also when Discord refuses it. The
+    event is read again right before, so a cancelled or moved one gets none.
 - **Reused picture check (flag `reused-picture`, ships Off).** Asks
   leadership to compare when a group member's Meetup profile picture looks
   like the photo on an active ban record, also when it was resized or

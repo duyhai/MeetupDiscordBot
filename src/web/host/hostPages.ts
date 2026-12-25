@@ -14,7 +14,6 @@ import {
   HOST_EVENTS_TTL_MS,
   HostEvent,
   HostEventsDeps,
-  attendanceUrl,
   countedOnly,
   groupCalendar,
   monthCalendar,
@@ -31,7 +30,6 @@ import {
   meetupPhotoSrc,
   memberText,
   pageLink,
-  safeHref,
   yearAnchor,
   yearTarget,
 } from '../html.js';
@@ -48,6 +46,12 @@ import {
   tooLateEvent,
 } from './announcePage.js';
 import { Recreatable } from '../../lib/hosts/recreateEvent.js';
+import {
+  attendanceButton,
+  eventCover,
+  meetupButton,
+  smallPhoto,
+} from './eventParts.js';
 import { heatMapYear } from './heatMap.js';
 import { HOST_LINK_RESULTS, HostLinkResult, hostLocals } from './hostRouter.js';
 import { EventRequest } from '../../lib/repositories/postgresEventRequestRepository.js';
@@ -71,14 +75,25 @@ import {
   HISTORY_SCRIPT,
   TIMELINE_SCRIPT,
 } from './hostScripts.js';
+import {
+  CheckinEntryDeps,
+  CheckinOnHistory,
+  CheckinOnHome,
+  historyCheckins,
+  homeCheckins,
+} from '../../lib/checkin/entry.js';
+import {
+  attendanceWords,
+  checkinOnCard,
+  checkinOnRow,
+  checkinStrips,
+  checkinWho,
+  finishCard,
+  ownEventsCard,
+} from './checkinHome.js';
 import { collapsible } from '../ui/collapsible.js';
 import { FeedbackOnHome, NO_FEEDBACK, feedbackBlock } from './feedbackPages.js';
-import {
-  COPY_ICON,
-  EXTERNAL_ICON,
-  LIST_ICON,
-  TILES_ICON,
-} from '../ui/icons.js';
+import { COPY_ICON, LIST_ICON, TILES_ICON } from '../ui/icons.js';
 import { askedAgo, plural } from './cohostKit.js';
 import { HOST_BASE, HostSession } from './hostSession.js';
 import type { CohostHome } from './cohostPages.js';
@@ -115,6 +130,11 @@ export interface HostPageDeps {
     res: Response,
     hosting: HostEvent[],
   ) => Promise<((event: HostEvent) => SafeHtml | '') | undefined>;
+  /**
+   * The ways in to check-in, for someone its switch includes. A read that
+   * is slow or fails leaves them out, never the page.
+   */
+  checkin?: CheckinEntryDeps;
 }
 
 export const HOST_PATHS = {
@@ -132,37 +152,6 @@ const NEEDS_SHOWN = 5;
 /** How many quiet days the home page suggests. */
 const QUIET_DAYS_SHOWN = 5;
 const QUIET_WINDOW_DAYS = 14;
-
-/** The event on Meetup: the leaves-this-site icon and the words. */
-function meetupButton(event: HostEvent): SafeHtml {
-  const href = safeHref(event.eventUrl);
-  return href
-    ? html`<a
-        class="button ghost"
-        href="${href}"
-        rel="noopener noreferrer"
-        target="_blank"
-        >${EXTERNAL_ICON}<span>View on Meetup</span></a
-      >`
-    : html``;
-}
-
-/** "Take attendance", by the leaves-this-site icon (read out as "… on Meetup"). */
-function attendanceButton(event: HostEvent): SafeHtml {
-  const url = attendanceUrl(event.eventUrl);
-  const href = url ? safeHref(url) : undefined;
-  return href
-    ? html`<a
-        class="button ghost"
-        href="${href}"
-        rel="noopener noreferrer"
-        target="_blank"
-        title="Take attendance on Meetup"
-        >${EXTERNAL_ICON}<span>Take attendance</span
-        ><span class="sr-only"> on Meetup</span></a
-      >`
-    : html``;
-}
 
 /** A new request from this event's details: the copy icon alone. */
 function copyButton(event: HostEvent): SafeHtml {
@@ -233,7 +222,7 @@ function linkResultOf(value: unknown): HostLinkResult | undefined {
 
 export function homeBody(
   session: HostSession,
-  upcoming: HostEvent[],
+  listed: HostEvent[],
   calendar: CalendarDay[],
   today: string,
   requests: EventRequest[] | undefined,
@@ -250,9 +239,14 @@ export function homeBody(
     cohost?: CohostHome;
     /** Feedback asks, answers still open to change, and a note left for them. */
     feedback?: FeedbackOnHome;
+    /** Ways in to check-in; absent or empty when it is hidden from them. */
+    checkin?: CheckinOnHome;
   } = {},
 ): SafeHtml {
   const { linkResult, announcements } = extra;
+  // The list is kept for some minutes: an event known to have ended is not
+  // upcoming any more.
+  const upcoming = listed.filter((e) => !extra.checkin?.over.has(e.id));
   const now = extra.now ?? new Date();
   const quiet = quietDays(calendar, today).slice(0, QUIET_DAYS_SHOWN);
   // "Verify on Discord": the same Verify as the button in the server, and
@@ -290,6 +284,7 @@ export function homeBody(
     const strip = extra.cohost?.strip(event) ?? '';
     const feeLine = extra.feeLine?.(event) ?? '';
     const sent = announcements?.get(event.id)?.status === 'sent';
+    const checkin = checkinOnCard(extra.checkin?.ahead.get(event.id));
     return html`<li class="ev">
       ${eventCover(event)}
       <div class="ev-main">
@@ -313,9 +308,9 @@ export function homeBody(
                 )
               : ''
           }
-          ${meetupButton(event)}
+          ${checkin.button}${meetupButton(event)}
         </div>
-        ${feeLine}${strip}
+        ${checkin.line}${feeLine}${strip}
         ${
           extra.tooLate?.eventId === event.id
             ? recreateOffer(event, extra.tooLate.offer)
@@ -438,7 +433,7 @@ export function homeBody(
         ? linkNudge
         : ''
     }
-    ${caughtUp}
+    ${checkinStrips(extra.checkin, now)}${caughtUp}
     ${
       waiting === 0
         ? ''
@@ -474,7 +469,7 @@ export function homeBody(
         ? html`<div class="card needs-answered">${feedback.answered}</div>`
         : ''
     }
-    ${feedback.noteCard}
+    ${feedback.noteCard}${finishCard(extra.checkin)}
     <div class="card">
       <h2 id="hosting" tabindex="-1">Your upcoming events</h2>
       ${announceNotice(extra.announceResult)}${extra.cohost?.notice ?? ''}
@@ -570,7 +565,9 @@ const isBlank = (part: SafeHtml | ''): boolean =>
 
 /**
  * A member who has never hosted (Wrapped addendum): one card, their Wrapped
- * and their link status, then their hosting path when they can see it. No host features, no Meetup read. A member is
+ * and their link status, then their hosting path when they can see it. No
+ * host features, but for the ways in to check-in when Meetup lists them as a
+ * host of an event (their first). A member is
  * linked by definition, so the only Verify offer is the refresh, and only
  * for a Meetup sign-in (the same rule as a host's).
  */
@@ -580,6 +577,8 @@ function memberBody(
   path: SafeHtml | '',
   cohost: CohostHome | undefined,
   needsYou: SafeHtml | '',
+  checkin: CheckinOnHome | undefined,
+  now: Date,
 ): SafeHtml {
   const refresh =
     session.via === 'meetup'
@@ -594,7 +593,7 @@ function memberBody(
           </form>
         </div>`
       : html`<p class="muted">Your Meetup account is linked to Discord.</p>`;
-  return html`${needsYou}
+  return html`${checkinStrips(checkin, now)}${needsYou}${finishCard(checkin)}${ownEventsCard(checkin)}
     <div class="card">
       <div class="with-dumpling tight">
         ${dumpling('hello', 44)}
@@ -657,47 +656,6 @@ function eventThumb(e: HostEvent): SafeHtml {
         referrerpolicy="no-referrer"
       />`
     : html`<span class="ev-thumb ev-thumb-none" aria-hidden="true"></span>`;
-}
-
-/** The event's 80px thumbnail, for the middle of a box with no large photo; '' without one. */
-function smallPhoto(e: HostEvent): SafeHtml | '' {
-  const thumb = meetupPhotoSrc(e.photoUrl);
-  return thumb
-    ? html`<img
-        class="tile-thumb"
-        src="${thumb}"
-        alt=""
-        width="80"
-        height="80"
-        loading="lazy"
-        decoding="async"
-        referrerpolicy="no-referrer"
-      />`
-    : '';
-}
-
-/**
- * The event's Meetup photo on Home, where a tile's photo rules (below) hold
- * too: the box has its shape before, without and after the photo, and the
- * placeholder pattern is behind it. The alt is empty (the name is next to
- * it). An event with no photo says so in the box: its host can add one.
- */
-function eventCover(e: HostEvent): SafeHtml {
-  const src = meetupPhotoSrc(e.tilePhotoUrl);
-  return src
-    ? html`<img
-        class="tile-photo ev-cover"
-        src="${src}"
-        alt=""
-        width="600"
-        height="338"
-        loading="lazy"
-        decoding="async"
-        referrerpolicy="no-referrer"
-      />`
-    : html`<span class="tile-photo ev-cover tile-photo-none"
-        >${smallPhoto(e) || 'No picture on Meetup yet'}</span
-      >`;
 }
 
 /**
@@ -1342,8 +1300,12 @@ export function timelineChunk(
   };
 }
 
-/** One timeline row: the day, the event, its type and the three actions. */
-function timelineRow(event: HostEvent): SafeHtml {
+/** One timeline row: the day, the event, its type and its actions. */
+function timelineRow(
+  event: HostEvent,
+  checkin: CheckinOnHistory | undefined,
+): SafeHtml {
+  const ours = checkinOnRow(checkin, event);
   return html`<tr>
     <td class="tl-date" data-label="Date">
       <span class="when">${dayLabel(pacificDay(event.dateTime))}</span>
@@ -1354,8 +1316,9 @@ function timelineRow(event: HostEvent): SafeHtml {
     <td class="type" data-label="Type">${EVENT_TYPE_LABELS[event.type]}</td>
     <td class="buttons" data-label="Actions">
       <div class="actions row one-line">
-        ${attendanceButton(event)}${meetupButton(event)}${copyButton(event)}
+        ${ours.button}${attendanceButton(event, checkin !== undefined)}${meetupButton(event)}${copyButton(event)}
       </div>
+      ${ours.line}
     </td>
   </tr>`;
 }
@@ -1366,7 +1329,11 @@ function timelineRow(event: HostEvent): SafeHtml {
  * so they line up as one list; the column names are for screen readers
  * (the month heading says what the rows are).
  */
-function timelineYear(year: number, events: HostEvent[]): SafeHtml {
+function timelineYear(
+  year: number,
+  events: HostEvent[],
+  checkin: CheckinOnHistory | undefined,
+): SafeHtml {
   const months = new Map<string, HostEvent[]>();
   for (const event of events) {
     const key = pacificDay(event.dateTime).slice(0, 7);
@@ -1397,7 +1364,7 @@ function timelineYear(year: number, events: HostEvent[]): SafeHtml {
           </tr>
         </thead>
         <tbody>
-          ${monthEvents.map(timelineRow)}
+          ${monthEvents.map((event) => timelineRow(event, checkin))}
         </tbody>
       </table>
     </section>`;
@@ -1447,6 +1414,7 @@ function historyBody(
   everything: HostEvent[],
   view: HistoryView,
   today: string,
+  checkin: CheckinOnHistory | undefined,
 ): SafeHtml {
   const { selected, before, year, day, showExcluded } = view;
   // Counts, the type filter and the map follow the shared rule; the host
@@ -1522,6 +1490,7 @@ function historyBody(
     timelineYear(
       y,
       chunk.events.filter((e) => yearOf(e) === y),
+      checkin,
     ),
   );
   // Whenever the list starts part-way, there is a way back to the top.
@@ -1587,9 +1556,8 @@ function historyBody(
       <h2>${selected ? EVENT_TYPE_LABELS[selected] : 'Past events'}</h2>
       ${dayFilter}
       <p class="muted">
-        "Take attendance" opens the event's attendee list on Meetup, where hosts
-        mark who came and who did not show. "View on Meetup" opens the event,
-        and the copy icon starts a new request with its details.
+        ${attendanceWords(checkin, everything)} "View on Meetup" opens the
+        event, and the copy icon starts a new request with its details.
       </p>
       ${list}
     </div>`;
@@ -1628,15 +1596,22 @@ export function registerHostPages(
           (await deps.pathCard?.(res)) ?? '',
           await deps.cohost?.(res, [], req.query),
           feedbackBlock((await deps.feedback?.(res, req.query)) ?? NO_FEEDBACK),
+          deps.checkin &&
+            (await homeCheckins(deps.checkin, checkinWho(session))),
+          deps.events.now(),
         ),
       });
       return;
     }
     let upcoming: HostEvent[];
     let calendar: CalendarDay[];
+    const own = hostedEvents(deps.events, session.userId, 'upcoming');
+    // Beside the reads Home waits for anyway. Never rejects.
+    const checkin =
+      deps.checkin && homeCheckins(deps.checkin, checkinWho(session), own);
     try {
       [upcoming, calendar] = await Promise.all([
-        hostedEvents(deps.events, session.userId, 'upcoming'),
+        own,
         groupCalendar(deps.events),
       ]);
     } catch (error: unknown) {
@@ -1703,6 +1678,7 @@ export function registerHostPages(
         cohost,
         feeLine: await deps.fees?.(res, upcoming),
         feedback,
+        checkin: await checkin,
       }),
     });
   }) as RequestHandler);
@@ -1758,6 +1734,8 @@ export function registerHostPages(
         past,
         { selected, before, year, day, earliest, showExcluded },
         now,
+        deps.checkin &&
+          (await historyCheckins(deps.checkin, checkinWho(session), past)),
       ),
       script: [HISTORY_SCRIPT, TIMELINE_SCRIPT],
     });

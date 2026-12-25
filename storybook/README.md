@@ -243,13 +243,13 @@ four styles.
 | Story group                         | Page                                     | How it is rendered                |
 | ----------------------------------- | ---------------------------------------- | --------------------------------- |
 | Header, account menu and bottom bar | any page's frame                         | `hostLayout`                      |
-| Home                                | a host's Home, four cases                | `homeBody`                        |
-| Home as a member                    | Home before hosting                      | route `/host`                     |
+| Home                                | a host's Home, seven cases               | `homeBody`                        |
+| Home as a member                    | Home before hosting, and a first event   | route `/host`                     |
 | Calendar                            | December as tiles and as a list          | route `/host/calendar`            |
 | Check-in                            | at the door, no signal, finished, closed | `checkinBody`                     |
 | Co-host events                      | the list, for a member and for a host    | route `/host/path/cohost`         |
 | Co-host request                     | host's and volunteer's view              | route `/host/path/cohost/request` |
-| My hosting                          | the year, and one type picked            | route `/host/history`             |
+| My hosting                          | the year, one type picked, check-in      | route `/host/history`             |
 | Leaderboard                         | this month, hall of fame, every host     | route `/host/leaderboard`         |
 | Host profile                        | your own profile                         | route `/host/hosts/:id`           |
 | Become a host                       | three stages, and as a host              | route `/host/path`                |

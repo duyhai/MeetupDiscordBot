@@ -23,7 +23,9 @@ import {
 } from '../../lib/hosts/hostEvents.js';
 import { LogEntry, logActivity } from '../../lib/helpers/discordLogger.js';
 import { withOrganizerMeetup } from '../../lib/reports/organizerMeetup.js';
+import type { CheckinEntryDeps } from '../../lib/checkin/entry.js';
 import { readCheckinEvent } from '../../lib/checkin/meetupEvent.js';
+import { openNoShowSiteFacts } from '../../lib/noShows/facts.js';
 import { PostgresCheckinRepository } from '../../lib/repositories/postgresCheckinRepository.js';
 import { PostgresIdentityRepository } from '../../lib/repositories/postgresIdentityRepository.js';
 import { PostgresEventRequestRepository } from '../../lib/repositories/postgresEventRequestRepository.js';
@@ -385,6 +387,22 @@ export function checkinRouteDeps(): CheckinRouteDeps {
   };
 }
 
+/**
+ * The ways in to check-in on Home and My hosting: the check-in page's own
+ * switch, event reader and store, and Home's kept list of the group's events.
+ */
+export function checkinEntryDeps(events: HostEventsDeps): CheckinEntryDeps {
+  const { features, event, store } = checkinRouteDeps();
+  return {
+    features,
+    event,
+    store,
+    groupEvents: events.fetchGroupEvents,
+    countedSince: async () => (await openNoShowSiteFacts())?.since,
+    now: events.now,
+  };
+}
+
 /** Asked as leadership: every stage but Off includes them. */
 const hostingPathNotOff = () =>
   productionFeatures().enabled('hosting-path', {
@@ -524,6 +542,7 @@ export function hostPagesFromEnv(
       requests: () => PostgresEventRequestRepository.instance(),
       announce: productionAnnouncer(() => discordClient, events),
       fees: (res, hosting) => feeHomeLine(fees, res, hosting),
+      checkin: checkinEntryDeps(events),
     });
     registerFeeRoutes(router, fees);
     registerPayActions(router, payRouteDeps());
