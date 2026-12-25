@@ -380,12 +380,15 @@ const event = (id: string, day: string) => ({
     );
 
     describe('/meetup_record_suspension', () => {
-      const upload = async (day = '2026-10-02') => {
+      const upload = async (...days: string[]) => {
+        const rows = (days.length > 0 ? days : ['2026-10-02']).map(
+          (day) => `${CASEY},Sample Casey,30,${day},\n`,
+        );
         vi.stubGlobal('fetch', async () => ({
           ok: true,
           text: async () =>
             'member_id,member_name,duration_days,suspended_at,notes\n' +
-            `${CASEY},Sample Casey,30,${day},\n1002,Sample Drew,30,2026-10-02,`,
+            `${rows.join('')}1002,Sample Drew,30,2026-10-02,`,
         }));
         const editReply = vi.fn(async (_reply: { content: string }) => null);
         await new MeetupRecordSuspensionCommands().recordSuspensionHandler(
@@ -449,13 +452,78 @@ const event = (id: string, day: string) => ({
           expect(await suspended()).toBe(1);
           for (const day of ['2026-08-31', '2020-01-01']) {
             // eslint-disable-next-line no-await-in-loop
-            expect(await upload(day)).toContain('Recorded 1 suspension(s)');
+            const reply = await upload(day);
+            expect(reply).toContain('Recorded 1 suspension(s)');
+            expect(reply).toContain(
+              '1 dated before their open case: check the date',
+            );
           }
           expect(await suspended()).toBe(3);
         } finally {
           vi.useRealTimers();
         }
       });
+
+      it.each([
+        ['in order', ['2026-10-01', '2026-10-31']],
+        ['the later one first', ['2026-10-31', '2026-10-01']],
+      ])(
+        "two rows, September's case stands and October's waits: only the first is recorded, %s",
+        async (_order, days) => {
+          vi.useFakeTimers({
+            now: new Date('2026-11-05T20:00:00Z'),
+            toFake: ['Date'],
+          });
+          try {
+            const { other } = await setup();
+            await other.answer('yes');
+            const [september] = payload().cases;
+            const open = ['9105', '9106'];
+            await (
+              await PostgresReportSnapshotRepository.instance()
+            ).save({
+              reportType: 'no_show',
+              period: { year: 2026, month: 10 },
+              payload: {
+                ...payload(),
+                cases: [
+                  {
+                    ...september,
+                    counted: open.map((id) => ({
+                      ...event(id, '13'),
+                      dateTime: '2026-10-13T19:00:00-07:00',
+                      source: 'meetup' as const,
+                    })),
+                  },
+                ],
+                siteRead: { ...payload().siteRead, eventIds: open },
+              },
+              builtAt: PAGE_NOW,
+              builtBy: 'job',
+              sourceComplete: true,
+              mode: 'supersede',
+            });
+            await new PostgresCheckinRepository(pool).mark({
+              eventId: '9105',
+              memberId: CASEY,
+              answer: 'here',
+              markedBy: HOST,
+              at: PAGE_NOW,
+            });
+            expect(await upload(...days)).toContain(
+              '1 refused: a no-show needs an answer first',
+            );
+            const { rows } = await pool.query<{ day: string }>(
+              `SELECT to_char(suspended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day
+                 FROM suspension_records WHERE member_id = $1`,
+              [CASEY],
+            );
+            expect(rows).toEqual([{ day: '2026-10-01' }]);
+          } finally {
+            vi.useRealTimers();
+          }
+        },
+      );
 
       it('the same file again after a mark changed: already on file, not refused', async () => {
         vi.useFakeTimers({ now: PAGE_NOW, toFake: ['Date'] });

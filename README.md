@@ -783,11 +783,17 @@ imported; ones already stored stay as they are and can still be lifted.
     leaves out a row when too few no-shows count now, as the card does. The
     date in a file is typed by hand, so the command checks the month it is in,
     the month before, and the newest report with a suspension case for that
-    person. A row dated before the month of the case is an older suspension
-    and is recorded; one that is on file already is reported as that. Any
-    answer settles it, also one whose marks changed afterwards. Warnings do
-    not wait, and neither does Add suspension, which a leader types by hand.
-    If the marks cannot be read, nothing is recorded.
+    person. An earlier row of the same file counts as on file for a later
+    one, whatever their order in the file. A row dated before the month of
+    the case is taken for an older suspension and is recorded: a mistyped
+    early date is not refused. The reply lists it under "dated before their
+    open case: check the date", unless a suspension for that case is on file
+    or in the same file. A row that is on file already is reported as that.
+    Any answer settles it, also one whose marks changed afterwards. Warnings
+    do not wait, and neither does Add suspension, which a leader types by
+    hand. If the marks cannot be read, nothing is recorded, and the card of a
+    suspension says so instead of offering the button and the message. A
+    banned person's card asks nothing, since they cannot be suspended.
   - *The reads* go through one file, `src/lib/noShows/facts.ts`. A read that
     fails also fails the build, so no smaller number is ever saved. A switch
     that cannot be read also stops the Hall of Fame report (built in the same

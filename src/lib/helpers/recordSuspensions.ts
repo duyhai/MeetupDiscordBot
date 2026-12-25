@@ -87,6 +87,11 @@ export interface RecordOutcome {
    * of those that do still waits for an answer.
    */
   tooFew: (FlaggedMember & { open: boolean })[];
+  /**
+   * Recorded, but dated before a suspension case of theirs that is still
+   * open: an older suspension, or a mistyped date.
+   */
+  beforeCase: RecordedSuspension[];
 }
 
 const rowKey = (memberId: string, suspendedAt: Date) =>
@@ -97,7 +102,8 @@ const rowKey = (memberId: string, suspendedAt: Date) =>
  * group-membership lookup (id -> name): it fills in missing names and flags
  * IDs that aren't current members, but never blocks a row.
  *
- * `refused`: the rows to leave out, by number (refusedRows).
+ * `refused`: the rows to leave out, by number; `beforeCase`: the ones to
+ * name if they are recorded (both from checkRows).
  *
  * Durations are checked against the policy only after inserting, so prior
  * suspensions from earlier-dated rows in the same file count too.
@@ -108,8 +114,12 @@ export async function recordCsvRows(
   knownMembers: Map<string, string>,
   {
     refused = new Map(),
+    beforeCase = new Set(),
     ...options
-  }: InsertManyOptions & { refused?: ReadonlyMap<number, RowRefusal> } = {},
+  }: InsertManyOptions & {
+    refused?: ReadonlyMap<number, RowRefusal>;
+    beforeCase?: ReadonlySet<number>;
+  } = {},
 ): Promise<RecordOutcome> {
   const outcome: RecordOutcome = {
     recorded: [],
@@ -120,6 +130,7 @@ export async function recordCsvRows(
     overlapping: [],
     needsAnswer: [],
     tooFew: [],
+    beforeCase: [],
   };
   const allNamed = rows.map((row) => ({
     ...row,
@@ -203,6 +214,9 @@ export async function recordCsvRows(
       durationDays: row.durationDays,
     });
     outcome.recorded.push({ ...row, id: insertedId });
+    if (beforeCase.has(row.rowNumber)) {
+      outcome.beforeCase.push({ ...row, id: insertedId });
+    }
     if (!knownMembers.has(row.memberId)) {
       outcome.notInGroup.push({
         memberId: row.memberId,
@@ -306,6 +320,7 @@ export function formatRecordSummary(outcome: RecordOutcome): {
     overlapping,
     needsAnswer,
     tooFew,
+    beforeCase,
   } = outcome;
   const differing = duplicates.filter(differsFromFile).length;
   const repeats = duplicates.filter((d) => d.repeatsRow !== undefined).length;
@@ -318,6 +333,9 @@ export function formatRecordSummary(outcome: RecordOutcome): {
       ? `${durationMismatches.length} duration${
           durationMismatches.length === 1 ? '' : 's'
         } to check`
+      : '',
+    beforeCase.length
+      ? `${beforeCase.length} dated before their open case: check the date`
       : '',
     banned.length ? `${banned.length} refused: member is banned` : '',
     overlapping.length
@@ -365,6 +383,18 @@ export function formatRecordSummary(outcome: RecordOutcome): {
       ...notInGroup.map(
         (u) =>
           `- ${u.memberId}${nameSuffix(u.memberName)}${rowSuffix(u.rowNumber)}`,
+      ),
+    );
+  }
+  if (beforeCase.length) {
+    sections.push(
+      '',
+      `Recorded, but dated before their open case: check the date (${beforeCase.length}):`,
+      ...beforeCase.map(
+        (b) =>
+          `- ${b.memberId}${nameSuffix(b.memberName)}: ${utcDateOnly(
+            b.suspendedAt,
+          )}${rowSuffix(b.rowNumber)}`,
       ),
     );
   }

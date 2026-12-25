@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { LiveSide } from '../../../src/lib/noShows/marks.js';
-import { refusedRows } from '../../../src/lib/noShows/suspension.js';
+import { checkRows } from '../../../src/lib/noShows/suspension.js';
 import { periodKey } from '../../../src/lib/reports/period.js';
 import type { NoShowPayload } from '../../../src/lib/reports/types.js';
 import { noShowCase, noShowPayload } from '../../web/routes/pageFakes.js';
@@ -98,6 +98,9 @@ const decided = (
 });
 const WAITS = { why: 'needs-answer' };
 const FEW = { why: 'too-few', open: false };
+
+const refusedRows = async (...args: Parameters<typeof checkRows>) =>
+  (await checkRows(...args)).refused;
 
 describe('rows of a suspension file that are refused', () => {
   const SEPT = { '2026-09': month({ 1001: ['1', '2'], 1002: ['1', '2'] }) };
@@ -211,5 +214,92 @@ describe('rows of a suspension file that are refused', () => {
     await expect(
       refusedRows(oct3, setup(SEPT, new Error('down'))),
     ).rejects.toThrow('down');
+  });
+});
+
+describe('two rows for one person in one file', () => {
+  // September's case stands, October's waits for an answer.
+  const months = {
+    '2026-09': month({ 1001: ['1', '2'] }),
+    '2026-10': month({ 1001: ['4', '5'] }),
+  };
+  const side = here(['4', '1001']);
+
+  it.each([
+    ['in order', ['2026-10-01', '2026-10-31']],
+    ['the later one first', ['2026-10-31', '2026-10-01']],
+  ])('the earlier one uses up the case that stands: %s', async (_o, days) => {
+    const rows = days.map((day, i) => row(i + 2, '1001', day));
+    const late = 2 + days.indexOf('2026-10-31');
+    expect(await refusedRows(rows, setup(months, side))).toEqual(
+      new Map([[late, WAITS]]),
+    );
+  });
+
+  it('a refused one uses up nothing, and neither does another person', async () => {
+    const waits = {
+      '2026-09': month({ 1001: ['1', '2'], 1002: ['1', '2'] }),
+      '2026-10': month({ 1001: ['4', '5'] }),
+    };
+    const rows = [
+      row(2, '1002', '2026-09-30'),
+      row(3, '1001', '2026-09-30'),
+      row(4, '1001', '2026-10-31'),
+    ];
+    // Now September's waits, and October's stands.
+    expect(await refusedRows(rows, setup(waits, here(['1', '1001'])))).toEqual(
+      new Map([[3, WAITS]]),
+    );
+  });
+
+  it('the same day twice: the second is left to the import', async () => {
+    const rows = [row(2, '1001', '2026-10-01'), row(3, '1001', '2026-10-01')];
+    expect(await refusedRows(rows, setup(months, side))).toEqual(new Map());
+  });
+});
+
+describe('rows dated before the open case of their person', () => {
+  const SEPT = { '2026-09': month({ 1001: ['1', '2'], 1002: ['9'] }) };
+  const old = [row(2, '1001', '2026-08-31')];
+  const before = async (
+    rows: Parameters<typeof checkRows>[0],
+    ...args: Parameters<typeof setup>
+  ) => [...(await checkRows(rows, setup(...args))).beforeCase];
+
+  it.each([
+    ['waits', here(['1', '1001'])],
+    ['stands', here()],
+    ['has too few', decided(here(['1', '1001']), ['1', '1001', false])],
+  ])('let through, and named: the case %s', async (_what, side) => {
+    expect(await before(old, SEPT, side)).toEqual([2]);
+  });
+
+  it('only then: not with a warning, without a case, or dated in or after its month', async () => {
+    const rows = [
+      row(2, '1002', '2026-08-31'),
+      row(3, '1003', '2026-08-31'),
+      row(4, '1001', '2026-09-01'),
+    ];
+    expect(await before(rows, SEPT)).toEqual([]);
+  });
+
+  it('not when that case has its suspension, on file or in this file', async () => {
+    const at = (day: string) => [
+      { memberId: '1001', suspendedAt: new Date(`${day}T00:00:00Z`) },
+    ];
+    expect(await before(old, SEPT, here(), true, at('2026-10-01'))).toEqual([]);
+    expect(await before(old, SEPT, here(), true, at('2026-08-01'))).toEqual([
+      2,
+    ]);
+    // On file itself: nothing is recorded.
+    expect(await before(old, SEPT, here(), true, at('2026-08-31'))).toEqual([]);
+    const both = [...old, row(3, '1001', '2026-10-01')];
+    expect(await before(both, SEPT)).toEqual([]);
+    // Left out until the answer, so the case is still open.
+    expect(await before(both, SEPT, here(['1', '1001']))).toEqual([2]);
+  });
+
+  it('off: none', async () => {
+    expect(await before(old, SEPT, here(), false)).toEqual([]);
   });
 });

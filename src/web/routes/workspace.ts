@@ -354,7 +354,8 @@ interface CardView {
   outdated: boolean;
   /**
    * The suspension depends on a no-show leadership has yet to answer, asked
-   * in `marks`. No message, and nothing to record it with, until then.
+   * in `marks`, or that cannot be read. No message, and nothing to record it
+   * with, until then.
    */
   waits: boolean;
 }
@@ -1500,12 +1501,13 @@ export function registerWorkspaceRoutes(
         : undefined;
       const noShowCase = stored && marks.caseNow(stored);
       // Once suspended, or for a warning, nothing waits for the answer.
-      const asked =
-        stored &&
+      const mayWait =
+        stored !== undefined &&
         row.classification === 'suspension' &&
-        row.status !== 'suspended'
-          ? marks.asked(row.memberId)
-          : [];
+        row.status !== 'suspended';
+      const asked = mayWait ? marks.asked(row.memberId) : [];
+      const unknown = mayWait && marks.unreadable;
+      const banned = bannedIds.has(row.memberId);
       return cardHtml({
         row,
         csrf,
@@ -1517,14 +1519,20 @@ export function registerWorkspaceRoutes(
         events: events.get(row.id) ?? [],
         linkedElsewhere,
         leader,
-        banned: bannedIds.has(row.memberId),
+        banned,
         banStatusKnown,
         staffNames: names,
         acted: row.id === actedId,
         notice: result || markNotice(req.query.mark),
         merged: payload?.siteRead !== undefined,
-        marks: marks.cardLines(row.memberId, asked, row.id),
-        waits: asked.length > 0,
+        marks: unknown
+          ? html`<p class="note attn">
+              We can't check right now whether this suspension waits for an
+              answer. Reload in a minute.
+            </p>`
+          : // No answer lets a banned person be suspended: only the note.
+            marks.cardLines(row.memberId, banned ? [] : asked, row.id),
+        waits: unknown || asked.length > 0,
         forgive: noShowCase ? marks.forgiveButton(noShowCase, row.id) : '',
         outdated:
           noShowCase !== stored &&

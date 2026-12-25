@@ -154,6 +154,33 @@ describe('recordCsvRows', () => {
     expect(body).not.toContain('upload the row again');
   });
 
+  it('names a recorded row dated before the open case, and none that was not recorded', async () => {
+    repo.banned.add('300');
+    const early = new Date('2025-10-02T00:00:00Z');
+    const outcome = await recordCsvRows(
+      repo,
+      [
+        row({
+          memberId: '100',
+          memberName: 'Sample Ana',
+          rowNumber: 2,
+          suspendedAt: early,
+        }),
+        row({ memberId: '300', rowNumber: 3, suspendedAt: early }),
+      ],
+      new Map([['100', 'Sample Ana']]),
+      { beforeCase: new Set([2, 3]) },
+    );
+
+    expect(repo.records.map((r) => r.memberId)).toEqual(['100']);
+    const { result, body } = formatRecordSummary(outcome);
+    expect(result).toContain('1 dated before their open case: check the date');
+    expect(body).toContain(
+      'Recorded, but dated before their open case: check the date (1):\n' +
+        '- 100 (Sample Ana): 2025-10-02 [row 2]',
+    );
+  });
+
   it('records rows for members no longer in the group, flagging them', async () => {
     const outcome = await recordCsvRows(
       repo,
@@ -376,6 +403,7 @@ describe('formatRecordSummary', () => {
       banned: [],
       needsAnswer: [],
       tooFew: [],
+      beforeCase: [],
       overlapping: [],
     });
 
@@ -401,6 +429,7 @@ describe('formatRecordSummary', () => {
       banned: [],
       needsAnswer: [],
       tooFew: [],
+      beforeCase: [],
       overlapping: [],
     });
 

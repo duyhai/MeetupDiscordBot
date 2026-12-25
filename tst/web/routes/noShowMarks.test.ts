@@ -21,6 +21,8 @@ import { ORIGIN, closeServers, makeApp, signIn } from '../dashboardHarness.js';
 import {
   PAGE_NOW,
   SEPT,
+  banRow,
+  fakeBans,
   fakeOrganizerDeps,
   fakePageDeps,
   fakeSnapshots,
@@ -147,6 +149,8 @@ interface Options {
   decide?: (input: DecideMarkInput) => Promise<string>;
   forgive?: (input: ForgiveMarkInput) => Promise<string>;
   memberIdOf?: (discordUserId: string) => Promise<string | undefined>;
+  /** Members with an active ban. */
+  banned?: string[];
   /** false: production before this part existed. */
   wired?: boolean;
 }
@@ -206,6 +210,12 @@ async function setup(options: Options = {}) {
           suspensions: async () =>
             fakeSuspensions({}, [], options.records ?? []),
           staffNames: async () => ({ [LEAD]: 'Sample Lead' }),
+          bans: async () =>
+            fakeBans({
+              active: (options.banned ?? []).map((memberId) =>
+                banRow({ id: 1, memberId }),
+              ),
+            }),
           ...(options.wired !== false && {
             noShowMarks: {
               on: async () => options.on ?? true,
@@ -1378,20 +1388,87 @@ describe('forgiving a no-show from a card', () => {
       expect(buttons(raw)).toHaveLength(2);
     });
 
-    it('marks that cannot be read, or the switch Off: the card of before', async () => {
-      for (const live of [new Error('down'), undefined]) {
-        // eslint-disable-next-line no-await-in-loop
-        const { raw, text } = await waiting({ live });
-        expect(text).toContain('Suspend member');
-        expect(text).not.toContain('Was Sample Casey at');
-        expect(raw).toContain(MESSAGE);
-      }
+    it('the switch Off: the card of before', async () => {
       const off = await waiting({ live: undefined });
+      expect(off.text).toContain('Suspend member');
+      expect(off.text).not.toContain('Was Sample Casey at');
+      expect(off.text).not.toContain(UNREAD);
+      expect(off.raw).toContain(MESSAGE);
       const before = await waiting({ wired: false });
       const strip = (raw: string) =>
         raw.replace(/name="_csrf" value="[^"]*"/g, '');
       expect(strip(off.raw)).toBe(strip(before.raw));
     });
+
+    const UNREAD =
+      "We can't check right now whether this suspension waits for an answer. Reload in a minute.";
+
+    it.each<[string, Partial<WorkspaceRow>, boolean]>([
+      ['new, leadership', {}, true],
+      ['new, a moderator', {}, false],
+      ['on hold', { status: 'on_hold' }, true],
+      ['skipped', { status: 'skipped' }, true],
+      ['voided', { status: 'voided' }, true],
+    ])(
+      'marks that cannot be read: no message and no way to record: %s',
+      async (_who, over, leader) => {
+        const { raw, text } = await waiting({
+          live: new Error('down'),
+          leader,
+          row: { ...row, ...over },
+        });
+        expect(text).toContain(UNREAD);
+        expect(text).not.toContain('Suspend member');
+        expect(text).not.toContain('Open on Meetup');
+        expect(raw).not.toContain('data-copy-box');
+        expect(raw).not.toContain(MESSAGE);
+        expect(raw).not.toContain('value="record_suspension"');
+      },
+    );
+
+    it('marks that cannot be read: a suspended card, a warning, and a report from Meetup alone stay as they are', async () => {
+      const live = new Error('down');
+      const suspended = await waiting({
+        live,
+        row: { ...row, status: 'suspended', suspensionRecordId: 5 },
+        records: [
+          suspensionRecord({
+            id: 5,
+            memberId: '1001',
+            suspendedAt: new Date('2026-09-20T00:00:00Z'),
+          }),
+        ],
+      });
+      expect(suspended.text).toContain('Suspension message');
+      expect(suspended.text).not.toContain(UNREAD);
+      const warning = await waiting({
+        live,
+        payload: payload(),
+        row: { classification: 'warning' },
+      });
+      expect(warning.raw).toContain(MESSAGE);
+      expect(warning.text).not.toContain(UNREAD);
+      const meetupOnly = await waiting({
+        live,
+        payload: { ...two, siteRead: undefined },
+      });
+      expect(meetupOnly.text).toContain('Suspend member');
+      expect(meetupOnly.text).not.toContain(UNREAD);
+    });
+
+    it.each([true, false])(
+      'a banned person: the older note, no question, still no message (leader: %s)',
+      async (leader) => {
+        const { raw, text } = await waiting({ leader, banned: ['1001'] });
+        expect(text).toContain('Banned');
+        expect(text).toContain('1 no-show counts though');
+        expect(text).not.toContain("can't be suspended until");
+        expect(text).not.toContain('Was Sample Casey at');
+        expect(raw).not.toContain('name="counts"');
+        expect(raw).not.toContain(MESSAGE);
+        expect(text).not.toContain('Suspend member');
+      },
+    );
 
     /** What pressing one of the card's two buttons sends. */
     const pressed = (

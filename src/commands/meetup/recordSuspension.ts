@@ -14,7 +14,7 @@ import {
 } from '../../lib/helpers/recordSuspensions.js';
 import { parseSuspensionCsv } from '../../lib/helpers/suspensionCsv.js';
 import { liveNoShowSide, noShowMarksOn } from '../../lib/noShows/facts.js';
-import { refusedRows } from '../../lib/noShows/suspension.js';
+import { checkRows } from '../../lib/noShows/suspension.js';
 import { PostgresReportSnapshotRepository } from '../../lib/repositories/postgresReportSnapshotRepository.js';
 import { PostgresSuspensionRepository } from '../../lib/repositories/postgresSuspensionRepository.js';
 import {
@@ -84,7 +84,7 @@ export class MeetupRecordSuspensionCommands {
           ]),
         );
         // Right before the save: an answer given meanwhile counts.
-        const refused = await refusedRows(csvRows, {
+        const checked = await checkRows(csvRows, {
           now: new Date(),
           on: () => noShowMarksOn(),
           live: (eventIds) => liveNoShowSide(eventIds),
@@ -103,9 +103,12 @@ export class MeetupRecordSuspensionCommands {
             'The no-show marks could not be read, so nothing was recorded. Try again in a minute.',
           );
         });
-        const outcome = await recordCsvRows(repo, csvRows, knownMembers, {
-          refused,
-        });
+        const outcome = await recordCsvRows(
+          repo,
+          csvRows,
+          knownMembers,
+          checked,
+        );
 
         logger.info(
           `Recorded ${outcome.recorded.length} suspension(s) (${
@@ -113,6 +116,8 @@ export class MeetupRecordSuspensionCommands {
           } already on file, ${outcome.notInGroup.length} not a current member, ${
             outcome.durationMismatches.length
           } duration(s) to check, ${
+            outcome.beforeCase.length
+          } dated before an open case, ${
             outcome.banned.length
           } refused: member is banned, ${
             outcome.needsAnswer.length

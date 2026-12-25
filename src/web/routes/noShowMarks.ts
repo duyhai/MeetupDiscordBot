@@ -200,6 +200,8 @@ function placeUrl(
 export interface PageMarks {
   /** The sections or the line, for above To do; '' with nothing to say. */
   body: SafeHtml | '';
+  /** The switch is on and the marks cannot be read: nobody knows what waits. */
+  unreadable: boolean;
   /**
    * The no-shows a person's suspension waits for: it cannot be recorded
    * until leadership answers.
@@ -219,6 +221,7 @@ export interface PageMarks {
 
 export const NO_MARKS: PageMarks = {
   body: '',
+  unreadable: false,
   asked: () => [],
   cardLines: () => '',
   caseNow: (noShowCase) => noShowCase,
@@ -773,6 +776,7 @@ export async function loadPageMarks(
   if (!loaded.ok) {
     return {
       ...NO_MARKS,
+      unreadable: true,
       body: at(
         html`${notice}
           <p class="note attn">
@@ -815,6 +819,7 @@ export async function loadPageMarks(
   });
   return {
     body: await pageBody(deps, answer, lists, notice, input),
+    unreadable: false,
     asked: (memberId) => suspensionNow(payload, memberId, all).asked,
     cardLines: (memberId, asked, row) =>
       html`${askedLines(asked, leader ? onCard(row) : undefined)}${cardLines(

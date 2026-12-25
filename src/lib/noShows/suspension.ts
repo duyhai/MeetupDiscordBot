@@ -108,7 +108,7 @@ export async function readSuspensionNow(
     : suspensionNow(mine, memberId, markEntries(mine, live));
 }
 
-export interface RefusedRowsDeps {
+export interface CheckRowsDeps {
   now: Date;
   /** noShowMarksOn. */
   on(): Promise<boolean>;
@@ -126,28 +126,43 @@ export interface RefusedRowsDeps {
 export type RowRefusal =
   { why: 'needs-answer' } | { why: 'too-few'; open: boolean };
 
+export interface CheckedRows {
+  /** The rows to leave out, by row number. */
+  refused: Map<number, RowRefusal>;
+  /**
+   * Let through, and dated before a month whose report has a suspension
+   * case for that person that nothing on file or in the file answers: an
+   * older suspension, or a mistyped date.
+   */
+  beforeCase: Set<number>;
+}
+
 /** No-shows count for 12 months, so an older report has no case left to record. */
 const MONTHS_BACK = 12;
 
 /**
- * The rows of a suspension file that the workspace card would refuse, by row
- * number. A row does not say which month it is for, only a date somebody
+ * Which rows of a suspension file the workspace card would refuse. A row does not say which month it is for, only a date somebody
  * typed. So it is checked against the reports of that month and the one
  * before, as a card links them, and the newest one with a suspension case
  * for that person. Never a report of a month after the date: that suspension
  * is from before the case. A case that stands is enough, unless a record on
- * file already came after it. A row that is on file itself is left to the
- * import. Rejects when any of that cannot be read.
+ * file already came after it; the file's own rows count as on file for its
+ * later-dated ones. A row that is on file itself is left to the import.
+ * Rejects when any of that cannot be read.
  */
-export async function refusedRows(
+export async function checkRows(
   rows: readonly { rowNumber: number; memberId: string; suspendedAt: Date }[],
-  deps: RefusedRowsDeps,
-): Promise<Map<number, RowRefusal>> {
+  deps: CheckRowsDeps,
+): Promise<CheckedRows> {
   const refused = new Map<number, RowRefusal>();
+  const beforeCase = new Set<number>();
   if (!(await deps.on())) {
-    return refused;
+    return { refused, beforeCase };
   }
-  const records = await deps.onFile([...new Set(rows.map((r) => r.memberId))]);
+  // The rows let through join these.
+  const records = [
+    ...(await deps.onFile([...new Set(rows.map((r) => r.memberId))])),
+  ];
   const reports = new Map<string, Promise<NoShowPayload | undefined>>();
   const reportOf = (period: Period) => {
     const key = periodKey(period);
@@ -161,6 +176,10 @@ export async function refusedRows(
     return read;
   };
   const months = workspaceMonths(deps.now).slice(0, MONTHS_BACK);
+
+  const hasCase = (report: NoShowPayload | undefined, memberId: string) =>
+    report?.cases.find((c) => c?.member?.id === memberId)?.classification ===
+    'suspension';
 
   /** Newest first: each month to check, with its report. */
   const casesFor = async (memberId: string, suspendedAt: Date) => {
@@ -180,8 +199,7 @@ export async function refusedRows(
         // One at a time: the newest with a case ends the search.
         // eslint-disable-next-line no-await-in-loop
         const report = await reportOf(period);
-        const theirs = report?.cases.find((c) => c?.member?.id === memberId);
-        if (theirs?.classification === 'suspension') {
+        if (report && hasCase(report, memberId)) {
           found.push({ period, report });
         }
       }
@@ -189,7 +207,14 @@ export async function refusedRows(
     return found;
   };
 
-  for (const { rowNumber, memberId, suspendedAt } of rows) {
+  const byDate = [...rows].sort(
+    (a, b) =>
+      a.suspendedAt.getTime() - b.suspendedAt.getTime() ||
+      a.rowNumber - b.rowNumber,
+  );
+  const letThrough: typeof byDate = [];
+  for (const row of byDate) {
+    const { rowNumber, memberId, suspendedAt } = row;
     const theirs = records.filter((r) => r.memberId === memberId);
     if (theirs.some((r) => r.suspendedAt.getTime() === suspendedAt.getTime())) {
       continue;
@@ -219,7 +244,26 @@ export async function refusedRows(
         rowNumber,
         refusals.find(({ why }) => why === 'needs-answer') ?? refusals[0],
       );
+    } else {
+      records.push({ memberId, suspendedAt });
+      letThrough.push(row);
     }
   }
-  return refused;
+
+  // Once every row is known: one further down may answer the case. Only a
+  // month after the row's own can be left, as a row answers its own month.
+  for (const { rowNumber, memberId } of letThrough) {
+    const open = months.filter((period) => {
+      const { from } = linkWindow(period);
+      return !records.some(
+        (r) => r.memberId === memberId && r.suspendedAt >= from,
+      );
+    });
+    // eslint-disable-next-line no-await-in-loop
+    const reports = await Promise.all(open.map(reportOf));
+    if (reports.some((report) => hasCase(report, memberId))) {
+      beforeCase.add(rowNumber);
+    }
+  }
+  return { refused, beforeCase };
 }
