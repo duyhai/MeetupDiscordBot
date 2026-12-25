@@ -2898,6 +2898,7 @@ describe('leadership corrects a mark nobody else can', () => {
     expect(squash(res.text)).toContain(
       'Discord did not answer, so we cannot check that you are on the Leadership Team. Nothing was changed. Please try again in a minute.',
     );
+    expect(res.text).toContain(`/host/events/900/checkin#p-${LINH}`);
     const page = await down.get(PAGE);
     expect(page.status).toBe(200);
     expect(squash(page.text)).toContain('Discord did not answer');

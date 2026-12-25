@@ -672,7 +672,12 @@ export function registerCheckinRoutes(
       const latePerson = lateMark(view, memberId);
       const leader = latePerson ? await leaderNow(access) : 'no';
       if (leader === 'unsure') {
-        refuse(res, 503, LEADERSHIP_UNKNOWN);
+        refuse(
+          res,
+          503,
+          LEADERSHIP_UNKNOWN,
+          checkinPageUrl(access.eventId, {}, memberId),
+        );
         return;
       }
       /** A mark only leadership can correct, and this is leadership. */
