@@ -619,14 +619,49 @@ describe('the pay page, signed in and going', () => {
     );
   });
 
-  it('handles the host has deleted: says the host has not added a way to pay', async () => {
-    const { get } = await signedIn({
+  it('handles the host has deleted: nothing to pay with, and who paid before can still say so', async () => {
+    const { get, post, payments } = await signedIn({
       seed: { fees: [sampleFee({ hostMemberId: DEE })] },
     });
     const res = await get();
     expect(res.status).toBe(200);
-    expect(res.text).toContain('has not added a way to pay yet');
-    expect(res.text).not.toContain("I've paid");
+    const text = squash(res.text);
+    expect(text).toContain('has not added a way to pay yet');
+    expect(text).toContain('Already paid? Tell');
+    for (const name of ['Venmo', 'PayPal', 'Zelle']) {
+      expect(text).toContain(`I&#39;ve paid with ${name}`);
+    }
+    expect(text).not.toContain('I&#39;ve paid with Cash App');
+    expect(text).not.toMatch(HANDLE);
+    const said = await post('said', {
+      slug: SLUG,
+      method: 'zelle',
+      amount: '1500',
+    });
+    expect(said.status).toBe(303);
+    expect(payments[0]).toMatchObject({ state: 'says_paid', method: 'zelle' });
+    const after = squash((await get()).text);
+    expect(after).toContain('You said you paid with Zelle');
+    expect(after).toContain('Undo');
+  });
+
+  it('one of them deleted: it can still be said, and is not offered to pay with', async () => {
+    const { get, post, payments } = await signedIn({
+      seed: {
+        fees: [sampleFee({ hostMemberId: DEE })],
+        handles: { [DEE]: { zelle: 'dee@sample.example' } },
+      },
+    });
+    const text = squash((await get()).text);
+    expect(text).toContain('I&#39;ve paid with Zelle');
+    expect(text).toContain('I&#39;ve paid with Venmo');
+    expect(text).not.toContain('?app=venmo');
+    // Never a way this fee does not take.
+    const other = await post('said', { slug: SLUG, method: 'cashapp' });
+    expect(other.status).toBe(422);
+    const said = await post('said', { slug: SLUG, method: 'venmo' });
+    expect(said.status).toBe(303);
+    expect(payments[0]).toMatchObject({ state: 'says_paid', method: 'venmo' });
   });
 
   it('a title and names from Meetup are text, never markup', async () => {

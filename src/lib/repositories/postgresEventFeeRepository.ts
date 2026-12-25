@@ -17,8 +17,11 @@ import { isSlug, newPayCode, newSlug } from '../fees/payCode.js';
 import {
   DASHBOARD_LOCK_CLASS,
   dashboardPool,
+  dashboardPoolOnly,
   DashboardTransactionOptions,
   inDashboardTransaction,
+  limitedRead,
+  ReadLimit,
   SCHEMA_LOCK_KEY,
 } from './dashboardPool.js';
 
@@ -133,6 +136,15 @@ export interface FeeAuditRow {
   at: Date;
 }
 
+/**
+ * A host's changes to their own handles, one per way to pay: from what
+ * their page showed to what they want. Undefined is "none saved". Each in
+ * its stored form.
+ */
+export type HandleChanges = Partial<
+  Record<PayMethod, { from?: string; to?: string }>
+>;
+
 /** One press on the paid list. */
 export interface Tick {
   feeId: string;
@@ -175,6 +187,17 @@ export class FeeOwnerError extends Error {
   constructor() {
     super('another host owns the fee for this event');
     this.name = 'FeeOwnerError';
+  }
+}
+
+/**
+ * A handle a fee form would write is no longer what that form showed: it
+ * was corrected or deleted since. Nothing of the fee was stored.
+ */
+export class HandlesChangedError extends Error {
+  constructor(readonly methods: readonly PayMethod[]) {
+    super('payment details changed since the form was opened');
+    this.name = 'HandlesChangedError';
   }
 }
 
@@ -497,45 +520,102 @@ function termsDetail(fee: NewEventFee): string {
   return `${dollars(fee.amountCents)}, due ${fee.payByDays} days before, ${fee.refundLine}, ${fee.methods.join('+')}`;
 }
 
+function storedHandle(
+  method: PayMethod,
+  handle: string | undefined,
+): string | null {
+  if (handle === undefined) {
+    return null;
+  }
+  if (normalizeHandle(method, handle) !== handle) {
+    throw new RangeError(`not a stored ${method} handle`);
+  }
+  return handle;
+}
+
 export interface EventFeeRepositoryOptions {
   newPayCode?: () => string;
   newSlug?: () => string;
 }
 
-/** Fees, handles, payment rows and their trail, on the dashboard pool. */
-/** saveHandles, on the pool or inside a transaction. */
-async function mergeHandles(
-  db: Pick<pg.Pool, 'query'> | Pick<pg.PoolClient, 'query'>,
-  hostMemberId: string,
-  handles: Handles,
-): Promise<void> {
-  memberId(hostMemberId);
-  const values = PAY_METHODS.map((method) => {
-    const handle = handles[method];
-    if (handle === undefined) {
-      return null;
-    }
-    if (normalizeHandle(method, handle) !== handle) {
-      throw new RangeError(`not a stored ${method} handle`);
-    }
-    return handle;
+/** Each change with both sides as the table has them: null for "none". */
+function storedChanges(changes: HandleChanges) {
+  return PAY_METHODS.flatMap((method) => {
+    const change = changes[method];
+    return change === undefined
+      ? []
+      : [
+          {
+            method,
+            from: change.from ?? null,
+            to: storedHandle(method, change.to),
+          },
+        ];
   });
-  if (values.every((value) => value === null)) {
-    return;
-  }
-  await db.query(
-    `INSERT INTO host_pay_handles AS h (host_member_id, venmo, paypal, zelle, cashapp)
-     VALUES ($1, $2, $3, $4, $5)
-     ON CONFLICT (host_member_id) DO UPDATE
-       SET venmo = COALESCE(EXCLUDED.venmo, h.venmo),
-           paypal = COALESCE(EXCLUDED.paypal, h.paypal),
-           zelle = COALESCE(EXCLUDED.zelle, h.zelle),
-           cashapp = COALESCE(EXCLUDED.cashapp, h.cashapp),
-           updated_at = now()`,
-    [hostMemberId, ...values],
-  );
 }
 
+/**
+ * Applies the changes to one host's handles, inside the caller's
+ * transaction, and records what was deleted. When one of them is no longer
+ * what `from` says, nothing is written and those are returned. One that
+ * already is what it should be is fine, so the same press twice is.
+ */
+async function applyHandleChanges(
+  client: Pick<pg.PoolClient, 'query'>,
+  hostMemberId: string,
+  changes: HandleChanges,
+): Promise<PayMethod[]> {
+  memberId(hostMemberId);
+  const wanted = storedChanges(changes);
+  if (wanted.length === 0) {
+    return [];
+  }
+  // Takes the row, or makes an empty one, so that two tabs, or a fee being
+  // saved and a change on My payment details, go one after the other.
+  const {
+    rows: [row],
+  } = await client.query<Record<PayMethod, string | null>>(
+    `INSERT INTO host_pay_handles AS h (host_member_id) VALUES ($1)
+     ON CONFLICT (host_member_id) DO UPDATE SET updated_at = h.updated_at
+     RETURNING venmo, paypal, zelle, cashapp`,
+    [hostMemberId],
+  );
+  const open = wanted.filter(({ method, to }) => row[method] !== to);
+  const stale = open
+    .filter(({ method, from }) => row[method] !== from)
+    .map(({ method }) => method);
+  const next = { ...row };
+  if (stale.length === 0) {
+    open.forEach(({ method, to }) => {
+      next[method] = to;
+    });
+  }
+  if (PAY_METHODS.every((method) => next[method] === null)) {
+    await client.query(
+      'DELETE FROM host_pay_handles WHERE host_member_id = $1',
+      [hostMemberId],
+    );
+  } else if (stale.length === 0 && open.length > 0) {
+    await client.query(
+      `UPDATE host_pay_handles
+          SET venmo = $2, paypal = $3, zelle = $4, cashapp = $5,
+              updated_at = now()
+        WHERE host_member_id = $1`,
+      [hostMemberId, ...PAY_METHODS.map((method) => next[method])],
+    );
+  }
+  const gone = open.filter(({ to }) => to === null);
+  if (stale.length === 0 && gone.length > 0) {
+    await client.query(
+      `INSERT INTO event_fee_events (action, actor, detail)
+       VALUES ('handles_delete', $1, $2)`,
+      [hostMemberId, gone.map(({ method }) => method).join('+')],
+    );
+  }
+  return stale;
+}
+
+/** Fees, handles, payment rows and their trail, on the dashboard pool. */
 export class PostgresEventFeeRepository {
   private static singleton: Promise<PostgresEventFeeRepository> | undefined;
 
@@ -568,13 +648,38 @@ export class PostgresEventFeeRepository {
     return this.singleton;
   }
 
-  async handlesOf(hostMemberId: string): Promise<Handles> {
+  /**
+   * On the same pool, for a read that every page asks for: it makes no table
+   * and waits for none. Only for handlesOf with a limit, which reads a
+   * missing table as nothing saved.
+   */
+  static withoutSchema(): PostgresEventFeeRepository {
+    return new PostgresEventFeeRepository(dashboardPoolOnly());
+  }
+
+  /**
+   * With a limit (the menu, on every page) the database ends a late read
+   * itself, so the connection goes back to the pages; and a table that is
+   * not there yet means nothing is saved.
+   */
+  async handlesOf(hostMemberId: string, limit?: ReadLimit): Promise<Handles> {
     memberId(hostMemberId);
-    const { rows } = await this.pool.query<Record<PayMethod, string | null>>(
-      `SELECT venmo, paypal, zelle, cashapp FROM host_pay_handles
-        WHERE host_member_id = $1`,
-      [hostMemberId],
-    );
+    let rows: Record<PayMethod, string | null>[];
+    try {
+      ({ rows } = await limitedRead<Record<PayMethod, string | null>>(
+        this.pool,
+        'payment details read',
+        limit,
+        `SELECT venmo, paypal, zelle, cashapp FROM host_pay_handles
+          WHERE host_member_id = $1`,
+        [hostMemberId],
+      ));
+    } catch (error: unknown) {
+      if (limit && (error as { code?: string }).code === '42P01') {
+        return {};
+      }
+      throw error;
+    }
     const handles: Handles = {};
     for (const method of PAY_METHODS) {
       const value = rows[0]?.[method];
@@ -588,11 +693,52 @@ export class PostgresEventFeeRepository {
   /**
    * Adds or replaces the handles given, and leaves every other one as it
    * is: a method that is not in `handles` is never blanked, so saving one
-   * fee cannot strip a handle another fee of this host shows. The only way
-   * to remove a handle is deleteHandles. Each must be in its stored form.
+   * fee cannot strip a handle another fee of this host shows. Only
+   * changeHandles and deleteHandles remove one. Each must be in its stored
+   * form.
    */
   async saveHandles(hostMemberId: string, handles: Handles): Promise<void> {
-    await mergeHandles(this.pool, hostMemberId, handles);
+    memberId(hostMemberId);
+    const values = PAY_METHODS.map((method) =>
+      storedHandle(method, handles[method]),
+    );
+    if (values.every((value) => value === null)) {
+      return;
+    }
+    await this.pool.query(
+      `INSERT INTO host_pay_handles AS h (host_member_id, venmo, paypal, zelle, cashapp)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (host_member_id) DO UPDATE
+         SET venmo = COALESCE(EXCLUDED.venmo, h.venmo),
+             paypal = COALESCE(EXCLUDED.paypal, h.paypal),
+             zelle = COALESCE(EXCLUDED.zelle, h.zelle),
+             cashapp = COALESCE(EXCLUDED.cashapp, h.cashapp),
+             updated_at = now()`,
+      [hostMemberId, ...values],
+    );
+  }
+
+  /**
+   * The host changes their own handles: corrects, adds or deletes the ones
+   * named in `changes`, and leaves the others. All or nothing: 'changed',
+   * and nothing is stored, when one of them is no longer what their page
+   * showed (another tab). One that already is what they want is fine, so
+   * the same press twice is. The trail names a deleted way to pay, never
+   * the handle.
+   */
+  async changeHandles(
+    hostMemberId: string,
+    changes: HandleChanges,
+  ): Promise<'saved' | 'changed'> {
+    memberId(hostMemberId);
+    return inDashboardTransaction(
+      this.pool,
+      'own payment details transaction',
+      async (client) => {
+        const stale = await applyHandleChanges(client, hostMemberId, changes);
+        return stale.length > 0 ? 'changed' : 'saved';
+      },
+    );
   }
 
   /** Recorded once, and only when there was something to delete. */
@@ -711,14 +857,16 @@ export class PostgresEventFeeRepository {
    * host owns it, removed or not. The caller has already checked that
    * `actor` hosts the event; this only keeps one owner per event.
    *
-   * With `handles`, the host's handles are saved (as saveHandles does) in
-   * the same transaction: the fee and the handles it shows are both stored
-   * or neither is.
+   * With `handles`, those of the host's handles are saved in the same
+   * transaction: the fee and the handles it shows are both stored or
+   * neither is. Throws HandlesChangedError when one it would write is no
+   * longer what the form showed (`from`), so an old form never brings back
+   * a deleted handle or undoes a correction. Others are left alone.
    */
   async setFee(
     input: NewEventFee,
     actor: string,
-    handles?: Handles,
+    handles: HandleChanges = {},
   ): Promise<EventFee> {
     memberId(input.hostMemberId);
     memberId(actor);
@@ -737,8 +885,13 @@ export class PostgresEventFeeRepository {
         // On this transaction's client, and first: whatever refuses the
         // fee below (another host's, a bad term) takes the handles back
         // with it. On the pool they would be saved for a fee that was not.
-        if (handles !== undefined) {
-          await mergeHandles(client, input.hostMemberId, handles);
+        const stale = await applyHandleChanges(
+          client,
+          input.hostMemberId,
+          handles,
+        );
+        if (stale.length > 0) {
+          throw new HandlesChangedError(stale);
         }
         const existing = await client.query<FeeRow>(
           `SELECT ${FEE_COLUMNS} FROM event_fees WHERE meetup_event_id = $1`,

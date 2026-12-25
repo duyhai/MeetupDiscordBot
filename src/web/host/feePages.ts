@@ -17,6 +17,7 @@ import { noteFor } from '../../lib/fees/payCode.js';
 import type { EventFee } from '../../lib/repositories/postgresEventFeeRepository.js';
 import { SafeHtml, html, memberText, pageLink, safeHref } from '../html.js';
 import { dayLabel } from './hostPageKit.js';
+import { PAYMENT_DETAILS_PAGE, PAYMENT_DETAILS_TITLE } from './hostLayout.js';
 import { HOST_BASE } from './hostSession.js';
 
 export const FEE_PAGE = `${HOST_BASE}/fee`;
@@ -42,10 +43,16 @@ export interface FeeFormView {
   refund: string;
   on: Record<PayMethod, boolean>;
   typed: Record<PayMethod, string>;
+  /**
+   * What the page first showed as saved, in its stored form, '' for none.
+   * It goes along with the form, so a save can tell what was changed
+   * elsewhere since. Absent: a form that did not say.
+   */
+  was: Partial<Record<PayMethod, string>>;
   errors: FeeFormErrors;
 }
 
-const METHOD_HELP: Record<PayMethod, string> = {
+export const METHOD_HELP: Record<PayMethod, string> = {
   venmo: "Opens with the amount and each person's code filled in.",
   paypal: 'Opens with the amount filled in. They paste the code.',
   zelle: 'No link exists for Zelle. People copy this into their bank app.',
@@ -66,12 +73,14 @@ export function savedView(
   fee: EventFee | undefined,
   handles: Handles,
 ): FeeFormView {
+  const was: FeeFormView['was'] = {};
   const on = {} as Record<PayMethod, boolean>;
   const typed = {} as Record<PayMethod, string>;
   for (const method of PAY_METHODS) {
     const handle = handles[method];
     typed[method] = handle === undefined ? '' : shownHandle(method, handle);
     on[method] = fee ? fee.methods.includes(method) : handle !== undefined;
+    was[method] = handle ?? '';
   }
   return {
     amount: fee ? amountText(fee.amountCents) : '',
@@ -80,6 +89,7 @@ export function savedView(
     refund: fee?.refundLine ?? 'until-pay-by',
     on,
     typed,
+    was,
     errors: {},
   };
 }
@@ -93,11 +103,17 @@ export function typedView(
   body: Record<string, unknown>,
   errors: FeeFormErrors,
 ): FeeFormView {
+  const was: FeeFormView['was'] = {};
   const on = {} as Record<PayMethod, boolean>;
   const typed = {} as Record<PayMethod, string>;
   for (const method of PAY_METHODS) {
     on[method] = body[`${method}_on`] === 'on';
     typed[method] = str(body[method]).slice(0, 200);
+    // Never what is saved now: an old form stays an old form.
+    const sent = body[`was_${method}`];
+    if (typeof sent === 'string') {
+      was[method] = sent.slice(0, 200);
+    }
   }
   return {
     amount: str(body.amount).slice(0, 20),
@@ -106,11 +122,35 @@ export function typedView(
     refund: str(body.refund),
     on,
     typed,
+    was,
     errors,
   };
 }
 
-function errorText(message: string | undefined): SafeHtml | '' {
+/**
+ * The form as it was sent, after a detail it would write was changed or
+ * deleted elsewhere (`stale`): those show what is saved now, and say so.
+ */
+export function changedView(
+  body: Record<string, unknown>,
+  stale: readonly PayMethod[],
+  handles: Handles,
+): FeeFormView {
+  const errors: FeeFormErrors = {};
+  const view = typedView(body, errors);
+  const now = savedView(undefined, handles);
+  for (const method of stale) {
+    view.typed[method] = now.typed[method];
+    view.was[method] = now.was[method];
+    errors[method] =
+      handles[method] === undefined
+        ? 'It is deleted now. Type it again, or untick it.'
+        : 'This is what is saved now.';
+  }
+  return view;
+}
+
+export function errorText(message: string | undefined): SafeHtml | '' {
   return message ? html`<span class="field-error">${message}</span>` : '';
 }
 
@@ -193,7 +233,21 @@ function methodBox(method: PayMethod, checked: boolean): SafeHtml {
   }
 }
 
-function methodField(method: PayMethod, value: string): SafeHtml {
+// One literal per method: names are never interpolated (html.ts).
+export function hiddenWas(method: PayMethod, value: string): SafeHtml {
+  switch (method) {
+    case 'venmo':
+      return html`<input type="hidden" name="was_venmo" value="${value}" />`;
+    case 'paypal':
+      return html`<input type="hidden" name="was_paypal" value="${value}" />`;
+    case 'zelle':
+      return html`<input type="hidden" name="was_zelle" value="${value}" />`;
+    default:
+      return html`<input type="hidden" name="was_cashapp" value="${value}" />`;
+  }
+}
+
+export function methodField(method: PayMethod, value: string): SafeHtml {
   const hint = METHOD_PLACEHOLDER[method];
   const label = `Your ${METHOD_NAMES[method]} details`;
   switch (method) {
@@ -333,6 +387,14 @@ function head(input: SetFeePageInput): SafeHtml {
     </div>`;
 }
 
+/** From a page of a fee that can no longer be changed. */
+export const detailsLink = () =>
+  html`<p>
+    <a href="${pageLink(PAYMENT_DETAILS_PAGE)}"
+      >Change or delete my payment details</a
+    >
+  </p>`;
+
 const rulesCard = () =>
   html`<div class="card">
     <h2>Good to know</h2>
@@ -409,6 +471,7 @@ export function setFeeBody(input: SetFeePageInput): SafeHtml {
                 </p>`
             : ''
         }
+        ${fee || input.hasSavedHandles ? detailsLink() : ''}
         <div class="actions">
           <a class="button ghost" href="${pageLink(HOST_BASE)}">Back to Home</a>
         </div>
@@ -423,6 +486,7 @@ export function setFeeBody(input: SetFeePageInput): SafeHtml {
         ${methodBox(method, view.on[method])}${methodField(method, view.typed[method])}
         <small>${METHOD_HELP[method]}</small>
         ${errors[method] ? html`<small>${errorText(errors[method])}</small>` : ''}
+        ${view.was[method] === undefined ? '' : hiddenWas(method, view.was[method])}
       </div>`,
   );
   return html`${head(input)}${input.notice ?? ''}
@@ -481,8 +545,10 @@ export function setFeeBody(input: SetFeePageInput): SafeHtml {
             <p class="muted">
               Tick the ones you use. The ones you tick are saved to your profile
               for next time. Unticking one, or clearing its field, does not
-              remove what is saved: only "Delete my saved payment details" below
-              does.
+              delete what is saved. To change or delete what is saved, open
+              <a href="${pageLink(PAYMENT_DETAILS_PAGE)}"
+                >${PAYMENT_DETAILS_TITLE}</a
+              >.
             </p>
             ${errorText(errors.methods)} ${methodRows}
             <div class="lock">
