@@ -5,6 +5,7 @@ import { dashboardReturnPath } from '../../src/web/dashboardReturn.js';
 import { sealOAuthCookie } from '../../src/web/oauthCookie.js';
 import {
   SECRET,
+  USER,
   closeServers,
   locationOf,
   makeApp,
@@ -17,6 +18,10 @@ afterEach(closeServers);
 const BAN = '/dashboard/bans?ban=12';
 const LOGIN_BAN = `/dashboard/login?next=${encodeURIComponent(BAN)}`;
 const START_BAN = `/dashboard/auth/start?next=${encodeURIComponent(BAN)}`;
+
+/** The Sign in again button, going to exactly `href`. */
+const signInAgain = (href: string) =>
+  new RegExp(`href="${href.replaceAll('?', '\\?')}"\\s*>Sign in again</a`);
 
 describe('dashboardReturnPath', () => {
   it.each([
@@ -170,5 +175,101 @@ describe('sign-in from a link', () => {
       `&code=c&next=${encodeURIComponent(BAN)}`,
     );
     expect(query.headers.location).toBe('/dashboard');
+  });
+
+  it.each([
+    ['the exchange', 'exchangeCode'],
+    ['the look-up of who signed in', 'fetchIdentity'],
+  ] as const)(
+    'offers Sign in again for the same page when %s fails',
+    async (_name, step) => {
+      const oauth = {
+        buildLoginUrl: (state: string) =>
+          `https://discord.com/oauth2/authorize?state=${state}`,
+        exchangeCode: vi.fn().mockResolvedValue('access'),
+        fetchIdentity: vi.fn().mockResolvedValue(USER),
+        [step]: vi.fn().mockRejectedValue(new Error('x')),
+      };
+      const { req } = await makeApp({ oauth });
+      const failed = await through(req, START_BAN);
+      expect(failed.status).toBe(502);
+      expect(failed.text).toMatch(signInAgain(START_BAN));
+      // No page to go back to: the same button, without one.
+      const plain = await through(req, '/dashboard/auth/start');
+      expect(plain.status).toBe(502);
+      expect(plain.text).toMatch(signInAgain('/dashboard/auth/start'));
+      // An address that is not ours, even in a cookie we signed, is dropped.
+      const sealed = sealOAuthCookie(
+        {
+          state: 's',
+          verifier: 'v',
+          expiresAt: Date.now() + 60_000,
+          next: 'https://evil.example/',
+        },
+        SECRET,
+      );
+      const forged = await req
+        .get(
+          `/dashboard/auth/callback?state=s&code=c&next=${encodeURIComponent(BAN)}`,
+        )
+        .set('Cookie', `dash_oauth=${sealed}`);
+      expect(forged.status).toBe(502);
+      expect(forged.text).toMatch(signInAgain('/dashboard/auth/start'));
+      expect(forged.text).not.toContain('evil.example');
+    },
+  );
+
+  it('offers no Sign in again when the sign-in cookie does not open', async () => {
+    const { req } = await makeApp();
+    const lost = await req.get(
+      `/dashboard/auth/callback?state=s&code=c&next=${encodeURIComponent(BAN)}`,
+    );
+    expect(lost.status).toBe(400);
+    expect(lost.text).not.toContain('/dashboard/auth/start');
+  });
+
+  describe('a role lost since sign-in', () => {
+    /** Signed in, then found without a staff role 11 minutes later. */
+    async function lostRole() {
+      const time = { ms: 1_000_000 };
+      const checkAccess = vi.fn().mockResolvedValue(true);
+      const { req } = await makeApp({ checkAccess, now: () => time.ms });
+      const cookie = await signIn(req);
+      checkAccess.mockResolvedValue(false);
+      time.ms += 11 * 60 * 1000;
+      return { req, cookie };
+    }
+
+    it('keeps the page for Try another Discord account', async () => {
+      const { req, cookie } = await lostRole();
+      const refused = await req
+        .get(`${BAN}&other=dropped`)
+        .set('Cookie', cookie);
+      expect(refused.status).toBe(403);
+      expect(refused.text).toContain('Try another Discord account');
+      expect(refused.text).toContain(`href="${START_BAN}"`);
+      expect(refused.text).not.toContain('dropped');
+    });
+
+    it.each(['/dashboard/bans/12/photo', '/dashboard//evil.example'])(
+      'keeps nothing for %s',
+      async (address) => {
+        const { req, cookie } = await lostRole();
+        const refused = await req.get(address).set('Cookie', cookie);
+        expect(refused.status).toBe(403);
+        expect(refused.text).toContain('href="/dashboard/auth/start"');
+        expect(refused.text).not.toContain('next=');
+      },
+    );
+
+    it('keeps nothing for a sent form, whose address is not a page', async () => {
+      const { req, cookie } = await lostRole();
+      const refused = await req
+        .post('/dashboard/bans/12/lift')
+        .set('Cookie', cookie);
+      expect(refused.status).toBe(403);
+      expect(refused.text).toContain('href="/dashboard/auth/start"');
+      expect(refused.text).not.toContain('next=');
+    });
   });
 });

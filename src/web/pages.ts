@@ -2145,6 +2145,29 @@ export function logoutUnconfirmedPage(nonce: string): string {
   });
 }
 
+/**
+ * Discord did not finish a sign-in that started here: try again, for the same
+ * page. `next` is already checked by dashboardReturnPath.
+ */
+export function signInFailedPage(nonce: string, next?: string): string {
+  return layout({
+    title: 'Error',
+    nonce,
+    body: html`<div class="card">
+      <h1>Unable to continue</h1>
+      <p>${ERROR_MESSAGES[502]}</p>
+      <p>
+        <a
+          class="button"
+          href="${localUrl(withDashboardReturn('/dashboard/auth/start', next))}"
+          >Sign in again</a
+        >
+      </p>
+      <p><a href="${localUrl(DASHBOARD_BASE)}">Back to the dashboard</a></p>
+    </div>`,
+  });
+}
+
 export function errorPage(
   status: keyof typeof ERROR_MESSAGES,
   nonce: string,

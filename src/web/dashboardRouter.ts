@@ -33,6 +33,7 @@ import {
   loginPage,
   logoutUnconfirmedPage,
   notStaffPage,
+  signInFailedPage,
   type PageUser,
 } from './pages.js';
 import type { OrganizerCredentialStatus } from './routes/organizerLogin.js';
@@ -624,7 +625,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       identity = await deps.oauth.fetchIdentity(accessToken);
     } catch (error: unknown) {
       logger.warn(`Dashboard sign-in exchange failed: ${String(error)}`);
-      fail(res, 502);
+      send(res, 502, signInFailedPage(locals(res).nonce, next));
       return;
     }
     let allowed: boolean;
@@ -729,6 +730,12 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
     res: Response,
     next: NextFunction,
   ) {
+    // The page they were going to, when it is plainly one of ours. A sent
+    // form's address is not a page to come back to.
+    const goingTo =
+      req.method === 'GET' || req.method === 'HEAD'
+        ? dashboardReturnPath(req.originalUrl)
+        : undefined;
     // Clears the cookie only when it verified, so a forged cookie or a
     // wrong-case URL (whose request carries no cookie) cannot log anyone out.
     const signedOut = (clear: boolean) => {
@@ -739,14 +746,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
         );
       }
       if (req.method === 'GET' || req.method === 'HEAD') {
-        // Remember the page they were going to, when it is plainly one of ours.
-        res.redirect(
-          302,
-          withDashboardReturn(
-            '/dashboard/login',
-            dashboardReturnPath(req.originalUrl),
-          ),
-        );
+        res.redirect(302, withDashboardReturn('/dashboard/login', goingTo));
       } else {
         fail(res, 403);
       }
@@ -783,7 +783,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
           'Set-Cookie',
           clearCookie(SESSION_COOKIE, SESSION_COOKIE_PATH),
         );
-        send(res, 403, notStaffPage(locals(res).nonce));
+        send(res, 403, notStaffPage(locals(res).nonce, goingTo));
         return;
       }
       const { staffRoles } = outcome;
