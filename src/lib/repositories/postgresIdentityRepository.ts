@@ -16,6 +16,11 @@ import {
   sanitizeDisplayText,
 } from '../helpers/identity/names.js';
 import {
+  DASHBOARD_CONNECTION_TIMEOUT_MS,
+  limitedRead,
+  ReadLimit,
+} from './dashboardPool.js';
+import {
   ChangeSource,
   ChangeThumbMap,
   IdentityBaselineThumbs,
@@ -218,6 +223,8 @@ export class PostgresIdentityRepository {
       max: 2,
       // Heroku Postgres requires TLS but uses certs node rejects by default
       ssl: isLocal ? undefined : { rejectUnauthorized: false },
+      // A connection that opens but never answers gives its place back.
+      connectionTimeoutMillis: DASHBOARD_CONNECTION_TIMEOUT_MS,
       allowExitOnIdle: true, // lets test processes exit cleanly instead of waiting on idle clients
     });
     // Heroku recycles idle connections; pg.Pool is an EventEmitter, so without
@@ -414,7 +421,10 @@ export class PostgresIdentityRepository {
    * columns: this runs inside the digest, on a pool of two connections.
    * Subjects with no baseline row, or no stored name, are simply absent.
    */
-  async listIdentityNames(subjects: IdentitySubject[]): Promise<IdentityNames> {
+  async listIdentityNames(
+    subjects: IdentitySubject[],
+    readLimit?: ReadLimit,
+  ): Promise<IdentityNames> {
     const names: IdentityNames = new Map();
     const pairsFor = (platform: IdentityPlatform) => {
       const unique = new Map<string, IdentitySubject>();
@@ -432,13 +442,16 @@ export class PostgresIdentityRepository {
 
     const discord = pairsFor('discord');
     if (discord.subjectIds.length > 0) {
-      const result = await this.pool.query<{
+      const result = await limitedRead<{
         scope_id: string;
         discord_user_id: string;
         username: string | null;
         global_name: string | null;
         nickname: string | null;
       }>(
+        this.pool,
+        'identity names read',
+        readLimit,
         `SELECT scope_id, discord_user_id, username, global_name, nickname
            FROM member_identity
           WHERE (scope_id, discord_user_id) IN (
@@ -462,11 +475,14 @@ export class PostgresIdentityRepository {
 
     const meetup = pairsFor('meetup');
     if (meetup.subjectIds.length > 0) {
-      const result = await this.pool.query<{
+      const result = await limitedRead<{
         scope_id: string;
         meetup_member_id: string;
         name: string | null;
       }>(
+        this.pool,
+        'identity names read',
+        readLimit,
         `SELECT scope_id, meetup_member_id, name
            FROM meetup_identity
           WHERE (scope_id, meetup_member_id) IN (
@@ -557,6 +573,7 @@ export class PostgresIdentityRepository {
    */
   async listChangesPage(
     filter: IdentityChangeFilter,
+    readLimit?: ReadLimit,
   ): Promise<IdentityChangeListItem[]> {
     if (
       (filter.subjectId !== undefined && !SUBJECT_ID.test(filter.subjectId)) ||
@@ -573,9 +590,12 @@ export class PostgresIdentityRepository {
     const limit =
       requested >= 1 && requested <= PAGE_LIMIT ? requested : PAGE_LIMIT;
     const scope = scopeClause(1);
-    const result = await this.pool.query<
+    const result = await limitedRead<
       MetadataRow & { has_old_thumb: boolean; has_new_thumb: boolean }
     >(
+      this.pool,
+      'identity changes read',
+      readLimit,
       `SELECT id::text AS id, platform, scope_id, subject_id, field,
               old_value, new_value, detected_at, source,
               old_thumb IS NOT NULL AS has_old_thumb,
@@ -750,9 +770,12 @@ export class PostgresIdentityRepository {
   }
 
   /** Changes detected at or after `since`, in scope. */
-  async countChangesSince(since: Date): Promise<number> {
+  async countChangesSince(since: Date, limit?: ReadLimit): Promise<number> {
     const scope = scopeClause(2);
-    const result = await this.pool.query<{ count: string }>(
+    const result = await limitedRead<{ count: string }>(
+      this.pool,
+      'identity count read',
+      limit,
       `SELECT count(*)::text AS count FROM member_identity_changes
         WHERE detected_at >= $1 AND ${scope.sql}`,
       [since, ...scope.params],
