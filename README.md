@@ -723,7 +723,8 @@ imported; ones already stored stay as they are and can still be lifted.
     count as attended (`src/lib/noShows/attendance.ts`), as someone Meetup
     marks already does not. That covers the three-event bar, the leaderboard's
     and profiles' attendee numbers, both Halls of Fame, Wrapped, retention, the
-    co-hosting page's steps, Where have we met and new attendance badges. A
+    co-hosting page's steps, Where have we met, new attendance badges and the
+    staff photo check list (who came lately, and to how many events). A
     forgiven no-show is not held against the person, but they were still not
     there, so it does not count as attended. A no-show on our site also stands
     against Meetup's "attended", until leadership says they were there. Someone

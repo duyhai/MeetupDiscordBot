@@ -14,6 +14,7 @@ import {
 
 import Configuration from '../../src/configuration.js';
 import { WorkspaceDeadlineError } from '../../src/util/deadline.js';
+import type { FlagStage } from '../../src/lib/features/flags.js';
 import { countsAsAttended } from '../../src/lib/helpers/countedEvents.js';
 import {
   knownPeoplePage,
@@ -30,6 +31,7 @@ import {
   PostgresCheckinRepository,
   correctCheckinMark,
 } from '../../src/lib/repositories/postgresCheckinRepository.js';
+import { PostgresFeatureFlagRepository } from '../../src/lib/repositories/postgresFeatureFlagRepository.js';
 import {
   PhotoBackfillStorageError,
   LIMITS,
@@ -231,6 +233,24 @@ const daysAgo = (days: number) =>
         sent: over.sent,
         seen: over.seen,
       });
+    const noShowSwitches = async (stage: FlagStage) => {
+      const flags = await PostgresFeatureFlagRepository.instance();
+      for (const key of ['check-in', 'no-shows-both-sources'] as const) {
+        // eslint-disable-next-line no-await-in-loop
+        const { version } = await flags.get(key);
+        // eslint-disable-next-line no-await-in-loop
+        await flags.set(key, { stage, percent: 0 }, version, LEADER);
+      }
+    };
+    /** Our no-show marks count, as if turned on long before the events. */
+    const noShowsCount = async () => {
+      await noShowSwitches('on');
+      await pool.query('ALTER TABLE feature_flag_events DISABLE TRIGGER USER');
+      await pool.query('UPDATE feature_flag_events SET at = $1', [
+        daysAgo(700),
+      ]);
+      await pool.query('ALTER TABLE feature_flag_events ENABLE TRIGGER USER');
+    };
     const checks = async () =>
       (
         await pool.query(
@@ -283,6 +303,13 @@ const daysAgo = (days: number) =>
       repo = new PostgresPhotoBackfillRepository(pool);
       checkin = new PostgresCheckinRepository(pool);
       bans = new PostgresBanRepository(pool);
+    });
+
+    afterEach(async () => {
+      const flags = await PostgresFeatureFlagRepository.instance();
+      if ((await flags.get('no-shows-both-sources')).stage !== 'off') {
+        await noShowSwitches('off');
+      }
     });
 
     afterAll(async () => {
@@ -369,6 +396,7 @@ const daysAgo = (days: number) =>
       });
 
       it('an event where a host marked them as a no-show does not count, until that is taken back', async () => {
+        await noShowsCount();
         await regular(ANA);
         await event('101', { at: daysAgo(5), hosts: [KAI] });
         await rsvp('101', ANA);
@@ -1078,6 +1106,7 @@ const daysAgo = (days: number) =>
         });
 
         it('is kept through a no-show at their only event, and stands when a host corrects it', async () => {
+          await noShowsCount();
           await regular(...EVERYONE);
           await save([ANA], { leftOut: [KAI, LEE] });
           await hostMark(KAI, 'no-show', { eventId: '100' });

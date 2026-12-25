@@ -9,6 +9,12 @@ import { pacificToday } from '../helpers/suspensionList.js';
 import { OneAtATime } from '../../util/oneAtATime.js';
 import { sleep } from '../../util/sleep.js';
 import {
+  NO_PAIRS,
+  NotTherePairs,
+  ReadNotThere,
+  notThereOrNone,
+} from '../noShows/attendance.js';
+import {
   KNOWN_PEOPLE_RULES,
   KnownPeopleRules,
   LEFT_OUT_MONTHS,
@@ -140,8 +146,9 @@ export async function ensurePhotoBackfillSchema(
  * An event counts by the attended rule (countsAsAttended; the test holds
  * the title regex to it): PAST, not deleted, not called cancelled. Whoever
  * said yes came, and so did its hosts, who may have no RSVP; Open Houses
- * count for both. WAITLIST never does, nor an event where a host marked
- * the person as a no-show in check-in.
+ * count for both. WAITLIST never does, nor an event the person was not at
+ * ($7 and $8, pairs of the same length): whether our no-show marks say so is
+ * decided in src/lib/noShows alone, as for every other attendance number.
  *
  * A host's doubt counts until a later match, whatever else was marked since
  * (event_checkin_doubts, and the marks for one stored before that table).
@@ -165,10 +172,9 @@ WITH events AS (
 ), active AS (
   SELECT member_id, count(*)::int AS events, max(date_time) AS last_event
     FROM came c WHERE member_id ~ '${CHECKIN_ID.source}'
-     AND NOT EXISTS (SELECT 1 FROM event_checkin_marks n
+     AND NOT EXISTS (SELECT 1 FROM unnest($7::text[], $8::text[]) AS n (event_id, member_id)
                       WHERE n.event_id = c.event_id
-                        AND n.member_id = c.member_id
-                        AND n.answer = 'no-show')
+                        AND n.member_id = c.member_id)
    GROUP BY member_id
 ), asked AS (
   SELECT member_id FROM active WHERE $4::text[] IS NULL AND events >= $3::int
@@ -461,7 +467,19 @@ export class PostgresPhotoBackfillRepository {
     readonly rules: Readonly<KnownPeopleRules> = KNOWN_PEOPLE_RULES,
     /** Tests on a slow machine give more room. */
     private readonly limits: Readonly<typeof LIMITS> = LIMITS,
+    /** Absent in production: the read that all pages share. */
+    private readonly readNotThere?: ReadNotThere,
   ) {}
+
+  /**
+   * Events people were not at by our own no-show marks: nobody while the
+   * switch or check-in is off, or when that cannot be read within a page's
+   * limit, as on the other staff pages. Never asked with a connection or a
+   * lock in hand.
+   */
+  private async missed(): Promise<NotTherePairs> {
+    return (await notThereOrNone(this.readNotThere))?.pairs() ?? NO_PAIRS;
+  }
 
   /**
    * Postgres lets one save or undo through at a time anyway
@@ -495,8 +513,9 @@ export class PostgresPhotoBackfillRepository {
 
   /** Everyone active by the rules, most events first, left out or not. */
   async activePeople(now: Date): Promise<PersonFacts[]> {
+    const missed = await this.missed();
     return withoutDetails(async () =>
-      withBans(this.pool, await this.facts(this.pool, now, null)),
+      withBans(this.pool, await this.facts(this.pool, now, null, missed)),
     );
   }
 
@@ -519,8 +538,9 @@ export class PostgresPhotoBackfillRepository {
     memberIds: readonly string[],
     now: Date,
   ): Promise<PersonFacts[]> {
+    const missed = await this.missed();
     return withoutDetails(async () =>
-      withBans(this.pool, await this.facts(this.pool, now, memberIds)),
+      withBans(this.pool, await this.facts(this.pool, now, memberIds, missed)),
     );
   }
 
@@ -769,6 +789,7 @@ export class PostgresPhotoBackfillRepository {
     db: pg.Pool | pg.PoolClient,
     now: Date,
     memberIds: readonly string[] | null,
+    missed: NotTherePairs,
   ): Promise<FactsRow[]> {
     const { rows } = await db.query<FactsRow>(FACTS_SQL, [
       now,
@@ -777,6 +798,8 @@ export class PostgresPhotoBackfillRepository {
       memberIds,
       Configuration.meetup.groupId,
       pacificToday(now),
+      missed.eventIds,
+      missed.memberIds,
     ]);
     return rows;
   }
@@ -793,6 +816,8 @@ export class PostgresPhotoBackfillRepository {
    * `seenPhotos` is what the server sent this leader (SeenPhotos): nobody
    * is marked whose photo they were not shown, or who has another one now.
    * `leftOut` is remembered with the save, for this leader (leftOutBy).
+   * Our no-show marks are read just before, like `inGroup`: one made while
+   * this save waits its turn is not seen by it. Every other fact is.
    */
   async save(input: {
     leaderDiscordId: string;
@@ -807,6 +832,7 @@ export class PostgresPhotoBackfillRepository {
     if (!DISCORD_ID.test(leaderDiscordId) || memberIds.length === 0) {
       throw new RangeError('not a photo check save');
     }
+    const missed = await this.missed();
     return this.transaction(
       'photo check save transaction',
       async (client): Promise<SaveOutcome> => {
@@ -821,6 +847,7 @@ export class PostgresPhotoBackfillRepository {
           client,
           now,
           memberIds.filter((id) => CHECKIN_ID.test(id)),
+          missed,
         );
         await withinLimit();
         const prints = await this.prints(client, memberIds);
