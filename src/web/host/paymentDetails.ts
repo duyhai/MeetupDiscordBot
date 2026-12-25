@@ -300,7 +300,7 @@ function storeDown(res: Response, error: unknown): void {
  * The menu's reads, one after another, whoever asks: together they never
  * hold more than one database connection, and wait here and not in the
  * pool's queue. `ask` answers undefined without reading when its turn comes
- * after `until`, or within MENU_PAUSE_MS of a read that failed.
+ * after `until`, or within MENU_PAUSE_MS of a read that the store failed.
  */
 function menuReads() {
   let last: Promise<unknown> = Promise.resolve();
@@ -316,7 +316,10 @@ function menuReads() {
       try {
         return await read();
       } catch (error: unknown) {
-        pausedUntil = Date.now() + MENU_PAUSE_MS;
+        // An id that is not a Meetup number says nothing about the store.
+        if (!(error instanceof RangeError)) {
+          pausedUntil = Date.now() + MENU_PAUSE_MS;
+        }
         throw error;
       }
     });

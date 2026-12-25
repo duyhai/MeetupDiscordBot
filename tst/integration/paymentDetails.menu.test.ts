@@ -146,6 +146,10 @@ const sleep = (ms: number) =>
             timeoutMs: 500,
           }),
         ).toEqual({});
+        // Without a limit (the pages about them) it is still an error.
+        await expect(
+          PostgresEventFeeRepository.withoutSchema().handlesOf(HOST),
+        ).rejects.toMatchObject({ code: '42P01' });
         expect(
           JSON.stringify(query.mock.calls.map(([sql]) => sql)),
         ).not.toMatch(/CREATE|advisory/);

@@ -607,7 +607,7 @@ describe('who gets it', () => {
 
   it('someone who signed in from a pay link only: no', async () => {
     const fake = fakeFeeStore(saved);
-    const { req } = await makeHostApp({
+    const { req, cache } = await makeHostApp({
       resolve: vi
         .fn()
         .mockResolvedValue({ kind: 'refused', reason: 'not-linked' }),
@@ -622,6 +622,10 @@ describe('who gets it', () => {
         registerPaymentDetails(router, {
           fees,
           features: { decide: async () => true },
+        });
+        // The one kind of address behind the gate that is open to them.
+        router.post('/pay/said', (_req, res) => {
+          res.sendStatus(204);
         });
       },
     });
@@ -641,6 +645,17 @@ describe('who gets it', () => {
     expect(res.status).toBe(403);
     const own = await req.get('/host/attendee').set('Cookie', sid);
     expect(own.status).toBe(200);
+    const raw = [...cache.values.entries()].find(([key]) =>
+      key.startsWith('host-session-'),
+    )?.[1];
+    const { csrfToken } = JSON.parse(raw ?? '{}') as { csrfToken: string };
+    const said = await req
+      .post('/host/pay/said')
+      .set('Cookie', sid)
+      .set('Origin', ORIGIN)
+      .type('form')
+      .send({ _csrf: csrfToken, slug: SLUG });
+    expect(said.status).toBe(204);
     expect(fake.store.handlesOf).not.toHaveBeenCalled();
   });
 });
@@ -771,6 +786,35 @@ describe('with the switch Off for them', () => {
       clock.mockRestore();
     }
     expect(store.handlesOf).toHaveBeenCalledTimes(2);
+  });
+
+  it('an id that is not a Meetup number does not stop the next page from asking', async () => {
+    const { get, store } = await setup({ on: false, seed: saved });
+    store.handlesOf.mockImplementationOnce(async () => {
+      throw new RangeError('not a Meetup member id');
+    });
+    expect(squash((await get('/path/guide')).text)).not.toContain(ITEM);
+    expect(squash((await get('/path/guide')).text)).toContain(ITEM);
+  });
+
+  it("a turn that comes after the page's second is up does not read", async () => {
+    const { get, store } = await setup({ on: false, seed: saved });
+    let answer: (() => void) | undefined;
+    store.handlesOf.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve(SAMPLE_HANDLES);
+        }),
+    );
+    const pages = await Promise.all([get('/path/guide'), get('/path/guide')]);
+    expect(pages.map(({ status }) => status)).toEqual([200, 200]);
+    // Both pages are out; only now does the second one's turn come.
+    answer?.();
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
+    expect(store.handlesOf).toHaveBeenCalledTimes(1);
+    expect(squash((await get('/path/guide')).text)).toContain(ITEM);
   });
 
   it('a switch that cannot be read: no item, and the page opens to delete', async () => {
