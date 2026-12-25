@@ -9,6 +9,7 @@ import {
   FlagStage,
   FlagState,
 } from '../../lib/features/flags.js';
+import { looksLikeDiscordId } from '../../lib/helpers/discordIdShape.js';
 import { parseMeetupMemberId } from '../../lib/helpers/whereHaveWeMet.js';
 import type { FeatureService } from '../../lib/features/service.js';
 import type { LogEntry } from '../../lib/helpers/discordLogger.js';
@@ -111,6 +112,8 @@ export const FEATURE_RESULT_MESSAGES = {
   'not-built': `${NOT_BUILT} Nothing was changed.`,
   'member-id-invalid':
     'Enter a Meetup member number, or the address of their profile on meetup.com (meetup.com/members/…). Nothing was changed.',
+  'member-id-looks-like-discord':
+    'That looks like a Discord id: Meetup ids are shorter. Use the number in the link to their Meetup profile. Nothing was changed.',
   invalid: 'That could not be understood. Reload the page and try again.',
   'not-leadership':
     'Only the 1.5 Leadership Team can change features. Nothing was changed.',
@@ -169,6 +172,7 @@ const TESTER_CODES: ReadonlySet<unknown> = new Set<FeatureResultCode>([
   'already-tester',
   'not-tester',
   'member-id-invalid',
+  'member-id-looks-like-discord',
 ]);
 
 /** One form field as a string; a missing or repeated field is undefined. */
@@ -649,6 +653,11 @@ export function registerFeatureRoutes(
     const memberId = parseMeetupMemberId(field(req.body, 'memberId') ?? '');
     if (memberId === undefined || !MEETUP_ID.test(memberId)) {
       back(res, 'member-id-invalid');
+      return;
+    }
+    // Only to add: one stored before this check can still be removed.
+    if (change === 'add' && looksLikeDiscordId(memberId)) {
+      back(res, 'member-id-looks-like-discord');
       return;
     }
     let changed: boolean;

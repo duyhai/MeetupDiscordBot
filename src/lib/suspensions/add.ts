@@ -12,6 +12,7 @@ import { Logger } from 'tslog';
 
 import { PUBLIC_APP_ORIGIN } from '../../constants.js';
 import { withDeadline } from '../../util/deadline.js';
+import { looksLikeDiscordId } from '../helpers/discordIdShape.js';
 import type { LogEntry } from '../helpers/discordLogger.js';
 import { recommendedSuspensionDays } from '../helpers/noShowReport.js';
 import {
@@ -43,6 +44,7 @@ export type AddSuspensionCode =
   | 'recorded'
   | 'invalid'
   | 'bad-member-id'
+  | 'member-id-looks-like-discord'
   | 'bad-duration'
   | 'bad-date'
   | 'notes-required'
@@ -141,6 +143,9 @@ export function checkSuspensionForm(
   }
   if (!MEMBER_ID.test(memberId)) {
     return { ok: false, code: 'bad-member-id' };
+  }
+  if (looksLikeDiscordId(memberId)) {
+    return { ok: false, code: 'member-id-looks-like-discord' };
   }
   const durationDays = Number(days);
   if (
