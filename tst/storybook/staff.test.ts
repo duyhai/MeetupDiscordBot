@@ -347,13 +347,11 @@ describe('staff previews: no-shows from both places, and bans', () => {
     // Marked on our site only, and left the list late: cases like any other.
     expect(page).toContain('Sample Dev');
     expect(page).toContain('Sample Fay');
-    // Undecided, forgiven, or set aside by leadership: no case.
-    const others = [
-      ...BOTH_PLACES.differences,
-      ...BOTH_PLACES.forgiven,
-      ...BOTH_PLACES.setAside,
-    ].map((o) => o.member.name);
-    expect(others).toHaveLength(3);
+    // Undecided or forgiven: no case.
+    const others = [...BOTH_PLACES.differences, ...BOTH_PLACES.forgiven].map(
+      (o) => o.member.name,
+    );
+    expect(others).toHaveLength(2);
     for (const name of others) {
       expect(page).not.toContain(name);
     }

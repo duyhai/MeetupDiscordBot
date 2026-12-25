@@ -234,13 +234,20 @@ export const BOTH_PLACES = {
       siteSays: 'matched',
     },
   ],
-  forgiven: [{ event: BOWLING, member: member('3005'), by: 'host' }],
-  setAside: [{ event: HOTPOT, member: member('3006'), siteSays: 'no-show' }],
+  forgiven: [
+    {
+      event: BOWLING,
+      member: member('3005'),
+      by: 'host',
+      meetupSays: 'no-show',
+      siteSays: 'forgiven',
+    },
+  ],
   siteRead: {
     eventIds: ['501', '502'],
     marks: 'made-up',
-    decisions: 1,
     allDecisions: 1,
+    allForgiveness: 1,
   },
 } satisfies Partial<NoShowPayload>;
 const NOVEMBER_NO_SHOWS = noShowReport(NOV, Object.values(CASES), {
