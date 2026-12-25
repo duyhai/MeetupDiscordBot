@@ -1,7 +1,7 @@
 import type {
-  MeetupStatus,
+  ForgivenNoShow,
+  MeetupSaid,
   NoShowSource,
-  SetAsideNoShow,
   SiteSays,
 } from '../noShows/merge.js';
 
@@ -122,24 +122,22 @@ export interface NoShowClearedPayload {
 export interface NoShowDifferencePayload {
   event: EventRef;
   member: MemberRef;
-  meetupSays: MeetupStatus;
+  meetupSays: MeetupSaid;
   siteSays: SiteSays;
   /** Leadership's answer when the report was built; absent while it waits (and counts nowhere). */
-  decision?: 'count' | 'do-not-count';
+  decision?: 'count' | 'were-there';
+  /** A mark changed after that answer: it stands, and leadership is asked again. */
+  again?: true;
 }
 
 export interface NoShowForgivenPayload {
   event: EventRef;
   member: MemberRef;
-  /** The host on our site, or an excused absence on Meetup. */
-  by: 'host' | 'meetup';
-}
-
-/** A no-show only our site has, which leadership decided not to count. */
-export interface NoShowSetAsidePayload {
-  event: EventRef;
-  member: MemberRef;
-  siteSays: SetAsideNoShow['siteSays'];
+  /** A host or leadership on our site, or an excused absence on Meetup. */
+  by: ForgivenNoShow['by'];
+  /** What each side said, for seeing what taking it back would come to. */
+  meetupSays: MeetupSaid;
+  siteSays: SiteSays;
 }
 
 /** What a report had read from our side, to tell later whether it changed. */
@@ -148,9 +146,10 @@ export interface NoShowSiteRead {
   eventIds: string[];
   /** One value for all their marks: another one means that a mark changed. */
   marks: string;
-  /** Leadership's decisions about those events, and about any event. */
-  decisions: number;
+  /** How many of leadership's decisions there had been, about any event. */
   allDecisions: number;
+  /** How many times a no-show had been forgiven or that taken back, at any event. */
+  allForgiveness: number;
 }
 
 export interface NoShowPayload {
@@ -164,15 +163,13 @@ export interface NoShowPayload {
   cleared: NoShowClearedPayload[];
   departed: MemberRef[];
   /**
-   * The next four only in reports that merged our own marks (the switch
+   * The next three only in reports that merged our own marks (the switch
    * `no-shows-both-sources`). The month's differences, then older ones about
    * anyone with a case, at events that could still count for them.
    */
   differences?: NoShowDifferencePayload[];
-  /** The month's no-shows that were forgiven or excused. */
+  /** No-shows that were forgiven or excused, chosen like `differences`. */
   forgiven?: NoShowForgivenPayload[];
-  /** Chosen like `differences`. */
-  setAside?: NoShowSetAsidePayload[];
   siteRead?: NoShowSiteRead;
 }
 

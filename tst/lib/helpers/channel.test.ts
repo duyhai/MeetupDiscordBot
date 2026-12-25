@@ -64,6 +64,8 @@ describe('addToChannel', () => {
     expect(reply.ephemeral).toBe(true);
     expect(reply.content).toMatch(/link.*Meetup account/i);
     expect(reply.content).not.toContain('You have been added');
+    // The button is on the reply itself.
+    expect(JSON.stringify(reply)).toContain('sync_meetup_account');
   });
 
   it('adds a verified member', async () => {

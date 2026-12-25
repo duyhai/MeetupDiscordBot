@@ -2,6 +2,7 @@ import type { NoShowSiteFacts } from '../../../src/lib/noShows/facts.js';
 import type {
   LateDrop,
   NoShowDecision,
+  NoShowForgiveness,
   SiteAnswer,
 } from '../../../src/lib/noShows/merge.js';
 
@@ -10,6 +11,7 @@ export interface FakeSide {
   /** event id, member id, answer, and when (default: 2026-09-20). */
   marks?: [string, string, SiteAnswer, string?][];
   decisions?: NoShowDecision[];
+  forgiveness?: NoShowForgiveness[];
   lateDrops?: LateDrop[];
   names?: Record<string, string>;
 }
@@ -29,6 +31,7 @@ export function fakeSiteFacts(side: FakeSide): NoShowSiteFacts {
   ) => ({
     marks: marks.filter(keep),
     decisions: (side.decisions ?? []).filter(keep),
+    forgiveness: (side.forgiveness ?? []).filter(keep),
     lateDrops: (side.lateDrops ?? []).filter(keep),
   });
   return {
@@ -39,8 +42,8 @@ export function fakeSiteFacts(side: FakeSide): NoShowSiteFacts {
         ...found,
         seen: {
           marks: `${found.marks.length} marks`,
-          decisions: found.decisions.length,
           allDecisions: (side.decisions ?? []).length,
+          allForgiveness: (side.forgiveness ?? []).length,
         },
       };
     },

@@ -538,7 +538,15 @@ table.records td.rec-text,table.records td.rec-member,table.records td.rec-dates
 table.records th.rec-text{min-width:7rem}table.records th.rec-member{min-width:6rem}}
 table.records .rec-actions{margin-top:var(--s2)}
 .nowrap{white-space:nowrap}
+/* "Signed in to Discord as NAME. Not you?" on staff pages: a form, for its sign-out button drawn as a link. */
+form.signed-in-as{margin:0 0 var(--s3);color:var(--muted)}form.signed-in-as strong{overflow-wrap:anywhere}
+:root:root button.as-link,:root:root button.as-link:hover,:root:root button.as-link:active{display:inline;min-height:0;padding:0;
+border:0;border-radius:0;box-shadow:none;transform:none;background:transparent;color:var(--accent);font-weight:inherit;
+white-space:nowrap;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:2px}
+:root:root .note button.as-link{color:inherit}
 ul.rec-edits{margin:var(--s1) 0;font-size:var(--t-sm)}
+/* No-shows with a button under each: room around the button. */
+ul.mark-list>li{margin:0 0 var(--s3)}ul.mark-list form{margin:var(--s2) 0 0}
 /* Staff comments under a record's notes: one per block, its line breaks kept, long words broken. */
 ul.rec-comments{list-style:none;margin:var(--s2) 0 0;padding:0;font-size:var(--t-sm)}
 ul.rec-comments>li{margin:0 0 var(--s2);padding-left:var(--s2);border-left:2px solid var(--line);overflow-wrap:anywhere}
@@ -1670,12 +1678,13 @@ nav.side .count{flex:none;display:grid;place-items:center;min-width:1.25rem;min-
 border-radius:.65rem;background:var(--raised);color:var(--fg);font-size:.75rem;font-weight:700;line-height:1}
 nav.side a:hover .count:not(.due){background:var(--surface)}
 nav.side .count.due{background:var(--attn);color:var(--bg)}}
-/* Beside the menu a table has less room than it had: smaller text and closer columns until the page is wide enough to
-give it back. The room is measured on main itself, in its own text size, so larger text counts as less room. With
-room, headings, months, statuses and other one-word values stay whole; without (much larger text), they may break
-as before. The voided records have eight columns, a month's no-shows seven and the bans fixed ones: until those
-fit, each is laid out as on a phone; and with very little room (text at 150% and more) so is every table. */
-@media screen and (min-width:800px){body.has-side>main{container:staff-main/inline-size}
+/* Beside the menu, and on a small tablet that has no menu beside it (640 to 799px), a table has little room: smaller
+text and closer columns until the page is wide enough to give it back. The room is measured on main itself, in its
+own text size, so larger text counts as less room. With room, headings, months, statuses and other one-word values
+stay whole; without (much larger text), they may break as before. The voided records have eight columns, a month's
+no-shows seven and the bans fixed ones: until those fit, each is laid out as on a phone, and so are the other
+suspension records, which have five; with very little room (text at 150% and more) so is every table. */
+@media screen and (min-width:640px){body.has-side>main{container:staff-main/inline-size}
 @container staff-main (max-width:59.98em){nav.side~main table.stack{font-size:var(--t-sm)}
 nav.side~main table.stack :is(th,td){padding-left:var(--s1);padding-right:var(--s1)}}
 @container staff-main (min-width:35em){nav.side~main table.stack th,
@@ -1683,9 +1692,8 @@ nav.side~main td:is([data-label="Outcome"],[data-label="#"],[data-label="Month"]
 [data-label="RSVPs"]){overflow-wrap:normal}
 nav.side~main td[data-label="By"]{overflow-wrap:break-word}
 nav.side~main td:is([data-label="Member"],[data-label="Event"],[data-label="Title"]){
-min-width:4.5rem}}
-@container staff-main (max-width:34.98em){nav.side~main table.records:not(.voided) :is(th,td){overflow-wrap:anywhere;
-min-width:0;white-space:normal}}
+min-width:4.5rem}
+:root[data-palette="potluck"] nav.side~main td[data-label="Details"]{min-width:6rem}}
 /* The history's eight columns fit when closer still; Potluck's headings, the widest, without their spacing too. */
 @container staff-main (max-width:40.98em){nav.side~main table.stack :is(th,td){padding-left:2px;padding-right:2px}
 :root[data-palette="potluck"] nav.side~main table.stack th{letter-spacing:0}}
@@ -1695,6 +1703,13 @@ nav.side~main table.voided tr{display:block;margin:0 0 var(--s3);padding:var(--s
 border:1px solid var(--line);border-radius:var(--radius-ctl)}
 nav.side~main table.voided td{display:flow-root;width:auto;padding:var(--s1) 0 var(--s1) 9rem;border:0}
 nav.side~main table.voided td::before{content:attr(data-label);float:left;width:8rem;margin-left:-9rem;font-weight:600;
+color:var(--muted)}}
+@container staff-main (max-width:34.98em){nav.side~main table.records,nav.side~main table.records tbody{display:block}
+nav.side~main table.records thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+nav.side~main table.records tr{display:block;margin:0 0 var(--s3);padding:var(--s2) var(--s3);background:var(--raised);
+border:1px solid var(--line);border-radius:var(--radius-ctl)}
+nav.side~main table.records td{display:flow-root;width:auto;padding:var(--s1) 0 var(--s1) 9rem;border:0}
+nav.side~main table.records td::before{content:attr(data-label);float:left;width:8rem;margin-left:-9rem;font-weight:600;
 color:var(--muted)}}
 @container staff-main (max-width:46em){nav.side~main table.cases,nav.side~main table.cases tbody{display:block}
 nav.side~main table.cases thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
@@ -1750,6 +1765,8 @@ body.has-side>main{padding-left:var(--s5);padding-right:var(--s2)}}
 .home .needs-row{padding:var(--s3) 0}
 .home .needs-row .button{margin-left:auto}
 .home .needs-what .muted{font-size:var(--t-sm)}
+.home .needs-under{flex:1 0 100%;min-width:0;padding-left:calc(.6rem + var(--s3))}
+.home .needs-under>:last-child{margin-bottom:0}
 .home-info>summary{min-height:28px;padding:0;display:flex;align-items:center;gap:var(--s2);list-style:none;cursor:pointer}
 .home-info>summary::-webkit-details-marker{display:none}
 .home-info{margin:0 0 var(--s3)}

@@ -52,8 +52,8 @@ export const FEATURES = {
     description:
       'The staff no-show numbers count marks from Meetup and from host check-in. ' +
       'Only the last stage counts, for everyone at once, and only while host check-in is not Off.',
-    // Leadership has no page to decide contradictions on yet; the pull
-    // request that adds it sets this to true.
+    // A host has no button to forgive a no-show yet (the check-in page); the
+    // pull request that adds it sets this to true.
     built: false,
   },
   'ban-watch': {
@@ -66,6 +66,13 @@ export const FEATURES = {
     name: 'Reused picture check',
     description:
       "Leadership is asked to compare when a group member's profile picture looks like the photo on a ban record.",
+    built: true,
+  },
+  'alert-photos': {
+    name: 'Photos in the alerts',
+    description:
+      'Ban alerts and the daily identity post show the photos to compare. ' +
+      'Any stage but Off means every alert. Posted photos stay in Discord until someone deletes the message.',
     built: true,
   },
 } as const satisfies Record<string, FeatureInfo>;

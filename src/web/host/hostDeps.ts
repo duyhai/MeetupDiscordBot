@@ -17,6 +17,7 @@ import {
 } from '../../constants.js';
 import { exchangeMeetupCode } from '../../lib/client/oauth/providers.js';
 import { isSiteHost, resolveHost } from '../../lib/hosts/eligibility.js';
+import { linkMeetupAccount } from '../../lib/hosts/linkMeetup.js';
 import {
   HostEventsDeps,
   organizerGroupEvents,
@@ -50,6 +51,7 @@ import {
   hostRedirectUri,
 } from '../discordOAuth.js';
 import { html } from '../html.js';
+import { linkMeetupDeps } from '../linkMeetupDeps.js';
 import { discordRoleCheck } from '../roleGate.js';
 import { timedCacheFactory } from '../timedCache.js';
 import { hostLayout } from './hostLayout.js';
@@ -735,6 +737,7 @@ export function hostRouterFromEnv(
     return notConfiguredRouter();
   }
   const resolveDeps = hostResolveDeps(() => discordClient);
+  const linkDeps = linkMeetupDeps(() => discordClient);
   return createHostRouter({
     cache: hostCache,
     resolve: (who) => resolveHost(resolveDeps, who),
@@ -751,6 +754,8 @@ export function hostRouterFromEnv(
       exchangeCode: exchangeMeetupCode,
       fetchSelf: fetchMeetupSelf,
     },
+    linkMeetup: (input) =>
+      linkMeetupAccount(linkDeps, { ...input, site: 'host' }),
     sessionSecret: secret,
     origin: dashboardOrigin(),
     allowedOrigins: APP_ORIGINS,

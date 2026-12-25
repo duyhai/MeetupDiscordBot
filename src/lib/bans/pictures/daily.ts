@@ -9,6 +9,7 @@ import { isBanPhotoSourceUrl } from '../photoFill.js';
 import {
   BanHit,
   BanReportCounts,
+  banReportRun,
   productionBanAlertDeps,
   reportBanHits,
 } from '../watch/alert.js';
@@ -71,11 +72,15 @@ export interface ReusedPictureDeps {
   /** The body, 'too-large' over PICTURE_MAX_BYTES, null when it failed. */
   fetchBytes: (url: string) => Promise<Buffer | 'too-large' | null>;
   hash: (bytes: Buffer) => Promise<PictureHashResult>;
-  /** `stands` is asked right before each alert is sent. */
+  /**
+   * `stands` is asked right before each alert is sent. `photoUrls` is where a
+   * member's current photo is, for the alert's own picture.
+   */
   report: (
     hits: readonly BanHit[],
     stands: (hit: BanHit) => Promise<boolean>,
     signal?: AbortSignal,
+    photoUrls?: (meetupId: string) => readonly string[],
   ) => Promise<Pick<BanReportCounts, 'posted'>>;
   now: () => number;
 }
@@ -358,7 +363,8 @@ export async function runReusedPictureDaily(
     // And once more before each alert: sending the ones before takes time.
     const stands = (hit: BanHit) =>
       repo.photoStands(compared.get(hit.match.banId), hit.subject.meetupId);
-    result.posted = (await deps.report(hits, stands, signal)).posted;
+    const photoUrls = (id: string) => pictures.get(id)?.urls ?? [];
+    result.posted = (await deps.report(hits, stands, signal, photoUrls)).posted;
   }
   return result;
 }
@@ -436,7 +442,7 @@ export function defaultReusedPictureDeps(client: Client): ReusedPictureDeps {
       );
     },
     hash: hashPicture,
-    report: (hits, stands, signal) =>
+    report: (hits, stands, signal, photoUrls) =>
       reportBanHits(
         {
           ...productionBanAlertDeps(client),
@@ -446,6 +452,7 @@ export function defaultReusedPictureDeps(client: Client): ReusedPictureDeps {
         hits,
         undefined,
         signal,
+        { ...banReportRun(), photoUrls },
       ),
     now: () => Date.now(),
   };

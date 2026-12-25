@@ -270,6 +270,10 @@ describe('runWrapped', () => {
     await runWrapped(interaction, { year: 2026 }, h.deps);
 
     expect(contents(interaction.editReply)).toContain(replies.notLinked);
+    // The button is on the reply itself.
+    expect(JSON.stringify(interaction.editReply.mock.calls)).toContain(
+      'sync_meetup_account',
+    );
     expect(h.withMeetupClient).not.toHaveBeenCalled();
     expect(interaction.followUp).not.toHaveBeenCalled();
   });

@@ -5,6 +5,7 @@ import {
   consumeOAuthState,
   createOAuthState,
   createOrganizerRenewState,
+  createStaffLinkState,
   resolveOAuthState,
 } from '../../../../src/lib/client/oauth/state.js';
 import { ApplicationCache } from '../../../../src/util/cache.js';
@@ -55,6 +56,33 @@ describe('oauth state', () => {
       purpose: 'organizer-renew',
       sessionHash: 'a'.repeat(64),
     });
+  });
+
+  it('round-trips a staff-link state with its session hash and way back', async () => {
+    const state = await createStaffLinkState(
+      'discord-1',
+      'a'.repeat(64),
+      'new-hosts',
+    );
+    expect(state).toMatch(/^[0-9a-f-]{36}$/);
+    expect(await resolveOAuthState(state)).toEqual({
+      discordUserId: 'discord-1',
+      purpose: 'staff-link',
+      sessionHash: 'a'.repeat(64),
+      back: 'new-hosts',
+    });
+  });
+
+  it('refuses a staff-link record with no session hash or way back', async () => {
+    const cache = await ApplicationCache();
+    const base = { discordUserId: 'd', purpose: 'staff-link' };
+    await cache.set('maskedUserId-no-hash', JSON.stringify(base));
+    await cache.set(
+      'maskedUserId-no-back',
+      JSON.stringify({ ...base, sessionHash: 'a'.repeat(64) }),
+    );
+    expect(await resolveOAuthState('no-hash')).toBeUndefined();
+    expect(await resolveOAuthState('no-back')).toBeUndefined();
   });
 
   it('refuses a stored record whose purpose or session hash is malformed', async () => {
