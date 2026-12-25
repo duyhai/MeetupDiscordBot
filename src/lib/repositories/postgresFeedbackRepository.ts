@@ -140,13 +140,15 @@ CREATE TABLE IF NOT EXISTS cohost_steps_done (
   PRIMARY KEY (member_id, step)
 );
 -- 'cohost' came after the table. Read first, for the same reason as above.
+-- The CASE keeps the server from reading checks of tables in other schemas.
 DO $$
 BEGIN
   IF EXISTS (
     SELECT 1 FROM pg_constraint
     WHERE conrelid = 'cohost_steps_done'::regclass
       AND conname = 'cohost_steps_done_step_check'
-      AND pg_get_constraintdef(oid) NOT LIKE '%cohost%'
+      AND CASE WHEN conrelid = 'cohost_steps_done'::regclass
+        THEN pg_get_constraintdef(oid) NOT LIKE '%cohost%' ELSE false END
   ) THEN
     ALTER TABLE cohost_steps_done
       DROP CONSTRAINT cohost_steps_done_step_check,

@@ -858,6 +858,7 @@ export function staffRouter(
     cache: async () => cache,
     // Asked only about the session that is due a check: its role is gone.
     checkAccess: async () => false,
+    isBanned: async () => false,
     oauth: {
       buildLoginUrl: () => {
         throw new Error('the preview signs nobody in');

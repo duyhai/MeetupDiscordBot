@@ -70,7 +70,9 @@ export interface CheckinView {
   finished: boolean;
   /** "Someone is not on the list" notes sent so far. */
   notOnListNotes: number;
-  /** Times words were added to the newest of those notes. */
+  /** The newest of those notes: the only one words can be added to. */
+  newestNote: string | null;
+  /** Times words were added to it. */
   noteAdditions: number;
   /** The photo store could not be read: nobody's photo can be shown now. */
   photosDown: boolean;
@@ -187,6 +189,7 @@ export function buildCheckinView(input: {
     noShows: answered.filter((a) => a === 'no-show').length,
     finished: input.state.finishedAt !== null,
     notOnListNotes: kinds.filter((kind) => kind === 'not-on-list').length,
+    newestNote: input.notes?.[kinds.lastIndexOf('not-on-list')]?.id ?? null,
     noteAdditions: kinds
       .slice(kinds.lastIndexOf('not-on-list') + 1)
       .filter((kind) => kind === 'not-on-list-add').length,

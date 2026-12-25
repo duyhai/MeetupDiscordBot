@@ -78,6 +78,7 @@ export function makeDeps(overrides: Partial<DashboardDeps> = {}): {
   const deps: DashboardDeps = {
     cache: async () => cache,
     checkAccess: vi.fn().mockResolvedValue(true),
+    isBanned: vi.fn().mockResolvedValue(false),
     oauth: {
       buildLoginUrl: vi.fn(
         (state: string) =>

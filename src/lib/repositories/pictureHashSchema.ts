@@ -8,7 +8,8 @@ const quoted = (values: readonly string[]): string =>
  * every value the code can write. It is found by the column it is on,
  * whatever its name, and becomes what it was OR our list: a value another
  * build added stays allowed, so stored rows cannot fail it. Guarded on the
- * catalog, so an up-to-date table is only read.
+ * catalog, so an up-to-date table is only read. The CASE keeps the server from
+ * reading checks of other tables.
  */
 function widenHitCheck(column: string, values: readonly string[]): string {
   return `
@@ -19,9 +20,11 @@ function widenHitCheck(column: string, values: readonly string[]): string {
      WHERE c.conrelid = to_regclass(quote_ident(current_schema()) || '.member_ban_hits')
        AND c.contype = 'c'
        AND c.conkey = ARRAY[a.attnum]
-       AND EXISTS (
-         SELECT 1 FROM unnest(ARRAY[${quoted(values)}]) AS v(value)
-          WHERE position(quote_literal(v.value) IN pg_get_constraintdef(c.oid)) = 0)
+       AND CASE WHEN c.conrelid = to_regclass(quote_ident(current_schema()) || '.member_ban_hits')
+         THEN EXISTS (
+           SELECT 1 FROM unnest(ARRAY[${quoted(values)}]) AS v(value)
+            WHERE position(quote_literal(v.value) IN pg_get_constraintdef(c.oid)) = 0)
+         ELSE false END
   LOOP
     EXECUTE format(
       'ALTER TABLE member_ban_hits DROP CONSTRAINT %1$I, '

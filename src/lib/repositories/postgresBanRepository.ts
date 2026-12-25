@@ -198,6 +198,7 @@ DECLARE
 BEGIN
   -- The first build allowed 'rsvp-cursor' only. The new check is the stored
   -- one OR ours, so it cannot fail on stored rows and drops no value.
+  -- The CASE keeps the server from reading checks of other tables.
   FOR old IN
     SELECT c.conname, pg_get_expr(c.conbin, c.conrelid) AS allowed
       FROM pg_constraint c
@@ -205,8 +206,10 @@ BEGIN
      WHERE c.conrelid = to_regclass(quote_ident(current_schema()) || '.member_ban_watch_state')
        AND c.contype = 'c'
        AND c.conkey = ARRAY[a.attnum]
-       AND NOT (pg_get_constraintdef(c.oid) LIKE '%server-cursor%'
-                AND pg_get_constraintdef(c.oid) LIKE '%rsvp-fail:%')
+       AND CASE WHEN c.conrelid = to_regclass(quote_ident(current_schema()) || '.member_ban_watch_state')
+         THEN NOT (pg_get_constraintdef(c.oid) LIKE '%server-cursor%'
+                   AND pg_get_constraintdef(c.oid) LIKE '%rsvp-fail:%')
+         ELSE false END
   LOOP
     EXECUTE format(
       'ALTER TABLE member_ban_watch_state DROP CONSTRAINT %1$I, '
