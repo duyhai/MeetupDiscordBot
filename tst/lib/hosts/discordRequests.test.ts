@@ -890,13 +890,20 @@ describe('Approve on a new host', () => {
       'warns a leader privately, and decides nothing: %s',
       async (_what, standing, text) => {
         const { decide, sent, mirror, ...made } = await press({
+          rows: [
+            eventRequestRow({
+              id: '17',
+              version: 2,
+              discordUserId: '323456789012345678',
+            }),
+          ],
           leader: true,
           standing,
         });
         expect(made.standing).toHaveBeenCalledWith(
           expect.objectContaining({
             meetupMemberId: '4242',
-            discordUserId: eventRequestRow().discordUserId,
+            discordUserId: '323456789012345678',
           }),
         );
         expect(decide).not.toHaveBeenCalled();

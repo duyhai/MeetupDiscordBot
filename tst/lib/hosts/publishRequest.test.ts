@@ -404,7 +404,7 @@ describe('publishRequest', () => {
   });
 
   it('a member who is no longer a host is not published', async () => {
-    const { d, meetup, row } = deps(base(), {
+    const { d, meetup, row } = deps(base({ discordUserId: '323456789012345678' }), {
       tierOf: vi.fn().mockResolvedValue('not-a-host'),
     });
     expect((await publishRequest(d, '7', 1, LEAD, ['pending'])).code).toBe(
@@ -415,8 +415,8 @@ describe('publishRequest', () => {
     // Asked about the request, so both accounts on it are known.
     expect(d.tierOf).toHaveBeenCalledWith(
       expect.objectContaining({
-        meetupMemberId: row().meetupMemberId,
-        discordUserId: row().discordUserId,
+        meetupMemberId: '4242',
+        discordUserId: '323456789012345678',
       }),
     );
   });

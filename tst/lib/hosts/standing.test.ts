@@ -58,8 +58,12 @@ describe('readStandings', () => {
 
   it('asks about the Discord account on a request too, for that request only', async () => {
     expect(
-      await readStandings(sources([DISCORD], []), [by('2', DISCORD), by('2')]),
-    ).toEqual([{ banned: true }, { banned: false }]);
+      await readStandings(sources([DISCORD], []), [
+        by('2', DISCORD),
+        by('2'),
+        by('3', '222222222222222222'),
+      ]),
+    ).toEqual([{ banned: true }, { banned: false }, { banned: false }]);
   });
 
   it('counts the last day in full, Pacific time, and nothing after it', async () => {
