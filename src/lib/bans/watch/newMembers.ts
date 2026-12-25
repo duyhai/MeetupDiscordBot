@@ -144,7 +144,8 @@ export function newMembersEntry(count: number): LogEntry {
     title: 'New Meetup members today',
     description:
       `${count} new ${count === 1 ? 'member' : 'members'}. ` +
-      `Compare with the ban list: ${NEW_MEMBERS_URL}`,
+      `Compare with the ban list: ${NEW_MEMBERS_URL}\n` +
+      'That page is for the 1.5 Leadership Team only.',
   };
 }
 

@@ -17,6 +17,7 @@ import {
   FlagStage,
 } from '../../../src/lib/features/flags.js';
 import {
+  DAILY_POST_LEASE_KEY,
   runDailyPost,
   startDailyPost,
 } from '../../../src/lib/hostingPath/dailyPost.js';
@@ -280,6 +281,8 @@ describe('the hourly failure alert', () => {
     const fetch = vi.fn(async (_id: string) => channel);
     client = { user: { id: '1' }, channels: { fetch } } as unknown as Client;
     const log = { warn: vi.fn(), error: vi.fn(), info: vi.fn() };
+    const clock = { now: '2026-12-23T20:00:00Z' };
+    const cache = new FakeCache();
     let again: () => void = () => undefined;
     const ticks = async (count: number) => {
       for (let i = 0; i < count; i += 1) {
@@ -293,12 +296,12 @@ describe('the hourly failure alert', () => {
       CHANNEL,
       () => ({
         ...production(),
-        now: () => new Date('2026-12-23T20:00:00Z'),
+        now: () => new Date(clock.now),
         cache: async () => {
           if (broken.redis) {
             throw new Error('OOM command not allowed');
           }
-          return new FakeCache();
+          return cache;
         },
       }),
       {
@@ -310,7 +313,7 @@ describe('the hourly failure alert', () => {
       },
     );
     await settle();
-    return { broken, stored, ticks, send, fetch, log };
+    return { broken, stored, clock, cache, query, ticks, send, fetch, log };
   }
 
   describe.each(['flags', 'redis'] as const)('with %s failing', (what) => {
@@ -353,6 +356,52 @@ describe('the hourly failure alert', () => {
         expect(t.fetch).not.toHaveBeenCalled();
       },
     );
+  });
+
+  it.each([
+    [
+      'at night',
+      (t: { clock: { now: string } }) => {
+        t.clock.now = '2026-12-24T05:00:00Z'; // 9 PM Pacific
+      },
+    ],
+    [
+      'while another process has the lease',
+      (t: { cache: FakeCache }) => {
+        t.cache.values.set(DAILY_POST_LEASE_KEY, 'someone-else');
+      },
+    ],
+  ])(
+    'knows about a switch that is set to Off %s, before the flags cannot be read',
+    async (_when, quiet) => {
+      const t = await start({ [PATH]: 'on', [POST]: 'on' });
+      quiet(t);
+      t.stored[POST] = 'off';
+      await t.ticks(3);
+      expect(t.log.error).not.toHaveBeenCalled();
+      t.clock.now = '2026-12-24T18:00:00Z'; // 10 AM Pacific
+      t.cache.values.clear();
+      t.broken.flags = true;
+      await t.ticks(6);
+      expect(t.log.error).toHaveBeenCalledTimes(6);
+      expect(t.fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it('a daytime tick reads the switches once, not again at the end', async () => {
+    const t = await start({ [PATH]: 'on', [POST]: 'on' });
+    t.query.mockClear();
+    await t.ticks(1);
+    expect(t.query.mock.calls.map(([, [key]]) => key)).toEqual([PATH, POST]);
+  });
+
+  it('a night tick that cannot read the switches is no failure', async () => {
+    const t = await start({ [PATH]: 'on', [POST]: 'on' });
+    t.clock.now = '2026-12-24T05:00:00Z';
+    t.broken.flags = true;
+    await t.ticks(6);
+    expect(t.log.error).not.toHaveBeenCalled();
+    expect(t.fetch).not.toHaveBeenCalled();
   });
 
   it('knows about a switch that changed while Redis was failing', async () => {

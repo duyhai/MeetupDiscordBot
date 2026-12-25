@@ -243,7 +243,7 @@ function casesTable(
     return html`<p>No member has a no-show case this month.</p>`;
   }
   const start = (page - 1) * PAGE_SIZE;
-  return html`<table class="stack">
+  return html`<table class="stack cases">
       <thead>
         <tr>
           <th>Member</th>

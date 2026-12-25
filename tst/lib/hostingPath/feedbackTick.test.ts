@@ -1,11 +1,12 @@
 import { Logger } from 'tslog';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   FEEDBACK_LEASE_KEY,
   FEEDBACK_PURGE_FAILS_KEY,
   FEEDBACK_PURGE_KEY,
   MAX_MESSAGES_PER_TICK,
+  FeedbackNews,
   FeedbackTickDeps,
   asksFor,
   runFeedbackTick,
@@ -18,8 +19,10 @@ import {
   isNewHost,
 } from '../../../src/lib/hostingPath/newHost.js';
 import type { FeedbackAsk } from '../../../src/lib/repositories/postgresFeedbackRepository.js';
-import { ClockedCache, FakeCache } from '../../web/fakeCache.js';
+import { LEASE_WAIT_MS } from '../../../src/lib/hostingPath/tickCache.js';
+import { ClockedCache, FakeCache, OutageCache } from '../../web/fakeCache.js';
 import { memoryFeedbackStore } from './feedbackFakes.js';
+import { startOnFakeTime } from './outage.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 // Wednesday 2026-12-23, noon Pacific.
@@ -697,6 +700,54 @@ describe('runFeedbackTick', () => {
       expect(t.purge).not.toHaveBeenCalled();
     });
 
+    it.each<[string, () => Promise<boolean>]>([
+      [
+        'is refused',
+        async () => {
+          throw new Error('redis down');
+        },
+      ],
+      [
+        'comes too late',
+        async () => {
+          await vi.advanceTimersByTimeAsync(LEASE_WAIT_MS + 1);
+          return true;
+        },
+      ],
+    ])(
+      'a daily mark that %s is not a failed delete, however often',
+      async (_how, answer) => {
+        vi.useFakeTimers();
+        try {
+          const t = setup([]);
+          await t.tick();
+          expect(t.purge).toHaveBeenCalledTimes(1);
+          const take = t.cache.exclusive_set.bind(t.cache) as (
+            key: string,
+            value: string,
+            ttlSec?: number,
+          ) => Promise<boolean>;
+          vi.spyOn(t.cache, 'exclusive_set').mockImplementation(
+            async (key, value, ttlSec) => {
+              if (key === FEEDBACK_PURGE_KEY) {
+                return answer();
+              }
+              return take(key, value, ttlSec);
+            },
+          );
+          for (const _tick of [1, 2, 3, 4]) {
+            // eslint-disable-next-line no-await-in-loop -- one tick after another
+            expect((await t.tick()).skipped).toBe(false);
+          }
+          expect(t.alert).not.toHaveBeenCalled();
+          expect(t.cache.values.has(FEEDBACK_PURGE_FAILS_KEY)).toBe(false);
+          expect(t.purge).toHaveBeenCalledTimes(1);
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+
     it('alerts once after 3 failed days in a row, with no ids and no ping', async () => {
       const purge = vi.fn(async (): Promise<number> => {
         throw new Error('row 4242 PRIVATE words');
@@ -918,5 +969,80 @@ describe('startFeedbackScheduler', () => {
     });
     expect(makeDeps).not.toHaveBeenCalled();
     expect(setIntervalFn).not.toHaveBeenCalled();
+  });
+});
+
+describe('feedback while Redis does not answer', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function setup() {
+    const cache = new OutageCache();
+    const events = [veteran('1'), event(['1', '2'])];
+    const memory = memoryFeedbackStore(STARTED, undefined, undefined);
+    const told: FeedbackNews[] = [];
+    const purge = vi.fn(async () => 0);
+    const deps: FeedbackTickDeps = {
+      now: () => NOW,
+      cache: async () => cache,
+      store: async () => memory.store,
+      recentEvents: async () => events,
+      records: async () => recordsOf(events),
+      included: async () => true,
+      active: async () => true,
+      tell: async (news: FeedbackNews) => {
+        told.push(news);
+      },
+      purge,
+      barred: async () => false,
+      discordIdFor: async () => undefined,
+      welcome: async () => undefined,
+      alert: async () => true,
+    };
+    const start = () =>
+      startOnFakeTime((client, options) =>
+        startFeedbackScheduler(client, () => deps, options),
+      );
+    return { cache, told, purge, deps, start };
+  }
+
+  it('counts failed ticks, so the hourly alert goes out, and sends nothing twice after', async () => {
+    const t = setup();
+    t.cache.goDown();
+    const run = await t.start();
+    await run.ticks(4);
+    expect(run.alerts).toEqual([]);
+    await run.ticks(1);
+    expect(run.alerts).toEqual([
+      'Hosts are not being asked about new co-hosts',
+    ]);
+    // The late answers start nothing and leave no lease.
+    t.cache.comeBack();
+    await run.wait(1);
+    expect(t.told).toEqual([]);
+    expect(t.purge).not.toHaveBeenCalled();
+    expect(t.cache.values.size).toBe(0);
+    await run.ticks(2);
+    expect(t.told).toEqual(['feedback-asked']);
+    expect(t.cache.values.has(FEEDBACK_LEASE_KEY)).toBe(false);
+  });
+
+  it('a tick that loses Redis halfway ends too, and old feedback is deleted once it is back', async () => {
+    const t = setup();
+    t.deps.active = async () => {
+      t.cache.goDown();
+      return false;
+    };
+    const run = await t.start();
+    // The once-a-day key and the lease each run out of time.
+    await run.wait(2 * LEASE_WAIT_MS);
+    t.deps.active = async () => false;
+    expect(t.purge).not.toHaveBeenCalled();
+    t.cache.comeBack();
+    await run.wait(1);
+    t.cache.values.delete(FEEDBACK_LEASE_KEY); // what its own time does
+    await run.ticks(1);
+    expect(t.purge).toHaveBeenCalledTimes(1);
   });
 });

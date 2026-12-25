@@ -211,7 +211,9 @@ describe('organizer login routes', () => {
       const res = await call(method, path, false);
       if (method === 'get') {
         expect(res.status).toBe(302);
-        expect(res.headers.location).toBe('/dashboard/login');
+        expect(res.headers.location).toMatch(
+          /^\/dashboard\/login(\?next=%2Fdashboard%2F[a-z-]+)?$/,
+        );
       } else {
         expect(res.status).toBe(403);
       }

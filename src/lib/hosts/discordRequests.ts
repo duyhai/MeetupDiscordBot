@@ -20,7 +20,7 @@ import {
 } from '../repositories/postgresEventRequestRepository.js';
 import { LogEntry } from '../helpers/discordLogger.js';
 import { keepReplyVisible, markActivityLogged } from '../../util/discord.js';
-import { HostResolution, publishTier } from './eligibility.js';
+import { HostIdentity, HostResolution, publishTier } from './eligibility.js';
 import {
   DEFAULT_DURATION,
   DEFAULT_TIME,
@@ -71,10 +71,8 @@ export interface DiscordRequestStore extends Pick<
 
 export interface DiscordRequestDeps {
   now: () => Date;
-  /** The member's linked Meetup id (the members table); undefined when unlinked. */
-  meetupIdForDiscord: (discordUserId: string) => Promise<string | undefined>;
-  /** resolveHost for the linked member: the tier, or a refusal. */
-  resolve: (who: { meetupMemberId: string }) => Promise<HostResolution>;
+  /** resolveHost: the member's Meetup id and tier, or a refusal. */
+  resolve: (who: HostIdentity) => Promise<HostResolution>;
   store: () => Promise<DiscordRequestStore>;
   /** PAST events hosted by the member (organizer read); may throw. */
   pastHostedCount: (meetupMemberId: string) => Promise<number>;
@@ -138,17 +136,19 @@ export async function handleRequestCommand(
   interaction: CommandInteraction,
   input: { year: number; month: number; day: number; title: string },
 ): Promise<void> {
-  const meetupMemberId = await deps.meetupIdForDiscord(interaction.user.id);
-  if (meetupMemberId === undefined) {
+  // By the Discord account that asked, so both it and the linked Meetup
+  // account are checked, before anyone is told to link one.
+  const resolution = await deps.resolve({ discordUserId: interaction.user.id });
+  if (resolution.kind === 'refused' && resolution.reason === 'not-linked') {
     await interaction.editReply({ content: UNLINKED_NUDGE(deps.origin) });
     keepReplyVisible(interaction);
     return;
   }
-  const resolution = await deps.resolve({ meetupMemberId });
   const tier = publishTier(resolution);
-  if (tier === 'not-a-host') {
+  if (resolution.kind === 'refused' || tier === 'not-a-host') {
     throw new Error('Your account cannot request events.');
   }
+  const { meetupMemberId } = resolution;
   const pad = (n: number) => String(n).padStart(2, '0');
   const parsed = parseRequestForm(
     {

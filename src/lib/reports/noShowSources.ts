@@ -28,6 +28,7 @@ import {
   MeetupStatus,
   NoShowDifference,
   NoShowSource,
+  SetAsideNoShow,
   SiteMark,
   mergeNoShows,
   noShowKey,
@@ -78,30 +79,50 @@ type WithNames<T> = Omit<T, 'eventId' | 'memberId'> & {
   member: MemberRef;
 };
 export type NamedDifference = WithNames<NoShowDifference>;
+export type NamedSetAside = WithNames<SetAsideNoShow>;
 
 export interface MergedMonth {
   counted: SourcedNoShow[];
   differences: NamedDifference[];
   forgiven: WithNames<ForgivenNoShow>[];
+  setAside: NamedSetAside[];
   /** Event id -> everyone with a no-show recorded in either place, counted or not. */
   recorded: Map<string, Set<string>>;
   read: NoShowSiteRead;
 }
 
 /**
- * One line for the slash commands, which cannot show the differences
- * themselves; '' when none waits.
+ * What waits for a decision, for the slash commands, which cannot show the
+ * marks themselves; '' when none does. The month's own come first, in the
+ * same words in both commands. The report also knows older ones, about the
+ * people in it: they get a line of their own.
  */
 export function waitingDifferencesText(
-  differences: readonly { decision?: unknown }[] | undefined,
+  differences:
+    readonly { event: { id: string }; decision?: unknown }[] | undefined,
+  monthEventIds: readonly string[],
 ): string {
-  const waiting = (differences ?? []).filter((d) => !d.decision).length;
-  if (waiting === 0) {
-    return '';
+  const waiting = (differences ?? []).filter((d) => !d.decision);
+  const month = waiting.filter((d) => monthEventIds.includes(d.event.id));
+  const older = waiting.length - month.length;
+  const lines: string[] = [];
+  if (month.length === 1) {
+    lines.push(
+      '1 mark differs between our site and Meetup. It is not counted until the Leadership Team decides.',
+    );
+  } else if (month.length > 1) {
+    lines.push(
+      `${month.length} marks differ between our site and Meetup. They are not counted until the Leadership Team decides.`,
+    );
   }
-  return waiting === 1
-    ? '1 mark differs between our site and Meetup. It is not counted until the Leadership Team decides.'
-    : `${waiting} marks differ between our site and Meetup. They are not counted until the Leadership Team decides.`;
+  if (older > 0) {
+    lines.push(
+      older === 1
+        ? 'From earlier months: 1 more mark waits, about someone in this report.'
+        : `From earlier months: ${older} more marks wait, about people in this report.`,
+    );
+  }
+  return lines.join('\n');
 }
 
 const meetupMarks = (eventId: string, rsvps: readonly Rsvp[]): MeetupMark[] =>
@@ -202,9 +223,12 @@ export async function mergeMonthNoShows(
     meetup,
     facts,
     listed,
-    [...merged.counted, ...merged.differences, ...merged.forgiven].map(
-      ({ memberId }) => memberId,
-    ),
+    [
+      ...merged.counted,
+      ...merged.differences,
+      ...merged.forgiven,
+      ...merged.setAside,
+    ].map(({ memberId }) => memberId),
   );
   const named = <T extends { eventId: string; memberId: string }>({
     eventId,
@@ -221,6 +245,7 @@ export async function mergeMonthNoShows(
     ...merged.counted,
     ...merged.differences,
     ...merged.forgiven,
+    ...merged.setAside,
     ...ours.marks.filter((mark) => mark.answer === 'forgiven'),
   ]) {
     recorded.set(
@@ -232,6 +257,7 @@ export async function mergeMonthNoShows(
     counted: merged.counted.map(named),
     differences: merged.differences.map(named),
     forgiven: merged.forgiven.map(named),
+    setAside: merged.setAside.map(named),
     recorded,
     read: { eventIds, ...seen },
   };
@@ -249,6 +275,7 @@ export interface OlderNoShows {
     source: NoShowSource;
   }[];
   differences: NamedDifference[];
+  setAside: NamedSetAside[];
 }
 
 /** One older event as Meetup has it now; undefined when Meetup no longer has it. */
@@ -296,8 +323,9 @@ async function readOlderEvent(
 /**
  * Everyone's no-shows outside the month, from both places. `histories` is
  * what Meetup lists for each person (no-shows at past events before `asOf`).
- * The month's own events are left to mergeMonthNoShows, so nothing is
- * decided twice.
+ * The month's own events are left to mergeMonthNoShows (`month`), so nothing
+ * is decided twice; everyone in `histories` has a no-show there, and their
+ * name.
  *
  * An event where we have a no-show that Meetup did not list is read once,
  * however many people it concerns: two Meetup calls (one when the event
@@ -308,6 +336,7 @@ export async function mergeOlderNoShows(
   data: MonthData,
   facts: NoShowSiteFacts,
   asOf: Date,
+  month: Pick<MergedMonth, 'counted'>,
   histories: ReadonlyMap<string, EventSummary[] | undefined>,
 ): Promise<OlderNoShows> {
   const inMonth = new Set(data.events.map((event) => event.id));
@@ -380,9 +409,19 @@ export async function mergeOlderNoShows(
     ours.lateDrops,
     side.decisions,
   );
+  // Not from Meetup's lists of the month: only our side may have them there.
   const members = new Map<string, MemberRef>(
-    [...data.rsvps.values()].flat().map(({ member }) => [member.id, member]),
+    month.counted.map(({ member }) => [member.id, member]),
   );
+  const named = <T extends { eventId: string; memberId: string }>({
+    eventId,
+    memberId,
+    ...rest
+  }: T) => ({
+    ...rest,
+    event: events.get(eventId),
+    member: members.get(memberId),
+  });
   const counted = merged.counted.map(({ eventId, memberId, source }) => ({
     event: events.get(eventId),
     member: { id: memberId },
@@ -397,10 +436,7 @@ export async function mergeOlderNoShows(
       ]),
     ),
     counted,
-    differences: merged.differences.map(({ eventId, memberId, ...rest }) => ({
-      ...rest,
-      event: events.get(eventId),
-      member: members.get(memberId),
-    })),
+    differences: merged.differences.map(named),
+    setAside: merged.setAside.map(named),
   };
 }

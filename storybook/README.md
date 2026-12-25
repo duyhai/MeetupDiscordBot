@@ -96,7 +96,8 @@ does the `previews` job, when:
   `iframe.html`) a number of 8 to 16 digits is found that is not listed in
   `made-up-numbers.txt` (a Meetup member id or a phone number without
   separators looks like that), also right after a JavaScript escape such as
-  `\n` or `\u002F`. The list holds six constants of Storybook's own code and no fixture id: fixtures use short ids;
+  `\n` or `\u002F`. The list holds six constants of Storybook's own code and
+  no fixture id: fixtures use short ids;
 - a compressed copy or a source map is in the folder, or a published file
   names one.
 

@@ -12,6 +12,8 @@ import {
   inDashboardTransaction,
   MEMBER_LOCK_CLASS,
   SCHEMA_LOCK_KEY,
+  limitedRead,
+  ReadLimit,
 } from './dashboardPool.js';
 
 const DISCORD_ID_SQL = `'^[0-9]{17,20}$'`;
@@ -515,8 +517,14 @@ export class PostgresEventRequestRepository {
    * Every Meetup member this Discord account sent a request as, whatever
    * became of it: tells a person who later used a second Discord account.
    */
-  async meetupIdsOf(discordUserId: string): Promise<string[]> {
-    const { rows } = await this.pool.query<{ id: string }>(
+  async meetupIdsOf(
+    discordUserId: string,
+    limit?: ReadLimit,
+  ): Promise<string[]> {
+    const { rows } = await limitedRead<{ id: string }>(
+      this.pool,
+      'own requests read',
+      limit,
       `SELECT DISTINCT meetup_member_id AS id FROM event_requests
         WHERE discord_user_id = $1`,
       [discordUserId],
@@ -542,8 +550,12 @@ export class PostgresEventRequestRepository {
     statuses: EventRequestStatus[],
     limit = 100,
     order: 'oldest' | 'newest' = 'oldest',
+    readLimit?: ReadLimit,
   ): Promise<EventRequest[]> {
-    const { rows } = await this.pool.query<Row>(
+    const { rows } = await limitedRead<Row>(
+      this.pool,
+      'requests read',
+      readLimit,
       order === 'newest'
         ? `SELECT * FROM event_requests WHERE status = ANY($1::text[])
             ORDER BY updated_at DESC, id DESC LIMIT $2`
@@ -555,8 +567,13 @@ export class PostgresEventRequestRepository {
   }
 
   /** How many requests are in each status; a status with none is absent. */
-  async countByStatus(): Promise<Map<EventRequestStatus, number>> {
-    const { rows } = await this.pool.query<{ status: string; n: string }>(
+  async countByStatus(
+    limit?: ReadLimit,
+  ): Promise<Map<EventRequestStatus, number>> {
+    const { rows } = await limitedRead<{ status: string; n: string }>(
+      this.pool,
+      'request counts read',
+      limit,
       `SELECT status, count(*) AS n FROM event_requests GROUP BY status`,
     );
     return new Map(

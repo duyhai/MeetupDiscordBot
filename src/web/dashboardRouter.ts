@@ -22,16 +22,20 @@ import {
   parseCookies,
   serializeCookie,
 } from './cookies.js';
+import { dashboardReturnPath, withDashboardReturn } from './dashboardReturn.js';
 import type { SafeHtml } from './html.js';
+import { MenuCounts, SharedCounts, UNKNOWN_COUNTS } from './menuCounts.js';
 import { openOAuthCookie, sealOAuthCookie } from './oauthCookie.js';
 import {
   HomeOrganizerStatus,
   errorPage,
   homePage,
+  type HomeReports,
   settingsPage,
   loginPage,
   logoutUnconfirmedPage,
   notStaffPage,
+  signInFailedPage,
   type PageUser,
 } from './pages.js';
 import type { OrganizerCredentialStatus } from './routes/organizerLogin.js';
@@ -148,11 +152,17 @@ export interface DashboardDeps {
   hostingPathOn?: () => Promise<boolean>;
   /** The same for ban-watch and the nav's New members item. */
   banWatchOn?: () => Promise<boolean>;
+  /**
+   * The side list's counts, for every page but Home (which counts for
+   * itself), and the way to say a form changed something. Must answer fast
+   * and never reject; left out, no counts.
+   */
+  menuCounts?: Pick<SharedCounts, 'all' | 'changed'>;
   homeReports?: (viewer: {
     userId: string;
     /** The session's kept roles: a hint only, never an access decision. */
     staffRoles?: readonly StaffRole[];
-  }) => Promise<SafeHtml>;
+  }) => Promise<HomeReports | undefined>;
   /**
    * The Settings page's job card (Wrapped backfill), given the session's
    * CSRF token (for the card's own forms) and the `?backfill=` notice code.
@@ -176,9 +186,19 @@ interface Locals {
   newHostsNav?: boolean;
   /** See PageUser.newMembersNav. */
   newMembersNav?: boolean;
+  menuCounts?: MenuCounts;
 }
 
 const locals = (res: Response) => res.locals as Locals;
+
+/**
+ * Whether a request is for a page whose menu shows counts: a browser opening
+ * a page or sending a form, not a picture or a file on one. Home reads its
+ * own.
+ */
+function showsMenuCounts(req: Request): boolean {
+  return req.path !== '/' && (req.headers.accept ?? '').includes('text/html');
+}
 
 async function organizerStatus(
   deps: DashboardDeps,
@@ -215,7 +235,8 @@ export function dashboardLocals(res: Response): {
   /** The session, as the page shell wants it (the nav's New hosts item). */
   pageUser: PageUser;
 } {
-  const { session, sid, nonce, newHostsNav, newMembersNav } = locals(res);
+  const { session, sid, nonce, newHostsNav, newMembersNav, menuCounts } =
+    locals(res);
   if (!session || !sid) {
     throw new Error('dashboardLocals read outside the dashboard session gate');
   }
@@ -227,6 +248,7 @@ export function dashboardLocals(res: Response): {
       ...session,
       newHostsNav: newHostsNav === true,
       newMembersNav: newMembersNav === true,
+      menuCounts,
     },
   };
 }
@@ -537,11 +559,12 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
   // ---- Public routes: the only ones reachable without a session. ----
 
   router.get('/login', (async (req, res) => {
+    const next = dashboardReturnPath(req.query.next);
     if ((await readSession(req)).session) {
-      res.redirect(302, DASHBOARD_BASE);
+      res.redirect(302, next ?? DASHBOARD_BASE);
       return;
     }
-    send(res, 200, loginPage(locals(res).nonce));
+    send(res, 200, loginPage(locals(res).nonce, undefined, next));
   }) as RequestHandler);
 
   // A request post's Dashboard button, step 2 (src/web/requestLink.ts): a
@@ -568,11 +591,16 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
 
   // Sign-in state lives in a signed cookie, not Redis: nothing a signed-out
   // request does writes to the cache that holds members' Meetup tokens.
-  router.get('/auth/start', limit(loginLimiter, byIp), (_req, res) => {
+  router.get('/auth/start', limit(loginLimiter, byIp), (req, res) => {
     const state = generateState();
     const verifier = generateCodeVerifier();
     const sealed = sealOAuthCookie(
-      { state, verifier, expiresAt: now() + OAUTH_TTL_SEC * 1000 },
+      {
+        state,
+        verifier,
+        expiresAt: now() + OAUTH_TTL_SEC * 1000,
+        next: dashboardReturnPath(req.query.next),
+      },
       deps.sessionSecret,
     );
     res.append(
@@ -598,8 +626,14 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       return;
     }
     const { verifier } = bound;
+    // From the cookie only: the callback's own query is never read for it.
+    const next = dashboardReturnPath(bound.next);
     if (req.query.error || !req.query.code) {
-      send(res, 400, loginPage(locals(res).nonce, 'Sign-in was cancelled.'));
+      send(
+        res,
+        400,
+        loginPage(locals(res).nonce, 'Sign-in was cancelled.', next),
+      );
       return;
     }
     let identity: { id: string; username: string };
@@ -611,7 +645,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       identity = await deps.oauth.fetchIdentity(accessToken);
     } catch (error: unknown) {
       logger.warn(`Dashboard sign-in exchange failed: ${String(error)}`);
-      fail(res, 502);
+      send(res, 502, signInFailedPage(locals(res).nonce, next));
       return;
     }
     let allowed: boolean;
@@ -630,7 +664,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
           description: `<@${identity.id}> tried to sign in without a dashboard role.`,
         });
       }
-      send(res, 403, notStaffPage(locals(res).nonce));
+      send(res, 403, notStaffPage(locals(res).nonce, next));
       return;
     }
     const { sid } = await (
@@ -653,7 +687,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       title: 'Dashboard sign-in',
       description: `<@${identity.id}> signed in to the staff dashboard.`,
     });
-    res.redirect(302, DASHBOARD_BASE);
+    res.redirect(302, next ?? DASHBOARD_BASE);
   }) as RequestHandler);
 
   // ---- The gate: a live session whose role check is current. ----
@@ -716,6 +750,12 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
     res: Response,
     next: NextFunction,
   ) {
+    // The page they were going to, when it is plainly one of ours. A sent
+    // form's address is not a page to come back to.
+    const goingTo =
+      req.method === 'GET' || req.method === 'HEAD'
+        ? dashboardReturnPath(req.originalUrl)
+        : undefined;
     // Clears the cookie only when it verified, so a forged cookie or a
     // wrong-case URL (whose request carries no cookie) cannot log anyone out.
     const signedOut = (clear: boolean) => {
@@ -726,7 +766,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
         );
       }
       if (req.method === 'GET' || req.method === 'HEAD') {
-        res.redirect(302, '/dashboard/login');
+        res.redirect(302, withDashboardReturn('/dashboard/login', goingTo));
       } else {
         fail(res, 403);
       }
@@ -763,7 +803,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
           'Set-Cookie',
           clearCookie(SESSION_COOKIE, SESSION_COOKIE_PATH),
         );
-        send(res, 403, notStaffPage(locals(res).nonce));
+        send(res, 403, notStaffPage(locals(res).nonce, goingTo));
         return;
       }
       const { staffRoles } = outcome;
@@ -793,14 +833,22 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
     locals(res).sid = sid;
     // For the nav only, and asked only for a session that says leadership.
     // enabled() never rejects; a flag that cannot be read hides the item.
-    locals(res).newHostsNav =
+    const newHostsNav =
       current.staffRoles?.includes('leadership') === true &&
       deps.hostingPathOn !== undefined &&
-      (await deps.hostingPathOn().catch(() => false));
-    locals(res).newMembersNav =
+      deps.hostingPathOn().catch(() => false);
+    const newMembersNav =
       current.staffRoles?.includes('leadership') === true &&
       deps.banWatchOn !== undefined &&
-      (await deps.banWatchOn().catch(() => false));
+      deps.banWatchOn().catch(() => false);
+    // The menu's counts, at the same time. Without them it says so.
+    const menuCounts =
+      deps.menuCounts !== undefined && showsMenuCounts(req)
+        ? deps.menuCounts.all().catch(() => UNKNOWN_COUNTS)
+        : deps.menuCounts && UNKNOWN_COUNTS;
+    locals(res).newHostsNav = await newHostsNav;
+    locals(res).newMembersNav = await newMembersNav;
+    locals(res).menuCounts = await menuCounts;
     next();
   };
 
@@ -845,12 +893,22 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       fail(res, 403);
       return;
     }
+    // The form's work is done when its answer goes out. The counts are
+    // dropped just before that, so the next page cannot show an old one.
+    const { menuCounts } = deps;
+    if (menuCounts !== undefined) {
+      const end = res.end.bind(res) as (...args: unknown[]) => Response;
+      res.end = ((...args: unknown[]) => {
+        menuCounts.changed();
+        return end(...args);
+      }) as typeof res.end;
+    }
     next();
   });
 
   protectedRouter.get('/', (async (req, res) => {
     const { session, nonce } = locals(res);
-    let reports: SafeHtml | undefined;
+    let reports: HomeReports | undefined;
     try {
       reports = deps.homeReports
         ? await deps.homeReports({
@@ -862,7 +920,7 @@ export function createDashboardRouter(deps: DashboardDeps): express.Router {
       logger.warn(
         `Dashboard home reports failed: ${error instanceof Error ? error.name : 'Error'}`,
       );
-      // The cards are extra: the welcome card still renders.
+      // The cards are extra: the welcome card still renders without them.
       reports = undefined;
     }
     send(res, 200, homePage(dashboardLocals(res).pageUser, nonce, reports));

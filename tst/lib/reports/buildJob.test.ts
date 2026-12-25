@@ -2495,7 +2495,8 @@ describe('rebuilds after a change on our own side', () => {
   const setup = (
     iso: string,
     changed: () => Promise<
-      { decided: Period[]; previousMarks: boolean } | undefined
+      | { decided: Period[]; previousMarks: boolean; previousSources: boolean }
+      | undefined
     >,
   ) => {
     const h = makeDeps({ clock: new Clock(iso) });
@@ -2508,6 +2509,7 @@ describe('rebuilds after a change on our own side', () => {
   const decided = (...periods: Period[]) => ({
     decided: periods,
     previousMarks: false,
+    previousSources: false,
   });
 
   it('before 16:00 a decided month is rebuilt and synced, and nothing else happens', async () => {
@@ -2522,7 +2524,7 @@ describe('rebuilds after a change on our own side', () => {
   it.each([
     ['nothing changed', async () => decided()],
     ['the switch is off', async () => undefined],
-    ['only marks changed', async () => ({ decided: [], previousMarks: true })],
+    ['only marks changed', async () => ({ ...decided(), previousMarks: true })],
     ['it cannot be read', () => Promise.reject(new Error('down'))],
   ])('before 16:00 it does nothing when %s', async (_why, changed) => {
     const h = setup('2026-10-12T03:00:00Z', changed);
@@ -2551,9 +2553,42 @@ describe('rebuilds after a change on our own side', () => {
     const h = setup('2026-10-12T16:10:00Z', async () => ({
       decided: [],
       previousMarks: true,
+      previousSources: false,
     }));
     await runBuildTick(h.deps);
     expect(fetchedPeriods(h)).toEqual(['2026-9', '2026-10']);
+  });
+
+  it('the switch goes Off or On: last month is rebuilt once, not again and again', async () => {
+    // As facts.ts tells it: due while the stored report was built the other way.
+    let on = true;
+    let builtOn = true;
+    const h = setup('2026-10-12T16:10:00Z', async () => ({
+      ...decided(),
+      previousSources: on !== builtOn,
+    }));
+    h.fetchMonthReports.mockImplementation(async (period) => {
+      if (isSept(period)) {
+        builtOn = on;
+      }
+      return monthReports(period);
+    });
+    const days = async (from: number, to: number) => {
+      h.fetchMonthReports.mockClear();
+      for (let day = from; day <= to; day += 1) {
+        for (const time of ['03:00', '16:15', '20:00']) {
+          h.clock.set(`2026-10-${day}T${time}:00Z`);
+          // eslint-disable-next-line no-await-in-loop -- ticks run one after another
+          await runBuildTick(h.deps);
+        }
+      }
+      return fetchedPeriods(h).filter((p) => p === '2026-9').length;
+    };
+    expect(await days(12, 14)).toBe(0);
+    on = false;
+    expect(await days(15, 19)).toBe(1);
+    on = true;
+    expect(await days(20, 25)).toBe(1);
   });
 
   it('a decision made while the month was being built makes it run again', async () => {
