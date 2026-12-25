@@ -1,10 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  BAN_TABLES_PRESENT_SQL,
+  bannedAccountsSql,
+} from '../../../src/lib/repositories/bannedAccounts.js';
+
 /** Every query any fake pool or client was sent, in order. */
 const calls = vi.hoisted(
   () =>
     [] as { via: 'pool' | 'client' | 'tx'; text: string; values?: unknown[] }[],
 );
+
+/** Whether member_ban_identities exists; an old database may lack it. */
+let accountsTable = true;
 
 const RECORD_ROW = {
   id: 7,
@@ -25,10 +33,18 @@ const answer = (text: string) => {
     return { rows: [{ k: -5 }, { k: 3 }], rowCount: 2, command: 'SELECT' };
   }
   if (text.includes("to_regclass('member_bans')")) {
-    return { rows: [{ present: true }], rowCount: 1, command: 'SELECT' };
+    return {
+      rows: [{ bans: true, accounts: accountsTable, links: true }],
+      rowCount: 1,
+      command: 'SELECT',
+    };
   }
   if (text.includes('FROM member_bans')) {
-    return { rows: [{ member_id: '222' }], rowCount: 1, command: 'SELECT' };
+    return {
+      rows: [{ kind: 'meetup', value: '222' }],
+      rowCount: 1,
+      command: 'SELECT',
+    };
   }
   if (text.includes('COUNT(*)')) {
     return { rows: [{ count: '2' }], rowCount: 1, command: 'SELECT' };
@@ -107,6 +123,7 @@ describe('suspension SQL shared by the commands and the workspace', () => {
       await import('../../../src/lib/repositories/postgresSuspensionRepository.js');
     repo = await mod.PostgresSuspensionRepository.instance();
     calls.length = 0;
+    accountsTable = true;
   });
 
   afterEach(() => {
@@ -123,7 +140,10 @@ describe('suspension SQL shared by the commands and the workspace', () => {
     expect(mod.MEMBER_LOCK_KEYS_SQL).toMatch(
       /SELECT DISTINCT hashtext\('suspension:' \|\| m\) AS k[\s\S]*ORDER BY k$/,
     );
-    expect(mod.ACTIVE_BANNED_SQL).toContain('lifted_at IS NULL');
+    const bannedSql = bannedAccountsSql({ accounts: true, links: true });
+    expect(bannedSql.match(/lifted_at IS NULL/g)).toHaveLength(2);
+    // Only accounts written down, never a likely match by name.
+    expect(bannedSql).toContain("i.kind IN ('meetup', 'discord')");
     // Right after BEGIN, with the dashboard's lock_timeout (15 s).
     expect(mod.INSERT_MANY_LOCK_TIMEOUT_SQL).toBe(
       "SET LOCAL lock_timeout = '15000ms'",
@@ -138,12 +158,22 @@ describe('suspension SQL shared by the commands and the workspace', () => {
       [mod.MEMBER_LOCK_KEYS_SQL, [['111', '222']]],
       ['SELECT pg_advisory_xact_lock($1, $2)', [52062, -5]],
       ['SELECT pg_advisory_xact_lock($1, $2)', [52062, 3]],
-      [mod.BANS_TABLE_PRESENT_SQL, undefined],
-      [mod.ACTIVE_BANNED_SQL, [['111', '222']]],
+      [BAN_TABLES_PRESENT_SQL, undefined],
+      [bannedSql, [['111', '222'], []]],
       [mod.INSERT_SQL, ['111', 'Ann', record.suspendedAt, 60, 'n']],
       [mod.INSERT_SQL, ['111', 'Ann', record.suspendedAt, 60, 'n']],
       ['COMMIT', undefined],
     ]);
+  });
+
+  it('insertMany still refuses a banned member where the other accounts have no table yet', async () => {
+    accountsTable = false;
+    const result = await repo.insertMany([{ ...record, memberId: '222' }]);
+    expect(result).toMatchObject({ inserted: [], banned: ['222'] });
+    expect(calls.map((c) => c.text)).toContain(
+      bannedAccountsSql({ accounts: false, links: true }),
+    );
+    expect(JSON.stringify(calls)).not.toContain('FROM member_ban_identities');
   });
 
   it('insert, insertMany and insertSuspensionInTx send the same SQL and parameters', async () => {

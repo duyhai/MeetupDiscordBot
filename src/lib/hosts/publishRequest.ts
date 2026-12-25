@@ -17,6 +17,7 @@ import {
 } from '../repositories/postgresEventRequestRepository.js';
 import type { HostTier } from './eligibility.js';
 import { createInputFor } from './eventRequest.js';
+import type { RequestHost } from './ownRequest.js';
 import { tz } from '../../util/timezone.js';
 
 const logger = new Logger({ name: 'publishRequest' });
@@ -73,7 +74,7 @@ export interface PublishDeps {
    */
   findExisting: (request: EventRequest) => Promise<ExistingEvent | undefined>;
   /** The host's tier now; throws when Discord, Postgres or Meetup cannot answer. */
-  tierOf: (meetupMemberId: string) => Promise<HostTier | 'not-a-host'>;
+  tierOf: (request: RequestHost) => Promise<HostTier | 'not-a-host'>;
   /** #meetup-bot-alerts, plain (no mentions); fire and forget. */
   alert: (entry: LogEntry) => Promise<unknown>;
   now: () => Date;
@@ -312,7 +313,7 @@ export async function publishRequest(
   if (eventId === null) {
     let tier: HostTier | 'not-a-host';
     try {
-      tier = await deps.tierOf(claimed.meetupMemberId);
+      tier = await deps.tierOf(claimed);
     } catch (error: unknown) {
       logger.warn(`Host tier check failed: ${errorName(error)}`);
       return fail(PUBLISH_FAILURES.tierUnknown);

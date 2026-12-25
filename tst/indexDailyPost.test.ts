@@ -38,6 +38,9 @@ vi.mock('../src/app.js', () => ({
 vi.mock('../src/configuration.js', () => ({
   default: { discord: { apiKey: 'sample' } },
 }));
+vi.mock('../src/lib/cache/redisWatch.js', () => ({
+  startRedisWatch: vi.fn(),
+}));
 vi.mock('../src/lib/helpers/identity/digest.js', () => ({
   startIdentityDigestScheduler: vi.fn(),
 }));
@@ -83,6 +86,7 @@ vi.mock('../src/web/dashboardDeps.js', () => ({
   setDashboardClient: vi.fn(),
 }));
 vi.mock('../src/web/host/hostDeps.js', () => ({
+  productionFinishTickDeps: vi.fn(),
   productionReminderTickDeps: vi.fn(),
   setHostClient: vi.fn(),
 }));

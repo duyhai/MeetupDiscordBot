@@ -607,6 +607,33 @@ async function pollUntil(
       }
     });
 
+    it('placeOf agrees with listPage for every ban on both lists, ties included', async () => {
+      // One import: every ban has the same created_at.
+      await repo.importMany(
+        Array.from({ length: 6 }, (_, i) => ban(String(300 + i))),
+      );
+      await repo.record(ban('310'));
+      const all = await repo.listPage({
+        state: 'active',
+        offset: 0,
+        limit: 50,
+      });
+      await repo.lift(all[1].id, LEAD, 'first');
+      await repo.lift(all[4].id, LEAD, 'second');
+      const seen: number[] = [];
+      for (const state of ['active', 'lifted'] as const) {
+        // eslint-disable-next-line no-await-in-loop
+        const rows = await repo.listPage({ state, offset: 0, limit: 50 });
+        for (const [index, row] of rows.entries()) {
+          // eslint-disable-next-line no-await-in-loop
+          expect(await repo.placeOf(row.id)).toEqual({ state, index });
+          seen.push(row.id);
+        }
+      }
+      expect(seen).toHaveLength(7);
+      expect(await repo.placeOf(Math.max(...seen) + 1)).toBeUndefined();
+    });
+
     it('activeMemberIds returns only active bans among valid ids; countByState and paging', async () => {
       await repo.importMany([ban('200'), ban('201'), ban('202')]);
       const [, , first] = await repo.listPage({

@@ -49,18 +49,6 @@ const nockMeetupExchange = () =>
     expires_in: 3600,
   });
 
-/** The Discord hop after Meetup: signs in as `id` from the page's own link. */
-const confirmWithDiscord = async (page: string, id: string) => {
-  nock('https://discord.com')
-    .post('/api/oauth2/token')
-    .reply(200, { access_token: 'discord-access' });
-  nock('https://discord.com')
-    .get('/api/v10/users/@me')
-    .reply(200, { id, username: 'sample' });
-  const state = /[?&;]state=(connect-[A-Za-z0-9_-]+)/.exec(page)?.[1];
-  return http.get(`/host/auth/discord/callback?state=${state}&code=dcode`);
-};
-
 describe('cookie-free OAuth chain', () => {
   it('rejects a replayed state after the Meetup callback consumes it', async () => {
     const state = await createOAuthState('user-1b');
@@ -79,8 +67,7 @@ describe('cookie-free OAuth chain', () => {
   });
 
   it('completes the Meetup chain with a fresh client per hop and no cookies', async () => {
-    const id = '100000000000000011';
-    const state = await createOAuthState(id);
+    const state = await createOAuthState('user-1d');
 
     const meetupAuthorize = await http.get(`/connect/meetup?state=${state}`);
     expect(meetupAuthorize.status).toBe(302);
@@ -93,19 +80,15 @@ describe('cookie-free OAuth chain', () => {
       `/connect/meetup/callback?state=${state}&code=mcode`,
     );
     expect(meetupCb.status).toBe(200);
-    const cache = await ApplicationCache();
-    expect(await cache.get(`${id}-meetup-tokens`)).toBeFalsy();
 
-    const discordCb = await confirmWithDiscord(meetupCb.text, id);
-    expect(discordCb.status).toBe(200);
-    expect(JSON.parse(await cache.get(`${id}-meetup-tokens`))).toMatchObject({
+    const cache = await ApplicationCache();
+    expect(JSON.parse(await cache.get('user-1d-meetup-tokens'))).toMatchObject({
       accessToken: 'meetup-access',
     });
   });
 
   it('keeps the token set long enough for its refresh token to be used', async () => {
-    const id = '100000000000000012';
-    const state = await createOAuthState(id);
+    const state = await createOAuthState('user-1e');
     const cache = await ApplicationCache();
     const set = vi.spyOn(cache, 'set');
 
@@ -114,12 +97,11 @@ describe('cookie-free OAuth chain', () => {
       `/connect/meetup/callback?state=${state}&code=mcode`,
     );
     expect(meetupCb.status).toBe(200);
-    expect((await confirmWithDiscord(meetupCb.text, id)).status).toBe(200);
 
     // The cache default (12 hours) discards the refresh token before it has
     // ever been needed twice; the set is stored for 30 days instead.
     const tokenWrite = set.mock.calls.find(
-      ([key]) => key === `${id}-meetup-tokens`,
+      ([key]) => key === 'user-1e-meetup-tokens',
     );
     expect(tokenWrite?.[2]).toBe(30 * 24 * 60 * 60);
     set.mockRestore();
@@ -297,7 +279,7 @@ describe('Meetup callback: organizer login renewal', () => {
     );
   });
 
-  it('member-link states are not handed to the dashboard', async () => {
+  it('member-link states are unaffected', async () => {
     const state = await createOAuthState('user-link-1');
     nockMeetupExchange();
 
@@ -307,7 +289,10 @@ describe('Meetup callback: organizer login renewal', () => {
 
     expect(res.status).toBe(200);
     expect(res.headers.location).toBeUndefined();
-    expect(res.text).toContain('Continue with Discord');
+    const cache = await ApplicationCache();
+    expect(
+      JSON.parse(await cache.get('user-link-1-meetup-tokens')),
+    ).toMatchObject({ accessToken: 'meetup-access' });
     expect(await resolveOAuthState(state)).toBeUndefined();
   });
 });

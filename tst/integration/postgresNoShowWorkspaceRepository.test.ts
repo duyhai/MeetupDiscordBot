@@ -2214,6 +2214,28 @@ const suspension = (
           );
         });
 
+        it('another Meetup account written on an active ban is refused too; a name is not', async () => {
+          await sync([suspension('222'), suspension('333')], T1, 9);
+          const second = (await rowOf(SEPTEMBER, '222')).id;
+          const other = (await rowOf(SEPTEMBER, '333')).id;
+          await banMember('111');
+          await pool.query(
+            `INSERT INTO member_ban_identities (ban_id, kind, value, added_by)
+             SELECT id, x.kind, x.value, $1 FROM member_bans,
+                    (VALUES ('meetup', '222'), ('name', '333')) x (kind, value)`,
+            [MOD],
+          );
+          const before = await footprint([second]);
+          const recordOn = (id: number) =>
+            act(id, 'record_suspension', { suspendedOn: day('2026-10-05') });
+          expect(await recordOn(second)).toEqual({
+            ok: false,
+            reason: 'banned',
+          });
+          expect(await footprint([second])).toEqual(before);
+          okOf(await recordOn(other));
+        });
+
         it("void, hold, skip and edit_notes still apply to a banned member's card", async () => {
           const sep = await seedSuspension('222', SEPTEMBER);
           const oct = await seedSuspension('222', OCTOBER);

@@ -277,9 +277,9 @@ describe('Reference view: the cards', () => {
     const res = await get(REF);
     expect(res.text).toMatch(/<ul class="banref-grid" data-banref-list>/);
     expect(cards(res.text).map((c) => c.text)).toEqual([
-      `${ALDER} #31 Ban date unknown`,
-      `${BIRCH} #29 Banned 2026-09-18`,
-      `SP No photo ${CEDAR} #27 Banned 2026-08-30`,
+      `${ALDER} #31 Ban date unknown Manage`,
+      `${BIRCH} #29 Banned 2026-09-18 Manage`,
+      `SP No photo ${CEDAR} #27 Banned 2026-08-30 Manage`,
     ]);
   });
 
@@ -332,7 +332,7 @@ describe('Reference view: the cards', () => {
       },
     });
     const [card] = cards((await get(REF)).text);
-    expect(card.text).toBe('1 No photo 100000004 #4 Banned 2026-09-15');
+    expect(card.text).toBe('1 No photo 100000004 #4 Banned 2026-09-15 Manage');
   });
 
   it('never shows lifted bans, notes, staff names or the ban forms', async () => {

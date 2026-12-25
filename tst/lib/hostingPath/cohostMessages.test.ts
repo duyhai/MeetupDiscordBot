@@ -50,6 +50,7 @@ describe('tellCohosts', () => {
       volunteered: true,
       withdrawn: true,
       accepted: true,
+      finished: true,
       declined: true,
       commented: true,
       'stepped-down': true,
@@ -65,7 +66,7 @@ describe('tellCohosts', () => {
         tellCohosts(deps, news as CohostNews, EVENT, LINK, ['1'], ACTOR),
       ),
     );
-    expect(new Set(sent.map((s) => s.text)).size).toBe(11);
+    expect(new Set(sent.map((s) => s.text)).size).toBe(12);
     sent.forEach(({ text }) => {
       expect(text).toContain('"Sample dinner"');
       expect(text.endsWith(LINK)).toBe(true);
