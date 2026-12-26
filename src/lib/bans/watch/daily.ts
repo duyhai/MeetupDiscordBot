@@ -18,7 +18,6 @@ import { ApplicationMemberRepository } from '../../../util/memberRepository.js';
 import { isServerMember } from '../../../web/host/serverJoin.js';
 import {
   BanHitKey,
-  BanHitReason,
   banHitPersonId,
   BanPlace,
   BanSighting,
@@ -41,7 +40,6 @@ import {
   BanIndex,
   banMeetupIds,
   BanMatch,
-  BanSubject,
   buildBanAlertIndex,
   matchSubject,
 } from './match.js';
@@ -51,8 +49,8 @@ const logger = new Logger({ name: 'banWatchDaily' });
 /** The whole daily check gives up after this long; the digest goes on. */
 export const BAN_WATCH_DEADLINE_MS = 60_000;
 /**
- * Once a run has taken this long its alerts go out without pictures: matches
- * on a name are posted last, and slow pictures would push them to tomorrow.
+ * Once a run has taken this long its alerts go out without pictures: slow
+ * ones would push what is posted last to tomorrow.
  * That leaves the posts themselves half of BAN_WATCH_DEADLINE_MS.
  */
 export const BAN_WATCH_PICTURES_MS = 30_000;
@@ -215,10 +213,8 @@ export interface RosterCounts {
   byStatus: Record<string, number>;
   /** Clearly not in the group, so not compared as members. */
   leftOut: number;
-  /** Status not known: alerted for an id, not for a name. */
+  /** Status not known: a banned id is alerted all the same. */
   unknown: number;
-  /** Name matches of those: compared again on the next run. */
-  unknownNames: number;
 }
 
 const NOTHING: BanWatchDailyResult = {
@@ -370,46 +366,31 @@ async function noteFailures(
   }
 }
 
-/** A stored account link; the name is the one Meetup gave when it was made. */
+/** A stored account link. */
 export interface StoredLink {
   discordId: string;
   meetupId: string | null;
-  meetupName?: string | null;
 }
-
-/**
- * What a person is called now, going by today's reads and the stored link of
- * that Discord account; undefined when nothing says so.
- */
-type NameOf = (
-  discordId: string | undefined,
-  meetupId: string,
-) => string | null | undefined;
 
 /** A Discord account to look up in the server, and what is known about it. */
 interface ServerPerson {
   discordId: string;
   /** Meetup accounts it is linked to, or was seen with. */
   meetupIds: Set<string>;
-  /** Bans it, or the Meetup account linked to it, was alerted for on a name. */
-  nameBans: Set<number>;
   /** It has an alert from its present stay in the server. */
   alerted: boolean;
 }
 
 /**
  * Everyone a run may have to look up: the Discord ids on a ban, whoever was
- * alerted or is held on Discord, the accounts whose stored link matches a
- * ban, and those linked to a Meetup account that was matched on a name in the
- * group or on a join request and is not there any more (`goneOnName`: the
- * bans, by Meetup id). A link says who somebody is, not that they are there.
+ * alerted or is held on Discord, and the accounts whose stored link matches a
+ * ban. A link says who somebody is, not that they are there.
  */
 function serverPeople(
   index: BanIndex,
   sightings: readonly BanSighting[],
   held: readonly BanHit[],
   links: readonly StoredLink[],
-  goneOnName: ReadonlyMap<string, ReadonlySet<number>>,
 ): { people: Map<string, ServerPerson>; linked: number } {
   const people = new Map<string, ServerPerson>();
   const personOf = (id: string): ServerPerson => {
@@ -421,7 +402,6 @@ function serverPeople(
     const person: ServerPerson = {
       discordId,
       meetupIds: new Set(),
-      nameBans: new Set(),
       alerted: false,
     };
     people.set(discordId, person);
@@ -443,14 +423,12 @@ function serverPeople(
     const discordId = String(link.discordId).trim();
     const meetupId = link.meetupId ?? undefined;
     const matches = matchSubject(index, { discordId, meetupId }).length > 0;
-    const gone = goneOnName.get(String(meetupId ?? '').trim());
     linked += matches ? 1 : 0;
-    if (matches || known.has(discordId) || gone !== undefined) {
+    if (matches || known.has(discordId)) {
       const person = personOf(discordId);
       if (meetupId !== undefined) {
         person.meetupIds.add(String(meetupId).trim());
       }
-      gone?.forEach((banId) => person.nameBans.add(banId));
     }
   }
   for (const { hit, alerted } of seen) {
@@ -461,38 +439,9 @@ function serverPeople(
       if (meetupId !== undefined) {
         person.meetupIds.add(meetupId);
       }
-      if (hit.match.reason === 'name') {
-        person.nameBans.add(hit.match.banId);
-      }
     }
   }
   return { people, linked };
-}
-
-/**
- * The Meetup accounts matched on a name in the group or on a join request
- * that have left since and are not in the group today, with their bans.
- * Nobody when the group was not read: they may all be in it.
- */
-function goneOnNames(
-  sightings: readonly BanSighting[],
-  rosterIds: ReadonlySet<string>,
-): Map<string, Set<number>> {
-  const gone = new Map<string, Set<number>>();
-  for (const sighting of rosterIds.size === 0 ? [] : sightings) {
-    const { source, match, subject } = banHitFromClaim(sighting);
-    const { meetupId } = subject;
-    if (
-      sighting.left &&
-      (source === 'roster' || source === 'pending') &&
-      match.reason === 'name' &&
-      meetupId !== undefined &&
-      !rosterIds.has(meetupId)
-    ) {
-      gone.set(meetupId, (gone.get(meetupId) ?? new Set()).add(match.banId));
-    }
-  }
-  return gone;
 }
 
 const serverHit = (
@@ -529,28 +478,6 @@ function serverIdMatches(index: BanIndex, person: ServerPerson): BanHit[] {
   );
 }
 
-/**
- * And, for the bans that list none of those ids, on a name: the bans they
- * were matched with that way before, if what they are called now is still
- * close to one of the ban's names.
- */
-function serverNameMatches(
-  index: BanIndex,
-  person: ServerPerson,
-  nameOf: NameOf,
-): BanHit[] {
-  const byId = new Set(
-    serverIdMatches(index, person).map(({ match }) => match.banId),
-  );
-  return onePerBan(
-    [...person.meetupIds].flatMap((meetupId) =>
-      matchSubject(index, { name: nameOf(person.discordId, meetupId) })
-        .filter(({ banId }) => person.nameBans.has(banId) && !byId.has(banId))
-        .map((match) => serverHit(person, match, meetupId)),
-    ),
-  );
-}
-
 /** What this run learned, to check the hits held from earlier runs with. */
 interface RunKnowledge {
   index: BanIndex;
@@ -558,18 +485,17 @@ interface RunKnowledge {
   bans: ReadonlySet<number>;
   /** banHitPersonId of all found today: reported as today's, not as held. */
   today: ReadonlySet<string>;
-  nameOf: NameOf;
   /**
    * Everyone in the group, or on its roster with a status that is not known;
    * empty when the roster was not read.
    */
   rosterIds: ReadonlySet<string>;
-  /** Of those, the ones whose status is not known. */
+  /** Everyone on it whose status is not known, also when it was not used. */
   unknownIds: ReadonlySet<string>;
   /** Members whose upcoming RSVPs were all read. */
   rsvpsRead: ReadonlySet<string>;
-  /** Whether a join request that matched on this is not waiting any more. */
-  answered: (meetupId: string, reason: BanHitReason) => boolean;
+  /** Whether a join request is not waiting any more. */
+  answered: (meetupId: string) => boolean;
   /** Who Discord says is not in the server. */
   absent: ReadonlySet<string>;
 }
@@ -591,62 +517,30 @@ function hasEnded(hit: BanHit, known: RunKnowledge): boolean {
     case 'rsvp':
       return rsvpsRead.has(meetupId) || (roster && !rosterIds.has(meetupId));
     default:
-      return known.answered(meetupId, hit.match.reason);
+      return known.answered(meetupId);
   }
 }
 
 /**
- * Whether a held match on a name is about someone who is on the roster with
- * a status that is not known: it waits for a day on which it is.
- */
-function standingUnknown(
-  { source, subject }: BanHit,
-  match: BanMatch,
-  { unknownIds }: RunKnowledge,
-): boolean {
-  return (
-    !isDiscordSource(source) &&
-    !isCertainReason(match.reason) &&
-    unknownIds.has(subject.meetupId ?? '')
-  );
-}
-
-/**
- * What a held hit matches its ban on now; `none` when nothing any more, and
- * `unknown` for a name match while neither today's reads nor an account link
- * say what the person is called.
+ * What a held hit matches its ban on now, by id; undefined when nothing any
+ * more. So one stored for a name only, by an earlier version, is never posted.
  */
 function matchNow(
-  { match, subject }: BanHit,
-  { index, nameOf }: RunKnowledge,
-): BanMatch | 'none' | 'unknown' {
-  const ofBan = (who: BanSubject): BanMatch | undefined =>
-    matchSubject(index, who).find(({ banId }) => banId === match.banId);
-  const byId = ofBan({
-    meetupId: subject.meetupId,
-    discordId: subject.discordId,
-  });
-  if (byId !== undefined) {
-    return byId;
-  }
-  if (
-    isCertainReason(match.reason) ||
-    !index.names.some(({ banId }) => banId === match.banId)
-  ) {
-    return 'none';
-  }
-  const { discordId, meetupId } = subject;
-  const name = meetupId === undefined ? undefined : nameOf(discordId, meetupId);
-  return name === undefined ? 'unknown' : (ofBan({ name }) ?? 'none');
+  { match, subject: { meetupId, discordId } }: BanHit,
+  { index }: RunKnowledge,
+): BanMatch | undefined {
+  return matchSubject(index, { meetupId, discordId }).find(
+    ({ banId }) => banId === match.banId,
+  );
 }
 
 /**
  * Checks the hits held from earlier runs against today: which to post, with
  * the day they were seen because today's reads do not have them, and which
- * to drop because the ban no longer lists what they matched on or because
- * the person is no longer there. A name match that cannot be compared again
- * is neither, nor is one about the group on a day Meetup did not say who is
- * in it: those are `kept`, and wait. A hit on Discord is checked there.
+ * to drop because the ban does not list an id of theirs (any more) or because
+ * the person is no longer there. One about the group on a day Meetup did not
+ * say who is in it is neither: those are `kept`, and wait. A hit on Discord
+ * is checked there.
  */
 function recheck(
   held: readonly BanHit[],
@@ -664,21 +558,18 @@ function recheck(
       !known.today.has(banHitPersonId(claim))
     ) {
       const match = matchNow(hit, known);
-      // A join request matched on an id does not wait for the group: someone
-      // whose status is missing gets no other alert (see `asked` in the run).
+      // A join request does not wait for the group when their status is
+      // missing: they get no other alert (see `asked` in the run).
       const groupUnread =
         known.rosterIds.size === 0 &&
         !isDiscordSource(hit.source) &&
         !(
           hit.source === 'pending' &&
-          isCertainReason(hit.match.reason) &&
           known.unknownIds.has(hit.subject.meetupId ?? '')
         );
-      const waits =
-        typeof match === 'object' && standingUnknown(hit, match, known);
-      if (match === 'none' || (!waits && hasEnded(hit, known))) {
+      if (match === undefined || hasEnded(hit, known)) {
         drop.push({ ...claim, seenAt: hit.seenAt ?? new Date() });
-      } else if (match === 'unknown' || waits || groupUnread) {
+      } else if (groupUnread) {
         kept += 1;
       } else {
         offer.push({ ...hit, match });
@@ -696,19 +587,19 @@ function recheck(
  * it reads nothing from Meetup.
  *
  * Meetup's roster also holds people who are not in the group: only those who
- * are count as members. Someone whose status is not known is alerted for an
- * id, since that must never go unseen, and for a name only once it is known.
- * Whoever the roster has as asking to join is compared as a join request. For
- * an id the read of join requests is believed as well, whatever the roster
- * says. A roster on which nobody is known to be in the group counts as not
- * read. Names are compared by buildBanAlertIndex.
+ * are count as members. Someone whose status is not known is alerted all the
+ * same, since a banned id must never go unseen. Whoever the roster has as
+ * asking to join is compared as a join request, and the read of join requests
+ * is believed as well, whatever the roster says. A roster on which nobody is
+ * known to be in the group counts as not read. Only ids are compared: a name
+ * alone never alerts (buildBanAlertIndex).
  *
- * Every member's id and name are compared on every run. What stops a
- * second alert is the stored hit, not a memory of who was checked: so a
- * member already in the group when the flag goes On is checked, and a ban or
- * name added later is compared with everyone. A hit carries ids, never the
- * name. Someone seen to have left since their alert is alerted again when
- * they are back; a read that failed or is empty never counts as having left.
+ * Every member's id is compared on every run. What stops a second alert is
+ * the stored hit, not a memory of who was checked: so a member already in the
+ * group when the flag goes On is checked, and a ban or id added later is
+ * compared with everyone. Someone seen to have left since their alert is
+ * alerted again when they are back; a read that failed or is empty never
+ * counts as having left.
  *
  * Everything a run finds counts as seen when the run began. So whoever is
  * kicked, or joins, while it works is not taken for somebody who came back,
@@ -716,16 +607,14 @@ function recheck(
  *
  * Hits are stored as soon as they are found and before a cursor moves past
  * them, so what the alert cap or the deadline cuts off is posted by the next
- * run. Id matches are posted as soon as each part is read. Matches on a name
- * wait for the last read, so they never use up the cap before an id match;
- * every read before them has a time limit.
+ * run. They are posted as soon as each part is read, and every read has a
+ * time limit.
  *
  * What an earlier run left over is checked against today's reads (recheck)
- * and comes after today's id matches: it is dropped when it is no longer so,
+ * and comes after today's matches: it is dropped when it is no longer so,
  * and says when it was seen when that cannot be told. While Meetup does not
- * say who is in the group it waits, unless it is about Discord. A match on a
- * name is only posted once the name can be compared again, with today's or
- * else with the one stored with the account link.
+ * say who is in the group it waits, unless it is about Discord. One that an
+ * earlier version stored for a name alone is dropped on any day.
  *
  * Once `signal` is aborted it reads no more and posts nothing.
  */
@@ -756,7 +645,6 @@ export async function runBanWatchDaily(
       (url): url is string => typeof url === 'string',
     );
   };
-  const names: BanHit[] = [];
   /** Stores what one part found. False when that failed. */
   const store = async (hits: readonly BanHit[]): Promise<boolean> => {
     if (hits.length === 0) {
@@ -774,12 +662,9 @@ export async function runBanWatchDaily(
   /** One failed call to the reporter does not stop the reads after it. */
   const report = (hits: readonly BanHit[]): Promise<unknown> =>
     attempt('a report', () => deps.report(hits, signal, run), undefined);
-  /** Posts the id matches now and keeps the rest for the end. */
   const post = async (hits: readonly BanHit[]): Promise<void> => {
-    names.push(...hits.filter((hit) => !isCertainReason(hit.match.reason)));
-    const certain = hits.filter((hit) => isCertainReason(hit.match.reason));
-    if (certain.length > 0 && !signal?.aborted) {
-      await report(certain);
+    if (hits.length > 0 && !signal?.aborted) {
+      await report(hits);
     }
   };
 
@@ -817,15 +702,11 @@ export async function runBanWatchDaily(
   const outIds = new Set<string>();
   /** On the roster as asking to join. */
   const askingOnRoster = new Map<string, MeetupGroupMember>();
-  let unknownNames = 0;
-  /** What Meetup calls people today, by Meetup id. */
-  const namesToday = new Map<string, string | null>();
   const bannedOnRoster = new Set<string>();
   const rosterHits: BanHit[] = [];
   /** Matches on the id of someone whose status is not known. */
   const unsureHits: BanHit[] = [];
   for (const [id, { member, standing }] of people) {
-    namesToday.set(id, member.name);
     photosToday.set(id, member.memberPhoto);
     if (standing !== 'out') {
       // On a roster that is not used, nobody is taken to be in the group.
@@ -841,17 +722,9 @@ export async function runBanWatchDaily(
       unknownIds.add(id);
     }
     const matches =
-      standing === 'out'
-        ? []
-        : matchSubject(index, { meetupId: member.id, name: member.name });
-    const sure = matches.filter(
-      ({ reason }) => standing === 'in' || isCertainReason(reason),
-    );
-    unknownNames += matches.length - sure.length;
-    for (const match of sure) {
-      if (match.reason === 'meetup-id') {
-        bannedOnRoster.add(member.id);
-      }
+      standing === 'out' ? [] : matchSubject(index, { meetupId: member.id });
+    for (const match of matches) {
+      bannedOnRoster.add(member.id);
       (standing === 'in' ? rosterHits : unsureHits).push({
         source: 'roster',
         match,
@@ -865,7 +738,6 @@ export async function runBanWatchDaily(
       byStatus: countByStatus(people),
       leftOut: outIds.size + askingOnRoster.size,
       unknown: unknownIds.size,
-      unknownNames,
     };
   }
   result.roster = rosterHits.length;
@@ -969,32 +841,14 @@ export async function runBanWatchDaily(
   // What a verify or join check may have missed (it was skipped, timed out
   // or failed): whoever is in the server now and is known by an id. Everyone
   // alerted there is asked about too, whatever they matched on, to see who
-  // left and who is back, and whoever left the group after an alert on a
-  // name. Those whose alert was held back come first, on
+  // left and who is back. Those whose alert was held back come first, on
   // places of their own: the answer decides whether it still goes out.
   const links = await attempt('account link read', deps.linkedAccounts, []);
-  const linkOf = new Map(
-    links.map((link) => [String(link.discordId).trim(), link]),
-  );
-  // Without the group's names a stored one may be out of date and nothing
-  // would show it, so it waits for a day on which the group was read.
-  const nameOf: NameOf = (discordId, meetupId) => {
-    const link =
-      rosterIds.size === 0 || discordId === undefined
-        ? undefined
-        : linkOf.get(discordId.trim());
-    const stored =
-      String(link?.meetupId ?? '').trim() === meetupId
-        ? link?.meetupName
-        : undefined;
-    return namesToday.get(meetupId) || stored || namesToday.get(meetupId);
-  };
   const { people: accounts, linked } = serverPeople(
     index,
     sightings ?? [],
     held,
     links,
-    goneOnNames(sightings ?? [], rosterIds),
   );
   result.links = linked;
   if (signal?.aborted) {
@@ -1151,17 +1005,11 @@ export async function runBanWatchDaily(
         ]);
   waiting?.forEach((member) => {
     photosToday.set(String(member.id).trim(), member.memberPhoto);
-    if (member.name) {
-      namesToday.set(String(member.id).trim(), member.name);
-    }
   });
-  // Now that every name is read. Only then does the cursor move on: a run that
-  // ends before, or cannot store these, asks about the same people again.
-  const serverNames = here.flatMap((person) =>
-    serverNameMatches(index, person, nameOf),
-  );
-  result.server = serverIds.length + serverNames.length;
-  if ((await store(serverNames)) && serverIdsStored && !signal?.aborted) {
+  // Only now does the cursor move on: a run that ended before, or could not
+  // store what it found there, asks about the same people again.
+  result.server = serverIds.length;
+  if (serverIdsStored) {
     await moveCursor(
       'server',
       serverTurn.from,
@@ -1169,17 +1017,16 @@ export async function runBanWatchDaily(
       deps.saveServerCursor,
     );
   }
-  await post(serverNames);
   // Whether a request is gone: accepted, or declined or withdrawn. A missing
   // status says neither. Out of the group on the roster is enough, unless the
   // read of join requests has them. So a day without that read can bring one
   // alert again; were it left open, a later request could go unseen for good.
-  const isAnswered: RunKnowledge['answered'] = (id, reason) => {
+  const isAnswered: RunKnowledge['answered'] = (id) => {
     if (unknownIds.has(id)) {
       return false;
     }
     if (outIds.has(id)) {
-      return !isCertainReason(reason) || waitingIds?.has(id) !== true;
+      return waitingIds?.has(id) !== true;
     }
     return (
       rosterIds.has(id) || (waitingIds !== undefined && !waitingIds.has(id))
@@ -1187,19 +1034,13 @@ export async function runBanWatchDaily(
   };
   /** Whether the read of join requests can speak for people on the roster. */
   const pendingUsable = pending !== undefined && !wholeGroup;
-  // A new one alerts again. That is by person, not by alert: nobody is marked
-  // while any of their open alerts still stands.
+  // A new one alerts again.
   const openRequests = (sightings ?? [])
     .filter((s) => s.source === 'pending' && !s.left)
-    .map((s) => ({ id: banHitFromClaim(s).subject.meetupId, of: s.reason }));
-  const stillOpen = new Set(
-    openRequests
-      .filter(({ id, of }) => id === undefined || !isAnswered(id, of))
-      .map(({ id }) => id),
+    .map((s) => banHitFromClaim(s).subject.meetupId);
+  const answered = openRequests.filter(
+    (id): id is string => id !== undefined && isAnswered(id),
   );
-  const answered = openRequests
-    .map(({ id }) => id)
-    .filter((id) => !stillOpen.has(id));
   if (answered.length > 0) {
     await attempt(
       'marking join requests that are gone',
@@ -1222,14 +1063,7 @@ export async function runBanWatchDaily(
     ),
   ]);
   for (const member of asking.values()) {
-    // For a name the roster is believed about someone who is on it.
-    const id = String(member.id).trim();
-    const byIdOnly = people.has(id) && !askingOnRoster.has(id);
-    const matches = matchSubject(index, {
-      meetupId: member.id,
-      name: member.name,
-    }).filter(({ reason }) => !byIdOnly || isCertainReason(reason));
-    for (const match of matches) {
+    for (const match of matchSubject(index, { meetupId: member.id })) {
       pendingHits.push({
         source: 'pending',
         match,
@@ -1243,6 +1077,7 @@ export async function runBanWatchDaily(
 
   // Someone without a status may be in the group or still be asking to join.
   // When they ask, or that was alerted or waits to be, that is the one alert.
+  // One that an earlier version stored for a name does not count as that.
   const personOf = ({ match, subject }: BanHit): string =>
     `${match.banId}|${String(subject.meetupId).trim()}`;
   const asked = new Set(
@@ -1284,7 +1119,6 @@ export async function runBanWatchDaily(
     ...unsureHits,
     ...rsvpHits,
     ...serverIds,
-    ...serverNames,
     ...pendingHits,
   ]) {
     const claim = banHitClaim(hit);
@@ -1296,14 +1130,11 @@ export async function runBanWatchDaily(
     index,
     bans: new Set(list.map((ban) => ban.banId)),
     today,
-    nameOf,
     rosterIds,
     unknownIds,
     rsvpsRead,
     // One that was never posted is not dropped on the roster's word alone.
-    answered: (id, reason) =>
-      isAnswered(id, reason) &&
-      (pendingUsable || !outIds.has(id) || !isCertainReason(reason)),
+    answered: (id) => isAnswered(id) && (pendingUsable || !outIds.has(id)),
     absent,
   });
   result.retried = offer.length;
@@ -1313,11 +1144,10 @@ export async function runBanWatchDaily(
     await attempt('dropping old hits', () => deps.settle(drop), undefined);
   }
 
-  // Last those, the matches on a name and everyone's other RSVPs, with what
-  // is left of the cap, and the one summary of what did not fit. The reporter
-  // puts ids first.
+  // Last those and everyone's other RSVPs, with what is left of the cap, and
+  // the one summary of what did not fit.
   run.last = true;
-  const rest = [...names, ...offer, ...laterRsvps];
+  const rest = [...offer, ...laterRsvps];
   if (rest.length + run.overCap > 0 && !signal?.aborted) {
     await report(rest);
   }
@@ -1336,8 +1166,7 @@ function rosterLine(people: RosterCounts | undefined): string {
   return (
     `roster of ${people.total}${byStatus === '' ? '' : ` (${byStatus})`}, ` +
     `${people.leftOut} not members left out, ` +
-    `${people.unknown} of unknown status ` +
-    `with ${people.unknownNames} name matches not alerted`
+    `${people.unknown} of unknown status`
   );
 }
 
@@ -1484,7 +1313,6 @@ export function defaultBanWatchDailyDeps(client: Client): BanWatchDailyDeps {
       (await (await ApplicationMemberRepository()).listAll()).map((row) => ({
         discordId: row.discordUserId,
         meetupId: row.meetupId,
-        meetupName: row.meetupName,
       })),
     inServer: async (discordIds, signal) => {
       const found: string[] = [];

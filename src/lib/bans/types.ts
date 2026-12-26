@@ -115,7 +115,10 @@ export const BAN_HIT_SOURCES = [
 ] as const;
 export type BanHitSource = (typeof BAN_HIT_SOURCES)[number];
 
-/** What a sighting matched a ban on. */
+/**
+ * What a sighting matched a ban on. A `name` is shown on the New members page
+ * and is never alerted; stored hits of earlier versions can still have it.
+ */
 export const BAN_HIT_REASONS = [
   'meetup-id',
   'discord-id',
@@ -139,7 +142,7 @@ export function isCertainReason(reason: BanHitReason): boolean {
 
 /**
  * One alert's identity. The same key is alerted once, and again only when an
- * id match follows a name match, or when the person left and came back (a
+ * id match follows an earlier version's name match, or when the person left and came back (a
  * `picture` hit: never again).
  */
 export interface BanHitKey {

@@ -1,7 +1,12 @@
 import { Client, DiscordAPIError, RESTJSONErrorCodes } from 'discord.js';
 import pg from 'pg';
 
-import { BanIdentityKind } from '../../src/lib/bans/types.js';
+import {
+  BanHitClaim,
+  BanHitSource,
+  BanIdentityKind,
+  isDiscordSource,
+} from '../../src/lib/bans/types.js';
 import {
   BanAlertDeps,
   productionBanAlertDeps,
@@ -36,8 +41,6 @@ export interface Person {
   pending: boolean;
   server: boolean;
   linked: boolean;
-  /** What Meetup called them when the account was linked. */
-  linkedName?: string;
   rsvps: Set<string>;
   /**
    * What the roster says of them, when not just ACTIVE: 'REMOVED' and the
@@ -292,7 +295,6 @@ export class BanWorld {
           .map((p) => ({
             discordId: p.discordId,
             meetupId: p.meetupId,
-            meetupName: p.linkedName ?? p.name,
           })),
       fetchPending: async () => {
         const whole = this.reads.pending === 'whole';
@@ -344,7 +346,32 @@ export class BanWorld {
   async verify(person: Person): Promise<void> {
     await this.check('verify', person);
     person.linked = true;
-    person.linkedName = person.name;
+  }
+
+  /**
+   * A match on a name alone, as an earlier version left it: alerted, or still
+   * waiting to be. Nothing when a surer alert stands. A verify or a link
+   * stored the account link as well.
+   */
+  async oldNameHit(
+    person: Person,
+    banId: number,
+    source: BanHitSource,
+    alerted: boolean,
+  ): Promise<void> {
+    const onDiscord = isDiscordSource(source);
+    const claim: BanHitClaim = {
+      banId,
+      source,
+      reason: 'name',
+      ...(onDiscord
+        ? { subjectKey: `d:${person.discordId}`, otherId: person.meetupId }
+        : { subjectKey: `m:${person.meetupId}` }),
+    };
+    if (onDiscord) person.linked = true;
+    await this.repo.storeHits([claim]);
+    const token = alerted ? await this.repo.claimHit(claim) : undefined;
+    if (token !== undefined) await this.repo.markHitPosted(claim, token);
   }
 
   /** Joins through the site, which checks; an invite does not. */

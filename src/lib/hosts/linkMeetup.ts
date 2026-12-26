@@ -4,7 +4,7 @@ import {
   GUEST_HOST_BLACKLIST,
   GUEST_HOST_MEETUP_BLACKLIST,
 } from '../../constants.js';
-import type { BanSubject } from '../bans/watch/match.js';
+import type { BanLiveSubject } from '../bans/watch/live.js';
 import { Tokens } from '../client/discord/types.js';
 import { LogEntry } from '../helpers/discordLogger.js';
 import type { MeetupLinkInfo } from '../helpers/memberLink.js';
@@ -36,7 +36,7 @@ export interface LinkMeetupDeps {
   exchangeCode: (code: string) => Promise<Tokens>;
   fetchSelf: (accessToken: string) => Promise<{ id: string; name: string }>;
   /** Ban watch: it only reports, and never throws. */
-  watchBans: (subject: BanSubject) => Promise<void>;
+  watchBans: (subject: BanLiveSubject) => Promise<void>;
   isBanned: (accounts: AccountIds) => Promise<boolean>;
   members: () => Promise<WebLinkStore>;
   /** The Link Meetup Account button's steps, saving through `saveLink`. */
@@ -144,7 +144,6 @@ export async function linkMeetupAccount(
   await deps.watchBans({
     meetupId: self.id,
     discordId: discordUserId,
-    name: self.name,
   });
   try {
     if (

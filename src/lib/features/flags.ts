@@ -65,7 +65,8 @@ export const FEATURES = {
   'ban-watch': {
     name: 'Ban watch',
     description:
-      'Leadership is alerted when someone on the ban list, or a likely second account, shows up.',
+      'Leadership is alerted when a Meetup or Discord account on the ban list shows up. ' +
+      'A name alone never alerts; the New members page shows close names.',
     built: true,
   },
   'reused-picture': {

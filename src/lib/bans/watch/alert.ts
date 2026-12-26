@@ -45,6 +45,16 @@ export interface BanHit {
   seenAt?: Date;
 }
 
+/** What an alert may be about: never a name alone, since many share one. */
+export type BanAlertReason = Exclude<BanMatchReason, 'name'>;
+
+/** A hit an alert can be written for. */
+export type BanAlertHit = BanHit & { match: { reason: BanAlertReason } };
+
+/** Not one that an earlier version stored for a name. */
+const isAlertHit = (hit: BanHit): hit is BanAlertHit =>
+  hit.match.reason !== 'name';
+
 export interface BanAlertDeps {
   /** Whether the stored ban-watch stage is anything but Off. */
   enabled: () => Promise<boolean>;
@@ -147,18 +157,16 @@ const MEETUP_ID = /^[1-9][0-9]{0,19}$/;
 const DISCORD_ID = /^[0-9]{17,20}$/;
 const EVENT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
-const TITLES: Record<BanMatchReason, string> = {
+const TITLES: Record<BanAlertReason, string> = {
   'meetup-id': 'URGENT: possible banned member',
   'discord-id': 'URGENT: possible banned member',
-  name: 'Check: name close to a ban record',
   // banHitEntry adds the ban record's number.
   picture: 'Check: looks like the picture on ban record',
 };
 
-const MATCHED_ON: Record<BanMatchReason, string> = {
+const MATCHED_ON: Record<BanAlertReason, string> = {
   'meetup-id': 'Meetup id',
   'discord-id': 'Discord id',
-  name: 'Name',
   picture: 'Profile picture',
 };
 
@@ -199,9 +207,6 @@ function utcDay(at: Date): string {
 }
 
 const NO_ACTION = 'The bot has taken no action. A person decides.';
-const LIKELY_SOMEONE_ELSE =
-  'Many members share a name: this is most likely a different person. ' +
-  'Compare with the ban record first.';
 const MAY_BE_COMMON =
   'may just be a common one that many people use, and it does not say who ' +
   'they are.';
@@ -361,7 +366,7 @@ function linksOf(hit: BanHit): string {
  * text). The two photos may go under it (flag `alert-photos`, see
  * alertPhotos/banPhotos.ts), and the same goes for that picture.
  */
-export function banHitEntry(hit: BanHit): LogEntry {
+export function banHitEntry(hit: BanAlertHit): LogEntry {
   const { meetup, discord } = idsOf(hit.subject);
   const named = namedBy(hit);
   let who = 'Someone';
@@ -400,7 +405,6 @@ export function banHitEntry(hit: BanHit): LogEntry {
       ...(hit.seenAt === undefined
         ? []
         : [EVENTS.has(hit.source) ? HELD_BACK : NOT_CHECKED]),
-      ...(hit.match.reason === 'name' ? [LIKELY_SOMEONE_ELSE] : []),
       ...(hit.match.reason === 'picture'
         ? [looksTheSame(hit.match.banId)]
         : []),
@@ -514,7 +518,8 @@ export async function storeBanHits(
 }
 
 /**
- * Posts each hit once. Off: nothing is read, claimed or posted. A hit is
+ * Posts each hit once. Off: nothing is read, claimed or posted. A hit on a
+ * name alone (a row of an earlier version) is never posted. A hit is
  * claimed, posted, then marked posted. When the post does not land the claim
  * is released, and a claim whose run died expires, so either way a later run
  * posts it. Only the run holding the claim posts, so two runs at once do not
@@ -525,7 +530,7 @@ export async function storeBanHits(
  *
  * A Discord account seen by more than one of the verify, link and server
  * checks is one alert per ban (banHitPersonId). An id match is still posted
- * after an alert for a name, never the other way round, and someone who left
+ * after an alert that an earlier version sent for a name, and someone who left
  * and came back is alerted again. One hit that cannot be claimed (an error)
  * is counted failed and the rest go on.
  *
@@ -545,7 +550,7 @@ export async function storeBanHits(
  */
 export async function reportBanHits(
   deps: BanAlertDeps,
-  hits: readonly BanHit[],
+  offered: readonly BanHit[],
   cap = BAN_ALERT_CAP,
   signal?: AbortSignal,
   run: BanReportRun = banReportRun(cap),
@@ -557,11 +562,12 @@ export async function reportBanHits(
     failed: 0,
     stopped: 0,
   };
+  const hits = offered.filter(isAlertHit);
   const summaryDue = (): boolean => run.last && run.overCap > 0;
   if ((hits.length === 0 && !summaryDue()) || !(await deps.enabled())) {
     return counts;
   }
-  const todo: { hit: BanHit; claim: BanHitClaim }[] = [];
+  const todo: { hit: BanAlertHit; claim: BanHitClaim }[] = [];
   // Id matches first: of two for one person, the surer is the one kept.
   const surestFirst = [
     ...hits.filter((hit) => isCertainReason(hit.match.reason)),
@@ -620,7 +626,10 @@ export async function reportBanHits(
   };
 
   /** One hit: claim, post unless cancelled, then mark or release. */
-  const attempt = async (hit: BanHit, claim: BanHitClaim): Promise<void> => {
+  const attempt = async (
+    hit: BanAlertHit,
+    claim: BanHitClaim,
+  ): Promise<void> => {
     let token: string | undefined;
     try {
       token = await deps.claimHit(claim);

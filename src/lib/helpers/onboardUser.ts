@@ -246,7 +246,6 @@ export async function selfOnboardUser(
     await checkBanLive(productionBanLiveDeps(member.client), 'verify', {
       meetupId: userInfo.self.id,
       discordId: member.userId,
-      name: userInfo.self.name,
     });
   }
 

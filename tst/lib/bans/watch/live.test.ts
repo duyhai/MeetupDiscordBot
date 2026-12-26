@@ -6,6 +6,7 @@ import {
   BAN_LIVE_CACHE_MS,
   BAN_LIVE_CEILING_MS,
   BanLiveDeps,
+  BanLiveSubject,
   checkBanLive,
   noteServerLeave,
   rememberFor,
@@ -37,16 +38,22 @@ function fakeDeps(over: Partial<BanLiveDeps> = {}) {
   return { deps, reported };
 }
 
+/** Someone with a name on them, should a caller ever pass one. */
+const named = (ids: BanLiveSubject, name: string): BanLiveSubject => {
+  const person = { ...ids, name };
+  return person;
+};
+
 afterEach(() => vi.useRealTimers());
 
 describe('checkBanLive', () => {
   it('reports a banned Meetup id with the source, and no name', async () => {
     const { deps, reported } = fakeDeps();
-    await checkBanLive(deps, 'verify', {
-      meetupId: '1001',
-      discordId: OTHER_DISCORD,
-      name: 'Someone Else',
-    });
+    await checkBanLive(
+      deps,
+      'verify',
+      named({ meetupId: '1001', discordId: OTHER_DISCORD }, 'Someone Else'),
+    );
     expect(reported).toEqual([
       [
         {
@@ -70,27 +77,17 @@ describe('checkBanLive', () => {
     ]);
   });
 
-  it('reports a near name at an account link, without the name', async () => {
-    const { deps, reported } = fakeDeps();
-    await checkBanLive(deps, 'link', {
-      meetupId: '3001',
-      discordId: OTHER_DISCORD,
-      name: 'person TEST',
-    });
-    expect(reported[0][0].match).toEqual({ banId: 7, reason: 'name' });
-    expect(JSON.stringify(reported)).not.toMatch(/person|TEST/i);
-  });
-
   it.each(['verify', 'link', 'server-join'] as const)(
-    'at a %s names are compared as for the daily alerts, ids as ever',
+    'at a %s the very same name reports nothing, and an id does',
     async (source) => {
-      const { deps, reported } = fakeDeps({
-        watchList: vi.fn(async () => [{ ...BAN, names: ['Sample'] }]),
-      });
-      await checkBanLive(deps, source, { meetupId: '3001', name: 'Sample' });
-      expect(reported).toEqual([]);
-      await checkBanLive(deps, source, { meetupId: '1001', name: 'Sample' });
+      const { deps, reported } = fakeDeps();
+      const other = { meetupId: '3001', discordId: OTHER_DISCORD };
+      await checkBanLive(deps, source, named(other, 'Test Person'));
+      expect(deps.report).not.toHaveBeenCalled();
+      const banned = { ...other, meetupId: '1001' };
+      await checkBanLive(deps, source, named(banned, 'Test Person'));
       expect(reported.flat().map((h) => h.match.reason)).toEqual(['meetup-id']);
+      expect(JSON.stringify(reported)).not.toMatch(/Test|Person/);
     },
   );
 
@@ -99,17 +96,13 @@ describe('checkBanLive', () => {
     await checkBanLive(deps, 'link', {
       meetupId: '3001',
       discordId: OTHER_DISCORD,
-      name: 'Other Human',
     });
     expect(deps.report).not.toHaveBeenCalled();
   });
 
   it('reports nothing when there are no bans', async () => {
     const { deps } = fakeDeps({ watchList: vi.fn(async () => []) });
-    await checkBanLive(deps, 'verify', {
-      meetupId: '1001',
-      name: 'Test Person',
-    });
+    await checkBanLive(deps, 'verify', { meetupId: '1001' });
     expect(deps.report).not.toHaveBeenCalled();
   });
 

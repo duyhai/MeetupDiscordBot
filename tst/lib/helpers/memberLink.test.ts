@@ -120,14 +120,15 @@ describe('recordMeetupLink', () => {
     expect(vi.mocked(discordLogger.logActivity)).toHaveBeenCalled();
   });
 
-  it('a name close to a ban record is reported and the link is still saved', async () => {
-    const close = { ...info, meetupId: '3001', meetupName: 'person test' };
+  it('the very name of a ban record reports nothing and the link is saved', async () => {
+    const alike = { ...info, meetupId: '3001', meetupName: 'Test Person' };
 
     await expect(
-      recordMeetupLink(memberOf(), close, 'self_onboard'),
+      recordMeetupLink(memberOf(), alike, 'self_onboard'),
     ).resolves.toBe(true);
 
-    expect(banLive.report).toHaveBeenCalledTimes(1);
+    expect(banLive.watchList).toHaveBeenCalled();
+    expect(banLive.report).not.toHaveBeenCalled();
   });
 
   it('with the ban-watch flag off no ban is read and the link is saved as before', async () => {

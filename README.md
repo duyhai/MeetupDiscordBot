@@ -396,8 +396,8 @@ imported; ones already stored stay as they are and can still be lifted.
   co-hosting, suspensions and their CSV import, and the no-show workspace
   (`src/lib/repositories/bannedAccounts.ts`): the ban's own Meetup id, every
   other Meetup or Discord account recorded on it, and the account one of those
-  is linked to. A name never counts; only the ban watch compares names. A
-  lifted ban counts for nobody. For an event request both accounts on it are
+  is linked to. A name never counts; only the New members page compares
+  names. A lifted ban counts for nobody. For an event request both accounts on it are
   asked about, and the Discord account linked now. If the ban list can't be
   read, nobody new is let in and nothing is published.
 - **An active ban closes the host site.** Signing in, pay links, linking an
@@ -451,8 +451,9 @@ imported; ones already stored stay as they are and can still be lifted.
   bans**, upload each photo with **Upload photo**, then delete the local
   files. Nothing from the tracker is committed, put in a PR or posted to
   Discord.
-- **Ban watch (flag `ban-watch`, ships Off).** Tells leadership when someone
-  on the ban list, or a likely second account, shows up. It only reports:
+- **Ban watch (flag `ban-watch`, ships Off).** Tells leadership when a
+  Meetup or Discord account on the ban list shows up. It never alerts on a
+  name: many people share one. It only reports:
   it never bans, declines, removes, blocks or changes a role, and it never
   writes to Meetup. With the flag Off nothing below runs. Any stage other
   than Off means fully on: the watch has no audience, so Leadership, Beta,
@@ -460,13 +461,15 @@ imported; ones already stored stay as they are and can still be lifted.
   - *What a ban is known by.* Besides its Meetup member id and name, a ban
     can hold other Meetup ids, Discord ids and other names
     (`member_ban_identities`, at most 20 per ban), added on the Banned page
-    (see "Other accounts and names" above). With none added, the watch still
-    compares each ban's own Meetup id and name. Extra identities belong to
+    (see "Other accounts and names" above). Alerts go by the Meetup and
+    Discord ids only; with none added, by the ban's own Meetup id. A ban's
+    name and other names are for people to compare: the New members page
+    shows new members whose name is close to one. Extra identities belong to
     the ban row: lifting a ban and banning the same member again makes a new
     row, and the old row's extra identities are not carried over. Add them
     again if they still apply.
   - *Daily, inside the identity digest (18:00 UTC).* After the photo fill: the
-    roster the sweep just fetched (every member's id and name, every day;
+    roster the sweep just fetched (every member's id, every day;
     Meetup's roster also holds people who are not in the group, so only the
     statuses ACTIVE and LEADER count as members, and someone it lists as
     asking to join is checked as a join request; one on which nobody is known
@@ -476,14 +479,11 @@ imported; ones already stored stay as they are and can still be lifted.
     reached, so each has a turn; a member whose read fails is skipped, and
     asked after the others from then on, on up to 5 places of the 25; after 3
     failed runs in a row the log says so), and pending join requests (members
-    are dropped from that answer; someone else on the roster is alerted from
-    it for an id only). Then, by id only, who
+    are dropped from that answer). Then who
     is in the server (at most 25 lookups a run, with a cursor of its own; one
     lookup that fails loses only that id, until its next turn): the Discord
     ids on a ban, the accounts whose stored link to a Meetup account matches
-    a ban, everyone already alerted on Discord, and the linked accounts of
-    people who were alerted on a name in the group or on a join request and
-    are gone from there. This is what catches a
+    a ban, and everyone already alerted on Discord. This is what catches a
     verify or join whose own check was skipped, timed out or failed. Whoever
     is found is reported as in the server, once, also when several checks
     saw them.
@@ -514,8 +514,8 @@ imported; ones already stored stay as they are and can still be lifted.
     are cached for 60 s per process: a ban lifted, added or changed can take
     up to 60 s to show in these checks (a lifted ban can still alert for that
     long).
-  - *Near name.* Case, punctuation and invisible (zero-width) characters are
-    ignored, and so are accents, the hamza and madda on Arabic letters, and
+  - *Near name, on the New members page only.* Case, punctuation and
+    invisible (zero-width) characters are ignored, and so are accents, the hamza and madda on Arabic letters, and
     Arabic and Hebrew vowel points. A name with an invisible character is read
     both with it as nothing and with it as a space. `Đ` and `Ð` count as `D`,
     `Ħ` as `H`, `Ł` as `L`, `ı` as `i`, `ø` as `o`, `æ` as `ae` and `ß` as
@@ -537,22 +537,12 @@ imported; ones already stored stay as they are and can still be lifted.
     looks up in the server. When Discord does not answer, nothing is said
     about that account until its next turn. With more than 25 accounts to
     look up it takes several days to get round to everyone.
-    The Meetup name saved with the link is used only when that day's roster
-    was read, and neither it nor the join requests say what the person is
-    called; and only for the Discord account of that same link. It serves for
-    someone found in the server who was alerted on a name before (in the
-    server, or in the group or on a join request before they left it), and
-    for a held name alert about a Discord account. It may be out of date, and
-    it is never in an alert or a log line. Name matches in the server are
-    worked out after the join requests are read; only then does the cursor of
-    the server lookups move on.
   - *Alerts.* One post in the bot alerts channel per ban, place and person
     (`member_ban_hits`). A Discord account counts once per ban however it was
     seen (verify, link or in the server); the Meetup group, a pending request
     and each RSVP are alerts of their own. A rerun or the next day does not
-    repeat it, a lifted ban stops alerting, and a re-ban alerts again. A match
-    on an id is still alerted after a match on a name (never the other way
-    round). Someone who left and came back is alerted once again, for the
+    repeat it, a lifted ban stops alerting, and a re-ban alerts again.
+    Someone who left and came back is alerted once again, for the
     Meetup group and for Discord separately: they count as having left the
     group only when a finished, non-empty roster read misses them and Meetup,
     asked by id, clearly says they are not a member (an answer that leaves them
@@ -569,11 +559,12 @@ imported; ones already stored stay as they are and can still be lifted.
     no longer lists the id, when the roster read that day does not have the
     person, when their RSVPs were read and the event is not among them, when
     the join request is gone, or when Discord says they are not in the server.
-    When that cannot be checked, the alert says on which day it was seen. A
-    held match on a name is posted only when the person's name is known, from
-    that day's roster or join requests or else from the account link as said
-    above, and is still close to a name on the ban; until then it waits. The
-    same goes for what was held before the flag was switched Off. An alert is not posted, or stored, once the ban is
+    When that cannot be checked, the alert says on which day it was seen. The
+    same goes for what was held before the flag was switched Off. Earlier
+    versions also alerted on a name (reason `name` in `member_ban_hits`): one
+    of those that was never posted is dropped by the next daily run, and one
+    that was does not hold back an alert for an id.
+    An alert is not posted, or stored, once the ban is
     lifted or no longer lists the id. Whatever a run finds counts as seen when
     the run began, so someone kicked, or joining, while it works is not taken
     for somebody who came back, or left. A row is marked posted after its post:
@@ -584,8 +575,7 @@ imported; ones already stored stay as they are and can still be lifted.
     again by a later run. Each claim carries a token, so a slow poster whose
     claim was taken over cannot release or mark the other's. One sighting that
     cannot be recorded is logged and the rest of the batch goes on. At most 10
-    new alerts per run, id matches first (of those, at most 3 for one person's
-    RSVPs, and the second and third only after everyone else's id matches of
+    new alerts per run (at most 3 for one person's RSVPs, and the second and third only after everyone else's matches of
     that run, held ones included), then one "more hits than usual" post that
     counts only what was
     never alerted; the rest come on the next runs. An alert carries ids, the
@@ -596,48 +586,27 @@ imported; ones already stored stay as they are and can still be lifted.
     notes, and no ping of any kind; photos only with the `alert-photos` flag
     (see "Photos in the alerts"). Someone who has to sign in first comes
     back to that ban afterwards (`src/web/dashboardReturn.ts`: only pages under
-    `/dashboard`). A name match says that shared names are
-    common and it is most likely a different person.
-  - *What it can still miss or get wrong.* Someone known only by name is found
-    again in the server only through the link of the Discord account they come
-    back with. Without one (never linked, link removed, or another Discord
-    account) they are not alerted again until they verify again or show up in
-    the group or the join requests; a held name alert about them waits just as
-    long. Someone alerted on a name in the group or on a join request is looked
-    for in the server only once the bot has seen them leave there, so a day or
-    more later; who is back in the group too is alerted for the group only, and
-    who was first alerted on a join request and has one open again, usually for
-    the request only (for both if they came back to both between two runs). If
-    the roster misses someone for a day, a person first alerted on a join
-    request can get a "Check" for the server although they never left. That also means one "Check" for someone who left only the
-    group and is still in the server. Names are compared in the server only for
-    the ban a person was alerted for on a name: someone linked who is in the
-    server but not in the group is not found when their name is added to a ban
-    later, nor when their alert was on an id that was taken off the ban since.
-    Someone who changed their Meetup name since they were linked is judged by
-    the old one while neither the roster nor a join request shows the new one.
-    On a day the roster cannot be read, people outside the join requests are
-    not compared by name in the server; that comes with the next roster.
+    `/dashboard`).
+  - *What it can still miss or get wrong.* It goes by the accounts
+    recorded on a ban and the ones linked to those. Everyone else is for a
+    person to compare, with the help of the New members page.
     Someone kicked in the seconds between the lookup and the post is still
     reported as there. When a person leaves the server and is back within
     seconds, and the note that they left is saved late, that return can be
     missed. Someone who leaves and is back between two daily runs is noticed in
     the server only when the bot was running, and in the Meetup group not at
     all. When the roster cannot be read, the RSVPs of every banned id are asked
-    for, and those not in the group count as failed reads. A name alert is sent
-    a second time when an id was added to the ban, the alert for that id could
-    not be posted, and the id was taken off again.
+    for, and those not in the group count as failed reads.
   - *First supervised run.* Before and in the days after switching it on:
     1. Compare the first alerts with the ban list by hand.
     2. Look for `pendingRead` in the log. If it is always `empty` or
        `unavailable`, Meetup does not show the bot the join requests.
-    3. See how many "Check" alerts come from names that many people share.
-    4. After a "more hits than usual" post, expect several days until everyone
+    3. After a "more hits than usual" post, expect several days until everyone
        is reported: at most 10 alerts and 25 server lookups a day.
-    5. When a "Check" turns out to be the banned person, add that second Meetup
-       account, and their Discord id if you know it, to the ban before removing
-       them. Their return with either account is then URGENT. Going by the name
-       alone, a return can be missed (see above).
+    4. When someone on the New members page turns out to be a banned person,
+       add that second Meetup account, and their Discord id if you know it, to
+       the ban before removing them. Their return with either account is then
+       alerted.
   - *Places are a fixed list.* `member_ban_hits.source` only accepts roster,
     rsvp, pending, verify, link, server-join and picture (a table check).
     The deploy step widens the check of an older table by itself when the
@@ -647,13 +616,14 @@ imported; ones already stored stay as they are and can still be lifted.
     the Meetup group for the first time in the last 30 days. Anyone whose
     name (now, or when first seen) or Meetup account matches an active ban
     comes first, beside that ban, with what matched. The comparison is made
-    when the page opens and may show more than the alerts do. It only shows: nothing on the
+    when the page opens. A close name shows here only, never as an alert.
+    The page only shows: nothing on the
     page acts on anyone. This list does not compare photos.
     "First seen" is the day the bot first saw someone, not the day they
     joined. Someone the roster has who is not in the group is not listed until
     they are; someone who was already on the roster without being a member
-    when this rule came in is not shown as new when they join. Ban alerts do
-    cover them. Pictures are the ones the sweep already stores; their addresses
+    when this rule came in is not shown as new when they join. Ban alerts
+    cover their accounts all the same. Pictures are the ones the sweep already stores; their addresses
     hold a row number, never a Meetup id.
     The list is `member_new_sightings`, one row per person, written inside
     the sweep before it stores any baseline; `member_new_sighting_runs` has
@@ -1000,12 +970,11 @@ imported; ones already stored stay as they are and can still be lifted.
   anything. Any stage other than Off is fully on. With it Off both posts are
   exactly as before, no photo is read and `sharp` is not loaded for it. Turn
   it on or off on the Features page; it applies from the next post.
-  - *Ban alerts* (a close name, an id and a reused picture alike): one picture
+  - *Ban alerts* (an id and a reused picture alike): one picture
     under the text, the ban record's photo on the left and the person's current
     one on the right. The person's is today's Meetup photo, else the small copy
     on file, else their Discord picture. The bot does not compare them and
-    never says that they match; a name alert still says it is most likely a
-    different person.
+    never says that they match.
   - *The daily identity post:* a numbered before and after row for each photo
     change, from the copies on file (nothing is downloaded). Up to 24 photo
     changes in up to 4 pictures, all in the one message; the others stay as

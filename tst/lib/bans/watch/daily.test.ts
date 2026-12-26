@@ -1,10 +1,16 @@
 import { Logger } from 'tslog';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { BanSighting, BanWatchEntry } from '../../../../src/lib/bans/types.js';
+import {
+  BanHitSource,
+  BanSighting,
+  BanWatchEntry,
+  isDiscordSource,
+} from '../../../../src/lib/bans/types.js';
 import {
   BanHit,
   BanReportRun,
+  banHitClaim,
   banHitFromClaim,
   reportBanHits,
   storeBanHits,
@@ -155,13 +161,18 @@ describe('what a daily run gives its alerts for their pictures', () => {
     };
     const { deps } = fakeDeps({
       report,
+      watchList: vi.fn(async () => [
+        { ...BAN, meetupIds: ['2001', '2002', '3001'] },
+      ]),
       fetchPending: vi.fn(async () => [waiting]),
     });
     await runBanWatchDaily(deps, [
       withPhoto('2001', 'Test Person', 'https://a.test'),
       member('2002', 'Test Person'),
     ]);
-    const [hits, , run] = report.mock.calls[0];
+    const hits = report.mock.calls.flatMap(([some]) => some);
+    expect(hits).toHaveLength(3);
+    const [, , run] = report.mock.calls[0];
     expect(run?.photoUrls?.('2001')).toEqual([
       'https://a.test/s',
       'https://a.test/t',
@@ -186,7 +197,7 @@ describe('what a daily run gives its alerts for their pictures', () => {
         runs.push(run);
       }),
     });
-    await runBanWatchDaily(deps, [member('2001', 'Test Person')]);
+    await runBanWatchDaily(deps, [member('1001')]);
     expect(runs[0]?.picturesUntil).toBe(5_030_000);
   });
 });
@@ -208,39 +219,78 @@ describe('runBanWatchDaily', () => {
     expect(result).toMatchObject({ roster: 1, rsvp: 0, pending: 0 });
   });
 
-  it('compares the name of every member on the roster, new or not', async () => {
-    const { deps, hits } = fakeDeps();
-    await runBanWatchDaily(deps, [
-      member('2001', 'Test Person'),
-      member('2002', 'person test'),
-      member('2003', 'Other Human'),
-    ]);
-    expect(hits().map((h) => [h.match.reason, h.subject.meetupId])).toEqual([
-      ['name', '2001'],
-      ['name', '2002'],
-    ]);
+  describe('a name alone, the very same as on the ban', () => {
+    const SAME = 'Test Person';
+    const alike = member('2001', SAME);
+    /** In the server, with a link to a Meetup account of that name. */
+    const inServer: Partial<BanWatchDailyDeps> = {
+      linkedAccounts: vi.fn(async () => [
+        { discordId: OTHER_DISCORD, meetupId: '2001', meetupName: SAME },
+      ]),
+      inServer: vi.fn(serverHas(DISCORD, OTHER_DISCORD)),
+      // An earlier version alerted about them there and in the group.
+      sightings: vi.fn(async (): Promise<BanSighting[]> => [
+        {
+          banId: 7,
+          source: 'server-join',
+          subjectKey: `d:${OTHER_DISCORD}`,
+          reason: 'name',
+          otherId: '2001',
+          left: true,
+        },
+        {
+          banId: 7,
+          source: 'roster',
+          subjectKey: 'm:2001',
+          reason: 'name',
+          left: true,
+        },
+      ]),
+    };
+
+    it.each<
+      [string, MeetupGroupMember[] | undefined, Partial<BanWatchDailyDeps>]
+    >([
+      ['in the group', [alike], {}],
+      ['on the roster without a status', [{ ...alike, status: null }], {}],
+      [
+        'asking to join',
+        [member('5')],
+        { fetchPending: vi.fn(async () => [alike]) },
+      ],
+      [
+        'asking to join, by the roster',
+        [member('5'), { ...alike, status: 'PENDING' }],
+        {},
+      ],
+      [
+        'with an RSVP',
+        undefined,
+        {
+          upcomingRsvpsOf: vi.fn(
+            rsvpsOk([{ eventId: '501', memberId: '2001' }]),
+          ),
+        },
+      ],
+      ['in the server', [member('5')], inServer],
+      ['in the server and the group', [alike], inServer],
+    ])('%s posts and stores nothing', async (_what, roster, over) => {
+      const { deps } = fakeDeps(over);
+      const result = await runBanWatchDaily(deps, roster);
+      expect(result).toMatchObject({ bans: 1, roster: 0, rsvp: 0, server: 0 });
+      expect(result.pending).toBe(0);
+      expect(deps.report).not.toHaveBeenCalled();
+      expect(deps.store).not.toHaveBeenCalled();
+    });
   });
 
   it('never puts a name in a hit', async () => {
     const { deps, hits } = fakeDeps({
-      fetchPending: vi.fn(async () => [member('3001', 'Test Person')]),
+      fetchPending: vi.fn(async () => [member('1001', 'Test Person')]),
     });
-    await runBanWatchDaily(deps, [member('2002', 'Test Person')]);
+    await runBanWatchDaily(deps, [member('1002', 'Test Person')]);
     expect(hits()).toHaveLength(2);
     expect(JSON.stringify(hits())).not.toMatch(/Test|Person/);
-  });
-
-  it('a common first name on a ban does not match the members who have more to their name', async () => {
-    const { deps, hits } = fakeDeps({
-      watchList: vi.fn(async () => [
-        { banId: 3, meetupIds: ['1001'], discordIds: [], names: ['Test'] },
-      ]),
-    });
-    const roster = Array.from({ length: 50 }, (_, i) =>
-      member(String(2000 + i), `Test Human${i}`),
-    );
-    await runBanWatchDaily(deps, roster);
-    expect(hits()).toEqual([]);
   });
 
   it('alerts for a banned id with an upcoming RSVP, with the event id', async () => {
@@ -273,7 +323,7 @@ describe('runBanWatchDaily', () => {
     expect(hits().filter((h) => h.source === 'rsvp')).toEqual([]);
   });
 
-  it('matches pending members by id and by name', async () => {
+  it('matches pending members by id, not by name', async () => {
     const { deps, hits } = fakeDeps({
       fetchPending: vi.fn(async () => [
         member('1002', 'Whoever'),
@@ -288,26 +338,24 @@ describe('runBanWatchDaily', () => {
         match: { banId: 7, reason: 'meetup-id' },
         subject: { meetupId: '1002' },
       },
-      {
-        source: 'pending',
-        match: { banId: 7, reason: 'name' },
-        subject: { meetupId: '3001' },
-      },
     ]);
-    expect(result).toMatchObject({ pending: 2, pendingRead: 'ok' });
+    expect(result).toMatchObject({ pending: 1, pendingRead: 'ok' });
   });
 
   it('drops a pending answer that is already on the roster', async () => {
     // Meetup ignoring the status filter answers with the whole group.
-    const roster = [member('1001'), member('2001', 'Test Person')];
+    const roster = [member('1001'), member('2001')];
     const { deps, hits } = fakeDeps({
+      watchList: vi.fn(async () => [
+        { ...BAN, meetupIds: ['1001', '1002', '2001'] },
+      ]),
       fetchPending: vi.fn(async () => [...roster, member('1002')]),
     });
     const result = await runBanWatchDaily(deps, roster);
     expect(hits().map((h) => [h.source, h.subject.meetupId])).toEqual([
       ['roster', '1001'],
-      ['pending', '1002'],
       ['roster', '2001'],
+      ['pending', '1002'],
     ]);
     expect(result).toMatchObject({ roster: 2, pending: 1, pendingRead: 'ok' });
   });
@@ -916,14 +964,6 @@ describe('runBanWatchDaily', () => {
     });
   });
 
-  it('puts id hits ahead of name hits, so the alert cap keeps the urgent ones', async () => {
-    const { deps, hits } = fakeDeps({
-      fetchPending: vi.fn(async () => [member('1001')]),
-    });
-    await runBanWatchDaily(deps, [member('2002', 'Test Person')]);
-    expect(hits().map((h) => h.match.reason)).toEqual(['meetup-id', 'name']);
-  });
-
   it('posts again what an earlier run or a live check could not post', async () => {
     const stored: BanHit = {
       source: 'verify',
@@ -940,14 +980,12 @@ describe('runBanWatchDaily', () => {
         failed: ids.length,
       })),
     });
-    const result = await runBanWatchDaily(deps, [
-      member('2002', 'Test Person'),
-    ]);
+    const result = await runBanWatchDaily(deps, [member('1002')]);
     expect(hits()).toEqual([
       {
         source: 'roster',
-        match: { banId: 7, reason: 'name' },
-        subject: { meetupId: '2002' },
+        match: { banId: 7, reason: 'meetup-id' },
+        subject: { meetupId: '1002' },
       },
       { ...stored, seenAt },
     ]);
@@ -1457,40 +1495,171 @@ describe('the daily run with the real reporter', () => {
     });
   });
 
-  describe('a name alert first, then an id match', () => {
-    const NAME = 'Check: name close to a ban record';
-    const URGENT = 'URGENT: possible banned member';
+  describe('a match on a name that an earlier version stored', () => {
+    const DAY = 24 * 60 * 60_000;
+    const SAME = 'Test Person';
+    const inGroup = [member('5'), member('2001', SAME)];
+    const linked = async () => [{ discordId: DISCORD, meetupId: '2001' }];
+
+    /** The row as it was left there, a day ago. */
+    async function left(source: BanHitSource, alerted: boolean) {
+      const made = wired([namedBan]);
+      const { store } = made.alerts;
+      const claim = banHitClaim({
+        source,
+        match: { banId: 99, reason: 'name' },
+        subject: isDiscordSource(source)
+          ? { discordId: DISCORD, meetupId: '2001' }
+          : { meetupId: '2001' },
+      });
+      await store.storeHits([claim]);
+      if (alerted) {
+        await store.markPosted(claim, await store.claimHit(claim));
+      }
+      expect(store.postedCount()).toBe(alerted ? 1 : 0);
+      store.advance(DAY);
+      return made;
+    }
+
+    const silent = async (ids: readonly string[]): Promise<ServerAnswer> => ({
+      found: [],
+      absent: [],
+      asked: ids,
+      failed: ids.length,
+    });
+    const days: [
+      string,
+      MeetupGroupMember[] | undefined,
+      Partial<BanWatchDailyDeps>,
+    ][] = [
+      ['they are in the group', inGroup, {}],
+      ['the roster was not read', undefined, {}],
+      ['the roster is empty', [], {}],
+      [
+        'nobody on the roster is known to be in the group',
+        [{ ...member('5'), status: 'REMOVED' }],
+        {},
+      ],
+      [
+        'their status is not known',
+        [member('5'), { ...member('2001', SAME), status: null }],
+        {},
+      ],
+      ['nobody has a status', [{ ...member('2001', SAME), status: null }], {}],
+      [
+        'the join requests were not read',
+        [member('5')],
+        { fetchPending: vi.fn(async () => undefined) },
+      ],
+      [
+        'they are asking to join',
+        [member('5')],
+        { fetchPending: vi.fn(async () => [member('2001', SAME)]) },
+      ],
+      [
+        'they are in the server',
+        [member('5')],
+        {
+          linkedAccounts: vi.fn(linked),
+          inServer: vi.fn(serverHas(DISCORD)),
+        },
+      ],
+      [
+        'Discord does not answer',
+        [member('5')],
+        { linkedAccounts: vi.fn(linked), inServer: vi.fn(silent) },
+      ],
+    ];
+    const sources = [
+      'roster',
+      'pending',
+      'verify',
+      'link',
+      'server-join',
+    ] as const;
+
+    it.each(
+      days.flatMap(([what, roster, over]) =>
+        sources.map((source) => [source, what, roster, over] as const),
+      ),
+    )(
+      'for a %s is dropped, never posted, when %s',
+      async (source, _what, roster, over) => {
+        const { deps, alerts } = await left(source, false);
+        Object.assign(deps, over);
+        expect(await runBanWatchDaily(deps, roster)).toMatchObject({
+          retried: 0,
+          dropped: 1,
+          kept: 0,
+        });
+        expect(await alerts.store.unposted()).toEqual([]);
+        await runBanWatchDaily(deps, roster);
+        await runBanWatchDaily(deps, inGroup);
+        expect(alerts.posted).toEqual([]);
+        expect(alerts.deps.claimHit).not.toHaveBeenCalled();
+      },
+    );
+
+    const URGENT = ['URGENT: possible banned member'];
     const titles = (posted: { title: string }[]) =>
       posted.map((entry) => entry.title);
+    const byId = { ...namedBan, meetupIds: ['9001', '2001'] };
 
-    it('in the group: an id added to the ban later gets through, once', async () => {
-      const { deps, alerts, state } = wired([namedBan]);
-      const roster = [member('2001', 'Test Person')];
-      await runBanWatchDaily(deps, roster);
-      state.list = [{ ...namedBan, meetupIds: ['9001', '2001'] }];
-      await runBanWatchDaily(deps, roster);
-      await runBanWatchDaily(deps, roster);
-      state.list = [namedBan];
-      await runBanWatchDaily(deps, roster);
-      expect(titles(alerts.posted)).toEqual([NAME, URGENT]);
-    });
+    it.each([true, false])(
+      'in the group: an id added to the ban later gets through, once (alerted: %s)',
+      async (alerted) => {
+        const { deps, alerts, state } = await left('roster', alerted);
+        await runBanWatchDaily(deps, inGroup);
+        expect(alerts.posted).toEqual([]);
+        state.list = [byId];
+        await runBanWatchDaily(deps, inGroup);
+        await runBanWatchDaily(deps, inGroup);
+        state.list = [namedBan];
+        await runBanWatchDaily(deps, inGroup);
+        expect(titles(alerts.posted)).toEqual(URGENT);
+      },
+    );
 
-    it('on Discord: a name at verify, then the banned Meetup account linked', async () => {
-      const { deps, alerts } = wired([namedBan]);
-      await reportBanHits(alerts.deps, [
-        {
-          source: 'verify',
-          match: { banId: 99, reason: 'name' },
-          subject: { discordId: DISCORD, meetupId: '2001' },
-        },
-      ]);
-      deps.linkedAccounts = vi.fn(async () => [
-        { discordId: DISCORD, meetupId: '9001' },
-      ]);
+    it.each([true, false])(
+      'on a join request: the same (alerted: %s)',
+      async (alerted) => {
+        // Once alerted, also while their status is missing: an old alert on a
+        // name does not stand in for the one on the id.
+        for (const status of alerted ? ['PENDING', null] : ['PENDING']) {
+          // eslint-disable-next-line no-await-in-loop
+          const { deps, alerts, state } = await left('pending', alerted);
+          const roster = [member('5'), { ...member('2001', SAME), status }];
+          state.list = [byId];
+          // eslint-disable-next-line no-await-in-loop
+          await runBanWatchDaily(deps, roster);
+          // eslint-disable-next-line no-await-in-loop
+          await runBanWatchDaily(deps, roster);
+          expect(titles(alerts.posted)).toEqual(URGENT);
+        }
+      },
+    );
+
+    it.each([true, false])(
+      'on Discord: the banned Meetup account linked since gets through, once (alerted: %s)',
+      async (alerted) => {
+        const { deps, alerts } = await left('verify', alerted);
+        deps.linkedAccounts = vi.fn(async () => [
+          { discordId: DISCORD, meetupId: '9001' },
+        ]);
+        deps.inServer = vi.fn(serverHas(DISCORD));
+        await runBanWatchDaily(deps, []);
+        await runBanWatchDaily(deps, []);
+        expect(titles(alerts.posted)).toEqual(URGENT);
+      },
+    );
+
+    it('on Discord, without a link: who was alerted is still looked up by their ids', async () => {
+      const { deps, alerts, state } = await left('verify', true);
+      state.list = [byId];
       deps.inServer = vi.fn(serverHas(DISCORD));
       await runBanWatchDaily(deps, []);
       await runBanWatchDaily(deps, []);
-      expect(titles(alerts.posted)).toEqual([NAME, URGENT]);
+      expect(titles(alerts.posted)).toEqual(URGENT);
     });
   });
 
@@ -1711,146 +1880,32 @@ describe('the daily run with the real reporter', () => {
         ]);
       });
 
-      it('a name match is posted only while the person still has a name the ban lists', async () => {
-        const join: BanHit = {
-          source: 'server-join',
-          match: { banId: 7, reason: 'name' },
-          subject: { discordId: OTHER_DISCORD, meetupId: '2002' },
-        };
-        const here = `Discord user ${OTHER_DISCORD} is in the Discord server.`;
-        const then = `Discord user ${OTHER_DISCORD} was in the Discord server on 20 December 2026 (UTC).`;
-        const about = (news: string[]) =>
-          news.filter((line) => line.includes(OTHER_DISCORD));
-        const alike = [member('2002', 'Test Person')];
-        const renamed = [member('2002', 'Other Human')];
-        /** One run with that ban, roster and answer from Discord. */
-        const runWith = async (
-          names: string[],
-          roster: MeetupGroupMember[] | undefined,
-          inServer: BanWatchDailyDeps['inServer'],
-        ) => {
-          const made = await heldVerify(join);
-          made.state.list = [{ ...ban, names }];
-          made.deps.inServer = vi.fn(inServer);
-          const { dropped } = await runBanWatchDaily(made.deps, roster);
-          return { news: about(made.news()), dropped };
-        };
-        const listed = ['Test Person'];
-        const there = serverHas(OTHER_DISCORD);
-        expect(await runWith(listed, alike, there)).toEqual({
-          news: [here],
-          dropped: 0,
+      it('a match in the server is posted before the join requests are read, and the cursor moves after', async () => {
+        const made = wired([ban]);
+        made.deps.inServer = vi.fn(serverHas(DISCORD));
+        made.deps.fetchPending = vi.fn(async () => {
+          expect(made.alerts.posted).toHaveLength(1);
+          expect(made.deps.saveServerCursor).not.toHaveBeenCalled();
+          return [];
         });
-        expect(await runWith(listed, alike, silent)).toEqual({
-          news: [then],
-          dropped: 0,
+        await runBanWatchDaily(made.deps, others);
+        expect(made.deps.fetchPending).toHaveBeenCalledTimes(1);
+        expect(made.deps.saveServerCursor).toHaveBeenCalledTimes(1);
+
+        // Cancelled before: the same people are asked about again.
+        const cut = wired([ban]);
+        const cancel = new AbortController();
+        cut.deps.inServer = vi.fn(serverHas(DISCORD));
+        cut.deps.fetchPending = vi.fn(async () => {
+          cancel.abort();
+          return [];
         });
-        // What they are called is not known: it waits.
-        for (const answer of [there, silent]) {
-          // eslint-disable-next-line no-await-in-loop
-          expect(await runWith(listed, undefined, answer)).toEqual({
-            news: [],
-            dropped: 0,
-          });
-        }
-        // Not that name any more, on either side, whatever else is listed.
-        for (const [names, roster] of [
-          [listed, renamed],
-          [['Another Being'], alike],
-          [[], undefined],
-        ] as const) {
-          // eslint-disable-next-line no-await-in-loop
-          const gone = await runWith([...names], roster && [...roster], silent);
-          expect(gone).toEqual({ news: [], dropped: 1 });
-        }
+        await runBanWatchDaily(cut.deps, others, cancel.signal);
+        expect(cut.alerts.posted).toHaveLength(1);
+        expect(cut.deps.saveServerCursor).not.toHaveBeenCalled();
       });
 
-      describe('a name match in the server waits for the join requests', () => {
-        const alerted: BanSighting = {
-          banId: 7,
-          source: 'server-join',
-          subjectKey: `d:${OTHER_DISCORD}`,
-          reason: 'name',
-          otherId: '2002',
-          left: true,
-        };
-        const back = (over: Partial<BanWatchDailyDeps> = {}) =>
-          fakeDeps({
-            watchList: vi.fn(async () => [
-              { ...ban, discordIds: [DISCORD], names: ['Test Person'] },
-            ]),
-            sightings: vi.fn(async () => [alerted]),
-            linkedAccounts: vi.fn(async () => [
-              {
-                discordId: OTHER_DISCORD,
-                meetupId: '2002',
-                meetupName: 'Test Person',
-              },
-            ]),
-            inServer: vi.fn(serverHas(DISCORD, OTHER_DISCORD)),
-            ...over,
-          });
-        const roster = [member('5', 'Other Human')];
-        const said = (hits: BanHit[]) =>
-          hits.map(({ match, subject }) => [match.reason, subject.discordId]);
-
-        it('while an id match is posted before they are read', async () => {
-          const before: unknown[] = [];
-          const made = back();
-          made.deps.fetchPending = vi.fn(async () => {
-            before.push(...said(made.hits()));
-            expect(made.deps.saveServerCursor).not.toHaveBeenCalled();
-            return [];
-          });
-          await runBanWatchDaily(made.deps, roster);
-          expect(before).toEqual([['discord-id', DISCORD]]);
-          expect(said(made.hits())).toEqual([
-            ['discord-id', DISCORD],
-            ['name', OTHER_DISCORD],
-          ]);
-          expect(made.deps.saveServerCursor).toHaveBeenCalledTimes(1);
-        });
-
-        it('and is left out for a ban that lists one of their ids', async () => {
-          const made = back({
-            watchList: vi.fn(async () => [
-              {
-                ...ban,
-                meetupIds: ['2002'],
-                discordIds: [],
-                names: ['Test Person'],
-              },
-            ]),
-          });
-          await runBanWatchDaily(made.deps, roster);
-          expect(said(made.hits())).toEqual([['meetup-id', OTHER_DISCORD]]);
-        });
-
-        it('and is not lost when it cannot be stored, or the run is cancelled before: the same people are asked again', async () => {
-          const broken = back({
-            store: vi.fn(async (hits: readonly BanHit[]) => {
-              if (hits.some(({ match }) => match.reason === 'name')) {
-                throw new Error('disk');
-              }
-            }),
-          });
-          await runBanWatchDaily(broken.deps, roster);
-          expect(broken.deps.saveServerCursor).not.toHaveBeenCalled();
-
-          const cancel = new AbortController();
-          const cut = back({
-            fetchPending: vi.fn(async () => {
-              cancel.abort();
-              return [];
-            }),
-          });
-          await runBanWatchDaily(cut.deps, roster, cancel.signal);
-          expect(cut.deps.saveServerCursor).not.toHaveBeenCalled();
-          expect(said(cut.hits())).toEqual([['discord-id', DISCORD]]);
-        });
-      });
-
-      it('someone looked up for one ban is not matched there on the name of another', async () => {
+      it('someone looked up for one ban is not matched on the name of another', async () => {
         const made = wired([]);
         made.state.list = [
           { ...ban, names: [] },
@@ -1863,8 +1918,11 @@ describe('the daily run with the real reporter', () => {
         const result = await runBanWatchDaily(made.deps, [
           member('1001', 'Test Person'),
         ]);
-        // The name is reported once, for the group.
-        expect(result).toMatchObject({ roster: 2, server: 1 });
+        expect(result).toMatchObject({ roster: 1, server: 1 });
+        expect(made.alerts.posted).toHaveLength(2);
+        expect(
+          made.alerts.posted.every(({ fields }) => fields?.[0].value === '#7'),
+        ).toBe(true);
       });
 
       it('at most ten of them take a place, so the others keep their turn', async () => {
@@ -2079,17 +2137,18 @@ describe('the daily run with the real reporter', () => {
     });
   });
 
-  it('the alert cap: a pending id match goes before a dozen names, and all arrive in the end', async () => {
-    const { deps, alerts } = wired([namedBan]);
-    const roster = Array.from({ length: 12 }, (_, i) =>
-      member(String(2001 + i), 'Test Person'),
-    );
+  it('the alert cap: what is over it waits for the group to be read, and all arrive in the end', async () => {
+    const ids = Array.from({ length: 12 }, (_, i) => String(2001 + i));
+    const { deps, alerts } = wired([
+      { ...namedBan, meetupIds: ['9001', ...ids] },
+    ]);
+    const roster = ids.map((id) => member(id));
     deps.fetchPending = vi.fn(async () => [member('9001')]);
     await runBanWatchDaily(deps, roster);
-    expect(alerts.posted[0].title).toBe('URGENT: possible banned member');
     expect(alerts.posted).toHaveLength(11);
-    // The next day the roster read fails: nobody can say what they are
-    // called, so the stored ones wait one more day.
+    expect(alerts.posted[10].description).toContain('3 more');
+    // The next day the roster read fails: nobody can say who is still in the
+    // group, so the stored ones wait one more day.
     deps.fetchPending = vi.fn(async () => []);
     await runBanWatchDaily(deps, undefined);
     expect(alerts.store.postedCount()).toBe(10);
@@ -2099,13 +2158,11 @@ describe('the daily run with the real reporter', () => {
 
   it('one person with many RSVPs does not use up the cap, and every event is alerted once', async () => {
     const { deps, alerts } = wired([
-      { ...namedBan, meetupIds: ['9001', '9002'] },
+      { ...namedBan, meetupIds: ['9001', '9002', '2001'] },
     ]);
-    const roster = [
-      member('9001'),
-      member('9002'),
-      member('2001', 'Test Person'),
-    ];
+    const roster = [member('9001'), member('9002')];
+    // Found by a later read than the RSVPs.
+    deps.fetchPending = vi.fn(async () => [member('2001')]);
     const events = Array.from({ length: 15 }, (_, i) => ({
       eventId: String(501 + i),
       memberId: '9001',
@@ -2117,12 +2174,12 @@ describe('the daily run with the real reporter', () => {
     const first = alerts.posted.map((entry) => entry.description ?? '');
     expect(first.filter((d) => d.includes('9001 has an RSVP'))).toHaveLength(3);
     expect(first.filter((d) => d.includes('9002 has an RSVP'))).toHaveLength(1);
-    expect(first.filter((d) => d.includes('2001 is in'))).toHaveLength(1);
+    expect(first.filter((d) => d.includes('2001 has asked'))).toHaveLength(1);
     for (let day = 0; day < 6; day += 1) {
       // eslint-disable-next-line no-await-in-loop
       await runBanWatchDaily(deps, roster);
     }
-    // 2 in the group, 1 name, 15 and 1 RSVPs.
+    // 2 in the group, 1 asking to join, 15 and 1 RSVPs.
     expect(alerts.store.postedCount()).toBe(19);
     const seen = alerts.posted
       .filter((entry) => entry.description?.includes('has an RSVP'))
@@ -2134,7 +2191,9 @@ describe('the daily run with the real reporter', () => {
   it('a pending read that hangs costs neither the hits before it nor the rest of the run', async () => {
     vi.useFakeTimers();
     try {
-      const { deps, alerts } = wired([namedBan]);
+      const { deps, alerts } = wired([
+        { ...namedBan, meetupIds: ['9001', '2001'] },
+      ]);
       let stop: AbortSignal | undefined;
       deps.fetchPending = vi.fn((signal?: AbortSignal) => {
         stop = signal;
@@ -2145,10 +2204,11 @@ describe('the daily run with the real reporter', () => {
       );
       const run = runBanWatchDaily(deps, [
         member('9001'),
-        member('2001', 'Test Person'),
+        { ...member('2001'), status: null },
       ]);
       await vi.advanceTimersByTimeAsync(0);
-      // Already out while the read hangs; the name match is stored.
+      // Already out while the read hangs. The one without a status, who may be
+      // asking to join, is stored.
       expect(alerts.store.postedCount()).toBe(2);
       expect(alerts.store.rows.size).toBe(3);
       await vi.advanceTimersByTimeAsync(BAN_WATCH_PENDING_MS);
@@ -2175,11 +2235,11 @@ describe('the daily run with the real reporter', () => {
     expect(alerts.posted).toHaveLength(1);
   });
 
-  it('ten id hits and one near name: the name alert arrives on the second day', async () => {
+  it('eleven hits: the last one arrives on the second day', async () => {
     const { deps, alerts } = wired([...tenBans, namedBan]);
     const roster = [
-      member('2001', 'Test Person'),
       ...tenBans.map((ban) => member(ban.meetupIds[0])),
+      member('9001'),
     ];
     await runBanWatchDaily(deps, roster);
     expect(alerts.posted.map((entry) => entry.title)).toEqual([
@@ -2190,8 +2250,8 @@ describe('the daily run with the real reporter', () => {
 
     alerts.posted.length = 0;
     await runBanWatchDaily(deps, roster);
-    expect(alerts.posted.map((entry) => entry.title)).toEqual([
-      'Check: name close to a ban record',
+    expect(alerts.posted.map((entry) => entry.description)).toEqual([
+      expect.stringContaining('Meetup member 9001 is in the Meetup group.'),
     ]);
 
     alerts.posted.length = 0;
@@ -2201,13 +2261,13 @@ describe('the daily run with the real reporter', () => {
 
   it('a ban added later is compared with members who were already checked', async () => {
     const { deps, alerts, state } = wired(tenBans);
-    const roster = [member('2001', 'Test Person')];
+    const roster = [member('9001')];
     await runBanWatchDaily(deps, roster);
     expect(alerts.posted).toEqual([]);
     state.list = [...tenBans, namedBan];
     await runBanWatchDaily(deps, roster);
     expect(alerts.posted.map((entry) => entry.title)).toEqual([
-      'Check: name close to a ban record',
+      'URGENT: possible banned member',
     ]);
   });
 
@@ -2235,7 +2295,7 @@ describe('who counts as in the group', () => {
   );
 
   it.each(['ACTIVE', 'LEADER'])(
-    'a member who is %s alerts, by id and by name',
+    'a member who is %s alerts by id, not by name',
     async (status) => {
       const { deps, hits } = fakeDeps();
       const result = await runBanWatchDaily(deps, [
@@ -2244,7 +2304,6 @@ describe('who counts as in the group', () => {
       ]);
       expect(hits().map((h) => [h.source, h.match.reason])).toEqual([
         ['roster', 'meetup-id'],
-        ['roster', 'name'],
       ]);
       expect(result.people).toMatchObject({ total: 2, leftOut: 0, unknown: 0 });
     },
@@ -2270,7 +2329,6 @@ describe('who counts as in the group', () => {
         byStatus: { ACTIVE: 1, [status]: 2 },
         leftOut: 2,
         unknown: 0,
-        unknownNames: 0,
       });
     },
   );
@@ -2298,7 +2356,7 @@ describe('who counts as in the group', () => {
   );
 
   it.each([undefined, null, '', 'active', 'SOMETHING_NEW'])(
-    'with the status %j an id still alerts, a name waits, and both are counted',
+    'with the status %j an id still alerts, a name does not, and both are counted',
     async (status) => {
       const { deps, hits } = fakeDeps();
       const result = await runBanWatchDaily(deps, [
@@ -2319,7 +2377,6 @@ describe('who counts as in the group', () => {
         byStatus: { ACTIVE: 1, UNKNOWN: 2 },
         leftOut: 0,
         unknown: 2,
-        unknownNames: 1,
       });
     },
   );
@@ -2393,7 +2450,6 @@ describe('who counts as in the group', () => {
           as('1001', status),
           as('2001', status, 'Test Person'),
         ]);
-        // For the name the roster is believed.
         expect(hits()).toEqual([PENDING_HIT]);
         expect(result).toMatchObject({ roster: 0, pending: 1 });
       },
@@ -2408,22 +2464,6 @@ describe('who counts as in the group', () => {
     });
   });
 
-  it('compares names by the index for alerts, and ids as ever', async () => {
-    const { deps, hits } = fakeDeps({
-      watchList: vi.fn(async () => [
-        { banId: 3, meetupIds: ['1001'], discordIds: [], names: ['Sample'] },
-      ]),
-      fetchPending: vi.fn(async () => [member('3001', 'Sample')]),
-    });
-    await runBanWatchDaily(deps, [
-      member('2001', 'Sample'),
-      member('1001', 'Sample'),
-    ]);
-    expect(hits().map((h) => [h.match.reason, h.subject.meetupId])).toEqual([
-      ['meetup-id', '1001'],
-    ]);
-  });
-
   it('logs counts by status and what was left out, and no name or id', async () => {
     const info = vi.spyOn(Logger.prototype, 'info').mockReturnValue(undefined);
     try {
@@ -2434,9 +2474,8 @@ describe('who counts as in the group', () => {
         as('2001', 'SOMETHING_NEW', 'Test Person'),
       ]);
       const line = info.mock.calls.map(([text]) => String(text)).at(-1);
-      expect(line).toContain(
-        'roster of 3 (ACTIVE 1, BLOCKED 1, UNKNOWN 1), 1 not members left out, ' +
-          '1 of unknown status with 1 name matches not alerted',
+      expect(line).toMatch(
+        /roster of 3 \(ACTIVE 1, BLOCKED 1, UNKNOWN 1\), 1 not members left out, 1 of unknown status$/,
       );
       expect(line).not.toMatch(/1001|2001|Test|SOMETHING/);
     } finally {

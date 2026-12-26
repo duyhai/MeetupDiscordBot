@@ -49,7 +49,6 @@ interface Told {
   banId: number;
   person: Person;
   place: string;
-  urgent: boolean;
   at: number;
   /** It landed, and the bot was told that it did not. */
   lost: boolean;
@@ -175,10 +174,6 @@ class Simulation {
     );
   }
 
-  private byName(ban: Ban, p: Person): boolean {
-    return [ban.name, ...this.values(ban, 'name')].includes(p.name);
-  }
-
   /** Every alert as it is made: true, dated when it is not, not a repeat. */
   private judge(post: Post): void {
     if (post.title.startsWith('Ban watch')) return;
@@ -200,8 +195,8 @@ class Simulation {
     if (line.includes('RSVP')) place = `rsvp:${post.event ?? ''}`;
     else if (line.includes('asked to join')) place = 'pending';
     else if (line.includes('in the Meetup group')) place = 'group';
-    const urgent = post.title.startsWith('URGENT');
-    if (urgent ? !this.byId(ban, person, place) : !this.byName(ban, person)) {
+    // A name alone is no reason, also when an earlier version stored it.
+    if (!post.title.startsWith('URGENT') || !this.byId(ban, person, place)) {
       bad('not on that ban');
     }
     const day = / on (\d+ \w+ \d+) \(UTC\)/.exec(line)?.[1];
@@ -221,8 +216,7 @@ class Simulation {
         (told) =>
           told.banId === banId &&
           told.person === person &&
-          told.place === place &&
-          (told.urgent || !urgent),
+          told.place === place,
       )
       .at(-1);
     if (
@@ -236,7 +230,6 @@ class Simulation {
       banId,
       person,
       place,
-      urgent,
       at: this.clock,
       lost: post.lost,
     });
@@ -326,6 +319,31 @@ class Simulation {
         this.bans = this.bans.filter((b) => b !== ban);
         this.note(`#${ban.id} is lifted`);
       },
+      async () => {
+        // What an earlier version stored for a name, alerted or waiting, when
+        // they were seen there.
+        if (ban === undefined) return;
+        const source = this.pick(
+          (['verify', 'server-join', 'roster', 'pending'] as const).filter(
+            (one) =>
+              ({
+                verify: p.server,
+                'server-join': p.server,
+                roster: p.group,
+                pending: p.pending,
+              })[one],
+          ),
+        );
+        if (source === undefined) return;
+        if (source === 'verify') {
+          this.history.add(`${world.day}|${p.meetupId}|verify`);
+        }
+        const alerted = this.chance(0.5);
+        await world.oldNameHit(p, ban.id, source, alerted);
+        this.note(
+          `#${ban.id} has an old name hit: ${p.meetupId} ${source} ${alerted}`,
+        );
+      },
     ];
     this.look();
     await this.pick(acts)?.();
@@ -372,38 +390,12 @@ class Simulation {
     }
   }
 
-  /**
-   * In the server, with a link, and last alerted on a name: there, or in the
-   * group or on a join request that the bot saw end since.
-   */
-  private knownByName(ban: Ban, p: Person, place: string): boolean {
-    if (place !== 'server' || !p.linked) return false;
-    const onName = (where: string, over: boolean): boolean => {
-      const last = this.told
-        .filter(
-          (told) =>
-            told.banId === ban.id && told.person === p && told.place === where,
-        )
-        .at(-1);
-      const seen = this.seenAway.get(`${p.meetupId}|${where}`) ?? 0;
-      return last !== undefined && !last.urgent && (!over || seen > last.at);
-    };
-    return (
-      onName('server', false) ||
-      (!p.group && (onName('group', true) || onName('pending', true)))
-    );
-  }
-
   /** Whoever is there and on a ban, and was not alerted since they came. */
   private missed(): void {
     for (const ban of this.bans) {
       for (const p of this.people) {
         for (const place of this.places(p)) {
-          const urgent = this.byId(ban, p, place);
-          const due =
-            urgent ||
-            (this.byName(ban, p) &&
-              (place === 'group' || this.knownByName(ban, p, place)));
+          const due = this.byId(ban, p, place);
           const since = this.seenAway.get(`${p.meetupId}|${place}`) ?? 0;
           if (
             due &&
@@ -412,7 +404,6 @@ class Simulation {
                 told.banId === ban.id &&
                 told.person === p &&
                 told.place === place &&
-                (told.urgent || !urgent) &&
                 told.at > since,
             )
           ) {
