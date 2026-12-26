@@ -1,8 +1,8 @@
 import express, { RequestHandler } from 'express';
 import pg from 'pg';
-import request from 'supertest';
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -18,6 +18,7 @@ import {
 } from '../../src/lib/repositories/postgresEventFeeRepository.js';
 import { askPaymentDetails } from '../../src/web/host/paymentDetails.js';
 
+import { closeServers, serve } from '../setup/loopbackServer.js';
 import { useIsolatedSchema } from './isolatedSchema.js';
 
 // Requires DATABASE_URL against a throwaway Postgres; skipped otherwise.
@@ -52,6 +53,8 @@ const sleep = (ms: number) =>
       });
     });
 
+    afterEach(closeServers);
+
     afterAll(async () => {
       await locker?.end();
       await pool?.end();
@@ -59,7 +62,7 @@ const sleep = (ms: number) =>
     });
 
     /** One web dyno: the member id is a header, the answer is the page. */
-    function site() {
+    async function site() {
       const app = express();
       app.use(((req, res, next) => {
         Object.assign(res.locals, {
@@ -80,9 +83,10 @@ const sleep = (ms: number) =>
       app.get('/page', (_req, res) => {
         res.json({ item: res.locals.showPaymentDetails === true });
       });
+      const client = await serve(app);
       return async (member: string) => {
         const from = Date.now();
-        const res = await request(app)
+        const res = await client
           .get('/page')
           .set('x-member', member)
           .expect(200);
@@ -94,7 +98,7 @@ const sleep = (ms: number) =>
     }
 
     it('shows for who has details saved, and only for them, also when many ask at once', async () => {
-      const view = site();
+      const view = await site();
       const people = Array.from({ length: 20 }, (_, i) => String(4242 + i));
       const answers = await Promise.all(people.map(view));
       expect(answers.map(({ item }) => item)).toEqual(
@@ -103,7 +107,7 @@ const sleep = (ms: number) =>
     });
 
     it('a locked table: another read answers soon, and every connection comes back', async () => {
-      const view = site();
+      const view = await site();
       await locker.query('BEGIN');
       await locker.query(
         'LOCK TABLE host_pay_handles IN ACCESS EXCLUSIVE MODE',
@@ -138,7 +142,7 @@ const sleep = (ms: number) =>
       await pool.query('DROP TABLE host_pay_handles CASCADE');
       const query = vi.spyOn(pg.Client.prototype, 'query');
       try {
-        const view = site();
+        const view = await site();
         expect((await view(HOST)).item).toBe(false);
         // Not a failed read either: nothing is saved.
         expect(

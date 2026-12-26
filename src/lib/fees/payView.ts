@@ -192,8 +192,9 @@ const plain = (text: string) =>
 function withoutHandles(fee: EventFee, saved: Handles): EventFee {
   const covers = plain(fee.covers);
   const tells = PAY_METHODS.some((method) => {
-    const handle = saved[method];
-    return handle !== undefined && covers.includes(plain(handle));
+    // Only dashes, say: nothing to look for, and '' is in every text.
+    const handle = plain(saved[method] ?? '');
+    return handle !== '' && covers.includes(handle);
   });
   return tells ? { ...fee, covers: '' } : fee;
 }

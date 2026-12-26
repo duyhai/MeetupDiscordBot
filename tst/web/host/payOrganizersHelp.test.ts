@@ -88,6 +88,7 @@ async function world(
     viewer?: string;
     hostCannotSettle?: CannotSettle;
     covers?: string;
+    cashapp?: string;
     refundLine?: EventFee['refundLine'];
   } = {},
 ) {
@@ -101,7 +102,7 @@ async function world(
   );
   const handlesOf = vi.fn(async () => ({
     ...SAMPLE_HANDLES,
-    cashapp: 'samplecash',
+    cashapp: options.cashapp ?? 'samplecash',
   }));
   const now = new Date(
     EVENT_START.getTime() + (situation === 'closed' ? 15 : -2) * 86_400_000,
@@ -320,6 +321,9 @@ describe("the pay page when the host can't settle the fee", () => {
       const { text } = await world('going', 'opened', { viewer });
       expect(text).toContain('Covers: Hot pot and drinks.');
     }
+    // A saved detail of dashes alone has nothing to look for.
+    const dashes = await world('going', 'opened', { cashapp: '-----' });
+    expect(dashes.text).toContain('Covers: Hot pot and drinks.');
   });
 
   it.each(['going', 'closed', 'left', 'cancelled', 'removed'] as const)(
