@@ -303,13 +303,12 @@ export async function recordBan(
   const confirm = `events:${memberId}`;
   const confirmed = input.confirm === confirm;
   if (deps.eventsOf && !confirmed) {
+    // Side by side: neither needs the other, and eventsOf never rejects.
+    const looking = deps.eventsOf({ meetupIds: [memberId], discordIds: [] });
     if (await alreadyBanned(deps, memberId)) {
       return { code: 'already-banned' };
     }
-    const events = await deps.eventsOf({
-      meetupIds: [memberId],
-      discordIds: [],
-    });
+    const events = await looking;
     if (worthAsking(events)) {
       return { code: 'check-events', events, confirm };
     }

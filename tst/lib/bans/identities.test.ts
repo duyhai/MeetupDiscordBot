@@ -562,6 +562,8 @@ describe('adding an account of someone with an event coming up', () => {
         title: 'Sample event',
         eventUrl: '',
         startsAt: '2027-01-09T19:00:00-08:00',
+        endsAt: '2027-01-10T06:00:00.000Z',
+        onNow: false,
         otherHosts: [],
       },
     ],

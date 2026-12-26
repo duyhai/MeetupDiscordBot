@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  BAN_EVENTS_COPY_MS,
+  BAN_EVENTS_AFTER,
+  BAN_EVENTS_FAILED_MS,
   BAN_EVENTS_FEES_MS,
-  BAN_EVENTS_LIVE_MS,
   BAN_EVENTS_READ,
+  BAN_EVENTS_STEP,
   BanEventsDeps,
   readBanEvents,
+  rememberFailure,
 } from '../../../src/lib/bans/events.js';
 import type { HostEvent } from '../../../src/lib/hosts/hostEvents.js';
 import type {
@@ -67,8 +69,9 @@ function setup(over: Partial<BanEventsDeps> = {}) {
     ]),
   };
   const deps = {
+    now: () => new Date('2026-12-25T18:00:00Z'),
     live: vi.fn(async () => LIVE),
-    copy: vi.fn(async (_ids: string[]) => undefined),
+    copy: vi.fn(async (_ids: string[], _since: Date) => undefined),
     linkedMeetupId: vi.fn(async (_id: string) => WREN),
     feesOn: vi.fn(async () => true),
     fees: vi.fn(async () => fees),
@@ -220,7 +223,8 @@ describe('the events someone hosts, before a ban', () => {
     void read(deps).then((answer) => {
       found = answer;
     });
-    await vi.advanceTimersByTimeAsync(BAN_EVENTS_LIVE_MS + BAN_EVENTS_COPY_MS);
+    // Side by side: no longer than Meetup alone is given.
+    await vi.advanceTimersByTimeAsync(BAN_EVENTS_STEP.liveMs);
     expect(found).toEqual({ known: false });
   });
 
@@ -250,5 +254,158 @@ describe('the events someone hosts, before a ban', () => {
       { id: '1', name: '' },
       { id: '2', name: '' },
     ]);
+  });
+
+  it('a payment for several people with no stored amount counts each of them', async () => {
+    const { deps, fees } = setup();
+    fees.paymentsOf.mockResolvedValue([
+      { ...payment('1', 'paid', null), people: 3 },
+      { ...payment('2', 'paid', 2000), people: 2 },
+    ]);
+    const found = await read(deps);
+    expect(found.known && found.events[1].fee?.paidCents).toBe(6500);
+  });
+
+  const COPIED = {
+    at: new Date('2026-12-24T18:00:00Z'),
+    events: [
+      {
+        id: '30',
+        title: 'Sample event 30',
+        dateTime: '2027-01-16T02:30:00.000Z',
+        eventUrl: 'https://www.meetup.com/sample/events/30/',
+        hostIds: [WREN],
+      },
+    ],
+  };
+
+  it('Meetup hanging: the copy and its fees are ready when Meetup is given up on', async () => {
+    const slowly =
+      <T>(value: T) =>
+      () =>
+        new Promise<T>((resolve) => {
+          setTimeout(() => resolve(value), 900);
+        });
+    const { deps, fees } = setup({ live: never, copy: slowly(COPIED) });
+    fees.feesForEvents.mockImplementation(slowly([fee('30')]));
+    let found: unknown;
+    void read(deps).then((answer) => {
+      found = answer;
+    });
+    await vi.advanceTimersByTimeAsync(BAN_EVENTS_STEP.liveMs);
+    expect(found).toMatchObject({
+      known: true,
+      feesKnown: true,
+      events: [{ id: '30', fee: { paidCents: 4500 } }],
+    });
+  });
+
+  it('Meetup answering at once: the copy is never read', async () => {
+    const { deps } = setup();
+    await read(deps);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(deps.copy).not.toHaveBeenCalled();
+  });
+
+  it('after a ban is saved Meetup gets less time', async () => {
+    const { deps } = setup({ live: never, copy: never });
+    const done = vi.fn();
+    void readBanEvents(
+      deps,
+      { meetupIds: [WREN], discordIds: [] },
+      BAN_EVENTS_AFTER,
+    ).then(done);
+    await vi.advanceTimersByTimeAsync(BAN_EVENTS_AFTER.totalMs);
+    expect(done).toHaveBeenCalledWith({ known: false });
+  });
+
+  describe('an event that has started', () => {
+    const NOW = new Date('2027-01-10T05:00:00Z'); // 9 PM on Jan 9
+    const started = (id: string, dateTime: string, duration?: string) => ({
+      ...event(id, dateTime, [[WREN, 'Sample Wren']]),
+      ...(duration !== undefined && { duration }),
+    });
+    const EVENTS = [
+      started('1', '2027-01-09T19:00:00-08:00', 'PT6H'), // to 1 AM
+      started('2', '2027-01-09T19:00:00-08:00', 'PT2H'), // over
+      started('3', '2027-01-09T18:30:00-08:00'), // three hours: to 9:30 PM
+      started('4', '2027-01-09T17:00:00-08:00'), // over
+    ];
+    const expected = [
+      expect.objectContaining({
+        id: '3',
+        onNow: true,
+        endsAt: '2027-01-10T05:30:00.000Z',
+      }),
+      expect.objectContaining({
+        id: '1',
+        onNow: true,
+        endsAt: '2027-01-10T09:00:00.000Z',
+      }),
+    ];
+
+    it.each(['Meetup', 'the copy'])(
+      'is on now until it ends, from %s',
+      async (source) => {
+        const { deps } = setup({
+          now: () => NOW,
+          feesOn: async () => false,
+          ...(source === 'Meetup'
+            ? { live: async () => EVENTS }
+            : {
+                live: down,
+                copy: async (_ids: string[], since: Date) => {
+                  // Early enough for one that has run for days.
+                  expect(since.getTime()).toBeLessThan(
+                    NOW.getTime() - 13 * 86_400_000,
+                  );
+                  return {
+                    at: NOW,
+                    events: EVENTS.map(({ hosts, ...e }) => ({
+                      ...e,
+                      hostIds: hosts.map((h) => h.id),
+                    })),
+                  };
+                },
+              }),
+        });
+        const found = await read(deps);
+        expect(found.known && found.events).toEqual(expected);
+      },
+    );
+  });
+});
+
+describe('a failed answer from Meetup', () => {
+  const START = 1_000_000;
+
+  it('is remembered for 30 seconds, then Meetup is asked again', async () => {
+    let now = START;
+    const ask = vi.fn(down);
+    const memory = rememberFailure(ask, () => now);
+    expect(memory.failed()).toBe(false);
+    await expect(memory.read(1_000)).rejects.toThrow('down');
+    expect(memory.failed()).toBe(true);
+    now += BAN_EVENTS_FAILED_MS - 1;
+    await expect(memory.read(1_000)).rejects.toThrow('a moment ago');
+    expect(ask).toHaveBeenCalledTimes(1);
+    now += 1;
+    await expect(memory.read(1_000)).rejects.toThrow('down');
+    expect(ask).toHaveBeenCalledTimes(2);
+  });
+
+  it('a late one that still comes is used at once', async () => {
+    let answer: (value: string) => void = () => undefined;
+    const ask = vi.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const memory = rememberFailure(ask, () => START);
+    await expect(memory.read(5)).rejects.toThrow();
+    expect(memory.failed()).toBe(true);
+    answer('events');
+    await vi.waitFor(() => expect(memory.failed()).toBe(false));
   });
 });

@@ -7,7 +7,11 @@ import type {
   uploadBanPhoto,
   BanResultCode,
 } from '../../lib/bans/service.js';
-import type { BanAccounts, BanEvents } from '../../lib/bans/events.js';
+import type {
+  BanAccounts,
+  BanEvents,
+  BanEventsTime,
+} from '../../lib/bans/events.js';
 import type {
   addBanIdentity,
   removeBanIdentity,
@@ -192,7 +196,7 @@ export interface BanActions {
   /** May answer with their events to look at first. */
   record(input: Parameters<typeof recordBan>[1]): ReturnType<typeof recordBan>;
   /** The events still to come of a ban's accounts. Never rejects, bounded. */
-  eventsOf(accounts: BanAccounts): Promise<BanEvents>;
+  eventsOf(accounts: BanAccounts, time?: BanEventsTime): Promise<BanEvents>;
   import(
     input: Parameters<typeof importBans>[1],
   ): ReturnType<typeof importBans>;

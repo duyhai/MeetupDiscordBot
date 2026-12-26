@@ -880,11 +880,13 @@ export function fakeBanActions() {
         code: 'recorded',
       }),
     ),
-    eventsOf: vi.fn(async (_accounts: unknown): Promise<BanEvents> => ({
-      known: true,
-      feesKnown: true,
-      events: [],
-    })),
+    eventsOf: vi.fn(
+      async (_accounts: unknown, _time?: unknown): Promise<BanEvents> => ({
+        known: true,
+        feesKnown: true,
+        events: [],
+      }),
+    ),
     import: vi.fn(async (_input: unknown) => ({
       code: 'imported' as const,
       count: 1,

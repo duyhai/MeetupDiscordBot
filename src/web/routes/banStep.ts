@@ -1,3 +1,4 @@
+import { BAN_NAME_MAX } from '../../lib/bans/types.js';
 import type {
   BanEvent,
   BanEventFee,
@@ -84,10 +85,14 @@ function feeLines(event: BanEvent, feesKnown: boolean): SafeHtml | '' {
     }`;
 }
 
+const onNow = (event: BanEvent): SafeHtml | '' => {
+  return event.onNow ? html` <strong>(on now)</strong>` : '';
+};
+
 function eventFacts(event: BanEvent, feesKnown: boolean): SafeHtml {
   const { otherHosts } = event;
   return html`<p>
-    ${eventLink(event)}, ${pacificDateTime(event.startsAt)}<br />${
+    ${eventLink(event)}, ${pacificDateTime(event.startsAt)}${onNow(event)}<br />${
       otherHosts.length === 0
         ? 'They host it alone.'
         : html`Also hosting: ${hostNames(otherHosts)}.`
@@ -116,11 +121,18 @@ function eventsFacts(found: BanEvents): SafeHtml {
     </p>`;
   }
   const { events } = found;
+  const started = events.filter((e) => e.onNow).length;
+  const when =
+    started === 0
+      ? 'coming up'
+      : started === events.length
+        ? 'on now'
+        : 'on now or coming up';
   return html`<p>
       <strong
         >They have
-        ${events.length === 1 ? 'an event' : `${events.length} events`} coming
-        up.</strong
+        ${events.length === 1 ? 'an event' : `${events.length} events`}
+        ${when}.</strong
       >
     </p>
     ${events.map((e) => eventFacts(e, found.feesKnown))}${copyNote(found.copiedAt)}`;
@@ -162,10 +174,14 @@ function ifBannedNow(found: BanEvents): SafeHtml {
     }`;
 }
 
-/** The day of the last event listed. */
+/** The day the last of them ends; one that ends at midnight ends the day before. */
 const lastDay = (found: BanEvents): string | undefined => {
   return found.known && found.events.length > 0
-    ? pacificDate(found.events[found.events.length - 1].startsAt)
+    ? pacificDate(
+        new Date(
+          Math.max(...found.events.map((e) => Date.parse(e.endsAt))) - 1,
+        ),
+      )
     : undefined;
 };
 
@@ -176,9 +192,16 @@ const noteOf = (found: BanEvents, body: SafeHtml): SafeHtml => {
     : html`<div class="note">${body}</div>`;
 };
 
+/** Their name as the look-up found it, as long as a ban may hold; or ''. */
+export const foundName = (events: BanEvents): string => {
+  return events.known
+    ? [...(events.name ?? '').trim()].slice(0, BAN_NAME_MAX).join('')
+    : '';
+};
+
 /** "Ban Sample Wren now, or after the event?" */
 export function banStepTitle(events: BanEvents, typedName: string): SafeHtml {
-  const name = typedName.trim() || (events.known && events.name) || '';
+  const name = typedName.trim() || foundName(events);
   const who = name === '' ? html`this person` : memberText(name);
   if (!events.known) {
     return html`Ban ${who} now?`;
@@ -247,7 +270,7 @@ function leftToDo(event: BanEvent): SafeHtml {
   const { otherHosts, fee } = event;
   const saysPaid = fee?.saysPaid ?? 0;
   return html`<li>
-    ${eventLink(event)}, ${pacificDateTime(event.startsAt)}:
+    ${eventLink(event)}, ${pacificDateTime(event.startsAt)}${onNow(event)}:
     ${
       otherHosts.length === 0
         ? 'find a new host, or cancel it on Meetup.'

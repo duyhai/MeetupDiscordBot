@@ -894,7 +894,7 @@ describe('the events behind Add a ban', () => {
                 id: '10',
                 title: 'Sample event',
                 status: 'ACTIVE',
-                dateTime: '2027-01-09T19:00:00-08:00',
+                dateTime: '2099-01-09T19:00:00-08:00',
                 eventUrl: 'https://www.meetup.com/sample/events/10/',
                 eventHosts: [
                   { member: { id: '9002', name: 'Sample Rowan' } },
@@ -909,6 +909,11 @@ describe('the events behind Add a ban', () => {
     vi.mocked(withOrganizerMeetup).mockImplementation(async (_client, run) =>
       run({ getGroupEvents } as never),
     );
+    const decide = vi
+      .spyOn(productionFeatures(), 'decide')
+      .mockResolvedValue(false);
+    // Long after the failed read an earlier test left behind.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2099-01-01') });
     try {
       const found = await dashboardPageDeps().banActions.eventsOf({
         meetupIds: ['9001'],
@@ -918,9 +923,16 @@ describe('the events behind Add a ban', () => {
         known: true,
         events: [{ id: '10', otherHosts: ['Sample Rowan'] }],
       });
+      // As leadership, so every stage but Off shows who paid.
+      expect(decide).toHaveBeenCalledWith('event-fees', {
+        meetupMemberId: '',
+        leadership: true,
+      });
       // Every upcoming event is asked for, not one host's.
       expect(getGroupEvents.mock.calls[0][1]).toEqual({ status: ['ACTIVE'] });
     } finally {
+      vi.useRealTimers();
+      decide.mockRestore();
       vi.mocked(withOrganizerMeetup).mockReset();
     }
   });

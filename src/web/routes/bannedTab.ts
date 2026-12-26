@@ -19,7 +19,12 @@ import { pacificDate, pacificDateTime } from '../pageKit.js';
 import { PAGE_SIZE, pageNav } from '../paging.js';
 import { collapsible } from '../ui/collapsible.js';
 import { modal } from '../ui/modal.js';
-import { type BanStep, banStepBody, banStepTitle } from './banStep.js';
+import {
+  type BanStep,
+  banStepBody,
+  banStepTitle,
+  foundName,
+} from './banStep.js';
 import {
   type BanIdentities,
   otherAccountTags,
@@ -750,6 +755,7 @@ export function banStep(options: {
   page: number;
 }): { title: SafeHtml; body: SafeHtml } {
   const { step, kept, csrf, place, show, page } = options;
+  const found = foundName(step.events);
   return {
     title: banStepTitle(step.events, kept.memberName ?? ''),
     body: banStepBody({
@@ -769,7 +775,12 @@ export function banStep(options: {
           type="hidden"
           name="bannedOn"
           value="${kept.bannedOn ?? ''}"
-        /><input type="hidden" name="notes" value="${kept.notes ?? ''}" />`,
+        /><input type="hidden" name="notes" value="${kept.notes ?? ''}" />${
+          // Beside the typed name, not in it: "Back to the form" stays as typed.
+          found === ''
+            ? ''
+            : html`<input type="hidden" name="foundName" value="${found}" />`
+        }`,
     }),
   };
 }

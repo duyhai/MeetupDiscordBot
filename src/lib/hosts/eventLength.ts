@@ -2,7 +2,7 @@ import { DEFAULT_EVENT_LENGTH_MS } from '../checkin/service.js';
 
 const MINUTE_MS = 60_000;
 /** Longer than this is not believed: the default length is used instead. */
-const EVENT_LENGTH_MAX_MS = 14 * 24 * 60 * MINUTE_MS;
+export const EVENT_LENGTH_MAX_MS = 14 * 24 * 60 * MINUTE_MS;
 /** ISO 8601, days to seconds: P1D, PT2H, PT2H30M, PT90M, PT7200S. */
 const DURATION =
   /^P(?:(\d{1,3})D)?(?:T(?:(\d{1,4})H)?(?:(\d{1,5})M)?(?:(\d{1,7})(?:\.\d+)?S)?)?$/;

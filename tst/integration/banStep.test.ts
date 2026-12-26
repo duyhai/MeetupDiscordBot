@@ -68,6 +68,7 @@ const WREN = '9001';
       hosts: [{ id: WREN, name: 'Sample Wren' }],
     };
     const eventDeps = (over: Partial<BanEventsDeps> = {}): BanEventsDeps => ({
+      now: () => new Date('2026-12-25T18:00:00Z'),
       live: async () => [EVENT],
       copy: async () => undefined,
       linkedMeetupId: async () => undefined,

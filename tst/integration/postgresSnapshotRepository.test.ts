@@ -449,6 +449,7 @@ const event = (
         NOW,
       );
       await repo.markDeleted('67', NOW);
+      // The audit has not run here: no length is known.
       const found = await repo.upcomingOf(['111', '333'], NOW);
       expect(found?.at).toEqual(NOW);
       expect(found?.events.map((e) => [e.id, e.hostIds])).toEqual([
@@ -456,6 +457,26 @@ const event = (
         ['62', ['222', '111']],
       ]);
       expect((await repo.upcomingOf(['999'], NOW))?.events).toEqual([]);
+      // Asked from earlier on, the one that has started is there too.
+      expect(
+        (await repo.upcomingOf(['111'], days(2)))?.events.map((e) => e.id),
+      ).toEqual(['65', '63', '62']);
+      // Once the audit has run, its last length comes along.
+      await pool.query(
+        'CREATE TABLE event_snapshots (meetup_event_id TEXT, taken_at TIMESTAMPTZ, duration TEXT)',
+      );
+      try {
+        await pool.query(
+          `INSERT INTO event_snapshots VALUES
+             ('63', $1, 'PT2H'), ('63', $2, 'PT6H'), ('62', $2, NULL)`,
+          [days(2), days(1)],
+        );
+        expect(
+          (await repo.upcomingOf(['111'], NOW))?.events.map((e) => e.duration),
+        ).toEqual(['PT6H', undefined]);
+      } finally {
+        await pool.query('DROP TABLE event_snapshots');
+      }
     });
 
     it('flags, reads and clears an undercounted member', async () => {

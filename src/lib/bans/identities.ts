@@ -250,6 +250,14 @@ export async function addBanIdentity(
   const repo = await deps.repository();
   let sawEvents = false;
   if (kind !== 'name') {
+    const lookUp = async () =>
+      deps.eventsOf?.({
+        meetupIds: kind === 'meetup' ? [value] : [],
+        discordIds: kind === 'discord' ? [value] : [],
+      });
+    // Side by side with the other checks (it never rejects), unless this
+    // may be the answer to a check that has already shown them.
+    const looking = input.confirm ? undefined : lookUp();
     const [staff, holders] = await Promise.all([
       staffWarning(deps, kind, value),
       repo.bansHolding(kind, value, banId),
@@ -263,12 +271,7 @@ export async function addBanIdentity(
     sawEvents = input.confirm === withEvents;
     const settled =
       sawEvents || (warnings.length > 0 && input.confirm === base);
-    const events = settled
-      ? undefined
-      : await deps.eventsOf?.({
-          meetupIds: kind === 'meetup' ? [value] : [],
-          discordIds: kind === 'discord' ? [value] : [],
-        });
+    const events = settled ? undefined : await (looking ?? lookUp());
     const ask = events !== undefined && worthAsking(events);
     if (ask) {
       warnings.push({ kind: 'events', events });

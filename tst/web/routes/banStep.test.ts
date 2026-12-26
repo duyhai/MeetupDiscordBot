@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { BanEvents } from '../../../src/lib/bans/events.js';
+import {
+  BAN_EVENTS_AFTER,
+  type BanEvents,
+} from '../../../src/lib/bans/events.js';
+import { BAN_NEXT_STEPS_MS } from '../../../src/web/routes/bans.js';
 import {
   type DashboardPageDeps,
   registerAllProtectedRoutes,
@@ -27,6 +31,8 @@ const HOT_POT = {
   title: 'Sample Hot Pot Dinner',
   eventUrl: 'https://www.meetup.com/sample/events/30/',
   startsAt: '2027-01-15T18:30:00-08:00',
+  endsAt: '2027-01-16T05:30:00.000Z',
+  onNow: false,
   otherHosts: [] as string[],
 };
 const GAMES = {
@@ -34,6 +40,8 @@ const GAMES = {
   title: 'Sample Board Game Night',
   eventUrl: 'https://www.meetup.com/sample/events/10/',
   startsAt: '2027-01-09T19:00:00-08:00',
+  endsAt: '2027-01-10T06:00:00.000Z',
+  onNow: false,
   otherHosts: ['Sample Rowan'],
 };
 const FEE = {
@@ -107,7 +115,11 @@ async function setup(
   const home = await req.get('/dashboard').set('Cookie', cookie);
   const token = /name="_csrf" value="([^"]+)"/.exec(home.text)?.[1] ?? '';
   const get = (path: string) => req.get(path).set('Cookie', cookie);
-  const post = (body: Record<string, string>, path = TAB, csrf = token) =>
+  const post = (
+    body: Record<string, string | string[]>,
+    path = TAB,
+    csrf = token,
+  ) =>
     req
       .post(path)
       .set('Cookie', cookie)
@@ -190,10 +202,10 @@ describe('Add ban, for someone with an event coming up', () => {
     ]) {
       expect(text).toContain(line);
     }
-    expect(banActions.eventsOf).toHaveBeenCalledWith({
-      meetupIds: ['9001'],
-      discordIds: [],
-    });
+    expect(banActions.eventsOf).toHaveBeenCalledWith(
+      { meetupIds: ['9001'], discordIds: [] },
+      expect.objectContaining({ liveMs: BAN_EVENTS_AFTER.liveMs }),
+    );
   });
 
   it("Don't ban yet is a link that saves nothing and says so", async () => {
@@ -290,6 +302,98 @@ describe('Add ban, for someone with an event coming up', () => {
       "We couldn't check their events.",
     );
   });
+
+  it('the typed date goes through the step and into the ban', async () => {
+    const { post, banActions } = await setup(known([GAMES]));
+    const typed = { ...TYPED, bannedOn: '2026-10-01' };
+    const step = await post(typed);
+    expect(hidden(step.text, 'bannedOn')).toBe('2026-10-01');
+    await post({
+      ...typed,
+      bannedOn: hidden(step.text, 'bannedOn') ?? '',
+      confirm: 'events:9001',
+    });
+    expect(banActions.record).toHaveBeenLastCalledWith(
+      expect.objectContaining({ bannedOn: '2026-10-01' }),
+    );
+    expect(dialog((await post({ ...typed, step: 'back' })).text)).toMatch(
+      /name="bannedOn"[^>]*value="2026-10-01"/,
+    );
+  });
+
+  it('a blank name: Ban now sends the name the step found, and Back stays blank', async () => {
+    const { post, banActions } = await setup(
+      known([GAMES], { name: 'Sample "W" Wren' }),
+    );
+    const blank = { ...TYPED, memberName: ' ' };
+    const step = await post(blank);
+    expect(words(step.text)).toContain('Ban Sample "W" Wren now, or after');
+    expect(hidden(step.text, 'memberName')).toBe(' ');
+    expect(hidden(step.text, 'foundName')).toBe('Sample &quot;W&quot; Wren');
+    const found = { foundName: 'Sample "W" Wren' };
+    await post({ ...blank, ...found, confirm: 'events:9001' });
+    expect(banActions.record).toHaveBeenLastCalledWith(
+      expect.objectContaining({ memberName: 'Sample "W" Wren' }),
+    );
+    // A typed name always wins.
+    await post({ ...TYPED, ...found, confirm: 'events:9001' });
+    expect(banActions.record).toHaveBeenLastCalledWith(
+      expect.objectContaining({ memberName: TYPED.memberName }),
+    );
+    const back = await post({ ...blank, ...found, step: 'back' });
+    expect(dialog(back.text)).toMatch(/name="memberName"[^>]*value=" "/);
+  });
+
+  it.each(['confirm', 'step', 'foundName'])(
+    'a repeated %s is refused, and nothing is saved',
+    async (field) => {
+      const { post, banActions } = await setup(known([GAMES]));
+      const res = await post({ ...TYPED, [field]: ['back', 'events:9001'] });
+      expect(res.status).toBe(422);
+      expect(dialog(res.text)).toContain('value="9001"');
+      expect(banActions.record).not.toHaveBeenCalled();
+    },
+  );
+
+  it('an event that is on now says so', async () => {
+    const { get, post } = await setup(known([{ ...GAMES, onNow: true }]));
+    const text = words(dialog((await post(TYPED)).text));
+    expect(text).toContain('They have an event on now.');
+    expect(text).toContain('Jan 9, 2027 7:00 PM (on now)');
+    expect(words((await get(`${TAB}?result=recorded&after=3`)).text)).toContain(
+      'Jan 9, 2027 7:00 PM (on now): remove them as a host',
+    );
+    const both = await setup(known([{ ...GAMES, onNow: true }, HOT_POT]));
+    expect(words((await both.post(TYPED)).text)).toContain(
+      'They have 2 events on now or coming up.',
+    );
+  });
+
+  it.each([
+    ['past midnight in Pacific time', '2027-01-16T09:00:00.000Z', 'Jan 16'],
+    ['at midnight', '2027-01-16T08:00:00.000Z', 'Jan 15'],
+  ])('one that ends %s: after the day it ends', async (_what, endsAt, day) => {
+    // The later start is not always the later end.
+    const { post } = await setup(
+      known([
+        { ...GAMES, endsAt },
+        { ...GAMES, id: '11' },
+      ]),
+    );
+    expect(words(dialog((await post(TYPED)).text))).toContain(
+      `add the ban yourself after ${day}, 2027.`,
+    );
+  });
+
+  it('"Ban recorded." comes within 3 seconds however long the look-ups take', async () => {
+    const { get, banActions } = await setup(known([GAMES]));
+    banActions.eventsOf.mockReturnValue(new Promise(() => undefined));
+    const started = Date.now();
+    const page = await get(`${TAB}?result=recorded&after=3`);
+    expect(Date.now() - started).toBeLessThan(BAN_NEXT_STEPS_MS + 700);
+    expect(words(page.text)).toContain('Ban recorded.');
+    expect(words(page.text)).toContain("We couldn't check their events.");
+  }, 10_000);
 
   it('the ban list down: the step still shows, with Ban now', async () => {
     const { post } = await setup(known([GAMES]), {

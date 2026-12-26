@@ -16,6 +16,8 @@ export interface HostEvent {
   title: string;
   /** ISO, as Meetup sends it. */
   dateTime: string;
+  /** ISO 8601, as Meetup sends it (eventLengthMs reads it); absent when it sent none. */
+  duration?: string;
   eventUrl: string;
   type: EventType;
   hosts: { id: string; name: string }[];
@@ -187,6 +189,7 @@ interface RawEventNode {
   id: string;
   title: string;
   dateTime: string;
+  duration?: unknown;
   eventUrl: string;
   status?: EventStatus | null;
   eventHosts?: { member?: { id?: unknown; name?: unknown } | null }[] | null;
@@ -206,6 +209,7 @@ export function toHostEvent(node: RawEventNode): HostEvent {
     id: String(node.id),
     title,
     dateTime: String(node.dateTime),
+    ...(typeof node.duration === 'string' && { duration: node.duration }),
     eventUrl: String(node.eventUrl ?? ''),
     type: classifyEventType(title),
     counted: countsAsHosted({ title, status: node.status ?? undefined }),

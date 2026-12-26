@@ -852,6 +852,8 @@ describe('someone with an event coming up', () => {
         title: 'Sample event',
         eventUrl: '',
         startsAt: '2027-01-09T19:00:00-08:00',
+        endsAt: '2027-01-10T06:00:00.000Z',
+        onNow: false,
         otherHosts: [],
       },
     ],
@@ -913,15 +915,15 @@ describe('someone with an event coming up', () => {
     expect(await recordBan(deps, recordInput())).toEqual({ code: 'recorded' });
   });
 
-  it('already banned is said at once, not after the step', async () => {
+  it('already banned is said at once, without waiting for their events', async () => {
     const { deps, repo, eventsOf } = withEvents(EVENTS);
+    eventsOf.mockReturnValue(new Promise(() => undefined));
     repo.bansHolding.mockResolvedValue([
       { banId: 3, memberId: '424242', memberName: '', active: true },
     ]);
     expect(await recordBan(deps, recordInput())).toEqual({
       code: 'already-banned',
     });
-    expect(eventsOf).not.toHaveBeenCalled();
   });
 
   it('a failing look at the ban list does not stop the step', async () => {

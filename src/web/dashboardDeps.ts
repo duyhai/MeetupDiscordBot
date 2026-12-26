@@ -60,7 +60,9 @@ import {
   BAN_EVENTS_READ,
   BanAccounts,
   BanEventsDeps,
+  BanEventsTime,
   readBanEvents,
+  rememberFailure,
 } from '../lib/bans/events.js';
 import { PostgresEventFeeRepository } from '../lib/repositories/postgresEventFeeRepository.js';
 import { PostgresSuspensionRepository } from '../lib/repositories/postgresSuspensionRepository.js';
@@ -286,19 +288,22 @@ const workspaceModerationLog = async (entry: LogEntry) => {
 };
 
 /**
- * The ban service bound to its production deps. moderationLog is
- * logModeration: an embed only, allowedMentions { parse: [] }, no content.
+ * One per process: the group's upcoming events are kept 5 minutes, and that
+ * Meetup did not answer for 30 seconds.
  */
-/** One per process: the group's upcoming events are kept 5 minutes. */
 const banGroupEvents = organizerGroupEvents(() => discordClient);
+const banUpcoming = rememberFailure(() =>
+  banGroupEvents({ status: ['ACTIVE'] }),
+);
 
 /** What a ban looks at before it is saved; everything here only reads. */
 const banEventsDeps = (): BanEventsDeps => ({
-  live: () => banGroupEvents({ status: ['ACTIVE'] }),
-  copy: async (memberIds) =>
+  now: () => new Date(),
+  live: (limitMs) => banUpcoming.read(limitMs),
+  copy: async (memberIds, since) =>
     (await PostgresSnapshotRepository.instance()).upcomingOf(
       memberIds,
-      new Date(),
+      since,
       BAN_EVENTS_READ,
     ),
   linkedMeetupId: async (discordUserId) =>
@@ -324,11 +329,15 @@ const banEventsDeps = (): BanEventsDeps => ({
     ),
 });
 
+/**
+ * The ban service bound to its production deps. moderationLog is
+ * logModeration: an embed only, allowedMentions { parse: [] }, no content.
+ */
 function banActions(
   isLeadership: (id: string) => Promise<boolean>,
 ): BanActions {
-  const eventsOf = (accounts: BanAccounts) =>
-    readBanEvents(banEventsDeps(), accounts);
+  const eventsOf = (accounts: BanAccounts, time?: BanEventsTime) =>
+    readBanEvents(banEventsDeps(), accounts, time);
   const deps: BanServiceDeps = {
     eventsOf,
     now: () => new Date(),
@@ -336,8 +345,11 @@ function banActions(
     moderationLog: workspaceModerationLog,
     isLeadership,
     // A blank Name on Add ban: the member's name from the group roster
-    // (current members only; someone already removed stays blank).
-    meetupMemberName,
+    // (current members only; someone already removed stays blank). Not asked
+    // while Meetup is known not to answer: the ban is saved without it.
+    meetupMemberName: async (memberId) => {
+      return banUpcoming.failed() ? undefined : meetupMemberName(memberId);
+    },
   };
   const identityDeps: BanIdentityDeps = {
     eventsOf,

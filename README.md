@@ -353,8 +353,13 @@ imported; ones already stored stay as they are and can still be lifted.
     not say who is the host and who a co-host. The list is kept for 5 minutes.
     When Meetup does not answer, the daily copy is used and the page gives its
     date; when that has nothing either, the page says the events couldn't be
-    checked. Every look-up has its own time limit, and "Ban now" does none.
-    Drafts are not looked at.
+    checked. Drafts are not looked at. An event that has started counts, marked
+    "on now", until its start plus its length (three hours when unknown).
+  - *How long it may take.* Before saving, Meetup gets 5 seconds and the whole
+    look at most 7, with the copy read beside a slow Meetup. "Ban now" does no
+    look-up of events. After saving, "Ban recorded." comes with the next steps
+    within 3 seconds, or says the events couldn't be checked. That Meetup did
+    not answer is remembered for 30 seconds.
   - *Fees* (only while `event-fees` is not Off). Names of people the host marked
     as paid; people who only say they paid are counted. Another host's fee shows
     its price only. The host's payment details are never shown here. The site

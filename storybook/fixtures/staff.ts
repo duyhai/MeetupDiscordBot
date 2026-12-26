@@ -1448,6 +1448,8 @@ export function banEvents(memberId: string): BanEvents {
     title: 'Sample Board Game Night',
     eventUrl: 'https://www.meetup.com/sample-group/events/701/',
     startsAt: '2027-01-10T03:00:00Z',
+    endsAt: '2027-01-10T06:00:00.000Z',
+    onNow: false,
     otherHosts: ['Sample Rowan'],
   };
   const hotPot = {
@@ -1455,6 +1457,8 @@ export function banEvents(memberId: string): BanEvents {
     title: 'Sample Hot Pot Dinner',
     eventUrl: 'https://www.meetup.com/sample-group/events/702/',
     startsAt: '2027-01-16T02:30:00Z',
+    endsAt: '2027-01-16T05:30:00.000Z',
+    onNow: false,
     otherHosts: [],
   };
   if (memberId === '6103') {

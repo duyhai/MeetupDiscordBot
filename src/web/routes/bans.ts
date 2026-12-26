@@ -10,7 +10,7 @@ import {
 import { dashboardLocals } from '../dashboardRouter.js';
 import { SafeHtml, html, localUrl } from '../html.js';
 import { sniffImageType } from '../images.js';
-import type { BanEvents } from '../../lib/bans/events.js';
+import { BAN_EVENTS_AFTER, type BanEvents } from '../../lib/bans/events.js';
 import { BanState } from '../../lib/bans/types.js';
 import { pacificToday } from '../../lib/helpers/suspensionList.js';
 import {
@@ -69,6 +69,9 @@ export const BAN_REQUEST_DEADLINE_MS = 20_000;
  */
 export const BAN_REFUSED_LOAD_MS = 2_500;
 
+/** What is left to do after a ban is read in this long, or said to be unknown. */
+export const BAN_NEXT_STEPS_MS = 3_000;
+
 /** At most this many refused rows are listed; the rest are counted. */
 const IMPORT_ERRORS_SHOWN = 10;
 
@@ -122,6 +125,8 @@ export interface BannedPageRender {
   kept?: BanKept;
   /** See BannedTabView.notActive. */
   notActive?: boolean;
+  /** What is left to do after a ban, under the notice; never rejects. */
+  steps?: Promise<SafeHtml | ''>;
   /** See BannedTabView.step; `kept` is then given too. */
   step?: BanStep;
 }
@@ -163,10 +168,16 @@ export async function renderBannedPage(
   };
   // This list page, for an answer to a POST: a state and a page number only.
   const address = localUrl(bannedTabPath({ show: view.show, page: view.page }));
+  const [loaded, leader, steps] = await Promise.all([
+    loadOptional('Bans', read, kept && BAN_REFUSED_LOAD_MS),
+    view.leader,
+    view.steps ?? '',
+  ]);
+  const notice = html`${view.notice}${steps}`;
   const withoutList = () => {
     if (kept === undefined) {
       // What was just saved is said even when the list cannot be read.
-      unavailable(res, 'Bans', view.notice);
+      unavailable(res, 'Bans', notice);
       return;
     }
     if (view.step) {
@@ -204,10 +215,6 @@ export async function renderBannedPage(
       </div>`,
     });
   };
-  const [loaded, leader] = await Promise.all([
-    loadOptional('Bans', read, kept && BAN_REFUSED_LOAD_MS),
-    view.leader,
-  ]);
   if (!loaded.ok) {
     withoutList();
     return;
@@ -239,7 +246,11 @@ export async function renderBannedPage(
         rows,
         counts: banCounts,
         page,
-        notice: missing ? banNotFoundNotice(linked) : view.notice,
+        notice: missing
+          ? banNotFoundNotice(linked)
+          : view.steps === undefined
+            ? view.notice
+            : notice,
         leader,
         csrf: dashboardLocals(res).session.csrfToken,
         today,
@@ -443,11 +454,12 @@ export function registerBanRoutes(
     }
     const unknown: BanEvents = { known: false };
     try {
-      const accounts = await withDeadline(BAN_REFUSED_LOAD_MS, async () => {
+      return await withDeadline(BAN_NEXT_STEPS_MS, async () => {
+        const until = Date.now() + BAN_NEXT_STEPS_MS;
         const bans = await deps.bans();
         const place = await bans.placeOf(banId);
         if (place?.state !== 'active') {
-          return undefined;
+          return '';
         }
         const [ban] = await bans.listPage({
           state: 'active',
@@ -455,19 +467,27 @@ export function registerBanRoutes(
           limit: 1,
         });
         if (ban?.id !== banId) {
-          return undefined;
+          return '';
         }
         const others = (await bans.identitiesOf([banId])).get(banId) ?? [];
         const valuesOf = (kind: string) =>
           others.filter((i) => i.kind === kind).map((i) => i.value);
-        return {
+        const accounts = {
           meetupIds: [ban.memberId, ...valuesOf('meetup')],
           discordIds: valuesOf('discord'),
         };
+        // A little under what is left, so that what was found is not lost.
+        const totalMs = Math.min(
+          BAN_EVENTS_AFTER.totalMs,
+          Math.max(0, until - Date.now() - 200),
+        );
+        return banNextSteps(
+          await deps.banActions.eventsOf(accounts, {
+            ...BAN_EVENTS_AFTER,
+            totalMs,
+          }),
+        );
       });
-      return accounts === undefined
-        ? ''
-        : banNextSteps(await deps.banActions.eventsOf(accounts));
     } catch (error: unknown) {
       logger.warn(
         `Next steps after a ban failed: ${error instanceof Error ? error.name : 'Error'}`,
@@ -521,12 +541,14 @@ export function registerBanRoutes(
       after !== undefined &&
       typeof result === 'string' &&
       (result.startsWith('recorded') || result === 'identity-added')
-        ? await nextSteps(session.userId, after)
-        : '';
+        ? nextSteps(session.userId, after)
+        : undefined;
     await renderBannedPage(res, deps, {
       show: parseBanShow(req.query.show),
       page: parsePage(req.query.page),
-      notice: html`${notice}${steps}`,
+      notice,
+      // Beside the list, not before it.
+      ...(steps !== undefined && { steps }),
       leader,
       open: banOpenFor(req.query.result, req.query.open),
     });
@@ -602,6 +624,7 @@ export function registerBanRoutes(
         'bannedOn',
         'notes',
         'confirm',
+        'foundName',
         'step',
       ])
     ) {
@@ -626,6 +649,10 @@ export function registerBanRoutes(
         // Always the session's user, never a form field.
         actor: session.userId,
         ...kept,
+        // Left blank: the name the step found, checked as typed text is.
+        ...(!kept.memberName?.trim() && {
+          memberName: text(body, 'foundName') ?? kept.memberName,
+        }),
         confirm: text(body, 'confirm'),
         leadershipConfirmed: true,
       }),
