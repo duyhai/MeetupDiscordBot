@@ -36,6 +36,7 @@ import {
 import { HostSession } from './hostSession.js';
 import {
   PAY_PAGE,
+  PAGE_UNAVAILABLE,
   RSVP_UNAVAILABLE,
   payNotFoundBody,
   payPageBody,
@@ -57,6 +58,8 @@ export interface PayRouteDeps {
    * (503), never "No pay page here" (404).
    */
   features: Pick<DecidingFeatureService, 'decide'>;
+  /** As PayViewDeps.hostCannotSettle. */
+  hostCannotSettle: PayViewDeps['hostCannotSettle'];
   /** Page views per person; default 60 a minute. */
   limiter?: FixedWindowLimiter;
   /** The clock for "14 days after the event"; Date.now when left out. */
@@ -118,6 +121,14 @@ async function viewFor(
       fees: store,
       rsvps: deps.rsvps,
       visible: payVisibility(deps.features),
+      hostCannotSettle: async (hostMemberId) => {
+        try {
+          return await deps.hostCannotSettle(hostMemberId);
+        } catch (error: unknown) {
+          logger.warn('Pay page check failed');
+          throw error;
+        }
+      },
       now: deps.now,
     },
     slug,
@@ -257,7 +268,8 @@ async function showPayPage(
     view.kind === 'unavailable' ? 503 : 200,
     'Event fee',
     body,
-    view.kind === 'pay' || view.kind === 'host-preview'
+    (view.kind === 'pay' || view.kind === 'host-preview') &&
+      !view.event.askOrganizers
       ? FEE_COPY_SCRIPT
       : undefined,
   );
@@ -340,7 +352,12 @@ export function registerPayActions(
         return;
       }
       if (view.kind === 'unavailable' || !view.store) {
-        refuse(503, `${RSVP_UNAVAILABLE}. Nothing was changed.`);
+        refuse(
+          503,
+          view.kind === 'unavailable' && view.cannotOpen
+            ? `${PAGE_UNAVAILABLE}. Please try again in a few minutes. Nothing was changed.`
+            : `${RSVP_UNAVAILABLE}. Nothing was changed.`,
+        );
         return;
       }
       if (view.kind === 'cancelled' || view.kind === 'cancelled-public') {
@@ -354,7 +371,9 @@ export function registerPayActions(
         refuse(
           409,
           `This event was ${HANDLES_SHOWN_DAYS} or more days ago, so this can no longer be changed here. ` +
-            'Message your host about the fee.',
+            (view.event.askOrganizers
+              ? "Message the group's organizers on Meetup about the fee."
+              : 'Message your host about the fee.'),
         );
         return;
       }

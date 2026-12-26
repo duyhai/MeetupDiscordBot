@@ -385,7 +385,7 @@ export type HostErrorStatus = keyof typeof HOST_ERROR_MESSAGES;
 export const PAY_LINK_REFUSED_MESSAGE =
   "We can't open this pay link for you right now. If you are going to the event, check that " +
   "you signed in with the Meetup account you RSVP'd with, then open the link again. " +
-  'If you have already paid, message the host on Meetup.';
+  "If you have already paid, message the host or the group's organizers on Meetup.";
 
 export function hostErrorPage(
   status: HostErrorStatus,

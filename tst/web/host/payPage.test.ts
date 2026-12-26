@@ -142,6 +142,7 @@ async function setup(
     fees: async () => fake.store,
     rsvps,
     features: { decide: enabled },
+    hostCannotSettle: async () => false,
     limiter: options.limiter,
     now: options.payNow ?? (() => NOW.getTime()),
   };
@@ -1892,6 +1893,7 @@ describe('no-store on the pay page, from two places', () => {
         fees: async () => fake.store,
         rsvps: fakeRsvps({ [EVENT_ID]: facts('going') }),
         features: { decide: async () => true },
+        hostCannotSettle: async () => false,
         now: () => NOW.getTime(),
       },
     );

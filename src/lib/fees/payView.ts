@@ -13,6 +13,11 @@ export interface EventHeader {
   /** Undefined when Meetup no longer lists them, or gives no name. */
   hostName: string | undefined;
   eventUrl: string;
+  /**
+   * The host cannot settle this fee now (PayViewDeps.hostCannotSettle): the
+   * page hides how to pay and names the group's organizers as who to message.
+   */
+  askOrganizers?: true;
 }
 
 /** Who is looking: a signed-in person, by Meetup member id. */
@@ -84,7 +89,12 @@ export type PayView =
       covers: string;
       payByDays: number;
     }
-  | { kind: 'unavailable'; event?: EventHeader }
+  | {
+      kind: 'unavailable';
+      event?: EventHeader;
+      /** Not about their RSVP: the page itself cannot be shown now. */
+      cannotOpen?: true;
+    }
   | { kind: 'not-going'; event: EventHeader; amountCents: number }
   | { kind: 'waitlist'; event: EventHeader; amountCents: number }
   | {
@@ -120,6 +130,12 @@ export interface PayViewDeps {
    * Rejects when the flag cannot be read: that is "try again", not "no".
    */
   visible: (viewer: PayViewer | undefined, hostId: string) => Promise<boolean>;
+  /**
+   * Whether the fee's host cannot settle it now. Rejects when it cannot tell,
+   * or takes too long: that is "try again", never "no". Asked at most once
+   * per view.
+   */
+  hostCannotSettle: (hostMemberId: string) => Promise<boolean>;
   /** The clock; Date.now when left out. */
   now?: () => number;
 }
@@ -163,6 +179,24 @@ function tickedHandles(fee: EventFee, saved: Handles): Handles {
     }
   }
   return out;
+}
+
+/** Letters and digits only: how a detail is typed does not hide it. */
+const plain = (text: string) =>
+  text
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]/gu, '');
+
+/** The fee with no "Covers" when the host wrote a saved detail into it. */
+function withoutHandles(fee: EventFee, saved: Handles): EventFee {
+  const covers = plain(fee.covers);
+  const tells = PAY_METHODS.some((method) => {
+    // Only dashes, say: nothing to look for, and '' is in every text.
+    const handle = plain(saved[method] ?? '');
+    return handle !== '' && covers.includes(handle);
+  });
+  return tells ? { ...fee, covers: '' } : fee;
 }
 
 export async function payView(
@@ -209,6 +243,16 @@ export async function payView(
     hostName: named?.name === NO_NAME ? undefined : named?.name,
     eventUrl: rsvps.eventUrl,
   };
+  if (viewer || rsvps.cancelled || fee.state !== 'active') {
+    // Every other page says how to pay the host, or to message them.
+    try {
+      if (await deps.hostCannotSettle(hostId)) {
+        event.askOrganizers = true;
+      }
+    } catch {
+      return { kind: 'unavailable', cannotOpen: true };
+    }
+  }
   if (rsvps.cancelled) {
     // Cancelled on Meetup: there is nothing to pay any more. Someone who
     // has a payment row sees that, with their code, whether or not the fee
@@ -247,11 +291,23 @@ export async function payView(
   const viewerId = viewer.meetupMemberId;
   try {
     if (viewerId === hostId) {
+      if (event.askOrganizers) {
+        return { kind: 'unavailable', cannotOpen: true };
+      }
       const handles = tickedHandles(fee, await deps.fees.handlesOf(hostId));
       return { kind: 'host-preview', event, fee, own: true, handles };
     }
     if (rsvps.hostIds.includes(viewerId)) {
-      return { kind: 'host-preview', event, fee, own: false, handles: {} };
+      const shown = event.askOrganizers
+        ? withoutHandles(fee, await deps.fees.handlesOf(hostId))
+        : fee;
+      return {
+        kind: 'host-preview',
+        event,
+        fee: shown,
+        own: false,
+        handles: {},
+      };
     }
     const standing = rsvps.standingOf(viewerId);
     if (standing.status !== 'going') {
@@ -294,7 +350,8 @@ export async function payView(
       viewerId,
       standing.people,
     );
-    const handles = tickedHandles(fee, await deps.fees.handlesOf(hostId));
+    const saved = await deps.fees.handlesOf(hostId);
+    const handles = event.askOrganizers ? {} : tickedHandles(fee, saved);
     // Refunded and going (again): what they would pay now, not what they
     // were given back.
     const people =
@@ -308,7 +365,7 @@ export async function payView(
     return {
       kind: 'pay',
       event,
-      fee,
+      fee: event.askOrganizers ? withoutHandles(fee, saved) : fee,
       handles,
       code: payment.code,
       people,

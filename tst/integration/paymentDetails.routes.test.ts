@@ -150,6 +150,7 @@ const HOUR = 60 * 60 * 1000;
             fees,
             rsvps,
             features,
+            hostCannotSettle: async () => false,
             now: () => at.getTime(),
           }),
       });

@@ -100,6 +100,7 @@ async function textOf(
           }),
         ),
       visible: async () => true,
+      hostCannotSettle: async () => false,
       now: () => now,
     },
     SLUG,
