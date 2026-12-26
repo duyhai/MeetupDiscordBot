@@ -21,6 +21,8 @@ import { ORIGIN, closeServers, makeApp, signIn } from '../dashboardHarness.js';
 import {
   PAGE_NOW,
   SEPT,
+  banRow,
+  fakeBans,
   fakeOrganizerDeps,
   fakePageDeps,
   fakeSnapshots,
@@ -147,6 +149,8 @@ interface Options {
   decide?: (input: DecideMarkInput) => Promise<string>;
   forgive?: (input: ForgiveMarkInput) => Promise<string>;
   memberIdOf?: (discordUserId: string) => Promise<string | undefined>;
+  /** Members with an active ban. */
+  banned?: string[];
   /** false: production before this part existed. */
   wired?: boolean;
 }
@@ -206,6 +210,12 @@ async function setup(options: Options = {}) {
           suspensions: async () =>
             fakeSuspensions({}, [], options.records ?? []),
           staffNames: async () => ({ [LEAD]: 'Sample Lead' }),
+          bans: async () =>
+            fakeBans({
+              active: (options.banned ?? []).map((memberId) =>
+                banRow({ id: 1, memberId }),
+              ),
+            }),
           ...(options.wired !== false && {
             noShowMarks: {
               on: async () => options.on ?? true,
@@ -1174,6 +1184,8 @@ describe('forgiving a no-show from a card', () => {
     const TEXT =
       'Our site and Meetup disagree about a no-show this suspension depends on. ' +
       'The Leadership Team needs to answer that first. Nothing was recorded.';
+    /** A line only the suspension message has. */
+    const MESSAGE = 'class="copy"';
     const record = {
       action: 'record_suspension',
       confirm: 'yes',
@@ -1188,14 +1200,17 @@ describe('forgiving a no-show from a card', () => {
       differences: [difference()],
     };
 
-    it('nobody is suspended from here, and leadership gets the way to the answer', async () => {
+    it('nobody is suspended from here, and leadership gets the way back to the card', async () => {
       const { get, post, actions } = await setupCard({
         payload: two,
         live: { marks: here },
       });
       const confirm = await get(SUSPEND);
       expect(confirm.text).toContain(TEXT);
-      expect(confirm.raw).toContain(`href="${MONTH}#marks"`);
+      expect(confirm.raw).toMatch(
+        /href="\/dashboard\/no-shows\/2026-09\?row=1#acted"\s*>Answer on the card</,
+      );
+      expect(confirm.raw).not.toContain(MESSAGE);
       expect(confirm.raw).not.toContain('value="record_suspension"');
       const res = await post(`${MONTH}/rows/1`, record);
       expect(res.headers.location).toBe(
@@ -1205,12 +1220,12 @@ describe('forgiving a no-show from a card', () => {
       const card = cardOf(
         (await get(`${MONTH}?result=needs-answer&row=1`)).raw,
       );
-      expect(words(card)).toContain(`${TEXT} See marks that differ`);
+      expect(words(card)).toContain(TEXT);
       // It counts all the same.
       expect(words(card)).toContain('Counted no-shows: 2');
     });
 
-    it('a moderator who opens that address reads it without the link', async () => {
+    it('a moderator who opens that address reads it too', async () => {
       const { get } = await setupCard({
         payload: two,
         live: { marks: here },
@@ -1219,6 +1234,346 @@ describe('forgiving a no-show from a card', () => {
       const page = await get(`${MONTH}?result=needs-answer&row=1`);
       expect(page.text).toContain(TEXT);
       expect(page.raw).not.toContain('#marks"');
+    });
+
+    const ASK =
+      'Was Sample Casey at Sample Board Games, Sep 13? Our site says here, Meetup says no-show. ' +
+      "It counts as a no-show for now, and they can't be suspended until";
+    const waiting = async (over: Options = {}) => {
+      const all = await setupCard({
+        payload: two,
+        live: { marks: here },
+        ...over,
+      });
+      const { raw, text } = await all.get(MONTH);
+      return { ...all, page: text, raw: cardOf(raw), text: words(cardOf(raw)) };
+    };
+    /** Each answer the card offers, by its button's full name. */
+    const buttons = (raw: string) =>
+      [
+        ...raw.matchAll(
+          /<button type="submit" class="ghost" aria-label="([^"]*)"/g,
+        ),
+      ]
+        .map(([, name]) => name)
+        .filter((name) => !name.startsWith('Forgive'));
+
+    it.each<[string, boolean | Error, string, number]>([
+      ['leadership answers there', true, 'you answer.', 2],
+      ['a moderator reads who does', false, 'the Leadership Team answers.', 0],
+      [
+        'Discord cannot say who is asking: as a moderator',
+        new Error('down'),
+        'the Leadership Team answers.',
+        0,
+      ],
+    ])('the card asks: %s', async (_who, leader, end, offered) => {
+      const { raw, text } = await waiting({ leader });
+      expect(text).toContain(`${ASK} ${end}`);
+      expect(text).not.toContain('1 no-show counts though');
+      expect(buttons(raw)).toHaveLength(offered);
+      expect(raw.includes('name="counts"')).toBe(offered > 0);
+    });
+
+    it.each<[string, Partial<WorkspaceRow>]>([
+      ['new', {}],
+      ['on hold', { status: 'on_hold' }],
+      ['skipped', { status: 'skipped' }],
+      ['voided', { status: 'voided' }],
+    ])('%s: no message and no way to record until then', async (_s, over) => {
+      for (const leader of [true, false]) {
+        // eslint-disable-next-line no-await-in-loop
+        const { raw, text } = await waiting({
+          leader,
+          row: { ...row, ...over },
+        });
+        expect(text).toContain(ASK);
+        expect(raw).not.toContain('Suspend member');
+        expect(raw).not.toContain('Record suspension');
+        expect(raw).not.toContain('data-copy-box');
+        expect(raw).not.toContain(MESSAGE);
+        expect(raw).not.toContain('value="record_suspension"');
+        expect(raw).not.toContain('Open on Meetup');
+      }
+    });
+
+    it('the message is there again once it is counted', async () => {
+      const { raw, text } = await waiting({
+        live: { marks: here, decisions: [decision()] },
+      });
+      expect(raw).toContain(MESSAGE);
+      expect(text).toContain('Suspend member');
+      expect(text).not.toContain('Was Sample Casey at');
+    });
+
+    it('a suspended card asks nothing: today’s note, and its own message', async () => {
+      const { raw, text } = await waiting({
+        row: { ...row, status: 'suspended', suspensionRecordId: 5 },
+        records: [
+          suspensionRecord({
+            id: 5,
+            memberId: '1001',
+            suspendedAt: new Date('2026-09-20T00:00:00Z'),
+          }),
+        ],
+      });
+      expect(text).toContain('1 no-show counts though');
+      expect(text).toContain('Suspension message');
+      expect(raw).not.toContain('name="counts"');
+    });
+
+    it('two it depends on: one question each, and the rest said once', async () => {
+      const report = {
+        ...suspension([ONE, { ...HIKE, source: 'meetup' }, THREE]),
+        differences: [difference(), difference({ event: HIKE })],
+      };
+      const live = {
+        marks: [
+          mark('9005', '1001', 'here'),
+          mark('9019', '1001', 'here'),
+          mark('9026', '1001', 'no-show'),
+        ],
+      };
+      const lead = await waiting({ payload: report, live });
+      expect(lead.text).toContain(
+        "2 no-shows need an answer. They count for now, and Sample Casey can't be suspended until you answer. " +
+          'Was Sample Casey at Sample Board Games, Sep 13? Our site says here, Meetup says no-show.',
+      );
+      expect(lead.text).toContain(
+        'Was Sample Casey at Sample Hike, Sep 19? Our site says here, Meetup says no-show.',
+      );
+      expect(lead.text.split("can't be suspended")).toHaveLength(2);
+      expect(buttons(lead.raw)).toEqual([
+        'Count as a no-show, Sample Casey, Sample Board Games',
+        'They were there, Sample Casey, Sample Board Games',
+        'Count as a no-show, Sample Casey, Sample Hike',
+        'They were there, Sample Casey, Sample Hike',
+      ]);
+      const mod = await waiting({ payload: report, live, leader: false });
+      expect(mod.text).toContain(
+        "Sample Casey can't be suspended until the Leadership Team answers.",
+      );
+      expect(buttons(mod.raw)).toEqual([]);
+    });
+
+    it('one it does not depend on keeps its note', async () => {
+      // Two older ones count, one of them open; only the month's own decides.
+      const older = [
+        { ...event('8001', 'Sample Old One', '01'), source: 'both' as const },
+        { ...event('8002', 'Sample Old Two', '02'), source: 'both' as const },
+        {
+          ...event('8003', 'Sample Old Three', '03'),
+          source: 'meetup' as const,
+        },
+      ];
+      const { raw, text } = await waiting({
+        payload: {
+          ...suspension([ONE, ...older]),
+          differences: [difference(), difference({ event: older[2] })],
+          siteRead: { ...siteRead, eventIds: ['9005'] },
+        },
+        live: {
+          marks: [
+            mark('9005', '1001', 'here'),
+            mark('8001', '1001', 'no-show'),
+            mark('8002', '1001', 'no-show'),
+            mark('8003', '1001', 'here'),
+          ],
+        },
+      });
+      expect(text).toContain(`${ASK} you answer.`);
+      expect(text).toContain(
+        '1 no-show counts though our site and Meetup differ: Sample Old Three, Sep 3.',
+      );
+      expect(buttons(raw)).toHaveLength(2);
+    });
+
+    it('the switch Off: the card of before', async () => {
+      const off = await waiting({ live: undefined });
+      expect(off.text).toContain('Suspend member');
+      expect(off.text).not.toContain('Was Sample Casey at');
+      expect(off.text).not.toContain(UNREAD);
+      expect(off.raw).toContain(MESSAGE);
+      const before = await waiting({ wired: false });
+      const strip = (raw: string) =>
+        raw.replace(/name="_csrf" value="[^"]*"/g, '');
+      expect(strip(off.raw)).toBe(strip(before.raw));
+    });
+
+    const UNREAD =
+      "We can't check right now whether this suspension waits for an answer. Reload in a minute.";
+
+    it.each<[string, Partial<WorkspaceRow>, boolean]>([
+      ['new, leadership', {}, true],
+      ['new, a moderator', {}, false],
+      ['on hold', { status: 'on_hold' }, true],
+      ['skipped', { status: 'skipped' }, true],
+      ['voided', { status: 'voided' }, true],
+    ])(
+      'marks that cannot be read: no message and no way to record: %s',
+      async (_who, over, leader) => {
+        const { raw, text } = await waiting({
+          live: new Error('down'),
+          leader,
+          row: { ...row, ...over },
+        });
+        expect(text).toContain(UNREAD);
+        expect(text).not.toContain('Suspend member');
+        expect(text).not.toContain('Open on Meetup');
+        expect(raw).not.toContain('data-copy-box');
+        expect(raw).not.toContain(MESSAGE);
+        expect(raw).not.toContain('value="record_suspension"');
+      },
+    );
+
+    it('marks that cannot be read: a suspended card, a warning, and a report from Meetup alone stay as they are', async () => {
+      const live = new Error('down');
+      const suspended = await waiting({
+        live,
+        row: { ...row, status: 'suspended', suspensionRecordId: 5 },
+        records: [
+          suspensionRecord({
+            id: 5,
+            memberId: '1001',
+            suspendedAt: new Date('2026-09-20T00:00:00Z'),
+          }),
+        ],
+      });
+      expect(suspended.text).toContain('Suspension message');
+      expect(suspended.text).not.toContain(UNREAD);
+      const warning = await waiting({
+        live,
+        payload: payload(),
+        row: { classification: 'warning' },
+      });
+      expect(warning.raw).toContain(MESSAGE);
+      expect(warning.text).not.toContain(UNREAD);
+      const meetupOnly = await waiting({
+        live,
+        payload: { ...two, siteRead: undefined },
+      });
+      expect(meetupOnly.text).toContain('Suspend member');
+      expect(meetupOnly.text).not.toContain(UNREAD);
+    });
+
+    it.each([true, false])(
+      'a banned person: the older note, no question, still no message (leader: %s)',
+      async (leader) => {
+        const { raw, text } = await waiting({ leader, banned: ['1001'] });
+        expect(text).toContain('Banned');
+        expect(text).toContain('1 no-show counts though');
+        expect(text).not.toContain("can't be suspended until");
+        expect(text).not.toContain('Was Sample Casey at');
+        expect(raw).not.toContain('name="counts"');
+        expect(raw).not.toContain(MESSAGE);
+        expect(text).not.toContain('Suspend member');
+      },
+    );
+
+    /** What pressing one of the card's two buttons sends. */
+    const pressed = (
+      raw: string,
+      counts: 'yes' | 'no',
+    ): Record<string, string> => {
+      const form = (raw.match(/<form[\s\S]*?<\/form>/g) ?? []).find((f) =>
+        new RegExp(`name="counts"\\s+value="${counts}"`).test(f),
+      );
+      const sent: Record<string, string> = {};
+      for (const [, name, value] of (form ?? '').matchAll(
+        /name="([^"]+)"\s+value="([^"]*)"/g,
+      )) {
+        if (name !== '_csrf') {
+          sent[name] = value;
+        }
+      }
+      return sent;
+    };
+
+    it.each([
+      ['yes', 'counted', true],
+      ['no', 'were-there', false],
+    ] as const)(
+      'answered %s: saved as any answer, and back to the same card',
+      async (counts, code, yes) => {
+        const { post, decide, raw } = await waiting();
+        const res = await post(MARKS, pressed(raw, counts));
+        expect(res.headers.location).toBe(`${MONTH}?mark=${code}&row=1#acted`);
+        expect(decide).toHaveBeenCalledExactlyOnceWith({
+          period: SEPT,
+          eventId: '9005',
+          memberId: '1001',
+          counts: yes,
+          meetupSaid: 'no-show',
+          siteSaid: 'here',
+          version: 0,
+          by: '123456789012345678',
+          leadershipConfirmed: true,
+        });
+      },
+    );
+
+    it('the card says what the answer did', async () => {
+      const counted = await setupCard({
+        payload: two,
+        live: { marks: here, decisions: [decision()] },
+      });
+      const yes = cardOf(
+        (await counted.get(`${MONTH}?mark=counted&row=1`)).raw,
+      );
+      expect(words(yes)).toContain(
+        'Saved. It counts as a no-show. To change that, see marks that differ.',
+      );
+      expect(yes).toContain('href="#marks"');
+      expect(words(yes)).toContain('Suspend member');
+      const gone = await setupCard({
+        payload: { ...two, siteRead: { ...siteRead, eventIds: ['9005'] } },
+        live: { marks: here, decisions: [decision({ counts: false })] },
+      });
+      const no = words(
+        cardOf((await gone.get(`${MONTH}?mark=were-there&row=1`)).raw),
+      );
+      expect(no).toContain(
+        'Saved. They were there, so it does not count. To change that, see marks that differ.',
+      );
+      expect(no).toContain(
+        "No no-show from this month counts any more. The card leaves this month's report when it is built again",
+      );
+      expect(no).not.toContain('Suspend member');
+    });
+
+    it('a moderator who sends it, a stale page: nothing saved, back to the card', async () => {
+      const { raw } = await waiting();
+      const mod = await setupCard({
+        payload: two,
+        live: { marks: here },
+        leader: false,
+      });
+      const refused = await mod.post(MARKS, pressed(raw, 'yes'));
+      expect(refused.headers.location).toBe(
+        `${MONTH}?mark=not-leadership&row=1#acted`,
+      );
+      expect(mod.decide).not.toHaveBeenCalled();
+      const late = await setupCard({
+        payload: two,
+        live: { marks: here },
+        decide: async () => 'stale',
+      });
+      const res = await late.post(MARKS, pressed(raw, 'no'));
+      expect(res.status).toBe(409);
+      expect(res.text).toContain('Nothing was saved.');
+      expect(res.text).toContain(`href="${MONTH}?row=1#acted"`);
+    });
+
+    it('the word about it survives a card that moved or cannot be found', async () => {
+      const { get, workspace } = await waiting();
+      workspace.rowPosition.mockResolvedValue(999);
+      const moved = await get(`${MONTH}?mark=were-there&row=1`);
+      expect(moved.status).toBe(303);
+      const lost = await get(`${MONTH}?mark=were-there&page=20&row=1`);
+      expect(lost.text).toContain('Saved. They were there');
+      expect(lost.raw).toMatch(
+        /\?mark=were-there&(amp;)?page=20&(amp;)?row=1#acted/,
+      );
     });
 
     it('the same from the pop-up on the card', async () => {

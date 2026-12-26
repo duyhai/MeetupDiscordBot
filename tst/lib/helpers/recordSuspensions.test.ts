@@ -106,7 +106,7 @@ describe('recordCsvRows', () => {
         ['100', 'Sample Ana'],
         ['200', 'Sample Bo'],
       ]),
-      { needsAnswer: new Set([2]) },
+      { refused: new Map([[2, { why: 'needs-answer' as const }]]) },
     );
 
     expect(repo.records.map((r) => r.memberId)).toEqual(['200']);
@@ -122,6 +122,62 @@ describe('recordCsvRows', () => {
         'The Leadership Team needs to answer that first, under "Marks that differ" on the ' +
         "month's no-show workspace page. Then upload the row again (1):\n" +
         '- 100 (Sample Ana) [row 2]',
+    );
+  });
+
+  it('leaves out a row with too few no-shows left, in its own words', async () => {
+    const outcome = await recordCsvRows(
+      repo,
+      [
+        row({ memberId: '100', memberName: 'Sample Ana', rowNumber: 2 }),
+        row({ memberId: '200', memberName: 'Sample Bo', rowNumber: 3 }),
+      ],
+      new Map(),
+      {
+        refused: new Map([
+          [2, { why: 'too-few' as const, open: false }],
+          [3, { why: 'too-few' as const, open: true }],
+        ]),
+      },
+    );
+
+    expect(repo.records).toEqual([]);
+    const { result, body } = formatRecordSummary(outcome);
+    expect(result).toBe(
+      'Recorded 0 suspension(s) (2 refused: too few no-shows count now).',
+    );
+    expect(body).toContain(
+      'Refused — too few no-shows count now for a suspension: one was forgiven, decided or changed since the report (2):\n' +
+        '- 100 (Sample Ana) [row 2]\n' +
+        '- 200 (Sample Bo) [row 3] — another one still waits for an answer; even if it counts, that is too few',
+    );
+    expect(body).not.toContain('upload the row again');
+  });
+
+  it('names a recorded row dated before the open case, and none that was not recorded', async () => {
+    repo.banned.add('300');
+    const early = new Date('2025-10-02T00:00:00Z');
+    const outcome = await recordCsvRows(
+      repo,
+      [
+        row({
+          memberId: '100',
+          memberName: 'Sample Ana',
+          rowNumber: 2,
+          suspendedAt: early,
+        }),
+        row({ memberId: '300', rowNumber: 3, suspendedAt: early }),
+      ],
+      new Map([['100', 'Sample Ana']]),
+      { beforeCase: new Set([2, 3]) },
+    );
+
+    expect(repo.records.map((r) => r.memberId)).toEqual(['100']);
+    const { result, body } = formatRecordSummary(outcome);
+    expect(result).toContain('1 dated before their open case: check the date');
+    expect(body).toContain(
+      'Recorded, but dated before their open case: check the date (1):\n' +
+        '- 100 (Sample Ana): 2025-10-02 [row 2]',
     );
   });
 
@@ -346,6 +402,8 @@ describe('formatRecordSummary', () => {
       durationMismatches: [{ ...alice, expectedDays: 60, priorCount: 1 }],
       banned: [],
       needsAnswer: [],
+      tooFew: [],
+      beforeCase: [],
       overlapping: [],
     });
 
@@ -370,6 +428,8 @@ describe('formatRecordSummary', () => {
       durationMismatches: [],
       banned: [],
       needsAnswer: [],
+      tooFew: [],
+      beforeCase: [],
       overlapping: [],
     });
 

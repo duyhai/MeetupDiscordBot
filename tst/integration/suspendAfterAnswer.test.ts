@@ -263,7 +263,7 @@ const event = (id: string, day: string) => ({
             }),
           answer: (
             counts: 'yes' | 'no',
-            seen = { siteSaid: 'here', version: '0' },
+            seen: Record<string, string> = { siteSaid: 'here', version: '0' },
           ) =>
             post(`${MONTH}/marks`, {
               event: '9005',
@@ -300,6 +300,41 @@ const event = (id: string, day: string) => ({
       // The same press, from the page that was open all along.
       expect(await one.suspend()).toContain('result=done');
       expect(await suspended()).toBe(1);
+    });
+
+    it('answered on the card: counted, then suspended; a second leader is told it was answered', async () => {
+      const { one, other } = await setup();
+      const card = await one.get(MONTH);
+      expect(card).toContain('Count as a no-show, Sample Casey, Sample 9005');
+      expect(card).not.toContain('Suspend member');
+      const onCard = { siteSaid: 'here', version: '0', row: '1' };
+      expect(await one.answer('yes', onCard)).toBe(
+        `${MONTH}?mark=counted&row=1#acted`,
+      );
+      // From the page the other leader had open: 409, no redirect.
+      expect(await other.answer('no', onCard)).toBeUndefined();
+      const after = await one.get(`${MONTH}?mark=counted&row=1`);
+      expect(after).toContain('Saved. It counts as a no-show.');
+      expect(after).toContain('Suspend member');
+      expect(await one.suspend()).toContain('result=done');
+      expect(await suspended()).toBe(1);
+    });
+
+    it('answered on the card: they were there; it is a warning now, and can be changed back', async () => {
+      const { one } = await setup();
+      expect(
+        await one.answer('no', { siteSaid: 'here', version: '0', row: '1' }),
+      ).toBe(`${MONTH}?mark=were-there&row=1#acted`);
+      const after = await one.get(`${MONTH}?mark=were-there&row=1`);
+      expect(after).toContain('Saved. They were there, so it does not count.');
+      expect(after).toContain('this is now a warning');
+      expect(after).not.toContain('Suspend member');
+      expect(await one.suspend()).toContain('result=marks-changed');
+      // Change, under Marks that differ.
+      expect(
+        await one.answer('yes', { siteSaid: 'here', version: '1' }),
+      ).toContain('mark=saved');
+      expect(await one.get(MONTH)).toContain('Suspend member');
     });
 
     it('"They were there" comes in while the suspend page is open: refused', async () => {
@@ -345,12 +380,15 @@ const event = (id: string, day: string) => ({
     );
 
     describe('/meetup_record_suspension', () => {
-      const upload = async () => {
+      const upload = async (...days: string[]) => {
+        const rows = (days.length > 0 ? days : ['2026-10-02']).map(
+          (day) => `${CASEY},Sample Casey,30,${day},\n`,
+        );
         vi.stubGlobal('fetch', async () => ({
           ok: true,
           text: async () =>
             'member_id,member_name,duration_days,suspended_at,notes\n' +
-            `${CASEY},Sample Casey,30,2026-10-02,\n1002,Sample Drew,30,2026-10-02,`,
+            `${rows.join('')}1002,Sample Drew,30,2026-10-02,`,
         }));
         const editReply = vi.fn(async (_reply: { content: string }) => null);
         await new MeetupRecordSuspensionCommands().recordSuspensionHandler(
@@ -373,6 +411,132 @@ const event = (id: string, day: string) => ({
           );
           expect(await other.answer('yes')).toContain('mark=saved');
           expect(await upload()).toContain('Recorded 1 suspension(s)');
+          expect(await suspended()).toBe(2);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('too few count now: left out like on the card, also with a mark still open', async () => {
+        vi.useFakeTimers({ now: PAGE_NOW, toFake: ['Date'] });
+        try {
+          const { one, other } = await setup();
+          expect(await other.answer('no')).toContain('mark=saved');
+          expect(await one.suspend()).toContain('result=marks-changed');
+          const few = '1 refused: too few no-shows count now';
+          expect(await upload()).toContain(few);
+          await new PostgresCheckinRepository(pool).mark({
+            eventId: '9019',
+            memberId: CASEY,
+            answer: 'here',
+            markedBy: HOST,
+            at: PAGE_NOW,
+          });
+          expect(await one.suspend()).toContain('result=marks-changed');
+          expect(await upload()).toContain(few);
+          // The other row, once.
+          expect(await suspended()).toBe(1);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('whatever later day is typed; one from before the case is recorded', async () => {
+        vi.useFakeTimers({ now: PAGE_NOW, toFake: ['Date'] });
+        try {
+          await setup();
+          for (const day of ['2026-11-01', '2026-12-01']) {
+            // eslint-disable-next-line no-await-in-loop
+            expect(await upload(day)).toContain('needs an answer first');
+          }
+          expect(await suspended()).toBe(1);
+          for (const day of ['2026-08-31', '2020-01-01']) {
+            // eslint-disable-next-line no-await-in-loop
+            const reply = await upload(day);
+            expect(reply).toContain('Recorded 1 suspension(s)');
+            expect(reply).toContain(
+              '1 dated before their open case: check the date',
+            );
+          }
+          expect(await suspended()).toBe(3);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it.each([
+        ['in order', ['2026-10-01', '2026-10-31']],
+        ['the later one first', ['2026-10-31', '2026-10-01']],
+      ])(
+        "two rows, September's case stands and October's waits: only the first is recorded, %s",
+        async (_order, days) => {
+          vi.useFakeTimers({
+            now: new Date('2026-11-05T20:00:00Z'),
+            toFake: ['Date'],
+          });
+          try {
+            const { other } = await setup();
+            await other.answer('yes');
+            const [september] = payload().cases;
+            const open = ['9105', '9106'];
+            await (
+              await PostgresReportSnapshotRepository.instance()
+            ).save({
+              reportType: 'no_show',
+              period: { year: 2026, month: 10 },
+              payload: {
+                ...payload(),
+                cases: [
+                  {
+                    ...september,
+                    counted: open.map((id) => ({
+                      ...event(id, '13'),
+                      dateTime: '2026-10-13T19:00:00-07:00',
+                      source: 'meetup' as const,
+                    })),
+                  },
+                ],
+                siteRead: { ...payload().siteRead, eventIds: open },
+              },
+              builtAt: PAGE_NOW,
+              builtBy: 'job',
+              sourceComplete: true,
+              mode: 'supersede',
+            });
+            await new PostgresCheckinRepository(pool).mark({
+              eventId: '9105',
+              memberId: CASEY,
+              answer: 'here',
+              markedBy: HOST,
+              at: PAGE_NOW,
+            });
+            expect(await upload(...days)).toContain(
+              '1 refused: a no-show needs an answer first',
+            );
+            const { rows } = await pool.query<{ day: string }>(
+              `SELECT to_char(suspended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day
+                 FROM suspension_records WHERE member_id = $1`,
+              [CASEY],
+            );
+            expect(rows).toEqual([{ day: '2026-10-01' }]);
+          } finally {
+            vi.useRealTimers();
+          }
+        },
+      );
+
+      it('the same file again after a mark changed: already on file, not refused', async () => {
+        vi.useFakeTimers({ now: PAGE_NOW, toFake: ['Date'] });
+        try {
+          const { other } = await setup();
+          await other.answer('yes');
+          expect(await upload()).toContain('Recorded 2 suspension(s)');
+          await other.answer('no', { siteSaid: 'no-show', version: '1' });
+          const again = await upload();
+          expect(again).toContain(
+            'Recorded 0 suspension(s) (2 already on file',
+          );
+          expect(again).not.toContain('refused');
           expect(await suspended()).toBe(2);
         } finally {
           vi.useRealTimers();

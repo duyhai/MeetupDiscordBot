@@ -82,6 +82,8 @@ const FOR_LEADERSHIP: Record<string, string> = {
   '/dashboard': 'staff-home--leadership',
   '/dashboard/login': 'staff-sign-in--sign-in',
   '/dashboard/no-shows': 'staff-no-show-workspace--leadership',
+  '/dashboard/no-shows/2026-09':
+    'staff-suspension-that-waits-for-an-answer--leadership',
   '/dashboard/no-shows/2026-11': 'staff-no-show-workspace-month--leadership',
   '/dashboard/no-shows/2026-11/rows/1/suspend':
     'staff-no-show-suspension--leadership',
@@ -131,6 +133,8 @@ const FOR_LEADERSHIP: Record<string, string> = {
 /** Where a moderator sees something else than leadership does. */
 const FOR_MODERATOR: Record<string, string> = {
   '/dashboard': 'staff-home--moderator',
+  '/dashboard/no-shows/2026-09':
+    'staff-suspension-that-waits-for-an-answer--moderator',
   '/dashboard/no-shows/2026-11': 'staff-no-show-workspace-month--moderator',
   '/dashboard/no-shows/2026-11/rows/1/suspend':
     'staff-no-show-suspension--moderator',

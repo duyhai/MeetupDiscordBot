@@ -14,7 +14,7 @@ import {
 } from '../../lib/helpers/recordSuspensions.js';
 import { parseSuspensionCsv } from '../../lib/helpers/suspensionCsv.js';
 import { liveNoShowSide, noShowMarksOn } from '../../lib/noShows/facts.js';
-import { rowsNeedingAnswer } from '../../lib/noShows/suspension.js';
+import { checkRows } from '../../lib/noShows/suspension.js';
 import { PostgresReportSnapshotRepository } from '../../lib/repositories/postgresReportSnapshotRepository.js';
 import { PostgresSuspensionRepository } from '../../lib/repositories/postgresSuspensionRepository.js';
 import {
@@ -84,10 +84,11 @@ export class MeetupRecordSuspensionCommands {
           ]),
         );
         // Right before the save: an answer given meanwhile counts.
-        const needsAnswer = await rowsNeedingAnswer(csvRows, {
+        const checked = await checkRows(csvRows, {
           now: new Date(),
           on: () => noShowMarksOn(),
           live: (eventIds) => liveNoShowSide(eventIds),
+          onFile: (ids) => repo.listByMemberIds(ids),
           report: async (period) =>
             (
               await (
@@ -102,9 +103,12 @@ export class MeetupRecordSuspensionCommands {
             'The no-show marks could not be read, so nothing was recorded. Try again in a minute.',
           );
         });
-        const outcome = await recordCsvRows(repo, csvRows, knownMembers, {
-          needsAnswer,
-        });
+        const outcome = await recordCsvRows(
+          repo,
+          csvRows,
+          knownMembers,
+          checked,
+        );
 
         logger.info(
           `Recorded ${outcome.recorded.length} suspension(s) (${
@@ -112,10 +116,14 @@ export class MeetupRecordSuspensionCommands {
           } already on file, ${outcome.notInGroup.length} not a current member, ${
             outcome.durationMismatches.length
           } duration(s) to check, ${
+            outcome.beforeCase.length
+          } dated before an open case, ${
             outcome.banned.length
           } refused: member is banned, ${
             outcome.needsAnswer.length
-          } refused: needs an answer first)`,
+          } refused: needs an answer first, ${
+            outcome.tooFew.length
+          } refused: too few count now)`,
         );
         const summary = formatRecordSummary(outcome);
         keepReplyVisible(interaction);
