@@ -199,7 +199,7 @@ describe('no-show history month page', () => {
     expect(third.text).toContain(`href="${MONTH}?page=2"`);
   });
 
-  it('orders cases like the command: warnings first, then suspension candidates, before paging', async () => {
+  it('orders cases: warnings first, then suspension candidates, before paging', async () => {
     // 60 cases alternating suspension (even i) and warning (odd i).
     const cases = Array.from({ length: 60 }, (_, i) =>
       noShowCase(i, { classification: i % 2 === 0 ? 'suspension' : 'warning' }),
@@ -222,7 +222,7 @@ describe('no-show history month page', () => {
     expect(ids(second.text)).toEqual(expected.slice(50));
   });
 
-  it("cleared members without a suspension day say the command's fallback", async () => {
+  it('cleared members without a suspension day say the fallback', async () => {
     const payload = noShowPayload({
       cleared: [
         { member: { id: '6001', name: 'Aged Out', memberUrl: '' } },

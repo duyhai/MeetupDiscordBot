@@ -769,7 +769,9 @@ describe('retention page', () => {
     const res = await get(PAGE);
     expect(res.status).toBe(200);
     expect(tiles(res.text).map((t) => t[1])).toEqual(['–', '–', '–']);
-    expect(res.text).not.toMatch(/NaN|undefined|Infinity/);
+    // The page's random nonce can itself contain "NaN".
+    const page = res.text.replace(/nonce="[^"]*"/g, '');
+    expect(page).not.toMatch(/NaN|undefined|Infinity/);
   });
 
   it('never says RSVP, and shows no member id', async () => {

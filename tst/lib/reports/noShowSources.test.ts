@@ -709,25 +709,16 @@ it('says how many marks differ and what holds until then, and nothing when none 
     '1 mark differs between our site and Meetup. It counts as a no-show unless the Leadership Team decides they were there.';
   const two =
     '2 marks differ between our site and Meetup. They count as no-shows unless the Leadership Team decides they were there.';
-  expect(waitingDifferencesText(undefined, [])).toBe('');
-  expect(waitingDifferencesText([on(A, 'count')], [A])).toBe('');
-  expect(waitingDifferencesText([on(A), on(A, 'count')], [A])).toBe(one);
-  expect(waitingDifferencesText([on(A), on(B)], [A, B])).toBe(two);
+  expect(waitingDifferencesText(undefined)).toBe('');
+  expect(waitingDifferencesText([on(A, 'count')])).toBe('');
+  expect(waitingDifferencesText([on(A), on(A, 'count')])).toBe(one);
+  expect(waitingDifferencesText([on(A), on(B)])).toBe(two);
   // A late drop-out is nobody's mark: that one waits.
-  expect(waitingDifferencesText([on(A), drop], [A])).toBe(
+  expect(waitingDifferencesText([on(A), drop])).toBe(
     `${one}\n1 late drop-out differs from Meetup. It is not counted until the Leadership Team decides.`,
   );
-  // Older ones have a line of their own, after the same first line.
-  expect(waitingDifferencesText([on(A), on(B), on(OLD)], [A, B])).toBe(
-    `${two}\nFrom earlier months: 1 more mark waits, about someone in this report.`,
-  );
-  expect(waitingDifferencesText([on(OLD), on(OLD)], [A])).toBe(
-    'From earlier months: 2 more marks wait, about people in this report.',
-  );
   // Decided, and a mark is newer: it stands, and is no longer one that waits.
-  expect(
-    waitingDifferencesText([{ ...on(A, 'count'), again: true }], [A]),
-  ).toBe(
+  expect(waitingDifferencesText([{ ...on(A, 'count'), again: true }])).toBe(
     '1 mark changed after the Leadership Team decided. Their decision stands until they look again.',
   );
 });

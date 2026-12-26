@@ -1,5 +1,5 @@
 /**
- * Pure logic behind the monthly No Show report. The policy encoded here is
+ * Pure logic behind the monthly no-show report. The policy encoded here is
  * the group's moderation policy — see the Policy section of
  * docs/superpowers/specs/2026-09-24-monthly-reports-automation-design.md:
  *
@@ -20,7 +20,6 @@ import dayjs from 'dayjs';
 import { EventSummary } from '../client/meetup/types.js';
 import { SuspensionRecord } from '../repositories/types.js';
 import { MemberRef } from '../reports/types.js';
-import { linkStr } from '../../util/discord.js';
 import { tz } from '../../util/timezone.js';
 import { utcDateOnly } from './suspensionList.js';
 
@@ -199,11 +198,6 @@ export interface NoShowCase {
   classification: 'warning' | 'suspension';
   priorSuspensions?: number;
   recommendedDays?: number;
-  /** Upcoming YES RSVPs in the group, earliest first. */
-  upcomingRsvps?: EventSummary[];
-  /** YYYY-MM-DD, from the earliest upcoming RSVP. */
-  actBy?: string;
-  actNow?: boolean;
 }
 
 /**
@@ -289,81 +283,7 @@ function oldestFirst(events: EventSummary[]): EventSummary[] {
   );
 }
 
-function readableDay(day: string): string {
-  return dayjs(day).format('ll');
-}
-
-function formatEventLine(event: EventSummary, indent = '    '): string {
-  return `${indent}${linkStr(event.title, event.eventUrl)} ${tz(
-    dayjs(event.dateTime),
-  ).format('LLL')}`;
-}
-
-function formatUpcomingLine(event: EventSummary): string {
-  const note = paymentNote(event);
-  return `${formatEventLine(event, '        ')}${note ? ` — 💵 ${note}` : ''}`;
-}
-
-function plural(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? '' : 's'}`;
-}
-
-function formatCase(noShowCase: NoShowCase): string {
-  const { member, counted, since } = noShowCase;
-  const reason =
-    since.reason === 'last-suspension' ? 'last suspension' : '12 months ago';
-  const lines = [
-    `**${linkStr(member.name, member.memberUrl)} ID: ${member.id}** — ${
-      counted.length
-    } no-show${counted.length === 1 ? '' : 's'} since ${since.day} (${reason})`,
-  ];
-  if (noShowCase.classification === 'suspension') {
-    lines.push(
-      `    prior suspensions: ${noShowCase.priorSuspensions} → recommended: ${noShowCase.recommendedDays} days`,
-    );
-    // Headed and indented apart from the upcoming RSVPs, so a past no-show
-    // is never mistaken for an event the member is still due at.
-    const countedLines = [
-      `    No-shows counted (${counted.length}):`,
-      ...counted.map((event) => formatEventLine(event, '        ')),
-    ];
-    const upcoming = noShowCase.upcomingRsvps ?? [];
-    const next = upcoming.at(0);
-    if (!next || !noShowCase.actBy) {
-      lines.push(
-        '    no upcoming RSVPs in the group — suspend at any time',
-        ...countedLines,
-      );
-      return lines.join('\n');
-    }
-    lines.push(
-      noShowCase.actNow
-        ? `    **ACT NOW** (${next.title}, the next RSVP, is 3 days away or less)`
-        : `    act by ${readableDay(noShowCase.actBy)} (aim for 3–5 days before ${
-            next.title
-          }, the next RSVP)`,
-    );
-    const mayInvolvePayment = upcoming.filter(paymentNote).length;
-    if (mayInvolvePayment > 0) {
-      lines.push(
-        `    ⚠️ ${plural(
-          mayInvolvePayment,
-          'upcoming RSVP',
-        )} may involve payment — check whether they paid before suspending`,
-      );
-    }
-    lines.push(
-      ...countedLines,
-      `    Upcoming RSVPs (${upcoming.length}), earliest first:`,
-      ...upcoming.map(formatUpcomingLine),
-    );
-    return lines.join('\n');
-  }
-  lines.push(...counted.map((event) => formatEventLine(event)));
-  return lines.join('\n');
-}
-
-/** Shared with the dashboard's month page, so the two read the same. */
+/** The headings and notes of the dashboard's month page. */
 export const CLEARED_HEADING = 'Already suspended for these no-shows';
 export const CLEARED_EXPLAINER =
   "These members were suspended after these no-shows, so the no-shows can't " +
@@ -388,146 +308,4 @@ export function splitCleared<T extends { lastSuspendedDay?: unknown }>(
     suspended: cleared.filter(suspended),
     tooOld: cleared.filter((c) => !suspended(c)),
   };
-}
-
-/**
- * The member line ("· suspended <day> for:" in the suspended group), then
- * the month's no-shows as the cases list them.
- */
-function formatCleared({
-  member,
-  lastSuspendedDay,
-  events = [],
-}: ClearedMember): string {
-  const name = `${linkStr(member.name, member.memberUrl)} ID: ${member.id}`;
-  const head = lastSuspendedDay
-    ? `${name} · suspended ${lastSuspendedDay}${events.length ? ' for:' : ''}`
-    : name;
-  return [head, ...events.map((event) => formatEventLine(event))].join('\n');
-}
-
-/**
- * The moderation log's counts for a report run. "Too old to count" only when
- * there are any, as on the dashboard and in the report.
- */
-export function noShowLogFields({
-  cases,
-  cleared,
-  departed,
-}: NoShowCases): { name: string; value: string; inline: boolean }[] {
-  const { suspended, tooOld } = splitCleared(cleared);
-  const field = (name: string, value: number) => ({
-    name,
-    value: String(value),
-    inline: true,
-  });
-  return [
-    field(
-      'Warnings',
-      cases.filter((c) => c.classification === 'warning').length,
-    ),
-    field(
-      'Suspension candidates',
-      cases.filter((c) => c.classification === 'suspension').length,
-    ),
-    field('Already suspended', suspended.length),
-    ...(tooOld.length > 0 ? [field('Too old to count', tooOld.length)] : []),
-    field('No longer in the group', departed.length),
-  ];
-}
-
-const PAYMENT_LEGEND =
-  '💵 marks an upcoming RSVP whose event appears to cost money (a fee on ' +
-  'Meetup, or payment mentioned in the description). It does not mean the ' +
-  'member paid, and an unmarked event is not guaranteed free.';
-
-export function formatNoShowReport(
-  periodLabel: string,
-  { cases, cleared, departed }: NoShowCases,
-): string {
-  const warnings = cases.filter((c) => c.classification === 'warning');
-  const suspensions = cases.filter((c) => c.classification === 'suspension');
-  const sections = [
-    `**No Show report for ${periodLabel}**`,
-    'Counted: no-shows in the last 12 months, after the member’s most recent suspension.',
-    PAYMENT_LEGEND,
-    `__Warnings (1 no-show): ${warnings.length}__`,
-    ...(warnings.length ? [warnings.map(formatCase).join('\n')] : []),
-    `__Suspension candidates (2+ no-shows): ${suspensions.length}__`,
-    ...(suspensions.length ? [suspensions.map(formatCase).join('\n')] : []),
-  ];
-  const { suspended, tooOld } = splitCleared(cleared);
-  for (const [group, heading, explainer] of [
-    [suspended, CLEARED_HEADING, CLEARED_EXPLAINER],
-    [tooOld, TOO_OLD_HEADING, TOO_OLD_EXPLAINER],
-  ] as const) {
-    if (group.length) {
-      sections.push(
-        `__${heading}: ${group.length}__\n${explainer}`,
-        group.map(formatCleared).join('\n'),
-      );
-    }
-  }
-  if (departed.length) {
-    sections.push(
-      `__No longer in the group — not classified: ${departed.length}__`,
-      departed
-        .map(
-          (member) =>
-            `${linkStr(member.name, member.memberUrl)} ID: ${member.id}`,
-        )
-        .join('\n'),
-    );
-  }
-  return sections.join('\n\n');
-}
-
-/**
- * Quotes a CSV field per RFC 4180, and defuses values a spreadsheet would
- * run as a formula: moderators edit this file in one before uploading it.
- */
-function csvField(value: string): string {
-  const safe = /^[=+\-@]/.test(value) ? `'${value}` : value;
-  return `"${safe.replaceAll('"', '""')}"`;
-}
-
-/**
- * A ready-to-edit CSV of the suspension candidates, in the format
- * /meetup_record_suspension accepts. `suspended_at` is deliberately blank:
- * the recorder refuses the file until the moderator enters the day each
- * suspension was actually applied, so a guessed date can't be recorded by
- * accident. Returns undefined when nobody is a suspension candidate.
- */
-export function formatSuspensionCsv(cases: NoShowCase[]): string | undefined {
-  const suspensions = cases.filter((c) => c.classification === 'suspension');
-  if (suspensions.length === 0) {
-    return undefined;
-  }
-  const rows = suspensions.map((c) => {
-    const upcoming = c.upcomingRsvps ?? [];
-    const mayInvolvePayment = upcoming.filter(paymentNote).length;
-    // Kept in the notes column: the recorder accepts only its exact header,
-    // so a new column would make this file unuploadable.
-    const notes = [
-      ...(c.actBy ? [`act by ${c.actBy}`] : []),
-      ...(upcoming.length
-        ? [
-            `upcoming RSVPs: ${upcoming.length}${
-              mayInvolvePayment
-                ? ` (${mayInvolvePayment} may involve payment)`
-                : ''
-            }`,
-          ]
-        : []),
-      `${c.counted.length} no-shows since ${c.since.day}`,
-      `prior suspensions: ${c.priorSuspensions}`,
-    ].join('; ');
-    return [c.member.id, c.member.name, String(c.recommendedDays), '', notes]
-      .map(csvField)
-      .join(',');
-  });
-  return [
-    'member_id,member_name,duration_days,suspended_at,notes',
-    ...rows,
-  ].join('\n');
 }

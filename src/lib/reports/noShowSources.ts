@@ -96,10 +96,9 @@ export interface MergedMonth {
 }
 
 /**
- * What waits for a decision, for the slash commands, which cannot show the
- * marks themselves; '' when none does. The month's own come first, in the
- * same words in both commands. The report also knows older ones, about the
- * people in it: they get a line of their own.
+ * What waits for a decision, in words, for readers who are not shown the
+ * marks themselves: /meetup_get_noshow_event_stats and a moderator on the
+ * month's page. '' when none does.
  */
 export function waitingDifferencesText(
   differences:
@@ -110,13 +109,10 @@ export function waitingDifferencesText(
         again?: true;
       }[]
     | undefined,
-  monthEventIds: readonly string[],
 ): string {
   const waiting = (differences ?? []).filter((d) => !d.decision);
-  const month = waiting.filter((d) => monthEventIds.includes(d.event.id));
-  const older = waiting.length - month.length;
   const lines: string[] = [];
-  const counting = month.filter(differenceCounts).length;
+  const counting = waiting.filter(differenceCounts).length;
   if (counting > 0) {
     lines.push(
       counting === 1
@@ -125,19 +121,12 @@ export function waitingDifferencesText(
             'They count as no-shows unless the Leadership Team decides they were there.',
     );
   }
-  const dropped = month.length - counting;
+  const dropped = waiting.length - counting;
   if (dropped > 0) {
     lines.push(
       dropped === 1
         ? '1 late drop-out differs from Meetup. It is not counted until the Leadership Team decides.'
         : `${dropped} late drop-outs differ from Meetup. They are not counted until the Leadership Team decides.`,
-    );
-  }
-  if (older > 0) {
-    lines.push(
-      older === 1
-        ? 'From earlier months: 1 more mark waits, about someone in this report.'
-        : `From earlier months: ${older} more marks wait, about people in this report.`,
     );
   }
   const again = (differences ?? []).filter((d) => d.again).length;

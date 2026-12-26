@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "reportType": "no_show",
+  "period": "2026-08",
+  "asOf": "2026-09-01T07:00:00.000Z",
+  "summary": {
+    "noShows": 0,
+    "members": 0,
+    "warnings": 0,
+    "suspensionCandidates": 0,
+    "cleared": 0,
+    "clearedTooOld": 0,
+    "departed": 0
+  },
+  "attendance": {
+    "pastEventsWithRsvps": 1,
+    "eventsWithNoShow": 0,
+    "noShows": 0
+  },
+  "cases": [],
+  "cleared": [],
+  "departed": []
+}

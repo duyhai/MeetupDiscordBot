@@ -30,7 +30,7 @@ export const MERGED_MONTH_RSVP_STATUSES: RsvpFilter['rsvpStatus'] = [
   'EXCUSED_ABSENCE',
 ];
 
-/** month 0 = whole year (commands only); a Period is a ReportWindow. */
+/** month 0 = whole year (slash commands only); a Period is a ReportWindow. */
 export interface ReportWindow {
   year: number;
   month: number;
@@ -69,7 +69,7 @@ export async function getEventsYearMonth(
   });
 }
 
-// Whole-year windows (month 0) are for the slash command only; the build job always passes a single month.
+// Whole-year windows (month 0) are for /meetup_get_*_event_stats only; the build job always passes a single month.
 export async function fetchMonthData(
   meetupClient: GqlMeetupClient,
   window: ReportWindow,

@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "reportType": "no_show",
+  "period": "2026-11",
+  "asOf": "2026-12-01T08:00:00.000Z",
+  "summary": {
+    "noShows": 3,
+    "members": 2,
+    "warnings": 0,
+    "suspensionCandidates": 2,
+    "cleared": 0,
+    "clearedTooOld": 0,
+    "departed": 0
+  },
+  "attendance": {
+    "pastEventsWithRsvps": 0,
+    "eventsWithNoShow": 0,
+    "noShows": 0
+  },
+  "cases": [
+    {
+      "member": {
+        "id": "201",
+        "name": "Dana Lee",
+        "memberUrl": "https://www.meetup.com/members/201/"
+      },
+      "classification": "suspension",
+      "counted": [
+        {
+          "id": "e094",
+          "title": "End of March Trivia",
+          "eventUrl": "https://www.meetup.com/1-5genasians/events/e094/",
+          "dateTime": "2026-03-31T23:30-07:00"
+        },
+        {
+          "id": "e101",
+          "title": "Board Game Night",
+          "eventUrl": "https://www.meetup.com/1-5genasians/events/e101/",
+          "dateTime": "2026-09-03T19:00-07:00"
+        },
+        {
+          "id": "e121",
+          "title": "Day of the Dead Walk",
+          "eventUrl": "https://www.meetup.com/1-5genasians/events/e121/",
+          "dateTime": "2026-11-01T00:30-07:00"
+        }
+      ],
+      "since": {
+        "day": "2025-12-01",
+        "reason": "twelve-months"
+      },
+      "priorSuspensions": 0,
+      "recommendedDays": 30,
+      "hostedPastEvent": false
+    },
+    {
+      "member": {
+        "id": "215",
+        "name": "Kai Ito",
+        "memberUrl": "https://www.meetup.com/members/215/"
+      },
+      "classification": "suspension",
+      "counted": [
+        {
+          "id": "e122",
+          "title": "Fall Back Fondue",
+          "eventUrl": "https://www.meetup.com/1-5genasians/events/e122/",
+          "dateTime": "2026-11-01T19:00-08:00"
+        },
+        {
+          "id": "e123",
+          "title": "Last Night of November",
+          "eventUrl": "https://www.meetup.com/1-5genasians/events/e123/",
+          "dateTime": "2026-11-30T23:30-08:00"
+        }
+      ],
+      "since": {
+        "day": "2025-12-01",
+        "reason": "twelve-months"
+      },
+      "priorSuspensions": 0,
+      "recommendedDays": 30,
+      "hostedPastEvent": false
+    }
+  ],
+  "cleared": [],
+  "departed": []
+}

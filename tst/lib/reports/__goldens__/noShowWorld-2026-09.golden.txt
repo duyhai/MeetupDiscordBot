@@ -1,0 +1,180 @@
+{
+  "version": 1,
+  "reportType": "no_show",
+  "period": "2026-09",
+  "asOf": "2026-10-01T07:00:00.000Z",
+  "summary": {
+    "noShows": 8,
+    "members": 7,
+    "warnings": 2,
+    "suspensionCandidates": 3,
+    "cleared": 1,
+    "clearedTooOld": 0,
+    "departed": 1
+  },
+  "attendance": {
+    "pastEventsWithRsvps": 1,
+    "eventsWithNoShow": 1,
+    "noShows": 2
+  },
+  "cases": [
+    {
+      "member": {
+        "id": "201",
+        "name": "Dana Lee",
+        "memberUrl": "https://www.meetup.com/members/201/"
+      },
+      "classification": "suspension",
+      "counted": [
+        {
+          "id": "e094",
+          "title": "End of March Trivia",
+          "eventUrl": "https://www.meetup.com/1-5genasians/events/e094/",
+          "dateTime": "2026-03-31T23:30-07:00"
+        },
+        {
+          "id": "e101",
+          "title": "Board Game Night",
+          "eventUrl": "https://www.meetup.com/1-5genasians/events/e101/",
+          "dateTime": "2026-09-03T19:00-07:00"
+        }
+      ],
+      "since": {
+        "day": "2025-10-01",
+        "reason": "twelve-months"
+      },
+      "priorSuspensions": 0,
+      "recommendedDays": 30,
+      "hostedPastEvent": false
+    },
+    {
+      "member": {
+        "id": "202",
+        "name": "Eli Park",
+        "memberUrl": "https://www.meetup.com/members/202/"
+      },
+      "classification": "suspension",
+      "counted": [
+        {
+          "id": "e101",
+          "title": "Board Game Night",
+          "eventUrl": "https://www.meetup.com/1-5genasians/events/e101/",
+          "dateTime": "2026-09-03T19:00-07:00"
+        },
+        {
+          "id": "e102",
+          "title": "Hike at Tiger Mountain",
+          "eventUrl": "https://www.meetup.com/1-5genasians/events/e102/",
+          "dateTime": "2026-09-12T09:00-07:00"
+        }
+      ],
+      "since": {
+        "day": "2026-03-01",
+        "reason": "last-suspension"
+      },
+      "priorSuspensions": 1,
+      "recommendedDays": 60,
+      "hostedPastEvent": false
+    },
+    {
+      "member": {
+        "id": "216",
+        "name": "Lou Diaz",
+        "memberUrl": "https://www.meetup.com/members/216/"
+      },
+      "classification": "warning",
+      "counted": [
+        {
+          "id": "e103",
+          "title": "Board Game Night",
+          "eventUrl": "https://www.meetup.com/1-5genasians/events/e103/",
+          "dateTime": "2026-09-17T19:00-07:00"
+        }
+      ],
+      "since": {
+        "day": "2025-10-01",
+        "reason": "twelve-months"
+      },
+      "priorSuspensions": 0,
+      "recommendedDays": 30,
+      "hostedPastEvent": false
+    },
+    {
+      "member": {
+        "id": "217",
+        "name": "Max Ortiz",
+        "memberUrl": "https://www.meetup.com/members/217/"
+      },
+      "classification": "warning",
+      "counted": [
+        {
+          "id": "e103",
+          "title": "Board Game Night",
+          "eventUrl": "https://www.meetup.com/1-5genasians/events/e103/",
+          "dateTime": "2026-09-17T19:00-07:00"
+        }
+      ],
+      "since": {
+        "day": "2025-10-01",
+        "reason": "twelve-months"
+      },
+      "priorSuspensions": 0,
+      "recommendedDays": 30,
+      "hostedPastEvent": false
+    },
+    {
+      "member": {
+        "id": "205",
+        "name": "Hana Kim",
+        "memberUrl": "https://www.meetup.com/members/205/"
+      },
+      "classification": "suspension",
+      "counted": [
+        {
+          "id": "e080",
+          "title": "Holiday Party",
+          "eventUrl": "https://www.meetup.com/1-5genasians/events/e080/",
+          "dateTime": "2025-12-10T19:00-08:00"
+        },
+        {
+          "id": "e106",
+          "title": "Late Night Karaoke",
+          "eventUrl": "https://www.meetup.com/1-5genasians/events/e106/",
+          "dateTime": "2026-09-30T22:30-07:00"
+        }
+      ],
+      "since": {
+        "day": "2025-10-01",
+        "reason": "twelve-months"
+      },
+      "priorSuspensions": 0,
+      "recommendedDays": 30,
+      "hostedPastEvent": false
+    }
+  ],
+  "cleared": [
+    {
+      "member": {
+        "id": "203",
+        "name": "Fay Wong",
+        "memberUrl": "https://www.meetup.com/members/203/"
+      },
+      "lastSuspendedDay": "2026-09-20",
+      "events": [
+        {
+          "id": "e102",
+          "title": "Hike at Tiger Mountain",
+          "eventUrl": "https://www.meetup.com/1-5genasians/events/e102/",
+          "dateTime": "2026-09-12T09:00-07:00"
+        }
+      ]
+    }
+  ],
+  "departed": [
+    {
+      "id": "204",
+      "name": "Gus Tran",
+      "memberUrl": "https://www.meetup.com/members/204/"
+    }
+  ]
+}

@@ -281,11 +281,11 @@ export function actByFor(
   return actByDate(entry.events[0].dateTime, dayjs(now));
 }
 
-/** Meetup reads in flight at once for one batch, as the command's. */
+/** Meetup reads in flight at once for one batch. */
 export const UPCOMING_FETCH_CONCURRENCY = 5;
 
 /**
- * The production fetchMany: the command's read (YES RSVPs to UPCOMING
+ * The production fetchMany: one read per member (YES RSVPs to UPCOMING
  * events, with payment info) through withOrganizerMeetup, as the report job
  * reads Meetup (the uncached organizer client, one forced refresh and a
  * re-run on a 401, which is safe because this only reads). The answer has an
