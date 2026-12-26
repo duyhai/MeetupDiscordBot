@@ -4,7 +4,12 @@ import Configuration from '../../configuration.js';
 import { EventSummary } from '../client/meetup/types.js';
 import { SnapshotEvent, SnapshotRsvp } from '../snapshot/meetup.js';
 import { HostedEvent } from '../wrapped/stats.js';
-import { dashboardPool, inDashboardTransaction } from './dashboardPool.js';
+import {
+  dashboardPool,
+  inDashboardTransaction,
+  ReadLimit,
+  limitedRead,
+} from './dashboardPool.js';
 
 export type SnapshotKind = 'full' | 'incremental';
 
@@ -141,6 +146,13 @@ export interface SnapshotReader {
   ): Promise<void>;
   /** A later cross-check agreed: the snapshot path again. */
   clearFlag(meetupId: string): Promise<void>;
+}
+
+/** The upcoming events of some hosts, as the latest listing had them. */
+export interface UpcomingCopy {
+  /** When that listing was read from Meetup. */
+  at: Date;
+  events: (EventSummary & { hostIds: string[]; duration?: string })[];
 }
 
 interface RunRow {
@@ -723,6 +735,61 @@ export class PostgresSnapshotRepository
       dateTime: row.date_time.toISOString(),
       hostIds: row.host_ids,
     }));
+  }
+
+  /**
+   * Published events that any of these host, soonest first, from the latest
+   * listing only: an event deleted since an older one is not in it but keeps
+   * its row. `since` is the earliest start: one that has started may still be
+   * on, which the caller works out from its length. The length is the event
+   * audit's last answer, absent when it has none. undefined before any listing.
+   */
+  async upcomingOf(
+    memberIds: string[],
+    since: Date,
+    limit?: ReadLimit,
+  ): Promise<UpcomingCopy | undefined> {
+    const latest = await limitedRead<{ at: Date | null; audit: string | null }>(
+      this.pool,
+      'latest listing read',
+      limit,
+      `SELECT max(listed_at) AS at,
+              to_regclass('event_snapshots')::text AS audit
+         FROM meetup_events`,
+    );
+    const at = latest.rows[0]?.at;
+    if (!at) {
+      return undefined;
+    }
+    // The audit's tables have their own schema; absent until it has run once.
+    const length =
+      latest.rows[0].audit === null
+        ? 'NULL::text'
+        : `(SELECT s.duration FROM event_snapshots s
+                WHERE s.meetup_event_id = e.event_id
+                ORDER BY s.taken_at DESC LIMIT 1)`;
+    const result = await limitedRead<
+      EventRow & { host_ids: string[]; duration: string | null }
+    >(
+      this.pool,
+      'upcoming events read',
+      limit,
+      `SELECT e.event_id, e.title, e.date_time, e.event_url, e.status, e.host_ids,
+              ${length} AS duration
+         FROM meetup_events e
+        WHERE e.host_ids && $1::text[] AND e.status = 'ACTIVE'
+          AND e.deleted_at IS NULL AND e.date_time > $2 AND e.listed_at = $3
+        ORDER BY e.date_time, e.event_id`,
+      [memberIds, since, at],
+    );
+    return {
+      at,
+      events: result.rows.map((row) => ({
+        ...summary(row),
+        hostIds: row.host_ids,
+        ...(row.duration !== null && { duration: row.duration }),
+      })),
+    };
   }
 
   async attendeesOf(eventIds: string[]): Promise<Record<string, string[]>> {

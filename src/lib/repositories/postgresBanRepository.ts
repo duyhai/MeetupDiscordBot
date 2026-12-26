@@ -48,6 +48,7 @@ import {
   MEMBER_LOCK_CLASS,
   ReadLimit,
   SCHEMA_LOCK_KEY,
+  limitedRead,
 } from './dashboardPool.js';
 import { PICTURE_HASH_SCHEMA_SQL } from './pictureHashSchema.js';
 
@@ -979,13 +980,17 @@ export class PostgresBanRepository {
     kind: Exclude<BanIdentityKind, 'name'>,
     value: string,
     exceptBanId: number,
+    limit?: ReadLimit,
   ): Promise<BanHolder[]> {
-    const result = await this.pool.query<{
+    const result = await limitedRead<{
       id: number;
       member_id: string;
       member_name: string;
       active: boolean;
     }>(
+      this.pool,
+      'ban holders read',
+      limit,
       `SELECT b.id, b.member_id, b.member_name, b.lifted_at IS NULL AS active
          FROM member_bans b
         WHERE b.id <> $3::int

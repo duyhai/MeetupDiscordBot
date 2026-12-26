@@ -11,6 +11,7 @@ import type { PostgresBanRepository } from '../repositories/postgresBanRepositor
 import { withDeadline } from '../../util/deadline.js';
 import { postWithoutWaiting } from '../workspace/service.js';
 import { BanCsvError, parseBanCsv } from './banCsv.js';
+import { type BanAccounts, type BanEvents, worthAsking } from './events.js';
 import {
   BAN_LIFT_REASON_MAX,
   BAN_NAME_MAX,
@@ -41,6 +42,19 @@ export interface BanServiceDeps {
    * May reject; bounded by BAN_NAME_LOOKUP_MS. Left out, the name stays blank.
    */
   meetupMemberName?: (memberId: string) => Promise<string | undefined>;
+  /**
+   * The events they host that are still to come (readBanEvents: never
+   * rejects, bounded). Left out, nothing is asked before a ban is saved.
+   */
+  eventsOf?: (accounts: BanAccounts) => Promise<BanEvents>;
+}
+
+/** Nothing is saved yet: their events, or that they could not be checked. */
+export interface BanEventsCheck {
+  code: 'check-events';
+  events: BanEvents;
+  /** Sent back as `confirm`, it records the ban of this person at once. */
+  confirm: string;
 }
 
 /** How long Add ban waits for the Meetup name before recording without it. */
@@ -48,6 +62,9 @@ export const BAN_NAME_LOOKUP_MS = 5_000;
 
 /** How long Add ban then looks for the account on other bans. */
 export const BAN_OTHERS_LOOKUP_MS = 3_000;
+
+/** The look at whether they are banned already, before their events are read. */
+export const BAN_ALREADY_LOOKUP_MS = 1_500;
 
 export type BanResultCode =
   | 'recorded'
@@ -66,6 +83,8 @@ export type BanResultCode =
   | 'name-too-long'
   | 'notes-too-long'
   | 'already-banned'
+  /** "Don't ban yet", after a look at their events. */
+  | 'not-banned'
   | 'not-active'
   | 'reason-required'
   | 'reason-too-long'
@@ -234,7 +253,30 @@ async function meetupName(
   }
 }
 
-/** One staff Add ban. A repository error propagates; the route answers it. */
+/** A failed or slow look says no: `record` refuses a second ban anyway. */
+async function alreadyBanned(
+  deps: BanServiceDeps,
+  memberId: string,
+): Promise<boolean> {
+  try {
+    const holders = await withDeadline(BAN_ALREADY_LOOKUP_MS, async () =>
+      (await deps.repository()).bansHolding('meetup', memberId, 0, {
+        timeoutMs: BAN_ALREADY_LOOKUP_MS,
+      }),
+    );
+    return holders.some((ban) => ban.active && ban.memberId === memberId);
+  } catch (error: unknown) {
+    logger.warn(`Ban look-up failed: ${errorClass(error)}`);
+    return false;
+  }
+}
+
+/**
+ * One staff Add ban. Someone with an event to come (or whose events could
+ * not be checked) comes back as 'check-events' with nothing stored; sending
+ * its `confirm` records the ban without looking again. A repository error
+ * propagates; the route answers it.
+ */
 export async function recordBan(
   deps: BanServiceDeps,
   input: Gate & {
@@ -242,8 +284,9 @@ export async function recordBan(
     memberName: unknown;
     bannedOn: unknown;
     notes: unknown;
+    confirm?: unknown;
   },
-): Promise<{ code: BanResultCode }> {
+): Promise<{ code: BanResultCode; stepsFor?: number } | BanEventsCheck> {
   if (!validActor(input)) {
     return { code: 'invalid' };
   }
@@ -256,6 +299,20 @@ export async function recordBan(
     return { code: refused };
   }
   // After the gate, so only Leadership spends a Meetup read.
+  const { memberId } = checked.insert;
+  const confirm = `events:${memberId}`;
+  const confirmed = input.confirm === confirm;
+  if (deps.eventsOf && !confirmed) {
+    // Side by side: neither needs the other, and eventsOf never rejects.
+    const looking = deps.eventsOf({ meetupIds: [memberId], discordIds: [] });
+    if (await alreadyBanned(deps, memberId)) {
+      return { code: 'already-banned' };
+    }
+    const events = await looking;
+    if (worthAsking(events)) {
+      return { code: 'check-events', events, confirm };
+    }
+  }
   const insert =
     checked.insert.memberName === ''
       ? {
@@ -269,7 +326,10 @@ export async function recordBan(
     return { code: 'already-banned' };
   }
   postWithoutWaiting(deps, banEntry('recorded', outcome.ban, input.actor));
-  return { code: await recordedCode(repo, outcome.ban) };
+  return {
+    code: await recordedCode(repo, outcome.ban),
+    ...(confirmed && { stepsFor: outcome.ban.id }),
+  };
 }
 
 /**

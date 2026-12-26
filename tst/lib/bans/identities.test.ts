@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import type { BanEvents } from '../../../src/lib/bans/events.js';
 import {
   BanIdentityDeps,
   addBanIdentity,
@@ -548,5 +549,70 @@ describe('removeBanIdentity', () => {
       code: 'invalid',
     });
     expect(deps.repository).not.toHaveBeenCalled();
+  });
+});
+
+describe('adding an account of someone with an event coming up', () => {
+  const EVENTS = {
+    known: true as const,
+    feesKnown: true,
+    events: [
+      {
+        id: '10',
+        title: 'Sample event',
+        eventUrl: '',
+        startsAt: '2027-01-09T19:00:00-08:00',
+        endsAt: '2027-01-10T06:00:00.000Z',
+        onNow: false,
+        otherHosts: [],
+      },
+    ],
+  };
+  const setup = (events: BanEvents) => {
+    const { deps, repo } = fakeDeps();
+    const eventsOf = vi.fn(async () => events);
+    return { deps: { ...deps, eventsOf }, repo, eventsOf };
+  };
+
+  it('is asked about in the check step, and added once confirmed without looking again', async () => {
+    const { deps, repo, eventsOf } = setup(EVENTS);
+    const first = await addBanIdentity(deps, input());
+    expect(first).toMatchObject({
+      code: 'identity-check',
+      warnings: [{ kind: 'events', events: EVENTS }],
+    });
+    expect(repo.addIdentity).not.toHaveBeenCalled();
+    if (!('confirm' in first)) throw new Error('no warning');
+    // Meetup stops answering in between: it does not matter any more.
+    eventsOf.mockResolvedValue({ known: false });
+    expect(
+      await addBanIdentity(deps, input({ confirm: first.confirm })),
+    ).toEqual({ code: 'identity-added', stepsFor: 7 });
+    expect(eventsOf).toHaveBeenCalledTimes(1);
+  });
+
+  it('beside another warning, both are shown and one tick answers both', async () => {
+    const { deps, repo } = setup({ known: false });
+    repo.bansHolding.mockResolvedValue([HOLDER]);
+    const first = await addBanIdentity(deps, input());
+    if (!('confirm' in first)) throw new Error('no warning');
+    expect(first.warnings.map((w) => w.kind)).toEqual(['other-ban', 'events']);
+    expect(
+      await addBanIdentity(deps, input({ confirm: first.confirm })),
+    ).toMatchObject({ code: 'identity-added' });
+  });
+
+  it('a Discord account is looked up as one, and a name not at all', async () => {
+    const { deps, eventsOf } = setup({ ...EVENTS, events: [] });
+    expect(
+      await addBanIdentity(deps, input({ kind: 'discord', value: DISCORD })),
+    ).toEqual({ code: 'identity-added' });
+    expect(eventsOf).toHaveBeenCalledWith({
+      meetupIds: [],
+      discordIds: [DISCORD],
+    });
+    eventsOf.mockClear();
+    await addBanIdentity(deps, input({ kind: 'name', value: 'Sample Wren' }));
+    expect(eventsOf).not.toHaveBeenCalled();
   });
 });

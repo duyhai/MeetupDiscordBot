@@ -1,6 +1,7 @@
 import pg from 'pg';
 import { Logger } from 'tslog';
 
+import { ReadLimit, limitedRead } from './dashboardPool.js';
 import {
   MeetupIdConflictError,
   MemberRecord,
@@ -195,8 +196,12 @@ export class PostgresMemberRepository implements MemberRepository {
 
   async findByDiscordId(
     discordUserId: string,
+    limit?: ReadLimit,
   ): Promise<MemberRecord | undefined> {
-    const result = await this.pool.query<MemberRow>(
+    const result = await limitedRead<MemberRow>(
+      this.pool,
+      'linked member read',
+      limit,
       'SELECT * FROM members WHERE discord_user_id = $1',
       [discordUserId],
     );

@@ -132,6 +132,31 @@ export const STAFF_PAGES = {
   banlink: { route: '/bans', path: '/bans?ban=3' },
   banslifted: { route: '/bans', path: '/bans?show=lifted' },
   banadd: { route: '/bans', path: '/bans?result=already-banned&open=add' },
+  banstep: {
+    route: '/bans',
+    path: '/bans',
+    form: { memberId: '6101', memberName: 'Sample Wren', notes: 'A note.' },
+    refusal: true,
+  },
+  banstepfree: {
+    route: '/bans',
+    path: '/bans',
+    form: { memberId: '6102', memberName: 'Sample Wren', notes: 'A note.' },
+    refusal: true,
+  },
+  banstepunknown: {
+    route: '/bans',
+    path: '/bans',
+    form: { memberId: '6103', memberName: 'Sample Wren', notes: 'A note.' },
+    refusal: true,
+  },
+  banafter: { route: '/bans', path: '/bans?result=recorded&after=3' },
+  bancheckevents: {
+    route: '/bans/:id/identities',
+    path: '/bans/3/identities',
+    form: { kind: 'meetup', value: '6101' },
+    refusal: true,
+  },
   bancheck: {
     route: '/bans/:id/identities',
     path: '/bans/3/identities',
@@ -658,15 +683,24 @@ export function pageDeps(
     },
     bans: from(() => bans(full)),
     banActions: {
-      record: never,
+      // Records nothing: the real page asks to look at their events first.
+      record: async ({ memberId }) => ({
+        code: 'check-events',
+        events: made.banEvents(String(memberId)),
+        confirm: 'x',
+      }),
+      eventsOf: async () => made.banEvents('6101'),
       import: never,
       lift: never,
       uploadPhoto: never,
       // Adds nothing: the real page asks to look first, as for an account
       // that is on another ban too.
-      addIdentity: async () => ({
+      addIdentity: async ({ value }) => ({
         code: 'identity-check',
         warnings: [
+          ...(value === '6101'
+            ? [{ kind: 'events' as const, events: made.banEvents('6101') }]
+            : []),
           {
             kind: 'other-ban',
             ban: {

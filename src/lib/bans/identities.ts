@@ -7,6 +7,7 @@ import { sanitizeDisplayText } from '../helpers/identity/names.js';
 import { memberIdInProfileLink } from '../helpers/meetupProfileLink.js';
 import type { PostgresBanRepository } from '../repositories/postgresBanRepository.js';
 import { postWithoutWaiting } from '../workspace/service.js';
+import { type BanEvents, worthAsking } from './events.js';
 import {
   BANNED_TAB_URL,
   BanResultCode,
@@ -43,7 +44,7 @@ export const BAN_IDENTITY_LABELS: Record<BanIdentityKind, string> = {
 
 export interface BanIdentityDeps extends Pick<
   BanServiceDeps,
-  'now' | 'moderationLog' | 'isLeadership'
+  'now' | 'moderationLog' | 'isLeadership' | 'eventsOf'
 > {
   repository(): Promise<
     Pick<
@@ -69,7 +70,9 @@ export type BanIdentityWarning =
   | { kind: 'staff' }
   /** The staff check could not answer. */
   | { kind: 'staff-unknown' }
-  | { kind: 'other-ban'; ban: BanHolder };
+  | { kind: 'other-ban'; ban: BanHolder }
+  /** Events of theirs still to come, or that these could not be checked. */
+  | { kind: 'events'; events: BanEvents };
 
 export interface BanIdentityCheck {
   code: 'identity-check';
@@ -210,9 +213,11 @@ function identityEntry(
 
 /**
  * Adds one account or name to an active ban. An account that is a staff
- * member's, or already on another ban, comes back as 'identity-check' with
- * nothing stored; sending its `confirm` adds it to this ban only (the other
- * ban is never touched).
+ * member's, already on another ban, or whose person has an event to come,
+ * comes back as 'identity-check' with nothing stored; sending its `confirm`
+ * adds it to this ban only (the other ban is never touched). Events once seen
+ * are not looked up again, so an answer from Meetup that changes in between
+ * cannot hold the ban up.
  */
 export async function addBanIdentity(
   deps: BanIdentityDeps,
@@ -222,7 +227,7 @@ export async function addBanIdentity(
     value: unknown;
     confirm: unknown;
   },
-): Promise<{ code: BanResultCode } | BanIdentityCheck> {
+): Promise<{ code: BanResultCode; stepsFor?: number } | BanIdentityCheck> {
   const { actor, banId, kind } = input;
   const raw = input.value ?? '';
   if (
@@ -243,7 +248,16 @@ export async function addBanIdentity(
     return { code: refused };
   }
   const repo = await deps.repository();
+  let sawEvents = false;
   if (kind !== 'name') {
+    const lookUp = async () =>
+      deps.eventsOf?.({
+        meetupIds: kind === 'meetup' ? [value] : [],
+        discordIds: kind === 'discord' ? [value] : [],
+      });
+    // Side by side with the other checks (it never rejects), unless this
+    // may be the answer to a check that has already shown them.
+    const looking = input.confirm ? undefined : lookUp();
     const [staff, holders] = await Promise.all([
       staffWarning(deps, kind, value),
       repo.bansHolding(kind, value, banId),
@@ -252,8 +266,18 @@ export async function addBanIdentity(
       ...staff,
       ...holders.map((ban) => ({ kind: 'other-ban' as const, ban })),
     ];
-    const confirm = confirmationOf(banId, kind, value, warnings);
-    if (warnings.length > 0 && input.confirm !== confirm) {
+    const base = confirmationOf(banId, kind, value, warnings);
+    const withEvents = `${base}:events`;
+    sawEvents = input.confirm === withEvents;
+    const settled =
+      sawEvents || (warnings.length > 0 && input.confirm === base);
+    const events = settled ? undefined : await (looking ?? lookUp());
+    const ask = events !== undefined && worthAsking(events);
+    if (ask) {
+      warnings.push({ kind: 'events', events });
+    }
+    if (warnings.length > 0 && !settled) {
+      const confirm = ask ? withEvents : base;
       // What cannot be added is said now, not after the box is ticked.
       const reason = await repo.identityRefusal(banId, kind, value);
       return reason === undefined
@@ -266,7 +290,7 @@ export async function addBanIdentity(
     return { code: REFUSAL_CODES[outcome.reason] };
   }
   postWithoutWaiting(deps, identityEntry('added', banId, kind, actor));
-  return { code: 'identity-added' };
+  return { code: 'identity-added', ...(sawEvents && { stepsFor: banId }) };
 }
 
 /** Removes one account or name from its active ban. */

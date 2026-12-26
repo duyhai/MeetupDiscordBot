@@ -11,6 +11,7 @@
  * are swapped. Any other long number is left where it is, and the checks on
  * the built copy fail on it.
  */
+import type { BanEvents } from '../../src/lib/bans/events.js';
 import type {
   BanIdentity,
   BanRow,
@@ -1434,3 +1435,55 @@ export const BETA_TESTERS: BetaTester[] = ['3001', '3002'].map((id) => ({
   addedBy: LEADER,
   addedAt: at('2026-11-18T18:00:00Z'),
 }));
+
+/** What the step before a ban shows, by the made-up Meetup id typed. */
+export function banEvents(memberId: string): BanEvents {
+  const wren = {
+    known: true as const,
+    feesKnown: true,
+    name: 'Sample Wren',
+  };
+  const boardGames = {
+    id: '701',
+    title: 'Sample Board Game Night',
+    eventUrl: 'https://www.meetup.com/sample-group/events/701/',
+    startsAt: '2027-01-10T03:00:00Z',
+    endsAt: '2027-01-10T06:00:00.000Z',
+    onNow: false,
+    otherHosts: ['Sample Rowan'],
+  };
+  const hotPot = {
+    id: '702',
+    title: 'Sample Hot Pot Dinner',
+    eventUrl: 'https://www.meetup.com/sample-group/events/702/',
+    startsAt: '2027-01-16T02:30:00Z',
+    endsAt: '2027-01-16T05:30:00.000Z',
+    onNow: false,
+    otherHosts: [],
+  };
+  if (memberId === '6103') {
+    return { known: false };
+  }
+  if (memberId === '6102') {
+    return { ...wren, events: [boardGames, hotPot] };
+  }
+  return {
+    ...wren,
+    events: [
+      {
+        ...hotPot,
+        fee: {
+          amountCents: 1500,
+          own: true,
+          paid: [
+            { id: '6111', name: 'Sample Bao' },
+            { id: '6112', name: 'Sample Linh' },
+            { id: '6113', name: 'Sample Mei' },
+          ],
+          paidCents: 4500,
+          saysPaid: 1,
+        },
+      },
+    ],
+  };
+}

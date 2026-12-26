@@ -830,7 +830,10 @@ describe('the staff check behind Add an account or name', () => {
         confirm: undefined,
       });
       expect(addIdentity).not.toHaveBeenCalled();
-      return 'warnings' in answer ? answer.warnings.map((w) => w.kind) : answer;
+      // Their events are the next describe's; here Meetup has no answer to that.
+      return 'warnings' in answer
+        ? answer.warnings.map((w) => w.kind).filter((k) => k !== 'events')
+        : answer;
     } finally {
       setDashboardClient(undefined);
       members.mockRestore();
@@ -877,4 +880,60 @@ describe('the staff check behind Add an account or name', () => {
       ).toEqual(['other-ban']);
     },
   );
+});
+
+describe('the events behind Add a ban', () => {
+  it('finds an event they only co-host, from the whole group\u2019s upcoming ones', async () => {
+    const getGroupEvents = vi.fn(async (_page: unknown, _filter: unknown) => ({
+      groupByUrlname: {
+        events: {
+          pageInfo: { hasNextPage: false, endCursor: '' },
+          edges: [
+            {
+              node: {
+                id: '10',
+                title: 'Sample event',
+                status: 'ACTIVE',
+                dateTime: '2099-01-09T19:00:00-08:00',
+                eventUrl: 'https://www.meetup.com/sample/events/10/',
+                eventHosts: [
+                  { member: { id: '9002', name: 'Sample Rowan' } },
+                  { member: { id: '9001', name: 'Sample Wren' } },
+                ],
+              },
+            },
+          ],
+        },
+      },
+    }));
+    vi.mocked(withOrganizerMeetup).mockImplementation(async (_client, run) =>
+      run({ getGroupEvents } as never),
+    );
+    const decide = vi
+      .spyOn(productionFeatures(), 'decide')
+      .mockResolvedValue(false);
+    // Long after the failed read an earlier test left behind.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2099-01-01') });
+    try {
+      const found = await dashboardPageDeps().banActions.eventsOf({
+        meetupIds: ['9001'],
+        discordIds: [],
+      });
+      expect(found).toMatchObject({
+        known: true,
+        events: [{ id: '10', otherHosts: ['Sample Rowan'] }],
+      });
+      // As leadership, so every stage but Off shows who paid.
+      expect(decide).toHaveBeenCalledWith('event-fees', {
+        meetupMemberId: '',
+        leadership: true,
+      });
+      // Every upcoming event is asked for, not one host's.
+      expect(getGroupEvents.mock.calls[0][1]).toEqual({ status: ['ACTIVE'] });
+    } finally {
+      vi.useRealTimers();
+      decide.mockRestore();
+      vi.mocked(withOrganizerMeetup).mockReset();
+    }
+  });
 });

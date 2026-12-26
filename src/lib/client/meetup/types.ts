@@ -94,6 +94,8 @@ export type EventStatus =
 
 export interface Event {
   dateTime: string;
+  /** ISO 8601; absent in a page cached before the query asked for it. */
+  duration?: string | null;
   eventHosts: {
     member: BaseUserInfo;
   }[];

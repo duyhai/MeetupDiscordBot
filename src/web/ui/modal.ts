@@ -52,7 +52,7 @@ export interface ModalLayout {
  */
 function shell(
   trigger: ModalTrigger,
-  title: string,
+  title: SafeHtml | string,
   inner: SafeHtml,
   layout: ModalLayout = {},
 ): SafeHtml {
@@ -99,22 +99,28 @@ function shell(
  */
 export function modal(options: {
   trigger: ModalTrigger;
-  title: string;
+  title: SafeHtml | string;
   body: SafeHtml;
   closeLabel?: string;
   open?: boolean;
   wide?: boolean;
   focusTitle?: boolean;
+  /** The body brings its own way out: no Close button (Esc still closes). */
+  noClose?: boolean;
 }): SafeHtml {
   return shell(
     options.trigger,
     options.title,
     html`<div class="ui-dialog-body">${options.body}</div>
-      <div class="ui-dialog-actions">
-        <button type="button" class="ghost" data-modal-close>
-          ${options.closeLabel ?? 'Close'}
-        </button>
-      </div>`,
+      ${
+        options.noClose
+          ? ''
+          : html`<div class="ui-dialog-actions">
+              <button type="button" class="ghost" data-modal-close>
+                ${options.closeLabel ?? 'Close'}
+              </button>
+            </div>`
+      }`,
     {
       open: options.open,
       wide: options.wide,
