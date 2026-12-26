@@ -5,6 +5,10 @@ import { GqlMeetupClient } from '../../../src/lib/client/meetup/gqlClient.js';
 import { paymentNote } from '../../../src/lib/helpers/noShowReport.js';
 import { organizerMonthReports } from '../../../src/lib/reports/buildJob.js';
 import type { OrganizerMeetupDeps } from '../../../src/lib/reports/organizerMeetup.js';
+import {
+  buildAsOf,
+  suspensionCutoff,
+} from '../../../src/lib/reports/period.js';
 import type { NoShowPayload } from '../../../src/lib/reports/types.js';
 import {
   actByFor,
@@ -46,7 +50,7 @@ afterEach(() => {
   });
 });
 
-/** The month as of `iso`, with every suspension on record by then. */
+/** The finished month as buildMonth asks for it when built at `iso`. */
 async function report(
   year: number,
   month: number,
@@ -54,12 +58,13 @@ async function report(
 ): Promise<NoShowPayload> {
   // Only Date is faked: undici and nock need the real timers.
   vi.useFakeTimers({ toFake: ['Date'], now: new Date(iso) });
+  const period = { year, month };
   const { noShow } = await organizerMonthReports(
     undefined,
     fakeSuspensionRepository(SUSPENSIONS_2026),
     organizer,
     () => Promise.resolve(undefined),
-  )({ year, month }, new Date(iso), undefined);
+  )(period, buildAsOf(period, new Date(iso)), suspensionCutoff(period));
   return noShow;
 }
 
@@ -77,15 +82,16 @@ describe('the no-show report over a whole invented year', () => {
     const payload = await report(2026, 9, '2026-10-05T17:00:00Z');
 
     expect(lines(payload).sort()).toEqual([
-      'Dana Lee suspension 2 since 2025-10-05, prior 0, 30 days',
+      'Dana Lee suspension 2 since 2025-10-01, prior 0, 30 days',
       'Eli Park suspension 2 since 2026-03-01, prior 1, 60 days',
-      'Hana Kim suspension 2 since 2025-10-05, prior 0, 30 days',
-      'Lou Diaz warning 1 since 2025-10-05, prior 0, 30 days',
+      'Hana Kim suspension 2 since 2025-10-01, prior 0, 30 days',
+      'Lou Diaz warning 1 since 2025-10-01, prior 0, 30 days',
+      'Max Ortiz warning 1 since 2025-10-01, prior 0, 30 days',
     ]);
-    // Max was suspended after the month but before the report was cut.
+    // Max was suspended after the month ended, so this month still lists a warning.
     expect(
       payload.cleared.map((c) => `${c.member.name} ${c.lastSuspendedDay}`),
-    ).toEqual(['Fay Wong 2026-09-20', 'Max Ortiz 2026-10-02']);
+    ).toEqual(['Fay Wong 2026-09-20']);
     expect(payload.departed.map((m) => m.name)).toEqual(['Gus Tran']);
     await expect(golden(payload)).toMatchFileSnapshot(
       './__goldens__/noShowWorld-2026-09.golden.txt',
@@ -107,7 +113,8 @@ describe('the no-show report over a whole invented year', () => {
 
     const titles = payload.cases.flatMap((c) => c.counted.map((e) => e.title));
     expect(payload.cases.map((c) => c.member.name)).toContain('Kai Ito');
-    expect(titles).toContain('December Kickoff');
+    // After the month's last day.
+    expect(titles).not.toContain('December Kickoff');
     expect(titles).toContain('Fall Back Fondue');
     expect(titles).toContain('Last Night of November');
     expect(titles).not.toContain('Halloween Late Show');

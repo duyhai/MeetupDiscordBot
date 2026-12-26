@@ -309,10 +309,9 @@ export const WORLD_2026: MeetupWorld = {
 export const SUSPENSIONS_2026: FakeSuspension[] = [
   { memberId: '202', suspendedDay: '2026-03-01', durationDays: 30 },
   { memberId: '203', suspendedDay: '2026-09-20', durationDays: 30 },
-  // After the September report month but before the Oct 5 "now": the command
-  // counts every suspension up to now, so Max (217, a Sept 17 no-show) is
-  // "cleared" in the September report. Pins that the commands do not adopt
-  // the snapshot-only cutoff.
+  // After the September report month but before the Oct 5 "now". A finished
+  // month leaves out later suspensions, so Max (217, a Sept 17 no-show) is
+  // still a warning in the September report.
   { memberId: '217', suspendedDay: '2026-10-02', durationDays: 30 },
   // Voided: must never show up in any report.
   {

@@ -2,7 +2,7 @@
   "version": 1,
   "reportType": "no_show",
   "period": "2026-08",
-  "asOf": "2026-09-05T17:00:00.000Z",
+  "asOf": "2026-09-01T07:00:00.000Z",
   "summary": {
     "noShows": 0,
     "members": 0,

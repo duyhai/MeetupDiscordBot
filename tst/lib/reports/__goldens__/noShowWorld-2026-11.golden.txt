@@ -2,7 +2,7 @@
   "version": 1,
   "reportType": "no_show",
   "period": "2026-11",
-  "asOf": "2026-12-03T17:00:00.000Z",
+  "asOf": "2026-12-01T08:00:00.000Z",
   "summary": {
     "noShows": 3,
     "members": 2,
@@ -46,7 +46,7 @@
         }
       ],
       "since": {
-        "day": "2025-12-03",
+        "day": "2025-12-01",
         "reason": "twelve-months"
       },
       "priorSuspensions": 0,
@@ -72,16 +72,10 @@
           "title": "Last Night of November",
           "eventUrl": "https://www.meetup.com/1-5genasians/events/e123/",
           "dateTime": "2026-11-30T23:30-08:00"
-        },
-        {
-          "id": "e124",
-          "title": "December Kickoff",
-          "eventUrl": "https://www.meetup.com/1-5genasians/events/e124/",
-          "dateTime": "2026-12-01T00:30-08:00"
         }
       ],
       "since": {
-        "day": "2025-12-03",
+        "day": "2025-12-01",
         "reason": "twelve-months"
       },
       "priorSuspensions": 0,

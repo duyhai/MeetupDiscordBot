@@ -2,13 +2,13 @@
   "version": 1,
   "reportType": "no_show",
   "period": "2026-09",
-  "asOf": "2026-10-05T17:00:00.000Z",
+  "asOf": "2026-10-01T07:00:00.000Z",
   "summary": {
     "noShows": 8,
     "members": 7,
-    "warnings": 1,
+    "warnings": 2,
     "suspensionCandidates": 3,
-    "cleared": 2,
+    "cleared": 1,
     "clearedTooOld": 0,
     "departed": 1
   },
@@ -40,7 +40,7 @@
         }
       ],
       "since": {
-        "day": "2025-10-05",
+        "day": "2025-10-01",
         "reason": "twelve-months"
       },
       "priorSuspensions": 0,
@@ -92,7 +92,30 @@
         }
       ],
       "since": {
-        "day": "2025-10-05",
+        "day": "2025-10-01",
+        "reason": "twelve-months"
+      },
+      "priorSuspensions": 0,
+      "recommendedDays": 30,
+      "hostedPastEvent": false
+    },
+    {
+      "member": {
+        "id": "217",
+        "name": "Max Ortiz",
+        "memberUrl": "https://www.meetup.com/members/217/"
+      },
+      "classification": "warning",
+      "counted": [
+        {
+          "id": "e103",
+          "title": "Board Game Night",
+          "eventUrl": "https://www.meetup.com/1-5genasians/events/e103/",
+          "dateTime": "2026-09-17T19:00-07:00"
+        }
+      ],
+      "since": {
+        "day": "2025-10-01",
         "reason": "twelve-months"
       },
       "priorSuspensions": 0,
@@ -121,7 +144,7 @@
         }
       ],
       "since": {
-        "day": "2025-10-05",
+        "day": "2025-10-01",
         "reason": "twelve-months"
       },
       "priorSuspensions": 0,
@@ -143,22 +166,6 @@
           "title": "Hike at Tiger Mountain",
           "eventUrl": "https://www.meetup.com/1-5genasians/events/e102/",
           "dateTime": "2026-09-12T09:00-07:00"
-        }
-      ]
-    },
-    {
-      "member": {
-        "id": "217",
-        "name": "Max Ortiz",
-        "memberUrl": "https://www.meetup.com/members/217/"
-      },
-      "lastSuspendedDay": "2026-10-02",
-      "events": [
-        {
-          "id": "e103",
-          "title": "Board Game Night",
-          "eventUrl": "https://www.meetup.com/1-5genasians/events/e103/",
-          "dateTime": "2026-09-17T19:00-07:00"
         }
       ]
     }
