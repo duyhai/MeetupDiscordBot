@@ -55,8 +55,10 @@ const GOOD = {
   refund: 'until-pay-by',
   venmo_on: 'on',
   venmo: '@sample-dee',
+  was_venmo: '',
   paypal_on: 'on',
   paypal: 'paypal.me/sampledee',
+  was_paypal: '',
 };
 
 const PATHS = {
@@ -772,7 +774,7 @@ describe('saving a fee', () => {
       },
       HOST_ID,
       // With the fee, in the store's one transaction: only the ticked ones.
-      { venmo: 'sample-dee', paypal: 'sampledee' },
+      { venmo: { to: 'sample-dee' }, paypal: { to: 'sampledee' } },
     );
     expect(store.saveHandles).not.toHaveBeenCalled();
     expect([...fees.values()]).toHaveLength(1);
@@ -815,13 +817,14 @@ describe('saving a fee', () => {
     });
     const res = await post('/fee', {
       ...GOOD,
+      was_paypal: 'oldname',
       zelle: '',
       cashapp: 'not a cashtag!',
     });
     expect(res.status).toBe(303);
     expect(store.setFee.mock.calls[0][2]).toEqual({
-      venmo: 'sample-dee',
-      paypal: 'sampledee',
+      venmo: { to: 'sample-dee' },
+      paypal: { from: 'oldname', to: 'sampledee' },
     });
     expect(handles.get(HOST_ID)).toEqual({
       zelle: 'dee@sample.example',

@@ -104,6 +104,11 @@ import {
   registerFeeRoutes,
 } from './feeRoutes.js';
 import {
+  PaymentDetailsDeps,
+  askPaymentDetails,
+  registerPaymentDetails,
+} from './paymentDetails.js';
+import {
   PayRouteDeps,
   registerPayActions,
   registerPayPage,
@@ -633,6 +638,11 @@ function feeRouteDeps(): FeeRouteDeps {
   };
 }
 
+const paymentDetailsDeps = (): PaymentDetailsDeps => ({
+  fees: () => PostgresEventFeeRepository.instance(),
+  features: productionFeatures(),
+});
+
 /**
  * Every page behind the sign-in, as production registers them. Exported so a
  * test can hold it to the order and to Home's hosting path card.
@@ -658,11 +668,16 @@ export function hostPagesFromEnv(
     const cohost = cohostPageDeps(events);
     const path = pathPageDeps(cohost);
     const fees = feeRouteDeps();
+    const details = paymentDetailsDeps();
     const feedback = feedbackPageDeps();
     const reminders = checkinReminderDeps();
-    // First, both: they decide whether every page after them shows the menu
+    // First, all three: they decide whether every page after them shows the menu
     // items, and registerPathPages adds pages of its own.
     askCheckin(router, reminders);
+    askPaymentDetails(router, {
+      fees: async () => PostgresEventFeeRepository.withoutSchema(),
+      features: details.features,
+    });
     registerPathPages(router, path);
     registerCheckinReminders(router, reminders);
     registerHostPages(router, {
@@ -677,6 +692,7 @@ export function hostPagesFromEnv(
       checkin: checkinEntryDeps(events),
     });
     registerFeeRoutes(router, fees);
+    registerPaymentDetails(router, details);
     registerPayActions(router, payRouteDeps());
     registerCheckinRoutes(router, checkinRouteDeps());
     registerCreatePages(

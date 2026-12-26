@@ -114,7 +114,7 @@ const PRIVATE =
         eventStart: EVENT_START,
       },
       DEE,
-      { venmo: 'sample-dee' },
+      { venmo: { to: 'sample-dee' } },
     );
     for (const id of PAYERS) {
       // eslint-disable-next-line no-await-in-loop

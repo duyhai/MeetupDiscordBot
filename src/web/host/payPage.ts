@@ -274,6 +274,11 @@ function amountLine(
     <p class="muted">Covers: ${fee.covers}. You pay the host directly.</p>`;
 }
 
+const sayButton = (method: PayMethod) =>
+  html`<button type="submit" class="ghost" name="method" value="${method}">
+    ${`I've paid with ${METHOD_NAMES[method]}`}
+  </button>`;
+
 function payBody(
   input: PayPageInput,
   view: Extract<PayView, { kind: 'pay' }>,
@@ -284,6 +289,20 @@ function payBody(
   const picked =
     PAY_METHODS.find((m) => m === input.app && view.handles[m] !== undefined) ??
     PAY_METHODS.find((m) => view.handles[m] !== undefined);
+  // Any way this fee takes can be said, also one whose detail the host has
+  // deleted since: they may have paid before that. Only the name is shown.
+  const sayable = [
+    ...(picked === undefined ? [] : [picked]),
+    ...fee.methods.filter((m) => view.handles[m] === undefined),
+  ];
+  const sayButtons =
+    sayable.length > 1
+      ? html`<div class="actions">${sayable.map(sayButton)}</div>`
+      : sayable.map(sayButton);
+  const tellHead =
+    picked === undefined
+      ? html`<div class="stepn"><b>Already paid? Tell ${host}</b></div>`
+      : html`<div class="stepn"><i>3</i><b>Tell ${host} you sent it</b></div>`;
   const said = payment.state === 'says_paid';
   // The host looked, and it was not there.
   const missing =
@@ -295,9 +314,9 @@ function payBody(
     ? ` on ${tz(dayjs(payment.saidAt)).format('MMM D')}`
     : '';
   const tell =
-    picked === undefined
+    sayable.length === 0
       ? ''
-      : html`<div class="stepn"><i>3</i><b>Tell ${host} you sent it</b></div>
+      : html`${tellHead}
           <form
             method="post"
             action="${pageLink(`${PAY_PAGE}/${said ? 'unsay' : 'said'}`)}"
@@ -305,7 +324,6 @@ function payBody(
           >
             <input type="hidden" name="_csrf" value="${csrf}" />
             <input type="hidden" name="slug" value="${fee.slug}" />
-            <input type="hidden" name="method" value="${picked}" />
             <input type="hidden" name="amount" value="${view.totalCents}" />
             <div class="txt">
               <strong
@@ -327,9 +345,7 @@ function payBody(
                 }</span
               >
             </div>
-            <button type="submit" class="ghost">
-              ${said ? 'Undo' : `I've paid with ${METHOD_NAMES[picked]}`}
-            </button>
+            ${said ? html`<button type="submit" class="ghost">Undo</button>` : sayButtons}
           </form>`;
   if (payment.state === 'refunded') {
     const on = payment.refundedAt

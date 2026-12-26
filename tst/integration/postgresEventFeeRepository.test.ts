@@ -3,6 +3,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import {
   FeeOwnerError,
+  HandleChanges,
+  HandlesChangedError,
   NewEventFee,
   PaidHow,
   PostgresEventFeeRepository,
@@ -219,14 +221,14 @@ const codes = (...list: string[]) => {
 
     it('saving a second fee does not strip a handle the first one shows', async () => {
       await repo.setFee(fee({ methods: ['venmo', 'zelle'] }), HOST, {
-        venmo: 'sample-dee',
-        zelle: 'dee@sample.example',
+        venmo: { to: 'sample-dee' },
+        zelle: { to: 'dee@sample.example' },
       });
       // The second event takes PayPal only.
       await repo.setFee(
         fee({ meetupEventId: '312000002', methods: ['paypal'] }),
         HOST,
-        { paypal: 'sampledee' },
+        { paypal: { to: 'sampledee' } },
       );
       expect(await repo.handlesOf(HOST)).toEqual({
         venmo: 'sample-dee',
@@ -235,11 +237,113 @@ const codes = (...list: string[]) => {
       });
     });
 
+    describe('changing own details (My payment details)', () => {
+      const trail = async () =>
+        (
+          await pool.query<{ action: string; detail: string | null }>(
+            'SELECT action, detail FROM event_fee_events ORDER BY id',
+          )
+        ).rows;
+      const rows = async () =>
+        (await pool.query('SELECT 1 FROM host_pay_handles')).rowCount;
+
+      it('corrects one, adds one and deletes one, and leaves the rest', async () => {
+        await repo.saveHandles(HOST, {
+          venmo: 'sample-dee',
+          paypal: 'sampledee',
+          zelle: 'dee@sample.example',
+        });
+        await repo.saveHandles(OTHER_HOST, { venmo: 'sample-kit' });
+        expect(
+          await repo.changeHandles(HOST, {
+            venmo: { from: 'sample-dee', to: 'sample-dee-2' },
+            zelle: { from: 'dee@sample.example' },
+            cashapp: { to: 'sampledee' },
+          }),
+        ).toBe('saved');
+        expect(await repo.handlesOf(HOST)).toEqual({
+          venmo: 'sample-dee-2',
+          paypal: 'sampledee',
+          cashapp: 'sampledee',
+        });
+        expect(await repo.handlesOf(OTHER_HOST)).toEqual({
+          venmo: 'sample-kit',
+        });
+        // The trail names the way to pay, never the detail itself.
+        expect(await trail()).toEqual([
+          { action: 'handles_delete', detail: 'zelle' },
+        ]);
+      });
+
+      it('the last one deleted leaves no row behind', async () => {
+        await repo.saveHandles(HOST, { venmo: 'sample-dee' });
+        expect(
+          await repo.changeHandles(HOST, { venmo: { from: 'sample-dee' } }),
+        ).toBe('saved');
+        expect(await rows()).toBe(0);
+      });
+
+      it('a first one needs no row; nothing to change makes none', async () => {
+        expect(await repo.changeHandles(HOST, {})).toBe('saved');
+        expect(await rows()).toBe(0);
+        expect(
+          await repo.changeHandles(HOST, { venmo: { to: 'sample-dee' } }),
+        ).toBe('saved');
+        expect(await repo.handlesOf(HOST)).toEqual({ venmo: 'sample-dee' });
+      });
+
+      it('an old page changes nothing, and the same press twice is fine', async () => {
+        await repo.saveHandles(HOST, { venmo: 'sample-dee' });
+        const change = { venmo: { from: 'sample-dee', to: 'sample-two' } };
+        expect(await repo.changeHandles(HOST, change)).toBe('saved');
+        expect(await repo.changeHandles(HOST, change)).toBe('saved');
+        expect(
+          await repo.changeHandles(HOST, {
+            venmo: { from: 'sample-dee', to: 'sample-three' },
+            paypal: { to: 'sampledee' },
+          }),
+        ).toBe('changed');
+        expect(await repo.handlesOf(HOST)).toEqual({ venmo: 'sample-two' });
+        // Deleted in the other tab: the old page does not bring it back.
+        await repo.deleteHandles(HOST);
+        expect(
+          await repo.changeHandles(HOST, {
+            venmo: { from: 'sample-two', to: 'sample-three' },
+          }),
+        ).toBe('changed');
+        expect(await rows()).toBe(0);
+      });
+
+      it('two tabs at the same moment: one is saved, the other is told', async () => {
+        await repo.saveHandles(HOST, { venmo: 'sample-dee' });
+        const answers = await Promise.all(
+          ['sample-one', 'sample-two'].map((to) =>
+            repo.changeHandles(HOST, { venmo: { from: 'sample-dee', to } }),
+          ),
+        );
+        expect([...answers].sort()).toEqual(['changed', 'saved']);
+        const first = await Promise.all(
+          ['sample-one', 'sample-two'].map((to) =>
+            repo.changeHandles(OTHER_HOST, { venmo: { to } }),
+          ),
+        );
+        expect([...first].sort()).toEqual(['changed', 'saved']);
+      });
+
+      it('refuses what is not in its stored form', async () => {
+        await expect(
+          repo.changeHandles(HOST, { venmo: { to: '@sample-dee' } }),
+        ).rejects.toThrow(RangeError);
+        await expect(repo.changeHandles('x', {})).rejects.toThrow(RangeError);
+        expect(await rows()).toBe(0);
+      });
+    });
+
     it('a fee and its handles are saved together or not at all', async () => {
       await repo.saveHandles(HOST, { zelle: 'dee@sample.example' });
       // A handle the store refuses: the fee is not left behind without it.
       await expect(
-        repo.setFee(fee(), HOST, { venmo: 'x"><script>' }),
+        repo.setFee(fee(), HOST, { venmo: { to: 'x"><script>' } }),
       ).rejects.toThrow(RangeError);
       expect(await repo.feeForEvent('312000001')).toBeUndefined();
       expect(await actions()).toEqual([]);
@@ -250,13 +354,13 @@ const codes = (...list: string[]) => {
       await repo.setFee(fee(), HOST);
       await expect(
         repo.setFee(fee({ hostMemberId: OTHER_HOST }), OTHER_HOST, {
-          venmo: 'other-host',
+          venmo: { to: 'other-host' },
         }),
       ).rejects.toThrow(FeeOwnerError);
       expect(await repo.handlesOf(OTHER_HOST)).toEqual({});
       // And both together when both are good.
       await repo.setFee(fee({ amountCents: 2000 }), HOST, {
-        venmo: 'sample-dee',
+        venmo: { to: 'sample-dee' },
       });
       expect((await repo.feeForEvent('312000001'))?.amountCents).toBe(2000);
       expect(await repo.handlesOf(HOST)).toEqual({
@@ -272,8 +376,8 @@ const codes = (...list: string[]) => {
       // 1. Another host's fee: refused after their handles were written.
       await expect(
         repo.setFee(fee({ hostMemberId: OTHER_HOST }), OTHER_HOST, {
-          venmo: 'other-host',
-          zelle: 'other@sample.example',
+          venmo: { to: 'other-host' },
+          zelle: { to: 'other@sample.example' },
         }),
       ).rejects.toThrow(FeeOwnerError);
       expect(await repo.handlesOf(OTHER_HOST)).toEqual({});
@@ -283,7 +387,7 @@ const codes = (...list: string[]) => {
       // 2. Terms the table refuses (its own check, past the form's).
       await expect(
         repo.setFee(fee({ meetupEventId: '312000009', amountCents: 0 }), HOST, {
-          venmo: 'sample-dee',
+          venmo: { to: 'sample-dee' },
         }),
       ).rejects.toThrow();
       expect(await repo.handlesOf(HOST)).toEqual({});
@@ -292,11 +396,69 @@ const codes = (...list: string[]) => {
       await repo.saveHandles(HOST, { paypal: 'sampledee' });
       await expect(
         repo.setFee(fee({ meetupEventId: '312000009', amountCents: 0 }), HOST, {
-          venmo: 'sample-dee',
-          paypal: 'changed',
+          venmo: { to: 'sample-dee' },
+          paypal: { from: 'sampledee', to: 'changed' },
         }),
       ).rejects.toThrow();
       expect(await repo.handlesOf(HOST)).toEqual({ paypal: 'sampledee' });
+    });
+
+    describe('a fee form older than the saved details', () => {
+      const seen = { venmo: { from: 'sample-dee', to: 'sample-dee' } };
+      const refused = async (changes: HandleChanges) => {
+        await expect(
+          repo.setFee(fee({ amountCents: 2000 }), HOST, changes),
+        ).rejects.toThrow(HandlesChangedError);
+      };
+
+      it('does not bring back a deleted one, nor leave a fee behind', async () => {
+        await repo.saveHandles(HOST, { venmo: 'sample-dee' });
+        await repo.deleteHandles(HOST);
+        await refused(seen);
+        expect(await repo.handlesOf(HOST)).toEqual({});
+        expect(await repo.feeForEvent('312000001')).toBeUndefined();
+        expect(
+          (await pool.query('SELECT 1 FROM host_pay_handles')).rowCount,
+        ).toBe(0);
+        expect(await actions()).toEqual(['handles_delete']);
+      });
+
+      it('does not overwrite a corrected one, nor change the fee, nor save the rest', async () => {
+        await repo.setFee(fee(), HOST, { venmo: { to: 'sample-dee' } });
+        await repo.changeHandles(HOST, {
+          venmo: { from: 'sample-dee', to: 'sample-right' },
+        });
+        await refused({ ...seen, zelle: { to: 'dee@sample.example' } });
+        await refused({ venmo: { from: 'sample-dee', to: 'sample-other' } });
+        expect(await repo.handlesOf(HOST)).toEqual({ venmo: 'sample-right' });
+        expect((await repo.feeForEvent('312000001'))?.amountCents).toBe(1500);
+        expect(await actions()).toEqual(['set']);
+      });
+
+      it('names which ones, and a detail that is already as wanted is fine', async () => {
+        await repo.saveHandles(HOST, { venmo: 'sample-dee' });
+        await expect(
+          repo.setFee(fee(), HOST, {
+            venmo: { to: 'sample-dee' },
+            zelle: { from: 'old@sample.example', to: 'dee@sample.example' },
+          }),
+        ).rejects.toMatchObject({ methods: ['zelle'] });
+        await repo.setFee(fee(), HOST, { venmo: { to: 'sample-dee' } });
+        expect(await actions()).toEqual(['set']);
+      });
+
+      it('at the same moment as a deletion: whichever is first, it stays deleted', async () => {
+        for (let round = 0; round < 5; round += 1) {
+          /* eslint-disable no-await-in-loop */
+          await repo.saveHandles(HOST, { venmo: 'sample-dee' });
+          await Promise.allSettled([
+            repo.setFee(fee(), HOST, seen),
+            repo.deleteHandles(HOST),
+          ]);
+          expect(await repo.handlesOf(HOST)).toEqual({});
+          /* eslint-enable no-await-in-loop */
+        }
+      });
     });
 
     it('two hosts saving the first fee for one event at once: one owns it, the other is refused', async () => {
@@ -304,11 +466,13 @@ const codes = (...list: string[]) => {
         const meetupEventId = String(312000100 + round);
         // eslint-disable-next-line no-await-in-loop
         const results = await Promise.allSettled([
-          repo.setFee(fee({ meetupEventId }), HOST, { venmo: 'sample-dee' }),
+          repo.setFee(fee({ meetupEventId }), HOST, {
+            venmo: { to: 'sample-dee' },
+          }),
           repo.setFee(
             fee({ meetupEventId, hostMemberId: OTHER_HOST, amountCents: 900 }),
             OTHER_HOST,
-            { venmo: 'other-host' },
+            { venmo: { to: 'other-host' } },
           ),
         ]);
         const won: unknown[] = [];

@@ -20,7 +20,12 @@ import {
   pageLink,
   paidHowTarget,
 } from '../html.js';
-import { FEE_PAGE, FEE_PAID_PAGE, FEE_TELL_PAGE } from './feePages.js';
+import {
+  FEE_PAGE,
+  FEE_PAID_PAGE,
+  FEE_TELL_PAGE,
+  detailsLink,
+} from './feePages.js';
 import { dayLabel } from './hostPageKit.js';
 import { HOST_BASE } from './hostSession.js';
 
@@ -574,5 +579,6 @@ export function paidListBody(input: PaidListPageInput): SafeHtml {
     }
     ${notePart(input)}
     <div class="card">${paidListPart(input)}</div>
+    ${detailsLink()}
     <div class="pl-toast" role="status" data-pl-toast></div>`;
 }

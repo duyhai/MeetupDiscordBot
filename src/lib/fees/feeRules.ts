@@ -82,6 +82,11 @@ export function normalizeHandle(
   return SHAPES[method](trimmed);
 }
 
+/** What the form says beside a handle that is not one. */
+export function handleProblem(method: PayMethod): string {
+  return `That does not look like a ${METHOD_NAMES[method]} ${method === 'zelle' ? 'email or US phone number' : 'name'}.`;
+}
+
 /** A stored handle as people know it: '@name', 'paypal.me/name', '$name'. */
 export function shownHandle(method: PayMethod, handle: string): string {
   switch (method) {
@@ -154,7 +159,7 @@ export function parseFeeForm(body: Record<string, unknown>): FeeFormResult {
         errors[method] =
           text(body[method]).trim() === ''
             ? `Add your ${METHOD_NAMES[method]} details, or untick it.`
-            : `That does not look like a ${METHOD_NAMES[method]} ${method === 'zelle' ? 'email or US phone number' : 'name'}.`;
+            : handleProblem(method);
       }
     }
   }

@@ -373,7 +373,8 @@ export function registerPayActions(
       let outcome: string;
       try {
         if (which === 'said') {
-          if (method === undefined || view.handles[method] === undefined) {
+          // Also one whose detail the host deleted since: they may have paid.
+          if (method === undefined || !view.fee.methods.includes(method)) {
             refuse(422, 'Pick how you paid, then try again.');
             return;
           }

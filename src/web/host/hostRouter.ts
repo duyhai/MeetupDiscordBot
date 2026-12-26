@@ -65,6 +65,7 @@ import { attendeeLandingPage } from './attendeePage.js';
 import { atPersonRow, isCheckinPage } from './checkinReturn.js';
 import {
   HostErrorStatus,
+  PAYMENT_DETAILS_PAGE,
   PAY_LINK_REFUSED_MESSAGE,
   hostErrorPage,
   hostLayout,
@@ -189,6 +190,17 @@ export const MEMBER_PATHS: readonly string[] = [
   // is down, answers with that pay page in place (payRecheck.ts).
   '/recheck',
 ];
+
+/**
+ * Where a member may still have payment details saved, from when they were
+ * a host here (paymentDetails.ts). Those pages open for them only then, and
+ * answer any other member with refuseMember. Not in MEMBER_PATHS: a sign-in
+ * never lands a member there.
+ */
+const OWN_DETAILS_PATHS: readonly string[] = [
+  PAYMENT_DETAILS_PAGE,
+  `${PAYMENT_DETAILS_PAGE}/delete`,
+].map((page) => page.slice(HOST_BASE.length));
 
 /** A form or address field that asks for a copy, in any spelling a parser may hand over. */
 const COPY_FIELD = /^copy(\[\])?$/i;
@@ -530,6 +542,8 @@ interface Locals {
   showPath?: boolean;
   /** Set by askCheckin: check-in is on for this person. */
   checkinAsked?: CheckinAsked;
+  /** Set by askPaymentDetails: the menu shows My payment details. */
+  showPaymentDetails?: boolean;
   /**
    * Set by the gate for GET PAY_RECHECK_PAGE alone, when the role re-check
    * could not answer: the session's role is NOT current.
@@ -555,6 +569,7 @@ export function hostLocals(res: Response): {
   nonce: string;
   showPath: boolean;
   showCheckin: boolean;
+  showPaymentDetails: boolean;
   /** Undefined where nothing asked (a test of one page alone). */
   checkinAsked: CheckinAsked | undefined;
   roleUnchecked: boolean;
@@ -566,6 +581,7 @@ export function hostLocals(res: Response): {
     nonce,
     showPath = false,
     checkinAsked,
+    showPaymentDetails = false,
     roleUnchecked = false,
     arrivedAt = Date.now(),
   } = locals(res);
@@ -578,6 +594,7 @@ export function hostLocals(res: Response): {
     nonce,
     showPath,
     showCheckin: checkinAsked?.on === true,
+    showPaymentDetails,
     checkinAsked,
     roleUnchecked,
     arrivedAt,
@@ -2675,7 +2692,11 @@ export function createHostRouter(deps: HostRouterDeps): express.Router {
   /** A member's area is small: anything else is a host page, refused as today. */
   protectedRouter.use(async function hostMemberGate(req, res, next) {
     const { session } = hostLocals(res);
-    if (session.role !== 'member' || MEMBER_PATHS.includes(req.path)) {
+    if (
+      session.role !== 'member' ||
+      MEMBER_PATHS.includes(req.path) ||
+      OWN_DETAILS_PATHS.includes(req.path)
+    ) {
       next();
       return;
     }
