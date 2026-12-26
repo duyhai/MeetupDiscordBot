@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { getGroupEvents } from '../../../src/lib/client/meetup/queries.js';
 import {
   HostEvent,
   attendanceUrl,
@@ -135,6 +136,22 @@ describe('toHostEvent', () => {
         eventHosts: [{ member: { id: '4242', name: 'Ann' } }, { member: null }],
       }),
     ).toMatchObject({ type: 'outdoors', hosts: [{ id: '4242', name: 'Ann' }] });
+  });
+
+  it('asks for the length and passes it on, absent without one', () => {
+    // Without it every event silently counts as three hours, and a longer
+    // one stops being "on now" while it still is.
+    expect(String(getGroupEvents)).toMatch(/^\s*duration$/m);
+    const base = {
+      id: '9',
+      title: 'Hike',
+      dateTime: '2026-11-01T10:00:00-07:00',
+      eventUrl: 'https://www.meetup.com/g/events/9/',
+    };
+    expect(toHostEvent({ ...base, duration: 'PT8H' }).duration).toBe('PT8H');
+    for (const duration of [null, undefined, 8]) {
+      expect(toHostEvent({ ...base, duration })).not.toHaveProperty('duration');
+    }
   });
 
   it('keeps the venue’s city as plain text, absent without one', () => {
