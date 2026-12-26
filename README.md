@@ -358,8 +358,9 @@ imported; ones already stored stay as they are and can still be lifted.
   - *How long it may take.* Before saving, Meetup gets 5 seconds and the whole
     look at most 7, with the copy read beside a slow Meetup. "Ban now" does no
     look-up of events. After saving, "Ban recorded." comes with the next steps
-    within 3 seconds, or says the events couldn't be checked. That Meetup did
-    not answer is remembered for 30 seconds.
+    within 3 seconds once Discord has confirmed the role, or says the events
+    couldn't be checked. That Meetup did not answer is remembered for 30
+    seconds; a blank name is not looked up in that time.
   - *Fees* (only while `event-fees` is not Off). Names of people the host marked
     as paid; people who only say they paid are counted. Another host's fee shows
     its price only. The host's payment details are never shown here. The site
