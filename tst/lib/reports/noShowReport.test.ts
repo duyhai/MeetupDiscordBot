@@ -9,8 +9,6 @@ import {
 } from '../../../src/lib/client/meetup/types.js';
 import {
   buildNoShowCases,
-  formatNoShowReport,
-  formatSuspensionCsv,
   suspensionHistory,
   tallyNoShows,
 } from '../../../src/lib/helpers/noShowReport.js';
@@ -19,7 +17,6 @@ import {
   NoShowBuildOptions,
   NoShowMeetup,
   buildNoShowReport,
-  toNoShowCases,
 } from '../../../src/lib/reports/noShowReport.js';
 import {
   FakeSuspension,
@@ -322,23 +319,6 @@ describe('buildNoShowReport', () => {
     ]);
   });
 
-  it('skips the host check when includeHostFlag is false', async () => {
-    const data = monthData({ s12: ['1', '2'] }, [SEPT_12]);
-    const { client, getGroupEvents } = fakeMeetup(
-      { '1': [SEPT_12], '2': [SEPT_12] },
-      { '1': 1, '2': 0 },
-    );
-    const { options: opts } = options([], { includeHostFlag: false });
-
-    const payload = await buildNoShowReport(client, window, data, opts);
-
-    expect(getGroupEvents).not.toHaveBeenCalled();
-    expect(payload.cases.map((c) => [c.member.id, c.hostedPastEvent])).toEqual([
-      ['1', false],
-      ['2', false],
-    ]);
-  });
-
   it('the open month reads every suspension record', async () => {
     const data = monthData({ s12: ['1', '2'] }, [SEPT_12]);
     const { client } = fakeMeetup({ '1': [SEPT_12], '2': [SEPT_12] });
@@ -460,7 +440,7 @@ describe('payload shape', () => {
     expect(JSON.parse(JSON.stringify(payload))).toStrictEqual(payload);
   });
 
-  it('toNoShowCases restores what the formatters read', async () => {
+  it('stores what the shared classification says', async () => {
     const { data, histories, suspensions } = mixedMonth();
     const { client } = fakeMeetup(histories);
     const repo = fakeSuspensionRepository(suspensions);
@@ -469,7 +449,7 @@ describe('payload shape', () => {
       ...options(suspensions).options,
     });
 
-    // The same inputs straight through the helper, as the command used to.
+    // The same inputs straight through the helper.
     const monthTally = tallyNoShows(
       data.events.map((e) => ({
         event: e,
@@ -490,47 +470,47 @@ describe('payload shape', () => {
       now: dayjs(ASOF),
     });
 
-    const restored = toNoShowCases(payload);
-    expect(formatNoShowReport('x', restored)).toBe(
-      formatNoShowReport('x', direct),
+    expect(
+      payload.cases.map((c) => ({
+        id: c.member.id,
+        counted: c.counted.map((e) => e.id),
+        since: c.since,
+        classification: c.classification,
+      })),
+    ).toEqual(
+      direct.cases.map((c) => ({
+        id: c.member.id,
+        counted: c.counted.map((e) => e.id),
+        since: c.since,
+        classification: c.classification,
+      })),
     );
-    expect(formatSuspensionCsv(restored.cases)).toBe(
-      formatSuspensionCsv(direct.cases),
+    // The helper sets these on suspension candidates only.
+    const candidates = direct.cases.filter(
+      (c) => c.classification === 'suspension',
     );
-    // Same optional fields as the helper sets: prior/recommended on
-    // suspension candidates only.
-    expect(restored.cases.map((c) => Object.keys(c).sort())).toEqual(
-      direct.cases.map((c) => Object.keys(c).sort()),
+    expect(candidates.length).toBeGreaterThan(0);
+    expect(
+      payload.cases
+        .filter((c) => c.classification === 'suspension')
+        .map((c) => [c.priorSuspensions, c.recommendedDays]),
+    ).toEqual(candidates.map((c) => [c.priorSuspensions, c.recommendedDays]));
+    expect(direct.cleared.length).toBeGreaterThan(0);
+    expect(
+      payload.cleared.map((c) => [
+        c.member.id,
+        c.lastSuspendedDay,
+        c.events?.map((e) => e.id),
+      ]),
+    ).toEqual(
+      direct.cleared.map((c) => [
+        c.member.id,
+        c.lastSuspendedDay,
+        c.events?.map((e) => e.id),
+      ]),
     );
-    expect(restored.cleared.length).toBeGreaterThan(0);
-    expect(restored.cleared.map((c) => c.events?.length)).toEqual(
-      direct.cleared.map((c) => c.events?.length),
-    );
-  });
-
-  it('toNoShowCases reads a cleared entry stored before its events were kept', () => {
-    const restored = toNoShowCases({
-      version: 1,
-      reportType: 'no_show',
-      period: '2026-09',
-      asOf: ASOF.toISOString(),
-      summary: {
-        noShows: 1,
-        members: 1,
-        warnings: 0,
-        suspensionCandidates: 0,
-        cleared: 1,
-        departed: 0,
-      },
-      attendance: { pastEventsWithRsvps: 1, eventsWithNoShow: 1, noShows: 1 },
-      cases: [],
-      cleared: [{ member: toMemberRefOf('1'), lastSuspendedDay: '2026-09-20' }],
-      departed: [],
-    });
-
-    expect(Object.keys(restored.cleared[0])).not.toContain('events');
-    expect(formatNoShowReport('x', restored)).toMatch(
-      /ID: 1 · suspended 2026-09-20$/m,
+    expect(payload.departed.map((m) => m.id)).toEqual(
+      direct.departed.map((m) => m.id),
     );
   });
 });

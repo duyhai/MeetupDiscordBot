@@ -34,7 +34,7 @@ export class MeetupRecordSuspensionCommands {
   @Slash({
     name: 'meetup_record_suspension',
     description:
-      'Record no-show suspensions from a CSV (the No Show report suggests one). Output is private.',
+      'Record suspensions from a CSV. For one member, use the No-show workspace. Output is private.',
     // Hides the command from members without mod permissions; the role check
     // inside the handler stays authoritative.
     defaultMemberPermissions: PermissionFlagsBits.ModerateMembers,

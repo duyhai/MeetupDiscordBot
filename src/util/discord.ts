@@ -71,9 +71,8 @@ export function markActivityLogged(
 }
 
 /**
- * Logs a moderation action (no-show report, suspension record, void) to
- * the staff moderation channel, in place of the wrapper's generic entry in
- * the bot activity log.
+ * Logs a moderation action (suspension record, void) to the staff moderation
+ * channel, in place of the wrapper's generic entry in the bot activity log.
  */
 export async function logModerationAction(
   interaction: ButtonInteraction | CommandInteraction | ModalSubmitInteraction,

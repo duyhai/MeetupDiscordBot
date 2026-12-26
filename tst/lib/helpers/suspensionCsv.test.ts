@@ -76,6 +76,18 @@ describe('parseSuspensionCsv', () => {
       expect(rows[0].memberId).toBe('123');
     });
 
+    it('reads a quoted name with quotes and commas', () => {
+      const [row] = parseSuspensionCsv(
+        'member_id,member_name,duration_days,suspended_at,notes\n' +
+          '"1003","Bob ""BJ"" Smith, Jr.","60","2026-10-05","2 no-shows"',
+      );
+      expect(row).toMatchObject({
+        memberId: '1003',
+        memberName: 'Bob "BJ" Smith, Jr.',
+        durationDays: 60,
+      });
+    });
+
     it('preserves a quoted note containing a comma exactly', () => {
       const rows = parseSuspensionCsv(
         `${HEADER}\n333,30,2026-01-01,"late, again"`,

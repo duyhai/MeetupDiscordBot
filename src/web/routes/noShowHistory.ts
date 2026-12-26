@@ -218,20 +218,19 @@ function caseRow(
 }
 
 /**
- * formatNoShowReport's order: every warning, then every suspension
- * candidate, each group in stored order (filter keeps it stable).
+ * Every warning, then every suspension candidate, each group in stored order (filter keeps it stable).
  */
-function commandOrder(cases: NoShowCasePayload[]): NoShowCasePayload[] {
+function warningsFirst(cases: NoShowCasePayload[]): NoShowCasePayload[] {
   return [
     ...cases.filter((c) => c.classification !== 'suspension'),
     ...cases.filter((c) => c.classification === 'suspension'),
   ];
 }
 
-/** One page of cases, in the command's order. */
+/** One page of cases, warnings first. */
 function casesPage(payload: NoShowPayload, page: number): NoShowCasePayload[] {
   const start = (page - 1) * PAGE_SIZE;
-  return commandOrder(payload.cases).slice(start, start + PAGE_SIZE);
+  return warningsFirst(payload.cases).slice(start, start + PAGE_SIZE);
 }
 
 function casesTable(
@@ -306,7 +305,7 @@ function clearedEvents(
 }
 
 /**
- * The command's wording: "<name> · History · suspended <day> for: <events>"
+ * "<name> · History · suspended <day> for: <events>"
  * in the suspended group, "<name> · History · <events>" in the too-old one.
  */
 const clearedRow = (c: NoShowClearedPayload): SafeHtml => {

@@ -36,6 +36,9 @@ https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/workin
   connection, so they are asked to connect again on their next Meetup
   command. See "Where the credential must come from" below.
 
+The monthly no-show report is not a command. It is the No-show workspace on the
+staff dashboard; months before September 2026 are under No-show history.
+
 # Testing
 
 We have two tiers of automated tests: fast unit tests and slower integration tests that hit real services.
@@ -704,8 +707,8 @@ imported; ones already stored stay as they are and can still be lifted.
     note carries a fixed Discord nonce, so a second try within a few minutes
     is not posted again; a later one can be.
 - **No-shows from both places (flag `no-shows-both-sources`, ships Off).** The
-  staff no-show numbers (reports, the 12-month history, both no-show slash
-  commands) can count marks from Meetup and from host check-in together.
+  staff no-show numbers (reports, the 12-month history, the no-show
+  slash command) can count marks from Meetup and from host check-in together.
   - *Off* is Meetup alone: none of our tables is read. Only the last stage
     (on for everyone) turns it on, because a report is the same for everyone
     who reads it. It does nothing while `check-in` is Off, and it only counts
@@ -735,7 +738,7 @@ imported; ones already stored stay as they are and can still be lifted.
     forgiven by itself. Complete: every entry could be read, and there are as
     many different people as Meetup's own total. Never after another read,
     and never leadership's answer. The report build does not do this: it only
-    reads, the slash commands share it, and it starts over after a refused
+    reads, the slash command shares it, and it starts over after a refused
     sign-in. So nothing ends while nobody opens the page.
   - *The reason.* Forgive asks why: optional, plain text, one line, at most
     200 characters. The event's hosts read it on the check-in page and the
@@ -832,7 +835,7 @@ imported; ones already stored stay as they are and can still be lifted.
   - *The reads* go through one file, `src/lib/noShows/facts.ts`. A read that
     fails also fails the build, so no smaller number is ever saved. A switch
     that cannot be read also stops the Hall of Fame report (built in the same
-    run) and both no-show slash commands, even while Off.
+    run) and the no-show slash command, even while Off.
   - *Turning it, or `check-in`, Off or On again.* The current month follows at
     its next daily build, and last month is rebuilt once, from 16:00 UTC.
     Older months keep the numbers they were built with: press Refresh on each

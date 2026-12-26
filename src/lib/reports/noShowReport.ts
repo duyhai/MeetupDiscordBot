@@ -64,12 +64,6 @@ export interface NoShowBuildOptions {
   resolveGroupId: () => Promise<string>;
   suspensions: SuspensionHistorySource;
   /**
-   * Look up whether each case has hosted a past event (one Meetup call per
-   * case). Default true; the slash command passes false, as it never shows
-   * the flag. When false, every case has hostedPastEvent: false.
-   */
-  includeHostFlag?: boolean;
-  /**
    * Our own marks and leadership's decisions (openNoShowSiteFacts), merged
    * into the month and into each person's 12 months. Left out, the report is
    * Meetup's alone and has none of the fields that say otherwise; `data` was
@@ -166,10 +160,7 @@ export async function buildNoShowReport(
       historyByMember,
       now: dayjs(options.asOf),
     });
-    const caseIds =
-      (options.includeHostFlag ?? true)
-        ? result.cases.map((c) => c.member.id)
-        : [];
+    const caseIds = result.cases.map((c) => c.member.id);
     // Counted hosted events only (countHostedEvents): a member whose only
     // hosted events were cancelled or Open Houses gets no fee waiver.
     const hostedCounts = await mapWithConcurrency(
@@ -273,32 +264,5 @@ export async function buildNoShowReport(
       })),
       siteRead: month.read,
     }),
-  };
-}
-
-/**
- * Back to the shape formatNoShowReport/formatSuspensionCsv read (no upcoming
- * RSVPs: the command adds those live).
- */
-export function toNoShowCases(payload: NoShowPayload): NoShowCases {
-  return {
-    cases: payload.cases.map((c) => ({
-      member: c.member,
-      counted: c.counted,
-      since: c.since,
-      classification: c.classification,
-      // As buildNoShowCases sets them: suspension candidates only.
-      ...(c.classification === 'suspension' && {
-        priorSuspensions: c.priorSuspensions,
-        recommendedDays: c.recommendedDays,
-      }),
-    })),
-    cleared: payload.cleared.map(({ member, lastSuspendedDay, events }) => ({
-      member,
-      lastSuspendedDay,
-      // An older snapshot has none; the report then shows the member line only.
-      ...(events !== undefined && { events }),
-    })),
-    departed: payload.departed,
   };
 }

@@ -9,9 +9,8 @@ import { SuspensionInsert } from '../repositories/types.js';
 
 import { looksLikeDiscordId } from './discordIdShape.js';
 
-// Both header shapes are accepted: the named variant is what the report's
-// suggested-suspensions CSV emits; the legacy one keeps old sheet exports
-// importable (names default to null there).
+// Both header shapes are accepted: the named variant, and the legacy one,
+// which keeps old sheet exports importable (names default to null there).
 const NAMED_HEADER = 'member_id,member_name,duration_days,suspended_at,notes';
 const LEGACY_HEADER = 'member_id,duration_days,suspended_at,notes';
 const DATE_FORMAT = /^\d{4}-\d{2}-\d{2}$/;

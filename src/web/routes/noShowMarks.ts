@@ -723,12 +723,11 @@ function forgiveButton(
 
 /** The line a moderator sees in place of the list: how many, and nobody's name. */
 function moderatorLine(entries: MarkEntry[]): SafeHtml | '' {
-  // The slash commands' own words, which keep late drop-outs apart.
+  // The words of /meetup_get_noshow_event_stats, which keep late drop-outs apart.
   const text = waitingDifferencesText(
     entries
       .filter((e) => e.undecided)
       .map(({ event, siteSays }) => ({ event, siteSays })),
-    entries.map(({ event }) => event.id),
   );
   return text === ''
     ? ''

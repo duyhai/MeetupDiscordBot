@@ -106,7 +106,7 @@ async function mergedNoShows(
   );
   return {
     found: merged.counted,
-    waiting: waitingDifferencesText(merged.differences, merged.read.eventIds),
+    waiting: waitingDifferencesText(merged.differences),
   };
 }
 
